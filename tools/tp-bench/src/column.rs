@@ -869,7 +869,6 @@ fn generate_column(
 
                 if let Some(m) = uniform_mat {
                     vol.set_uniform(key, m);
-                    vol.solid_count += ((BRICK * BRICK) * (y1_b - y0_b)) as u64;
                     continue;
                 }
 

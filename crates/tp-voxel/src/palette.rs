@@ -1,0 +1,800 @@
+//! Owned per-world material & look [`Palette`] registry (no global mutable state).
+//!
+//! Preserves exact semantics of `materials.ts`: built-in indices `0..37`, up to `255`
+//! entries and `255` looks, `define_look`, `define_paint`, `define_material`,
+//! snapshot/restore via [`PaletteState`], and checkpoint/reset via [`PaletteMark`].
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::materials::{
+    BUILT_IN, BlendMode, BurnSpec, CrumbleSpec, FlawSettings, FractureSpec, GranularSpec,
+    ImprintSpec, Look, LookLayer, MAX_ENTRIES, MAX_LOOKS, Material, builtin_materials_and_looks,
+    validate_layers,
+};
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum PaletteError {
+    #[error("unknown material: {0}")]
+    UnknownMaterial(String),
+    #[error("unknown look: {0}")]
+    UnknownLook(String),
+    #[error("palette full: at most {MAX_ENTRIES} non-air entries (1-byte cells)")]
+    PaletteFull,
+    #[error("too many looks: at most {MAX_LOOKS} looks")]
+    LooksFull,
+    #[error("cannot paint onto air (matter 0)")]
+    PaintOnAir,
+    #[error("look `{0}` is already defined differently")]
+    LookConflict(String),
+    #[error("palette entry `{0}` is already defined differently")]
+    EntryConflict(String),
+    #[error("material `{0}` is already defined differently")]
+    MaterialConflict(String),
+    #[error("invalid material id `{0}`")]
+    InvalidMaterialId(String),
+    #[error("invalid look `{id}`: {reason}")]
+    InvalidLook { id: String, reason: String },
+    #[error("invalid material `{id}`: {reason}")]
+    InvalidMaterial { id: String, reason: String },
+    #[error("invalid palette state: {0}")]
+    InvalidState(String),
+    #[error("incompatible palette: {0}")]
+    IncompatibleState(String),
+}
+
+/// Reference to a material by ID or palette index.
+#[derive(Clone, Copy, Debug)]
+pub enum MaterialRef<'a> {
+    Id(&'a str),
+    Index(u8),
+}
+
+impl<'a> From<&'a str> for MaterialRef<'a> {
+    fn from(s: &'a str) -> Self {
+        MaterialRef::Id(s)
+    }
+}
+
+impl From<u8> for MaterialRef<'_> {
+    fn from(i: u8) -> Self {
+        MaterialRef::Index(i)
+    }
+}
+
+/// Reference or inline specification for defining/resolving a [`Look`].
+#[derive(Clone, Debug)]
+pub enum LookSpec<'a> {
+    Id(&'a str),
+    Index(u8),
+    Inline(LookDraft),
+}
+
+impl<'a> From<&'a str> for LookSpec<'a> {
+    fn from(s: &'a str) -> Self {
+        LookSpec::Id(s)
+    }
+}
+
+impl From<u8> for LookSpec<'_> {
+    fn from(i: u8) -> Self {
+        LookSpec::Index(i)
+    }
+}
+
+impl From<LookDraft> for LookSpec<'_> {
+    fn from(d: LookDraft) -> Self {
+        LookSpec::Inline(d)
+    }
+}
+
+/// Inline look definition passed to [`Palette::define_look`] or [`Palette::define_paint`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LookDraft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub color: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emission: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variation: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sway: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<BlendMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Vec<LookLayer>>,
+}
+
+impl LookDraft {
+    pub fn color(rgb: [f64; 3]) -> Self {
+        Self {
+            color: rgb,
+            ..Default::default()
+        }
+    }
+
+    pub fn into_look(self, fallback_id: String) -> Look {
+        Look {
+            id: self.id.unwrap_or(fallback_id),
+            name: self.name,
+            color: self.color,
+            smooth: self.smooth,
+            roughness: self.roughness,
+            metallic: self.metallic,
+            opacity: self.opacity,
+            tint: self.tint,
+            emission: self.emission,
+            intensity: self.intensity,
+            variation: self.variation,
+            sway: self.sway,
+            outline: self.outline,
+            blend: self.blend,
+            layers: self.layers,
+        }
+    }
+}
+
+/// Custom physical material definition passed to [`Palette::define_material`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MaterialDraft {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elasticity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plasticity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tensile: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compliance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_compliance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping_ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restitution: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viscosity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bends: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brittle: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub break_speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splinter: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splinter_work: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tear: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granular: Option<GranularSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crumble: Option<CrumbleSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imprint: Option<ImprintSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burn: Option<BurnSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fracture: Option<FractureSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flaws: Option<FlawSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sway: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variation: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<BlendMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emission: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Vec<LookLayer>>,
+}
+
+/// Serializable delta beyond the 37 built-in entries, for saves and network sync.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PaletteState {
+    pub looks: Vec<(usize, Look)>,
+    pub entries: Vec<(usize, String, u8, u8, Option<Material>)>,
+}
+
+/// Checkpoint of palette sizes for [`Palette::reset`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaletteMark {
+    pub entries: usize,
+    pub looks: usize,
+}
+
+impl Default for PaletteMark {
+    fn default() -> Self {
+        Self {
+            entries: BUILT_IN,
+            looks: BUILT_IN,
+        }
+    }
+}
+
+/// Owned palette holding all active materials (`0..=255`) and looks (`0..255`).
+#[derive(Clone, Debug)]
+pub struct Palette {
+    materials: Vec<Material>,
+    looks: Vec<Look>,
+    version: u64,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Palette {
+    pub fn new() -> Self {
+        let (materials, looks) = builtin_materials_and_looks();
+        Self {
+            materials,
+            looks,
+            version: 0,
+        }
+    }
+
+    #[inline]
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    #[inline]
+    pub fn materials(&self) -> &[Material] {
+        &self.materials
+    }
+
+    #[inline]
+    pub fn looks(&self) -> &[Look] {
+        &self.looks
+    }
+
+    #[inline]
+    pub fn material(&self, index: u8) -> Option<&Material> {
+        self.materials.get(index as usize)
+    }
+
+    #[inline]
+    pub fn look(&self, index: u8) -> Option<&Look> {
+        self.looks.get(index as usize)
+    }
+
+    #[inline]
+    pub fn has_grown(&self) -> bool {
+        self.materials.len() > BUILT_IN || self.looks.len() > BUILT_IN
+    }
+
+    /// Physical matter index for a palette entry (falls back to `entry` if out of range).
+    #[inline]
+    pub fn matter_of(&self, entry: u8) -> u8 {
+        self.materials
+            .get(entry as usize)
+            .map_or(entry, |m| m.matter)
+    }
+
+    /// Visual look index for a palette entry (falls back to `entry` if out of range).
+    #[inline]
+    pub fn look_of(&self, entry: u8) -> u8 {
+        self.materials.get(entry as usize).map_or(entry, |m| m.look)
+    }
+
+    /// Resolve a material ID or numeric index to its palette byte (`0..=255`).
+    pub fn material_index(&self, r: impl Into<MaterialRef<'static>>) -> Result<u8, PaletteError> {
+        self.material_index_ref(r.into())
+    }
+
+    pub fn material_index_ref(&self, r: MaterialRef<'_>) -> Result<u8, PaletteError> {
+        match r {
+            MaterialRef::Index(i) => {
+                if (i as usize) < self.materials.len() {
+                    Ok(i)
+                } else {
+                    Err(PaletteError::UnknownMaterial(i.to_string()))
+                }
+            }
+            MaterialRef::Id(id) => self
+                .materials
+                .iter()
+                .position(|m| m.id == id)
+                .map(|i| i as u8)
+                .ok_or_else(|| PaletteError::UnknownMaterial(id.to_owned())),
+        }
+    }
+
+    pub fn look_index_ref(&self, id_or_idx: LookRef<'_>) -> Result<u8, PaletteError> {
+        match id_or_idx {
+            LookRef::Index(i) => {
+                if (i as usize) < self.looks.len() {
+                    Ok(i)
+                } else {
+                    Err(PaletteError::UnknownLook(i.to_string()))
+                }
+            }
+            LookRef::Id(id) => self
+                .looks
+                .iter()
+                .position(|l| l.id == id)
+                .map(|i| i as u8)
+                .ok_or_else(|| PaletteError::UnknownLook(id.to_owned())),
+        }
+    }
+
+    /// Define or resolve a look, matching `materials.ts:defineLook`.
+    pub fn define_look(&mut self, spec: LookSpec<'_>) -> Result<u8, PaletteError> {
+        match spec {
+            LookSpec::Id(id) => self.look_index_ref(LookRef::Id(id)),
+            LookSpec::Index(idx) => self.look_index_ref(LookRef::Index(idx)),
+            LookSpec::Inline(draft) => {
+                let id_label = draft.id.clone().unwrap_or_default();
+                if !draft.color.iter().all(|v| v.is_finite()) {
+                    return Err(PaletteError::InvalidLook {
+                        id: id_label,
+                        reason: "finite color [r, g, b] required".into(),
+                    });
+                }
+                if let Some(BlendMode::Group(ref g)) = draft.blend {
+                    if g.is_empty() {
+                        return Err(PaletteError::InvalidLook {
+                            id: id_label,
+                            reason: "blend group name must be non-empty".into(),
+                        });
+                    }
+                }
+                if let Some(ref layers) = draft.layers {
+                    if let Err(reason) = validate_layers(layers) {
+                        return Err(PaletteError::InvalidLook {
+                            id: id_label,
+                            reason,
+                        });
+                    }
+                }
+
+                let candidate = draft.into_look(format!("look-{}", self.looks.len()));
+                let explicit_id = !candidate.id.starts_with("look-")
+                    || self.looks.iter().any(|l| l.id == candidate.id);
+
+                if explicit_id {
+                    if let Some(i) = self.looks.iter().position(|l| l.id == candidate.id) {
+                        if !self.looks[i].same_appearance(&candidate) {
+                            return Err(PaletteError::LookConflict(candidate.id));
+                        }
+                        return Ok(i as u8);
+                    }
+                } else if let Some(i) = self
+                    .looks
+                    .iter()
+                    .position(|l| l.same_appearance(&candidate))
+                {
+                    return Ok(i as u8);
+                }
+
+                if self.looks.len() >= MAX_LOOKS {
+                    return Err(PaletteError::LooksFull);
+                }
+                let idx = self.looks.len() as u8;
+                self.looks.push(candidate);
+                self.version += 1;
+                Ok(idx)
+            }
+        }
+    }
+
+    /// Define or resolve a painted entry combining physical `matter` with visual `look`,
+    /// without creating a new physical material. Matches `materials.ts:definePaint`.
+    pub fn define_paint(
+        &mut self,
+        matter: MaterialRef<'_>,
+        look: LookSpec<'_>,
+        id: Option<&str>,
+    ) -> Result<u8, PaletteError> {
+        let m_idx = self.matter_of(self.material_index_ref(matter)?);
+        let l_idx = self.define_look(look)?;
+        if m_idx == 0 {
+            return Err(PaletteError::PaintOnAir);
+        }
+        if let Some(explicit_id) = id {
+            if let Some(i) = self.materials.iter().position(|e| e.id == explicit_id) {
+                if self.materials[i].matter != m_idx || self.materials[i].look != l_idx {
+                    return Err(PaletteError::EntryConflict(explicit_id.to_owned()));
+                }
+                return Ok(i as u8);
+            }
+        } else if let Some(i) = self
+            .materials
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, e)| e.matter == m_idx && e.look == l_idx)
+            .map(|(i, _)| i)
+        {
+            return Ok(i as u8);
+        }
+
+        if self.materials.len() > MAX_ENTRIES {
+            return Err(PaletteError::PaletteFull);
+        }
+        let base = self.materials[m_idx as usize].clone();
+        let l = self.looks[l_idx as usize].clone();
+        let entry_id = id
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{}+{}", base.id, l.id));
+        let look_name = l.name.as_deref().unwrap_or(&l.id);
+        let entry_name = format!("{} ({})", base.name, look_name);
+
+        let mut entry = base;
+        entry.apply_look_fields(&l);
+        entry.id = entry_id;
+        entry.name = entry_name;
+        entry.matter = m_idx;
+        entry.look = l_idx;
+
+        let idx = self.materials.len() as u8;
+        self.materials.push(entry);
+        self.version += 1;
+        Ok(idx)
+    }
+
+    /// Define a custom physical material (optionally inheriting fields from `spec.base`),
+    /// matching `materials.ts:defineMaterial`.
+    pub fn define_material(&mut self, spec: MaterialDraft) -> Result<u8, PaletteError> {
+        if !is_valid_material_id(&spec.id) {
+            return Err(PaletteError::InvalidMaterialId(spec.id));
+        }
+        let mut m = if let Some(ref base_id) = spec.base {
+            let base_idx = self.matter_of(self.material_index_ref(MaterialRef::Id(base_id))?);
+            self.materials[base_idx as usize].clone()
+        } else {
+            Material {
+                id: spec.id.clone(),
+                name: spec.id.clone(),
+                color: spec.color.unwrap_or([f64::NAN; 3]),
+                density: spec.density.unwrap_or(f64::NAN),
+                strength: spec.strength.unwrap_or(f64::NAN),
+                hardness: spec.hardness.unwrap_or(f64::NAN),
+                elasticity: None,
+                plasticity: None,
+                tensile: None,
+                compliance: None,
+                shape_compliance: None,
+                damping_ratio: None,
+                restitution: None,
+                viscosity: None,
+                smooth: None,
+                bends: None,
+                brittle: None,
+                break_speed: None,
+                splinter: None,
+                splinter_work: None,
+                tear: None,
+                granular: None,
+                crumble: None,
+                loose: None,
+                imprint: None,
+                burn: None,
+                fracture: None,
+                flaws: None,
+                sway: None,
+                variation: None,
+                outline: None,
+                blend: None,
+                roughness: None,
+                metallic: None,
+                opacity: None,
+                tint: None,
+                emission: None,
+                intensity: None,
+                layers: None,
+                matter: 0,
+                look: 0,
+            }
+        };
+
+        m.id = spec.id.clone();
+        m.name = spec.name.unwrap_or_else(|| spec.id.clone());
+        if let Some(v) = spec.color { m.color = v; }
+        if let Some(v) = spec.density { m.density = v; }
+        if let Some(v) = spec.strength { m.strength = v; }
+        if let Some(v) = spec.hardness { m.hardness = v; }
+        if spec.elasticity.is_some() { m.elasticity = spec.elasticity; }
+        if spec.plasticity.is_some() { m.plasticity = spec.plasticity; }
+        if spec.tensile.is_some() { m.tensile = spec.tensile; }
+        if spec.compliance.is_some() { m.compliance = spec.compliance; }
+        if spec.shape_compliance.is_some() { m.shape_compliance = spec.shape_compliance; }
+        if spec.damping_ratio.is_some() { m.damping_ratio = spec.damping_ratio; }
+        if spec.restitution.is_some() { m.restitution = spec.restitution; }
+        if spec.viscosity.is_some() { m.viscosity = spec.viscosity; }
+        if spec.smooth.is_some() { m.smooth = spec.smooth; }
+        if spec.bends.is_some() { m.bends = spec.bends; }
+        if spec.brittle.is_some() { m.brittle = spec.brittle; }
+        if spec.break_speed.is_some() { m.break_speed = spec.break_speed; }
+        if spec.splinter.is_some() { m.splinter = spec.splinter; }
+        if spec.splinter_work.is_some() { m.splinter_work = spec.splinter_work; }
+        if spec.tear.is_some() { m.tear = spec.tear; }
+        if spec.granular.is_some() { m.granular = spec.granular; }
+        if spec.crumble.is_some() { m.crumble = spec.crumble; }
+        if spec.loose.is_some() { m.loose = spec.loose; }
+        if spec.imprint.is_some() { m.imprint = spec.imprint; }
+        if spec.burn.is_some() { m.burn = spec.burn; }
+        if spec.fracture.is_some() { m.fracture = spec.fracture; }
+        if spec.flaws.is_some() { m.flaws = spec.flaws; }
+        if spec.sway.is_some() { m.sway = spec.sway; }
+        if spec.variation.is_some() { m.variation = spec.variation; }
+        if spec.outline.is_some() { m.outline = spec.outline; }
+        if spec.blend.is_some() { m.blend = spec.blend; }
+        if spec.roughness.is_some() { m.roughness = spec.roughness; }
+        if spec.metallic.is_some() { m.metallic = spec.metallic; }
+        if spec.opacity.is_some() { m.opacity = spec.opacity; }
+        if spec.tint.is_some() { m.tint = spec.tint; }
+        if spec.emission.is_some() { m.emission = spec.emission; }
+        if spec.intensity.is_some() { m.intensity = spec.intensity; }
+        if spec.layers.is_some() { m.layers = spec.layers; }
+
+        if !m.color.iter().all(|v| v.is_finite()) {
+            return Err(PaletteError::InvalidMaterial {
+                id: m.id,
+                reason: "finite color [r, g, b] required".into(),
+            });
+        }
+        for (fname, val) in [
+            ("density", m.density),
+            ("strength", m.strength),
+            ("hardness", m.hardness),
+        ] {
+            if !val.is_finite() || val < 0.0 {
+                return Err(PaletteError::InvalidMaterial {
+                    id: m.id,
+                    reason: format!("non-negative finite `{fname}` required"),
+                });
+            }
+        }
+        if let Some(ref layers) = m.layers {
+            if let Err(reason) = validate_layers(layers) {
+                return Err(PaletteError::InvalidMaterial { id: m.id, reason });
+            }
+        }
+        for (field, referenced) in [
+            ("loose", m.loose.as_deref()),
+            ("imprint.packed", m.imprint.as_ref().and_then(|im| im.packed.as_deref())),
+            ("burn.rest", m.burn.as_ref().and_then(|b| b.rest.as_deref())),
+        ] {
+            if let Some(target) = referenced {
+                if target != m.id && !self.materials.iter().any(|x| x.id == target) {
+                    return Err(PaletteError::InvalidMaterial {
+                        id: m.id,
+                        reason: format!("`{field}` references `{target}`, which must be defined first"),
+                    });
+                }
+            }
+        }
+
+        if let Some(known) = self.materials.iter().position(|x| x.id == m.id) {
+            let existing = &self.materials[known];
+            let mut cmp = m;
+            cmp.matter = existing.matter;
+            cmp.look = existing.look;
+            if existing.matter as usize != known || *existing != cmp {
+                return Err(PaletteError::MaterialConflict(cmp.id));
+            }
+            return Ok(known as u8);
+        }
+
+        if self.materials.len() > MAX_ENTRIES {
+            return Err(PaletteError::PaletteFull);
+        }
+        if self.looks.len() >= MAX_LOOKS {
+            return Err(PaletteError::LooksFull);
+        }
+        let mat_idx = self.materials.len() as u8;
+        let look_idx = self.looks.len() as u8;
+        m.matter = mat_idx;
+        m.look = look_idx;
+        self.looks.push(m.to_look());
+        self.materials.push(m);
+        self.version += 1;
+        Ok(mat_idx)
+    }
+
+    /// Snapshot all non-built-in looks and entries for serialization or syncing another thread.
+    pub fn state(&self) -> PaletteState {
+        let looks = self.looks[BUILT_IN..]
+            .iter()
+            .enumerate()
+            .map(|(k, l)| (BUILT_IN + k, l.clone()))
+            .collect();
+        let entries = self.materials[BUILT_IN..]
+            .iter()
+            .enumerate()
+            .map(|(k, e)| {
+                let idx = BUILT_IN + k;
+                let own = if e.matter as usize == idx {
+                    Some(e.clone())
+                } else {
+                    None
+                };
+                (idx, e.id.clone(), e.matter, e.look, own)
+            })
+            .collect();
+        PaletteState { looks, entries }
+    }
+
+    /// Apply a [`PaletteState`] in order, refusing conflicting indices, matching `materials.ts:applyPalette`.
+    pub fn apply_state(&mut self, state: &PaletteState) -> Result<(), PaletteError> {
+        for (i, l) in &state.looks {
+            if *i < BUILT_IN || *i >= MAX_LOOKS {
+                return Err(PaletteError::InvalidState(format!("invalid look index {i}")));
+            }
+            if *i < self.looks.len() {
+                if self.looks[*i].id != l.id {
+                    return Err(PaletteError::IncompatibleState(format!(
+                        "look {i} is `{}`, not `{}`",
+                        self.looks[*i].id, l.id
+                    )));
+                }
+                continue;
+            }
+            if *i != self.looks.len() {
+                return Err(PaletteError::InvalidState(format!(
+                    "incomplete palette: expected look {}, got {i}",
+                    self.looks.len()
+                )));
+            }
+            let draft = LookDraft {
+                id: Some(l.id.clone()),
+                name: l.name.clone(),
+                color: l.color,
+                smooth: l.smooth,
+                roughness: l.roughness,
+                metallic: l.metallic,
+                opacity: l.opacity,
+                tint: l.tint,
+                emission: l.emission,
+                intensity: l.intensity,
+                variation: l.variation,
+                sway: l.sway,
+                outline: l.outline,
+                blend: l.blend.clone(),
+                layers: l.layers.clone(),
+            };
+            let assigned = self.define_look(LookSpec::Inline(draft))?;
+            if assigned as usize != *i {
+                return Err(PaletteError::IncompatibleState(format!(
+                    "look `{}` already exists at index {assigned}",
+                    l.id
+                )));
+            }
+        }
+
+        for (i, id, matter, look, own) in &state.entries {
+            if *i < BUILT_IN || *i > MAX_ENTRIES {
+                return Err(PaletteError::InvalidState(format!("invalid entry index {i}")));
+            }
+            if *i < self.materials.len() {
+                if self.materials[*i].id != *id {
+                    return Err(PaletteError::IncompatibleState(format!(
+                        "entry {i} is `{}`, not `{id}`",
+                        self.materials[*i].id
+                    )));
+                }
+                continue;
+            }
+            if *i != self.materials.len() {
+                return Err(PaletteError::InvalidState(format!(
+                    "incomplete palette: expected entry {}, got {i}",
+                    self.materials.len()
+                )));
+            }
+            if let Some(mat) = own {
+                if !mat.density.is_finite() || !mat.color.iter().all(|v| v.is_finite()) {
+                    return Err(PaletteError::InvalidState(format!("invalid material `{id}`")));
+                }
+                let l_idx = self.look_index_ref(LookRef::Index(*look))?;
+                let mut entry = mat.clone();
+                entry.matter = *i as u8;
+                entry.look = l_idx;
+                self.materials.push(entry);
+                self.version += 1;
+            } else {
+                self.define_paint(MaterialRef::Index(*matter), LookSpec::Index(*look), Some(id))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn mark(&self) -> PaletteMark {
+        PaletteMark {
+            entries: self.materials.len(),
+            looks: self.looks.len(),
+        }
+    }
+
+    /// Truncate entries and looks back to `mark` (never below `BUILT_IN`).
+    pub fn reset(&mut self, mark: PaletteMark) {
+        let entries = mark.entries.clamp(BUILT_IN, self.materials.len());
+        let looks = mark.looks.clamp(BUILT_IN, self.looks.len());
+        if self.materials.len() == entries && self.looks.len() == looks {
+            return;
+        }
+        self.materials.truncate(entries);
+        self.looks.truncate(looks);
+        self.version += 1;
+    }
+
+    /// 256-entry lookup table marking light/bending entries whose coverage is retained
+    /// stochastically during LOD reductions (`density < 100 || bends`), matching `terrain.ts:coverEntries`.
+    pub fn cover_entries(&self) -> [u8; 256] {
+        let mut out = [0u8; 256];
+        for (i, m) in self.materials.iter().enumerate().skip(1).take(255) {
+            if m.density < 100.0 || m.bends == Some(true) {
+                out[i] = 1;
+            }
+        }
+        out
+    }
+}
+
+/// Reference to a look by ID or index.
+#[derive(Clone, Copy, Debug)]
+pub enum LookRef<'a> {
+    Id(&'a str),
+    Index(u8),
+}
+
+fn is_valid_material_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !first.is_ascii_alphanumeric() {
+        return false;
+    }
+    bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}

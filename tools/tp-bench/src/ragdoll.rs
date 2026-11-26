@@ -51,7 +51,6 @@ impl StaticArena {
                 // Bricks 0..6 (y=0..96) uniform concrete
                 for by in 0..6u32 {
                     proto.set_uniform(BrickKey::new(bx, by, bz), MAT_CONCRETE);
-                    proto.solid_count += 4096;
                 }
                 // Brick 6 (y=96..112): bottom 4 layers concrete (y=96..100)
                 let mut b = Brick::new_zeroed();
@@ -83,7 +82,6 @@ impl StaticArena {
                         let key = BrickKey::new(bx as u32, by as u32, bz as u32);
                         if full {
                             vol.set_uniform(key, MAT_CONCRETE);
-                            vol.solid_count += 4096;
                         } else {
                             let mut b = Brick::new_zeroed();
                             let mut c = 0u32;

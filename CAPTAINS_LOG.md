@@ -54,4 +54,29 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
   - Upgraded from initial Phase 0 pins (`wgpu 25`, `rapier3d 0.23`, `glam 0.30`) to clean 2026 releases (`wgpu 29.0.4`, `naga 29.0.4`, `rapier3d 0.36.1`, `glam 0.34.3`). `rapier3d 0.36` now uses `glamx` (`Vec3`/`Quat`/`Pose`) natively instead of `nalgebra` in public APIs.
   - **Discarded:** `wgpu 30.0.2` — upstream `wgpu-hal 30.0.2` fails to compile on Windows DX12 (`windows 0.62` vs `gpu-allocator 0.28.0`'s `windows 0.58` mismatch on `ID3D12Device`/`ID3D12Heap`). Pinned to `wgpu 29.0.4` + `naga 29.0.4` (compiles cleanly on Windows Vulkan + DX12; **35/35 WGSL shaders pass `naga` in 183.3 ms and Vulkan shader creation in 174.9 ms**).
   - **A-B Measured (`rapier3d 0.36.1` `simd8` vs default):** `simd8` cut 64-fighter p99 in half (**11.71 ms / max 12.72 ms** vs **25.63 ms / max 55.17 ms** without `simd8`), and 32-fighter p99 from **16.38 ms** → **8.42 ms**. Kept `features = ["parallel", "simd8"]`.
-  - **Phase 0 Verdict: GREENLIGHT & COMMITTED.** Ready for **Phase 1.1–1.2** (`tp-math` + `tp-voxel` full foundations).
+  - **Phase 0 Verdict: GREENLIGHT & COMMITTED (`94ebc8e`).** Ready for **Phase 1.1–1.2** (`tp-math` + `tp-voxel` full foundations).
+
+---
+
+### Session 1 — 26/11/2026 : Phase 1.1 (`tp-math`) & Phase 1.2 (`tp-voxel`) Foundations Complete
+
+**Completed:**
+- **1.1 `crates/tp-math` (1,035 LOC across `lib.rs`, `rng.rs`, `noise.rs`, `geom.rs`):**
+  - Deterministic PRNGs & integer hashes: `Mulberry32`, `first_random`, `Xorshift32`, `hash2_f64`, `hash3_f64`, `rule_hash`, `cover_hash`, `instance_threshold`.
+  - Noise: `smoothstep`, `ValueNoise2` (`sample`, `max_over`), `ValueNoise3` (`sample`, `column`), `GradientNoise3` (`sample`, `fbm`, `GRADIENT_SLOPE`, `NOISE_BOUND`).
+  - Geometry: Kahan-compensated `hypot2`/`hypot3`, `Aabb` (`DVec3`) & `AabbF32` (`Vec3`), `ray_box`/`ray_box_f32`, `transformed_bounds`/`transformed_bounds_f32`, `segment_to_square`/`segment_within`, `CellGrid`, `yaw_quat`/`yaw_dquat`.
+  - **Unit & TS-oracle parity tests:** **8/8 passed** (0 warnings), verifying exact bit-for-bit parity against `test-voxel-engine` vectors.
+- **1.2 `crates/tp-voxel` (6,711 LOC across 10 modules — zero `wgpu`/`winit`/`egui` deps):**
+  - `brick.rs`: `Brick`, `BrickKey`, `ChunkKey`, `SharedBrick`, `RevisionClock`, `CellList`, fast 4-byte `subblock_mask`/`occupancy_mask_4x4x4`, separable `3×3×3` `clear_around`.
+  - `slab.rs`: Thread-safe recycling `BrickSlabPool` + `PooledBrick` + copy-on-write `SharedPooledBrick` (zero `unsafe`, zero GC churn, optional `0xee` poisoning) + lock-free `ColumnDirectory` (atomic per-brick write counters & edited flags).
+  - `rle.rs`: 4-byte word-accelerated RLE codec (`encode_brick_rle`, `decode_brick_rle_checked`, `uniform_runs`, `runs_solid`, `runs_matter`, `same_runs`).
+  - `normals.rs`: Octahedral `encode_normal`/`decode_normal`, `brick_normals` (`2³`-block `3×3×3` gradient with octant/block masks & override callback), `changed_blocks` (1-block-dilated 512-bit mask).
+  - `volume.rs`: `VoxelReader`, `VoxelGenerator`, full `SparseVolume` (uniform promotion, dirty/revision/`written_y`, cached histogram, `column_top`/`column_bottom`, `from_generator`), lazy `RegionalVolume` (`peek`, `may_hold`, `ensure`, `adopt`, `evict`, RLE `stored`, `edited_bricks`, `load_bricks`), and `vertical_hull` (slice flood-fill with identical-slice run caching).
+  - `tree.rs`: `BrickTree` (`NODE_INTS = 4`, `alloc`/`free1`/`free8`, `build`, `build_node`, `export`, `merge`, `graft`, `set`, `prune`, `release`, `drop_root`, `stats`, GPU `pack`, `get`), `ThinMode`/`thin_at`, `majority`, `keeps_thin`, `halve_grid` (with stochastic foliage coverage & tracked coverage), `halve_brick`, `reduce_octant`, `reduce_children`, `reduce_cover`, `pack_cover`, `cover_at`, `halve_volume`, and LUT-accelerated conservative `occupancy` propagation.
+  - `shapes.rs`: `greedy_grid`, `greedy_boxes`, `exact_boxes`, `chunk_box_sparse`, adaptive-LOD `chunk_shapes` (`1/2/3/4/6/8 cm` within budget, exact voxel mass/COM/inertia), `merge_shapes` (parallel-axis inertia merge across chunk seams), `layer_shapes`.
+  - `materials.rs` & `palette.rs`: All **37 built-in materials** (`0..37`, frozen indices & exact physical/look/burn/fracture/flaw specs, English display names) + owned per-world `Palette` (no global mutable state; `define_look`, `define_paint`, `define_material`, `validate_layers` with English errors, JSON-serializable `PaletteState`, `PaletteMark`/`reset`, `cover_entries`).
+  - **Unit & TS-oracle parity tests:** **11/11 passed** (19/19 workspace total, 0 warnings), verifying exact bit-for-bit FNV-1a parity against `test-voxel-engine` on `subblock_mask`, `brick_normals` (`0x36bf53906b79e266`), `changed_blocks`, `halve_grid` cells (`0x2de4116e014bd117`) & coverage (`0x7b6ccfe40feb162b`), `chunk_shapes` (`cell=2`, `exact=20`, `shapes=12`, mass `2.96075`, COM `< 1e-12`), `vertical_hull` (`784` cols, `sum_hi=10986`), and all 37 built-in material IDs.
+  - **Regression & RLE speedup check (`tp-bench column`):** **0 differing voxels** across all 10 oracle columns; 4-byte word RLE pushed throughput up to **20,709 cols/s** (`dunes`, 0.44 ms/col 1T), **3,045 cols/s** (`monde` whole, 2.77 ms/col 1T), and **6,146 cols/s** (`monde` shallow, 1.36 ms/col 1T).
+
+**Next Steps:**
+- Sync with finalized web Phase 41 & 42 schemas, then implement **Phase 1.3–1.4** (`tp-scene` + `tp-sdk`: `voxel-scene/1` JSON loader, geometric/procedural generators, full terrain generator with shared `#[repr(C)]` GPU params, `gen-parity`).

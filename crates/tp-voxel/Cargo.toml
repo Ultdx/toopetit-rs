@@ -8,4 +8,9 @@ license.workspace = true
 bytemuck.workspace = true
 glam.workspace = true
 rustc-hash.workspace = true
+serde.workspace = true
+thiserror.workspace = true
 tp-math = { path = "../tp-math" }
+
+[dev-dependencies]
+serde_json.workspace = true
