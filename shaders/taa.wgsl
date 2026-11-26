@@ -1,0 +1,237 @@
+struct Params {
+  eye: vec4f, forward: vec4f, right: vec4f, up: vec4f, sky: vec4f, fogColor: vec4f, cursor: vec4f,
+  resolution: vec2f, fov: f32, time: f32, fogDensity: f32, farDistance: f32, depthNear: f32, depthFar: f32,
+  daylight: f32, treeSize: i32, selected: i32, view: i32, bulletCount: i32, smoothOn: i32, subblockOn: i32, lightCount: i32,
+  highlightOn: i32, beamDetail: f32, fogStart: f32, fogEnd: f32,
+  lightPos: array<vec4f, 16>, lightColor: array<vec4f, 16>,
+  bulletA: array<vec4f, 16>, bulletB: array<vec4f, 16>,
+  treeCorner: vec4f, treeGrid: vec4i, treeWrap: vec4i, treeDetail: f32, treeSmooth: i32, treeFrame: i32, treeFlags: i32, treeEye: vec4i, treeEyeFrac: vec4f,
+  sunDir: vec4f, sunColor: vec4f, skyLight: vec4f, lighting: vec4f, jitter: vec4f, horizon: vec4f, sun: vec4f, extra: vec4f,
+  prevEye: vec4f, prevForward: vec4f, prevRight: vec4f, prevUp: vec4f,
+  movers: array<vec4f, 8>, moverInfo: vec4f, bake: vec4f, image: vec4f, skyGridLo: vec4f, skyGridInfo: vec4f, skyGridWrap: vec4f, sunMapO: vec4f, sunMapU: vec4f, sunMapV: vec4f, sunMapL: vec4f, coarseLo: vec4f, coarseInfo: vec4f, coarseWrap: vec4f, sunFarO: vec4f, sunFarU: vec4f, sunFarV: vec4f, sunFarL: vec4f,
+  looksOn: vec4f, atmosphere: vec4f, scattering: vec4f, extras: vec4f, grids: vec4f, sunBoxU: vec4f, sunBoxV: vec4f, sunBoxes: array<vec4f, 8>,
+  clouds: vec4f, cloudDrift: vec4f, wind: vec4f, windPhase: vec4f, seaWind: vec4f, cloudGridAt: vec4f, cloudShape: vec4f, cloudTower: vec4f, cirrus: vec4f, front: vec4f, frontAt: vec4f, frontTo: vec4f, flash: vec4f, flashColor: vec4f, wet: vec4f, precipSky: vec4f, snowCover: vec4f, rainbow: vec4f, frontShape: vec4f, frontExtra: vec4f, frontRain: vec4f, frontCell: vec4f, frontTint: vec4f, towers: vec4f, cloudGrid: array<vec4f, 1024>,
+  entries: array<vec4f, 256>, looks: array<vec4f, 1024>,
+};
+// The palette (phase 20): an entry's look and matter, a look's colour.
+fn entryLook(m: i32) -> i32 { return i32(P.entries[m].x); }
+fn entryMatter(m: i32) -> i32 { return i32(P.entries[m].z); }
+fn lookColor(l: i32) -> vec3f { return P.looks[4 * l].xyz; }
+// The fog's colour seen along rd (phase 26.2): with the scene's scattering, lit toward the light (sun or moon) by the phase of
+// Henyey-Greenstein (scattering.x its share, scattering.y its anisotropy), so lighter and tinted toward a low sun.
+fn fogLight(rd: vec3f) -> vec3f {
+  if (P.scattering.x <= 0.0) { return P.fogColor.xyz; }
+  let g = P.scattering.y;
+  return P.fogColor.xyz + P.sunColor.xyz * P.scattering.x * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * dot(rd, P.sunDir.xyz), 1.5);
+}
+// Atmosphere (phase 26.2), for every pass that draws the scene (rays, water, lava, grains): c seen at t m along rd from the eye
+// (t < 0: the sky, no distance fog) through the fog of the view distance (linear from fogStart to fogEnd) or the indoor one
+// (exponential), and the scene's height fog: density atmosphere.z at atmosphere.x m, falling by exp(-atmosphere.y) per metre up,
+// its integral along the ray exact (to the end of the sky for t < 0). A scene without them: the fog of before.
+fn atmosphere(c: vec3f, rd: vec3f, t: f32) -> vec3f {
+  var amount = 0.0;
+  if (t >= 0.0) { amount = select(1.0 - exp(-t * P.fogDensity), smoothstep(P.fogStart, P.fogEnd, t), P.fogEnd > 0.0); }
+  let b = P.atmosphere.y;
+  if (b > 0.0) {
+    // (the density at the eye minus at the end, over b rd.y; the exponents bounded: a ray far down into the fog is all fog)
+    let s = select(t, 1e5, t < 0.0);
+    let e0 = exp(clamp(-b * (P.eye.y - P.atmosphere.x), -80.0, 80.0));
+    let e1 = exp(clamp(-b * (P.eye.y + rd.y * s - P.atmosphere.x), -80.0, 80.0));
+    let along = select((e0 - e1) / (b * rd.y), e0 * s, abs(b * rd.y * s) < 1e-4);
+    // (the sky: only toward its horizon, as skyColor mixes in the fog's colour; higher up its colour is already the atmosphere's,
+    // and the whole sky turned pale through a fog 50 m thick)
+    let haze = (1.0 - exp(-P.atmosphere.z * along)) * select(1.0, 1.0 - smoothstep(-0.02, 0.4, rd.y), t < 0.0);
+    amount = 1.0 - (1.0 - amount) * (1.0 - haze);
+  }
+  return mix(c, fogLight(rd), amount);
+}
+// The clouds' edge in their field for a cover of 0 to 1 (its values gather around 0.5), and the share of the front at a point (phase 32).
+fn cloudEdge(cover: f32) -> f32 { return mix(0.7, 0.24, cover); }
+// (how far behind the line of the front p is, m, its bend included; weather.ts: frontShare. P.frontShape: its length's middle, half its length (0: without
+// end), the fade at its ends, its bend; frontExtra.x the bend's wave number)
+fn frontLine(p: vec2f) -> f32 {
+  let across = dot(vec2f(-P.front.y, P.front.x), p);
+  let a = across * P.frontExtra.x;
+  return P.front.z - dot(P.front.xy, p) + P.frontShape.w * (sin(a) + 0.5 * sin(a * 2.3 + 1.7)) / 1.5;
+}
+// Where the ground holds water once it has rained long enough (0 to 1): a low noise of the place, the same for the ground and for the grass, which does not grow in it.
+fn puddleAt(p: vec2f) -> f32 {
+  let q = p * P.snowCover.z; // (the noise's period is about 10 m)
+  let low = 0.5 + 0.5 * sin(q.x * 0.61 + sin(q.y * 0.43) * 2.1) * sin(q.y * 0.53 + sin(q.x * 0.37) * 2.3) + 0.12 * sin(q.x * 2.7 + q.y * 1.9);
+  let c = P.snowCover.w; // (how much of the flat ground: 1, about a tenth)
+  return smoothstep(1.0 - 0.24 * c, 1.08 - 0.24 * c, low) * smoothstep(0.45, 0.9, P.wet.x) * min(c * 8.0, 1.0);
+}
+// What a lightning flash adds to a water's mirror at p along the reflected ray rv (P.frontExtra.w its gain, options.lightningWater): a wide glitter under it,
+// wherever it stands, seen in the image or not; weaker with the distance, as it lights the clouds.
+fn flashMirror(p: vec3f, rv: vec3f) -> vec3f {
+  if (P.flash.w <= 0.0 || P.clouds.w <= 0.0 || P.frontExtra.w <= 0.0) { return vec3f(0.0); }
+  let v = P.flash.xyz - p; let L = length(v);
+  return P.flashColor.xyz * (P.flash.w * P.frontExtra.w * exp(-L / P.flashColor.w) * pow(max(dot(rv, v / L), 0.0), 24.0));
+}
+// A front's storm cells at p: 1 in a core, 0 between two (P.frontCell.x their spacing; the same in JS, frontCell).
+fn frontCellAt(p: vec2f) -> f32 {
+  if (P.frontCell.x <= 0.0) { return 1.0; }
+  let a = dot(vec2f(-P.front.y, P.front.x), p) * 6.2831853 / P.frontCell.x; let b = frontLine(p) * 6.2831853 / P.frontCell.x;
+  return smoothstep(-0.3, 0.5, 0.6 * sin(a + 1.4 * sin(a * 0.37 + 1.1) + b * 0.3) + 0.4 * sin(a * 1.9 + 2.2 - b * 0.45));
+}
+fn cloudFront(p: vec2f) -> f32 {
+  if (P.front.w <= 0.0) { return 0.0; }
+  let d = frontLine(p);
+  var w = smoothstep(-P.frontAt.x, 0.0, d) * (1.0 - smoothstep(P.frontAt.y, P.frontAt.y + P.frontAt.z, d)) * P.front.w;
+  if (P.frontShape.y > 0.0) { w *= 1.0 - smoothstep(P.frontShape.y - P.frontShape.z, P.frontShape.y, abs(dot(vec2f(-P.front.y, P.front.x), p) - P.frontShape.x)); }
+  return w;
+}
+struct Prev { eye: vec4f, forward: vec4f, right: vec4f, up: vec4f, info: vec4f, size: vec4f };
+@group(0) @binding(0) var<uniform> P: Params;
+@group(0) @binding(1) var current: texture_2d<f32>;
+@group(0) @binding(2) var history: texture_2d<f32>;
+@group(0) @binding(3) var lin: sampler;
+@group(0) @binding(4) var<uniform> V: Prev;
+@group(0) @binding(5) var moved: texture_2d<f32>;
+@group(0) @binding(6) var objects: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}
+fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.299, 0.587, 0.114)); }
+// (phase 33.9) How still a pixel's point is on the screen, 1 still, 0 moving: the whole image when the eye has not moved (V.info.w under
+// 0.15), else the point's motion across the ray from the eye's, in pixels of the traced image, under V.size.w (options.slowPixels; 0: the
+// whole image only, as before). Walking, a point 60 m away moves a quarter of a pixel a frame: the jitter met its thin details one frame
+// in a few at the moving share, and the far edges flickered as the view moved. Never beside a moving object (stirred: one in the 3 x 3
+// around): its colour, accepted there by the neighbourhood's distances, would fade at the still share, a trail behind a runner.
+fn calm(rd: vec3f, dist: f32, stirred: bool) -> f32 {
+  if (V.size.w <= 0.0) { return select(0.0, 1.0, V.info.w < 0.15); }
+  if (stirred) { return 0.0; }
+  if (V.info.w < 0.15) { return 1.0; }
+  let e = P.eye.xyz - V.eye.xyz;
+  let px = length(e - rd * dot(e, rd)) / max(dist, 1e-3) * P.resolution.y / (2.0 * P.fov);
+  return 1.0 - smoothstep(0.5 * V.size.w, V.size.w, px);
+}
+// (the share of a still point: options.stillShare, V.size.z; while the eye moves, options.slowShare, V.eye.w, if set: a history kept at
+// 96 % and resampled at every frame of a motion softened the far crowns)
+fn stillShare() -> f32 { return select(V.size.z, V.eye.w, V.info.w >= 0.15 && V.eye.w > 0.0); }
+// A pixel of a moving object (phase 31), its point at rel from the eye: where it was from the previous eye (the planner's texels 8 and 9
+// of its object: rotated, then moved), w 1; w 0: a grain, or an object whose last pose is not known: no history.
+fn wasAt(q: vec2i, a: f32, rel: vec3f) -> vec4f {
+  let m = textureLoad(moved, q, 0);
+  if (m.w > -1.5 || abs(m.z + a) > 0.01 * abs(a) + 0.02) { return vec4f(0.0); }
+  let id = i32(m.x + 0.5) + 256 * i32(m.y + 0.5);
+  let T = textureLoad(objects, vec2i(9, id), 0);
+  if (T.w < 0.5) { return vec4f(0.0); }
+  let D = textureLoad(objects, vec2i(8, id), 0);
+  return vec4f(rel + 2.0 * cross(D.xyz, cross(D.xyz, rel) + D.w * rel) + T.xyz, 1.0);
+}
+// The history's colour at uv through a Catmull-Rom filter (5 bilinear taps): read bilinearly, the history was
+// resampled again at every frame of a motion and the image grew blurrier while the camera moved.
+fn sharpHistory(uv: vec2f) -> vec3f {
+  let size = vec2f(textureDimensions(history)); let sp = uv * size; let tp = floor(sp - 0.5) + 0.5; let f = sp - tp;
+  let w0 = f * (-0.5 + f * (1.0 - 0.5 * f)); let w1 = 1.0 + f * f * (-2.5 + 1.5 * f); let w2 = f * (0.5 + f * (2.0 - 1.5 * f)); let w3 = f * f * (-0.5 + 0.5 * f);
+  let w12 = w1 + w2; let t0 = (tp - 1.0) / size; let t3 = (tp + 2.0) / size; let t12 = (tp + w2 / w12) / size;
+  let r = textureSampleLevel(history, lin, vec2f(t12.x, t0.y), 0.0).rgb * (w12.x * w0.y) + textureSampleLevel(history, lin, vec2f(t0.x, t12.y), 0.0).rgb * (w0.x * w12.y)
+    + textureSampleLevel(history, lin, t12, 0.0).rgb * (w12.x * w12.y) + textureSampleLevel(history, lin, vec2f(t3.x, t12.y), 0.0).rgb * (w3.x * w12.y)
+    + textureSampleLevel(history, lin, vec2f(t12.x, t3.y), 0.0).rgb * (w12.x * w3.y);
+  return max(r / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y), vec3f(0.0));
+}
+@fragment fn fs(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let q = vec2i(position.xy); let size = vec2i(textureDimensions(current));
+  let c = textureLoad(current, q, 0);
+  if (P.view >= 3 || V.info.z == 0.0) { return c; }
+  // Where the previous camera saw this pixel's point.
+  let uv = vec2f(position.x / P.resolution.x, 1.0 - position.y / P.resolution.y);
+  let p = (uv * 2.0 - 1.0) * vec2f(P.resolution.x / P.resolution.y, 1.0);
+  let rd = normalize(P.forward.xyz + P.fov * (p.x * P.right.xyz + p.y * P.up.xyz));
+  let rel = rd * min(abs(c.a), 60000.0);
+  // (the eyes' difference first: added to a point beside it, a kilometre from the origin, it lost 0.1 mm, 0.2 pixel on a tool held at 0.3 m)
+  var d = (P.eye.xyz - V.eye.xyz) + rel;
+  // A grain (particle pass): this frame's colour (a history would blend it away or leave a trail). A moving object: where it was.
+  let moving = c.a < 0.0;
+  if (moving) { let w = wasAt(q, c.a, rel); if (w.w == 0.0) { return vec4f(c.rgb, -c.a); } d = w.xyz; }
+  // Neighbourhood of the pixel (3 × 3), in a compressed range (bright flashes do not dominate).
+  var lo = vec3f(1e9); var hi = vec3f(-1e9); var near = 1e9; var far = 0.0; var stirred = false; var thin = false;
+  for (var k = 0; k < 9; k++) {
+    let o = clamp(q + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), size - 1);
+    let s = textureLoad(current, o, 0); let w = s.rgb / (1.0 + luma(s.rgb));
+    lo = min(lo, w); hi = max(hi, w); near = min(near, abs(s.a)); far = max(far, abs(s.a)); stirred = stirred || s.a < 0.0;
+    if (V.forward.w > 0.5) { thin = thin || textureLoad(moved, o, 0).w < -2.5; }
+  }
+  let cc = c.rgb / (1.0 + luma(c.rgb));
+  let still = vec4f(c.rgb, abs(c.a));
+  let z = dot(d, V.forward.xyz);
+  if (z <= 1e-4) { return still; }
+  let hp = vec2f(dot(d, V.right.xyz) / (z * V.info.x * V.info.y), dot(d, V.up.xyz) / (z * V.info.x));
+  let huv = vec2f(hp.x * 0.5 + 0.5, 0.5 - hp.y * 0.5);
+  if (any(huv < vec2f(0.0)) || any(huv > vec2f(1.0))) { return still; }
+  let h = textureSampleLevel(history, lin, huv, 0.0);
+  // Something else there before (disocclusion): the distance from the previous eye is neither this
+  // pixel's nor within those around it (the jitter moves an edge's or a grazing pixel's point from one
+  // surface to the other: rejected, edges of leaves, branches and hills shimmered).
+  let expected = length(d);
+  let seen = abs(h.a - expected) < 0.04 * expected + 0.03 || (h.a > near * 0.96 - 0.03 && h.a < far * 1.04 + 0.03);
+  if (!seen) { return still; }
+  let hrgb = select(h.rgb, sharpHistory(huv), P.image.x > 0.0);
+  // (phase 34.2: thin matter's pixels and those beside them, calm: their history not clamped to this frame's neighbourhood, where the jitter
+  // left only one side of the thin cell, which made them flap)
+  let k = select(0.0, calm(rd, abs(c.a), stirred), V.size.z > 0.0);
+  let hc = select(clamp(hrgb / (1.0 + luma(hrgb)), lo, hi), hrgb / (1.0 + luma(hrgb)), thin && !stirred && k > 0.5);
+  // (what moves changes more from frame to frame: this frame's share as under a moving camera)
+  // (session 71: still, at most V.size.z, options.stillShare, as the reconstruction's; phase 33.9: still by the pixel's own motion, calm)
+  let blended = mix(hc, cc, select(mix(V.info.w, mix(V.info.w, min(V.info.w, stillShare()), smoothstep(4.0, 12.0, abs(c.a))), k), max(V.info.w, 0.2), moving));
+  return vec4f(blended / max(1.0 - luma(blended), 1e-3), abs(c.a));
+}
+// Temporal reconstruction (phase 29.8, options.reconstruct): the rays traced at a share of the canvas, the history at the canvas's
+// size (V.size). An output pixel takes this frame's samples near its centre (the 3 x 3 traced pixels around it, each sampled at its
+// centre plus the jitter), weighted by their distance in output pixels (a Gaussian close to a Blackman-Harris, as Unreal's TAAU), into
+// its history reprojected as by the TAA (Catmull-Rom, clamped to the colours of those samples, rejected by the distance); the more
+// weight landed near it this frame, the larger this frame's share. No history (disocclusion, a grain, a moving object): those samples.
+// (the output pixel's ray is made with the traced image's aspect, as the previous camera's: a still view reprojects onto itself)
+@fragment fn upscale(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  let size = vec2i(textureDimensions(current)); let rs = vec2f(size) / V.size.xy;
+  let at = position.xy * rs - P.jitter.xy; let k0 = vec2i(floor(at));
+  var lo = vec3f(1e9); var hi = vec3f(-1e9); var near = 1e9; var far = 0.0;
+  var sum = vec3f(0.0); var weight = 0.0; var best = -1.0; var c = vec4f(0.0); var cq = vec2i(0); var stirred = false; var thin = false;
+  for (var k = 0; k < 9; k++) {
+    let o = clamp(k0 + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), size - 1);
+    let s = textureLoad(current, o, 0); let w = s.rgb / (1.0 + luma(s.rgb));
+    lo = min(lo, w); hi = max(hi, w); near = min(near, abs(s.a)); far = max(far, abs(s.a)); stirred = stirred || s.a < 0.0;
+    if (V.forward.w > 0.5) { thin = thin || textureLoad(moved, o, 0).w < -2.5; }
+    let e = (vec2f(o) + 0.5 - at) / rs; let g = exp(-2.29 * dot(e, e));
+    sum += w * g; weight += g;
+    if (g > best) { best = g; c = s; cq = o; }
+  }
+  // (diagnostic views: the nearest sample as it is, its values are counts)
+  if (P.view >= 3) { return c; }
+  let cc = sum / max(weight, 1e-6);
+  let spatial = vec4f(cc / max(1.0 - luma(cc), 1e-3), abs(c.a));
+  if (V.info.z == 0.0) { return spatial; }
+  let uv = vec2f(position.x / V.size.x, 1.0 - position.y / V.size.y);
+  let p = (uv * 2.0 - 1.0) * vec2f(P.resolution.x / P.resolution.y, 1.0);
+  let rd = normalize(P.forward.xyz + P.fov * (p.x * P.right.xyz + p.y * P.up.xyz));
+  let rel = rd * min(abs(c.a), 60000.0);
+  // (the eyes' difference first: added to a point beside it, a kilometre from the origin, it lost 0.1 mm, 0.2 pixel on a tool held at 0.3 m)
+  var d = (P.eye.xyz - V.eye.xyz) + rel;
+  let moving = c.a < 0.0;
+  if (moving) { let w = wasAt(cq, c.a, rel); if (w.w == 0.0) { return spatial; } d = w.xyz; }
+  let z = dot(d, V.forward.xyz);
+  if (z <= 1e-4) { return spatial; }
+  let hp = vec2f(dot(d, V.right.xyz) / (z * V.info.x * V.info.y), dot(d, V.up.xyz) / (z * V.info.x));
+  let huv = vec2f(hp.x * 0.5 + 0.5, 0.5 - hp.y * 0.5);
+  if (any(huv < vec2f(0.0)) || any(huv > vec2f(1.0))) { return spatial; }
+  let h = textureSampleLevel(history, lin, huv, 0.0);
+  let expected = length(d);
+  let seen = abs(h.a - expected) < 0.04 * expected + 0.03 || (h.a > near * 0.96 - 0.03 && h.a < far * 1.04 + 0.03);
+  if (!seen) { return spatial; }
+  let hrgb = select(h.rgb, sharpHistory(huv), P.image.x > 0.0);
+  // (this frame's share: the TAA's times the weight landed here over its mean, 1.37 for samples one output pixel apart, 1.37 rs.x rs.y
+  // for samples 1 / rs output pixels apart)
+  // (session 71: still, the camera and the point, beyond 4 to 12 m, at most V.size.z, options.stillShare; 0: 0.5 as before. A detail thinner
+  // than a pixel is met by the jitter one frame in a few: at a tenth of each frame, the far crowns and edges flickered on a still view; near,
+  // the leaves in the wind keep their share)
+  // (phase 33.9: still by the pixel's own motion, calm: walking, what is far keeps the still share)
+  let still = V.size.z > 0.0 && !moving;
+  let k = select(0.0, calm(rd, abs(c.a), stirred), still);
+  // (phase 34.2: thin matter's pixels, calm: the history not clamped, as the TAA's)
+  let unclamped = thin && !stirred && k > 0.5;
+  let hc = select(clamp(hrgb / (1.0 + luma(hrgb)), lo, hi), hrgb / (1.0 + luma(hrgb)), unclamped);
+  let share = min(mix(0.5, mix(0.5, stillShare(), smoothstep(4.0, 12.0, abs(c.a))), k), select(mix(V.info.w, 0.1, k), max(V.info.w, 0.2), moving) * weight / (1.372 * rs.x * rs.y));
+  let blended = mix(hc, cc, share);
+  return vec4f(blended / max(1.0 - luma(blended), 1e-3), abs(c.a));
+}

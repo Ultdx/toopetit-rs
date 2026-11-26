@@ -1,0 +1,44 @@
+# AGENTS.md — `toopetit-rs`
+
+Guide for contributors and coding agents working on the native Rust rewrite of **toopetit**.
+
+> **Keep this file under 15 KB.** Detailed subsystem specs live in `docs/architecture/`. Session logs live in `CAPTAINS_LOG.md` (archived every ~15 sessions into `docs/log-archive/`).
+
+## Before Starting & Before Finishing
+- **Start:** Read `IMPLEMENTATION_PLAN.md` (roadmap & contracts) and the latest entries of `CAPTAINS_LOG.md`.
+- **End:** Run `cargo test --workspace` and relevant `tp-bench` checks, record measured A-B-A-B results (and any discarded paths) in `CAPTAINS_LOG.md`.
+
+## Reference Oracle
+- `C:\Development\Projects\test-voxel-engine` is the frozen/reference TypeScript+WebGPU oracle for `voxel-scene/1` scenes, voxel hashes, physics traces, and visual comparisons. Do not modify it from `toopetit-rs` tasks.
+
+## Architecture & Dependency Rules
+- **Language:** Everything in this repository — code, comments, identifiers, CLI flags, UI, docs, and `CAPTAINS_LOG.md` — is written in **English** only.
+- **Strict crate DAG:** Games (`games/*`) depend on engine crates; core crates (`tp-math`, `tp-voxel`, `tp-scene`, `tp-physics`, `tp-world`) **never** depend on `wgpu`, `winit`, or `egui`.
+- **No heavyweight ECS** in the engine core: use spatial structs, `slotmap` / generational integer handles, contiguous brick slabs, and `rayon`.
+- **Single volumetric format:** `16³` voxel bricks (`VOXEL = 0.01 m`, `BRICK = 16`, `CHUNK = 64`), uniform bricks with zero cell storage, `2³` octahedral normals (`1024 B/brick`), `4³` occupancy masks (`u64`), continuous per-pixel LOD brick tree.
+- **Zero-mirror threading:** Simulation owns copy-on-write brick slabs (`Arc` + atomic revision); renderer reads versioned slabs directly into GPU staging rings.
+- **No string lookups in hot loops:** Resolve string IDs once at scene load or external boundaries.
+- **Precision:** World positions & camera eye in `f64` (`glam::DVec3`); floating-origin `f32` (64 m steps) in `rapier3d`; camera-relative `f32` in shaders.
+- **Cross-platform:** Windows (Vulkan/DX12), macOS (Metal), Linux (Vulkan). Gate optional GPU features (`SUBGROUP`, `TEXTURE_BINDING_ARRAY`) behind runtime capability checks.
+
+## Commands
+```bash
+cargo check --workspace
+cargo test --workspace
+cargo run --release -p tp-bench -- shaders
+cargo run --release -p tp-bench -- column
+cargo run --release -p tp-bench -- ragdoll --count=16,32
+```
+
+## Critical Invariants (Do Not Break)
+1. `Params` stays a **`< 64 KB` uniform buffer** (never a storage buffer: +12% GPU regression).
+2. Closed caves stay **dark from frame 1** (`worldSky` voxel-attached light; unknown = dark).
+3. `view` compute uses **`8×8` row-major tiles** with per-tile nearest object bound.
+4. Static matter stays **outside Rapier's broadphase** (`StaticMatter` + `VoxelContacts`).
+5. Intact terrain slopes use **relief gradient normals** (with `RELIEF_BEND` guard) so ragdolls sleep reliably.
+6. Actor self-collision disabled within 3 cm (`gluedParts`), `ACTOR_SIDE = 4` points per box side, `guard_half_turns` for spherical joints near 180°.
+7. Island searches treat unloaded column borders as **unknown/held** (never air) and traverse loaded neighbors.
+8. Granular sand uses an **8-voxel repose base**, respects static objects, and deposits onto dynamic bodies.
+9. Shallow water tile sleep checks **both depth change AND non-zero flux**.
+10. All gameplay rules live in `StepRules` so local play and `tp-server` execute identically.
+11. Every performance change is measured A-B-A-B on an idle CPU/GPU; revert if no measurable gain.

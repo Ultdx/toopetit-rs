@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/tp-math",
+  "crates/tp-voxel",
+  "tools/tp-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+bytemuck = { version = "1.22", features = ["derive"] }
+glam = { version = "0.34", features = ["bytemuck", "serde"] }
+naga = { version = "29", features = ["wgsl-in"] }
+rapier3d = { version = "0.36", features = ["parallel", "simd8"] }
+rayon = "1.10"
+rustc-hash = "2.1"
+wgpu = "29"
+
+[profile.dev]
+opt-level = 1
+
+# Keep heavy math/physics/GPU dependencies fast even in debug builds.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"

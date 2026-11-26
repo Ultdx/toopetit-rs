@@ -1,0 +1,57 @@
+# `toopetit-rs` — Captain's Log
+
+Full native Rust rewrite of **toopetit** (Windows / macOS / Linux, English only).
+Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rules: [`AGENTS.md`](AGENTS.md).
+
+- **Reference machine:** AMD Ryzen 7 5700X (16 logical threads), NVIDIA GeForce RTX 2070 (Vulkan, driver 610.88), Windows.
+- **Golden TS oracle:** `C:\Development\Projects\test-voxel-engine` (Node 22.23.4).
+
+---
+
+## Baseline Reference Table (25–26/11/2026)
+
+| Benchmark | TS Oracle (Node 22.23, 1T) | Rust Native (1T) | Rust Native (Rayon 16T) | Speedup vs TS |
+| --- | --- | --- | --- | --- |
+| `column` — `dunes` whole (400 cols) | 1.56–1.68 ms/col | **0.46–0.47 ms/col** | **0.05–0.06 ms/col** (17,892–19,135 cols/s) | **3.5× (1T) / ~30× (16T)** |
+| `column` — `monde` whole, 3D caves (200 cols) | 10.07–10.48 ms/col | **2.80–2.83 ms/col** | **0.36 ms/col** (2,759–2,792 cols/s) | **3.6× (1T) / ~28× (16T)** |
+| `column` — `monde` shallow (200 cols) | 5.16–5.22 ms/col | **1.40–1.43 ms/col** | **0.18–0.20 ms/col** (5,047–5,679 cols/s) | **3.65× (1T) / ~28× (16T)** |
+| `ragdoll` — 16 active (`2d` drive, `rapier3d 0.36` `simd8`) | p50 15.56 / p99 26.19 ms (`contacts` 7.45, `rapier` 6.27, `rules` 0.57) | p50 **7.12** / p99 **9.84 ms** (`contacts` 3.27, `rapier` 3.84, `rules` 0.06) | p50 **4.56** / p99 **6.70** / max **6.91 ms** (`contacts` 0.86, `rapier` 3.70, `rules` 0.05) | **3.4× p50 / 3.9× p99** *(at 2.7× higher reads/fighter)* |
+| `ragdoll` — 32 active (`2d` drive, `rapier3d 0.36` `simd8`) | p50 22.87 / p99 32.15 / max 43.06 ms (`contacts` 9.91, `rapier` 9.23, `rules` 1.02) | p50 **8.60** / p99 **11.49 ms** (`contacts` 2.67, `rapier` 5.63, `rules` 0.12) | p50 **5.63** / p99 **8.42** / max **10.07 ms** (`contacts` 0.45, `rapier` 5.09, `rules` 0.12) | **4.1× p50 / 3.8× p99 / 22× contacts** |
+| `ragdoll` — 64 active (`2d` drive, `rapier3d 0.36` `simd8`) | *(not real-time in TS)* | p50 **14.26** / p99 **17.73 ms** | p50 **8.58** / p99 **11.71** / max **12.72 ms** (`contacts` 0.99, `rapier` 7.52, `rules` 0.22) | **100% steps < 13 ms (60 Hz @ 64 fighters)** |
+
+---
+
+## Sessions
+
+### Session 0 — 25–26/11/2026 : Phase 0 Complete (Toolchain, Workspace, CI, WGSL Validation & PoC Benchmarks)
+
+**Completed:**
+- **0.0 Toolchain & Workspace:**
+  - Installed `rustup` with `rustc 1.100.0` / `cargo 1.100.0` (`stable-x86_64-pc-windows-msvc`, linked against existing VS 2022 BuildTools MSVC `14.44.35207`).
+  - Initialized Git repository, Cargo workspace (`crates/tp-math`, `crates/tp-voxel`, `tools/tp-bench`), `IMPLEMENTATION_PLAN.md`, lean `AGENTS.md`, `CAPTAINS_LOG.md`, and cross-platform CI (`.github/workflows/ci.yml` for Windows, macOS, Linux).
+  - Unit tests (`cargo test --workspace`): **5/5 passed** (`Mulberry32`, `GradientNoise3`, `Brick` RLE round-trip, `4³` occupancy bitmask, octahedral normal encoding).
+- **0.1 WGSL Validation (`tp-bench shaders`):**
+  - Extracted **35 runtime-evaluated WGSL shader modules** from `test-voxel-engine/src/adapters/webgpu/` into `shaders/`.
+  - **Chrome Tint vs `naga` compatibility catch:** `sky_grid.wgsl` and `sky_grid_objects.wgsl` called `workgroupUniformLoad(&gu)` directly on `var<workgroup> gu: atomic<u32>`. Strict WGSL / `naga` forbids `workgroupUniformLoad` on atomics; fixed in 3 lines (`workgroupBarrier(); if (li == 0u) { gu_val = atomicLoad(&gu); } let whole = workgroupUniformLoad(&gu_val);`).
+  - **Result:** **35/35 passed `naga` validation (163.5 ms)** and **35/35 compiled cleanly on native RTX 2070 Vulkan (155.9 ms)**.
+  - **Native `wgpu` limits verified on RTX 2070 (Vulkan, driver 610.88):**
+    - `max_sampled_textures_per_shader_stage`: **1,048,576** (browser WebGPU baseline: 16)
+    - `max_storage_buffers_per_shader_stage`: **1,048,576** (browser WebGPU baseline: 8)
+    - `max_uniform_buffer_binding_size`: **65,536 bytes** (`Params` `< 64 KB` invariant still applies)
+    - `SUBGROUP = true`, `TEXTURE_BINDING_ARRAY = true`, `TIMESTAMP_QUERY = true`, `FLOAT32_FILTERABLE = true`.
+- **0.2 Column Generation PoC (`tp-bench column`):**
+  - Implemented `dunes` (transverse dunes, ripples, Giza pyramid) and `monde` (hills, ridged mountains, steep rock, soil, 3D quadratic B-spline cheese+spaghetti caves with 32³/16³/8³ lattice pruning and separable B-spline passes) with full brick classification and RLE packing.
+  - **Bit-for-bit oracle parity:** **0 differing voxels** across all 10 reference columns (5 `dunes` + 5 `monde`, ~16.7 million voxels total).
+  - **Performance:** **3.5–3.65× faster single-threaded** vs Node V8, and **2,853–5,715 cols/s** (`monde` with caves) / **19,061 cols/s** (`dunes`) across 16 Rayon threads — exceeding full `demo-charge` peak demand (~1,300 cols/s) with headroom to spare.
+- **0.3 Active Ragdoll PoC (`tp-bench ragdoll`):**
+  - Implemented concrete voxel arena (`64×192×64` brick columns + perimeter walls + low wall + block), `StaticMatter` voxel lookup/raycast/normal gradient, `ACTOR_SIDE = 4` contact points (`1,078 pts/fighter`), and 11-part motorized humanoid ragdolls (`rapier3d 0.23.1`, `simd-stable` + `parallel`).
+  - **Performance (parallel):**
+    - **16 fighters:** p50 **3.95 ms**, p99 **5.59 ms**, max **6.26 ms** (vs TS p50 15.56 / p99 26.19 ms — even while performing 9,494 reads/fighter vs TS's 3,251).
+    - **32 fighters:** p50 **3.99 ms**, p99 **6.01 ms**, max **7.20 ms** (vs TS p50 22.87 / p99 32.15 ms at ~1,825 vs ~1,855 reads/fighter).
+    - **64 fighters:** p50 **6.98 ms**, p99 **11.85 ms**, max **12.99 ms** (`contacts` 1.16 ms, `rapier` 5.75 ms, `rules` 0.25 ms — 100% of ticks under 13 ms!).
+
+- **0.4 Dependency Upgrade & A-B Verification (`wgpu 29.0.4`, `naga 29.0.4`, `rapier3d 0.36.1`, `glam 0.34.3`):**
+  - Upgraded from initial Phase 0 pins (`wgpu 25`, `rapier3d 0.23`, `glam 0.30`) to clean 2026 releases (`wgpu 29.0.4`, `naga 29.0.4`, `rapier3d 0.36.1`, `glam 0.34.3`). `rapier3d 0.36` now uses `glamx` (`Vec3`/`Quat`/`Pose`) natively instead of `nalgebra` in public APIs.
+  - **Discarded:** `wgpu 30.0.2` — upstream `wgpu-hal 30.0.2` fails to compile on Windows DX12 (`windows 0.62` vs `gpu-allocator 0.28.0`'s `windows 0.58` mismatch on `ID3D12Device`/`ID3D12Heap`). Pinned to `wgpu 29.0.4` + `naga 29.0.4` (compiles cleanly on Windows Vulkan + DX12; **35/35 WGSL shaders pass `naga` in 183.3 ms and Vulkan shader creation in 174.9 ms**).
+  - **A-B Measured (`rapier3d 0.36.1` `simd8` vs default):** `simd8` cut 64-fighter p99 in half (**11.71 ms / max 12.72 ms** vs **25.63 ms / max 55.17 ms** without `simd8`), and 32-fighter p99 from **16.38 ms** → **8.42 ms**. Kept `features = ["parallel", "simd8"]`.
+  - **Phase 0 Verdict: GREENLIGHT & COMMITTED.** Ready for **Phase 1.1–1.2** (`tp-math` + `tp-voxel` full foundations).
