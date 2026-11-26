@@ -19,11 +19,17 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
 - **Zero-mirror threading:** Simulation owns copy-on-write brick slabs (`Arc` + atomic revision); renderer reads versioned slabs directly into GPU staging rings.
 - **No string lookups in hot loops:** Resolve string IDs once at scene load or external boundaries.
 - **Precision:** World positions & camera eye in `f64` (`glam::DVec3`); floating-origin `f32` (64 m steps) in `rapier3d`; camera-relative `f32` in shaders.
-- **Cross-platform:** Windows (Vulkan/DX12), macOS (Metal), Linux (Vulkan). Gate optional GPU features (`SUBGROUP`, `TEXTURE_BINDING_ARRAY`) behind runtime capability checks.
+- **Cross-platform:** Windows (Vulkan/DX12), macOS (Metal), Linux (Vulkan). Gate optional GPU features (`SUBGROUP`, `TEXTURE_BINDING_ARRAY`, `TIMESTAMP_QUERY`) behind runtime capability checks.
+- **Web-readiness (`wasm32` + WebGPU):**
+  - Keep core crates (`tp-math`, `tp-voxel`, `tp-scene`, `tp-physics`, `tp-world`, game `StepRules`) 100% OS-agnostic (no `std::fs`, `rusqlite`, `notify`, `quinn`).
+  - Use `web_time::Instant` (never `std::time::Instant`) in shared core/render timing code.
+  - Isolate disk/network I/O behind `AssetSource`, `ChunkStore`, and `NetTransport` traits.
+  - Keep `tp-render`'s default bind-group layouts within Browser WebGPU limits (`≤ 8` storage buffers, `≤ 16` sampled textures per stage, `< 64 KB` uniform `Params`), and never block the main/UI thread on simulation locks.
 
 ## Commands
 ```bash
 cargo check --workspace
+cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel
 cargo test --workspace
 cargo run --release -p tp-bench -- shaders
 cargo run --release -p tp-bench -- column

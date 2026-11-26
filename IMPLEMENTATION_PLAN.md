@@ -68,12 +68,12 @@ Measured on the reference machine (**Ryzen 7 5700X, RTX 2070, 1080p**) in altern
 
 | Domain | Crate(s) | Notes & Cross-Platform Policy |
 | --- | --- | --- |
-| **Graphics & Compute** | `wgpu` + `naga` + `bytemuck` | Vulkan (Windows/Linux), DX12 fallback (Windows), Metal (macOS). Consumes `.wgsl` directly. |
-| **Shader modules & Hot-Reload** | `.wgsl` files + lightweight `#include`/`#ifdef` preprocessor + `notify` | Replaces TS regex `swapText`/`replace`; live pipeline rebuild on file save (keeps old pipeline on syntax error). |
-| **Windowing & Input** | `winit` (+ `gilrs` optional) | Raw mouse delta / cursor grab for FPS, fullscreen, HiDPI across Windows, macOS, Linux (Wayland + X11). |
+| **Graphics & Compute** | `wgpu` (29+) + `naga` (29+) + `bytemuck` | Vulkan (Windows/Linux), DX12 fallback (Windows), Metal (macOS), WebGPU (future `wasm32`). Consumes `.wgsl` directly. |
+| **Shader modules & Hot-Reload** | `.wgsl` files + lightweight `#include`/`#ifdef` preprocessor + `notify` | Replaces TS regex `swapText`/`replace`; live pipeline rebuild on file save (keeps old pipeline on syntax error). Native-only adapter behind `AssetSource`. |
+| **Windowing & Input** | `winit` (+ `gilrs` optional) | Raw mouse delta / cursor grab for FPS, fullscreen, HiDPI across Windows, macOS, Linux (Wayland + X11), and `<canvas>` on Web. |
 | **UI / HUD / Panels** | `egui` + `egui-wgpu` + `egui-winit` | Renders HUD, hotbar, pause menu, scene selector, Weather Panel, Image Settings, and F3 telemetry as the final `wgpu` pass. |
-| **Rigid-Body Physics** | `rapier3d` (`simd-stable`, `parallel`) | Latest `rapier3d` (0.22+/0.23+) with floating-origin shifting (integer 64 m steps) for 14×14 km precision. |
-| **Math** | `glam` (`bytemuck`, `serde`) | **`DVec3` (`f64`)** for world positions, camera eye, terrain/streaming bounds; **`Vec3`/`Quat`/`Mat4` (`f32`)** for camera-relative GPU & local-origin physics. |
+| **Rigid-Body Physics** | `rapier3d` (0.36+, `parallel`, `simd8` on native) | Native `glamx` math types with floating-origin shifting (integer 64 m steps) for 14×14 km precision. |
+| **Math & Time** | `glam` (0.34+, `bytemuck`, `serde`), `web-time` | **`DVec3` (`f64`)** for world positions, camera eye, terrain/streaming bounds; **`Vec3`/`Quat`/`Mat4` (`f32`)** for camera-relative GPU & local-origin physics; `web-time` for cross-platform `Instant`. |
 | **Parallelism** | `rayon`, `crossbeam-channel`, `parking_lot` | `rayon` for intra-tick parallelism & chunk gen; bounded lock-free channels between Sim, Water, Gen, and Render threads. |
 | **Data & Handles** | `slotmap`, `rustc-hash` (`FxHashMap`), `smallvec`, `bitflags` | Integer/generational handles (`ObjectId`, `ColumnKey(i32, i32)`, `BrickKey`) everywhere — zero string-keyed maps in hot loops. |
 | **Scenes & Assets** | `serde`, `serde_json`, `gltf`, `image`, `ufbx` (or custom FBX) | 100% compatible with `voxel-scene/1`, prefabs, libraries, and Phase 42 procedural + image PBR textures. |
@@ -82,10 +82,15 @@ Measured on the reference machine (**Ryzen 7 5700X, RTX 2070, 1080p**) in altern
 | **Audio** | `kira` | Spatial 3D sound, cave reverb, dynamic ambient loops (wind, rain, sea, fire), footsteps, impacts, explosions. |
 | **Profiling & Logging** | `tracing`, `tracing-subscriber`, optional `tracy-client` | Zero-cost span instrumentation for CPU ticks + `wgpu` timestamp queries for GPU passes. |
 
-### Cross-Platform & Fast-Build Guardrails
-- **GitHub Actions CI from Phase 0:** Run `cargo check --workspace`, `cargo test --workspace`, and `tp-bench --check-shaders` (`naga` WGSL validation) on `windows-latest`, `macos-latest`, and `ubuntu-latest` on every push.
+### Cross-Platform, Web-Readiness (`wasm32`) & Fast-Build Guardrails
+- **GitHub Actions CI from Phase 0:** Run `cargo check --workspace`, `cargo test --workspace`, `tp-bench shaders --naga-only`, and a **`wasm32-unknown-unknown` check on OS-agnostic core crates** on `windows-latest`, `macos-latest`, and `ubuntu-latest` on every push.
 - **macOS Metal checkpoint:** Test the live `wgpu` renderer on Apple Silicon Metal right at the end of **Phase 2** before Phases 3–5 build on top.
-- **Portable GPU baseline:** Baseline passes require only portable Vulkan/DX12/Metal features; gate `SUBGROUP` / `TEXTURE_BINDING_ARRAY` / `PUSH_CONSTANTS` behind runtime `Adapter::features()` checks.
+- **Future Web Export (`wasm32` + WebGPU) Guardrails** *(keeps a later Web build fast and ~95% shared with zero architectural rewrite)*:
+  1. **OS-agnostic core crates:** `tp-math`, `tp-voxel`, `tp-scene`, `tp-physics`, `tp-world`, and game `StepRules` never depend on `std::fs`, `rusqlite`, `notify`, `quinn`, or OS threads directly.
+  2. **Portable clock:** Use `web_time::Instant` instead of `std::time::Instant` in any timing code shared across core/render crates (`std::time::Instant` panics on `wasm32`; `web-time` is zero-cost on native).
+  3. **Trait-isolated I/O:** Keep `AssetSource` (`std::fs` + `notify` vs `fetch`), `ChunkStore` (`rusqlite` vs OPFS/IndexedDB), and `NetTransport` (`quinn` vs WebTransport/WebSocket) behind traits in adapter modules.
+  4. **Browser WebGPU baseline bind-group layout:** Keep `tp-render`'s default pipeline within Browser WebGPU baseline limits (**≤ 8 storage buffers, ≤ 16 sampled textures per shader stage, `< 64 KB` uniform `Params`**); gate native-only accelerations (`SUBGROUP`, `TEXTURE_BINDING_ARRAY`, `PUSH_CONSTANTS`, `TIMESTAMP_QUERY`, large buffer limits) behind runtime `Adapter::features()` / `Adapter::limits()` checks.
+  5. **Non-blocking main/UI thread:** Never block the render/main thread on simulation locks or `Atomics.wait` — always consume lock-free / non-blocking snapshots so a Web Worker simulation drops in cleanly.
 - **Fast dev builds (`.cargo/config.toml` & `Cargo.toml`):** `lld-link` (Windows), `mold`/`lld` (Linux), `ld_prime` (macOS), and `[profile.dev.package."*"] opt-level = 3` so debug builds run at playable FPS with 1–3 s incremental compiles.
 
 ---
