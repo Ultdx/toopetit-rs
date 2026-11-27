@@ -37,4 +37,4 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Check OS-agnostic core crates for wasm32
-        run: cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel
+        run: cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-sdk

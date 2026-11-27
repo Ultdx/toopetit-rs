@@ -27,9 +27,9 @@ pub use brick::{
 pub use materials::{
     BUILT_IN, BlendMode, BurnSpec, CrumbleSpec, EntryRef, FacingRamp, FlawCracksSpec,
     FlawLeanSpec, FlawPitsSpec, FlawSettings, FlawStainsSpec, FlawWornSpec, FractureSpec,
-    GranularSpec, HeightRamp, ImprintSpec, LAYER_MOST, LAYER_OCTAVES, LayerMask, LayerNoise,
-    LayerRefRamp, LayerScale, Look, LookLayer, MAX_ENTRIES, MAX_LOOKS, Material, Ramp,
-    ScalarOrRange, builtin_materials_and_looks, validate_layers,
+    GranularSpec, HeightRamp, ImprintSpec, LAYER_MOST, LAYER_OCTAVES, LayerBasis, LayerMask,
+    LayerNoise, LayerRefRamp, LayerScale, Look, LookLayer, LookSurface, MAX_ENTRIES, MAX_LOOKS,
+    Material, Ramp, ScalarOrRange, builtin_materials_and_looks, validate_layers, validate_surface,
 };
 pub use normals::{
     BrickBefore, NORMAL_BYTES, SURFACE_NORMAL_BYTES, brick_normals, changed_blocks, decode_normal,
@@ -509,37 +509,117 @@ mod tests {
             Err(PaletteError::PaintOnAir)
         ));
 
-        // Layer validation checks.
+        // Layer & surface validation checks (including Phase 42.1 & 42.2 fields).
         assert!(validate_layers(&[LookLayer {
             noise: LayerNoise::Fractal,
+            basis: Some(LayerBasis::Gradient),
             scale: LayerScale::Uniform(0.2),
             octaves: None,
             warp: None,
-            color: None,
-            amount: None,
+            color: Some([0.3, 0.25, 0.2]),
+            amount: Some(0.6),
+            low: Some([0.1, 0.08, 0.06]),
+            low_amount: Some(0.4),
             edge: None,
             edge_shade: None,
+            edge_warp: None,
+            edge_vary: None,
+            crevice: Some(0.5),
             roughness: None,
             seed: None,
             bump: None,
             mask: None,
         }])
         .is_ok());
+        // `basis` invalid for Cells; `edge_warp` valid for Cells.
         assert!(validate_layers(&[LookLayer {
             noise: LayerNoise::Cells,
-            scale: LayerScale::Uniform(0.0),
+            basis: Some(LayerBasis::Gradient),
+            scale: LayerScale::Uniform(0.5),
             octaves: None,
             warp: None,
             color: None,
             amount: None,
-            edge: None,
-            edge_shade: None,
+            low: None,
+            low_amount: None,
+            edge: Some(0.1),
+            edge_shade: Some(0.5),
+            edge_warp: Some(0.2),
+            edge_vary: Some(0.3),
+            crevice: Some(0.4),
             roughness: None,
             seed: None,
             bump: None,
             mask: None,
         }])
         .is_err());
+        assert!(validate_layers(&[LookLayer {
+            noise: LayerNoise::Cells,
+            basis: None,
+            scale: LayerScale::Uniform(0.5),
+            octaves: None,
+            warp: None,
+            color: None,
+            amount: None,
+            low: None,
+            low_amount: None,
+            edge: Some(0.1),
+            edge_shade: Some(0.5),
+            edge_warp: Some(0.2),
+            edge_vary: Some(0.3),
+            crevice: Some(0.4),
+            roughness: None,
+            seed: None,
+            bump: None,
+            mask: None,
+        }])
+        .is_ok());
+        // `lowAmount` without `low` is invalid; `edgeWarp` on Fractal is invalid.
+        assert!(validate_layers(&[LookLayer {
+            noise: LayerNoise::Fractal,
+            basis: None,
+            scale: LayerScale::Uniform(0.5),
+            octaves: None,
+            warp: None,
+            color: None,
+            amount: None,
+            low: None,
+            low_amount: Some(0.5),
+            edge: None,
+            edge_shade: None,
+            edge_warp: None,
+            edge_vary: None,
+            crevice: None,
+            roughness: None,
+            seed: None,
+            bump: None,
+            mask: None,
+        }])
+        .is_err());
+        assert!(validate_layers(&[LookLayer {
+            noise: LayerNoise::Cells,
+            basis: None,
+            scale: LayerScale::Uniform(0.0),
+            octaves: None,
+            warp: None,
+            color: None,
+            amount: None,
+            low: None,
+            low_amount: None,
+            edge: None,
+            edge_shade: None,
+            edge_warp: None,
+            edge_vary: None,
+            crevice: None,
+            roughness: None,
+            seed: None,
+            bump: None,
+            mask: None,
+        }])
+        .is_err());
+        assert!(validate_surface(&LookSurface { size: 4.0 }).is_ok());
+        assert!(validate_surface(&LookSurface { size: 0.1 }).is_err());
+        assert!(validate_surface(&LookSurface { size: 65.0 }).is_err());
 
         // Custom material inheriting from `snow` + state sync into a fresh Palette.
         let custom = p

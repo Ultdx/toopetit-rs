@@ -3,6 +3,8 @@ resolver = "2"
 members = [
   "crates/tp-math",
   "crates/tp-voxel",
+  "crates/tp-scene",
+  "crates/tp-sdk",
   "tools/tp-bench",
 ]
 

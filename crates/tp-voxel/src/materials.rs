@@ -73,7 +73,7 @@ pub struct FractureSpec {
 }
 
 /// Scalar or `[min, max]` range used by procedural flaw settings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ScalarOrRange {
     Scalar(f64),
@@ -170,6 +170,30 @@ pub enum LayerNoise {
     Cells,
 }
 
+/// Underlying noise basis for `fractal` and `ridged` pattern layers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LayerBasis {
+    Value,
+    Gradient,
+}
+
+/// Baked tile specification for a look's pattern layers (`materials.ts:LookSurface`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookSurface {
+    /// Tile side length in metres (`0.25..=64.0`).
+    pub size: f64,
+}
+
+/// Validate a look's baked surface tile specification (`materials.ts:surfaceProblem`).
+pub fn validate_surface(surface: &LookSurface) -> Result<(), String> {
+    if !surface.size.is_finite() || surface.size < 0.25 || surface.size > 64.0 {
+        return Err("surface.size: expected value in 0.25..=64 m".into());
+    }
+    Ok(())
+}
+
 /// Scale of a pattern layer in metres (uniform scalar or per-axis `[x, y, z]`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -237,6 +261,8 @@ pub struct LayerMask {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LookLayer {
     pub noise: LayerNoise,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<LayerBasis>,
     pub scale: LayerScale,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub octaves: Option<u32>,
@@ -247,9 +273,19 @@ pub struct LookLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_amount: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge_shade: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_warp: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_vary: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crevice: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roughness: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,6 +328,8 @@ pub struct Look {
     pub blend: Option<BlendMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<Vec<LookLayer>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<LookSurface>,
 }
 
 impl Look {
@@ -310,6 +348,7 @@ impl Look {
             && self.outline == other.outline
             && self.blend == other.blend
             && self.layers == other.layers
+            && self.surface == other.surface
     }
 }
 
@@ -391,6 +430,8 @@ pub struct Material {
     pub intensity: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<Vec<LookLayer>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<LookSurface>,
     /// Physical matter index (its own index for base materials; `26` for built-in paints).
     pub matter: u8,
     /// Visual look index.
@@ -415,6 +456,7 @@ impl Material {
             outline: self.outline,
             blend: self.blend.clone(),
             layers: self.layers.clone(),
+            surface: self.surface,
         }
     }
 
@@ -433,6 +475,7 @@ impl Material {
         self.outline = look.outline;
         self.blend = look.blend.clone();
         self.layers = look.layers.clone();
+        self.surface = look.surface;
     }
 
     fn base(id: &str, name: &str, color: [f64; 3], density: f64, strength: f64, hardness: f64) -> Self {
@@ -476,6 +519,7 @@ impl Material {
             emission: None,
             intensity: None,
             layers: None,
+            surface: None,
             matter: 0,
             look: 0,
         }
@@ -520,14 +564,30 @@ pub fn validate_layers(layers: &[LookLayer]) -> Result<(), String> {
                 return Err(format!("{w}.warp: expected value in 0..=100 m"));
             }
         }
+        if l.basis.is_some() && l.noise == LayerNoise::Cells {
+            return Err(format!("{w}.basis: only valid for `fractal` or `ridged`"));
+        }
         if let Some(col) = l.color {
             if !col.iter().all(|&v| fin(v, 0.0, 64.0)) {
                 return Err(format!("{w}.color: expected [r, g, b] in 0..=64"));
             }
         }
+        if let Some(low) = l.low {
+            if !low.iter().all(|&v| fin(v, 0.0, 64.0)) {
+                return Err(format!("{w}.low: expected [r, g, b] in 0..=64"));
+            }
+        }
         if let Some(amt) = l.amount {
             if !fin(amt, 0.0, 4.0) {
                 return Err(format!("{w}.amount: expected value in 0..=4"));
+            }
+        }
+        if let Some(la) = l.low_amount {
+            if !fin(la, 0.0, 4.0) {
+                return Err(format!("{w}.lowAmount: expected value in 0..=4"));
+            }
+            if l.low.is_none() {
+                return Err(format!("{w}.lowAmount: requires `low`"));
             }
         }
         if let Some(edge) = l.edge {
@@ -538,6 +598,27 @@ pub fn validate_layers(layers: &[LookLayer]) -> Result<(), String> {
         if let Some(es) = l.edge_shade {
             if !fin(es, 0.0, 1.0) {
                 return Err(format!("{w}.edgeShade: expected value in 0..=1"));
+            }
+        }
+        if let Some(ew) = l.edge_warp {
+            if !fin(ew, 0.0, 1.0) {
+                return Err(format!("{w}.edgeWarp: expected value in 0..=1"));
+            }
+            if l.noise != LayerNoise::Cells {
+                return Err(format!("{w}.edgeWarp: only valid for `cells`"));
+            }
+        }
+        if let Some(ev) = l.edge_vary {
+            if !fin(ev, 0.0, 1.0) {
+                return Err(format!("{w}.edgeVary: expected value in 0..=1"));
+            }
+            if l.noise != LayerNoise::Cells {
+                return Err(format!("{w}.edgeVary: only valid for `cells`"));
+            }
+        }
+        if let Some(cr) = l.crevice {
+            if !fin(cr, 0.0, 1.0) {
+                return Err(format!("{w}.crevice: expected value in 0..=1"));
             }
         }
         if let Some(r) = l.roughness {

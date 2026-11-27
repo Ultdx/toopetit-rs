@@ -80,3 +80,24 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 
 **Next Steps:**
 - Sync with finalized web Phase 41 & 42 schemas, then implement **Phase 1.3–1.4** (`tp-scene` + `tp-sdk`: `voxel-scene/1` JSON loader, geometric/procedural generators, full terrain generator with shared `#[repr(C)]` GPU params, `gen-parity`).
+
+---
+
+### Session 2 — 27/11/2026 : Phase 1.3 (`tp-scene`) & Phase 1.4 (`tp-sdk`) Complete (Phase 1 Core Gate Sealed)
+
+**Completed:**
+- **Phase 42 `tp-voxel` sync:** Added `LayerBasis`, `LookSurface` (`surface.size` in `0.25..=64.0 m` with `validate_surface`), the 6 Phase 42 `LookLayer` texture/height-blending fields, `Palette::material_index<'a>` + `len()`, and `Copy` on `ScalarOrRange`.
+- **1.3 `crates/tp-scene` (21 modules — OS-agnostic core, `FsAssetSource` gated to non-`wasm32`):**
+  - `asset.rs`, `error.rs`, `format.rs`, `loader.rs`: `AssetSource` trait + `MemoryAssetSource`/`FsAssetSource`, full `voxel-scene/1` JSON schema (`SceneDescription`, `PrefabLibrary`, `SceneLookSpec`, `EnvironmentSpec`, `TerrainSpec`, `SceneWater`, `ResolvedGrids`), library imports & palette resolution, `validate_scene`/`validate_terrain`, `build_scene_objects` (`relativeTo`, `attachTo`, `placeOn`, `placement`, `voxelOverrides`), exact FNV-1a `scene_fingerprint`.
+  - `prefab.rs`, `geometry.rs`, `curves.rs`, `fields.rs`, `tiling.rs`: Geometric parts prefabs, full `voxel-object` v1 CSG/SDF compiler (`CompiledGeometry`, sweeps, loft, repeat, twist, masonry, tiling & procedural flaws, exact `classify`/`fill`).
+  - `procedural.rs`, `heightmap.rs`, `zones.rs`, `relief_curves.rs`, `inclusions.rs`, `craters.rs`, `scatter.rs`: All built-in generators (`solid`, `superellipsoid`, `vase`, `pot`, `wire`, `tiledFloor`, `panelledWall`, `litCeiling`, `plant`, Phase 42 parametric conifer/broadleaf `tree` with crown frond anchors, and full `terrain` with heightmaps, biomes/zones, relief curves, rivers/levees, 3D B-spline caves, inclusions, craters, shared `#[repr(C)]` GPU structs `GpuZoneHead`/`GpuSurfaceRule`/`GpuRiverSegment`, Phase 41 projected canopy coverage, and Phase 42 contextual/child `scatter` rules).
+  - `style.rs`, `tufts.rs`, `fronds.rs`, `splat.rs`: Phase 38/42 style presets, multi-species grass tuft density/height grids, GPU foliage frond anchors & atlas baker data, and toroidal splat-map definitions.
+- **1.4 `crates/tp-sdk` (7 modules — 100% OS-agnostic, zero `std::time::Instant`):**
+  - `units.rs`, `frames.rs`, `anchors.rs`, `source.rs`, `bounds.rs`, `report.rs`: Unit conversion, `Pose` transforms, brick-classified `VoxelSource`/`Matter`, best-first `source_bounds`/`volume_bounds`/`generator_bounds`, `center_of_mass`, `footprint`, `document_anchors`/`mate_pose`/`attach_gap`, and structured `voxel-report/1` diagnostics (`report_document`, `report_object`, `report_scene_objects` with English messages and suggested fixes).
+- **Phase 1 Core Verification:**
+  - `cargo test --workspace`: **29/29 passed, 0 warnings** (`tp-math` 8, `tp-voxel` 11, `tp-scene` 6, `tp-sdk` 4).
+  - **Exact oracle parity:** `lab` scene voxel fingerprint == **`aeb5e64f`** (bit-for-bit match against TS `tests/scene-fingerprint.mjs`); **all 26 engine scenes + `monde`, `demo`, `demo-charge` (29/29 total)** load and validate cleanly; `dunes` column & brick-tree node generation verified; `tp-sdk` `generator_bounds` matches brute-force scan and `mate_pose` hits `< 1e-12` distance gap / `180°` axes / `0°` ups.
+  - **Web-readiness gate:** `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-sdk` **passed (0 errors, 0 warnings)**; updated `.github/workflows/ci.yml` `wasm-core-check` accordingly.
+
+**Next Steps:**
+- **Phase 2:** Refresh `shaders/` from finalized Phase 42 TS WebGPU modules (validate 100% through `naga 29` + Vulkan), build `crates/tp-render` (`wgpu 29` headless + windowed renderer, `PassTimer`, hot-reload, brick-tree LOD, GPU `terrain_gen` + `tp-bench gen-parity`, Phase 42 `pbr-bake`/`surface`/`foliage`/`tufts`/SSCS, lighting/atmosphere/fluids/post), and `crates/tp-app` (`winit` + `egui` playable viewer + `tp-bench gpu`).

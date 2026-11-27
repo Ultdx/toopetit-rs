@@ -1,0 +1,858 @@
+//! Scene format `voxel-scene/1` data structures (`scene-format.ts` parity).
+//!
+//! Pure data definitions serialized from JSON scenes. All JSON field names and built-in enum
+//! identifiers match the golden reference scenes verbatim so existing `.json` scenes load directly.
+
+use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tp_voxel::LookSpec;
+
+use crate::fronds::FoliageLook;
+use crate::geometry::ObjectDocument;
+use crate::prefab::PartsPrefab;
+use crate::splat::SplatLook;
+use crate::style::StyleChoice;
+use crate::tufts::TuftLook;
+
+/// Canonical scene format identifier.
+pub const SCENE_FORMAT: &str = "voxel-scene/1";
+
+/// Parameters of a named generator.
+pub type GeneratorParams = serde_json::Map<String, Value>;
+
+/// Generator reference in an object, terrain, scatter rule, or generator prefab.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratorSpec {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub params: GeneratorParams,
+}
+
+/// Phase 41.6 named generator prefab (`{ generator: { type, params }, size: [x, y, z] }`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratorPrefab {
+    pub generator: GeneratorSpec,
+    pub size: [i32; 3],
+}
+
+/// A prefab entry in `scene.prefabs` or an imported prefab library.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Prefab {
+    /// Procedural `voxel-object` v1 document.
+    Document(Box<ObjectDocument>),
+    /// Phase 41.6 named generator + voxel size (e.g. tree archetypes).
+    Generator(GeneratorPrefab),
+    /// Geometric list of box/cylinder/cone/sphere/wedge parts.
+    Parts(PartsPrefab),
+}
+
+impl Prefab {
+    pub fn as_document(&self) -> Option<&ObjectDocument> {
+        match self {
+            Prefab::Document(doc) => Some(doc),
+            _ => None,
+        }
+    }
+
+    pub fn is_document(&self) -> bool {
+        matches!(self, Prefab::Document(_))
+    }
+
+    pub fn is_generator(&self) -> bool {
+        matches!(self, Prefab::Generator(_))
+    }
+}
+
+/// Rigid-body / static / soft / kinematic simulation mode of a scene object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum ObjectMode {
+    #[default]
+    Rigid,
+    Static,
+    Soft,
+    Kinematic,
+}
+
+impl ObjectMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ObjectMode::Rigid => "RIGID",
+            ObjectMode::Static => "STATIC",
+            ObjectMode::Soft => "SOFT",
+            ObjectMode::Kinematic => "KINEMATIC",
+        }
+    }
+}
+
+/// Surface sampling strategy for `placeOn`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaceMode {
+    #[default]
+    Highest,
+    Lowest,
+    Centre,
+}
+
+/// Overlap resolution strategy for `placeOn`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    #[default]
+    Overlay,
+    Replace,
+    Preserve,
+}
+
+/// Physics settings on an object, terrain, or scatter rule.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicsSettings {
+    #[serde(default)]
+    pub box_budget: Option<u32>,
+}
+
+/// Anchor attachment specification (`attachTo`, Phase 21).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachToSpec {
+    pub object: String,
+    pub anchor: String,
+    pub at: String,
+}
+
+/// A scene object specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneObject {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub mode: Option<ObjectMode>,
+    #[serde(default)]
+    pub material: Option<String>,
+    #[serde(default)]
+    pub generator: Option<GeneratorSpec>,
+    #[serde(default)]
+    pub prefab: Option<String>,
+    #[serde(default)]
+    pub dims: Option<[i32; 3]>,
+    pub position: [f64; 3],
+    #[serde(default)]
+    pub rotation: Option<[f64; 4]>,
+    #[serde(default)]
+    pub yaw: Option<f64>,
+    #[serde(default)]
+    pub scale: Option<f64>,
+    #[serde(default)]
+    pub density_scale: Option<f64>,
+    #[serde(default)]
+    pub smooth: Option<bool>,
+    #[serde(default)]
+    pub structure: Option<bool>,
+    #[serde(default)]
+    pub physics: Option<PhysicsSettings>,
+    #[serde(default)]
+    pub place_on: Option<String>,
+    #[serde(default)]
+    pub place_mode: Option<PlaceMode>,
+    #[serde(default)]
+    pub sink: Option<f64>,
+    #[serde(default)]
+    pub placement: Option<Placement>,
+    #[serde(default)]
+    pub relative_to: Option<String>,
+    #[serde(default)]
+    pub regional: Option<bool>,
+    #[serde(default)]
+    pub motion: Option<Value>,
+    #[serde(default)]
+    pub vehicle: Option<Value>,
+    #[serde(default)]
+    pub velocity: Option<[f64; 3]>,
+    #[serde(default)]
+    pub attach_to: Option<AttachToSpec>,
+}
+
+/// Fine-level alternate design of a scatter rule (Phase 42.6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FineRuleSpec {
+    #[serde(default)]
+    pub prefab: Option<String>,
+    #[serde(default)]
+    pub generator: Option<GeneratorSpec>,
+}
+
+/// Clumping noise parameters for a scatter rule (Phase 42.7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClusterSpec {
+    pub scale: f64,
+    #[serde(default)]
+    pub threshold: Option<f64>,
+    #[serde(default)]
+    pub power: Option<f64>,
+}
+
+/// Child scatter rule placed around instances of another rule (Phase 42.7).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AroundSpec {
+    pub rule: String,
+    pub radius: [f64; 2],
+}
+
+/// Deterministic terrain scatter rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScatterRule {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub generator: Option<GeneratorSpec>,
+    #[serde(default)]
+    pub prefab: Option<String>,
+    #[serde(default)]
+    pub dims: Option<[i32; 3]>,
+    #[serde(default)]
+    pub material: Option<String>,
+    #[serde(default)]
+    pub density: f64,
+    #[serde(default)]
+    pub variants: Option<u32>,
+    #[serde(default)]
+    pub yaw: Option<f64>,
+    #[serde(default)]
+    pub place_mode: Option<PlaceMode>,
+    #[serde(default)]
+    pub sink: Option<f64>,
+    #[serde(default)]
+    pub below: Option<f64>,
+    #[serde(default)]
+    pub above: Option<f64>,
+    #[serde(default)]
+    pub zone: Option<String>,
+    #[serde(default)]
+    pub outside: Option<String>,
+    #[serde(default)]
+    pub smooth: Option<bool>,
+    #[serde(default)]
+    pub scale: Option<f64>,
+    #[serde(default)]
+    pub physics: Option<PhysicsSettings>,
+    #[serde(default)]
+    pub decor: Option<bool>,
+    #[serde(default)]
+    pub points: Option<Vec<Vec<f64>>>,
+    #[serde(default)]
+    pub fine: Option<FineRuleSpec>,
+    #[serde(default)]
+    pub slope: Option<[f64; 2]>,
+    #[serde(default)]
+    pub on: Option<Vec<String>>,
+    #[serde(default)]
+    pub cluster: Option<ClusterSpec>,
+    #[serde(default)]
+    pub around: Option<AroundSpec>,
+}
+
+/// Clearing where no scattered instances are placed (Phase 29).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Clearing {
+    #[serde(default)]
+    pub path: Option<Vec<Vec<f64>>>,
+    #[serde(default)]
+    pub width: Option<f64>,
+    #[serde(default)]
+    pub r#loop: Option<bool>,
+    #[serde(default, rename = "box")]
+    pub aabb: Option<[f64; 4]>,
+}
+
+/// Terrain vertical block stack settings.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerrainBlocks {
+    #[serde(default)]
+    pub depth: Option<i32>,
+    #[serde(default)]
+    pub headroom: Option<i32>,
+    #[serde(default)]
+    pub below: Option<i32>,
+}
+
+/// Legacy v3 band window settings.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerrainBand {
+    #[serde(default)]
+    pub depth: Option<i32>,
+    #[serde(default)]
+    pub headroom: Option<i32>,
+}
+
+/// Terrain column extent `[min, max)`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerrainExtent {
+    pub min: [i32; 2],
+    pub max: [i32; 2],
+}
+
+/// Terrain streaming parameters.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerrainStream {
+    #[serde(default)]
+    pub radius: Option<f64>,
+    #[serde(default)]
+    pub margin: Option<f64>,
+    #[serde(default)]
+    pub render: Option<f64>,
+    #[serde(default)]
+    pub keep_circuit: Option<f64>,
+    #[serde(default)]
+    pub circuit: Option<f64>,
+}
+
+/// Brick-tree LOD configuration for terrain.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerrainTree {
+    #[serde(default)]
+    pub root_level: Option<u32>,
+    #[serde(default)]
+    pub roots: Option<[i32; 3]>,
+    #[serde(default)]
+    pub detail: Option<f64>,
+    #[serde(default)]
+    pub near: Option<f64>,
+}
+
+/// Binary terrain grids loaded by `load_scene` (`heightmap.file` and `zones[].grid.file`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ResolvedGrids {
+    pub heightmap: Option<Vec<f32>>,
+    pub zone_grids: FxHashMap<String, Vec<u8>>,
+}
+
+/// Streamed terrain specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerrainSpec {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub material: Option<String>,
+    #[serde(default)]
+    pub smooth: Option<bool>,
+    pub generator: GeneratorSpec,
+    #[serde(default)]
+    pub physics: Option<PhysicsSettings>,
+    pub origin: [f64; 3],
+    pub height: i32,
+    #[serde(default)]
+    pub blocks: Option<TerrainBlocks>,
+    #[serde(default)]
+    pub extent: Option<TerrainExtent>,
+    #[serde(default)]
+    pub stream: Option<TerrainStream>,
+    #[serde(default)]
+    pub tree: Option<TerrainTree>,
+    #[serde(default)]
+    pub band: Option<TerrainBand>,
+    #[serde(default)]
+    pub lod: Option<Value>,
+    #[serde(default)]
+    pub scatter: Option<Vec<ScatterRule>>,
+    #[serde(default)]
+    pub scatter_scale: Option<f64>,
+    #[serde(default)]
+    pub clearings: Option<Vec<Clearing>>,
+    #[serde(default)]
+    pub scatter_thin: Option<u32>,
+    #[serde(default)]
+    pub scatter_cover: Option<u32>,
+    #[serde(default)]
+    pub scatter_cover_least: Option<u32>,
+    #[serde(default)]
+    pub scatter_cover_cells: Option<u32>,
+    #[serde(default)]
+    pub scatter_cover_core: Option<f64>,
+    #[serde(default)]
+    pub scatter_memory: Option<f64>,
+    #[serde(skip)]
+    pub resolved_grids: ResolvedGrids,
+}
+
+/// Structural attachment between two scene objects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneAttachment {
+    pub a: String,
+    pub b: String,
+    #[serde(default)]
+    pub strength: Option<f64>,
+    #[serde(default)]
+    pub area: Option<f64>,
+    #[serde(default)]
+    pub support_a: Option<[f64; 3]>,
+    #[serde(default)]
+    pub support_b: Option<[f64; 3]>,
+}
+
+/// Owned serializable look reference or inline definition (`scene.palette[].look`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SceneLookSpec {
+    Id(String),
+    Index(u8),
+    Inline(tp_voxel::LookDraft),
+}
+
+impl SceneLookSpec {
+    pub fn as_look_spec(&self) -> LookSpec<'_> {
+        match self {
+            SceneLookSpec::Id(s) => LookSpec::Id(s.as_str()),
+            SceneLookSpec::Index(i) => LookSpec::Index(*i),
+            SceneLookSpec::Inline(d) => LookSpec::Inline(d.clone()),
+        }
+    }
+}
+
+/// Inline palette entry definition (`scene.palette[]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScenePaintEntry {
+    pub id: String,
+    pub matter: String,
+    pub look: SceneLookSpec,
+}
+
+/// Entry in `scene.palette`: either a library reference string or an inline paint definition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ScenePaletteItem {
+    Ref(String),
+    Inline(ScenePaintEntry),
+}
+
+/// Scene water configuration (Phase 18/23/27/30h).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneWater {
+    #[serde(default)]
+    pub sea: Option<SeaSpec>,
+    #[serde(default)]
+    pub lakes: Option<Vec<LakeSpec>>,
+    #[serde(default)]
+    pub cell: Option<f64>,
+    #[serde(default)]
+    pub manning: Option<f64>,
+    #[serde(default)]
+    pub infiltration: Option<f64>,
+    #[serde(default)]
+    pub sources: Option<Vec<WaterSourceSpec>>,
+    #[serde(default)]
+    pub drains: Option<Vec<WaterDrainSpec>>,
+    #[serde(default)]
+    pub rivers: Option<Vec<WaterRiverSpec>>,
+    #[serde(default)]
+    pub lava: Option<LavaSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeaSpec {
+    pub level: f64,
+    #[serde(default)]
+    pub point: Option<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LakeSpec {
+    pub point: [f64; 2],
+    pub level: f64,
+    #[serde(default)]
+    pub inflow: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaterSourceSpec {
+    pub point: Vec<f64>,
+    #[serde(default)]
+    pub depth: Option<f64>,
+    #[serde(default)]
+    pub seconds: Option<f64>,
+    #[serde(default)]
+    pub rate: Option<f64>,
+    #[serde(default)]
+    pub jet: Option<Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaterDrainSpec {
+    pub point: [f64; 2],
+    #[serde(default)]
+    pub rate: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaterRiverSpec {
+    #[serde(default)]
+    pub river: Option<usize>,
+    #[serde(default)]
+    pub depth: Option<f64>,
+    #[serde(default)]
+    pub rate: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LavaSpec {
+    #[serde(default)]
+    pub cell: Option<f64>,
+    #[serde(default)]
+    pub damping: Option<f64>,
+    #[serde(default, rename = "yield")]
+    pub yield_stress: Option<f64>,
+    #[serde(default)]
+    pub cool: Option<f64>,
+    #[serde(default)]
+    pub sources: Option<Vec<WaterSourceSpec>>,
+}
+
+/// Particle fluid volume attached to a container object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneFluid {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub object: String,
+    #[serde(default)]
+    pub min: Option<[f64; 3]>,
+    #[serde(default)]
+    pub max: Option<[f64; 3]>,
+    #[serde(default)]
+    pub cylinder: Option<FluidCylinder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FluidCylinder {
+    pub center: Vec<f64>,
+    pub radius: f64,
+}
+
+/// Target of a camera view: either an object ID or a world point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ViewTarget {
+    Object(String),
+    Point([f64; 3]),
+}
+
+/// Named camera viewpoint in a scene.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneView {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub accent: Option<String>,
+    pub target: ViewTarget,
+    #[serde(default)]
+    pub distance: Option<f64>,
+    #[serde(default)]
+    pub yaw: Option<f64>,
+    #[serde(default)]
+    pub pitch: Option<f64>,
+}
+
+/// Interactive action exposed by a scene.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneAction {
+    pub label: String,
+    pub command: Value,
+    #[serde(default)]
+    pub toast: Option<String>,
+}
+
+/// Orbit camera initial state.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraSpec {
+    pub target: [f64; 3],
+    pub distance: f64,
+    pub yaw: f64,
+    pub pitch: f64,
+    #[serde(default)]
+    pub max_distance: Option<f64>,
+}
+
+/// Walk-mode starting eye.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WalkSpec {
+    pub eye: [f64; 3],
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// Player spawn point.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerSpec {
+    pub spawn: [f64; 3],
+}
+
+/// `environment.smooth` union (`bool | number | "all"`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SmoothSpec {
+    Bool(bool),
+    Level(u32),
+    Mode(String),
+}
+
+/// `environment.colorBlend` union (`bool | "matter"`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ColorBlendSpec {
+    Bool(bool),
+    Mode(String),
+}
+
+/// `environment.grass` union (`bool` | Phase 42.4 `TuftLook` | legacy grass settings).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GrassSpec {
+    Bool(bool),
+    Tufts(Box<TuftLook>),
+    Legacy(Value),
+}
+
+/// `environment.splat` union (`bool` | `SplatLook`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SplatSpec {
+    Bool(bool),
+    Custom(Box<SplatLook>),
+}
+
+/// Scene environment and rendering settings.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentSpec {
+    #[serde(default)]
+    pub sky: Option<[f64; 3]>,
+    #[serde(default)]
+    pub fog: Option<[f64; 3]>,
+    #[serde(default)]
+    pub fog_density: Option<f64>,
+    #[serde(default)]
+    pub far_distance: Option<f64>,
+    #[serde(default)]
+    pub view_distance: Option<f64>,
+    #[serde(default)]
+    pub fog_start: Option<f64>,
+    #[serde(default)]
+    pub smooth: Option<SmoothSpec>,
+    #[serde(default)]
+    pub smooth_planes: Option<bool>,
+    #[serde(default)]
+    pub fog_height: Option<f64>,
+    #[serde(default)]
+    pub fog_falloff: Option<f64>,
+    #[serde(default)]
+    pub fog_height_density: Option<f64>,
+    #[serde(default)]
+    pub scatter: Option<f64>,
+    #[serde(default)]
+    pub scatter_g: Option<f64>,
+    #[serde(default)]
+    pub haze: Option<f64>,
+    #[serde(default)]
+    pub weather: Option<Value>,
+    #[serde(default)]
+    pub grass: Option<GrassSpec>,
+    #[serde(default)]
+    pub foliage: Option<FoliageLook>,
+    #[serde(default)]
+    pub variation: Option<f64>,
+    #[serde(default)]
+    pub splat: Option<SplatSpec>,
+    #[serde(default)]
+    pub style: Option<StyleChoice>,
+    #[serde(default)]
+    pub color_blend: Option<ColorBlendSpec>,
+    #[serde(default)]
+    pub sun_map_world: Option<f64>,
+    #[serde(flatten)]
+    pub extra: FxHashMap<String, Value>,
+}
+
+/// World-level physics and fracture settings.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldSettings {
+    #[serde(default)]
+    pub kill_depth: Option<f64>,
+    #[serde(default)]
+    pub fragment_budget: Option<u32>,
+    #[serde(default)]
+    pub piece_boxes: Option<u32>,
+    #[serde(default)]
+    pub fracture_pieces: Option<u32>,
+    #[serde(default)]
+    pub fracture_bodies: Option<u32>,
+    #[serde(default)]
+    pub fracture_chunks: Option<u32>,
+    #[serde(default)]
+    pub blast_pieces: Option<u32>,
+    #[serde(default)]
+    pub blast_bodies: Option<u32>,
+    #[serde(default)]
+    pub crater_lean: Option<f64>,
+    #[serde(default)]
+    pub knock_spin: Option<f64>,
+    #[serde(default)]
+    pub speed_most: Option<f64>,
+    #[serde(default)]
+    pub spin_most: Option<f64>,
+    #[serde(default)]
+    pub regional_islands: Option<u32>,
+    #[serde(default)]
+    pub island_step: Option<f64>,
+    #[serde(default)]
+    pub regional_fractures: Option<u32>,
+    #[serde(default)]
+    pub blast_split: Option<u32>,
+    #[serde(default)]
+    pub fracture_boxes: Option<u32>,
+    #[serde(default)]
+    pub structure: Option<Value>,
+    #[serde(default)]
+    pub bounds: Option<Value>,
+    #[serde(default)]
+    pub settle: Option<Value>,
+    #[serde(default)]
+    pub granular: Option<bool>,
+}
+
+fn deserialize_opt_detail<'de, D>(de: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(de)?;
+    match val {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        // Tolerates legacy indexed char maps (e.g. demo.json's `{ "0": "D", ... }`).
+        Some(Value::Object(map)) => {
+            let mut pairs: Vec<(usize, String)> = map
+                .into_iter()
+                .filter_map(|(k, v)| Some((k.parse::<usize>().ok()?, v.as_str()?.to_string())))
+                .collect();
+            pairs.sort_by_key(|(i, _)| *i);
+            let joined: String = pairs.into_iter().map(|(_, s)| s).collect();
+            Ok(Some(joined))
+        }
+        Some(other) => Ok(Some(other.to_string())),
+    }
+}
+
+/// Complete `voxel-scene/1` description.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneDescription {
+    pub format: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_opt_detail")]
+    pub detail: Option<String>,
+    pub seed: i32,
+    #[serde(default)]
+    pub imports: Option<Vec<String>>,
+    #[serde(default)]
+    pub prefabs: FxHashMap<String, Prefab>,
+    #[serde(default)]
+    pub world: Option<WorldSettings>,
+    #[serde(default)]
+    pub environment: Option<EnvironmentSpec>,
+    #[serde(default)]
+    pub camera: Option<CameraSpec>,
+    #[serde(default)]
+    pub walk: Option<WalkSpec>,
+    #[serde(default)]
+    pub player: Option<PlayerSpec>,
+    #[serde(default)]
+    pub terrain: Option<TerrainSpec>,
+    pub objects: Vec<SceneObject>,
+    #[serde(default)]
+    pub attachments: Option<Vec<SceneAttachment>>,
+    #[serde(default)]
+    pub joints: Option<Vec<Value>>,
+    #[serde(default)]
+    pub palette: Option<Vec<ScenePaletteItem>>,
+    #[serde(default)]
+    pub fluids: Option<Vec<SceneFluid>>,
+    #[serde(default)]
+    pub water: Option<SceneWater>,
+    #[serde(default)]
+    pub models: Option<Vec<Value>>,
+    #[serde(default)]
+    pub actors: Option<Vec<Value>>,
+    #[serde(default)]
+    pub views: Option<Vec<SceneView>>,
+    #[serde(default)]
+    pub actions: Option<Vec<SceneAction>>,
+}
+
+/// Imported prefab & palette library (`scenes/prefabs/*.json`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrefabLibrary {
+    #[serde(default)]
+    pub prefabs: FxHashMap<String, Prefab>,
+    #[serde(default)]
+    pub palette: Vec<ScenePaintEntry>,
+}
+
+/// Entry of `scenes/index.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+}

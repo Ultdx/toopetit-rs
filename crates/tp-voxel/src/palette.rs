@@ -9,8 +9,8 @@ use thiserror::Error;
 
 use crate::materials::{
     BUILT_IN, BlendMode, BurnSpec, CrumbleSpec, FlawSettings, FractureSpec, GranularSpec,
-    ImprintSpec, Look, LookLayer, MAX_ENTRIES, MAX_LOOKS, Material, builtin_materials_and_looks,
-    validate_layers,
+    ImprintSpec, Look, LookLayer, LookSurface, MAX_ENTRIES, MAX_LOOKS, Material,
+    builtin_materials_and_looks, validate_layers, validate_surface,
 };
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -53,6 +53,12 @@ pub enum MaterialRef<'a> {
 impl<'a> From<&'a str> for MaterialRef<'a> {
     fn from(s: &'a str) -> Self {
         MaterialRef::Id(s)
+    }
+}
+
+impl<'a> From<&'a String> for MaterialRef<'a> {
+    fn from(s: &'a String) -> Self {
+        MaterialRef::Id(s.as_str())
     }
 }
 
@@ -120,6 +126,8 @@ pub struct LookDraft {
     pub blend: Option<BlendMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<Vec<LookLayer>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<LookSurface>,
 }
 
 impl LookDraft {
@@ -147,6 +155,7 @@ impl LookDraft {
             outline: self.outline,
             blend: self.blend,
             layers: self.layers,
+            surface: self.surface,
         }
     }
 }
@@ -234,6 +243,8 @@ pub struct MaterialDraft {
     pub intensity: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layers: Option<Vec<LookLayer>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<LookSurface>,
 }
 
 /// Serializable delta beyond the 37 built-in entries, for saves and network sync.
@@ -294,6 +305,16 @@ impl Palette {
     }
 
     #[inline]
+    pub fn len(&self) -> usize {
+        self.materials.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.materials.is_empty()
+    }
+
+    #[inline]
     pub fn looks(&self) -> &[Look] {
         &self.looks
     }
@@ -328,7 +349,7 @@ impl Palette {
     }
 
     /// Resolve a material ID or numeric index to its palette byte (`0..=255`).
-    pub fn material_index(&self, r: impl Into<MaterialRef<'static>>) -> Result<u8, PaletteError> {
+    pub fn material_index<'a>(&self, r: impl Into<MaterialRef<'a>>) -> Result<u8, PaletteError> {
         self.material_index_ref(r.into())
     }
 
@@ -391,6 +412,14 @@ impl Palette {
                 }
                 if let Some(ref layers) = draft.layers {
                     if let Err(reason) = validate_layers(layers) {
+                        return Err(PaletteError::InvalidLook {
+                            id: id_label,
+                            reason,
+                        });
+                    }
+                }
+                if let Some(ref surface) = draft.surface {
+                    if let Err(reason) = validate_surface(surface) {
                         return Err(PaletteError::InvalidLook {
                             id: id_label,
                             reason,
@@ -533,6 +562,7 @@ impl Palette {
                 emission: None,
                 intensity: None,
                 layers: None,
+                surface: None,
                 matter: 0,
                 look: 0,
             }
@@ -577,6 +607,7 @@ impl Palette {
         if spec.emission.is_some() { m.emission = spec.emission; }
         if spec.intensity.is_some() { m.intensity = spec.intensity; }
         if spec.layers.is_some() { m.layers = spec.layers; }
+        if spec.surface.is_some() { m.surface = spec.surface; }
 
         if !m.color.iter().all(|v| v.is_finite()) {
             return Err(PaletteError::InvalidMaterial {
@@ -598,6 +629,11 @@ impl Palette {
         }
         if let Some(ref layers) = m.layers {
             if let Err(reason) = validate_layers(layers) {
+                return Err(PaletteError::InvalidMaterial { id: m.id, reason });
+            }
+        }
+        if let Some(ref surface) = m.surface {
+            if let Err(reason) = validate_surface(surface) {
                 return Err(PaletteError::InvalidMaterial { id: m.id, reason });
             }
         }
@@ -703,6 +739,7 @@ impl Palette {
                 outline: l.outline,
                 blend: l.blend.clone(),
                 layers: l.layers.clone(),
+                surface: l.surface,
             };
             let assigned = self.define_look(LookSpec::Inline(draft))?;
             if assigned as usize != *i {
