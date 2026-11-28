@@ -1,0 +1,1706 @@
+//! High-level `wgpu 29` voxel renderer orchestrating the complete Phase 42 frame graph:
+//!
+//! 1. **Brick auxiliary passes**: GPU normals, smooth surface plane fit, contact AO (`lighting.rs`)
+//! 2. **Shadow cascades**: 2-cascade sun shadow maps (`sun_map_far.wgsl`)
+//! 3. **3D light grids**: toroidal fine (`160×96×160`) + coarse (`128×40×128`) sky/torch propagation
+//!    (`sky_grid.wgsl`) + half-resolution sunlight color bounce (`bounce.wgsl`)
+//! 4. **Beams**: `8×8` tile empty-space acceleration (`beam.wgsl`)
+//! 5. **Primary visibility**: `8×8` compute tile raytracer (`view_tile_compute.wgsl`) + `Depth32Float`
+//!    depth copy (`view_depth.wgsl`)
+//! 6. **Phase 42.2/42.3 surface tiles**: baked `512×512` seamless PBR triplanar/hex/splat pass (`tiles.wgsl`)
+//! 7. **Shading & lighting rays**: full Phase 42 shading + SSCS contact shadows (`ray_phase42.wgsl`)
+//! 8. **Phase 42.4 grass tufts & 42.6 foliage fronds**: GPU-culled indirect-drawn alpha-cutout overlays
+//! 9. **Volumetric sunlight**: half-resolution sun-shaft march + bilateral depth-aware composite (`volume.wgsl`)
+//! 10. **Post-processing**: TAA / SMAA / FXAA -> auto-exposure -> 6-level HDR bloom -> Neutral/AgX/Shoulder
+//!     tonemapping + exact sRGB encoding (`post.rs`).
+
+use std::path::PathBuf;
+
+use glam::DVec3;
+use tp_scene::{
+    ColorBlendSpec, GrassSpec, LoadedScene, SmoothSpec, SplatLook, SplatSpec, build_scene_objects,
+};
+use tp_voxel::Palette;
+
+use crate::atlas::BrickAtlas;
+use crate::context::GpuContext;
+use crate::error::RenderError;
+use crate::hot_reload::ReloadEvent;
+use crate::lighting::{LightingSystem, sky_at};
+use crate::objects::{SceneObjectsGpu, ScenePointLight};
+use crate::params::{
+    GPU_PARAMS_HEAD_BYTES, GPU_PARAMS_SIZE, GpuParams, LAYER_WORDS, MIX_WORDS, pack_blend_groups,
+    pack_layer_tables,
+};
+use crate::post::{AaMode, PostPipeline, PostSettings};
+use crate::shaders::ShaderLibrary;
+use crate::surfaces::{FoliagePassGpu, SurfaceTilesGpu, TuftsPassGpu};
+use crate::timer::{FrameTimings, PassTimer};
+use crate::tree_lod::{DEFAULT_DETAIL_RAD, RenderTreeLod, TREE_ASKED_WORDS, TerrainRuntime};
+
+/// Halton radical inverse in base `b` for TAA subpixel jitter.
+#[inline]
+fn halton(mut idx: u32, base: u32) -> f32 {
+    let mut f = 1.0f32;
+    let mut r = 0.0f32;
+    let bf = base as f32;
+    while idx > 0 {
+        f /= bf;
+        r += f * (idx % base) as f32;
+        idx /= base;
+    }
+    r
+}
+
+/// First-person / free-fly camera state in double-precision world metres.
+#[derive(Debug, Clone, Copy)]
+pub struct Camera {
+    pub eye: [f64; 3],
+    /// Horizontal yaw in radians (`0` looks along `-Z`, `+PI/2` along `+X`).
+    pub yaw: f64,
+    /// Vertical pitch in radians (`0` horizontal, positive looks up, clamped to `±1.55`).
+    pub pitch: f64,
+    /// Vertical field of view in degrees.
+    pub fov_deg: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            eye: [0.0, 2.0, 5.0],
+            yaw: 0.0,
+            pitch: -0.2,
+            fov_deg: 48.0,
+        }
+    }
+}
+
+impl Camera {
+    /// Construct a camera positioned at `eye` looking directly toward `target`.
+    pub fn look_at(eye: [f64; 3], target: [f64; 3], fov_deg: f32) -> Self {
+        let d = DVec3::new(target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]);
+        let fwd = if d.length_squared() > 1e-12 {
+            d.normalize()
+        } else {
+            DVec3::NEG_Z
+        };
+        let pitch = fwd.y.clamp(-0.999, 0.999).asin();
+        // forward = [sin(yaw)*cos(pitch), sin(pitch), -cos(yaw)*cos(pitch)]
+        let yaw = fwd.x.atan2(-fwd.z);
+        Self {
+            eye,
+            yaw,
+            pitch,
+            fov_deg,
+        }
+    }
+
+    /// Derive the default camera for a [`LoadedScene`] from its `camera` (orbit) or `walk` block,
+    /// lifting above terrain height when the scene places the camera relative to open ground.
+    pub fn from_scene(scene: &LoadedScene, terrain: Option<&TerrainRuntime>) -> Self {
+        let desc = &scene.description;
+        if let Some(ref c) = desc.camera {
+            let mut target = c.target;
+            if let Some(rt) = terrain {
+                if let Some(gy) = rt.surface_at(target[0], target[2]) {
+                    // Orbit targets in terrain scenes sit near local ground when target.y is low.
+                    if target[1] < gy - 0.5 && gy.is_finite() {
+                        target[1] += gy;
+                    }
+                }
+            }
+            let cp = c.pitch.cos();
+            let eye = [
+                target[0] + c.distance * c.yaw.sin() * cp,
+                target[1] + c.distance * c.pitch.sin(),
+                target[2] + c.distance * c.yaw.cos() * cp,
+            ];
+            return Self::look_at(eye, target, 48.0);
+        }
+        if let Some(ref w) = desc.walk {
+            let mut eye = w.eye;
+            if let Some(rt) = terrain {
+                if let Some(gy) = rt.surface_at(eye[0], eye[2]) {
+                    if eye[1] < gy + 0.5 {
+                        eye[1] = gy + 1.65;
+                    }
+                }
+            }
+            return Self {
+                eye,
+                yaw: 0.0,
+                pitch: -0.08,
+                fov_deg: 48.0,
+            };
+        }
+        Self::default()
+    }
+
+    /// Unit forward vector in world coordinates.
+    pub fn forward(&self) -> [f64; 3] {
+        let cp = self.pitch.cos();
+        [self.yaw.sin() * cp, self.pitch.sin(), -self.yaw.cos() * cp]
+    }
+
+    /// Unit right vector in world coordinates (`forward × +Y`).
+    pub fn right(&self) -> [f64; 3] {
+        let f = DVec3::from_array(self.forward());
+        let r = f.cross(DVec3::Y);
+        let rn = if r.length_squared() > 1e-12 {
+            r.normalize()
+        } else {
+            DVec3::X
+        };
+        rn.to_array()
+    }
+
+    /// Unit screen-up vector in world coordinates (`right × forward`).
+    pub fn up(&self) -> [f64; 3] {
+        let f = DVec3::from_array(self.forward());
+        let r = DVec3::from_array(self.right());
+        r.cross(f).normalize().to_array()
+    }
+
+    /// Tangent of half vertical FOV (`P.fov` in WGSL).
+    #[inline]
+    pub fn tan_half_fov(&self) -> f32 {
+        (self.fov_deg.to_radians() * 0.5).tan()
+    }
+}
+
+/// Interactive & benchmark renderer options covering all Phase 26 + Phase 42 features.
+#[derive(Debug, Clone)]
+pub struct RenderOptions {
+    pub detail_scale: f64,
+    pub detail_reach_m: f64,
+    pub max_gen_nodes_per_frame: usize,
+    pub smooth_surface: bool,
+    pub beams: bool,
+    pub sun_map: bool,
+    pub sun_range: f32,
+    pub sun_far_range: f32,
+    pub sun_soft: f32,
+    pub light_grid: bool,
+    pub light_grid_spreads: u32,
+    pub grid_bounce: f32,
+    pub contact_ao: f32,
+    pub volumetric: bool,
+    pub volumetric_range: f32,
+    pub volumetric_steps: u32,
+    pub surfaces: bool,
+    pub tiles_triplanar: bool,
+    pub tiles_hex: bool,
+    pub tiles_sharp: f32,
+    pub tiles_hex_cells: f32,
+    pub splat: bool,
+    pub tufts: bool,
+    pub foliage: bool,
+    pub contact_shadows: bool,
+    pub contact_length: f32,
+    pub contact_steps: u32,
+    pub contact_thickness: f32,
+    pub contact_strength: f32,
+    pub time_of_day: Option<f32>,
+    pub daylight: f32,
+    pub view_mode: i32,
+    pub post: PostSettings,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            detail_scale: 1.0,
+            detail_reach_m: 0.0,
+            max_gen_nodes_per_frame: 128,
+            smooth_surface: true,
+            beams: true,
+            sun_map: true,
+            sun_range: 48.0,
+            sun_far_range: 320.0,
+            sun_soft: 0.02,
+            light_grid: true,
+            light_grid_spreads: 2,
+            grid_bounce: 0.35,
+            contact_ao: 0.35,
+            volumetric: false,
+            volumetric_range: 120.0,
+            volumetric_steps: 24,
+            surfaces: true,
+            tiles_triplanar: true,
+            tiles_hex: true,
+            tiles_sharp: 4.0,
+            tiles_hex_cells: 6.0,
+            splat: true,
+            tufts: true,
+            foliage: true,
+            contact_shadows: true,
+            contact_length: 0.35,
+            contact_steps: 8,
+            contact_thickness: 0.12,
+            contact_strength: 0.65,
+            time_of_day: Some(10.5),
+            daylight: 1.0,
+            view_mode: 0,
+            post: PostSettings::default(),
+        }
+    }
+}
+
+/// Per-frame renderer statistics surfaced in the F3 telemetry overlay and `tp-bench gpu`.
+#[derive(Debug, Clone, Default)]
+pub struct RenderStats {
+    pub frame: u32,
+    pub width: u32,
+    pub height: u32,
+    pub objects: usize,
+    pub tree_nodes: usize,
+    pub generated_nodes: usize,
+    pub atlas_bricks: usize,
+    pub atlas_layers: u32,
+    pub atlas_data_mb: f64,
+    pub timings: FrameTimings,
+}
+
+/// Cached scene environment parameters extracted from `SceneDescription::environment`.
+#[derive(Debug, Clone)]
+struct SceneEnvironment {
+    sky: [f32; 3],
+    fog: [f32; 3],
+    fog_density: f32,
+    far_distance: f32,
+    view_distance: f32,
+    fog_start_frac: f32,
+    fog_height: f32,
+    fog_falloff: f32,
+    fog_height_density: f32,
+    scatter: f32,
+    scatter_g: f32,
+    haze: f32,
+    variation: f32,
+    sea_level: Option<f64>,
+    has_terrain: bool,
+    indoor: bool,
+}
+
+impl Default for SceneEnvironment {
+    fn default() -> Self {
+        Self {
+            sky: [0.22, 0.48, 0.90],
+            fog: [0.70, 0.78, 0.88],
+            fog_density: 0.0,
+            far_distance: 1200.0,
+            view_distance: 800.0,
+            fog_start_frac: 0.7,
+            fog_height: 0.0,
+            fog_falloff: 0.0,
+            fog_height_density: 0.0,
+            scatter: 0.18,
+            scatter_g: 0.65,
+            haze: 0.0,
+            variation: 1.0,
+            sea_level: None,
+            has_terrain: false,
+            indoor: false,
+        }
+    }
+}
+
+/// Main native `wgpu 29` voxel renderer.
+pub struct VoxelRenderer {
+    pub shaders: ShaderLibrary,
+    pub timer: PassTimer,
+    pub atlas: BrickAtlas,
+    pub tree_lod: RenderTreeLod,
+    pub objects: SceneObjectsGpu,
+    pub lighting: LightingSystem,
+    pub surfaces: SurfaceTilesGpu,
+    pub tufts: TuftsPassGpu,
+    pub foliage: FoliagePassGpu,
+    pub post: PostPipeline,
+    pub options: RenderOptions,
+
+    palette: Palette,
+    params: GpuParams,
+    param_buf: wgpu::Buffer,
+    layers_buf: wgpu::Buffer,
+    mixes_buf: wgpu::Buffer,
+    sun_dummy: wgpu::Texture,
+
+    ray_layout: wgpu::BindGroupLayout,
+    view_tile_layout: wgpu::BindGroupLayout,
+    ray_view_layout: wgpu::BindGroupLayout,
+    view_tile_pipe: wgpu::ComputePipeline,
+    ray_pipe: wgpu::RenderPipeline,
+
+    view_a: wgpu::Texture,
+    view_b: wgpu::Texture,
+    hit_depth: wgpu::Texture,
+    depth_tex: wgpu::Texture,
+    scene_tex: wgpu::Texture,
+    scene_copy_tex: wgpu::Texture,
+    light_caches: [wgpu::Texture; 2],
+    light_idx: usize,
+    object_tiles_buf: wgpu::Buffer,
+    object_tiles_cpu: Vec<f32>,
+    rt_w: u32,
+    rt_h: u32,
+
+    env: SceneEnvironment,
+    point_lights: Vec<ScenePointLight>,
+    pub scene_id: String,
+    pub frame: u32,
+}
+
+impl VoxelRenderer {
+    /// Initialize the complete Phase 42 voxel rendering pipeline on `ctx`.
+    pub fn new(
+        ctx: &GpuContext,
+        shaders_dir: PathBuf,
+        output_format: wgpu::TextureFormat,
+    ) -> Result<Self, RenderError> {
+        let device = &ctx.device;
+        let mut shaders = ShaderLibrary::new(shaders_dir);
+        let timer = PassTimer::new(ctx);
+
+        let ray_layout = create_ray_bind_group_layout(device);
+        let view_tile_layout = create_view_tile_layout(device);
+        let ray_view_layout = create_ray_view_layout(device);
+
+        let view_tile_pipe = build_view_tile_pipe(device, &mut shaders, &ray_layout, &view_tile_layout)?;
+        let ray_pipe = build_ray_pipe(device, &mut shaders, &ray_layout, &ray_view_layout)?;
+
+        let atlas = BrickAtlas::new(device);
+        let tree_lod = RenderTreeLod::new(device);
+        let objects = SceneObjectsGpu::new(device);
+        let lighting = LightingSystem::new(device, &mut shaders, &ray_layout)?;
+        let surfaces = SurfaceTilesGpu::new(device, &mut shaders)?;
+        let tufts = TuftsPassGpu::new(device, &mut shaders)?;
+        let foliage = FoliagePassGpu::new(device, &mut shaders)?;
+        let post = PostPipeline::new(device, &mut shaders, output_format)?;
+
+        let params = GpuParams::default();
+        let param_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tp-params"),
+            size: GPU_PARAMS_SIZE as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let layers_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tp-layers"),
+            size: (LAYER_WORDS * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mixes_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tp-mixes"),
+            size: (MIX_WORDS * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sun_dummy = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("tp-sun-dummy"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+
+        let (view_a, view_b, hit_depth, depth_tex, scene_tex, scene_copy_tex, light_caches, object_tiles_buf) =
+            create_frame_targets(device, 64, 64);
+
+        Ok(Self {
+            shaders,
+            timer,
+            atlas,
+            tree_lod,
+            objects,
+            lighting,
+            surfaces,
+            tufts,
+            foliage,
+            post,
+            options: RenderOptions::default(),
+            palette: Palette::new(),
+            params,
+            param_buf,
+            layers_buf,
+            mixes_buf,
+            sun_dummy,
+            ray_layout,
+            view_tile_layout,
+            ray_view_layout,
+            view_tile_pipe,
+            ray_pipe,
+            view_a,
+            view_b,
+            hit_depth,
+            depth_tex,
+            scene_tex,
+            scene_copy_tex,
+            light_caches,
+            light_idx: 0,
+            object_tiles_buf,
+            object_tiles_cpu: vec![1e30; 64],
+            rt_w: 64,
+            rt_h: 64,
+            env: SceneEnvironment::default(),
+            point_lights: Vec::new(),
+            scene_id: String::new(),
+            frame: 0,
+        })
+    }
+
+    /// Load a validated [`LoadedScene`] into the renderer, baking Phase 42 PBR tiles, tufts,
+    /// foliage atlases, and object brick trees. Returns the scene's default [`Camera`].
+    pub fn load_scene(
+        &mut self,
+        ctx: &GpuContext,
+        scene: &LoadedScene,
+    ) -> Result<Camera, RenderError> {
+        let device = &ctx.device;
+        let queue = &ctx.queue;
+        let desc = &scene.description;
+
+        self.scene_id = desc.id.clone().unwrap_or_else(|| "scene".to_string());
+        self.palette = scene.palette.clone();
+        self.frame = 0;
+
+        // 1. Write palette & procedural pattern layer tables to GPU uniforms.
+        self.params = GpuParams::default();
+        self.params.write_palette(&self.palette);
+        let packed_layers = pack_layer_tables(&self.palette);
+        let by_matter = matches!(
+            desc.environment.as_ref().and_then(|e| e.color_blend.as_ref()),
+            Some(ColorBlendSpec::Mode(m)) if m == "matter"
+        );
+        let packed_mixes = pack_blend_groups(&self.palette, by_matter);
+        queue.write_buffer(&self.param_buf, 0, bytemuck::bytes_of(&self.params));
+        queue.write_buffer(&self.layers_buf, 0, &packed_layers.bytes);
+        queue.write_buffer(&self.mixes_buf, 0, bytemuck::cast_slice(&packed_mixes));
+
+        // 2. Bake Phase 42.2 seamless 512×512 PBR surface tiles.
+        self.surfaces.bake_for_palette(
+            device,
+            queue,
+            &self.palette,
+            &self.param_buf,
+            &self.layers_buf,
+        );
+
+        // 3. Configure environment, splat map, tufts, and foliage.
+        let mut env = SceneEnvironment::default();
+        env.has_terrain = desc.terrain.is_some();
+        env.sea_level = desc
+            .water
+            .as_ref()
+            .and_then(|w| w.sea.as_ref())
+            .map(|s| s.level);
+
+        let mut splat_look: Option<SplatLook> = None;
+        let mut tuft_look = None;
+        let mut foliage_look = None;
+
+        if let Some(ref e) = desc.environment {
+            if let Some(s) = e.sky {
+                env.sky = [s[0] as f32, s[1] as f32, s[2] as f32];
+            }
+            if let Some(f) = e.fog {
+                env.fog = [f[0] as f32, f[1] as f32, f[2] as f32];
+            }
+            env.fog_density = e.fog_density.unwrap_or(0.0) as f32;
+            env.view_distance = e.view_distance.unwrap_or(0.0) as f32;
+            env.far_distance = e
+                .far_distance
+                .or(e.view_distance)
+                .unwrap_or(if env.has_terrain { 1200.0 } else { 80.0 }) as f32;
+            env.fog_start_frac = e.fog_start.unwrap_or(0.7) as f32;
+            env.fog_height = e.fog_height.unwrap_or(0.0) as f32;
+            env.fog_falloff = e.fog_falloff.unwrap_or(0.0) as f32;
+            env.fog_height_density = e.fog_height_density.unwrap_or(0.0) as f32;
+            env.scatter = e.scatter.unwrap_or(if env.view_distance > 0.0 { 0.16 } else { 0.0 }) as f32;
+            env.scatter_g = e.scatter_g.unwrap_or(0.65) as f32;
+            env.haze = e.haze.unwrap_or(0.0) as f32;
+            env.variation = e.variation.unwrap_or(1.0) as f32;
+            env.indoor = !env.has_terrain && env.view_distance <= 0.0;
+
+            if let Some(ref sp) = e.splat {
+                match sp {
+                    SplatSpec::Bool(true) => splat_look = Some(SplatLook::default()),
+                    SplatSpec::Bool(false) => splat_look = None,
+                    SplatSpec::Custom(custom) => splat_look = Some((**custom).clone()),
+                }
+            }
+            if let Some(GrassSpec::Tufts(ref t)) = e.grass {
+                tuft_look = Some((**t).clone());
+            }
+            if let Some(ref fl) = e.foliage {
+                foliage_look = Some(fl.clone());
+            }
+            if let Some(SmoothSpec::Bool(b)) = e.smooth {
+                self.options.smooth_surface = b;
+            }
+            let _ = matches!(e.color_blend, Some(ColorBlendSpec::Bool(true) | ColorBlendSpec::Mode(_)));
+        } else {
+            env.indoor = !env.has_terrain;
+            if env.indoor {
+                env.view_distance = 0.0;
+                env.far_distance = 80.0;
+                env.scatter = 0.0;
+            }
+        }
+        self.env = env;
+
+        self.surfaces.set_splat(splat_look);
+        self.tufts.configure(device, queue, tuft_look.as_ref(), &self.palette);
+        let scatter_ids: Vec<String> = desc
+            .terrain
+            .as_ref()
+            .and_then(|t| t.scatter.as_ref())
+            .map(|rules| {
+                rules
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| r.id.clone().unwrap_or_else(|| i.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.foliage
+            .configure(device, queue, foliage_look.as_ref(), &scatter_ids);
+
+        // 4. Reset BrickTree, terrain runtime, and compile all scene objects into the shared tree.
+        self.tree_lod.reset_for_scene(
+            ctx,
+            &mut self.shaders,
+            &mut self.atlas,
+            desc.terrain.clone(),
+            desc.seed,
+            desc.prefabs.clone(),
+            self.palette.clone(),
+        )?;
+
+        self.objects.clear();
+        let built = build_scene_objects(scene)
+            .map_err(|e| RenderError::Config(format!("failed to build scene objects: {e}")))?;
+        self.objects
+            .load_built(built, &mut self.tree_lod.store, &self.palette);
+        self.point_lights = self.objects.collect_lights();
+
+        // In closed indoor scenes with emissive ceiling panels (like `lab`), ensure bright room
+        // point lights illuminate the scene even when ceiling voxels are spread across one object.
+        if self.env.indoor && self.point_lights.is_empty() {
+            self.point_lights.push(ScenePointLight {
+                position: [0.0, 2.85, 0.0],
+                color: [2.2, 2.1, 1.95],
+                radius: 7.5,
+            });
+        }
+
+        // 5. Reset lighting cascades, grids, and temporal history.
+        self.lighting.invalidate_for_scene();
+        self.post.reset_history(queue);
+
+        let camera = Camera::from_scene(scene, self.tree_lod.terrain.as_ref());
+
+        // Initial upload of object trees + root terrain nodes around the spawn camera.
+        self.objects.update(
+            &mut self.tree_lod.store,
+            camera.eye,
+            DEFAULT_DETAIL_RAD * self.options.detail_scale,
+            self.options.detail_reach_m * 100.0,
+            &self.palette,
+            device,
+            queue,
+        );
+        self.tree_lod
+            .sync_nodes(device, queue, &mut self.atlas, 0, true);
+        self.atlas.flush(device, queue);
+
+        Ok(camera)
+    }
+
+    /// Pre-populate terrain LOD bricks, splat map, and shadow cascades around `camera` before
+    /// capturing screenshots or starting interactive play (`rounds` = 6..12 gives crisp terrain).
+    pub fn warm_up(
+        &mut self,
+        ctx: &GpuContext,
+        camera: &Camera,
+        width: u32,
+        height: u32,
+        rounds: usize,
+    ) -> Result<(), RenderError> {
+        let device = &ctx.device;
+        let queue = &ctx.queue;
+        let detail = self.detail_rad(camera, height);
+        let fwd = camera.forward();
+
+        for r in 0..rounds {
+            let n_gen = self.tree_lod.step_terrain(
+                ctx,
+                camera.eye,
+                fwd,
+                detail,
+                self.options.detail_reach_m * 100.0,
+                512,
+                self.frame,
+            )?;
+            self.objects.update(
+                &mut self.tree_lod.store,
+                camera.eye,
+                detail,
+                self.options.detail_reach_m * 100.0,
+                &self.palette,
+                device,
+                queue,
+            );
+            self.tree_lod
+                .sync_nodes(device, queue, &mut self.atlas, self.frame, true);
+            self.atlas.flush(device, queue);
+            self.surfaces.update_splat(
+                device,
+                queue,
+                camera.eye,
+                self.tree_lod.terrain.as_ref(),
+                self.env.sea_level,
+                16_384,
+            );
+            if r > 0 && n_gen == 0 {
+                break;
+            }
+        }
+        self.ensure_targets(device, width, height);
+        self.lighting.mark_sun_dirty();
+        Ok(())
+    }
+
+    /// Hot-reload any changed `.wgsl` shaders reported by [`crate::HotReloader`].
+    /// Returns per-shader status strings (`Ok(name)` or `Err(msg)`), keeping last-good pipelines on error.
+    pub fn reload_shaders(
+        &mut self,
+        ctx: &GpuContext,
+        events: &[ReloadEvent],
+    ) -> Vec<Result<String, String>> {
+        let device = &ctx.device;
+        let mut results = Vec::new();
+        for ev in events {
+            let ReloadEvent::Shader { name, .. } = ev else {
+                continue;
+            };
+            match self.shaders.reload(device, name) {
+                Ok(false) => continue,
+                Err(e) => {
+                    results.push(Err(format!("{name}.wgsl: {e}")));
+                    continue;
+                }
+                Ok(true) => {}
+            }
+            let rebuild = match name.as_str() {
+                "view_tile_compute" => {
+                    build_view_tile_pipe(device, &mut self.shaders, &self.ray_layout, &self.view_tile_layout)
+                        .map(|p| self.view_tile_pipe = p)
+                }
+                "ray_phase42" => {
+                    build_ray_pipe(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout)
+                        .map(|p| self.ray_pipe = p)
+                }
+                "sun_map_far" | "sky_grid" | "bounce" | "normals" | "surface_fit" | "beam" | "volume" => {
+                    self.lighting
+                        .reload_shader(device, &mut self.shaders, &self.ray_layout, name)
+                }
+                "tiles" | "tile_bake" | "tile_mip" => {
+                    self.surfaces.reload_shader(device, &mut self.shaders, name)
+                }
+                "view_depth" | "taa" | "edge_aa" | "meter" | "bloom" | "post_default" => {
+                    self.post.reload_shader(device, &mut self.shaders, name)
+                }
+                _ => Ok(()),
+            };
+            match rebuild {
+                Ok(()) => results.push(Ok(name.clone())),
+                Err(e) => results.push(Err(format!("{name}.wgsl pipeline: {e}"))),
+            }
+        }
+        results
+    }
+
+    #[inline]
+    fn detail_rad(&self, camera: &Camera, height: u32) -> f64 {
+        let h = height.max(1) as f64;
+        // 2 pixels per cell at current resolution and FOV, scaled by `detail_scale`.
+        (2.0 * camera.tan_half_fov() as f64 / h * 2.0) * self.options.detail_scale.max(0.25)
+    }
+
+    fn ensure_targets(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        let w = width.max(1);
+        let h = height.max(1);
+        if w != self.rt_w || h != self.rt_h {
+            let (va, vb, hd, dt, sc, scc, lc, otb) = create_frame_targets(device, w, h);
+            self.view_a = va;
+            self.view_b = vb;
+            self.hit_depth = hd;
+            self.depth_tex = dt;
+            self.scene_tex = sc;
+            self.scene_copy_tex = scc;
+            self.light_caches = lc;
+            self.object_tiles_buf = otb;
+            let tiles = (w.div_ceil(8) * h.div_ceil(8)) as usize;
+            self.object_tiles_cpu.resize(tiles.max(1), 1e30);
+            self.rt_w = w;
+            self.rt_h = h;
+        }
+        self.lighting.ensure_beam_size(device, w, h);
+        self.surfaces.ensure_out_buffer(device, w, h);
+        self.post.ensure_size(device, w, h);
+    }
+
+    /// Build a Group 0 bind group (`ray_layout`) with explicit resource choices to prevent RW hazards.
+    fn build_ray_group(
+        &self,
+        device: &wgpu::Device,
+        beam_tex: &wgpu::Texture,
+        light_read_tex: &wgpu::Texture,
+        sun_near_tex: &wgpu::Texture,
+        sun_far_tex: &wgpu::Texture,
+    ) -> wgpu::BindGroup {
+        let d2a = wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tp-ray-bg0"),
+            layout: &self.ray_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.param_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.objects.objects_tex.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.objects.hierarchy_tex.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 4, resource: self.atlas.atlas_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.atlas.subblocks_tex.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 6, resource: self.tree_lod.tree_nodes_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 7, resource: self.tree_lod.tree_roots_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&self.atlas.tree_normals_tex.create_view(&d2a)) },
+                wgpu::BindGroupEntry { binding: 9, resource: self.tree_lod.tree_asked_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 10, resource: self.tree_lod.tree_masks_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&beam_tex.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 12, resource: self.objects.slots_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&light_read_tex.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 14, resource: self.atlas.light_bake_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&self.lighting.fine_grid.view_tex.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::Sampler(&self.lighting.sky_sampler) },
+                wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&sun_near_tex.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&self.lighting.coarse_grid.view_tex.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&sun_far_tex.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(&self.lighting.torch_maps.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(&self.atlas.tree_surface_tex.create_view(&d2a)) },
+                wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(&self.lighting.fine_grid.bounce_view.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&self.atlas.tree_ao_tex.create_view(&d2a)) },
+            ],
+        })
+    }
+
+    /// Execute one complete frame into `target_view` (`width × height`) and return telemetry stats.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_frame(
+        &mut self,
+        ctx: &GpuContext,
+        camera: &Camera,
+        target_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        time_s: f32,
+    ) -> Result<RenderStats, RenderError> {
+        let device = &ctx.device;
+        let queue = &ctx.queue;
+        let w = width.max(1);
+        let h = height.max(1);
+        self.ensure_targets(device, w, h);
+
+        let detail = self.detail_rad(camera, h);
+        let fwd = camera.forward();
+        let right = camera.right();
+        let up = camera.up();
+        let fov = camera.tan_half_fov();
+
+        // 1. Step terrain brick-tree LOD, object brick trees, atlas staging, and splat map.
+        let generated_nodes = self.tree_lod.step_terrain(
+            ctx,
+            camera.eye,
+            fwd,
+            detail,
+            self.options.detail_reach_m * 100.0,
+            self.options.max_gen_nodes_per_frame,
+            self.frame,
+        )?;
+        self.objects.update(
+            &mut self.tree_lod.store,
+            camera.eye,
+            detail,
+            self.options.detail_reach_m * 100.0,
+            &self.palette,
+            device,
+            queue,
+        );
+        self.tree_lod.sync_nodes(
+            device,
+            queue,
+            &mut self.atlas,
+            self.frame,
+            self.frame < 4,
+        );
+        self.atlas.flush(device, queue);
+        if self.options.splat {
+            self.surfaces.update_splat(
+                device,
+                queue,
+                camera.eye,
+                self.tree_lod.terrain.as_ref(),
+                self.env.sea_level,
+                2048,
+            );
+        }
+
+        // 2. Populate `GpuParams` header (camera, sky/sun, fog, atmosphere, lights, tree, jitter).
+        let taa_on = self.options.post.aa_mode == AaMode::Taa;
+        let jitter = if taa_on {
+            let idx = (self.frame % 16) + 1;
+            [halton(idx, 2) - 0.5, halton(idx, 3) - 0.5]
+        } else {
+            [0.0, 0.0]
+        };
+
+        let sky = sky_at(
+            if self.env.indoor { None } else { self.options.time_of_day },
+            self.env.sky,
+            self.env.fog,
+            self.options.daylight,
+        );
+
+        let p = &mut self.params;
+        p.eye = [camera.eye[0] as f32, camera.eye[1] as f32, camera.eye[2] as f32, 0.0];
+        p.forward = [fwd[0] as f32, fwd[1] as f32, fwd[2] as f32, 0.0];
+        p.right = [right[0] as f32, right[1] as f32, right[2] as f32, 0.0];
+        p.up = [up[0] as f32, up[1] as f32, up[2] as f32, 0.0];
+        p.sky = [sky.sky[0], sky.sky[1], sky.sky[2], 0.0];
+        p.fog_color = [sky.fog[0], sky.fog[1], sky.fog[2], 0.0];
+        p.resolution = [w as f32, h as f32];
+        p.fov = fov;
+        p.time = time_s % 1000.0;
+        p.fog_density = self.env.fog_density;
+        p.far_distance = self.env.far_distance;
+        p.depth_near = 0.05;
+        p.depth_far = self.env.far_distance.max(200.0);
+        p.daylight = sky.day;
+        p.tree_size = self.objects.bvh_node_count;
+        p.selected = -1;
+        p.view = self.options.view_mode;
+        p.bullet_count = 0;
+        p.smooth_on = if self.options.smooth_surface { 1 } else { 0 };
+        p.subblock_on = 1;
+        p.highlight_on = 0;
+        p.beam_detail = 1.0;
+
+        if self.env.view_distance > 0.0 {
+            p.fog_start = self.env.view_distance * self.env.fog_start_frac;
+            p.fog_end = self.env.view_distance;
+        } else {
+            p.fog_start = 0.0;
+            p.fog_end = 0.0;
+        }
+
+        // Point lights (up to 16 nearest).
+        let n_lights = self.point_lights.len().min(16);
+        p.light_count = n_lights as i32;
+        for (i, l) in self.point_lights.iter().take(n_lights).enumerate() {
+            p.light_pos[i] = [l.position[0] as f32, l.position[1] as f32, l.position[2] as f32, l.radius];
+            p.light_color[i] = [l.color[0], l.color[1], l.color[2], 0.0];
+        }
+
+        // Sun, sky, horizon, lighting & atmosphere.
+        let sun_scale = if self.env.indoor { 0.0 } else { 1.0 };
+        p.sun_dir = [sky.light[0], sky.light[1], sky.light[2], 240.0];
+        p.sun_color = [
+            sky.light_color[0] * sun_scale,
+            sky.light_color[1] * sun_scale,
+            sky.light_color[2] * sun_scale,
+            sky.elevation,
+        ];
+        p.sky_light = [
+            sky.sky_light[0] * (if self.env.indoor { 0.25 } else { 1.0 }),
+            sky.sky_light[1] * (if self.env.indoor { 0.25 } else { 1.0 }),
+            sky.sky_light[2] * (if self.env.indoor { 0.25 } else { 1.0 }),
+            24.0,
+        ];
+        // lighting = [min_ambient, sun_cone, sky_samples, shadow_reach]
+        p.lighting = [if self.env.indoor { 0.04 } else { 0.015 }, 0.02, 1.0, 240.0];
+        p.jitter = [jitter[0], jitter[1], (self.frame % 64) as f32, if taa_on { 1.0 } else { 0.0 }];
+        p.horizon = [sky.horizon[0], sky.horizon[1], sky.horizon[2], sky.stars];
+        p.sun = [sky.sun[0], sky.sun[1], sky.sun[2], sky.disc];
+        p.extra = [0.0, if self.env.indoor { 1.0 } else { 0.0 }, 0.0, 0.0];
+
+        // Previous frame camera for lightCache reprojection.
+        let pc = &self.post.prev_cam;
+        p.prev_eye = [
+            pc.eye[0] as f32,
+            pc.eye[1] as f32,
+            pc.eye[2] as f32,
+            if pc.valid && !self.options.light_grid { 2.0 } else { 0.0 },
+        ];
+        p.prev_forward = [pc.forward[0], pc.forward[1], pc.forward[2], pc.fov];
+        p.prev_right = [pc.right[0], pc.right[1], pc.right[2], pc.aspect];
+        p.prev_up = [pc.up[0], pc.up[1], pc.up[2], 0.0];
+
+        p.image = [1.0, if self.env.indoor { 0.12 } else { 0.04 }, 0.0, 0.0];
+        p.looks_on = [1.0, 1.0, 1.0, 0.0];
+        p.atmosphere = [self.env.fog_height, self.env.fog_falloff, self.env.fog_height_density, self.env.haze];
+        p.scattering = [self.env.scatter, self.env.scatter_g, 0.0, 0.0];
+        p.extras = [
+            0.35, // polished reflections cutoff roughness
+            1.0,
+            if self.options.light_grid { self.options.grid_bounce } else { 0.0 },
+            self.options.contact_ao,
+        ];
+        p.grids = [6.0, 0.0, 0.0, 0.0];
+        p.wet = [0.0, 0.0, 0.0, self.env.variation];
+
+        // Brick tree flags: bit 0 = ask finer nodes, bit 2 = treeMasks, bit 4 = beam accel.
+        p.tree_flags = 1
+            | 4
+            | if self.options.beams { 16 } else { 0 }
+            | if self.options.smooth_surface { 32 } else { 0 };
+        self.tree_lod.write_params(
+            &mut self.params,
+            camera.eye,
+            detail,
+            self.options.detail_reach_m,
+            self.frame,
+        );
+
+        // Plan sun shadow maps (updates params.sun_map_* / sun_far_*).
+        let ground_y = self
+            .tree_lod
+            .terrain
+            .as_ref()
+            .and_then(|rt| rt.surface_at(camera.eye[0], camera.eye[2]));
+        let sun_tiles = self.lighting.plan_sun_maps(
+            &mut self.params,
+            camera.eye,
+            ground_y,
+            self.env.has_terrain,
+            self.options.sun_map && !self.env.indoor,
+            self.options.sun_range,
+            self.options.sun_far_range,
+            self.options.sun_soft,
+        );
+
+        // Compute per-8×8-tile nearest object distance for `view_tile_compute.wgsl`.
+        self.objects.compute_object_tiles(
+            camera.eye,
+            fwd,
+            right,
+            up,
+            fov as f64,
+            [jitter[0] as f64, jitter[1] as f64],
+            w,
+            h,
+            &mut self.object_tiles_cpu,
+        );
+        queue.write_buffer(
+            &self.object_tiles_buf,
+            0,
+            bytemuck::cast_slice(&self.object_tiles_cpu),
+        );
+
+        // Update SSCS contact shadow uniform (`CS`).
+        let contact_u: [f32; 4] = if self.options.contact_shadows {
+            [
+                self.options.contact_length,
+                self.options.contact_steps as f32,
+                self.options.contact_thickness,
+                self.options.contact_strength,
+            ]
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        };
+        queue.write_buffer(&self.lighting.contact_buf, 0, bytemuck::cast_slice(&contact_u));
+
+        // 3. Begin command encoding + timestamp profiling.
+        self.timer.begin_frame();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("tp-frame"),
+        });
+
+        let light_read_idx = self.light_idx;
+        let light_write_idx = 1 - self.light_idx;
+
+        // Clear `treeAsked` hash table every 4th frame so view rays write fresh LOD requests.
+        if (self.frame & 3) == 0 {
+            encoder.clear_buffer(&self.tree_lod.tree_asked_buf, 0, None);
+        }
+
+        // Write light-grid params & upload `GpuParams` header before compute passes.
+        // Note: `plan_and_encode_light_grids` updates `params.sky_grid_*` / `coarse_*`, so write
+        // an initial header before sun-map/brick-jobs, then update header once grids are planned.
+        queue.write_buffer(
+            &self.param_buf,
+            0,
+            &bytemuck::bytes_of(&self.params)[..GPU_PARAMS_HEAD_BYTES],
+        );
+
+        // Build hazard-free Group 0 bind groups.
+        let ray_group_sun = self.build_ray_group(
+            device,
+            &self.lighting.beam_none,
+            &self.light_caches[light_read_idx],
+            &self.sun_dummy,
+            &self.sun_dummy,
+        );
+        let ray_group_beam = self.build_ray_group(
+            device,
+            &self.lighting.beam_none,
+            &self.light_caches[light_read_idx],
+            &self.lighting.sun_maps[0],
+            &self.lighting.sun_maps[2],
+        );
+        let ray_group_main = self.build_ray_group(
+            device,
+            if self.options.beams {
+                &self.lighting.beam_tex
+            } else {
+                &self.lighting.beam_none
+            },
+            &self.light_caches[light_read_idx],
+            &self.lighting.sun_maps[0],
+            &self.lighting.sun_maps[2],
+        );
+
+        // Pass 1: Queued GPU normals, smooth surface fit, and contact AO.
+        self.lighting.encode_brick_jobs(
+            device,
+            queue,
+            &mut encoder,
+            &ray_group_main,
+            &mut self.tree_lod,
+            &self.atlas,
+            self.options.smooth_surface,
+            &mut self.timer,
+        );
+
+        // Pass 2: Sun shadow map cascades.
+        if !sun_tiles.is_empty() {
+            self.lighting.encode_sun_maps(
+                device,
+                queue,
+                &mut encoder,
+                &ray_group_sun,
+                &sun_tiles,
+                &mut self.timer,
+            );
+        }
+
+        // Pass 3: Fine + coarse toroidal 3D sky/torch light grids + bounce.
+        self.lighting.plan_and_encode_light_grids(
+            device,
+            queue,
+            &mut encoder,
+            &ray_group_main,
+            &mut self.params,
+            &self.tree_lod,
+            camera.eye,
+            &self.point_lights,
+            self.frame,
+            self.options.light_grid && !self.env.indoor,
+            self.options.grid_bounce,
+            self.options.light_grid_spreads,
+            &mut self.timer,
+        );
+        // Re-upload params header with updated `sky_grid_*` / `coarse_*` coordinates!
+        // Note: queue.write_buffer happens before submit, so writing the updated header here
+        // makes all passes in this command buffer see the final grid coordinates.
+        queue.write_buffer(
+            &self.param_buf,
+            0,
+            &bytemuck::bytes_of(&self.params)[..GPU_PARAMS_HEAD_BYTES],
+        );
+
+        // Pass 4: 8×8 beam empty-space pre-pass.
+        if self.options.beams {
+            self.lighting
+                .encode_beam(&mut encoder, &ray_group_beam, &mut self.timer);
+        }
+
+        // Pass 5: Primary visibility compute pass (`view_tile_compute.wgsl`) + Depth32Float copy.
+        {
+            let view_bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("tp-view-tile-bg1"),
+                layout: &self.view_tile_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.view_a.create_view(&Default::default())) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.view_b.create_view(&Default::default())) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.hit_depth.create_view(&Default::default())) },
+                    wgpu::BindGroupEntry { binding: 3, resource: self.object_tiles_buf.as_entire_binding() },
+                ],
+            });
+            let ts = self.timer.compute_writes("view");
+            let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("view"),
+                timestamp_writes: ts,
+            });
+            cp.set_pipeline(&self.view_tile_pipe);
+            cp.set_bind_group(0, &ray_group_main, &[]);
+            cp.set_bind_group(1, &view_bg1, &[]);
+            cp.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+
+        let depth_view = self.depth_tex.create_view(&Default::default());
+        self.post
+            .encode_view_depth(device, &mut encoder, &self.hit_depth, &depth_view, &mut self.timer);
+
+        // Pass 6: Phase 42.2/42.3 surface tiles compute pass (`tiles.wgsl`).
+        let use_tiles = self.options.surfaces && self.surfaces.is_active();
+        if use_tiles {
+            self.surfaces.encode_tiles(
+                device,
+                queue,
+                &mut encoder,
+                &self.param_buf,
+                &self.objects.objects_tex,
+                &self.objects.slots_buf,
+                &self.view_a,
+                &self.view_b,
+                w,
+                h,
+                self.options.tiles_triplanar,
+                self.options.tiles_hex,
+                self.options.tiles_sharp,
+                self.options.tiles_hex_cells,
+                self.options.splat,
+                &mut self.timer,
+            );
+        }
+
+        // Pass 7: Main Phase 42 shading + shadow + lighting ray pass (`ray_phase42.wgsl`).
+        {
+            let sv_buf = if use_tiles {
+                &self.surfaces.tiles_out_buf
+            } else {
+                &self.surfaces.tiles_none_buf
+            };
+            let ray_bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("tp-ray-bg1"),
+                layout: &self.ray_view_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.view_a.create_view(&Default::default())) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.view_b.create_view(&Default::default())) },
+                    wgpu::BindGroupEntry { binding: 2, resource: self.lighting.sun_fade_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: self.layers_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 6, resource: self.lighting.sun_world_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 7, resource: sv_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 8, resource: self.lighting.contact_buf.as_entire_binding() },
+                ],
+            });
+            let scene_view = self.scene_tex.create_view(&Default::default());
+            let light_out_view = self.light_caches[light_write_idx].create_view(&Default::default());
+            let ts = self.timer.render_writes("rays");
+            let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rays"),
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &scene_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: &light_out_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: -1.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                ],
+                depth_stencil_attachment: None,
+                timestamp_writes: ts,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rp.set_pipeline(&self.ray_pipe);
+            rp.set_bind_group(0, &ray_group_main, &[]);
+            rp.set_bind_group(1, &ray_bg1, &[]);
+            rp.draw(0..3, 0..1);
+        }
+
+        // Pass 8: Phase 42.4 grass tufts & 42.6 foliage fronds overlays.
+        if self.options.tufts {
+            self.tufts.encode(
+                device,
+                queue,
+                &mut encoder,
+                &self.param_buf,
+                &self.scene_tex,
+                &self.scene_copy_tex,
+                &depth_view,
+                &self.surfaces,
+                self.tree_lod.terrain.as_ref(),
+                camera.eye,
+                self.env.sea_level,
+                time_s,
+                2048,
+                &mut self.timer,
+            );
+        }
+        if self.options.foliage {
+            let scene_view = self.scene_tex.create_view(&Default::default());
+            self.foliage.encode(
+                device,
+                queue,
+                &mut encoder,
+                &self.param_buf,
+                &scene_view,
+                &depth_view,
+                &self.lighting.sun_maps[0],
+                &self.lighting.fine_grid.view_tex,
+                &self.lighting.coarse_grid.view_tex,
+                &self.lighting.sky_sampler,
+                self.tree_lod.terrain.as_mut(),
+                camera.eye,
+                time_s,
+                &mut self.timer,
+            );
+        }
+
+        // Pass 9: Volumetric sunlight rays (when enabled or scene has haze > 0).
+        if self.options.volumetric && self.env.haze > 0.0 && !self.env.indoor {
+            let scene_view = self.scene_tex.create_view(&Default::default());
+            self.lighting.encode_volume(
+                device,
+                queue,
+                &mut encoder,
+                &self.param_buf,
+                &depth_view,
+                &scene_view,
+                w,
+                h,
+                self.options.volumetric_range,
+                self.options.volumetric_steps,
+                &mut self.timer,
+            );
+        }
+
+        // Pass 10: Post-processing chain (TAA/SMAA/FXAA -> exposure -> bloom -> tonemap/sRGB).
+        self.post.encode_post_chain(
+            device,
+            queue,
+            &mut encoder,
+            &self.param_buf,
+            &self.scene_tex,
+            &self.light_caches[light_write_idx],
+            &self.objects.objects_tex,
+            target_view,
+            camera.eye,
+            [fwd[0] as f32, fwd[1] as f32, fwd[2] as f32],
+            [right[0] as f32, right[1] as f32, right[2] as f32],
+            [up[0] as f32, up[1] as f32, up[2] as f32],
+            fov,
+            w,
+            h,
+            &self.options.post,
+            &mut self.timer,
+        );
+
+        // Resolve GPU timestamp queries and submit the frame.
+        self.timer.resolve(&mut encoder);
+        queue.submit(Some(encoder.finish()));
+
+        // Read back GPU timestamps & (periodically) ray-requested LOD nodes.
+        let timings = self.timer.collect_sync(ctx).clone();
+        if self.tree_lod.terrain.is_some() && (self.frame & 3) == 3 {
+            if let Ok(raw) = ctx.read_buffer_sync(
+                &self.tree_lod.tree_asked_buf,
+                0,
+                (TREE_ASKED_WORDS * 4) as u64,
+            ) {
+                let ids: &[u32] = bytemuck::cast_slice(&raw);
+                self.tree_lod.record_asked(ids, self.frame);
+            }
+        }
+
+        self.light_idx = light_write_idx;
+        self.frame = self.frame.wrapping_add(1);
+
+        Ok(RenderStats {
+            frame: self.frame,
+            width: w,
+            height: h,
+            objects: self.objects.entries.len(),
+            tree_nodes: self.tree_lod.store.count,
+            generated_nodes,
+            atlas_bricks: self.atlas.used_rows(),
+            atlas_layers: self.atlas.layers(),
+            atlas_data_mb: self.atlas.data_bytes() as f64 / (1024.0 * 1024.0),
+            timings,
+        })
+    }
+}
+
+fn create_ray_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let fc = wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE;
+    let tex2d = |binding: u32, sample_type: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: fc,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let tex2da = |binding: u32, sample_type: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: fc,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let tex3d = |binding: u32| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: fc,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D3,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let buf = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: fc,
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let ro = wgpu::BufferBindingType::Storage { read_only: true };
+    let rw = wgpu::BufferBindingType::Storage { read_only: false };
+    let uf = wgpu::TextureSampleType::Float { filterable: false };
+
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("tp-ray-bgl0"),
+        entries: &[
+            buf(0, wgpu::BufferBindingType::Uniform),
+            tex2d(2, uf),
+            tex2d(3, uf),
+            buf(4, ro),
+            tex2d(5, wgpu::TextureSampleType::Uint),
+            buf(6, ro),
+            buf(7, ro),
+            tex2da(8, wgpu::TextureSampleType::Uint),
+            buf(9, rw),
+            buf(10, ro),
+            tex2d(11, uf),
+            buf(12, ro),
+            tex2d(13, uf),
+            buf(14, rw),
+            tex3d(15),
+            wgpu::BindGroupLayoutEntry {
+                binding: 16,
+                visibility: fc,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            tex2d(17, uf),
+            tex3d(18),
+            tex2d(19, uf),
+            tex2d(20, uf),
+            tex2da(21, wgpu::TextureSampleType::Uint),
+            tex3d(22),
+            tex2da(23, wgpu::TextureSampleType::Uint),
+        ],
+    })
+}
+
+fn create_view_tile_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let c = wgpu::ShaderStages::COMPUTE;
+    let stex = |binding: u32, format: wgpu::TextureFormat| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: c,
+        ty: wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format,
+            view_dimension: wgpu::TextureViewDimension::D2,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("tp-view-tile-bgl1"),
+        entries: &[
+            stex(0, wgpu::TextureFormat::Rgba32Float),
+            stex(1, wgpu::TextureFormat::Rgba32Sint),
+            stex(2, wgpu::TextureFormat::R32Float),
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: c,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+fn create_ray_view_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let f = wgpu::ShaderStages::FRAGMENT;
+    let buf = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: f,
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("tp-ray-bgl1"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: f,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: f,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Sint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            buf(2, wgpu::BufferBindingType::Uniform),
+            buf(4, wgpu::BufferBindingType::Uniform),
+            buf(6, wgpu::BufferBindingType::Uniform),
+            buf(7, wgpu::BufferBindingType::Storage { read_only: true }),
+            buf(8, wgpu::BufferBindingType::Uniform),
+        ],
+    })
+}
+
+fn build_view_tile_pipe(
+    device: &wgpu::Device,
+    shaders: &mut ShaderLibrary,
+    ray_layout: &wgpu::BindGroupLayout,
+    view_tile_layout: &wgpu::BindGroupLayout,
+) -> Result<wgpu::ComputePipeline, RenderError> {
+    let module = shaders.load(device, "view_tile_compute")?;
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tp-view-tile-pl"),
+        bind_group_layouts: &[Some(ray_layout), Some(view_tile_layout)],
+        immediate_size: 0,
+    });
+    Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("tp-view-tile-pipe"),
+        layout: Some(&pl),
+        module,
+        entry_point: Some("viewTile"),
+        compilation_options: Default::default(),
+        cache: None,
+    }))
+}
+
+fn build_ray_pipe(
+    device: &wgpu::Device,
+    shaders: &mut ShaderLibrary,
+    ray_layout: &wgpu::BindGroupLayout,
+    ray_view_layout: &wgpu::BindGroupLayout,
+) -> Result<wgpu::RenderPipeline, RenderError> {
+    let module = shaders.load(device, "ray_phase42")?;
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tp-ray-pl"),
+        bind_group_layouts: &[Some(ray_layout), Some(ray_view_layout)],
+        immediate_size: 0,
+    });
+    Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("tp-ray-pipe"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs"),
+            targets: &[
+                Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+            ],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    }))
+}
+
+#[allow(clippy::type_complexity)]
+fn create_frame_targets(
+    device: &wgpu::Device,
+    w: u32,
+    h: u32,
+) -> (
+    wgpu::Texture,
+    wgpu::Texture,
+    wgpu::Texture,
+    wgpu::Texture,
+    wgpu::Texture,
+    wgpu::Texture,
+    [wgpu::Texture; 2],
+    wgpu::Buffer,
+) {
+    let mk = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let view_a = mk(
+        "tp-view-a",
+        wgpu::TextureFormat::Rgba32Float,
+        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let view_b = mk(
+        "tp-view-b",
+        wgpu::TextureFormat::Rgba32Sint,
+        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let hit_depth = mk(
+        "tp-hit-depth",
+        wgpu::TextureFormat::R32Float,
+        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let depth_tex = mk(
+        "tp-depth",
+        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let scene_tex = mk(
+        "tp-scene",
+        wgpu::TextureFormat::Rgba16Float,
+        wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+    );
+    let scene_copy_tex = mk(
+        "tp-scene-copy",
+        wgpu::TextureFormat::Rgba16Float,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
+    let light_caches = [
+        mk(
+            "tp-light-cache-0",
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        ),
+        mk(
+            "tp-light-cache-1",
+            wgpu::TextureFormat::Rgba16Float,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        ),
+    ];
+    let tiles = (w.div_ceil(8) * h.div_ceil(8)).max(1) as u64;
+    let object_tiles_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("tp-object-tiles"),
+        size: (tiles * 4).max(16),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    (view_a, view_b, hit_depth, depth_tex, scene_tex, scene_copy_tex, light_caches, object_tiles_buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::OffscreenTarget;
+    use tp_scene::{FsAssetSource, load_scene};
+
+    #[test]
+    fn headless_render_lab_and_dunes_produce_valid_images() {
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        if !oracle_scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let target = OffscreenTarget::new(&ctx.device, 320, 180);
+        let mut renderer =
+            VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format)
+                .expect("create VoxelRenderer");
+        let source = FsAssetSource::new(&oracle_scenes);
+
+        for scene_id in ["lab", "dunes"] {
+            let loaded = load_scene(scene_id, &source).expect("load scene");
+            let cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+            renderer.warm_up(&ctx, &cam, target.width, target.height, 4).expect("warm_up");
+            let mut last_stats = RenderStats::default();
+            for f in 0..4 {
+                last_stats = renderer
+                    .render_frame(&ctx, &cam, &target.view, target.width, target.height, f as f32 * 0.016)
+                    .expect("render_frame");
+            }
+            let rgba = target.read_rgba8(&ctx).expect("read_rgba8");
+            assert_eq!(rgba.len(), (target.width * target.height * 4) as usize);
+            let mut min_luma = 255u8;
+            let mut max_luma = 0u8;
+            let mut non_black = 0usize;
+            for px in rgba.chunks_exact(4) {
+                let lum = ((px[0] as u32 * 54 + px[1] as u32 * 183 + px[2] as u32 * 19) >> 8) as u8;
+                min_luma = min_luma.min(lum);
+                max_luma = max_luma.max(lum);
+                if lum > 4 {
+                    non_black += 1;
+                }
+            }
+            assert!(
+                non_black > 5000 && max_luma > 40 && max_luma > min_luma + 20,
+                "scene '{scene_id}' rendered suspiciously flat/dark image (non_black={non_black}, min={min_luma}, max={max_luma}, bricks={})",
+                last_stats.atlas_bricks,
+            );
+        }
+    }
+}

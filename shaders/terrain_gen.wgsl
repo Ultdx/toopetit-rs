@@ -24,15 +24,17 @@ struct Relief {
   // (craterOff: offset of the nodes' lists of craters in the batch, phase 14)
   pyrOn: i32, pyrSeed: i32, pyrMat: i32, craterOff: u32,
   // The rivers' beds (procedural.js, riverSegments): four vec4 per segment (x0, z0, y0, half width; x1, z1, y1, bank; directions of
-  // its neighbours at its ends; levee, crest, bed matter, 0), 128 segments at most.
+  // its neighbours at its ends; levee, crest, bed matter, 0), MAX_RIVER_SEGMENTS at most (phase 41.7: its size from the constant; written
+  // 512 by hand when it was 128, raising it shifted everything after the rivers, the GPU read the heightmap's offsets wrong and a dispatch
+  // never ended: every device lost, the screen black for seconds).
   riverN: i32, undulation: f32, undulationScale: f32, mounds: f32,
   moundScale: f32, snow: f32, snowFloor: f32, snowMatter: i32,
   snowSlope: f32, coverOn: u32, ruleCount: i32, zoneCount: i32,
-  river: array<vec4f, 512>,
+  river: array<vec4f, 2048>,
   // (phase 39.8) The rules of a column's top, soil and under (procedural.ts, surfaceRuleWords): 4 vec4 each.
   rules: array<vec4i, 192>,
   // (the zones' grids (zones.ts): x0, z0, nx, nz; cell, offset of its bytes, dither step, offset of its pyramid)
-  zoneHead: array<vec4i, 16>,
+  zoneHead: array<vec4i, 32>,
   // (the relief given by data, heightmap.ts: its grid's first node x0, z0 and nodes nx, nz; its step, its mode (0 none, 1 added, 2 in
   // place of the noises), the offsets in `heights` of its pyramid and of its nodes' differences)
   hm: vec4i,

@@ -1,0 +1,23 @@
+[package]
+name = "tp-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tp-math = { path = "../tp-math" }
+tp-voxel = { path = "../tp-voxel" }
+tp-scene = { path = "../tp-scene" }
+wgpu.workspace = true
+naga.workspace = true
+glam.workspace = true
+bytemuck.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+pollster = "0.4"
+png = "0.17"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+notify = "8"

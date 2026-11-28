@@ -1,0 +1,44 @@
+//! Native `wgpu 29` voxel renderer, GPU brick-tree terrain generator, pass profiler, and hot-reload
+//! engine for `toopetit-rs` (Phase 2 — including Phase 42 visual layers natively).
+
+pub mod atlas;
+pub mod context;
+pub mod error;
+pub mod hot_reload;
+pub mod lighting;
+pub mod objects;
+pub mod params;
+pub mod post;
+pub mod renderer;
+pub mod shaders;
+pub mod surfaces;
+pub mod terrain_gen;
+pub mod timer;
+pub mod tree_lod;
+
+pub use atlas::{
+    ATLAS_HEIGHT, BrickAtlas, BrickFormat, INITIAL_ATLAS_LAYERS, MAX_ATLAS_LAYERS, ROW_BITS,
+    ROW_MASK, UnitAllocator, brick_format, known_format, pack_brick_words,
+};
+pub use context::{GpuCapabilities, GpuContext, OffscreenTarget};
+pub use error::RenderError;
+pub use hot_reload::{HotReloader, ReloadEvent};
+pub use lighting::{LightingSystem, SkyState, sky_at};
+pub use objects::{MAX_OBJECTS, ObjectTreeEntry, SceneObjectsGpu, ScenePointLight, TREE_ID};
+pub use params::{
+    GPU_PARAMS_HEAD_BYTES, GPU_PARAMS_SIZE, GpuParams, LAYER_HEAD, LAYER_STRIDE, LAYER_TOTAL,
+    LAYER_WORDS, MIX_WORDS, PALETTE_ENTRIES, PALETTE_LOOKS, PackedLayers, pack_blend_groups,
+    pack_layer_tables, pack_surface_tables,
+};
+pub use post::{AaMode, BLOOM_LEVELS, PostPipeline, PostSettings, TonemapMode};
+pub use renderer::{Camera, RenderOptions, RenderStats, VoxelRenderer};
+pub use shaders::ShaderLibrary;
+pub use surfaces::{FoliagePassGpu, SURFACE_TILE_SIZE, SurfaceTilesGpu, TuftsPassGpu};
+pub use terrain_gen::{
+    DEFAULT_BATCH_NODES, GpuGeneratedNodes, GpuNodeCarve, GpuNodeCraters, GpuNodeInstance,
+    GpuTerrainGen, GpuVariant, NODE_NORMAL_BYTES, REC_BYTES, REC_WORDS, VARIANT_BRICK_WORDS,
+};
+pub use timer::{FrameTimings, MAX_TIMED_PASSES, PassTimer, PassTiming};
+pub use tree_lod::{
+    BrickGpuJob, DEFAULT_DETAIL_RAD, RenderTreeLod, TREE_ASKED_WORDS, TerrainRuntime, want_key,
+};

@@ -19,6 +19,16 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 | `ragdoll` — 32 active (`2d` drive, `rapier3d 0.36` `simd8`) | p50 22.87 / p99 32.15 / max 43.06 ms (`contacts` 9.91, `rapier` 9.23, `rules` 1.02) | p50 **8.60** / p99 **11.49 ms** (`contacts` 2.67, `rapier` 5.63, `rules` 0.12) | p50 **5.63** / p99 **8.42** / max **10.07 ms** (`contacts` 0.45, `rapier` 5.09, `rules` 0.12) | **4.1× p50 / 3.8× p99 / 22× contacts** |
 | `ragdoll` — 64 active (`2d` drive, `rapier3d 0.36` `simd8`) | *(not real-time in TS)* | p50 **14.26** / p99 **17.73 ms** | p50 **8.58** / p99 **11.71** / max **12.72 ms** (`contacts` 0.99, `rapier` 7.52, `rules` 0.22) | **100% steps < 13 ms (60 Hz @ 64 fighters)** |
 
+### GPU Rendering Reference Table (`1280×720`, RTX 2070 Vulkan, `tp-bench gpu`, 28/11/2026)
+
+| Scene | Load + Warm | Steady GPU | FPS | Objects / Nodes / Bricks | Top GPU Passes (ms) |
+| --- | ---: | ---: | ---: | --- | --- |
+| `lab` | 664.3 ms | **8.74 ms** | **114.4** | 26 / 17,763 / 8,530 | `rays` 6.68, `view` 1.38, `taa` 0.22, `bloom` 0.08, `post` 0.07 |
+| `dunes` | 1,717.2 ms | **8.90 ms** | **112.3** | 26 / 19,371 / 8,136 | `light-grid-fine` 3.13, `view` 2.52, `rays` 1.72, `light-grid-coarse` 0.74, `taa` 0.18 |
+| `mountains` | 2,491.2 ms | **14.60 ms** | **68.5** | 17 / 25,466 / 12,147 | `view` 4.88, `light-grid-fine` 4.18, `rays` 2.11, `light-grid-coarse` 0.82, `contact-ao` 0.42 |
+| `test-foret` *(full Phase 42)* | 6,908.8 ms | **11.34 ms** | **88.2** | 1 / 11,042 / 1,988 | `light-grid-fine` 4.20, `view` 2.77, `rays` 1.88, `light-grid-coarse` 0.87, `contact-ao` 0.53, `tiles` 0.46, `tufts` 0.39, `foliage` 0.03 |
+| `test-paysage` *(14 km + 15 scatter rules)* | 11,636.8 ms | **28.62 ms** | **34.9** | 6 / 14,927 / 2,136 | `light-grid-fine` 10.65, `view` 5.83, `rays` 4.19, `light-grid-coarse` 2.03, `taa` 0.65, `bounce` 0.47 |
+
 ---
 
 ## Sessions
@@ -101,3 +111,30 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 
 **Next Steps:**
 - **Phase 2:** Refresh `shaders/` from finalized Phase 42 TS WebGPU modules (validate 100% through `naga 29` + Vulkan), build `crates/tp-render` (`wgpu 29` headless + windowed renderer, `PassTimer`, hot-reload, brick-tree LOD, GPU `terrain_gen` + `tp-bench gen-parity`, Phase 42 `pbr-bake`/`surface`/`foliage`/`tufts`/SSCS, lighting/atmosphere/fluids/post), and `crates/tp-app` (`winit` + `egui` playable viewer + `tp-bench gpu`).
+
+---
+
+### Session 3 — 27–28/11/2026 : Phase 2 Complete (50 Phase 42 WGSL Shaders, `tp-render`, `tp-app`, `tp-bench gpu`)
+
+**Completed:**
+- **Phase 42 WGSL Shader Refresh (`shaders/` — 50 modules):**
+  - Synced and extracted all **50 runtime-evaluated WGSL shaders** from the finalized Phase 42 TS oracle (`c98379b`), including `ray_phase42.wgsl`, `sun_map_far.wgsl`, `bounce.wgsl`, `bloom.wgsl`, `meter.wgsl`, `edge_aa.wgsl`, `view_depth.wgsl`, `select.wgsl`, `tile_bake.wgsl`, `tile_mip.wgsl`, `tiles.wgsl`, `tufts_cull.wgsl`, `tufts_draw.wgsl`, `foliage_cull.wgsl`, `foliage_draw.wgsl`, and refreshed `terrain_gen*.wgsl` / `sky_grid*.wgsl`.
+  - **Result (`tp-bench shaders`):** **50/50 passed `naga 29` (202.6 ms)** and **50/50 compiled on RTX 2070 Vulkan (182.8 ms)**.
+- **2.1–2.7 `crates/tp-render` (14 modules, `wgpu 29`, 0 warnings):**
+  - `context.rs`, `error.rs`, `hot_reload.rs`, `timer.rs`, `shaders.rs`: Headless & windowed `GpuContext` (Vulkan / DX12 / Metal, `TIMESTAMP_QUERY`, `FLOAT32_FILTERABLE`), per-pass `PassTimer`, `notify`-backed `.wgsl`/`.json` `HotReloader`.
+  - `params.rs`: Byte-exact `39,392`-byte (`< 64 KB` web-ready limit) `GpuParams` verified against `ray_phase42.wgsl` via `naga` reflection.
+  - `terrain_gen.rs` + `tp-bench gen-parity`: Complete GPU terrain compute pipeline (`main` + `cornersMain`) with heightmaps, zones, relief curves, rivers, 3D B-spline caves, inclusions, craters, and scatter variants. **CPU vs GPU parity (`tp-bench gen-parity`): 7/7 scenes PASSED** (`dunes` 0.0000%, `mountains` 0.0502%, `caves` 0.0556%, `test-regles` 0.0624%, `test-inclusions` 0.0556%, `test-paysage` 0.0112%, `test-foret` 0.0000%).
+  - `atlas.rs`, `objects.rs`, `tree_lod.rs`: Palette-compressed `BrickAtlas` (`2048`-row layers, automatic layer/data growth, `subblocks`, `tree_normals`, `tree_surface`, `tree_ao`, `light_bake`), `SceneObjectsGpu` (reduction pyramids, octahedral normals, flat median-split BVH, `8×8` tile nearest-object culling, emissive lights), and `RenderTreeLod` / `TerrainRuntime` (toroidal root window, GPU `treeAsked` streaming, `k <= 7` scatter stamping, vertical rejection, 32,768-entry region cache, and **Phase 41 `NEAR_LEVEL = 3` scatter variant paging** with strict hardware-cap eviction — cut `dunes` load `23.5s -> 1.7s`, `mountains` load `34.5s -> 2.5s` and GPU `49.8 -> 14.6 ms`, and eliminated `statics_buf` OOM on 14 km `test-paysage`).
+  - `lighting.rs`: 2-cascade `sun_map_far`, toroidal fine (`160×96×160`) + coarse (`128×40×128`) 3D `sky_grid`, half-res `bounce`, GPU `normals` + `occlusion` + `surface_fit`, `beam` god-rays, and `volume` density passes.
+  - `surfaces.rs`: Complete **Phase 42 surface & foliage pipeline** — `512×512` seamless PBR `tile_bake` + mipmaps, toroidal `SplatMap` + `tiles.wgsl` deferred overlay, `tufts_cull` + `tufts_draw` multi-species grass blades, and `foliage_cull` + `foliage_draw` crown fronds.
+  - `post.rs`, `renderer.rs`: `view_depth`, `taa` + `reconstruct`, SMAA/FXAA `edge_aa`, auto-exposure `meter`, 6-level HDR `bloom`, Neutral/AgX/Shoulder `post_default` tonemapping + exact sRGB, full 10-pass `VoxelRenderer`, and live `.wgsl` hot-reload.
+- **2.8 `crates/tp-app` (Playable Native Viewer) & `tp-bench gpu`:**
+  - `winit 0.30` + `wgpu 29` + `egui 0.35` (`egui-wgpu` / `egui-winit`) viewer with fly camera (WASD/Arrows/Space/C/Shift/Ctrl + RMB mouse-look + wheel speed), F3 English telemetry HUD (live per-pass GPU timings, brick-tree/atlas counters, scene switcher, Phase 42 toggles), and live shader/scene hot-reload toasts.
+  - `tp-bench gpu` offscreen PNG capture + steady-state GPU timestamp profiler verified across `lab`, `dunes`, `mountains`, `test-foret`, and `test-paysage` at `1280×720` (all 5 screenshots visually inspected).
+- **Phase 2 Gate Verification:**
+  - `cargo test --workspace`: **32/32 passed, 0 warnings** (`tp-math` 8, `tp-voxel` 11, `tp-scene` 6, `tp-sdk` 4, `tp-render` 3 including `headless_render_lab_and_dunes_produce_valid_images`).
+  - `cargo check --workspace`: **0 errors, 0 warnings** (including `tp-app` and `tp-bench`).
+  - `wasm32` web-readiness gate: `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-sdk` **passed (0 errors, 0 warnings)**.
+
+**Next Steps:**
+- **Phase 3 (Simulation, Physics & Destruction):** Build `crates/tp-physics` (voxel contact solver, `StaticMatter`, `rapier3d 0.36` dynamic bodies/vehicles/kinematics/active ragdolls, granular sand, fracture/structural collapse, shallow water & fire) and `crates/tp-world` (deterministic fixed-step `VoxelWorld`, streaming columns with lock-free `ColumnDirectory`, terrain edits & undo/persistence, command protocol), wired into `tp-app` and benchmarked against `demo-charge`.

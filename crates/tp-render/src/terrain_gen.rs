@@ -1,0 +1,1372 @@
+//! GPU brick-tree terrain generator (`terrain-gen.ts` parity) running `shaders/terrain_gen.wgsl`
+//! and `shaders/terrain_gen_inclusions.wgsl` on `wgpu 29`.
+//!
+//! Shares exact relief, river, zone, heightmap, curve, overhang, cave, crater, inclusion, and
+//! scatter-variant binary layouts with `tp-scene` so CPU and GPU terrain generation stay bit-exact
+//! (verified by `tp-bench gen-parity` at 0, 7, and 14 km).
+
+use rustc_hash::FxHashMap;
+use tp_math::{Mulberry32, instance_threshold};
+use tp_scene::craters::CRATER_HEAD;
+use tp_scene::inclusions::{MAX_INCLUSIONS, PART_WORDS, InclusionCache, Inclusions, parts_in, touch_mask};
+use tp_scene::procedural::{
+    MAX_RIVER_SEGMENTS, MAX_SURFACE_RULES, RIVER_STRIDE, RULE_WORDS, TerrainGenerator,
+    TerrainParams, ToggleOr,
+};
+use tp_scene::relief_curves::{CURVE_POINTS, MAX_CURVES};
+use tp_scene::scatter::{Carve, VariantCells, VariantGrid};
+use tp_scene::zones::{MAX_ZONES, ZoneMaps};
+use tp_scene::{Craters, GeneratorContext, TerrainSpec};
+use tp_voxel::{Palette, SparseVolume};
+
+use crate::context::GpuContext;
+use crate::error::RenderError;
+use crate::shaders::ShaderLibrary;
+
+/// Output words per node in `out` storage buffer:
+/// `[0..4]` structure & summary, `[4..1028]` cells (4096 B), `[1028..1284]` normals (1024 B),
+/// `[1284..1540]` packed cells (1024 B), `[1540..1668]` smooth surface (512 B), `[1668..1732]` coverage (256 B).
+pub const REC_WORDS: usize = 1732;
+pub const REC_BYTES: usize = 4 * REC_WORDS;
+/// Normal + smooth-surface byte stride per node (`1024 + 512`).
+pub const NODE_NORMAL_BYTES: usize = 1536;
+/// Words per variant brick in the `statics` buffer (`1024` cells + `256` normals).
+pub const VARIANT_BRICK_WORDS: usize = 1280;
+/// Maximum nodes dispatched in a single GPU batch (`2048`, scaled down when rivers exceed 128 segments).
+pub const DEFAULT_BATCH_NODES: usize = 2048;
+const BATCH_RIVERS: usize = 128;
+
+// Exact word offsets in WGSL `struct Relief` (verified against naga reflection in unit tests).
+const HEAD_OFF: usize = 88 + MAX_RIVER_SEGMENTS * RIVER_STRIDE + RULE_WORDS * MAX_SURFACE_RULES + 8 * MAX_ZONES;
+const OV_OFF: usize = HEAD_OFF + 8 + 8 + 4 * MAX_CURVES + 2 * MAX_CURVES * CURVE_POINTS;
+const FAR_OFF: usize = OV_OFF + 12;
+const RELIEF_BASE_WORDS: usize = OV_OFF + 60;
+const RELIEF_INC_WORDS: usize =
+    RELIEF_BASE_WORDS + 4 + 4 * MAX_INCLUSIONS + 8 * MAX_INCLUSIONS + 8 + 8 * MAX_INCLUSIONS;
+
+/// Variant data uploaded into the GPU `statics` buffer for scatter stamping.
+pub struct GpuVariant<'a> {
+    pub volume: Option<&'a SparseVolume>,
+    pub occupied: Option<&'a VariantGrid>,
+    pub full_dims: Option<[i32; 3]>,
+    pub reduced: FxHashMap<u32, &'a VariantCells>,
+    pub covers: FxHashMap<u32, &'a [u8]>,
+    pub normals: Option<&'a FxHashMap<u32, [u8; 1024]>>,
+}
+
+/// Scatter instance placed in a node (16 floats matching `terrain-gen.ts` `NodeInstances`).
+#[derive(Debug, Clone, Copy)]
+pub struct GpuNodeInstance {
+    pub slot: u32,
+    pub position: [f64; 3],
+    pub cos: f64,
+    pub sin: f64,
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
+    pub rule_index: i32,
+    pub col_x: i32,
+    pub col_z: i32,
+    pub inst_index: i32,
+}
+
+/// Optional carve range for one node (`16×16` columns `[lo, hi)` in terrain voxels).
+pub struct GpuNodeCarve<'a> {
+    pub lo: &'a [i32; 256],
+    pub hi: &'a [i32; 256],
+    pub force: bool,
+}
+
+/// Per-node crater index list reaching that node.
+pub struct GpuNodeCraters {
+    pub list: Vec<usize>,
+    pub inside: bool,
+}
+
+/// Output of one [`GpuTerrainGen::generate_nodes`] call.
+pub struct GpuGeneratedNodes {
+    /// Per node: `0` surely empty, `> 0` uniform material, `< 0` detailed (`-1` surface, `-2` buried cave, `-3` buried soil/inclusions).
+    pub structure: Vec<i32>,
+    /// Per node: dense slot index into `cells`/`normals`/`packed`, or `-1` if uniform/empty.
+    pub slot: Vec<i32>,
+    /// Per node: 3 summary words `[occ_lo, occ_hi, palette]`.
+    pub summary: Vec<u32>,
+    /// Detailed node voxel cells (`4096` bytes per dense slot).
+    pub cells: Vec<u8>,
+    /// Detailed node normals (`1024` B) + smooth surface (`512` B) = `1536` bytes per dense slot.
+    pub normals: Vec<u8>,
+    /// Detailed node palette-packed cells (`256` u32 words per dense slot).
+    pub packed: Vec<u32>,
+    /// Optional projected canopy coverage (`256` bytes per dense slot when `cover_on`).
+    pub cover: Option<Vec<u8>>,
+    /// Elapsed wall-clock time in milliseconds.
+    pub ms: f64,
+}
+
+fn gradient_permutation(seed: i32) -> [u32; 512] {
+    let mut perm = [0u32; 512];
+    let mut rng = Mulberry32::new(seed.wrapping_mul(7919).wrapping_add(17));
+    for i in 0..256 {
+        perm[i] = i as u32;
+    }
+    for i in (1..256).rev() {
+        let j = (rng.next_f64() * (i + 1) as f64).floor() as usize;
+        perm.swap(i, j);
+    }
+    for i in 0..256 {
+        perm[i + 256] = perm[i];
+    }
+    perm
+}
+
+fn align_words_4(words: usize) -> usize {
+    words.div_ceil(4) * 4
+}
+
+/// GPU compute generator for brick-tree terrain nodes (`terrain_gen.wgsl`).
+pub struct GpuTerrainGen {
+    params: Vec<u32>,
+    caves: bool,
+    has_inclusions: bool,
+    batch_limit: usize,
+    cover_on: bool,
+    permutations: Vec<u32>,
+    zones_cpu: ZoneMaps,
+    inclusions_cpu: Option<Inclusions>,
+    inc_cache: InclusionCache,
+    inc_node_buf: Vec<i32>,
+    inc_parts_buf: Vec<i32>,
+
+    uniform_buf: wgpu::Buffer,
+    statics_buf: wgpu::Buffer,
+    zones_buf: wgpu::Buffer,
+    heights_buf: wgpu::Buffer,
+    out_buf: Option<wgpu::Buffer>,
+    corners_buf: Option<wgpu::Buffer>,
+    read_buf: Option<wgpu::Buffer>,
+    out_capacity_nodes: usize,
+
+    bind_layout: wgpu::BindGroupLayout,
+    main_pipeline: wgpu::ComputePipeline,
+    corners_pipeline: wgpu::ComputePipeline,
+}
+
+impl GpuTerrainGen {
+    /// Build a GPU terrain generator directly from a loaded `TerrainSpec`, scene seed, and `Palette`.
+    pub fn from_terrain_spec(
+        ctx: &GpuContext,
+        shaders: &mut ShaderLibrary,
+        spec: &TerrainSpec,
+        scene_seed: i32,
+        palette: &Palette,
+    ) -> Result<Self, RenderError> {
+        let mut params: TerrainParams = serde_json::from_value(serde_json::Value::Object(
+            spec.generator.params.clone(),
+        ))
+        .map_err(|e| RenderError::Config(format!("invalid terrain generator params: {e}")))?;
+        params.apply_resolved_grids(&spec.resolved_grids);
+        let extent = spec.extent.as_ref().map(|e| (e.min, e.max));
+        Self::new(
+            ctx,
+            shaders,
+            &params,
+            scene_seed,
+            palette,
+            extent,
+            spec.material.as_deref().unwrap_or("sand"),
+        )
+    }
+
+    /// Build a GPU terrain generator from parsed [`TerrainParams`].
+    pub fn new(
+        ctx: &GpuContext,
+        shaders: &mut ShaderLibrary,
+        p: &TerrainParams,
+        scene_seed: i32,
+        palette: &Palette,
+        extent: Option<([i32; 2], [i32; 2])>,
+        fallback_material: &str,
+    ) -> Result<Self, RenderError> {
+        let strata = p.strata.as_deref().unwrap_or(&[]);
+        if strata.len() > 4 {
+            return Err(RenderError::Config(
+                "GPU terrain generator supports at most 4 strata".into(),
+            ));
+        }
+
+        // Compile one tiny CPU TerrainGenerator instance to reuse exact slope-zone, rule, river,
+        // heightmap, curve, overhang, and inclusion compilation from `tp-scene`.
+        let empty_prefabs = rustc_hash::FxHashMap::default();
+        let mut gctx = GeneratorContext::simple(scene_seed, palette, fallback_material, &empty_prefabs);
+        gctx.tree = true;
+        let compiled = TerrainGenerator::new(p, [1, 1, 1], &gctx)?;
+
+        let incs_opt = compiled.inclusions().cloned();
+        let has_inclusions = incs_opt.is_some();
+        let total_words = if has_inclusions {
+            RELIEF_INC_WORDS
+        } else {
+            RELIEF_BASE_WORDS
+        };
+        let mut words = vec![0u32; total_words];
+        let set_f = |w: &mut [u32], idx: usize, v: f32| w[idx] = v.to_bits();
+        let set_i = |w: &mut [u32], idx: usize, v: i32| w[idx] = v as u32;
+
+        let mat_id = |id: &str| -> Result<i32, RenderError> {
+            palette
+                .material_index(id)
+                .map(|m| m as i32)
+                .map_err(|e| RenderError::Config(e.to_string()))
+        };
+
+        let s0 = p.seed.unwrap_or(scene_seed);
+        let dir = p.direction.unwrap_or(0.6);
+        let head_f = [
+            p.base.unwrap_or(8.0) as f32,
+            p.amplitude.unwrap_or(20.0) as f32,
+            p.wavelength.unwrap_or(90.0) as f32,
+            dir.cos() as f32,
+            dir.sin() as f32,
+            p.warp.unwrap_or(2.0) as f32,
+            p.roughness.unwrap_or(6.0) as f32,
+            p.lee.unwrap_or(0.0) as f32,
+            p.phase.unwrap_or(0.0) as f32,
+            p.ripples.unwrap_or(0.0) as f32,
+            p.ripple_length.unwrap_or(12.0) as f32,
+            p.mountains.unwrap_or(0.0) as f32,
+            p.mountain_scale.unwrap_or(1600.0) as f32,
+            p.surface_depth.unwrap_or(6.0) as f32,
+            p.soil_depth.unwrap_or(40.0) as f32,
+            p.steep.as_ref().map_or(0.0, |st| st.slope.unwrap_or(1.0)) as f32,
+        ];
+        for (k, &v) in head_f.iter().enumerate() {
+            set_f(&mut words, k, v);
+        }
+
+        let surf_name = p.surface.as_deref().unwrap_or("sand");
+        let surface = mat_id(surf_name)?;
+        let under = mat_id(p.under.as_deref().unwrap_or(surf_name))?;
+        let soil = match p.soil.as_deref() {
+            Some(s) => mat_id(s)?,
+            None => 0,
+        };
+        let steep_surface = match p.steep.as_ref() {
+            Some(st) => mat_id(st.surface.as_deref().unwrap_or("stone"))?,
+            None => 0,
+        };
+        let has_caves = p.caves.is_some();
+        let head_i = [
+            p.octaves.unwrap_or(4) as i32,
+            p.mountain_octaves.unwrap_or(4) as i32,
+            s0,
+            s0.wrapping_add(101),
+            s0.wrapping_add(202),
+            surface,
+            under,
+            soil,
+            steep_surface,
+            strata.len() as i32,
+            0,
+            if has_caves { 1 } else { 0 },
+        ];
+        for (k, &v) in head_i.iter().enumerate() {
+            set_i(&mut words, 16 + k, v);
+        }
+
+        for (k, st) in strata.iter().enumerate() {
+            set_f(&mut words, 28 + k, st.up_to.map_or(f32::INFINITY, |v| v as f32));
+            set_i(&mut words, 32 + k, mat_id(&st.surface)?);
+        }
+
+        if let Some((emin, emax)) = extent {
+            set_i(&mut words, 53, 1);
+            set_i(&mut words, 54, emin[0]);
+            set_i(&mut words, 55, emin[1]);
+            set_i(&mut words, 56, emax[0]);
+            set_i(&mut words, 57, emax[1]);
+        }
+
+        if let Some(ref q) = p.pyramid {
+            let pyr_f = [
+                q.x as f32,
+                q.z as f32,
+                (q.base * 0.5) as f32,
+                q.height as f32,
+                q.top.unwrap_or(q.height) as f32,
+                q.step as f32,
+                q.y as f32,
+            ];
+            for (k, &v) in pyr_f.iter().enumerate() {
+                set_f(&mut words, 64 + k, v);
+            }
+            set_i(&mut words, 72, 1);
+            set_i(&mut words, 73, q.seed.unwrap_or(0));
+            set_i(&mut words, 74, mat_id(q.material.as_deref().unwrap_or("limestone"))?);
+        }
+
+        // Rivers
+        let river_segs = compiled.rivers().gpu_segments();
+        let river_n = river_segs.len().min(MAX_RIVER_SEGMENTS);
+        set_i(&mut words, 76, river_n as i32);
+        let batch_limit = ((DEFAULT_BATCH_NODES * BATCH_RIVERS) / BATCH_RIVERS.max(river_n)).max(64);
+        for (idx, seg) in river_segs.iter().take(river_n).enumerate() {
+            let seg_words: &[u32] = bytemuck::cast_slice(std::slice::from_ref(seg));
+            let base = 88 + idx * RIVER_STRIDE;
+            words[base..base + RIVER_STRIDE].copy_from_slice(seg_words);
+        }
+
+        // Medium-scale relief & snow
+        set_f(&mut words, 77, p.undulation.unwrap_or(0.0) as f32);
+        set_f(&mut words, 78, p.undulation_scale.unwrap_or(800.0) as f32);
+        set_f(&mut words, 79, p.mounds.unwrap_or(0.0) as f32);
+        set_f(&mut words, 80, p.mound_scale.unwrap_or(2400.0) as f32);
+        set_f(&mut words, 81, 0.0); // snow depth
+        set_f(&mut words, 82, -1e9); // snow floor
+        set_i(&mut words, 83, mat_id("snow")?);
+        let snow_slope = p
+            .steep
+            .as_ref()
+            .map_or(2.0, |st| st.slope.unwrap_or(1.0) * st.snow.unwrap_or(2.0));
+        set_f(&mut words, 84, snow_slope as f32);
+
+        // Surface rules (Phase 39.8)
+        let rules = compiled.rules();
+        let rule_n = rules.len().min(MAX_SURFACE_RULES);
+        set_i(&mut words, 86, rule_n as i32);
+        let rules_off = 88 + MAX_RIVER_SEGMENTS * RIVER_STRIDE;
+        for (idx, r) in rules.iter().take(rule_n).enumerate() {
+            let gpu_r = r.to_gpu();
+            let rw: &[u32] = bytemuck::cast_slice(std::slice::from_ref(&gpu_r));
+            let base = rules_off + idx * RULE_WORDS;
+            words[base..base + RULE_WORDS].copy_from_slice(rw);
+        }
+
+        // Zones (Phase 39.8)
+        let zones_cpu = compiled.zones().clone();
+        let zone_n = zones_cpu.ids.len().min(MAX_ZONES);
+        set_i(&mut words, 87, zone_n as i32);
+        let zones_off = rules_off + RULE_WORDS * MAX_SURFACE_RULES;
+        let head_words = zones_cpu.head_words();
+        for (k, &w) in head_words.iter().take(8 * MAX_ZONES).enumerate() {
+            set_i(&mut words, zones_off + k, w);
+        }
+
+        // Heightmap (Phase 39.8)
+        let hm_data = compiled.height_grid().map(|g| {
+            set_i(&mut words, HEAD_OFF, g.x0);
+            set_i(&mut words, HEAD_OFF + 1, g.z0);
+            set_i(&mut words, HEAD_OFF + 2, g.nx as i32);
+            set_i(&mut words, HEAD_OFF + 3, g.nz as i32);
+            set_i(&mut words, HEAD_OFF + 4, g.step);
+            set_i(&mut words, HEAD_OFF + 5, if g.replace { 2 } else { 1 });
+            set_i(&mut words, HEAD_OFF + 6, g.pyramid as i32);
+            set_i(&mut words, HEAD_OFF + 7, g.slopes as i32);
+            g.data.as_slice()
+        });
+
+        // Relief curves (Phase 39.8)
+        let curves = compiled.curves();
+        let ch = HEAD_OFF + 8;
+        set_i(&mut words, ch, curves.len().min(MAX_CURVES) as i32);
+        for (k, c) in curves.iter().take(MAX_CURVES).enumerate() {
+            set_i(&mut words, ch + 4 + 4 * k, c.xs.len() as i32);
+            set_i(&mut words, ch + 4 + 4 * k + 1, c.zone);
+            set_f(&mut words, ch + 4 + 4 * MAX_CURVES + k, c.period);
+            for j in 0..c.xs.len().min(CURVE_POINTS) {
+                let p_off = ch + 8 + 4 * MAX_CURVES + 2 * CURVE_POINTS * k + 2 * j;
+                set_f(&mut words, p_off, c.xs[j]);
+                set_f(&mut words, p_off + 1, c.ys[j]);
+            }
+        }
+
+        // Overhangs (Phase 39.8)
+        if let Some(ov) = compiled.overhangs() {
+            let ov_vals = [
+                1,
+                ov.zone as i32,
+                ov.top,
+                ov.depth,
+                ov.across,
+                ov.up,
+                ov.tq,
+                ov.seed,
+                ov.most,
+                ov.octaves as i32,
+                0,
+                0,
+            ];
+            for (k, &v) in ov_vals.iter().enumerate() {
+                set_i(&mut words, OV_OFF + k, v);
+            }
+        }
+
+        // Scatter far bands (default disabled: x >= y)
+        for k in 0..12 {
+            set_f(&mut words, FAR_OFF + 4 * k, 1.0);
+            set_f(&mut words, FAR_OFF + 4 * k + 1, 0.0);
+            set_f(&mut words, FAR_OFF + 4 * k + 2, 0.0);
+            set_f(&mut words, FAR_OFF + 4 * k + 3, 0.0);
+        }
+
+        // Inclusions (Phase 40)
+        if let Some(ref incs) = incs_opt {
+            let at = RELIEF_BASE_WORDS;
+            set_i(&mut words, at, 1);
+            set_i(&mut words, at + 1, 0);
+            set_i(&mut words, at + 2, incs.most);
+            set_i(&mut words, at + 3, incs.list.len() as i32);
+            for (k, c) in incs.list.iter().take(MAX_INCLUSIONS).enumerate() {
+                set_i(&mut words, at + 4 + 4 * k, c.matters[0] as i32);
+                set_i(&mut words, at + 4 + 4 * k + 1, c.rim as i32);
+                set_i(&mut words, at + 4 + 4 * k + 2, if c.outcrop { 1 } else { 0 });
+                set_i(&mut words, at + 4 + 4 * k + 3, c.most);
+                for (mi, &m) in c.matters.iter().take(8).enumerate() {
+                    set_i(&mut words, at + 4 + 12 * MAX_INCLUSIONS + 8 + 8 * k + mi, m as i32);
+                }
+                for m in 0..256 {
+                    if c.hosts[m] != 0 {
+                        words[at + 4 + 4 * MAX_INCLUSIONS + 8 * k + (m >> 5)] |= 1u32 << (m & 31);
+                    }
+                }
+            }
+            for m in 0..256 {
+                if incs.hosts[m] != 0 {
+                    words[at + 4 + 12 * MAX_INCLUSIONS + (m >> 5)] |= 1u32 << (m & 31);
+                }
+            }
+        }
+
+        // Caves + 8 gradient permutations
+        let mut permutations = vec![0u32; 8 * 512];
+        if let Some(ref c) = p.caves {
+            let depth = c.depth.unwrap_or(600.0);
+            let fade = (depth / 3.0).min(c.fade.unwrap_or(150.0));
+            set_f(&mut words, 36, c.roof.unwrap_or(150.0) as f32);
+            set_f(&mut words, 37, depth as f32);
+            set_f(&mut words, 38, fade as f32);
+            set_f(&mut words, 39, 1.2);
+
+            match &c.chambers {
+                Some(ToggleOr::Off(false)) => set_i(&mut words, 40, 0),
+                other => {
+                    let (scale, thresh, flat) = match other {
+                        Some(ToggleOr::Config(cfg)) => (
+                            cfg.scale.unwrap_or(2400.0),
+                            cfg.threshold.unwrap_or(0.42),
+                            cfg.flatten.unwrap_or(0.6),
+                        ),
+                        _ => (2400.0, 0.42, 0.6),
+                    };
+                    set_i(&mut words, 40, 1);
+                    set_f(&mut words, 41, thresh as f32);
+                    set_f(&mut words, 42, (1.0 / scale) as f32);
+                    set_f(&mut words, 43, (1.0 / (scale * flat)) as f32);
+                }
+            }
+            match &c.tunnels {
+                Some(ToggleOr::Off(false)) => set_i(&mut words, 44, 0),
+                other => {
+                    let (scale, width, flat) = match other {
+                        Some(ToggleOr::Config(cfg)) => (
+                            cfg.scale.unwrap_or(1500.0),
+                            cfg.width.unwrap_or(0.075),
+                            cfg.flatten.unwrap_or(0.75),
+                        ),
+                        _ => (1500.0, 0.075, 0.75),
+                    };
+                    set_i(&mut words, 44, 1);
+                    set_f(&mut words, 45, width as f32);
+                    set_f(&mut words, 46, (1.0 / scale) as f32);
+                    set_f(&mut words, 47, (1.0 / (scale * flat)) as f32);
+                }
+            }
+            match &c.entrances {
+                Some(ToggleOr::Off(false)) => set_i(&mut words, 48, 0),
+                other => {
+                    let (scale, thresh, ramp) = match other {
+                        Some(ToggleOr::Config(cfg)) => (
+                            cfg.scale.unwrap_or(3000.0),
+                            cfg.threshold.unwrap_or(0.75),
+                            cfg.ramp.unwrap_or(0.12),
+                        ),
+                        _ => (3000.0, 0.75, 0.12),
+                    };
+                    set_i(&mut words, 48, 1);
+                    set_f(&mut words, 49, thresh as f32);
+                    set_f(&mut words, 50, scale as f32);
+                    set_f(&mut words, 51, ramp as f32);
+                }
+            }
+            set_i(&mut words, 52, s0.wrapping_add(304));
+            let seeds = [
+                s0.wrapping_add(301),
+                s0.wrapping_add(311),
+                s0.wrapping_add(321),
+                s0.wrapping_add(331),
+                s0.wrapping_add(302),
+                s0.wrapping_add(303),
+                s0.wrapping_add(307),
+                s0.wrapping_add(306),
+            ];
+            for (k, &sk) in seeds.iter().enumerate() {
+                let p_arr = gradient_permutation(sk);
+                permutations[k * 512..(k + 1) * 512].copy_from_slice(&p_arr);
+            }
+        }
+
+        words[63] = permutations.len() as u32; // descOff
+
+        let uniform_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain-gen-relief-uniform"),
+            size: (words.len() * 4) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let zones_padded_len = zones_cpu.bytes.len().max(4).div_ceil(4) * 4;
+        let zones_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain-gen-zones"),
+            size: zones_padded_len as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if !zones_cpu.bytes.is_empty() {
+            let mut zb = vec![0u8; zones_padded_len];
+            zb[..zones_cpu.bytes.len()].copy_from_slice(&zones_cpu.bytes);
+            ctx.queue.write_buffer(&zones_buf, 0, &zb);
+        }
+
+        let heights_len_bytes = hm_data.map_or(4, |d| (d.len() * 4).max(4));
+        let heights_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain-gen-heights"),
+            size: heights_len_bytes as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        if let Some(d) = hm_data {
+            ctx.queue
+                .write_buffer(&heights_buf, 0, bytemuck::cast_slice(d));
+        }
+
+        // Initial statics buffer (permutations + 1 empty variant descriptor slot)
+        let init_statics_words = permutations.len() + 40;
+        let statics_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain-gen-statics"),
+            size: (init_statics_words * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        ctx.queue
+            .write_buffer(&statics_buf, 0, bytemuck::cast_slice(&permutations));
+
+        let storage_ro = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let storage_rw = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let bind_layout = ctx
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("terrain-gen-bgl"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    storage_ro(1),
+                    storage_rw(2),
+                    storage_ro(3),
+                    storage_rw(4),
+                    storage_ro(5),
+                    storage_ro(6),
+                ],
+            });
+
+        let pipeline_layout = ctx
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("terrain-gen-pl"),
+                bind_group_layouts: &[Some(&bind_layout)],
+                immediate_size: 0,
+            });
+
+        let shader_name = if has_inclusions {
+            "terrain_gen_inclusions"
+        } else {
+            "terrain_gen"
+        };
+        let module = shaders.get_or_load(&ctx.device, shader_name)?;
+        let main_pipeline = ctx
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("terrain-gen-main"),
+                layout: Some(&pipeline_layout),
+                module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        let corners_pipeline =
+            ctx.device
+                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("terrain-gen-corners"),
+                    layout: Some(&pipeline_layout),
+                    module,
+                    entry_point: Some("cornersMain"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+
+        Ok(Self {
+            params: words,
+            caves: has_caves,
+            has_inclusions,
+            batch_limit,
+            cover_on: false,
+            permutations,
+            zones_cpu,
+            inclusions_cpu: incs_opt,
+            inc_cache: InclusionCache::new(),
+            inc_node_buf: Vec::new(),
+            inc_parts_buf: Vec::new(),
+            uniform_buf,
+            statics_buf,
+            zones_buf,
+            heights_buf,
+            out_buf: None,
+            corners_buf: None,
+            read_buf: None,
+            out_capacity_nodes: 0,
+            bind_layout,
+            main_pipeline,
+            corners_pipeline,
+        })
+    }
+
+    pub fn set_snow(&mut self, depth: f32, floor: f32) {
+        self.params[81] = depth.to_bits();
+        self.params[82] = (if floor.is_finite() { floor } else { -1e9f32 }).to_bits();
+    }
+
+    pub fn set_far_bands(&mut self, bands: &[Option<[f32; 4]>; 12]) {
+        for (k, band) in bands.iter().enumerate() {
+            let v = band.unwrap_or([1.0, 0.0, 0.0, 0.0]);
+            for j in 0..4 {
+                self.params[FAR_OFF + 4 * k + j] = v[j].to_bits();
+            }
+        }
+    }
+
+    /// Upload scatter variants into the `statics` storage buffer (`terrain-gen.ts:setVariants` parity).
+    pub fn set_variants(
+        &mut self,
+        ctx: &GpuContext,
+        variants: &[Option<GpuVariant<'_>>],
+        enable_coverage: bool,
+    ) {
+        let desc_at = self.permutations.len();
+        let cover_on = enable_coverage
+            && variants
+                .iter()
+                .any(|ov| ov.as_ref().is_some_and(|v| !v.covers.is_empty()));
+        self.cover_on = cover_on;
+        self.params[63] = desc_at as u32;
+        self.params[85] = if cover_on { 1 } else { 0 };
+
+        struct Plan {
+            n: [usize; 3],
+            grid: usize,
+            bricks: usize,
+            reduced: [Option<usize>; 9],
+            end: usize,
+        }
+        let mut at = desc_at + 40 * variants.len().max(1);
+        let mut plans: Vec<Option<Plan>> = Vec::with_capacity(variants.len());
+        for ov in variants {
+            let Some(v) = ov else {
+                plans.push(None);
+                continue;
+            };
+            let n = if let Some(vol) = v.volume {
+                [
+                    ((vol.dims.x + 15) >> 4) as usize,
+                    ((vol.dims.y + 15) >> 4) as usize,
+                    ((vol.dims.z + 15) >> 4) as usize,
+                ]
+            } else if let Some(occ) = v.occupied {
+                occ.n
+            } else {
+                [0, 0, 0]
+            };
+            let grid = at;
+            at += n[0] * n[1] * n[2];
+            let bricks = at;
+            if let Some(vol) = v.volume {
+                at += VARIANT_BRICK_WORDS * vol.bricks.len();
+            }
+            let mut reduced = [None; 9];
+            for k in 2u32..=10 {
+                if let Some(r) = v.reduced.get(&k) {
+                    reduced[(k - 2) as usize] = Some(at);
+                    let cell_words = r.cells.len().div_ceil(4);
+                    let cov_words = if cover_on { r.cells.len().div_ceil(8) } else { 0 };
+                    let ch_words = if r.chance.is_some() {
+                        r.cells.len().div_ceil(4)
+                    } else {
+                        0
+                    };
+                    at += cell_words + cov_words + ch_words;
+                }
+            }
+            plans.push(Some(Plan {
+                n,
+                grid,
+                bricks,
+                reduced,
+                end: at,
+            }));
+        }
+
+        let total_words = align_words_4(at.max(4));
+        self.statics_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain-gen-statics"),
+            size: (total_words * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+
+        let mut head = vec![0u32; desc_at + 40 * variants.len().max(1)];
+        head[..desc_at].copy_from_slice(&self.permutations);
+
+        for (slot, (ov, op)) in variants.iter().zip(plans.iter()).enumerate() {
+            let (Some(v), Some(p)) = (ov, op) else {
+                continue;
+            };
+            let mut words = vec![0u32; p.end - p.grid];
+            let [nx, ny, _] = p.n;
+            let mut o = p.bricks;
+
+            if let Some(vol) = v.volume {
+                for (&bk, &m) in &vol.uniform {
+                    let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
+                    words[idx] = 0x8000_0000 | (m as u32);
+                }
+                for (&bk, b) in &vol.bricks {
+                    let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
+                    words[idx] = o as u32;
+                    let dst_word = o - p.grid;
+                    let cell_dst: &mut [u8] =
+                        bytemuck::cast_slice_mut(&mut words[dst_word..dst_word + 1024]);
+                    cell_dst.copy_from_slice(&*b.cells);
+                    if let Some(norm_map) = v.normals {
+                        if let Some(nbytes) = norm_map.get(&bk.0) {
+                            let norm_dst: &mut [u8] = bytemuck::cast_slice_mut(
+                                &mut words[dst_word + 1024..dst_word + VARIANT_BRICK_WORDS],
+                            );
+                            norm_dst.copy_from_slice(nbytes);
+                        }
+                    }
+                    o += VARIANT_BRICK_WORDS;
+                }
+                if let Some(occ) = v.occupied {
+                    for (i, &flag) in occ.a.iter().enumerate() {
+                        if flag != 0 && words[i] == 0 {
+                            words[i] = 0x8000_0000;
+                        }
+                    }
+                }
+            } else if let Some(occ) = v.occupied {
+                for (i, &flag) in occ.a.iter().enumerate() {
+                    if flag != 0 {
+                        words[i] = 0x8000_0000;
+                    }
+                }
+            }
+
+            let d = desc_at + 40 * slot;
+            if let Some(vol) = v.volume {
+                head[d] = vol.dims.x as u32;
+                head[d + 1] = vol.dims.y as u32;
+                head[d + 2] = vol.dims.z as u32;
+                head[d + 3] = p.grid as u32;
+            } else if let Some(full) = v.full_dims {
+                head[d] = full[0] as u32;
+                head[d + 1] = full[1] as u32;
+                head[d + 2] = full[2] as u32;
+                head[d + 3] = p.grid as u32;
+            }
+
+            for k in 2u32..=10 {
+                let Some(r) = v.reduced.get(&k) else {
+                    continue;
+                };
+                let Some(w) = p.reduced[(k - 2) as usize] else {
+                    continue;
+                };
+                let rel = w - p.grid;
+                let cell_words = r.cells.len().div_ceil(4);
+                let cell_dst: &mut [u8] =
+                    bytemuck::cast_slice_mut(&mut words[rel..rel + cell_words]);
+                cell_dst[..r.cells.len()].copy_from_slice(&r.cells);
+                let mut cur = rel + cell_words;
+                if cover_on {
+                    let cov_words = r.cells.len().div_ceil(8);
+                    if let Some(cov) = v.covers.get(&k) {
+                        let cov_dst: &mut [u8] =
+                            bytemuck::cast_slice_mut(&mut words[cur..cur + cov_words]);
+                        cov_dst[..cov.len()].copy_from_slice(cov);
+                    }
+                    cur += cov_words;
+                }
+                if let Some(ref ch) = r.chance {
+                    let ch_words = r.cells.len().div_ceil(4);
+                    let ch_dst: &mut [u8] =
+                        bytemuck::cast_slice_mut(&mut words[cur..cur + ch_words]);
+                    ch_dst[..ch.len()].copy_from_slice(ch);
+                }
+                let at_d = d + 4 + 4 * (k - 2) as usize;
+                head[at_d] = r.dims[0] as u32;
+                head[at_d + 1] = r.dims[1] as u32;
+                head[at_d + 2] = r.dims[2] as u32;
+                head[at_d + 3] = if r.chance.is_some() {
+                    (w as u32) | 0x8000_0000
+                } else {
+                    w as u32
+                };
+            }
+
+            if !words.is_empty() {
+                ctx.queue.write_buffer(
+                    &self.statics_buf,
+                    (p.grid * 4) as u64,
+                    bytemuck::cast_slice(&words),
+                );
+            }
+        }
+        ctx.queue
+            .write_buffer(&self.statics_buf, 0, bytemuck::cast_slice(&head));
+    }
+
+    fn ensure_buffers(&mut self, ctx: &GpuContext, m: usize) {
+        if self.out_capacity_nodes >= m && self.out_buf.is_some() {
+            return;
+        }
+        let cap = m.max(64).next_power_of_two().min(self.batch_limit.max(m));
+        self.out_buf = Some(ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain-gen-out"),
+            size: (cap * REC_BYTES) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        }));
+        self.corners_buf = Some(ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain-gen-corners"),
+            size: if self.caves {
+                (cap * 1728 * 16) as u64
+            } else {
+                16
+            },
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        }));
+        self.read_buf = Some(ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain-gen-readback"),
+            size: (cap * REC_BYTES) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        }));
+        self.out_capacity_nodes = cap;
+    }
+
+    /// Generate a batch of brick-tree nodes `[k, bx, by, bz]` on the GPU and read them back.
+    pub fn generate_nodes(
+        &mut self,
+        ctx: &GpuContext,
+        nodes: &[[i32; 4]],
+        instances: Option<&[&[GpuNodeInstance]]>,
+        carves: Option<&[Option<GpuNodeCarve<'_>>]>,
+        outside: bool,
+        craters: Option<(&[Option<GpuNodeCraters>], &Craters)>,
+    ) -> Result<GpuGeneratedNodes, RenderError> {
+        let t0 = std::time::Instant::now();
+        let n = nodes.len();
+        self.params[58] = if outside { 1 } else { 0 };
+
+        let mut structure = vec![0i32; n];
+        let mut summary = vec![0u32; n * 3];
+        let mut slot = vec![-1i32; n];
+        let mut cells_out = Vec::new();
+        let mut normals_out = Vec::new();
+        let mut packed_out = Vec::new();
+        let mut cover_out = if self.cover_on { Some(Vec::new()) } else { None };
+        let mut dense_count = 0i32;
+
+        let mut at = 0usize;
+        while at < n {
+            let m = self.batch_limit.min(n - at);
+            let (batch_words, offsets) =
+                self.build_batch(nodes, at, m, instances, carves, craters);
+
+            self.params[26] = m as u32;
+            self.params[60] = offsets[0];
+            self.params[61] = offsets[1];
+            self.params[62] = offsets[2];
+            self.params[75] = offsets[3];
+            self.params[59] = offsets[4];
+            if self.has_inclusions {
+                self.params[RELIEF_BASE_WORDS + 1] = offsets[5];
+            }
+
+            self.ensure_buffers(ctx, m);
+            let batch_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("terrain-gen-batch"),
+                size: (batch_words.len() * 4) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            ctx.queue
+                .write_buffer(&self.uniform_buf, 0, bytemuck::cast_slice(&self.params));
+            ctx.queue
+                .write_buffer(&batch_buf, 0, bytemuck::cast_slice(&batch_words));
+
+            let out_buf = self.out_buf.as_ref().unwrap();
+            let corners_buf = self.corners_buf.as_ref().unwrap();
+            let read_buf = self.read_buf.as_ref().unwrap();
+
+            let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("terrain-gen-bg"),
+                layout: &self.bind_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: batch_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: out_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: self.statics_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: corners_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: self.zones_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: self.heights_buf.as_entire_binding(),
+                    },
+                ],
+            });
+
+            let mut enc = ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("terrain-gen-enc"),
+                });
+            let gx = (m as u32).min(65535);
+            let gy = (m as u32).div_ceil(65535);
+            {
+                let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("tree-gen"),
+                    timestamp_writes: None,
+                });
+                cp.set_bind_group(0, &bg, &[]);
+                cp.set_pipeline(&self.corners_pipeline);
+                cp.dispatch_workgroups(gx, gy, 1);
+                cp.set_pipeline(&self.main_pipeline);
+                cp.dispatch_workgroups(gx, gy, 1);
+            }
+            let copy_bytes = (m * REC_BYTES) as u64;
+            enc.copy_buffer_to_buffer(out_buf, 0, read_buf, 0, copy_bytes);
+            ctx.queue.submit(Some(enc.finish()));
+
+            let raw = ctx.map_and_read(read_buf, copy_bytes)?;
+            let raw_words: &[u32] = bytemuck::cast_slice(&raw);
+
+            for j in 0..m {
+                let rec_w = j * REC_WORDS;
+                let st = raw_words[rec_w] as i32;
+                structure[at + j] = st;
+                if st >= 0 {
+                    continue;
+                }
+                let s_off = (at + j) * 3;
+                summary[s_off] = raw_words[rec_w + 1];
+                summary[s_off + 1] = raw_words[rec_w + 2];
+                let pal = raw_words[rec_w + 3];
+                summary[s_off + 2] = pal;
+                if pal == 0xffff_ffff || pal != (pal & 255).wrapping_mul(0x0101_0101) {
+                    slot[at + j] = dense_count;
+                    dense_count += 1;
+                    let rec_b = j * REC_BYTES;
+                    cells_out.extend_from_slice(&raw[rec_b + 16..rec_b + 4112]);
+                    normals_out.extend_from_slice(&raw[rec_b + 4112..rec_b + 5136]);
+                    normals_out.extend_from_slice(&raw[rec_b + 6160..rec_b + 6672]);
+                    packed_out.extend_from_slice(&raw_words[rec_w + 1284..rec_w + 1540]);
+                    if let Some(ref mut cov) = cover_out {
+                        cov.extend_from_slice(&raw[rec_b + 6672..rec_b + 6928]);
+                    }
+                }
+            }
+
+            at += m;
+        }
+
+        Ok(GpuGeneratedNodes {
+            structure,
+            slot,
+            summary,
+            cells: cells_out,
+            normals: normals_out,
+            packed: packed_out,
+            cover: cover_out,
+            ms: t0.elapsed().as_secs_f64() * 1000.0,
+        })
+    }
+
+    fn build_batch(
+        &mut self,
+        nodes: &[[i32; 4]],
+        at: usize,
+        m: usize,
+        instances: Option<&[&[GpuNodeInstance]]>,
+        carves: Option<&[Option<GpuNodeCarve<'_>>]>,
+        craters: Option<(&[Option<GpuNodeCraters>], &Craters)>,
+    ) -> (Vec<u32>, [u32; 6]) {
+        let mut ni = 0usize;
+        let mut nc = 0usize;
+        let mut nl = 0usize;
+        let mut crater_map: FxHashMap<usize, usize> = FxHashMap::default();
+        let mut crater_order: Vec<usize> = Vec::new();
+
+        for j in 0..m {
+            if let Some(insts) = instances {
+                ni += insts[at + j].len();
+            }
+            if let Some(cs) = carves {
+                if cs[at + j].is_some() {
+                    nc += 1;
+                }
+            }
+            if let Some((node_craters, _)) = craters {
+                if let Some(ref cr) = node_craters[at + j] {
+                    for &k in &cr.list {
+                        nl += 1;
+                        if !crater_map.contains_key(&k) {
+                            let idx = crater_order.len();
+                            crater_map.insert(k, idx);
+                            crater_order.push(k);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phase 40 inclusions per node
+        let mut inc_first = vec![0u32; m];
+        let mut inc_count = vec![0u32; m];
+        let mut inc_flag = vec![0u32; m];
+        self.inc_parts_buf.clear();
+        let mut np = 0usize;
+        if let Some(ref incs) = self.inclusions_cpu {
+            for j in 0..m {
+                let [k, bx, by, bz] = nodes[at + j];
+                let s = 1i32 << k;
+                let x0 = (bx * 16 * s) as f64;
+                let y0 = (by * 16 * s) as f64;
+                let z0 = (bz * 16 * s) as f64;
+                let x1 = x0 + (16 * s) as f64;
+                let y1 = y0 + (16 * s) as f64;
+                let z1 = z0 + (16 * s) as f64;
+                if s > incs.most {
+                    inc_flag[j] = touch_mask(
+                        incs,
+                        &self.zones_cpu,
+                        &mut self.inc_cache,
+                        x0,
+                        y0,
+                        z0,
+                        x1,
+                        y1,
+                        z1,
+                    );
+                    continue;
+                }
+                let sf = s as f64;
+                let c = parts_in(
+                    incs,
+                    &self.zones_cpu,
+                    &mut self.inc_cache,
+                    s,
+                    x0 - sf,
+                    y0 - sf,
+                    z0 - sf,
+                    x1 + sf,
+                    y1 + sf,
+                    z1 + sf,
+                    &mut self.inc_node_buf,
+                    None,
+                );
+                // Compute touch mask from gathered parts + coarser inclusions
+                let mut mask = 0u32;
+                for (ji, ci) in incs.list.iter().enumerate() {
+                    if s > ci.most {
+                        if tp_scene::inclusions::inclusion_touches(
+                            incs,
+                            &self.zones_cpu,
+                            &mut self.inc_cache,
+                            ji,
+                            x0,
+                            y0,
+                            z0,
+                            x1,
+                            y1,
+                            z1,
+                        ) {
+                            mask |= 1u32 << ji;
+                        }
+                    }
+                }
+                let (bx0, by0, bz0) = ((2.0 * x0) as i32, (2.0 * y0) as i32, (2.0 * z0) as i32);
+                let (bx1, by1, bz1) = ((2.0 * x1) as i32, (2.0 * y1) as i32, (2.0 * z1) as i32);
+                for t in 0..c {
+                    let o = PART_WORDS * t;
+                    let w = self.inc_node_buf[o + 3] as u32;
+                    let reach = ((w >> 13) & 8191) as i32;
+                    let (px, py, pz) = (
+                        self.inc_node_buf[o],
+                        self.inc_node_buf[o + 1],
+                        self.inc_node_buf[o + 2],
+                    );
+                    let dx = (bx0 - px).max(0).max(px - bx1);
+                    let dy = (by0 - py).max(0).max(py - by1);
+                    let dz = (bz0 - pz).max(0).max(pz - bz1);
+                    if (dx as i64) * (dx as i64)
+                        + (dy as i64) * (dy as i64)
+                        + (dz as i64) * (dz as i64)
+                        < (reach as i64) * (reach as i64)
+                    {
+                        mask |= 1u32 << ((w >> 26) & 7);
+                    }
+                }
+                inc_flag[j] = mask;
+                if c == 0 {
+                    continue;
+                }
+                inc_first[j] = np as u32;
+                inc_count[j] = c as u32;
+                self.inc_parts_buf
+                    .extend_from_slice(&self.inc_node_buf[..PART_WORDS * c]);
+                np += c;
+            }
+        }
+
+        let crater_words = CRATER_HEAD + 256;
+        let info_off = 4 * m;
+        let inst_off = info_off + 8 * m;
+        let carve_off = inst_off + 16 * ni;
+        let crater_off = carve_off + 512 * nc;
+        let crater_rec = crater_off + nl;
+        let inc_off = crater_rec + crater_words * crater_order.len();
+        let total = (inc_off + PART_WORDS * np).max(4);
+        let mut data = vec![0u32; total];
+
+        // Pack crater records
+        if let Some((_, table)) = craters {
+            for (r, &k) in crater_order.iter().enumerate() {
+                let c = table.list[k].center();
+                let o = crater_rec + crater_words * r;
+                data[o] = c[0] as u32;
+                data[o + 1] = c[1] as u32;
+                data[o + 2] = c[2] as u32;
+                data[o + 3] = table.floor_y as u32;
+                data[o + 4] = table.most[k] as u32;
+                data[o + 5] = table.outer[k] as u32;
+                if let Some(ref form) = table.forms[k] {
+                    for (fi, &fv) in form.iter().enumerate() {
+                        data[o + 6 + fi] = fv as u32;
+                    }
+                }
+                for (mi, &rv) in table.reach[k].iter().enumerate() {
+                    data[o + CRATER_HEAD + mi] = rv as u32;
+                }
+            }
+        }
+
+        // Pack nodes + info + instances + carves + crater lists
+        let mut q = 0usize;
+        let mut c_idx = 0usize;
+        let mut l = 0usize;
+        for j in 0..m {
+            let nd = nodes[at + j];
+            data[4 * j] = nd[0] as u32;
+            data[4 * j + 1] = nd[1] as u32;
+            data[4 * j + 2] = nd[2] as u32;
+            data[4 * j + 3] = nd[3] as u32;
+
+            let list = instances.map_or(&[][..], |ins| ins[at + j]);
+            let carve = carves.and_then(|cs| cs[at + j].as_ref());
+            let cr = craters.and_then(|(nc_slice, _)| nc_slice[at + j].as_ref());
+            let across: &[usize] = cr.map_or(&[][..], |c| c.list.as_slice());
+
+            let flags = (if carve.is_some_and(|cv| cv.force) { 1u32 } else { 0 })
+                | (if cr.is_some_and(|c| c.inside) { 2u32 } else { 0 })
+                | (inc_flag[j] << 8);
+            let io = info_off + 8 * j;
+            data[io] = q as u32;
+            data[io + 1] = list.len() as u32;
+            data[io + 2] = if carve.is_some() { c_idx as u32 } else { 0xffff_ffff };
+            data[io + 3] = flags;
+            data[io + 4] = l as u32;
+            data[io + 5] = across.len() as u32;
+            data[io + 6] = inc_first[j];
+            data[io + 7] = inc_count[j];
+
+            for &k in across {
+                data[crater_off + l] = crater_map[&k] as u32;
+                l += 1;
+            }
+            for inst in list {
+                let o = inst_off + 16 * q;
+                q += 1;
+                let px = inst.position[0].floor() as i32;
+                let py = inst.position[1].floor() as i32;
+                let pz = inst.position[2].floor() as i32;
+                data[o] = px as u32;
+                data[o + 1] = py as u32;
+                data[o + 2] = pz as u32;
+                data[o + 3] = ((inst.position[0] - px as f64) as f32).to_bits();
+                data[o + 4] = ((inst.position[1] - py as f64) as f32).to_bits();
+                data[o + 5] = ((inst.position[2] - pz as f64) as f32).to_bits();
+                data[o + 6] = (inst.cos as f32).to_bits();
+                data[o + 7] = (inst.sin as f32).to_bits();
+                data[o + 8] = ((inst.lo[0] - px as f64) as f32).to_bits();
+                data[o + 9] = ((inst.lo[1] - py as f64) as f32).to_bits();
+                data[o + 10] = ((inst.lo[2] - pz as f64) as f32).to_bits();
+                data[o + 11] = ((inst.hi[0] - px as f64) as f32).to_bits();
+                data[o + 12] = ((inst.hi[1] - py as f64) as f32).to_bits();
+                data[o + 13] = ((inst.hi[2] - pz as f64) as f32).to_bits();
+                data[o + 14] = inst.slot;
+                data[o + 15] = instance_threshold(
+                    inst.rule_index,
+                    inst.col_x,
+                    inst.col_z,
+                    inst.inst_index,
+                ) as u32;
+            }
+            if let Some(cv) = carve {
+                let base = carve_off + 512 * c_idx;
+                for k in 0..256 {
+                    data[base + 2 * k] = cv.lo[k] as u32;
+                    data[base + 2 * k + 1] = cv.hi[k] as u32;
+                }
+                c_idx += 1;
+            }
+        }
+        if np > 0 {
+            for (idx, &v) in self.inc_parts_buf.iter().enumerate() {
+                data[inc_off + idx] = v as u32;
+            }
+        }
+
+        (
+            data,
+            [
+                info_off as u32,
+                inst_off as u32,
+                carve_off as u32,
+                crater_off as u32,
+                crater_rec as u32,
+                inc_off as u32,
+            ],
+        )
+    }
+}
+
+/// Helper to pack a `tp_scene::Carve` box into a [`GpuNodeCarve`] if needed.
+pub fn carve_dummy_unused(_: &Carve) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relief_uniform_offsets_match_wgsl_naga_reflection() {
+        let dir = ShaderLibrary::default_dir();
+        for (name, expected_words, has_inc) in [
+            ("terrain_gen", RELIEF_BASE_WORDS, false),
+            ("terrain_gen_inclusions", RELIEF_INC_WORDS, true),
+        ] {
+            let path = dir.join(format!("{name}.wgsl"));
+            if !path.is_file() {
+                continue;
+            }
+            let code = std::fs::read_to_string(&path).expect("read shader");
+            let module = ShaderLibrary::validate_wgsl(name, &code).expect("validate shader");
+            let (_, ty) = module
+                .types
+                .iter()
+                .find(|(_, t)| t.name.as_deref() == Some("Relief"))
+                .expect("Relief struct");
+            let naga::TypeInner::Struct { ref members, span } = ty.inner else {
+                panic!("Relief must be struct");
+            };
+            assert_eq!(span as usize, expected_words * 4, "{name}: Relief byte span mismatch");
+            let off = |field: &str| -> usize {
+                members
+                    .iter()
+                    .find(|m| m.name.as_deref() == Some(field))
+                    .unwrap_or_else(|| panic!("{name}: missing field {field}"))
+                    .offset as usize
+                    / 4
+            };
+            assert_eq!(off("riverN"), 76);
+            assert_eq!(off("river"), 88);
+            assert_eq!(off("rules"), 88 + MAX_RIVER_SEGMENTS * RIVER_STRIDE);
+            assert_eq!(
+                off("zoneHead"),
+                88 + MAX_RIVER_SEGMENTS * RIVER_STRIDE + RULE_WORDS * MAX_SURFACE_RULES
+            );
+            assert_eq!(off("hm"), HEAD_OFF);
+            assert_eq!(off("cv"), HEAD_OFF + 8);
+            assert_eq!(off("ov"), OV_OFF);
+            assert_eq!(off("far"), FAR_OFF);
+            if has_inc {
+                assert_eq!(off("inc"), RELIEF_BASE_WORDS);
+            }
+        }
+    }
+}

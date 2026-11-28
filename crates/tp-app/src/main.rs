@@ -1,0 +1,471 @@
+//! `tp-app` — Native `winit 0.30` + `wgpu 29` + `egui 0.35` playable voxel viewer for `toopetit-rs`.
+//!
+//! Controls:
+//! - Right Mouse Button (hold) + Move: Look around
+//! - WASD / Arrow Keys + Space/E (up) + C/Q (down): Fly camera (Shift = 4x boost, Ctrl = 0.25x slow)
+//! - Mouse Wheel: Adjust fly speed
+//! - F3: Toggle telemetry & Phase 42 visual control panel
+//! - F5: Reload current scene JSON from disk
+//! - R: Reset camera to scene default
+//! - Live `.wgsl` shader and `.json` scene hot-reloading active automatically!
+
+mod camera;
+mod ui;
+
+use std::env;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tp_render::{
+    Camera, GpuContext, HotReloader, ReloadEvent, RenderStats, ShaderLibrary, VoxelRenderer,
+};
+use tp_scene::{FsAssetSource, list_scenes, load_scene};
+use winit::application::ApplicationHandler;
+use winit::dpi::PhysicalSize;
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+use crate::camera::FlyController;
+
+struct CliConfig {
+    scene_id: String,
+    scenes_dir: PathBuf,
+    shaders_dir: PathBuf,
+}
+
+impl CliConfig {
+    fn parse() -> Self {
+        let args: Vec<String> = env::args().skip(1).collect();
+        let flag = |name: &str| {
+            let prefix = format!("--{name}=");
+            args.iter().find_map(|a| a.strip_prefix(&prefix).map(String::from))
+        };
+        let scene_id = flag("scene").unwrap_or_else(|| "test-foret".to_string());
+        let scenes_dir = flag("scenes-dir").map(PathBuf::from).unwrap_or_else(|| {
+            for cand in [
+                PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes"),
+                PathBuf::from("scenes"),
+                PathBuf::from("../test-voxel-engine/scenes"),
+            ] {
+                if cand.is_dir() {
+                    return cand;
+                }
+            }
+            PathBuf::from("scenes")
+        });
+        let shaders_dir = flag("shaders-dir")
+            .map(PathBuf::from)
+            .unwrap_or_else(ShaderLibrary::default_dir);
+        Self {
+            scene_id,
+            scenes_dir,
+            shaders_dir,
+        }
+    }
+}
+
+struct ActiveApp {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    surface_config: wgpu::SurfaceConfiguration,
+    ctx: GpuContext,
+    renderer: VoxelRenderer,
+    egui_ctx: egui::Context,
+    egui_state: egui_winit::State,
+    egui_renderer: egui_wgpu::Renderer,
+    reloader: Option<HotReloader>,
+
+    scenes_dir: PathBuf,
+    available_scenes: Vec<String>,
+    current_scene: String,
+    camera: Camera,
+    default_camera: Camera,
+    fly: FlyController,
+
+    show_overlay: bool,
+    start_time: Instant,
+    last_frame: Instant,
+    fps_ema: f64,
+    cpu_ms_ema: f64,
+    last_stats: RenderStats,
+    toast: Option<(String, Instant)>,
+}
+
+impl ActiveApp {
+    fn new(window: Arc<Window>, cfg: &CliConfig) -> Result<Self, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let surface = instance
+            .create_surface(Arc::clone(&window))
+            .map_err(|e| format!("create_surface failed: {e}"))?;
+        let ctx = GpuContext::new_with_surface(instance, &surface)
+            .map_err(|e| format!("GpuContext::new_with_surface failed: {e}"))?;
+
+        let size = window.inner_size();
+        let caps = surface.get_capabilities(&ctx.adapter);
+        // Prefer non-sRGB swapchain format because `post_default.wgsl` outputs exact sRGB bytes.
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| !f.is_srgb())
+            .unwrap_or(caps.formats[0]);
+        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+            wgpu::PresentMode::Mailbox
+        } else {
+            wgpu::PresentMode::AutoVsync
+        };
+        let surface_config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format,
+            width: size.width.max(1),
+            height: size.height.max(1),
+            present_mode,
+            alpha_mode: caps.alpha_modes[0],
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+        };
+        surface.configure(&ctx.device, &surface_config);
+
+        let mut renderer = VoxelRenderer::new(&ctx, cfg.shaders_dir.clone(), format)
+            .map_err(|e| format!("VoxelRenderer::new failed: {e}"))?;
+
+        let source = FsAssetSource::new(&cfg.scenes_dir);
+        let available_scenes = list_scenes(&source)
+            .map(|list| list.into_iter().map(|e| e.id).collect())
+            .unwrap_or_else(|_| vec![cfg.scene_id.clone()]);
+
+        let loaded = load_scene(&cfg.scene_id, &source)
+            .map_err(|e| format!("failed to load scene '{}': {e}", cfg.scene_id))?;
+        let camera = renderer
+            .load_scene(&ctx, &loaded)
+            .map_err(|e| format!("renderer.load_scene failed: {e}"))?;
+        let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 6);
+
+        let egui_ctx = egui::Context::default();
+        let egui_state = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            Some(ctx.device.limits().max_texture_dimension_2d as usize),
+        );
+        let egui_renderer = egui_wgpu::Renderer::new(
+            &ctx.device,
+            format,
+            egui_wgpu::RendererOptions::default(),
+        );
+
+        let watch_dirs = [cfg.shaders_dir.as_path(), cfg.scenes_dir.as_path()];
+        let reloader = HotReloader::new(&watch_dirs).ok();
+
+        Ok(Self {
+            window,
+            surface,
+            surface_config,
+            ctx,
+            renderer,
+            egui_ctx,
+            egui_state,
+            egui_renderer,
+            reloader,
+            scenes_dir: cfg.scenes_dir.clone(),
+            available_scenes,
+            current_scene: cfg.scene_id.clone(),
+            camera,
+            default_camera: camera,
+            fly: FlyController::new(),
+            show_overlay: true,
+            start_time: Instant::now(),
+            last_frame: Instant::now(),
+            fps_ema: 60.0,
+            cpu_ms_ema: 0.0,
+            last_stats: RenderStats::default(),
+            toast: None,
+        })
+    }
+
+    fn set_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
+    }
+
+    fn switch_scene(&mut self, scene_id: &str) {
+        let source = FsAssetSource::new(&self.scenes_dir);
+        match load_scene(scene_id, &source) {
+            Ok(loaded) => match self.renderer.load_scene(&self.ctx, &loaded) {
+                Ok(cam) => {
+                    self.current_scene = scene_id.to_string();
+                    self.camera = cam;
+                    self.default_camera = cam;
+                    let _ = self.renderer.warm_up(
+                        &self.ctx,
+                        &self.camera,
+                        self.surface_config.width,
+                        self.surface_config.height,
+                        6,
+                    );
+                    self.set_toast(format!("Loaded scene '{scene_id}'"));
+                }
+                Err(e) => self.set_toast(format!("Renderer load error: {e}")),
+            },
+            Err(e) => self.set_toast(format!("Scene load error: {e}")),
+        }
+    }
+
+    fn resize(&mut self, new_size: PhysicalSize<u32>) {
+        if new_size.width == 0 || new_size.height == 0 {
+            return;
+        }
+        self.surface_config.width = new_size.width;
+        self.surface_config.height = new_size.height;
+        self.surface.configure(&self.ctx.device, &self.surface_config);
+    }
+
+    fn poll_hot_reload(&mut self) {
+        let Some(ref reloader) = self.reloader else {
+            return;
+        };
+        let events = reloader.poll();
+        if events.is_empty() {
+            return;
+        }
+        let shader_results = self.renderer.reload_shaders(&self.ctx, &events);
+        for res in shader_results {
+            match res {
+                Ok(name) => self.set_toast(format!("Hot-reloaded shader '{name}.wgsl'")),
+                Err(err) => {
+                    eprintln!("Hot-reload shader error: {err}");
+                    self.set_toast(format!("Shader error: {err}"));
+                }
+            }
+        }
+        let current_file = format!("{}.json", self.current_scene);
+        for ev in &events {
+            if let ReloadEvent::SceneJson { path } = ev {
+                if path.file_name().and_then(|s| s.to_str()) == Some(current_file.as_str()) {
+                    let id = self.current_scene.clone();
+                    self.switch_scene(&id);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn render(&mut self) {
+        let now = Instant::now();
+        let dt_s = (now - self.last_frame).as_secs_f64().clamp(1e-4, 0.1);
+        self.last_frame = now;
+        let inst_fps = 1.0 / dt_s;
+        self.fps_ema = self.fps_ema * 0.92 + inst_fps * 0.08;
+
+        self.poll_hot_reload();
+        self.fly.step(&mut self.camera, dt_s);
+
+        let output = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(tex)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                self.surface.configure(&self.ctx.device, &self.surface_config);
+                return;
+            }
+            _ => return,
+        };
+
+        let view = output
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let t_cpu = Instant::now();
+        let elapsed_s = self.start_time.elapsed().as_secs_f32();
+        if let Ok(stats) = self.renderer.render_frame(
+            &self.ctx,
+            &self.camera,
+            &view,
+            self.surface_config.width,
+            self.surface_config.height,
+            elapsed_s,
+        ) {
+            self.last_stats = stats;
+        }
+        let cpu_ms = t_cpu.elapsed().as_secs_f64() * 1000.0;
+        self.cpu_ms_ema = self.cpu_ms_ema * 0.9 + cpu_ms * 0.1;
+
+        // Render egui F3 telemetry & visual controls overlay on top of the scene.
+        let toast_str = self
+            .toast
+            .as_ref()
+            .and_then(|(m, until)| if Instant::now() < *until { Some(m.as_str()) } else { None });
+        let raw_input = self.egui_state.take_egui_input(&self.window);
+        let mut actions = ui::UiActions::default();
+        let full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
+            actions = ui::draw_overlay(
+                ctx,
+                self.show_overlay,
+                &self.ctx.caps,
+                &self.last_stats,
+                self.fps_ema,
+                self.cpu_ms_ema,
+                &self.camera,
+                self.fly.speed_mps,
+                &self.current_scene,
+                &self.available_scenes,
+                &mut self.renderer.options,
+                toast_str,
+            );
+        });
+        self.egui_state
+            .handle_platform_output(&self.window, full_output.platform_output);
+
+        let clipped = self
+            .egui_ctx
+            .tessellate(full_output.shapes, self.window.scale_factor() as f32);
+        let screen_desc = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [self.surface_config.width, self.surface_config.height],
+            pixels_per_point: self.window.scale_factor() as f32,
+        };
+
+        let mut enc = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("tp-egui"),
+            });
+        for (id, delta) in &full_output.textures_delta.set {
+            self.egui_renderer
+                .update_texture(&self.ctx.device, &self.ctx.queue, *id, delta);
+        }
+        self.egui_renderer.update_buffers(
+            &self.ctx.device,
+            &self.ctx.queue,
+            &mut enc,
+            &clipped,
+            &screen_desc,
+        );
+        {
+            let mut rpass = enc
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("tp-egui-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            self.egui_renderer.render(&mut rpass, &clipped, &screen_desc);
+        }
+        self.ctx.queue.submit(Some(enc.finish()));
+        for id in &full_output.textures_delta.free {
+            self.egui_renderer.free_texture(id);
+        }
+
+        output.present();
+
+        if let Some(next) = actions.load_scene {
+            self.switch_scene(&next);
+        } else if actions.reload_scene {
+            let id = self.current_scene.clone();
+            self.switch_scene(&id);
+        }
+        if actions.reset_camera {
+            self.camera = self.default_camera;
+        }
+    }
+}
+
+struct AppRunner {
+    cfg: CliConfig,
+    state: Option<ActiveApp>,
+}
+
+impl ApplicationHandler for AppRunner {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title(format!("toopetit-rs — {}", self.cfg.scene_id))
+            .with_inner_size(PhysicalSize::new(1280u32, 720u32));
+        let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
+        match ActiveApp::new(window, &self.cfg) {
+            Ok(app) => self.state = Some(app),
+            Err(e) => {
+                eprintln!("FATAL: {e}");
+                event_loop.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(app) = self.state.as_mut() else {
+            return;
+        };
+        let resp = app.egui_state.on_window_event(&app.window, &event);
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(sz) => app.resize(sz),
+            WindowEvent::RedrawRequested => app.render(),
+            WindowEvent::MouseInput { button: MouseButton::Right, state, .. } => {
+                app.fly.looking = state == ElementState::Pressed;
+            }
+            WindowEvent::MouseWheel { delta, .. } if !resp.consumed => {
+                let lines = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y as f64,
+                    MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
+                };
+                app.fly.on_scroll(lines);
+            }
+            WindowEvent::KeyboardInput { event: key_ev, .. } => {
+                let pressed = key_ev.state == ElementState::Pressed;
+                if let PhysicalKey::Code(code) = key_ev.physical_key {
+                    if pressed && code == KeyCode::F3 {
+                        app.show_overlay = !app.show_overlay;
+                    } else if pressed && code == KeyCode::F5 {
+                        let id = app.current_scene.clone();
+                        app.switch_scene(&id);
+                    } else if pressed && code == KeyCode::KeyR && !resp.consumed {
+                        app.camera = app.default_camera;
+                    } else if pressed && code == KeyCode::Escape {
+                        event_loop.exit();
+                    } else if !resp.consumed || !pressed {
+                        app.fly.on_key(code, pressed);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn device_event(&mut self, _el: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
+        let Some(app) = self.state.as_mut() else {
+            return;
+        };
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            app.fly.on_mouse_delta(&mut app.camera, dx, dy);
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(app) = self.state.as_ref() {
+            app.window.request_redraw();
+        }
+    }
+}
+
+fn main() {
+    let cfg = CliConfig::parse();
+    let event_loop = EventLoop::new().expect("create event loop");
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut runner = AppRunner { cfg, state: None };
+    event_loop.run_app(&mut runner).expect("run event loop");
+}

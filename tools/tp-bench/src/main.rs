@@ -1,11 +1,15 @@
 //! `tp-bench` — Automated validation and performance benchmark suite for `toopetit-rs`.
 //!
 //! Subcommands:
-//!   tp-bench shaders [--dir=shaders] [--naga-only]
-//!   tp-bench column  [--scene=monde|dunes|all] [--n=200] [--rounds=2]
-//!   tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]
+//!   tp-bench shaders    [--dir=shaders] [--naga-only]
+//!   tp-bench column     [--scene=monde|dunes|all] [--n=200] [--rounds=2]
+//!   tp-bench ragdoll    [--count=16,32,64] [--warm=120] [--steps=300]
+//!   tp-bench gen-parity [--scenes=dunes,mountains,test-regles,test-inclusions,test-paysage]
+//!   tp-bench gpu        [--scenes=lab,dunes,mountains,test-foret,test-paysage] [--width=1280] [--height=720] [--frames=16]
 
 mod column;
+mod gen_parity;
+mod gpu;
 mod ragdoll;
 mod shaders;
 
@@ -16,7 +20,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!(
-            "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=monde|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]"
+            "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=monde|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]\n  tp-bench gen-parity [--scenes=dunes,mountains,test-regles,test-inclusions,test-paysage]\n  tp-bench gpu [--scenes=lab,dunes,mountains,test-foret,test-paysage] [--width=1280] [--height=720] [--frames=16]"
         );
         return ExitCode::FAILURE;
     }
@@ -27,6 +31,8 @@ fn main() -> ExitCode {
         "shaders" => shaders::run(rest),
         "column" => column::run(rest),
         "ragdoll" => ragdoll::run(rest),
+        "gen-parity" => gen_parity::run(rest),
+        "gpu" => gpu::run(rest),
         other => {
             eprintln!("Unknown subcommand: {other}");
             ExitCode::FAILURE

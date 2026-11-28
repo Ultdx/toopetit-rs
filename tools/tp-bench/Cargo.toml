@@ -13,4 +13,6 @@ rayon.workspace = true
 rustc-hash.workspace = true
 tp-math = { path = "../../crates/tp-math" }
 tp-voxel = { path = "../../crates/tp-voxel" }
+tp-scene = { path = "../../crates/tp-scene" }
+tp-render = { path = "../../crates/tp-render" }
 wgpu.workspace = true

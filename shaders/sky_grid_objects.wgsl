@@ -1069,8 +1069,7 @@ var<workgroup> gl: array<vec2f, 1000>;
 var<workgroup> gk: array<u32, 1000>;
 // What a block and the cells around it are made of (session 66): 1 open cells at the full sky, every ray open, no torch; 2 full cells
 // without light; 4 anything else; 8 a column closed above the window's top layer.
-var<workgroup> gu: atomic<u32>;
-var<workgroup> gu_val: u32;
+var<workgroup> gu: atomic<u32>; var<workgroup> gu_val: u32;
 @compute @workgroup_size(8, 8, 4) fn spread(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32, @builtin(local_invocation_id) lid: vec3u) {
   let dims = G.dims.xyz; let base = G.lo.xyz; let wrap = G.wrap.xyz;
   let b = vec3i(wg) * 8;
@@ -1102,9 +1101,7 @@ var<workgroup> gu_val: u32;
   atomicOr(&gu, made);
   // A block of open sky, or of matter no light reaches, with cells around it of the same: its fixed point, written as it is (G.bounce.y,
   // options.lightGridSkip: four blocks in five outdoors; their rays and rounds were most of a pass).
-  workgroupBarrier();
-  if (li == 0u) { gu_val = atomicLoad(&gu); }
-  let whole = workgroupUniformLoad(&gu_val);
+  workgroupBarrier(); if (li == 0u) { gu_val = atomicLoad(&gu); } let whole = workgroupUniformLoad(&gu_val);
   if (G.bounce.y > 0.0 && (whole == 1u || whole == 2u)) {
     let same = select(vec4f(0.0, 0.0, 0.0, 1.0), vec4f(1.0, 0.0, 1.0, 0.0), whole == 1u);
     textureStore(gridDst, b + vec3i(lid), same); textureStore(gridDst, b + vec3i(lid) + vec3i(0, 0, 4), same);

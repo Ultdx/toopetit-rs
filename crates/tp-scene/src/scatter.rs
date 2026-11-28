@@ -354,6 +354,8 @@ pub struct ScatterInstance {
 pub struct RegionInstance {
     pub id: String,
     pub rule_index: usize,
+    pub col_x: i32,
+    pub col_z: i32,
     pub index: i32,
     pub seed: i32,
     pub threshold: u8,
@@ -421,6 +423,8 @@ pub struct TerrainChunkJob {
     variants: FxHashMap<(usize, i32), VariantCacheEntry>,
     anchors: FxHashMap<(usize, i32), Option<Vec<f32>>>,
     regions: FxHashMap<(i32, i32), Vec<RegionInstance>>,
+    lod_regions: FxHashMap<(i32, i32, u64), Vec<RegionInstance>>,
+    rule_max_dims_cache: Option<Vec<i32>>,
     parents: FxHashMap<(usize, i32, i32), Vec<ScatterInstance>>,
     clearings: Option<ClearingCache>,
     point_columns: Option<FxHashMap<(i32, i32), Vec<(usize, usize)>>>,
@@ -459,6 +463,8 @@ impl TerrainChunkJob {
             variants: FxHashMap::default(),
             anchors: FxHashMap::default(),
             regions: FxHashMap::default(),
+            lod_regions: FxHashMap::default(),
+            rule_max_dims_cache: None,
             parents: FxHashMap::default(),
             clearings: None,
             point_columns: None,
@@ -551,6 +557,58 @@ impl TerrainChunkJob {
         }
         self.reliefs.insert(key, tg.clone());
         Ok(tg)
+    }
+
+    /// Eagerly initialize the immutable surface/height probe so `&self` queries work without mutability.
+    pub fn warm_probe(&mut self) -> Result<(), SceneError> {
+        let _ = self.ensure_probe()?;
+        Ok(())
+    }
+
+    /// Immutable generated surface height in world metres at `(x, z)` (requires [`Self::warm_probe`]).
+    pub fn height_at_world(&self, x: f64, z: f64) -> Option<f64> {
+        let o = self.spec.origin;
+        let (cx, cz) = self.chunk_of(x, z);
+        if !self.in_extent(cx, cz) {
+            return None;
+        }
+        let wx = ((x - o[0]) * 100.0).floor();
+        let wz = ((z - o[2]) * 100.0).floor();
+        let probe = self.probe.as_ref()?;
+        let top = probe.height_at(wx, wz).ceil() as i32;
+        if top > 0 {
+            Some(o[1] + top as f64 * VOXEL)
+        } else {
+            None
+        }
+    }
+
+    /// Immutable generated top surface palette entry at world `(x, z)` (requires [`Self::warm_probe`]).
+    pub fn surface_at_world(&self, x: f64, z: f64) -> Option<u8> {
+        let o = self.spec.origin;
+        let (cx, cz) = self.chunk_of(x, z);
+        if !self.in_extent(cx, cz) {
+            return None;
+        }
+        let wx = ((x - o[0]) * 100.0).floor();
+        let wz = ((z - o[2]) * 100.0).floor();
+        let probe = self.probe.as_ref()?;
+        Some(probe.surface_at(wx, wz))
+    }
+
+    /// Immutable generated surface material probabilities `(entry, weight)` at world `(x, z)`.
+    pub fn weights_at_world(&self, x: f64, z: f64, most: usize) -> Vec<(u8, f64)> {
+        let o = self.spec.origin;
+        let (cx, cz) = self.chunk_of(x, z);
+        if !self.in_extent(cx, cz) {
+            return Vec::new();
+        }
+        let wx = ((x - o[0]) * 100.0).floor();
+        let wz = ((z - o[2]) * 100.0).floor();
+        match self.probe.as_ref() {
+            Some(probe) => probe.surface_weights(wx, wz, most),
+            None => Vec::new(),
+        }
     }
 
     /// Generated (unedited) surface height in world metres at `(x, z)`, or `None` outside extent.
@@ -1260,6 +1318,8 @@ impl TerrainChunkJob {
                     list.push(RegionInstance {
                         id,
                         rule_index: s.rule_index,
+                        col_x: cx,
+                        col_z: cz,
                         index: s.index,
                         seed: s.seed,
                         threshold,
@@ -1283,7 +1343,7 @@ impl TerrainChunkJob {
             return list.clone();
         }
         let list = self.place_region(rx, rz, None);
-        if self.regions.len() > 1024 {
+        if self.regions.len() > 32_768 {
             self.regions.clear();
         }
         self.regions.insert((rx, rz), list.clone());
@@ -1847,6 +1907,100 @@ impl TerrainChunkJob {
             }
         }
         false
+    }
+
+    /// Return cached per-rule maximum voxel dimensions for coarse LOD filtering.
+    pub fn rule_max_dims(&mut self) -> Vec<i32> {
+        if let Some(ref c) = self.rule_max_dims_cache {
+            return c.clone();
+        }
+        let dims = match self.spec.scatter {
+            None => Vec::new(),
+            Some(ref rules) => rules
+                .iter()
+                .map(|r| {
+                    self.rule_dims(r, self.seed)
+                        .map(|d| d[0].max(d[1]).max(d[2]))
+                        .unwrap_or(64)
+                })
+                .collect(),
+        };
+        self.rule_max_dims_cache = Some(dims.clone());
+        dims
+    }
+
+    /// Coarse-aware scatter query: skips rules whose largest dimension is well below `min_dim`,
+    /// caches regions per `(rx, rz, rule_mask)`, and skips fine 1 cm `variant_grid` checks at coarse LODs.
+    pub fn instances_in_lod(
+        &mut self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        min_dim: i32,
+        exact_touch: bool,
+    ) -> Vec<RegionInstance> {
+        let Some(ref rules) = self.spec.scatter else {
+            return Vec::new();
+        };
+        if rules.is_empty() {
+            return Vec::new();
+        }
+        let n_rules = rules.len();
+        let max_dims = self.rule_max_dims();
+        let mut mask_bits = 0u64;
+        let mut mask = vec![false; n_rules];
+        let mut reach = 0.0f64;
+        for i in 0..n_rules {
+            if max_dims[i] >= min_dim {
+                mask[i] = true;
+                if i < 64 {
+                    mask_bits |= 1u64 << i;
+                }
+                reach = reach.max(max_dims[i] as f64 * 1.42);
+            }
+        }
+        if !mask.iter().any(|&keep| keep) {
+            return Vec::new();
+        }
+        let span = (CHUNK_SIZE * 16) as f64;
+        let rz0 = ((lo[2] - reach) / span).floor() as i32;
+        let rz1 = ((hi[2] + reach) / span).floor() as i32;
+        let rx0 = ((lo[0] - reach) / span).floor() as i32;
+        let rx1 = ((hi[0] + reach) / span).floor() as i32;
+        let all_rules = mask.iter().all(|&keep| keep);
+        let mut out = Vec::new();
+        for rz in rz0..=rz1 {
+            for rx in rx0..=rx1 {
+                let region = if all_rules {
+                    self.instance_region(rx, rz)
+                } else {
+                    let key = (rx, rz, mask_bits);
+                    if let Some(cached) = self.lod_regions.get(&key) {
+                        cached.clone()
+                    } else {
+                        let built = self.place_region(rx, rz, Some(&mask));
+                        if self.lod_regions.len() > 32_768 {
+                            self.lod_regions.clear();
+                        }
+                        self.lod_regions.insert(key, built.clone());
+                        built
+                    }
+                };
+                for s in region {
+                    if s.lo[0] < hi[0]
+                        && s.hi[0] > lo[0]
+                        && s.lo[1] < hi[1]
+                        && s.hi[1] > lo[1]
+                        && s.lo[2] < hi[2]
+                        && s.hi[2] > lo[2]
+                        && !self.unstamped.contains(&s.id)
+                        && (!exact_touch || self.instance_touches(&s, lo, hi))
+                    {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub fn instances_in(&mut self, lo: [f64; 3], hi: [f64; 3]) -> Vec<RegionInstance> {

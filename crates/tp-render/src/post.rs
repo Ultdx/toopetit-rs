@@ -1,0 +1,1158 @@
+//! Post-processing pipeline (`renderer.ts` parity):
+//! - `view_depth.wgsl`: copies `R32Float` primary hit depth into `Depth32Float` for raster overlays
+//!   (grass tufts, foliage fronds, future particles/water).
+//! - `taa.wgsl`: temporal anti-aliasing (`fs`) and temporal upscaling (`upscale`) with Catmull-Rom
+//!   sharp history, 3×3 neighborhood clamping, and motion-aware calm blending.
+//! - `edge_aa.wgsl`: morphological SMAA (`edges` -> `weights` -> `blend`) and `fxaa`.
+//! - `meter.wgsl`: 16×16 log-luminance auto-exposure compute pass.
+//! - `bloom.wgsl`: 6-level dual Kawase/box downsample + additive upsample HDR bloom chain.
+//! - `post_default.wgsl`: sharpening/distance blur, bloom mix, exposure, Neutral / AgX / Shoulder
+//!   tonemapping, exact sRGB encoding, and subtle vignette.
+
+use bytemuck::{Pod, Zeroable};
+
+use crate::error::RenderError;
+use crate::shaders::ShaderLibrary;
+use crate::timer::PassTimer;
+
+pub const BLOOM_LEVELS: usize = 6;
+
+/// Anti-aliasing mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AaMode {
+    Taa,
+    Smaa,
+    Fxaa,
+    None,
+}
+
+impl AaMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AaMode::Taa => "TAA",
+            AaMode::Smaa => "SMAA",
+            AaMode::Fxaa => "FXAA",
+            AaMode::None => "Off",
+        }
+    }
+}
+
+/// Filmic tonemapping curve (`post_default.wgsl: V.look.x`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TonemapMode {
+    Shoulder = 0,
+    Neutral = 1,
+    AgX = 2,
+}
+
+impl TonemapMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TonemapMode::Shoulder => "Shoulder",
+            TonemapMode::Neutral => "Neutral",
+            TonemapMode::AgX => "AgX",
+        }
+    }
+}
+
+/// Runtime post-processing configuration.
+#[derive(Debug, Clone)]
+pub struct PostSettings {
+    pub aa_mode: AaMode,
+    pub reconstruct: bool,
+    pub tonemap: TonemapMode,
+    pub tonemap_toe: f32,
+    pub bloom: bool,
+    pub bloom_share: f32,
+    pub auto_exposure: bool,
+    pub max_exposure: f32,
+    pub exposure_key: f32,
+    pub exposure_rate: f32,
+    pub exposure_dark: f32,
+    pub sharpen: f32,
+    pub blur: f32,
+    pub blur_start: f32,
+    pub still_share: f32,
+    pub slow_share: f32,
+    pub slow_pixels: f32,
+}
+
+impl Default for PostSettings {
+    fn default() -> Self {
+        Self {
+            aa_mode: AaMode::Taa,
+            reconstruct: false,
+            tonemap: TonemapMode::Neutral,
+            tonemap_toe: 0.0,
+            bloom: true,
+            bloom_share: 0.06,
+            auto_exposure: true,
+            max_exposure: 2.6,
+            exposure_key: 0.22,
+            exposure_rate: 0.06,
+            exposure_dark: 0.008,
+            sharpen: 0.28,
+            blur: 0.0,
+            blur_start: 120.0,
+            still_share: 0.04,
+            slow_share: 0.08,
+            slow_pixels: 0.5,
+        }
+    }
+}
+
+/// Previous-frame camera uniform for `taa.wgsl` (`struct Prev`, 96 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PrevUniform {
+    eye: [f32; 4],
+    forward: [f32; 4],
+    right: [f32; 4],
+    up: [f32; 4],
+    info: [f32; 4],
+    size: [f32; 4],
+}
+
+/// `meter.wgsl` uniform (`struct Meter`, 16 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct MeterUniform {
+    info: [f32; 4],
+}
+
+/// `post_default.wgsl` uniform (`struct Post`, 448 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PostUniform {
+    info: [f32; 4],
+    look: [f32; 4],
+    more: [f32; 4],
+    waves: [f32; 4],
+    ring: [[f32; 4]; 8],
+    haze: [[f32; 4]; 8],
+    shell: [[f32; 4]; 8],
+}
+
+/// Snapshot of camera basis saved between frames for TAA reprojection.
+#[derive(Clone, Copy, Debug)]
+pub struct PrevCameraState {
+    pub eye: [f64; 3],
+    pub forward: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+    pub fov: f32,
+    pub aspect: f32,
+    pub valid: bool,
+}
+
+impl Default for PrevCameraState {
+    fn default() -> Self {
+        Self {
+            eye: [0.0; 3],
+            forward: [0.0, 0.0, -1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            fov: 0.577,
+            aspect: 16.0 / 9.0,
+            valid: false,
+        }
+    }
+}
+
+/// Complete post-processing pass suite.
+pub struct PostPipeline {
+    output_format: wgpu::TextureFormat,
+    lin_sampler: wgpu::Sampler,
+
+    view_depth_layout: wgpu::BindGroupLayout,
+    view_depth_pipe: wgpu::RenderPipeline,
+
+    taa_layout: wgpu::BindGroupLayout,
+    taa_pipe: wgpu::RenderPipeline,
+    upscale_pipe: wgpu::RenderPipeline,
+    prev_buf: wgpu::Buffer,
+    history: [wgpu::Texture; 2],
+    hist_idx: usize,
+    pub prev_cam: PrevCameraState,
+
+    edge_layout: wgpu::BindGroupLayout,
+    edge_edges_pipe: wgpu::RenderPipeline,
+    edge_weights_pipe: wgpu::RenderPipeline,
+    edge_blend_pipe: wgpu::RenderPipeline,
+    fxaa_pipe: wgpu::RenderPipeline,
+    edges_tex: wgpu::Texture,
+    weights_tex: wgpu::Texture,
+    aa_out_tex: wgpu::Texture,
+
+    meter_layout: wgpu::BindGroupLayout,
+    meter_pipe: wgpu::ComputePipeline,
+    pub exposure_buf: wgpu::Buffer,
+    meter_buf: wgpu::Buffer,
+
+    bloom_layout: wgpu::BindGroupLayout,
+    bloom_down_pipe: wgpu::RenderPipeline,
+    bloom_up_pipe: wgpu::RenderPipeline,
+    bloom_mips: Vec<wgpu::Texture>,
+    bloom_black: wgpu::Texture,
+
+    post_layout: wgpu::BindGroupLayout,
+    post_pipe: wgpu::RenderPipeline,
+    post_buf: wgpu::Buffer,
+
+    out_w: u32,
+    out_h: u32,
+}
+
+impl PostPipeline {
+    pub fn new(
+        device: &wgpu::Device,
+        shaders: &mut ShaderLibrary,
+        output_format: wgpu::TextureFormat,
+    ) -> Result<Self, RenderError> {
+        let f = wgpu::ShaderStages::FRAGMENT;
+        let c = wgpu::ShaderStages::COMPUTE;
+
+        let lin_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("tp-post-lin"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        let view_depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tp-view-depth-bgl"),
+            entries: &[bgl_tex_2d(0, f, wgpu::TextureSampleType::Float { filterable: false })],
+        });
+
+        let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tp-taa-bgl"),
+            entries: &[
+                bgl_uniform(0, f),
+                bgl_tex_2d(1, f, wgpu::TextureSampleType::Float { filterable: true }),
+                bgl_tex_2d(2, f, wgpu::TextureSampleType::Float { filterable: true }),
+                bgl_sampler(3, f),
+                bgl_uniform(4, f),
+                bgl_tex_2d(5, f, wgpu::TextureSampleType::Float { filterable: false }),
+                bgl_tex_2d(6, f, wgpu::TextureSampleType::Float { filterable: false }),
+            ],
+        });
+
+        let edge_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tp-edge-aa-bgl"),
+            entries: &[
+                bgl_tex_2d(0, f, wgpu::TextureSampleType::Float { filterable: true }),
+                bgl_tex_2d(1, f, wgpu::TextureSampleType::Float { filterable: true }),
+                bgl_sampler(2, f),
+            ],
+        });
+
+        let meter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tp-meter-bgl"),
+            entries: &[
+                bgl_tex_2d(0, c, wgpu::TextureSampleType::Float { filterable: false }),
+                bgl_storage_rw(1, c),
+                bgl_uniform(2, c),
+            ],
+        });
+
+        let bloom_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tp-bloom-bgl"),
+            entries: &[
+                bgl_tex_2d(0, f, wgpu::TextureSampleType::Float { filterable: true }),
+                bgl_sampler(1, f),
+            ],
+        });
+
+        let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tp-post-bgl"),
+            entries: &[
+                bgl_uniform(0, f),
+                bgl_tex_2d(1, f, wgpu::TextureSampleType::Float { filterable: true }),
+                bgl_sampler(2, f),
+                bgl_uniform(3, f),
+                bgl_storage_ro(4, f),
+                bgl_tex_2d(5, f, wgpu::TextureSampleType::Float { filterable: true }),
+            ],
+        });
+
+        let view_depth_pipe = build_view_depth_pipe(device, shaders, &view_depth_layout)?;
+        let (taa_pipe, upscale_pipe) = build_taa_pipes(device, shaders, &taa_layout)?;
+        let (edge_edges_pipe, edge_weights_pipe, edge_blend_pipe, fxaa_pipe) =
+            build_edge_pipes(device, shaders, &edge_layout)?;
+        let meter_pipe = build_meter_pipe(device, shaders, &meter_layout)?;
+        let (bloom_down_pipe, bloom_up_pipe) = build_bloom_pipes(device, shaders, &bloom_layout)?;
+        let post_pipe = build_post_pipe(device, shaders, &post_layout, output_format)?;
+
+        let prev_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tp-taa-prev"),
+            size: std::mem::size_of::<PrevUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // Initialize exposure buffer to `[1.0, 0.0, 0.0, 0.0]`.
+        let exposure_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tp-exposure"),
+            size: 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: true,
+        });
+        let init_exp: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+        exposure_buf
+            .slice(..)
+            .get_mapped_range_mut()
+            .copy_from_slice(bytemuck::cast_slice(&init_exp));
+        exposure_buf.unmap();
+
+        let meter_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tp-meter-u"),
+            size: std::mem::size_of::<MeterUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let post_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tp-post-u"),
+            size: std::mem::size_of::<PostUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let history = [
+            create_hdr_tex(device, "tp-history-0", 1, 1),
+            create_hdr_tex(device, "tp-history-1", 1, 1),
+        ];
+        let edges_tex = create_2d_tex(device, "tp-smaa-edges", 1, 1, wgpu::TextureFormat::Rg8Unorm);
+        let weights_tex = create_2d_tex(device, "tp-smaa-weights", 1, 1, wgpu::TextureFormat::Rgba8Unorm);
+        let aa_out_tex = create_hdr_tex(device, "tp-aa-out", 1, 1);
+        let bloom_black = create_hdr_tex(device, "tp-bloom-black", 1, 1);
+
+        Ok(Self {
+            output_format,
+            lin_sampler,
+            view_depth_layout,
+            view_depth_pipe,
+            taa_layout,
+            taa_pipe,
+            upscale_pipe,
+            prev_buf,
+            history,
+            hist_idx: 0,
+            prev_cam: PrevCameraState::default(),
+            edge_layout,
+            edge_edges_pipe,
+            edge_weights_pipe,
+            edge_blend_pipe,
+            fxaa_pipe,
+            edges_tex,
+            weights_tex,
+            aa_out_tex,
+            meter_layout,
+            meter_pipe,
+            exposure_buf,
+            meter_buf,
+            bloom_layout,
+            bloom_down_pipe,
+            bloom_up_pipe,
+            bloom_mips: Vec::new(),
+            bloom_black,
+            post_layout,
+            post_pipe,
+            post_buf,
+            out_w: 1,
+            out_h: 1,
+        })
+    }
+
+    pub fn reset_history(&mut self, queue: &wgpu::Queue) {
+        self.prev_cam.valid = false;
+        let init_exp: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+        queue.write_buffer(&self.exposure_buf, 0, bytemuck::cast_slice(&init_exp));
+    }
+
+    pub fn ensure_size(&mut self, device: &wgpu::Device, w: u32, h: u32) {
+        if w == self.out_w && h == self.out_h && !self.bloom_mips.is_empty() {
+            return;
+        }
+        self.out_w = w.max(1);
+        self.out_h = h.max(1);
+        self.history = [
+            create_hdr_tex(device, "tp-history-0", self.out_w, self.out_h),
+            create_hdr_tex(device, "tp-history-1", self.out_w, self.out_h),
+        ];
+        self.edges_tex = create_2d_tex(device, "tp-smaa-edges", self.out_w, self.out_h, wgpu::TextureFormat::Rg8Unorm);
+        self.weights_tex = create_2d_tex(device, "tp-smaa-weights", self.out_w, self.out_h, wgpu::TextureFormat::Rgba8Unorm);
+        self.aa_out_tex = create_hdr_tex(device, "tp-aa-out", self.out_w, self.out_h);
+
+        self.bloom_mips.clear();
+        let mut bw = self.out_w >> 1;
+        let mut bh = self.out_h >> 1;
+        for lvl in 0..BLOOM_LEVELS {
+            if bw < 4 || bh < 4 {
+                break;
+            }
+            self.bloom_mips.push(create_hdr_tex(
+                device,
+                &format!("tp-bloom-{lvl}"),
+                bw,
+                bh,
+            ));
+            bw >>= 1;
+            bh >>= 1;
+        }
+        self.prev_cam.valid = false;
+    }
+
+    pub fn reload_shader(
+        &mut self,
+        device: &wgpu::Device,
+        shaders: &mut ShaderLibrary,
+        name: &str,
+    ) -> Result<(), RenderError> {
+        match name {
+            "view_depth" => {
+                self.view_depth_pipe = build_view_depth_pipe(device, shaders, &self.view_depth_layout)?;
+            }
+            "taa" => {
+                let (t, u) = build_taa_pipes(device, shaders, &self.taa_layout)?;
+                self.taa_pipe = t;
+                self.upscale_pipe = u;
+            }
+            "edge_aa" => {
+                let (e, w, b, fx) = build_edge_pipes(device, shaders, &self.edge_layout)?;
+                self.edge_edges_pipe = e;
+                self.edge_weights_pipe = w;
+                self.edge_blend_pipe = b;
+                self.fxaa_pipe = fx;
+            }
+            "meter" => {
+                self.meter_pipe = build_meter_pipe(device, shaders, &self.meter_layout)?;
+            }
+            "bloom" => {
+                let (d, u) = build_bloom_pipes(device, shaders, &self.bloom_layout)?;
+                self.bloom_down_pipe = d;
+                self.bloom_up_pipe = u;
+            }
+            "post_default" => {
+                self.post_pipe = build_post_pipe(device, shaders, &self.post_layout, self.output_format)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Populate `Depth32Float` buffer from `hit_depth` (`R32Float`).
+    pub fn encode_view_depth(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        hit_depth_tex: &wgpu::Texture,
+        depth_view: &wgpu::TextureView,
+        timer: &mut PassTimer,
+    ) {
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tp-view-depth-bg"),
+            layout: &self.view_depth_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&hit_depth_tex.create_view(&Default::default())),
+            }],
+        });
+        let ts = timer.render_writes("view-depth");
+        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("view-depth"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: ts,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(&self.view_depth_pipe);
+        rp.set_bind_group(0, &bg, &[]);
+        rp.draw(0..3, 0..1);
+    }
+
+    /// Execute AA (TAA / SMAA / FXAA / None) -> auto-exposure -> 6-level bloom -> tonemap/post.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_post_chain(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        param_buf: &wgpu::Buffer,
+        scene_tex: &wgpu::Texture,
+        light_written_tex: &wgpu::Texture,
+        objects_tex: &wgpu::Texture,
+        target_view: &wgpu::TextureView,
+        cur_eye: [f64; 3],
+        cur_fwd: [f32; 3],
+        cur_right: [f32; 3],
+        cur_up: [f32; 3],
+        cur_fov: f32,
+        out_w: u32,
+        out_h: u32,
+        settings: &PostSettings,
+        timer: &mut PassTimer,
+    ) {
+        self.ensure_size(device, out_w, out_h);
+
+        let moved = !self.prev_cam.valid
+            || (cur_eye[0] - self.prev_cam.eye[0]).abs() > 1e-4
+            || (cur_eye[1] - self.prev_cam.eye[1]).abs() > 1e-4
+            || (cur_eye[2] - self.prev_cam.eye[2]).abs() > 1e-4
+            || (cur_fwd[0] * self.prev_cam.forward[0]
+                + cur_fwd[1] * self.prev_cam.forward[1]
+                + cur_fwd[2] * self.prev_cam.forward[2])
+                < 0.99995;
+
+        // 1. Anti-aliasing pass -> produces `hdr_tex` to feed exposure, bloom, and post.
+        let hdr_view: wgpu::TextureView = match settings.aa_mode {
+            AaMode::Taa => {
+                let read_idx = self.hist_idx;
+                let write_idx = 1 - self.hist_idx;
+                let move_share = if moved { 0.2 } else { 0.1 };
+                let prev_u = PrevUniform {
+                    eye: [
+                        self.prev_cam.eye[0] as f32,
+                        self.prev_cam.eye[1] as f32,
+                        self.prev_cam.eye[2] as f32,
+                        settings.slow_share,
+                    ],
+                    forward: [
+                        self.prev_cam.forward[0],
+                        self.prev_cam.forward[1],
+                        self.prev_cam.forward[2],
+                        0.0,
+                    ],
+                    right: [
+                        self.prev_cam.right[0],
+                        self.prev_cam.right[1],
+                        self.prev_cam.right[2],
+                        0.0,
+                    ],
+                    up: [
+                        self.prev_cam.up[0],
+                        self.prev_cam.up[1],
+                        self.prev_cam.up[2],
+                        0.0,
+                    ],
+                    info: [
+                        self.prev_cam.fov,
+                        self.prev_cam.aspect,
+                        if self.prev_cam.valid { 1.0 } else { 0.0 },
+                        move_share,
+                    ],
+                    size: [
+                        out_w as f32,
+                        out_h as f32,
+                        settings.still_share,
+                        settings.slow_pixels,
+                    ],
+                };
+                queue.write_buffer(&self.prev_buf, 0, bytemuck::bytes_of(&prev_u));
+
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("tp-taa-bg"),
+                    layout: &self.taa_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: param_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&scene_tex.create_view(&Default::default())),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&self.history[read_idx].create_view(&Default::default())),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&self.lin_sampler),
+                        },
+                        wgpu::BindGroupEntry { binding: 4, resource: self.prev_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&light_written_tex.create_view(&Default::default())),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(&objects_tex.create_view(&Default::default())),
+                        },
+                    ],
+                });
+                let dst_view = self.history[write_idx].create_view(&Default::default());
+                let ts = timer.render_writes("taa");
+                {
+                    let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("taa"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &dst_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: ts,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    rp.set_pipeline(if settings.reconstruct {
+                        &self.upscale_pipe
+                    } else {
+                        &self.taa_pipe
+                    });
+                    rp.set_bind_group(0, &bg, &[]);
+                    rp.draw(0..3, 0..1);
+                }
+                self.hist_idx = write_idx;
+                dst_view
+            }
+            AaMode::Smaa => {
+                let scene_view = scene_tex.create_view(&Default::default());
+                let edges_view = self.edges_tex.create_view(&Default::default());
+                let weights_view = self.weights_tex.create_view(&Default::default());
+                let out_view = self.aa_out_tex.create_view(&Default::default());
+
+                let mk = |c_v: &wgpu::TextureView, aux_v: &wgpu::TextureView| {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("tp-smaa-bg"),
+                        layout: &self.edge_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(c_v) },
+                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(aux_v) },
+                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) },
+                        ],
+                    })
+                };
+                let bg_e = mk(&scene_view, &edges_view);
+                let bg_w = mk(&scene_view, &edges_view);
+                let bg_b = mk(&scene_view, &weights_view);
+                draw_fullscreen(encoder, &self.edge_edges_pipe, &bg_e, &edges_view, "smaa-edges", false, timer);
+                draw_fullscreen(encoder, &self.edge_weights_pipe, &bg_w, &weights_view, "smaa-weights", false, timer);
+                draw_fullscreen(encoder, &self.edge_blend_pipe, &bg_b, &out_view, "smaa-blend", false, timer);
+                out_view
+            }
+            AaMode::Fxaa => {
+                let scene_view = scene_tex.create_view(&Default::default());
+                let edges_view = self.edges_tex.create_view(&Default::default());
+                let out_view = self.aa_out_tex.create_view(&Default::default());
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("tp-fxaa-bg"),
+                    layout: &self.edge_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&scene_view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&edges_view) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) },
+                    ],
+                });
+                draw_fullscreen(encoder, &self.fxaa_pipe, &bg, &out_view, "fxaa", false, timer);
+                out_view
+            }
+            AaMode::None => scene_tex.create_view(&Default::default()),
+        };
+
+        // 2. Auto-exposure meter compute pass.
+        let meter_u = MeterUniform {
+            info: [
+                if settings.auto_exposure { settings.max_exposure } else { 1.0 },
+                settings.exposure_key,
+                settings.exposure_rate,
+                settings.exposure_dark,
+            ],
+        };
+        queue.write_buffer(&self.meter_buf, 0, bytemuck::bytes_of(&meter_u));
+        let meter_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tp-meter-bg"),
+            layout: &self.meter_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&hdr_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: self.exposure_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.meter_buf.as_entire_binding() },
+            ],
+        });
+        let ts_m = timer.compute_writes("exposure");
+        {
+            let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("exposure"),
+                timestamp_writes: ts_m,
+            });
+            cp.set_pipeline(&self.meter_pipe);
+            cp.set_bind_group(0, &meter_bg, &[]);
+            cp.dispatch_workgroups(1, 1, 1);
+        }
+
+        // 3. Multi-level HDR bloom chain (downsample + additive upsample).
+        let bloom_active = settings.bloom && settings.bloom_share > 0.0 && !self.bloom_mips.is_empty();
+        if bloom_active {
+            let mip_views: Vec<wgpu::TextureView> = self
+                .bloom_mips
+                .iter()
+                .map(|t| t.create_view(&Default::default()))
+                .collect();
+            for i in 0..mip_views.len() {
+                let src_view = if i == 0 { &hdr_view } else { &mip_views[i - 1] };
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("tp-bloom-down-bg"),
+                    layout: &self.bloom_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(src_view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) },
+                    ],
+                });
+                draw_fullscreen(encoder, &self.bloom_down_pipe, &bg, &mip_views[i], "bloom", false, timer);
+            }
+            for i in (1..mip_views.len()).rev() {
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("tp-bloom-up-bg"),
+                    layout: &self.bloom_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&mip_views[i]) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) },
+                    ],
+                });
+                draw_fullscreen(encoder, &self.bloom_up_pipe, &bg, &mip_views[i - 1], "bloom", true, timer);
+            }
+        }
+
+        // 4. Final post pass (sharpen + bloom mix + exposure + tonemap + sRGB + vignette).
+        let post_u = PostUniform {
+            info: [out_w as f32, out_h as f32, settings.blur, settings.blur_start],
+            look: [
+                settings.tonemap as u32 as f32,
+                if bloom_active { settings.bloom_share } else { 0.0 },
+                if bloom_active { 1.0 / (self.bloom_mips.len() as f32) } else { 1.0 },
+                settings.tonemap_toe,
+            ],
+            more: [
+                if settings.aa_mode == AaMode::Taa { settings.sharpen } else { 0.0 },
+                0.0,
+                0.0,
+                0.0,
+            ],
+            waves: [0.0, 2.0, 2.0, 0.5],
+            ring: [[0.0; 4]; 8],
+            haze: [[0.0; 4]; 8],
+            shell: [[0.0; 4]; 8],
+        };
+        queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_u));
+
+        let bloom_view = if bloom_active {
+            self.bloom_mips[0].create_view(&Default::default())
+        } else {
+            self.bloom_black.create_view(&Default::default())
+        };
+        let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tp-post-bg"),
+            layout: &self.post_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: param_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&hdr_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: self.post_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: self.exposure_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&bloom_view) },
+            ],
+        });
+        draw_fullscreen(encoder, &self.post_pipe, &post_bg, target_view, "post", false, timer);
+
+        // Save camera for next frame's reprojection.
+        self.prev_cam = PrevCameraState {
+            eye: cur_eye,
+            forward: cur_fwd,
+            right: cur_right,
+            up: cur_up,
+            fov: cur_fov,
+            aspect: (out_w as f32) / (out_h.max(1) as f32),
+            valid: true,
+        };
+    }
+}
+
+fn draw_fullscreen(
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    bg: &wgpu::BindGroup,
+    target_view: &wgpu::TextureView,
+    label: &str,
+    load_existing: bool,
+    timer: &mut PassTimer,
+) {
+    let ts = timer.render_writes(label);
+    let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: if load_existing {
+                    wgpu::LoadOp::Load
+                } else {
+                    wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                },
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: ts,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    rp.set_pipeline(pipeline);
+    rp.set_bind_group(0, bg, &[]);
+    rp.draw(0..3, 0..1);
+}
+
+fn create_hdr_tex(device: &wgpu::Device, label: &str, w: u32, h: u32) -> wgpu::Texture {
+    create_2d_tex(device, label, w, h, wgpu::TextureFormat::Rgba16Float)
+}
+
+fn create_2d_tex(
+    device: &wgpu::Device,
+    label: &str,
+    w: u32,
+    h: u32,
+    format: wgpu::TextureFormat,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: w.max(1),
+            height: h.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+fn build_view_depth_pipe(
+    device: &wgpu::Device,
+    shaders: &mut ShaderLibrary,
+    layout: &wgpu::BindGroupLayout,
+) -> Result<wgpu::RenderPipeline, RenderError> {
+    let module = shaders.load(device, "view_depth")?;
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tp-view-depth-pl"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("tp-view-depth-pipe"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs"),
+            targets: &[],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    }))
+}
+
+fn build_taa_pipes(
+    device: &wgpu::Device,
+    shaders: &mut ShaderLibrary,
+    layout: &wgpu::BindGroupLayout,
+) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline), RenderError> {
+    let module = shaders.load(device, "taa")?;
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tp-taa-pl"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    let mk = |label: &str, entry: &str| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(entry),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    Ok((mk("tp-taa-fs", "fs"), mk("tp-taa-upscale", "upscale")))
+}
+
+fn build_edge_pipes(
+    device: &wgpu::Device,
+    shaders: &mut ShaderLibrary,
+    layout: &wgpu::BindGroupLayout,
+) -> Result<
+    (
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+        wgpu::RenderPipeline,
+    ),
+    RenderError,
+> {
+    let module = shaders.load(device, "edge_aa")?;
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tp-edge-aa-pl"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    let mk = |label: &str, entry: &str, format: wgpu::TextureFormat| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(entry),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    Ok((
+        mk("tp-smaa-edges", "edges", wgpu::TextureFormat::Rg8Unorm),
+        mk("tp-smaa-weights", "weights", wgpu::TextureFormat::Rgba8Unorm),
+        mk("tp-smaa-blend", "blend", wgpu::TextureFormat::Rgba16Float),
+        mk("tp-fxaa", "fxaa", wgpu::TextureFormat::Rgba16Float),
+    ))
+}
+
+fn build_meter_pipe(
+    device: &wgpu::Device,
+    shaders: &mut ShaderLibrary,
+    layout: &wgpu::BindGroupLayout,
+) -> Result<wgpu::ComputePipeline, RenderError> {
+    let module = shaders.load(device, "meter")?;
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tp-meter-pl"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("tp-meter-pipe"),
+        layout: Some(&pl),
+        module,
+        entry_point: Some("meter"),
+        compilation_options: Default::default(),
+        cache: None,
+    }))
+}
+
+fn build_bloom_pipes(
+    device: &wgpu::Device,
+    shaders: &mut ShaderLibrary,
+    layout: &wgpu::BindGroupLayout,
+) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline), RenderError> {
+    let module = shaders.load(device, "bloom")?;
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tp-bloom-pl"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    let mk = |label: &str, entry: &str, additive: bool| {
+        let blend = if additive {
+            Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            })
+        } else {
+            None
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some(entry),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    Ok((mk("tp-bloom-down", "down", false), mk("tp-bloom-up", "up", true)))
+}
+
+fn build_post_pipe(
+    device: &wgpu::Device,
+    shaders: &mut ShaderLibrary,
+    layout: &wgpu::BindGroupLayout,
+    output_format: wgpu::TextureFormat,
+) -> Result<wgpu::RenderPipeline, RenderError> {
+    let module = shaders.load(device, "post_default")?;
+    let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tp-post-pl"),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("tp-post-pipe"),
+        layout: Some(&pl),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some("vs"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some("fs"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: output_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    }))
+}
+
+fn bgl_uniform(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn bgl_storage_ro(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn bgl_storage_rw(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: false },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn bgl_tex_2d(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+    sample_type: wgpu::TextureSampleType,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn bgl_sampler(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}

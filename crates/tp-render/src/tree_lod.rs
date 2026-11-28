@@ -1,0 +1,1243 @@
+//! Continuous per-pixel LOD terrain brick tree (`tree-lod.ts` + `planner.ts:syncNodes` parity).
+//!
+//! Owns the shared [`BrickTree`] node store (shared by terrain and objects), toroidal terrain root
+//! window, GPU node/mask/root/coord/asked buffers, and synchronous/batched terrain node generation
+//! through [`GpuTerrainGen`] (with full scatter variant stamping and CPU fallback).
+
+use std::sync::Arc;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use tp_math::IVec3;
+use tp_scene::scatter::{VariantCells, VariantGrid};
+use tp_scene::{Prefab, RegionInstance, TerrainChunkJob, TerrainSpec};
+use tp_voxel::{
+    BRICK_CELLS, BrickTree, KnownSummary, NORMAL_BYTES, Palette, SparseVolume, clear_around,
+    occupancy,
+};
+
+use crate::atlas::BrickAtlas;
+use crate::context::GpuContext;
+use crate::error::RenderError;
+use crate::shaders::ShaderLibrary;
+use crate::terrain_gen::{
+    GpuNodeInstance, GpuTerrainGen, GpuVariant, NODE_NORMAL_BYTES,
+};
+
+/// Hashed readback table size for nodes requested finer by view rays (`TREE_ASKED` in WGSL).
+pub const TREE_ASKED_WORDS: usize = 16_384;
+/// Default angular threshold factor (`TREE_DETAIL = 2.0` pixels at 890p, 48 deg vertical FOV).
+pub const DEFAULT_DETAIL_RAD: f64 = 0.002003; // 2 * tan(24 deg) / 890 * 2.0
+
+const OCT: [[i32; 3]; 8] = [
+    [0, 0, 0],
+    [1, 0, 0],
+    [0, 1, 0],
+    [1, 1, 0],
+    [0, 0, 1],
+    [1, 0, 1],
+    [0, 1, 1],
+    [1, 1, 1],
+];
+
+/// Priority score matching `tree-lod.ts:wantKey` and `shaders/select.wgsl`.
+#[inline]
+pub fn want_key(apparent: f64, d: f64, detail: f64, behind: bool, unseen: bool) -> f64 {
+    let gross = apparent > 4.0 * detail;
+    let key = if gross {
+        1024.0 * apparent / detail.max(1e-6)
+    } else if unseen {
+        4096.0 / (64.0 + d) / 256.0
+    } else {
+        4096.0 / (64.0 + d)
+    };
+    if behind { key * 0.25 } else { key }
+}
+
+/// Per-brick GPU compute job (`row`, `level`, `origin_x/y/z` in tree voxels, `node_id`).
+#[derive(Clone, Copy, Debug)]
+pub struct BrickGpuJob {
+    pub row: u32,
+    pub level: i32,
+    pub origin: [i32; 3],
+    pub node_id: usize,
+}
+
+struct CachedGpuVariant {
+    volume: Option<Arc<SparseVolume>>,
+    occupied: Option<VariantGrid>,
+    full_dims: Option<[i32; 3]>,
+    reduced: FxHashMap<u32, VariantCells>,
+    near_loaded: bool,
+    fine_loaded: bool,
+}
+
+/// Active terrain generator + scatter variant state for the current scene.
+pub struct TerrainRuntime {
+    pub spec: TerrainSpec,
+    pub origin: [f64; 3],
+    pub smooth: bool,
+    pub root_level: u8,
+    pub slots: [i32; 3],
+    pub corner: Option<[i32; 3]>,
+    pub outside: bool,
+    pub buried_factor: f64,
+    pub job: TerrainChunkJob,
+    pub gpu_gen: GpuTerrainGen,
+    variant_slots: FxHashMap<(usize, i32), u32>,
+    variants_cache: Vec<CachedGpuVariant>,
+    variants_near_bytes: usize,
+    variants_dirty: bool,
+    /// Absolute root coordinates held by each root slot (`None` = unpopulated).
+    slot_coords: Vec<Option<[i32; 3]>>,
+    /// Map from node id to `(level, bx, by, bz)` in terrain brick coordinates.
+    node_coords: FxHashMap<usize, (u8, i32, i32, i32)>,
+    /// Nodes requested finer by GPU view rays (`node_id -> frame`).
+    ray_asked: FxHashMap<usize, u32>,
+}
+
+impl TerrainRuntime {
+    pub fn new(
+        ctx: &GpuContext,
+        shaders: &mut ShaderLibrary,
+        spec: TerrainSpec,
+        seed: i32,
+        prefabs: FxHashMap<String, Prefab>,
+        palette: Palette,
+    ) -> Result<Self, RenderError> {
+        let origin = spec.origin;
+        let smooth = spec.smooth.unwrap_or(true);
+        let root_level = spec
+            .tree
+            .as_ref()
+            .and_then(|t| t.root_level)
+            .unwrap_or(8) as u8;
+        let slots = spec
+            .tree
+            .as_ref()
+            .and_then(|t| t.roots)
+            .unwrap_or([16, 8, 16]);
+        let gpu_gen = GpuTerrainGen::from_terrain_spec(ctx, shaders, &spec, seed, &palette)?;
+        let mut job = TerrainChunkJob::new(spec.clone(), seed, prefabs, palette);
+        let _ = job.warm_probe();
+        let total_slots = (slots[0] * slots[1] * slots[2]) as usize;
+        Ok(Self {
+            spec,
+            origin,
+            smooth,
+            root_level,
+            slots,
+            corner: None,
+            outside: true,
+            buried_factor: 4.0,
+            job,
+            gpu_gen,
+            variant_slots: FxHashMap::default(),
+            variants_cache: Vec::new(),
+            variants_near_bytes: 0,
+            variants_dirty: false,
+            slot_coords: vec![None; total_slots],
+            node_coords: FxHashMap::default(),
+            ray_asked: FxHashMap::default(),
+        })
+    }
+
+    #[inline]
+    pub fn root_size_voxels(&self) -> i32 {
+        16i32 << self.root_level
+    }
+
+    /// World-space surface height `y` (metres) at `(x, z)`, if available.
+    pub fn surface_at(&self, x: f64, z: f64) -> Option<f64> {
+        self.job.height_at_world(x, z)
+    }
+
+    /// Surface material palette entry at world `(x, z)`.
+    pub fn surface_entry(&self, x: f64, z: f64) -> u8 {
+        self.job.surface_at_world(x, z).unwrap_or(0)
+    }
+
+    /// Surface material blend weights `(entry, weight)` at world `(x, z)` (Phase 42.3).
+    pub fn surface_weights(&self, x: f64, z: f64, most: usize) -> Vec<(u8, f64)> {
+        self.job.weights_at_world(x, z, most)
+    }
+
+    /// Ensure scatter variant `(rule_index, seed)` is cached & scheduled for GPU upload.
+    /// Matches Phase 41 `NEAR_LEVEL = 3` paging: distant variants (`k >= 4`) only keep `reduced[4..=10]`
+    /// in `statics` (`< 1 MB` each); near levels (`k = 2, 3`) and full 1 cm `volume` (`k < 2`) are
+    /// paged in on demand within `scatterMemory` (capped safely under `max_storage_buffer_binding_size`).
+    fn ensure_variant(
+        &mut self,
+        rule_index: usize,
+        seed: i32,
+        need_near: bool,
+        need_fine: bool,
+    ) -> u32 {
+        let near_budget_bytes = ((self.spec.scatter_memory.unwrap_or(256.0) * 1024.0 * 1024.0) as usize)
+            .min(320 * 1024 * 1024);
+
+        let slot = if let Some(&existing) = self.variant_slots.get(&(rule_index, seed)) {
+            existing
+        } else {
+            let slot = self.variants_cache.len() as u32;
+            self.variant_slots.insert((rule_index, seed), slot);
+
+            let grid = self.job.variant_grid(rule_index, seed).ok();
+            let mut reduced = FxHashMap::default();
+            for k in 4..=tp_scene::scatter::STAMP_MOST {
+                if let Ok(vc) = self.job.variant_cells(rule_index, seed, 1u32 << k) {
+                    reduced.insert(k, vc);
+                }
+            }
+            let full_dims = grid
+                .as_ref()
+                .map(|g| [g.n[0] as i32 * 16, g.n[1] as i32 * 16, g.n[2] as i32 * 16]);
+            self.variants_cache.push(CachedGpuVariant {
+                volume: None,
+                occupied: grid,
+                full_dims,
+                reduced,
+                near_loaded: false,
+                fine_loaded: false,
+            });
+            self.variants_dirty = true;
+            slot
+        };
+
+        // Page in k=2,3 reduced cells when a level <= 3 node needs this variant.
+        if need_near && !self.variants_cache[slot as usize].near_loaded {
+            let mut add = Vec::new();
+            let mut add_bytes = 0usize;
+            for k in [2u32, 3u32] {
+                if let Ok(vc) = self.job.variant_cells(rule_index, seed, 1u32 << k) {
+                    add_bytes += vc.cells.len() + vc.chance.as_ref().map_or(0, Vec::len);
+                    add.push((k, vc));
+                }
+            }
+            if self.variants_near_bytes + add_bytes <= near_budget_bytes {
+                let entry = &mut self.variants_cache[slot as usize];
+                for (k, vc) in add {
+                    entry.reduced.insert(k, vc);
+                }
+                entry.near_loaded = true;
+                self.variants_near_bytes += add_bytes;
+                self.variants_dirty = true;
+            }
+        }
+
+        // Page in full 1 cm SparseVolume when a level 0 or 1 node needs this variant.
+        if need_fine && !self.variants_cache[slot as usize].fine_loaded {
+            if let Ok(fine_vol) = self.job.variant_volume(rule_index, seed, true) {
+                let add_bytes = fine_vol.bricks.len() * crate::terrain_gen::VARIANT_BRICK_WORDS * 4;
+                if self.variants_near_bytes + add_bytes <= near_budget_bytes {
+                    let entry = &mut self.variants_cache[slot as usize];
+                    entry.full_dims = Some([fine_vol.dims.x, fine_vol.dims.y, fine_vol.dims.z]);
+                    entry.volume = Some(fine_vol);
+                    entry.fine_loaded = true;
+                    self.variants_near_bytes += add_bytes;
+                    self.variants_dirty = true;
+                }
+            }
+        }
+
+        slot
+    }
+
+    /// Flush any newly cached scatter variants into `GpuTerrainGen`'s `statics` buffer, enforcing
+    /// a strict cap below `ctx.caps.max_storage_buffer_binding_size`.
+    fn flush_variants(&mut self, ctx: &GpuContext) {
+        if !self.variants_dirty {
+            return;
+        }
+        let max_bytes = (ctx.caps.max_storage_buffer_binding_size as usize).saturating_sub(16 * 1024 * 1024);
+        let estimate_bytes = |cache: &[CachedGpuVariant]| -> usize {
+            let mut bytes = 16_384 + cache.len() * 160;
+            for c in cache {
+                if let Some(ref g) = c.occupied {
+                    bytes += g.n[0] * g.n[1] * g.n[2] * 4;
+                }
+                if let Some(ref v) = c.volume {
+                    bytes += v.bricks.len() * crate::terrain_gen::VARIANT_BRICK_WORDS * 4;
+                }
+                for r in c.reduced.values() {
+                    bytes += r.cells.len() + r.chance.as_ref().map_or(0, Vec::len) + 16;
+                }
+            }
+            bytes
+        };
+
+        // Safety valve: evict fine volumes then k=2 grids from oldest variants if close to hardware cap.
+        let mut est = estimate_bytes(&self.variants_cache);
+        if est > max_bytes {
+            for c in &mut self.variants_cache {
+                if let Some(v) = c.volume.take() {
+                    let freed = v.bricks.len() * crate::terrain_gen::VARIANT_BRICK_WORDS * 4;
+                    est = est.saturating_sub(freed);
+                    c.fine_loaded = false;
+                }
+                if est <= max_bytes {
+                    break;
+                }
+            }
+        }
+        if est > max_bytes {
+            for c in &mut self.variants_cache {
+                if let Some(r) = c.reduced.remove(&2) {
+                    let freed = r.cells.len() + r.chance.as_ref().map_or(0, Vec::len) + 16;
+                    est = est.saturating_sub(freed);
+                    c.near_loaded = false;
+                }
+                if est <= max_bytes {
+                    break;
+                }
+            }
+        }
+
+        let variants: Vec<Option<GpuVariant<'_>>> = self
+            .variants_cache
+            .iter()
+            .map(|c| {
+                let reduced = c.reduced.iter().map(|(&k, vc)| (k, vc)).collect();
+                Some(GpuVariant {
+                    volume: c.volume.as_deref(),
+                    occupied: c.occupied.as_ref(),
+                    full_dims: c.full_dims,
+                    reduced,
+                    covers: FxHashMap::default(),
+                    normals: None,
+                })
+            })
+            .collect();
+        self.gpu_gen.set_variants(ctx, &variants, false);
+        self.variants_dirty = false;
+    }
+
+    /// Collect scatter instances intersecting node `(k, bx, by, bz)`.
+    ///
+    /// Stamping runs at `k <= 7` (`cell <= 1.28 m`, reaching >1 km in the view frustum at 720p),
+    /// keeping `k >= 8` root-window streaming 100% GPU-only without scanning tens of thousands of
+    /// distant off-screen `10.24 m` scatter regions on CPU.
+    fn instances_for_node(
+        &mut self,
+        k: u8,
+        bx: i32,
+        by: i32,
+        bz: i32,
+    ) -> Vec<GpuNodeInstance> {
+        if k > 7
+            || self.spec.scatter.as_deref().is_none_or(|s| s.is_empty())
+        {
+            return Vec::new();
+        }
+        let size = (16i64 << k) as f64;
+        let lo = [bx as f64 * size, by as f64 * size, bz as f64 * size];
+        let hi = [lo[0] + size, lo[1] + size, lo[2] + size];
+
+        // Fast vertical rejection: sample terrain height at center + corners so sky/underground
+        // bricks never scan scatter regions.
+        let mut h_min = f64::INFINITY;
+        let mut h_max = f64::NEG_INFINITY;
+        for (ux, uz) in [(0.5, 0.5), (0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let wx = self.origin[0] + (lo[0] + ux * size) * 0.01;
+            let wz = self.origin[2] + (lo[2] + uz * size) * 0.01;
+            if let Some(hy) = self.surface_at(wx, wz) {
+                let hv = (hy - self.origin[1]) * 100.0;
+                h_min = h_min.min(hv);
+                h_max = h_max.max(hv);
+            }
+        }
+        if !h_min.is_finite() {
+            return Vec::new();
+        }
+        // Scatter objects sit within [-200, +1600] voxels of surface height; allow extra margin on steep hills.
+        let slope_margin = (h_max - h_min).max(size * 0.5);
+        if lo[1] > h_max + 1600.0 + slope_margin || hi[1] < h_min - 200.0 - slope_margin {
+            return Vec::new();
+        }
+
+        // Skip sub-pixel scatter rules at coarse LOD levels (e.g. 20 cm grass at 5.12 m/cell).
+        let cell = 1i32 << k;
+        let min_dim = if k <= 3 { 0 } else { cell / 2 };
+        let exact_touch = k <= 3;
+        let hits: Vec<RegionInstance> = self.job.instances_in_lod(lo, hi, min_dim, exact_touch);
+        if hits.is_empty() {
+            return Vec::new();
+        }
+        let need_near = k <= 3;
+        let need_fine = k < 2;
+        let mut out = Vec::with_capacity(hits.len());
+        for inst in hits {
+            let slot = self.ensure_variant(inst.rule_index, inst.seed, need_near, need_fine);
+            out.push(GpuNodeInstance {
+                slot,
+                position: inst.p,
+                cos: inst.cos,
+                sin: inst.sin,
+                lo: inst.lo,
+                hi: inst.hi,
+                rule_index: inst.rule_index as i32,
+                col_x: inst.col_x,
+                col_z: inst.col_z,
+                inst_index: inst.index,
+            });
+        }
+        out
+    }
+}
+
+/// Shared `BrickTree` manager + GPU node/mask/root buffers for terrain and objects.
+pub struct RenderTreeLod {
+    pub store: BrickTree,
+    pub terrain: Option<TerrainRuntime>,
+
+    pub tree_nodes_buf: wgpu::Buffer,
+    pub tree_masks_buf: wgpu::Buffer,
+    pub tree_roots_buf: wgpu::Buffer,
+    pub tree_asked_buf: wgpu::Buffer,
+    pub node_coords_buf: wgpu::Buffer,
+
+    gpu_node_cap: usize,
+    gpu_roots_cap: usize,
+
+    pub tree_rows: FxHashMap<usize, u32>,
+    tree_table: Vec<i32>,
+    tree_mask: Vec<u32>,
+    tree_own: Vec<u32>,
+    tree_gpu_mask: Vec<u32>,
+    node_coords_cpu: Vec<i32>,
+    dirty_nodes: FxHashSet<usize>,
+    dirty_masks: FxHashSet<usize>,
+    roots_dirty: bool,
+
+    pub normal_jobs: Vec<BrickGpuJob>,
+    pub ao_jobs: Vec<BrickGpuJob>,
+    pub surface_rows: FxHashSet<u32>,
+    pub pending_normals: FxHashMap<usize, Vec<u8>>,
+
+    /// Incremented whenever any GPU buffer is resized (signals `rayGroup` rebuild).
+    pub version: u64,
+}
+
+impl RenderTreeLod {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let init_cap = store.capacity();
+        let tree_nodes_buf = create_storage_buf(device, "tp-tree-nodes", (init_cap * 16) as u64, false);
+        let tree_masks_buf = create_storage_buf(device, "tp-tree-masks", (init_cap * 16) as u64, false);
+        let tree_roots_buf = create_storage_buf(device, "tp-tree-roots", 16, false);
+        let tree_asked_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tp-tree-asked"),
+            size: (TREE_ASKED_WORDS * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let node_coords_buf = create_storage_buf(device, "tp-node-coords", (init_cap * 16) as u64, false);
+
+        Self {
+            store,
+            terrain: None,
+            tree_nodes_buf,
+            tree_masks_buf,
+            tree_roots_buf,
+            tree_asked_buf,
+            node_coords_buf,
+            gpu_node_cap: init_cap,
+            gpu_roots_cap: 4,
+            tree_rows: FxHashMap::default(),
+            tree_table: vec![0; init_cap * 4],
+            tree_mask: vec![0; init_cap * 2],
+            tree_own: vec![0; init_cap * 2],
+            tree_gpu_mask: vec![0; init_cap * 4],
+            node_coords_cpu: vec![-1; init_cap * 4],
+            dirty_nodes: FxHashSet::default(),
+            dirty_masks: FxHashSet::default(),
+            roots_dirty: true,
+            normal_jobs: Vec::new(),
+            ao_jobs: Vec::new(),
+            surface_rows: FxHashSet::default(),
+            pending_normals: FxHashMap::default(),
+            version: 1,
+        }
+    }
+
+    /// Reset node store and optional terrain runtime for a newly loaded scene.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reset_for_scene(
+        &mut self,
+        ctx: &GpuContext,
+        shaders: &mut ShaderLibrary,
+        atlas: &mut BrickAtlas,
+        terrain_spec: Option<TerrainSpec>,
+        seed: i32,
+        prefabs: FxHashMap<String, Prefab>,
+        palette: Palette,
+    ) -> Result<(), RenderError> {
+        atlas.clear();
+        self.tree_rows.clear();
+        self.dirty_nodes.clear();
+        self.dirty_masks.clear();
+        self.normal_jobs.clear();
+        self.ao_jobs.clear();
+        self.surface_rows.clear();
+        self.pending_normals.clear();
+        self.roots_dirty = true;
+
+        if let Some(spec) = terrain_spec {
+            let rt = TerrainRuntime::new(ctx, shaders, spec, seed, prefabs, palette)?;
+            self.store = BrickTree::new(
+                rt.root_level,
+                IVec3::new(rt.slots[0], rt.slots[1], rt.slots[2]),
+                IVec3::ZERO,
+            );
+            self.terrain = Some(rt);
+        } else {
+            self.store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+            self.terrain = None;
+        }
+
+        let cap = self.store.capacity();
+        self.tree_table.clear();
+        self.tree_table.resize(cap * 4, 0);
+        self.tree_mask.clear();
+        self.tree_mask.resize(cap * 2, 0);
+        self.tree_own.clear();
+        self.tree_own.resize(cap * 2, 0);
+        self.tree_gpu_mask.clear();
+        self.tree_gpu_mask.resize(cap * 4, 0);
+        self.node_coords_cpu.clear();
+        self.node_coords_cpu.resize(cap * 4, -1);
+        self.ensure_gpu_buffers(&ctx.device);
+        Ok(())
+    }
+
+    /// Record node IDs that GPU view rays wanted finer.
+    pub fn record_asked(&mut self, ids: &[u32], frame: u32) {
+        if let Some(ref mut rt) = self.terrain {
+            for &id in ids {
+                if id != 0 {
+                    rt.ray_asked.insert(id as usize, frame);
+                }
+            }
+            if rt.ray_asked.len() > 32_768 {
+                rt.ray_asked.retain(|_, &mut f| frame.saturating_sub(f) < 120);
+            }
+        }
+    }
+
+    /// Advance terrain toroidal root window and generate/refine visible LOD nodes around `eye_m`.
+    /// Returns the number of newly generated nodes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_terrain(
+        &mut self,
+        ctx: &GpuContext,
+        eye_m: [f64; 3],
+        forward: [f64; 3],
+        detail: f64,
+        detail_reach_voxels: f64,
+        max_gen_nodes: usize,
+        frame: u32,
+    ) -> Result<usize, RenderError> {
+        let Some(ref mut rt) = self.terrain else {
+            return Ok(0);
+        };
+
+        let r_lvl = rt.root_level;
+        let root_size = rt.root_size_voxels();
+        let slots = rt.slots;
+        let eye_v = [
+            (eye_m[0] - rt.origin[0]) * 100.0,
+            (eye_m[1] - rt.origin[1]) * 100.0,
+            (eye_m[2] - rt.origin[2]) * 100.0,
+        ];
+
+        // Determine if eye is above or below terrain surface (`outside`).
+        let surf_v = rt
+            .surface_at(eye_m[0], eye_m[2])
+            .map(|y| (y - rt.origin[1]) * 100.0)
+            .unwrap_or(f64::NAN);
+        rt.outside = !surf_v.is_finite() || eye_v[1] > surf_v - 150.0;
+
+        // 1. Update toroidal root window corner centered on eye.
+        let want_corner = [
+            (eye_v[0] / root_size as f64).floor() as i32 - slots[0] / 2,
+            (eye_v[1] / root_size as f64).floor() as i32 - slots[1] / 2,
+            (eye_v[2] / root_size as f64).floor() as i32 - slots[2] / 2,
+        ];
+
+        let mut missing_roots: Vec<(usize, i32, i32, i32)> = Vec::new();
+        let corner_changed = rt.corner != Some(want_corner);
+        if corner_changed {
+            rt.corner = Some(want_corner);
+            self.roots_dirty = true;
+        }
+        let corner = rt.corner.unwrap();
+
+        for rz in 0..slots[2] {
+            let bz = corner[2] + rz;
+            let sz = bz.rem_euclid(slots[2]);
+            for ry in 0..slots[1] {
+                let by = corner[1] + ry;
+                let sy = by.rem_euclid(slots[1]);
+                for rx in 0..slots[0] {
+                    let bx = corner[0] + rx;
+                    let sx = bx.rem_euclid(slots[0]);
+                    let slot_idx = (sx + slots[0] * (sy + slots[1] * sz)) as usize;
+                    if rt.slot_coords[slot_idx] != Some([bx, by, bz]) {
+                        // Drop old root in this slot if occupied.
+                        let old_id = self.store.roots[slot_idx];
+                        if old_id > 0 {
+                            drop_subtree_coords(&self.store, old_id as usize, &mut rt.node_coords);
+                            self.store.drop_root(old_id as usize);
+                            self.store.roots[slot_idx] = 0;
+                            self.roots_dirty = true;
+                        }
+                        missing_roots.push((slot_idx, bx, by, bz));
+                    }
+                }
+            }
+        }
+
+        let mut generated = 0usize;
+
+        // 2. Generate missing roots nearest to eye with a capped share of the budget so near-camera
+        //    leaves can refine all the way to level 0 in parallel with horizon root streaming.
+        if !missing_roots.is_empty() {
+            missing_roots.sort_by(|a, b| {
+                let da = root_dist2(a.1, a.2, a.3, root_size, eye_v);
+                let db = root_dist2(b.1, b.2, b.3, root_size, eye_v);
+                da.total_cmp(&db)
+            });
+            let root_cap = max_gen_nodes.clamp(128, 1024);
+            let batch_n = missing_roots.len().min(root_cap);
+            let batch = &missing_roots[..batch_n];
+            let mut coords: Vec<[i32; 4]> = Vec::with_capacity(batch.len());
+            let mut insts: Vec<Vec<GpuNodeInstance>> = Vec::with_capacity(batch.len());
+            for &(_, bx, by, bz) in batch {
+                coords.push([r_lvl as i32, bx, by, bz]);
+                insts.push(rt.instances_for_node(r_lvl, bx, by, bz));
+            }
+            rt.flush_variants(ctx);
+            let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
+            let out = rt.gpu_gen.generate_nodes(
+                ctx,
+                &coords,
+                Some(&inst_refs),
+                None,
+                rt.outside,
+                None,
+            )?;
+            for (i, &(slot_idx, bx, by, bz)) in batch.iter().enumerate() {
+                let id = self.store.alloc(1);
+                self.store.level[id] = r_lvl as i32;
+                self.store.parent[id] = -1;
+                self.store.child[id] = 0;
+                apply_generated_node(
+                    &mut self.store,
+                    &mut self.pending_normals,
+                    id,
+                    i,
+                    &out,
+                    true,
+                );
+                self.store.roots[slot_idx] = id as i32;
+                rt.slot_coords[slot_idx] = Some([bx, by, bz]);
+                rt.node_coords.insert(id, (r_lvl, bx, by, bz));
+                self.roots_dirty = true;
+            }
+            generated += batch.len();
+        }
+
+        // 3. Select leaves wanting subdivision and internal nodes wanting pruning.
+        let split2 = detail * detail;
+        let merge = 0.6;
+        let join2 = (detail * merge) * (detail * merge);
+        let near2 = 2000.0 * 2000.0;
+        let near_buried2 = 800.0 * 800.0;
+        let buried_f = if rt.outside { rt.buried_factor } else { 1.0 };
+
+        let mut to_prune: Vec<usize> = Vec::new();
+        let mut wants: Vec<(f64, usize, u8, i32, i32, i32)> = Vec::new();
+        let mut stack: Vec<(usize, u8, i32, i32, i32)> = Vec::new();
+
+        for (slot_idx, &root_id) in self.store.roots.iter().enumerate() {
+            if root_id <= 0 {
+                continue;
+            }
+            if let Some([bx, by, bz]) = rt.slot_coords[slot_idx] {
+                stack.push((root_id as usize, r_lvl, bx, by, bz));
+            }
+        }
+
+        while let Some((id, k, bx, by, bz)) = stack.pop() {
+            let cell = (1u64 << k) as f64;
+            let size = 16.0 * cell;
+            let lo = [bx as f64 * size, by as f64 * size, bz as f64 * size];
+            let dx = (lo[0] - eye_v[0]).max(0.0).max(eye_v[0] - lo[0] - size);
+            let dy = (lo[1] - eye_v[1]).max(0.0).max(eye_v[1] - lo[1] - size);
+            let dz = (lo[2] - eye_v[2]).max(0.0).max(eye_v[2] - lo[2] - size);
+            let d2 = (dx * dx + dy * dy + dz * dz).max(1e-6);
+            let d = d2.sqrt();
+            let buried = self.store.open[id] == 2;
+            let f = if buried {
+                buried_f.min((d / 800.0).max(1.0))
+            } else {
+                1.0
+            };
+            let lod_d = (d - detail_reach_voxels).max(1e-3);
+            let r2 = (cell * cell) / (lod_d * lod_d) / (f * f);
+
+            let child = self.store.child[id];
+            if child != 0 {
+                if r2 < join2 {
+                    to_prune.push(id);
+                } else if k > 0 {
+                    let first = child as usize;
+                    for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                        stack.push((first + o, k - 1, 2 * bx + ox, 2 * by + oy, 2 * bz + oz));
+                    }
+                }
+                continue;
+            }
+
+            if k == 0 || self.store.open[id] == 0 || r2 <= split2 {
+                continue;
+            }
+            let soil = self.store.open[id] == 3;
+            let far_limit = if buried { near_buried2 } else { near2 };
+            let is_far = soil || d2 > far_limit;
+            let asked_recently = rt
+                .ray_asked
+                .get(&id)
+                .is_some_and(|&f_ask| frame.saturating_sub(f_ask) < 120);
+            // Allow generating visible frustum leaves even before first ray-asked readback!
+            let cc = [
+                lo[0] + size * 0.5 - eye_v[0],
+                lo[1] + size * 0.5 - eye_v[1],
+                lo[2] + size * 0.5 - eye_v[2],
+            ];
+            let cc_len = (cc[0] * cc[0] + cc[1] * cc[1] + cc[2] * cc[2]).sqrt().max(1.0);
+            let dot_fwd = (cc[0] * forward[0] + cc[1] * forward[1] + cc[2] * forward[2]) / cc_len;
+            let behind = dot_fwd < 0.25 && d2 > size * size;
+            if is_far && !asked_recently && behind {
+                continue;
+            }
+            // Skip pure-solid uniform nodes unless near or explicitly asked.
+            if self.store.kind[id] > 0 && is_far && !asked_recently {
+                continue;
+            }
+            let apparent = cell / d / f;
+            let key = want_key(apparent, d, detail, behind, is_far && !asked_recently);
+            wants.push((key, id, k, bx, by, bz));
+        }
+
+        // Apply prunes.
+        for id in to_prune {
+            let child = self.store.child[id];
+            if child > 0 {
+                for o in 0..8 {
+                    drop_subtree_coords(&self.store, child as usize + o, &mut rt.node_coords);
+                }
+                self.store.prune(id);
+            }
+        }
+
+        // 4. Generate highest-priority leaves in one GPU batch (8 children per leaf).
+        //    Give near-camera leaf refinement its own budget independent of background root streaming.
+        let leaf_budget = max_gen_nodes.min(256);
+        let max_parents = (leaf_budget / 8).max(1);
+        if !wants.is_empty() && leaf_budget >= 8 {
+            wants.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let take_parents = wants.len().min(max_parents);
+            let chosen = &wants[..take_parents];
+
+            let mut coords: Vec<[i32; 4]> = Vec::with_capacity(take_parents * 8);
+            let mut insts: Vec<Vec<GpuNodeInstance>> = Vec::with_capacity(take_parents * 8);
+            for &(_, _, k, bx, by, bz) in chosen {
+                let ck = k - 1;
+                for &[ox, oy, oz] in &OCT {
+                    let cbx = 2 * bx + ox;
+                    let cby = 2 * by + oy;
+                    let cbz = 2 * bz + oz;
+                    coords.push([ck as i32, cbx, cby, cbz]);
+                    insts.push(rt.instances_for_node(ck, cbx, cby, cbz));
+                }
+            }
+            rt.flush_variants(ctx);
+            let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
+            let out = rt.gpu_gen.generate_nodes(
+                ctx,
+                &coords,
+                Some(&inst_refs),
+                None,
+                rt.outside,
+                None,
+            )?;
+
+            for (p_idx, &(_, pid, k, bx, by, bz)) in chosen.iter().enumerate() {
+                if self.store.child[pid] != 0 {
+                    continue;
+                }
+                let first = self.store.alloc(8);
+                self.store.child[pid] = first as i32;
+                self.store.dirty.insert(pid);
+                let ck = k - 1;
+                for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                    let cid = first + o;
+                    let cbx = 2 * bx + ox;
+                    let cby = 2 * by + oy;
+                    let cbz = 2 * bz + oz;
+                    self.store.level[cid] = ck as i32;
+                    self.store.parent[cid] = pid as i32;
+                    self.store.child[cid] = 0;
+                    apply_generated_node(
+                        &mut self.store,
+                        &mut self.pending_normals,
+                        cid,
+                        p_idx * 8 + o,
+                        &out,
+                        false,
+                    );
+                    rt.node_coords.insert(cid, (ck, cbx, cby, cbz));
+                }
+            }
+            generated += take_parents * 8;
+        }
+
+        Ok(generated)
+    }
+
+    /// Synchronize all modified/released/dirty `BrickTree` nodes into [`BrickAtlas`] and GPU buffers.
+    pub fn sync_nodes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        atlas: &mut BrickAtlas,
+        frame: u32,
+        instant_arrival: bool,
+    ) {
+        // 1. Release freed brick rows.
+        let released: Vec<usize> = self.store.released.drain(..).collect();
+        for id in released {
+            if let Some(row) = self.tree_rows.remove(&id) {
+                atlas.release_row(row);
+            }
+            self.pending_normals.remove(&id);
+        }
+
+        // 2. Stage modified/new detailed bricks into atlas rows.
+        let modified: Vec<usize> = self.store.modified.drain().collect();
+        let corner = self.terrain.as_ref().and_then(|t| t.corner).unwrap_or([0; 3]);
+        let root_size = self.terrain.as_ref().map_or(0, |t| t.root_size_voxels());
+        for id in modified {
+            if self.store.kind[id] < 0 {
+                let row = match self.tree_rows.get(&id).copied() {
+                    Some(r) => r,
+                    None => {
+                        let Some(r) = atlas.alloc_row(device, queue) else {
+                            continue;
+                        };
+                        self.tree_rows.insert(id, r);
+                        self.store.dirty.insert(id);
+                        let p = self.store.parent[id];
+                        if p > 0 {
+                            self.store.dirty.insert(p as usize);
+                        }
+                        r
+                    }
+                };
+                if let Some(brick) = self.store.bricks.get(&id) {
+                    let known_entry = self.store.known.remove(&id);
+                    let known_arg = known_entry
+                        .as_ref()
+                        .map(|k| (k.words.as_slice(), k.packed.as_deref()));
+                    atlas.stage_brick(device, queue, row, brick, known_arg);
+
+                    // Stage normals (prefer 1536-byte GPU-generated normals+surface, else 1024-byte CPU normals).
+                    let cover = self.store.cover.get(&id).map(|b| &**b);
+                    if let Some(nrm_surf) = self.pending_normals.remove(&id) {
+                        atlas.stage_normals(row, Some(&nrm_surf), cover);
+                    } else if let Some(nrm) = self.store.normals.get(&id) {
+                        atlas.stage_normals(row, Some(&nrm[..]), cover);
+                    } else {
+                        atlas.stage_normals(row, None, cover);
+                    }
+                    self.surface_rows.insert(row);
+
+                    // Queue GPU contact AO for terrain levels 0 and 1.
+                    if let Some(ref rt) = self.terrain {
+                        if let Some(&(k, bx, by, bz)) = rt.node_coords.get(&id) {
+                            if k <= 1 {
+                                let side = 16i32 << k;
+                                let ox = bx * side - corner[0] * root_size;
+                                let oy = by * side - corner[1] * root_size;
+                                let oz = bz * side - corner[2] * root_size;
+                                self.ao_jobs.push(BrickGpuJob {
+                                    row,
+                                    level: k as i32,
+                                    origin: [ox, oy, oz],
+                                    node_id: id,
+                                });
+                            }
+                        }
+                    }
+                }
+            } else if let Some(row) = self.tree_rows.remove(&id) {
+                atlas.release_row(row);
+                self.pending_normals.remove(&id);
+            }
+        }
+
+        // 3. Grow CPU & GPU node/mask tables if store capacity expanded.
+        let cap = self.store.capacity();
+        let grown = self.tree_table.len() < cap * 4;
+        if grown {
+            self.tree_table.resize(cap * 4, 0);
+            self.tree_mask.resize(cap * 2, 0);
+            self.tree_own.resize(cap * 2, 0);
+            self.tree_gpu_mask.resize(cap * 4, 0);
+            self.node_coords_cpu.resize(cap * 4, -1);
+            self.ensure_gpu_buffers(device);
+        }
+
+        // 4. Clear freed slots.
+        if let Some(ref mut freed) = self.store.freed {
+            for &id in freed.iter() {
+                let at = id * 4;
+                if at + 3 < self.tree_table.len() {
+                    self.tree_table[at..at + 4].fill(0);
+                    self.dirty_nodes.insert(id);
+                    self.node_coords_cpu[at..at + 3].fill(0);
+                    self.node_coords_cpu[at + 3] = -1;
+                }
+            }
+            freed.clear();
+        }
+
+        // 5. Propagate conservative 4³ sub-block occupancy masks (`occupancy` + `clear_around`).
+        let dirty_list: Vec<usize> = self.store.dirty.iter().copied().collect();
+        occupancy(
+            &self.store,
+            dirty_list.iter().copied(),
+            &mut self.tree_mask,
+            &mut self.tree_own,
+            Some(&mut self.dirty_masks),
+        );
+        for &id in &self.dirty_masks {
+            let lo = self.tree_mask[2 * id];
+            let hi = self.tree_mask[2 * id + 1];
+            let [ca, cb] = clear_around(lo, hi);
+            let g = id * 4;
+            self.tree_gpu_mask[g] = lo;
+            self.tree_gpu_mask[g + 1] = hi;
+            self.tree_gpu_mask[g + 2] = ca;
+            self.tree_gpu_mask[g + 3] = cb;
+        }
+
+        // 6. Pack dirty node entries into `tree_table` (`vec4i`).
+        for id in dirty_list {
+            let k = self.store.kind[id];
+            let at = id * 4;
+            self.tree_table[at] = if k < 0 {
+                self.tree_rows.get(&id).map_or(0, |&r| (r + 1) as i32)
+            } else {
+                -k
+            };
+            let mut shown = self.store.child[id];
+            if shown != 0 {
+                let mut hide = false;
+                for o in 0..8usize {
+                    let cid = shown as usize + o;
+                    if self.store.kind[cid] < 0 && !self.tree_rows.contains_key(&cid) {
+                        hide = true;
+                        break;
+                    }
+                }
+                if hide {
+                    shown = 0;
+                    self.store.hidden.insert(id);
+                } else {
+                    self.store.hidden.remove(&id);
+                }
+            }
+            self.tree_table[at + 1] = shown;
+            self.tree_table[at + 2] = self.store.parent[id];
+            let open_flag = if self.store.open[id] != 0 && self.store.child[id] == 0 {
+                1i32 << 30
+            } else {
+                0
+            };
+            let buried_flag = if self.store.open[id] == 2 {
+                1i32 << 29
+            } else {
+                0
+            };
+            self.tree_table[at + 3] =
+                (self.tree_table[at + 3] & 0x0fff_ffff) | open_flag | buried_flag;
+            self.dirty_nodes.insert(id);
+
+            if let Some(ref rt) = self.terrain {
+                if let Some(&(lv, bx, by, bz)) = rt.node_coords.get(&id) {
+                    let soil = if self.store.open[id] == 3 { 64 } else { 0 };
+                    self.node_coords_cpu[at] = bx;
+                    self.node_coords_cpu[at + 1] = by;
+                    self.node_coords_cpu[at + 2] = bz;
+                    self.node_coords_cpu[at + 3] = (lv as i32) | soil;
+                } else {
+                    self.node_coords_cpu[at..at + 3].fill(0);
+                    self.node_coords_cpu[at + 3] = -1;
+                }
+            }
+        }
+        self.store.dirty.clear();
+
+        // 7. Stamp arrival frame on parents of arriving children.
+        let arrive_stamp = if instant_arrival {
+            frame.wrapping_sub(64) & 0x0fff_ffff
+        } else {
+            frame & 0x0fff_ffff
+        } as i32;
+        for id in self.store.arrived.drain() {
+            let p = self.store.parent[id];
+            if p > 0 {
+                let at = (p as usize) * 4;
+                self.tree_table[at + 3] =
+                    (self.tree_table[at + 3] & !0x0fff_ffff) | arrive_stamp;
+                self.dirty_nodes.insert(p as usize);
+            }
+        }
+        let landed_stamp = (frame.wrapping_sub(64) & 0x0fff_ffff) as i32;
+        for id in self.store.landed.drain() {
+            let p = self.store.parent[id];
+            if p > 0 {
+                let at = (p as usize) * 4;
+                self.tree_table[at + 3] =
+                    (self.tree_table[at + 3] & !0x0fff_ffff) | landed_stamp;
+                self.dirty_nodes.insert(p as usize);
+            }
+        }
+
+        // 8. Upload node table, masks, coords, and roots to GPU.
+        if grown || !self.dirty_nodes.is_empty() {
+            let count = self.store.count.max(1);
+            queue.write_buffer(
+                &self.tree_nodes_buf,
+                0,
+                bytemuck::cast_slice(&self.tree_table[..count * 4]),
+            );
+            queue.write_buffer(
+                &self.node_coords_buf,
+                0,
+                bytemuck::cast_slice(&self.node_coords_cpu[..count * 4]),
+            );
+            self.dirty_nodes.clear();
+        }
+        if grown || !self.dirty_masks.is_empty() {
+            let count = self.store.count.max(1);
+            queue.write_buffer(
+                &self.tree_masks_buf,
+                0,
+                bytemuck::cast_slice(&self.tree_gpu_mask[..count * 4]),
+            );
+            self.dirty_masks.clear();
+        }
+        if self.roots_dirty {
+            let rlen = self.store.roots.len().max(1);
+            if rlen > self.gpu_roots_cap {
+                self.gpu_roots_cap = rlen.next_power_of_two().max(16);
+                self.tree_roots_buf = create_storage_buf(
+                    device,
+                    "tp-tree-roots",
+                    (self.gpu_roots_cap * 4) as u64,
+                    false,
+                );
+                self.version += 1;
+            }
+            if !self.store.roots.is_empty() {
+                queue.write_buffer(
+                    &self.tree_roots_buf,
+                    0,
+                    bytemuck::cast_slice(&self.store.roots),
+                );
+            }
+            self.roots_dirty = false;
+        }
+    }
+
+    fn ensure_gpu_buffers(&mut self, device: &wgpu::Device) {
+        let cap = self.store.capacity();
+        if cap > self.gpu_node_cap {
+            self.gpu_node_cap = cap.next_power_of_two().max(1024);
+            let bytes = (self.gpu_node_cap * 16) as u64;
+            self.tree_nodes_buf = create_storage_buf(device, "tp-tree-nodes", bytes, false);
+            self.tree_masks_buf = create_storage_buf(device, "tp-tree-masks", bytes, false);
+            self.node_coords_buf = create_storage_buf(device, "tp-node-coords", bytes, false);
+            self.version += 1;
+        }
+    }
+
+    /// Fill `GpuParams` brick tree fields (`tree_corner`, `tree_grid`, `tree_wrap`, `tree_eye`, `tree_eye_frac`).
+    pub fn write_params(
+        &self,
+        params: &mut crate::params::GpuParams,
+        eye_m: [f64; 3],
+        detail: f64,
+        detail_reach_m: f64,
+        frame: u32,
+    ) {
+        let reach_v = (detail_reach_m.max(0.0) * 100.0).round() as i32;
+        if let Some(ref rt) = self.terrain {
+            let size = rt.root_size_voxels();
+            let corner = rt.corner.unwrap_or([0, 0, 0]);
+            params.tree_corner = [
+                (rt.origin[0] + (corner[0] * size) as f64 * 0.01) as f32,
+                (rt.origin[1] + (corner[1] * size) as f64 * 0.01) as f32,
+                (rt.origin[2] + (corner[2] * size) as f64 * 0.01) as f32,
+                if rt.corner.is_some() { 1.0 } else { 0.0 },
+            ];
+            params.tree_grid = [rt.slots[0], rt.slots[1], rt.slots[2], rt.root_level as i32];
+            params.tree_wrap = [
+                corner[0].rem_euclid(rt.slots[0]),
+                corner[1].rem_euclid(rt.slots[1]),
+                corner[2].rem_euclid(rt.slots[2]),
+                reach_v,
+            ];
+            for a in 0..3 {
+                let e = (eye_m[a] - rt.origin[a]) * 100.0 - (corner[a] * size) as f64;
+                let ef = e.floor();
+                params.tree_eye[a] = ef as i32;
+                params.tree_eye_frac[a] = (e - ef) as f32;
+            }
+            params.tree_eye[3] = 0;
+            params.tree_eye_frac[3] = if rt.outside { rt.buried_factor as f32 } else { 1.0 };
+            params.tree_detail = detail as f32;
+            params.tree_smooth = if rt.smooth { 1 } else { 0 };
+            params.tree_frame = (frame & 0x0fff_ffff) as i32;
+        } else {
+            params.tree_corner = [0.0, 0.0, 0.0, 0.0];
+            params.tree_grid = [1, 1, 1, 0];
+            params.tree_wrap = [0, 0, 0, reach_v];
+            params.tree_eye = [0, 0, 0, 0];
+            params.tree_eye_frac = [0.0, 0.0, 0.0, 1.0];
+            params.tree_detail = detail as f32;
+            params.tree_smooth = 0;
+            params.tree_frame = (frame & 0x0fff_ffff) as i32;
+        }
+    }
+
+    /// Terrain eye voxel integer & fractional coordinates for lighting grids.
+    pub fn terrain_eye_voxels(&self, eye_m: [f64; 3]) -> ([i32; 3], [f64; 3], [i32; 3], i32) {
+        if let Some(ref rt) = self.terrain {
+            let size = rt.root_size_voxels();
+            let corner = rt.corner.unwrap_or([0, 0, 0]);
+            let mut iv = [0i32; 3];
+            let mut fv = [0.0f64; 3];
+            for a in 0..3 {
+                let e = (eye_m[a] - rt.origin[a]) * 100.0 - (corner[a] * size) as f64;
+                let ef = e.floor();
+                iv[a] = ef as i32;
+                fv[a] = e - ef;
+            }
+            (iv, fv, corner, size)
+        } else {
+            ([0; 3], [0.0; 3], [0; 3], 0)
+        }
+    }
+}
+
+fn apply_generated_node(
+    store: &mut BrickTree,
+    pending_normals: &mut FxHashMap<usize, Vec<u8>>,
+    id: usize,
+    idx: usize,
+    out: &crate::terrain_gen::GpuGeneratedNodes,
+    is_root: bool,
+) {
+    let st = out.structure[idx];
+    let slot = out.slot[idx];
+    store.open[id] = match st {
+        -1 => 1,
+        -2 => 2,
+        -3 => 3,
+        _ => 0,
+    };
+    if slot >= 0 {
+        let s = slot as usize;
+        let mut cells = Box::new([0u8; BRICK_CELLS]);
+        cells.copy_from_slice(&out.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS]);
+        store.kind[id] = -1;
+        store.bricks.insert(id, cells);
+
+        // Store 1536 bytes (1024 normals + 512 smooth surface) for atlas upload.
+        let nrm_slice = &out.normals[s * NODE_NORMAL_BYTES..(s + 1) * NODE_NORMAL_BYTES];
+        pending_normals.insert(id, nrm_slice.to_vec());
+        let mut n1024 = Box::new([0u8; NORMAL_BYTES]);
+        n1024.copy_from_slice(&nrm_slice[..NORMAL_BYTES]);
+        store.normals.insert(id, n1024);
+
+        let sum_words = out.summary[idx * 3..idx * 3 + 3].to_vec();
+        let packed_words = out.packed[s * 256..(s + 1) * 256].to_vec();
+        store.known.insert(
+            id,
+            KnownSummary {
+                words: sum_words,
+                packed: Some(packed_words),
+            },
+        );
+    } else {
+        let m = st.max(0);
+        store.kind[id] = m;
+        store.bricks.remove(&id);
+        store.normals.remove(&id);
+        pending_normals.remove(&id);
+    }
+    store.modified.insert(id);
+    store.dirty.insert(id);
+    if !is_root {
+        store.arrived.insert(id);
+    }
+}
+
+fn drop_subtree_coords(
+    store: &BrickTree,
+    root: usize,
+    coords: &mut FxHashMap<usize, (u8, i32, i32, i32)>,
+) {
+    let mut stack = vec![root];
+    while let Some(id) = stack.pop() {
+        coords.remove(&id);
+        let c = store.child[id];
+        if c > 0 {
+            for o in 0..8usize {
+                stack.push(c as usize + o);
+            }
+        }
+    }
+}
+
+#[inline]
+fn root_dist2(bx: i32, by: i32, bz: i32, root_size: i32, eye_v: [f64; 3]) -> f64 {
+    let s = root_size as f64;
+    let cx = (bx as f64 + 0.5) * s - eye_v[0];
+    let cy = (by as f64 + 0.5) * s - eye_v[1];
+    let cz = (bz as f64 + 0.5) * s - eye_v[2];
+    cx * cx + cy * cy + cz * cz
+}
+
+fn create_storage_buf(
+    device: &wgpu::Device,
+    label: &str,
+    size: u64,
+    copy_src: bool,
+) -> wgpu::Buffer {
+    let mut usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+    if copy_src {
+        usage |= wgpu::BufferUsages::COPY_SRC;
+    }
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size: size.max(16),
+        usage,
+        mapped_at_creation: false,
+    })
+}
