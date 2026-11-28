@@ -82,6 +82,18 @@ pub struct ObjectTreeEntry {
 impl ObjectTreeEntry {
     fn from_built(mut obj: BuiltObject, store: &mut BrickTree, palette: &Palette) -> Option<Self> {
         let vol = obj.materialize().clone();
+        Self::from_volume(obj.id, vol, obj.position, obj.rotation, obj.smooth, store, palette)
+    }
+
+    pub fn from_volume(
+        id: String,
+        vol: SparseVolume,
+        pos: [f64; 3],
+        q: DQuat,
+        smooth: Option<bool>,
+        store: &mut BrickTree,
+        palette: &Palette,
+    ) -> Option<Self> {
         if vol.solid_count == 0 {
             return None;
         }
@@ -209,19 +221,17 @@ impl ObjectTreeEntry {
         }
 
         // Smooth setting matching `planner.ts:smoothAll` (true = 1, false = -1, None = 1 by default).
-        let smooth_mode = match obj.smooth {
+        let smooth_mode = match smooth {
             Some(false) => -1,
             Some(true) | None => 1,
         };
 
         // Light from emissive material cells.
-        let pos = obj.position;
-        let q = obj.rotation;
         let rot = [q.x, q.y, q.z, q.w];
         let light = detect_emissive_light(&vol, pos, q, palette);
 
         let mut entry = Self {
-            id: obj.id,
+            id,
             volume: vol,
             dims,
             position: pos,
@@ -663,6 +673,62 @@ impl SceneObjectsGpu {
             if let Some(entry) = ObjectTreeEntry::from_built(obj, store, palette) {
                 self.entries.push(entry);
             }
+        }
+    }
+
+    /// Update the world-space pose of an existing object entry without rebuilding its brick tree.
+    pub fn sync_pose(&mut self, id: &str, position: [f64; 3], rotation: [f64; 4]) -> bool {
+        if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
+            e.position = position;
+            e.rotation = rotation;
+            return true;
+        }
+        false
+    }
+
+    /// Insert or replace a voxel object's brick tree from a live simulation [`SparseVolume`].
+    pub fn upsert_volume(
+        &mut self,
+        id: String,
+        vol: SparseVolume,
+        position: [f64; 3],
+        rotation: [f64; 4],
+        smooth: Option<bool>,
+        store: &mut BrickTree,
+        palette: &Palette,
+    ) -> bool {
+        let q = DQuat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]).normalize();
+        let entry_opt = ObjectTreeEntry::from_volume(id.clone(), vol, position, q, smooth, store, palette);
+        if let Some(idx) = self.entries.iter().position(|e| e.id == id) {
+            match entry_opt {
+                Some(entry) => {
+                    self.entries[idx] = entry;
+                    true
+                }
+                None => {
+                    self.entries.swap_remove(idx);
+                    true
+                }
+            }
+        } else if let Some(entry) = entry_opt {
+            if self.entries.len() < MAX_OBJECTS - 1 {
+                self.entries.push(entry);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    /// Remove a rendered object by ID.
+    pub fn remove_by_id(&mut self, id: &str) -> bool {
+        if let Some(idx) = self.entries.iter().position(|e| e.id == id) {
+            self.entries.swap_remove(idx);
+            true
+        } else {
+            false
         }
     }
 

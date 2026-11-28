@@ -1,0 +1,1038 @@
+//! In-process `rapier3d 0.36` simulation engine with 64 m floating origin, custom voxel-contact
+//! filtering hooks, soft CCD, velocity taming, half-turn joint guard, rest watchdog, and grabs.
+
+use glam::{DQuat, DVec3, Vec3};
+use rapier3d::prelude::{
+    ActiveHooks, CCDSolver, ColliderBuilder, ColliderHandle, ColliderSet, DefaultBroadPhase,
+    ImpulseJointHandle, ImpulseJointSet, IntegrationParameters, IslandManager, JointAxis,
+    MassProperties, MultibodyJointSet, NarrowPhase, PairFilterContext, PhysicsHooks,
+    PhysicsPipeline, Pose, QueryFilter, RigidBodyBuilder, RigidBodyHandle, RigidBodySet,
+    Rotation, SoftBodySet, SolverFlags, Vector,
+};
+use rustc_hash::{FxHashMap, FxHashSet};
+use tp_voxel::{Palette, Shape};
+use web_time::Instant;
+
+use crate::floating_origin::FloatingOrigin;
+use crate::held_off::{HeldBody, HoldOptions, HoldStats, hold_off};
+use crate::joint_drive::{DriveStats, DrivenJoint, JointEdge, UprightPull, drive_joints};
+use crate::static_matter::{ObjectId, StaticMatter};
+use crate::voxel_contacts::{BrittleBreakEvent, ContactBodyTask, VoxelContactStats, VoxelContacts, airy_box};
+use crate::walker::Character;
+
+/// Soft CCD threshold per step for normal dynamic bodies (metres/step).
+pub const CCD_STEP: f64 = 0.015;
+/// Soft CCD threshold per step for vehicle chassis (metres/step).
+pub const CCD_CHASSIS: f64 = 0.30;
+/// Rest watchdog position drift threshold (metres).
+pub const CALM_DRIFT: f64 = 0.01;
+/// Rest watchdog orientation drift threshold (`1 - |q·q0|`, ~2.8°).
+pub const CALM_TURN: f64 = 3e-4;
+/// Rest watchdog calm window before putting a body to sleep (seconds).
+pub const CALM_TIME: f64 = 1.5;
+/// Ball joint half-turn guard opening margin (degrees from 180°).
+pub const HALF_MARGIN_DEG: f64 = 3.0;
+/// Ball joint half-turn guard closing slack (degrees beyond limits).
+pub const HALF_SLACK_DEG: f64 = 5.0;
+/// Default maximum linear speed (m/s) and angular speed (rad/s) before taming.
+pub const DEFAULT_SPEED_MOST: f64 = 250.0;
+pub const DEFAULT_SPIN_MOST: f64 = 120.0;
+/// Steps over which velocity changes accumulate for impact fracture (`JOLT_STEPS`).
+pub const JOLT_STEPS: usize = 6;
+/// Rubble speed-kick cap per step (m/s, Phase 33.4).
+pub const RUBBLE_KICK: f64 = 0.5;
+
+/// Per-object collision filtering metadata consulted by [`VoxelPhysicsHooks`].
+#[derive(Debug, Clone, Default)]
+pub struct CollisionFilterMeta {
+    pub object: Option<ObjectId>,
+    pub is_column: bool,
+    pub is_vehicle_chassis: bool,
+    pub is_fragment: bool,
+    pub born_tick: u64,
+    pub parent_id: Option<ObjectId>,
+    pub spawn_group: u64,
+    pub broken_of: Option<u64>,
+    pub felled: bool,
+    pub streamed_wood: bool,
+    pub actor_id: Option<u32>,
+    pub actor_apart: bool,
+    pub actor_parent: Option<ObjectId>,
+    pub actor_glued: FxHashSet<ObjectId>,
+    pub crush_other: Option<ObjectId>,
+    pub run_over: Option<ObjectId>,
+    pub left_of: Option<ObjectId>,
+}
+
+/// Custom Rapier contact-pair filter matching `physics-world.ts:hooks.filterContactPair`.
+pub struct VoxelPhysicsHooks<'a> {
+    pub tick: u64,
+    pub proxy_owners: &'a FxHashMap<ColliderHandle, RigidBodyHandle>,
+    pub collider_objects: &'a FxHashMap<ColliderHandle, ObjectId>,
+    pub meta: &'a FxHashMap<ObjectId, CollisionFilterMeta>,
+}
+
+impl<'a> VoxelPhysicsHooks<'a> {
+    #[inline]
+    fn separating(&self, a: &CollisionFilterMeta, b: &CollisionFilterMeta) -> bool {
+        if a.felled && b.streamed_wood {
+            return true;
+        }
+        if let Some(bid) = b.object {
+            if a.crush_other == Some(bid) || a.run_over == Some(bid) || a.left_of == Some(bid) {
+                return true;
+            }
+            if a.is_fragment && self.tick.saturating_sub(a.born_tick) < 15 {
+                if a.parent_id == Some(bid)
+                    || (b.is_fragment && a.spawn_group != 0 && a.spawn_group == b.spawn_group)
+                {
+                    return true;
+                }
+            }
+        }
+        if let (Some(ba), Some(bb)) = (a.broken_of, b.broken_of) {
+            if ba == bb {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl<'a> PhysicsHooks for VoxelPhysicsHooks<'a> {
+    fn filter_contact_pair(&self, ctx: &PairFilterContext) -> Option<SolverFlags> {
+        let pa = self.proxy_owners.get(&ctx.collider1).copied();
+        let pb = self.proxy_owners.get(&ctx.collider2).copied();
+        if pa.is_some() || pb.is_some() {
+            let owner = pa.or(pb)?;
+            let other_body = if pa.is_some() {
+                ctx.rigid_body2
+            } else {
+                ctx.rigid_body1
+            };
+            return if other_body == Some(owner) {
+                Some(SolverFlags::COMPUTE_RIGID_IMPULSES)
+            } else {
+                None
+            };
+        }
+
+        let Some(&oa) = self.collider_objects.get(&ctx.collider1) else {
+            return Some(SolverFlags::COMPUTE_RIGID_IMPULSES);
+        };
+        let Some(&ob) = self.collider_objects.get(&ctx.collider2) else {
+            return Some(SolverFlags::COMPUTE_RIGID_IMPULSES);
+        };
+        if oa == ob {
+            return None;
+        }
+        let (Some(ma), Some(mb)) = (self.meta.get(&oa), self.meta.get(&ob)) else {
+            return Some(SolverFlags::COMPUTE_RIGID_IMPULSES);
+        };
+
+        // Articulated actor self-collision rules (parent, sisters, glued within 3 cm, or selfCollide=false).
+        if let (Some(aa), Some(ab)) = (ma.actor_id, mb.actor_id) {
+            if aa == ab
+                && (ma.actor_apart
+                    || ma.actor_parent == Some(ob)
+                    || mb.actor_parent == Some(oa)
+                    || (ma.actor_parent.is_some() && ma.actor_parent == mb.actor_parent)
+                    || ma.actor_glued.contains(&ob)
+                    || mb.actor_glued.contains(&oa))
+            {
+                return None;
+            }
+        }
+
+        // Vehicle chassis never collides with terrain columns in Rapier (hull read directly in voxels).
+        if (ma.is_column && mb.is_vehicle_chassis) || (mb.is_column && ma.is_vehicle_chassis) {
+            return None;
+        }
+
+        if self.separating(ma, mb) || self.separating(mb, ma) {
+            return None;
+        }
+        Some(SolverFlags::COMPUTE_RIGID_IMPULSES)
+    }
+}
+
+/// Rest-watchdog anchor stored per dynamic rigid body.
+#[derive(Debug, Clone, Copy)]
+pub struct CalmAnchor {
+    pub pos: DVec3,
+    pub rot: DQuat,
+    pub elapsed: f64,
+}
+
+/// Player velocity-target grab state.
+#[derive(Debug, Clone)]
+pub struct GrabState {
+    pub object: ObjectId,
+    pub body: RigidBodyHandle,
+    /// Anchor in body-local metres.
+    pub anchor_local: DVec3,
+    /// Target world position (metres).
+    pub target_world: DVec3,
+    /// Maximum pull force (Newtons, default 900 N).
+    pub max_force: f64,
+}
+
+/// Spherical joint half-turn guard state (`guardHalfTurns`, Session 104).
+#[derive(Debug, Clone)]
+pub struct HalfTurnJoint {
+    pub handle: ImpulseJointHandle,
+    pub body_a: RigidBodyHandle,
+    pub body_b: RigidBodyHandle,
+    /// Limits `[min_x, max_x, min_y, max_y, min_z, max_z]` in degrees.
+    pub stops_deg: [f64; 6],
+    pub open: bool,
+}
+
+/// Impact event detected after a Rapier step for brittle or fracturing dynamic bodies.
+#[derive(Debug, Clone)]
+pub struct BodyImpact {
+    pub object: ObjectId,
+    pub body: RigidBodyHandle,
+    pub point: DVec3,
+    pub normal: DVec3,
+    pub delta_v: f64,
+}
+
+/// Per-step physics timing & counter summary.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PhysicsStepStats {
+    pub contacts_ms: f64,
+    pub rapier_ms: f64,
+    pub total_ms: f64,
+    pub dynamic_bodies: usize,
+    pub awake_bodies: usize,
+    pub colliders: usize,
+    pub too_fast: u64,
+    pub half_turns_opened: u64,
+    pub origin_shifts: u64,
+    pub contact_stats: VoxelContactStats,
+    pub drive_stats: DriveStats,
+    pub hold_stats: HoldStats,
+}
+
+/// Core in-process `rapier3d` simulation wrapper with floating origin and voxel-contact solver.
+pub struct PhysicsEngine {
+    pub origin: FloatingOrigin,
+    pub bodies: RigidBodySet,
+    pub colliders: ColliderSet,
+    pub impulse_joints: ImpulseJointSet,
+    pub multibody_joints: MultibodyJointSet,
+    pub soft_bodies: SoftBodySet,
+    pub islands: IslandManager,
+    pub broad_phase: DefaultBroadPhase,
+    pub narrow_phase: NarrowPhase,
+    pub ccd: CCDSolver,
+    pub pipeline: PhysicsPipeline,
+    pub params: IntegrationParameters,
+    pub gravity: Vector,
+    /// Fixed world anchor body for world-pinned joints.
+    pub anchor_body: RigidBodyHandle,
+    /// Maps each Rapier collider to its owning [`ObjectId`].
+    pub collider_objects: FxHashMap<ColliderHandle, ObjectId>,
+    /// Per-object collision filter metadata.
+    pub filter_meta: FxHashMap<ObjectId, CollisionFilterMeta>,
+    /// Voxel-read static contacts & proxy pool.
+    pub contacts: VoxelContacts,
+    /// Active player/NPC walking characters.
+    pub characters: Vec<Character>,
+    /// Active velocity-target grabs keyed by player ID (`""` for local player).
+    pub grabs: FxHashMap<String, GrabState>,
+    /// Rest watchdog anchors per dynamic body.
+    calm_anchors: FxHashMap<RigidBodyHandle, CalmAnchor>,
+    /// Spherical joint half-turn guard records.
+    pub half_turn_joints: Vec<HalfTurnJoint>,
+    /// Multi-step velocity delta history for `JOLT_STEPS` fracture detection.
+    jolt_history: FxHashMap<RigidBodyHandle, (u64, [DVec3; JOLT_STEPS - 1])>,
+    pub speed_most: f64,
+    pub spin_most: f64,
+    pub stats: PhysicsStepStats,
+}
+
+impl Default for PhysicsEngine {
+    fn default() -> Self {
+        Self::new(DVec3::ZERO)
+    }
+}
+
+impl PhysicsEngine {
+    pub fn new(initial_focus: DVec3) -> Self {
+        let mut params = IntegrationParameters::default();
+        params.dt = 1.0 / 60.0;
+        params.num_solver_iterations = 8;
+
+        let mut bodies = RigidBodySet::new();
+        let anchor_body = bodies.insert(RigidBodyBuilder::fixed().build());
+
+        Self {
+            origin: FloatingOrigin::new(initial_focus),
+            bodies,
+            colliders: ColliderSet::new(),
+            impulse_joints: ImpulseJointSet::new(),
+            multibody_joints: MultibodyJointSet::new(),
+            soft_bodies: SoftBodySet::new(),
+            islands: IslandManager::new(),
+            broad_phase: DefaultBroadPhase::new(),
+            narrow_phase: NarrowPhase::new(),
+            ccd: CCDSolver::new(),
+            pipeline: PhysicsPipeline::new(),
+            params,
+            gravity: Vector::new(0.0, -9.81, 0.0),
+            anchor_body,
+            collider_objects: FxHashMap::default(),
+            filter_meta: FxHashMap::default(),
+            contacts: VoxelContacts::new(),
+            characters: Vec::new(),
+            grabs: FxHashMap::default(),
+            calm_anchors: FxHashMap::default(),
+            half_turn_joints: Vec::new(),
+            jolt_history: FxHashMap::default(),
+            speed_most: DEFAULT_SPEED_MOST,
+            spin_most: DEFAULT_SPIN_MOST,
+            stats: PhysicsStepStats::default(),
+        }
+    }
+
+    /// Shift floating origin by integer 64 m steps if `focus` moved > 512 m from current origin.
+    pub fn recenter_origin(&mut self, focus: DVec3) -> Option<DVec3> {
+        let shifted = self
+            .origin
+            .recenter_if_needed(focus, &mut self.bodies, &mut self.colliders);
+        if shifted.is_some() {
+            self.stats.origin_shifts = self.origin.shifts;
+        }
+        shifted
+    }
+
+    /// Create a dynamic, kinematic, or fixed rigid body at world-space `f64` pose.
+    pub fn insert_body(
+        &mut self,
+        kind: BodyKind,
+        world_pos: DVec3,
+        rotation: DQuat,
+        linvel: DVec3,
+        angvel: DVec3,
+        linear_damping: f32,
+        angular_damping: f32,
+    ) -> RigidBodyHandle {
+        let builder = match kind {
+            BodyKind::Dynamic => RigidBodyBuilder::dynamic(),
+            BodyKind::Kinematic => RigidBodyBuilder::kinematic_position_based(),
+            BodyKind::Fixed => RigidBodyBuilder::fixed(),
+        };
+        let rb = builder
+            .pose(Pose::from_parts(
+                self.origin.world_to_rapier(world_pos),
+                Rotation::from_xyzw(
+                    rotation.x as f32,
+                    rotation.y as f32,
+                    rotation.z as f32,
+                    rotation.w as f32,
+                ),
+            ))
+            .linvel(Vector::new(linvel.x as f32, linvel.y as f32, linvel.z as f32))
+            .angvel(Vector::new(angvel.x as f32, angvel.y as f32, angvel.z as f32))
+            .linear_damping(linear_damping)
+            .angular_damping(angular_damping)
+            .build();
+        self.bodies.insert(rb)
+    }
+
+    /// Attach voxel-derived `Shape` cuboids (exact mass, CoM, inertia) to a rigid body.
+    pub fn attach_voxel_shapes(
+        &mut self,
+        body: RigidBodyHandle,
+        object: ObjectId,
+        shapes: &[Shape],
+        body_offset: DVec3,
+        body_rot: DQuat,
+        felled: bool,
+        use_filter_hooks: bool,
+    ) -> Vec<ColliderHandle> {
+        let mut handles = Vec::with_capacity(shapes.len());
+        let hooks = if use_filter_hooks {
+            ActiveHooks::FILTER_CONTACT_PAIRS
+        } else {
+            ActiveHooks::empty()
+        };
+        for s in shapes {
+            let local_mid = DVec3::new(
+                (s.min[0] + s.max[0]) as f64 * 0.005,
+                (s.min[1] + s.max[1]) as f64 * 0.005,
+                (s.min[2] + s.max[2]) as f64 * 0.005,
+            );
+            let half = DVec3::new(
+                ((s.max[0] - s.min[0]) as f64 * 0.005).max(0.002),
+                ((s.max[1] - s.min[1]) as f64 * 0.005).max(0.002),
+                ((s.max[2] - s.min[2]) as f64 * 0.005).max(0.002),
+            );
+            let at = body_offset + body_rot * local_mid;
+            let com_rel = s.com - local_mid;
+            let mp = MassProperties::with_principal_inertia_frame(
+                Vector::new(com_rel.x as f32, com_rel.y as f32, com_rel.z as f32),
+                s.mass.max(1e-6) as f32,
+                Vector::new(
+                    s.inertia.x.max(1e-12) as f32,
+                    s.inertia.y.max(1e-12) as f32,
+                    s.inertia.z.max(1e-12) as f32,
+                ),
+                Rotation::IDENTITY,
+            );
+            let mut cb = ColliderBuilder::cuboid(half.x as f32, half.y as f32, half.z as f32)
+                .position(Pose::from_parts(
+                    Vector::new(at.x as f32, at.y as f32, at.z as f32),
+                    Rotation::from_xyzw(
+                        body_rot.x as f32,
+                        body_rot.y as f32,
+                        body_rot.z as f32,
+                        body_rot.w as f32,
+                    ),
+                ))
+                .mass_properties(mp)
+                .friction(0.65)
+                .restitution(0.0)
+                .active_hooks(hooks);
+            if felled && airy_box(s.mass, s.min, s.max) {
+                cb = cb.sensor(true);
+            }
+            let ch = self.colliders.insert_with_parent(cb.build(), body, &mut self.bodies);
+            self.collider_objects.insert(ch, object);
+            handles.push(ch);
+        }
+        handles
+    }
+
+    /// Remove a rigid body and all its attached colliders/joints cleanly.
+    pub fn remove_body(&mut self, handle: RigidBodyHandle) {
+        if let Some(rb) = self.bodies.get(handle) {
+            for &ch in rb.colliders() {
+                self.collider_objects.remove(&ch);
+            }
+        }
+        self.calm_anchors.remove(&handle);
+        self.jolt_history.remove(&handle);
+        self.bodies.remove(
+            handle,
+            &mut self.islands,
+            &mut self.colliders,
+            &mut self.impulse_joints,
+            &mut self.multibody_joints,
+            &mut self.soft_bodies,
+            true,
+        );
+    }
+
+    /// Read world-space `f64` pose `(position, rotation, linvel, angvel, sleeping)` of a rigid body.
+    #[inline]
+    pub fn body_pose(&self, handle: RigidBodyHandle) -> Option<(DVec3, DQuat, DVec3, DVec3, bool)> {
+        let rb = self.bodies.get(handle)?;
+        let pos = self.origin.rapier_to_world(rb.translation());
+        let r = rb.rotation();
+        let rot = DQuat::from_xyzw(r.x as f64, r.y as f64, r.z as f64, r.w as f64);
+        let lv = rb.linvel();
+        let av = rb.angvel();
+        Some((
+            pos,
+            rot,
+            DVec3::new(lv.x as f64, lv.y as f64, lv.z as f64),
+            DVec3::new(av.x as f64, av.y as f64, av.z as f64),
+            rb.is_sleeping(),
+        ))
+    }
+
+    /// Apply a world-space impulse at world-space `point`, optionally capping rim spin.
+    pub fn apply_impulse_at_point(&mut self, handle: RigidBodyHandle, point: DVec3, impulse: DVec3) {
+        let local_pt = self.origin.world_to_rapier(point);
+        if let Some(rb) = self.bodies.get_mut(handle) {
+            if rb.is_dynamic() {
+                rb.apply_impulse_at_point(
+                    Vector::new(impulse.x as f32, impulse.y as f32, impulse.z as f32),
+                    local_pt,
+                    true,
+                );
+            }
+        }
+    }
+
+    /// Apply velocity-target grab springs for all active grabs before a step.
+    pub fn apply_grabs(&mut self, dt: f64) {
+        for g in self.grabs.values() {
+            let Some(rb) = self.bodies.get_mut(g.body) else {
+                continue;
+            };
+            if !rb.is_dynamic() {
+                continue;
+            }
+            let pos = self.origin.rapier_to_world(rb.translation());
+            let r = rb.rotation();
+            let q = DQuat::from_xyzw(r.x as f64, r.y as f64, r.z as f64, r.w as f64);
+            let world_anchor = pos + q * g.anchor_local;
+            let mut aim = (g.target_world - world_anchor) * 10.0;
+            let aim_len = aim.length();
+            if aim_len > 6.0 {
+                aim *= 6.0 / aim_len;
+            }
+            let local_pt = self.origin.world_to_rapier(world_anchor);
+            let v_pt = rb.velocity_at_point(local_pt);
+            let v_cur = DVec3::new(v_pt.x as f64, v_pt.y as f64, v_pt.z as f64);
+            let mass = rb.mass() as f64;
+            let mut j = (aim - v_cur) * (0.5 * mass) + DVec3::new(0.0, 9.81 * dt * mass, 0.0);
+            let j_len = j.length();
+            let max_j = g.max_force * dt;
+            if j_len > max_j && j_len > 1e-9 {
+                j *= max_j / j_len;
+            }
+            rb.apply_impulse_at_point(
+                Vector::new(j.x as f32, j.y as f32, j.z as f32),
+                local_pt,
+                true,
+            );
+        }
+    }
+
+    /// Apply buoyancy and water-drag impulses summed over sampled submerged columns `(world_pos, volume_m3)`.
+    pub fn apply_buoyancy(&mut self, handle: RigidBodyHandle, samples: &[(DVec3, f64)], dt: f64) {
+        let Some(rb) = self.bodies.get_mut(handle) else {
+            return;
+        };
+        if !rb.is_dynamic() || !rb.is_enabled() || samples.is_empty() {
+            return;
+        }
+        let com = self.origin.rapier_to_world(rb.center_of_mass());
+        let lv = rb.linvel();
+        let av = rb.angvel();
+        let v = DVec3::new(lv.x as f64, lv.y as f64, lv.z as f64);
+        let w = DVec3::new(av.x as f64, av.y as f64, av.z as f64);
+        let mut j_sum = DVec3::ZERO;
+        let mut t_sum = DVec3::ZERO;
+        for &(pt, vol) in samples {
+            if vol <= 0.0 {
+                continue;
+            }
+            let r = pt - com;
+            let u = v + w.cross(r);
+            let drag = 1000.0 * vol * 2.0 * dt;
+            let buoy = 1000.0 * 9.81 * vol * dt;
+            let f = DVec3::new(-drag * u.x, buoy - drag * u.y, -drag * u.z);
+            j_sum += f;
+            t_sum += r.cross(f);
+        }
+        if j_sum.length_squared() > 1e-12 || t_sum.length_squared() > 1e-12 {
+            rb.apply_impulse(
+                Vector::new(j_sum.x as f32, j_sum.y as f32, j_sum.z as f32),
+                true,
+            );
+            rb.apply_torque_impulse(
+                Vector::new(t_sum.x as f32, t_sum.y as f32, t_sum.z as f32),
+                true,
+            );
+        }
+    }
+
+    /// Clamp runaway body velocities and update soft CCD predictions before stepping Rapier.
+    pub fn tame_and_ccd(&mut self, dt: f64, chassis_bodies: &FxHashSet<RigidBodyHandle>) {
+        for (h, rb) in self.bodies.iter_mut() {
+            if !rb.is_dynamic() || !rb.is_enabled() || rb.is_sleeping() {
+                continue;
+            }
+            let v = rb.linvel();
+            let w = rb.angvel();
+            let s = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt() as f64;
+            let r = (w.x * w.x + w.y * w.y + w.z * w.z).sqrt() as f64;
+            if s > self.speed_most || r > self.spin_most || !s.is_finite() || !r.is_finite() {
+                let ks = if s.is_finite() && s > 0.0 {
+                    (self.speed_most / s).min(1.0) as f32
+                } else {
+                    0.0
+                };
+                let kr = if r.is_finite() && r > 0.0 {
+                    (self.spin_most / r).min(1.0) as f32
+                } else {
+                    0.0
+                };
+                if ks < 1.0 {
+                    rb.set_linvel(v * ks, true);
+                }
+                if kr < 1.0 {
+                    rb.set_angvel(w * kr, true);
+                }
+                self.stats.too_fast += 1;
+            }
+
+            let is_chassis = chassis_bodies.contains(&h);
+            let motion = (s + r * 0.5) * dt;
+            let thresh = if is_chassis { CCD_CHASSIS } else { CCD_STEP };
+            let pred = if motion > thresh { (2.0 * motion) as f32 } else { 0.0 };
+            if (rb.soft_ccd_prediction() - pred).abs() > 1e-4 {
+                rb.set_soft_ccd_prediction(pred);
+            }
+        }
+    }
+
+    /// Session 104 `guardHalfTurns`: open spherical-joint stops when approaching 180° to prevent
+    /// quaternion sign-flip limb launches, and re-close once safely back inside limits.
+    pub fn guard_half_turns(&mut self, dt: f64) {
+        let deg_to_rad = std::f64::consts::PI / 180.0;
+        for rec in &mut self.half_turn_joints {
+            let (Some(b1), Some(b2)) = (self.bodies.get(rec.body_a), self.bodies.get(rec.body_b)) else {
+                continue;
+            };
+            if b1.is_sleeping() && b2.is_sleeping() {
+                continue;
+            }
+            let r1 = b1.rotation();
+            let r2 = b2.rotation();
+            let q1 = DQuat::from_xyzw(r1.x as f64, r1.y as f64, r1.z as f64, r1.w as f64);
+            let q2 = DQuat::from_xyzw(r2.x as f64, r2.y as f64, r2.z as f64, r2.w as f64);
+            let mut rel = q1.conjugate() * q2;
+            if rel.w < 0.0 {
+                rel = -rel;
+            }
+            let w1 = b1.angvel();
+            let w2 = b2.angvel();
+            let dw = Vec3::new(w2.x - w1.x, w2.y - w1.y, w2.z - w1.z).length() as f64;
+            let turn_deg = 2.0 * rel.w.clamp(-1.0, 1.0).acos() / deg_to_rad;
+            let reach = turn_deg + dw * dt / deg_to_rad + HALF_MARGIN_DEG;
+
+            let Some(joint) = self.impulse_joints.get_mut(rec.handle, false) else {
+                continue;
+            };
+            let axes = [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ];
+            if !rec.open {
+                if reach < 180.0 {
+                    continue;
+                }
+                for ax in axes {
+                    joint.data.set_limits(ax, [-std::f32::consts::PI, std::f32::consts::PI]);
+                }
+                rec.open = true;
+                self.stats.half_turns_opened += 1;
+            } else {
+                if reach >= 180.0 {
+                    continue;
+                }
+                let vec_part = [rel.x, rel.y, rel.z];
+                let mut inside = true;
+                for k in 0..3 {
+                    let lo = ((rec.stops_deg[2 * k] - HALF_SLACK_DEG).max(-180.0) * 0.5 * deg_to_rad).sin();
+                    let hi = ((rec.stops_deg[2 * k + 1] + HALF_SLACK_DEG).min(180.0) * 0.5 * deg_to_rad).sin();
+                    if vec_part[k] < lo || vec_part[k] > hi {
+                        inside = false;
+                        break;
+                    }
+                }
+                if inside {
+                    for (k, ax) in axes.into_iter().enumerate() {
+                        joint.data.set_limits(
+                            ax,
+                            [
+                                (rec.stops_deg[2 * k] * deg_to_rad) as f32,
+                                (rec.stops_deg[2 * k + 1] * deg_to_rad) as f32,
+                            ],
+                        );
+                    }
+                    rec.open = false;
+                }
+            }
+        }
+    }
+
+    /// Run `drive_joints` before the Rapier step.
+    pub fn run_joint_drives(
+        &mut self,
+        joints: &[DrivenJoint],
+        uprights: &[UprightPull],
+        adjacency: &FxHashMap<RigidBodyHandle, Vec<JointEdge>>,
+        dt: f64,
+        ground: Option<&FxHashMap<RigidBodyHandle, DVec3>>,
+    ) {
+        self.stats.drive_stats =
+            drive_joints(&mut self.bodies, joints, uprights, adjacency, dt, 2e-3, ground);
+    }
+
+    /// Run `hold_off` on velocity-driven articulated groups after voxel contacts are placed.
+    pub fn run_hold_off<F>(
+        &mut self,
+        groups: &mut [(Vec<RigidBodyHandle>, Vec<HeldBody>, HoldOptions, f64)],
+        dt: f64,
+        mut tall_wall: Option<F>,
+    ) where
+        F: FnMut(f64, f64, f64, f64, f64) -> bool,
+    {
+        for (handles, data, opts, lowest_y) in groups.iter_mut() {
+            hold_off(
+                data,
+                dt,
+                *opts,
+                Some(&mut self.stats.hold_stats),
+                *lowest_y,
+                tall_wall.as_mut(),
+            );
+            for (h, d) in handles.iter().zip(data.iter()) {
+                if let Some(rb) = self.bodies.get_mut(*h) {
+                    rb.set_linvel(Vector::new(d.v_x(), d.v_y(), d.v_z()), true);
+                    rb.set_angvel(Vector::new(d.w_x(), d.w_y(), d.w_z()), true);
+                }
+            }
+        }
+    }
+
+    /// Execute one full physics step: voxel contacts -> joint guard -> Rapier -> rest watchdog.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        dt: f64,
+        tick: u64,
+        statics: &StaticMatter,
+        palette: &Palette,
+        contact_tasks: &[ContactBodyTask],
+        all_live_bodies: &FxHashSet<RigidBodyHandle>,
+        chassis_bodies: &FxHashSet<RigidBodyHandle>,
+        brittle_watch: &[(RigidBodyHandle, ObjectId, f64, bool)],
+    ) -> (Vec<BrittleBreakEvent>, Vec<BodyImpact>) {
+        let t_start = Instant::now();
+        self.params.dt = dt as f32;
+
+        // Snapshot pre-step velocities for impact detection.
+        let mut pre_vel: Vec<(RigidBodyHandle, ObjectId, DVec3, f64, bool)> =
+            Vec::with_capacity(brittle_watch.len());
+        for &(bh, oid, limit, is_brittle) in brittle_watch {
+            if let Some(rb) = self.bodies.get(bh) {
+                if rb.is_dynamic() && !rb.is_sleeping() {
+                    let v = rb.linvel();
+                    pre_vel.push((
+                        bh,
+                        oid,
+                        DVec3::new(v.x as f64, v.y as f64, v.z as f64),
+                        limit,
+                        is_brittle,
+                    ));
+                }
+            }
+        }
+
+        // 1. Grabs, velocity taming, soft CCD.
+        self.apply_grabs(dt);
+        self.tame_and_ccd(dt, chassis_bodies);
+
+        // 2. Parallel static voxel contacts -> Rapier proxy colliders.
+        let t_contacts = Instant::now();
+        self.contacts.place_all(
+            dt,
+            tick,
+            statics,
+            palette,
+            &self.origin,
+            &mut self.bodies,
+            &mut self.colliders,
+            contact_tasks,
+            all_live_bodies,
+        );
+        self.stats.contacts_ms = t_contacts.elapsed().as_secs_f64() * 1000.0;
+        self.stats.contact_stats = self.contacts.stats;
+        let breaks = std::mem::take(&mut self.contacts.breaks);
+
+        // 3. Spherical joint half-turn guard.
+        self.guard_half_turns(dt);
+
+        // 4. In-process Rapier step (`simd8` + `parallel` on native).
+        let t_rapier = Instant::now();
+        {
+            let hooks = VoxelPhysicsHooks {
+                tick,
+                proxy_owners: &self.contacts.proxy_owners,
+                collider_objects: &self.collider_objects,
+                meta: &self.filter_meta,
+            };
+            self.pipeline.step(
+                self.gravity,
+                &self.params,
+                &mut self.islands,
+                &mut self.broad_phase,
+                &mut self.narrow_phase,
+                &mut self.bodies,
+                &mut self.colliders,
+                &mut self.impulse_joints,
+                &mut self.multibody_joints,
+                &mut self.soft_bodies,
+                &mut self.ccd,
+                &hooks,
+                &(),
+            );
+        }
+        self.stats.rapier_ms = t_rapier.elapsed().as_secs_f64() * 1000.0;
+
+        // 5. Impact detection (single-step for brittle, JOLT_STEPS window for fracturing bodies).
+        let mut impacts = Vec::new();
+        for (bh, oid, before, limit, is_brittle) in pre_vel {
+            let Some(rb) = self.bodies.get(bh) else { continue };
+            let after = rb.linvel();
+            let dv = DVec3::new(after.x as f64, after.y as f64, after.z as f64)
+                - before
+                - DVec3::new(0.0, -9.81 * dt, 0.0);
+            let mut change = dv.length();
+            if !is_brittle {
+                let entry = self
+                    .jolt_history
+                    .entry(bh)
+                    .or_insert((0, [DVec3::ZERO; JOLT_STEPS - 1]));
+                if entry.0 + 1 != tick {
+                    entry.1 = [DVec3::ZERO; JOLT_STEPS - 1];
+                }
+                let mut sum = dv;
+                for &prev in &entry.1 {
+                    sum += prev;
+                }
+                change = change.max(sum.length());
+                entry.1.rotate_right(1);
+                entry.1[0] = dv;
+                entry.0 = tick;
+            }
+            if change >= limit {
+                if let Some((pt, normal)) = self.contacts.impact_of(bh, tick, dv) {
+                    impacts.push(BodyImpact {
+                        object: oid,
+                        body: bh,
+                        point: pt,
+                        normal,
+                        delta_v: change,
+                    });
+                } else {
+                    let pt = self.origin.rapier_to_world(rb.center_of_mass());
+                    impacts.push(BodyImpact {
+                        object: oid,
+                        body: bh,
+                        point: pt,
+                        normal: dv.normalize_or_zero(),
+                        delta_v: change,
+                    });
+                }
+            }
+        }
+
+        // 6. Rest watchdog (`CALM_DRIFT`, `CALM_TURN`, `CALM_TIME`).
+        self.run_rest_watchdog(dt);
+
+        // Update census counters.
+        let mut dyn_n = 0usize;
+        let mut awake_n = 0usize;
+        for (_, rb) in self.bodies.iter() {
+            if rb.is_dynamic() && rb.is_enabled() {
+                dyn_n += 1;
+                if !rb.is_sleeping() {
+                    awake_n += 1;
+                }
+            }
+        }
+        self.stats.dynamic_bodies = dyn_n;
+        self.stats.awake_bodies = awake_n;
+        self.stats.colliders = self.colliders.len();
+        self.stats.total_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+
+        (breaks, impacts)
+    }
+
+    fn run_rest_watchdog(&mut self, dt: f64) {
+        let held_bodies: FxHashSet<RigidBodyHandle> = self.grabs.values().map(|g| g.body).collect();
+        for (h, rb) in self.bodies.iter_mut() {
+            if !rb.is_dynamic() || !rb.is_enabled() || held_bodies.contains(&h) {
+                self.calm_anchors.remove(&h);
+                continue;
+            }
+            if rb.is_sleeping() {
+                continue;
+            }
+            let pos = self.origin.rapier_to_world(rb.translation());
+            let r = rb.rotation();
+            let rot = DQuat::from_xyzw(r.x as f64, r.y as f64, r.z as f64, r.w as f64);
+            let anchor = self.calm_anchors.entry(h).or_insert(CalmAnchor {
+                pos,
+                rot,
+                elapsed: 0.0,
+            });
+            let drift = (pos - anchor.pos).length();
+            let turn = 1.0 - rot.dot(anchor.rot).abs();
+            if drift > CALM_DRIFT || turn > CALM_TURN {
+                anchor.pos = pos;
+                anchor.rot = rot;
+                anchor.elapsed = 0.0;
+            } else {
+                anchor.elapsed += dt;
+                if anchor.elapsed >= CALM_TIME {
+                    let v = rb.linvel();
+                    let w = rb.angvel();
+                    let lin = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt() as f64;
+                    let ang = (w.x * w.x + w.y * w.y + w.z * w.z).sqrt() as f64;
+                    if lin < 0.05 && ang < 0.2 {
+                        rb.sleep();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Cast a ray against dynamic Rapier colliders (converting through [`FloatingOrigin`]).
+    pub fn cast_dynamic_ray(
+        &self,
+        origin: DVec3,
+        dir: DVec3,
+        max_toi: f64,
+        exclude_body: Option<RigidBodyHandle>,
+    ) -> Option<(f64, DVec3, ColliderHandle, Option<ObjectId>)> {
+        let ro = self.origin.world_to_rapier(origin);
+        let rd = Vector::new(dir.x as f32, dir.y as f32, dir.z as f32);
+        let ray = rapier3d::prelude::Ray::new(ro, rd);
+        let filter_fn = |ch: ColliderHandle, col: &rapier3d::prelude::Collider| -> bool {
+            if self.contacts.proxy_owners.contains_key(&ch) {
+                return false;
+            }
+            if let Some(ex) = exclude_body {
+                if col.parent() == Some(ex) {
+                    return false;
+                }
+            }
+            true
+        };
+        let qp_filtered = self.broad_phase.as_query_pipeline(
+            self.narrow_phase.query_dispatcher(),
+            &self.bodies,
+            &self.colliders,
+            QueryFilter::exclude_fixed().predicate(&filter_fn),
+        );
+        let (ch, inter) = qp_filtered.cast_ray_and_get_normal(&ray, max_toi as f32, true)?;
+        let n = inter.normal;
+        let oid = self.collider_objects.get(&ch).copied();
+        Some((
+            inter.time_of_impact as f64,
+            DVec3::new(n.x as f64, n.y as f64, n.z as f64),
+            ch,
+            oid,
+        ))
+    }
+}
+
+trait HeldBodyExt {
+    fn v_x(&self) -> f32;
+    fn v_y(&self) -> f32;
+    fn v_z(&self) -> f32;
+    fn w_x(&self) -> f32;
+    fn w_y(&self) -> f32;
+    fn w_z(&self) -> f32;
+}
+
+impl HeldBodyExt for HeldBody {
+    #[inline] fn v_x(&self) -> f32 { self.linvel.x as f32 }
+    #[inline] fn v_y(&self) -> f32 { self.linvel.y as f32 }
+    #[inline] fn v_z(&self) -> f32 { self.linvel.z as f32 }
+    #[inline] fn w_x(&self) -> f32 { self.angvel.x as f32 }
+    #[inline] fn w_y(&self) -> f32 { self.angvel.y as f32 }
+    #[inline] fn w_z(&self) -> f32 { self.angvel.z as f32 }
+}
+
+/// Rigid body kind for [`PhysicsEngine::insert_body`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyKind {
+    Dynamic,
+    Kinematic,
+    Fixed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slotmap::SlotMap;
+    use tp_math::IVec3;
+    use tp_voxel::{BrickKey, SparseVolume, chunk_shapes};
+    use crate::static_matter::StaticObjectEntry;
+    use std::sync::Arc;
+
+    #[test]
+    fn dynamic_cube_falls_lands_on_static_voxel_floor_and_sleeps() {
+        let palette = Palette::new();
+        let mut ids: SlotMap<ObjectId, ()> = SlotMap::with_key();
+        let floor_id = ids.insert(());
+        let cube_id = ids.insert(());
+
+        // Static stone floor: 1.28 x 0.16 x 1.28 m at y = -0.16..0.0.
+        let mut floor_vol = SparseVolume::new(IVec3::new(128, 16, 128));
+        for bz in 0..8u32 {
+            for bx in 0..8u32 {
+                floor_vol.set_uniform(BrickKey::new(bx, 0, bz), 1);
+            }
+        }
+        let mut statics = StaticMatter::new(&palette);
+        statics.set_objects(vec![StaticObjectEntry {
+            id: floor_id,
+            position: DVec3::new(-0.64, -0.16, -0.64),
+            inv_rotation: DQuat::IDENTITY,
+            lo: DVec3::new(-0.64, -0.16, -0.64),
+            hi: DVec3::new(0.64, 0.0, 0.64),
+            dims: [128, 16, 128],
+            revision: 1,
+            volume: Arc::new(floor_vol),
+        }]);
+
+        // Dynamic 16 cm stone cube spawned 25 cm above floor.
+        let mut cube_vol = SparseVolume::new(IVec3::new(16, 16, 16));
+        cube_vol.set_uniform(BrickKey::new(0, 0, 0), 1);
+        let mass_fn = |m: u8| palette.material(m).map_or(0.0, |mat| mat.density) * 1e-6;
+        let shapes = chunk_shapes(&cube_vol, IVec3::ZERO, IVec3::splat(16), 8, &mass_fn, 1).shapes;
+
+        let mut engine = PhysicsEngine::new(DVec3::ZERO);
+        let body = engine.insert_body(
+            BodyKind::Dynamic,
+            DVec3::new(0.0, 0.25, 0.0),
+            DQuat::IDENTITY,
+            DVec3::ZERO,
+            DVec3::ZERO,
+            0.0,
+            0.0,
+        );
+        engine.attach_voxel_shapes(body, cube_id, &shapes, DVec3::ZERO, DQuat::IDENTITY, false, true);
+        engine.contacts.ensure_points(
+            body,
+            1,
+            &[(&shapes, DVec3::ZERO, DQuat::IDENTITY, [16, 16, 16], false)],
+            false,
+            false,
+            true,
+        );
+
+        let mut live = FxHashSet::default();
+        live.insert(body);
+        let empty_chassis = FxHashSet::default();
+
+        for tick in 0..240u64 {
+            let (pos, rot, lv, av, sleeping) = engine.body_pose(body).unwrap();
+            let tasks = if !sleeping {
+                let rb = &engine.bodies[body];
+                let com = engine.origin.rapier_to_world(rb.center_of_mass());
+                vec![ContactBodyTask {
+                    body,
+                    primary_object: cube_id,
+                    world_pos: pos,
+                    rotation: rot,
+                    world_com: com,
+                    linvel: lv,
+                    angvel: av,
+                    mass: rb.mass() as f64,
+                    skip_terrain: false,
+                    first_placement: tick == 0,
+                    ignored: FxHashSet::default(),
+                    breaking_objects: FxHashSet::default(),
+                }]
+            } else {
+                Vec::new()
+            };
+            engine.step(1.0 / 60.0, tick, &statics, &palette, &tasks, &live, &empty_chassis, &[]);
+        }
+
+        let (pos, _, _, _, sleeping) = engine.body_pose(body).unwrap();
+        assert!(pos.y > -0.02 && pos.y < 0.03, "cube should rest on floor y=0, got y={}", pos.y);
+        assert!(sleeping, "cube should sleep via rest watchdog within 4s");
+    }
+}

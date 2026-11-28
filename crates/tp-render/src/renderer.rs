@@ -20,7 +20,7 @@ use glam::DVec3;
 use tp_scene::{
     ColorBlendSpec, GrassSpec, LoadedScene, SmoothSpec, SplatLook, SplatSpec, build_scene_objects,
 };
-use tp_voxel::Palette;
+use tp_voxel::{Palette, SparseVolume};
 
 use crate::atlas::BrickAtlas;
 use crate::context::GpuContext;
@@ -673,6 +673,45 @@ impl VoxelRenderer {
         self.ensure_targets(device, width, height);
         self.lighting.mark_sun_dirty();
         Ok(())
+    }
+
+    /// Sync a live simulation object's world pose `[x, y, z]` + quaternion `[x, y, z, w]` without
+    /// rebuilding its brick tree.
+    pub fn sync_object_pose(&mut self, id: &str, position: [f64; 3], rotation: [f64; 4]) -> bool {
+        self.objects.sync_pose(id, position, rotation)
+    }
+
+    /// Insert or update a live simulation object's voxel volume and mark shadows dirty.
+    pub fn upsert_object_volume(
+        &mut self,
+        id: String,
+        vol: SparseVolume,
+        position: [f64; 3],
+        rotation: [f64; 4],
+        smooth: Option<bool>,
+    ) -> bool {
+        let changed = self.objects.upsert_volume(
+            id,
+            vol,
+            position,
+            rotation,
+            smooth,
+            &mut self.tree_lod.store,
+            &self.palette,
+        );
+        if changed {
+            self.lighting.mark_sun_dirty();
+        }
+        changed
+    }
+
+    /// Remove a destroyed/removed simulation object from the rendered scene.
+    pub fn remove_object(&mut self, id: &str) -> bool {
+        let changed = self.objects.remove_by_id(id);
+        if changed {
+            self.lighting.mark_sun_dirty();
+        }
+        changed
     }
 
     /// Hot-reload any changed `.wgsl` shaders reported by [`crate::HotReloader`].

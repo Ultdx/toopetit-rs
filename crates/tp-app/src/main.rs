@@ -1,26 +1,33 @@
-//! `tp-app` — Native `winit 0.30` + `wgpu 29` + `egui 0.35` playable voxel viewer for `toopetit-rs`.
+//! `tp-app` — Native `winit 0.30` + `wgpu 29` + `egui 0.35` playable voxel viewer & Phase 3
+//! live simulation sandbox for `toopetit-rs`.
 //!
 //! Controls:
 //! - Right Mouse Button (hold) + Move: Look around
+//! - Left Mouse Button: Apply active sandbox tool (Dig / Explode / Shoot / Fire / Water / Actor)
 //! - WASD / Arrow Keys + Space/E (up) + C/Q (down): Fly camera (Shift = 4x boost, Ctrl = 0.25x slow)
 //! - Mouse Wheel: Adjust fly speed
-//! - F3: Toggle telemetry & Phase 42 visual control panel
-//! - F5: Reload current scene JSON from disk
-//! - R: Reset camera to scene default
-//! - Live `.wgsl` shader and `.json` scene hot-reloading active automatically!
+//! - 1..7: Select sandbox tool | P: Pause/Resume simulation | Z/Y: Undo/Redo
+//! - F3: Toggle telemetry, Phase 3 physics, & Phase 42 visual control panel
+//! - F5: Reload current scene JSON from disk | R: Reset camera
 
 mod camera;
 mod ui;
 
+use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use glam::DVec3;
+use tp_physics::ObjectId;
 use tp_render::{
     Camera, GpuContext, HotReloader, ReloadEvent, RenderStats, ShaderLibrary, VoxelRenderer,
 };
 use tp_scene::{FsAssetSource, list_scenes, load_scene};
+use tp_world::{
+    Command, CommandOutcome, FIXED_DT, UndoMode, VoxelWorld, WeatherPreset,
+};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -29,6 +36,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 use crate::camera::FlyController;
+use crate::ui::SandboxTool;
 
 struct CliConfig {
     scene_id: String,
@@ -73,6 +81,14 @@ struct ActiveApp {
     surface_config: wgpu::SurfaceConfiguration,
     ctx: GpuContext,
     renderer: VoxelRenderer,
+    world: VoxelWorld,
+    synced_revisions: HashMap<ObjectId, (String, u64)>,
+    sim_running: bool,
+    time_scale: f64,
+    active_tool: SandboxTool,
+    current_weather: WeatherPreset,
+    blast_seed: u32,
+
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
@@ -105,7 +121,6 @@ impl ActiveApp {
 
         let size = window.inner_size();
         let caps = surface.get_capabilities(&ctx.adapter);
-        // Prefer non-sRGB swapchain format because `post_default.wgsl` outputs exact sRGB bytes.
         let format = caps
             .formats
             .iter()
@@ -144,6 +159,13 @@ impl ActiveApp {
             .map_err(|e| format!("renderer.load_scene failed: {e}"))?;
         let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 6);
 
+        let world = VoxelWorld::from_loaded_scene(&loaded);
+        let synced_revisions: HashMap<ObjectId, (String, u64)> = world
+            .objects
+            .iter()
+            .map(|(id, o)| (id, (o.name.clone(), o.revision)))
+            .collect();
+
         let egui_ctx = egui::Context::default();
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
@@ -168,6 +190,13 @@ impl ActiveApp {
             surface_config,
             ctx,
             renderer,
+            world,
+            synced_revisions,
+            sim_running: true,
+            time_scale: 1.0,
+            active_tool: SandboxTool::Inspect,
+            current_weather: WeatherPreset::Clear,
+            blast_seed: 1,
             egui_ctx,
             egui_state,
             egui_renderer,
@@ -200,6 +229,14 @@ impl ActiveApp {
                     self.current_scene = scene_id.to_string();
                     self.camera = cam;
                     self.default_camera = cam;
+                    self.world = VoxelWorld::from_loaded_scene(&loaded);
+                    self.synced_revisions = self
+                        .world
+                        .objects
+                        .iter()
+                        .map(|(id, o)| (id, (o.name.clone(), o.revision)))
+                        .collect();
+                    self.current_weather = WeatherPreset::Clear;
                     let _ = self.renderer.warm_up(
                         &self.ctx,
                         &self.camera,
@@ -212,6 +249,137 @@ impl ActiveApp {
                 Err(e) => self.set_toast(format!("Renderer load error: {e}")),
             },
             Err(e) => self.set_toast(format!("Scene load error: {e}")),
+        }
+    }
+
+    /// Sync moved, edited, spawned, or removed simulation objects into `VoxelRenderer`.
+    fn sync_world_to_renderer(&mut self) {
+        // 1. Remove deleted objects from renderer.
+        let mut stale: Vec<(ObjectId, String)> = Vec::new();
+        for (&oid, (name, _)) in &self.synced_revisions {
+            if !self.world.objects.contains_key(oid) {
+                stale.push((oid, name.clone()));
+            }
+        }
+        for (oid, name) in stale {
+            self.renderer.remove_object(&name);
+            self.synced_revisions.remove(&oid);
+        }
+
+        // 2. Sync poses and dirty/new volumes.
+        for (oid, obj) in &self.world.objects {
+            let pos = obj.position.to_array();
+            let rot = [
+                obj.rotation.x,
+                obj.rotation.y,
+                obj.rotation.z,
+                obj.rotation.w,
+            ];
+            let needs_upload = self
+                .synced_revisions
+                .get(&oid)
+                .map(|(_, rev)| *rev != obj.revision)
+                .unwrap_or(true);
+            if needs_upload {
+                self.renderer.upsert_object_volume(
+                    obj.name.clone(),
+                    (*obj.volume).clone(),
+                    pos,
+                    rot,
+                    None,
+                );
+                self.synced_revisions.insert(oid, (obj.name.clone(), obj.revision));
+            } else {
+                self.renderer.sync_object_pose(&obj.name, pos, rot);
+            }
+        }
+    }
+
+    /// Execute the active sandbox tool along the center camera ray.
+    fn fire_active_tool(&mut self) {
+        let eye = DVec3::from_array(self.camera.eye);
+        let fwd = DVec3::from_array(self.camera.forward());
+        match self.active_tool {
+            SandboxTool::Inspect => {
+                if let Some(hit) = self.world.raycast(eye, fwd, 120.0) {
+                    self.set_toast(format!(
+                        "Hit {:?} at {:.2} m (mat {})",
+                        hit.target, hit.distance_m, hit.material
+                    ));
+                }
+            }
+            SandboxTool::Dig => {
+                if let Some(hit) = self.world.raycast(eye, fwd, 80.0) {
+                    if let CommandOutcome::Modify(rep) = self.world.apply_command(Command::Dig {
+                        center: hit.point,
+                        radius_m: 0.28,
+                        material: None,
+                    }) {
+                        self.set_toast(format!("Dug {} voxels", rep.cells_changed));
+                    }
+                }
+            }
+            SandboxTool::Explode => {
+                if let Some(hit) = self.world.raycast(eye, fwd, 120.0) {
+                    self.blast_seed = self.blast_seed.wrapping_add(1);
+                    if let CommandOutcome::Explode(rep) = self.world.apply_command(Command::Explode {
+                        center: hit.point,
+                        radius_m: 0.65,
+                        force: 1600.0,
+                        ignite: false,
+                        seed: self.blast_seed,
+                    }) {
+                        self.set_toast(format!(
+                            "Blast: {} bodies, {} chunks ({:.1} ms)",
+                            rep.spawned_bodies, rep.spawned_flying_chunks, self.world.stats.last_blast_ms
+                        ));
+                    }
+                }
+            }
+            SandboxTool::Shoot => {
+                let steel = self.world.palette.material_index("steel").unwrap_or(1);
+                self.world.apply_command(Command::Shoot {
+                    origin: eye + fwd * 0.6,
+                    dir: fwd,
+                    speed_mps: 24.0,
+                    radius_m: 0.12,
+                    material: steel,
+                });
+                self.set_toast("Fired steel projectile");
+            }
+            SandboxTool::Ignite => {
+                if let Some(hit) = self.world.raycast(eye, fwd, 80.0) {
+                    self.world.apply_command(Command::Ignite {
+                        center: hit.point,
+                        radius_m: 0.5,
+                    });
+                    self.set_toast(format!("Fire bricks active: {}", self.world.fire.len()));
+                }
+            }
+            SandboxTool::Water => {
+                if let Some(hit) = self.world.raycast(eye, fwd, 80.0) {
+                    self.world.apply_command(Command::WaterPour {
+                        wx: hit.point.x,
+                        wz: hit.point.z,
+                        volume_m3: 0.6,
+                    });
+                    self.set_toast(format!("Water poured ({} active tiles)", self.world.water.active.len()));
+                }
+            }
+            SandboxTool::SpawnActor => {
+                let spawn_pos = self
+                    .world
+                    .raycast(eye, fwd, 80.0)
+                    .map(|h| h.point + DVec3::new(0.0, 0.04, 0.0))
+                    .unwrap_or_else(|| self.world.find_spawn(eye.x + fwd.x * 4.0, eye.z + fwd.z * 4.0, 0.04));
+                let aid = self.world.spawn_humanoid(spawn_pos, self.camera.yaw);
+                self.world.apply_command(Command::ActorRagdoll {
+                    actor_id: aid,
+                    active: true,
+                    impulse: Some(DVec3::new(0.0, 0.5, 0.0)),
+                });
+                self.set_toast(format!("Spawned active ragdoll #{aid}"));
+            }
         }
     }
 
@@ -264,6 +432,19 @@ impl ActiveApp {
         self.poll_hot_reload();
         self.fly.step(&mut self.camera, dt_s);
 
+        // Step live Phase 3 simulation at fixed 60 Hz with smooth time scaling.
+        self.world.focus = DVec3::from_array(self.camera.eye);
+        self.world.pace.target_scale = self.time_scale;
+        if self.sim_running {
+            let substeps = self.world.pace.advance(dt_s);
+            for _ in 0..substeps {
+                let _snap = self.world.step(FIXED_DT);
+            }
+            if substeps > 0 {
+                self.sync_world_to_renderer();
+            }
+        }
+
         let output = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
             | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
@@ -292,7 +473,6 @@ impl ActiveApp {
         let cpu_ms = t_cpu.elapsed().as_secs_f64() * 1000.0;
         self.cpu_ms_ema = self.cpu_ms_ema * 0.9 + cpu_ms * 0.1;
 
-        // Render egui F3 telemetry & visual controls overlay on top of the scene.
         let toast_str = self
             .toast
             .as_ref()
@@ -305,6 +485,11 @@ impl ActiveApp {
                 self.show_overlay,
                 &self.ctx.caps,
                 &self.last_stats,
+                &self.world.stats,
+                &mut self.sim_running,
+                &mut self.time_scale,
+                &mut self.active_tool,
+                self.current_weather,
                 self.fps_ema,
                 self.cpu_ms_ema,
                 &self.camera,
@@ -380,6 +565,25 @@ impl ActiveApp {
         if actions.reset_camera {
             self.camera = self.default_camera;
         }
+        if actions.undo {
+            match self.world.apply_command(Command::Undo { mode: UndoMode::Live }) {
+                CommandOutcome::Undone(id) => self.set_toast(format!("Undid transaction #{id}")),
+                CommandOutcome::Refused(msg) => self.set_toast(msg),
+                _ => {}
+            }
+        }
+        if actions.redo {
+            match self.world.apply_command(Command::Redo) {
+                CommandOutcome::Redone(id) => self.set_toast(format!("Redid transaction #{id}")),
+                CommandOutcome::Refused(msg) => self.set_toast(msg),
+                _ => {}
+            }
+        }
+        if let Some(preset) = actions.weather_preset {
+            self.current_weather = preset;
+            self.world.apply_command(Command::SetWeatherPreset(preset));
+            self.set_toast(format!("Weather set to {preset:?}"));
+        }
     }
 }
 
@@ -418,6 +622,13 @@ impl ApplicationHandler for AppRunner {
             WindowEvent::MouseInput { button: MouseButton::Right, state, .. } => {
                 app.fly.looking = state == ElementState::Pressed;
             }
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state: ElementState::Pressed,
+                ..
+            } if !resp.consumed => {
+                app.fire_active_tool();
+            }
             WindowEvent::MouseWheel { delta, .. } if !resp.consumed => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y as f64,
@@ -435,6 +646,41 @@ impl ApplicationHandler for AppRunner {
                         app.switch_scene(&id);
                     } else if pressed && code == KeyCode::KeyR && !resp.consumed {
                         app.camera = app.default_camera;
+                    } else if pressed && code == KeyCode::KeyP && !resp.consumed {
+                        app.sim_running = !app.sim_running;
+                        app.set_toast(if app.sim_running { "Simulation resumed" } else { "Simulation paused" });
+                    } else if pressed && code == KeyCode::KeyZ && !resp.consumed {
+                        if let CommandOutcome::Undone(id) = app.world.apply_command(Command::Undo { mode: UndoMode::Live }) {
+                            app.set_toast(format!("Undid transaction #{id}"));
+                        }
+                    } else if pressed && code == KeyCode::KeyY && !resp.consumed {
+                        if let CommandOutcome::Redone(id) = app.world.apply_command(Command::Redo) {
+                            app.set_toast(format!("Redid transaction #{id}"));
+                        }
+                    } else if pressed
+                        && !resp.consumed
+                        && matches!(
+                            code,
+                            KeyCode::Digit1
+                                | KeyCode::Digit2
+                                | KeyCode::Digit3
+                                | KeyCode::Digit4
+                                | KeyCode::Digit5
+                                | KeyCode::Digit6
+                                | KeyCode::Digit7
+                        )
+                    {
+                        let idx = match code {
+                            KeyCode::Digit1 => 0,
+                            KeyCode::Digit2 => 1,
+                            KeyCode::Digit3 => 2,
+                            KeyCode::Digit4 => 3,
+                            KeyCode::Digit5 => 4,
+                            KeyCode::Digit6 => 5,
+                            _ => 6,
+                        };
+                        app.active_tool = SandboxTool::ALL[idx];
+                        app.set_toast(format!("Tool: {}", app.active_tool.label()));
                     } else if pressed && code == KeyCode::Escape {
                         event_loop.exit();
                     } else if !resp.consumed || !pressed {

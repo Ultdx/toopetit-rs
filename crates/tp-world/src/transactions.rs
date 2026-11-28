@@ -1,0 +1,334 @@
+//! Transactional voxel edits (`modify-volume/v1`, `create-structure/v1`, `undo/v1`, `redo/v1`).
+//!
+//! Bounded history (64 entries / 64 MB) storing only affected brick snapshots so large worlds
+//! can undo/redo cleanly with strict revision conflict checks and 100% English diagnostics.
+
+use std::collections::VecDeque;
+
+use glam::DVec3;
+use tp_physics::ObjectId;
+use tp_voxel::{BRICK_CELLS, Brick, BrickKey, SparseVolume, VOXEL as VOXEL_SIZE_M};
+
+use crate::commands::{ModifyOp, ModifyShape};
+
+pub const MAX_TRANSACTIONS: usize = 64;
+pub const MAX_LOG_BYTES: usize = 64 * 1024 * 1024;
+
+/// Snapshot of a brick before/after a transactional edit.
+#[derive(Clone)]
+pub enum BrickState {
+    Empty,
+    Uniform(u8),
+    Dense(Box<[u8; BRICK_CELLS]>, u32),
+}
+
+impl BrickState {
+    pub fn capture(vol: &SparseVolume, key: BrickKey) -> Self {
+        if let Some(&u) = vol.uniform.get(&key) {
+            Self::Uniform(u)
+        } else if let Some(b) = vol.bricks.get(&key) {
+            let count = vol.counts.get(&key).copied().unwrap_or(0);
+            Self::Dense(Box::new(*b.cells), count)
+        } else {
+            Self::Empty
+        }
+    }
+
+    pub fn restore(&self, vol: &mut SparseVolume, key: BrickKey) {
+        match self {
+            Self::Empty => vol.set_uniform(key, 0),
+            Self::Uniform(m) => vol.set_uniform(key, *m),
+            Self::Dense(cells, count) => {
+                vol.insert_brick(key, Brick::from_box(cells.clone()), *count);
+            }
+        }
+    }
+
+    pub fn approx_bytes(&self) -> usize {
+        match self {
+            Self::Empty | Self::Uniform(_) => 16,
+            Self::Dense(_, _) => BRICK_CELLS + 24,
+        }
+    }
+}
+
+/// Target volume for a brick snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TargetVolume {
+    Object(ObjectId),
+    Column(i32, i32),
+}
+
+/// Single brick delta within a transaction.
+#[derive(Clone)]
+pub struct BrickDelta {
+    pub target: TargetVolume,
+    pub key: BrickKey,
+    pub before: BrickState,
+    pub after: BrickState,
+    pub expected_revision_after: u64,
+}
+
+/// Reversible transaction log entry.
+#[derive(Clone)]
+pub struct TransactionEntry {
+    pub id: u64,
+    pub label: String,
+    pub deltas: Vec<BrickDelta>,
+    pub created_object: Option<ObjectId>,
+    pub bytes: usize,
+}
+
+/// Bounded undo/redo transaction log.
+#[derive(Default)]
+pub struct TransactionLog {
+    pub undo_stack: VecDeque<TransactionEntry>,
+    pub redo_stack: Vec<TransactionEntry>,
+    pub total_bytes: usize,
+    next_id: u64,
+}
+
+impl TransactionLog {
+    pub fn new() -> Self {
+        Self {
+            undo_stack: VecDeque::new(),
+            redo_stack: Vec::new(),
+            total_bytes: 0,
+            next_id: 1,
+        }
+    }
+
+    pub fn allocate_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn push(&mut self, mut entry: TransactionEntry) {
+        entry.bytes = entry
+            .deltas
+            .iter()
+            .map(|d| d.before.approx_bytes() + d.after.approx_bytes() + 40)
+            .sum::<usize>()
+            + 128;
+        self.redo_stack.clear();
+        self.total_bytes += entry.bytes;
+        self.undo_stack.push_back(entry);
+        while self.undo_stack.len() > MAX_TRANSACTIONS || self.total_bytes > MAX_LOG_BYTES {
+            if let Some(old) = self.undo_stack.pop_front() {
+                self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub fn pop_undo(&mut self) -> Option<TransactionEntry> {
+        let entry = self.undo_stack.pop_back()?;
+        self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
+        Some(entry)
+    }
+
+    pub fn push_redo(&mut self, entry: TransactionEntry) {
+        self.redo_stack.push(entry);
+    }
+
+    pub fn pop_redo(&mut self) -> Option<TransactionEntry> {
+        self.redo_stack.pop()
+    }
+
+    pub fn push_undo_restored(&mut self, entry: TransactionEntry) {
+        self.total_bytes += entry.bytes;
+        self.undo_stack.push_back(entry);
+    }
+}
+
+/// Compute world-space AABB `(min, max)` of a [`ModifyShape`].
+pub fn shape_world_aabb(shape: &ModifyShape) -> (DVec3, DVec3) {
+    match *shape {
+        ModifyShape::Sphere { center, radius_m } => {
+            let c = DVec3::from_array(center);
+            let r = DVec3::splat(radius_m.abs());
+            (c - r, c + r)
+        }
+        ModifyShape::Box { min, max } => {
+            let a = DVec3::from_array(min);
+            let b = DVec3::from_array(max);
+            (a.min(b), a.max(b))
+        }
+        ModifyShape::Blade {
+            center,
+            half_width_m,
+            half_thickness_m,
+            ..
+        } => {
+            let c = DVec3::from_array(center);
+            let r = DVec3::splat(half_width_m.max(half_thickness_m).abs());
+            (c - r, c + r)
+        }
+    }
+}
+
+/// Point containment test in world metres for [`ModifyShape`].
+#[inline]
+pub fn shape_contains(shape: &ModifyShape, p: DVec3) -> bool {
+    match *shape {
+        ModifyShape::Sphere { center, radius_m } => {
+            let d = p - DVec3::from_array(center);
+            d.length_squared() <= radius_m * radius_m
+        }
+        ModifyShape::Box { min, max } => {
+            let lo = DVec3::from_array(min).min(DVec3::from_array(max));
+            let hi = DVec3::from_array(min).max(DVec3::from_array(max));
+            p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y && p.z >= lo.z && p.z <= hi.z
+        }
+        ModifyShape::Blade {
+            center,
+            normal,
+            half_width_m,
+            half_thickness_m,
+        } => {
+            let d = p - DVec3::from_array(center);
+            let n = DVec3::from_array(normal).normalize_or_zero();
+            let along = d.dot(n).abs();
+            if along > half_thickness_m {
+                return false;
+            }
+            let perp2 = (d - n * d.dot(n)).length_squared();
+            perp2 <= half_width_m * half_width_m
+        }
+    }
+}
+
+/// Apply a [`ModifyShape`] + [`ModifyOp`] to a single volume positioned at `(origin, rotation)`.
+/// Records before/after brick deltas when `deltas` is `Some`. Returns number of voxels changed.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_shape_to_volume(
+    target: TargetVolume,
+    vol: &mut SparseVolume,
+    origin: DVec3,
+    rotation: glam::DQuat,
+    shape: &ModifyShape,
+    op: ModifyOp,
+    material: u8,
+    only_materials: Option<&[u8]>,
+    mut deltas: Option<&mut Vec<BrickDelta>>,
+    revision_after: u64,
+) -> u64 {
+    let (wlo, whi) = shape_world_aabb(shape);
+    let inv_rot = rotation.conjugate();
+
+    // Transform the 8 world-AABB corners into local voxel space to bound the brick loop.
+    let mut llo = DVec3::splat(f64::INFINITY);
+    let mut lhi = DVec3::splat(f64::NEG_INFINITY);
+    for ix in 0..2 {
+        for iy in 0..2 {
+            for iz in 0..2 {
+                let w = DVec3::new(
+                    if ix == 0 { wlo.x } else { whi.x },
+                    if iy == 0 { wlo.y } else { whi.y },
+                    if iz == 0 { wlo.z } else { whi.z },
+                );
+                let l = inv_rot * (w - origin);
+                llo = llo.min(l);
+                lhi = lhi.max(l);
+            }
+        }
+    }
+
+    let vx0 = (llo.x / VOXEL_SIZE_M).floor().max(0.0) as i32;
+    let vy0 = (llo.y / VOXEL_SIZE_M).floor().max(0.0) as i32;
+    let vz0 = (llo.z / VOXEL_SIZE_M).floor().max(0.0) as i32;
+    let vx1 = ((lhi.x / VOXEL_SIZE_M).ceil() as i32).min(vol.dims.x - 1);
+    let vy1 = ((lhi.y / VOXEL_SIZE_M).ceil() as i32).min(vol.dims.y - 1);
+    let vz1 = ((lhi.z / VOXEL_SIZE_M).ceil() as i32).min(vol.dims.z - 1);
+    if vx0 > vx1 || vy0 > vy1 || vz0 > vz1 {
+        return 0;
+    }
+
+    let bx0 = vx0 >> 4;
+    let by0 = vy0 >> 4;
+    let bz0 = vz0 >> 4;
+    let bx1 = vx1 >> 4;
+    let by1 = vy1 >> 4;
+    let bz1 = vz1 >> 4;
+
+    let mut changed = 0u64;
+    for by in by0..=by1 {
+        for bz in bz0..=bz1 {
+            for bx in bx0..=bx1 {
+                let key = BrickKey::new(bx as u32, by as u32, bz as u32);
+                if matches!(op, ModifyOp::Remove | ModifyOp::Replace) && !vol.has_brick(key) {
+                    continue;
+                }
+                let before = deltas.as_ref().map(|_| BrickState::capture(vol, key));
+                let lx0 = (vx0 - (bx << 4)).max(0);
+                let ly0 = (vy0 - (by << 4)).max(0);
+                let lz0 = (vz0 - (bz << 4)).max(0);
+                let lx1 = (vx1 - (bx << 4)).min(15);
+                let ly1 = (vy1 - (by << 4)).min(15);
+                let lz1 = (vz1 - (bz << 4)).min(15);
+
+                let mut brick_changed = 0u64;
+                for ly in ly0..=ly1 {
+                    let wy_local = ((by << 4) + ly) as f64 + 0.5;
+                    for lz in lz0..=lz1 {
+                        let wz_local = ((bz << 4) + lz) as f64 + 0.5;
+                        for lx in lx0..=lx1 {
+                            let wx_local = ((bx << 4) + lx) as f64 + 0.5;
+                            let world_p = origin
+                                + rotation
+                                    * (DVec3::new(wx_local, wy_local, wz_local) * VOXEL_SIZE_M);
+                            if !shape_contains(shape, world_p) {
+                                continue;
+                            }
+                            let gx = (bx << 4) + lx;
+                            let gy = (by << 4) + ly;
+                            let gz = (bz << 4) + lz;
+                            let cur = vol.get(gx, gy, gz);
+                            if let Some(filter) = only_materials {
+                                if !filter.contains(&cur) {
+                                    continue;
+                                }
+                            }
+                            let next = match op {
+                                ModifyOp::Remove => 0,
+                                ModifyOp::Add => {
+                                    if cur == 0 {
+                                        material
+                                    } else {
+                                        cur
+                                    }
+                                }
+                                ModifyOp::Replace => {
+                                    if cur != 0 {
+                                        material
+                                    } else {
+                                        0
+                                    }
+                                }
+                            };
+                            if next != cur {
+                                vol.set(gx, gy, gz, next);
+                                brick_changed += 1;
+                            }
+                        }
+                    }
+                }
+                if brick_changed > 0 {
+                    changed += brick_changed;
+                    if let (Some(ref mut out), Some(b_state)) = (deltas.as_mut(), before) {
+                        out.push(BrickDelta {
+                            target,
+                            key,
+                            before: b_state,
+                            after: BrickState::capture(vol, key),
+                            expected_revision_after: revision_after,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    changed
+}

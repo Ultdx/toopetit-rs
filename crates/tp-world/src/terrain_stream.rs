@@ -1,0 +1,460 @@
+//! Streamed level-0 terrain columns (`64×H×64` voxels, 0.64 m XZ) with parallel generation,
+//! persistent crater carving (Phase 31.2), and `StaticTerrainView` snapshot building.
+
+use std::sync::Arc;
+
+use glam::DVec3;
+use rustc_hash::{FxHashMap, FxHashSet};
+use tp_math::IVec3;
+use tp_physics::{ObjectId, StaticColumnEntry, StaticTerrainView};
+use tp_scene::{Prefab, TerrainChunkJob, TerrainSpec};
+use tp_voxel::{BrickKey, ColumnDirectory, Palette, SparseVolume, VOXEL as VOXEL_SIZE_M};
+
+pub const COL_SIDE: i32 = 64;
+pub const COL_SIZE_M: f64 = (COL_SIDE as f64) * VOXEL_SIZE_M; // 0.64 m
+
+/// Recorded explosion/impact crater applied both to loaded columns and future streamed columns.
+#[derive(Debug, Clone, Copy)]
+pub struct CraterRecord {
+    pub center: DVec3,
+    pub radius_m: f64,
+    pub depth_m: f64,
+    pub aspect: f64,
+    pub dir_rad: f64,
+    pub seed: u32,
+}
+
+/// One streamed `64×H×64` level-0 terrain column.
+#[derive(Clone)]
+pub struct TerrainColumn {
+    pub id: ObjectId,
+    pub cx: i32,
+    pub cz: i32,
+    pub y_min_cm: i32,
+    pub volume: Arc<SparseVolume>,
+    pub edited: bool,
+    pub revision: u64,
+    pub last_touch_tick: u64,
+}
+
+impl TerrainColumn {
+    pub fn world_origin(&self) -> DVec3 {
+        DVec3::new(
+            (self.cx as f64) * COL_SIZE_M,
+            (self.y_min_cm as f64) * VOXEL_SIZE_M,
+            (self.cz as f64) * COL_SIZE_M,
+        )
+    }
+
+    pub fn as_static_entry(&self) -> StaticColumnEntry {
+        StaticColumnEntry {
+            id: self.id,
+            cx: self.cx,
+            cz: self.cz,
+            position: self.world_origin(),
+            dims: [self.volume.dims.x, self.volume.dims.y, self.volume.dims.z],
+            revision: self.revision,
+            volume: Arc::clone(&self.volume),
+        }
+    }
+
+    pub fn volume_mut(&mut self) -> &mut SparseVolume {
+        self.edited = true;
+        self.revision = self.revision.wrapping_add(1);
+        Arc::make_mut(&mut self.volume)
+    }
+}
+
+/// Configuration for parallel column generation from a scene's terrain spec.
+#[derive(Clone)]
+pub struct TerrainGenConfig {
+    pub spec: TerrainSpec,
+    pub seed: i32,
+    pub prefabs: FxHashMap<String, Prefab>,
+}
+
+/// Streamed level-0 terrain manager backing physics, picking, editing, and shallow water.
+pub struct TerrainStream {
+    pub gen_cfg: Option<TerrainGenConfig>,
+    pub job_ro: Option<Arc<TerrainChunkJob>>,
+    pub palette: Arc<Palette>,
+    pub columns: FxHashMap<(i32, i32), TerrainColumn>,
+    pub craters: Vec<CraterRecord>,
+    pub dirty_columns: FxHashSet<(i32, i32)>,
+    pub directory: ColumnDirectory,
+    pub active_radius_cols: i32,
+    pub max_columns: usize,
+    pub generated_count: u64,
+    pub unloaded_count: u64,
+    pub static_dirty: bool,
+}
+
+impl TerrainStream {
+    pub fn new(gen_cfg: Option<TerrainGenConfig>, palette: Arc<Palette>) -> Self {
+        let job_ro = gen_cfg.as_ref().map(|c| {
+            Arc::new(TerrainChunkJob::new(
+                c.spec.clone(),
+                c.seed,
+                c.prefabs.clone(),
+                (*palette).clone(),
+            ))
+        });
+        Self {
+            gen_cfg,
+            job_ro,
+            palette,
+            columns: FxHashMap::default(),
+            craters: Vec::new(),
+            dirty_columns: FxHashSet::default(),
+            directory: ColumnDirectory::new(16),
+            active_radius_cols: 10,
+            max_columns: 2048,
+            generated_count: 0,
+            unloaded_count: 0,
+            static_dirty: true,
+        }
+    }
+
+    /// World XZ -> column coordinates `(cx, cz)`.
+    #[inline]
+    pub fn col_coords(wx: f64, wz: f64) -> (i32, i32) {
+        (
+            (wx / COL_SIZE_M).floor() as i32,
+            (wz / COL_SIZE_M).floor() as i32,
+        )
+    }
+
+    fn build_column_with_job(
+        job: Option<&mut TerrainChunkJob>,
+        palette: &Palette,
+        cx: i32,
+        cz: i32,
+        craters: &[CraterRecord],
+        tick: u64,
+    ) -> TerrainColumn {
+        let mut col = if let Some(j) = job {
+            let mid_x = (cx as f64 + 0.5) * COL_SIZE_M;
+            let mid_z = (cz as f64 + 0.5) * COL_SIZE_M;
+            let h_m = j.height_at_world(mid_x, mid_z).unwrap_or(0.0);
+            let h_cm = (h_m / VOXEL_SIZE_M).round() as i32;
+            let y_min_cm = ((h_cm - 128) & !15).min(-64);
+            let height_cm = (((h_cm + 96) - y_min_cm + 15) & !15).clamp(128, 512);
+            match j.generate_column(cx, cz, y_min_cm, height_cm) {
+                Ok(vol) => TerrainColumn {
+                    id: ObjectId::default(),
+                    cx,
+                    cz,
+                    y_min_cm,
+                    volume: Arc::new(vol),
+                    edited: false,
+                    revision: 1,
+                    last_touch_tick: tick,
+                },
+                Err(_) => Self::flat_column(palette, cx, cz, tick),
+            }
+        } else {
+            Self::flat_column(palette, cx, cz, tick)
+        };
+        for cr in craters {
+            apply_crater_to_column(&mut col, cr);
+        }
+        col
+    }
+
+    fn flat_column(palette: &Palette, cx: i32, cz: i32, tick: u64) -> TerrainColumn {
+        let grass = palette.material_index("grass").unwrap_or(1);
+        let mut vol = SparseVolume::new(IVec3::new(COL_SIDE, 64, COL_SIDE));
+        for bz in 0..4u32 {
+            for bx in 0..4u32 {
+                vol.set_uniform(BrickKey::new(bx, 0, bz), grass);
+            }
+        }
+        TerrainColumn {
+            id: ObjectId::default(),
+            cx,
+            cz,
+            y_min_cm: -16,
+            volume: Arc::new(vol),
+            edited: false,
+            revision: 1,
+            last_touch_tick: tick,
+        }
+    }
+
+    /// Stream level-0 columns around `focus`, generating up to `budget` new columns in parallel.
+    pub fn stream_around(&mut self, focus: DVec3, tick: u64, budget: usize) -> usize {
+        let (fcx, fcz) = Self::col_coords(focus.x, focus.z);
+        let r = self.active_radius_cols;
+        let mut missing: Vec<(i32, i32, i32)> = Vec::new();
+        for dz in -r..=r {
+            for dx in -r..=r {
+                let d2 = dx * dx + dz * dz;
+                if d2 > r * r {
+                    continue;
+                }
+                let key = (fcx + dx, fcz + dz);
+                if let Some(col) = self.columns.get_mut(&key) {
+                    col.last_touch_tick = tick;
+                } else {
+                    if let Some(ref j) = self.job_ro {
+                        if !j.in_extent(key.0, key.1) {
+                            continue;
+                        }
+                    }
+                    missing.push((d2, key.0, key.1));
+                }
+            }
+        }
+        if missing.is_empty() {
+            return 0;
+        }
+        missing.sort_unstable_by_key(|t| t.0);
+        missing.truncate(budget.max(1));
+
+        let gen_cfg = self.gen_cfg.as_ref();
+        let palette_ref = &*self.palette;
+        let craters_ref = &self.craters;
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let built: Vec<TerrainColumn> = {
+            use rayon::prelude::*;
+            missing
+                .par_iter()
+                .map_init(
+                    || {
+                        gen_cfg.map(|c| {
+                            TerrainChunkJob::new(
+                                c.spec.clone(),
+                                c.seed,
+                                c.prefabs.clone(),
+                                palette_ref.clone(),
+                            )
+                        })
+                    },
+                    |job, &(_, cx, cz)| {
+                        Self::build_column_with_job(
+                            job.as_mut(),
+                            palette_ref,
+                            cx,
+                            cz,
+                            craters_ref,
+                            tick,
+                        )
+                    },
+                )
+                .collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let built: Vec<TerrainColumn> = {
+            let mut job = gen_cfg.map(|c| {
+                TerrainChunkJob::new(
+                    c.spec.clone(),
+                    c.seed,
+                    c.prefabs.clone(),
+                    palette_ref.clone(),
+                )
+            });
+            missing
+                .iter()
+                .map(|&(_, cx, cz)| {
+                    Self::build_column_with_job(
+                        job.as_mut(),
+                        palette_ref,
+                        cx,
+                        cz,
+                        craters_ref,
+                        tick,
+                    )
+                })
+                .collect()
+        };
+
+        let count = built.len();
+        for col in built {
+            let key = (col.cx, col.cz);
+            self.dirty_columns.insert(key);
+            self.columns.insert(key, col);
+            self.generated_count += 1;
+        }
+        self.evict_if_over_cap(fcx, fcz);
+        self.static_dirty = true;
+        count
+    }
+
+    /// Ensure column `(cx, cz)` is loaded immediately (for edits, craters, imprints).
+    pub fn ensure_column(&mut self, cx: i32, cz: i32, tick: u64) -> &mut TerrainColumn {
+        let key = (cx, cz);
+        if !self.columns.contains_key(&key) {
+            let mut job = self.gen_cfg.as_ref().map(|c| {
+                TerrainChunkJob::new(
+                    c.spec.clone(),
+                    c.seed,
+                    c.prefabs.clone(),
+                    (*self.palette).clone(),
+                )
+            });
+            let col = Self::build_column_with_job(
+                job.as_mut(),
+                &self.palette,
+                cx,
+                cz,
+                &self.craters,
+                tick,
+            );
+            self.dirty_columns.insert(key);
+            self.columns.insert(key, col);
+            self.generated_count += 1;
+            self.static_dirty = true;
+        }
+        let col = self.columns.get_mut(&key).unwrap();
+        col.last_touch_tick = tick;
+        col
+    }
+
+    fn evict_if_over_cap(&mut self, fcx: i32, fcz: i32) {
+        if self.columns.len() <= self.max_columns {
+            return;
+        }
+        let over = self.columns.len() - self.max_columns;
+        let mut victims: Vec<(i32, (i32, i32))> = self
+            .columns
+            .iter()
+            .filter(|(_, c)| !c.edited)
+            .map(|(&k, _)| {
+                let dx = k.0 - fcx;
+                let dz = k.1 - fcz;
+                (dx * dx + dz * dz, k)
+            })
+            .collect();
+        victims.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        for (_, k) in victims.into_iter().take(over) {
+            self.columns.remove(&k);
+            self.unloaded_count += 1;
+            self.static_dirty = true;
+        }
+    }
+
+    /// Carve a persistent crater (Phase 31.2 irregular bowl + optional elongated aspect) into
+    /// affected columns, recording it for future streamed columns.
+    pub fn apply_crater(&mut self, crater: CraterRecord, tick: u64) -> u64 {
+        self.craters.push(crater);
+        let reach = crater.radius_m * crater.aspect.max(1.0) + 0.5;
+        let (cx0, cz0) = Self::col_coords(crater.center.x - reach, crater.center.z - reach);
+        let (cx1, cz1) = Self::col_coords(crater.center.x + reach, crater.center.z + reach);
+        let mut removed = 0u64;
+        for cz in cz0..=cz1 {
+            for cx in cx0..=cx1 {
+                let col = self.ensure_column(cx, cz, tick);
+                let n = apply_crater_to_column(col, &crater);
+                if n > 0 {
+                    removed += n;
+                    self.dirty_columns.insert((cx, cz));
+                    self.static_dirty = true;
+                }
+            }
+        }
+        removed
+    }
+
+    /// Build a [`StaticTerrainView`] snapshot for [`tp_physics::StaticMatter::set_terrain`].
+    pub fn build_static_view(&self) -> StaticTerrainView {
+        let mut cols = FxHashMap::default();
+        for (&k, c) in &self.columns {
+            cols.insert(k, c.as_static_entry());
+        }
+        StaticTerrainView {
+            origin: DVec3::ZERO,
+            columns: cols,
+            job: self.job_ro.as_ref().map(Arc::clone),
+            relief_normals: true,
+        }
+    }
+
+    /// Query ground surface height in metres at world `(wx, wz)`.
+    pub fn ground_height_m(&self, wx: f64, wz: f64) -> f64 {
+        let (cx, cz) = Self::col_coords(wx, wz);
+        if let Some(col) = self.columns.get(&(cx, cz)) {
+            let lx = ((wx / VOXEL_SIZE_M).floor() as i32 - cx * COL_SIDE).clamp(0, COL_SIDE - 1);
+            let lz = ((wz / VOXEL_SIZE_M).floor() as i32 - cz * COL_SIDE).clamp(0, COL_SIDE - 1);
+            let dims = col.volume.dims;
+            for y in (0..dims.y).rev() {
+                if col.volume.get(lx, y, lz) != 0 {
+                    return ((col.y_min_cm + y + 1) as f64) * VOXEL_SIZE_M;
+                }
+            }
+        }
+        if let Some(ref j) = self.job_ro {
+            if let Some(h) = j.height_at_world(wx, wz) {
+                return h;
+            }
+        }
+        0.0
+    }
+}
+
+#[inline]
+fn crater_rim_noise(ang: f64, seed: u32) -> f64 {
+    let s = (seed as f64) * 0.137;
+    1.0 + 0.14 * (3.0 * ang + s).sin()
+        + 0.08 * (5.0 * ang - 1.7 * s).cos()
+        + 0.05 * (8.0 * ang + 2.3 * s).sin()
+}
+
+fn apply_crater_to_column(col: &mut TerrainColumn, cr: &CraterRecord) -> u64 {
+    let ox = (col.cx as f64) * COL_SIZE_M;
+    let oz = (col.cz as f64) * COL_SIZE_M;
+    let oy = (col.y_min_cm as f64) * VOXEL_SIZE_M;
+    let max_r = cr.radius_m * cr.aspect.max(1.0) * 1.25;
+    if ox + COL_SIZE_M < cr.center.x - max_r
+        || ox > cr.center.x + max_r
+        || oz + COL_SIZE_M < cr.center.z - max_r
+        || oz > cr.center.z + max_r
+    {
+        return 0;
+    }
+
+    let c = cr.dir_rad.cos();
+    let s = cr.dir_rad.sin();
+    let inv_rx = 1.0 / (cr.radius_m * cr.aspect.max(1.0)).max(0.05);
+    let inv_rz = 1.0 / cr.radius_m.max(0.05);
+    let dims = col.volume.dims;
+    let mut to_clear: Vec<(i32, i32, i32)> = Vec::new();
+
+    for lz in 0..COL_SIDE {
+        let wz = oz + (lz as f64 + 0.5) * VOXEL_SIZE_M;
+        let dz = wz - cr.center.z;
+        for lx in 0..COL_SIDE {
+            let wx = ox + (lx as f64 + 0.5) * VOXEL_SIZE_M;
+            let dx = wx - cr.center.x;
+            let u = (dx * c + dz * s) * inv_rx;
+            let v = (-dx * s + dz * c) * inv_rz;
+            let ang = v.atan2(u);
+            let rr = (u * u + v * v).sqrt() / crater_rim_noise(ang, cr.seed);
+            if rr >= 1.0 {
+                continue;
+            }
+            let bowl_depth = cr.depth_m * (1.0 - rr * rr);
+            let floor_y = cr.center.y - bowl_depth;
+            let y0 = ((floor_y - oy) / VOXEL_SIZE_M).floor() as i32;
+            let y1 = ((cr.center.y + cr.radius_m - oy) / VOXEL_SIZE_M).ceil() as i32;
+            let y_lo = y0.max(0);
+            let y_hi = y1.min(dims.y - 1);
+            if y_lo > y_hi {
+                continue;
+            }
+            for ly in y_lo..=y_hi {
+                if col.volume.get(lx, ly, lz) != 0 {
+                    to_clear.push((lx, ly, lz));
+                }
+            }
+        }
+    }
+    if to_clear.is_empty() {
+        return 0;
+    }
+    let vol = col.volume_mut();
+    for &(lx, ly, lz) in &to_clear {
+        vol.set(lx, ly, lz, 0);
+    }
+    to_clear.len() as u64
+}

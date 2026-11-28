@@ -1,6 +1,45 @@
-//! `egui 0.35` F3 telemetry overlay and interactive Phase 42 visual control panel (English only).
+//! `egui 0.35` F3 telemetry overlay, Phase 42 visual controls, and Phase 3 live simulation HUD
+//! (100% English).
 
 use tp_render::{AaMode, Camera, GpuCapabilities, RenderOptions, RenderStats, TonemapMode};
+use tp_world::{WeatherPreset, WorldStats};
+
+/// Interactive sandbox tool triggered with Left Mouse Button in `tp-app`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SandboxTool {
+    #[default]
+    Inspect,
+    Dig,
+    Explode,
+    Shoot,
+    Ignite,
+    Water,
+    SpawnActor,
+}
+
+impl SandboxTool {
+    pub const ALL: [SandboxTool; 7] = [
+        SandboxTool::Inspect,
+        SandboxTool::Dig,
+        SandboxTool::Explode,
+        SandboxTool::Shoot,
+        SandboxTool::Ignite,
+        SandboxTool::Water,
+        SandboxTool::SpawnActor,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SandboxTool::Inspect => "Inspect (1)",
+            SandboxTool::Dig => "Dig (2)",
+            SandboxTool::Explode => "Explode (3)",
+            SandboxTool::Shoot => "Shoot (4)",
+            SandboxTool::Ignite => "Fire (5)",
+            SandboxTool::Water => "Water (6)",
+            SandboxTool::SpawnActor => "Actor (7)",
+        }
+    }
+}
 
 /// Actions requested from the F3 overlay back to the main application loop.
 #[derive(Debug, Default)]
@@ -8,15 +47,23 @@ pub struct UiActions {
     pub load_scene: Option<String>,
     pub reload_scene: bool,
     pub reset_camera: bool,
+    pub undo: bool,
+    pub redo: bool,
+    pub weather_preset: Option<WeatherPreset>,
 }
 
-/// Draw the compact F3 telemetry HUD and visual feature panel.
+/// Draw the compact F3 telemetry HUD, visual feature controls, and live physics simulation panel.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_overlay(
     ctx: &egui::Context,
     visible: bool,
     caps: &GpuCapabilities,
     stats: &RenderStats,
+    world_stats: &WorldStats,
+    sim_running: &mut bool,
+    time_scale: &mut f64,
+    active_tool: &mut SandboxTool,
+    current_weather: WeatherPreset,
     fps: f64,
     cpu_ms: f64,
     camera: &Camera,
@@ -28,7 +75,7 @@ pub fn draw_overlay(
 ) -> UiActions {
     let mut actions = UiActions::default();
 
-    // Always show a subtle hot-reload toast at top-center when active.
+    // Always show a subtle status toast at top-center when active.
     if let Some(msg) = toast {
         egui::Area::new(egui::Id::new("tp-toast"))
             .anchor(egui::Align2::CENTER_TOP, [0.0, 12.0])
@@ -50,8 +97,8 @@ pub fn draw_overlay(
                     .show(ui, |ui| {
                         ui.label(
                             egui::RichText::new(format!(
-                                "{current_scene} | {:.0} FPS ({:.2} ms GPU) | F3: Telemetry | RMB: Look | WASD: Fly",
-                                fps, stats.timings.total_gpu_ms
+                                "{current_scene} | {:.0} FPS ({:.2} ms GPU | {:.2} ms Sim) | Tool: {} | F3: HUD | RMB: Look | LMB: Use",
+                                fps, stats.timings.total_gpu_ms, world_stats.step_ms, active_tool.label()
                             ))
                             .small()
                             .color(egui::Color32::from_gray(230)),
@@ -63,7 +110,7 @@ pub fn draw_overlay(
 
     egui::Window::new("Voxel Lab Telemetry (F3)")
         .default_pos([12.0, 12.0])
-        .default_width(340.0)
+        .default_width(360.0)
         .resizable(true)
         .show(ctx, |ui| {
             ui.label(
@@ -109,8 +156,74 @@ pub fn draw_overlay(
             });
 
             ui.separator();
-            egui::CollapsingHeader::new("GPU Pass Timings (ms)")
+            egui::CollapsingHeader::new("Phase 3 Physics & Sandbox")
                 .default_open(true)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let play_label = if *sim_running { "Pause (P)" } else { "Resume (P)" };
+                        if ui.button(play_label).clicked() {
+                            *sim_running = !*sim_running;
+                        }
+                        if ui.button("Undo (Z)").clicked() {
+                            actions.undo = true;
+                        }
+                        if ui.button("Redo (Y)").clicked() {
+                            actions.redo = true;
+                        }
+                    });
+                    ui.add(
+                        egui::Slider::new(time_scale, 0.05..=1.0)
+                            .text("Time Scale")
+                            .suffix("x"),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("LMB:");
+                        for tool in SandboxTool::ALL {
+                            ui.selectable_value(active_tool, tool, tool.label());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Weather:");
+                        for (preset, name) in [
+                            (WeatherPreset::Clear, "Clear"),
+                            (WeatherPreset::Rain, "Rain"),
+                            (WeatherPreset::Storm, "Storm"),
+                            (WeatherPreset::Snow, "Snow"),
+                            (WeatherPreset::Blizzard, "Blizzard"),
+                        ] {
+                            if ui.selectable_label(current_weather == preset, name).clicked() {
+                                actions.weather_preset = Some(preset);
+                            }
+                        }
+                    });
+                    ui.label(format!(
+                        "Tick: {} | Step: {:.2} ms (Contacts: {:.2} | Rapier: {:.2})",
+                        world_stats.tick,
+                        world_stats.step_ms,
+                        world_stats.physics.contacts_ms,
+                        world_stats.physics.rapier_ms,
+                    ));
+                    ui.label(format!(
+                        "Bodies: {} awake / {} dyn | Cols: {} | Actors: {} | Vehicles: {}",
+                        world_stats.physics.awake_bodies,
+                        world_stats.physics.dynamic_bodies,
+                        world_stats.column_count,
+                        world_stats.actor_count,
+                        world_stats.vehicle_count,
+                    ));
+                    ui.label(format!(
+                        "Chunks: {} | Grains: {} | Fire: {} bricks | Water: {}/{} tiles",
+                        world_stats.flying_chunks,
+                        world_stats.grain_count,
+                        world_stats.burning_bricks,
+                        world_stats.water_active_tiles,
+                        world_stats.water_total_tiles,
+                    ));
+                });
+
+            ui.separator();
+            egui::CollapsingHeader::new("GPU Pass Timings (ms)")
+                .default_open(false)
                 .show(ui, |ui| {
                     if stats.timings.passes.is_empty() {
                         ui.label("GPU timestamp queries unavailable on this adapter.");
@@ -135,7 +248,7 @@ pub fn draw_overlay(
 
             ui.separator();
             egui::CollapsingHeader::new("Phase 42 Visual Layers & Lighting")
-                .default_open(true)
+                .default_open(false)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut options.surfaces, "PBR Tiles");

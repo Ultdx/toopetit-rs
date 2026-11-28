@@ -1,0 +1,208 @@
+//! Canonical voxel object container (`object.ts`).
+//!
+//! Each object owns a copy-on-write `Arc<SparseVolume>` (1 cm voxels), double-precision world
+//! pose (`DVec3`, `DQuat`), dynamic/static/kinematic mode, optional structural network,
+//! soft-body lattice, footprint support tracker, and Rapier body binding.
+
+use std::sync::Arc;
+
+use glam::{DQuat, DVec3, Vec3};
+use rapier3d::prelude::RigidBodyHandle;
+use tp_physics::{
+    Footprint, ObjectId, PhysicsEngine, SoftBody, StructureNet, StaticObjectEntry,
+};
+use tp_voxel::{Palette, SparseVolume, VOXEL as VOXEL_SIZE_M};
+
+/// Simulation mode for a [`VoxelObject`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Static,
+    Rigid,
+    Soft,
+    Fluid,
+    Debris,
+    Kinematic,
+}
+
+/// Optional point/emissive light attached to a voxel object in local metres.
+#[derive(Debug, Clone, Copy)]
+pub struct ObjectLight {
+    pub local_pos: Vec3,
+    pub color: Vec3,
+    pub intensity: f32,
+    pub radius: f32,
+}
+
+/// Named attachment anchor in local metres (SDK / vehicles / props).
+#[derive(Debug, Clone)]
+pub struct ObjectAnchor {
+    pub name: String,
+    pub local_pos: DVec3,
+    pub local_rot: DQuat,
+}
+
+/// A live voxel entity in [`crate::VoxelWorld`].
+#[derive(Clone)]
+pub struct VoxelObject {
+    pub id: ObjectId,
+    pub name: String,
+    pub mode: Mode,
+    pub volume: Arc<SparseVolume>,
+    pub position: DVec3,
+    pub rotation: DQuat,
+    pub velocity: DVec3,
+    pub angular_velocity: DVec3,
+    pub mass: f64,
+    pub friction: f32,
+    pub restitution: f32,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub body: Option<RigidBodyHandle>,
+    pub revision: u64,
+    pub edited_bricks: u64,
+    pub streamed: bool,
+    pub fragment: bool,
+    pub felled: bool,
+    pub broken_of: Option<ObjectId>,
+    pub actor_id: Option<u32>,
+    pub vehicle_id: Option<u32>,
+    pub is_machine: bool,
+    pub calm_time: f64,
+    pub footprint: Option<Footprint>,
+    pub structure: Option<StructureNet>,
+    pub soft: Option<SoftBody>,
+    pub lights: Vec<ObjectLight>,
+    pub anchors: Vec<ObjectAnchor>,
+}
+
+impl VoxelObject {
+    pub fn new(id: ObjectId, name: impl Into<String>, mode: Mode, volume: SparseVolume) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            mode,
+            volume: Arc::new(volume),
+            position: DVec3::ZERO,
+            rotation: DQuat::IDENTITY,
+            velocity: DVec3::ZERO,
+            angular_velocity: DVec3::ZERO,
+            mass: 0.0,
+            friction: 0.65,
+            restitution: 0.1,
+            linear_damping: 0.05,
+            angular_damping: 0.08,
+            body: None,
+            revision: 1,
+            edited_bricks: 0,
+            streamed: false,
+            fragment: false,
+            felled: false,
+            broken_of: None,
+            actor_id: None,
+            vehicle_id: None,
+            is_machine: false,
+            calm_time: 0.0,
+            footprint: None,
+            structure: None,
+            soft: None,
+            lights: Vec::new(),
+            anchors: Vec::new(),
+        }
+    }
+
+    /// Obtain a mutable reference to the underlying volume via copy-on-write and bump revision.
+    pub fn volume_mut(&mut self) -> &mut SparseVolume {
+        self.revision = self.revision.wrapping_add(1);
+        Arc::make_mut(&mut self.volume)
+    }
+
+    /// World-space AABB `(min, max)` in metres.
+    pub fn world_aabb(&self) -> (DVec3, DVec3) {
+        let sz = DVec3::new(
+            self.volume.dims.x as f64 * VOXEL_SIZE_M,
+            self.volume.dims.y as f64 * VOXEL_SIZE_M,
+            self.volume.dims.z as f64 * VOXEL_SIZE_M,
+        );
+        if self.rotation.abs_diff_eq(DQuat::IDENTITY, 1e-6) {
+            return (self.position, self.position + sz);
+        }
+        let mut lo = DVec3::splat(f64::INFINITY);
+        let mut hi = DVec3::splat(f64::NEG_INFINITY);
+        for ix in 0..2 {
+            for iy in 0..2 {
+                for iz in 0..2 {
+                    let c = DVec3::new(
+                        if ix == 0 { 0.0 } else { sz.x },
+                        if iy == 0 { 0.0 } else { sz.y },
+                        if iz == 0 { 0.0 } else { sz.z },
+                    );
+                    let w = self.position + self.rotation * c;
+                    lo = lo.min(w);
+                    hi = hi.max(w);
+                }
+            }
+        }
+        (lo, hi)
+    }
+
+    /// Approximate total mass (kg) from solid voxel count and average material density.
+    pub fn estimate_mass(&self, palette: &Palette) -> f64 {
+        let mut mass = 0.0f64;
+        let cell_vol = VOXEL_SIZE_M * VOXEL_SIZE_M * VOXEL_SIZE_M;
+        for (&key, &mat) in &self.volume.uniform {
+            let _ = key;
+            let dens = palette
+                .material(palette.matter_of(mat))
+                .map(|m| m.density)
+                .unwrap_or(1000.0);
+            mass += 4096.0 * cell_vol * dens;
+        }
+        for brick in self.volume.bricks.values() {
+            let mut counts = [0u32; 256];
+            for &m in brick.cells.iter() {
+                if m != 0 {
+                    counts[m as usize] += 1;
+                }
+            }
+            for (m, &c) in counts.iter().enumerate() {
+                if c > 0 {
+                    let dens = palette
+                        .material(palette.matter_of(m as u8))
+                        .map(|mt| mt.density)
+                        .unwrap_or(1000.0);
+                    mass += (c as f64) * cell_vol * dens;
+                }
+            }
+        }
+        mass.max(0.25)
+    }
+
+    /// Build a [`StaticObjectEntry`] snapshot for registration in [`tp_physics::StaticMatter`].
+    pub fn as_static_entry(&self) -> StaticObjectEntry {
+        let (lo, hi) = self.world_aabb();
+        StaticObjectEntry {
+            id: self.id,
+            position: self.position,
+            inv_rotation: self.rotation.conjugate(),
+            lo,
+            hi,
+            dims: [self.volume.dims.x, self.volume.dims.y, self.volume.dims.z],
+            revision: self.revision,
+            volume: Arc::clone(&self.volume),
+        }
+    }
+
+    /// Copy live pose and velocities from the Rapier rigid body back into this object.
+    pub fn sync_from_physics(&mut self, physics: &PhysicsEngine) {
+        let Some(handle) = self.body else {
+            return;
+        };
+        if let Some((pos, rot, lv, av, _sleeping)) = physics.body_pose(handle) {
+            self.position = pos;
+            self.rotation = rot;
+            self.velocity = lv;
+            self.angular_velocity = av;
+        }
+    }
+}

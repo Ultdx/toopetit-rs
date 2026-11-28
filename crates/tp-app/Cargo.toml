@@ -8,6 +8,8 @@ license.workspace = true
 tp-math = { path = "../tp-math" }
 tp-voxel = { path = "../tp-voxel" }
 tp-scene = { path = "../tp-scene" }
+tp-physics = { path = "../tp-physics" }
+tp-world = { path = "../tp-world" }
 tp-render = { path = "../tp-render" }
 egui.workspace = true
 egui-wgpu.workspace = true

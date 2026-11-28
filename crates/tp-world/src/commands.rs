@@ -1,0 +1,205 @@
+//! Strongly-typed simulation command protocol (`protocol.ts` -> Rust enum).
+
+use glam::{DQuat, DVec3};
+use serde::{Deserialize, Serialize};
+use tp_physics::{JointTone, ObjectId, VehicleControls};
+
+use crate::object::Mode;
+use crate::weather::{WeatherConfig, WeatherPreset};
+
+/// Geometric region for `modify-volume/v1`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum ModifyShape {
+    Sphere {
+        center: [f64; 3],
+        radius_m: f64,
+    },
+    Box {
+        min: [f64; 3],
+        max: [f64; 3],
+    },
+    Blade {
+        center: [f64; 3],
+        normal: [f64; 3],
+        half_width_m: f64,
+        half_thickness_m: f64,
+    },
+}
+
+/// Operation for `modify-volume/v1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModifyOp {
+    Remove,
+    Add,
+    Replace,
+}
+
+/// Undo conflict checking policy (`undo/v1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UndoMode {
+    #[default]
+    Strict,
+    Live,
+    None,
+}
+
+/// Blast report returned by [`Command::Explode`].
+#[derive(Debug, Clone, Default)]
+pub struct ExplodeReport {
+    pub center: DVec3,
+    pub radius_m: f64,
+    pub terrain_cells_removed: u64,
+    pub object_cells_removed: u64,
+    pub fractured_objects: usize,
+    pub spawned_bodies: usize,
+    pub spawned_flying_chunks: usize,
+    pub grains_released: usize,
+    pub bricks_ignited: usize,
+}
+
+/// Report returned by [`Command::ModifyVolume`].
+#[derive(Debug, Clone, Default)]
+pub struct ModifyReport {
+    pub transaction_id: u64,
+    pub cells_changed: u64,
+    pub objects_touched: usize,
+    pub columns_touched: usize,
+}
+
+/// Result of executing a [`Command`] on [`crate::VoxelWorld`].
+#[derive(Debug, Clone)]
+pub enum CommandOutcome {
+    Ok,
+    Explode(ExplodeReport),
+    Modify(ModifyReport),
+    Spawned(ObjectId),
+    Undone(u64),
+    Redone(u64),
+    Refused(String),
+}
+
+/// Strongly-typed command dispatched to [`crate::VoxelWorld::apply_command`].
+#[derive(Debug, Clone)]
+pub enum Command {
+    Dig {
+        center: DVec3,
+        radius_m: f64,
+        material: Option<u8>,
+    },
+    Shoot {
+        origin: DVec3,
+        dir: DVec3,
+        speed_mps: f64,
+        radius_m: f64,
+        material: u8,
+    },
+    Explode {
+        center: DVec3,
+        radius_m: f64,
+        force: f64,
+        ignite: bool,
+        seed: u32,
+    },
+    ModifyVolume {
+        shape: ModifyShape,
+        op: ModifyOp,
+        material: u8,
+        only_materials: Option<Vec<u8>>,
+        undo: UndoMode,
+    },
+    CreateStructure {
+        name: String,
+        origin: DVec3,
+        rotation: DQuat,
+        dims_cm: [i32; 3],
+        material: u8,
+        mode: Mode,
+        undo: UndoMode,
+    },
+    Undo {
+        mode: UndoMode,
+    },
+    Redo,
+    Recolor {
+        object: ObjectId,
+        center: DVec3,
+        radius_m: f64,
+        paint: u8,
+    },
+    SetWeatherPreset(WeatherPreset),
+    SetWeatherConfig(WeatherConfig),
+    Ignite {
+        center: DVec3,
+        radius_m: f64,
+    },
+    Douse {
+        center: DVec3,
+        radius_m: f64,
+    },
+    Push {
+        object: ObjectId,
+        impulse: DVec3,
+        point: Option<DVec3>,
+    },
+    SetVelocity {
+        object: ObjectId,
+        linear: DVec3,
+        angular: Option<DVec3>,
+    },
+    SetTimeScale {
+        scale: f64,
+    },
+    WaterPour {
+        wx: f64,
+        wz: f64,
+        volume_m3: f64,
+    },
+    WaterSource {
+        wx: f64,
+        wz: f64,
+        depth_cells: f64,
+    },
+    WaterFlow {
+        wx: f64,
+        wz: f64,
+        rate_l_per_s: f64,
+        drain: bool,
+    },
+    WaterStop {
+        wx: f64,
+        wz: f64,
+    },
+    SetMotor {
+        joint_id: String,
+        target: Option<f64>,
+        aim: Option<DQuat>,
+        tone: Option<JointTone>,
+    },
+    SetPose {
+        object: ObjectId,
+        position: DVec3,
+        rotation: DQuat,
+    },
+    VehicleDrive {
+        vehicle_id: u32,
+        controls: VehicleControls,
+    },
+    ActorRagdoll {
+        actor_id: u32,
+        active: bool,
+        impulse: Option<DVec3>,
+    },
+    ActorRevive {
+        actor_id: u32,
+    },
+    GrabStart {
+        object: ObjectId,
+        local_point: DVec3,
+        target: DVec3,
+        max_force: f64,
+    },
+    GrabMove {
+        target: DVec3,
+    },
+    GrabRelease,
+}

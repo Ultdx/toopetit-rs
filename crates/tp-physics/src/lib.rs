@@ -1,0 +1,119 @@
+//! Unified native Rust physics engine for `toopetit-rs` (`wasm32`-ready, zero `wgpu`/`winit`/`egui`).
+//!
+//! Combines in-process `rapier3d 0.36` (with 64 m floating-origin shifting), `rayon`-parallel
+//! voxel-read static contacts (`StaticMatter` + `VoxelContacts`), raycast walking (`Character`),
+//! articulated active-ragdoll drives (`drive_joints` + `hold_off` + `guard_half_turns`), and
+//! (in sub-phases 3B–3E) granular sand, islands, structural fracture, vehicles/crashes,
+//! kinematics, soft bodies, shallow water, and fire.
+
+pub mod crash;
+pub mod fire;
+pub mod floating_origin;
+pub mod fracture;
+pub mod granular;
+pub mod held_off;
+pub mod imprint;
+pub mod islands;
+pub mod joint_drive;
+pub mod kinematics;
+pub mod rapier_world;
+pub mod shallow;
+pub mod soft;
+pub mod static_matter;
+pub mod structure;
+pub mod vehicles;
+pub mod voxel_contacts;
+pub mod walker;
+
+pub use crash::{
+    CAMPBELL_STIFFNESS, CrushResult, PloughResult, break_reach, campbell_crush_depth,
+    crush_volume_plastic, plough_furrow_in_volume, tear_volume,
+};
+pub use fire::{BurningBrick, Fire, FireConfig, FireStats, FlameEmitter};
+pub use floating_origin::{FloatingOrigin, SHIFT_STEP, SHIFT_THRESHOLD};
+pub use fracture::{
+    CHUNK_BOUNCE, CHUNK_CELLS, CHUNK_FREE_TICKS, CHUNK_SLIDES, CHUNK_STEP, CORE_KEY,
+    DustCloudEvent, EDGE_CELL, EDGE_NOISE, FEET_DIRS, FlyingChunk, FractureMask, FractureOutput,
+    FracturePiece, FracturePlan, SMASH_CELLS, SMASH_LEAST, SMASH_MOST, SPLIT_KEY, core_parts,
+    execute_fracture, fracture_seeds, step_flying_chunks,
+};
+pub use granular::{
+    DEPOSIT_CELLS, DebrisField, DustParticle, Grain, GrainDeposit, Granular, GranularTable,
+    MAX_CLUMP, MAX_DEBRIS, MAX_DROP, MAX_GRAINS, POUR_DROP, RELAX_CHECKS, REPOSE_BASE,
+    SEGMENT_FLOATS, ballistic,
+};
+pub use held_off::{HOLD_DEFAULTS, HeldBody, HoldOptions, HoldStats, hold_off};
+pub use imprint::{
+    FootSide, Gait, ImprintParams, ImprintTable, PACKED_CELLS, SOLE_LENGTH, SOLE_WIDTH, Stamp,
+    StampResult, TreadKind, press_stamp_in_volume, sole_pattern, tread_groove,
+};
+pub use islands::{
+    FOOT_CELLS, Footprint, IslandResult, RUBBLE_VOXELS, TerrainColumnView, VoxelCell,
+    detached_islands, shave_volume, terrain_islands,
+};
+pub use joint_drive::{DriveStats, DrivenJoint, JointEdge, UprightPull, drive_joints};
+pub use kinematics::{
+    DEG, DynamicJoint, JointKind, JointSpec, JointTone, KinematicDrive, Machines, MotionKind,
+    MotionSpec, MotorMode, MotorSpec, ProfileSpec, RepeatMode, STOP_MOST, TransformPose,
+    angles_quat, clamp_aim, eval_profile, move_of,
+};
+pub use rapier_world::{
+    BodyImpact, BodyKind, CALM_DRIFT, CALM_TIME, CALM_TURN, CCD_CHASSIS, CCD_STEP,
+    CollisionFilterMeta, DEFAULT_SPEED_MOST, DEFAULT_SPIN_MOST, GrabState, HALF_MARGIN_DEG,
+    HALF_SLACK_DEG, HalfTurnJoint, JOLT_STEPS, PhysicsEngine, PhysicsStepStats, RUBBLE_KICK,
+    VoxelPhysicsHooks,
+};
+pub use shallow::{
+    CALM, FILM, FLOWING, STILL, ShallowConfig, ShallowWater, TILE_SIDE, WaterCommand,
+    WaterFrameSnapshot, WaterPocket, WaterStats, WaterThread, WaterTile, WaterTileSnapshot,
+    sea_wave,
+};
+pub use soft::{SoftBody, SoftNode, SoftSpring};
+pub use static_matter::{
+    COLUMN_METRES, COLUMN_VOXELS, LIGHT_DENSITY, ObjectId, RELIEF_BEND, RELIEF_NEAR, RELIEF_SPAN,
+    StaticColumnEntry, StaticContact, StaticCursor, StaticMatter, StaticObjectEntry, StaticRayHit,
+    StaticTerrainView,
+};
+pub use structure::{BEARS_SHARE, SOLID_SHARE, STRUCT_CELL, StructureNet, StructureRules, StructureWave};
+pub use vehicles::{
+    Autopilot, BEND_CAMBER, BEND_REACH, BEND_SPEED, BEND_TOE, CRASH_ENERGY, CRASH_EVERY,
+    CRASH_SPEED, CrashEvent, SuspensionSpec, Vehicle, VehicleControls, VehicleKind, VehicleSpec,
+    WHEEL_LOSS_SPEED, WheelSpec, WheelState, WingSpec, crash_marks, crash_restitution,
+    detect_vehicle_crashes, step_vehicles_before, wheel_bend,
+};
+pub use voxel_contacts::{
+    ACTOR_SIDE, BIG_BOXES, BRITTLE_ENERGY, BodyPoints, BrittleBreakEvent, COVERED_SQ,
+    ContactBodyResult, ContactBodyTask, ContactSample, DEEP, KEEP_DIST, LastBodyContacts, MARGIN,
+    MAX_CONTACTS, PIECE_POINTS, POINTS_MOST, PROXY_HALF, PROXY_THICK, SLOW_SPEED, SPLINTER_ENERGY,
+    VoxelContactStats, VoxelContacts, airy_box, quat_from_normal,
+};
+pub use walker::{
+    Character, InputSchedule, WalkerInput, WalkerQueries, WalkerState, capsule_near, capsule_ray,
+    sweep_box, walk_step, walker_area,
+};
+
+/// Parallel map helper: uses `rayon` on native targets and sequential iteration on `wasm32`.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub fn par_map_slice<T, R, F>(slice: &[T], f: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync + Send,
+{
+    use rayon::prelude::*;
+    if slice.len() <= 2 {
+        slice.iter().map(f).collect()
+    } else {
+        slice.par_iter().map(f).collect()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn par_map_slice<T, R, F>(slice: &[T], f: F) -> Vec<R>
+where
+    F: Fn(&T) -> R,
+{
+    slice.iter().map(f).collect()
+}

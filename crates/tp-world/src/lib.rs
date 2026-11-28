@@ -1,0 +1,41 @@
+//! `tp-world` — Unified OS-agnostic voxel simulation world for `toopetit-rs`.
+//!
+//! Orchestrates streamed level-0 terrain columns, copy-on-write `VoxelObject`s, `tp-physics`
+//! (`rapier3d`, voxel contacts, granular sand, fracture, structural collapse, vehicles,
+//! kinematics, soft bodies, shallow water, fire), articulated animated/ragdoll actors,
+//! weather, transactional edits with undo/redo, and deterministic `StepRules` hooks.
+//! Zero `wgpu`/`winit`/`egui`/`std::fs` dependencies; 100% `wasm32-unknown-unknown` compatible.
+
+pub mod actors;
+pub mod commands;
+pub mod models;
+pub mod object;
+pub mod queries;
+pub mod rules;
+pub mod terrain_stream;
+pub mod transactions;
+pub mod weather;
+pub mod world;
+
+pub use actors::{ACTOR_FAR_DIST_M, Actor, ActorMode, ActorPartBinding, Actors, GLUED_PART_DIST_M};
+pub use commands::{
+    Command, CommandOutcome, ExplodeReport, ModifyOp, ModifyReport, ModifyShape, UndoMode,
+};
+pub use models::{
+    ModelJointKind, ModelPart, VoxelModel, evaluate_walk_poses, procedural_humanoid,
+    voxelize_glb_bytes,
+};
+pub use object::{Mode, ObjectAnchor, ObjectLight, VoxelObject};
+pub use queries::{WorldHitTarget, WorldRayHit, find_spawn, raycast_world};
+pub use rules::{GameAction, NoopRules, RenderObjectPose, RenderSnapshot, RuleView, StepRules};
+pub use terrain_stream::{
+    COL_SIDE, COL_SIZE_M, CraterRecord, TerrainColumn, TerrainGenConfig, TerrainStream,
+};
+pub use transactions::{
+    BrickDelta, BrickState, MAX_LOG_BYTES, MAX_TRANSACTIONS, TargetVolume, TransactionEntry,
+    TransactionLog,
+};
+pub use weather::{
+    LightningStrike, Weather, WeatherConfig, WeatherFront, WeatherPreset, WeatherSnapshot,
+};
+pub use world::{FIXED_DT, MAX_FRACTURE_BODIES, StepPace, VoxelWorld, WorldStats};

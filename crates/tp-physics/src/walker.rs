@@ -1,0 +1,427 @@
+//! Raycast-driven walking character (`walker.ts` + `character.ts`).
+//!
+//! Uses fast axis-aligned ray casts against static voxels and dynamic bodies instead of
+//! capsule shape-sweeps against 1 cm heightfields (~7 µs per ray vs 7–70 ms per sweep).
+//! A kinematic capsule follows in Rapier so dynamic rigid bodies bump into and get pushed by
+//! the walker.
+
+use std::collections::VecDeque;
+
+use glam::DVec3;
+use rapier3d::prelude::{
+    ColliderBuilder, ColliderHandle, ColliderSet, RigidBodyBuilder, RigidBodyHandle, RigidBodySet,
+    Vector,
+};
+
+use crate::floating_origin::FloatingOrigin;
+
+/// Player/NPC movement input for a walking step.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WalkerInput {
+    pub move_xz: [f64; 2],
+    pub speed: f64,
+    pub jump: bool,
+    pub seq: Option<u32>,
+    pub step: Option<u64>,
+}
+
+/// Core pure walker state shared between local simulation and client prediction.
+#[derive(Debug, Clone)]
+pub struct WalkerState {
+    pub radius: f64,
+    pub height: f64,
+    pub step_height: f64,
+    pub jump_speed: f64,
+    /// Feet position in world metres (`f64`).
+    pub position: DVec3,
+    pub vy: f64,
+    pub grounded: bool,
+    pub input: WalkerInput,
+}
+
+impl WalkerState {
+    pub fn new(feet: DVec3, radius: f64, height: f64, step_height: f64, jump_height: f64) -> Self {
+        Self {
+            radius,
+            height,
+            step_height,
+            jump_speed: (2.0 * 9.81 * jump_height.max(0.0)).sqrt(),
+            position: feet,
+            vy: 0.0,
+            grounded: false,
+            input: WalkerInput::default(),
+        }
+    }
+}
+
+/// World query callbacks required by [`walk_step`].
+pub trait WalkerQueries {
+    /// Prepare static/dynamic candidates in `walker_area(w, dt)`. Returns true if only generated
+    /// heightfield relief exists in the area (allowing upper wall rays to skip static voxels).
+    fn area(&mut self, w: &WalkerState, dt: f64) -> bool;
+    /// True when the box swept by wall rays along `axis` (`0` = X, `2` = Z) is definitely clear.
+    fn sweep_clear(&mut self, w: &WalkerState, axis: usize, d: f64) -> bool;
+    /// Cast a ray from `origin` along unit `dir` up to `length`. `include_statics = false` tests
+    /// dynamic bodies only.
+    fn ray(&mut self, origin: DVec3, dir: DVec3, length: f64, include_statics: bool) -> Option<f64>;
+    /// Called when the last ray hit a wall along `dir` (pushes dynamic bodies lightly).
+    fn on_wall(&mut self, _dir: DVec3) {}
+}
+
+/// Axis-aligned bounding box covering all rays cast during one [`walk_step`].
+#[inline]
+pub fn walker_area(w: &WalkerState, dt: f64) -> (DVec3, DVec3) {
+    let p = w.position;
+    let m = w.radius + w.input.move_xz[0].abs().max(w.input.move_xz[1].abs()) * w.input.speed * dt + 0.1;
+    let lo = DVec3::new(p.x - m, p.y - 0.6 - (-w.vy * dt).max(0.0), p.z - m);
+    let hi = DVec3::new(p.x + m, p.y + w.height + 0.2 + (w.vy * dt).max(0.0), p.z + m);
+    (lo, hi)
+}
+
+/// Box swept by the horizontal wall rays along `axis` (`0` = X, `2` = Z) for displacement `d`.
+#[inline]
+pub fn sweep_box(w: &WalkerState, axis: usize, d: f64) -> (DVec3, DVec3) {
+    let p = w.position;
+    let r = w.radius;
+    let mut lo = DVec3::new(0.0, p.y + w.step_height + 0.02, 0.0);
+    let mut hi = DVec3::new(0.0, p.y + w.height - 0.08, 0.0);
+    let other = 2 - axis;
+    let end = p[axis] + d.signum() * (r + d.abs());
+    lo[axis] = p[axis].min(end);
+    hi[axis] = p[axis].max(end);
+    lo[other] = p[other] - 0.75 * r;
+    hi[other] = p[other] + 0.75 * r;
+    (lo, hi)
+}
+
+/// Execute one pure raycast walking step (walls, step-up, 3×3 ground rays, gravity, ceiling).
+pub fn walk_step(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) {
+    let relief_only = q.area(w, dt);
+    if w.input.jump && w.grounded {
+        w.vy = w.jump_speed;
+        w.grounded = false;
+    }
+
+    let r = w.radius;
+    // Horizontal movement axis by axis for smooth wall sliding.
+    for axis in [0usize, 2usize] {
+        let d = w.input.move_xz[axis >> 1] * w.input.speed * dt;
+        if d == 0.0 {
+            continue;
+        }
+        let dir = if axis == 0 {
+            DVec3::new(d.signum(), 0.0, 0.0)
+        } else {
+            DVec3::new(0.0, 0.0, d.signum())
+        };
+        let side = if axis == 0 { DVec3::Z } else { DVec3::X };
+        if q.sweep_clear(w, axis, d) {
+            w.position[axis] += d;
+            continue;
+        }
+        let mut free = true;
+        let low_h = w.step_height + 0.02;
+        for h in [low_h, 0.7, 1.15, w.height - 0.08] {
+            let include_statics = !relief_only || (h - low_h).abs() < 1e-9;
+            for s in [-0.75 * r, 0.0, 0.75 * r] {
+                let origin = w.position + side * s + DVec3::new(0.0, h, 0.0);
+                if q.ray(origin, dir, r + d.abs(), include_statics).is_some() {
+                    free = false;
+                    q.on_wall(dir);
+                    break;
+                }
+            }
+            if !free {
+                break;
+            }
+        }
+        if free {
+            w.position[axis] += d;
+        }
+    }
+
+    // 3×3 ground rays from step height downward.
+    w.vy = (w.vy - 9.81 * dt).max(-30.0);
+    let fall = -w.vy * dt;
+    let top = w.step_height + 0.02;
+    let reach = top + fall.max(0.0) + if w.grounded { 0.12 } else { 0.01 };
+    let mut ground = f64::NEG_INFINITY;
+    for i in -1..=1 {
+        for k in -1..=1 {
+            let o = DVec3::new(
+                w.position.x + (i as f64) * 0.7 * r,
+                w.position.y + top,
+                w.position.z + (k as f64) * 0.7 * r,
+            );
+            if let Some(hit) = q.ray(o, DVec3::NEG_Y, reach, true) {
+                ground = ground.max(w.position.y + top - hit);
+            }
+        }
+    }
+
+    if w.vy <= 0.0 && ground.is_finite() {
+        w.position.y = ground;
+        w.vy = 0.0;
+        w.grounded = true;
+    } else {
+        if w.vy > 0.0 {
+            let head = DVec3::new(w.position.x, w.position.y + w.height - 0.05, w.position.z);
+            if q.ray(head, DVec3::Y, w.vy * dt + 0.05, true).is_some() {
+                w.vy = 0.0;
+            }
+        }
+        w.position.y += w.vy * dt;
+        w.grounded = false;
+    }
+}
+
+/// Jitter-compensated input scheduler for client-predicted walkers (`InputSchedule`).
+#[derive(Debug, Default, Clone)]
+pub struct InputSchedule {
+    pub count: u64,
+    pub seq: u32,
+    pub steps: u64,
+    queue: VecDeque<(WalkerInput, i64)>,
+    delays: VecDeque<i64>,
+    last_at: Option<u64>,
+    last_due: Option<i64>,
+}
+
+const DELAYS_MAX: usize = 16;
+const BUFFER_STEPS: i64 = 2;
+const SLACK_STEPS: i64 = 3;
+
+impl InputSchedule {
+    pub fn take(&mut self, input: WalkerInput) -> Option<WalkerInput> {
+        let Some(seq) = input.seq else {
+            return Some(input);
+        };
+        if let Some(at) = input.step {
+            self.delays.push_back(self.count as i64 - at as i64);
+            if self.delays.len() > DELAYS_MAX {
+                self.delays.pop_front();
+            }
+        }
+        if seq <= self.seq || self.queue.iter().any(|(q, _)| q.seq == Some(seq)) {
+            return None;
+        }
+        let mut due = i64::MIN;
+        if let Some(at) = input.step {
+            let least = self.delays.iter().copied().min().unwrap_or(0);
+            let ideal = at as i64 + least + BUFFER_STEPS;
+            due = match (self.last_at, self.last_due) {
+                (Some(la), Some(ld)) => ld + (at as i64 - la as i64),
+                _ => ideal,
+            };
+            if (due - ideal).abs() > SLACK_STEPS {
+                due = ideal;
+            }
+            self.last_at = Some(at);
+            self.last_due = Some(due.max(self.count as i64));
+        }
+        if due <= self.count as i64 && self.queue.is_empty() {
+            return Some(self.walk(input));
+        }
+        self.queue.push_back((input, due));
+        None
+    }
+
+    pub fn next(&mut self) -> Option<WalkerInput> {
+        let mut out = None;
+        while let Some(&(_, due)) = self.queue.front() {
+            if due <= self.count as i64 {
+                let (inp, _) = self.queue.pop_front().unwrap();
+                out = Some(self.walk(inp));
+            } else {
+                break;
+            }
+        }
+        self.count += 1;
+        self.steps += 1;
+        out
+    }
+
+    fn walk(&mut self, input: WalkerInput) -> WalkerInput {
+        self.seq = input.seq.unwrap_or(0);
+        self.steps = 0;
+        input
+    }
+}
+
+/// Axis-aligned ray intersection against another walker's vertical capsule.
+pub fn capsule_ray(
+    feet: DVec3,
+    radius: f64,
+    height: f64,
+    origin: DVec3,
+    dir: DVec3,
+    length: f64,
+) -> Option<f64> {
+    if dir.y == 0.0 {
+        let h = origin.y - feet.y;
+        if h < 0.0 || h > height {
+            return None;
+        }
+        let dy = if h < radius {
+            radius - h
+        } else if h > height - radius {
+            h - (height - radius)
+        } else {
+            0.0
+        };
+        if dy >= radius {
+            return None;
+        }
+        let r = (radius * radius - dy * dy).sqrt();
+        let axis = if dir.x != 0.0 { 0 } else { 2 };
+        let other = 2 - axis;
+        let across = origin[other] - feet[other];
+        if across.abs() >= r {
+            return None;
+        }
+        let half = (r * r - across * across).sqrt();
+        let along = origin[axis] - feet[axis];
+        if along.abs() < half {
+            return Some(0.0);
+        }
+        let t = if dir[axis] > 0.0 { -along - half } else { along - half };
+        (t >= 0.0 && t <= length).then_some(t)
+    } else {
+        let rho2 = (origin.x - feet.x).powi(2) + (origin.z - feet.z).powi(2);
+        if rho2 >= radius * radius {
+            return None;
+        }
+        let k = (radius * radius - rho2).sqrt();
+        let top = feet.y + height - radius + k;
+        let bottom = feet.y + radius - k;
+        let t = if dir.y < 0.0 {
+            if origin.y < bottom {
+                return None;
+            }
+            if origin.y > top { origin.y - top } else { 0.0 }
+        } else {
+            if origin.y > top {
+                return None;
+            }
+            if origin.y < bottom { bottom - origin.y } else { 0.0 }
+        };
+        (t <= length).then_some(t)
+    }
+}
+
+/// Whether a vertical capsule intersects an axis-aligned box `[lo, hi]`.
+#[inline]
+pub fn capsule_near(feet: DVec3, radius: f64, height: f64, lo: DVec3, hi: DVec3) -> bool {
+    feet.x + radius > lo.x
+        && feet.x - radius < hi.x
+        && feet.z + radius > lo.z
+        && feet.z - radius < hi.z
+        && feet.y + height > lo.y
+        && feet.y < hi.y
+}
+
+/// Rapier-backed walking character (player or animated actor controller).
+#[derive(Debug)]
+pub struct Character {
+    pub state: WalkerState,
+    pub body: RigidBodyHandle,
+    pub collider: ColliderHandle,
+    pub ghost: bool,
+    /// Distant NPC optimization (`farStep`: 3 downward rays instead of 33).
+    pub far: bool,
+    pub spawn: Option<DVec3>,
+    pub before: DVec3,
+    pub schedule: InputSchedule,
+}
+
+impl Character {
+    pub fn spawn(
+        bodies: &mut RigidBodySet,
+        colliders: &mut ColliderSet,
+        origin: &FloatingOrigin,
+        feet: DVec3,
+        radius: f64,
+        height: f64,
+        step_height: f64,
+        jump_height: f64,
+        ghost: bool,
+    ) -> Self {
+        let center = feet + DVec3::new(0.0, height * 0.5, 0.0);
+        let rb = RigidBodyBuilder::kinematic_position_based()
+            .translation(origin.world_to_rapier(center))
+            .build();
+        let body = bodies.insert(rb);
+        let half_h = ((height * 0.5 - radius) as f32).max(0.01);
+        let col = ColliderBuilder::capsule_y(half_h, radius as f32)
+            .friction(0.2)
+            .build();
+        let collider = colliders.insert_with_parent(col, body, bodies);
+        Self {
+            state: WalkerState::new(feet, radius, height, step_height, jump_height),
+            body,
+            collider,
+            ghost,
+            far: false,
+            spawn: Some(feet),
+            before: feet,
+            schedule: InputSchedule::default(),
+        }
+    }
+
+    pub fn teleport(&mut self, bodies: &mut RigidBodySet, origin: &FloatingOrigin, feet: DVec3) {
+        self.state.position = feet;
+        self.before = feet;
+        self.state.vy = 0.0;
+        if let Some(rb) = bodies.get_mut(self.body) {
+            let center = feet + DVec3::new(0.0, self.state.height * 0.5, 0.0);
+            rb.set_translation(origin.world_to_rapier(center), true);
+        }
+    }
+
+    /// Sync the kinematic capsule's next target translation after a walking step.
+    pub fn sync_kinematic(&self, bodies: &mut RigidBodySet, origin: &FloatingOrigin) {
+        if let Some(rb) = bodies.get_mut(self.body) {
+            let center = self.state.position + DVec3::new(0.0, self.state.height * 0.5, 0.0);
+            rb.set_next_kinematic_translation(origin.world_to_rapier(center));
+        }
+    }
+
+    /// Resize the character capsule in place (for crouching/standing), after caller verified clearance.
+    pub fn set_capsule_size(
+        &mut self,
+        bodies: &mut RigidBodySet,
+        colliders: &mut ColliderSet,
+        origin: &FloatingOrigin,
+        height: f64,
+        radius: f64,
+    ) -> bool {
+        if !(height > 2.0 * radius + 0.05) || !(radius > 0.02) || height > 4.0 {
+            return false;
+        }
+        self.state.height = height;
+        self.state.radius = radius;
+        if let Some(col) = colliders.get_mut(self.collider) {
+            col.set_shape(rapier3d::prelude::SharedShape::capsule_y(
+                (height * 0.5 - radius) as f32,
+                radius as f32,
+            ));
+        }
+        if let Some(rb) = bodies.get_mut(self.body) {
+            let center = self.state.position + DVec3::new(0.0, height * 0.5, 0.0);
+            rb.set_translation(origin.world_to_rapier(center), true);
+        }
+        true
+    }
+
+    /// Apply a small horizontal nudge to a dynamic body hit by a wall ray.
+    pub fn push_body(bodies: &mut RigidBodySet, target: RigidBodyHandle, dir: DVec3) {
+        if let Some(rb) = bodies.get_mut(target) {
+            if rb.is_dynamic() {
+                rb.apply_impulse(
+                    Vector::new((dir.x * 0.15) as f32, 0.0, (dir.z * 0.15) as f32),
+                    true,
+                );
+            }
+        }
+    }
+}

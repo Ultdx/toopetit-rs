@@ -1,0 +1,27 @@
+[package]
+name = "tp-world"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam.workspace = true
+gltf.workspace = true
+image.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+slotmap.workspace = true
+thiserror.workspace = true
+web-time.workspace = true
+tp-math = { path = "../tp-math" }
+tp-voxel = { path = "../tp-voxel" }
+tp-scene = { path = "../tp-scene" }
+tp-physics = { path = "../tp-physics" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rapier3d.workspace = true
+rayon.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rapier3d = { version = "0.36" }

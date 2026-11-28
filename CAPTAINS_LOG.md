@@ -29,6 +29,16 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 | `test-foret` *(full Phase 42)* | 6,908.8 ms | **11.34 ms** | **88.2** | 1 / 11,042 / 1,988 | `light-grid-fine` 4.20, `view` 2.77, `rays` 1.88, `light-grid-coarse` 0.87, `contact-ao` 0.53, `tiles` 0.46, `tufts` 0.39, `foliage` 0.03 |
 | `test-paysage` *(14 km + 15 scatter rules)* | 11,636.8 ms | **28.62 ms** | **34.9** | 6 / 14,927 / 2,136 | `light-grid-fine` 10.65, `view` 5.83, `rays` 4.19, `light-grid-coarse` 2.03, `taa` 0.65, `bounce` 0.47 |
 
+### Phase 3 Physics & World Simulation Reference Table (Ryzen 7 5700X, `--release`, 28/11/2026)
+
+| Benchmark (`tp-bench`) | Scenario | Key Metrics | Gate |
+| --- | --- | --- | --- |
+| `collapse` | 3-story brick/concrete tower (`1.97M` vox), 3 sapping blasts, 300 ticks | `1.23M` vox collapsed, 20 dynamic bodies + 165 flying chunks, max blast `56.71 ms`, tick **p50 `0.800` / p95 `1.567` / p99 `3.305` / max `23.493` ms**, rhythm **`11.35×`** | **PASS** *(p99 ≤ 12 ms, max ≤ 25 ms)* |
+| `crash` | Hollow steel+glass vehicle wall crash + snow plough + Bekker rut | Campbell crush `0.637 m` (`65,536` steel vox displaced, `65,424` glass shattered), snow furrow (`39,788` carved, `16,464` berm raised), Bekker sink `0.055 m` (`5,760` compacted), live wall run `15.99 m/s` | **PASS** |
+| `water` | Basin conservation, flowing river sleep invariant (#9), Bingham lava, `WaterThread` | Basin `293.4 µs/tick` (volume drift `2.46e-11`), river `17.7 µs/tick` (downstream `(1,0)` awake), Bingham lava `3,665` tile updates, `WaterThread` 120 async steps in `17.19 ms` | **PASS** |
+| `charge` — `half-load` | 16 walking actors, 4 wheeled vehicles, 2 diggers, 1 builder, water (`613` cols) | Rhythm **`30.68×`**, tick **p50 `0.484` / p95 `0.722` / p99 `0.809` / max `0.986` ms** | **PASS** *(rhythm ≥ 0.99, p99 ≤ 12 ms)* |
+| `charge` — `full-load` | 32 walking actors, 8 wheeled vehicles, 4 diggers, 2 builders, water (`614` cols) | Rhythm **`22.43×`**, tick **p50 `0.662` / p95 `0.930` / p99 `1.145` / max `1.208` ms** | **PASS** *(rhythm ≥ 0.99, p99 ≤ 12 ms)* |
+
 ---
 
 ## Sessions
@@ -138,3 +148,35 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 
 **Next Steps:**
 - **Phase 3 (Simulation, Physics & Destruction):** Build `crates/tp-physics` (voxel contact solver, `StaticMatter`, `rapier3d 0.36` dynamic bodies/vehicles/kinematics/active ragdolls, granular sand, fracture/structural collapse, shallow water & fire) and `crates/tp-world` (deterministic fixed-step `VoxelWorld`, streaming columns with lock-free `ColumnDirectory`, terrain edits & undo/persistence, command protocol), wired into `tp-app` and benchmarked against `demo-charge`.
+
+---
+
+### Session 4 — 28/11/2026 : Phase 3 Complete (Unified Physics, Destruction, World Simulation, Live `tp-app` Sandbox & Phase 3 Benchmarks)
+
+**Completed:**
+- **3A–3E `crates/tp-physics` (18 modules, 20/20 unit tests, 0 warnings, `wasm32`-ready):**
+  - `floating_origin.rs`: `FloatingOrigin` (`SHIFT_STEP = 64 m`, `SHIFT_THRESHOLD = 512 m` — Invariant #1) preserving millimetre precision at 14 km+.
+  - `static_matter.rs`: `ObjectId` (`slotmap` generational key), `StaticMatter` + thread-safe `StaticCursor` (`4 m` XZ grid + `large`, light-foliage skip, revision-cached column brick tops, intact slope relief-gradient normals — Invariants #2 & #3).
+  - `voxel_contacts.rs`: `rayon`-parallel `VoxelContacts` (`ACTOR_SIDE = 4`, `POINTS_MOST = 2048`, `PIECE_POINTS = 512`, fragment proxy cap `32` / general `96`, resting proxy reuse, `born`-in-object grace, brittle/splinter work energy gating, capped speculative ray reach `0.12 m` — Invariant #4).
+  - `walker.rs`, `held_off.rs`, `joint_drive.rs`, `rapier_world.rs`: Raycast `Character` walker, Session 104 `hold_off` wall-penetration velocity clamp, Phase 38 coupled 6×6 `drive_joints` + upright pulls, in-process `rapier3d 0.36` `PhysicsEngine` (`VoxelPhysicsHooks`, `guard_half_turns` — Invariant #5, velocity-target grabs, buoyancy, `CALM_TIME = 1.5 s` rest watchdog, `JOLT_STEPS = 6` impacts).
+  - `islands.rs`, `granular.rs`, `fracture.rs`, `structure.rs`: 3-pass `shave_volume`, `detached_islands` & `terrain_islands` (unloaded/out-of-view borders held as `255` — Invariant #7), `Footprint`, `Granular` (8-voxel repose baseline — Invariant #8) + `DebrisField`, 2-level Voronoi `execute_fracture` (100% voxel conservation) + `rayon`-parallel swept-AABB `step_flying_chunks`, and 5-sweep `StructureNet` (intact calibration + slender union-find tipping + collapse wave masks).
+  - `imprint.rs`, `vehicles.rs`, `crash.rs`: Bekker pressure-sinkage `ImprintTable` (`packed-snow` compaction + sand/soil rims), `rayon`-parallel `step_vehicles_before` (`Wheels`, `Tracks`, `Plane`, `Boat`), `detect_vehicle_crashes`, Campbell mass-conserving `crush_volume_plastic` + brittle glass shatter, `plough_furrow_in_volume` (snow furrow + side berms), and jagged `tear_volume`.
+  - `kinematics.rs`, `soft.rs`, `shallow.rs`, `fire.rs`: Keyframed `Machines` (`Loop`/`PingPong`/`Once`, `set-motor`), 16-voxel `SoftBody` spring-mass lattice, `ShallowWater` virtual-pipes SWE (exact conservation, Invariant #9 flux sleep check, Bingham cooling lava, ocean `sea_wave`, dedicated native OS-thread `WaterThread` with inline `wasm32` fallback), and deterministic 4-phase brick `Fire` automaton (wind/rain/water dousing to steam).
+- **`crates/tp-world` (10 modules, 4/4 integration tests, 0 warnings, `wasm32`-ready):**
+  - `object.rs`, `terrain_stream.rs`: Copy-on-write `Arc<SparseVolume>` `VoxelObject`, `rayon`-parallel level-0 `64×H×64` `TerrainStream` with persistent irregular-bowl craters.
+  - `commands.rs`, `transactions.rs`: Strongly-typed Rust `Command` enum (`Dig`, `Shoot`, `Explode`, `ModifyVolume`, `CreateStructure`, `Undo`, `Redo`, `Recolor`, `SetWeather*`, `Ignite`, `Douse`, `Push`, `SetVelocity`, `SetTimeScale`, `Water*`, `SetMotor`, `SetPose`, `VehicleDrive`, `ActorRagdoll`, `ActorRevive`, `Grab*`) and bounded `TransactionLog` (64 entries / 64 MB, `Strict`/`Live`/`None` undo).
+  - `models.rs`, `actors.rs`, `weather.rs`, `queries.rs`, `rules.rs`, `world.rs`: Procedural 11-part articulated humanoid + OS-agnostic `glTF`/`GLB` voxelizer, `Actors` manager (walking, `Far` LOD > 24 m, limp/active ragdolls with `glued_parts` + `HalfTurnJoint`, limb severing, revive), `Weather` presets/front/lightning/snow, unified `raycast_world`, `StepRules` trait (Invariant #14), `StepPace` slow-motion clock, and `VoxelWorld` orchestrator with `RenderSnapshot`.
+- **Live Simulation in `tp-render` & `tp-app`:**
+  - Added `sync_object_pose`, `upsert_object_volume`, and `remove_object` to `SceneObjectsGpu` & `VoxelRenderer`.
+  - Wired `VoxelWorld` at fixed 60 Hz into `tp-app` with interactive LMB sandbox tools (`1..7`: Inspect, Dig, Explode, Shoot, Fire, Water, Active Ragdoll Actor), `P` pause/resume, `Z`/`Y` undo/redo, weather presets, time-scale slider, and live F3 physics telemetry.
+- **Phase 3 Benchmarks (`tp-bench collapse`, `crash`, `water`, `charge`) & Optimization:**
+  - Initial `collapse` run exposed a `46.2 ms` p99 / `144.9 ms` max spike caused by per-blast uncapped dynamic fragments, promoting 150 small settled rubble chunks into the same 4 m `StaticMatter` grid cell, rescanning all terrain columns on `set_terrain`, and missing inner-loop proxy-cap exit + parent separation grace in `VoxelContacts`.
+  - Fixing all four brought `collapse` down from `p50 7.27 / p99 46.18 / max 144.94 ms` to **`p50 0.800 / p99 3.305 / max 23.493 ms` (`11.35×` rhythm — PASS)**, alongside **`charge` full-load at `22.43×` rhythm (`p99 1.145 ms`)**, `crash` **PASS**, and `water` **PASS**.
+- **Phase 3 Gate Verification:**
+  - `cargo check --workspace --all-targets`: **0 errors, 0 warnings**.
+  - `cargo test --workspace`: **56/56 passed, 0 warnings** (`tp-math` 8, `tp-voxel` 11, `tp-scene` 6, `tp-sdk` 4, `tp-render` 3, `tp-physics` 20, `tp-world` 4).
+  - `wasm32` web-readiness gate (updated in `.github/workflows/ci.yml`): `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-sdk -p tp-physics -p tp-world` **passed (0 errors, 0 warnings)**.
+  - `tp-bench shaders --naga-only`: **50/50 passed**.
+
+**Next Steps:**
+- **Phase 4 (Spatial Audio, SQLite Persistence, QUIC Networking & Web/WASM Export):** Implement `crates/tp-audio` (`kira` / `cpal` procedural spatial sound & ambience), `crates/tp-persist` (native SQLite/RLE chunk & world persistence), `crates/tp-net` (`quinn` QUIC client/server lockstep & snapshot sync), and optional `wasm32` browser target verification.

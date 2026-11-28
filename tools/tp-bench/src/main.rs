@@ -6,12 +6,20 @@
 //!   tp-bench ragdoll    [--count=16,32,64] [--warm=120] [--steps=300]
 //!   tp-bench gen-parity [--scenes=dunes,mountains,test-regles,test-inclusions,test-paysage]
 //!   tp-bench gpu        [--scenes=lab,dunes,mountains,test-foret,test-paysage] [--width=1280] [--height=720] [--frames=16]
+//!   tp-bench collapse   [--steps=300]
+//!   tp-bench crash
+//!   tp-bench water
+//!   tp-bench charge     [--load=half|full|both] [--steps=240]
 
+mod charge;
+mod collapse;
 mod column;
+mod crash;
 mod gen_parity;
 mod gpu;
 mod ragdoll;
 mod shaders;
+mod water;
 
 use std::env;
 use std::process::ExitCode;
@@ -20,7 +28,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!(
-            "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=monde|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]\n  tp-bench gen-parity [--scenes=dunes,mountains,test-regles,test-inclusions,test-paysage]\n  tp-bench gpu [--scenes=lab,dunes,mountains,test-foret,test-paysage] [--width=1280] [--height=720] [--frames=16]"
+            "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=monde|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]\n  tp-bench gen-parity [--scenes=dunes,mountains,test-regles,test-inclusions,test-paysage]\n  tp-bench gpu [--scenes=lab,dunes,mountains,test-foret,test-paysage] [--width=1280] [--height=720] [--frames=16]\n  tp-bench collapse [--steps=300]\n  tp-bench crash\n  tp-bench water\n  tp-bench charge [--load=half|full|both] [--steps=240]"
         );
         return ExitCode::FAILURE;
     }
@@ -33,6 +41,10 @@ fn main() -> ExitCode {
         "ragdoll" => ragdoll::run(rest),
         "gen-parity" => gen_parity::run(rest),
         "gpu" => gpu::run(rest),
+        "collapse" => collapse::run(rest),
+        "crash" => crash::run(rest),
+        "water" => water::run(rest),
+        "charge" => charge::run(rest),
         other => {
             eprintln!("Unknown subcommand: {other}");
             ExitCode::FAILURE

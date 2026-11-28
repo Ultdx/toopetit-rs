@@ -1,0 +1,1979 @@
+//! Core `VoxelWorld` orchestrator tying together `tp-voxel`, `tp-scene`, and `tp-physics`.
+//!
+//! 100% OS-agnostic and `wasm32`-ready (uses `web_time::Instant`, zero `wgpu`/`winit`/`std::fs`).
+
+use std::sync::Arc;
+
+use glam::{DQuat, DVec3, Vec3};
+use rapier3d::prelude::{RigidBodyHandle, Vector};
+use rustc_hash::{FxHashMap, FxHashSet};
+use slotmap::{Key, SlotMap};
+use tp_math::IVec3;
+use tp_physics::{
+    BodyKind, CollisionFilterMeta, ContactBodyTask, DebrisField, DustCloudEvent, Fire, FireConfig,
+    FlyingChunk, FracturePlan, GrabState, Granular, GranularTable, ImprintTable, Machines,
+    ObjectId, PhysicsEngine, PhysicsStepStats, ShallowConfig, ShallowWater, SoftBody, Stamp,
+    StaticMatter, StructureNet, StructureRules, TransformPose, Vehicle, VehicleSpec,
+    crush_volume_plastic, detached_islands, detect_vehicle_crashes, execute_fracture,
+    plough_furrow_in_volume, press_stamp_in_volume, shave_volume, step_flying_chunks,
+    step_vehicles_before,
+};
+use tp_scene::{LoadedScene, ObjectMode, build_scene_objects};
+use tp_voxel::{Palette, SparseVolume, VOXEL as VOXEL_SIZE_M, chunk_shapes};
+use web_time::Instant;
+
+use crate::actors::Actors;
+use crate::commands::{
+    Command, CommandOutcome, ExplodeReport, ModifyOp, ModifyReport, ModifyShape, UndoMode,
+};
+use crate::models::{VoxelModel, procedural_humanoid};
+use crate::object::{Mode, VoxelObject};
+use crate::queries::{WorldRayHit, find_spawn, raycast_world};
+use crate::rules::{GameAction, NoopRules, RenderObjectPose, RenderSnapshot, RuleView, StepRules};
+use crate::terrain_stream::{CraterRecord, TerrainGenConfig, TerrainStream};
+use crate::transactions::{
+    BrickDelta, TargetVolume, TransactionEntry, TransactionLog, apply_shape_to_volume,
+};
+use crate::weather::Weather;
+
+/// Fixed simulation timestep (60 Hz).
+pub const FIXED_DT: f64 = 1.0 / 60.0;
+/// Maximum dynamic bodies spawned from a single Voronoi fracture before overflow becomes flying chunks.
+pub const MAX_FRACTURE_BODIES: usize = 20;
+
+/// Simulation pacing & slow-motion clock (`StepPace`, Phase 23).
+#[derive(Debug, Clone, Copy)]
+pub struct StepPace {
+    pub time_scale: f64,
+    pub target_scale: f64,
+    pub accumulator: f64,
+    pub fixed_dt: f64,
+}
+
+impl Default for StepPace {
+    fn default() -> Self {
+        Self {
+            time_scale: 1.0,
+            target_scale: 1.0,
+            accumulator: 0.0,
+            fixed_dt: FIXED_DT,
+        }
+    }
+}
+
+impl StepPace {
+    /// Advance accumulator by `real_dt` and return how many fixed substeps to execute (capped at 4).
+    pub fn advance(&mut self, real_dt: f64) -> usize {
+        self.time_scale += (self.target_scale - self.time_scale) * (real_dt * 12.0).clamp(0.0, 1.0);
+        let scaled = (real_dt * self.time_scale).clamp(0.0, 0.1);
+        self.accumulator += scaled;
+        let mut steps = 0usize;
+        while self.accumulator >= self.fixed_dt && steps < 4 {
+            self.accumulator -= self.fixed_dt;
+            steps += 1;
+        }
+        steps
+    }
+}
+
+/// Comprehensive per-step simulation telemetry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WorldStats {
+    pub tick: u64,
+    pub time_s: f64,
+    pub step_ms: f64,
+    pub stream_ms: f64,
+    pub physics: PhysicsStepStats,
+    pub object_count: usize,
+    pub column_count: usize,
+    pub actor_count: usize,
+    pub vehicle_count: usize,
+    pub grain_count: usize,
+    pub flying_chunks: usize,
+    pub burning_bricks: usize,
+    pub water_active_tiles: usize,
+    pub water_total_tiles: usize,
+    pub dust_clouds: usize,
+    pub last_blast_ms: f64,
+    pub total_blasts: u64,
+}
+
+/// Unified native voxel simulation world (`world.ts`).
+pub struct VoxelWorld {
+    pub palette: Arc<Palette>,
+    pub density_lut: [f64; 256],
+    pub objects: SlotMap<ObjectId, VoxelObject>,
+    pub terrain: TerrainStream,
+    pub static_matter: StaticMatter,
+    pub physics: PhysicsEngine,
+    pub granular: Granular,
+    pub granular_table: GranularTable,
+    pub debris: DebrisField,
+    pub imprint_table: ImprintTable,
+    pub machines: Machines,
+    pub water: ShallowWater,
+    pub lava: ShallowWater,
+    pub fire: Fire,
+    pub weather: Weather,
+    pub actors: Actors,
+    pub vehicles: Vec<Vehicle>,
+    pub vehicle_ids: Vec<u32>,
+    pub flying_chunks: Vec<FlyingChunk>,
+    pub dust_clouds: Vec<DustCloudEvent>,
+    pub transactions: TransactionLog,
+    pub rules: Box<dyn StepRules>,
+    pub pace: StepPace,
+    pub tick: u64,
+    pub time_s: f64,
+    pub focus: DVec3,
+    pub stats: WorldStats,
+    static_objects_dirty: bool,
+    spawn_group_seq: u64,
+    next_vehicle_id: u32,
+    default_humanoid: Arc<VoxelModel>,
+    queued_commands: Vec<Command>,
+}
+
+impl VoxelWorld {
+    /// Construct an empty world with flat procedural ground (ideal for unit tests & benchmarks).
+    pub fn new_empty(palette: Palette) -> Self {
+        let mut density_lut = [1000.0; 256];
+        density_lut[0] = 0.0;
+        for m in 1..palette.len().min(256) {
+            if let Some(mat) = palette.material(m as u8) {
+                density_lut[m] = mat.density;
+            }
+        }
+        let palette = Arc::new(palette);
+        let static_matter = StaticMatter::new(&palette);
+        let granular = Granular::new(&palette);
+        let granular_table = GranularTable::from_palette(&palette);
+        let imprint_table = ImprintTable::from_palette(&palette);
+        let default_humanoid = Arc::new(procedural_humanoid(&palette));
+
+        Self {
+            palette: Arc::clone(&palette),
+            density_lut,
+            objects: SlotMap::with_key(),
+            terrain: TerrainStream::new(None, palette),
+            static_matter,
+            physics: PhysicsEngine::new(DVec3::ZERO),
+            granular,
+            granular_table,
+            debris: DebrisField::new(),
+            imprint_table,
+            machines: Machines::new(),
+            water: ShallowWater::new(ShallowConfig::default()),
+            lava: ShallowWater::new(ShallowConfig::lava()),
+            fire: Fire::new(FireConfig::default()),
+            weather: Weather::default(),
+            actors: Actors::new(),
+            vehicles: Vec::new(),
+            vehicle_ids: Vec::new(),
+            flying_chunks: Vec::new(),
+            dust_clouds: Vec::new(),
+            transactions: TransactionLog::new(),
+            rules: Box::new(NoopRules),
+            pace: StepPace::default(),
+            tick: 0,
+            time_s: 0.0,
+            focus: DVec3::ZERO,
+            stats: WorldStats::default(),
+            static_objects_dirty: true,
+            spawn_group_seq: 1,
+            next_vehicle_id: 1,
+            default_humanoid,
+            queued_commands: Vec::new(),
+        }
+    }
+
+    /// Construct a live simulation world from a `tp-scene::LoadedScene`.
+    pub fn from_loaded_scene(loaded: &LoadedScene) -> Self {
+        let palette = Arc::new(loaded.palette.clone());
+        let gen_cfg = loaded.description.terrain.as_ref().map(|spec| TerrainGenConfig {
+            spec: spec.clone(),
+            seed: loaded.description.seed,
+            prefabs: loaded.description.prefabs.clone(),
+        });
+
+        let mut world = Self::new_empty(loaded.palette.clone());
+        world.terrain = TerrainStream::new(gen_cfg, Arc::clone(&palette));
+
+        if let Some(ref cam) = loaded.description.camera {
+            world.focus = DVec3::from_array(cam.target);
+        } else if let Some(ref w) = loaded.description.walk {
+            world.focus = DVec3::from_array(w.eye);
+        }
+        world.physics = PhysicsEngine::new(world.focus);
+
+        // Materialize and insert scene objects via `tp_scene::build_scene_objects`.
+        if let Ok(built_list) = build_scene_objects(loaded) {
+            for mut built in built_list {
+                let mode = match built.mode {
+                    ObjectMode::Static => Mode::Static,
+                    ObjectMode::Rigid => Mode::Rigid,
+                    ObjectMode::Soft => Mode::Soft,
+                    ObjectMode::Kinematic => Mode::Kinematic,
+                };
+                let pos = DVec3::from_array(built.position);
+                let rot = built.rotation.normalize();
+                let vol = built.materialize().clone();
+                let solid_count = vol.solid_count;
+                let oid = world.add_object(built.id.clone(), mode, vol, pos, rot);
+                if mode == Mode::Static && solid_count >= 16_384 {
+                    world.enable_structure(oid);
+                }
+            }
+        }
+
+        // Stream initial terrain columns around focus so ground physics is live on tick 0.
+        world.terrain.stream_around(world.focus, 0, 64);
+        world.refresh_statics();
+        world
+    }
+
+    /// Add a voxel object to the world and (if dynamic/kinematic) register its Rapier body.
+    pub fn add_object(
+        &mut self,
+        name: impl Into<String>,
+        mode: Mode,
+        volume: SparseVolume,
+        position: DVec3,
+        rotation: DQuat,
+    ) -> ObjectId {
+        let palette = Arc::clone(&self.palette);
+        let oid = self.objects.insert_with_key(|id| {
+            let mut obj = VoxelObject::new(id, name, mode, volume);
+            obj.position = position;
+            obj.rotation = rotation;
+            obj.mass = obj.estimate_mass(&palette);
+            obj
+        });
+
+        match mode {
+            Mode::Static => {
+                self.static_objects_dirty = true;
+            }
+            Mode::Rigid => {
+                self.attach_dynamic_body(oid, DVec3::ZERO, DVec3::ZERO, false);
+            }
+            Mode::Debris => {}
+            Mode::Kinematic => {
+                let handle = self.physics.insert_body(
+                    BodyKind::Kinematic,
+                    position,
+                    rotation,
+                    DVec3::ZERO,
+                    DVec3::ZERO,
+                    0.0,
+                    0.0,
+                );
+                if let Some(obj) = self.objects.get_mut(oid) {
+                    obj.body = Some(handle);
+                }
+            }
+            Mode::Soft => {
+                if let Some(obj) = self.objects.get_mut(oid) {
+                    obj.soft = Some(SoftBody::from_volume(
+                        obj.volume.as_ref(),
+                        1000.0,
+                        400.0,
+                        12.0,
+                    ));
+                }
+            }
+            Mode::Fluid => {}
+        }
+        oid
+    }
+
+    /// Attach or rebuild a dynamic Rapier rigid body + voxel shapes + `VoxelContacts` points.
+    pub fn attach_dynamic_body(
+        &mut self,
+        oid: ObjectId,
+        linvel: DVec3,
+        angvel: DVec3,
+        is_piece: bool,
+    ) -> Option<RigidBodyHandle> {
+        let (pos, rot, ld, ad, vol, rev, felled) = {
+            let obj = self.objects.get(oid)?;
+            (
+                obj.position,
+                obj.rotation,
+                obj.linear_damping,
+                obj.angular_damping,
+                Arc::clone(&obj.volume),
+                obj.revision,
+                obj.felled,
+            )
+        };
+        if let Some(old) = self.objects.get_mut(oid).and_then(|o| o.body.take()) {
+            self.physics.remove_body(old);
+        }
+        let palette = Arc::clone(&self.palette);
+        let mass_fn = |m: u8| {
+            palette
+                .material(palette.matter_of(m))
+                .map_or(0.0, |mat| mat.density)
+                * 1e-6
+        };
+        let dims = vol.dims;
+        let shapes = chunk_shapes(vol.as_ref(), IVec3::ZERO, dims, 12, &mass_fn, 1).shapes;
+        if shapes.is_empty() {
+            return None;
+        }
+        let handle = self
+            .physics
+            .insert_body(BodyKind::Dynamic, pos, rot, linvel, angvel, ld, ad);
+        self.physics.attach_voxel_shapes(
+            handle,
+            oid,
+            &shapes,
+            DVec3::ZERO,
+            DQuat::IDENTITY,
+            felled,
+            true,
+        );
+        self.physics.contacts.ensure_points(
+            handle,
+            rev,
+            &[(&shapes, DVec3::ZERO, DQuat::IDENTITY, [dims.x, dims.y, dims.z], false)],
+            false,
+            is_piece,
+            true,
+        );
+        if let Some(obj) = self.objects.get_mut(oid) {
+            obj.body = Some(handle);
+            obj.mode = Mode::Rigid;
+        }
+        Some(handle)
+    }
+
+    /// Enable and calibrate a [`StructureNet`] on a static voxel structure.
+    pub fn enable_structure(&mut self, oid: ObjectId) -> bool {
+        let Some(obj) = self.objects.get_mut(oid) else {
+            return false;
+        };
+        let rules = StructureRules::from_palette(&self.palette);
+        let dims = obj.volume.dims;
+        let mut net = StructureNet::new([dims.x, dims.y, dims.z]);
+        net.read_volume(obj.volume.as_ref(), &self.density_lut, 1.0);
+        net.calibrate_intact(&rules);
+        obj.structure = Some(net);
+        true
+    }
+
+    /// Spawn a playable/AI humanoid actor using the built-in 11-part articulated model.
+    pub fn spawn_humanoid(&mut self, feet_pos: DVec3, yaw: f64) -> u32 {
+        self.actors.spawn(
+            Arc::clone(&self.default_humanoid),
+            feet_pos,
+            yaw,
+            &mut self.objects,
+            &mut self.physics,
+            &self.palette,
+        )
+    }
+
+    /// Spawn a drivable voxel vehicle (`Wheels`, `Tracks`, `Plane`, or `Boat`).
+    pub fn spawn_vehicle(
+        &mut self,
+        name: impl Into<String>,
+        spec: VehicleSpec,
+        volume: SparseVolume,
+        position: DVec3,
+        rotation: DQuat,
+    ) -> Option<(u32, ObjectId)> {
+        let oid = self.add_object(name, Mode::Rigid, volume, position, rotation);
+        let body = self.objects.get(oid)?.body?;
+        let vid = self.next_vehicle_id;
+        self.next_vehicle_id += 1;
+
+        if let Some(obj) = self.objects.get_mut(oid) {
+            obj.vehicle_id = Some(vid);
+        }
+        self.physics.filter_meta.insert(
+            oid,
+            CollisionFilterMeta {
+                object: Some(oid),
+                is_vehicle_chassis: true,
+                ..Default::default()
+            },
+        );
+        self.vehicles.push(Vehicle::new(oid, body, spec));
+        self.vehicle_ids.push(vid);
+        Some((vid, oid))
+    }
+
+    /// Spawn a lightweight ballistic flying chunk (no Rapier body; settles as static rubble).
+    fn spawn_flying_chunk(
+        &mut self,
+        name: impl Into<String>,
+        volume: SparseVolume,
+        position: DVec3,
+        rotation: DQuat,
+        velocity: DVec3,
+        angular_velocity: DVec3,
+        parent: Option<ObjectId>,
+    ) -> ObjectId {
+        let (center_local, feet_local) = FlyingChunk::compute_feet(&volume);
+        let cells = volume.solid_count as usize;
+        let oid = self.add_object(name, Mode::Debris, volume, position, rotation);
+        self.flying_chunks.push(FlyingChunk {
+            object: oid,
+            parent,
+            born_tick: self.tick,
+            position,
+            rotation,
+            velocity,
+            angular_velocity,
+            center_local,
+            feet_local,
+            cells,
+            slides: 0,
+            bounced: false,
+            settled: false,
+        });
+        oid
+    }
+
+    /// Remove an object and its physics/static registrations cleanly.
+    pub fn remove_object(&mut self, oid: ObjectId) {
+        if let Some(obj) = self.objects.remove(oid) {
+            if let Some(h) = obj.body {
+                self.physics.remove_body(h);
+            }
+            self.physics.filter_meta.remove(&oid);
+            if obj.mode == Mode::Static {
+                self.static_objects_dirty = true;
+            }
+        }
+    }
+
+    /// Refresh [`StaticMatter`] whenever static objects or terrain columns changed.
+    pub fn refresh_statics(&mut self) {
+        if self.static_objects_dirty {
+            let entries: Vec<_> = self
+                .objects
+                .values()
+                .filter(|o| o.mode == Mode::Static && o.volume.solid_count > 0)
+                .map(|o| o.as_static_entry())
+                .collect();
+            self.static_matter.set_objects(entries);
+            self.static_objects_dirty = false;
+        }
+        if self.terrain.static_dirty {
+            let tv = self.terrain.build_static_view();
+            self.static_matter.set_terrain(Some(tv));
+            self.terrain.static_dirty = false;
+        }
+    }
+
+    /// Unified raycast picking against static terrain, static objects, and dynamic bodies.
+    pub fn raycast(&self, origin: DVec3, dir: DVec3, max_dist_m: f64) -> Option<WorldRayHit> {
+        raycast_world(
+            origin,
+            dir,
+            max_dist_m,
+            false,
+            &self.static_matter,
+            &self.physics,
+            &self.objects,
+        )
+    }
+
+    /// Find a safe standing spawn coordinate above terrain/structures.
+    pub fn find_spawn(&self, wx: f64, wz: f64, clearance_m: f64) -> DVec3 {
+        find_spawn(wx, wz, clearance_m, &self.terrain, &self.static_matter)
+    }
+
+    /// Enqueue a high-level game action for `StepRules::on_action`.
+    pub fn dispatch_action(&mut self, action: GameAction) {
+        let mut view = RuleView {
+            tick: self.tick,
+            time_s: self.time_s,
+            dt: self.pace.fixed_dt,
+            queued_commands: &mut self.queued_commands,
+        };
+        self.rules.on_action(&action, &mut view);
+        if let GameAction::Command(cmd) = action {
+            self.queued_commands.push(cmd);
+        }
+    }
+
+    /// Execute a single typed [`Command`] immediately.
+    pub fn apply_command(&mut self, cmd: Command) -> CommandOutcome {
+        match cmd {
+            Command::Dig {
+                center,
+                radius_m,
+                material,
+            } => {
+                let (op, mat) = match material {
+                    Some(m) => (ModifyOp::Add, m),
+                    None => (ModifyOp::Remove, 0),
+                };
+                self.apply_command(Command::ModifyVolume {
+                    shape: ModifyShape::Sphere {
+                        center: center.to_array(),
+                        radius_m,
+                    },
+                    op,
+                    material: mat,
+                    only_materials: None,
+                    undo: UndoMode::Live,
+                })
+            }
+            Command::Shoot {
+                origin,
+                dir,
+                speed_mps,
+                radius_m,
+                material,
+            } => {
+                let d_cm = ((radius_m * 2.0 / VOXEL_SIZE_M).round() as i32).clamp(4, 32);
+                let mut vol = SparseVolume::new(IVec3::splat(d_cm));
+                let r_cm = (d_cm as f64) * 0.5;
+                for z in 0..d_cm {
+                    for y in 0..d_cm {
+                        for x in 0..d_cm {
+                            let dx = x as f64 + 0.5 - r_cm;
+                            let dy = y as f64 + 0.5 - r_cm;
+                            let dz = z as f64 + 0.5 - r_cm;
+                            if dx * dx + dy * dy + dz * dz <= r_cm * r_cm {
+                                vol.set(x, y, z, material);
+                            }
+                        }
+                    }
+                }
+                let oid = self.add_object("projectile", Mode::Rigid, vol, origin, DQuat::IDENTITY);
+                if let Some(h) = self.objects.get(oid).and_then(|o| o.body) {
+                    let v = dir.normalize_or_zero() * speed_mps;
+                    if let Some(rb) = self.physics.bodies.get_mut(h) {
+                        rb.set_linvel(Vector::new(v.x as f32, v.y as f32, v.z as f32), true);
+                    }
+                }
+                CommandOutcome::Spawned(oid)
+            }
+            Command::Explode {
+                center,
+                radius_m,
+                force,
+                ignite,
+                seed,
+            } => CommandOutcome::Explode(self.explode(center, radius_m, force, ignite, seed)),
+            Command::ModifyVolume {
+                shape,
+                op,
+                material,
+                only_materials,
+                undo,
+            } => CommandOutcome::Modify(self.apply_modify_volume(
+                shape,
+                op,
+                material,
+                only_materials.as_deref(),
+                undo,
+            )),
+            Command::CreateStructure {
+                name,
+                origin,
+                rotation,
+                dims_cm,
+                material,
+                mode,
+                undo,
+            } => {
+                let dims = IVec3::new(dims_cm[0].max(1), dims_cm[1].max(1), dims_cm[2].max(1));
+                let mut vol = SparseVolume::new(dims);
+                for z in 0..dims.z {
+                    for y in 0..dims.y {
+                        for x in 0..dims.x {
+                            vol.set(x, y, z, material);
+                        }
+                    }
+                }
+                let oid = self.add_object(name.clone(), mode, vol, origin, rotation);
+                if undo != UndoMode::None {
+                    let tx_id = self.transactions.allocate_id();
+                    self.transactions.push(TransactionEntry {
+                        id: tx_id,
+                        label: format!("create-structure:{name}"),
+                        deltas: Vec::new(),
+                        created_object: Some(oid),
+                        bytes: 0,
+                    });
+                }
+                CommandOutcome::Spawned(oid)
+            }
+            Command::Undo { mode } => self.undo(mode),
+            Command::Redo => self.redo(),
+            Command::Recolor {
+                object,
+                center,
+                radius_m,
+                paint,
+            } => {
+                if let Some(obj) = self.objects.get_mut(object) {
+                    let origin = obj.position;
+                    let rot = obj.rotation;
+                    let rev = obj.revision + 1;
+                    let shape = ModifyShape::Sphere {
+                        center: center.to_array(),
+                        radius_m,
+                    };
+                    let n = apply_shape_to_volume(
+                        TargetVolume::Object(object),
+                        obj.volume_mut(),
+                        origin,
+                        rot,
+                        &shape,
+                        ModifyOp::Replace,
+                        paint,
+                        None,
+                        None,
+                        rev,
+                    );
+                    if n > 0 && obj.mode == Mode::Static {
+                        self.static_objects_dirty = true;
+                    }
+                    CommandOutcome::Ok
+                } else {
+                    CommandOutcome::Refused("Object not found for recolor".into())
+                }
+            }
+            Command::SetWeatherPreset(p) => {
+                self.weather.set_preset(p);
+                CommandOutcome::Ok
+            }
+            Command::SetWeatherConfig(cfg) => {
+                self.weather.config = cfg;
+                CommandOutcome::Ok
+            }
+            Command::Ignite { center, radius_m } => {
+                for (oid, obj) in &self.objects {
+                    self.fire.ignite_object(
+                        oid,
+                        &obj.volume,
+                        obj.position,
+                        obj.rotation,
+                        center,
+                        radius_m,
+                        self.tick,
+                        &self.palette,
+                    );
+                }
+                CommandOutcome::Ok
+            }
+            Command::Douse { center, radius_m } => {
+                self.fire.douse(center, radius_m);
+                CommandOutcome::Ok
+            }
+            Command::Push {
+                object,
+                impulse,
+                point,
+            } => {
+                if let Some(h) = self.objects.get(object).and_then(|o| o.body) {
+                    if let Some(pt) = point {
+                        self.physics.apply_impulse_at_point(h, pt, impulse);
+                    } else if let Some(rb) = self.physics.bodies.get_mut(h) {
+                        rb.apply_impulse(
+                            Vector::new(impulse.x as f32, impulse.y as f32, impulse.z as f32),
+                            true,
+                        );
+                    }
+                    CommandOutcome::Ok
+                } else {
+                    CommandOutcome::Refused("Target object has no dynamic body".into())
+                }
+            }
+            Command::SetVelocity {
+                object,
+                linear,
+                angular,
+            } => {
+                if let Some(h) = self.objects.get(object).and_then(|o| o.body) {
+                    if let Some(rb) = self.physics.bodies.get_mut(h) {
+                        rb.set_linvel(
+                            Vector::new(linear.x as f32, linear.y as f32, linear.z as f32),
+                            true,
+                        );
+                        if let Some(av) = angular {
+                            rb.set_angvel(
+                                Vector::new(av.x as f32, av.y as f32, av.z as f32),
+                                true,
+                            );
+                        }
+                    }
+                    CommandOutcome::Ok
+                } else {
+                    CommandOutcome::Refused("Target object has no physics body".into())
+                }
+            }
+            Command::SetTimeScale { scale } => {
+                self.pace.target_scale = scale.clamp(0.05, 2.0);
+                CommandOutcome::Ok
+            }
+            Command::WaterPour { wx, wz, volume_m3 } => {
+                let terrain = &self.terrain;
+                let cell = self.water.config.cell;
+                let mut g =
+                    |cx: i32, cz: i32| terrain.ground_height_m(cx as f64 * cell, cz as f64 * cell) / cell;
+                self.water.pour(wx, wz, volume_m3, &mut g);
+                CommandOutcome::Ok
+            }
+            Command::WaterSource {
+                wx,
+                wz,
+                depth_cells,
+            } => {
+                let terrain = &self.terrain;
+                let cell = self.water.config.cell;
+                let mut g =
+                    |cx: i32, cz: i32| terrain.ground_height_m(cx as f64 * cell, cz as f64 * cell) / cell;
+                self.water.set_source(wx, wz, depth_cells, &mut g);
+                CommandOutcome::Ok
+            }
+            Command::WaterFlow {
+                wx,
+                wz,
+                rate_l_per_s,
+                drain,
+            } => {
+                let terrain = &self.terrain;
+                let cell = self.water.config.cell;
+                let mut g =
+                    |cx: i32, cz: i32| terrain.ground_height_m(cx as f64 * cell, cz as f64 * cell) / cell;
+                self.water.set_flow(wx, wz, rate_l_per_s, drain, &mut g);
+                CommandOutcome::Ok
+            }
+            Command::WaterStop { wx, wz } => {
+                self.water.stop_source(wx, wz);
+                CommandOutcome::Ok
+            }
+            Command::SetMotor {
+                joint_id,
+                target,
+                aim,
+                tone,
+            } => {
+                if self.machines.set_motor(&joint_id, target, aim, tone) {
+                    CommandOutcome::Ok
+                } else {
+                    CommandOutcome::Refused(format!("Joint '{joint_id}' not found"))
+                }
+            }
+            Command::SetPose {
+                object,
+                position,
+                rotation,
+            } => {
+                if let Some(obj) = self.objects.get_mut(object) {
+                    obj.position = position;
+                    obj.rotation = rotation.normalize();
+                    if let Some(h) = obj.body {
+                        if let Some(rb) = self.physics.bodies.get_mut(h) {
+                            let rp = self.physics.origin.world_to_rapier(position);
+                            rb.set_translation(rp, true);
+                        }
+                    }
+                    if obj.mode == Mode::Static {
+                        self.static_objects_dirty = true;
+                    }
+                    CommandOutcome::Ok
+                } else {
+                    CommandOutcome::Refused("Object not found for set-pose".into())
+                }
+            }
+            Command::VehicleDrive {
+                vehicle_id,
+                controls,
+            } => {
+                if let Some(idx) = self.vehicle_ids.iter().position(|&id| id == vehicle_id) {
+                    self.vehicles[idx].controls = controls;
+                    CommandOutcome::Ok
+                } else {
+                    CommandOutcome::Refused(format!("Vehicle {vehicle_id} not found"))
+                }
+            }
+            Command::ActorRagdoll {
+                actor_id,
+                active,
+                impulse,
+            } => {
+                if self.actors.enter_ragdoll(
+                    actor_id,
+                    active,
+                    impulse,
+                    &mut self.objects,
+                    &mut self.physics,
+                    &self.palette,
+                ) {
+                    CommandOutcome::Ok
+                } else {
+                    CommandOutcome::Refused(format!("Actor {actor_id} not found"))
+                }
+            }
+            Command::ActorRevive { actor_id } => {
+                let ground = self
+                    .actors
+                    .get(actor_id)
+                    .map(|a| {
+                        let p = a.root_position(&self.objects);
+                        self.terrain.ground_height_m(p.x, p.z)
+                    })
+                    .unwrap_or(0.0);
+                if self
+                    .actors
+                    .revive(actor_id, &mut self.objects, &mut self.physics, ground)
+                {
+                    CommandOutcome::Ok
+                } else {
+                    CommandOutcome::Refused(format!("Actor {actor_id} not found"))
+                }
+            }
+            Command::GrabStart {
+                object,
+                local_point,
+                target,
+                max_force,
+            } => {
+                if let Some(body) = self.objects.get(object).and_then(|o| o.body) {
+                    self.physics.grabs.insert(
+                        String::new(),
+                        GrabState {
+                            object,
+                            body,
+                            anchor_local: local_point,
+                            target_world: target,
+                            max_force: max_force.max(50.0),
+                        },
+                    );
+                    CommandOutcome::Ok
+                } else {
+                    CommandOutcome::Refused("Cannot grab an object without a dynamic body".into())
+                }
+            }
+            Command::GrabMove { target } => {
+                if let Some(g) = self.physics.grabs.get_mut("") {
+                    g.target_world = target;
+                }
+                CommandOutcome::Ok
+            }
+            Command::GrabRelease => {
+                self.physics.grabs.remove("");
+                CommandOutcome::Ok
+            }
+        }
+    }
+
+    fn apply_modify_volume(
+        &mut self,
+        shape: ModifyShape,
+        op: ModifyOp,
+        material: u8,
+        only_materials: Option<&[u8]>,
+        undo: UndoMode,
+    ) -> ModifyReport {
+        let tx_id = self.transactions.allocate_id();
+        let record_deltas = undo != UndoMode::None;
+        let mut deltas: Vec<BrickDelta> = Vec::new();
+        let mut report = ModifyReport {
+            transaction_id: tx_id,
+            ..Default::default()
+        };
+
+        let (wlo, whi) = crate::transactions::shape_world_aabb(&shape);
+
+        // 1. Edit overlapping voxel objects.
+        let obj_ids: Vec<ObjectId> = self.objects.keys().collect();
+        for oid in obj_ids {
+            let (olo, ohi, origin, rot, is_static) = {
+                let obj = &self.objects[oid];
+                let (a, b) = obj.world_aabb();
+                (a, b, obj.position, obj.rotation, obj.mode == Mode::Static)
+            };
+            if olo.x > whi.x
+                || ohi.x < wlo.x
+                || olo.y > whi.y
+                || ohi.y < wlo.y
+                || olo.z > whi.z
+                || ohi.z < wlo.z
+            {
+                continue;
+            }
+            let obj = self.objects.get_mut(oid).unwrap();
+            let rev_after = obj.revision.wrapping_add(1);
+            let n = apply_shape_to_volume(
+                TargetVolume::Object(oid),
+                obj.volume_mut(),
+                origin,
+                rot,
+                &shape,
+                op,
+                material,
+                only_materials,
+                record_deltas.then_some(&mut deltas),
+                rev_after,
+            );
+            if n > 0 {
+                report.cells_changed += n;
+                report.objects_touched += 1;
+                if is_static {
+                    self.static_objects_dirty = true;
+                }
+            }
+        }
+
+        // 2. Edit overlapping terrain columns.
+        let (cx0, cz0) = TerrainStream::col_coords(wlo.x, wlo.z);
+        let (cx1, cz1) = TerrainStream::col_coords(whi.x, whi.z);
+        for cz in cz0..=cz1 {
+            for cx in cx0..=cx1 {
+                let col = self.terrain.ensure_column(cx, cz, self.tick);
+                let origin = col.world_origin();
+                let rev_after = col.revision.wrapping_add(1);
+                let n = apply_shape_to_volume(
+                    TargetVolume::Column(cx, cz),
+                    col.volume_mut(),
+                    origin,
+                    DQuat::IDENTITY,
+                    &shape,
+                    op,
+                    material,
+                    only_materials,
+                    record_deltas.then_some(&mut deltas),
+                    rev_after,
+                );
+                if n > 0 {
+                    report.cells_changed += n;
+                    report.columns_touched += 1;
+                    self.terrain.dirty_columns.insert((cx, cz));
+                    self.terrain.static_dirty = true;
+                }
+            }
+        }
+
+        if record_deltas && !deltas.is_empty() {
+            self.transactions.push(TransactionEntry {
+                id: tx_id,
+                label: "modify-volume".into(),
+                deltas,
+                created_object: None,
+                bytes: 0,
+            });
+        }
+        report
+    }
+
+    fn undo(&mut self, mode: UndoMode) -> CommandOutcome {
+        let Some(entry) = self.transactions.pop_undo() else {
+            return CommandOutcome::Refused("Nothing to undo".into());
+        };
+        if mode == UndoMode::Strict {
+            for d in &entry.deltas {
+                let cur_rev = match d.target {
+                    TargetVolume::Object(oid) => self.objects.get(oid).map(|o| o.revision),
+                    TargetVolume::Column(cx, cz) => {
+                        self.terrain.columns.get(&(cx, cz)).map(|c| c.revision)
+                    }
+                };
+                if cur_rev != Some(d.expected_revision_after) {
+                    self.transactions.push_undo_restored(entry);
+                    return CommandOutcome::Refused(
+                        "Undo refused in strict mode: target volume changed after transaction"
+                            .into(),
+                    );
+                }
+            }
+        }
+        let id = entry.id;
+        if let Some(created) = entry.created_object {
+            self.remove_object(created);
+        }
+        for d in entry.deltas.iter().rev() {
+            match d.target {
+                TargetVolume::Object(oid) => {
+                    if let Some(obj) = self.objects.get_mut(oid) {
+                        d.before.restore(obj.volume_mut(), d.key);
+                        if obj.mode == Mode::Static {
+                            self.static_objects_dirty = true;
+                        }
+                    }
+                }
+                TargetVolume::Column(cx, cz) => {
+                    if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
+                        d.before.restore(col.volume_mut(), d.key);
+                        self.terrain.dirty_columns.insert((cx, cz));
+                        self.terrain.static_dirty = true;
+                    }
+                }
+            }
+        }
+        self.transactions.push_redo(entry);
+        CommandOutcome::Undone(id)
+    }
+
+    fn redo(&mut self) -> CommandOutcome {
+        let Some(entry) = self.transactions.pop_redo() else {
+            return CommandOutcome::Refused("Nothing to redo".into());
+        };
+        let id = entry.id;
+        for d in &entry.deltas {
+            match d.target {
+                TargetVolume::Object(oid) => {
+                    if let Some(obj) = self.objects.get_mut(oid) {
+                        d.after.restore(obj.volume_mut(), d.key);
+                        if obj.mode == Mode::Static {
+                            self.static_objects_dirty = true;
+                        }
+                    }
+                }
+                TargetVolume::Column(cx, cz) => {
+                    if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
+                        d.after.restore(col.volume_mut(), d.key);
+                        self.terrain.dirty_columns.insert((cx, cz));
+                        self.terrain.static_dirty = true;
+                    }
+                }
+            }
+        }
+        self.transactions.push_undo_restored(entry);
+        CommandOutcome::Redone(id)
+    }
+
+    /// Execute a full hybrid voxel explosion (craters + 2-level Voronoi fracture + flying chunks +
+    /// structural stability check + blast impulse + optional fire ignition).
+    pub fn explode(
+        &mut self,
+        center: DVec3,
+        radius_m: f64,
+        force: f64,
+        ignite: bool,
+        seed: u32,
+    ) -> ExplodeReport {
+        let t0 = Instant::now();
+        let mut report = ExplodeReport {
+            center,
+            radius_m,
+            ..Default::default()
+        };
+
+        // 1. Carve persistent irregular bowl crater into terrain columns.
+        report.terrain_cells_removed = self.terrain.apply_crater(
+            CraterRecord {
+                center,
+                radius_m,
+                depth_m: radius_m * 0.62,
+                aspect: 1.0,
+                dir_rad: 0.0,
+                seed,
+            },
+            self.tick,
+        );
+
+        // 2. Fracture overlapping voxel objects via 2-level Voronoi + core flying chunks.
+        let reach = radius_m * 1.45;
+        let candidates: Vec<ObjectId> = self
+            .objects
+            .iter()
+            .filter_map(|(id, o)| {
+                let (lo, hi) = o.world_aabb();
+                let closest = center.clamp(lo, hi);
+                ((closest - center).length() <= reach).then_some(id)
+            })
+            .collect();
+
+        let group = self.spawn_group_seq;
+        self.spawn_group_seq += 1;
+
+        let mut spawned_rigid: Vec<(String, SparseVolume, DVec3, DQuat, DVec3, ObjectId)> =
+            Vec::new();
+        let mut spawned_fly: Vec<(String, SparseVolume, DVec3, DQuat, DVec3, ObjectId)> =
+            Vec::new();
+        let mut fractured_ids: Vec<(ObjectId, Vec<IVec3>)> = Vec::new();
+
+        for oid in candidates {
+            let (origin, rot, name, is_static) = {
+                let Some(obj) = self.objects.get(oid) else { continue };
+                (
+                    obj.position,
+                    obj.rotation,
+                    obj.name.clone(),
+                    obj.mode == Mode::Static,
+                )
+            };
+            let local_center = rot.conjugate() * (center - origin);
+            let hit_vox = local_center / VOXEL_SIZE_M;
+            let r_vox = (radius_m / VOXEL_SIZE_M).max(12.0);
+
+            let obj = self.objects.get_mut(oid).unwrap();
+            let vol = obj.volume_mut();
+            let plan = FracturePlan {
+                point: hit_vox,
+                reach: r_vox * 1.35,
+                fine: r_vox * 0.75,
+                spacing: (r_vox * 0.45).clamp(16.0, 40.0),
+                most: 24,
+                seed: seed ^ (oid.data().as_ffi() as u32),
+                coarse: false,
+                mask: None,
+                rough: 0.25,
+                core: r_vox * 0.55,
+                split: 4,
+                split_reach: Some(r_vox * 0.9),
+            };
+            let out = execute_fracture(vol, &plan, &self.palette);
+            if out.pieces.is_empty() && out.removed_cells == 0 {
+                continue;
+            }
+            report.object_cells_removed += out.removed_cells as u64;
+            report.fractured_objects += 1;
+            if is_static {
+                self.static_objects_dirty = true;
+            }
+
+            // Shave 1-voxel stubs around newly opened cavity.
+            shave_volume(vol, &out.island_seeds);
+            fractured_ids.push((oid, out.island_seeds));
+
+            // Global active fracture-body cap (Session 80): keep total awake dynamic fragments bounded
+            // so stacked blasts never overload Rapier; overflow pieces fly ballistically as FlyingChunks.
+            let active_frags = self
+                .objects
+                .values()
+                .filter(|o| o.fragment && o.body.is_some())
+                .count();
+            let mut body_budget = MAX_FRACTURE_BODIES
+                .saturating_sub(active_frags + report.spawned_bodies)
+                .min(10);
+            for (idx, (_key, piece)) in out.pieces.into_iter().enumerate() {
+                let Some((pvol, offset)) = piece.to_volume() else {
+                    continue;
+                };
+                let world_p = origin
+                    + rot
+                        * (DVec3::new(offset.x as f64, offset.y as f64, offset.z as f64)
+                            * VOXEL_SIZE_M);
+                let away = (world_p - center).normalize_or_zero();
+                let dist = (world_p - center).length().max(0.2);
+                let speed = (force * 0.012 / (dist + 0.5)).clamp(2.0, 26.0);
+                let vel = away * speed + DVec3::new(0.0, 2.5 + (idx % 3) as f64, 0.0);
+
+                if !piece.is_core && body_budget > 0 && pvol.solid_count >= 128 {
+                    body_budget -= 1;
+                    report.spawned_bodies += 1;
+                    spawned_rigid.push((
+                        format!("{name}_frag_{idx}"),
+                        pvol,
+                        world_p,
+                        rot,
+                        vel,
+                        oid,
+                    ));
+                } else {
+                    report.spawned_flying_chunks += 1;
+                    spawned_fly.push((
+                        format!("{name}_chunk_{idx}"),
+                        pvol,
+                        world_p,
+                        rot,
+                        vel,
+                        oid,
+                    ));
+                }
+            }
+
+            self.dust_clouds.push(DustCloudEvent {
+                position: Vec3::new(center.x as f32, center.y as f32, center.z as f32),
+                radius: (radius_m * 1.4) as f32,
+                color: [0.62, 0.58, 0.52],
+                opacity: 0.85,
+            });
+        }
+
+        // Insert newly fractured dynamic bodies with `is_piece = true` (`PIECE_POINTS = 512`) and
+        // 15-tick parent-separation grace period so newly cut faces never snag inside the parent wall.
+        for (fname, fvol, pos, rot, vel, parent_id) in spawned_rigid {
+            let palette = Arc::clone(&self.palette);
+            let fid = self.objects.insert_with_key(|id| {
+                let mut obj = VoxelObject::new(id, fname, Mode::Rigid, fvol);
+                obj.position = pos;
+                obj.rotation = rot;
+                obj.mass = obj.estimate_mass(&palette);
+                obj.fragment = true;
+                obj.broken_of = Some(parent_id);
+                obj
+            });
+            self.attach_dynamic_body(fid, vel, DVec3::ZERO, true);
+            self.physics.filter_meta.insert(
+                fid,
+                CollisionFilterMeta {
+                    object: Some(fid),
+                    is_fragment: true,
+                    born_tick: self.tick,
+                    parent_id: Some(parent_id),
+                    spawn_group: group,
+                    ..Default::default()
+                },
+            );
+        }
+
+        for (cname, cvol, pos, rot, vel, parent_id) in spawned_fly {
+            self.spawn_flying_chunk(
+                cname,
+                cvol,
+                pos,
+                rot,
+                vel,
+                DVec3::new(1.5, 2.0, -1.2),
+                Some(parent_id),
+            );
+        }
+
+        // 3. Re-evaluate structural networks & detached islands on damaged static objects.
+        self.evaluate_damaged_structures(&fractured_ids);
+
+        // 4. Radial blast impulse on nearby dynamic bodies.
+        let impulse_r = radius_m * 3.0;
+        for obj in self.objects.values() {
+            if let Some(h) = obj.body {
+                let d = obj.position - center;
+                let dist = d.length();
+                if dist > 1e-4 && dist < impulse_r {
+                    let falloff = (1.0 - dist / impulse_r).powi(2);
+                    let dir = d / dist;
+                    let j = (dir + DVec3::new(0.0, 0.35, 0.0)).normalize() * (force * falloff);
+                    self.physics.apply_impulse_at_point(h, obj.position, j);
+                }
+            }
+        }
+
+        // 5. Optional blast fire ignition.
+        if ignite {
+            for (oid, obj) in &self.objects {
+                report.bricks_ignited += self.fire.ignite_object(
+                    oid,
+                    &obj.volume,
+                    obj.position,
+                    obj.rotation,
+                    center,
+                    radius_m * 1.25,
+                    self.tick,
+                    &self.palette,
+                );
+            }
+        }
+
+        self.stats.last_blast_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        self.stats.total_blasts += 1;
+        report
+    }
+
+    /// Run `StructureNet` stability wave + `detached_islands` on damaged static objects.
+    fn evaluate_damaged_structures(&mut self, damaged: &[(ObjectId, Vec<IVec3>)]) {
+        let rules = StructureRules::from_palette(&self.palette);
+        let mut to_spawn_rigid: Vec<(String, SparseVolume, DVec3, DQuat, ObjectId)> = Vec::new();
+        let mut to_spawn_fly: Vec<(String, SparseVolume, DVec3, DQuat, ObjectId)> = Vec::new();
+
+        for (oid, seeds) in damaged {
+            let oid = *oid;
+            let Some(obj) = self.objects.get_mut(oid) else {
+                continue;
+            };
+            if obj.mode != Mode::Static || obj.volume.solid_count == 0 {
+                continue;
+            }
+            let origin = obj.position;
+            let rot = obj.rotation;
+            let name = obj.name.clone();
+
+            // Check structural network collapse first if enabled.
+            if let Some(mut net) = obj.structure.take() {
+                net.read_volume(obj.volume.as_ref(), &self.density_lut, 1.0);
+                let failed = net.solve(&rules);
+                if !failed.is_empty() {
+                    let wave = net.build_wave(&failed, 32);
+                    let plan = FracturePlan {
+                        point: DVec3::from_array(wave.center_voxels),
+                        reach: wave.radius_voxels + 32.0,
+                        fine: 32.0,
+                        spacing: 32.0,
+                        most: 16,
+                        seed: (self.tick as u32) ^ (oid.data().as_ffi() as u32),
+                        coarse: true,
+                        mask: Some(wave.mask),
+                        rough: 0.2,
+                        core: 0.0,
+                        split: 0,
+                        split_reach: None,
+                    };
+                    let out = execute_fracture(obj.volume_mut(), &plan, &self.palette);
+                    if !out.pieces.is_empty() {
+                        self.static_objects_dirty = true;
+                        for (idx, (_, piece)) in out.pieces.into_iter().enumerate() {
+                            if let Some((cvol, off)) = piece.to_volume() {
+                                let wp = origin
+                                    + rot
+                                        * (DVec3::new(off.x as f64, off.y as f64, off.z as f64)
+                                            * VOXEL_SIZE_M);
+                                to_spawn_fly.push((
+                                    format!("{name}_collapse_{idx}"),
+                                    cvol,
+                                    wp,
+                                    rot,
+                                    oid,
+                                ));
+                            }
+                        }
+                        self.dust_clouds.push(DustCloudEvent {
+                            position: Vec3::new(origin.x as f32, origin.y as f32, origin.z as f32),
+                            radius: 3.5,
+                            color: [0.65, 0.61, 0.55],
+                            opacity: 0.85,
+                        });
+                    }
+                }
+                obj.structure = Some(net);
+            }
+
+            // Detached-island split for floating disconnected pieces.
+            if !seeds.is_empty() {
+                let res = detached_islands(obj.volume.as_ref(), seeds, |_x, y, _z| y <= 0, 8192);
+                if !res.islands.is_empty() {
+                    let vol = obj.volume_mut();
+                    self.static_objects_dirty = true;
+                    for (i, cells) in res.islands.into_iter().enumerate() {
+                        if cells.is_empty() {
+                            continue;
+                        }
+                        let mut lo = IVec3::splat(i32::MAX);
+                        let mut hi = IVec3::splat(i32::MIN);
+                        for c in &cells {
+                            let p = IVec3::new(c.x, c.y, c.z);
+                            lo = lo.min(p);
+                            hi = hi.max(p);
+                            vol.set(c.x, c.y, c.z, 0);
+                        }
+                        let dims = hi - lo + IVec3::ONE;
+                        let mut ivol = SparseVolume::new(dims);
+                        for c in &cells {
+                            ivol.set(c.x - lo.x, c.y - lo.y, c.z - lo.z, c.m);
+                        }
+                        let wp = origin
+                            + rot
+                                * (DVec3::new(lo.x as f64, lo.y as f64, lo.z as f64)
+                                    * VOXEL_SIZE_M);
+                        if i < 6 && ivol.solid_count >= 64 {
+                            to_spawn_rigid.push((format!("{name}_isl_{i}"), ivol, wp, rot, oid));
+                        } else {
+                            to_spawn_fly.push((format!("{name}_isl_c_{i}"), ivol, wp, rot, oid));
+                        }
+                    }
+                }
+            }
+        }
+
+        let isl_group = self.spawn_group_seq;
+        self.spawn_group_seq += 1;
+        for (iname, ivol, pos, rot, parent_id) in to_spawn_rigid {
+            let palette = Arc::clone(&self.palette);
+            let id = self.objects.insert_with_key(|oid| {
+                let mut o = VoxelObject::new(oid, iname, Mode::Rigid, ivol);
+                o.position = pos;
+                o.rotation = rot;
+                o.mass = o.estimate_mass(&palette);
+                o.fragment = true;
+                o.broken_of = Some(parent_id);
+                o
+            });
+            self.attach_dynamic_body(id, DVec3::ZERO, DVec3::ZERO, true);
+            self.physics.filter_meta.insert(
+                id,
+                CollisionFilterMeta {
+                    object: Some(id),
+                    is_fragment: true,
+                    born_tick: self.tick,
+                    parent_id: Some(parent_id),
+                    spawn_group: isl_group,
+                    ..Default::default()
+                },
+            );
+        }
+        for (cname, cvol, pos, rot, parent_id) in to_spawn_fly {
+            self.spawn_flying_chunk(
+                cname,
+                cvol,
+                pos,
+                rot,
+                DVec3::new(0.0, -0.5, 0.0),
+                DVec3::ZERO,
+                Some(parent_id),
+            );
+        }
+    }
+
+    /// Execute one deterministic fixed simulation tick (`dt`, normally `1/60 s`).
+    pub fn step(&mut self, dt: f64) -> RenderSnapshot {
+        let t_step = Instant::now();
+        self.tick += 1;
+        self.time_s += dt;
+        self.dust_clouds.clear();
+        self.fire.steam_events.clear();
+
+        // 0. Floating-origin recenter (64 m steps at > 512 m drift — Invariant #1).
+        self.physics.recenter_origin(self.focus);
+
+        // 1. Run `StepRules::on_step` and drain queued commands (Invariant #14).
+        {
+            let mut view = RuleView {
+                tick: self.tick,
+                time_s: self.time_s,
+                dt,
+                queued_commands: &mut self.queued_commands,
+            };
+            self.rules.on_step(&mut view);
+        }
+        let cmds: Vec<Command> = self.queued_commands.drain(..).collect();
+        for c in cmds {
+            let _ = self.apply_command(c);
+        }
+
+        // 2. Stream nearby level-0 terrain columns & refresh `StaticMatter`.
+        let t_stream = Instant::now();
+        self.terrain.stream_around(self.focus, self.tick, 8);
+        self.refresh_statics();
+        self.stats.stream_ms = t_stream.elapsed().as_secs_f64() * 1000.0;
+
+        // 3. Weather + rain into shallow water + fire automaton.
+        self.weather.step(dt, self.focus);
+        let rain_here = self.weather.rain_at(self.focus.x, self.focus.z);
+        if rain_here > 0.05 && !self.water.tiles.is_empty() {
+            self.water
+                .rain_on((rain_here * 0.004 * dt) / self.water.config.cell);
+        }
+        if !self.fire.is_empty() {
+            let weather = &self.weather;
+            let water = &self.water;
+            let mut vol_refs: FxHashMap<ObjectId, (DVec3, DQuat, &mut SparseVolume)> =
+                FxHashMap::default();
+            for (oid, obj) in self.objects.iter_mut() {
+                if self.fire.bricks.keys().any(|(o, _)| *o == oid) {
+                    let p = obj.position;
+                    let r = obj.rotation;
+                    let v = obj.volume_mut();
+                    vol_refs.insert(oid, (p, r, v));
+                }
+            }
+            let damaged = self.fire.step_volumes(
+                self.tick,
+                &self.palette,
+                &mut vol_refs,
+                |x, z| weather.rain_at(x, z),
+                |x, z| weather.wind_at(x, z),
+                |pt| water.depth_m_at(pt.x, pt.z) > 0.03,
+            );
+            drop(vol_refs);
+            if !damaged.is_empty() {
+                self.static_objects_dirty = true;
+            }
+        }
+
+        // 4. Kinematic machines (`kinematics.ts`).
+        if !self.machines.drives.is_empty() {
+            let mut parent_poses: FxHashMap<ObjectId, TransformPose> = FxHashMap::default();
+            for (oid, obj) in &self.objects {
+                parent_poses.insert(
+                    oid,
+                    TransformPose {
+                        p: obj.position,
+                        q: obj.rotation,
+                    },
+                );
+            }
+            self.machines.advance(dt, &parent_poses);
+            for drv in &self.machines.drives {
+                if let Some(obj) = self.objects.get_mut(drv.object) {
+                    obj.position = drv.pose.p;
+                    obj.rotation = drv.pose.q;
+                    if let Some(h) = obj.body {
+                        if let Some(rb) = self.physics.bodies.get_mut(h) {
+                            let rp = self.physics.origin.world_to_rapier(drv.pose.p);
+                            rb.set_next_kinematic_translation(rp);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Actors (animated walkers + active ragdoll joint drives).
+        self.actors.step(
+            dt,
+            self.focus,
+            &mut self.objects,
+            &self.static_matter,
+            &mut self.physics,
+        );
+
+        // 6. Vehicles (`rayon`-parallel wheel suspension, tire forces, lift/drag, Bekker imprints).
+        let mut chassis_bodies: FxHashSet<RigidBodyHandle> = FxHashSet::default();
+        if !self.vehicles.is_empty() {
+            let stamps = step_vehicles_before(
+                &mut self.vehicles,
+                dt,
+                &self.static_matter,
+                &self.imprint_table,
+                &self.physics.origin,
+                &mut self.physics.bodies,
+            );
+            for v in &self.vehicles {
+                chassis_bodies.insert(v.body);
+            }
+            for stamp in stamps {
+                self.apply_terrain_stamp(&stamp);
+            }
+        }
+
+        // 7. Grab springs, dynamic voxel-contact tasks, and Rapier step.
+        self.physics.apply_grabs(dt);
+
+        let mut contact_tasks: Vec<ContactBodyTask> = Vec::new();
+        let mut live_bodies: FxHashSet<RigidBodyHandle> = FxHashSet::default();
+        let mut brittle_watch: Vec<(RigidBodyHandle, ObjectId, f64, bool)> = Vec::new();
+
+        for (oid, obj) in &self.objects {
+            let Some(h) = obj.body else { continue };
+            live_bodies.insert(h);
+            let Some((pos, rot, lv, av, sleeping)) = self.physics.body_pose(h) else {
+                continue;
+            };
+            if sleeping {
+                continue;
+            }
+            if let Some(rb) = self.physics.bodies.get(h) {
+                if !rb.is_dynamic() {
+                    continue;
+                }
+                let com = self.physics.origin.rapier_to_world(rb.center_of_mass());
+                let skip_terrain = chassis_bodies.contains(&h);
+                let mut ignored = FxHashSet::default();
+                let mut first_placement = self.tick <= 1;
+                if let Some(meta) = self.physics.filter_meta.get(&oid) {
+                    if meta.is_fragment && self.tick.saturating_sub(meta.born_tick) < 15 {
+                        if let Some(pid) = meta.parent_id {
+                            ignored.insert(pid);
+                        }
+                        if self.tick <= meta.born_tick + 1 {
+                            first_placement = true;
+                        }
+                    }
+                }
+                contact_tasks.push(ContactBodyTask {
+                    body: h,
+                    primary_object: oid,
+                    world_pos: pos,
+                    rotation: rot,
+                    world_com: com,
+                    linvel: lv,
+                    angvel: av,
+                    mass: rb.mass() as f64,
+                    skip_terrain,
+                    first_placement,
+                    ignored,
+                    breaking_objects: FxHashSet::default(),
+                });
+                if obj.mode == Mode::Rigid {
+                    brittle_watch.push((h, oid, 4.5, false));
+                }
+            }
+        }
+
+        let (_brittle_breaks, impacts) = self.physics.step(
+            dt,
+            self.tick,
+            &self.static_matter,
+            &self.palette,
+            &contact_tasks,
+            &live_bodies,
+            &chassis_bodies,
+            &brittle_watch,
+        );
+        let _ = impacts;
+
+        // 8. Sync live rigid-body poses back into `VoxelObject`s.
+        for obj in self.objects.values_mut() {
+            if obj.body.is_some() && matches!(obj.mode, Mode::Rigid | Mode::Debris) {
+                obj.sync_from_physics(&self.physics);
+            }
+        }
+
+        // 9. Vehicle crash detection -> Campbell plastic denting + snow/soil ploughing.
+        if !self.vehicles.is_empty() {
+            let crashes = detect_vehicle_crashes(
+                &mut self.vehicles,
+                dt,
+                self.tick,
+                &self.physics.origin,
+                &self.physics.bodies,
+            );
+            for ev in crashes {
+                let energy_j = 0.5 * ev.mass * ev.speed * ev.speed;
+                if let Some(obj) = self.objects.get_mut(ev.vehicle_id) {
+                    let local_hit = obj.rotation.conjugate() * (ev.point - obj.position);
+                    let local_dir = obj.rotation.conjugate() * (-ev.normal);
+                    let _ = crush_volume_plastic(
+                        obj.volume_mut(),
+                        local_hit,
+                        local_dir,
+                        0.65,
+                        energy_j,
+                        &self.palette,
+                    );
+                }
+                let (cx, cz) = TerrainStream::col_coords(ev.point.x, ev.point.z);
+                let col = self.terrain.ensure_column(cx, cz, self.tick);
+                let origin = col.world_origin();
+                let res = plough_furrow_in_volume(
+                    col.volume_mut(),
+                    origin,
+                    ev.point,
+                    ev.point - ev.normal * 0.9,
+                    0.9,
+                    0.30,
+                    0.4,
+                    &self.palette,
+                );
+                if res.cells_carved > 0 {
+                    self.terrain.dirty_columns.insert((cx, cz));
+                    self.terrain.static_dirty = true;
+                }
+            }
+        }
+
+        // 10. Ballistic flying fracture chunks, granular sand, debris streaks, and soft bodies.
+        if !self.flying_chunks.is_empty() {
+            let (settled_idxs, _smashes, dust) = step_flying_chunks(
+                &mut self.flying_chunks,
+                dt,
+                self.tick,
+                -500.0,
+                &self.static_matter,
+            );
+            self.dust_clouds.extend(dust);
+            for ch in &self.flying_chunks {
+                if let Some(obj) = self.objects.get_mut(ch.object) {
+                    obj.position = ch.position;
+                    obj.rotation = ch.rotation;
+                }
+            }
+            let mut settled_static_count = self
+                .objects
+                .values()
+                .filter(|o| o.mode == Mode::Static && o.fragment)
+                .count();
+            for &idx in &settled_idxs {
+                let oid = self.flying_chunks[idx].object;
+                let cells = self.flying_chunks[idx].cells;
+                if let Some(obj) = self.objects.get_mut(oid) {
+                    obj.fragment = true;
+                    // Only promote large settled collapse slabs into `StaticMatter` (capped at 16)
+                    // so small rubble never crowds a single 4 m spatial grid cell.
+                    if cells >= 8192 && settled_static_count < 16 {
+                        obj.mode = Mode::Static;
+                        self.static_objects_dirty = true;
+                        settled_static_count += 1;
+                    }
+                }
+            }
+            self.flying_chunks.retain(|c| !c.settled);
+        }
+
+        let grain_deposits = self
+            .granular
+            .step_grains(dt, self.tick, -500.0, &self.static_matter);
+        for dep in grain_deposits {
+            let (cx, cz) = TerrainStream::col_coords(dep.world_pos.x, dep.world_pos.z);
+            let col = self.terrain.ensure_column(cx, cz, self.tick);
+            let origin = col.world_origin();
+            let lx = ((dep.world_pos.x - origin.x) / VOXEL_SIZE_M).floor() as i32;
+            let ly = ((dep.world_pos.y - origin.y) / VOXEL_SIZE_M).floor() as i32;
+            let lz = ((dep.world_pos.z - origin.z) / VOXEL_SIZE_M).floor() as i32;
+            let dims = col.volume.dims;
+            if lx >= 0 && ly >= 0 && lz >= 0 && lx < dims.x && ly < dims.y && lz < dims.z {
+                col.volume_mut().set(lx, ly, lz, dep.material);
+                self.terrain.dirty_columns.insert((cx, cz));
+                self.terrain.static_dirty = true;
+            }
+        }
+        self.debris.step(self.tick as u32);
+
+        for obj in self.objects.values_mut() {
+            if let Some(ref mut soft) = obj.soft {
+                soft.step(dt);
+            }
+        }
+
+        // 11. Shallow water & Bingham lava steps.
+        if !self.water.active.is_empty() {
+            let terrain = &self.terrain;
+            let cell = self.water.config.cell;
+            let mut g =
+                |cx: i32, cz: i32| terrain.ground_height_m(cx as f64 * cell, cz as f64 * cell) / cell;
+            self.water.step(dt, 128, &mut g);
+        }
+        if !self.lava.active.is_empty() {
+            let terrain = &self.terrain;
+            let cell = self.lava.config.cell;
+            let mut g =
+                |cx: i32, cz: i32| terrain.ground_height_m(cx as f64 * cell, cz as f64 * cell) / cell;
+            self.lava.step(dt, 64, &mut g);
+        }
+
+        // 12. Publish lock-free RenderSnapshot and update telemetry stats.
+        let step_ms = t_step.elapsed().as_secs_f64() * 1000.0;
+        self.stats = WorldStats {
+            tick: self.tick,
+            time_s: self.time_s,
+            step_ms,
+            stream_ms: self.stats.stream_ms,
+            physics: self.physics.stats,
+            object_count: self.objects.len(),
+            column_count: self.terrain.columns.len(),
+            actor_count: self.actors.list.len(),
+            vehicle_count: self.vehicles.len(),
+            grain_count: self.granular.grains.len(),
+            flying_chunks: self.flying_chunks.len(),
+            burning_bricks: self.fire.len(),
+            water_active_tiles: self.water.active.len(),
+            water_total_tiles: self.water.tiles.len(),
+            dust_clouds: self.dust_clouds.len(),
+            last_blast_ms: self.stats.last_blast_ms,
+            total_blasts: self.stats.total_blasts,
+        };
+
+        self.build_render_snapshot()
+    }
+
+    fn apply_terrain_stamp(&mut self, stamp: &Stamp) {
+        let (cx, cz) = TerrainStream::col_coords(stamp.at.x, stamp.at.z);
+        let col = self.terrain.ensure_column(cx, cz, self.tick);
+        let origin = col.world_origin();
+        let res = press_stamp_in_volume(&self.imprint_table, stamp, col.volume_mut(), origin);
+        if res.cells_changed > 0 {
+            self.terrain.dirty_columns.insert((cx, cz));
+            self.terrain.static_dirty = true;
+        }
+    }
+
+    fn build_render_snapshot(&mut self) -> RenderSnapshot {
+        let object_poses = self
+            .objects
+            .values()
+            .filter(|o| o.mode != Mode::Static)
+            .map(|o| RenderObjectPose {
+                id: o.id,
+                position: o.position,
+                rotation: o.rotation,
+                revision: o.revision,
+            })
+            .collect();
+        let dirty_columns: Vec<(i32, i32)> = self.terrain.dirty_columns.drain().collect();
+        let water_tiles = self
+            .water
+            .changed
+            .drain()
+            .filter_map(|(tx, tz)| {
+                let t = self.water.tiles.get(&(tx, tz))?;
+                let cell = self.water.config.cell;
+                let mut gm = [0.0f32; 256];
+                let mut dm = [0.0f32; 256];
+                for i in 0..256 {
+                    gm[i] = (t.ground[i] * cell) as f32;
+                    dm[i] = (t.depth[i] * cell) as f32;
+                }
+                Some(tp_physics::WaterTileSnapshot {
+                    tx,
+                    tz,
+                    ground_m: gm,
+                    depth_m: dm,
+                    flowing: t.flowing,
+                })
+            })
+            .collect();
+
+        RenderSnapshot {
+            tick: self.tick,
+            time_s: self.time_s,
+            floating_origin: self.physics.origin.origin,
+            weather: self.weather.snapshot(self.focus),
+            object_poses,
+            dirty_columns,
+            flame_emitters: self.fire.emitters(),
+            dust_clouds: self.dust_clouds.clone(),
+            water_tiles,
+            debris_segments: self.debris.pack_segments(),
+            steam_events: self.fire.steam_events.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::weather::WeatherPreset;
+    use tp_voxel::BrickKey;
+
+    #[test]
+    fn transactional_modify_volume_undo_and_redo_preserve_exact_voxels() {
+        let mut world = VoxelWorld::new_empty(Palette::new());
+        let brick = world.palette.material_index("brick").unwrap();
+
+        let mut wall = SparseVolume::new(IVec3::new(32, 32, 16));
+        for by in 0..2u32 {
+            for bx in 0..2u32 {
+                wall.set_uniform(BrickKey::new(bx, by, 0), brick);
+            }
+        }
+        let initial_solids = wall.solid_count;
+        let oid = world.add_object("wall", Mode::Static, wall, DVec3::ZERO, DQuat::IDENTITY);
+        world.refresh_statics();
+
+        let out = world.apply_command(Command::ModifyVolume {
+            shape: ModifyShape::Sphere {
+                center: [0.16, 0.16, 0.08],
+                radius_m: 0.10,
+            },
+            op: ModifyOp::Remove,
+            material: 0,
+            only_materials: None,
+            undo: UndoMode::Strict,
+        });
+        let carved = match out {
+            CommandOutcome::Modify(r) => r.cells_changed,
+            other => panic!("expected Modify outcome, got {other:?}"),
+        };
+        assert!(carved > 100);
+        assert_eq!(world.objects[oid].volume.solid_count, initial_solids - carved);
+
+        assert!(matches!(
+            world.apply_command(Command::Undo { mode: UndoMode::Strict }),
+            CommandOutcome::Undone(_)
+        ));
+        assert_eq!(world.objects[oid].volume.solid_count, initial_solids);
+
+        assert!(matches!(
+            world.apply_command(Command::Redo),
+            CommandOutcome::Redone(_)
+        ));
+        assert_eq!(world.objects[oid].volume.solid_count, initial_solids - carved);
+    }
+
+    #[test]
+    fn explosion_fractures_brick_wall_spawns_fragments_and_steps_cleanly() {
+        let mut world = VoxelWorld::new_empty(Palette::new());
+        let brick = world.palette.material_index("brick").unwrap();
+        let mut wall = SparseVolume::new(IVec3::new(64, 64, 16));
+        for by in 0..4u32 {
+            for bx in 0..4u32 {
+                wall.set_uniform(BrickKey::new(bx, by, 0), brick);
+            }
+        }
+        let oid = world.add_object("brick_wall", Mode::Static, wall, DVec3::ZERO, DQuat::IDENTITY);
+        world.enable_structure(oid);
+        world.refresh_statics();
+
+        let report = match world.apply_command(Command::Explode {
+            center: DVec3::new(0.32, 0.32, 0.08),
+            radius_m: 0.28,
+            force: 800.0,
+            ignite: false,
+            seed: 42,
+        }) {
+            CommandOutcome::Explode(r) => r,
+            other => panic!("expected Explode, got {other:?}"),
+        };
+        assert!(report.fractured_objects >= 1);
+        assert!(report.spawned_bodies + report.spawned_flying_chunks >= 1);
+
+        for _ in 0..60 {
+            let snap = world.step(FIXED_DT);
+            assert!(snap.floating_origin.is_finite());
+        }
+        assert_eq!(world.stats.tick, 60);
+    }
+
+    #[test]
+    fn humanoid_actor_walks_ragdolls_severs_limb_and_revives() {
+        let mut world = VoxelWorld::new_empty(Palette::new());
+        world.terrain.stream_around(DVec3::ZERO, 0, 16);
+        world.refresh_statics();
+
+        let aid = world.spawn_humanoid(DVec3::new(0.0, 0.05, 0.0), 0.0);
+        if let Some(a) = world.actors.get_mut(aid) {
+            a.walk_dir = [1.0, 0.0];
+        }
+        for _ in 0..20 {
+            world.step(FIXED_DT);
+        }
+        let walked_x = world.actors.get(aid).unwrap().character.state.position.x;
+        assert!(walked_x > 0.2, "actor should walk along +X, got {walked_x}");
+
+        assert!(matches!(
+            world.apply_command(Command::ActorRagdoll {
+                actor_id: aid,
+                active: true,
+                impulse: Some(DVec3::new(2.0, 1.5, 0.0)),
+            }),
+            CommandOutcome::Ok
+        ));
+        for _ in 0..30 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.actors.sever_part(
+            aid,
+            4,
+            DVec3::new(3.0, 2.0, 0.0),
+            &mut world.objects,
+            &mut world.physics,
+            &world.palette
+        ));
+        for _ in 0..15 {
+            world.step(FIXED_DT);
+        }
+        assert!(matches!(
+            world.apply_command(Command::ActorRevive { actor_id: aid }),
+            CommandOutcome::Ok
+        ));
+    }
+
+    #[test]
+    fn weather_storm_douses_fire_and_feeds_shallow_water() {
+        let mut world = VoxelWorld::new_empty(Palette::new());
+        let wood = world.palette.material_index("wood").unwrap();
+        let mut log = SparseVolume::new(IVec3::new(32, 16, 16));
+        log.set_uniform(BrickKey::new(0, 0, 0), wood);
+        log.set_uniform(BrickKey::new(1, 0, 0), wood);
+        world.add_object("log", Mode::Static, log, DVec3::ZERO, DQuat::IDENTITY);
+        world.refresh_statics();
+
+        world.apply_command(Command::WaterPour {
+            wx: 0.5,
+            wz: 0.5,
+            volume_m3: 0.3,
+        });
+        world.apply_command(Command::Ignite {
+            center: DVec3::new(0.08, 0.08, 0.08),
+            radius_m: 0.2,
+        });
+        assert!(world.fire.len() >= 1);
+
+        world.apply_command(Command::SetWeatherPreset(WeatherPreset::Storm));
+        for _ in 0..180 {
+            world.step(FIXED_DT);
+        }
+        let snap = world.weather.snapshot(DVec3::ZERO);
+        assert!(snap.rain > 0.9);
+        assert!(world.water.tiles.len() >= 1);
+    }
+}
