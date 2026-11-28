@@ -157,7 +157,7 @@ impl ActiveApp {
         let camera = renderer
             .load_scene(&ctx, &loaded)
             .map_err(|e| format!("renderer.load_scene failed: {e}"))?;
-        let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 6);
+        let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 32);
 
         let world = VoxelWorld::from_loaded_scene(&loaded);
         let synced_revisions: HashMap<ObjectId, (String, u64)> = world
@@ -242,7 +242,7 @@ impl ActiveApp {
                         &self.camera,
                         self.surface_config.width,
                         self.surface_config.height,
-                        6,
+                        32,
                     );
                     self.set_toast(format!("Loaded scene '{scene_id}'"));
                 }
@@ -289,7 +289,7 @@ impl ActiveApp {
                     None,
                 );
                 self.synced_revisions.insert(oid, (obj.name.clone(), obj.revision));
-            } else {
+            } else if !matches!(obj.mode, tp_world::Mode::Static) {
                 self.renderer.sync_object_pose(&obj.name, pos, rot);
             }
         }

@@ -4,15 +4,15 @@
 //! window, GPU node/mask/root/coord/asked buffers, and synchronous/batched terrain node generation
 //! through [`GpuTerrainGen`] (with full scatter variant stamping and CPU fallback).
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tp_math::IVec3;
 use tp_scene::scatter::{VariantCells, VariantGrid};
 use tp_scene::{Prefab, RegionInstance, TerrainChunkJob, TerrainSpec};
 use tp_voxel::{
-    BRICK_CELLS, BrickTree, KnownSummary, NORMAL_BYTES, Palette, SparseVolume, clear_around,
-    occupancy,
+    BRICK_CELLS, BrickTree, KnownSummary, NORMAL_BYTES, Palette, SparseVolume, brick_normals,
+    clear_around, occupancy,
 };
 
 use crate::atlas::BrickAtlas;
@@ -39,6 +39,33 @@ const OCT: [[i32; 3]; 8] = [
     [1, 1, 1],
 ];
 
+/// Exact camera frustum used during initial `warm_up` so only visible screen nodes + a tight
+/// turn bubble are refined (eliminating off-screen horizon scatter waste).
+#[derive(Clone, Copy, Debug)]
+pub struct WarmFrustum {
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    pub fov_x: f64,
+    pub fov_y: f64,
+    pub sec_x: f64,
+    pub sec_y: f64,
+}
+
+impl WarmFrustum {
+    pub fn new(right: [f64; 3], up: [f64; 3], tan_half_fov: f64, aspect: f64) -> Self {
+        let fov_y = tan_half_fov * 1.15;
+        let fov_x = fov_y * aspect.max(0.5);
+        Self {
+            right,
+            up,
+            fov_x,
+            fov_y,
+            sec_x: (1.0 + fov_x * fov_x).sqrt(),
+            sec_y: (1.0 + fov_y * fov_y).sqrt(),
+        }
+    }
+}
+
 /// Priority score matching `tree-lod.ts:wantKey` and `shaders/select.wgsl`.
 #[inline]
 pub fn want_key(apparent: f64, d: f64, detail: f64, behind: bool, unseen: bool) -> f64 {
@@ -64,11 +91,57 @@ pub struct BrickGpuJob {
 
 struct CachedGpuVariant {
     volume: Option<Arc<SparseVolume>>,
+    normals: Option<FxHashMap<u32, [u8; NORMAL_BYTES]>>,
     occupied: Option<VariantGrid>,
     full_dims: Option<[i32; 3]>,
     reduced: FxHashMap<u32, VariantCells>,
     near_loaded: bool,
     fine_loaded: bool,
+}
+
+fn compute_volume_brick_normals(vol: &SparseVolume) -> FxHashMap<u32, [u8; NORMAL_BYTES]> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        let pairs: Vec<(u32, [u8; NORMAL_BYTES])> = vol
+            .bricks
+            .par_iter()
+            .map(|(&bk, brick)| {
+                let ox = bk.bx() as i32 * 16;
+                let oy = bk.by() as i32 * 16;
+                let oz = bk.bz() as i32 * 16;
+                let nrm = brick_normals(
+                    &brick.cells,
+                    |x, y, z| vol.get(ox + x, oy + y, oz + z) != 0,
+                    0xff,
+                    None,
+                    None,
+                    None,
+                );
+                (bk.0, nrm)
+            })
+            .collect();
+        pairs.into_iter().collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let mut map = FxHashMap::with_capacity_and_hasher(vol.bricks.len(), Default::default());
+        for (&bk, brick) in &vol.bricks {
+            let ox = bk.bx() as i32 * 16;
+            let oy = bk.by() as i32 * 16;
+            let oz = bk.bz() as i32 * 16;
+            let nrm = brick_normals(
+                &brick.cells,
+                |x, y, z| vol.get(ox + x, oy + y, oz + z) != 0,
+                0xff,
+                None,
+                None,
+                None,
+            );
+            map.insert(bk.0, nrm);
+        }
+        map
+    }
 }
 
 /// Active terrain generator + scatter variant state for the current scene.
@@ -83,6 +156,9 @@ pub struct TerrainRuntime {
     pub buried_factor: f64,
     pub job: TerrainChunkJob,
     pub gpu_gen: GpuTerrainGen,
+    max_scatter_tall: f64,
+    max_scatter_sink: f64,
+    far_bands_tall: [f64; 12],
     variant_slots: FxHashMap<(usize, i32), u32>,
     variants_cache: Vec<CachedGpuVariant>,
     variants_near_bytes: usize,
@@ -116,9 +192,17 @@ impl TerrainRuntime {
             .as_ref()
             .and_then(|t| t.roots)
             .unwrap_or([16, 8, 16]);
-        let gpu_gen = GpuTerrainGen::from_terrain_spec(ctx, shaders, &spec, seed, &palette)?;
+        let mut gpu_gen = GpuTerrainGen::from_terrain_spec(ctx, shaders, &spec, seed, &palette)?;
         let mut job = TerrainChunkJob::new(spec.clone(), seed, prefabs, palette);
         let _ = job.warm_probe();
+        let (far_bands, max_scatter_tall, max_scatter_sink) = job.scatter_far_bands(7);
+        gpu_gen.set_far_bands(&far_bands);
+        let mut far_bands_tall = [0.0f64; 12];
+        for (k, band) in far_bands.iter().enumerate() {
+            if let Some(b) = band {
+                far_bands_tall[k] = b[3] as f64;
+            }
+        }
         let total_slots = (slots[0] * slots[1] * slots[2]) as usize;
         Ok(Self {
             spec,
@@ -131,6 +215,9 @@ impl TerrainRuntime {
             buried_factor: 4.0,
             job,
             gpu_gen,
+            max_scatter_tall,
+            max_scatter_sink,
+            far_bands_tall,
             variant_slots: FxHashMap::default(),
             variants_cache: Vec::new(),
             variants_near_bytes: 0,
@@ -159,6 +246,38 @@ impl TerrainRuntime {
     /// Surface material blend weights `(entry, weight)` at world `(x, z)` (Phase 42.3).
     pub fn surface_weights(&self, x: f64, z: f64, most: usize) -> Vec<(u8, f64)> {
         self.job.weights_at_world(x, z, most)
+    }
+
+    /// Returns `true` when an all-air (`kind == 0`), scatter-free generated node at level `k <= 7`
+    /// lies strictly above the local relief + omitted-scatter ceiling so no finer child can ever
+    /// hold solid matter. Prevents conservative relief padding (`undulation + mounds`) from
+    /// subdividing tens of thousands of empty sky bricks and flooding `treeAsked`.
+    fn is_provably_empty_sky(&self, k: u8, bx: i32, by: i32, bz: i32) -> bool {
+        if k > 7 || self.gpu_gen.has_inclusions() || self.job.snow.is_some() {
+            return false;
+        }
+        let s = (1u32 << k) as f64;
+        let size = 16.0 * s;
+        let lo_x = bx as f64 * size;
+        let lo_y = by as f64 * size;
+        let lo_z = bz as f64 * size;
+        let mut h_min = f64::INFINITY;
+        let mut h_max = f64::NEG_INFINITY;
+        for (ux, uz) in [(0.5, 0.5), (0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let wx = self.origin[0] + (lo_x + ux * size) * 0.01;
+            let wz = self.origin[2] + (lo_z + uz * size) * 0.01;
+            if let Some(hy) = self.surface_at(wx, wz) {
+                let hv = (hy - self.origin[1]) * 100.0;
+                h_min = h_min.min(hv);
+                h_max = h_max.max(hv);
+            }
+        }
+        if !h_min.is_finite() {
+            return true;
+        }
+        let extra_tall = self.far_bands_tall[k as usize];
+        let margin = (h_max - h_min) * 0.5 + 2.0 * s + 24.0 + extra_tall;
+        lo_y > h_max + margin
     }
 
     /// Ensure scatter variant `(rule_index, seed)` is cached & scheduled for GPU upload.
@@ -193,6 +312,7 @@ impl TerrainRuntime {
                 .map(|g| [g.n[0] as i32 * 16, g.n[1] as i32 * 16, g.n[2] as i32 * 16]);
             self.variants_cache.push(CachedGpuVariant {
                 volume: None,
+                normals: None,
                 occupied: grid,
                 full_dims,
                 reduced,
@@ -224,13 +344,43 @@ impl TerrainRuntime {
             }
         }
 
-        // Page in full 1 cm SparseVolume when a level 0 or 1 node needs this variant.
+        // Page in full 1 cm SparseVolume + smooth brick normals when a level 0 or 1 node needs this variant.
         if need_fine && !self.variants_cache[slot as usize].fine_loaded {
+            let smooth_rule = self
+                .spec
+                .scatter
+                .as_deref()
+                .and_then(|s| s.get(rule_index))
+                .is_some_and(|r| r.smooth.unwrap_or(false));
             if let Ok(fine_vol) = self.job.variant_volume(rule_index, seed, true) {
                 let add_bytes = fine_vol.bricks.len() * crate::terrain_gen::VARIANT_BRICK_WORDS * 4;
+                // Evict oldest other fine volumes if needed so active k=0/1 trees never stamp empty.
+                if self.variants_near_bytes + add_bytes > near_budget_bytes {
+                    for (other_idx, c) in self.variants_cache.iter_mut().enumerate() {
+                        if other_idx == slot as usize {
+                            continue;
+                        }
+                        if let Some(v) = c.volume.take() {
+                            let freed = v.bricks.len() * crate::terrain_gen::VARIANT_BRICK_WORDS * 4;
+                            self.variants_near_bytes = self.variants_near_bytes.saturating_sub(freed);
+                            c.normals = None;
+                            c.fine_loaded = false;
+                            self.variants_dirty = true;
+                        }
+                        if self.variants_near_bytes + add_bytes <= near_budget_bytes {
+                            break;
+                        }
+                    }
+                }
                 if self.variants_near_bytes + add_bytes <= near_budget_bytes {
+                    let nrm_map = if smooth_rule {
+                        Some(compute_volume_brick_normals(&fine_vol))
+                    } else {
+                        None
+                    };
                     let entry = &mut self.variants_cache[slot as usize];
                     entry.full_dims = Some([fine_vol.dims.x, fine_vol.dims.y, fine_vol.dims.z]);
+                    entry.normals = nrm_map;
                     entry.volume = Some(fine_vol);
                     entry.fine_loaded = true;
                     self.variants_near_bytes += add_bytes;
@@ -272,6 +422,7 @@ impl TerrainRuntime {
                 if let Some(v) = c.volume.take() {
                     let freed = v.bricks.len() * crate::terrain_gen::VARIANT_BRICK_WORDS * 4;
                     est = est.saturating_sub(freed);
+                    c.normals = None;
                     c.fine_loaded = false;
                 }
                 if est <= max_bytes {
@@ -303,7 +454,7 @@ impl TerrainRuntime {
                     full_dims: c.full_dims,
                     reduced,
                     covers: FxHashMap::default(),
-                    normals: None,
+                    normals: c.normals.as_ref(),
                 })
             })
             .collect();
@@ -311,77 +462,124 @@ impl TerrainRuntime {
         self.variants_dirty = false;
     }
 
-    /// Collect scatter instances intersecting node `(k, bx, by, bz)`.
-    ///
-    /// Stamping runs at `k <= 7` (`cell <= 1.28 m`, reaching >1 km in the view frustum at 720p),
-    /// keeping `k >= 8` root-window streaming 100% GPU-only without scanning tens of thousands of
-    /// distant off-screen `10.24 m` scatter regions on CPU.
-    fn instances_for_node(
+    /// Collect scatter instances for an entire batch of nodes `(k, bx, by, bz)`, pre-building any
+    /// missing scatter variants in parallel across CPU threads before exact-touch filtering and a
+    /// single GPU `statics` upload.
+    fn instances_for_batch(
         &mut self,
-        k: u8,
-        bx: i32,
-        by: i32,
-        bz: i32,
-    ) -> Vec<GpuNodeInstance> {
-        if k > 7
-            || self.spec.scatter.as_deref().is_none_or(|s| s.is_empty())
-        {
-            return Vec::new();
+        ctx: &GpuContext,
+        nodes: &[(u8, i32, i32, i32)],
+    ) -> Vec<Vec<GpuNodeInstance>> {
+        if self.spec.scatter.as_deref().is_none_or(|s| s.is_empty()) {
+            return vec![Vec::new(); nodes.len()];
         }
-        let size = (16i64 << k) as f64;
-        let lo = [bx as f64 * size, by as f64 * size, bz as f64 * size];
-        let hi = [lo[0] + size, lo[1] + size, lo[2] + size];
 
-        // Fast vertical rejection: sample terrain height at center + corners so sky/underground
-        // bricks never scan scatter regions.
-        let mut h_min = f64::INFINITY;
-        let mut h_max = f64::NEG_INFINITY;
-        for (ux, uz) in [(0.5, 0.5), (0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-            let wx = self.origin[0] + (lo[0] + ux * size) * 0.01;
-            let wz = self.origin[2] + (lo[2] + uz * size) * 0.01;
-            if let Some(hy) = self.surface_at(wx, wz) {
-                let hv = (hy - self.origin[1]) * 100.0;
-                h_min = h_min.min(hv);
-                h_max = h_max.max(hv);
+        // Pass 1: fast vertical culling + batch region pre-warming across CPU cores.
+        let mut active_nodes: Vec<(usize, u8, [f64; 3], [f64; 3], i32)> = Vec::new();
+        let mut region_queries: Vec<([f64; 3], [f64; 3], i32)> = Vec::new();
+
+        for (idx, &(k, bx, by, bz)) in nodes.iter().enumerate() {
+            if k > 7 {
+                continue;
+            }
+            let size = (16i64 << k) as f64;
+            let lo = [bx as f64 * size, by as f64 * size, bz as f64 * size];
+            let hi = [lo[0] + size, lo[1] + size, lo[2] + size];
+
+            let mut h_min = f64::INFINITY;
+            let mut h_max = f64::NEG_INFINITY;
+            for (ux, uz) in [(0.5, 0.5), (0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                let wx = self.origin[0] + (lo[0] + ux * size) * 0.01;
+                let wz = self.origin[2] + (lo[2] + uz * size) * 0.01;
+                if let Some(hy) = self.surface_at(wx, wz) {
+                    let hv = (hy - self.origin[1]) * 100.0;
+                    h_min = h_min.min(hv);
+                    h_max = h_max.max(hv);
+                }
+            }
+            if !h_min.is_finite() {
+                continue;
+            }
+            let slope_margin = (h_max - h_min).max(size * 0.5);
+            if lo[1] > h_max + self.max_scatter_tall + slope_margin
+                || hi[1] < h_min - self.max_scatter_sink - slope_margin
+            {
+                continue;
+            }
+
+            let cell = 1i32 << k;
+            let min_dim = if k <= 3 { 0 } else { cell / 2 };
+            active_nodes.push((idx, k, lo, hi, min_dim));
+            region_queries.push((lo, hi, min_dim));
+        }
+
+        if active_nodes.is_empty() {
+            return vec![Vec::new(); nodes.len()];
+        }
+
+        // Warm all uncached scatter regions for this batch in parallel across CPU cores.
+        self.job.warm_regions_lod(&region_queries);
+
+        // Pass 2: collect AABB candidates from warmed regions and build missing variants in parallel.
+        let mut raw_hits: Vec<(usize, u8, [f64; 3], [f64; 3], Vec<RegionInstance>)> =
+            Vec::with_capacity(active_nodes.len());
+        let mut warm_keys: Vec<(usize, i32, bool)> = Vec::new();
+        for (idx, k, lo, hi, min_dim) in active_nodes {
+            let hits = self.job.instances_in_lod(lo, hi, min_dim, false);
+            if !hits.is_empty() {
+                let need_fine = k < 2;
+                for inst in &hits {
+                    warm_keys.push((inst.rule_index, inst.seed, need_fine));
+                }
+                raw_hits.push((idx, k, lo, hi, hits));
             }
         }
-        if !h_min.is_finite() {
-            return Vec::new();
-        }
-        // Scatter objects sit within [-200, +1600] voxels of surface height; allow extra margin on steep hills.
-        let slope_margin = (h_max - h_min).max(size * 0.5);
-        if lo[1] > h_max + 1600.0 + slope_margin || hi[1] < h_min - 200.0 - slope_margin {
-            return Vec::new();
+
+        if !warm_keys.is_empty() {
+            self.job.warm_variants(&warm_keys);
         }
 
-        // Skip sub-pixel scatter rules at coarse LOD levels (e.g. 20 cm grass at 5.12 m/cell).
-        let cell = 1i32 << k;
-        let min_dim = if k <= 3 { 0 } else { cell / 2 };
-        let exact_touch = k <= 3;
-        let hits: Vec<RegionInstance> = self.job.instances_in_lod(lo, hi, min_dim, exact_touch);
-        if hits.is_empty() {
-            return Vec::new();
+        // Pass 3: exact occupied-brick filtering (k <= 3) + GPU variant slot binding.
+        let mut out = vec![Vec::new(); nodes.len()];
+        for (idx, k, lo, hi, hits) in raw_hits {
+            let exact_touch = k <= 3;
+            let need_near = k <= 3;
+            let need_fine = k < 2;
+            let mut node_insts = Vec::with_capacity(hits.len());
+            for inst in hits {
+                if exact_touch && !self.job.instance_touches(&inst, lo, hi) {
+                    continue;
+                }
+                let slot = self.ensure_variant(inst.rule_index, inst.seed, need_near, need_fine);
+                node_insts.push(GpuNodeInstance {
+                    slot,
+                    position: inst.p,
+                    cos: inst.cos,
+                    sin: inst.sin,
+                    lo: inst.lo,
+                    hi: inst.hi,
+                    rule_index: inst.rule_index as i32,
+                    col_x: inst.col_x,
+                    col_z: inst.col_z,
+                    inst_index: inst.index,
+                });
+            }
+            out[idx] = node_insts;
         }
-        let need_near = k <= 3;
-        let need_fine = k < 2;
-        let mut out = Vec::with_capacity(hits.len());
-        for inst in hits {
-            let slot = self.ensure_variant(inst.rule_index, inst.seed, need_near, need_fine);
-            out.push(GpuNodeInstance {
-                slot,
-                position: inst.p,
-                cos: inst.cos,
-                sin: inst.sin,
-                lo: inst.lo,
-                hi: inst.hi,
-                rule_index: inst.rule_index as i32,
-                col_x: inst.col_x,
-                col_z: inst.col_z,
-                inst_index: inst.index,
-            });
-        }
+        self.flush_variants(ctx);
         out
     }
+}
+
+enum AskedReadState {
+    Idle,
+    PendingMap,
+    Mapping(mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>),
+}
+
+struct AskedReadSlot {
+    buf: wgpu::Buffer,
+    state: AskedReadState,
 }
 
 /// Shared `BrickTree` manager + GPU node/mask/root buffers for terrain and objects.
@@ -394,12 +592,14 @@ pub struct RenderTreeLod {
     pub tree_roots_buf: wgpu::Buffer,
     pub tree_asked_buf: wgpu::Buffer,
     pub node_coords_buf: wgpu::Buffer,
+    asked_ring: [AskedReadSlot; 2],
+    asked_active: Option<usize>,
 
     gpu_node_cap: usize,
     gpu_roots_cap: usize,
 
     pub tree_rows: FxHashMap<usize, u32>,
-    tree_table: Vec<i32>,
+    pub tree_table: Vec<i32>,
     tree_mask: Vec<u32>,
     tree_own: Vec<u32>,
     tree_gpu_mask: Vec<u32>,
@@ -412,6 +612,9 @@ pub struct RenderTreeLod {
     pub ao_jobs: Vec<BrickGpuJob>,
     pub surface_rows: FxHashSet<u32>,
     pub pending_normals: FxHashMap<usize, Vec<u8>>,
+    /// World-space AABBs `[min_x, min_y, min_z, max_x, max_y, max_z]` (metres) of newly refined
+    /// terrain nodes for incremental sun shadow map tile retracing (O.4 / O.6).
+    pub sun_dirty_boxes: Vec<[f32; 6]>,
 
     /// Incremented whenever any GPU buffer is resized (signals `rayGroup` rebuild).
     pub version: u64,
@@ -432,6 +635,19 @@ impl RenderTreeLod {
                 | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let mk_asked_read = |label: &str| AskedReadSlot {
+            buf: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: (TREE_ASKED_WORDS * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            state: AskedReadState::Idle,
+        };
+        let asked_ring = [
+            mk_asked_read("tp-tree-asked-read-0"),
+            mk_asked_read("tp-tree-asked-read-1"),
+        ];
         let node_coords_buf = create_storage_buf(device, "tp-node-coords", (init_cap * 16) as u64, false);
 
         Self {
@@ -442,6 +658,8 @@ impl RenderTreeLod {
             tree_roots_buf,
             tree_asked_buf,
             node_coords_buf,
+            asked_ring,
+            asked_active: None,
             gpu_node_cap: init_cap,
             gpu_roots_cap: 4,
             tree_rows: FxHashMap::default(),
@@ -457,6 +675,7 @@ impl RenderTreeLod {
             ao_jobs: Vec::new(),
             surface_rows: FxHashSet::default(),
             pending_normals: FxHashMap::default(),
+            sun_dirty_boxes: Vec::new(),
             version: 1,
         }
     }
@@ -481,6 +700,7 @@ impl RenderTreeLod {
         self.ao_jobs.clear();
         self.surface_rows.clear();
         self.pending_normals.clear();
+        self.sun_dirty_boxes.clear();
         self.roots_dirty = true;
 
         if let Some(spec) = terrain_spec {
@@ -525,6 +745,73 @@ impl RenderTreeLod {
         }
     }
 
+    /// Encode a zero-stall copy of `tree_asked_buf` into an idle staging ring slot inside the
+    /// main frame encoder.
+    pub fn encode_asked_copy(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if self.terrain.is_none() || self.asked_active.is_some() {
+            return;
+        }
+        for idx in 0..self.asked_ring.len() {
+            if matches!(self.asked_ring[idx].state, AskedReadState::Idle) {
+                encoder.copy_buffer_to_buffer(
+                    &self.tree_asked_buf,
+                    0,
+                    &self.asked_ring[idx].buf,
+                    0,
+                    (TREE_ASKED_WORDS * 4) as u64,
+                );
+                self.asked_ring[idx].state = AskedReadState::PendingMap;
+                self.asked_active = Some(idx);
+                break;
+            }
+        }
+    }
+
+    /// Start non-blocking `map_async` on any newly copied slot and harvest ready `tree_asked`
+    /// readbacks without calling `device.poll(Wait)`.
+    pub fn finish_asked_async(&mut self, device: &wgpu::Device, frame: u32) {
+        if let Some(idx) = self.asked_active.take() {
+            let slot = &mut self.asked_ring[idx];
+            if matches!(slot.state, AskedReadState::PendingMap) {
+                let (tx, rx) = mpsc::channel();
+                slot.buf
+                    .slice(..)
+                    .map_async(wgpu::MapMode::Read, move |res| {
+                        let _ = tx.send(res);
+                    });
+                slot.state = AskedReadState::Mapping(rx);
+            }
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        let mut harvested: Vec<Vec<u32>> = Vec::new();
+        for slot in &mut self.asked_ring {
+            let ready = match &slot.state {
+                AskedReadState::Mapping(rx) => match rx.try_recv() {
+                    Ok(res) => Some(res),
+                    Err(mpsc::TryRecvError::Empty) => None,
+                    Err(mpsc::TryRecvError::Disconnected) => Some(Err(wgpu::BufferAsyncError)),
+                },
+                _ => None,
+            };
+            let Some(res) = ready else {
+                continue;
+            };
+            if res.is_ok() {
+                let view = slot.buf.slice(..).get_mapped_range();
+                let ids: &[u32] = bytemuck::cast_slice(&view);
+                harvested.push(ids.iter().copied().filter(|&id| id != 0).collect());
+                drop(view);
+                slot.buf.unmap();
+            } else {
+                slot.buf.unmap();
+            }
+            slot.state = AskedReadState::Idle;
+        }
+        for ids in harvested {
+            self.record_asked(&ids, frame);
+        }
+    }
+
     /// Advance terrain toroidal root window and generate/refine visible LOD nodes around `eye_m`.
     /// Returns the number of newly generated nodes.
     #[allow(clippy::too_many_arguments)]
@@ -537,7 +824,9 @@ impl RenderTreeLod {
         detail_reach_voxels: f64,
         max_gen_nodes: usize,
         frame: u32,
+        warm_frustum: Option<WarmFrustum>,
     ) -> Result<usize, RenderError> {
+        let warm_up_mode = warm_frustum.is_some();
         let Some(ref mut rt) = self.terrain else {
             return Ok(0);
         };
@@ -600,60 +889,80 @@ impl RenderTreeLod {
 
         let mut generated = 0usize;
 
-        // 2. Generate missing roots nearest to eye with a capped share of the budget so near-camera
-        //    leaves can refine all the way to level 0 in parallel with horizon root streaming.
+        // 2. Generate missing roots nearest to eye. During initial `warm_up_mode`, populate the
+        //    entire toroidal root window in GPU batches of 2048 (pure GPU when `root_level > 7`,
+        //    zero scatter overhead) so large 26x16x26 scenes never starve foreground LOD descent.
         if !missing_roots.is_empty() {
             missing_roots.sort_by(|a, b| {
                 let da = root_dist2(a.1, a.2, a.3, root_size, eye_v);
                 let db = root_dist2(b.1, b.2, b.3, root_size, eye_v);
                 da.total_cmp(&db)
             });
-            let root_cap = max_gen_nodes.clamp(128, 1024);
-            let batch_n = missing_roots.len().min(root_cap);
-            let batch = &missing_roots[..batch_n];
-            let mut coords: Vec<[i32; 4]> = Vec::with_capacity(batch.len());
-            let mut insts: Vec<Vec<GpuNodeInstance>> = Vec::with_capacity(batch.len());
-            for &(_, bx, by, bz) in batch {
-                coords.push([r_lvl as i32, bx, by, bz]);
-                insts.push(rt.instances_for_node(r_lvl, bx, by, bz));
+            let root_cap = if warm_up_mode {
+                2048
+            } else {
+                max_gen_nodes.clamp(128, 1024)
+            };
+            let total_to_gen = if warm_up_mode {
+                missing_roots.len()
+            } else {
+                missing_roots.len().min(root_cap)
+            };
+            let mut offset = 0usize;
+            while offset < total_to_gen {
+                let batch_n = (total_to_gen - offset).min(root_cap);
+                let batch = &missing_roots[offset..offset + batch_n];
+                let mut coords: Vec<[i32; 4]> = Vec::with_capacity(batch.len());
+                let mut node_keys: Vec<(u8, i32, i32, i32)> = Vec::with_capacity(batch.len());
+                for &(_, bx, by, bz) in batch {
+                    coords.push([r_lvl as i32, bx, by, bz]);
+                    node_keys.push((r_lvl, bx, by, bz));
+                }
+                let insts = rt.instances_for_batch(ctx, &node_keys);
+                let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
+                let out = rt.gpu_gen.generate_nodes(
+                    ctx,
+                    &coords,
+                    Some(&inst_refs),
+                    None,
+                    rt.outside,
+                    None,
+                )?;
+                for (i, &(slot_idx, bx, by, bz)) in batch.iter().enumerate() {
+                    let id = self.store.alloc(1);
+                    self.store.level[id] = r_lvl as i32;
+                    self.store.parent[id] = -1;
+                    self.store.child[id] = 0;
+                    apply_generated_node(
+                        &mut self.store,
+                        &mut self.pending_normals,
+                        id,
+                        i,
+                        &out,
+                        true,
+                    );
+                    self.store.roots[slot_idx] = id as i32;
+                    rt.slot_coords[slot_idx] = Some([bx, by, bz]);
+                    rt.node_coords.insert(id, (r_lvl, bx, by, bz));
+                    self.roots_dirty = true;
+                }
+                generated += batch.len();
+                offset += batch_n;
             }
-            rt.flush_variants(ctx);
-            let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
-            let out = rt.gpu_gen.generate_nodes(
-                ctx,
-                &coords,
-                Some(&inst_refs),
-                None,
-                rt.outside,
-                None,
-            )?;
-            for (i, &(slot_idx, bx, by, bz)) in batch.iter().enumerate() {
-                let id = self.store.alloc(1);
-                self.store.level[id] = r_lvl as i32;
-                self.store.parent[id] = -1;
-                self.store.child[id] = 0;
-                apply_generated_node(
-                    &mut self.store,
-                    &mut self.pending_normals,
-                    id,
-                    i,
-                    &out,
-                    true,
-                );
-                self.store.roots[slot_idx] = id as i32;
-                rt.slot_coords[slot_idx] = Some([bx, by, bz]);
-                rt.node_coords.insert(id, (r_lvl, bx, by, bz));
-                self.roots_dirty = true;
-            }
-            generated += batch.len();
         }
 
         // 3. Select leaves wanting subdivision and internal nodes wanting pruning.
         let split2 = detail * detail;
         let merge = 0.6;
         let join2 = (detail * merge) * (detail * merge);
-        let near2 = 2000.0 * 2000.0;
-        let near_buried2 = 800.0 * 800.0;
+        // Steady-state 360-degree near bubble (`6 m` surface / `4 m` buried) matches `warm_bubble2`
+        // so turning is instantaneously crisp while a still camera converges cleanly to 0 gen/frame;
+        // visible pixels beyond `6 m` refine on-demand via GPU `treeAsked` readbacks.
+        let near2 = 600.0 * 600.0;
+        let near_buried2 = 400.0 * 400.0;
+        let warm_bubble2 = 600.0 * 600.0;
+        let warm_near_prio2 = 1600.0 * 1600.0;
+        let warm_mid_prio2 = 4500.0 * 4500.0;
         let buried_f = if rt.outside { rt.buried_factor } else { 1.0 };
 
         let mut to_prune: Vec<usize> = Vec::new();
@@ -704,13 +1013,13 @@ impl RenderTreeLod {
                 continue;
             }
             let soil = self.store.open[id] == 3;
-            let far_limit = if buried { near_buried2 } else { near2 };
-            let is_far = soil || d2 > far_limit;
+            let seen_only = soil || self.store.kind[id] > 0;
+            let near_limit = if buried { near_buried2 } else { near2 };
+            let is_far = d2 > near_limit;
             let asked_recently = rt
                 .ray_asked
                 .get(&id)
                 .is_some_and(|&f_ask| frame.saturating_sub(f_ask) < 120);
-            // Allow generating visible frustum leaves even before first ray-asked readback!
             let cc = [
                 lo[0] + size * 0.5 - eye_v[0],
                 lo[1] + size * 0.5 - eye_v[1],
@@ -719,15 +1028,61 @@ impl RenderTreeLod {
             let cc_len = (cc[0] * cc[0] + cc[1] * cc[1] + cc[2] * cc[2]).sqrt().max(1.0);
             let dot_fwd = (cc[0] * forward[0] + cc[1] * forward[1] + cc[2] * forward[2]) / cc_len;
             let behind = dot_fwd < 0.25 && d2 > size * size;
-            if is_far && !asked_recently && behind {
-                continue;
+
+            if let Some(wf) = warm_frustum {
+                // Exact camera frustum culling during initial warm-up: refine ONLY visible
+                // on-screen nodes (all the way to `1x` detail: `L0` to `13 m`, `L1` to `23 m`,
+                // `L2` to `43 m`, `L3` to `83 m`) plus a tight `6 m` 360-degree turn bubble.
+                if seen_only {
+                    continue;
+                }
+                let in_bubble = d2 <= warm_bubble2;
+                let in_frustum = if in_bubble {
+                    true
+                } else {
+                    let rad = 0.87 * size;
+                    let z = cc[0] * forward[0] + cc[1] * forward[1] + cc[2] * forward[2];
+                    if z + rad <= 0.0 {
+                        false
+                    } else {
+                        let x = cc[0] * wf.right[0] + cc[1] * wf.right[1] + cc[2] * wf.right[2];
+                        let y = cc[0] * wf.up[0] + cc[1] * wf.up[1] + cc[2] * wf.up[2];
+                        let zp = z.max(0.0);
+                        x.abs() <= zp * wf.fov_x + rad * wf.sec_x
+                            && y.abs() <= zp * wf.fov_y + rad * wf.sec_y
+                    }
+                };
+                if !in_frustum {
+                    continue;
+                }
+            } else {
+                // Exact oracle `tree-lod.ts:501-504` residency rule: beyond the near radius (or for
+                // uniform/soil nodes), ONLY refine nodes that primary GPU rays actually hit and
+                // requested via `treeAsked`. This lets a still camera converge cleanly to 0 gen/frame.
+                if (seen_only || is_far) && !asked_recently {
+                    continue;
+                }
             }
-            // Skip pure-solid uniform nodes unless near or explicitly asked.
-            if self.store.kind[id] > 0 && is_far && !asked_recently {
-                continue;
+
+            let apparent = cell / lod_d / f;
+            let mut key = want_key(
+                apparent,
+                lod_d,
+                detail,
+                behind,
+                !warm_up_mode && !asked_recently,
+            );
+            // During initial warm-up, prioritize visible near foreground -> midground -> horizon
+            // so `L0` (`1 cm` to `13 m`) and `L1` (`2 cm` to `23 m`) finish before distant fill.
+            if warm_up_mode {
+                if !behind && d2 <= warm_near_prio2 {
+                    key += 2e6;
+                } else if !behind && d2 <= warm_mid_prio2 {
+                    key += 1e6;
+                } else if d2 <= warm_bubble2 {
+                    key += 5e5;
+                }
             }
-            let apparent = cell / d / f;
-            let key = want_key(apparent, d, detail, behind, is_far && !asked_recently);
             wants.push((key, id, k, bx, by, bz));
         }
 
@@ -743,8 +1098,8 @@ impl RenderTreeLod {
         }
 
         // 4. Generate highest-priority leaves in one GPU batch (8 children per leaf).
-        //    Give near-camera leaf refinement its own budget independent of background root streaming.
-        let leaf_budget = max_gen_nodes.min(256);
+        //    Give near-camera leaf refinement the full configured budget so level 0/1 arrives rapidly.
+        let leaf_budget = max_gen_nodes;
         let max_parents = (leaf_budget / 8).max(1);
         if !wants.is_empty() && leaf_budget >= 8 {
             wants.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -752,7 +1107,7 @@ impl RenderTreeLod {
             let chosen = &wants[..take_parents];
 
             let mut coords: Vec<[i32; 4]> = Vec::with_capacity(take_parents * 8);
-            let mut insts: Vec<Vec<GpuNodeInstance>> = Vec::with_capacity(take_parents * 8);
+            let mut node_keys: Vec<(u8, i32, i32, i32)> = Vec::with_capacity(take_parents * 8);
             for &(_, _, k, bx, by, bz) in chosen {
                 let ck = k - 1;
                 for &[ox, oy, oz] in &OCT {
@@ -760,10 +1115,10 @@ impl RenderTreeLod {
                     let cby = 2 * by + oy;
                     let cbz = 2 * bz + oz;
                     coords.push([ck as i32, cbx, cby, cbz]);
-                    insts.push(rt.instances_for_node(ck, cbx, cby, cbz));
+                    node_keys.push((ck, cbx, cby, cbz));
                 }
             }
-            rt.flush_variants(ctx);
+            let insts = rt.instances_for_batch(ctx, &node_keys);
             let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
             let out = rt.gpu_gen.generate_nodes(
                 ctx,
@@ -798,6 +1153,13 @@ impl RenderTreeLod {
                         &out,
                         false,
                     );
+                    if self.store.open[cid] == 1
+                        && self.store.kind[cid] == 0
+                        && insts[p_idx * 8 + o].is_empty()
+                        && rt.is_provably_empty_sky(ck, cbx, cby, cbz)
+                    {
+                        self.store.open[cid] = 0;
+                    }
                     rt.node_coords.insert(cid, (ck, cbx, cby, cbz));
                 }
             }
@@ -864,11 +1226,23 @@ impl RenderTreeLod {
                     }
                     self.surface_rows.insert(row);
 
-                    // Queue GPU contact AO for terrain levels 0 and 1.
+                    // Queue GPU contact AO for terrain levels 0 and 1, and mark dirty box for sun shadow retracing.
                     if let Some(ref rt) = self.terrain {
                         if let Some(&(k, bx, by, bz)) = rt.node_coords.get(&id) {
+                            let side = 16i32 << k;
+                            let side_m = side as f64 * 0.01;
+                            let x0 = (rt.origin[0] + bx as f64 * side_m) as f32;
+                            let y0 = (rt.origin[1] + by as f64 * side_m) as f32;
+                            let z0 = (rt.origin[2] + bz as f64 * side_m) as f32;
+                            self.sun_dirty_boxes.push([
+                                x0,
+                                y0,
+                                z0,
+                                x0 + side_m as f32,
+                                y0 + side_m as f32,
+                                z0 + side_m as f32,
+                            ]);
                             if k <= 1 {
-                                let side = 16i32 << k;
                                 let ox = bx * side - corner[0] * root_size;
                                 let oy = by * side - corner[1] * root_size;
                                 let oz = bz * side - corner[2] * root_size;
@@ -1017,28 +1391,54 @@ impl RenderTreeLod {
             }
         }
 
-        // 8. Upload node table, masks, coords, and roots to GPU.
+        // 8. Upload node table, masks, coords, and roots to GPU (coalesced dirty ranges when `!grown`).
         if grown || !self.dirty_nodes.is_empty() {
             let count = self.store.count.max(1);
-            queue.write_buffer(
-                &self.tree_nodes_buf,
-                0,
-                bytemuck::cast_slice(&self.tree_table[..count * 4]),
-            );
-            queue.write_buffer(
-                &self.node_coords_buf,
-                0,
-                bytemuck::cast_slice(&self.node_coords_cpu[..count * 4]),
-            );
+            if grown || self.dirty_nodes.len() * 4 >= count {
+                queue.write_buffer(
+                    &self.tree_nodes_buf,
+                    0,
+                    bytemuck::cast_slice(&self.tree_table[..count * 4]),
+                );
+                queue.write_buffer(
+                    &self.node_coords_buf,
+                    0,
+                    bytemuck::cast_slice(&self.node_coords_cpu[..count * 4]),
+                );
+            } else {
+                for (lo, hi) in coalesce_dirty_runs(&self.dirty_nodes, count) {
+                    let byte_off = (lo * 16) as u64;
+                    queue.write_buffer(
+                        &self.tree_nodes_buf,
+                        byte_off,
+                        bytemuck::cast_slice(&self.tree_table[lo * 4..hi * 4]),
+                    );
+                    queue.write_buffer(
+                        &self.node_coords_buf,
+                        byte_off,
+                        bytemuck::cast_slice(&self.node_coords_cpu[lo * 4..hi * 4]),
+                    );
+                }
+            }
             self.dirty_nodes.clear();
         }
         if grown || !self.dirty_masks.is_empty() {
             let count = self.store.count.max(1);
-            queue.write_buffer(
-                &self.tree_masks_buf,
-                0,
-                bytemuck::cast_slice(&self.tree_gpu_mask[..count * 4]),
-            );
+            if grown || self.dirty_masks.len() * 4 >= count {
+                queue.write_buffer(
+                    &self.tree_masks_buf,
+                    0,
+                    bytemuck::cast_slice(&self.tree_gpu_mask[..count * 4]),
+                );
+            } else {
+                for (lo, hi) in coalesce_dirty_runs(&self.dirty_masks, count) {
+                    queue.write_buffer(
+                        &self.tree_masks_buf,
+                        (lo * 16) as u64,
+                        bytemuck::cast_slice(&self.tree_gpu_mask[lo * 4..hi * 4]),
+                    );
+                }
+            }
             self.dirty_masks.clear();
         }
         if self.roots_dirty {
@@ -1185,7 +1585,15 @@ fn apply_generated_node(
             },
         );
     } else {
-        let m = st.max(0);
+        // CRITICAL (gpu-node-pool.ts:1657-1658 parity): when `st < 0` (uncertain structure) yet
+        // all 4096 generated cells share one material (`slot < 0`), `summary[idx*3 + 2] & 255`
+        // holds that uniform material! Using `st.max(0)` would wrongly write `0` (empty air),
+        // punching 16 cm holes into slopes and disabling `seen_only` pruning on underground bricks.
+        let m = if st >= 0 {
+            st
+        } else {
+            (out.summary[idx * 3 + 2] & 255) as i32
+        };
         store.kind[id] = m;
         store.bricks.remove(&id);
         store.normals.remove(&id);
@@ -1224,6 +1632,28 @@ fn root_dist2(bx: i32, by: i32, bz: i32, root_size: i32, eye_v: [f64; 3]) -> f64
     cx * cx + cy * cy + cz * cz
 }
 
+fn coalesce_dirty_runs(dirty: &FxHashSet<usize>, count: usize) -> Vec<(usize, usize)> {
+    let mut ids: Vec<usize> = dirty.iter().copied().filter(|&id| id < count).collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    ids.sort_unstable();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut start = ids[0];
+    let mut end = start + 1;
+    for &id in &ids[1..] {
+        if id <= end + 64 {
+            end = id + 1;
+        } else {
+            runs.push((start, end));
+            start = id;
+            end = id + 1;
+        }
+    }
+    runs.push((start, end));
+    runs
+}
+
 fn create_storage_buf(
     device: &wgpu::Device,
     label: &str,
@@ -1240,4 +1670,43 @@ fn create_storage_buf(
         usage,
         mapped_at_creation: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terrain_gen::GpuGeneratedNodes;
+
+    #[test]
+    fn apply_generated_node_preserves_uniform_solid_matter() {
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut pending = FxHashMap::default();
+        let id_solid = store.alloc(1);
+        let id_sure = store.alloc(1);
+        let id_air = store.alloc(1);
+        let out = GpuGeneratedNodes {
+            structure: vec![-1, 7, -1],
+            slot: vec![-1, -1, -1],
+            summary: vec![
+                0xffff_ffff, 0xffff_ffff, 0x0505_0505, // uniform solid matter 5 despite st = -1
+                0, 0, 0, // surely solid matter 7
+                0, 0, 0, // uncertain air (all 0)
+            ],
+            cells: Vec::new(),
+            normals: Vec::new(),
+            packed: Vec::new(),
+            cover: None,
+            ms: 0.0,
+        };
+        apply_generated_node(&mut store, &mut pending, id_solid, 0, &out, false);
+        apply_generated_node(&mut store, &mut pending, id_sure, 1, &out, false);
+        apply_generated_node(&mut store, &mut pending, id_air, 2, &out, false);
+
+        assert_eq!(store.kind[id_solid], 5);
+        assert_eq!(store.open[id_solid], 1);
+        assert_eq!(store.kind[id_sure], 7);
+        assert_eq!(store.open[id_sure], 0);
+        assert_eq!(store.kind[id_air], 0);
+        assert_eq!(store.open[id_air], 1);
+    }
 }

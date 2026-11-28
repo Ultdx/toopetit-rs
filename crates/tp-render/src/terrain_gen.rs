@@ -143,6 +143,7 @@ pub struct GpuTerrainGen {
     out_buf: Option<wgpu::Buffer>,
     corners_buf: Option<wgpu::Buffer>,
     read_buf: Option<wgpu::Buffer>,
+    batch_buf: Option<(wgpu::Buffer, usize)>,
     out_capacity_nodes: usize,
 
     bind_layout: wgpu::BindGroupLayout,
@@ -658,11 +659,16 @@ impl GpuTerrainGen {
             out_buf: None,
             corners_buf: None,
             read_buf: None,
+            batch_buf: None,
             out_capacity_nodes: 0,
             bind_layout,
             main_pipeline,
             corners_pipeline,
         })
+    }
+
+    pub fn has_inclusions(&self) -> bool {
+        self.has_inclusions
     }
 
     pub fn set_snow(&mut self, depth: f32, floor: f32) {
@@ -941,16 +947,26 @@ impl GpuTerrainGen {
             }
 
             self.ensure_buffers(ctx, m);
-            let batch_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("terrain-gen-batch"),
-                size: (batch_words.len() * 4) as u64,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
+            let need_bytes = (batch_words.len() * 4).max(16);
+            let realloc = match &self.batch_buf {
+                Some((_, cap)) => *cap < need_bytes,
+                None => true,
+            };
+            if realloc {
+                let alloc_bytes = need_bytes.next_power_of_two().max(4096);
+                let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("terrain-gen-batch"),
+                    size: alloc_bytes as u64,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                self.batch_buf = Some((buf, alloc_bytes));
+            }
+            let batch_buf = &self.batch_buf.as_ref().unwrap().0;
             ctx.queue
                 .write_buffer(&self.uniform_buf, 0, bytemuck::cast_slice(&self.params));
             ctx.queue
-                .write_buffer(&batch_buf, 0, bytemuck::cast_slice(&batch_words));
+                .write_buffer(batch_buf, 0, bytemuck::cast_slice(&batch_words));
 
             let out_buf = self.out_buf.as_ref().unwrap();
             let corners_buf = self.corners_buf.as_ref().unwrap();

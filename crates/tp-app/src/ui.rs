@@ -289,6 +289,14 @@ pub fn draw_overlay(
                         egui::Slider::new(&mut options.detail_scale, 0.5..=2.5)
                             .text("LOD Scale"),
                     );
+                    ui.add(
+                        egui::Slider::new(&mut options.detail_reach_m, 0.0..=12.0)
+                            .text("Fine Reach (m)"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut options.sun_soft, 0.01..=0.15)
+                            .text("Sun Softness"),
+                    );
                 });
 
             ui.separator();

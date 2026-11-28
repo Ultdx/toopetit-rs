@@ -48,7 +48,15 @@ pub fn run(args: &[String]) -> ExitCode {
         .max(1);
     let warm_rounds: usize = flag_value(args, "warm")
         .and_then(|s| s.parse().ok())
-        .unwrap_or(14);
+        .unwrap_or(32);
+    let view_mode: i32 = flag_value(args, "view")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let light_debug: i32 = flag_value(args, "light-debug")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let suffix = flag_value(args, "suffix").unwrap_or("");
+    let fly = args.iter().any(|a| a == "--fly");
     let scene_list: Vec<&str> = flag_value(args, "scenes")
         .unwrap_or(DEFAULT_SCENES)
         .split(',')
@@ -86,6 +94,8 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    renderer.options.view_mode = view_mode;
+    renderer.options.light_debug = light_debug;
 
     let source = FsAssetSource::new(&scenes_dir);
     let mut failures = 0usize;
@@ -101,7 +111,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 continue;
             }
         };
-        let cam = match renderer.load_scene(&ctx, &loaded) {
+        let mut cam = match renderer.load_scene(&ctx, &loaded) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("  FAILED to upload '{scene_id}': {e}");
@@ -120,14 +130,28 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut steady_count = 0usize;
         let mut last_stats = None;
         let t_run = Instant::now();
+        let fly_fwd = cam.forward();
+        let fly_horiz_len = (fly_fwd[0] * fly_fwd[0] + fly_fwd[2] * fly_fwd[2]).sqrt().max(1e-6);
+        let fly_step = [fly_fwd[0] / fly_horiz_len * 0.18, 0.0, fly_fwd[2] / fly_horiz_len * 0.18];
+        let snap_step = (frames / 4).max(1);
+        let mut snap_idx = 0usize;
 
         for f in 0..frames {
+            if fly && f > 0 {
+                cam.eye[0] += fly_step[0];
+                cam.eye[2] += fly_step[2];
+            }
             match renderer.render_frame(&ctx, &cam, &target.view, width, height, f as f32 * 0.016) {
                 Ok(stats) => {
                     // Average steady-state GPU time after initial shadow/grid warm frames.
-                    if f >= frames / 2 {
+                    if f >= frames / 2 && stats.timings.total_gpu_ms > 0.0 {
                         total_gpu_sum += stats.timings.total_gpu_ms;
                         steady_count += 1;
+                    }
+                    if fly && (f + 1) % snap_step == 0 && snap_idx < 4 {
+                        snap_idx += 1;
+                        let snap_path = out_dir.join(format!("{scene_id}{suffix}_fly_{snap_idx}.png"));
+                        let _ = target.save_png(&ctx, &snap_path);
                     }
                     last_stats = Some(stats);
                 }
@@ -139,13 +163,17 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
         }
+        let drained_timings = renderer.drain_timings(&ctx);
         let wall_ms = t_run.elapsed().as_secs_f64() * 1000.0 / (frames as f64);
 
-        let Some(stats) = last_stats else {
+        let Some(mut stats) = last_stats else {
             continue;
         };
+        if drained_timings.total_gpu_ms > 0.0 {
+            stats.timings = drained_timings;
+        }
 
-        let png_path = out_dir.join(format!("{scene_id}.png"));
+        let png_path = out_dir.join(format!("{scene_id}{suffix}.png"));
         if let Err(e) = target.save_png(&ctx, &png_path) {
             eprintln!("  FAILED to save PNG {}: {e}", png_path.display());
             failures += 1;

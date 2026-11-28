@@ -21,13 +21,14 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 
 ### GPU Rendering Reference Table (`1280×720`, RTX 2070 Vulkan, `tp-bench gpu`, 28/11/2026)
 
-| Scene | Load + Warm | Steady GPU | FPS | Objects / Nodes / Bricks | Top GPU Passes (ms) |
-| --- | ---: | ---: | ---: | --- | --- |
-| `lab` | 664.3 ms | **8.74 ms** | **114.4** | 26 / 17,763 / 8,530 | `rays` 6.68, `view` 1.38, `taa` 0.22, `bloom` 0.08, `post` 0.07 |
-| `dunes` | 1,717.2 ms | **8.90 ms** | **112.3** | 26 / 19,371 / 8,136 | `light-grid-fine` 3.13, `view` 2.52, `rays` 1.72, `light-grid-coarse` 0.74, `taa` 0.18 |
-| `mountains` | 2,491.2 ms | **14.60 ms** | **68.5** | 17 / 25,466 / 12,147 | `view` 4.88, `light-grid-fine` 4.18, `rays` 2.11, `light-grid-coarse` 0.82, `contact-ao` 0.42 |
-| `test-foret` *(full Phase 42)* | 6,908.8 ms | **11.34 ms** | **88.2** | 1 / 11,042 / 1,988 | `light-grid-fine` 4.20, `view` 2.77, `rays` 1.88, `light-grid-coarse` 0.87, `contact-ao` 0.53, `tiles` 0.46, `tufts` 0.39, `foliage` 0.03 |
-| `test-paysage` *(14 km + 15 scatter rules)* | 11,636.8 ms | **28.62 ms** | **34.9** | 6 / 14,927 / 2,136 | `light-grid-fine` 10.65, `view` 5.83, `rays` 4.19, `light-grid-coarse` 2.03, `taa` 0.65, `bounce` 0.47 |
+| Scene | Load + Warm | Wall / Frame | Steady GPU | FPS | L0 (`1 cm`) Reach | Objects / Nodes / Bricks |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `lab` | **707.4 ms** | **6.57 ms** | **6.17 ms** *(was 8.74)* | **162.2** | *(object scene)* | 26 / 17,763 / 8,530 |
+| `dunes` | **1,785.4 ms** | **12.80 ms** | **6.27 ms** *(was 8.90)* | **159.5** | **13.18 m** (`707k px`) | 26 / 82,475 / 32,254 |
+| `dunes` *(60f flyover @ 12 m/s)* | **1,775.7 ms** | **19.06 ms** | **6.25 ms** | **160.1** | streaming `1 cm` | moving camera |
+| `mountains` | **2,020.5 ms** *(was 2,491)* | **13.97 ms** | **7.06 ms** *(was 14.60)* | **141.7** | **13.15 m** (`298k px`) | 17 / 88,794 / 38,919 |
+| `test-foret` *(full Phase 42)* | **2,368.3 ms** *(was 6,909)* | **16.98 ms** | **6.59 ms** *(was 11.34)* | **151.7** | **13.17 m** (`443k px`) | 1 / 74,786 / 29,984 |
+| `test-paysage` *(14 km + 112 rules)* | **3,578.0 ms** *(was 11,637)* | **11.89 ms** | **5.63 ms** *(was 28.62)* | **177.7** | **13.03 m** (`453k px`) | 6 / 80,527 / 29,896 |
 
 ### Phase 3 Physics & World Simulation Reference Table (Ryzen 7 5700X, `--release`, 28/11/2026)
 
@@ -177,6 +178,29 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
   - `cargo test --workspace`: **56/56 passed, 0 warnings** (`tp-math` 8, `tp-voxel` 11, `tp-scene` 6, `tp-sdk` 4, `tp-render` 3, `tp-physics` 20, `tp-world` 4).
   - `wasm32` web-readiness gate (updated in `.github/workflows/ci.yml`): `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-sdk -p tp-physics -p tp-world` **passed (0 errors, 0 warnings)**.
   - `tp-bench shaders --naga-only`: **50/50 passed**.
+
+---
+
+### Session 5 — 28/11/2026 : Shadow Stability, 1 cm Foreground LOD & GPU/CPU Performance Pass
+
+**Completed:**
+- **Shadow Flickering & Visual Artifacts Eliminated:**
+  - **`naga 29` / Vulkan SPIR-V Signed-Vector-Modulo Fix:** Replaced `((a % n) + n) % n` with division-based Euclidean modulo (`let r = a - (a / n) * n; select(r, r + n, r < 0)`) in `shaders/{sky_grid,sky_grid_objects,bounce,tiles,tile_bake,tufts_cull,grass}.wgsl`, eliminating pitch-black `[0,0,0]` shadow troughs. Added permanent GPU regression test `renderer::tests::sky_grid_propagation_stays_aligned_with_columns`.
+  - **Underground Air-Hole / Foreground Sawtooth Slivers Fix (`crates/tp-render/src/tree_lod.rs`):** Fixed uniform-solid material decode in `apply_generated_node` (`st < 0 && slot < 0`) from `st.max(0)` (air `0`) to `(out.summary[idx * 3 + 2] & 255) as i32` (oracle `gpu-node-pool.ts` parity), eliminating foreground sand-ripple sawtooth slivers and restoring `seen_only` pruning on buried solid bricks. Added permanent unit test `tree_lod::tests::apply_generated_node_preserves_uniform_solid_matter`.
+  - **Sun Cascades & Shading Parity (`lighting.rs`, `sun_map_far.wgsl`, `renderer.rs`):** Ported full oracle O.4/O.5/O.6/O.7/O.10 sun cascades (scroll tracking, `6 m` fine cascade, 1-frame fade, incremental tile retracing), `sun_map_l[3] = 1.0`, `contact_shadows: false` default, and decoupled `environment.smooth` from Phase 15 `smooth_surface`. Visually verified across a 60-frame moving-camera `12 m/s` `dunes` flyover with zero shadow flickering.
+- **Full `1 cm` (`L0`) Foreground LOD Across All Terrain Scenes:**
+  - Exact camera frustum `WarmFrustum` (`76° × 48°` + 15% margin) + unified `6 m` 360° near bubble (`near2 = 600²`, `near_buried2 = 400²`) and `warm_rounds = 32` (with early exit when `n_gen == 0`).
+  - **Provably-Empty Sky Brick Closure (`TerrainRuntime::is_provably_empty_sky`):** Closes empty `open = 1, kind = 0` sky bricks generated above conservative `undulation + mounds` padding while keeping `terrain_gen.wgsl` bit-exact, eliminating ~55k wasted sky subdivisions and `treeAsked` starvation. Verified `L0` (`1 cm`) reach out to **`13.0–13.2 m`** across `dunes`, `test-foret`, `mountains`, and `test-paysage` (`8.3×` more `L0` pixels on `test-paysage`).
+- **Major CPU & GPU Performance Gains (`142–178 FPS` Steady GPU, up to `5.1×` Faster GPU & `3.2×` Faster Load):**
+  - **Zero-Copy Scatter Regions & Parallel Warming (`crates/tp-scene/src/scatter.rs`):** Added `CachedRegion { lo, hi, items }` with region-AABB early-out and zero-copy `&[RegionInstance]` queries (eliminating ~1.6M `String::clone()` calls/frame in `test-foret`), fixed `lod_regions` cache key for >64 scatter rules (`test-paysage` has 112), and parallelized `warm_regions_lod` & `warm_variants` with `rayon` (gated `#[cfg(not(target_arch = "wasm32"))]`).
+  - **Level-Filtered Light Grid Settling (`crates/tp-render/src/lighting.rs`):** Filtered `dirty_boxes` to brick extents matching `fine_grid` (`>= 2.5 m`, level 4) and `coarse_grid` (`>= 20.0 m`, level 7) so `L0–L3` refinements no longer reset `settle_frames` every frame — dropping steady-state `light-grid-fine`, `light-grid-coarse`, and `bounce` passes to **`0.00 ms`**.
+  - **Async Readbacks & Coalesced Uploads (`timer.rs`, `tree_lod.rs`, `renderer.rs`, `tp-app/src/main.rs`):** Zero-stall async `PassTimer` & `treeAsked` readbacks, coalesced dirty-run GPU buffer uploads in `sync_nodes`, `rayon`-parallel `compute_volume_brick_normals`, skipping `Mode::Static` poses in `sync_world_to_renderer`, `light_grid_spreads = 1` (with 2-spread startup boost), and `max_gen_nodes_per_frame = 128`.
+- **Verification Gate:**
+  - `cargo check --workspace --all-targets`: **0 errors, 0 warnings**.
+  - `cargo test --workspace`: **58/58 passed, 0 warnings** (`tp-math` 8, `tp-voxel` 11, `tp-scene` 6, `tp-sdk` 4, `tp-render` 5, `tp-physics` 20, `tp-world` 4).
+  - `wasm32` core check (`tp-math`, `tp-voxel`, `tp-scene`, `tp-sdk`, `tp-physics`, `tp-world`): **passed (0 errors, 0 warnings)**.
+  - `cargo build --release -p tp-app`: **passed (0 warnings)**.
+  - `tp-bench shaders --naga-only`: **50/50 passed (204.9 ms)**.
 
 **Next Steps:**
 - **Phase 4 (Spatial Audio, SQLite Persistence, QUIC Networking & Web/WASM Export):** Implement `crates/tp-audio` (`kira` / `cpal` procedural spatial sound & ambience), `crates/tp-persist` (native SQLite/RLE chunk & world persistence), `crates/tp-net` (`quinn` QUIC client/server lockstep & snapshot sync), and optional `wasm32` browser target verification.

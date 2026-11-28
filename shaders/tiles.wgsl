@@ -210,7 +210,8 @@ fn octWord(n: vec3f) -> u32 {
     let keep = 1.0 - smoothstep(f32(nn / 2) - 12.0, f32(nn / 2) - 4.0, dc);
     var cd = Cand(vec3i(-1), vec3f(0.0)); var mac = vec2f(0.0);
     for (var k = 0; k < 4; k++) {
-      let o = vec2i(k & 1, k >> 1); let ti = ((i0 + o) % nn + nn) % nn;
+      let o = vec2i(k & 1, k >> 1);
+      let a = i0 + o; let r = a - (a / nn) * nn; let ti = select(r, r + nn, r < vec2i(0));
       let v = textureLoad(splatTex, ti, 0);
       let bw = select(1.0 - fr.x, fr.x, o.x == 1) * select(1.0 - fr.y, fr.y, o.y == 1);
       mac += bw * vec2f((f32(v.w & 255u) - 128.0) / 127.0, f32(v.w >> 8u) / 255.0);

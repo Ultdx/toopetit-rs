@@ -5,7 +5,10 @@ struct BouncePass { lo: vec4i, dims: vec4i, prev: vec4i, fine: vec4i, fineDims: 
 @group(0) @binding(3) var bounceSrc: texture_3d<f32>;
 @group(0) @binding(4) var bounceDst: texture_storage_3d<rgba8unorm, write>;
 @group(0) @binding(5) var<uniform> B: BouncePass;
-fn bmod(a: vec3i, n: vec3i) -> vec3i { return ((a % n) + n) % n; }
+fn bmod(a: vec3i, n: vec3i) -> vec3i {
+  let r = a - (a / n) * n;
+  return select(r, r + n, r < vec3i(0));
+}
 fn seedAt(t: vec3i) -> u32 { let d = B.dims.xyz; return seeds[t.x + d.x * (t.y + d.y * t.z)]; }
 var<workgroup> bk: array<u32, 1000>;
 var<workgroup> bv: array<u32, 1000>;

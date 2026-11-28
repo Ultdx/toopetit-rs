@@ -100,8 +100,12 @@ fn hash(x: i32, z: i32) -> vec3f {
   h = (h ^ (h >> 16u)) * 668265263u;
   return vec3f(f32(a >> 16u), f32(b >> 16u), f32(h >> 16u)) / 65535.0;
 }
+fn emod2(a: vec2i, n: i32) -> vec2i {
+  let r = a - (a / n) * n;
+  return select(r, r + n, r < vec2i(0));
+}
 fn texel(x: i32, z: i32) -> f32 {
-  return textureLoad(heights, vec2i(((x % 128) + 128) % 128, ((z % 128) + 128) % 128), 0).r;
+  return textureLoad(heights, emod2(vec2i(x, z), 128), 0).r;
 }
 @vertex fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) n: u32) -> Blade {
   var o: Blade; o.position = vec4f(2.0, 2.0, 2.0, 1.0); o.tint = vec3f(0.0); o.dist = 0.0;
@@ -109,7 +113,7 @@ fn texel(x: i32, z: i32) -> f32 {
   // (the cell of this number nearest the eye: locked to the world)
   let ec = vec2i(floor(P.eye.xz / sp));
   let g = vec2i(i32(n) % side, i32(n) / side);
-  let c = ec + ((g - ec + vec2i(half)) % side + side) % side - vec2i(half);
+  let c = ec + emod2(g - ec + vec2i(half), side) - vec2i(half);
   let s = hash(c.x, c.y);
   let root = (vec2f(c) + s.xy) * sp;
   let away = root - P.eye.xz; let d = length(away); let R = f32(half) * sp;

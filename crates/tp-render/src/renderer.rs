@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use glam::DVec3;
 use tp_scene::{
-    ColorBlendSpec, GrassSpec, LoadedScene, SmoothSpec, SplatLook, SplatSpec, build_scene_objects,
+    ColorBlendSpec, GrassSpec, LoadedScene, SplatLook, SplatSpec, build_scene_objects,
 };
 use tp_voxel::{Palette, SparseVolume};
 
@@ -36,7 +36,7 @@ use crate::post::{AaMode, PostPipeline, PostSettings};
 use crate::shaders::ShaderLibrary;
 use crate::surfaces::{FoliagePassGpu, SurfaceTilesGpu, TuftsPassGpu};
 use crate::timer::{FrameTimings, PassTimer};
-use crate::tree_lod::{DEFAULT_DETAIL_RAD, RenderTreeLod, TREE_ASKED_WORDS, TerrainRuntime};
+use crate::tree_lod::{DEFAULT_DETAIL_RAD, RenderTreeLod, TerrainRuntime, WarmFrustum};
 
 /// Halton radical inverse in base `b` for TAA subpixel jitter.
 #[inline]
@@ -179,9 +179,11 @@ pub struct RenderOptions {
     pub sun_map: bool,
     pub sun_range: f32,
     pub sun_far_range: f32,
+    pub sun_fine_range: f32,
     pub sun_soft: f32,
     pub light_grid: bool,
     pub light_grid_spreads: u32,
+    pub light_grid_coarse_every: u32,
     pub grid_bounce: f32,
     pub contact_ao: f32,
     pub volumetric: bool,
@@ -203,6 +205,8 @@ pub struct RenderOptions {
     pub time_of_day: Option<f32>,
     pub daylight: f32,
     pub view_mode: i32,
+    pub light_debug: i32,
+    pub sync_timings: bool,
     pub post: PostSettings,
 }
 
@@ -210,21 +214,23 @@ impl Default for RenderOptions {
     fn default() -> Self {
         Self {
             detail_scale: 1.0,
-            detail_reach_m: 0.0,
+            detail_reach_m: 3.0,
             max_gen_nodes_per_frame: 128,
-            smooth_surface: true,
+            smooth_surface: false,
             beams: true,
             sun_map: true,
             sun_range: 48.0,
-            sun_far_range: 320.0,
-            sun_soft: 0.02,
+            sun_far_range: 600.0,
+            sun_fine_range: 6.0,
+            sun_soft: 0.06,
             light_grid: true,
-            light_grid_spreads: 2,
-            grid_bounce: 0.35,
-            contact_ao: 0.35,
+            light_grid_spreads: 1,
+            light_grid_coarse_every: 2,
+            grid_bounce: 1.0,
+            contact_ao: 1.0,
             volumetric: false,
-            volumetric_range: 120.0,
-            volumetric_steps: 24,
+            volumetric_range: 96.0,
+            volumetric_steps: 8,
             surfaces: true,
             tiles_triplanar: true,
             tiles_hex: true,
@@ -233,14 +239,16 @@ impl Default for RenderOptions {
             splat: true,
             tufts: true,
             foliage: true,
-            contact_shadows: true,
-            contact_length: 0.35,
-            contact_steps: 8,
-            contact_thickness: 0.12,
-            contact_strength: 0.65,
+            contact_shadows: false,
+            contact_length: 0.12,
+            contact_steps: 4,
+            contact_thickness: 0.08,
+            contact_strength: 0.5,
             time_of_day: Some(10.5),
             daylight: 1.0,
             view_mode: 0,
+            light_debug: 0,
+            sync_timings: false,
             post: PostSettings::default(),
         }
     }
@@ -539,9 +547,9 @@ impl VoxelRenderer {
             if let Some(ref fl) = e.foliage {
                 foliage_look = Some(fl.clone());
             }
-            if let Some(SmoothSpec::Bool(b)) = e.smooth {
-                self.options.smooth_surface = b;
-            }
+            // Note: `environment.smooth` controls smooth normals (`treeSmooth`), NOT Phase 15
+            // plane-fitting (`smooth_surface`, which defaults to false in `planner.ts:1436`).
+            let _ = &e.smooth;
             let _ = matches!(e.color_blend, Some(ColorBlendSpec::Bool(true) | ColorBlendSpec::Mode(_)));
         } else {
             env.indoor = !env.has_terrain;
@@ -635,6 +643,12 @@ impl VoxelRenderer {
         let queue = &ctx.queue;
         let detail = self.detail_rad(camera, height);
         let fwd = camera.forward();
+        let warm_frustum = WarmFrustum::new(
+            camera.right(),
+            camera.up(),
+            camera.tan_half_fov() as f64,
+            width.max(1) as f64 / height.max(1) as f64,
+        );
 
         for r in 0..rounds {
             let n_gen = self.tree_lod.step_terrain(
@@ -643,8 +657,9 @@ impl VoxelRenderer {
                 fwd,
                 detail,
                 self.options.detail_reach_m * 100.0,
-                512,
+                2048,
                 self.frame,
+                Some(warm_frustum),
             )?;
             self.objects.update(
                 &mut self.tree_lod.store,
@@ -766,9 +781,15 @@ impl VoxelRenderer {
 
     #[inline]
     fn detail_rad(&self, camera: &Camera, height: u32) -> f64 {
-        let h = height.max(1) as f64;
-        // 2 pixels per cell at current resolution and FOV, scaled by `detail_scale`.
+        // Match oracle `DEFAULT_DETAIL_RAD` floor (`height >= 890` reference -> 0.002003 rad at 48° FOV)
+        // so 720p windows keep full oracle LOD density and 1080p/1440p scale sharper automatically.
+        let h = height.max(890) as f64;
         (2.0 * camera.tan_half_fov() as f64 / h * 2.0) * self.options.detail_scale.max(0.25)
+    }
+
+    /// Wait for any pending GPU timestamp ring slots and return the latest timings snapshot.
+    pub fn drain_timings(&mut self, ctx: &GpuContext) -> FrameTimings {
+        self.timer.collect_sync(ctx).clone()
     }
 
     fn ensure_targets(&mut self, device: &wgpu::Device, width: u32, height: u32) {
@@ -870,6 +891,7 @@ impl VoxelRenderer {
             self.options.detail_reach_m * 100.0,
             self.options.max_gen_nodes_per_frame,
             self.frame,
+            None,
         )?;
         self.objects.update(
             &mut self.tree_lod.store,
@@ -934,10 +956,11 @@ impl VoxelRenderer {
         p.selected = -1;
         p.view = self.options.view_mode;
         p.bullet_count = 0;
-        p.smooth_on = if self.options.smooth_surface { 1 } else { 0 };
+        p.smooth_on = 2; // smoothWide (distance-2 normal smoothing on objects, planner.ts parity)
         p.subblock_on = 1;
         p.highlight_on = 0;
-        p.beam_detail = 1.0;
+        // Beams (12.6): stop at sub-blocks below `beamScale (4) * 8` screen pixels (`planner.ts:4651`).
+        p.beam_detail = (4.0 * 8.0 * 2.0 * fov) / (h as f32);
 
         if self.env.view_distance > 0.0 {
             p.fog_start = self.env.view_distance * self.env.fog_start_frac;
@@ -970,12 +993,17 @@ impl VoxelRenderer {
             sky.sky_light[2] * (if self.env.indoor { 0.25 } else { 1.0 }),
             24.0,
         ];
-        // lighting = [min_ambient, sun_cone, sky_samples, shadow_reach]
-        p.lighting = [if self.env.indoor { 0.04 } else { 0.015 }, 0.02, 1.0, 240.0];
-        p.jitter = [jitter[0], jitter[1], (self.frame % 64) as f32, if taa_on { 1.0 } else { 0.0 }];
+        // lighting = [min_ambient, shadowGrow + 10 * round(100 * shadowGraze), shadowDetail, shadowFar]
+        p.lighting = [if self.env.indoor { 0.04 } else { 0.012 }, 4.0 + 10.0 * 50.0, 2.0, 160.0];
+        p.jitter = [jitter[0], jitter[1], (self.frame % 64) as f32, if taa_on { 1.0 } else { 2.0 }];
         p.horizon = [sky.horizon[0], sky.horizon[1], sky.horizon[2], sky.stars];
         p.sun = [sky.sun[0], sky.sun[1], sky.sun[2], sky.disc];
-        p.extra = [0.0, if self.env.indoor { 1.0 } else { 0.0 }, 0.0, 0.0];
+        p.extra = [
+            1.0,
+            if self.env.indoor { 1.0 } else { 0.0 },
+            self.options.light_debug as f32,
+            1.5 + 40_000.0,
+        ];
 
         // Previous frame camera for lightCache reprojection.
         let pc = &self.post.prev_cam;
@@ -989,24 +1017,31 @@ impl VoxelRenderer {
         p.prev_right = [pc.right[0], pc.right[1], pc.right[2], pc.aspect];
         p.prev_up = [pc.up[0], pc.up[1], pc.up[2], 0.0];
 
-        p.image = [1.0, if self.env.indoor { 0.12 } else { 0.04 }, 0.0, 0.0];
+        p.image = [1.0, if self.env.indoor { 0.12 } else { 0.03 }, 1.0, 1.0];
         p.looks_on = [1.0, 1.0, 1.0, 0.0];
         p.atmosphere = [self.env.fog_height, self.env.fog_falloff, self.env.fog_height_density, self.env.haze];
         p.scattering = [self.env.scatter, self.env.scatter_g, 0.0, 0.0];
         p.extras = [
-            0.35, // polished reflections cutoff roughness
+            0.25, // polished reflections cutoff roughness (`planner.ts:1436`)
             1.0,
             if self.options.light_grid { self.options.grid_bounce } else { 0.0 },
             self.options.contact_ao,
         ];
-        p.grids = [6.0, 0.0, 0.0, 0.0];
+        // `grids.x` = gridFade (40 cells = 6.4 m smooth fine->coarse light transition, `planner.ts:1436`).
+        p.grids = [40.0, 0.0, 0.0, 0.0];
         p.wet = [0.0, 0.0, 0.0, self.env.variation];
 
-        // Brick tree flags: bit 0 = ask finer nodes, bit 2 = treeMasks, bit 4 = beam accel.
+        // Brick tree flags (`planner.ts:4649` exact bitmask):
+        // bit 0 = treeAsked, bit 1 = treeFade, bit 2 = treeMasks, bit 3 = objectNormals,
+        // bit 4 = beams, bit 5 = clearBoxes, bit 6 = smoothSurface, bit 8 = blockSkip.
         p.tree_flags = 1
+            | 2
             | 4
+            | 8
             | if self.options.beams { 16 } else { 0 }
-            | if self.options.smooth_surface { 32 } else { 0 };
+            | 32
+            | if self.options.smooth_surface { 64 } else { 0 }
+            | 256;
         self.tree_lod.write_params(
             &mut self.params,
             camera.eye,
@@ -1015,21 +1050,45 @@ impl VoxelRenderer {
             self.frame,
         );
 
-        // Plan sun shadow maps (updates params.sun_map_* / sun_far_*).
+        // Plan sun shadow maps (O.4/O.5/O.6/O.7/O.10) & 3D toroidal light grids BEFORE uploading `param_buf` ONCE!
+        // Plan 3D toroidal light grids BEFORE `plan_sun_maps` drains `sun_dirty_boxes` so
+        // light-grid settling only resets when newly refined/edited bricks overlap the grid AABB.
+        let effective_spreads = if self.frame < 10 {
+            self.options.light_grid_spreads.max(2)
+        } else {
+            self.options.light_grid_spreads
+        };
+        let grid_plan = self.lighting.plan_light_grids(
+            queue,
+            &mut self.params,
+            &self.tree_lod,
+            camera.eye,
+            &self.point_lights,
+            self.frame,
+            self.options.light_grid && !self.env.indoor,
+            self.options.grid_bounce,
+            effective_spreads,
+            self.options.light_grid_coarse_every,
+            &self.tree_lod.sun_dirty_boxes,
+        );
         let ground_y = self
             .tree_lod
             .terrain
             .as_ref()
             .and_then(|rt| rt.surface_at(camera.eye[0], camera.eye[2]));
-        let sun_tiles = self.lighting.plan_sun_maps(
+        let sun_plan = self.lighting.plan_sun_maps(
             &mut self.params,
+            queue,
             camera.eye,
             ground_y,
             self.env.has_terrain,
             self.options.sun_map && !self.env.indoor,
             self.options.sun_range,
             self.options.sun_far_range,
+            self.options.sun_fine_range,
             self.options.sun_soft,
+            &mut self.tree_lod.sun_dirty_boxes,
+            self.frame,
         );
 
         // Compute per-8×8-tile nearest object distance for `view_tile_compute.wgsl`.
@@ -1063,8 +1122,15 @@ impl VoxelRenderer {
         };
         queue.write_buffer(&self.lighting.contact_buf, 0, bytemuck::cast_slice(&contact_u));
 
-        // 3. Begin command encoding + timestamp profiling.
-        self.timer.begin_frame();
+        // Upload finalized `GpuParams` header ONCE per frame.
+        queue.write_buffer(
+            &self.param_buf,
+            0,
+            &bytemuck::bytes_of(&self.params)[..GPU_PARAMS_HEAD_BYTES],
+        );
+
+        // 3. Begin command encoding + zero-stall async timestamp profiling.
+        self.timer.begin_frame_async(device);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("tp-frame"),
         });
@@ -1072,21 +1138,15 @@ impl VoxelRenderer {
         let light_read_idx = self.light_idx;
         let light_write_idx = 1 - self.light_idx;
 
-        // Clear `treeAsked` hash table every 4th frame so view rays write fresh LOD requests.
-        if (self.frame & 3) == 0 {
+        // Clear `treeAsked` hash table (every 2 frames during startup convergence, every 4 steady-state).
+        let ask_mask = if self.frame < 20 { 1 } else { 3 };
+        if (self.frame & ask_mask) == 0 {
             encoder.clear_buffer(&self.tree_lod.tree_asked_buf, 0, None);
         }
 
-        // Write light-grid params & upload `GpuParams` header before compute passes.
-        // Note: `plan_and_encode_light_grids` updates `params.sky_grid_*` / `coarse_*`, so write
-        // an initial header before sun-map/brick-jobs, then update header once grids are planned.
-        queue.write_buffer(
-            &self.param_buf,
-            0,
-            &bytemuck::bytes_of(&self.params)[..GPU_PARAMS_HEAD_BYTES],
-        );
-
-        // Build hazard-free Group 0 bind groups.
+        // Build hazard-free Group 0 bind groups referencing the active double-buffered sun cascades.
+        let active_near = self.lighting.active_sun_near();
+        let active_far = self.lighting.active_sun_far();
         let ray_group_sun = self.build_ray_group(
             device,
             &self.lighting.beam_none,
@@ -1098,8 +1158,8 @@ impl VoxelRenderer {
             device,
             &self.lighting.beam_none,
             &self.light_caches[light_read_idx],
-            &self.lighting.sun_maps[0],
-            &self.lighting.sun_maps[2],
+            active_near,
+            active_far,
         );
         let ray_group_main = self.build_ray_group(
             device,
@@ -1109,11 +1169,11 @@ impl VoxelRenderer {
                 &self.lighting.beam_none
             },
             &self.light_caches[light_read_idx],
-            &self.lighting.sun_maps[0],
-            &self.lighting.sun_maps[2],
+            active_near,
+            active_far,
         );
 
-        // Pass 1: Queued GPU normals, smooth surface fit, and contact AO.
+        // Pass 1: Queued GPU normals, smooth surface fit (if enabled), and contact AO.
         self.lighting.encode_brick_jobs(
             device,
             queue,
@@ -1125,42 +1185,27 @@ impl VoxelRenderer {
             &mut self.timer,
         );
 
-        // Pass 2: Sun shadow map cascades.
-        if !sun_tiles.is_empty() {
+        // Pass 2: Sun shadow map cascades (O.7 scroll + tiles + O.10 fade copy).
+        if sun_plan.scroll.is_some() || !sun_plan.tiles.is_empty() || sun_plan.fade_copy.is_some() {
             self.lighting.encode_sun_maps(
                 device,
                 queue,
                 &mut encoder,
                 &ray_group_sun,
-                &sun_tiles,
+                &sun_plan,
                 &mut self.timer,
             );
         }
 
-        // Pass 3: Fine + coarse toroidal 3D sky/torch light grids + bounce.
-        self.lighting.plan_and_encode_light_grids(
-            device,
-            queue,
-            &mut encoder,
-            &ray_group_main,
-            &mut self.params,
-            &self.tree_lod,
-            camera.eye,
-            &self.point_lights,
-            self.frame,
-            self.options.light_grid && !self.env.indoor,
-            self.options.grid_bounce,
-            self.options.light_grid_spreads,
-            &mut self.timer,
-        );
-        // Re-upload params header with updated `sky_grid_*` / `coarse_*` coordinates!
-        // Note: queue.write_buffer happens before submit, so writing the updated header here
-        // makes all passes in this command buffer see the final grid coordinates.
-        queue.write_buffer(
-            &self.param_buf,
-            0,
-            &bytemuck::bytes_of(&self.params)[..GPU_PARAMS_HEAD_BYTES],
-        );
+        // Pass 3: Coarse-then-fine toroidal 3D sky/torch light grids + sunlight bounce.
+        if grid_plan.run_coarse || grid_plan.run_fine {
+            self.lighting.encode_light_grids(
+                &mut encoder,
+                &ray_group_main,
+                &grid_plan,
+                &mut self.timer,
+            );
+        }
 
         // Pass 4: 8×8 beam empty-space pre-pass.
         if self.options.beams {
@@ -1302,7 +1347,7 @@ impl VoxelRenderer {
                 &self.param_buf,
                 &scene_view,
                 &depth_view,
-                &self.lighting.sun_maps[0],
+                self.lighting.active_sun_near(),
                 &self.lighting.fine_grid.view_tex,
                 &self.lighting.coarse_grid.view_tex,
                 &self.lighting.sky_sampler,
@@ -1352,21 +1397,23 @@ impl VoxelRenderer {
             &mut self.timer,
         );
 
+        // Queue zero-stall async `treeAsked` copy inside the main encoder.
+        if self.tree_lod.terrain.is_some() && (self.frame & ask_mask) == ask_mask {
+            self.tree_lod.encode_asked_copy(&mut encoder);
+        }
+
         // Resolve GPU timestamp queries and submit the frame.
         self.timer.resolve(&mut encoder);
         queue.submit(Some(encoder.finish()));
 
-        // Read back GPU timestamps & (periodically) ray-requested LOD nodes.
-        let timings = self.timer.collect_sync(ctx).clone();
-        if self.tree_lod.terrain.is_some() && (self.frame & 3) == 3 {
-            if let Ok(raw) = ctx.read_buffer_sync(
-                &self.tree_lod.tree_asked_buf,
-                0,
-                (TREE_ASKED_WORDS * 4) as u64,
-            ) {
-                let ids: &[u32] = bytemuck::cast_slice(&raw);
-                self.tree_lod.record_asked(ids, self.frame);
-            }
+        // Harvest GPU timestamps & `treeAsked` readbacks without blocking the pipeline (unless `sync_timings`).
+        let timings = if self.options.sync_timings {
+            self.timer.collect_sync(ctx).clone()
+        } else {
+            self.timer.finish_submit_async(device).clone()
+        };
+        if self.tree_lod.terrain.is_some() {
+            self.tree_lod.finish_asked_async(device, self.frame);
         }
 
         self.light_idx = light_write_idx;
@@ -1741,5 +1788,89 @@ mod tests {
                 last_stats.atlas_bricks,
             );
         }
+    }
+
+    #[test]
+    fn sky_grid_propagation_stays_aligned_with_columns() {
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        if !oracle_scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let target = OffscreenTarget::new(&ctx.device, 320, 180);
+        let mut renderer =
+            VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format)
+                .expect("create VoxelRenderer");
+        let source = FsAssetSource::new(&oracle_scenes);
+        let loaded = load_scene("dunes", &source).expect("load scene");
+        let cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 8).expect("warm_up");
+        for f in 0..8 {
+            renderer
+                .render_frame(&ctx, &cam, &target.view, target.width, target.height, f as f32 * 0.016)
+                .expect("render_frame");
+        }
+        let g = &renderer.lighting.fine_grid;
+        let [w, h, d] = g.dims;
+        let bpr = (w * 4).div_ceil(256) * 256;
+        let total = (bpr * h * d) as u64;
+        let mk_stg = |lbl: &str| {
+            ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(lbl),
+                size: total,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let sa = mk_stg("sa");
+        let sb = mk_stg("sb");
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        for (tex, dst) in [(&g.tex_a, &sa), (&g.tex_b, &sb)] {
+            enc.copy_texture_to_buffer(
+                tex.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: dst,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(bpr),
+                        rows_per_image: Some(h),
+                    },
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d },
+            );
+        }
+        ctx.queue.submit(Some(enc.finish()));
+        let ra = ctx.map_and_read(&sa, total).unwrap();
+        let rb = ctx.map_and_read(&sb, total).unwrap();
+        let p = &renderer.params;
+        let base_y = p.sky_grid_lo[1] as i32;
+        let wrap_y = p.sky_grid_wrap[1] as i32;
+        let top_ty = (base_y + h as i32 - 1 + wrap_y).rem_euclid(h as i32) as u32;
+        let written = if g.at == 1 { &rb } else { &ra };
+        let mut top_lit = 0usize;
+        let mut alpha_mismatches = 0usize;
+        for tz in 0..d {
+            for ty in 0..h {
+                let ro = ((tz * h + ty) * bpr) as usize;
+                for tx in 0..w {
+                    let o = ro + (tx * 4) as usize;
+                    if ra[o + 3] != rb[o + 3] {
+                        alpha_mismatches += 1;
+                    }
+                    if ty == top_ty && written[o] >= 250 && written[o + 2] >= 250 && written[o + 3] == 0 {
+                        top_lit += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            alpha_mismatches, 0,
+            "spread pass must never shift full-cell occupancy relative to column pass (gridMod wrap bug)"
+        );
+        assert!(
+            top_lit > (w * d) as usize * 95 / 100,
+            "open desert top layer should have >95% full-sky texels, got {top_lit}/{}",
+            w * d
+        );
     }
 }

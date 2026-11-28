@@ -113,9 +113,13 @@ fn vnoise(p: vec2f, k: u32) -> f32 {
   let a = hash4(i.x, i.y, k).x; let b = hash4(i.x + 1, i.y, k).x; let c = hash4(i.x, i.y + 1, k).x; let d = hash4(i.x + 1, i.y + 1, k).x;
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
+fn emod2(a: vec2i, n: i32) -> vec2i {
+  let r = a - (a / n) * n;
+  return select(r, r + n, r < vec2i(0));
+}
 fn mapAt(x: i32, z: i32) -> vec2f {
   let n = i32(U.head[0].z);
-  return textureLoad(tuftMap, vec2i(((x % n) + n) % n, ((z % n) + n) % n), 0).rg;
+  return textureLoad(tuftMap, emod2(vec2i(x, z), n), 0).rg;
 }
 fn profileOf(e: i32) -> i32 { if (e <= 0 || e > 255) { return -1; } return i32(U.entries[e >> 2u][e & 3]) - 1; }
 // (a species drawn by r among the eight weights a, b: their running sum)
@@ -138,7 +142,7 @@ fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
   // (the cell of this number nearest the eye: locked to the world)
   let ec = vec2i(floor(P.eye.xz / sp));
   let g = vec2i(n % side, n / side);
-  let c = ec + ((g - ec + vec2i(half)) % side + side) % side - vec2i(half);
+  let c = ec + emod2(g - ec + vec2i(half), side) - vec2i(half);
   let s = hash4(c.x, c.y, 1u);
   let root = (vec2f(c) + s.xy) * sp;
   let d = length(root - P.eye.xz);
@@ -168,7 +172,7 @@ fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
     let sc = vec2i(floor(sq)) + vec2i(select(0, 1, r2.z < sf.x), select(0, 1, r2.w < sf.y));
     let dc = max(abs(f32(sc.x) - U.head[3].x), abs(f32(sc.y) - U.head[3].y));
     if (dc < f32(nn / 2) - 4.0) {
-      let v = textureLoad(splatTex, ((sc % nn) + nn) % nn, 0);
+      let v = textureLoad(splatTex, emod2(sc, nn), 0);
       let e0 = i32(v.x & 255u); let e1 = i32(v.x >> 8u); let e2 = i32(v.y & 255u);
       let w1 = f32(v.y >> 8u) / 255.0; let w2 = f32(v.z & 255u) / 255.0;
       if (me == e0 || (e1 > 0 && me == e1) || (e2 > 0 && me == e2)) {

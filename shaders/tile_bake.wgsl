@@ -100,8 +100,16 @@ struct Layers { head: array<vec4u, 64>, v: array<vec4f, 4000> };
 // (phase 42.2, the bake: a lattice's periods on the tile, in 3D (LP) and in the plane of the cells (LC), 0 along an axis that does not wrap)
 var<private> LP: vec3i = vec3i(0);
 var<private> LC: vec2i = vec2i(0);
-fn lyWrap(i: vec3i) -> vec3i { return select(i, ((i % max(LP, vec3i(1))) + LP) % max(LP, vec3i(1)), LP > vec3i(0)); }
-fn lyWrap2(g: vec2i) -> vec2i { return select(g, ((g % max(LC, vec2i(1))) + LC) % max(LC, vec2i(1)), LC > vec2i(0)); }
+fn lyWrap(i: vec3i) -> vec3i {
+  let m = max(LP, vec3i(1));
+  let r = i - (i / m) * m;
+  return select(i, select(r, r + m, r < vec3i(0)), LP > vec3i(0));
+}
+fn lyWrap2(g: vec2i) -> vec2i {
+  let m = max(LC, vec2i(1));
+  let r = g - (g / m) * m;
+  return select(g, select(r, r + m, r < vec2i(0)), LC > vec2i(0));
+}
 fn lyCorner(i: vec3i, s: i32) -> f32 { return f32(pcg3(lyWrap(i) + vec3i(s * 7919, s * 104729, s * 1299709)) >> 8u) / 16777216.0; }
 // (its value and its gradient along x, y, z: Quilez's analytic derivatives of the quintic interpolation; computed for the layers in relief
 // only, nothing measurable was saved, 23/11)

@@ -981,7 +981,10 @@ struct GridPass { lo: vec4i, dims: vec4i, wrap: vec4i, prev: vec4i, decay: vec4f
 // The sun's bounce's seeds (phase 26.4, G.bounce.x on: the fine grid): per cell of the bounce's grid (half the fine one's, cell
 // mod its dims), the colour of the sunlit ground under it (packed, the brightest of its columns'), cleared every frame.
 @group(1) @binding(5) var<storage, read_write> seeds: array<atomic<u32>>;
-fn gridMod(a: vec3i, n: vec3i) -> vec3i { return ((a % n) + n) % n; }
+fn gridMod(a: vec3i, n: vec3i) -> vec3i {
+  let r = a - (a / n) * n;
+  return select(r, r + n, r < vec3i(0));
+}
 // Matter of the terrain's tree at voxel v (tree voxels), in the deepest resident node down to level lv.
 fn matterAt(v: vec3i, lv: i32) -> i32 {
   let R = P.treeGrid.w; let rc = v >> vec3u(u32(R + 4));
@@ -1067,6 +1070,8 @@ var<workgroup> gk: array<u32, 1000>;
 // without light; 4 anything else; 8 a column closed above the window's top layer.
 var<workgroup> gu: atomic<u32>; var<workgroup> gu_val: u32;
 @compute @workgroup_size(8, 8, 4) fn spread(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32, @builtin(local_invocation_id) lid: vec3u) {
+  if (li == 0u) { atomicStore(&gu, 0u); }
+  workgroupBarrier();
   let dims = G.dims.xyz; let base = G.lo.xyz; let wrap = G.wrap.xyz;
   let b = vec3i(wg) * 8;
   // (cells are contiguous within a block: the window's seam is on a multiple of 8 texels)
