@@ -542,6 +542,7 @@ impl VoxelRenderer {
             desc.seed,
         );
         self.weather = weather.active().then_some(weather);
+        crate::weather_frame::reset_weather_params(&mut self.params);
         self.weather_state = WeatherFrameState::default();
         self.weather_now = WeatherFrame::default();
 

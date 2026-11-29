@@ -79,6 +79,37 @@ pub struct WeatherFrame {
     pub clouds: bool,
 }
 
+/// Put the weather's numbers of `p` back to their neutral values (`GpuParams::default`): a scene without weather must not
+/// keep the clouds, fronts, precipitation or sea of the scene before it (the params persist from scene to scene).
+pub fn reset_weather_params(p: &mut GpuParams) {
+    let n = GpuParams::default();
+    p.clouds = n.clouds;
+    p.cloud_drift = n.cloud_drift;
+    p.wind = n.wind;
+    p.wind_phase = n.wind_phase;
+    p.sea_wind = n.sea_wind;
+    p.cloud_grid_at = n.cloud_grid_at;
+    p.cloud_shape = n.cloud_shape;
+    p.cloud_tower = n.cloud_tower;
+    p.cirrus = n.cirrus;
+    p.front = n.front;
+    p.front_at = n.front_at;
+    p.front_to = n.front_to;
+    p.flash = n.flash;
+    p.flash_color = n.flash_color;
+    p.wet = n.wet;
+    p.precip_sky = n.precip_sky;
+    p.snow_cover = n.snow_cover;
+    p.rainbow = n.rainbow;
+    p.front_shape = n.front_shape;
+    p.front_extra = n.front_extra;
+    p.front_rain = n.front_rain;
+    p.front_cell = n.front_cell;
+    p.front_tint = n.front_tint;
+    p.towers = n.towers;
+    p.cloud_grid = n.cloud_grid;
+}
+
 fn v4(a: [f64; 4]) -> [f32; 4] {
     [a[0] as f32, a[1] as f32, a[2] as f32, a[3] as f32]
 }

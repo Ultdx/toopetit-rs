@@ -290,8 +290,11 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 - `test-riviere` 60 s simulated from its source: 59 tiles, 14.9 m³ in 572 ms; sea pass **0.10–0.43 ms**.
 
 **Not Reproduced / Left:**
-- No shadow grid found at the views tried on `test-riviere`: the long straight lines there are creases of the relief itself (planar
-  facets in the normals view), the dark dashes run along them; to compare against the oracle at Yohan's own camera.
+- **The shadow grid on `test-riviere` is not ruled out.** At `--eye=40,8,95 --yaw=2.4 --pitch=-0.5` dark grey-blue dashes run
+  along long straight world-axis-aligned lines of the sea floor's sand; they stay with contact AO, the sun map, the light grids and
+  the tiles each turned off (`tp-bench gpu --off=…`): not lighting, cracks of the trace along node boundaries, where the sky shows
+  through. The oracle's capture at the same camera (`snapshot.html`, `page-eval`) was not settled (arrival dither, coarse nodes):
+  the comparison is still to make, at Yohan's own camera.
 - Lakes are filled columns (simulated), not the oracle's basins (implicit volume + outlets); `test-riviere` has no `water.rivers`,
   its river fills from its upstream source over minutes, as in the oracle.
 - Joints whose child is a rigid body (the robot arm and doors of `test-machines`): Rapier joints with motors not built.
@@ -323,6 +326,12 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 - `test-regles`: 60 steps in **8.2 s** (~137 ms a step): physics columns of its rule-heavy relief generated inside the step.
 - Scenes visited one after another in one renderer get slower (the bench's run: `weather-storm-approach` 58 ms after `ville`,
   6.97 ms alone): the renderer's state is not reset between scenes (the app switches scenes the same way).
+
+**Fixed after review:** the weather's params reset when a scene loads (`reset_weather_params`: after `weather-storm-approach`,
+`dunes` kept its clouds' shadow; now the same image as alone, mean difference 0.005/255); kinematic bodies given their boxes
+(`BOX_BUDGET.KINEMATIC` 8 a chunk): `test-machines`' crates rest on the turntable and ride it, where they sank into it; `tp-bench
+gpu --off=…` turns passes off one by one. Benches after the solver's changes: `water` **PASS** (river 18.3 µs/tick), `charge`
+**PASS** (full load 22.75×, p99 1.13 ms); `wasm32` core check passes.
 
 **Left:** joints whose child is rigid (Rapier joints with motors: `test-machines`' robot arm and doors), lightning (flashes,
 bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads above.

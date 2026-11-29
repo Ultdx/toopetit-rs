@@ -483,6 +483,16 @@ impl VoxelWorld {
                     0.0,
                     0.0,
                 );
+                // (its boxes, `BOX_BUDGET.KINEMATIC` 8 a chunk: it pushes and carries the rigid bodies; its colliders move
+                // with it at every step, 55 boxes a ring cost 26.9 ms a step in the oracle)
+                if let Some(obj) = self.objects.get(oid) {
+                    let vol = Arc::clone(&obj.volume);
+                    let mass_fn = |m: u8| palette.material(palette.matter_of(m)).map_or(0.0, |mat| mat.density) * 1e-6;
+                    let shapes = chunk_shapes(vol.as_ref(), IVec3::ZERO, vol.dims, 8, &mass_fn, 1).shapes;
+                    if !shapes.is_empty() {
+                        self.physics.attach_voxel_shapes(handle, oid, &shapes, DVec3::ZERO, DQuat::IDENTITY, false, true);
+                    }
+                }
                 if let Some(obj) = self.objects.get_mut(oid) {
                     obj.body = Some(handle);
                 }

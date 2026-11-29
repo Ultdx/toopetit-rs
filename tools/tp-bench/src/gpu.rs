@@ -115,6 +115,25 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     renderer.options.view_mode = view_mode;
     renderer.options.light_debug = light_debug;
+    // (passes turned off one by one, to find which one draws a defect: --off=contact_ao,sun_map,light_grid,...)
+    for name in flag_value(args, "off").unwrap_or("").split(',').filter(|n| !n.is_empty()) {
+        let o = &mut renderer.options;
+        match name {
+            "contact_ao" => o.contact_ao = 0.0,
+            "sun_map" => o.sun_map = false,
+            "light_grid" => o.light_grid = false,
+            "bounce" => o.grid_bounce = 0.0,
+            "beams" => o.beams = false,
+            "surfaces" => o.surfaces = false,
+            "splat" => o.splat = false,
+            "tufts" => o.tufts = false,
+            "foliage" => o.foliage = false,
+            "water" => o.water = false,
+            "clouds" => o.clouds = false,
+            "taa" => o.post.reconstruct = false,
+            other => eprintln!("unknown --off option: {other}"),
+        }
+    }
     if let Some(sc) = scale_override {
         renderer.options.post.reconstruct = sc < 0.995;
         renderer.options.post.reconstruct_scale = sc.clamp(0.5, 1.0);
