@@ -472,11 +472,41 @@ generates its gained layers whole where the oracle lays `under`'s uniform bricks
   the focus's square), the crater's carving by bricks in the threads. `volume_mut` on a command that writes nothing marks its
   column edited (never evicted) and copies its volume: as before.
 
+**The model loader (`engine/models/`: `model.ts`, `gltf.ts`, `voxelize.ts`, `skeleton.ts`, `actors.ts`' animated path):** the port
+read a scene's `models` and `actors` as raw JSON and built nothing of them (test-modeles' statue made `build_scene_objects` fail, so
+the world and the renderer had none of its objects); a surface-only stand-in voxelizer sat unused in tp-world.
+- **Model data and the scene** (`tp-scene/src/models/`, `resolve_models` in `load_scene`, the oracle's `resolveModels`): `ModelData` as
+  the oracle writes it (a part's bricks its `encodeBrick` runs in base64, a clip's arrays `Float32Array`s in base64), read from a baked
+  `voxel-model/1` file (gzipped or not: `flate2`) or voxelised from a `.glb`; its colours as palette entries (`<id>-c<k>`, the interior
+  `<id>-interieur`, on their matters), an object `model: id` made the whole model by the `model` generator, each actor's parts KINEMATIC
+  objects `<actor>/<part>`. A scene's JSON now goes through a `Value` first: a key given twice keeps its last value, as `JSON.parse`
+  does (Snowxel's hameau has one; serde refused the whole scene).
+- **The voxelizer ported verbatim** (`gltf.rs`: `parseGlb` over `serde_json`, node transforms and colour factors as JSON doubles, `f32`
+  wherever the oracle stores a `Float32Array`; `voxelize.rs`: surface samples, winding-number inside, median-cut palette, joints spread,
+  interior; `skeleton.rs`: `skeletonOf`, `partsOf`; `model_data`: `pickClips`, `inPlace`, part names). V8's `Math.hypot` (a Kahan sum
+  over the largest) and `Math.round` (halves up) reproduced; `serde_json` parses floats correctly rounded (`float_roundtrip`, as
+  `JSON.parse`). **test-modeles' humanoid and statue from their `.glb` are the oracle's data field by field** (every part's brick runs,
+  palette, colours, interior, bones, base, clips: `tp-scene/tests/models_baked.rs`, goldens dumped from the oracle's `loadScene` in
+  `tests/data/models/`); the scene loads in 104 ms (the oracle's `modelData`: 369 and 402 ms).
+- **Poses** (`pose.rs`: `Poser`, `partPose`, `samplePose`): the humanoid's part poses for its three clips at 6 times (past their end too),
+  3 roots and yaws **the oracle's to the bit** (54 cases of 11 parts, 0 difference: V8's sine and cosine agreed with Rust's here).
+- **Scene actors** (`tp-world/src/model_actors.rs`, `advance`'s animated path): parts carried (their KINEMATIC bodies dropped: the oracle's
+  parts have no collider), a path walked on a walker body at its pace, turned toward its way 360° a second at most, the clip's time at
+  `pace / 1.4` (or the clip's own pace when its walk was taken off). Stepped without bodies (`bodies: false`, the oracle's world without
+  physics), test-modeles' three actors over 240 steps are the oracle's: roots within 1.1e-13, part poses within 1.8e-15. On bodies, the
+  runner keeps its pace (13.9 m in 4 s at 3.5 m/s), the walker 4.1 m at 1.4 (its square of 3 × 2 m: a corner every 2 or 3 m; not
+  compared with the oracle with physics). `tp-bench gpu --scenes=test-modeles --sim=2`: the three humanoids posed mid-stride, mid-run
+  and idle, the textured statue, their shadows. The old `voxelize_glb_bytes` and the `gltf` crate removed.
+- Not done: FBX (`fbx.ts`: the game's Mixamo characters; its scenes' FBX models are left out with their actors, bake them with the
+  oracle's `scripts/bake-model.mjs` meanwhile), JPEG as libjpeg decodes it (the `image` crate's decoder), the bake's masks; a model
+  actor's ragdoll, cuts, seats, commands (`actor/v1`), fades between clips, the far actors posed one step in four; Snowxel's scenes want
+  its own matters (its setup module). `charge` (half load 23.7×, full 18.3×), `collapse`, `crash`, `water` PASS.
+
 **Left:** blasts and digs cheaper (a 2 m blast 289 ms, a 0.4 m dig 8–10 ms: a game's pickaxe; the oracle carves its craters by
 bricks in its workers), shallow columns for vehicles, grains, prints and furrows over a column's top still clipped, lightning
-(flashes, bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads
-above.
+(flashes, bolts, strikes), the world's own weather (still the preset model: rain into the water), FBX models and a model actor's
+ragdoll and commands, a game's own matters, the slow loads above.
 
-**Verification Gate:** `cargo test --workspace --release` **75/75** (oracle tests included: machines, rigid joints, weather,
-terrain rest, terrain edits, terrain growth, column extents, column pool and copies), `wasm32` core check (with `tp-physics` and
+**Verification Gate:** `cargo test --workspace --release` **81/81** (oracle tests included: machines, rigid joints, weather,
+terrain rest, terrain edits, terrain growth, column extents, column pool and copies, models, poses, scene actors), `wasm32` core check (with `tp-physics` and
 `tp-world`) clean, `tp-bench shaders --naga-only` **53/53**, `cargo check --workspace --all-targets` 0 warnings.
