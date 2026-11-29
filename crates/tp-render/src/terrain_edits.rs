@@ -19,8 +19,9 @@ use tp_voxel::{BRICK_CELLS, NodeCellsRef, NodeContent, ThinMode, reduce_octant, 
 
 use crate::tree_lod::RenderTreeLod;
 
-/// Bricks reduced together (their shared parents reduced once), then the time looked at.
-const EDIT_BATCH: usize = 256;
+/// Bricks reduced together (their shared parents reduced once), then the time looked at (the oracle's groups of 64: 256 at a
+/// time overran the frame's 4 ms, 7.6 ms with a blast's parents generated here).
+const EDIT_BATCH: usize = 64;
 
 type Cells = Box<[u8; BRICK_CELLS]>;
 
@@ -71,11 +72,15 @@ impl EditStore {
     }
 }
 
-/// The edits waiting to be applied (`TreeLod.editQueue`): the latest content of each brick, in arrival order.
+/// The edits waiting to be applied (`TreeLod.editQueue`): the latest content of each brick, the nearest the eye first (a
+/// blast's crater showed in strips over its frames, in the order its bricks came; `flushCraters` sorts its nodes so).
 #[derive(Default)]
 pub struct EditQueue {
     latest: FxHashMap<[i32; 3], NodeContent>,
     order: VecDeque<[i32; 3]>,
+    sorted: bool,
+    /// The eye of the last frame (metres).
+    pub eye: [f64; 3],
 }
 
 impl EditQueue {
@@ -103,6 +108,7 @@ impl RenderTreeLod {
         for (b, content) in edits {
             if self.edit_queue.latest.insert(b, content).is_none() {
                 self.edit_queue.order.push_back(b);
+                self.edit_queue.sorted = false;
             }
         }
     }
@@ -114,6 +120,17 @@ impl RenderTreeLod {
             return self.edit_queue.len();
         }
         let start = Instant::now();
+        if !self.edit_queue.sorted {
+            let rt = self.terrain.as_ref().unwrap();
+            let eye = [
+                (self.edit_queue.eye[0] - rt.origin[0]) / 0.16 - 0.5,
+                (self.edit_queue.eye[1] - rt.origin[1]) / 0.16 - 0.5,
+                (self.edit_queue.eye[2] - rt.origin[2]) / 0.16 - 0.5,
+            ];
+            let d2 = |b: &[i32; 3]| (0..3).map(|a| (b[a] as f64 - eye[a]).powi(2)).sum::<f64>();
+            self.edit_queue.order.make_contiguous().sort_by(|a, b| d2(a).total_cmp(&d2(b)));
+            self.edit_queue.sorted = true;
+        }
         while !self.edit_queue.order.is_empty() {
             let mut batch: Vec<([i32; 3], Cells)> = Vec::with_capacity(EDIT_BATCH);
             while batch.len() < EDIT_BATCH {
@@ -128,7 +145,9 @@ impl RenderTreeLod {
                 break;
             }
         }
-        self.edit_stats.1 += start.elapsed().as_secs_f64() * 1000.0;
+        let spent = start.elapsed().as_secs_f64() * 1000.0;
+        self.edit_stats.1 += spent;
+        self.edit_stats.3 = self.edit_stats.3.max(spent);
         self.edit_queue.len()
     }
 

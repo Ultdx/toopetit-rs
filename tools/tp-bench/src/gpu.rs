@@ -327,9 +327,9 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
         if renderer.tree_lod.edit_stats.0 > 0 {
-            let (n, ms, generated) = renderer.tree_lod.edit_stats;
+            let (n, ms, generated, longest) = renderer.tree_lod.edit_stats;
             println!(
-                "  Terrain edits: {n} bricks applied in {ms:.1} ms ({generated} parents generated here), {} stored, {} waiting",
+                "  Terrain edits: {n} bricks applied in {ms:.1} ms, {longest:.1} ms in a frame at most ({generated} parents generated here), {} stored, {} waiting",
                 renderer.tree_lod.edits.len(),
                 renderer.tree_lod.edit_queue.len()
             );

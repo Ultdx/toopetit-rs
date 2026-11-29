@@ -373,21 +373,33 @@ them over (`VoxelWorld::take_terrain_edits`); `tp-render/src/terrain_edits.rs` p
 `reduceLevels`, `write`, `override` and `nearEdit`: each level-0 brick stored and written into its resident node, reduced into
 each ancestor up to the root (stopping at the first parent unchanged; one neither stored nor resident generated on the CPU, the
 oracle's path without its GPU generator), a node generated later takes its stored cells when it arrives, buried neighbours
-opened, 4 ms a frame (`edit_ms`); the normals of a written brick from the GPU's normals pass (unused until now). The world has
+opened, nearest the eye first, 4 ms a frame (`edit_ms`, in groups of 64 bricks: 256 overran it, 7.6 ms); the normals of a
+written brick from the GPU's normals pass (unused until now). The world has
 no crater operation in its generator (it carves its columns), so craters come the same way. `tp-bench gpu --dig=r --blast=r`:
 an edit where the camera looks. `dunes`, a 1.2 m blast 2.5 m away: 714 bricks, 6.0 ms (27 parents generated); `mountains`, 2 m
-blast 14 m away: 2,786 bricks, 41 ms over 11 frames (534 parents generated); the crater's normals a continuous bowl.
+blast 4 m away: 2,786 bricks in 34–39 ms, **5.0–5.3 ms in a frame at most** (215–250 parents generated), drawn within ~8 frames
+(the farther part of the crater in 16 cm steps meanwhile); the crater's normals a continuous bowl. Under `charge` the walkers,
+vehicles and diggers hand over 63 (half load) and 97 (full) bricks a second, taken in 0.004 ms a step.
 Found on the way: a crater whose columns it loaded was carved at their generation, then their written bricks cleared (only
 those already loaded were sent: 336 of 2,786); and **`mountains`' physics columns held none of their relief** (based at most
 64 cm under the terrain's origin, `.min(-64)`, since Phase 3: 12 to 17 m under its ground, nothing to dig, blast or stand on;
 `dunes`, its relief within a metre of its origin, never showed it). Tests `tp-world/tests/terrain_edits.rs`. `charge` A-B-A-B:
-half load 22.2 / 22.7× before, 22.1 / 21.9× after; full 17.4 / 17.6×, 17.1 / 17.3× (the noise of the machine).
+half load 22.2 / 22.7× before, 22.1 / 21.9× after; full 17.4 / 17.6×, 17.1 / 17.3× (the noise of the machine). The 29-scene audit
+again (`--sim=3`, the machine 20–40 % slower than for the first: `test-motifs` and `test-tranchee` the same, others' loads up as
+much): no new failure; the scenes whose relief stands far over their origin now generate real columns inside the step, where
+theirs were empty: 3 s simulated in **11.2 s** for `test-paysage` (0.48 before), 0.67 s for `test-foret` (0.10), 0.29 s for
+`test-mer` (0.12); `test-riviere`'s water 2.3 m³ after 3 s (0.8: its ground read under the wrongly placed columns).
+**A dig stops 1.2–1.4 m under the relief**: a column spans 1.28 m under it to 0.96 m over (height at most 5.12 m) and does not
+grow (the oracle's `fit`: a block of matter under the deepest cell removed, of air over an addition); dug through, its floor
+holds, and `ground_height_m` reads the relief again over the hole.
 Not done: the port's world has no scattered objects (trees, rocks, plants are stamped in the render tree only), so an edit
 through one cuts its drawing and a plant can stay over a crater; an edited brick comes from the CPU column generator, next to
 GPU-generated ones (`gen-parity` differences at its border, none seen).
 
-**Left:** lightning (flashes,
+**Left:** columns that grow down and up (`fit`: mining, tunnels, tall builds), column generation out of the step (`test-paysage`),
+lightning (flashes,
 bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads above.
 
-**Verification Gate:** `cargo test --workspace` **61/61** (+ machines, rigid joints, weather and terrain-rest oracle tests),
+**Verification Gate:** `cargo test --workspace --release` **67/67** (oracle tests included: machines, rigid joints, weather,
+terrain rest, terrain edits), `wasm32` core check (with `tp-physics` and `tp-world`) clean,
 `tp-bench shaders --naga-only` **53/53**, `cargo check --workspace --all-targets` 0 warnings.

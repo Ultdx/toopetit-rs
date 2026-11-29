@@ -122,6 +122,7 @@ fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize
     }
 
     let mut tick_ms = Vec::with_capacity(steps);
+    let (mut edited, mut take_ms) = (0usize, 0.0f64);
     let wall_t0 = Instant::now();
     for t in 0..steps {
         // Periodic diggers + builder simulating live players editing terrain.
@@ -156,6 +157,10 @@ fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize
         let ts = Instant::now();
         world.step(FIXED_DT);
         tick_ms.push(ts.elapsed().as_secs_f64() * 1000.0);
+        // (the terrain's bricks a renderer would take after each step: dug, built, pressed by walkers and wheels)
+        let tt = Instant::now();
+        edited += world.take_terrain_edits().len();
+        take_ms += tt.elapsed().as_secs_f64() * 1000.0;
     }
     let wall_s = wall_t0.elapsed().as_secs_f64();
     let sim_s = (steps as f64) * FIXED_DT;
@@ -170,6 +175,11 @@ fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize
     println!(
         "  [{label}] actors={n_actors}, vehicles={n_vehicles}, diggers={n_diggers}, cols={} | rhythm={rhythm:.2}x | p50={p50:.3} p95={p95:.3} p99={p99:.3} max={max_ms:.3} ms",
         world.terrain.columns.len()
+    );
+    println!(
+        "  [{label}] terrain bricks handed to the renderer: {:.0} a second, taken in {:.3} ms a step",
+        edited as f64 / sim_s,
+        take_ms / steps as f64
     );
     rhythm >= 0.99 && p99 <= 12.0
 }

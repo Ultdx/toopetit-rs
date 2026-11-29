@@ -662,11 +662,12 @@ pub struct RenderTreeLod {
     pub version: u64,
 
     /// The terrain's edited bricks of every level (`terrain_edits.rs`), those waiting to be applied, the nodes written with
-    /// edited cells whose normals the GPU makes once their rows are sent, and (bricks applied, ms, parents generated here).
+    /// edited cells whose normals the GPU makes once their rows are sent, and (bricks applied, ms, parents generated here, the
+    /// longest frame's ms).
     pub edits: crate::terrain_edits::EditStore,
     pub edit_queue: crate::terrain_edits::EditQueue,
     pub(crate) gpu_normal_ids: FxHashSet<usize>,
-    pub edit_stats: (u64, f64, u64),
+    pub edit_stats: (u64, f64, u64, f64),
 }
 
 impl RenderTreeLod {
@@ -732,7 +733,7 @@ impl RenderTreeLod {
             edits: Default::default(),
             edit_queue: Default::default(),
             gpu_normal_ids: FxHashSet::default(),
-            edit_stats: (0, 0.0, 0),
+            edit_stats: (0, 0.0, 0, 0.0),
         }
     }
 
@@ -767,7 +768,7 @@ impl RenderTreeLod {
         self.edits = Default::default();
         self.edit_queue = Default::default();
         self.gpu_normal_ids.clear();
-        self.edit_stats = (0, 0.0, 0);
+        self.edit_stats = (0, 0.0, 0, 0.0);
 
         if let Some(spec) = terrain_spec {
             let rt = TerrainRuntime::new(ctx, shaders, spec, seed, prefabs, palette)?;
@@ -1041,6 +1042,7 @@ impl RenderTreeLod {
         warm_frustum: Option<WarmFrustum>,
     ) -> Result<usize, RenderError> {
         let warm_up_mode = warm_frustum.is_some();
+        self.edit_queue.eye = eye_m;
         let mut generated = self.harvest_pending_gen(&ctx.device)?;
         if warm_up_mode && self.pending_gen.is_some() {
             if let Some(ref mut rt) = self.terrain {
