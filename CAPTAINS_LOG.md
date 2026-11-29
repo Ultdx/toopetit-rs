@@ -429,20 +429,21 @@ generates its gained layers whole where the oracle lays `under`'s uniform bricks
   its rivers and their cells' index, its caves' field; `GeneratorContext::parts`; the oracle builds them once per thread): every
   column's relief built them again. `test-paysage`'s zones and height grid took **125 of a column's 130 ms**, and each relief
   re-parsed the terrain's JSON params and copied its tens of megabytes of resolved grids (now `Arc<[f32]>`, `Arc<[u8]>`, parsed once
-  per job). One thread, a column of `test-paysage` **130 → 1.2 ms** (relief 0.9, cells 0.3; the oracle ~6.3), caves 2.5–4.3 ms
-  (the oracle's `column-bench --at=0,0`: 7.5, scattered objects included, which the port's world has none of), dunes 0.55 (1.3).
+  per job). One thread, a column of `test-paysage` **130 → 1.2 ms** (relief 0.9, cells 0.3; the oracle ~6.3, measured in an
+  earlier session), caves 2.5–4.3 ms (the oracle's `column-bench --at=0,0`: 7.5), dunes 0.55 (1.3); the oracle's columns include
+  their scattered objects, which the port's world has none of.
   `tp-bench stream --make=n`: n columns on one thread, relief, extent and cells timed apart.
 - **Columns made out of the step** (`tp-world/src/column_pool.rs`, `TerrainStream::start_pool`, started by `tp-app`): long-lived
   threads (half the machine's, 2 to 6), each its own job made once with the shared parts, fed requests nearest first, 4 waiting per
-  thread (the oracle's 4 per worker), the columns taken as they arrive (`take_arrivals`), a crater made after a request carved at
-  its arrival, a panic in the generator answered empty-handed (the column asked again, the job made anew), the queued requests left
+  thread (the oracle's 4 per worker), the columns taken as they arrive (`take_arrivals`), the craters made since a request carved at
+  its arrival (only the last quarter of a crater's rim can need it: `apply_crater` loads every column of its reach itself), a panic in the generator answered empty-handed (the column asked again, the job made anew), the queued requests left
   when the pool drops. `preload_around` (a world's first load, the benches') asks them all and waits. Without it (tests, wasm32)
   the columns are made in the step as before, in parallel. **Shared by six threads, the caves' field's corner cache, a `RwLock`
   read 27 times per cell block, made each column 8 times slower than on one** (28.8 against 3.6 ms; six threads made no more
   columns than one): what the reliefs share across threads is the immutable part only (`ReliefParts::for_another_thread`), each
   thread builds its rivers and caves once (AGENTS.md, invariant 13). Tests `tp-world/tests/column_pool.rs`: the threads make the
-  step's columns (caves, dunes, test-riviere: keys, extents, `under`, every brick and its count), a column asked before a crater
-  carved by it, boxes dropped ahead of a focus walking 30 m of dunes at rest at the same height over the ground with and without
+  step's columns (caves, dunes, test-riviere: keys, extents, `under`, every brick and its count), a crater made while the threads make
+  the columns asked before it leaving the same cells, boxes dropped ahead of a focus walking 30 m of dunes at rest at the same height over the ground with and without
   the threads (where a box slides to on a slope differs by a few centimetres: on the relief of a column not there yet, or on the
   column).
 - **Copies of departed columns** (`tp-world/src/column_copy.rs`): a column as generated, in runs (its bricks' runs end to end, its
@@ -458,12 +459,15 @@ generates its gained layers whole where the oracle lays `under`'s uniform bricks
   the last commit's columns made in the step, two rounds): step mean **dunes 2.4–2.8 → 1.1–1.2 ms** (streaming 1.6–1.9 → 0.13),
   **mountains 2.1–2.4 → 0.16–0.19**, **caves 3.6–3.9 → 0.22** (p99 8.4 → 0.6), **test-paysage 231 ms a step (pace 0.07; the
   world 1.9–2.0 s, its first columns 5.1–5.5 s) → 0.21–0.22 ms** (0.5 s, 0.06 s); no column missing within 4 columns of the focus,
-  2.7 % within 10 (3.6 with the columns made in the step). Made in the step now, caves costs 8.0–8.6 ms (its columns down to their
-  caves' floor, as the oracle's: shallower before), test-paysage 3.1. On a circuit of 30 m (`--circuit=30`, 30 s), 8,867 of 14,974
+  2.7–3.1 % within 10 (3.6–3.7 with the columns made in the step). Made in the step now, caves costs 8.0–8.6 ms: not from jobs
+  made cold at each call (kept from call to call: 8.7 ms, reverted); its columns go down to their caves' floor as the oracle's
+  (shallower before), and the eight of a step made in parallel take ~8 ms where one alone takes 3.5 (not found why);
+  test-paysage 3.1. On a circuit of 30 m (`--circuit=30`, 30 s), 8,867 of 14,974
   columns came back from their copies, a thread's work per column 6.05 → 2.46 ms (caves), 1.90 → 0.84 (`test-paysage`).
 - Also checked: `charge` PASS (half load 21.3×, full 17.3×), `crash`, `water` PASS; `collapse`'s first tick (its first contact pass)
   21.6–24.1 ms against 21.0–23.6 at the last commit over four alternated rounds, near its 25 ms bound in both (one run of each
-  above it: noise); `gen-parity` the same differences as before (5/5); `tp-bench gpu` caves and test-paysage PASS.
+  above it: noise); `gen-parity` the same differences as before (6/6, caves 0.0556 %); `tp-bench gpu` caves and test-paysage
+  PASS; `tp-app` with the pool started on test-paysage and ran 25 s without a panic (the camera still: not moved, dug or switched).
 - Not done: shallow columns for the vehicles (`SHALLOW_FAR`), columns unloaded only past the 2,048 cap (the oracle: 4 s outside
   the focus's square), the crater's carving by bricks in the threads. `volume_mut` on a command that writes nothing marks its
   column edited (never evicted) and copies its volume: as before.
