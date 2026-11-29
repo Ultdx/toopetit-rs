@@ -60,6 +60,9 @@ impl TonemapMode {
 pub struct PostSettings {
     pub aa_mode: AaMode,
     pub reconstruct: bool,
+    /// Per-axis raytrace resolution scale when `aa_mode == AaMode::Taa && reconstruct`
+    /// (`0.75` = oracle Phase 29.8 default: 56.25% rays temporally reconstructed to native output).
+    pub reconstruct_scale: f32,
     pub tonemap: TonemapMode,
     pub tonemap_toe: f32,
     pub bloom: bool,
@@ -81,7 +84,8 @@ impl Default for PostSettings {
     fn default() -> Self {
         Self {
             aa_mode: AaMode::Taa,
-            reconstruct: false,
+            reconstruct: true,
+            reconstruct_scale: 0.75,
             tonemap: TonemapMode::Neutral,
             tonemap_toe: 0.0,
             bloom: true,
@@ -606,7 +610,9 @@ impl PostPipeline {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    rp.set_pipeline(if settings.reconstruct {
+                    let use_upscale =
+                        scene_tex.width() != out_w || scene_tex.height() != out_h;
+                    rp.set_pipeline(if use_upscale {
                         &self.upscale_pipe
                     } else {
                         &self.taa_pipe
@@ -766,13 +772,15 @@ impl PostPipeline {
         draw_fullscreen(encoder, &self.post_pipe, &post_bg, target_view, "post", false, timer);
 
         // Save camera for next frame's reprojection.
+        // Match `taa.wgsl:185`: `prev_cam.aspect` must use the traced image's aspect ratio so a
+        // still reconstructed view reprojects onto itself without subpixel rounding drift.
         self.prev_cam = PrevCameraState {
             eye: cur_eye,
             forward: cur_fwd,
             right: cur_right,
             up: cur_up,
             fov: cur_fov,
-            aspect: (out_w as f32) / (out_h.max(1) as f32),
+            aspect: (scene_tex.width() as f32) / (scene_tex.height().max(1) as f32),
             valid: true,
         };
     }

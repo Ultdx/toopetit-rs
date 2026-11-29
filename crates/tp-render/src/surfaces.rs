@@ -7,6 +7,8 @@
 //! - **42.6 `FoliagePass`**: Indirect-drawn tree crown fronds (`foliage_cull.wgsl`, `foliage_draw.wgsl`)
 //!   anchored to scatter tree branches (`tp_scene::draw_frond`, `tp_scene::pack_anchors`).
 
+use std::time::{Duration, Instant};
+
 use bytemuck::{Pod, Zeroable};
 use rustc_hash::FxHashMap;
 use tp_scene::{
@@ -389,6 +391,8 @@ impl SurfaceTilesGpu {
         };
         let cell = sm.cell;
         let shore = look.shore.clone();
+        let deadline = Instant::now()
+            + Duration::from_micros(if budget_texels > 4096 { 25_000 } else { 600 });
 
         sm.step(
             eye_m[0],
@@ -431,7 +435,7 @@ impl SurfaceTilesGpu {
                     1
                 }
             },
-            || false,
+            || Instant::now() >= deadline,
             budget_texels,
         );
 
@@ -682,7 +686,8 @@ impl TuftsPassGpu {
 
         let radius = look.radius.unwrap_or(TUFT_DEFAULTS.radius);
         let spacing = look.spacing.unwrap_or(TUFT_DEFAULTS.spacing).max(0.05);
-        let side = (((2.0 * radius / spacing).ceil() as u32) | 1).min(511);
+        // Exact `planner.ts:3577` parity: `side = 2 * ceil(radius / spacing)` (even grid).
+        let side = (2 * (radius / spacing).ceil() as u32).min(512);
         let max_planes = look
             .species
             .iter()
@@ -707,8 +712,9 @@ impl TuftsPassGpu {
         buf[21] = (1.0 / look.clump_scale.unwrap_or(TUFT_DEFAULTS.clump_scale).max(1e-3)) as f32;
         buf[22] = look.patch.unwrap_or(TUFT_DEFAULTS.patch) as f32;
         buf[23] = (1.0 / look.patch_scale.unwrap_or(TUFT_DEFAULTS.patch_scale).max(1e-3)) as f32;
-        // head[7] = [speciesCount, 0, ao, 0]
+        // head[7] = [speciesCount, profileCount, ao, 0] (`planner.ts:3586`)
         buf[28] = look.species.len().min(8) as f32;
+        buf[29] = look.profiles.len().min(8) as f32;
         buf[30] = look.ao.unwrap_or(TUFT_DEFAULTS.ao) as f32;
         // species (rows 8..24 = floats 32..96)
         buf[32..32 + tables.species.len()].copy_from_slice(&tables.species);
@@ -756,9 +762,9 @@ impl TuftsPassGpu {
         }
         self.atlas_tex = Some(tex);
 
-        let map_n = ((2.0 * radius / TUFT_CELL).ceil() as usize + 8)
-            .next_power_of_two()
-            .clamp(64, 512);
+        // Exact `planner.ts:3562` parity: `ceil(2 * (radius + 2) / TUFT_CELL / 16) * 16`.
+        let map_n = (((2.0 * (radius + 2.0) / TUFT_CELL).ceil() as usize).div_ceil(16) * 16)
+            .clamp(16, 512);
         let tm = TuftMap::new(map_n, TUFT_CELL);
         let map_n_u32 = tm.n as u32;
         self.map_tex = Some(device.create_texture(&wgpu::TextureDescriptor {
@@ -813,11 +819,13 @@ impl TuftsPassGpu {
             return;
         };
 
+        let deadline = Instant::now()
+            + Duration::from_micros(if map_budget > 4096 { 25_000 } else { 600 });
         tm.step(
             eye_m[0],
             eye_m[2],
             |x, z| (rt.surface_at(x, z).unwrap_or(f64::NAN), rt.surface_entry(x, z) as f32),
-            || false,
+            || Instant::now() >= deadline,
             map_budget,
             24,
         );
@@ -841,7 +849,7 @@ impl TuftsPassGpu {
             );
         }
 
-        // Update dynamic header slots in uniform table.
+        // Update dynamic header slots in uniform table (`planner.ts:3582-3586`).
         self.table_f32[0] = time_s % 1000.0;
         self.table_f32[1] = 1.0; // density scale
         self.table_f32[2] = tm.n as f32;
@@ -857,6 +865,19 @@ impl TuftsPassGpu {
         }
         self.table_f32[11] = if tiles_gpu.is_active() { 1.0 } else { 0.0 };
         self.table_f32[14] = sea_level.unwrap_or(-1e9) as f32;
+        // head[6] = player feet flatten zone when eye stands near the ground (`planner.ts:3584-3586`).
+        if let Some(ground) = rt.surface_at(eye_m[0], eye_m[2]) {
+            if eye_m[1] - ground < 2.2 {
+                self.table_f32[24] = eye_m[0] as f32;
+                self.table_f32[25] = ground as f32;
+                self.table_f32[26] = eye_m[2] as f32;
+                self.table_f32[27] = 0.45;
+            } else {
+                self.table_f32[24..28].fill(0.0);
+            }
+        } else {
+            self.table_f32[24..28].fill(0.0);
+        }
 
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::cast_slice(&self.table_f32));
         let zero_args: [u32; 4] = [self.vertices, 0, 0, 0];
@@ -968,6 +989,12 @@ pub struct FoliagePassGpu {
     variant_anchors: FxHashMap<(usize, i32), (u32, u32)>, // (rule_index, seed) -> (first_anchor, count)
     anchors_data: Vec<f32>,
     anchors_uploaded: usize,
+    cached_eye: [f64; 2],
+    cache_age: u32,
+    cached_inst_data: Vec<f32>,
+    cached_inst_count: u32,
+    cached_max_records: u32,
+    insts_dirty: bool,
     active: bool,
 }
 
@@ -1079,6 +1106,12 @@ impl FoliagePassGpu {
             variant_anchors: FxHashMap::default(),
             anchors_data: Vec::new(),
             anchors_uploaded: 0,
+            cached_eye: [f64::NAN, f64::NAN],
+            cache_age: 0,
+            cached_inst_data: Vec::new(),
+            cached_inst_count: 0,
+            cached_max_records: 0,
+            insts_dirty: true,
             active: false,
         })
     }
@@ -1093,6 +1126,12 @@ impl FoliagePassGpu {
         self.variant_anchors.clear();
         self.anchors_data.clear();
         self.anchors_uploaded = 0;
+        self.cached_eye = [f64::NAN, f64::NAN];
+        self.cache_age = 0;
+        self.cached_inst_data.clear();
+        self.cached_inst_count = 0;
+        self.cached_max_records = 0;
+        self.insts_dirty = true;
 
         let Some(look) = look else {
             self.active = false;
@@ -1136,7 +1175,7 @@ impl FoliagePassGpu {
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         );
         for (layer, sh) in look.shapes.iter().enumerate() {
-            let drawn = draw_frond(sh, FROND_TILE, (2017 + layer * 131) as i32);
+            let drawn = draw_frond(sh, FROND_TILE, (layer + 1) as i32);
             let pyramid = tuft_mips(&drawn.rgba, FROND_TILE);
             for (mip_lvl, rgba) in pyramid.iter().enumerate() {
                 let sz = (FROND_TILE >> mip_lvl).max(1) as u32;
@@ -1186,75 +1225,86 @@ impl FoliagePassGpu {
             return;
         };
 
-        let far_v = (self.range_m + 12.0) * 100.0;
-        let vx = (eye_m[0] - rt.origin[0]) * 100.0;
-        let vz = (eye_m[2] - rt.origin[2]) * 100.0;
-        let nearby = rt
-            .job
-            .instances_in([vx - far_v, -1e9, vz - far_v], [vx + far_v, 1e9, vz + far_v]);
-        if nearby.is_empty() {
-            return;
-        }
+        // Re-gather nearby tree instances only when the eye moves >= 1 m in XZ or every 30 frames
+        // (exact `planner.ts:3658` cadence, avoiding redundant per-frame scatter region queries).
+        let moved_xz = (eye_m[0] - self.cached_eye[0]).hypot(eye_m[2] - self.cached_eye[1]);
+        self.cache_age = self.cache_age.saturating_add(1);
+        if !(moved_xz < 1.0) || self.cache_age > 30 {
+            self.cached_eye = [eye_m[0], eye_m[2]];
+            self.cache_age = 0;
+            self.cached_inst_data.clear();
+            self.cached_inst_count = 0;
+            self.cached_max_records = 0;
 
-        let mut inst_data: Vec<f32> = Vec::with_capacity(nearby.len() * 12);
-        let mut inst_count = 0u32;
-        let mut max_records = 0u32;
+            let far_v = (self.range_m + 12.0) * 100.0;
+            let vx = (eye_m[0] - rt.origin[0]) * 100.0;
+            let vz = (eye_m[2] - rt.origin[2]) * 100.0;
+            let nearby = rt
+                .job
+                .instances_in([vx - far_v, -1e9, vz - far_v], [vx + far_v, 1e9, vz + far_v]);
+            self.cached_inst_data.reserve(nearby.len() * 12);
 
-        for inst in &nearby {
-            let ri = inst.rule_index;
-            let shape = self.rule_to_shape.get(ri).copied().unwrap_or(-1);
-            if shape < 0 {
-                continue;
-            }
-            let key = (inst.rule_index, inst.seed);
-            let (first, count) = match self.variant_anchors.get(&key).copied() {
-                Some(pair) => pair,
-                None => {
-                    let pair = if let Some(raw_anchors) = rt.job.variant_anchors(inst.rule_index, inst.seed) {
-                        let packed = pack_anchors(&raw_anchors);
-                        let cnt = (packed.len() / 16) as u32;
-                        let first_idx = (self.anchors_data.len() / 16) as u32;
-                        self.anchors_data.extend_from_slice(&packed);
-                        (first_idx, cnt)
-                    } else {
-                        (0, 0)
-                    };
-                    self.variant_anchors.insert(key, pair);
-                    pair
+            for inst in &nearby {
+                let ri = inst.rule_index;
+                let shape = self.rule_to_shape.get(ri).copied().unwrap_or(-1);
+                if shape < 0 {
+                    continue;
                 }
-            };
-            if count == 0 {
-                continue;
+                let key = (inst.rule_index, inst.seed);
+                let (first, count) = match self.variant_anchors.get(&key).copied() {
+                    Some(pair) => pair,
+                    None => {
+                        let pair = if let Some(raw_anchors) =
+                            rt.job.variant_anchors(inst.rule_index, inst.seed)
+                        {
+                            let packed = pack_anchors(&raw_anchors);
+                            let cnt = (packed.len() / 16) as u32;
+                            let first_idx = (self.anchors_data.len() / 16) as u32;
+                            self.anchors_data.extend_from_slice(&packed);
+                            (first_idx, cnt)
+                        } else {
+                            (0, 0)
+                        };
+                        self.variant_anchors.insert(key, pair);
+                        pair
+                    }
+                };
+                if count == 0 {
+                    continue;
+                }
+                let half = inst.sin.atan2(inst.cos) * 0.5;
+                let seed = foliage_seed(inst.col_x, inst.col_z, inst.index);
+                self.cached_inst_data.extend_from_slice(&[
+                    inst.position[0] as f32,
+                    inst.position[1] as f32,
+                    inst.position[2] as f32,
+                    first as f32,
+                    0.0,
+                    half.sin() as f32,
+                    0.0,
+                    half.cos() as f32,
+                    count as f32,
+                    shape as f32,
+                    -1.0,
+                    (2 * seed) as f32,
+                ]);
+                self.cached_inst_count += 1;
+                self.cached_max_records += count * self.per_anchor[shape as usize];
             }
-            let half = inst.sin.atan2(inst.cos) * 0.5;
-            let seed = foliage_seed(inst.col_x, inst.col_z, inst.index);
-            inst_data.extend_from_slice(&[
-                inst.position[0] as f32,
-                inst.position[1] as f32,
-                inst.position[2] as f32,
-                first as f32,
-                0.0,
-                half.sin() as f32,
-                0.0,
-                half.cos() as f32,
-                count as f32,
-                shape as f32,
-                -1.0,
-                (2 * seed) as f32,
-            ]);
-            inst_count += 1;
-            max_records += count * self.per_anchor[shape as usize];
+            self.insts_dirty = true;
         }
 
+        let inst_count = self.cached_inst_count;
         if inst_count == 0 || self.anchors_data.is_empty() {
             return;
         }
-        let max_records = max_records.min(1 << 19);
+        let max_records = self.cached_max_records.min(1 << 19);
 
         // Grow GPU buffers if needed.
         if inst_count > self.insts_cap {
             self.insts_cap = inst_count.next_power_of_two().max(64);
             self.insts_buf = create_buf(device, "tp-foliage-insts", (self.insts_cap as u64) * 48, true);
+            self.insts_dirty = true;
         }
         let total_anchors = (self.anchors_data.len() / 16) as u32;
         if total_anchors > self.anchors_cap {
@@ -1278,8 +1328,12 @@ impl FoliagePassGpu {
         self.table_f32[0] = time_s % 1000.0;
         self.table_f32[1] = 1.0;
         self.table_f32[7] = inst_count as f32;
+        self.table_f32[8] = max_records as f32;
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::cast_slice(&self.table_f32));
-        queue.write_buffer(&self.insts_buf, 0, bytemuck::cast_slice(&inst_data));
+        if self.insts_dirty {
+            queue.write_buffer(&self.insts_buf, 0, bytemuck::cast_slice(&self.cached_inst_data));
+            self.insts_dirty = false;
+        }
         let zero_args: [u32; 4] = [self.vertices, 0, 0, 0];
         queue.write_buffer(&self.args_buf, 0, bytemuck::cast_slice(&zero_args));
 

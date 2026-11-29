@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 use glam::DVec3;
 use tp_scene::{
-    ColorBlendSpec, GrassSpec, LoadedScene, SplatLook, SplatSpec, build_scene_objects,
+    ColorBlendSpec, GrassSpec, LoadedScene, SmoothSpec, SplatLook, SplatSpec, build_scene_objects,
 };
 use tp_voxel::{Palette, SparseVolume};
 
@@ -175,6 +175,7 @@ pub struct RenderOptions {
     pub detail_reach_m: f64,
     pub max_gen_nodes_per_frame: usize,
     pub smooth_surface: bool,
+    pub smooth_surface_all: bool,
     pub beams: bool,
     pub sun_map: bool,
     pub sun_range: f32,
@@ -215,8 +216,9 @@ impl Default for RenderOptions {
         Self {
             detail_scale: 1.0,
             detail_reach_m: 3.0,
-            max_gen_nodes_per_frame: 128,
+            max_gen_nodes_per_frame: 512,
             smooth_surface: false,
+            smooth_surface_all: false,
             beams: true,
             sun_map: true,
             sun_range: 48.0,
@@ -260,12 +262,20 @@ pub struct RenderStats {
     pub frame: u32,
     pub width: u32,
     pub height: u32,
+    pub trace_width: u32,
+    pub trace_height: u32,
     pub objects: usize,
     pub tree_nodes: usize,
     pub generated_nodes: usize,
     pub atlas_bricks: usize,
     pub atlas_layers: u32,
     pub atlas_data_mb: f64,
+    pub atlas_pressure: f64,
+    pub statics_near_mb: f64,
+    pub cpu_step_ms: f64,
+    pub cpu_sync_ms: f64,
+    pub cpu_encode_ms: f64,
+    pub cpu_submit_ms: f64,
     pub timings: FrameTimings,
 }
 
@@ -338,6 +348,7 @@ pub struct VoxelRenderer {
     view_tile_layout: wgpu::BindGroupLayout,
     ray_view_layout: wgpu::BindGroupLayout,
     view_tile_pipe: wgpu::ComputePipeline,
+    view_tile_smooth_pipe: wgpu::ComputePipeline,
     ray_pipe: wgpu::RenderPipeline,
 
     view_a: wgpu::Texture,
@@ -374,7 +385,20 @@ impl VoxelRenderer {
         let view_tile_layout = create_view_tile_layout(device);
         let ray_view_layout = create_ray_view_layout(device);
 
-        let view_tile_pipe = build_view_tile_pipe(device, &mut shaders, &ray_layout, &view_tile_layout)?;
+        let view_tile_pipe = build_view_tile_pipe(
+            device,
+            &mut shaders,
+            "view_tile_compute",
+            &ray_layout,
+            &view_tile_layout,
+        )?;
+        let view_tile_smooth_pipe = build_view_tile_pipe(
+            device,
+            &mut shaders,
+            "view_tile_compute_smooth",
+            &ray_layout,
+            &view_tile_layout,
+        )?;
         let ray_pipe = build_ray_pipe(device, &mut shaders, &ray_layout, &ray_view_layout)?;
 
         let atlas = BrickAtlas::new(device);
@@ -441,6 +465,7 @@ impl VoxelRenderer {
             view_tile_layout,
             ray_view_layout,
             view_tile_pipe,
+            view_tile_smooth_pipe,
             ray_pipe,
             view_a,
             view_b,
@@ -547,11 +572,30 @@ impl VoxelRenderer {
             if let Some(ref fl) = e.foliage {
                 foliage_look = Some(fl.clone());
             }
-            // Note: `environment.smooth` controls smooth normals (`treeSmooth`), NOT Phase 15
-            // plane-fitting (`smooth_surface`, which defaults to false in `planner.ts:1436`).
-            let _ = &e.smooth;
+            // Exact `planner.ts:1759` parity: `environment.smooth` enables Phase 15 smooth plane
+            // intersection (`true`/`1` = smooth matter, `"all"`/`2` = all matter, `false`/`0` = off).
+            match e.smooth {
+                Some(SmoothSpec::Bool(true)) | Some(SmoothSpec::Level(1)) => {
+                    self.options.smooth_surface = true;
+                    self.options.smooth_surface_all = false;
+                }
+                Some(SmoothSpec::Mode(ref m)) if m == "all" => {
+                    self.options.smooth_surface = true;
+                    self.options.smooth_surface_all = true;
+                }
+                Some(SmoothSpec::Level(n)) if n >= 2 => {
+                    self.options.smooth_surface = true;
+                    self.options.smooth_surface_all = true;
+                }
+                _ => {
+                    self.options.smooth_surface = false;
+                    self.options.smooth_surface_all = false;
+                }
+            }
             let _ = matches!(e.color_blend, Some(ColorBlendSpec::Bool(true) | ColorBlendSpec::Mode(_)));
         } else {
+            self.options.smooth_surface = false;
+            self.options.smooth_surface_all = false;
             env.indoor = !env.has_terrain;
             if env.indoor {
                 env.view_distance = 0.0;
@@ -651,6 +695,7 @@ impl VoxelRenderer {
         );
 
         for r in 0..rounds {
+            self.tree_lod.press(self.atlas.free_room_share());
             let n_gen = self.tree_lod.step_terrain(
                 ctx,
                 camera.eye,
@@ -661,10 +706,11 @@ impl VoxelRenderer {
                 self.frame,
                 Some(warm_frustum),
             )?;
+            let eff_detail = self.tree_lod.effective_detail(detail);
             self.objects.update(
                 &mut self.tree_lod.store,
                 camera.eye,
-                detail,
+                eff_detail,
                 self.options.detail_reach_m * 100.0,
                 &self.palette,
                 device,
@@ -685,7 +731,7 @@ impl VoxelRenderer {
                 break;
             }
         }
-        self.ensure_targets(device, width, height);
+        self.ensure_targets(device, width, height, width, height);
         self.lighting.mark_sun_dirty();
         Ok(())
     }
@@ -752,8 +798,24 @@ impl VoxelRenderer {
             }
             let rebuild = match name.as_str() {
                 "view_tile_compute" => {
-                    build_view_tile_pipe(device, &mut self.shaders, &self.ray_layout, &self.view_tile_layout)
-                        .map(|p| self.view_tile_pipe = p)
+                    build_view_tile_pipe(
+                        device,
+                        &mut self.shaders,
+                        "view_tile_compute",
+                        &self.ray_layout,
+                        &self.view_tile_layout,
+                    )
+                    .map(|p| self.view_tile_pipe = p)
+                }
+                "view_tile_compute_smooth" => {
+                    build_view_tile_pipe(
+                        device,
+                        &mut self.shaders,
+                        "view_tile_compute_smooth",
+                        &self.ray_layout,
+                        &self.view_tile_layout,
+                    )
+                    .map(|p| self.view_tile_smooth_pipe = p)
                 }
                 "ray_phase42" => {
                     build_ray_pipe(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout)
@@ -792,11 +854,18 @@ impl VoxelRenderer {
         self.timer.collect_sync(ctx).clone()
     }
 
-    fn ensure_targets(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
-        if w != self.rt_w || h != self.rt_h {
-            let (va, vb, hd, dt, sc, scc, lc, otb) = create_frame_targets(device, w, h);
+    fn ensure_targets(
+        &mut self,
+        device: &wgpu::Device,
+        trace_width: u32,
+        trace_height: u32,
+        out_width: u32,
+        out_height: u32,
+    ) {
+        let tw = trace_width.max(1);
+        let th = trace_height.max(1);
+        if tw != self.rt_w || th != self.rt_h {
+            let (va, vb, hd, dt, sc, scc, lc, otb) = create_frame_targets(device, tw, th);
             self.view_a = va;
             self.view_b = vb;
             self.hit_depth = hd;
@@ -805,14 +874,14 @@ impl VoxelRenderer {
             self.scene_copy_tex = scc;
             self.light_caches = lc;
             self.object_tiles_buf = otb;
-            let tiles = (w.div_ceil(8) * h.div_ceil(8)) as usize;
+            let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
             self.object_tiles_cpu.resize(tiles.max(1), 1e30);
-            self.rt_w = w;
-            self.rt_h = h;
+            self.rt_w = tw;
+            self.rt_h = th;
         }
-        self.lighting.ensure_beam_size(device, w, h);
-        self.surfaces.ensure_out_buffer(device, w, h);
-        self.post.ensure_size(device, w, h);
+        self.lighting.ensure_beam_size(device, tw, th);
+        self.surfaces.ensure_out_buffer(device, tw, th);
+        self.post.ensure_size(device, out_width.max(1), out_height.max(1));
     }
 
     /// Build a Group 0 bind group (`ray_layout`) with explicit resource choices to prevent RW hazards.
@@ -874,7 +943,21 @@ impl VoxelRenderer {
         let queue = &ctx.queue;
         let w = width.max(1);
         let h = height.max(1);
-        self.ensure_targets(device, w, h);
+        let taa_on = self.options.post.aa_mode == AaMode::Taa;
+        let scale = if taa_on && self.options.view_mode < 3 && self.options.post.reconstruct {
+            self.options.post.reconstruct_scale.clamp(0.5, 1.0)
+        } else {
+            1.0
+        };
+        let (tw, th) = if scale < 0.995 {
+            (
+                ((w as f32 * scale).round() as u32).clamp(64, w),
+                ((h as f32 * scale).round() as u32).clamp(64, h),
+            )
+        } else {
+            (w, h)
+        };
+        self.ensure_targets(device, tw, th, w, h);
 
         let detail = self.detail_rad(camera, h);
         let fwd = camera.forward();
@@ -882,7 +965,10 @@ impl VoxelRenderer {
         let up = camera.up();
         let fov = camera.tan_half_fov();
 
-        // 1. Step terrain brick-tree LOD, object brick trees, atlas staging, and splat map.
+        // 1. Update brick-atlas pressure, step terrain brick-tree LOD (non-blocking async),
+        //    update object brick trees, stage atlas bricks, and step splat map.
+        let t_cpu0 = std::time::Instant::now();
+        self.tree_lod.press(self.atlas.free_room_share());
         let generated_nodes = self.tree_lod.step_terrain(
             ctx,
             camera.eye,
@@ -893,10 +979,13 @@ impl VoxelRenderer {
             self.frame,
             None,
         )?;
+        let cpu_step_ms = t_cpu0.elapsed().as_secs_f64() * 1000.0;
+        let t_cpu1 = std::time::Instant::now();
+        let eff_detail = self.tree_lod.effective_detail(detail);
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
-            detail,
+            eff_detail,
             self.options.detail_reach_m * 100.0,
             &self.palette,
             device,
@@ -911,18 +1000,20 @@ impl VoxelRenderer {
         );
         self.atlas.flush(device, queue);
         if self.options.splat {
+            let splat_budget = if self.frame < 4 { 2048 } else { 256 };
             self.surfaces.update_splat(
                 device,
                 queue,
                 camera.eye,
                 self.tree_lod.terrain.as_ref(),
                 self.env.sea_level,
-                2048,
+                splat_budget,
             );
         }
+        let cpu_sync_ms = t_cpu1.elapsed().as_secs_f64() * 1000.0;
+        let t_cpu2 = std::time::Instant::now();
 
         // 2. Populate `GpuParams` header (camera, sky/sun, fog, atmosphere, lights, tree, jitter).
-        let taa_on = self.options.post.aa_mode == AaMode::Taa;
         let jitter = if taa_on {
             let idx = (self.frame % 16) + 1;
             [halton(idx, 2) - 0.5, halton(idx, 3) - 0.5]
@@ -944,7 +1035,7 @@ impl VoxelRenderer {
         p.up = [up[0] as f32, up[1] as f32, up[2] as f32, 0.0];
         p.sky = [sky.sky[0], sky.sky[1], sky.sky[2], 0.0];
         p.fog_color = [sky.fog[0], sky.fog[1], sky.fog[2], 0.0];
-        p.resolution = [w as f32, h as f32];
+        p.resolution = [tw as f32, th as f32];
         p.fov = fov;
         p.time = time_s % 1000.0;
         p.fog_density = self.env.fog_density;
@@ -959,8 +1050,8 @@ impl VoxelRenderer {
         p.smooth_on = 2; // smoothWide (distance-2 normal smoothing on objects, planner.ts parity)
         p.subblock_on = 1;
         p.highlight_on = 0;
-        // Beams (12.6): stop at sub-blocks below `beamScale (4) * 8` screen pixels (`planner.ts:4651`).
-        p.beam_detail = (4.0 * 8.0 * 2.0 * fov) / (h as f32);
+        // Beams (12.6): stop at sub-blocks below `beamScale (4) * 8` traced pixels (`planner.ts:4651`).
+        p.beam_detail = (4.0 * 8.0 * 2.0 * fov) / (th as f32);
 
         if self.env.view_distance > 0.0 {
             p.fog_start = self.env.view_distance * self.env.fog_start_frac;
@@ -1033,7 +1124,7 @@ impl VoxelRenderer {
 
         // Brick tree flags (`planner.ts:4649` exact bitmask):
         // bit 0 = treeAsked, bit 1 = treeFade, bit 2 = treeMasks, bit 3 = objectNormals,
-        // bit 4 = beams, bit 5 = clearBoxes, bit 6 = smoothSurface, bit 8 = blockSkip.
+        // bit 4 = beams, bit 5 = clearBoxes, bit 6 = smoothSurface, bit 7 = smoothAll, bit 8 = blockSkip.
         p.tree_flags = 1
             | 2
             | 4
@@ -1041,6 +1132,11 @@ impl VoxelRenderer {
             | if self.options.beams { 16 } else { 0 }
             | 32
             | if self.options.smooth_surface { 64 } else { 0 }
+            | if self.options.smooth_surface && self.options.smooth_surface_all {
+                128
+            } else {
+                0
+            }
             | 256;
         self.tree_lod.write_params(
             &mut self.params,
@@ -1091,7 +1187,7 @@ impl VoxelRenderer {
             self.frame,
         );
 
-        // Compute per-8×8-tile nearest object distance for `view_tile_compute.wgsl`.
+        // Compute per-8×8-tile nearest object distance for `view_tile_compute*.wgsl` at traced size.
         self.objects.compute_object_tiles(
             camera.eye,
             fwd,
@@ -1099,8 +1195,8 @@ impl VoxelRenderer {
             up,
             fov as f64,
             [jitter[0] as f64, jitter[1] as f64],
-            w,
-            h,
+            tw,
+            th,
             &mut self.object_tiles_cpu,
         );
         queue.write_buffer(
@@ -1138,8 +1234,9 @@ impl VoxelRenderer {
         let light_read_idx = self.light_idx;
         let light_write_idx = 1 - self.light_idx;
 
-        // Clear `treeAsked` hash table (every 2 frames during startup convergence, every 4 steady-state).
-        let ask_mask = if self.frame < 20 { 1 } else { 3 };
+        // Clear & read back `treeAsked` hash table every 2 frames so newly visible trees while
+        // moving or turning enter the LOD queue immediately without a 4-frame stall.
+        let ask_mask = 1u32;
         if (self.frame & ask_mask) == 0 {
             encoder.clear_buffer(&self.tree_lod.tree_asked_buf, 0, None);
         }
@@ -1173,7 +1270,8 @@ impl VoxelRenderer {
             active_far,
         );
 
-        // Pass 1: Queued GPU normals, smooth surface fit (if enabled), and contact AO.
+        // Pass 1: Queued GPU normals, smooth surface fit (if enabled), and throttled contact AO.
+        let ao_budget = if self.frame < 4 { 256 } else { 32 };
         self.lighting.encode_brick_jobs(
             device,
             queue,
@@ -1182,6 +1280,7 @@ impl VoxelRenderer {
             &mut self.tree_lod,
             &self.atlas,
             self.options.smooth_surface,
+            ao_budget,
             &mut self.timer,
         );
 
@@ -1213,7 +1312,7 @@ impl VoxelRenderer {
                 .encode_beam(&mut encoder, &ray_group_beam, &mut self.timer);
         }
 
-        // Pass 5: Primary visibility compute pass (`view_tile_compute.wgsl`) + Depth32Float copy.
+        // Pass 5: Primary visibility compute pass (`view_tile_compute*.wgsl`) + Depth32Float copy.
         {
             let view_bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("tp-view-tile-bg1"),
@@ -1230,10 +1329,14 @@ impl VoxelRenderer {
                 label: Some("view"),
                 timestamp_writes: ts,
             });
-            cp.set_pipeline(&self.view_tile_pipe);
+            cp.set_pipeline(if self.options.smooth_surface {
+                &self.view_tile_smooth_pipe
+            } else {
+                &self.view_tile_pipe
+            });
             cp.set_bind_group(0, &ray_group_main, &[]);
             cp.set_bind_group(1, &view_bg1, &[]);
-            cp.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+            cp.dispatch_workgroups(tw.div_ceil(8), th.div_ceil(8), 1);
         }
 
         let depth_view = self.depth_tex.create_view(&Default::default());
@@ -1252,8 +1355,8 @@ impl VoxelRenderer {
                 &self.objects.slots_buf,
                 &self.view_a,
                 &self.view_b,
-                w,
-                h,
+                tw,
+                th,
                 self.options.tiles_triplanar,
                 self.options.tiles_hex,
                 self.options.tiles_sharp,
@@ -1321,6 +1424,7 @@ impl VoxelRenderer {
 
         // Pass 8: Phase 42.4 grass tufts & 42.6 foliage fronds overlays.
         if self.options.tufts {
+            let tuft_budget = if self.frame < 4 { 2048 } else { 64 };
             self.tufts.encode(
                 device,
                 queue,
@@ -1334,7 +1438,7 @@ impl VoxelRenderer {
                 camera.eye,
                 self.env.sea_level,
                 time_s,
-                2048,
+                tuft_budget,
                 &mut self.timer,
             );
         }
@@ -1368,8 +1472,8 @@ impl VoxelRenderer {
                 &self.param_buf,
                 &depth_view,
                 &scene_view,
-                w,
-                h,
+                tw,
+                th,
                 self.options.volumetric_range,
                 self.options.volumetric_steps,
                 &mut self.timer,
@@ -1404,6 +1508,8 @@ impl VoxelRenderer {
 
         // Resolve GPU timestamp queries and submit the frame.
         self.timer.resolve(&mut encoder);
+        let cpu_encode_ms = t_cpu2.elapsed().as_secs_f64() * 1000.0;
+        let t_cpu3 = std::time::Instant::now();
         queue.submit(Some(encoder.finish()));
 
         // Harvest GPU timestamps & `treeAsked` readbacks without blocking the pipeline (unless `sync_timings`).
@@ -1415,20 +1521,35 @@ impl VoxelRenderer {
         if self.tree_lod.terrain.is_some() {
             self.tree_lod.finish_asked_async(device, self.frame);
         }
+        let cpu_submit_ms = t_cpu3.elapsed().as_secs_f64() * 1000.0;
 
         self.light_idx = light_write_idx;
         self.frame = self.frame.wrapping_add(1);
+
+        let statics_near_mb = self
+            .tree_lod
+            .terrain
+            .as_ref()
+            .map_or(0.0, |rt| rt.gpu_gen.paged_near_bytes() as f64 / (1024.0 * 1024.0));
 
         Ok(RenderStats {
             frame: self.frame,
             width: w,
             height: h,
+            trace_width: tw,
+            trace_height: th,
             objects: self.objects.entries.len(),
             tree_nodes: self.tree_lod.store.count,
             generated_nodes,
             atlas_bricks: self.atlas.used_rows(),
             atlas_layers: self.atlas.layers(),
             atlas_data_mb: self.atlas.data_bytes() as f64 / (1024.0 * 1024.0),
+            atlas_pressure: self.tree_lod.pressure,
+            statics_near_mb,
+            cpu_step_ms,
+            cpu_sync_ms,
+            cpu_encode_ms,
+            cpu_submit_ms,
             timings,
         })
     }
@@ -1594,17 +1715,18 @@ fn create_ray_view_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 fn build_view_tile_pipe(
     device: &wgpu::Device,
     shaders: &mut ShaderLibrary,
+    shader_name: &str,
     ray_layout: &wgpu::BindGroupLayout,
     view_tile_layout: &wgpu::BindGroupLayout,
 ) -> Result<wgpu::ComputePipeline, RenderError> {
-    let module = shaders.load(device, "view_tile_compute")?;
+    let module = shaders.load(device, shader_name)?;
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("tp-view-tile-pl"),
         bind_group_layouts: &[Some(ray_layout), Some(view_tile_layout)],
         immediate_size: 0,
     });
     Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("tp-view-tile-pipe"),
+        label: Some(shader_name),
         layout: Some(&pl),
         module,
         entry_point: Some("viewTile"),

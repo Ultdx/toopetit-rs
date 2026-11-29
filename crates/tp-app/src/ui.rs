@@ -118,21 +118,32 @@ pub fn draw_overlay(
                     .small()
                     .strong(),
             );
+            let res_str = if stats.trace_width != 0
+                && (stats.trace_width != stats.width || stats.trace_height != stats.height)
+            {
+                format!(
+                    "{}x{} -> {}x{}",
+                    stats.trace_width, stats.trace_height, stats.width, stats.height
+                )
+            } else {
+                format!("{}x{}", stats.width, stats.height)
+            };
             ui.label(format!(
-                "FPS: {:5.1} | CPU: {:5.2} ms | GPU: {:5.2} ms | {}x{}",
-                fps, cpu_ms, stats.timings.total_gpu_ms, stats.width, stats.height
+                "FPS: {:5.1} | CPU: {:5.2} ms | GPU: {:5.2} ms | {res_str}",
+                fps, cpu_ms, stats.timings.total_gpu_ms
             ));
             ui.label(format!(
                 "Eye: ({:.2}, {:.2}, {:.2}) m | Speed: {:.1} m/s",
                 camera.eye[0], camera.eye[1], camera.eye[2], fly_speed
             ));
             ui.label(format!(
-                "Objects: {} | Tree Nodes: {} | Atlas: {} bricks ({} layers, {:.1} MB)",
+                "Objects: {} | Tree Nodes: {} | Atlas: {} bricks ({} layers, {:.1} MB, P={:.2})",
                 stats.objects,
                 stats.tree_nodes,
                 stats.atlas_bricks,
                 stats.atlas_layers,
-                stats.atlas_data_mb
+                stats.atlas_data_mb,
+                stats.atlas_pressure
             ));
 
             ui.separator();
@@ -309,6 +320,21 @@ pub fn draw_overlay(
                             ui.selectable_value(&mut options.post.aa_mode, mode, mode.as_str());
                         }
                     });
+                    if options.post.aa_mode == AaMode::Taa {
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut options.post.reconstruct, "TAAU");
+                            if options.post.reconstruct {
+                                ui.add(
+                                    egui::Slider::new(
+                                        &mut options.post.reconstruct_scale,
+                                        0.50..=1.00,
+                                    )
+                                    .step_by(0.05)
+                                    .text("Scale"),
+                                );
+                            }
+                        });
+                    }
                     ui.horizontal(|ui| {
                         ui.label("Tonemap:");
                         for tm in [TonemapMode::Neutral, TonemapMode::AgX, TonemapMode::Shoulder] {

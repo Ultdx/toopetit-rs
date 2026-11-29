@@ -396,7 +396,7 @@ struct VariantCacheEntry {
     volume: Option<Arc<SparseVolume>>,
     levels: FxHashMap<u32, VariantCells>,
     projections: FxHashMap<u32, Option<Projection>>,
-    grid: Option<VariantGrid>,
+    grid: Option<Arc<VariantGrid>>,
 }
 
 struct ClearingCache {
@@ -405,10 +405,19 @@ struct ClearingCache {
     bounds: [f64; 4],
 }
 
+const REGION_GRID_SIDE: usize = 16;
+const REGION_GRID_CELLS: usize = REGION_GRID_SIDE * REGION_GRID_SIDE;
+
 struct CachedRegion {
     lo: [f64; 3],
     hi: [f64; 3],
+    inv_x: f64,
+    inv_z: f64,
     items: Vec<RegionInstance>,
+    /// Compressed-sparse-row offsets (`REGION_GRID_CELLS + 1`) into `grid_idx` over the region's
+    /// `[lo.x..hi.x] × [lo.z..hi.z]` XZ footprint (includes tree overhang for exact recall).
+    grid_off: [u32; REGION_GRID_CELLS + 1],
+    grid_idx: Vec<u32>,
 }
 
 impl CachedRegion {
@@ -421,7 +430,73 @@ impl CachedRegion {
                 hi[a] = hi[a].max(s.hi[a]);
             }
         }
-        Self { lo, hi, items }
+        let mut grid_off = [0u32; REGION_GRID_CELLS + 1];
+        if items.is_empty() {
+            return Self {
+                lo,
+                hi,
+                inv_x: 0.0,
+                inv_z: 0.0,
+                items,
+                grid_off,
+                grid_idx: Vec::new(),
+            };
+        }
+        let side_f = REGION_GRID_SIDE as f64;
+        let max_cell = (REGION_GRID_SIDE - 1) as f64;
+        let inv_x = side_f / (hi[0] - lo[0]).max(1.0);
+        let inv_z = side_f / (hi[2] - lo[2]).max(1.0);
+        let x0 = lo[0];
+        let z0 = lo[2];
+
+        let mut counts = [0u32; REGION_GRID_CELLS];
+        for s in &items {
+            let bx0 = ((s.lo[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
+            let bx1 = ((s.hi[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
+            let bz0 = ((s.lo[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
+            let bz1 = ((s.hi[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
+            for bz in bz0..=bz1 {
+                let row = bz * REGION_GRID_SIDE;
+                for bx in bx0..=bx1 {
+                    counts[row + bx] += 1;
+                }
+            }
+        }
+        let mut total = 0u32;
+        for c in 0..REGION_GRID_CELLS {
+            grid_off[c] = total;
+            total += counts[c];
+        }
+        grid_off[REGION_GRID_CELLS] = total;
+
+        let mut cursor = [0u32; REGION_GRID_CELLS];
+        cursor.copy_from_slice(&grid_off[..REGION_GRID_CELLS]);
+        let mut grid_idx = vec![0u32; total as usize];
+        for (i, s) in items.iter().enumerate() {
+            let idx = i as u32;
+            let bx0 = ((s.lo[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
+            let bx1 = ((s.hi[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
+            let bz0 = ((s.lo[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
+            let bz1 = ((s.hi[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
+            for bz in bz0..=bz1 {
+                let row = bz * REGION_GRID_SIDE;
+                for bx in bx0..=bx1 {
+                    let pos = cursor[row + bx] as usize;
+                    grid_idx[pos] = idx;
+                    cursor[row + bx] = (pos + 1) as u32;
+                }
+            }
+        }
+
+        Self {
+            lo,
+            hi,
+            inv_x,
+            inv_z,
+            items,
+            grid_off,
+            grid_idx,
+        }
     }
 
     #[inline]
@@ -433,6 +508,51 @@ impl CachedRegion {
             && self.hi[1] > lo[1]
             && self.lo[2] < hi[2]
             && self.hi[2] > lo[2]
+    }
+
+    /// Visit every instance in this region whose XZ cell bucket overlaps `[lo, hi]`, with exact
+    /// deduplication and zero-overhead single-cell fast path for fine brick queries.
+    #[inline]
+    fn for_each_candidate(&self, lo: [f64; 3], hi: [f64; 3], mut f: impl FnMut(&RegionInstance)) {
+        if !self.overlaps(lo, hi) {
+            return;
+        }
+        let max_cell = (REGION_GRID_SIDE - 1) as f64;
+        let bx0 = ((lo[0] - self.lo[0]) * self.inv_x).floor().clamp(0.0, max_cell) as usize;
+        let bx1 = ((hi[0] - self.lo[0]) * self.inv_x).floor().clamp(0.0, max_cell) as usize;
+        let bz0 = ((lo[2] - self.lo[2]) * self.inv_z).floor().clamp(0.0, max_cell) as usize;
+        let bz1 = ((hi[2] - self.lo[2]) * self.inv_z).floor().clamp(0.0, max_cell) as usize;
+        if bx0 == bx1 && bz0 == bz1 {
+            let cell = bz0 * REGION_GRID_SIDE + bx0;
+            let a = self.grid_off[cell] as usize;
+            let b = self.grid_off[cell + 1] as usize;
+            for &idx in &self.grid_idx[a..b] {
+                f(&self.items[idx as usize]);
+            }
+            return;
+        }
+        let spanned = (bx1 - bx0 + 1) * (bz1 - bz0 + 1);
+        if spanned > 24 {
+            for s in &self.items {
+                f(s);
+            }
+            return;
+        }
+        let mut picked: Vec<u32> = Vec::with_capacity(spanned * 16);
+        for bz in bz0..=bz1 {
+            let row = bz * REGION_GRID_SIDE;
+            for bx in bx0..=bx1 {
+                let cell = row + bx;
+                let a = self.grid_off[cell] as usize;
+                let b = self.grid_off[cell + 1] as usize;
+                picked.extend_from_slice(&self.grid_idx[a..b]);
+            }
+        }
+        picked.sort_unstable();
+        picked.dedup();
+        for idx in picked {
+            f(&self.items[idx as usize]);
+        }
     }
 }
 
@@ -1493,7 +1613,7 @@ impl TerrainChunkJob {
                     volume: Some(vol),
                     levels,
                     projections: FxHashMap::default(),
-                    grid: Some(grid),
+                    grid: Some(Arc::new(grid)),
                 },
             ))
         };
@@ -1607,11 +1727,15 @@ impl TerrainChunkJob {
         res
     }
 
-    /// Build or fetch a variant's occupied-brick boolean grid.
-    pub fn variant_grid(&mut self, rule_index: usize, seed: i32) -> Result<VariantGrid, SceneError> {
+    /// Build or fetch a variant's occupied-brick boolean grid as a zero-copy shared `Arc`.
+    pub fn variant_grid_arc(
+        &mut self,
+        rule_index: usize,
+        seed: i32,
+    ) -> Result<Arc<VariantGrid>, SceneError> {
         let key = (rule_index, seed);
-        if let Some(g) = self.variants.get(&key).and_then(|e| e.grid.clone()) {
-            return Ok(g);
+        if let Some(g) = self.variants.get(&key).and_then(|e| e.grid.as_ref()) {
+            return Ok(Arc::clone(g));
         }
         let vol = self.variant_volume(rule_index, seed, false)?;
         let n = [
@@ -1634,11 +1758,17 @@ impl TerrainChunkJob {
                 a[bx + n[0] * (by + n[1] * bz)] = 1;
             }
         }
-        let grid = VariantGrid { n, a };
+        let grid = Arc::new(VariantGrid { n, a });
         if let Some(e) = self.variants.get_mut(&key) {
-            e.grid = Some(grid.clone());
+            e.grid = Some(Arc::clone(&grid));
         }
         Ok(grid)
+    }
+
+    /// Build or fetch a variant's occupied-brick boolean grid.
+    pub fn variant_grid(&mut self, rule_index: usize, seed: i32) -> Result<VariantGrid, SceneError> {
+        self.variant_grid_arc(rule_index, seed)
+            .map(|g| (*g).clone())
     }
 
     pub fn cover_from(&self) -> u32 {
@@ -2072,7 +2202,7 @@ impl TerrainChunkJob {
     }
 
     pub fn instance_touches(&mut self, inst: &RegionInstance, lo: [f64; 3], hi: [f64; 3]) -> bool {
-        let Ok(g) = self.variant_grid(inst.rule_index, inst.seed) else {
+        let Ok(g) = self.variant_grid_arc(inst.rule_index, inst.seed) else {
             return false;
         };
         let mut xs = [0.0f64; 4];
@@ -2842,7 +2972,8 @@ impl TerrainChunkJob {
             }
         }
 
-        // Zero-copy read over cached regions with region-AABB early-out (cloning only actual hits).
+        // Zero-copy spatially indexed read over cached regions (16x16 XZ buckets -> ~15 items
+        // tested per fine brick instead of scanning 5,000+ region instances).
         let mut candidates = Vec::new();
         for rz in rz0..=rz1 {
             for rx in rx0..=rx1 {
@@ -2853,12 +2984,9 @@ impl TerrainChunkJob {
                 } else {
                     continue;
                 };
-                if !entry.overlaps(lo, hi) {
-                    continue;
-                }
-                for s in &entry.items {
+                entry.for_each_candidate(lo, hi, |s| {
                     if filter_mask && !mask.get(s.rule_index).copied().unwrap_or(false) {
-                        continue;
+                        return;
                     }
                     if s.lo[0] < hi[0]
                         && s.hi[0] > lo[0]
@@ -2870,7 +2998,7 @@ impl TerrainChunkJob {
                     {
                         candidates.push(s.clone());
                     }
-                }
+                });
             }
         }
         if exact_touch && !candidates.is_empty() {
@@ -2908,10 +3036,7 @@ impl TerrainChunkJob {
                     self.regions.insert((rx, rz), CachedRegion::from_items(built));
                 }
                 if let Some(entry) = self.regions.get(&(rx, rz)) {
-                    if !entry.overlaps(lo, hi) {
-                        continue;
-                    }
-                    for s in &entry.items {
+                    entry.for_each_candidate(lo, hi, |s| {
                         if s.lo[0] < hi[0]
                             && s.hi[0] > lo[0]
                             && s.lo[1] < hi[1]
@@ -2922,7 +3047,7 @@ impl TerrainChunkJob {
                         {
                             out.push(s.clone());
                         }
-                    }
+                    });
                 }
             }
         }

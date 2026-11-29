@@ -15,8 +15,9 @@ pub const ROW_BITS: u32 = 11;
 pub const ATLAS_HEIGHT: u32 = 1 << ROW_BITS; // 2048
 pub const ROW_MASK: u32 = ATLAS_HEIGHT - 1;  // 2047
 
-/// Initial layers allocated (`16 × 2048 = 32,768` bricks).
-pub const INITIAL_ATLAS_LAYERS: u32 = 16;
+/// Initial layers allocated (`32 × 2048 = 65,536` bricks, avoiding mid-flight `grow_layers`
+/// reallocation stalls across typical `30k–45k` brick outdoor terrain scenes).
+pub const INITIAL_ATLAS_LAYERS: u32 = 32;
 /// Maximum layers allocated (`128 × 2048 = 262,144` bricks, within WebGPU baseline 256 layers).
 pub const MAX_ATLAS_LAYERS: u32 = 128;
 
@@ -139,6 +140,7 @@ pub fn pack_brick_words(cells: &[u8; BRICK_CELLS], fmt: &BrickFormat) -> Vec<u32
 /// 1-unit or 2-unit slots; freed pages coalesce automatically when their bitmask clears.
 pub struct UnitAllocator {
     capacity: usize,
+    used: usize,
     free_pages: Vec<usize>,
     lists: [Vec<usize>; 3], // index 1 -> 1-unit, index 2 -> 2-unit
     kind: Vec<u8>,
@@ -149,6 +151,7 @@ impl UnitAllocator {
     pub fn new(units: usize) -> Self {
         let mut alloc = Self {
             capacity: 0,
+            used: 0,
             free_pages: Vec::new(),
             lists: [Vec::new(), Vec::new(), Vec::new()],
             kind: Vec::new(),
@@ -161,6 +164,11 @@ impl UnitAllocator {
     #[inline]
     pub fn capacity(&self) -> usize {
         self.capacity
+    }
+
+    #[inline]
+    pub fn used_units(&self) -> usize {
+        self.used
     }
 
     pub fn grow(&mut self, units: usize) {
@@ -180,6 +188,7 @@ impl UnitAllocator {
             let p = self.free_pages.pop()?;
             self.kind[p] = 8;
             self.mask[p] = 255;
+            self.used += 8;
             return Some(p * 8);
         }
         let bits: u8 = if size == 1 { 1 } else { 3 };
@@ -189,6 +198,7 @@ impl UnitAllocator {
             let b = bits << (u & 7);
             if self.kind[p] as usize == size && (self.mask[p] & b) == 0 {
                 self.mask[p] |= b;
+                self.used += size;
                 return Some(u);
             }
         }
@@ -200,10 +210,12 @@ impl UnitAllocator {
             self.lists[size].push(p * 8 + u);
             u -= size;
         }
+        self.used += size;
         Some(p * 8)
     }
 
     pub fn free(&mut self, u: usize, size: usize) {
+        self.used = self.used.saturating_sub(size);
         let p = u >> 3;
         if size == 8 {
             self.kind[p] = 0;
@@ -336,6 +348,18 @@ impl BrickAtlas {
     #[inline]
     pub fn data_bytes(&self) -> usize {
         self.units.capacity() * UNIT_BYTES
+    }
+
+    /// Fraction (`0.0..=1.0`) of remaining atlas headroom across both brick rows (`131,072` soft
+    /// ceiling, matching oracle `ATLAS_MOST`) and compressed storage buffer bytes (`<= 512 MB`).
+    /// Drives `RenderTreeLod::press` hysteresis tightening before the atlas can ever saturate.
+    pub fn free_room_share(&self) -> f64 {
+        let soft_rows = (ATLAS_HEIGHT * 64) as usize; // 131,072 bricks (oracle ATLAS_MOST)
+        let soft_bytes = (self.max_data_bytes as usize).min(512 * 1024 * 1024);
+        let row_room = soft_rows.saturating_sub(self.used_rows()) as f64 / soft_rows as f64;
+        let used_bytes = self.units.used_units() * UNIT_BYTES;
+        let data_room = soft_bytes.saturating_sub(used_bytes) as f64 / soft_bytes.max(1) as f64;
+        row_room.min(data_room)
     }
 
     /// Clear all allocated rows back to the free list (used on scene reset).
@@ -698,10 +722,13 @@ impl BrickAtlas {
     fn grow_data(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> bool {
         self.flush(device, queue);
         let old_units = self.units.capacity();
-        let new_bytes = (old_units * 2 * UNIT_BYTES) as u64;
-        if new_bytes > self.max_data_bytes {
+        let max_units = ((self.max_data_bytes as usize) / UNIT_BYTES) & !7;
+        let target_units = (old_units * 2).min(max_units);
+        if target_units <= old_units {
             return false;
         }
+        let add_units = target_units - old_units;
+        let new_bytes = (target_units * UNIT_BYTES) as u64;
         let new_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tp-atlas"),
             size: new_bytes,
@@ -716,7 +743,7 @@ impl BrickAtlas {
         enc.copy_buffer_to_buffer(&self.atlas_buf, 0, &new_buf, 0, (old_units * UNIT_BYTES) as u64);
         queue.submit(Some(enc.finish()));
         self.atlas_buf = new_buf;
-        self.units.grow(old_units);
+        self.units.grow(add_units);
         self.version += 1;
         true
     }

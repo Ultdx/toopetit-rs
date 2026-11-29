@@ -57,6 +57,22 @@ pub fn run(args: &[String]) -> ExitCode {
         .unwrap_or(0);
     let suffix = flag_value(args, "suffix").unwrap_or("");
     let fly = args.iter().any(|a| a == "--fly");
+    let eye_override: Option<[f64; 3]> = flag_value(args, "eye").and_then(|s| {
+        let nums: Vec<f64> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+        if nums.len() == 3 {
+            Some([nums[0], nums[1], nums[2]])
+        } else {
+            None
+        }
+    });
+    let yaw_override: Option<f64> = flag_value(args, "yaw").and_then(|s| s.parse().ok());
+    let pitch_override: Option<f64> = flag_value(args, "pitch").and_then(|s| s.parse().ok());
+    let scale_override: Option<f32> = flag_value(args, "scale").and_then(|s| s.parse().ok());
+    let smooth_override: Option<bool> = flag_value(args, "smooth").and_then(|s| match s {
+        "1" | "true" | "on" => Some(true),
+        "0" | "false" | "off" => Some(false),
+        _ => None,
+    });
     let scene_list: Vec<&str> = flag_value(args, "scenes")
         .unwrap_or(DEFAULT_SCENES)
         .split(',')
@@ -96,6 +112,10 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     renderer.options.view_mode = view_mode;
     renderer.options.light_debug = light_debug;
+    if let Some(sc) = scale_override {
+        renderer.options.post.reconstruct = sc < 0.995;
+        renderer.options.post.reconstruct_scale = sc.clamp(0.5, 1.0);
+    }
 
     let source = FsAssetSource::new(&scenes_dir);
     let mut failures = 0usize;
@@ -119,6 +139,18 @@ pub fn run(args: &[String]) -> ExitCode {
                 continue;
             }
         };
+        if let Some(sm) = smooth_override {
+            renderer.options.smooth_surface = sm;
+        }
+        if let Some(e) = eye_override {
+            cam.eye = e;
+        }
+        if let Some(y) = yaw_override {
+            cam.yaw = y;
+        }
+        if let Some(p) = pitch_override {
+            cam.pitch = p;
+        }
         if let Err(e) = renderer.warm_up(&ctx, &cam, width, height, warm_rounds) {
             eprintln!("  FAILED warm_up '{scene_id}': {e}");
             failures += 1;
@@ -128,11 +160,17 @@ pub fn run(args: &[String]) -> ExitCode {
 
         let mut total_gpu_sum = 0.0f64;
         let mut steady_count = 0usize;
+        let mut max_frame_cpu_ms = 0.0f64;
+        let mut cpu_step_sum = 0.0f64;
+        let mut cpu_sync_sum = 0.0f64;
+        let mut cpu_enc_sum = 0.0f64;
+        let mut cpu_sub_sum = 0.0f64;
+        let mut total_gen_nodes = 0usize;
         let mut last_stats = None;
         let t_run = Instant::now();
         let fly_fwd = cam.forward();
         let fly_horiz_len = (fly_fwd[0] * fly_fwd[0] + fly_fwd[2] * fly_fwd[2]).sqrt().max(1e-6);
-        let fly_step = [fly_fwd[0] / fly_horiz_len * 0.18, 0.0, fly_fwd[2] / fly_horiz_len * 0.18];
+        let fly_step = [fly_fwd[0] / fly_horiz_len * 0.20, 0.0, fly_fwd[2] / fly_horiz_len * 0.20];
         let snap_step = (frames / 4).max(1);
         let mut snap_idx = 0usize;
 
@@ -141,8 +179,18 @@ pub fn run(args: &[String]) -> ExitCode {
                 cam.eye[0] += fly_step[0];
                 cam.eye[2] += fly_step[2];
             }
+            let t_frame = Instant::now();
             match renderer.render_frame(&ctx, &cam, &target.view, width, height, f as f32 * 0.016) {
                 Ok(stats) => {
+                    let frame_cpu_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
+                    if f >= 2 {
+                        max_frame_cpu_ms = max_frame_cpu_ms.max(frame_cpu_ms);
+                    }
+                    cpu_step_sum += stats.cpu_step_ms;
+                    cpu_sync_sum += stats.cpu_sync_ms;
+                    cpu_enc_sum += stats.cpu_encode_ms;
+                    cpu_sub_sum += stats.cpu_submit_ms;
+                    total_gen_nodes += stats.generated_nodes;
                     // Average steady-state GPU time after initial shadow/grid warm frames.
                     if f >= frames / 2 && stats.timings.total_gpu_ms > 0.0 {
                         total_gpu_sum += stats.timings.total_gpu_ms;
@@ -185,20 +233,33 @@ pub fn run(args: &[String]) -> ExitCode {
         } else {
             stats.timings.total_gpu_ms
         };
+        let fn_f = frames as f64;
         println!(
-            "  Load+Warm: {:7.1} ms | Wall/frame: {:5.2} ms | Steady GPU: {:5.2} ms ({:5.1} FPS)",
+            "  Load+Warm: {:7.1} ms | Wall/frame: {:5.2} ms (peak CPU {:5.2} ms | step {:.2} / sync {:.2} / enc {:.2} / sub {:.2} ms) | Trace: {}x{} -> {}x{} | Steady GPU: {:5.2} ms ({:5.1} FPS)",
             load_ms,
             wall_ms,
+            max_frame_cpu_ms,
+            cpu_step_sum / fn_f,
+            cpu_sync_sum / fn_f,
+            cpu_enc_sum / fn_f,
+            cpu_sub_sum / fn_f,
+            stats.trace_width,
+            stats.trace_height,
+            stats.width,
+            stats.height,
             avg_gpu,
             if avg_gpu > 0.0 { 1000.0 / avg_gpu } else { 0.0 }
         );
         println!(
-            "  World: {} objects | {} tree nodes | {} atlas bricks ({} layers, {:.1} MB) -> {}",
+            "  World: {} objects | {} tree nodes (+{} gen) | {} atlas bricks ({} layers, {:.1} MB, P={:.2}, staticsNear={:.1} MB) -> {}",
             stats.objects,
             stats.tree_nodes,
+            total_gen_nodes,
             stats.atlas_bricks,
             stats.atlas_layers,
             stats.atlas_data_mb,
+            stats.atlas_pressure,
+            stats.statics_near_mb,
             png_path.display()
         );
         if !stats.timings.passes.is_empty() {

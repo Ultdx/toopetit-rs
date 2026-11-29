@@ -202,5 +202,49 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
   - `cargo build --release -p tp-app`: **passed (0 warnings)**.
   - `tp-bench shaders --naga-only`: **50/50 passed (204.9 ms)**.
 
+---
+
+### Session 6 — 29/11/2026 : Forest Foliage/Tree Integrity, Smooth Terrain Surfaces, Grass Stability & 1080p Performance Pass
+
+**Reported Issues (`test-foret` at `1920×1009`, Eye `(16.84, 26.53, 128.87)`):**
+- Severe CPU (`349.37 ms`) and GPU (`30.98 ms`, `12.8 FPS`) slowdowns inside dense forest (`196,914` tree nodes, `60,195` atlas bricks, `256 MB`).
+- Foliage alternating between crisp needle fronds and smooth voxel cushions, plus broken/floating tree trunks.
+- Coarse terrain staircases on wooded hillsides, flickering meadow grass tufts, and moving-camera shadow flicker.
+
+**Root Causes & Completed Fixes:**
+- **Phase 41.6 Persistent Paged `statics_buf` & Strict Batch Pinning (`context.rs`, `terrain_gen.rs`, `tree_lod.rs`):**
+  - Replaced full-buffer `set_variants` rebuilds and mid-batch `256 MB` variant eviction (which stamped `0x8000_0000` empty air into `k=0/1` tree bricks, leaving fronds floating without voxel crowns and chopping birch/spruce trunks, while re-uploading `256 MB` + recomputing brick normals every frame) with incremental word free-list paging (`init_paged_statics`, `register_far_variant`, `page_in_near`, `page_out_near`), GPU-to-GPU buffer growth up to `768 MB` adapter storage binding cap, RAM-cached `compute_volume_brick_normals`, `occupied` air markers for Phase 42.6 `fine` shrunk-core designs (`test-foret-coeur`), and strict per-batch LRU pinning (`512 MB` soft budget; `test-foret` holds all 14 big tree variants in `431.1 MB` with zero evictions).
+- **Non-Blocking Async GPU Terrain Generation, Oracle `want_key` Fix & Atlas Pressure (`terrain_gen.rs`, `tree_lod.rs`, `atlas.rs`):**
+  - Added `submit_nodes` / `try_harvest_nodes` (`map_async` + `PollType::Poll`) so live `render_frame` never stalls CPU on `device.poll(Wait)`.
+  - Fixed `want_key` priority bug in `tree_lod.rs`: passed true box distance `d` instead of `lod_d = (d - reach).max(1e-3)` (exact `tree-lod.ts:514` parity), which previously gave behind-camera nodes within `3 m` a `128M` score that starved visible foreground trees during flight; skipped pushing closed leaves (`child == 0 && open == 0`); added `TreeLod::press(atlas.free_room_share())` (`merge 0.6 -> 0.92`, then `detail` up to `2×`), `ask_mask = 1` (every 2 frames), `max_gen_nodes_per_frame = 512`, and raised `INITIAL_ATLAS_LAYERS` to `32` (`65,536` bricks).
+- **Zero-Copy `Arc<VariantGrid>` & `16×16` CSR Spatial Region Grid (`crates/tp-scene/src/scatter.rs`):**
+  - Eliminated cloning a `75 KB` `VariantGrid` vector on every `instance_touches` call (`~112 MB/frame` heap churn) via `variant_grid_arc`, and indexed each `CachedRegion` into a `16×16` CSR XZ bucket grid (`~15` candidates tested per fine brick instead of linearly scanning `5,000+` instances). Cut `step_terrain` CPU time during forest flyover from **`28.06 ms` -> `1.58 ms`** (**18× faster**) and halved `test-foret` `Load+Warm` from `6.36 s` -> **`3.16 s`**.
+- **Phase 15 Smooth Terrain Surface Shader (`shaders/view_tile_compute_smooth.wgsl`, `renderer.rs`):**
+  - Added exact oracle `surface = 7` (`1 | 2 | 4`) variant of `view_tile_compute.wgsl` (block plane intersection via `treeSurface`, `surfaceNormal`, and cross-brick `blendNormal`) and honored `environment.smooth` (`true`/`1`/`"all"`/`2`) in `load_scene`, eliminating hillside terrain staircases at all LOD levels while removing freed rows from `surface_rows`.
+- **Grass Tufts, Crown Fronds & Lighting Stability (`surfaces.rs`, `lighting.rs`, `tree_lod.rs`):**
+  - Added `0.6 ms` wall-time budgets to `SplatMap::step` & `TuftMap::step` (`tuft_budget = 64` live vs `2048` startup), fixed `TuftsPassGpu` even `side = 2 * ceil(r/sp)`, `map_n`, `profiles.len()`, and player-feet `head[6]`.
+  - Cached `FoliagePassGpu` nearby instance gathering (`1 m` XZ move or 30 frames), matched oracle frond seed `layer + 1`, and populated `table_f32[8] = max_records`.
+  - Added O.4 parent-node AABB `sun_dirty_boxes` invalidation in `sync_nodes` for newly carved uniform-air children, fixed `coarse_grid` `min_grid_ext` (`20.0 -> 5.0` matching `sky_grid.wgsl` level `k - 2 = 5`), and throttled live `contact-ao` to `32` bricks/frame (`256` during startup) and `surface-fit` to `128` bricks/frame.
+- **75% Temporal Reconstruction (TAAU) Default & Telemetry Controls (`post.rs`, `renderer.rs`, `tp-app/src/ui.rs`, `tp-bench/src/gpu.rs`):**
+  - Enabled Phase 29.8 scaled temporal reconstruction (`reconstruct = true`, `reconstruct_scale = 0.75`, `56.25%` traced pixels upscaled cleanly into native resolution history via `taa.wgsl:upscale`), fixed `prev_cam.aspect` to use traced aspect ratio for drift-free still reprojection, surfaced `TAAU` toggle + scale slider and trace/pressure readout in F3 HUD, and added `--eye`, `--yaw`, `--pitch`, `--scale`, `--smooth` & per-stage CPU profiling to `tp-bench gpu`.
+
+**Measured Results (RTX 2070 Vulkan, `1920×1080` Flyover, `1440×810 -> 1920×1080` TAAU):**
+- **`test-foret` Forest Interior `(16.84, 26.53, 128.87)` 64-frame flyover:**
+  - Before (user HUD, `1920×1009`): **CPU `349.37 ms` | GPU `30.98 ms` (`12.8 FPS`) | `196,914` nodes (`256 MB` atlas)**
+  - After (`1920×1080` flyover): **CPU `6.18 ms` (`step 1.58 / sync 1.07 / enc 2.62 / sub 0.91 ms`, peak `15.98 ms`) | Steady GPU `8.76 ms` (`114.2 FPS`) | `78,626` nodes (`32.0 MB` atlas, `staticsNear = 431.1 MB`, 0 evictions)** — **56× CPU speedup, 3.5× GPU speedup**.
+- **`test-foret` Meadow Spawn (`1920×1080` 48-frame flyover):** Steady GPU **`7.83 ms` (`127.7 FPS`)**, CPU `5.13 ms` (peak `12.26 ms`).
+- **`test-foret-coeur` (`1920×1080` 48-frame flyover):** Steady GPU **`7.94 ms` (`125.9 FPS`)**, CPU `4.75 ms` (peak `8.56 ms`).
+- **`mountains` (`1920×1080` 48-frame flyover):** Steady GPU **`8.23 ms` (`121.5 FPS`)**, CPU `2.35 ms` (peak `6.27 ms`).
+- **`dunes` (`1920×1080` 48-frame flyover):** Steady GPU **`6.68 ms` (`149.6 FPS`)** (note: one-time `sync` spike when splitting the 26-object cabin tree near eye, tracked for async object-tree splitting).
+- **`1280×720` Standard 5-Scene Suite (`960×540 -> 1280×720`):** `lab` **`4.17 ms` (`240.0 FPS`)**, `test-foret` **`5.67 ms` (`176.5 FPS`)**, `dunes` **`9.48 ms` (`105.5 FPS`)**, `mountains` **`12.18 ms` (`82.1 FPS`)**, `test-paysage` **`13.09 ms` (`76.4 FPS`)**.
+
+**Verification Gate:**
+- `cargo check --workspace --all-targets`: **0 errors, 0 warnings**.
+- `cargo test --workspace`: **58/58 passed, 0 warnings**.
+- `wasm32` core check (`tp-math`, `tp-voxel`, `tp-scene`, `tp-sdk`, `tp-physics`, `tp-world`): **passed (0 errors, 0 warnings)**.
+- `cargo build --release -p tp-app -p tp-bench`: **passed (0 warnings)**.
+- `tp-bench shaders --naga-only`: **51/51 passed (210.5 ms)**.
+- `tp-bench gen-parity --scenes=dunes,mountains,test-regles,test-inclusions,test-paysage`: **ALL 5 PASS** (`0.0000%`–`0.0624%`).
+
 **Next Steps:**
 - **Phase 4 (Spatial Audio, SQLite Persistence, QUIC Networking & Web/WASM Export):** Implement `crates/tp-audio` (`kira` / `cpal` procedural spatial sound & ambience), `crates/tp-persist` (native SQLite/RLE chunk & world persistence), `crates/tp-net` (`quinn` QUIC client/server lockstep & snapshot sync), and optional `wasm32` browser target verification.

@@ -5,6 +5,9 @@
 //! scatter-variant binary layouts with `tp-scene` so CPU and GPU terrain generation stay bit-exact
 //! (verified by `tp-bench gen-parity` at 0, 7, and 14 km).
 
+use std::sync::mpsc;
+use std::time::Instant;
+
 use rustc_hash::FxHashMap;
 use tp_math::{Mulberry32, instance_threshold};
 use tp_scene::craters::CRATER_HEAD;
@@ -122,6 +125,13 @@ fn align_words_4(words: usize) -> usize {
     words.div_ceil(4) * 4
 }
 
+struct PendingAsyncBatch {
+    count: usize,
+    copy_bytes: u64,
+    started: Instant,
+    rx: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+}
+
 /// GPU compute generator for brick-tree terrain nodes (`terrain_gen.wgsl`).
 pub struct GpuTerrainGen {
     params: Vec<u32>,
@@ -145,6 +155,18 @@ pub struct GpuTerrainGen {
     read_buf: Option<wgpu::Buffer>,
     batch_buf: Option<(wgpu::Buffer, usize)>,
     out_capacity_nodes: usize,
+
+    // Phase 41.6 incremental `statics` buffer paging (zero-rebuild near variant paging).
+    statics_cap_words: usize,
+    statics_max_words: usize,
+    paged_initialized: bool,
+    paged_max_slots: usize,
+    free_ranges: Vec<(usize, usize)>,
+    far_descs: FxHashMap<u32, [u32; 4]>,
+    near_allocs: FxHashMap<u32, (usize, usize)>,
+
+    // Non-blocking async GPU node generation readback slot.
+    pending_async: Option<PendingAsyncBatch>,
 
     bind_layout: wgpu::BindGroupLayout,
     main_pipeline: wgpu::ComputePipeline,
@@ -640,6 +662,14 @@ impl GpuTerrainGen {
                     cache: None,
                 });
 
+        let statics_max_words = ((ctx
+            .caps
+            .max_storage_buffer_binding_size
+            .min(ctx.caps.max_buffer_size) as usize)
+            / 4)
+            & !3;
+        let statics_cap_words = align_words_4(permutations.len());
+
         Ok(Self {
             params: words,
             caves: has_caves,
@@ -661,6 +691,14 @@ impl GpuTerrainGen {
             read_buf: None,
             batch_buf: None,
             out_capacity_nodes: 0,
+            statics_cap_words,
+            statics_max_words,
+            paged_initialized: false,
+            paged_max_slots: 0,
+            free_ranges: Vec::new(),
+            far_descs: FxHashMap::default(),
+            near_allocs: FxHashMap::default(),
+            pending_async: None,
             bind_layout,
             main_pipeline,
             corners_pipeline,
@@ -875,6 +913,401 @@ impl GpuTerrainGen {
         }
         ctx.queue
             .write_buffer(&self.statics_buf, 0, bytemuck::cast_slice(&head));
+        self.statics_cap_words = total_words;
+        self.paged_initialized = false;
+        self.free_ranges.clear();
+        self.far_descs.clear();
+        self.near_allocs.clear();
+    }
+
+    /// Maximum byte size allowed for `statics_buf` on this GPU adapter.
+    #[inline]
+    pub fn statics_max_bytes(&self) -> usize {
+        self.statics_max_words * 4
+    }
+
+    /// Total bytes currently occupied by paged-in near (`k = 0..=3`) variants in `statics_buf`.
+    pub fn paged_near_bytes(&self) -> usize {
+        self.near_allocs
+            .values()
+            .map(|&(a, b)| (b - a) * 4)
+            .sum()
+    }
+
+    #[inline]
+    pub fn is_near_paged(&self, slot: u32) -> bool {
+        self.near_allocs.contains_key(&slot)
+    }
+
+    #[inline]
+    pub fn has_pending_async(&self) -> bool {
+        self.pending_async.is_some()
+    }
+
+    /// Exact number of `u32` words needed to page in a variant's near data (`k = 0..=3`).
+    pub fn near_words_needed(
+        volume: &SparseVolume,
+        reduced_near: &FxHashMap<u32, &VariantCells>,
+    ) -> usize {
+        let nx = ((volume.dims.x + 15) >> 4) as usize;
+        let ny = ((volume.dims.y + 15) >> 4) as usize;
+        let nz = ((volume.dims.z + 15) >> 4) as usize;
+        let mut w = nx * ny * nz + VARIANT_BRICK_WORDS * volume.bricks.len();
+        for k in [2u32, 3u32] {
+            if let Some(r) = reduced_near.get(&k) {
+                w += r.cells.len().div_ceil(4);
+                if r.chance.is_some() {
+                    w += r.cells.len().div_ceil(4);
+                }
+            }
+        }
+        align_words_4(w.max(4))
+    }
+
+    /// Initialize persistent paged `statics_buf` (Phase 41.6): `permutations` + fixed descriptor
+    /// table (`max_slots` × 40 words) + a coalescing word free-list for far and near variant data.
+    pub fn init_paged_statics(&mut self, ctx: &GpuContext, max_slots: usize, init_bytes: usize) {
+        let desc_at = self.permutations.len();
+        let max_slots = max_slots.max(64);
+        let alloc_start = align_words_4(desc_at + 40 * max_slots);
+        let init_words = align_words_4((init_bytes / 4).max(alloc_start + 65_536))
+            .min(self.statics_max_words);
+        let cap_words = init_words.max(alloc_start + 4096);
+
+        self.cover_on = false;
+        self.params[63] = desc_at as u32;
+        self.params[85] = 0;
+
+        self.statics_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain-gen-statics-paged"),
+            size: (cap_words * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let mut head = vec![0u32; alloc_start];
+        head[..desc_at].copy_from_slice(&self.permutations);
+        ctx.queue
+            .write_buffer(&self.statics_buf, 0, bytemuck::cast_slice(&head));
+
+        self.statics_cap_words = cap_words;
+        self.paged_initialized = true;
+        self.paged_max_slots = max_slots;
+        self.free_ranges.clear();
+        self.free_ranges.push((alloc_start, cap_words));
+        self.far_descs.clear();
+        self.near_allocs.clear();
+    }
+
+    fn alloc_statics_words(
+        &mut self,
+        ctx: &GpuContext,
+        need: usize,
+        allow_grow: bool,
+    ) -> Option<usize> {
+        let need = align_words_4(need.max(4));
+        if let Some(idx) = self.free_ranges.iter().position(|&(a, b)| b - a >= need) {
+            let start = self.free_ranges[idx].0;
+            self.free_ranges[idx].0 += need;
+            if self.free_ranges[idx].0 == self.free_ranges[idx].1 {
+                self.free_ranges.remove(idx);
+            }
+            return Some(start);
+        }
+        if !allow_grow {
+            return None;
+        }
+        let old_words = self.statics_cap_words;
+        let tail_free = self
+            .free_ranges
+            .last()
+            .filter(|&&(_, b)| b == old_words)
+            .map_or(0, |&(a, b)| b - a);
+        let extra = need.saturating_sub(tail_free);
+        let grow_by = extra.max(old_words / 2).max(4 * 1024 * 1024); // >= 16 MB step
+        let new_words = align_words_4(old_words + grow_by).min(self.statics_max_words);
+        if new_words < old_words + extra {
+            return None;
+        }
+        let grown = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain-gen-statics-paged"),
+            size: (new_words * 4) as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let mut enc = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("terrain-gen-statics-grow"),
+            });
+        enc.copy_buffer_to_buffer(
+            &self.statics_buf,
+            0,
+            &grown,
+            0,
+            (old_words * 4) as u64,
+        );
+        ctx.queue.submit(Some(enc.finish()));
+        self.statics_buf = grown;
+        self.statics_cap_words = new_words;
+        if let Some(last) = self.free_ranges.last_mut() {
+            if last.1 == old_words {
+                last.1 = new_words;
+            } else {
+                self.free_ranges.push((old_words, new_words));
+            }
+        } else {
+            self.free_ranges.push((old_words, new_words));
+        }
+        self.alloc_statics_words(ctx, need, false)
+    }
+
+    fn free_statics_words(&mut self, range: (usize, usize)) {
+        let mut idx = 0usize;
+        while idx < self.free_ranges.len() && self.free_ranges[idx].0 < range.0 {
+            idx += 1;
+        }
+        self.free_ranges.insert(idx, range);
+        if idx + 1 < self.free_ranges.len()
+            && self.free_ranges[idx].1 == self.free_ranges[idx + 1].0
+        {
+            self.free_ranges[idx].1 = self.free_ranges[idx + 1].1;
+            self.free_ranges.remove(idx + 1);
+        }
+        if idx > 0 && self.free_ranges[idx - 1].1 == self.free_ranges[idx].0 {
+            self.free_ranges[idx - 1].1 = self.free_ranges[idx].1;
+            self.free_ranges.remove(idx);
+        }
+    }
+
+    /// Incrementally register a new scatter variant's far data (`occupied` brick grid + `k = 4..=10`)
+    /// into the persistent paged `statics_buf` without touching any other variant.
+    pub fn register_far_variant(
+        &mut self,
+        ctx: &GpuContext,
+        slot: u32,
+        full_dims: Option<[i32; 3]>,
+        occupied: Option<&VariantGrid>,
+        reduced_far: &FxHashMap<u32, VariantCells>,
+    ) -> bool {
+        if !self.paged_initialized {
+            self.init_paged_statics(ctx, 256, 32 * 1024 * 1024);
+        }
+        if (slot as usize) >= self.paged_max_slots {
+            return false;
+        }
+        let occ_words = occupied.map_or(0, |g| g.n[0] * g.n[1] * g.n[2]);
+        let mut need = occ_words;
+        for k in 4u32..=10 {
+            if let Some(r) = reduced_far.get(&k) {
+                need += r.cells.len().div_ceil(4);
+                if r.chance.is_some() {
+                    need += r.cells.len().div_ceil(4);
+                }
+            }
+        }
+        let alloc_words = align_words_4(need.max(4));
+        let Some(base) = self.alloc_statics_words(ctx, alloc_words, true) else {
+            return false;
+        };
+
+        let mut words = vec![0u32; alloc_words];
+        if let Some(occ) = occupied {
+            for (i, &flag) in occ.a.iter().enumerate() {
+                if flag != 0 {
+                    words[i] = 0x8000_0000;
+                }
+            }
+        }
+
+        let mut desc = [0u32; 40];
+        if let Some(fd) = full_dims {
+            desc[0] = fd[0] as u32;
+            desc[1] = fd[1] as u32;
+            desc[2] = fd[2] as u32;
+            desc[3] = base as u32;
+        }
+        self.far_descs.insert(slot, [desc[0], desc[1], desc[2], desc[3]]);
+
+        let mut cur = occ_words;
+        for k in 4u32..=10 {
+            let Some(r) = reduced_far.get(&k) else {
+                continue;
+            };
+            let w_abs = base + cur;
+            let cell_words = r.cells.len().div_ceil(4);
+            let cell_dst: &mut [u8] =
+                bytemuck::cast_slice_mut(&mut words[cur..cur + cell_words]);
+            cell_dst[..r.cells.len()].copy_from_slice(&r.cells);
+            cur += cell_words;
+            if let Some(ref ch) = r.chance {
+                let ch_words = r.cells.len().div_ceil(4);
+                let ch_dst: &mut [u8] =
+                    bytemuck::cast_slice_mut(&mut words[cur..cur + ch_words]);
+                ch_dst[..ch.len()].copy_from_slice(ch);
+                cur += ch_words;
+            }
+            let at_d = 4 + 4 * (k - 2) as usize;
+            desc[at_d] = r.dims[0] as u32;
+            desc[at_d + 1] = r.dims[1] as u32;
+            desc[at_d + 2] = r.dims[2] as u32;
+            desc[at_d + 3] = if r.chance.is_some() {
+                (w_abs as u32) | 0x8000_0000
+            } else {
+                w_abs as u32
+            };
+        }
+
+        let desc_at = self.permutations.len();
+        ctx.queue.write_buffer(
+            &self.statics_buf,
+            (base * 4) as u64,
+            bytemuck::cast_slice(&words),
+        );
+        ctx.queue.write_buffer(
+            &self.statics_buf,
+            ((desc_at + 40 * slot as usize) * 4) as u64,
+            bytemuck::cast_slice(&desc),
+        );
+        true
+    }
+
+    /// Incrementally page in ONE variant's near data (`k = 0..=1` full 1 cm `SparseVolume` + brick
+    /// normals + `k = 2..=3` reduced grids) into the persistent `statics_buf` (`terrain-gen.ts:pageIn`).
+    /// Returns `false` if free space is insufficient (caller should evict an unpinned LRU slot).
+    #[allow(clippy::too_many_arguments)]
+    pub fn page_in_near(
+        &mut self,
+        ctx: &GpuContext,
+        slot: u32,
+        volume: &SparseVolume,
+        normals: Option<&FxHashMap<u32, [u8; 1024]>>,
+        occupied: Option<&VariantGrid>,
+        reduced_near: &FxHashMap<u32, &VariantCells>,
+        allow_grow: bool,
+    ) -> bool {
+        if self.near_allocs.contains_key(&slot) {
+            return true;
+        }
+        if !self.paged_initialized || (slot as usize) >= self.paged_max_slots {
+            return false;
+        }
+        let need = Self::near_words_needed(volume, reduced_near);
+        let Some(grid) = self.alloc_statics_words(ctx, need, allow_grow) else {
+            return false;
+        };
+
+        let nx = ((volume.dims.x + 15) >> 4) as usize;
+        let ny = ((volume.dims.y + 15) >> 4) as usize;
+        let nz = ((volume.dims.z + 15) >> 4) as usize;
+        let mut words = vec![0u32; need];
+        let mut o = grid + nx * ny * nz;
+
+        for (&bk, &m) in &volume.uniform {
+            let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
+            words[idx] = 0x8000_0000 | (m as u32);
+        }
+        for (&bk, b) in &volume.bricks {
+            let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
+            words[idx] = o as u32;
+            let dst_word = o - grid;
+            let cell_dst: &mut [u8] =
+                bytemuck::cast_slice_mut(&mut words[dst_word..dst_word + 1024]);
+            cell_dst.copy_from_slice(&*b.cells);
+            if let Some(norm_map) = normals {
+                if let Some(nbytes) = norm_map.get(&bk.0) {
+                    let norm_dst: &mut [u8] = bytemuck::cast_slice_mut(
+                        &mut words[dst_word + 1024..dst_word + VARIANT_BRICK_WORDS],
+                    );
+                    norm_dst.copy_from_slice(nbytes);
+                }
+            }
+            o += VARIANT_BRICK_WORDS;
+        }
+        // Phase 42.6: mark outer bricks of the base design left empty by a `fine` shrunk-crown
+        // design as uniform air so `touches` matches across coarse and fine levels.
+        if let Some(occ) = occupied {
+            if occ.n == [nx, ny, nz] {
+                for (i, &flag) in occ.a.iter().enumerate() {
+                    if flag != 0 && words[i] == 0 {
+                        words[i] = 0x8000_0000;
+                    }
+                }
+            }
+        }
+
+        let mut desc = [0u32; 12];
+        desc[0] = volume.dims.x as u32;
+        desc[1] = volume.dims.y as u32;
+        desc[2] = volume.dims.z as u32;
+        desc[3] = grid as u32;
+
+        for k in [2u32, 3u32] {
+            let Some(r) = reduced_near.get(&k) else {
+                continue;
+            };
+            let w_abs = o;
+            let rel = o - grid;
+            let cell_words = r.cells.len().div_ceil(4);
+            let cell_dst: &mut [u8] =
+                bytemuck::cast_slice_mut(&mut words[rel..rel + cell_words]);
+            cell_dst[..r.cells.len()].copy_from_slice(&r.cells);
+            o += cell_words;
+            if let Some(ref ch) = r.chance {
+                let ch_words = r.cells.len().div_ceil(4);
+                let ch_rel = o - grid;
+                let ch_dst: &mut [u8] =
+                    bytemuck::cast_slice_mut(&mut words[ch_rel..ch_rel + ch_words]);
+                ch_dst[..ch.len()].copy_from_slice(ch);
+                o += ch_words;
+            }
+            let at_d = 4 + 4 * (k - 2) as usize;
+            desc[at_d] = r.dims[0] as u32;
+            desc[at_d + 1] = r.dims[1] as u32;
+            desc[at_d + 2] = r.dims[2] as u32;
+            desc[at_d + 3] = if r.chance.is_some() {
+                (w_abs as u32) | 0x8000_0000
+            } else {
+                w_abs as u32
+            };
+        }
+
+        let desc_at = self.permutations.len();
+        ctx.queue.write_buffer(
+            &self.statics_buf,
+            (grid * 4) as u64,
+            bytemuck::cast_slice(&words),
+        );
+        ctx.queue.write_buffer(
+            &self.statics_buf,
+            ((desc_at + 40 * slot as usize) * 4) as u64,
+            bytemuck::cast_slice(&desc),
+        );
+        self.near_allocs.insert(slot, (grid, grid + need));
+        true
+    }
+
+    /// Release one variant's near allocation back into `statics_buf` free-list and restore its
+    /// far descriptor (`terrain-gen.ts:pageOut`). Caller must ensure no async dispatch reading
+    /// `slot` is currently in flight.
+    pub fn page_out_near(&mut self, ctx: &GpuContext, slot: u32) {
+        let Some(range) = self.near_allocs.remove(&slot) else {
+            return;
+        };
+        let mut desc = [0u32; 12];
+        if let Some(&far) = self.far_descs.get(&slot) {
+            desc[..4].copy_from_slice(&far);
+        }
+        let desc_at = self.permutations.len();
+        ctx.queue.write_buffer(
+            &self.statics_buf,
+            ((desc_at + 40 * slot as usize) * 4) as u64,
+            bytemuck::cast_slice(&desc),
+        );
+        self.free_statics_words(range);
     }
 
     fn ensure_buffers(&mut self, ctx: &GpuContext, m: usize) {
@@ -1071,6 +1504,227 @@ impl GpuTerrainGen {
             cover: cover_out,
             ms: t0.elapsed().as_secs_f64() * 1000.0,
         })
+    }
+
+    /// Submit one single GPU compute batch (`nodes.len() <= batch_limit`) asynchronously and arm
+    /// a non-blocking `map_async` readback without calling `device.poll(Wait)`.
+    /// Call [`Self::try_harvest_nodes`] on subsequent frames to retrieve the completed result.
+    pub fn submit_nodes(
+        &mut self,
+        ctx: &GpuContext,
+        nodes: &[[i32; 4]],
+        instances: Option<&[&[GpuNodeInstance]]>,
+        carves: Option<&[Option<GpuNodeCarve<'_>>]>,
+        outside: bool,
+        craters: Option<(&[Option<GpuNodeCraters>], &Craters)>,
+    ) -> Result<(), RenderError> {
+        debug_assert!(
+            self.pending_async.is_none(),
+            "submit_nodes called while previous async batch is still pending"
+        );
+        let m = nodes.len();
+        if m == 0 {
+            return Ok(());
+        }
+        let m = m.min(self.batch_limit);
+        let t0 = Instant::now();
+        self.params[58] = if outside { 1 } else { 0 };
+
+        let (batch_words, offsets) = self.build_batch(nodes, 0, m, instances, carves, craters);
+        self.params[26] = m as u32;
+        self.params[60] = offsets[0];
+        self.params[61] = offsets[1];
+        self.params[62] = offsets[2];
+        self.params[75] = offsets[3];
+        self.params[59] = offsets[4];
+        if self.has_inclusions {
+            self.params[RELIEF_BASE_WORDS + 1] = offsets[5];
+        }
+
+        self.ensure_buffers(ctx, m);
+        let need_bytes = (batch_words.len() * 4).max(16);
+        let realloc = match &self.batch_buf {
+            Some((_, cap)) => *cap < need_bytes,
+            None => true,
+        };
+        if realloc {
+            let alloc_bytes = need_bytes.next_power_of_two().max(4096);
+            let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("terrain-gen-batch"),
+                size: alloc_bytes as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.batch_buf = Some((buf, alloc_bytes));
+        }
+        let batch_buf = &self.batch_buf.as_ref().unwrap().0;
+        ctx.queue
+            .write_buffer(&self.uniform_buf, 0, bytemuck::cast_slice(&self.params));
+        ctx.queue
+            .write_buffer(batch_buf, 0, bytemuck::cast_slice(&batch_words));
+
+        let out_buf = self.out_buf.as_ref().unwrap();
+        let corners_buf = self.corners_buf.as_ref().unwrap();
+        let read_buf = self.read_buf.as_ref().unwrap();
+
+        let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("terrain-gen-bg-async"),
+            layout: &self.bind_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: batch_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: out_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.statics_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: corners_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: self.zones_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: self.heights_buf.as_entire_binding(),
+                },
+            ],
+        });
+
+        let mut enc = ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("terrain-gen-enc-async"),
+            });
+        let gx = (m as u32).min(65535);
+        let gy = (m as u32).div_ceil(65535);
+        {
+            let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("tree-gen"),
+                timestamp_writes: None,
+            });
+            cp.set_bind_group(0, &bg, &[]);
+            cp.set_pipeline(&self.corners_pipeline);
+            cp.dispatch_workgroups(gx, gy, 1);
+            cp.set_pipeline(&self.main_pipeline);
+            cp.dispatch_workgroups(gx, gy, 1);
+        }
+        let copy_bytes = (m * REC_BYTES) as u64;
+        enc.copy_buffer_to_buffer(out_buf, 0, read_buf, 0, copy_bytes);
+        ctx.queue.submit(Some(enc.finish()));
+
+        let (tx, rx) = mpsc::channel();
+        read_buf
+            .slice(0..copy_bytes)
+            .map_async(wgpu::MapMode::Read, move |res| {
+                let _ = tx.send(res);
+            });
+        self.pending_async = Some(PendingAsyncBatch {
+            count: m,
+            copy_bytes,
+            started: t0,
+            rx,
+        });
+        Ok(())
+    }
+
+    /// Non-blocking poll of any in-flight [`Self::submit_nodes`] batch. Returns `None` while the
+    /// GPU is still executing, or `Some(Ok(out))` as soon as the mapped readback is ready.
+    pub fn try_harvest_nodes(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> Option<Result<GpuGeneratedNodes, RenderError>> {
+        if self.pending_async.is_none() {
+            return None;
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        let ready = match self.pending_async.as_ref().unwrap().rx.try_recv() {
+            Ok(res) => Some(res),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(wgpu::BufferAsyncError)),
+        }?;
+        let pending = self.pending_async.take().unwrap();
+        let read_buf = self.read_buf.as_ref().unwrap();
+        if let Err(e) = ready {
+            read_buf.unmap();
+            return Some(Err(RenderError::BufferMap(format!("{e:?}"))));
+        }
+
+        let slice = read_buf.slice(0..pending.copy_bytes);
+        let mapped = slice.get_mapped_range();
+        let raw: &[u8] = &mapped;
+        let raw_words: &[u32] = bytemuck::cast_slice(raw);
+        let m = pending.count;
+
+        let mut structure = vec![0i32; m];
+        let mut summary = vec![0u32; m * 3];
+        let mut slot = vec![-1i32; m];
+        let mut cells_out = Vec::new();
+        let mut normals_out = Vec::new();
+        let mut packed_out = Vec::new();
+        let mut cover_out = if self.cover_on { Some(Vec::new()) } else { None };
+        let mut dense_count = 0i32;
+
+        for j in 0..m {
+            let rec_w = j * REC_WORDS;
+            let st = raw_words[rec_w] as i32;
+            structure[j] = st;
+            if st >= 0 {
+                continue;
+            }
+            let s_off = j * 3;
+            summary[s_off] = raw_words[rec_w + 1];
+            summary[s_off + 1] = raw_words[rec_w + 2];
+            let pal = raw_words[rec_w + 3];
+            summary[s_off + 2] = pal;
+            if pal == 0xffff_ffff || pal != (pal & 255).wrapping_mul(0x0101_0101) {
+                slot[j] = dense_count;
+                dense_count += 1;
+                let rec_b = j * REC_BYTES;
+                cells_out.extend_from_slice(&raw[rec_b + 16..rec_b + 4112]);
+                normals_out.extend_from_slice(&raw[rec_b + 4112..rec_b + 5136]);
+                normals_out.extend_from_slice(&raw[rec_b + 6160..rec_b + 6672]);
+                packed_out.extend_from_slice(&raw_words[rec_w + 1284..rec_w + 1540]);
+                if let Some(ref mut cov) = cover_out {
+                    cov.extend_from_slice(&raw[rec_b + 6672..rec_b + 6928]);
+                }
+            }
+        }
+        drop(mapped);
+        read_buf.unmap();
+
+        Some(Ok(GpuGeneratedNodes {
+            structure,
+            slot,
+            summary,
+            cells: cells_out,
+            normals: normals_out,
+            packed: packed_out,
+            cover: cover_out,
+            ms: pending.started.elapsed().as_secs_f64() * 1000.0,
+        }))
+    }
+
+    /// Block until any pending async batch finishes (used before scene reset or sync warm-up).
+    pub fn cancel_pending_async(&mut self, device: &wgpu::Device) {
+        if self.pending_async.is_some() {
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            let _ = self.try_harvest_nodes(device);
+        }
     }
 
     fn build_batch(

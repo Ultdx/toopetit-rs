@@ -1803,10 +1803,10 @@ impl LightingSystem {
                 let gx1 = gx0 + (dims[0] as f64 * cell_m) as f32;
                 let gy1 = gy0 + (dims[1] as f64 * cell_m) as f32 + 24.0; // include column walk above top
                 let gz1 = gz0 + (dims[2] as f64 * cell_m) as f32;
-                // Fine grid reads tree level 4 (`2.56 m` bricks); coarse grid reads level 7 (`20.48 m`).
-                // Sub-level LOD refinement (`L0..L3` for fine, `L0..L6` for coarse) leaves grid inputs
-                // bit-identical, so skip resetting settle_frames for those finer bricks.
-                let min_grid_ext = if k == 0 { 2.5 } else { 20.0 };
+                // Fine grid reads tree level 4 (`2.56 m` bricks); coarse grid reads level 5 (`5.12 m` bricks,
+                // `sky_grid.wgsl:1014` `level = k - 2 = 5`). Sub-level LOD refinement (`L0..L3` for fine,
+                // `L0..L4` for coarse) leaves grid inputs bit-identical, so skip resetting settle_frames.
+                let min_grid_ext = if k == 0 { 2.5 } else { 5.0 };
                 for b in dirty_boxes {
                     let max_ext = (b[3] - b[0]).max(b[4] - b[1]).max(b[5] - b[2]);
                     if max_ext < min_grid_ext {
@@ -2036,6 +2036,7 @@ impl LightingSystem {
         tree_lod: &mut RenderTreeLod,
         atlas: &BrickAtlas,
         smooth_surface: bool,
+        ao_budget: usize,
         timer: &mut PassTimer,
     ) {
         // 1. GPU normals for edited bricks.
@@ -2104,12 +2105,17 @@ impl LightingSystem {
         }
 
         // 2. Smooth surface plane fit (when enabled).
+        let surface_cap = if ao_budget >= AO_JOBS_MAX {
+            SURFACE_JOBS_MAX
+        } else {
+            128
+        };
         if smooth_surface && !tree_lod.surface_rows.is_empty() {
             let rows: Vec<u32> = tree_lod
                 .surface_rows
                 .iter()
                 .copied()
-                .take(SURFACE_JOBS_MAX)
+                .take(surface_cap)
                 .collect();
             for &r in &rows {
                 tree_lod.surface_rows.remove(&r);
@@ -2165,10 +2171,11 @@ impl LightingSystem {
         }
 
         // 3. Contact occlusion (`treeAo`) for terrain nodes of levels 0 & 1.
-        if !tree_lod.ao_jobs.is_empty() {
+        let ao_cap = ao_budget.min(AO_JOBS_MAX);
+        if ao_cap > 0 && !tree_lod.ao_jobs.is_empty() {
             let jobs: Vec<BrickGpuJob> = tree_lod
                 .ao_jobs
-                .drain(..tree_lod.ao_jobs.len().min(AO_JOBS_MAX))
+                .drain(..tree_lod.ao_jobs.len().min(ao_cap))
                 .filter(|j| tree_lod.tree_rows.get(&j.node_id) == Some(&j.row))
                 .collect();
             if !jobs.is_empty() {

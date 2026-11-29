@@ -95,7 +95,7 @@ impl GpuContext {
         limits.max_buffer_size = adapter_limits.max_buffer_size.min(1024 * 1024 * 1024);
         limits.max_storage_buffer_binding_size = adapter_limits
             .max_storage_buffer_binding_size
-            .min(512 * 1024 * 1024);
+            .min(768 * 1024 * 1024);
         limits.max_storage_buffers_per_shader_stage = adapter_limits
             .max_storage_buffers_per_shader_stage
             .min(16);
