@@ -399,16 +399,26 @@ GPU-generated ones (`gen-parity` differences at its border, none seen).
 **Columns grow where a command reaches (`terrain.ts:fit`, `reshape`, `regrown`):** a removal keeps a block (64 voxels) of matter
 under its deepest cell, an addition near the top gains a block of air over it, never under the terrain's floor (`blocks.below`
 under its origin: 0 by default, as the oracle's; 40.96 m in the game's `monde`), at most `MAX_COLUMN` (16,320) tall. Done in place
-by `TerrainStream::fit` before a `modify-volume` (dig, build) and an explosion: the gained layers generated and carved by the craters
-already made, the column's own bricks (edits included) moved up by the layers gained under it, and with them the bricks noted for
-the renderer and the bricks of its transactions (`TransactionLog::shift_column`; a strict undo still holds where it held, its
-expected revision moved on). Tests `tp-world/tests/terrain_growth.rs` (`mountains`): ten digs of 0.4 m at the floor the last left
+by `TerrainStream::fit` before a `modify-volume` (dig, build) and an explosion, each column by the lowest and highest point the
+shape (`FitShape`: sphere, box, a crater's bowl) reaches over it, not the shape's box (a 2 m blast grew 34 columns by its box, 8 by
+its bowl): the gained layers generated in parallel and carved by the craters already made, the column's own bricks (edits included)
+moved up by the layers gained under it, and with them the bricks noted for the renderer and the bricks of its transactions
+(`TransactionLog::shift_column`; a strict undo's expected revision moved on, untested: a command writes every column of its box,
+which a strict undo refuses anyway). Tests `tp-world/tests/terrain_growth.rs` (`mountains`): ten digs of 0.4 m at the floor the last left
 go 3.5 m down and more (the column held 1.3 m), a block added 2 m over the ground is kept (it was clipped: lost), an undo after the
-column grew restores its cells where they were. A dig of 0.4 m costs 8–10 ms, 10–13 ms when it grows columns (their gained layers
-generated in the command); `charge`, `collapse`, `water` PASS (half load 21.4×, full 16.9×). Under the floor (`dunes`: 1.2 m under
-its relief, its origin) a dig still stops, as in the oracle.
+column grew restores its cells where they were. Sideways at 3.5 m down, the shaft's walls stand 0.37–0.92 m from its axis (a
+column's cells under its base read as matter) and three digs along +x open 1.9 m of tunnel. A dig of 0.4 m costs 8–10 ms, 10–13 ms
+when it grows columns; `fit` before a blast 15 ms (1 m, columns loaded), 47 ms (2 m), 101 ms (3 m), **the blast itself 61, 289 and
+927 ms** (cell by cell in the command: the oracle spreads it over ticks and workers). `tp-bench gpu --dig=r --digs=n`: n digs, each
+where the camera's ray meets the floor the last one left. `charge`, `collapse`, `water` PASS (half load 21.4×, full 16.9×). Under
+the floor (`dunes`: 1.2 m under its relief, its origin) a dig still stops, as in the oracle.
+**The port's column system is a simplification from Phase 3, not the oracle's**: none of its `extent` (a column down to its caves'
+depth, by blocks of 64), `under` (layers under the relief laid as uniform bricks, never generated: `regrown`), generation by a worker
+pool out of the step, copies of departed columns, shallow columns for vehicles, crater carving by bricks in workers. The growth here
+generates its gained layers whole where the oracle lays `under`'s uniform bricks.
 
-**Left:** column generation out of the step (`test-paysage`), digs cheaper (8–10 ms a 0.4 m dig, a game's pickaxe),
+**Left:** the oracle's column system (`extent`, `under`, a generation pool out of the step: `test-paysage`; copies), blasts and digs
+cheaper (a 2 m blast 289 ms, a 0.4 m dig 8–10 ms: a game's pickaxe), grains, prints and furrows over a column's top still clipped,
 lightning (flashes,
 bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads above.
 

@@ -64,6 +64,8 @@ pub fn run(args: &[String]) -> ExitCode {
     // it leaves in the terrain, drawn by its render tree)
     let dig_r: Option<f64> = flag_value(args, "dig").and_then(|s| s.parse().ok());
     let blast_r: Option<f64> = flag_value(args, "blast").and_then(|s| s.parse().ok());
+    // (that many digs, each where the camera's ray meets the floor the last one left: a shaft)
+    let digs: usize = flag_value(args, "digs").and_then(|s| s.parse().ok()).unwrap_or(1).max(1);
     let eye_override: Option<[f64; 3]> = flag_value(args, "eye").and_then(|s| {
         let nums: Vec<f64> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
         if nums.len() == 3 {
@@ -195,6 +197,14 @@ pub fn run(args: &[String]) -> ExitCode {
                     Some(hit) => {
                         if let Some(r) = dig_r {
                             w.apply_command(tp_world::Command::Dig { center: hit.point, radius_m: r, material: None });
+                            for _ in 1..digs {
+                                for _ in 0..3 {
+                                    w.step(FIXED_DT);
+                                }
+                                if let Some(h) = w.raycast(eye, fwd, 300.0) {
+                                    w.apply_command(tp_world::Command::Dig { center: h.point, radius_m: r, material: None });
+                                }
+                            }
                         }
                         if let Some(r) = blast_r {
                             w.apply_command(tp_world::Command::Explode {
