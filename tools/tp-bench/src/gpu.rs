@@ -114,6 +114,10 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     renderer.options.view_mode = view_mode;
+    // (each frame waits for the GPU, as a presented window does with its bounded frame latency: unbounded, the offscreen
+    // frames queued up without end and the terrain generator's batches waited behind them, 80 frames each, its foreground
+    // left coarse; `--unbounded` as before)
+    let unbounded = args.iter().any(|a| a == "--unbounded");
     renderer.options.light_debug = light_debug;
     // (passes turned off one by one, to find which one draws a defect: --off=contact_ao,sun_map,light_grid,...)
     for name in flag_value(args, "off").unwrap_or("").split(',').filter(|n| !n.is_empty()) {
@@ -226,7 +230,11 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             let t_frame = Instant::now();
             let frame_time = world.as_ref().map_or(f as f32 * 0.016, |w| w.time_s as f32);
-            match renderer.render_frame(&ctx, &cam, &target.view, width, height, frame_time) {
+            let rendered = renderer.render_frame(&ctx, &cam, &target.view, width, height, frame_time);
+            if !unbounded {
+                let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            }
+            match rendered {
                 Ok(stats) => {
                     let frame_cpu_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
                     if f >= 2 {
@@ -254,6 +262,23 @@ pub fn run(args: &[String]) -> ExitCode {
                     failures += 1;
                     last_stats = None;
                     break;
+                }
+            }
+        }
+        // (a debug probe: the terrain tree's leaves along a ray, --probe=x,y,z,dx,dy,dz)
+        if let Some(v) = flag_value(args, "probe").map(|s| s.split(',').filter_map(|x| x.parse::<f64>().ok()).collect::<Vec<_>>()) {
+            if v.len() == 6 {
+                let l = (v[3] * v[3] + v[4] * v[4] + v[5] * v[5]).sqrt();
+                let mut last = None;
+                let mut t = 0.5;
+                while t < 60.0 {
+                    let p = [v[0] + v[3] / l * t, v[1] + v[4] / l * t, v[2] + v[5] / l * t];
+                    let leaf = renderer.tree_lod.leaf_at(p);
+                    if leaf != last {
+                        println!("  probe t={t:5.2} m p=({:.2}, {:.2}, {:.2}) leaf {:?}", p[0], p[1], p[2], leaf);
+                        last = leaf;
+                    }
+                    t += 0.05;
                 }
             }
         }

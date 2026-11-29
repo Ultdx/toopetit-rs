@@ -782,6 +782,25 @@ impl RenderTreeLod {
         Ok(())
     }
 
+    /// Debug: the finest leaf of the terrain tree whose box holds world point `p`: its level, box coordinates, kind,
+    /// open flag and whether it is hidden (a probe for `tp-bench gpu --probe`).
+    pub fn leaf_at(&self, p: [f64; 3]) -> Option<(u8, [i32; 3], i32, i32, bool)> {
+        let rt = self.terrain.as_ref()?;
+        let v = [(p[0] - rt.origin[0]) * 100.0, (p[1] - rt.origin[1]) * 100.0, (p[2] - rt.origin[2]) * 100.0];
+        let mut best: Option<(u8, [i32; 3], i32, i32, bool)> = None;
+        for (&id, &(k, bx, by, bz)) in &rt.node_coords {
+            if id >= self.store.child.len() || self.store.child[id] != 0 {
+                continue;
+            }
+            let size = 16.0 * (1u64 << k) as f64;
+            let lo = [bx as f64 * size, by as f64 * size, bz as f64 * size];
+            if (0..3).all(|a| v[a] >= lo[a] && v[a] < lo[a] + size) && best.is_none_or(|b| k < b.0) {
+                best = Some((k, [bx, by, bz], self.store.kind[id], self.store.open[id], self.store.hidden.contains(&id)));
+            }
+        }
+        best
+    }
+
     /// Record node IDs that GPU view rays wanted finer (2.0 s wall-clock TTL, matching `tree-lod.ts:503`).
     pub fn record_asked(&mut self, ids: &[u32], _frame: u32) {
         if let Some(ref mut rt) = self.terrain {

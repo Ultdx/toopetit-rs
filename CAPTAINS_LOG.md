@@ -340,6 +340,15 @@ the Bingham dead band now follows the oracle's too. `test-riviere` after 240 s: 
 waterfalls as in the oracle's capture at the same camera (before: a dry stepped bed). `tp-bench water` PASS (basin drift 2.6e-11,
 river 45–48 µs/tick with its water now moving), `charge` PASS (full load 18.4×).
 
+**Blocky foreground crowns in the bench, not in the engine:** in `test-riviere`'s default view the near tree's crown stayed in
+16 cm blocks. Its leaves were open at level 3 (11–24 m from the eye, `--probe`): the selection wanted them, but `tp-bench gpu`
+renders offscreen without bounding its GPU queue, and each terrain-generation batch (one in flight at a time, read back by
+`map_async` and a non-blocking poll) waited behind ~80 queued frames: 4–6 batches harvested in 100–400 frames. Each bench frame now
+waits for the GPU, as a presented window does with its bounded frame latency (`--unbounded`: as before): one batch a frame, the
+crown at levels 0–2, the same as the oracle's capture. Bench captures before this were under-refined near the eye, and its
+`Wall/frame` now counts the GPU (`test-riviere` 960×540: 10.9 ms). `tp-app` presents through a swapchain of latency 2 (not checked
+in a window). `tp-bench gpu --probe=x,y,z,dx,dy,dz` prints the terrain tree's leaves along a ray (`TreeLod::leaf_at`).
+
 **Left:** joints whose child is rigid (Rapier joints with motors: `test-machines`' robot arm and doors), lightning (flashes,
 bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads above.
 
