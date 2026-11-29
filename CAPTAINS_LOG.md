@@ -42,6 +42,80 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 
 ---
 
+## What Remains to Port (29/11/2026)
+
+From this log, `IMPLEMENTATION_PLAN.md` and a check of the code against the oracle (after Session 7's FBX models). Kept up to
+date: strike an item when it lands, with its session.
+
+**Reported by Yohan, not started**
+- **The terrain and the trees stay coarse until the eye moves toward them, and then take seconds to minutes to get finer**
+  (29/11, `tp-app`; `docs/reports/2026-11-29-coarse-lod-1.webp`, `-2.webp`; scene not named). From a hill: the far hills and
+  the sand plain in blocks of a metre or more, their terraces as steps, while the near trees are fine. Looking down a slope:
+  trees 10–30 m away as a few boxes (trunks and crowns), rock bands and sand edges in stairs, the far forest in cubes. In the
+  oracle, the near ground is sharp 2–3 s after a load (`tree-run.mjs --charge`, `imageNetteApres`). Likely the tree's LOD: to
+  compare with the oracle at the same place and the same path, first measuring whether the rays' requests (`treeAsked`) reach
+  the selection, the selection's order (`wantKey`: what the image shows too coarse first, the nearest first), the generation's
+  throughput (nodes a second), the atlas' pressure, and whether the tree advances without the eye moving.
+
+**Whole parts not started**
+- **The exploration game (toopetitcraft)**: its rules, inventory, building, weapons, HUD and panels; the cinematics studio;
+  Snowxel (and its own matters, defined by its setup module).
+- **The runtime SDK for games**: only the `StepRules` hook exists. Missing: `startSession`/`startHeadless`, setup modules
+  (`defineMaterial`), actors added and removed while the world runs (`actor-spawn/v1`), `place/v1`, the public queries
+  (`PENDING`, `boxFree`, `shapeFree`, `relief`), `onAction` and step-rule events.
+- **Multiplayer** (the oracle's phase 8): the server, the binary protocol, prediction, interest by client, its persistence
+  (`tp-net`, `tp-server`).
+- **Saves and persistence**: a world serialized and restored, edits stored by 64³ block.
+- **Audio**: planned only (the oracle has not coded it either).
+- **`tp-bake`**: the port reads baked models, it cannot bake one.
+
+**Drawing** (the shaders are extracted, nothing draws with them)
+- Particles: grains, debris and blast dust are simulated, never drawn (`particle.wgsl`, `dust.wgsl`): an explosion digs a
+  crater with nothing flying out.
+- Flames (`flames.wgsl`): fire burns without a flame.
+- The grass blades of `grass: true` (`grass.wgsl`); the tufts of 42.4 are drawn.
+- Image styles: outlines, cel shading, pixel art, painting (`outline.wgsl`, `paint.wgsl`, `LIT_TOON`).
+- The shockwave (the post pass' `shell`, always 0) and the camera's shake.
+- Water: wakes and hulls cut out of it (their count 0), splashes, fountains' jets.
+- Lightning: flashes, bolts, strikes.
+- The renderer's state is not reset between scenes: each scene is slower after another (`weather-storm-approach` 58 ms
+  after `ville`, 6.97 alone).
+
+**World simulation**
+- **Scattered objects are drawn only** (stamped in the render tree): no world object for a tree, a rock or a plant; nothing
+  cuts, fells or breaks them, an edit through one cuts its drawing, a plant can stay over a crater.
+- **Regional objects built whole at load** (no lazy `RegionalVolume`): `ville` ~95 s, `test-chateau` 25.8 s; their fracture
+  read by workers not ported.
+- **Model actors**: `actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face), seats and
+  `swap`, fades between clips, the far actors posed one step in four, a model actor's ragdoll and cuts; tools and rays do not
+  hit their parts (no body: the oracle picks through each object's voxels). The game's walkers stand until it moves them.
+- **Water**: lakes as filled columns, not the oracle's basins (implicit volume, outlets, overflow); the GPU particle water
+  (PBF) and the volume model (`FlowLayer`) not ported.
+- **The world's weather**: still a preset model (rain into the water, snow lying as matter, melting); the scene's weather is
+  `weather.ts`, its clouds and precipitation drawn.
+- **Columns**: shallow columns for vehicles (`SHALLOW_FAR`), unloading 4 s outside the focus' square (the port: only past the
+  2,048 cap), craters carved by bricks in worker threads; grains, prints and furrows over a column's top still clipped.
+- **The walker against static objects**: 7 cm from the oracle's (test-modeles' walker into the statue).
+
+**Ported in Phase 3 and never compared with the oracle** (each module compared since was a simplification of it)
+- Vehicle crashes (`crash.rs`: dent, plastic, plough, tear, berm; 367 lines against ~2,000 in the oracle), sand and grains
+  (`granular.rs`, 693 against 2,153), prints and ruts (`imprint.rs`, 500 against 1,031), vehicles (`vehicles.rs`, 790 against
+  ~2,175), fracture, structure, fire, soft bodies, islands. Their gates (`crash`, `collapse`, `charge`, `water`) are the port's
+  own bounds, not the oracle's results.
+
+**Performance to chase**
+- `demo-charge`: its first 2 simulated seconds take ~14 s of wall time (with or without Erika's walkers); a steady frame's
+  step is 3 ms.
+- `test-regles` ~137 ms a step (its rule-heavy relief generated in the step); `test-paysage` 3 s simulated in 11.2 s.
+- Blasts and digs: a 2 m blast 289 ms, a 0.4 m dig 8–10 ms (the oracle spreads a crater over ticks and workers).
+
+**Exactness**
+- FBX branches no golden covers: a rigid mesh under a bone, texture coordinates by vertex, colours by index, Euler orders other
+  than XYZ, pivots, offsets, post-rotations, geometric transforms.
+- `tp_math::js_sin`/`js_cos` not yet used in the rest of the port (the poses' yaws, `yaw_dquat`).
+
+---
+
 ## Sessions
 
 ### Session 0 — 25–26/11/2026 : Phase 0 Complete (Toolchain, Workspace, CI, WGSL Validation & PoC Benchmarks)
