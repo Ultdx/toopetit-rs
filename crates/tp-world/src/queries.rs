@@ -34,6 +34,7 @@ pub fn raycast_world(
     static_matter: &StaticMatter,
     physics: &PhysicsEngine,
     objects: &SlotMap<ObjectId, VoxelObject>,
+    terrain_origin: DVec3,
 ) -> Option<WorldRayHit> {
     let d = dir.normalize_or_zero();
     if d.length_squared() < 0.5 {
@@ -54,7 +55,7 @@ pub fn raycast_world(
                 WorldHitTarget::StaticObject(oid)
             }
             _ => {
-                let (cx, cz) = TerrainStream::col_coords(hit_pt.x, hit_pt.z);
+                let (cx, cz) = TerrainStream::col_coords_at(terrain_origin, hit_pt.x, hit_pt.z);
                 WorldHitTarget::Terrain { cx, cz }
             }
         };

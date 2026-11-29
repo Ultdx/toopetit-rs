@@ -694,6 +694,7 @@ impl VoxelWorld {
             &self.static_matter,
             &self.physics,
             &self.objects,
+            self.terrain.origin,
         )
     }
 
@@ -1142,8 +1143,8 @@ impl VoxelWorld {
         }
 
         // 2. Edit overlapping terrain columns.
-        let (cx0, cz0) = TerrainStream::col_coords(wlo.x, wlo.z);
-        let (cx1, cz1) = TerrainStream::col_coords(whi.x, whi.z);
+        let (cx0, cz0) = self.terrain.col_coords(wlo.x, wlo.z);
+        let (cx1, cz1) = self.terrain.col_coords(whi.x, whi.z);
         for cz in cz0..=cz1 {
             for cx in cx0..=cx1 {
                 let col = self.terrain.ensure_column(cx, cz, self.tick);
@@ -1851,7 +1852,7 @@ impl VoxelWorld {
                         &self.palette,
                     );
                 }
-                let (cx, cz) = TerrainStream::col_coords(ev.point.x, ev.point.z);
+                let (cx, cz) = self.terrain.col_coords(ev.point.x, ev.point.z);
                 let col = self.terrain.ensure_column(cx, cz, self.tick);
                 let origin = col.world_origin();
                 let res = plough_furrow_in_volume(
@@ -1913,7 +1914,7 @@ impl VoxelWorld {
             .granular
             .step_grains(dt, self.tick, -500.0, &self.static_matter);
         for dep in grain_deposits {
-            let (cx, cz) = TerrainStream::col_coords(dep.world_pos.x, dep.world_pos.z);
+            let (cx, cz) = self.terrain.col_coords(dep.world_pos.x, dep.world_pos.z);
             let col = self.terrain.ensure_column(cx, cz, self.tick);
             let origin = col.world_origin();
             let lx = ((dep.world_pos.x - origin.x) / VOXEL_SIZE_M).floor() as i32;
@@ -1998,7 +1999,7 @@ impl VoxelWorld {
     }
 
     fn apply_terrain_stamp(&mut self, stamp: &Stamp) {
-        let (cx, cz) = TerrainStream::col_coords(stamp.at.x, stamp.at.z);
+        let (cx, cz) = self.terrain.col_coords(stamp.at.x, stamp.at.z);
         let col = self.terrain.ensure_column(cx, cz, self.tick);
         let origin = col.world_origin();
         let res = press_stamp_in_volume(&self.imprint_table, stamp, col.volume_mut(), origin);
