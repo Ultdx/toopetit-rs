@@ -169,8 +169,8 @@ pub struct TerrainRuntime {
     slot_coords: Vec<Option<[i32; 3]>>,
     /// Map from node id to `(level, bx, by, bz)` in terrain brick coordinates.
     node_coords: FxHashMap<usize, (u8, i32, i32, i32)>,
-    /// Nodes requested finer by GPU view rays (`node_id -> frame`).
-    ray_asked: FxHashMap<usize, u32>,
+    /// Nodes requested finer by GPU view rays (`node_id -> last asked instant`, 2.0 s TTL matching `tree-lod.ts:503`).
+    ray_asked: FxHashMap<usize, Instant>,
 }
 
 impl TerrainRuntime {
@@ -782,16 +782,18 @@ impl RenderTreeLod {
         Ok(())
     }
 
-    /// Record node IDs that GPU view rays wanted finer.
-    pub fn record_asked(&mut self, ids: &[u32], frame: u32) {
+    /// Record node IDs that GPU view rays wanted finer (2.0 s wall-clock TTL, matching `tree-lod.ts:503`).
+    pub fn record_asked(&mut self, ids: &[u32], _frame: u32) {
         if let Some(ref mut rt) = self.terrain {
+            let now = Instant::now();
             for &id in ids {
                 if id != 0 {
-                    rt.ray_asked.insert(id as usize, frame);
+                    rt.ray_asked.insert(id as usize, now);
                 }
             }
             if rt.ray_asked.len() > 32_768 {
-                rt.ray_asked.retain(|_, &mut f| frame.saturating_sub(f) < 120);
+                rt.ray_asked
+                    .retain(|_, &mut t| now.duration_since(t).as_millis() < 2000);
             }
         }
     }
@@ -994,7 +996,7 @@ impl RenderTreeLod {
         base_detail: f64,
         detail_reach_voxels: f64,
         max_gen_nodes: usize,
-        frame: u32,
+        _frame: u32,
         warm_frustum: Option<WarmFrustum>,
     ) -> Result<usize, RenderError> {
         let warm_up_mode = warm_frustum.is_some();
@@ -1150,15 +1152,16 @@ impl RenderTreeLod {
         // 3. Select leaves wanting subdivision and internal nodes wanting pruning.
         let split2 = detail * detail;
         let join2 = (detail * merge) * (detail * merge);
-        // Immediate 360-degree near bubble (`12 m` surface / `6 m` buried) keeps the full L0/L1
-        // foreground crisp without waiting for a `treeAsked` round-trip while moving or turning;
-        // distant visible terrain (`12 m..horizon`) refines on-demand via `treeAsked`.
-        let near2 = 1200.0 * 1200.0;
-        let near_buried2 = 600.0 * 600.0;
-        let warm_bubble2 = 800.0 * 800.0;
-        let warm_near_prio2 = 1800.0 * 1800.0;
-        let warm_mid_prio2 = 4500.0 * 4500.0;
+        // Immediate 360-degree near bubble (`20 m` surface / `8 m` buried, matching `tree-lod.ts:290-291`)
+        // keeps the foreground crisp without waiting for a `treeAsked` round-trip while moving or turning;
+        // distant visible terrain (`20 m..horizon`) refines on-demand via `treeAsked` (2.0 s wall-clock TTL).
+        let near2 = 2000.0 * 2000.0;
+        let near_buried2 = 800.0 * 800.0;
+        let warm_bubble2 = 1200.0 * 1200.0;
+        let warm_near_prio2 = 2400.0 * 2400.0;
+        let warm_mid_prio2 = 5500.0 * 5500.0;
         let buried_f = if rt.outside { rt.buried_factor } else { 1.0 };
+        let now = Instant::now();
 
         let mut to_prune: Vec<usize> = Vec::new();
         let mut wants: Vec<(f64, usize, u8, i32, i32, i32)> = Vec::new();
@@ -1217,7 +1220,7 @@ impl RenderTreeLod {
             let asked_recently = rt
                 .ray_asked
                 .get(&id)
-                .is_some_and(|&f_ask| frame.saturating_sub(f_ask) < 120);
+                .is_some_and(|&t_ask| now.duration_since(t_ask).as_millis() < 2000);
             let cc = [
                 lo[0] + size * 0.5 - eye_v[0],
                 lo[1] + size * 0.5 - eye_v[1],
@@ -1228,7 +1231,10 @@ impl RenderTreeLod {
             let behind = dot_fwd < 0.25 && d2 > size * size;
 
             if let Some(wf) = warm_frustum {
-                if seen_only {
+                // During warm-up, skip buried soil (`open == 3`), and skip far uniform-solid nodes
+                // (`kind > 0`) while still refining near (`<= 12 m`) uniform-but-open cliff boundary
+                // bricks so coarse solid wedges never poke through steep Level-0 cliffs.
+                if soil || (self.store.kind[id] > 0 && d2 > warm_bubble2) {
                     continue;
                 }
                 let in_bubble = d2 <= warm_bubble2;
