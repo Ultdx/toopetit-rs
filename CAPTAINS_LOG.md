@@ -502,8 +502,7 @@ the world and the renderer had none of its objects); a surface-only stand-in vox
   world, an actor's parts at its clip's first pose (`build_scene_objects`, as the oracle's actors place them). Every scene of the
   oracle's index and the game's `demo` and `demo-charge` load and build as before (test-modeles now builds: 35 objects). The old
   `voxelize_glb_bytes` and the `gltf` crate removed; the scripts that wrote the goldens in `tools/oracle/`.
-- Not done: FBX (`fbx.ts`: the game's Mixamo characters; its scenes' FBX models are left out with their actors, bake them with the
-  oracle's `scripts/bake-model.mjs` meanwhile), JPEG as libjpeg decodes it (the `image` crate's decoder), the bake's masks; a model
+- Not done: FBX and JPEG (both done just below), the bake's masks; a model
   actor's ragdoll, cuts, seats, commands (`actor/v1`), fades between clips, the far actors posed one step in four; its parts carry no
   body, so the world's raycast and the tools do not hit them (the oracle picks through each object's voxels); Snowxel's scenes want its
   own matters (its setup module); `tp-app` not run on a scene with models. `charge` (half load 23.7×, full 18.3×), `collapse`, `crash`, `water` PASS.
@@ -514,29 +513,44 @@ file's axes and unit, the local transforms (Euler orders, pre- and post-rotation
 weights in `f32`), bind poses, materials and their embedded textures (a video without content takes the one of the same file name),
 layers by corner or by vertex, mirrored files, animation stacks sampled at their keys; the oracle's insertion orders kept. Images
 by the oracle's own decoders, not the `image` crate (removed): `png.rs`, and `jpeg.rs` (baseline and progressive, its inverse DCT's
-basis the bits V8 computes, its chroma upsampled in `f32`): **the oracle's 11 JPEG fixtures decode to its RGBA to the byte**.
-- **V8's `Math.sin` and `Math.cos` are fdlibm 5.3** (`tp_math::js_sin`, `js_cos`, new: `k_sin.c`, `k_cos.c` with its `qx`,
-  `e_rem_pio2.c`; Sun's permissive notice kept): on 207 201 angles, 0 differ from Node 22's, where the `libm` crate (musl's
-  variant: another cosine kernel and reduction) differs in 1 561 sines and 2 079 cosines, Rust's `f64::sin` in 4 639 and 4 936, and
-  the correctly rounded value in 6 756 and 7 262 (V8 is not glibc's here). With `libm`, one bone of each model was one ulp off.
+basis the bits V8 computes, its chroma upsampled in `f32`). **The oracle's 11 JPEG fixtures (copied in `tests/data/models/jpeg/`) and
+7 PNG files of every colour type through the five filters decode to its RGBA to the byte.**
+- **Node 22's `Math.sin` and `Math.cos` are fdlibm 5.3** (`tp_math::js_sin`, `js_cos`, new: `k_sin.c`, `k_cos.c` with its `qx`,
+  `e_rem_pio2.c`; Sun's permissive notice kept; `tools/oracle/dump_trig.mjs`): 0 differ on 200 000 angles in [−4, 4], every tenth
+  of a degree, 40 000 in [−1e5, 1e5] and 20 000 at and near multiples of π/2 (the medium reduction and its retries), where the
+  `libm` crate (musl's variant: another cosine kernel and reduction) differs in 1 515 and 2 011, 46 and 68, 356 and 345 (sines,
+  cosines), Rust's `f64::sin` in 4 639 of the first 207 201, and the correctly rounded value in 6 756 (Node's V8 is not glibc's).
+  Beyond 2¹⁹·π/2 the port takes `libm`'s whole result: 32 of 4 000 differ (never a model's angle). With `libm`, one bone of each
+  model was one ulp off. A 4 774-angle golden in `tp-math/tests/v8_trig.rs`; AGENTS.md rule 14.
 - **Exact**: the oracle's test generator's FBX files (`tests/data/models/fbx/`: the humanoid with a bind pose and its walk from
-  another file written in other conventions, textured boxes with an embedded JPEG, a card masked by a PNG, a texture shared by its
-  file name) are the oracle's model data field by field (every part's brick runs, palette, colours, bones, base, clips); and
-  **Erika from Mixamo** (22 parts, 71 841 cells, 24 colours, run, idle and attack from three other FBX files) is the oracle's to the
-  bit, in 455 ms (the oracle: 1 694 ms) (`tp-scene/tests/models_fbx.rs`; Erika's golden in `tests/data/local/`, git-ignored: Mixamo's
-  licence, the test skipped without it; `tools/oracle/dump_fbx.mjs`).
+  another file written in other conventions; the humanoid mirrored (its `CoordAxisSign` patched to −1: faces turned round), in
+  metres, without pre-rotations, arrays uncompressed, version 7500, its walk's keys held (step channels); textured boxes with an
+  embedded JPEG, a card masked by a PNG, a texture shared by its file name) are the oracle's model data field by field (every part's
+  brick runs, palette, colours, bones, base, clips); and **Erika from Mixamo** (22 parts, 71 841 cells, 24 colours, run, idle and
+  attack from three other FBX files) is the oracle's to the bit, in 455 ms (the oracle: 1 694 ms) (`tp-scene/tests/models_fbx.rs`;
+  Erika's golden in `tests/data/local/`, git-ignored: Mixamo's licence, the test skipped without it; `tools/oracle/dump_fbx.mjs`).
+  Not covered by a golden: a rigid mesh under a bone, texture coordinates by vertex, colours by index, Euler orders other than
+  XYZ, pivots, offsets, post-rotations and geometric transforms (ported, not compared).
 - **Scenes**: an `.fbx` model is read like a `.glb`; only an absent `.fbx` file (Mixamo's are not redistributed) leaves its objects
   and actors out, where the oracle refuses the scene. The game's `demo` now has its 2 actors (44 parts), `demo-charge` its 32
-  walkers (704 parts), all from Erika's file; every scene loads in under a second. Found on the way: Snowxel's baked reindeer test
-  had never run (its path mangled by escapes) and its whole-model count was wrong: its parts overlap where its meshes do (543 924
-  cells of 560 042, the oracle's own count too).
+  walkers (704 parts), all from Erika's file. No actor of theirs has a path (the game moves them by its commands): built and stepped
+  (`the_demos_actors_from_erikas_fbx_stand_and_play_their_clip`: `demo` built in 8.1 s, 60 steps in 0.49 s), each stays where it
+  stands, on the ground, its idle clip played, its parts posed about it. `tp-bench gpu --sim=2`, A-B-A-B against the commit before
+  (Erika's actors left out): `demo-charge` 94 → 798 objects, load and warm-up 23.5 → 26.4 s, its first 2 simulated seconds
+  14.4 → 15.7 s, a steady frame's step 3.05 → 3.06 ms, GPU 12.5–12.9 ms either way; `test-mixamo` (the oracle's) draws Erika's
+  attack, run, idle and bind pose. **Found, without Erika**: 2 simulated seconds of `demo-charge` take 14 s of wall time (7 times
+  slower than real time; the steady frame's step is 3 ms: what the first seconds do is not measured yet). Snowxel's baked reindeer
+  test had never run (its path mangled by escapes) and its whole-model count was wrong: its parts overlap where its meshes do
+  (543 924 cells of 560 042, the oracle's own count too).
 
 **Left:** blasts and digs cheaper (a 2 m blast 289 ms, a 0.4 m dig 8–10 ms: a game's pickaxe; the oracle carves its craters by
 bricks in its workers), shallow columns for vehicles, grains, prints and furrows over a column's top still clipped, lightning
 (flashes, bolts, strikes), the world's own weather (still the preset model: rain into the water), a model actor's ragdoll, cuts,
-commands and picking (Erika's 32 walkers of `demo-charge` now loaded, their cost in a step not measured), `js_sin` in the rest of
-the port (the poses' yaws, `yaw_dquat`: their tests happen to agree with V8 today), the walker against static objects (7 cm from the oracle's), a game's own matters, the slow loads above.
+commands (`actor/v1`: the game's walkers stand until it moves them) and picking, `demo-charge`'s first simulated seconds (14 s of
+wall time for 2), `js_sin` in the rest of the port (the poses' yaws, `yaw_dquat`: their tests happen to agree with V8 today), the walker against static objects (7 cm from the oracle's), a game's own matters, the slow loads above.
 
-**Verification Gate:** `cargo test --workspace --release` **81/81** (oracle tests included: machines, rigid joints, weather,
-terrain rest, terrain edits, terrain growth, column extents, column pool and copies, models, poses, scene actors), `wasm32` core check (with `tp-physics` and
-`tp-world`) clean, `tp-bench shaders --naga-only` **53/53**, `cargo check --workspace --all-targets` 0 warnings.
+**Verification Gate:** `cargo test --workspace --release` **89/89** (oracle tests included: machines, rigid joints, weather,
+terrain rest, terrain edits, terrain growth, column extents, column pool and copies, models from glTF and FBX, JPEG and PNG, V8's
+sine and cosine, poses, scene actors, the demo's Erika), `wasm32` core check (with `tp-scene`, `tp-physics` and `tp-world`) clean,
+`tp-bench shaders --naga-only` **53/53**, `cargo check --workspace --all-targets` 0 warnings. The gates (`charge`, `collapse`,
+`crash`, `water`) were last run for the model loader: nothing they load changed with FBX.

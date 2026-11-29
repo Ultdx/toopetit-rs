@@ -54,6 +54,7 @@ cargo run --release -p tp-bench -- ragdoll --count=16,32
 13. **Caches behind a lock stay within a thread** (the caves' lattice corners, the rivers' cell index): what the terrain's reliefs
     share across threads (`ReliefParts::for_another_thread`) is immutable only; shared by six column threads, the caves' lock made
     each column 8 times slower than on one. A column thread's job is made once and kept (its first relief costs the rest).
-14. **What must be the oracle's to the bit computes as V8 does**: `Math.sin`/`Math.cos` by `tp_math::js_sin`/`js_cos` (fdlibm 5.3:
-    `f64::sin` and the `libm` crate differ in the last bit for 1 to 2 % of angles), `Math.hypot` by `js_hypot` (a scaled sum),
-    `Math.round` by `js_round` (halves up), a JS `Map` or object by its insertion order, a `Float32Array` by an `f32` rounding.
+14. **What must be the oracle's to the bit computes as Node 22's V8 does** (the goldens are dumped by Node): `Math.sin`/`Math.cos`
+    by `tp_math::js_sin`/`js_cos` (fdlibm 5.3: `f64::sin` and the `libm` crate differ in the last bit for 1 to 2 % of angles),
+    `Math.hypot` by `js_hypot` (a scaled sum), `Math.round` by `js_round` (halves up), a JS `Map` or object by its insertion order,
+    a `Float32Array` by an `f32` rounding.

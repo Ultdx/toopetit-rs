@@ -1,8 +1,10 @@
-//! FBX models and their images read as the oracle reads them (`fbx.ts`, `jpeg.ts`, `png.ts`): the oracle's JPEG fixtures decoded to its
-//! RGBA (`jpeg.json`: sizes and an FNV-1a hash of every byte); FBX files written by its test generator (`tests/data/models/fbx/`: the
-//! humanoid with a bind pose and a walk from another file in other conventions, textured boxes with an embedded JPEG, a card cut by a
-//! PNG mask, a texture shared by its file name) voxelised to the oracle's model data field by field; and Erika (Mixamo, local only:
-//! `tests/data/local/`, git-ignored, written by `tools/oracle/dump_fbx.mjs`), skipped when absent.
+//! FBX models and their images read as the oracle reads them (`fbx.ts`, `jpeg.ts`, `png.ts`): the oracle's JPEG fixtures (copied in
+//! `tests/data/models/jpeg/`) and PNG files of every colour type through the five filters (`models/png/`) decoded to its RGBA
+//! (`jpeg.json`, `png.json`: sizes and an FNV-1a hash of every byte); FBX files written by its test generator (`tests/data/models/fbx/`:
+//! the humanoid with a bind pose and a walk from another file in other conventions, the humanoid mirrored in metres with its walk's keys
+//! held, textured boxes with an embedded JPEG, a card cut by a PNG mask, a texture shared by its file name) voxelised to the oracle's
+//! model data field by field; and Erika (Mixamo, local only: `tests/data/local/`, git-ignored), skipped when absent. All written by
+//! `tools/oracle/dump_fbx.mjs`.
 
 use std::path::Path;
 
@@ -10,7 +12,7 @@ use serde_json::Value;
 use tp_scene::models::{ModelData, SceneModelSpec, model_data, read_baked};
 
 const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data");
-const FIXTURES: &str = "C:/Development/Projects/test-voxel-engine/tests/fixtures/jpeg";
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/models/jpeg");
 
 fn fnv(b: &[u8]) -> String {
     let mut h: u64 = 0xcbf29ce484222325;
@@ -22,10 +24,6 @@ fn fnv(b: &[u8]) -> String {
 
 #[test]
 fn jpeg_fixtures_decode_to_the_oracles_rgba() {
-    if !Path::new(FIXTURES).is_dir() {
-        eprintln!("the oracle's JPEG fixtures not found: skipped");
-        return;
-    }
     let golden: Value = serde_json::from_str(&std::fs::read_to_string(format!("{DATA}/models/jpeg.json")).unwrap()).unwrap();
     let mut n = 0;
     for (name, want) in golden["jpeg"].as_object().unwrap() {
@@ -36,6 +34,20 @@ fn jpeg_fixtures_decode_to_the_oracles_rgba() {
         n += 1;
     }
     assert_eq!(n, 11);
+}
+
+#[test]
+fn png_files_decode_to_the_oracles_rgba() {
+    let golden: Value = serde_json::from_str(&std::fs::read_to_string(format!("{DATA}/models/png.json")).unwrap()).unwrap();
+    let mut n = 0;
+    for (name, want) in golden.as_object().unwrap() {
+        let bytes = std::fs::read(format!("{DATA}/models/png/{name}")).unwrap();
+        let im = tp_scene::models::png::decode_png(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!((im.width as u64, im.height as u64), (want["width"].as_u64().unwrap(), want["height"].as_u64().unwrap()), "{name}: size");
+        assert_eq!(fnv(&im.data), want["hash"].as_str().unwrap(), "{name}: RGBA");
+        n += 1;
+    }
+    assert_eq!(n, 7);
 }
 
 fn same(got: &ModelData, want: &ModelData, id: &str) {
@@ -82,6 +94,7 @@ fn fbx_files_of_the_oracles_generator_are_its_model_data() {
     let read = |p: &str| std::fs::read(format!("{dir}/{p}")).map_err(|e| tp_scene::SceneError::validation(format!("{p}: {e}")));
     let cases = [
         ("h", serde_json::json!({ "id": "h", "url": "h.fbx", "clips": [{ "name": "walk", "url": "walk.fbx", "inPlace": true }] })),
+        ("m", serde_json::json!({ "id": "m", "url": "m.fbx", "clips": [{ "name": "walk", "url": "held.fbx" }] })),
         ("box", serde_json::json!({ "id": "box", "url": "box.fbx" })),
         ("card", serde_json::json!({ "id": "card", "url": "card.fbx" })),
         ("share", serde_json::json!({ "id": "share", "url": "share.fbx" })),

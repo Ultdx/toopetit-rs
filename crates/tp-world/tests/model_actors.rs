@@ -86,3 +86,42 @@ fn scene_actors_walk_their_paths_on_bodies() {
     }
     let _ = start;
 }
+
+/// The game's `demo` with Erika read from her FBX (Mixamo, on this computer only: skipped without it): its two actors built with their
+/// 22 parts each, on their bodies; neither has a path (the game moves them by its commands), so each stays where it stands, on the
+/// ground, its idle clip played, its parts posed about it.
+#[test]
+fn the_demos_actors_from_erikas_fbx_stand_and_play_their_clip() {
+    let dir = Path::new("C:/Development/Projects/test-voxel-engine/examples/demo-game-toopetitcraft/scenes");
+    if !dir.join("models/local/erika-archer.fbx").is_file() {
+        eprintln!("Erika (Mixamo, local only) not found: skipped");
+        return;
+    }
+    let t = std::time::Instant::now();
+    let mut w = VoxelWorld::from_loaded_scene(&load_scene("demo", &FsAssetSource::new(dir)).unwrap());
+    let built = t.elapsed().as_secs_f64();
+    assert_eq!(w.model_actors.list.len(), 2);
+    let start: Vec<([f64; 3], Vec<DVec3>)> = w
+        .model_actors
+        .list
+        .iter()
+        .map(|a| (a.p, a.parts.iter().map(|&o| w.objects[o].position).collect()))
+        .collect();
+    let t = std::time::Instant::now();
+    for _ in 0..60 {
+        w.step(FIXED_DT);
+    }
+    eprintln!("demo built in {built:.1} s, 60 steps in {:.2} s", t.elapsed().as_secs_f64());
+    for (a, (p0, parts0)) in w.model_actors.list.iter().zip(&start) {
+        assert_eq!(a.parts.len(), 22, "{}: Erika's parts", a.id);
+        let moved = (DVec3::from_array(a.p) - DVec3::from_array(*p0)).length();
+        let floor = w.terrain.ground_height_m(a.p[0], a.p[2]);
+        let posed = a.parts.iter().zip(parts0).map(|(&o, q)| (w.objects[o].position - *q).length()).fold(0.0f64, f64::max);
+        eprintln!("{}: moved {moved:.3} m, feet at {:.3} m over the ground's {floor:.3}, clip time {:.2} s, a part moved {posed:.3} m", a.id, a.p[1], a.time);
+        assert!(moved < 0.1, "{}: it stays where it stands", a.id);
+        assert!((a.p[1] - floor).abs() < 0.1, "{}: on the ground", a.id);
+        assert!(a.time > 0.5 && posed > 1e-4, "{}: its clip played", a.id);
+        let hips = &w.objects[a.parts[0]];
+        assert!((hips.position - DVec3::from_array(a.p)).length() < 1.5, "{}: its parts about its root", a.id);
+    }
+}

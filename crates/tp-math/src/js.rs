@@ -1,8 +1,9 @@
 //! JavaScript's `Math.sin` and `Math.cos` as V8 computes them: fdlibm 5.3 (`s_sin.c`, `s_cos.c`, `k_sin.c`, `k_cos.c`,
-//! `e_rem_pio2.c`), the code V8's `base/ieee754.cc` keeps. Rust's `f64::sin` (the platform's library) and the `libm` crate (musl's
-//! variant of fdlibm: another cosine kernel, another reduction) differ from it in the last bit for about 1 % of angles; with these,
-//! the oracle's FBX bones are its own to the bit. Arguments beyond 2¹⁹·π/2 (never an angle of a model) are reduced by `libm`, whose
-//! large reduction is fdlibm's `__kernel_rem_pio2`.
+//! `e_rem_pio2.c`), the code V8's `base/ieee754.cc` keeps (checked against Node 22's: `tests/v8_trig.rs`). Rust's `f64::sin` (the
+//! platform's library) and the `libm` crate (musl's variant of fdlibm: another cosine kernel, another reduction) differ from it in the
+//! last bit for 1 to 2 % of angles; with these, the oracle's FBX bones are its own to the bit. Beyond 2¹⁹·π/2 (never an angle of a
+//! model) the result is `libm`'s whole (its reduction is fdlibm's `__kernel_rem_pio2`, its kernels musl's): 32 of 4 000 such angles
+//! differ from V8's in the last bit.
 //!
 //! fdlibm: Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved. Developed at SunSoft, a Sun Microsystems, Inc. business.
 //! Permission to use, copy, modify, and distribute this software is freely granted, provided that this notice is preserved.

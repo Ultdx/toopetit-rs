@@ -1,0 +1,37 @@
+{
+ "grey.png": {
+  "width": 7,
+  "height": 5,
+  "hash": "d9944d76633a800a"
+ },
+ "rgb.png": {
+  "width": 7,
+  "height": 5,
+  "hash": "44af5caff47cfc26"
+ },
+ "palette.png": {
+  "width": 7,
+  "height": 5,
+  "hash": "64963bbbbf0a8c53"
+ },
+ "palette-trns.png": {
+  "width": 7,
+  "height": 5,
+  "hash": "68b7d50e9d53e59a"
+ },
+ "grey-alpha.png": {
+  "width": 7,
+  "height": 5,
+  "hash": "eaf3332b60dd8f05"
+ },
+ "rgba.png": {
+  "width": 7,
+  "height": 5,
+  "hash": "bb223578d8a0e62e"
+ },
+ "rgb-trns.png": {
+  "width": 7,
+  "height": 5,
+  "hash": "44af5caff47cfc26"
+ }
+}
