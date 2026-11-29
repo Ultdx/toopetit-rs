@@ -14,6 +14,7 @@ pub mod precip;
 pub mod renderer;
 pub mod shaders;
 pub mod surfaces;
+pub mod terrain_edits;
 pub mod terrain_gen;
 pub mod timer;
 pub mod tree_lod;

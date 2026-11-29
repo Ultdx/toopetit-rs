@@ -8,7 +8,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tp_math::IVec3;
 use tp_physics::{ObjectId, StaticColumnEntry, StaticTerrainView};
 use tp_scene::{Prefab, TerrainChunkJob, TerrainSpec};
-use tp_voxel::{BrickKey, ColumnDirectory, Palette, SparseVolume, VOXEL as VOXEL_SIZE_M};
+use tp_voxel::{BrickKey, ColumnDirectory, NodeContent, Palette, SparseVolume, VOXEL as VOXEL_SIZE_M};
 
 pub const COL_SIDE: i32 = 64;
 pub const COL_SIZE_M: f64 = (COL_SIDE as f64) * VOXEL_SIZE_M; // 0.64 m
@@ -38,9 +38,21 @@ pub struct TerrainColumn {
     pub edited: bool,
     pub revision: u64,
     pub last_touch_tick: u64,
+    /// The bricks written since the renderer took them (`TreeLod.editColumns`: its tree draws the terrain, never the columns).
+    pub written: FxHashSet<BrickKey>,
 }
 
 impl TerrainColumn {
+    /// The bricks its volume marked written, moved to `written` (while the volume is not shared: right after a write; the
+    /// static matter's view shares it from its next refresh on, and a copy of a column to empty a set would cost its bricks).
+    pub fn note_written(&mut self) {
+        if let Some(v) = Arc::get_mut(&mut self.volume) {
+            if !v.dirty.is_empty() {
+                self.written.extend(v.dirty.drain());
+            }
+        }
+    }
+
     pub fn world_origin(&self) -> DVec3 {
         self.origin
             + DVec3::new(
@@ -87,6 +99,9 @@ pub struct TerrainStream {
     pub columns: FxHashMap<(i32, i32), TerrainColumn>,
     pub craters: Vec<CraterRecord>,
     pub dirty_columns: FxHashSet<(i32, i32)>,
+    /// The written bricks of the columns unloaded before the renderer took them (a blast far from the focus: its columns
+    /// streamed out within the second).
+    pub render_backlog: Vec<([i32; 3], NodeContent)>,
     pub directory: ColumnDirectory,
     pub active_radius_cols: i32,
     pub max_columns: usize,
@@ -113,6 +128,7 @@ impl TerrainStream {
             columns: FxHashMap::default(),
             craters: Vec::new(),
             dirty_columns: FxHashSet::default(),
+            render_backlog: Vec::new(),
             directory: ColumnDirectory::new(16),
             active_radius_cols: 10,
             max_columns: 2048,
@@ -158,7 +174,9 @@ impl TerrainStream {
             // under the relief)
             let h_m = probe.and_then(|p| p.height_at_world(mid_x, mid_z)).unwrap_or(origin.y);
             let h_cm = ((h_m - origin.y) / VOXEL_SIZE_M).round() as i32;
-            let y_min_cm = ((h_cm - 128) & !15).min(-64);
+            // (1.28 m under the relief: capped at 64 cm under the terrain's origin, a relief standing higher than ~4 m over
+            // it was out of its column, `mountains`' columns 12 to 17 m under their ground: nothing to dig, blast or stand on)
+            let y_min_cm = (h_cm - 128) & !15;
             let height_cm = (((h_cm + 96) - y_min_cm + 15) & !15).clamp(128, 512);
             match j.generate_column(cx, cz, y_min_cm, height_cm) {
                 Ok(vol) => TerrainColumn {
@@ -171,15 +189,22 @@ impl TerrainStream {
                     edited: false,
                     revision: 1,
                     last_touch_tick: tick,
+                    written: FxHashSet::default(),
                 },
                 Err(_) => Self::flat_column(palette, origin, cx, cz, tick),
             }
         } else {
             Self::flat_column(palette, origin, cx, cz, tick)
         };
+        // (as generated: nothing for the renderer, its tree generates the same relief; the craters carved next are sent, the
+        // one being made too, whose columns this may load: cleared after them, its bricks were never drawn)
+        if let Some(v) = Arc::get_mut(&mut col.volume) {
+            v.dirty.clear();
+        }
         for cr in craters {
             apply_crater_to_column(&mut col, cr);
         }
+        col.note_written();
         col
     }
 
@@ -201,6 +226,7 @@ impl TerrainStream {
             edited: false,
             revision: 1,
             last_touch_tick: tick,
+            written: FxHashSet::default(),
         }
     }
 
@@ -359,7 +385,9 @@ impl TerrainStream {
             .collect();
         victims.sort_unstable_by(|a, b| b.0.cmp(&a.0));
         for (_, k) in victims.into_iter().take(over) {
-            self.columns.remove(&k);
+            if let Some(mut col) = self.columns.remove(&k) {
+                column_render_edits(&mut col, &mut self.render_backlog);
+            }
             self.unloaded_count += 1;
             self.static_dirty = true;
         }
@@ -377,6 +405,7 @@ impl TerrainStream {
             for cx in cx0..=cx1 {
                 let col = self.ensure_column(cx, cz, tick);
                 let n = apply_crater_to_column(col, &crater);
+                col.note_written();
                 if n > 0 {
                     removed += n;
                     self.dirty_columns.insert((cx, cz));
@@ -385,6 +414,24 @@ impl TerrainStream {
             }
         }
         removed
+    }
+
+    /// Column `key` was written: its volume's new bricks noted for the renderer, the column for the rules.
+    pub fn mark_written(&mut self, key: (i32, i32)) {
+        self.dirty_columns.insert(key);
+        if let Some(col) = self.columns.get_mut(&key) {
+            col.note_written();
+        }
+    }
+
+    /// The bricks of the columns written since the renderer last took them (`TreeLod.editColumns`): their coordinates in the
+    /// terrain's frame (level-0 bricks: voxels from its origin over 16) and their content now.
+    pub fn take_render_edits(&mut self) -> Vec<([i32; 3], NodeContent)> {
+        let mut out = std::mem::take(&mut self.render_backlog);
+        for col in self.columns.values_mut() {
+            column_render_edits(col, &mut out);
+        }
+        out
     }
 
     /// Build a [`StaticTerrainView`] snapshot for [`tp_physics::StaticMatter::set_terrain`].
@@ -430,6 +477,29 @@ impl TerrainStream {
             }
         }
         0.0
+    }
+}
+
+/// A column's bricks written since the renderer took them, appended to `out` (coordinates in the terrain's frame).
+fn column_render_edits(col: &mut TerrainColumn, out: &mut Vec<([i32; 3], NodeContent)>) {
+    if !col.volume.dirty.is_empty() {
+        col.note_written();
+    }
+    if col.written.is_empty() {
+        return;
+    }
+    let by0 = col.y_min_cm.div_euclid(16);
+    let v = &col.volume;
+    for key in col.written.drain() {
+        let [x, y, z] = key.coords();
+        let content = match v.bricks.get(&key) {
+            Some(b) => NodeContent::Detailed(b.cells.clone()),
+            None => match v.uniform_at(key) {
+                0 => NodeContent::Empty,
+                m => NodeContent::Uniform(m),
+            },
+        };
+        out.push(([col.cx * 4 + x as i32, by0 + y as i32, col.cz * 4 + z as i32], content));
     }
 }
 

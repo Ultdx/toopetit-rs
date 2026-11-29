@@ -178,6 +178,8 @@ pub struct RenderOptions {
     pub detail_scale: f64,
     pub detail_reach_m: f64,
     pub max_gen_nodes_per_frame: usize,
+    /// The terrain's edits applied in a frame at most (ms, `renderer.editMs`).
+    pub edit_ms: f64,
     pub smooth_surface: bool,
     pub smooth_surface_all: bool,
     pub beams: bool,
@@ -229,6 +231,7 @@ impl Default for RenderOptions {
             detail_scale: 1.0,
             detail_reach_m: 3.0,
             max_gen_nodes_per_frame: 512,
+            edit_ms: 4.0,
             smooth_surface: false,
             smooth_surface_all: false,
             beams: true,
@@ -1024,6 +1027,8 @@ impl VoxelRenderer {
             self.frame,
             None,
         )?;
+        // (the terrain's edits the world sent, applied for a few ms a frame: `flushEdits`)
+        self.tree_lod.flush_terrain_edits(self.options.edit_ms);
         let cpu_step_ms = t_cpu0.elapsed().as_secs_f64() * 1000.0;
         let t_cpu1 = std::time::Instant::now();
         let eff_detail = self.tree_lod.effective_detail(detail);

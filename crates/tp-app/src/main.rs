@@ -447,6 +447,11 @@ impl ActiveApp {
             // (the water's and lava's changed tiles, a bounded number a frame: a river changes hundreds at every step)
             sync_water(&self.ctx, &mut self.renderer, &mut self.world, false);
         }
+        // (the terrain's bricks dug, built, blasted or pressed: its render tree draws them, the columns are never drawn)
+        let edits = self.world.take_terrain_edits();
+        if !edits.is_empty() {
+            self.renderer.tree_lod.queue_terrain_edits(edits);
+        }
 
         let output = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)

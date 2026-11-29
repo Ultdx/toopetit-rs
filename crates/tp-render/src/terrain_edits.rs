@@ -1,0 +1,347 @@
+//! Edits of the terrain in its render tree (`tree-lod.ts`: `EditStore`, `editColumns`, `flushEdits`, `applyEdits`,
+//! `reduceLevels`, `write`, `override`, `nearEdit`, `cellsOf`).
+//!
+//! The terrain is drawn by its brick tree only, generated from the relief; the world's columns (physics, picking, edits)
+//! are never drawn. A brick a column writes (dug, built, blasted, pressed) is sent here as a level-0 brick of the terrain's
+//! frame: stored, written into the resident node there, and reduced into each ancestor up to the root (a crater shows from
+//! afar at once), stopping at the first parent whose cells did not change. A node generated later takes its stored cells
+//! when it arrives (`override_edited`), so the generator never brings an edit back. Craters come the same way: the world
+//! carves them into its columns (it has no crater operation in the generator, unlike the oracle).
+//!
+//! A parent of an edit neither stored nor resident is generated on the CPU (the oracle's path without its GPU generator,
+//! `deferParents` false): near the eye, where edits happen, the ancestors are resident.
+
+use std::collections::VecDeque;
+use std::time::Instant;
+
+use rustc_hash::{FxHashMap, FxHashSet};
+use tp_voxel::{BRICK_CELLS, NodeCellsRef, NodeContent, ThinMode, reduce_octant, uniform_material_of};
+
+use crate::tree_lod::RenderTreeLod;
+
+/// Bricks reduced together (their shared parents reduced once), then the time looked at.
+const EDIT_BATCH: usize = 256;
+
+type Cells = Box<[u8; BRICK_CELLS]>;
+
+/// Every edited brick of every level (`EditStore`), with the box of each level's (a node far from all of them is no edit's
+/// neighbour without a look-up).
+#[derive(Default)]
+pub struct EditStore {
+    levels: Vec<FxHashMap<[i32; 3], Cells>>,
+    bounds: Vec<Option<[i32; 6]>>,
+}
+
+impl EditStore {
+    pub fn get(&self, k: u8, b: [i32; 3]) -> Option<&[u8; BRICK_CELLS]> {
+        self.levels.get(k as usize)?.get(&b).map(|c| &**c)
+    }
+
+    pub fn has(&self, k: u8, b: [i32; 3]) -> bool {
+        self.levels.get(k as usize).is_some_and(|m| m.contains_key(&b))
+    }
+
+    pub fn set(&mut self, k: u8, b: [i32; 3], cells: Cells) {
+        let k = k as usize;
+        if self.levels.len() <= k {
+            self.levels.resize_with(k + 1, FxHashMap::default);
+            self.bounds.resize(k + 1, None);
+        }
+        self.levels[k].insert(b, cells);
+        let bb = self.bounds[k].get_or_insert([b[0], b[1], b[2], b[0], b[1], b[2]]);
+        for a in 0..3 {
+            bb[a] = bb[a].min(b[a]);
+            bb[a + 3] = bb[a + 3].max(b[a]);
+        }
+    }
+
+    /// Is brick `b` of level `k` within `d` bricks of the box of that level's edits?
+    pub fn near(&self, k: u8, b: [i32; 3], d: i32) -> bool {
+        self.bounds.get(k as usize).copied().flatten().is_some_and(|bb| {
+            (0..3).all(|a| b[a] >= bb[a] - d && b[a] <= bb[a + 3] + d)
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.levels.iter().map(|m| m.len()).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.levels.iter().all(|m| m.is_empty())
+    }
+}
+
+/// The edits waiting to be applied (`TreeLod.editQueue`): the latest content of each brick, in arrival order.
+#[derive(Default)]
+pub struct EditQueue {
+    latest: FxHashMap<[i32; 3], NodeContent>,
+    order: VecDeque<[i32; 3]>,
+}
+
+impl EditQueue {
+    pub fn len(&self) -> usize {
+        self.latest.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.latest.is_empty()
+    }
+}
+
+fn cells_from(content: NodeContent) -> Cells {
+    match content {
+        NodeContent::Empty => Box::new([0u8; BRICK_CELLS]),
+        NodeContent::Uniform(m) => Box::new([m; BRICK_CELLS]),
+        NodeContent::Detailed(c) => c,
+    }
+}
+
+impl RenderTreeLod {
+    /// Level-0 bricks of the terrain written by the world (`editColumns`): queued, the latest content of each kept, applied
+    /// by `flush_terrain_edits`.
+    pub fn queue_terrain_edits(&mut self, edits: Vec<([i32; 3], NodeContent)>) {
+        for (b, content) in edits {
+            if self.edit_queue.latest.insert(b, content).is_none() {
+                self.edit_queue.order.push_back(b);
+            }
+        }
+    }
+
+    /// The queued edits applied for `ms` at most, `EDIT_BATCH` bricks at a time (`flushEdits`); returns the bricks still
+    /// waiting.
+    pub fn flush_terrain_edits(&mut self, ms: f64) -> usize {
+        if self.edit_queue.is_empty() || self.terrain.is_none() {
+            return self.edit_queue.len();
+        }
+        let start = Instant::now();
+        while !self.edit_queue.order.is_empty() {
+            let mut batch: Vec<([i32; 3], Cells)> = Vec::with_capacity(EDIT_BATCH);
+            while batch.len() < EDIT_BATCH {
+                let Some(b) = self.edit_queue.order.pop_front() else { break };
+                if let Some(content) = self.edit_queue.latest.remove(&b) {
+                    batch.push((b, cells_from(content)));
+                }
+            }
+            self.edit_stats.0 += batch.len() as u64;
+            self.reduce_levels(batch);
+            if start.elapsed().as_secs_f64() * 1000.0 > ms {
+                break;
+            }
+        }
+        self.edit_stats.1 += start.elapsed().as_secs_f64() * 1000.0;
+        self.edit_queue.len()
+    }
+
+    /// Bricks of level 0 stored and written where resident, then each parent's octant holding them reduced again, level
+    /// by level up to the root (`reduceLevels`), stopping at the first parent whose cells did not change.
+    fn reduce_levels(&mut self, start: Vec<([i32; 3], Cells)>) {
+        let Some(root_level) = self.terrain.as_ref().map(|t| t.root_level) else { return };
+        let mut level = start;
+        let mut k = 0u8;
+        loop {
+            for (b, cells) in &level {
+                self.edits.set(k, *b, cells.clone());
+                let id = self.node_at(k, *b);
+                if id > 0 {
+                    self.write_edited(id, cells.clone());
+                }
+            }
+            // (their resident neighbours buried under the relief are not any more: seen from outside, a buried node has cells
+            // 4 times coarser, the walls of a crater showed blocks of 16 to 64 cm a few metres away)
+            let mut seen: FxHashSet<[i32; 3]> = FxHashSet::default();
+            for (b, _) in &level {
+                for dz in -1..=1 {
+                    for dy in -1..=1 {
+                        for dx in -1..=1 {
+                            let n = [b[0] + dx, b[1] + dy, b[2] + dz];
+                            if !seen.insert(n) {
+                                continue;
+                            }
+                            let id = self.node_at(k, n);
+                            if id > 0 && self.store.open[id] >= 2 {
+                                self.store.open[id] = 1;
+                                self.store.dirty.insert(id);
+                            }
+                        }
+                    }
+                }
+            }
+            if k >= root_level {
+                break;
+            }
+            // Parents: the octant holding each child reduced again.
+            let mut next: FxHashMap<[i32; 3], (Cells, Cells, u8)> = FxHashMap::default();
+            for (b, cells) in &level {
+                let p = [b[0].div_euclid(2), b[1].div_euclid(2), b[2].div_euclid(2)];
+                let o = ((b[0] & 1) + 2 * (b[1] & 1) + 4 * (b[2] & 1)) as usize;
+                if !next.contains_key(&p) {
+                    let c = self.cells_of(k + 1, p);
+                    next.insert(p, (c.clone(), c, 0));
+                }
+                let e = next.get_mut(&p).unwrap();
+                reduce_octant(&mut e.0, o, NodeCellsRef::Detailed(cells), ThinMode::Off);
+                e.2 |= 1 << o;
+            }
+            level = next
+                .into_iter()
+                .filter(|(_, (after, before, octants))| changed_octants(after, before, *octants))
+                .map(|(p, (after, _, _))| (p, after))
+                .collect();
+            if level.is_empty() {
+                break;
+            }
+            k += 1;
+        }
+    }
+
+    /// A copy of the cells of node `(k, b)` (`cellsOf`): edited, resident, or from the CPU generator.
+    fn cells_of(&mut self, k: u8, b: [i32; 3]) -> Cells {
+        if let Some(c) = self.edits.get(k, b) {
+            return Box::new(*c);
+        }
+        let id = self.node_at(k, b);
+        if id > 0 {
+            let kind = self.store.kind[id];
+            if kind < 0 {
+                if let Some(c) = self.store.bricks.get(&id) {
+                    return c.clone();
+                }
+            }
+            return Box::new([kind.max(0) as u8; BRICK_CELLS]);
+        }
+        let Some(rt) = self.terrain.as_mut() else { return Box::new([0u8; BRICK_CELLS]) };
+        self.edit_stats.2 += 1;
+        match rt.job.generate_node(k as u32, b[0], b[1], b[2], true) {
+            Ok(g) => cells_from(g.content),
+            Err(_) => Box::new([0u8; BRICK_CELLS]),
+        }
+    }
+
+    /// Resident node `(k, b)` of the terrain (brick coordinates of level `k`), or 0 (`nodeAt`).
+    pub fn node_at(&self, k: u8, b: [i32; 3]) -> usize {
+        let Some(rt) = self.terrain.as_ref() else { return 0 };
+        let r = rt.root_level;
+        if k > r {
+            return 0;
+        }
+        let up = 1i32 << (r - k);
+        let rc = [b[0].div_euclid(up), b[1].div_euclid(up), b[2].div_euclid(up)];
+        let s = rt.slots;
+        let slot = (rc[0].rem_euclid(s[0]) + s[0] * (rc[1].rem_euclid(s[1]) + s[1] * rc[2].rem_euclid(s[2]))) as usize;
+        if rt.slot_coords.get(slot).copied().flatten() != Some(rc) {
+            return 0;
+        }
+        let mut id = self.store.roots.get(slot).copied().unwrap_or(0);
+        let mut l = r;
+        while id > 0 && l > k {
+            let first = self.store.child[id as usize];
+            if first <= 0 {
+                return 0;
+            }
+            let sh = 1i32 << (l - 1 - k);
+            id = first + (b[0].div_euclid(sh) & 1) + 2 * (b[1].div_euclid(sh) & 1) + 4 * (b[2].div_euclid(sh) & 1);
+            l -= 1;
+        }
+        id.max(0) as usize
+    }
+
+    /// Node `id` takes edited cells (`write`): uniform or a brick, open (its children, generated or not, must show the edit
+    /// too), its normals made on the GPU once its row is sent (`gpuNormals`: from its cells and the tree around it).
+    fn write_edited(&mut self, id: usize, cells: Cells) {
+        let s = &mut self.store;
+        s.known.remove(&id);
+        s.cover.remove(&id);
+        s.normals.remove(&id);
+        self.pending_normals.remove(&id);
+        s.open[id] = 1;
+        match uniform_material_of(&cells) {
+            Some(m) => {
+                s.kind[id] = m as i32;
+                s.bricks.remove(&id);
+                self.gpu_normal_ids.remove(&id);
+            }
+            None => {
+                s.kind[id] = -1;
+                s.bricks.insert(id, cells);
+                self.gpu_normal_ids.insert(id);
+            }
+        }
+        s.modified.insert(id);
+        s.dirty.insert(id);
+    }
+
+    /// A node just arrived from the generator at `(k, b)` takes its stored cells if it has some (`override`), and is not buried
+    /// next to an edit (a crater opens it).
+    pub(crate) fn arrived_edited(&mut self, id: usize, k: u8, b: [i32; 3]) {
+        if self.edits.is_empty() {
+            return;
+        }
+        if let Some(c) = self.edits.get(k, b) {
+            let cells = Box::new(*c);
+            self.write_edited(id, cells);
+        } else if self.store.open[id] >= 2 && self.near_edit(k, b) {
+            self.store.open[id] = 1;
+        }
+    }
+
+    /// Is a stored edit within one brick of `(k, b)` (`nearEdit`)?
+    pub fn near_edit(&self, k: u8, b: [i32; 3]) -> bool {
+        if !self.edits.near(k, b, 1) {
+            return false;
+        }
+        for dz in -1..=1 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if self.edits.has(k, [b[0] + dx, b[1] + dy, b[2] + dz]) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Did any of the `octants` of `after` change from `before`?
+fn changed_octants(after: &[u8; BRICK_CELLS], before: &[u8; BRICK_CELLS], octants: u8) -> bool {
+    for o in 0..8usize {
+        if octants & (1 << o) == 0 {
+            continue;
+        }
+        let base = (o & 1) * 8 + ((o >> 1) & 1) * 128 + (o >> 2) * 2048;
+        for z in 0..8 {
+            for y in 0..8 {
+                let row = base + 16 * y + 256 * z;
+                if after[row..row + 8] != before[row..row + 8] {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_octant_is_seen_and_an_unchanged_one_is_not() {
+        let before = Box::new([3u8; BRICK_CELLS]);
+        let mut after = before.clone();
+        // (cell (9, 1, 1): octant 1)
+        after[9 + 16 + 256] = 0;
+        assert!(changed_octants(&after, &before, 1 << 1));
+        assert!(!changed_octants(&after, &before, 0xff & !(1 << 1)));
+    }
+
+    #[test]
+    fn the_store_knows_the_neighbours_of_its_edits() {
+        let mut s = EditStore::default();
+        s.set(2, [10, -3, 4], Box::new([1u8; BRICK_CELLS]));
+        assert!(s.has(2, [10, -3, 4]));
+        assert!(s.near(2, [11, -2, 5], 1));
+        assert!(!s.near(2, [13, -3, 4], 1));
+        assert!(!s.near(1, [10, -3, 4], 1));
+    }
+}

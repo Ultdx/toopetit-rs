@@ -60,6 +60,10 @@ pub fn run(args: &[String]) -> ExitCode {
     let fly = args.iter().any(|a| a == "--fly");
     // (the world simulated that many seconds before the frames, then a step a frame: its water, lava and sea drawn)
     let sim_s: f64 = flag_value(args, "sim").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    // (a dig or a blast of this radius where the camera looks, after the simulated seconds, then a second of the world: what
+    // it leaves in the terrain, drawn by its render tree)
+    let dig_r: Option<f64> = flag_value(args, "dig").and_then(|s| s.parse().ok());
+    let blast_r: Option<f64> = flag_value(args, "blast").and_then(|s| s.parse().ok());
     let eye_override: Option<[f64; 3]> = flag_value(args, "eye").and_then(|s| {
         let nums: Vec<f64> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
         if nums.len() == 3 {
@@ -177,12 +181,48 @@ pub fn run(args: &[String]) -> ExitCode {
         if let Some(p) = pitch_override {
             cam.pitch = p;
         }
-        let mut world = (sim_s > 0.0).then(|| {
+        let mut world = (sim_s > 0.0 || dig_r.is_some() || blast_r.is_some()).then(|| {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
             w.focus = glam::DVec3::from_array(cam.eye);
             for _ in 0..(sim_s * 60.0).round() as usize {
                 w.step(FIXED_DT);
+            }
+            if dig_r.is_some() || blast_r.is_some() {
+                let eye = glam::DVec3::from_array(cam.eye);
+                let fwd = glam::DVec3::from_array(cam.forward());
+                match w.raycast(eye, fwd, 300.0) {
+                    Some(hit) => {
+                        if let Some(r) = dig_r {
+                            w.apply_command(tp_world::Command::Dig { center: hit.point, radius_m: r, material: None });
+                        }
+                        if let Some(r) = blast_r {
+                            w.apply_command(tp_world::Command::Explode {
+                                center: hit.point,
+                                radius_m: r,
+                                force: 1600.0,
+                                ignite: false,
+                                seed: 1,
+                            });
+                        }
+                        let mut edits = w.take_terrain_edits();
+                        for _ in 0..60 {
+                            w.step(FIXED_DT);
+                        }
+                        edits.extend(w.take_terrain_edits());
+                        println!(
+                            "  Edit at ({:.2}, {:.2}, {:.2}), {:.1} m away, on {:?}: {} terrain bricks written",
+                            hit.point.x,
+                            hit.point.y,
+                            hit.point.z,
+                            hit.distance_m,
+                            hit.target,
+                            edits.len()
+                        );
+                        renderer.tree_lod.queue_terrain_edits(edits);
+                    }
+                    None => println!("  Edit: the camera's ray meets nothing"),
+                }
             }
             println!(
                 "  Sim: {:.1} s in {:.0} ms | water {} tiles ({} awake, {:.1} m3) | lava {} tiles",
@@ -227,6 +267,10 @@ pub fn run(args: &[String]) -> ExitCode {
             if let Some(ref mut w) = world {
                 w.step(FIXED_DT);
                 sync_water(&ctx, &mut renderer, w, false);
+                let edits = w.take_terrain_edits();
+                if !edits.is_empty() {
+                    renderer.tree_lod.queue_terrain_edits(edits);
+                }
             }
             let t_frame = Instant::now();
             let frame_time = world.as_ref().map_or(f as f32 * 0.016, |w| w.time_s as f32);
@@ -281,6 +325,14 @@ pub fn run(args: &[String]) -> ExitCode {
                     t += 0.05;
                 }
             }
+        }
+        if renderer.tree_lod.edit_stats.0 > 0 {
+            let (n, ms, generated) = renderer.tree_lod.edit_stats;
+            println!(
+                "  Terrain edits: {n} bricks applied in {ms:.1} ms ({generated} parents generated here), {} stored, {} waiting",
+                renderer.tree_lod.edits.len(),
+                renderer.tree_lod.edit_queue.len()
+            );
         }
         let drained_timings = renderer.drain_timings(&ctx);
         let wall_ms = t_run.elapsed().as_secs_f64() * 1000.0 / (frames as f64);

@@ -166,7 +166,7 @@ pub struct TerrainRuntime {
     variants_cache: Vec<CachedGpuVariant>,
     variant_clock: u64,
     /// Absolute root coordinates held by each root slot (`None` = unpopulated).
-    slot_coords: Vec<Option<[i32; 3]>>,
+    pub(crate) slot_coords: Vec<Option<[i32; 3]>>,
     /// Map from node id to `(level, bx, by, bz)` in terrain brick coordinates.
     node_coords: FxHashMap<usize, (u8, i32, i32, i32)>,
     /// Nodes requested finer by GPU view rays (`node_id -> last asked instant`, 2.0 s TTL matching `tree-lod.ts:503`).
@@ -660,6 +660,13 @@ pub struct RenderTreeLod {
 
     /// Incremented whenever any GPU buffer is resized (signals `rayGroup` rebuild).
     pub version: u64,
+
+    /// The terrain's edited bricks of every level (`terrain_edits.rs`), those waiting to be applied, the nodes written with
+    /// edited cells whose normals the GPU makes once their rows are sent, and (bricks applied, ms, parents generated here).
+    pub edits: crate::terrain_edits::EditStore,
+    pub edit_queue: crate::terrain_edits::EditQueue,
+    pub(crate) gpu_normal_ids: FxHashSet<usize>,
+    pub edit_stats: (u64, f64, u64),
 }
 
 impl RenderTreeLod {
@@ -722,6 +729,10 @@ impl RenderTreeLod {
             pending_normals: FxHashMap::default(),
             sun_dirty_boxes: Vec::new(),
             version: 1,
+            edits: Default::default(),
+            edit_queue: Default::default(),
+            gpu_normal_ids: FxHashSet::default(),
+            edit_stats: (0, 0.0, 0),
         }
     }
 
@@ -753,6 +764,10 @@ impl RenderTreeLod {
         self.pending_normals.clear();
         self.sun_dirty_boxes.clear();
         self.roots_dirty = true;
+        self.edits = Default::default();
+        self.edit_queue = Default::default();
+        self.gpu_normal_ids.clear();
+        self.edit_stats = (0, 0.0, 0);
 
         if let Some(spec) = terrain_spec {
             let rt = TerrainRuntime::new(ctx, shaders, spec, seed, prefabs, palette)?;
@@ -930,6 +945,8 @@ impl RenderTreeLod {
         let out = res?;
         let r_lvl = rt.root_level;
         let mut integrated = 0usize;
+        // (the nodes arrived, which take their stored edits once all are in: `override`)
+        let mut arrivals: Vec<(usize, u8, [i32; 3])> = Vec::new();
 
         match pending {
             PendingTerrainGen::Roots { entries, corner } => {
@@ -957,6 +974,7 @@ impl RenderTreeLod {
                     rt.node_coords.insert(id, (r_lvl, bx, by, bz));
                     self.roots_dirty = true;
                     integrated += 1;
+                    arrivals.push((id, r_lvl, [bx, by, bz]));
                 }
             }
             PendingTerrainGen::Children { parents, inst_empty } => {
@@ -995,10 +1013,14 @@ impl RenderTreeLod {
                             self.store.open[cid] = 0;
                         }
                         rt.node_coords.insert(cid, (ck, cbx, cby, cbz));
+                        arrivals.push((cid, ck, [cbx, cby, cbz]));
                     }
                     integrated += 8;
                 }
             }
+        }
+        for (id, k, b) in arrivals {
+            self.arrived_edited(id, k, b);
         }
         Ok(integrated)
     }
@@ -1466,6 +1488,19 @@ impl RenderTreeLod {
                     if let Some(ref rt) = self.terrain {
                         if let Some(&(k, bx, by, bz)) = rt.node_coords.get(&id) {
                             let side = 16i32 << k;
+                            // (a node written with edited cells: its normals from its cells and the tree around it)
+                            if self.gpu_normal_ids.remove(&id) {
+                                self.normal_jobs.push(BrickGpuJob {
+                                    row,
+                                    level: k as i32,
+                                    origin: [
+                                        bx * side - corner[0] * root_size,
+                                        by * side - corner[1] * root_size,
+                                        bz * side - corner[2] * root_size,
+                                    ],
+                                    node_id: id,
+                                });
+                            }
                             let side_m = side as f64 * 0.01;
                             let x0 = (rt.origin[0] + bx as f64 * side_m) as f32;
                             let y0 = (rt.origin[1] + by as f64 * side_m) as f32;

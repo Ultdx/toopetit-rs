@@ -365,6 +365,27 @@ deg**, 0.00 deg past their stops, hinges **0.0 mm** apart, the driven door **0.0
 0.0 mm, 0.01 deg); the arm sent to targets **0.003 deg** off after 6 s, links 0.06 mm apart; the jointed bodies asleep **4.4 s** after
 the stop (the oracle: the whole scene, 3.7 s). `tp-bench water` PASS, `charge` PASS (half load 23.3×, full 18.3×, p99 1.19 / 1.46 ms).
 
+**Terrain edits drawn (dig, build, blasts, prints):** the terrain is drawn by its render tree only, and nothing of what the
+world wrote into its columns reached it: a hole dug or a crater blasted was there for the physics and invisible. The world now
+notes the bricks each write leaves in a column (`TerrainColumn::written`, moved out of the volume's own `dirty` right after the
+write, while the volume is not shared with the static matter's view; a column unloaded first keeps them in a backlog) and hands
+them over (`VoxelWorld::take_terrain_edits`); `tp-render/src/terrain_edits.rs` ports `tree-lod.ts`'s `EditStore`, `flushEdits`,
+`reduceLevels`, `write`, `override` and `nearEdit`: each level-0 brick stored and written into its resident node, reduced into
+each ancestor up to the root (stopping at the first parent unchanged; one neither stored nor resident generated on the CPU, the
+oracle's path without its GPU generator), a node generated later takes its stored cells when it arrives, buried neighbours
+opened, 4 ms a frame (`edit_ms`); the normals of a written brick from the GPU's normals pass (unused until now). The world has
+no crater operation in its generator (it carves its columns), so craters come the same way. `tp-bench gpu --dig=r --blast=r`:
+an edit where the camera looks. `dunes`, a 1.2 m blast 2.5 m away: 714 bricks, 6.0 ms (27 parents generated); `mountains`, 2 m
+blast 14 m away: 2,786 bricks, 41 ms over 11 frames (534 parents generated); the crater's normals a continuous bowl.
+Found on the way: a crater whose columns it loaded was carved at their generation, then their written bricks cleared (only
+those already loaded were sent: 336 of 2,786); and **`mountains`' physics columns held none of their relief** (based at most
+64 cm under the terrain's origin, `.min(-64)`, since Phase 3: 12 to 17 m under its ground, nothing to dig, blast or stand on;
+`dunes`, its relief within a metre of its origin, never showed it). Tests `tp-world/tests/terrain_edits.rs`. `charge` A-B-A-B:
+half load 22.2 / 22.7× before, 22.1 / 21.9× after; full 17.4 / 17.6×, 17.1 / 17.3× (the noise of the machine).
+Not done: the port's world has no scattered objects (trees, rocks, plants are stamped in the render tree only), so an edit
+through one cuts its drawing and a plant can stay over a crater; an edited brick comes from the CPU column generator, next to
+GPU-generated ones (`gen-parity` differences at its border, none seen).
+
 **Left:** lightning (flashes,
 bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads above.
 

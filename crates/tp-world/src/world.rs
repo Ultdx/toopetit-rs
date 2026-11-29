@@ -1172,7 +1172,7 @@ impl VoxelWorld {
                 if n > 0 {
                     report.cells_changed += n;
                     report.columns_touched += 1;
-                    self.terrain.dirty_columns.insert((cx, cz));
+                    self.terrain.mark_written((cx, cz));
                     self.terrain.static_dirty = true;
                 }
             }
@@ -1228,7 +1228,7 @@ impl VoxelWorld {
                 TargetVolume::Column(cx, cz) => {
                     if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
                         d.before.restore(col.volume_mut(), d.key);
-                        self.terrain.dirty_columns.insert((cx, cz));
+                        self.terrain.mark_written((cx, cz));
                         self.terrain.static_dirty = true;
                     }
                 }
@@ -1256,7 +1256,7 @@ impl VoxelWorld {
                 TargetVolume::Column(cx, cz) => {
                     if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
                         d.after.restore(col.volume_mut(), d.key);
-                        self.terrain.dirty_columns.insert((cx, cz));
+                        self.terrain.mark_written((cx, cz));
                         self.terrain.static_dirty = true;
                     }
                 }
@@ -1882,7 +1882,7 @@ impl VoxelWorld {
                     &self.palette,
                 );
                 if res.cells_carved > 0 {
-                    self.terrain.dirty_columns.insert((cx, cz));
+                    self.terrain.mark_written((cx, cz));
                     self.terrain.static_dirty = true;
                 }
             }
@@ -1939,7 +1939,7 @@ impl VoxelWorld {
             let dims = col.volume.dims;
             if lx >= 0 && ly >= 0 && lz >= 0 && lx < dims.x && ly < dims.y && lz < dims.z {
                 col.volume_mut().set(lx, ly, lz, dep.material);
-                self.terrain.dirty_columns.insert((cx, cz));
+                self.terrain.mark_written((cx, cz));
                 self.terrain.static_dirty = true;
             }
         }
@@ -2020,9 +2020,14 @@ impl VoxelWorld {
         let origin = col.world_origin();
         let res = press_stamp_in_volume(&self.imprint_table, stamp, col.volume_mut(), origin);
         if res.cells_changed > 0 {
-            self.terrain.dirty_columns.insert((cx, cz));
+            self.terrain.mark_written((cx, cz));
             self.terrain.static_dirty = true;
         }
+    }
+
+    /// The terrain's bricks written since the renderer last took them (dug, built, blasted, pressed): its tree draws them.
+    pub fn take_terrain_edits(&mut self) -> Vec<([i32; 3], tp_voxel::NodeContent)> {
+        self.terrain.take_render_edits()
     }
 
     fn build_render_snapshot(&mut self) -> RenderSnapshot {
