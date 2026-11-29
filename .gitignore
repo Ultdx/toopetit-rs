@@ -5,3 +5,6 @@
 /test-output/
 /.DS_Store
 /Thumbs.db
+
+# Goldens derived from files that are not redistributable (Mixamo): local only
+crates/tp-scene/tests/data/local/

@@ -203,6 +203,15 @@ mod tests {
                 panic!("demo oracle scene '{id}' failed to load/validate: {e}");
             });
             assert!(loaded.description.terrain.is_some(), "{id} should have terrain");
+            // (with Mixamo's files on this computer, Erika read from her FBX: her actors' parts are objects of the scene)
+            if demo_dir.join("models/local/erika-archer.fbx").is_file() && id != "monde" {
+                let d = &loaded.description;
+                let erika = d.model_data.get("erika").expect("Erika read from her FBX");
+                let actors = d.actors.as_ref().map_or(0, |a| a.len());
+                let parts = d.objects.iter().filter(|o| o.id.contains('/') && o.mode.map(|m| m.as_str()) == Some("KINEMATIC")).count();
+                assert!(actors > 0 && parts >= erika.parts.len(), "{id}: {actors} actors, {parts} parts");
+                eprintln!("{id}: {actors} actors, {parts} parts, Erika {} parts", erika.parts.len());
+            }
         }
     }
 }

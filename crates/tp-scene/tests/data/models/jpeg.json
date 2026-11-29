@@ -1,0 +1,125 @@
+{
+ "jpeg": {
+  "baseline-420.jpg": {
+   "width": 61,
+   "height": 47,
+   "hash": "6687fd364f820057"
+  },
+  "baseline-422.jpg": {
+   "width": 130,
+   "height": 97,
+   "hash": "80bc9b9711ba2dad"
+  },
+  "baseline-444.jpg": {
+   "width": 61,
+   "height": 47,
+   "hash": "d981fecf1099d3f8"
+  },
+  "grey.jpg": {
+   "width": 130,
+   "height": 97,
+   "hash": "5d7ff8ceea9d7128"
+  },
+  "halves.jpg": {
+   "width": 64,
+   "height": 64,
+   "hash": "e404af2c4b9335a5"
+  },
+  "optimised-420.jpg": {
+   "width": 61,
+   "height": 47,
+   "hash": "3faa4e3ddb761804"
+  },
+  "progressive-420.jpg": {
+   "width": 130,
+   "height": 97,
+   "hash": "4682c3816c00ad7e"
+  },
+  "progressive-444.jpg": {
+   "width": 61,
+   "height": 47,
+   "hash": "de9c3365a92dca26"
+  },
+  "progressive-grey.jpg": {
+   "width": 130,
+   "height": 97,
+   "hash": "ee435b3384b2c319"
+  },
+  "restart-420.jpg": {
+   "width": 61,
+   "height": 47,
+   "hash": "7164ab1fc43aedd0"
+  },
+  "restart-progressive.jpg": {
+   "width": 130,
+   "height": 97,
+   "hash": "6093239aa3b90942"
+  }
+ },
+ "idct": [
+  "3fd6a09e667f3bcd",
+  "3fdf6297cff75cb0",
+  "3fdd906bcf328d46",
+  "3fda9b66290ea1a3",
+  "3fd6a09e667f3bcd",
+  "3fd1c73b39ae68c9",
+  "3fc87de2a6aea964",
+  "3fb8f8b83c69a60d",
+  "3fd6a09e667f3bcd",
+  "3fda9b66290ea1a3",
+  "3fc87de2a6aea964",
+  "bfb8f8b83c69a608",
+  "bfd6a09e667f3bcc",
+  "bfdf6297cff75cb0",
+  "bfdd906bcf328d47",
+  "bfd1c73b39ae68c8",
+  "3fd6a09e667f3bcd",
+  "3fd1c73b39ae68c9",
+  "bfc87de2a6aea962",
+  "bfdf6297cff75cb0",
+  "bfd6a09e667f3bce",
+  "3fb8f8b83c69a60c",
+  "3fdd906bcf328d44",
+  "3fda9b66290ea1a6",
+  "3fd6a09e667f3bcd",
+  "3fb8f8b83c69a60d",
+  "bfdd906bcf328d46",
+  "bfd1c73b39ae68c8",
+  "3fd6a09e667f3bcb",
+  "3fda9b66290ea1a6",
+  "bfc87de2a6aea965",
+  "bfdf6297cff75cb2",
+  "3fd6a09e667f3bcd",
+  "bfb8f8b83c69a608",
+  "bfdd906bcf328d47",
+  "3fd1c73b39ae68c5",
+  "3fd6a09e667f3bce",
+  "bfda9b66290ea1a2",
+  "bfc87de2a6aea971",
+  "3fdf6297cff75cb0",
+  "3fd6a09e667f3bcd",
+  "bfd1c73b39ae68c6",
+  "bfc87de2a6aea96d",
+  "3fdf6297cff75cb0",
+  "bfd6a09e667f3bc5",
+  "bfb8f8b83c69a602",
+  "3fdd906bcf328d46",
+  "bfda9b66290ea1a1",
+  "3fd6a09e667f3bcd",
+  "bfda9b66290ea1a4",
+  "3fc87de2a6aea967",
+  "3fb8f8b83c69a61d",
+  "bfd6a09e667f3bc9",
+  "3fdf6297cff75cb2",
+  "bfdd906bcf328d43",
+  "3fd1c73b39ae68c2",
+  "3fd6a09e667f3bcd",
+  "bfdf6297cff75cb0",
+  "3fdd906bcf328d44",
+  "bfda9b66290ea1a2",
+  "3fd6a09e667f3bc4",
+  "bfd1c73b39ae68c2",
+  "3fc87de2a6aea95f",
+  "bfb8f8b83c69a616"
+ ]
+}

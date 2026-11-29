@@ -1153,8 +1153,6 @@ dependencies = [
  "num-traits",
  "png 0.18.1",
  "tiff",
- "zune-core",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -2977,6 +2975,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam 0.34.3",
+ "libm",
  "serde",
 ]
 
@@ -3025,7 +3024,6 @@ dependencies = [
  "bytemuck",
  "flate2",
  "glam 0.34.3",
- "image",
  "rayon",
  "rustc-hash 2.1.3",
  "serde",

@@ -4,10 +4,14 @@
 //! KINEMATIC objects `<actor>/<part>`), and the `model` generator that makes their voxels.
 //!
 //! The data is the oracle's JSON as it stands: a part's bricks are the oracle's brick runs (`encodeBrick`) in base64, a clip's tracks
-//! its `Float32Array`s in base64. A model from a `.glb` or `.fbx` (its `url`) is not voxelised here yet: its objects and actors are
-//! left out of the scene, which builds without them.
+//! its `Float32Array`s in base64. A model from a `.glb` or `.fbx` (its `url`) is voxelised here as the oracle's `modelData` does (`gltf`,
+//! `fbx`, their images by `png` and `jpeg`); an `.fbx` file that is absent (Mixamo's, not redistributed) leaves its objects and actors
+//! out of the scene, which builds without them.
 
+pub mod fbx;
 pub mod gltf;
+pub mod jpeg;
+pub mod png;
 pub mod pose;
 pub mod skeleton;
 pub mod voxelize;
@@ -377,10 +381,10 @@ fn valid_model_path(p: &str) -> bool {
         && !p.contains("..")
 }
 
-/// A model file parsed: a `.glb` (an FBX, by its signature, is not read here yet).
-fn parse_model(bytes: &[u8], geometry: bool) -> Result<gltf::GltfModel, SceneError> {
+/// A model file of either format, by its first bytes (`parseModel`; FBX: « Kaydara », glTF: « glTF »).
+pub fn parse_model(bytes: &[u8], geometry: bool) -> Result<gltf::GltfModel, SceneError> {
     if bytes.len() > 1 && bytes[0] == 0x4b && bytes[1] == 0x61 {
-        return Err(SceneError::validation("model: FBX not read yet (bake it with the oracle's scripts/bake-model.mjs)"));
+        return fbx::parse_fbx(bytes, geometry);
     }
     gltf::parse_glb(bytes, geometry)
 }
@@ -698,8 +702,8 @@ fn valid_baked_path(p: &str) -> bool {
 
 /// A scene's models read (`source`: its files) and written into it (`resolveModels`): their data (`model_data`), their colours as
 /// entries of its palette (on their matter, plastic by default), an object `model: id` made the whole model, each actor's parts made
-/// KINEMATIC objects `<actor>/<part>`. A model from a `.glb` is voxelised here (`model_data`); from an `.fbx`, not read yet: its
-/// objects and actors are left out. Done once: a description already resolved is kept.
+/// KINEMATIC objects `<actor>/<part>`. A model from a `.glb` or `.fbx` is voxelised here (`model_data`); an absent `.fbx` file
+/// leaves its objects and actors out. Done once: a description already resolved is kept.
 pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> Result<(), SceneError> {
     let Some(models) = desc.models.as_ref() else { return Ok(()) };
     if models.len() > 32 {
@@ -731,13 +735,16 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
                 if !valid_model_path(url) {
                     return Err(SceneError::validation(format!("model {}: invalid .glb or .fbx path ({url})", spec.id)));
                 }
-                // (an FBX: not read here yet, not even opened (a game's Mixamo files may be absent); its objects and actors left out,
-                // the rest of the scene builds)
-                if url.to_ascii_lowercase().ends_with(".fbx") {
-                    unread.push(spec.id.clone());
-                    continue;
-                }
-                let bytes = source.read_bytes(url)?;
+                // (an FBX file that is not there (a game's Mixamo files are not redistributed: `scenes/models/local/`, git-ignored):
+                // its objects and actors left out, the rest of the scene builds; the oracle refuses the scene)
+                let bytes = match source.read_bytes(url) {
+                    Ok(b) => b,
+                    Err(SceneError::Asset { .. }) if url.to_ascii_lowercase().ends_with(".fbx") => {
+                        unread.push(spec.id.clone());
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 let data = model_data(&bytes, spec, &mut |p| source.read_bytes(p))?;
                 (data, spec.matter.clone(), spec.interior.as_ref().and_then(|i| i.matter.clone()))
             }

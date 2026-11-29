@@ -24,7 +24,7 @@ egui-wgpu = "0.35"
 egui-winit = "0.35"
 glam = { version = "0.34", features = ["bytemuck", "serde"] }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+libm = "0.2"
 naga = { version = "29", features = ["wgsl-in"] }
 rapier3d = { version = "0.36", features = ["parallel", "simd8"] }
 rayon = "1.10"

@@ -508,10 +508,34 @@ the world and the renderer had none of its objects); a surface-only stand-in vox
   body, so the world's raycast and the tools do not hit them (the oracle picks through each object's voxels); Snowxel's scenes want its
   own matters (its setup module); `tp-app` not run on a scene with models. `charge` (half load 23.7×, full 18.3×), `collapse`, `crash`, `water` PASS.
 
+**FBX models (`fbx.ts`, `jpeg.ts`, `png.ts`: the game's Mixamo characters):** ported verbatim, read into the same model as glTF
+(`tp-scene/src/models/fbx.rs`, chosen by its first bytes as the oracle's `parseModel`): the node tree (arrays inflated once), the
+file's axes and unit, the local transforms (Euler orders, pre- and post-rotations, pivots, offsets), skins (the four strongest
+weights in `f32`), bind poses, materials and their embedded textures (a video without content takes the one of the same file name),
+layers by corner or by vertex, mirrored files, animation stacks sampled at their keys; the oracle's insertion orders kept. Images
+by the oracle's own decoders, not the `image` crate (removed): `png.rs`, and `jpeg.rs` (baseline and progressive, its inverse DCT's
+basis the bits V8 computes, its chroma upsampled in `f32`): **the oracle's 11 JPEG fixtures decode to its RGBA to the byte**.
+- **V8's `Math.sin` and `Math.cos` are fdlibm 5.3** (`tp_math::js_sin`, `js_cos`, new: `k_sin.c`, `k_cos.c` with its `qx`,
+  `e_rem_pio2.c`; Sun's permissive notice kept): on 207 201 angles, 0 differ from Node 22's, where the `libm` crate (musl's
+  variant: another cosine kernel and reduction) differs in 1 561 sines and 2 079 cosines, Rust's `f64::sin` in 4 639 and 4 936, and
+  the correctly rounded value in 6 756 and 7 262 (V8 is not glibc's here). With `libm`, one bone of each model was one ulp off.
+- **Exact**: the oracle's test generator's FBX files (`tests/data/models/fbx/`: the humanoid with a bind pose and its walk from
+  another file written in other conventions, textured boxes with an embedded JPEG, a card masked by a PNG, a texture shared by its
+  file name) are the oracle's model data field by field (every part's brick runs, palette, colours, bones, base, clips); and
+  **Erika from Mixamo** (22 parts, 71 841 cells, 24 colours, run, idle and attack from three other FBX files) is the oracle's to the
+  bit, in 455 ms (the oracle: 1 694 ms) (`tp-scene/tests/models_fbx.rs`; Erika's golden in `tests/data/local/`, git-ignored: Mixamo's
+  licence, the test skipped without it; `tools/oracle/dump_fbx.mjs`).
+- **Scenes**: an `.fbx` model is read like a `.glb`; only an absent `.fbx` file (Mixamo's are not redistributed) leaves its objects
+  and actors out, where the oracle refuses the scene. The game's `demo` now has its 2 actors (44 parts), `demo-charge` its 32
+  walkers (704 parts), all from Erika's file; every scene loads in under a second. Found on the way: Snowxel's baked reindeer test
+  had never run (its path mangled by escapes) and its whole-model count was wrong: its parts overlap where its meshes do (543 924
+  cells of 560 042, the oracle's own count too).
+
 **Left:** blasts and digs cheaper (a 2 m blast 289 ms, a 0.4 m dig 8–10 ms: a game's pickaxe; the oracle carves its craters by
 bricks in its workers), shallow columns for vehicles, grains, prints and furrows over a column's top still clipped, lightning
-(flashes, bolts, strikes), the world's own weather (still the preset model: rain into the water), FBX models and a model actor's
-ragdoll, commands and picking, the walker against static objects (7 cm from the oracle's), a game's own matters, the slow loads above.
+(flashes, bolts, strikes), the world's own weather (still the preset model: rain into the water), a model actor's ragdoll, cuts,
+commands and picking (Erika's 32 walkers of `demo-charge` now loaded, their cost in a step not measured), `js_sin` in the rest of
+the port (the poses' yaws, `yaw_dquat`: their tests happen to agree with V8 today), the walker against static objects (7 cm from the oracle's), a game's own matters, the slow loads above.
 
 **Verification Gate:** `cargo test --workspace --release` **81/81** (oracle tests included: machines, rigid joints, weather,
 terrain rest, terrain edits, terrain growth, column extents, column pool and copies, models, poses, scene actors), `wasm32` core check (with `tp-physics` and

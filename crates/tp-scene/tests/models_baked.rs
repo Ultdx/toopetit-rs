@@ -68,8 +68,7 @@ fn a_scene_with_baked_models_is_the_oracles_resolved_scene() {
 #[test]
 fn snowxels_baked_reindeer_reads_with_its_parts_and_skeleton() {
     // (its scene, `hameau`, wants Snowxel's own matters, defined by its setup module: not in the port)
-    let file = Path::new(r"C:\Development\Projects	est-voxel-engine\examples\demo-game-snowxel\scenes\models
-eindeer.vox.json.gz");
+    let file = Path::new("C:/Development/Projects/test-voxel-engine/examples/demo-game-snowxel/scenes/models/reindeer.vox.json.gz");
     if !file.is_file() {
         eprintln!("the oracle's Snowxel not found: skipped");
         return;
@@ -84,7 +83,9 @@ eindeer.vox.json.gz");
         assert_eq!(n, p.count, "part {}: cells", p.name);
     }
     let whole: u64 = d.bricks(None).values().map(|b| b.iter().filter(|&&c| c != 0).count() as u64).sum();
-    assert_eq!(whole, d.parts.iter().map(|p| p.count).sum::<u64>(), "the whole model's cells");
+    // (its parts overlap where its meshes do: a cell of two parts is one cell of the whole model, as the oracle's `bricksOf` writes it;
+    // the oracle counts 543 924 for 560 042 parts' cells in today's file)
+    assert!(whole <= d.parts.iter().map(|p| p.count).sum::<u64>() && whole > 0, "the whole model's cells");
     let actor = serde_json::json!({ "id": "renne", "model": "reindeer", "position": [1.0, 0.0, 2.0], "boxBudget": 3 });
     let parts = tp_scene::models::actor_part_specs(&actor, "reindeer", d).unwrap();
     assert_eq!(parts.len(), d.parts.len());

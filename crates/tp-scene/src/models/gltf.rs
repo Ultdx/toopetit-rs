@@ -253,13 +253,10 @@ fn nums<const N: usize>(v: Option<&Value>, default: [f64; N]) -> [f64; N] {
 
 /// An image's bytes decoded (PNG or JPEG, by its signature) to 8-bit RGBA.
 pub fn decode_image(bytes: &[u8]) -> Result<RgbaImage, SceneError> {
-    let png = bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47]);
-    let jpeg = bytes.starts_with(&[0xff, 0xd8]);
-    if !png && !jpeg {
-        return Err(SceneError::validation("image: PNG or JPEG expected"));
+    if bytes.len() > 1 && bytes[0] == 0xff && bytes[1] == 0xd8 {
+        return super::jpeg::decode_jpeg(bytes);
     }
-    let im = image::load_from_memory(bytes).map_err(|e| SceneError::validation(format!("image: {e}")))?.to_rgba8();
-    Ok(RgbaImage { width: im.width() as usize, height: im.height() as usize, data: im.into_raw() })
+    super::png::decode_png(bytes)
 }
 
 struct Accessor {
