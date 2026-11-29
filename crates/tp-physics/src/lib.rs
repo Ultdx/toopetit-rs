@@ -53,7 +53,7 @@ pub use islands::{
 };
 pub use joint_drive::{DriveStats, DrivenJoint, JointEdge, UprightPull, drive_joints};
 pub use kinematics::{
-    DEG, DynamicJoint, JointKind, JointSpec, JointTone, KinematicDrive, KinematicJoint, Machines,
+    BuiltJoint, DEG, DynamicJoint, JointKind, JointSpec, JointTone, KinematicDrive, KinematicJoint, Machines, RigidLink,
     MotionKind, SceneJointSpec,
     MotionSpec, MotorMode, MotorSpec, ProfileSpec, RepeatMode, STOP_MOST, TransformPose,
     angles_quat, clamp_aim, eval_profile, move_of,

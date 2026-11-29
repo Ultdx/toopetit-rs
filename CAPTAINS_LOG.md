@@ -349,8 +349,24 @@ crown at levels 0–2, the same as the oracle's capture. Bench captures before t
 `Wall/frame` now counts the GPU (`test-riviere` 960×540: 10.9 ms). `tp-app` presents through a swapchain of latency 2 (not checked
 in a window). `tp-bench gpu --probe=x,y,z,dx,dy,dz` prints the terrain tree's leaves along a ray (`TreeLod::leaf_at`).
 
-**Left:** joints whose child is rigid (Rapier joints with motors: `test-machines`' robot arm and doors), lightning (flashes,
+**Joints with a rigid child (`test-machines`' doors and six-axis arm):** `kinematics.ts:Machines.dynamic` and `physics-world.ts`
+`syncJoints`, `makeJoint`, `gains`, `drive` ported (`tp-world/src/rigid_joints.rs`). Rapier 0.17 took one axis for both bodies'
+frames (the oracle built a jointed body in its parent's frame and shifted its angle by where it was built); Rapier 0.36 takes a whole
+frame per body: both set from the rest poses (a's: pivot, axis turned to X; b's: that frame carried by b's rest relative to a's), so
+Rapier's coordinate is the joint's own `measure` wherever it is built (checked at 1e-3 rad). A static `a` hangs on the world's anchor
+(no body here) and its child's voxel contacts ignore it (the oracle's `joined`); force-based motors with gains on the inertia driven
+(4 Hz), the held error's integral, the error bounded by `maxForce`. Two Rapier 0.36 differences found and handled in the rest
+watchdog: a body held by a soft constraint against a load reports a velocity that never moves it (a pendulum on a force-based motor:
+0.07 rad/s forever; the arm's wrist links 0.23–0.29 rad/s, above the watchdog's 0.2), now judged on what it moved in the step; and
+its islands neither wake nor sleep a jointed chain as a whole (links slept one by one, a jolt every 2 s), now done by the watchdog
+and the motors (`wake_jointed`, `hold_jointed_awake`: a chain whose motor is not within 1e-4 rad of its goal is not calm).
+Test `tp-world/tests/machines_joints.rs` (the oracle's `kinematics-bench.mjs` measures): doors **[-95, 0], [0, 100], [-0.4, 90.5]
+deg**, 0.00 deg past their stops, hinges **0.0 mm** apart, the driven door **0.005 deg** off its plateaus (the oracle: the same angles,
+0.0 mm, 0.01 deg); the arm sent to targets **0.003 deg** off after 6 s, links 0.06 mm apart; the jointed bodies asleep **4.4 s** after
+the stop (the oracle: the whole scene, 3.7 s). `tp-bench water` PASS, `charge` PASS (half load 23.3×, full 18.3×, p99 1.19 / 1.46 ms).
+
+**Left:** lightning (flashes,
 bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads above.
 
-**Verification Gate:** `cargo test --workspace` **61/61** (+ machines, weather and terrain-rest oracle tests),
+**Verification Gate:** `cargo test --workspace` **61/61** (+ machines, rigid joints, weather and terrain-rest oracle tests),
 `tp-bench shaders --naga-only` **53/53**, `cargo check --workspace --all-targets` 0 warnings.

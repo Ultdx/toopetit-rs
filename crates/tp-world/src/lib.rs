@@ -11,6 +11,7 @@ pub mod commands;
 pub mod models;
 pub mod object;
 pub mod queries;
+mod rigid_joints;
 pub mod rules;
 pub mod terrain_stream;
 pub mod transactions;

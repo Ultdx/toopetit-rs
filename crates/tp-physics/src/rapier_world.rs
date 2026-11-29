@@ -162,6 +162,9 @@ pub struct CalmAnchor {
     pub pos: DVec3,
     pub rot: DQuat,
     pub elapsed: f64,
+    /// Its pose at the last step: what it really moved in a step.
+    pub last_pos: DVec3,
+    pub last_rot: DQuat,
 }
 
 /// Player velocity-target grab state.
@@ -836,8 +839,45 @@ impl PhysicsEngine {
         (breaks, impacts)
     }
 
+    /// Wake a body and every dynamic body joints hold it with (an arm, a ragdoll), as Rapier 0.17's islands did: woken
+    /// alone, a link moved while its neighbours slept, a jolt through the chain.
+    pub fn wake_jointed(&mut self, h: RigidBodyHandle) {
+        self.jointed_do(h, |rb, _| rb.wake_up(true));
+    }
+
+    /// Keep a body and the dynamic bodies joints hold it with from the rest watchdog for its whole calm time (a motor still
+    /// on its way: put to sleep there, its velocities zeroed mid-correction, an arm woke and slept again without end, 0.26
+    /// deg off its target).
+    pub fn hold_jointed_awake(&mut self, h: RigidBodyHandle) {
+        let mut handles = Vec::new();
+        self.jointed_do(h, |_, x| handles.push(x));
+        for x in handles {
+            self.calm_anchors.remove(&x);
+        }
+    }
+
+    fn jointed_do(&mut self, h: RigidBodyHandle, mut each: impl FnMut(&mut rapier3d::prelude::RigidBody, RigidBodyHandle)) {
+        let mut stack = vec![h];
+        let mut seen: FxHashSet<RigidBodyHandle> = FxHashSet::default();
+        seen.insert(h);
+        while let Some(x) = stack.pop() {
+            if let Some(rb) = self.bodies.get_mut(x) {
+                if rb.is_dynamic() {
+                    each(rb, x);
+                }
+            }
+            for (b1, b2, _, _) in self.impulse_joints.attached_joints(x) {
+                let other = if b1 == x { b2 } else { b1 };
+                if self.bodies.get(other).is_some_and(|rb| rb.is_dynamic()) && seen.insert(other) {
+                    stack.push(other);
+                }
+            }
+        }
+    }
+
     fn run_rest_watchdog(&mut self, dt: f64) {
         let held_bodies: FxHashSet<RigidBodyHandle> = self.grabs.values().map(|g| g.body).collect();
+        let mut ready: Vec<RigidBodyHandle> = Vec::new();
         for (h, rb) in self.bodies.iter_mut() {
             if !rb.is_dynamic() || !rb.is_enabled() || held_bodies.contains(&h) {
                 self.calm_anchors.remove(&h);
@@ -853,7 +893,17 @@ impl PhysicsEngine {
                 pos,
                 rot,
                 elapsed: 0.0,
+                last_pos: pos,
+                last_rot: rot,
             });
+            // (what it moved in the step: Rapier 0.36 reports a velocity that never moves a body held by a soft constraint
+            // against a load, a force-based motor holding an arm against its weight: 0.07 to 0.3 rad/s, the step's last
+            // substep of gravity its soft row leaves; a body with real speed moves)
+            let inv_dt = if dt > 0.0 { 1.0 / dt } else { 0.0 };
+            let moved = (pos - anchor.last_pos).length() * inv_dt;
+            let turned = 2.0 * rot.dot(anchor.last_rot).abs().min(1.0).acos() * inv_dt;
+            anchor.last_pos = pos;
+            anchor.last_rot = rot;
             let drift = (pos - anchor.pos).length();
             let turn = 1.0 - rot.dot(anchor.rot).abs();
             if drift > CALM_DRIFT || turn > CALM_TURN {
@@ -865,10 +915,47 @@ impl PhysicsEngine {
                 if anchor.elapsed >= CALM_TIME {
                     let v = rb.linvel();
                     let w = rb.angvel();
-                    let lin = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt() as f64;
-                    let ang = (w.x * w.x + w.y * w.y + w.z * w.z).sqrt() as f64;
+                    let lin = ((v.x * v.x + v.y * v.y + v.z * v.z).sqrt() as f64).min(moved);
+                    let ang = ((w.x * w.x + w.y * w.y + w.z * w.z).sqrt() as f64).min(turned);
                     if lin < 0.05 && ang < 0.2 {
-                        rb.sleep();
+                        ready.push(h);
+                    }
+                }
+            }
+        }
+        if ready.is_empty() {
+            return;
+        }
+        // (bodies held together by joints, an arm or a ragdoll, sleep together or not at all: Rapier 0.17's islands woke a
+        // jointed body put to sleep alone, 0.36's do not, and an arm's links slept one by one while the others moved them,
+        // a jolt every 2 s)
+        let ready_set: FxHashSet<RigidBodyHandle> = ready.iter().copied().collect();
+        let mut done: FxHashSet<RigidBodyHandle> = FxHashSet::default();
+        for &h in &ready {
+            if !done.insert(h) {
+                continue;
+            }
+            let mut component = vec![h];
+            let mut stack = vec![h];
+            let mut calm = true;
+            while let Some(x) = stack.pop() {
+                for (b1, b2, _, _) in self.impulse_joints.attached_joints(x) {
+                    let other = if b1 == x { b2 } else { b1 };
+                    let Some(rb) = self.bodies.get(other) else { continue };
+                    if !rb.is_dynamic() || !done.insert(other) {
+                        continue;
+                    }
+                    calm &= rb.is_sleeping() || ready_set.contains(&other);
+                    component.push(other);
+                    stack.push(other);
+                }
+            }
+            if calm {
+                for x in component {
+                    if ready_set.contains(&x) {
+                        if let Some(rb) = self.bodies.get_mut(x) {
+                            rb.sleep();
+                        }
                     }
                 }
             }

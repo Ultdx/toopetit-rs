@@ -7,6 +7,8 @@ use glam::{DQuat, DVec3};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
+use rapier3d::prelude::{ImpulseJointHandle, RigidBodyHandle};
+
 use crate::static_matter::ObjectId;
 
 pub const DEG: f64 = std::f64::consts::PI / 180.0;
@@ -293,8 +295,9 @@ pub struct SceneJointSpec {
     pub collide: Option<bool>,
 }
 
-/// A joint whose child is kinematic (`kinematics.ts:Joint`, `kinematic` true): its coordinate `q` (radians or metres)
-/// moved exactly by its motor, within its limits.
+/// A scene's joint (`kinematics.ts:Joint`): its unit (radians or metres per scene unit), its motor's time. A kinematic
+/// child's coordinate `q` is moved exactly by its motor, within its limits; a rigid child is held by a Rapier joint and its
+/// position motor follows `goal` at its speed (`kinematic` false). Its objects' rest poses, and b's pivot in b's frame at rest.
 #[derive(Debug, Clone)]
 pub struct KinematicJoint {
     pub spec: SceneJointSpec,
@@ -302,14 +305,47 @@ pub struct KinematicJoint {
     pub unit: f64,
     pub q: f64,
     pub tau: f64,
+    pub kinematic: bool,
+    pub goal: f64,
+    pub rate: f64,
+    pub rest_a: TransformPose,
+    pub rest_b: TransformPose,
+    pub pivot_b: DVec3,
 }
 
 impl KinematicJoint {
-    pub fn new(spec: SceneJointSpec) -> Self {
+    /// A joint from its spec and its objects' rest poses (a's: the world's identity without `a`).
+    pub fn new(spec: SceneJointSpec, kinematic: bool, rest_a: TransformPose, rest_b: TransformPose) -> Self {
         let slide = spec.kind == JointKind::Prismatic;
         let unit = if slide { 1.0 } else { DEG };
         let q = spec.position.unwrap_or(0.0) * unit;
-        Self { spec, slide, unit, q, tau: 0.0 }
+        let pivot = DVec3::from_array(spec.pivot.unwrap_or([0.0; 3]));
+        let pivot_b = rest_b.q.conjugate() * (rest_a.p + rest_a.q * pivot - rest_b.p);
+        Self { spec, slide, unit, q, tau: 0.0, kinematic, goal: q, rate: 1.0, rest_a, rest_b, pivot_b }
+    }
+
+    /// Its axis in a's frame, normalised (y by default).
+    pub fn axis(&self) -> DVec3 {
+        DVec3::from_array(self.spec.axis.unwrap_or([0.0, 1.0, 0.0])).normalize_or(DVec3::Y)
+    }
+
+    /// A rigid child's coordinate from its objects' poses (`kinematics.ts:measure`: radians or metres, 0 at the scene's
+    /// rest). `pa`: a's pose (the world's identity without `a`).
+    pub fn measure(&self, pa: TransformPose, pb: TransformPose) -> f64 {
+        let moved = pa.inverse().compose(pb).compose(self.rest_a.inverse().compose(self.rest_b).inverse());
+        let axis = self.axis();
+        if self.slide {
+            return moved.p.dot(axis);
+        }
+        let r = moved.q;
+        let s = if r.w < 0.0 { -1.0 } else { 1.0 };
+        2.0 * (s * DVec3::new(r.x, r.y, r.z).dot(axis)).atan2(s * r.w)
+    }
+
+    /// The rate along its axis of b against a (`kinematics.ts:rateOf`: rad/s or m/s), from the objects' velocities.
+    pub fn rate_of(&self, qa: DQuat, va: DVec3, wa: DVec3, vb: DVec3, wb: DVec3) -> f64 {
+        let n = qa * self.axis();
+        if self.slide { (vb - va).dot(n) } else { (wb - wa).dot(n) }
     }
 
     /// A position motor's goal now (its target, or its keys at its time).
@@ -346,6 +382,31 @@ pub struct KinematicDrive {
     pub time: f64,
 }
 
+/// A joint whose child is a rigid body (`kinematics.ts:Machines.dynamic`): its objects (`a` absent: held by the world) and,
+/// once built between their bodies, its Rapier joint (`physics-world.ts:JointRecord`).
+#[derive(Debug, Clone)]
+pub struct RigidLink {
+    /// Its joint, an index into [`Machines::kinematic_joints`].
+    pub joint: usize,
+    pub a: Option<ObjectId>,
+    pub b: ObjectId,
+    pub built: Option<BuiltJoint>,
+}
+
+/// A rigid joint built in Rapier: the bodies it was built between (built again when either changes), its motor's gains,
+/// what its motor was told last (`None`: tell it again), the integral of a held position's error, the goal last seen.
+#[derive(Debug, Clone, Copy)]
+pub struct BuiltJoint {
+    pub handle: ImpulseJointHandle,
+    pub h1: RigidBodyHandle,
+    pub h2: RigidBodyHandle,
+    pub k: f64,
+    pub c: f64,
+    pub told: Option<(u8, i64)>,
+    pub bias: f64,
+    pub last: f64,
+}
+
 /// Runtime state of a dynamic motorized or toned joint.
 #[derive(Debug, Clone)]
 pub struct DynamicJoint {
@@ -365,6 +426,8 @@ pub struct Machines {
     pub by_object: FxHashMap<ObjectId, usize>,
     pub dynamic_joints: Vec<DynamicJoint>,
     pub kinematic_joints: Vec<KinematicJoint>,
+    /// The joints whose child is a rigid body (`kinematic_joints` with `kinematic` false), built in Rapier by the world.
+    pub rigid: Vec<RigidLink>,
     pub tick: u64,
 }
 
@@ -417,19 +480,31 @@ impl Machines {
     pub fn advance(&mut self, dt: f64, parent_poses: &FxHashMap<ObjectId, TransformPose>) {
         self.tick += 1;
         for j in &mut self.kinematic_joints {
-            let Some(m) = j.spec.motor.clone() else {
+            if j.spec.motor.is_none() {
+                continue;
+            }
+            j.tau += j.rate * dt;
+            let Some(m) = j.spec.motor.as_ref() else {
                 continue;
             };
-            j.tau += dt;
             if m.mode == MotorMode::Velocity {
-                j.q += m.target.unwrap_or(0.0) * j.unit * dt;
+                if j.kinematic {
+                    j.q += m.target.unwrap_or(0.0) * j.unit * dt;
+                }
             } else {
-                // (the most it moves per second: 90 deg/s or 0.5 m/s by default)
-                let goal = j.goal(&m);
+                // (the most it moves per second: 90 deg/s or 0.5 m/s by default; a rigid child's motor follows `goal` at
+                // that speed)
+                let goal = j.goal(m);
                 let step = m.speed.unwrap_or(if j.slide { 0.5 } else { 90.0 }) * j.unit * dt;
-                j.q += (goal - j.q).clamp(-step, step);
+                let from = if j.kinematic { j.q } else { j.goal };
+                let next = from + (goal - from).clamp(-step, step);
+                if j.kinematic {
+                    j.q = next;
+                } else {
+                    j.goal = next;
+                }
             }
-            if let Some([lo, hi]) = j.spec.limits {
+            if let (true, Some([lo, hi])) = (j.kinematic, j.spec.limits) {
                 j.q = j.q.clamp(lo * j.unit, hi * j.unit);
             }
         }

@@ -246,10 +246,10 @@ impl VoxelWorld {
     }
 
     /// The scene's machines (`kinematics.ts:Machines` constructor, built after the placements): an object's own motion
-    /// (KINEMATIC), and the joints whose child is kinematic, moved exactly by their motors; rest poses are the objects'
-    /// poses now. Joints whose child is a rigid body (driven by Rapier) are not built yet.
+    /// (KINEMATIC), the joints whose child is kinematic, moved exactly by their motors, and those whose child is a rigid
+    /// body, held by Rapier's joints (`rigid_joints.rs`, built at the first step); rest poses are the objects' poses now.
     fn setup_machines(&mut self, loaded: &LoadedScene, ids: &FxHashMap<String, ObjectId>) {
-        use tp_physics::{KinematicDrive, KinematicJoint, MotionSpec, SceneJointSpec};
+        use tp_physics::{KinematicDrive, KinematicJoint, MotionSpec, RigidLink, SceneJointSpec};
         let pose_of = |w: &Self, id: Option<ObjectId>| {
             id.and_then(|o| w.objects.get(o))
                 .map_or(TransformPose::IDENTITY, |o| TransformPose { p: o.position, q: o.rotation })
@@ -275,7 +275,6 @@ impl VoxelWorld {
                 time: 0.0,
             }
         };
-        let mut rigid_joints = 0usize;
         for value in loaded.description.joints.iter().flatten() {
             let Ok(spec) = serde_json::from_value::<SceneJointSpec>(value.clone()) else {
                 continue;
@@ -283,15 +282,16 @@ impl VoxelWorld {
             let Some(&b) = ids.get(&spec.b) else {
                 continue;
             };
-            if self.objects.get(b).map(|o| o.mode) != Some(Mode::Kinematic) {
-                rigid_joints += 1;
-                continue;
-            }
             let a = spec.a.as_ref().and_then(|a| ids.get(a).copied());
+            let kinematic = self.objects.get(b).map(|o| o.mode) == Some(Mode::Kinematic);
             let index = self.machines.kinematic_joints.len();
-            self.machines.kinematic_joints.push(KinematicJoint::new(spec));
-            let d = drive(self, b, a, Some(index), None);
-            self.machines.add_drive(d);
+            self.machines.kinematic_joints.push(KinematicJoint::new(spec, kinematic, pose_of(self, a), pose_of(self, Some(b))));
+            if kinematic {
+                let d = drive(self, b, a, Some(index), None);
+                self.machines.add_drive(d);
+            } else {
+                self.machines.rigid.push(RigidLink { joint: index, a, b, built: None });
+            }
         }
         for o in &loaded.description.objects {
             let (Some(motion), Some(&oid)) = (o.motion.as_ref(), ids.get(&o.id)) else {
@@ -308,9 +308,6 @@ impl VoxelWorld {
             self.machines.add_drive(d);
         }
         self.machines.sort_drives();
-        if rigid_joints > 0 {
-            eprintln!("note: {rigid_joints} joint(s) with a rigid child are not built yet (Rapier joints with motors)");
-        }
     }
 
     /// The scene's water (`water-thread.ts:setup`): the sea (a reservoir without end at its level, where its map reaches),
@@ -984,7 +981,7 @@ impl VoxelWorld {
                 aim,
                 tone,
             } => {
-                if self.machines.set_motor(&joint_id, target, aim, tone) {
+                if self.set_joint_target(&joint_id, target) || self.machines.set_motor(&joint_id, target, aim, tone) {
                     CommandOutcome::Ok
                 } else {
                     CommandOutcome::Refused(format!("Joint '{joint_id}' not found"))
@@ -1707,7 +1704,7 @@ impl VoxelWorld {
         }
 
         // 4. Kinematic machines (`kinematics.ts`).
-        if !self.machines.drives.is_empty() {
+        if !self.machines.drives.is_empty() || !self.machines.rigid.is_empty() {
             let mut parent_poses: FxHashMap<ObjectId, TransformPose> = FxHashMap::default();
             for (oid, obj) in &self.objects {
                 parent_poses.insert(
@@ -1736,6 +1733,11 @@ impl VoxelWorld {
                     // (a moved object: its pose drawn, its revision untouched: a motion never rebuilds a volume)
                 }
             }
+        }
+        // (the joints whose child is a rigid body: built where their bodies are, their motors told, `physics-world.ts:drive`)
+        if !self.machines.rigid.is_empty() {
+            self.sync_rigid_joints();
+            self.drive_rigid_joints(dt);
         }
 
         // 5. Actors (animated walkers + active ragdoll joint drives).
@@ -1770,6 +1772,7 @@ impl VoxelWorld {
         self.physics.apply_grabs(dt);
 
         let mut contact_tasks: Vec<ContactBodyTask> = Vec::new();
+        let partners = if self.machines.rigid.is_empty() { FxHashMap::default() } else { self.joint_partners() };
         let mut live_bodies: FxHashSet<RigidBodyHandle> = FxHashSet::default();
         let mut brittle_watch: Vec<(RigidBodyHandle, ObjectId, f64, bool)> = Vec::new();
 
@@ -1789,6 +1792,9 @@ impl VoxelWorld {
                 let com = self.physics.origin.rapier_to_world(rb.center_of_mass());
                 let skip_terrain = chassis_bodies.contains(&h);
                 let mut ignored = FxHashSet::default();
+                if let Some(list) = partners.get(&oid) {
+                    ignored.extend(list.iter().copied());
+                }
                 let mut first_placement = self.tick <= 1;
                 if let Some(meta) = self.physics.filter_meta.get(&oid) {
                     if meta.is_fragment && self.tick.saturating_sub(meta.born_tick) < 15 {
