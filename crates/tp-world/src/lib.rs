@@ -7,6 +7,9 @@
 //! Zero `wgpu`/`winit`/`egui`/`std::fs` dependencies; 100% `wasm32-unknown-unknown` compatible.
 
 pub mod actors;
+mod column_copy;
+#[cfg(not(target_arch = "wasm32"))]
+mod column_pool;
 pub mod commands;
 pub mod models;
 pub mod object;

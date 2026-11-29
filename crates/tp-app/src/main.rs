@@ -160,6 +160,8 @@ impl ActiveApp {
         let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 32);
 
         let mut world = VoxelWorld::from_loaded_scene(&loaded);
+        // (its columns made out of the step, as the oracle's page starts its generation workers)
+        world.terrain.start_pool(0);
         sync_water(&ctx, &mut renderer, &mut world, true);
         let synced_revisions: HashMap<ObjectId, (String, u64)> = world
             .objects
@@ -230,6 +232,7 @@ impl ActiveApp {
                     self.camera = cam;
                     self.default_camera = cam;
                     self.world = VoxelWorld::from_loaded_scene(&loaded);
+                    self.world.terrain.start_pool(0);
                     sync_water(&self.ctx, &mut self.renderer, &mut self.world, true);
                     self.synced_revisions = self
                         .world

@@ -3,6 +3,8 @@
 //! Pure data definitions serialized from JSON scenes. All JSON field names and built-in enum
 //! identifiers match the golden reference scenes verbatim so existing `.json` scenes load directly.
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -344,11 +346,13 @@ pub struct TerrainTree {
     pub near: Option<f64>,
 }
 
-/// Binary terrain grids loaded by `load_scene` (`heightmap.file` and `zones[].grid.file`).
+/// Binary terrain grids loaded by `load_scene` (`heightmap.file` and `zones[].grid.file`), shared: a spec, its params and
+/// each relief's params take them without a copy (copied, `test-paysage`'s tens of megabytes went with each column's relief,
+/// and six threads made columns two and a half times slower than one).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ResolvedGrids {
-    pub heightmap: Option<Vec<f32>>,
-    pub zone_grids: FxHashMap<String, Vec<u8>>,
+    pub heightmap: Option<Arc<[f32]>>,
+    pub zone_grids: FxHashMap<String, Arc<[u8]>>,
 }
 
 /// Streamed terrain specification.

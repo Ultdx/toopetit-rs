@@ -80,6 +80,39 @@ pub struct GeneratorContext<'a> {
     pub inside: bool,
     pub snow: Option<SnowCover>,
     pub resolved_grids: Option<&'a ResolvedGrids>,
+    /// What a relief of the same params built and this one takes as it is (`TerrainGenerator::parts`).
+    pub parts: Option<ReliefParts>,
+}
+
+/// What a terrain relief builds from its params alone, shared by the next reliefs of the same params (the oracle builds them
+/// once per thread: `makeSlopeZones`, the rivers' index, the height grid): built again for each column, the zones (their
+/// slopes made) and the height grid (its pyramids) took 125 ms of a `test-paysage` column's 130. The rivers and the caves'
+/// field keep caches behind locks (their cells' index, the caves' lattice corners): they stay within a thread
+/// ([`Self::for_another_thread`]); shared by six, the caves' lock made each column 8 times slower than on one thread.
+#[derive(Clone)]
+pub struct ReliefParts {
+    pub zones: Arc<ZoneMaps>,
+    pub rivers: Option<Arc<RiverSet>>,
+    pub grid: Option<Arc<HeightGrid>>,
+    pub cave: Option<Arc<CaveField>>,
+}
+
+impl ReliefParts {
+    /// The parts another thread may share: the immutable ones (its zones and height grid); it builds its rivers and caves
+    /// once, at its first relief.
+    pub fn for_another_thread(&self) -> Self {
+        Self { zones: Arc::clone(&self.zones), rivers: None, grid: self.grid.clone(), cave: None }
+    }
+
+    /// Fill in what it lacks from the parts of a relief made with it (the rivers and caves a thread built).
+    pub fn fill_from(&mut self, made: &ReliefParts) {
+        if self.rivers.is_none() {
+            self.rivers = made.rivers.clone();
+        }
+        if self.cave.is_none() {
+            self.cave = made.cave.clone();
+        }
+    }
 }
 
 impl<'a> GeneratorContext<'a> {
@@ -100,6 +133,7 @@ impl<'a> GeneratorContext<'a> {
             inside: false,
             snow: None,
             resolved_grids: None,
+            parts: None,
         }
     }
 
@@ -4412,7 +4446,7 @@ impl TerrainParams {
         if let Some(ref mut hm) = self.heightmap {
             if hm.heights.is_none() && hm.raw_f32.is_none() {
                 if let Some(ref raw) = grids.heightmap {
-                    hm.raw_f32 = Some(raw.clone());
+                    hm.raw_f32 = Some(Arc::clone(raw));
                 }
             }
         }
@@ -4421,7 +4455,7 @@ impl TerrainParams {
                 if let Some(ref mut g) = z.grid {
                     if g.values.is_none() && g.raw_bytes.is_none() {
                         if let Some(ref raw) = grids.zone_grids.get(&z.id) {
-                            g.raw_bytes = Some((*raw).clone());
+                            g.raw_bytes = Some(Arc::clone(raw));
                         }
                     }
                 }
@@ -4486,7 +4520,7 @@ struct TerrainShared {
     // Compiled sub-features
     strata: Vec<CompiledStratum>,
     steep: Option<CompiledSteep>,
-    zones: ZoneMaps,
+    zones: Arc<ZoneMaps>,
     rules: Vec<SurfaceRule>,
     gives: Vec<u8>,
     later: Vec<u8>,
@@ -4503,9 +4537,9 @@ struct TerrainShared {
     inclusions: Option<Inclusions>,
     inc_here: bool,
     pyramid: Option<(PyramidParams, u8)>,
-    rivers: RiverSet,
+    rivers: Arc<RiverSet>,
     beds: Vec<f64>,
-    grid: Option<HeightGrid>,
+    grid: Option<Arc<HeightGrid>>,
     replaced: bool,
     curves: Vec<ReliefCurve>,
     cave: Option<Arc<CaveField>>,
@@ -4910,7 +4944,11 @@ impl TerrainGenerator {
             }
         };
 
-        let mut zones = build_zone_maps(p.zones.as_deref())?;
+        let kept = ctx.parts.as_ref();
+        let mut zones: Arc<ZoneMaps> = match kept {
+            Some(k) => Arc::clone(&k.zones),
+            None => Arc::new(build_zone_maps(p.zones.as_deref())?),
+        };
         let rules = build_surface_rules(
             p.rules.as_deref(),
             |id| ctx.resolve_material(id),
@@ -4925,8 +4963,14 @@ impl TerrainGenerator {
                 Some((pyr.clone(), pm))
             }
         };
-        let rivers = RiverSet::build(p.rivers.as_deref(), |id| ctx.resolve_material(id))?;
-        let grid = build_height_grid(p.heightmap.as_ref())?;
+        let rivers = match kept.and_then(|k| k.rivers.as_ref()) {
+            Some(r) => Arc::clone(r),
+            None => Arc::new(RiverSet::build(p.rivers.as_deref(), |id| ctx.resolve_material(id))?),
+        };
+        let grid = match kept {
+            Some(k) => k.grid.clone(),
+            None => build_height_grid(p.heightmap.as_ref())?.map(Arc::new),
+        };
         let replaced = grid.as_ref().is_some_and(|g| g.replace);
         let curves = build_relief_curves(p.curves.as_deref(), &zones)?;
 
@@ -5036,7 +5080,7 @@ impl TerrainGenerator {
                 }
                 h
             };
-            make_slope_zones(&mut zones, base_at_fn, after_fn, Some(&curve_zones));
+            make_slope_zones(Arc::make_mut(&mut zones), base_at_fn, after_fn, Some(&curve_zones));
         }
 
         let inclusions = build_inclusions(
@@ -5172,7 +5216,10 @@ impl TerrainGenerator {
             }
         }
 
-        let cave = p.caves.as_ref().map(|cp| Arc::new(CaveField::new(cp, seed)));
+        let cave = match kept.and_then(|k| k.cave.as_ref()) {
+            Some(c) => Some(Arc::clone(c)),
+            None => p.caves.as_ref().map(|cp| Arc::new(CaveField::new(cp, seed))),
+        };
         let closed_skip = s > 1 && !ctx.inside;
         let mut caving = cave.is_some() && (s <= 4 || (ctx.tree && s <= 16));
         let mut fracs = if cave.is_some() {
@@ -5633,6 +5680,16 @@ impl TerrainGenerator {
         &self.shared.zones
     }
 
+    /// What it built from its params alone, for the next relief of the same params (`GeneratorContext::parts`).
+    pub fn parts(&self) -> ReliefParts {
+        ReliefParts {
+            zones: Arc::clone(&self.shared.zones),
+            rivers: Some(Arc::clone(&self.shared.rivers)),
+            grid: self.shared.grid.clone(),
+            cave: self.shared.cave.clone(),
+        }
+    }
+
     pub fn rules(&self) -> &[SurfaceRule] {
         &self.shared.rules
     }
@@ -5642,7 +5699,7 @@ impl TerrainGenerator {
     }
 
     pub fn height_grid(&self) -> Option<&HeightGrid> {
-        self.shared.grid.as_ref()
+        self.shared.grid.as_deref()
     }
 
     pub fn curves(&self) -> &[ReliefCurve] {

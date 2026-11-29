@@ -1,6 +1,8 @@
 //! Terrain zones (Phase 39.8 & 41.7): 2D signed-distance, grid, or slope masks rasterized into
 //! compact `u8` grids with min/max pyramids for conservative node culling and GPU upload.
 
+use std::sync::Arc;
+
 use bytemuck::{Pod, Zeroable};
 use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
@@ -22,7 +24,7 @@ pub struct ZoneGridSpec {
     pub file: Option<String>,
     /// Populated by `load_scene` when `file` is resolved into raw `u8` bytes.
     #[serde(skip)]
-    pub raw_bytes: Option<Vec<u8>>,
+    pub raw_bytes: Option<Arc<[u8]>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -380,7 +382,7 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
             None
         } else if let Some(ref grid) = s.grid {
             if let Some(ref raw) = grid.raw_bytes {
-                Some(raw.clone())
+                Some(raw.to_vec())
             } else {
                 let vals = grid.values.as_ref().unwrap();
                 Some(

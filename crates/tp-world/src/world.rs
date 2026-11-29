@@ -83,6 +83,8 @@ pub struct WorldStats {
     pub time_s: f64,
     pub step_ms: f64,
     pub stream_ms: f64,
+    /// The part of `stream_ms` that refreshed the static matter's view of the columns.
+    pub statics_ms: f64,
     pub physics: PhysicsStepStats,
     pub object_count: usize,
     pub column_count: usize,
@@ -238,7 +240,7 @@ impl VoxelWorld {
         }
 
         // Stream initial terrain columns around focus so ground physics is live on tick 0.
-        world.terrain.stream_around(world.focus, 0, 64);
+        world.terrain.preload_around(world.focus, 0, 64);
         world.refresh_statics();
         world.setup_water(loaded);
         world.setup_machines(loaded, &ids);
@@ -684,11 +686,39 @@ impl VoxelWorld {
             self.static_matter.set_objects(entries);
             self.static_objects_dirty = false;
         }
-        if self.terrain.static_dirty {
+        if self.terrain.static_dirty || !self.static_matter.has_terrain() {
             let tv = self.terrain.build_static_view();
             self.static_matter.set_terrain(Some(tv));
             self.terrain.static_dirty = false;
+        } else if let Some((changed, gone)) = self.terrain.take_static_changes() {
+            self.static_matter.update_terrain(changed, &gone);
         }
+    }
+
+    /// What differs between the static matter's view of the columns and the stream's columns, after [`Self::refresh_statics`]
+    /// (`None`: nothing): the same columns, each the volume it holds now or one of the same revision and cells. The view is kept by
+    /// changes ([`TerrainStream::take_static_changes`]): a column write that skipped `mark_written` would stay out of it for good.
+    pub fn static_view_problem(&self) -> Option<String> {
+        let Some(tv) = self.static_matter.terrain.as_ref() else {
+            return (!self.terrain.columns.is_empty()).then(|| "no view of the terrain".to_string());
+        };
+        if tv.columns.len() != self.terrain.columns.len() {
+            return Some(format!("{} columns in the view, {} loaded", tv.columns.len(), self.terrain.columns.len()));
+        }
+        for (k, col) in &self.terrain.columns {
+            let Some(v) = tv.columns.get(k) else { return Some(format!("column {k:?} not in the view")) };
+            let same = Arc::ptr_eq(&v.volume, &col.volume)
+                || (v.volume.revision == col.volume.revision && v.volume.solid_count == col.volume.solid_count);
+            // (not the column's own revision: `volume_mut` moves it for a command that then writes nothing, the cells the same)
+            if !same || v.dims[1] != col.volume.dims.y || v.position != col.world_origin() {
+                return Some(format!(
+                    "column {k:?}: the view holds revision {}/{} ({} cells, {} tall, at {:?}), the stream {}/{} ({} cells, {} tall,                      at {:?})",
+                    v.revision, v.volume.revision, v.volume.solid_count, v.dims[1], v.position, col.revision,
+                    col.volume.revision, col.volume.solid_count, col.volume.dims.y, col.world_origin()
+                ));
+            }
+        }
+        None
     }
 
     /// Unified raycast picking against static terrain, static objects, and dynamic bodies.
@@ -1184,7 +1214,6 @@ impl VoxelWorld {
                     report.cells_changed += n;
                     report.columns_touched += 1;
                     self.terrain.mark_written((cx, cz));
-                    self.terrain.static_dirty = true;
                 }
             }
         }
@@ -1240,7 +1269,6 @@ impl VoxelWorld {
                     if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
                         d.before.restore(col.volume_mut(), d.key);
                         self.terrain.mark_written((cx, cz));
-                        self.terrain.static_dirty = true;
                     }
                 }
             }
@@ -1268,7 +1296,6 @@ impl VoxelWorld {
                     if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
                         d.after.restore(col.volume_mut(), d.key);
                         self.terrain.mark_written((cx, cz));
-                        self.terrain.static_dirty = true;
                     }
                 }
             }
@@ -1687,8 +1714,10 @@ impl VoxelWorld {
         // 2. Stream nearby level-0 terrain columns & refresh `StaticMatter`.
         let t_stream = Instant::now();
         self.terrain.stream_around(self.focus, self.tick, 8);
+        let t_statics = Instant::now();
         self.refresh_statics();
         self.stats.stream_ms = t_stream.elapsed().as_secs_f64() * 1000.0;
+        self.stats.statics_ms = t_statics.elapsed().as_secs_f64() * 1000.0;
 
         // 3. Weather + rain into shallow water + fire automaton.
         self.weather.step(dt, self.focus);
@@ -1904,7 +1933,6 @@ impl VoxelWorld {
                 );
                 if res.cells_carved > 0 {
                     self.terrain.mark_written((cx, cz));
-                    self.terrain.static_dirty = true;
                 }
             }
         }
@@ -1961,7 +1989,6 @@ impl VoxelWorld {
             if lx >= 0 && ly >= 0 && lz >= 0 && lx < dims.x && ly < dims.y && lz < dims.z {
                 col.volume_mut().set(lx, ly, lz, dep.material);
                 self.terrain.mark_written((cx, cz));
-                self.terrain.static_dirty = true;
             }
         }
         self.debris.step(self.tick as u32);
@@ -2017,6 +2044,7 @@ impl VoxelWorld {
             time_s: self.time_s,
             step_ms,
             stream_ms: self.stats.stream_ms,
+            statics_ms: self.stats.statics_ms,
             physics: self.physics.stats,
             object_count: self.objects.len(),
             column_count: self.terrain.columns.len(),
@@ -2042,7 +2070,6 @@ impl VoxelWorld {
         let res = press_stamp_in_volume(&self.imprint_table, stamp, col.volume_mut(), origin);
         if res.cells_changed > 0 {
             self.terrain.mark_written((cx, cz));
-            self.terrain.static_dirty = true;
         }
     }
 

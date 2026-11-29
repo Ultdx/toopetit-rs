@@ -10,6 +10,7 @@
 //!   tp-bench crash
 //!   tp-bench water
 //!   tp-bench charge     [--load=half|full|both] [--steps=240]
+//!   tp-bench stream     [--scene=dunes] [--at=x,z] [--speed=15] [--seconds=20] [--pool=0|n|off] [--free]
 
 mod charge;
 mod collapse;
@@ -19,6 +20,7 @@ mod gen_parity;
 mod gpu;
 mod ragdoll;
 mod shaders;
+mod stream;
 mod water;
 
 use std::env;
@@ -44,6 +46,7 @@ fn main() -> ExitCode {
         "collapse" => collapse::run(rest),
         "crash" => crash::run(rest),
         "water" => water::run(rest),
+        "stream" => stream::run(rest),
         "charge" => charge::run(rest),
         other => {
             eprintln!("Unknown subcommand: {other}");

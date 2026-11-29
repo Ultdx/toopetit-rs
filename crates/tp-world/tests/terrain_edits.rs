@@ -49,6 +49,8 @@ fn a_dig_and_a_blast_hand_their_bricks_to_the_renderer_once() {
     w.apply_command(Command::Explode { center: DVec3::new(far, fground, far), radius_m: 1.0, force: 800.0, ignite: false, seed: 3 });
     let blast = w.take_terrain_edits();
     assert!(blast.len() > 50, "a blast in columns it loads sent {} bricks", blast.len());
+    w.refresh_statics();
+    assert_eq!(w.static_view_problem(), None, "the static matter's view of the columns after a dig and a blast");
 }
 
 #[test]

@@ -61,6 +61,8 @@ fn a_dig_goes_down_past_its_column_and_an_addition_over_its_top() {
     }
     let hit = ray_down(&w, top.x + 0.1, top.z + 0.1, top.y + 1.0);
     assert!((hit - (top.y + 0.2)).abs() < 0.03, "the block added over the column's top met at {hit:.2} m");
+    w.refresh_statics();
+    assert_eq!(w.static_view_problem(), None, "the static matter's view of the grown columns");
 }
 
 #[test]
@@ -102,4 +104,6 @@ fn an_undo_after_a_column_grew_restores_its_cells_where_they_were() {
     let restored = ray_down(&w, x, z, g0 + 2.0);
     assert!(after_dig < g0 - 0.2, "the dig went {:.2} m down", g0 - after_dig);
     assert!((restored - g0).abs() < 0.03, "the ground back at {restored:.2} m, it was at {g0:.2} m");
+    w.refresh_statics();
+    assert_eq!(w.static_view_problem(), None, "the static matter's view after the undo");
 }

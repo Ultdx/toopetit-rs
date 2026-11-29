@@ -128,7 +128,7 @@ pub fn run(_args: &[String]) -> ExitCode {
     // 3. Full live vehicle driving & concrete wall impact inside `VoxelWorld`.
     let mut world = VoxelWorld::new_empty(palette.clone());
     world.terrain.active_radius_cols = 10;
-    world.terrain.stream_around(DVec3::ZERO, 0, 256);
+    world.terrain.preload_around(DVec3::ZERO, 0, 256);
 
     let concrete = palette.material_index("concrete").unwrap_or(1);
     let mut wall = SparseVolume::new(IVec3::new(256, 128, 48));

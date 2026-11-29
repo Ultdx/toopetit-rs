@@ -370,7 +370,7 @@ pub fn resolve_grids(
                     .chunks_exact(4)
                     .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                     .collect();
-                terrain.resolved_grids.heightmap = Some(floats);
+                terrain.resolved_grids.heightmap = Some(floats.into());
             }
         }
     }
@@ -395,7 +395,7 @@ pub fn resolve_grids(
                     )));
                 }
                 let bytes = source.read_bytes(file)?;
-                terrain.resolved_grids.zone_grids.insert(zid.to_string(), bytes);
+                terrain.resolved_grids.zone_grids.insert(zid.to_string(), bytes.into());
             }
         }
     }

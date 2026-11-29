@@ -52,7 +52,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let palette = Palette::new();
     let mut world = VoxelWorld::new_empty(palette.clone());
     world.terrain.active_radius_cols = 8;
-    world.terrain.stream_around(DVec3::ZERO, 0, 256);
+    world.terrain.preload_around(DVec3::ZERO, 0, 256);
 
     let tower = build_masonry_tower(&palette);
     let initial_voxels = tower.solid_count;

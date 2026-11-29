@@ -72,7 +72,7 @@ fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize
     let brick = palette.material_index("brick").unwrap_or(1);
     let mut world = VoxelWorld::new_empty(palette.clone());
     world.terrain.active_radius_cols = 14;
-    world.terrain.stream_around(DVec3::ZERO, 0, 512);
+    world.terrain.preload_around(DVec3::ZERO, 0, 512);
     world.refresh_statics();
 
     // Spawn NPC walkers distributed in a ring around origin.

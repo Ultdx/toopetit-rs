@@ -417,11 +417,62 @@ depth, by blocks of 64), `under` (layers under the relief laid as uniform bricks
 pool out of the step, copies of departed columns, shallow columns for vehicles, crater carving by bricks in workers. The growth here
 generates its gained layers whole where the oracle lays `under`'s uniform bricks.
 
-**Left:** the oracle's column system (`extent`, `under`, a generation pool out of the step: `test-paysage`; copies), blasts and digs
-cheaper (a 2 m blast 289 ms, a 0.4 m dig 8–10 ms: a game's pickaxe), grains, prints and furrows over a column's top still clipped,
-lightning (flashes,
-bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads above.
+**The oracle's column system (`ChunkJob.extent`, `under`, the generation workers, the copies of departed columns):**
+- **Extent and what lies under** (`TerrainChunkJob::column_extent`, `column_under`, from one relief per column kept by the job:
+  `column_relief`): whole blocks of 64 around the relief, its headroom over the highest, down to the lowest block that may hold a
+  cave (`caveFloor`: `surely` probes of 16³ at cells of 4 cm, one probe relief per 4 × 4 columns) and a block of rock under it,
+  never under the terrain's floor. Test `tp-scene/tests/column_extent_oracle.rs`: **125 columns of five scenes** (dunes, caves,
+  mountains, test-riviere, the game's `monde`) **the oracle's base, height and `under` exactly** (dumped under Node by
+  `ChunkJob.extent`/`under`), and a column made from its kept relief the cells of one made whole. `fit` lays the layers gained under
+  `under` as uniform bricks (`regrown`), generates the rest from the kept relief.
+- **What a terrain's reliefs share, made once** (`ReliefParts`: its zones with their slopes made, its height grid and its pyramids,
+  its rivers and their cells' index, its caves' field; `GeneratorContext::parts`; the oracle builds them once per thread): every
+  column's relief built them again. `test-paysage`'s zones and height grid took **125 of a column's 130 ms**, and each relief
+  re-parsed the terrain's JSON params and copied its tens of megabytes of resolved grids (now `Arc<[f32]>`, `Arc<[u8]>`, parsed once
+  per job). One thread, a column of `test-paysage` **130 → 1.2 ms** (relief 0.9, cells 0.3; the oracle ~6.3), caves 2.5–4.3 ms
+  (the oracle's `column-bench --at=0,0`: 7.5, scattered objects included, which the port's world has none of), dunes 0.55 (1.3).
+  `tp-bench stream --make=n`: n columns on one thread, relief, extent and cells timed apart.
+- **Columns made out of the step** (`tp-world/src/column_pool.rs`, `TerrainStream::start_pool`, started by `tp-app`): long-lived
+  threads (half the machine's, 2 to 6), each its own job made once with the shared parts, fed requests nearest first, 4 waiting per
+  thread (the oracle's 4 per worker), the columns taken as they arrive (`take_arrivals`), a crater made after a request carved at
+  its arrival, a panic in the generator answered empty-handed (the column asked again, the job made anew), the queued requests left
+  when the pool drops. `preload_around` (a world's first load, the benches') asks them all and waits. Without it (tests, wasm32)
+  the columns are made in the step as before, in parallel. **Shared by six threads, the caves' field's corner cache, a `RwLock`
+  read 27 times per cell block, made each column 8 times slower than on one** (28.8 against 3.6 ms; six threads made no more
+  columns than one): what the reliefs share across threads is the immutable part only (`ReliefParts::for_another_thread`), each
+  thread builds its rivers and caves once (AGENTS.md, invariant 13). Tests `tp-world/tests/column_pool.rs`: the threads make the
+  step's columns (caves, dunes, test-riviere: keys, extents, `under`, every brick and its count), a column asked before a crater
+  carved by it, boxes dropped ahead of a focus walking 30 m of dunes at rest at the same height over the ground with and without
+  the threads (where a box slides to on a slope differs by a few centimetres: on the relief of a column not there yet, or on the
+  column).
+- **Copies of departed columns** (`tp-world/src/column_copy.rs`): a column as generated, in runs (its bricks' runs end to end, its
+  uniform bricks, its extent and `under`), made by the thread that generates it and kept with it; when it is evicted, kept by the
+  stream (256 MB, the least recently left forgotten first), and a column wanted again is decoded from it (by a thread) and carved
+  by the craters as a generated one. **10 KB (`test-paysage`) to 23 KB (caves) a copy** (the oracle's ~17). Test: columns that
+  left and came back (a crater made meanwhile) the cells of a fresh world's, with and without threads.
+- **The static matter's view of the columns kept by changes** (`TerrainStream::take_static_changes`, `StaticMatter::update_terrain`):
+  it was rebuilt from every loaded column each step a column arrived (0.39 of the stream's 0.51 ms on a caves circuit, 0.15 now).
+  Every column write goes through `mark_written` (invariant 12); `VoxelWorld::static_view_problem` checks the view after
+  `refresh_statics` (the pool, edits and growth tests).
+- **Measured** (`tp-bench stream`, new: a focus moving at 15 m/s, the world stepped in real time, radius 10 columns; A-B-A-B against
+  the last commit's columns made in the step, two rounds): step mean **dunes 2.4–2.8 → 1.1–1.2 ms** (streaming 1.6–1.9 → 0.13),
+  **mountains 2.1–2.4 → 0.16–0.19**, **caves 3.6–3.9 → 0.22** (p99 8.4 → 0.6), **test-paysage 231 ms a step (pace 0.07; the
+  world 1.9–2.0 s, its first columns 5.1–5.5 s) → 0.21–0.22 ms** (0.5 s, 0.06 s); no column missing within 4 columns of the focus,
+  2.7 % within 10 (3.6 with the columns made in the step). Made in the step now, caves costs 8.0–8.6 ms (its columns down to their
+  caves' floor, as the oracle's: shallower before), test-paysage 3.1. On a circuit of 30 m (`--circuit=30`, 30 s), 8,867 of 14,974
+  columns came back from their copies, a thread's work per column 6.05 → 2.46 ms (caves), 1.90 → 0.84 (`test-paysage`).
+- Also checked: `charge` PASS (half load 21.3×, full 17.3×), `crash`, `water` PASS; `collapse`'s first tick (its first contact pass)
+  21.6–24.1 ms against 21.0–23.6 at the last commit over four alternated rounds, near its 25 ms bound in both (one run of each
+  above it: noise); `gen-parity` the same differences as before (5/5); `tp-bench gpu` caves and test-paysage PASS.
+- Not done: shallow columns for the vehicles (`SHALLOW_FAR`), columns unloaded only past the 2,048 cap (the oracle: 4 s outside
+  the focus's square), the crater's carving by bricks in the threads. `volume_mut` on a command that writes nothing marks its
+  column edited (never evicted) and copies its volume: as before.
 
-**Verification Gate:** `cargo test --workspace --release` **69/69** (oracle tests included: machines, rigid joints, weather,
-terrain rest, terrain edits, terrain growth), `wasm32` core check (with `tp-physics` and `tp-world`) clean,
-`tp-bench shaders --naga-only` **53/53**, `cargo check --workspace --all-targets` 0 warnings.
+**Left:** blasts and digs cheaper (a 2 m blast 289 ms, a 0.4 m dig 8–10 ms: a game's pickaxe; the oracle carves its craters by
+bricks in its workers), shallow columns for vehicles, grains, prints and furrows over a column's top still clipped, lightning
+(flashes, bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads
+above.
+
+**Verification Gate:** `cargo test --workspace --release` **75/75** (oracle tests included: machines, rigid joints, weather,
+terrain rest, terrain edits, terrain growth, column extents, column pool and copies), `wasm32` core check (with `tp-physics` and
+`tp-world`) clean, `tp-bench shaders --naga-only` **53/53**, `cargo check --workspace --all-targets` 0 warnings.

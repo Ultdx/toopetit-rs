@@ -186,25 +186,27 @@ impl StaticMatter {
             {
                 continue;
             }
-            let mut tops = FxHashMap::default();
-            for (&bk, b) in &col.volume.bricks {
-                let mut top = -1i8;
-                'outer: for y in (0..BRICK).rev() {
-                    for z in 0..BRICK {
-                        let row = 16 * y + 256 * z;
-                        let mut any = 0u8;
-                        for x in 0..BRICK {
-                            any |= b.cells[row + x];
-                        }
-                        if any != 0 {
-                            top = y as i8;
-                            break 'outer;
-                        }
-                    }
-                }
-                tops.insert(bk.0, top);
-            }
-            self.column_brick_tops.insert((cx, cz), (col.revision, tops));
+            self.column_brick_tops.insert((cx, cz), (col.revision, column_tops(col)));
+        }
+    }
+
+    /// Whether it has a view of the terrain ([`Self::set_terrain`]).
+    pub fn has_terrain(&self) -> bool {
+        self.terrain.is_some()
+    }
+
+    /// Some of the terrain's columns changed (loaded, written: `changed`) or left (`gone`), the rest of its view the same: only
+    /// theirs made again (`set_terrain` goes through every column, each step a column arrived: 0.4 ms of the stream's 0.5).
+    pub fn update_terrain(&mut self, changed: Vec<StaticColumnEntry>, gone: &[(i32, i32)]) {
+        let Some(tv) = self.terrain.as_mut() else { return };
+        for k in gone {
+            tv.columns.remove(k);
+            self.column_brick_tops.remove(k);
+        }
+        for col in changed {
+            let k = (col.cx, col.cz);
+            self.column_brick_tops.insert(k, (col.revision, column_tops(&col)));
+            tv.columns.insert(k, col);
         }
     }
 
@@ -279,6 +281,29 @@ impl StaticMatter {
         }
         false
     }
+}
+
+/// The highest layer with matter of each detailed brick of a column (`-1`: none).
+fn column_tops(col: &StaticColumnEntry) -> FxHashMap<u32, i8> {
+    let mut tops = FxHashMap::default();
+    for (&bk, b) in &col.volume.bricks {
+        let mut top = -1i8;
+        'outer: for y in (0..BRICK).rev() {
+            for z in 0..BRICK {
+                let row = 16 * y + 256 * z;
+                let mut any = 0u8;
+                for x in 0..BRICK {
+                    any |= b.cells[row + x];
+                }
+                if any != 0 {
+                    top = y as i8;
+                    break 'outer;
+                }
+            }
+        }
+        tops.insert(bk.0, top);
+    }
+    tops
 }
 
 /// Scratch query state for reading [`StaticMatter`] on a single thread (zero allocation in hot loops).

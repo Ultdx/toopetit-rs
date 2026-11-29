@@ -7,6 +7,8 @@
 
 use std::sync::Arc;
 
+use crate::procedural::ReliefParts;
+
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 use tp_math::{
@@ -557,6 +559,13 @@ impl CachedRegion {
 }
 
 /// Deterministic chunk & brick-tree generator job (`ChunkJob` parity).
+/// A column at most this tall (voxels, `MAX_COLUMN`: its bricks' keys hold 1,024 layers, a block left).
+pub const COLUMN_MOST: i32 = 16384 - CHUNK_SIZE;
+/// The caves' floor is searched at cells of `2^CAVE_LEVEL` voxels, by sub-blocks of `CAVE_PROBE` voxels (`ChunkJob.caveLevel`,
+/// `caveProbe`).
+pub const CAVE_LEVEL: i32 = 2;
+pub const CAVE_PROBE: i32 = 16;
+
 pub struct TerrainChunkJob {
     pub spec: TerrainSpec,
     pub seed: i32,
@@ -571,6 +580,12 @@ pub struct TerrainChunkJob {
 
     probe: Option<TerrainGenerator>,
     reliefs: FxHashMap<(u32, i32, i32, bool), TerrainGenerator>,
+    /// Each column's own relief at 1 cm (`ChunkJob.relief`), and the lowest block of a column's range that may hold a cave.
+    column_reliefs: FxHashMap<(i32, i32), TerrainGenerator>,
+    cave_floors: FxHashMap<(i32, i32, i32, i32), Option<i32>>,
+    /// The terrain's zones, built by its first relief and given to the next (`GeneratorContext::zones`).
+    parts: Option<ReliefParts>,
+    params: Option<Arc<TerrainParams>>,
     variants: FxHashMap<(usize, i32), VariantCacheEntry>,
     anchors: FxHashMap<(usize, i32), Option<Vec<f32>>>,
     regions: FxHashMap<(i32, i32), CachedRegion>,
@@ -611,6 +626,10 @@ impl TerrainChunkJob {
             unstamped: FxHashSet::default(),
             probe: None,
             reliefs: FxHashMap::default(),
+            column_reliefs: FxHashMap::default(),
+            cave_floors: FxHashMap::default(),
+            parts: None,
+            params: None,
             variants: FxHashMap::default(),
             anchors: FxHashMap::default(),
             regions: FxHashMap::default(),
@@ -658,11 +677,17 @@ impl TerrainChunkJob {
         }
     }
 
-    fn terrain_params(&self) -> Result<TerrainParams, SceneError> {
+    /// Its terrain's params, read once (read again for each relief, its JSON was parsed and its grids copied with it).
+    fn terrain_params(&mut self) -> Result<Arc<TerrainParams>, SceneError> {
+        if let Some(tp) = &self.params {
+            return Ok(Arc::clone(tp));
+        }
         let val = Value::Object(self.spec.generator.params.clone());
         let mut tp: TerrainParams = serde_json::from_value(val)
             .map_err(|e| SceneError::validation(format!("terrain params invalid: {e}")))?;
         tp.apply_resolved_grids(&self.spec.resolved_grids);
+        let tp = Arc::new(tp);
+        self.params = Some(Arc::clone(&tp));
         Ok(tp)
     }
 
@@ -677,7 +702,9 @@ impl TerrainChunkJob {
             );
             ctx.snow = self.snow;
             ctx.resolved_grids = Some(&self.spec.resolved_grids);
+            ctx.parts = self.parts.clone();
             let tg = TerrainGenerator::new(&tp, [CHUNK_SIZE, self.spec.height, CHUNK_SIZE], &ctx)?;
+            self.keep_parts(&tg);
             self.probe = Some(tg);
         }
         Ok(self.probe.as_ref().unwrap())
@@ -702,12 +729,37 @@ impl TerrainChunkJob {
         ctx.inside = self.inside;
         ctx.snow = self.snow;
         ctx.resolved_grids = Some(&self.spec.resolved_grids);
+        ctx.parts = self.parts.clone();
         let tg = TerrainGenerator::new(&tp, [CHUNK_SIZE, 16, CHUNK_SIZE], &ctx)?;
+        self.keep_parts(&tg);
         if self.reliefs.len() > 128 {
             self.reliefs.clear();
         }
         self.reliefs.insert(key, tg.clone());
         Ok(tg)
+    }
+
+    /// What its reliefs share (zones with their slopes made, rivers and their index, the height grid and its pyramids, the
+    /// caves' field), once one relief was made ([`Self::warm_probe`]): given to another job of the same terrain
+    /// ([`Self::set_relief_parts`]), its first relief costs what the next ones do (`test-paysage`: 125 ms, then 4.5).
+    pub fn relief_parts(&self) -> Option<ReliefParts> {
+        self.parts.clone()
+    }
+
+    /// Take the reliefs' shared parts of another job of the same terrain (its spec, seed and palette), maybe on another thread:
+    /// the immutable ones only (`ReliefParts::for_another_thread`).
+    pub fn set_relief_parts(&mut self, parts: Option<ReliefParts>) {
+        if self.parts.is_none() {
+            self.parts = parts.map(|p| p.for_another_thread());
+        }
+    }
+
+    /// The parts of a relief it made kept for its next ones (those it was not given).
+    fn keep_parts(&mut self, tg: &TerrainGenerator) {
+        match &mut self.parts {
+            None => self.parts = Some(tg.parts()),
+            Some(p) => p.fill_from(&tg.parts()),
+        }
     }
 
     /// Eagerly initialize the immutable surface/height probe so `&self` queries work without mutability.
@@ -3128,6 +3180,149 @@ impl TerrainChunkJob {
         Ok(st)
     }
 
+    /// Column `(cx, cz)`'s own relief at 1 cm (`ChunkJob.relief`): its range, its caves' depth, the matter under it; a column made
+    /// over any span of it by `with_offset`, the relief made once.
+    pub fn column_relief(&mut self, cx: i32, cz: i32) -> Result<TerrainGenerator, SceneError> {
+        if let Some(g) = self.column_reliefs.get(&(cx, cz)) {
+            return Ok(g.clone());
+        }
+        let tp = self.terrain_params()?;
+        let mut ctx = GeneratorContext::simple(
+            self.seed,
+            &self.palette,
+            self.spec.material.as_deref().unwrap_or("sand"),
+            &self.prefabs,
+        );
+        ctx.offset = [cx * CHUNK_SIZE, 0, cz * CHUNK_SIZE];
+        ctx.snow = self.snow;
+        ctx.resolved_grids = Some(&self.spec.resolved_grids);
+        ctx.parts = self.parts.clone();
+        let tg = TerrainGenerator::new(&tp, [CHUNK_SIZE, 16, CHUNK_SIZE], &ctx)?;
+        self.keep_parts(&tg);
+        if self.column_reliefs.len() > 256 {
+            self.column_reliefs.clear();
+        }
+        self.column_reliefs.insert((cx, cz), tg.clone());
+        Ok(tg)
+    }
+
+    /// The terrain's blocks (`spec.blocks`): a column's depth under its relief, its headroom over it, how far under the origin
+    /// it may go (a multiple of a block); none without them.
+    fn column_blocks(&self) -> Option<(i32, i32, i32)> {
+        let b = self.spec.blocks.as_ref()?;
+        let below = b.below.unwrap_or(0).max(0);
+        Some((
+            b.depth.unwrap_or(128),
+            b.headroom.unwrap_or(64),
+            (below + CHUNK_SIZE - 1) / CHUNK_SIZE * CHUNK_SIZE,
+        ))
+    }
+
+    /// The lowest height (voxels) a `replace` placement carves into column `(cx, cz)`, if any.
+    fn carved_low(&self, cx: i32, cz: i32) -> Option<i32> {
+        if self.carves.is_empty() {
+            return None;
+        }
+        let c = carve_ranges(&self.carves, self.spec.origin, cx * CHUNK_SIZE, cz * CHUNK_SIZE, CHUNK_SIZE as usize, CHUNK_SIZE as usize, 1, 0)?;
+        c.lo.iter().zip(&c.hi).filter(|(lo, hi)| hi > lo).map(|(lo, _)| *lo).min()
+    }
+
+    /// Vertical extent `(base, height)` (voxels from the terrain's origin) of column `(cx, cz)` as generated (`ChunkJob.extent`): the
+    /// whole terrain height without `blocks`; with them, whole 64³ blocks around its relief (its headroom over the highest, its
+    /// depth under the lowest, under a placement carved into it) and down to the bottom of its caves (`MAX_COLUMN` at most, its
+    /// top kept), never under the terrain's floor. A column grows beyond it when dug. `shallow`: as if it held no cave.
+    pub fn column_extent(&mut self, cx: i32, cz: i32, shallow: bool) -> Result<(i32, i32), SceneError> {
+        let Some((depth, headroom, below)) = self.column_blocks() else {
+            return Ok((0, self.spec.height));
+        };
+        let relief = self.column_relief(cx, cz)?;
+        let [lowest, highest] = relief.range();
+        let low = self.carved_low(cx, cz).map_or(lowest, |c| lowest.min(c as f64));
+        const B: i32 = CHUNK_SIZE;
+        let snow = self.snow.map_or(0.0, |s| if s.depth > 0.0 { s.depth * 1.45 + 1.0 } else { 0.0 });
+        let c1 = (((highest + headroom as f64 + snow) / B as f64).ceil() as i32).max(1);
+        // (with caves, down to the lowest block that may hold one here, and a block of rock under it: every column down to the
+        // caves' depth, cave or not, cost its blocks to generate and to collide; the caves' depth counts from the local surface)
+        let reach = depth.max(relief.overhang_depth());
+        let cave_depth = relief.depth();
+        let deeper = if cave_depth > 0.0 { cave_depth + B as f64 } else { 0.0 };
+        let deepest = ((low - (reach as f64).max(deeper)) / B as f64).floor() as i32;
+        let caves = if cave_depth > 0.0 && !shallow {
+            self.cave_floor(cx, cz, deepest, (low / B as f64).floor() as i32)?
+        } else {
+            None
+        };
+        let near = ((low - reach as f64) / B as f64).floor() as i32;
+        let c0 = (-below / B)
+            .max(deepest)
+            .max(near.min(caves.map_or(i32::MAX, |c| c - 1)))
+            .max(c1 - COLUMN_MOST / B);
+        Ok((c0 * B, (c1 - c0) * B))
+    }
+
+    /// The lowest 64³ block (index, from the terrain's origin) of column `(cx, cz)` in `[from, to)` that may hold a cave, by the
+    /// relief's sure bound (as for the tree's nodes, sure at every finer scale: never a cave left out), or none
+    /// (`ChunkJob.caveFloor`): its own generator at cells of `2^CAVE_LEVEL` voxels, shared by the columns it covers (one per column at
+    /// 1 cm cost more than the blocks it saved), probed by sub-blocks of `CAVE_PROBE`³ voxels. Kept per column.
+    fn cave_floor(&mut self, cx: i32, cz: i32, from: i32, to: i32) -> Result<Option<i32>, SceneError> {
+        if let Some(&f) = self.cave_floors.get(&(cx, cz, from, to)) {
+            return Ok(f);
+        }
+        let s = 1i32 << CAVE_LEVEL;
+        let rx = cx.div_euclid(s);
+        let rz = cz.div_euclid(s);
+        let inside = std::mem::replace(&mut self.inside, false);
+        let g = self.tree_relief(CAVE_LEVEL as u32, rx, rz);
+        self.inside = inside;
+        let g = g?;
+        let b = CHUNK_SIZE / s;
+        let x0 = (cx - rx * s) * b;
+        let z0 = (cz - rz * s) * b;
+        let p = (CAVE_PROBE / s).max(1);
+        let mut found = None;
+        'search: for cy in from..to {
+            for z in (z0..z0 + b).step_by(p as usize) {
+                for y in (cy * b..cy * b + b).step_by(p as usize) {
+                    for x in (x0..x0 + b).step_by(p as usize) {
+                        if g.surely(IVec3::new(x, y, z), IVec3::new(x + p, y + p, z + p), false, false) <= 0 {
+                            found = Some(cy);
+                            break 'search;
+                        }
+                    }
+                }
+            }
+        }
+        if self.cave_floors.len() > 4096 {
+            self.cave_floors.clear();
+        }
+        self.cave_floors.insert((cx, cz, from, to), found);
+        Ok(found)
+    }
+
+    /// `(y, m)`: under voxel height `y` (from the terrain's origin) column `(cx, cz)` is all matter `m` as generated, without its
+    /// craters (under its relief, soil and caves, under any placement carved into it), or none (`ChunkJob.under`): a column grows
+    /// down there by uniform bricks, without its relief.
+    pub fn column_under(&mut self, cx: i32, cz: i32) -> Result<Option<(i32, u8)>, SceneError> {
+        let Some((y, m)) = self.column_relief(cx, cz)?.under_bound_col() else {
+            return Ok(None);
+        };
+        Ok(Some((self.carved_low(cx, cz).map_or(y, |c| y.min(c)), m)))
+    }
+
+    /// Column `(cx, cz)` as generated over its extent (`column_extent`): its base and its volume, its relief made once.
+    pub fn generate_column_whole(&mut self, cx: i32, cz: i32) -> Result<(i32, SparseVolume), SceneError> {
+        let (base, height) = self.column_extent(cx, cz, false)?;
+        let volume = self.generate_column_part(cx, cz, base, height)?;
+        Ok((base, volume))
+    }
+
+    /// Column `(cx, cz)` over `[y_base, y_base + height)` from its own relief (`column_relief`, kept: the layers a column gains when it
+    /// grows cost their cells only).
+    pub fn generate_column_part(&mut self, cx: i32, cz: i32, y_base: i32, height: i32) -> Result<SparseVolume, SceneError> {
+        let g = self.column_relief(cx, cz)?.with_offset(y_base, height);
+        Ok(SparseVolume::from_generator(IVec3::new(CHUNK_SIZE, height, CHUNK_SIZE), &g, None))
+    }
+
     /// Generate a single level-0 terrain column volume `(cx, cz)` over `[y_base, y_base + height)`.
     pub fn generate_column(
         &mut self,
@@ -3146,7 +3341,9 @@ impl TerrainChunkJob {
         ctx.offset = [cx * CHUNK_SIZE, y_base, cz * CHUNK_SIZE];
         ctx.snow = self.snow;
         ctx.resolved_grids = Some(&self.spec.resolved_grids);
+        ctx.parts = self.parts.clone();
         let tg = TerrainGenerator::new(&tp, [CHUNK_SIZE, height, CHUNK_SIZE], &ctx)?;
+        self.keep_parts(&tg);
         Ok(SparseVolume::from_generator(
             IVec3::new(CHUNK_SIZE, height, CHUNK_SIZE),
             &tg,

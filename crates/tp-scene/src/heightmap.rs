@@ -2,6 +2,8 @@
 //! centered around the nearest node (for exact flat tops in `f32`), plus min/max and slope
 //! pyramids packed into a single `Vec<f32>` shared with GPU `terrain-gen`.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::SceneError;
@@ -33,7 +35,7 @@ pub struct HeightmapSpec {
     pub mode: Option<HeightmapMode>,
     /// Populated by `load_scene` when `file` is loaded as little-endian `f32` values.
     #[serde(skip)]
-    pub raw_f32: Option<Vec<f32>>,
+    pub raw_f32: Option<Arc<[f32]>>,
 }
 
 /// Compiled heightmap + min/max pyramid + slope pyramid packed in a single `Vec<f32>`.

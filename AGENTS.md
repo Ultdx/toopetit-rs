@@ -48,3 +48,9 @@ cargo run --release -p tp-bench -- ragdoll --count=16,32
 9. Shallow water tile sleep checks **both depth change AND non-zero flux**.
 10. All gameplay rules live in `StepRules` so local play and `tp-server` execute identically.
 11. Every performance change is measured A-B-A-B on an idle CPU/GPU; revert if no measurable gain.
+12. **Every write of a terrain column goes through `TerrainStream::mark_written`** (or a stream method that notes it): the static
+    matter's view of the columns is kept by changes (`take_static_changes`), a write that skips it stays out of the view for good.
+    `VoxelWorld::static_view_problem` checks it after `refresh_statics`.
+13. **Caches behind a lock stay within a thread** (the caves' lattice corners, the rivers' cell index): what the terrain's reliefs
+    share across threads (`ReliefParts::for_another_thread`) is immutable only; shared by six column threads, the caves' lock made
+    each column 8 times slower than on one. A column thread's job is made once and kept (its first relief costs the rest).
