@@ -290,11 +290,11 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 - `test-riviere` 60 s simulated from its source: 59 tiles, 14.9 m³ in 572 ms; sea pass **0.10–0.43 ms**.
 
 **Not Reproduced / Left:**
-- **The shadow grid on `test-riviere` is not ruled out.** At `--eye=40,8,95 --yaw=2.4 --pitch=-0.5` dark grey-blue dashes run
-  along long straight world-axis-aligned lines of the sea floor's sand; they stay with contact AO, the sun map, the light grids and
-  the tiles each turned off (`tp-bench gpu --off=…`): not lighting, cracks of the trace along node boundaries, where the sky shows
-  through. The oracle's capture at the same camera (`snapshot.html`, `page-eval`) was not settled (arrival dither, coarse nodes):
-  the comparison is still to make, at Yohan's own camera.
+- **The shadow grid and the distant staircases of `test-riviere`: explained, the same as the oracle's.** Its relief is identical to
+  the oracle's (1,001 samples along x = 40: no height nor surface difference): terraces with ~2 m rock steps every ~35 m, a 0.75 m
+  rock band on each edge. Seen from above, grey straight bands; obliquely, at a distance, those thin bands break into dashes. The
+  oracle at the same cameras (`snapshot.html` settled 3 min, `page-eval "!shot"`) shows the same lines and dashes, under its sea.
+  The staircases were the river bed's dry cascade steps: in the oracle the river is full and its waterfalls cover them.
 - Lakes are filled columns (simulated), not the oracle's basins (implicit volume + outlets); `test-riviere` has no `water.rivers`,
   its river fills from its upstream source over minutes, as in the oracle.
 - Joints whose child is a rigid body (the robot arm and doors of `test-machines`): Rapier joints with motors not built.
@@ -332,6 +332,13 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 (`BOX_BUDGET.KINEMATIC` 8 a chunk): `test-machines`' crates rest on the turntable and ride it, where they sank into it; `tp-bench
 gpu --off=…` turns passes off one by one. Benches after the solver's changes: `water` **PASS** (river 18.3 µs/tick), `charge`
 **PASS** (full load 22.75×, p99 1.13 ms); `wasm32` core check passes.
+
+**Water flux as the oracle's (`ca40def`):** the port's virtual pipes differed from `shallow.ts`: Manning's friction lacked the
+oracle's `cell / depth` factor (d / cell times too strong, ~19x for 0.5 m of water in 16 cm cells: with the scene's n = 0.15 the
+river crawled), the pipe was capped at 2 cells wide (the oracle: the giving column's whole depth), and there was no braking uphill;
+the Bingham dead band now follows the oracle's too. `test-riviere` after 240 s: 194 tiles, 101.5 m³, the river full down its two
+waterfalls as in the oracle's capture at the same camera (before: a dry stepped bed). `tp-bench water` PASS (basin drift 2.6e-11,
+river 45–48 µs/tick with its water now moving), `charge` PASS (full load 18.4×).
 
 **Left:** joints whose child is rigid (Rapier joints with motors: `test-machines`' robot arm and doors), lightning (flashes,
 bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads above.
