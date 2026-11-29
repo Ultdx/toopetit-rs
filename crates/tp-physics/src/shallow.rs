@@ -490,6 +490,7 @@ impl ShallowWater {
 
                 let mut nf = [[0.0f64; 4]; 256];
                 let damp = (-self.config.damping * sub_dt).exp();
+                let mk = sub_dt * G * self.config.manning * self.config.manning * self.config.cell;
 
                 for i in 0..256 {
                     let d = t.depth[i];
@@ -500,12 +501,17 @@ impl ShallowWater {
                     let lz = i >> 4;
                     let h = t.ground[i] + d;
                     let age_val = t.age.as_ref().map_or(0.0, |a| a[i]);
+                    // (a Bingham fluid: its dead band by its depth and its age, at most 4 cells, `shallow.ts:698`)
                     let dead_band = if bingham > 0.0 {
-                        let mult = if cool > 0.0 { (age_val / cool).min(8.0).exp() } else { 1.0 };
-                        (bingham * mult / d.max(0.05)).max(still)
+                        let mult = if cool > 0.0 { (age_val / cool).min(6.0).exp() } else { 1.0 };
+                        (bingham * mult / d).min(4.0)
                     } else {
                         still
                     };
+                    // (Manning, implicit, `shallow.ts:684`: q / (1 + h g n² cell q / (d R^(4/3))), R the depth in metres;
+                    // without the cell over the depth the friction was d / cell times too strong: a river crawled)
+                    let dm = d * self.config.cell;
+                    let rough = if mk > 0.0 { mk / (d * dm * dm.cbrt()) } else { 0.0 };
 
                     let nb_h = [
                         if lx < 15 { t.ground[i + 1] + t.depth[i + 1] } else { t_px.ground[16 * lz] + t_px.depth[16 * lz] },
@@ -516,16 +522,18 @@ impl ShallowWater {
 
                     let mut out_sum = 0.0;
                     for dir in 0..4 {
-                        let dh = h - nb_h[dir];
-                        let push = if dh > dead_band { dh - dead_band } else { 0.0 };
-                        let mut f = t.flux[i][dir] * damp + g_cells * d.min(2.0) * push * sub_dt;
-                        if f < 0.0 {
-                            f = 0.0;
-                        }
-                        if self.config.manning > 0.0 && f > 0.0 {
-                            let fric = 1.0 + self.config.manning * self.config.manning * G * f * sub_dt / (d * self.config.cell).max(0.01).powf(4.0 / 3.0);
-                            f /= fric;
-                        }
+                        // (a pipe as wide as the water in the column giving it; the dead zone taken off the difference
+                        // either way: pushed downhill, braked uphill, `shallow.ts:707`)
+                        let dl = h - nb_h[dir];
+                        let push = if dl > dead_band {
+                            dl - dead_band
+                        } else if dl < -dead_band {
+                            dl + dead_band
+                        } else {
+                            0.0
+                        };
+                        let q0 = (t.flux[i][dir] * damp + sub_dt * g_cells * push * d).max(0.0);
+                        let f = if rough > 0.0 { q0 / (1.0 + rough * q0) } else { q0 };
                         nf[i][dir] = f;
                         out_sum += f;
                     }
