@@ -248,3 +248,53 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 
 **Next Steps:**
 - **Phase 4 (Spatial Audio, SQLite Persistence, QUIC Networking & Web/WASM Export):** Implement `crates/tp-audio` (`kira` / `cpal` procedural spatial sound & ambience), `crates/tp-persist` (native SQLite/RLE chunk & world persistence), `crates/tp-net` (`quinn` QUIC client/server lockstep & snapshot sync), and optional `wasm32` browser target verification.
+
+---
+
+### Session 7 — 29/11/2026 : Scene-by-Scene Audit — Water, Sea, Lakes, Rivers, Lava and Machines Wired
+
+**Reported Issues (Yohan):** on `test-riviere` a shadow grid and distant staircases, the water never flows and no body of water;
+`weather-storm-approach` shows nothing; on `test-lacs` the water is orange (sand); `test-machines` does not work.
+
+**Root Causes Found:**
+- **The terrain height probe was never warmed in `tp-world`** (`TerrainChunkJob::warm_probe`): every `height_at_world` returned
+  `None`, so `TerrainStream::ground_height_m` gave `0.0` everywhere. The water's ground was flat at 0 (it never ran downhill) and
+  every physics column was based at height 0 (columns of terrain above ~2 m held only the bottom of the relief).
+- **No water was ever drawn:** `tp-render` had no water, sea, lava or under-the-water pass (the WGSL was extracted, never used);
+  `from_loaded_scene` never read `description.water`; `tp-app` threw the step's snapshot away.
+- **No machine was ever built:** `motion` and `joints` were parsed as raw JSON and nothing called `add_drive`; kinematic bodies were
+  given their translation only.
+- **The weather is not ported:** `environment.weather` is unparsed, `tp-world::weather` is a preset model (not `weather.ts`), and no
+  cloud, precipitation, flame or grass-blade pass exists in `tp-render` (the shaders exist, unused).
+
+**Completed:**
+- **Water (`30a8636`):** height probe warmed (`terrain_stream.rs`), relief floor at the terrain's origin where there is no relief;
+  `VoxelWorld::setup_water` (water `cell`/`manning`, sea level + `SeaMap` from the generated relief reached from `sea.point`,
+  sources/drains with `seconds`, rivers' beds filled from the relief's `rivers`, lakes, Bingham lava with its own cell);
+  sea columns flagged by the sea map and held at the sea's level (`shallow.ts` `SEA`), a rotating tile budget (512) instead of the
+  same first 128 hash-set tiles every step; `WaterPassGpu` (`water.rs`: under → lava → sea rings → shallow columns, the scene copy
+  read through the water, the light cache attachment kept, lava writing depth); oracle neutral weather params (`seaWind = 1,0,1`
+  etc.: the sea was flat and uniform with zeros); `tp-app` and `tp-bench gpu --sim=seconds` hand the changed tiles (and their
+  neighbours) to the renderer.
+- **Machines (`80b52d6`):** `kinematics.ts` `place`/`advance` ported (an object's own motion about its centre by default, in its
+  parent's frame; kinematic joints moved by their motors within their limits; parents first); machines built after the placements;
+  kinematic bodies posed with rotation. **Permanent oracle test** `tp-world/tests/machines_oracle.rs`: the 108 drives of
+  `test-machines` match `kinematics.ts` to `1e-9` after 300 steps (golden poses dumped under Node).
+- **Inherited LOD change measured and kept (`7575f95`):** oracle near bubble (20 m / 8 m buried) and 2 s `treeAsked` TTL.
+
+**Measured:**
+- `test-foret` 1920×1080 flyover, A-B-A-B: steady GPU **7.61–7.63 ms** (with) vs **7.66–7.70 ms** (without); atlas bricks
+  **21.0k vs 32.1k**; load 2.2–3.6 s vs 2.5–4.1 s; images the same (mean difference 0.95/255).
+- `test-lacs` 5 s simulated: 70 tiles, 19.5 m³, sim **92 ms**; water pass **0.08 ms**. Before the probe fix the lakes flooded
+  48,284 tiles (2.2 M m³, the ground read at the origin).
+- `test-riviere` 60 s simulated from its source: 59 tiles, 14.9 m³ in 572 ms; sea pass **0.10–0.43 ms**.
+
+**Not Reproduced / Left:**
+- No shadow grid found at the views tried on `test-riviere`: the long straight lines there are creases of the relief itself (planar
+  facets in the normals view), the dark dashes run along them; to compare against the oracle at Yohan's own camera.
+- Lakes are filled columns (simulated), not the oracle's basins (implicit volume + outlets); `test-riviere` has no `water.rivers`,
+  its river fills from its upstream source over minutes, as in the oracle.
+- Joints whose child is a rigid body (the robot arm and doors of `test-machines`): Rapier joints with motors not built.
+- Weather (state, fronts, clouds, rain, lightning), wakes and hull cut-outs of the water, splashes.
+
+**Verification Gate:** `cargo test --workspace` **59/59** (58 + the machines oracle test), `tp-bench shaders --naga-only` **53/53**.
