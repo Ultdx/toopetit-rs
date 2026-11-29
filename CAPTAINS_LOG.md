@@ -492,20 +492,26 @@ the world and the renderer had none of its objects); a surface-only stand-in vox
   3 roots and yaws **the oracle's to the bit** (54 cases of 11 parts, 0 difference: V8's sine and cosine agreed with Rust's here).
 - **Scene actors** (`tp-world/src/model_actors.rs`, `advance`'s animated path): parts carried (their KINEMATIC bodies dropped: the oracle's
   parts have no collider), a path walked on a walker body at its pace, turned toward its way 360° a second at most, the clip's time at
-  `pace / 1.4` (or the clip's own pace when its walk was taken off). Stepped without bodies (`bodies: false`, the oracle's world without
-  physics), test-modeles' three actors over 240 steps are the oracle's: roots within 1.1e-13, part poses within 1.8e-15. On bodies, the
-  runner keeps its pace (13.9 m in 4 s at 3.5 m/s), the walker 4.1 m at 1.4 (its square of 3 × 2 m: a corner every 2 or 3 m; not
-  compared with the oracle with physics). `tp-bench gpu --scenes=test-modeles --sim=2`: the three humanoids posed mid-stride, mid-run
-  and idle, the textured statue, their shadows. The old `voxelize_glb_bytes` and the `gltf` crate removed.
+  `pace / 1.4` (or the clip's own pace when its walk was taken off), the body made 5 cm over its feet (`actorBody`). Stepped without
+  bodies (`bodies: false`, the oracle's world without physics), test-modeles' three actors over 240 steps are the oracle's: roots within
+  1.1e-13, part poses within 1.8e-15. On bodies, against the oracle with physics (`tools/oracle/dump_walk_physics.mjs`, 480 steps): the
+  runner's root the oracle's to the centimetre at every 30 steps; **the walker walks into the statue** (its second leg crosses it) and
+  stops there in both, the port's 7 cm short of the oracle's ((1.50, −0.25) against (1.46, −0.32), yaw 180 against 177), identical before
+  the contact: **the walker's rays against a static object differ from the oracle's**, found here and not chased. `tp-bench gpu
+  --scenes=test-modeles --sim=2`: the three humanoids posed mid-stride, mid-run and idle, the textured statue, their shadows; without a
+  world, an actor's parts at its clip's first pose (`build_scene_objects`, as the oracle's actors place them). Every scene of the
+  oracle's index and the game's `demo` and `demo-charge` load and build as before (test-modeles now builds: 35 objects). The old
+  `voxelize_glb_bytes` and the `gltf` crate removed; the scripts that wrote the goldens in `tools/oracle/`.
 - Not done: FBX (`fbx.ts`: the game's Mixamo characters; its scenes' FBX models are left out with their actors, bake them with the
   oracle's `scripts/bake-model.mjs` meanwhile), JPEG as libjpeg decodes it (the `image` crate's decoder), the bake's masks; a model
-  actor's ragdoll, cuts, seats, commands (`actor/v1`), fades between clips, the far actors posed one step in four; Snowxel's scenes want
-  its own matters (its setup module). `charge` (half load 23.7×, full 18.3×), `collapse`, `crash`, `water` PASS.
+  actor's ragdoll, cuts, seats, commands (`actor/v1`), fades between clips, the far actors posed one step in four; its parts carry no
+  body, so the world's raycast and the tools do not hit them (the oracle picks through each object's voxels); Snowxel's scenes want its
+  own matters (its setup module); `tp-app` not run on a scene with models. `charge` (half load 23.7×, full 18.3×), `collapse`, `crash`, `water` PASS.
 
 **Left:** blasts and digs cheaper (a 2 m blast 289 ms, a 0.4 m dig 8–10 ms: a game's pickaxe; the oracle carves its craters by
 bricks in its workers), shallow columns for vehicles, grains, prints and furrows over a column's top still clipped, lightning
 (flashes, bolts, strikes), the world's own weather (still the preset model: rain into the water), FBX models and a model actor's
-ragdoll and commands, a game's own matters, the slow loads above.
+ragdoll, commands and picking, the walker against static objects (7 cm from the oracle's), a game's own matters, the slow loads above.
 
 **Verification Gate:** `cargo test --workspace --release` **81/81** (oracle tests included: machines, rigid joints, weather,
 terrain rest, terrain edits, terrain growth, column extents, column pool and copies, models, poses, scene actors), `wasm32` core check (with `tp-physics` and
