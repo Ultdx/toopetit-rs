@@ -147,7 +147,7 @@ pub enum MotionKind {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MotionSpec {
-    #[serde(default)]
+    #[serde(default, rename = "type")]
     pub kind: MotionKind,
     #[serde(default)]
     pub pivot: Option<[f64; 3]>,
@@ -177,6 +177,7 @@ pub enum MotorMode {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MotorSpec {
     #[serde(default)]
     pub mode: MotorMode,
@@ -266,12 +267,77 @@ pub fn clamp_aim(spec: &JointSpec, q: DQuat) -> DQuat {
     }
 }
 
-/// Active kinematic drive tracking one `KINEMATIC` object's pose & velocity.
+/// A joint of a scene as written (`kinematics.ts:JointSpec`): between object `a` (absent: the world) and object `b`, its
+/// `pivot` and `axis` in a's frame (metres from its corner), `limits` (degrees or metres), `position` (its coordinate at the
+/// start), its motor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneJointSpec {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: JointKind,
+    #[serde(default)]
+    pub a: Option<String>,
+    pub b: String,
+    #[serde(default)]
+    pub pivot: Option<[f64; 3]>,
+    #[serde(default)]
+    pub axis: Option<[f64; 3]>,
+    #[serde(default)]
+    pub limits: Option<[f64; 2]>,
+    #[serde(default)]
+    pub position: Option<f64>,
+    #[serde(default)]
+    pub motor: Option<MotorSpec>,
+    #[serde(default)]
+    pub collide: Option<bool>,
+}
+
+/// A joint whose child is kinematic (`kinematics.ts:Joint`, `kinematic` true): its coordinate `q` (radians or metres)
+/// moved exactly by its motor, within its limits.
+#[derive(Debug, Clone)]
+pub struct KinematicJoint {
+    pub spec: SceneJointSpec,
+    pub slide: bool,
+    pub unit: f64,
+    pub q: f64,
+    pub tau: f64,
+}
+
+impl KinematicJoint {
+    pub fn new(spec: SceneJointSpec) -> Self {
+        let slide = spec.kind == JointKind::Prismatic;
+        let unit = if slide { 1.0 } else { DEG };
+        let q = spec.position.unwrap_or(0.0) * unit;
+        Self { spec, slide, unit, q, tau: 0.0 }
+    }
+
+    /// A position motor's goal now (its target, or its keys at its time).
+    fn goal(&self, m: &MotorSpec) -> f64 {
+        let v = match m.keys {
+            Some(ref keys) if !keys.is_empty() => eval_profile(
+                &ProfileSpec { keys: Some(keys.clone()), repeat: m.repeat, ..Default::default() },
+                self.tau,
+            ),
+            _ => m.target.unwrap_or(0.0),
+        };
+        v * self.unit
+    }
+}
+
+/// Active kinematic drive tracking one `KINEMATIC` object's pose & velocity (`kinematics.ts:Drive`): its own motion, or
+/// the joint that carries it (`joint`, an index into [`Machines::kinematic_joints`]), in the frame of `parent`.
 #[derive(Debug, Clone)]
 pub struct KinematicDrive {
     pub object: ObjectId,
     pub parent: Option<ObjectId>,
+    /// Its rest pose (its pose after the scene's placements).
     pub rest_local: TransformPose,
+    /// Its parent's rest pose (relative frames: the drive is placed as it was relative to its parent at rest).
+    pub parent_rest: TransformPose,
+    /// Its centre in its own frame (metres): a motion's pivot by default.
+    pub centre: DVec3,
+    pub joint: Option<usize>,
     pub motion: Option<MotionSpec>,
     pub pose: TransformPose,
     pub velocity: DVec3,
@@ -298,6 +364,7 @@ pub struct Machines {
     pub drives: Vec<KinematicDrive>,
     pub by_object: FxHashMap<ObjectId, usize>,
     pub dynamic_joints: Vec<DynamicJoint>,
+    pub kinematic_joints: Vec<KinematicJoint>,
     pub tick: u64,
 }
 
@@ -320,41 +387,101 @@ impl Machines {
         self.dynamic_joints.retain(|j| j.spec.a != Some(obj) && j.spec.b != obj);
     }
 
-    /// Advance all kinematic drives by `dt` (computing exact world poses, linear & angular velocities).
-    pub fn advance(&mut self, dt: f64, parent_poses: &FxHashMap<ObjectId, TransformPose>) {
-        let n = self.drives.len();
-        let mut computed: FxHashMap<ObjectId, TransformPose> = parent_poses.clone();
+    /// Order the drives parents first (a ring in the frame of the ring around it is placed once that one is).
+    pub fn sort_drives(&mut self) {
+        let parent_of: FxHashMap<ObjectId, Option<ObjectId>> =
+            self.drives.iter().map(|d| (d.object, d.parent)).collect();
+        let depth = |mut id: Option<ObjectId>| {
+            let mut n = 0usize;
+            while let Some(p) = id {
+                match parent_of.get(&p) {
+                    Some(&up) if n <= parent_of.len() => {
+                        n += 1;
+                        id = up;
+                    }
+                    _ => break,
+                }
+            }
+            n
+        };
+        let mut keyed: Vec<(usize, KinematicDrive)> =
+            self.drives.drain(..).map(|d| (depth(d.parent), d)).collect();
+        keyed.sort_by_key(|(k, _)| *k);
+        self.drives = keyed.into_iter().map(|(_, d)| d).collect();
+        self.by_object = self.drives.iter().enumerate().map(|(i, d)| (d.object, i)).collect();
+    }
 
+    /// One step of `dt` seconds (`kinematics.ts:advance`): the kinematic joints' coordinates advance by their motors, then
+    /// every drive is placed, parents first: its parent's pose, the joint's move, its rest relative to its parent's; or its
+    /// base and its motion's move. `parent_poses`: the objects' poses (a parent that is not a drive).
+    pub fn advance(&mut self, dt: f64, parent_poses: &FxHashMap<ObjectId, TransformPose>) {
+        self.tick += 1;
+        for j in &mut self.kinematic_joints {
+            let Some(m) = j.spec.motor.clone() else {
+                continue;
+            };
+            j.tau += dt;
+            if m.mode == MotorMode::Velocity {
+                j.q += m.target.unwrap_or(0.0) * j.unit * dt;
+            } else {
+                // (the most it moves per second: 90 deg/s or 0.5 m/s by default)
+                let goal = j.goal(&m);
+                let step = m.speed.unwrap_or(if j.slide { 0.5 } else { 90.0 }) * j.unit * dt;
+                j.q += (goal - j.q).clamp(-step, step);
+            }
+            if let Some([lo, hi]) = j.spec.limits {
+                j.q = j.q.clamp(lo * j.unit, hi * j.unit);
+            }
+        }
+
+        let n = self.drives.len();
+        let mut computed: FxHashMap<ObjectId, TransformPose> = FxHashMap::default();
         for i in 0..n {
             let prev = self.drives[i].pose;
             self.drives[i].time += dt;
-            let base = self.drives[i]
+            let d = &self.drives[i];
+            let parent = d
                 .parent
-                .and_then(|pid| computed.get(&pid).copied())
+                .and_then(|pid| computed.get(&pid).or_else(|| parent_poses.get(&pid)).copied())
                 .unwrap_or(TransformPose::IDENTITY);
-
-            let local = if let Some(ref m) = self.drives[i].motion {
-                let v = eval_profile(&m.profile, self.drives[i].time);
-                let slide = m.kind == MotionKind::Translate;
-                let pivot = DVec3::from_array(m.pivot.unwrap_or([0.0, 0.0, 0.0]));
-                let axis = DVec3::from_array(m.axis.unwrap_or([0.0, 1.0, 0.0]));
-                let disp = if slide { v } else { v * DEG };
-                self.drives[i].rest_local.compose(move_of(slide, pivot, axis, disp))
+            let next = if let Some(ji) = d.joint {
+                let j = &self.kinematic_joints[ji];
+                let pivot = DVec3::from_array(j.spec.pivot.unwrap_or([0.0; 3]));
+                let axis = DVec3::from_array(j.spec.axis.unwrap_or([0.0, 1.0, 0.0]));
+                parent
+                    .compose(move_of(j.slide, pivot, axis, j.q))
+                    .compose(d.parent_rest.inverse().compose(d.rest_local))
             } else {
-                self.drives[i].rest_local
+                let base = if d.parent.is_none() {
+                    d.rest_local
+                } else {
+                    parent.compose(d.parent_rest.inverse()).compose(d.rest_local)
+                };
+                match d.motion {
+                    Some(ref m) => {
+                        let slide = m.kind == MotionKind::Translate;
+                        let pivot = m.pivot.map_or(d.centre, DVec3::from_array);
+                        let axis = DVec3::from_array(m.axis.unwrap_or([0.0, 1.0, 0.0]));
+                        let v = eval_profile(&m.profile, d.time) * if slide { 1.0 } else { DEG };
+                        base.compose(move_of(slide, pivot, axis, v))
+                    }
+                    None => base,
+                }
             };
 
-            let next = base.compose(local);
             let dp = next.p - prev.p;
-            let dq = next.q * prev.q.conjugate();
+            let mut dq = next.q * prev.q.conjugate();
+            if dq.w < 0.0 {
+                dq = -dq;
+            }
             let (ax, ang) = dq.to_axis_angle();
             let inv_dt = if dt > 1e-9 { 1.0 / dt } else { 0.0 };
-
-            self.drives[i].pose = next;
-            self.drives[i].velocity = dp * inv_dt;
-            self.drives[i].angular_velocity = ax * (ang * inv_dt);
-            self.drives[i].moving = dp.length_squared() > 1e-12 || ang.abs() > 1e-9;
-            computed.insert(self.drives[i].object, next);
+            let drv = &mut self.drives[i];
+            drv.moving = next.p != prev.p || next.q != prev.q;
+            drv.pose = next;
+            drv.velocity = dp * inv_dt;
+            drv.angular_velocity = if ang.abs() > 1e-12 { ax * (ang * inv_dt) } else { DVec3::ZERO };
+            computed.insert(drv.object, next);
         }
 
         // Advance motorized joint goals.
@@ -439,6 +566,9 @@ mod tests {
             object: arm_id,
             parent: None,
             rest_local: TransformPose::IDENTITY,
+            parent_rest: TransformPose::IDENTITY,
+            centre: DVec3::ZERO,
+            joint: None,
             motion: Some(MotionSpec {
                 kind: MotionKind::Rotate,
                 pivot: Some([0.0, 0.0, 0.0]),

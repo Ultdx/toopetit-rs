@@ -216,6 +216,7 @@ impl VoxelWorld {
         world.physics = PhysicsEngine::new(world.focus);
 
         // Materialize and insert scene objects via `tp_scene::build_scene_objects`.
+        let mut ids: FxHashMap<String, ObjectId> = FxHashMap::default();
         if let Ok(built_list) = build_scene_objects(loaded) {
             for mut built in built_list {
                 let mode = match built.mode {
@@ -229,6 +230,7 @@ impl VoxelWorld {
                 let vol = built.materialize().clone();
                 let solid_count = vol.solid_count;
                 let oid = world.add_object(built.id.clone(), mode, vol, pos, rot);
+                ids.insert(built.id.clone(), oid);
                 if mode == Mode::Static && solid_count >= 16_384 {
                     world.enable_structure(oid);
                 }
@@ -239,7 +241,76 @@ impl VoxelWorld {
         world.terrain.stream_around(world.focus, 0, 64);
         world.refresh_statics();
         world.setup_water(loaded);
+        world.setup_machines(loaded, &ids);
         world
+    }
+
+    /// The scene's machines (`kinematics.ts:Machines` constructor, built after the placements): an object's own motion
+    /// (KINEMATIC), and the joints whose child is kinematic, moved exactly by their motors; rest poses are the objects'
+    /// poses now. Joints whose child is a rigid body (driven by Rapier) are not built yet.
+    fn setup_machines(&mut self, loaded: &LoadedScene, ids: &FxHashMap<String, ObjectId>) {
+        use tp_physics::{KinematicDrive, KinematicJoint, MotionSpec, SceneJointSpec};
+        let pose_of = |w: &Self, id: Option<ObjectId>| {
+            id.and_then(|o| w.objects.get(o))
+                .map_or(TransformPose::IDENTITY, |o| TransformPose { p: o.position, q: o.rotation })
+        };
+        let drive = |w: &Self, object: ObjectId, parent: Option<ObjectId>, joint: Option<usize>, motion: Option<MotionSpec>| {
+            let rest = pose_of(w, Some(object));
+            let centre = w.objects.get(object).map_or(DVec3::ZERO, |o| {
+                let d = o.volume.dims;
+                DVec3::new(d.x as f64, d.y as f64, d.z as f64) * (VOXEL_SIZE_M * 0.5)
+            });
+            KinematicDrive {
+                object,
+                parent,
+                rest_local: rest,
+                parent_rest: pose_of(w, parent),
+                centre,
+                joint,
+                motion,
+                pose: rest,
+                velocity: DVec3::ZERO,
+                angular_velocity: DVec3::ZERO,
+                moving: false,
+                time: 0.0,
+            }
+        };
+        let mut rigid_joints = 0usize;
+        for value in loaded.description.joints.iter().flatten() {
+            let Ok(spec) = serde_json::from_value::<SceneJointSpec>(value.clone()) else {
+                continue;
+            };
+            let Some(&b) = ids.get(&spec.b) else {
+                continue;
+            };
+            if self.objects.get(b).map(|o| o.mode) != Some(Mode::Kinematic) {
+                rigid_joints += 1;
+                continue;
+            }
+            let a = spec.a.as_ref().and_then(|a| ids.get(a).copied());
+            let index = self.machines.kinematic_joints.len();
+            self.machines.kinematic_joints.push(KinematicJoint::new(spec));
+            let d = drive(self, b, a, Some(index), None);
+            self.machines.add_drive(d);
+        }
+        for o in &loaded.description.objects {
+            let (Some(motion), Some(&oid)) = (o.motion.as_ref(), ids.get(&o.id)) else {
+                continue;
+            };
+            if self.machines.by_object.contains_key(&oid) {
+                continue;
+            }
+            let Ok(m) = serde_json::from_value::<MotionSpec>(motion.clone()) else {
+                continue;
+            };
+            let parent = m.parent.as_ref().and_then(|p| ids.get(p).copied());
+            let d = drive(self, oid, parent, None, Some(m));
+            self.machines.add_drive(d);
+        }
+        self.machines.sort_drives();
+        if rigid_joints > 0 {
+            eprintln!("note: {rigid_joints} joint(s) with a rigid child are not built yet (Rapier joints with motors)");
+        }
     }
 
     /// The scene's water (`water-thread.ts:setup`): the sea (a reservoir without end at its level, where its map reaches),
@@ -1644,9 +1715,14 @@ impl VoxelWorld {
                     if let Some(h) = obj.body {
                         if let Some(rb) = self.physics.bodies.get_mut(h) {
                             let rp = self.physics.origin.world_to_rapier(drv.pose.p);
-                            rb.set_next_kinematic_translation(rp);
+                            let q = drv.pose.q;
+                            rb.set_next_kinematic_position(rapier3d::prelude::Pose::from_parts(
+                                rp,
+                                rapier3d::prelude::Rotation::from_xyzw(q.x as f32, q.y as f32, q.z as f32, q.w as f32),
+                            ));
                         }
                     }
+                    // (a moved object: its pose drawn, its revision untouched: a motion never rebuilds a volume)
                 }
             }
         }

@@ -321,6 +321,13 @@ pub fn sync_water(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut Vo
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
     }
+    // (the machines and every moving body: their poses drawn)
+    for obj in world.objects.values() {
+        if obj.mode != tp_world::Mode::Static {
+            let q = obj.rotation;
+            renderer.sync_object_pose(&obj.name, obj.position.to_array(), [q.x, q.y, q.z, q.w]);
+        }
+    }
     for lava in [false, true] {
         loop {
             let tiles = world.take_water_draws(lava, 4096);
