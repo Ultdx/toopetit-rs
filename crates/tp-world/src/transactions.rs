@@ -89,6 +89,26 @@ pub struct TransactionLog {
 }
 
 impl TransactionLog {
+    /// Column `(cx, cz)` grew: its bricks moved up by `layers` (their deltas follow them), and a strict undo still holds where it
+    /// held before the growth (its cells did not change).
+    pub fn shift_column(&mut self, cx: i32, cz: i32, layers: u32, revision_before: u64, revision_after: u64) {
+        let stacks = self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut());
+        for entry in stacks {
+            for d in &mut entry.deltas {
+                if d.target != TargetVolume::Column(cx, cz) {
+                    continue;
+                }
+                if layers > 0 {
+                    let [x, y, z] = d.key.coords();
+                    d.key = BrickKey::new(x, y + layers, z);
+                }
+                if d.expected_revision_after == revision_before {
+                    d.expected_revision_after = revision_after;
+                }
+            }
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             undo_stack: VecDeque::new(),

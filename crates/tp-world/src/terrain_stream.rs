@@ -12,6 +12,19 @@ use tp_voxel::{BrickKey, ColumnDirectory, NodeContent, Palette, SparseVolume, VO
 
 pub const COL_SIDE: i32 = 64;
 pub const COL_SIZE_M: f64 = (COL_SIDE as f64) * VOXEL_SIZE_M; // 0.64 m
+/// A column grows by blocks of 64 voxels (`terrain.ts:fit`), at most this tall (its bricks' keys hold 1,024 layers).
+pub const COL_BLOCK: i32 = 64;
+pub const MAX_COLUMN: i32 = 16384 - COL_BLOCK;
+
+/// A column grown in place (`TerrainStream::fit`): its key, the brick layers it gained under its old base (its own bricks moved up
+/// by as many), and its revision before and after.
+#[derive(Debug, Clone, Copy)]
+pub struct GrownColumn {
+    pub key: (i32, i32),
+    pub layers_below: u32,
+    pub revision_before: u64,
+    pub revision_after: u64,
+}
 
 /// Recorded explosion/impact crater applied both to loaded columns and future streamed columns.
 #[derive(Debug, Clone, Copy)]
@@ -414,6 +427,128 @@ impl TerrainStream {
             }
         }
         removed
+    }
+
+    /// Columns grow where a command reaches (`terrain.ts:fit`): a removal keeps at least a block of matter under its deepest
+    /// cell, an addition near the top gains a block of air over it; never under the terrain's floor (`blocks.below` under its
+    /// origin), at most `MAX_COLUMN` tall. `lo`, `hi`: the command's box (world metres). Columns not loaded are loaded first.
+    /// Returns the columns grown (their transactions' bricks move with them).
+    pub fn fit(&mut self, lo: DVec3, hi: DVec3, up: bool, tick: u64) -> Vec<GrownColumn> {
+        let mut out = Vec::new();
+        let Some(cfg) = self.gen_cfg.as_ref() else { return out };
+        // (a column is not dug under its floor: the relief is cut at the terrain's origin, nothing under it but this)
+        let below = cfg.spec.blocks.as_ref().and_then(|b| b.below).unwrap_or(0).max(0);
+        let floor = -((below + COL_BLOCK - 1) / COL_BLOCK * COL_BLOCK);
+        let (cx0, cz0) = self.col_coords(lo.x, lo.z);
+        let (cx1, cz1) = self.col_coords(hi.x, hi.z);
+        for cz in cz0..=cz1 {
+            for cx in cx0..=cx1 {
+                let col = self.ensure_column(cx, cz, tick);
+                let base = col.y_min_cm;
+                let ny = col.volume.dims.y;
+                let oy = col.world_origin().y;
+                let ly_lo = ((lo.y - oy) / VOXEL_SIZE_M).floor() as i32;
+                let ly_hi = ((hi.y - oy) / VOXEL_SIZE_M).ceil() as i32;
+                let mut new_lo = base;
+                let mut new_hi = base + ny;
+                if ly_lo < COL_BLOCK {
+                    let gained = (COL_BLOCK - ly_lo + COL_BLOCK - 1) / COL_BLOCK * COL_BLOCK;
+                    new_lo = (base - gained).max(floor.min(base));
+                }
+                if up && ly_hi > ny - 16 {
+                    new_hi = base + (ly_hi + 16 + COL_BLOCK - 1) / COL_BLOCK * COL_BLOCK;
+                }
+                if new_hi - new_lo > MAX_COLUMN {
+                    if up {
+                        new_hi = new_lo + MAX_COLUMN;
+                    } else {
+                        new_lo = new_hi - MAX_COLUMN;
+                    }
+                }
+                if new_lo > base || new_hi < base + ny || (new_lo == base && new_hi == base + ny) {
+                    continue;
+                }
+                let revision_before = col.revision;
+                if let Some(c) = self.reshape((cx, cz), new_lo, new_hi - new_lo, tick) {
+                    out.push(GrownColumn {
+                        key: (cx, cz),
+                        layers_below: ((base - new_lo) / 16) as u32,
+                        revision_before,
+                        revision_after: c,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Column `key` over `[base, base + height)` voxels in place (`terrain.ts:reshape`, `regrown`): the layers it gains generated
+    /// and carved by the craters already made, its own bricks (edits included) kept as they are, moved up by the layers gained
+    /// under it, and so are the bricks noted for the renderer. Returns its new revision.
+    fn reshape(&mut self, key: (i32, i32), base: i32, height: i32, tick: u64) -> Option<u64> {
+        let cfg = self.gen_cfg.as_ref()?;
+        let mut job = TerrainChunkJob::new(cfg.spec.clone(), cfg.seed, cfg.prefabs.clone(), (*self.palette).clone());
+        let origin = self.origin;
+        let craters = &self.craters;
+        let col = self.columns.get_mut(&key)?;
+        let (cx, cz) = key;
+        let old_base = col.y_min_cm;
+        let old_top = old_base + col.volume.dims.y;
+        let d = ((old_base - base) / 16) as u32;
+        // (a part generated, carved by the craters made so far: as the whole column is at its generation)
+        let mut part = |y0: i32, h: i32| -> Option<SparseVolume> {
+            let vol = job.generate_column(cx, cz, y0, h).ok()?;
+            let mut tmp = TerrainColumn {
+                id: ObjectId::default(),
+                cx,
+                cz,
+                y_min_cm: y0,
+                origin,
+                volume: Arc::new(vol),
+                edited: false,
+                revision: 1,
+                last_touch_tick: tick,
+                written: FxHashSet::default(),
+            };
+            for cr in craters {
+                apply_crater_to_column(&mut tmp, cr);
+            }
+            Arc::try_unwrap(tmp.volume).ok()
+        };
+        let mut v = SparseVolume::new(IVec3::new(COL_SIDE, height, COL_SIDE));
+        let copy = |from: &SparseVolume, dy: u32, v: &mut SparseVolume| {
+            for (k, b) in &from.bricks {
+                let [x, y, z] = k.coords();
+                let n = from.brick_count_ref(*k);
+                v.insert_brick(BrickKey::new(x, y + dy, z), b.clone(), n);
+            }
+            for (k, &m) in &from.uniform {
+                let [x, y, z] = k.coords();
+                v.set_uniform(BrickKey::new(x, y + dy, z), m);
+            }
+        };
+        if base < old_base {
+            copy(&part(base, old_base - base)?, 0, &mut v);
+        }
+        if base + height > old_top {
+            copy(&part(old_top, base + height - old_top)?, ((old_top - base) / 16) as u32, &mut v);
+        }
+        copy(&col.volume, d, &mut v);
+        // (the gained layers are generated, nothing to draw again; the bricks written and not taken yet follow the column)
+        v.dirty.clear();
+        let shift = |k: &BrickKey| {
+            let [x, y, z] = k.coords();
+            BrickKey::new(x, y + d, z)
+        };
+        v.dirty.extend(col.volume.dirty.iter().map(shift));
+        col.written = col.written.iter().map(shift).collect();
+        col.y_min_cm = base;
+        col.volume = Arc::new(v);
+        col.revision = col.revision.wrapping_add(1);
+        let revision = col.revision;
+        self.dirty_columns.insert(key);
+        self.static_dirty = true;
+        Some(revision)
     }
 
     /// Column `key` was written: its volume's new bricks noted for the renderer, the column for the rules.

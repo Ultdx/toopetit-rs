@@ -1149,7 +1149,12 @@ impl VoxelWorld {
             }
         }
 
-        // 2. Edit overlapping terrain columns.
+        // 2. Edit overlapping terrain columns, grown first where the command reaches under their base or over their top
+        // (`terrain.ts:fit`: a block of matter under its deepest cell, of air over an addition).
+        let up = matches!(op, ModifyOp::Add | ModifyOp::Replace);
+        for g in self.terrain.fit(wlo, whi, up, self.tick) {
+            self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
+        }
         let (cx0, cz0) = self.terrain.col_coords(wlo.x, wlo.z);
         let (cx1, cz1) = self.terrain.col_coords(whi.x, whi.z);
         for cz in cz0..=cz1 {
@@ -1283,7 +1288,17 @@ impl VoxelWorld {
             ..Default::default()
         };
 
-        // 1. Carve persistent irregular bowl crater into terrain columns.
+        // 1. Carve persistent irregular bowl crater into terrain columns, grown first under its floor.
+        let depth = radius_m * 0.62;
+        let reach = radius_m * 1.25 + 0.5;
+        for g in self.terrain.fit(
+            center - DVec3::new(reach, depth + 0.02, reach),
+            center + DVec3::new(reach, radius_m, reach),
+            false,
+            self.tick,
+        ) {
+            self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
+        }
         report.terrain_cells_removed = self.terrain.apply_crater(
             CraterRecord {
                 center,

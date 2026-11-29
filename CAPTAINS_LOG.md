@@ -396,10 +396,22 @@ Not done: the port's world has no scattered objects (trees, rocks, plants are st
 through one cuts its drawing and a plant can stay over a crater; an edited brick comes from the CPU column generator, next to
 GPU-generated ones (`gen-parity` differences at its border, none seen).
 
-**Left:** columns that grow down and up (`fit`: mining, tunnels, tall builds), column generation out of the step (`test-paysage`),
+**Columns grow where a command reaches (`terrain.ts:fit`, `reshape`, `regrown`):** a removal keeps a block (64 voxels) of matter
+under its deepest cell, an addition near the top gains a block of air over it, never under the terrain's floor (`blocks.below`
+under its origin: 0 by default, as the oracle's; 40.96 m in the game's `monde`), at most `MAX_COLUMN` (16,320) tall. Done in place
+by `TerrainStream::fit` before a `modify-volume` (dig, build) and an explosion: the gained layers generated and carved by the craters
+already made, the column's own bricks (edits included) moved up by the layers gained under it, and with them the bricks noted for
+the renderer and the bricks of its transactions (`TransactionLog::shift_column`; a strict undo still holds where it held, its
+expected revision moved on). Tests `tp-world/tests/terrain_growth.rs` (`mountains`): ten digs of 0.4 m at the floor the last left
+go 3.5 m down and more (the column held 1.3 m), a block added 2 m over the ground is kept (it was clipped: lost), an undo after the
+column grew restores its cells where they were. A dig of 0.4 m costs 8–10 ms, 10–13 ms when it grows columns (their gained layers
+generated in the command); `charge`, `collapse`, `water` PASS (half load 21.4×, full 16.9×). Under the floor (`dunes`: 1.2 m under
+its relief, its origin) a dig still stops, as in the oracle.
+
+**Left:** column generation out of the step (`test-paysage`), digs cheaper (8–10 ms a 0.4 m dig, a game's pickaxe),
 lightning (flashes,
 bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads above.
 
-**Verification Gate:** `cargo test --workspace --release` **67/67** (oracle tests included: machines, rigid joints, weather,
-terrain rest, terrain edits), `wasm32` core check (with `tp-physics` and `tp-world`) clean,
+**Verification Gate:** `cargo test --workspace --release` **69/69** (oracle tests included: machines, rigid joints, weather,
+terrain rest, terrain edits, terrain growth), `wasm32` core check (with `tp-physics` and `tp-world`) clean,
 `tp-bench shaders --naga-only` **53/53**, `cargo check --workspace --all-targets` 0 warnings.

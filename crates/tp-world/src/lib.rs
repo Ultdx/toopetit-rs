@@ -30,7 +30,8 @@ pub use object::{Mode, ObjectAnchor, ObjectLight, VoxelObject};
 pub use queries::{WorldHitTarget, WorldRayHit, find_spawn, raycast_world};
 pub use rules::{GameAction, NoopRules, RenderObjectPose, RenderSnapshot, RuleView, StepRules};
 pub use terrain_stream::{
-    COL_SIDE, COL_SIZE_M, CraterRecord, TerrainColumn, TerrainGenConfig, TerrainStream,
+    COL_BLOCK, COL_SIDE, COL_SIZE_M, CraterRecord, GrownColumn, MAX_COLUMN, TerrainColumn, TerrainGenConfig,
+    TerrainStream,
 };
 pub use transactions::{
     BrickDelta, BrickState, MAX_LOG_BYTES, MAX_TRANSACTIONS, TargetVolume, TransactionEntry,
