@@ -15,6 +15,7 @@ pub mod surfaces;
 pub mod terrain_gen;
 pub mod timer;
 pub mod tree_lod;
+pub mod water;
 
 pub use atlas::{
     ATLAS_HEIGHT, BrickAtlas, BrickFormat, INITIAL_ATLAS_LAYERS, MAX_ATLAS_LAYERS, ROW_BITS,
@@ -39,6 +40,7 @@ pub use terrain_gen::{
     GpuTerrainGen, GpuVariant, NODE_NORMAL_BYTES, REC_BYTES, REC_WORDS, VARIANT_BRICK_WORDS,
 };
 pub use timer::{FrameTimings, MAX_TIMED_PASSES, PassTimer, PassTiming};
+pub use water::{SeaMapData, TILE_FLOATS, ViewCamera, WATER_FLOATS, WaterPassGpu};
 pub use tree_lod::{
     BrickGpuJob, DEFAULT_DETAIL_RAD, RenderTreeLod, TREE_ASKED_WORDS, TerrainRuntime, want_key,
 };

@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 use glam::DVec3;
 use tp_physics::ObjectId;
 use tp_render::{
-    Camera, GpuContext, HotReloader, ReloadEvent, RenderStats, ShaderLibrary, VoxelRenderer,
+    Camera, GpuContext, HotReloader, ReloadEvent, RenderStats, SeaMapData, ShaderLibrary,
+    VoxelRenderer,
 };
 use tp_scene::{FsAssetSource, list_scenes, load_scene};
 use tp_world::{
@@ -159,7 +160,8 @@ impl ActiveApp {
             .map_err(|e| format!("renderer.load_scene failed: {e}"))?;
         let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 32);
 
-        let world = VoxelWorld::from_loaded_scene(&loaded);
+        let mut world = VoxelWorld::from_loaded_scene(&loaded);
+        sync_water(&ctx, &mut renderer, &mut world, true);
         let synced_revisions: HashMap<ObjectId, (String, u64)> = world
             .objects
             .iter()
@@ -230,6 +232,7 @@ impl ActiveApp {
                     self.camera = cam;
                     self.default_camera = cam;
                     self.world = VoxelWorld::from_loaded_scene(&loaded);
+                    sync_water(&self.ctx, &mut self.renderer, &mut self.world, true);
                     self.synced_revisions = self
                         .world
                         .objects
@@ -443,6 +446,8 @@ impl ActiveApp {
             if substeps > 0 {
                 self.sync_world_to_renderer();
             }
+            // (the water's and lava's changed tiles, a bounded number a frame: a river changes hundreds at every step)
+            sync_water(&self.ctx, &mut self.renderer, &mut self.world, false);
         }
 
         let output = match self.surface.get_current_texture() {
@@ -714,4 +719,34 @@ fn main() {
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut runner = AppRunner { cfg, state: None };
     event_loop.run_app(&mut runner).expect("run event loop");
+}
+
+/// Hand the world's water to the renderer: the sea's map (`first`, a scene loaded), then the water and lava tiles
+/// changed since the last call (`first`: all of them; else at most 384 a layer, the rest at the next frame).
+fn sync_water(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut VoxelWorld, first: bool) {
+    if first {
+        let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
+            level: m.level,
+            x0: m.x0,
+            z0: m.z0,
+            cell: m.cell,
+            nx: m.nx as u32,
+            nz: m.nz as u32,
+            mask: &m.mask,
+            shore: &m.shore,
+        });
+        renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+    }
+    for lava in [false, true] {
+        loop {
+            let tiles = world.take_water_draws(lava, if first { 4096 } else { 384 });
+            if tiles.is_empty() {
+                break;
+            }
+            renderer.water.upload_tiles(&ctx.device, &ctx.queue, lava, &tiles);
+            if !first {
+                break;
+            }
+        }
+    }
 }

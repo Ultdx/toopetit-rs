@@ -7,8 +7,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use tp_render::{GpuContext, OffscreenTarget, ShaderLibrary, VoxelRenderer};
+use tp_render::{GpuContext, OffscreenTarget, SeaMapData, ShaderLibrary, VoxelRenderer};
 use tp_scene::{FsAssetSource, load_scene};
+use tp_world::{FIXED_DT, VoxelWorld};
 
 use crate::flag_value;
 
@@ -57,6 +58,8 @@ pub fn run(args: &[String]) -> ExitCode {
         .unwrap_or(0);
     let suffix = flag_value(args, "suffix").unwrap_or("");
     let fly = args.iter().any(|a| a == "--fly");
+    // (the world simulated that many seconds before the frames, then a step a frame: its water, lava and sea drawn)
+    let sim_s: f64 = flag_value(args, "sim").and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let eye_override: Option<[f64; 3]> = flag_value(args, "eye").and_then(|s| {
         let nums: Vec<f64> = s.split(',').filter_map(|p| p.trim().parse().ok()).collect();
         if nums.len() == 3 {
@@ -151,6 +154,25 @@ pub fn run(args: &[String]) -> ExitCode {
         if let Some(p) = pitch_override {
             cam.pitch = p;
         }
+        let mut world = (sim_s > 0.0).then(|| {
+            let t_sim = Instant::now();
+            let mut w = VoxelWorld::from_loaded_scene(&loaded);
+            w.focus = glam::DVec3::from_array(cam.eye);
+            for _ in 0..(sim_s * 60.0).round() as usize {
+                w.step(FIXED_DT);
+            }
+            println!(
+                "  Sim: {:.1} s in {:.0} ms | water {} tiles ({} awake, {:.1} m3) | lava {} tiles",
+                sim_s,
+                t_sim.elapsed().as_secs_f64() * 1000.0,
+                w.water.tiles.len(),
+                w.water.active.len(),
+                w.water.stats.amount_cells * w.water.config.cell.powi(3),
+                w.lava.tiles.len()
+            );
+            sync_water(&ctx, &mut renderer, &mut w, true);
+            w
+        });
         if let Err(e) = renderer.warm_up(&ctx, &cam, width, height, warm_rounds) {
             eprintln!("  FAILED warm_up '{scene_id}': {e}");
             failures += 1;
@@ -179,8 +201,13 @@ pub fn run(args: &[String]) -> ExitCode {
                 cam.eye[0] += fly_step[0];
                 cam.eye[2] += fly_step[2];
             }
+            if let Some(ref mut w) = world {
+                w.step(FIXED_DT);
+                sync_water(&ctx, &mut renderer, w, false);
+            }
             let t_frame = Instant::now();
-            match renderer.render_frame(&ctx, &cam, &target.view, width, height, f as f32 * 0.016) {
+            let frame_time = world.as_ref().map_or(f as f32 * 0.016, |w| w.time_s as f32);
+            match renderer.render_frame(&ctx, &cam, &target.view, width, height, frame_time) {
                 Ok(stats) => {
                     let frame_cpu_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
                     if f >= 2 {
@@ -276,5 +303,34 @@ pub fn run(args: &[String]) -> ExitCode {
     } else {
         eprintln!("\nGPU BENCHMARK FAILED ({failures} scene errors).");
         ExitCode::FAILURE
+    }
+}
+
+/// Hand the world's water to the renderer: the sea's map once (`first`), then the water and lava tiles changed.
+pub fn sync_water(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut VoxelWorld, first: bool) {
+    if first {
+        let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
+            level: m.level,
+            x0: m.x0,
+            z0: m.z0,
+            cell: m.cell,
+            nx: m.nx as u32,
+            nz: m.nz as u32,
+            mask: &m.mask,
+            shore: &m.shore,
+        });
+        renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+    }
+    for lava in [false, true] {
+        loop {
+            let tiles = world.take_water_draws(lava, 4096);
+            if tiles.is_empty() {
+                break;
+            }
+            renderer.water.upload_tiles(&ctx.device, &ctx.queue, lava, &tiles);
+            if !first {
+                break;
+            }
+        }
     }
 }

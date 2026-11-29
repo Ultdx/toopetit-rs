@@ -92,12 +92,11 @@ pub struct TerrainStream {
 impl TerrainStream {
     pub fn new(gen_cfg: Option<TerrainGenConfig>, palette: Arc<Palette>) -> Self {
         let job_ro = gen_cfg.as_ref().map(|c| {
-            Arc::new(TerrainChunkJob::new(
-                c.spec.clone(),
-                c.seed,
-                c.prefabs.clone(),
-                (*palette).clone(),
-            ))
+            let mut job = TerrainChunkJob::new(c.spec.clone(), c.seed, c.prefabs.clone(), (*palette).clone());
+            // (its height probe made once: without it every `height_at_world` is `None`, the water's ground and the
+            // columns' bases all at the terrain's origin)
+            let _ = job.warm_probe();
+            Arc::new(job)
         });
         Self {
             gen_cfg,
@@ -371,21 +370,30 @@ impl TerrainStream {
     }
 
     /// Query ground surface height in metres at world `(wx, wz)`.
+    /// Uses the fast analytic terrain heightfield for unedited columns (immune to stamped trees),
+    /// and scans voxel columns only when edited (craters, trenches, player digging).
     pub fn ground_height_m(&self, wx: f64, wz: f64) -> f64 {
         let (cx, cz) = Self::col_coords(wx, wz);
         if let Some(col) = self.columns.get(&(cx, cz)) {
-            let lx = ((wx / VOXEL_SIZE_M).floor() as i32 - cx * COL_SIDE).clamp(0, COL_SIDE - 1);
-            let lz = ((wz / VOXEL_SIZE_M).floor() as i32 - cz * COL_SIDE).clamp(0, COL_SIDE - 1);
-            let dims = col.volume.dims;
-            for y in (0..dims.y).rev() {
-                if col.volume.get(lx, y, lz) != 0 {
-                    return ((col.y_min_cm + y + 1) as f64) * VOXEL_SIZE_M;
+            if col.edited {
+                let lx = ((wx / VOXEL_SIZE_M).floor() as i32 - cx * COL_SIDE).clamp(0, COL_SIDE - 1);
+                let lz = ((wz / VOXEL_SIZE_M).floor() as i32 - cz * COL_SIDE).clamp(0, COL_SIDE - 1);
+                let dims = col.volume.dims;
+                for y in (0..dims.y).rev() {
+                    if col.volume.get(lx, y, lz) != 0 {
+                        return ((col.y_min_cm + y + 1) as f64) * VOXEL_SIZE_M;
+                    }
                 }
             }
         }
         if let Some(ref j) = self.job_ro {
             if let Some(h) = j.height_at_world(wx, wz) {
                 return h;
+            }
+            // (no relief over the terrain's origin: its floor, the relief is cut there; a sea floor under the origin is not
+            // the sea's level)
+            if let Some(ref cfg) = self.gen_cfg {
+                return cfg.spec.origin[1];
             }
         }
         0.0

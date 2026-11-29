@@ -185,6 +185,18 @@ impl Default for GpuParams {
         p.looks_on = [1.0, 1.0, 1.0, 0.0];
         p.grids = [6.0, 0.0, 0.0, 0.0];
         p.extras = [0.35, 1.0, 0.0, 0.35];
+        // (the weather's neutral values, `planner.ts:1514`: the sea's wind cos, sin, height; a front's shapes and
+        // shares with nothing in them; the snow's cover ramp)
+        p.sea_wind = [1.0, 0.0, 1.0, 0.0];
+        p.cloud_grid_at = [0.0, 0.0, 1.0, 0.0];
+        p.front_at = [1.0, 1.0, 1.0, 0.0];
+        p.front_shape = [0.0, 0.0, 1.0, 0.0];
+        p.front_extra = [0.0, 1.0, 0.0, 0.0];
+        p.front_rain = [0.0, 1.0, 0.0, 0.0];
+        p.front_cell = [0.0, 1.0, 0.0, 0.0];
+        p.front_tint = [1.0, 1.0, 1.0, 0.0];
+        p.flash_color = [0.0, 0.0, 0.0, 3000.0];
+        p.snow_cover = [0.0, 3.0, 1.0, 0.0];
         p
     }
 }

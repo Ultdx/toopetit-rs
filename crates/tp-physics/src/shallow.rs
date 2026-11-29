@@ -24,6 +24,20 @@ pub const FLOWING: f64 = 0.05;
 pub const STILL: f64 = 0.02;
 /// Tile side length in columns (`16×16` columns per tile).
 pub const TILE_SIDE: i32 = 16;
+/// Floats per water/lava column instance matching `water.wgsl` / `lava.wgsl` (`a0, a1, a2`).
+pub const WATER_FLOATS: usize = 12;
+/// Depth offset added by `build_tile_instances` for columns at the foot of a waterfall (`water.wgsl:356`).
+pub const WATER_FOOT: f32 = 100.0;
+/// Base ocean wind angle in radians (`waves.ts:SEA_WIND`).
+pub const SEA_WIND: f64 = 0.3;
+
+const FILM_M: f64 = 0.004;
+const DRAWN_M: f64 = 0.02;
+const FALL_M: f64 = 0.2;
+const FOOT_M: f64 = 0.15;
+const LIFT_M: f64 = 0.004;
+const SIDE_X: [i32; 4] = [1, -1, 0, 0];
+const SIDE_Z: [i32; 4] = [0, 0, 1, -1];
 
 /// One `16×16` column shallow-water tile.
 #[derive(Debug, Clone)]
@@ -46,6 +60,8 @@ pub struct WaterTile {
     pub soak: [f32; 256],
     /// True if any column in this tile currently has non-zero outflow flux.
     pub flowing: bool,
+    /// Sea columns (`shallow.ts` `SEA`): held at the sea's level after every step, drawn by the sea pass.
+    pub sea: [bool; 256],
 }
 
 impl WaterTile {
@@ -61,6 +77,7 @@ impl WaterTile {
             flows: FxHashMap::default(),
             soak: [0.0; 256],
             flowing: false,
+            sea: [false; 256],
         }
     }
 }
@@ -141,8 +158,13 @@ pub struct ShallowWater {
     pub active: FxHashSet<(i32, i32)>,
     pub changed: FxHashSet<(i32, i32)>,
     pub sea_level_cells: Option<f64>,
+    /// Where the sea is (`sea.ts:SeaMap`): columns whose cell is reached from `sea.point` hold the sea's level
+    /// (a reservoir without end, `shallow.ts` `SEA` basin), drawn by the sea pass, never as columns.
+    pub sea_map: Option<SeaMap>,
     pub pockets: Vec<WaterPocket>,
     pub stats: WaterStats,
+    /// Rotating start into the sorted active tiles when more than the step's budget are awake.
+    cursor: usize,
 }
 
 impl ShallowWater {
@@ -153,9 +175,26 @@ impl ShallowWater {
             active: FxHashSet::default(),
             changed: FxHashSet::default(),
             sea_level_cells: None,
+            sea_map: None,
             pockets: Vec::new(),
             stats: WaterStats::default(),
+            cursor: 0,
         }
+    }
+
+    /// Whether column `(x, z)` is sea (`shallow.ts:seaColumn`): reached from the sea's point in the sea map,
+    /// else (no map) below the sea's level.
+    #[inline]
+    pub fn sea_column(&self, x: i32, z: i32, ground: f64) -> bool {
+        let Some(level) = self.sea_level_cells else {
+            return false;
+        };
+        // (`sea.ts:at`: its ground under the level, and near the reached sea)
+        ground < level
+            && self.sea_map.as_ref().is_none_or(|m| {
+                let c = self.config.cell;
+                m.near((x as f64 + 0.5) * c, (z as f64 + 0.5) * c)
+            })
     }
 
     #[inline]
@@ -170,23 +209,21 @@ impl ShallowWater {
     where
         G: FnMut(i32, i32) -> f64,
     {
-        let cool = self.config.cool > 0.0;
-        let sea = self.sea_level_cells;
-        self.tiles.entry((tx, tz)).or_insert_with(|| {
-            let mut t = WaterTile::new(tx, tz, cool);
+        if !self.tiles.contains_key(&(tx, tz)) {
+            let mut t = WaterTile::new(tx, tz, self.config.cool > 0.0);
             for i in 0..256 {
                 let gx = tx * TILE_SIDE + (i & 15) as i32;
                 let gz = tz * TILE_SIDE + (i >> 4) as i32;
-                let g = ground_fn(gx, gz);
-                t.ground[i] = g;
-                if let Some(s) = sea {
-                    if g < s {
-                        t.depth[i] = s - g;
-                    }
+                t.ground[i] = ground_fn(gx, gz);
+                // (the sea: its level, `shallow.ts` SEA columns; not counted in `amount`, the sea is endless)
+                if self.sea_column(gx, gz, t.ground[i]) {
+                    t.sea[i] = true;
+                    t.depth[i] = (self.sea_level_cells.unwrap_or(0.0) - t.ground[i]).max(0.0);
                 }
             }
-            t
-        })
+            self.tiles.insert((tx, tz), t);
+        }
+        self.tiles.get_mut(&(tx, tz)).unwrap()
     }
 
     /// Wake the tile containing `(x, z)` and its 4 cardinal neighbors.
@@ -353,8 +390,17 @@ impl ShallowWater {
         }
         self.stats.steps += 1;
 
-        let mut work_keys: Vec<(i32, i32)> = self.active.iter().copied().take(tile_budget).collect();
+        // (all awake tiles in a stable order; over the budget, a window that turns from step to step: `take` of the
+        // hash set gave the same tiles every step and starved the rest of a long river)
+        let mut work_keys: Vec<(i32, i32)> = self.active.iter().copied().collect();
         work_keys.sort_unstable();
+        if work_keys.len() > tile_budget {
+            let n = work_keys.len();
+            let start = self.cursor % n;
+            work_keys = (0..tile_budget).map(|k| work_keys[(start + k) % n]).collect();
+            work_keys.sort_unstable();
+            self.cursor = (start + tile_budget) % n;
+        }
 
         // Ensure all active tiles + their 4 neighbor tiles exist before computing fluxes.
         let mut ensure_set: FxHashSet<(i32, i32)> = FxHashSet::default();
@@ -550,8 +596,23 @@ impl ShallowWater {
                     for i in 0..256 {
                         let dv = darr[i];
                         if dv != 0.0 {
-                            tile.depth[i] = (tile.depth[i] + dv).max(0.0);
-                            md = md.max(dv.abs());
+                            let mut next_d = (tile.depth[i] + dv).max(0.0);
+                            if tile.sea[i] {
+                                // (the sea holds its level, `shallow.ts:659`: what flows in joins it, what flows
+                                // out comes from it; neither counted in the water's amount)
+                                let level = self.sea_level_cells.unwrap_or(0.0);
+                                let held = (level - tile.ground[i]).max(0.0);
+                                if next_d > held {
+                                    self.stats.drained_cells += next_d - held;
+                                } else {
+                                    self.stats.poured_cells += held - next_d;
+                                }
+                                self.stats.amount_cells -= dv;
+                                next_d = held;
+                            } else {
+                                md = md.max(dv.abs());
+                            }
+                            tile.depth[i] = next_d;
                         }
                         if let Some(ref mut age) = tile.age {
                             if tile.depth[i] > film {
@@ -586,6 +647,548 @@ impl ShallowWater {
             self.active.insert(k);
         }
     }
+
+    /// Flood-fill a lake basin starting at world `(wx, wz)` up to water elevation `level_m`,
+    /// optionally adding a continuous volumetric `inflow_m3_per_s` at `(wx, wz)`.
+    /// Returns the number of filled columns.
+    pub fn add_lake<G>(
+        &mut self,
+        wx: f64,
+        wz: f64,
+        level_m: f64,
+        inflow_m3_per_s: Option<f64>,
+        ground_fn: &mut G,
+    ) -> usize
+    where
+        G: FnMut(i32, i32) -> f64,
+    {
+        let c = self.config.cell;
+        let level_cells = level_m / c;
+        let (sx, sz) = self.world_to_col(wx, wz);
+        let mut queue = std::collections::VecDeque::new();
+        let mut visited: FxHashSet<(i32, i32)> = FxHashSet::default();
+        let mut filled = 0usize;
+        // (`shallow.ts:addBasin` limit: 4 M columns; the caller warns when it is reached)
+        const MAX_LAKE_COLS: usize = 4_000_000;
+
+        let g0 = ground_fn(sx, sz);
+        if g0 < level_cells {
+            visited.insert((sx, sz));
+            queue.push_back((sx, sz));
+        }
+
+        while let Some((x, z)) = queue.pop_front() {
+            let tx = x.div_euclid(TILE_SIDE);
+            let tz = z.div_euclid(TILE_SIDE);
+            let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
+            let tile = self.ensure_tile(tx, tz, ground_fn);
+            let d = (level_cells - tile.ground[idx]).max(0.0);
+            if d <= 0.0 {
+                continue;
+            }
+            if d > tile.depth[idx] {
+                let add = d - tile.depth[idx];
+                tile.depth[idx] = d;
+                self.stats.amount_cells += add;
+                self.stats.poured_cells += add;
+                self.changed.insert((tx, tz));
+                filled += 1;
+            }
+            if filled >= MAX_LAKE_COLS {
+                break;
+            }
+            for k in 0..4 {
+                let nx = x + SIDE_X[k];
+                let nz = z + SIDE_Z[k];
+                if visited.insert((nx, nz)) {
+                    let g = ground_fn(nx, nz);
+                    if g < level_cells {
+                        queue.push_back((nx, nz));
+                    }
+                }
+            }
+        }
+
+        if let Some(inflow) = inflow_m3_per_s {
+            if inflow > 0.0 {
+                self.set_flow(wx, wz, inflow * 1000.0, false, ground_fn);
+            }
+        }
+        // Wake lake boundary tiles so any overflow immediately spills downstream.
+        let changed_list: Vec<(i32, i32)> = self.changed.iter().copied().collect();
+        for (tx, tz) in changed_list {
+            self.active.insert((tx, tz));
+        }
+        filled
+    }
+
+    /// Pre-fill a terrain river channel (`points` in terrain voxel coords `[x, z, y]`, `width_voxels`,
+    /// `terrain_origin` in metres) with `depth_m` of water and an optional upstream `rate_l_per_s`.
+    pub fn lay_river<G>(
+        &mut self,
+        terrain_origin: [f64; 3],
+        points: &[[f64; 3]],
+        width_voxels: f64,
+        depth_m: f64,
+        rate_l_per_s: Option<f64>,
+        ground_fn: &mut G,
+    ) where
+        G: FnMut(i32, i32) -> f64,
+    {
+        if points.len() < 2 {
+            return;
+        }
+        let c = self.config.cell;
+        let hw = width_voxels * 0.5 * 0.01; // metres
+        let mut levels: FxHashMap<(i32, i32), f64> = FxHashMap::default();
+        for seg in points.windows(2) {
+            let ax = terrain_origin[0] + seg[0][0] * 0.01;
+            let az = terrain_origin[2] + seg[0][1] * 0.01;
+            let ay = terrain_origin[1] + seg[0][2] * 0.01;
+            let bx = terrain_origin[0] + seg[1][0] * 0.01;
+            let bz = terrain_origin[2] + seg[1][1] * 0.01;
+            let by = terrain_origin[1] + seg[1][2] * 0.01;
+            let dx = bx - ax;
+            let dz = bz - az;
+            let l2 = dx * dx + dz * dz;
+            let x0 = ((ax.min(bx) - hw) / c).floor() as i32;
+            let x1 = ((ax.max(bx) + hw) / c).ceil() as i32;
+            let z0 = ((az.min(bz) - hw) / c).floor() as i32;
+            let z1 = ((az.max(bz) + hw) / c).ceil() as i32;
+            for gz in z0..=z1 {
+                for gx in x0..=x1 {
+                    let wx = (gx as f64 + 0.5) * c;
+                    let wz = (gz as f64 + 0.5) * c;
+                    let t = if l2 > 0.0 {
+                        (((wx - ax) * dx + (wz - az) * dz) / l2).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let ex = wx - (ax + t * dx);
+                    let ez = wz - (az + t * dz);
+                    if ex * ex + ez * ez > hw * hw {
+                        continue;
+                    }
+                    let level_cells = (ay + t * (by - ay) + depth_m) / c;
+                    let entry = levels.entry((gx, gz)).or_insert(f64::NEG_INFINITY);
+                    if level_cells > *entry {
+                        *entry = level_cells;
+                    }
+                }
+            }
+        }
+        for ((gx, gz), level_cells) in levels {
+            let tx = gx.div_euclid(TILE_SIDE);
+            let tz = gz.div_euclid(TILE_SIDE);
+            let idx = (gx.rem_euclid(TILE_SIDE) + 16 * gz.rem_euclid(TILE_SIDE)) as usize;
+            let tile = self.ensure_tile(tx, tz, ground_fn);
+            let d = (level_cells - tile.ground[idx]).max(0.0);
+            if d > tile.depth[idx] {
+                let add = d - tile.depth[idx];
+                tile.depth[idx] = d;
+                self.stats.amount_cells += add;
+                self.stats.poured_cells += add;
+                self.changed.insert((tx, tz));
+                self.active.insert((tx, tz));
+            }
+        }
+        if let Some(rate) = rate_l_per_s {
+            if rate > 0.0 {
+                let wx = terrain_origin[0] + points[0][0] * 0.01;
+                let wz = terrain_origin[2] + points[0][1] * 0.01;
+                self.set_flow(wx, wz, rate, false, ground_fn);
+            }
+        }
+    }
+
+    #[inline]
+    fn col_tile_idx(&self, x: i32, z: i32) -> Option<(&WaterTile, usize)> {
+        let tx = x.div_euclid(TILE_SIDE);
+        let tz = z.div_euclid(TILE_SIDE);
+        let t = self.tiles.get(&(tx, tz))?;
+        let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
+        Some((t, idx))
+    }
+
+    /// Pack the `256 × 12` float instance buffer for tile `(tx, tz)` matching `water.wgsl` and
+    /// `lava.wgsl` (`shallow.ts:instances` parity): smooth surface corner averaging, waterfall
+    /// curtain sides down drops, and waterfall foot foam markers (`WATER_FOOT = 100.0`).
+    pub fn build_tile_instances(&self, tx: i32, tz: i32) -> [f32; 256 * WATER_FLOATS] {
+        let mut out = [0.0f32; 256 * WATER_FLOATS];
+        let Some(t) = self.tiles.get(&(tx, tz)) else {
+            return out;
+        };
+        let c = self.config.cell;
+        let fall = FALL_M / c;
+
+        let wet = |u: i32, w: i32| -> f64 {
+            let Some((t2, i2)) = self.col_tile_idx(u, w) else {
+                return f64::NAN;
+            };
+            if t2.depth[i2] * c > FILM_M {
+                t2.ground[i2] + t2.depth[i2]
+            } else {
+                f64::NAN
+            }
+        };
+        let ground_of = |u: i32, w: i32| -> f64 {
+            self.col_tile_idx(u, w)
+                .map_or(f64::NAN, |(t2, i2)| t2.ground[i2])
+        };
+        let corner = |x: i32, z: i32, own: f64, all: bool| -> f64 {
+            let mut s = if all { own } else { 0.0 };
+            let mut n = if all { 1 } else { 0 };
+            for k in 0..4 {
+                let u = x - 1 + (k & 1);
+                let w = z - 1 + (k >> 1);
+                let l = wet(u, w);
+                if l.is_finite() && (all || (l - own).abs() * c <= FALL_M) {
+                    s += l;
+                    n += 1;
+                }
+            }
+            (if n > 0 { s / (n as f64) } else { own }) * c + LIFT_M
+        };
+        let drops_at = |x: i32, z: i32, under: f64| -> bool {
+            for k in 0..4 {
+                let u = x + SIDE_X[k];
+                let w = z + SIDE_Z[k];
+                let l = wet(u, w);
+                let nb = if l.is_finite() { l } else { ground_of(u, w) };
+                if nb < under {
+                    return true;
+                }
+            }
+            false
+        };
+        let thin_drawn = |x: i32, z: i32, d: f64| -> bool {
+            let mut sum = d;
+            for k in 0..4 {
+                let u = x + SIDE_X[k];
+                let w = z + SIDE_Z[k];
+                if let Some((t2, i2)) = self.col_tile_idx(u, w) {
+                    if t2.depth[i2] * c > DRAWN_M {
+                        return true;
+                    }
+                    sum += t2.depth[i2];
+                }
+            }
+            (sum / 5.0) * c > DRAWN_M * 0.6
+        };
+
+        for i in 0..256 {
+            let d = t.depth[i];
+            if d * c <= FILM_M {
+                continue;
+            }
+            let own = t.ground[i] + d;
+            // (the sea's columns: drawn by the sea pass)
+            if t.sea[i] {
+                continue;
+            }
+            let x = tx * TILE_SIDE + (i & 15) as i32;
+            let z = tz * TILE_SIDE + (i >> 4) as i32;
+            let drops = drops_at(x, z, own - fall);
+            if d * c <= DRAWN_M && !drops && !thin_drawn(x, z, d) {
+                continue;
+            }
+            let own_ground = t.ground[i];
+            let film = d * c <= DRAWN_M;
+            let all = film && drops;
+            let floor = own_ground * c + LIFT_M;
+
+            let side = |u: i32, w: i32| -> f32 {
+                let l = wet(u, w);
+                let g = ground_of(u, w);
+                if l.is_finite() {
+                    if l < own - fall && !film {
+                        (l * c + LIFT_M) as f32
+                    } else {
+                        f32::INFINITY
+                    }
+                } else if g < own_ground - fall {
+                    (g * c) as f32
+                } else if d * c < 0.06 {
+                    f32::INFINITY
+                } else {
+                    (g.max(own_ground) * c) as f32
+                }
+            };
+
+            let mut foot = false;
+            let mut drop = 0.0f64;
+            let mut lower = 0.0f64;
+            for k in 0..4 {
+                let u = x + SIDE_X[k];
+                let w = z + SIDE_Z[k];
+                let nb_l = self
+                    .col_tile_idx(u, w)
+                    .and_then(|(t2, i2)| {
+                        (t2.depth[i2] > 0.0).then_some(t2.ground[i2] + t2.depth[i2])
+                    });
+                if let Some(l) = nb_l {
+                    if l > own + FOOT_M / c {
+                        foot = true;
+                        drop = drop.max((l - own) * c);
+                    }
+                    lower = lower.max((own - l) * c);
+                } else if let Some((t2, i2)) = self.col_tile_idx(u, w) {
+                    lower = lower.max((own - t2.ground[i2]) * c);
+                }
+            }
+            if lower > FOOT_M.max(0.75 * drop) {
+                foot = false;
+            }
+
+            let o = i * WATER_FLOATS;
+            out[o] = (x as f64 * c) as f32;
+            out[o + 1] = (z as f64 * c) as f32;
+            out[o + 2] = floor.max(corner(x, z, own, all)) as f32;
+            out[o + 3] = floor.max(corner(x + 1, z, own, all)) as f32;
+            out[o + 4] = floor.max(corner(x, z + 1, own, all)) as f32;
+            out[o + 5] = floor.max(corner(x + 1, z + 1, own, all)) as f32;
+            out[o + 6] = (d * c) as f32 + if foot { WATER_FOOT } else { 0.0 };
+            out[o + 7] = side(x + 1, z);
+            out[o + 8] = side(x - 1, z);
+            out[o + 9] = side(x, z + 1);
+            out[o + 10] = side(x, z - 1);
+            out[o + 11] = c as f32;
+        }
+        out
+    }
+}
+
+/// Reachability mask and chamfer shore-distance field for the ocean (`sea.ts:SeaMap` parity).
+#[derive(Debug, Clone)]
+pub struct SeaMap {
+    pub level: f64,
+    pub cell: f64,
+    pub x0: f64,
+    pub z0: f64,
+    pub nx: usize,
+    pub nz: usize,
+    pub reached: Vec<u8>,
+    pub mask: Vec<u8>,
+    pub shore: Vec<f32>,
+}
+
+impl SeaMap {
+    /// Build a `SeaMap` around `seed_xz` (`cell = 2.0 m`, `radius = 512.0 m`, `flood = true` when
+    /// `sea.point` is given so inland pits below sea level remain dry).
+    pub fn build<H>(
+        mut height_at: H,
+        level: f64,
+        seed_xz: [f64; 2],
+        cell: f64,
+        radius: f64,
+        flood: bool,
+    ) -> Self
+    where
+        H: FnMut(f64, f64) -> Option<f64>,
+    {
+        let side = ((2.0 * radius) / cell).ceil().max(4.0) as usize;
+        let nx = side;
+        let nz = side;
+        let x0 = seed_xz[0] - radius;
+        let z0 = seed_xz[1] - radius;
+        let n = nx * nz;
+
+        let mut under_at = |idx: usize| -> bool {
+            let gx = idx % nx;
+            let gz = idx / nx;
+            let wx = x0 + (gx as f64 + 0.5) * cell;
+            let wz = z0 + (gz as f64 + 0.5) * cell;
+            height_at(wx, wz).is_none_or(|h| h < level)
+        };
+
+        let mut reached = vec![0u8; n];
+        if !flood {
+            for (i, r) in reached.iter_mut().enumerate() {
+                *r = if under_at(i) { 1 } else { 2 };
+            }
+        } else {
+            let sx = ((seed_xz[0] - x0) / cell).floor() as isize;
+            let sz = ((seed_xz[1] - z0) / cell).floor() as isize;
+            let mut queue = std::collections::VecDeque::new();
+            if sx >= 0 && sz >= 0 && (sx as usize) < nx && (sz as usize) < nz {
+                let start = sx as usize + nx * (sz as usize);
+                if under_at(start) {
+                    reached[start] = 1;
+                    queue.push_back(start);
+                }
+            }
+            while let Some(i) = queue.pop_front() {
+                let x = i % nx;
+                let z = i / nx;
+                let neighbors = [
+                    (x > 0).then(|| i - 1),
+                    (x + 1 < nx).then(|| i + 1),
+                    (z > 0).then(|| i - nx),
+                    (z + 1 < nz).then(|| i + nx),
+                ];
+                for j in neighbors.into_iter().flatten() {
+                    if reached[j] != 0 {
+                        continue;
+                    }
+                    if under_at(j) {
+                        reached[j] = 1;
+                        queue.push_back(j);
+                    } else {
+                        reached[j] = 2;
+                    }
+                }
+            }
+        }
+
+        // Grow reached mask by 1 cell so shorelines cut cleanly against terrain depth.
+        let mut mask = vec![0u8; n];
+        for i in 0..n {
+            if reached[i] != 1 {
+                continue;
+            }
+            let x = (i % nx) as isize;
+            let z = (i / nx) as isize;
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let u = x + dx;
+                    let w = z + dz;
+                    if u >= 0 && w >= 0 && (u as usize) < nx && (w as usize) < nz {
+                        mask[u as usize + nx * (w as usize)] = 255;
+                    }
+                }
+            }
+        }
+
+        // Chamfer distance field (1 and sqrt(2) cells) + 3×3 smoothing (`sea.ts:shoreField`).
+        let mut d = vec![0.0f32; n];
+        let c32 = cell as f32;
+        let diag = std::f32::consts::SQRT_2 * c32;
+        for i in 0..n {
+            d[i] = if reached[i] == 1 { f32::INFINITY } else { 0.0 };
+        }
+        for z in 0..nz {
+            for x in 0..nx {
+                let i = x + nx * z;
+                if d[i] == 0.0 {
+                    continue;
+                }
+                let mut v = d[i];
+                if x > 0 {
+                    v = v.min(d[i - 1] + c32);
+                }
+                if z > 0 {
+                    v = v.min(d[i - nx] + c32);
+                    if x > 0 {
+                        v = v.min(d[i - nx - 1] + diag);
+                    }
+                    if x + 1 < nx {
+                        v = v.min(d[i - nx + 1] + diag);
+                    }
+                }
+                d[i] = v;
+            }
+        }
+        for z in (0..nz).rev() {
+            for x in (0..nx).rev() {
+                let i = x + nx * z;
+                if d[i] == 0.0 {
+                    continue;
+                }
+                let mut v = d[i];
+                if x + 1 < nx {
+                    v = v.min(d[i + 1] + c32);
+                }
+                if z + 1 < nz {
+                    v = v.min(d[i + nx] + c32);
+                    if x + 1 < nx {
+                        v = v.min(d[i + nx + 1] + diag);
+                    }
+                    if x > 0 {
+                        v = v.min(d[i + nx - 1] + diag);
+                    }
+                }
+                d[i] = v;
+            }
+        }
+        for v in &mut d {
+            *v = v.min(4096.0);
+        }
+        let mut shore = vec![0.0f32; n];
+        for z in 0..nz {
+            for x in 0..nx {
+                let mut sum = 0.0f32;
+                let mut cnt = 0.0f32;
+                let z0 = z.saturating_sub(1);
+                let z1 = (z + 1).min(nz - 1);
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(nx - 1);
+                for w in z0..=z1 {
+                    for u in x0..=x1 {
+                        sum += d[u + nx * w];
+                        cnt += 1.0;
+                    }
+                }
+                shore[x + nx * z] = sum / cnt.max(1.0);
+            }
+        }
+
+        Self {
+            level,
+            cell,
+            x0,
+            z0,
+            nx,
+            nz,
+            reached,
+            mask,
+            shore,
+        }
+    }
+
+    /// Whether world point `(x, z)` may be the sea's: its cell or one beside it reached (`sea.ts:near`; beyond the grid: not).
+    pub fn near(&self, x: f64, z: f64) -> bool {
+        let u = ((x - self.x0) / self.cell).floor();
+        let w = ((z - self.z0) / self.cell).floor();
+        u >= 0.0
+            && w >= 0.0
+            && (u as usize) < self.nx
+            && (w as usize) < self.nz
+            && self.mask[u as usize + self.nx * w as usize] == 255
+    }
+
+    /// Distance (m) to the shore at `(x, z)`, bilinear between cell centres (`sea.ts:distance`; beyond the grid: infinity).
+    pub fn distance(&self, x: f64, z: f64) -> f64 {
+        let u = (x - self.x0) / self.cell - 0.5;
+        let w = (z - self.z0) / self.cell - 0.5;
+        let cx = u.floor() as i64;
+        let cz = w.floor() as i64;
+        if cx < -1 || cz < -1 || cx >= self.nx as i64 || cz >= self.nz as i64 {
+            return f64::INFINITY;
+        }
+        let at = |a: i64, b: i64| -> f64 {
+            let a = a.clamp(0, self.nx as i64 - 1) as usize;
+            let b = b.clamp(0, self.nz as i64 - 1) as usize;
+            self.shore[a + self.nx * b] as f64
+        };
+        let fx = u - cx as f64;
+        let fz = w - cz as f64;
+        (at(cx, cz) * (1.0 - fx) + at(cx + 1, cz) * fx) * (1.0 - fz)
+            + (at(cx, cz + 1) * (1.0 - fx) + at(cx + 1, cz + 1) * fx) * fz
+    }
+}
+
+/// Exact 12-wave dispersion phases `ω * t mod 2π` matching `waves.ts:wavePhases` and `sea.wgsl`.
+pub fn sea_wave_phases(time_s: f64) -> [f32; 12] {
+    let mut out = [0.0f32; 12];
+    let tau = std::f64::consts::TAU;
+    for (i, slot) in out.iter_mut().enumerate() {
+        let lambda = 14.0 / 1.31f64.powi(i as i32);
+        let k = tau / lambda;
+        let omega = (G * k).sqrt();
+        let a = omega * time_s;
+        *slot = (a - tau * (a / tau).floor()) as f32;
+    }
+    out
 }
 
 /// Ocean wave surface displacement (metres) and unit normal (`waves.ts:seaWave`).

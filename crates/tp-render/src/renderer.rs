@@ -37,6 +37,7 @@ use crate::shaders::ShaderLibrary;
 use crate::surfaces::{FoliagePassGpu, SurfaceTilesGpu, TuftsPassGpu};
 use crate::timer::{FrameTimings, PassTimer};
 use crate::tree_lod::{DEFAULT_DETAIL_RAD, RenderTreeLod, TerrainRuntime, WarmFrustum};
+use crate::water::{ViewCamera, WaterPassGpu};
 
 /// Halton radical inverse in base `b` for TAA subpixel jitter.
 #[inline]
@@ -198,6 +199,8 @@ pub struct RenderOptions {
     pub splat: bool,
     pub tufts: bool,
     pub foliage: bool,
+    /// The water passes (phase 18: sea, shallow water, lava, under the water).
+    pub water: bool,
     pub contact_shadows: bool,
     pub contact_length: f32,
     pub contact_steps: u32,
@@ -241,6 +244,7 @@ impl Default for RenderOptions {
             splat: true,
             tufts: true,
             foliage: true,
+            water: true,
             contact_shadows: false,
             contact_length: 0.12,
             contact_steps: 4,
@@ -334,6 +338,7 @@ pub struct VoxelRenderer {
     pub surfaces: SurfaceTilesGpu,
     pub tufts: TuftsPassGpu,
     pub foliage: FoliagePassGpu,
+    pub water: WaterPassGpu,
     pub post: PostPipeline,
     pub options: RenderOptions,
 
@@ -408,6 +413,8 @@ impl VoxelRenderer {
         let surfaces = SurfaceTilesGpu::new(device, &mut shaders)?;
         let tufts = TuftsPassGpu::new(device, &mut shaders)?;
         let foliage = FoliagePassGpu::new(device, &mut shaders)?;
+        let water = WaterPassGpu::new(device, &mut shaders)?;
+        water.init(&ctx.queue);
         let post = PostPipeline::new(device, &mut shaders, output_format)?;
 
         let params = GpuParams::default();
@@ -453,6 +460,7 @@ impl VoxelRenderer {
             surfaces,
             tufts,
             foliage,
+            water,
             post,
             options: RenderOptions::default(),
             palette: Palette::new(),
@@ -500,6 +508,7 @@ impl VoxelRenderer {
         self.scene_id = desc.id.clone().unwrap_or_else(|| "scene".to_string());
         self.palette = scene.palette.clone();
         self.frame = 0;
+        self.water.clear();
 
         // 1. Write palette & procedural pattern layer tables to GPU uniforms.
         self.params = GpuParams::default();
@@ -1458,6 +1467,38 @@ impl VoxelRenderer {
                 self.tree_lod.terrain.as_mut(),
                 camera.eye,
                 time_s,
+                &mut self.timer,
+            );
+        }
+
+        // Pass 8b: the water (phase 18): the image copied, then under the water, the lava, the sea and the shallow
+        // water's columns over it, each pixel seeing what is behind it through the water it crosses.
+        if self.options.water && self.water.active() && self.options.view_mode < 3 {
+            self.water.under = match self.water.sea_level() {
+                Some(level) if self.water.eye_over_sea(camera.eye[0], camera.eye[2]) && camera.eye[1] < level => (level - camera.eye[1]) as f32,
+                _ => 0.0,
+            };
+            let near = self.params.depth_near;
+            let far = self.params.depth_far;
+            self.water.encode(
+                device,
+                queue,
+                &mut encoder,
+                &self.param_buf,
+                &self.scene_tex,
+                &self.scene_copy_tex,
+                &self.light_caches[light_write_idx],
+                &depth_view,
+                ViewCamera {
+                    forward: [fwd[0] as f32, fwd[1] as f32, fwd[2] as f32],
+                    right: [right[0] as f32, right[1] as f32, right[2] as f32],
+                    up: [up[0] as f32, up[1] as f32, up[2] as f32],
+                    fov,
+                    aspect: tw as f32 / th as f32,
+                    near,
+                    far,
+                },
+                time_s as f64,
                 &mut self.timer,
             );
         }

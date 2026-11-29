@@ -64,9 +64,9 @@ pub use rapier_world::{
     VoxelPhysicsHooks,
 };
 pub use shallow::{
-    CALM, FILM, FLOWING, STILL, ShallowConfig, ShallowWater, TILE_SIDE, WaterCommand,
-    WaterFrameSnapshot, WaterPocket, WaterStats, WaterThread, WaterTile, WaterTileSnapshot,
-    sea_wave,
+    CALM, FILM, FLOWING, SEA_WIND, STILL, SeaMap, ShallowConfig, ShallowWater, TILE_SIDE,
+    WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot, WaterPocket, WaterStats,
+    WaterThread, WaterTile, WaterTileSnapshot, sea_wave, sea_wave_phases,
 };
 pub use soft::{SoftBody, SoftNode, SoftSpring};
 pub use static_matter::{
