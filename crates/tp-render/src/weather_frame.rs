@@ -1,0 +1,247 @@
+//! The weather of the frame (`planner.ts:weatherFrame`, phase 32): what the shaders read of the scene's weather and, overcast,
+//! the sky turned grey and darker. Nothing changes without one (`Weather::active`).
+
+use tp_scene::weather::{CLOUD_GRID, Weather, cloud_field};
+
+use crate::params::GpuParams;
+
+/// The share of the sun the clouds' shadow takes under an overcast sky (`planner.ts:OVERCAST`).
+pub const OVERCAST: f64 = 0.95;
+
+/// The renderer's weather options (`planner.ts` defaults).
+#[derive(Debug, Clone, Copy)]
+pub struct WeatherOptions {
+    pub snow_hides: f64,
+    pub puddle_size: f64,
+    pub puddles: f64,
+    pub lightning_water: f64,
+    pub curtain_motion: f64,
+    pub rainbow: f64,
+    pub wet_rise: f64,
+    pub wet_fall: f64,
+    pub wet_freeze: f64,
+    pub wet_dark: f64,
+    pub wet_shine: f64,
+    pub rain_drops: f64,
+    pub snow_flakes: f64,
+    pub curtain: f64,
+}
+
+impl Default for WeatherOptions {
+    fn default() -> Self {
+        Self {
+            snow_hides: 3.0,
+            puddle_size: 4.5,
+            puddles: 1.0,
+            lightning_water: 1.0,
+            curtain_motion: 0.14,
+            rainbow: 1.0,
+            wet_rise: 40.0,
+            wet_fall: 400.0,
+            wet_freeze: 60.0,
+            wet_dark: 0.32,
+            wet_shine: 0.9,
+            rain_drops: 30000.0,
+            snow_flakes: 30000.0,
+            curtain: 0.005,
+        }
+    }
+}
+
+/// What the frame's weather keeps from one frame to the next: the ground's wetness and the clouds' grid.
+#[derive(Debug, Clone)]
+pub struct WeatherFrameState {
+    wet_now: f64,
+    wet_clock: Option<f64>,
+    cloud_corner: [f64; 2],
+    cloud_row: usize,
+    grid: Vec<f64>,
+}
+
+impl Default for WeatherFrameState {
+    fn default() -> Self {
+        Self {
+            wet_now: 0.0,
+            wet_clock: None,
+            cloud_corner: [f64::NAN, f64::NAN],
+            cloud_row: 0,
+            grid: vec![0.0; CLOUD_GRID * CLOUD_GRID],
+        }
+    }
+}
+
+/// What the passes of the frame need: drops and flakes to draw around the eye, the precipitation's clock, whether clouds.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WeatherFrame {
+    pub rain_drops: f32,
+    pub snow_flakes: f32,
+    pub time: f32,
+    pub clouds: bool,
+}
+
+fn v4(a: [f64; 4]) -> [f32; 4] {
+    [a[0] as f32, a[1] as f32, a[2] as f32, a[3] as f32]
+}
+
+/// Fill `p` with the weather at time `t` (s) seen from `eye` (`planner.ts:weatherFrame`). `view_distance`: the scene's
+/// (the clouds' grid spans it).
+pub fn weather_frame(
+    w: &mut Weather,
+    st: &mut WeatherFrameState,
+    p: &mut GpuParams,
+    eye: [f64; 3],
+    t: f64,
+    view_distance: f64,
+    o: &WeatherOptions,
+) -> WeatherFrame {
+    let sea = w.sea(t);
+    p.sea_wind = [sea.c as f32, sea.s as f32, sea.gain as f32, 0.0];
+    let snow_depth = w.snow_depth(t);
+    p.snow_cover = v4([snow_depth, o.snow_hides, 10.0 / o.puddle_size.max(0.1), o.puddles]);
+    p.rainbow[0] = 0.0;
+    p.wind_phase = v4(w.gust_phases(t));
+    // (the wind where the eye is, a front's when it is under it)
+    let b0 = w.state_at(eye[0], eye[2], t);
+    p.wind = v4([b0.wind_dir.cos() * b0.wind, b0.wind_dir.sin() * b0.wind, b0.gust, 0.0]);
+    // (a front, also for the sea)
+    let mut f = [0.0f64; 29];
+    let on = w.front_frame(t, &mut f);
+    let look = w.cloud;
+    if on {
+        p.front = v4([f[0], f[1], f[2], f[3]]);
+        p.front_at = v4([f[4], f[5], f[6], f[11]]);
+        p.front_to = v4([f[7], f[8], f[9], f[10]]);
+        p.front_shape = v4([f[12], f[13], f[14], f[15]]);
+        p.front_extra = v4([f[16], f[17], look.shear, o.lightning_water]);
+        p.front_rain = v4([f[18], f[19], o.curtain_motion, 0.0]);
+        p.front_cell = v4([f[20], f[21], f[22], f[23]]);
+        p.front_tint = v4([f[24], f[25], f[26], f[27]]);
+    } else {
+        p.front = [0.0; 4];
+        p.front_at = [1.0, 1.0, 1.0, 0.0];
+        p.front_to = [0.0; 4];
+        p.front_shape = [0.0, 0.0, 1.0, 0.0];
+        p.front_extra = v4([0.0, 1.0, 0.0, o.lightning_water]);
+        p.front_rain = v4([0.0, 1.0, o.curtain_motion, 0.0]);
+        p.front_cell = [0.0, 1.0, 0.0, 0.0];
+        p.front_tint = [1.0, 1.0, 1.0, 0.0];
+    }
+    if !w.active() {
+        p.clouds = [0.0; 4];
+        p.wet[0] = 0.0;
+        return WeatherFrame::default();
+    }
+    let drift = w.cloud_offsets(t);
+    p.cloud_drift = v4(drift);
+    let base = w.state(t);
+    let mut c = [base.clouds, base.cirrus, base.storm, 0.0];
+    p.cloud_shape = v4([look.base, look.thickness, 1.0 / look.size, look.density]);
+    p.cloud_tower = v4([look.tower, look.anvil, 1.0 / look.detail, look.erosion]);
+    p.cirrus = v4([look.cirrus_height, 1.0 / look.cirrus_size, look.far, look.storm_dark]);
+    p.towers = v4([look.tower_size, look.tower_gap, look.tower_share, if on { f[28] } else { (w.seed_phase * 100.0) % 100.0 }]);
+    // (at the eye, the fronts over it: overcast, toward a grey of the same brightness, darker under a storm, the sun hardly
+    // through; the sky's light up by what the clouds scatter; the glow around the sun gone)
+    let s = w.state_at(eye[0], eye[2], t);
+    let k = ((s.clouds - 0.35) / 0.65).clamp(0.0, 1.0);
+    let over = k * k * (3.0 - 2.0 * k);
+    let dim = (1.0 - 0.15 * over) * (1.0 - 0.6 * s.storm);
+    let grey = |v: &mut [f32; 4]| {
+        let l = (0.3 * v[0] as f64 + 0.6 * v[1] as f64 + 0.1 * v[2] as f64) * dim;
+        for x in v.iter_mut().take(3) {
+            *x += ((l - *x as f64) * over) as f32;
+        }
+    };
+    if over > 0.0 || s.storm > 0.0 {
+        grey(&mut p.sky);
+        grey(&mut p.fog_color);
+        grey(&mut p.sky_light);
+        for i in 0..3 {
+            p.sky_light[i] *= (1.0 + 0.6 * over) as f32;
+        }
+        let sun = 1.0 - 0.3 * s.storm;
+        for i in 0..3 {
+            p.sun_color[i] *= sun as f32;
+            p.horizon[i] *= (1.0 - over) as f32;
+        }
+    }
+    c[3] = if base.clouds > 0.0 || base.cirrus > 0.0 || on { look.shadow + (OVERCAST - look.shadow) * over } else { 0.0 };
+    // (the rainbow: the sun's share at the eye from the clouds' field there)
+    {
+        let sun_high = p.sun[1] as f64;
+        let at = cloud_field(eye[0] / look.size + drift[0], eye[2] / look.size + drift[1], 3.0);
+        let edge = 0.7 + (0.24 - 0.7) * s.clouds;
+        let open = 1.0 - ((at - edge + 0.03) / 0.17).clamp(0.0, 1.0);
+        let strength = w.rainbow_at(eye[0], eye[2], t, sun_high, open, if on { f[9] * f[3] } else { 0.0 }) * o.rainbow;
+        p.rainbow[0] = strength as f32;
+        if strength > 0.0 && c[3] <= 0.0 {
+            c[3] = 1e-3;
+        }
+    }
+    p.clouds = v4(c);
+    // (rain and snow at the eye; the ground gets wet under rain and dries after it)
+    let (rain, snow) = (s.rain, s.snow);
+    let dt = (t - st.wet_clock.unwrap_or(t)).clamp(0.0, 1.0);
+    st.wet_clock = Some(t);
+    let freeze = o.wet_freeze > 0.0;
+    let fall = if freeze && snow > 0.0 { o.wet_fall.min(o.wet_freeze) } else { o.wet_fall };
+    let hidden = if freeze { (snow_depth / o.snow_hides.max(1e-3)).clamp(0.0, 1.0) } else { 0.0 };
+    st.wet_now = (st.wet_now
+        + if rain > 0.0 {
+            dt / o.wet_rise.max(0.01) * rain.sqrt() * if rain >= st.wet_now { 1.0 } else { 0.0 }
+        } else {
+            -dt / fall.max(0.01)
+        })
+    .clamp(0.0, 1.0);
+    p.wet = [
+        (st.wet_now * (1.0 - hidden * hidden * (3.0 - 2.0 * hidden))) as f32,
+        o.wet_dark as f32,
+        o.wet_shine as f32,
+        p.wet[3],
+    ];
+    p.front_rain[3] = rain as f32;
+    let time = (t % 1000.0) as f32;
+    p.precip_sky = v4([base.rain, base.snow, o.curtain, t % 1000.0]);
+    if c[3] > 0.0 {
+        cloud_grid_frame(st, p, eye, look.size, drift, view_distance);
+    }
+    WeatherFrame {
+        rain_drops: (rain.powf(1.3) * o.rain_drops) as f32,
+        snow_flakes: (snow.powf(1.3) * o.snow_flakes) as f32,
+        time,
+        clouds: c[3] > 0.0,
+    }
+}
+
+/// The low layer's field on a grid around where the sun's ray from the eye meets the clouds' bottom (`planner.ts:cloudGridFrame`):
+/// all of it when the grid moved, else 4 rows a frame; each cell's four corners in `P.cloudGrid`.
+fn cloud_grid_frame(st: &mut WeatherFrameState, p: &mut GpuParams, eye: [f64; 3], size: f64, d: [f64; 4], view_distance: f64) {
+    let n = CLOUD_GRID;
+    let l = p.sun_dir;
+    let cell = (((if view_distance > 0.0 { view_distance } else { 1000.0 }) * 2.2) / (n - 1) as f64).min(256.0);
+    let den = (l[1] as f64).max(0.02) + 0.08;
+    let over = p.cloud_shape[0] as f64 - eye[1];
+    let x0 = (((eye[0] + l[0] as f64 / den * over) / cell).floor() - (n >> 1) as f64) * cell;
+    let z0 = (((eye[2] + l[2] as f64 / den * over) / cell).floor() - (n >> 1) as f64) * cell;
+    let moved = x0 != st.cloud_corner[0] || z0 != st.cloud_corner[1] || cell != p.cloud_grid_at[2] as f64;
+    p.cloud_grid_at = [x0 as f32, z0 as f32, cell as f32, 0.0];
+    st.cloud_corner = [x0, z0];
+    let rows = if moved { n } else { 4 };
+    for r in 0..rows {
+        let row = if moved {
+            r
+        } else {
+            st.cloud_row = (st.cloud_row + 1) % n;
+            st.cloud_row
+        };
+        for i in 0..n {
+            st.grid[row * n + i] = cloud_field((x0 + i as f64 * cell) / size + d[0], (z0 + row as f64 * cell) / size + d[1], 3.0);
+        }
+    }
+    let g = &st.grid;
+    for y in 0..n - 1 {
+        for x in 0..n - 1 {
+            let i = y * n + x;
+            p.cloud_grid[i] = [g[i] as f32, g[i + 1] as f32, g[i + n] as f32, g[i + n + 1] as f32];
+        }
+    }
+}

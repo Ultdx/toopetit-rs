@@ -37,7 +37,10 @@ use crate::shaders::ShaderLibrary;
 use crate::surfaces::{FoliagePassGpu, SurfaceTilesGpu, TuftsPassGpu};
 use crate::timer::{FrameTimings, PassTimer};
 use crate::tree_lod::{DEFAULT_DETAIL_RAD, RenderTreeLod, TerrainRuntime, WarmFrustum};
+use crate::clouds::{CloudPassGpu, CloudSettings};
+use crate::precip::PrecipPassGpu;
 use crate::water::{ViewCamera, WaterPassGpu};
+use crate::weather_frame::{WeatherFrame, WeatherFrameState, WeatherOptions, weather_frame};
 
 /// Halton radical inverse in base `b` for TAA subpixel jitter.
 #[inline]
@@ -201,6 +204,12 @@ pub struct RenderOptions {
     pub foliage: bool,
     /// The water passes (phase 18: sea, shallow water, lava, under the water).
     pub water: bool,
+    /// The weather's clouds (phase 32.2) and rain and snow in flight (32.3), and their settings.
+    pub clouds: bool,
+    pub cloud: CloudSettings,
+    pub precip: bool,
+    pub precip_radius: f32,
+    pub weather: WeatherOptions,
     pub contact_shadows: bool,
     pub contact_length: f32,
     pub contact_steps: u32,
@@ -245,6 +254,11 @@ impl Default for RenderOptions {
             tufts: true,
             foliage: true,
             water: true,
+            clouds: true,
+            cloud: CloudSettings::default(),
+            precip: true,
+            precip_radius: 22.0,
+            weather: WeatherOptions::default(),
             contact_shadows: false,
             contact_length: 0.12,
             contact_steps: 4,
@@ -339,6 +353,12 @@ pub struct VoxelRenderer {
     pub tufts: TuftsPassGpu,
     pub foliage: FoliagePassGpu,
     pub water: WaterPassGpu,
+    pub clouds: CloudPassGpu,
+    pub precip: PrecipPassGpu,
+    /// The scene's weather (`environment.weather`), the frame's, and what it keeps from frame to frame.
+    pub weather: Option<tp_scene::weather::Weather>,
+    pub weather_now: WeatherFrame,
+    weather_state: WeatherFrameState,
     pub post: PostPipeline,
     pub options: RenderOptions,
 
@@ -415,6 +435,8 @@ impl VoxelRenderer {
         let foliage = FoliagePassGpu::new(device, &mut shaders)?;
         let water = WaterPassGpu::new(device, &mut shaders)?;
         water.init(&ctx.queue);
+        let clouds = CloudPassGpu::new(device, &mut shaders)?;
+        let precip = PrecipPassGpu::new(device, &mut shaders)?;
         let post = PostPipeline::new(device, &mut shaders, output_format)?;
 
         let params = GpuParams::default();
@@ -461,6 +483,11 @@ impl VoxelRenderer {
             tufts,
             foliage,
             water,
+            clouds,
+            precip,
+            weather: None,
+            weather_now: WeatherFrame::default(),
+            weather_state: WeatherFrameState::default(),
             post,
             options: RenderOptions::default(),
             palette: Palette::new(),
@@ -509,6 +536,14 @@ impl VoxelRenderer {
         self.palette = scene.palette.clone();
         self.frame = 0;
         self.water.clear();
+        // (the scene's weather: none without one, the sky as it always was)
+        let weather = tp_scene::weather::Weather::from_value(
+            desc.environment.as_ref().and_then(|e| e.weather.as_ref()),
+            desc.seed,
+        );
+        self.weather = weather.active().then_some(weather);
+        self.weather_state = WeatherFrameState::default();
+        self.weather_now = WeatherFrame::default();
 
         // 1. Write palette & procedural pattern layer tables to GPU uniforms.
         self.params = GpuParams::default();
@@ -1147,6 +1182,18 @@ impl VoxelRenderer {
                 0
             }
             | 256;
+        // The weather of the frame (phase 32): the shaders' numbers, and overcast the sky turned grey and darker.
+        if let Some(ref mut w) = self.weather {
+            self.weather_now = weather_frame(
+                w,
+                &mut self.weather_state,
+                &mut self.params,
+                camera.eye,
+                time_s as f64,
+                self.env.view_distance as f64,
+                &self.options.weather,
+            );
+        }
         self.tree_lod.write_params(
             &mut self.params,
             camera.eye,
@@ -1431,6 +1478,21 @@ impl VoxelRenderer {
             rp.draw(0..3, 0..1);
         }
 
+        // Pass 7b: the clouds (phase 32.2) on the sky, before the water that reflects them from the image; their curtains
+        // laid over the water by its pass too.
+        let clouds_drawn = self.options.clouds
+            && self.weather.is_some()
+            && self.params.clouds[3] > 0.0
+            && self.params.fog_end > 0.0
+            && self.options.view_mode < 3;
+        if clouds_drawn {
+            let mut settings = self.options.cloud;
+            settings.sea = self.water.sea_level().map(|l| l as f32);
+            self.clouds.frame(device, queue, &mut encoder, &self.scene_tex, &self.depth_tex, &self.param_buf, &settings, &mut self.timer);
+        } else {
+            self.clouds.veil_now = None;
+        }
+
         // Pass 8: Phase 42.4 grass tufts & 42.6 foliage fronds overlays.
         if self.options.tufts {
             let tuft_budget = if self.frame < 4 { 2048 } else { 64 };
@@ -1499,6 +1561,26 @@ impl VoxelRenderer {
                     far,
                 },
                 time_s as f64,
+                self.clouds.veil(),
+                &mut self.timer,
+            );
+        }
+
+        // Pass 8c: rain and snow in flight (phase 32.3), over everything drawn so far.
+        if self.options.precip && self.options.view_mode < 3 && (self.weather_now.rain_drops > 0.0 || self.weather_now.snow_flakes > 0.0) {
+            self.precip.frame(
+                device,
+                queue,
+                &mut encoder,
+                &self.scene_tex,
+                &depth_view,
+                &self.param_buf,
+                &self.lighting.fine_grid.view_tex,
+                &self.lighting.coarse_grid.view_tex,
+                self.weather_now.rain_drops,
+                self.weather_now.snow_flakes,
+                self.options.precip_radius,
+                self.weather_now.time,
                 &mut self.timer,
             );
         }

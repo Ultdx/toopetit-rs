@@ -307,6 +307,7 @@ impl WaterPassGpu {
         depth_view: &wgpu::TextureView,
         camera: ViewCamera,
         time_s: f64,
+        veil: Option<&wgpu::Texture>,
         timer: &mut PassTimer,
     ) {
         if !self.active() {
@@ -353,7 +354,8 @@ impl WaterPassGpu {
         let scene_view = scene_tex.create_view(&Default::default());
         let light_view = light_tex.create_view(&Default::default());
         let copy_view = scene_copy_tex.create_view(&Default::default());
-        let veil_view = self.no_veil.create_view(&Default::default());
+        // (the clouds' curtains of this frame, laid over the water; none: rgb 0, alpha 1)
+        let veil_view = veil.unwrap_or(&self.no_veil).create_view(&Default::default());
         let head = |extra: Vec<wgpu::BindGroupEntry<'_>>, layout: &wgpu::BindGroupLayout| {
             let mut entries = vec![
                 wgpu::BindGroupEntry { binding: 0, resource: params_buf.as_entire_binding() },

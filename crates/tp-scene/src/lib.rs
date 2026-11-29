@@ -20,6 +20,7 @@ pub mod splat;
 pub mod style;
 pub mod tiling;
 pub mod tufts;
+pub mod weather;
 pub mod zones;
 
 pub use asset::{AssetSource, MemoryAssetSource};

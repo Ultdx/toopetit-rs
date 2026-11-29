@@ -1,0 +1,771 @@
+//! Phase 32 weather (`weather.ts`): a pure function of the scene's seed, the simulated time (s) and a short list of events.
+//!
+//! A field of the state: the scene's value, then each event that names it in the order of the list, over `fade` s from `at`,
+//! back over `fade` s from `until`. An event with a `front`: a straight line that moves; its fields hold behind that line, so
+//! the state depends on the point ([`Weather::state_at`]). Every number a scene may tune is a field, its default in
+//! [`WeatherDefaults`]. The tables (drift, snow) are kept by the instance: methods that read them take `&mut self`.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The sea's mean wind direction (radians, `waves.ts:SEA_WIND`).
+pub const SEA_WIND: f64 = 0.3;
+/// The clouds' noise period (cells): the baked textures tile, offsets are sent modulo it.
+pub const CLOUD_PERIOD: f64 = 64.0;
+/// The low layer's field grid the shadow reads (`CLOUD_GRID²` vertices).
+pub const CLOUD_GRID: usize = 32;
+const DRIFT_STEP: f64 = 5.0;
+const TAU: f64 = std::f64::consts::TAU;
+
+/// A moving front (`weather.ts:WeatherFront`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherFront {
+    pub dir: Option<f64>,
+    pub speed: Option<f64>,
+    pub start: Option<f64>,
+    pub from: Option<[f64; 2]>,
+    pub length: Option<f64>,
+    pub centre: Option<f64>,
+    pub side: Option<f64>,
+    pub wobble: Option<f64>,
+    pub bend: Option<f64>,
+    pub ramp: Option<f64>,
+    pub edge: Option<f64>,
+    pub ahead: Option<f64>,
+    pub behind: Option<f64>,
+    pub rim: Option<f64>,
+    pub shelf: Option<f64>,
+    pub drop: Option<f64>,
+    pub tiers: Option<f64>,
+    pub cells: Option<f64>,
+    pub gaps: Option<f64>,
+    pub anvil: Option<f64>,
+    pub tint: Option<[f64; 3]>,
+}
+
+/// Lightning while an event holds (`weather.ts:WeatherLightning`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherLightning {
+    pub rate: Option<f64>,
+    pub ground: Option<f64>,
+    pub radius: Option<f64>,
+    pub length: Option<f64>,
+    pub reach: Option<f64>,
+    pub centre: Option<Value>,
+}
+
+/// The numbers of the state an event or the scene names (all optional).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherFields {
+    pub clouds: Option<f64>,
+    pub cirrus: Option<f64>,
+    pub wind: Option<f64>,
+    pub wind_dir: Option<f64>,
+    pub gust: Option<f64>,
+    pub storm: Option<f64>,
+    pub rain: Option<f64>,
+    pub snow: Option<f64>,
+    pub rainbow: Option<f64>,
+    pub sea: Option<f64>,
+    pub lying: Option<f64>,
+    pub rain_water: Option<f64>,
+}
+
+/// A weather event (`weather.ts:WeatherEvent`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherEvent {
+    pub at: Option<f64>,
+    pub until: Option<f64>,
+    pub fade: Option<f64>,
+    #[serde(flatten)]
+    pub fields: WeatherFields,
+    pub front: Option<WeatherFront>,
+    pub lightning: Option<WeatherLightning>,
+}
+
+/// The look of the clouds (`weather.ts:CloudLook`), metres.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudLook {
+    pub shear: Option<f64>,
+    pub base: Option<f64>,
+    pub thickness: Option<f64>,
+    pub size: Option<f64>,
+    pub density: Option<f64>,
+    pub erosion: Option<f64>,
+    pub detail: Option<f64>,
+    pub tower: Option<f64>,
+    pub tower_size: Option<f64>,
+    pub tower_gap: Option<f64>,
+    pub tower_share: Option<f64>,
+    pub anvil: Option<f64>,
+    pub storm_dark: Option<f64>,
+    pub cirrus_height: Option<f64>,
+    pub cirrus_size: Option<f64>,
+    pub far: Option<f64>,
+    pub shadow: Option<f64>,
+}
+
+/// The scene's `environment.weather` (`weather.ts:WeatherDoc`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherDoc {
+    pub preset: Option<String>,
+    pub snow_depth: Option<f64>,
+    pub melt: Option<f64>,
+    pub events: Option<Vec<WeatherEvent>>,
+    pub cloud: Option<CloudLook>,
+    #[serde(flatten)]
+    pub fields: WeatherFields,
+}
+
+/// The clouds' look with every default filled (`WEATHER_DEFAULTS.cloud` over the scene's).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CloudParams {
+    pub shear: f64,
+    pub base: f64,
+    pub thickness: f64,
+    pub size: f64,
+    pub density: f64,
+    pub erosion: f64,
+    pub detail: f64,
+    pub tower: f64,
+    pub tower_size: f64,
+    pub tower_gap: f64,
+    pub tower_share: f64,
+    pub anvil: f64,
+    pub storm_dark: f64,
+    pub cirrus_height: f64,
+    pub cirrus_size: f64,
+    pub far: f64,
+    pub shadow: f64,
+}
+
+/// `WEATHER_DEFAULTS` (heights over the sea: fair weather's clouds up to ~3 km, cirrus at 9 km, a cumulonimbus to ~12 km).
+pub struct WeatherDefaults;
+impl WeatherDefaults {
+    pub const CLOUD: CloudParams = CloudParams {
+        shear: 5000.0,
+        base: 1200.0,
+        thickness: 1700.0,
+        size: 1500.0,
+        density: 0.012,
+        erosion: 0.75,
+        detail: 900.0,
+        tower: 11000.0,
+        tower_size: 12000.0,
+        tower_gap: 40000.0,
+        tower_share: 0.55,
+        anvil: 1.0,
+        storm_dark: 0.8,
+        cirrus_height: 9000.0,
+        cirrus_size: 2600.0,
+        far: 70000.0,
+        shadow: 0.7,
+    };
+    pub const FRONT_SPEED: f64 = 12.0;
+    pub const FRONT_START: f64 = -8000.0;
+    pub const FRONT_AHEAD: f64 = 6000.0;
+    pub const FRONT_BEHIND: f64 = 9000.0;
+    pub const FRONT_RIM: f64 = 4000.0;
+    pub const FRONT_SHELF: f64 = 1800.0;
+    pub const FRONT_WOBBLE: f64 = 900.0;
+    pub const FRONT_BEND: f64 = 7000.0;
+    pub const FRONT_RAMP: f64 = 0.0;
+    pub const FRONT_EDGE: f64 = 0.25;
+    pub const FRONT_DROP: f64 = 550.0;
+    pub const FRONT_TIERS: f64 = 3.0;
+    pub const FRONT_CELLS: f64 = 7000.0;
+    pub const FRONT_GAPS: f64 = 0.3;
+    pub const FRONT_ANVIL: f64 = 9000.0;
+    pub const FRONT_TINT: [f64; 3] = [0.74, 0.88, 1.0];
+    pub const SEA_SPEED: f64 = 8.0;
+    pub const SEA_MOST: f64 = 4.0;
+}
+
+/// Weathers by name (`WEATHER_PRESETS`).
+pub fn weather_preset(name: &str) -> WeatherFields {
+    let f = |clouds: f64, cirrus: Option<f64>, rain: f64, snow: f64, wind: f64, storm: f64, gust: Option<f64>, lying: Option<f64>| WeatherFields {
+        clouds: (clouds > 0.0).then_some(clouds),
+        cirrus,
+        rain: (rain > 0.0).then_some(rain),
+        snow: (snow > 0.0).then_some(snow),
+        wind: (wind > 0.0).then_some(wind),
+        storm: (storm > 0.0).then_some(storm),
+        gust,
+        lying,
+        ..Default::default()
+    };
+    match name {
+        "voile" => f(0.0, Some(0.45), 0.0, 0.0, 3.0, 0.0, None, None),
+        "nuageux" => f(0.35, None, 0.0, 0.0, 4.0, 0.0, None, None),
+        "couvert" => f(0.75, None, 0.0, 0.0, 5.0, 0.0, None, None),
+        "gris" => f(1.0, None, 0.0, 0.0, 5.0, 0.0, None, None),
+        "bruine" => f(0.9, None, 0.25, 0.0, 3.0, 0.0, None, None),
+        "pluie" => f(1.0, None, 0.5, 0.0, 5.0, 0.0, None, None),
+        "averse" => f(1.0, None, 0.75, 0.0, 8.0, 0.3, None, None),
+        "deluge" => f(1.0, None, 1.0, 0.0, 12.0, 0.6, None, None),
+        "neige" => f(0.9, None, 0.0, 0.5, 2.0, 0.0, None, Some(4.0)),
+        "blizzard" => f(1.0, None, 0.0, 1.0, 18.0, 0.2, None, Some(12.0)),
+        "orage" => f(1.0, None, 0.75, 0.0, 12.0, 0.9, Some(0.7), None),
+        _ => WeatherFields::default(),
+    }
+}
+
+/// The state at a time (and a point, with the fronts over it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeatherState {
+    pub clouds: f64,
+    pub cirrus: f64,
+    pub wind: f64,
+    pub wind_dir: f64,
+    pub gust: f64,
+    pub storm: f64,
+    pub rain: f64,
+    pub snow: f64,
+    pub rainbow: f64,
+    /// The height asked of the sea; -1: it follows the wind.
+    pub sea: f64,
+}
+
+/// What the sea's waves read: their turn from `SEA_WIND` (cosine, sine) and a factor on their height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeaWind {
+    pub c: f64,
+    pub s: f64,
+    pub gain: f64,
+}
+
+fn cloud_hash(x: i32, y: i32) -> f64 {
+    let mut h = (x & 63).wrapping_mul(1597334677) ^ (y & 63).wrapping_mul(3812015801u32 as i32);
+    h = (h ^ ((h as u32) >> 16) as i32).wrapping_mul(2654435769u32 as i32);
+    ((h as u32) >> 16) as f64 / 65535.0
+}
+
+fn cloud_noise(px: f64, py: f64) -> f64 {
+    let cx = px.floor();
+    let cy = py.floor();
+    let fx = px - cx;
+    let fy = py - cy;
+    let ux = fx * fx * (3.0 - 2.0 * fx);
+    let uy = fy * fy * (3.0 - 2.0 * fy);
+    let (cx, cy) = (cx as i32, cy as i32);
+    let a = cloud_hash(cx, cy);
+    let b = cloud_hash(cx.wrapping_add(1), cy);
+    let c = cloud_hash(cx, cy.wrapping_add(1));
+    let d = cloud_hash(cx.wrapping_add(1), cy.wrapping_add(1));
+    let top = a + (b - a) * ux;
+    top + (c + (d - c) * ux - top) * uy
+}
+
+/// The clouds' field (`weather.ts:cloudField`): the same noise as the baked texture.
+pub fn cloud_field(px: f64, py: f64, octaves: f64) -> f64 {
+    let warp = cloud_noise(px + 7.0, py + 7.0) - 0.5;
+    let mut qx = px + warp * 1.1;
+    let mut qy = py - warp * 0.7;
+    let mut a = 0.5;
+    let mut sum = 0.0;
+    let mut total = 0.0;
+    for o in 0..3 {
+        let k = (octaves - o as f64).clamp(0.0, 1.0);
+        sum += a * if k > 0.0 { 0.5 + (cloud_noise(qx, qy) - 0.5) * k } else { 0.5 };
+        total += a;
+        let nx = 2.0 * qx - qy + 11.0;
+        qy = qx + 2.0 * qy + 11.0;
+        qx = nx;
+        a *= 0.47;
+    }
+    sum / total
+}
+
+/// The 4 gust waves: x, z of their wave vector, pace, phase (`weather.ts:GUSTS`).
+pub fn gusts() -> [[f64; 4]; 4] {
+    let mut seed: i64 = 20261108;
+    let mut draw = || {
+        seed = (seed * 16807) % 2147483647;
+        seed as f64 / 2147483647.0
+    };
+    let mut out = [[0.0; 4]; 4];
+    for g in &mut out {
+        let a = draw() * TAU;
+        let k = TAU / (60.0 + 170.0 * draw());
+        *g = [a.cos() * k, a.sin() * k, 0.15 + 0.5 * draw(), draw() * TAU];
+    }
+    out
+}
+
+#[inline]
+fn clamp01(x: f64) -> f64 {
+    x.clamp(0.0, 1.0)
+}
+#[inline]
+fn smooth(x: f64) -> f64 {
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// The share of an event at time t, from 0 to 1 and back.
+fn share(e: &WeatherEvent, t: f64) -> f64 {
+    let at = e.at.unwrap_or(0.0);
+    let fade = e.fade.unwrap_or(60.0);
+    if t < at {
+        return 0.0;
+    }
+    let mut w = if fade > 0.0 { smooth(clamp01((t - at) / fade)) } else { 1.0 };
+    if let Some(until) = e.until {
+        if t > until {
+            w *= if fade > 0.0 { 1.0 - smooth(clamp01((t - until) / fade)) } else { 0.0 };
+        }
+    }
+    w
+}
+
+fn front_start(f: &WeatherFront, dir: f64) -> f64 {
+    match f.from {
+        Some(p) => dir.cos() * p[0] + dir.sin() * p[1],
+        None => f.start.unwrap_or(WeatherDefaults::FRONT_START),
+    }
+}
+
+fn front_centre(f: &WeatherFront, dir: f64) -> f64 {
+    f.centre.unwrap_or_else(|| f.from.map_or(0.0, |p| -dir.sin() * p[0] + dir.cos() * p[1]))
+}
+
+fn front_bend(across: f64, wobble: f64, bend: f64) -> f64 {
+    if bend == 0.0 {
+        0.0
+    } else {
+        wobble * ((across * TAU / bend).sin() + 0.5 * (across * TAU * 2.3 / bend + 1.7).sin()) / 1.5
+    }
+}
+
+fn front_depth(e: &WeatherEvent, x: f64, z: f64, t: f64, wind: f64) -> f64 {
+    let f = e.front.as_ref().unwrap();
+    let dir = f.dir.unwrap_or(wind);
+    let (n, c) = dir.sin_cos();
+    front_start(f, dir) + f.speed.unwrap_or(WeatherDefaults::FRONT_SPEED) * (t - e.at.unwrap_or(0.0)) - (c * x + n * z)
+        + front_bend(-n * x + c * z, f.wobble.unwrap_or(WeatherDefaults::FRONT_WOBBLE), f.bend.unwrap_or(WeatherDefaults::FRONT_BEND))
+}
+
+fn front_cell(f: &WeatherFront, across: f64, d: f64) -> f64 {
+    let size = f.cells.unwrap_or(WeatherDefaults::FRONT_CELLS);
+    if size <= 0.0 {
+        return 1.0;
+    }
+    let a = across * TAU / size;
+    let b = d * TAU / size;
+    smooth(clamp01(
+        (0.6 * (a + 1.4 * (a * 0.37 + 1.1).sin() + b * 0.3).sin() + 0.4 * (a * 1.9 + 2.2 - b * 0.45).sin() + 0.3) / 0.8,
+    ))
+}
+
+fn front_fall(e: &WeatherEvent, d: f64, across: f64) -> f64 {
+    let f = e.front.as_ref().unwrap();
+    let shelf = f.shelf.unwrap_or(WeatherDefaults::FRONT_SHELF);
+    let ramp = f.ramp.unwrap_or(WeatherDefaults::FRONT_RAMP);
+    let edge = f.edge.unwrap_or(WeatherDefaults::FRONT_EDGE);
+    let gaps = f.gaps.unwrap_or(WeatherDefaults::FRONT_GAPS);
+    let wall = smooth(clamp01((d - shelf * 0.1) / (shelf * 0.5)));
+    wall * (if ramp > 0.0 { edge + (1.0 - edge) * clamp01(d / ramp) } else { 1.0 }) * (gaps + (1.0 - gaps) * front_cell(f, across, d))
+}
+
+fn front_share(e: &WeatherEvent, x: f64, z: f64, t: f64, wind: f64) -> f64 {
+    let f = e.front.as_ref().unwrap();
+    let dir = f.dir.unwrap_or(wind);
+    let (n, c) = dir.sin_cos();
+    let across = -n * x + c * z;
+    let ahead = f.ahead.unwrap_or(WeatherDefaults::FRONT_AHEAD);
+    let d = front_depth(e, x, z, t, wind);
+    if d <= -ahead {
+        return 0.0;
+    }
+    let behind = f.behind.unwrap_or(WeatherDefaults::FRONT_BEHIND);
+    let mut w = smooth(clamp01((d + ahead) / ahead)) * (1.0 - smooth(clamp01((d - behind) / f.rim.unwrap_or(WeatherDefaults::FRONT_RIM))));
+    if let Some(length) = f.length.filter(|l| *l != 0.0) {
+        let side = f.side.unwrap_or(length * 0.2);
+        w *= 1.0 - smooth(clamp01(((across - front_centre(f, dir)).abs() - length / 2.0 + side) / side.max(1.0)));
+    }
+    w
+}
+
+/// The weather of a scene (`weather.ts:Weather`).
+#[derive(Debug, Clone)]
+pub struct Weather {
+    /// The doc's fields over its preset.
+    pub base: WeatherFields,
+    pub snow_depth0: f64,
+    pub melt: f64,
+    pub events: Vec<WeatherEvent>,
+    pub cloud: CloudParams,
+    pub seed_int: i32,
+    pub seed_phase: f64,
+    drifts: Vec<f64>,
+    depths: Vec<f64>,
+    gusts: [[f64; 4]; 4],
+}
+
+impl Weather {
+    /// The weather of `environment.weather` (absent or unreadable: none), drawn from the scene's seed.
+    pub fn from_value(doc: Option<&Value>, seed: i32) -> Self {
+        let doc: WeatherDoc = doc.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        Self::new(&doc, seed)
+    }
+
+    pub fn new(doc: &WeatherDoc, seed: i32) -> Self {
+        let mut base = doc.preset.as_deref().map(weather_preset).unwrap_or_default();
+        let own = &doc.fields;
+        macro_rules! over {
+            ($($f:ident),*) => { $( if own.$f.is_some() { base.$f = own.$f; } )* };
+        }
+        over!(clouds, cirrus, wind, wind_dir, gust, storm, rain, snow, rainbow, sea, lying, rain_water);
+        let c = doc.cloud.clone().unwrap_or_default();
+        let d = WeatherDefaults::CLOUD;
+        let cloud = CloudParams {
+            shear: c.shear.unwrap_or(d.shear),
+            base: c.base.unwrap_or(d.base),
+            thickness: c.thickness.unwrap_or(d.thickness),
+            size: c.size.unwrap_or(d.size),
+            density: c.density.unwrap_or(d.density),
+            erosion: c.erosion.unwrap_or(d.erosion),
+            detail: c.detail.unwrap_or(d.detail),
+            tower: c.tower.unwrap_or(d.tower),
+            tower_size: c.tower_size.unwrap_or(d.tower_size),
+            tower_gap: c.tower_gap.unwrap_or(d.tower_gap),
+            tower_share: c.tower_share.unwrap_or(d.tower_share),
+            anvil: c.anvil.unwrap_or(d.anvil),
+            storm_dark: c.storm_dark.unwrap_or(d.storm_dark),
+            cirrus_height: c.cirrus_height.unwrap_or(d.cirrus_height),
+            cirrus_size: c.cirrus_size.unwrap_or(d.cirrus_size),
+            far: c.far.unwrap_or(d.far),
+            shadow: c.shadow.unwrap_or(d.shadow),
+        };
+        Self {
+            base,
+            snow_depth0: doc.snow_depth.unwrap_or(0.0),
+            melt: doc.melt.unwrap_or(0.0),
+            events: doc.events.clone().unwrap_or_default(),
+            cloud,
+            seed_int: seed,
+            seed_phase: (seed.wrapping_mul(2654435761u32 as i32) as u32) as f64 / 4294967296.0,
+            drifts: vec![0.0, 0.0],
+            depths: Vec::new(),
+            gusts: gusts(),
+        }
+    }
+
+    /// Is there any weather at all? (none: the sky, the sea and everything else as they always were)
+    pub fn active(&self) -> bool {
+        let b = &self.base;
+        !self.events.is_empty()
+            || [b.clouds, b.cirrus, b.wind, b.storm, b.rain, b.snow, b.rainbow, b.sea].iter().any(|v| v.unwrap_or(0.0) > 0.0)
+    }
+
+    /// The direction of the sea's waves and of the scene's wind, for good.
+    pub fn prevailing(&self) -> f64 {
+        self.base.wind_dir.unwrap_or(SEA_WIND)
+    }
+
+    /// The state at time t, fronts apart.
+    pub fn state(&self, t: f64) -> WeatherState {
+        self.fill(t, 0.0, 0.0, false)
+    }
+
+    /// The state at a point, with the fronts over it.
+    pub fn state_at(&self, x: f64, z: f64, t: f64) -> WeatherState {
+        self.fill(t, x, z, true)
+    }
+
+    fn fill(&self, t: f64, x: f64, z: f64, local: bool) -> WeatherState {
+        let d = &self.base;
+        let mut s = WeatherState {
+            clouds: d.clouds.unwrap_or(0.0),
+            cirrus: 0.0,
+            wind: d.wind.unwrap_or(0.0),
+            wind_dir: self.prevailing(),
+            gust: d.gust.unwrap_or(0.4),
+            storm: d.storm.unwrap_or(0.0),
+            rain: d.rain.unwrap_or(0.0),
+            snow: d.snow.unwrap_or(0.0),
+            rainbow: d.rainbow.unwrap_or(0.0),
+            sea: d.sea.unwrap_or(-1.0),
+        };
+        let mut cirrus = d.cirrus.unwrap_or(-1.0);
+        for e in &self.events {
+            if e.front.is_some() && !local {
+                continue;
+            }
+            let mut w = share(e, t);
+            if w > 0.0 && e.front.is_some() {
+                w *= front_share(e, x, z, t, s.wind_dir);
+            }
+            if w <= 0.0 {
+                continue;
+            }
+            let f = &e.fields;
+            if let Some(v) = f.clouds {
+                s.clouds += (v - s.clouds) * w;
+            }
+            if let Some(v) = f.wind {
+                s.wind += (v - s.wind) * w;
+            }
+            if let Some(v) = f.gust {
+                s.gust += (v - s.gust) * w;
+            }
+            if let Some(v) = f.storm {
+                s.storm += (v - s.storm) * w;
+            }
+            // (a front's only behind its line, as its curtains show it)
+            let fall = match e.front {
+                Some(ref fr) if f.rain.is_some() || f.snow.is_some() => {
+                    let dir = fr.dir.unwrap_or(s.wind_dir);
+                    front_fall(e, front_depth(e, x, z, t, s.wind_dir), -dir.sin() * x + dir.cos() * z)
+                }
+                _ => 1.0,
+            };
+            let k = if e.front.is_some() { (fall * 4.0).min(1.0) } else { 1.0 };
+            if let Some(v) = f.rain {
+                s.rain += (v * fall - s.rain) * w * k;
+            }
+            if let Some(v) = f.snow {
+                s.snow += (v * fall - s.snow) * w * k;
+            }
+            if let Some(v) = f.rainbow {
+                s.rainbow += (v - s.rainbow) * w;
+            }
+            if let Some(v) = f.sea {
+                s.sea = if s.sea < 0.0 {
+                    if w >= 1.0 { v } else { self.gain_of(s.wind) + (v - self.gain_of(s.wind)) * w }
+                } else {
+                    s.sea + (v - s.sea) * w
+                };
+            }
+            if let Some(v) = f.cirrus {
+                let from = if cirrus >= 0.0 { cirrus } else { s.clouds * 0.5 };
+                cirrus = from + (v - from) * w;
+            }
+            if let Some(v) = f.wind_dir {
+                let mut a = (v - s.wind_dir) % TAU;
+                if a > std::f64::consts::PI {
+                    a -= TAU;
+                } else if a < -std::f64::consts::PI {
+                    a += TAU;
+                }
+                s.wind_dir += a * w;
+            }
+        }
+        s.cirrus = if cirrus >= 0.0 { cirrus } else { s.clouds * 0.5 };
+        s
+    }
+
+    /// A rainbow seen from (x, z) (`weather.ts:rainbowAt`).
+    pub fn rainbow_at(&self, x: f64, z: f64, t: f64, sun: f64, open: f64, front: f64) -> f64 {
+        let s = self.state_at(x, z, t);
+        if sun <= 0.0 {
+            return 0.0;
+        }
+        let low = 1.0 - ((sun - 0.55) / 0.2).clamp(0.0, 1.0);
+        let wet = (s.rain.max(front) * 3.0).min(1.0);
+        s.rainbow.max(wet * open.max(0.0) * low * (sun / 0.05).min(1.0) * 0.7)
+    }
+
+    /// The last front holding at time t, its 29 numbers in `out` (`weather.ts:frontFrame`).
+    pub fn front_frame(&self, t: f64, out: &mut [f64; 29]) -> bool {
+        for (i, e) in self.events.iter().enumerate().rev() {
+            let Some(ref f) = e.front else {
+                continue;
+            };
+            let w = share(e, t);
+            if w <= 0.0 {
+                continue;
+            }
+            let st = self.state(t);
+            let dir = f.dir.unwrap_or(st.wind_dir);
+            let bend = f.bend.unwrap_or(WeatherDefaults::FRONT_BEND);
+            out[0] = dir.cos();
+            out[1] = dir.sin();
+            out[2] = front_start(f, dir) + f.speed.unwrap_or(WeatherDefaults::FRONT_SPEED) * (t - e.at.unwrap_or(0.0));
+            out[3] = w;
+            out[4] = f.ahead.unwrap_or(WeatherDefaults::FRONT_AHEAD);
+            out[5] = f.behind.unwrap_or(WeatherDefaults::FRONT_BEHIND);
+            out[6] = f.rim.unwrap_or(WeatherDefaults::FRONT_RIM);
+            out[7] = e.fields.clouds.unwrap_or(st.clouds);
+            out[8] = e.fields.storm.unwrap_or(0.0);
+            out[9] = e.fields.rain.unwrap_or(0.0);
+            out[10] = e.fields.snow.unwrap_or(0.0);
+            out[11] = f.shelf.unwrap_or(WeatherDefaults::FRONT_SHELF);
+            out[12] = front_centre(f, dir);
+            let length = f.length.unwrap_or(0.0);
+            out[13] = if length != 0.0 { length / 2.0 } else { 0.0 };
+            out[14] = if length != 0.0 { f.side.unwrap_or(length * 0.2) } else { 1.0 };
+            out[15] = f.wobble.unwrap_or(WeatherDefaults::FRONT_WOBBLE);
+            // (0: straight, never a division by it: a NaN in the shader took every cloud away)
+            out[16] = if bend != 0.0 { TAU / bend } else { 0.0 };
+            out[17] = e.fields.sea.unwrap_or_else(|| match e.fields.wind {
+                Some(wd) => self.gain_of(wd),
+                None => self.sea(t).gain,
+            });
+            out[18] = f.ramp.unwrap_or(WeatherDefaults::FRONT_RAMP);
+            out[19] = f.edge.unwrap_or(WeatherDefaults::FRONT_EDGE);
+            out[20] = f.cells.unwrap_or(WeatherDefaults::FRONT_CELLS);
+            out[21] = f.gaps.unwrap_or(WeatherDefaults::FRONT_GAPS);
+            out[22] = f.drop.unwrap_or(WeatherDefaults::FRONT_DROP);
+            out[23] = f.tiers.unwrap_or(WeatherDefaults::FRONT_TIERS);
+            let tint = f.tint.unwrap_or(WeatherDefaults::FRONT_TINT);
+            out[24] = tint[0];
+            out[25] = tint[1];
+            out[26] = tint[2];
+            out[27] = f.anvil.unwrap_or(WeatherDefaults::FRONT_ANVIL);
+            // (its towers' draw: a number by the seed and this event)
+            let h = (self.seed_int ^ ((i as i32) + 1).wrapping_mul(73856093)).wrapping_mul(19349663) as u32;
+            out[28] = (h % 1000) as f64 / 10.0;
+            return true;
+        }
+        false
+    }
+
+    fn gain_of(&self, wind: f64) -> f64 {
+        if self.base.wind.is_some() || self.events.iter().any(|e| e.fields.wind.is_some()) {
+            (wind / WeatherDefaults::SEA_SPEED).clamp(0.25, WeatherDefaults::SEA_MOST)
+        } else {
+            1.0
+        }
+    }
+
+    /// What the sea's waves read at time t, fronts apart.
+    pub fn sea(&self, t: f64) -> SeaWind {
+        let a = self.prevailing() - SEA_WIND;
+        let s = self.state(t);
+        SeaWind {
+            c: if a == 0.0 { 1.0 } else { a.cos() },
+            s: if a == 0.0 { 0.0 } else { a.sin() },
+            gain: if s.sea >= 0.0 { s.sea } else { self.gain_of(s.wind) },
+        }
+    }
+
+    /// Where the clouds' two layers are at time t (cells of their noise: low x, z, high x, z), modulo their period.
+    pub fn cloud_offsets(&mut self, t: f64) -> [f64; 4] {
+        let d = self.drift(t);
+        let wrap = |x: f64| ((x % CLOUD_PERIOD) + CLOUD_PERIOD) % CLOUD_PERIOD;
+        let seed = self.seed_phase * CLOUD_PERIOD;
+        let low = 1.0 / self.cloud.size;
+        let high = 1.0 / self.cloud.cirrus_size;
+        [
+            wrap(seed - d[0] * low),
+            wrap(seed * 0.37 - d[1] * low),
+            wrap(seed * 0.61 - d[0] * high),
+            wrap(seed * 0.83 - d[1] * high),
+        ]
+    }
+
+    /// The wind's integral at time t (x, z, m), tabled every 5 s.
+    pub fn drift(&mut self, t: f64) -> [f64; 2] {
+        let n = t.max(0.0) / DRIFT_STEP;
+        let k = n.floor() as usize;
+        let mut i = self.drifts.len() / 2 - 1;
+        while i <= k {
+            let at = (i as f64 + 0.5) * DRIFT_STEP;
+            let s = self.state(at);
+            let mut x = s.wind_dir.cos() * s.wind;
+            let mut z = s.wind_dir.sin() * s.wind;
+            // (a front carries its clouds at its own speed, as much as it holds)
+            for ev in &self.events {
+                let Some(ref fr) = ev.front else {
+                    continue;
+                };
+                let w = share(ev, at);
+                if w <= 0.0 {
+                    continue;
+                }
+                let dir = fr.dir.unwrap_or(s.wind_dir);
+                let speed = fr.speed.unwrap_or(WeatherDefaults::FRONT_SPEED);
+                x += (dir.cos() * speed - x) * w;
+                z += (dir.sin() * speed - z) * w;
+            }
+            let (px, pz) = (self.drifts[2 * i], self.drifts[2 * i + 1]);
+            self.drifts.push(px + x * DRIFT_STEP);
+            self.drifts.push(pz + z * DRIFT_STEP);
+            i += 1;
+        }
+        let f = n - k as f64;
+        let tb = &self.drifts;
+        [tb[2 * k] + (tb[2 * k + 2] - tb[2 * k]) * f, tb[2 * k + 1] + (tb[2 * k + 3] - tb[2 * k + 1]) * f]
+    }
+
+    /// The snow lying on the ground at time t (cm).
+    pub fn snow_depth(&mut self, t: f64) -> f64 {
+        let first = self.snow_depth0;
+        let n = t.max(0.0) / DRIFT_STEP;
+        let k = n.floor() as usize;
+        if self.depths.is_empty() {
+            self.depths.push(first);
+        }
+        let snowy = self.base.snow.unwrap_or(0.0) > 0.0 || self.events.iter().any(|e| e.fields.snow.unwrap_or(0.0) > 0.0);
+        if !snowy && first == 0.0 && !self.events.iter().any(|e| e.fields.lying.is_some()) {
+            return 0.0;
+        }
+        let mut i = self.depths.len() - 1;
+        while i <= k {
+            let at = (i as f64 + 0.5) * DRIFT_STEP;
+            let mut snow = self.state(at).snow;
+            for ev in &self.events {
+                if ev.front.is_some() {
+                    if let Some(v) = ev.fields.snow {
+                        snow = snow.max(v * share(ev, at));
+                    }
+                }
+            }
+            let rate = if snow > 0.0 { 10.0 * snow.powf(2.5) } else { -self.melt };
+            let mut next = (self.depths[i] + rate * DRIFT_STEP / 3600.0).max(0.0);
+            for ev in &self.events {
+                if let Some(lying) = ev.fields.lying {
+                    let at = ev.at.unwrap_or(0.0);
+                    if at >= i as f64 * DRIFT_STEP && at < (i + 1) as f64 * DRIFT_STEP {
+                        next = lying;
+                    }
+                }
+            }
+            self.depths.push(next);
+            i += 1;
+        }
+        self.depths[k] + (self.depths[k + 1] - self.depths[k]) * (n - k as f64)
+    }
+
+    /// The gusts' 4 phases at time t (radians, in [0, 2π[).
+    pub fn gust_phases(&mut self, t: f64) -> [f64; 4] {
+        let d = self.drift(t);
+        let mut out = [0.0; 4];
+        for (i, g) in self.gusts.iter().enumerate() {
+            let p = -(g[0] * d[0] + g[1] * d[1]) - g[2] * t + g[3] + TAU * self.seed_phase;
+            out[i] = ((p % TAU) + TAU) % TAU;
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_front_brings_its_storm_behind_its_line() {
+        let doc: WeatherDoc = serde_json::from_str(
+            r#"{"clouds":0.3,"wind":4,"windDir":0,"events":[{"at":0,"fade":0,"clouds":1,"storm":0.95,"rain":0.9,
+                "front":{"dir":0,"speed":50,"start":-9000,"ahead":3500,"behind":60000,"rim":4000,"shelf":1800}}]}"#,
+        )
+        .unwrap();
+        let w = Weather::new(&doc, 7);
+        assert!(w.active());
+        // (the line at -9000 + 50 t along +x: far ahead of it, the scene's own state)
+        let ahead = w.state_at(0.0, 0.0, 0.0);
+        assert!((ahead.clouds - 0.3).abs() < 1e-9 && ahead.storm == 0.0);
+        // (at t = 200 s the line is at +1000 m: the origin 1 km behind it, under its storm and rain)
+        let under = w.state_at(0.0, 0.0, 200.0);
+        assert!(under.clouds > 0.99 && under.storm > 0.9 && under.rain > 0.2, "{under:?}");
+        let mut out = [0.0; 29];
+        assert!(w.front_frame(200.0, &mut out));
+        assert!((out[2] - 1000.0).abs() < 1e-9);
+    }
+}

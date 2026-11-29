@@ -2,6 +2,7 @@
 //! engine for `toopetit-rs` (Phase 2 — including Phase 42 visual layers natively).
 
 pub mod atlas;
+pub mod clouds;
 pub mod context;
 pub mod error;
 pub mod hot_reload;
@@ -9,6 +10,7 @@ pub mod lighting;
 pub mod objects;
 pub mod params;
 pub mod post;
+pub mod precip;
 pub mod renderer;
 pub mod shaders;
 pub mod surfaces;
@@ -16,6 +18,7 @@ pub mod terrain_gen;
 pub mod timer;
 pub mod tree_lod;
 pub mod water;
+pub mod weather_frame;
 
 pub use atlas::{
     ATLAS_HEIGHT, BrickAtlas, BrickFormat, INITIAL_ATLAS_LAYERS, MAX_ATLAS_LAYERS, ROW_BITS,
@@ -40,6 +43,9 @@ pub use terrain_gen::{
     GpuTerrainGen, GpuVariant, NODE_NORMAL_BYTES, REC_BYTES, REC_WORDS, VARIANT_BRICK_WORDS,
 };
 pub use timer::{FrameTimings, MAX_TIMED_PASSES, PassTimer, PassTiming};
+pub use clouds::{CloudPassGpu, CloudSettings};
+pub use precip::PrecipPassGpu;
+pub use weather_frame::{OVERCAST, WeatherFrame, WeatherFrameState, WeatherOptions, weather_frame};
 pub use water::{SeaMapData, TILE_FLOATS, ViewCamera, WATER_FLOATS, WaterPassGpu};
 pub use tree_lod::{
     BrickGpuJob, DEFAULT_DETAIL_RAD, RenderTreeLod, TREE_ASKED_WORDS, TerrainRuntime, want_key,

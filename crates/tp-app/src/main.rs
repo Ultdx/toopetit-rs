@@ -103,7 +103,6 @@ struct ActiveApp {
     fly: FlyController,
 
     show_overlay: bool,
-    start_time: Instant,
     last_frame: Instant,
     fps_ema: f64,
     cpu_ms_ema: f64,
@@ -210,7 +209,6 @@ impl ActiveApp {
             default_camera: camera,
             fly: FlyController::new(),
             show_overlay: true,
-            start_time: Instant::now(),
             last_frame: Instant::now(),
             fps_ema: 60.0,
             cpu_ms_ema: 0.0,
@@ -464,7 +462,8 @@ impl ActiveApp {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let t_cpu = Instant::now();
-        let elapsed_s = self.start_time.elapsed().as_secs_f32();
+        // (the simulation's clock, as the oracle's effects: the weather, the water and the grass stop with the simulation)
+        let elapsed_s = self.world.time_s as f32;
         if let Ok(stats) = self.renderer.render_frame(
             &self.ctx,
             &self.camera,
