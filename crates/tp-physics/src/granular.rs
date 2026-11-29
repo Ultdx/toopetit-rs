@@ -373,6 +373,30 @@ impl Granular {
         moved
     }
 
+    /// The grains in flight as the page draws them (`Granular.segments`, the layout of [`DebrisField::pack_segments`]): each its
+    /// parabola from its start and step, or where it rests waiting for its deposit; its palette entry; its edge in cm (a lump's,
+    /// else the cube of its cells). They live until they land.
+    pub fn pack_segments(&self, out: &mut Vec<f32>) {
+        for g in &self.grains {
+            let size = if g.piece > 0 { g.piece as f32 } else { (g.count.max(1) as f32).cbrt().max(1.0) };
+            let (p, v, t0) = if g.resting { (g.pos, DVec3::ZERO, g.t0) } else { (g.p0, g.v0, g.t0) };
+            out.extend_from_slice(&[
+                p.x as f32,
+                p.y as f32,
+                p.z as f32,
+                t0 as f32,
+                v.x as f32,
+                v.y as f32,
+                v.z as f32,
+                if g.resting { 1.0 } else { 0.0 },
+                1.0e9,
+                g.material as f32,
+                size,
+                0.0,
+            ]);
+        }
+    }
+
     /// Advance all ballistic falling grains against [`StaticMatter`], returning deposit events
     /// (up to [`DEPOSIT_CELLS`] voxels deposited per step so large craters spread smoothly).
     pub fn step_grains(
@@ -520,46 +544,54 @@ impl DebrisField {
         }
     }
 
-    pub fn spawn_burst(
+    /// `debris-field.ts:spawn`: particles at these world points (the centres of their cells) with their palette entries, away from
+    /// `center` and toward the free side of the surface (`free`), `noise` one vector for the call, their parent's velocity
+    /// (`inherit`) added, living `life_s`; `together`: one velocity for them all (a shape that flies as one). The oldest quarter
+    /// goes (128 at most) when the field is nearly full.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn(
         &mut self,
-        positions: &[(DVec3, u8)],
-        center: DVec3,
+        entries: &[(DVec3, u8)],
+        center: Option<DVec3>,
         force: f64,
-        free_dir: DVec3,
-        tick: u32,
-        life_secs: f64,
+        noise: DVec3,
+        free: Option<DVec3>,
         size: f32,
-        seed: u32,
+        life_s: f64,
+        tick: u32,
+        inherit: DVec3,
+        together: bool,
     ) {
         if self.particles.len() > self.max_particles.saturating_sub(32) {
             let drop_n = (self.particles.len() >> 2).min(128);
             self.particles.drain(0..drop_n);
         }
         let boost = (force.max(0.0).sqrt() * 0.8).min(8.0);
-        let life_ticks = (life_secs * 60.0).round().max(1.0) as u32;
-        let mut h = seed.wrapping_add(tick).wrapping_mul(0x9e37_79b1);
-        for &(p, mat) in positions {
+        let life = (life_s * 60.0).round() as u32;
+        self.revision += 1;
+        let mut first: Option<DVec3> = None;
+        for &(p, m) in entries {
             if self.particles.len() >= self.max_particles {
                 break;
             }
-            h = h.wrapping_mul(1664525).wrapping_add(1013904223);
-            let nx = ((h & 255) as f64 / 255.0 - 0.5) * 0.6;
-            let ny = (((h >> 8) & 255) as f64 / 255.0) * 0.6;
-            let nz = (((h >> 16) & 255) as f64 / 255.0 - 0.5) * 0.6;
-            let outward = ((p - center).normalize_or_zero() * 0.6 + free_dir * 1.6 + DVec3::new(nx, ny, nz))
-                .normalize_or_zero();
-            let v0 = outward * (boost * (0.85 + nx.abs() * 0.5));
+            let outward = first.unwrap_or_else(|| match center {
+                Some(c) => ((p - c).normalize_or_zero() * 0.6 + free.unwrap_or(DVec3::ZERO) * 1.6 + noise).normalize_or_zero(),
+                None => DVec3::ZERO,
+            });
+            if together {
+                first = Some(outward);
+            }
+            let v0 = inherit + outward * (boost * (0.85 + noise.x.abs() * 0.3));
             self.particles.push(DustParticle {
                 p0: Vec3::new(p.x as f32, p.y as f32, p.z as f32),
                 v0: Vec3::new(v0.x as f32, v0.y as f32, v0.z as f32),
                 t0: tick,
-                die: tick.saturating_add(life_ticks),
-                material: mat.max(1),
-                size: size.max(1.0),
+                die: tick.saturating_add(life),
+                material: m.max(1),
+                size,
                 rest: false,
             });
         }
-        self.revision += 1;
     }
 
     pub fn step(&mut self, tick: u32) {

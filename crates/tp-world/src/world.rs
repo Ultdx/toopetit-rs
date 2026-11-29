@@ -36,6 +36,9 @@ use crate::transactions::{
 };
 use crate::weather::Weather;
 
+/// The most particles an explosion throws (`voxel-world.ts` `BLAST_PARTICLES`).
+const BLAST_PARTICLES: usize = 240;
+
 /// Fixed simulation timestep (60 Hz).
 pub const FIXED_DT: f64 = 1.0 / 60.0;
 /// Maximum dynamic bodies spawned from a single Voronoi fracture before overflow becomes flying chunks.
@@ -1311,6 +1314,74 @@ impl VoxelWorld {
 
     /// Execute a full hybrid voxel explosion (craters + 2-level Voronoi fracture + flying chunks +
     /// structural stability check + blast impulse + optional fire ignition).
+    /// The free side of the static matter around `center` (`voxel-world.ts:freeDirection`): the cells within `radius` (3 cm at
+    /// least, a dozen samples a radius), each pushing away from itself by the inverse of its squared distance; straight up when
+    /// nothing is around.
+    pub fn free_direction(&self, center: DVec3, radius_m: f64) -> DVec3 {
+        let r = ((radius_m * 100.0).ceil() as i32).max(3);
+        let stride = ((r as f64 / 12.0).round() as i32).max(1);
+        let c = [(center.x * 100.0).floor(), (center.y * 100.0).floor(), (center.z * 100.0).floor()];
+        let span = (r as f64 + 1.0) * 0.01;
+        let mut cur = self.static_matter.cursor();
+        cur.prepare(center - DVec3::splat(span), center + DVec3::splat(span), true, |_| false, false);
+        let mut sum = DVec3::ZERO;
+        let mut z = -r;
+        while z <= r {
+            let mut y = -r;
+            while y <= r {
+                let mut x = -r;
+                while x <= r {
+                    let d2 = x * x + y * y + z * z;
+                    if d2 != 0 && d2 <= r * r {
+                        let p = [(c[0] + x as f64 + 0.5) * 0.01, (c[1] + y as f64 + 0.5) * 0.01, (c[2] + z as f64 + 0.5) * 0.01];
+                        if cur.at(p[0], p[1], p[2]) != 0 {
+                            sum -= DVec3::new(x as f64, y as f64, z as f64) / d2 as f64;
+                        }
+                    }
+                    x += stride;
+                }
+                y += stride;
+            }
+            z += stride;
+        }
+        if sum.length() < 1e-6 { DVec3::Y } else { sum.normalize() }
+    }
+
+    /// Matter blown out of a crater as visual particles only (`voxel-world.ts:blastParticles`): `share` of the `removed` cells (at
+    /// most `most`) from their uniform sample, by groups of six with one noise vector each, living `life.0 + life.1 × u` s; a
+    /// larger blast throws larger specks (1 or 2 cm).
+    #[allow(clippy::too_many_arguments)]
+    pub fn blast_particles(
+        &mut self,
+        sample: &crate::terrain_stream::CellSample,
+        removed: u64,
+        center: DVec3,
+        force: f64,
+        free: Option<DVec3>,
+        share: f64,
+        most: usize,
+        life: (f64, f64),
+        seed: u32,
+    ) {
+        if removed == 0 || sample.items.is_empty() {
+            return;
+        }
+        let n = ((removed as f64 * share).ceil() as usize).clamp(1, most).min(sample.items.len());
+        let size = (((removed as f64 / n as f64).cbrt() * 0.5 + 0.5).floor()).clamp(1.0, 2.0) as f32;
+        let mut rng = tp_math::Mulberry32::new((seed as i32) ^ (self.tick as i32).wrapping_mul(7919));
+        let tick = self.tick as u32;
+        let mut i = 0;
+        while i < n {
+            let entries: Vec<(DVec3, u8)> = sample.items[i..(i + 6).min(n)].iter().copied().filter(|e| e.1 != 0).collect();
+            let noise = DVec3::new(rng.next_f64() - 0.5, rng.next_f64() - 0.5, rng.next_f64() - 0.5);
+            let l = life.0 + rng.next_f64() * life.1;
+            if !entries.is_empty() {
+                self.debris.spawn(&entries, Some(center), force, noise, free, size, l, tick, DVec3::ZERO, false);
+            }
+            i += 6;
+        }
+    }
+
     pub fn explode(
         &mut self,
         center: DVec3,
@@ -1337,7 +1408,10 @@ impl VoxelWorld {
         for g in self.terrain.fit(bowl, false, self.tick) {
             self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
         }
-        report.terrain_cells_removed = self.terrain.apply_crater(
+        // (the free side of the ground, read before the crater: its particles leave toward it)
+        let free = self.free_direction(center, radius_m);
+        let mut sample = crate::terrain_stream::CellSample::new(BLAST_PARTICLES, seed as i32 ^ self.tick as i32);
+        report.terrain_cells_removed = self.terrain.apply_crater_sampled(
             CraterRecord {
                 center,
                 radius_m,
@@ -1347,7 +1421,10 @@ impl VoxelWorld {
                 seed,
             },
             self.tick,
+            Some(&mut sample),
         );
+        // The crater's matter flies as visual particles (`blastParticles`): no pieces, grains nor rubble.
+        self.blast_particles(&sample, report.terrain_cells_removed, center, force, Some(free), 1.0, BLAST_PARTICLES, (2.5, 2.0), seed);
 
         // 2. Fracture overlapping voxel objects via 2-level Voronoi + core flying chunks.
         let reach = radius_m * 1.45;
@@ -2086,6 +2163,13 @@ impl VoxelWorld {
         self.terrain.take_render_edits()
     }
 
+    /// What the page draws as particles (`setParticles`): the debris' segments, then the grains in flight, 12 floats each.
+    pub fn particle_segments(&self) -> Vec<f32> {
+        let mut out = self.debris.pack_segments();
+        self.granular.pack_segments(&mut out);
+        out
+    }
+
     fn build_render_snapshot(&mut self) -> RenderSnapshot {
         let object_poses = self
             .objects
@@ -2132,7 +2216,7 @@ impl VoxelWorld {
             flame_emitters: self.fire.emitters(),
             dust_clouds: self.dust_clouds.clone(),
             water_tiles,
-            debris_segments: self.debris.pack_segments(),
+            debris_segments: self.particle_segments(),
             steam_events: self.fire.steam_events.clone(),
         }
     }

@@ -34,6 +34,7 @@ use crate::params::{
 };
 use crate::post::{AaMode, PostPipeline, PostSettings};
 use crate::shaders::ShaderLibrary;
+use crate::particles::ParticlePassGpu;
 use crate::surfaces::{FoliagePassGpu, SurfaceTilesGpu, TuftsPassGpu};
 use crate::timer::{FrameTimings, PassTimer};
 use crate::tree_lod::{DEFAULT_DETAIL_RAD, RenderTreeLod, TerrainRuntime, WarmFrustum};
@@ -355,6 +356,8 @@ pub struct VoxelRenderer {
     pub surfaces: SurfaceTilesGpu,
     pub tufts: TuftsPassGpu,
     pub foliage: FoliagePassGpu,
+    /// Grains, debris and dust in flight (`setParticles`): traced light, then cubes over the rays' image.
+    pub particles: ParticlePassGpu,
     pub water: WaterPassGpu,
     pub clouds: CloudPassGpu,
     pub precip: PrecipPassGpu,
@@ -436,6 +439,7 @@ impl VoxelRenderer {
         let surfaces = SurfaceTilesGpu::new(device, &mut shaders)?;
         let tufts = TuftsPassGpu::new(device, &mut shaders)?;
         let foliage = FoliagePassGpu::new(device, &mut shaders)?;
+        let particles = ParticlePassGpu::new(device, &mut shaders, &ray_layout)?;
         let water = WaterPassGpu::new(device, &mut shaders)?;
         water.init(&ctx.queue);
         let clouds = CloudPassGpu::new(device, &mut shaders)?;
@@ -485,6 +489,7 @@ impl VoxelRenderer {
             surfaces,
             tufts,
             foliage,
+            particles,
             water,
             clouds,
             precip,
@@ -786,6 +791,11 @@ impl VoxelRenderer {
 
     /// Sync a live simulation object's world pose `[x, y, z]` + quaternion `[x, y, z, w]` without
     /// rebuilding its brick tree.
+    /// The particles to draw (`PARTICLE_FLOATS` floats each: `tp_world`'s debris and grains in flight), until the next call.
+    pub fn set_particles(&mut self, ctx: &GpuContext, data: &[f32]) {
+        self.particles.set(&ctx.device, &ctx.queue, data);
+    }
+
     pub fn sync_object_pose(&mut self, id: &str, position: [f64; 3], rotation: [f64; 4]) -> bool {
         self.objects.sync_pose(id, position, rotation)
     }
@@ -1482,6 +1492,32 @@ impl VoxelRenderer {
             rp.set_bind_group(0, &ray_group_main, &[]);
             rp.set_bind_group(1, &ray_bg1, &[]);
             rp.draw(0..3, 0..1);
+        }
+
+        // Pass 7a: grains, debris and dust in flight, over the rays' image as the oracle draws them in the rays pass (not in the
+        // diagnostic views: their counts are the rays' alone).
+        if self.particles.count() > 0 && self.options.view_mode < 3 {
+            let scene_view = self.scene_tex.create_view(&Default::default());
+            self.particles.encode(
+                device,
+                queue,
+                &mut encoder,
+                &self.param_buf,
+                &ray_group_main,
+                &scene_view,
+                &depth_view,
+                ViewCamera {
+                    forward: [fwd[0] as f32, fwd[1] as f32, fwd[2] as f32],
+                    right: [right[0] as f32, right[1] as f32, right[2] as f32],
+                    up: [up[0] as f32, up[1] as f32, up[2] as f32],
+                    fov,
+                    aspect: tw as f32 / th as f32,
+                    near: self.params.depth_near,
+                    far: self.params.depth_far,
+                },
+                time_s as f64 * 60.0,
+                &mut self.timer,
+            );
         }
 
         // Pass 7b: the clouds (phase 32.2) on the sky, before the water that reflects them from the image; their curtains

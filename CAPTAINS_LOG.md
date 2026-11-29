@@ -47,15 +47,17 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 From this log, `IMPLEMENTATION_PLAN.md` and a check of the code against the oracle (after Session 7's FBX models). Kept up to
 date: strike an item when it lands, with its session.
 
-**Reported by Yohan, not started**
+**Reported by Yohan**
 - **The terrain and the trees stay coarse until the eye moves toward them, and then take seconds to minutes to get finer**
-  (29/11, `tp-app`; `docs/reports/2026-11-29-coarse-lod-1.webp`, `-2.webp`; scene not named). From a hill: the far hills and
-  the sand plain in blocks of a metre or more, their terraces as steps, while the near trees are fine. Looking down a slope:
-  trees 10–30 m away as a few boxes (trunks and crowns), rock bands and sand edges in stairs, the far forest in cubes. In the
-  oracle, the near ground is sharp 2–3 s after a load (`tree-run.mjs --charge`, `imageNetteApres`). Likely the tree's LOD: to
-  compare with the oracle at the same place and the same path, first measuring whether the rays' requests (`treeAsked`) reach
-  the selection, the selection's order (`wantKey`: what the image shows too coarse first, the nearest first), the generation's
-  throughput (nodes a second), the atlas' pressure, and whether the tree advances without the eye moving.
+  (29/11, `tp-app`; `docs/reports/2026-11-29-coarse-lod-1.webp`, `-2.webp`). **Fixed in the bench (`c38cb81`), to confirm by
+  Yohan in `tp-app`** (the bench waits for the GPU each frame, his window does not). Cause: once the eye crossed into another
+  root cell, the slots that changed kept their old coordinates, every batch of their roots was thrown away and asked again the
+  next frame, and with one batch in flight at a time no leaf was refined anywhere (`test-riviere` flown at 12 m/s: 0 nodes made
+  in 6 s, ~30,000 a second after the fix). Test `the_terrain_tree_refines_after_the_eye_crosses_into_other_roots`;
+  `tp-bench gpu --turn=deg --trace-lod --snaps=f,g` prints the refinement second by second.
+- **`test-regles`: the water of a lake drawn on one side of a diagonal only** (29/11, `tp-app`, a lake on the plain seen from
+  above: water on one triangle, the rest of its bed grass under a pale veil). Not started.
+- **Fragments stay in mid-air after an explosion** (29/11, `tp-app`). Not started.
 
 **Whole parts not started**
 - **The exploration game (toopetitcraft)**: its rules, inventory, building, weapons, HUD and panels; the cinematics studio;
@@ -70,8 +72,13 @@ date: strike an item when it lands, with its session.
 - **`tp-bake`**: the port reads baked models, it cannot bake one.
 
 **Drawing** (the shaders are extracted, nothing draws with them)
-- Particles: grains, debris and blast dust are simulated, never drawn (`particle.wgsl`, `dust.wgsl`): an explosion digs a
-  crater with nothing flying out.
+- Particles: **drawn since 29/11** (`tp-render/src/particles.rs`, the oracle's `particle-light` pass with the rays' group 0, then
+  its cubes over the rays' image; fed by `VoxelWorld::particle_segments`: the debris and the grains in flight, in `tp-app` and
+  `tp-bench` by `sync_water`). An explosion's crater throws the oracle's `blastParticles` (240 at most, from a reservoir sample of
+  the cells it removes, `CellSample`, never a list of them; its free direction `free_direction`, the oracle's `freeDirection`;
+  `DebrisField::spawn` ported from `debris-field.ts`). Left: the shots' and fractured objects' spall, the dust clouds
+  (`dust.wgsl`), a check of the particles' light against the oracle (specks facing away from a low sun read dark: the sky term of
+  the grids, 0.3 to 0.5 by the crater, to compare). Not yet: the tests, the gates (the explosion changed) and Yohan's look in `tp-app`.
 - Flames (`flames.wgsl`): fire burns without a flame.
 - The grass blades of `grass: true` (`grass.wgsl`); the tufts of 42.4 are drawn.
 - Image styles: outlines, cel shading, pixel art, painting (`outline.wgsl`, `paint.wgsl`, `LIT_TOON`).

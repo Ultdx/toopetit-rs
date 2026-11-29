@@ -9,6 +9,7 @@ pub mod hot_reload;
 pub mod lighting;
 pub mod objects;
 pub mod params;
+pub mod particles;
 pub mod post;
 pub mod precip;
 pub mod renderer;

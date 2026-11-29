@@ -366,7 +366,7 @@ impl TerrainStream {
             v.dirty.clear();
         }
         for cr in craters {
-            apply_crater_to_column(&mut col, cr);
+            apply_crater_to_column(&mut col, cr, None);
         }
         col.note_written();
         col
@@ -537,7 +537,7 @@ impl TerrainStream {
         col.last_touch_tick = tick;
         if craters < self.craters.len() {
             for cr in &self.craters[craters..] {
-                apply_crater_to_column(&mut col, cr);
+                apply_crater_to_column(&mut col, cr, None);
             }
             col.note_written();
         }
@@ -710,6 +710,12 @@ impl TerrainStream {
     /// Carve a persistent crater (Phase 31.2 irregular bowl + optional elongated aspect) into
     /// affected columns, recording it for future streamed columns.
     pub fn apply_crater(&mut self, crater: CraterRecord, tick: u64) -> u64 {
+        self.apply_crater_sampled(crater, tick, None)
+    }
+
+    /// [`Self::apply_crater`], the cells it removes offered to `sample` (their world centres and palette entries) as they are
+    /// cleared: an explosion's particles drawn from them without listing them.
+    pub fn apply_crater_sampled(&mut self, crater: CraterRecord, tick: u64, mut sample: Option<&mut CellSample>) -> u64 {
         self.craters.push(crater);
         let reach = crater.radius_m * crater.aspect.max(1.0) + 0.5;
         let (cx0, cz0) = self.col_coords(crater.center.x - reach, crater.center.z - reach);
@@ -718,7 +724,7 @@ impl TerrainStream {
         for cz in cz0..=cz1 {
             for cx in cx0..=cx1 {
                 let col = self.ensure_column(cx, cz, tick);
-                let n = apply_crater_to_column(col, &crater);
+                let n = apply_crater_to_column(col, &crater, sample.as_deref_mut());
                 col.note_written();
                 if n > 0 {
                     removed += n;
@@ -833,7 +839,7 @@ impl TerrainStream {
                     copy: None,
                 };
                 for cr in &self.craters {
-                    apply_crater_to_column(&mut tmp, cr);
+                    apply_crater_to_column(&mut tmp, cr, None);
                 }
                 Arc::try_unwrap(tmp.volume).ok()
             };
@@ -998,7 +1004,7 @@ fn crater_rim_noise(ang: f64, seed: u32) -> f64 {
         + 0.05 * (8.0 * ang + 2.3 * s).sin()
 }
 
-fn apply_crater_to_column(col: &mut TerrainColumn, cr: &CraterRecord) -> u64 {
+fn apply_crater_to_column(col: &mut TerrainColumn, cr: &CraterRecord, sample: Option<&mut CellSample>) -> u64 {
     let wo = col.world_origin();
     let (ox, oy, oz) = (wo.x, wo.y, wo.z);
     let max_r = cr.radius_m * cr.aspect.max(1.0) * 1.25;
@@ -1049,9 +1055,83 @@ fn apply_crater_to_column(col: &mut TerrainColumn, cr: &CraterRecord) -> u64 {
     if to_clear.is_empty() {
         return 0;
     }
+    if let Some(sample) = sample {
+        sample.offer(to_clear.len(), |i| {
+            let (lx, ly, lz) = to_clear[i];
+            let p = DVec3::new(
+                ox + (lx as f64 + 0.5) * VOXEL_SIZE_M,
+                oy + (ly as f64 + 0.5) * VOXEL_SIZE_M,
+                oz + (lz as f64 + 0.5) * VOXEL_SIZE_M,
+            );
+            (p, col.volume.get(lx, ly, lz))
+        });
+    }
     let vol = col.volume_mut();
     for &(lx, ly, lz) in &to_clear {
         vol.set(lx, ly, lz, 0);
     }
     to_clear.len() as u64
+}
+
+/// A uniform sample of `k` items of a stream whose length is not known (reservoir sampling, Li's algorithm L): the random draws
+/// skip over items, `O(k log(n / k))` of them for `n` items, never one an item. An explosion's particles are drawn from the cells
+/// its crater removes (the oracle's `blastParticles` over its removed list) without listing them.
+pub struct CellSample {
+    k: usize,
+    seen: u64,
+    next: u64,
+    w: f64,
+    rng: tp_math::Mulberry32,
+    pub items: Vec<(DVec3, u8)>,
+}
+
+impl CellSample {
+    pub fn new(k: usize, seed: i32) -> Self {
+        Self { k: k.max(1), seen: 0, next: 0, w: 1.0, rng: tp_math::Mulberry32::new(seed), items: Vec::new() }
+    }
+
+    fn uniform(&mut self) -> f64 {
+        // (never 0: its logarithm)
+        self.rng.next_f64().max(f64::MIN_POSITIVE)
+    }
+
+    fn skip(&mut self) {
+        self.w *= (self.uniform().ln() / self.k as f64).exp();
+        let gap = (self.uniform().ln() / (1.0 - self.w).ln()).floor();
+        self.next = self.seen + if gap.is_finite() && gap >= 0.0 { gap as u64 } else { u64::MAX / 2 };
+    }
+
+    /// `n` more items of the stream, `item(i)` the i-th of them, read only for those taken.
+    pub fn offer(&mut self, n: usize, mut item: impl FnMut(usize) -> (DVec3, u8)) {
+        let mut i = 0usize;
+        while i < n {
+            if self.items.len() < self.k {
+                self.items.push(item(i));
+                self.seen += 1;
+                i += 1;
+                if self.items.len() == self.k {
+                    self.skip();
+                }
+                continue;
+            }
+            // (the next item taken: `next` counts from the stream's start)
+            let ahead = self.next.saturating_sub(self.seen);
+            if ahead >= (n - i) as u64 {
+                self.seen += (n - i) as u64;
+                return;
+            }
+            i += ahead as usize;
+            self.seen += ahead;
+            let slot = (self.uniform() * self.k as f64) as usize % self.k;
+            self.items[slot] = item(i);
+            self.seen += 1;
+            i += 1;
+            self.skip();
+        }
+    }
+
+    /// Items seen so far.
+    pub fn seen(&self) -> u64 {
+        self.seen
+    }
 }

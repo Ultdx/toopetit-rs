@@ -731,6 +731,8 @@ fn main() {
 /// Hand the world's water to the renderer: the sea's map (`first`, a scene loaded), then the water and lava tiles
 /// changed since the last call (`first`: all of them; else at most 384 a layer, the rest at the next frame).
 fn sync_water(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut VoxelWorld, first: bool) {
+    // (the debris and grains in flight, state: the renderer draws them at the shown time until the next upload)
+    renderer.set_particles(ctx, &world.particle_segments());
     if first {
         let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
             level: m.level,
