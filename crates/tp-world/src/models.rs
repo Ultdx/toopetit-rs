@@ -1,11 +1,9 @@
-//! Articulated 3D voxel models (`engine/models/`, Phase 24 & 30).
-//!
-//! Supports both procedural articulated humanoids (11 limbs with joint anchors & angle limits)
-//! and runtime `glTF`/`GLB` triangle-mesh voxelization with `interior` solid fill.
+//! The procedural articulated humanoid (11 limbs with joint anchors & angle limits, Phase 24 & 30) the world's own actors are made
+//! of. Models from files (`.glb`, baked `voxel-model/1`) are `tp_scene::models`, their scene actors `model_actors.rs`.
 
-use glam::{DQuat, DVec3, Vec3};
+use glam::{DQuat, DVec3};
 use tp_math::IVec3;
-use tp_voxel::{Palette, SparseVolume, VOXEL as VOXEL_SIZE_M};
+use tp_voxel::{Palette, SparseVolume};
 
 /// Articulated joint topology between a child part and its parent part.
 #[derive(Debug, Clone, Copy)]
@@ -314,130 +312,4 @@ pub fn evaluate_walk_poses(
         }
     }
     poses
-}
-
-/// Voxelise a raw `glTF`/`GLB` byte buffer into a single-part or multi-mesh [`VoxelModel`]
-/// (100% OS-agnostic — works identically on native and `wasm32`).
-pub fn voxelize_glb_bytes(
-    name: impl Into<String>,
-    glb_bytes: &[u8],
-    scale_m: f64,
-    surface_mat: u8,
-    interior_mat: u8,
-) -> Result<VoxelModel, String> {
-    let (doc, buffers, _images) =
-        gltf::import_slice(glb_bytes).map_err(|e| format!("glTF import failed: {e}"))?;
-
-    let mut tris: Vec<[Vec3; 3]> = Vec::new();
-    let mut bmin = Vec3::splat(f32::INFINITY);
-    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
-
-    for mesh in doc.meshes() {
-        for prim in mesh.primitives() {
-            let reader = prim.reader(|b| Some(&buffers[b.index()].0));
-            let Some(positions) = reader.read_positions() else {
-                continue;
-            };
-            let verts: Vec<Vec3> = positions
-                .map(|p| Vec3::from_array(p) * scale_m as f32)
-                .collect();
-            for &v in &verts {
-                bmin = bmin.min(v);
-                bmax = bmax.max(v);
-            }
-            if let Some(indices) = reader.read_indices() {
-                let idx: Vec<u32> = indices.into_u32().collect();
-                for tri in idx.chunks_exact(3) {
-                    let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-                    if a < verts.len() && b < verts.len() && c < verts.len() {
-                        tris.push([verts[a], verts[b], verts[c]]);
-                    }
-                }
-            } else {
-                for tri in verts.chunks_exact(3) {
-                    tris.push([tri[0], tri[1], tri[2]]);
-                }
-            }
-        }
-    }
-
-    if tris.is_empty() {
-        return Err("glTF contains no triangle geometry".into());
-    }
-
-    let size = bmax - bmin;
-    let dims = IVec3::new(
-        ((size.x as f64 / VOXEL_SIZE_M).ceil() as i32 + 2).clamp(4, 256),
-        ((size.y as f64 / VOXEL_SIZE_M).ceil() as i32 + 2).clamp(4, 256),
-        ((size.z as f64 / VOXEL_SIZE_M).ceil() as i32 + 2).clamp(4, 256),
-    );
-    let mut vol = SparseVolume::new(dims);
-
-    // Rasterize triangle surfaces at 1 cm voxel pitch.
-    for [a, b, c] in &tris {
-        let ab = (*b - *a).length();
-        let ac = (*c - *a).length();
-        let bc = (*c - *b).length();
-        let steps = ((ab.max(ac).max(bc) as f64 / (VOXEL_SIZE_M * 0.7)).ceil() as i32).clamp(1, 128);
-        for iu in 0..=steps {
-            let u = iu as f32 / steps as f32;
-            let rem = steps - iu;
-            for iv in 0..=rem {
-                let v = if steps > 0 { iv as f32 / steps as f32 } else { 0.0 };
-                let w = 1.0 - u - v;
-                let p = *a * w + *b * u + *c * v - bmin;
-                let vx = (p.x as f64 / VOXEL_SIZE_M).floor() as i32 + 1;
-                let vy = (p.y as f64 / VOXEL_SIZE_M).floor() as i32 + 1;
-                let vz = (p.z as f64 / VOXEL_SIZE_M).floor() as i32 + 1;
-                if vx >= 0 && vy >= 0 && vz >= 0 && vx < dims.x && vy < dims.y && vz < dims.z {
-                    vol.set(vx, vy, vz, surface_mat);
-                }
-            }
-        }
-    }
-
-    // Simple X-scanline interior fill for closed watertight sections.
-    if interior_mat != 0 {
-        for z in 0..dims.z {
-            for y in 0..dims.y {
-                let mut first = -1;
-                let mut last = -1;
-                for x in 0..dims.x {
-                    if vol.get(x, y, z) != 0 {
-                        if first < 0 {
-                            first = x;
-                        }
-                        last = x;
-                    }
-                }
-                if first >= 0 && last > first + 1 {
-                    for x in (first + 1)..last {
-                        if vol.get(x, y, z) == 0 {
-                            vol.set(x, y, z, interior_mat);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let part = ModelPart {
-        name: "root".into(),
-        parent: None,
-        rest_offset: DVec3::ZERO,
-        parent_anchor: DVec3::ZERO,
-        child_anchor: DVec3::ZERO,
-        joint: None,
-        stiffness: 0.0,
-        damping: 0.0,
-        upright: 0.0,
-        volume: vol,
-    };
-
-    Ok(VoxelModel {
-        name: name.into(),
-        parts: vec![part],
-        height_m: size.y as f64,
-        radius_m: (size.x.max(size.z) as f64) * 0.5,
-    })
 }

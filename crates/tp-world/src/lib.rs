@@ -11,6 +11,7 @@ mod column_copy;
 #[cfg(not(target_arch = "wasm32"))]
 mod column_pool;
 pub mod commands;
+pub mod model_actors;
 pub mod models;
 pub mod object;
 pub mod queries;
@@ -27,7 +28,6 @@ pub use commands::{
 };
 pub use models::{
     ModelJointKind, ModelPart, VoxelModel, evaluate_walk_poses, procedural_humanoid,
-    voxelize_glb_bytes,
 };
 pub use object::{Mode, ObjectAnchor, ObjectLight, VoxelObject};
 pub use queries::{WorldHitTarget, WorldRayHit, find_spawn, raycast_world};

@@ -126,3 +126,38 @@ fn models_voxelised_from_their_glb_are_the_oracles_data() {
         }
     }
 }
+
+/// The humanoid's part poses for its clips at times (past their end too), roots and yaws (`samplePose`), against the oracle's
+/// (`humain-poses.json`): to 1e-12 (V8's sine and cosine of a yaw can differ from Rust's in their last bit).
+#[test]
+fn a_models_sampled_poses_are_the_oracles() {
+    let data = tp_scene::models::read_baked(&std::fs::read(format!("{DATA}/humain.vox.json.gz")).unwrap(), "humain").unwrap().model;
+    let golden: Value = serde_json::from_str(&std::fs::read_to_string(format!("{DATA}/humain-poses.json")).unwrap()).unwrap();
+    let (mut cases, mut worst) = (0, 0.0f64);
+    for c in golden["cases"].as_array().unwrap() {
+        let v3 = |v: &Value| -> [f64; 3] { [0, 1, 2].map(|k| v[k].as_f64().unwrap()) };
+        let poses = tp_scene::models::pose::sample_pose(
+            &data,
+            c["clip"].as_str(),
+            c["time"].as_f64().unwrap(),
+            v3(&c["position"]),
+            c["yaw"].as_f64().unwrap(),
+        )
+        .unwrap();
+        let want = c["poses"].as_array().unwrap();
+        assert_eq!(poses.len(), want.len());
+        for ((name, p, q), w) in poses.iter().zip(want) {
+            assert_eq!(name, w["part"].as_str().unwrap());
+            for k in 0..3 {
+                worst = worst.max((p[k] - w["p"][k].as_f64().unwrap()).abs());
+            }
+            for k in 0..4 {
+                worst = worst.max((q[k] - w["q"][k].as_f64().unwrap()).abs());
+            }
+        }
+        cases += 1;
+    }
+    assert_eq!(cases, 54);
+    assert!(worst < 1e-12, "the poses {worst:e} from the oracle's");
+    eprintln!("54 poses of 11 parts, at most {worst:e} from the oracle's");
+}

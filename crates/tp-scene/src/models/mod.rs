@@ -8,6 +8,7 @@
 //! left out of the scene, which builds without them.
 
 pub mod gltf;
+pub mod pose;
 pub mod skeleton;
 pub mod voxelize;
 

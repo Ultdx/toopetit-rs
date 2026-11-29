@@ -118,6 +118,8 @@ pub struct VoxelWorld {
     pub fire: Fire,
     pub weather: Weather,
     pub actors: Actors,
+    /// The scene's actors made of models (`model_actors.rs`).
+    pub model_actors: crate::model_actors::ModelActors,
     pub vehicles: Vec<Vehicle>,
     pub vehicle_ids: Vec<u32>,
     pub flying_chunks: Vec<FlyingChunk>,
@@ -176,6 +178,7 @@ impl VoxelWorld {
             fire: Fire::new(FireConfig::default()),
             weather: Weather::default(),
             actors: Actors::new(),
+            model_actors: Default::default(),
             vehicles: Vec::new(),
             vehicle_ids: Vec::new(),
             flying_chunks: Vec::new(),
@@ -244,6 +247,8 @@ impl VoxelWorld {
         world.refresh_statics();
         world.setup_water(loaded);
         world.setup_machines(loaded, &ids);
+        world.model_actors =
+            crate::model_actors::ModelActors::of_scene(&loaded.description, &ids, &mut world.objects, &mut world.physics);
         world
     }
 
@@ -1790,7 +1795,7 @@ impl VoxelWorld {
             self.drive_rigid_joints(dt);
         }
 
-        // 5. Actors (animated walkers + active ragdoll joint drives).
+        // 5. Actors (animated walkers + active ragdoll joint drives), then the scene's actors made of models.
         self.actors.step(
             dt,
             self.focus,
@@ -1798,6 +1803,9 @@ impl VoxelWorld {
             &self.static_matter,
             &mut self.physics,
         );
+        if !self.model_actors.list.is_empty() {
+            self.model_actors.step(dt, &mut self.objects, &self.static_matter, &mut self.physics);
+        }
 
         // 6. Vehicles (`rayon`-parallel wheel suspension, tire forces, lift/drag, Bekker imprints).
         let mut chassis_bodies: FxHashSet<RigidBodyHandle> = FxHashSet::default();

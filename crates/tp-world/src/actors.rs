@@ -91,8 +91,8 @@ impl Actor {
     }
 }
 
-struct StaticWalkerQueries<'a> {
-    cursor: StaticCursor<'a>,
+pub(crate) struct StaticWalkerQueries<'a> {
+    pub(crate) cursor: StaticCursor<'a>,
 }
 
 impl<'a> WalkerQueries for StaticWalkerQueries<'a> {
