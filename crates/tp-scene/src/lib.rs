@@ -12,6 +12,7 @@ pub mod geometry;
 pub mod heightmap;
 pub mod inclusions;
 pub mod loader;
+pub mod models;
 pub mod prefab;
 pub mod procedural;
 pub mod relief_curves;

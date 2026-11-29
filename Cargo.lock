@@ -3080,6 +3080,7 @@ name = "tp-scene"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "flate2",
  "glam 0.34.3",
  "rayon",
  "rustc-hash 2.1.3",

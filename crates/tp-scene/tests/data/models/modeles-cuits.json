@@ -1,0 +1,177 @@
+{
+ "format": "voxel-scene/1",
+ "name": "test-modeles (baked by the oracle)",
+ "detail": "Phase 24 : une statue de 100 000 triangles et des personnages de 20 000 triangles à 60 os, importés en glTF et voxelisés à 1 cm, animés par leur squelette",
+ "seed": 24,
+ "environment": {
+  "sky": [
+   0.5,
+   0.7,
+   0.95
+  ],
+  "fog": [
+   0.75,
+   0.8,
+   0.88
+  ]
+ },
+ "camera": {
+  "target": [
+   0,
+   0.9,
+   0
+  ],
+  "distance": 5,
+  "yaw": 0.5,
+  "pitch": 0.25
+ },
+ "models": [
+  {
+   "id": "humain",
+   "matter": "plastic",
+   "interior": {
+    "color": [
+     0.42,
+     0.03,
+     0.02
+    ]
+   },
+   "baked": "humain.vox.json.gz"
+  },
+  {
+   "id": "statue",
+   "matter": "stone",
+   "colors": 24,
+   "baked": "statue.vox.json.gz"
+  }
+ ],
+ "objects": [
+  {
+   "id": "sol",
+   "mode": "STATIC",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "concrete",
+   "dims": [
+    1000,
+    20,
+    1000
+   ],
+   "position": [
+    -5,
+    -0.2,
+    -5
+   ]
+  },
+  {
+   "id": "statue",
+   "model": "statue",
+   "mode": "STATIC",
+   "position": [
+    1.2,
+    0,
+    -1.4
+   ]
+  }
+ ],
+ "actors": [
+  {
+   "id": "marcheur",
+   "model": "humain",
+   "position": [
+    -1.5,
+    0,
+    1
+   ],
+   "clip": "walk",
+   "path": [
+    [
+     -1.5,
+     1
+    ],
+    [
+     1.5,
+     1
+    ],
+    [
+     1.5,
+     -1
+    ],
+    [
+     -1.5,
+     -1
+    ]
+   ],
+   "pace": 1.4
+  },
+  {
+   "id": "coureur",
+   "model": "humain",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ],
+   "clip": "run",
+   "path": [
+    [
+     -2.5,
+     2.5
+    ],
+    [
+     2.5,
+     2.5
+    ],
+    [
+     2.5,
+     -2.5
+    ],
+    [
+     -2.5,
+     -2.5
+    ]
+   ],
+   "pace": 3.5
+  },
+  {
+   "id": "immobile",
+   "model": "humain",
+   "position": [
+    0,
+    0,
+    -2.5
+   ],
+   "yaw": 30,
+   "clip": "idle"
+  }
+ ],
+ "views": [
+  {
+   "id": "ensemble",
+   "label": "Ensemble",
+   "detail": "La statue et les personnages",
+   "target": [
+    0,
+    0.9,
+    0
+   ],
+   "distance": 6,
+   "yaw": 0.5,
+   "pitch": 0.3
+  },
+  {
+   "id": "personnage",
+   "label": "Un personnage",
+   "detail": "Immobile, 1 cm par cellule",
+   "target": [
+    0,
+    1.0,
+    -2.5
+   ],
+   "distance": 2.2,
+   "yaw": 0.4,
+   "pitch": 0.1
+  }
+ ]
+}

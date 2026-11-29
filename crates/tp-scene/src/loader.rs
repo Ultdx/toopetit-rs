@@ -272,11 +272,16 @@ pub fn load_scene(id: &str, source: &dyn AssetSource) -> Result<LoadedScene, Sce
     }
     let path = format!("{id}.json");
     let text = source.read_text(&path)?;
-    let mut desc: SceneDescription =
-        serde_json::from_str(&text).map_err(|source| SceneError::Json {
-            path: path.clone(),
-            source,
-        })?;
+    // (through a JSON value first: a key given twice in an object keeps its last value, as `JSON.parse` does; a struct refuses it,
+    // and Snowxel's hameau has one)
+    let value: Value = serde_json::from_str(&text).map_err(|source| SceneError::Json {
+        path: path.clone(),
+        source,
+    })?;
+    let mut desc: SceneDescription = serde_json::from_value(value).map_err(|source| SceneError::Json {
+        path: path.clone(),
+        source,
+    })?;
 
     // Resolve imported prefab & palette libraries.
     let mut prefabs: FxHashMap<String, Prefab> = FxHashMap::default();
@@ -331,6 +336,9 @@ pub fn load_scene(id: &str, source: &dyn AssetSource) -> Result<LoadedScene, Sce
 
     // Resolve external binary terrain grids (`heightmap.file`, `zones[].grid.file`).
     resolve_grids(&mut desc, source)?;
+
+    // Read the scene's models and write them into it: palette entries, objects, actors' parts.
+    crate::models::resolve_models(&mut desc, source)?;
 
     // Build an owned Palette and validate the scene against it.
     let mut palette = Palette::new();
@@ -539,8 +547,11 @@ pub fn validate_scene(desc: &SceneDescription, palette: &Palette) -> Result<(), 
         ids.insert(o.id.as_str());
         supports.insert(o.id.as_str());
 
-        let sources =
-            o.generator.is_some() as u8 + o.prefab.is_some() as u8 + o.model.is_some() as u8;
+        // (a model's object carries the `model` generator `resolve_models` gave it)
+        let resolved = o.generator.as_ref().is_some_and(|g| g.kind == "model");
+        let sources = o.generator.is_some() as u8
+            + o.prefab.is_some() as u8
+            + (o.model.is_some() && !resolved) as u8;
         if sources != 1 {
             return Err(SceneError::validation(format!(
                 "{w}: expected exactly one of generator, prefab, or model"
@@ -1090,7 +1101,8 @@ pub fn object_generator(
         )));
     };
     let obj_mat = spec.material.as_deref().unwrap_or("steel");
-    let ctx = GeneratorContext::simple(desc.seed, palette, obj_mat, &desc.prefabs);
+    let mut ctx = GeneratorContext::simple(desc.seed, palette, obj_mat, &desc.prefabs);
+    ctx.models = Some(&desc.model_data);
     let dims = match spec.dims {
         Some(d) => d,
         None => generator_default_size(&kind, &params, &ctx)?.ok_or_else(|| {

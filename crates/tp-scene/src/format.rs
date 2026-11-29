@@ -833,6 +833,9 @@ pub struct SceneDescription {
     pub water: Option<SceneWater>,
     #[serde(default)]
     pub models: Option<Vec<Value>>,
+    /// Its models' data by id, read by `load_scene` (`models::resolve_models`).
+    #[serde(skip)]
+    pub model_data: FxHashMap<String, std::sync::Arc<crate::models::ModelData>>,
     #[serde(default)]
     pub actors: Option<Vec<Value>>,
     #[serde(default)]

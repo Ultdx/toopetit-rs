@@ -82,6 +82,8 @@ pub struct GeneratorContext<'a> {
     pub resolved_grids: Option<&'a ResolvedGrids>,
     /// What a relief of the same params built and this one takes as it is (`TerrainGenerator::parts`).
     pub parts: Option<ReliefParts>,
+    /// The scene's models' data, for the `model` generator.
+    pub models: Option<&'a FxHashMap<String, Arc<crate::models::ModelData>>>,
 }
 
 /// What a terrain relief builds from its params alone, shared by the next reliefs of the same params (the oracle builds them
@@ -134,6 +136,7 @@ impl<'a> GeneratorContext<'a> {
             snow: None,
             resolved_grids: None,
             parts: None,
+            models: None,
         }
     }
 
@@ -301,6 +304,19 @@ pub fn create_generator(
 ) -> Result<BuiltGenerator, SceneError> {
     let val = Value::Object(params.clone());
     match kind {
+        "model" => {
+            let id = params
+                .get("model")
+                .and_then(Value::as_str)
+                .ok_or_else(|| SceneError::validation("model generator requires 'model'"))?;
+            let data = ctx
+                .models
+                .and_then(|m| m.get(id))
+                .ok_or_else(|| SceneError::validation(format!("model generator: unknown model '{id}'")))?;
+            let part = params.get("part").and_then(Value::as_u64).map(|p| p as usize);
+            let g = crate::models::ModelGenerator::new(Arc::clone(data), part, |e| ctx.resolve_material(e))?;
+            Ok(BuiltGenerator::Custom(Arc::new(g)))
+        }
         "prefab" => {
             let name = params
                 .get("name")
@@ -562,9 +578,6 @@ pub fn create_generator(
                 &tp, dims, ctx,
             )?))
         }
-        "model" => Err(SceneError::validation(
-            "model generator requires Phase 4 glTF/FBX voxelizer",
-        )),
         other => Err(SceneError::UnknownGenerator(other.to_string())),
     }
 }

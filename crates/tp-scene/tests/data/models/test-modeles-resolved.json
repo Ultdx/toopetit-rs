@@ -1,0 +1,1204 @@
+{
+ "palette": [
+  {
+   "id": "humain-c0",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.07421,
+     0.04667,
+     0.02843
+    ]
+   }
+  },
+  {
+   "id": "humain-c1",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.08228,
+     0.05127,
+     0.03071
+    ]
+   }
+  },
+  {
+   "id": "humain-c2",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.17465,
+     0.17465,
+     0.20864
+    ]
+   }
+  },
+  {
+   "id": "humain-c3",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.18116,
+     0.18116,
+     0.21953
+    ]
+   }
+  },
+  {
+   "id": "humain-c4",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.17465,
+     0.1912,
+     0.25016
+    ]
+   }
+  },
+  {
+   "id": "humain-c5",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.13563,
+     0.2705,
+     0.53948
+    ]
+   }
+  },
+  {
+   "id": "humain-c6",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.11954,
+     0.30054,
+     0.65141
+    ]
+   }
+  },
+  {
+   "id": "humain-c7",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.11954,
+     0.30054,
+     0.65141
+    ]
+   }
+  },
+  {
+   "id": "humain-c8",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.21223,
+     0.18116,
+     0.18447
+    ]
+   }
+  },
+  {
+   "id": "humain-c9",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.18116,
+     0.18116,
+     0.21953
+    ]
+   }
+  },
+  {
+   "id": "humain-c10",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.18116,
+     0.18116,
+     0.21953
+    ]
+   }
+  },
+  {
+   "id": "humain-c11",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.18116,
+     0.18116,
+     0.21953
+    ]
+   }
+  },
+  {
+   "id": "humain-c12",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.2384,
+     0.25016,
+     0.34191
+    ]
+   }
+  },
+  {
+   "id": "humain-c13",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.26636,
+     0.3564,
+     0.5972
+    ]
+   }
+  },
+  {
+   "id": "humain-c14",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.65837,
+     0.49102,
+     0.43966
+    ]
+   }
+  },
+  {
+   "id": "humain-c15",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.7991,
+     0.55201,
+     0.41789
+    ]
+   }
+  },
+  {
+   "id": "humain-interieur",
+   "matter": "plastic",
+   "look": {
+    "color": [
+     0.42,
+     0.03,
+     0.02
+    ]
+   }
+  },
+  {
+   "id": "statue-c0",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.05448,
+     0.02315,
+     0.01161
+    ]
+   }
+  },
+  {
+   "id": "statue-c1",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.01521,
+     0.0999,
+     0.02029
+    ]
+   }
+  },
+  {
+   "id": "statue-c2",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.03434,
+     0.11444,
+     0.02519
+    ]
+   }
+  },
+  {
+   "id": "statue-c3",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.02956,
+     0.21586,
+     0.03955
+    ]
+   }
+  },
+  {
+   "id": "statue-c4",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.04374,
+     0.02519,
+     0.13014
+    ]
+   }
+  },
+  {
+   "id": "statue-c5",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.10946,
+     0.02416,
+     0.17789
+    ]
+   }
+  },
+  {
+   "id": "statue-c6",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.13563,
+     0.02956,
+     0.24228
+    ]
+   }
+  },
+  {
+   "id": "statue-c7",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.01033,
+     0.07227,
+     0.20864
+    ]
+   }
+  },
+  {
+   "id": "statue-c8",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.01938,
+     0.14703,
+     0.17144
+    ]
+   }
+  },
+  {
+   "id": "statue-c9",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.12744,
+     0.14703,
+     0.12744
+    ]
+   }
+  },
+  {
+   "id": "statue-c10",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.016,
+     0.12477,
+     0.37626
+    ]
+   }
+  },
+  {
+   "id": "statue-c11",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.25016,
+     0.02029,
+     0.01229
+    ]
+   }
+  },
+  {
+   "id": "statue-c12",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.47353,
+     0.0319,
+     0.01521
+    ]
+   }
+  },
+  {
+   "id": "statue-c13",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.23455,
+     0.11954,
+     0.01161
+    ]
+   }
+  },
+  {
+   "id": "statue-c14",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.35153,
+     0.1912,
+     0.01096
+    ]
+   }
+  },
+  {
+   "id": "statue-c15",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.45641,
+     0.2384,
+     0.01298
+    ]
+   }
+  },
+  {
+   "id": "statue-c16",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.521,
+     0.27468,
+     0.01444
+    ]
+   }
+  },
+  {
+   "id": "statue-c17",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.65837,
+     0.3467,
+     0.01681
+    ]
+   }
+  },
+  {
+   "id": "statue-c18",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.25016,
+     0.0648,
+     0.11444
+    ]
+   }
+  },
+  {
+   "id": "statue-c19",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.21953,
+     0.04817,
+     0.26225
+    ]
+   }
+  },
+  {
+   "id": "statue-c20",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.45641,
+     0.10946,
+     0.20156
+    ]
+   }
+  },
+  {
+   "id": "statue-c21",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.23455,
+     0.23455,
+     0.23455
+    ]
+   }
+  },
+  {
+   "id": "statue-c22",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.47353,
+     0.25016,
+     0.32314
+    ]
+   }
+  },
+  {
+   "id": "statue-c23",
+   "matter": "stone",
+   "look": {
+    "color": [
+     0.43966,
+     0.43966,
+     0.43966
+    ]
+   }
+  }
+ ],
+ "objects": [
+  {
+   "id": "statue",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "statue"
+    }
+   },
+   "dims": [
+    100,
+    104,
+    101
+   ],
+   "material": "statue-c0",
+   "mode": "STATIC",
+   "position": [
+    1.2,
+    0,
+    -1.4
+   ]
+  },
+  {
+   "id": "marcheur/hips",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 0
+    }
+   },
+   "dims": [
+    32,
+    58,
+    28
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -1.5,
+    0,
+    1
+   ]
+  },
+  {
+   "id": "marcheur/upLegL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 1
+    }
+   },
+   "dims": [
+    17,
+    57,
+    18
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -1.5,
+    0,
+    1
+   ]
+  },
+  {
+   "id": "marcheur/upLegR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 2
+    }
+   },
+   "dims": [
+    17,
+    57,
+    18
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -1.5,
+    0,
+    1
+   ]
+  },
+  {
+   "id": "marcheur/spine1",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 3
+    }
+   },
+   "dims": [
+    50,
+    43,
+    30
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -1.5,
+    0,
+    1
+   ]
+  },
+  {
+   "id": "marcheur/legL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 4
+    }
+   },
+   "dims": [
+    13,
+    50,
+    27
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -1.5,
+    0,
+    1
+   ]
+  },
+  {
+   "id": "marcheur/legR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 5
+    }
+   },
+   "dims": [
+    13,
+    50,
+    27
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -1.5,
+    0,
+    1
+   ]
+  },
+  {
+   "id": "marcheur/upperArmL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 6
+    }
+   },
+   "dims": [
+    12,
+    35,
+    10
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -1.5,
+    0,
+    1
+   ]
+  },
+  {
+   "id": "marcheur/upperArmR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 7
+    }
+   },
+   "dims": [
+    12,
+    35,
+    10
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -1.5,
+    0,
+    1
+   ]
+  },
+  {
+   "id": "marcheur/head",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 8
+    }
+   },
+   "dims": [
+    20,
+    30,
+    25
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -1.5,
+    0,
+    1
+   ]
+  },
+  {
+   "id": "marcheur/foreArmL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 9
+    }
+   },
+   "dims": [
+    9,
+    41,
+    13
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -1.5,
+    0,
+    1
+   ]
+  },
+  {
+   "id": "marcheur/foreArmR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 10
+    }
+   },
+   "dims": [
+    9,
+    41,
+    13
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -1.5,
+    0,
+    1
+   ]
+  },
+  {
+   "id": "coureur/hips",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 0
+    }
+   },
+   "dims": [
+    32,
+    58,
+    28
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ]
+  },
+  {
+   "id": "coureur/upLegL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 1
+    }
+   },
+   "dims": [
+    17,
+    57,
+    18
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ]
+  },
+  {
+   "id": "coureur/upLegR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 2
+    }
+   },
+   "dims": [
+    17,
+    57,
+    18
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ]
+  },
+  {
+   "id": "coureur/spine1",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 3
+    }
+   },
+   "dims": [
+    50,
+    43,
+    30
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ]
+  },
+  {
+   "id": "coureur/legL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 4
+    }
+   },
+   "dims": [
+    13,
+    50,
+    27
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ]
+  },
+  {
+   "id": "coureur/legR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 5
+    }
+   },
+   "dims": [
+    13,
+    50,
+    27
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ]
+  },
+  {
+   "id": "coureur/upperArmL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 6
+    }
+   },
+   "dims": [
+    12,
+    35,
+    10
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ]
+  },
+  {
+   "id": "coureur/upperArmR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 7
+    }
+   },
+   "dims": [
+    12,
+    35,
+    10
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ]
+  },
+  {
+   "id": "coureur/head",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 8
+    }
+   },
+   "dims": [
+    20,
+    30,
+    25
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ]
+  },
+  {
+   "id": "coureur/foreArmL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 9
+    }
+   },
+   "dims": [
+    9,
+    41,
+    13
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ]
+  },
+  {
+   "id": "coureur/foreArmR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 10
+    }
+   },
+   "dims": [
+    9,
+    41,
+    13
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    -2.5,
+    0,
+    2.5
+   ]
+  },
+  {
+   "id": "immobile/hips",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 0
+    }
+   },
+   "dims": [
+    32,
+    58,
+    28
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    0,
+    0,
+    -2.5
+   ]
+  },
+  {
+   "id": "immobile/upLegL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 1
+    }
+   },
+   "dims": [
+    17,
+    57,
+    18
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    0,
+    0,
+    -2.5
+   ]
+  },
+  {
+   "id": "immobile/upLegR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 2
+    }
+   },
+   "dims": [
+    17,
+    57,
+    18
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    0,
+    0,
+    -2.5
+   ]
+  },
+  {
+   "id": "immobile/spine1",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 3
+    }
+   },
+   "dims": [
+    50,
+    43,
+    30
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    0,
+    0,
+    -2.5
+   ]
+  },
+  {
+   "id": "immobile/legL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 4
+    }
+   },
+   "dims": [
+    13,
+    50,
+    27
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    0,
+    0,
+    -2.5
+   ]
+  },
+  {
+   "id": "immobile/legR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 5
+    }
+   },
+   "dims": [
+    13,
+    50,
+    27
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    0,
+    0,
+    -2.5
+   ]
+  },
+  {
+   "id": "immobile/upperArmL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 6
+    }
+   },
+   "dims": [
+    12,
+    35,
+    10
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    0,
+    0,
+    -2.5
+   ]
+  },
+  {
+   "id": "immobile/upperArmR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 7
+    }
+   },
+   "dims": [
+    12,
+    35,
+    10
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    0,
+    0,
+    -2.5
+   ]
+  },
+  {
+   "id": "immobile/head",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 8
+    }
+   },
+   "dims": [
+    20,
+    30,
+    25
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    0,
+    0,
+    -2.5
+   ]
+  },
+  {
+   "id": "immobile/foreArmL",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 9
+    }
+   },
+   "dims": [
+    9,
+    41,
+    13
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    0,
+    0,
+    -2.5
+   ]
+  },
+  {
+   "id": "immobile/foreArmR",
+   "generator": {
+    "type": "model",
+    "params": {
+     "model": "humain",
+     "part": 10
+    }
+   },
+   "dims": [
+    9,
+    41,
+    13
+   ],
+   "material": "humain-c0",
+   "mode": "KINEMATIC",
+   "position": [
+    0,
+    0,
+    -2.5
+   ]
+  }
+ ]
+}
