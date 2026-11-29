@@ -295,6 +295,37 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 - Lakes are filled columns (simulated), not the oracle's basins (implicit volume + outlets); `test-riviere` has no `water.rivers`,
   its river fills from its upstream source over minutes, as in the oracle.
 - Joints whose child is a rigid body (the robot arm and doors of `test-machines`): Rapier joints with motors not built.
-- Weather (state, fronts, clouds, rain, lightning), wakes and hull cut-outs of the water, splashes.
+- Wakes and hull cut-outs of the water, splashes.
 
-**Verification Gate:** `cargo test --workspace` **59/59** (58 + the machines oracle test), `tp-bench shaders --naga-only` **53/53**.
+**Continued — Weather and the Terrain's Frame:**
+- **Weather (`8137443`):** `tp-scene::weather` ports `weather.ts` (presets, events with fade, moving fronts with shelf, cells and
+  ramp, cloud field, drift and snow tables, gust phases, sea), checked against the oracle on `weather-storm-approach` to `1e-9`
+  (`tp-scene/tests/weather_oracle.rs`, golden values dumped under Node); `tp-render::weather_frame` ports `planner.ts:weatherFrame`
+  (sky, fog and sky light greyed under an overcast eye, a storm's dimmed sun, fronts, wind, wet ground, precipitation, rainbow,
+  the clouds' shadow grid) — the ray shader's weather terms were already there, now fed; `CloudPassGpu` (`clouds.ts`: noise baked
+  once with mips, march at half size with history and curtains, applied over the sky; the water reads the curtains);
+  `PrecipPassGpu` (`precip.ts`); `tp-app` gives the renderer the simulation's clock (the weather stops with it).
+  - `weather-storm-approach`: the front, its shelf cloud, towers and rain curtains drawn from the start; at 170 s the eye is
+    under the deck (dark sky, dimmed ground), at 215 s behind its line, in the rain. Clouds **0.27–1.06 ms**, precipitation
+    **0.015 ms**; the scene alone 6.20 → 6.97 ms of GPU; scenes without weather unchanged (`dunes` 9.41 / 9.41 ms).
+- **Terrain columns in the terrain's frame (`167c05c`):** columns are generated in the terrain's own frame (voxels from its
+  origin) but were placed, looked up and edited as if its origin were the world's, and each rayon worker's job had no height probe,
+  so every column was based at the origin and cut under the relief. On `dunes` (origin y −1) every rigid body fell through the
+  ground for good (−29 m in 10 s, its shadows retraced each frame: GPU 17.5 ms instead of 9.1 with the world running).
+  `TerrainStream` now keeps the terrain's origin (column coordinates, world origins, the static view, ground heights, craters, the
+  raycast's column) and bases columns on the warmed shared probe. Test `tp-world/tests/terrain_rest.rs`: the ground ray under a
+  barrel within 2 cm of the relief, `dunes`' barrels and rocks within 10 cm after 300 steps.
+
+**Scene Audit (`tp-bench gpu --sim=3` over all 29 scenes):** 27 load and draw; **`test-mixamo` and `test-modeles` fail**
+("model objects require Phase 4 model loader": glTF/FBX models not ported). Slow, found and not fixed:
+- `test-chateau` builds its world in **25.8 s**, `ville` ~95 s: their regional objects are voxelised whole at load
+  (`built.materialize()`), where the oracle keeps them lazy (`RegionalVolume`).
+- `test-regles`: 60 steps in **8.2 s** (~137 ms a step): physics columns of its rule-heavy relief generated inside the step.
+- Scenes visited one after another in one renderer get slower (the bench's run: `weather-storm-approach` 58 ms after `ville`,
+  6.97 ms alone): the renderer's state is not reset between scenes (the app switches scenes the same way).
+
+**Left:** joints whose child is rigid (Rapier joints with motors: `test-machines`' robot arm and doors), lightning (flashes,
+bolts, strikes), the world's own weather (still the preset model: rain into the water), the model loader, the slow loads above.
+
+**Verification Gate:** `cargo test --workspace` **61/61** (+ machines, weather and terrain-rest oracle tests),
+`tp-bench shaders --naga-only` **53/53**, `cargo check --workspace --all-targets` 0 warnings.
