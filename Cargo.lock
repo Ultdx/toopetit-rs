@@ -3082,6 +3082,7 @@ dependencies = [
  "bytemuck",
  "flate2",
  "glam 0.34.3",
+ "image",
  "rayon",
  "rustc-hash 2.1.3",
  "serde",

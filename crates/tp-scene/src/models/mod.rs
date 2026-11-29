@@ -7,6 +7,10 @@
 //! its `Float32Array`s in base64. A model from a `.glb` or `.fbx` (its `url`) is not voxelised here yet: its objects and actors are
 //! left out of the scene, which builds without them.
 
+pub mod gltf;
+pub mod skeleton;
+pub mod voxelize;
+
 use std::io::Read;
 use std::sync::{Arc, OnceLock};
 
@@ -313,22 +317,366 @@ impl VoxelGenerator for ModelGenerator {
 }
 
 /// A scene's model (`SceneModel`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SceneModelSpec {
-    id: String,
+pub struct SceneModelSpec {
+    pub id: String,
     #[serde(default)]
-    baked: Option<String>,
+    pub url: Option<String>,
     #[serde(default)]
-    matter: Option<String>,
+    pub baked: Option<String>,
     #[serde(default)]
-    interior: Option<InteriorSpec>,
+    pub clips: Option<Vec<SceneClipSpec>>,
+    #[serde(default)]
+    pub scale: Option<f64>,
+    #[serde(default)]
+    pub cell: Option<f64>,
+    #[serde(default)]
+    pub matter: Option<String>,
+    #[serde(default)]
+    pub colors: Option<f64>,
+    #[serde(default)]
+    pub min_cells: Option<f64>,
+    #[serde(default)]
+    pub interior: Option<InteriorSpec>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-struct InteriorSpec {
+/// A clip of a model (`SceneClip`): its name in the scene, from the model's file or another (`url`), its take, its walk taken off.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneClipSpec {
+    pub name: String,
     #[serde(default)]
-    matter: Option<String>,
+    pub url: Option<String>,
+    #[serde(default)]
+    pub take: Option<String>,
+    #[serde(default)]
+    pub in_place: Option<bool>,
+}
+
+/// A model's interior (phase 30.4): the matter deeper than `skin` cells from the surface takes `color` (linear RGB).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct InteriorSpec {
+    #[serde(default)]
+    pub color: Option<Vec<f64>>,
+    #[serde(default)]
+    pub matter: Option<String>,
+    #[serde(default)]
+    pub skin: Option<f64>,
+}
+
+/// `MODEL_URL`: a `.glb` or `.fbx` path beside the scene (capitals and spaces too: Mixamo's file names), never `..`.
+fn valid_model_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    let lower = p.to_ascii_lowercase();
+    !b.is_empty()
+        && b[0].is_ascii_alphanumeric()
+        && b[..b.len() - 4.min(b.len())].iter().all(|c| c.is_ascii_alphanumeric() || b"/ _-".contains(c))
+        && (lower.ends_with(".glb") || lower.ends_with(".fbx"))
+        && !p.contains("..")
+}
+
+/// A model file parsed: a `.glb` (an FBX, by its signature, is not read here yet).
+fn parse_model(bytes: &[u8], geometry: bool) -> Result<gltf::GltfModel, SceneError> {
+    if bytes.len() > 1 && bytes[0] == 0x4b && bytes[1] == 0x61 {
+        return Err(SceneError::validation("model: FBX not read yet (bake it with the oracle's scripts/bake-model.mjs)"));
+    }
+    gltf::parse_glb(bytes, geometry)
+}
+
+/// A bone's name without its namespace (Mixamo: « mixamorig:Hips »).
+fn bare(name: &str) -> &str {
+    &name[name.rfind(':').map_or(0, |i| i + 1)..]
+}
+
+/// The clips a model's spec asks for (`pickClips`), from its own file or others, their channels on its nodes by name.
+fn pick_clips(
+    model: &gltf::GltfModel,
+    spec: &SceneModelSpec,
+    read: &mut dyn FnMut(&str) -> Result<Vec<u8>, SceneError>,
+) -> Result<Vec<gltf::GltfClip>, SceneError> {
+    let mut files: FxHashMap<String, gltf::GltfModel> = FxHashMap::default();
+    let mut node_of: FxHashMap<&str, usize> = FxHashMap::default();
+    for (i, n) in model.nodes.iter().enumerate() {
+        node_of.entry(bare(&n.name)).or_insert(i);
+    }
+    let mut out = Vec::new();
+    for c in spec.clips.as_deref().unwrap_or_default() {
+        let b = c.name.as_bytes();
+        if b.is_empty() || !b[0].is_ascii_alphanumeric() || !b.iter().all(|x| x.is_ascii_alphanumeric() || *x == b'_' || *x == b'-') {
+            return Err(SceneError::validation(format!("model {}: invalid clip name ({})", spec.id, c.name)));
+        }
+        if let Some(u) = &c.url {
+            if !valid_model_path(u) {
+                return Err(SceneError::validation(format!("model {}: invalid clip path ({u})", spec.id)));
+            }
+            if !files.contains_key(u) {
+                let m = parse_model(&read(u)?, false)?;
+                files.insert(u.clone(), m);
+            }
+        }
+        let source = c.url.as_ref().map_or(model, |u| &files[u]);
+        let clip = match &c.take {
+            Some(t) => source.clips.iter().find(|x| &x.name == t),
+            None => source.clips.iter().find(|x| !x.channels.is_empty()),
+        };
+        let where_ = c.url.as_deref().or(spec.url.as_deref()).unwrap_or_default();
+        let clip = clip.ok_or_else(|| {
+            SceneError::validation(format!("model {}: clip {} missing from {where_}", spec.id, c.take.as_deref().unwrap_or("")))
+        })?;
+        let channels: Vec<gltf::GltfChannel> = if c.url.is_none() {
+            clip.channels.clone()
+        } else {
+            clip.channels
+                .iter()
+                .filter_map(|ch| node_of.get(bare(&source.nodes[ch.node].name)).map(|&n| gltf::GltfChannel { node: n, ..ch.clone() }))
+                .collect()
+        };
+        if channels.is_empty() {
+            return Err(SceneError::validation(format!("model {}: no bone of {where_} matches the model ({})", spec.id, c.name)));
+        }
+        out.push(gltf::GltfClip { name: c.name.clone(), duration: clip.duration, channels });
+    }
+    Ok(out)
+}
+
+/// A clip's walk taken off (`inPlace`): the translations of the bones that carry the body (no ancestor of theirs moved by the clip)
+/// lose their horizontal drift from first key to last (in the model's space), linearly over time. Returns the drift's speed.
+fn in_place(s: &mut skeleton::SkeletonData, clip: usize) -> f64 {
+    let moved: rustc_hash::FxHashSet<usize> = s.clips[clip].tracks.iter().map(|t| t.bone).collect();
+    let frame = |s: &skeleton::SkeletonData, i: i32| -> gltf::Mat4 {
+        let mut chain = Vec::new();
+        let mut p = i;
+        while p >= 0 {
+            chain.push(p as usize);
+            p = s.bones[p as usize].parent;
+        }
+        let mut m = s.base;
+        for &b in chain.iter().rev() {
+            let bone = &s.bones[b];
+            m = gltf::mul4(&m, &gltf::trs(&bone.t, &bone.r, &bone.s));
+        }
+        m
+    };
+    let mut pace = 0.0f64;
+    for ti in 0..s.clips[clip].tracks.len() {
+        let t = &s.clips[clip].tracks[ti];
+        let mut free = t.path == gltf::TrackPath::Translation && t.times.len() > 1;
+        let mut p = s.bones[t.bone].parent;
+        while free && p >= 0 {
+            free = !moved.contains(&(p as usize));
+            p = s.bones[p as usize].parent;
+        }
+        if !free {
+            continue;
+        }
+        let n = t.times.len();
+        let t0 = t.times[0] as f64;
+        let span = {
+            let d = t.times[n - 1] as f64 - t0;
+            if d == 0.0 || d.is_nan() { 1.0 } else { d }
+        };
+        let m = frame(s, s.bones[t.bone].parent);
+        let back = gltf::invert4(&m);
+        let v = &t.values;
+        let a = gltf::apply4(&m, v[0] as f64, v[1] as f64, v[2] as f64);
+        let b = gltf::apply4(&m, v[3 * n - 3] as f64, v[3 * n - 2] as f64, v[3 * n - 1] as f64);
+        let o = gltf::apply4(&back, 0.0, 0.0, 0.0);
+        let h = gltf::apply4(&back, b[0] - a[0], 0.0, b[2] - a[2]);
+        let d = [h[0] - o[0], h[1] - o[1], h[2] - o[2]];
+        pace = pace.max(gltf::js_hypot(&[b[0] - a[0], b[2] - a[2]]) / span);
+        let t = &mut s.clips[clip].tracks[ti];
+        for i in 0..n {
+            let f = (t.times[i] as f64 - t0) / span;
+            for c in 0..3 {
+                t.values[3 * i + c] = (t.values[3 * i + c] as f64 - d[c] * f) as f32;
+            }
+        }
+    }
+    pace
+}
+
+/// A part's name in object ids: its bone's without namespace, other signs than letters, digits, « _ » and « - » as « - », unique.
+fn part_names(names: &[String]) -> Vec<String> {
+    let mut seen = rustc_hash::FxHashSet::default();
+    names
+        .iter()
+        .map(|n| {
+            let mut base: String = bare(n).chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).collect();
+            if base.is_empty() {
+                base = "partie".into();
+            }
+            let mut name = base.clone();
+            let mut k = 2;
+            while seen.contains(&name) {
+                name = format!("{base}-{k}");
+                k += 1;
+            }
+            seen.insert(name.clone());
+            name
+        })
+        .collect()
+}
+
+/// Standard base64 with its padding (`btoa`).
+pub fn to_base64(bytes: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        out.push(A[(n >> 18) as usize & 63] as char);
+        out.push(A[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { A[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn f32_base64(v: &[f32]) -> String {
+    let mut b = Vec::with_capacity(v.len() * 4);
+    for x in v {
+        b.extend_from_slice(&x.to_le_bytes());
+    }
+    to_base64(&b)
+}
+
+/// `+x.toFixed(d)`: the double nearest the decimal with `d` digits nearest `x`.
+fn to_fixed(x: f64, d: usize) -> f64 {
+    format!("{x:.d$}").parse().unwrap_or(x)
+}
+
+/// A model file's data (`modelData`): parsed, its clips picked (their files read by `read`), voxelised (`cell` m, `scale`), cut in
+/// parts (one per bone with `minCells` cells or more), its palette entries named after its id.
+pub fn model_data(
+    bytes: &[u8],
+    spec: &SceneModelSpec,
+    read: &mut dyn FnMut(&str) -> Result<Vec<u8>, SceneError>,
+) -> Result<ModelData, SceneError> {
+    let mut model = parse_model(bytes, true)?;
+    if spec.clips.is_some() {
+        model.clips = pick_clips(&model, spec, read)?;
+    }
+    let scale = spec.scale.unwrap_or(1.0);
+    let interior = match &spec.interior {
+        Some(i) => {
+            let c = i.color.as_deref().unwrap_or_default();
+            if c.len() != 3 || c.iter().any(|v| !(0.0..=1.0).contains(v)) || i.skin.is_some_and(|s| s.fract() != 0.0 || !(1.0..=16.0).contains(&s)) {
+                return Err(SceneError::validation(format!(
+                    "model {}: interior {{ color [r, g, b] between 0 and 1, skin in cells (1 to 16), matter }} expected",
+                    spec.id
+                )));
+            }
+            Some(([c[0], c[1], c[2]], i.skin.unwrap_or(2.0)))
+        }
+        None => None,
+    };
+    let v = voxelize::voxelize(
+        &model,
+        &voxelize::VoxelizeOptions {
+            cell: spec.cell.unwrap_or(0.01),
+            scale,
+            colors: spec.colors.unwrap_or(16.0) as usize,
+            interior,
+        },
+    )?;
+    let mut skeleton = skeleton::skeleton_of(&model);
+    let paces: Vec<Option<f64>> = match skeleton.as_mut() {
+        Some(s) => (0..s.clips.len())
+            .map(|i| {
+                spec.clips
+                    .as_ref()
+                    .and_then(|c| c.get(i))
+                    .and_then(|c| c.in_place)
+                    .filter(|&p| p)
+                    .map(|_| in_place(s, i) * scale)
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let parts = skeleton::parts_of(&v, skeleton.as_ref(), spec.min_cells.unwrap_or(64.0) as u32);
+    let names = part_names(&parts.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+    let palette = (0..v.palette.len())
+        .map(|k| if k + 1 == v.interior { format!("{}-interieur", spec.id) } else { format!("{}-c{k}", spec.id) })
+        .collect();
+    let parts_data = parts
+        .iter()
+        .zip(&names)
+        .map(|(p, name)| {
+            let mut bricks = Vec::new();
+            let mut b = [0u8; BRICK_CELLS];
+            let [dx, dy, dz] = p.dims;
+            for bz in 0..(dz + 15) / 16 {
+                for by in 0..(dy + 15) / 16 {
+                    for bx in 0..(dx + 15) / 16 {
+                        b.fill(0);
+                        let mut any = false;
+                        for z in 0..16.min(dz - bz * 16) {
+                            for y in 0..16.min(dy - by * 16) {
+                                for x in 0..16.min(dx - bx * 16) {
+                                    let c = p.cells[(bx * 16 + x + dx * (by * 16 + y + dy * (bz * 16 + z))) as usize];
+                                    if c != 0 {
+                                        b[(x + 16 * (y + 16 * z)) as usize] = c;
+                                        any = true;
+                                    }
+                                }
+                            }
+                        }
+                        if any {
+                            let mut runs = Vec::new();
+                            tp_voxel::encode_brick_rle(&b, &mut runs);
+                            bricks.push((brick_key(bx, by, bz), to_base64(&runs)));
+                        }
+                    }
+                }
+            }
+            ModelPartData { name: name.clone(), bone: p.bone, parent: p.parent, lo: p.lo, dims: p.dims, count: p.count, bricks }
+        })
+        .collect();
+    let skeleton = skeleton.map(|s| SkeletonJson {
+        bones: s
+            .bones
+            .iter()
+            .map(|b| BoneData { name: b.name.clone(), parent: b.parent, t: b.t, r: b.r, s: b.s, inverse_bind: b.inverse_bind.to_vec() })
+            .collect(),
+        base: s.base.to_vec(),
+        clips: s
+            .clips
+            .iter()
+            .enumerate()
+            .map(|(i, c)| ClipData {
+                name: c.name.clone(),
+                duration: c.duration,
+                pace: paces.get(i).copied().flatten().map(|p| to_fixed(p, 4)),
+                tracks: c
+                    .tracks
+                    .iter()
+                    .map(|t| TrackData {
+                        bone: t.bone as i32,
+                        path: t.path.as_str().into(),
+                        step: t.step,
+                        times: f32_base64(&t.times),
+                        values: f32_base64(&t.values),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    });
+    let cells: u64 = parts.iter().map(|p| p.count).sum();
+    Ok(ModelData {
+        cell: v.cell,
+        scale,
+        origin: v.origin,
+        dims: v.dims,
+        palette,
+        colors: v.palette.iter().map(|c| c.map(|x| to_fixed(x, 5))).collect(),
+        interior: (v.interior > 0).then_some(v.interior),
+        parts: parts_data,
+        skeleton,
+        labels: None,
+        stats: serde_json::json!({ "triangles": v.triangles, "cells": cells, "parts": parts.len(), "open": v.open, "colorError": to_fixed(v.color_error, 2) }),
+        anchors: None,
+        decoded: OnceLock::new(),
+    })
 }
 
 fn valid_model_id(id: &str) -> bool {
@@ -349,8 +697,8 @@ fn valid_baked_path(p: &str) -> bool {
 
 /// A scene's models read (`source`: its files) and written into it (`resolveModels`): their data (`model_data`), their colours as
 /// entries of its palette (on their matter, plastic by default), an object `model: id` made the whole model, each actor's parts made
-/// KINEMATIC objects `<actor>/<part>`. Models from a `.glb` or `.fbx` are not voxelised here yet: their objects and actors are left
-/// out. Done once: a description already resolved is kept.
+/// KINEMATIC objects `<actor>/<part>`. A model from a `.glb` is voxelised here (`model_data`); from an `.fbx`, not read yet: its
+/// objects and actors are left out. Done once: a description already resolved is kept.
 pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> Result<(), SceneError> {
     let Some(models) = desc.models.as_ref() else { return Ok(()) };
     if models.len() > 32 {
@@ -378,9 +726,18 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
                 (baked.model, matter, interior)
             }
             None => {
-                // (a .glb or .fbx: not voxelised here yet)
-                unread.push(spec.id.clone());
-                continue;
+                let url = spec.url.as_deref().unwrap_or_default();
+                if !valid_model_path(url) {
+                    return Err(SceneError::validation(format!("model {}: invalid .glb or .fbx path ({url})", spec.id)));
+                }
+                // (an FBX: not read here yet; its objects and actors left out, the rest of the scene builds)
+                let bytes = source.read_bytes(url)?;
+                if bytes.len() > 1 && bytes[0] == 0x4b && bytes[1] == 0x61 {
+                    unread.push(spec.id.clone());
+                    continue;
+                }
+                let data = model_data(&bytes, spec, &mut |p| source.read_bytes(p))?;
+                (data, spec.matter.clone(), spec.interior.as_ref().and_then(|i| i.matter.clone()))
             }
         };
         let interior_matter = interior_matter.or_else(|| spec.interior.as_ref().and_then(|i| i.matter.clone()));

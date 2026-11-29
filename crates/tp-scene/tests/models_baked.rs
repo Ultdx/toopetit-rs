@@ -90,3 +90,39 @@ eindeer.vox.json.gz");
     assert_eq!(parts.len(), d.parts.len());
     assert!(parts.iter().all(|o| o.id.starts_with("renne/") && o.physics.is_some()), "its parts' objects");
 }
+
+/// The oracle's `test-modeles` with its models from their `.glb` files, voxelised here: each model's data the oracle's (its baked
+/// golden), field by field (every part's brick runs, its palette and colours, its skeleton and clips' arrays).
+#[test]
+fn models_voxelised_from_their_glb_are_the_oracles_data() {
+    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    if !dir.is_dir() {
+        eprintln!("the oracle's scenes not found: skipped");
+        return;
+    }
+    let t = std::time::Instant::now();
+    let loaded = load_scene("test-modeles", &FsAssetSource::new(dir)).unwrap();
+    eprintln!("test-modeles loaded in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+    for id in ["humain", "statue"] {
+        let got = &loaded.description.model_data[id];
+        let want = tp_scene::models::read_baked(&std::fs::read(format!("{DATA}/{id}.vox.json.gz")).unwrap(), id).unwrap().model;
+        assert_eq!((got.cell, got.scale, got.origin, got.dims), (want.cell, want.scale, want.origin, want.dims), "{id}: its box");
+        assert_eq!(got.palette, want.palette, "{id}: palette");
+        assert_eq!(got.interior, want.interior, "{id}: interior");
+        assert_eq!(got.parts.len(), want.parts.len(), "{id}: parts");
+        for (a, b) in got.parts.iter().zip(&want.parts) {
+            assert_eq!((&a.name, a.bone, a.parent, a.lo, a.dims, a.count), (&b.name, b.bone, b.parent, b.lo, b.dims, b.count), "{id}: part {}", b.name);
+            let differ = a.bricks.iter().zip(&b.bricks).filter(|(x, y)| x != y).count();
+            assert!(a.bricks.len() == b.bricks.len() && differ == 0, "{id}: part {}: {differ} of {} bricks differ", b.name, b.bricks.len());
+        }
+        assert_eq!(got.colors, want.colors, "{id}: colours");
+        match (&got.skeleton, &want.skeleton) {
+            (Some(a), Some(b)) => {
+                assert_eq!(a.bones, b.bones, "{id}: bones");
+                assert_eq!(a.base, b.base, "{id}: base");
+                assert_eq!(a.clips, b.clips, "{id}: clips");
+            }
+            (a, b) => assert_eq!(a.is_some(), b.is_some(), "{id}: skeleton"),
+        }
+    }
+}
