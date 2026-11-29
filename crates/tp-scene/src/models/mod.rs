@@ -731,12 +731,13 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
                 if !valid_model_path(url) {
                     return Err(SceneError::validation(format!("model {}: invalid .glb or .fbx path ({url})", spec.id)));
                 }
-                // (an FBX: not read here yet; its objects and actors left out, the rest of the scene builds)
-                let bytes = source.read_bytes(url)?;
-                if bytes.len() > 1 && bytes[0] == 0x4b && bytes[1] == 0x61 {
+                // (an FBX: not read here yet, not even opened (a game's Mixamo files may be absent); its objects and actors left out,
+                // the rest of the scene builds)
+                if url.to_ascii_lowercase().ends_with(".fbx") {
                     unread.push(spec.id.clone());
                     continue;
                 }
+                let bytes = source.read_bytes(url)?;
                 let data = model_data(&bytes, spec, &mut |p| source.read_bytes(p))?;
                 (data, spec.matter.clone(), spec.interior.as_ref().and_then(|i| i.matter.clone()))
             }
@@ -797,6 +798,25 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
     }
     desc.objects = objects;
     Ok(())
+}
+
+/// Where an actor's part stands when its world is built: its clip's first pose at its root and yaw (`Actors.add`).
+pub fn actor_part_start(desc: &SceneDescription, actor: &str, g: &crate::format::GeneratorSpec) -> Option<([f64; 3], [f64; 4])> {
+    if g.kind != "model" {
+        return None;
+    }
+    let part = g.params.get("part").and_then(Value::as_u64)? as usize;
+    let spec = desc.actors.as_deref()?.iter().find(|a| a.get("id").and_then(Value::as_str) == Some(actor))?;
+    let data = desc.model_data.get(spec.get("model").and_then(Value::as_str)?)?;
+    let num = |k: &str| spec.get(k).and_then(Value::as_f64);
+    let position = spec.get("position").and_then(Value::as_array).map_or([0.0; 3], |a| [0, 1, 2].map(|k| a.get(k).and_then(Value::as_f64).unwrap_or(0.0)));
+    // (a clip the model does not have: its first, as the oracle's)
+    let known = spec
+        .get("clip")
+        .and_then(Value::as_str)
+        .filter(|c| data.skeleton.as_ref().is_some_and(|s| s.clips.iter().any(|x| x.name == *c)));
+    let poses = pose::sample_pose(data, known, 0.0, position, num("yaw").unwrap_or(0.0)).ok()?;
+    poses.get(part).map(|(_, p, q)| (*p, *q))
 }
 
 /// The scene objects of an actor's parts (`actorPartSpecs`): one KINEMATIC object per part, `<actor>/<part>`, made of its model's part.

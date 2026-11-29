@@ -1307,6 +1307,14 @@ pub fn build_scene_objects(scene: &LoadedScene) -> Result<Vec<BuiltObject>, Scen
             volume: None,
             hull: None,
         };
+        // (an actor's part: at its clip's first pose, as the oracle's actors place them when its world is built; drawn without a
+        // world, they were stacked at its feet)
+        if let (Some(actor), Some(g)) = (&spec.actor, &spec.generator) {
+            if let Some((p, q)) = crate::models::actor_part_start(desc, actor, g) {
+                obj.position = p;
+                obj.rotation = DQuat::from_xyzw(q[0], q[1], q[2], q[3]);
+            }
+        }
 
         // Apply document voxelOverrides (scale 1 only).
         if let Some(doc) = spec

@@ -175,12 +175,13 @@ impl ModelActors {
                 let turn = ((want - a.yaw + 540.0) % 360.0) - 180.0;
                 a.yaw = (a.yaw + turn.clamp(-360.0 * dt, 360.0 * dt) + 360.0) % 360.0;
             } else if !a.path.is_empty() && a.pace != 0.0 {
+                // (made 5 cm over its feet, as the oracle's `actorBody`: it settles on the ground)
                 let body = a.body.get_or_insert_with(|| {
                     Character::spawn(
                         &mut physics.bodies,
                         &mut physics.colliders,
                         &physics.origin,
-                        DVec3::from_array(a.p),
+                        DVec3::new(a.p[0], a.p[1] + 0.05, a.p[2]),
                         0.22,
                         1.7,
                         0.35,
