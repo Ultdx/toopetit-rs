@@ -58,6 +58,13 @@ pub fn run(args: &[String]) -> ExitCode {
         .unwrap_or(0);
     let suffix = flag_value(args, "suffix").unwrap_or("");
     let fly = args.iter().any(|a| a == "--fly");
+    // (after the warm-up, the camera turned by that many degrees: what a player sees turning; with `--trace-lod`, the terrain tree's
+    // refinement printed every second of frames, and `--snaps=f,g,...`: the image at those frames)
+    let turn_deg: Option<f64> = flag_value(args, "turn").and_then(|s| s.parse().ok());
+    let trace_lod = args.iter().any(|a| a == "--trace-lod");
+    let snaps: Vec<u32> = flag_value(args, "snaps")
+        .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+        .unwrap_or_default();
     // (the world simulated that many seconds before the frames, then a step a frame: its water, lava and sea drawn)
     let sim_s: f64 = flag_value(args, "sim").and_then(|s| s.parse().ok()).unwrap_or(0.0);
     // (a dig or a blast of this radius where the camera looks, after the simulated seconds, then a second of the world: what
@@ -252,6 +259,11 @@ pub fn run(args: &[String]) -> ExitCode {
             continue;
         }
         let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+        if let Some(t) = turn_deg {
+            cam.yaw += t.to_radians();
+        }
+        let _ = renderer.tree_lod.take_trace();
+        let mut gen_since = 0usize;
 
         let mut total_gpu_sum = 0.0f64;
         let mut steady_count = 0usize;
@@ -299,6 +311,34 @@ pub fn run(args: &[String]) -> ExitCode {
                     cpu_enc_sum += stats.cpu_encode_ms;
                     cpu_sub_sum += stats.cpu_submit_ms;
                     total_gen_nodes += stats.generated_nodes;
+                    gen_since += stats.generated_nodes;
+                    if trace_lod && (f + 1) % 60 == 0 {
+                        let t = renderer.tree_lod.take_trace();
+                        println!(
+                            "  lod f{:>5} {:>5.1} s | nodes {:>7} (+{:>5} made) | asks read {:>3}, ids {:>6} (known {:>6}) | coarse leaves {:>7}, left unasked {:>7}, wanted {:>6} (asked {:>5}) | batches {:>3}, parents {:>5}, busy frames {:>2}, root batches {:>2} | P {:.2}",
+                            f + 1,
+                            t_run.elapsed().as_secs_f64(),
+                            stats.tree_nodes,
+                            gen_since,
+                            t.readbacks,
+                            t.asked_ids,
+                            t.asked_known,
+                            t.leaves_coarse / t.frames.max(1),
+                            t.skipped_unasked / t.frames.max(1),
+                            t.wants / t.frames.max(1),
+                            t.wants_asked / t.frames.max(1),
+                            t.batches,
+                            t.parents_sent,
+                            t.busy_frames,
+                            t.root_batches,
+                            stats.atlas_pressure
+                        );
+                        gen_since = 0;
+                    }
+                    if snaps.contains(&f) {
+                        let snap_path = out_dir.join(format!("{scene_id}{suffix}_f{f}.png"));
+                        let _ = target.save_png(&ctx, &snap_path);
+                    }
                     // Average steady-state GPU time after initial shadow/grid warm frames.
                     if f >= frames / 2 && stats.timings.total_gpu_ms > 0.0 {
                         total_gpu_sum += stats.timings.total_gpu_ms;

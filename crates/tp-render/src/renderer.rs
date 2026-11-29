@@ -2041,6 +2041,39 @@ mod tests {
         }
     }
 
+    /// The eye moved two root cells away (a flight): the window's new roots arrive and the tree goes on refining. The slots that
+    /// changed kept their old coordinates, every batch of their roots was thrown away and asked again, and the tree refined nothing
+    /// more (Yohan, 29/11: the terrain and the trees coarse until the eye came near, for seconds to minutes).
+    #[test]
+    fn the_terrain_tree_refines_after_the_eye_crosses_into_other_roots() {
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        if !oracle_scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let target = OffscreenTarget::new(&ctx.device, 320, 180);
+        let mut renderer =
+            VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format)
+                .expect("create VoxelRenderer");
+        let source = FsAssetSource::new(&oracle_scenes);
+        let loaded = load_scene("dunes", &source).expect("load scene");
+        let mut cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 4).expect("warm_up");
+        let root_m = renderer.tree_lod.terrain.as_ref().unwrap().root_size_voxels() as f64 / 100.0;
+        cam.eye[0] += 2.0 * root_m;
+        let _ = renderer.tree_lod.take_trace();
+        for f in 0..90 {
+            renderer
+                .render_frame(&ctx, &cam, &target.view, target.width, target.height, f as f32 * 0.016)
+                .expect("render_frame");
+            let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        }
+        let empty = renderer.tree_lod.store.roots.iter().filter(|&&r| r <= 0).count();
+        let trace = renderer.tree_lod.take_trace();
+        assert_eq!(empty, 0, "slots without their root after the eye moved");
+        assert!(trace.batches > 0, "the tree refines after its new roots: {trace:?}");
+    }
+
     #[test]
     fn sky_grid_propagation_stays_aligned_with_columns() {
         let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");

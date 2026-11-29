@@ -49,5 +49,5 @@ pub use precip::PrecipPassGpu;
 pub use weather_frame::{OVERCAST, WeatherFrame, WeatherFrameState, WeatherOptions, reset_weather_params, weather_frame};
 pub use water::{SeaMapData, TILE_FLOATS, ViewCamera, WATER_FLOATS, WaterPassGpu};
 pub use tree_lod::{
-    BrickGpuJob, DEFAULT_DETAIL_RAD, RenderTreeLod, TREE_ASKED_WORDS, TerrainRuntime, want_key,
+    BrickGpuJob, DEFAULT_DETAIL_RAD, LodTrace, RenderTreeLod, TREE_ASKED_WORDS, TerrainRuntime, want_key,
 };

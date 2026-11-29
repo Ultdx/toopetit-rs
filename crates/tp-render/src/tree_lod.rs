@@ -668,6 +668,26 @@ pub struct RenderTreeLod {
     pub edit_queue: crate::terrain_edits::EditQueue,
     pub(crate) gpu_normal_ids: FxHashSet<usize>,
     pub edit_stats: (u64, f64, u64, f64),
+    /// What the selection did, summed since the last `take_trace` (a bench's diagnostic of the refinement).
+    pub trace: LodTrace,
+}
+
+/// The terrain tree's refinement, summed over frames: the rays' asks read back, the leaves wanting children and why the others
+/// were left, the batches sent to the generator and the frames one was still in flight.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LodTrace {
+    pub frames: u64,
+    pub readbacks: u64,
+    pub asked_ids: u64,
+    pub asked_known: u64,
+    pub leaves_coarse: u64,
+    pub skipped_unasked: u64,
+    pub wants: u64,
+    pub wants_asked: u64,
+    pub batches: u64,
+    pub parents_sent: u64,
+    pub busy_frames: u64,
+    pub root_batches: u64,
 }
 
 impl RenderTreeLod {
@@ -734,7 +754,13 @@ impl RenderTreeLod {
             edit_queue: Default::default(),
             gpu_normal_ids: FxHashSet::default(),
             edit_stats: (0, 0.0, 0, 0.0),
+            trace: LodTrace::default(),
         }
+    }
+
+    /// The refinement's counters since the last call, and zero them.
+    pub fn take_trace(&mut self) -> LodTrace {
+        std::mem::take(&mut self.trace)
     }
 
     /// Reset node store and optional terrain runtime for a newly loaded scene.
@@ -819,10 +845,15 @@ impl RenderTreeLod {
 
     /// Record node IDs that GPU view rays wanted finer (2.0 s wall-clock TTL, matching `tree-lod.ts:503`).
     pub fn record_asked(&mut self, ids: &[u32], _frame: u32) {
+        self.trace.readbacks += 1;
         if let Some(ref mut rt) = self.terrain {
             let now = Instant::now();
             for &id in ids {
                 if id != 0 {
+                    self.trace.asked_ids += 1;
+                    if rt.node_coords.contains_key(&(id as usize)) {
+                        self.trace.asked_known += 1;
+                    }
                     rt.ray_asked.insert(id as usize, now);
                 }
             }
@@ -1043,6 +1074,10 @@ impl RenderTreeLod {
     ) -> Result<usize, RenderError> {
         let warm_up_mode = warm_frustum.is_some();
         self.edit_queue.eye = eye_m;
+        self.trace.frames += 1;
+        if self.pending_gen.is_some() {
+            self.trace.busy_frames += 1;
+        }
         let mut generated = self.harvest_pending_gen(&ctx.device)?;
         if warm_up_mode && self.pending_gen.is_some() {
             if let Some(ref mut rt) = self.terrain {
@@ -1108,6 +1143,10 @@ impl RenderTreeLod {
                             self.store.roots[slot_idx] = 0;
                             self.roots_dirty = true;
                         }
+                        // (the slot empty until its new root arrives: left with its old coordinates, every batch of roots
+                        // for it was thrown away as filled and asked again the next frame, and the tree refined nothing
+                        // more once the eye had crossed into another root cell)
+                        rt.slot_coords[slot_idx] = None;
                         missing_roots.push((slot_idx, bx, by, bz));
                     }
                 }
@@ -1185,6 +1224,7 @@ impl RenderTreeLod {
                     rt.outside,
                     None,
                 )?;
+                self.trace.root_batches += 1;
                 self.pending_gen = Some(PendingTerrainGen::Roots {
                     entries: batch,
                     corner,
@@ -1256,6 +1296,7 @@ impl RenderTreeLod {
             if k == 0 || self.store.open[id] == 0 || r2 <= split2 {
                 continue;
             }
+            self.trace.leaves_coarse += 1;
             let soil = self.store.open[id] == 3;
             let seen_only = soil || self.store.kind[id] > 0;
             let near_limit = if buried { near_buried2 } else { near2 };
@@ -1300,7 +1341,12 @@ impl RenderTreeLod {
                     continue;
                 }
             } else if (seen_only || is_far) && !asked_recently {
+                self.trace.skipped_unasked += 1;
                 continue;
+            }
+            self.trace.wants += 1;
+            if asked_recently {
+                self.trace.wants_asked += 1;
             }
 
             // Exact `tree-lod.ts:514` parity: `want_key` uses true box distance `d` (NOT `lod_d = d - reach`),
@@ -1413,6 +1459,8 @@ impl RenderTreeLod {
                     rt.outside,
                     None,
                 )?;
+                self.trace.batches += 1;
+                self.trace.parents_sent += take_parents as u64;
                 let parents: Vec<(usize, u32, u8, i32, i32, i32)> = chosen
                     .iter()
                     .map(|&(_, pid, k, bx, by, bz)| (pid, self.store.stamp[pid], k, bx, by, bz))
