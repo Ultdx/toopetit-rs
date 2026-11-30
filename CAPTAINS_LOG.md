@@ -939,3 +939,14 @@ object (its colliders and mass after the fire writes it; `fire_islands` looks at
 oracle either: burnt wood stands in both. `cargo test --workspace --release` 102/102; gates on a quiet machine: `load` PASS (half
 19.7×, full 16.1×, p99 1.4 and 2.1 ms), `collapse` PASS (p99 4.1 ms: its grains lay all their cells now), `crash`, `water`,
 `gen-parity`, GPU PASS.
+
+**Scattered objects as world objects, step 0: what holding them costs.** In the oracle every scattered instance of a loaded column
+is a world object (`TerrainField.makeScatter`: its variant's bricks copied, `restsOn` the terrain, `stampedAt` its pose), ~10 000 of
+the ~15 000 objects of a loaded game (around the spawns of `demo`, `world` and `test-forest`, with all their columns streamed: 3, 6
+and 57). `tp-bench load --inert=n` stands n small wooden trunks on a grid beside the load (x from 30 m): with 10 000 the step holds
+the same (half load p50 1.28 against 1.29 ms, measured in alternation during another build), the static matter's refresh 0.002 ms a
+step. Only an edit of a static object costs with them: the refresh rebuilds every static entry, up to 1.3 ms with 10 000 (with the
+grid in the vehicles' way they hit the trunks and dented them, the full load's p99 went to 59 ms: contacts, not holding). So they go
+in `objects`, as the oracle's, with an index by column; the refresh made incremental when an edit of one shows. The loops of a step
+over all objects (the contact tasks, the poses synced back, the soft bodies) skip a static object at once. The port's world does
+not read `rests_on` yet: the supports (`checkSupports`, `supported`, a footprint per resting object) come first.
