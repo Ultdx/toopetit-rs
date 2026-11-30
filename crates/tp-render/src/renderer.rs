@@ -1209,8 +1209,12 @@ impl VoxelRenderer {
         let t_cpu2 = std::time::Instant::now();
 
         // 2. Populate `GpuParams` header (camera, sky/sun, fog, atmosphere, lights, tree, jitter).
+        // (Halton (2, 3) over 8 frames; reconstructed, over 8 times the window's pixels per traced one: `planner.ts`, 14 frames at
+        // 0.75 of a side, 8 at the whole window; the frame budget's resolution counted)
         let jitter = if taa_on {
-            let idx = (self.frame % 16) + 1;
+            let share = if scale < 0.995 { scale as f64 } else { 1.0 };
+            let period = ((8.0 / (share * share)).round() as u32).max(8);
+            let idx = (self.frame % period) + 1;
             [halton(idx, 2) - 0.5, halton(idx, 3) - 0.5]
         } else {
             [0.0, 0.0]

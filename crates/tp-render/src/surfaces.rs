@@ -642,6 +642,9 @@ impl TuftsPassGpu {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            // (the oracle's `maxAnisotropy: 4`: a blade or a leaf seen nearly edge on, without it, fell to a coarser level of its
+            // atlas, crossing the alpha test from frame to frame as it swayed: it flickered)
+            anisotropy_clamp: 4,
             ..Default::default()
         });
 
@@ -1079,6 +1082,9 @@ impl FoliagePassGpu {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            // (the oracle's `maxAnisotropy: 4`: a blade or a leaf seen nearly edge on, without it, fell to a coarser level of its
+            // atlas, crossing the alpha test from frame to frame as it swayed: it flickered)
+            anisotropy_clamp: 4,
             ..Default::default()
         });
 

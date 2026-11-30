@@ -580,14 +580,10 @@ impl PostPipeline {
     ) {
         self.ensure_size(device, out_w, out_h);
 
-        let moved = !self.prev_cam.valid
-            || (cur_eye[0] - self.prev_cam.eye[0]).abs() > 1e-4
-            || (cur_eye[1] - self.prev_cam.eye[1]).abs() > 1e-4
-            || (cur_eye[2] - self.prev_cam.eye[2]).abs() > 1e-4
-            || (cur_fwd[0] * self.prev_cam.forward[0]
-                + cur_fwd[1] * self.prev_cam.forward[1]
-                + cur_fwd[2] * self.prev_cam.forward[2])
-                < 0.99995;
+        // (moving: the eye moved more than 2 mm since the last frame, the oracle's `moved > 0.002`; a turn alone is not: the history
+        // is reprojected. Any 0.1 mm or any turn kept the history at 0.2 of the frame instead of 0.1, the far thin foliage shimmered)
+        let de = [cur_eye[0] - self.prev_cam.eye[0], cur_eye[1] - self.prev_cam.eye[1], cur_eye[2] - self.prev_cam.eye[2]];
+        let moved = self.prev_cam.valid && (de[0] * de[0] + de[1] * de[1] + de[2] * de[2]).sqrt() > 0.002;
 
         // 1. Anti-aliasing pass -> produces `hdr_tex` to feed exposure, bloom, and post.
         let hdr_view: wgpu::TextureView = match settings.aa_mode {
