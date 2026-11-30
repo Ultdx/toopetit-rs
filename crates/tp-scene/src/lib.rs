@@ -74,7 +74,7 @@ pub use scatter::{
 };
 pub use splat::{SplatHalo, SplatLook, SplatMap, SplatShore};
 pub use style::{
-    ImageStyle, PaletteChoice, StyleChoice, StyleOverride, bayer, english_style_name, is_valid_preset, named_palette,
+    ImageStyle, PaletteChoice, StyleChoice, StyleOverride, bayer, is_valid_preset, named_palette,
     neutral_style, oklab, palette_colors, quantize, resolve_style, validate_style,
 };
 pub use tufts::{

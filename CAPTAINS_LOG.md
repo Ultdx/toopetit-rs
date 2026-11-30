@@ -90,8 +90,7 @@ blades, lightning, the wakes and hulls, outlines and painting)
   panel). **Not done: cel shading and pixel art**: they need variants of the lighting shader (`LIT_TOON`) and of the final pass
   (`POST_PIXEL`) that were never extracted (no script in the repo makes the ray variants; to extract from the oracle's
   `rayShader`, `postShaderOf`), so the `comic` preset draws its outlines without its cel shading. The presets and palettes have
-  English names (`none`, `comic`, `pixel`, `pixel8`, `engraving`, `painting`; `ink`, `sepia`, `earth`); the oracle's French
-  names in a scene are read as them (`english_style_name`).
+  English names (`none`, `comic`, `pixel`, `pixel8`, `engraving`, `painting`; `ink`, `sepia`, `earth`), the oracle's too.
 - Water: wakes and hulls **since Session 9** (`WaterPassGpu::set_wakes`, `hull_foot`); splashes (a body falling in, rain on the
   ground) and fountains' jets not drawn.
 - Lightning: flashes and bolts **since Session 9**. Left: the light of a ground strike within 400 m (the oracle's point flash:
@@ -755,8 +754,9 @@ over its radius). The shots' spall does not apply: the port's shots are projecti
 
 **English names (asked by Yohan):** the style presets and palettes (`none`, `comic`, `pixel`, `pixel8`, `engraving`, `painting`;
 `ink`, `sepia`, `earth`) and the weather presets (`clear`, `hazy`, `cloudy`, `overcast`, `grey`, `drizzle`, `rain`, `shower`,
-`downpour`, `snow`, `blizzard`, `storm`) are named in English in the port; a scene written for the oracle, which names them in
-French, is read through `english_style_name` and `english_weather_name`. Every parameter the port adds is named in English.
+`downpour`, `snow`, `blizzard`, `storm`) are named in English, with no French alias: the oracle was renamed with them (its
+`STYLE_PRESETS`, `PALETTES`, `WEATHER_PRESETS` and `PRECIP_LEVELS`, the scenes and examples that name them; Snowxel's `hameau`
+now asks for the `none` style). Every parameter the port adds is named in English.
 
 **Measured:** gates after the changes: `charge` PASS (half 23.1×, full 18.2×, p99 1.2 and 1.4 ms), `collapse` PASS (p99 3.3 ms,
 max 3.6), `crash`, `water` PASS.

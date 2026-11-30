@@ -148,27 +148,13 @@ pub fn neutral_style() -> ImageStyle {
     }
 }
 
-/// The style presets (`STYLE_PRESETS`) and named palettes (`PALETTES`) by their English names; a scene written for the oracle
-/// names them in French (`aucun`, `bd`, `gravure`, `peinture`; `encre`, `terre`), read as these.
+/// The style presets (`STYLE_PRESETS`) and named palettes (`PALETTES`).
 pub const STYLE_PRESET_NAMES: [&str; 6] = ["none", "comic", "pixel", "pixel8", "engraving", "painting"];
 pub const PALETTE_NAMES: [&str; 3] = ["ink", "sepia", "earth"];
 
-/// The English name of a preset or palette a scene names (the oracle's French names mapped; any other name as it is).
-pub fn english_style_name(name: &str) -> &str {
-    match name {
-        "aucun" => "none",
-        "bd" => "comic",
-        "gravure" => "engraving",
-        "peinture" => "painting",
-        "encre" => "ink",
-        "terre" => "earth",
-        other => other,
-    }
-}
-
 /// Built-in named sRGB hex palettes (matched by scene JSON names).
 pub fn named_palette(name: &str) -> Option<&'static [&'static str]> {
-    match english_style_name(name) {
+    match name {
         "ink" => Some(&["#1a1820", "#f0e8d2"]),
         "sepia" => Some(&["#2b1d14", "#6b4a2f", "#b08a5a", "#eedcb5"]),
         "earth" => Some(&[
@@ -183,11 +169,11 @@ pub fn named_palette(name: &str) -> Option<&'static [&'static str]> {
 
 /// Check whether a preset name is recognized.
 pub fn is_valid_preset(name: &str) -> bool {
-    STYLE_PRESET_NAMES.contains(&english_style_name(name))
+    STYLE_PRESET_NAMES.contains(&name)
 }
 
 fn apply_preset(s: &mut ImageStyle, name: &str) {
-    match english_style_name(name) {
+    match name {
         "none" => {}
         "comic" => {
             s.outline = 1.0;
@@ -507,21 +493,24 @@ pub fn quantize(
 }
 
 #[cfg(test)]
-mod english_names {
+mod preset_names {
     use super::*;
 
-    /// The presets and palettes have English names; the oracle's French names in a scene give the same styles.
+    /// The presets and palettes are named in English (the oracle's too, since 30/11): every name resolves, a French one does not.
     #[test]
-    fn the_oracles_french_names_read_as_the_english_ones() {
-        let style = |n: &str| resolve_style(Some(&StyleChoice::Preset(n.into())));
-        for (fr, en) in [("aucun", "none"), ("bd", "comic"), ("gravure", "engraving"), ("peinture", "painting")] {
-            assert!(is_valid_preset(fr) && is_valid_preset(en), "{fr} / {en}");
-            assert_eq!(style(fr), style(en), "{fr} against {en}");
+    fn presets_and_palettes_have_english_names() {
+        for name in STYLE_PRESET_NAMES {
+            assert!(is_valid_preset(name), "{name}");
         }
-        assert_eq!(named_palette("encre"), named_palette("ink"));
-        assert_eq!(named_palette("terre"), named_palette("earth"));
-        assert!(style("comic").outline > 0.0 && style("painting").paint > 0.0);
+        for name in PALETTE_NAMES {
+            assert!(named_palette(name).is_some(), "{name}");
+        }
+        let style = |n: &str| resolve_style(Some(&StyleChoice::Preset(n.into())));
+        assert!(style("comic").outline > 0.0 && style("painting").paint > 0.0 && style("pixel8").pixel_size > 0);
         assert_eq!(style("none"), neutral_style());
-        assert!(!is_valid_preset("unknown"));
+        for old in ["aucun", "bd", "gravure", "peinture"] {
+            assert!(!is_valid_preset(old), "{old}");
+        }
+        assert!(named_palette("encre").is_none() && named_palette("terre").is_none());
     }
 }

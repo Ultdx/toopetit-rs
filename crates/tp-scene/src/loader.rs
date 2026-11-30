@@ -27,8 +27,7 @@ use crate::scatter::{TerrainChunkJob, place_on_surface};
 use crate::style::validate_style;
 use crate::tufts::validate_tufts;
 
-/// Weather preset names accepted by `environment.weather.preset` (the oracle's French names read as these:
-/// `weather::english_weather_name`).
+/// Weather preset names accepted by `environment.weather.preset` (`weather.ts:WEATHER_PRESETS`).
 pub const WEATHER_PRESETS: &[&str] = &[
     "clear",
     "hazy",
@@ -484,7 +483,7 @@ pub fn validate_scene(desc: &SceneDescription, palette: &Palette) -> Result<(), 
                 let p = preset.as_str().ok_or_else(|| {
                     SceneError::validation("environment.weather.preset must be a string")
                 })?;
-                if !WEATHER_PRESETS.contains(&crate::weather::english_weather_name(p)) {
+                if !WEATHER_PRESETS.contains(&p) {
                     return Err(SceneError::validation(format!(
                         "environment.weather.preset: unknown preset '{p}'"
                     )));
