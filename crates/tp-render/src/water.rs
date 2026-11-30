@@ -21,6 +21,43 @@ const SEA_RINGS: u32 = 8;
 const VIEW_FLOATS: usize = 64;
 /// `struct Wakes`: count, 64 rings, 24 hull rows, 3 600 foot words (`renderer.ts:4806`).
 const WAKES_BYTES: u64 = 16 + 16 * 64 + 16 * 24 + 16 * 3600;
+/// The rings drawn at once (`WAKES`), the hulls cut out of the water (`HULLS`), a hull's footprint's cells a side (`HULL_SIDE`).
+pub const WAKES: usize = 64;
+pub const HULLS: usize = 8;
+pub const HULL_SIDE: usize = 60;
+/// Where the hulls' footprints start in the wakes' buffer.
+const FOOT_AT: u64 = 16 + 16 * WAKES as u64 + 48 * HULLS as u64;
+
+/// A rigid body in the solver, for the wakes (`renderer.ts:wakes`: a body across the water's level leaves rings and foam, and its hull
+/// is cut out of the water).
+pub struct WakeBody<'a> {
+    /// What tells it from the others from frame to frame.
+    pub key: u64,
+    /// Its world box (m).
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
+    /// Its local origin (m), rotation (x, y, z, w) and volume (its dims, its matter).
+    pub position: [f64; 3],
+    pub rotation: [f64; 4],
+    pub volume: &'a tp_voxel::SparseVolume,
+    /// Its volume's revision: its footprint is read again when it changes.
+    pub revision: u64,
+}
+
+/// What the wakes keep from frame to frame (`renderer.ts:wakeList`, `wakeSeen`, `hullFeet`, `hullSlots`).
+#[derive(Default)]
+struct WakeState {
+    /// The rings: x, z, when (s), strength.
+    list: Vec<f64>,
+    /// Each body's centre, the time it was seen, when it last made a ring.
+    seen: rustc_hash::FxHashMap<u64, ([f64; 3], f64, f64)>,
+    /// Each body's footprint and the revision it was read for.
+    feet: rustc_hash::FxHashMap<u64, (u64, std::sync::Arc<Vec<u8>>)>,
+    /// The footprint each slot holds, all of them as written.
+    slots: [Option<(u64, u64)>; HULLS],
+    bytes: Vec<u8>,
+    dirty: bool,
+}
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// The sea's map for the shader (`sea.ts:SeaMap`): the reached cells grown by one (255) and the distance to the shore.
@@ -108,6 +145,7 @@ pub struct WaterPassGpu {
     lava: InstanceLayer,
     /// The eye's depth under the sea (m), 0 over it (`renderer.ts:underwater`).
     pub under: f32,
+    wakes: WakeState,
 }
 
 impl WaterPassGpu {
@@ -219,6 +257,7 @@ impl WaterPassGpu {
             water: InstanceLayer::new("tp-water-instances"),
             lava: InstanceLayer::new("tp-lava-instances"),
             under: 0.0,
+            wakes: WakeState { bytes: vec![0; 2 * HULL_SIDE * HULL_SIDE * HULLS], ..Default::default() },
         })
     }
 
@@ -230,6 +269,99 @@ impl WaterPassGpu {
         self.sea_mask = None;
         self.sea_shore = None;
         self.under = 0.0;
+        self.wakes = WakeState { bytes: vec![0; 2 * HULL_SIDE * HULL_SIDE * HULLS], dirty: true, ..Default::default() };
+    }
+
+    /// The wakes of the frame (`renderer.ts:wakes`, phase 18): a rigid body across the water's level (`level_at`: the sea's where
+    /// the sea is, else the shallow water's) leaves a ring and foam where it is every 0.12 s while it moves (stronger when faster and
+    /// larger), and one when it falls in; the last `WAKES` of them, 6 s at most, go to the water's shaders; its hull too (`HULLS` at
+    /// most: its footprint, `hull_foot`, read once per revision: no water drawn in it). `now`: the water's clock (s).
+    pub fn set_wakes(&mut self, queue: &wgpu::Queue, bodies: &[WakeBody<'_>], level_at: &dyn Fn(f64, f64) -> Option<f64>, now: f64) {
+        let st = &mut self.wakes;
+        let mut hulls: Vec<f32> = Vec::new();
+        st.seen.retain(|k, _| bodies.iter().any(|b| b.key == *k));
+        st.feet.retain(|k, _| bodies.iter().any(|b| b.key == *k));
+        for b in bodies {
+            let at = [(b.lo[0] + b.hi[0]) / 2.0, (b.lo[1] + b.hi[1]) / 2.0, (b.lo[2] + b.hi[2]) / 2.0];
+            let seen = st.seen.get(&b.key).copied();
+            let level = level_at(at[0], at[2]).unwrap_or(f64::NAN);
+            let mut made = seen.map_or(f64::NEG_INFINITY, |s| s.2);
+            if let Some((s_at, s_time, _)) = seen {
+                if now > s_time && b.lo[1] < level + 0.05 && b.hi[1] > level - 0.3 {
+                    let dt = now - s_time;
+                    let speed = tp_math::hypot2(at[0] - s_at[0], at[2] - s_at[2]) / dt;
+                    let vy = (at[1] - s_at[1]) / dt;
+                    let size = (b.hi[0] - b.lo[0]).max(b.hi[2] - b.lo[2]);
+                    let fall = vy < -1.2 && now - made > 0.5;
+                    if hulls.len() < 12 * HULLS {
+                        // (its footprint in its slot, sent again only when the slots' bodies or volumes changed)
+                        let slot = hulls.len() / 12;
+                        let foot = match st.feet.get(&b.key) {
+                            Some((rev, f)) if *rev == b.revision => f.clone(),
+                            _ => {
+                                let (low, spill) = tp_voxel::hull_foot(b.volume, HULL_SIDE, true);
+                                let mut f = low;
+                                f.extend_from_slice(&spill);
+                                let f = std::sync::Arc::new(f);
+                                st.feet.insert(b.key, (b.revision, f.clone()));
+                                f
+                            }
+                        };
+                        if st.slots[slot] != Some((b.key, b.revision)) {
+                            st.slots[slot] = Some((b.key, b.revision));
+                            let n = 2 * HULL_SIDE * HULL_SIDE;
+                            st.bytes[slot * n..(slot + 1) * n].copy_from_slice(&foot);
+                            st.dirty = true;
+                        }
+                        let d = b.volume.dims;
+                        hulls.extend_from_slice(&[
+                            b.position[0] as f32,
+                            b.position[1] as f32,
+                            b.position[2] as f32,
+                            0.0,
+                            b.rotation[0] as f32,
+                            b.rotation[1] as f32,
+                            b.rotation[2] as f32,
+                            b.rotation[3] as f32,
+                            d.x as f32 * 0.01,
+                            d.y as f32 * 0.01,
+                            d.z as f32 * 0.01,
+                            0.0,
+                        ]);
+                    }
+                    if fall || (now - made >= 0.12 && speed > 0.15) {
+                        let strength = if fall { (0.03 * -vy * size).min(0.15) } else { (0.012 * speed * size.sqrt()).min(0.05) };
+                        st.list.extend_from_slice(&[at[0], at[2], now, strength]);
+                        made = now;
+                    }
+                }
+            }
+            if seen.is_none_or(|s| now != s.1) {
+                st.seen.insert(b.key, (at, now, made));
+            }
+        }
+        let mut drop = 0;
+        while drop < st.list.len()
+            && (st.list.len() - drop > 4 * WAKES || st.list[drop + 2] < now - 6.0 || st.list[drop + 2] > now)
+        {
+            drop += 4;
+        }
+        st.list.drain(..drop);
+        let mut data = vec![0u8; FOOT_AT as usize];
+        data[0..4].copy_from_slice(&((st.list.len() / 4) as u32).to_le_bytes());
+        data[4..8].copy_from_slice(&((hulls.len() / 12) as u32).to_le_bytes());
+        for (i, v) in st.list.iter().enumerate() {
+            data[16 + 4 * i..20 + 4 * i].copy_from_slice(&(*v as f32).to_le_bytes());
+        }
+        let at = 16 + 16 * WAKES;
+        for (i, v) in hulls.iter().enumerate() {
+            data[at + 4 * i..at + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        queue.write_buffer(&self.wakes_buf, 0, &data);
+        if st.dirty {
+            st.dirty = false;
+            queue.write_buffer(&self.wakes_buf, FOOT_AT, &st.bytes);
+        }
     }
 
     /// The sea: its level and its map (`None`: no sea).

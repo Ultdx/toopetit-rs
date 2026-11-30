@@ -36,6 +36,31 @@ use crate::transactions::{
 };
 use crate::weather::Weather;
 
+/// The palette entry of the solid cell nearest `at` (voxels, in `vol`) within `r` voxels (`voxel-world.ts:matterNear`), from a
+/// lattice of 9³ points over its box and then the cell itself: never a scan of the volume.
+fn nearest_entry(vol: &SparseVolume, at: DVec3, r: f64) -> Option<u8> {
+    let c = at.floor();
+    let here = vol.get(c.x as i32, c.y as i32, c.z as i32);
+    if here != 0 {
+        return Some(here);
+    }
+    let step = (r / 4.0).max(1.0);
+    let mut best: Option<(f64, u8)> = None;
+    for k in -4..=4 {
+        for j in -4..=4 {
+            for i in -4..=4 {
+                let d = DVec3::new(i as f64, j as f64, k as f64) * step;
+                let q = (at + d).floor();
+                let m = vol.get(q.x as i32, q.y as i32, q.z as i32);
+                if m != 0 && best.is_none_or(|(b, _)| d.length_squared() < b) {
+                    best = Some((d.length_squared(), m));
+                }
+            }
+        }
+    }
+    best.map(|(_, m)| m)
+}
+
 /// The most particles an explosion throws (`voxel-world.ts` `BLAST_PARTICLES`).
 const BLAST_PARTICLES: usize = 240;
 
@@ -1491,6 +1516,10 @@ impl VoxelWorld {
 
             let obj = self.objects.get_mut(oid).unwrap();
             let vol = obj.volume_mut();
+            // (the colour of the matter nearest the blast, its dust's: the oracle's `raiseDust(…, matterNear(body, local, r))`)
+            let dust_color = nearest_entry(vol, hit_vox, r_vox)
+                .and_then(|e| self.palette.look(self.palette.look_of(e)))
+                .map_or([0.62, 0.58, 0.52], |l| [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32]);
             let plan = FracturePlan {
                 point: hit_vox,
                 reach: r_vox * 1.35,
@@ -1566,12 +1595,11 @@ impl VoxelWorld {
                 }
             }
 
-            // (its dust with the blast, as the oracle's `raiseDust(center, max(0.8, min(5, 1.8 r)), 0.6, …)`; the matter's colour
-            // not read yet)
+            // (its dust with the blast, as the oracle's `raiseDust(center, max(0.8, min(5, 1.8 r)), 0.6, matter)`)
             self.dust_clouds.push(DustCloudEvent {
                 position: Vec3::new(center.x as f32, center.y as f32, center.z as f32),
                 radius: (radius_m * 1.8).clamp(0.8, 5.0) as f32,
-                color: [0.62, 0.58, 0.52],
+                color: dust_color,
                 opacity: 0.6,
             });
         }

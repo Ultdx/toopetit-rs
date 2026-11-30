@@ -34,7 +34,8 @@ use crate::params::{
 };
 use crate::post::{AaMode, PostPipeline, PostSettings};
 use crate::shaders::ShaderLibrary;
-use crate::effects::EffectsPassGpu;
+use crate::blades::{BladeLook, BladesPassGpu};
+use crate::effects::{BoltsPassGpu, EffectsPassGpu};
 use crate::particles::ParticlePassGpu;
 use crate::surfaces::{FoliagePassGpu, SurfaceTilesGpu, TuftsPassGpu};
 use crate::timer::{FrameTimings, PassTimer};
@@ -361,6 +362,10 @@ pub struct VoxelRenderer {
     pub particles: ParticlePassGpu,
     /// Fire, steam and the dust of collapses and blasts (`flames.ts`, `dust.ts`), after the water.
     pub effects: EffectsPassGpu,
+    /// The blades of grass of `grass: true` (`grass.ts`): drawn where a scene has no tufts.
+    pub blades: BladesPassGpu,
+    /// Lightning's bolts (`clouds.ts:bolts`), over the clouds.
+    pub bolts: BoltsPassGpu,
     pub water: WaterPassGpu,
     pub clouds: CloudPassGpu,
     pub precip: PrecipPassGpu,
@@ -444,6 +449,8 @@ impl VoxelRenderer {
         let foliage = FoliagePassGpu::new(device, &mut shaders)?;
         let particles = ParticlePassGpu::new(device, &mut shaders, &ray_layout)?;
         let effects = EffectsPassGpu::new(device, &mut shaders)?;
+        let blades = BladesPassGpu::new(device, &mut shaders)?;
+        let bolts = BoltsPassGpu::new(device, &mut shaders)?;
         let water = WaterPassGpu::new(device, &mut shaders)?;
         water.init(&ctx.queue);
         let clouds = CloudPassGpu::new(device, &mut shaders)?;
@@ -495,6 +502,8 @@ impl VoxelRenderer {
             foliage,
             particles,
             effects,
+            blades,
+            bolts,
             water,
             clouds,
             precip,
@@ -545,6 +554,15 @@ impl VoxelRenderer {
         let queue = &ctx.queue;
         let desc = &scene.description;
 
+        // (`TP_LOAD_TRACE`: the time of each step, on stderr)
+        let trace = std::env::var_os("TP_LOAD_TRACE").is_some();
+        let mut lap = std::time::Instant::now();
+        let mut mark = |what: &str| {
+            if trace {
+                eprintln!("    load_scene {what}: {:.1} ms", lap.elapsed().as_secs_f64() * 1000.0);
+                lap = std::time::Instant::now();
+            }
+        };
         self.scene_id = desc.id.clone().unwrap_or_else(|| "scene".to_string());
         self.palette = scene.palette.clone();
         self.frame = 0;
@@ -592,6 +610,7 @@ impl VoxelRenderer {
 
         let mut splat_look: Option<SplatLook> = None;
         let mut tuft_look = None;
+        let mut blade_look: Option<BladeLook> = None;
         let mut foliage_look = None;
 
         if let Some(ref e) = desc.environment {
@@ -624,8 +643,12 @@ impl VoxelRenderer {
                     SplatSpec::Custom(custom) => splat_look = Some((**custom).clone()),
                 }
             }
-            if let Some(GrassSpec::Tufts(ref t)) = e.grass {
-                tuft_look = Some((**t).clone());
+            // (`planner.ts:grassPick`: a look with species is tufts, `true` or another object the blades over their defaults)
+            match e.grass {
+                Some(GrassSpec::Tufts(ref t)) => tuft_look = Some((**t).clone()),
+                Some(GrassSpec::Bool(true)) => blade_look = Some(BladeLook::default()),
+                Some(GrassSpec::Legacy(ref v)) if v.is_object() => blade_look = Some(BladeLook::from_value(v)),
+                _ => {}
             }
             if let Some(ref fl) = e.foliage {
                 foliage_look = Some(fl.clone());
@@ -665,6 +688,7 @@ impl VoxelRenderer {
 
         self.surfaces.set_splat(splat_look);
         self.tufts.configure(device, queue, tuft_look.as_ref(), &self.palette);
+        self.blades.configure(blade_look);
         let scatter_ids: Vec<String> = desc
             .terrain
             .as_ref()
@@ -680,6 +704,7 @@ impl VoxelRenderer {
         self.foliage
             .configure(device, queue, foliage_look.as_ref(), &scatter_ids);
 
+        mark("environment");
         // 4. Reset BrickTree, terrain runtime, and compile all scene objects into the shared tree.
         self.tree_lod.reset_for_scene(
             ctx,
@@ -691,7 +716,10 @@ impl VoxelRenderer {
             self.palette.clone(),
         )?;
 
-        self.objects.clear();
+        mark("terrain tree reset");
+        // (the scene before's objects freed on a thread of their own: `ville`'s took 20 s on this one)
+        crate::drop_later(self.objects.take());
+        mark("objects cleared");
         let built = build_scene_objects(scene)
             .map_err(|e| RenderError::Config(format!("failed to build scene objects: {e}")))?;
         self.objects
@@ -708,10 +736,12 @@ impl VoxelRenderer {
             });
         }
 
+        mark("objects built");
         // 5. Reset lighting cascades, grids, and temporal history.
         self.lighting.invalidate_for_scene();
         self.post.reset_history(queue);
 
+        mark("lighting and history reset");
         let camera = Camera::from_scene(scene, self.tree_lod.terrain.as_ref());
 
         // Initial upload of object trees + root terrain nodes around the spawn camera.
@@ -728,6 +758,7 @@ impl VoxelRenderer {
             .sync_nodes(device, queue, &mut self.atlas, 0, true);
         self.atlas.flush(device, queue);
 
+        mark("first upload");
         Ok(camera)
     }
 
@@ -1215,6 +1246,9 @@ impl VoxelRenderer {
             | 256;
         // The weather of the frame (phase 32): the shaders' numbers, and overcast the sky turned grey and darker.
         if let Some(ref mut w) = self.weather {
+            // (a bolt down to the ground's height under it, the generated relief's)
+            let terrain = self.tree_lod.terrain.as_ref();
+            let ground = |x: f64, z: f64| terrain.and_then(|t| t.surface_at(x, z)).unwrap_or(0.0);
             self.weather_now = weather_frame(
                 w,
                 &mut self.weather_state,
@@ -1223,6 +1257,7 @@ impl VoxelRenderer {
                 time_s as f64,
                 self.env.view_distance as f64,
                 &self.options.weather,
+                &ground,
             );
         }
         self.tree_lod.write_params(
@@ -1546,6 +1581,11 @@ impl VoxelRenderer {
             let mut settings = self.options.cloud;
             settings.sea = self.water.sea_level().map(|l| l as f32);
             self.clouds.frame(device, queue, &mut encoder, &self.scene_tex, &self.depth_tex, &self.param_buf, &settings, &mut self.timer);
+            // (the bolts of the frame's lightning over the clouds: `clouds.ts:bolts`)
+            if !self.weather_state.bolts.is_empty() {
+                let scene_view = self.scene_tex.create_view(&Default::default());
+                self.bolts.encode(device, queue, &mut encoder, &self.param_buf, &scene_view, &depth_view, &self.weather_state.bolts, &mut self.timer);
+            }
         } else {
             self.clouds.veil_now = None;
         }
@@ -1567,6 +1607,23 @@ impl VoxelRenderer {
                 self.env.sea_level,
                 time_s,
                 tuft_budget,
+                &mut self.timer,
+            );
+        }
+        // (or the blades of `grass: true`, their colour the image's, before the water: the oracle's `GrassPass`)
+        if self.options.tufts && self.blades.look.is_some() && self.options.view_mode < 3 {
+            self.blades.encode(
+                device,
+                queue,
+                &mut encoder,
+                &self.param_buf,
+                &self.scene_tex,
+                &self.scene_copy_tex,
+                &depth_view,
+                self.tree_lod.terrain.as_ref(),
+                &self.palette,
+                camera.eye,
+                time_s,
                 &mut self.timer,
             );
         }

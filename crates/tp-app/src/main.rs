@@ -234,7 +234,8 @@ impl ActiveApp {
                     self.current_scene = scene_id.to_string();
                     self.camera = cam;
                     self.default_camera = cam;
-                    self.world = VoxelWorld::from_loaded_scene(&loaded);
+                    // (the world before freed on a thread of its own: `ville`'s takes seconds)
+                    tp_render::drop_later(std::mem::replace(&mut self.world, VoxelWorld::from_loaded_scene(&loaded)));
                     self.world.terrain.start_pool(0);
                     sync_water(&self.ctx, &mut self.renderer, &mut self.world, true);
                     self.synced_revisions = self
@@ -787,6 +788,32 @@ fn sync_water(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut VoxelW
         fx.steam([p.x, p.y, p.z], t);
     }
     fx.fires = world.fire_records();
+    // (the rigid bodies in the solver for the wakes and the hulls cut out of the water: `renderer.ts:wakes`)
+    if renderer.water.active() {
+        let bodies: Vec<tp_render::water::WakeBody<'_>> = world
+            .objects
+            .iter()
+            .filter(|(_, o)| o.mode == tp_world::Mode::Rigid && o.body.is_some() && o.volume.solid_count > 0)
+            .map(|(_, o)| {
+                let (lo, hi) = o.world_aabb();
+                tp_render::water::WakeBody {
+                    key: o.key(),
+                    lo: lo.to_array(),
+                    hi: hi.to_array(),
+                    position: o.position.to_array(),
+                    rotation: o.rotation.to_array(),
+                    volume: &o.volume,
+                    revision: o.revision,
+                }
+            })
+            .collect();
+        let water = &world.water;
+        let level_at = |x: f64, z: f64| match &water.sea_map {
+            Some(m) if m.near(x, z) => Some(m.level),
+            _ => water.surface_m_at(x, z),
+        };
+        renderer.water.set_wakes(&ctx.queue, &bodies, &level_at, now);
+    }
     if first {
         let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
             level: m.level,

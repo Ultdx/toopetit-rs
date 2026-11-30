@@ -168,6 +168,13 @@ impl WeatherDefaults {
         shadow: 0.7,
     };
     pub const FRONT_SPEED: f64 = 12.0;
+    /// `WEATHER_DEFAULTS.lightning`: flashes a second, the share that reach the ground, the explosion there (m), the length of a
+    /// front they fall along (m), how far from the centre without a front (m).
+    pub const LIGHTNING_RATE: f64 = 0.15;
+    pub const LIGHTNING_GROUND: f64 = 0.3;
+    pub const LIGHTNING_RADIUS: f64 = 1.2;
+    pub const LIGHTNING_LENGTH: f64 = 30000.0;
+    pub const LIGHTNING_REACH: f64 = 8000.0;
     pub const FRONT_START: f64 = -8000.0;
     pub const FRONT_AHEAD: f64 = 6000.0;
     pub const FRONT_BEHIND: f64 = 9000.0;
@@ -742,6 +749,152 @@ impl Weather {
             out[i] = ((p % TAU) + TAU) % TAU;
         }
         out
+    }
+}
+
+/// A flash (`weather.ts:Strike`): its time (s), point, whether it reaches the ground, the size of its explosion there, a number for
+/// its drawing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Strike {
+    pub t: f64,
+    pub x: f64,
+    pub z: f64,
+    pub ground: bool,
+    pub radius: f64,
+    pub seed: f64,
+}
+
+impl Weather {
+    /// The flashes between `t0` and `t1` (s), drawn from the seed, the event and the second (`weather.ts:strikes`): the page and the
+    /// authority work out the same ones, whatever the steps they ask in.
+    pub fn strikes(&self, t0: f64, t1: f64, out: &mut Vec<Strike>) {
+        type D = WeatherDefaults;
+        for (i, e) in self.events.iter().enumerate() {
+            let Some(l) = e.lightning.as_ref() else { continue };
+            if t1 <= e.at.unwrap_or(0.0) {
+                continue;
+            }
+            let rate = l.rate.unwrap_or(D::LIGHTNING_RATE);
+            let head = (self.seed_int ^ ((i as i32) + 1).wrapping_mul(73856093)).wrapping_mul(19349663);
+            let mut k = t0.floor();
+            while k < t1 {
+                let ki = k as i64 as i32;
+                for j in 0..rate.ceil().max(0.0) as i32 {
+                    let r = |n: i32| -> f64 {
+                        let mut h = head ^ ki.wrapping_mul(83492791) ^ (j * 8 + n + 1).wrapping_mul(2654435769u32 as i32);
+                        h = (h ^ ((h as u32) >> 15) as i32).wrapping_mul(2246822519u32 as i32);
+                        h = (h ^ ((h as u32) >> 13) as i32).wrapping_mul(3266489917u32 as i32);
+                        ((h ^ ((h as u32) >> 16) as i32) as u32) as f64 / 4294967296.0
+                    };
+                    let t = k + r(0);
+                    if t < t0 || t >= t1 || r(1) >= (rate - j as f64) * share(e, t) {
+                        continue;
+                    }
+                    let (x, z);
+                    if let Some(f) = e.front.as_ref() {
+                        let dir = f.dir.unwrap_or_else(|| self.state(t).wind_dir);
+                        let (c, n) = (tp_math::js_cos(dir), tp_math::js_sin(dir));
+                        let centre = match l.centre.as_ref().and_then(Value::as_f64) {
+                            Some(v) => v,
+                            None => front_centre(f, dir),
+                        };
+                        let length = l.length.unwrap_or_else(|| match f.length {
+                            Some(v) if v != 0.0 => v,
+                            _ => D::LIGHTNING_LENGTH,
+                        });
+                        let across = centre + (r(2) - 0.5) * length;
+                        // (from the line to a third of what is behind it: where its towers are)
+                        let along = front_start(f, dir)
+                            + f.speed.unwrap_or(D::FRONT_SPEED) * (t - e.at.unwrap_or(0.0))
+                            + front_bend(across, f.wobble.unwrap_or(D::FRONT_WOBBLE), f.bend.unwrap_or(D::FRONT_BEND))
+                            - r(3) * f.behind.unwrap_or(D::FRONT_BEHIND) * 0.35;
+                        x = c * along - n * across;
+                        z = n * along + c * across;
+                    } else {
+                        let at = match l.centre.as_ref().and_then(Value::as_array) {
+                            Some(a) => [a.first().and_then(Value::as_f64).unwrap_or(0.0), a.get(1).and_then(Value::as_f64).unwrap_or(0.0)],
+                            None => [0.0, 0.0],
+                        };
+                        let a = r(2) * TAU;
+                        let far = r(3).sqrt() * l.reach.unwrap_or(D::LIGHTNING_REACH);
+                        x = at[0] + tp_math::js_cos(a) * far;
+                        z = at[1] + tp_math::js_sin(a) * far;
+                    }
+                    out.push(Strike {
+                        t,
+                        x,
+                        z,
+                        ground: r(4) < l.ground.unwrap_or(D::LIGHTNING_GROUND),
+                        radius: l.radius.unwrap_or(D::LIGHTNING_RADIUS),
+                        seed: r(5),
+                    });
+                }
+                k += 1.0;
+            }
+        }
+    }
+}
+
+/// How long a flash lasts (s, `FLASH_TIME`).
+pub const FLASH_TIME: f64 = 0.45;
+
+/// The strength of a flash `age` s after it (`weather.ts:flashAt`): a stroke and its return strokes, each its own by its seed, 0 when over.
+pub fn flash_at(age: f64, seed: f64) -> f64 {
+    if !(0.0..=FLASH_TIME).contains(&age) {
+        return 0.0;
+    }
+    let again = 0.09 + 0.1 * seed;
+    (-age / 0.05).exp() + if age > again { 0.7 * (-(age - again) / 0.06).exp() } else { 0.0 }
+}
+
+/// A bolt's segments (`BOLT_SEGMENTS`) and the numbers of each (`BOLT_FLOATS`: a, b, its width in metres).
+pub const BOLT_SEGMENTS: usize = 44;
+pub const BOLT_FLOATS: usize = 7;
+
+/// A bolt's segments from the clouds' `top` down to the ground's `bottom`, pushed on `out` (`weather.ts:boltPath`): the main channel
+/// by midpoint displacement and two branches, drawn from the flash's seed: the same on every client.
+pub fn bolt_path(s: &Strike, top: f64, bottom: f64, out: &mut Vec<f64>) {
+    let mut seed = (s.seed * 2147483646.0).floor() as i64 + 1;
+    let mut draw = || {
+        seed = (seed * 16807) % 2147483647;
+        seed as f64 / 2147483647.0 - 0.5
+    };
+    let h = (top - bottom).max(1.0);
+    let x0 = s.x + draw() * h * 0.5;
+    let z0 = s.z + draw() * h * 0.5;
+    let mut pts: Vec<f64> = vec![x0, top, z0, s.x, bottom, s.z];
+    let mut amp = h * 0.16;
+    for _ in 0..5 {
+        let mut i = pts.len() as i64 - 6;
+        while i >= 0 {
+            let u = i as usize;
+            let mx = (pts[u] + pts[u + 3]) / 2.0 + draw() * amp;
+            let my = (pts[u + 1] + pts[u + 4]) / 2.0 + draw() * amp * 0.4;
+            let mz = (pts[u + 2] + pts[u + 5]) / 2.0 + draw() * amp;
+            pts.splice(u + 3..u + 3, [mx, my, mz]);
+            i -= 3;
+        }
+        amp *= 0.55;
+    }
+    let seg = |a: &[f64], i: usize, j: usize, width: f64, out: &mut Vec<f64>| out.extend_from_slice(&[a[i], a[i + 1], a[i + 2], a[j], a[j + 1], a[j + 2], width]);
+    let n = pts.len() / 3;
+    for i in 0..n - 1 {
+        seg(&pts, i * 3, (i + 1) * 3, h * 0.0016, out);
+    }
+    // (two branches from the upper half, going down and away)
+    for _ in 0..2 {
+        let from = ((0.2 + (draw() + 0.5) * 0.4) * n as f64).floor() as usize * 3;
+        let dir = [draw() * 0.8, -0.5 - (draw() + 0.5) * 0.4, draw() * 0.8];
+        let len = h * (0.04 + (draw() + 0.5) * 0.03);
+        let mut arm = vec![pts[from], pts[from + 1], pts[from + 2]];
+        for _ in 0..6 {
+            let last = arm.len() - 3;
+            let ax = arm[last] + (dir[0] + draw() * 0.5) * len;
+            let ay = arm[last + 1] + (dir[1] + draw() * 0.3) * len;
+            let az = arm[last + 2] + (dir[2] + draw() * 0.5) * len;
+            arm.extend_from_slice(&[ax, ay, az]);
+            seg(&arm, last, last + 3, h * 0.0007, out);
+        }
     }
 }
 

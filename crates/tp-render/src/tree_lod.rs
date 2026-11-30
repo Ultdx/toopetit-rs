@@ -781,7 +781,16 @@ impl RenderTreeLod {
         self.pending_gen = None;
         self.pressure = 0.0;
         self.pressed_at = None;
-        atlas.clear();
+        // (an atlas a scene before grew starts again at its first size: its rows and memory are the scene's, `ville` left 256 MB)
+        if atlas.layers() > crate::atlas::INITIAL_ATLAS_LAYERS {
+            let version = atlas.version;
+            *atlas = BrickAtlas::new(&ctx.device);
+            atlas.version = version + 1;
+        } else {
+            atlas.clear();
+        }
+        // (the tree before freed on a thread of its own)
+        crate::drop_later(std::mem::replace(&mut self.store, BrickTree::new(0, IVec3::ONE, IVec3::ZERO)));
         self.tree_rows.clear();
         self.dirty_nodes.clear();
         self.dirty_masks.clear();

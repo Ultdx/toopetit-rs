@@ -655,6 +655,14 @@ impl SceneObjectsGpu {
         }
     }
 
+    /// The objects taken out (the list cleared), for the caller to free where it likes: a large scene's (`ville`'s regional objects
+    /// built whole) take tens of seconds to free.
+    pub fn take(&mut self) -> Vec<ObjectTreeEntry> {
+        let entries = std::mem::take(&mut self.entries);
+        self.clear();
+        entries
+    }
+
     pub fn clear(&mut self) {
         self.entries.clear();
         self.bvh_node_count = 0;

@@ -66,6 +66,8 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
         .unwrap_or_default();
     // (the world simulated that many seconds before the frames, then a step a frame: its water, lava and sea drawn)
+    // (`--clock=s`: the render clock's start without a world: the weather's time, its lightning)
+    let clock_s: f64 = flag_value(args, "clock").and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let sim_s: f64 = flag_value(args, "sim").and_then(|s| s.parse().ok()).unwrap_or(0.0);
     // (a dig or a blast of this radius where the camera looks, after the simulated seconds, then a second of the world: what
     // it leaves in the terrain, drawn by its render tree)
@@ -172,6 +174,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 continue;
             }
         };
+        let read_ms = t_load.elapsed().as_secs_f64() * 1000.0;
         let mut cam = match renderer.load_scene(&ctx, &loaded) {
             Ok(c) => c,
             Err(e) => {
@@ -258,12 +261,18 @@ pub fn run(args: &[String]) -> ExitCode {
             sync_water(&ctx, &mut renderer, &mut w, true);
             w
         });
+        let upload_ms = t_load.elapsed().as_secs_f64() * 1000.0 - read_ms;
+        let t_warm = Instant::now();
         if let Err(e) = renderer.warm_up(&ctx, &cam, width, height, warm_rounds) {
             eprintln!("  FAILED warm_up '{scene_id}': {e}");
             failures += 1;
             continue;
         }
         let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "  Load: read {read_ms:.1} ms, renderer {upload_ms:.1} ms (world and simulation included), warm-up {:.1} ms",
+            t_warm.elapsed().as_secs_f64() * 1000.0
+        );
         if let Some(t) = turn_deg {
             cam.yaw += t.to_radians();
         }
@@ -306,7 +315,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
             let t_frame = Instant::now();
-            let frame_time = world.as_ref().map_or(f as f32 * 0.016, |w| w.time_s as f32);
+            let frame_time = world.as_ref().map_or(clock_s as f32 + f as f32 * 0.016, |w| w.time_s as f32);
             let rendered = renderer.render_frame(&ctx, &cam, &target.view, width, height, frame_time);
             if !unbounded {
                 let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
@@ -478,6 +487,32 @@ pub fn sync_water(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut Vo
         fx.steam([p.x, p.y, p.z], t);
     }
     fx.fires = world.fire_records();
+    // (the rigid bodies in the solver for the wakes and the hulls cut out of the water: `renderer.ts:wakes`)
+    if renderer.water.active() {
+        let bodies: Vec<tp_render::water::WakeBody<'_>> = world
+            .objects
+            .iter()
+            .filter(|(_, o)| o.mode == tp_world::Mode::Rigid && o.body.is_some() && o.volume.solid_count > 0)
+            .map(|(_, o)| {
+                let (lo, hi) = o.world_aabb();
+                tp_render::water::WakeBody {
+                    key: o.key(),
+                    lo: lo.to_array(),
+                    hi: hi.to_array(),
+                    position: o.position.to_array(),
+                    rotation: o.rotation.to_array(),
+                    volume: &o.volume,
+                    revision: o.revision,
+                }
+            })
+            .collect();
+        let water = &world.water;
+        let level_at = |x: f64, z: f64| match &water.sea_map {
+            Some(m) if m.near(x, z) => Some(m.level),
+            _ => water.surface_m_at(x, z),
+        };
+        renderer.water.set_wakes(&ctx.queue, &bodies, &level_at, now);
+    }
     if first {
         let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
             level: m.level,

@@ -112,6 +112,12 @@ impl VoxelObject {
     }
 
     /// Obtain a mutable reference to the underlying volume via copy-on-write and bump revision.
+    /// A number for this object, the same from step to step while it lives (its id's bits): what the page keys its own state by.
+    pub fn key(&self) -> u64 {
+        use slotmap::Key;
+        self.id.data().as_ffi()
+    }
+
     pub fn volume_mut(&mut self) -> &mut SparseVolume {
         self.revision = self.revision.wrapping_add(1);
         Arc::make_mut(&mut self.volume)

@@ -2,6 +2,12 @@
 //! engine for `toopetit-rs` (Phase 2 — including Phase 42 visual layers natively).
 
 pub mod atlas;
+
+/// Frees `value` on a thread of its own (what a large scene leaves behind takes seconds to free); inline if no thread can start.
+pub fn drop_later<T: Send + 'static>(value: T) {
+    let _ = std::thread::Builder::new().name("tp-drop".into()).spawn(move || drop(value));
+}
+pub mod blades;
 pub mod clouds;
 pub mod context;
 pub mod effects;

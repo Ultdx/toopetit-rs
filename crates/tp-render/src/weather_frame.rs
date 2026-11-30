@@ -1,7 +1,7 @@
 //! The weather of the frame (`planner.ts:weatherFrame`, phase 32): what the shaders read of the scene's weather and, overcast,
 //! the sky turned grey and darker. Nothing changes without one (`Weather::active`).
 
-use tp_scene::weather::{CLOUD_GRID, Weather, cloud_field};
+use tp_scene::weather::{BOLT_FLOATS, BOLT_SEGMENTS, CLOUD_GRID, FLASH_TIME, Strike, Weather, bolt_path, cloud_field, flash_at};
 
 use crate::params::GpuParams;
 
@@ -25,6 +25,8 @@ pub struct WeatherOptions {
     pub rain_drops: f64,
     pub snow_flakes: f64,
     pub curtain: f64,
+    /// How much the flashes light the world through the sky's light (`options.lightningLight`).
+    pub lightning_light: f64,
 }
 
 impl Default for WeatherOptions {
@@ -44,6 +46,7 @@ impl Default for WeatherOptions {
             rain_drops: 30000.0,
             snow_flakes: 30000.0,
             curtain: 0.005,
+            lightning_light: 2.0,
         }
     }
 }
@@ -56,6 +59,13 @@ pub struct WeatherFrameState {
     cloud_corner: [f64; 2],
     cloud_row: usize,
     grid: Vec<f64>,
+    /// Lightning (`planner.ts:lightningFrame`): the clock the flashes were last asked to, those still lit.
+    flash_clock: f64,
+    live: Vec<Strike>,
+    /// This frame's bolts (`BOLT_FLOATS` numbers a segment: a, b, its width), for the bolts' pass.
+    pub bolts: Vec<f32>,
+    /// The flashes that began this frame and their distance from the eye (m: the oracle's `onLightning`, a game's thunder).
+    pub heard: Vec<(Strike, f64)>,
 }
 
 impl Default for WeatherFrameState {
@@ -66,6 +76,10 @@ impl Default for WeatherFrameState {
             cloud_corner: [f64::NAN, f64::NAN],
             cloud_row: 0,
             grid: vec![0.0; CLOUD_GRID * CLOUD_GRID],
+            flash_clock: f64::NAN,
+            live: Vec::new(),
+            bolts: Vec::new(),
+            heard: Vec::new(),
         }
     }
 }
@@ -124,6 +138,7 @@ pub fn weather_frame(
     t: f64,
     view_distance: f64,
     o: &WeatherOptions,
+    ground: &dyn Fn(f64, f64) -> f64,
 ) -> WeatherFrame {
     let sea = w.sea(t);
     p.sea_wind = [sea.c as f32, sea.s as f32, sea.gain as f32, 0.0];
@@ -208,6 +223,7 @@ pub fn weather_frame(
             c[3] = 1e-3;
         }
     }
+    lightning_frame(w, st, p, eye, t, o, ground);
     p.clouds = v4(c);
     // (rain and snow at the eye; the ground gets wet under rain and dries after it)
     let (rain, snow) = (s.rain, s.snow);
@@ -241,6 +257,56 @@ pub fn weather_frame(
         time,
         clouds: c[3] > 0.0,
     }
+}
+
+/// Lightning (`planner.ts:lightningFrame`, phase 32.5): the same flashes as the authority's, drawn from the seed and the time; the
+/// strongest lights the clouds from inside (`P.flash`), all of them the world through the sky's light; those that reach the ground
+/// draw their bolt (`st.bolts`, two at most). `ground`: the ground's height under a strike (m).
+fn lightning_frame(w: &Weather, st: &mut WeatherFrameState, p: &mut GpuParams, eye: [f64; 3], t: f64, o: &WeatherOptions, ground: &dyn Fn(f64, f64) -> f64) {
+    st.heard.clear();
+    // (a jump of the clock: no burst of what it skipped)
+    if !(t >= st.flash_clock && t - st.flash_clock < 2.0) {
+        st.flash_clock = t;
+    }
+    if t > st.flash_clock {
+        let from = st.live.len();
+        w.strikes(st.flash_clock, t, &mut st.live);
+        for s in &st.live[from..] {
+            st.heard.push((*s, tp_math::hypot2(s.x - eye[0], s.z - eye[2])));
+        }
+        st.flash_clock = t;
+    }
+    let old = st.live.iter().take_while(|s| t - s.t > FLASH_TIME).count();
+    st.live.drain(..old);
+    let (mut best, mut seen) = (0.0f64, 0.0f64);
+    let top = w.cloud.base;
+    let mut list: Vec<f64> = Vec::new();
+    p.flash = [0.0; 4];
+    for s in &st.live {
+        let power = flash_at(t - s.t, s.seed);
+        let d = tp_math::hypot2(s.x - eye[0], s.z - eye[2]);
+        seen += power / (1.0 + (d / 3000.0) * (d / 3000.0));
+        if power > best {
+            best = power;
+            p.flash = v4([s.x, top + 900.0, s.z, power * 3.0]);
+        }
+        if s.ground && list.len() < 2 * BOLT_SEGMENTS * BOLT_FLOATS - BOLT_SEGMENTS * BOLT_FLOATS + 1 {
+            bolt_path(s, top, ground(s.x, s.z), &mut list);
+        }
+    }
+    p.flash_color = [1.1, 1.15, 1.45, 3500.0];
+    let gain = o.lightning_light;
+    if seen > 0.0 && gain > 0.0 {
+        p.sky_light[0] += (0.9 * seen * gain) as f32;
+        p.sky_light[1] += (0.95 * seen * gain) as f32;
+        p.sky_light[2] += (1.2 * seen * gain) as f32;
+        for i in 0..3 {
+            p.sky[i] += (0.25 * seen * gain) as f32;
+        }
+    }
+    let count = (2 * BOLT_SEGMENTS).min(list.len() / BOLT_FLOATS);
+    st.bolts.clear();
+    st.bolts.extend(list[..count * BOLT_FLOATS].iter().map(|v| *v as f32));
 }
 
 /// The low layer's field on a grid around where the sun's ray from the eye meets the clouds' bottom (`planner.ts:cloudGridFrame`):

@@ -344,3 +344,107 @@ impl EffectsPassGpu {
         }
     }
 }
+
+/// Lightning's bolts (`clouds.ts:boltShader`, `bolts`): each segment of `weather.ts:boltPath` a ribbon facing the eye, at least a pixel and a
+/// half wide, added to the image behind what stands before it (the depth read only).
+pub struct BoltsPassGpu {
+    pipe: wgpu::RenderPipeline,
+    buffer: wgpu::Buffer,
+}
+
+impl BoltsPassGpu {
+    pub fn new(device: &wgpu::Device, shaders: &mut ShaderLibrary) -> Result<Self, RenderError> {
+        use tp_scene::weather::{BOLT_FLOATS, BOLT_SEGMENTS};
+        let module = shaders.load(device, "bolts")?;
+        let attributes = [
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 16, shader_location: 1 },
+        ];
+        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("bolts"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module,
+                entry_point: Some("vs"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: (BOLT_FLOATS * 4) as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &attributes,
+                }],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module,
+                entry_point: Some("fs"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: Some(ADDED),
+                    write_mask: wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN | wgpu::ColorWrites::BLUE,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tp-bolts"),
+            size: (2 * BOLT_SEGMENTS * BOLT_FLOATS * 4) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Ok(Self { pipe, buffer })
+    }
+
+    /// The frame's bolts (`BOLT_FLOATS` numbers a segment) over the image.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        params_buf: &wgpu::Buffer,
+        scene_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        data: &[f32],
+        timer: &mut PassTimer,
+    ) {
+        use tp_scene::weather::{BOLT_FLOATS, BOLT_SEGMENTS};
+        let count = (data.len() / BOLT_FLOATS).min(2 * BOLT_SEGMENTS);
+        if count == 0 {
+            return;
+        }
+        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&data[..count * BOLT_FLOATS]));
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tp-bolts-bg"),
+            layout: &self.pipe.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: params_buf.as_entire_binding() }],
+        });
+        let ts = timer.render_writes("bolts");
+        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("bolts"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: scene_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth_view, depth_ops: None, stencil_ops: None }),
+            timestamp_writes: ts,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(&self.pipe);
+        rp.set_bind_group(0, &bg, &[]);
+        rp.set_vertex_buffer(0, self.buffer.slice(..));
+        rp.draw(0..6, 0..count as u32);
+    }
+}

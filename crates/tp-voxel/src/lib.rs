@@ -10,6 +10,7 @@
 //! - Owned `Palette` & all 37 built-in physical/visual materials (`0..37`)
 
 pub mod brick;
+pub mod hull_foot;
 pub mod materials;
 pub mod normals;
 pub mod palette;
@@ -47,6 +48,7 @@ pub use shapes::{
     CellBox, ChunkGeometry, GreedyBox, Shape, chunk_box_sparse, chunk_shapes, chunk_shapes_sparse,
     exact_boxes, greedy_boxes, greedy_grid, layer_shapes, merge_shapes,
 };
+pub use hull_foot::hull_foot;
 pub use slab::{BrickSlabPool, ColumnDirectory, PoolStats, PooledBrick, SharedPooledBrick};
 pub use tree::{
     BrickTree, COVER_FULL, GeneratedNode, HalvedGrid, KnownSummary, LevelStats, NODE_INTS,
