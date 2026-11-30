@@ -1,0 +1,232 @@
+//! Resting objects and their supports (`voxel-world.ts`: `checkSupports`, `supported`, `supportsUnder`, `supportUnder`): an object
+//! placed on the terrain or on another object (`restsOn`) keeps a footprint, the lowest cell of each of its columns of voxels within
+//! five bricks of its lowest one, each held while the matter of its support is just under it (unknown ground, a column not loaded,
+//! holds). After an edit takes matter from a support, only the footprint's cells inside the edited region are read again; an object
+//! whose footprint holds nothing any more falls (a rigid body), and what rests on it is checked in turn.
+
+use glam::{DQuat, DVec3, IVec3};
+use slotmap::Key;
+use tp_physics::ObjectId;
+use tp_voxel::BrickKey;
+
+use crate::object::Mode;
+use crate::world::VoxelWorld;
+
+/// What a resting object stands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestsOn {
+    Terrain,
+    Object(ObjectId),
+}
+
+/// The world box (m) of matter taken from a support (`SupportRegion`).
+#[derive(Debug, Clone, Copy)]
+pub struct SupportRegion {
+    pub support: RestsOn,
+    pub lo: DVec3,
+    pub hi: DVec3,
+}
+
+/// A resting object's footprint (`o.footprint`): its cells' world points just under them, whether each is held, its column and lowest
+/// voxel (`at`), how many are held, the dimensions it was made for.
+#[derive(Debug, Clone, Default)]
+pub struct Footing {
+    pub cells: Vec<DVec3>,
+    pub held: Vec<bool>,
+    pub at: Vec<(i32, i32)>,
+    pub count: usize,
+    pub key: IVec3,
+}
+
+/// Columns of a footprint past which it takes one column in `S` a side (`FOOT_CELLS`).
+const FOOT_CELLS: usize = 4096;
+
+/// `footStride`: 1 up to `FOOT_CELLS` columns, then the power of two (16 at most) that brings them under it.
+fn foot_stride(n: usize) -> i32 {
+    if n <= FOOT_CELLS {
+        1
+    } else {
+        (2f64.powf(((n as f64) / (FOOT_CELLS as f64)).sqrt().log2().ceil())).min(16.0) as i32
+    }
+}
+
+/// A local point of an object to the world (`rot` written out as the oracle's footprint does).
+fn to_world(p: DVec3, q: DQuat, l: DVec3) -> DVec3 {
+    let (qx, qy, qz, qw) = (q.x, q.y, q.z, q.w);
+    let tx = 2.0 * (qy * l.z - qz * l.y);
+    let ty = 2.0 * (qz * l.x - qx * l.z);
+    let tz = 2.0 * (qx * l.y - qy * l.x);
+    DVec3::new(
+        p.x + (l.x + qw * tx + qy * tz - qz * ty),
+        p.y + (l.y + qw * ty + qz * tx - qx * tz),
+        p.z + (l.z + qw * tz + qx * ty - qy * tx),
+    )
+}
+
+impl VoxelWorld {
+    /// Matter of `rests`' support just below world point `p` (`supportUnder`): a terrain column's cell there (no column loaded:
+    /// unknown ground, held), a static object's cell there.
+    pub fn support_under(&self, rests: RestsOn, p: DVec3) -> bool {
+        match rests {
+            RestsOn::Terrain => {
+                let (cx, cz) = self.terrain.col_coords(p.x, p.z);
+                let Some(col) = self.terrain.columns.get(&(cx, cz)) else { return true };
+                let o = col.world_origin();
+                let c = ((p - o) * 100.0).floor();
+                col.volume.get(c.x as i32, c.y as i32, c.z as i32) > 0
+            }
+            RestsOn::Object(id) => {
+                let Some(s) = self.objects.get(id) else { return false };
+                if s.mode != Mode::Static {
+                    return false;
+                }
+                let q = (s.rotation.conjugate() * (p - s.position) * 100.0).floor();
+                let d = s.volume.dims;
+                let (x, y, z) = (q.x as i32, q.y as i32, q.z as i32);
+                x >= 0 && y >= 0 && z >= 0 && x < d.x && y < d.y && z < d.z && s.volume.get(x, y, z) > 0
+            }
+        }
+    }
+
+    /// Whether resting object `oid` still stands (`supported`): its footprint made at its first call (held where its support's matter
+    /// is under each cell); then only its held cells inside `region` (± 1 cm) read again.
+    pub fn supported(&mut self, oid: ObjectId, region: Option<(DVec3, DVec3)>) -> bool {
+        let Some(o) = self.objects.get(oid) else { return false };
+        let Some(rests) = o.rests_on else { return true };
+        let dims = o.volume.dims;
+        if o.footprint.as_ref().is_none_or(|f| f.key != dims) {
+            let v = &o.volume;
+            let (p, q) = (o.position, o.rotation);
+            let mut low = u32::MAX;
+            for k in v.bricks.keys().chain(v.uniform.keys()) {
+                low = low.min(k.coords()[1]);
+            }
+            // (the brick columns with matter in its five lowest layers, each column of voxels scanned up through them)
+            let mut columns: Vec<(u32, u32)> = Vec::new();
+            let mut seen = rustc_hash::FxHashSet::default();
+            for k in v.bricks.keys().chain(v.uniform.keys()) {
+                let [bx, by, bz] = k.coords();
+                if by <= low.saturating_add(4) && seen.insert((bx, bz)) {
+                    columns.push((bx, bz));
+                }
+            }
+            let s = foot_stride(columns.len() * 256);
+            let mut cells = Vec::new();
+            let mut at = Vec::new();
+            for &(bx, bz) in &columns {
+                let mut layers: Vec<(u32, Option<Box<[u8; 4096]>>, u8)> = Vec::new();
+                let mut by = low;
+                while by <= low + 4 && (by as i32) * 16 < dims.y {
+                    let key = BrickKey::new(bx, by, bz);
+                    let u = v.uniform_at(key);
+                    layers.push((by, v.bricks.contains_key(&key).then(|| v.brick_data(key)), u));
+                    by += 1;
+                }
+                let mut z = (bz as i32) * 16;
+                while z < dims.z.min((bz as i32) * 16 + 16) {
+                    let mut x = (bx as i32) * 16;
+                    while x < dims.x.min((bx as i32) * 16 + 16) {
+                        let mut y = -1;
+                        for (lby, cells_of, u) in &layers {
+                            if y >= 0 {
+                                break;
+                            }
+                            if *u != 0 {
+                                y = (*lby as i32) * 16;
+                            } else if let Some(b) = cells_of {
+                                let i0 = ((x & 15) + 256 * (z & 15)) as usize;
+                                for k in 0..16 {
+                                    if b[i0 + 16 * k] != 0 {
+                                        y = (*lby as i32) * 16 + k as i32;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if y >= 0 {
+                            let l = DVec3::new((x as f64 + 0.5) * 0.01, (y as f64 - 0.5) * 0.01, (z as f64 + 0.5) * 0.01);
+                            cells.push(to_world(p, q, l));
+                            at.push((x + dims.x * z, y));
+                        }
+                        x += s;
+                    }
+                    z += s;
+                }
+            }
+            let held: Vec<bool> = cells.iter().map(|&c| self.support_under(rests, c)).collect();
+            let count = held.iter().filter(|h| **h).count();
+            let f = Footing { cells, held, at, count, key: dims };
+            self.objects[oid].footprint = Some(f);
+            return count > 0;
+        }
+        let Some((lo, hi)) = region else {
+            return o.footprint.as_ref().is_some_and(|f| f.count > 0);
+        };
+        let mut f = self.objects[oid].footprint.take().unwrap();
+        for i in 0..f.cells.len() {
+            let p = f.cells[i];
+            if !f.held[i] || (0..3).any(|a| p[a] < lo[a] - 0.01 || p[a] > hi[a] + 0.01) {
+                continue;
+            }
+            if !self.support_under(rests, p) {
+                f.held[i] = false;
+                f.count -= 1;
+            }
+        }
+        let count = f.count;
+        self.objects[oid].footprint = Some(f);
+        count > 0
+    }
+
+    /// The resting objects on the supports of `regions` (matter taken from them, world boxes) that no longer stand fall
+    /// (`checkSupports`): each a rigid body, and what rests on it checked in turn (a stack falls together).
+    pub fn check_supports(&mut self, mut regions: Vec<SupportRegion>) {
+        let mut released = true;
+        while released {
+            released = false;
+            let ids: Vec<ObjectId> = self.objects.keys().collect();
+            for oid in ids {
+                let Some(o) = self.objects.get(oid) else { continue };
+                let Some(rests) = o.rests_on else { continue };
+                if o.mode != Mode::Static || o.streamed {
+                    continue;
+                }
+                let (lo, hi) = o.world_aabb();
+                let mut fell = false;
+                for r in &regions {
+                    if r.support != rests {
+                        continue;
+                    }
+                    if (0..3).any(|a| r.lo[a] > hi[a] + 0.02 || r.hi[a] < lo[a] - 0.02) {
+                        continue;
+                    }
+                    let region = (r.lo, r.hi);
+                    if !self.supported(oid, Some(region)) {
+                        fell = true;
+                        break;
+                    }
+                }
+                if fell {
+                    self.release_resting(oid);
+                    regions.push(SupportRegion { support: RestsOn::Object(oid), lo, hi });
+                    released = true;
+                }
+            }
+        }
+    }
+
+    /// A resting object that lost its ground: a rigid body, its footprint forgotten (`release`).
+    fn release_resting(&mut self, oid: ObjectId) {
+        if let Some(o) = self.objects.get_mut(oid) {
+            o.footprint = None;
+        }
+        self.static_objects_dirty = true;
+        if self.attach_dynamic_body(oid, DVec3::ZERO, DVec3::ZERO, false).is_none() {
+            // (no shapes: no body; it falls nowhere but is no longer static matter that holds)
+            if let Some(o) = self.objects.get_mut(oid) {
+                o.mode = Mode::Rigid;
+            }
+        }
+        let _ = oid.data();
+    }
+}

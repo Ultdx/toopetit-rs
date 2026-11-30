@@ -9,7 +9,7 @@ use std::sync::Arc;
 use glam::{DQuat, DVec3, Vec3};
 use rapier3d::prelude::RigidBodyHandle;
 use tp_physics::{
-    Footprint, ObjectId, PhysicsEngine, SoftBody, StructureNet, StaticObjectEntry,
+    ObjectId, PhysicsEngine, SoftBody, StructureNet, StaticObjectEntry,
 };
 use tp_voxel::{Palette, SparseVolume, VOXEL as VOXEL_SIZE_M};
 
@@ -69,7 +69,9 @@ pub struct VoxelObject {
     pub vehicle_id: Option<u32>,
     pub is_machine: bool,
     pub calm_time: f64,
-    pub footprint: Option<Footprint>,
+    /// What it rests on (`restsOn`: placed on the terrain or on an object) and its footprint there (`supports.rs`).
+    pub rests_on: Option<crate::supports::RestsOn>,
+    pub footprint: Option<crate::supports::Footing>,
     pub structure: Option<StructureNet>,
     pub soft: Option<SoftBody>,
     pub lights: Vec<ObjectLight>,
@@ -103,6 +105,7 @@ impl VoxelObject {
             vehicle_id: None,
             is_machine: false,
             calm_time: 0.0,
+            rests_on: None,
             footprint: None,
             structure: None,
             soft: None,

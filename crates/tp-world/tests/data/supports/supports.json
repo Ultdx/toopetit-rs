@@ -1,0 +1,95 @@
+{
+ "format": "voxel-scene/1",
+ "name": "Supports golden",
+ "seed": 77,
+ "terrain": {
+  "id": "terrain",
+  "name": "Stone dunes",
+  "material": "stone",
+  "generator": {
+   "type": "terrain",
+   "params": {
+    "seed": 77,
+    "base": 100,
+    "amplitude": 160,
+    "wavelength": 2500,
+    "lee": 0.1,
+    "phase": 0.8,
+    "direction": 0.6,
+    "warp": 1.5,
+    "roughness": 6,
+    "ripples": 1.5,
+    "rippleLength": 12,
+    "surface": "stone"
+   }
+  },
+  "origin": [
+   -1.6,
+   -1,
+   -1.6
+  ],
+  "height": 512,
+  "blocks": {
+   "depth": 128,
+   "headroom": 64
+  },
+  "tree": {
+   "rootLevel": 9,
+   "roots": [
+    16,
+    8,
+    16
+   ]
+  },
+  "extent": {
+   "min": [
+    -640,
+    -640
+   ],
+   "max": [
+    640,
+    640
+   ]
+  }
+ },
+ "objects": [
+  {
+   "id": "crate-a",
+   "mode": "STATIC",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "wood",
+   "dims": [
+    32,
+    24,
+    32
+   ],
+   "position": [
+    2,
+    0,
+    3
+   ],
+   "placeOn": "terrain"
+  },
+  {
+   "id": "crate-b",
+   "mode": "STATIC",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "stone",
+   "dims": [
+    16,
+    16,
+    16
+   ],
+   "position": [
+    2.08,
+    0,
+    3.08
+   ],
+   "placeOn": "crate-a"
+  }
+ ]
+}

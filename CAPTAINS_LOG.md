@@ -950,3 +950,18 @@ grid in the vehicles' way they hit the trunks and dented them, the full load's p
 in `objects`, as the oracle's, with an index by column; the refresh made incremental when an edit of one shows. The loops of a step
 over all objects (the contact tasks, the poses synced back, the soft bodies) skip a static object at once. The port's world does
 not read `rests_on` yet: the supports (`checkSupports`, `supported`, a footprint per resting object) come first.
+
+**Supports (`checkSupports`, `supported`, `supportUnder`):** `supports.rs`. An object placed on the terrain or on another object
+rests on it (`RestsOn`, from the scene's `placeOn`); its footprint (`Footing`) is made at its first check: the lowest cell of each
+column of voxels within five bricks of its lowest brick (one column in `S` a side past 4 096, `footStride`), each held while its
+support's matter is just under it (a column not loaded holds). After an edit only its held cells inside the edited region are read
+again; an object that holds nothing falls (a rigid body, its footprint forgotten) and what rests on it is checked in turn. The edits
+queue their regions (`modify-volume` removals on objects and columns, a blast's crater and the objects it broke, the fire's bricks),
+checked in the step after the fire. Golden `tools/oracle/dump_supports.mjs`: crate A placed on a stone relief (the dunes' without
+their sand), crate B on it, six boxes of cells removed under A one by one, after each the crates' modes and their footprints: **the
+same placements, cells removed, held counts (375, 257, 222, 27, 15) and the fall of both at the sixth** (`supports_oracle.rs`), and
+through the world's own path, a dig under A then a step drops both. The port's own `Footprint` of Phase 3 (any static matter under
+any cell, never called) is left in `tp-physics`, unused. Not the oracle's yet: a heavy object waiting for its boxes before it falls
+(`releaseSoon`), `mayFall`'s look by place (every object is looked at: none rests on anything in the scenes the port runs but a
+few), a settled piece's rule, the anchors a cut resting object is searched from (`anchorsOf`, `splitResting`). `cargo test --workspace
+--release` 104/104; gates PASS (`load` half 22.6×, full 18.1×; `collapse` p99 3.4 ms; `crash`, `water`, `gen-parity`, GPU).

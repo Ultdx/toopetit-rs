@@ -30,6 +30,7 @@ use crate::models::{VoxelModel, procedural_humanoid};
 use crate::object::{Mode, VoxelObject};
 use crate::queries::{WorldRayHit, find_spawn, raycast_world};
 use crate::rules::{GameAction, NoopRules, RenderObjectPose, RenderSnapshot, RuleView, StepRules};
+use crate::supports::{RestsOn, SupportRegion};
 use crate::terrain_stream::{CraterRecord, TerrainGenConfig, TerrainStream};
 use crate::transactions::{
     BrickDelta, TargetVolume, TransactionEntry, TransactionLog, apply_shape_to_volume,
@@ -192,6 +193,8 @@ pub struct VoxelWorld {
     pub water_feet: FxHashMap<(i32, i32), Vec<f32>>,
     /// The cells of the world's objects the fire burnt to air since its islands were last looked for.
     fire_removed: Vec<(ObjectId, Vec<IVec3>)>,
+    /// Where matter was taken from a support since the last step (`checkSupports`' regions).
+    pub(crate) support_regions: Vec<SupportRegion>,
     /// Under this height a body has fallen out of the world (2 m under the lowest static matter, kept with it).
     pub kill_y: f64,
     /// The scene's weather as `weather.ts` has it (the sea's wind and swell under its fronts: what a floating body feels).
@@ -265,6 +268,7 @@ impl VoxelWorld {
             water_feet: FxHashMap::default(),
             water_jets: Vec::new(),
             fire_removed: Vec::new(),
+            support_regions: Vec::new(),
             kill_y: -500.0,
             scene_weather: tp_scene::weather::Weather::from_value(None, 0),
             sea_level: None,
@@ -298,6 +302,7 @@ impl VoxelWorld {
 
         // Materialize and insert scene objects via `tp_scene::build_scene_objects`.
         let mut ids: FxHashMap<String, ObjectId> = FxHashMap::default();
+        let mut resting: Vec<(ObjectId, String)> = Vec::new();
         if let Ok(built_list) = build_scene_objects(loaded) {
             for mut built in built_list {
                 let mode = match built.mode {
@@ -312,10 +317,24 @@ impl VoxelWorld {
                 let solid_count = vol.solid_count;
                 let oid = world.add_object(built.id.clone(), mode, vol, pos, rot);
                 ids.insert(built.id.clone(), oid);
+                if let Some(s) = built.rests_on.take() {
+                    resting.push((oid, s));
+                }
                 if mode == Mode::Static && solid_count >= 16_384 {
                     world.enable_structure(oid);
                 }
             }
+        }
+
+        // (what each placed object rests on: the terrain or another object, `restsOn`)
+        let terrain_id = loaded.description.terrain.as_ref().map(|t| t.id.clone());
+        for (oid, s) in resting {
+            let on = if Some(&s) == terrain_id.as_ref() {
+                Some(crate::supports::RestsOn::Terrain)
+            } else {
+                ids.get(&s).map(|&o| crate::supports::RestsOn::Object(o))
+            };
+            world.objects[oid].rests_on = on;
         }
 
         // Stream initial terrain columns around focus so ground physics is live on tick 0.
@@ -1386,6 +1405,10 @@ impl VoxelWorld {
                 if is_static {
                     self.static_objects_dirty = true;
                 }
+                // (matter taken from it: what rests on it is checked, `checkSupports`)
+                if op == ModifyOp::Remove {
+                    self.support_regions.push(SupportRegion { support: RestsOn::Object(oid), lo: wlo, hi: whi });
+                }
             }
         }
 
@@ -1424,6 +1447,9 @@ impl VoxelWorld {
                     report.cells_changed += n;
                     report.columns_touched += 1;
                     self.terrain.mark_written((cx, cz));
+                    if op == ModifyOp::Remove {
+                        self.support_regions.push(SupportRegion { support: RestsOn::Terrain, lo: wlo, hi: whi });
+                    }
                 }
             }
         }
@@ -1603,8 +1629,18 @@ impl VoxelWorld {
         let mut world = crate::fire_world::WorldFire::new(self);
         let tick = world.w.tick;
         fire.step(&mut world, &palette, tick);
-        let (written, removed) = (world.written, std::mem::take(&mut world.removed));
+        let (written, removed, ground) = (world.written, std::mem::take(&mut world.removed), std::mem::take(&mut world.ground));
         self.fire = fire;
+        // (matter burnt away from a support: what rests on it is checked, `checkSupports`)
+        for (lo, hi) in ground {
+            self.support_regions.push(SupportRegion { support: RestsOn::Terrain, lo, hi });
+        }
+        for (id, _) in &removed {
+            if let Some(o) = self.objects.get(*id) {
+                let (lo, hi) = o.world_aabb();
+                self.support_regions.push(SupportRegion { support: RestsOn::Object(*id), lo, hi });
+            }
+        }
         if written {
             self.static_objects_dirty = true;
         }
@@ -1855,6 +1891,14 @@ impl VoxelWorld {
         }
 
         // 3. Re-evaluate structural networks & detached islands on damaged static objects.
+        // (matter taken from the terrain and the objects it broke: what rests there is checked, `checkSupports`)
+        let reach = DVec3::splat(radius_m * 1.35);
+        if report.terrain_cells_removed > 0 {
+            self.support_regions.push(SupportRegion { support: RestsOn::Terrain, lo: center - reach, hi: center + reach });
+        }
+        for (oid, _) in &fractured_ids {
+            self.support_regions.push(SupportRegion { support: RestsOn::Object(*oid), lo: center - reach, hi: center + reach });
+        }
         self.evaluate_damaged_structures(&fractured_ids);
 
         // 4. The blast's knock on the bodies it reaches (`voxel-world.ts:explode`): at the point of each nearest the blast, away from
@@ -2110,6 +2154,11 @@ impl VoxelWorld {
         }
         self.step_fire();
         self.fire_islands();
+        // (what rests where matter was taken falls if nothing holds it any more)
+        if !self.support_regions.is_empty() {
+            let regions = std::mem::take(&mut self.support_regions);
+            self.check_supports(regions);
+        }
 
         // 4. Kinematic machines (`kinematics.ts`).
         if !self.machines.drives.is_empty() || !self.machines.rigid.is_empty() {

@@ -39,11 +39,13 @@ pub(crate) struct WorldFire<'a> {
     pub w: &'a mut VoxelWorld,
     pub written: bool,
     pub removed: Vec<(ObjectId, Vec<IVec3>)>,
+    /// The terrain's bricks it wrote (world boxes): what rests there is checked after it (`checkSupports`).
+    pub ground: Vec<(DVec3, DVec3)>,
 }
 
 impl<'a> WorldFire<'a> {
     pub fn new(w: &'a mut VoxelWorld) -> Self {
-        Self { w, written: false, removed: Vec::new() }
+        Self { w, written: false, removed: Vec::new(), ground: Vec::new() }
     }
 }
 
@@ -121,8 +123,12 @@ impl FireWorld for WorldFire<'_> {
         match column_of(o) {
             Some(k) => {
                 if let Some(col) = self.w.terrain.columns.get_mut(&k) {
+                    let o = col.world_origin();
                     let v = Arc::make_mut(&mut col.volume);
                     for (key, cells) in list {
+                        let [bx, by, bz] = key.coords();
+                        let lo = o + DVec3::new(bx as f64, by as f64, bz as f64) * 0.16;
+                        self.ground.push((lo, lo + DVec3::splat(0.16)));
                         v.replace_brick_cells(key, cells, None);
                     }
                     col.revision += 1;
