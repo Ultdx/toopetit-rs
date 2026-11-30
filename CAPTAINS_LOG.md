@@ -59,12 +59,12 @@ date: strike an item when it lands, with its session.
   map's edge (x = 432 m, 512 m from the sea point), beyond which the sea shader took everything under the level for sea.
 - **Fragments stay in mid-air after an explosion** (29/11). **Fixed (`605c31e`, Session 8)**: the flying chunks' step, the
   blast's knock, the fall height.
-- **Seven issues seen playing `tp-app`** (30/11, Session 14, branch `claude/play-fixes-1341a3`): SMAA's crash **fixed**; a
+- **Seven issues seen playing `tp-app`** (30/11, Session 14, branch `claude/play-fixes-1341a3-rebased`): SMAA's crash **fixed**; a
   blast's loose matter **ported** (thrown, laid again); water into a dug pit **fixed** (the ground read again, the oracle's step);
   the frame budget **added** (resolution and detail follow the frame rate, settings in F3); flicker **reduced** (anisotropy, the
   TAA's movement, the jitter); `test-forest-core`'s cores beside fronds **the oracle's own look** (no change). **Open:** the crater
-  black inside with white blotches was **not reproduced** (two atlas failure paths fixed on the way): a screenshot, or the scene and
-  tool, is needed. All seven to confirm by Yohan in `tp-app`.
+  black inside with white blotches was **not reproduced** (a 1.5 m blast compared with the oracle's at the same eye looks the same;
+  two atlas failure paths fixed on the way): a screenshot, or the scene and tool, is needed. All seven to confirm by Yohan in `tp-app`.
 
 **Whole parts not started**
 - **The exploration game (toopetitcraft)**: its rules, inventory, building, weapons, HUD and panels; the cinematics studio;
@@ -927,7 +927,7 @@ top of the loaded column at its centre and that cell's entry (`TerrainStream::co
 (seen in the bench, a 1.5 m blast and a 0.6 m dig in `test-weather`'s meadow), grass again where its top is grass.
 `cargo test --workspace --release` 100/100.
 
-### Session 14 (branch `claude/play-fixes-1341a3`) — 30/11/2026 : What Yohan Saw Playing `tp-app`
+### Session 14 (branch `claude/play-fixes-1341a3-rebased`) — 30/11/2026 : What Yohan Saw Playing `tp-app`
 
 **Reported by Yohan (`tp-app`, seven issues, in his order):** SMAA crashes; a grenade's ejecta make no matter; water does not
 flow into a pit dug in a river bed; a dug crater black inside with white blotches and coarse cells; the load and resolution should
@@ -938,18 +938,22 @@ with the oracle, each its commit. Done in a worktree while another session porte
 `finish`, `tp-smaa-edges` bound as the edges pass's side input while that pass wrote it (RESOURCE and COLOR_TARGET in one pass); the
 swapchain semaphore panic Yohan saw was the second one, the surface texture dropped while unwinding. The edges pass reads the weights
 as the oracle's `edgeAA` binds them, SMAA's and FXAA's textures follow the traced image's size. `--aa-cycle` (the mode changed every
-frame, TAA → SMAA → FXAA → none and back) runs clean on `lab` and `test-forest-core`. Not checked in the window itself.
+frame, TAA → SMAA → FXAA → none and back) runs clean on `lab` and `test-forest-core` (`docs/reports/2026-11-30-smaa.webp`). Not checked in the window itself.
 
 **2. A blast's loose matter (`619723d`):** the oracle's own app's plain "explode" tool passes no `loose` and throws nothing either;
 its thrown charge (0.1), its charges (0.05) and its game's grenades (0.1, 0.15) do. Ported (`loose.rs`): `blastLoose` by column
 (the oracle's columns are bodies, parts 1), `throwGrain`, the flight's landing (falling, not under a roof; else a bounce),
 `deposit`'s heap (5 × 5 columns, the lowest first, 6 cm high at most, the rest falling on or heaped again). `VoxelWorld::blast_loose`
 (0 by default, the oracle's command's; `tp-app` 0.1; `tp-bench gpu --loose=`), `Command::Explode` unchanged (the fire session
-matches it). Golden: 300 launches of the oracle's `throwGrain` (`dump_loose_throw.mjs`) to the bit. `blast_loose.rs`: a 0.8 m
+matches it). Goldens: 300 launches of the oracle's `throwGrain` (`dump_loose_throw.mjs`) to the bit; the oracle's own `deposit`
+(`dump_loose_deposit.mjs`, run on a stub ground of voxels with a block, a pit, a ramp and a wall: 150 grains in a row) laid cell for
+cell, 5 343 cells and 32 grains falling on the same (`8b38f63`: the deposit takes its ground as a `Ground`, its `heapOpen` and spill
+search ported). `blast_loose.rs`: a 0.8 m
 grenade on `test-river` throws 97 872 cells (9.6 % of 1 014 445) in 3 404 grains, all laid within 123 steps, none lost (the oracle's
 same grenade on `test-crash`: 49 143 of 634 265 in 1 905 grains, 76 steps; the craters are not the same: the port's own bowl, not
 the oracle's `Craters`). A terrain column's ray hit named its column as an object: a third of the cells were thrown away for it.
-Not ported: the berm (only the oracle's crash lays one), the relaxation of what is laid, a grain landing on an object (counted lost).
+Not ported: the berm (only the oracle's crash lays one), the relaxation of what is laid, a grain landing on an object (counted lost),
+the flight's march (one static ray a step, the oracle's 1 cm samples planned per segment). `docs/reports/2026-11-30-blast-loose-before-after.webp`.
 
 **3. Water into a dug pit (`e133e5d`):** the port's water read its ground once, when a tile was made: nothing called
 `refresh_ground`. Every terrain write now notes its column for the water (`mark_written` → `take_water_edits`), whose ground is read
@@ -961,8 +965,13 @@ a pit dug beside it across a tile seam): substeps, tiles updated, awake tiles an
 depths within 4e-9 cells. `test-river`, a pit at the bank below the first fall: its floor read (11.79 m, was the surface's 12.67),
 0.88 m of water in it after 5 s; `main`'s binary shows the old sheet hanging over it. Tiles are boxed (a step takes them out of
 the map: unboxed, the river's step cost 2.5 times as much). A-B-A-B: river 55.6/53.7 → 59.1/60.4 µs a step, `load` the same.
+`water_dig.rs` (`2346de6`) holds the world's side: three digs at that bank (12.66 → 11.46 m), 1.18 m of water after 5 s.
+`docs/reports/2026-11-30-water-dig-before-after.webp`.
 
-**4. A crater black inside (`d7a2bec`, not reproduced):** neither a 2.5 m blast, a 9 m shaft (dark at depth, as the oracle: its light
+**4. A crater black inside (`d7a2bec`, not reproduced):** the oracle's own crater (its page bench, `--phases=load,blast
+--radius=1.5`, `test-forest-core`'s first view) and the port's at the same eye, waiting for the GPU or at the window's pace
+(`--unbounded`), look the same: brown walls, a light floor, lit (`docs/reports/2026-11-30-crater-oracle-vs-port.webp`; the port's
+crater is wider, its tufts stay in it). Neither a 2.5 m blast, a 9 m shaft (dark at depth, as the oracle: its light
 grid has no floor), 160 digs of 0.28 m one every 6 frames on `test-river` (`--dig-walk`) nor 40 blasts of the app's force on
 `test-forest-core` left a crater black where the sky reaches it. Two port-only failure paths fixed on the way: a node without an
 atlas row was dropped for good (its parent showed its coarse cells: the oracle keeps it waiting), a row's units freed before a
@@ -975,9 +984,11 @@ time of a frame; over the budget a step lighter, under 70 % of it a step back: t
 least, then the tree's LOD scale and fine reach toward the coarsest allowed (8 steps; the oracle lightens its presentation there).
 Set as frame rates, never constants (`FrameBudget`: least 60, aimed 70, the oracle's game's 14 ms), off in the renderer and the
 bench, on in `tp-app`: the image traced at the window's size (was 75 %), LOD 0.5 and 12 m of fine reach at best, down to 67 %, 1.0
-and 3 m; a "Quality & Frame Budget" panel in F3. Without timestamp queries the time between frames. Measured at 1080p flying
+and 3 m; a "Quality & Frame Budget" panel in F3. The frame's time is its GPU time, or the time between frames where that passes the least frame rate's by a tenth
+(`dcc629a`: frames held by the CPU, 22 ms a frame at 6.8 ms of GPU in a flight, left the budget at its best; a screen's own 60 a
+second is not slow), and without timestamp queries. Measured at 1080p flying
 `test-forest` and `test-river` 15 s: 6.0 to 12.6 ms of GPU at the best, under the budget, held there (one 5 % step during a warm-up,
-back within 7 s), no hunting. The CPU's part not measured cleanly (the machine was shared).
+back within 7 s), no hunting. The CPU's part of the finer tree not measured cleanly (the machine was shared).
 
 **6. `test-forest-core`'s cores and fronds (`7dbe978`, no change):** the oracle's same view (its page bench, `--view=under-timber`,
 90 s to settle) shows the same mix: phase 42.6 draws the trees' 1 and 2 cm levels from the core of their crown and puts the fronds
@@ -990,7 +1001,7 @@ TAA were not: their atlas samplers without the oracle's anisotropy 4, the TAA co
 each frame kept instead of 0.1; the oracle: the eye moving more than 2 mm), the jitter over 16 frames (the oracle's max(8, 8 /
 share²)). 12 still frames of the scene's view: pixels jumping by more than 25 in luminance 0.0211 → 0.0151 % a frame at 100 %, 0.0252
 → 0.0217 % at 75 %. What still jumps: thin flower stalks, middle-distance tufts, bushes' feet, far trunks. Not compared with the
-oracle's own shimmer.
+oracle's own shimmer. `docs/reports/2026-11-30-flicker-jumps-before-after.webp`.
 
 **Bench tools added:** `tp-bench gpu --aa-cycle`, `--budget[=app]`, `--detail=`, `--reach=`, `--dig-walk=n,r[,blast]`, `--loose=`,
 the water at an edit printed.
@@ -998,9 +1009,9 @@ the water at an edit printed.
 **Left from these:** Yohan's look at all seven in `tp-app` (the SMAA switch in the window, the budget's panel, the ejecta); his crater
 (a screenshot or the scene and tool would show what the bench did not); the oracle's shimmer against the port's; the cores' light.
 
-**Verification Gate:** `cargo test --workspace --release` **105/105** rebased on `main`'s fire, splashes and grass (102/102 before;
-new: the frame budget's steps, the water after a dig and a
-blast's loose grains' launch against the oracle, a grenade's loose matter laid again and none without a share); `tp-bench shaders`
-56/56, `gen-parity` PASS, the GPU scenes PASS, `crash`, `water` and `load` PASS; `collapse` WARN on this branch and on `main`'s
-binary alike (A-B-A-B with the CPU at 100 % from other work: p99 12.84/12.37 ms on `main`, 12.35/12.40 ms here; p50 6 to 7 ms
-against 0.8 to 1.7 calm).
+**Verification Gate:** `cargo test --workspace --release` **107/107** rebased on `main`'s fire, splashes and grass (new: the frame
+budget's steps, the water after a dig against the oracle and in `test-river`, a blast's grains' launch and deposit against the
+oracle, a grenade's loose matter laid again, none without a share); after the rebase `cargo check --all-targets` 0 warnings,
+`tp-bench shaders` 56/56, `gen-parity` PASS, the GPU scenes PASS, `crash`, `water`, `load` PASS, `collapse` PASS (p99 2.93 ms,
+max 3.35; before the rebase, with the CPU at 100 % from other work, it warned on this branch and on `main`'s binary alike: p99
+12.84/12.37 ms on `main`, 12.35/12.40 ms here).
