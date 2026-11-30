@@ -135,7 +135,7 @@ impl TerrainSpec {
     fn monde() -> Self {
         let dir: f64 = 0.3;
         Self {
-            name: "monde",
+            name: "world",
             seed: 21,
             base: 600.0,
             amplitude: 400.0,
@@ -1093,7 +1093,7 @@ pub fn run(args: &[String]) -> ExitCode {
         let n_dunes = flag_value(args, "n").and_then(|s| s.parse().ok()).unwrap_or(400);
         ok &= bench_scene(TerrainSpec::dunes(), n_dunes, rounds, &dunes_oracle);
     }
-    if scene == "monde" || scene == "all" {
+    if scene == "world" || scene == "all" {
         ok &= bench_scene(TerrainSpec::monde(), n_monde, rounds, &monde_oracle);
     }
 

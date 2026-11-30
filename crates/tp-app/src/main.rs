@@ -52,7 +52,7 @@ impl CliConfig {
             let prefix = format!("--{name}=");
             args.iter().find_map(|a| a.strip_prefix(&prefix).map(String::from))
         };
-        let scene_id = flag("scene").unwrap_or_else(|| "test-foret".to_string());
+        let scene_id = flag("scene").unwrap_or_else(|| "test-forest".to_string());
         let scenes_dir = flag("scenes-dir").map(PathBuf::from).unwrap_or_else(|| {
             for cand in [
                 PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes"),

@@ -2,7 +2,7 @@
 import { loadScene } from 'file:///C:/Development/Projects/test-voxel-engine/src/engine/world/scene.js';
 import { ChunkJob } from 'file:///C:/Development/Projects/test-voxel-engine/src/engine/chunk/terrain.js';
 const out = {};
-for (const [id, dir] of [['dunes', null], ['mountains', null], ['caves', null], ['test-riviere', null], ['monde', 'examples/demo-game-toopetitcraft/scenes']]) {
+for (const [id, dir] of [['dunes', null], ['mountains', null], ['caves', null], ['test-river', null], ['world', 'examples/demo-game-toopetitcraft/scenes']]) {
   const d = await loadScene(id, dir ? new URL('file:///C:/Development/Projects/test-voxel-engine/' + dir + '/') : new URL('file:///C:/Development/Projects/test-voxel-engine/scenes/')).catch((e) => (console.error(id, e.message), null));
   if (!d || !d.terrain) { console.error('skip', id); continue; }
   const job = new ChunkJob({ spec: d.terrain, seed: d.seed, prefabs: d.prefabs ?? {} });

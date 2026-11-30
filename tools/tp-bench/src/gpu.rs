@@ -13,7 +13,7 @@ use tp_world::{FIXED_DT, VoxelWorld};
 
 use crate::flag_value;
 
-const DEFAULT_SCENES: &str = "lab,dunes,mountains,test-foret,test-paysage";
+const DEFAULT_SCENES: &str = "lab,dunes,mountains,test-forest,test-landscape";
 
 fn locate_scenes_dir(args: &[String]) -> PathBuf {
     if let Some(dir) = flag_value(args, "scenes-dir") {

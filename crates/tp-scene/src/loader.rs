@@ -273,7 +273,7 @@ pub fn load_scene(id: &str, source: &dyn AssetSource) -> Result<LoadedScene, Sce
     let path = format!("{id}.json");
     let text = source.read_text(&path)?;
     // (through a JSON value first: a key given twice in an object keeps its last value, as `JSON.parse` does; a struct refuses it,
-    // and Snowxel's hameau has one)
+    // and Snowxel's hamlet has one)
     let value: Value = serde_json::from_str(&text).map_err(|source| SceneError::Json {
         path: path.clone(),
         source,

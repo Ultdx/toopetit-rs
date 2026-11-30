@@ -88,7 +88,7 @@ pub struct GeneratorContext<'a> {
 
 /// What a terrain relief builds from its params alone, shared by the next reliefs of the same params (the oracle builds them
 /// once per thread: `makeSlopeZones`, the rivers' index, the height grid): built again for each column, the zones (their
-/// slopes made) and the height grid (its pyramids) took 125 ms of a `test-paysage` column's 130. The rivers and the caves'
+/// slopes made) and the height grid (its pyramids) took 125 ms of a `test-landscape` column's 130. The rivers and the caves'
 /// field keep caches behind locks (their cells' index, the caves' lattice corners): they stay within a thread
 /// ([`Self::for_another_thread`]); shared by six, the caves' lock made each column 8 times slower than on one thread.
 #[derive(Clone)]

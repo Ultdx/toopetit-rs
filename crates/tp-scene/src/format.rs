@@ -347,7 +347,7 @@ pub struct TerrainTree {
 }
 
 /// Binary terrain grids loaded by `load_scene` (`heightmap.file` and `zones[].grid.file`), shared: a spec, its params and
-/// each relief's params take them without a copy (copied, `test-paysage`'s tens of megabytes went with each column's relief,
+/// each relief's params take them without a copy (copied, `test-landscape`'s tens of megabytes went with each column's relief,
 /// and six threads made columns two and a half times slower than one).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ResolvedGrids {

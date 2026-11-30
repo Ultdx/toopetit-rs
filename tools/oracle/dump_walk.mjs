@@ -1,4 +1,4 @@
-// The oracle's actors of test-modeles walked without physics (buildWorld without Rapier: no walking body, a path walked straight at
+// The oracle's actors of test-models walked without physics (buildWorld without Rapier: no walking body, a path walked straight at
 // its pace), 240 steps: each actor's root, yaw, clip time and parts' poses every 20 steps. The port's golden for its scene actors.
 //   node dump_walk.mjs <out.json>
 import { writeFileSync } from 'node:fs';
@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 const root = 'C:/Development/Projects/test-voxel-engine/';
 const { loadScene, buildWorld } = await import(pathToFileURL(root + 'src/engine/world/scene.js').href);
-const d = await loadScene('test-modeles', pathToFileURL(root + 'scenes/'));
+const d = await loadScene('test-models', pathToFileURL(root + 'scenes/'));
 const w = buildWorld(structuredClone(d));
 const frames = [];
 for (let i = 1; i <= 240; i++) {

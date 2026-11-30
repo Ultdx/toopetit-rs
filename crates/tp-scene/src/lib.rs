@@ -198,13 +198,13 @@ mod tests {
             return;
         }
         let src = FsAssetSource::new(demo_dir);
-        for id in ["monde", "demo", "demo-charge"] {
+        for id in ["world", "demo", "demo-load"] {
             let loaded = load_scene(id, &src).unwrap_or_else(|e| {
                 panic!("demo oracle scene '{id}' failed to load/validate: {e}");
             });
             assert!(loaded.description.terrain.is_some(), "{id} should have terrain");
             // (with Mixamo's files on this computer, Erika read from her FBX: her actors' parts are objects of the scene)
-            if demo_dir.join("models/local/erika-archer.fbx").is_file() && id != "monde" {
+            if demo_dir.join("models/local/erika-archer.fbx").is_file() && id != "world" {
                 let d = &loaded.description;
                 let erika = d.model_data.get("erika").expect("Erika read from her FBX");
                 let actors = d.actors.as_ref().map_or(0, |a| a.len());

@@ -741,7 +741,7 @@ impl TerrainChunkJob {
 
     /// What its reliefs share (zones with their slopes made, rivers and their index, the height grid and its pyramids, the
     /// caves' field), once one relief was made ([`Self::warm_probe`]): given to another job of the same terrain
-    /// ([`Self::set_relief_parts`]), its first relief costs what the next ones do (`test-paysage`: 125 ms, then 4.5).
+    /// ([`Self::set_relief_parts`]), its first relief costs what the next ones do (`test-landscape`: 125 ms, then 4.5).
     pub fn relief_parts(&self) -> Option<ReliefParts> {
         self.parts.clone()
     }

@@ -1,5 +1,5 @@
-//! A scene's actors made of models (`model_actors.rs`) against the oracle's: test-modeles' walkers stepped without bodies, their
-//! paths walked straight as the oracle's world without physics walks them (`tests/data/test-modeles-walk.json`: 240 steps), each
+//! A scene's actors made of models (`model_actors.rs`) against the oracle's: test-models' walkers stepped without bodies, their
+//! paths walked straight as the oracle's world without physics walks them (`tests/data/test-models-walk.json`: 240 steps), each
 //! actor's root, yaw and clip time and its parts' poses; then on their walker bodies, over the scene's floor.
 
 use std::path::Path;
@@ -15,14 +15,14 @@ fn world() -> Option<VoxelWorld> {
         eprintln!("the oracle's scenes not found: skipped");
         return None;
     }
-    Some(VoxelWorld::from_loaded_scene(&load_scene("test-modeles", &FsAssetSource::new(dir)).unwrap()))
+    Some(VoxelWorld::from_loaded_scene(&load_scene("test-models", &FsAssetSource::new(dir)).unwrap()))
 }
 
 #[test]
 fn scene_actors_walk_and_pose_as_the_oracles_without_bodies() {
     let Some(mut w) = world() else { return };
     w.model_actors.bodies = false;
-    let golden: Value = serde_json::from_str(include_str!("data/test-modeles-walk.json")).unwrap();
+    let golden: Value = serde_json::from_str(include_str!("data/test-models-walk.json")).unwrap();
     let frames = golden["frames"].as_array().unwrap();
     assert_eq!(w.model_actors.list.len(), 3);
     let (mut worst_root, mut worst_pose) = (0.0f64, 0.0f64);

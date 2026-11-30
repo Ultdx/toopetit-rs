@@ -15,7 +15,7 @@ fn column_extents_and_unders_match_the_oracle() {
     let golden: serde_json::Value = serde_json::from_str(include_str!("data/column-extents.json")).unwrap();
     let mut compared = 0;
     for (id, rows) in golden.as_object().unwrap() {
-        let dir = if id == "monde" { root.join(r"examples\demo-game-toopetitcraft\scenes") } else { root.join("scenes") };
+        let dir = if id == "world" { root.join(r"examples\demo-game-toopetitcraft\scenes") } else { root.join("scenes") };
         let loaded = load_scene(id, &FsAssetSource::new(&dir)).unwrap();
         let d = &loaded.description;
         let spec = d.terrain.clone().unwrap();
@@ -41,7 +41,7 @@ fn a_column_made_from_its_kept_relief_has_the_cells_of_one_made_whole() {
         eprintln!("oracle not found: skipped");
         return;
     }
-    for id in ["dunes", "caves", "test-riviere"] {
+    for id in ["dunes", "caves", "test-river"] {
         let loaded = load_scene(id, &FsAssetSource::new(root)).unwrap();
         let d = &loaded.description;
         let mut job = TerrainChunkJob::new(d.terrain.clone().unwrap(), d.seed, d.prefabs.clone(), loaded.palette.clone());

@@ -1,4 +1,4 @@
-// The oracle's part poses of test-modeles' humanoid (actors.ts:samplePose: its clips at times, roots and yaws): the port's golden.
+// The oracle's part poses of test-models' humanoid (actors.ts:samplePose: its clips at times, roots and yaws): the port's golden.
 //   node dump_poses.mjs <out.json>
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 const root = 'C:/Development/Projects/test-voxel-engine/';
 const { loadScene } = await import(pathToFileURL(root + 'src/engine/world/scene.js').href);
 const { samplePose } = await import(pathToFileURL(root + 'src/engine/models/actors.js').href);
-const d = await loadScene('test-modeles', pathToFileURL(root + 'scenes/'));
+const d = await loadScene('test-models', pathToFileURL(root + 'scenes/'));
 const data = d.models.find((m) => m.id === 'human').data;
 const cases = [];
 const clips = data.skeleton.clips.map((c) => [c.name, c.duration]);

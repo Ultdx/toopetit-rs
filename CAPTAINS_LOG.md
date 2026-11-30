@@ -52,10 +52,10 @@ date: strike an item when it lands, with its session.
   (29/11, `tp-app`; `docs/reports/2026-11-29-coarse-lod-1.webp`, `-2.webp`). **Fixed in the bench (`c38cb81`), to confirm by
   Yohan in `tp-app`** (the bench waits for the GPU each frame, his window does not). Cause: once the eye crossed into another
   root cell, the slots that changed kept their old coordinates, every batch of their roots was thrown away and asked again the
-  next frame, and with one batch in flight at a time no leaf was refined anywhere (`test-riviere` flown at 12 m/s: 0 nodes made
+  next frame, and with one batch in flight at a time no leaf was refined anywhere (`test-river` flown at 12 m/s: 0 nodes made
   in 6 s, ~30,000 a second after the fix). Test `the_terrain_tree_refines_after_the_eye_crosses_into_other_roots`;
   `tp-bench gpu --turn=deg --trace-lod --snaps=f,g` prints the refinement second by second.
-- **`test-regles`: the water of a lake drawn on one side of a diagonal only** (29/11). **Fixed (`5ad68c6`, Session 8)**: the sea
+- **`test-rules`: the water of a lake drawn on one side of a diagonal only** (29/11). **Fixed (`5ad68c6`, Session 8)**: the sea
   map's edge (x = 432 m, 512 m from the sea point), beyond which the sea shader took everything under the level for sea.
 - **Fragments stay in mid-air after an explosion** (29/11). **Fixed (`605c31e`, Session 8)**: the flying chunks' step, the
   blast's knock, the fall height.
@@ -102,7 +102,7 @@ blades, lightning, the wakes and hulls, outlines and painting)
 **World simulation**
 - **Scattered objects are drawn only** (stamped in the render tree): no world object for a tree, a rock or a plant; nothing
   cuts, fells or breaks them, an edit through one cuts its drawing, a plant can stay over a crater.
-- **Regional objects built whole at load** (no lazy `RegionalVolume`): `ville` ~95 s, `test-chateau` 25.8 s; their fracture
+- **Regional objects built whole at load** (no lazy `RegionalVolume`): `big-city` ~95 s, `test-castle` 25.8 s; their fracture
   read by workers not ported.
 - **Model actors**: `actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face), seats and
   `swap`, fades between clips, the far actors posed one step in four, a model actor's ragdoll and cuts; tools and rays do not
@@ -115,7 +115,7 @@ blades, lightning, the wakes and hulls, outlines and painting)
   `weather.ts`, its clouds and precipitation drawn.
 - **Columns**: shallow columns for vehicles (`SHALLOW_FAR`), unloading 4 s outside the focus' square (the port: only past the
   2,048 cap), craters carved by bricks in worker threads; grains, prints and furrows over a column's top still clipped.
-- **The walker against static objects**: 7 cm from the oracle's (test-modeles' walker into the statue).
+- **The walker against static objects**: 7 cm from the oracle's (test-models' walker into the statue).
 
 **Rigid bodies and fragments** (Session 8): the knock of a blast and the flying chunks are the oracle's; the fall height culls
 what falls under the world. Not ported: the oracle's fragment budget (`fragmentBudget`, `freezeResting`), `settlePiece` (a large piece at
@@ -128,9 +128,9 @@ rest made static matter), the knock's spin bound (`knockSpin`), terrain islands 
   own bounds, not the oracle's results.
 
 **Performance to chase**
-- `demo-charge`: its first 2 simulated seconds take ~14 s of wall time (with or without Erika's walkers); a steady frame's
+- `demo-load`: its first 2 simulated seconds take ~14 s of wall time (with or without Erika's walkers); a steady frame's
   step is 3 ms.
-- `test-regles` ~137 ms a step (its rule-heavy relief generated in the step); `test-paysage` 3 s simulated in 11.2 s.
+- `test-rules` ~137 ms a step (its rule-heavy relief generated in the step); `test-landscape` 3 s simulated in 11.2 s.
 - Blasts and digs: a 2 m blast 289 ms, a 0.4 m dig 8–10 ms (the oracle spreads a crater over ticks and workers).
 
 **Exactness**
@@ -829,3 +829,27 @@ reindeer actor `reindeer-1`).
 **Verification Gate:** `cargo test --workspace --release` **97/97**, `cargo check --workspace --all-targets` 0 warnings; the gates on the
 renamed scenes: `charge` PASS (half 21.5×, full 17.3×, p99 1.4 and 1.5 ms), `collapse` PASS (p99 3.9 ms), `crash`, `water` PASS,
 `gen-parity` PASS (`test-paysage` with its renamed grid files), the GPU scenes PASS.
+
+### Session 12 — 30/11/2026 : The Oracle's Scene Files and Their Text in English
+
+**Asked by Yohan:** rename the scene file names and the displayed scene text to English too.
+
+**The oracle (`fe502ab`, the same unpublished 0.3.0):** its scene and library files renamed (`test-chateau` → `test-castle`,
+`test-foret` → `test-forest`, `test-foret-coeur` → `test-forest-core`, `test-lacs` → `test-lakes`, `test-lave` → `test-lava`,
+`test-materiaux` → `test-materials`, `test-mer` → `test-sea`, `test-meteo` → `test-weather`, `test-modeles` → `test-models`,
+`test-motifs` → `test-patterns`, `test-paysage` → `test-landscape` with `worlds/test-landscape/`, `test-regles` → `test-rules`,
+`test-riviere` → `test-river`, `test-tranchee` → `test-trench`, `test-vehicules` → `test-vehicles`, `test-ville` → `test-city`,
+`ville` → `big-city`; libraries `chateau` → `castle`, `ville` → `big-city`; the demo game's `demo-charge` → `demo-load`, `monde` →
+`world`, `demo-batiments` → `demo-buildings`, `demo-vehicules` → `demo-vehicles`; Snowxel's `hameau` → `hamlet`), and their
+`name`, `label` and `detail` in English. Each of its 32 scenes builds the same objects and palette under its new name; each data
+file equals the old one with its paths and text mapped; its `npm test` 751/751, examples 179 + 5 to do. Still French there: its
+script and test file names, its benches' place and scenario names, the server's `/monde/` path, the engine's and games' interface
+text.
+
+**The port:** every scene it names, in its sources, tests, benches, `tp-app` and dump scripts, by its new name; its goldens
+`test-models-resolved.json` and `test-models-walk.json` renamed, `column-extents.json` dumped again (`world`, `test-river`: the same
+extents), the others dumped again and equal; `baked-models.json`'s text in English.
+
+**Verification Gate:** `cargo test --workspace --release` **97/97** (no test skipped), `cargo check` 0 warnings; the gates on the
+renamed scenes: `charge` PASS (half 23.2×, full 18.6×, p99 1.2 and 1.5 ms), `collapse` PASS (p99 3.5 ms), `crash`, `water` PASS,
+`gen-parity` PASS (`test-rules`, `test-landscape`), the GPU scenes PASS (`caves`, `test-landscape`).

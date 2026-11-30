@@ -46,7 +46,7 @@ fn same_column(id: &str, k: (i32, i32), x: &TerrainColumn, y: &TerrainColumn) {
 
 #[test]
 fn the_threads_make_the_columns_the_step_makes() {
-    for id in ["caves", "dunes", "test-riviere"] {
+    for id in ["caves", "dunes", "test-river"] {
         let (Some(mut a), Some(mut b)) = (world(id), world(id)) else { return };
         assert!(b.terrain.start_pool(3) == 3, "{id}: three threads");
         let focus = DVec3::new(3.0, 0.0, -2.0);

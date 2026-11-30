@@ -1,6 +1,6 @@
-//! Models read from baked `voxel-model/1` files and written into a scene as the oracle's `resolveModels` does: `test-modeles` with its
+//! Models read from baked `voxel-model/1` files and written into a scene as the oracle's `resolveModels` does: `test-models` with its
 //! two models baked by the oracle (`tests/data/models/`: its humanoid and statue as its `loadScene` voxelises them), against the oracle's
-//! resolved scene (`test-modeles-resolved.json`: its palette entries and the objects of its models); and Snowxel's baked reindeer.
+//! resolved scene (`test-models-resolved.json`: its palette entries and the objects of its models); and Snowxel's baked reindeer.
 
 use std::path::Path;
 
@@ -12,7 +12,7 @@ const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/models");
 #[test]
 fn a_scene_with_baked_models_is_the_oracles_resolved_scene() {
     let loaded = load_scene("baked-models", &FsAssetSource::new(Path::new(DATA))).unwrap();
-    let golden: Value = serde_json::from_str(&std::fs::read_to_string(format!("{DATA}/test-modeles-resolved.json")).unwrap()).unwrap();
+    let golden: Value = serde_json::from_str(&std::fs::read_to_string(format!("{DATA}/test-models-resolved.json")).unwrap()).unwrap();
     let d = &loaded.description;
 
     // (its models' colours as palette entries, on their matters, their colours as the oracle wrote them)
@@ -67,7 +67,7 @@ fn a_scene_with_baked_models_is_the_oracles_resolved_scene() {
 
 #[test]
 fn snowxels_baked_reindeer_reads_with_its_parts_and_skeleton() {
-    // (its scene, `hameau`, wants Snowxel's own matters, defined by its setup module: not in the port)
+    // (its scene, `hamlet`, wants Snowxel's own matters, defined by its setup module: not in the port)
     let file = Path::new("C:/Development/Projects/test-voxel-engine/examples/demo-game-snowxel/scenes/models/reindeer.vox.json.gz");
     if !file.is_file() {
         eprintln!("the oracle's Snowxel not found: skipped");
@@ -92,7 +92,7 @@ fn snowxels_baked_reindeer_reads_with_its_parts_and_skeleton() {
     assert!(parts.iter().all(|o| o.id.starts_with("reindeer-1/") && o.physics.is_some()), "its parts' objects");
 }
 
-/// The oracle's `test-modeles` with its models from their `.glb` files, voxelised here: each model's data the oracle's (its baked
+/// The oracle's `test-models` with its models from their `.glb` files, voxelised here: each model's data the oracle's (its baked
 /// golden), field by field (every part's brick runs, its palette and colours, its skeleton and clips' arrays).
 #[test]
 fn models_voxelised_from_their_glb_are_the_oracles_data() {
@@ -102,8 +102,8 @@ fn models_voxelised_from_their_glb_are_the_oracles_data() {
         return;
     }
     let t = std::time::Instant::now();
-    let loaded = load_scene("test-modeles", &FsAssetSource::new(dir)).unwrap();
-    eprintln!("test-modeles loaded in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+    let loaded = load_scene("test-models", &FsAssetSource::new(dir)).unwrap();
+    eprintln!("test-models loaded in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
     for id in ["human", "statue"] {
         let got = &loaded.description.model_data[id];
         let want = tp_scene::models::read_baked(&std::fs::read(format!("{DATA}/{id}.vox.json.gz")).unwrap(), id).unwrap().model;

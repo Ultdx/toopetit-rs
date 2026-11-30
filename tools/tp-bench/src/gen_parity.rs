@@ -1,5 +1,5 @@
 //! Phase 1/2 Gate — CPU Rust (`tp-scene`) vs GPU WGSL (`tp-render::GpuTerrainGen`) terrain parity
-//! across `dunes`, `mountains`, `test-regles`, `test-inclusions`, and `test-paysage` at 0, 7, and 14 km.
+//! across `dunes`, `mountains`, `test-rules`, `test-inclusions`, and `test-landscape` at 0, 7, and 14 km.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -15,7 +15,7 @@ const DEFAULT_SCENES_DIR: &str = r"C:\Development\Projects\test-voxel-engine\sce
 pub fn run(args: &[String]) -> ExitCode {
     let scenes_dir = flag_value(args, "scenes-dir").unwrap_or(DEFAULT_SCENES_DIR);
     let scene_list = flag_value(args, "scenes")
-        .unwrap_or("dunes,mountains,test-regles,test-inclusions,test-paysage");
+        .unwrap_or("dunes,mountains,test-rules,test-inclusions,test-landscape");
 
     let dir_path = Path::new(scenes_dir);
     if !dir_path.is_dir() {
@@ -118,7 +118,7 @@ fn check_scene(
         let cx = 0.5 * (x0 + x1);
         let cz = 0.5 * (z0 + z1);
         let mut pts = vec![(cx, cz), (x0 + (x1 - x0) * 0.25, z0 + (z1 - z0) * 0.25)];
-        // Include 7 km and ~14 km points for large baked worlds (e.g. test-paysage 14x14 km).
+        // Include 7 km and ~14 km points for large baked worlds (e.g. test-landscape 14x14 km).
         if (x1 - x0) >= 6000.0 {
             pts.push((x0 + 7000.0f64.min(x1 - x0 - 64.0), cz));
             pts.push((x0 + 13_800.0f64.min(x1 - x0 - 64.0), z0 + 13_800.0f64.min(z1 - z0 - 64.0)));
