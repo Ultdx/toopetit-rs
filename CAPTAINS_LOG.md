@@ -806,3 +806,26 @@ max 4.0), `crash`, `water` PASS.
 
 **Verification Gate:** `cargo test --workspace --release` **97/97** (new: the sea's waves against the oracle, the barque floating as
 in the oracle, the presets' English names), `cargo check --workspace --all-targets` 0 warnings.
+
+### Session 11 — 30/11/2026 : The Oracle's Scene Ids in English
+
+**Asked by Yohan:** "Rename to English." — the content ids of the oracle's scenes too, which Session 10 had left as data.
+
+**The oracle (`b0d6a4a`, package 0.3.0):** 1 051 ids of its scenes, libraries and examples' scenes renamed (objects, actors, palette
+entries, looks, prefabs, scatter rules, zones, views, models, groups: `voiture` → `car`, `char` → `tank`, `barque` → `rowboat`,
+`marcheur` → `walker`, `humain` → `human`, `sol` → `ground`, `sapin` → `fir`…; where the plain word is a built-in matter or an id
+kept, a distinct one: `neige` → `snowfield`, `verre` → `clear-glass`), with the scripts that write its generated scenes, `test-paysage`'s
+grid files (`b-wet.bin`…), Snowxel's `data/rules.json`, its tests, benches and test pages. Each data file equals the table applied to
+the old one; each scene builds the same objects and resolves to the same description under the table (33 scenes); its `npm test`
+750/751 (a load-sensitive test, 8/8 alone) and its examples 179 + 5 to do, as before. Left in French there: scene file names, displayed
+text (`name`, `label`, `detail`), its engine's `legacy` names, its benches' options and scenario names, and two names its engine makes
+itself (a model's `<model>-interieur` palette entry, the skeleton's part group `tout`), which the port mirrors.
+
+**The port:** its goldens of `test-modeles` dumped again from the oracle (`human.vox.json.gz`, `human-poses.json`,
+`test-modeles-resolved.json`, `test-modeles-walk.json`: the same values under the new ids), its baked-models scene renamed
+`baked-models.json` with its ids, its tests on the new ids (`human`, `walker`, `runner`, the `rowboat` of `test-mer`; a test's own
+reindeer actor `reindeer-1`).
+
+**Verification Gate:** `cargo test --workspace --release` **97/97**, `cargo check --workspace --all-targets` 0 warnings; the gates on the
+renamed scenes: `charge` PASS (half 21.5×, full 17.3×, p99 1.4 and 1.5 ms), `collapse` PASS (p99 3.9 ms), `crash`, `water` PASS,
+`gen-parity` PASS (`test-paysage` with its renamed grid files), the GPU scenes PASS.

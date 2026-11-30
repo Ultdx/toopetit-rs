@@ -1,4 +1,4 @@
-//! Floating bodies float (`VoxelWorld::float_points`, the oracle's `floatPoints` and the buoyancy of `PhysicsWorld.step`): the barque
+//! Floating bodies float (`VoxelWorld::float_points`, the oracle's `floatPoints` and the buoyancy of `PhysicsWorld.step`): the rowboat
 //! of the oracle's `test-mer`, dropped from 1 m over the sea, sank to its floor (nothing applied the water's push). Measured as the
 //! oracle's `water-bench.mjs --scenes=flottaison` measures it, from 5 to 20 s: its draft (the water's level at its centre less its
 //! bottom, on average), its least freeboard (its top over the water) and its greatest heel. The oracle: draft 12.6 cm, freeboard
@@ -11,14 +11,14 @@ use tp_scene::{FsAssetSource, load_scene};
 use tp_world::{FIXED_DT, VoxelWorld};
 
 #[test]
-fn the_barque_floats_on_the_sea_as_in_the_oracle() {
+fn the_rowboat_floats_on_the_sea_as_in_the_oracle() {
     let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
     if !dir.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;
     }
     let mut w = VoxelWorld::from_loaded_scene(&load_scene("test-mer", &FsAssetSource::new(dir)).unwrap());
-    let id = w.objects.iter().find(|(_, o)| o.name == "barque" || o.name == "Barque").map(|(id, _)| id).unwrap();
+    let id = w.objects.iter().find(|(_, o)| o.name == "rowboat").map(|(id, _)| id).unwrap();
     let (mut draft, mut n, mut freeboard, mut heel) = (0.0, 0, f64::INFINITY, 0.0f64);
     for s in 0..1200 {
         w.step(FIXED_DT);

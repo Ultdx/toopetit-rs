@@ -11,7 +11,7 @@ const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/models");
 
 #[test]
 fn a_scene_with_baked_models_is_the_oracles_resolved_scene() {
-    let loaded = load_scene("modeles-cuits", &FsAssetSource::new(Path::new(DATA))).unwrap();
+    let loaded = load_scene("baked-models", &FsAssetSource::new(Path::new(DATA))).unwrap();
     let golden: Value = serde_json::from_str(&std::fs::read_to_string(format!("{DATA}/test-modeles-resolved.json")).unwrap()).unwrap();
     let d = &loaded.description;
 
@@ -19,7 +19,7 @@ fn a_scene_with_baked_models_is_the_oracles_resolved_scene() {
     let mut compared = 0;
     for e in golden["palette"].as_array().unwrap() {
         let id = e["id"].as_str().unwrap();
-        if !id.starts_with("humain-") && !id.starts_with("statue-") {
+        if !id.starts_with("human-") && !id.starts_with("statue-") {
             continue;
         }
         let k = loaded.palette.material_index(id).unwrap_or_else(|_| panic!("palette entry {id}"));
@@ -50,14 +50,14 @@ fn a_scene_with_baked_models_is_the_oracles_resolved_scene() {
     }
 
     // (built: each part's cells the oracle's count, the statue the whole model's)
-    let humain = &d.model_data["humain"];
+    let human = &d.model_data["human"];
     let statue = &d.model_data["statue"];
     let built = build_scene_objects(&loaded).unwrap();
     for mut b in built {
         let Some(g) = objects.iter().find(|g| g["id"] == b.id.as_str()) else { continue };
         let params = &g["generator"]["params"];
         let want = match params["part"].as_u64() {
-            Some(p) => humain.parts[p as usize].count,
+            Some(p) => human.parts[p as usize].count,
             None => statue.parts.iter().map(|p| p.count).sum(),
         };
         let id = b.id.clone();
@@ -86,10 +86,10 @@ fn snowxels_baked_reindeer_reads_with_its_parts_and_skeleton() {
     // (its parts overlap where its meshes do: a cell of two parts is one cell of the whole model, as the oracle's `bricksOf` writes it;
     // the oracle counts 543 924 for 560 042 parts' cells in today's file)
     assert!(whole <= d.parts.iter().map(|p| p.count).sum::<u64>() && whole > 0, "the whole model's cells");
-    let actor = serde_json::json!({ "id": "renne", "model": "reindeer", "position": [1.0, 0.0, 2.0], "boxBudget": 3 });
+    let actor = serde_json::json!({ "id": "reindeer-1", "model": "reindeer", "position": [1.0, 0.0, 2.0], "boxBudget": 3 });
     let parts = tp_scene::models::actor_part_specs(&actor, "reindeer", d).unwrap();
     assert_eq!(parts.len(), d.parts.len());
-    assert!(parts.iter().all(|o| o.id.starts_with("renne/") && o.physics.is_some()), "its parts' objects");
+    assert!(parts.iter().all(|o| o.id.starts_with("reindeer-1/") && o.physics.is_some()), "its parts' objects");
 }
 
 /// The oracle's `test-modeles` with its models from their `.glb` files, voxelised here: each model's data the oracle's (its baked
@@ -104,7 +104,7 @@ fn models_voxelised_from_their_glb_are_the_oracles_data() {
     let t = std::time::Instant::now();
     let loaded = load_scene("test-modeles", &FsAssetSource::new(dir)).unwrap();
     eprintln!("test-modeles loaded in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
-    for id in ["humain", "statue"] {
+    for id in ["human", "statue"] {
         let got = &loaded.description.model_data[id];
         let want = tp_scene::models::read_baked(&std::fs::read(format!("{DATA}/{id}.vox.json.gz")).unwrap(), id).unwrap().model;
         assert_eq!((got.cell, got.scale, got.origin, got.dims), (want.cell, want.scale, want.origin, want.dims), "{id}: its box");
@@ -129,11 +129,11 @@ fn models_voxelised_from_their_glb_are_the_oracles_data() {
 }
 
 /// The humanoid's part poses for its clips at times (past their end too), roots and yaws (`samplePose`), against the oracle's
-/// (`humain-poses.json`): to 1e-12 (V8's sine and cosine of a yaw can differ from Rust's in their last bit).
+/// (`human-poses.json`): to 1e-12 (V8's sine and cosine of a yaw can differ from Rust's in their last bit).
 #[test]
 fn a_models_sampled_poses_are_the_oracles() {
-    let data = tp_scene::models::read_baked(&std::fs::read(format!("{DATA}/humain.vox.json.gz")).unwrap(), "humain").unwrap().model;
-    let golden: Value = serde_json::from_str(&std::fs::read_to_string(format!("{DATA}/humain-poses.json")).unwrap()).unwrap();
+    let data = tp_scene::models::read_baked(&std::fs::read(format!("{DATA}/human.vox.json.gz")).unwrap(), "human").unwrap().model;
+    let golden: Value = serde_json::from_str(&std::fs::read_to_string(format!("{DATA}/human-poses.json")).unwrap()).unwrap();
     let (mut cases, mut worst) = (0, 0.0f64);
     for c in golden["cases"].as_array().unwrap() {
         let v3 = |v: &Value| -> [f64; 3] { [0, 1, 2].map(|k| v[k].as_f64().unwrap()) };

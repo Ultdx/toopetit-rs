@@ -74,8 +74,8 @@ fn scene_actors_walk_their_paths_on_bodies() {
         let floor = w.terrain.ground_height_m(a.p[0], a.p[2]);
         eprintln!("{}: walked {:.2} m in 4 s, feet at {:.3} m (the floor's top {:.3})", a.id, walked[k], a.p[1], floor);
         let pace = match a.id.as_str() {
-            "marcheur" => 1.4,
-            "coureur" => 3.5,
+            "walker" => 1.4,
+            "runner" => 3.5,
             _ => 0.0,
         };
         // (never faster than its pace; at least half of it over 4 s, its corners and its start from rest included)

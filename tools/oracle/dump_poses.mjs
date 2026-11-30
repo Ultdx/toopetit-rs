@@ -7,7 +7,7 @@ const root = 'C:/Development/Projects/test-voxel-engine/';
 const { loadScene } = await import(pathToFileURL(root + 'src/engine/world/scene.js').href);
 const { samplePose } = await import(pathToFileURL(root + 'src/engine/models/actors.js').href);
 const d = await loadScene('test-modeles', pathToFileURL(root + 'scenes/'));
-const data = d.models.find((m) => m.id === 'humain').data;
+const data = d.models.find((m) => m.id === 'human').data;
 const cases = [];
 const clips = data.skeleton.clips.map((c) => [c.name, c.duration]);
 for (const [clip, duration] of clips)

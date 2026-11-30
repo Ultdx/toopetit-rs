@@ -1,7 +1,7 @@
 {
  "palette": [
   {
-   "id": "humain-c0",
+   "id": "human-c0",
    "matter": "plastic",
    "look": {
     "color": [
@@ -12,7 +12,7 @@
    }
   },
   {
-   "id": "humain-c1",
+   "id": "human-c1",
    "matter": "plastic",
    "look": {
     "color": [
@@ -23,7 +23,7 @@
    }
   },
   {
-   "id": "humain-c2",
+   "id": "human-c2",
    "matter": "plastic",
    "look": {
     "color": [
@@ -34,7 +34,7 @@
    }
   },
   {
-   "id": "humain-c3",
+   "id": "human-c3",
    "matter": "plastic",
    "look": {
     "color": [
@@ -45,7 +45,7 @@
    }
   },
   {
-   "id": "humain-c4",
+   "id": "human-c4",
    "matter": "plastic",
    "look": {
     "color": [
@@ -56,7 +56,7 @@
    }
   },
   {
-   "id": "humain-c5",
+   "id": "human-c5",
    "matter": "plastic",
    "look": {
     "color": [
@@ -67,7 +67,7 @@
    }
   },
   {
-   "id": "humain-c6",
+   "id": "human-c6",
    "matter": "plastic",
    "look": {
     "color": [
@@ -78,7 +78,7 @@
    }
   },
   {
-   "id": "humain-c7",
+   "id": "human-c7",
    "matter": "plastic",
    "look": {
     "color": [
@@ -89,7 +89,7 @@
    }
   },
   {
-   "id": "humain-c8",
+   "id": "human-c8",
    "matter": "plastic",
    "look": {
     "color": [
@@ -100,7 +100,7 @@
    }
   },
   {
-   "id": "humain-c9",
+   "id": "human-c9",
    "matter": "plastic",
    "look": {
     "color": [
@@ -111,7 +111,7 @@
    }
   },
   {
-   "id": "humain-c10",
+   "id": "human-c10",
    "matter": "plastic",
    "look": {
     "color": [
@@ -122,7 +122,7 @@
    }
   },
   {
-   "id": "humain-c11",
+   "id": "human-c11",
    "matter": "plastic",
    "look": {
     "color": [
@@ -133,7 +133,7 @@
    }
   },
   {
-   "id": "humain-c12",
+   "id": "human-c12",
    "matter": "plastic",
    "look": {
     "color": [
@@ -144,7 +144,7 @@
    }
   },
   {
-   "id": "humain-c13",
+   "id": "human-c13",
    "matter": "plastic",
    "look": {
     "color": [
@@ -155,7 +155,7 @@
    }
   },
   {
-   "id": "humain-c14",
+   "id": "human-c14",
    "matter": "plastic",
    "look": {
     "color": [
@@ -166,7 +166,7 @@
    }
   },
   {
-   "id": "humain-c15",
+   "id": "human-c15",
    "matter": "plastic",
    "look": {
     "color": [
@@ -177,7 +177,7 @@
    }
   },
   {
-   "id": "humain-interieur",
+   "id": "human-interieur",
    "matter": "plastic",
    "look": {
     "color": [
@@ -475,11 +475,11 @@
    ]
   },
   {
-   "id": "marcheur/hips",
+   "id": "walker/hips",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 0
     }
    },
@@ -488,7 +488,7 @@
     58,
     28
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -1.5,
@@ -497,11 +497,11 @@
    ]
   },
   {
-   "id": "marcheur/upLegL",
+   "id": "walker/upLegL",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 1
     }
    },
@@ -510,7 +510,7 @@
     57,
     18
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -1.5,
@@ -519,11 +519,11 @@
    ]
   },
   {
-   "id": "marcheur/upLegR",
+   "id": "walker/upLegR",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 2
     }
    },
@@ -532,7 +532,7 @@
     57,
     18
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -1.5,
@@ -541,11 +541,11 @@
    ]
   },
   {
-   "id": "marcheur/spine1",
+   "id": "walker/spine1",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 3
     }
    },
@@ -554,7 +554,7 @@
     43,
     30
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -1.5,
@@ -563,11 +563,11 @@
    ]
   },
   {
-   "id": "marcheur/legL",
+   "id": "walker/legL",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 4
     }
    },
@@ -576,7 +576,7 @@
     50,
     27
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -1.5,
@@ -585,11 +585,11 @@
    ]
   },
   {
-   "id": "marcheur/legR",
+   "id": "walker/legR",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 5
     }
    },
@@ -598,7 +598,7 @@
     50,
     27
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -1.5,
@@ -607,11 +607,11 @@
    ]
   },
   {
-   "id": "marcheur/upperArmL",
+   "id": "walker/upperArmL",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 6
     }
    },
@@ -620,7 +620,7 @@
     35,
     10
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -1.5,
@@ -629,11 +629,11 @@
    ]
   },
   {
-   "id": "marcheur/upperArmR",
+   "id": "walker/upperArmR",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 7
     }
    },
@@ -642,7 +642,7 @@
     35,
     10
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -1.5,
@@ -651,11 +651,11 @@
    ]
   },
   {
-   "id": "marcheur/head",
+   "id": "walker/head",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 8
     }
    },
@@ -664,7 +664,7 @@
     30,
     25
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -1.5,
@@ -673,11 +673,11 @@
    ]
   },
   {
-   "id": "marcheur/foreArmL",
+   "id": "walker/foreArmL",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 9
     }
    },
@@ -686,7 +686,7 @@
     41,
     13
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -1.5,
@@ -695,11 +695,11 @@
    ]
   },
   {
-   "id": "marcheur/foreArmR",
+   "id": "walker/foreArmR",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 10
     }
    },
@@ -708,7 +708,7 @@
     41,
     13
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -1.5,
@@ -717,11 +717,11 @@
    ]
   },
   {
-   "id": "coureur/hips",
+   "id": "runner/hips",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 0
     }
    },
@@ -730,7 +730,7 @@
     58,
     28
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -2.5,
@@ -739,11 +739,11 @@
    ]
   },
   {
-   "id": "coureur/upLegL",
+   "id": "runner/upLegL",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 1
     }
    },
@@ -752,7 +752,7 @@
     57,
     18
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -2.5,
@@ -761,11 +761,11 @@
    ]
   },
   {
-   "id": "coureur/upLegR",
+   "id": "runner/upLegR",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 2
     }
    },
@@ -774,7 +774,7 @@
     57,
     18
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -2.5,
@@ -783,11 +783,11 @@
    ]
   },
   {
-   "id": "coureur/spine1",
+   "id": "runner/spine1",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 3
     }
    },
@@ -796,7 +796,7 @@
     43,
     30
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -2.5,
@@ -805,11 +805,11 @@
    ]
   },
   {
-   "id": "coureur/legL",
+   "id": "runner/legL",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 4
     }
    },
@@ -818,7 +818,7 @@
     50,
     27
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -2.5,
@@ -827,11 +827,11 @@
    ]
   },
   {
-   "id": "coureur/legR",
+   "id": "runner/legR",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 5
     }
    },
@@ -840,7 +840,7 @@
     50,
     27
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -2.5,
@@ -849,11 +849,11 @@
    ]
   },
   {
-   "id": "coureur/upperArmL",
+   "id": "runner/upperArmL",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 6
     }
    },
@@ -862,7 +862,7 @@
     35,
     10
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -2.5,
@@ -871,11 +871,11 @@
    ]
   },
   {
-   "id": "coureur/upperArmR",
+   "id": "runner/upperArmR",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 7
     }
    },
@@ -884,7 +884,7 @@
     35,
     10
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -2.5,
@@ -893,11 +893,11 @@
    ]
   },
   {
-   "id": "coureur/head",
+   "id": "runner/head",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 8
     }
    },
@@ -906,7 +906,7 @@
     30,
     25
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -2.5,
@@ -915,11 +915,11 @@
    ]
   },
   {
-   "id": "coureur/foreArmL",
+   "id": "runner/foreArmL",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 9
     }
    },
@@ -928,7 +928,7 @@
     41,
     13
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -2.5,
@@ -937,11 +937,11 @@
    ]
   },
   {
-   "id": "coureur/foreArmR",
+   "id": "runner/foreArmR",
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 10
     }
    },
@@ -950,7 +950,7 @@
     41,
     13
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     -2.5,
@@ -963,7 +963,7 @@
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 0
     }
    },
@@ -972,7 +972,7 @@
     58,
     28
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     0,
@@ -985,7 +985,7 @@
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 1
     }
    },
@@ -994,7 +994,7 @@
     57,
     18
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     0,
@@ -1007,7 +1007,7 @@
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 2
     }
    },
@@ -1016,7 +1016,7 @@
     57,
     18
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     0,
@@ -1029,7 +1029,7 @@
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 3
     }
    },
@@ -1038,7 +1038,7 @@
     43,
     30
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     0,
@@ -1051,7 +1051,7 @@
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 4
     }
    },
@@ -1060,7 +1060,7 @@
     50,
     27
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     0,
@@ -1073,7 +1073,7 @@
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 5
     }
    },
@@ -1082,7 +1082,7 @@
     50,
     27
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     0,
@@ -1095,7 +1095,7 @@
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 6
     }
    },
@@ -1104,7 +1104,7 @@
     35,
     10
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     0,
@@ -1117,7 +1117,7 @@
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 7
     }
    },
@@ -1126,7 +1126,7 @@
     35,
     10
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     0,
@@ -1139,7 +1139,7 @@
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 8
     }
    },
@@ -1148,7 +1148,7 @@
     30,
     25
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     0,
@@ -1161,7 +1161,7 @@
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 9
     }
    },
@@ -1170,7 +1170,7 @@
     41,
     13
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     0,
@@ -1183,7 +1183,7 @@
    "generator": {
     "type": "model",
     "params": {
-     "model": "humain",
+     "model": "human",
      "part": 10
     }
    },
@@ -1192,7 +1192,7 @@
     41,
     13
    ],
-   "material": "humain-c0",
+   "material": "human-c0",
    "mode": "KINEMATIC",
    "position": [
     0,

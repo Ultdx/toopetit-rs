@@ -27,7 +27,7 @@
  },
  "models": [
   {
-   "id": "humain",
+   "id": "human",
    "matter": "plastic",
    "interior": {
     "color": [
@@ -36,7 +36,7 @@
      0.02
     ]
    },
-   "baked": "humain.vox.json.gz"
+   "baked": "human.vox.json.gz"
   },
   {
    "id": "statue",
@@ -47,7 +47,7 @@
  ],
  "objects": [
   {
-   "id": "sol",
+   "id": "ground",
    "mode": "STATIC",
    "generator": {
     "type": "solid"
@@ -77,8 +77,8 @@
  ],
  "actors": [
   {
-   "id": "marcheur",
-   "model": "humain",
+   "id": "walker",
+   "model": "human",
    "position": [
     -1.5,
     0,
@@ -106,8 +106,8 @@
    "pace": 1.4
   },
   {
-   "id": "coureur",
-   "model": "humain",
+   "id": "runner",
+   "model": "human",
    "position": [
     -2.5,
     0,
@@ -136,7 +136,7 @@
   },
   {
    "id": "immobile",
-   "model": "humain",
+   "model": "human",
    "position": [
     0,
     0,
@@ -161,7 +161,7 @@
    "pitch": 0.3
   },
   {
-   "id": "personnage",
+   "id": "character",
    "label": "Un personnage",
    "detail": "Immobile, 1 cm par cellule",
    "target": [
