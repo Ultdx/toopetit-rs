@@ -601,7 +601,7 @@ pub fn model_data(
     let parts = skeleton::parts_of(&v, skeleton.as_ref(), spec.min_cells.unwrap_or(64.0) as u32);
     let names = part_names(&parts.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
     let palette = (0..v.palette.len())
-        .map(|k| if k + 1 == v.interior { format!("{}-interieur", spec.id) } else { format!("{}-c{k}", spec.id) })
+        .map(|k| if k + 1 == v.interior { format!("{}-interior", spec.id) } else { format!("{}-c{k}", spec.id) })
         .collect();
     let parts_data = parts
         .iter()

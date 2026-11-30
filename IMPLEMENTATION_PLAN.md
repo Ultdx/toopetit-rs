@@ -13,7 +13,7 @@
 ### Synchronization Strategy With the Web Version (Phases 41 & 42)
 The TypeScript web engine is finishing **Phase 41** (14×14 km landscape) and will next implement **Phase 42** (PBR textured grounds, splat-map height-blending, multi-species grass, conifers, hybrid GPU foliage, contextual scatter, SSCS). To avoid porting moving schemas twice or wasting time on V8 optimizations that will be discarded:
 
-1. **Use the TS web repo as the visual/algorithmic R&D lab for Phases 41 & 42** (`test-paysage`, `test-foret`, `shimmer-zero`, `reconstruct-shots`), and **skip the big post-Phase-42 JS/V8 CPU optimization pass** (Phase 29.12/29.13) on the TS engine.
+1. **Use the TS web repo as the visual/algorithmic R&D lab for Phases 41 & 42** (`test-landscape`, `test-forest`, `shimmer-zero`, `reconstruct-shots`), and **skip the big post-Phase-42 JS/V8 CPU optimization pass** (Phase 29.12/29.13) on the TS engine.
 2. **Start `toopetit-rs` in parallel RIGHT NOW on the stable foundations** (zero rework across Phases 41–42):
    - **Phase 0:** Rust toolchain, Cargo workspace, lean docs & cross-platform CI, `naga` WGSL check, and native vs TS benchmarks (`column-bench`, `active-ragdoll-bench`).
    - **Phase 1.1–1.2:** `tp-math` + `tp-voxel` (16³ brick slabs, uniform bricks, `BrickTree`, RLE, octahedral normals, 4³ masks) — invariant under Phases 41–42.
@@ -25,14 +25,14 @@ Measured on the reference machine (**Ryzen 7 5700X, RTX 2070, 1080p**) in altern
 
 | Contract | TS Oracle (19–22/11) | Native Rust Target | Stretch Goal |
 | --- | --- | --- | --- |
-| **`demo-charge` half-load** (16 NPC, 4 vehicles, 2 planes, 2 diggers, 1 builder) | Rhythm 0.87–0.90, p99 24–26 ms | **Rhythm ≥ 0.99, p99 ≤ 6 ms** | p99 ≤ 4 ms |
-| **`demo-charge` full-load** (32 NPC, 8 vehicles, 4 planes, diggers, builders) | Rhythm 0.50–0.53, p99 35–40 ms | **Rhythm ≥ 0.99, p99 ≤ 12 ms** | p99 ≤ 8 ms |
+| **`demo-load` half-load** (16 NPC, 4 vehicles, 2 planes, 2 diggers, 1 builder) | Rhythm 0.87–0.90, p99 24–26 ms | **Rhythm ≥ 0.99, p99 ≤ 6 ms** | p99 ≤ 4 ms |
+| **`demo-load` full-load** (32 NPC, 8 vehicles, 4 planes, diggers, builders) | Rhythm 0.50–0.53, p99 35–40 ms | **Rhythm ≥ 0.99, p99 ≤ 12 ms** | p99 ≤ 8 ms |
 | **Active ragdolls** (`active-ragdoll-bench`, Stickforge-style) | 16 @ 15–25 ms; 32 @ 36–54 ms (0.26–0.39) | **32 @ 60 Hz, p99 ≤ 10 ms** | 64 @ 60 Hz |
-| **Building collapse** (`test-ville` / `ville-sape`) | p99 25–30 ms; `ville-sape` max 205 ms | **p99 ≤ 12 ms, max ≤ 25 ms** | p99 ≤ 8 ms |
+| **Building collapse** (`test-city` / `ville-sape`) | p99 25–30 ms; `ville-sape` max 205 ms | **p99 ≤ 12 ms, max ≤ 25 ms** | p99 ≤ 8 ms |
 | **Column generation** (`column-bench`) | 7.7–11.7 ms/col (JS worker) | **≤ 2.5 ms/col** | ≤ 1.5 ms/col |
 | **GPU frame time** (1080p, 75% reconstruct, RTX 2070) | 12.3–14.5 ms dense foliage; 17.9 ms `cite` | **≤ 12 ms dense foliage, ≤ 14 ms `cite`** | Native 100% @ ≤ 14 ms |
-| **Memory & GC pauses** (`demo-charge` client) | 2.0–3.1 GB V8 heap; 14–30 ms GC pauses (was 315 ms) | **≤ 900 MB RSS, 0 ms GC pauses** | ≤ 600 MB RSS |
-| **Startup / Load time** (`demo-charge` / `mountains`) | 9.1–9.6 s cold; 4.2–4.7 s warm | **< 2.5 s cold; < 1.0 s warm** | < 1.5 s cold |
+| **Memory & GC pauses** (`demo-load` client) | 2.0–3.1 GB V8 heap; 14–30 ms GC pauses (was 315 ms) | **≤ 900 MB RSS, 0 ms GC pauses** | ≤ 600 MB RSS |
+| **Startup / Load time** (`demo-load` / `mountains`) | 9.1–9.6 s cold; 4.2–4.7 s warm | **< 2.5 s cold; < 1.0 s warm** | < 1.5 s cold |
 
 ---
 
@@ -60,7 +60,7 @@ Measured on the reference machine (**Ryzen 7 5700X, RTX 2070, 1080p**) in altern
 ### Scope Guardrails (Stay Fast, Avoid Over-Engineering)
 - **Keep `rapier3d`** — do not write a custom rigid-body/joint solver. With static matter outside Rapier and zero WASM boundary tax, in-process `rapier3d` is fast and battle-tested.
 - **No heavyweight ECS framework (Bevy/specs/hecs)** in the engine core — `toopetit` is spatial/volumetric (brick slabs, columns, rigid groups, actors, water tiles); plain Rust structs + `slotmap` handles + `Vec` + `rayon` are simpler, faster, and cleaner to borrow-check.
-- **Keep `voxel-scene/1` JSON compatibility** so all existing scenes (`lab`, `dunes`, `mountains`, `test-paysage`, `test-foret`, `test-ville`, `monde`, `demo`, `demo-charge`) load natively for testing and parity.
+- **Keep `voxel-scene/1` JSON compatibility** so all existing scenes (`lab`, `dunes`, `mountains`, `test-landscape`, `test-forest`, `test-city`, `world`, `demo`, `demo-load`) load natively for testing and parity.
 - **Language:** All code, identifiers, UI strings, documentation, CLI tools, and logs in `toopetit-rs` are **English only** (no French).
 - **Keep docs lean from Day 1:** `AGENTS.md` < 15 KB (hard rules & invariants only), subsystem specs split in `docs/architecture/*.md`, and `CAPTAINS_LOG.md` rolled into `docs/log-archive/` every ~15 sessions so neither humans nor coding agents hit context bloat.
 
@@ -252,7 +252,7 @@ Runs identically inside local `tp-app` single-player and headless `tp-server` de
    - Extract all existing WGSL shaders from `test-voxel-engine/src/adapters/webgpu/*.ts` into `shaders/`.
    - Validate every shader through `naga::front::wgsl` + `naga::valid::Validator` (and test pipeline creation on a headless `wgpu` device). Log every Chrome Tint ↔ `wgpu` Naga discrepancy upfront.
 3. **0.2 PoC Benchmark #1 — Column Generation (`tp-bench column`):**
-   - Implement minimal `tp-math` + terrain relief/caves/brick classification (`dunes` & `demo-charge` profiles).
+   - Implement minimal `tp-math` + terrain relief/caves/brick classification (`dunes` & `demo-load` profiles).
    - Measure single-thread and `rayon` multi-thread native Rust vs `node tests/column-bench.mjs`.
    - **Gate:** Exact voxel parity + ≥ 3× speedup per column.
 4. **0.3 PoC Benchmark #2 — Active Ragdoll Inner Loop (`tp-bench ragdoll`):**
@@ -272,7 +272,7 @@ Runs identically inside local `tp-app` single-player and headless `tp-server` de
   - Geometric prefabs (`geometry.ts`, `vertical_hull`), procedural documents (`procedural.ts`, `curves`, `fields`, `tiling`, `flaws`), Phase 42 parametric conifer/broadleaf `tree` archetypes + foliage anchor tables.
   - Terrain generator (`terrain.ts`, `heightmap`, `zones`, `relief-curves`, `inclusions`, `craters`, rivers/levees, Phase 41 projected canopy coverage, Phase 42 contextual/child `scatter` rules) with shared `#[repr(C)]` GPU parameter structs.
   - `tp-sdk`: exact bounds, anchors, `mate_pose`, design report.
-- **Phase 1 Gate:** Load `lab`, `dunes`, `mountains`, `test-paysage`, `test-foret`, `test-ville`, `monde`, `demo` from disk; assert exact voxel hash parity (`lab` = `aeb5e64f`) and `tp-bench gen-parity` CPU↔GPU match at 0, 7, and 14 km.
+- **Phase 1 Gate:** Load `lab`, `dunes`, `mountains`, `test-landscape`, `test-forest`, `test-city`, `world`, `demo` from disk; assert exact voxel hash parity (`lab` = `aeb5e64f`) and `tp-bench gen-parity` CPU↔GPU match at 0, 7, and 14 km.
 
 ---
 
@@ -283,7 +283,7 @@ Runs identically inside local `tp-app` single-player and headless `tp-server` de
 - **2.3 Phase 42 Visual Layer Built Natively:** `pbr-bake` + image PBR `texture_2d_array`, `surface` pass (triplanar Hex-Tiling, toroidal splat-map height-blending, edit priority, macro-variation, wet shore), `grass` v2 multi-species tufts, `foliage` instanced GPU fronds (wind, backlighting, sunMap shadows, destruction masking), optional SSCS contact shadows.
 - **2.4 Lighting, Atmosphere, Fluids & Post:** `normals`, `surface-fit`, `contact-ao`, `sky-bake`, 3-cascade `sun-map`, `torch-cubes`, `light-grids`, `bounce`, height fog/scattering, volumetric `haze`, `water`/sea/lava/clouds/precip/flames/dust, `taa`/`reconstruct`, `exposure`, `bloom`, `post` (Neutral + styles), `edge-aa`.
 - **2.5 `tp-app` Viewer Shell:** `winit` FPS fly camera + `egui` F3 live telemetry overlay.
-- **Phase 2 Gate:** Headless GPU screenshots & pass timings match/beat Chrome oracle across `dunes`, `mountains`, `cavite`, `test-foret`, `test-ville`, `monde`, `demo`; **validate live on Windows Vulkan, Linux Vulkan, and macOS Metal**.
+- **Phase 2 Gate:** Headless GPU screenshots & pass timings match/beat Chrome oracle across `dunes`, `mountains`, `cavite`, `test-forest`, `test-city`, `world`, `demo`; **validate live on Windows Vulkan, Linux Vulkan, and macOS Metal**.
 
 ---
 
@@ -291,7 +291,7 @@ Runs identically inside local `tp-app` single-player and headless `tp-server` de
 
 Built in five verified sub-phases:
 - **3A Core World & Rapier:** `VoxelWorld`, `slotmap` objects, commands/transactions/undo, in-process `rapier3d` (`simd-stable`, `parallel`, **64 m floating origin**), `chunk_shapes`, soft CCD, sleep/merge, active region, `rayon`-parallel `StaticMatter` + `VoxelContacts` (slope relief normals + `RELIEF_BEND`, `ACTOR_SIDE = 4`), raycast FPS `Character`.
-- **3B Destruction:** `Granular` (8-voxel repose, ballistic grains, cohesive crumble), `rayon`-parallel `Islands` (`split_disconnected`, `shave`, spatial `check_supports`, unknown borders), `Fracture` & `Structure` (truss/span collapse, slender toppling, `fracture_chunks`, dust events). *Gate:* `test-ville` / `ville-sape` p99 ≤ 12 ms, max ≤ 25 ms.
+- **3B Destruction:** `Granular` (8-voxel repose, ballistic grains, cohesive crumble), `rayon`-parallel `Islands` (`split_disconnected`, `shave`, spatial `check_supports`, unknown borders), `Fracture` & `Structure` (truss/span collapse, slender toppling, `fracture_chunks`, dust events). *Gate:* `test-city` / `ville-sape` p99 ≤ 12 ms, max ≤ 25 ms.
 - **3C Vehicles & Crashes:** Wheeled/tracked vehicles, planes, boats/buoyancy (`rayon`-parallel wheel probes), `Imprint` (Bekker snow footprints & ruts), `Dent`, `Plastic`, `Plough`, `Tear`, `Splinter` (`splinter_work`), `glass`, detached wheels (`left_of`). *Gate:* all 6 `crash-bench` scenarios pass.
 - **3D Machines, Models & Active Ragdolls:** `Kinematics` (motors, joints, keyframed motion), `Models` (`gltf` + `image` + FBX / `tp-bake`, voxelization, interior, skinning), `Actors` (LOD by root, limb severing, glued-pair filtering, `JointDrive`, `HeldOff`, `guard_half_turns`). *Gate:* 20 ragdolls ≤ 1.5 ms, sleeping < 3 s; **32 active ragdolls @ 60 Hz, p99 ≤ 10 ms**.
 - **3E Fluids, Weather & Fire:** Dedicated OS-thread `ShallowWater` + `pockets` + `lava` + `sea`/`waves`, `Weather` (fronts, snow/melt, rain, lightning), `Fire`. *Gate:* **`charge-bench` full load passes Contracts A, B, and C (rhythm ≥ 0.99, p99 ≤ 12 ms, RAM ≤ 900 MB).**
@@ -308,7 +308,7 @@ Built in five verified sub-phases:
 
 - **Core (`src/game/`):** Port all game logic (`items`, `colour_palette`, `paint_definitions`, `inventory`, `building`, `session`, `weapons`, `player`, `pilot`, `aim`) implementing `tp_world::StepRules` directly (usable in both solo and `tp-server`).
 - **Frontend & `egui` UI (`src/ui/`):** Held tools, 3D build preview overlay, player avatar, remote players; English `egui` HUD, hotbar/icons, inventory/chests, pause menu & scene selector, Weather Panel, Image Settings Panel, F3 telemetry, spatial audio hooks.
-- **Gate:** Full playable `toopetitcraft` in `monde`, `demo`, and `demo-charge` at locked 60+ FPS with zero stutter on Windows, macOS, and Linux.
+- **Gate:** Full playable `toopetitcraft` in `world`, `demo`, and `demo-load` at locked 60+ FPS with zero stutter on Windows, macOS, and Linux.
 
 ---
 
@@ -332,7 +332,7 @@ Built in five verified sub-phases:
 ### Automated Verification (`tp-bench` + CI)
 - `tp-bench shaders` (`naga` WGSL check + headless pipeline build)
 - `tp-bench gen-parity` (CPU Rust vs GPU WGSL terrain match at 0, 7, 14 km)
-- `tp-bench column`, `charge [--half|--full]`, `ragdoll --count=16|32|64`, `collapse`, `crash`, `water`, `gpu`, `net`
+- `tp-bench column`, `load [--half|--full]`, `ragdoll --count=16|32|64`, `collapse`, `crash`, `water`, `gpu`, `net`
 - A-B-A-B alternating measurement rule logged in `CAPTAINS_LOG.md`; cross-platform GitHub Actions CI (`windows-latest`, `macos-latest`, `ubuntu-latest`).
 
 ### 17 Hard-Won Invariants Preserved From 108 Sessions (Pin With Unit Tests)

@@ -2,17 +2,17 @@
 //!
 //! Subcommands:
 //!   tp-bench shaders    [--dir=shaders] [--naga-only]
-//!   tp-bench column     [--scene=monde|dunes|all] [--n=200] [--rounds=2]
+//!   tp-bench column     [--scene=world|dunes|all] [--n=200] [--rounds=2]
 //!   tp-bench ragdoll    [--count=16,32,64] [--warm=120] [--steps=300]
 //!   tp-bench gen-parity [--scenes=dunes,mountains,test-rules,test-inclusions,test-landscape]
 //!   tp-bench gpu        [--scenes=lab,dunes,mountains,test-forest,test-landscape] [--width=1280] [--height=720] [--frames=16]
 //!   tp-bench collapse   [--steps=300]
 //!   tp-bench crash
 //!   tp-bench water
-//!   tp-bench charge     [--load=half|full|both] [--steps=240]
+//!   tp-bench load       [--load=half|full|both] [--steps=240]
 //!   tp-bench stream     [--scene=dunes] [--at=x,z] [--speed=15] [--seconds=20] [--pool=0|n|off] [--free]
 
-mod charge;
+mod load;
 mod collapse;
 mod column;
 mod crash;
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!(
-            "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=monde|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]\n  tp-bench gen-parity [--scenes=dunes,mountains,test-rules,test-inclusions,test-landscape]\n  tp-bench gpu [--scenes=lab,dunes,mountains,test-forest,test-landscape] [--width=1280] [--height=720] [--frames=16]\n  tp-bench collapse [--steps=300]\n  tp-bench crash\n  tp-bench water\n  tp-bench charge [--load=half|full|both] [--steps=240]"
+            "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=world|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]\n  tp-bench gen-parity [--scenes=dunes,mountains,test-rules,test-inclusions,test-landscape]\n  tp-bench gpu [--scenes=lab,dunes,mountains,test-forest,test-landscape] [--width=1280] [--height=720] [--frames=16]\n  tp-bench collapse [--steps=300]\n  tp-bench crash\n  tp-bench water\n  tp-bench load [--load=half|full|both] [--steps=240]"
         );
         return ExitCode::FAILURE;
     }
@@ -47,7 +47,7 @@ fn main() -> ExitCode {
         "crash" => crash::run(rest),
         "water" => water::run(rest),
         "stream" => stream::run(rest),
-        "charge" => charge::run(rest),
+        "load" => load::run(rest),
         other => {
             eprintln!("Unknown subcommand: {other}");
             ExitCode::FAILURE

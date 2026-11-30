@@ -132,7 +132,7 @@ pub struct Part {
 pub fn parts_of(v: &VoxelModel, s: Option<&SkeletonData>, min_cells: u32) -> Vec<Part> {
     let n = (v.dims[0] * v.dims[1] * v.dims[2]) as usize;
     let (Some(s), Some(bones)) = (s, v.bones.as_ref()) else {
-        return vec![cut(v, "tout", -1, -1, |_| true)];
+        return vec![cut(v, "all", -1, -1, |_| true)];
     };
     let nb = s.bones.len();
     let mut counts = vec![0u32; nb + 1];

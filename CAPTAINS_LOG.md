@@ -853,3 +853,12 @@ extents), the others dumped again and equal; `baked-models.json`'s text in Engli
 **Verification Gate:** `cargo test --workspace --release` **97/97** (no test skipped), `cargo check` 0 warnings; the gates on the
 renamed scenes: `charge` PASS (half 23.2×, full 18.6×, p99 1.2 and 1.5 ms), `collapse` PASS (p99 3.5 ms), `crash`, `water` PASS,
 `gen-parity` PASS (`test-rules`, `test-landscape`), the GPU scenes PASS (`caves`, `test-landscape`).
+
+### Session 13 — 30/11/2026 : The Last French Names, Then the Rest of the Port
+
+**Asked by Yohan:** change `charge` to `load`, then carry on with the rest of the port (drawing, the world's simulation, comparing
+with the oracle what was ported early).
+
+**Names:** the bench `tp-bench charge` is `tp-bench load` (`load.rs`); the two names the engine makes itself, in both engines
+(oracle `5accab5`): a model's inside palette entry `<model>-interior`, the part group of a model without bones `all`. Goldens dumped
+again (`human`, `statue`, `test-models-resolved`, the FBX models). `cargo test --workspace --release` 97/97.

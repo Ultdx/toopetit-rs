@@ -1,4 +1,4 @@
-//! Phase 29/3 full-world load benchmark (`tp-bench charge`).
+//! Phase 29/3 full-world load benchmark (`tp-bench load`).
 //!
 //! Exercises simultaneous walking NPC actors, drivable wheeled vehicles, continuous terrain
 //! diggers & builders, flowing shallow water, and periodic explosions inside `VoxelWorld`.
@@ -190,7 +190,7 @@ pub fn run(args: &[String]) -> ExitCode {
         .and_then(|s| s.parse().ok())
         .unwrap_or(240);
 
-    println!("=== tp-bench charge ({steps} ticks @ 60 Hz) ===");
+    println!("=== tp-bench load ({steps} ticks @ 60 Hz) ===");
     let mut ok = true;
     if load == "half" || load == "both" {
         ok &= run_profile("half-load", 16, 4, 2, steps);
