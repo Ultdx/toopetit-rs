@@ -13,6 +13,7 @@ mod column_pool;
 pub mod commands;
 mod fire_world;
 pub mod loose;
+mod scattered;
 pub mod supports;
 pub mod model_actors;
 pub mod models;
@@ -33,7 +34,7 @@ pub use commands::{
 pub use models::{
     ModelJointKind, ModelPart, VoxelModel, evaluate_walk_poses, procedural_humanoid,
 };
-pub use object::{Mode, ObjectAnchor, ObjectLight, VoxelObject};
+pub use object::{Mode, ObjectAnchor, ObjectLight, ScatterMark, VoxelObject};
 pub use queries::{WorldHitTarget, WorldRayHit, find_spawn, raycast_world};
 pub use rules::{GameAction, NoopRules, RenderObjectPose, RenderSnapshot, RuleView, StepRules};
 pub use terrain_stream::{

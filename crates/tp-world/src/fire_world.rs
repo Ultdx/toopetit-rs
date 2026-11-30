@@ -55,15 +55,25 @@ impl FireWorld for WorldFire<'_> {
         // (the terrain's columns around it, in their order on the grid)
         let o = self.w.terrain.origin;
         let side = COL_SIZE_M;
-        let (c0x, c1x) = (((p.x - r - o.x) / side).floor() as i32, ((p.x + r - o.x) / side).floor() as i32);
-        let (c0z, c1z) = (((p.z - r - o.z) / side).floor() as i32, ((p.z + r - o.z) / side).floor() as i32);
+        // (a column's scattered objects after it, as `objectsNear` lists them: a column further for those reaching past their own)
+        let (c0x, c1x) = (((p.x - r - o.x) / side).floor() as i32 - 1, ((p.x + r - o.x) / side).floor() as i32 + 1);
+        let (c0z, c1z) = (((p.z - r - o.z) / side).floor() as i32 - 1, ((p.z + r - o.z) / side).floor() as i32 + 1);
+        let near = |lo: DVec3, hi: DVec3| (0..3).all(|a| p[a] >= lo[a] - r && p[a] <= hi[a] + r);
         for cz in c0z..=c1z {
             for cx in c0x..=c1x {
                 let Some(col) = self.w.terrain.columns.get(&(cx, cz)) else { continue };
                 let lo = col.world_origin();
                 let hi = lo + DVec3::new(side, col.volume.dims.y as f64 * 0.01, side);
-                if p.y + r >= lo.y && p.y - r <= hi.y {
+                if near(lo, hi) {
                     out.push(column_ref(cx, cz));
+                }
+                for &id in self.w.scatter_of.get(&(cx, cz)).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    if let Some(obj) = self.w.objects.get(id) {
+                        let (lo, hi) = obj.world_aabb();
+                        if near(lo, hi) {
+                            out.push(object_ref(id));
+                        }
+                    }
                 }
             }
         }

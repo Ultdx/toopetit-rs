@@ -188,7 +188,7 @@ impl VoxelWorld {
             for oid in ids {
                 let Some(o) = self.objects.get(oid) else { continue };
                 let Some(rests) = o.rests_on else { continue };
-                if o.mode != Mode::Static || o.streamed {
+                if o.mode != Mode::Static {
                     continue;
                 }
                 let (lo, hi) = o.world_aabb();
@@ -217,8 +217,12 @@ impl VoxelWorld {
 
     /// A resting object that lost its ground: a rigid body, its footprint forgotten (`release`).
     fn release_resting(&mut self, oid: ObjectId) {
+        // (a scattered one leaves its column: kept as a piece of matter, never made again)
+        self.release_scattered(oid);
+        let palette = std::sync::Arc::clone(&self.palette);
         if let Some(o) = self.objects.get_mut(oid) {
             o.footprint = None;
+            o.mass = o.estimate_mass(&palette);
         }
         self.static_objects_dirty = true;
         if self.attach_dynamic_body(oid, DVec3::ZERO, DVec3::ZERO, false).is_none() {

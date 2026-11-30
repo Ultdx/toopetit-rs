@@ -181,6 +181,7 @@ impl TerrainRuntime {
         seed: i32,
         prefabs: FxHashMap<String, Prefab>,
         palette: Palette,
+        exclusions: Vec<[f64; 4]>,
     ) -> Result<Self, RenderError> {
         let origin = spec.origin;
         let smooth = spec.smooth.unwrap_or(true);
@@ -196,6 +197,8 @@ impl TerrainRuntime {
             .unwrap_or([16, 8, 16]);
         let mut gpu_gen = GpuTerrainGen::from_terrain_spec(ctx, shaders, &spec, seed, &palette)?;
         let mut job = TerrainChunkJob::new(spec.clone(), seed, prefabs, palette);
+        // (the scene objects' footprints, kept clear of its scattered objects as the world's are: `TerrainField.exclude`)
+        job.exclusions = exclusions;
         let _ = job.warm_probe();
         let (far_bands, max_scatter_tall, max_scatter_sink) = job.scatter_far_bands(7);
         gpu_gen.set_far_bands(&far_bands);
@@ -774,6 +777,7 @@ impl RenderTreeLod {
         seed: i32,
         prefabs: FxHashMap<String, Prefab>,
         palette: Palette,
+        exclusions: Vec<[f64; 4]>,
     ) -> Result<(), RenderError> {
         if let Some(ref mut rt) = self.terrain {
             rt.gpu_gen.cancel_pending_async(&ctx.device);
@@ -806,7 +810,7 @@ impl RenderTreeLod {
         self.edit_stats = (0, 0.0, 0, 0.0);
 
         if let Some(spec) = terrain_spec {
-            let rt = TerrainRuntime::new(ctx, shaders, spec, seed, prefabs, palette)?;
+            let rt = TerrainRuntime::new(ctx, shaders, spec, seed, prefabs, palette, exclusions)?;
             self.store = BrickTree::new(
                 rt.root_level,
                 IVec3::new(rt.slots[0], rt.slots[1], rt.slots[2]),

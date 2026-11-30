@@ -90,6 +90,7 @@ impl ColumnPool {
                             let mut job =
                                 TerrainChunkJob::new(cfg.spec.clone(), cfg.seed, cfg.prefabs.clone(), (*palette).clone());
                             job.set_relief_parts(parts.clone());
+                            job.exclusions = cfg.exclusions.clone();
                             job
                         };
                         let mut job = new_job();

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tp_math::IVec3;
 use tp_physics::{ObjectId, StaticColumnEntry, StaticTerrainView};
@@ -87,6 +87,18 @@ pub struct CraterRecord {
     pub aspect: f64,
     pub dir_rad: f64,
     pub seed: u32,
+}
+
+/// A scattered instance of a column as a world object (`TerrainStream::scattered`).
+#[derive(Clone)]
+pub struct Scattered {
+    pub id: String,
+    pub rule: usize,
+    pub seed: i32,
+    pub position: DVec3,
+    pub rotation: DQuat,
+    pub volume: Arc<SparseVolume>,
+    pub decor: bool,
 }
 
 /// One streamed `64×H×64` level-0 terrain column.
@@ -195,6 +207,8 @@ pub struct TerrainGenConfig {
     pub spec: TerrainSpec,
     pub seed: i32,
     pub prefabs: FxHashMap<String, Prefab>,
+    /// The scene objects' footprints the scattering keeps out of (`TerrainField.exclude`).
+    pub exclusions: Vec<[f64; 4]>,
 }
 
 /// Streamed level-0 terrain manager backing physics, picking, editing, and shallow water.
@@ -226,6 +240,9 @@ pub struct TerrainStream {
     /// Without a generator, a flat ground of columns anyway (the worlds the benches and tests build by hand,
     /// `VoxelWorld::new_empty`); a scene without a terrain has none, as the oracle's.
     pub flat_ground: bool,
+    /// The columns loaded and those unloaded since the world last took them (`take_changes`): their scattered objects made or dropped.
+    pub arrived: Vec<(i32, i32)>,
+    pub left: Vec<(i32, i32)>,
     pub craters: Vec<CraterRecord>,
     pub dirty_columns: FxHashSet<(i32, i32)>,
     /// The written bricks of the columns unloaded before the renderer took them (a blast far from the focus: its columns
@@ -272,6 +289,8 @@ impl TerrainStream {
             palette,
             columns: FxHashMap::default(),
             flat_ground: false,
+            arrived: Vec::new(),
+            left: Vec::new(),
             craters: Vec::new(),
             dirty_columns: FxHashSet::default(),
             render_backlog: Vec::new(),
@@ -320,6 +339,32 @@ impl TerrainStream {
             y -= 1;
         }
         None
+    }
+
+    /// The scattered objects of column `(cx, cz)` as world objects (`ChunkJob.generate`'s `scatter`, `TerrainField.makeScatter`): each
+    /// instance with its id (`<terrain>:<rule>:<cx>:<cz>:<i>`), its pose and its variant's volume, shared until it is written.
+    pub fn scattered(&mut self, cx: i32, cz: i32) -> Vec<Scattered> {
+        let Some(cfg) = self.gen_cfg.as_ref() else { return Vec::new() };
+        let Some(rules) = cfg.spec.scatter.clone() else { return Vec::new() };
+        let terrain = cfg.spec.id.clone();
+        let mut job = self.sync_job.take().unwrap_or_else(|| Self::new_job(cfg, &self.palette, &self.parts));
+        let mut out = Vec::new();
+        for s in job.instances(cx, cz, None) {
+            let rule = &rules[s.rule_index];
+            let Ok(volume) = job.variant_volume(s.rule_index, s.seed, false) else { continue };
+            let name = rule.id.clone().unwrap_or_else(|| format!("s{}", s.rule_index));
+            out.push(Scattered {
+                id: format!("{terrain}:{name}:{cx}:{cz}:{}", s.index),
+                rule: s.rule_index,
+                seed: s.seed,
+                position: DVec3::from_array(s.position),
+                rotation: s.rotation,
+                volume,
+                decor: rule.decor.unwrap_or(false),
+            });
+        }
+        self.sync_job = Some(job);
+        out
     }
 
     pub fn col_coords(&self, wx: f64, wz: f64) -> (i32, i32) {
@@ -432,6 +477,7 @@ impl TerrainStream {
     fn new_job(cfg: &TerrainGenConfig, palette: &Palette, parts: &Option<ReliefParts>) -> TerrainChunkJob {
         let mut job = TerrainChunkJob::new(cfg.spec.clone(), cfg.seed, cfg.prefabs.clone(), palette.clone());
         job.set_relief_parts(parts.clone());
+        job.exclusions = cfg.exclusions.clone();
         job
     }
 
@@ -579,6 +625,7 @@ impl TerrainStream {
         }
         self.dirty_columns.insert(key);
         self.columns.insert(key, col);
+        self.arrived.push(key);
         self.generated_count += 1;
         self.static_keys.insert(key);
         true
@@ -707,6 +754,7 @@ impl TerrainStream {
             self.sync_job = job;
             self.dirty_columns.insert(key);
             self.columns.insert(key, col);
+            self.arrived.push(key);
             self.generated_count += 1;
             self.static_keys.insert(key);
         }
@@ -733,6 +781,7 @@ impl TerrainStream {
         victims.sort_unstable_by(|a, b| b.0.cmp(&a.0));
         for (_, k) in victims.into_iter().take(over) {
             if let Some(mut col) = self.columns.remove(&k) {
+                self.left.push(k);
                 column_render_edits(&mut col, &mut self.render_backlog);
                 if let Some(c) = col.copy.take() {
                     self.keep_copy(k, c);

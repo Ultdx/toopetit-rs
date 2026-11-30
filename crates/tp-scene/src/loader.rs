@@ -1270,6 +1270,30 @@ impl VoxelGenerator for PreserveObjectWrapper {
 
 /// Build and place all objects of a [`LoadedScene`], resolving `relativeTo`, `attachTo`,
 /// `placeOn`, `placement`, and `voxelOverrides`.
+/// The footprints the scattering keeps out of (`TerrainField.exclude`): each object's box from its dimensions and pose (its bounds,
+/// not its voxels), 10 cm around, as `[x0, z0, x1, z1]`.
+pub fn scatter_exclusions(objects: &[BuiltObject]) -> Vec<[f64; 4]> {
+    objects
+        .iter()
+        .map(|o| {
+            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            for k in 0..8 {
+                let c = DVec3::new(
+                    if k & 1 != 0 { o.dims[0] as f64 * 0.01 } else { 0.0 },
+                    if k & 2 != 0 { o.dims[1] as f64 * 0.01 } else { 0.0 },
+                    if k & 4 != 0 { o.dims[2] as f64 * 0.01 } else { 0.0 },
+                );
+                let w = DVec3::from_array(o.position) + o.rotation * c;
+                for a in 0..3 {
+                    lo[a] = lo[a].min(w[a]);
+                    hi[a] = hi[a].max(w[a]);
+                }
+            }
+            [lo[0] - 0.1, lo[2] - 0.1, hi[0] + 0.1, hi[2] + 0.1]
+        })
+        .collect()
+}
+
 pub fn build_scene_objects(scene: &LoadedScene) -> Result<Vec<BuiltObject>, SceneError> {
     let desc = &scene.description;
     let palette = &scene.palette;

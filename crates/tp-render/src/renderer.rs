@@ -758,7 +758,10 @@ impl VoxelRenderer {
             .configure(device, queue, foliage_look.as_ref(), &scatter_ids);
 
         mark("environment");
-        // 4. Reset BrickTree, terrain runtime, and compile all scene objects into the shared tree.
+        // 4. Reset BrickTree, terrain runtime, and compile all scene objects into the shared tree (built first: the scattering keeps
+        // out of their footprints).
+        let built = build_scene_objects(scene)
+            .map_err(|e| RenderError::Config(format!("failed to build scene objects: {e}")))?;
         self.tree_lod.reset_for_scene(
             ctx,
             &mut self.shaders,
@@ -767,14 +770,13 @@ impl VoxelRenderer {
             desc.seed,
             desc.prefabs.clone(),
             self.palette.clone(),
+            tp_scene::scatter_exclusions(&built),
         )?;
 
         mark("terrain tree reset");
         // (the scene before's objects freed on a thread of their own: `ville`'s took 20 s on this one)
         crate::drop_later(self.objects.take());
         mark("objects cleared");
-        let built = build_scene_objects(scene)
-            .map_err(|e| RenderError::Config(format!("failed to build scene objects: {e}")))?;
         self.objects
             .load_built(built, &mut self.tree_lod.store, &self.palette);
         self.point_lights = self.objects.collect_lights();

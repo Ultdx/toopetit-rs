@@ -110,8 +110,9 @@ blades, lightning, the wakes and hulls, outlines and painting)
   on the render thread).
 
 **World simulation**
-- **Scattered objects are drawn only** (stamped in the render tree): no world object for a tree, a rock or a plant; nothing
-  cuts, fells or breaks them, an edit through one cuts its drawing, a plant can stay over a crater.
+- **Scattered objects are world objects since Session 13** (made and dropped with their columns, resting on the terrain, the oracle's
+  ids, poses and bricks). Left: an edited one drawn as an object and unstamped from the terrain's tree (`TreeLod.unstamp`), decor's
+  rules, felling (`abattage`), the archetype tree generator's bush `e-thicket-01` (3 bricks of 565 from the oracle's).
 - **Regional objects built whole at load** (no lazy `RegionalVolume`): `big-city` ~95 s, `test-castle` 25.8 s; their fracture
   read by workers not ported.
 - **Model actors**: `actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face), seats and
@@ -1071,3 +1072,28 @@ their flat ground again: the first run after the rebase on `66c42e4` had none, `
 `load` PASS (613 and 614 columns, p99 1.06 and 1.56 ms with the supports), `collapse` PASS (p99 4.10 ms, max 4.37 with the supports;
 3.37 and 4.52 before them; before the rebase, with the CPU at
 100 % from other work, it warned on this branch and on `main`'s binary alike: p99 12.84/12.37 ms on `main`, 12.35/12.40 ms here).
+
+### Session 13, Suite — 30/11/2026 : Scattered Objects as World Objects (after Session 14's merge)
+
+**Scattered objects as world objects (`TerrainField.integrate`, `makeScatter`, `unload`):** `scattered.rs`. The terrain stream notes
+the columns it loads and unloads (`arrived`, `left`); the world makes each arrived column's scattered instances static objects
+(`TerrainStream::scattered`: the oracle's id `<terrain>:<rule>:<cx>:<cz>:<i>`, its pose, its variant's volume shared until it is
+written), resting on the terrain (the supports drop one when its ground goes, and it leaves its column: never made again,
+`released_scatter`), and drops a departed column's intact ones; one written stays (a cut tree does not grow again: the oracle stores
+its bricks with the column, the port keeps the object). `tp-app` does not draw an intact one as an object (the terrain's render tree
+stamps it); the fire reads them after their column (`objectsNear`). Golden `tools/oracle/dump_scatter.mjs` (`test-forest`, 400
+columns around its spawn): **the same 57 objects, ids, rules, seeds, poses, dimensions and decor; the bricks of 56** (the 57th, a bush
+of `e-thicket-01`, is the archetype tree generator's: 568 bricks against 565, below). Two port faults found on the way, both in the
+drawing too:
+- **Every scattered instance and every scene object with a `yaw` was turned wrongly**: `yaw_dquat` took radians, every caller gives
+  degrees (the oracle's `yawQuaternion`, h = degrees · π / 360): a tree drawn at 293.5° stood at 256°, its corner (placed from the
+  rotated half of its footprint) 12 cm away.
+- **The scattering never kept out of the scene objects' footprints** (`TerrainField.exclude`: each object's box from its dimensions
+  and pose, 10 cm around): nothing set the job's `exclusions`, trees grew through cabins. Now `scatter_exclusions` of the scene's
+  objects, in the world's jobs (its stream and its pool) and the renderer's. The oracle's also takes its actors' parts and vehicles:
+  not yet.
+Not done: an edited one drawn as an object and taken out of the terrain's tree (`TreeLod.unstamp`, next), the fragments' budget past
+released ones, a heavy one's wait for its boxes before it falls, decor's rules (not static matter, no support).
+With Session 14's fixes merged under it (`main` fast-forwarded to `8298cdf` at Yohan's request in that session): `cargo test
+--workspace --release` 112/112; gates PASS (`load` half 25.1×, full 19.1×, p99 1.0 and 1.3 ms; `collapse` p99 3.9 ms; `crash`,
+`water`, `gen-parity`, GPU and `test-forest` on it).

@@ -322,10 +322,13 @@ pub fn yaw_quat(yaw: f32) -> Quat {
     Quat::from_rotation_y(yaw)
 }
 
-/// Double-precision yaw rotation quaternion around +Y (radians).
+/// Double-precision yaw rotation quaternion around +Y (degrees, the oracle's `yawQuaternion`).
 #[inline]
-pub fn yaw_dquat(yaw: f64) -> DQuat {
-    DQuat::from_rotation_y(yaw)
+pub fn yaw_dquat(degrees: f64) -> DQuat {
+    // (`yawQuaternion`: degrees, as every caller gives it, the scene's `yaw` and a scattered instance's; read as radians, a tree drawn
+    // at 293.5° stood at 256°, and its corner, placed from the rotated half of its footprint, 12 cm away)
+    let h = (degrees * std::f64::consts::PI) / 360.0;
+    DQuat::from_xyzw(0.0, crate::js_sin(h), 0.0, crate::js_cos(h))
 }
 
 #[inline]

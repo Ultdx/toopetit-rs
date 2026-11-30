@@ -42,6 +42,24 @@ pub struct ObjectAnchor {
     pub local_rot: DQuat,
 }
 
+/// What a scattered object was made from (`VoxelObject::scatter`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScatterMark {
+    pub rule: usize,
+    pub seed: i32,
+    pub column: (i32, i32),
+    pub stamped_at: (DVec3, DQuat),
+    pub born: u64,
+    pub decor: bool,
+}
+
+impl ScatterMark {
+    /// Still as it was stamped: neither written nor moved (`TreeLod.unstamp` not needed yet).
+    pub fn intact(&self, o: &VoxelObject) -> bool {
+        o.revision == self.born && o.mode == Mode::Static
+    }
+}
+
 /// A live voxel entity in [`crate::VoxelWorld`].
 #[derive(Clone)]
 pub struct VoxelObject {
@@ -71,6 +89,9 @@ pub struct VoxelObject {
     pub calm_time: f64,
     /// What it rests on (`restsOn`: placed on the terrain or on an object) and its footprint there (`supports.rs`).
     pub rests_on: Option<crate::supports::RestsOn>,
+    /// A scattered instance of a terrain column made a world object (`o.scatter`, `stampedAt`): its rule and seed, its column, the
+    /// pose it is stamped at in the terrain's render tree, its revision when made (intact while it is the same).
+    pub scatter: Option<ScatterMark>,
     pub footprint: Option<crate::supports::Footing>,
     pub structure: Option<StructureNet>,
     pub soft: Option<SoftBody>,
@@ -106,6 +127,7 @@ impl VoxelObject {
             is_machine: false,
             calm_time: 0.0,
             rests_on: None,
+            scatter: None,
             footprint: None,
             structure: None,
             soft: None,

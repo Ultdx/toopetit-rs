@@ -295,8 +295,11 @@ impl ActiveApp {
             self.synced_revisions.remove(&oid);
         }
 
-        // 2. Sync poses and dirty/new volumes.
+        // 2. Sync poses and dirty/new volumes (not an intact scattered object: the terrain's render tree stamps it).
         for (oid, obj) in &self.world.objects {
+            if obj.scatter.is_some_and(|s| s.intact(obj)) {
+                continue;
+            }
             let pos = obj.position.to_array();
             let rot = [
                 obj.rotation.x,

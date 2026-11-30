@@ -200,6 +200,11 @@ pub struct VoxelWorld {
     fire_removed: Vec<(ObjectId, Vec<IVec3>)>,
     /// Where matter was taken from a support since the last step (`checkSupports`' regions).
     pub(crate) support_regions: Vec<SupportRegion>,
+    /// The scattered objects of each loaded column (`TerrainField.loaded`'s `scatter`), and the ids of those that left their column
+    /// (fell, `terrain.released`): never made again.
+    pub scatter_of: FxHashMap<(i32, i32), Vec<ObjectId>>,
+    pub released_scatter: FxHashSet<String>,
+    pub(crate) scatter_ids: FxHashMap<String, ObjectId>,
     /// Under this height a body has fallen out of the world (2 m under the lowest static matter, kept with it).
     pub kill_y: f64,
     /// The scene's weather as `weather.ts` has it (the sea's wind and swell under its fronts: what a floating body feels).
@@ -277,6 +282,9 @@ impl VoxelWorld {
             water_jets: Vec::new(),
             fire_removed: Vec::new(),
             support_regions: Vec::new(),
+            scatter_of: FxHashMap::default(),
+            released_scatter: FxHashSet::default(),
+            scatter_ids: FxHashMap::default(),
             kill_y: -500.0,
             scene_weather: tp_scene::weather::Weather::from_value(None, 0),
             sea_level: None,
@@ -292,10 +300,14 @@ impl VoxelWorld {
     /// Construct a live simulation world from a `tp-scene::LoadedScene`.
     pub fn from_loaded_scene(loaded: &LoadedScene) -> Self {
         let palette = Arc::new(loaded.palette.clone());
+        // (its objects first: the scattering keeps out of their footprints, `world.terrain.exclude(world.objects)`)
+        let built_all = build_scene_objects(loaded).ok();
+        let exclusions = built_all.as_deref().map(tp_scene::scatter_exclusions).unwrap_or_default();
         let gen_cfg = loaded.description.terrain.as_ref().map(|spec| TerrainGenConfig {
             spec: spec.clone(),
             seed: loaded.description.seed,
             prefabs: loaded.description.prefabs.clone(),
+            exclusions,
         });
 
         let mut world = Self::new_empty(loaded.palette.clone());
@@ -311,7 +323,7 @@ impl VoxelWorld {
         // Materialize and insert scene objects via `tp_scene::build_scene_objects`.
         let mut ids: FxHashMap<String, ObjectId> = FxHashMap::default();
         let mut resting: Vec<(ObjectId, String)> = Vec::new();
-        if let Ok(built_list) = build_scene_objects(loaded) {
+        if let Some(built_list) = built_all {
             for mut built in built_list {
                 let mode = match built.mode {
                     ObjectMode::Static => Mode::Static,
@@ -347,6 +359,7 @@ impl VoxelWorld {
 
         // Stream initial terrain columns around focus so ground physics is live on tick 0.
         world.terrain.preload_around(world.focus, 0, 64);
+        world.integrate_scatter();
         world.refresh_statics();
         world.setup_water(loaded);
         world.setup_machines(loaded, &ids);
@@ -2158,6 +2171,7 @@ impl VoxelWorld {
         // 2. Stream nearby level-0 terrain columns & refresh `StaticMatter`.
         let t_stream = Instant::now();
         self.terrain.stream_around(self.focus, self.tick, 8);
+        self.integrate_scatter();
         let t_statics = Instant::now();
         self.refresh_statics();
         self.stats.stream_ms = t_stream.elapsed().as_secs_f64() * 1000.0;
