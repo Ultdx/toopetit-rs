@@ -1506,6 +1506,9 @@ impl RenderTreeLod {
 
         // 2. Stage modified/new detailed bricks into atlas rows.
         let modified: Vec<usize> = self.store.modified.drain().collect();
+        // (a node no row could be found for waits for the next frame, as the oracle's (`planner.ts`): forgotten, its parent hid its
+        // children and showed its coarse cells for good)
+        let mut waiting: Vec<usize> = Vec::new();
         let corner = self.terrain.as_ref().and_then(|t| t.corner).unwrap_or([0; 3]);
         let root_size = self.terrain.as_ref().map_or(0, |t| t.root_size_voxels());
         for id in modified {
@@ -1514,6 +1517,7 @@ impl RenderTreeLod {
                     Some(r) => r,
                     None => {
                         let Some(r) = atlas.alloc_row(device, queue) else {
+                            waiting.push(id);
                             continue;
                         };
                         self.tree_rows.insert(id, r);
@@ -1591,6 +1595,7 @@ impl RenderTreeLod {
                 self.pending_normals.remove(&id);
             }
         }
+        self.store.modified.extend(waiting);
 
         // 3. Grow CPU & GPU node/mask tables if store capacity expanded.
         let cap = self.store.capacity();

@@ -423,9 +423,8 @@ impl BrickAtlas {
         };
         let r = row as usize;
         if self.row_size[r] as usize != fmt.size {
-            if self.row_size[r] > 0 {
-                self.units.free(self.row_unit[r] as usize, self.row_size[r] as usize);
-            }
+            // (the new units found first, the old freed after: freed first, a data store that could not grow left the row
+            // pointing at units another brick took, its cells drawn there)
             let u = loop {
                 if let Some(u) = self.units.alloc(fmt.size) {
                     break u;
@@ -434,6 +433,9 @@ impl BrickAtlas {
                     return;
                 }
             };
+            if self.row_size[r] > 0 {
+                self.units.free(self.row_unit[r] as usize, self.row_size[r] as usize);
+            }
             self.row_unit[r] = u as i32;
             self.row_size[r] = fmt.size as u8;
         }

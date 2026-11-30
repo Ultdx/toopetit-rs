@@ -193,6 +193,13 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
 
+    // (`--dig-walk=n,r`: n digs of radius r during the frames, one every 6 frames, spiralling around where the camera looks, as a
+    // player digs a crater click by click: what the light and the tree make of edits that come a few at a time)
+    // (`--dig-walk=n,r,blast`: blasts of the app's force instead, every 6 frames)
+    let dig_walk: Option<(usize, f64, bool)> = flag_value(args, "dig-walk").and_then(|s| {
+        let v: Vec<&str> = s.split(',').collect();
+        Some((v.first()?.parse().ok()?, v.get(1).and_then(|r| r.parse().ok()).unwrap_or(0.28), v.get(2) == Some(&"blast")))
+    });
     // (`--aa-cycle`: the anti-aliasing changed at every frame, TAA, SMAA, FXAA, none and back, as the F3 panel's buttons do)
     let aa_cycle = args.iter().any(|a| a == "--aa-cycle");
     let source = FsAssetSource::new(&scenes_dir);
@@ -236,7 +243,7 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut splashes = Splashes::new(0);
         // (where the dig, blast or fire was: the water there printed after the frames)
         let mut edit_at: Option<glam::DVec3> = None;
-        let mut world = (sim_s > 0.0 || dig_r.is_some() || blast_r.is_some() || fire_r.is_some()).then(|| {
+        let mut world = (sim_s > 0.0 || dig_r.is_some() || blast_r.is_some() || fire_r.is_some() || dig_walk.is_some()).then(|| {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
             w.focus = glam::DVec3::from_array(cam.eye);
@@ -347,6 +354,7 @@ pub fn run(args: &[String]) -> ExitCode {
         let snap_step = (frames / 4).max(1);
         let mut snap_idx = 0usize;
 
+        let mut walk_centre: Option<glam::DVec3> = None;
         for f in 0..frames {
             if aa_cycle {
                 use tp_render::post::AaMode;
@@ -358,6 +366,29 @@ pub fn run(args: &[String]) -> ExitCode {
             if fly && f > 0 {
                 cam.eye[0] += fly_step[0];
                 cam.eye[2] += fly_step[2];
+            }
+            if let (Some((n, r, blast)), Some(w)) = (dig_walk, world.as_mut()) {
+                let k = f as usize / 6;
+                if f % 6 == 0 && k < n {
+                    let eye = glam::DVec3::from_array(cam.eye);
+                    let fwd = glam::DVec3::from_array(cam.forward());
+                    if walk_centre.is_none() {
+                        walk_centre = w.raycast(eye, fwd, 300.0).map(|h| h.point);
+                    }
+                    if let Some(centre) = walk_centre {
+                        // (a spiral of 0.35 m steps around the first hit, each dig where the ray toward it meets the ground now)
+                        let a = (k as f64).sqrt() * 3.6;
+                        let d = if blast { 0.6 } else { 0.35 } * (k as f64).sqrt();
+                        let to = centre + glam::DVec3::new(a.cos() * d, 0.0, a.sin() * d) - eye;
+                        if let Some(h) = w.raycast(eye, to.normalize(), 300.0) {
+                            if blast {
+                                w.apply_command(tp_world::Command::Explode { center: h.point, radius_m: r, force: 1600.0, ignite: false, seed: k as u32 });
+                            } else {
+                                w.apply_command(tp_world::Command::Dig { center: h.point, radius_m: r, material: None });
+                            }
+                        }
+                    }
+                }
             }
             if let Some(ref mut w) = world {
                 w.step(FIXED_DT);
