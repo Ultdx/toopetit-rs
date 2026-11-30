@@ -182,6 +182,13 @@ struct PostUniform {
     ring: [[f32; 4]; 8],
     haze: [[f32; 4]; 8],
     shell: [[f32; 4]; 8],
+    /// Pixel art (phase 36.3, `post_pixel.wgsl` only): pixels a side, the dither's strength, the Bayer matrix's bits, the
+    /// palette's colours; the blocks' offset on the screen, levels a channel without a palette, the palette's colours; the palette
+    /// in OKLab and in sRGB.
+    pix: [f32; 4],
+    crop: [f32; 4],
+    pal_lab: [[f32; 4]; 32],
+    pal_rgb: [[f32; 4]; 32],
 }
 
 /// Snapshot of camera basis saved between frames for TAA reprojection.
@@ -248,6 +255,8 @@ pub struct PostPipeline {
 
     post_layout: wgpu::BindGroupLayout,
     post_pipe: wgpu::RenderPipeline,
+    /// The final pass of the pixel art (`postShaderOf(POST_PIXEL)`): each block's traced pixel, quantized.
+    post_pixel_pipe: wgpu::RenderPipeline,
     post_buf: wgpu::Buffer,
     /// The blasts' shock waves drawn by the final pass, and the effects' clock (s) they are drawn at.
     pub shockwaves: Vec<Shockwave>,
@@ -338,6 +347,7 @@ impl PostPipeline {
         let meter_pipe = build_meter_pipe(device, shaders, &meter_layout)?;
         let (bloom_down_pipe, bloom_up_pipe) = build_bloom_pipes(device, shaders, &bloom_layout)?;
         let post_pipe = build_post_pipe(device, shaders, &post_layout, output_format)?;
+        let post_pixel_pipe = build_post_pipe_of(device, shaders, &post_layout, output_format, "post_pixel")?;
 
         let prev_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tp-taa-prev"),
@@ -413,6 +423,7 @@ impl PostPipeline {
             bloom_black,
             post_layout,
             post_pipe,
+            post_pixel_pipe,
             post_buf,
             shockwaves: Vec::new(),
             shock_now: 0.0,
@@ -557,6 +568,7 @@ impl PostPipeline {
         out_h: u32,
         settings: &PostSettings,
         paint: Option<(&mut crate::styles::PaintPassGpu, &tp_scene::style::ImageStyle)>,
+        pixel: Option<&tp_scene::style::ImageStyle>,
         timer: &mut PassTimer,
     ) {
         self.ensure_size(device, out_w, out_h);
@@ -807,9 +819,32 @@ impl PostPipeline {
             ring: [[0.0; 4]; 8],
             haze: [[0.0; 4]; 8],
             shell: [[0.0; 4]; 8],
+            pix: [0.0; 4],
+            crop: [0.0; 4],
+            pal_lab: [[0.0; 4]; 32],
+            pal_rgb: [[0.0; 4]; 32],
         };
         let mut post_u = post_u;
         shock_rings(&mut self.shockwaves, self.shock_now, cur_eye, cur_fwd, &mut post_u);
+        // (pixel art, phase 36.3: `renderer.ts:pixelPost`; the blocks centred on the screen)
+        if let Some(st) = pixel {
+            let n = st.pixel_size.max(1) as f32;
+            let colours = tp_scene::style::palette_colors(&st.palette);
+            let count = colours.len().min(32);
+            for (i, c) in colours.iter().take(32).enumerate() {
+                let lab = tp_scene::style::oklab(*c);
+                post_u.pal_lab[i] = [lab[0] as f32, lab[1] as f32, lab[2] as f32, 0.0];
+                post_u.pal_rgb[i] = [c[0] as f32, c[1] as f32, c[2] as f32, 0.0];
+            }
+            let (sw, sh) = (scene_tex.width() as f32, scene_tex.height() as f32);
+            post_u.pix = [n, st.dither.clamp(0.0, 1.0) as f32, if st.dither_size == 8 { 3.0 } else { 2.0 }, count as f32];
+            post_u.crop = [
+                ((sw * n - out_w as f32) / 2.0).floor(),
+                ((sh * n - out_h as f32) / 2.0).floor(),
+                if count >= 2 { 0.0 } else { st.palette_levels.round().max(0.0) as f32 },
+                count as f32,
+            ];
+        }
         queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_u));
 
         let bloom_view = if bloom_active {
@@ -829,7 +864,7 @@ impl PostPipeline {
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&bloom_view) },
             ],
         });
-        draw_fullscreen(encoder, &self.post_pipe, &post_bg, target_view, "post", false, timer);
+        draw_fullscreen(encoder, if pixel.is_some() { &self.post_pixel_pipe } else { &self.post_pipe }, &post_bg, target_view, "post", false, timer);
 
         // Save camera for next frame's reprojection.
         // Match `taa.wgsl:185`: `prev_cam.aspect` must use the traced image's aspect ratio so a
@@ -1127,7 +1162,18 @@ fn build_post_pipe(
     layout: &wgpu::BindGroupLayout,
     output_format: wgpu::TextureFormat,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
-    let module = shaders.load(device, "post_default")?;
+    build_post_pipe_of(device, shaders, layout, output_format, "post_default")
+}
+
+/// The final pass of a variant of its shader (`post_default`, `post_pixel`).
+fn build_post_pipe_of(
+    device: &wgpu::Device,
+    shaders: &mut ShaderLibrary,
+    layout: &wgpu::BindGroupLayout,
+    output_format: wgpu::TextureFormat,
+    name: &str,
+) -> Result<wgpu::RenderPipeline, RenderError> {
+    let module = shaders.load(device, name)?;
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("tp-post-pl"),
         bind_group_layouts: &[Some(layout)],

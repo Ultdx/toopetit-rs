@@ -86,11 +86,10 @@ blades, lightning, the wakes and hulls, outlines and painting)
 - Shock wave and camera shake: **since 30/11** (`post.rs:shock_rings`, `tp-app`).
 - The grass blades of `grass: true`: **drawn since Session 9** (`blades.rs`). Their height map reads the generated relief (the
   oracle reads the loaded column, craters included): no blade is seen over a fresh crater, but none is grown in it either.
-- Image styles: outlines and painting **since Session 9** (`styles.rs`; `environment.style`, `tp-bench gpu --style=`, the F3
-  panel). **Not done: cel shading and pixel art**: they need variants of the lighting shader (`LIT_TOON`) and of the final pass
-  (`POST_PIXEL`) that were never extracted (no script in the repo makes the ray variants; to extract from the oracle's
-  `rayShader`, `postShaderOf`), so the `comic` preset draws its outlines without its cel shading. The presets and palettes have
-  English names (`none`, `comic`, `pixel`, `pixel8`, `engraving`, `painting`; `ink`, `sepia`, `earth`), the oracle's too.
+- Image styles: **all four since Session 10**: outlines and painting (Session 9, `styles.rs`), cel shading
+  (`ray_phase42_toon.wgsl`) and pixel art (`post_pixel.wgsl`); `environment.style`, `tp-bench gpu --style=`, the F3 panel. The
+  presets and palettes have English names (`none`, `comic`, `pixel`, `pixel8`, `engraving`, `painting`; `ink`, `sepia`, `earth`),
+  the oracle's too. Left: the outlines' shimmer far away in foliage (the oracle's own open point).
 - Water: wakes and hulls **since Session 9** (`WaterPassGpu::set_wakes`, `hull_foot`); splashes (a body falling in, rain on the
   ground) and fountains' jets not drawn.
 - Lightning: flashes and bolts **since Session 9**. Left: the light of a ground strike within 400 m (the oracle's point flash:
@@ -108,8 +107,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
 - **Model actors**: `actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face), seats and
   `swap`, fades between clips, the far actors posed one step in four, a model actor's ragdoll and cuts; tools and rays do not
   hit their parts (no body: the oracle picks through each object's voxels). The game's walkers stand until it moves them.
-- **Floating bodies sink**: `PhysicsEngine::apply_buoyancy` exists and nothing calls it (the oracle's `floatPoints`, applied by
-  `PhysicsWorld.step`): `test-mer`'s barque goes to the sea floor, so its wake and its hull's cut-out show only while it falls in.
+- **Floating bodies float since Session 10** (`float_points`, `water_level_at`, the oracle's waves). Left: the water of pockets
+  under the rock and the oracle's basins in `water_level_at` (a body in a flooded cave or a basin lake does not float there).
 - **Water**: lakes as filled columns, not the oracle's basins (implicit volume, outlets, overflow); the GPU particle water
   (PBF) and the volume model (`FlowLayer`) not ported.
 - **The world's weather**: still a preset model (rain into the water, snow lying as matter, melting); the scene's weather is
@@ -766,3 +765,44 @@ explosion and thunder; splashes and fountains' jets; the blades over a crater (t
 
 **Verification Gate:** `cargo test --workspace --release` **95/95** (new: lightning and hull footprints against the oracle, the French preset names read as the English ones),
 `cargo check --workspace --all-targets` 0 warnings.
+
+### Session 10 — 30/11/2026 : English Names Without Aliases, Buoyancy, Cel Shading and Pixel Art
+
+**Asked by Yohan:** both next steps (buoyancy; cel shading and pixel art), and no French alias: every name English in the port,
+the oracle adapted.
+
+**English names (oracle `ee11fad`, port `b997bdb`):** the oracle's `STYLE_PRESETS`, `PALETTES`, `WEATHER_PRESETS` and
+`PRECIP_LEVELS` renamed to English, with its application's Style menu, the game's Image and Weather panels, Snowxel's `hameau`
+(`"style": "none"`) and its tests (its `tsc`, its style, weather and scene tests 42/42, the examples' types); noted in its journal
+(Session 110) and `AGENTS.md`. The port reads English only (`english_style_name`, `english_weather_name` removed; a test that a
+French name no longer resolves). Content ids in scene data (a ship's sail entry `voile`, a place `neige`, the actors `marcheur`)
+are data, not engine names: left as they are. The port's `AGENTS.md` says it: no French alias, rename the oracle too.
+
+**Buoyancy (`795338c`):** `VoxelWorld::float_points` (the oracle's `floatPoints`: a body's columns sampled, 256 at most, each closed
+from its bottom to its top, the part under the water at its place), `water_level_at` (the sea where its map reaches and the ground
+is under its level, else the shallow water), applied before each physics step through `PhysicsEngine::apply_buoyancy`, which
+nothing called. The sea's waves are now the oracle's (`tp_physics::sea_wave`, `wave_phases`: twelve waves, the shore's swell,
+the weather's wind and gain, `Weather::sea_at_point` for a front's swell), against its goldens (`dump_waves.mjs`), replacing a
+three-sine stand-in. `test-mer`'s barque, measured as the oracle's `water-bench --scenes=flottaison` measures it (5 to 20 s):
+draft 12.3 cm (the oracle 12.6), least freeboard 21.3 cm (22.7), greatest heel 24.3° (31.4°), 43.3 kg (the same). Its hull's
+cut-out and wake now show as it floats.
+
+**Cel shading:** the port's lighting shader is the oracle's variant with port edits, so the cel-shading variant is the oracle's own
+difference between its variant (`rayShader(11, true, …)`, found by search: bits 2014298247 and high 31) and the same with
+`LIT_TOON`, applied to the port's file (7 changes: bands on the sun, sky, torches and bounce, a hard highlight, a rim, the
+shadow's tint; uniform `T` at group 1 binding 3) into `ray_phase42_toon.wgsl`; a second lighting pipeline used when `cel > 0`,
+its uniform filled as the oracle's `toonGpu`. `test-chateau`: rays 0.94 ms against 0.92.
+
+**Pixel art:** `post_pixel.wgsl` is the oracle's `postShaderOf(POST_PIXEL)` (the port's `post_default.wgsl` is its variant 0 to the
+byte); the rays traced at the canvas over `pixel_size`, rounded up, without jitter, TAA, reconstruction or anti-aliasing; the post
+uniform extended (`pix`, `crop`, the palette in OKLab and sRGB, as `renderer.ts:pixelPost`). `test-chateau` at 1280×720: `pixel`
+rays 0.16 ms at 320×180, `pixel8` (the earth palette, dithered) post 0.22 ms, `engraving` (ink and paper, 8×8 Bayer) at 640×360.
+The F3 panel offers the six presets.
+
+**Measured:** gates after the changes: `charge` PASS (half 21.7×, full 16.5×, p99 1.3 and 1.7 ms), `collapse` PASS (p99 3.7 ms,
+max 4.0), `crash`, `water` PASS.
+
+**Left from these:** water in pockets and basins for floating bodies; the outlines' shimmer in far foliage.
+
+**Verification Gate:** `cargo test --workspace --release` **97/97** (new: the sea's waves against the oracle, the barque floating as
+in the oracle, the presets' English names), `cargo check --workspace --all-targets` 0 warnings.

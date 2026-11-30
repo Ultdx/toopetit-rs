@@ -2989,6 +2989,7 @@ dependencies = [
  "rayon",
  "rustc-hash 2.1.3",
  "serde",
+ "serde_json",
  "slotmap",
  "thiserror 2.0.21",
  "tp-math",

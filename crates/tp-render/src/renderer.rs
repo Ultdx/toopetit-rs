@@ -395,6 +395,10 @@ pub struct VoxelRenderer {
     ray_layout: wgpu::BindGroupLayout,
     view_tile_layout: wgpu::BindGroupLayout,
     ray_view_layout: wgpu::BindGroupLayout,
+    /// The lighting pass with cel shading (phase 36.2, `LIT_TOON`), and its uniform (`T`: share, bands, edge; highlight, rim;
+    /// the shadow's tint).
+    ray_toon_pipe: wgpu::RenderPipeline,
+    toon_buf: wgpu::Buffer,
     view_tile_pipe: wgpu::ComputePipeline,
     view_tile_smooth_pipe: wgpu::ComputePipeline,
     ray_pipe: wgpu::RenderPipeline,
@@ -448,6 +452,13 @@ impl VoxelRenderer {
             &view_tile_layout,
         )?;
         let ray_pipe = build_ray_pipe(device, &mut shaders, &ray_layout, &ray_view_layout)?;
+        let ray_toon_pipe = build_ray_pipe_of(device, &mut shaders, &ray_layout, &ray_view_layout, "ray_phase42_toon")?;
+        let toon_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tp-toon-u"),
+            size: 48,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         let atlas = BrickAtlas::new(device);
         let tree_lod = RenderTreeLod::new(device);
@@ -535,6 +546,8 @@ impl VoxelRenderer {
             ray_layout,
             view_tile_layout,
             ray_view_layout,
+            ray_toon_pipe,
+            toon_buf,
             view_tile_pipe,
             view_tile_smooth_pipe,
             ray_pipe,
@@ -946,6 +959,10 @@ impl VoxelRenderer {
                     build_ray_pipe(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout)
                         .map(|p| self.ray_pipe = p)
                 }
+                "ray_phase42_toon" => {
+                    build_ray_pipe_of(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout, "ray_phase42_toon")
+                        .map(|p| self.ray_toon_pipe = p)
+                }
                 "sun_map_far" | "sky_grid" | "bounce" | "normals" | "surface_fit" | "beam" | "volume" => {
                     self.lighting
                         .reload_shader(device, &mut self.shaders, &self.ray_layout, name)
@@ -1068,13 +1085,19 @@ impl VoxelRenderer {
         let queue = &ctx.queue;
         let w = width.max(1);
         let h = height.max(1);
-        let taa_on = self.options.post.aa_mode == AaMode::Taa;
+        // (pixel art, phase 36.3: the rays traced at the canvas's pixels over `pixel_size`, rounded up, without the jitter, the TAA,
+        // the reconstruction nor any anti-aliasing; its own final pass shows the middle of their blocks)
+        let pixel = self.options.style.pixel_size >= 1 && self.options.view_mode < 3;
+        let taa_on = self.options.post.aa_mode == AaMode::Taa && !pixel;
         let scale = if taa_on && self.options.view_mode < 3 && self.options.post.reconstruct {
             self.options.post.reconstruct_scale.clamp(0.5, 1.0)
         } else {
             1.0
         };
-        let (tw, th) = if scale < 0.995 {
+        let (tw, th) = if pixel {
+            let n = self.options.style.pixel_size.max(1);
+            (w.div_ceil(n).max(1), h.div_ceil(n).max(1))
+        } else if scale < 0.995 {
             (
                 ((w as f32 * scale).round() as u32).clamp(64, w),
                 ((h as f32 * scale).round() as u32).clamp(64, h),
@@ -1516,6 +1539,28 @@ impl VoxelRenderer {
             } else {
                 &self.surfaces.tiles_none_buf
             };
+            // (cel shading, phase 36.2: its share, the sun's bands, the sky's, half a band's edge; the highlight, the rim; the
+            // shadow's tint: `renderer.ts:toonGpu`)
+            let st = &self.options.style;
+            let toon = st.cel > 0.0 && self.options.view_mode < 3;
+            if toon {
+                let t = st.cel_shadow_tint;
+                let u: [f32; 12] = [
+                    st.cel as f32,
+                    st.cel_bands as f32,
+                    st.cel_ambient as f32,
+                    (st.cel_soft.max(1e-3) * 0.5) as f32,
+                    st.cel_spec as f32,
+                    st.cel_rim as f32,
+                    0.0,
+                    0.0,
+                    t[0] as f32,
+                    t[1] as f32,
+                    t[2] as f32,
+                    0.0,
+                ];
+                queue.write_buffer(&self.toon_buf, 0, bytemuck::cast_slice(&u));
+            }
             let ray_bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("tp-ray-bg1"),
                 layout: &self.ray_view_layout,
@@ -1523,6 +1568,7 @@ impl VoxelRenderer {
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.view_a.create_view(&Default::default())) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.view_b.create_view(&Default::default())) },
                     wgpu::BindGroupEntry { binding: 2, resource: self.lighting.sun_fade_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: self.toon_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 4, resource: self.layers_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 6, resource: self.lighting.sun_world_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: sv_buf.as_entire_binding() },
@@ -1559,7 +1605,7 @@ impl VoxelRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rp.set_pipeline(&self.ray_pipe);
+            rp.set_pipeline(if toon { &self.ray_toon_pipe } else { &self.ray_pipe });
             rp.set_bind_group(0, &ray_group_main, &[]);
             rp.set_bind_group(1, &ray_bg1, &[]);
             rp.draw(0..3, 0..1);
@@ -1773,7 +1819,11 @@ impl VoxelRenderer {
             );
         }
 
-        // Pass 10: Post-processing chain (TAA/SMAA/FXAA -> exposure -> bloom -> tonemap/sRGB).
+        // Pass 10: Post-processing chain (TAA/SMAA/FXAA -> exposure -> bloom -> tonemap/sRGB); pixel art: no anti-aliasing.
+        let mut post_settings = self.options.post.clone();
+        if pixel {
+            post_settings.aa_mode = AaMode::None;
+        }
         self.post.shock_now = time_s as f64;
         self.post.encode_post_chain(
             device,
@@ -1791,8 +1841,9 @@ impl VoxelRenderer {
             fov,
             w,
             h,
-            &self.options.post,
-            (self.options.style.paint > 0.0 && self.options.view_mode < 3).then_some((&mut self.paint, &self.options.style)),
+            &post_settings,
+            (self.options.style.paint > 0.0 && self.options.view_mode < 3 && !pixel).then_some((&mut self.paint, &self.options.style)),
+            pixel.then_some(&self.options.style),
             &mut self.timer,
         );
 
@@ -1999,6 +2050,7 @@ fn create_ray_view_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 count: None,
             },
             buf(2, wgpu::BufferBindingType::Uniform),
+            buf(3, wgpu::BufferBindingType::Uniform),
             buf(4, wgpu::BufferBindingType::Uniform),
             buf(6, wgpu::BufferBindingType::Uniform),
             buf(7, wgpu::BufferBindingType::Storage { read_only: true }),
@@ -2036,7 +2088,18 @@ fn build_ray_pipe(
     ray_layout: &wgpu::BindGroupLayout,
     ray_view_layout: &wgpu::BindGroupLayout,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
-    let module = shaders.load(device, "ray_phase42")?;
+    build_ray_pipe_of(device, shaders, ray_layout, ray_view_layout, "ray_phase42")
+}
+
+/// The lighting pass of a variant of its shader (`ray_phase42`, or `ray_phase42_toon`: the oracle's `LIT_TOON`, phase 36.2).
+fn build_ray_pipe_of(
+    device: &wgpu::Device,
+    shaders: &mut ShaderLibrary,
+    ray_layout: &wgpu::BindGroupLayout,
+    ray_view_layout: &wgpu::BindGroupLayout,
+    name: &str,
+) -> Result<wgpu::RenderPipeline, RenderError> {
+    let module = shaders.load(device, name)?;
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("tp-ray-pl"),
         bind_group_layouts: &[Some(ray_layout), Some(ray_view_layout)],
