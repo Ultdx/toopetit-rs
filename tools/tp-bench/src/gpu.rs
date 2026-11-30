@@ -234,6 +234,8 @@ pub fn run(args: &[String]) -> ExitCode {
             cam.pitch = p;
         }
         let mut splashes = Splashes::new(0);
+        // (where the dig, blast or fire was: the water there printed after the frames)
+        let mut edit_at: Option<glam::DVec3> = None;
         let mut world = (sim_s > 0.0 || dig_r.is_some() || blast_r.is_some() || fire_r.is_some()).then(|| {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
@@ -246,6 +248,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 let fwd = glam::DVec3::from_array(cam.forward());
                 match w.raycast(eye, fwd, 300.0) {
                     Some(hit) => {
+                        edit_at = Some(hit.point);
                         if let Some(r) = dig_r {
                             w.apply_command(tp_world::Command::Dig { center: hit.point, radius_m: r, material: None });
                             for _ in 1..digs {
@@ -446,6 +449,22 @@ pub fn run(args: &[String]) -> ExitCode {
                     break;
                 }
             }
+        }
+        if let (Some(p), Some(w)) = (edit_at, world.as_ref()) {
+            // (the water over the edit and around it, after the frames: its ground as the water reads it, its depth)
+            let c = w.water.config.cell;
+            let (x, z) = w.water.world_to_col(p.x, p.z);
+            let mut line = String::new();
+            for dx in [-4, -2, 0, 2, 4] {
+                let t = w.water.tiles.get(&((x + dx).div_euclid(16), z.div_euclid(16)));
+                let i = ((x + dx).rem_euclid(16) + 16 * z.rem_euclid(16)) as usize;
+                if let Some(t) = t {
+                    line += &format!(" [{:+} ground {:.2} m, water {:.2} m]", dx, t.ground[i] * c, t.depth[i] * c);
+                } else {
+                    line += &format!(" [{dx:+} no tile]");
+                }
+            }
+            println!("  Water at the edit ({:.2}, {:.2}), columns along x:{line}", p.x, p.z);
         }
         // (a debug probe: the terrain tree's leaves along a ray, --probe=x,y,z,dx,dy,dz)
         if let Some(v) = flag_value(args, "probe").map(|s| s.split(',').filter_map(|x| x.parse::<f64>().ok()).collect::<Vec<_>>()) {

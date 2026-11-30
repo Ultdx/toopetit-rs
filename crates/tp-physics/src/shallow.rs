@@ -52,7 +52,7 @@ pub struct WaterTile {
     pub flux: [[f64; 4]; 256],
     /// Fluid age since leaving source (seconds) for cooling Bingham lava.
     pub age: Option<[f64; 256]>,
-    /// Fixed-depth water sources `(col_idx -> target_depth_cells)`.
+    /// Sources: columns kept at a water level without end `(col_idx -> level, cells)` (`shallow.ts:source`).
     pub sources: FxHashMap<usize, f64>,
     /// Volumetric flow rates `(col_idx -> rate_cells3_per_s; f64::NEG_INFINITY = drain hole)`.
     pub flows: FxHashMap<usize, f64>,
@@ -149,12 +149,15 @@ pub struct WaterStats {
     pub steps: u64,
     pub tiles_updated: u64,
     pub substeps: u64,
+    /// What went into the sea (out of it: negative), cells (`stats.sea`).
+    pub sea_cells: f64,
 }
 
 /// Tile-based 2.5D shallow water & lava solver.
 pub struct ShallowWater {
     pub config: ShallowConfig,
-    pub tiles: FxHashMap<(i32, i32), WaterTile>,
+    /// (boxed: a step takes its tiles out of the map and puts them back, 14 KB each)
+    pub tiles: FxHashMap<(i32, i32), Box<WaterTile>>,
     pub active: FxHashSet<(i32, i32)>,
     pub changed: FxHashSet<(i32, i32)>,
     pub sea_level_cells: Option<f64>,
@@ -165,6 +168,8 @@ pub struct ShallowWater {
     pub stats: WaterStats,
     /// Rotating start into the sorted active tiles when more than the step's budget are awake.
     cursor: usize,
+    /// The deepest water updated at the last step (cells): the substeps of the next (`shallow.ts:deepest`).
+    deepest: f64,
 }
 
 impl ShallowWater {
@@ -179,6 +184,7 @@ impl ShallowWater {
             pockets: Vec::new(),
             stats: WaterStats::default(),
             cursor: 0,
+            deepest: 1.0,
         }
     }
 
@@ -221,20 +227,110 @@ impl ShallowWater {
                     t.depth[i] = (self.sea_level_cells.unwrap_or(0.0) - t.ground[i]).max(0.0);
                 }
             }
-            self.tiles.insert((tx, tz), t);
+            self.tiles.insert((tx, tz), Box::new(t));
         }
         self.tiles.get_mut(&(tx, tz)).unwrap()
     }
 
-    /// Wake the tile containing `(x, z)` and its 4 cardinal neighbors.
+    /// Wake the tile of column `(x, z)` and the 8 around it (`shallow.ts:wake`): those not made yet are made by the next step.
     pub fn wake_col(&mut self, x: i32, z: i32) {
         let tx = x.div_euclid(TILE_SIDE);
         let tz = z.div_euclid(TILE_SIDE);
-        for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
-            if self.tiles.contains_key(&(tx + dx, tz + dz)) || (dx == 0 && dz == 0) {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
                 self.active.insert((tx + dx, tz + dz));
             }
         }
+    }
+
+    /// The ground of column `(x, z)` changed (an edit): read again, its tile drawn again and woken (`shallow.ts:forget`); dug under
+    /// the sea's level, the sea's when no sea map says where the sea is (with one, an edit never changes it: a pit dug inland stays
+    /// dry, a channel dug from the shore fills through the columns). Nothing where no tile is.
+    pub fn forget<G>(&mut self, x: i32, z: i32, ground_fn: &mut G)
+    where
+        G: FnMut(i32, i32) -> f64,
+    {
+        let key = (x.div_euclid(TILE_SIDE), z.div_euclid(TILE_SIDE));
+        let level = self.sea_level_cells;
+        let mapped = self.sea_map.is_some();
+        let Some(t) = self.tiles.get_mut(&key) else {
+            return;
+        };
+        let i = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
+        t.ground[i] = ground_fn(x, z);
+        if let (Some(sea), false) = (level, mapped) {
+            if t.ground[i] < sea {
+                t.sea[i] = true;
+            } else if t.sea[i] {
+                t.sea[i] = false;
+                t.depth[i] = 0.0;
+            }
+        }
+        self.changed.insert(key);
+        self.wake_col(x, z);
+    }
+
+    /// The columns of a world box `[lo, hi]` read again in the tiles there are (`water-thread.ts:forget`: the ground pressed by a
+    /// trace, or under an edit).
+    pub fn forget_box<G>(&mut self, lo: DVec3, hi: DVec3, ground_fn: &mut G)
+    where
+        G: FnMut(i32, i32) -> f64,
+    {
+        let (x0, z0) = self.world_to_col(lo.x, lo.z);
+        let (x1, z1) = self.world_to_col(hi.x, hi.z);
+        for tz in z0.div_euclid(TILE_SIDE)..=z1.div_euclid(TILE_SIDE) {
+            for tx in x0.div_euclid(TILE_SIDE)..=x1.div_euclid(TILE_SIDE) {
+                if !self.tiles.contains_key(&(tx, tz)) {
+                    continue;
+                }
+                for z in z0.max(tz * TILE_SIDE)..=z1.min(tz * TILE_SIDE + 15) {
+                    for x in x0.max(tx * TILE_SIDE)..=x1.min(tx * TILE_SIDE + 15) {
+                        self.forget(x, z, ground_fn);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The matter of a world box `[lo, hi]` changed (a dig, a blast, matter laid): its columns read again, its tiles woken and made
+    /// where there were none (`water-thread.ts:step`'s edits: a crater dug on the shore where no tile was fills from the water).
+    pub fn edit<G>(&mut self, lo: DVec3, hi: DVec3, ground_fn: &mut G)
+    where
+        G: FnMut(i32, i32) -> f64,
+    {
+        self.forget_box(lo, hi, ground_fn);
+        let (x0, z0) = self.world_to_col(lo.x, lo.z);
+        let (x1, z1) = self.world_to_col(hi.x, hi.z);
+        let mut z = z0;
+        while z <= z1 + 15 {
+            let mut x = x0;
+            while x <= x1 + 15 {
+                self.wake_col(x.min(x1), z.min(z1));
+                x += TILE_SIDE;
+            }
+            z += TILE_SIDE;
+        }
+    }
+
+    /// A source in columns (`shallow.ts:source`): column `(x, z)` kept at water level `level` (cells) without end.
+    pub fn source_level<G>(&mut self, x: i32, z: i32, level: f64, ground_fn: &mut G)
+    where
+        G: FnMut(i32, i32) -> f64,
+    {
+        let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
+        self.ensure_tile(x.div_euclid(TILE_SIDE), z.div_euclid(TILE_SIDE), ground_fn).sources.insert(idx, level);
+        self.wake_col(x, z);
+    }
+
+    /// A flow in columns (`shallow.ts:flow`): column `(x, z)` given `rate` cells³ a second, or drained of as much (negative; minus
+    /// infinity: all its water, a hole).
+    pub fn flow_cells<G>(&mut self, x: i32, z: i32, rate: f64, ground_fn: &mut G)
+    where
+        G: FnMut(i32, i32) -> f64,
+    {
+        let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
+        self.ensure_tile(x.div_euclid(TILE_SIDE), z.div_euclid(TILE_SIDE), ground_fn).flows.insert(idx, rate);
+        self.wake_col(x, z);
     }
 
     /// Pour `volume_m3` cubic metres of fluid at world coordinates `(wx, wz)`.
@@ -270,8 +366,10 @@ impl ShallowWater {
         let tx = x.div_euclid(TILE_SIDE);
         let tz = z.div_euclid(TILE_SIDE);
         let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
+        // (kept at a level, the ground's there and the depth over it: `water-thread.ts:command`)
         let tile = self.ensure_tile(tx, tz, ground_fn);
-        tile.sources.insert(idx, depth_cells.max(0.1));
+        let level = tile.ground[idx] + depth_cells.max(0.1);
+        tile.sources.insert(idx, level);
         self.wake_col(x, z);
     }
 
@@ -359,28 +457,10 @@ impl ShallowWater {
         }
     }
 
-    /// Refresh ground heights for edited terrain columns overlapping world box `[lo, hi]`.
-    pub fn refresh_ground<G>(&mut self, lo: DVec3, hi: DVec3, ground_fn: &mut G)
-    where
-        G: FnMut(i32, i32) -> f64,
-    {
-        let (x0, z0) = self.world_to_col(lo.x, lo.z);
-        let (x1, z1) = self.world_to_col(hi.x, hi.z);
-        for z in z0..=z1 {
-            for x in x0..=x1 {
-                let tx = x.div_euclid(TILE_SIDE);
-                let tz = z.div_euclid(TILE_SIDE);
-                if let Some(tile) = self.tiles.get_mut(&(tx, tz)) {
-                    let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
-                    tile.ground[idx] = ground_fn(x, z);
-                    self.changed.insert((tx, tz));
-                    self.active.insert((tx, tz));
-                }
-            }
-        }
-    }
-
-    /// Advance all active shallow-water tiles by `dt` seconds (conserving mass exactly).
+    /// One step of `dt` s over the active tiles and their 4 neighbours (`shallow.ts:step`): at most `tile_budget` active tiles (the
+    /// rest at the next steps, a window that turns), in substeps short enough for the fastest wave (√(g h) cells / s, a third of a
+    /// cell per substep, 16 at most). Sources and flows before each substep, the sources again at the end; a tile stays awake while
+    /// its levels move (`CALM` a second) or water still flows through it (`FLOWING`, invariant #9); an asleep tile keeps no flux.
     pub fn step<G>(&mut self, dt: f64, tile_budget: usize, ground_fn: &mut G)
     where
         G: FnMut(i32, i32) -> f64,
@@ -390,269 +470,282 @@ impl ShallowWater {
         }
         self.stats.steps += 1;
 
-        // (all awake tiles in a stable order; over the budget, a window that turns from step to step: `take` of the
-        // hash set gave the same tiles every step and starved the rest of a long river)
-        let mut work_keys: Vec<(i32, i32)> = self.active.iter().copied().collect();
-        work_keys.sort_unstable();
-        if work_keys.len() > tile_budget {
-            let n = work_keys.len();
+        // (all awake tiles in a stable order; over the budget, a window that turns from step to step: the same tiles every step
+        // starved the rest of a long river; the others stay awake for the next steps, as the oracle's `all.slice(budget)`)
+        let mut all: Vec<(i32, i32)> = self.active.iter().copied().collect();
+        all.sort_unstable();
+        let work: Vec<(i32, i32)> = if all.len() > tile_budget {
+            let n = all.len();
             let start = self.cursor % n;
-            work_keys = (0..tile_budget).map(|k| work_keys[(start + k) % n]).collect();
-            work_keys.sort_unstable();
             self.cursor = (start + tile_budget) % n;
-        }
+            (0..tile_budget).map(|k| all[(start + k) % n]).collect()
+        } else {
+            all.clone()
+        };
+        let work_set: FxHashSet<(i32, i32)> = work.iter().copied().collect();
+        self.active = all.into_iter().filter(|k| !work_set.contains(k)).collect();
 
-        // Ensure all active tiles + their 4 neighbor tiles exist before computing fluxes.
-        let mut ensure_set: FxHashSet<(i32, i32)> = FxHashSet::default();
-        for &(tx, tz) in &work_keys {
-            ensure_set.insert((tx, tz));
-            ensure_set.insert((tx + 1, tz));
-            ensure_set.insert((tx - 1, tz));
-            ensure_set.insert((tx, tz + 1));
-            ensure_set.insert((tx, tz - 1));
+        // (the active tiles and their 4 neighbours: water leaving a tile always enters one updated with it, never lost; their
+        // neighbours made for the edges, their water read)
+        let mut keys: Vec<(i32, i32)> = Vec::with_capacity(work.len() * 3);
+        let mut index: FxHashMap<(i32, i32), usize> = FxHashMap::default();
+        for &(tx, tz) in &work {
+            for k in [(tx, tz), (tx + 1, tz), (tx - 1, tz), (tx, tz + 1), (tx, tz - 1)] {
+                if let std::collections::hash_map::Entry::Vacant(e) = index.entry(k) {
+                    e.insert(keys.len());
+                    keys.push(k);
+                }
+            }
         }
-        for (tx, tz) in ensure_set {
+        let updated = keys.len();
+        for j in 0..updated {
+            let (tx, tz) = keys[j];
+            for k in [(tx + 1, tz), (tx - 1, tz), (tx, tz + 1), (tx, tz - 1)] {
+                if let std::collections::hash_map::Entry::Vacant(e) = index.entry(k) {
+                    e.insert(keys.len());
+                    keys.push(k);
+                }
+            }
+        }
+        // (the tiles taken out of the map for the step, by index: a tile and its neighbours read together)
+        let mut slab: Vec<Box<WaterTile>> = Vec::with_capacity(keys.len());
+        for &(tx, tz) in &keys {
             self.ensure_tile(tx, tz, ground_fn);
+            slab.push(self.tiles.remove(&(tx, tz)).unwrap());
         }
+        let near: Vec<[usize; 4]> = keys[..updated]
+            .iter()
+            .map(|&(tx, tz)| [index[&(tx + 1, tz)], index[&(tx - 1, tz)], index[&(tx, tz + 1)], index[&(tx, tz - 1)]])
+            .collect();
 
-        // Compute CFL-safe substeps based on maximum active depth.
-        let mut max_depth = 1.0f64;
-        for &k in &work_keys {
-            if let Some(t) = self.tiles.get(&k) {
-                for &d in &t.depth {
-                    if d > max_depth {
-                        max_depth = d;
-                    }
+        // (the deepest water of the tiles this step updates, the sea's columns aside, and the deepest of the last step)
+        let mut most = 1.0f64;
+        for t in &slab[..updated] {
+            for i in 0..256 {
+                if t.depth[i] > most && !t.sea[i] {
+                    most = t.depth[i];
                 }
             }
         }
-        let c_wave = (G * max_depth * self.config.cell).sqrt();
-        let cfl_sub = ((c_wave * dt) / (0.35 * self.config.cell)).ceil().clamp(1.0, 8.0) as usize;
-        let sub_dt = dt / (cfl_sub as f64);
-        let g_cells = G / self.config.cell;
-        let film = self.config.film;
-        let still = self.config.still;
-        let bingham = self.config.bingham;
-        let cool = self.config.cool;
+        let g = G / self.config.cell;
+        let n = ((dt * (g * most.max(self.deepest)).sqrt()) / 0.33).ceil().clamp(1.0, 16.0) as usize;
+        let h = dt / n as f64;
+        let keep = (-self.config.damping * h).exp();
+        let (cell, still, film) = (self.config.cell, self.config.still, self.config.film);
+        let mk = h * 9.81 * self.config.manning * self.config.manning * cell;
+        let (bingham, cool) = (self.config.bingham, self.config.cool);
+        let sea_level = self.sea_level_cells.unwrap_or(0.0);
+        let mut moved = vec![0.0f64; updated];
+        let mut peak = vec![0.0f64; updated];
+        let mut deepest = 0.0f64;
+        let stats = &mut self.stats;
 
-        let mut max_delta_per_tile: FxHashMap<(i32, i32), f64> = FxHashMap::default();
-        let mut max_flux_per_tile: FxHashMap<(i32, i32), f64> = FxHashMap::default();
-        let mut wake_extra: Vec<(i32, i32)> = Vec::new();
-
-        for _sub in 0..cfl_sub {
-            self.stats.substeps += 1;
-
-            // 1. Apply sources & drains.
-            for &k in &work_keys {
-                let tile = self.tiles.get_mut(&k).unwrap();
-                for (&idx, &target) in &tile.sources {
-                    if tile.depth[idx] < target {
-                        let add = target - tile.depth[idx];
-                        tile.depth[idx] = target;
-                        if let Some(ref mut age) = tile.age {
-                            age[idx] = 0.0;
+        // Sources: their columns back to their level (before each substep, and at the end); flows over a substep (given, or taken up
+        // to what the column holds); the sea's columns at its level.
+        let pour = |slab: &mut [Box<WaterTile>], stats: &mut WaterStats, flowing: bool| {
+            for t in slab[..updated].iter_mut() {
+                if flowing {
+                    for (&i, &rate) in &t.flows {
+                        if t.sea[i] {
+                            continue;
                         }
-                        self.stats.amount_cells += add;
-                        self.stats.poured_cells += add;
+                        if rate > 0.0 {
+                            stats.poured_cells += rate * h;
+                            t.depth[i] += rate * h;
+                            stats.amount_cells += rate * h;
+                            continue;
+                        }
+                        let v = t.depth[i].min(-rate * h);
+                        if !(v > 0.0) {
+                            continue;
+                        }
+                        stats.drained_cells += v;
+                        t.depth[i] -= v;
+                        stats.amount_cells -= v;
                     }
                 }
-                for (&idx, &rate) in &tile.flows {
-                    if rate.is_infinite() && rate < 0.0 {
-                        let drained = tile.depth[idx];
-                        tile.depth[idx] = 0.0;
-                        self.stats.amount_cells -= drained;
-                        self.stats.drained_cells += drained;
-                    } else if rate > 0.0 {
-                        let add = rate * sub_dt;
-                        tile.depth[idx] += add;
-                        if let Some(ref mut age) = tile.age {
-                            age[idx] = 0.0;
-                        }
-                        self.stats.amount_cells += add;
-                        self.stats.poured_cells += add;
-                    } else if rate < 0.0 {
-                        let take = (-rate * sub_dt).min(tile.depth[idx]);
-                        tile.depth[idx] -= take;
-                        self.stats.amount_cells -= take;
-                        self.stats.drained_cells += take;
+                for (&i, &level) in &t.sources {
+                    let d = (level - t.ground[i]).max(0.0);
+                    if d > t.depth[i] {
+                        stats.poured_cells += d - t.depth[i];
+                        stats.amount_cells += d - t.depth[i];
+                        t.depth[i] = d;
+                    }
+                    if let Some(ref mut age) = t.age {
+                        age[i] = 0.0;
+                    }
+                }
+                for i in 0..256 {
+                    if t.sea[i] {
+                        t.depth[i] = (sea_level - t.ground[i]).max(0.0);
                     }
                 }
             }
+        };
 
-            // 2. Snapshot surfaces `(ground + depth)` and compute virtual-pipe outflows.
-            let mut next_fluxes: Vec<((i32, i32), [[f64; 4]; 256])> = Vec::with_capacity(work_keys.len());
-            for &k in &work_keys {
-                let t = &self.tiles[&k];
-                let t_px = &self.tiles[&(k.0 + 1, k.1)];
-                let t_nx = &self.tiles[&(k.0 - 1, k.1)];
-                let t_pz = &self.tiles[&(k.0, k.1 + 1)];
-                let t_nz = &self.tiles[&(k.0, k.1 - 1)];
-
-                let mut nf = [[0.0f64; 4]; 256];
-                let damp = (-self.config.damping * sub_dt).exp();
-                let mk = sub_dt * G * self.config.manning * self.config.manning * self.config.cell;
-
+        let mut nf = [[0.0f64; 4]; 256];
+        let mut change = [0.0f64; 256];
+        let mut come = [0.0f64; 256];
+        let mut infl = [0.0f64; 256];
+        for _ in 0..n {
+            stats.substeps += 1;
+            pour(&mut slab, stats, true);
+            // Fluxes: accelerated by the levels' difference, damped, scaled to the water a column has above its film.
+            for j in 0..updated {
+                let t = &slab[j];
+                // (a tile with no outflow and no water over its film keeps all its flux at 0: skipped)
+                if !t.flowing && !t.depth.iter().any(|&d| d > film) {
+                    continue;
+                }
+                let [px, mx, pz, mz] = near[j].map(|k| &slab[k]);
+                let mut flowing = false;
                 for i in 0..256 {
                     let d = t.depth[i];
                     if d <= film {
+                        nf[i] = [0.0; 4];
                         continue;
                     }
-                    let lx = i & 15;
-                    let lz = i >> 4;
-                    let h = t.ground[i] + d;
-                    let age_val = t.age.as_ref().map_or(0.0, |a| a[i]);
-                    // (a Bingham fluid: its dead band by its depth and its age, at most 4 cells, `shallow.ts:698`)
-                    let dead_band = if bingham > 0.0 {
-                        let mult = if cool > 0.0 { (age_val / cool).min(6.0).exp() } else { 1.0 };
-                        (bingham * mult / d).min(4.0)
+                    let (x, z) = (i & 15, i >> 4);
+                    let level = t.ground[i] + d;
+                    // (Manning, implicit: q / (1 + h g n² |v| / R^(4/3)), R the depth in metres)
+                    let dm = d * cell;
+                    let rough = if mk > 0.0 && d > 0.0 { mk / (d * dm * dm.cbrt()) } else { 0.0 };
+                    // (a Bingham fluid: its dead band by its depth and its age, at most 4 cells)
+                    let band = if bingham > 0.0 {
+                        let age = t.age.as_ref().map_or(1.0, |a| (a[i] / cool).min(6.0).exp());
+                        ((bingham * age) / d).min(4.0)
                     } else {
                         still
                     };
-                    // (Manning, implicit, `shallow.ts:684`: q / (1 + h g n² cell q / (d R^(4/3))), R the depth in metres;
-                    // without the cell over the depth the friction was d / cell times too strong: a river crawled)
-                    let dm = d * self.config.cell;
-                    let rough = if mk > 0.0 { mk / (d * dm * dm.cbrt()) } else { 0.0 };
-
-                    let nb_h = [
-                        if lx < 15 { t.ground[i + 1] + t.depth[i + 1] } else { t_px.ground[16 * lz] + t_px.depth[16 * lz] },
-                        if lx > 0 { t.ground[i - 1] + t.depth[i - 1] } else { t_nx.ground[15 + 16 * lz] + t_nx.depth[15 + 16 * lz] },
-                        if lz < 15 { t.ground[i + 16] + t.depth[i + 16] } else { t_pz.ground[lx] + t_pz.depth[lx] },
-                        if lz > 0 { t.ground[i - 16] + t.depth[i - 16] } else { t_nz.ground[lx + 240] + t_nz.depth[lx + 240] },
+                    let nb = [
+                        if x < 15 { t.ground[i + 1] + t.depth[i + 1] } else { px.ground[i - 15] + px.depth[i - 15] },
+                        if x > 0 { t.ground[i - 1] + t.depth[i - 1] } else { mx.ground[i + 15] + mx.depth[i + 15] },
+                        if z < 15 { t.ground[i + 16] + t.depth[i + 16] } else { pz.ground[i - 240] + pz.depth[i - 240] },
+                        if z > 0 { t.ground[i - 16] + t.depth[i - 16] } else { mz.ground[i + 240] + mz.depth[i + 240] },
                     ];
-
-                    let mut out_sum = 0.0;
-                    for dir in 0..4 {
-                        // (a pipe as wide as the water in the column giving it; the dead zone taken off the difference
-                        // either way: pushed downhill, braked uphill, `shallow.ts:707`)
-                        let dl = h - nb_h[dir];
-                        let push = if dl > dead_band {
-                            dl - dead_band
-                        } else if dl < -dead_band {
-                            dl + dead_band
+                    let mut out = 0.0;
+                    for a in 0..4 {
+                        // (the dead zone taken off the difference either way: pushed downhill, braked uphill)
+                        let dl = level - nb[a];
+                        let push = if dl > band {
+                            h * g * (dl - band) * d
+                        } else if dl < -band {
+                            h * g * (dl + band) * d
                         } else {
                             0.0
                         };
-                        let q0 = (t.flux[i][dir] * damp + sub_dt * g_cells * push * d).max(0.0);
-                        let f = if rough > 0.0 { q0 / (1.0 + rough * q0) } else { q0 };
-                        nf[i][dir] = f;
-                        out_sum += f;
+                        let q0 = (t.flux[i][a] * keep + push).max(0.0);
+                        let q = if rough != 0.0 { q0 / (1.0 + rough * q0) } else { q0 };
+                        nf[i][a] = q;
+                        out += q;
                     }
-                    // Scale outgoing fluxes so column never drains below `film`.
-                    let avail = (d - film).max(0.0);
-                    if out_sum * sub_dt > avail && out_sum > 1e-12 {
-                        let scale = avail / (out_sum * sub_dt);
-                        for dir in 0..4 {
-                            nf[i][dir] *= scale;
+                    let spare = d - film;
+                    if out > 0.0 {
+                        let k = if spare <= 0.0 { 0.0 } else { (spare / (out * h)).min(1.0) };
+                        if k < 1.0 {
+                            for a in 0..4 {
+                                nf[i][a] *= k;
+                            }
+                        }
+                        if k > 0.0 {
+                            flowing = true;
+                        }
+                        if out * k > peak[j] {
+                            peak[j] = out * k;
                         }
                     }
                 }
-                next_fluxes.push((k, nf));
+                let t = &mut slab[j];
+                t.flux = nf;
+                t.flowing = flowing;
             }
-
-            for (k, nf) in next_fluxes {
-                self.tiles.get_mut(&k).unwrap().flux = nf;
-            }
-
-            // 3. Apply fluxes symmetrically (exact mass conservation across tile seams!).
-            let mut deltas: FxHashMap<(i32, i32), [f64; 256]> = FxHashMap::default();
-            for &k in &work_keys {
-                let t = &self.tiles[&k];
-                let mut t_max_flux = 0.0f64;
+            // Depths: what comes in from the neighbours less what goes out (a neighbour tile at rest has no outflow).
+            for j in 0..updated {
+                let t = &slab[j];
+                let [px, mx, pz, mz] = near[j].map(|k| &slab[k]);
+                if !t.flowing && !px.flowing && !mx.flowing && !pz.flowing && !mz.flowing {
+                    continue;
+                }
+                let edges = !t.flowing;
+                let aged = t.age.is_some();
                 for i in 0..256 {
-                    let f = t.flux[i];
-                    let out_total = f[0] + f[1] + f[2] + f[3];
-                    if out_total <= 0.0 {
+                    change[i] = 0.0;
+                    let (x, z) = (i & 15, i >> 4);
+                    if edges && x > 0 && x < 15 && z > 0 && z < 15 {
                         continue;
                     }
-                    t_max_flux = t_max_flux.max(out_total);
-                    let lx = i & 15;
-                    let lz = i >> 4;
-                    deltas.entry(k).or_insert([0.0; 256])[i] -= out_total * sub_dt;
-
-                    // +X
-                    if f[0] > 0.0 {
-                        let (nk, ni) = if lx < 15 { (k, i + 1) } else { ((k.0 + 1, k.1), 16 * lz) };
-                        deltas.entry(nk).or_insert([0.0; 256])[ni] += f[0] * sub_dt;
-                        if lx == 15 { wake_extra.push(nk); }
-                    }
-                    // -X
-                    if f[1] > 0.0 {
-                        let (nk, ni) = if lx > 0 { (k, i - 1) } else { ((k.0 - 1, k.1), 15 + 16 * lz) };
-                        deltas.entry(nk).or_insert([0.0; 256])[ni] += f[1] * sub_dt;
-                        if lx == 0 { wake_extra.push(nk); }
-                    }
-                    // +Z
-                    if f[2] > 0.0 {
-                        let (nk, ni) = if lz < 15 { (k, i + 16) } else { ((k.0, k.1 + 1), lx) };
-                        deltas.entry(nk).or_insert([0.0; 256])[ni] += f[2] * sub_dt;
-                        if lz == 15 { wake_extra.push(nk); }
-                    }
-                    // -Z
-                    if f[3] > 0.0 {
-                        let (nk, ni) = if lz > 0 { (k, i - 16) } else { ((k.0, k.1 - 1), lx + 240) };
-                        deltas.entry(nk).or_insert([0.0; 256])[ni] += f[3] * sub_dt;
-                        if lz == 0 { wake_extra.push(nk); }
+                    let f = &t.flux[i];
+                    let ins = [
+                        if x < 15 { t.flux[i + 1][1] } else { px.flux[i - 15][1] },
+                        if x > 0 { t.flux[i - 1][0] } else { mx.flux[i + 15][0] },
+                        if z < 15 { t.flux[i + 16][3] } else { pz.flux[i - 240][3] },
+                        if z > 0 { t.flux[i - 16][2] } else { mz.flux[i + 240][2] },
+                    ];
+                    let inflow = ins[0] + ins[1] + ins[2] + ins[3];
+                    infl[i] = inflow;
+                    change[i] = h * (inflow - f[0] - f[1] - f[2] - f[3]);
+                    if aged && change[i] != 0.0 {
+                        // (what comes in has the age of where it comes from)
+                        let age = |tile: &WaterTile, k: usize| tile.age.as_ref().map_or(0.0, |a| a[k]);
+                        come[i] = ins[0] * if x < 15 { age(t, i + 1) } else { age(px, i - 15) }
+                            + ins[1] * if x > 0 { age(t, i - 1) } else { age(mx, i + 15) }
+                            + ins[2] * if z < 15 { age(t, i + 16) } else { age(pz, i - 240) }
+                            + ins[3] * if z > 0 { age(t, i - 16) } else { age(mz, i + 240) };
                     }
                 }
-                let mf = max_flux_per_tile.entry(k).or_insert(0.0);
-                *mf = mf.max(t_max_flux);
-            }
-
-            for (k, darr) in deltas {
-                if let Some(tile) = self.tiles.get_mut(&k) {
-                    let mut md = 0.0f64;
-                    for i in 0..256 {
-                        let dv = darr[i];
-                        if dv != 0.0 {
-                            let mut next_d = (tile.depth[i] + dv).max(0.0);
-                            if tile.sea[i] {
-                                // (the sea holds its level, `shallow.ts:659`: what flows in joins it, what flows
-                                // out comes from it; neither counted in the water's amount)
-                                let level = self.sea_level_cells.unwrap_or(0.0);
-                                let held = (level - tile.ground[i]).max(0.0);
-                                if next_d > held {
-                                    self.stats.drained_cells += next_d - held;
-                                } else {
-                                    self.stats.poured_cells += held - next_d;
-                                }
-                                self.stats.amount_cells -= dv;
-                                next_d = held;
-                            } else {
-                                md = md.max(dv.abs());
-                            }
-                            tile.depth[i] = next_d;
-                        }
-                        if let Some(ref mut age) = tile.age {
-                            if tile.depth[i] > film {
-                                age[i] += sub_dt;
-                            }
-                        }
+                let t = &mut slab[j];
+                for i in 0..256 {
+                    let c = change[i];
+                    if c == 0.0 {
+                        continue;
                     }
-                    let entry = max_delta_per_tile.entry(k).or_insert(0.0);
-                    *entry = entry.max(md);
-                    if md > 1e-6 {
-                        self.changed.insert(k);
+                    // (the sea's column: without end, only counted; its level held)
+                    if t.sea[i] {
+                        stats.sea_cells += c;
+                        stats.amount_cells -= c;
+                        moved[j] = moved[j].max(c.abs());
+                        continue;
+                    }
+                    // (a fluid that cools: what stays is older by h, what comes in has the age of where it comes from)
+                    if let Some(ref mut a) = t.age {
+                        let f = t.flux[i];
+                        let out = f[0] + f[1] + f[2] + f[3];
+                        let stays = (t.depth[i] - h * out).max(0.0);
+                        let next = t.depth[i] + c;
+                        a[i] = if next > 0.0 { (a[i] * stays + h * come[i]) / next.max(stays + h * infl[i]) + h } else { 0.0 };
+                    }
+                    t.depth[i] += c;
+                    moved[j] = moved[j].max(c.abs());
+                    if t.depth[i] > deepest {
+                        deepest = t.depth[i];
                     }
                 }
             }
         }
+        pour(&mut slab, stats, false);
+        stats.tiles_updated += updated as u64;
 
-        // 4. Critical Invariant #9: a tile sleeps ONLY when BOTH depth change < CALM * dt AND
-        //    max outflow flux < FLOWING (and has no active sources/flows).
-        for k in work_keys {
-            self.stats.tiles_updated += 1;
-            let md = max_delta_per_tile.get(&k).copied().unwrap_or(0.0);
-            let mf = max_flux_per_tile.get(&k).copied().unwrap_or(0.0);
-            let tile = self.tiles.get_mut(&k).unwrap();
-            let has_io = !tile.sources.is_empty() || !tile.flows.is_empty();
-            tile.flowing = mf >= FLOWING;
-            if !has_io && md < CALM * dt && mf < FLOWING {
-                tile.flux = [[0.0; 4]; 256];
-                self.active.remove(&k);
+        // Tiles still moving stay active (their neighbours updated with them at the next step); any that moved is drawn again.
+        // (a tile through which water still flows stays awake whatever its depths do, invariant #9)
+        for j in 0..updated {
+            let t = &mut slab[j];
+            if moved[j] >= CALM * h || !t.flows.is_empty() || peak[j] >= FLOWING {
+                self.active.insert(keys[j]);
+            }
+            if moved[j] > 0.0 || !t.sources.is_empty() || !t.flows.is_empty() {
+                self.changed.insert(keys[j]);
             }
         }
-        for k in wake_extra {
-            self.active.insert(k);
+        // (an inactive tile keeps no flux: the next time it is updated, its water starts at rest)
+        for j in 0..updated {
+            if !self.active.contains(&keys[j]) {
+                slab[j].flux = [[0.0; 4]; 256];
+                slab[j].flowing = false;
+            }
+        }
+        self.deepest = deepest.max(1.0);
+        for (k, t) in keys.into_iter().zip(slab) {
+            self.tiles.insert(k, t);
         }
     }
 

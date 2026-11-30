@@ -2377,6 +2377,9 @@ impl VoxelWorld {
                 false
             });
         }
+        // (the ground read again where the terrain's matter changed, the water's tiles there woken and made: `water-thread.ts:step`)
+        let edits = self.terrain.take_water_edits();
+        crate::water_edits::apply(&self.terrain, &mut self.water, &mut self.lava, &edits);
         if !self.water.active.is_empty() {
             let terrain = &self.terrain;
             let cell = self.water.config.cell;
@@ -2554,7 +2557,7 @@ impl VoxelWorld {
 /// The ground of a water layer's column `(cx, cz)` in cells: the terrain's surface at the column's centre
 /// (`water-thread.ts:layerSource`: the loaded column's top, else the generator's).
 #[inline]
-fn water_ground(terrain: &TerrainStream, cell: f64, cx: i32, cz: i32) -> f64 {
+pub(crate) fn water_ground(terrain: &TerrainStream, cell: f64, cx: i32, cz: i32) -> f64 {
     terrain.ground_height_m((cx as f64 + 0.5) * cell, (cz as f64 + 0.5) * cell) / cell
 }
 

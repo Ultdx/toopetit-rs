@@ -237,6 +237,8 @@ pub struct TerrainStream {
     pub static_dirty: bool,
     /// The columns loaded, written or gone since the static matter's view last took them ([`Self::take_static_changes`]).
     static_keys: FxHashSet<(i32, i32)>,
+    /// The columns written since the water last read its ground again (`waterEdits`: [`Self::take_water_edits`]).
+    water_keys: FxHashSet<(i32, i32)>,
 }
 
 impl TerrainStream {
@@ -276,6 +278,7 @@ impl TerrainStream {
             unloaded_count: 0,
             static_dirty: true,
             static_keys: FxHashSet::default(),
+            water_keys: FxHashSet::default(),
         }
     }
 
@@ -930,9 +933,25 @@ impl TerrainStream {
     pub fn mark_written(&mut self, key: (i32, i32)) {
         self.dirty_columns.insert(key);
         self.static_keys.insert(key);
+        self.water_keys.insert(key);
         if let Some(col) = self.columns.get_mut(&key) {
             col.note_written();
         }
+    }
+
+    /// The columns written since the last call, as world boxes `(lo, hi)` (metres): where the water and the lava read their ground
+    /// again (the oracle's `waterEdits`, there a box around each edit's point; here the columns every write notes, digs, blasts,
+    /// matter laid, traces pressed).
+    pub fn take_water_edits(&mut self) -> Vec<(DVec3, DVec3)> {
+        let side = COL_SIDE as f64 * VOXEL_SIZE_M;
+        let o = self.origin;
+        self.water_keys
+            .drain()
+            .map(|(cx, cz)| {
+                let lo = DVec3::new(o.x + cx as f64 * side, o.y, o.z + cz as f64 * side);
+                (lo, lo + DVec3::new(side - 1e-6, 0.0, side - 1e-6))
+            })
+            .collect()
     }
 
     /// The bricks of the columns written since the renderer last took them (`TreeLod.editColumns`): their coordinates in the
