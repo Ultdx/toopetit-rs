@@ -984,7 +984,8 @@ matches it). Goldens: 300 launches of the oracle's `throwGrain` (`dump_loose_thr
 (`dump_loose_deposit.mjs`, run on a stub ground of voxels with a block, a pit, a ramp and a wall: 150 grains in a row) laid cell for
 cell, 5 343 cells and 32 grains falling on the same (`8b38f63`: the deposit takes its ground as a `Ground`, its `heapOpen` and spill
 search ported). `blast_loose.rs`: a 0.8 m
-grenade on `test-river` throws 97 872 cells (9.6 % of 1 014 445) in 3 404 grains, all laid within 123 steps, none lost (the oracle's
+grenade on `test-river` throws 97 872 cells (9.6 % of 1 014 445) in 3 404 grains, all laid within 128 steps, none lost, the world's
+step 0.92 ms at the median and 9.7 ms at worst while they fly (the oracle's
 same grenade on `test-crash`: 49 143 of 634 265 in 1 905 grains, 76 steps; the craters are not the same: the port's own bowl, not
 the oracle's `Craters`). A terrain column's ray hit named its column as an object: a third of the cells were thrown away for it.
 Not ported: the berm (only the oracle's crash lays one), the relaxation of what is laid (a grain on a static object goes into it
@@ -1020,9 +1021,10 @@ time of a frame; over the budget a step lighter, under 70 % of it a step back: t
 least, then the tree's LOD scale and fine reach toward the coarsest allowed (8 steps; the oracle lightens its presentation there).
 Set as frame rates, never constants (`FrameBudget`: least 60, aimed 70, the oracle's game's 14 ms), off in the renderer and the
 bench, on in `tp-app`: the image traced at the window's size (was 75 %), LOD 0.5 and 12 m of fine reach at best, down to 67 %, 1.0
-and 3 m; a "Quality & Frame Budget" panel in F3. The frame's time is its GPU time, or the time between frames where that passes the least frame rate's by a tenth
-(`dcc629a`: frames held by the CPU, 22 ms a frame at 6.8 ms of GPU in a flight, left the budget at its best; a screen's own 60 a
-second is not slow), and without timestamp queries. Measured at 1080p flying
+and 3 m; a "Quality & Frame Budget" panel in F3. The frame's time is its GPU time (the oracle's measure; without timestamp queries the time between frames). Counting
+instead the time between frames where it passed the least frame rate's (a frame held by the CPU) was tried and reverted (`f385ad4`):
+flying at 1080p it drove `test-forest` and `test-river` to the coarsest settings within 3 s and held them there, the bench's frames
+as slow as before (30 to 36 ms, waiting for the GPU at each). So a frame rate held by the CPU is not followed: open. Measured at 1080p flying
 `test-forest` and `test-river` 15 s: 6.0 to 12.6 ms of GPU at the best, under the budget, held there (one 5 % step during a warm-up,
 back within 7 s), no hunting. The CPU's part of the finer tree not measured cleanly (the machine was shared).
 
@@ -1042,7 +1044,7 @@ oracle's own shimmer. `docs/reports/2026-11-30-flicker-jumps-before-after.webp`.
 **Bench tools added:** `tp-bench gpu --aa-cycle`, `--budget[=app]`, `--detail=`, `--reach=`, `--dig-walk=n,r[,blast]`, `--loose=`,
 the water at an edit printed.
 
-**Left from these:** Yohan's look at all seven in `tp-app` (the SMAA switch in the window, the budget's panel, the ejecta); his crater
+**Left from these:** a frame rate held by the CPU (the budget follows the GPU's time only); Yohan's look at all seven in `tp-app` (the SMAA switch in the window, the budget's panel, the ejecta); his crater
 (a screenshot or the scene and tool would show what the bench did not); the oracle's shimmer against the port's; the cores' light.
 
 **Verification Gate:** `cargo test --workspace --release` **109/109** on `main`'s fire, splashes, grass, rubble and grains laid on
