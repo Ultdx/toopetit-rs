@@ -170,14 +170,16 @@ pub struct VoxelWorld {
     pub lava_drawn: FxHashSet<(i32, i32)>,
     /// Springs that dry after their `seconds` (`water-thread.ts:spring`): lava or water, column, time they stop.
     springs: Vec<(bool, f64, f64, f64)>,
-    static_objects_dirty: bool,
+    pub(crate) static_objects_dirty: bool,
+    /// The cells of the world's objects the fire burnt to air since its islands were last looked for.
+    fire_removed: Vec<(ObjectId, Vec<IVec3>)>,
     /// Under this height a body has fallen out of the world (2 m under the lowest static matter, kept with it).
     pub kill_y: f64,
     /// The scene's weather as `weather.ts` has it (the sea's wind and swell under its fronts: what a floating body feels).
     pub scene_weather: tp_scene::weather::Weather,
     /// The scene's sea level (m), if it has a sea; whether it has water at all (bodies float only then).
     pub sea_level: Option<f64>,
-    has_water: bool,
+    pub(crate) has_water: bool,
     /// Each body's sampled columns for its buoyancy, by its volume's revision (`VoxelWorld.floatShapes`).
     float_shapes: FxHashMap<ObjectId, FloatShape>,
     spawn_group_seq: u64,
@@ -238,6 +240,7 @@ impl VoxelWorld {
             lava_drawn: FxHashSet::default(),
             springs: Vec::new(),
             static_objects_dirty: true,
+            fire_removed: Vec::new(),
             kill_y: -500.0,
             scene_weather: tp_scene::weather::Weather::from_value(None, 0),
             sea_level: None,
@@ -1051,22 +1054,11 @@ impl VoxelWorld {
                 CommandOutcome::Ok
             }
             Command::Ignite { center, radius_m } => {
-                for (oid, obj) in &self.objects {
-                    self.fire.ignite_object(
-                        oid,
-                        &obj.volume,
-                        obj.position,
-                        obj.rotation,
-                        center,
-                        radius_m,
-                        self.tick,
-                        &self.palette,
-                    );
-                }
+                self.ignite(center, radius_m.clamp(0.02, 8.0));
                 CommandOutcome::Ok
             }
             Command::Douse { center, radius_m } => {
-                self.fire.douse(center, radius_m);
+                self.fire.douse(center, radius_m.clamp(0.02, 32.0));
                 CommandOutcome::Ok
             }
             Command::Push {
@@ -1521,6 +1513,62 @@ impl VoxelWorld {
         }
     }
 
+    /// Sets on fire what burns within `radius` m of `p` (`Fire.ignite` over `VoxelWorld.fireWorld`): the bricks lit.
+    pub fn ignite(&mut self, p: DVec3, radius: f64) -> usize {
+        let mut fire = std::mem::take(&mut self.fire);
+        let palette = self.palette.clone();
+        let lit = fire.ignite(&mut crate::fire_world::WorldFire::new(self), &palette, p, radius);
+        self.fire = fire;
+        lit
+    }
+
+    /// The fire's step (`VoxelWorld.stepFire`): its bricks burn, spread and go out; what they burnt written as an edit.
+    pub fn step_fire(&mut self) {
+        if self.fire.is_empty() {
+            return;
+        }
+        let mut fire = std::mem::take(&mut self.fire);
+        let palette = self.palette.clone();
+        let mut world = crate::fire_world::WorldFire::new(self);
+        let tick = world.w.tick;
+        fire.step(&mut world, &palette, tick);
+        let (written, removed) = (world.written, std::mem::take(&mut world.removed));
+        self.fire = fire;
+        if written {
+            self.static_objects_dirty = true;
+        }
+        // (what it burnt to air is an edit: the matter left beside it is where islands are looked for, in the world's step after it,
+        // as the oracle's `splitDisconnected` after `writeBricks`)
+        self.fire_removed.extend(removed);
+    }
+
+    /// The islands of what the fire burnt to air (`fire_removed`): the matter left beside it, looked for as after a dig.
+    fn fire_islands(&mut self) {
+        let removed = std::mem::take(&mut self.fire_removed);
+        if !removed.is_empty() {
+            let mut damaged = Vec::with_capacity(removed.len());
+            for (id, gone) in removed {
+                let Some(o) = self.objects.get(id) else { continue };
+                let v = &o.volume;
+                let mut seen: FxHashSet<IVec3> = FxHashSet::default();
+                for c in gone {
+                    for d in [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z] {
+                        let n = c + d;
+                        if n.cmpge(IVec3::ZERO).all() && n.cmplt(v.dims).all() && v.get(n.x, n.y, n.z) != 0 {
+                            seen.insert(n);
+                        }
+                    }
+                }
+                if !seen.is_empty() {
+                    damaged.push((id, seen.into_iter().collect::<Vec<_>>()));
+                }
+            }
+            if !damaged.is_empty() {
+                self.evaluate_damaged_structures(&damaged);
+            }
+        }
+    }
+
     pub fn explode(
         &mut self,
         center: DVec3,
@@ -1535,6 +1583,10 @@ impl VoxelWorld {
             radius_m,
             ..Default::default()
         };
+        // (its fire first, on what is there before its crater: `voxel-world.ts:explode`)
+        if ignite {
+            report.bricks_ignited = self.ignite(center, (radius_m * 1.25).clamp(0.02, 8.0));
+        }
 
         // 1. Carve persistent irregular bowl crater into terrain columns, grown first under its floor.
         // (the bowl's widest radius: its rim's noise reaches 1.27 times its radius)
@@ -1762,21 +1814,6 @@ impl VoxelWorld {
             self.physics.apply_impulse_at_point(h, at, j);
         }
 
-        // 5. Optional blast fire ignition.
-        if ignite {
-            for (oid, obj) in &self.objects {
-                report.bricks_ignited += self.fire.ignite_object(
-                    oid,
-                    &obj.volume,
-                    obj.position,
-                    obj.rotation,
-                    center,
-                    radius_m * 1.25,
-                    self.tick,
-                    &self.palette,
-                );
-            }
-        }
 
         self.stats.last_blast_ms = t0.elapsed().as_secs_f64() * 1000.0;
         self.stats.total_blasts += 1;
@@ -1935,7 +1972,8 @@ impl VoxelWorld {
         // several steps or none)
         let raised = self.tick - 1;
         self.dust_queue.extend(self.dust_clouds.drain(..).map(|e| (e, raised)));
-        self.steam_queue.extend(self.fire.steam_events.drain(..).map(|p| (p, raised)));
+        let steam = self.fire.take_steam();
+        self.steam_queue.extend(steam.chunks_exact(3).map(|p| (Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), raised)));
         if self.dust_queue.len() > 256 {
             let extra = self.dust_queue.len() - 256;
             self.dust_queue.drain(0..extra);
@@ -1978,32 +2016,8 @@ impl VoxelWorld {
             self.water
                 .rain_on((rain_here * 0.004 * dt) / self.water.config.cell);
         }
-        if !self.fire.is_empty() {
-            let weather = &self.weather;
-            let water = &self.water;
-            let mut vol_refs: FxHashMap<ObjectId, (DVec3, DQuat, &mut SparseVolume)> =
-                FxHashMap::default();
-            for (oid, obj) in self.objects.iter_mut() {
-                if self.fire.bricks.keys().any(|(o, _)| *o == oid) {
-                    let p = obj.position;
-                    let r = obj.rotation;
-                    let v = obj.volume_mut();
-                    vol_refs.insert(oid, (p, r, v));
-                }
-            }
-            let damaged = self.fire.step_volumes(
-                self.tick,
-                &self.palette,
-                &mut vol_refs,
-                |x, z| weather.rain_at(x, z),
-                |x, z| weather.wind_at(x, z),
-                |pt| water.depth_m_at(pt.x, pt.z) > 0.03,
-            );
-            drop(vol_refs);
-            if !damaged.is_empty() {
-                self.static_objects_dirty = true;
-            }
-        }
+        self.step_fire();
+        self.fire_islands();
 
         // 4. Kinematic machines (`kinematics.ts`).
         if !self.machines.drives.is_empty() || !self.machines.rigid.is_empty() {
@@ -2374,7 +2388,8 @@ impl VoxelWorld {
         let mut dust: Vec<(DustCloudEvent, f64)> = self.dust_queue.drain(..).map(|(e, t)| (e, at(t))).collect();
         dust.extend(self.dust_clouds.drain(..).map(|e| (e, at(now))));
         let mut steam: Vec<(Vec3, f64)> = self.steam_queue.drain(..).map(|(p, t)| (p, at(t))).collect();
-        steam.extend(self.fire.steam_events.drain(..).map(|p| (p, at(now))));
+        let left = self.fire.take_steam();
+        steam.extend(left.chunks_exact(3).map(|p| (Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), at(now))));
         (dust, steam)
     }
 
@@ -2441,7 +2456,7 @@ impl VoxelWorld {
             dust_clouds: self.dust_clouds.clone(),
             water_tiles,
             debris_segments: self.particle_segments(),
-            steam_events: self.fire.steam_events.clone(),
+            steam_events: self.fire.steam.chunks_exact(3).map(|p| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32)).collect(),
         }
     }
 }

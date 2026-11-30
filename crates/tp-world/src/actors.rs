@@ -104,7 +104,9 @@ impl<'a> WalkerQueries for StaticWalkerQueries<'a> {
 
     fn sweep_clear(&mut self, w: &WalkerState, axis: usize, d: f64) -> bool {
         let (lo, hi) = sweep_box(w, axis, d);
-        !self.cursor.select(lo, hi)
+        // (`StaticMatter.clear`, as the oracle's `sweepClear`: its candidates widened back after, or the ground rays that follow
+        // read only those over the step: a walker on a static floor fell through it)
+        self.cursor.clear(lo, hi)
     }
 
     fn ray(&mut self, origin: DVec3, dir: DVec3, length: f64, include_statics: bool) -> Option<f64> {

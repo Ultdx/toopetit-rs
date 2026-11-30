@@ -30,7 +30,7 @@ pub use crash::{
     CAMPBELL_STIFFNESS, CrushResult, PloughResult, break_reach, campbell_crush_depth,
     crush_volume_plastic, plough_furrow_in_volume, tear_volume,
 };
-pub use fire::{BurningBrick, Fire, FireConfig, FireStats, FlameEmitter};
+pub use fire::{Burning, Fire, FireConfig, FireRef, FireStats, FireWorld, FlameEmitter};
 pub use floating_origin::{FloatingOrigin, SHIFT_STEP, SHIFT_THRESHOLD};
 pub use fracture::{
     CHUNK_BOUNCE, CHUNK_CELLS, CHUNK_FREE_TICKS, CHUNK_SLIDES, CHUNK_STEP, CORE_KEY,

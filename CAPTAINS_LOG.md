@@ -81,8 +81,9 @@ blades, lightning, the wakes and hulls, outlines and painting)
   `DebrisField::spawn` ported from `debris-field.ts`). Left: a fractured object's spall (the port's shots are projectile bodies,
   not the oracle's `modify-volume` blade with `spall`), a check of the particles' light against the oracle (specks facing away
   from a low sun read dark: the sky term of the grids, 0.3 to 0.5 by the crater).
-- Flames, smoke, steam, dust: **drawn since 30/11** (`effects.rs`; a blast's dust in its matter's colour since Session 9). Left:
-  the port's fire spreads over a whole table in a second (its `fire.rs`, a Phase 3 rewrite never compared with `fire.ts`).
+- Flames, smoke, steam, dust: **drawn since 30/11** (`effects.rs`; a blast's dust in its matter's colour since Session 9).
+  ~~The port's fire spreads over a whole table in a second~~: **the oracle's fire since Session 13** (`fire.rs` line for line,
+  `fire_world.rs`, golden `fire_oracle.rs`).
 - Shock wave and camera shake: **since 30/11** (`post.rs:shock_rings`, `tp-app`).
 - The grass blades of `grass: true`: **drawn since Session 9** (`blades.rs`). Their height map reads the generated relief (the
   oracle reads the loaded column, craters included): no blade is seen over a fresh crater, but none is grown in it either.
@@ -112,7 +113,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
 - **Water**: lakes as filled columns, not the oracle's basins (implicit volume, outlets, overflow); the GPU particle water
   (PBF) and the volume model (`FlowLayer`) not ported.
 - **The world's weather**: still a preset model (rain into the water, snow lying as matter, melting); the scene's weather is
-  `weather.ts`, its clouds and precipitation drawn.
+  `weather.ts`, its clouds and precipitation drawn. The fire reads `weather.ts` (its rain and wind, as the oracle's): a weather
+  preset set in `tp-app` (a storm) does not put out a fire until the presets drive `weather.ts`.
 - **Columns**: shallow columns for vehicles (`SHALLOW_FAR`), unloading 4 s outside the focus' square (the port: only past the
   2,048 cap), craters carved by bricks in worker threads; grains, prints and furrows over a column's top still clipped.
 - **The walker against static objects**: 7 cm from the oracle's (test-models' walker into the statue).
@@ -124,8 +126,8 @@ rest made static matter), the knock's spin bound (`knockSpin`), terrain islands 
 **Ported in Phase 3 and never compared with the oracle** (each module compared since was a simplification of it)
 - Vehicle crashes (`crash.rs`: dent, plastic, plough, tear, berm; 367 lines against ~2,000 in the oracle), sand and grains
   (`granular.rs`, 693 against 2,153), prints and ruts (`imprint.rs`, 500 against 1,031), vehicles (`vehicles.rs`, 790 against
-  ~2,175), fracture, structure, fire, soft bodies, islands. Their gates (`crash`, `collapse`, `charge`, `water`) are the port's
-  own bounds, not the oracle's results.
+  ~2,175), fracture, structure, soft bodies, islands. Their gates (`crash`, `collapse`, `load`, `water`) are the port's own
+  bounds, not the oracle's results. ~~Fire~~: compared since Session 13.
 
 **Performance to chase**
 - `demo-load`: its first 2 simulated seconds take ~14 s of wall time (with or without Erika's walkers); a steady frame's
@@ -862,3 +864,34 @@ with the oracle what was ported early).
 **Names:** the bench `tp-bench charge` is `tp-bench load` (`load.rs`); the two names the engine makes itself, in both engines
 (oracle `5accab5`): a model's inside palette entry `<model>-interior`, the part group of a model without bones `all`. Goldens dumped
 again (`human`, `statue`, `test-models-resolved`, the FBX models). `cargo test --workspace --release` 97/97.
+
+**Fire (`physics/fire.ts`):** the port's `fire.rs`, a Phase 3 rewrite that spread over a whole table in a second, is now the
+oracle's line for line: its bricks on fire in the order they caught (a map kept in order), its list remade when the set changes and
+its cursor, its budgets (6 bricks, 8,000 cells a step, 4,096 bricks), its 14 neighbours of a brick read once, the chance of each with
+the rain and the wind (`Weather::wind`, the oracle's `weather.wind`, added to `weather.rs`), its cells burnt by phases in their order
+(`CELL_ORDER`), what is left of them (`rest`), steam where it goes out. What it reads of the world is `fire_world.rs`
+(`VoxelWorld.fireWorld`): the terrain's columns near a point, then the world's static objects by their bounds; the rain and the wind
+of the scene's `weather.ts`; the water over a point. `ignite` and `douse` clamp their radius as the oracle's commands (0.02 to 8 m,
+0.02 to 32 m); a blast lights before its crater, as the oracle's. Golden `tools/oracle/dump_fire.mjs`: a table, two crates side by
+side, a cloth block, a stone floor, one case with wind, one with rain; every 20 steps the bricks on fire in their order (object, key,
+when lit, phases burnt), the stats and the steam, at the end each object's bricks: **the same at each frame, 1,800 and 1,200 steps**
+(`fire_oracle.rs`). What it burns to air is an edit: the matter beside it is looked for islands in the world's step after the
+fire's, as after a dig (`fire_islands`, `evaluate_damaged_structures`), the oracle's `writeBricks` then `splitDisconnected`: a stone
+cap on a cloth post falls to the floor once the post has burnt, none of its stone lost (test `what_burns_away_drops_what_it_held`).
+The last phases of a brick leave scattered cells, each cluster a piece of its own (the oracle makes those under 64 cells rubble
+grains: the fragments' budget, not ported). Not the same: the order of the terrain's columns near a point
+(the grid's, not the order they loaded in: no golden has a terrain on fire), and the water over a point reads `water_level_at`
+without the point's height (the oracle passes it for its pockets, not ported).
+
+**A scene without a terrain has no columns:** the port gave such a scene (`lab`, `test-machines`, `test-materials`, the fire's
+golden) a flat ground of grass columns under its objects, which the oracle has not: the fire's golden lit 16 bricks of them. Gone
+(`terrain_stream.rs:missing_around`). Under them was a fault of the rest watchdog (`run_rest_watchdog`): it put a calm body to sleep
+while another body of its Rapier island still moved, and Rapier 0.36 goes on integrating such a body with its contacts left out:
+the lab's pot, put to sleep beside its swaying plant, fell through the 4 cm floor after a blast (the columns under the floor had
+held it). A body is put to sleep only when nothing of its island still moves (`blast_fragments.rs` passes again, 61 bodies and
+pieces at rest). And `test-models`' walker fell through its concrete slab: its wall test (`sweep_clear`) narrowed the static
+candidates to the box over its step and never widened them back, its ground rays then read nothing; it is the oracle's
+`StaticMatter.clear` now (`model_actors.rs` passes again). `cargo test --workspace --release` 98/98. Gates: `load` PASS
+(half 20.5×, full 14.5×, p99 1.3 and 1.8 ms), `collapse` PASS (p99 3.0 ms; the same with the watchdog's old rule, measured in
+alternation), `crash`, `water`, `gen-parity`, GPU PASS (a first run during another build read `load` and `collapse` 4 to 30 times
+slower: measure gates on a quiet machine).

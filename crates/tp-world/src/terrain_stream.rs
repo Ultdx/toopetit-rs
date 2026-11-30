@@ -500,6 +500,10 @@ impl TerrainStream {
         let (fcx, fcz) = self.col_coords(focus.x, focus.z);
         let r = self.active_radius_cols;
         let mut missing: Vec<(i32, i32, i32)> = Vec::new();
+        // (a scene without a terrain has no columns, as the oracle's: its ground is its objects)
+        if self.job_ro.is_none() {
+            return (fcx, fcz, missing);
+        }
         for dz in -r..=r {
             for dx in -r..=r {
                 let d2 = dx * dx + dz * dz;

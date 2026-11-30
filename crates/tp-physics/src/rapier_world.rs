@@ -930,6 +930,17 @@ impl PhysicsEngine {
         // jointed body put to sleep alone, 0.36's do not, and an arm's links slept one by one while the others moved them,
         // a jolt every 2 s)
         let ready_set: FxHashSet<RigidBodyHandle> = ready.iter().copied().collect();
+        // (nor while another body of its Rapier island still moves, one it touches: 0.36 keeps such an island awake and goes on
+        // integrating a body put to sleep in it, with its contacts left out; the lab's pot, put to sleep beside a plant still
+        // swaying, fell through the floor)
+        let mut restless: FxHashSet<u32> = FxHashSet::default();
+        for (x, rb) in self.bodies.iter() {
+            if rb.is_dynamic() && rb.is_enabled() && !rb.is_sleeping() && !ready_set.contains(&x) {
+                if let Some(id) = self.islands.persistent_island_of(&self.bodies, x) {
+                    restless.insert(id);
+                }
+            }
+        }
         let mut done: FxHashSet<RigidBodyHandle> = FxHashSet::default();
         for &h in &ready {
             if !done.insert(h) {
@@ -937,7 +948,7 @@ impl PhysicsEngine {
             }
             let mut component = vec![h];
             let mut stack = vec![h];
-            let mut calm = true;
+            let mut calm = self.islands.persistent_island_of(&self.bodies, h).is_none_or(|id| !restless.contains(&id));
             while let Some(x) = stack.pop() {
                 for (b1, b2, _, _) in self.impulse_joints.attached_joints(x) {
                     let other = if b1 == x { b2 } else { b1 };

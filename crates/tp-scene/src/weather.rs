@@ -771,6 +771,21 @@ impl Weather {
         }
         out
     }
+
+    /// The wind (x, z, m/s) at a point and time, the fronts over it (`weather.ts:wind`): its prevailing speed and direction there, the
+    /// gusts' waves along and across it.
+    pub fn wind(&mut self, x: f64, z: f64, t: f64) -> [f64; 2] {
+        use tp_math::{js_cos, js_sin};
+        // (the phases first: their table reads other times)
+        let p = self.gust_phases(t);
+        let s = self.state_at(x, z, t);
+        let g = self.gusts;
+        let along = 1.0 + s.gust * 0.5 * (js_sin(g[0][0] * x + g[0][1] * z + p[0]) + js_sin(g[1][0] * x + g[1][1] * z + p[1]));
+        let across = s.gust * 0.25 * (js_sin(g[2][0] * x + g[2][1] * z + p[2]) + js_sin(g[3][0] * x + g[3][1] * z + p[3]));
+        let c = js_cos(s.wind_dir) * s.wind;
+        let n = js_sin(s.wind_dir) * s.wind;
+        [c * along - n * across, n * along + c * across]
+    }
 }
 
 /// A flash (`weather.ts:Strike`): its time (s), point, whether it reaches the ground, the size of its explosion there, a number for

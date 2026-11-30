@@ -1,0 +1,242 @@
+{
+ "format": "voxel-scene/1",
+ "name": "Fire golden",
+ "seed": 7,
+ "prefabs": {
+  "table": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     120,
+     76,
+     70
+    ]
+   },
+   "root": {
+    "op": "union",
+    "material": "wood",
+    "children": [
+     {
+      "op": "difference",
+      "base": {
+       "op": "box",
+       "size": [
+        120,
+        4,
+        70
+       ],
+       "transform": {
+        "position": [
+         0,
+         72,
+         0
+        ]
+       }
+      },
+      "subtract": [
+       {
+        "op": "box",
+        "size": [
+         40,
+         1,
+         2
+        ],
+        "transform": {
+         "position": [
+          40,
+          72,
+          0
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "op": "box",
+      "size": [
+       110,
+       10,
+       2
+      ],
+      "transform": {
+       "position": [
+        5,
+        62,
+        3
+       ]
+      }
+     },
+     {
+      "op": "box",
+      "size": [
+       110,
+       10,
+       2
+      ],
+      "transform": {
+       "position": [
+        5,
+        62,
+        65
+       ]
+      }
+     },
+     {
+      "op": "repeat",
+      "count": [
+       2,
+       1,
+       2
+      ],
+      "step": [
+       104,
+       0,
+       54
+      ],
+      "child": {
+       "op": "union",
+       "children": [
+        {
+         "op": "cylinder",
+         "radius": 3,
+         "height": 72,
+         "transform": {
+          "position": [
+           8,
+           0,
+           8
+          ]
+         }
+        },
+        {
+         "op": "cylinder",
+         "radius": 3.6,
+         "height": 6,
+         "transform": {
+          "position": [
+           8,
+           30,
+           8
+          ]
+         }
+        }
+       ]
+      }
+     },
+     {
+      "op": "box",
+      "size": [
+       104,
+       3,
+       3
+      ],
+      "transform": {
+       "position": [
+        8,
+        18,
+        33
+       ]
+      }
+     }
+    ]
+   }
+  }
+ },
+ "environment": {
+  "weather": {
+   "wind": 4,
+   "windDir": 0.6
+  }
+ },
+ "objects": [
+  {
+   "id": "floor",
+   "mode": "STATIC",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "stone",
+   "dims": [
+    400,
+    10,
+    400
+   ],
+   "position": [
+    -2,
+    -0.1,
+    -2
+   ]
+  },
+  {
+   "id": "table",
+   "mode": "STATIC",
+   "prefab": "table",
+   "material": "wood",
+   "position": [
+    -0.6,
+    0,
+    -0.4
+   ]
+  },
+  {
+   "id": "crate-a",
+   "mode": "STATIC",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "wood",
+   "dims": [
+    48,
+    40,
+    48
+   ],
+   "position": [
+    0.4,
+    0,
+    0
+   ]
+  },
+  {
+   "id": "crate-b",
+   "mode": "STATIC",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "wood",
+   "dims": [
+    48,
+    40,
+    48
+   ],
+   "position": [
+    0.88,
+    0,
+    0
+   ]
+  },
+  {
+   "id": "cloth",
+   "mode": "STATIC",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "cloth",
+   "dims": [
+    32,
+    16,
+    32
+   ],
+   "position": [
+    0.4,
+    0.4,
+    0
+   ]
+  }
+ ]
+}
