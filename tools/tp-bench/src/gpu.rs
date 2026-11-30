@@ -174,6 +174,24 @@ pub fn run(args: &[String]) -> ExitCode {
         renderer.options.post.reconstruct = sc < 0.995;
         renderer.options.post.reconstruct_scale = sc.clamp(0.5, 1.0);
     }
+    // (`--detail=s`, `--reach=m`: the tree's LOD scale and fine reach; `--budget`: the application's frame budget, `tp-app`'s
+    // quality (`--budget=app`: also its resolution 100 %, LOD 0.5, 12 m), its state printed every second of frames)
+    if let Some(s) = flag_value(args, "detail").and_then(|s| s.parse().ok()) {
+        renderer.options.detail_scale = s;
+    }
+    if let Some(m) = flag_value(args, "reach").and_then(|s| s.parse().ok()) {
+        renderer.options.detail_reach_m = m;
+    }
+    let budget = args.iter().any(|a| a == "--budget" || a.starts_with("--budget="));
+    if budget {
+        renderer.options.budget = tp_render::FrameBudget::app();
+        if flag_value(args, "budget") == Some("app") {
+            renderer.options.post.reconstruct = true;
+            renderer.options.post.reconstruct_scale = 1.0;
+            renderer.options.detail_scale = 0.5;
+            renderer.options.detail_reach_m = 12.0;
+        }
+    }
 
     // (`--aa-cycle`: the anti-aliasing changed at every frame, TAA, SMAA, FXAA, none and back, as the F3 panel's buttons do)
     let aa_cycle = args.iter().any(|a| a == "--aa-cycle");
@@ -367,6 +385,21 @@ pub fn run(args: &[String]) -> ExitCode {
                     cpu_sub_sum += stats.cpu_submit_ms;
                     total_gen_nodes += stats.generated_nodes;
                     gen_since += stats.generated_nodes;
+                    if budget && (f + 1) % 60 == 0 {
+                        println!(
+                            "  budget f{:>5} | GPU {:>6.2} ms | resolution {:>3.0}% ({}x{}) | LOD scale {:.2} | reach {:>4.1} m | nodes {:>7} | atlas {} layers P {:.2}",
+                            f + 1,
+                            stats.timings.total_gpu_ms,
+                            stats.budget_resolution * 100.0,
+                            stats.trace_width,
+                            stats.trace_height,
+                            stats.detail_scale,
+                            stats.detail_reach_m,
+                            stats.tree_nodes,
+                            stats.atlas_layers,
+                            stats.atlas_pressure
+                        );
+                    }
                     if trace_lod && (f + 1) % 60 == 0 {
                         let t = renderer.tree_lod.take_trace();
                         println!(

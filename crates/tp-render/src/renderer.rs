@@ -395,6 +395,7 @@ pub struct VoxelRenderer {
     /// The frame budget's state (`resolutionScale`, the detail's steps) and the GPU time of the last frames measured.
     pub budget: crate::budget::BudgetState,
     last_gpu_ms: f64,
+    last_frame_at: Option<std::time::Instant>,
 
     palette: Palette,
     params: GpuParams,
@@ -575,6 +576,7 @@ impl VoxelRenderer {
             light_idx: 0,
             budget: crate::budget::BudgetState::default(),
             last_gpu_ms: f64::NAN,
+            last_frame_at: None,
             object_tiles_buf,
             object_tiles_cpu: vec![1e30; 64],
             rt_w: 64,
@@ -1927,7 +1929,14 @@ impl VoxelRenderer {
             self.tree_lod.finish_asked_async(device, self.frame);
         }
         let cpu_submit_ms = t_cpu3.elapsed().as_secs_f64() * 1000.0;
-        self.last_gpu_ms = timings.total_gpu_ms;
+        // (without timestamp queries, the time between frames: the budget then follows the frame rate itself)
+        let now = std::time::Instant::now();
+        self.last_gpu_ms = if timings.total_gpu_ms > 0.0 {
+            timings.total_gpu_ms
+        } else {
+            self.last_frame_at.map_or(f64::NAN, |t| (now - t).as_secs_f64() * 1000.0)
+        };
+        self.last_frame_at = Some(now);
 
         self.light_idx = light_write_idx;
         self.frame = self.frame.wrapping_add(1);
