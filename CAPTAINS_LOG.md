@@ -59,6 +59,12 @@ date: strike an item when it lands, with its session.
   map's edge (x = 432 m, 512 m from the sea point), beyond which the sea shader took everything under the level for sea.
 - **Fragments stay in mid-air after an explosion** (29/11). **Fixed (`605c31e`, Session 8)**: the flying chunks' step, the
   blast's knock, the fall height.
+- **Seven issues seen playing `tp-app`** (30/11, Session 14, branch `claude/play-fixes-1341a3`): SMAA's crash **fixed**; a
+  blast's loose matter **ported** (thrown, laid again); water into a dug pit **fixed** (the ground read again, the oracle's step);
+  the frame budget **added** (resolution and detail follow the frame rate, settings in F3); flicker **reduced** (anisotropy, the
+  TAA's movement, the jitter); `test-forest-core`'s cores beside fronds **the oracle's own look** (no change). **Open:** the crater
+  black inside with white blotches was **not reproduced** (two atlas failure paths fixed on the way): a screenshot, or the scene and
+  tool, is needed. All seven to confirm by Yohan in `tp-app`.
 
 **Whole parts not started**
 - **The exploration game (toopetitcraft)**: its rules, inventory, building, weapons, HUD and panels; the cinematics studio;
@@ -78,7 +84,9 @@ blades, lightning, the wakes and hulls, outlines and painting)
   its cubes over the rays' image; fed by `VoxelWorld::particle_segments`: the debris and the grains in flight, in `tp-app` and
   `tp-bench` by `sync_water`). An explosion's crater throws the oracle's `blastParticles` (240 at most, from a reservoir sample of
   the cells it removes, `CellSample`, never a list of them; its free direction `free_direction`, the oracle's `freeDirection`;
-  `DebrisField::spawn` ported from `debris-field.ts`). Left: a fractured object's spall (the port's shots are projectile bodies,
+  `DebrisField::spawn` ported from `debris-field.ts`). With a loose share (`VoxelWorld::blast_loose`, `tp-app` 0.1: the oracle's
+  grenades) its loose matter flies as grains laid again as gravel and soil (Session 14). Left of it: the berm, the relaxation of what
+  is laid (gravel's 38°), a grain landing on an object (lost). Left: a fractured object's spall (the port's shots are projectile bodies,
   not the oracle's `modify-volume` blade with `spall`), a check of the particles' light against the oracle (specks facing away
   from a low sun read dark: the sky term of the grids, 0.3 to 0.5 by the crater).
 - Flames, smoke, steam, dust: **drawn since 30/11** (`effects.rs`; a blast's dust in its matter's colour since Session 9).
@@ -112,7 +120,9 @@ blades, lightning, the wakes and hulls, outlines and painting)
 - **Floating bodies float since Session 10** (`float_points`, `water_level_at`, the oracle's waves). Left: the water of pockets
   under the rock and the oracle's basins in `water_level_at` (a body in a flooded cave or a basin lake does not float there).
 - **Water**: lakes as filled columns, not the oracle's basins (implicit volume, outlets, overflow); the GPU particle water
-  (PBF) and the volume model (`FlowLayer`) not ported.
+  (PBF) and the volume model (`FlowLayer`) not ported. Its step and its edits are the oracle's since Session 14; left: its columns
+  counted from the world's origin, the oracle's from the terrain's (0.75 of a cell apart on `test-river`), infiltration (`soak`)
+  never applied, an edit's box its written columns (the oracle's: the command's point and radius).
 - **The world's weather**: still a preset model (rain into the water, snow lying as matter, melting); the scene's weather is
   `weather.ts`, its clouds and precipitation drawn. The fire reads `weather.ts` (its rain and wind, as the oracle's): a weather
   preset set in `tp-app` (a storm) does not put out a fire until the presets drive `weather.ts`.
@@ -126,9 +136,10 @@ rest made static matter), the knock's spin bound (`knockSpin`), terrain islands 
 
 **Ported in Phase 3 and never compared with the oracle** (each module compared since was a simplification of it)
 - Vehicle crashes (`crash.rs`: dent, plastic, plough, tear, berm; 367 lines against ~2,000 in the oracle), sand and grains
-  (`granular.rs`, 693 against 2,153), prints and ruts (`imprint.rs`, 500 against 1,031), vehicles (`vehicles.rs`, 790 against
-  ~2,175), fracture, structure, soft bodies, islands. Their gates (`crash`, `collapse`, `load`, `water`) are the port's own
-  bounds, not the oracle's results. ~~Fire~~: compared since Session 13.
+  (`granular.rs`, 693 against 2,153; a blast's grains' launch, landing and deposit compared in Session 14, not its relaxation,
+  scatter nor crumble), prints and ruts (`imprint.rs`, 500 against 1,031), vehicles (`vehicles.rs`, 790 against ~2,175),
+  fracture, structure, soft bodies, islands. Their gates (`crash`, `collapse`, `load`, `water`) are the port's own bounds, not
+  the oracle's results. ~~Fire~~: compared since Session 13.
 
 **Performance to chase**
 - `demo-load`: its first 2 simulated seconds take ~14 s of wall time (with or without Erika's walkers); a steady frame's
@@ -915,3 +926,81 @@ top of the loaded column at its centre and that cell's entry (`TerrainStream::co
 `BladesPassGpu::set_ground` with the terrain's edits, in `tp-app` and `tp-bench gpu`), the relief elsewhere: no blade over a crater
 (seen in the bench, a 1.5 m blast and a 0.6 m dig in `test-weather`'s meadow), grass again where its top is grass.
 `cargo test --workspace --release` 100/100.
+
+### Session 14 (branch `claude/play-fixes-1341a3`) — 30/11/2026 : What Yohan Saw Playing `tp-app`
+
+**Reported by Yohan (`tp-app`, seven issues, in his order):** SMAA crashes; a grenade's ejecta make no matter; water does not
+flow into a pit dug in a river bed; a dug crater black inside with white blotches and coarse cells; the load and resolution should
+follow a target frame rate; `test-forest-core`'s dark voxel blobs beside light fronds; some ground foliage flickers. Each compared
+with the oracle, each its commit. Done in a worktree while another session ported the fire on `main` (its files untouched).
+
+**1. SMAA (`c210838`):** reproduced in the bench (`tp-bench gpu --aa=smaa`): wgpu's validation panicked at the frame encoder's
+`finish`, `tp-smaa-edges` bound as the edges pass's side input while that pass wrote it (RESOURCE and COLOR_TARGET in one pass); the
+swapchain semaphore panic Yohan saw was the second one, the surface texture dropped while unwinding. The edges pass reads the weights
+as the oracle's `edgeAA` binds them, SMAA's and FXAA's textures follow the traced image's size. `--aa-cycle` (the mode changed every
+frame, TAA → SMAA → FXAA → none and back) runs clean on `lab` and `test-forest-core`. Not checked in the window itself.
+
+**2. A blast's loose matter (`619723d`):** the oracle's own app's plain "explode" tool passes no `loose` and throws nothing either;
+its thrown charge (0.1), its charges (0.05) and its game's grenades (0.1, 0.15) do. Ported (`loose.rs`): `blastLoose` by column
+(the oracle's columns are bodies, parts 1), `throwGrain`, the flight's landing (falling, not under a roof; else a bounce),
+`deposit`'s heap (5 × 5 columns, the lowest first, 6 cm high at most, the rest falling on or heaped again). `VoxelWorld::blast_loose`
+(0 by default, the oracle's command's; `tp-app` 0.1; `tp-bench gpu --loose=`), `Command::Explode` unchanged (the fire session
+matches it). Golden: 300 launches of the oracle's `throwGrain` (`dump_loose_throw.mjs`) to the bit. `blast_loose.rs`: a 0.8 m
+grenade on `test-river` throws 97 872 cells (9.6 % of 1 014 445) in 3 404 grains, all laid within 123 steps, none lost (the oracle's
+same grenade on `test-crash`: 49 143 of 634 265 in 1 905 grains, 76 steps; the craters are not the same: the port's own bowl, not
+the oracle's `Craters`). A terrain column's ray hit named its column as an object: a third of the cells were thrown away for it.
+Not ported: the berm (only the oracle's crash lays one), the relaxation of what is laid, a grain landing on an object (counted lost).
+
+**3. Water into a dug pit (`e133e5d`):** the port's water read its ground once, when a tile was made: nothing called
+`refresh_ground`. Every terrain write now notes its column for the water (`mark_written` → `take_water_edits`), whose ground is read
+again (`ShallowWater::forget`, `forget_box`) and whose tiles are woken 3 × 3 and made (`edit`, `water_edits.rs`) before the water's
+step. The step itself is now the oracle's: the awake tiles and their 4 neighbours stepped together (sleeping neighbours never poured
+into an awake tile: steps at the tiles' seams), substeps of a third of a cell up to 16, the limiter, sources as levels, sleep when
+the levels move less than `CALM` per substep (invariant 9 kept). Golden `shallow_dig_oracle.rs` (`dump_shallow_dig.mjs`, a channel,
+a pit dug beside it across a tile seam): substeps, tiles updated, awake tiles and wet columns the oracle's exactly at 6 checkpoints,
+depths within 4e-9 cells. `test-river`, a pit at the bank below the first fall: its floor read (11.79 m, was the surface's 12.67),
+0.88 m of water in it after 5 s; `main`'s binary shows the old sheet hanging over it. Tiles are boxed (a step takes them out of
+the map: unboxed, the river's step cost 2.5 times as much). A-B-A-B: river 55.6/53.7 → 59.1/60.4 µs a step, `load` the same.
+
+**4. A crater black inside (`d7a2bec`, not reproduced):** neither a 2.5 m blast, a 9 m shaft (dark at depth, as the oracle: its light
+grid has no floor), 160 digs of 0.28 m one every 6 frames on `test-river` (`--dig-walk`) nor 40 blasts of the app's force on
+`test-forest-core` left a crater black where the sky reaches it. Two port-only failure paths fixed on the way: a node without an
+atlas row was dropped for good (its parent showed its coarse cells: the oracle keeps it waiting), a row's units freed before a
+grow that failed (the row drew another brick's cells). Both need a full atlas. Port-only differences seen and left: the light grids
+stop 20 frames after a reset (`GRID_SETTLE_FRAMES`) and reset only for edit boxes of 2.5 m (fine) and 5 m (coarse); contact AO 32
+jobs a frame (the oracle 256); the eye "outside" under relief + 0.5 m in the oracle, − 1.5 m in the port.
+
+**5. The frame budget (`e98e1c7`, `2d017ce`):** the oracle's `VoxelRenderer.budget` (`tp_render::budget`): twice a second the GPU
+time of a frame; over the budget a step lighter, under 70 % of it a step back: the rays' share of the window by 5 % down to its
+least, then the tree's LOD scale and fine reach toward the coarsest allowed (8 steps; the oracle lightens its presentation there).
+Set as frame rates, never constants (`FrameBudget`: least 60, aimed 70, the oracle's game's 14 ms), off in the renderer and the
+bench, on in `tp-app`: the image traced at the window's size (was 75 %), LOD 0.5 and 12 m of fine reach at best, down to 67 %, 1.0
+and 3 m; a "Quality & Frame Budget" panel in F3. Without timestamp queries the time between frames. Measured at 1080p flying
+`test-forest` and `test-river` 15 s: 6.0 to 12.6 ms of GPU at the best, under the budget, held there (one 5 % step during a warm-up,
+back within 7 s), no hunting. The CPU's part not measured cleanly (the machine was shared).
+
+**6. `test-forest-core`'s cores and fronds (`7dbe978`, no change):** the oracle's same view (its page bench, `--view=under-timber`,
+90 s to settle) shows the same mix: phase 42.6 draws the trees' 1 and 2 cm levels from the core of their crown and puts the fronds
+on it, its log saying so; the port reads the same designs at the same levels. `docs/reports/2026-11-30-forest-core-oracle-vs-port.webp`:
+the oracle, the port at the oracle app's LOD 1 and 3 m, the port at `tp-app`'s new LOD 0.5 and 12 m (which carries the cores
+farther than the oracle's app). Seen, not settled: the port's flat conifer cores read lighter and larger, its bush cores darker.
+
+**7. Flicker (`abd7bc0`):** the tufts' and fronds' shaders, passes and depth are the oracle's; three differences on their way into the
+TAA were not: their atlas samplers without the oracle's anisotropy 4, the TAA counting any 0.1 mm or any turn as moving (0.2 of
+each frame kept instead of 0.1; the oracle: the eye moving more than 2 mm), the jitter over 16 frames (the oracle's max(8, 8 /
+share²)). 12 still frames of the scene's view: pixels jumping by more than 25 in luminance 0.0211 → 0.0151 % a frame at 100 %, 0.0252
+→ 0.0217 % at 75 %. What still jumps: thin flower stalks, middle-distance tufts, bushes' feet, far trunks. Not compared with the
+oracle's own shimmer.
+
+**Bench tools added:** `tp-bench gpu --aa-cycle`, `--budget[=app]`, `--detail=`, `--reach=`, `--dig-walk=n,r[,blast]`, `--loose=`,
+the water at an edit printed.
+
+**Left from these:** Yohan's look at all seven in `tp-app` (the SMAA switch in the window, the budget's panel, the ejecta); his crater
+(a screenshot or the scene and tool would show what the bench did not); the oracle's shimmer against the port's; the cores' light.
+
+**Verification Gate:** `cargo test --workspace --release` **105/105** rebased on `main`'s fire, splashes and grass (102/102 before;
+new: the frame budget's steps, the water after a dig and a
+blast's loose grains' launch against the oracle, a grenade's loose matter laid again and none without a share); `tp-bench shaders`
+56/56, `gen-parity` PASS, the GPU scenes PASS, `crash`, `water` and `load` PASS; `collapse` WARN on this branch and on `main`'s
+binary alike (A-B-A-B with the CPU at 100 % from other work: p99 12.84/12.37 ms on `main`, 12.35/12.40 ms here; p50 6 to 7 ms
+against 0.8 to 1.7 calm).
