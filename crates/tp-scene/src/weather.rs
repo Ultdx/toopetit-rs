@@ -652,6 +652,27 @@ impl Weather {
         }
     }
 
+    /// The same at a point, under the fronts (`weather.ts:seaAtPoint`): a storm's swell comes with it.
+    pub fn sea_at_point(&self, x: f64, z: f64, t: f64) -> SeaWind {
+        let base = self.sea(t);
+        if !self.events.iter().any(|e| e.front.is_some()) {
+            return base;
+        }
+        let wind = self.state(t).wind_dir;
+        let mut gain = base.gain;
+        for e in &self.events {
+            if e.front.is_none() {
+                continue;
+            }
+            let to = e.fields.sea.unwrap_or_else(|| e.fields.wind.map_or(gain, |w| self.gain_of(w)));
+            let w = share(e, t) * front_share(e, x, z, t, wind);
+            if w > 0.0 {
+                gain += (to - gain) * w;
+            }
+        }
+        SeaWind { gain, ..base }
+    }
+
     /// Where the clouds' two layers are at time t (cells of their noise: low x, z, high x, z), modulo their period.
     pub fn cloud_offsets(&mut self, t: f64) -> [f64; 4] {
         let d = self.drift(t);

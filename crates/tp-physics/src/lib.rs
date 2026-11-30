@@ -24,6 +24,7 @@ pub mod structure;
 pub mod vehicles;
 pub mod voxel_contacts;
 pub mod walker;
+pub mod waves;
 
 pub use crash::{
     CAMPBELL_STIFFNESS, CrushResult, PloughResult, break_reach, campbell_crush_depth,
@@ -64,10 +65,11 @@ pub use rapier_world::{
     HALF_SLACK_DEG, HalfTurnJoint, JOLT_STEPS, PhysicsEngine, PhysicsStepStats, RUBBLE_KICK,
     VoxelPhysicsHooks,
 };
+pub use waves::{sea_wave, wave_phases};
 pub use shallow::{
     CALM, FILM, FLOWING, SEA_WIND, STILL, SeaMap, ShallowConfig, ShallowWater, TILE_SIDE,
     WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot, WaterPocket, WaterStats,
-    WaterThread, WaterTile, WaterTileSnapshot, sea_wave, sea_wave_phases,
+    WaterThread, WaterTile, WaterTileSnapshot,
 };
 pub use soft::{SoftBody, SoftNode, SoftSpring};
 pub use static_matter::{

@@ -173,6 +173,13 @@ pub struct VoxelWorld {
     static_objects_dirty: bool,
     /// Under this height a body has fallen out of the world (2 m under the lowest static matter, kept with it).
     pub kill_y: f64,
+    /// The scene's weather as `weather.ts` has it (the sea's wind and swell under its fronts: what a floating body feels).
+    pub scene_weather: tp_scene::weather::Weather,
+    /// The scene's sea level (m), if it has a sea; whether it has water at all (bodies float only then).
+    pub sea_level: Option<f64>,
+    has_water: bool,
+    /// Each body's sampled columns for its buoyancy, by its volume's revision (`VoxelWorld.floatShapes`).
+    float_shapes: FxHashMap<ObjectId, FloatShape>,
     spawn_group_seq: u64,
     next_vehicle_id: u32,
     default_humanoid: Arc<VoxelModel>,
@@ -232,6 +239,10 @@ impl VoxelWorld {
             springs: Vec::new(),
             static_objects_dirty: true,
             kill_y: -500.0,
+            scene_weather: tp_scene::weather::Weather::from_value(None, 0),
+            sea_level: None,
+            has_water: false,
+            float_shapes: FxHashMap::default(),
             spawn_group_seq: 1,
             next_vehicle_id: 1,
             default_humanoid,
@@ -358,9 +369,15 @@ impl VoxelWorld {
     /// The scene's water (`water-thread.ts:setup`): the sea (a reservoir without end at its level, where its map reaches),
     /// springs and drains, the lava, the rivers' beds filled, the lakes (filled columns here, basins in the oracle).
     fn setup_water(&mut self, loaded: &LoadedScene) {
+        self.scene_weather = tp_scene::weather::Weather::from_value(
+            loaded.description.environment.as_ref().and_then(|e| e.weather.as_ref()),
+            loaded.description.seed,
+        );
         let Some(spec) = loaded.description.water.clone() else {
             return;
         };
+        self.has_water = true;
+        self.sea_level = spec.sea.as_ref().map(|s| s.level);
         // (its columns: `water.cell` m of the scene, 8 cm by default; the bed's friction: Manning 0.15)
         self.water = ShallowWater::new(ShallowConfig {
             cell: spec.cell.unwrap_or(0.08),
@@ -730,6 +747,77 @@ impl VoxelWorld {
             }
         }
         if low.is_finite() { low - 2.0 } else { -500.0 }
+    }
+
+    /// The sea's waves at (x, z) (m over its level) at time `t` (s), turned by its shore and by the weather's swell there
+    /// (`VoxelWorld.seaWaveAt`).
+    pub fn sea_wave_at(&self, x: f64, z: f64, t: f64) -> f64 {
+        let shore = self.water.sea_map.as_ref().map_or(f64::INFINITY, |m| m.distance(x, z));
+        let w = self.scene_weather.sea_at_point(x, z, t);
+        tp_physics::sea_wave(x, z, t, shore, Some([w.c, w.s, w.gain]))
+    }
+
+    /// The water's level at a world point (m), waves included, `None` without water there (`VoxelWorld.waterLevelAt`): the sea
+    /// where its map reaches and the ground is under its level (everywhere without a terrain), else the shallow water's
+    /// columns. Not yet: the water of pockets under the rock, the oracle's basins.
+    pub fn water_level_at(&self, x: f64, z: f64) -> Option<f64> {
+        let t = self.tick as f64 / 60.0;
+        if let Some(level) = self.sea_level {
+            let reached = self.water.sea_map.as_ref().is_none_or(|m| m.near(x, z));
+            if reached && (self.terrain.job_ro.is_none() || self.terrain.ground_height_m(x, z) < level) {
+                return Some(level + self.sea_wave_at(x, z, t));
+            }
+        }
+        self.water.surface_m_at(x, z)
+    }
+
+    /// A body's buoyancy (`VoxelWorld.floatPoints`, phase 18): its columns of matter, sampled (256 at most), each closed from its
+    /// bottom to the body's top (a hull's air counts: a boat floats), the part of each under the water at its place (waves
+    /// included). The points (world) and the volumes (m³) under water there; `None` out of the water.
+    pub fn float_points(&mut self, oid: ObjectId) -> Option<Vec<(DVec3, f64)>> {
+        let o = self.objects.get(oid)?;
+        let v = &o.volume;
+        if v.solid_count == 0 || !self.has_water {
+            return None;
+        }
+        let (lo, hi) = o.world_aabb();
+        let level = self.water_level_at((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0)?;
+        if level + 0.3 < lo.y {
+            return None;
+        }
+        if self.float_shapes.get(&oid).is_none_or(|f| f.revision != v.revision) {
+            let shape = float_shape(v);
+            self.float_shapes.insert(oid, shape);
+        }
+        let o = &self.objects[oid];
+        let f = &self.float_shapes[&oid];
+        let time = self.tick as f64 / 60.0;
+        let (cx, cz) = ((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0);
+        // (on the open sea at its centre: the sea's waves at each column, the sea not asked again per column)
+        let open = match (self.sea_level, self.water.sea_map.as_ref()) {
+            (Some(level), Some(m)) => self.terrain.job_ro.is_some() && m.near(cx, cz) && self.terrain.ground_height_m(cx, cz) < level - 0.5,
+            _ => false,
+        };
+        // (the body's frame once: a sample's two ends are its origin plus the rotated local points)
+        let origin = o.position;
+        let ax_x = o.rotation * DVec3::new(0.01, 0.0, 0.0);
+        let ax_y = o.rotation * DVec3::new(0.0, 0.01, 0.0);
+        let ax_z = o.rotation * DVec3::new(0.0, 0.0, 0.01);
+        let mut out = Vec::new();
+        for q in f.samples.chunks_exact(4) {
+            let (x, y0, z, y1) = (q[0], q[1], q[2], q[3]);
+            let a = origin + ax_x * x + ax_y * y0 + ax_z * z;
+            let b = a + ax_y * (y1 - y0);
+            let (p, r) = if a.y <= b.y { (a, b) } else { (b, a) };
+            let wl = if open { self.sea_level.map(|l| l + self.sea_wave_at(p.x, p.z, time)) } else { self.water_level_at(p.x, p.z) };
+            let Some(wl) = wl else { continue };
+            if wl <= p.y {
+                continue;
+            }
+            let frac = ((wl - p.y) / (r.y - p.y).max(1e-6)).min(1.0);
+            out.push((p + (r - p) * (frac / 2.0), frac * f.area * (y1 - y0) * 0.01));
+        }
+        (!out.is_empty()).then_some(out)
     }
 
     /// Refresh [`StaticMatter`] whenever static objects or terrain columns changed.
@@ -2043,6 +2131,22 @@ impl VoxelWorld {
             }
         }
 
+        // (buoyancy, phase 18: a rigid body in the water pushed up by the water it displaces at each of its sampled columns, a
+        // hull's air counted, and dragged as it moves through it; one impulse and one angular impulse a body: `PhysicsWorld.step`)
+        if self.has_water {
+            let floating: Vec<(ObjectId, RigidBodyHandle)> = self
+                .objects
+                .iter()
+                .filter(|(_, o)| o.mode == Mode::Rigid)
+                .filter_map(|(id, o)| o.body.map(|h| (id, h)))
+                .collect();
+            for (oid, h) in floating {
+                if let Some(points) = self.float_points(oid) {
+                    self.physics.apply_buoyancy(h, &points, dt);
+                }
+            }
+        }
+
         let (_brittle_breaks, impacts) = self.physics.step(
             dt,
             self.tick,
@@ -2507,4 +2611,76 @@ mod tests {
         assert!(snap.rain > 0.9);
         assert!(world.water.tiles.len() >= 1);
     }
+}
+
+/// A body's sampled columns for its buoyancy (`floatShapes`): x, bottom, z, top in local voxels, 4 numbers each, the area each
+/// stands for (m²), and the volume's revision they were read at.
+struct FloatShape {
+    revision: u64,
+    samples: Vec<f64>,
+    area: f64,
+}
+
+/// A body's columns, one in `s` along x and z (256 at most), each from its lowest matter to the body's top (`floatPoints`): each
+/// brick column's highest and lowest occupied layers first, its voxel columns searched from there (climbing every voxel column
+/// cell by cell, a sailboat's first step took 163 ms in the oracle).
+fn float_shape(v: &SparseVolume) -> FloatShape {
+    let (nx, ny, nz) = (v.dims.x.max(0), v.dims.y.max(0), v.dims.z.max(0));
+    let s = (((nx as f64 * nz as f64) / 256.0).sqrt().ceil() as i32).max(2);
+    let (bnx, bnz, layers) = ((nx + 15) / 16, (nz + 15) / 16, (ny + 15) / 16);
+    let mut high = vec![-1i32; (bnx * bnz) as usize];
+    let mut low = vec![-1i32; (bnx * bnz) as usize];
+    for bz in 0..bnz {
+        for bx in 0..bnx {
+            let i = (bx + bnx * bz) as usize;
+            for by in (0..layers).rev() {
+                if v.has_brick(tp_voxel::BrickKey::new(bx as u32, by as u32, bz as u32)) {
+                    high[i] = by;
+                    break;
+                }
+            }
+            for by in 0..layers {
+                if v.has_brick(tp_voxel::BrickKey::new(bx as u32, by as u32, bz as u32)) {
+                    low[i] = by;
+                    break;
+                }
+            }
+        }
+    }
+    // (the top: only in the brick columns reaching the highest layer, any other one ends below that layer)
+    let highest = high.iter().copied().max().unwrap_or(-1);
+    let mut top = 0;
+    for x in 0..nx {
+        for z in 0..nz {
+            if high[((x >> 4) + bnx * (z >> 4)) as usize] == highest {
+                top = top.max(v.column_top(x, z, Some(highest)));
+            }
+        }
+    }
+    let mut samples = Vec::new();
+    let mut x = 0;
+    while x < nx {
+        let mut z = 0;
+        while z < nz {
+            let mut bottom = i32::MAX;
+            for a in 0..s.min(nx - x) {
+                for b in 0..s.min(nz - z) {
+                    let l = low[(((x + a) >> 4) + bnx * ((z + b) >> 4)) as usize];
+                    if l < 0 {
+                        continue;
+                    }
+                    let y = v.column_bottom(x + a, z + b, l, i32::MAX);
+                    if y >= 0 {
+                        bottom = bottom.min(y);
+                    }
+                }
+            }
+            if bottom < top {
+                samples.extend_from_slice(&[x as f64 + s as f64 / 2.0, bottom as f64, z as f64 + s as f64 / 2.0, top as f64]);
+            }
+            z += s;
+        }
+        x += s;
+    }
+    FloatShape { revision: v.revision, samples, area: (s as f64 * 0.01) * (s as f64 * 0.01) }
 }

@@ -1185,43 +1185,6 @@ impl SeaMap {
     }
 }
 
-/// Exact 12-wave dispersion phases `ω * t mod 2π` matching `waves.ts:wavePhases` and `sea.wgsl`.
-pub fn sea_wave_phases(time_s: f64) -> [f32; 12] {
-    let mut out = [0.0f32; 12];
-    let tau = std::f64::consts::TAU;
-    for (i, slot) in out.iter_mut().enumerate() {
-        let lambda = 14.0 / 1.31f64.powi(i as i32);
-        let k = tau / lambda;
-        let omega = (G * k).sqrt();
-        let a = omega * time_s;
-        *slot = (a - tau * (a / tau).floor()) as f32;
-    }
-    out
-}
-
-/// Ocean wave surface displacement (metres) and unit normal (`waves.ts:seaWave`).
-pub fn sea_wave(x: f64, z: f64, time: f64, wind_dir_rad: f64, gain: f64) -> (f64, DVec3) {
-    let c = wind_dir_rad.cos();
-    let s = wind_dir_rad.sin();
-    let u = x * c + z * s;
-    let v = -x * s + z * c;
-    // 3 superimposed directional swells matching `waves.ts`.
-    let w1 = 0.18 * gain * (0.28 * u + 0.06 * v - 1.55 * time).sin();
-    let w2 = 0.09 * gain * (0.55 * u - 0.32 * v - 2.20 * time + 1.1).sin();
-    let w3 = 0.04 * gain * (1.10 * u + 0.70 * v - 3.10 * time + 2.4).sin();
-    let h = w1 + w2 + w3;
-    let du = 0.18 * gain * 0.28 * (0.28 * u + 0.06 * v - 1.55 * time).cos()
-        + 0.09 * gain * 0.55 * (0.55 * u - 0.32 * v - 2.20 * time + 1.1).cos()
-        + 0.04 * gain * 1.10 * (1.10 * u + 0.70 * v - 3.10 * time + 2.4).cos();
-    let dv = 0.18 * gain * 0.06 * (0.28 * u + 0.06 * v - 1.55 * time).cos()
-        - 0.09 * gain * 0.32 * (0.55 * u - 0.32 * v - 2.20 * time + 1.1).cos()
-        + 0.04 * gain * 0.70 * (1.10 * u + 0.70 * v - 3.10 * time + 2.4).cos();
-    let dx = du * c - dv * s;
-    let dz = du * s + dv * c;
-    let normal = DVec3::new(-dx, 1.0, -dz).normalize();
-    (h, normal)
-}
-
 /// Compact render/query snapshot of a single shallow-water tile published across threads.
 #[derive(Debug, Clone)]
 pub struct WaterTileSnapshot {
