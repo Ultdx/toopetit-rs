@@ -121,7 +121,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
 - **The walker against static objects**: 7 cm from the oracle's (test-models' walker into the statue).
 
 **Rigid bodies and fragments** (Session 8): the knock of a blast and the flying chunks are the oracle's; the fall height culls
-what falls under the world. Small pieces are rubble since Session 13 (`RUBBLE_VOXELS`). Not ported: the oracle's fragment budget
+what falls under the world. Small pieces are rubble since Session 13 (`RUBBLE_VOXELS`), laid in the object that holds them.
+Not checked: a burning rigid object (its colliders and mass as the fire writes it). Not ported: the oracle's fragment budget
 (`fragmentBudget`, `freezeResting`), `settlePiece` (a large piece at
 rest made static matter), the knock's spin bound (`knockSpin`), terrain islands after a crater (overhangs cut off stay).
 
@@ -925,3 +926,16 @@ an object of its own: a crown of 4 × 3 × 4 bricks of foliage burnt away left 7
 0.42 ms on average, 9.5 at worst while it burns: the island searches each step; the oracle's budget them, 3 ms a step: not ported).
 Test `a_burnt_crown_leaves_rubble_not_objects`. Not the oracle's yet: soil and grass cut off as clods (`Granular.clods`), decor in
 particles, the fragments' budget past them. `cargo test --workspace --release` 101/101.
+
+**Where a grain lands (`Granular.place`, `holderXYZ`):** checked after that commit with a 64-cell stone cap on a cloth post over a
+stone floor, no terrain: its stone was lost. Three faults, all fixed: a mixed piece made one grain of its first cell's matter (one
+grain per matter now); the world's deposit set one cell of a grain and lost the rest of its count, in the terrain's columns too,
+since Phase 3 (its whole count laid in a heap now, `Granular::deposit_into_volume`); and a grain landing on a static object went
+into a terrain column there, made out of nothing without a terrain (`ensure_column`). Now a grain on a static object goes into it
+(the static matter under it, probed down 3 cm), the object grown upwards by whole bricks to take a heap over its top (the oracle's
+`extend` on its positive side, 32 voxels of margin); in a column only where there is a terrain. Test
+`rubble_is_laid_on_the_object_under_it` (the stone counted before and after, no grain in flight). Not checked: a burning rigid
+object (its colliders and mass after the fire writes it; `fire_islands` looks at static objects only). Ash is not granular in the
+oracle either: burnt wood stands in both. `cargo test --workspace --release` 102/102; gates on a quiet machine: `load` PASS (half
+19.7×, full 16.1×, p99 1.4 and 2.1 ms), `collapse` PASS (p99 4.1 ms: its grains lay all their cells now), `crash`, `water`,
+`gen-parity`, GPU PASS.

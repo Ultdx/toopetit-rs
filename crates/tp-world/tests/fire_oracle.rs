@@ -174,3 +174,51 @@ fn a_burnt_crown_leaves_rubble_not_objects() {
     assert!(w.fire.is_empty());
     assert!(w.objects.len() < 40, "{} objects after the crown burnt", w.objects.len());
 }
+
+/// Rubble lands where an object holds it: a small stone cap (64 cells, a rubble grain) on a cloth post over a stone floor, no
+/// terrain: once the post has burnt, its stone is laid on the floor, none lost, no grain left in flight.
+#[test]
+fn rubble_is_laid_on_the_object_under_it() {
+    use glam::{DQuat, IVec3};
+    use tp_voxel::{BrickKey, Palette, SparseVolume};
+    use tp_world::{Command, Mode};
+    let palette = Palette::new();
+    let (cloth, stone) = (palette.material_index("cloth").unwrap(), palette.material_index("stone").unwrap());
+    let mut w = VoxelWorld::new_empty(palette);
+    w.terrain.flat_ground = false;
+    let mut floor = SparseVolume::new(IVec3::new(128, 16, 128));
+    for x in 0..8 {
+        for z in 0..8 {
+            floor.set_uniform(BrickKey::new(x, 0, z), stone);
+        }
+    }
+    w.add_object("floor", Mode::Static, floor, DVec3::new(-0.6, -0.16, -0.6), DQuat::IDENTITY);
+    let mut post = SparseVolume::new(IVec3::new(16, 20, 16));
+    post.set_uniform(BrickKey::new(0, 0, 0), cloth);
+    for x in 6..10 {
+        for y in 16..20 {
+            for z in 6..10 {
+                post.set(x, y, z, stone);
+            }
+        }
+    }
+    let id = w.add_object("post", Mode::Static, post, DVec3::ZERO, DQuat::IDENTITY);
+    let stone_in = |w: &VoxelWorld| {
+        let mut n = 0u64;
+        for o in w.objects.values() {
+            o.volume.each(|_, _, _, m| n += (m == stone) as u64);
+        }
+        n
+    };
+    let before = stone_in(&w);
+    w.apply_command(Command::Ignite { center: DVec3::new(0.08, 0.08, 0.08), radius_m: 0.1 });
+    for _ in 0..600 {
+        w.step(tp_world::FIXED_DT);
+    }
+    assert!(w.fire.is_empty());
+    let mut left = 0u64;
+    w.objects[id].volume.each(|_, _, _, m| left += (m == stone) as u64);
+    let flying = w.granular.grains.iter().filter(|g| !g.resting).count();
+    assert_eq!(flying, 0, "grains still in flight");
+    assert_eq!(stone_in(&w), before, "stone lost (the cap's left on the post: {left})");
+}

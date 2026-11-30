@@ -1970,14 +1970,23 @@ impl VoxelWorld {
                         }
                         // (a small piece is rubble, `RUBBLE_VOXELS`: one grain falling and laid as matter where it lands, never an
                         // object of its own: a crown burnt away left thousands)
-                        if cells.len() <= RUBBLE_VOXELS && self.granular.grains.len() < tp_physics::MAX_GRAINS {
-                            let mut sum = DVec3::ZERO;
+                        if cells.len() <= RUBBLE_VOXELS && self.granular.grains.len() + 4 < tp_physics::MAX_GRAINS {
+                            // (a grain per matter of it: the oracle's keeps each cell's)
+                            let mut by: Vec<(u8, DVec3, u32)> = Vec::new();
                             for c in &cells {
                                 vol.set(c.x, c.y, c.z, 0);
-                                sum += DVec3::new(c.x as f64 + 0.5, c.y as f64 + 0.5, c.z as f64 + 0.5);
+                                let at = DVec3::new(c.x as f64 + 0.5, c.y as f64 + 0.5, c.z as f64 + 0.5);
+                                if let Some(b) = by.iter_mut().find(|b| b.0 == c.m) {
+                                    b.1 += at;
+                                    b.2 += 1;
+                                } else {
+                                    by.push((c.m, at, 1));
+                                }
                             }
-                            let at = origin + rot * (sum / cells.len() as f64 * VOXEL_SIZE_M);
-                            self.granular.spawn_grain(at, DVec3::ZERO, self.tick, cells[0].m, cells.len() as u32, 0);
+                            for (m, sum, n) in by {
+                                let at = origin + rot * (sum / n as f64 * VOXEL_SIZE_M);
+                                self.granular.spawn_grain(at, DVec3::ZERO, self.tick, m, n, 0);
+                            }
                             continue;
                         }
                         let mut lo = IVec3::splat(i32::MAX);
@@ -2363,6 +2372,32 @@ impl VoxelWorld {
             .granular
             .step_grains(dt, self.tick, -500.0, &self.static_matter);
         for dep in grain_deposits {
+            // (on a static object, into it, `Granular.place` by `holderXYZ`: grown upwards by whole bricks to take a cell over its
+            // top, as the oracle's `extend` on its positive side; laid in a column only where there is a terrain)
+            let p = dep.world_pos;
+            let holder = {
+                let mut cur = self.static_matter.cursor();
+                cur.prepare(p - DVec3::new(0.02, 0.05, 0.02), p + DVec3::splat(0.02), true, |_| false, false);
+                cur.ray(p + DVec3::new(0.0, 0.005, 0.0), DVec3::NEG_Y, 0.03, false).filter(|h| !h.is_column).and_then(|h| h.object)
+            };
+            if let Some(o) = holder.and_then(|id| self.objects.get_mut(id)).filter(|o| o.mode == Mode::Static) {
+                let l = o.rotation.conjugate() * (p - o.position) / VOXEL_SIZE_M;
+                let c = IVec3::new(l.x.floor() as i32, l.y.floor() as i32, l.z.floor() as i32);
+                let d = o.volume.dims;
+                if c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < d.x && c.z < d.z && c.y < 16_384 {
+                    let v = o.volume_mut();
+                    // (its heap: up to 8 layers over the cell it landed in)
+                    if c.y + 8 > v.dims.y {
+                        v.dims.y = ((c.y + 32) / 16 + 1).min(1024) * 16;
+                    }
+                    Granular::deposit_into_volume(v, c, dep.material, dep.count);
+                    self.static_objects_dirty = true;
+                    continue;
+                }
+            }
+            if self.terrain.job_ro.is_none() && !self.terrain.flat_ground {
+                continue;
+            }
             let (cx, cz) = self.terrain.col_coords(dep.world_pos.x, dep.world_pos.z);
             let col = self.terrain.ensure_column(cx, cz, self.tick);
             let origin = col.world_origin();
@@ -2371,7 +2406,8 @@ impl VoxelWorld {
             let lz = ((dep.world_pos.z - origin.z) / VOXEL_SIZE_M).floor() as i32;
             let dims = col.volume.dims;
             if lx >= 0 && ly >= 0 && lz >= 0 && lx < dims.x && ly < dims.y && lz < dims.z {
-                col.volume_mut().set(lx, ly, lz, dep.material);
+                // (all its cells, in a heap: one cell set, a grain of 27 cells lost 26)
+                Granular::deposit_into_volume(col.volume_mut(), IVec3::new(lx, ly, lz), dep.material, dep.count);
                 self.terrain.mark_written((cx, cz));
             }
         }
