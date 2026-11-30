@@ -4,8 +4,10 @@
 //! The oracle lowers the rays' share of the canvas (`resolutionScale`, by 5 % down to `minScale`), then its presentation
 //! (`degraded`, two levels). Here the steps past the least resolution are the terrain tree's detail: its LOD scale toward the
 //! coarsest allowed and its fine reach toward the least allowed (what the player sets as the best, in `RenderOptions`, is never
-//! changed: the frame uses `effective_*`). The budget is set as frame rates: the frames aimed at (`comfort_fps`, the oracle's
-//! game: 14 ms, ~70 a second) and the least wanted (`target_fps`): under it the steps come three times as often.
+//! changed: the frame uses `effective_*`). The frame's time is its GPU time, or the time between frames where frames come slower
+//! than the least frame rate (the CPU's work holding them: the tree's detail is its work too). The budget is set as frame rates:
+//! the frames aimed at (`comfort_fps`, the oracle's game: 14 ms, ~70 a second) and the least wanted (`target_fps`): under it the
+//! steps come three times as often.
 
 /// The frame budget's settings (`RenderOptions::budget`).
 #[derive(Debug, Clone, PartialEq)]
