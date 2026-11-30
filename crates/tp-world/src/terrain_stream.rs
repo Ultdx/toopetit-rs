@@ -223,6 +223,9 @@ pub struct TerrainStream {
     pub copied_count: u64,
     pub palette: Arc<Palette>,
     pub columns: FxHashMap<(i32, i32), TerrainColumn>,
+    /// Without a generator, a flat ground of columns anyway (the worlds the benches and tests build by hand,
+    /// `VoxelWorld::new_empty`); a scene without a terrain has none, as the oracle's.
+    pub flat_ground: bool,
     pub craters: Vec<CraterRecord>,
     pub dirty_columns: FxHashSet<(i32, i32)>,
     /// The written bricks of the columns unloaded before the renderer took them (a blast far from the focus: its columns
@@ -266,6 +269,7 @@ impl TerrainStream {
             copied_count: 0,
             palette,
             columns: FxHashMap::default(),
+            flat_ground: false,
             craters: Vec::new(),
             dirty_columns: FxHashSet::default(),
             render_backlog: Vec::new(),
@@ -526,7 +530,7 @@ impl TerrainStream {
         let r = self.active_radius_cols;
         let mut missing: Vec<(i32, i32, i32)> = Vec::new();
         // (a scene without a terrain has no columns, as the oracle's: its ground is its objects)
-        if self.job_ro.is_none() {
+        if self.job_ro.is_none() && !self.flat_ground {
             return (fcx, fcz, missing);
         }
         for dz in -r..=r {

@@ -121,7 +121,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
 - **The walker against static objects**: 7 cm from the oracle's (test-models' walker into the statue).
 
 **Rigid bodies and fragments** (Session 8): the knock of a blast and the flying chunks are the oracle's; the fall height culls
-what falls under the world. Not ported: the oracle's fragment budget (`fragmentBudget`, `freezeResting`), `settlePiece` (a large piece at
+what falls under the world. Small pieces are rubble since Session 13 (`RUBBLE_VOXELS`). Not ported: the oracle's fragment budget
+(`fragmentBudget`, `freezeResting`), `settlePiece` (a large piece at
 rest made static matter), the knock's spin bound (`knockSpin`), terrain islands after a crater (overhangs cut off stay).
 
 **Ported in Phase 3 and never compared with the oracle** (each module compared since was a simplification of it)
@@ -879,8 +880,8 @@ when lit, phases burnt), the stats and the steam, at the end each object's brick
 (`fire_oracle.rs`). What it burns to air is an edit: the matter beside it is looked for islands in the world's step after the
 fire's, as after a dig (`fire_islands`, `evaluate_damaged_structures`), the oracle's `writeBricks` then `splitDisconnected`: a stone
 cap on a cloth post falls to the floor once the post has burnt, none of its stone lost (test `what_burns_away_drops_what_it_held`).
-The last phases of a brick leave scattered cells, each cluster a piece of its own (the oracle makes those under 64 cells rubble
-grains: the fragments' budget, not ported). Not the same: the order of the terrain's columns near a point
+The last phases of a brick leave scattered cells, each cluster a piece of its own: those of 64 cells or fewer are rubble since
+the rubble rule below. Not the same: the order of the terrain's columns near a point
 (the grid's, not the order they loaded in: no golden has a terrain on fire), and the water over a point reads `water_level_at`
 without the point's height (the oracle passes it for its pockets, not ported).
 
@@ -892,10 +893,12 @@ the lab's pot, put to sleep beside its swaying plant, fell through the 4 cm floo
 held it). A body is put to sleep only when nothing of its island still moves (`blast_fragments.rs` passes again, 61 bodies and
 pieces at rest). And `test-models`' walker fell through its concrete slab: its wall test (`sweep_clear`) narrowed the static
 candidates to the box over its step and never widened them back, its ground rays then read nothing; it is the oracle's
-`StaticMatter.clear` now (`model_actors.rs` passes again). `cargo test --workspace --release` 98/98. Gates: `load` PASS
-(half 20.5×, full 14.5×, p99 1.3 and 1.8 ms), `collapse` PASS (p99 3.0 ms; the same with the watchdog's old rule, measured in
-alternation), `crash`, `water`, `gen-parity`, GPU PASS (a first run during another build read `load` and `collapse` 4 to 30 times
-slower: measure gates on a quiet machine).
+`StaticMatter.clear` now (`model_actors.rs` passes again). `cargo test --workspace --release` 98/98. **Its gates were read without
+ground**: `collapse`, `crash` and `load` build their worlds by hand (`VoxelWorld::new_empty`, a flat ground of columns by its
+contract), and the fire's commit (`40baf5a`) took those columns away from them too (`load` streamed 32 columns instead of 613: its
+walkers fell); given back in the next commit (`TerrainStream::flat_ground`, set by `new_empty`; a scene's world takes its own
+terrain, or none). Measured again with it: `load` PASS (half 22.6×, full 17.9×, p99 1.2 and 1.5 ms), `collapse` PASS (p99 3.5 ms),
+`crash` PASS. (A first run during another build read `load` and `collapse` 4 to 30 times slower: measure gates on a quiet machine.)
 
 **The page's drops (`renderer.ts:splash`, `jet`, `rainSplashes`, `flushParticles`):** `tp-render/src/splashes.rs`, particles of
 the page alone with the debris and the grains (the same 12 numbers each), dropped when they end, their randomness the oracle's
@@ -915,3 +918,10 @@ top of the loaded column at its centre and that cell's entry (`TerrainStream::co
 `BladesPassGpu::set_ground` with the terrain's edits, in `tp-app` and `tp-bench gpu`), the relief elsewhere: no blade over a crater
 (seen in the bench, a 1.5 m blast and a 0.6 m dig in `test-weather`'s meadow), grass again where its top is grass.
 `cargo test --workspace --release` 100/100.
+
+**Rubble (`RUBBLE_VOXELS`, `flushFragments`):** a piece of 64 cells or fewer cut off an object is one grain, falling and laid as
+matter where it lands (`Granular::spawn_grain`, its count of cells of its first cell's matter; the oracle's keeps each cell's), never
+an object of its own: a crown of 4 × 3 × 4 bricks of foliage burnt away left 7 076 objects, 12 now (its scraps on the floor, a step
+0.42 ms on average, 9.5 at worst while it burns: the island searches each step; the oracle's budget them, 3 ms a step: not ported).
+Test `a_burnt_crown_leaves_rubble_not_objects`. Not the oracle's yet: soil and grass cut off as clods (`Granular.clods`), decor in
+particles, the fragments' budget past them. `cargo test --workspace --release` 101/101.

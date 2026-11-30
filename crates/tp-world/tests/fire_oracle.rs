@@ -103,6 +103,8 @@ fn what_burns_away_drops_what_it_held() {
     let palette = Palette::new();
     let (cloth, stone) = (palette.material_index("cloth").unwrap(), palette.material_index("stone").unwrap());
     let mut w = VoxelWorld::new_empty(palette);
+    // (its objects alone: no flat ground of grass under them to burn)
+    w.terrain.flat_ground = false;
     let mut floor = SparseVolume::new(IVec3::new(128, 16, 128));
     for x in 0..8 {
         for z in 0..8 {
@@ -131,4 +133,44 @@ fn what_burns_away_drops_what_it_held() {
     let left = w.objects[id].volume.solid_count;
     assert_eq!(left, 0, "the post kept {left} cells: its cap stayed in the air");
     assert_eq!(stone_in(&w), before, "stone lost");
+}
+
+/// A crown burnt away leaves its scraps as rubble (the oracle's `RUBBLE_VOXELS`: a piece of 64 cells or fewer is a grain laid as
+/// matter where it lands), never an object each: with them, a crown of 4 × 3 × 4 bricks left 7 076 objects.
+#[test]
+fn a_burnt_crown_leaves_rubble_not_objects() {
+    use glam::{DQuat, IVec3};
+    use tp_voxel::{BrickKey, Palette, SparseVolume};
+    use tp_world::{Command, Mode};
+    let palette = Palette::new();
+    let (foliage, stone, wood) =
+        (palette.material_index("foliage").unwrap(), palette.material_index("stone").unwrap(), palette.material_index("wood").unwrap());
+    let mut w = VoxelWorld::new_empty(palette);
+    // (its objects alone: no flat ground of grass under them to burn)
+    w.terrain.flat_ground = false;
+    let mut floor = SparseVolume::new(IVec3::new(256, 16, 256));
+    for x in 0..16 {
+        for z in 0..16 {
+            floor.set_uniform(BrickKey::new(x, 0, z), stone);
+        }
+    }
+    w.add_object("floor", Mode::Static, floor, DVec3::new(-1.28, -0.16, -1.28), DQuat::IDENTITY);
+    let mut tree = SparseVolume::new(IVec3::new(64, 96, 64));
+    for y in 0..3 {
+        tree.set_uniform(BrickKey::new(1, y, 1), wood);
+    }
+    for x in 0..4 {
+        for y in 3..6 {
+            for z in 0..4 {
+                tree.set_uniform(BrickKey::new(x, y, z), foliage);
+            }
+        }
+    }
+    w.add_object("tree", Mode::Static, tree, DVec3::new(-0.32, 0.0, -0.32), DQuat::IDENTITY);
+    w.apply_command(Command::Ignite { center: DVec3::new(0.0, 0.7, 0.0), radius_m: 0.3 });
+    for _ in 0..900 {
+        w.step(tp_world::FIXED_DT);
+    }
+    assert!(w.fire.is_empty());
+    assert!(w.objects.len() < 40, "{} objects after the crown burnt", w.objects.len());
 }
