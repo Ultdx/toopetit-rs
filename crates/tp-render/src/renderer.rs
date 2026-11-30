@@ -1933,13 +1933,13 @@ impl VoxelRenderer {
             self.tree_lod.finish_asked_async(device, self.frame);
         }
         let cpu_submit_ms = t_cpu3.elapsed().as_secs_f64() * 1000.0;
-        // (the frame's time for the budget: its GPU time, or the time since the frame before where that is longer than the least
-        // frame rate allows by a tenth (a frame held by the CPU's work: the tree's detail is its work too; a screen's own rate,
-        // 60 a second, is not slow), or without timestamp queries)
+        // (without timestamp queries, the time between frames: the budget then follows the frame rate itself)
         let now = std::time::Instant::now();
-        let interval = self.last_frame_at.map_or(f64::NAN, |t| (now - t).as_secs_f64() * 1000.0);
-        let slow = interval > 1.1 * 1000.0 / self.options.budget.target_fps.max(1.0) as f64;
-        self.last_gpu_ms = if timings.total_gpu_ms > 0.0 && !slow { timings.total_gpu_ms } else { interval };
+        self.last_gpu_ms = if timings.total_gpu_ms > 0.0 {
+            timings.total_gpu_ms
+        } else {
+            self.last_frame_at.map_or(f64::NAN, |t| (now - t).as_secs_f64() * 1000.0)
+        };
         self.last_frame_at = Some(now);
 
         self.light_idx = light_write_idx;
