@@ -91,11 +91,12 @@ blades, lightning, the wakes and hulls, outlines and painting)
   (`ray_phase42_toon.wgsl`) and pixel art (`post_pixel.wgsl`); `environment.style`, `tp-bench gpu --style=`, the F3 panel. The
   presets and palettes have English names (`none`, `comic`, `pixel`, `pixel8`, `engraving`, `painting`; `ink`, `sepia`, `earth`),
   the oracle's too. Left: the outlines' shimmer far away in foliage (the oracle's own open point).
-- Water: wakes and hulls **since Session 9** (`WaterPassGpu::set_wakes`, `hull_foot`); splashes (a body falling in, rain on the
-  ground) and fountains' jets not drawn.
-- Lightning: flashes and bolts **since Session 9**. Left: the light of a ground strike within 400 m (the oracle's point flash:
-  no point-light flashes in the port), the authority's explosion where it strikes and the game's thunder (`heard` holds what
-  it needs). `tp-world/src/weather.rs` draws its own strikes, not `weather.ts`'s: what the world does at a strike would not sit
+- Water: wakes and hulls **since Session 9** (`WaterPassGpu::set_wakes`, `hull_foot`); ~~splashes and fountains' jets not
+  drawn~~: **drawn since Session 13** (`splashes.rs`: a body falling in, the rain landing around the eye, the waterfalls' feet, the
+  scene's jets). Left: the jets a game sends with its water commands (the oracle's `waterJets`).
+- Lightning: flashes and bolts **since Session 9**; the light of a ground strike within 400 m **since Session 13** (the oracle's
+  point flash, `VoxelRenderer::flash`). Left: the authority's explosion where it strikes and the game's thunder (`heard` holds
+  what it needs). `tp-world/src/weather.rs` draws its own strikes, not `weather.ts`'s: what the world does at a strike would not sit
   under the drawn bolt.
 - ~~The renderer's state is not reset between scenes~~: **fixed in Session 9** (the scene before's objects took 20.6 s to free
   on the render thread).
@@ -895,3 +896,15 @@ candidates to the box over its step and never widened them back, its ground rays
 (half 20.5×, full 14.5×, p99 1.3 and 1.8 ms), `collapse` PASS (p99 3.0 ms; the same with the watchdog's old rule, measured in
 alternation), `crash`, `water`, `gen-parity`, GPU PASS (a first run during another build read `load` and `collapse` 4 to 30 times
 slower: measure gates on a quiet machine).
+
+**The page's drops (`renderer.ts:splash`, `jet`, `rainSplashes`, `flushParticles`):** `tp-render/src/splashes.rs`, particles of
+the page alone with the debris and the grains (the same 12 numbers each), dropped when they end, their randomness the oracle's
+(Park-Miller from 12 345, its calls in its order): a body falling into the water throws a burst (`set_wakes` gives its falls:
+`min(400, round(60 · speed · size))` drops), the rain lands around the eye in the view (1 200 impacts a second under the heaviest
+rain, out to 14 m, on the ground or the water over it), the waterfalls' feet spray (250 drops a second per m², 600 for all those
+within 40 m; their feet from the water's tiles as they are packed, `build_tile_instances_with_feet`, `VoxelWorld::water_feet`), the
+scene's sources with a jet throw theirs (80 drops a second per L/s, 600 at most; `VoxelWorld::jets`). In `tp-app` and
+`tp-bench gpu` (`sync_water`). Seen in the bench under forced rain (drops of 1.5 to 3 cm: specks among the blades, as the oracle's).
+**A ground strike's light:** `VoxelRenderer::flash` (`planner.ts:flash`, a short point light, its radius to 0.6 and its colour as
+the square of what is left of it), lit by a strike on the ground within 400 m (`[40, 40, 55]`, 200 m, 0.45 s); the flashes before
+the objects' lights in the 16. The port's explode tool makes none, as the oracle's (its charges and rockets do: not in `tp-app`).

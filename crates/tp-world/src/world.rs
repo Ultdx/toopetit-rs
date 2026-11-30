@@ -36,6 +36,18 @@ use crate::transactions::{
 };
 use crate::weather::Weather;
 
+/// A fountain's jet of a scene's water source (`WaterJet`): from its point (x, z: on the ground), `rate` L/s, its drops thrown
+/// along `direction` at `speed` m/s over a cone of `spread` degrees; `seconds`: while it flows.
+#[derive(Debug, Clone)]
+pub struct SceneJet {
+    pub point: Vec<f64>,
+    pub rate: f64,
+    pub direction: [f64; 3],
+    pub speed: f64,
+    pub spread: f64,
+    pub seconds: Option<f64>,
+}
+
 /// The palette entry of the solid cell nearest `at` (voxels, in `vol`) within `r` voxels (`voxel-world.ts:matterNear`), from a
 /// lattice of 9³ points over its box and then the cell itself: never a scan of the volume.
 fn nearest_entry(vol: &SparseVolume, at: DVec3, r: f64) -> Option<u8> {
@@ -171,6 +183,10 @@ pub struct VoxelWorld {
     /// Springs that dry after their `seconds` (`water-thread.ts:spring`): lava or water, column, time they stop.
     springs: Vec<(bool, f64, f64, f64)>,
     pub(crate) static_objects_dirty: bool,
+    /// The scene's water sources with a jet (`description.water.sources`).
+    pub water_jets: Vec<SceneJet>,
+    /// The feet of the water's waterfalls by tile (x, y, z, the fall's height each), as its instances were last packed.
+    pub water_feet: FxHashMap<(i32, i32), Vec<f32>>,
     /// The cells of the world's objects the fire burnt to air since its islands were last looked for.
     fire_removed: Vec<(ObjectId, Vec<IVec3>)>,
     /// Under this height a body has fallen out of the world (2 m under the lowest static matter, kept with it).
@@ -240,6 +256,8 @@ impl VoxelWorld {
             lava_drawn: FxHashSet::default(),
             springs: Vec::new(),
             static_objects_dirty: true,
+            water_feet: FxHashMap::default(),
+            water_jets: Vec::new(),
             fire_removed: Vec::new(),
             kill_y: -500.0,
             scene_weather: tp_scene::weather::Weather::from_value(None, 0),
@@ -410,6 +428,23 @@ impl VoxelWorld {
         let now = self.time_s;
         for s in spec.sources.iter().flatten() {
             let (x, z) = (s.point[0], s.point[s.point.len() - 1]);
+            // (a fountain's jet: drops of the page while it flows, `VoxelWorld.jets`)
+            if let (Some(jet), Some(rate)) = (&s.jet, s.rate) {
+                let num = |k: &str, d: f64| jet.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
+                let direction = jet
+                    .get("direction")
+                    .and_then(|v| v.as_array())
+                    .filter(|a| a.len() == 3)
+                    .map_or([0.0, 1.0, 0.0], |a| std::array::from_fn(|i| a[i].as_f64().unwrap_or(0.0)));
+                self.water_jets.push(SceneJet {
+                    point: s.point.clone(),
+                    rate,
+                    direction,
+                    speed: num("speed", 4.0),
+                    spread: num("spread", 6.0),
+                    seconds: s.seconds,
+                });
+            }
             match s.rate {
                 Some(rate) => self.water.set_flow(x, z, rate, false, &mut g),
                 None => self.water.set_source(x, z, s.depth.unwrap_or(0.5) / cell, &mut g),
@@ -490,6 +525,25 @@ impl VoxelWorld {
         self.lava_drawn.extend(self.lava.changed.drain());
     }
 
+    /// The jets of water to draw (`VoxelWorld.jets`): the scene's sources with a jet while they flow (`seconds`), each from its
+    /// point, or from the ground under it.
+    pub fn jets(&self) -> Vec<SceneJet> {
+        let t = self.tick as f64 / 60.0;
+        self.water_jets
+            .iter()
+            .filter(|j| j.rate != 0.0 && j.seconds.is_none_or(|s| t < s))
+            .map(|j| {
+                let mut j = j.clone();
+                if j.point.len() < 3 {
+                    let (x, z) = (j.point[0], j.point[1]);
+                    let y = self.terrain.ground_height_m(x, z);
+                    j.point = vec![x, if y.is_finite() { y } else { 0.0 }, z];
+                }
+                j
+            })
+            .collect()
+    }
+
     /// The instances of the water (or lava) tiles to draw again, packed for `water.wgsl` (`shallow.ts:instances`),
     /// at most `most` tiles a call (the rest at the next). Each tile is drawn again with its four neighbours.
     pub fn take_water_draws(&mut self, lava: bool, most: usize) -> Vec<((i32, i32), Box<[f32]>)> {
@@ -503,7 +557,18 @@ impl VoxelWorld {
         for k in keys {
             set.remove(&k);
             if layer.tiles.contains_key(&k) {
-                out.push((k, Box::from(&layer.build_tile_instances(k.0, k.1)[..])));
+                let mut feet = Vec::new();
+                out.push((k, Box::from(&layer.build_tile_instances_with_feet(k.0, k.1, &mut feet)[..])));
+                // (the water's waterfalls' feet by tile, as its instances were made: their spray, `WaterSurface.feet`)
+                if !lava {
+                    if feet.is_empty() {
+                        self.water_feet.remove(&k);
+                    } else {
+                        self.water_feet.insert(k, feet);
+                    }
+                }
+            } else if !lava {
+                self.water_feet.remove(&k);
             }
         }
         out

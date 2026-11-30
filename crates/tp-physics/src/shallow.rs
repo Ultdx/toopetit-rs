@@ -822,6 +822,12 @@ impl ShallowWater {
     /// `lava.wgsl` (`shallow.ts:instances` parity): smooth surface corner averaging, waterfall
     /// curtain sides down drops, and waterfall foot foam markers (`WATER_FOOT = 100.0`).
     pub fn build_tile_instances(&self, tx: i32, tz: i32) -> [f32; 256 * WATER_FLOATS] {
+        self.build_tile_instances_with_feet(tx, tz, &mut Vec::new())
+    }
+
+    /// [`Self::build_tile_instances`], and the feet of its waterfalls (`WaterSurface.feet`, for their spray): x, the water there,
+    /// z (m), the fall's height (m) each.
+    pub fn build_tile_instances_with_feet(&self, tx: i32, tz: i32, feet: &mut Vec<f32>) -> [f32; 256 * WATER_FLOATS] {
         let mut out = [0.0f32; 256 * WATER_FLOATS];
         let Some(t) = self.tiles.get(&(tx, tz)) else {
             return out;
@@ -946,6 +952,9 @@ impl ShallowWater {
             }
             if lower > FOOT_M.max(0.75 * drop) {
                 foot = false;
+            }
+            if foot {
+                feet.extend_from_slice(&[((x as f64 + 0.5) * c) as f32, (own * c) as f32, ((z as f64 + 0.5) * c) as f32, drop as f32]);
             }
 
             let o = i * WATER_FLOATS;

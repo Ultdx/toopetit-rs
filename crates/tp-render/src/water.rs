@@ -275,8 +275,16 @@ impl WaterPassGpu {
     /// The wakes of the frame (`renderer.ts:wakes`, phase 18): a rigid body across the water's level (`level_at`: the sea's where
     /// the sea is, else the shallow water's) leaves a ring and foam where it is every 0.12 s while it moves (stronger when faster and
     /// larger), and one when it falls in; the last `WAKES` of them, 6 s at most, go to the water's shaders; its hull too (`HULLS` at
-    /// most: its footprint, `hull_foot`, read once per revision: no water drawn in it). `now`: the water's clock (s).
-    pub fn set_wakes(&mut self, queue: &wgpu::Queue, bodies: &[WakeBody<'_>], level_at: &dyn Fn(f64, f64) -> Option<f64>, now: f64) {
+    /// most: its footprint, `hull_foot`, read once per revision: no water drawn in it). `now`: the water's clock (s). Rendered: the
+    /// bursts of drops of the bodies that fell in (`renderer.ts:splash`'s arguments: x, the water's level, z, drops, up, out).
+    pub fn set_wakes(
+        &mut self,
+        queue: &wgpu::Queue,
+        bodies: &[WakeBody<'_>],
+        level_at: &dyn Fn(f64, f64) -> Option<f64>,
+        now: f64,
+    ) -> Vec<[f64; 6]> {
+        let mut falls = Vec::new();
         let st = &mut self.wakes;
         let mut hulls: Vec<f32> = Vec::new();
         st.seen.retain(|k, _| bodies.iter().any(|b| b.key == *k));
@@ -334,6 +342,10 @@ impl WaterPassGpu {
                         st.list.extend_from_slice(&[at[0], at[2], now, strength]);
                         made = now;
                     }
+                    // (falling in: a burst of drops, by its speed and size)
+                    if fall {
+                        falls.push([at[0], level, at[2], (60.0 * -vy * size + 0.5).floor().min(400.0), (0.8 * -vy).min(5.0), (0.5 * -vy).min(3.0)]);
+                    }
                 }
             }
             if seen.is_none_or(|s| now != s.1) {
@@ -362,6 +374,7 @@ impl WaterPassGpu {
             st.dirty = false;
             queue.write_buffer(&self.wakes_buf, FOOT_AT, &st.bytes);
         }
+        falls
     }
 
     /// The sea: its level and its map (`None`: no sea).

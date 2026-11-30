@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use tp_render::{GpuContext, OffscreenTarget, SeaMapData, ShaderLibrary, VoxelRenderer};
+use tp_render::splashes::{Jet, SplashWorld, Splashes};
+use tp_render::{Camera, GpuContext, OffscreenTarget, SeaMapData, ShaderLibrary, VoxelRenderer};
 use tp_scene::{FsAssetSource, load_scene};
 use tp_world::{FIXED_DT, VoxelWorld};
 
@@ -212,6 +213,7 @@ pub fn run(args: &[String]) -> ExitCode {
         if let Some(p) = pitch_override {
             cam.pitch = p;
         }
+        let mut splashes = Splashes::new(0);
         let mut world = (sim_s > 0.0 || dig_r.is_some() || blast_r.is_some() || fire_r.is_some()).then(|| {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
@@ -275,7 +277,8 @@ pub fn run(args: &[String]) -> ExitCode {
                 w.water.stats.amount_cells * w.water.config.cell.powi(3),
                 w.lava.tiles.len()
             );
-            sync_water(&ctx, &mut renderer, &mut w, true);
+            splashes = Splashes::new(w.palette.material_index("snow").unwrap_or(0));
+            sync_water(&ctx, &mut renderer, &mut w, &mut splashes, &cam, width as f64 / height as f64, true);
             w
         });
         let upload_ms = t_load.elapsed().as_secs_f64() * 1000.0 - read_ms;
@@ -325,7 +328,7 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             if let Some(ref mut w) = world {
                 w.step(FIXED_DT);
-                sync_water(&ctx, &mut renderer, w, false);
+                sync_water(&ctx, &mut renderer, w, &mut splashes, &cam, width as f64 / height as f64, false);
                 let edits = w.take_terrain_edits();
                 if !edits.is_empty() {
                     renderer.tree_lod.queue_terrain_edits(edits);
@@ -490,9 +493,16 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 /// Hand the world's water to the renderer: the sea's map once (`first`), then the water and lava tiles changed.
-pub fn sync_water(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut VoxelWorld, first: bool) {
-    // (the debris and grains in flight, state: the renderer draws them at the shown time until the next upload)
-    renderer.set_particles(ctx, &world.particle_segments());
+pub fn sync_water(
+    ctx: &GpuContext,
+    renderer: &mut VoxelRenderer,
+    world: &mut VoxelWorld,
+    splashes: &mut Splashes,
+    camera: &Camera,
+    aspect: f64,
+    first: bool,
+) {
+    let mut falls = Vec::new();
     // (the burning bricks, state; the dust and steam raised since the last frame, events aged from their step)
     let (dust, steam) = world.take_effects();
     let now = world.time_s;
@@ -528,8 +538,41 @@ pub fn sync_water(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut Vo
             Some(m) if m.near(x, z) => Some(m.level),
             _ => water.surface_m_at(x, z),
         };
-        renderer.water.set_wakes(&ctx.queue, &bodies, &level_at, now);
+        falls = renderer.water.set_wakes(&ctx.queue, &bodies, &level_at, now);
     }
+    // (the page's drops as `tp-app` makes them: falling in, the rain landing, the waterfalls' feet, the jets)
+    let ticks = world.time_s * 60.0;
+    for f in falls {
+        splashes.splash([f[0], f[1], f[2]], f[1], f[3] as usize, f[4], f[5], ticks, 2.0);
+    }
+    {
+        let terrain = &world.terrain;
+        let water = &world.water;
+        let ground = |x: f64, z: f64| terrain.job_ro.as_ref().map(|_| terrain.ground_height_m(x, z));
+        let level = |x: f64, z: f64, y: f64| {
+            let l = match &water.sea_map {
+                Some(m) if m.near(x, z) => Some(m.level),
+                _ => water.surface_m_at(x, z),
+            };
+            l.filter(|&l| l > y)
+        };
+        let eye = camera.eye;
+        let rain = world.scene_weather.state_at(eye[0], eye[2], world.time_s).rain;
+        let sky = SplashWorld { ground: &ground, water: &level, rain };
+        let forward = camera.forward();
+        let fov = (camera.fov_deg as f64 * std::f64::consts::PI / 360.0).tan();
+        let feet: Vec<f32> = world.water_feet.values().flatten().copied().collect();
+        let jets: Vec<Jet> = world
+            .jets()
+            .into_iter()
+            .map(|j| Jet { point: [j.point[0], j.point[1], j.point[2]], rate: j.rate, direction: j.direction, speed: j.speed, spread: j.spread })
+            .collect();
+        splashes.flush(&sky, eye, forward, fov, aspect, &feet, water.config.cell, &jets, ticks);
+    }
+    // (the debris and grains in flight, state: the renderer draws them at the shown time until the next upload; the drops after them)
+    let mut particles = world.particle_segments();
+    particles.extend_from_slice(&splashes.list);
+    renderer.set_particles(ctx, &particles);
     if first {
         let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
             level: m.level,

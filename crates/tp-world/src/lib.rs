@@ -44,4 +44,4 @@ pub use transactions::{
 pub use weather::{
     LightningStrike, Weather, WeatherConfig, WeatherFront, WeatherPreset, WeatherSnapshot,
 };
-pub use world::{FIXED_DT, MAX_FRACTURE_BODIES, StepPace, VoxelWorld, WorldStats};
+pub use world::{FIXED_DT, MAX_FRACTURE_BODIES, SceneJet, StepPace, VoxelWorld, WorldStats};

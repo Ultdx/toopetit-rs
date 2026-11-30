@@ -418,6 +418,9 @@ pub struct VoxelRenderer {
 
     env: SceneEnvironment,
     point_lights: Vec<ScenePointLight>,
+    /// Short lights (`planner.ts:flash`): a blast's, a ground strike's within 400 m; where, colour, radius (m), start and length
+    /// (s, the effects' time), 8 at most.
+    flashes: Vec<([f64; 3], [f32; 3], f32, f64, f64)>,
     pub scene_id: String,
     pub frame: u32,
 }
@@ -565,6 +568,7 @@ impl VoxelRenderer {
             rt_h: 64,
             env: SceneEnvironment::default(),
             point_lights: Vec::new(),
+            flashes: Vec::new(),
             scene_id: String::new(),
             frame: 0,
         })
@@ -863,6 +867,15 @@ impl VoxelRenderer {
     /// rebuilding its brick tree.
     /// A blast's shock wave at `p` (`planner.ts:shockwave`): its front growing to `radius` m in 0.7 s, pushing the image out by up to
     /// `strength` of its height near it; `now`: the effects' clock (s, the time given to `render_frame`). 8 at most.
+    /// A short light at `p` (`planner.ts:flash`, an explosion: `[6, 3.6, 1.6]`, 6 m, 0.35 s by default): its colour, radius (m)
+    /// and length (s), fading out from `now` (the effects' time, s).
+    pub fn flash(&mut self, p: [f64; 3], color: [f32; 3], radius: f32, duration: f64, now: f64) {
+        self.flashes.push((p, color, radius, now, duration));
+        if self.flashes.len() > 8 {
+            self.flashes.remove(0);
+        }
+    }
+
     pub fn shockwave(&mut self, p: [f64; 3], radius: f64, strength: f64, now: f64) {
         let waves = &mut self.post.shockwaves;
         waves.push(crate::post::Shockwave { p, start: now, radius, strength, duration: 0.7 });
@@ -1211,13 +1224,23 @@ impl VoxelRenderer {
             p.fog_end = 0.0;
         }
 
-        // Point lights (up to 16 nearest).
-        let n_lights = self.point_lights.len().min(16);
-        p.light_count = n_lights as i32;
-        for (i, l) in self.point_lights.iter().take(n_lights).enumerate() {
-            p.light_pos[i] = [l.position[0] as f32, l.position[1] as f32, l.position[2] as f32, l.radius];
-            p.light_color[i] = [l.color[0], l.color[1], l.color[2], 0.0];
+        // Point lights (16 at most): the flashes first, fading (their radius to 0.6 of it, their colour as the square of what is
+        // left of them), then the objects' lights.
+        let now = time_s as f64;
+        self.flashes.retain(|f| now < f.3 + f.4);
+        let mut n_lights = 0;
+        for f in &self.flashes {
+            let k = (1.0 - (now - f.3) / f.4).clamp(0.0, 1.0) as f32;
+            p.light_pos[n_lights] = [f.0[0] as f32, f.0[1] as f32, f.0[2] as f32, f.2 * (0.6 + 0.4 * k)];
+            p.light_color[n_lights] = [f.1[0] * k * k, f.1[1] * k * k, f.1[2] * k * k, 0.0];
+            n_lights += 1;
         }
+        for l in self.point_lights.iter().take(16 - n_lights) {
+            p.light_pos[n_lights] = [l.position[0] as f32, l.position[1] as f32, l.position[2] as f32, l.radius];
+            p.light_color[n_lights] = [l.color[0], l.color[1], l.color[2], 0.0];
+            n_lights += 1;
+        }
+        p.light_count = n_lights as i32;
 
         // Sun, sky, horizon, lighting & atmosphere.
         let sun_scale = if self.env.indoor { 0.0 } else { 1.0 };
@@ -1303,6 +1326,12 @@ impl VoxelRenderer {
                 &self.options.weather,
                 &ground,
             );
+            // (a strike on the ground within 400 m lights the world around it a moment, `planner.ts:lightningFrame`)
+            let fresh: Vec<[f64; 3]> =
+                self.weather_state.heard.iter().filter(|(s, d)| s.ground && *d < 400.0).map(|(s, _)| [s.x, camera.eye[1], s.z]).collect();
+            for at in fresh {
+                self.flash(at, [40.0, 40.0, 55.0], 200.0, tp_scene::weather::FLASH_TIME, time_s as f64);
+            }
         }
         self.tree_lod.write_params(
             &mut self.params,
