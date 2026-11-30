@@ -94,37 +94,61 @@ fn heap_foot() -> [(i32, i32); 25] {
     foot
 }
 
-/// Whether the terrain holds matter at world point `p` (an unloaded column generated; under a column's floor: matter).
-fn solid(terrain: &mut TerrainStream, p: DVec3, tick: u64) -> bool {
-    let (cx, cz) = terrain.col_coords(p.x, p.z);
-    let col = terrain.ensure_column(cx, cz, tick);
-    let o = col.world_origin();
-    let l = ((p - o) / VOXEL_SIZE_M).floor();
-    let d = col.volume.dims;
-    let (x, y, z) = (l.x as i32, l.y as i32, l.z as i32);
-    if y < 0 {
-        return true;
-    }
-    if y >= d.y || x < 0 || z < 0 || x >= d.x || z >= d.z {
-        return false;
-    }
-    col.volume.get(x, y, z) != 0
+/// What a deposit reads and writes (`granular.ts`'s `solidXYZ`, `place`, `spawn`): the terrain in the world, a grid in a test.
+pub trait Ground {
+    /// Whether matter holds world point `p`.
+    fn solid(&mut self, p: DVec3) -> bool;
+    /// Matter `m` laid at world point `p`; false where it cannot be.
+    fn place(&mut self, p: DVec3, m: u8) -> bool;
+    /// A grain of the cells `ms` falling on from `p` at rest, fallen `fell` times.
+    fn spawn(&mut self, p: DVec3, ms: Vec<u8>, fell: u8);
 }
 
-/// Matter `m` laid at world point `p` (its voxel); false where the column cannot hold it.
-fn place(terrain: &mut TerrainStream, p: DVec3, m: u8, tick: u64) -> bool {
-    let (cx, cz) = terrain.col_coords(p.x, p.z);
-    let col = terrain.ensure_column(cx, cz, tick);
-    let o = col.world_origin();
-    let l = ((p - o) / VOXEL_SIZE_M).floor();
-    let d = col.volume.dims;
-    let (x, y, z) = (l.x as i32, l.y as i32, l.z as i32);
-    if y < 0 || y >= d.y || x < 0 || z < 0 || x >= d.x || z >= d.z || col.volume.get(x, y, z) != 0 {
-        return false;
+/// The terrain as a deposit's ground (an unloaded column generated; under a column's floor: matter).
+struct TerrainGround<'a> {
+    terrain: &'a mut TerrainStream,
+    granular: &'a mut Granular,
+    tick: u64,
+}
+
+impl TerrainGround<'_> {
+    fn voxel(&mut self, p: DVec3) -> ((i32, i32), i32, i32, i32, bool) {
+        let (cx, cz) = self.terrain.col_coords(p.x, p.z);
+        let col = self.terrain.ensure_column(cx, cz, self.tick);
+        let l = ((p - col.world_origin()) / VOXEL_SIZE_M).floor();
+        let d = col.volume.dims;
+        let (x, y, z) = (l.x as i32, l.y as i32, l.z as i32);
+        ((cx, cz), x, y, z, x >= 0 && z >= 0 && x < d.x && z < d.z && y < d.y)
     }
-    col.volume_mut().set(x, y, z, m);
-    terrain.mark_written((cx, cz));
-    true
+}
+
+impl Ground for TerrainGround<'_> {
+    fn solid(&mut self, p: DVec3) -> bool {
+        let (key, x, y, z, inside) = self.voxel(p);
+        if y < 0 {
+            return true;
+        }
+        inside && self.terrain.columns[&key].volume.get(x, y, z) != 0
+    }
+
+    fn place(&mut self, p: DVec3, m: u8) -> bool {
+        let (key, x, y, z, inside) = self.voxel(p);
+        if y < 0 || !inside {
+            return false;
+        }
+        let col = self.terrain.columns.get_mut(&key).unwrap();
+        if col.volume.get(x, y, z) != 0 {
+            return false;
+        }
+        col.volume_mut().set(x, y, z, m);
+        self.terrain.mark_written(key);
+        true
+    }
+
+    fn spawn(&mut self, p: DVec3, ms: Vec<u8>, fell: u8) {
+        let n = ms.len() as u32;
+        self.granular.spawn_cells(p, DVec3::ZERO, self.tick, ms[0], n, 0, ms, fell);
+    }
 }
 
 /// What a deposit did: cells laid, lost, and the columns grown for it (for the transactions).
@@ -135,40 +159,69 @@ pub struct Laid {
     pub grown: Vec<GrownColumn>,
 }
 
-/// A grain landed on the terrain laid as matter (`granular.ts:deposit`): risen out of matter that piled around it in flight, then a
-/// compact heap over the 5 × 5 columns around where it landed, following the ground: each column's landing cell its first free
-/// cell with matter under it within 8 cells, each cell to the lowest of them (the nearest on a tie), 6 cm over where it landed at
-/// most. What the heap does not hold beside a void falls on from there (6 times at most); with no void, a new heap 6 cm higher (3
-/// times); then lost.
+/// A grain landed on the terrain laid as matter (`granular.ts:deposit`), the columns around grown first for it (`fitUp`).
 pub fn deposit(terrain: &mut TerrainStream, granular: &mut Granular, dep: GrainDeposit, tick: u64, out: &mut Laid) {
-    deposit_at(terrain, granular, dep.world_pos, &dep.matters, dep.material, dep.count as usize, dep.fell, 0, tick, out);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn deposit_at(
-    terrain: &mut TerrainStream,
-    granular: &mut Granular,
-    p: DVec3,
-    ms: &[u8],
-    m: u8,
-    n: usize,
-    fell: u8,
-    depth: u32,
-    tick: u64,
-    out: &mut Laid,
-) {
-    let matter = |k: usize| ms.get(k).copied().unwrap_or(m);
-    let (bx, bz) = (p.x, p.z);
-    let mut by = p.y;
-    // (room for the heap: its columns grown over their tops, as `place`'s `fitUp`)
+    let p = dep.world_pos;
     out.grown.extend(terrain.fit(
-        FitShape::Box { lo: DVec3::new(bx - 0.03, by - 0.1, bz - 0.03), hi: DVec3::new(bx + 0.03, by + 0.7, bz + 0.03) },
+        FitShape::Box { lo: DVec3::new(p.x - 0.03, p.y - 0.1, p.z - 0.03), hi: DVec3::new(p.x + 0.03, p.y + 0.7, p.z + 0.03) },
         true,
         tick,
     ));
-    // (engulfed by matter that piled up around it in flight: risen to the first free level, 64 cm at most)
+    let ms = if dep.matters.is_empty() { vec![dep.material; dep.count as usize] } else { dep.matters };
+    let mut ground = TerrainGround { terrain, granular, tick };
+    let (laid, lost) = deposit_on(&mut ground, p, &ms, dep.fell);
+    out.laid += laid;
+    out.lost += lost;
+}
+
+/// Where a lump with nowhere to lie looks for room (`SPILL_R`, `SPILL_D`): 26 directions, level ones first, then upwards, then
+/// downwards, at these distances (cells).
+const SPILL_R: [f64; 14] = [2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 128.0, 192.0, 256.0];
+
+fn spill_dirs() -> Vec<[f64; 3]> {
+    let mut d = Vec::with_capacity(26);
+    for rank in [0.0, 1.0, -1.0] {
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                if dx != 0 || dz != 0 || rank != 0.0 {
+                    d.push([dx as f64, rank, dz as f64]);
+                }
+            }
+        }
+    }
+    d
+}
+
+/// The heap of a grain of the cells `ms` landed at `p` (`granular.ts:deposit`), on any [`Ground`]: risen out of matter that piled
+/// around it in flight to the first level where a column of its heap is free with matter under it; a compact heap over the 5 × 5
+/// columns around, each column's landing cell its first free cell with matter under it within 8 cells (100 after a fall), each cell
+/// to the lowest of them, the nearest on a tie, 6 cm over where it landed at most. What it does not hold: falls on beside a void (6
+/// times at most); with no void and nothing laid, from the nearest free place around; else a new heap 6 cm higher (3 times); then
+/// lost. Returns the cells laid and lost.
+pub fn deposit_on(ground: &mut dyn Ground, p: DVec3, ms: &[u8], fell: u8) -> (u64, u64) {
+    deposit_from(ground, p, ms, fell, 0)
+}
+
+fn deposit_from(ground: &mut dyn Ground, p: DVec3, ms: &[u8], fell: u8, depth: u32) -> (u64, u64) {
+    let n = ms.len();
+    if n == 0 {
+        return (0, 0);
+    }
+    let (bx, bz) = (p.x, p.z);
+    let mut by = p.y;
+    let open = |ground: &mut dyn Ground, y: f64| {
+        for z in -2..=2 {
+            for x in -2..=2 {
+                let (qx, qz) = (bx + x as f64 * 0.01, bz + z as f64 * 0.01);
+                if !ground.solid(DVec3::new(qx, y, qz)) && ground.solid(DVec3::new(qx, y - 0.01, qz)) {
+                    return true;
+                }
+            }
+        }
+        false
+    };
     let mut up = 0;
-    while up < 64 && solid(terrain, DVec3::new(bx, by, bz), tick) {
+    while up < 64 && ground.solid(DVec3::new(bx, by, bz)) && !open(ground, by) {
         by += 0.01;
         up += 1;
     }
@@ -178,18 +231,18 @@ fn deposit_at(
     let mut fall: Option<usize> = None;
     for (i, &(ox, oz)) in foot.iter().enumerate() {
         let mut q = DVec3::new(bx + ox as f64 * 0.01, by, bz + oz as f64 * 0.01);
-        if solid(terrain, q, tick) {
+        if ground.solid(q) {
             continue;
         }
         let mut under = false;
         for _ in 0..reach {
-            if solid(terrain, q - DVec3::new(0.0, 0.01, 0.0), tick) {
+            if ground.solid(DVec3::new(q.x, q.y - 0.01, q.z)) {
                 under = true;
                 break;
             }
             q.y -= 0.01;
         }
-        under = under || solid(terrain, q - DVec3::new(0.0, 0.01, 0.0), tick);
+        under = under || ground.solid(DVec3::new(q.x, q.y - 0.01, q.z));
         if under {
             land[i] = q.y;
         } else if fall.is_none() {
@@ -200,10 +253,7 @@ fn deposit_at(
     while left > 0 {
         let mut best: Option<usize> = None;
         for i in 0..25 {
-            if land[i].is_nan() {
-                continue;
-            }
-            if best.is_none_or(|b| land[i] < land[b] - 0.005) {
+            if land[i] == land[i] && best.is_none_or(|b| land[i] < land[b] - 0.005) {
                 best = Some(i);
             }
         }
@@ -218,28 +268,42 @@ fn deposit_at(
             }
             let (ox, oz) = foot[i];
             let (x, z, y) = (bx + ox as f64 * 0.01, bz + oz as f64 * 0.01, land[i]);
-            if place(terrain, DVec3::new(x, y, z), matter(n - left), tick) {
+            if ground.place(DVec3::new(x, y, z), ms[n - left]) {
                 left -= 1;
-                out.laid += 1;
             }
             let upp = DVec3::new(x, y + 0.01, z);
-            land[i] = if upp.y > by + 0.055 || solid(terrain, upp, tick) { f64::NAN } else { upp.y };
+            land[i] = if upp.y > by + 0.055 || ground.solid(upp) { f64::NAN } else { upp.y };
         }
     }
+    let laid = (n - left) as u64;
     if left == 0 {
-        return;
+        return (laid, 0);
     }
-    let rest: Vec<u8> = (n - left..n).map(matter).collect();
+    let rest = &ms[n - left..];
     if let (Some(f), true) = (fall, fell < 6) {
         // (beside a void: the rest falls on from there)
         let (ox, oz) = foot[f];
-        granular.spawn_cells(DVec3::new(bx + ox as f64 * 0.01, by, bz + oz as f64 * 0.01), DVec3::ZERO, tick, rest[0], left as u32, 0, rest, fell + 1);
-        return;
+        ground.spawn(DVec3::new(bx + ox as f64 * 0.01, by, bz + oz as f64 * 0.01), rest.to_vec(), fell + 1);
+        return (laid, 0);
+    }
+    if fall.is_none() && (left == n || depth >= 3) && fell < 6 {
+        // (nothing laid and no void beside it, or stacked three times for nothing: the nearest free place around)
+        for r in SPILL_R {
+            let r = r * 0.01;
+            for d in spill_dirs() {
+                let q = DVec3::new(bx + d[0] * r, by + d[1] * r, bz + d[2] * r);
+                if ground.solid(q) {
+                    continue;
+                }
+                ground.spawn(q, rest.to_vec(), fell + 1);
+                return (laid, 0);
+            }
+        }
     }
     if depth < 3 {
         // (a heap full: the rest as a new heap on top of it)
-        deposit_at(terrain, granular, DVec3::new(bx, by + 0.06, bz), &rest, rest[0], left, fell, depth + 1, tick, out);
-        return;
+        let (l, lost) = deposit_from(ground, DVec3::new(bx, by + 0.06, bz), rest, fell, depth + 1);
+        return (laid + l, lost);
     }
-    out.lost += left as u64;
+    (laid, left as u64)
 }
