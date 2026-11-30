@@ -28,6 +28,8 @@ pub const CHUNK_FREE_TICKS: u64 = 15;
 pub const CHUNK_STEP: f64 = 0.04;
 pub const CHUNK_BOUNCE: f64 = 3.0;
 pub const CHUNK_SLIDES: u32 = 600;
+/// The speed a chunk tips off an edge or a side at (m/s, `CHUNK_TIP`).
+pub const CHUNK_TIP: f64 = 0.8;
 pub const SMASH_LEAST: usize = 24576;
 pub const SMASH_CELLS: usize = 12288;
 pub const SMASH_MOST: usize = 12;
@@ -707,118 +709,182 @@ fn step_single_chunk(
     kill_y: f64,
     statics: &StaticMatter,
 ) -> (bool, Option<(usize, DVec3, f64)>, Option<DustCloudEvent>) {
+    // (`voxel-world.ts:stepFlying`, one step: gravity, then substeps of at most CHUNK_STEP, turning about its centre; a touch
+    // while falling moves it straight down along what it grazes, tips it off an edge with nothing under its middle, moves it off a
+    // side that holds nothing under it, bounces it once; it freezes only where it cannot go down, at the last free place on its
+    // way. Blocked at its first touch with its speed growing every step, pieces hung for 10 s on the walls they grazed)
     if ch.settled {
         return (false, None, None);
     }
-    ch.velocity.y -= 9.81 * dt;
-    let move_vec = ch.velocity * dt;
-    let step_len = move_vec.length();
-    let sub_steps = (step_len / CHUNK_STEP).ceil().clamp(1.0, 8.0) as usize;
-    let sub_dt = dt / (sub_steps as f64);
+    let v0 = DVec3::new(ch.velocity.x, ch.velocity.y - 9.81 * dt, ch.velocity.z);
+    let n = ((v0.length() * dt) / CHUNK_STEP).ceil().max(1.0) as usize;
+    let h = dt / n as f64;
     let skip_parent = tick.saturating_sub(ch.born_tick) < CHUNK_FREE_TICKS;
+    let c = ch.center_local;
 
-    // Prepare the static cursor ONCE over the full swept AABB of this tick instead of per substep.
+    // The static matter around its whole way this step (its moves down, off a side and the looks under it within the margin).
     let mut lo = DVec3::splat(f64::INFINITY);
     let mut hi = DVec3::splat(f64::NEG_INFINITY);
+    let reach = v0.length() * dt + CHUNK_STEP;
     for &f in &ch.feet_local {
-        let wp0 = ch.position + ch.rotation * f;
-        let wp1 = wp0 + move_vec;
-        lo = lo.min(wp0).min(wp1);
-        hi = hi.max(wp0).max(wp1);
+        let wp = ch.position + ch.rotation * f;
+        lo = lo.min(wp);
+        hi = hi.max(wp);
     }
     let mut cur: StaticCursor<'_> = statics.cursor();
+    let (object, parent) = (ch.object, ch.parent);
     cur.prepare(
-        lo - DVec3::splat(0.12),
-        hi + DVec3::splat(0.12),
+        lo - DVec3::splat(reach + 0.25),
+        hi + DVec3::splat(reach + 0.25),
         true,
-        |oid| oid == ch.object || (skip_parent && ch.parent == Some(oid)),
+        |oid| oid == object || (skip_parent && parent == Some(oid)),
         true,
     );
+    let feet = ch.feet_local.clone();
+    // (the first of its feet in matter at this place and turn: `chunkTouches`, `touchAt`)
+    let touches = |cur: &mut StaticCursor<'_>, pos: DVec3, rot: DQuat| -> Option<DVec3> {
+        feet.iter().map(|&f| pos + rot * f).find(|wp| cur.at(wp.x, wp.y, wp.z) != 0)
+    };
 
-    let mut hit_surface = false;
-    let mut hit_normal = DVec3::Y;
-    let mut hit_point = ch.position;
-
-    for _ in 0..sub_steps {
-        let next_pos = ch.position + ch.velocity * sub_dt;
-        let spin_len = ch.angular_velocity.length();
-        let next_rot = if spin_len > 1e-6 {
-            (DQuat::from_axis_angle(ch.angular_velocity / spin_len, spin_len * sub_dt) * ch.rotation)
-                .normalize()
+    ch.velocity = v0;
+    let mut v = v0;
+    let mut smash_out = None;
+    for _ in 0..n {
+        let spin = ch.angular_velocity.length();
+        let rot = if spin > 1e-6 {
+            (DQuat::from_axis_angle(ch.angular_velocity / spin, spin * h) * ch.rotation).normalize()
         } else {
             ch.rotation
         };
-
-        for &f in &ch.feet_local {
-            let wp = next_pos + next_rot * f;
-            if cur.at(wp.x, wp.y, wp.z) != 0 {
-                if let Some(c) = cur.contact(wp, Some(-ch.velocity), 0.10) {
-                    hit_surface = true;
-                    hit_normal = c.normal;
-                    hit_point = wp;
-                    break;
+        let from = ch.position;
+        let centre = from + ch.rotation * c;
+        let to = centre + v * h - rot * c;
+        let Some(touch) = touches(&mut cur, to, rot) else {
+            ch.position = to;
+            ch.rotation = rot;
+            continue;
+        };
+        if ch.slides < CHUNK_SLIDES {
+            // (rising or level when it touched: it stops there and falls back, its sideways speed turned back a little)
+            if v.y >= 0.0 {
+                ch.slides += 1;
+                v = DVec3::new(-v.x * 0.2, 0.0, -v.z * 0.2);
+                ch.velocity = v;
+                continue;
+            }
+            // (down along what it grazes, its sideways speed lost)
+            let down = centre + DVec3::new(0.0, v.y * h, 0.0) - rot * c;
+            if touches(&mut cur, down, rot).is_none() {
+                ch.position = down;
+                ch.rotation = rot;
+                ch.slides += 1;
+                v = DVec3::new(-v.x * 0.15, v.y, -v.z * 0.15);
+                ch.velocity = v;
+                continue;
+            }
+            // (held by an edge, nothing under its middle: it tips off it, away from the point that touched, and falls on)
+            let low = touch.y - 0.05;
+            let mut under = false;
+            let mut y = centre.y;
+            while y > low && !under {
+                under = cur.at(centre.x, y, centre.z) != 0;
+                y -= 0.03;
+            }
+            let (dx, dz) = (centre.x - touch.x, centre.z - touch.z);
+            let l = dx.hypot(dz);
+            if !under && l > 0.02 {
+                ch.slides += 8;
+                v = DVec3::new(dx / l * CHUNK_TIP, v.y.min(0.0) * 0.5, dz / l * CHUNK_TIP);
+                ch.velocity = v;
+                ch.angular_velocity += DVec3::new(dz / l * 2.0, 0.0, -dx / l * 2.0);
+                continue;
+            }
+            // (nothing under it: held by a corner or its side, it is moved off what it touched and falls on)
+            if !holder_below(&mut cur, &feet, from, ch.rotation) {
+                let l = if l > 0.0 { l } else { 1.0 };
+                ch.slides += 4;
+                let off = from + DVec3::new(dx / l * 0.02, 0.0, dz / l * 0.02);
+                if touches(&mut cur, off, ch.rotation).is_none() {
+                    ch.position = off;
                 }
+                v = DVec3::new(dx / l * CHUNK_TIP, v.y.min(0.0) * 0.5, dz / l * CHUNK_TIP);
+                ch.velocity = v;
+                continue;
+            }
+            // (on what is under it, hard and large: it breaks there)
+            let speed = v.length();
+            if ch.cells >= SMASH_LEAST && speed >= 5.0 && tick.saturating_sub(ch.born_tick) >= 30 {
+                smash_out = Some((idx, touch, speed));
+            }
+            // (on what is under it, fast: one bounce, slowed, turning)
+            if smash_out.is_none() && -v.y > CHUNK_BOUNCE && !ch.bounced {
+                ch.bounced = true;
+                v = DVec3::new(v.x * 0.4, -v.y * 0.2, v.z * 0.4);
+                ch.velocity = v;
+                ch.angular_velocity *= -0.7;
+                continue;
             }
         }
-        if hit_surface {
-            break;
+        // (the last free place on its way, turned as it was)
+        let (mut free, mut taken) = (0.0f64, 1.0f64);
+        for _ in 0..3 {
+            let t = (free + taken) / 2.0;
+            if touches(&mut cur, from + (to - from) * t, ch.rotation).is_some() {
+                taken = t;
+            } else {
+                free = t;
+            }
         }
-        ch.position = next_pos;
-        ch.rotation = next_rot;
+        if free > 0.0 {
+            ch.position = from + (to - from) * free;
+        }
+        let speed = v.length();
+        let dust_out = (speed > 3.0).then(|| DustCloudEvent {
+            position: Vec3::new(touch.x as f32, touch.y as f32, touch.z as f32),
+            radius: ((ch.cells as f32).cbrt() * 0.03).clamp(0.4, 3.0),
+            color: [0.62, 0.58, 0.52],
+            opacity: (speed as f32 * 0.08).clamp(0.2, 0.85),
+        });
+        ch.velocity = DVec3::ZERO;
+        ch.angular_velocity = DVec3::ZERO;
+        ch.settled = true;
+        return (true, smash_out, dust_out);
     }
-
     if ch.position.y < kill_y {
         ch.settled = true;
         return (true, None, None);
     }
+    (false, None, None)
+}
 
-    let mut smash_out = None;
-    let mut dust_out = None;
-
-    if hit_surface {
-        let speed = ch.velocity.length();
-        if speed > 3.0 {
-            dust_out = Some(DustCloudEvent {
-                position: Vec3::new(hit_point.x as f32, hit_point.y as f32, hit_point.z as f32),
-                radius: ((ch.cells as f32).cbrt() * 0.03).clamp(0.4, 3.0),
-                color: [0.62, 0.58, 0.52],
-                opacity: (speed as f32 * 0.08).clamp(0.2, 0.85),
-            });
-        }
-        if ch.cells >= SMASH_LEAST && speed >= 5.0 && tick.saturating_sub(ch.born_tick) >= 30 {
-            smash_out = Some((idx, hit_point, speed));
-            ch.settled = true;
-            return (true, smash_out, dust_out);
-        }
-        if hit_normal.y > 0.5 {
-            if !ch.bounced && speed > CHUNK_BOUNCE {
-                ch.bounced = true;
-                let vn = ch.velocity.dot(hit_normal);
-                if vn < 0.0 {
-                    ch.velocity = (ch.velocity - hit_normal * (1.25 * vn)) * 0.45;
-                }
-                ch.angular_velocity *= 0.5;
-            } else {
-                ch.velocity = DVec3::ZERO;
-                ch.angular_velocity = DVec3::ZERO;
-                ch.settled = true;
-                return (true, smash_out, dust_out);
-            }
-        } else {
-            ch.slides += 1;
-            let vn = ch.velocity.dot(hit_normal);
-            if vn < 0.0 {
-                ch.velocity -= hit_normal * vn;
-            }
-            ch.velocity.x *= 0.4;
-            ch.velocity.z *= 0.4;
-            if ch.slides >= CHUNK_SLIDES {
-                ch.settled = true;
-                return (true, smash_out, dust_out);
-            }
-        }
+/// Whether matter holds a chunk from under it (`voxel-world.ts:holderBelow`): under the middle of its box, from that middle down to
+/// 15 cm under its bottom, or on both sides along its length (a quarter of it from the middle).
+fn holder_below(cur: &mut StaticCursor<'_>, feet: &[DVec3], position: DVec3, rotation: DQuat) -> bool {
+    let mut lo = DVec3::splat(f64::INFINITY);
+    let mut hi = DVec3::splat(f64::NEG_INFINITY);
+    for &f in feet {
+        let wp = position + rotation * f;
+        lo = lo.min(wp);
+        hi = hi.max(wp);
     }
-    (false, smash_out, dust_out)
+    let (top, low) = ((lo.y + hi.y) / 2.0, lo.y - 0.15);
+    let (cx, cz) = ((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0);
+    let long = hi.x - lo.x > hi.z - lo.z;
+    let q = if long { hi.x - lo.x } else { hi.z - lo.z } / 4.0;
+    let mut under = |x: f64, z: f64| -> bool {
+        let mut y = top;
+        while y >= low {
+            if cur.at(x, y, z) != 0 {
+                return true;
+            }
+            y -= 0.03;
+        }
+        false
+    };
+    if under(cx, cz) {
+        return true;
+    }
+    if long { under(cx - q, cz) && under(cx + q, cz) } else { under(cx, cz - q) && under(cx, cz + q) }
 }
 
 /// Advance flying chunks ballistically against [`StaticMatter`] (`rayon`-parallel on native),

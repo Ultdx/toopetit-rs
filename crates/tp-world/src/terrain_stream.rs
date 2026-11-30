@@ -709,6 +709,13 @@ impl TerrainStream {
 
     /// Carve a persistent crater (Phase 31.2 irregular bowl + optional elongated aspect) into
     /// affected columns, recording it for future streamed columns.
+    /// The terrain's floor (m): its origin less its blocks below (`blocks.below`), nothing under it; `None` without a terrain.
+    pub fn floor_y(&self) -> Option<f64> {
+        let below = self.gen_cfg.as_ref()?.spec.blocks.as_ref().and_then(|b| b.below).unwrap_or(0).max(0);
+        let floor = -((below + COL_BLOCK - 1) / COL_BLOCK * COL_BLOCK);
+        Some(self.origin.y + floor as f64 * VOXEL_SIZE_M)
+    }
+
     pub fn apply_crater(&mut self, crater: CraterRecord, tick: u64) -> u64 {
         self.apply_crater_sampled(crater, tick, None)
     }

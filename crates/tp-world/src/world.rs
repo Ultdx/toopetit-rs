@@ -101,6 +101,8 @@ pub struct WorldStats {
     pub dust_clouds: usize,
     pub last_blast_ms: f64,
     pub total_blasts: u64,
+    /// Bodies that fell under the world's floor (`kill_y`) and were removed or stopped.
+    pub fallen: u64,
 }
 
 /// Unified native voxel simulation world (`world.ts`).
@@ -141,6 +143,8 @@ pub struct VoxelWorld {
     /// Springs that dry after their `seconds` (`water-thread.ts:spring`): lava or water, column, time they stop.
     springs: Vec<(bool, f64, f64, f64)>,
     static_objects_dirty: bool,
+    /// Under this height a body has fallen out of the world (2 m under the lowest static matter, kept with it).
+    pub kill_y: f64,
     spawn_group_seq: u64,
     next_vehicle_id: u32,
     default_humanoid: Arc<VoxelModel>,
@@ -197,6 +201,7 @@ impl VoxelWorld {
             lava_drawn: FxHashSet::default(),
             springs: Vec::new(),
             static_objects_dirty: true,
+            kill_y: -500.0,
             spawn_group_seq: 1,
             next_vehicle_id: 1,
             default_humanoid,
@@ -682,9 +687,25 @@ impl VoxelWorld {
         }
     }
 
+    /// The height under which a body has fallen out of the world (`physics.killY`): 2 m under the lowest static matter, the
+    /// terrain's floor (its origin less its blocks below) or the lowest static object.
+    fn compute_kill_y(&self) -> f64 {
+        let mut low = f64::INFINITY;
+        if let Some(floor) = self.terrain.floor_y() {
+            low = floor;
+        }
+        for o in self.objects.values() {
+            if o.mode == Mode::Static && !o.fragment && o.volume.solid_count > 0 {
+                low = low.min(o.world_aabb().0.y);
+            }
+        }
+        if low.is_finite() { low - 2.0 } else { -500.0 }
+    }
+
     /// Refresh [`StaticMatter`] whenever static objects or terrain columns changed.
     pub fn refresh_statics(&mut self) {
         if self.static_objects_dirty {
+            self.kill_y = self.compute_kill_y();
             let entries: Vec<_> = self
                 .objects
                 .values()
@@ -1408,6 +1429,8 @@ impl VoxelWorld {
         for g in self.terrain.fit(bowl, false, self.tick) {
             self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
         }
+        // (the objects before the blast: its knock spares the pieces it makes)
+        let before: FxHashSet<ObjectId> = self.objects.keys().collect();
         // (the free side of the ground, read before the crater: its particles leave toward it)
         let free = self.free_direction(center, radius_m);
         let mut sample = crate::terrain_stream::CellSample::new(BLAST_PARTICLES, seed as i32 ^ self.tick as i32);
@@ -1588,19 +1611,32 @@ impl VoxelWorld {
         // 3. Re-evaluate structural networks & detached islands on damaged static objects.
         self.evaluate_damaged_structures(&fractured_ids);
 
-        // 4. Radial blast impulse on nearby dynamic bodies.
-        let impulse_r = radius_m * 3.0;
-        for obj in self.objects.values() {
-            if let Some(h) = obj.body {
-                let d = obj.position - center;
-                let dist = d.length();
-                if dist > 1e-4 && dist < impulse_r {
-                    let falloff = (1.0 - dist / impulse_r).powi(2);
-                    let dir = d / dist;
-                    let j = (dir + DVec3::new(0.0, 0.35, 0.0)).normalize() * (force * falloff);
-                    self.physics.apply_impulse_at_point(h, obj.position, j);
-                }
+        // 4. The blast's knock on the bodies it reaches (`voxel-world.ts:explode`): at the point of each nearest the blast, away from
+        // it through the body's middle, falling off with that point's distance over the blast's radius, at most 4.5 m/s on the body
+        // (enough to move furniture); never on the pieces this blast made (they leave with their own speed). The whole force on any
+        // body within three radii launched a 2 kg piece at 800 m/s, through the walls, and it never came down.
+        let fresh: FxHashSet<ObjectId> = self.objects.keys().filter(|id| !before.contains(id)).collect();
+        let mut knocks: Vec<(RigidBodyHandle, DVec3, DVec3)> = Vec::new();
+        for (id, obj) in &self.objects {
+            let Some(h) = obj.body else { continue };
+            if fresh.contains(&id) {
+                continue;
             }
+            let (lo, hi) = obj.world_aabb();
+            let closest = center.clamp(lo, hi);
+            let d = (closest - center).length();
+            if d > radius_m {
+                continue;
+            }
+            let middle = (lo + hi) * 0.5;
+            let dir = (middle - center + DVec3::new(0.0, 0.05, 0.0)).normalize_or_zero();
+            let falloff = (1.0 - d / radius_m).max(0.0);
+            let mass = self.physics.bodies.get(h).map_or(0.0, |b| b.mass() as f64);
+            let capped = (force * falloff * 0.85).min(4.5 * mass.max(0.05));
+            knocks.push((h, closest, dir * capped));
+        }
+        for (h, at, j) in knocks {
+            self.physics.apply_impulse_at_point(h, at, j);
         }
 
         // 5. Optional blast fire ignition.
@@ -1973,11 +2009,27 @@ impl VoxelWorld {
         );
         let _ = impacts;
 
-        // 8. Sync live rigid-body poses back into `VoxelObject`s.
-        for obj in self.objects.values_mut() {
+        // 8. Sync live rigid-body poses back into `VoxelObject`s; what fell below the world goes (`physics.killY`, 2 m under the
+        // lowest static matter: a piece through a hole is removed, a scene's object loses its body; else they fall for ever, never
+        // sleep, and the scene slows for good).
+        let kill_y = self.kill_y;
+        let mut fallen: Vec<ObjectId> = Vec::new();
+        for (id, obj) in self.objects.iter_mut() {
             if obj.body.is_some() && matches!(obj.mode, Mode::Rigid | Mode::Debris) {
                 obj.sync_from_physics(&self.physics);
+                if obj.world_aabb().1.y < kill_y {
+                    fallen.push(id);
+                }
             }
+        }
+        for id in fallen {
+            let fragment = self.objects.get(id).is_some_and(|o| o.fragment);
+            if fragment {
+                self.remove_object(id);
+            } else if let Some(h) = self.objects.get_mut(id).and_then(|o| o.body.take()) {
+                self.physics.remove_body(h);
+            }
+            self.stats.fallen += 1;
         }
 
         // 9. Vehicle crash detection -> Campbell plastic denting + snow/soil ploughing.
@@ -2143,6 +2195,7 @@ impl VoxelWorld {
             dust_clouds: self.dust_clouds.len(),
             last_blast_ms: self.stats.last_blast_ms,
             total_blasts: self.stats.total_blasts,
+            fallen: self.stats.fallen,
         };
 
         self.build_render_snapshot()
