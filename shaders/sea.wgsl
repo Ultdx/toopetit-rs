@@ -486,7 +486,8 @@ fn seaHere(p: vec2f) -> bool {
   let n = vec2i(textureDimensions(seaMask));
   let q = (p - V.mask.xy) / V.mask.z - 0.5;
   let c = vec2i(floor(q)); let f = q - floor(q);
-  if (any(c < vec2i(-1)) || any(c >= n)) { return true; }
+  // (beyond the map, its nearest edge cell: the open sea goes on to the horizon where it reaches the edge, and an inland basin across
+  // the edge stays dry; taken for sea everywhere beyond, as the oracle does, such a basin was filled past the edge only, cut along it)
   let a = textureLoad(seaMask, clamp(c, vec2i(0), n - 1), 0).r;
   let b = textureLoad(seaMask, clamp(c + vec2i(1, 0), vec2i(0), n - 1), 0).r;
   let e = textureLoad(seaMask, clamp(c + vec2i(0, 1), vec2i(0), n - 1), 0).r;

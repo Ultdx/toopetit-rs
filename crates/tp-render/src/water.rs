@@ -262,15 +262,20 @@ impl WaterPassGpu {
         self.sea_cpu = (m.nx, m.nz, m.mask.to_vec());
     }
 
-    /// Whether world point `(x, z)` may be the sea's (`sea.ts:near`: its cell or one beside it reached).
+    /// Whether world point `(x, z)` may be the sea's (`sea.ts:near`: its cell or one beside it reached; beyond the map, its nearest
+    /// edge cell's, as the sea is drawn).
     pub fn eye_over_sea(&self, x: f64, z: f64) -> bool {
         let Some([_, x0, z0, cell]) = self.sea else {
             return false;
         };
         let (nx, nz, ref mask) = self.sea_cpu;
-        let u = ((x - x0) / cell).floor();
-        let w = ((z - z0) / cell).floor();
-        u >= 0.0 && w >= 0.0 && (u as u32) < nx && (w as u32) < nz && mask[u as usize + nx as usize * w as usize] == 255
+        if nx == 0 || nz == 0 {
+            return false;
+        }
+        // (beyond the map, its nearest edge cell, as the sea is drawn: `seaHere`)
+        let u = ((x - x0) / cell).floor().clamp(0.0, (nx - 1) as f64);
+        let w = ((z - z0) / cell).floor().clamp(0.0, (nz - 1) as f64);
+        mask[u as usize + nx as usize * w as usize] == 255
     }
 
     /// The water's (or lava's) tiles to draw again.
