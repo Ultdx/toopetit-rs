@@ -55,9 +55,10 @@ date: strike an item when it lands, with its session.
   next frame, and with one batch in flight at a time no leaf was refined anywhere (`test-riviere` flown at 12 m/s: 0 nodes made
   in 6 s, ~30,000 a second after the fix). Test `the_terrain_tree_refines_after_the_eye_crosses_into_other_roots`;
   `tp-bench gpu --turn=deg --trace-lod --snaps=f,g` prints the refinement second by second.
-- **`test-regles`: the water of a lake drawn on one side of a diagonal only** (29/11, `tp-app`, a lake on the plain seen from
-  above: water on one triangle, the rest of its bed grass under a pale veil). Not started.
-- **Fragments stay in mid-air after an explosion** (29/11, `tp-app`). Not started.
+- **`test-regles`: the water of a lake drawn on one side of a diagonal only** (29/11). **Fixed (`5ad68c6`, Session 8)**: the sea
+  map's edge (x = 432 m, 512 m from the sea point), beyond which the sea shader took everything under the level for sea.
+- **Fragments stay in mid-air after an explosion** (29/11). **Fixed (`605c31e`, Session 8)**: the flying chunks' step, the
+  blast's knock, the fall height.
 
 **Whole parts not started**
 - **The exploration game (toopetitcraft)**: its rules, inventory, building, weapons, HUD and panels; the cinematics studio;
@@ -71,18 +72,18 @@ date: strike an item when it lands, with its session.
 - **Audio**: planned only (the oracle has not coded it either).
 - **`tp-bake`**: the port reads baked models, it cannot bake one.
 
-**Drawing** (the shaders are extracted, nothing draws with them)
+**Drawing** (the shaders are extracted; Session 8 drew particles, flames, smoke, steam, dust and the shock wave)
 - Particles: **drawn since 29/11** (`tp-render/src/particles.rs`, the oracle's `particle-light` pass with the rays' group 0, then
   its cubes over the rays' image; fed by `VoxelWorld::particle_segments`: the debris and the grains in flight, in `tp-app` and
   `tp-bench` by `sync_water`). An explosion's crater throws the oracle's `blastParticles` (240 at most, from a reservoir sample of
   the cells it removes, `CellSample`, never a list of them; its free direction `free_direction`, the oracle's `freeDirection`;
-  `DebrisField::spawn` ported from `debris-field.ts`). Left: the shots' and fractured objects' spall, the dust clouds
-  (`dust.wgsl`), a check of the particles' light against the oracle (specks facing away from a low sun read dark: the sky term of
-  the grids, 0.3 to 0.5 by the crater, to compare). Not yet: the tests, the gates (the explosion changed) and Yohan's look in `tp-app`.
-- Flames (`flames.wgsl`): fire burns without a flame.
+  `DebrisField::spawn` ported from `debris-field.ts`). Left: the shots' and fractured objects' spall, a check of the particles'
+  light against the oracle (specks facing away from a low sun read dark: the sky term of the grids, 0.3 to 0.5 by the crater).
+- Flames, smoke, steam, dust: **drawn since 30/11** (`effects.rs`). Left: a blast's dust in its matter's colour; the port's fire
+  spreads over a whole table in a second (its `fire.rs`, a Phase 3 rewrite never compared with `fire.ts`).
+- Shock wave and camera shake: **since 30/11** (`post.rs:shock_rings`, `tp-app`).
 - The grass blades of `grass: true` (`grass.wgsl`); the tufts of 42.4 are drawn.
 - Image styles: outlines, cel shading, pixel art, painting (`outline.wgsl`, `paint.wgsl`, `LIT_TOON`).
-- The shockwave (the post pass' `shell`, always 0) and the camera's shake.
 - Water: wakes and hulls cut out of it (their count 0), splashes, fountains' jets.
 - Lightning: flashes, bolts, strikes.
 - The renderer's state is not reset between scenes: each scene is slower after another (`weather-storm-approach` 58 ms
@@ -103,6 +104,10 @@ date: strike an item when it lands, with its session.
 - **Columns**: shallow columns for vehicles (`SHALLOW_FAR`), unloading 4 s outside the focus' square (the port: only past the
   2,048 cap), craters carved by bricks in worker threads; grains, prints and furrows over a column's top still clipped.
 - **The walker against static objects**: 7 cm from the oracle's (test-modeles' walker into the statue).
+
+**Rigid bodies and fragments** (Session 8): the knock of a blast and the flying chunks are the oracle's; the fall height culls
+what falls under the world. Not ported: the oracle's fragment budget (`fragmentBudget`, `freezeResting`), `settlePiece` (a large piece at
+rest made static matter), the knock's spin bound (`knockSpin`), terrain islands after a crater (overhangs cut off stay).
 
 **Ported in Phase 3 and never compared with the oracle** (each module compared since was a simplification of it)
 - Vehicle crashes (`crash.rs`: dent, plastic, plough, tear, berm; 367 lines against ~2,000 in the oracle), sand and grains
@@ -635,3 +640,61 @@ terrain rest, terrain edits, terrain growth, column extents, column pool and cop
 sine and cosine, poses, scene actors, the demo's Erika), `wasm32` core check (with `tp-scene`, `tp-physics` and `tp-world`) clean,
 `tp-bench shaders --naga-only` **53/53**, `cargo check --workspace --all-targets` 0 warnings. The gates (`charge`, `collapse`,
 `crash`, `water`) were last run for the model loader: nothing they load changed with FBX.
+
+
+### Session 8 — 29–30/11/2026 : What Yohan Saw in `tp-app` — the Terrain's Refinement, Particles, the Sea's Edge, Fragments, Fire and Dust, the Shock Wave
+
+**Reported by Yohan (`tp-app`):** the terrain and the trees coarse until the eye came near, for seconds to minutes (his two
+screenshots in `docs/reports/`); `test-regles`' lake drawn on one side of a diagonal; fragments in mid-air after a blast. Asked:
+the simplest fixes with visible results first.
+
+**The terrain's refinement (`c38cb81`):** found by a bench that turns or flies the camera after its warm-up and prints the tree's
+refinement every second (`tp-bench gpu --turn=deg --fly --trace-lod --snaps=f,g`, `RenderTreeLod::trace`). Flying over
+`test-riviere` at 12 m/s, a batch of roots was sent every frame and no leaf refined for 6 s: when the root window moved, a slot's old
+root was dropped but its old coordinates kept, every batch of its roots was thrown away as filled and asked again, and with one
+batch in flight at a time nothing else was ever generated. The slot is emptied until its new root arrives: ~30,000 nodes a second
+during the flight, the blocky trees and stepped rock bands of the screenshots gone. Test
+`the_terrain_tree_refines_after_the_eye_crosses_into_other_roots` (256 slots rootless before). To confirm in `tp-app`.
+
+**Particles (`56c8d99`):** the oracle's two passes (`particles.rs`): each particle's light traced into a texture 256 wide with the
+rays' group 0 (`particle_light.wgsl`), then its cube over the rays' image (`particle.wgsl`); the debris and the grains in flight
+(`VoxelWorld::particle_segments`), uploaded with the water. An explosion's crater now throws the oracle's `blastParticles` (240 at
+most, `DebrisField::spawn` ported, `free_direction` the oracle's `freeDirection`), sampled from the cells it removes by a reservoir
+(`CellSample`, Li's algorithm L: a few hundred draws, never a list of the cells). 0.012 + 0.005 ms of GPU for 240.
+
+**The sea's edge (`5ad68c6`):** the sea map covers 1,024 m around the sea point; beyond it the sea shader took everything under the
+level for sea (the oracle's code too), so `test-regles`' inland basin across x = 432 was dry inside the map and filled past it,
+cut along its edge (seen from straight above). Beyond the map the nearest edge cell is read now (`seaHere`, `eye_over_sea`): the
+open sea goes on to the horizon where it reaches the edge, a basin across it stays dry. A deviation from the oracle.
+
+**Fragments (`605c31e`):** a blast on `lab`'s table, followed 10 s:
+- 15 flying chunks hung on the walls they grazed, their speed growing every step (−66 m/s after 7 s), frozen there after 600
+  steps: `step_single_chunk` is now the oracle's `stepFlying` (down along what it grazes, tipped off an edge with nothing under its
+  middle, moved off a side with nothing under it, one bounce, frozen only where it cannot go down; `holderBelow`, `CHUNK_TIP`).
+- Rigid pieces left at 200 m/s through the 4 cm ceiling and floor, some falling for ever: the port gave the whole blast force to
+  any body within three radii, its new pieces included. Now the oracle's knock (within the radius, at the nearest point, linear
+  falloff, at most 4.5 m/s on the body, never on the pieces it made) and its fall height (`kill_y`, 2 m under the lowest static
+  matter: a piece under it removed, a scene object loses its body; `stats.fallen`).
+- Test `blast_fragments`: 61 bodies and pieces at rest in the room within 10 s, the fastest at 0.02 m/s, no chunk flying.
+
+**Fire, steam and dust (`226a377`):** `effects.rs`, the oracle's `flames.wgsl` and `dust.wgsl` after the water, the scene's depth
+read only: smoke and steam over the image, flames added, dust puffs lit by the light grids. The renderer keeps the clouds as the
+oracle's planner (merged into a young one near it, 9 s of life or more, 64 at most, 20 puffs) and the steam 3 s; the world keeps the
+dust and steam it raises with their step until the page takes them (`take_effects`: a frame may follow several steps or none), the
+burning bricks as records (`fire_records`). A blast's dust as the oracle's `raiseDust` (radius clamp(1.8 r, 0.8, 5), strength 0.6).
+`tp-bench gpu --fire=r`. 0.09 to 0.16 ms.
+
+**Shock wave and shake (`dd1cd89`):** `VoxelRenderer::shockwave` and the post pass's shells filled as the oracle's `shockRings`
+(the uniform had the oracle's layout, always zero); `tp-app` raises one on each blast (radius 3 + 4 r) and shakes the drawn camera
+(`app.ts:shakeFrom`, `shakeOffset`: 450 ms, within 3 + 6 r); picking, tools and the focus read it unshaken.
+
+**Measured:** gates after the particles: `charge` PASS (half 23.1×, full 17.7×), `collapse` PASS (p99 3.0 ms, max 23.1), `crash`,
+`water` PASS; after the fragments' changes: `collapse` PASS (p50 0.86 → 1.71 ms: its 175 chunks now fall and settle; p99 3.2, max
+23.1 → 3.7 ms), `crash` PASS.
+
+**Left from these:** Yohan's look at the refinement, particles, fire and dust in `tp-app`; the particles' light against the
+oracle's; a blast's dust in its matter's colour; the port's fire spreading over a table in a second; the fragments' budget and
+`settlePiece`; terrain islands after a crater.
+
+**Verification Gate:** `cargo test --workspace --release` **91/91** (new: the tree after the eye crosses roots, a blast's pieces at
+rest), `cargo check --workspace --all-targets` 0 warnings.
