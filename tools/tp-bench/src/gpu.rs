@@ -247,6 +247,8 @@ pub fn run(args: &[String]) -> ExitCode {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
             w.focus = glam::DVec3::from_array(cam.eye);
+            // (`--loose=share`: a blast's crater thrown as loose matter, the app's 0.1)
+            w.blast_loose = flag_value(args, "loose").and_then(|s| s.parse().ok()).unwrap_or(0.0);
             for _ in 0..(sim_s * 60.0).round() as usize {
                 w.step(FIXED_DT);
             }

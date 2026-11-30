@@ -13,6 +13,7 @@ use rustc_hash::FxHashSet;
 use tp_voxel::{Palette, SparseVolume};
 
 use crate::static_matter::{ObjectId, StaticCursor, StaticMatter};
+use tp_math::hypot3;
 
 /// Horizontal baseline for repose-angle slope check (voxels).
 pub const REPOSE_BASE: i32 = 8;
@@ -47,6 +48,8 @@ pub struct GranularTable {
     pub span: [i16; 256],
     /// Material index when broken loose (e.g. stone -> gravel).
     pub loose: [u8; 256],
+    /// Whether the matter declares a loose matter (`materials[m].loose`: stone gravel, grass soil): a blast throws it.
+    pub has_loose: [bool; 256],
     /// Cohesive crumble lump side (voxels).
     pub piece: [u8; 256],
     /// Material kept when crumbling.
@@ -64,6 +67,7 @@ impl GranularTable {
             overhang: [0; 256],
             span: [0; 256],
             loose: std::array::from_fn(|i| i as u8),
+            has_loose: [false; 256],
             piece: [0; 256],
             kept: std::array::from_fn(|i| i as u8),
             soft: [false; 256],
@@ -86,6 +90,7 @@ impl GranularTable {
                 .and_then(|id| palette.material_index(id).ok())
                 .unwrap_or(i as u8);
             t.loose[i] = loose_idx;
+            t.has_loose[i] = m.loose.as_deref().is_some_and(|id| palette.material_index(id).is_ok());
             t.kept[i] = if m.crumble.as_ref().is_some_and(|c| c.keep.unwrap_or(false)) {
                 i as u8
             } else {
@@ -122,6 +127,10 @@ pub struct Grain {
     /// Edge size in voxels for cohesive lumps (`0` for sand grains).
     pub piece: u8,
     pub resting: bool,
+    /// Each cell's matter, laid in this order (`ms`; empty: all `material`).
+    pub matters: Vec<u8>,
+    /// How many times it fell on from a deposit that could not hold it (`fell`, 6 at most).
+    pub fell: u8,
 }
 
 /// Deposit event produced when a falling grain impacts static or dynamic matter.
@@ -133,6 +142,9 @@ pub struct GrainDeposit {
     pub piece: u8,
     /// Static or dynamic object hit (if any; `None` means terrain).
     pub target_object: Option<ObjectId>,
+    /// Each cell's matter (`ms`; empty: all `material`) and its falls so far.
+    pub matters: Vec<u8>,
+    pub fell: u8,
 }
 
 /// Ballistic position and velocity `t` seconds after launch.
@@ -195,6 +207,55 @@ impl Granular {
 
     /// Launch a ballistic falling grain or lump.
     pub fn spawn_grain(&mut self, pos: DVec3, vel: DVec3, tick: u64, material: u8, count: u32, piece: u8) {
+        self.spawn_cells(pos, vel, tick, material, count, piece, Vec::new(), 0);
+    }
+
+    /// A grain thrown by a blast (`granular.ts:throwGrain`): `n` cells of mean position `p` (their matters `ms`), its parent's
+    /// velocity `parent_v`; from a blast at `center` of `force`, out of the hole radially and upward (0.9), toward the ground's free
+    /// side (`free`, 0.4), with the blast's `noise` (0.3) and the grain's own jitter `j` (0.3, from `seed + n`), at
+    /// min(8, √force 0.8) (0.6 + 0.4 |2 j|) m/s.
+    #[allow(clippy::too_many_arguments)]
+    pub fn throw_grain(
+        &mut self,
+        p: DVec3,
+        parent_v: DVec3,
+        ms: Vec<u8>,
+        center: Option<DVec3>,
+        force: f64,
+        free: Option<DVec3>,
+        noise: [f64; 3],
+        seed: u32,
+        piece: u8,
+        tick: u64,
+    ) {
+        let n = ms.len().max(1) as u32;
+        let mut v = parent_v;
+        if let Some(c) = center {
+            let (ox, oy, oz) = (p.x - c.x, (p.y - c.y).max(0.0), p.z - c.z);
+            let l = match hypot3(ox, oy, oz) {
+                l if l != 0.0 => l,
+                _ => 1.0,
+            };
+            // (`>>> 0`: the product, exact in a double, taken modulo 2^32)
+            let j = ((seed as u64 + n as u64).wrapping_mul(2_654_435_761) & 0xFFFF_FFFF) as f64 / 4_294_967_296.0 - 0.5;
+            let boost = (force.max(0.0).sqrt() * 0.8).min(8.0);
+            let f = free.unwrap_or(DVec3::ZERO);
+            let dx = ox / l + f.x * 0.4 + noise[0] * 0.3 + j * 0.3;
+            let dy = oy / l + 0.9 + f.y * 0.4 + noise[1] * 0.3 + j * 0.3;
+            let dz = oz / l + f.z * 0.4 + noise[2] * 0.3 + j * 0.3;
+            let speed = (boost * (0.6 + 0.4 * (j * 2.0).abs())) / match hypot3(dx, dy, dz) {
+                h if h != 0.0 => h,
+                _ => 1.0,
+            };
+            v += DVec3::new(dx * speed, dy * speed, dz * speed);
+        }
+        let m = ms.first().copied().unwrap_or(0);
+        self.spawn_cells(p, v, tick, m, n, piece, ms, 0);
+    }
+
+    /// A grain of `count` cells (their matters `matters`, or all `material`), fallen `fell` times already.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_cells(&mut self, pos: DVec3, vel: DVec3, tick: u64, material: u8, count: u32, piece: u8, matters: Vec<u8>, fell: u8) {
         if self.grains.len() >= MAX_GRAINS {
             return;
         }
@@ -211,6 +272,8 @@ impl Granular {
             count: count.max(1),
             piece,
             resting: false,
+            matters,
+            fell,
         });
     }
 
@@ -425,6 +488,8 @@ impl Granular {
                         count: g.count,
                         piece: g.piece,
                         target_object: None,
+                        matters: std::mem::take(&mut g.matters),
+                        fell: g.fell,
                     });
                 } else {
                     keep.push(g);
@@ -444,8 +509,23 @@ impl Granular {
                 let lo = g.pos.min(next_p) - DVec3::splat(0.05);
                 let hi = g.pos.max(next_p) + DVec3::splat(0.05);
                 cur.prepare(lo, hi, true, |_| false, false);
-                if let Some(hit) = cur.ray(g.pos, dir, len, false) {
+                if let Some(hit) = cur.ray(g.pos, dir, len, true) {
                     let land_p = g.pos + dir * (hit.t - 0.005).max(0.0);
+                    // (`granular.ts:fly`: a grain lands falling, on what is not a roof; else it bounces off, a fifth of its speed
+                    // along the ground turned back, and of its rise too under a roof, and flies on from there)
+                    let t_hit = (tick.saturating_sub(g.t0) as f64 + (hit.t / len).clamp(0.0, 1.0)) * dt;
+                    let (_, v_hit) = ballistic(g.p0, g.v0, t_hit);
+                    let roof = hit.normal.y < -0.5;
+                    // (met where it already is, in matter that piled around it: it lands, its deposit rises out of it)
+                    if (v_hit.y > 0.0 || roof) && hit.t > 0.005 {
+                        g.p0 = land_p;
+                        g.v0 = DVec3::new(-0.2 * v_hit.x, if roof { -0.2 * v_hit.y } else { v_hit.y }, -0.2 * v_hit.z);
+                        g.t0 = tick + 1;
+                        g.pos = land_p;
+                        g.vel = g.v0;
+                        keep.push(g);
+                        continue;
+                    }
                     if deposited_cells < DEPOSIT_CELLS {
                         deposited_cells += g.count as usize;
                         self.stats_deposited += g.count as u64;
@@ -454,7 +534,10 @@ impl Granular {
                             material: g.material,
                             count: g.count,
                             piece: g.piece,
-                            target_object: hit.object,
+                            // (a terrain column's hit names its column: the terrain's)
+                            target_object: if hit.is_column { None } else { hit.object },
+                            matters: std::mem::take(&mut g.matters),
+                            fell: g.fell,
                         });
                     } else {
                         g.pos = land_p;

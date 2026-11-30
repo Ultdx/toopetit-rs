@@ -55,6 +55,8 @@ pub struct ExplodeReport {
     pub spawned_flying_chunks: usize,
     pub grains_released: usize,
     pub bricks_ignited: usize,
+    /// Cells of the crater thrown as loose matter (`blastLoose`).
+    pub loose_cells: u64,
 }
 
 /// Report returned by [`Command::ModifyVolume`].

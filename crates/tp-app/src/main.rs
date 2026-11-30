@@ -77,6 +77,9 @@ impl CliConfig {
     }
 }
 
+/// The share of a blast's crater thrown as loose matter (the oracle's grenades' and thrown charges' `loose`).
+const BLAST_LOOSE: f64 = 0.1;
+
 struct ActiveApp {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -172,6 +175,8 @@ impl ActiveApp {
         let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 32);
 
         let mut world = VoxelWorld::from_loaded_scene(&loaded);
+        // (a blast throws a tenth of its crater as loose matter, laid again where it lands: the oracle's grenades and thrown charges)
+        world.blast_loose = BLAST_LOOSE;
         // (its columns made out of the step, as the oracle's page starts its generation workers)
         world.terrain.start_pool(0);
         let mut splashes = splashes_of(&world);
@@ -249,6 +254,7 @@ impl ActiveApp {
                     self.default_camera = cam;
                     // (the world before freed on a thread of its own: `ville`'s takes seconds)
                     tp_render::drop_later(std::mem::replace(&mut self.world, VoxelWorld::from_loaded_scene(&loaded)));
+                    self.world.blast_loose = BLAST_LOOSE;
                     self.world.terrain.start_pool(0);
                     self.splashes = splashes_of(&self.world);
                     let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;

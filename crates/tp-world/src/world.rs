@@ -152,6 +152,11 @@ pub struct VoxelWorld {
     pub physics: PhysicsEngine,
     pub granular: Granular,
     pub granular_table: GranularTable,
+    /// The share of a blast's crater thrown as loose matter that lands and is laid again (the oracle's command `loose`: 0 by
+    /// default as its; its grenades and thrown charges 0.1). Cells laid and lost since the world began.
+    pub blast_loose: f64,
+    pub loose_laid: u64,
+    pub loose_lost: u64,
     pub debris: DebrisField,
     pub imprint_table: ImprintTable,
     pub machines: Machines,
@@ -230,6 +235,9 @@ impl VoxelWorld {
             physics: PhysicsEngine::new(DVec3::ZERO),
             granular,
             granular_table,
+            blast_loose: 0.0,
+            loose_laid: 0,
+            loose_lost: 0,
             debris: DebrisField::new(),
             imprint_table,
             machines: Machines::new(),
@@ -1669,6 +1677,8 @@ impl VoxelWorld {
         // (the free side of the ground, read before the crater: its particles leave toward it)
         let free = self.free_direction(center, radius_m);
         let mut sample = crate::terrain_stream::CellSample::new(BLAST_PARTICLES, seed as i32 ^ self.tick as i32);
+        let mut loose = (self.blast_loose > 0.0)
+            .then(|| crate::loose::LooseThrow::new(self.blast_loose, &self.granular.table, self.granular.grains.len()));
         report.terrain_cells_removed = self.terrain.apply_crater_sampled(
             CraterRecord {
                 center,
@@ -1680,9 +1690,17 @@ impl VoxelWorld {
             },
             self.tick,
             Some(&mut sample),
+            loose.as_mut(),
         );
         // The crater's matter flies as visual particles (`blastParticles`): no pieces, grains nor rubble.
         self.blast_particles(&sample, report.terrain_cells_removed, center, force, Some(free), 1.0, BLAST_PARTICLES, (2.5, 2.0), seed);
+        // (its loose matter thrown, to land and be laid again)
+        if let Some(loose) = loose {
+            report.loose_cells = loose.thrown;
+            report.grains_released += loose.throws.len();
+            let mut rng = tp_math::Mulberry32::new(seed.wrapping_add(self.tick as u32) as i32);
+            loose.launch(&mut self.granular, center, force, Some(free), &mut rng, self.tick);
+        }
 
         // 2. Fracture overlapping voxel objects via 2-level Voronoi + core flying chunks.
         let reach = radius_m * 1.45;
@@ -2344,19 +2362,20 @@ impl VoxelWorld {
         let grain_deposits = self
             .granular
             .step_grains(dt, self.tick, -500.0, &self.static_matter);
+        // (each grain landed laid as a heap of its cells, `granular.ts:deposit`; on an object: not laid yet, lost)
+        let mut laid = crate::loose::Laid::default();
         for dep in grain_deposits {
-            let (cx, cz) = self.terrain.col_coords(dep.world_pos.x, dep.world_pos.z);
-            let col = self.terrain.ensure_column(cx, cz, self.tick);
-            let origin = col.world_origin();
-            let lx = ((dep.world_pos.x - origin.x) / VOXEL_SIZE_M).floor() as i32;
-            let ly = ((dep.world_pos.y - origin.y) / VOXEL_SIZE_M).floor() as i32;
-            let lz = ((dep.world_pos.z - origin.z) / VOXEL_SIZE_M).floor() as i32;
-            let dims = col.volume.dims;
-            if lx >= 0 && ly >= 0 && lz >= 0 && lx < dims.x && ly < dims.y && lz < dims.z {
-                col.volume_mut().set(lx, ly, lz, dep.material);
-                self.terrain.mark_written((cx, cz));
+            if dep.target_object.is_some() {
+                laid.lost += dep.count as u64;
+                continue;
             }
+            crate::loose::deposit(&mut self.terrain, &mut self.granular, dep, self.tick, &mut laid);
         }
+        for g in laid.grown {
+            self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
+        }
+        self.loose_laid += laid.laid;
+        self.loose_lost += laid.lost;
         self.debris.step(self.tick as u32);
 
         for obj in self.objects.values_mut() {

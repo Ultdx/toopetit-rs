@@ -12,6 +12,7 @@ mod column_copy;
 mod column_pool;
 pub mod commands;
 mod fire_world;
+pub mod loose;
 pub mod model_actors;
 pub mod models;
 pub mod object;
