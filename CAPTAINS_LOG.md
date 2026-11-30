@@ -1050,7 +1050,8 @@ the water at an edit printed.
 **Verification Gate:** `cargo test --workspace --release` **109/109** on `main`'s fire, splashes, grass, rubble and grains laid on
 objects (rebased on the first three, merged with the last two: the grains' deposit joins `main`'s on static objects; new: the frame
 budget's steps, the water after a dig against the oracle and in `test-river`, a blast's grains' launch and deposit against the
-oracle, a grenade's loose matter laid again, none without a share); after the rebase `cargo check --all-targets` 0 warnings,
-`tp-bench shaders` 56/56, `gen-parity` PASS, the GPU scenes PASS, `crash`, `water`, `load` PASS, `collapse` PASS (p99 2.93 ms,
-max 3.35; before the rebase, with the CPU at 100 % from other work, it warned on this branch and on `main`'s binary alike: p99
-12.84/12.37 ms on `main`, 12.35/12.40 ms here).
+oracle, a grenade's loose matter laid again, none without a share); with `main` merged (from `cc4381b` on, the benches' worlds have
+their flat ground again: the first run after the rebase on `66c42e4` had none, `load` streaming 32 columns, and is not counted)
+`cargo check --all-targets` 0 warnings, `tp-bench shaders` 56/56, `gen-parity` PASS, the GPU scenes PASS, `crash` and `water` PASS,
+`load` PASS (613 and 614 columns, p99 1.16 and 1.46 ms), `collapse` PASS (p99 3.37 ms, max 4.52; before the rebase, with the CPU at
+100 % from other work, it warned on this branch and on `main`'s binary alike: p99 12.84/12.37 ms on `main`, 12.35/12.40 ms here).
