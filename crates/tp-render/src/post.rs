@@ -448,9 +448,6 @@ impl PostPipeline {
             create_hdr_tex(device, "tp-history-0", self.out_w, self.out_h),
             create_hdr_tex(device, "tp-history-1", self.out_w, self.out_h),
         ];
-        self.edges_tex = create_2d_tex(device, "tp-smaa-edges", self.out_w, self.out_h, wgpu::TextureFormat::Rg8Unorm);
-        self.weights_tex = create_2d_tex(device, "tp-smaa-weights", self.out_w, self.out_h, wgpu::TextureFormat::Rgba8Unorm);
-        self.aa_out_tex = create_hdr_tex(device, "tp-aa-out", self.out_w, self.out_h);
 
         self.bloom_mips.clear();
         let mut bw = self.out_w >> 1;
@@ -469,6 +466,16 @@ impl PostPipeline {
             bh >>= 1;
         }
         self.prev_cam.valid = false;
+    }
+
+    /// SMAA's and FXAA's textures at the size of the image they smooth (the rays' size: the oracle's `edgeAA`, its `edgeTextures`).
+    fn ensure_edge_size(&mut self, device: &wgpu::Device, w: u32, h: u32) {
+        if self.aa_out_tex.width() == w && self.aa_out_tex.height() == h {
+            return;
+        }
+        self.edges_tex = create_2d_tex(device, "tp-smaa-edges", w, h, wgpu::TextureFormat::Rg8Unorm);
+        self.weights_tex = create_2d_tex(device, "tp-smaa-weights", w, h, wgpu::TextureFormat::Rgba8Unorm);
+        self.aa_out_tex = create_hdr_tex(device, "tp-aa-out", w, h);
     }
 
     pub fn reload_shader(
@@ -689,6 +696,7 @@ impl PostPipeline {
                 dst_view
             }
             AaMode::Smaa => {
+                self.ensure_edge_size(device, scene_tex.width(), scene_tex.height());
                 let scene_view = scene_tex.create_view(&Default::default());
                 let edges_view = self.edges_tex.create_view(&Default::default());
                 let weights_view = self.weights_tex.create_view(&Default::default());
@@ -705,7 +713,9 @@ impl PostPipeline {
                         ],
                     })
                 };
-                let bg_e = mk(&scene_view, &edges_view);
+                // (each pass's side input is never its target: the edges pass reads the weights, as the oracle's `edgeAA` binds them; the
+                // edges bound to the pass writing them was a usage conflict, wgpu's validation panic when SMAA was chosen)
+                let bg_e = mk(&scene_view, &weights_view);
                 let bg_w = mk(&scene_view, &edges_view);
                 let bg_b = mk(&scene_view, &weights_view);
                 draw_fullscreen(encoder, &self.edge_edges_pipe, &bg_e, &edges_view, "smaa-edges", false, timer);
@@ -714,6 +724,7 @@ impl PostPipeline {
                 out_view
             }
             AaMode::Fxaa => {
+                self.ensure_edge_size(device, scene_tex.width(), scene_tex.height());
                 let scene_view = scene_tex.create_view(&Default::default());
                 let edges_view = self.edges_tex.create_view(&Default::default());
                 let out_view = self.aa_out_tex.create_view(&Default::default());
@@ -733,7 +744,7 @@ impl PostPipeline {
         };
         // (painting, phase 36.5: after the anti-aliasing, the history never painted; the exposure, the bloom and the final pass read
         // the painted image, which the final pass does not sharpen)
-        let (src_w, src_h) = if settings.aa_mode == AaMode::None { (scene_tex.width(), scene_tex.height()) } else { (out_w, out_h) };
+        let (src_w, src_h) = if settings.aa_mode == AaMode::Taa { (out_w, out_h) } else { (scene_tex.width(), scene_tex.height()) };
         let painted = paint.map(|(pass, style)| pass.encode(device, queue, encoder, &hdr_view, src_w, src_h, style, timer));
         let hdr_view = painted.clone().unwrap_or(hdr_view);
 

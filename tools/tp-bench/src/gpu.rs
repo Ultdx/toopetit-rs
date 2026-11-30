@@ -175,6 +175,8 @@ pub fn run(args: &[String]) -> ExitCode {
         renderer.options.post.reconstruct_scale = sc.clamp(0.5, 1.0);
     }
 
+    // (`--aa-cycle`: the anti-aliasing changed at every frame, TAA, SMAA, FXAA, none and back, as the F3 panel's buttons do)
+    let aa_cycle = args.iter().any(|a| a == "--aa-cycle");
     let source = FsAssetSource::new(&scenes_dir);
     let mut failures = 0usize;
 
@@ -325,6 +327,13 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut snap_idx = 0usize;
 
         for f in 0..frames {
+            if aa_cycle {
+                use tp_render::post::AaMode;
+                const CYCLE: [AaMode; 8] = [
+                    AaMode::Taa, AaMode::Smaa, AaMode::Fxaa, AaMode::None, AaMode::Fxaa, AaMode::Smaa, AaMode::Taa, AaMode::None,
+                ];
+                renderer.options.post.aa_mode = CYCLE[f as usize % CYCLE.len()];
+            }
             if fly && f > 0 {
                 cam.eye[0] += fly_step[0];
                 cam.eye[2] += fly_step[2];
