@@ -962,6 +962,21 @@ in `objects`, as the oracle's, with an index by column; the refresh made increme
 over all objects (the contact tasks, the poses synced back, the soft bodies) skip a static object at once. The port's world does
 not read `rests_on` yet: the supports (`checkSupports`, `supported`, a footprint per resting object) come first.
 
+**Supports (`checkSupports`, `supported`, `supportUnder`):** `supports.rs`. An object placed on the terrain or on another object
+rests on it (`RestsOn`, from the scene's `placeOn`); its footprint (`Footing`) is made at its first check: the lowest cell of each
+column of voxels within five bricks of its lowest brick (one column in `S` a side past 4 096, `footStride`), each held while its
+support's matter is just under it (a column not loaded holds). After an edit only its held cells inside the edited region are read
+again; an object that holds nothing falls (a rigid body, its footprint forgotten) and what rests on it is checked in turn. The edits
+queue their regions (`modify-volume` removals on objects and columns, a blast's crater and the objects it broke, the fire's bricks),
+checked in the step after the fire. Golden `tools/oracle/dump_supports.mjs`: crate A placed on a stone relief (the dunes' without
+their sand), crate B on it, six boxes of cells removed under A one by one, after each the crates' modes and their footprints: **the
+same placements, cells removed, held counts (375, 257, 222, 27, 15) and the fall of both at the sixth** (`supports_oracle.rs`), and
+through the world's own path, a dig under A then a step drops both. The port's own `Footprint` of Phase 3 (any static matter under
+any cell, never called) is left in `tp-physics`, unused. Not the oracle's yet: a heavy object waiting for its boxes before it falls
+(`releaseSoon`), `mayFall`'s look by place (every object is looked at: none rests on anything in the scenes the port runs but a
+few), a settled piece's rule, the anchors a cut resting object is searched from (`anchorsOf`, `splitResting`). `cargo test --workspace
+--release` 104/104; gates PASS (`load` half 22.6×, full 18.1×; `collapse` p99 3.4 ms; `crash`, `water`, `gen-parity`, GPU).
+
 ### Session 14 (branch `claude/play-fixes-1341a3-rebased`) — 30/11/2026 : What Yohan Saw Playing `tp-app`
 
 **Reported by Yohan (`tp-app`, seven issues, in his order):** SMAA crashes; a grenade's ejecta make no matter; water does not
@@ -1047,11 +1062,12 @@ the water at an edit printed.
 **Left from these:** a frame rate held by the CPU (the budget follows the GPU's time only); Yohan's look at all seven in `tp-app` (the SMAA switch in the window, the budget's panel, the ejecta); his crater
 (a screenshot or the scene and tool would show what the bench did not); the oracle's shimmer against the port's; the cores' light.
 
-**Verification Gate:** `cargo test --workspace --release` **109/109** on `main`'s fire, splashes, grass, rubble and grains laid on
-objects (rebased on the first three, merged with the last two: the grains' deposit joins `main`'s on static objects; new: the frame
+**Verification Gate:** `cargo test --workspace --release` **111/111** with `main` merged up to its supports (`d985169`; 109/109
+on its fire, splashes, grass, rubble and grains laid on objects (rebased on the first three, merged with the last two: the grains' deposit joins `main`'s on static objects; new: the frame
 budget's steps, the water after a dig against the oracle and in `test-river`, a blast's grains' launch and deposit against the
 oracle, a grenade's loose matter laid again, none without a share); with `main` merged (from `cc4381b` on, the benches' worlds have
 their flat ground again: the first run after the rebase on `66c42e4` had none, `load` streaming 32 columns, and is not counted)
 `cargo check --all-targets` 0 warnings, `tp-bench shaders` 56/56, `gen-parity` PASS, the GPU scenes PASS, `crash` and `water` PASS,
-`load` PASS (613 and 614 columns, p99 1.16 and 1.46 ms), `collapse` PASS (p99 3.37 ms, max 4.52; before the rebase, with the CPU at
+`load` PASS (613 and 614 columns, p99 1.06 and 1.56 ms with the supports), `collapse` PASS (p99 4.10 ms, max 4.37 with the supports;
+3.37 and 4.52 before them; before the rebase, with the CPU at
 100 % from other work, it warned on this branch and on `main`'s binary alike: p99 12.84/12.37 ms on `main`, 12.35/12.40 ms here).
