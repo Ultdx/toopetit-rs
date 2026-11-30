@@ -36,6 +36,9 @@ use crate::transactions::{
 };
 use crate::weather::Weather;
 
+/// A piece this small (cells) is rubble (`RUBBLE_VOXELS`): a falling grain laid as matter, not an object.
+pub const RUBBLE_VOXELS: usize = 64;
+
 /// A fountain's jet of a scene's water source (`WaterJet`): from its point (x, z: on the ground), `rate` L/s, its drops thrown
 /// along `direction` at `speed` m/s over a cone of `spread` degrees; `seconds`: while it flows.
 #[derive(Debug, Clone)]
@@ -225,12 +228,15 @@ impl VoxelWorld {
         let granular_table = GranularTable::from_palette(&palette);
         let imprint_table = ImprintTable::from_palette(&palette);
         let default_humanoid = Arc::new(procedural_humanoid(&palette));
+        // (a flat ground of columns: a world built by hand stands on it; a scene's world takes its own terrain, or none)
+        let mut terrain = TerrainStream::new(None, Arc::clone(&palette));
+        terrain.flat_ground = true;
 
         Self {
             palette: Arc::clone(&palette),
             density_lut,
             objects: SlotMap::with_key(),
-            terrain: TerrainStream::new(None, palette),
+            terrain,
             static_matter,
             physics: PhysicsEngine::new(DVec3::ZERO),
             granular,
@@ -1980,6 +1986,27 @@ impl VoxelWorld {
                         if cells.is_empty() {
                             continue;
                         }
+                        // (a small piece is rubble, `RUBBLE_VOXELS`: one grain falling and laid as matter where it lands, never an
+                        // object of its own: a crown burnt away left thousands)
+                        if cells.len() <= RUBBLE_VOXELS && self.granular.grains.len() + 4 < tp_physics::MAX_GRAINS {
+                            // (a grain per matter of it: the oracle's keeps each cell's)
+                            let mut by: Vec<(u8, DVec3, u32)> = Vec::new();
+                            for c in &cells {
+                                vol.set(c.x, c.y, c.z, 0);
+                                let at = DVec3::new(c.x as f64 + 0.5, c.y as f64 + 0.5, c.z as f64 + 0.5);
+                                if let Some(b) = by.iter_mut().find(|b| b.0 == c.m) {
+                                    b.1 += at;
+                                    b.2 += 1;
+                                } else {
+                                    by.push((c.m, at, 1));
+                                }
+                            }
+                            for (m, sum, n) in by {
+                                let at = origin + rot * (sum / n as f64 * VOXEL_SIZE_M);
+                                self.granular.spawn_grain(at, DVec3::ZERO, self.tick, m, n, 0);
+                            }
+                            continue;
+                        }
                         let mut lo = IVec3::splat(i32::MAX);
                         let mut hi = IVec3::splat(i32::MIN);
                         for c in &cells {
@@ -2362,10 +2389,34 @@ impl VoxelWorld {
         let grain_deposits = self
             .granular
             .step_grains(dt, self.tick, -500.0, &self.static_matter);
-        // (each grain landed laid as a heap of its cells, `granular.ts:deposit`; on an object: not laid yet, lost)
+        // (each grain landed laid: on a static object into it, on the terrain as a heap of its cells, `granular.ts:deposit`)
         let mut laid = crate::loose::Laid::default();
         for dep in grain_deposits {
-            if dep.target_object.is_some() {
+            // (on a static object, into it, `Granular.place` by `holderXYZ`: grown upwards by whole bricks to take a cell over its
+            // top, as the oracle's `extend` on its positive side; laid in a column only where there is a terrain)
+            let p = dep.world_pos;
+            let holder = {
+                let mut cur = self.static_matter.cursor();
+                cur.prepare(p - DVec3::new(0.02, 0.05, 0.02), p + DVec3::splat(0.02), true, |_| false, false);
+                cur.ray(p + DVec3::new(0.0, 0.005, 0.0), DVec3::NEG_Y, 0.03, false).filter(|h| !h.is_column).and_then(|h| h.object)
+            };
+            if let Some(o) = holder.and_then(|id| self.objects.get_mut(id)).filter(|o| o.mode == Mode::Static) {
+                let l = o.rotation.conjugate() * (p - o.position) / VOXEL_SIZE_M;
+                let c = IVec3::new(l.x.floor() as i32, l.y.floor() as i32, l.z.floor() as i32);
+                let d = o.volume.dims;
+                if c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < d.x && c.z < d.z && c.y < 16_384 {
+                    let v = o.volume_mut();
+                    // (its heap: up to 8 layers over the cell it landed in)
+                    if c.y + 8 > v.dims.y {
+                        v.dims.y = ((c.y + 32) / 16 + 1).min(1024) * 16;
+                    }
+                    Granular::deposit_into_volume(v, c, dep.material, dep.count);
+                    self.static_objects_dirty = true;
+                    laid.laid += dep.count as u64;
+                    continue;
+                }
+            }
+            if self.terrain.job_ro.is_none() && !self.terrain.flat_ground {
                 laid.lost += dep.count as u64;
                 continue;
             }

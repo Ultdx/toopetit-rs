@@ -11,7 +11,7 @@ use glam::{DQuat, DVec3};
 use tp_math::IVec3;
 use tp_physics::{SuspensionSpec, VehicleControls, VehicleKind, VehicleSpec, WheelSpec};
 use tp_voxel::{BrickKey, Palette, SparseVolume};
-use tp_world::{Command, FIXED_DT, ModifyOp, ModifyShape, UndoMode, VoxelWorld};
+use tp_world::{Command, FIXED_DT, Mode, ModifyOp, ModifyShape, UndoMode, VoxelWorld};
 
 use crate::flag_value;
 
@@ -67,12 +67,27 @@ fn chassis_vol(palette: &Palette) -> SparseVolume {
     vol
 }
 
-fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize, steps: usize) -> bool {
+fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize, steps: usize, inert: usize) -> bool {
     let palette = Palette::new();
     let brick = palette.material_index("brick").unwrap_or(1);
     let mut world = VoxelWorld::new_empty(palette.clone());
     world.terrain.active_radius_cols = 14;
     world.terrain.preload_around(DVec3::ZERO, 0, 512);
+    // (`--inert=n`: that many small static objects standing on a grid over 40 m beside the load (x from 30 m), a wooden trunk each: what the oracle's scattered
+    // objects would be as world objects, ~10 000 in a loaded game; what the step pays for each object it holds)
+    if inert > 0 {
+        let wood = palette.material_index("wood").unwrap_or(1);
+        let side = (inert as f64).sqrt().ceil() as usize;
+        let gap = 40.0 / side as f64;
+        for i in 0..inert {
+            let (a, b) = ((i % side) as f64, (i / side) as f64);
+            let mut v = SparseVolume::new(IVec3::new(16, 64, 16));
+            for y in 0..4 {
+                v.set_uniform(BrickKey::new(0, y, 0), wood);
+            }
+            world.add_object(format!("trunk_{i}"), Mode::Static, v, DVec3::new(30.0 + a * gap, 0.0, -20.0 + b * gap), DQuat::IDENTITY);
+        }
+    }
     world.refresh_statics();
 
     // Spawn NPC walkers distributed in a ring around origin.
@@ -122,6 +137,7 @@ fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize
     }
 
     let mut tick_ms = Vec::with_capacity(steps);
+    let (mut statics_sum, mut statics_most, mut physics_sum) = (0.0f64, 0.0f64, 0.0f64);
     let (mut edited, mut take_ms) = (0usize, 0.0f64);
     let wall_t0 = Instant::now();
     for t in 0..steps {
@@ -157,6 +173,9 @@ fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize
         let ts = Instant::now();
         world.step(FIXED_DT);
         tick_ms.push(ts.elapsed().as_secs_f64() * 1000.0);
+        statics_sum += world.stats.statics_ms;
+        statics_most = statics_most.max(world.stats.statics_ms);
+        physics_sum += world.physics.stats.total_ms;
         // (the terrain's bricks a renderer would take after each step: dug, built, pressed by walkers and wheels)
         let tt = Instant::now();
         edited += world.take_terrain_edits().len();
@@ -177,6 +196,12 @@ fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize
         world.terrain.columns.len()
     );
     println!(
+        "  [{label}] static matter refreshed in {:.3} ms a step ({:.2} at most), physics {:.3} ms a step",
+        statics_sum / steps as f64,
+        statics_most,
+        physics_sum / steps as f64
+    );
+    println!(
         "  [{label}] terrain bricks handed to the renderer: {:.0} a second, taken in {:.3} ms a step",
         edited as f64 / sim_s,
         take_ms / steps as f64
@@ -189,14 +214,15 @@ pub fn run(args: &[String]) -> ExitCode {
     let steps: usize = flag_value(args, "steps")
         .and_then(|s| s.parse().ok())
         .unwrap_or(240);
+    let inert: usize = flag_value(args, "inert").and_then(|s| s.parse().ok()).unwrap_or(0);
 
-    println!("=== tp-bench load ({steps} ticks @ 60 Hz) ===");
+    println!("=== tp-bench load ({steps} ticks @ 60 Hz{}) ===", if inert > 0 { format!(", {inert} inert objects") } else { String::new() });
     let mut ok = true;
     if load == "half" || load == "both" {
-        ok &= run_profile("half-load", 16, 4, 2, steps);
+        ok &= run_profile("half-load", 16, 4, 2, steps, inert);
     }
     if load == "full" || load == "both" {
-        ok &= run_profile("full-load", 32, 8, 4, steps);
+        ok &= run_profile("full-load", 32, 8, 4, steps, inert);
     }
     println!(
         "  gate (rhythm >= 0.99, p99 <= 12 ms): {}",
