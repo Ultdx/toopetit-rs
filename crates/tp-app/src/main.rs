@@ -151,6 +151,13 @@ impl ActiveApp {
 
         let mut renderer = VoxelRenderer::new(&ctx, cfg.shaders_dir.clone(), format)
             .map_err(|e| format!("VoxelRenderer::new failed: {e}"))?;
+        // (the application's quality, as the oracle's game sets its renderer: the frame budget on, the image traced at the window's
+        // size and lowered only by the budget; the tree's detail at its finest, 0.5 and 12 m of fine reach, coarsened by the budget
+        // down to 1 and 3 m: all of it settings of the F3 panel)
+        renderer.options.budget = tp_render::FrameBudget::app();
+        renderer.options.post.reconstruct_scale = 1.0;
+        renderer.options.detail_scale = 0.5;
+        renderer.options.detail_reach_m = 12.0;
 
         let source = FsAssetSource::new(&cfg.scenes_dir);
         let available_scenes = list_scenes(&source)

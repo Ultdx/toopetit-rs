@@ -8,6 +8,7 @@ pub fn drop_later<T: Send + 'static>(value: T) {
     let _ = std::thread::Builder::new().name("tp-drop".into()).spawn(move || drop(value));
 }
 pub mod blades;
+pub mod budget;
 pub mod clouds;
 pub mod context;
 pub mod effects;
@@ -35,6 +36,7 @@ pub use atlas::{
     ATLAS_HEIGHT, BrickAtlas, BrickFormat, INITIAL_ATLAS_LAYERS, MAX_ATLAS_LAYERS, ROW_BITS,
     ROW_MASK, UnitAllocator, brick_format, known_format, pack_brick_words,
 };
+pub use budget::{BudgetState, FrameBudget};
 pub use context::{GpuCapabilities, GpuContext, OffscreenTarget};
 pub use error::RenderError;
 pub use hot_reload::{HotReloader, ReloadEvent};

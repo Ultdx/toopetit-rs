@@ -229,6 +229,9 @@ pub struct RenderOptions {
     pub light_debug: i32,
     pub sync_timings: bool,
     pub post: PostSettings,
+    /// The frame budget (the oracle's `frameBudget`, `minScale`): the resolution and the tree's detail follow the frame rate.
+    /// `detail_scale` and `detail_reach_m` are then the finest it draws.
+    pub budget: crate::budget::FrameBudget,
 }
 
 impl Default for RenderOptions {
@@ -280,6 +283,7 @@ impl Default for RenderOptions {
             light_debug: 0,
             sync_timings: false,
             post: PostSettings::default(),
+            budget: crate::budget::FrameBudget::default(),
         }
     }
 }
@@ -305,6 +309,10 @@ pub struct RenderStats {
     pub cpu_encode_ms: f64,
     pub cpu_submit_ms: f64,
     pub timings: FrameTimings,
+    /// The frame budget's share of the resolution (1: as set) and the LOD scale and fine reach drawn.
+    pub budget_resolution: f32,
+    pub detail_scale: f64,
+    pub detail_reach_m: f64,
 }
 
 /// Cached scene environment parameters extracted from `SceneDescription::environment`.
@@ -384,6 +392,9 @@ pub struct VoxelRenderer {
     weather_state: WeatherFrameState,
     pub post: PostPipeline,
     pub options: RenderOptions,
+    /// The frame budget's state (`resolutionScale`, the detail's steps) and the GPU time of the last frames measured.
+    pub budget: crate::budget::BudgetState,
+    last_gpu_ms: f64,
 
     palette: Palette,
     params: GpuParams,
@@ -562,6 +573,8 @@ impl VoxelRenderer {
             scene_copy_tex,
             light_caches,
             light_idx: 0,
+            budget: crate::budget::BudgetState::default(),
+            last_gpu_ms: f64::NAN,
             object_tiles_buf,
             object_tiles_cpu: vec![1e30; 64],
             rt_w: 64,
@@ -783,11 +796,12 @@ impl VoxelRenderer {
         let camera = Camera::from_scene(scene, self.tree_lod.terrain.as_ref());
 
         // Initial upload of object trees + root terrain nodes around the spawn camera.
+        let (detail_scale, reach_cm) = (self.detail_scale_now(), self.reach_now() * 100.0);
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
-            DEFAULT_DETAIL_RAD * self.options.detail_scale,
-            self.options.detail_reach_m * 100.0,
+            DEFAULT_DETAIL_RAD * detail_scale,
+            reach_cm,
             &self.palette,
             device,
             queue,
@@ -813,6 +827,7 @@ impl VoxelRenderer {
         let device = &ctx.device;
         let queue = &ctx.queue;
         let detail = self.detail_rad(camera, height);
+        let reach_cm = self.reach_now() * 100.0;
         let fwd = camera.forward();
         let warm_frustum = WarmFrustum::new(
             camera.right(),
@@ -828,7 +843,7 @@ impl VoxelRenderer {
                 camera.eye,
                 fwd,
                 detail,
-                self.options.detail_reach_m * 100.0,
+                reach_cm,
                 2048,
                 self.frame,
                 Some(warm_frustum),
@@ -838,7 +853,7 @@ impl VoxelRenderer {
                 &mut self.tree_lod.store,
                 camera.eye,
                 eff_detail,
-                self.options.detail_reach_m * 100.0,
+                reach_cm,
                 &self.palette,
                 device,
                 queue,
@@ -1001,7 +1016,17 @@ impl VoxelRenderer {
         // Match oracle `DEFAULT_DETAIL_RAD` floor (`height >= 890` reference -> 0.002003 rad at 48° FOV)
         // so 720p windows keep full oracle LOD density and 1080p/1440p scale sharper automatically.
         let h = height.max(890) as f64;
-        (2.0 * camera.tan_half_fov() as f64 / h * 2.0) * self.options.detail_scale.max(0.25)
+        (2.0 * camera.tan_half_fov() as f64 / h * 2.0) * self.detail_scale_now().max(0.25)
+    }
+
+    /// The LOD scale drawn: the player's, coarser by the frame budget's steps.
+    pub fn detail_scale_now(&self) -> f64 {
+        self.budget.effective_detail_scale(&self.options.budget, self.options.detail_scale)
+    }
+
+    /// The fine reach drawn (m): the player's, shorter by the frame budget's steps.
+    pub fn reach_now(&self) -> f64 {
+        self.budget.effective_reach_m(&self.options.budget, self.options.detail_reach_m)
     }
 
     /// Wait for any pending GPU timestamp ring slots and return the latest timings snapshot.
@@ -1102,8 +1127,12 @@ impl VoxelRenderer {
         // the reconstruction nor any anti-aliasing; its own final pass shows the middle of their blocks)
         let pixel = self.options.style.pixel_size >= 1 && self.options.view_mode < 3;
         let taa_on = self.options.post.aa_mode == AaMode::Taa && !pixel;
-        let scale = if taa_on && self.options.view_mode < 3 && self.options.post.reconstruct {
-            self.options.post.reconstruct_scale.clamp(0.5, 1.0)
+        let reconstructed = taa_on && self.options.view_mode < 3 && self.options.post.reconstruct;
+        // (the frame budget, `VoxelRenderer.budget`: the GPU time of the last frames; the resolution follows it only where the TAA
+        // rebuilds the image at the canvas's size, the tree's detail in every mode)
+        self.budget.frame(&self.options.budget, self.frame, self.last_gpu_ms, reconstructed);
+        let scale = if reconstructed {
+            (self.options.post.reconstruct_scale * self.budget.resolution).clamp(0.5, 1.0)
         } else {
             1.0
         };
@@ -1121,6 +1150,7 @@ impl VoxelRenderer {
         self.ensure_targets(device, tw, th, w, h);
 
         let detail = self.detail_rad(camera, h);
+        let reach_cm = self.reach_now() * 100.0;
         let fwd = camera.forward();
         let right = camera.right();
         let up = camera.up();
@@ -1135,7 +1165,7 @@ impl VoxelRenderer {
             camera.eye,
             fwd,
             detail,
-            self.options.detail_reach_m * 100.0,
+            reach_cm,
             self.options.max_gen_nodes_per_frame,
             self.frame,
             None,
@@ -1149,7 +1179,7 @@ impl VoxelRenderer {
             &mut self.tree_lod.store,
             camera.eye,
             eff_detail,
-            self.options.detail_reach_m * 100.0,
+            reach_cm,
             &self.palette,
             device,
             queue,
@@ -1337,7 +1367,7 @@ impl VoxelRenderer {
             &mut self.params,
             camera.eye,
             detail,
-            self.options.detail_reach_m,
+            reach_cm / 100.0,
             self.frame,
         );
 
@@ -1897,6 +1927,7 @@ impl VoxelRenderer {
             self.tree_lod.finish_asked_async(device, self.frame);
         }
         let cpu_submit_ms = t_cpu3.elapsed().as_secs_f64() * 1000.0;
+        self.last_gpu_ms = timings.total_gpu_ms;
 
         self.light_idx = light_write_idx;
         self.frame = self.frame.wrapping_add(1);
@@ -1926,6 +1957,9 @@ impl VoxelRenderer {
             cpu_encode_ms,
             cpu_submit_ms,
             timings,
+            budget_resolution: self.budget.resolution,
+            detail_scale: self.detail_scale_now(),
+            detail_reach_m: self.reach_now(),
         })
     }
 }

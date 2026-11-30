@@ -132,6 +132,14 @@ pub fn draw_overlay(
                 "FPS: {:5.1} | CPU: {:5.2} ms | GPU: {:5.2} ms | {res_str}",
                 fps, cpu_ms, stats.timings.total_gpu_ms
             ));
+            if options.budget.enabled {
+                ui.label(format!(
+                    "Budget: resolution {:.0}% | LOD scale {:.2} | fine reach {:.1} m",
+                    stats.budget_resolution * 100.0,
+                    stats.detail_scale,
+                    stats.detail_reach_m
+                ));
+            }
             ui.label(format!(
                 "Eye: ({:.2}, {:.2}, {:.2}) m | Speed: {:.1} m/s",
                 camera.eye[0], camera.eye[1], camera.eye[2], fly_speed
@@ -258,6 +266,39 @@ pub fn draw_overlay(
                 });
 
             ui.separator();
+            // (the frame budget, the oracle's `frameBudget`/`minScale`: the resolution, then the tree's detail, follow the frame rate)
+            egui::CollapsingHeader::new("Quality & Frame Budget")
+                .default_open(false)
+                .show(ui, |ui| {
+                    let b = &mut options.budget;
+                    ui.checkbox(&mut b.enabled, "Adapt to the frame rate");
+                    ui.add(egui::Slider::new(&mut b.target_fps, 20.0..=240.0).step_by(1.0).text("Least FPS"));
+                    let least = b.target_fps;
+                    ui.add(egui::Slider::new(&mut b.comfort_fps, least..=(least * 2.0).max(least + 1.0)).step_by(1.0).text("Aimed FPS"));
+                    if options.post.aa_mode == AaMode::Taa {
+                        ui.add(
+                            egui::Slider::new(&mut options.post.reconstruct_scale, 0.50..=1.00)
+                                .step_by(0.05)
+                                .text("Resolution (best)"),
+                        );
+                        ui.add(egui::Slider::new(&mut b.min_resolution, 0.50..=1.00).step_by(0.01).text("Resolution (least)"));
+                    }
+                    ui.add(egui::Slider::new(&mut options.detail_scale, 0.5..=2.5).text("LOD Scale (finest)"));
+                    ui.add(egui::Slider::new(&mut b.coarsest_detail_scale, 0.5..=2.5).text("LOD Scale (coarsest)"));
+                    ui.add(egui::Slider::new(&mut options.detail_reach_m, 0.0..=16.0).text("Fine Reach (m, farthest)"));
+                    ui.add(egui::Slider::new(&mut b.least_reach_m, 0.0..=16.0).text("Fine Reach (m, least)"));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Drawn: resolution {:.0}% | LOD scale {:.2} | fine reach {:.1} m",
+                            stats.budget_resolution * 100.0 * if options.post.aa_mode == AaMode::Taa { options.post.reconstruct_scale } else { 1.0 },
+                            stats.detail_scale,
+                            stats.detail_reach_m
+                        ))
+                        .small(),
+                    );
+                });
+
+            ui.separator();
             egui::CollapsingHeader::new("Phase 42 Visual Layers & Lighting")
                 .default_open(false)
                 .show(ui, |ui| {
@@ -297,14 +338,6 @@ pub fn draw_overlay(
                         }
                     });
                     ui.add(
-                        egui::Slider::new(&mut options.detail_scale, 0.5..=2.5)
-                            .text("LOD Scale"),
-                    );
-                    ui.add(
-                        egui::Slider::new(&mut options.detail_reach_m, 0.0..=12.0)
-                            .text("Fine Reach (m)"),
-                    );
-                    ui.add(
                         egui::Slider::new(&mut options.sun_soft, 0.01..=0.15)
                             .text("Sun Softness"),
                     );
@@ -321,19 +354,8 @@ pub fn draw_overlay(
                         }
                     });
                     if options.post.aa_mode == AaMode::Taa {
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut options.post.reconstruct, "TAAU");
-                            if options.post.reconstruct {
-                                ui.add(
-                                    egui::Slider::new(
-                                        &mut options.post.reconstruct_scale,
-                                        0.50..=1.00,
-                                    )
-                                    .step_by(0.05)
-                                    .text("Scale"),
-                                );
-                            }
-                        });
+                        // (the resolution itself: Quality & Frame Budget)
+                        ui.checkbox(&mut options.post.reconstruct, "TAAU (the image rebuilt at the window's size)");
                     }
                     ui.horizontal(|ui| {
                         ui.label("Tonemap:");
