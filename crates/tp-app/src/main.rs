@@ -89,6 +89,8 @@ struct ActiveApp {
     active_tool: SandboxTool,
     current_weather: WeatherPreset,
     blast_seed: u32,
+    /// The camera shaken by blasts near it (`app.ts:shakes`): when each began, its amplitude (m).
+    shakes: Vec<(Instant, f64)>,
 
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
@@ -200,6 +202,7 @@ impl ActiveApp {
             active_tool: SandboxTool::Inspect,
             current_weather: WeatherPreset::Clear,
             blast_seed: 1,
+            shakes: Vec::new(),
             egui_ctx,
             egui_state,
             egui_renderer,
@@ -326,6 +329,17 @@ impl ActiveApp {
             SandboxTool::Explode => {
                 if let Some(hit) = self.world.raycast(eye, fwd, 120.0) {
                     self.blast_seed = self.blast_seed.wrapping_add(1);
+                    // (its shock wave through the image and the camera shaken, as the oracle's app: `app.ts`, tool `explode`; its
+                    // force on the oracle's scale of 100)
+                    let (r, force) = (0.65f64, 1600.0f64);
+                    let push = 0.03 * (force / 100.0).min(1.5);
+                    self.renderer.shockwave(hit.point.to_array(), 3.0 + r * 4.0, push, self.world.time_s);
+                    let d = (hit.point - eye).length();
+                    let reach = 3.0 + 6.0 * r;
+                    let amp = 0.06 * (force / 100.0).min(1.5) * (r / 0.4).min(1.0) / (1.0 + (d / reach) * (d / reach));
+                    if amp > 0.002 {
+                        self.shakes.push((Instant::now(), amp));
+                    }
                     if let CommandOutcome::Explode(rep) = self.world.apply_command(Command::Explode {
                         center: hit.point,
                         radius_m: 0.65,
@@ -472,9 +486,11 @@ impl ActiveApp {
         let t_cpu = Instant::now();
         // (the simulation's clock, as the oracle's effects: the weather, the water and the grass stop with the simulation)
         let elapsed_s = self.world.time_s as f32;
+        // (the camera drawn, shaken by blasts nearby; picking, the tools and the world's focus read it unshaken: `app.ts:camera`)
+        let shaken = shake_camera(&self.camera, &mut self.shakes);
         if let Ok(stats) = self.renderer.render_frame(
             &self.ctx,
-            &self.camera,
+            &shaken,
             &view,
             self.surface_config.width,
             self.surface_config.height,
@@ -730,6 +746,33 @@ fn main() {
 
 /// Hand the world's water to the renderer: the sea's map (`first`, a scene loaded), then the water and lava tiles
 /// changed since the last call (`first`: all of them; else at most 384 a layer, the rest at the next frame).
+/// `app.ts:shakeOffset`: each shake a few tenths of a second (450 ms), fading as the square of its age, the eye moved along three
+/// sines and turned (`SHAKE_TURN` 0.35 rad a metre: a translation alone barely shows at 10 m).
+fn shake_camera(camera: &Camera, shakes: &mut Vec<(Instant, f64)>) -> Camera {
+    let mut c = camera.clone();
+    if shakes.is_empty() {
+        return c;
+    }
+    let now = Instant::now();
+    shakes.retain(|(t, _)| now.duration_since(*t).as_secs_f64() < 0.45);
+    let mut out = [0.0f64; 5];
+    for (k, &(t, amp)) in shakes.iter().enumerate() {
+        let s = now.duration_since(t).as_secs_f64();
+        let a = amp * (1.0 - s / 0.45).powi(2);
+        // (the oracle's phases from its start in ms: here from its rank)
+        let t0 = k as f64 * 997.0;
+        out[0] += a * (s * 61.0 + t0).sin();
+        out[1] += a * (s * 47.0 + t0 * 1.3).sin();
+        out[2] += a * (s * 53.0 + t0 * 0.7).sin();
+        out[3] += a * 0.35 * (s * 43.0 + t0 * 0.4).sin();
+        out[4] += a * 0.35 * (s * 57.0 + t0 * 0.9).sin();
+    }
+    c.eye = [c.eye[0] + out[0], c.eye[1] + out[1], c.eye[2] + out[2]];
+    c.yaw += out[3];
+    c.pitch += out[4];
+    c
+}
+
 fn sync_water(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut VoxelWorld, first: bool) {
     // (the debris and grains in flight, state: the renderer draws them at the shown time until the next upload)
     renderer.set_particles(ctx, &world.particle_segments());

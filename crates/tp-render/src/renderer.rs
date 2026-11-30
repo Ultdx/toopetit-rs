@@ -796,6 +796,16 @@ impl VoxelRenderer {
 
     /// Sync a live simulation object's world pose `[x, y, z]` + quaternion `[x, y, z, w]` without
     /// rebuilding its brick tree.
+    /// A blast's shock wave at `p` (`planner.ts:shockwave`): its front growing to `radius` m in 0.7 s, pushing the image out by up to
+    /// `strength` of its height near it; `now`: the effects' clock (s, the time given to `render_frame`). 8 at most.
+    pub fn shockwave(&mut self, p: [f64; 3], radius: f64, strength: f64, now: f64) {
+        let waves = &mut self.post.shockwaves;
+        waves.push(crate::post::Shockwave { p, start: now, radius, strength, duration: 0.7 });
+        if waves.len() > 8 {
+            waves.remove(0);
+        }
+    }
+
     /// The particles to draw (`PARTICLE_FLOATS` floats each: `tp_world`'s debris and grains in flight), until the next call.
     pub fn set_particles(&mut self, ctx: &GpuContext, data: &[f32]) {
         self.particles.set(&ctx.device, &ctx.queue, data);
@@ -1669,6 +1679,7 @@ impl VoxelRenderer {
         }
 
         // Pass 10: Post-processing chain (TAA/SMAA/FXAA -> exposure -> bloom -> tonemap/sRGB).
+        self.post.shock_now = time_s as f64;
         self.post.encode_post_chain(
             device,
             queue,

@@ -267,6 +267,12 @@ pub fn run(args: &[String]) -> ExitCode {
         if let Some(t) = turn_deg {
             cam.yaw += t.to_radians();
         }
+        // (a blast's shock wave through the image at the first frame, as the app raises it: radius 3 + 4 r, push 0.045)
+        if let (Some(r), Some(w)) = (blast_r, world.as_ref()) {
+            if let Some(hit) = w.raycast(glam::DVec3::from_array(cam.eye), glam::DVec3::from_array(cam.forward()), 300.0) {
+                renderer.shockwave(hit.point.to_array(), 3.0 + r * 4.0, 0.045, w.time_s);
+            }
+        }
         let _ = renderer.tree_lod.take_trace();
         let mut gen_since = 0usize;
 

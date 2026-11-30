@@ -124,6 +124,53 @@ struct MeterUniform {
     info: [f32; 4],
 }
 
+/// A blast's shock wave (`planner.ts:shockwave`, phase 33.6): a shell through the image, its front growing to `radius` m in
+/// `duration` s, pushing the image out by up to `strength` of its height near it, fading out; 8 at most.
+#[derive(Debug, Clone, Copy)]
+pub struct Shockwave {
+    pub p: [f64; 3],
+    pub start: f64,
+    pub radius: f64,
+    pub strength: f64,
+    pub duration: f64,
+}
+
+/// The shells drawn this frame (`planner.ts:shockRings`, the shell mode, session 87): [count, mode 2, depth, flat], then per wave its
+/// centre from the eye and its front's radius, its age, hot air and shimmer, its front's thickness, push and light.
+fn shock_rings(waves: &mut Vec<Shockwave>, now: f64, eye: [f64; 3], forward: [f32; 3], u: &mut PostUniform) {
+    // (`shockDepth` 2, `shockFlat` 0.5, `shockLight` 3, `shockwave` 1)
+    u.waves = [0.0, 2.0, 2.0, 0.5];
+    u.ring = [[0.0; 4]; 8];
+    u.haze = [[0.0; 4]; 8];
+    u.shell = [[0.0; 4]; 8];
+    waves.retain(|w| now - w.start < w.duration && now >= w.start - 1.0);
+    let mut n = 0;
+    for w in waves.iter() {
+        let age = (now - w.start) / w.duration;
+        if !(0.0..1.0).contains(&age) {
+            continue;
+        }
+        let (dx, dy, dz) = (w.p[0] - eye[0], w.p[1] - eye[1], w.p[2] - eye[2]);
+        let z = dx * forward[0] as f64 + dy * forward[1] as f64 + dz * forward[2] as f64;
+        // (wholly behind the eye, nothing; its front fast at first, slowing; weaker far away and as it fades)
+        let front = w.radius * age.powf(0.6);
+        let thick = 0.12 * front + 0.05;
+        if z < -(front + 3.0 * thick) {
+            continue;
+        }
+        let near = (10.0 / (dx * dx + dy * dy + dz * dz).sqrt().max(1e-3)).min(1.0);
+        let push = w.strength * (1.0 - age).powf(1.5) * near;
+        u.ring[n] = [dx as f32, dy as f32, dz as f32, front as f32];
+        u.haze[n] = [age as f32, (w.radius * 0.45) as f32, (w.strength * 0.06 * (1.0 - age) * near) as f32, 0.0];
+        u.shell[n] = [thick as f32, push as f32, (push * 3.0) as f32, 0.0];
+        n += 1;
+        if n >= 8 {
+            break;
+        }
+    }
+    u.waves[0] = n as f32;
+}
+
 /// `post_default.wgsl` uniform (`struct Post`, 448 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -202,6 +249,9 @@ pub struct PostPipeline {
     post_layout: wgpu::BindGroupLayout,
     post_pipe: wgpu::RenderPipeline,
     post_buf: wgpu::Buffer,
+    /// The blasts' shock waves drawn by the final pass, and the effects' clock (s) they are drawn at.
+    pub shockwaves: Vec<Shockwave>,
+    pub shock_now: f64,
 
     out_w: u32,
     out_h: u32,
@@ -364,6 +414,8 @@ impl PostPipeline {
             post_layout,
             post_pipe,
             post_buf,
+            shockwaves: Vec::new(),
+            shock_now: 0.0,
             out_w: 1,
             out_h: 1,
         })
@@ -750,6 +802,8 @@ impl PostPipeline {
             haze: [[0.0; 4]; 8],
             shell: [[0.0; 4]; 8],
         };
+        let mut post_u = post_u;
+        shock_rings(&mut self.shockwaves, self.shock_now, cur_eye, cur_fwd, &mut post_u);
         queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_u));
 
         let bloom_view = if bloom_active {
