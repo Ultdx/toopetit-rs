@@ -85,8 +85,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
   ~~The port's fire spreads over a whole table in a second~~: **the oracle's fire since Session 13** (`fire.rs` line for line,
   `fire_world.rs`, golden `fire_oracle.rs`).
 - Shock wave and camera shake: **since 30/11** (`post.rs:shock_rings`, `tp-app`).
-- The grass blades of `grass: true`: **drawn since Session 9** (`blades.rs`). Their height map reads the generated relief (the
-  oracle reads the loaded column, craters included): no blade is seen over a fresh crater, but none is grown in it either.
+- The grass blades of `grass: true`: **drawn since Session 9** (`blades.rs`); ~~their height map reads the generated relief~~:
+  **over what the world wrote, the loaded columns' tops since Session 13** (`VoxelWorld::ground_over`, `BladesPassGpu::set_ground`).
 - Image styles: **all four since Session 10**: outlines and painting (Session 9, `styles.rs`), cel shading
   (`ray_phase42_toon.wgsl`) and pixel art (`post_pixel.wgsl`); `environment.style`, `tp-bench gpu --style=`, the F3 panel. The
   presets and palettes have English names (`none`, `comic`, `pixel`, `pixel8`, `engraving`, `painting`; `ink`, `sepia`, `earth`),
@@ -904,7 +904,14 @@ the page alone with the debris and the grains (the same 12 numbers each), droppe
 rain, out to 14 m, on the ground or the water over it), the waterfalls' feet spray (250 drops a second per m², 600 for all those
 within 40 m; their feet from the water's tiles as they are packed, `build_tile_instances_with_feet`, `VoxelWorld::water_feet`), the
 scene's sources with a jet throw theirs (80 drops a second per L/s, 600 at most; `VoxelWorld::jets`). In `tp-app` and
-`tp-bench gpu` (`sync_water`). Seen in the bench under forced rain (drops of 1.5 to 3 cm: specks among the blades, as the oracle's).
+`tp-bench gpu` (`sync_water`). Seen in the bench under forced rain (drops of 1.5 to 3 cm: specks among the blades, as the oracle's),
+and at `test-river`'s first fall after 120 s of water (112 feet, ~180 drops in the air).
 **A ground strike's light:** `VoxelRenderer::flash` (`planner.ts:flash`, a short point light, its radius to 0.6 and its colour as
 the square of what is left of it), lit by a strike on the ground within 400 m (`[40, 40, 55]`, 200 m, 0.45 s); the flashes before
 the objects' lights in the 16. The port's explode tool makes none, as the oracle's (its charges and rockets do: not in `tp-app`).
+**The grass over what was dug or blasted:** the blades' height map read the generated relief everywhere; the oracle's reads the
+page's own columns (`TerrainField.surfaceAt`, `surfaceMatter`). Now each texel (0.5 m) over the bricks the world wrote takes the
+top of the loaded column at its centre and that cell's entry (`TerrainStream::column_surface`, `VoxelWorld::ground_over`, given to
+`BladesPassGpu::set_ground` with the terrain's edits, in `tp-app` and `tp-bench gpu`), the relief elsewhere: no blade over a crater
+(seen in the bench, a 1.5 m blast and a 0.6 m dig in `test-weather`'s meadow), grass again where its top is grass.
+`cargo test --workspace --release` 100/100.

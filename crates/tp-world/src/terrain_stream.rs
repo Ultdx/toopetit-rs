@@ -290,6 +290,31 @@ impl TerrainStream {
 
     /// World XZ -> column coordinates `(cx, cz)` in the terrain's frame.
     #[inline]
+    /// The top of the loaded column under `(wx, wz)` (`TerrainField.surfaceAt`, `surfaceMatter` on the page): the height (m) over
+    /// its highest solid cell and that cell's entry; `None` when no column is loaded there or it holds nothing there.
+    pub fn column_surface(&self, wx: f64, wz: f64) -> Option<(f64, u8)> {
+        let (cx, cz) = self.col_coords(wx, wz);
+        let col = self.columns.get(&(cx, cz))?;
+        let o = self.origin;
+        let lx = (((wx - o.x) / VOXEL_SIZE_M).floor() as i32 - cx * COL_SIDE).clamp(0, COL_SIDE - 1);
+        let lz = (((wz - o.z) / VOXEL_SIZE_M).floor() as i32 - cz * COL_SIDE).clamp(0, COL_SIDE - 1);
+        let v = &col.volume;
+        let mut y = v.dims.y - 1;
+        while y >= 0 {
+            // (a brick of air skipped whole)
+            if !v.has_brick(BrickKey::new((lx / 16) as u32, (y / 16) as u32, (lz / 16) as u32)) {
+                y = (y / 16) * 16 - 1;
+                continue;
+            }
+            let m = v.get(lx, y, lz);
+            if m != 0 {
+                return Some((o.y + ((col.y_min_cm + y + 1) as f64) * VOXEL_SIZE_M, m));
+            }
+            y -= 1;
+        }
+        None
+    }
+
     pub fn col_coords(&self, wx: f64, wz: f64) -> (i32, i32) {
         (
             ((wx - self.origin.x) / COL_SIZE_M).floor() as i32,

@@ -2445,6 +2445,31 @@ impl VoxelWorld {
         self.terrain.take_render_edits()
     }
 
+    /// The ground of the cells of side `cell` (m, from the world's origin) over the bricks of the terrain `edits` gave
+    /// ([`Self::take_terrain_edits`]): the top of the loaded column at each cell's centre and its entry
+    /// ([`TerrainStream::column_surface`]), for what the page draws on the ground (the grass blades' height map).
+    pub fn ground_over(&self, edits: &[([i32; 3], tp_voxel::NodeContent)], cell: f64) -> Vec<((i64, i64), Option<(f32, u8)>)> {
+        let o = self.terrain.origin;
+        let mut cells: FxHashSet<(i64, i64)> = FxHashSet::default();
+        for (b, _) in edits {
+            let (x0, z0) = (o.x + b[0] as f64 * 0.16, o.z + b[2] as f64 * 0.16);
+            for ix in (x0 / cell).floor() as i64..=((x0 + 0.16) / cell).floor() as i64 {
+                for iz in (z0 / cell).floor() as i64..=((z0 + 0.16) / cell).floor() as i64 {
+                    cells.insert((ix, iz));
+                }
+            }
+        }
+        let mut out: Vec<_> = cells
+            .into_iter()
+            .map(|(ix, iz)| {
+                let g = self.terrain.column_surface((ix as f64 + 0.5) * cell, (iz as f64 + 0.5) * cell);
+                ((ix, iz), g.map(|(h, m)| (h as f32, m)))
+            })
+            .collect();
+        out.sort_unstable_by_key(|c| c.0);
+        out
+    }
+
     /// The dust clouds and steam puffs raised since the last call, each with the time it was raised (s, the simulation's clock):
     /// the page ages them from it (`dustQueue`, session 98: a page that took them late drew them as raised then).
     pub fn take_effects(&mut self) -> (Vec<(DustCloudEvent, f64)>, Vec<(Vec3, f64)>) {

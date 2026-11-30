@@ -71,6 +71,9 @@ pub struct BladesPassGpu {
     at: usize,
     dirty: bool,
     pub look: Option<BladeLook>,
+    /// The ground of the texels over the loaded columns the world wrote (`TerrainField.surfaceAt` on the page: a crater, a
+    /// dig), its height (m) and its top cell's entry: read before the generated relief.
+    ground: rustc_hash::FxHashMap<(i64, i64), (f32, u8)>,
 }
 
 impl BladesPassGpu {
@@ -128,11 +131,22 @@ impl BladesPassGpu {
             at: 0,
             dirty: true,
             look: None,
+            ground: rustc_hash::FxHashMap::default(),
         })
+    }
+
+    /// The ground of texel `(ix, iz)` (`GRASS_CELL` m each, from the world's origin) as a loaded column has it: its height and its
+    /// top cell's entry, or `None` (no column there: the generated relief again).
+    pub fn set_ground(&mut self, ix: i64, iz: i64, ground: Option<(f32, u8)>) {
+        match ground {
+            Some(g) => self.ground.insert((ix, iz), g),
+            None => self.ground.remove(&(ix, iz)),
+        };
     }
 
     /// The scene's blades (`None`: none, or its tufts), the map forgotten.
     pub fn configure(&mut self, look: Option<BladeLook>) {
+        self.ground.clear();
         self.look = look;
         self.map.fill(GRASS_NONE);
         self.cells.fill(f64::NAN);
@@ -154,10 +168,18 @@ impl BladesPassGpu {
             let ix = ex + (a - ex).rem_euclid(n);
             let iz = ez + (b - ez).rem_euclid(n);
             let (x, z) = ((ix as f64 + 0.5) * GRASS_CELL, (iz as f64 + 0.5) * GRASS_CELL);
-            let entry = terrain.surface_entry(x, z);
+            // (a loaded column the world wrote first, as the oracle's page reads its own columns; else the generated relief)
+            let column = self.ground.get(&(ix, iz)).copied();
+            let entry = column.map_or_else(|| terrain.surface_entry(x, z), |g| g.1);
             let grows = entry != 0
                 && palette.material(palette.matter_of(entry)).is_some_and(|m| look.on.iter().any(|o| *o == m.id));
-            let v = if grows { terrain.surface_at(x, z).map_or(GRASS_NONE, |h| h as f32) } else { GRASS_NONE };
+            let v = if !grows {
+                GRASS_NONE
+            } else if let Some(g) = column {
+                g.0
+            } else {
+                terrain.surface_at(x, z).map_or(GRASS_NONE, |h| h as f32)
+            };
             let cell = ix as f64 * 1e7 + iz as f64;
             if self.cells[k] != cell || self.map[k] != v {
                 self.cells[k] = cell;

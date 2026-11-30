@@ -263,6 +263,9 @@ pub fn run(args: &[String]) -> ExitCode {
                             hit.target,
                             edits.len()
                         );
+                        for (k, g) in w.ground_over(&edits, tp_render::blades::GRASS_CELL) {
+                            renderer.blades.set_ground(k.0, k.1, g);
+                        }
                         renderer.tree_lod.queue_terrain_edits(edits);
                     }
                     None => println!("  Edit: the camera's ray meets nothing"),
@@ -331,6 +334,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 sync_water(&ctx, &mut renderer, w, &mut splashes, &cam, width as f64 / height as f64, false);
                 let edits = w.take_terrain_edits();
                 if !edits.is_empty() {
+                    for (k, g) in w.ground_over(&edits, tp_render::blades::GRASS_CELL) {
+                        renderer.blades.set_ground(k.0, k.1, g);
+                    }
                     renderer.tree_lod.queue_terrain_edits(edits);
                 }
             }

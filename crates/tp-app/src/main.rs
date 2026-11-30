@@ -477,6 +477,10 @@ impl ActiveApp {
         // (the terrain's bricks dug, built, blasted or pressed: its render tree draws them, the columns are never drawn)
         let edits = self.world.take_terrain_edits();
         if !edits.is_empty() {
+            // (the grass blades over what was dug or blasted: the loaded columns' tops, as the oracle's page reads its own)
+            for (k, g) in self.world.ground_over(&edits, tp_render::blades::GRASS_CELL) {
+                self.renderer.blades.set_ground(k.0, k.1, g);
+            }
             self.renderer.tree_lod.queue_terrain_edits(edits);
         }
 
