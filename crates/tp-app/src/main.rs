@@ -733,6 +733,17 @@ fn main() {
 fn sync_water(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut VoxelWorld, first: bool) {
     // (the debris and grains in flight, state: the renderer draws them at the shown time until the next upload)
     renderer.set_particles(ctx, &world.particle_segments());
+    // (the burning bricks, state; the dust and steam raised since the last frame, events aged from their step)
+    let (dust, steam) = world.take_effects();
+    let now = world.time_s;
+    let fx = &mut renderer.effects.state;
+    for (e, t) in dust {
+        fx.dust([e.position.x, e.position.y, e.position.z], e.radius, e.opacity, e.color, t, now);
+    }
+    for (p, t) in steam {
+        fx.steam([p.x, p.y, p.z], t);
+    }
+    fx.fires = world.fire_records();
     if first {
         let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
             level: m.level,

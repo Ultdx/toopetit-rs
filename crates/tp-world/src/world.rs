@@ -129,6 +129,9 @@ pub struct VoxelWorld {
     pub vehicle_ids: Vec<u32>,
     pub flying_chunks: Vec<FlyingChunk>,
     pub dust_clouds: Vec<DustCloudEvent>,
+    /// Dust clouds and steam puffs of the steps before, with the step that raised them, until the page takes them.
+    dust_queue: Vec<(DustCloudEvent, u64)>,
+    steam_queue: Vec<(Vec3, u64)>,
     pub transactions: TransactionLog,
     pub rules: Box<dyn StepRules>,
     pub pace: StepPace,
@@ -190,6 +193,8 @@ impl VoxelWorld {
             vehicle_ids: Vec::new(),
             flying_chunks: Vec::new(),
             dust_clouds: Vec::new(),
+            dust_queue: Vec::new(),
+            steam_queue: Vec::new(),
             transactions: TransactionLog::new(),
             rules: Box::new(NoopRules),
             pace: StepPace::default(),
@@ -1561,11 +1566,13 @@ impl VoxelWorld {
                 }
             }
 
+            // (its dust with the blast, as the oracle's `raiseDust(center, max(0.8, min(5, 1.8 r)), 0.6, …)`; the matter's colour
+            // not read yet)
             self.dust_clouds.push(DustCloudEvent {
                 position: Vec3::new(center.x as f32, center.y as f32, center.z as f32),
-                radius: (radius_m * 1.4) as f32,
+                radius: (radius_m * 1.8).clamp(0.8, 5.0) as f32,
                 color: [0.62, 0.58, 0.52],
-                opacity: 0.85,
+                opacity: 0.6,
             });
         }
 
@@ -1808,8 +1815,19 @@ impl VoxelWorld {
         let t_step = Instant::now();
         self.tick += 1;
         self.time_s += dt;
-        self.dust_clouds.clear();
-        self.fire.steam_events.clear();
+        // (the dust and steam of the step before, kept with it until the page takes them: `take_effects`; a frame may follow
+        // several steps or none)
+        let raised = self.tick - 1;
+        self.dust_queue.extend(self.dust_clouds.drain(..).map(|e| (e, raised)));
+        self.steam_queue.extend(self.fire.steam_events.drain(..).map(|p| (p, raised)));
+        if self.dust_queue.len() > 256 {
+            let extra = self.dust_queue.len() - 256;
+            self.dust_queue.drain(0..extra);
+        }
+        if self.steam_queue.len() > 512 {
+            let extra = self.steam_queue.len() - 512;
+            self.steam_queue.drain(0..extra);
+        }
 
         // 0. Floating-origin recenter (64 m steps at > 512 m drift — Invariant #1).
         self.physics.recenter_origin(self.focus);
@@ -2214,6 +2232,27 @@ impl VoxelWorld {
     /// The terrain's bricks written since the renderer last took them (dug, built, blasted, pressed): its tree draws them.
     pub fn take_terrain_edits(&mut self) -> Vec<([i32; 3], tp_voxel::NodeContent)> {
         self.terrain.take_render_edits()
+    }
+
+    /// The dust clouds and steam puffs raised since the last call, each with the time it was raised (s, the simulation's clock):
+    /// the page ages them from it (`dustQueue`, session 98: a page that took them late drew them as raised then).
+    pub fn take_effects(&mut self) -> (Vec<(DustCloudEvent, f64)>, Vec<(Vec3, f64)>) {
+        let now = self.tick;
+        let at = |t: u64| t as f64 * FIXED_DT;
+        let mut dust: Vec<(DustCloudEvent, f64)> = self.dust_queue.drain(..).map(|(e, t)| (e, at(t))).collect();
+        dust.extend(self.dust_clouds.drain(..).map(|e| (e, at(now))));
+        let mut steam: Vec<(Vec3, f64)> = self.steam_queue.drain(..).map(|(p, t)| (p, at(t))).collect();
+        steam.extend(self.fire.steam_events.drain(..).map(|p| (p, at(now))));
+        (dust, steam)
+    }
+
+    /// The burning bricks as the page draws their flames and smoke (`world.fires`): x, y, z, heat each.
+    pub fn fire_records(&self) -> Vec<f32> {
+        let mut out = Vec::new();
+        for e in self.fire.emitters() {
+            out.extend_from_slice(&[e.position.x, e.position.y, e.position.z, e.heat]);
+        }
+        out
     }
 
     /// What the page draws as particles (`setParticles`): the debris' segments, then the grains in flight, 12 floats each.

@@ -34,6 +34,7 @@ use crate::params::{
 };
 use crate::post::{AaMode, PostPipeline, PostSettings};
 use crate::shaders::ShaderLibrary;
+use crate::effects::EffectsPassGpu;
 use crate::particles::ParticlePassGpu;
 use crate::surfaces::{FoliagePassGpu, SurfaceTilesGpu, TuftsPassGpu};
 use crate::timer::{FrameTimings, PassTimer};
@@ -358,6 +359,8 @@ pub struct VoxelRenderer {
     pub foliage: FoliagePassGpu,
     /// Grains, debris and dust in flight (`setParticles`): traced light, then cubes over the rays' image.
     pub particles: ParticlePassGpu,
+    /// Fire, steam and the dust of collapses and blasts (`flames.ts`, `dust.ts`), after the water.
+    pub effects: EffectsPassGpu,
     pub water: WaterPassGpu,
     pub clouds: CloudPassGpu,
     pub precip: PrecipPassGpu,
@@ -440,6 +443,7 @@ impl VoxelRenderer {
         let tufts = TuftsPassGpu::new(device, &mut shaders)?;
         let foliage = FoliagePassGpu::new(device, &mut shaders)?;
         let particles = ParticlePassGpu::new(device, &mut shaders, &ray_layout)?;
+        let effects = EffectsPassGpu::new(device, &mut shaders)?;
         let water = WaterPassGpu::new(device, &mut shaders)?;
         water.init(&ctx.queue);
         let clouds = CloudPassGpu::new(device, &mut shaders)?;
@@ -490,6 +494,7 @@ impl VoxelRenderer {
             tufts,
             foliage,
             particles,
+            effects,
             water,
             clouds,
             precip,
@@ -1604,6 +1609,24 @@ impl VoxelRenderer {
                 },
                 time_s as f64,
                 self.clouds.veil(),
+                &mut self.timer,
+            );
+        }
+
+        // Pass 8b': fire and steam (phase 32.6, 32.7), then the dust of collapses and blasts (phase 33.6), after the water as the
+        // oracle draws them, the scene's depth read only (not in the diagnostic views).
+        if self.options.view_mode < 3 {
+            let scene_view = self.scene_tex.create_view(&Default::default());
+            self.effects.encode(
+                device,
+                queue,
+                &mut encoder,
+                &self.param_buf,
+                &scene_view,
+                &depth_view,
+                &self.lighting.fine_grid.view_tex,
+                &self.lighting.coarse_grid.view_tex,
+                time_s as f64,
                 &mut self.timer,
             );
         }

@@ -71,6 +71,8 @@ pub fn run(args: &[String]) -> ExitCode {
     // it leaves in the terrain, drawn by its render tree)
     let dig_r: Option<f64> = flag_value(args, "dig").and_then(|s| s.parse().ok());
     let blast_r: Option<f64> = flag_value(args, "blast").and_then(|s| s.parse().ok());
+    // (a fire of this radius lit where the camera looks, after the simulated seconds: its flames and smoke)
+    let fire_r: Option<f64> = flag_value(args, "fire").and_then(|s| s.parse().ok());
     // (that many digs, each where the camera's ray meets the floor the last one left: a shaft)
     let digs: usize = flag_value(args, "digs").and_then(|s| s.parse().ok()).unwrap_or(1).max(1);
     let eye_override: Option<[f64; 3]> = flag_value(args, "eye").and_then(|s| {
@@ -190,14 +192,14 @@ pub fn run(args: &[String]) -> ExitCode {
         if let Some(p) = pitch_override {
             cam.pitch = p;
         }
-        let mut world = (sim_s > 0.0 || dig_r.is_some() || blast_r.is_some()).then(|| {
+        let mut world = (sim_s > 0.0 || dig_r.is_some() || blast_r.is_some() || fire_r.is_some()).then(|| {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
             w.focus = glam::DVec3::from_array(cam.eye);
             for _ in 0..(sim_s * 60.0).round() as usize {
                 w.step(FIXED_DT);
             }
-            if dig_r.is_some() || blast_r.is_some() {
+            if dig_r.is_some() || blast_r.is_some() || fire_r.is_some() {
                 let eye = glam::DVec3::from_array(cam.eye);
                 let fwd = glam::DVec3::from_array(cam.forward());
                 match w.raycast(eye, fwd, 300.0) {
@@ -212,6 +214,9 @@ pub fn run(args: &[String]) -> ExitCode {
                                     w.apply_command(tp_world::Command::Dig { center: h.point, radius_m: r, material: None });
                                 }
                             }
+                        }
+                        if let Some(r) = fire_r {
+                            w.apply_command(tp_world::Command::Ignite { center: hit.point, radius_m: r });
                         }
                         if let Some(r) = blast_r {
                             w.apply_command(tp_world::Command::Explode {
@@ -456,6 +461,17 @@ pub fn run(args: &[String]) -> ExitCode {
 pub fn sync_water(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut VoxelWorld, first: bool) {
     // (the debris and grains in flight, state: the renderer draws them at the shown time until the next upload)
     renderer.set_particles(ctx, &world.particle_segments());
+    // (the burning bricks, state; the dust and steam raised since the last frame, events aged from their step)
+    let (dust, steam) = world.take_effects();
+    let now = world.time_s;
+    let fx = &mut renderer.effects.state;
+    for (e, t) in dust {
+        fx.dust([e.position.x, e.position.y, e.position.z], e.radius, e.opacity, e.color, t, now);
+    }
+    for (p, t) in steam {
+        fx.steam([p.x, p.y, p.z], t);
+    }
+    fx.fires = world.fire_records();
     if first {
         let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
             level: m.level,

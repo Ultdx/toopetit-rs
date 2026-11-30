@@ -4,6 +4,7 @@
 pub mod atlas;
 pub mod clouds;
 pub mod context;
+pub mod effects;
 pub mod error;
 pub mod hot_reload;
 pub mod lighting;
