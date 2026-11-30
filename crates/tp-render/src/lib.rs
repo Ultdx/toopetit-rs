@@ -21,6 +21,7 @@ pub mod post;
 pub mod precip;
 pub mod renderer;
 pub mod shaders;
+pub mod styles;
 pub mod surfaces;
 pub mod terrain_edits;
 pub mod terrain_gen;

@@ -72,22 +72,34 @@ date: strike an item when it lands, with its session.
 - **Audio**: planned only (the oracle has not coded it either).
 - **`tp-bake`**: the port reads baked models, it cannot bake one.
 
-**Drawing** (the shaders are extracted; Session 8 drew particles, flames, smoke, steam, dust and the shock wave)
+**Drawing** (the shaders are extracted; Sessions 8 and 9 drew particles, flames, smoke, steam, dust, the shock wave, the grass
+blades, lightning, the wakes and hulls, outlines and painting)
 - Particles: **drawn since 29/11** (`tp-render/src/particles.rs`, the oracle's `particle-light` pass with the rays' group 0, then
   its cubes over the rays' image; fed by `VoxelWorld::particle_segments`: the debris and the grains in flight, in `tp-app` and
   `tp-bench` by `sync_water`). An explosion's crater throws the oracle's `blastParticles` (240 at most, from a reservoir sample of
   the cells it removes, `CellSample`, never a list of them; its free direction `free_direction`, the oracle's `freeDirection`;
-  `DebrisField::spawn` ported from `debris-field.ts`). Left: the shots' and fractured objects' spall, a check of the particles'
-  light against the oracle (specks facing away from a low sun read dark: the sky term of the grids, 0.3 to 0.5 by the crater).
-- Flames, smoke, steam, dust: **drawn since 30/11** (`effects.rs`). Left: a blast's dust in its matter's colour; the port's fire
-  spreads over a whole table in a second (its `fire.rs`, a Phase 3 rewrite never compared with `fire.ts`).
+  `DebrisField::spawn` ported from `debris-field.ts`). Left: a fractured object's spall (the port's shots are projectile bodies,
+  not the oracle's `modify-volume` blade with `spall`), a check of the particles' light against the oracle (specks facing away
+  from a low sun read dark: the sky term of the grids, 0.3 to 0.5 by the crater).
+- Flames, smoke, steam, dust: **drawn since 30/11** (`effects.rs`; a blast's dust in its matter's colour since Session 9). Left:
+  the port's fire spreads over a whole table in a second (its `fire.rs`, a Phase 3 rewrite never compared with `fire.ts`).
 - Shock wave and camera shake: **since 30/11** (`post.rs:shock_rings`, `tp-app`).
-- The grass blades of `grass: true` (`grass.wgsl`); the tufts of 42.4 are drawn.
-- Image styles: outlines, cel shading, pixel art, painting (`outline.wgsl`, `paint.wgsl`, `LIT_TOON`).
-- Water: wakes and hulls cut out of it (their count 0), splashes, fountains' jets.
-- Lightning: flashes, bolts, strikes.
-- The renderer's state is not reset between scenes: each scene is slower after another (`weather-storm-approach` 58 ms
-  after `ville`, 6.97 alone).
+- The grass blades of `grass: true`: **drawn since Session 9** (`blades.rs`). Their height map reads the generated relief (the
+  oracle reads the loaded column, craters included): no blade is seen over a fresh crater, but none is grown in it either.
+- Image styles: outlines and painting **since Session 9** (`styles.rs`; `environment.style`, `tp-bench gpu --style=`, the F3
+  panel). **Not done: cel shading and pixel art**: they need variants of the lighting shader (`LIT_TOON`) and of the final pass
+  (`POST_PIXEL`) that were never extracted (no script in the repo makes the ray variants; to extract from the oracle's
+  `rayShader`, `postShaderOf`), so the `comic` preset draws its outlines without its cel shading. The presets and palettes have
+  English names (`none`, `comic`, `pixel`, `pixel8`, `engraving`, `painting`; `ink`, `sepia`, `earth`); the oracle's French
+  names in a scene are read as them (`english_style_name`).
+- Water: wakes and hulls **since Session 9** (`WaterPassGpu::set_wakes`, `hull_foot`); splashes (a body falling in, rain on the
+  ground) and fountains' jets not drawn.
+- Lightning: flashes and bolts **since Session 9**. Left: the light of a ground strike within 400 m (the oracle's point flash:
+  no point-light flashes in the port), the authority's explosion where it strikes and the game's thunder (`heard` holds what
+  it needs). `tp-world/src/weather.rs` draws its own strikes, not `weather.ts`'s: what the world does at a strike would not sit
+  under the drawn bolt.
+- ~~The renderer's state is not reset between scenes~~: **fixed in Session 9** (the scene before's objects took 20.6 s to free
+  on the render thread).
 
 **World simulation**
 - **Scattered objects are drawn only** (stamped in the render tree): no world object for a tree, a rock or a plant; nothing
@@ -97,6 +109,8 @@ date: strike an item when it lands, with its session.
 - **Model actors**: `actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face), seats and
   `swap`, fades between clips, the far actors posed one step in four, a model actor's ragdoll and cuts; tools and rays do not
   hit their parts (no body: the oracle picks through each object's voxels). The game's walkers stand until it moves them.
+- **Floating bodies sink**: `PhysicsEngine::apply_buoyancy` exists and nothing calls it (the oracle's `floatPoints`, applied by
+  `PhysicsWorld.step`): `test-mer`'s barque goes to the sea floor, so its wake and its hull's cut-out show only while it falls in.
 - **Water**: lakes as filled columns, not the oracle's basins (implicit volume, outlets, overflow); the GPU particle water
   (PBF) and the volume model (`FlowLayer`) not ported.
 - **The world's weather**: still a preset model (rain into the water, snow lying as matter, melting); the scene's weather is
@@ -698,3 +712,57 @@ oracle's; a blast's dust in its matter's colour; the port's fire spreading over 
 
 **Verification Gate:** `cargo test --workspace --release` **91/91** (new: the tree after the eye crosses roots, a blast's pieces at
 rest), `cargo check --workspace --all-targets` 0 warnings.
+
+
+### Session 9 — 30/11/2026 : The Remaining Visuals — Grass Blades, Lightning, Wakes, Outlines and Painting, Scenes Switched Clean
+
+**Asked by Yohan:** the remaining visuals of the list (blades, the renderer reset between scenes, lightning, wakes and hulls, image
+styles, and the smaller items).
+
+**Grass blades (`71fcc51`):** `blades.rs`, the oracle's `GrassPass` and `planner.ts:grassFrame`: a 128² height map of 0.5 m cells
+around the eye, toric, 2 000 texels refreshed a frame (the cell's ground height where its top's matter is one the grass grows
+on), the image copied and the blades drawn over it in its colour, writing their depth; `grass: true` or an object without species
+(`GrassSpec::Legacy`) over `GRASS_DEFAULTS`. 0.11 to 0.15 ms.
+
+**Scenes switched clean (`71fcc51`):** `weather-storm-approach` after `ville` loaded in 21.4 s and drew its frames twice as slowly:
+`load_scene` freed `ville`'s regional objects (built whole) on the render thread, 20.6 s (`TP_LOAD_TRACE`: each step's time). The
+scene before's objects, terrain tree and (in `tp-app`) world are now freed on a thread of their own (`tp_render::drop_later`), and
+an atlas a scene grew starts again at its first size (`ville` left 64 layers, 256 MB): 0.37 s, its frames as alone.
+
+**Lightning (`71fcc51`):** `Weather::strikes`, `flash_at`, `bolt_path` (`weather.ts`), against the oracle's goldens
+(`dump_lightning.mjs`: 65 strikes over ten minutes of `weather-storm-approach`, 224 of a storm without a front, asked at once
+and frame by frame, their first bolts, the strength of a flash); `weather_frame` takes the oracle's `lightningFrame` (the
+strongest flash lights the clouds from inside, all of them the sky's light), `bolts.wgsl` (the oracle's `boltShader`) draws a
+ground strike's bolt over the clouds. Seen with `tp-bench gpu --clock=339.8` (the strike at 339.84 s): the bolt down to the hills,
+the sky's mean 91.6 → 118.8, the ground's 85.9 → 104.3.
+
+**Wakes and hulls (`71fcc51`):** `hull_foot` (`hull-foot.ts`: each column's lowest matter and how high the hull keeps the water
+out, by a flood over a coarse grid of the box), byte for byte against the oracle on a boat of uniform and detailed bricks; the
+oracle's `wakes` bookkeeping (rings every 0.12 s while a body moves, one when it falls in, 64 at most for 6 s; 8 hulls, each
+footprint sent again only when its body or volume changes) into the water's buffer the shaders already read, fed by `tp-app`
+and the bench. The barque of `test-mer` gives the oracle's footprint exactly (centre dry up to 33/254 of its height, the same
+histogram); it sinks, though (no buoyancy: see What Remains), so its wake shows only as it falls in.
+
+**Outlines and painting:** `styles.rs`, the oracle's `OutlinePass` (after the particles, before the clouds and the water, from the
+view pass's hit and the depth, blended (one, src-alpha) on rgb) and `PaintPass` (after the anti-aliasing, before the exposure, the
+bloom and the final pass, which no longer sharpens a painted image); `RenderOptions::style`, the scene's `environment.style`
+applied when it changes (`sceneStyleKey`), `tp-bench gpu --style=comic|painting|{json}`, a Style row in `tp-app`'s F3 panel
+(None, Outlines, Painting). `test-chateau`: outlines 0.12 ms, painting 1.38 ms at 1280×720. Cel shading and pixel art not done.
+
+**Smaller:** a blast's dust takes the colour of the matter nearest it (`nearest_entry`: the cell at the blast, else a 9³ lattice
+over its radius). The shots' spall does not apply: the port's shots are projectile bodies, not the oracle's blade with `spall`.
+`tp-bench gpu`: `--clock=s` (the render clock's start without a world), `--aa=taa|smaa|fxaa|none`, `--style=`, the load's parts.
+
+**English names (asked by Yohan):** the style presets and palettes (`none`, `comic`, `pixel`, `pixel8`, `engraving`, `painting`;
+`ink`, `sepia`, `earth`) and the weather presets (`clear`, `hazy`, `cloudy`, `overcast`, `grey`, `drizzle`, `rain`, `shower`,
+`downpour`, `snow`, `blizzard`, `storm`) are named in English in the port; a scene written for the oracle, which names them in
+French, is read through `english_style_name` and `english_weather_name`. Every parameter the port adds is named in English.
+
+**Measured:** gates after the changes: `charge` PASS (half 23.1×, full 18.2×, p99 1.2 and 1.4 ms), `collapse` PASS (p99 3.3 ms,
+max 3.6), `crash`, `water` PASS.
+
+**Left from these:** cel shading and pixel art (their shader variants); buoyancy (boats sink); a ground strike's light, its
+explosion and thunder; splashes and fountains' jets; the blades over a crater (the generated relief).
+
+**Verification Gate:** `cargo test --workspace --release` **95/95** (new: lightning and hull footprints against the oracle, the French preset names read as the English ones),
+`cargo check --workspace --all-targets` 0 warnings.

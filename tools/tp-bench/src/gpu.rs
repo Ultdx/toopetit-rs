@@ -155,6 +155,20 @@ pub fn run(args: &[String]) -> ExitCode {
             other => eprintln!("unknown --off option: {other}"),
         }
     }
+    // (`--style=comic|painting|…`: an image style, a preset or a JSON object of its fields, over the scene's)
+    let style_override = flag_value(args, "style").map(|s| {
+        let choice: tp_scene::style::StyleChoice = serde_json::from_str(s).unwrap_or(tp_scene::style::StyleChoice::Preset(s.to_string()));
+        tp_scene::style::resolve_style(Some(&choice))
+    });
+    // (`--aa=taa|smaa|fxaa|none`: the anti-aliasing; without the TAA a frame shows only itself)
+    if let Some(aa) = flag_value(args, "aa") {
+        renderer.options.post.aa_mode = match aa {
+            "smaa" => tp_render::post::AaMode::Smaa,
+            "fxaa" => tp_render::post::AaMode::Fxaa,
+            "none" => tp_render::post::AaMode::None,
+            _ => tp_render::post::AaMode::Taa,
+        };
+    }
     if let Some(sc) = scale_override {
         renderer.options.post.reconstruct = sc < 0.995;
         renderer.options.post.reconstruct_scale = sc.clamp(0.5, 1.0);
@@ -183,6 +197,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 continue;
             }
         };
+        if let Some(ref st) = style_override {
+            renderer.options.style = st.clone();
+        }
         if let Some(sm) = smooth_override {
             renderer.options.smooth_surface = sm;
         }

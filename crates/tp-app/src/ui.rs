@@ -345,6 +345,16 @@ pub fn draw_overlay(
                         ui.checkbox(&mut options.post.bloom, "Bloom");
                         ui.checkbox(&mut options.post.auto_exposure, "Auto Exposure");
                     });
+                    // (the image styles drawn so far, phase 36: the outlines of `comic` (its cel shading not yet) and the painting)
+                    ui.horizontal(|ui| {
+                        ui.label("Style:");
+                        for (preset, label) in [("none", "None"), ("comic", "Outlines"), ("painting", "Painting")] {
+                            let style = tp_scene::style::resolve_style(Some(&tp_scene::style::StyleChoice::Preset(preset.into())));
+                            if ui.selectable_label(options.style == style, label).clicked() {
+                                options.style = style;
+                            }
+                        }
+                    });
                     ui.horizontal(|ui| {
                         ui.label("View:");
                         for (val, name) in [(0, "Lit"), (1, "Bricks"), (3, "LOD"), (4, "Normals"), (5, "Steps")] {

@@ -36,6 +36,7 @@ use crate::post::{AaMode, PostPipeline, PostSettings};
 use crate::shaders::ShaderLibrary;
 use crate::blades::{BladeLook, BladesPassGpu};
 use crate::effects::{BoltsPassGpu, EffectsPassGpu};
+use crate::styles::{OutlinePassGpu, PaintPassGpu};
 use crate::particles::ParticlePassGpu;
 use crate::surfaces::{FoliagePassGpu, SurfaceTilesGpu, TuftsPassGpu};
 use crate::timer::{FrameTimings, PassTimer};
@@ -206,6 +207,8 @@ pub struct RenderOptions {
     pub tiles_hex_cells: f32,
     pub splat: bool,
     pub tufts: bool,
+    /// The image's style (phase 36, `STYLE_PRESET_NAMES`): its outlines and painting drawn (its cel shading and pixel art not yet).
+    pub style: tp_scene::style::ImageStyle,
     pub foliage: bool,
     /// The water passes (phase 18: sea, shallow water, lava, under the water).
     pub water: bool,
@@ -258,6 +261,7 @@ impl Default for RenderOptions {
             tiles_hex_cells: 6.0,
             splat: true,
             tufts: true,
+            style: tp_scene::style::neutral_style(),
             foliage: true,
             water: true,
             clouds: true,
@@ -366,6 +370,11 @@ pub struct VoxelRenderer {
     pub blades: BladesPassGpu,
     /// Lightning's bolts (`clouds.ts:bolts`), over the clouds.
     pub bolts: BoltsPassGpu,
+    /// The image styles' passes (phase 36).
+    pub outline: OutlinePassGpu,
+    pub paint: PaintPassGpu,
+    /// The style the scene last asked for (JSON): applied when it changes, so a style chosen by the player stays (`sceneStyleKey`).
+    scene_style_key: Option<String>,
     pub water: WaterPassGpu,
     pub clouds: CloudPassGpu,
     pub precip: PrecipPassGpu,
@@ -451,6 +460,8 @@ impl VoxelRenderer {
         let effects = EffectsPassGpu::new(device, &mut shaders)?;
         let blades = BladesPassGpu::new(device, &mut shaders)?;
         let bolts = BoltsPassGpu::new(device, &mut shaders)?;
+        let outline = OutlinePassGpu::new(device, &mut shaders)?;
+        let paint = PaintPassGpu::new(device, &mut shaders)?;
         let water = WaterPassGpu::new(device, &mut shaders)?;
         water.init(&ctx.queue);
         let clouds = CloudPassGpu::new(device, &mut shaders)?;
@@ -504,6 +515,9 @@ impl VoxelRenderer {
             effects,
             blades,
             bolts,
+            outline,
+            paint,
+            scene_style_key: None,
             water,
             clouds,
             precip,
@@ -686,6 +700,13 @@ impl VoxelRenderer {
         }
         self.env = env;
 
+        // (the scene's image style, applied when it changes: `setEnvironment`'s `sceneStyleKey`)
+        let style = desc.environment.as_ref().and_then(|e| e.style.as_ref());
+        let key = style.and_then(|s| serde_json::to_string(s).ok());
+        if key != self.scene_style_key {
+            self.options.style = tp_scene::style::resolve_style(style);
+            self.scene_style_key = key;
+        }
         self.surfaces.set_splat(splat_look);
         self.tufts.configure(device, queue, tuft_look.as_ref(), &self.palette);
         self.blades.configure(blade_look);
@@ -1570,6 +1591,23 @@ impl VoxelRenderer {
             );
         }
 
+        // Pass 7a': the outlines (phase 36.1), over the rays' image before the water, the clouds and the TAA, from the view pass's hit.
+        if self.options.style.outline > 0.0 && self.options.view_mode < 3 {
+            let scene_view = self.scene_tex.create_view(&Default::default());
+            self.outline.encode(
+                device,
+                queue,
+                &mut encoder,
+                &self.param_buf,
+                &scene_view,
+                &self.view_a,
+                &self.view_b,
+                &self.depth_tex,
+                &self.options.style,
+                &mut self.timer,
+            );
+        }
+
         // Pass 7b: the clouds (phase 32.2) on the sky, before the water that reflects them from the image; their curtains
         // laid over the water by its pass too.
         let clouds_drawn = self.options.clouds
@@ -1754,6 +1792,7 @@ impl VoxelRenderer {
             w,
             h,
             &self.options.post,
+            (self.options.style.paint > 0.0 && self.options.view_mode < 3).then_some((&mut self.paint, &self.options.style)),
             &mut self.timer,
         );
 

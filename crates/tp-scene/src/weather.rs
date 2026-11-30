@@ -194,7 +194,26 @@ impl WeatherDefaults {
     pub const SEA_MOST: f64 = 4.0;
 }
 
-/// Weathers by name (`WEATHER_PRESETS`).
+/// The English name of a weather preset a scene names: a scene written for the oracle names them in French (`WEATHER_PRESETS` of
+/// `weather.ts`: clair, voile, nuageux, couvert, gris, bruine, pluie, averse, deluge, neige, blizzard, orage), read as these.
+pub fn english_weather_name(name: &str) -> &str {
+    match name {
+        "clair" => "clear",
+        "voile" => "hazy",
+        "nuageux" => "cloudy",
+        "couvert" => "overcast",
+        "gris" => "grey",
+        "bruine" => "drizzle",
+        "pluie" => "rain",
+        "averse" => "shower",
+        "deluge" => "downpour",
+        "neige" => "snow",
+        "orage" => "storm",
+        other => other,
+    }
+}
+
+/// Weathers by name (`WEATHER_PRESETS`; the oracle's French names read as the English ones).
 pub fn weather_preset(name: &str) -> WeatherFields {
     let f = |clouds: f64, cirrus: Option<f64>, rain: f64, snow: f64, wind: f64, storm: f64, gust: Option<f64>, lying: Option<f64>| WeatherFields {
         clouds: (clouds > 0.0).then_some(clouds),
@@ -207,18 +226,18 @@ pub fn weather_preset(name: &str) -> WeatherFields {
         lying,
         ..Default::default()
     };
-    match name {
-        "voile" => f(0.0, Some(0.45), 0.0, 0.0, 3.0, 0.0, None, None),
-        "nuageux" => f(0.35, None, 0.0, 0.0, 4.0, 0.0, None, None),
-        "couvert" => f(0.75, None, 0.0, 0.0, 5.0, 0.0, None, None),
-        "gris" => f(1.0, None, 0.0, 0.0, 5.0, 0.0, None, None),
-        "bruine" => f(0.9, None, 0.25, 0.0, 3.0, 0.0, None, None),
-        "pluie" => f(1.0, None, 0.5, 0.0, 5.0, 0.0, None, None),
-        "averse" => f(1.0, None, 0.75, 0.0, 8.0, 0.3, None, None),
-        "deluge" => f(1.0, None, 1.0, 0.0, 12.0, 0.6, None, None),
-        "neige" => f(0.9, None, 0.0, 0.5, 2.0, 0.0, None, Some(4.0)),
+    match english_weather_name(name) {
+        "hazy" => f(0.0, Some(0.45), 0.0, 0.0, 3.0, 0.0, None, None),
+        "cloudy" => f(0.35, None, 0.0, 0.0, 4.0, 0.0, None, None),
+        "overcast" => f(0.75, None, 0.0, 0.0, 5.0, 0.0, None, None),
+        "grey" => f(1.0, None, 0.0, 0.0, 5.0, 0.0, None, None),
+        "drizzle" => f(0.9, None, 0.25, 0.0, 3.0, 0.0, None, None),
+        "rain" => f(1.0, None, 0.5, 0.0, 5.0, 0.0, None, None),
+        "shower" => f(1.0, None, 0.75, 0.0, 8.0, 0.3, None, None),
+        "downpour" => f(1.0, None, 1.0, 0.0, 12.0, 0.6, None, None),
+        "snow" => f(0.9, None, 0.0, 0.5, 2.0, 0.0, None, Some(4.0)),
         "blizzard" => f(1.0, None, 0.0, 1.0, 18.0, 0.2, None, Some(12.0)),
-        "orage" => f(1.0, None, 0.75, 0.0, 12.0, 0.9, Some(0.7), None),
+        "storm" => f(1.0, None, 0.75, 0.0, 12.0, 0.9, Some(0.7), None),
         _ => WeatherFields::default(),
     }
 }
@@ -920,5 +939,21 @@ mod tests {
         let mut out = [0.0; 29];
         assert!(w.front_frame(200.0, &mut out));
         assert!((out[2] - 1000.0).abs() < 1e-9);
+    }
+}
+
+#[cfg(test)]
+mod english_names {
+    use super::*;
+
+    /// The weather presets have English names; the oracle's French names in a scene give the same weathers.
+    #[test]
+    fn the_oracles_french_presets_read_as_the_english_ones() {
+        for (fr, en) in [("voile", "hazy"), ("nuageux", "cloudy"), ("couvert", "overcast"), ("gris", "grey"), ("bruine", "drizzle"), ("pluie", "rain"), ("averse", "shower"), ("deluge", "downpour"), ("neige", "snow"), ("orage", "storm")] {
+            assert_eq!(weather_preset(fr), weather_preset(en), "{fr} against {en}");
+            assert_ne!(weather_preset(en), WeatherFields::default(), "{en}");
+            assert!(crate::WEATHER_PRESETS.contains(&english_weather_name(fr)), "{fr}");
+        }
+        assert!(crate::WEATHER_PRESETS.contains(&english_weather_name("clair")));
     }
 }

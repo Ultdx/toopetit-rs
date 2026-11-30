@@ -2960,6 +2960,7 @@ dependencies = [
  "rapier3d",
  "rayon",
  "rustc-hash 2.1.3",
+ "serde_json",
  "tp-math",
  "tp-physics",
  "tp-render",

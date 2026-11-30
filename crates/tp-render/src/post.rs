@@ -556,6 +556,7 @@ impl PostPipeline {
         out_w: u32,
         out_h: u32,
         settings: &PostSettings,
+        paint: Option<(&mut crate::styles::PaintPassGpu, &tp_scene::style::ImageStyle)>,
         timer: &mut PassTimer,
     ) {
         self.ensure_size(device, out_w, out_h);
@@ -718,6 +719,11 @@ impl PostPipeline {
             }
             AaMode::None => scene_tex.create_view(&Default::default()),
         };
+        // (painting, phase 36.5: after the anti-aliasing, the history never painted; the exposure, the bloom and the final pass read
+        // the painted image, which the final pass does not sharpen)
+        let (src_w, src_h) = if settings.aa_mode == AaMode::None { (scene_tex.width(), scene_tex.height()) } else { (out_w, out_h) };
+        let painted = paint.map(|(pass, style)| pass.encode(device, queue, encoder, &hdr_view, src_w, src_h, style, timer));
+        let hdr_view = painted.clone().unwrap_or(hdr_view);
 
         // 2. Auto-exposure meter compute pass.
         let meter_u = MeterUniform {
@@ -792,7 +798,7 @@ impl PostPipeline {
                 settings.tonemap_toe,
             ],
             more: [
-                if settings.aa_mode == AaMode::Taa { settings.sharpen } else { 0.0 },
+                if settings.aa_mode == AaMode::Taa && painted.is_none() { settings.sharpen } else { 0.0 },
                 0.0,
                 0.0,
                 0.0,
