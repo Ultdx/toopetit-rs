@@ -9,7 +9,8 @@
 //! All compiled generators are `Send + Sync` with zero global mutable scratch buffers.
 
 use std::f64::consts::PI;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use bytemuck::{Pod, Zeroable};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -68,6 +69,75 @@ pub struct SnowCover {
     pub matter: u8,
 }
 
+/// Shared live lying-snow state read on every call by kept terrain generators
+/// (`ChunkJob.snow`, Phase 32.4). Never copied into a generator by value: changing
+/// `depth` or `floor` immediately takes effect on every cached relief.
+#[derive(Debug)]
+pub struct SharedSnow {
+    depth_bits: AtomicU64,
+    floor_bits: AtomicU64,
+    matter: u8,
+}
+
+impl SharedSnow {
+    pub fn new(depth: f64, floor: f64, matter: u8) -> Self {
+        Self {
+            depth_bits: AtomicU64::new(depth.to_bits()),
+            floor_bits: AtomicU64::new(floor.to_bits()),
+            matter,
+        }
+    }
+
+    pub fn from_cover(cover: SnowCover) -> Self {
+        Self::new(cover.depth, cover.floor, cover.matter)
+    }
+
+    #[inline]
+    pub fn depth(&self) -> f64 {
+        f64::from_bits(self.depth_bits.load(Ordering::Relaxed))
+    }
+
+    #[inline]
+    pub fn floor(&self) -> f64 {
+        f64::from_bits(self.floor_bits.load(Ordering::Relaxed))
+    }
+
+    #[inline]
+    pub fn floor_bits(&self) -> u64 {
+        self.floor_bits.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn matter(&self) -> u8 {
+        self.matter
+    }
+
+    #[inline]
+    pub fn set_depth(&self, depth: f64) {
+        self.depth_bits.store(depth.to_bits(), Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn set_floor(&self, floor: f64) {
+        self.floor_bits.store(floor.to_bits(), Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub fn set(&self, depth: f64, floor: f64) {
+        self.set_depth(depth);
+        self.set_floor(floor);
+    }
+
+    #[inline]
+    pub fn cover(&self) -> SnowCover {
+        SnowCover {
+            depth: self.depth(),
+            floor: self.floor(),
+            matter: self.matter,
+        }
+    }
+}
+
 /// Context passed when creating a procedural generator.
 pub struct GeneratorContext<'a> {
     pub seed: i32,
@@ -78,7 +148,7 @@ pub struct GeneratorContext<'a> {
     pub scale: i32,
     pub tree: bool,
     pub inside: bool,
-    pub snow: Option<SnowCover>,
+    pub snow: Option<Arc<SharedSnow>>,
     pub resolved_grids: Option<&'a ResolvedGrids>,
     /// What a relief of the same params built and this one takes as it is (`TerrainGenerator::parts`).
     pub parts: Option<ReliefParts>,
@@ -4588,7 +4658,7 @@ struct TerrainShared {
     cave: Option<Arc<CaveField>>,
     caving: bool,
     closed_skip: bool,
-    lying: Option<SnowCover>,
+    lying: Option<Arc<SharedSnow>>,
     // Sampled grids
     heights: Vec<f32>,
     raws: Option<Vec<f32>>,
@@ -4600,7 +4670,8 @@ struct TerrainShared {
     unders: Option<Vec<u8>>,
     cell_masks: Option<Vec<u8>>,
     fracs: Vec<f32>,
-    snow_shares: Option<Vec<f32>>,
+    snow_shares_fast: OnceLock<(u64, Vec<f32>)>,
+    snow_shares_slow: Mutex<Option<(u64, Arc<Vec<f32>>)>>,
     lowest: f64,
     highest: f64,
     solid_under: Option<(i32, u8)>,
@@ -4802,23 +4873,114 @@ impl TerrainShared {
                 )
     }
 
+    fn compute_snow_shares(&self, floor: f64) -> Vec<f32> {
+        let mut shares = vec![0.0f32; self.nx * self.nz];
+        let half = (self.s - 1) >> 1;
+        let sf = self.s as f64;
+        for z in 0..self.nz {
+            for x in 0..self.nx {
+                let i = x + 1 + self.w * (z + 1);
+                let h = self.heights[i] as f64;
+                let slope = if self.steep.is_some() {
+                    let hx = (self.heights[i + 1] as f64 - self.heights[i - 1] as f64).abs();
+                    let hz =
+                        (self.heights[i + self.w] as f64 - self.heights[i - self.w] as f64).abs();
+                    hx.max(hz) * 0.5
+                } else {
+                    0.0
+                };
+                let holed = {
+                    let mut is_hole = false;
+                    if self.over_here && self.over_w[i] > 0 {
+                        let top = h.ceil() as i32 - 1;
+                        if overhang_carves(
+                            self.overhangs.as_ref().unwrap(),
+                            self.over_w[i],
+                            0,
+                            self.s,
+                            self.ox + x as i32 * self.s + half,
+                            top * self.s + half,
+                            self.oz + z as i32 * self.s + half,
+                        ) {
+                            is_hole = true;
+                        }
+                    }
+                    if !is_hole && self.caving {
+                        if let Some(ref cv) = self.cave {
+                            let f = self.fracs[x + self.nx * z] as f64;
+                            let top = h.ceil() as i32 - 1;
+                            let t = (h - top as f64) * sf;
+                            if t > 0.0
+                                && t <= cv.depth
+                                && !(self.closed_skip && f >= 1.0)
+                            {
+                                is_hole = cv.test_point(
+                                    self.ox as f64 + (x as f64 + 0.5) * sf - 0.5,
+                                    (top as f64 + 0.5) * sf - 0.5,
+                                    self.oz as f64 + (z as f64 + 0.5) * sf - 0.5,
+                                    cv.lift(t, f),
+                                );
+                            }
+                        }
+                    }
+                    is_hole
+                };
+                let steep_drop = self.steep.is_some_and(|st| slope > st.snow);
+                shares[x + self.nx * z] = if steep_drop || h * sf < floor || holed {
+                    0.0
+                } else {
+                    self.snow_share(x as i32, z as i32) as f32
+                };
+            }
+        }
+        shares
+    }
+
+    #[inline]
+    fn snow_share_at(&self, c: usize, floor: f64, floor_bits: u64) -> f64 {
+        if let Some((fb, shares)) = self.snow_shares_fast.get() {
+            if *fb == floor_bits {
+                return shares[c] as f64;
+            }
+        } else {
+            let shares = self.compute_snow_shares(floor);
+            let (fb, shares) = self.snow_shares_fast.get_or_init(|| (floor_bits, shares));
+            if *fb == floor_bits {
+                return shares[c] as f64;
+            }
+        }
+        let mut guard = self.snow_shares_slow.lock().unwrap();
+        if guard.as_ref().is_none_or(|(fb, _)| *fb != floor_bits) {
+            *guard = Some((floor_bits, Arc::new(self.compute_snow_shares(floor))));
+        }
+        guard.as_ref().unwrap().1[c] as f64
+    }
+
     #[inline]
     fn snow_cells(&self, c: usize) -> f64 {
-        let Some(lying) = self.lying else {
+        let Some(ref lying) = self.lying else {
             return 0.0;
         };
-        if lying.depth <= 0.0 {
+        let depth = lying.depth();
+        if depth <= 0.0 {
             return 0.0;
         }
-        let share = self.snow_shares.as_ref().map_or(0.0, |v| v[c] as f64);
-        (lying.depth * share) / self.s as f64
+        let share = self.snow_share_at(c, lying.floor(), lying.floor_bits());
+        (depth * share) / self.s as f64
     }
 
     #[inline]
     fn snow_top(&self) -> f64 {
-        match self.lying {
-            Some(lying) if lying.depth > 0.0 => (lying.depth * 1.45) / self.s as f64 + 1.0,
-            _ => 0.0,
+        match self.lying.as_ref() {
+            Some(lying) => {
+                let depth = lying.depth();
+                if depth > 0.0 {
+                    (depth * 1.45) / self.s as f64 + 1.0
+                } else {
+                    0.0
+                }
+            }
+            None => 0.0,
         }
     }
 
@@ -4965,8 +5127,8 @@ impl TerrainGenerator {
         } else {
             None
         };
-        let lying = ctx.snow;
-        let drifts = lying.map(|_| ValueNoise2::new(seed + 404));
+        let lying = ctx.snow.clone();
+        let drifts = lying.as_ref().map(|_| ValueNoise2::new(seed + 404));
 
         let mut strata = Vec::new();
         for l in p.strata.as_deref().unwrap_or(&[]) {
@@ -5379,7 +5541,8 @@ impl TerrainGenerator {
                 None
             },
             fracs,
-            snow_shares: None,
+            snow_shares_fast: OnceLock::new(),
+            snow_shares_slow: Mutex::new(None),
             lowest,
             highest,
             solid_under: None,
@@ -5439,72 +5602,7 @@ impl TerrainGenerator {
             }
         }
 
-        // Precompute snow shares if snow cover is active.
-        if let Some(lying_cfg) = shared.lying {
-            if lying_cfg.depth > 0.0 {
-                let mut shares = vec![0.0f32; nx * nz];
-                let half = (s - 1) >> 1;
-                for z in 0..nz {
-                    for x in 0..nx {
-                        let i = x + 1 + w * (z + 1);
-                        let h = shared.heights[i] as f64;
-                        let slope = if shared.steep.is_some() {
-                            let hx = (shared.heights[i + 1] as f64 - shared.heights[i - 1] as f64)
-                                .abs();
-                            let hz = (shared.heights[i + w] as f64 - shared.heights[i - w] as f64)
-                                .abs();
-                            hx.max(hz) * 0.5
-                        } else {
-                            0.0
-                        };
-                        let holed = {
-                            let mut is_hole = false;
-                            if shared.over_here && shared.over_w[i] > 0 {
-                                let top = h.ceil() as i32 - 1;
-                                if overhang_carves(
-                                    shared.overhangs.as_ref().unwrap(),
-                                    shared.over_w[i],
-                                    0,
-                                    s,
-                                    ox + x as i32 * s + half,
-                                    top * s + half,
-                                    oz + z as i32 * s + half,
-                                ) {
-                                    is_hole = true;
-                                }
-                            }
-                            if !is_hole && shared.caving {
-                                if let Some(ref cv) = shared.cave {
-                                    let f = shared.fracs[x + nx * z] as f64;
-                                    let top = h.ceil() as i32 - 1;
-                                    let t = (h - top as f64) * sf;
-                                    if t > 0.0
-                                        && t <= cv.depth
-                                        && !(shared.closed_skip && f >= 1.0)
-                                    {
-                                        is_hole = cv.test_point(
-                                            ox as f64 + (x as f64 + 0.5) * sf - 0.5,
-                                            (top as f64 + 0.5) * sf - 0.5,
-                                            oz as f64 + (z as f64 + 0.5) * sf - 0.5,
-                                            cv.lift(t, f),
-                                        );
-                                    }
-                                }
-                            }
-                            is_hole
-                        };
-                        let steep_drop = shared.steep.is_some_and(|st| slope > st.snow);
-                        shares[x + nx * z] =
-                            if steep_drop || h * sf < lying_cfg.floor || holed {
-                                0.0
-                            } else {
-                                shared.snow_share(x as i32, z as i32) as f32
-                            };
-                    }
-                }
-                shared.snow_shares = Some(shares);
-            }
-        }
+        // (`snow_shares` is computed lazily on first snow read so kept generators follow live depth/floor changes.)
 
         let one_under: i32 = if shared
             .cell_masks
@@ -6120,9 +6218,10 @@ impl TerrainGenerator {
         let h = sh.heights[idx] as f64 - self.y_base as f64;
         let sf = sh.s as f64;
         if (y as f64) >= h {
-            return sh
-                .lying
-                .is_some_and(|l| l.depth > 0.0 && (y as f64) < h + (l.depth * sh.snow_share(x, z)) / sf);
+            return sh.lying.as_ref().is_some_and(|l| {
+                let d = l.depth();
+                d > 0.0 && (y as f64) < h + (d * sh.snow_share(x, z)) / sf
+            });
         }
         if sh.over_some {
             let wt = sh.over_w[idx];
@@ -6572,7 +6671,7 @@ impl TerrainGenerator {
                 return -1;
             }
         }
-        let snow_pad = if sh.lying.is_some_and(|l| l.depth > 0.0) {
+        let snow_pad = if sh.lying.as_ref().is_some_and(|l| l.depth() > 0.0) {
             1.0
         } else {
             0.0
@@ -6690,9 +6789,9 @@ impl VoxelGenerator for TerrainGenerator {
         let h = self.column[k] as f64;
         let yf = y as f64;
         if yf >= h {
-            return if let Some(lying) = sh.lying {
+            return if let Some(ref lying) = sh.lying {
                 if yf < h + sh.snow_cells(k) {
-                    lying.matter
+                    lying.matter()
                 } else {
                     0
                 }
@@ -6709,11 +6808,11 @@ impl VoxelGenerator for TerrainGenerator {
                 return 0;
             }
         }
-        if let Some(lying) = sh.lying {
+        if let Some(ref lying) = sh.lying {
             if y == h.ceil() as i32 - 1 {
                 let t = sh.snow_cells(k);
                 if t > 0.0 && (h + t).ceil() == h.ceil() {
-                    return lying.matter;
+                    return lying.matter();
                 }
             }
         }
@@ -7110,13 +7209,17 @@ impl VoxelGenerator for TerrainGenerator {
             }
         }
 
-        if let Some(lying) = sh.lying {
-            if lying.depth > 0.0 {
+        if let Some(ref lying) = sh.lying {
+            let depth = lying.depth();
+            if depth > 0.0 {
+                let matter = lying.matter();
+                let floor = lying.floor();
+                let floor_bits = lying.floor_bits();
                 for z in lo.z..hi.z {
                     for x in lo.x..hi.x {
                         let c = x as usize + sh.nx * z as usize;
                         let h = self.column[c] as f64;
-                        let t = sh.snow_cells(c);
+                        let t = (depth * sh.snow_share_at(c, floor, floor_bits)) / sf;
                         if t <= 0.0 {
                             continue;
                         }
@@ -7126,7 +7229,7 @@ impl VoxelGenerator for TerrainGenerator {
                             let i = (x & 15) as usize
                                 + 16 * (y & 15) as usize
                                 + 256 * (z & 15) as usize;
-                            b[i] = lying.matter;
+                            b[i] = matter;
                             n += 1;
                         }
                         let y_top = h.ceil() as i32 - 1;
@@ -7135,7 +7238,7 @@ impl VoxelGenerator for TerrainGenerator {
                                 + 16 * (y_top & 15) as usize
                                 + 256 * (z & 15) as usize;
                             if b[i] != 0 {
-                                b[i] = lying.matter;
+                                b[i] = matter;
                             }
                         }
                     }

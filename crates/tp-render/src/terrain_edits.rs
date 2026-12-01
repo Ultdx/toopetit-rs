@@ -63,6 +63,23 @@ impl EditStore {
         })
     }
 
+    /// Is a stored edit within one brick of `(k, b)` (`nearEdit`)?
+    pub fn has_within_one(&self, k: u8, b: [i32; 3]) -> bool {
+        if !self.near(k, b, 1) {
+            return false;
+        }
+        for dz in -1..=1 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    if self.has(k, [b[0] + dx, b[1] + dy, b[2] + dz]) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     pub fn len(&self) -> usize {
         self.levels.iter().map(|m| m.len()).sum()
     }

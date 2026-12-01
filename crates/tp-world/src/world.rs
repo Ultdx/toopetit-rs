@@ -173,6 +173,8 @@ pub struct VoxelWorld {
     pub fire: Fire,
     /// The weather's flashes that reached the ground (`weatherStrikes`), each an explosion there.
     pub weather_strikes: u64,
+    /// Progressive lying-snow updater on loaded terrain columns (`stepSnow`, phase 32.4).
+    pub snow_stepper: crate::weather::SnowStepper,
     pub actors: Actors,
     /// The scene's actors made of models (`model_actors.rs`).
     pub model_actors: crate::model_actors::ModelActors,
@@ -280,6 +282,7 @@ impl VoxelWorld {
             lava: ShallowWater::new(ShallowConfig::lava()),
             fire: Fire::new(FireConfig::default()),
             weather_strikes: 0,
+            snow_stepper: crate::weather::SnowStepper::default(),
             actors: Actors::new(),
             model_actors: Default::default(),
             vehicles: Vec::new(),
@@ -346,6 +349,9 @@ impl VoxelWorld {
         // (`world.seed = d.seed`: the rules' random numbers from it)
         world.seed = loaded.description.seed;
         world.rules_state = RulesState::new(world.seed);
+        if let Some(sea) = loaded.description.water.as_ref().and_then(|w| w.sea.as_ref()) {
+            world.terrain.set_snow_floor((sea.level - world.terrain.origin.y) * 100.0);
+        }
 
         if let Some(ref cam) = loaded.description.camera {
             world.focus = DVec3::from_array(cam.target);
@@ -2731,6 +2737,8 @@ impl VoxelWorld {
         // 11. Shallow water & Bingham lava steps (`water-thread.ts:step`: deferred setup, lava & `set_lava`, timed springs,
         // ground traces & command edits, cave probes, rain, water flow & pockets, `set_rock`).
         self.step_water(dt);
+        // (lying snow as matter on loaded terrain columns: `stepSnow`, phase 32.4)
+        self.step_snow();
 
         // (each changed tile drawn again with its neighbours: their corners and sides read across the tile's edge)
         for (layer, set) in [(&mut self.water, &mut self.water_drawn), (&mut self.lava, &mut self.lava_drawn)] {
