@@ -140,6 +140,9 @@ pub struct WorldStats {
     pub water_total_tiles: usize,
     pub dust_clouds: usize,
     pub last_blast_ms: f64,
+    /// The last search for the terrain's islands (`terrain_islands`, ms) and the islands it detached.
+    pub islands_ms: f64,
+    pub islands: u64,
     pub total_blasts: u64,
     /// Bodies that fell under the world's floor (`kill_y`) and were removed or stopped.
     pub fallen: u64,
@@ -206,6 +209,9 @@ pub struct VoxelWorld {
     fire_removed: Vec<(ObjectId, Vec<IVec3>)>,
     /// Where matter was taken from a support since the last step (`checkSupports`' regions).
     pub(crate) support_regions: Vec<SupportRegion>,
+    /// The terrain's cells taken by digs, shots and craters since the last step (voxels of the terrain's frame): its islands are
+    /// looked for around them (`terrain_islands`).
+    pub(crate) terrain_taken: Vec<IVec3>,
     /// The scattered objects of each loaded column (`TerrainField.loaded`'s `scatter`), and the ids of those that left their column
     /// (fell, `terrain.released`): never made again.
     pub scatter_of: FxHashMap<(i32, i32), Vec<ObjectId>>,
@@ -296,6 +302,7 @@ impl VoxelWorld {
             water_jets: Vec::new(),
             fire_removed: Vec::new(),
             support_regions: Vec::new(),
+            terrain_taken: Vec::new(),
             scatter_of: FxHashMap::default(),
             released_scatter: FxHashSet::default(),
             scatter_ids: FxHashMap::default(),
@@ -1551,6 +1558,8 @@ impl VoxelWorld {
                 let col = self.terrain.ensure_column(cx, cz, self.tick);
                 let origin = col.world_origin();
                 let rev_after = col.revision.wrapping_add(1);
+                // (the cells it takes: where the terrain's islands are looked for, `terrain_islands`)
+                let mut taken: Vec<IVec3> = Vec::new();
                 let n = apply_shape_to_volume(
                     TargetVolume::Column(cx, cz),
                     col.volume_mut(),
@@ -1562,8 +1571,10 @@ impl VoxelWorld {
                     only_materials,
                     record_deltas.then_some(&mut deltas),
                     rev_after,
-                    None,
+                    (op == ModifyOp::Remove).then_some(&mut taken),
                 );
+                let (bx, by, bz) = (cx * crate::terrain_stream::COL_SIDE, col.y_min_cm, cz * crate::terrain_stream::COL_SIDE);
+                self.terrain_taken.extend(taken.into_iter().map(|c| IVec3::new(bx + c.x, by + c.y, bz + c.z)));
                 if n > 0 {
                     report.cells_changed += n;
                     report.columns_touched += 1;
@@ -1912,6 +1923,7 @@ impl VoxelWorld {
         let mut sample = crate::terrain_stream::CellSample::new(BLAST_PARTICLES, seed as i32 ^ self.tick as i32);
         let mut loose = (self.blast_loose > 0.0)
             .then(|| crate::loose::LooseThrow::new(self.blast_loose, &self.granular.table, self.granular.grains.len()));
+        let mut taken = std::mem::take(&mut self.terrain_taken);
         report.terrain_cells_removed = self.terrain.apply_crater_sampled(
             CraterRecord {
                 center,
@@ -1924,7 +1936,9 @@ impl VoxelWorld {
             self.tick,
             Some(&mut sample),
             loose.as_mut(),
+            Some(&mut taken),
         );
+        self.terrain_taken = taken;
         // The crater's matter flies as visual particles (`blastParticles`): no pieces, grains nor rubble.
         self.blast_particles(&sample, report.terrain_cells_removed, center, force, Some(free), 1.0, BLAST_PARTICLES, (2.5, 2.0), seed);
         // (its loose matter thrown, to land and be laid again)
@@ -2373,6 +2387,8 @@ impl VoxelWorld {
         self.split_actor_parts();
         // (the resting objects cut since the last step: what no longer stands on their support falls, `splitDisconnected`)
         self.split_cut_objects();
+        // (the terrain cut off by the edits since the last step falls: `splitDisconnected` on the terrain's columns)
+        self.terrain_islands();
         // (what rests where matter was taken falls if nothing holds it any more)
         if !self.support_regions.is_empty() {
             let regions = std::mem::take(&mut self.support_regions);
@@ -2739,6 +2755,8 @@ impl VoxelWorld {
             water_total_tiles: self.water.tiles.len(),
             dust_clouds: self.dust_clouds.len(),
             last_blast_ms: self.stats.last_blast_ms,
+            islands_ms: self.stats.islands_ms,
+            islands: self.stats.islands,
             total_blasts: self.stats.total_blasts,
             fallen: self.stats.fallen,
         };

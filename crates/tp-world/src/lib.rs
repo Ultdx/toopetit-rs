@@ -29,6 +29,7 @@ pub mod rules;
 pub mod session;
 pub mod step_rules;
 pub mod world_queries;
+pub mod terrain_islands;
 pub mod terrain_stream;
 pub mod transactions;
 pub mod vehicles_world;

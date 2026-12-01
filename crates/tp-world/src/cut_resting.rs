@@ -422,7 +422,7 @@ impl VoxelWorld {
 
     /// A body cut off object `parent` (`makeFragment`'s, joined to the world): a fragment ignoring its parent while they separate.
     #[allow(clippy::too_many_arguments)]
-    fn add_fragment(&mut self, parent: ObjectId, name: String, vol: SparseVolume, at: DVec3, rot: DQuat, vel: DVec3, ang: DVec3) {
+    pub(crate) fn add_fragment(&mut self, parent: ObjectId, name: String, vol: SparseVolume, at: DVec3, rot: DQuat, vel: DVec3, ang: DVec3) {
         let palette = std::sync::Arc::clone(&self.palette);
         let id = self.objects.insert_with_key(|id| {
             let mut p = VoxelObject::new(id, name, Mode::Rigid, vol);

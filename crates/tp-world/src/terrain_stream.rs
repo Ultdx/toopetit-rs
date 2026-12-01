@@ -467,7 +467,7 @@ impl TerrainStream {
             v.dirty.clear();
         }
         for cr in craters {
-            apply_crater_to_column(&mut col, cr, None, None);
+            apply_crater_to_column(&mut col, cr, None, None, None);
         }
         col.note_written();
         col
@@ -665,7 +665,7 @@ impl TerrainStream {
         col.last_touch_tick = tick;
         if craters < self.craters.len() {
             for cr in &self.craters[craters..] {
-                apply_crater_to_column(&mut col, cr, None, None);
+                apply_crater_to_column(&mut col, cr, None, None, None);
             }
             col.note_written();
         }
@@ -848,7 +848,7 @@ impl TerrainStream {
     }
 
     pub fn apply_crater(&mut self, crater: CraterRecord, tick: u64) -> u64 {
-        self.apply_crater_sampled(crater, tick, None, None)
+        self.apply_crater_sampled(crater, tick, None, None, None)
     }
 
     /// [`Self::apply_crater`], the cells it removes offered to `sample` (their world centres and palette entries) as they are
@@ -859,6 +859,7 @@ impl TerrainStream {
         tick: u64,
         mut sample: Option<&mut CellSample>,
         mut loose: Option<&mut crate::loose::LooseThrow>,
+        mut taken: Option<&mut Vec<glam::IVec3>>,
     ) -> u64 {
         self.craters.push(crater);
         let reach = crater.radius_m * crater.aspect.max(1.0) + 0.5;
@@ -868,7 +869,7 @@ impl TerrainStream {
         for cz in cz0..=cz1 {
             for cx in cx0..=cx1 {
                 let col = self.ensure_column(cx, cz, tick);
-                let n = apply_crater_to_column(col, &crater, sample.as_deref_mut(), loose.as_deref_mut());
+                let n = apply_crater_to_column(col, &crater, sample.as_deref_mut(), loose.as_deref_mut(), taken.as_deref_mut());
                 col.note_written();
                 if n > 0 {
                     removed += n;
@@ -983,7 +984,7 @@ impl TerrainStream {
                     copy: None,
                 };
                 for cr in &self.craters {
-                    apply_crater_to_column(&mut tmp, cr, None, None);
+                    apply_crater_to_column(&mut tmp, cr, None, None, None);
                 }
                 Arc::try_unwrap(tmp.volume).ok()
             };
@@ -1169,6 +1170,7 @@ fn apply_crater_to_column(
     cr: &CraterRecord,
     sample: Option<&mut CellSample>,
     loose: Option<&mut crate::loose::LooseThrow>,
+    taken: Option<&mut Vec<glam::IVec3>>,
 ) -> u64 {
     let wo = col.world_origin();
     let (ox, oy, oz) = (wo.x, wo.y, wo.z);
@@ -1242,6 +1244,11 @@ fn apply_crater_to_column(
             );
             (p, col.volume.get(lx, ly, lz))
         });
+    }
+    // (the cells taken, in the terrain's voxels: where its islands are looked for)
+    if let Some(taken) = taken {
+        let (bx, by, bz) = (col.cx * COL_SIDE, col.y_min_cm, col.cz * COL_SIDE);
+        taken.extend(to_clear.iter().map(|&(lx, ly, lz)| glam::IVec3::new(bx + lx, by + ly, bz + lz)));
     }
     let vol = col.volume_mut();
     for &(lx, ly, lz) in &to_clear {
