@@ -1219,3 +1219,18 @@ part made grains or clods, a heavy body's wait for its boxes (built in the pass:
 With Session 15's follow-up under it (`main` fast-forwarded to `4c729c2`): `cargo test --workspace --release` **115/115**; gates PASS
 (`load` half 24.3×, full 19.5×, p99 1.2 and 1.4 ms; `collapse` p99 3.8 ms; `crash`, `water`, `gen-parity` 0/37/46/41/11 cells, GPU),
 other sessions compiling meanwhile.
+
+### The Physics Port's Plan (branch `claude/physics-port-plan-48e15d`) — 01/12/2026 : Crashes, Granular Matter, Fracture, Structure, Soft Bodies Against the Oracle
+
+**Asked by the parent session:** prepare the port of the five modules ported in Phase 3 and never compared with the oracle, without
+changing the engine. Done: `docs/plans/physics-port.md` (each module compared function by function, its bugs, its goldens, its steps,
+the order across modules, the files shared with the other sessions, the gates' risks, questions for Yohan), seven dump scripts
+(`dump_js_math`, `dump_soft`, `dump_crash`, `dump_granular`, `dump_granular_terrain`, `dump_fracture`, `dump_structure`: no Rapier,
+no wall clock, byte-identical run twice), their goldens, and their tests. **Live (passing):** `libm`'s `exp`, `atan2`, `tan` are V8's
+on the sample (Rust's own differ on 541, 365, 38 values: step 0 adds `js_exp`, `js_atan2`, `js_tan`; `cbrt` and `pow` need fdlibm
+ports); the fracture's seeds of 21 plans to the bit; the structure's solve sweep for sweep, its calibration, `test-city`'s volumes;
+the granular tables; the crash goldens' recipes. **Ignored until their steps, each failing on a gap or a bug:** 28 bugs found, among
+them: a soft object has no body (it hangs where placed); the sand's relaxation is not wired at all (`relax_volume` has no caller);
+a head-on crash dents nothing (the push points out of the body); a blast fractures any matter in reach (steel, glass, a vehicle, a
+soft body); the structure's rules are × 1 and margin 1.15 against the oracle's × 0.12 and 1.5, its wave 32 cells and never another;
+a pier cut across keeps its top in the air (the fracture's island seeds). `cargo test` of the new targets: green by default.
