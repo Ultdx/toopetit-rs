@@ -1297,7 +1297,8 @@ simulates.
   exists for it.
 - **Thunder:** the game's.
 
-**Verification Gate:** `cargo test --workspace --release` **120/120**, `cargo check --workspace --all-targets` 0 warnings;
+**Verification Gate:** on the branch merged with `main` (`23f99ed`, felling): `cargo test --workspace --release` **121/121**,
+`cargo check --workspace --all-targets` 0 warnings;
 `tp-bench load`, `collapse`, `crash`, `water` PASS, `gen-parity` PASS, `gpu --scenes=caves,test-landscape --frames=16` PASS (other
 sessions compiled at the same time: no timing read). Not checked in the `tp-app` window: the F3 storm over a burning fire, the bolts
 over their blasts.
