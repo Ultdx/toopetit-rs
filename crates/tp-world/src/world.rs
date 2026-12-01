@@ -214,7 +214,9 @@ pub struct VoxelWorld {
     pub(crate) has_water: bool,
     /// Each body's sampled columns for its buoyancy, by its volume's revision (`VoxelWorld.floatShapes`).
     float_shapes: FxHashMap<ObjectId, FloatShape>,
-    spawn_group_seq: u64,
+    pub(crate) spawn_group_seq: u64,
+    /// The felled objects not yet lying (`felling`): their spin damped once they are (`damp_felled`).
+    pub(crate) felling: Vec<ObjectId>,
     next_vehicle_id: u32,
     default_humanoid: Arc<VoxelModel>,
     queued_commands: Vec<Command>,
@@ -291,6 +293,7 @@ impl VoxelWorld {
             has_water: false,
             float_shapes: FxHashMap::default(),
             spawn_group_seq: 1,
+            felling: Vec::new(),
             next_vehicle_id: 1,
             default_humanoid,
             queued_commands: Vec::new(),
@@ -716,7 +719,13 @@ impl VoxelWorld {
                 * 1e-6
         };
         let dims = vol.dims;
-        let shapes = chunk_shapes(vol.as_ref(), IVec3::ZERO, dims, 12, &mass_fn, 1).shapes;
+        // (a felled object: its boxes per chunk under the oracle's bound for a body cut free, `budgetOf`; its foliage's then whole
+        // boxes, sensors that hold nothing up, `airyBox`)
+        let shapes = if felled {
+            crate::cut_resting::felled_shapes(vol.as_ref(), &mass_fn)
+        } else {
+            chunk_shapes(vol.as_ref(), IVec3::ZERO, dims, 12, &mass_fn, 1).shapes
+        };
         if shapes.is_empty() {
             return None;
         }
@@ -1147,6 +1156,7 @@ impl VoxelWorld {
                         None,
                         None,
                         rev,
+                        None,
                     );
                     if n > 0 && obj.mode == Mode::Static {
                         self.static_objects_dirty = true;
@@ -1401,6 +1411,9 @@ impl VoxelWorld {
             }
             let obj = self.objects.get_mut(oid).unwrap();
             let rev_after = obj.revision.wrapping_add(1);
+            // (a resting object's cells taken: its island pass's seeds, `cut_resting.rs`)
+            let mut taken: Vec<IVec3> = Vec::new();
+            let resting = Self::cut_resting(obj);
             let n = apply_shape_to_volume(
                 TargetVolume::Object(oid),
                 obj.volume_mut(),
@@ -1412,7 +1425,9 @@ impl VoxelWorld {
                 only_materials,
                 record_deltas.then_some(&mut deltas),
                 rev_after,
+                resting.then_some(&mut taken),
             );
+            obj.removed.extend(taken);
             if n > 0 {
                 report.cells_changed += n;
                 report.objects_touched += 1;
@@ -1456,6 +1471,7 @@ impl VoxelWorld {
                     only_materials,
                     record_deltas.then_some(&mut deltas),
                     rev_after,
+                    None,
                 );
                 if n > 0 {
                     report.cells_changed += n;
@@ -1669,6 +1685,13 @@ impl VoxelWorld {
         if !removed.is_empty() {
             let mut damaged = Vec::with_capacity(removed.len());
             for (id, gone) in removed {
+                // (a resting object: its cells to its own pass, `cut_resting.rs`)
+                if let Some(o) = self.objects.get_mut(id) {
+                    if Self::cut_resting(o) {
+                        o.removed.extend(gone);
+                        continue;
+                    }
+                }
                 let Some(o) = self.objects.get(id) else { continue };
                 let v = &o.volume;
                 let mut seen: FxHashSet<IVec3> = FxHashSet::default();
@@ -1923,6 +1946,17 @@ impl VoxelWorld {
         for (oid, _) in &fractured_ids {
             self.support_regions.push(SupportRegion { support: RestsOn::Object(*oid), lo: center - reach, hi: center + reach });
         }
+        // (a resting object's seeds to its own pass, `cut_resting.rs`: what no longer stands on its support falls, however large)
+        let fractured_ids: Vec<(ObjectId, Vec<IVec3>)> = fractured_ids
+            .into_iter()
+            .filter_map(|(id, seeds)| match self.objects.get_mut(id) {
+                Some(o) if Self::cut_resting(o) => {
+                    o.removed.extend(seeds);
+                    None
+                }
+                _ => Some((id, seeds)),
+            })
+            .collect();
         self.evaluate_damaged_structures(&fractured_ids);
 
         // 4. The blast's knock on the bodies it reaches (`voxel-world.ts:explode`): at the point of each nearest the blast, away from
@@ -2175,6 +2209,8 @@ impl VoxelWorld {
         // 3. The fire (`fire.ts`), reading the weather's rain and wind.
         self.step_fire();
         self.fire_islands();
+        // (the resting objects cut since the last step: what no longer stands on their support falls, `splitDisconnected`)
+        self.split_cut_objects();
         // (what rests where matter was taken falls if nothing holds it any more)
         if !self.support_regions.is_empty() {
             let regions = std::mem::take(&mut self.support_regions);
@@ -2323,6 +2359,9 @@ impl VoxelWorld {
             }
         }
 
+        // (a felled tree once tilted past `FELLED_LYING`: its spin damped, or its crown first on the ground and its trunk going on over
+        // it, it ended standing on its head)
+        self.damp_felled();
         let (_brittle_breaks, impacts) = self.physics.step(
             dt,
             self.tick,

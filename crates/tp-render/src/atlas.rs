@@ -354,6 +354,11 @@ impl BrickAtlas {
     /// Fraction (`0.0..=1.0`) of remaining atlas headroom across both brick rows (`131,072` soft
     /// ceiling, matching oracle `ATLAS_MOST`) and compressed storage buffer bytes (`<= 512 MB`).
     /// Drives `RenderTreeLod::press` hysteresis tightening before the atlas can ever saturate.
+    /// The rows free and those the atlas can still grow.
+    pub fn rows_room(&self) -> usize {
+        ((ATLAS_HEIGHT * MAX_ATLAS_LAYERS) as usize).saturating_sub(self.used_rows())
+    }
+
     pub fn free_room_share(&self) -> f64 {
         // (the rows free and those the atlas can still grow, of all it may hold: the oracle's `press` argument, `(rows.length +
         // maxAtlasBricks - atlasLayers × atlasHeight) / maxAtlasBricks`; counted of 131,072 rows while the atlas held twice that, the

@@ -287,6 +287,7 @@ impl RenderTreeLod {
         }
         s.modified.insert(id);
         s.dirty.insert(id);
+        self.edited_first.push(id);
     }
 
     /// A node just arrived from the generator at `(k, b)` takes its stored cells if it has some (`override`), and is not buried

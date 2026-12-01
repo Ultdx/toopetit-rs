@@ -642,6 +642,12 @@ pub struct RenderTreeLod {
     /// relaxes detail up to `2x` so the atlas never saturates or deadlocks.
     pub pressure: f64,
     pressed_at: Option<Instant>,
+    /// The nodes edits wrote, in the order written: given their rows before the other modified nodes (the oracle's `modified`, a
+    /// `Set` in insertion order, the edited ones first; the port drained a hash set, a dig's nodes waiting behind any others).
+    pub(crate) edited_first: Vec<usize>,
+    /// The atlas's rows free and still to grow (set by the renderer each frame): the generator is asked for no more children than
+    /// they hold past a reserve (`planner.ts`: replies taken within `rows − 256 − modified`).
+    pub rows_room: usize,
 
     gpu_node_cap: usize,
     gpu_roots_cap: usize,
@@ -739,6 +745,8 @@ impl RenderTreeLod {
             pending_gen: None,
             pressure: 0.0,
             pressed_at: None,
+            edited_first: Vec::new(),
+            rows_room: usize::MAX,
             gpu_node_cap: init_cap,
             gpu_roots_cap: 4,
             tree_rows: FxHashMap::default(),
@@ -788,6 +796,7 @@ impl RenderTreeLod {
         self.pending_gen = None;
         self.pressure = 0.0;
         self.pressed_at = None;
+        self.edited_first.clear();
         // (an atlas a scene before grew starts again at its first size: its rows and memory are the scene's, `ville` left 256 MB)
         if atlas.layers() > crate::atlas::INITIAL_ATLAS_LAYERS {
             let version = atlas.version;
@@ -947,21 +956,21 @@ impl RenderTreeLod {
         }
     }
 
-    /// Update atlas headroom pressure (`tree-lod.ts:press` parity, `PRESS_MS = 100 ms`).
-    /// Under `low` (`0.08`), pressure rises by `0.1` per step (`0..=1` tightens `merge` `0.6 -> 0.92`,
-    /// `1..=2` relaxes `detail` up to `2x`); above `high` (`0.18`), it eases back five times slower.
+    /// Update atlas headroom pressure (`tree-lod.ts:press`: every 250 ms, `atlasLow` 0.06, `atlasHigh` 0.15).
+    /// Under `low`, pressure rises by `0.1` per step (`0..=1` tightens `merge` `0.6 -> 0.92`,
+    /// `1..=2` relaxes `detail` up to `2x`); above `high`, it eases back five times slower.
     pub fn press(&mut self, free_room: f64) {
         let now = Instant::now();
         if self
             .pressed_at
-            .is_some_and(|t| now.duration_since(t).as_millis() < 100)
+            .is_some_and(|t| now.duration_since(t).as_millis() < 250)
         {
             return;
         }
         self.pressed_at = Some(now);
-        if free_room < 0.08 {
+        if free_room < 0.06 {
             self.pressure = (self.pressure + 0.1).min(2.0);
-        } else if free_room > 0.18 {
+        } else if free_room > 0.15 {
             self.pressure = (self.pressure - 0.02).max(0.0);
         }
     }
@@ -1400,9 +1409,12 @@ impl RenderTreeLod {
         }
 
         // 4. Generate highest-priority leaves in one GPU batch (sync in warm_up, async live).
+        // (no more parents than the atlas's room holds their 8 children past 256 rows and the nodes waiting for one: asked without
+        // rows, a full atlas's children waited for them, their parents drawn instead)
         let leaf_budget = max_gen_nodes;
-        let max_parents = (leaf_budget / 8).max(1);
-        if !wants.is_empty() && leaf_budget >= 8 && (warm_up_mode || self.pending_gen.is_none()) {
+        let room_parents = self.rows_room.saturating_sub(256 + self.store.modified.len()) / 8;
+        let max_parents = (leaf_budget / 8).max(1).min(room_parents);
+        if !wants.is_empty() && leaf_budget >= 8 && max_parents >= 1 && (warm_up_mode || self.pending_gen.is_none()) {
             wants.sort_by(|a, b| b.0.total_cmp(&a.0));
             let take_parents = wants.len().min(max_parents);
             let chosen = &wants[..take_parents];
@@ -1512,19 +1524,30 @@ impl RenderTreeLod {
         }
 
         // 2. Stage modified/new detailed bricks into atlas rows.
-        let modified: Vec<usize> = self.store.modified.drain().collect();
+        // (the edited nodes first, in the order written, then the others)
+        let mut modified: Vec<usize> = Vec::with_capacity(self.store.modified.len());
+        for id in std::mem::take(&mut self.edited_first) {
+            if self.store.modified.remove(&id) {
+                modified.push(id);
+            }
+        }
+        let edited = modified.len();
+        modified.extend(self.store.modified.drain());
         // (a node no row could be found for waits for the next frame, as the oracle's (`planner.ts`): forgotten, its parent hid its
         // children and showed its coarse cells for good)
         let mut waiting: Vec<usize> = Vec::new();
         let corner = self.terrain.as_ref().and_then(|t| t.corner).unwrap_or([0; 3]);
         let root_size = self.terrain.as_ref().map_or(0, |t| t.root_size_voxels());
-        for id in modified {
+        for (n, id) in modified.into_iter().enumerate() {
             if self.store.kind[id] < 0 {
                 let row = match self.tree_rows.get(&id).copied() {
                     Some(r) => r,
                     None => {
                         let Some(r) = atlas.alloc_row(device, queue) else {
                             waiting.push(id);
+                            if n < edited {
+                                self.edited_first.push(id);
+                            }
                             continue;
                         };
                         self.tree_rows.insert(id, r);
@@ -1659,9 +1682,12 @@ impl RenderTreeLod {
             } else {
                 -k
             };
+            // (new children are met by the rays once every one with cells has its row, the ray staying on the parent meanwhile;
+            // children already shown stay shown, `planner.ts`: hidden again at every change of the parent, a dig whose new nodes
+            // found no row was drawn at the first ancestor holding one, cells of 32 to 64 cm in a full atlas)
             let mut shown = self.store.child[id];
-            if shown != 0 {
-                let mut hide = false;
+            let mut hide = false;
+            if shown != 0 && self.tree_table[at + 1] != shown {
                 for o in 0..8usize {
                     let cid = shown as usize + o;
                     if self.store.kind[cid] < 0 && !self.tree_rows.contains_key(&cid) {
@@ -1669,12 +1695,12 @@ impl RenderTreeLod {
                         break;
                     }
                 }
-                if hide {
-                    shown = 0;
-                    self.store.hidden.insert(id);
-                } else {
-                    self.store.hidden.remove(&id);
-                }
+            }
+            if hide {
+                shown = 0;
+                self.store.hidden.insert(id);
+            } else {
+                self.store.hidden.remove(&id);
             }
             self.tree_table[at + 1] = shown;
             self.tree_table[at + 2] = self.store.parent[id];

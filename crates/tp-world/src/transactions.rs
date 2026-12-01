@@ -234,6 +234,7 @@ pub fn apply_shape_to_volume(
     only_materials: Option<&[u8]>,
     mut deltas: Option<&mut Vec<BrickDelta>>,
     revision_after: u64,
+    mut removed: Option<&mut Vec<glam::IVec3>>,
 ) -> u64 {
     let (wlo, whi) = shape_world_aabb(shape);
     let inv_rot = rotation.conjugate();
@@ -331,6 +332,12 @@ pub fn apply_shape_to_volume(
                             if next != cur {
                                 vol.set(gx, gy, gz, next);
                                 brick_changed += 1;
+                                // (a cell taken: noted for the island pass, as the oracle's `setVoxel(…, 0)`)
+                                if next == 0 {
+                                    if let Some(r) = removed.as_mut() {
+                                        r.push(glam::IVec3::new(gx, gy, gz));
+                                    }
+                                }
                             }
                         }
                     }
