@@ -392,6 +392,8 @@ pub struct VoxelRenderer {
     weather_state: WeatherFrameState,
     /// The revision of the world's weather last taken (`sync_weather`).
     weather_revision: u64,
+    /// The segments the bullets travelled this frame (16 at most, world m): drawn as tracers (`planner.ts:draw`'s `bullets`).
+    pub bullets: Vec<[[f64; 3]; 2]>,
     pub post: PostPipeline,
     pub options: RenderOptions,
     /// The frame budget's state (`resolutionScale`, the detail's steps) and the GPU time of the last frames measured.
@@ -553,6 +555,7 @@ impl VoxelRenderer {
             weather_now: WeatherFrame::default(),
             weather_state: WeatherFrameState::default(),
             weather_revision: 0,
+            bullets: Vec::new(),
             post,
             options: RenderOptions::default(),
             palette: Palette::new(),
@@ -1301,7 +1304,12 @@ impl VoxelRenderer {
         p.tree_size = self.objects.bvh_node_count;
         p.selected = -1;
         p.view = self.options.view_mode;
-        p.bullet_count = 0;
+        // (the bullets' segments travelled this frame, `planner.ts:draw`'s `bullets`: their tracers)
+        p.bullet_count = self.bullets.len().min(16) as i32;
+        for (i, [a, b]) in self.bullets.iter().take(16).enumerate() {
+            p.bullet_a[i] = [a[0] as f32, a[1] as f32, a[2] as f32, 0.0];
+            p.bullet_b[i] = [b[0] as f32, b[1] as f32, b[2] as f32, 0.0];
+        }
         p.smooth_on = 2; // smoothWide (distance-2 normal smoothing on objects, planner.ts parity)
         p.subblock_on = 1;
         p.highlight_on = 0;

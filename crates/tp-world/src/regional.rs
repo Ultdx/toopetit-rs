@@ -299,6 +299,7 @@ impl VoxelWorld {
         let sphere = |p: DVec3, r: f64| (p - DVec3::splat(r), p + DVec3::splat(r));
         let (lo, hi) = match c {
             Command::Dig { center, radius_m, .. } => sphere(*center, radius_m + 0.1),
+            Command::Bullet { point, radius_m, .. } => sphere(*point, radius_m + 0.1),
             // (its fracture's reach: 1.35 radius, 12 cm at least)
             Command::Explode { center, radius_m, .. } => sphere(*center, radius_m.max(0.12) * 1.35 + 0.1),
             Command::Ignite { center, radius_m } => sphere(*center, radius_m + 0.5),

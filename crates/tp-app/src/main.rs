@@ -1,4 +1,4 @@
-//! `tp-app` — Native `winit 0.30` + `wgpu 29` + `egui 0.35` playable voxel viewer & Phase 3
+//! `tp-app` — Native `winit 0.30` + `wgpu 29` + `egui 0.35` playable voxel viewer &
 //! live simulation sandbox for `toopetit-rs`.
 //!
 //! Controls:
@@ -7,7 +7,7 @@
 //! - WASD / Arrow Keys + Space/E (up) + C/Q (down): Fly camera (Shift = 4x boost, Ctrl = 0.25x slow)
 //! - Mouse Wheel: Adjust fly speed
 //! - 1..7: Select sandbox tool | P: Pause/Resume simulation | Z/Y: Undo/Redo
-//! - F3: Toggle telemetry, Phase 3 physics, & Phase 42 visual control panel
+//! - F3: Toggle the telemetry, physics and visual control panel
 //! - F5: Reload current scene JSON from disk | R: Reset camera
 
 mod camera;
@@ -85,6 +85,25 @@ impl CliConfig {
 /// The share of a blast's crater thrown as loose matter (the oracle's grenades' and thrown charges' `loose`).
 const BLAST_LOOSE: f64 = 0.1;
 
+/// The gun's power (the oracle's `#muzzle`, 4 by default) and the hole's radius setting (`#radius`, 4 cm by default).
+const MUZZLE: f64 = 4.0;
+const SHOT_RADIUS_CM: f64 = 4.0;
+/// Shots a second while the button is held (`#fire-rate`, 8 by default).
+const FIRE_RATE: f64 = 8.0;
+
+/// A bullet in flight along the aim ray of its shot (`app.ts:spawnProjectile`): `t` how far it went, `tail` where it was a frame
+/// before (its tracer), its energy and how many surfaces it still goes through.
+struct Bullet {
+    ro: DVec3,
+    rd: DVec3,
+    t: f64,
+    tail: f64,
+    energy: f64,
+    penetration: i32,
+    speed: f64,
+    done: bool,
+}
+
 struct ActiveApp {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -101,6 +120,10 @@ struct ActiveApp {
     active_tool: SandboxTool,
     current_weather: WeatherPreset,
     blast_seed: u32,
+    /// The bullets in flight (16 at most), the button held (`firing`) and the time toward the next shot.
+    bullets: Vec<Bullet>,
+    firing: bool,
+    fire_acc: f64,
     /// The camera shaken by blasts near it (`app.ts:shakes`): when each began, its amplitude (m).
     shakes: Vec<(Instant, f64)>,
     /// The page's own drops (`renderer.ts:splash`): bodies falling into the water, the rain on the ground, the waterfalls, the jets.
@@ -240,6 +263,9 @@ impl ActiveApp {
             active_tool: SandboxTool::Inspect,
             current_weather: WeatherPreset::Clear,
             blast_seed: 1,
+            bullets: Vec::new(),
+            firing: false,
+            fire_acc: 0.0,
             shakes: Vec::new(),
             splashes,
             egui_ctx,
@@ -434,15 +460,10 @@ impl ActiveApp {
                 }
             }
             SandboxTool::Shoot => {
-                let steel = self.world.palette.material_index("steel").unwrap_or(1);
-                self.world.apply_command(Command::Shoot {
-                    origin: eye + fwd * 0.6,
-                    dir: fwd,
-                    speed_mps: 24.0,
-                    radius_m: 0.12,
-                    material: steel,
-                });
-                self.set_toast("Fired steel projectile");
+                // (fired at once, then at the fire rate while the button is held: `app.ts`, tool `shoot`)
+                self.firing = true;
+                self.fire_acc = 0.0;
+                self.spawn_bullet();
             }
             SandboxTool::Ignite => {
                 if let Some(hit) = self.world.raycast(eye, fwd, 80.0) {
@@ -494,6 +515,80 @@ impl ActiveApp {
         }
     }
 
+    /// A bullet along the camera's aim (`app.ts:spawnProjectile`): 16 in flight at most, the oldest dropped.
+    fn spawn_bullet(&mut self) {
+        if self.bullets.len() >= 16 {
+            self.bullets.remove(0);
+        }
+        self.bullets.push(Bullet {
+            ro: DVec3::from_array(self.camera.eye),
+            rd: DVec3::from_array(self.camera.forward()).normalize_or_zero(),
+            t: 0.0,
+            tail: 0.0,
+            energy: 1.2 + MUZZLE * 0.55,
+            penetration: ((MUZZLE / 2.0).round() as i32).max(1),
+            speed: 35.0 + MUZZLE * 3.0,
+            done: false,
+        });
+    }
+
+    /// The bullets moved by a frame of `elapsed` s (`app.ts:updateProjectiles`): each surface met carved as a shot's (`Bullet`, its
+    /// energy scaled by what the bullet has left), the bullet through it 2 cm further with 0.55 of its energy, stopped when it has
+    /// gone through as many as its penetration, its energy under 0.4, or 35 m away. Their tracers handed to the renderer.
+    fn step_bullets(&mut self, elapsed: f64) {
+        if self.firing && self.active_tool == SandboxTool::Shoot {
+            self.fire_acc += elapsed;
+            let interval = 1.0 / FIRE_RATE;
+            while self.fire_acc >= interval {
+                self.fire_acc -= interval;
+                self.spawn_bullet();
+            }
+        }
+        let full = 1.2 + MUZZLE * 0.55;
+        let radius = SHOT_RADIUS_CM * 0.01 * (0.7 + MUZZLE * 0.08);
+        let impulse = 0.25 + MUZZLE * 0.12;
+        let mut bullets = std::mem::take(&mut self.bullets);
+        for b in &mut bullets {
+            let d = elapsed * b.speed;
+            b.tail = b.t;
+            let mut travelled = 0.0;
+            while travelled < d && !b.done {
+                let p = b.ro + b.rd * b.t;
+                let Some(hit) = self.world.raycast(p, b.rd, d - travelled) else {
+                    b.t += d - travelled;
+                    break;
+                };
+                travelled += hit.distance_m + 0.02;
+                let object = match hit.target {
+                    tp_world::WorldHitTarget::DynamicBody(o)
+                    | tp_world::WorldHitTarget::StaticObject(o)
+                    | tp_world::WorldHitTarget::ActorPart(o) => Some(o),
+                    tp_world::WorldHitTarget::Terrain { .. } => None,
+                };
+                self.world.apply_command(Command::Bullet {
+                    point: hit.point,
+                    direction: b.rd,
+                    radius_m: radius,
+                    energy: full * (b.energy / full).max(0.25),
+                    impulse,
+                    object,
+                });
+                b.penetration -= 1;
+                b.energy *= 0.55;
+                b.t += hit.distance_m + 0.02;
+                if b.penetration <= 0 || b.energy < 0.4 {
+                    b.done = true;
+                }
+            }
+            if b.t > 35.0 {
+                b.done = true;
+            }
+        }
+        bullets.retain(|b| !b.done);
+        self.renderer.bullets = bullets.iter().map(|b| [(b.ro + b.rd * b.tail).to_array(), (b.ro + b.rd * b.t).to_array()]).collect();
+        self.bullets = bullets;
+    }
+
     fn resize(&mut self, new_size: PhysicalSize<u32>) {
         if new_size.width == 0 || new_size.height == 0 {
             return;
@@ -543,7 +638,7 @@ impl ActiveApp {
         self.poll_hot_reload();
         self.fly.step(&mut self.camera, dt_s);
 
-        // Step live Phase 3 simulation at fixed 60 Hz with smooth time scaling.
+        // Step the live simulation at fixed 60 Hz with smooth time scaling.
         self.world.focus = DVec3::from_array(self.camera.eye);
         self.world.pace.target_scale = self.time_scale;
         if self.sim_running {
@@ -559,6 +654,8 @@ impl ActiveApp {
             let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
             sync_water(&self.ctx, &mut self.renderer, &mut self.world, &mut self.splashes, &self.camera, aspect, false);
         }
+        // (the bullets in flight, their hits carved before the terrain's edits are taken)
+        self.step_bullets(dt_s);
         // (the terrain's bricks dug, built, blasted or pressed: its render tree draws them, the columns are never drawn)
         let edits = self.world.take_terrain_edits();
         if !edits.is_empty() {
@@ -787,6 +884,9 @@ impl ApplicationHandler for AppRunner {
                 ..
             } if !resp.consumed => {
                 app.fire_active_tool();
+            }
+            WindowEvent::MouseInput { button: MouseButton::Left, state: ElementState::Released, .. } => {
+                app.firing = false;
             }
             WindowEvent::MouseWheel { delta, .. } if !resp.consumed => {
                 let lines = match delta {

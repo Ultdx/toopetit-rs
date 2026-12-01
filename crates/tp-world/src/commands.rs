@@ -97,6 +97,18 @@ pub enum Command {
         radius_m: f64,
         material: u8,
     },
+    /// A bullet's hit (the oracle's `shoot` command, `voxel-world.ts`): the matter of a sphere of `radius_m` at `point` taken as
+    /// its hardness allows (`damage`: matter m within `radius (1 − 0.35 hardness / energy)`), a sixth of it thrown as spall (48
+    /// specks at most, 0.8 s) toward the free side and the shooter, the body hit (`object`) pushed by `impulse` N·s along
+    /// `direction`.
+    Bullet {
+        point: DVec3,
+        direction: DVec3,
+        radius_m: f64,
+        energy: f64,
+        impulse: f64,
+        object: Option<ObjectId>,
+    },
     Explode {
         center: DVec3,
         radius_m: f64,

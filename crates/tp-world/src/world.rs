@@ -1141,6 +1141,9 @@ impl VoxelWorld {
                 }
                 CommandOutcome::Spawned(oid)
             }
+            Command::Bullet { point, direction, radius_m, energy, impulse, object } => {
+                CommandOutcome::Modify(self.bullet_hit(point, direction, radius_m, energy, impulse, object))
+            }
             Command::Explode {
                 center,
                 radius_m,
@@ -1691,6 +1694,77 @@ impl VoxelWorld {
             z += stride;
         }
         if sum.length() < 1e-6 { DVec3::Y } else { sum.normalize() }
+    }
+
+    /// A bullet's hit at `point` (the oracle's `shoot`, `voxel-world.ts`): matter m of the sphere of `radius_m` taken within
+    /// `radius_m (1 − 0.35 hardness / energy)` (`damage`; none where that is not positive), a sixth of what goes thrown as spall
+    /// (48 specks at most, living 0.8 to 1.6 s) toward the free side of the surface and back toward the shooter, the body hit
+    /// pushed by `impulse` N·s along `direction`. Not ported: brittle matter's cracks (`shatter`), the actors' hit events.
+    pub fn bullet_hit(
+        &mut self,
+        point: DVec3,
+        direction: DVec3,
+        radius_m: f64,
+        energy: f64,
+        impulse: f64,
+        object: Option<ObjectId>,
+    ) -> ModifyReport {
+        let dir = direction.normalize_or_zero();
+        let free = (self.free_direction(point, radius_m) - dir * 0.7).normalize_or(DVec3::Y);
+        // (each entry's reach, the entries of one reach carved together)
+        let mut reach: [f64; 256] = [-1.0; 256];
+        let mut groups: Vec<(f64, Vec<u8>)> = Vec::new();
+        for m in 1..self.palette.len().min(256) {
+            let h = self.palette.material(m as u8).map_or(0.0, |x| x.hardness);
+            let q = 1.0 - 0.35 * h / energy.max(1e-6);
+            if q <= 0.0 {
+                continue;
+            }
+            let r = radius_m * q.min(1.0);
+            reach[m] = r;
+            match groups.iter_mut().find(|g| g.0 == r) {
+                Some(g) => g.1.push(m as u8),
+                None => groups.push((r, vec![m as u8])),
+            }
+        }
+        // (the static matter's cells it takes, sampled for the spall before they go)
+        let seed = (self.tick as u32).wrapping_mul(2_654_435_761) ^ (point.x.to_bits() as u32);
+        let mut sample = crate::terrain_stream::CellSample::new(48, seed as i32);
+        let rc = (radius_m * 100.0).ceil() as i32 + 1;
+        let c = [(point.x * 100.0).floor(), (point.y * 100.0).floor(), (point.z * 100.0).floor()];
+        let span = (rc as f64 + 1.0) * 0.01;
+        let mut cur = self.static_matter.cursor();
+        cur.prepare(point - DVec3::splat(span), point + DVec3::splat(span), true, |_| false, false);
+        for z in -rc..=rc {
+            for y in -rc..=rc {
+                for x in -rc..=rc {
+                    let p = DVec3::new((c[0] + x as f64 + 0.5) * 0.01, (c[1] + y as f64 + 0.5) * 0.01, (c[2] + z as f64 + 0.5) * 0.01);
+                    let m = cur.at(p.x, p.y, p.z);
+                    if m != 0 && (p - point).length() < reach[m as usize] {
+                        sample.offer(1, |_| (p, m));
+                    }
+                }
+            }
+        }
+        self.note_water_edit(point, radius_m + 0.1);
+        let mut report = ModifyReport::default();
+        for (r, ms) in groups {
+            let rep = self.apply_modify_volume(
+                ModifyShape::Sphere { center: point.to_array(), radius_m: r },
+                ModifyOp::Remove,
+                0,
+                Some(&ms),
+                UndoMode::None,
+            );
+            report.cells_changed += rep.cells_changed;
+            report.objects_touched = report.objects_touched.max(rep.objects_touched);
+            report.columns_touched = report.columns_touched.max(rep.columns_touched);
+        }
+        self.blast_particles(&sample, report.cells_changed, point, energy * 4.0, Some(free), 1.0 / 6.0, 48, (0.8, 0.8), seed);
+        if let Some(h) = object.and_then(|o| self.objects.get(o)).and_then(|o| o.body) {
+            self.physics.apply_impulse_at_point(h, point, dir * impulse);
+        }
+        report
     }
 
     /// Matter blown out of a crater as visual particles only (`voxel-world.ts:blastParticles`): `share` of the `removed` cells (at
