@@ -128,6 +128,10 @@ impl InstanceLayer {
 pub struct WaterPassGpu {
     layout: wgpu::BindGroupLayout,
     sea_layout: wgpu::BindGroupLayout,
+    basin_layout: wgpu::BindGroupLayout,
+    basin_pipe: wgpu::RenderPipeline,
+    /// The lakes as basins and the caves' water (`WaterSurface.basins`), drawn after the sea.
+    pub basins: crate::basins::BasinPage,
     water_pipe: wgpu::RenderPipeline,
     lava_pipe: wgpu::RenderPipeline,
     sea_pipe: wgpu::RenderPipeline,
@@ -186,6 +190,18 @@ impl WaterPassGpu {
         sea_entries.push(texture(3, true, wgpu::ShaderStages::FRAGMENT));
         sea_entries.push(texture(4, false, vf));
         let sea_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("tp-sea-layout"), entries: &sea_entries });
+        // (the basins: their columns' bits and grounds read by the fragment, their levels by the vertex)
+        let storage = |binding: u32, visibility: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
+        let mut basin_entries = head.to_vec();
+        basin_entries.push(storage(3, wgpu::ShaderStages::FRAGMENT));
+        basin_entries.push(storage(4, wgpu::ShaderStages::FRAGMENT));
+        basin_entries.push(storage(5, wgpu::ShaderStages::VERTEX));
+        let basin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("tp-basin-layout"), entries: &basin_entries });
 
         let instances = [wgpu::VertexBufferLayout {
             array_stride: (WATER_FLOATS * 4) as u64,
@@ -209,6 +225,12 @@ impl WaterPassGpu {
         let lava_pipe = build(device, shaders, "lava", &layout, &instances, depth(true, le))?;
         let sea_pipe = build(device, shaders, "sea", &sea_layout, &[], depth(false, le))?;
         let under_pipe = build(device, shaders, "under", &layout, &[], depth(false, wgpu::CompareFunction::Always))?;
+        let basin_instances = [wgpu::VertexBufferLayout {
+            array_stride: (crate::basins::BASIN_FLOATS * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 }],
+        }];
+        let basin_pipe = build(device, shaders, "basin", &basin_layout, &basin_instances, depth(false, le))?;
 
         let view_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tp-water-view"),
@@ -242,6 +264,9 @@ impl WaterPassGpu {
         Ok(Self {
             layout,
             sea_layout,
+            basin_layout,
+            basin_pipe,
+            basins: Default::default(),
             water_pipe,
             lava_pipe,
             sea_pipe,
@@ -265,6 +290,7 @@ impl WaterPassGpu {
     pub fn clear(&mut self) {
         self.water.clear();
         self.lava.clear();
+        self.basins.clear();
         self.sea = None;
         self.sea_mask = None;
         self.sea_shore = None;
@@ -434,7 +460,7 @@ impl WaterPassGpu {
 
     /// Whether anything is to be drawn.
     pub fn active(&self) -> bool {
-        self.sea.is_some() || self.water.count > 0 || self.lava.count > 0
+        self.sea.is_some() || self.water.count > 0 || self.lava.count > 0 || self.basins.slots > 0
     }
 
     /// The sea's level, if there is one.
@@ -499,6 +525,8 @@ impl WaterPassGpu {
         }
         water_clock(&mut data, time_s);
         queue.write_buffer(&self.view_buf, 0, bytemuck::cast_slice(&data));
+        // (the basins' tiles written when new or changed, their levels every frame)
+        self.basins.upload(device, queue);
 
         encoder.copy_texture_to_texture(scene_tex.as_image_copy(), scene_copy_tex.as_image_copy(), scene_tex.size());
         let scene_view = scene_tex.create_view(&Default::default());
@@ -529,6 +557,19 @@ impl WaterPassGpu {
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(s) },
                 ],
                 &self.sea_layout,
+            )
+        });
+        let basin_group = self.basins.gpu.as_ref().filter(|_| self.basins.slots > 0).map(|b| {
+            (
+                head(
+                    vec![
+                        wgpu::BindGroupEntry { binding: 3, resource: b.masks.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: b.grounds.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 5, resource: b.levels.as_entire_binding() },
+                    ],
+                    &self.basin_layout,
+                ),
+                &b.instances,
             )
         });
 
@@ -574,6 +615,12 @@ impl WaterPassGpu {
             wp.set_pipeline(&self.sea_pipe);
             wp.set_bind_group(0, g, &[]);
             wp.draw(0..6, 0..SEA_RINGS * 4096);
+        }
+        if let Some((ref g, buf)) = basin_group {
+            wp.set_pipeline(&self.basin_pipe);
+            wp.set_bind_group(0, g, &[]);
+            wp.set_vertex_buffer(0, buf.slice(..));
+            wp.draw(0..6, 0..self.basins.slots);
         }
         if let (Some(buf), true) = (self.water.buf.as_ref(), self.water.count > 0) {
             wp.set_pipeline(&self.water_pipe);

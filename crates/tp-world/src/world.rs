@@ -212,6 +212,8 @@ pub struct VoxelWorld {
     /// The scene's sea level (m), if it has a sea; whether it has water at all (bodies float only then).
     pub sea_level: Option<f64>,
     pub(crate) has_water: bool,
+    /// What the world gives its water besides its scene: the boxes edited, the columns to look at for caves, its infiltration.
+    pub(crate) water_input: crate::water_world::WaterInput,
     /// Each body's sampled columns for its buoyancy, by its volume's revision (`VoxelWorld.floatShapes`).
     float_shapes: FxHashMap<ObjectId, FloatShape>,
     pub(crate) spawn_group_seq: u64,
@@ -291,6 +293,7 @@ impl VoxelWorld {
             scene_weather: tp_scene::weather::Weather::from_value(None, 0),
             sea_level: None,
             has_water: false,
+            water_input: Default::default(),
             float_shapes: FxHashMap::default(),
             spawn_group_seq: 1,
             felling: Vec::new(),
@@ -436,29 +439,44 @@ impl VoxelWorld {
         self.machines.sort_drives();
     }
 
-    /// The scene's water (`water-thread.ts:setup`): the sea (a reservoir without end at its level, where its map reaches),
-    /// springs and drains, the lava, the rivers' beds filled, the lakes (filled columns here, basins in the oracle).
+    /// The scene's water (`water-thread.ts:layer`, `setup`): its layer in the terrain's frame (`water.cell` m of the scene, 8 cm by
+    /// default; the bed's friction Manning 0.15; its infiltration; its pockets under the rock), then, with the scene's water, the sea
+    /// (a reservoir without end at its level, its columns those its map reaches from its point), springs and drains, the lava, the
+    /// rivers' beds filled, the lakes as basins.
     fn setup_water(&mut self, loaded: &LoadedScene) {
         self.scene_weather = tp_scene::weather::Weather::from_value(
             loaded.description.environment.as_ref().and_then(|e| e.weather.as_ref()),
             loaded.description.seed,
         );
-        let Some(spec) = loaded.description.water.clone() else {
+        let spec = loaded.description.water.clone();
+        let terrain = self.terrain.job_ro.is_some();
+        self.water = ShallowWater::new(ShallowConfig {
+            cell: spec.as_ref().and_then(|s| s.cell).unwrap_or(0.08),
+            manning: spec.as_ref().and_then(|s| s.manning).unwrap_or(0.15),
+            ..ShallowConfig::default()
+        });
+        self.water.origin = self.terrain.origin;
+        // (infiltration: `water.infiltration` m/s, 0.3 mm/s by default, times its ground's matter; the caves it reaches under the
+        // rock: pockets, from the terrain's air)
+        self.water_input.soak = crate::water_world::soak_rule(&loaded.description, spec.as_ref().and_then(|s| s.infiltration).unwrap_or(0.0003));
+        self.water.soaks = terrain && self.water_input.soak.is_some();
+        self.water.pockets_on = terrain;
+        // (the columns loaded now, the nearest first: their caves looked at, four a step)
+        let mut keys: Vec<(i32, i32)> = self.terrain.columns.keys().copied().collect();
+        let (fx, fz) = self.terrain.col_coords(self.focus.x, self.focus.z);
+        keys.sort_by_key(|&(x, z)| ((x - fx).pow(2) + (z - fz).pow(2), x, z));
+        self.water_input.queue = keys.into();
+        let Some(spec) = spec else {
             return;
         };
         self.has_water = true;
         self.sea_level = spec.sea.as_ref().map(|s| s.level);
-        // (its columns: `water.cell` m of the scene, 8 cm by default; the bed's friction: Manning 0.15)
-        self.water = ShallowWater::new(ShallowConfig {
-            cell: spec.cell.unwrap_or(0.08),
-            manning: spec.manning.unwrap_or(0.15),
-            ..ShallowConfig::default()
-        });
-        let cell = self.water.config.cell;
+        let (cell, o) = (self.water.config.cell, self.water.origin);
         if let Some(ref sea) = spec.sea {
-            self.water.sea_level_cells = Some(sea.level / cell);
-            // (`sea.ts:SeaMap`: the relief as generated under the level, reached from `sea.point`; without a point every
-            // cell under the level around the focus)
+            self.water.sea_level_cells = Some((sea.level - o.y) / cell);
+            // (`sea.ts:SeaMap`: the relief as generated under the level, reached from `sea.point`, its columns the sea's (`seaAt`);
+            // without a point every column under the level is the sea's, the map (every cell under the level around the focus) only
+            // turns the waves)
             if let Some(job) = self.terrain.job_ro.clone() {
                 let seed = sea.point.unwrap_or([self.focus.x, self.focus.z]);
                 let map = tp_physics::SeaMap::build(
@@ -469,11 +487,11 @@ impl VoxelWorld {
                     512.0,
                     sea.point.is_some(),
                 );
-                self.water.sea_map = Some(map);
+                self.water.sea_map = Some(std::sync::Arc::new(map));
+                self.water.sea_mapped = sea.point.is_some();
             }
         }
-        let terrain = &self.terrain;
-        let mut g = |cx: i32, cz: i32| water_ground(terrain, cell, cx, cz);
+        let mut g = crate::water_world::layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
         let now = self.time_s;
         for s in spec.sources.iter().flatten() {
             let (x, z) = (s.point[0], s.point[s.point.len() - 1]);
@@ -520,7 +538,8 @@ impl VoxelWorld {
                 cool: lava.cool.unwrap_or(120.0),
                 manning: 0.0,
             });
-            let mut gl = |cx: i32, cz: i32| water_ground(terrain, lcell, cx, cz);
+            self.lava.origin = self.terrain.origin;
+            let mut gl = crate::water_world::layer_ground(&self.terrain, &self.palette, None, &self.lava);
             for s in lava.sources.iter().flatten() {
                 let (x, z) = (s.point[0], s.point[s.point.len() - 1]);
                 match s.rate {
@@ -542,33 +561,16 @@ impl VoxelWorld {
                 .and_then(|p| p.get("rivers").cloned())
                 .and_then(|r| serde_json::from_value(r).ok())
                 .unwrap_or_default();
-            let origin = loaded
-                .description
-                .terrain
-                .as_ref()
-                .map_or([0.0; 3], |t| t.origin);
             for r in rivers_spec {
-                let chosen: Vec<&tp_scene::RiverParams> = match r.river {
-                    Some(i) => rivers.get(i).into_iter().collect(),
-                    None => rivers.iter().collect(),
+                let chosen: Vec<(&[[f64; 3]], f64)> = match r.river {
+                    Some(i) => rivers.get(i).into_iter().map(|v| (&v.points[..], v.width.unwrap_or(200.0))).collect(),
+                    None => rivers.iter().map(|v| (&v.points[..], v.width.unwrap_or(200.0))).collect(),
                 };
-                for river in chosen {
-                    self.water.lay_river(
-                        origin,
-                        &river.points,
-                        river.width.unwrap_or(200.0),
-                        r.depth.unwrap_or(0.3),
-                        r.rate,
-                        &mut g,
-                    );
-                }
+                self.water.lay_river(&chosen, r.depth.unwrap_or(0.3), r.rate, &mut g);
             }
         }
-        for l in spec.lakes.iter().flatten() {
-            let n = self.water.add_lake(l.point[0], l.point[1], l.level, l.inflow, &mut g);
-            if n >= 4_000_000 {
-                eprintln!("warning: lake at {:?} reached the 4 M column limit", l.point);
-            }
+        if let Some(lakes) = spec.lakes.as_deref() {
+            self.setup_lakes(lakes);
         }
         self.water_drawn.extend(self.water.changed.drain());
         self.lava_drawn.extend(self.lava.changed.drain());
@@ -880,20 +882,6 @@ impl VoxelWorld {
         tp_physics::sea_wave(x, z, t, shore, Some([w.c, w.s, w.gain]))
     }
 
-    /// The water's level at a world point (m), waves included, `None` without water there (`VoxelWorld.waterLevelAt`): the sea
-    /// where its map reaches and the ground is under its level (everywhere without a terrain), else the shallow water's
-    /// columns. Not yet: the water of pockets under the rock, the oracle's basins.
-    pub fn water_level_at(&self, x: f64, z: f64) -> Option<f64> {
-        let t = self.tick as f64 / 60.0;
-        if let Some(level) = self.sea_level {
-            let reached = self.water.sea_map.as_ref().is_none_or(|m| m.near(x, z));
-            if reached && (self.terrain.job_ro.is_none() || self.terrain.ground_height_m(x, z) < level) {
-                return Some(level + self.sea_wave_at(x, z, t));
-            }
-        }
-        self.water.surface_m_at(x, z)
-    }
-
     /// A body's buoyancy (`VoxelWorld.floatPoints`, phase 18): its columns of matter, sampled (256 at most), each closed from its
     /// bottom to the body's top (a hull's air counts: a boat floats), the part of each under the water at its place (waves
     /// included). The points (world) and the volumes (m³) under water there; `None` out of the water.
@@ -904,7 +892,7 @@ impl VoxelWorld {
             return None;
         }
         let (lo, hi) = o.world_aabb();
-        let level = self.water_level_at((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0)?;
+        let level = self.water_level_at((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0, None)?;
         if level + 0.3 < lo.y {
             return None;
         }
@@ -932,7 +920,7 @@ impl VoxelWorld {
             let a = origin + ax_x * x + ax_y * y0 + ax_z * z;
             let b = a + ax_y * (y1 - y0);
             let (p, r) = if a.y <= b.y { (a, b) } else { (b, a) };
-            let wl = if open { self.sea_level.map(|l| l + self.sea_wave_at(p.x, p.z, time)) } else { self.water_level_at(p.x, p.z) };
+            let wl = if open { self.sea_level.map(|l| l + self.sea_wave_at(p.x, p.z, time)) } else { self.water_level_at(p.x, p.z, Some(p.y)) };
             let Some(wl) = wl else { continue };
             if wl <= p.y {
                 continue;
@@ -1084,20 +1072,36 @@ impl VoxelWorld {
                 force,
                 ignite,
                 seed,
-            } => CommandOutcome::Explode(self.explode(center, radius_m, force, ignite, seed)),
+            } => {
+                // (the matter there changes: the water reads its ground again before its next step, `waterEdits`)
+                self.note_water_edit(center, radius_m + 0.1);
+                CommandOutcome::Explode(self.explode(center, radius_m, force, ignite, seed))
+            }
             Command::ModifyVolume {
                 shape,
                 op,
                 material,
                 only_materials,
                 undo,
-            } => CommandOutcome::Modify(self.apply_modify_volume(
-                shape,
-                op,
-                material,
-                only_materials.as_deref(),
-                undo,
-            )),
+            } => {
+                // (the command's point and radius, `waterEdits`: a box its centre and half its largest side)
+                let (point, r) = match &shape {
+                    ModifyShape::Sphere { center, radius_m } => (DVec3::from_array(*center), *radius_m),
+                    ModifyShape::Box { min, max } => {
+                        let (a, b) = (DVec3::from_array(*min), DVec3::from_array(*max));
+                        ((a + b) * 0.5, ((b - a) * 0.5).abs().max_element())
+                    }
+                    ModifyShape::Blade { center, half_width_m, .. } => (DVec3::from_array(*center), *half_width_m),
+                };
+                self.note_water_edit(point, r + 0.1);
+                CommandOutcome::Modify(self.apply_modify_volume(
+                    shape,
+                    op,
+                    material,
+                    only_materials.as_deref(),
+                    undo,
+                ))
+            }
             Command::CreateStructure {
                 name,
                 origin,
@@ -1222,10 +1226,7 @@ impl VoxelWorld {
                 CommandOutcome::Ok
             }
             Command::WaterPour { wx, wz, volume_m3 } => {
-                let terrain = &self.terrain;
-                let cell = self.water.config.cell;
-                let mut g =
-                    |cx: i32, cz: i32| water_ground(terrain, cell, cx, cz);
+                let mut g = crate::water_world::layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
                 self.water.pour(wx, wz, volume_m3, &mut g);
                 CommandOutcome::Ok
             }
@@ -1234,10 +1235,7 @@ impl VoxelWorld {
                 wz,
                 depth_cells,
             } => {
-                let terrain = &self.terrain;
-                let cell = self.water.config.cell;
-                let mut g =
-                    |cx: i32, cz: i32| water_ground(terrain, cell, cx, cz);
+                let mut g = crate::water_world::layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
                 self.water.set_source(wx, wz, depth_cells, &mut g);
                 CommandOutcome::Ok
             }
@@ -1247,10 +1245,7 @@ impl VoxelWorld {
                 rate_l_per_s,
                 drain,
             } => {
-                let terrain = &self.terrain;
-                let cell = self.water.config.cell;
-                let mut g =
-                    |cx: i32, cz: i32| water_ground(terrain, cell, cx, cz);
+                let mut g = crate::water_world::layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
                 self.water.set_flow(wx, wz, rate_l_per_s, drain, &mut g);
                 CommandOutcome::Ok
             }
@@ -2200,6 +2195,7 @@ impl VoxelWorld {
         // 2. Stream nearby level-0 terrain columns & refresh `StaticMatter`.
         let t_stream = Instant::now();
         self.terrain.stream_around(self.focus, self.tick, 8);
+        self.queue_water_columns();
         self.integrate_scatter();
         let t_statics = Instant::now();
         self.refresh_statics();
@@ -2538,25 +2534,9 @@ impl VoxelWorld {
                 false
             });
         }
-        // (the ground read again where the terrain's matter changed, the water's tiles there woken and made: `water-thread.ts:step`)
-        let edits = self.terrain.take_water_edits();
-        crate::water_edits::apply(&self.terrain, &mut self.water, &mut self.lava, &edits);
-        // (the rain on the water there is, once a second: phase 32.3)
-        self.rain_on_water();
-        if !self.water.active.is_empty() {
-            let terrain = &self.terrain;
-            let cell = self.water.config.cell;
-            let mut g =
-                |cx: i32, cz: i32| water_ground(terrain, cell, cx, cz);
-            self.water.step(dt, 512, &mut g);
-        }
-        if !self.lava.active.is_empty() {
-            let terrain = &self.terrain;
-            let cell = self.lava.config.cell;
-            let mut g =
-                |cx: i32, cz: i32| water_ground(terrain, cell, cx, cz);
-            self.lava.step(dt, 64, &mut g);
-        }
+        // (the ground read again where the matter changed, the water's tiles there woken and made, the caves opened on it probed;
+        // the lava's flow, the water's, its pockets': `water-thread.ts:step`)
+        self.step_water(dt);
 
         // (each changed tile drawn again with its neighbours: their corners and sides read across the tile's edge)
         for (layer, set) in [(&mut self.water, &mut self.water_drawn), (&mut self.lava, &mut self.lava_drawn)] {
@@ -2688,7 +2668,7 @@ impl VoxelWorld {
                 let mut gm = [0.0f32; 256];
                 let mut dm = [0.0f32; 256];
                 for i in 0..256 {
-                    gm[i] = (t.ground[i] * cell) as f32;
+                    gm[i] = (self.water.origin.y + t.ground[i] * cell) as f32;
                     dm[i] = (t.depth[i] * cell) as f32;
                 }
                 Some(tp_physics::WaterTileSnapshot {
@@ -2714,13 +2694,6 @@ impl VoxelWorld {
             steam_events: self.fire.steam.chunks_exact(3).map(|p| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32)).collect(),
         }
     }
-}
-
-/// The ground of a water layer's column `(cx, cz)` in cells: the terrain's surface at the column's centre
-/// (`water-thread.ts:layerSource`: the loaded column's top, else the generator's).
-#[inline]
-pub(crate) fn water_ground(terrain: &TerrainStream, cell: f64, cx: i32, cz: i32) -> f64 {
-    terrain.ground_height_m((cx as f64 + 0.5) * cell, (cz as f64 + 0.5) * cell) / cell
 }
 
 #[cfg(test)]

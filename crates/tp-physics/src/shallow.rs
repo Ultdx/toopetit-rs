@@ -13,7 +13,41 @@
 use glam::DVec3;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::basins::{Basin, mark};
+use crate::ordered::OrderedSet;
+use crate::pockets::{PocketWorld, Pockets};
+
 const G: f64 = 9.81;
+/// A tile's column of the sea, in its `basin` (`shallow.ts:SEA`).
+pub const SEA: u8 = 255;
+/// A column's water that may feed a pocket (cells: 4 cm).
+pub const FEED: f64 = 0.5;
+
+/// What a layer reads of the world for a column (cells from the layer's origin; `water-thread.ts:LayerSource`): its ground (cells,
+/// not rounded), its infiltration (cells a second, read only when the layer soaks), and whether it is the sea's (`seaAt`; `None`
+/// without a sea map: a column is then the sea's when its ground is under the level). A closure of `(x, z)` is a ground alone.
+pub trait Ground {
+    fn ground(&mut self, x: i32, z: i32) -> f64;
+    fn soak(&mut self, _x: i32, _z: i32) -> f64 {
+        0.0
+    }
+    fn sea_at(&mut self, _x: i32, _z: i32) -> Option<bool> {
+        None
+    }
+}
+
+impl<F: FnMut(i32, i32) -> f64> Ground for F {
+    #[inline]
+    fn ground(&mut self, x: i32, z: i32) -> f64 {
+        self(x, z)
+    }
+}
+
+/// Column `(x, z)`'s index in its tile (`(x & 15) + 16 * (z & 15)`).
+#[inline]
+pub fn col_index(x: i32, z: i32) -> usize {
+    ((x & 15) + 16 * (z & 15)) as usize
+}
 /// Wet film depth left on a column that does not flow (cells).
 pub const FILM: f64 = 0.02;
 /// Level change rate below which a still tile sleeps (cells/s).
@@ -33,7 +67,7 @@ pub const SEA_WIND: f64 = 0.3;
 
 const FILM_M: f64 = 0.004;
 const DRAWN_M: f64 = 0.02;
-const FALL_M: f64 = 0.2;
+const FALL_M: f64 = 0.24;
 const FOOT_M: f64 = 0.15;
 const LIFT_M: f64 = 0.004;
 const SIDE_X: [i32; 4] = [1, -1, 0, 0];
@@ -60,8 +94,9 @@ pub struct WaterTile {
     pub soak: [f32; 256],
     /// True if any column in this tile currently has non-zero outflow flux.
     pub flowing: bool,
-    /// Sea columns (`shallow.ts` `SEA`): held at the sea's level after every step, drawn by the sea pass.
-    pub sea: [bool; 256],
+    /// Its columns of a basin (the basin's index + 1) or of the sea ([`SEA`]), 0 for none (`shallow.ts` `basin`): held at their
+    /// level, what they give or take charged to the basin's volume (the sea's: without end), drawn by the basins and the sea pass.
+    pub basin: [u8; 256],
 }
 
 impl WaterTile {
@@ -77,18 +112,15 @@ impl WaterTile {
             flows: FxHashMap::default(),
             soak: [0.0; 256],
             flowing: false,
-            sea: [false; 256],
+            basin: [0; 256],
         }
     }
-}
 
-/// Underground flooded pocket beneath rock overhangs (`pockets.ts`).
-#[derive(Debug, Clone)]
-pub struct WaterPocket {
-    pub id: u32,
-    pub level_m: f64,
-    pub volume_m3: f64,
-    pub cells: Vec<[i32; 3]>,
+    /// Whether column `i` is the sea's.
+    #[inline]
+    pub fn is_sea(&self, i: usize) -> bool {
+        self.basin[i] == SEA
+    }
 }
 
 /// Configuration for a [`ShallowWater`] layer (water vs Bingham lava).
@@ -151,6 +183,8 @@ pub struct WaterStats {
     pub substeps: u64,
     /// What went into the sea (out of it: negative), cells (`stats.sea`).
     pub sea_cells: f64,
+    /// What a basin's overflow sent away (no basin nor sea where it goes), cells (`stats.away`).
+    pub away_cells: f64,
 }
 
 /// Tile-based 2.5D shallow water & lava solver.
@@ -162,9 +196,29 @@ pub struct ShallowWater {
     pub changed: FxHashSet<(i32, i32)>,
     pub sea_level_cells: Option<f64>,
     /// Where the sea is (`sea.ts:SeaMap`): columns whose cell is reached from `sea.point` hold the sea's level
-    /// (a reservoir without end, `shallow.ts` `SEA` basin), drawn by the sea pass, never as columns.
-    pub sea_map: Option<SeaMap>,
-    pub pockets: Vec<WaterPocket>,
+    /// (a reservoir without end, `shallow.ts` `SEA` basin), drawn by the sea pass, never as columns. With it the layer's
+    /// [`Ground::sea_at`] says which columns are the sea's (`seaAt`), and an edit never changes them.
+    pub sea_map: Option<std::sync::Arc<SeaMap>>,
+    /// Whether the sea map says which columns are the sea's (`seaAt`: a sea point given; without, every column under the level).
+    pub sea_mapped: bool,
+    /// The world point of cell (0, 0, 0)'s corner (m): the terrain's origin, as the oracle counts its columns and heights
+    /// (`water-thread.ts`'s `O`).
+    pub origin: DVec3,
+    /// Lakes as basins (`shallow.ts:basins`, phase 18.1).
+    pub basins: Vec<Basin>,
+    /// Caves filled under the rock (`pockets.ts`), searched when the layer has the world's air (`pockets_on`, the oracle's
+    /// `pocketWorld`).
+    pub pockets: Pockets,
+    pub pockets_on: bool,
+    /// Columns just wet (x, z each; `wetted`): the world looks beside them for caves.
+    pub wetted: Vec<i32>,
+    /// Whether its columns soak into their ground (`soakAt`): their rate read with the tile ([`Ground::soak`]).
+    pub soaks: bool,
+    /// Tiles holding water on porous ground, soaked asleep every 30 steps (`soaking`).
+    soaking: OrderedSet<(i32, i32)>,
+    sweep: u64,
+    /// A tile drawn again only when a column moved by more than this (m; `shallow.ts:seen`), its basins' levels too.
+    pub seen_m: f64,
     pub stats: WaterStats,
     /// Rotating start into the sorted active tiles when more than the step's budget are awake.
     cursor: usize,
@@ -181,55 +235,97 @@ impl ShallowWater {
             changed: FxHashSet::default(),
             sea_level_cells: None,
             sea_map: None,
-            pockets: Vec::new(),
+            sea_mapped: false,
+            origin: DVec3::ZERO,
+            basins: Vec::new(),
+            pockets: Pockets::default(),
+            pockets_on: false,
+            wetted: Vec::new(),
+            soaks: false,
+            soaking: OrderedSet::default(),
+            sweep: 0,
+            seen_m: 0.003,
             stats: WaterStats::default(),
             cursor: 0,
             deepest: 1.0,
         }
     }
 
-    /// Whether column `(x, z)` is sea (`shallow.ts:seaColumn`): reached from the sea's point in the sea map,
-    /// else (no map) below the sea's level.
-    #[inline]
-    pub fn sea_column(&self, x: i32, z: i32, ground: f64) -> bool {
-        let Some(level) = self.sea_level_cells else {
-            return false;
-        };
-        // (`sea.ts:at`: its ground under the level, and near the reached sea)
-        ground < level
-            && self.sea_map.as_ref().is_none_or(|m| {
-                let c = self.config.cell;
-                m.near((x as f64 + 0.5) * c, (z as f64 + 0.5) * c)
-            })
-    }
-
+    /// The column of a world point (cells from the origin).
     #[inline]
     pub fn world_to_col(&self, x: f64, z: f64) -> (i32, i32) {
         (
-            (x / self.config.cell).floor() as i32,
-            (z / self.config.cell).floor() as i32,
+            ((x - self.origin.x) / self.config.cell).floor() as i32,
+            ((z - self.origin.z) / self.config.cell).floor() as i32,
         )
     }
 
-    fn ensure_tile<G>(&mut self, tx: i32, tz: i32, ground_fn: &mut G) -> &mut WaterTile
+    /// The tile `(tx, tz)`, made when it is not (`shallow.ts:tile`): its ground and infiltration read, its basins' columns marked,
+    /// then the sea's (at the sea's level: not counted in `amount`, the sea is endless). Neither woken nor drawn.
+    pub fn ensure_tile<G>(&mut self, tx: i32, tz: i32, ground_fn: &mut G) -> &mut WaterTile
     where
-        G: FnMut(i32, i32) -> f64,
+        G: Ground + ?Sized,
     {
         if !self.tiles.contains_key(&(tx, tz)) {
             let mut t = WaterTile::new(tx, tz, self.config.cool > 0.0);
             for i in 0..256 {
-                let gx = tx * TILE_SIDE + (i & 15) as i32;
-                let gz = tz * TILE_SIDE + (i >> 4) as i32;
-                t.ground[i] = ground_fn(gx, gz);
-                // (the sea: its level, `shallow.ts` SEA columns; not counted in `amount`, the sea is endless)
-                if self.sea_column(gx, gz, t.ground[i]) {
-                    t.sea[i] = true;
-                    t.depth[i] = (self.sea_level_cells.unwrap_or(0.0) - t.ground[i]).max(0.0);
+                t.ground[i] = ground_fn.ground(tx * TILE_SIDE + (i & 15) as i32, tz * TILE_SIDE + (i >> 4) as i32);
+            }
+            if self.soaks {
+                for i in 0..256 {
+                    t.soak[i] = ground_fn.soak(tx * TILE_SIDE + (i & 15) as i32, tz * TILE_SIDE + (i >> 4) as i32) as f32;
+                }
+            }
+            for b in &self.basins {
+                mark(&mut t, (tx, tz), b, &mut self.changed);
+            }
+            if let Some(sea) = self.sea_level_cells {
+                for i in 0..256 {
+                    let (gx, gz) = (tx * TILE_SIDE + (i & 15) as i32, tz * TILE_SIDE + (i >> 4) as i32);
+                    let at = match ground_fn.sea_at(gx, gz) {
+                        Some(s) => s,
+                        None => t.ground[i] < sea,
+                    };
+                    if at {
+                        t.basin[i] = SEA;
+                        t.depth[i] = (sea - t.ground[i]).max(0.0);
+                    }
                 }
             }
             self.tiles.insert((tx, tz), Box::new(t));
         }
         self.tiles.get_mut(&(tx, tz)).unwrap()
+    }
+
+    /// The ground of column `(x, z)` (cells; `shallow.ts:ground`, its tile made).
+    pub fn ground_at<G: Ground + ?Sized>(&mut self, x: i32, z: i32, ground_fn: &mut G) -> f64 {
+        self.ensure_tile(x >> 4, z >> 4, ground_fn).ground[col_index(x, z)]
+    }
+
+    /// The water of column `(x, z)` (cells; `shallow.ts:depth`), 0 without its tile.
+    #[inline]
+    pub fn depth(&self, x: i32, z: i32) -> f64 {
+        self.tiles.get(&(x >> 4, z >> 4)).map_or(0.0, |t| t.depth[col_index(x, z)])
+    }
+
+    /// A column's water set (`shallow.ts:set`: the rest of its tile and the tiles around woken).
+    pub fn set<G: Ground + ?Sized>(&mut self, x: i32, z: i32, depth: f64, ground_fn: &mut G) {
+        let i = col_index(x, z);
+        let t = self.ensure_tile(x >> 4, z >> 4, ground_fn);
+        let was = t.depth[i];
+        t.depth[i] = depth;
+        self.stats.amount_cells += depth - was;
+        self.changed.insert((x >> 4, z >> 4));
+        self.wake_col(x, z);
+    }
+
+    /// The source of column `(x, z)` no more, nor its flow (`shallow.ts:unsource`, `flow(x, z, null)`).
+    pub fn unsource<G: Ground + ?Sized>(&mut self, x: i32, z: i32, ground_fn: &mut G) {
+        let i = col_index(x, z);
+        let t = self.ensure_tile(x >> 4, z >> 4, ground_fn);
+        t.sources.remove(&i);
+        t.flows.remove(&i);
+        self.wake_col(x, z);
     }
 
     /// Wake the tile of column `(x, z)` and the 8 around it (`shallow.ts:wake`): those not made yet are made by the next step.
@@ -248,22 +344,37 @@ impl ShallowWater {
     /// dry, a channel dug from the shore fills through the columns). Nothing where no tile is.
     pub fn forget<G>(&mut self, x: i32, z: i32, ground_fn: &mut G)
     where
-        G: FnMut(i32, i32) -> f64,
+        G: Ground + ?Sized,
     {
         let key = (x.div_euclid(TILE_SIDE), z.div_euclid(TILE_SIDE));
         let level = self.sea_level_cells;
-        let mapped = self.sea_map.is_some();
+        let soaks = self.soaks;
         let Some(t) = self.tiles.get_mut(&key) else {
             return;
         };
-        let i = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
-        t.ground[i] = ground_fn(x, z);
+        // (a layer that knows its sea's columns, `seaAt`: an edit never changes them)
+        let mapped = level.is_some() && ground_fn.sea_at(x, z).is_some();
+        let i = col_index(x, z);
+        let was = t.ground[i];
+        t.ground[i] = ground_fn.ground(x, z);
+        if soaks {
+            t.soak[i] = ground_fn.soak(x, z) as f32;
+        }
+        // (a basin's column: its counts too, not its level)
+        let b = t.basin[i];
+        if b != 0 && b != SEA && t.ground[i] != was {
+            let basin = &mut self.basins[b as usize - 1];
+            basin.count(t.ground[i], Some(was));
+            basin.changed_tiles.insert(key);
+        }
         if let (Some(sea), false) = (level, mapped) {
-            if t.ground[i] < sea {
-                t.sea[i] = true;
-            } else if t.sea[i] {
-                t.sea[i] = false;
-                t.depth[i] = 0.0;
+            if !(b != 0 && b != SEA) {
+                if t.ground[i] < sea {
+                    t.basin[i] = SEA;
+                } else if t.basin[i] == SEA {
+                    t.basin[i] = 0;
+                    t.depth[i] = 0.0;
+                }
             }
         }
         self.changed.insert(key);
@@ -274,7 +385,7 @@ impl ShallowWater {
     /// trace, or under an edit).
     pub fn forget_box<G>(&mut self, lo: DVec3, hi: DVec3, ground_fn: &mut G)
     where
-        G: FnMut(i32, i32) -> f64,
+        G: Ground + ?Sized,
     {
         let (x0, z0) = self.world_to_col(lo.x, lo.z);
         let (x1, z1) = self.world_to_col(hi.x, hi.z);
@@ -296,7 +407,7 @@ impl ShallowWater {
     /// where there were none (`water-thread.ts:step`'s edits: a crater dug on the shore where no tile was fills from the water).
     pub fn edit<G>(&mut self, lo: DVec3, hi: DVec3, ground_fn: &mut G)
     where
-        G: FnMut(i32, i32) -> f64,
+        G: Ground + ?Sized,
     {
         self.forget_box(lo, hi, ground_fn);
         let (x0, z0) = self.world_to_col(lo.x, lo.z);
@@ -315,7 +426,7 @@ impl ShallowWater {
     /// A source in columns (`shallow.ts:source`): column `(x, z)` kept at water level `level` (cells) without end.
     pub fn source_level<G>(&mut self, x: i32, z: i32, level: f64, ground_fn: &mut G)
     where
-        G: FnMut(i32, i32) -> f64,
+        G: Ground + ?Sized,
     {
         let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
         self.ensure_tile(x.div_euclid(TILE_SIDE), z.div_euclid(TILE_SIDE), ground_fn).sources.insert(idx, level);
@@ -326,7 +437,7 @@ impl ShallowWater {
     /// infinity: all its water, a hole).
     pub fn flow_cells<G>(&mut self, x: i32, z: i32, rate: f64, ground_fn: &mut G)
     where
-        G: FnMut(i32, i32) -> f64,
+        G: Ground + ?Sized,
     {
         let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
         self.ensure_tile(x.div_euclid(TILE_SIDE), z.div_euclid(TILE_SIDE), ground_fn).flows.insert(idx, rate);
@@ -336,7 +447,7 @@ impl ShallowWater {
     /// Pour `volume_m3` cubic metres of fluid at world coordinates `(wx, wz)`.
     pub fn pour<G>(&mut self, wx: f64, wz: f64, volume_m3: f64, ground_fn: &mut G)
     where
-        G: FnMut(i32, i32) -> f64,
+        G: Ground + ?Sized,
     {
         if volume_m3 <= 0.0 {
             return;
@@ -360,7 +471,7 @@ impl ShallowWater {
     /// Set a continuous water source maintaining `depth_cells` above ground at `(wx, wz)`.
     pub fn set_source<G>(&mut self, wx: f64, wz: f64, depth_cells: f64, ground_fn: &mut G)
     where
-        G: FnMut(i32, i32) -> f64,
+        G: Ground + ?Sized,
     {
         let (x, z) = self.world_to_col(wx, wz);
         let tx = x.div_euclid(TILE_SIDE);
@@ -376,24 +487,28 @@ impl ShallowWater {
     /// Set a volumetric inflow (`rate_l_per_s > 0`), outflow (`< 0`), or infinite drain hole (`drain = true`).
     pub fn set_flow<G>(&mut self, wx: f64, wz: f64, rate_l_per_s: f64, drain: bool, ground_fn: &mut G)
     where
-        G: FnMut(i32, i32) -> f64,
+        G: Ground + ?Sized,
     {
         let (x, z) = self.world_to_col(wx, wz);
         let tx = x.div_euclid(TILE_SIDE);
         let tz = z.div_euclid(TILE_SIDE);
         let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
-        let cell_vol = self.config.cell.powi(3);
+        // (L/s to cells³ a second: `rate / 1000 / cell ** 3`, the oracle's order)
         let rate_cells = if drain {
             f64::NEG_INFINITY
         } else {
-            (rate_l_per_s * 1e-3) / cell_vol
+            rate_l_per_s / 1000.0 / self.config.cell.powf(3.0)
         };
         let tile = self.ensure_tile(tx, tz, ground_fn);
-        tile.flows.insert(idx, rate_cells);
+        if rate_cells == 0.0 {
+            tile.flows.remove(&idx);
+        } else {
+            tile.flows.insert(idx, rate_cells);
+        }
         self.wake_col(x, z);
     }
 
-    /// Remove any source/flow/drain at `(wx, wz)`.
+    /// Remove any source/flow/drain at `(wx, wz)` (`unsource`, `flow(x, z, null)`: its tile and those around woken).
     pub fn stop_source(&mut self, wx: f64, wz: f64) {
         let (x, z) = self.world_to_col(wx, wz);
         let tx = x.div_euclid(TILE_SIDE);
@@ -402,7 +517,7 @@ impl ShallowWater {
         if let Some(tile) = self.tiles.get_mut(&(tx, tz)) {
             tile.sources.remove(&idx);
             tile.flows.remove(&idx);
-            self.active.insert((tx, tz));
+            self.wake_col(x, z);
         }
     }
 
@@ -427,14 +542,21 @@ impl ShallowWater {
         let tz = z.div_euclid(TILE_SIDE);
         let t = self.tiles.get(&(tx, tz))?;
         let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
+        let b = t.basin[idx];
+        if b != 0 && b != SEA {
+            // (a basin's column: its basin's level over its ground)
+            let l = self.basins[b as usize - 1].level;
+            return (l > t.ground[idx]).then(|| self.origin.y + l * self.config.cell);
+        }
         if t.depth[idx] > self.config.film {
-            Some((t.ground[idx] + t.depth[idx]) * self.config.cell)
+            Some(self.origin.y + (t.ground[idx] + t.depth[idx]) * self.config.cell)
         } else {
             None
         }
     }
 
-    /// Add uniform rainfall depth (in cells) over existing wet columns.
+    /// Rain over the water there is (`shallow.ts:rainOn`, phase 32.3): `cells` of depth on every column that holds some (not a
+    /// basin's nor the sea's), its basins' volume over their area. No tile woken: a level raised the same everywhere moves nothing.
     pub fn rain_on(&mut self, cells: f64) {
         if cells <= 0.0 {
             return;
@@ -442,9 +564,9 @@ impl ShallowWater {
         let film = self.config.film;
         for (&key, tile) in self.tiles.iter_mut() {
             let mut n = 0usize;
-            for d in tile.depth.iter_mut() {
-                if *d > film {
-                    *d += cells;
+            for i in 0..256 {
+                if tile.basin[i] == 0 && tile.depth[i] > film {
+                    tile.depth[i] += cells;
                     n += 1;
                 }
             }
@@ -455,6 +577,14 @@ impl ShallowWater {
                 self.changed.insert(key);
             }
         }
+        for b in self.basins.iter_mut() {
+            let area: f64 = b.counts().iter().filter(|&&(g, _)| g < b.level).map(|&(_, c)| c).sum();
+            if area != 0.0 {
+                b.volume += area * cells;
+                self.stats.poured_cells += area * cells;
+                b.level = b.level_for(b.volume);
+            }
+        }
     }
 
     /// One step of `dt` s over the active tiles and their 4 neighbours (`shallow.ts:step`): at most `tile_budget` active tiles (the
@@ -463,11 +593,13 @@ impl ShallowWater {
     /// its levels move (`CALM` a second) or water still flows through it (`FLOWING`, invariant #9); an asleep tile keeps no flux.
     pub fn step<G>(&mut self, dt: f64, tile_budget: usize, ground_fn: &mut G)
     where
-        G: FnMut(i32, i32) -> f64,
+        G: Ground + ?Sized,
     {
-        if self.active.is_empty() || dt <= 0.0 {
+        if dt <= 0.0 {
             return;
         }
+        // (the lakes' overflow first, every step: a lake at rest has no tile awake, its inflow and its weir run all the same)
+        self.overflow(dt, ground_fn);
         self.stats.steps += 1;
 
         // (all awake tiles in a stable order; over the budget, a window that turns from step to step: the same tiles every step
@@ -518,11 +650,11 @@ impl ShallowWater {
             .map(|&(tx, tz)| [index[&(tx + 1, tz)], index[&(tx - 1, tz)], index[&(tx, tz + 1)], index[&(tx, tz - 1)]])
             .collect();
 
-        // (the deepest water of the tiles this step updates, the sea's columns aside, and the deepest of the last step)
+        // (the deepest water of the tiles this step updates, a basin's and the sea's columns aside, and the deepest of the last step)
         let mut most = 1.0f64;
         for t in &slab[..updated] {
             for i in 0..256 {
-                if t.depth[i] > most && !t.sea[i] {
+                if t.depth[i] > most && t.basin[i] == 0 {
                     most = t.depth[i];
                 }
             }
@@ -539,29 +671,58 @@ impl ShallowWater {
         let mut peak = vec![0.0f64; updated];
         let mut deepest = 0.0f64;
         let stats = &mut self.stats;
+        let basins = &mut self.basins;
+        // (the basins whose volume changed in a substep: their levels made again after it)
+        let mut touched: Vec<usize> = Vec::new();
+        let wets = self.pockets_on;
+        let wetted = &mut self.wetted;
 
         // Sources: their columns back to their level (before each substep, and at the end); flows over a substep (given, or taken up
-        // to what the column holds); the sea's columns at its level.
-        let pour = |slab: &mut [Box<WaterTile>], stats: &mut WaterStats, flowing: bool| {
+        // to what the column holds; a basin's or the sea's column, from its volume); a basin's columns at its level, the sea's at its.
+        let pour = |slab: &mut [Box<WaterTile>], stats: &mut WaterStats, basins: &mut Vec<Basin>, touched: &mut Vec<usize>, flowing: bool| {
             for t in slab[..updated].iter_mut() {
                 if flowing {
                     for (&i, &rate) in &t.flows {
-                        if t.sea[i] {
-                            continue;
-                        }
+                        let b = t.basin[i];
+                        let basin = (b != 0 && b != SEA).then_some(b as usize - 1);
                         if rate > 0.0 {
                             stats.poured_cells += rate * h;
-                            t.depth[i] += rate * h;
-                            stats.amount_cells += rate * h;
+                            if b == SEA {
+                                stats.sea_cells += rate * h;
+                            } else if let Some(bi) = basin {
+                                basins[bi].volume += rate * h;
+                                if !touched.contains(&bi) {
+                                    touched.push(bi);
+                                }
+                            } else {
+                                t.depth[i] += rate * h;
+                                stats.amount_cells += rate * h;
+                            }
                             continue;
                         }
-                        let v = t.depth[i].min(-rate * h);
+                        let have = if b == SEA {
+                            f64::INFINITY
+                        } else if let Some(bi) = basin {
+                            basins[bi].volume
+                        } else {
+                            t.depth[i]
+                        };
+                        let v = crate::basins::js_min(have, -rate * h);
                         if !(v > 0.0) {
                             continue;
                         }
                         stats.drained_cells += v;
-                        t.depth[i] -= v;
-                        stats.amount_cells -= v;
+                        if b == SEA {
+                            stats.sea_cells -= v;
+                        } else if let Some(bi) = basin {
+                            basins[bi].volume -= v;
+                            if !touched.contains(&bi) {
+                                touched.push(bi);
+                            }
+                        } else {
+                            t.depth[i] -= v;
+                            stats.amount_cells -= v;
+                        }
                     }
                 }
                 for (&i, &level) in &t.sources {
@@ -576,8 +737,10 @@ impl ShallowWater {
                     }
                 }
                 for i in 0..256 {
-                    if t.sea[i] {
-                        t.depth[i] = (sea_level - t.ground[i]).max(0.0);
+                    match t.basin[i] {
+                        0 => {}
+                        SEA => t.depth[i] = (sea_level - t.ground[i]).max(0.0),
+                        b => t.depth[i] = (basins[b as usize - 1].level - t.ground[i]).max(0.0),
                     }
                 }
             }
@@ -589,7 +752,7 @@ impl ShallowWater {
         let mut infl = [0.0f64; 256];
         for _ in 0..n {
             stats.substeps += 1;
-            pour(&mut slab, stats, true);
+            pour(&mut slab, stats, basins, &mut touched, true);
             // Fluxes: accelerated by the levels' difference, damped, scaled to the water a column has above its film.
             for j in 0..updated {
                 let t = &slab[j];
@@ -699,12 +862,26 @@ impl ShallowWater {
                     if c == 0.0 {
                         continue;
                     }
-                    // (the sea's column: without end, only counted; its level held)
-                    if t.sea[i] {
-                        stats.sea_cells += c;
-                        stats.amount_cells -= c;
-                        moved[j] = moved[j].max(c.abs());
-                        continue;
+                    // (a basin's column: what it gains or gives is its basin's, its level the basin's; the sea's: without end, only
+                    // counted)
+                    match t.basin[i] {
+                        0 => {}
+                        SEA => {
+                            stats.sea_cells += c;
+                            stats.amount_cells -= c;
+                            moved[j] = moved[j].max(c.abs());
+                            continue;
+                        }
+                        b => {
+                            let bi = b as usize - 1;
+                            basins[bi].volume += c;
+                            stats.amount_cells -= c;
+                            if !touched.contains(&bi) {
+                                touched.push(bi);
+                            }
+                            moved[j] = moved[j].max(c.abs());
+                            continue;
+                        }
                     }
                     // (a fluid that cools: what stays is older by h, what comes in has the age of where it comes from)
                     if let Some(ref mut a) = t.age {
@@ -715,15 +892,34 @@ impl ShallowWater {
                         a[i] = if next > 0.0 { (a[i] * stays + h * come[i]) / next.max(stays + h * infl[i]) + h } else { 0.0 };
                     }
                     t.depth[i] += c;
+                    // (just wet beside a cave, perhaps: the world looks)
+                    if wets && t.depth[i] > FEED && t.depth[i] - c <= FEED && wetted.len() < 4096 {
+                        wetted.extend_from_slice(&[keys[j].0 * 16 + (i & 15) as i32, keys[j].1 * 16 + (i >> 4) as i32]);
+                    }
                     moved[j] = moved[j].max(c.abs());
                     if t.depth[i] > deepest {
                         deepest = t.depth[i];
                     }
                 }
             }
+            for &bi in &touched {
+                let b = &mut basins[bi];
+                b.level = b.level_for(b.volume);
+            }
+            touched.clear();
         }
-        pour(&mut slab, stats, false);
+        pour(&mut slab, stats, basins, &mut touched, false);
         stats.tiles_updated += updated as u64;
+
+        // Infiltration: each column's water into its ground (not a basin's nor the sea's); a tile still holding some kept to be
+        // soaked.
+        if self.soaks {
+            for j in 0..updated {
+                if soak_tile(&mut slab[j], dt, self.sea_level_cells, &mut self.stats) {
+                    self.soaking.insert(keys[j]);
+                }
+            }
+        }
 
         // Tiles still moving stay active (their neighbours updated with them at the next step); any that moved is drawn again.
         // (a tile through which water still flows stays awake whatever its depths do, invariant #9)
@@ -747,157 +943,75 @@ impl ShallowWater {
         for (k, t) in keys.into_iter().zip(slab) {
             self.tiles.insert(k, t);
         }
-    }
-
-    /// Flood-fill a lake basin starting at world `(wx, wz)` up to water elevation `level_m`,
-    /// optionally adding a continuous volumetric `inflow_m3_per_s` at `(wx, wz)`.
-    /// Returns the number of filled columns.
-    pub fn add_lake<G>(
-        &mut self,
-        wx: f64,
-        wz: f64,
-        level_m: f64,
-        inflow_m3_per_s: Option<f64>,
-        ground_fn: &mut G,
-    ) -> usize
-    where
-        G: FnMut(i32, i32) -> f64,
-    {
-        let c = self.config.cell;
-        let level_cells = level_m / c;
-        let (sx, sz) = self.world_to_col(wx, wz);
-        let mut queue = std::collections::VecDeque::new();
-        let mut visited: FxHashSet<(i32, i32)> = FxHashSet::default();
-        let mut filled = 0usize;
-        // (`shallow.ts:addBasin` limit: 4 M columns; the caller warns when it is reached)
-        const MAX_LAKE_COLS: usize = 4_000_000;
-
-        let g0 = ground_fn(sx, sz);
-        if g0 < level_cells {
-            visited.insert((sx, sz));
-            queue.push_back((sx, sz));
-        }
-
-        while let Some((x, z)) = queue.pop_front() {
-            let tx = x.div_euclid(TILE_SIDE);
-            let tz = z.div_euclid(TILE_SIDE);
-            let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
-            let tile = self.ensure_tile(tx, tz, ground_fn);
-            let d = (level_cells - tile.ground[idx]).max(0.0);
-            if d <= 0.0 {
-                continue;
-            }
-            if d > tile.depth[idx] {
-                let add = d - tile.depth[idx];
-                tile.depth[idx] = d;
-                self.stats.amount_cells += add;
-                self.stats.poured_cells += add;
-                self.changed.insert((tx, tz));
-                filled += 1;
-            }
-            if filled >= MAX_LAKE_COLS {
-                break;
-            }
-            for k in 0..4 {
-                let nx = x + SIDE_X[k];
-                let nz = z + SIDE_Z[k];
-                if visited.insert((nx, nz)) {
-                    let g = ground_fn(nx, nz);
-                    if g < level_cells {
-                        queue.push_back((nx, nz));
-                    }
-                }
-            }
-        }
-
-        if let Some(inflow) = inflow_m3_per_s {
-            if inflow > 0.0 {
-                self.set_flow(wx, wz, inflow * 1000.0, false, ground_fn);
-            }
-        }
-        // Wake lake boundary tiles so any overflow immediately spills downstream.
-        let changed_list: Vec<(i32, i32)> = self.changed.iter().copied().collect();
-        for (tx, tz) in changed_list {
-            self.active.insert((tx, tz));
-        }
-        filled
-    }
-
-    /// Pre-fill a terrain river channel (`points` in terrain voxel coords `[x, z, y]`, `width_voxels`,
-    /// `terrain_origin` in metres) with `depth_m` of water and an optional upstream `rate_l_per_s`.
-    pub fn lay_river<G>(
-        &mut self,
-        terrain_origin: [f64; 3],
-        points: &[[f64; 3]],
-        width_voxels: f64,
-        depth_m: f64,
-        rate_l_per_s: Option<f64>,
-        ground_fn: &mut G,
-    ) where
-        G: FnMut(i32, i32) -> f64,
-    {
-        if points.len() < 2 {
-            return;
-        }
-        let c = self.config.cell;
-        let hw = width_voxels * 0.5 * 0.01; // metres
-        let mut levels: FxHashMap<(i32, i32), f64> = FxHashMap::default();
-        for seg in points.windows(2) {
-            let ax = terrain_origin[0] + seg[0][0] * 0.01;
-            let az = terrain_origin[2] + seg[0][1] * 0.01;
-            let ay = terrain_origin[1] + seg[0][2] * 0.01;
-            let bx = terrain_origin[0] + seg[1][0] * 0.01;
-            let bz = terrain_origin[2] + seg[1][1] * 0.01;
-            let by = terrain_origin[1] + seg[1][2] * 0.01;
-            let dx = bx - ax;
-            let dz = bz - az;
-            let l2 = dx * dx + dz * dz;
-            let x0 = ((ax.min(bx) - hw) / c).floor() as i32;
-            let x1 = ((ax.max(bx) + hw) / c).ceil() as i32;
-            let z0 = ((az.min(bz) - hw) / c).floor() as i32;
-            let z1 = ((az.max(bz) + hw) / c).ceil() as i32;
-            for gz in z0..=z1 {
-                for gx in x0..=x1 {
-                    let wx = (gx as f64 + 0.5) * c;
-                    let wz = (gz as f64 + 0.5) * c;
-                    let t = if l2 > 0.0 {
-                        (((wx - ax) * dx + (wz - az) * dz) / l2).clamp(0.0, 1.0)
-                    } else {
-                        0.0
+        // (asleep, every 30 steps: the tiles still holding water on porous ground)
+        if self.soaks {
+            self.sweep += 1;
+            if self.sweep % 30 == 0 {
+                for k in self.soaking.to_vec() {
+                    let Some(t) = self.tiles.get_mut(&k) else {
+                        self.soaking.remove(&k);
+                        continue;
                     };
-                    let ex = wx - (ax + t * dx);
-                    let ez = wz - (az + t * dz);
-                    if ex * ex + ez * ez > hw * hw {
+                    if self.active.contains(&k) {
                         continue;
                     }
-                    let level_cells = (ay + t * (by - ay) + depth_m) / c;
-                    let entry = levels.entry((gx, gz)).or_insert(f64::NEG_INFINITY);
-                    if level_cells > *entry {
-                        *entry = level_cells;
+                    if !soak_tile(t, dt * 30.0, self.sea_level_cells, &mut self.stats) {
+                        self.soaking.remove(&k);
                     }
+                    self.changed.insert(k);
                 }
             }
         }
-        for ((gx, gz), level_cells) in levels {
-            let tx = gx.div_euclid(TILE_SIDE);
-            let tz = gz.div_euclid(TILE_SIDE);
-            let idx = (gx.rem_euclid(TILE_SIDE) + 16 * gz.rem_euclid(TILE_SIDE)) as usize;
-            let tile = self.ensure_tile(tx, tz, ground_fn);
-            let d = (level_cells - tile.ground[idx]).max(0.0);
-            if d > tile.depth[idx] {
-                let add = d - tile.depth[idx];
-                tile.depth[idx] = d;
-                self.stats.amount_cells += add;
-                self.stats.poured_cells += add;
-                self.changed.insert((tx, tz));
-                self.active.insert((tx, tz));
+    }
+
+    /// The rivers of the relief filled at load (`water-thread.ts:layRiver`, phase 27): each column of their beds (as the relief's
+    /// `riverRelief` places them: segments cut square at their joints; `points` in voxels from the terrain's origin, `[x, z, y]`,
+    /// `width` in voxels) given water up to its bed's height there plus `depth_m`, the highest where segments meet; a flow of
+    /// `rate_l_per_s` at each river's first point. Woken: it runs from the first step.
+    pub fn lay_river<G>(&mut self, rivers: &[(&[[f64; 3]], f64)], depth_m: f64, rate_l_per_s: Option<f64>, ground_fn: &mut G)
+    where
+        G: Ground + ?Sized,
+    {
+        let c = self.config.cell;
+        // (each column's level in the order first reached: the oracle's `Map`, its water set in that order)
+        let mut levels: crate::ordered::OrderedMap<(i32, i32), f64> = Default::default();
+        for &(p, width) in rivers {
+            let hw = width / 2.0;
+            for k in 1..p.len() {
+                let ([ax, az, ay], [bx, bz, by]) = (p[k - 1], p[k]);
+                let (dx, dz) = (bx - ax, bz - az);
+                let l2 = dx * dx + dz * dz;
+                // (cells' centres in voxels from the terrain origin)
+                let x0 = ((ax.min(bx) - hw) / (c * 100.0)).floor() as i32;
+                let x1 = ((ax.max(bx) + hw) / (c * 100.0)).ceil() as i32;
+                let z0 = ((az.min(bz) - hw) / (c * 100.0)).floor() as i32;
+                let z1 = ((az.max(bz) + hw) / (c * 100.0)).ceil() as i32;
+                for z in z0..=z1 {
+                    for x in x0..=x1 {
+                        let wx = (x as f64 + 0.5) * c * 100.0;
+                        let wz = (z as f64 + 0.5) * c * 100.0;
+                        let t = if l2 > 0.0 { (((wx - ax) * dx + (wz - az) * dz) / l2).clamp(0.0, 1.0) } else { 0.0 };
+                        let (ex, ez) = (wx - (ax + t * dx), wz - (az + t * dz));
+                        if ex * ex + ez * ez > hw * hw {
+                            continue;
+                        }
+                        let level = ((ay + t * (by - ay)) / 100.0 + depth_m) / c;
+                        let l = levels.get_or_insert_with((x, z), || f64::NEG_INFINITY);
+                        if level > *l {
+                            *l = level;
+                        }
+                    }
+                }
+            }
+            if let (Some(rate), Some(first)) = (rate_l_per_s.filter(|&r| r != 0.0 && !r.is_nan()), p.first()) {
+                let (x, z) = ((first[0] / 100.0 / c).floor() as i32, (first[1] / 100.0 / c).floor() as i32);
+                self.flow_cells(x, z, rate / 1000.0 / c.powf(3.0), ground_fn);
             }
         }
-        if let Some(rate) = rate_l_per_s {
-            if rate > 0.0 {
-                let wx = terrain_origin[0] + points[0][0] * 0.01;
-                let wz = terrain_origin[2] + points[0][1] * 0.01;
-                self.set_flow(wx, wz, rate, false, ground_fn);
+        for (&(x, z), &level) in levels.iter() {
+            let d = level - self.ground_at(x, z, ground_fn);
+            if d > 0.0 {
+                self.set(x, z, d, ground_fn);
             }
         }
     }
@@ -919,19 +1033,33 @@ impl ShallowWater {
     }
 
     /// [`Self::build_tile_instances`], and the feet of its waterfalls (`WaterSurface.feet`, for their spray): x, the water there,
-    /// z (m), the fall's height (m) each.
+    /// z (m), the fall's height (m) each. A basin's and the sea's columns are drawn by their passes, their levels joined at the
+    /// corners of the columns beside them (`basinLevel`).
     pub fn build_tile_instances_with_feet(&self, tx: i32, tz: i32, feet: &mut Vec<f32>) -> [f32; 256 * WATER_FLOATS] {
         let mut out = [0.0f32; 256 * WATER_FLOATS];
         let Some(t) = self.tiles.get(&(tx, tz)) else {
             return out;
         };
         let c = self.config.cell;
+        let (ox, oy, oz) = (self.origin.x, self.origin.y, self.origin.z);
         let fall = FALL_M / c;
-
+        let sea = self.sea_level_cells.unwrap_or(f64::NAN);
+        // (a basin's or the sea's column: its level over its ground, NaN under it)
+        let basin_level = |t2: &WaterTile, i2: usize| -> f64 {
+            let l = match t2.basin[i2] {
+                SEA => sea,
+                b => self.basins.get(b as usize - 1).map_or(f64::NAN, |b| b.level),
+            };
+            if (l - t2.ground[i2]) * c > 0.0 { l } else { f64::NAN }
+        };
+        // (the level of any water to draw, down to a film; a basin's or the sea's column: its level)
         let wet = |u: i32, w: i32| -> f64 {
             let Some((t2, i2)) = self.col_tile_idx(u, w) else {
                 return f64::NAN;
             };
+            if t2.basin[i2] != 0 {
+                return basin_level(t2, i2);
+            }
             if t2.depth[i2] * c > FILM_M {
                 t2.ground[i2] + t2.depth[i2]
             } else {
@@ -949,19 +1077,19 @@ impl ShallowWater {
                 let u = x - 1 + (k & 1);
                 let w = z - 1 + (k >> 1);
                 let l = wet(u, w);
-                if l.is_finite() && (all || (l - own).abs() * c <= FALL_M) {
+                if !l.is_nan() && (all || (l - own).abs() * c <= FALL_M) {
                     s += l;
                     n += 1;
                 }
             }
-            (if n > 0 { s / (n as f64) } else { own }) * c + LIFT_M
+            oy + (if n > 0 { s / (n as f64) } else { own }) * c + LIFT_M
         };
         let drops_at = |x: i32, z: i32, under: f64| -> bool {
             for k in 0..4 {
                 let u = x + SIDE_X[k];
                 let w = z + SIDE_Z[k];
                 let l = wet(u, w);
-                let nb = if l.is_finite() { l } else { ground_of(u, w) };
+                let nb = if !l.is_nan() { l } else { ground_of(u, w) };
                 if nb < under {
                     return true;
                 }
@@ -974,6 +1102,12 @@ impl ShallowWater {
                 let u = x + SIDE_X[k];
                 let w = z + SIDE_Z[k];
                 if let Some((t2, i2)) = self.col_tile_idx(u, w) {
+                    if t2.basin[i2] != 0 {
+                        if !basin_level(t2, i2).is_nan() {
+                            return true;
+                        }
+                        continue;
+                    }
                     if t2.depth[i2] * c > DRAWN_M {
                         return true;
                     }
@@ -985,14 +1119,11 @@ impl ShallowWater {
 
         for i in 0..256 {
             let d = t.depth[i];
-            if d * c <= FILM_M {
+            // (a basin's or the sea's column: drawn by its pass)
+            if d * c <= FILM_M || t.basin[i] != 0 {
                 continue;
             }
             let own = t.ground[i] + d;
-            // (the sea's columns: drawn by the sea pass)
-            if t.sea[i] {
-                continue;
-            }
             let x = tx * TILE_SIDE + (i & 15) as i32;
             let z = tz * TILE_SIDE + (i >> 4) as i32;
             let drops = drops_at(x, z, own - fall);
@@ -1002,23 +1133,24 @@ impl ShallowWater {
             let own_ground = t.ground[i];
             let film = d * c <= DRAWN_M;
             let all = film && drops;
-            let floor = own_ground * c + LIFT_M;
+            let floor = oy + own_ground * c + LIFT_M;
 
             let side = |u: i32, w: i32| -> f32 {
                 let l = wet(u, w);
                 let g = ground_of(u, w);
-                if l.is_finite() {
+                if !l.is_nan() {
                     if l < own - fall && !film {
-                        (l * c + LIFT_M) as f32
+                        (oy + l * c + LIFT_M) as f32
                     } else {
                         f32::INFINITY
                     }
                 } else if g < own_ground - fall {
-                    (g * c) as f32
+                    (oy + g * c) as f32
                 } else if d * c < 0.06 {
                     f32::INFINITY
                 } else {
-                    (g.max(own_ground) * c) as f32
+                    let higher = if g > own_ground { g } else { own_ground };
+                    (oy + higher * c) as f32
                 }
             };
 
@@ -1031,7 +1163,7 @@ impl ShallowWater {
                 let nb_l = self
                     .col_tile_idx(u, w)
                     .and_then(|(t2, i2)| {
-                        (t2.depth[i2] > 0.0).then_some(t2.ground[i2] + t2.depth[i2])
+                        (t2.depth[i2] > 0.0 && t2.basin[i2] == 0).then_some(t2.ground[i2] + t2.depth[i2])
                     });
                 if let Some(l) = nb_l {
                     if l > own + FOOT_M / c {
@@ -1047,17 +1179,17 @@ impl ShallowWater {
                 foot = false;
             }
             if foot {
-                feet.extend_from_slice(&[((x as f64 + 0.5) * c) as f32, (own * c) as f32, ((z as f64 + 0.5) * c) as f32, drop as f32]);
+                feet.extend_from_slice(&[(ox + (x as f64 + 0.5) * c) as f32, (oy + own * c) as f32, (oz + (z as f64 + 0.5) * c) as f32, drop as f32]);
             }
 
             let o = i * WATER_FLOATS;
-            out[o] = (x as f64 * c) as f32;
-            out[o + 1] = (z as f64 * c) as f32;
+            out[o] = (ox + x as f64 * c) as f32;
+            out[o + 1] = (oz + z as f64 * c) as f32;
             out[o + 2] = floor.max(corner(x, z, own, all)) as f32;
             out[o + 3] = floor.max(corner(x + 1, z, own, all)) as f32;
             out[o + 4] = floor.max(corner(x, z + 1, own, all)) as f32;
             out[o + 5] = floor.max(corner(x + 1, z + 1, own, all)) as f32;
-            out[o + 6] = (d * c) as f32 + if foot { WATER_FOOT } else { 0.0 };
+            out[o + 6] = (d * c + if foot { WATER_FOOT as f64 } else { 0.0 }) as f32;
             out[o + 7] = side(x + 1, z);
             out[o + 8] = side(x - 1, z);
             out[o + 9] = side(x, z + 1);
@@ -1066,6 +1198,83 @@ impl ShallowWater {
         }
         out
     }
+
+    /// Cells `[x0, x1] × [y0, y1] × [z0, z1]` probed for caves open on the water (`Pockets.probe`; `y0 < -1e8`: a column just wet,
+    /// no box in height), the world's air read by `air` (`None`: not known, a column not loaded).
+    #[allow(clippy::too_many_arguments)]
+    pub fn probe_pockets<G, A>(&mut self, ground: &mut G, air: &mut A, x0: i32, x1: i32, y0: f64, y1: f64, z0: i32, z1: i32)
+    where
+        G: Ground + ?Sized,
+        A: FnMut(i32, i32, i32) -> Option<bool>,
+    {
+        let mut pockets = std::mem::take(&mut self.pockets);
+        pockets.probe(&mut LayerPockets { w: self, ground, air }, x0, x1, y0, y1, z0, z1);
+        self.pockets = pockets;
+    }
+
+    /// The pockets searched and filled (`Pockets.step`), when there are any.
+    pub fn step_pockets<G, A>(&mut self, dt: f64, ground: &mut G, air: &mut A)
+    where
+        G: Ground + ?Sized,
+        A: FnMut(i32, i32, i32) -> Option<bool>,
+    {
+        if self.pockets.list.is_empty() {
+            return;
+        }
+        let cell = self.config.cell;
+        let mut pockets = std::mem::take(&mut self.pockets);
+        pockets.step(&mut LayerPockets { w: self, ground, air }, dt, cell);
+        self.pockets = pockets;
+    }
+}
+
+/// What the pockets read of a layer (`water-thread.ts:layer`'s `pocketWorld`): the world's air, the layer's ground floored, the top
+/// of its water, its sea's columns, water taken from and given to its columns.
+struct LayerPockets<'a, G: ?Sized, A> {
+    w: &'a mut ShallowWater,
+    ground: &'a mut G,
+    air: &'a mut A,
+}
+
+impl<G: Ground + ?Sized, A: FnMut(i32, i32, i32) -> Option<bool>> PocketWorld for LayerPockets<'_, G, A> {
+    fn air_at(&mut self, x: i32, y: i32, z: i32) -> Option<bool> {
+        (self.air)(x, y, z)
+    }
+    fn ground(&mut self, x: i32, z: i32) -> f64 {
+        self.w.ground_at(x, z, self.ground).floor()
+    }
+    fn top(&mut self, x: i32, z: i32) -> f64 {
+        self.w.top(x, z, self.ground)
+    }
+    fn is_sea(&mut self, x: i32, z: i32) -> bool {
+        self.w.sea_column(x, z, self.ground)
+    }
+    fn take(&mut self, x: i32, z: i32, amount: f64) {
+        self.w.take(x, z, amount, self.ground);
+    }
+    fn give(&mut self, x: i32, z: i32, amount: f64) {
+        self.w.give(x, z, amount, self.ground);
+    }
+}
+
+/// A tile's water into its ground over `dt` s (`shallow.ts:soakTile`; none under the sea's level: the ground is soaked there):
+/// whether some is left on porous ground.
+fn soak_tile(t: &mut WaterTile, dt: f64, sea: Option<f64>, stats: &mut WaterStats) -> bool {
+    let mut left = false;
+    for i in 0..256 {
+        let (d, r) = (t.depth[i], t.soak[i] as f64);
+        if d <= 0.0 || r <= 0.0 || t.basin[i] != 0 || sea.is_some_and(|s| t.ground[i] < s) {
+            continue;
+        }
+        let v = crate::basins::js_min(d, r * dt);
+        t.depth[i] = d - v;
+        stats.amount_cells -= v;
+        stats.soaked_cells += v;
+        if d - v > 0.0 {
+            left = true;
+        }
+    }
+    left
 }
 
 /// Reachability mask and chamfer shore-distance field for the ocean (`sea.ts:SeaMap` parity).

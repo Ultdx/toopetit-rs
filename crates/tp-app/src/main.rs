@@ -932,6 +932,21 @@ fn sync_water(
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
     }
+    // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)
+    let basins = world.take_basin_draws(first);
+    if !basins.is_empty() {
+        let draws: Vec<tp_render::basins::BasinDraw> = basins
+            .into_iter()
+            .map(|b| tp_render::basins::BasinDraw {
+                id: b.id,
+                level: b.level,
+                hollow: b.hollow,
+                tiles: b.tiles.into_iter().map(|t| tp_render::basins::BasinDrawTile { key: t.key, mask: t.mask, ground: t.ground, roof: t.roof }).collect(),
+            })
+            .collect();
+        let o = world.water.origin;
+        renderer.water.basins.apply(&draws, world.water.config.cell, [o.x, o.y, o.z]);
+    }
     for lava in [false, true] {
         loop {
             let tiles = world.take_water_draws(lava, if first { 4096 } else { 384 });

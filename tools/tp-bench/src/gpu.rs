@@ -649,7 +649,19 @@ pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, eye: [f6
     }
 }
 
-/// Hand the world's water to the renderer: the sea's map once (`first`), then the water and lava tiles changed.
+/// The world's basins' messages as the renderer takes them.
+pub fn basin_draws(msgs: Vec<tp_physics::BasinMessage>) -> Vec<tp_render::basins::BasinDraw> {
+    msgs.into_iter()
+        .map(|b| tp_render::basins::BasinDraw {
+            id: b.id,
+            level: b.level,
+            hollow: b.hollow,
+            tiles: b.tiles.into_iter().map(|t| tp_render::basins::BasinDrawTile { key: t.key, mask: t.mask, ground: t.ground, roof: t.roof }).collect(),
+        })
+        .collect()
+}
+
+/// Hand the world's water to the renderer: the sea's map once (`first`), then the basins and the water and lava tiles changed.
 pub fn sync_water(
     ctx: &GpuContext,
     renderer: &mut VoxelRenderer,
@@ -751,6 +763,12 @@ pub fn sync_water(
             let q = obj.rotation;
             renderer.sync_object_pose(&obj.name, obj.position.to_array(), [q.x, q.y, q.z, q.w]);
         }
+    }
+    // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)
+    let basins = world.take_basin_draws(first);
+    if !basins.is_empty() {
+        let o = world.water.origin;
+        renderer.water.basins.apply(&basin_draws(basins), world.water.config.cell, [o.x, o.y, o.z]);
     }
     for lava in [false, true] {
         loop {

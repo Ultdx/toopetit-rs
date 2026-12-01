@@ -182,7 +182,7 @@ impl FireWorld for WorldFire<'_> {
         if !self.w.has_water && self.w.sea_level.is_none() {
             return false;
         }
-        self.w.water_level_at(x, z).is_some_and(|l| l > y)
+        self.w.water_level_at(x, z, Some(y)).is_some_and(|l| l > y)
     }
 }
 

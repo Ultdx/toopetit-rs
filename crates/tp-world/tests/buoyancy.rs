@@ -27,7 +27,7 @@ fn the_rowboat_floats_on_the_sea_as_in_the_oracle() {
         }
         let o = &w.objects[id];
         let (lo, hi) = o.world_aabb();
-        let level = w.water_level_at((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0).unwrap_or(f64::NAN);
+        let level = w.water_level_at((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0, None).unwrap_or(f64::NAN);
         draft += level - lo.y;
         n += 1;
         freeboard = freeboard.min(hi.y - level);

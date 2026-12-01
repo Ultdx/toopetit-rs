@@ -6,6 +6,7 @@
 //! (in sub-phases 3B–3E) granular sand, islands, structural fracture, vehicles/crashes,
 //! kinematics, soft bodies, shallow water, and fire.
 
+pub mod basins;
 pub mod crash;
 pub mod fire;
 pub mod floating_origin;
@@ -17,6 +18,8 @@ pub mod islands;
 pub mod parts;
 pub mod joint_drive;
 pub mod kinematics;
+pub mod ordered;
+pub mod pockets;
 pub mod rapier_world;
 pub mod shallow;
 pub mod soft;
@@ -67,9 +70,11 @@ pub use rapier_world::{
     VoxelPhysicsHooks,
 };
 pub use waves::{sea_wave, wave_phases};
+pub use basins::{BASIN_LIMIT, Basin, BasinMessage, BasinTileMessage, Outlet, POCKET};
+pub use pockets::{Pocket, PocketWorld, Pockets};
 pub use shallow::{
     CALM, FILM, FLOWING, SEA_WIND, STILL, SeaMap, ShallowConfig, ShallowWater, TILE_SIDE,
-    WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot, WaterPocket, WaterStats,
+    Ground, SEA, WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot, WaterStats,
     WaterThread, WaterTile, WaterTileSnapshot,
 };
 pub use soft::{SoftBody, SoftNode, SoftSpring};

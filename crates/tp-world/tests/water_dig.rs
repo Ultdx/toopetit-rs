@@ -37,7 +37,7 @@ fn a_pit_dug_at_test_rivers_bank_fills_from_the_river() {
     let cell = w.water.config.cell;
     let (cx, cz) = w.water.world_to_col(x, z);
     let tile = &w.water.tiles[&(cx.div_euclid(16), cz.div_euclid(16))];
-    let ground = tile.ground[(cx.rem_euclid(16) + 16 * cz.rem_euclid(16)) as usize] * cell;
+    let ground = w.water.origin.y + tile.ground[(cx.rem_euclid(16) + 16 * cz.rem_euclid(16)) as usize] * cell;
     assert!((ground - floor).abs() < 0.02, "the water reads the dug floor: {ground} against {floor}");
     let depth = w.water.depth_m_at(x, z);
     println!("bank {surface:.2} m ({before:.2} m of water), dug to {floor:.2} m, water {depth:.2} m after 5 s");

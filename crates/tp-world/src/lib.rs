@@ -24,7 +24,7 @@ mod rigid_joints;
 pub mod rules;
 pub mod terrain_stream;
 pub mod transactions;
-mod water_edits;
+pub mod water_world;
 pub mod weather;
 pub mod world;
 
