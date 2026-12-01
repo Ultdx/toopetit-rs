@@ -6,6 +6,8 @@
 //! weather, transactional edits with undo/redo, and deterministic `StepRules` hooks.
 //! Zero `wgpu`/`winit`/`egui`/`std::fs` dependencies; 100% `wasm32-unknown-unknown` compatible.
 
+pub mod actor_parts;
+pub mod actor_physics;
 pub mod actors;
 mod column_copy;
 #[cfg(not(target_arch = "wasm32"))]

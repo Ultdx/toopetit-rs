@@ -199,6 +199,9 @@ pub enum Command {
     ActorRevive {
         actor_id: u32,
     },
+    /// `actor/v1` on a scene's actor made of a model (`model_actors.rs`): the oracle's command as written (its fields absent, null or
+    /// given each mean something).
+    ModelActor(serde_json::Value),
     GrabStart {
         object: ObjectId,
         local_point: DVec3,

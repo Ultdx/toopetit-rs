@@ -372,8 +372,13 @@ impl VoxelWorld {
         world.setup_water(loaded);
         world.setup_machines(loaded, &ids);
         world.setup_vehicles(loaded, &ids);
-        world.model_actors =
-            crate::model_actors::ModelActors::of_scene(&loaded.description, &ids, &mut world.objects, &mut world.physics);
+        world.model_actors = crate::model_actors::ModelActors::of_scene(
+            &loaded.description,
+            &ids,
+            &mut world.objects,
+            &mut world.physics,
+            &palette,
+        );
         world
     }
 
@@ -987,9 +992,10 @@ impl VoxelWorld {
         None
     }
 
-    /// Unified raycast picking against static terrain, static objects, and dynamic bodies.
+    /// Unified raycast picking against static terrain, static objects, dynamic bodies, and the actors' parts (`pick` through their
+    /// voxels: an animated part has no body).
     pub fn raycast(&self, origin: DVec3, dir: DVec3, max_dist_m: f64) -> Option<WorldRayHit> {
-        raycast_world(
+        let hit = raycast_world(
             origin,
             dir,
             max_dist_m,
@@ -998,7 +1004,40 @@ impl VoxelWorld {
             &self.physics,
             &self.objects,
             self.terrain.origin,
-        )
+        );
+        let d = dir.normalize_or_zero();
+        let reach = hit.as_ref().map_or(max_dist_m, |h| h.distance_m);
+        if self.model_actors.list.is_empty() || d == DVec3::ZERO {
+            return hit;
+        }
+        match self.model_actors.pick(&self.objects, origin.to_array(), d.to_array(), reach) {
+            Some(p) if p.t < reach => {
+                // (the face of the cell it entered by, in the world: the last of the planes it crossed to get in, `castSolid`)
+                let o = &self.objects[p.object];
+                let ld = o.rotation.conjugate() * d;
+                let (mut axis, mut last) = (1usize, f64::NEG_INFINITY);
+                for a in 0..3 {
+                    if ld[a].abs() < 1e-12 {
+                        continue;
+                    }
+                    let s = ((if ld[a] > 0.0 { p.voxel[a] as f64 } else { p.voxel[a] as f64 + 1.0 }) - p.local[a] * 100.0) / ld[a];
+                    if s > last {
+                        last = s;
+                        axis = a;
+                    }
+                }
+                let mut n = DVec3::ZERO;
+                n[axis] = if ld[axis] > 0.0 { -1.0 } else { 1.0 };
+                Some(WorldRayHit {
+                    distance_m: p.t,
+                    point: DVec3::from_array(p.point),
+                    normal: o.rotation * n,
+                    material: p.material,
+                    target: crate::queries::WorldHitTarget::ActorPart(p.object),
+                })
+            }
+            _ => hit,
+        }
     }
 
     /// Find a safe standing spawn coordinate above terrain/structures.
@@ -1328,6 +1367,19 @@ impl VoxelWorld {
                     CommandOutcome::Refused(format!("Actor {actor_id} not found"))
                 }
             }
+            Command::ModelActor(c) => {
+                let tick = self.tick;
+                let mut w = crate::model_actors::ActorWorld {
+                    objects: &mut self.objects,
+                    statics: &self.static_matter,
+                    physics: &mut self.physics,
+                    palette: &self.palette,
+                };
+                match self.model_actors.command(&c, tick, &mut w) {
+                    Ok(_) => CommandOutcome::Ok,
+                    Err(e) => CommandOutcome::Refused(e),
+                }
+            }
             Command::ActorRevive { actor_id } => {
                 let ground = self
                     .actors
@@ -1418,9 +1470,9 @@ impl VoxelWorld {
             }
             let obj = self.objects.get_mut(oid).unwrap();
             let rev_after = obj.revision.wrapping_add(1);
-            // (a resting object's cells taken: its island pass's seeds, `cut_resting.rs`)
+            // (a resting object's cells taken: its island pass's seeds, `cut_resting.rs`; an actor's part's, `actor_parts.rs`)
             let mut taken: Vec<IVec3> = Vec::new();
-            let resting = Self::cut_resting(obj);
+            let resting = Self::cut_resting(obj) || self.model_actors.part_of.contains_key(&oid);
             let n = apply_shape_to_volume(
                 TargetVolume::Object(oid),
                 obj.volume_mut(),
@@ -1802,6 +1854,13 @@ impl VoxelWorld {
         let mut fractured_ids: Vec<(ObjectId, Vec<IVec3>)> = Vec::new();
 
         for oid in candidates {
+            // (an actor's part: its crater carved, `damage`, energy 0.2 of the force; what it cuts off falls, `actor_parts.rs`)
+            if self.model_actors.part_of.contains_key(&oid) {
+                let o = &self.objects[oid];
+                let local = o.rotation.conjugate() * (center - o.position);
+                report.object_cells_removed += self.damage_part(oid, local, radius_m, force * 0.2) as u64;
+                continue;
+            }
             let (origin, rot, name, is_static) = {
                 let Some(obj) = self.objects.get(oid) else { continue };
                 (
@@ -2217,6 +2276,9 @@ impl VoxelWorld {
         // 3. The fire (`fire.ts`), reading the weather's rain and wind.
         self.step_fire();
         self.fire_islands();
+        // (an actor's part cut since the last step: what no longer holds to its bone's head falls, `actor_parts.rs`; before the resting
+        // objects' pass, which takes every object's removed cells)
+        self.split_actor_parts();
         // (the resting objects cut since the last step: what no longer stands on their support falls, `splitDisconnected`)
         self.split_cut_objects();
         // (what rests where matter was taken falls if nothing holds it any more)
@@ -2271,7 +2333,16 @@ impl VoxelWorld {
             &mut self.physics,
         );
         if !self.model_actors.list.is_empty() {
-            self.model_actors.step(dt, &mut self.objects, &self.static_matter, &mut self.physics);
+            // (the actors, the joints of the parts cut since the last step looked at)
+            let (tick, focus) = (self.tick, [self.focus]);
+            let mut w = crate::model_actors::ActorWorld {
+                objects: &mut self.objects,
+                statics: &self.static_matter,
+                physics: &mut self.physics,
+                palette: &self.palette,
+            };
+            self.model_actors.step(dt, tick, &focus, &mut w);
+            self.sync_actor_physics(dt);
         }
 
         // 6. Vehicles: each one's autopilot, wheels on the ground (read in the voxels) and air (`vehicles_world.rs`).

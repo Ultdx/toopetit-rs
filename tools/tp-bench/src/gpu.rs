@@ -70,6 +70,16 @@ pub fn run(args: &[String]) -> ExitCode {
     // (`--clock=s`: the render clock's start without a world: the weather's time, its lightning)
     let clock_s: f64 = flag_value(args, "clock").and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let sim_s: f64 = flag_value(args, "sim").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+    // (`--actor=<JSON array of actor/v1 commands>` sent to the scene's model actors at `--actor-at=s` simulated seconds (1 by default,
+    // within `--sim`): a ragdoll, a sever, a clip)
+    let actor_cmds: Vec<serde_json::Value> = flag_value(args, "actor")
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .map(|v| match v {
+            serde_json::Value::Array(a) => a,
+            v => vec![v],
+        })
+        .unwrap_or_default();
+    let actor_at: f64 = flag_value(args, "actor-at").and_then(|s| s.parse().ok()).unwrap_or(1.0);
     // (a dig or a blast of this radius where the camera looks, after the simulated seconds, then a second of the world: what
     // it leaves in the terrain, drawn by its render tree)
     let dig_r: Option<f64> = flag_value(args, "dig").and_then(|s| s.parse().ok());
@@ -251,7 +261,15 @@ pub fn run(args: &[String]) -> ExitCode {
             w.focus = glam::DVec3::from_array(cam.eye);
             // (`--loose=share`: a blast's crater thrown as loose matter, the app's 0.1)
             w.blast_loose = flag_value(args, "loose").and_then(|s| s.parse().ok()).unwrap_or(0.0);
-            for _ in 0..(sim_s * 60.0).round() as usize {
+            let act_step = (actor_at * 60.0).round() as usize;
+            for i in 0..(sim_s * 60.0).round() as usize {
+                if i == act_step {
+                    for c in &actor_cmds {
+                        let mut c = c.clone();
+                        c["type"] = serde_json::Value::from("actor/v1");
+                        println!("  actor/v1 at {actor_at:.2} s: {c} -> {:?}", w.apply_command(tp_world::Command::ModelActor(c.clone())));
+                    }
+                }
                 w.step(FIXED_DT);
             }
             if dig_r.is_some() || blast_r.is_some() || fire_r.is_some() {

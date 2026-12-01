@@ -13,6 +13,8 @@ pub enum WorldHitTarget {
     Terrain { cx: i32, cz: i32 },
     StaticObject(ObjectId),
     DynamicBody(ObjectId),
+    /// An animated actor's part (carried: no body; picked through its voxels, `pick`).
+    ActorPart(ObjectId),
 }
 
 /// Closest raycast hit across terrain, static voxel objects, and dynamic Rapier bodies.
