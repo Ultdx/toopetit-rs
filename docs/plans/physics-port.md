@@ -87,8 +87,8 @@ modules give: 6 000 `exp`, 2 000 `pow(f, 1.5)`, 2 000 `atan2`, 4 000 `cbrt`, the
 | `exp` | the same on all 6 000 | 541 differ | `tp_math::js_exp` = `libm::exp` (test passes today) |
 | `atan2` | the same on all 2 000 | 365 differ | `tp_math::js_atan2` = `libm::atan2` (passes) |
 | `tan` | the same on all 901 | 38 differ | `tp_math::js_tan` = `libm::tan` (passes) |
-| `cbrt` | **367 of 4 000 differ** | 1 194 differ | port fdlibm 5.3's `s_cbrt.c` as `js_cbrt` (ignored test) |
-| `pow` | **104 of 2 000 differ** (first: `pow(0.3143351078033447, 1.5)`) | 191 differ | port fdlibm 5.3's `e_pow.c` as `js_pow` (ignored test) |
+| `cbrt` | **367 of 4 000 differ** | 1 194 differ | `js_cbrt`: port fdlibm 5.3's `s_cbrt.c`, which V8's `base/ieee754.cc` is expected to keep (ignored test: the golden is the acceptance) |
+| `pow` | **104 of 2 000 differ** (first: `pow(0.3143351078033447, 1.5)`) | 191 differ | `js_pow`: likewise fdlibm 5.3's `e_pow.c`, expected to be V8's (ignored test) |
 
 Then every call in the five modules uses them (today: `crash.rs:17` `.cbrt()`, `granular.rs:79` `.tan()`, `granular.rs:444` and
 `fracture.rs:844` f32 `.cbrt()`, `soft.rs:136` `.exp()`). Small, no behaviour change beyond the last bit; no gate moves.
@@ -326,14 +326,14 @@ Result: 5 passed, 8 failed.
 - `tools/tp-bench/src/crash.rs`: steps 5 and 8.
 - `crates/tp-math`: step 1.
 
-**Step 0: golden and ignored tests.** Done in this session:
+**Step 0: golden and ignored tests.** Done on this branch:
 - `tools/oracle/dump_crash.mjs`
 - `crates/tp-physics/tests/data/crash/crash-golden.json`
 - `crates/tp-physics/tests/crash_oracle.rs`
 
 **Step 1: scalars and V8 math** (small; the math is the plan's step 0).
 - `tp-math`:
-  - Add `js_cbrt`, `js_exp`, `js_atan2` and `js_pow`. V8 is believed to implement all four in `base/ieee754.cc` as fdlibm ports; confirm each against V8's source before porting (this is recall, not checked). The 300 samples of each in the golden are the acceptance check.
+  - Add `js_cbrt`, `js_exp`, `js_atan2` and `js_pow`. V8 is believed to implement all four in `base/ieee754.cc` as fdlibm ports; confirm each against V8's source before porting (this is recall, not checked). The 300 samples of each in the golden are the acceptance check. (Done by the plan's step 0: `js_exp` and `js_atan2` are `libm`'s, checked; `js_cbrt` and `js_pow` fdlibm ports.)
   - Move `js_round` from `crates/tp-scene/src/models/gltf.rs:45` to `tp_math`, keeping a re-export at the old path.
 - `crash.rs`:
   - Add `pub struct DentSize { depth, radius, zone }` and `dent_size(energy, mass)`.
@@ -432,7 +432,7 @@ All of them come from direct calls of the free functions, and its world run asse
 ### 6. Open questions
 
 1. **The tick budget** (`share`, `room()`). The oracle sizes its jobs by the wall time the step left (`voxel-world.ts:3647-3648`). That conflicts with invariant 10 (identical local and server steps) and with reproducible goldens. Proposal: a count budget only (`share = 1`), recorded as a deliberate divergence. Yohan's call.
-2. **V8's `Math.pow`, `cbrt`, `exp` and `atan2`.** Confirm against V8's source (`base/ieee754.cc`) that each is an fdlibm port before writing its `js_` twin; the claim is from memory. The 300 samples of each in the golden check whichever port is written.
+2. **V8's `Math.pow`, `cbrt`, `exp` and `atan2`.** Confirm against V8's source (`base/ieee754.cc`) that each is an fdlibm port before writing its `js_` twin; the claim is from memory. The 300 samples of each in the golden check whichever port is written. Step 0's golden (`js-math.bin`) already shows `libm`'s `exp` and `atan2` to be V8's on its sample, its `cbrt` and `pow` not.
 3. **The prefab builder.** Whether the port builds `test-crash`'s `car-body` (a CSG `voxel-object` prefab) as the oracle does is unverified; it decides step 12.
 4. **Colliders of a dented rigid body.** The port has no rebuild path; it is needed by step 5 and by the oracle's `goOn` (its contacts return once the new boxes are out of the obstacle).
 5. **The contact point and `other`** come from the vehicles session (`blow`). Until they land, step 5 can only fix the sign (B2), not the point (B3).
@@ -754,8 +754,7 @@ cell (`mark_written` for each): **the columns as generated and after the dig are
 ### 6. Port plan for the granular matter
 
 Smallest first; each step lands with its golden test un-ignored. The tests' `ignore` reasons say "granular step N" with these numbers
-(local to this module: the physics plan's own "step 0", JS math in `js_math_oracle.rs`, comes before step 1; renumber both together
-when the plan document is assembled).
+(the plan's step 0, the JS math, comes before step 1).
 
 What the benches assert: `tp-bench load` prints its gate (rhythm ≥ 0.99, p99 ≤ 12 ms) as PASS or WARN and always exits with success
 (load.rs:209, 222-231); `tp-bench collapse` prints p99 ≤ 12 ms and max ≤ 25 ms as PASS or WARN, and fails only if the tower lost no
@@ -847,7 +846,7 @@ Oracle: `C:\Development\Projects\test-voxel-engine` at 5accab5 (`src/engine/phys
 (`crates/tp-physics/src/fracture.rs`, its callers in `crates/tp-world/src/world.rs`). Paths below are relative to each repository's
 root; `fracture.ts:N` is the oracle's, `fracture.rs:N` the port's.
 
-Written in this session (nothing else changed):
+Written on this branch (nothing else changed):
 
 - `tools/oracle/dump_fracture.mjs`: the golden's script. It runs from the worktree root (`node tools/oracle/dump_fracture.mjs`) and
   takes about 4 s. It writes `crates/tp-physics/tests/data/fracture/fracture-golden.json` (513 KB). Two runs gave byte-identical files.
@@ -1057,15 +1056,14 @@ The port does all of this at once in `explode` (world.rs:1838–1945):
 
 ### 2. Bugs in the port (wrong behaviour, demonstrated)
 
-Golden numbers come from `cargo test --release -p tp-physics --test fracture_oracle -- --ignored`. The "evidence script" is
-`C:UsersyohanAppDataLocalTempclaude$14f149cebb05504d7ac8d-615a-4ba1-81bc-e8b4bbeba6cascratchpadevidence.mjs` (a scratch file, not kept: the golden
-reproduces every number it gave). It runs the port's whole-brick rule (fracture.rs:434–476) through the oracle's exported functions and compares it with
-the oracle's per-cell rule.
+Golden numbers come from `cargo test --release -p tp-physics --test fracture_oracle -- --ignored`. During the review a scratch
+check (not kept) ran the port's whole-brick rule (fracture.rs:434–476) through the oracle's exported functions against the oracle's
+per-cell rule; the golden's pieces show every number it gave.
 
 | # | Bug | Evidence | Planned fix |
 | --- | --- | --- | --- |
-| B1 | **A brick that straddles the crater's core.** The port gives each corner within `core` to CORE (fracture.rs:443–447), so the brick is split cell by cell along the core's sphere. The oracle gives a brick to CORE only when all 8 corners lie in the core (fracture.ts:583–587). Otherwise its corners are tested by seed alone (:588–601), and if all 8 share a seed the brick, core cells included, goes **whole** to that seed's piece. | Golden `warm-wall-seed-1`: CORE 31 688 cells against 28 193, and piece 1 7 871 against 11 366 (3 495 cells moved); `warm-wall-seed-max` moves the same 3 495 cells, to its piece 13. The evidence script finds exactly 1 such brick with 3 495 core cells. `world-blast-concrete`: CORE 32 796 against 31 759 (3 bricks, 1 037 cells, split between pieces 13 and 4738). `world-blast-brick`: 19 056 against 18 638 (1 brick, 418 cells). `core_parts` then differs too (5 problems). | Step 3: CORE only when all 8 corners are inside; the corner loop ignores the core; a cell goes to CORE only after its `far2` test. |
-| B2 | **The rough edge's whole-brick shortcut.** The port tests each corner against its own edge factor (fracture.rs:448–462) and then takes the whole brick. The edge factor varies inside the brick, so cells between the corners can lie beyond their own reach; the port's own cell rule (:550–562) would leave them. The oracle needs all 8 corners within `RS[s]·lo`, where `lo` is the least factor of the brick's lattice corners (fracture.ts:561–577, :597). That makes its shortcut exact. | Golden `slab-95-rough` and `slab-95-rough-split`: piece 5 has 73 466 cells against 73 351, one brick of what stays differs, and 577 653 cells are removed against 577 538. The evidence script finds 1 brick that the port takes whole, 115 of whose cells fail the per-cell rule. | Step 3: compute `lo` and `hi` per brick as the oracle does; skip a brick beyond `reach·hi` (:640–647). |
+| B1 | **A brick that straddles the crater's core.** The port gives each corner within `core` to CORE (fracture.rs:443–447), so the brick is split cell by cell along the core's sphere. The oracle gives a brick to CORE only when all 8 corners lie in the core (fracture.ts:583–587). Otherwise its corners are tested by seed alone (:588–601), and if all 8 share a seed the brick, core cells included, goes **whole** to that seed's piece. | Golden `warm-wall-seed-1`: CORE 31 688 cells against 28 193, and piece 1 7 871 against 11 366 (3 495 cells moved); `warm-wall-seed-max` moves the same 3 495 cells, to its piece 13. The difference is exactly 1 such brick, its 3 495 core cells. `world-blast-concrete`: CORE 32 796 against 31 759 (3 bricks, 1 037 cells, split between pieces 13 and 4738). `world-blast-brick`: 19 056 against 18 638 (1 brick, 418 cells). `core_parts` then differs too (5 problems). | Step 3: CORE only when all 8 corners are inside; the corner loop ignores the core; a cell goes to CORE only after its `far2` test. |
+| B2 | **The rough edge's whole-brick shortcut.** The port tests each corner against its own edge factor (fracture.rs:448–462) and then takes the whole brick. The edge factor varies inside the brick, so cells between the corners can lie beyond their own reach; the port's own cell rule (:550–562) would leave them. The oracle needs all 8 corners within `RS[s]·lo`, where `lo` is the least factor of the brick's lattice corners (fracture.ts:561–577, :597). That makes its shortcut exact. | Golden `slab-95-rough` and `slab-95-rough-split`: piece 5 has 73 466 cells against 73 351, one brick of what stays differs, and 577 653 cells are removed against 577 538. The difference is 1 brick that the port takes whole, 115 of whose cells fail the per-cell rule. | Step 3: compute `lo` and `hi` per brick as the oracle does; skip a brick beyond `reach·hi` (:640–647). |
 | B3 | **`coarse` with a mask (or a finite reach).** The port honours `coarse` whenever it is set (fracture.rs:421–432), adding the core. The oracle's `coarse` counts only with an infinite reach and no mask (fracture.ts:529). The port's structure wave sets `coarse: true` with its mask (world.rs:2034–2035). Its pieces' edges therefore fall in 16-voxel steps, each brick going to the seed nearest its centre, where the oracle cuts cell by cell along the Voronoi faces. | Golden `mask-brick-coarse` (the port's wave plan run through the oracle's job): all 9 pieces differ, from 16 384 against 16 663 to 8 192 against 9 768. | Step 3 (`coarse` only as the oracle's), step 8 (the wave's plan as the oracle's). |
 | B4 | **Island seeds.** The port pushes one cell per brick taken whole (its origin, `(bx0, by0, bz0)`, fracture.rs:489–491, :509–511) and the centre of each brick taken in part (:586–588). `detached_islands` and `shave_volume` read these as removed cells and look at their face neighbours (islands.rs:169–183). The oracle gives every cell that leaves beside a cell that stays, inside each brick (fracture.ts:745–762) and across brick faces (`faceSeeds` :837–872). | Golden (distinct cells): the port gives 47 seeds against 8 185 (`warm-wall-seed-1`), 111 against 10 536 (`slab-95`), 2 against 512 (`pier`), and so on: all 14 cases with a finite reach or a mask differ. **Pier cut across its width:** from the oracle's seeds `detached_islands` finds the 5 031 cells above the cut; from the port's it finds none, so the pier's top stays standing in the air. | Step 4: in-brick marks and `faceSeeds`. The islands search's 8 192-cell cap (`world.rs:2072`) is a separate issue for the islands session: an island larger than that is never detached. |
 | B5 | **No matter gate at a blast.** `explode` fractures every object whose box lies within `1.45 r` (world.rs:1785–1838), whatever its matter (steel, wood, glass), a vehicle's chassis (an object of the world, world.rs:805) and a fragment of an earlier blast (`fragment = true`, world.rs:1917) included. Actors' parts, soft bodies and decor were not checked in the port. The oracle breaks only an object whose matter near the blast (or main matter) has a `fracture` spec, and refuses the others listed in 1.4 (vw:5996–6016, :3496–3502). Glass and wood have none (golden `matters`: `fracture: null`). | Lines on both sides. The port's own `explosion_fractures_brick_wall…` test (world.rs:2788) only covers brick. | Step 8: the `fractureBody` gates and `FractureSpec` lookup (`main_matter_of`, `matter_near`). |
@@ -1801,8 +1799,8 @@ path. Crash B10 waits for the prints session's `Cells` and `ImprintGround` (`imp
   from the blast's `apply_command` into ticks; the report counts 0 pieces at the blast: count from the world's stats instead),
   structure 7 (waves 5 to 15 ticks apart, each a fracture), fracture 7 (bodies ≤ 4 a blast, flyers ≥ 4 096 cells, lumps as grains:
   grain steps every tick), granular 7 (crater lips crumbling). Changes of counts are expected and are not failures; the max is.
-- **`load`** (`load.rs`): 16 or 32 walkers, 4 or 8 vehicles circling, diggers removing 14 cm spheres every 15 steps, periodic
-  explosions; warns below rhythm 0.99 or past p99 12 ms, always exits 0 (last: half 19.7–25×, full 16–19.5×, p99 1.0–2.1 ms). Moved by
+- **`load`** (`load.rs`): 16 or 32 walkers, 4 or 8 vehicles circling, diggers removing 14 cm spheres every 15 steps, a builder
+  adding brick boxes every 30 (no explosion); warns below rhythm 0.99 or past p99 12 ms, always exits 0 (last: half 19.7–25×, full 16–19.5×, p99 1.0–2.1 ms). Moved by
   crash 5 (a dent over several ticks instead of one synchronous crush) and, most, granular 7 (every dig's cells collected and checked,
   the grass lips crumbling, prints and ruts writing soil into the list).
 - **`water`**: sand slumping into a channel reaches the water through `mark_written` (granular 7), as digs do; no bound should move.
@@ -1834,9 +1832,9 @@ path. Crash B10 waits for the prints session's `Cells` and `ImprintGround` (`imp
 | --- | --- | --- | --- |
 | `dump_js_math.mjs` | `tp-math/tests/data/js-math.bin` (262 KB) | `tp-math/tests/js_math_oracle.rs` | 4 pass (`libm`'s exp, atan2, tan; the golden's size), 2 ignored fail (cbrt, pow) |
 | `dump_soft.mjs` | `tp-world/tests/data/soft/soft-golden.json` (507 KB) | `tp-world/tests/soft_oracle.rs` | 6 fail (lattice 18 against 100 nodes, no carrier body, …) |
-| `dump_crash.mjs` | `tp-physics/tests/data/crash/crash-golden.json` (313 KB) | `tp-physics/tests/crash_oracle.rs` | 1 live (the recipes); of 12 ignored, 4 pass on the golden's shape, 8 fail: first `dents: straight: 851840 cells after (oracle) against 884736 (port, 0 moved)` |
-| `dump_granular.mjs`, `dump_granular_terrain.mjs` | `tp-physics/tests/data/granular/granular-golden.json` (443 KB), `tp-world/tests/data/granular/granular-terrain-golden.json` (167 KB) | `tp-physics/tests/granular_oracle.rs`, `tp-world/tests/granular_oracle.rs` | 1 live (the tables); of 10 ignored, 3 pass on shape, 7 fail: first `single_sand_checks: step1-pass0: changed [] against [[32, 9, 32, 18, 0], [33, 8, 32, 0, 18]]`; tp-world: `sand-pit: at rest, column (0, 0): 7 bricks differ` |
-| `dump_fracture.mjs` | `tp-physics/tests/data/fracture/fracture-golden.json` (493 KB) | `tp-physics/tests/fracture_oracle.rs` | 1 live (the seeds of 21 plans, to the bit); of 7 ignored, 2 pass on shape, 5 fail: first `pieces: warm-wall-seed-1: piece -2 has 31688 cells against 28193` |
-| `dump_structure.mjs` | `tp-physics/tests/data/structure/structure-golden.json` (1.3 MB) | `tp-physics/tests/structure_oracle.rs` | 3 live (lattices set by hand, calibrations, `test-city` volumes); 6 ignored fail: first `cases_solve: wall-intact: the load of cell 102 one ULP off` (cell 3's mass 22.294600000000003 against 22.2946) |
+| `dump_crash.mjs` | `tp-physics/tests/data/crash/crash-golden.json` (320 KB) | `tp-physics/tests/crash_oracle.rs` | 1 live (the recipes); of 12 ignored, 4 pass on the golden's shape, 8 fail: first `dents: straight: 851840 cells after (oracle) against 884736 (port, 0 moved)` |
+| `dump_granular.mjs`, `dump_granular_terrain.mjs` | `tp-physics/tests/data/granular/granular-golden.json` (475 KB), `tp-world/tests/data/granular/granular-terrain-golden.json` (168 KB) | `tp-physics/tests/granular_oracle.rs`, `tp-world/tests/granular_oracle.rs` | 1 live (the tables); of 10 ignored, 3 pass on shape, 7 fail: first `single_sand_checks: step1-pass0: changed [] against [[32, 9, 32, 18, 0], [33, 8, 32, 0, 18]]`; tp-world: `sand-pit: at rest, column (0, 0): 7 bricks differ` |
+| `dump_fracture.mjs` | `tp-physics/tests/data/fracture/fracture-golden.json` (526 KB) | `tp-physics/tests/fracture_oracle.rs` | 1 live (the seeds of 21 plans, to the bit); of 7 ignored, 2 pass on shape, 5 fail: first `pieces: warm-wall-seed-1: piece -2 has 31688 cells against 28193` |
+| `dump_structure.mjs` | `tp-physics/tests/data/structure/structure-golden.json` (1.33 MB) | `tp-physics/tests/structure_oracle.rs` | 3 live (lattices set by hand, calibrations, `test-city` volumes); 6 ignored fail: first `cases_solve: wall-intact: the load of cell 102 one ULP off` (cell 3's mass 22.294600000000003 against 22.2946) |
 
 Every script was run twice with byte-identical output; the oracle's `git status` stayed empty.

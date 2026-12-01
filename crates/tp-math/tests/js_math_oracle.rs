@@ -1,9 +1,10 @@
 //! V8's `Math.exp`, `Math.pow`, `Math.atan2`, `Math.cbrt` and `Math.tan` over the arguments the physics modules give them
 //! (`tools/oracle/dump_js_math.mjs`, `tests/data/js-math.bin`), against the `libm` crate and Rust's own (the platform's library).
 //! Invariant #14 asks each computed as V8 does; `tp_math` has `js_sin` and `js_cos` only. On this sample `libm`'s `exp`, `atan2` and
-//! `tan` are V8's to the bit (Rust's own differ: printed), its `cbrt` and `pow` are not (fdlibm 5.3's `s_cbrt.c` and `e_pow.c`, which
-//! V8 keeps in `base/ieee754.cc`, against musl's): those two are ignored until step 0 of `docs/plans/physics-port.md` ports them into
-//! `tp_math` as `js_sin` was (`js_cbrt`, `js_pow`); then every test here calls `tp_math::js_<f>`.
+//! `tan` are V8's to the bit (Rust's own differ: printed), its `cbrt` and `pow` are not (`libm`'s are musl's; V8's are expected to be
+//! fdlibm 5.3's `s_cbrt.c` and `e_pow.c`, kept in its `base/ieee754.cc`: this golden is the acceptance test). Those two are ignored
+//! until step 0 of `docs/plans/physics-port.md` ports them into `tp_math` as `js_sin` was (`js_cbrt`, `js_pow`); then every test here
+//! calls `tp_math::js_<f>`.
 
 fn golden() -> Vec<f64> {
     include_bytes!("data/js-math.bin").chunks(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()
