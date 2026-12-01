@@ -14,6 +14,7 @@ pub mod granular;
 pub mod held_off;
 pub mod imprint;
 pub mod islands;
+pub mod parts;
 pub mod joint_drive;
 pub mod kinematics;
 pub mod rapier_world;

@@ -93,6 +93,9 @@ pub struct VoxelObject {
     /// pose it is stamped at in the terrain's render tree, its revision when made (intact while it is the same).
     pub scatter: Option<ScatterMark>,
     pub footprint: Option<crate::supports::Footing>,
+    /// The cells removed since the island pass last looked at it (`o.removed`), in the order they went: the seeds of its search and,
+    /// when it falls, its hinge (`cut_resting.rs`).
+    pub removed: Vec<glam::IVec3>,
     pub structure: Option<StructureNet>,
     pub soft: Option<SoftBody>,
     pub lights: Vec<ObjectLight>,
@@ -129,6 +132,7 @@ impl VoxelObject {
             rests_on: None,
             scatter: None,
             footprint: None,
+            removed: Vec::new(),
             structure: None,
             soft: None,
             lights: Vec::new(),

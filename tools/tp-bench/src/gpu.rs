@@ -601,12 +601,24 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// The world's scattered objects that changed, as the app draws them (`sync_world_to_renderer`): at its first change one is taken
-/// out of the terrain's tree (`TreeLod.unstamp`) and drawn as an object; its bricks made again a few milliseconds a frame. The
-/// scene's own objects are left to the renderer's copy, as before.
+/// The world's scattered objects that changed and the pieces cut off anything, as the app draws them (`sync_world_to_renderer`): at
+/// its first change a scattered object is taken out of the terrain's tree (`TreeLod.unstamp`) and drawn as an object; its bricks made
+/// again a few milliseconds a frame. The scene's own objects are left to the renderer's copy, as before.
 pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, eye: [f64; 3], synced: &mut rustc_hash::FxHashMap<tp_physics::ObjectId, u64>) {
     for (oid, obj) in &world.objects {
-        let Some(s) = obj.scatter else { continue };
+        let Some(s) = obj.scatter else {
+            // (a piece cut off: a stump left standing, a part that falls)
+            if obj.fragment {
+                let (pos, rot) = (obj.position.to_array(), [obj.rotation.x, obj.rotation.y, obj.rotation.z, obj.rotation.w]);
+                if synced.get(&oid) != Some(&obj.revision) {
+                    renderer.upsert_object_volume(obj.name.clone(), (*obj.volume).clone(), pos, rot, None);
+                    synced.insert(oid, obj.revision);
+                } else if !matches!(obj.mode, tp_world::Mode::Static) {
+                    renderer.sync_object_pose(&obj.name, pos, rot);
+                }
+            }
+            continue;
+        };
         if s.intact(obj) {
             continue;
         }

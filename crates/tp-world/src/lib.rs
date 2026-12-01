@@ -11,6 +11,7 @@ mod column_copy;
 #[cfg(not(target_arch = "wasm32"))]
 mod column_pool;
 pub mod commands;
+pub mod cut_resting;
 mod fire_world;
 pub mod loose;
 mod scattered;

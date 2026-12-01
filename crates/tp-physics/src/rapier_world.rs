@@ -447,6 +447,13 @@ impl PhysicsEngine {
         ))
     }
 
+    /// A body's angular damping (1/s), its velocity untouched (`setAngularDamping`).
+    pub fn set_angular_damping(&mut self, handle: RigidBodyHandle, damping: f32) {
+        if let Some(rb) = self.bodies.get_mut(handle) {
+            rb.set_angular_damping(damping);
+        }
+    }
+
     /// Apply a world-space impulse at world-space `point`, optionally capping rim spin.
     pub fn apply_impulse_at_point(&mut self, handle: RigidBodyHandle, point: DVec3, impulse: DVec3) {
         let local_pt = self.origin.world_to_rapier(point);

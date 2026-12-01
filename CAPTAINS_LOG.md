@@ -117,8 +117,10 @@ blades, lightning, the wakes and hulls, outlines and painting)
 - **Scattered objects are world objects since Session 13** (made and dropped with their columns, resting on the terrain, the oracle's
   ids, poses and bricks); ~~an edited one drawn as an object and unstamped from the terrain's tree~~ **since Session 13, Suite 2**
   (`TreeLod.unstamp`, on the CPU); ~~the bush of `e-thicket-01`~~ (the lattice hash, fixed in Suite 2: every tree's crown).
-  Left: a cut one split into what stands and what falls (its crown stays in the air), felling (`abattage`), decor's rules, the
-  oracle's wait for the object's own tree before taking it out (`unstampWhole`).
+  ~~A cut one split into what stands and what falls~~ and ~~felling~~ **since Session 13, Suite 3** (`cut_resting.rs`, the oracle's
+  cut to the cell and its tip to the bit; a felled tree's boxes and damping). Left: the blade's way (`fallWay`: the port has no axe),
+  sand and soil parts as grains and clods, decor's rules, the oracle's wait for the object's own tree before taking it out
+  (`unstampWhole`), a heavy object's wait for its boxes (built in the pass, `releaseSoon`).
 - **Regional objects built whole at load** (no lazy `RegionalVolume`): `big-city` ~95 s, `test-castle` 25.8 s; their fracture
   read by workers not ported.
 - **Model actors**: `actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face), seats and
@@ -1185,3 +1187,35 @@ frames: 0.5 and 12 m hold 365k of 393k rows (93 %), 0.75 and 10 m 272k (69 %), t
 **Verification Gate:** `cargo test --workspace --release` **114/114**, `cargo check --all-targets` 0 warnings; `tp-bench shaders`
 56/56, `gen-parity` PASS, the GPU scenes PASS, `crash` and `water` PASS. `collapse` and `load` warned with the CPU at 100 % from other
 builds (p99 76 and 30/53 ms against 1 to 4 calm); they run the world only, which this branch does not change: to run again calm.
+
+### Session 13, Suite 3 — 01/12/2026 : A Cut Resting Object Splits as the Oracle's, and a Felled Tree Falls
+
+**A resting object cut (`splitDisconnected` on a static object with `restsOn`, `anchorsOf`, `splitResting`, `takeParts`,
+`standingPiece`, `release`, `tip`):** `tp-world/src/cut_resting.rs`, its search part of brick by part of brick in
+`tp-physics/src/parts.rs` (`brickParts`, `volumeParts`, `PartSearch`, `partCells`, `partCount`, `partPiece`, line for line: the
+order of the seeds, the turns of 16 parts and the joins decide which side is left open). A Dig in the port never looked for islands
+at all, and the explosions' and the fire's searches held every cell of an object's bottom row (`y <= 0`), at most 8,192 cells an
+island: a tree's crown of 1.4 million cells could never fall. Now an object's removed cells (`VoxelObject::removed`, noted by
+`ModifyVolume`, `explode` and the fire for a static object resting on a support, not a bearing structure) are searched once a step:
+- one side left open: the parts cut off that stand on an anchor (the footprint's held cells) become static pieces moved by bricks,
+  the others fall (by bricks past 4,096 cells), and when no anchor is left outside them the object itself falls;
+- every side closed: the islands with no anchor fall; when the largest outweighs the rest, the object falls and what still stands
+  becomes a static piece;
+- the object released (`release_cut`: out of its column if it was scattered, felled) tips about its hinge (the cells removed) toward
+  its foot's centre, 0.4 rad/s.
+
+Golden `tools/oracle/dump_felling.mjs` (`dunes`: a tree's trunk cut through, the same trunk notched, a rock sliced across, a rock's
+corner cut off): **the same cells removed, the same objects standing and falling, the same pieces to the cell (a stump of 24,476
+cells by bricks, a rock's lower half of 38,694 by cells, a corner of 3,868 falling), and the tip's velocities to the bit.**
+
+**Felling, its contacts (`abattage`):** dropped as it was, the tree landed on its crown and ended standing on its head, trunk in the
+air (the oracle's own note on `FELLED_LYING`). Now a felled body's boxes per chunk of 64³ under the oracle's bound for a body cut free
+(`budgetOf`, `bounded`: 8 a chunk, 256 over all), its crown's boxes whole and airy (sensors, no contact points: `airyBox`, already
+ported), and its spin damped at 4 per second once its upright axis falls under 0.7 (`damp_felled`). Seen (`tp-bench gpu --scenes=dunes
+--eye=-9.56,3.0,13.5 --yaw=0 --pitch=-0.392 --sim=1 --dig=0.3 --digs=6 --frames=420`): the tree tips over its stump, falls toward the
+cut side and lies on the sand, branches spread, its stump standing. `tp-bench gpu` draws the pieces cut off (`sync_scattered`).
+Not ported: the blade's way (`fallWay`, the port has no axe; the fall goes from the cut toward the foot's centre), a sand or soil
+part made grains or clods, a heavy body's wait for its boxes (built in the pass: to measure on a big felled tree in `tp-app`).
+With Session 15's follow-up under it (`main` fast-forwarded to `4c729c2`): `cargo test --workspace --release` **115/115**; gates PASS
+(`load` half 24.3×, full 19.5×, p99 1.2 and 1.4 ms; `collapse` p99 3.8 ms; `crash`, `water`, `gen-parity` 0/37/46/41/11 cells, GPU),
+other sessions compiling meanwhile.
