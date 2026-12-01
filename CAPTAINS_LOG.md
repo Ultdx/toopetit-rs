@@ -126,18 +126,24 @@ blades, lightning, the wakes and hulls, outlines and painting)
 - **Model actors**: `actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face), seats and
   `swap`, fades between clips, the far actors posed one step in four, a model actor's ragdoll and cuts; tools and rays do not
   hit their parts (no body: the oracle picks through each object's voxels). The game's walkers stand until it moves them.
-- **Floating bodies float since Session 10** (`float_points`, `water_level_at`, the oracle's waves). Left: the water of pockets
-  under the rock and the oracle's basins in `water_level_at` (a body in a flooded cave or a basin lake does not float there).
-- **Water**: lakes as filled columns, not the oracle's basins (implicit volume, outlets, overflow); the GPU particle water
-  (PBF) and the volume model (`FlowLayer`) not ported. Its step and its edits are the oracle's since Session 14; left: its columns
-  counted from the world's origin, the oracle's from the terrain's (0.75 of a cell apart on `test-river`), infiltration (`soak`)
-  never applied, an edit's box its written columns (the oracle's: the command's point and radius).
+- **Floating bodies float since Session 10** (`float_points`, `water_level_at`, the oracle's waves). ~~Left: the water of pockets
+  under the rock and the oracle's basins in `water_level_at`~~: **both since Session 16** (a body in a flooded cave or a basin lake
+  floats there).
+- **Water**: ~~lakes as filled columns, not the oracle's basins (implicit volume, outlets, overflow)~~ **the oracle's basins and
+  pockets since Session 16**; the GPU particle water (PBF) and the volume model (`FlowLayer`) not ported. Its step and its edits are
+  the oracle's since Session 14; ~~its columns counted from the world's origin, infiltration (`soak`) never applied, an edit's box
+  its written columns~~ **the oracle's since Session 16**. Left (Session 16): the water set up at load, not at the first step; the
+  terrain's written columns still read again besides the commands' boxes; a column that left and came back not probed again for
+  caves; the eye under a basin's or a cave's water (`levelOver`) not drawn as under the water; the oracle's lava set as rock
+  (`setLava`); a fed lake drawn beige and flat where the oracle's reads bluish and mottled (`test-lakes`' first lake; its second,
+  unfed, the same in both).
 - **The world's weather**: ~~still a preset model~~ **`weather.ts` since Session 18**: its events by `weather/v1`, `tp-app`'s
   presets as the oracle's panel sends them (a storm douses a fire), the rain into the water once a second, a ground strike the
   oracle's explosion there; golden `dump_weather.mjs`, to the bit. Left: **lying snow as matter** (`stepSnow`, `snowBricks`,
   `mergeSnow`, `fitUp`; the depth shared with the column threads' jobs; the render tree's `TreeLod.setSnow`, in `tree_lod.rs`; the
   generators' `lying`, CPU and GPU, never compared with the oracle's: only drawn as a cover today); a strike's crater without the
-  oracle's `energy` (matter harder than it stays) nor `settle`; the rain into basins (none in the port yet).
+  oracle's `energy` (matter harder than it stays) nor `settle`; ~~the rain into basins (none in the port yet)~~ (`rain_on` raises
+  them by their area since Session 16).
 - **Columns**: shallow columns for vehicles (`SHALLOW_FAR`), unloading 4 s outside the focus' square (the port: only past the
   2,048 cap), craters carved by bricks in worker threads; grains, prints and furrows over a column's top still clipped.
 - **The walker against static objects**: 7 cm from the oracle's (test-models' walker into the statue).
@@ -1302,3 +1308,64 @@ simulates.
 `tp-bench load`, `collapse`, `crash`, `water` PASS, `gen-parity` PASS, `gpu --scenes=caves,test-landscape --frames=16` PASS (other
 sessions compiled at the same time: no timing read). Not checked in the `tp-app` window: the F3 storm over a burning fire, the bolts
 over their blasts.
+
+### Session 16 (branch `claude/water-basins-b106c8`) — 01/12/2026 : Lakes as Basins, Water Under the Rock, the Water in the Terrain's Frame
+
+**Asked (by the parent session, while it ports felling):** the oracle's lakes as basins (`shallow.ts`: `Basin`, `addBasin`,
+`outlet`, `overflow`, the basins' drawing), the water of pockets under the rock (`pockets.ts`), `water_level_at` reading both; and
+the rest of What Remains' water line: the columns counted from the terrain's origin, infiltration applied, an edit's box the
+command's point and radius.
+
+**Basins (`tp-physics/src/basins.rs`):** a region of columns (a bit per column, per tile), a level and a volume, its heights counted
+to 1/16 of a cell (`count`, `volumeAt`, `levelFor`); `add_basin` (the flood under the level), `outlet` (the depression up to the
+pass, the oracle's heap and its ties, the band joined to the region, the steepest descent to another basin, the sea or a hollow made
+a basin, cycles sent on), `overflow` at the start of every step (inflow, the weir 1.7 b H^1.5, or the pass's tiles woken), a basin's
+columns in the tiles' step (held at its level, what they exchange charged to its volume, flows on them charged to it or to the
+sea), `rain_on` raising basins by their area, `forget` changing their counts (not their level: the oracle's), `take_basins` for the
+page. The oracle's `Map`s whose order shows (a region's tiles: the shore's ring; the heights: `volumeAt`'s sum) kept in insertion
+order (`ordered.rs`). Golden `tools/oracle/dump_basins.mjs` (a valley down to a sea, three lakes in its hollows, the first fed, a
+fourth hollow an outlet makes a basin, a source running into the second lake through tiles, rain, a dig in its bed; 8 checkpoints):
+**regions, tiles in order, heights in order, passes, spills, outlets, hollows, awake tiles, wet columns exactly; levels within
+2e-13 cells, depths within 4e-11** (`basins_oracle.rs`; the port's tiles in sorted order sum the volumes in another order).
+
+**Pockets (`tp-physics/src/pockets.rs`):** `probe` (an edit's box, a column arrived, a column just wet), `explore` (the budget
+shared, blocked cells searched again when columns arrive), `open` (a face's key `cellKey * 4 + d` rounded as the oracle's double:
+near the origin a cell's faces are one key, as there), `fill` (Torricelli through each mouth, the balance with the column, air
+trapped), `join`, the full body. `ShallowWater::top`, `give`, `take`, `sea_column`, the columns just wet (`wetted`). Golden
+`dump_pockets.mjs` (a sea cave opened at the shore, air trapped over the level, part of it under columns not loaded; small caves
+filling whole: the full body, one joined to it; a lake draining into a cave beside it; 21 checkpoints): **every pocket's cells, first
+cell, mouths in order, faces, blocked cells, flooded, the ids given again, the lake's level the oracle's** (`pockets_oracle.rs`).
+
+**The world (`tp-world/src/water_world.rs`):** the water's columns and heights from the terrain's origin (`test-river`'s grid was
+0.75 of a cell off, its heights half a cell); a column's ground the loaded column's top at the cell's centre (`groundOf`: the
+oracle's own arithmetic, `min(63, floor((x - position) * 100))`; a cell's centre falls on a voxel's edge), the generator's height
+where none is loaded, a deep hole where it holds nothing; its infiltration (`soakAt`: `water.infiltration`, 0.3 mm/s by default,
+times its top matter's share, the strata where no column is loaded; the tiles soaked in the step, asleep every 30 steps); the sea's
+columns by its map from a point (`seaAt`), every column under the level without one; lakes as basins; an edit's box the command's
+point and radius + 0.1 (a dig, a modification, a blast: the ground read again, the tiles woken and made, caves probed); the columns
+arrived probed for caves four a step (queued before the scattered objects take the stream's arrivals); `water_level_at(x, z, y)`:
+a pocket's cell (the full body's: its top), the sea, a column over 0.05 cells, a basin over its ground. A body floats in a lake or a
+flooded cave (`float_points` passes each sample's height; the fire's water over a point too).
+Golden `dump_water_world.mjs` (`test-lakes`, no column loaded in the oracle, the water stepped alone a minute): **the generator's
+heights and the infiltration the oracle's wherever the port has no column loaded; lakes B and C exact (level, volume, columns,
+pass, spill, outlet); lake A one column short, its pass another column at the same height** (1/3 of its ground's cells are the port's
+loaded columns' tops, one voxel off the generator's height: what the oracle reads once it loads them); the water's level at 20
+points within 1 cm. Golden `dump_sea_caves.mjs` (the first part of the oracle's `grotte` bench, its 408 columns of `test-sea`
+loaded): **the same pocket, 1,721 cells, flooded by the sea, 16 mouths, 220 faces; a body's level in it the oracle's**
+(`water_caves.rs`; with the port's own preload the cave's opening, 15 m from the spawn, was not loaded: nothing to flood).
+An oracle quirk seen: its in-thread `waterLevelAt` makes a basin column's tile (`ground`), whose depth then stays as it was (the tile
+asleep), and reads it later: its game reads the worker's mirror (`WaterSurface.level`), the basin's level now, as the port does.
+
+**Drawing (`tp-render/src/basins.rs`, `shaders/basin.wgsl`):** the oracle's basin pass, a quad a tile of a basin's region at its
+level (a slot of levels per basin), its columns' bits and grounds read by the fragment, a pocket's columns not over its highest
+cell; after the sea, before the shallow water; a basin's level moving draws again the water's tiles holding its columns. The tiles'
+instances skip a basin's columns and join their levels at the corners (`basinLevel`), placed from the origin; `FALL_M` the
+oracle's 0.24 m (was 0.2). `tp-app` and `tp-bench gpu` hand the basins over. Seen against the oracle's page (`page-bench.mjs
+--view=`): `test-lakes`' three lakes where the oracle draws them, their shores cut to the voxel, the same foam ring; their surface
+reads beige where the oracle's reads whitish blue (the reflected sky: `waterColor` is the rivers' and the sea's too, not looked
+into) (`docs/reports/2026-12-01-lakes-oracle-vs-port.webp`); `test-sea`'s trench in the beach holds water as the oracle's
+(`docs/reports/2026-12-01-sea-oracle-vs-port.webp`). `test-river` and `test-sea` have no lakes (only `test-lakes`, on
+`test-river`'s relief); `test-river`'s source runs as before at its new grid. A cave's surface not looked at in a frame.
+
+**Left:** see What Remains' water line (the setup at load, the written columns read again besides the commands' boxes, a column
+come back not probed again, the eye under a basin's or a cave's water, `setLava`, the rain once a second).

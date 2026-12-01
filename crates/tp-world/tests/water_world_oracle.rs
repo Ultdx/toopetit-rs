@@ -53,6 +53,30 @@ fn test_lakes_water_is_the_oracles() {
             }
         }
     }
+    // Their infiltration (cells a second, kept as an f32): the generator's strata where no column is loaded, else the top matter.
+    let (mut soak_same, mut soak_unexplained, mut soak_all) = (0usize, 0usize, 0usize);
+    {
+        let mut g = w.water_ground();
+        for p in golden["grounds"].as_array().unwrap() {
+            let (x0, z0, side) = (p["x0"].as_i64().unwrap() as i32, p["z0"].as_i64().unwrap() as i32, p["side"].as_i64().unwrap() as i32);
+            for (k, v) in p["soak"].as_array().unwrap().iter().enumerate() {
+                let (x, z) = (x0 + k as i32 % side, z0 + k as i32 / side);
+                let (got, want) = (g.soak(x, z) as f32, v.as_f64().unwrap() as f32);
+                soak_all += 1;
+                if got == want {
+                    soak_same += 1;
+                } else {
+                    let (wx, wz) = (o[0] + (x as f64 + 0.5) * w.water.config.cell, o[2] + (z as f64 + 0.5) * w.water.config.cell);
+                    if !w.terrain.columns.contains_key(&w.terrain.col_coords(wx, wz)) {
+                        soak_unexplained += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("infiltration: {soak_same}/{soak_all} columns the oracle's, {soak_unexplained} apart where no column is loaded");
+    assert_eq!(soak_unexplained, 0, "the infiltration is the oracle's where the port has no column loaded");
+    assert!(soak_same > 0);
     println!("ground: {same}/{all} columns the oracle's, the worst {worst:.4} cells apart; {differ} not explained by a loaded column");
     assert_eq!(differ, 0, "the generator's heights are the oracle's where the port has no column loaded");
 

@@ -19,9 +19,9 @@ w.stepWater();
 const s = w.shallow, cell = s.cell;
 // (the ground of the columns around each lake's seed, 24 x 24: the water's ground, cells from the terrain's origin)
 const grounds = s.basins.map((b) => {
-  const [x0, z0] = [b.seed[0] - 12, b.seed[1] - 12], g = [];
-  for (let z = z0; z < z0 + 24; z++) for (let x = x0; x < x0 + 24; x++) g.push(s.groundAt(x, z));
-  return { x0, z0, side: 24, g };
+  const [x0, z0] = [b.seed[0] - 12, b.seed[1] - 12], g = [], soak = [];
+  for (let z = z0; z < z0 + 24; z++) for (let x = x0; x < x0 + 24; x++) g.push(s.groundAt(x, z)), soak.push(Math.fround(s.soakAt(x, z)));
+  return { x0, z0, side: 24, g, soak };
 });
 // (points: each lake's seed and around it, between the lakes, the land, the sea)
 const points = [];
