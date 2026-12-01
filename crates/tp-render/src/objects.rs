@@ -1072,6 +1072,27 @@ impl ObjectTreeEntry {
     }
 }
 
+/// The level-0 bricks of `new` that differ from `old`'s (their content now, `None` where `new` holds none): `update_volume`'s edits.
+fn brick_edits(old: &SparseVolume, new: &SparseVolume) -> Vec<(BrickKey, Option<NodeContent>)> {
+    let mut edits: Vec<(BrickKey, Option<NodeContent>)> = Vec::new();
+    for (&key, b) in &new.bricks {
+        if old.bricks.get(&key).is_none_or(|o| o.cells != b.cells) {
+            edits.push((key, Some(NodeContent::Detailed(b.cells.clone()))));
+        }
+    }
+    for (&key, &u) in &new.uniform {
+        if old.uniform.get(&key) != Some(&u) {
+            edits.push((key, Some(if u == 0 { NodeContent::Empty } else { NodeContent::Uniform(u) })));
+        }
+    }
+    for &key in old.bricks.keys().chain(old.uniform.keys()) {
+        if !new.bricks.contains_key(&key) && !new.uniform.contains_key(&key) {
+            edits.push((key, None));
+        }
+    }
+    edits
+}
+
 fn detect_emissive_light(
     vol: &SparseVolume,
     pos: [f64; 3],
@@ -1377,22 +1398,7 @@ impl SceneObjectsGpu {
         if e.dims != [vol.dims.x, vol.dims.y, vol.dims.z] || vol.solid_count == 0 {
             return false;
         }
-        let mut edits: Vec<(BrickKey, Option<NodeContent>)> = Vec::new();
-        for (&key, b) in &vol.bricks {
-            if e.volume.bricks.get(&key).is_none_or(|old| old.cells != b.cells) {
-                edits.push((key, Some(NodeContent::Detailed(b.cells.clone()))));
-            }
-        }
-        for (&key, &u) in &vol.uniform {
-            if e.volume.uniform.get(&key) != Some(&u) {
-                edits.push((key, Some(if u == 0 { NodeContent::Empty } else { NodeContent::Uniform(u) })));
-            }
-        }
-        for &key in e.volume.bricks.keys().chain(e.volume.uniform.keys()) {
-            if !vol.bricks.contains_key(&key) && !vol.uniform.contains_key(&key) {
-                edits.push((key, None));
-            }
-        }
+        let edits = brick_edits(&e.volume, vol);
         e.position = position;
         e.rotation = rotation;
         if !edits.is_empty() {
@@ -1817,6 +1823,68 @@ fn build_bvh_rec(
     bvh[o + 5] = y1 as f32;
     bvh[o + 6] = z1 as f32;
     bvh[o + 7] = if t - s == 1 { idx[s] as f32 } else { -1.0 };
+}
+
+#[cfg(test)]
+mod brick_edit_tests {
+    use super::*;
+
+    /// A level's contents, sorted: its detailed bricks, its uniform ones, its mixed ones.
+    #[allow(clippy::type_complexity)]
+    fn level(l: &ObjectLevel) -> (Vec<(BrickKey, Vec<u8>)>, Vec<(BrickKey, u8)>, Vec<BrickKey>) {
+        let mut b: Vec<(BrickKey, Vec<u8>)> = l.bricks.iter().map(|(k, c)| (*k, c.to_vec())).collect();
+        let mut u: Vec<(BrickKey, u8)> = l.uniform.iter().map(|(k, m)| (*k, *m)).collect();
+        let mut m: Vec<BrickKey> = l.mixed.iter().copied().collect();
+        b.sort_by_key(|x| x.0.0);
+        u.sort_by_key(|x| x.0.0);
+        m.sort_by_key(|x| x.0);
+        (b, u, m)
+    }
+
+    /// An object edited by the bricks that changed (`update_volume`: `brick_edits`, `edit_bricks`) holds the pyramid of the same
+    /// object built whole from its final volume (`from_volume`), level for level: cells taken, cells added in a new brick, a
+    /// uniform brick emptied, a uniform brick filled.
+    #[test]
+    fn an_object_edited_by_its_bricks_is_the_object_built_from_its_volume() {
+        let palette = Palette::new();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut v0 = SparseVolume::new(IVec3::new(100, 64, 80));
+        for z in 0..80 {
+            for x in 0..100 {
+                let h = 20 + (x * 7 + z * 3) % 13;
+                for y in 0..h {
+                    v0.set(x, y, z, if y < 8 { 2 } else { 3 });
+                }
+            }
+        }
+        v0.set_uniform(BrickKey::new(5, 3, 4), 4);
+        let mut a = ObjectTreeEntry::from_volume("a".into(), v0.clone(), [0.0; 3], DQuat::IDENTITY, None, &mut store, &palette).unwrap();
+        let mut v1 = v0.clone();
+        // (a hole dug, grains laid in a brick over the top, a uniform brick emptied, another filled)
+        for z in 30..50 {
+            for y in 10..30 {
+                for x in 40..60 {
+                    if (x - 50) * (x - 50) + (y - 20) * (y - 20) + (z - 40) * (z - 40) < 100 {
+                        v1.set(x, y, z, 0);
+                    }
+                }
+            }
+        }
+        for x in 10..14 {
+            v1.set(x, 50, 10, 5);
+        }
+        v1.set_uniform(BrickKey::new(5, 3, 4), 0);
+        v1.set_uniform(BrickKey::new(0, 3, 0), 6);
+        let edits = brick_edits(&a.volume, &v1);
+        assert!(!edits.is_empty());
+        a.edit_bricks(edits, &mut store, &palette);
+        let b = ObjectTreeEntry::from_volume("b".into(), v1, [0.0; 3], DQuat::IDENTITY, None, &mut store, &palette).unwrap();
+        assert_eq!(a.levels.len(), b.levels.len());
+        for k in 0..a.levels.len() {
+            assert_eq!(level(&a.levels[k]), level(&b.levels[k]), "level {}", k + 1);
+        }
+        assert_eq!(a.volume.solid_count, b.volume.solid_count);
+    }
 }
 
 #[cfg(test)]

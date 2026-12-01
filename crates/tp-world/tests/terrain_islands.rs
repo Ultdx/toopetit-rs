@@ -121,3 +121,24 @@ fn a_craters_island_search_is_cheap() {
     assert!(removed > 100_000);
     assert!(w.stats.islands_ms < 60.0, "{:.1} ms", w.stats.islands_ms);
 }
+
+/// An island of soil falls as a body and comes to rest on the floor of its cut, not through its own column (a fragment ignores its
+/// parent for its first ticks: a terrain island has none to ignore).
+#[test]
+fn a_block_of_soil_cut_free_falls_as_a_body_and_rests_on_the_cut() {
+    let Some(mut w) = world("test-river") else { return };
+    let fallen = w.stats.fallen;
+    let (lo, _hi) = cut_block(&mut w, -0.87, 0.55, 4);
+    w.step(FIXED_DT);
+    let body = w.objects.values().find(|o| o.name.starts_with("terrain_island_")).map(|o| o.id).expect("an island body");
+    let start = w.objects[body].world_aabb().0.y;
+    for _ in 0..180 {
+        w.step(FIXED_DT);
+    }
+    let o = w.objects.get(body).expect("still there");
+    let (blo, _) = o.world_aabb();
+    let floor = lo.y - 0.05;
+    println!("the island's bottom: {start:.3} -> {:.3} m (the cut's floor {floor:.3}), fallen {} -> {}", blo.y, fallen, w.stats.fallen);
+    assert_eq!(w.stats.fallen, fallen, "nothing fell under the world");
+    assert!(blo.y > floor - 0.06, "it went through the cut's floor: {:.3} < {:.3}", blo.y, floor);
+}

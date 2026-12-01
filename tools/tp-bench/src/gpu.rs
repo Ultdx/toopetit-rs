@@ -462,6 +462,9 @@ pub fn run(args: &[String]) -> ExitCode {
                         let d = if blast { 0.6 } else { 0.35 } * (k as f64).sqrt();
                         let to = centre + glam::DVec3::new(a.cos() * d, 0.0, a.sin() * d) - eye;
                         if let Some(h) = w.raycast(eye, to.normalize(), 300.0) {
+                            if w.stats.islands_ms > 0.0 {
+                                println!("  islands f{f}: searched in {:.2} ms, {} detached so far", w.stats.islands_ms, w.stats.islands);
+                            }
                             if blast {
                                 let r = w.apply_command(tp_world::Command::Explode { center: h.point, radius_m: r, force: 1600.0, ignite: false, seed: k as u32 });
                                 if let tp_world::CommandOutcome::Explode(r) = r {

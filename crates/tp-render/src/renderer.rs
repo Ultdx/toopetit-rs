@@ -2432,6 +2432,36 @@ mod tests {
         assert_eq!(renderer.params.clouds, GpuParams::default().clouds);
     }
 
+    /// A bullet's segment of the frame (`VoxelRenderer::bullets`, the oracle's `bulletA`/`bulletB`) is drawn as a tracer: the same
+    /// frame with one across the view differs from it without.
+    #[test]
+    fn a_bullets_tracer_is_drawn() {
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        if !oracle_scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let target = OffscreenTarget::new(&ctx.device, 320, 180);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let loaded = load_scene("lab", &FsAssetSource::new(&oracle_scenes)).expect("load scene");
+        let cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        renderer.options.post.reconstruct = false;
+        renderer.options.post.aa_mode = crate::post::AaMode::None;
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 8).expect("warm_up");
+        let frame = |r: &mut VoxelRenderer| {
+            r.render_frame(&ctx, &cam, &target.view, target.width, target.height, 1.0).expect("render_frame");
+            target.read_rgba8(&ctx).expect("read")
+        };
+        let without = frame(&mut renderer);
+        let (e, f, rt) = (DVec3::from_array(cam.eye), DVec3::from_array(cam.forward()), DVec3::from_array(cam.right()));
+        renderer.bullets = vec![[(e + f * 1.5 - rt * 0.6).to_array(), (e + f * 2.5 + rt * 0.6).to_array()]];
+        let with = frame(&mut renderer);
+        renderer.bullets.clear();
+        let changed = without.chunks_exact(4).zip(with.chunks_exact(4)).filter(|(a, b)| a != b).count();
+        println!("{changed} pixels changed by the tracer");
+        assert!(changed > 20, "the tracer is drawn: {changed} pixels changed");
+    }
+
     /// An object placed with `replace` empties the terrain under its hull in the renderer's tree too (the oracle's `treeCarves`,
     /// `GpuNodePool.prepare`): inside the dunes' cabin, 60 cm over its floor, the tree's leaf is not the dune's sand.
     #[test]
