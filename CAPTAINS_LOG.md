@@ -69,6 +69,14 @@ date: strike an item when it lands, with its session.
   atlas's free room was counted of 131,072 rows while it held 262,144 (pressure at its most from half full, the atlas filling to its
   end all the same). **Fixed** with the oracle's 393,216 rows and free room, buffers as large as the device allows. Left in
   `tree_lod.rs`: the oracle's press thresholds and its rule for hiding a parent (see Session 15).
+- **Ten issues seen playing `tp-app` on `main` `dc25a37`** (01/12, Session 28, branch `claude/play-fixes-2`): the forest's frame (the tree
+  walked whole every frame, the scatter's variants built in the frame: **fixed**, 22 → 18 ms, freezes of 375 ms gone), a dig's and
+  flight's freezes (**fixed**), a blast's ejecta (objects rebuilt whole, columns grown and made for every grain: **fixed**, 34 → 25 ms a
+  frame) and a vehicle's blast (the fracture on one thread: **174 → 51 ms**), terrain left floating (**the islands ported**), the
+  renderer's `replace` carves (**fixed**), the Shoot tool (**the oracle's bullets**), the Actor tool (`actor-spawn/v1` asked for, Erika
+  or the humanoid: **waiting for the world's port**), the panel's titles. **Open:** the fir's pads under its fronds (the oracle's own
+  look: Yohan's call), his full atlas not reproduced at a standing eye (the reach now pulled in under its pressure), the generator's
+  cap while turning (512 nodes a frame on main and here).
 
 **Whole parts not started**
 - **The exploration game (toopetitcraft)**: its rules, inventory, building, weapons, HUD and panels; the cinematics studio;
@@ -165,7 +173,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
 what falls under the world. Small pieces are rubble since Session 13 (`RUBBLE_VOXELS`), laid in the object that holds them.
 Not checked: a burning rigid object (its colliders and mass as the fire writes it). Not ported: the oracle's fragment budget
 (`fragmentBudget`, `freezeResting`), `settlePiece` (a large piece at
-rest made static matter), the knock's spin bound (`knockSpin`), terrain islands after a crater (overhangs cut off stay).
+rest made static matter), the knock's spin bound (`knockSpin`). ~~Terrain islands after a crater (overhangs cut off stay)~~: **since
+Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's clods and decor's particles not ported).
 
 **Ported in Phase 3 and never compared with the oracle** (each module compared since was a simplification of it)
 - Vehicle crashes (`crash.rs`: dent, plastic, plough, tear, berm; 367 lines against ~2,000 in the oracle), sand and grains
@@ -181,7 +190,9 @@ rest made static matter), the knock's spin bound (`knockSpin`), terrain islands 
 - `demo-load`: its first 2 simulated seconds take ~14 s of wall time (with or without Erika's walkers); a steady frame's
   step is 3 ms.
 - `test-rules` ~137 ms a step (its rule-heavy relief generated in the step); `test-landscape` 3 s simulated in 11.2 s.
-- Blasts and digs: a 2 m blast 289 ms, a 0.4 m dig 8–10 ms (the oracle spreads a crater over ticks and workers).
+- Blasts and digs: a 2 m blast 289 ms, a 0.4 m dig 8–10 ms (the oracle spreads a crater over ticks and workers). A 0.65 m blast at a
+  car 51 ms since Session 28 (its bodies' colliders 12 ms, its flying chunks 17 ms); a blast's grains landing: world steps of 10 to 22
+  ms for two seconds.
 
 **Exactness**
 - FBX branches no golden covers: a rigid mesh under a bone, texture coordinates by vertex, colours by index, Euler orders other
@@ -1809,3 +1820,70 @@ made (pose, cells, bricks, support, light) the oracle's** (`place_oracle.rs`; th
 0 warnings, `wasm32` check of the five core crates clean; `tp-bench load`, `collapse`, `crash`, `water` PASS (other sessions compiled at
 the same time: no timing read).
 
+### Session 28 (branch `claude/play-fixes-2`) — 01/12/2026 : What Yohan Saw Playing `tp-app` on `main` `dc25a37`
+
+**Asked (by Yohan, through the scenes session):** a fir up close shows its frond planes and its voxel crown pads; holes dug in
+`test-forest-core` drawn in coarse blocks (his overlay: 27.8 FPS, CPU 31.84 ms, GPU 10.71 ms, 1,118,535 nodes, the atlas full at
+393,216 bricks, P 2.00); terrain cut free left floating (a snow scene); since the recent merges ~20 FPS in the forest and a dig freezing
+it, trees slower to appear and refine while turning in `test-river`, freezes flying fast, a blast's ejecta and the blast itself slow (a
+vehicle's: 500 ms or more); the Shoot tool to fire bullets like a rifle; the Actor tool to spawn a voxel character (Erika when her files
+are there); no "Phase N" in the panel. Then from the SDK session: the renderer's side of the `replace` carves.
+
+**Which merge (items 4 to 7).** `tp-bench` built at the eight mains from `8298cdf` to `dc25a37` (each with its own shaders),
+`test-forest-core` at `tp-app`'s settings (1920 × 1009, LOD 0.75, 10 m, the frame budget), 1,200 frames, quiet machine, every main
+forward then back: `8298cdf` 19.5 / 19.7 ms a frame (its tree held at P 1.80 by the free room counted of 131,072 rows); `5f9c1ba` to
+`dc25a37` all 21.6 to 22.3 ms (the tree's step 7.7 to 8.1 ms); freezes of 307 to 397 ms on every one. At equal settings none of the
+vehicles, actors, regional objects, weather or water merges slowed the forest: the +2.3 ms is `15457e3` (the oracle's 393,216 rows let
+the tree grow; the walk costs by its nodes), the freezes older than all of them. The world's side moved at `5f9c1ba` (scattered objects
+as world objects): eight 1 m digs 1,019 → 1,262 ms, a 0.65 m blast with loose matter 506 → 842 ms (single runs, then unchanged).
+
+**Fixed (each measured on a quiet machine, A-B-A-B against `dc25a37` or this branch's own switches):**
+- **The tree's walk, a few ms a frame (`e83efda`):** the port walked its whole tree every frame (the oracle's `step(ms = 3)` resumes its
+  walk): now 3 ms a frame from the eye where it began, its wants queued for the generator (a node freed meanwhile passed over by its
+  stamp). **The scatter's tree variants and their brick normals built on threads of their own** (`warm_variants_detached`,
+  `prepare_near_cpu`): a batch needing one waited 100 to 440 ms in its frame. Forest, 1,200 frames: this branch 18.4 / 18.2 ms a frame,
+  46 / 48 ms at worst; `--walk-ms=1e9` (whole every frame) 21.3 / 21.2 ms; `--wait-variants` 19.4 / 19.2 ms, **375 / 374 ms at worst**.
+  Flying through the forest (`--fly`, 3,000 frames): `dc25a37` 17.3 ms, 338 ms at worst; this branch 15.5 ms, 38 ms. The image the
+  same.
+- **Objects drawn again by their changed bricks (`0e78309`):** grains laid on a scattered thicket (1.4 M cells, a world object) changed its
+  revision at almost every step and `tp-app` rebuilt its whole tree each time (38 rebuilds in 70 frames, 27 to 51 ms of the frame's
+  uploads): an object of the same size is now compared brick by brick and edited in place (`ObjectTrees::update_volume`, the oracle's
+  `editBricks`): 0.0 to 0.2 ms.
+- **Grains laid on the terrain (`6919aea`):** each deposit grew the columns of a box 70 cm over it (their gained layers generated 266
+  times in 2,247 deposits) and made unloaded columns on the spot (5 to 16 a step, their trees made objects): a column now grows only for a
+  cell laid over its top (the oracle's `Granular.set`), and two columns are made a step at most, the other grains waiting
+  (`deposits_waiting`). Forest, three 0.65 m blasts with `--loose=0.1`, 200 frames: `dc25a37` 34.0 / 33.7 ms a frame, 350 / 346 ms
+  at worst; this branch 25.2 / 25.4 ms, 96 / 95 ms.
+- **The fracture's bricks decided in parallel (`b8c1b67`):** a 0.65 m blast at `test-vehicles`' car spent 138 ms in `execute_fracture` on
+  one thread; now 16.5 ms, the whole blast 174 → 51 ms, the same 11 bodies and 41 flying chunks.
+- **The fine reach pulled in as the atlas strains (`8213ec6`):** the pressure relaxed the detail beyond the reach only, where with 10 m
+  a full atlas could free no row near the eye (a dig's bricks waiting, the hole coarse): the reach drawn is now divided by 1 + (P − 1).
+  LOD 0.4, 16 m: the atlas full at frame 1,440, the reach 12.3 m at P 1.3, 352,807 bricks from then on; ten digs after it applied at once.
+- **Terrain cut off by an edit falls (`4df96c0`):** the oracle's `terrainIslands` and `detachClosed`, by cells in the step (the oracle's
+  by bricks in a worker): held, a cell in its column's solid run from the bottom, under a column's base, unloaded or 3 columns beyond; a
+  piece that does not hold leaves its columns, its granular cells (snow among them) as grains, the rest rubble or a body. Tests: a block of
+  sand cut free on four sides falls, joined on one side it stays; a 0.8 m crater (516,003 cells) searched in 21 ms.
+- **The renderer's tree carved by `replace` placements (`f705d7a`):** the terrain job gets the scene's carves (`tp_scene::terrain_carves`,
+  moved from `tp-world`) and each GPU batch every node's ranges (`treeCarves`, `GpuNodePool.prepare`): the dunes' cabin, filled with sand
+  in the tree, is empty 60 cm over its floor (test).
+- **The Shoot tool fires bullets (`c8adebc`, `227bc9f`):** the oracle's gun (47 m/s, 8 a second while held, through 2 surfaces, 35 m,
+  tracers); `Command::Bullet` is its `shoot`: a 4.1 cm hole as hardness allows, a sixth thrown as spall, the body pushed. Not ported:
+  brittle cracks (`shatter`), the actors' hit events. Test: 144 cells and 24 specks in test-crash's sand.
+- **The Actor tool (`c10aabd`):** sends `actor-spawn/v1` for Erika when `models/local/erika-archer.fbx` is there, else test-models'
+  humanoid; the world does not take it yet (task C), the old ragdoll until then. **The panel's titles (`1f47718`)** without phase numbers.
+
+**Open.** (1) The fir's pads under its fronds are the oracle's own look: no rule hides crown voxels near fronds; `test-forest-core`'s
+`fine` cores (`core` 0.55) are drawn at 1 and 2 cm, full pads from 4 cm (an atlas at P 2 dropped near trees there; the reach's pull-in
+keeps them fine). Fronds alone would be a scene data change or a renderer option beyond the oracle: Yohan's call. (2) His full atlas
+(1.1 M nodes) was not reproduced at a standing eye (the forest settles at 64 % of the atlas at LOD 0.75 / 10 m, 86 % at 0.5 / 12 m): it
+needs roaming. (5) Turning in `test-river`, main and this branch both make the generator's cap of 512 nodes a frame (30,720 a second);
+1,024 doubles it for +6.5 ms a frame: left at 512. (7) While a blast's grains land, the world's steps are still 10 to 22 ms (the heaps,
+the grains' flight, the water); a blast's bodies' colliders 12 ms and flying chunks 17 ms. The islands' search runs in the step (the
+oracle's in a worker); soil's clods not ported (a body).
+
+**Tools:** `tp-bench gpu --slow=ms` (every slow frame by part: the world, the tree's step, its uploads), `--walk-ms`, `--wait-variants`,
+`--gen=n`, `--dig-from=f`, `--aim=<id>`, `--aim-tree`, `--inside=<id>`.
+
+**Verification Gate:** on `main` `309aa20`: `cargo test --workspace --release` **167/167** (new: the terrain's islands (3), the dunes' cabin
+carved in the tree, a bullet's hole), `cargo check --workspace --all-targets` 0 warnings; quiet machine (CPU 4 %): `tp-bench shaders`
+57/57, `gen-parity` PASS, the GPU scenes PASS, `crash`, `water` PASS, `load` PASS (full load p99 2.16 ms), `collapse` PASS (p99 3.17 ms).
