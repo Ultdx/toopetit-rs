@@ -1349,8 +1349,10 @@ flooded cave (`float_points` passes each sample's height; the fire's water over 
 Golden `dump_water_world.mjs` (`test-lakes`, no column loaded in the oracle, the water stepped alone a minute): **the generator's
 heights and the infiltration the oracle's wherever the port has no column loaded; lakes B and C exact (level, volume, columns,
 pass, spill, outlet); lake A one column short, its pass another column at the same height** (1/3 of its ground's cells are the port's
-loaded columns' tops, one voxel off the generator's height: what the oracle reads once it loads them); the water's level at 20
-points within 1 cm. Golden `dump_sea_caves.mjs` (the first part of the oracle's `grotte` bench, its 408 columns of `test-sea`
+loaded columns' tops, one voxel off the generator's height); the water's level at 20 points within 1 cm. With the oracle's columns
+loaded around the lakes (streamed from their points) and the same columns loaded in the port, **the ground and the infiltration of
+all 1,728 cells are the oracle's** (a lake's bed is sand where the strata say grass): lake A's difference is only which columns
+each has loaded at the setup. Golden `dump_sea_caves.mjs` (the first part of the oracle's `grotte` bench, its 408 columns of `test-sea`
 loaded): **the same pocket, 1,721 cells, flooded by the sea, 16 mouths, 220 faces; a body's level in it the oracle's**
 (`water_caves.rs`; with the port's own preload the cave's opening, 15 m from the spawn, was not loaded: nothing to flood).
 An oracle quirk seen: its in-thread `waterLevelAt` makes a basin column's tile (`ground`), whose depth then stays as it was (the tile
@@ -1361,11 +1363,16 @@ level (a slot of levels per basin), its columns' bits and grounds read by the fr
 cell; after the sea, before the shallow water; a basin's level moving draws again the water's tiles holding its columns. The tiles'
 instances skip a basin's columns and join their levels at the corners (`basinLevel`), placed from the origin; `FALL_M` the
 oracle's 0.24 m (was 0.2). `tp-app` and `tp-bench gpu` hand the basins over. Seen against the oracle's page (`page-bench.mjs
---view=`): `test-lakes`' three lakes where the oracle draws them, their shores cut to the voxel, the same foam ring; their surface
-reads beige where the oracle's reads whitish blue (the reflected sky: `waterColor` is the rivers' and the sea's too, not looked
-into) (`docs/reports/2026-12-01-lakes-oracle-vs-port.webp`); `test-sea`'s trench in the beach holds water as the oracle's
+--view=`): `test-lakes`' three lakes where the oracle draws them, their shores cut to the voxel, the same foam ring; the second lake
+(no inflow) the same in both, pale over its sand bed; **the fed first lake reads bluish and mottled in the oracle, beige and flat in
+the port, after 2 s as after 12 s: open, cause unknown** (`docs/reports/2026-12-01-lakes-oracle-vs-port.webp`: the oracle's page
+left, the port right; the first lake, the second, the valley); `test-sea`'s trench in the beach holds water as the oracle's
 (`docs/reports/2026-12-01-sea-oracle-vs-port.webp`). `test-river` and `test-sea` have no lakes (only `test-lakes`, on
 `test-river`'s relief); `test-river`'s source runs as before at its new grid. A cave's surface not looked at in a frame.
 
+The wakes and the rain's splashes see a lake at rest (`surface_m_at`: a basin's level over its region without a tile).
+Without a terrain the water's ground is a deep hole and `water_level_at` finds no water in columns (the oracle has no water layer
+there): water poured in a scene without a terrain sinks out of sight.
+
 **Left:** see What Remains' water line (the setup at load, the written columns read again besides the commands' boxes, a column
-come back not probed again, the eye under a basin's or a cave's water, `setLava`, the rain once a second).
+come back not probed again, the eye under a basin's or a cave's water, `setLava`, the rain once a second), the fed lake's colour.

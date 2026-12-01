@@ -80,6 +80,35 @@ fn test_lakes_water_is_the_oracles() {
     println!("ground: {same}/{all} columns the oracle's, the worst {worst:.4} cells apart; {differ} not explained by a loaded column");
     assert_eq!(differ, 0, "the generator's heights are the oracle's where the port has no column loaded");
 
+    // The same patches with the oracle's columns loaded around the lakes, loaded here too: a loaded column's ground and
+    // infiltration, cell by cell.
+    {
+        let mut w2 = VoxelWorld::from_loaded_scene(&loaded);
+        let cell = w2.water.config.cell;
+        let mut cells = Vec::new();
+        for p in golden["loadedGrounds"].as_array().unwrap() {
+            let (x0, z0, side) = (p["x0"].as_i64().unwrap() as i32, p["z0"].as_i64().unwrap() as i32, p["side"].as_i64().unwrap() as i32);
+            for k in 0..(side * side) as usize {
+                if p["loaded"][k].as_u64() == Some(1) {
+                    let (x, z) = (x0 + k as i32 % side, z0 + k as i32 / side);
+                    let key = w2.terrain.col_coords(o[0] + (x as f64 + 0.5) * cell, o[2] + (z as f64 + 0.5) * cell);
+                    w2.terrain.ensure_column(key.0, key.1, 0);
+                    cells.push((x, z, p["g"][k].as_f64().unwrap(), p["soak"][k].as_f64().unwrap() as f32));
+                }
+            }
+        }
+        let mut g = w2.water_ground();
+        let (mut ground_same, mut soak_same) = (0usize, 0usize);
+        for &(x, z, want, soak) in &cells {
+            ground_same += (g.ground(x, z) == want) as usize;
+            soak_same += (g.soak(x, z) as f32 == soak) as usize;
+        }
+        println!("loaded columns: ground {ground_same}/{} cells the oracle's, infiltration {soak_same}/{}", cells.len(), cells.len());
+        assert!(!cells.is_empty());
+        assert_eq!(ground_same, cells.len(), "a loaded column's ground is the oracle's");
+        assert_eq!(soak_same, cells.len(), "a loaded column's infiltration is the oracle's");
+    }
+
     // The lakes, then the water stepped alone (the oracle's `stepWater`).
     let points: Vec<(f64, f64)> = golden["points"].as_array().unwrap().iter().map(|p| (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())).collect();
     let checkpoints = golden["checkpoints"].as_array().unwrap();

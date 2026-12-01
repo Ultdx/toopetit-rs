@@ -534,13 +534,17 @@ impl ShallowWater {
         t.depth[idx] * self.config.cell
     }
 
-    /// Query water surface elevation (metres) if water is present above film at `(wx, wz)`.
+    /// Query water surface elevation (metres) if water is present above film at `(wx, wz)`; a basin's column: its basin's level
+    /// over its ground (without a tile, over the region drawn).
     #[inline]
     pub fn surface_m_at(&self, wx: f64, wz: f64) -> Option<f64> {
         let (x, z) = self.world_to_col(wx, wz);
         let tx = x.div_euclid(TILE_SIDE);
         let tz = z.div_euclid(TILE_SIDE);
-        let t = self.tiles.get(&(tx, tz))?;
+        let Some(t) = self.tiles.get(&(tx, tz)) else {
+            // (a lake at rest has no tile: its basin's level where its region is, the page's basins as drawn)
+            return self.basins.iter().find(|b| b.has(x, z)).map(|b| self.origin.y + b.level * self.config.cell);
+        };
         let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
         let b = t.basin[idx];
         if b != 0 && b != SEA {

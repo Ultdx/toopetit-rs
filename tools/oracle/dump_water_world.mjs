@@ -47,5 +47,21 @@ for (let tick = 1; tick <= marks[marks.length - 1]; tick++) {
   for (const k of [...s.tiles.keys()]) if (!before.has(k)) s.tiles.delete(k);
   checkpoints.push({ tick, basins: basins(), stats: { sea: s.stats.sea, poured: s.stats.poured, away: s.stats.away, amount: s.stats.amount }, tiles: s.tiles.size, levels });
 }
-writeFileSync(out, JSON.stringify({ scene: 'test-lakes', origin: O, cell, sea: s.sea, grounds, points, marks, checkpoints }));
+// (the same patches with the oracle's columns loaded around each lake: what its ground and infiltration read from a loaded column, per
+// cell with whether its column is loaded)
+const w2 = buildWorld(d);
+w2.stream(d.water.lakes.map((l) => [l.point[0], l.level, l.point[1]]), { all: true });
+w2.stepWater();
+const s2 = w2.shallow;
+const loadedGrounds = grounds.map(({ x0, z0, side }) => {
+  const g = [], soak = [], loaded = [];
+  for (let z = z0; z < z0 + side; z++)
+    for (let x = x0; x < x0 + side; x++) {
+      const [cx, cz] = w2.terrain.job.chunkOf(O[0] + (x + 0.5) * cell, O[2] + (z + 0.5) * cell);
+      g.push(s2.groundAt(x, z)), soak.push(Math.fround(s2.soakAt(x, z))), loaded.push(w2.terrain.loaded.has(cx + ':' + cz) ? 1 : 0);
+    }
+  return { x0, z0, side, g, soak, loaded };
+});
+writeFileSync(out, JSON.stringify({ scene: 'test-lakes', origin: O, cell, sea: s.sea, grounds, loadedGrounds, points, marks, checkpoints }));
+console.log('loaded around the lakes:', w2.terrain.loaded.size, 'columns');
 for (const c of checkpoints) console.log(c.tick, c.basins.map((b) => `#${b.id} ${(O[1] + b.level * cell).toFixed(3)}/${b.spill === null ? '-' : (O[1] + b.spill * cell).toFixed(3)} ${b.columns}c > ${b.out}`).join(' | '), '| sea', (c.stats.sea * cell ** 3).toFixed(2), 'm3', c.tiles, 'tiles');
