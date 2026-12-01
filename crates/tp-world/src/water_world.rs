@@ -310,6 +310,14 @@ impl VoxelWorld {
                 water.pockets.retry();
             }
         }
+        // (the rain on the water there is, once a second: phase 32.3, after the edits, before the flow)
+        self.rain_on_water();
+        let terrain = &self.terrain;
+        let water = &mut self.water;
+        let mut g = layer_ground(terrain, &self.palette, self.water_input.soak.as_ref(), water);
+        let mut air = |x: i32, y: i32, z: i32| {
+            terrain_air(terrain, o.x + (x as f64 + 0.5) * cell, o.y + (y as f64 + 0.5) * cell, o.z + (z as f64 + 0.5) * cell)
+        };
         water.step(dt, 512, &mut g);
         if water.pockets_on {
             water.step_pockets(dt, &mut g, &mut air);

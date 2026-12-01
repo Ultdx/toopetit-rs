@@ -1375,10 +1375,11 @@ Without a terrain the water's ground is a deep hole and `water_level_at` finds n
 there): water poured in a scene without a terrain sinks out of sight.
 
 **Left:** see What Remains' water line (the setup at load, the written columns read again besides the commands' boxes, a column
-come back not probed again, the eye under a basin's or a cave's water, `setLava`, the rain once a second), the fed lake's colour.
+come back not probed again, the eye under a basin's or a cave's water, `setLava`), the fed lake's colour. Rebased on Session 18 (the world's weather): its rain into the water once a second runs in
+the water's step after the edits and the caves' probes, before the flow, as `water-thread.ts:step` orders it, and raises the basins too.
 
-**Verification Gate:** rebased on `main` `23f99ed` (felling): `cargo test --workspace --release` **121/121**, `cargo check --workspace --all-targets` 0 warnings, `cargo
+**Verification Gate:** rebased on `main` `0ca916e` (felling, the world's weather): `cargo test --workspace --release` **127/127**, `cargo check --workspace --all-targets` 0 warnings, `cargo
 check --target wasm32-unknown-unknown -p tp-physics` clean; `tp-bench shaders` 57/57 (`basin.wgsl`), `gen-parity` PASS (the same
 0/37/46/41/11 cells), the GPU scenes PASS (`caves`, `test-landscape`; `test-lakes`, `test-river`, `test-sea` drawn), `water` PASS (its
 new lakes case: three fed lakes and a hollow, 20.9 of 24.0 m³ poured in a minute reaching the sea), `load` PASS (p99 0.97 and 1.14
-ms; after the rebase 1.19 and 1.31), `collapse` PASS (p99 3.58 ms; 4.25), `crash` PASS. Measured while other sessions compiled: PASS or FAIL only, no timing claim.
+ms; after the rebases 1.17 and 1.63), `collapse` PASS (p99 3.58 ms; 4.15), `crash` PASS. Measured while other sessions compiled: PASS or FAIL only, no timing claim.
