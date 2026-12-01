@@ -234,6 +234,37 @@ impl VoxelGenerator for BuiltGenerator {
         }
     }
 
+    fn within(&self, lo: IVec3, hi: IVec3) -> Option<Box<dyn tp_voxel::GeneratorView + '_>> {
+        match self {
+            BuiltGenerator::Geometry(g) => g.within(lo, hi),
+            BuiltGenerator::Custom(g) => g.within(lo, hi),
+            _ => None,
+        }
+    }
+
+    fn signed_distance(&self, x: f64, y: f64, z: f64) -> Option<f64> {
+        match self {
+            BuiltGenerator::Custom(g) => g.signed_distance(x, y, z),
+            _ => self.distance(x, y, z),
+        }
+    }
+
+    fn has_distance(&self) -> bool {
+        match self {
+            BuiltGenerator::Superellipsoid(_) | BuiltGenerator::Geometry(_) => true,
+            BuiltGenerator::Custom(g) => g.has_distance(),
+            _ => false,
+        }
+    }
+
+    fn block_level(&self) -> Option<u8> {
+        match self {
+            BuiltGenerator::Geometry(g) => g.block_level,
+            BuiltGenerator::Custom(g) => g.block_level(),
+            _ => None,
+        }
+    }
+
     #[inline]
     fn fill(&self, lo: IVec3, hi: IVec3, brick: &mut [u8; BRICK_CELLS]) -> u32 {
         match self {

@@ -14,6 +14,7 @@ pub mod hull_foot;
 pub mod materials;
 pub mod normals;
 pub mod palette;
+pub mod regional;
 pub mod rle;
 pub mod shapes;
 pub mod slab;
@@ -57,9 +58,10 @@ pub use tree::{
     majority, occupancy, pack_cover, reduce_children, reduce_cover, reduce_octant, thin_around,
     thin_at, uniform_of,
 };
+pub use regional::{NODE_CELLS, NODE_NONE, SampledNode, THIN_REACH, sample_node};
 pub use volume::{
-    FnGenerator, RegionalBrick, RegionalVolume, SparseVolume, VerticalHull, VoxelGenerator,
-    VoxelReader, regional_brick, vertical_hull,
+    FnGenerator, GeneratorView, RegionalBrick, RegionalVolume, SparseVolume, VerticalHull,
+    VoxelGenerator, VoxelReader, regional_brick, vertical_hull,
 };
 
 #[cfg(test)]

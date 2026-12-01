@@ -38,6 +38,28 @@ pub trait VoxelGenerator {
         -1
     }
 
+    /// `classify.within` (`volume.ts:GeneratorView`): the generator narrowed to box `[lo, hi)`, whose answers are the same as
+    /// its own in that box, when it can be narrowed (a compiled `voxel-object` document); `None` otherwise.
+    fn within(&self, _lo: IVec3, _hi: IVec3) -> Option<Box<dyn GeneratorView + '_>> {
+        None
+    }
+
+    /// `g.distance`: the signed distance at a point (voxels, continuous, negative inside), when the generator has one.
+    fn signed_distance(&self, _x: f64, _y: f64, _z: f64) -> Option<f64> {
+        None
+    }
+
+    /// Whether [`signed_distance`](Self::signed_distance) answers (`!!g.distance`).
+    fn has_distance(&self) -> bool {
+        false
+    }
+
+    /// `blockLevel` of a blocky document: the largest level whose cells hold one cell of the document each (a node there is
+    /// exact).
+    fn block_level(&self) -> Option<u8> {
+        None
+    }
+
     /// Fill `cells` (zero-initialized `16³` brick) for `[lo, hi)` and return solid voxel count.
     fn fill(&self, lo: IVec3, hi: IVec3, cells: &mut [u8; BRICK_CELLS]) -> u32 {
         let mut n = 0u32;
@@ -54,6 +76,25 @@ pub trait VoxelGenerator {
             }
         }
         n
+    }
+}
+
+/// A generator narrowed to a box (`volume.ts:GeneratorView`): its classification, one cell, a narrower view and its distance, the
+/// same answers as the whole generator's within its box (a coarse node sampled by octants, `object-trees.ts:sampleBox`).
+pub trait GeneratorView {
+    /// `0` empty, `m > 0` all matter `m`, `-1` mixed or unknown, for `[lo, hi)` within its box.
+    fn classify(&self, lo: IVec3, hi: IVec3) -> i16;
+    /// `at`: one cell of its box as a coarse node samples it (the plain design: a masonry's bricks are not laid there).
+    fn at(&self, x: i32, y: i32, z: i32) -> u8;
+    /// Narrowed again to `[lo, hi)` (within its own box).
+    fn within(&self, lo: IVec3, hi: IVec3) -> Box<dyn GeneratorView + '_>;
+    /// `distance`: the distance of what is left of the design in its box (voxels), when it has one.
+    fn distance(&self, _x: f64, _y: f64, _z: f64) -> Option<f64> {
+        None
+    }
+    /// Whether [`distance`](Self::distance) answers.
+    fn has_distance(&self) -> bool {
+        false
     }
 }
 
