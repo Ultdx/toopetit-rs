@@ -250,3 +250,54 @@ fn a_ground_strike_blasts_where_its_bolt_falls() {
         assert!(here.is_none_or(|y| y < top - 0.05), "a crater under the strike at ({:.2}, {:.2}): {here:?} against {top}", s.x, s.z);
     }
 }
+
+/// Flashes far from the loaded columns leave nothing there (the oracle announces no crater where no column is near:
+/// `objectsNear(point, radius).some((c) => c.column)`): counted, a crater only under those that fall where columns are loaded.
+#[test]
+fn far_strikes_leave_no_crater_where_no_column_is_loaded() {
+    let mut w = VoxelWorld::new_empty(tp_voxel::Palette::new());
+    let e: tp_scene::weather::WeatherEvent =
+        serde_json::from_str(r#"{"fade": 0, "lightning": {"rate": 3, "ground": 1, "radius": 0.5, "reach": 12, "centre": [0, 0]}}"#).unwrap();
+    for _ in 0..30 {
+        w.step(tp_world::FIXED_DT);
+    }
+    assert!(matches!(w.apply_command(Command::Weather(WeatherCommand { event: Some(e), ..Default::default() })), CommandOutcome::Ok));
+    let blasts = w.stats.total_blasts;
+    for _ in 0..600 {
+        w.step(tp_world::FIXED_DT);
+    }
+    let made = w.stats.total_blasts - blasts;
+    assert!(w.weather_strikes >= 20, "{} strikes in 10 s", w.weather_strikes);
+    assert!(made > 0 && made < w.weather_strikes, "{made} blasts of {} strikes", w.weather_strikes);
+    assert_eq!(w.terrain.craters.len() as u64, made, "a crater for each blast, none where no column is loaded");
+    for c in &w.terrain.craters {
+        assert!(c.center.x.hypot(c.center.z) < 8.0, "a crater at {:?}, away from the loaded columns", c.center);
+    }
+}
+
+/// `test-weather` (the oracle's scene: a front with ground strikes, 1.2 m, along 24 km): its flashes 9 km away, where no column is
+/// loaded, are counted and leave nothing, the step unhurt.
+#[test]
+fn test_weather_strikes_far_away_leave_nothing() {
+    let scenes = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    if !scenes.is_dir() {
+        eprintln!("oracle scenes not found: skipped");
+        return;
+    }
+    let mut w = VoxelWorld::from_loaded_scene(&load_scene("test-weather", &FsAssetSource::new(scenes)).unwrap());
+    // (its lightning at full strength from 120 s: two minutes on)
+    w.tick = 120 * 60;
+    let (craters, columns) = (w.terrain.craters.len(), w.terrain.columns.len());
+    let mut slowest: f64 = 0.0;
+    for _ in 0..1200 {
+        let t0 = std::time::Instant::now();
+        let before = w.weather_strikes;
+        w.step(tp_world::FIXED_DT);
+        if w.weather_strikes > before {
+            slowest = slowest.max(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    eprintln!("test-weather: {} ground strikes in 20 s, the slowest of their steps {slowest:.2} ms; columns {columns} -> {}", w.weather_strikes, w.terrain.columns.len());
+    assert!(w.weather_strikes >= 1, "ground strikes along the front");
+    assert_eq!(w.terrain.craters.len(), craters, "no crater 9 km away");
+}

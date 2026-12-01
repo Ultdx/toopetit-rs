@@ -2160,6 +2160,8 @@ impl VoxelWorld {
         for c in cmds {
             let _ = self.apply_command(c);
         }
+        // (the weather's flashes on the ground, `stepWeather`: blasts as the commands', before the static matter is read again)
+        self.step_weather();
 
         // 2. Stream nearby level-0 terrain columns & refresh `StaticMatter`.
         let t_stream = Instant::now();
@@ -2170,8 +2172,7 @@ impl VoxelWorld {
         self.stats.stream_ms = t_stream.elapsed().as_secs_f64() * 1000.0;
         self.stats.statics_ms = t_statics.elapsed().as_secs_f64() * 1000.0;
 
-        // 3. The weather (its flashes on the ground, `stepWeather`), then the fire, which reads its rain and wind.
-        self.step_weather();
+        // 3. The fire (`fire.ts`), reading the weather's rain and wind.
         self.step_fire();
         self.fire_islands();
         // (what rests where matter was taken falls if nothing holds it any more)

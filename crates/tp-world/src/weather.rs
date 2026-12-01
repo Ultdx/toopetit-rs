@@ -121,11 +121,36 @@ impl VoxelWorld {
             if s.seed < 0.6 {
                 self.ignite(DVec3::new(s.x, y - 0.05, s.z), s.radius + 0.5);
             }
+            // (where no column is loaded near it, nothing: the oracle announces no crater, `objectsNear(..).some(c => c.column)`,
+            // and the port's would be carved into those columns when they come)
+            let at = DVec3::new(s.x, y, s.z);
+            if !self.column_near(at, s.radius) {
+                continue;
+            }
             // (its crater only: the oracle's strike throws no loose matter, whatever the tools' blasts do)
             let loose = std::mem::replace(&mut self.blast_loose, 0.0);
-            self.explode(DVec3::new(s.x, y, s.z), s.radius, s.radius * 3.0, false, (s.seed * 4294967296.0) as u32);
+            self.explode(at, s.radius, s.radius * 3.0, false, (s.seed * 4294967296.0) as u32);
             self.blast_loose = loose;
         }
+    }
+
+    /// Whether a loaded column's box comes within `r` of `p` (`TerrainField.objectsNear(p, r).some((c) => c.column)`).
+    fn column_near(&self, p: DVec3, r: f64) -> bool {
+        let t = &self.terrain;
+        let (cx0, cz0) = t.col_coords(p.x - r, p.z - r);
+        let (cx1, cz1) = t.col_coords(p.x + r, p.z + r);
+        for cz in cz0..=cz1 {
+            for cx in cx0..=cx1 {
+                let Some(col) = t.columns.get(&(cx, cz)) else { continue };
+                let lo = col.world_origin();
+                let d = col.volume.dims;
+                let hi = lo + DVec3::new(d.x as f64, d.y as f64, d.z as f64) * tp_voxel::VOXEL;
+                if p.cmpge(lo - r).all() && p.cmple(hi + r).all() {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Where a flash meets the terrain (`TerrainField.surfaceAt ?? pristineHeight`): the loaded column's top, else the generated

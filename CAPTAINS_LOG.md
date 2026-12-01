@@ -1201,8 +1201,10 @@ simulates.
 - A flash that reaches the ground is the oracle's explosion there (`step_weather`, `stepWeather`). The step's flashes are
   `strikes((tick - 1) / 60, tick / 60)`, falling on the loaded column's top, else on the generated relief; none without a terrain.
   When its seed is under 0.6 it first lights what burns there (its radius + 0.5, 5 cm under the ground). Then the blast: its radius,
-  force radius × 3, no loose matter whatever `blast_loose` is. Each is counted in `weather_strikes`. It runs before the fire in the
-  step, as in the oracle.
+  force radius × 3, no loose matter whatever `blast_loose` is; none where no column is loaded near it (the oracle announces no
+  crater there, `objectsNear(..).some(c => c.column)`: the port's would have been carved into those columns when they came). Each is
+  counted in `weather_strikes`. It runs right after the step's commands (blasts as theirs, before the static matter is read
+  again), so before the fire, as in the oracle.
 - The rain falls into the water once a second, on the steps whose tick is a multiple of 60: a second of `rain_into` at the focus,
   before the water's step (`ShallowWater::rain_on`, counted in `poured`), as `water-thread.ts` does.
 
@@ -1212,15 +1214,19 @@ simulates.
   `applyCommand`: presets, a front with lightning, an event with its own `at` and `rainWater`, fronts dropped, lightning without a
   front, a wind turning, and 9 refused. Every 30 ticks over 95 s it records: the state; the state at four points with their rain
   into the water, wind and sea; the snow lying; the drift, offsets and gusts; the sea; the front's 29 numbers; the 43 flashes; the
-  revision. **The port's are the same to the bit**, `powf` and `exp` included.
+  revision. **The port's are the same to the bit** (the snow's `powf` included).
 - **Fire:** a burning tree (the `tree` generator, 87 bricks lit), the storm preset sent at step 600. **The bricks on fire, in their
   order, are the oracle's every 20 steps.** The fire is out at step 900 by the rain (81 bricks rained out). Without the storm, the
   same tree still burns at that step (14 bricks) and goes out by itself near step 1900, nothing rained out.
 - **The world's own paths:**
   - `rain_falls_into_the_water_once_a_second`: only on ticks that are multiples of 60, exactly
     `rain_rate × rainWater / 3.6e6 / cell` on each wet column; a preset alone pours nothing.
-  - `a_ground_strike_blasts_where_its_bolt_falls`: each ground flash the page draws over 10 s is blasted once, with a crater under
-    each.
+  - `a_ground_strike_blasts_where_its_bolt_falls`: each ground flash of 10 s blasted once, with a crater under each;
+    `far_strikes_leave_no_crater_where_no_column_is_loaded`; `test_weather_strikes_far_away_leave_nothing` (the oracle's
+    `test-weather`: its 3 ground strikes of 20 s, 9 km away along its front, counted, no crater).
+  - `the_renderer_draws_the_world_weathers_flashes` (`tp-render`, on the GPU): a scene without weather takes an event with
+    lightning by `sync_weather`; the flashes drawn frame after frame over 3 s are the world's (times, places, seeds); the events
+    cleared, no weather drawn again.
 
 **Not the oracle's yet:**
 - **Lying snow as matter** (`stepSnow`, `snowBricks`, `mergeSnow`, `fitUp`): stopped before it, as it reaches past this session's
@@ -1234,13 +1240,14 @@ simulates.
   `settle`. It carves at once, where the oracle spreads it over ticks and workers, and its rim's noise is the port's own, seeded by
   the flash.
 - **Rain into basins:** the port has none yet. The oracle's `rainOn` raises each basin by its area.
-- **The renderer's clock** is `world.time_s` as an `f32` (a sum of steps), the world's `tick / 60`. The flashes are the same (each
-  drawn by its second), drawn within float error of their time.
+- **The renderer's clock** is `world.time_s` as an `f32` (a sum of `FIXED_DT` steps: the time scale changes how many, never
+  their length), the world's `tick / 60`. The flashes are the same (each drawn by its second), drawn within float error of their
+  time.
 - **A scene's own events are not checked at load** (`validateScene`'s `eventProblem` and `cloudProblem`); `event_problem` now
   exists for it.
 - **Thunder:** the game's.
 
-**Verification Gate:** `cargo test --workspace --release` **117/117**, `cargo check --workspace --all-targets` 0 warnings;
+**Verification Gate:** `cargo test --workspace --release` **120/120**, `cargo check --workspace --all-targets` 0 warnings;
 `tp-bench load`, `collapse`, `crash`, `water` PASS, `gen-parity` PASS, `gpu --scenes=caves,test-landscape --frames=16` PASS (other
 sessions compiled at the same time: no timing read). Not checked in the `tp-app` window: the F3 storm over a burning fire, the bolts
 over their blasts.

@@ -2327,6 +2327,49 @@ mod tests {
     use crate::context::OffscreenTarget;
     use tp_scene::{FsAssetSource, load_scene};
 
+    /// The world's weather events taken by the renderer (`sync_weather`): a scene without weather gets one when an event with
+    /// lightning arrives, and the flashes it draws frame after frame are those the world's weather simulates (the same times, places
+    /// and seeds); the events cleared, none again and the sky's numbers as without weather.
+    #[test]
+    fn the_renderer_draws_the_world_weathers_flashes() {
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        if !oracle_scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let target = OffscreenTarget::new(&ctx.device, 320, 180);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let loaded = load_scene("lab", &FsAssetSource::new(&oracle_scenes)).expect("load scene");
+        let cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        assert!(renderer.weather.is_none(), "lab has no weather");
+        // (the world's: the same scene's weather, an event added as `weather/v1` adds it)
+        let desc = &loaded.description;
+        let mut world = tp_scene::weather::Weather::from_value(desc.environment.as_ref().and_then(|e| e.weather.as_ref()), desc.seed);
+        let e: tp_scene::weather::WeatherEvent =
+            serde_json::from_str(r#"{"at": 0, "fade": 0, "clouds": 0.8, "rain": 0.6, "lightning": {"rate": 3, "ground": 0.5, "reach": 300, "centre": [0, 0]}}"#)
+                .unwrap();
+        world.add(e);
+        renderer.sync_weather(&world);
+        assert!(renderer.weather.is_some(), "a weather once events arrive");
+        let mut drawn: Vec<tp_scene::weather::Strike> = Vec::new();
+        for f in 0..=12 {
+            renderer.render_frame(&ctx, &cam, &target.view, target.width, target.height, f as f32 * 0.25).expect("render_frame");
+            drawn.extend(renderer.weather_state.heard.iter().map(|(s, _)| *s));
+        }
+        let mut simulated = Vec::new();
+        world.strikes(0.0, 3.0, &mut simulated);
+        assert!(simulated.len() >= 4, "{} flashes in 3 s", simulated.len());
+        // (asked a frame at a time, a second's flashes come by their draw, not their time: both by their time)
+        drawn.sort_by(|a, b| a.t.total_cmp(&b.t));
+        simulated.sort_by(|a, b| a.t.total_cmp(&b.t));
+        assert_eq!(drawn, simulated, "the flashes drawn are the world's");
+        // (the events cleared: no weather drawn, its numbers as without it)
+        world.set_events(Vec::new());
+        renderer.sync_weather(&world);
+        assert!(renderer.weather.is_none());
+        assert_eq!(renderer.params.clouds, GpuParams::default().clouds);
+    }
+
     #[test]
     fn headless_render_lab_and_dunes_produce_valid_images() {
         let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
