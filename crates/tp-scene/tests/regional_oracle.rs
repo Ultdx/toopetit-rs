@@ -86,8 +86,7 @@ fn regional_nodes_and_bricks_as_the_oracle_samples_them() {
                 for (op, want) in operations(g.clone(), dims, &keys).iter().zip(ops.as_array().unwrap()) {
                     checked += 1;
                     if op != want {
-                        wrong.push(format!("{id}/{oid}: after {}: {op}
-    the oracle's: {want}", want["op"]));
+                        wrong.push(format!("{id}/{oid}: after {}: {op}\n    the oracle's: {want}", want["op"]));
                     }
                 }
             }

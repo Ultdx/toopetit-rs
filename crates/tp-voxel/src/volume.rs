@@ -683,68 +683,130 @@ impl SparseVolume {
     /// Build a volume brick-by-brick from a [`VoxelGenerator`], skipping empty bricks and
     /// storing uniform bricks without cell arrays.
     pub fn from_generator(dims: IVec3, generator: &dyn VoxelGenerator, layers: Option<[i32; 2]>) -> Self {
-        let mut v = Self::new(dims);
-        let nx = (dims.x + 15) / 16;
         let ny_max = (dims.y + 15) / 16;
-        let nz = (dims.z + 15) / 16;
         let by0 = layers.map_or(0, |l| l[0].max(0));
         let by1 = layers.map_or(ny_max, |l| l[1].min(ny_max));
-        for bz in 0..nz {
-            for by in by0..by1 {
-                for bx in 0..nx {
-                    let lo = IVec3::new(bx * 16, by * 16, bz * 16);
-                    let hi = IVec3::new(
-                        dims.x.min(lo.x + 16),
-                        dims.y.min(lo.y + 16),
-                        dims.z.min(lo.z + 16),
-                    );
-                    let key = BrickKey::new(bx as u32, by as u32, bz as u32);
-                    let kind = generator.classify(lo, hi);
-                    if kind == 0 {
-                        continue;
-                    }
-                    let full = hi - lo == IVec3::splat(16);
-                    if kind > 0 && full {
-                        v.uniform.insert(key, kind as u8);
-                        v.counts.insert(key, BRICK_CELLS as u32);
-                        v.solid_count += BRICK_CELLS as u64;
-                        continue;
-                    }
-                    let mut cells = Box::new([0u8; BRICK_CELLS]);
-                    let n = if kind > 0 {
-                        let m = kind as u8;
-                        let mut cnt = 0u32;
-                        for z in lo.z..hi.z {
-                            for y in lo.y..hi.y {
-                                let row = ((y & 15) as usize) * 16 + ((z & 15) as usize) * 256;
-                                let len = (hi.x - lo.x) as usize;
-                                cells[row..row + len].fill(m);
-                                cnt += len as u32;
+        let b1 = IVec3::new((dims.x + 15) / 16, by1, (dims.z + 15) / 16);
+        Self::from_generator_bricks(dims, generator, IVec3::new(0, by0, 0), b1)
+    }
+
+    /// The bricks `[b0, b1)` (brick coordinates) of a volume of `dims` from `generator` (`SparseVolume.fromGenerator`): a generator
+    /// that narrows (`within`) asked for blocks of bricks split in octants, empty blocks skipped, uniform ones set at once, each
+    /// octant asked of its parent's narrowed view (the same cells as brick by brick: a view's classification is its generator's);
+    /// otherwise brick by brick. A large object's parts generated apart are [`absorb`](Self::absorb)ed into one.
+    pub fn from_generator_bricks(dims: IVec3, generator: &dyn VoxelGenerator, b0: IVec3, b1: IVec3) -> Self {
+        let mut v = Self::new(dims);
+        let b1 = b1.min(IVec3::new((dims.x + 15) / 16, (dims.y + 15) / 16, (dims.z + 15) / 16));
+        if b0.x < b1.x && b0.y < b1.y && b0.z < b1.z {
+            let lo = b0 * 16;
+            let hi = (b1 * 16).min(dims);
+            match generator.within(lo, hi) {
+                Some(view) => v.generate_block(dims, generator, view.as_ref(), b0, b1),
+                None => {
+                    for bz in b0.z..b1.z {
+                        for by in b0.y..b1.y {
+                            for bx in b0.x..b1.x {
+                                v.generate_brick(dims, generator, bx, by, bz, None);
                             }
                         }
-                        cnt
-                    } else {
-                        generator.fill(lo, hi, &mut cells)
-                    };
-                    if n == 0 {
-                        continue;
                     }
-                    if n == BRICK_CELLS as u32 && full {
-                        if let Some(m) = uniform_material_of(&cells) {
-                            v.uniform.insert(key, m);
-                            v.counts.insert(key, BRICK_CELLS as u32);
-                            v.solid_count += BRICK_CELLS as u64;
-                            continue;
-                        }
-                    }
-                    v.bricks.insert(key, Brick::from_box(cells));
-                    v.counts.insert(key, n);
-                    v.solid_count += n as u64;
                 }
             }
         }
         v.revision = 1;
         v
+    }
+
+    /// Block of bricks `[b0, b1)` asked of view `g` (`fromGenerator`'s `block`).
+    fn generate_block(&mut self, dims: IVec3, generator: &dyn VoxelGenerator, g: &dyn GeneratorView, b0: IVec3, b1: IVec3) {
+        let blo = b0 * 16;
+        let bhi = (b1 * 16).min(dims);
+        let k = g.classify(blo, bhi);
+        if k == 0 {
+            return;
+        }
+        if b1 - b0 == IVec3::ONE {
+            self.generate_brick(dims, generator, b0.x, b0.y, b0.z, Some(k));
+            return;
+        }
+        if k > 0 {
+            for bz in b0.z..b1.z {
+                for by in b0.y..b1.y {
+                    for bx in b0.x..b1.x {
+                        self.generate_brick(dims, generator, bx, by, bz, Some(k));
+                    }
+                }
+            }
+            return;
+        }
+        let n = g.within(blo, bhi);
+        let mid = |a0: i32, a1: i32| if a1 - a0 > 1 { a0 + ((a1 - a0 + 1) >> 1) } else { a1 };
+        let m = IVec3::new(mid(b0.x, b1.x), mid(b0.y, b1.y), mid(b0.z, b1.z));
+        let halves = |a0: i32, m: i32, a1: i32| if m < a1 { vec![(a0, m), (m, a1)] } else { vec![(a0, a1)] };
+        for &(za, zb) in &halves(b0.z, m.z, b1.z) {
+            for &(ya, yb) in &halves(b0.y, m.y, b1.y) {
+                for &(xa, xb) in &halves(b0.x, m.x, b1.x) {
+                    self.generate_block(dims, generator, n.as_ref(), IVec3::new(xa, ya, za), IVec3::new(xb, yb, zb));
+                }
+            }
+        }
+    }
+
+    /// Brick `(bx, by, bz)` from `generator`, its classification `known` when given (`fromGenerator`'s `brick`).
+    fn generate_brick(&mut self, dims: IVec3, generator: &dyn VoxelGenerator, bx: i32, by: i32, bz: i32, known: Option<i16>) {
+        let lo = IVec3::new(bx * 16, by * 16, bz * 16);
+        let hi = IVec3::new(dims.x.min(lo.x + 16), dims.y.min(lo.y + 16), dims.z.min(lo.z + 16));
+        let key = BrickKey::new(bx as u32, by as u32, bz as u32);
+        let kind = known.unwrap_or_else(|| generator.classify(lo, hi));
+        if kind == 0 {
+            return;
+        }
+        let full = hi - lo == IVec3::splat(16);
+        if kind > 0 && full {
+            self.uniform.insert(key, kind as u8);
+            self.counts.insert(key, BRICK_CELLS as u32);
+            self.solid_count += BRICK_CELLS as u64;
+            return;
+        }
+        let mut cells = Box::new([0u8; BRICK_CELLS]);
+        let n = if kind > 0 {
+            let m = kind as u8;
+            let mut cnt = 0u32;
+            for z in lo.z..hi.z {
+                for y in lo.y..hi.y {
+                    let row = ((y & 15) as usize) * 16 + ((z & 15) as usize) * 256;
+                    let len = (hi.x - lo.x) as usize;
+                    cells[row..row + len].fill(m);
+                    cnt += len as u32;
+                }
+            }
+            cnt
+        } else {
+            generator.fill(lo, hi, &mut cells)
+        };
+        if n == 0 {
+            return;
+        }
+        if n == BRICK_CELLS as u32 && full {
+            if let Some(m) = uniform_material_of(&cells) {
+                self.uniform.insert(key, m);
+                self.counts.insert(key, BRICK_CELLS as u32);
+                self.solid_count += BRICK_CELLS as u64;
+                return;
+            }
+        }
+        self.bricks.insert(key, Brick::from_box(cells));
+        self.counts.insert(key, n);
+        self.solid_count += n as u64;
+    }
+
+    /// The bricks of `part` (generated apart, the same dims, other bricks) taken into this volume.
+    pub fn absorb(&mut self, part: SparseVolume) {
+        self.solid_count += part.solid_count;
+        self.bricks.extend(part.bricks);
+        self.uniform.extend(part.uniform);
+        self.counts.extend(part.counts);
+        self.revision = self.revision.max(part.revision);
     }
 
     pub fn from_entries(dims: IVec3, entries: impl IntoIterator<Item = (i32, i32, i32, u8)>) -> Self {
@@ -855,6 +917,7 @@ pub fn regional_brick(
 /// truth for them (never generated again), compressed when given back (`stored`); the 64³ blocks edited since their record are
 /// `dirty_blocks`. Its methods take the volume they keep (a world object's, shared copy-on-write): generating a brick is not an edit
 /// (neither the volume's `dirty` nor its revision move).
+#[derive(Clone)]
 pub struct Regional {
     pub generator: Arc<dyn VoxelGenerator + Send + Sync>,
     pub known: FxHashSet<BrickKey>,

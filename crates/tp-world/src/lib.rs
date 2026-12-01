@@ -20,6 +20,7 @@ pub mod model_actors;
 pub mod models;
 pub mod object;
 pub mod queries;
+pub mod regional;
 mod rigid_joints;
 pub mod rules;
 pub mod terrain_stream;
@@ -37,6 +38,7 @@ pub use models::{
 };
 pub use object::{Mode, ObjectAnchor, ObjectLight, ScatterMark, VoxelObject};
 pub use queries::{WorldHitTarget, WorldRayHit, find_spawn, raycast_world};
+pub use regional::RegionalPart;
 pub use rules::{GameAction, NoopRules, RenderObjectPose, RenderSnapshot, RuleView, StepRules};
 pub use terrain_stream::{
     COL_BLOCK, COL_SIDE, COL_SIZE_M, CraterRecord, GrownColumn, MAX_COLUMN, TerrainColumn, TerrainGenConfig,
