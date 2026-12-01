@@ -1310,7 +1310,10 @@ same load: p99 123 and 99 ms (`main`), 98 and 96 ms (here); it has no vehicle no
 imports, the vehicles' state field, `spawn_vehicle` and `register_vehicle`, the step's vehicles before it and the ruts and footfalls
 after it, the scene's vehicles in `from_loaded_scene`, `Command::Vehicle`, `apply_terrain_stamp` removed) and both `lib.rs` merged
 by themselves; then `main` at `0ca916e` (the world's weather, Session 18) merged in (this log and `tp-world/src/lib.rs`'s exports
-conflicting, both kept); the tests and gates below run again on it.
+conflicting, both kept); the tests and gates below run again on it: `cargo test --workspace --release` **133/133**, `crash` and
+`water` PASS, `load` WARN once (p99 14.1 ms with other sessions' builds running), then PASS, A-B-A-B against `main`'s binary
+(`0ca916e`): p99 2.6 and 6.7 ms, 2.4 and 3.4 ms here; 1.4 and 2.3 ms, 1.4 and 1.9 ms `main`'s (half and full load). Probably the
+walkers' footfalls pressed now (86 and 178 stamps a run); not separated. To measure on a quiet machine.
 
 **Verification Gate:** `cargo test --workspace --release` **127/127** after the rebase on the felling (new: the prints' tables, gait, press tasks and probe; the autopilot, tracks, air, grips, poses and rests; the wheels and their stamps teacher-forced; `test-vehicles` driven and walked in the world), `cargo check --workspace --all-targets` 0 warnings.
 
