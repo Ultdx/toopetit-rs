@@ -1,0 +1,42 @@
+{
+ "format": "voxel-scene/1",
+ "name": "Weather golden",
+ "seed": 11,
+ "environment": {
+  "weather": {
+   "clouds": 0.3,
+   "wind": 4,
+   "windDir": 0.9,
+   "snowDepth": 2,
+   "melt": 3,
+   "events": [
+    {
+     "at": 5,
+     "fade": 10,
+     "until": 40,
+     "rain": 0.4
+    }
+   ]
+  }
+ },
+ "objects": [
+  {
+   "id": "floor",
+   "mode": "STATIC",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "stone",
+   "dims": [
+    100,
+    10,
+    100
+   ],
+   "position": [
+    -0.5,
+    -0.1,
+    -0.5
+   ]
+  }
+ ]
+}
