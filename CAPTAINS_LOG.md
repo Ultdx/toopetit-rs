@@ -1822,6 +1822,8 @@ the same time: no timing read).
 
 ### Session 28 (branch `claude/play-fixes-2`) — 01/12/2026 : What Yohan Saw Playing `tp-app` on `main` `dc25a37`
 
+(Session 28: a number picked by this session, 21 to 27 being taken.)
+
 **Asked (by Yohan, through the scenes session):** a fir up close shows its frond planes and its voxel crown pads; holes dug in
 `test-forest-core` drawn in coarse blocks (his overlay: 27.8 FPS, CPU 31.84 ms, GPU 10.71 ms, 1,118,535 nodes, the atlas full at
 393,216 bricks, P 2.00); terrain cut free left floating (a snow scene); since the recent merges ~20 FPS in the forest and a dig freezing
@@ -1848,11 +1850,12 @@ as world objects): eight 1 m digs 1,019 → 1,262 ms, a 0.65 m blast with loose 
 - **Objects drawn again by their changed bricks (`0e78309`):** grains laid on a scattered thicket (1.4 M cells, a world object) changed its
   revision at almost every step and `tp-app` rebuilt its whole tree each time (38 rebuilds in 70 frames, 27 to 51 ms of the frame's
   uploads): an object of the same size is now compared brick by brick and edited in place (`ObjectTrees::update_volume`, the oracle's
-  `editBricks`): 0.0 to 0.2 ms.
+  `editBricks`): 0.0 to 0.2 ms. Test: an object edited by its changed bricks holds the pyramid of the same object rebuilt from its
+  final volume, level for level.
 - **Grains laid on the terrain (`6919aea`):** each deposit grew the columns of a box 70 cm over it (their gained layers generated 266
   times in 2,247 deposits) and made unloaded columns on the spot (5 to 16 a step, their trees made objects): a column now grows only for a
   cell laid over its top (the oracle's `Granular.set`), and two columns are made a step at most, the other grains waiting
-  (`deposits_waiting`). Forest, three 0.65 m blasts with `--loose=0.1`, 200 frames: `dc25a37` 34.0 / 33.7 ms a frame, 350 / 346 ms
+  (`deposits_waiting`: the port's own rule, the oracle's columns come from its workers). Forest, three 0.65 m blasts with `--loose=0.1`, 200 frames: `dc25a37` 34.0 / 33.7 ms a frame, 350 / 346 ms
   at worst; this branch 25.2 / 25.4 ms, 96 / 95 ms.
 - **The fracture's bricks decided in parallel (`b8c1b67`):** a 0.65 m blast at `test-vehicles`' car spent 138 ms in `execute_fracture` on
   one thread; now 16.5 ms, the whole blast 174 → 51 ms, the same 11 bodies and 41 flying chunks.
@@ -1862,13 +1865,16 @@ as world objects): eight 1 m digs 1,019 → 1,262 ms, a 0.65 m blast with loose 
 - **Terrain cut off by an edit falls (`4df96c0`):** the oracle's `terrainIslands` and `detachClosed`, by cells in the step (the oracle's
   by bricks in a worker): held, a cell in its column's solid run from the bottom, under a column's base, unloaded or 3 columns beyond; a
   piece that does not hold leaves its columns, its granular cells (snow among them) as grains, the rest rubble or a body. Tests: a block of
-  sand cut free on four sides falls, joined on one side it stays; a 0.8 m crater (516,003 cells) searched in 21 ms.
+  sand cut free on four sides falls, joined on one side it stays; a block of `test-river`'s soil falls as a body and rests on its cut's
+  floor; a 0.8 m crater (516,003 cells) searched in 21 ms (1 to 2 ms after a 0.28 m dig, 4 to 13 ms after a 0.65 m crater in
+  `mountains` and `caves`). An island is detached outside the edit's undo transaction (undoing a dig does not put it back).
 - **The renderer's tree carved by `replace` placements (`f705d7a`):** the terrain job gets the scene's carves (`tp_scene::terrain_carves`,
   moved from `tp-world`) and each GPU batch every node's ranges (`treeCarves`, `GpuNodePool.prepare`): the dunes' cabin, filled with sand
-  in the tree, is empty 60 cm over its floor (test).
+  in the tree, is empty 60 cm over its floor (test); the CPU's nodes (a dig's, an unstamp's: `generate_node`, the oracle's `treeLayer`)
+  carved too (`88d8360`, test).
 - **The Shoot tool fires bullets (`c8adebc`, `227bc9f`):** the oracle's gun (47 m/s, 8 a second while held, through 2 surfaces, 35 m,
   tracers); `Command::Bullet` is its `shoot`: a 4.1 cm hole as hardness allows, a sixth thrown as spall, the body pushed. Not ported:
-  brittle cracks (`shatter`), the actors' hit events. Test: 144 cells and 24 specks in test-crash's sand.
+  brittle cracks (`shatter`), the actors' hit events. Tests: 144 cells and 24 specks in test-crash's sand; a tracer drawn.
 - **The Actor tool (`c10aabd`):** sends `actor-spawn/v1` for Erika when `models/local/erika-archer.fbx` is there, else test-models'
   humanoid; the world does not take it yet (task C), the old ragdoll until then. **The panel's titles (`1f47718`)** without phase numbers.
 
@@ -1881,9 +1887,13 @@ needs roaming. (5) Turning in `test-river`, main and this branch both make the g
 the grains' flight, the water); a blast's bodies' colliders 12 ms and flying chunks 17 ms. The islands' search runs in the step (the
 oracle's in a worker); soil's clods not ported (a body).
 
+**Not run in `tp-app`'s window** (this session cannot drive it): the rifle, its held fire and the Actor tool are built and tested
+through the world and the renderer, the forest's frame, the dig's and flight's freezes through `tp-bench`: all to confirm by Yohan.
+
 **Tools:** `tp-bench gpu --slow=ms` (every slow frame by part: the world, the tree's step, its uploads), `--walk-ms`, `--wait-variants`,
 `--gen=n`, `--dig-from=f`, `--aim=<id>`, `--aim-tree`, `--inside=<id>`.
 
-**Verification Gate:** on `main` `309aa20`: `cargo test --workspace --release` **167/167** (new: the terrain's islands (3), the dunes' cabin
-carved in the tree, a bullet's hole), `cargo check --workspace --all-targets` 0 warnings; quiet machine (CPU 4 %): `tp-bench shaders`
+**Verification Gate:** on `main` `309aa20`: `cargo test --workspace --release` **171/171** (new: the terrain's islands (4), the
+dunes' cabin carved in the GPU's and the CPU's tree, a bullet's hole, a tracer, an object edited by bricks), the five core crates'
+`wasm32` check clean, `cargo check --workspace --all-targets` 0 warnings; quiet machine (CPU 4 %): `tp-bench shaders`
 57/57, `gen-parity` PASS, the GPU scenes PASS, `crash`, `water` PASS, `load` PASS (full load p99 2.16 ms), `collapse` PASS (p99 3.17 ms).
