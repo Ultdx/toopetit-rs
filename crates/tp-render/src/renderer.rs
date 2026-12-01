@@ -972,6 +972,16 @@ impl VoxelRenderer {
         changed
     }
 
+    /// Object `id` drawn again from the world's volume `vol` (its revision changed): by the bricks that changed when it is drawn from a
+    /// volume of the same size (`ObjectTrees::update_volume`), else built whole (`upsert_object_volume`).
+    pub fn update_object_volume(&mut self, id: &str, vol: &SparseVolume, position: [f64; 3], rotation: [f64; 4]) -> bool {
+        if self.objects.update_volume(id, vol, position, rotation, &mut self.tree_lod.store, &self.palette) {
+            self.lighting.mark_sun_dirty();
+            return true;
+        }
+        self.upsert_object_volume(id.to_string(), vol.clone(), position, rotation, None)
+    }
+
     /// The world's edited bricks of regional object `id` drawn as they are (`bricks`: level 0, their content; `take_regional_edits`;
     /// `dims`: the object's now): its tree reduced again over them, never rebuilt. False when `id` is not drawn as a regional object.
     pub fn edit_regional_object(
@@ -1236,6 +1246,7 @@ impl VoxelRenderer {
         let cpu_step_ms = t_cpu0.elapsed().as_secs_f64() * 1000.0;
         let t_cpu1 = std::time::Instant::now();
         let eff_detail = self.tree_lod.effective_detail(detail);
+        let t_part = std::time::Instant::now();
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
@@ -1245,6 +1256,8 @@ impl VoxelRenderer {
             device,
             queue,
         );
+        self.tree_lod.step_parts.objects = t_part.elapsed().as_secs_f64() * 1000.0;
+        let t_part = std::time::Instant::now();
         self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
         self.tree_lod.sync_nodes(
             device,
@@ -1253,7 +1266,11 @@ impl VoxelRenderer {
             self.frame,
             self.frame < 4,
         );
+        self.tree_lod.step_parts.nodes = t_part.elapsed().as_secs_f64() * 1000.0;
+        let t_part = std::time::Instant::now();
         self.atlas.flush(device, queue);
+        self.tree_lod.step_parts.flush = t_part.elapsed().as_secs_f64() * 1000.0;
+        let t_part = std::time::Instant::now();
         if self.options.splat {
             let splat_budget = if self.frame < 4 { 2048 } else { 256 };
             self.surfaces.update_splat(
@@ -1265,6 +1282,7 @@ impl VoxelRenderer {
                 splat_budget,
             );
         }
+        self.tree_lod.step_parts.splat = t_part.elapsed().as_secs_f64() * 1000.0;
         let cpu_sync_ms = t_cpu1.elapsed().as_secs_f64() * 1000.0;
         let t_cpu2 = std::time::Instant::now();
 

@@ -788,6 +788,9 @@ pub struct RenderTreeLod {
     pub walk_ms: f64,
     /// The last frame's step by part (`StepParts`).
     pub step_parts: StepParts,
+    /// The scatter's variants and normals built on threads of their own (false: in the frame that needs them, as before; a bench's
+    /// A-B).
+    pub detach_scatter: bool,
     /// The atlas's rows free and still to grow (set by the renderer each frame): the generator is asked for no more children than
     /// they hold past a reserve (`planner.ts`: replies taken within `rows − 256 − modified`).
     pub rows_room: usize,
@@ -854,6 +857,11 @@ pub struct StepParts {
     pub walk: f64,
     pub instances: f64,
     pub submit: f64,
+    /// The frame's uploads by part (ms, set by the renderer): the objects' trees, the nodes' rows, the atlas's flush, the splat.
+    pub objects: f64,
+    pub nodes: f64,
+    pub flush: f64,
+    pub splat: f64,
 }
 
 impl RenderTreeLod {
@@ -905,6 +913,7 @@ impl RenderTreeLod {
             want_next: 0,
             walk_ms: 3.0,
             step_parts: StepParts::default(),
+            detach_scatter: true,
             rows_room: usize::MAX,
             gpu_node_cap: init_cap,
             gpu_roots_cap: 4,
@@ -1640,7 +1649,7 @@ impl RenderTreeLod {
                 }
             }
             let t_inst = Instant::now();
-            let insts = rt.instances_for_batch(ctx, &node_keys, warm_up_mode);
+            let insts = rt.instances_for_batch(ctx, &node_keys, warm_up_mode || !self.detach_scatter);
             self.step_parts.instances = t_inst.elapsed().as_secs_f64() * 1000.0;
             // (their variants still built on their thread: these parents asked again at a later frame)
             let Some(insts) = insts else {

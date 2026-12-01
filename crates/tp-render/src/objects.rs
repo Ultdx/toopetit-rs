@@ -868,6 +868,133 @@ impl ObjectTreeEntry {
         changed
     }
 
+    /// Node `(k, key)` of an object built from its volume reduced again from its 8 children, as `prepare` reduces it: true when its
+    /// content or its being mixed changed; a node with no child left taken out of its level.
+    fn reduce_at(&mut self, k: u8, key: BrickKey) -> bool {
+        let [px, py, pz] = key.coords();
+        let (mut any, mut any_mixed, mut all_same_uniform) = (false, false, true);
+        let mut child_uniforms = [0u8; 8];
+        let kids: [NodeContent; 8] = std::array::from_fn(|o| {
+            let ck = BrickKey::new(2 * px + OCT[o][0], 2 * py + OCT[o][1], 2 * pz + OCT[o][2]);
+            let (brick, uniform, mixed) = if k == 1 {
+                (self.volume.bricks.get(&ck).map(|b| b.cells.clone()), self.volume.uniform.get(&ck).copied(), false)
+            } else {
+                let prev = &self.levels[(k - 2) as usize];
+                (prev.bricks.get(&ck).cloned(), prev.uniform.get(&ck).copied(), prev.mixed.contains(&ck))
+            };
+            if mixed {
+                any_mixed = true;
+            }
+            if let Some(b) = brick {
+                any = true;
+                any_mixed = true;
+                all_same_uniform = false;
+                NodeContent::Detailed(b)
+            } else if let Some(u) = uniform {
+                any = true;
+                child_uniforms[o] = u;
+                if u != child_uniforms[0] {
+                    all_same_uniform = false;
+                }
+                if u == 0 { NodeContent::Empty } else { NodeContent::Uniform(u) }
+            } else {
+                child_uniforms[o] = 0;
+                if child_uniforms[0] != 0 {
+                    all_same_uniform = false;
+                }
+                NodeContent::Empty
+            }
+        });
+        let before = (self.content_here(k, key), self.levels[(k - 1) as usize].mixed.contains(&key));
+        let lvl = &mut self.levels[(k - 1) as usize];
+        if !any {
+            lvl.bricks.remove(&key);
+            lvl.uniform.remove(&key);
+            lvl.mixed.remove(&key);
+            lvl.normals.remove(&key);
+            return before.0.is_some() || before.1;
+        }
+        let kids_ref: [NodeCellsRef<'_>; 8] = std::array::from_fn(|o| kids[o].as_ref());
+        let reduced = reduce_children(&kids_ref, thin_at(k));
+        let mixed = any_mixed || !all_same_uniform;
+        if matches!(reduced, NodeContent::Empty) && !mixed {
+            lvl.bricks.remove(&key);
+            lvl.uniform.remove(&key);
+            lvl.mixed.remove(&key);
+            lvl.normals.remove(&key);
+            return before.0.is_some() || before.1;
+        }
+        // (as `content_here` reads it back: an empty mixed node is a uniform 0)
+        let changed = before.0.as_ref() != Some(&reduced) || before.1 != mixed;
+        place_content(&mut self.volume, &mut self.levels, k, key, reduced, mixed);
+        changed
+    }
+
+    /// Level-0 bricks of an object built from its volume written again (`edits`: each one's content now, `None` where no matter is
+    /// left): its pyramid reduced again over them and the resident nodes there assigned again (`ObjectTrees.editBricks`), never
+    /// rebuilt: grains laid on a scattered bush of 1.4 M cells rebuilt its whole tree at each step, 30 to 50 ms a frame.
+    fn edit_bricks(&mut self, edits: Vec<(BrickKey, Option<NodeContent>)>, store: &mut BrickTree, palette: &Palette) {
+        let reach = 1u32 << self.r_level;
+        let mut changed: FxHashSet<BrickKey> = FxHashSet::default();
+        for (key, c) in edits {
+            if key.bx() >= reach || key.by() >= reach || key.bz() >= reach {
+                continue;
+            }
+            if let Some(c) = &c {
+                // (its occupied box grown over a brick of matter outside it)
+                if !matches!(c, NodeContent::Empty) {
+                    let [bx, by, bz] = key.coords();
+                    let lo = [bx as f32 * 0.16, by as f32 * 0.16, bz as f32 * 0.16];
+                    for a in 0..3 {
+                        let hi = (lo[a] + 0.16).min(self.dims[a] as f32 * 0.01);
+                        if lo[a] < self.occupied_lo[a] || hi > self.occupied_hi[a] {
+                            self.occupied_lo[a] = self.occupied_lo[a].min(lo[a]);
+                            self.occupied_hi[a] = self.occupied_hi[a].max(hi);
+                            self.slots_dirty = true;
+                        }
+                    }
+                }
+            }
+            place_content(&mut self.volume, &mut self.levels, 0, key, c.unwrap_or(NodeContent::Empty), false);
+            changed.insert(key);
+        }
+        for k in 0..=self.r_level {
+            if changed.is_empty() {
+                break;
+            }
+            if k > 0 {
+                let parents: FxHashSet<BrickKey> =
+                    changed.iter().map(|c| BrickKey::new(c.bx() >> 1, c.by() >> 1, c.bz() >> 1)).collect();
+                changed = parents.into_iter().filter(|&p| self.reduce_at(k, p)).collect();
+            }
+            // (the normals around a changed node read its cells: made again)
+            let mut around: FxHashSet<BrickKey> = FxHashSet::default();
+            for key in &changed {
+                let [x, y, z] = key.coords();
+                for n in 0..27u32 {
+                    let (nx, ny, nz) = ((x + n % 3).wrapping_sub(1), (y + (n / 3) % 3).wrapping_sub(1), (z + n / 9).wrapping_sub(1));
+                    if nx < 1024 && ny < 1024 && nz < 1024 {
+                        around.insert(BrickKey::new(nx, ny, nz));
+                    }
+                }
+            }
+            for &key in &around {
+                if k == 0 {
+                    self.level0_normals.remove(&key);
+                } else {
+                    self.levels[(k - 1) as usize].normals.remove(&key);
+                }
+            }
+            for key in around {
+                if let Some(id) = self.find(store, k, key) {
+                    if changed.contains(&key) || store.kind[id] < 0 {
+                        self.assign_node(store, id, k, key, palette);
+                    }
+                }
+            }
+        }
+    }
+
     /// The resident node showing `(k, key)`, if any (`ObjectTrees.find`).
     fn find(&self, store: &BrickTree, k: u8, key: BrickKey) -> Option<usize> {
         let [bx, by, bz] = key.coords();
@@ -1232,6 +1359,46 @@ impl SceneObjectsGpu {
         } else {
             false
         }
+    }
+
+    /// Object `id` drawn again from `vol` by its bricks that changed (compared with its own copy, brick by brick: a few ms for a
+    /// bush of 1.4 M cells), its pose `position`, `rotation`: false (nothing done) when it is not drawn from a volume of the same
+    /// size, which [`Self::upsert_volume`] then builds whole.
+    pub fn update_volume(
+        &mut self,
+        id: &str,
+        vol: &SparseVolume,
+        position: [f64; 3],
+        rotation: [f64; 4],
+        store: &mut BrickTree,
+        palette: &Palette,
+    ) -> bool {
+        let Some(e) = self.entries.iter_mut().find(|e| e.id == id && e.regional.is_none()) else { return false };
+        if e.dims != [vol.dims.x, vol.dims.y, vol.dims.z] || vol.solid_count == 0 {
+            return false;
+        }
+        let mut edits: Vec<(BrickKey, Option<NodeContent>)> = Vec::new();
+        for (&key, b) in &vol.bricks {
+            if e.volume.bricks.get(&key).is_none_or(|old| old.cells != b.cells) {
+                edits.push((key, Some(NodeContent::Detailed(b.cells.clone()))));
+            }
+        }
+        for (&key, &u) in &vol.uniform {
+            if e.volume.uniform.get(&key) != Some(&u) {
+                edits.push((key, Some(if u == 0 { NodeContent::Empty } else { NodeContent::Uniform(u) })));
+            }
+        }
+        for &key in e.volume.bricks.keys().chain(e.volume.uniform.keys()) {
+            if !vol.bricks.contains_key(&key) && !vol.uniform.contains_key(&key) {
+                edits.push((key, None));
+            }
+        }
+        e.position = position;
+        e.rotation = rotation;
+        if !edits.is_empty() {
+            e.edit_bricks(edits, store, palette);
+        }
+        true
     }
 
     /// Remove a rendered object by ID.

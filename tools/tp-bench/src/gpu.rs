@@ -192,6 +192,14 @@ pub fn run(args: &[String]) -> ExitCode {
     if let Some(m) = flag_value(args, "reach").and_then(|s| s.parse().ok()) {
         renderer.options.detail_reach_m = m;
     }
+    // (A-B switches: `--walk-ms=ms` the tree's walk a frame (1e9: whole every frame, as before), `--wait-variants` the scatter's
+    // variants built in the frame that needs them, as before)
+    if let Some(ms) = flag_value(args, "walk-ms").and_then(|s| s.parse().ok()) {
+        renderer.tree_lod.walk_ms = ms;
+    }
+    if args.iter().any(|a| a == "--wait-variants") {
+        renderer.tree_lod.detach_scatter = false;
+    }
     let budget = args.iter().any(|a| a == "--budget" || a.starts_with("--budget="));
     if budget {
         renderer.options.budget = tp_render::FrameBudget::app();
@@ -212,6 +220,8 @@ pub fn run(args: &[String]) -> ExitCode {
     });
     // (`--aa-cycle`: the anti-aliasing changed at every frame, TAA, SMAA, FXAA, none and back, as the F3 panel's buttons do)
     let aa_cycle = args.iter().any(|a| a == "--aa-cycle");
+    // (`--dig-from=f`: the dig walk's first dig at frame f, 0 by default)
+    let dig_from: u32 = flag_value(args, "dig-from").and_then(|s| s.parse().ok()).unwrap_or(0);
     // (`--spin=deg`: the camera turned that many degrees a frame, standing where it is: a player looking around)
     let spin: Option<f64> = flag_value(args, "spin").and_then(|s| s.parse().ok());
     // (`--slow=ms`: every frame longer than that printed with its parts: the world's step, the tree's, its uploads, the encoding)
@@ -343,6 +353,16 @@ pub fn run(args: &[String]) -> ExitCode {
                     println!("  Inside {id}: its box {lo:.2} .. {hi:.2}, the eye at {:?}", cam.eye);
                 }
             }
+            // (`--aim=<object id>`: the camera turned to the middle of that object: a blast or a dig at a vehicle)
+            if let Some(id) = flag_value(args, "aim") {
+                if let Some(o) = w.objects.values().find(|o| o.name == id) {
+                    let (lo, hi) = o.world_aabb();
+                    let d = ((lo + hi) * 0.5 - glam::DVec3::from_array(cam.eye)).normalize();
+                    cam.yaw = d.x.atan2(-d.z);
+                    cam.pitch = d.y.asin();
+                    println!("  Aimed at {id}: its box {lo:.2} .. {hi:.2}, yaw {:.6} pitch {:.6}", cam.yaw, cam.pitch);
+                }
+            }
             // (`--aim-tree`: the camera turned to the foot of the nearest scattered object: digs, blasts and shots reach a tree)
             if args.iter().any(|a| a == "--aim-tree") {
                 let eye = glam::DVec3::from_array(cam.eye);
@@ -425,8 +445,8 @@ pub fn run(args: &[String]) -> ExitCode {
             // (the world's time this frame: the dig or blast, its step, what is handed to the renderer)
             let t_world = Instant::now();
             if let (Some((n, r, blast)), Some(w)) = (dig_walk, world.as_mut()) {
-                let k = f as usize / 6;
-                if f % 6 == 0 && k < n {
+                let k = f.saturating_sub(dig_from) as usize / 6;
+                if f >= dig_from && (f - dig_from) % 6 == 0 && k < n {
                     let eye = glam::DVec3::from_array(cam.eye);
                     let fwd = glam::DVec3::from_array(cam.forward());
                     if walk_centre.is_none() {
@@ -439,7 +459,18 @@ pub fn run(args: &[String]) -> ExitCode {
                         let to = centre + glam::DVec3::new(a.cos() * d, 0.0, a.sin() * d) - eye;
                         if let Some(h) = w.raycast(eye, to.normalize(), 300.0) {
                             if blast {
-                                w.apply_command(tp_world::Command::Explode { center: h.point, radius_m: r, force: 1600.0, ignite: false, seed: k as u32 });
+                                let r = w.apply_command(tp_world::Command::Explode { center: h.point, radius_m: r, force: 1600.0, ignite: false, seed: k as u32 });
+                                if let tp_world::CommandOutcome::Explode(r) = r {
+                                    println!(
+                                        "  blast f{f}: {:.1} ms, {} terrain cells, {} bodies, {} flying chunks, {} grains, {} objects now",
+                                        w.stats.last_blast_ms,
+                                        r.terrain_cells_removed,
+                                        r.spawned_bodies,
+                                        r.spawned_flying_chunks,
+                                        r.grains_released,
+                                        w.objects.len()
+                                    );
+                                }
                             } else {
                                 w.apply_command(tp_world::Command::Dig { center: h.point, radius_m: r, material: None });
                             }
@@ -475,7 +506,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                     if slow_ms.is_some_and(|s| frame_cpu_ms + world_ms > s) {
                         println!(
-                            "  slow f{f:>5}: world {world_ms:7.1} ms | frame {frame_cpu_ms:7.1} ms (tree step {:.1} [harvest {:.1}, roots {:.1}, walk {:.1}, instances {:.1} = regions {:.1} + hits {:.1} + variants {:.1} + pages {:.1}, submit {:.1}] / sync {:.1} / enc {:.1} / sub {:.1}) | GPU {:.1} ms | nodes {} (+{}) | atlas {} bricks, {} layers",
+                            "  slow f{f:>5}: world {world_ms:7.1} ms | frame {frame_cpu_ms:7.1} ms (tree step {:.1} [harvest {:.1}, roots {:.1}, walk {:.1}, instances {:.1} = regions {:.1} + hits {:.1} + variants {:.1} + pages {:.1}, submit {:.1}] / sync {:.1} [objects {:.1}, nodes {:.1}, flush {:.1}, splat {:.1}] / enc {:.1} / sub {:.1}) | GPU {:.1} ms | nodes {} (+{}) | atlas {} bricks, {} layers",
                             stats.cpu_step_ms,
                             renderer.tree_lod.step_parts.harvest,
                             renderer.tree_lod.step_parts.roots,
@@ -487,6 +518,10 @@ pub fn run(args: &[String]) -> ExitCode {
                             renderer.tree_lod.terrain.as_ref().map_or(0.0, |t| t.inst_parts[3]),
                             renderer.tree_lod.step_parts.submit,
                             stats.cpu_sync_ms,
+                            renderer.tree_lod.step_parts.objects,
+                            renderer.tree_lod.step_parts.nodes,
+                            renderer.tree_lod.step_parts.flush,
+                            renderer.tree_lod.step_parts.splat,
                             stats.cpu_encode_ms,
                             stats.cpu_submit_ms,
                             stats.timings.total_gpu_ms,
@@ -712,7 +747,7 @@ pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, eye: [f6
             if obj.fragment {
                 let (pos, rot) = (obj.position.to_array(), [obj.rotation.x, obj.rotation.y, obj.rotation.z, obj.rotation.w]);
                 if synced.get(&oid) != Some(&obj.revision) {
-                    renderer.upsert_object_volume(obj.name.clone(), (*obj.volume).clone(), pos, rot, None);
+                    renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
                     synced.insert(oid, obj.revision);
                 } else if !matches!(obj.mode, tp_world::Mode::Static) {
                     renderer.sync_object_pose(&obj.name, pos, rot);
@@ -738,7 +773,7 @@ pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, eye: [f6
         }
         let (pos, rot) = (obj.position.to_array(), [obj.rotation.x, obj.rotation.y, obj.rotation.z, obj.rotation.w]);
         if synced.get(&oid) != Some(&obj.revision) {
-            renderer.upsert_object_volume(obj.name.clone(), (*obj.volume).clone(), pos, rot, None);
+            renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
             synced.insert(oid, obj.revision);
         } else if !matches!(obj.mode, tp_world::Mode::Static) {
             renderer.sync_object_pose(&obj.name, pos, rot);

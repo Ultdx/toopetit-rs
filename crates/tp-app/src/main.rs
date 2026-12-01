@@ -384,13 +384,8 @@ impl ActiveApp {
                 continue;
             }
             if needs_upload {
-                self.renderer.upsert_object_volume(
-                    obj.name.clone(),
-                    (*obj.volume).clone(),
-                    pos,
-                    rot,
-                    None,
-                );
+                // (by the bricks that changed when it is drawn already: grains laid on a bush rebuilt it whole at every step)
+                self.renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
                 self.synced_revisions.insert(oid, (obj.name.clone(), obj.revision));
             } else if !matches!(obj.mode, tp_world::Mode::Static) {
                 self.renderer.sync_object_pose(&obj.name, pos, rot);
