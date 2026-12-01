@@ -200,6 +200,18 @@ fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize
         edited as f64 / sim_s,
         take_ms / steps as f64
     );
+    // (the vehicles on their wheels, and what the prints pressed: the walkers' footfalls and the wheels' ruts)
+    let wheels: usize = world.vehicles.iter().map(|v| v.wheels.iter().filter(|w| w.contact).count()).sum();
+    let all: usize = world.vehicles.iter().map(|v| v.wheels.len()).sum();
+    let upright = world.vehicles.iter().filter(|v| tp_physics::vehicles::rotate(DVec3::Y, world.objects[v.id].rotation).y > 0.8).count();
+    let im = world.vehicles_state.imprinted;
+    println!(
+        "  [{label}] vehicles: {upright} of {} upright, {wheels} of {all} wheels on the ground | prints: {} stamps, {} cells, {} bricks",
+        world.vehicles.len(),
+        im.stamps,
+        im.cells,
+        im.bricks
+    );
     rhythm >= 0.99 && p99 <= 12.0
 }
 

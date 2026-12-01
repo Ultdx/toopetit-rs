@@ -17,6 +17,7 @@ const imp = (p) => import(pathToFileURL(oracle + p).href);
 const { loadScene, buildWorld } = await imp('src/engine/world/scene.js');
 const { initializePhysics } = await imp('src/adapters/rapier/physics-world.js');
 const { RapierVehicles } = await imp('src/adapters/rapier/vehicles.js');
+const { wheelPose, partPose } = await imp('src/engine/physics/vehicles.js');
 const { rotate, add } = await imp('src/engine/math.js');
 
 const out = process.argv[2] ?? fileURLToPath(new URL('../../crates/tp-physics/tests/data/wheels.json.gz', import.meta.url));
@@ -167,7 +168,7 @@ function capture(w, id, label) {
       crashed: -Infinity,
       pilot: v.pilot && { path: v.pilot.path, next: v.pilot.next, pace: v.pilot.pace },
     },
-    before = { controls: { ...copy.controls }, wheels: copy.wheels.map(copyWheel), spin: copy.spin, pilot: copy.pilot && { path: copy.pilot.path, next: copy.pilot.next, pace: copy.pilot.pace } };
+    before = { controls: { ...copy.controls }, wheels: copy.wheels.map(copyWheel), tracks: copy.tracks.map((t) => ({ ...t, from: t.from && [...t.from] })), plough: copy.plough, spin: copy.spin, pilot: copy.pilot && { path: copy.pilot.path, next: copy.pilot.next, pace: copy.pilot.pace } };
   const calls = [],
     mock = mockBody(body, calls),
     obj = {
@@ -195,6 +196,38 @@ function capture(w, id, label) {
     rv = new RapierVehicles(physics, { list: [copy], byId: new Map([[id, copy]]), parts: new Set() });
   rv.probe = new (rv.probe.constructor)(logged.ground);
   rv.before(1 / 60);
+  // (then its stamps after a step, `after` and `pressed`, at three successive ticks (a wheel presses every third, staggered), each from
+  // the state `before` left, the object's velocity and mass as they are, fixed results given back)
+  const afters = [];
+  for (let j = 0; j < 3; j++) {
+    const v2 = { ...copy, wheels: copy.wheels.map(copyWheel), tracks: copy.tracks.map((t) => ({ ...t, from: t.from && [...t.from] })), hull: [], ploughs: [] },
+      o2 = { ...obj, velocity: [...o.velocity] },
+      pressedStamps = [],
+      results = [],
+      p2 = {
+        ...physics,
+        world: {
+          ...physics.world,
+          tick: w.tick + j,
+          plough: () => 0,
+          pressLater: (stamps, done) => {
+            stamps.forEach((st, k) => (pressedStamps.push(st), results.push({ sink: 0.011 * (k + 1), resist: 50 + 7 * k, ground: 5, cells: 10, matter: 20, stamped: k % 4 !== 3, length: 0.2 + 0.013 * k, ahead: 0.01 })));
+            done?.(results);
+          },
+        },
+        objectsById: () => new Map([[id, o2]]),
+      },
+      rv2 = new RapierVehicles(p2, { list: [v2], byId: new Map([[id, v2]]), parts: new Set() });
+    rv2.after(1 / 60);
+    afters.push({
+      tick: w.tick + j,
+      stamps: pressedStamps,
+      results,
+      wheels: v2.wheels.map((s) => ({ from: s.from, fromLength: s.fromLength, rolled: s.rolled, resist: s.resist })),
+      tracks: v2.tracks.map((t) => ({ from: t.from, fromLength: t.fromLength, rolled: t.rolled, resist: t.resist })),
+      plough: v2.plough,
+    });
+  }
   // (the bricks its probe read, by column)
   const columns = [],
     triples = [],
@@ -221,6 +254,8 @@ function capture(w, id, label) {
     vehicle: before,
     ground: { columns, bricks: triples, data: b64(data), reliefs: logged.reliefs },
     calls,
+    object: { velocity: [...o.velocity], mass: o.mass },
+    afters,
     after: {
       wheels: copy.wheels.map((s) => ({ steer: s.steer, spin: s.spin, length: s.length, contact: s.contact, load: s.load, point: s.point, ground: s.ground, matter: s.matter })),
       speed: copy.speed,
@@ -246,8 +281,21 @@ const RUNS = [
   { id: 'car', label: 'car-pilot', seconds: 12, every: 24, pilot: true },
   { id: 'airplane', label: 'airplane', seconds: 24, every: 24, pilot: true },
 ];
+const rests = [],
+  specs = {};
 for (const run of RUNS) {
   const w = buildWorld(await loadScene('test-vehicles', base));
+  // (its carried parts' rests on their chassis as the Vehicles constructor made them, from both poses as built)
+  for (const v of w.vehicles.list) {
+    specs[v.id] = v.spec;
+    if (run !== RUNS[0]) continue;
+    const ch = w.object(v.id);
+    for (const { id } of v.spec.parts ?? []) {
+      const part = w.object(id),
+        r = v.rests.get(id);
+      if (part && r) rests.push({ vehicle: v.id, part: id, position: [...ch.position], rotation: [...ch.rotation], partPosition: [...part.position], partRotation: [...part.rotation], dims: [...part.dims], offset: r.offset, rest: r.rotation });
+    }
+  }
   w.stream([w.object(run.id).position], { all: true, radius: 8 });
   await initializePhysics(w);
   const o = w.object(run.id);
@@ -264,6 +312,26 @@ for (const run of RUNS) {
   }
   console.log(run.label, 'at', o.position.map((x) => +x.toFixed(1)).join(','), captures.filter((c) => c.label === run.label).length, 'captures');
 }
-const raw = Buffer.from(JSON.stringify({ scene: 'test-vehicles', dt: 1 / 60, captures }));
+// (wheelPose and partPose over random poses and states)
+let seed = 11;
+const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
+const unitQ = () => {
+  const q = [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5, rnd() - 0.5],
+    l = Math.hypot(...q);
+  return q.map((x) => x / l);
+};
+const poses = [];
+for (let k = 0; k < 200; k++) {
+  const chassis = { position: [rnd() * 100 - 50, rnd() * 10, rnd() * 100 - 50], rotation: unitQ() },
+    w = { at: [rnd() * 3, rnd(), rnd() * 5], radius: 0.3, width: 0.2 },
+    s = { steer: rnd() - 0.5, spin: rnd() * 40 - 20, length: rnd() * 0.5, ...(k % 3 === 0 ? { camber: rnd() * 0.3 } : {}), ...(k % 5 === 0 ? { pushed: [rnd() * 0.2, rnd() * 0.1, -rnd() * 0.3] } : {}) },
+    dims = [22 + (k % 7), 66, 66 - (k % 5)],
+    a = wheelPose(chassis, w, s, dims),
+    rest = { offset: [rnd() * 3, rnd(), rnd() * 6], rotation: unitQ() },
+    angle = rnd() * 100,
+    b = partPose(chassis, rest, angle, dims);
+  poses.push({ chassis, w, s, dims, wheel: [a.p, a.q], rest, angle, part: [b.p, b.q] });
+}
+const raw = Buffer.from(JSON.stringify({ scene: 'test-vehicles', dt: 1 / 60, specs, rests, poses, captures }));
 writeFileSync(out, gzipSync(raw, { level: 9 }));
 console.log('wrote', out, (raw.length / 1e6).toFixed(1), 'MB raw,', captures.length, 'captures,', captures.reduce((n, c) => n + c.calls.length, 0), 'calls');

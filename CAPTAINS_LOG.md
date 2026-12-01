@@ -1248,7 +1248,11 @@ scene's `vehicle` was never read (only `spawn_vehicle` made one).
 - `tools/oracle/dump_wheels.mjs` (`wheels.json.gz`, 1.2 MB): the adapter's own `RapierVehicles.before`, teacher-forced: 190 states
   of the oracle's runs (a car and a tank on the bench's scripts, a car and a plane on autopilots) copied onto a mock body (an impulse
   changes its velocities at once by 1/M and its world inverse inertia, as Rapier's) and a mock world (no other body, no static
-  object; the real terrain, the bricks its probe reads logged); the forces and impulses in their order, the wheels' state after.
+  object; the real terrain, the bricks its probe reads logged); the forces and impulses in their order, the wheels' state after; then
+  the adapter's `after` and `pressed` on that state at three successive ticks (a wheel presses every third, staggered), fixed results
+  given back: the stamps and each wheel's and track's last stamp, length, rolled distance and resistance. The carried parts' rests
+  (`Vehicles` constructor), `wheelPose` and `partPose` over 200 random poses; the vehicles' specs (no golden reads the oracle's
+  checkout).
 
 **Ported:** `imprint.rs` line for line: `pressGround`'s press (its `record` mode: the changes returned, written by the caller holding,
 `write_print`), the sole and the tread (JavaScript's `%`), `GroundProbe` (`height`, `smooth`), `Gait`. Not its worker plumbing
@@ -1258,9 +1262,9 @@ scene's `vehicle` was never read (only `spawn_vehicle` made one).
 fresh snow read as it will sink, the spring along the ground's normal, the friction ellipse, a tank's sides held at their speeds, the
 parking hold, the plane's thrust and air) and its stamps after the step (`stamps_after`, every third step staggered by vehicle, swept
 from each wheel's and track's last; `pressed`). `tp_math::js_atan2`, `js_atan`, `js_asin` (the `libm` crate's fdlibm: 0 of 200 000
-arguments differ from Node 22's; the platform's differ for 17 %, 3 %, 1 %), `js_pow` (fdlibm's: **V8's `Math.pow` differs from it in
-the last bit for ~5 % of arguments**, from the platform's as often; its code not found: what goes through it is compared within
-ulps).
+arguments differ from Node 22's; the platform's differ for 17 %, 3 %, 1 %), `fdlibm_pow` (named apart from the V8-exact helpers:
+**V8's `Math.pow` differs from fdlibm's in the last bit for ~5 % of arguments**, from the platform's as often; V8's own (its
+`base/ieee754.cc`) not read yet: what goes through it is compared within ulps).
 
 **World** (`tp-world/src/vehicles_world.rs`, a few call sites in `world.rs`): `VoxelWorld::press` (the loaded columns only, each
 column written through `mark_written`); the scene's vehicles (`setup_vehicles`: a chassis' colliders' masses and inertias scaled to
@@ -1274,24 +1278,33 @@ after it; the footfalls of the actors' walkers, the model actors' bodies and the
   first and 26 swept wheel stamps, 6 first and 10 swept track stamps): **298,609 cells, each with its matter before and after and
   in the order set**, the cells, matters and grounds of the results exactly, their sinkage, resistance, length and `ahead` within
   1e-11, the boxes; the probe's heights and matters exactly. A mutation (the sole mirrored the wrong way) fails it.
-- Vehicles: `pilotControls` (3,000 cases), `resample`, `trackDrive`, `trackSpeeds`, `aero`, the grips: every number to the bit.
-  The wheels, teacher-forced: the 3,211 forces and impulses of 190 states within 1e-9, 967 wheels in contact. A mutation (a side
-  grip of 0.8 for 0.9) fails it.
+- Vehicles: `pilotControls` (3,000 cases), `resample`, `trackDrive`, `trackSpeeds`, `aero`, the grips, `wheelPose`, `partPose`,
+  the parts' rests: every number to the bit. The wheels, teacher-forced: the 3,220 forces and impulses of 190 states within 1e-9, 970
+  wheels in contact; after them, the 394 stamps of the wheels and tracks (75 of tracks) at three ticks each and the state `pressed` leaves, within
+  1e-9 (it caught the tracks' last stamps, which the first capture left out). A mutation (a side grip of 0.8 for 0.9) fails it.
 - Driven, by tolerance only (the port's Rapier is not the oracle's): `test-vehicles`' car at full throttle on the crest's snow
   reaches 3.89 m/s after 1.2 s (the oracle's 3.91) and 9.41 m/s after 3.2 s (10.33), its ruts some 2,800 cells a stamp (the
-  oracle's car tasks, 2,600; `tests/vehicles_world.rs`).
+  oracle's car tasks, 2,600), its wheels' parts on their hubs; a walker there leaves 9 footfalls over 6.4 m (one every half stride),
+  12,481 cells (`tests/vehicles_world.rs`).
 
 **What does not, or is not ported:** the hull (`hull`, `hullContacts`: a vehicle's corners in the ground pushed out, its belly's
 furrows, a crash's point and footprint), `goOn`, `overrun` (a tank on a car), `wreck`, `leave`, `unmount`, `blow`, `crashes`: with
 `crash.rs`, whose port's own detection stays. The port's chassis still skip the terrain in the voxel contacts, so a vehicle on its
 belly or roof sinks into the ground (the oracle's hull holds it). A frame's `flying` shortcut (the same results, more probes for a
 plane). A tank's ray does not pass the light bodies it runs over (`cast_dynamic_ray` gives the first hit). Seats and riders, the
-page's states. V8's `Math.pow`.
+page's states. V8's `Math.pow`. **`tp-bench load`'s vehicles never touch the ground**: spawned 14 to 18 m out, past the 512 columns it
+preloads, they fall from the first tick (16 of 16 and 32 of 32 wheels in the air at the end; the old model read the same missing
+columns): its gate passes without vehicles driving. Left as it is (not retuned); it now prints its vehicles and prints.
 
 **Measured** (the machine shared with other sessions' builds: 15 `rustc` and 24 `node` processes): `crash` PASS (the Bekker rut now
 the oracle's stamp: 0.039 m, 2,800 cells), `load` PASS (half 21.5×, p99 1.97 ms; full 16.3×, p99 2.61 ms; the terrain's bricks
-handed to the renderer 238 and 463 a second, 63 and 97 before: the walkers' footfalls press now), `water` PASS, `gen-parity` PASS
+handed to the renderer 238 and 463 a second, 63 and 97 before: its walkers' footfalls press now, 86 and 178 stamps, 703 and 1,450
+bricks, its vehicles falling), `water` PASS, `gen-parity` PASS
 (0/37/46/41/11 cells, as before), the GPU scenes PASS. `collapse` WARN on this branch and on `main`'s binary alike, A-B-A-B under the
 same load: p99 123 and 99 ms (`main`), 98 and 96 ms (here); it has no vehicle nor character. Timings for a quiet machine.
 
-**Verification Gate:** `cargo test --workspace --release` **124/124** (new: the prints' tables, gait, press tasks and probe; the autopilot, tracks, air and grips; the wheels teacher-forced; `test-vehicles` driven in the world), `cargo check --workspace --all-targets` 0 warnings.
+**Merge:** against `main` at `23f99ed` (the felling) only this log conflicts (both appended); `world.rs` (its imports, the vehicles'
+state field, `spawn_vehicle` and `register_vehicle`, the step's vehicles before it and the ruts and footfalls after it, the scene's
+vehicles in `from_loaded_scene`, `Command::Vehicle`, `apply_terrain_stamp` removed) and both `lib.rs` merge by themselves.
+
+**Verification Gate:** `cargo test --workspace --release` **126/126** (new: the prints' tables, gait, press tasks and probe; the autopilot, tracks, air, grips, poses and rests; the wheels and their stamps teacher-forced; `test-vehicles` driven and walked in the world), `cargo check --workspace --all-targets` 0 warnings.

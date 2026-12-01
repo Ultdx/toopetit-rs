@@ -34,18 +34,9 @@ fn path(v: &Value) -> Vec<Vec<f64>> {
     v.as_array().unwrap().iter().map(|p| p.as_array().unwrap().iter().map(f).collect()).collect()
 }
 
-/// The scene's vehicles' specs (`test-vehicles.json`), as the oracle's scene gives them.
-fn specs() -> Option<Vec<(String, VehicleSpec)>> {
-    let file = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes/test-vehicles.json");
-    let scene: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
-    Some(
-        scene["objects"]
-            .as_array()?
-            .iter()
-            .filter(|o| !o["vehicle"].is_null())
-            .map(|o| (o["id"].as_str().unwrap().to_string(), serde_json::from_value(o["vehicle"].clone()).unwrap()))
-            .collect(),
-    )
+/// The scene's vehicles' specs, as the golden carries them (`test-vehicles.json`'s).
+fn specs(g: &Value) -> Vec<(String, VehicleSpec)> {
+    g["specs"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), serde_json::from_value(v.clone()).unwrap())).collect()
 }
 
 fn same_controls(c: &VehicleControls, next: i64, w: &Value, at: &str) {
@@ -57,11 +48,8 @@ fn same_controls(c: &VehicleControls, next: i64, w: &Value, at: &str) {
 
 #[test]
 fn the_autopilots_controls_are_the_oracles() {
-    let Some(specs) = specs() else {
-        eprintln!("the oracle's scenes not found: skipped");
-        return;
-    };
     let g = golden();
+    let specs = specs(&g);
     let spec = |id: &str| &specs.iter().find(|(k, _)| k == id).unwrap().1;
     let resampled = &g["resampled"];
     let mut n = 0;
@@ -84,11 +72,8 @@ fn the_autopilots_controls_are_the_oracles() {
 
 #[test]
 fn a_paths_points_are_resampled_as_the_oracles() {
-    let Some(specs) = specs() else {
-        eprintln!("the oracle's scenes not found: skipped");
-        return;
-    };
     let g = golden();
+    let specs = specs(&g);
     for (id, r) in g["resampled"].as_object().unwrap() {
         let spec = specs.iter().find(|(k, _)| k == id).unwrap().1.clone();
         let mut v = Vehicle::new(Default::default(), rapier3d::prelude::RigidBodyHandle::invalid(), spec);
@@ -105,11 +90,8 @@ fn a_paths_points_are_resampled_as_the_oracles() {
 
 #[test]
 fn tracks_air_and_grips_are_the_oracles() {
-    let Some(specs) = specs() else {
-        eprintln!("the oracle's scenes not found: skipped");
-        return;
-    };
     let g = golden();
+    let specs = specs(&g);
     let s = &g["small"];
     let bits = |a: f64, b: &Value, at: &str| assert_eq!(a.to_bits(), f(b).to_bits(), "{at}: {a} against {b}");
     for r in s["trackDrive"].as_array().unwrap() {

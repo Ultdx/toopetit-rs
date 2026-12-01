@@ -13,8 +13,8 @@ use std::io::Read;
 use glam::{DQuat, DVec3, IVec3};
 use serde_json::Value;
 use tp_physics::{
-    ChassisBody, GripTable, GroundProbe, ImprintTable, Pilot, PrintColumn, PrintGround, Vehicle, VehicleControls, VehicleSpec,
-    WheelGround, WheelState,
+    ChassisBody, GripTable, GroundProbe, ImprintTable, Pilot, PrintColumn, PrintGround, StampResult, TreadKind, Vehicle, VehicleControls,
+    TrackState, VehicleSpec, WheelGround, WheelSpec, WheelState, part_pose, part_rest, wheel_pose,
 };
 use tp_voxel::{BrickKey, Palette, SparseVolume, BRICK_CELLS};
 
@@ -181,17 +181,21 @@ fn close3(a: DVec3, b: DVec3) -> bool {
     close(a.x, b.x) && close(a.y, b.y) && close(a.z, b.z)
 }
 
-fn specs() -> Option<HashMap<String, VehicleSpec>> {
-    let file = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes/test-vehicles.json");
-    let scene: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
-    Some(
-        scene["objects"]
-            .as_array()?
-            .iter()
-            .filter(|o| !o["vehicle"].is_null())
-            .map(|o| (o["id"].as_str().unwrap().to_string(), serde_json::from_value(o["vehicle"].clone()).unwrap()))
-            .collect(),
-    )
+fn specs(g: &Value) -> HashMap<String, VehicleSpec> {
+    g["specs"].as_object().unwrap().iter().map(|(k, v)| (k.clone(), serde_json::from_value(v.clone()).unwrap())).collect()
+}
+
+fn stamp_result(r: &Value) -> StampResult {
+    StampResult {
+        sink: f(&r["sink"]),
+        resist: f(&r["resist"]),
+        ground: r["ground"].as_f64(),
+        cells: r["cells"].as_u64().unwrap() as u32,
+        matter: r["matter"].as_u64().unwrap() as u8,
+        stamped: r["stamped"].as_bool().unwrap(),
+        length: f(&r["length"]),
+        ahead: f(&r["ahead"]),
+    }
 }
 
 fn controls(v: &Value) -> VehicleControls {
@@ -200,16 +204,13 @@ fn controls(v: &Value) -> VehicleControls {
 
 #[test]
 fn a_vehicles_wheels_push_its_body_as_the_oracles() {
-    let Some(specs) = specs() else {
-        eprintln!("the oracle's scenes not found: skipped");
-        return;
-    };
     let g = golden();
+    let specs = specs(&g);
     let dt = f(&g["dt"]);
     let palette = Palette::new();
     let table = ImprintTable::from_palette(&palette);
     let grips = GripTable::from_palette(&palette);
-    let (mut calls, mut contacts) = (0, 0);
+    let (mut calls, mut contacts, mut stamps, mut tracks) = (0, 0, 0, 0);
     let mut labels: HashMap<String, usize> = HashMap::new();
     for (k, c) in g["captures"].as_array().unwrap().iter().enumerate() {
         let label = c["label"].as_str().unwrap();
@@ -249,6 +250,10 @@ fn a_vehicles_wheels_push_its_body_as_the_oracles() {
                 lost: false,
             };
         }
+        for (t, w) in v.tracks.iter_mut().zip(before["tracks"].as_array().unwrap()) {
+            *t = TrackState { from: opt3(&w["from"]), from_length: f(&w["fromLength"]), rolled: f(&w["rolled"]), resist: f(&w["resist"]) };
+        }
+        v.plough = f(&before["plough"]);
         if let Some(p) = before["pilot"].as_object() {
             let path = p["path"].as_array().unwrap().iter().map(|x| x.as_array().unwrap().iter().map(f).collect()).collect();
             v.pilot = Some(Pilot { path, next: p["next"].as_i64().unwrap(), pace: f(&p["pace"]) });
@@ -292,9 +297,107 @@ fn a_vehicles_wheels_push_its_body_as_the_oracles() {
             assert!(close(x, y), "{at}: {name} {x} against {y}");
         }
         assert_eq!(v.pilot.as_ref().map(|p| p.next), after["next"].as_i64(), "{at}: the autopilot's point");
+        // Its stamps after a step at three successive ticks, from the state `before` left, and the stamp each sweeps from next.
+        let ob = &c["object"];
+        for a in c["afters"].as_array().unwrap() {
+            let tick = a["tick"].as_u64().unwrap();
+            let at = format!("{at}, after at tick {tick}");
+            let mut v2 = v.clone();
+            let (mut list, mut owners) = (Vec::new(), Vec::new());
+            v2.stamps_after(tick, 0, rotation, v3(&ob["velocity"]), f(&ob["mass"]), dt, &mut list, &mut owners);
+            let want = a["stamps"].as_array().unwrap();
+            assert_eq!(list.len(), want.len(), "{at}: stamps");
+            for (i, (s, w)) in list.iter().zip(want).enumerate() {
+                let at = format!("{at}, stamp {i}");
+                assert!(close3(s.at, v3(&w["at"])), "{at}: at {:?} against {}", s.at, w["at"]);
+                for (name, x) in [("heading", s.heading), ("length", s.length), ("width", s.width), ("load", s.load)] {
+                    assert!(close(x, f(&w[name])), "{at}: {name} {x} against {}", w[name]);
+                }
+                assert_eq!(s.radius, w["radius"].as_f64(), "{at}: radius");
+                assert_eq!(s.tread, w["tread"].as_str().map(|t| if t == "tyre" { TreadKind::Tyre } else { TreadKind::Track }), "{at}: tread");
+                assert!(close(s.rolled.unwrap(), f(&w["rolled"])), "{at}: rolled {:?} against {}", s.rolled, w["rolled"]);
+                match (s.from, opt3(&w["from"])) {
+                    (Some(a), Some(b)) => assert!(close3(a, b), "{at}: from {a:?} against {b:?}"),
+                    (a, b) => assert_eq!(a, b, "{at}: from"),
+                }
+                assert_eq!(s.from_length.is_some(), !w["fromLength"].is_null(), "{at}: fromLength given");
+                if let Some(l) = s.from_length {
+                    assert!(close(l, f(&w["fromLength"])), "{at}: fromLength {l} against {}", w["fromLength"]);
+                }
+            }
+            let results: Vec<StampResult> = a["results"].as_array().unwrap().iter().map(stamp_result).collect();
+            v2.pressed(&list, &owners, &results);
+            for (i, (s, w)) in v2.wheels.iter().zip(a["wheels"].as_array().unwrap()).enumerate() {
+                let at = format!("{at}, wheel {i}");
+                match (s.from, opt3(&w["from"])) {
+                    (Some(a), Some(b)) => assert!(close3(a, b), "{at}: from {a:?} against {b:?}"),
+                    (a, b) => assert_eq!(a, b, "{at}: from"),
+                }
+                for (name, x) in [("fromLength", s.from_length), ("rolled", s.rolled), ("resist", s.resist)] {
+                    assert!(close(x, f(&w[name])), "{at}: {name} {x} against {}", w[name]);
+                }
+            }
+            for (i, (t, w)) in v2.tracks.iter().zip(a["tracks"].as_array().unwrap()).enumerate() {
+                let at = format!("{at}, track {i}");
+                match (t.from, opt3(&w["from"])) {
+                    (Some(a), Some(b)) => assert!(close3(a, b), "{at}: from {a:?} against {b:?}"),
+                    (a, b) => assert_eq!(a, b, "{at}: from"),
+                }
+                for (name, x) in [("fromLength", t.from_length), ("rolled", t.rolled), ("resist", t.resist)] {
+                    assert!(close(x, f(&w[name])), "{at}: {name} {x} against {}", w[name]);
+                }
+            }
+            assert!(close(v2.plough, f(&a["plough"])), "{at}: plough");
+            stamps += list.len();
+            tracks += list.iter().filter(|s| s.tread == Some(TreadKind::Track)).count();
+        }
         calls += body.calls.len();
         *labels.entry(label.to_string()).or_default() += 1;
     }
-    eprintln!("{calls} calls, {contacts} wheels in contact: {labels:?}");
+    eprintln!("{calls} calls, {contacts} wheels in contact, {stamps} stamps after ({tracks} of tracks): {labels:?}");
     assert!(contacts > 400, "{contacts} wheels in contact");
+    assert!(stamps > 100 && tracks > 10, "{stamps} stamps after, {tracks} of tracks");
+}
+
+fn q4(v: &Value) -> DQuat {
+    DQuat::from_xyzw(f(&v[0]), f(&v[1]), f(&v[2]), f(&v[3]))
+}
+
+#[test]
+fn parts_are_posed_on_their_chassis_as_the_oracles() {
+    let g = golden();
+    let bits3 = |a: DVec3, b: &Value, at: &str| assert!((0..3).all(|k| a[k].to_bits() == f(&b[k]).to_bits()), "{at}: {a:?} against {b}");
+    let bitsq = |a: DQuat, b: &Value, at: &str| {
+        assert!([a.x, a.y, a.z, a.w].iter().zip(b.as_array().unwrap()).all(|(x, y)| x.to_bits() == f(y).to_bits()), "{at}: {a:?} against {b}")
+    };
+    // (a carried part's rest, as the Vehicles constructor makes it)
+    let rests = g["rests"].as_array().unwrap();
+    assert!(rests.len() >= 3, "the tank's two tracks and the plane's propeller");
+    for r in rests {
+        let at = format!("{}'s {}", r["vehicle"], r["part"]);
+        let (offset, rotation) = part_rest(v3(&r["position"]), q4(&r["rotation"]), v3(&r["partPosition"]), q4(&r["partRotation"]), v3(&r["dims"]));
+        bits3(offset, &r["offset"], &at);
+        bitsq(rotation, &r["rest"], &at);
+    }
+    for (k, c) in g["poses"].as_array().unwrap().iter().enumerate() {
+        let at = format!("pose {k}");
+        let (p, q) = (v3(&c["chassis"]["position"]), q4(&c["chassis"]["rotation"]));
+        let w = WheelSpec { at: [f(&c["w"]["at"][0]), f(&c["w"]["at"][1]), f(&c["w"]["at"][2])], radius: 0.3, width: 0.2, ..Default::default() };
+        let s = &c["s"];
+        let state = WheelState {
+            steer: f(&s["steer"]),
+            spin: f(&s["spin"]),
+            length: f(&s["length"]),
+            camber: s["camber"].as_f64().unwrap_or(0.0),
+            pushed: opt3(&s["pushed"]),
+            ..Default::default()
+        };
+        let dims = v3(&c["dims"]);
+        let (wp, wq) = wheel_pose(p, q, &w, &state, dims);
+        bits3(wp, &c["wheel"][0], &format!("{at}: wheel"));
+        bitsq(wq, &c["wheel"][1], &format!("{at}: wheel"));
+        let (pp, pq) = part_pose(p, q, (v3(&c["rest"]["offset"]), q4(&c["rest"]["rotation"])), f(&c["angle"]), dims);
+        bits3(pp, &c["part"][0], &format!("{at}: part"));
+        bitsq(pq, &c["part"][1], &format!("{at}: part"));
+    }
 }

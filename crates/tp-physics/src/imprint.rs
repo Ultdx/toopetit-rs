@@ -14,7 +14,7 @@
 use glam::{DVec3, IVec3};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use tp_math::{hypot2, js_atan2, js_cos, js_pow, js_sin};
+use tp_math::{fdlibm_pow, hypot2, js_atan2, js_cos, js_sin};
 use tp_scene::models::gltf::js_round;
 use tp_voxel::{BrickKey, Palette, SparseVolume, BRICK_CELLS};
 
@@ -87,7 +87,7 @@ impl ImprintTable {
     #[inline]
     pub fn sinkage(&self, m: u8, p: f64) -> f64 {
         match self.params[m as usize] {
-            Some(q) if p > q.yield_pressure => q.max.min(q.depth * js_pow((p - q.yield_pressure) / q.pressure, q.power)),
+            Some(q) if p > q.yield_pressure => q.max.min(q.depth * fdlibm_pow((p - q.yield_pressure) / q.pressure, q.power)),
             _ => 0.0,
         }
     }
@@ -96,7 +96,7 @@ impl ImprintTable {
     #[inline]
     pub fn compaction(&self, m: u8, z: f64, width: f64) -> f64 {
         match self.params[m as usize] {
-            Some(q) if z > 0.0 => (width * q.pressure * q.depth * js_pow(z / q.depth, q.n + 1.0)) / (q.n + 1.0),
+            Some(q) if z > 0.0 => (width * q.pressure * q.depth * fdlibm_pow(z / q.depth, q.n + 1.0)) / (q.n + 1.0),
             _ => 0.0,
         }
     }

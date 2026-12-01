@@ -358,7 +358,7 @@ for (const t of tasks) {
   delete t.raw;
   delete t.read;
 }
-const golden = { scene: 'test-vehicles', tables, gait: gaitSteps, tasks, probes, pilots, randomPilots, resampled, small };
+const golden = { scene: 'test-vehicles', specs, tables, gait: gaitSteps, tasks, probes, pilots, randomPilots, resampled, small };
 mkdirSync(fileURLToPath(new URL('.', pathToFileURL(out))), { recursive: true });
 const raw = Buffer.from(JSON.stringify(golden));
 writeFileSync(out, gzipSync(raw, { level: 9 }));

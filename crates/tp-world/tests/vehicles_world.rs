@@ -57,5 +57,55 @@ fn the_scenes_vehicles_drive_and_leave_ruts() {
     assert!(speeds[1] > 6.0 && speeds[1] < 14.0, "after 3.2 s: {} m/s (the oracle's 10.3)", speeds[1]);
     let ruts = w.vehicles_state.imprinted.cells - pressed;
     assert!(ruts > 5_000, "its ruts: {ruts} cells");
+    // (its wheels' parts on their hubs: the end of each suspension under its hard point)
+    let v = &w.vehicles[idx];
+    let (p, q) = (w.objects[oid].position, w.objects[oid].rotation);
+    for m in &v.parts {
+        let i = m.wheel.unwrap();
+        let part = &w.objects[m.object];
+        let centre = part.position + tp_physics::vehicles::rotate(m.dims * 0.005, part.rotation);
+        let at = glam::DVec3::from_array(v.spec.wheels[i].at) - glam::DVec3::Y * v.wheels[i].length;
+        let hub = p + tp_physics::vehicles::rotate(at, q);
+        assert!((centre - hub).length() < 1e-9, "wheel {i}'s part at {centre:?}, its hub at {hub:?}");
+    }
     eprintln!("speeds {speeds:?}, ruts {ruts} cells, {:?}", w.vehicles_state.imprinted);
+}
+
+/// A walker on the crest's snow leaves its footfalls (`Character::footfalls`, pressed after the step): the same world without it
+/// presses only its parked vehicles' settling.
+#[test]
+fn a_walker_leaves_footprints_in_the_snow() {
+    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    if !scenes.is_dir() {
+        eprintln!("the oracle's scenes not found: skipped");
+        return;
+    }
+    let run = |walker: bool| {
+        let mut w = VoxelWorld::from_loaded_scene(&load_scene("test-vehicles", &FsAssetSource::new(scenes)).unwrap());
+        let at = glam::DVec3::new(40.0, 0.0, -10.0);
+        w.focus = at;
+        w.terrain.preload_around(at, 0, 256);
+        w.refresh_statics();
+        let ground = w.terrain.ground_height_m(at.x, at.z);
+        let aid = walker.then(|| w.spawn_humanoid(glam::DVec3::new(at.x, ground + 0.02, at.z), 0.0));
+        if let Some(a) = aid.and_then(|id| w.actors.get_mut(id)) {
+            a.walk_dir = [0.0, 1.0];
+            a.walk_speed = 1.6;
+        }
+        for _ in 0..240 {
+            w.step(FIXED_DT);
+        }
+        let walked = aid.and_then(|id| w.actors.get_mut(id)).map(|a| a.character.state.position.z - at.z);
+        (w.vehicles_state.imprinted, walked)
+    };
+    let (alone, _) = run(false);
+    let (with, walked) = run(true);
+    let walked = walked.unwrap();
+    assert!(walked > 3.0, "it walked {walked} m");
+    // (a footfall every half stride: strides of 0.74 m at 1.6 m/s, the first after half of one)
+    let soles = with.stamps - alone.stamps;
+    let cells = with.cells - alone.cells;
+    assert!(soles as f64 >= (walked / 0.74).floor() && soles as f64 <= walked / 0.74 + 2.0, "{soles} footfalls over {walked} m");
+    assert!(cells > 200 * soles, "{cells} cells pressed by {soles} footfalls");
+    eprintln!("walked {walked:.2} m: {soles} footfalls, {cells} cells");
 }
