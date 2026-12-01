@@ -1289,8 +1289,13 @@ impl VoxelGenerator for PreserveObjectWrapper {
 /// generation workers, `generateObjects`: slices of brick layers); a regional object's never (generated where it is read).
 /// With `cache` (the scene's [`LoadedScene::volumes`]): those made before copied, those made now kept there.
 pub fn materialize_all(objects: &mut [BuiltObject], cache: Option<&VolumeCache>) {
+    // (rayon on the native targets only: the core crates build for wasm32, AGENTS.md)
+    #[cfg(not(target_arch = "wasm32"))]
     use rayon::prelude::*;
+    #[cfg(not(target_arch = "wasm32"))]
     let threads = rayon::current_num_threads().max(1) as i32;
+    #[cfg(target_arch = "wasm32")]
+    let threads = 1;
     if let Some(c) = cache {
         let kept = c.0.lock().unwrap();
         for o in objects.iter_mut() {
@@ -1320,16 +1325,17 @@ pub fn materialize_all(objects: &mut [BuiltObject], cache: Option<&VolumeCache>)
             }
         }
     }
-    let made: Vec<(usize, SparseVolume)> = parts
-        .par_iter()
-        .map(|&(i, b0, b1)| {
-            let o = &objects[i];
-            // (each part its document's caches of its own: invariant 13)
-            let own = o.generator.fresh();
-            let g: &dyn VoxelGenerator = own.as_ref().map_or(o.generator.as_ref() as &dyn VoxelGenerator, |g| g);
-            (i, SparseVolume::from_generator_bricks(IVec3::from_array(o.dims), g, b0, b1))
-        })
-        .collect();
+    let make = |&(i, b0, b1): &(usize, IVec3, IVec3)| {
+        let o = &objects[i];
+        // (each part its document's caches of its own: invariant 13)
+        let own = o.generator.fresh();
+        let g: &dyn VoxelGenerator = own.as_ref().map_or(o.generator.as_ref() as &dyn VoxelGenerator, |g| g);
+        (i, SparseVolume::from_generator_bricks(IVec3::from_array(o.dims), g, b0, b1))
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let made: Vec<(usize, SparseVolume)> = parts.par_iter().map(make).collect();
+    #[cfg(target_arch = "wasm32")]
+    let made: Vec<(usize, SparseVolume)> = parts.iter().map(make).collect();
     let mut fresh: Vec<usize> = Vec::new();
     for (i, part) in made {
         match objects[i].volume.as_mut() {

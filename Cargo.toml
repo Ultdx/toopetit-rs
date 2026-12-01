@@ -9,6 +9,7 @@ members = [
   "crates/tp-world",
   "crates/tp-render",
   "crates/tp-app",
+  "tools/tp-bake",
   "tools/tp-bench",
 ]
 

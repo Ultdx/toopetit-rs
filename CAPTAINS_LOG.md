@@ -80,7 +80,9 @@ date: strike an item when it lands, with its session.
   (`tp-net`, `tp-server`).
 - **Saves and persistence**: a world serialized and restored, edits stored by 64³ block.
 - **Audio**: planned only (the oracle has not coded it either).
-- **`tp-bake`**: the port reads baked models, it cannot bake one.
+- ~~**`tp-bake`**: the port reads baked models, it cannot bake one~~: **since Session 26** (`tools/tp-bake`, `tp_scene::models::bake`;
+  golden `dump_bake.mjs`: the oracle's own `bake-model.mjs` run on generated models, every flag). Left: `--setup` (a game's matters,
+  with the runtime SDK's setup).
 
 **Drawing** (the shaders are extracted; Sessions 8 and 9 drew particles, flames, smoke, steam, dust, the shock wave, the grass
 blades, lightning, the wakes and hulls, outlines and painting)
@@ -1711,3 +1713,48 @@ and a scene loaded after another had its matters at other indices); test `region
 **125/125** (121 + `regional_oracle`, `regional_world`'s two, the renderer's regional tree), `cargo check --workspace --all-targets`
 0 warnings, `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel` clean; `tp-bench load`, `collapse`, `crash`, `water` PASS, `gen-parity` PASS, `gpu --scenes=caves,test-landscape --frames=16`
 PASS (other sessions compiled at the same time: no timing read).
+
+### Session 26 (branch `claude/tp-bake`) — 01/12/2026 : `tp-bake`, a Model Baked Off Line as the Oracle's `bake-model.mjs`
+
+**Asked (by Yohan):** the tool that bakes a model off line, `tp-bake`, while the delegated tasks (Sessions 22 to 25) run elsewhere.
+
+**Golden first: `tools/oracle/dump_bake.mjs`.** The oracle's own script (`scripts/bake-model.mjs`, run by Node as a game runs it) on
+generated models only (the oracle's `humanoid.glb`; `h.fbx`, `walk.fbx`, `box.fbx` of its FBX generator, already in the port's test
+data; an 8 × 8 mask written by its `writePng`), one case per flag, the files as it writes them in `crates/tp-scene/tests/data/bake/`
+with their arguments (`cases.json`):
+- `human`: the defaults;
+- `human-rich`: clips from another file taken in place and from the model's own (`--clips=walk=walk.fbx:inPlace,idle`), anchors, colour
+  groups by parts with a `*` group, an interior, clips compressed (`--compress=0.5,1`: 180 keys to 138), 12 colours, 32 cells a part;
+- `h-fbx`: an FBX at scale 1.5 and cells of 2 cm, on wood, its interior on stone 3 cells deep (`interiorMatter`);
+- `box-mask`: a textured box with a mask of two groups (`--mask=mask.png:red=#ff0000,blue=#0000ff`): its palette reduced group by group,
+  each group its entries.
+
+Run twice: the same values but the stats' `ms` (a time the oracle writes in the file: compared without it).
+
+**Ported (`crates/tp-scene/src/models/bake.rs`, no file system there; `tools/tp-bake`, the files):**
+- `parse_bake_args`: the oracle's flags and their parsing (`Number(…)` of JavaScript: blank 0, else NaN), the id's rule, a matter
+  checked against the palette;
+- the mask in the voxeliser (`VoxelizeOptions.mask`, `VoxelMask`): each cell's group its last textured sample's (the nearest label,
+  the first of equals), the colours reduced group by group (each group its first box, in its label's order), each entry's label, the
+  interior's `-1`;
+- `compress_clips` (`compressClips`): the greedy keys, the rotation's normalised linear interpolation by `js_hypot` and `js_cos`, a
+  constant track one key;
+- anchors (in the part's cells), colour groups (the mask's, then by parts: a colour to the group whose parts hold more than half its
+  cells, then `*`), the `voxel-model/1` file gzipped at level 9 and read back as a scene reads it; a whole number written as
+  JavaScript writes it (`18`, not `18.0`: an anchor's point is kept as JSON when read back).
+
+**Compared: the four files equal the oracle's as JSON values** (numbers as doubles), and read back into the same `ModelData`
+(`bake_oracle.rs`). `tp-bake h.fbx --id=h-fbx …` writes the 16.5 KB the oracle's does, in 35 ms (the oracle's script: 558 ms).
+
+**Not the oracle's:** `--setup` (a game's setup module defining its matters, so that `--matter=` can name one): refused with a message
+until the runtime SDK's setup is ported.
+
+**Found on the way, fixed: `+x.toFixed(d)`.** The models' `to_fixed` (their colours to 5 places, a clip's pace to 4, the colour
+error to 2) read `format!("{x:.d$}")`, which rounds an exact decimal tie to even (`0.125` to 2 places: 0.12, `2.5` to 0: 2);
+JavaScript rounds it up (0.13, 3). Now `tp_math::js_to_fixed`, on the double's exact decimal digits (test against Node's values,
+ties, carries, `-0`). No golden had a tie.
+
+**Found on the way, fixed:** `tp-scene` and `tp-world` no longer built for `wasm32` since Session 20 (`materialize_all` in `loader.rs`,
+`regional.rs`: `rayon` unconditionally); gated as `terrain_stream.rs` gates it. The gate's command checked `tp-math` and `tp-voxel`
+only: `AGENTS.md`'s now checks every core crate.
+

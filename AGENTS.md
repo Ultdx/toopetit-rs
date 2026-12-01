@@ -29,11 +29,12 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
 ## Commands
 ```bash
 cargo check --workspace
-cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel
+cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world
 cargo test --workspace
 cargo run --release -p tp-bench -- shaders
 cargo run --release -p tp-bench -- column
 cargo run --release -p tp-bench -- ragdoll --count=16,32
+cargo run --release -p tp-bake -- model.fbx --id=name [--clips=…] [--mask=…]   # a model baked off line (voxel-model/1)
 ```
 
 ## Critical Invariants (Do Not Break)
