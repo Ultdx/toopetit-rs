@@ -120,6 +120,8 @@ struct ActiveApp {
     active_tool: SandboxTool,
     current_weather: WeatherPreset,
     blast_seed: u32,
+    /// The Actor tool's actors so far (their ids).
+    actor_seq: u32,
     /// The bullets in flight (16 at most), the button held (`firing`) and the time toward the next shot.
     bullets: Vec<Bullet>,
     firing: bool,
@@ -263,6 +265,7 @@ impl ActiveApp {
             active_tool: SandboxTool::Inspect,
             current_weather: WeatherPreset::Clear,
             blast_seed: 1,
+            actor_seq: 0,
             bullets: Vec::new(),
             firing: false,
             fire_acc: 0.0,
@@ -499,14 +502,39 @@ impl ActiveApp {
                     .raycast(eye, fwd, 80.0)
                     .map(|h| h.point + DVec3::new(0.0, 0.04, 0.0))
                     .unwrap_or_else(|| self.world.find_spawn(eye.x + fwd.x * 4.0, eye.z + fwd.z * 4.0, 0.04));
+                // (a voxel character as the oracle's games add one, `actor-spawn/v1`: Erika when her files are here (models/local,
+                // never committed), else test-models' humanoid, facing the camera; the world does not take `actor-spawn/v1` yet (an
+                // actor of that id made, or not): until it does, the humanoid ragdoll below)
+                let (model, clip) = self.actor_model();
+                self.actor_seq += 1;
+                let id = format!("panel-actor-{}", self.actor_seq);
+                let yaw_deg = (self.camera.yaw.to_degrees() + 180.0).rem_euclid(360.0);
+                self.world.apply_command(Command::ModelActor(serde_json::json!({
+                    "type": "actor-spawn/v1", "id": id, "model": model, "clip": clip,
+                    "position": [spawn_pos.x, spawn_pos.y, spawn_pos.z], "yaw": yaw_deg
+                })));
+                if self.world.model_actors.list.iter().any(|a| a.id == id) {
+                    self.set_toast(format!("{id}: {model}"));
+                    return;
+                }
                 let aid = self.world.spawn_humanoid(spawn_pos, self.camera.yaw);
                 self.world.apply_command(Command::ActorRagdoll {
                     actor_id: aid,
                     active: true,
                     impulse: Some(DVec3::new(0.0, 0.5, 0.0)),
                 });
-                self.set_toast(format!("Spawned active ragdoll #{aid}"));
+                self.set_toast(format!("Spawned active ragdoll #{aid} ({model}: actor-spawn/v1 not ported yet)"));
             }
+        }
+    }
+
+    /// The model the Actor tool asks for (`actor-spawn/v1`) and its clip at rest: Erika (`test-mixamo`'s `erika`, her FBX in the
+    /// scenes' `models/local/`, git-ignored) when her files are there, else `test-models`' humanoid.
+    fn actor_model(&self) -> (&'static str, &'static str) {
+        if self.scenes_dir.join("models").join("local").join("erika-archer.fbx").is_file() {
+            ("erika", "rest")
+        } else {
+            ("human", "idle")
         }
     }
 

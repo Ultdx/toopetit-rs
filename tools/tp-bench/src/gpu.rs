@@ -197,6 +197,10 @@ pub fn run(args: &[String]) -> ExitCode {
     if let Some(ms) = flag_value(args, "walk-ms").and_then(|s| s.parse().ok()) {
         renderer.tree_lod.walk_ms = ms;
     }
+    // (`--gen=n`: the tree's nodes generated a frame at most, 512 by default)
+    if let Some(n) = flag_value(args, "gen").and_then(|s| s.parse().ok()) {
+        renderer.options.max_gen_nodes_per_frame = n;
+    }
     if args.iter().any(|a| a == "--wait-variants") {
         renderer.tree_lod.detach_scatter = false;
     }
