@@ -591,6 +591,17 @@ pub fn run(args: &[String]) -> ExitCode {
                 renderer.objects.regional_received(),
                 renderer.objects.regional_busy()
             );
+            // (the world's: bricks generated, edited, written before they were generated)
+            if let Some(ref w) = world {
+                let parts: Vec<_> = w.objects.values().filter_map(|o| o.regional.as_deref()).collect();
+                println!(
+                    "  Regional world: {} bricks generated, {} known, {} edited, {} written before generated",
+                    parts.iter().map(|p| p.generated).sum::<u64>(),
+                    parts.iter().map(|p| p.regional.known.len()).sum::<usize>(),
+                    parts.iter().map(|p| p.regional.edited.len()).sum::<usize>(),
+                    parts.iter().map(|p| p.unknown_writes).sum::<u64>()
+                );
+            }
         }
         if !stats.timings.passes.is_empty() {
             println!("  GPU Passes (last / EMA ms):");
@@ -614,8 +625,8 @@ pub fn run(args: &[String]) -> ExitCode {
 pub fn sync_regional(renderer: &mut VoxelRenderer, world: &mut VoxelWorld) {
     for (oid, keys) in world.take_regional_edits() {
         let bricks = world.brick_contents(oid, &keys);
-        let name = world.objects[oid].name.clone();
-        renderer.edit_regional_object(&name, bricks);
+        let (name, d) = (world.objects[oid].name.clone(), world.objects[oid].volume.dims);
+        renderer.edit_regional_object(&name, bricks, d.to_array());
     }
 }
 

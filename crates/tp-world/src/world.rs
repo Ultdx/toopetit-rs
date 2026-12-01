@@ -2522,6 +2522,10 @@ impl VoxelWorld {
                 cur.prepare(p - DVec3::new(0.02, 0.05, 0.02), p + DVec3::splat(0.02), true, |_| false, false);
                 cur.ray(p + DVec3::new(0.0, 0.005, 0.0), DVec3::NEG_Y, 0.03, false).filter(|h| !h.is_column).and_then(|h| h.object)
             };
+            // (a regional holder: the bricks its heap can reach generated first, `regional.rs`)
+            if let Some(id) = holder {
+                self.regional_ensure_heap(id, p);
+            }
             if let Some(o) = holder.and_then(|id| self.objects.get_mut(id)).filter(|o| o.mode == Mode::Static) {
                 let l = o.rotation.conjugate() * (p - o.position) / VOXEL_SIZE_M;
                 let c = IVec3::new(l.x.floor() as i32, l.y.floor() as i32, l.z.floor() as i32);

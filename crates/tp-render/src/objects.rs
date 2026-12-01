@@ -895,6 +895,10 @@ impl ObjectTreeEntry {
         if self.regional.is_none() || bricks.is_empty() {
             return;
         }
+        // (bricks past its root's reach: an object grown past it, not drawn)
+        let reach = 1u32 << self.r_level;
+        let bricks: Vec<(BrickKey, NodeContent)> =
+            bricks.into_iter().filter(|(k, _)| k.bx() < reach && k.by() < reach && k.bz() < reach).collect();
         let keys: Vec<BrickKey> = bricks.iter().map(|(k, _)| *k).collect();
         for (key, c) in bricks {
             let r = self.regional.as_deref_mut().unwrap();
@@ -1147,9 +1151,24 @@ impl SceneObjectsGpu {
         }
     }
 
-    /// The world's edited bricks of regional object `id` drawn as they are (`bricks`: level 0, their content).
-    pub fn edit_regional(&mut self, id: &str, bricks: Vec<(BrickKey, NodeContent)>, store: &mut BrickTree, palette: &Palette) -> bool {
+    /// The world's edited bricks of regional object `id` drawn as they are (`bricks`: level 0, their content; `dims`: the object's
+    /// now, grown on its positive sides by what was laid on it: its tree follows while its root still covers it, `arbregrandi`).
+    pub fn edit_regional(
+        &mut self,
+        id: &str,
+        bricks: Vec<(BrickKey, NodeContent)>,
+        dims: [i32; 3],
+        store: &mut BrickTree,
+        palette: &Palette,
+    ) -> bool {
         let Some(e) = self.entries.iter_mut().find(|e| e.id == id && e.regional.is_some()) else { return false };
+        let side = 16i32 << e.r_level;
+        if dims != e.dims && (0..3).all(|a| dims[a] >= e.dims[a] && dims[a] <= side) {
+            e.dims = dims;
+            e.volume.dims = IVec3::from_array(dims);
+            e.occupied_hi = [dims[0] as f32 * 0.01, dims[1] as f32 * 0.01, dims[2] as f32 * 0.01];
+            e.slots_dirty = true;
+        }
         e.edit_regional(bricks, store, palette);
         true
     }

@@ -41,6 +41,8 @@ pub struct RegionalPart {
     pub drawn: FxHashSet<BrickKey>,
     /// Bricks generated since the object's start (a count, for the benches).
     pub generated: u64,
+    /// Bricks written before they were generated (taken as written: the design's cells there lost, unless it had none there).
+    pub unknown_writes: u64,
 }
 
 impl RegionalPart {
@@ -57,6 +59,7 @@ impl RegionalPart {
             radius,
             drawn: FxHashSet::default(),
             generated: 0,
+            unknown_writes: 0,
         }
     }
 }
@@ -127,12 +130,29 @@ impl VoxelWorld {
     /// Every regional object's bricks that world box `[lo, hi]` covers and that may hold matter, generated (a writer's box, a body's).
     /// Nothing past `most` bricks of an object's box (`AHEAD_BRICKS`).
     pub(crate) fn regional_ensure_box(&mut self, lo: DVec3, hi: DVec3, most: i64) {
-        for oid in self.regional_ids() {
-            let o = &self.objects[oid];
-            let (olo, ohi) = o.world_aabb();
+        let regionals = self.regional_boxes();
+        self.regional_ensure_box_in(&regionals, lo, hi, most);
+    }
+
+    /// The regional objects and their world boxes.
+    fn regional_boxes(&self) -> Vec<(ObjectId, DVec3, DVec3)> {
+        self.objects
+            .iter()
+            .filter(|(_, o)| o.regional.is_some())
+            .map(|(id, o)| {
+                let (lo, hi) = o.world_aabb();
+                (id, lo, hi)
+            })
+            .collect()
+    }
+
+    /// [`regional_ensure_box`](Self::regional_ensure_box) over `regionals` ([`regional_boxes`](Self::regional_boxes)).
+    fn regional_ensure_box_in(&mut self, regionals: &[(ObjectId, DVec3, DVec3)], lo: DVec3, hi: DVec3, most: i64) {
+        for &(oid, olo, ohi) in regionals {
             if (0..3).any(|a| lo[a] > ohi[a] || hi[a] < olo[a]) {
                 continue;
             }
+            let Some(o) = self.objects.get(oid) else { continue };
             let Some((l, h)) = bricks_of_box(o, lo, hi) else { continue };
             let n = ((h - l + 15) / 16).as_i64vec3();
             if n.x * n.y * n.z > most {
@@ -169,8 +189,12 @@ impl VoxelWorld {
             if o.volume.dirty.is_empty() {
                 continue;
             }
-            let v = Arc::make_mut(&mut o.volume);
             let part = o.regional.as_deref_mut().unwrap();
+            // (written before it was generated: whatever its design had there that may hold matter is lost)
+            let reg = &mut part.regional;
+            part.unknown_writes +=
+                o.volume.dirty.iter().filter(|&&k| !reg.is_known(k) && reg.may_hold(&o.volume, k)).count() as u64;
+            let v = Arc::make_mut(&mut o.volume);
             for key in part.regional.note_written(v) {
                 part.drawn.insert(key);
             }
@@ -225,11 +249,21 @@ impl VoxelWorld {
     }
 
     /// `regionalAhead`: the bricks of the regional objects around every body awake, where it is and `AHEAD_S` ahead (20 cm around),
-    /// generated before its contacts read them.
+    /// generated before its contacts read them; and around what else reads the static matter as it moves: the kinematic objects (an
+    /// actor's parts, their feet's rays), the flying chunks, the grains in flight.
     fn regional_ahead(&mut self) {
         let mut boxes: Vec<(DVec3, DVec3)> = Vec::new();
+        let swept = |lo: DVec3, hi: DVec3, v: DVec3| {
+            let ahead = v * AHEAD_S;
+            (lo.min(lo + ahead) - DVec3::splat(0.2), hi.max(hi + ahead) + DVec3::splat(0.2))
+        };
         for (_, o) in &self.objects {
-            if o.regional.is_some() || o.mode == Mode::Static || o.mode == Mode::Kinematic {
+            if o.regional.is_some() || o.mode == Mode::Static {
+                continue;
+            }
+            let (lo, hi) = o.world_aabb();
+            if o.mode == Mode::Kinematic {
+                boxes.push(swept(lo, hi, o.velocity));
                 continue;
             }
             let Some(h) = o.body else { continue };
@@ -237,12 +271,20 @@ impl VoxelWorld {
             if sleeping {
                 continue;
             }
-            let (lo, hi) = o.world_aabb();
-            let ahead = v * AHEAD_S;
-            boxes.push((lo.min(lo + ahead) - DVec3::splat(0.2), hi.max(hi + ahead) + DVec3::splat(0.2)));
+            boxes.push(swept(lo, hi, v));
         }
+        for c in &self.flying_chunks {
+            if let Some(o) = self.objects.get(c.object) {
+                let (lo, hi) = o.world_aabb();
+                boxes.push(swept(lo, hi, c.velocity));
+            }
+        }
+        for g in self.granular.grains.iter().filter(|g| !g.resting) {
+            boxes.push(swept(g.pos, g.pos, g.vel));
+        }
+        let regionals = self.regional_boxes();
         for (lo, hi) in boxes {
-            self.regional_ensure_box(lo, hi, AHEAD_BRICKS);
+            self.regional_ensure_box_in(&regionals, lo, hi, AHEAD_BRICKS);
         }
     }
 
@@ -301,6 +343,22 @@ impl VoxelWorld {
         if self.static_objects_dirty {
             self.refresh_statics();
         }
+    }
+
+    /// The bricks of regional object `oid` a heap laid at world point `p` can reach (`deposit_into_volume`: its cell, 16 voxels
+    /// around, 9 layers up), generated before the grains are laid into it; the static matter read again.
+    pub(crate) fn regional_ensure_heap(&mut self, oid: ObjectId, p: DVec3) {
+        let Some(o) = self.objects.get_mut(oid) else { return };
+        let Some(part) = o.regional.as_deref_mut() else { return };
+        let l = o.rotation.conjugate() * (p - o.position) * 100.0;
+        let c = IVec3::new(l.x.floor() as i32, l.y.floor() as i32, l.z.floor() as i32);
+        let mut keys = Vec::new();
+        part.regional.wanted_in(&o.volume, c - IVec3::new(16, 1, 16), c + IVec3::new(17, 10, 17), &mut keys);
+        if keys.is_empty() {
+            return;
+        }
+        self.regional_generate(oid, &keys);
+        self.refresh_statics();
     }
 
     /// The regional objects' bricks edited since the last call (`(object, keys)`): what the renderer draws as they are.

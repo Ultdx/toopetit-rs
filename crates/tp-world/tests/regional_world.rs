@@ -113,3 +113,46 @@ fn a_regional_keep_is_generated_where_it_is_read() {
     let o = &w.objects[keep];
     assert_eq!(part.regional.peek(&o.volume, q.x as i32, q.y as i32, q.z as i32), 0, "the hole kept");
 }
+
+/// A grain dropped on a keep far from the focus and from any body: the keep's bricks around it are generated as it falls (grains in
+/// flight read the static matter too), it lands on the keep's top and is laid into it (the keep grown upward to take its heap, as
+/// the oracle's `extend`), nothing written into a brick not generated.
+#[test]
+fn a_grain_lands_on_a_regional_keep() {
+    let Some(mut w) = castle() else { return };
+    let keep = w.objects.iter().find(|(_, o)| o.name == "keep-stones").map(|(id, _)| id).unwrap();
+    let (lo, hi) = w.objects[keep].world_aabb();
+    w.focus = DVec3::new(lo.x - 40.0, w.terrain.ground_height_m(lo.x - 40.0, lo.z) + 1.7, lo.z);
+    for _ in 0..3 {
+        w.step(FIXED_DT);
+    }
+    // (a wall's top under a ray, read through the design: nothing generated yet)
+    let top = DVec3::new(lo.x + 0.3, hi.y + 5.0, (lo.z + hi.z) * 0.5);
+    let hit = w.raycast(top, DVec3::NEG_Y, 30.0).expect("the keep's wall under the ray");
+    assert!(matches!(hit.target, WorldHitTarget::StaticObject(id) if id == keep), "{:?}", hit.target);
+    let stone = w.palette.material_index("stone").unwrap_or(1);
+    let laid = w.loose_laid;
+    w.granular.spawn_grain(DVec3::new(hit.point.x, hit.point.y + 1.5, hit.point.z), DVec3::ZERO, w.tick, stone, 20, 0);
+    for _ in 0..240 {
+        w.step(FIXED_DT);
+    }
+    assert!(w.granular.grains.is_empty(), "the grain laid");
+    assert_eq!(w.loose_laid - laid, 20, "its 20 cells laid ({} lost)", w.loose_lost);
+    let o = &w.objects[keep];
+    let part = o.regional.as_ref().unwrap();
+    assert_eq!(part.unknown_writes, 0, "nothing written into a brick not generated");
+    // (its heap on the wall's top: cells over the surface around where it fell, the design's air)
+    let q = o.rotation.conjugate() * (hit.point - o.position) * 100.0;
+    let (x0, s, z0) = (q.x.floor() as i32, q.y.round() as i32, q.z.floor() as i32);
+    let mut heap = 0;
+    for y in s..s + 10 {
+        for z in z0 - 16..=z0 + 16 {
+            for x in x0 - 16..=x0 + 16 {
+                if part.regional.peek(&o.volume, x, y, z) != 0 && part.regional.generator.at(x, y, z) == 0 {
+                    heap += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(heap, 20, "its 20 cells on the wall's top");
+}

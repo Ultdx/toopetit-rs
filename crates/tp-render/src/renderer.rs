@@ -968,10 +968,15 @@ impl VoxelRenderer {
         changed
     }
 
-    /// The world's edited bricks of regional object `id` drawn as they are (`bricks`: level 0, their content; `take_regional_edits`):
-    /// its tree reduced again over them, never rebuilt. False when `id` is not drawn as a regional object.
-    pub fn edit_regional_object(&mut self, id: &str, bricks: Vec<(tp_voxel::BrickKey, tp_voxel::NodeContent)>) -> bool {
-        let changed = self.objects.edit_regional(id, bricks, &mut self.tree_lod.store, &self.palette);
+    /// The world's edited bricks of regional object `id` drawn as they are (`bricks`: level 0, their content; `take_regional_edits`;
+    /// `dims`: the object's now): its tree reduced again over them, never rebuilt. False when `id` is not drawn as a regional object.
+    pub fn edit_regional_object(
+        &mut self,
+        id: &str,
+        bricks: Vec<(tp_voxel::BrickKey, tp_voxel::NodeContent)>,
+        dims: [i32; 3],
+    ) -> bool {
+        let changed = self.objects.edit_regional(id, bricks, dims, &mut self.tree_lod.store, &self.palette);
         if changed {
             self.lighting.mark_sun_dirty();
         }

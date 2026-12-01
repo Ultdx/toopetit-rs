@@ -376,8 +376,8 @@ impl ActiveApp {
     fn sync_regional_edits(&mut self) {
         for (oid, keys) in self.world.take_regional_edits() {
             let bricks = self.world.brick_contents(oid, &keys);
-            let name = self.world.objects[oid].name.clone();
-            self.renderer.edit_regional_object(&name, bricks);
+            let (name, d) = (self.world.objects[oid].name.clone(), self.world.objects[oid].volume.dims);
+            self.renderer.edit_regional_object(&name, bricks, d.to_array());
         }
     }
 
