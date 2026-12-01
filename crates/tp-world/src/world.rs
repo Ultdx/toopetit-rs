@@ -1751,17 +1751,27 @@ impl VoxelWorld {
         let span = (rc as f64 + 1.0) * 0.01;
         let mut cur = self.static_matter.cursor();
         cur.prepare(point - DVec3::splat(span), point + DVec3::splat(span), true, |_| false, false);
+        let mut found = [false; 256];
         for z in -rc..=rc {
             for y in -rc..=rc {
                 for x in -rc..=rc {
                     let p = DVec3::new((c[0] + x as f64 + 0.5) * 0.01, (c[1] + y as f64 + 0.5) * 0.01, (c[2] + z as f64 + 0.5) * 0.01);
                     let m = cur.at(p.x, p.y, p.z);
                     if m != 0 && (p - point).length() < reach[m as usize] {
+                        found[m as usize] = true;
                         sample.offer(1, |_| (p, m));
                     }
                 }
             }
         }
+        // (a pass of the carve by reach, for the matters the static matter holds there; a moving body, which it does not hold: all)
+        let moving = object.and_then(|o| self.objects.get(o)).is_some_and(|o| o.body.is_some());
+        groups.retain_mut(|g| {
+            if !moving {
+                g.1.retain(|&m| found[m as usize]);
+            }
+            !g.1.is_empty()
+        });
         self.note_water_edit(point, radius_m + 0.1);
         let mut report = ModifyReport::default();
         for (r, ms) in groups {
