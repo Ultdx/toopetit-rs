@@ -1,0 +1,439 @@
+//! The model actors (`model_actors.rs`, `actor_parts.rs`) against the oracle's (`tools/oracle/dump_actors.mjs`, test-models without
+//! physics: paths and moves walked straight, `bodies` off): `actor/v1` over 360 steps (each actor's state and parts' poses), the instant
+//! an actor goes limp (its parts, their velocities and masses, its joints), cells cut from its parts (the pieces, the limbs severed, the
+//! joints after), and rays picking its parts.
+
+use std::path::Path;
+
+use glam::IVec3;
+use serde_json::Value;
+use tp_scene::{FsAssetSource, LoadedScene, load_scene};
+use tp_world::model_actors::ModelActor;
+use tp_world::{Command, FIXED_DT, Mode, VoxelWorld};
+
+fn scene() -> Option<LoadedScene> {
+    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    if !dir.is_dir() {
+        eprintln!("the oracle's scenes not found: skipped");
+        return None;
+    }
+    Some(load_scene("test-models", &FsAssetSource::new(dir)).unwrap())
+}
+fn world(scene: &LoadedScene) -> VoxelWorld {
+    let mut w = VoxelWorld::from_loaded_scene(scene);
+    w.model_actors.bodies = false;
+    w
+}
+fn golden(name: &str) -> Value {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/actors").join(name);
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+/// The largest difference seen of each kind, and the first beyond its bound.
+#[derive(Default)]
+struct Worst {
+    kinds: Vec<(String, f64)>,
+    first: Option<String>,
+}
+impl Worst {
+    fn num(&mut self, kind: &str, port: f64, oracle: &Value, at: &str) {
+        let o = oracle.as_f64().unwrap_or(f64::NAN);
+        let d = if port.is_nan() && o.is_nan() { 0.0 } else { (port - o).abs() };
+        let d = if d.is_nan() { f64::INFINITY } else { d };
+        match self.kinds.iter_mut().find(|k| k.0 == kind) {
+            Some(k) => k.1 = k.1.max(d),
+            None => self.kinds.push((kind.to_string(), d)),
+        }
+        if d > 1e-9 && self.first.is_none() {
+            self.first = Some(format!("{at} {kind}: port {port} oracle {o}"));
+        }
+    }
+    fn nums(&mut self, kind: &str, port: &[f64], oracle: &Value, at: &str) {
+        let o = oracle.as_array().cloned().unwrap_or_default();
+        if o.len() != port.len() {
+            self.fail(format!("{at} {kind}: {} numbers, the oracle's {}", port.len(), o.len()));
+            return;
+        }
+        for (k, x) in port.iter().enumerate() {
+            self.num(kind, *x, &o[k], &format!("{at}[{k}]"));
+        }
+    }
+    fn same<T: PartialEq + std::fmt::Debug>(&mut self, kind: &str, port: T, oracle: T, at: &str) {
+        if port != oracle {
+            self.fail(format!("{at} {kind}: port {port:?} oracle {oracle:?}"));
+        }
+    }
+    fn fail(&mut self, s: String) {
+        if self.first.is_none() {
+            self.first = Some(s);
+        }
+    }
+    fn report(&self, what: &str) {
+        eprintln!("{what}: {}", self.kinds.iter().map(|(k, d)| format!("{k} {d:e}")).collect::<Vec<_>>().join(", "));
+        assert!(self.first.is_none(), "{what}: {}", self.first.as_deref().unwrap_or_default());
+    }
+}
+fn opt(x: f64) -> Value {
+    if x.is_nan() { Value::Null } else { Value::from(x) }
+}
+fn poses_of(a: &ModelActor) -> Vec<f64> {
+    a.poses.iter().flat_map(|(p, q)| p.iter().chain(q.iter()).copied().collect::<Vec<_>>()).collect()
+}
+
+fn actor_state(wst: &mut Worst, a: &ModelActor, g: &Value, at: &str) {
+    wst.nums("root", &a.p, &g["p"], at);
+    wst.num("yaw", a.yaw, &g["yaw"], at);
+    wst.same("clip", a.clip as u64, g["clip"].as_u64().unwrap(), at);
+    wst.num("time", a.time, &g["time"], at);
+    wst.num("speed", a.speed, &g["speed"], at);
+    wst.same("from", a.from as i64, g["from"].as_i64().unwrap(), at);
+    wst.num("fromTime", a.from_time, &g["fromTime"], at);
+    wst.num("fade", a.fade, &g["fade"], at);
+    wst.num("fadeLeft", a.fade_left, &g["fadeLeft"], at);
+    wst.same("then", a.then as i64, g["then"].as_i64().unwrap(), at);
+    wst.num("thenFade", a.then_fade, &g["thenFade"], at);
+    wst.num("face", a.face, &opt(g["face"].as_f64().unwrap_or(f64::NAN)), at);
+    wst.num("heading", a.heading, &opt(g["heading"].as_f64().unwrap_or(f64::NAN)), at);
+    match (a.mv, g["move"].as_array()) {
+        (Some(m), Some(_)) => wst.nums("move", &m, &g["move"], at),
+        (None, None) => {}
+        (m, _) => wst.fail(format!("{at} move: port {m:?} oracle {}", g["move"])),
+    }
+    wst.num("movePace", a.move_pace, &g["movePace"], at);
+    wst.same("leg", a.leg as u64, g["leg"].as_u64().unwrap(), at);
+    match (a.aim, g["aim"].as_array()) {
+        (Some(m), Some(_)) => wst.nums("aim", &m, &g["aim"], at),
+        (None, None) => {}
+        (m, _) => wst.fail(format!("{at} aim: port {m:?} oracle {}", g["aim"])),
+    }
+    wst.same("ragdoll", a.ragdoll, g["ragdoll"].as_bool().unwrap(), at);
+    let flat: Vec<Value> = g["poses"].as_array().unwrap().iter().flat_map(|x| x.as_array().unwrap().clone()).collect();
+    wst.nums("poses", &poses_of(a), &Value::from(flat), at);
+}
+
+#[test]
+fn actor_commands_as_the_oracles() {
+    let Some(s) = scene() else { return };
+    let mut w = world(&s);
+    let g = golden("commands.json");
+    let far = &g["far"];
+    let (far_from, far_to) = (far[0].as_u64().unwrap(), far[1].as_u64().unwrap());
+    let far_at = glam::DVec3::new(far[2][0].as_f64().unwrap(), far[2][1].as_f64().unwrap(), far[2][2].as_f64().unwrap());
+    let near_at = w.focus;
+    let commands = g["commands"].as_array().unwrap();
+    let frames = g["frames"].as_array().unwrap();
+    let mut wst = Worst::default();
+    let (mut ci, mut fi) = (0, 0);
+    for i in 1..=360u64 {
+        if i == far_from {
+            w.focus = far_at;
+        }
+        if i == far_to {
+            w.focus = near_at;
+        }
+        w.step(FIXED_DT);
+        while ci < commands.len() && commands[ci]["after"].as_u64() == Some(i) {
+            w.apply_command(Command::ModelActor(commands[ci]["command"].clone()));
+            ci += 1;
+        }
+        if fi < frames.len() && frames[fi]["step"].as_u64() == Some(i) {
+            for ga in frames[fi]["actors"].as_array().unwrap() {
+                let a = w.model_actors.list.iter().find(|a| a.id == ga["id"].as_str().unwrap()).unwrap();
+                actor_state(&mut wst, a, ga, &format!("step {i} {}", a.id));
+            }
+            fi += 1;
+        }
+    }
+    assert_eq!(fi, frames.len());
+    wst.report("actor/v1 over 360 steps");
+}
+
+/// A part's and a joint's state against the oracle's at a moment.
+fn limp_state(wst: &mut Worst, w: &VoxelWorld, a: &ModelActor, g: &Value, at: &str, settled: &[bool]) {
+    limp_state_named(wst, w, a, g, at, settled, &Default::default());
+}
+/// The same, the oracle's pieces known by the port's names (`renamed`: oracle id → port name).
+fn limp_state_named(
+    wst: &mut Worst,
+    w: &VoxelWorld,
+    a: &ModelActor,
+    g: &Value,
+    at: &str,
+    settled: &[bool],
+    renamed: &std::collections::HashMap<String, String>,
+) {
+    let oracle_name = |v: &Value| {
+        let n = v.as_str().unwrap().to_string();
+        renamed.get(&n).cloned().unwrap_or(n)
+    };
+    actor_state(wst, a, &g["actor"], at);
+    let limp: Vec<u64> = (0..a.parts.len()).filter(|&k| a.limp[k]).map(|k| k as u64).collect();
+    let cut: Vec<u64> = (0..a.parts.len()).filter(|&k| a.cut[k]).map(|k| k as u64).collect();
+    wst.same("limp", limp, g["limp"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>(), at);
+    wst.same("cut", cut, g["cut"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect::<Vec<_>>(), at);
+    let sev: Vec<(u64, String, Vec<String>, bool)> = a.severed.iter().map(|e| (e.tick, e.part.clone(), e.parts.clone(), e.whole)).collect();
+    let gsev: Vec<(u64, String, Vec<String>, bool)> = g["severed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["tick"].as_u64().unwrap(),
+                e["part"].as_str().unwrap().to_string(),
+                e["parts"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect(),
+                e["whole"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    wst.same("severed", sev, gsev, at);
+    wst.same("follow", a.follow as i64, g["follow"].as_i64().unwrap(), at);
+    wst.same("aligned", a.aligned, g["aligned"].as_bool().unwrap(), at);
+    match (a.upright, g["upright"].is_null()) {
+        (None, true) => {}
+        (Some(u), false) => {
+            wst.same("upright part", u.part as u64, g["upright"]["part"].as_u64().unwrap(), at);
+            wst.num("upright", u.stiffness, &g["upright"]["stiffness"], at);
+            wst.num("upright", u.damping, &g["upright"]["damping"], at);
+        }
+        (u, _) => wst.fail(format!("{at} upright: port {u:?} oracle {}", g["upright"])),
+    }
+    let name = |o| w.objects.get(o).map_or_else(String::new, |x| x.name.clone());
+    for (k, gp) in g["parts"].as_array().unwrap().iter().enumerate() {
+        let o = &w.objects[a.parts[k]];
+        let at = format!("{at} part {}", gp["id"].as_str().unwrap());
+        wst.same("id", o.name.as_str(), gp["id"].as_str().unwrap(), &at);
+        wst.same("mode", if o.mode == Mode::Rigid { "RIGID" } else { "KINEMATIC" }, gp["mode"].as_str().unwrap(), &at);
+        wst.same("carried", !a.limp[k], gp["carried"].as_bool().unwrap(), &at);
+        wst.same("drive", a.drives[k].is_some(), gp["drive"].as_bool().unwrap(), &at);
+        if !settled[k] {
+            wst.nums("part pose", &[o.position.x, o.position.y, o.position.z], &gp["p"], &at);
+            wst.nums("part pose", &[o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w], &gp["q"], &at);
+            wst.nums("velocity", &o.velocity.to_array(), &gp["v"], &at);
+            wst.nums("spin", &o.angular_velocity.to_array(), &gp["w"], &at);
+        }
+        let m = gp["mass"].as_f64().unwrap();
+        wst.num("mass (relative)", (o.mass - m) / m + 1.0, &Value::from(1.0), &at);
+        let mut glued: Vec<String> = w.physics.filter_meta.get(&a.parts[k]).map_or_else(Vec::new, |f| f.actor_glued.iter().map(|&x| name(x)).collect());
+        glued.sort();
+        wst.same("glued", glued, gp["glued"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>(), &at);
+        wst.same("apart", w.physics.filter_meta.get(&a.parts[k]).is_some_and(|f| f.actor_apart), gp["apart"].as_bool().unwrap(), &at);
+    }
+    let prefix = format!("{}:", a.id);
+    let joints: Vec<_> = w.model_actors.joints.iter().filter(|j| j.id.starts_with(&prefix)).collect();
+    let gj = g["joints"].as_array().unwrap();
+    wst.same("joints", joints.iter().map(|j| j.id.clone()).collect::<Vec<_>>(), gj.iter().map(|j| j["id"].as_str().unwrap().to_string()).collect::<Vec<_>>(), at);
+    for (j, gj) in joints.iter().zip(gj) {
+        let at = format!("{at} joint {}", j.id);
+        wst.same("a", name(j.a), oracle_name(&gj["a"]), &at);
+        wst.same("b", name(j.b), oracle_name(&gj["b"]), &at);
+        wst.nums("pivot", &j.pivot, &gj["pivot"], &at);
+        match (&j.stops, gj["stops"].as_array()) {
+            (Some(s), Some(_)) => wst.nums("stops", s, &gj["stops"], &at),
+            (None, None) => {}
+            (s, _) => wst.fail(format!("{at} stops: port {s:?} oracle {}", gj["stops"])),
+        }
+        match (j.tone_spec, gj["tone"].is_null()) {
+            (Some(t), false) => wst.nums("tone", &t, &Value::from(vec![gj["tone"]["stiffness"].clone(), gj["tone"]["damping"].clone()]), &at),
+            (None, true) => {}
+            (t, _) => wst.fail(format!("{at} tone: port {t:?} oracle {}", gj["tone"])),
+        }
+        wst.same("zero", j.aligned, gj["zero"].as_str() == Some("aligned"), &at);
+        match (j.hinge, gj["hinge"].as_array()) {
+            (Some(h), Some(_)) => wst.nums("hinge", &h, &gj["hinge"], &at),
+            (None, None) => {}
+            (h, _) => wst.fail(format!("{at} hinge: port {h:?} oracle {}", gj["hinge"])),
+        }
+        let rest = |p: &([f64; 3], [f64; 4])| p.0.iter().chain(p.1.iter()).copied().collect::<Vec<f64>>();
+        wst.nums("rest", &rest(&j.rest_a), &gj["restA"], &at);
+        wst.nums("rest", &rest(&j.rest_b), &gj["restB"], &at);
+        let gt = &gj["toneNow"];
+        let gtone = (!gt.is_null()).then(|| [gt.get("stiffness").and_then(Value::as_f64), gt.get("damping").and_then(Value::as_f64)]);
+        wst.same("toneNow", j.tone, gtone, &at);
+        match (j.aim, gj["aim"].as_array()) {
+            (Some(q), Some(_)) => wst.nums("aim", &q, &gj["aim"], &at),
+            (None, None) => {}
+            (q, _) => wst.fail(format!("{at} aim: port {q:?} oracle {}", gj["aim"])),
+        }
+        wst.same("toneRevision", j.tone_revision, gj["toneRevision"].as_u64(), &at);
+    }
+}
+
+fn spec_edit(scene: &mut LoadedScene, spec: &Value) {
+    for a in scene.description.actors.iter_mut().flatten() {
+        if a["id"] == "immobile" {
+            a["ragdoll"] = spec.clone();
+        }
+    }
+}
+
+#[test]
+fn an_actor_goes_limp_as_the_oracles() {
+    let Some(base) = scene() else { return };
+    let g = golden("limp.json");
+    let mut wst = Worst::default();
+    for case in g["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let mut s = base.clone();
+        if !case["spec"].is_null() {
+            spec_edit(&mut s, &case["spec"]);
+        }
+        let mut w = world(&s);
+        for _ in 0..case["steps"].as_u64().unwrap() {
+            w.step(FIXED_DT);
+        }
+        // (the model's joints in its parts' cells: once)
+        let a0 = &w.model_actors.list[0];
+        let m = &case["model"];
+        wst.nums("heads", &a0.joints.heads, &m["heads"], &format!("{name} model"));
+        wst.nums("pivots", &a0.joints.pivots, &m["pivots"], &format!("{name} model"));
+        wst.same("reach", a0.joints.reach.iter().map(|&r| r as i64).collect::<Vec<_>>(), m["reach"].as_array().unwrap().iter().map(|x| x.as_i64().unwrap()).collect::<Vec<_>>(), &format!("{name} model"));
+        // (a limp part moves under the port's physics once a step has run, the oracle's never: its pose compared at the step it goes limp)
+        let mut settled: std::collections::HashMap<String, Vec<bool>> = Default::default();
+        for (mi, moment) in case["moments"].as_array().unwrap().iter().enumerate() {
+            let after = &moment["after"];
+            if let Some(n) = after.get("steps").and_then(Value::as_u64) {
+                for _ in 0..n {
+                    w.step(FIXED_DT);
+                }
+                for (id, s) in settled.iter_mut() {
+                    let a = w.model_actors.list.iter().find(|a| &a.id == id).unwrap();
+                    for (k, x) in s.iter_mut().enumerate() {
+                        *x |= a.limp[k];
+                    }
+                }
+            } else {
+                for c in after.as_array().unwrap() {
+                    let mut c = c.clone();
+                    c["type"] = Value::from("actor/v1");
+                    w.apply_command(Command::ModelActor(c));
+                }
+            }
+            for ga in moment["actors"].as_array().unwrap() {
+                let id = ga["actor"]["id"].as_str().unwrap();
+                let a = w.model_actors.list.iter().find(|a| a.id == id).unwrap();
+                let s = settled.entry(id.to_string()).or_insert_with(|| vec![false; a.parts.len()]).clone();
+                limp_state(&mut wst, &w, a, ga, &format!("{name} moment {mi}"), &s);
+            }
+        }
+    }
+    wst.report("limp moments");
+}
+
+#[test]
+fn an_actors_cut_parts_as_the_oracles() {
+    let Some(s) = scene() else { return };
+    let g = golden("cuts.json");
+    let mut wst = Worst::default();
+    for case in g["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let mut w = world(&s);
+        for _ in 0..case["steps"].as_u64().unwrap() {
+            w.step(FIXED_DT);
+        }
+        let ai = w.model_actors.index_of(case["actor"].as_str().unwrap()).unwrap();
+        let before: std::collections::HashSet<_> = w.objects.keys().collect();
+        for r in case["removed"].as_array().unwrap() {
+            let part = r["part"].as_str().unwrap();
+            let k = w.model_actors.list[ai].parts.iter().position(|&o| w.objects[o].name == part).unwrap();
+            let oid = w.model_actors.list[ai].parts[k];
+            let b: Vec<i32> = r["box"].as_array().unwrap().iter().map(|x| x.as_i64().unwrap() as i32).collect();
+            let d = w.objects[oid].volume.dims;
+            let mut cells = Vec::new();
+            for z in b[2].max(0)..b[5].min(d.z) {
+                for y in b[1].max(0)..b[4].min(d.y) {
+                    for x in b[0].max(0)..b[3].min(d.x) {
+                        cells.push(IVec3::new(x, y, z));
+                    }
+                }
+            }
+            let n = w.take_cells(oid, &cells);
+            wst.same("cells taken", n as u64, r["cells"].as_u64().unwrap(), &format!("{name} {part}"));
+        }
+        w.split_actor_parts();
+        let split = &case["split"];
+        let a = &w.model_actors.list[ai];
+        for (k, gp) in split["parts"].as_array().unwrap().iter().enumerate() {
+            let o = &w.objects[a.parts[k]];
+            let at = format!("{name} split {}", o.name);
+            wst.same("count", o.volume.solid_count, gp["count"].as_u64().unwrap(), &at);
+            wst.same("hash", cells_hash(&o.volume), gp["hash"].as_str().unwrap().to_string(), &at);
+        }
+        let made: Vec<_> = w.objects.iter().filter(|(id, _)| !before.contains(id)).map(|(_, o)| o).collect();
+        let gm = split["made"].as_array().unwrap();
+        wst.same("pieces", made.len(), gm.len(), &format!("{name} split"));
+        let mut renamed = std::collections::HashMap::new();
+        for gp in gm {
+            let at = format!("{name} piece {}", gp["id"].as_str().unwrap());
+            let Some(o) = made.iter().find(|o| cells_hash(&o.volume) == gp["hash"].as_str().unwrap()) else {
+                wst.fail(format!("{at}: no piece of these cells ({} of them)", gp["count"]));
+                continue;
+            };
+            let piece = w.model_actors.pieces.iter().find(|p| p.object == o.id).unwrap();
+            renamed.insert(gp["id"].as_str().unwrap().to_string(), o.name.clone());
+            wst.same("parent", w.objects[piece.parent].name.clone(), gp["parentId"].as_str().unwrap().to_string(), &at);
+            wst.nums("cutAt", &piece.cut_at.map(|x| x as f64), &gp["cutAt"], &at);
+            wst.nums("piece pose", &o.position.to_array(), &gp["p"], &at);
+            wst.nums("piece pose", &[o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w], &gp["q"], &at);
+            wst.nums("piece velocity", &o.velocity.to_array(), &gp["v"], &at);
+            wst.nums("piece spin", &o.angular_velocity.to_array(), &gp["w"], &at);
+            wst.nums("piece dims", &[o.volume.dims.x as f64, o.volume.dims.y as f64, o.volume.dims.z as f64], &gp["dims"], &at);
+            let m = gp["mass"].as_f64().unwrap();
+            wst.num("mass (relative)", (o.mass - m) / m + 1.0, &Value::from(1.0), &at);
+        }
+        w.step(FIXED_DT);
+        let a = &w.model_actors.list[ai];
+        let after = &case["after"];
+        // (the limp parts move under the port's physics in that step: their poses not compared)
+        let settled: Vec<bool> = a.limp.clone();
+        let mut after_only = after.clone();
+        after_only["actor"] = after["actor"].clone();
+        limp_state_named(&mut wst, &w, a, &after_only, &format!("{name} after"), &settled, &renamed);
+    }
+    wst.report("cut parts");
+}
+
+/// FNV-1a 64 of a volume's cells sorted by z, then y, then x (x, y, z, matter each as little-endian `i32`).
+fn cells_hash(v: &tp_voxel::SparseVolume) -> String {
+    let mut cells = Vec::new();
+    v.each(|x, y, z, m| cells.push([x, y, z, m as i32]));
+    cells.sort_by_key(|c| (c[2], c[1], c[0]));
+    let mut h: u64 = 0xcbf29ce484222325;
+    for c in cells {
+        for x in c {
+            for b in x.to_le_bytes() {
+                h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+            }
+        }
+    }
+    format!("{h:x}")
+}
+
+#[test]
+fn rays_pick_an_actors_parts_as_the_oracles() {
+    let Some(s) = scene() else { return };
+    let mut w = world(&s);
+    let g = golden("picks.json");
+    for _ in 0..g["steps"].as_u64().unwrap() {
+        w.step(FIXED_DT);
+    }
+    let mut wst = Worst::default();
+    for (i, r) in g["rays"].as_array().unwrap().iter().enumerate() {
+        let v = |x: &Value| [x[0].as_f64().unwrap(), x[1].as_f64().unwrap(), x[2].as_f64().unwrap()];
+        let hit = w.model_actors.pick(&w.objects, v(&r["ro"]), v(&r["rd"]), 30.0);
+        let at = format!("ray {i}");
+        match (hit, r["hit"].is_null()) {
+            (None, true) => {}
+            (Some(h), false) => {
+                let gh = &r["hit"];
+                wst.same("part", w.objects[h.object].name.clone(), gh["object"].as_str().unwrap().to_string(), &at);
+                wst.num("t", h.t, &gh["t"], &at);
+                wst.nums("point", &h.point, &gh["point"], &at);
+                wst.nums("local", &h.local, &gh["local"], &at);
+                wst.nums("voxel", &h.voxel.map(|x| x as f64), &gh["voxel"], &at);
+                wst.same("material", h.material as u64, gh["material"].as_u64().unwrap(), &at);
+            }
+            (h, _) => wst.fail(format!("{at}: port {:?} oracle {}", h.map(|h| h.object), r["hit"])),
+        }
+    }
+    wst.report("picks");
+}

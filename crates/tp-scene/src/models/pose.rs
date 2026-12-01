@@ -90,27 +90,33 @@ pub fn multiply_q(a: &[f64; 4], b: &[f64; 4]) -> [f64; 4] {
     ]
 }
 
-/// The turn about +y by `deg` degrees (`actors.ts:yawQ`).
+/// The turn about +y by `deg` degrees (`actors.ts:yawQ`: `axisAngle([0, 1, 0], deg · DEG)`, V8's sine and cosine).
 pub fn yaw_q(deg: f64) -> [f64; 4] {
     let a = deg * (std::f64::consts::PI / 180.0);
-    [0.0, (a / 2.0).sin(), 0.0, (a / 2.0).cos()]
+    let s = tp_math::js_sin(a / 2.0);
+    [0.0 * s, s, 0.0 * s, tp_math::js_cos(a / 2.0)]
 }
 
 /// The fast path of an actor's poses (`Poser`): rigid transforms, for the bones that carry a part and their ancestors only.
 pub struct Poser {
     pub skeleton: Arc<SkeletonData>,
     order: Vec<usize>,
-    needed: Vec<bool>,
+    /// The bones posed: those that carry a part and their ancestors.
+    pub needed: Vec<bool>,
     ibp: Vec<f64>,
     ibq: Vec<f64>,
     lt: Vec<f64>,
     lr: Vec<f64>,
     ft: Vec<f64>,
     fr: Vec<f64>,
-    gp: Vec<f64>,
+    /// Each bone's global translation once posed (its head, in the model's frame before its scale).
+    pub gp: Vec<f64>,
     gq: Vec<f64>,
     base_p: [f64; 3],
     base_q: [f64; 4],
+    /// An aim laid over the clip (`aimMask`, `aimQ`, phase 38): the bones it turns, and each one's share of the turn.
+    pub aim_mask: Option<Vec<bool>>,
+    pub aim_q: [f64; 4],
 }
 
 impl Poser {
@@ -154,6 +160,8 @@ impl Poser {
             gq: vec![0.0; 4 * n],
             base_p: [base[12], base[13], base[14]],
             base_q: rotation_of(&base),
+            aim_mask: None,
+            aim_q: [0.0, 0.0, 0.0, 1.0],
             skeleton: s,
         }
     }
@@ -243,7 +251,12 @@ impl Poser {
             self.gp[3 * i] = g[0] + pp[0];
             self.gp[3 * i + 1] = g[1] + pp[1];
             self.gp[3 * i + 2] = g[2] + pp[2];
-            let gq = qmul(pq[0], pq[1], pq[2], pq[3], self.lr[4 * i], self.lr[4 * i + 1], self.lr[4 * i + 2], self.lr[4 * i + 3]);
+            let mut gq = qmul(pq[0], pq[1], pq[2], pq[3], self.lr[4 * i], self.lr[4 * i + 1], self.lr[4 * i + 2], self.lr[4 * i + 3]);
+            // (phase 38: its share of the aim, before its children read it)
+            if self.aim_mask.as_ref().is_some_and(|m| m[i]) && self.aim_q[3] < 1.0 {
+                let a = self.aim_q;
+                gq = qmul(a[0], a[1], a[2], a[3], gq[0], gq[1], gq[2], gq[3]);
+            }
             self.gq[4 * i..4 * i + 4].copy_from_slice(&gq);
             // skin = global ∘ inverse bind
             let sp = rot(gq[0], gq[1], gq[2], gq[3], self.ibp[3 * i], self.ibp[3 * i + 1], self.ibp[3 * i + 2]);
