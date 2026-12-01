@@ -65,6 +65,10 @@ date: strike an item when it lands, with its session.
   TAA's movement, the jitter); `test-forest-core`'s cores beside fronds **the oracle's own look** (no change). **Open:** the crater
   black inside with white blotches was **not reproduced** (a 1.5 m blast compared with the oracle's at the same eye looks the same;
   two atlas failure paths fixed on the way): a screenshot, or the scene and tool, is needed. All seven to confirm by Yohan in `tp-app`.
+- **A dug channel stays coarse where the water is, the atlas full** (01/12, Session 15, branch `claude/dig-atlas-coarse`): the
+  atlas's free room was counted of 131,072 rows while it held 262,144 (pressure at its most from half full, the atlas filling to its
+  end all the same). **Fixed** with the oracle's 393,216 rows and free room, buffers as large as the device allows. Left in
+  `tree_lod.rs`: the oracle's press thresholds and its rule for hiding a parent (see Session 15).
 
 **Whole parts not started**
 - **The exploration game (toopetitcraft)**: its rules, inventory, building, weapons, HUD and panels; the cinematics studio;
@@ -1134,3 +1138,34 @@ the wrapping hash in the same binary, run by run in alternation: `dunes` +4 %, `
 and the unstamped bricks use it).
 `cargo test --workspace --release` 114/114; gates PASS (`load` half 25.6×, full 19.5×, p99 1.1 and 1.4 ms; `collapse` p99 3.7 ms;
 `crash`, `water`, `gen-parity` the same differences as before, 0/37/46/41/11 cells; GPU).
+
+### Session 15 (branch `claude/dig-atlas-coarse`) — 01/12/2026 : A Dug Channel Coarse Where the Water Is
+
+**Reported by Yohan (`tp-app`, `test-river`):** "I dug many holes to create a small river starting from the main river, but at some
+point blocks remain coarse where the water is." His telemetry: 1280×720, resolution 100 %, LOD 0.5, fine reach 12 m, 743,536 tree
+slots, the atlas at 262,144 bricks (128 layers, 256 MB) and its pressure at 2.00; cells of 32 to 64 cm in the dug channel.
+
+**Found:** the pressure (`TreeLod.press`) reads the atlas's free room, which the port counted of a soft 131,072 rows (its comment
+calling that the oracle's `ATLAS_MOST`) while the atlas grew to 262,144: from 131k rows used the room read 0, the pressure went to
+its most (every cell drawn twice as large), and the tree kept growing to the hard end, where nodes wait for rows. The oracle's
+`ATLAS_MOST` is 393,216 (its session 67: a mountain at 2 pixels a cell wanted ~245,000 nodes at rest), its room (rows free + rows it
+can still grow) / that. Reproduced (`tp-bench gpu --spin=0.25`, the camera turned a quarter degree a frame at Yohan's eye, `--budget=app`,
+300 digs of 0.28 m): P=2.00 from ~150k rows, 247k rows at its end; standing still without digs P=2.00 from 149k (57 % full).
+
+**Fixed (`15457e3`):** the atlas holds the oracle's 393,216 rows (192 layers of 2,048, ~5.5 MB a layer of normals, surface, AO and
+light bake); its free room is the oracle's, the bricks' data counted of all the device allows (a soft 512 MB counted before); the
+device's storage buffers are no longer capped at 768 MB (a port's cap of Session 6, the oracle asks its own
+`maxStorageBufferBindingSize`, 2 047 MB on the RTX 2070, of its 8 GB). The same run: P=0 up to 344k rows, the free room dipping to
+7.4 % at 364k, the tree pruned back to 343k (12.6 % free) and the pressure held at 1.2 (detail 1.2 times coarser), 778k tree slots;
+the bricks' data at 512 MB. At the oracle app's LOD 1 and 3 m the same view takes 108k rows at P=0.
+
+**Left (in `tree_lod.rs`, which the scattered objects' work edits; to do with it):** the oracle's press thresholds (rise under 6 %,
+ease over 15 %, every 250 ms; the port's 8 %, 18 %, 100 ms); its rule for hiding a parent (only when its child field is newly shown:
+the port hides it again for every dirty parent, so a dig whose nodes find no row is drawn at the first ancestor holding one, 32 to
+64 cm, Yohan's cubes once the atlas is full); edited nodes given rows first, in order (the port drains a hash set); a reserve of rows
+before the generator is asked. `tp-app`'s LOD 0.5 and 12 m (Session 14, Yohan's choice) take ~3 times the rows of the oracle's game
+(LOD 1, 3 m) looking around.
+
+**Verification Gate:** `cargo test --workspace --release` **112/112**, `cargo check --all-targets` 0 warnings; `tp-bench shaders`
+56/56, `gen-parity` PASS, the GPU scenes PASS, `collapse` PASS (p99 3.86 ms), `crash`, `water` PASS, `load` PASS (p99 1.06 and
+1.35 ms).

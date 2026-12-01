@@ -202,6 +202,8 @@ pub fn run(args: &[String]) -> ExitCode {
     });
     // (`--aa-cycle`: the anti-aliasing changed at every frame, TAA, SMAA, FXAA, none and back, as the F3 panel's buttons do)
     let aa_cycle = args.iter().any(|a| a == "--aa-cycle");
+    // (`--spin=deg`: the camera turned that many degrees a frame, standing where it is: a player looking around)
+    let spin: Option<f64> = flag_value(args, "spin").and_then(|s| s.parse().ok());
     let source = FsAssetSource::new(&scenes_dir);
     let mut failures = 0usize;
 
@@ -367,6 +369,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 ];
                 renderer.options.post.aa_mode = CYCLE[f as usize % CYCLE.len()];
             }
+            if let Some(s) = spin {
+                cam.yaw += s.to_radians();
+            }
             if fly && f > 0 {
                 cam.eye[0] += fly_step[0];
                 cam.eye[2] += fly_step[2];
@@ -426,7 +431,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     gen_since += stats.generated_nodes;
                     if budget && (f + 1) % 60 == 0 {
                         println!(
-                            "  budget f{:>5} | GPU {:>6.2} ms | resolution {:>3.0}% ({}x{}) | LOD scale {:.2} | reach {:>4.1} m | nodes {:>7} | atlas {} layers P {:.2}",
+                            "  budget f{:>5} | GPU {:>6.2} ms | resolution {:>3.0}% ({}x{}) | LOD scale {:.2} | reach {:>4.1} m | nodes {:>7} | atlas {} bricks, {} layers P {:.2}",
                             f + 1,
                             stats.timings.total_gpu_ms,
                             stats.budget_resolution * 100.0,
@@ -435,6 +440,7 @@ pub fn run(args: &[String]) -> ExitCode {
                             stats.detail_scale,
                             stats.detail_reach_m,
                             stats.tree_nodes,
+                            stats.atlas_bricks,
                             stats.atlas_layers,
                             stats.atlas_pressure
                         );
