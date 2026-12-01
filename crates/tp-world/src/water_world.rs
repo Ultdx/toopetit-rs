@@ -318,7 +318,7 @@ impl VoxelWorld {
 
     /// Columns arrived since the last call (the stream's `arrived`, before the scattered objects take it): queued for the water's
     /// pockets to look at.
-    pub(crate) fn queue_water_columns(&mut self) {
+    pub fn queue_water_columns(&mut self) {
         if self.water.pockets_on {
             for &k in &self.terrain.arrived {
                 if !self.water_input.probed.contains(&k) {
