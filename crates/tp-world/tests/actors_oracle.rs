@@ -437,3 +437,45 @@ fn rays_pick_an_actors_parts_as_the_oracles() {
     }
     wst.report("picks");
 }
+
+/// Mixamo's Erika in the oracle's test-mixamo (22 parts, her bones namespaced: the aim's default bones by their bare names), on this
+/// computer only (`tests/data/local/actors-erika.json`, git-ignored as her files): clips faded, a clip played once, an aim, a heading, a
+/// forearm severed, a ragdoll; skipped without her.
+#[test]
+fn erikas_actors_as_the_oracles() {
+    let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/local/actors-erika.json");
+    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    if !local.is_file() || !dir.join("models/local/erika-archer.fbx").is_file() {
+        eprintln!("Erika (Mixamo, local only) not found: skipped");
+        return;
+    }
+    let g: Value = serde_json::from_str(&std::fs::read_to_string(local).unwrap()).unwrap();
+    let mut w = VoxelWorld::from_loaded_scene(&load_scene("test-mixamo", &FsAssetSource::new(dir)).unwrap());
+    w.model_actors.bodies = false;
+    let mut wst = Worst::default();
+    let (mut fi, mut li) = (0, 0);
+    let (frames, limp) = (g["frames"].as_array().unwrap(), g["limp"].as_array().unwrap());
+    for i in 1..=120u64 {
+        w.step(FIXED_DT);
+        for c in g["schedule"][i.to_string()].as_array().into_iter().flatten() {
+            let mut c = c.clone();
+            c["type"] = Value::from("actor/v1");
+            w.apply_command(Command::ModelActor(c.clone()));
+            if c.get("sever").is_some() || c.get("ragdoll").is_some() {
+                let a = w.model_actors.list.iter().find(|a| a.id == c["id"].as_str().unwrap()).unwrap();
+                limp_state(&mut wst, &w, a, &limp[li]["state"], &format!("erika step {i} {}", a.id), &vec![false; a.parts.len()]);
+                li += 1;
+            }
+        }
+        if fi < frames.len() && frames[fi]["step"].as_u64() == Some(i) {
+            for ga in frames[fi]["actors"].as_array().unwrap() {
+                let a = w.model_actors.list.iter().find(|a| a.id == ga["id"].as_str().unwrap()).unwrap();
+                // (a limp actor's parts move under the port's physics: its root and clip compared, its poses as last computed)
+                actor_state(&mut wst, a, ga, &format!("erika step {i} {}", a.id));
+            }
+            fi += 1;
+        }
+    }
+    assert_eq!((fi, li), (frames.len(), limp.len()));
+    wst.report("Erika's actors");
+}

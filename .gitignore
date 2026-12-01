@@ -8,3 +8,6 @@
 
 # Goldens derived from files that are not redistributable (Mixamo): local only
 crates/tp-scene/tests/data/local/
+
+# Goldens of the model actors derived from Mixamo files: local only
+crates/tp-world/tests/data/local/

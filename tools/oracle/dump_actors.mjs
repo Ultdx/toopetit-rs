@@ -281,3 +281,35 @@ const CUTS = [
   writeFileSync(dir + 'picks.json', JSON.stringify({ steps: 33, rays }));
   console.log('picks:', rays.length, 'rays,', rays.filter((r) => r.hit).length, 'hits');
 }
+
+// ---- local/actors-erika.json (Mixamo's Erika in test-mixamo, on this computer only: git-ignored, as her files)
+{
+  const { existsSync } = await import('node:fs');
+  if (existsSync(oracle + 'scenes/models/local/erika-archer.fbx')) {
+    const local = fileURLToPath(new URL('../../crates/tp-world/tests/data/local/', import.meta.url));
+    mkdirSync(local, { recursive: true });
+    const mixamo = await loadScene('test-mixamo', pathToFileURL(oracle + 'scenes/'));
+    const w = buildWorld(structuredClone(mixamo));
+    for (const a of w.actors.list) for (const o of a.parts) o.materialize();
+    const names = w.actors.list[0].data.parts.map((p) => p.name);
+    const arm = names.find((n) => /forearm/i.test(n) && /left/i.test(n)) ?? names[names.length - 1];
+    const SCHEDULE = {
+      10: [{ id: 'rest', aim: { yaw: 35, pitch: 20 } }, { id: 'struck', clip: 'course', fade: 0.3 }],
+      40: [{ id: 'in-place', clip: 'rest', then: 'struck', fade: 0.25 }, { id: 'runner-woman', heading: 200 }],
+      70: [{ id: 'rest', sever: arm }],
+      90: [{ id: 'in-place', ragdoll: true, impulse: [30, 20, 0] }],
+    };
+    const frames = [],
+      limp = [];
+    for (let i = 1; i <= 120; i++) {
+      step(w);
+      for (const c of SCHEDULE[i] ?? []) {
+        w.actors.command({ type: 'actor/v1', ...c });
+        if (c.sever || c.ragdoll) limp.push(structuredClone({ after: i, command: c, state: limpState(w, w.actors.byId.get(c.id)) }));
+      }
+      if (i % 10 === 0) frames.push(structuredClone({ step: i, actors: w.actors.list.map(actorState) }));
+    }
+    writeFileSync(local + 'actors-erika.json', JSON.stringify({ schedule: SCHEDULE, frames, limp }));
+    console.log('erika:', frames.length, 'frames,', limp.map((l) => `${l.command.id} limp ${l.state.limp.length} joints ${l.state.joints.length}`).join('; '), '| severed part', arm);
+  }
+}

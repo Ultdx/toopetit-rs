@@ -428,6 +428,20 @@ impl ActiveApp {
                 }
             }
             SandboxTool::SpawnActor => {
+                // (a scene's model actor under the ray: limp, shoved along it, `actor/v1`)
+                if let Some(hit) = self.world.raycast(eye, fwd, 80.0) {
+                    if let tp_world::WorldHitTarget::ActorPart(o) = hit.target {
+                        if let Some(&(ai, _)) = self.world.model_actors.part_of.get(&o) {
+                            let id = self.world.model_actors.list[ai].id.clone();
+                            let push = fwd.normalize_or_zero() * 120.0 + DVec3::new(0.0, 40.0, 0.0);
+                            self.world.apply_command(Command::ModelActor(serde_json::json!({
+                                "type": "actor/v1", "id": id, "ragdoll": true, "impulse": [push.x, push.y, push.z]
+                            })));
+                            self.set_toast(format!("{id}: limp"));
+                            return;
+                        }
+                    }
+                }
                 let spawn_pos = self
                     .world
                     .raycast(eye, fwd, 80.0)
