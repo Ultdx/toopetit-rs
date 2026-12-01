@@ -92,10 +92,11 @@ impl GpuContext {
         // Request adapter limits bounded safely so buffers (like large brick atlases) work on desktop
         // while staying within what the hardware supports.
         let mut limits = wgpu::Limits::default();
-        limits.max_buffer_size = adapter_limits.max_buffer_size.min(1024 * 1024 * 1024);
-        limits.max_storage_buffer_binding_size = adapter_limits
-            .max_storage_buffer_binding_size
-            .min(768 * 1024 * 1024);
+        // (a storage buffer as large as the device allows, as the oracle asks its own `maxStorageBufferBindingSize`: the atlas's
+        // bricks grow into it by doubling, only as they need; capped at 768 MB, the bricks of `test-river` looked around at LOD 0.5
+        // and 12 m stopped at 512 MB, their next doubling refused, 2 047 MB on an RTX 2070 with 8 GB)
+        limits.max_buffer_size = adapter_limits.max_buffer_size.min(4 * 1024 * 1024 * 1024);
+        limits.max_storage_buffer_binding_size = adapter_limits.max_storage_buffer_binding_size;
         limits.max_storage_buffers_per_shader_stage = adapter_limits
             .max_storage_buffers_per_shader_stage
             .min(16);

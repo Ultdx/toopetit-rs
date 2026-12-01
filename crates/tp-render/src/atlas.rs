@@ -18,8 +18,9 @@ pub const ROW_MASK: u32 = ATLAS_HEIGHT - 1;  // 2047
 /// Initial layers allocated (`32 × 2048 = 65,536` bricks, avoiding mid-flight `grow_layers`
 /// reallocation stalls across typical `30k–45k` brick outdoor terrain scenes).
 pub const INITIAL_ATLAS_LAYERS: u32 = 32;
-/// Maximum layers allocated (`128 × 2048 = 262,144` bricks, within WebGPU baseline 256 layers).
-pub const MAX_ATLAS_LAYERS: u32 = 128;
+/// Maximum layers allocated (`192 × 2048 = 393,216` bricks: the oracle's `ATLAS_MOST`, raised from 262,144 in its session 67, a
+/// mountain at 2 pixels a cell wanting ~245,000 nodes at rest and more behind a moving eye; within WebGPU's 256 layers).
+pub const MAX_ATLAS_LAYERS: u32 = 192;
 
 /// Words per storage unit (`128` `u32` = `512` bytes).
 pub const UNIT_WORDS: usize = 128;
@@ -354,9 +355,14 @@ impl BrickAtlas {
     /// ceiling, matching oracle `ATLAS_MOST`) and compressed storage buffer bytes (`<= 512 MB`).
     /// Drives `RenderTreeLod::press` hysteresis tightening before the atlas can ever saturate.
     pub fn free_room_share(&self) -> f64 {
-        let soft_rows = (ATLAS_HEIGHT * 64) as usize; // 131,072 bricks (oracle ATLAS_MOST)
-        let soft_bytes = (self.max_data_bytes as usize).min(512 * 1024 * 1024);
-        let row_room = soft_rows.saturating_sub(self.used_rows()) as f64 / soft_rows as f64;
+        // (the rows free and those the atlas can still grow, of all it may hold: the oracle's `press` argument, `(rows.length +
+        // maxAtlasBricks - atlasLayers × atlasHeight) / maxAtlasBricks`; counted of 131,072 rows while the atlas held twice that, the
+        // pressure was at its most from half full on, every cell drawn twice as large, and the atlas filled to its end all the same)
+        // (and the bricks' data, of all the device lets it grow to: the oracle grows it to `maxStorageBufferBindingSize`; a soft
+        // 512 MB of the 768 the device gave pressed the tree at seven eighths of its rows)
+        let most_rows = (ATLAS_HEIGHT * MAX_ATLAS_LAYERS) as usize;
+        let soft_bytes = self.max_data_bytes as usize;
+        let row_room = most_rows.saturating_sub(self.used_rows()) as f64 / most_rows as f64;
         let used_bytes = self.units.used_units() * UNIT_BYTES;
         let data_room = soft_bytes.saturating_sub(used_bytes) as f64 / soft_bytes.max(1) as f64;
         row_room.min(data_room)
