@@ -68,15 +68,22 @@ pub struct SamplerPool {
 }
 
 impl SamplerPool {
-    pub fn new() -> Self {
+    /// Half the machine's threads (2 to 8); `None` where no thread can be started (the nodes then sampled where they are wanted).
+    pub fn new() -> Option<Self> {
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).div_ceil(2).clamp(2, 8);
         let shared = Arc::new(Shared { queue: Mutex::new(BinaryHeap::new()), ready: Condvar::new(), stop: AtomicBool::new(false) });
+        let mut started = 0;
         for i in 0..threads {
             let s = Arc::clone(&shared);
-            let _ = std::thread::Builder::new().name(format!("tp-regional-{i}")).spawn(move || work(&s));
+            if std::thread::Builder::new().name(format!("tp-regional-{i}")).spawn(move || work(&s)).is_ok() {
+                started += 1;
+            }
+        }
+        if started == 0 {
+            return None;
         }
         let (tx, rx) = channel();
-        Self { shared, tx, rx }
+        Some(Self { shared, tx, rx })
     }
 
     /// Nodes `list` of the object of `serial` (its generator, dims) sampled, at `priority` (lowest first).
@@ -101,12 +108,6 @@ impl SamplerPool {
     /// Jobs not started yet.
     pub fn queued(&self) -> usize {
         self.shared.queue.lock().unwrap().len()
-    }
-}
-
-impl Default for SamplerPool {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

@@ -885,6 +885,7 @@ impl VoxelRenderer {
             if r > 0 && n_gen == 0 && busy == 0 {
                 break;
             }
+            #[cfg(not(target_arch = "wasm32"))]
             if busy > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }

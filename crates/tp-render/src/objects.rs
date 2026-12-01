@@ -1129,7 +1129,7 @@ impl SceneObjectsGpu {
             eprintln!("    load_built volumes: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
         }
         if built.iter().any(|o| o.regional) && self.pool.is_none() {
-            self.pool = Some(SamplerPool::new());
+            self.pool = SamplerPool::new();
         }
         let first = self.serial;
         self.serial += built.len() as u64;
@@ -1660,7 +1660,7 @@ mod regional_tests {
         assert_eq!(r.known.iter().map(|k| k.len()).sum::<usize>(), 1, "its root alone at load");
         // (the eye at a corner of its top, 30 cm away: the nodes there wanted down to level 0)
         let eye = [-30.0, dims[1] as f64 + 30.0, -30.0];
-        let pool = SamplerPool::new();
+        let pool = SamplerPool::new().unwrap();
         for _ in 0..2000 {
             for reply in pool.replies() {
                 e.receive(reply.nodes);

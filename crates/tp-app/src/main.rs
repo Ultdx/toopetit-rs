@@ -168,14 +168,26 @@ impl ActiveApp {
             .map(|list| list.into_iter().map(|e| e.id).collect())
             .unwrap_or_else(|_| vec![cfg.scene_id.clone()]);
 
+        let t_load = Instant::now();
         let loaded = load_scene(&cfg.scene_id, &source)
             .map_err(|e| format!("failed to load scene '{}': {e}", cfg.scene_id))?;
         let camera = renderer
             .load_scene(&ctx, &loaded)
             .map_err(|e| format!("renderer.load_scene failed: {e}"))?;
+        let t_warm = Instant::now();
         let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 32);
+        let t_world = Instant::now();
 
         let mut world = VoxelWorld::from_loaded_scene(&loaded);
+        // (the load's parts on the console: the scene and renderer, the warm-up, the world)
+        println!(
+            "tp-app: scene '{}' loaded in {:.2} s (renderer {:.2} s, warm-up {:.2} s, world {:.2} s)",
+            cfg.scene_id,
+            t_load.elapsed().as_secs_f64(),
+            (t_warm - t_load).as_secs_f64(),
+            (t_world - t_warm).as_secs_f64(),
+            t_world.elapsed().as_secs_f64()
+        );
         // (a blast throws a tenth of its crater as loose matter, laid again where it lands: the oracle's grenades and thrown charges)
         world.blast_loose = BLAST_LOOSE;
         // (its columns made out of the step, as the oracle's page starts its generation workers)
