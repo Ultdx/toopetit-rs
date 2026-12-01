@@ -1223,7 +1223,7 @@ With Session 15's follow-up under it (`main` fast-forwarded to `4c729c2`): `carg
 (`load` half 24.3×, full 19.5×, p99 1.2 and 1.4 ms; `collapse` p99 3.8 ms; `crash`, `water`, `gen-parity` 0/37/46/41/11 cells, GPU),
 other sessions compiling meanwhile.
 
-### Session 17 (branch `claude/prints-vehicles-e7668b`) — 01/12/2026 : Footprints, Ruts and Vehicles Against the Oracle
+### Session 17 (branch `claude/prints-vehicles-e7668b-rebased`) — 01/12/2026 : Footprints, Ruts and Vehicles Against the Oracle
 
 **Asked:** compare the prints, ruts and vehicles ported in Phase 3 with the oracle and make them match, goldens first, from
 `test-vehicles`.
@@ -1303,8 +1303,9 @@ bricks, its vehicles falling), `water` PASS, `gen-parity` PASS
 (0/37/46/41/11 cells, as before), the GPU scenes PASS. `collapse` WARN on this branch and on `main`'s binary alike, A-B-A-B under the
 same load: p99 123 and 99 ms (`main`), 98 and 96 ms (here); it has no vehicle nor character. Timings for a quiet machine.
 
-**Merge:** against `main` at `23f99ed` (the felling) only this log conflicts (both appended); `world.rs` (its imports, the vehicles'
-state field, `spawn_vehicle` and `register_vehicle`, the step's vehicles before it and the ruts and footfalls after it, the scene's
-vehicles in `from_loaded_scene`, `Command::Vehicle`, `apply_terrain_stamp` removed) and both `lib.rs` merge by themselves.
+**Rebased** onto `main` at `23f99ed` (the felling, Session 13 Suite 3): only this log conflicted (both appended); `world.rs` (its
+imports, the vehicles' state field, `spawn_vehicle` and `register_vehicle`, the step's vehicles before it and the ruts and footfalls
+after it, the scene's vehicles in `from_loaded_scene`, `Command::Vehicle`, `apply_terrain_stamp` removed) and both `lib.rs` merged
+by themselves; the tests and gates below run again on it.
 
-**Verification Gate:** `cargo test --workspace --release` **126/126** (new: the prints' tables, gait, press tasks and probe; the autopilot, tracks, air, grips, poses and rests; the wheels and their stamps teacher-forced; `test-vehicles` driven and walked in the world), `cargo check --workspace --all-targets` 0 warnings.
+**Verification Gate:** `cargo test --workspace --release` **127/127** after the rebase on the felling (new: the prints' tables, gait, press tasks and probe; the autopilot, tracks, air, grips, poses and rests; the wheels and their stamps teacher-forced; `test-vehicles` driven and walked in the world), `cargo check --workspace --all-targets` 0 warnings.
