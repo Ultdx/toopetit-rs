@@ -1659,9 +1659,12 @@ impl RenderTreeLod {
             } else {
                 -k
             };
+            // (new children are met by the rays once every one with cells has its row, the ray staying on the parent meanwhile;
+            // children already shown stay shown, `planner.ts`: hidden again at every change of the parent, a dig whose new nodes
+            // found no row was drawn at the first ancestor holding one, cells of 32 to 64 cm in a full atlas)
             let mut shown = self.store.child[id];
-            if shown != 0 {
-                let mut hide = false;
+            let mut hide = false;
+            if shown != 0 && self.tree_table[at + 1] != shown {
                 for o in 0..8usize {
                     let cid = shown as usize + o;
                     if self.store.kind[cid] < 0 && !self.tree_rows.contains_key(&cid) {
