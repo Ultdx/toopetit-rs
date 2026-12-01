@@ -1,4 +1,4 @@
-//! `egui 0.35` F3 telemetry overlay, Phase 42 visual controls, and Phase 3 live simulation HUD
+//! `egui 0.35` F3 telemetry overlay, visual controls and the live simulation HUD
 //! (100% English).
 
 use tp_render::{AaMode, Camera, GpuCapabilities, RenderOptions, RenderStats, TonemapMode};
@@ -175,7 +175,7 @@ pub fn draw_overlay(
             });
 
             ui.separator();
-            egui::CollapsingHeader::new("Phase 3 Physics & Sandbox")
+            egui::CollapsingHeader::new("Physics & Sandbox")
                 .default_open(true)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -299,7 +299,7 @@ pub fn draw_overlay(
                 });
 
             ui.separator();
-            egui::CollapsingHeader::new("Phase 42 Visual Layers & Lighting")
+            egui::CollapsingHeader::new("Visual Layers & Lighting")
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
