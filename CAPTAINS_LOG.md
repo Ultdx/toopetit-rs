@@ -1169,3 +1169,19 @@ before the generator is asked. `tp-app`'s LOD 0.5 and 12 m (Session 14, Yohan's 
 **Verification Gate:** `cargo test --workspace --release` **112/112**, `cargo check --all-targets` 0 warnings; `tp-bench shaders`
 56/56, `gen-parity` PASS, the GPU scenes PASS, `collapse` PASS (p99 3.86 ms), `crash`, `water` PASS, `load` PASS (p99 1.06 and
 1.35 ms).
+
+### Session 15, Follow-up (branch `claude/tree-rows-oracle`) — 01/12/2026 : The Tree's Rows as the Oracle's, `tp-app`'s Detail
+
+**The four rules left in `tree_lod.rs` by Session 15, now the oracle's:** a parent hidden only when its children are newly shown
+(`f93200b`: hidden again at every change, a dig in a full atlas was drawn at the first ancestor with a row, Yohan's 32 to 64 cm
+cubes); edited nodes given rows first, in the order written, keeping their place while they wait; the generator asked for no more
+parents than the atlas's room holds past 256 rows and the nodes waiting (`BrickAtlas::rows_room`); the pressure every 250 ms, rising
+under 6 % and easing over 15 % (`5064a96`). With the old atlas (262,144 rows, room counted of 131,072), looking around with 300 digs:
+before, the tree stalled at 201k rows; after, 248k rows, no parent hidden and no node waiting at any point.
+
+**`tp-app`'s detail (`d46be1f`, Yohan's middle ground):** LOD 0.75 and 10 m at best. Looking around `test-river` at his eye for 3,000
+frames: 0.5 and 12 m hold 365k of 393k rows (93 %), 0.75 and 10 m 272k (69 %), the oracle's game's 1 and 3 m 142k (36 %).
+
+**Verification Gate:** `cargo test --workspace --release` **114/114**, `cargo check --all-targets` 0 warnings; `tp-bench shaders`
+56/56, `gen-parity` PASS, the GPU scenes PASS, `crash` and `water` PASS. `collapse` and `load` warned with the CPU at 100 % from other
+builds (p99 76 and 30/53 ms against 1 to 4 calm); they run the world only, which this branch does not change: to run again calm.
