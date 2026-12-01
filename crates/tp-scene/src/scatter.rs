@@ -3507,15 +3507,33 @@ impl TerrainChunkJob {
         let layer = self.tree_relief(k, cx, cz)?.with_offset(by * 16, 16);
         let lo = IVec3::new(x, 0, z);
         let hi = IVec3::new(x + 16, 16, z + 16);
-        let kind = layer.classify(lo, hi);
-        let mut cells: Option<Box<[u8; BRICK_CELLS]>> = None;
-        if kind < 0 {
-            let mut b = Box::new([0u8; BRICK_CELLS]);
-            let n = layer.fill(lo, hi, &mut b);
-            if n > 0 {
-                cells = Some(b);
+        // (`treeLayer`: the `replace` placements' hulls emptied, the cabin's floor kept free of sand, as the GPU's batches carve it)
+        let carve = if self.carves.is_empty() {
+            None
+        } else {
+            let s = 1i32 << k;
+            carve_ranges(&self.carves, self.spec.origin, cx * CHUNK_SIZE * s, cz * CHUNK_SIZE * s, CHUNK_SIZE as usize, CHUNK_SIZE as usize, s, 0)
+        };
+        let content = |g: &dyn VoxelGenerator| {
+            let kind = g.classify(lo, hi);
+            let mut cells: Option<Box<[u8; BRICK_CELLS]>> = None;
+            if kind < 0 {
+                let mut b = Box::new([0u8; BRICK_CELLS]);
+                if g.fill(lo, hi, &mut b) > 0 {
+                    cells = Some(b);
+                }
             }
-        }
+            (kind, cells)
+        };
+        let (kind, mut cells) = match carve {
+            Some(mut ranges) => {
+                for v in ranges.lo.iter_mut().chain(ranges.hi.iter_mut()) {
+                    *v -= by * 16;
+                }
+                content(&Carved { inner: &layer, ranges, nx: CHUNK_SIZE })
+            }
+            None => content(&layer),
+        };
         let base_m = kind.max(0) as u8;
         if stamps
             && k <= STAMP_MOST
