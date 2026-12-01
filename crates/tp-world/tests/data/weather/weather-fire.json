@@ -1,0 +1,53 @@
+{
+ "format": "voxel-scene/1",
+ "name": "Weather fire golden",
+ "seed": 7,
+ "environment": {
+  "weather": {
+   "wind": 2,
+   "windDir": 0.6
+  }
+ },
+ "objects": [
+  {
+   "id": "floor",
+   "mode": "STATIC",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "stone",
+   "dims": [
+    400,
+    10,
+    400
+   ],
+   "position": [
+    -2,
+    -0.1,
+    -2
+   ]
+  },
+  {
+   "id": "tree",
+   "mode": "STATIC",
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 2,
+     "trunkShare": 0.4
+    }
+   },
+   "material": "wood",
+   "dims": [
+    160,
+    240,
+    160
+   ],
+   "position": [
+    -0.8,
+    0,
+    -0.8
+   ]
+  }
+ ]
+}

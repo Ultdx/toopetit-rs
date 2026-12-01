@@ -107,9 +107,9 @@ blades, lightning, the wakes and hulls, outlines and painting)
   drawn~~: **drawn since Session 13** (`splashes.rs`: a body falling in, the rain landing around the eye, the waterfalls' feet, the
   scene's jets). Left: the jets a game sends with its water commands (the oracle's `waterJets`).
 - Lightning: flashes and bolts **since Session 9**; the light of a ground strike within 400 m **since Session 13** (the oracle's
-  point flash, `VoxelRenderer::flash`). Left: the authority's explosion where it strikes and the game's thunder (`heard` holds
-  what it needs). `tp-world/src/weather.rs` draws its own strikes, not `weather.ts`'s: what the world does at a strike would not sit
-  under the drawn bolt.
+  point flash, `VoxelRenderer::flash`). ~~The authority's explosion where it strikes~~: **since Session 18** (`stepWeather`, the
+  same flashes as the drawn bolts: the renderer takes the world's events, `sync_weather`). Left: the game's thunder (`heard` holds
+  what it needs).
 - ~~The renderer's state is not reset between scenes~~: **fixed in Session 9** (the scene before's objects took 20.6 s to free
   on the render thread).
 
@@ -132,9 +132,12 @@ blades, lightning, the wakes and hulls, outlines and painting)
   (PBF) and the volume model (`FlowLayer`) not ported. Its step and its edits are the oracle's since Session 14; left: its columns
   counted from the world's origin, the oracle's from the terrain's (0.75 of a cell apart on `test-river`), infiltration (`soak`)
   never applied, an edit's box its written columns (the oracle's: the command's point and radius).
-- **The world's weather**: still a preset model (rain into the water, snow lying as matter, melting); the scene's weather is
-  `weather.ts`, its clouds and precipitation drawn. The fire reads `weather.ts` (its rain and wind, as the oracle's): a weather
-  preset set in `tp-app` (a storm) does not put out a fire until the presets drive `weather.ts`.
+- **The world's weather**: ~~still a preset model~~ **`weather.ts` since Session 18**: its events by `weather/v1`, `tp-app`'s
+  presets as the oracle's panel sends them (a storm douses a fire), the rain into the water once a second, a ground strike the
+  oracle's explosion there; golden `dump_weather.mjs`, to the bit. Left: **lying snow as matter** (`stepSnow`, `snowBricks`,
+  `mergeSnow`, `fitUp`; the depth shared with the column threads' jobs; the render tree's `TreeLod.setSnow`, in `tree_lod.rs`; the
+  generators' `lying`, CPU and GPU, never compared with the oracle's: only drawn as a cover today); a strike's crater without the
+  oracle's `energy` (matter harder than it stays) nor `settle`; the rain into basins (none in the port yet).
 - **Columns**: shallow columns for vehicles (`SHALLOW_FAR`), unloading 4 s outside the focus' square (the port: only past the
   2,048 cap), craters carved by bricks in worker threads; grains, prints and furrows over a column's top still clipped.
 - **The walker against static objects**: 7 cm from the oracle's (test-models' walker into the statue).
@@ -1306,6 +1309,87 @@ same load: p99 123 and 99 ms (`main`), 98 and 96 ms (here); it has no vehicle no
 **Rebased** onto `main` at `23f99ed` (the felling, Session 13 Suite 3): only this log conflicted (both appended); `world.rs` (its
 imports, the vehicles' state field, `spawn_vehicle` and `register_vehicle`, the step's vehicles before it and the ruts and footfalls
 after it, the scene's vehicles in `from_loaded_scene`, `Command::Vehicle`, `apply_terrain_stamp` removed) and both `lib.rs` merged
-by themselves; the tests and gates below run again on it.
+by themselves; then `main` at `0ca916e` (the world's weather, Session 18) merged in (this log and `tp-world/src/lib.rs`'s exports
+conflicting, both kept); the tests and gates below run again on it.
 
 **Verification Gate:** `cargo test --workspace --release` **127/127** after the rebase on the felling (new: the prints' tables, gait, press tasks and probe; the autopilot, tracks, air, grips, poses and rests; the wheels and their stamps teacher-forced; `test-vehicles` driven and walked in the world), `cargo check --workspace --all-targets` 0 warnings.
+
+### Session 18 (branch `claude/world-weather-309484`) — 01/12/2026 : The World's Weather Is `weather.ts`
+
+**Asked (by the session porting felling):** make the world's weather the oracle's `src/engine/world/weather.ts`. The world's rain,
+snow and strikes ran a preset model of their own while the fire read the scene's `weather.ts`: a storm set from `tp-app`'s F3 panel
+did not put out a fire.
+
+**One weather:** the preset model of `tp-world/src/weather.rs` is gone (`WeatherConfig`, `WeatherSnapshot`, `SetWeatherPreset`, its
+own strikes and snow depth). The world's weather is the scene's `Weather` (`VoxelWorld::scene_weather`, `tp-scene/src/weather.rs`:
+the oracle's states, fronts, flashes and bolts since Session 9), read at the step's time, `tick / 60`. Added to it: `add`,
+`set_events` and `drop_fronts` (each a `revision`, the drift and snow tables worked out again from the time 0), `rain_into`,
+`event_problem` (the oracle's checks, in English; a front's `tint` is refused, as there), `MAX_EVENTS`, `rain_rate`, `snow_rate`,
+the `PRECIP_*` levels. Its trig is now `js_sin`/`js_cos` (invariant 14). The `weather/v1` command is `Command::Weather`
+(`WeatherCommand`, `VoxelWorld::weather_command`), in `voxel-world.ts`'s order: the event checked, the list's room, `clear`, then
+`drop_fronts`, then the event added, at the step's time when it has no `at`.
+
+**The presets:** `tp-app`'s F3 buttons send what the oracle's panel sends (`weather-panel.ts:applyPreset`):
+`{ ...WEATHER_PRESETS[name], fade: 4 }`, the events before cleared (`WeatherPreset::command`). As in the oracle, no preset brings
+lightning or rain into the water: an event or the scene asks for them.
+
+**The page takes the events:** the renderer built its own `Weather` from the scene once. It now takes the world's events when the
+weather's revision changes (`VoxelRenderer::sync_weather`, the page's `setEvents`; called by `sync_water` in `tp-app` and
+`tp-bench gpu`). A scene without weather gets one when events arrive. The sky, the rain and the bolts drawn are those the world
+simulates.
+
+**What it does to the world:**
+- A flash that reaches the ground is the oracle's explosion there (`step_weather`, `stepWeather`). The step's flashes are
+  `strikes((tick - 1) / 60, tick / 60)`, falling on the loaded column's top, else on the generated relief; none without a terrain.
+  When its seed is under 0.6 it first lights what burns there (its radius + 0.5, 5 cm under the ground). Then the blast: its radius,
+  force radius × 3, no loose matter whatever `blast_loose` is; none where no column is loaded near it (the oracle announces no
+  crater there, `objectsNear(..).some(c => c.column)`: the port's would have been carved into those columns when they came). Each is
+  counted in `weather_strikes`. It runs right after the step's commands (blasts as theirs, before the static matter is read
+  again), so before the fire, as in the oracle.
+- The rain falls into the water once a second, on the steps whose tick is a multiple of 60: a second of `rain_into` at the focus,
+  before the water's step (`ShallowWater::rain_on`, counted in `poured`), as `water-thread.ts` does.
+
+**Golden `tools/oracle/dump_weather.mjs`** (writes beside the script, into `crates/tp-world/tests/data/weather/`); test
+`weather_oracle.rs`:
+- **Events:** a scene's weather (its fields, an event of its own, snow lying and melting), then 19 commands through the oracle's
+  `applyCommand`: presets, a front with lightning, an event with its own `at` and `rainWater`, fronts dropped, lightning without a
+  front, a wind turning, and 9 refused. Every 30 ticks over 95 s it records: the state; the state at four points with their rain
+  into the water, wind and sea; the snow lying; the drift, offsets and gusts; the sea; the front's 29 numbers; the 43 flashes; the
+  revision. **The port's are the same to the bit** (the snow's `powf` included).
+- **Fire:** a burning tree (the `tree` generator, 87 bricks lit), the storm preset sent at step 600. **The bricks on fire, in their
+  order, are the oracle's every 20 steps.** The fire is out at step 900 by the rain (81 bricks rained out). Without the storm, the
+  same tree still burns at that step (14 bricks) and goes out by itself near step 1900, nothing rained out.
+- **The world's own paths:**
+  - `rain_falls_into_the_water_once_a_second`: only on ticks that are multiples of 60, exactly
+    `rain_rate × rainWater / 3.6e6 / cell` on each wet column; a preset alone pours nothing.
+  - `a_ground_strike_blasts_where_its_bolt_falls`: each ground flash of 10 s blasted once, with a crater under each;
+    `far_strikes_leave_no_crater_where_no_column_is_loaded`; `test_weather_strikes_far_away_leave_nothing` (the oracle's
+    `test-weather`: its 3 ground strikes of 20 s, 9 km away along its front, counted, no crater).
+  - `the_renderer_draws_the_world_weathers_flashes` (`tp-render`, on the GPU): a scene without weather takes an event with
+    lightning by `sync_weather`; the flashes drawn frame after frame over 3 s are the world's (times, places, seeds); the events
+    cleared, no weather drawn again.
+
+**Not the oracle's yet:**
+- **Lying snow as matter** (`stepSnow`, `snowBricks`, `mergeSnow`, `fitUp`): stopped before it, as it reaches past this session's
+  files. It needs:
+  - the render tree's `TreeLod.setSnow` (in `tree_lod.rs`, another session's file);
+  - a depth shared by the column threads' kept jobs (invariant 13);
+  - the generators' `lying` (CPU and GPU), never compared with the oracle's: to check first.
+
+  The snow is only drawn as a cover (`snow_cover`), from the events too now.
+- **A strike's crater:** the port's `explode` has no `energy` (the oracle's radius × 1.5: matter harder than that stays) and no
+  `settle`. It carves at once, where the oracle spreads it over ticks and workers, and its rim's noise is the port's own, seeded by
+  the flash.
+- **Rain into basins:** the port has none yet. The oracle's `rainOn` raises each basin by its area.
+- **The renderer's clock** is `world.time_s` as an `f32` (a sum of `FIXED_DT` steps: the time scale changes how many, never
+  their length), the world's `tick / 60`. The flashes are the same (each drawn by its second), drawn within float error of their
+  time.
+- **A scene's own events are not checked at load** (`validateScene`'s `eventProblem` and `cloudProblem`); `event_problem` now
+  exists for it.
+- **Thunder:** the game's.
+
+**Verification Gate:** on the branch merged with `main` (`23f99ed`, felling): `cargo test --workspace --release` **121/121**,
+`cargo check --workspace --all-targets` 0 warnings;
+`tp-bench load`, `collapse`, `crash`, `water` PASS, `gen-parity` PASS, `gpu --scenes=caves,test-landscape --frames=16` PASS (other
+sessions compiled at the same time: no timing read). Not checked in the `tp-app` window: the F3 storm over a burning fire, the bolts
+over their blasts.

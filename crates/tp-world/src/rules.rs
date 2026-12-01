@@ -4,7 +4,6 @@ use glam::{DQuat, DVec3, Vec3};
 use tp_physics::{DustCloudEvent, FlameEmitter, ObjectId, WaterTileSnapshot};
 
 use crate::commands::Command;
-use crate::weather::WeatherSnapshot;
 
 /// High-level game action forwarded into [`StepRules::on_action`].
 #[derive(Debug, Clone)]
@@ -50,7 +49,6 @@ pub struct RenderSnapshot {
     pub tick: u64,
     pub time_s: f64,
     pub floating_origin: DVec3,
-    pub weather: WeatherSnapshot,
     pub object_poses: Vec<RenderObjectPose>,
     pub dirty_columns: Vec<(i32, i32)>,
     pub flame_emitters: Vec<FlameEmitter>,

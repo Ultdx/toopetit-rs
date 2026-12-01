@@ -47,8 +47,6 @@ pub use transactions::{
     BrickDelta, BrickState, MAX_LOG_BYTES, MAX_TRANSACTIONS, TargetVolume, TransactionEntry,
     TransactionLog,
 };
-pub use weather::{
-    LightningStrike, Weather, WeatherConfig, WeatherFront, WeatherPreset, WeatherSnapshot,
-};
 pub use vehicles_world::{Imprinted, VehiclesState};
+pub use weather::{PRESET_FADE, WeatherCommand, WeatherPreset};
 pub use world::{FIXED_DT, MAX_FRACTURE_BODIES, SceneJet, StepPace, VoxelWorld, WorldStats};

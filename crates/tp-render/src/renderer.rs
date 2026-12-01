@@ -390,6 +390,8 @@ pub struct VoxelRenderer {
     pub weather: Option<tp_scene::weather::Weather>,
     pub weather_now: WeatherFrame,
     weather_state: WeatherFrameState,
+    /// The revision of the world's weather last taken (`sync_weather`).
+    weather_revision: u64,
     pub post: PostPipeline,
     pub options: RenderOptions,
     /// The frame budget's state (`resolutionScale`, the detail's steps) and the GPU time of the last frames measured.
@@ -550,6 +552,7 @@ impl VoxelRenderer {
             weather: None,
             weather_now: WeatherFrame::default(),
             weather_state: WeatherFrameState::default(),
+            weather_revision: 0,
             post,
             options: RenderOptions::default(),
             palette: Palette::new(),
@@ -619,6 +622,7 @@ impl VoxelRenderer {
             desc.seed,
         );
         self.weather = weather.active().then_some(weather);
+        self.weather_revision = 0;
         crate::weather_frame::reset_weather_params(&mut self.params);
         self.weather_state = WeatherFrameState::default();
         self.weather_now = WeatherFrame::default();
@@ -887,6 +891,25 @@ impl VoxelRenderer {
     /// rebuilding its brick tree.
     /// A blast's shock wave at `p` (`planner.ts:shockwave`): its front growing to `radius` m in 0.7 s, pushing the image out by up to
     /// `strength` of its height near it; `now`: the effects' clock (s, the time given to `render_frame`). 8 at most.
+    /// The world's weather when its events changed (`weather/v1`; the page's `world.weather.setEvents(m.weather)`, by the weather's
+    /// `revision`): the frame's weather is then the world's, its rain, snow and bolts those the world simulates (the same flashes
+    /// from the same events, seed and time). A scene without weather has one once events arrive, none when they are cleared again.
+    pub fn sync_weather(&mut self, world: &tp_scene::weather::Weather) {
+        if world.revision == self.weather_revision {
+            return;
+        }
+        self.weather_revision = world.revision;
+        match self.weather.as_mut() {
+            Some(w) => w.set_events(world.events.clone()),
+            None => self.weather = Some(world.clone()),
+        }
+        if !self.weather.as_ref().is_some_and(|w| w.active()) {
+            self.weather = None;
+            crate::weather_frame::reset_weather_params(&mut self.params);
+            self.weather_now = WeatherFrame::default();
+        }
+    }
+
     /// A short light at `p` (`planner.ts:flash`, an explosion: `[6, 3.6, 1.6]`, 6 m, 0.35 s by default): its colour, radius (m)
     /// and length (s), fading out from `now` (the effects' time, s).
     pub fn flash(&mut self, p: [f64; 3], color: [f32; 3], radius: f32, duration: f64, now: f64) {
@@ -2305,6 +2328,49 @@ mod tests {
     use super::*;
     use crate::context::OffscreenTarget;
     use tp_scene::{FsAssetSource, load_scene};
+
+    /// The world's weather events taken by the renderer (`sync_weather`): a scene without weather gets one when an event with
+    /// lightning arrives, and the flashes it draws frame after frame are those the world's weather simulates (the same times, places
+    /// and seeds); the events cleared, none again and the sky's numbers as without weather.
+    #[test]
+    fn the_renderer_draws_the_world_weathers_flashes() {
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        if !oracle_scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let target = OffscreenTarget::new(&ctx.device, 320, 180);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let loaded = load_scene("lab", &FsAssetSource::new(&oracle_scenes)).expect("load scene");
+        let cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        assert!(renderer.weather.is_none(), "lab has no weather");
+        // (the world's: the same scene's weather, an event added as `weather/v1` adds it)
+        let desc = &loaded.description;
+        let mut world = tp_scene::weather::Weather::from_value(desc.environment.as_ref().and_then(|e| e.weather.as_ref()), desc.seed);
+        let e: tp_scene::weather::WeatherEvent =
+            serde_json::from_str(r#"{"at": 0, "fade": 0, "clouds": 0.8, "rain": 0.6, "lightning": {"rate": 3, "ground": 0.5, "reach": 300, "centre": [0, 0]}}"#)
+                .unwrap();
+        world.add(e);
+        renderer.sync_weather(&world);
+        assert!(renderer.weather.is_some(), "a weather once events arrive");
+        let mut drawn: Vec<tp_scene::weather::Strike> = Vec::new();
+        for f in 0..=12 {
+            renderer.render_frame(&ctx, &cam, &target.view, target.width, target.height, f as f32 * 0.25).expect("render_frame");
+            drawn.extend(renderer.weather_state.heard.iter().map(|(s, _)| *s));
+        }
+        let mut simulated = Vec::new();
+        world.strikes(0.0, 3.0, &mut simulated);
+        assert!(simulated.len() >= 4, "{} flashes in 3 s", simulated.len());
+        // (asked a frame at a time, a second's flashes come by their draw, not their time: both by their time)
+        drawn.sort_by(|a, b| a.t.total_cmp(&b.t));
+        simulated.sort_by(|a, b| a.t.total_cmp(&b.t));
+        assert_eq!(drawn, simulated, "the flashes drawn are the world's");
+        // (the events cleared: no weather drawn, its numbers as without it)
+        world.set_events(Vec::new());
+        renderer.sync_weather(&world);
+        assert!(renderer.weather.is_none());
+        assert_eq!(renderer.params.clouds, GpuParams::default().clouds);
+    }
 
     #[test]
     fn headless_render_lab_and_dunes_produce_valid_images() {

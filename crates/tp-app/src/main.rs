@@ -662,8 +662,11 @@ impl ActiveApp {
         }
         if let Some(preset) = actions.weather_preset {
             self.current_weather = preset;
-            self.world.apply_command(Command::SetWeatherPreset(preset));
-            self.set_toast(format!("Weather set to {preset:?}"));
+            // (`weather/v1`, as the oracle's panel: the preset's fields over 4 s, the events before forgotten)
+            match self.world.apply_command(Command::Weather(preset.command())) {
+                CommandOutcome::Refused(msg) => self.set_toast(msg),
+                _ => self.set_toast(format!("Weather: {}", preset.name())),
+            }
         }
     }
 }
@@ -840,6 +843,8 @@ fn sync_water(
     aspect: f64,
     first: bool,
 ) {
+    // (the authority's weather events, when they changed: the same sky, rain and bolts as the world's)
+    renderer.sync_weather(&world.scene_weather);
     let mut falls = Vec::new();
     // (the burning bricks, state; the dust and steam raised since the last frame, events aged from their step)
     let (dust, steam) = world.take_effects();
