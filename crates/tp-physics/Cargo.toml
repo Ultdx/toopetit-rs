@@ -24,3 +24,4 @@ rapier3d = { version = "0.36" }
 
 [dev-dependencies]
 serde_json.workspace = true
+flate2.workspace = true

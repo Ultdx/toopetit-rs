@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use glam::{DQuat, DVec3};
 use tp_math::IVec3;
-use tp_physics::{SuspensionSpec, VehicleControls, VehicleKind, VehicleSpec, WheelSpec};
+use tp_physics::{EngineSpec, SuspensionSpec, VehicleControls, VehicleKind, VehicleSpec, WheelSpec};
 use tp_voxel::{BrickKey, Palette, SparseVolume};
 use tp_world::{Command, FIXED_DT, Mode, ModifyOp, ModifyShape, UndoMode, VoxelWorld};
 
@@ -28,11 +28,9 @@ fn wheeled_spec() -> VehicleSpec {
         at: [x, 0.22, z],
         radius: 0.32,
         width: 0.20,
-        steer,
-        drive,
-        brake: true,
-        part: None,
-        side: 0,
+        steer: Some(steer),
+        drive: Some(drive),
+        ..Default::default()
     };
     VehicleSpec {
         kind: VehicleKind::Wheels,
@@ -43,16 +41,12 @@ fn wheeled_spec() -> VehicleSpec {
             mk(-0.7, -1.1, false, true),
             mk(0.7, -1.1, false, true),
         ],
-        suspension: SuspensionSpec::default(),
-        engine_force: 10_000.0,
-        top_speed: 18.0,
-        brake_force: 14_000.0,
-        max_steer_deg: 28.0,
-        grip: 1.1,
-        side_grip: 1.0,
-        wing: None,
-        thrust: 0.0,
-        control_authority: [1.0, 1.0, 0.8],
+        suspension: Some(SuspensionSpec { rest: Some(0.3), travel: Some(0.2), stiffness: Some(30.0), damping: Some(0.5) }),
+        engine: Some(EngineSpec { force: Some(10_000.0), speed: Some(18.0) }),
+        brake: Some(14_000.0),
+        steer: Some(28.0),
+        grip: Some(1.1),
+        ..Default::default()
     }
 }
 

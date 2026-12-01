@@ -46,8 +46,8 @@ pub use granular::{
 };
 pub use held_off::{HOLD_DEFAULTS, HeldBody, HoldOptions, HoldStats, hold_off};
 pub use imprint::{
-    FootSide, Gait, ImprintParams, ImprintTable, PACKED_CELLS, SOLE_LENGTH, SOLE_WIDTH, Stamp,
-    StampResult, TreadKind, press_stamp_in_volume, sole_pattern, tread_groove,
+    FootSide, Gait, GroundProbe, ImprintParams, ImprintTable, OneColumn, PACKED_CELLS, PressOutcome, PrintChange, PrintColumn,
+    PrintGround, SOLE_LENGTH, SOLE_WIDTH, Stamp, StampResult, TreadKind, WheelContact, press_ground, sole, tread, write_print,
 };
 pub use islands::{
     FOOT_CELLS, Footprint, IslandResult, RUBBLE_VOXELS, TerrainColumnView, VoxelCell,
@@ -80,10 +80,11 @@ pub use static_matter::{
 };
 pub use structure::{BEARS_SHARE, SOLID_SHARE, STRUCT_CELL, StructureNet, StructureRules, StructureWave};
 pub use vehicles::{
-    Autopilot, BEND_CAMBER, BEND_REACH, BEND_SPEED, BEND_TOE, CRASH_ENERGY, CRASH_EVERY,
-    CRASH_SPEED, CrashEvent, SuspensionSpec, Vehicle, VehicleControls, VehicleKind, VehicleSpec,
-    WHEEL_LOSS_SPEED, WheelSpec, WheelState, WingSpec, crash_marks, crash_restitution,
-    detect_vehicle_crashes, step_vehicles_before, wheel_bend,
+    ARC, BEND_CAMBER, BEND_REACH, BEND_SPEED, BEND_TOE, CRASH_ENERGY, CRASH_EVERY, CRASH_SPEED, ChassisBody, ControlAuthority,
+    CrashEvent, ENGINE_BRAKE, EngineSpec, GripTable, IMPRINT_EVERY, MountedPart, PRESS_STEP, PartSpec, Pilot, RapierChassis,
+    SeatSpec, StampOwner, SuspensionSpec, TRACK_TURN, TrackSpec, TrackState, Vehicle, VehicleCommand, VehicleControls, VehicleKind,
+    VehicleSpec, WHEEL_LOSS, WheelGround, WheelSpec, WheelState, WingSpec, aero, crash_marks, crash_restitution, detect_vehicle_crashes,
+    part_pose, part_rest, pilot_controls, resample, track_drive, track_speeds, wheel_bend, wheel_pose,
 };
 pub use voxel_contacts::{
     ACTOR_SIDE, BIG_BOXES, BRITTLE_ENERGY, BodyPoints, BrittleBreakEvent, COVERED_SQ,

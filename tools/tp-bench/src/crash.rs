@@ -7,8 +7,8 @@ use std::time::Instant;
 use glam::{DQuat, DVec3};
 use tp_math::IVec3;
 use tp_physics::{
-    ImprintTable, SuspensionSpec, VehicleControls, VehicleKind, VehicleSpec, WheelSpec,
-    crush_volume_plastic, plough_furrow_in_volume, press_stamp_in_volume, Stamp,
+    EngineSpec, ImprintTable, SuspensionSpec, VehicleControls, VehicleKind, VehicleSpec, WheelSpec,
+    crush_volume_plastic, plough_furrow_in_volume, press_ground, write_print, OneColumn, Stamp,
 };
 use tp_voxel::{BrickKey, Palette, SparseVolume};
 use tp_world::{Command, FIXED_DT, Mode, VoxelWorld};
@@ -18,11 +18,9 @@ fn make_car_spec() -> VehicleSpec {
         at: [x, 0.25, z],
         radius: 0.34,
         width: 0.22,
-        steer,
-        drive,
-        brake: true,
-        part: None,
-        side: 0,
+        steer: Some(steer),
+        drive: Some(drive),
+        ..Default::default()
     };
     VehicleSpec {
         kind: VehicleKind::Wheels,
@@ -33,16 +31,12 @@ fn make_car_spec() -> VehicleSpec {
             mk_wheel(-0.75, -1.25, false, true),
             mk_wheel(0.75, -1.25, false, true),
         ],
-        suspension: SuspensionSpec::default(),
-        engine_force: 16_000.0,
-        top_speed: 30.0,
-        brake_force: 18_000.0,
-        max_steer_deg: 30.0,
-        grip: 1.2,
-        side_grip: 1.1,
-        wing: None,
-        thrust: 0.0,
-        control_authority: [1.0, 1.0, 0.8],
+        suspension: Some(SuspensionSpec { rest: Some(0.3), travel: Some(0.2), stiffness: Some(30.0), damping: Some(0.5) }),
+        engine: Some(EngineSpec { force: Some(16_000.0), speed: Some(30.0) }),
+        brake: Some(18_000.0),
+        steer: Some(30.0),
+        grip: Some(1.2),
+        ..Default::default()
     }
 }
 
@@ -106,24 +100,17 @@ pub fn run(_args: &[String]) -> ExitCode {
         &palette,
     );
     let table = ImprintTable::from_palette(&palette);
-    let stamp_res = press_stamp_in_volume(
+    // (a wheel's first stamp, as the oracle's `pressGround` presses it, then written)
+    let mut results = Vec::new();
+    let pressed = press_ground(
         &table,
-        &Stamp {
-            at: DVec3::new(0.64, 0.32, 0.25),
-            heading: 0.0,
-            length: 0.24,
-            width: 0.20,
-            load: 3500.0,
-            foot: None,
-            radius: Some(0.34),
-            tread: None,
-            rolled: 0.0,
-            from: None,
-            from_length: 0.0,
-        },
-        &mut snow_bed,
-        DVec3::ZERO,
+        &OneColumn { volume: &snow_bed, origin: DVec3::ZERO, floor: 0 },
+        &[Stamp { radius: Some(0.34), ..Stamp::rect(DVec3::new(0.64, 0.32, 0.25), 0.0, 0.24, 0.20, 3500.0) }],
+        Some(&mut results),
     );
+    let written: u32 = pressed.changes.iter().map(|c| write_print(c, &mut snow_bed)).sum();
+    let stamp_res = results[0];
+    assert_eq!(written, pressed.cells);
 
     // 3. Full live vehicle driving & concrete wall impact inside `VoxelWorld`.
     let mut world = VoxelWorld::new_empty(palette.clone());
@@ -180,7 +167,7 @@ pub fn run(_args: &[String]) -> ExitCode {
     );
     println!(
         "  Snow furrow: carved={} vox, berm_raised={} vox | Bekker rut: sink={:.3} m, changed={}",
-        furrow.cells_carved, furrow.berm_cells_raised, stamp_res.sink, stamp_res.cells_changed
+        furrow.cells_carved, furrow.berm_cells_raised, stamp_res.sink, stamp_res.cells
     );
     println!("  Live vehicle wall-run peak speed: {:.2} m/s", max_speed);
 
@@ -188,7 +175,7 @@ pub fn run(_args: &[String]) -> ExitCode {
         && crush.voxels_moved > 0
         && furrow.cells_carved > 100
         && furrow.berm_cells_raised > 0
-        && stamp_res.cells_changed > 20;
+        && stamp_res.cells > 20;
     println!("  result: {}", if pass { "PASS" } else { "FAIL" });
     if pass { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

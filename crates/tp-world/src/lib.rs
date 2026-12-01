@@ -24,6 +24,7 @@ mod rigid_joints;
 pub mod rules;
 pub mod terrain_stream;
 pub mod transactions;
+pub mod vehicles_world;
 mod water_edits;
 pub mod weather;
 pub mod world;
@@ -49,4 +50,5 @@ pub use transactions::{
 pub use weather::{
     LightningStrike, Weather, WeatherConfig, WeatherFront, WeatherPreset, WeatherSnapshot,
 };
+pub use vehicles_world::{Imprinted, VehiclesState};
 pub use world::{FIXED_DT, MAX_FRACTURE_BODIES, SceneJet, StepPace, VoxelWorld, WorldStats};

@@ -159,6 +159,15 @@ impl ModelActors {
 
     /// One step (`advance`): a walking actor's body follows its path, its root its body's feet, its clip's time advances, its parts
     /// posed.
+    /// Their bodies' footfalls of the last step (`footfalls`).
+    pub fn footfalls(&mut self, dt: f64, out: &mut Vec<tp_physics::Stamp>) {
+        for a in &mut self.list {
+            if let Some(b) = a.body.as_mut() {
+                b.footfalls(dt, out);
+            }
+        }
+    }
+
     pub fn step(&mut self, dt: f64, objects: &mut SlotMap<ObjectId, VoxelObject>, statics: &StaticMatter, physics: &mut PhysicsEngine) {
         for a in &mut self.list {
             if !a.path.is_empty() && a.pace != 0.0 && !self.bodies {

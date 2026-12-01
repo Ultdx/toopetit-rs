@@ -301,3 +301,31 @@ mod lattice_tests {
         assert!(small(-(1 << 20), 20) && !small(-(1 << 20) - 1, 20) && small((1 << 20) - 1, 20) && !small(1 << 20, 20));
     }
 }
+
+/// `Math.atan2(y, x)` as V8 computes it: fdlibm's `e_atan2.c`, which the `libm` crate keeps (measured: 0 of 200 000 random arguments
+/// differ from Node 22's in any bit; the platform's `f64::atan2` differs for 17 %).
+#[inline]
+pub fn js_atan2(y: f64, x: f64) -> f64 {
+    libm::atan2(y, x)
+}
+
+/// `Math.atan(x)` as V8 computes it (fdlibm's `s_atan.c`, the `libm` crate's: 0 of 200 000 differ).
+#[inline]
+pub fn js_atan(x: f64) -> f64 {
+    libm::atan(x)
+}
+
+/// `Math.asin(x)` as V8 computes it (fdlibm's `e_asin.c`, the `libm` crate's: 0 of 200 000 differ).
+#[inline]
+pub fn js_asin(x: f64) -> f64 {
+    libm::asin(x)
+}
+
+/// `Math.pow(x, y)` nearly as V8 computes it: fdlibm's `e_pow.c` (the `libm` crate's), the same on every platform. Not V8's to the
+/// bit: Node 22's `Math.pow` differs from it in the last bit for ~5 % of arguments (and from the platform's `pow` as often), its
+/// own code not found yet; what the port computes with it (a print's sinkage, a vehicle's resistance) is compared within ulps, its
+/// cells exactly.
+#[inline]
+pub fn js_pow(x: f64, y: f64) -> f64 {
+    libm::pow(x, y)
+}
