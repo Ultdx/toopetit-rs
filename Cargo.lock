@@ -2984,6 +2984,7 @@ dependencies = [
 name = "tp-physics"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "glam 0.34.3",
  "rapier3d",
  "rayon",

@@ -332,6 +332,8 @@ pub struct Character {
     pub spawn: Option<DVec3>,
     pub before: DVec3,
     pub schedule: InputSchedule,
+    /// Its footfalls (`imprint.ts:Gait`), from its feet before and after each step ([`Self::footfalls`]).
+    pub gait: crate::imprint::Gait,
 }
 
 impl Character {
@@ -365,7 +367,14 @@ impl Character {
             spawn: Some(feet),
             before: feet,
             schedule: InputSchedule::default(),
+            gait: crate::imprint::Gait::default(),
         }
+    }
+
+    /// Its footfalls of the last step (after it), pushed into `out`: its feet before it and now, whether it stands.
+    pub fn footfalls(&mut self, dt: f64, out: &mut Vec<crate::imprint::Stamp>) {
+        self.gait.step(self.before, self.state.position, self.state.grounded, dt, out);
+        self.before = self.state.position;
     }
 
     pub fn teleport(&mut self, bodies: &mut RigidBodySet, origin: &FloatingOrigin, feet: DVec3) {

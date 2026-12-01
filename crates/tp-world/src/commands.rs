@@ -2,7 +2,7 @@
 
 use glam::{DQuat, DVec3};
 use serde::{Deserialize, Serialize};
-use tp_physics::{JointTone, ObjectId, VehicleControls};
+use tp_physics::{JointTone, ObjectId, VehicleCommand, VehicleControls};
 
 use crate::object::Mode;
 use crate::weather::WeatherCommand;
@@ -185,6 +185,11 @@ pub enum Command {
     VehicleDrive {
         vehicle_id: u32,
         controls: VehicleControls,
+    },
+    /// `vehicle/v1`: controls given (others kept), an autopilot's path and pace (`vehicles.ts:Vehicles.command`).
+    Vehicle {
+        vehicle_id: u32,
+        command: VehicleCommand,
     },
     ActorRagdoll {
         actor_id: u32,

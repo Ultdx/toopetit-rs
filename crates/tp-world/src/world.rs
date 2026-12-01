@@ -12,11 +12,10 @@ use tp_math::IVec3;
 use tp_physics::{
     BodyKind, CollisionFilterMeta, ContactBodyTask, DebrisField, DustCloudEvent, Fire, FireConfig,
     FlyingChunk, FracturePlan, GrabState, Granular, GranularTable, ImprintTable, Machines,
-    ObjectId, PhysicsEngine, PhysicsStepStats, ShallowConfig, ShallowWater, SoftBody, Stamp,
+    ObjectId, PhysicsEngine, PhysicsStepStats, ShallowConfig, ShallowWater, SoftBody,
     StaticMatter, StructureNet, StructureRules, TransformPose, Vehicle, VehicleSpec,
     crush_volume_plastic, detached_islands, detect_vehicle_crashes, execute_fracture,
-    plough_furrow_in_volume, press_stamp_in_volume, shave_volume, step_flying_chunks,
-    step_vehicles_before,
+    plough_furrow_in_volume, shave_volume, step_flying_chunks,
 };
 use tp_scene::{LoadedScene, ObjectMode, build_scene_objects};
 use tp_voxel::{Palette, SparseVolume, VOXEL as VOXEL_SIZE_M, chunk_shapes};
@@ -173,6 +172,8 @@ pub struct VoxelWorld {
     pub model_actors: crate::model_actors::ModelActors,
     pub vehicles: Vec<Vehicle>,
     pub vehicle_ids: Vec<u32>,
+    /// The vehicles' and prints' own state: the tyres' grips, the ground probe, the prints' counts (`vehicles_world.rs`).
+    pub vehicles_state: crate::vehicles_world::VehiclesState,
     pub flying_chunks: Vec<FlyingChunk>,
     pub dust_clouds: Vec<DustCloudEvent>,
     /// Dust clouds and steam puffs of the steps before, with the step that raised them, until the page takes them.
@@ -267,6 +268,7 @@ impl VoxelWorld {
             model_actors: Default::default(),
             vehicles: Vec::new(),
             vehicle_ids: Vec::new(),
+            vehicles_state: crate::vehicles_world::VehiclesState::new(&palette),
             flying_chunks: Vec::new(),
             dust_clouds: Vec::new(),
             dust_queue: Vec::new(),
@@ -369,6 +371,7 @@ impl VoxelWorld {
         world.refresh_statics();
         world.setup_water(loaded);
         world.setup_machines(loaded, &ids);
+        world.setup_vehicles(loaded, &ids);
         world.model_actors =
             crate::model_actors::ModelActors::of_scene(&loaded.description, &ids, &mut world.objects, &mut world.physics);
         world
@@ -784,7 +787,7 @@ impl VoxelWorld {
         )
     }
 
-    /// Spawn a drivable voxel vehicle (`Wheels`, `Tracks`, `Plane`, or `Boat`).
+    /// Spawn a drivable voxel vehicle (on wheels, on tracks or on wings) on a new rigid object.
     pub fn spawn_vehicle(
         &mut self,
         name: impl Into<String>,
@@ -795,9 +798,14 @@ impl VoxelWorld {
     ) -> Option<(u32, ObjectId)> {
         let oid = self.add_object(name, Mode::Rigid, volume, position, rotation);
         let body = self.objects.get(oid)?.body?;
+        let vid = self.make_vehicle(oid, body, spec, &FxHashMap::default());
+        Some((vid, oid))
+    }
+
+    /// A vehicle registered on object `oid`'s body: its number, its chassis marked for the voxel contacts.
+    pub(crate) fn register_vehicle(&mut self, oid: ObjectId, body: RigidBodyHandle, spec: VehicleSpec) -> u32 {
         let vid = self.next_vehicle_id;
         self.next_vehicle_id += 1;
-
         if let Some(obj) = self.objects.get_mut(oid) {
             obj.vehicle_id = Some(vid);
         }
@@ -811,7 +819,7 @@ impl VoxelWorld {
         );
         self.vehicles.push(Vehicle::new(oid, body, spec));
         self.vehicle_ids.push(vid);
-        Some((vid, oid))
+        vid
     }
 
     /// Spawn a lightweight ballistic flying chunk (no Rapier body; settles as static rubble).
@@ -1287,6 +1295,10 @@ impl VoxelWorld {
                     CommandOutcome::Refused("Object not found for set-pose".into())
                 }
             }
+            Command::Vehicle { vehicle_id, command } => match self.command_vehicle(vehicle_id, &command) {
+                Ok(()) => CommandOutcome::Ok,
+                Err(e) => CommandOutcome::Refused(e),
+            },
             Command::VehicleDrive {
                 vehicle_id,
                 controls,
@@ -2262,24 +2274,8 @@ impl VoxelWorld {
             self.model_actors.step(dt, &mut self.objects, &self.static_matter, &mut self.physics);
         }
 
-        // 6. Vehicles (`rayon`-parallel wheel suspension, tire forces, lift/drag, Bekker imprints).
-        let mut chassis_bodies: FxHashSet<RigidBodyHandle> = FxHashSet::default();
-        if !self.vehicles.is_empty() {
-            let stamps = step_vehicles_before(
-                &mut self.vehicles,
-                dt,
-                &self.static_matter,
-                &self.imprint_table,
-                &self.physics.origin,
-                &mut self.physics.bodies,
-            );
-            for v in &self.vehicles {
-                chassis_bodies.insert(v.body);
-            }
-            for stamp in stamps {
-                self.apply_terrain_stamp(&stamp);
-            }
-        }
+        // 6. Vehicles: each one's autopilot, wheels on the ground (read in the voxels) and air (`vehicles_world.rs`).
+        let chassis_bodies = self.vehicles_before(dt);
 
         // 7. Grab springs, dynamic voxel-contact tasks, and Rapier step.
         self.physics.apply_grabs(dt);
@@ -2392,6 +2388,10 @@ impl VoxelWorld {
             }
             self.stats.fallen += 1;
         }
+
+        // (the vehicles' ruts pressed and their parts posed, then the characters' footfalls: `vehicles.after`, `footfalls`)
+        self.vehicles_after(dt);
+        self.press_footfalls(dt);
 
         // 9. Vehicle crash detection -> Campbell plastic denting + snow/soil ploughing.
         if !self.vehicles.is_empty() {
@@ -2574,16 +2574,6 @@ impl VoxelWorld {
         };
 
         self.build_render_snapshot()
-    }
-
-    fn apply_terrain_stamp(&mut self, stamp: &Stamp) {
-        let (cx, cz) = self.terrain.col_coords(stamp.at.x, stamp.at.z);
-        let col = self.terrain.ensure_column(cx, cz, self.tick);
-        let origin = col.world_origin();
-        let res = press_stamp_in_volume(&self.imprint_table, stamp, col.volume_mut(), origin);
-        if res.cells_changed > 0 {
-            self.terrain.mark_written((cx, cz));
-        }
     }
 
     /// The terrain's bricks written since the renderer last took them (dug, built, blasted, pressed): its tree draws them.

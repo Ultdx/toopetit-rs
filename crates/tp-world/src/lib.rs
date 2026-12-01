@@ -24,6 +24,7 @@ mod rigid_joints;
 pub mod rules;
 pub mod terrain_stream;
 pub mod transactions;
+pub mod vehicles_world;
 pub mod water_world;
 pub mod weather;
 pub mod world;
@@ -46,5 +47,6 @@ pub use transactions::{
     BrickDelta, BrickState, MAX_LOG_BYTES, MAX_TRANSACTIONS, TargetVolume, TransactionEntry,
     TransactionLog,
 };
+pub use vehicles_world::{Imprinted, VehiclesState};
 pub use weather::{PRESET_FADE, WeatherCommand, WeatherPreset};
 pub use world::{FIXED_DT, MAX_FRACTURE_BODIES, SceneJet, StepPace, VoxelWorld, WorldStats};
