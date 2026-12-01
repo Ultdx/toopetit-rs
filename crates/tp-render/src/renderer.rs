@@ -1094,9 +1094,13 @@ impl VoxelRenderer {
         self.budget.effective_detail_scale(&self.options.budget, self.options.detail_scale)
     }
 
-    /// The fine reach drawn (m): the player's, shorter by the frame budget's steps.
+    /// The fine reach drawn (m): the player's, shorter by the frame budget's steps, and pulled in as the atlas strains (its pressure
+    /// over 1: down to half at 2). The atlas's pressure relaxes the detail beyond the reach (`effective_detail`), never within it,
+    /// where every node is split to 1 cm: with tp-app's 10 m in a forest, a full atlas could free no row near the eye and a dig's
+    /// bricks waited for one, the hole drawn coarse. (The oracle's own reach, 1 to 3 m, never filled it.)
     pub fn reach_now(&self) -> f64 {
-        self.budget.effective_reach_m(&self.options.budget, self.options.detail_reach_m)
+        let r = self.budget.effective_reach_m(&self.options.budget, self.options.detail_reach_m);
+        r / (1.0 + (self.tree_lod.pressure - 1.0).max(0.0))
     }
 
     /// Wait for any pending GPU timestamp ring slots and return the latest timings snapshot.
