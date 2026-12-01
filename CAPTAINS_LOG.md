@@ -73,16 +73,18 @@ date: strike an item when it lands, with its session.
 **Whole parts not started**
 - **The exploration game (toopetitcraft)**: its rules, inventory, building, weapons, HUD and panels; the cinematics studio;
   Snowxel (and its own matters, defined by its setup module).
-- **The runtime SDK for games**: only the `StepRules` hook exists. Missing: `startSession`/`startHeadless`, setup modules
-  (`defineMaterial`), actors added and removed while the world runs (`actor-spawn/v1`), `place/v1`, the public queries
-  (`PENDING`, `boxFree`, `shapeFree`, `relief`), `onAction` and step-rule events.
+- ~~**The runtime SDK for games**: only the `StepRules` hook exists~~ **the oracle's since Session 27** (`step_rules.rs`, `world_queries.rs`,
+  `place.rs`, `session.rs`, `tp_voxel::Setup`, `load_scene_with`; goldens `dump_step_rules.mjs`, `dump_queries.mjs`, `dump_setup.mjs`,
+  `dump_place.mjs`; a milestone by the public API). Left: `actor-spawn/v1` and `actor-remove/v1` (task C, Session 24), the rules' `hits()`
+  and `touching()` (with the actors' hit events), the queries' animated parts (`actors`, `ignoreActors`), a session in a window
+  (`startSession`: `tp-app` as a library), the networked side of `send` (kept for a server).
 - **Multiplayer** (the oracle's phase 8): the server, the binary protocol, prediction, interest by client, its persistence
   (`tp-net`, `tp-server`).
 - **Saves and persistence**: a world serialized and restored, edits stored by 64³ block.
 - **Audio**: planned only (the oracle has not coded it either).
 - ~~**`tp-bake`**: the port reads baked models, it cannot bake one~~: **since Session 26** (`tools/tp-bake`, `tp_scene::models::bake`;
-  golden `dump_bake.mjs`: the oracle's own `bake-model.mjs` run on generated models, every flag). Left: `--setup` (a game's matters,
-  with the runtime SDK's setup).
+  golden `dump_bake.mjs`: the oracle's own `bake-model.mjs` run on generated models, every flag), its `--setup` since Session 27 (a
+  game's setup as JSON, `tp_voxel::Setup`).
 
 **Drawing** (the shaders are extracted; Sessions 8 and 9 drew particles, flames, smoke, steam, dust, the shock wave, the grass
 blades, lightning, the wakes and hulls, outlines and painting)
@@ -1757,4 +1759,53 @@ ties, carries, `-0`). No golden had a tie.
 **Found on the way, fixed:** `tp-scene` and `tp-world` no longer built for `wasm32` since Session 20 (`materialize_all` in `loader.rs`,
 `regional.rs`: `rayon` unconditionally); gated as `terrain_stream.rs` gates it. The gate's command checked `tp-math` and `tp-voxel`
 only: `AGENTS.md`'s now checks every core crate.
+
+### Session 27 (branch `claude/game-sdk`) — 01/12/2026 : The Game SDK: Step Rules, Queries, a Setup, `place/v1`, a Session
+
+**Asked (by Yohan):** the runtime SDK for games (What Remains: `startSession`/`startHeadless`, setup modules, the public queries,
+`place/v1`, `onAction` and the step rules' events), `actor-spawn/v1` and `actor-remove/v1` left to the delegated task C (Session 24).
+
+**The step rules (`step_rules.rs`, the oracle's `step-rules.ts`):** `StepRules` (`on_start`, `on_answer`, `on_action`, `on_step`) and
+`StepContext` (`tick`, `dt`, the world to read, `command` applied now, `command_answered` whose final answer comes before the next
+step's actions, `emit`, `send` to one player, `actor`, `players`, `random`: xorshift32 from `(seed ^ 0x9e3779b9) >>> 0 || 1`); their turn
+after the world's step, as the oracle's worker takes it (the port's ran its `on_step` before the step and queued its commands); actions
+bounded as the oracle's (a name of 1 to 64 UTF-16 units, a step at most 32 back, 256 waiting). The world keeps its scene's `seed`.
+Golden `dump_step_rules.mjs` (the oracle's `RulesRunner` driven alone on two scenes: start, actions in and out of their bounds, 300 at
+once, an event to one player): **every event, every random number, to the bit** (`step_rules_oracle.rs`).
+
+**A game's setup (`tp_voxel::Setup`, `load_scene_with`):** its matters (`defineMaterial`, from a base or whole), looks and paints in their
+order on the palette, then the scene loaded on that palette; a game in Rust runs its own code on the palette, the data form is for the
+tools (`tp-bake --setup=setup.json`). Golden `dump_setup.mjs`: **the entries' indices, matters, looks, densities and colours, the scene's
+model entries after them, the same** (`setup_oracle.rs`).
+
+**The queries (`world_queries.rs`, `queries.ts` of the authority):** `ray` (filters: terrain, statics, bodies, matters, ignore, relief),
+`box_free` (halved on the 2 cm grid where the static matter may hold matter), `shape_free` (a prefab's own cells, turned, its bottom
+centimetre left out), `capsule_free`, `sweep_capsule`, `ground_at`, `find_spawn`; the bodies (rigid and kinematic objects, not an animated
+part) read in their voxels where they are, beside the static matter; PENDING across a column on its way (`TerrainStream::is_pending`: asked
+of the column threads, or marked). Golden `dump_queries.mjs` (`dunes` without physics: 403 queries around nine objects, rigid barrels and
+rocks, the furnished cabin, a column marked on its way from query 396): **all 403 the oracle's** (hits within 1e-9, `queries_oracle.rs`).
+Found by it, fixed:
+- **`placement: replace` on the terrain never carved it** (the cabin's floor under the dune's sand, its furniture buried): the loader's
+  hull now goes to every terrain job (`TerrainGenConfig.carves`, `BuiltObject.carves_terrain`) and a column is generated through
+  `Carved` (the oracle's `carved` of `ChunkJob.generator`). **The renderer's side is not done**: `terrain_gen.rs` takes carves per node but
+  nothing gives it any (given to the play-fixes session).
+- **A point in a turned object's frame** was glam's quaternion product; the oracle's `v + 2w(q x v) + 2q x (q x v)` rounds otherwise: a ray
+  down onto the cabin met it 1/16 cm deeper (`static_matter::to_local`, in `objects_at` and `object_in`; the walker, the contacts and the
+  vehicles read the same).
+
+**`place/v1` (`place.rs`, `placeObject`):** a parts prefab put down at a point, on the terrain's column there or on a named object
+(`object`), its free room checked (`clear`, `shape_free`), tried (`dry_run`), refused in English; the object static, kept, resting on its
+support, its light, its display name (`VoxelObject.label`; its id `placed-N`). Golden `dump_place.mjs`: **the answers and the three objects
+made (pose, cells, bricks, support, light) the oracle's** (`place_oracle.rs`; the oracle's default name is French, "Objet": "Object").
+
+**A session (`session.rs`, `startHeadless`):** `Session::start` (the setup's palette, the scene, the rules, the column threads), `step(n)`,
+`until`, `command`, `action`, `actor`, `queries`, `find_spawn` (stepping while its columns are on their way), the rules' `events`.
+**Milestone** (`milestone.rs`, the oracle's `milestone.test.mjs` by the port's public API alone): a game's setup and rules take
+`test-models`' walker, which walks its path, goes limp (`ko`), is revived where it appeared (`respawn`) and walks on.
+
+**Left:** see What Remains (spawn and removal with task C, hits and `touching`, the queries' animated parts, a windowed session).
+
+**Verification Gate:** on `main` `b653e2b` merged in: `cargo test --workspace --release` **162/162**, `cargo check --workspace --all-targets`
+0 warnings, `wasm32` check of the five core crates clean; `tp-bench load`, `collapse`, `crash`, `water` PASS (other sessions compiled at
+the same time: no timing read).
 

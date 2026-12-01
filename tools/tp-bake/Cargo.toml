@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 serde_json.workspace = true
 tp-scene = { path = "../../crates/tp-scene" }
+tp-voxel = { path = "../../crates/tp-voxel" }

@@ -67,7 +67,7 @@ fn models_bake_as_the_oracles() {
         let name = case["name"].as_str().unwrap();
         let mut args = vec![case["model"].as_str().unwrap().to_string()];
         args.extend(case["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap().to_string()));
-        let a = parse_bake_args(&args).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let a = parse_bake_args(&args, &tp_voxel::Palette::new()).unwrap_or_else(|e| panic!("{name}: {e}"));
         let mut read = |f: &str| -> Result<Vec<u8>, SceneError> {
             let p = match f {
                 "humanoid.glb" => humanoid.to_path_buf(),

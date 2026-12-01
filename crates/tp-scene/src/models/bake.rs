@@ -4,7 +4,8 @@
 //! palette's entries a game recolours together: by the parts they lie in, or by a mask over its texture), its clips made lighter. The
 //! tool (`tools/tp-bake`) reads and writes the files; everything here takes bytes and gives bytes (no file system: Invariant of the core
 //! crates). The oracle's flags, the same meaning: `--id`, `--out`, `--clips`, `--scale`, `--cell`, `--colors`, `--min-cells`, `--matter`,
-//! `--interior`, `--anchors`, `--groups`, `--mask`, `--compress`. Its `--setup` (a game's module, its matters defined) is not ported.
+//! `--interior`, `--anchors`, `--groups`, `--mask`, `--compress`; `--setup` is a game's setup as data (`tp_voxel::Setup`, JSON: its matters,
+//! looks and paints in their order), the palette the matters are checked against (the oracle's is the game's setup module).
 
 use std::io::Write;
 
@@ -63,12 +64,10 @@ fn usage() -> SceneError {
     )
 }
 
-/// The arguments of a bake read from its command line (the oracle's: the first argument not a flag is the model's file).
-pub fn parse_bake_args(args: &[String]) -> Result<BakeArgs, SceneError> {
+/// The arguments of a bake read from its command line (the oracle's: the first argument not a flag is the model's file); its matters
+/// checked against `palette` (the built-in one, or a game's: `--setup`, read by the tool).
+pub fn parse_bake_args(args: &[String], palette: &tp_voxel::Palette) -> Result<BakeArgs, SceneError> {
     let file = args.iter().find(|a| !a.starts_with("--")).cloned().ok_or_else(usage)?;
-    if flag(args, "setup").is_some() {
-        return Err(SceneError::validation("--setup: a game's setup module is not ported yet (its matters: the built-in ones only)"));
-    }
     let id = flag(args, "id").unwrap_or_default().to_string();
     let b = id.as_bytes();
     if b.is_empty() || !(b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) || !b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-') {
@@ -114,8 +113,7 @@ pub fn parse_bake_args(args: &[String]) -> Result<BakeArgs, SceneError> {
         interior,
         ..Default::default()
     };
-    // (its matters known: the built-in ones, a game's not until its setup module is ported)
-    let palette = tp_voxel::Palette::new();
+    // (its matters known: the built-in ones and the game's setup's)
     for m in [spec.matter.as_deref(), spec.interior.as_ref().and_then(|i| i.matter.as_deref())].into_iter().flatten() {
         if palette.material_index(m).is_err() {
             return Err(SceneError::validation(format!("unknown matter {m}: a game's matter is defined by its setup module (--setup=…)")));
