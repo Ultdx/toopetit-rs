@@ -213,7 +213,11 @@ pub struct OffscreenTarget {
 
 impl OffscreenTarget {
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
-        let format = wgpu::TextureFormat::Rgba8Unorm;
+        Self::with_format(device, width, height, wgpu::TextureFormat::Rgba8Unorm)
+    }
+
+    /// A target of `format` (`Rgba8Unorm` or `Bgra8Unorm`: a window's surface format, the renderer's last pass built for it).
+    pub fn with_format(device: &wgpu::Device, width: u32, height: u32, format: wgpu::TextureFormat) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen-target"),
             size: wgpu::Extent3d {
@@ -292,7 +296,13 @@ impl OffscreenTarget {
 
     /// Save the rendered RGBA8 image to disk as a PNG file.
     pub fn save_png(&self, ctx: &GpuContext, path: &std::path::Path) -> Result<(), RenderError> {
-        let pixels = self.read_rgba8(ctx)?;
+        let mut pixels = self.read_rgba8(ctx)?;
+        // (a BGRA target's pixels as RGBA)
+        if matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
+            for p in pixels.chunks_exact_mut(4) {
+                p.swap(0, 2);
+            }
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }

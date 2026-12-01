@@ -44,6 +44,8 @@ struct CliConfig {
     scene_id: String,
     scenes_dir: PathBuf,
     shaders_dir: PathBuf,
+    /// `--shot=<png>`: the frame saved there `--shot-after=<s>` seconds (6 by default) after the scene's load, then the app closes.
+    shot: Option<(PathBuf, f64)>,
 }
 
 impl CliConfig {
@@ -69,10 +71,13 @@ impl CliConfig {
         let shaders_dir = flag("shaders-dir")
             .map(PathBuf::from)
             .unwrap_or_else(ShaderLibrary::default_dir);
+        let after = flag("shot-after").and_then(|s| s.parse().ok()).unwrap_or(6.0);
+        let shot = flag("shot").map(|p| (PathBuf::from(p), after));
         Self {
             scene_id,
             scenes_dir,
             shaders_dir,
+            shot,
         }
     }
 }
@@ -90,6 +95,9 @@ struct ActiveApp {
     synced_revisions: HashMap<ObjectId, (String, u64)>,
     sim_running: bool,
     time_scale: f64,
+    /// `--shot`: where and when the frame is saved; `done` once it is (the app then closes).
+    shot: Option<(PathBuf, Instant)>,
+    done: bool,
     active_tool: SandboxTool,
     current_weather: WeatherPreset,
     blast_seed: u32,
@@ -250,6 +258,8 @@ impl ActiveApp {
             cpu_ms_ema: 0.0,
             last_stats: RenderStats::default(),
             toast: None,
+            shot: cfg.shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + Duration::from_secs_f64(*s))),
+            done: false,
         })
     }
 
@@ -578,6 +588,25 @@ impl ActiveApp {
         ) {
             self.last_stats = stats;
         }
+        // (`--shot`: this frame drawn again offscreen and saved, as `tp-bench gpu` saves its)
+        if let Some((path, at)) = self.shot.clone() {
+            if Instant::now() >= at {
+                let (w, h) = (self.surface_config.width, self.surface_config.height);
+                let target = tp_render::OffscreenTarget::with_format(&self.ctx.device, w, h, self.surface_config.format);
+                let _ = self.renderer.render_frame(&self.ctx, &shaken, &target.view, w, h, elapsed_s);
+                match target.save_png(&self.ctx, &path) {
+                    Ok(()) => println!(
+                        "tp-app: frame saved to {} ({} regional nodes sampled, {} requests in flight)",
+                        path.display(),
+                        self.renderer.objects.regional_received(),
+                        self.renderer.objects.regional_busy()
+                    ),
+                    Err(e) => eprintln!("tp-app: the frame not saved: {e}"),
+                }
+                self.shot = None;
+                self.done = true;
+            }
+        }
         let cpu_ms = t_cpu.elapsed().as_secs_f64() * 1000.0;
         self.cpu_ms_ema = self.cpu_ms_ema * 0.9 + cpu_ms * 0.1;
 
@@ -729,7 +758,12 @@ impl ApplicationHandler for AppRunner {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(sz) => app.resize(sz),
-            WindowEvent::RedrawRequested => app.render(),
+            WindowEvent::RedrawRequested => {
+                app.render();
+                if app.done {
+                    event_loop.exit();
+                }
+            }
             WindowEvent::MouseInput { button: MouseButton::Right, state, .. } => {
                 app.fly.looking = state == ElementState::Pressed;
             }
