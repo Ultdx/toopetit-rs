@@ -11,7 +11,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tp_math::{IVec3, hypot2, hypot3};
-use tp_voxel::{BRICK_CELLS, Palette, VoxelGenerator};
+use tp_voxel::{BRICK_CELLS, GeneratorView, Palette, VoxelGenerator};
 
 use crate::curves::{sample_curve, transport_frames, validate_curve};
 use crate::error::SceneError;
@@ -3229,6 +3229,31 @@ pub struct CompiledGeometry {
 }
 
 impl CompiledGeometry {
+    /// The same document with caches of its own (its lattices, directions, ways): a part of a large object made on another thread
+    /// keeps them within it (invariant 13: shared behind their locks, sixteen threads made a tiled tower 6 times slower than one).
+    pub fn fresh(&self) -> Self {
+        Self {
+            root: Arc::clone(&self.root),
+            dims: self.dims,
+            scale: self.scale,
+            inv_scale: self.inv_scale,
+            block_size: self.block_size,
+            surface: self.surface,
+            masonry: self.masonry.clone(),
+            has_masonry: self.has_masonry,
+            tiling: self.tiling.clone(),
+            has_tiling_rules: self.has_tiling_rules,
+            carved: self.carved,
+            nodes: self.nodes,
+            reads_seed: self.reads_seed,
+            extent: self.extent,
+            block_level: self.block_level,
+            lattices: RwLock::new(FxHashMap::default()),
+            directions: RwLock::new(FxHashMap::default()),
+            ways: RwLock::new(FxHashMap::default()),
+        }
+    }
+
     #[inline]
     fn sample_coord(&self, v: i32) -> f64 {
         if self.block_size == 1 {
@@ -3619,6 +3644,109 @@ impl CompiledGeometry {
     }
 }
 
+impl CompiledGeometry {
+    /// `masonView.classify`: plain classification `r` of `[lo, hi)` (a matter, `0` or `-1`) as the laid document says it: a matter
+    /// whose bricks or tiles are laid there is mixed, a tiling's deep inside its inner matter.
+    fn laid_class(&self, r: i16, lo: IVec3, hi: IVec3) -> i16 {
+        if r <= 0 || (!self.has_masonry && self.tiling.is_none()) {
+            return r;
+        }
+        let ru = r as u8;
+        if let Some(ref tiling) = self.tiling {
+            if let Some(t) = tiling.rule_for(ru) {
+                if t.depth > 0.0
+                    && (tiling.reads > 0.0 || tiling.faces)
+                    && self.deep_box([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z], t.depth)
+                {
+                    return t.inner as i16;
+                }
+                if t.plain && !flaws_near(t, [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]) {
+                    return r;
+                }
+                return -1;
+            }
+        }
+        if self.masonry[ru as usize].is_some() {
+            -1
+        } else {
+            r
+        }
+    }
+
+    /// Pruned node `n` narrowed to `[lo, hi)` (`prunedAt`; a surface document's grown by its halo of one cell).
+    fn narrow(&self, n: &Pruned, lo: IVec3, hi: IVec3) -> Pruned {
+        match n {
+            Pruned::Uniform(m) => Pruned::Uniform(*m),
+            Pruned::Tree(t) if self.surface => {
+                self.pruned_at(t, lo.x - 1, lo.y - 1, lo.z - 1, hi.x + 1, hi.y + 1, hi.z + 1)
+            }
+            Pruned::Tree(t) => self.pruned_at(t, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z),
+        }
+    }
+}
+
+/// The document narrowed to a box (`geometry.ts:solidView`, `surfaceView`, with `masonView` over them): what a regional object's
+/// coarse nodes are sampled from (`tp_voxel::sample_node`), the same answers as the whole document's within its box.
+struct GeometryView<'a> {
+    geom: &'a CompiledGeometry,
+    node: Pruned,
+}
+
+impl GeneratorView for GeometryView<'_> {
+    fn classify(&self, lo: IVec3, hi: IVec3) -> i16 {
+        let g = self.geom;
+        if g.surface {
+            let r = g.narrow(&self.node, lo, hi);
+            return if matches!(r, Pruned::Uniform(0)) || filled_pruned(&r) { 0 } else { -1 };
+        }
+        let r = match &self.node {
+            Pruned::Uniform(m) => *m as i16,
+            Pruned::Tree(t) => match g.pruned_at(t, lo.x, lo.y, lo.z, hi.x, hi.y, hi.z) {
+                Pruned::Uniform(m) => m as i16,
+                Pruned::Tree(_) => -1,
+            },
+        };
+        g.laid_class(r, lo, hi)
+    }
+
+    fn at(&self, x: i32, y: i32, z: i32) -> u8 {
+        let g = self.geom;
+        // (a surface document's cell is its whole generator's; a solid one's its plain design, no masonry laid)
+        if g.surface {
+            return g.at(x, y, z);
+        }
+        match &self.node {
+            Pruned::Uniform(m) => *m,
+            Pruned::Tree(t) => eval_node(t, g.sample_coord(x), g.sample_coord(y), g.sample_coord(z)),
+        }
+    }
+
+    fn within(&self, lo: IVec3, hi: IVec3) -> Box<dyn GeneratorView + '_> {
+        Box::new(GeometryView { geom: self.geom, node: self.geom.narrow(&self.node, lo, hi) })
+    }
+
+    fn distance(&self, x: f64, y: f64, z: f64) -> Option<f64> {
+        let g = self.geom;
+        if g.surface {
+            return None;
+        }
+        Some(match &self.node {
+            Pruned::Uniform(m) => {
+                if *m != 0 {
+                    -1.0
+                } else {
+                    f64::INFINITY
+                }
+            }
+            Pruned::Tree(t) => dist_node(t, x * g.inv_scale, y * g.inv_scale, z * g.inv_scale) * g.scale,
+        })
+    }
+
+    fn has_distance(&self) -> bool {
+        !self.geom.surface
+    }
+}
+
 impl VoxelGenerator for CompiledGeometry {
     fn at(&self, x: i32, y: i32, z: i32) -> u8 {
         if self.surface {
@@ -3687,29 +3815,24 @@ impl VoxelGenerator for CompiledGeometry {
             Pruned::Uniform(m) => m as i16,
             Pruned::Tree(_) => -1,
         };
-        if r <= 0 || (!self.has_masonry && self.tiling.is_none()) {
-            return r;
-        }
-        let ru = r as u8;
-        if let Some(ref tiling) = self.tiling {
-            if let Some(t) = tiling.rule_for(ru) {
-                if t.depth > 0.0
-                    && (tiling.reads > 0.0 || tiling.faces)
-                    && self.deep_box([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z], t.depth)
-                {
-                    return t.inner as i16;
-                }
-                if t.plain && !flaws_near(t, [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]) {
-                    return r;
-                }
-                return -1;
-            }
-        }
-        if self.masonry[ru as usize].is_some() {
-            -1
-        } else {
-            r
-        }
+        self.laid_class(r, lo, hi)
+    }
+
+    fn within(&self, lo: IVec3, hi: IVec3) -> Option<Box<dyn GeneratorView + '_>> {
+        let root = Pruned::Tree(Arc::clone(&self.root));
+        Some(Box::new(GeometryView { geom: self, node: self.narrow(&root, lo, hi) }))
+    }
+
+    fn signed_distance(&self, x: f64, y: f64, z: f64) -> Option<f64> {
+        Some(self.distance(x, y, z))
+    }
+
+    fn has_distance(&self) -> bool {
+        true
+    }
+
+    fn block_level(&self) -> Option<u8> {
+        self.block_level
     }
 
     fn fill(&self, lo: IVec3, hi: IVec3, out: &mut [u8; BRICK_CELLS]) -> u32 {

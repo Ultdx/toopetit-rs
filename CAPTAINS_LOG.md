@@ -121,8 +121,12 @@ blades, lightning, the wakes and hulls, outlines and painting)
   cut to the cell and its tip to the bit; a felled tree's boxes and damping). Left: the blade's way (`fallWay`: the port has no axe),
   sand and soil parts as grains and clods, decor's rules, the oracle's wait for the object's own tree before taking it out
   (`unstampWhole`), a heavy object's wait for its boxes (built in the pass, `releaseSoon`).
-- **Regional objects built whole at load** (no lazy `RegionalVolume`): `big-city` ~95 s, `test-castle` 25.8 s; their fracture
-  read by workers not ported.
+- ~~**Regional objects built whole at load**~~ (`big-city` ~95 s, `test-castle` 25.8 s): **generated where they are read since
+  Session 20** (the world's bricks around the bodies, the commands' boxes and the focus; the renderer's nodes asked of sampler
+  threads; their edits the truth; golden `dump_regional.mjs`: the oracle's nodes, bricks and volume operations). `big-city` loads in
+  3 to 7 s, `test-castle` in ~4 s. Left: their fracture read by workers (a 2 m blast in a furnished building of `big-city` is ~3.5 s
+  of one step), bounded island searches and a regional building's lattice, persistence by 64³ block, player constructions, the
+  renderer's regional trees giving back what they sampled.
 - **Model actors**: ~~`actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face)~~, ~~fades
   between clips~~, ~~the far actors posed one step in four~~, ~~a model actor's ragdoll and cuts~~, ~~tools and rays do not hit
   their parts~~: **the oracle's since Session 19** (`model_actors.rs`, `actor_parts.rs`, `actor_physics.rs`; goldens
@@ -1582,3 +1586,128 @@ the world's own commands.
 clean; `tp-bench load`, `collapse`, `crash`, `water` PASS, `gen-parity` PASS (5/5), `gpu --scenes=caves,test-landscape --frames=16`
 PASS (other sessions compiled at the same time: no timing read). Not checked in the `tp-app` window: the actor tool on a model
 actor, a dig through a part drawn (its new volume and pieces uploaded).
+
+### Session 20 (branch `claude/regional-objects-d265eb`) — 01/12/2026 : Regional Objects Generated Where They Are Read
+
+**Asked (by the session porting felling):** port the oracle's regional objects (G5, `"regional": true`: the 58 buildings and grounds
+of `big-city`, the three keeps of `test-castle`): lazy volumes instead of objects built whole at load (`big-city` ~95 s, `test-castle`
+25.8 s).
+
+**A node of a regional object's tree, as the oracle samples it (`object-trees.ts:sampleNode`, `sampleBox`, `thinCells`):**
+`tp_voxel::sample_node` (`regional.rs`). A node is empty or one matter all the way down when its classification proves it, else its
+16³ cells sampled at their centres, by octants through the generator's views; its thin cells are kept up to `THIN_LEVEL`. A blocky
+document's node at or under its `blockLevel` is exact.
+- The views are new shared code: `VoxelGenerator::within` (`classify.within`), `signed_distance`, `has_distance`, `block_level`, and
+  the trait `GeneratorView` (classify, `at`, within, distance).
+- The compiled document's views are the oracle's `solidView`, `surfaceView` and `masonView` (`geometry.rs`, `GeometryView`). A view's
+  `at` is the plain design: a masonry's bricks are not laid in a coarse node, as the oracle's.
+- The thin cells' distances are kept as `f32`, as its `Float32Array`; `Math.hypot` is `hypot3`.
+
+**Golden `tools/oracle/dump_regional.mjs`** (each scene in its own process: the oracle's palette entries are a registry of the process,
+and a scene loaded after another had its matters at other indices); test `regional_oracle.rs`:
+- **Nodes and bricks:** 2 097 nodes and level-0 bricks of nine objects: `test-castle`'s keeps (masonry; 2 644 stones; a tiling) and six
+  of `big-city` (ground, tower, crane, buildings with and without masonry, scales 1 to 8). From each root down through its mixed nodes,
+  then level-0 bricks under the blocky ones' nodes. **All the same:** kind, mixed, cells, FNV of the cells.
+- **The volume's operations:** a `RegionalVolume` of `keep-stones` and one of `building-10`, put through ensure, set (a known brick and
+  an unknown one), replaceBrick (uniform, cells, empty), evict, get after the eviction, peek, mayHold and editedBricks. Its state after
+  each (count, maps, `edited`, `stored`, `dirtyBlocks`, revision, cells read, RLE runs) is **the same**. Fixed on the way: the port's
+  `set` took the bias away, the oracle's does not.
+- The port samples them 7 to 30 times as fast as the oracle on this machine (keep-stones' 217 nodes: 216 ms against 1.5 s; building-10's 189: 53 ms against 1.8 s).
+
+**The world (`tp-world/src/regional.rs`):**
+- **Load.** A regional object is made empty, its `RegionalPart` beside it (`tp_voxel::Regional`: the bookkeeping of a
+  `RegionalVolume` without its maps of bricks, its methods taking the volume it keeps). Its document's overrides are its deltas.
+- **Generating a brick is never an edit.** Neither the object's revision nor its volume's `dirty` moves. The static matter lets go of
+  the volume first, so it is written in place, never copied whole.
+- **Where bricks are generated** (when not known yet, those that may hold matter):
+  - around and 0.33 s ahead of every body awake, each step before the static matter is read (`regionalAhead`), and of what else
+    reads it as it moves: the kinematic objects (an actor's parts and their rays), the flying chunks, the grains in flight;
+  - in the box of a command that writes it (`dig`, `explode` to its fracture's reach, `ignite`, `recolor`, `modify-volume`);
+  - at its first support check, its footing (`supports.rs` calls `regional_footing`; the keeps rest on the terrain);
+  - where a grain's heap is laid on it (`regional_ensure_heap`). It grows upward to take a heap over its top, as the oracle's
+    `extend`, and the renderer's tree follows its dims while its root covers them (`arbregrandi`).
+
+  Picking reads its design without generating: classification skips empty bricks, then `peek` reads the cells. Many bricks are
+  generated on all threads, then adopted (the oracle's `prefetch` to its workers).
+- **The focus (`regionalFocus`):** its physics chunks are those within the stream's radius (6 m). When they change, the bricks out of
+  them are given back (`evict`): generated ones dropped, edited ones compressed. As in the oracle, this happens only when they change.
+- **Edits are the truth.** Bricks written are noted edited before the next read (`note_written`, from the volume's `dirty`). One written
+  without being generated is taken as written, and counted (`unknown_writes`, on `tp-bench gpu`'s "Regional world" line: 0 after a 2 m
+  blast with loose matter in a building of `big-city`). The renderer takes them (`take_regional_edits`, `brick_contents`).
+- **No island search** in a regional object: a search through bricks not generated would cut a wall where its generated part ends.
+- Test `regional_world.rs` (`test-castle`):
+  - nothing generated at load; a ray reads the keep's top through its design (0 bricks);
+  - a 20 cm stone box dropped on the keep, 40 m from the focus, rests on its top at **9.440 m, its design's 9.440**, with 266 of its
+    99 764 bricks made;
+  - a dig into its wall is edited, empty in the middle, the ray goes into the hole, nothing cut off;
+  - the focus on it then far away: 0 bricks kept, its 36 edited ones stored, the hole still there;
+  - a grain of 20 cells dropped on a wall's top far from any body: its bricks made as it falls, its 20 cells laid on the top (the keep
+    grown), nothing written blind.
+
+**The renderer (`tp-render/src/regional_trees.rs`, `objects.rs`):**
+- **No pyramid.** A regional object's tree is its root, sampled at load (on all threads with the others).
+- **Nodes asked as they are wanted.** A node whose children the selection wants asks the samplers for the missing ones and waits for
+  all eight, as the terrain's do (`ObjectTrees.ask`, `receive`). The samplers are the oracle's generation workers: threads serving
+  jobs nearest first, at most 48 requests in flight an object. A selection pass runs again only when replies come.
+- **Edits.** The world's edited bricks are drawn as they are (`edit_regional`: `markEdited`, `compute` with `withDesign` and the kept
+  octants, the nodes showing them assigned again). The tree is never rebuilt from the world's volume: `tp-app` and `tp-bench gpu`
+  never send it whole (`sync_regional_edits`, `sync_regional`).
+- **Sun shadows:** a tree that grew marks its object's box for the sun map (`sun_dirty_boxes`, as the terrain's nodes arriving).
+- **Normals:** a neighbour not sampled yet reads as the brick's own border cell, not as air. The keeps showed dark dashes along their
+  bricks.
+- `warm_up` waits for the regional requests in flight.
+- Test `a_regional_tree_samples_its_nodes_where_the_eye_wants_them` (CPU only): the root alone at load; the nodes asked near an eye are
+  the sampler's; an emptied brick reduces its parent.
+
+**The objects that are not regional, made once on all threads:** `tp_scene::materialize_all`.
+- A large object is made in parts of its bricks (the oracle's `generateObjects`).
+- Each brick range is asked by blocks through the document's views (`SparseVolume::from_generator_bricks`, the oracle's `block`): the
+  same cells, the `lab` fingerprint and the goldens unchanged.
+- Each part has its document's caches of its own (`CompiledGeometry::fresh`, invariant 13). Shared behind their locks, sixteen
+  threads made `test-castle`'s tiled tower and slabs barely faster than one: 6.9 s → 1.8 s for its 20 objects.
+- The volumes are kept in the scene (`LoadedScene.volumes`): the world takes the renderer's copies instead of making them again.
+
+**Measured** in `tp-bench gpu` on a busy machine (other sessions compiling; read for orders of magnitude, not timing claims):
+
+| Scene | Whole (before) | Load + warm-up now | World |
+| --- | --- | --- | --- |
+| `big-city` | 169.5 s (objects 162 s) | **3.4 s** (120 frames: 6.7 s, every node back) | 0.64 s |
+| `test-castle` | 55 to 68 s | **4.2 s** with the world | 17 s → 0.44 s |
+
+- `big-city` after its nodes came: 25 ms a frame, the same as whole (26 ms).
+- A 2 m blast in a furnished building of `big-city` hits it and its hole is drawn, but costs ~3.5 s of one step (its reach's bricks,
+  then the port's fracture: not yet read by workers).
+- **Screenshots** (`tp-bench gpu`, 4 frames each, beside the whole-built ones of before:
+  `docs/reports/2026-12-01-regional-big-city-whole-vs-lazy.webp`, `-test-castle-whole-vs-lazy.webp`):
+  - `test-castle`: the same, shadows included. Two differences are the oracle's own sampling: a far keep's coarse nodes show the plain
+    design (no brick pattern), and `keep-stones` shows its stones where the reduced pyramid showed a dither.
+  - `big-city`: the same streets and buildings.
+- **`tp-app`** prints its load's parts, and `--shot=<png>` (`--shot-after=<s>`, 6 by default) saves its frame (drawn again
+  offscreen in the surface's format) and closes: the app checked without a person at the window.
+  - `big-city`: loaded in **5.6 s** (renderer 0.17 s, warm-up 4.9 s, world 0.53 s); 8 s later 249 456 nodes sampled, none in
+    flight (`docs/reports/2026-12-01-regional-big-city-tp-app.webp`).
+  - `test-castle`: **8.1 s** (renderer 5.2 s: its 20 objects that are not regional; warm-up 2.4 s; world 0.43 s)
+    (`docs/reports/2026-12-01-regional-test-castle-tp-app.webp`).
+
+**Not the oracle's yet:**
+- **The fracture of a regional object read by workers** (`runFractureTask`, `FractureJob.part`, `ahead`). The port generates the
+  blast's reach first, on all threads, then fractures as any object.
+- **Bounded island searches** (`regionalIslands`, `detachedIslands(…, limit)`): none is searched. The structure's lattice of a
+  regional building (`latticeOf`, `designBricks`) is not ported.
+- **Persistence per 64³ block:** `dirty_blocks` and `edited_bricks(block)` are kept, but the port has no saves. Player constructions
+  (`create-structure/v1`, `emptyGenerator`) are not ported.
+- **The renderer's regional trees never give back what they sampled** (the oracle evicts its page's bricks past 4 096, beyond twice
+  the reach of level 0).
+- **An edited node's design** is sampled on the render thread when it was never known (the oracle asks the workers for it,
+  `designReady`, `askDesigns`).
+- **`regionalAhead`** runs every step, synchronously; the oracle's runs every 6 ticks, asking the workers.
+- **The fire** spreads over a regional object's generated bricks only (its ignition box generated).
+- **`regionalFocus` has no golden**: it follows the oracle's lines; its eviction is checked by `regional_world.rs` only.
+- **A blast in a regional object makes bodies** of its pieces (the oracle's makes none there, `e.still`).
+- **A regional object that loses its support** would become a rigid body of its generated bricks only, and `tp-app` never syncs its
+  pose (it skips regional objects): never seen, the keeps stand on a whole footing.
+
+**Verification Gate:** on the branch (`main` at `0ca916e`, nothing newer on `origin`): `cargo test --workspace --release`
+**125/125** (121 + `regional_oracle`, `regional_world`'s two, the renderer's regional tree), `cargo check --workspace --all-targets`
+0 warnings, `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel` clean; `tp-bench load`, `collapse`, `crash`, `water` PASS, `gen-parity` PASS, `gpu --scenes=caves,test-landscape --frames=16`
+PASS (other sessions compiled at the same time: no timing read).

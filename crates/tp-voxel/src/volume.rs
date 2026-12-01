@@ -38,6 +38,28 @@ pub trait VoxelGenerator {
         -1
     }
 
+    /// `classify.within` (`volume.ts:GeneratorView`): the generator narrowed to box `[lo, hi)`, whose answers are the same as
+    /// its own in that box, when it can be narrowed (a compiled `voxel-object` document); `None` otherwise.
+    fn within(&self, _lo: IVec3, _hi: IVec3) -> Option<Box<dyn GeneratorView + '_>> {
+        None
+    }
+
+    /// `g.distance`: the signed distance at a point (voxels, continuous, negative inside), when the generator has one.
+    fn signed_distance(&self, _x: f64, _y: f64, _z: f64) -> Option<f64> {
+        None
+    }
+
+    /// Whether [`signed_distance`](Self::signed_distance) answers (`!!g.distance`).
+    fn has_distance(&self) -> bool {
+        false
+    }
+
+    /// `blockLevel` of a blocky document: the largest level whose cells hold one cell of the document each (a node there is
+    /// exact).
+    fn block_level(&self) -> Option<u8> {
+        None
+    }
+
     /// Fill `cells` (zero-initialized `16³` brick) for `[lo, hi)` and return solid voxel count.
     fn fill(&self, lo: IVec3, hi: IVec3, cells: &mut [u8; BRICK_CELLS]) -> u32 {
         let mut n = 0u32;
@@ -54,6 +76,25 @@ pub trait VoxelGenerator {
             }
         }
         n
+    }
+}
+
+/// A generator narrowed to a box (`volume.ts:GeneratorView`): its classification, one cell, a narrower view and its distance, the
+/// same answers as the whole generator's within its box (a coarse node sampled by octants, `object-trees.ts:sampleBox`).
+pub trait GeneratorView {
+    /// `0` empty, `m > 0` all matter `m`, `-1` mixed or unknown, for `[lo, hi)` within its box.
+    fn classify(&self, lo: IVec3, hi: IVec3) -> i16;
+    /// `at`: one cell of its box as a coarse node samples it (the plain design: a masonry's bricks are not laid there).
+    fn at(&self, x: i32, y: i32, z: i32) -> u8;
+    /// Narrowed again to `[lo, hi)` (within its own box).
+    fn within(&self, lo: IVec3, hi: IVec3) -> Box<dyn GeneratorView + '_>;
+    /// `distance`: the distance of what is left of the design in its box (voxels), when it has one.
+    fn distance(&self, _x: f64, _y: f64, _z: f64) -> Option<f64> {
+        None
+    }
+    /// Whether [`distance`](Self::distance) answers.
+    fn has_distance(&self) -> bool {
+        false
     }
 }
 
@@ -139,7 +180,7 @@ impl SparseVolume {
     }
 
     #[inline]
-    fn record_write_y(&mut self, key: BrickKey) {
+    pub(crate) fn record_write_y(&mut self, key: BrickKey) {
         if let Some(ref mut wy) = self.written_y {
             let y = key.by();
             if y < wy[0] {
@@ -642,68 +683,130 @@ impl SparseVolume {
     /// Build a volume brick-by-brick from a [`VoxelGenerator`], skipping empty bricks and
     /// storing uniform bricks without cell arrays.
     pub fn from_generator(dims: IVec3, generator: &dyn VoxelGenerator, layers: Option<[i32; 2]>) -> Self {
-        let mut v = Self::new(dims);
-        let nx = (dims.x + 15) / 16;
         let ny_max = (dims.y + 15) / 16;
-        let nz = (dims.z + 15) / 16;
         let by0 = layers.map_or(0, |l| l[0].max(0));
         let by1 = layers.map_or(ny_max, |l| l[1].min(ny_max));
-        for bz in 0..nz {
-            for by in by0..by1 {
-                for bx in 0..nx {
-                    let lo = IVec3::new(bx * 16, by * 16, bz * 16);
-                    let hi = IVec3::new(
-                        dims.x.min(lo.x + 16),
-                        dims.y.min(lo.y + 16),
-                        dims.z.min(lo.z + 16),
-                    );
-                    let key = BrickKey::new(bx as u32, by as u32, bz as u32);
-                    let kind = generator.classify(lo, hi);
-                    if kind == 0 {
-                        continue;
-                    }
-                    let full = hi - lo == IVec3::splat(16);
-                    if kind > 0 && full {
-                        v.uniform.insert(key, kind as u8);
-                        v.counts.insert(key, BRICK_CELLS as u32);
-                        v.solid_count += BRICK_CELLS as u64;
-                        continue;
-                    }
-                    let mut cells = Box::new([0u8; BRICK_CELLS]);
-                    let n = if kind > 0 {
-                        let m = kind as u8;
-                        let mut cnt = 0u32;
-                        for z in lo.z..hi.z {
-                            for y in lo.y..hi.y {
-                                let row = ((y & 15) as usize) * 16 + ((z & 15) as usize) * 256;
-                                let len = (hi.x - lo.x) as usize;
-                                cells[row..row + len].fill(m);
-                                cnt += len as u32;
+        let b1 = IVec3::new((dims.x + 15) / 16, by1, (dims.z + 15) / 16);
+        Self::from_generator_bricks(dims, generator, IVec3::new(0, by0, 0), b1)
+    }
+
+    /// The bricks `[b0, b1)` (brick coordinates) of a volume of `dims` from `generator` (`SparseVolume.fromGenerator`): a generator
+    /// that narrows (`within`) asked for blocks of bricks split in octants, empty blocks skipped, uniform ones set at once, each
+    /// octant asked of its parent's narrowed view (the same cells as brick by brick: a view's classification is its generator's);
+    /// otherwise brick by brick. A large object's parts generated apart are [`absorb`](Self::absorb)ed into one.
+    pub fn from_generator_bricks(dims: IVec3, generator: &dyn VoxelGenerator, b0: IVec3, b1: IVec3) -> Self {
+        let mut v = Self::new(dims);
+        let b1 = b1.min(IVec3::new((dims.x + 15) / 16, (dims.y + 15) / 16, (dims.z + 15) / 16));
+        if b0.x < b1.x && b0.y < b1.y && b0.z < b1.z {
+            let lo = b0 * 16;
+            let hi = (b1 * 16).min(dims);
+            match generator.within(lo, hi) {
+                Some(view) => v.generate_block(dims, generator, view.as_ref(), b0, b1),
+                None => {
+                    for bz in b0.z..b1.z {
+                        for by in b0.y..b1.y {
+                            for bx in b0.x..b1.x {
+                                v.generate_brick(dims, generator, bx, by, bz, None);
                             }
                         }
-                        cnt
-                    } else {
-                        generator.fill(lo, hi, &mut cells)
-                    };
-                    if n == 0 {
-                        continue;
                     }
-                    if n == BRICK_CELLS as u32 && full {
-                        if let Some(m) = uniform_material_of(&cells) {
-                            v.uniform.insert(key, m);
-                            v.counts.insert(key, BRICK_CELLS as u32);
-                            v.solid_count += BRICK_CELLS as u64;
-                            continue;
-                        }
-                    }
-                    v.bricks.insert(key, Brick::from_box(cells));
-                    v.counts.insert(key, n);
-                    v.solid_count += n as u64;
                 }
             }
         }
         v.revision = 1;
         v
+    }
+
+    /// Block of bricks `[b0, b1)` asked of view `g` (`fromGenerator`'s `block`).
+    fn generate_block(&mut self, dims: IVec3, generator: &dyn VoxelGenerator, g: &dyn GeneratorView, b0: IVec3, b1: IVec3) {
+        let blo = b0 * 16;
+        let bhi = (b1 * 16).min(dims);
+        let k = g.classify(blo, bhi);
+        if k == 0 {
+            return;
+        }
+        if b1 - b0 == IVec3::ONE {
+            self.generate_brick(dims, generator, b0.x, b0.y, b0.z, Some(k));
+            return;
+        }
+        if k > 0 {
+            for bz in b0.z..b1.z {
+                for by in b0.y..b1.y {
+                    for bx in b0.x..b1.x {
+                        self.generate_brick(dims, generator, bx, by, bz, Some(k));
+                    }
+                }
+            }
+            return;
+        }
+        let n = g.within(blo, bhi);
+        let mid = |a0: i32, a1: i32| if a1 - a0 > 1 { a0 + ((a1 - a0 + 1) >> 1) } else { a1 };
+        let m = IVec3::new(mid(b0.x, b1.x), mid(b0.y, b1.y), mid(b0.z, b1.z));
+        let halves = |a0: i32, m: i32, a1: i32| if m < a1 { vec![(a0, m), (m, a1)] } else { vec![(a0, a1)] };
+        for &(za, zb) in &halves(b0.z, m.z, b1.z) {
+            for &(ya, yb) in &halves(b0.y, m.y, b1.y) {
+                for &(xa, xb) in &halves(b0.x, m.x, b1.x) {
+                    self.generate_block(dims, generator, n.as_ref(), IVec3::new(xa, ya, za), IVec3::new(xb, yb, zb));
+                }
+            }
+        }
+    }
+
+    /// Brick `(bx, by, bz)` from `generator`, its classification `known` when given (`fromGenerator`'s `brick`).
+    fn generate_brick(&mut self, dims: IVec3, generator: &dyn VoxelGenerator, bx: i32, by: i32, bz: i32, known: Option<i16>) {
+        let lo = IVec3::new(bx * 16, by * 16, bz * 16);
+        let hi = IVec3::new(dims.x.min(lo.x + 16), dims.y.min(lo.y + 16), dims.z.min(lo.z + 16));
+        let key = BrickKey::new(bx as u32, by as u32, bz as u32);
+        let kind = known.unwrap_or_else(|| generator.classify(lo, hi));
+        if kind == 0 {
+            return;
+        }
+        let full = hi - lo == IVec3::splat(16);
+        if kind > 0 && full {
+            self.uniform.insert(key, kind as u8);
+            self.counts.insert(key, BRICK_CELLS as u32);
+            self.solid_count += BRICK_CELLS as u64;
+            return;
+        }
+        let mut cells = Box::new([0u8; BRICK_CELLS]);
+        let n = if kind > 0 {
+            let m = kind as u8;
+            let mut cnt = 0u32;
+            for z in lo.z..hi.z {
+                for y in lo.y..hi.y {
+                    let row = ((y & 15) as usize) * 16 + ((z & 15) as usize) * 256;
+                    let len = (hi.x - lo.x) as usize;
+                    cells[row..row + len].fill(m);
+                    cnt += len as u32;
+                }
+            }
+            cnt
+        } else {
+            generator.fill(lo, hi, &mut cells)
+        };
+        if n == 0 {
+            return;
+        }
+        if n == BRICK_CELLS as u32 && full {
+            if let Some(m) = uniform_material_of(&cells) {
+                self.uniform.insert(key, m);
+                self.counts.insert(key, BRICK_CELLS as u32);
+                self.solid_count += BRICK_CELLS as u64;
+                return;
+            }
+        }
+        self.bricks.insert(key, Brick::from_box(cells));
+        self.counts.insert(key, n);
+        self.solid_count += n as u64;
+    }
+
+    /// The bricks of `part` (generated apart, the same dims, other bricks) taken into this volume.
+    pub fn absorb(&mut self, part: SparseVolume) {
+        self.solid_count += part.solid_count;
+        self.bricks.extend(part.bricks);
+        self.uniform.extend(part.uniform);
+        self.counts.extend(part.counts);
+        self.revision = self.revision.max(part.revision);
     }
 
     pub fn from_entries(dims: IVec3, entries: impl IntoIterator<Item = (i32, i32, i32, u8)>) -> Self {
@@ -808,12 +911,15 @@ pub fn regional_brick(
     RegionalBrick::Cells(cells)
 }
 
-/// Lazy generator-backed volume for large structures (e.g. fortresses, city buildings),
-/// matching `volume.ts:RegionalVolume`: generates bricks on first access, compresses
-/// edited bricks on eviction, and reapplies document overrides on demand.
-pub struct RegionalVolume {
-    pub volume: SparseVolume,
-    generator: Box<dyn VoxelGenerator + Send + Sync>,
+/// What makes a [`SparseVolume`] regional (`volume.ts:RegionalVolume` without its maps of bricks): its generator answers for the
+/// bricks nobody has read yet, each generated at its first read with the deltas of its document's overrides; the volume holds the
+/// generated ones only (its bricks, uniform bricks and count see what was generated, never the whole object). Edited bricks are the
+/// truth for them (never generated again), compressed when given back (`stored`); the 64³ blocks edited since their record are
+/// `dirty_blocks`. Its methods take the volume they keep (a world object's, shared copy-on-write): generating a brick is not an edit
+/// (neither the volume's `dirty` nor its revision move).
+#[derive(Clone)]
+pub struct Regional {
+    pub generator: Arc<dyn VoxelGenerator + Send + Sync>,
     pub known: FxHashSet<BrickKey>,
     pub edited: FxHashSet<BrickKey>,
     pub overridden: FxHashSet<BrickKey>,
@@ -825,26 +931,33 @@ pub struct RegionalVolume {
     bias: u64,
 }
 
-impl RegionalVolume {
+impl std::fmt::Debug for Regional {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Regional")
+            .field("known", &self.known.len())
+            .field("edited", &self.edited.len())
+            .field("stored", &self.stored.len())
+            .field("pending", &self.pending.len())
+            .finish()
+    }
+}
+
+impl Regional {
+    /// The bookkeeping of volume `v` (empty, its dims the object's) generated by `generator`, its document's `deltas` (cells set over
+    /// the design, `voxelOverrides`) applied as their bricks are generated. `v` counts one cell while nothing is read yet (`bias`:
+    /// something to draw), none for a design classified empty.
     pub fn new(
-        dims: IVec3,
-        generator: Box<dyn VoxelGenerator + Send + Sync>,
+        v: &mut SparseVolume,
+        generator: Arc<dyn VoxelGenerator + Send + Sync>,
         deltas: impl IntoIterator<Item = (i32, i32, i32, u8)>,
     ) -> Self {
-        let mut volume = SparseVolume::new(dims);
         let mut pending: FxHashMap<BrickKey, Vec<(i32, i32, i32, u8)>> = FxHashMap::default();
         for (x, y, z, m) in deltas {
-            let key = BrickKey::from_voxel(x, y, z);
-            pending.entry(key).or_default().push((x, y, z, m));
+            pending.entry(BrickKey::from_voxel(x, y, z)).or_default().push((x, y, z, m));
         }
-        let base = if generator.classify(IVec3::ZERO, dims) == 0 {
-            0
-        } else {
-            1
-        };
-        volume.solid_count = base;
+        let base = if generator.classify(IVec3::ZERO, v.dims) == 0 { 0 } else { 1 };
+        v.solid_count = base;
         Self {
-            volume,
             generator,
             known: FxHashSet::default(),
             edited: FxHashSet::default(),
@@ -856,6 +969,337 @@ impl RegionalVolume {
             base,
             bias: base,
         }
+    }
+
+    /// Real cells arriving replace the bias.
+    #[inline]
+    fn unbias(&mut self, v: &mut SparseVolume) {
+        v.solid_count = v.solid_count.saturating_sub(self.bias);
+        self.bias = 0;
+    }
+
+    /// Brick `cells` installed for `key`: uniform when it is one matter, nothing when empty.
+    fn install(&mut self, v: &mut SparseVolume, key: BrickKey, cells: Box<[u8; BRICK_CELLS]>) {
+        self.unbias(v);
+        let n = count_solid_cells(&cells);
+        if n == 0 {
+            return;
+        }
+        if n == BRICK_CELLS as u32 {
+            if let Some(m) = uniform_material_of(&cells) {
+                v.uniform.insert(key, m);
+                v.counts.insert(key, BRICK_CELLS as u32);
+                v.solid_count += BRICK_CELLS as u64;
+                return;
+            }
+        }
+        v.bricks.insert(key, Brick::from_box(cells));
+        v.counts.insert(key, n);
+        v.solid_count += n as u64;
+    }
+
+    /// A generated brick placed (its deltas over it).
+    fn place(&mut self, v: &mut SparseVolume, key: BrickKey, rb: RegionalBrick, deltas: Option<&[(i32, i32, i32, u8)]>) {
+        match rb {
+            RegionalBrick::Empty => {}
+            RegionalBrick::Uniform(m) => {
+                self.unbias(v);
+                v.uniform.insert(key, m);
+                v.counts.insert(key, BRICK_CELLS as u32);
+                v.solid_count += BRICK_CELLS as u64;
+            }
+            RegionalBrick::Cells(mut cells) => {
+                if let Some(list) = deltas {
+                    for &(x, y, z, m) in list {
+                        cells[Brick::index((x & 15) as usize, (y & 15) as usize, (z & 15) as usize)] = m;
+                    }
+                }
+                self.install(v, key, cells);
+            }
+        }
+    }
+
+    /// Whether brick `key` may hold matter, never generating it (`mayHold`): what it holds when known, else its design's
+    /// classification; an edited, stored or overridden brick may.
+    pub fn may_hold(&mut self, v: &SparseVolume, key: BrickKey) -> bool {
+        if self.known.contains(&key) {
+            return v.has_brick(key);
+        }
+        if self.stored.contains_key(&key) || self.pending.contains_key(&key) {
+            return true;
+        }
+        if let Some(&may) = self.classed.get(&key) {
+            return may;
+        }
+        let may = self.classify_brick(v.dims, key) != 0;
+        self.classed.insert(key, may);
+        may
+    }
+
+    /// Its design's classification of brick `key` (`0` empty, a matter, `-1`), out of the volume empty.
+    pub fn classify_brick(&self, dims: IVec3, key: BrickKey) -> i16 {
+        let [bx, by, bz] = key.coords();
+        let lo = IVec3::new((bx as i32) * 16, (by as i32) * 16, (bz as i32) * 16);
+        let hi = IVec3::new(dims.x.min(lo.x + 16), dims.y.min(lo.y + 16), dims.z.min(lo.z + 16));
+        if hi.x <= lo.x || hi.y <= lo.y || hi.z <= lo.z {
+            return 0;
+        }
+        self.generator.classify(lo, hi)
+    }
+
+    /// Whether brick `key` is generated (or edited) now.
+    #[inline]
+    pub fn is_known(&self, key: BrickKey) -> bool {
+        self.known.contains(&key)
+    }
+
+    /// Brick `key` generated now if it was not (its deltas applied), an edited one brought back from its runs; never an edit.
+    pub fn ensure(&mut self, v: &mut SparseVolume, key: BrickKey) {
+        if self.known.contains(&key) {
+            return;
+        }
+        self.known.insert(key);
+        if let Some(rle) = self.stored.remove(&key) {
+            let mut cells = Box::new([0u8; BRICK_CELLS]);
+            decode_brick_rle(&rle, &mut cells);
+            self.install(v, key, cells);
+            return;
+        }
+        let deltas = self.pending.remove(&key);
+        if deltas.is_some() {
+            self.overridden.insert(key);
+        }
+        let rb = regional_brick(self.generator.as_ref(), v.dims, key, deltas.is_some());
+        self.place(v, key, rb, deltas.as_deref());
+    }
+
+    /// Whether brick `key` would be generated by [`ensure`](Self::ensure) (not known, neither edited nor overridden): one another
+    /// thread may generate and [`adopt`](Self::adopt) give.
+    pub fn wants(&self, key: BrickKey) -> bool {
+        !self.known.contains(&key) && !self.stored.contains_key(&key) && !self.pending.contains_key(&key)
+    }
+
+    /// Brick `key` generated elsewhere ([`regional_brick`] on another thread), placed as [`ensure`](Self::ensure) places it; nothing
+    /// when it is known by now or is not the generator's alone.
+    pub fn adopt(&mut self, v: &mut SparseVolume, key: BrickKey, rb: RegionalBrick) {
+        if !self.wants(key) {
+            return;
+        }
+        self.known.insert(key);
+        self.place(v, key, rb, None);
+    }
+
+    /// Every brick of box `[lo, hi)` (voxels) generated.
+    pub fn ensure_range(&mut self, v: &mut SparseVolume, lo: IVec3, hi: IVec3) {
+        let lo = lo.max(IVec3::ZERO);
+        let hi = hi.min(v.dims);
+        if lo.x >= hi.x || lo.y >= hi.y || lo.z >= hi.z {
+            return;
+        }
+        for bz in (lo.z >> 4)..=((hi.z - 1) >> 4) {
+            for by in (lo.y >> 4)..=((hi.y - 1) >> 4) {
+                for bx in (lo.x >> 4)..=((hi.x - 1) >> 4) {
+                    self.ensure(v, BrickKey::new(bx as u32, by as u32, bz as u32));
+                }
+            }
+        }
+    }
+
+    /// The bricks of box `[lo, hi)` (voxels) not known yet that may hold matter ([`may_hold`](Self::may_hold)): those
+    /// [`ensure`](Self::ensure) would generate there with something in them.
+    pub fn wanted_in(&mut self, v: &SparseVolume, lo: IVec3, hi: IVec3, out: &mut Vec<BrickKey>) {
+        let lo = lo.max(IVec3::ZERO);
+        let hi = hi.min(v.dims);
+        if lo.x >= hi.x || lo.y >= hi.y || lo.z >= hi.z {
+            return;
+        }
+        for bz in (lo.z >> 4)..=((hi.z - 1) >> 4) {
+            for by in (lo.y >> 4)..=((hi.y - 1) >> 4) {
+                for bx in (lo.x >> 4)..=((hi.x - 1) >> 4) {
+                    let key = BrickKey::new(bx as u32, by as u32, bz as u32);
+                    if !self.known.contains(&key) && self.may_hold(v, key) {
+                        out.push(key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Cell `(x, y, z)` as [`get`](Self::get) reads it, its brick never generated for it (`peek`): a known brick read, else its
+    /// design's cell (a stored or overridden brick read as it is, without keeping it).
+    pub fn peek(&self, v: &SparseVolume, x: i32, y: i32, z: i32) -> u8 {
+        if !v.inside(x, y, z) {
+            return 0;
+        }
+        let key = BrickKey::from_voxel(x, y, z);
+        if self.known.contains(&key) {
+            return v.get(x, y, z);
+        }
+        if let Some(rle) = self.stored.get(&key) {
+            let mut cells = Box::new([0u8; BRICK_CELLS]);
+            decode_brick_rle(rle, &mut cells);
+            return cells[Brick::index((x & 15) as usize, (y & 15) as usize, (z & 15) as usize)];
+        }
+        if let Some(list) = self.pending.get(&key) {
+            if let Some(&(_, _, _, m)) = list.iter().rev().find(|d| d.0 == x && d.1 == y && d.2 == z) {
+                return m;
+            }
+        }
+        self.generator.at(x, y, z)
+    }
+
+    pub fn get(&mut self, v: &mut SparseVolume, x: i32, y: i32, z: i32) -> u8 {
+        if !v.inside(x, y, z) {
+            return 0;
+        }
+        self.ensure(v, BrickKey::from_voxel(x, y, z));
+        v.get(x, y, z)
+    }
+
+    /// Cell `(x, y, z)` set to `matter`, its brick generated first: an edit (the brick edited, its block dirty).
+    pub fn set(&mut self, v: &mut SparseVolume, x: i32, y: i32, z: i32, matter: u8) {
+        if !v.inside(x, y, z) {
+            return;
+        }
+        let key = BrickKey::from_voxel(x, y, z);
+        self.ensure(v, key);
+        let rev = v.revision;
+        v.set(x, y, z, matter);
+        if v.revision == rev {
+            return;
+        }
+        self.edited.insert(key);
+        self.dirty_blocks.insert(ChunkKey::from_voxel(x, y, z));
+    }
+
+    /// Brick `key` about to be replaced whole: never generated for it.
+    fn replacing(&mut self, v: &mut SparseVolume, key: BrickKey) {
+        if !self.known.contains(&key) {
+            self.known.insert(key);
+            self.stored.remove(&key);
+            self.pending.remove(&key);
+        }
+        self.unbias(v);
+    }
+
+    pub fn replace_brick_cells(&mut self, v: &mut SparseVolume, key: BrickKey, cells: Box<[u8; BRICK_CELLS]>, solid_hint: Option<u32>) {
+        self.replacing(v, key);
+        v.replace_brick_cells(key, cells, solid_hint);
+        self.edited.insert(key);
+        self.dirty_blocks.insert(key.chunk_key());
+    }
+
+    pub fn replace_brick_uniform(&mut self, v: &mut SparseVolume, key: BrickKey, matter: u8) {
+        self.replacing(v, key);
+        v.replace_brick_uniform(key, matter);
+        self.edited.insert(key);
+        self.dirty_blocks.insert(key.chunk_key());
+    }
+
+    /// Bricks written in `v` by whatever wrote them (its `dirty` keys, taken): edited from now on. A brick written without being
+    /// generated first is the truth as written (as a brick replaced whole).
+    pub fn note_written(&mut self, v: &mut SparseVolume) -> Vec<BrickKey> {
+        let keys: Vec<BrickKey> = v.dirty.drain().collect();
+        for &key in &keys {
+            if !self.known.contains(&key) {
+                self.known.insert(key);
+                self.stored.remove(&key);
+                self.pending.remove(&key);
+            }
+            self.edited.insert(key);
+            self.dirty_blocks.insert(key.chunk_key());
+        }
+        keys
+    }
+
+    /// Bricks given back except where `keep(key)` (`evict`): generated ones dropped (generated again when read), edited ones
+    /// compressed. Returns the bricks dropped.
+    pub fn evict(&mut self, v: &mut SparseVolume, mut keep: impl FnMut(BrickKey) -> bool) -> usize {
+        let candidates: Vec<BrickKey> = self.known.iter().copied().collect();
+        let mut evicted = 0usize;
+        for key in candidates {
+            if keep(key) {
+                continue;
+            }
+            if self.edited.contains(&key) {
+                let data = v.brick_data(key);
+                self.stored.insert(key, encode_brick_vec(&data));
+            }
+            let c = v.counts.remove(&key).unwrap_or(0) as u64;
+            v.solid_count = v.solid_count.saturating_sub(c);
+            v.bricks.remove(&key);
+            v.uniform.remove(&key);
+            self.known.remove(&key);
+            evicted += 1;
+        }
+        // (still drawable while something is there to read again)
+        if v.solid_count < 1 && (self.base > 0 || !self.stored.is_empty()) {
+            self.bias = 1 - v.solid_count;
+            v.solid_count = 1;
+        }
+        evicted
+    }
+
+    /// Edited bricks as `(key, runs)`, those of 64³ block `block` only when given (records per block), by key.
+    pub fn edited_bricks(&self, v: &SparseVolume, block: Option<ChunkKey>) -> Vec<(BrickKey, Vec<u8>)> {
+        let mut keys: Vec<BrickKey> =
+            self.edited.iter().copied().filter(|k| block.is_none_or(|b| k.chunk_key() == b)).collect();
+        keys.sort_unstable();
+        keys.into_iter()
+            .map(|key| {
+                let rle = if self.known.contains(&key) {
+                    encode_brick_vec(&v.brick_data(key))
+                } else if let Some(s) = self.stored.get(&key) {
+                    s.clone()
+                } else {
+                    encode_brick_vec(&[0u8; BRICK_CELLS])
+                };
+                (key, rle)
+            })
+            .collect()
+    }
+
+    /// Edited bricks read back (`(key, runs)`: a record, a save): the truth for those bricks from now on.
+    pub fn load_bricks(&mut self, v: &mut SparseVolume, entries: impl IntoIterator<Item = (BrickKey, Vec<u8>)>) {
+        for (key, rle) in entries {
+            self.edited.insert(key);
+            if !self.known.contains(&key) {
+                self.stored.insert(key, rle);
+                continue;
+            }
+            let c = v.counts.remove(&key).unwrap_or(0) as u64;
+            v.solid_count = v.solid_count.saturating_sub(c);
+            v.bricks.remove(&key);
+            v.uniform.remove(&key);
+            let mut cells = Box::new([0u8; BRICK_CELLS]);
+            decode_brick_rle(&rle, &mut cells);
+            self.install(v, key, cells);
+            v.dirty.insert(key);
+            v.revision += 1;
+            v.record_write_y(key);
+        }
+        if v.solid_count < 1 && !self.stored.is_empty() {
+            self.bias = 1 - v.solid_count;
+            v.solid_count = 1;
+        }
+    }
+}
+
+/// A regional volume owning its bricks (`volume.ts:RegionalVolume`): a [`SparseVolume`] and its [`Regional`] bookkeeping.
+pub struct RegionalVolume {
+    pub volume: SparseVolume,
+    pub regional: Regional,
+}
+
+impl RegionalVolume {
+    pub fn new(
+        dims: IVec3,
+        generator: Arc<dyn VoxelGenerator + Send + Sync>,
+        deltas: impl IntoIterator<Item = (i32, i32, i32, u8)>,
+    ) -> Self {
+        let mut volume = SparseVolume::new(dims);
+        let regional = Regional::new(&mut volume, generator, deltas);
+        Self { volume, regional }
     }
 
     #[inline]
@@ -873,276 +1317,52 @@ impl RegionalVolume {
         self.volume.revision
     }
 
-    #[inline]
-    fn unbias(&mut self) {
-        self.volume.solid_count = self.volume.solid_count.saturating_sub(self.bias);
-        self.bias = 0;
-    }
-
-    fn install(&mut self, key: BrickKey, cells: Box<[u8; BRICK_CELLS]>) {
-        self.unbias();
-        let n = count_solid_cells(&cells);
-        if n == 0 {
-            return;
-        }
-        if n == BRICK_CELLS as u32 && self.volume.is_full_brick(key) {
-            if let Some(m) = uniform_material_of(&cells) {
-                self.volume.uniform.insert(key, m);
-                self.volume.counts.insert(key, BRICK_CELLS as u32);
-                self.volume.solid_count += BRICK_CELLS as u64;
-                return;
-            }
-        }
-        self.volume.bricks.insert(key, Brick::from_box(cells));
-        self.volume.counts.insert(key, n);
-        self.volume.solid_count += n as u64;
-    }
-
-    fn place(
-        &mut self,
-        key: BrickKey,
-        rb: RegionalBrick,
-        deltas: Option<&[(i32, i32, i32, u8)]>,
-    ) {
-        match rb {
-            RegionalBrick::Empty => {}
-            RegionalBrick::Uniform(m) => {
-                self.unbias();
-                self.volume.uniform.insert(key, m);
-                self.volume.counts.insert(key, BRICK_CELLS as u32);
-                self.volume.solid_count += BRICK_CELLS as u64;
-            }
-            RegionalBrick::Cells(mut cells) => {
-                if let Some(list) = deltas {
-                    for &(x, y, z, m) in list {
-                        cells[Brick::index((x & 15) as usize, (y & 15) as usize, (z & 15) as usize)] =
-                            m;
-                    }
-                }
-                self.install(key, cells);
-            }
-        }
-    }
-
-    /// Returns whether brick `key` may contain matter without generating its cells.
     pub fn may_hold(&mut self, key: BrickKey) -> bool {
-        if self.known.contains(&key) {
-            return self.volume.has_brick(key);
-        }
-        if self.stored.contains_key(&key) || self.pending.contains_key(&key) {
-            return true;
-        }
-        if let Some(&may) = self.classed.get(&key) {
-            return may;
-        }
-        let [bx, by, bz] = key.coords();
-        let lo = IVec3::new((bx as i32) * 16, (by as i32) * 16, (bz as i32) * 16);
-        let hi = IVec3::new(
-            self.volume.dims.x.min(lo.x + 16),
-            self.volume.dims.y.min(lo.y + 16),
-            self.volume.dims.z.min(lo.z + 16),
-        );
-        let may = hi.x > lo.x
-            && hi.y > lo.y
-            && hi.z > lo.z
-            && self.generator.classify(lo, hi) != 0;
-        self.classed.insert(key, may);
-        may
+        self.regional.may_hold(&self.volume, key)
     }
 
-    /// Generate or restore brick `key` if not yet resident (never marks dirty).
     pub fn ensure(&mut self, key: BrickKey) {
-        if self.known.contains(&key) {
-            return;
-        }
-        self.known.insert(key);
-        if let Some(rle) = self.stored.remove(&key) {
-            let mut cells = Box::new([0u8; BRICK_CELLS]);
-            decode_brick_rle(&rle, &mut cells);
-            self.install(key, cells);
-            return;
-        }
-        let deltas = self.pending.remove(&key);
-        if deltas.is_some() {
-            self.overridden.insert(key);
-        }
-        let rb = regional_brick(
-            self.generator.as_ref(),
-            self.volume.dims,
-            key,
-            deltas.is_some(),
-        );
-        self.place(key, rb, deltas.as_deref());
+        self.regional.ensure(&mut self.volume, key);
     }
 
-    /// Adopt a brick generated off-thread if it is not yet known/edited/overridden.
     pub fn adopt(&mut self, key: BrickKey, rb: RegionalBrick) {
-        if self.known.contains(&key)
-            || self.stored.contains_key(&key)
-            || self.pending.contains_key(&key)
-        {
-            return;
-        }
-        self.known.insert(key);
-        self.place(key, rb, None);
+        self.regional.adopt(&mut self.volume, key, rb);
     }
 
-    /// Ensure all bricks intersecting `[lo, hi)` are resident.
     pub fn ensure_range(&mut self, lo: IVec3, hi: IVec3) {
-        if lo.x >= hi.x || lo.y >= hi.y || lo.z >= hi.z {
-            return;
-        }
-        for bz in (lo.z >> 4)..=((hi.z - 1) >> 4) {
-            for by in (lo.y >> 4)..=((hi.y - 1) >> 4) {
-                for bx in (lo.x >> 4)..=((hi.x - 1) >> 4) {
-                    if bx >= 0 && by >= 0 && bz >= 0 {
-                        self.ensure(BrickKey::new(bx as u32, by as u32, bz as u32));
-                    }
-                }
-            }
-        }
+        self.regional.ensure_range(&mut self.volume, lo, hi);
     }
 
-    /// Sample cell `(x, y, z)` without materializing its brick when unedited and non-overridden.
-    pub fn peek(&mut self, x: i32, y: i32, z: i32) -> u8 {
-        if !self.volume.inside(x, y, z) {
-            return 0;
-        }
-        let key = BrickKey::from_voxel(x, y, z);
-        if self.known.contains(&key) {
-            return self.volume.get(x, y, z);
-        }
-        if self.stored.contains_key(&key) || self.pending.contains_key(&key) {
-            return self.get(x, y, z);
-        }
-        self.generator.at(x, y, z)
+    pub fn peek(&self, x: i32, y: i32, z: i32) -> u8 {
+        self.regional.peek(&self.volume, x, y, z)
     }
 
     pub fn get(&mut self, x: i32, y: i32, z: i32) -> u8 {
-        if !self.volume.inside(x, y, z) {
-            return 0;
-        }
-        self.ensure(BrickKey::from_voxel(x, y, z));
-        self.volume.get(x, y, z)
+        self.regional.get(&mut self.volume, x, y, z)
     }
 
     pub fn set(&mut self, x: i32, y: i32, z: i32, matter: u8) {
-        if !self.volume.inside(x, y, z) {
-            return;
-        }
-        let key = BrickKey::from_voxel(x, y, z);
-        let rev = self.volume.revision;
-        self.ensure(key);
-        self.unbias();
-        self.volume.set(x, y, z, matter);
-        if self.volume.revision == rev {
-            return;
-        }
-        self.edited.insert(key);
-        self.dirty_blocks.insert(ChunkKey::from_voxel(x, y, z));
+        self.regional.set(&mut self.volume, x, y, z, matter);
     }
 
-    pub fn replace_brick_cells(
-        &mut self,
-        key: BrickKey,
-        cells: Box<[u8; BRICK_CELLS]>,
-        solid_hint: Option<u32>,
-    ) {
-        if !self.known.contains(&key) {
-            self.known.insert(key);
-            self.stored.remove(&key);
-            self.pending.remove(&key);
-        }
-        self.unbias();
-        self.volume.replace_brick_cells(key, cells, solid_hint);
-        self.edited.insert(key);
-        self.dirty_blocks.insert(key.chunk_key());
+    pub fn replace_brick_cells(&mut self, key: BrickKey, cells: Box<[u8; BRICK_CELLS]>, solid_hint: Option<u32>) {
+        self.regional.replace_brick_cells(&mut self.volume, key, cells, solid_hint);
     }
 
     pub fn replace_brick_uniform(&mut self, key: BrickKey, matter: u8) {
-        if !self.known.contains(&key) {
-            self.known.insert(key);
-            self.stored.remove(&key);
-            self.pending.remove(&key);
-        }
-        self.unbias();
-        self.volume.replace_brick_uniform(key, matter);
-        self.edited.insert(key);
-        self.dirty_blocks.insert(key.chunk_key());
+        self.regional.replace_brick_uniform(&mut self.volume, key, matter);
     }
 
-    /// Evict resident bricks where `keep(key)` is false: unedited bricks are dropped
-    /// (regenerated on next read), edited bricks are RLE-compressed into `stored`.
-    /// Returns the number of evicted bricks.
-    pub fn evict(&mut self, mut keep: impl FnMut(BrickKey) -> bool) -> usize {
-        let candidates: Vec<BrickKey> = self.known.iter().copied().collect();
-        let mut evicted = 0usize;
-        for key in candidates {
-            if keep(key) {
-                continue;
-            }
-            if self.edited.contains(&key) {
-                let data = self.volume.brick_data(key);
-                self.stored.insert(key, encode_brick_vec(&data));
-            }
-            let c = self.volume.counts.remove(&key).unwrap_or(0) as u64;
-            self.volume.solid_count = self.volume.solid_count.saturating_sub(c);
-            self.volume.bricks.remove(&key);
-            self.volume.uniform.remove(&key);
-            self.known.remove(&key);
-            evicted += 1;
-        }
-        if self.volume.solid_count < 1 && (self.base > 0 || !self.stored.is_empty()) {
-            self.bias = 1 - self.volume.solid_count;
-            self.volume.solid_count = 1;
-        }
-        evicted
+    pub fn evict(&mut self, keep: impl FnMut(BrickKey) -> bool) -> usize {
+        self.regional.evict(&mut self.volume, keep)
     }
 
-    /// Return RLE-encoded edited bricks, optionally filtered to a single `64³` chunk.
     pub fn edited_bricks(&self, block: Option<ChunkKey>) -> Vec<(BrickKey, Vec<u8>)> {
-        let mut out = Vec::new();
-        for &key in &self.edited {
-            if let Some(b) = block {
-                if key.chunk_key() != b {
-                    continue;
-                }
-            }
-            let rle = if self.known.contains(&key) {
-                encode_brick_vec(&self.volume.brick_data(key))
-            } else if let Some(s) = self.stored.get(&key) {
-                s.clone()
-            } else {
-                encode_brick_vec(&[0u8; BRICK_CELLS])
-            };
-            out.push((key, rle));
-        }
-        out
+        self.regional.edited_bricks(&self.volume, block)
     }
 
-    /// Load previously persisted edited bricks (`(key, rle)`).
     pub fn load_bricks(&mut self, entries: impl IntoIterator<Item = (BrickKey, Vec<u8>)>) {
-        for (key, rle) in entries {
-            self.edited.insert(key);
-            if !self.known.contains(&key) {
-                self.stored.insert(key, rle);
-                continue;
-            }
-            let c = self.volume.counts.remove(&key).unwrap_or(0) as u64;
-            self.volume.solid_count = self.volume.solid_count.saturating_sub(c);
-            self.volume.bricks.remove(&key);
-            self.volume.uniform.remove(&key);
-            let mut cells = Box::new([0u8; BRICK_CELLS]);
-            decode_brick_rle(&rle, &mut cells);
-            self.install(key, cells);
-            self.volume.dirty.insert(key);
-            self.volume.revision += 1;
-            self.volume.record_write_y(key);
-        }
-        if self.volume.solid_count < 1 && !self.stored.is_empty() {
-            self.bias = 1 - self.volume.solid_count;
-            self.volume.solid_count = 1;
-        }
+        self.regional.load_bricks(&mut self.volume, entries);
     }
 
     pub fn dense(&mut self, lo: IVec3, hi: IVec3) -> Vec<u8> {

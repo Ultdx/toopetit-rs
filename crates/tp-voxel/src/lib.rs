@@ -14,6 +14,7 @@ pub mod hull_foot;
 pub mod materials;
 pub mod normals;
 pub mod palette;
+pub mod regional;
 pub mod rle;
 pub mod shapes;
 pub mod slab;
@@ -57,9 +58,10 @@ pub use tree::{
     majority, occupancy, pack_cover, reduce_children, reduce_cover, reduce_octant, thin_around,
     thin_at, uniform_of,
 };
+pub use regional::{NODE_CELLS, NODE_NONE, SampledNode, THIN_REACH, sample_node};
 pub use volume::{
-    FnGenerator, RegionalBrick, RegionalVolume, SparseVolume, VerticalHull, VoxelGenerator,
-    VoxelReader, regional_brick, vertical_hull,
+    FnGenerator, GeneratorView, Regional, RegionalBrick, RegionalVolume, SparseVolume, VerticalHull,
+    VoxelGenerator, VoxelReader, regional_brick, vertical_hull,
 };
 
 #[cfg(test)]
@@ -431,15 +433,15 @@ mod tests {
     #[test]
     fn regional_volume_lazy_edit_evict_restore() {
         let generator = FnGenerator(|x, y, z| if y < 20 && x < 32 && z < 32 { 19 } else { 0 });
-        let mut rv = RegionalVolume::new(IVec3::new(32, 32, 32), Box::new(generator), [(5, 5, 5, 3)]);
-        assert_eq!(rv.known.len(), 0);
+        let mut rv = RegionalVolume::new(IVec3::new(32, 32, 32), std::sync::Arc::new(generator), [(5, 5, 5, 3)]);
+        assert_eq!(rv.regional.known.len(), 0);
         assert_eq!(rv.peek(20, 10, 20), 19);
-        assert_eq!(rv.known.len(), 0, "peek must not materialize unedited bricks");
+        assert_eq!(rv.regional.known.len(), 0, "peek must not materialize unedited bricks");
         assert_eq!(rv.get(5, 5, 5), 3, "pending override applied on first access");
         rv.set(5, 5, 5, 1);
         assert_eq!(rv.evict(|_| false), 1);
-        assert_eq!(rv.known.len(), 0);
-        assert_eq!(rv.stored.len(), 1);
+        assert_eq!(rv.regional.known.len(), 0);
+        assert_eq!(rv.regional.stored.len(), 1);
         assert_eq!(rv.get(5, 5, 5), 1, "edited brick restored from RLE after eviction");
         assert_eq!(rv.get(20, 10, 20), 19, "unedited brick regenerated on demand");
     }

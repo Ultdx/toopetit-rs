@@ -192,6 +192,15 @@ impl BuiltGenerator {
         }
     }
 
+    /// A copy with caches of its own for another thread (a compiled document's: [`CompiledGeometry::fresh`]), `None` for a
+    /// generator without caches behind locks.
+    pub fn fresh(&self) -> Option<BuiltGenerator> {
+        match self {
+            BuiltGenerator::Geometry(g) => Some(BuiltGenerator::Geometry(g.fresh())),
+            _ => None,
+        }
+    }
+
     pub fn as_geometry(&self) -> Option<&CompiledGeometry> {
         match self {
             BuiltGenerator::Geometry(g) => Some(g),
@@ -231,6 +240,37 @@ impl VoxelGenerator for BuiltGenerator {
             BuiltGenerator::Geometry(g) => g.classify(lo, hi),
             BuiltGenerator::Custom(g) => g.classify(lo, hi),
             _ => -1,
+        }
+    }
+
+    fn within(&self, lo: IVec3, hi: IVec3) -> Option<Box<dyn tp_voxel::GeneratorView + '_>> {
+        match self {
+            BuiltGenerator::Geometry(g) => g.within(lo, hi),
+            BuiltGenerator::Custom(g) => g.within(lo, hi),
+            _ => None,
+        }
+    }
+
+    fn signed_distance(&self, x: f64, y: f64, z: f64) -> Option<f64> {
+        match self {
+            BuiltGenerator::Custom(g) => g.signed_distance(x, y, z),
+            _ => self.distance(x, y, z),
+        }
+    }
+
+    fn has_distance(&self) -> bool {
+        match self {
+            BuiltGenerator::Superellipsoid(_) | BuiltGenerator::Geometry(_) => true,
+            BuiltGenerator::Custom(g) => g.has_distance(),
+            _ => false,
+        }
+    }
+
+    fn block_level(&self) -> Option<u8> {
+        match self {
+            BuiltGenerator::Geometry(g) => g.block_level,
+            BuiltGenerator::Custom(g) => g.block_level(),
+            _ => None,
         }
     }
 

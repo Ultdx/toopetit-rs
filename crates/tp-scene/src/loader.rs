@@ -254,7 +254,13 @@ pub fn mate_pose(target: &AnchorFrame, mine: &AnchorFrame) -> ([f64; 3], DQuat) 
 pub struct LoadedScene {
     pub description: SceneDescription,
     pub palette: Palette,
+    /// Its objects' volumes once made ([`materialize_all`]): the renderer's and the world's the same, made once.
+    pub volumes: VolumeCache,
 }
+
+/// Scene objects' volumes by id, made once for whoever builds the scene's objects (shared by the clones of a [`LoadedScene`]).
+#[derive(Debug, Clone, Default)]
+pub struct VolumeCache(Arc<std::sync::Mutex<FxHashMap<String, Arc<SparseVolume>>>>);
 
 /// Read `index.json` from an [`AssetSource`].
 pub fn list_scenes(source: &dyn AssetSource) -> Result<Vec<SceneEntry>, SceneError> {
@@ -348,6 +354,7 @@ pub fn load_scene(id: &str, source: &dyn AssetSource) -> Result<LoadedScene, Sce
     Ok(LoadedScene {
         description: desc,
         palette,
+        volumes: VolumeCache::default(),
     })
 }
 
@@ -1134,6 +1141,9 @@ pub struct BuiltObject {
     pub generator: Arc<BuiltGenerator>,
     pub volume: Option<SparseVolume>,
     pub hull: Option<VerticalHull>,
+    /// A regional object's document overrides (`voxelOverrides`, `(x, y, z, matter)`): applied as its bricks are generated, its
+    /// volume never made whole (`RegionalVolume`'s deltas).
+    pub deltas: Vec<(i32, i32, i32, u8)>,
 }
 
 impl BuiltObject {
@@ -1171,6 +1181,13 @@ impl BuiltObject {
     pub fn get_voxel(&mut self, x: i32, y: i32, z: i32) -> u8 {
         if x < 0 || y < 0 || z < 0 || x >= self.dims[0] || y >= self.dims[1] || z >= self.dims[2] {
             return 0;
+        }
+        // (a regional object: its design and overrides read, never its whole volume)
+        if self.regional && self.volume.is_none() {
+            if let Some(&(_, _, _, m)) = self.deltas.iter().rev().find(|d| d.0 == x && d.1 == y && d.2 == z) {
+                return m;
+            }
+            return self.generator.at(x, y, z);
         }
         self.materialize().get(x, y, z)
     }
@@ -1268,6 +1285,70 @@ impl VoxelGenerator for PreserveObjectWrapper {
     }
 }
 
+/// The volumes of `objects` made (`BuiltObject::materialize`) on all threads, a large one in parts of its bricks (the oracle's
+/// generation workers, `generateObjects`: slices of brick layers); a regional object's never (generated where it is read).
+/// With `cache` (the scene's [`LoadedScene::volumes`]): those made before copied, those made now kept there.
+pub fn materialize_all(objects: &mut [BuiltObject], cache: Option<&VolumeCache>) {
+    use rayon::prelude::*;
+    let threads = rayon::current_num_threads().max(1) as i32;
+    if let Some(c) = cache {
+        let kept = c.0.lock().unwrap();
+        for o in objects.iter_mut() {
+            if !o.regional && o.volume.is_none() {
+                if let Some(v) = kept.get(&o.id) {
+                    o.volume = Some(SparseVolume::clone(v));
+                }
+            }
+        }
+    }
+    // (each object's parts: brick boxes along its longest axis in bricks)
+    let mut parts: Vec<(usize, IVec3, IVec3)> = Vec::new();
+    for (i, o) in objects.iter().enumerate() {
+        if o.regional || o.volume.is_some() {
+            continue;
+        }
+        let n = IVec3::new((o.dims[0] + 15) / 16, (o.dims[1] + 15) / 16, (o.dims[2] + 15) / 16);
+        let a = if n.x >= n.y && n.x >= n.z { 0 } else if n.y >= n.z { 1 } else { 2 };
+        let bricks = n.x as i64 * n.y as i64 * n.z as i64;
+        let k = ((bricks / 512) as i32).clamp(1, (4 * threads).min(n[a].max(1)));
+        for j in 0..k {
+            let (mut b0, mut b1) = (IVec3::ZERO, n);
+            b0[a] = n[a] * j / k;
+            b1[a] = n[a] * (j + 1) / k;
+            if b0[a] < b1[a] {
+                parts.push((i, b0, b1));
+            }
+        }
+    }
+    let made: Vec<(usize, SparseVolume)> = parts
+        .par_iter()
+        .map(|&(i, b0, b1)| {
+            let o = &objects[i];
+            // (each part its document's caches of its own: invariant 13)
+            let own = o.generator.fresh();
+            let g: &dyn VoxelGenerator = own.as_ref().map_or(o.generator.as_ref() as &dyn VoxelGenerator, |g| g);
+            (i, SparseVolume::from_generator_bricks(IVec3::from_array(o.dims), g, b0, b1))
+        })
+        .collect();
+    let mut fresh: Vec<usize> = Vec::new();
+    for (i, part) in made {
+        match objects[i].volume.as_mut() {
+            Some(v) => v.absorb(part),
+            None => {
+                objects[i].volume = Some(part);
+                fresh.push(i);
+            }
+        }
+    }
+    if let Some(c) = cache {
+        let mut kept = c.0.lock().unwrap();
+        for i in fresh {
+            let o = &objects[i];
+            kept.insert(o.id.clone(), Arc::new(o.volume.clone().unwrap()));
+        }
+    }
+}
+
 /// Build and place all objects of a [`LoadedScene`], resolving `relativeTo`, `attachTo`,
 /// `placeOn`, `placement`, and `voxelOverrides`.
 /// The footprints the scattering keeps out of (`TerrainField.exclude`): each object's box from its dimensions and pose (its bounds,
@@ -1330,6 +1411,7 @@ pub fn build_scene_objects(scene: &LoadedScene) -> Result<Vec<BuiltObject>, Scen
             generator: Arc::new(compiled),
             volume: None,
             hull: None,
+            deltas: Vec::new(),
         };
         // (an actor's part: at its clip's first pose, as the oracle's actors place them when its world is built; drawn without a
         // world, they were stacked at its feet)
@@ -1354,22 +1436,46 @@ pub fn build_scene_objects(scene: &LoadedScene) -> Result<Vec<BuiltObject>, Scen
                         spec.id
                     )));
                 }
-                obj.materialize();
-                let vol = obj.volume.as_mut().unwrap();
-                for ov in &doc.voxel_overrides {
-                    let [x, y, z] = ov.at;
-                    if x < 0 || y < 0 || z < 0 || x >= dims[0] || y >= dims[1] || z >= dims[2] {
-                        continue;
+                // (a regional object's: its deltas, applied as its bricks are generated)
+                if obj.regional {
+                    for ov in &doc.voxel_overrides {
+                        let [x, y, z] = ov.at;
+                        if x < 0 || y < 0 || z < 0 || x >= dims[0] || y >= dims[1] || z >= dims[2] {
+                            continue;
+                        }
+                        let was = obj.get_voxel(x, y, z);
+                        let m = if ov.erase == Some(true) {
+                            0
+                        } else if let Some(ref set_val) = ov.set {
+                            resolve_val_material(set_val, palette)?
+                        } else if let Some(ref paint_val) = ov.paint {
+                            if was == 0 {
+                                continue;
+                            }
+                            resolve_val_material(paint_val, palette)?
+                        } else {
+                            continue;
+                        };
+                        obj.deltas.push((x, y, z, m));
                     }
-                    if ov.erase == Some(true) {
-                        vol.set(x, y, z, 0);
-                    } else if let Some(ref set_val) = ov.set {
-                        let m = resolve_val_material(set_val, palette)?;
-                        vol.set(x, y, z, m);
-                    } else if let Some(ref paint_val) = ov.paint {
-                        if vol.get(x, y, z) != 0 {
-                            let m = resolve_val_material(paint_val, palette)?;
+                } else {
+                    obj.materialize();
+                    let vol = obj.volume.as_mut().unwrap();
+                    for ov in &doc.voxel_overrides {
+                        let [x, y, z] = ov.at;
+                        if x < 0 || y < 0 || z < 0 || x >= dims[0] || y >= dims[1] || z >= dims[2] {
+                            continue;
+                        }
+                        if ov.erase == Some(true) {
+                            vol.set(x, y, z, 0);
+                        } else if let Some(ref set_val) = ov.set {
+                            let m = resolve_val_material(set_val, palette)?;
                             vol.set(x, y, z, m);
+                        } else if let Some(ref paint_val) = ov.paint {
+                            if vol.get(x, y, z) != 0 {
+                                let m = resolve_val_material(paint_val, palette)?;
+                                vol.set(x, y, z, m);
+                            }
                         }
                     }
                 }

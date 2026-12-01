@@ -83,7 +83,9 @@ impl VoxelWorld {
                 let q = (s.rotation.conjugate() * (p - s.position) * 100.0).floor();
                 let d = s.volume.dims;
                 let (x, y, z) = (q.x as i32, q.y as i32, q.z as i32);
-                x >= 0 && y >= 0 && z >= 0 && x < d.x && y < d.y && z < d.z && s.volume.get(x, y, z) > 0
+                // (a regional support read through its design where its bricks are not generated)
+                let at = |x, y, z| s.regional.as_ref().map_or_else(|| s.volume.get(x, y, z), |r| r.regional.peek(&s.volume, x, y, z));
+                x >= 0 && y >= 0 && z >= 0 && x < d.x && y < d.y && z < d.z && at(x, y, z) > 0
             }
         }
     }
@@ -95,6 +97,11 @@ impl VoxelWorld {
         let Some(rests) = o.rests_on else { return true };
         let dims = o.volume.dims;
         if o.footprint.as_ref().is_none_or(|f| f.key != dims) {
+            // (a regional object: its footing generated first, `regional.rs`)
+            if o.regional.is_some() {
+                self.regional_footing(oid);
+            }
+            let o = &self.objects[oid];
             let v = &o.volume;
             let (p, q) = (o.position, o.rotation);
             let mut low = u32::MAX;

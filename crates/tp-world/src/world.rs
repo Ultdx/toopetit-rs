@@ -331,7 +331,9 @@ impl VoxelWorld {
         // Materialize and insert scene objects via `tp_scene::build_scene_objects`.
         let mut ids: FxHashMap<String, ObjectId> = FxHashMap::default();
         let mut resting: Vec<(ObjectId, String)> = Vec::new();
-        if let Some(built_list) = built_all {
+        if let Some(mut built_list) = built_all {
+            // (their volumes made on all threads, a large one in parts; a regional one's never)
+            tp_scene::materialize_all(&mut built_list, Some(&loaded.volumes));
             for mut built in built_list {
                 let mode = match built.mode {
                     ObjectMode::Static => Mode::Static,
@@ -341,7 +343,28 @@ impl VoxelWorld {
                 };
                 let pos = DVec3::from_array(built.position);
                 let rot = built.rotation.normalize();
-                let vol = built.materialize().clone();
+                // (a regional object: generated where it is read, never whole, `regional.rs`)
+                if built.regional {
+                    let mut vol = SparseVolume::new(IVec3::from_array(built.dims));
+                    let radius = loaded
+                        .description
+                        .terrain
+                        .as_ref()
+                        .and_then(|t| t.stream.as_ref())
+                        .and_then(|s| s.radius)
+                        .unwrap_or(crate::regional::FOCUS_RADIUS);
+                    let generator: Arc<dyn tp_voxel::VoxelGenerator + Send + Sync> = built.generator.clone();
+                    let part = crate::regional::RegionalPart::new(&mut vol, generator, std::mem::take(&mut built.deltas), radius);
+                    let oid = world.add_object(built.id.clone(), mode, vol, pos, rot);
+                    world.objects[oid].regional = Some(Box::new(part));
+                    ids.insert(built.id.clone(), oid);
+                    if let Some(s) = built.rests_on.take() {
+                        resting.push((oid, s));
+                    }
+                    continue;
+                }
+                built.materialize();
+                let vol = built.volume.take().unwrap();
                 let solid_count = vol.solid_count;
                 let oid = world.add_object(built.id.clone(), mode, vol, pos, rot);
                 ids.insert(built.id.clone(), oid);
@@ -1006,6 +1029,9 @@ impl VoxelWorld {
             self.terrain.origin,
         );
         let d = dir.normalize_or_zero();
+        // (a regional object read through its design where its bricks are not generated, `regional.rs`)
+        let limit = hit.as_ref().map_or(max_dist_m, |h| h.distance_m);
+        let hit = self.regional_ray(origin, d, limit).or(hit);
         let reach = hit.as_ref().map_or(max_dist_m, |h| h.distance_m);
         if self.model_actors.list.is_empty() || d == DVec3::ZERO {
             return hit;
@@ -1061,6 +1087,8 @@ impl VoxelWorld {
 
     /// Execute a single typed [`Command`] immediately.
     pub fn apply_command(&mut self, cmd: Command) -> CommandOutcome {
+        // (the bricks of the regional objects it writes, generated first)
+        self.regional_before(&cmd);
         match cmd {
             Command::Dig {
                 center,
@@ -2070,7 +2098,8 @@ impl VoxelWorld {
             let Some(obj) = self.objects.get_mut(oid) else {
                 continue;
             };
-            if obj.mode != Mode::Static || obj.volume.solid_count == 0 {
+            // (a regional object: no island searched through bricks not generated, `regional.rs`)
+            if obj.mode != Mode::Static || obj.volume.solid_count == 0 || obj.regional.is_some() {
                 continue;
             }
             let origin = obj.position;
@@ -2268,6 +2297,8 @@ impl VoxelWorld {
         self.terrain.stream_around(self.focus, self.tick, 8);
         self.queue_water_columns();
         self.integrate_scatter();
+        // (the regional objects' edits noted, their bricks given back away from the focus, made around the bodies awake)
+        self.step_regional();
         let t_statics = Instant::now();
         self.refresh_statics();
         self.stats.stream_ms = t_stream.elapsed().as_secs_f64() * 1000.0;
@@ -2558,6 +2589,10 @@ impl VoxelWorld {
                 cur.prepare(p - DVec3::new(0.02, 0.05, 0.02), p + DVec3::splat(0.02), true, |_| false, false);
                 cur.ray(p + DVec3::new(0.0, 0.005, 0.0), DVec3::NEG_Y, 0.03, false).filter(|h| !h.is_column).and_then(|h| h.object)
             };
+            // (a regional holder: the bricks its heap can reach generated first, `regional.rs`)
+            if let Some(id) = holder {
+                self.regional_ensure_heap(id, p);
+            }
             if let Some(o) = holder.and_then(|id| self.objects.get_mut(id)).filter(|o| o.mode == Mode::Static) {
                 let l = o.rotation.conjugate() * (p - o.position) / VOXEL_SIZE_M;
                 let c = IVec3::new(l.x.floor() as i32, l.y.floor() as i32, l.z.floor() as i32);

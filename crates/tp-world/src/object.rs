@@ -98,6 +98,8 @@ pub struct VoxelObject {
     pub removed: Vec<glam::IVec3>,
     pub structure: Option<StructureNet>,
     pub soft: Option<SoftBody>,
+    /// A regional object's (`"regional": true`): its volume generated where it is read, its edited bricks the truth (`regional.rs`).
+    pub regional: Option<Box<crate::regional::RegionalPart>>,
     pub lights: Vec<ObjectLight>,
     pub anchors: Vec<ObjectAnchor>,
 }
@@ -135,6 +137,7 @@ impl VoxelObject {
             removed: Vec::new(),
             structure: None,
             soft: None,
+            regional: None,
             lights: Vec::new(),
             anchors: Vec::new(),
         }

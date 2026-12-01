@@ -44,6 +44,8 @@ struct CliConfig {
     scene_id: String,
     scenes_dir: PathBuf,
     shaders_dir: PathBuf,
+    /// `--shot=<png>`: the frame saved there `--shot-after=<s>` seconds (6 by default) after the scene's load, then the app closes.
+    shot: Option<(PathBuf, f64)>,
 }
 
 impl CliConfig {
@@ -69,10 +71,13 @@ impl CliConfig {
         let shaders_dir = flag("shaders-dir")
             .map(PathBuf::from)
             .unwrap_or_else(ShaderLibrary::default_dir);
+        let after = flag("shot-after").and_then(|s| s.parse().ok()).unwrap_or(6.0);
+        let shot = flag("shot").map(|p| (PathBuf::from(p), after));
         Self {
             scene_id,
             scenes_dir,
             shaders_dir,
+            shot,
         }
     }
 }
@@ -90,6 +95,9 @@ struct ActiveApp {
     synced_revisions: HashMap<ObjectId, (String, u64)>,
     sim_running: bool,
     time_scale: f64,
+    /// `--shot`: where and when the frame is saved; `done` once it is (the app then closes).
+    shot: Option<(PathBuf, Instant)>,
+    done: bool,
     active_tool: SandboxTool,
     current_weather: WeatherPreset,
     blast_seed: u32,
@@ -168,14 +176,26 @@ impl ActiveApp {
             .map(|list| list.into_iter().map(|e| e.id).collect())
             .unwrap_or_else(|_| vec![cfg.scene_id.clone()]);
 
+        let t_load = Instant::now();
         let loaded = load_scene(&cfg.scene_id, &source)
             .map_err(|e| format!("failed to load scene '{}': {e}", cfg.scene_id))?;
         let camera = renderer
             .load_scene(&ctx, &loaded)
             .map_err(|e| format!("renderer.load_scene failed: {e}"))?;
+        let t_warm = Instant::now();
         let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 32);
+        let t_world = Instant::now();
 
         let mut world = VoxelWorld::from_loaded_scene(&loaded);
+        // (the load's parts on the console: the scene and renderer, the warm-up, the world)
+        println!(
+            "tp-app: scene '{}' loaded in {:.2} s (renderer {:.2} s, warm-up {:.2} s, world {:.2} s)",
+            cfg.scene_id,
+            t_load.elapsed().as_secs_f64(),
+            (t_warm - t_load).as_secs_f64(),
+            (t_world - t_warm).as_secs_f64(),
+            t_world.elapsed().as_secs_f64()
+        );
         // (a blast throws a tenth of its crater as loose matter, laid again where it lands: the oracle's grenades and thrown charges)
         world.blast_loose = BLAST_LOOSE;
         // (its columns made out of the step, as the oracle's page starts its generation workers)
@@ -238,6 +258,8 @@ impl ActiveApp {
             cpu_ms_ema: 0.0,
             last_stats: RenderStats::default(),
             toast: None,
+            shot: cfg.shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + Duration::from_secs_f64(*s))),
+            done: false,
         })
     }
 
@@ -330,6 +352,11 @@ impl ActiveApp {
                 .get(&oid)
                 .map(|(_, rev)| *rev != obj.revision)
                 .unwrap_or(true);
+            // (a regional object: its tree sampled from its document, fed its edited bricks below, never the world's volume)
+            if obj.regional.is_some() {
+                self.synced_revisions.insert(oid, (obj.name.clone(), obj.revision));
+                continue;
+            }
             if needs_upload {
                 self.renderer.upsert_object_volume(
                     obj.name.clone(),
@@ -342,6 +369,15 @@ impl ActiveApp {
             } else if !matches!(obj.mode, tp_world::Mode::Static) {
                 self.renderer.sync_object_pose(&obj.name, pos, rot);
             }
+        }
+    }
+
+    /// The regional objects' edited bricks drawn as they are (`take_regional_edits`).
+    fn sync_regional_edits(&mut self) {
+        for (oid, keys) in self.world.take_regional_edits() {
+            let bricks = self.world.brick_contents(oid, &keys);
+            let (name, d) = (self.world.objects[oid].name.clone(), self.world.objects[oid].volume.dims);
+            self.renderer.edit_regional_object(&name, bricks, d.to_array());
         }
     }
 
@@ -517,6 +553,7 @@ impl ActiveApp {
             }
             if substeps > 0 {
                 self.sync_world_to_renderer();
+                self.sync_regional_edits();
             }
             // (the water's and lava's changed tiles, a bounded number a frame: a river changes hundreds at every step)
             let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
@@ -564,6 +601,25 @@ impl ActiveApp {
             elapsed_s,
         ) {
             self.last_stats = stats;
+        }
+        // (`--shot`: this frame drawn again offscreen and saved, as `tp-bench gpu` saves its)
+        if let Some((path, at)) = self.shot.clone() {
+            if Instant::now() >= at {
+                let (w, h) = (self.surface_config.width, self.surface_config.height);
+                let target = tp_render::OffscreenTarget::with_format(&self.ctx.device, w, h, self.surface_config.format);
+                let _ = self.renderer.render_frame(&self.ctx, &shaken, &target.view, w, h, elapsed_s);
+                match target.save_png(&self.ctx, &path) {
+                    Ok(()) => println!(
+                        "tp-app: frame saved to {} ({} regional nodes sampled, {} requests in flight)",
+                        path.display(),
+                        self.renderer.objects.regional_received(),
+                        self.renderer.objects.regional_busy()
+                    ),
+                    Err(e) => eprintln!("tp-app: the frame not saved: {e}"),
+                }
+                self.shot = None;
+                self.done = true;
+            }
         }
         let cpu_ms = t_cpu.elapsed().as_secs_f64() * 1000.0;
         self.cpu_ms_ema = self.cpu_ms_ema * 0.9 + cpu_ms * 0.1;
@@ -716,7 +772,12 @@ impl ApplicationHandler for AppRunner {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(sz) => app.resize(sz),
-            WindowEvent::RedrawRequested => app.render(),
+            WindowEvent::RedrawRequested => {
+                app.render();
+                if app.done {
+                    event_loop.exit();
+                }
+            }
             WindowEvent::MouseInput { button: MouseButton::Right, state, .. } => {
                 app.fly.looking = state == ElementState::Pressed;
             }
