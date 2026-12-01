@@ -1340,23 +1340,29 @@ and a scene loaded after another had its matters at other indices); test `region
 - **Generating a brick is never an edit.** Neither the object's revision nor its volume's `dirty` moves. The static matter lets go of
   the volume first, so it is written in place, never copied whole.
 - **Where bricks are generated** (when not known yet, those that may hold matter):
-  - around and 0.33 s ahead of every body awake, each step before the static matter is read (`regionalAhead`);
+  - around and 0.33 s ahead of every body awake, each step before the static matter is read (`regionalAhead`), and of what else
+    reads it as it moves: the kinematic objects (an actor's parts and their rays), the flying chunks, the grains in flight;
   - in the box of a command that writes it (`dig`, `explode` to its fracture's reach, `ignite`, `recolor`, `modify-volume`);
-  - at its first support check, its footing (`supports.rs` calls `regional_footing`; the keeps rest on the terrain).
+  - at its first support check, its footing (`supports.rs` calls `regional_footing`; the keeps rest on the terrain);
+  - where a grain's heap is laid on it (`regional_ensure_heap`). It grows upward to take a heap over its top, as the oracle's
+    `extend`, and the renderer's tree follows its dims while its root covers them (`arbregrandi`).
 
   Picking reads its design without generating: classification skips empty bricks, then `peek` reads the cells. Many bricks are
   generated on all threads, then adopted (the oracle's `prefetch` to its workers).
 - **The focus (`regionalFocus`):** its physics chunks are those within the stream's radius (6 m). When they change, the bricks out of
   them are given back (`evict`): generated ones dropped, edited ones compressed. As in the oracle, this happens only when they change.
 - **Edits are the truth.** Bricks written are noted edited before the next read (`note_written`, from the volume's `dirty`). One written
-  without being generated is taken as written. The renderer takes them (`take_regional_edits`, `brick_contents`).
+  without being generated is taken as written, and counted (`unknown_writes`, on `tp-bench gpu`'s "Regional world" line: 0 after a 2 m
+  blast with loose matter in a building of `big-city`). The renderer takes them (`take_regional_edits`, `brick_contents`).
 - **No island search** in a regional object: a search through bricks not generated would cut a wall where its generated part ends.
 - Test `regional_world.rs` (`test-castle`):
   - nothing generated at load; a ray reads the keep's top through its design (0 bricks);
   - a 20 cm stone box dropped on the keep, 40 m from the focus, rests on its top at **9.440 m, its design's 9.440**, with 266 of its
     99 764 bricks made;
   - a dig into its wall is edited, empty in the middle, the ray goes into the hole, nothing cut off;
-  - the focus on it then far away: 0 bricks kept, its 36 edited ones stored, the hole still there.
+  - the focus on it then far away: 0 bricks kept, its 36 edited ones stored, the hole still there;
+  - a grain of 20 cells dropped on a wall's top far from any body: its bricks made as it falls, its 20 cells laid on the top (the keep
+    grown), nothing written blind.
 
 **The renderer (`tp-render/src/regional_trees.rs`, `objects.rs`):**
 - **No pyramid.** A regional object's tree is its root, sampled at load (on all threads with the others).
@@ -1416,8 +1422,12 @@ and a scene loaded after another had its matters at other indices); test `region
   `designReady`, `askDesigns`).
 - **`regionalAhead`** runs every step, synchronously; the oracle's runs every 6 ticks, asking the workers.
 - **The fire** spreads over a regional object's generated bricks only (its ignition box generated).
+- **`regionalFocus` has no golden**: it follows the oracle's lines; its eviction is checked by `regional_world.rs` only.
+- **A blast in a regional object makes bodies** of its pieces (the oracle's makes none there, `e.still`).
+- **A regional object that loses its support** would become a rigid body of its generated bricks only, and `tp-app` never syncs its
+  pose (it skips regional objects): never seen, the keeps stand on a whole footing.
 
 **Verification Gate:** on the branch (`main` at `0ca916e`, nothing newer on `origin`): `cargo test --workspace --release`
-**124/124** (121 + `regional_oracle`, `regional_world`, the renderer's regional tree), `cargo check --workspace --all-targets`
-0 warnings; `tp-bench load`, `collapse`, `crash`, `water` PASS, `gen-parity` PASS, `gpu --scenes=caves,test-landscape --frames=16`
+**125/125** (121 + `regional_oracle`, `regional_world`'s two, the renderer's regional tree), `cargo check --workspace --all-targets`
+0 warnings, `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel` clean; `tp-bench load`, `collapse`, `crash`, `water` PASS, `gen-parity` PASS, `gpu --scenes=caves,test-landscape --frames=16`
 PASS (other sessions compiled at the same time: no timing read).
