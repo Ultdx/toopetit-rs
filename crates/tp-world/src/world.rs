@@ -28,7 +28,8 @@ use crate::commands::{
 use crate::models::{VoxelModel, procedural_humanoid};
 use crate::object::{Mode, VoxelObject};
 use crate::queries::{WorldRayHit, find_spawn, raycast_world};
-use crate::rules::{GameAction, NoopRules, RenderObjectPose, RenderSnapshot, RuleView, StepRules};
+use crate::rules::{RenderObjectPose, RenderSnapshot};
+use crate::step_rules::{NoRules, RulesState, StepRules};
 use crate::supports::{RestsOn, SupportRegion};
 use crate::terrain_stream::{CraterRecord, TerrainGenConfig, TerrainStream};
 use crate::transactions::{
@@ -180,7 +181,11 @@ pub struct VoxelWorld {
     dust_queue: Vec<(DustCloudEvent, u64)>,
     steam_queue: Vec<(Vec3, u64)>,
     pub transactions: TransactionLog,
-    pub rules: Box<dyn StepRules>,
+    /// The game's rules of each step (`step_rules.rs`, `set_rules`), and what their runner keeps between steps.
+    pub(crate) rules: Box<dyn StepRules>,
+    pub(crate) rules_state: RulesState,
+    /// The scene's seed (`world.seed`: the rules' random numbers start from it).
+    pub seed: i32,
     pub pace: StepPace,
     pub tick: u64,
     pub time_s: f64,
@@ -221,8 +226,9 @@ pub struct VoxelWorld {
     /// The felled objects not yet lying (`felling`): their spin damped once they are (`damp_felled`).
     pub(crate) felling: Vec<ObjectId>,
     next_vehicle_id: u32,
+    /// The objects `place/v1` made (`placed-N`).
+    pub(crate) placed_seq: u64,
     default_humanoid: Arc<VoxelModel>,
-    queued_commands: Vec<Command>,
 }
 
 impl VoxelWorld {
@@ -274,7 +280,9 @@ impl VoxelWorld {
             dust_queue: Vec::new(),
             steam_queue: Vec::new(),
             transactions: TransactionLog::new(),
-            rules: Box::new(NoopRules),
+            rules: Box::new(NoRules),
+            rules_state: RulesState::new(731),
+            seed: 731,
             pace: StepPace::default(),
             tick: 0,
             time_s: 0.0,
@@ -300,8 +308,8 @@ impl VoxelWorld {
             spawn_group_seq: 1,
             felling: Vec::new(),
             next_vehicle_id: 1,
+            placed_seq: 0,
             default_humanoid,
-            queued_commands: Vec::new(),
         }
     }
 
@@ -311,15 +319,21 @@ impl VoxelWorld {
         // (its objects first: the scattering keeps out of their footprints, `world.terrain.exclude(world.objects)`)
         let built_all = build_scene_objects(loaded).ok();
         let exclusions = built_all.as_deref().map(tp_scene::scatter_exclusions).unwrap_or_default();
+        // (the objects placed with `replace` on the terrain: their hulls cleared in its generator, `world.terrain.carve(o, hull)`)
+        let carves = built_all.as_deref().map(terrain_carves).unwrap_or_default();
         let gen_cfg = loaded.description.terrain.as_ref().map(|spec| TerrainGenConfig {
             spec: spec.clone(),
             seed: loaded.description.seed,
             prefabs: loaded.description.prefabs.clone(),
             exclusions,
+            carves,
         });
 
         let mut world = Self::new_empty(loaded.palette.clone());
         world.terrain = TerrainStream::new(gen_cfg, Arc::clone(&palette));
+        // (`world.seed = d.seed`: the rules' random numbers from it)
+        world.seed = loaded.description.seed;
+        world.rules_state = RulesState::new(world.seed);
 
         if let Some(ref cam) = loaded.description.camera {
             world.focus = DVec3::from_array(cam.target);
@@ -1071,20 +1085,6 @@ impl VoxelWorld {
         find_spawn(wx, wz, clearance_m, &self.terrain, &self.static_matter)
     }
 
-    /// Enqueue a high-level game action for `StepRules::on_action`.
-    pub fn dispatch_action(&mut self, action: GameAction) {
-        let mut view = RuleView {
-            tick: self.tick,
-            time_s: self.time_s,
-            dt: self.pace.fixed_dt,
-            queued_commands: &mut self.queued_commands,
-        };
-        self.rules.on_action(&action, &mut view);
-        if let GameAction::Command(cmd) = action {
-            self.queued_commands.push(cmd);
-        }
-    }
-
     /// Execute a single typed [`Command`] immediately.
     pub fn apply_command(&mut self, cmd: Command) -> CommandOutcome {
         // (the bricks of the regional objects it writes, generated first)
@@ -1458,6 +1458,7 @@ impl VoxelWorld {
                 self.physics.grabs.remove("");
                 CommandOutcome::Ok
             }
+            Command::Place(r) => CommandOutcome::Placed(self.place_object(&r)),
         }
     }
 
@@ -2275,20 +2276,6 @@ impl VoxelWorld {
         // 0. Floating-origin recenter (64 m steps at > 512 m drift — Invariant #1).
         self.physics.recenter_origin(self.focus);
 
-        // 1. Run `StepRules::on_step` and drain queued commands (Invariant #14).
-        {
-            let mut view = RuleView {
-                tick: self.tick,
-                time_s: self.time_s,
-                dt,
-                queued_commands: &mut self.queued_commands,
-            };
-            self.rules.on_step(&mut view);
-        }
-        let cmds: Vec<Command> = self.queued_commands.drain(..).collect();
-        for c in cmds {
-            let _ = self.apply_command(c);
-        }
         // (the weather's flashes on the ground, `stepWeather`: blasts as the commands', before the static matter is read again)
         self.step_weather();
 
@@ -2655,7 +2642,10 @@ impl VoxelWorld {
             }
         }
 
-        // 12. Publish lock-free RenderSnapshot and update telemetry stats.
+        // 12. The game's rules after the step (`RulesRunner.step`: their commands applied now, their events with the next state).
+        self.rules_step();
+
+        // 13. Publish lock-free RenderSnapshot and update telemetry stats.
         let step_ms = t_step.elapsed().as_secs_f64() * 1000.0;
         self.stats = WorldStats {
             tick: self.tick,
@@ -2992,3 +2982,38 @@ fn float_shape(v: &SparseVolume) -> FloatShape {
     }
     FloatShape { revision: v.revision, samples, area: (s as f64 * 0.01) * (s as f64 * 0.01) }
 }
+
+/// The carves of the objects placed with `replace` on the terrain (`TerrainField.carve`): each its pose, dimensions, box in the world
+/// (`o.bounds()`: its corners turned) and vertical hull.
+fn terrain_carves(objects: &[tp_scene::BuiltObject]) -> Vec<tp_scene::scatter::Carve> {
+    objects
+        .iter()
+        .filter(|o| o.carves_terrain)
+        .filter_map(|o| {
+            let h = o.hull.as_ref()?;
+            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            for k in 0..8 {
+                let c = DVec3::new(
+                    if k & 1 != 0 { o.dims[0] as f64 * 0.01 } else { 0.0 },
+                    if k & 2 != 0 { o.dims[1] as f64 * 0.01 } else { 0.0 },
+                    if k & 4 != 0 { o.dims[2] as f64 * 0.01 } else { 0.0 },
+                );
+                let w = DVec3::from_array(o.position) + o.rotation * c;
+                for a in 0..3 {
+                    lo[a] = lo[a].min(w[a]);
+                    hi[a] = hi[a].max(w[a]);
+                }
+            }
+            Some(tp_scene::scatter::Carve {
+                position: o.position,
+                rotation: o.rotation,
+                dims: o.dims,
+                box_min: lo,
+                box_max: hi,
+                lo: h.lo.clone(),
+                hi: h.hi.clone(),
+            })
+        })
+        .collect()
+}
+

@@ -1,0 +1,981 @@
+{
+ "items": [
+  {
+   "material": {
+    "id": "game-mud",
+    "base": "soil",
+    "color": [
+     0.31,
+     0.22,
+     0.12
+    ],
+    "density": 1700
+   }
+  },
+  {
+   "material": {
+    "id": "game-crystal",
+    "color": [
+     0.6,
+     0.8,
+     0.95
+    ],
+    "density": 2600,
+    "strength": 40,
+    "hardness": 6
+   }
+  },
+  {
+   "look": {
+    "id": "game-blue",
+    "color": [
+     0.1,
+     0.2,
+     0.9
+    ]
+   }
+  },
+  {
+   "paint": {
+    "matter": "game-mud",
+    "look": {
+     "color": [
+      0.5,
+      0.1,
+      0.1
+     ]
+    },
+    "id": "game-mud-red"
+   }
+  },
+  {
+   "paint": {
+    "matter": "steel",
+    "look": "game-blue",
+    "id": "game-steel-blue"
+   }
+  }
+ ],
+ "made": [
+  37,
+  38,
+  39,
+  39,
+  40
+ ],
+ "first": 37,
+ "firstLook": 37,
+ "entries": [
+  {
+   "index": 37,
+   "id": "game-mud",
+   "matter": 37,
+   "look": 37,
+   "density": 1700,
+   "color": [
+    0.31,
+    0.22,
+    0.12
+   ]
+  },
+  {
+   "index": 38,
+   "id": "game-crystal",
+   "matter": 38,
+   "look": 38,
+   "density": 2600,
+   "color": [
+    0.6,
+    0.8,
+    0.95
+   ]
+  },
+  {
+   "index": 39,
+   "id": "game-mud-red",
+   "matter": 37,
+   "look": 40,
+   "density": 1700,
+   "color": [
+    0.31,
+    0.22,
+    0.12
+   ]
+  },
+  {
+   "index": 40,
+   "id": "game-steel-blue",
+   "matter": 1,
+   "look": 39,
+   "density": 7850,
+   "color": [
+    0.26,
+    0.33,
+    0.4
+   ]
+  },
+  {
+   "index": 41,
+   "id": "human-c0",
+   "matter": 2,
+   "look": 41,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 42,
+   "id": "human-c1",
+   "matter": 2,
+   "look": 42,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 43,
+   "id": "human-c2",
+   "matter": 2,
+   "look": 43,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 44,
+   "id": "human-c3",
+   "matter": 2,
+   "look": 44,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 45,
+   "id": "human-c4",
+   "matter": 2,
+   "look": 45,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 46,
+   "id": "human-c5",
+   "matter": 2,
+   "look": 46,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 47,
+   "id": "human-c6",
+   "matter": 2,
+   "look": 47,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 48,
+   "id": "human-c7",
+   "matter": 2,
+   "look": 47,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 49,
+   "id": "human-c8",
+   "matter": 2,
+   "look": 48,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 50,
+   "id": "human-c9",
+   "matter": 2,
+   "look": 44,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 51,
+   "id": "human-c10",
+   "matter": 2,
+   "look": 44,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 52,
+   "id": "human-c11",
+   "matter": 2,
+   "look": 44,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 53,
+   "id": "human-c12",
+   "matter": 2,
+   "look": 49,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 54,
+   "id": "human-c13",
+   "matter": 2,
+   "look": 50,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 55,
+   "id": "human-c14",
+   "matter": 2,
+   "look": 51,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 56,
+   "id": "human-c15",
+   "matter": 2,
+   "look": 52,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 57,
+   "id": "human-interior",
+   "matter": 2,
+   "look": 53,
+   "density": 1100,
+   "color": [
+    0.045,
+    0.065,
+    0.085
+   ]
+  },
+  {
+   "index": 58,
+   "id": "statue-c0",
+   "matter": 19,
+   "look": 54,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 59,
+   "id": "statue-c1",
+   "matter": 19,
+   "look": 55,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 60,
+   "id": "statue-c2",
+   "matter": 19,
+   "look": 56,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 61,
+   "id": "statue-c3",
+   "matter": 19,
+   "look": 57,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 62,
+   "id": "statue-c4",
+   "matter": 19,
+   "look": 58,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 63,
+   "id": "statue-c5",
+   "matter": 19,
+   "look": 59,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 64,
+   "id": "statue-c6",
+   "matter": 19,
+   "look": 60,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 65,
+   "id": "statue-c7",
+   "matter": 19,
+   "look": 61,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 66,
+   "id": "statue-c8",
+   "matter": 19,
+   "look": 62,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 67,
+   "id": "statue-c9",
+   "matter": 19,
+   "look": 63,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 68,
+   "id": "statue-c10",
+   "matter": 19,
+   "look": 64,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 69,
+   "id": "statue-c11",
+   "matter": 19,
+   "look": 65,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 70,
+   "id": "statue-c12",
+   "matter": 19,
+   "look": 66,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 71,
+   "id": "statue-c13",
+   "matter": 19,
+   "look": 67,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 72,
+   "id": "statue-c14",
+   "matter": 19,
+   "look": 68,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 73,
+   "id": "statue-c15",
+   "matter": 19,
+   "look": 69,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 74,
+   "id": "statue-c16",
+   "matter": 19,
+   "look": 70,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 75,
+   "id": "statue-c17",
+   "matter": 19,
+   "look": 71,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 76,
+   "id": "statue-c18",
+   "matter": 19,
+   "look": 72,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 77,
+   "id": "statue-c19",
+   "matter": 19,
+   "look": 73,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 78,
+   "id": "statue-c20",
+   "matter": 19,
+   "look": 74,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 79,
+   "id": "statue-c21",
+   "matter": 19,
+   "look": 75,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 80,
+   "id": "statue-c22",
+   "matter": 19,
+   "look": 76,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  },
+  {
+   "index": 81,
+   "id": "statue-c23",
+   "matter": 19,
+   "look": 77,
+   "density": 2600,
+   "color": [
+    0.46,
+    0.44,
+    0.41
+   ]
+  }
+ ],
+ "looks": [
+  {
+   "index": 37,
+   "id": "game-mud",
+   "color": [
+    0.31,
+    0.22,
+    0.12
+   ]
+  },
+  {
+   "index": 38,
+   "id": "game-crystal",
+   "color": [
+    0.6,
+    0.8,
+    0.95
+   ]
+  },
+  {
+   "index": 39,
+   "id": "game-blue",
+   "color": [
+    0.1,
+    0.2,
+    0.9
+   ]
+  },
+  {
+   "index": 40,
+   "id": "look-40",
+   "color": [
+    0.5,
+    0.1,
+    0.1
+   ]
+  },
+  {
+   "index": 41,
+   "id": "look-41",
+   "color": [
+    0.07421,
+    0.04667,
+    0.02843
+   ]
+  },
+  {
+   "index": 42,
+   "id": "look-42",
+   "color": [
+    0.08228,
+    0.05127,
+    0.03071
+   ]
+  },
+  {
+   "index": 43,
+   "id": "look-43",
+   "color": [
+    0.17465,
+    0.17465,
+    0.20864
+   ]
+  },
+  {
+   "index": 44,
+   "id": "look-44",
+   "color": [
+    0.18116,
+    0.18116,
+    0.21953
+   ]
+  },
+  {
+   "index": 45,
+   "id": "look-45",
+   "color": [
+    0.17465,
+    0.1912,
+    0.25016
+   ]
+  },
+  {
+   "index": 46,
+   "id": "look-46",
+   "color": [
+    0.13563,
+    0.2705,
+    0.53948
+   ]
+  },
+  {
+   "index": 47,
+   "id": "look-47",
+   "color": [
+    0.11954,
+    0.30054,
+    0.65141
+   ]
+  },
+  {
+   "index": 48,
+   "id": "look-48",
+   "color": [
+    0.21223,
+    0.18116,
+    0.18447
+   ]
+  },
+  {
+   "index": 49,
+   "id": "look-49",
+   "color": [
+    0.2384,
+    0.25016,
+    0.34191
+   ]
+  },
+  {
+   "index": 50,
+   "id": "look-50",
+   "color": [
+    0.26636,
+    0.3564,
+    0.5972
+   ]
+  },
+  {
+   "index": 51,
+   "id": "look-51",
+   "color": [
+    0.65837,
+    0.49102,
+    0.43966
+   ]
+  },
+  {
+   "index": 52,
+   "id": "look-52",
+   "color": [
+    0.7991,
+    0.55201,
+    0.41789
+   ]
+  },
+  {
+   "index": 53,
+   "id": "look-53",
+   "color": [
+    0.42,
+    0.03,
+    0.02
+   ]
+  },
+  {
+   "index": 54,
+   "id": "look-54",
+   "color": [
+    0.05448,
+    0.02315,
+    0.01161
+   ]
+  },
+  {
+   "index": 55,
+   "id": "look-55",
+   "color": [
+    0.01521,
+    0.0999,
+    0.02029
+   ]
+  },
+  {
+   "index": 56,
+   "id": "look-56",
+   "color": [
+    0.03434,
+    0.11444,
+    0.02519
+   ]
+  },
+  {
+   "index": 57,
+   "id": "look-57",
+   "color": [
+    0.02956,
+    0.21586,
+    0.03955
+   ]
+  },
+  {
+   "index": 58,
+   "id": "look-58",
+   "color": [
+    0.04374,
+    0.02519,
+    0.13014
+   ]
+  },
+  {
+   "index": 59,
+   "id": "look-59",
+   "color": [
+    0.10946,
+    0.02416,
+    0.17789
+   ]
+  },
+  {
+   "index": 60,
+   "id": "look-60",
+   "color": [
+    0.13563,
+    0.02956,
+    0.24228
+   ]
+  },
+  {
+   "index": 61,
+   "id": "look-61",
+   "color": [
+    0.01033,
+    0.07227,
+    0.20864
+   ]
+  },
+  {
+   "index": 62,
+   "id": "look-62",
+   "color": [
+    0.01938,
+    0.14703,
+    0.17144
+   ]
+  },
+  {
+   "index": 63,
+   "id": "look-63",
+   "color": [
+    0.12744,
+    0.14703,
+    0.12744
+   ]
+  },
+  {
+   "index": 64,
+   "id": "look-64",
+   "color": [
+    0.016,
+    0.12477,
+    0.37626
+   ]
+  },
+  {
+   "index": 65,
+   "id": "look-65",
+   "color": [
+    0.25016,
+    0.02029,
+    0.01229
+   ]
+  },
+  {
+   "index": 66,
+   "id": "look-66",
+   "color": [
+    0.47353,
+    0.0319,
+    0.01521
+   ]
+  },
+  {
+   "index": 67,
+   "id": "look-67",
+   "color": [
+    0.23455,
+    0.11954,
+    0.01161
+   ]
+  },
+  {
+   "index": 68,
+   "id": "look-68",
+   "color": [
+    0.35153,
+    0.1912,
+    0.01096
+   ]
+  },
+  {
+   "index": 69,
+   "id": "look-69",
+   "color": [
+    0.45641,
+    0.2384,
+    0.01298
+   ]
+  },
+  {
+   "index": 70,
+   "id": "look-70",
+   "color": [
+    0.521,
+    0.27468,
+    0.01444
+   ]
+  },
+  {
+   "index": 71,
+   "id": "look-71",
+   "color": [
+    0.65837,
+    0.3467,
+    0.01681
+   ]
+  },
+  {
+   "index": 72,
+   "id": "look-72",
+   "color": [
+    0.25016,
+    0.0648,
+    0.11444
+   ]
+  },
+  {
+   "index": 73,
+   "id": "look-73",
+   "color": [
+    0.21953,
+    0.04817,
+    0.26225
+   ]
+  },
+  {
+   "index": 74,
+   "id": "look-74",
+   "color": [
+    0.45641,
+    0.10946,
+    0.20156
+   ]
+  },
+  {
+   "index": 75,
+   "id": "look-75",
+   "color": [
+    0.23455,
+    0.23455,
+    0.23455
+   ]
+  },
+  {
+   "index": 76,
+   "id": "look-76",
+   "color": [
+    0.47353,
+    0.25016,
+    0.32314
+   ]
+  },
+  {
+   "index": 77,
+   "id": "look-77",
+   "color": [
+    0.43966,
+    0.43966,
+    0.43966
+   ]
+  }
+ ]
+}

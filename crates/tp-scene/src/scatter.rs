@@ -191,6 +191,52 @@ pub struct CarveRanges {
     pub hi: Vec<i32>,
 }
 
+/// A generator without the matter of the `replace` placements (`carved`: ranges from [`carve_ranges`], `nx` voxel columns a row).
+pub struct Carved<'a, G: VoxelGenerator> {
+    pub inner: &'a G,
+    pub ranges: CarveRanges,
+    pub nx: i32,
+}
+
+impl<G: VoxelGenerator> VoxelGenerator for Carved<'_, G> {
+    fn at(&self, x: i32, y: i32, z: i32) -> u8 {
+        let i = (x + self.nx * z) as usize;
+        if y >= self.ranges.lo[i] && y < self.ranges.hi[i] { 0 } else { self.inner.at(x, y, z) }
+    }
+
+    /// A brick crossed by a cleared range is mixed; the others are the inner generator's.
+    fn classify(&self, lo: IVec3, hi: IVec3) -> i16 {
+        for z in lo.z..hi.z {
+            for x in lo.x..hi.x {
+                let i = (x + self.nx * z) as usize;
+                if self.ranges.lo[i] < hi.y && self.ranges.hi[i] > lo.y {
+                    return -1;
+                }
+            }
+        }
+        self.inner.classify(lo, hi)
+    }
+
+    /// The inner generator's cells, then those in a cleared range emptied.
+    fn fill(&self, lo: IVec3, hi: IVec3, cells: &mut [u8; tp_voxel::BRICK_CELLS]) -> u32 {
+        let mut n = self.inner.fill(lo, hi, cells);
+        for z in lo.z..hi.z {
+            for x in lo.x..hi.x {
+                let i = (x + self.nx * z) as usize;
+                let (a, b) = (self.ranges.lo[i].max(lo.y), self.ranges.hi[i].min(hi.y));
+                for y in a..b {
+                    let c = ((x & 15) + 16 * ((y & 15) + 16 * (z & 15))) as usize;
+                    if cells[c] != 0 {
+                        cells[c] = 0;
+                        n -= 1;
+                    }
+                }
+            }
+        }
+        n
+    }
+}
+
 /// Compute cleared `[lo, hi)` vertical cell ranges for `replace` placements touching a block.
 #[allow(clippy::too_many_arguments)]
 pub fn carve_ranges(
@@ -3401,7 +3447,17 @@ impl TerrainChunkJob {
     /// grows cost their cells only).
     pub fn generate_column_part(&mut self, cx: i32, cz: i32, y_base: i32, height: i32) -> Result<SparseVolume, SceneError> {
         let g = self.column_relief(cx, cz)?.with_offset(y_base, height);
-        Ok(SparseVolume::from_generator(IVec3::new(CHUNK_SIZE, height, CHUNK_SIZE), &g, None))
+        let dims = IVec3::new(CHUNK_SIZE, height, CHUNK_SIZE);
+        // (objects placed with `replace` empty their hull, `carved` of `ChunkJob.generator`: the cabin's floor free of sand)
+        let ranges = if self.carves.is_empty() {
+            None
+        } else {
+            carve_ranges(&self.carves, self.spec.origin, cx * CHUNK_SIZE, cz * CHUNK_SIZE, CHUNK_SIZE as usize, CHUNK_SIZE as usize, 1, y_base)
+        };
+        Ok(match ranges {
+            Some(ranges) => SparseVolume::from_generator(dims, &Carved { inner: &g, ranges, nx: CHUNK_SIZE }, None),
+            None => SparseVolume::from_generator(dims, &g, None),
+        })
     }
 
     /// Generate a single level-0 terrain column volume `(cx, cz)` over `[y_base, y_base + height)`.

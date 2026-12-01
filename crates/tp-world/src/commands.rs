@@ -78,6 +78,8 @@ pub enum CommandOutcome {
     Undone(u64),
     Redone(u64),
     Refused(String),
+    /// `place/v1`'s answer: the object made, or why not.
+    Placed(crate::place::PlaceReport),
 }
 
 /// Strongly-typed command dispatched to [`crate::VoxelWorld::apply_command`].
@@ -212,4 +214,6 @@ pub enum Command {
         target: DVec3,
     },
     GrabRelease,
+    /// `place/v1`: a parts prefab put down at a point (`place.rs`).
+    Place(Box<crate::place::PlaceRequest>),
 }

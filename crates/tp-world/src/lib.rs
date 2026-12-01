@@ -24,7 +24,11 @@ pub mod object;
 pub mod queries;
 pub mod regional;
 mod rigid_joints;
+pub mod place;
 pub mod rules;
+pub mod session;
+pub mod step_rules;
+pub mod world_queries;
 pub mod terrain_stream;
 pub mod transactions;
 pub mod vehicles_world;
@@ -42,7 +46,10 @@ pub use models::{
 pub use object::{Mode, ObjectAnchor, ObjectLight, ScatterMark, VoxelObject};
 pub use queries::{WorldHitTarget, WorldRayHit, find_spawn, raycast_world};
 pub use regional::RegionalPart;
-pub use rules::{GameAction, NoopRules, RenderObjectPose, RenderSnapshot, RuleView, StepRules};
+pub use rules::{RenderObjectPose, RenderSnapshot};
+pub use step_rules::{
+    ACTION_STEPS, ACTIONS_MOST, ActorView, AnswerId, NoRules, PlayerView, RulesState, StepAction, StepContext, StepRules,
+};
 pub use terrain_stream::{
     COL_BLOCK, COL_SIDE, COL_SIZE_M, CraterRecord, GrownColumn, MAX_COLUMN, TerrainColumn, TerrainGenConfig,
     TerrainStream,
@@ -54,3 +61,6 @@ pub use transactions::{
 pub use vehicles_world::{Imprinted, VehiclesState};
 pub use weather::{PRESET_FADE, WeatherCommand, WeatherPreset};
 pub use world::{FIXED_DT, MAX_FRACTURE_BODIES, SceneJet, StepPace, VoxelWorld, WorldStats};
+pub use world_queries::{Pending, Query, QueryFilter, QueryHit, SPAWN_DEFAULTS, SpawnOptions, WorldQueries};
+pub use place::{PlaceLight, PlaceReport, PlaceRequest};
+pub use session::{Session, SessionError, SessionOptions};

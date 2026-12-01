@@ -65,6 +65,8 @@ impl ScatterMark {
 pub struct VoxelObject {
     pub id: ObjectId,
     pub name: String,
+    /// Its name as told to the player where its id is not (`place/v1`'s `name`: the oracle's `o.name`, its id `placed-N` here).
+    pub label: Option<String>,
     pub mode: Mode,
     pub volume: Arc<SparseVolume>,
     pub position: DVec3,
@@ -109,6 +111,7 @@ impl VoxelObject {
         Self {
             id,
             name: name.into(),
+            label: None,
             mode,
             volume: Arc::new(volume),
             position: DVec3::ZERO,

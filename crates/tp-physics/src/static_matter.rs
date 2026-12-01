@@ -306,6 +306,18 @@ fn column_tops(col: &StaticColumnEntry) -> FxHashMap<u32, i8> {
     tops
 }
 
+/// A point relative to an object's corner in the object's frame (`q` its inverse rotation), as the oracle computes it
+/// (`v + 2 w (q × v) + 2 q × (q × v)`): glam's product rounds otherwise, and a point on a cell's boundary fell in the other cell (a
+/// ray down onto a turned object met it 1/16 cm deeper).
+#[inline]
+pub fn to_local(q: DQuat, p: DVec3) -> DVec3 {
+    let (px, py, pz) = (p.x, p.y, p.z);
+    let tx = 2.0 * (q.y * pz - q.z * py);
+    let ty = 2.0 * (q.z * px - q.x * pz);
+    let tz = 2.0 * (q.x * py - q.y * px);
+    DVec3::new(px + q.w * tx + (q.y * tz - q.z * ty), py + q.w * ty + (q.z * tx - q.x * tz), pz + q.w * tz + (q.x * ty - q.y * tx))
+}
+
 /// Scratch query state for reading [`StaticMatter`] on a single thread (zero allocation in hot loops).
 pub struct StaticCursor<'a> {
     pub statics: &'a StaticMatter,
@@ -556,7 +568,7 @@ impl<'a> StaticCursor<'a> {
                 if c & 2 != 0 { hi.y } else { lo.y },
                 if c & 4 != 0 { hi.z } else { lo.z },
             );
-            let lp = o.inv_rotation * (wp - o.position);
+            let lp = to_local(o.inv_rotation, wp - o.position);
             lmin = lmin.min(lp);
             lmax = lmax.max(lp);
         }
@@ -777,7 +789,7 @@ impl<'a> StaticCursor<'a> {
             if x < o.lo.x || y < o.lo.y || z < o.lo.z || x > o.hi.x || y > o.hi.y || z > o.hi.z {
                 continue;
             }
-            let lp = o.inv_rotation * (DVec3::new(x, y, z) - o.position);
+            let lp = to_local(o.inv_rotation, DVec3::new(x, y, z) - o.position);
             let vx = (lp.x * 100.0).floor() as i32;
             let vy = (lp.y * 100.0).floor() as i32;
             let vz = (lp.z * 100.0).floor() as i32;

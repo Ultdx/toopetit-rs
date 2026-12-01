@@ -16,6 +16,7 @@ pub mod normals;
 pub mod palette;
 pub mod regional;
 pub mod rle;
+pub mod setup;
 pub mod shapes;
 pub mod slab;
 pub mod tree;
@@ -649,3 +650,4 @@ mod tests {
         assert_eq!(p.materials().len(), BUILT_IN);
     }
 }
+pub use setup::{PaintLook, Setup, SetupItem};

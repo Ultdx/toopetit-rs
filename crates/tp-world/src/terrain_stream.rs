@@ -209,6 +209,8 @@ pub struct TerrainGenConfig {
     pub prefabs: FxHashMap<String, Prefab>,
     /// The scene objects' footprints the scattering keeps out of (`TerrainField.exclude`).
     pub exclusions: Vec<[f64; 4]>,
+    /// The objects placed with `replace` on the terrain (`TerrainField.carve`): the terrain under their hulls cleared, in every job.
+    pub carves: Vec<tp_scene::scatter::Carve>,
 }
 
 /// Streamed level-0 terrain manager backing physics, picking, editing, and shallow water.
@@ -248,6 +250,9 @@ pub struct TerrainStream {
     /// The written bricks of the columns unloaded before the renderer took them (a blast far from the focus: its columns
     /// streamed out within the second).
     pub render_backlog: Vec<([i32; 3], NodeContent)>,
+    /// Columns said on their way besides those asked of the threads (`terrain.pending`: a test's, a tool's): the queries answer
+    /// PENDING across them ([`Self::is_pending`]).
+    pub pending_marks: FxHashSet<(i32, i32)>,
     pub directory: ColumnDirectory,
     pub active_radius_cols: i32,
     pub max_columns: usize,
@@ -294,6 +299,7 @@ impl TerrainStream {
             craters: Vec::new(),
             dirty_columns: FxHashSet::default(),
             render_backlog: Vec::new(),
+            pending_marks: FxHashSet::default(),
             directory: ColumnDirectory::new(16),
             active_radius_cols: 10,
             max_columns: 2048,
@@ -496,6 +502,7 @@ impl TerrainStream {
         let mut job = TerrainChunkJob::new(cfg.spec.clone(), cfg.seed, cfg.prefabs.clone(), palette.clone());
         job.set_relief_parts(parts.clone());
         job.exclusions = cfg.exclusions.clone();
+        job.carves = cfg.carves.clone();
         job
     }
 
@@ -543,6 +550,27 @@ impl TerrainStream {
         {
             (0, 0.0, 0)
         }
+    }
+
+    /// Whether column (cx, cz) is on its way (`terrain.pending`): asked of the threads and not taken yet, or marked so.
+    pub fn is_pending(&self, cx: i32, cz: i32) -> bool {
+        if self.pending_marks.contains(&(cx, cz)) {
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.pool.as_ref().is_some_and(|p| p.waiting.contains(&(cx, cz)))
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
+    /// The id of column (cx, cz) (`<terrain>:<cx>:<cz>`, a query's `column`).
+    pub fn column_id(&self, cx: i32, cz: i32) -> String {
+        let terrain = self.gen_cfg.as_ref().map_or("terrain", |c| c.spec.id.as_str());
+        format!("{terrain}:{cx}:{cz}")
     }
 
     /// How many columns are asked of its threads and not taken yet.

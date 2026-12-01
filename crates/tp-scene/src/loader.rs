@@ -273,6 +273,12 @@ pub fn list_scenes(source: &dyn AssetSource) -> Result<Vec<SceneEntry>, SceneErr
 
 /// Load, resolve imports & binary terrain grids, populate the scene palette, and validate a scene.
 pub fn load_scene(id: &str, source: &dyn AssetSource) -> Result<LoadedScene, SceneError> {
+    load_scene_with(id, source, Palette::new())
+}
+
+/// [`load_scene`] on a palette a game's setup already extended (`tp_voxel::Setup::palette`, `runSetup` before the scene): its matters
+/// can be named by the scene and its models, its entries come before the scene's (their indices the same in every world of the game).
+pub fn load_scene_with(id: &str, source: &dyn AssetSource, base: Palette) -> Result<LoadedScene, SceneError> {
     if !is_valid_scene_id(id) {
         return Err(SceneError::validation(format!("invalid scene id: '{id}'")));
     }
@@ -347,7 +353,7 @@ pub fn load_scene(id: &str, source: &dyn AssetSource) -> Result<LoadedScene, Sce
     crate::models::resolve_models(&mut desc, source)?;
 
     // Build an owned Palette and validate the scene against it.
-    let mut palette = Palette::new();
+    let mut palette = base;
     apply_scene_palette(&desc, &mut palette)?;
     validate_scene(&desc, &palette)?;
 
@@ -1141,6 +1147,8 @@ pub struct BuiltObject {
     pub generator: Arc<BuiltGenerator>,
     pub volume: Option<SparseVolume>,
     pub hull: Option<VerticalHull>,
+    /// Placed with `replace` on the terrain (`placeOn: terrain`): its hull carves the terrain's generator (`TerrainField.carve`).
+    pub carves_terrain: bool,
     /// A regional object's document overrides (`voxelOverrides`, `(x, y, z, matter)`): applied as its bricks are generated, its
     /// volume never made whole (`RegionalVolume`'s deltas).
     pub deltas: Vec<(i32, i32, i32, u8)>,
@@ -1411,6 +1419,7 @@ pub fn build_scene_objects(scene: &LoadedScene) -> Result<Vec<BuiltObject>, Scen
             generator: Arc::new(compiled),
             volume: None,
             hull: None,
+            carves_terrain: false,
             deltas: Vec::new(),
         };
         // (an actor's part: at its clip's first pose, as the oracle's actors place them when its world is built; drawn without a
@@ -1584,6 +1593,7 @@ pub fn build_scene_objects(scene: &LoadedScene) -> Result<Vec<BuiltObject>, Scen
                             sup.generator = Arc::new(BuiltGenerator::Custom(Arc::new(wrapped)));
                             sup.volume = None;
                         }
+                        obj.carves_terrain = sup_idx.is_none();
                         obj.hull = Some(hull);
                     }
                     Placement::Preserve => {
