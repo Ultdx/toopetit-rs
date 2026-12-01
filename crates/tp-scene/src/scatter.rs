@@ -976,8 +976,10 @@ impl TerrainChunkJob {
             .as_ref()
             .and_then(|s| s.get(rule_index))
             .and_then(|r| r.id.as_deref())
-            .map_or_else(|| rule_index.to_string(), str::to_string);
-        format!("scatter:{name}:{cx}:{cz}:{i}")
+            .map_or_else(|| format!("s{rule_index}"), str::to_string);
+        // (the oracle's `instanceId`: the terrain's id, the rule's or `s` and its index; a scattered object is named so, and
+        // `unstamped` holds those names)
+        format!("{}:{name}:{cx}:{cz}:{i}", self.spec.id)
     }
 
     fn rule_dims(&self, rule: &ScatterRule, seed: i32) -> Result<[i32; 3], SceneError> {
@@ -2290,6 +2292,85 @@ impl TerrainChunkJob {
             }
         }
         false
+    }
+
+    /// The instance record of a scattered object stamped at `position`, `rotation` (world metres) with dimensions `dims`
+    /// (`instanceOf`: as `instanceRegion` builds them; its column, index and threshold are not read by what uses it).
+    #[allow(clippy::too_many_arguments)]
+    pub fn instance_of(
+        &self,
+        id: &str,
+        rule_index: usize,
+        seed: i32,
+        column: (i32, i32),
+        position: [f64; 3],
+        rotation: DQuat,
+        dims: [i32; 3],
+    ) -> RegionInstance {
+        let o = self.spec.origin;
+        let p = [(position[0] - o[0]) / 0.01, (position[1] - o[1]) / 0.01, (position[2] - o[2]) / 0.01];
+        let (qy, qw) = (rotation.y, rotation.w);
+        let cos = 1.0 - 2.0 * qy * qy;
+        let sin = 2.0 * qy * qw;
+        let (dx, dy, dz) = (dims[0] as f64, dims[1] as f64, dims[2] as f64);
+        let xs = [0.0, cos * dx, sin * dz, cos * dx + sin * dz];
+        let zs = [0.0, -sin * dx, cos * dz, -sin * dx + cos * dz];
+        let min = |a: [f64; 4]| a.into_iter().fold(f64::INFINITY, f64::min);
+        let max = |a: [f64; 4]| a.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        RegionInstance {
+            id: id.to_string(),
+            rule_index,
+            col_x: column.0,
+            col_z: column.1,
+            index: 0,
+            seed,
+            threshold: 0,
+            position,
+            rotation,
+            dims,
+            p,
+            cos,
+            sin,
+            lo: [p[0] + min(xs), p[1], p[2] + min(zs)],
+            hi: [p[0] + max(xs) + 1.0, p[1] + dy, p[2] + max(zs) + 1.0],
+        }
+    }
+
+    /// The level-0 bricks of the terrain (`[bx, by, bz]`) under the occupied bricks of instance `inst`'s variant, its rotated box per
+    /// brick one voxel wider (`instanceBricks`): those its matter can reach (`TreeLod.unstamp`).
+    pub fn instance_bricks(&mut self, inst: &RegionInstance) -> Result<Vec<[i32; 3]>, SceneError> {
+        let v = self.variant_volume(inst.rule_index, inst.seed, false)?;
+        let mut seen: FxHashSet<[i32; 3]> = FxHashSet::default();
+        let mut out = Vec::new();
+        let keys = v.bricks.keys().copied().chain(v.uniform.iter().filter(|(_, m)| **m != 0).map(|(k, _)| *k));
+        for key in keys {
+            let [bx, by, bz] = key.coords();
+            let (mut x0, mut x1, mut z0, mut z1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+            for vx in [bx as f64 * 16.0, bx as f64 * 16.0 + 16.0] {
+                for vz in [bz as f64 * 16.0, bz as f64 * 16.0 + 16.0] {
+                    let x = inst.p[0] + inst.cos * vx + inst.sin * vz;
+                    let z = inst.p[2] - inst.sin * vx + inst.cos * vz;
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    z0 = z0.min(z);
+                    z1 = z1.max(z);
+                }
+            }
+            let (xa, xb) = (((x0 - 1.0) / 16.0).floor() as i32, ((x1 + 1.0) / 16.0).floor() as i32);
+            let ya = ((inst.p[1] + by as f64 * 16.0 - 1.0) / 16.0).floor() as i32;
+            let yb = ((inst.p[1] + by as f64 * 16.0 + 17.0) / 16.0).floor() as i32;
+            let (za, zb) = (((z0 - 1.0) / 16.0).floor() as i32, ((z1 + 1.0) / 16.0).floor() as i32);
+            for z in za..=zb {
+                for y in ya..=yb {
+                    for x in xa..=xb {
+                        if seen.insert([x, y, z]) {
+                            out.push([x, y, z]);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Return cached per-rule maximum voxel dimensions for coarse LOD filtering.
@@ -4022,4 +4103,16 @@ fn cover_scale(dims: [usize; 3], base: &[u8], fixed: &[u8], r: f64, want: [f64; 
         }
     }
     hi
+}
+
+/// Matter of instance `inst` (its variant `v`) at the centre of level-0 cell `(x, y, z)` of the terrain (voxels), 0 outside it
+/// (`instanceCell`).
+pub fn instance_cell(v: &SparseVolume, inst: &RegionInstance, x: i32, y: i32, z: i32) -> u8 {
+    let d = v.dims;
+    let dx = x as f64 + 0.5 - inst.p[0];
+    let dz = z as f64 + 0.5 - inst.p[2];
+    let vx = (inst.cos * dx - inst.sin * dz).floor() as i32;
+    let vy = (y as f64 + 0.5 - inst.p[1]).floor() as i32;
+    let vz = (inst.sin * dx + inst.cos * dz).floor() as i32;
+    if vx < 0 || vy < 0 || vz < 0 || vx >= d.x || vy >= d.y || vz >= d.z { 0 } else { v.get(vx, vy, vz) }
 }

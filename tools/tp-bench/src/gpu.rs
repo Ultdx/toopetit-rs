@@ -357,6 +357,8 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut snap_idx = 0usize;
 
         let mut walk_centre: Option<glam::DVec3> = None;
+        // (the scattered objects drawn as objects once changed, and their revisions sent: `sync_scattered`)
+        let mut scattered_synced: rustc_hash::FxHashMap<tp_physics::ObjectId, u64> = Default::default();
         for f in 0..frames {
             if aa_cycle {
                 use tp_render::post::AaMode;
@@ -395,6 +397,7 @@ pub fn run(args: &[String]) -> ExitCode {
             if let Some(ref mut w) = world {
                 w.step(FIXED_DT);
                 sync_water(&ctx, &mut renderer, w, &mut splashes, &cam, width as f64 / height as f64, false);
+                sync_scattered(&mut renderer, w, cam.eye, &mut scattered_synced);
                 let edits = w.take_terrain_edits();
                 if !edits.is_empty() {
                     for (k, g) in w.ground_over(&edits, tp_render::blades::GRASS_CELL) {
@@ -589,6 +592,42 @@ pub fn run(args: &[String]) -> ExitCode {
     } else {
         eprintln!("\nGPU BENCHMARK FAILED ({failures} scene errors).");
         ExitCode::FAILURE
+    }
+}
+
+/// The world's scattered objects that changed, as the app draws them (`sync_world_to_renderer`): at its first change one is taken
+/// out of the terrain's tree (`TreeLod.unstamp`) and drawn as an object; its bricks made again a few milliseconds a frame. The
+/// scene's own objects are left to the renderer's copy, as before.
+pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, eye: [f64; 3], synced: &mut rustc_hash::FxHashMap<tp_physics::ObjectId, u64>) {
+    for (oid, obj) in &world.objects {
+        let Some(s) = obj.scatter else { continue };
+        if s.intact(obj) {
+            continue;
+        }
+        if !renderer.tree_lod.unstamped(&obj.name) {
+            let ((p, q), d) = (s.stamped_at, obj.volume.dims);
+            let o = tp_render::unstamp::ScatteredObject {
+                id: &obj.name,
+                rule: s.rule,
+                seed: s.seed,
+                column: s.column,
+                position: p.to_array(),
+                rotation: [q.x, q.y, q.z, q.w],
+                dims: [d.x, d.y, d.z],
+            };
+            renderer.tree_lod.unstamp(&o, Some(eye));
+        }
+        let (pos, rot) = (obj.position.to_array(), [obj.rotation.x, obj.rotation.y, obj.rotation.z, obj.rotation.w]);
+        if synced.get(&oid) != Some(&obj.revision) {
+            renderer.upsert_object_volume(obj.name.clone(), (*obj.volume).clone(), pos, rot, None);
+            synced.insert(oid, obj.revision);
+        } else if !matches!(obj.mode, tp_world::Mode::Static) {
+            renderer.sync_object_pose(&obj.name, pos, rot);
+        }
+    }
+    if renderer.tree_lod.unstamps_waiting() > 0 {
+        let terrain = &world.terrain;
+        renderer.tree_lod.pump_unstamps(3.0, &|x, y, z| terrain.terrain_cell(x, y, z));
     }
 }
 

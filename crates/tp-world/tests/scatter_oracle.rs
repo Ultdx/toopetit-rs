@@ -63,9 +63,7 @@ fn scattered_objects_are_made_as_in_the_oracle() {
             let got: Vec<(u32, String)> = keys.iter().map(|&k| (k, fnv(&v.brick_data(tp_voxel::BrickKey(k))[..]))).collect();
             let bricks: Vec<(u32, String)> =
                 o["bricks"].as_array().unwrap().iter().map(|b| (b[0].as_u64().unwrap() as u32, b[1].as_str().unwrap().to_string())).collect();
-            // (one known difference: the bush of `e-thicket-01`, the archetype tree generator's stems and bend (phase 42.5), 568 bricks
-            // against the oracle's 565: in What Remains; any other is a fault)
-            if got != bricks && !name.starts_with("terrain:thicket:") {
+            if got != bricks {
                 differ.push(format!("{name} (rule {}): {} bricks against {}", mark.rule, got.len(), bricks.len()));
             }
         }

@@ -75,10 +75,7 @@ impl Xorshift32 {
 /// 2D integer lattice hash in `[0, 1)`, bit-exact with `procedural.ts:valueNoise` / `structureHash`.
 #[inline]
 pub fn hash2_f64(x: i32, z: i32, seed: i32) -> f64 {
-    let mut h = x
-        .wrapping_mul(374_761_393)
-        .wrapping_add(z.wrapping_mul(668_265_263))
-        .wrapping_add(seed.wrapping_mul(2_147_483_647));
+    let mut h = crate::js::js_lattice_mix2(x, z, seed);
     h = (h ^ ((h as u32) >> 13) as i32).wrapping_mul(1_274_126_177);
     let u = (h as u32) ^ ((h as u32) >> 16);
     (u as f64) / 4_294_967_296.0
@@ -87,11 +84,7 @@ pub fn hash2_f64(x: i32, z: i32, seed: i32) -> f64 {
 /// 3D integer lattice hash in `[0, 1)`, bit-exact with `procedural.ts:valueNoise3`.
 #[inline]
 pub fn hash3_f64(x: i32, y: i32, z: i32, seed: i32) -> f64 {
-    let mut h = x
-        .wrapping_mul(374_761_393)
-        .wrapping_add(y.wrapping_mul(1_442_695_041))
-        .wrapping_add(z.wrapping_mul(668_265_263))
-        .wrapping_add(seed.wrapping_mul(2_147_483_647));
+    let mut h = crate::js::js_lattice_mix(x, y, z, seed);
     h = (h ^ ((h as u32) >> 13) as i32).wrapping_mul(1_274_126_177);
     let u = (h as u32) ^ ((h as u32) >> 16);
     (u as f64) / 4_294_967_296.0

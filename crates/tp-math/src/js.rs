@@ -192,3 +192,112 @@ mod tests {
         assert_eq!(js_sin(1e-300), 1e-300);
     }
 }
+
+/// JavaScript's `ToInt32` (`v | 0`): `v` truncated toward zero, modulo 2³², as a signed 32-bit integer (0 for NaN and the
+/// infinities).
+#[inline]
+pub fn js_to_int32(v: f64) -> i32 {
+    // (under 2⁶³ a truncation to 64 bits keeps the low 32 exactly: one instruction; `rem_euclid` is a library `fmod`, 2.5 times
+    // the terrain's CPU generation when the noise came here at every lattice point)
+    if v.abs() < 9.2e18 {
+        return (v as i64) as i32;
+    }
+    if !v.is_finite() {
+        return 0;
+    }
+    (v.trunc().rem_euclid(4_294_967_296.0) as u32) as i32
+}
+
+/// The oracle's lattice hashes' first line, `(x * 374761393 + y * 1442695041 + z * 668265263 + seed * 2147483647) | 0`
+/// (`procedural.ts`: `valueNoise3`, `valueNoise`, `structureHash`), summed in doubles as JavaScript does: past 2⁵³ the sum is
+/// rounded before `| 0` (a variant's seed, ~10⁹, times 2³¹ − 1), which 32-bit wrapping arithmetic is not (a tree's crown lumps
+/// came out elsewhere). For |seed| under ~4·10⁶ and small coordinates both are the same.
+#[inline(always)]
+pub fn js_lattice_mix(x: i32, y: i32, z: i32, seed: i32) -> i32 {
+    // (coordinates under 2²⁰ and a seed under 2²¹: every product and partial sum under 2⁵³, the double sum exact, so 32-bit
+    // wrapping gives its `| 0`; the terrain's noise reads this at every lattice point)
+    if small(x, 20) && small(y, 20) && small(z, 20) && small(seed, 21) {
+        return x
+            .wrapping_mul(374_761_393)
+            .wrapping_add(y.wrapping_mul(1_442_695_041))
+            .wrapping_add(z.wrapping_mul(668_265_263))
+            .wrapping_add(seed.wrapping_mul(2_147_483_647));
+    }
+    mix_in_doubles(x, y, z, seed)
+}
+
+/// [`js_lattice_mix`] of the oracle's 2D hashes, `(x * 374761393 + z * 668265263 + seed * 2147483647) | 0`.
+#[inline(always)]
+pub fn js_lattice_mix2(x: i32, z: i32, seed: i32) -> i32 {
+    if small(x, 20) && small(z, 20) && small(seed, 21) {
+        return x.wrapping_mul(374_761_393).wrapping_add(z.wrapping_mul(668_265_263)).wrapping_add(seed.wrapping_mul(2_147_483_647));
+    }
+    mix2_in_doubles(x, z, seed)
+}
+
+/// [`js_lattice_mix`]'s sum in doubles, out of the hot path (a variant's seed: its crown's lumps while it is built; the terrain's
+/// noise never comes here, and inlined the whole function cost its CPU generation up to 19 %).
+#[cold]
+#[inline(never)]
+fn mix_in_doubles(x: i32, y: i32, z: i32, seed: i32) -> i32 {
+    js_to_int32(x as f64 * 374_761_393.0 + y as f64 * 1_442_695_041.0 + z as f64 * 668_265_263.0 + seed as f64 * 2_147_483_647.0)
+}
+
+#[cold]
+#[inline(never)]
+fn mix2_in_doubles(x: i32, z: i32, seed: i32) -> i32 {
+    js_to_int32(x as f64 * 374_761_393.0 + z as f64 * 668_265_263.0 + seed as f64 * 2_147_483_647.0)
+}
+
+/// −2^bits ≤ v < 2^bits (the bounds above hold for both ends).
+#[inline]
+fn small(v: i32, bits: u32) -> bool {
+    (v as u32).wrapping_add(1 << bits) < (2 << bits)
+}
+
+#[cfg(test)]
+mod lattice_tests {
+    use super::*;
+
+    fn js_to_int32_slow(v: f64) -> i32 {
+        (v.trunc().rem_euclid(4_294_967_296.0) as u32) as i32
+    }
+
+    #[test]
+    fn the_lattice_mix_is_javascripts_sum_in_doubles() {
+        // (Node 22: `(3*374761393 + 4*1442695041 + 5*668265263 + 542624009*2147483647) | 0`, and so on)
+        assert_eq!(js_lattice_mix(3, 4, 5, 542_624_009), -1_043_651_584);
+        assert_eq!(js_lattice_mix2(-7, 2, -1_987_654_321), -1_446_628_864);
+        // (a small seed: the same as 32-bit wrapping arithmetic)
+        assert_eq!(js_lattice_mix(1, 2, 3, 1337), -1_177_505_017);
+        let wrapped = 1i32
+            .wrapping_mul(374_761_393)
+            .wrapping_add(2i32.wrapping_mul(1_442_695_041))
+            .wrapping_add(3i32.wrapping_mul(668_265_263))
+            .wrapping_add(1337i32.wrapping_mul(2_147_483_647));
+        assert_eq!(wrapped, -1_177_505_017);
+        assert_eq!(js_to_int32(f64::NAN), 0);
+        assert_eq!(js_to_int32(-1.5), -1);
+        assert_eq!(js_to_int32(4_294_967_297.9), 1);
+        // (Node: past 2⁶³ the slow path, `(2**64 + 2**32) | 0` is 0; just under it both paths give `(9.1e18) | 0`)
+        assert_eq!(js_to_int32(18_446_744_078_004_518_912.0), 0);
+        assert_eq!(js_to_int32(9.1e18), 1_074_659_328);
+        assert_eq!(js_to_int32(-9.1e18), -1_074_659_328);
+        assert_eq!(js_to_int32(9.1e18), js_to_int32_slow(9.1e18));
+        // (both sides of the wrapping path's bounds: the same as the doubles')
+        let dbl = |x: i32, y: i32, z: i32, s: i32| {
+            js_to_int32(x as f64 * 374_761_393.0 + y as f64 * 1_442_695_041.0 + z as f64 * 668_265_263.0 + s as f64 * 2_147_483_647.0)
+        };
+        for &(x, y, z, s) in &[
+            ((1 << 20) - 1, -(1 << 20) + 1, (1 << 20) - 1, (1 << 21) - 1),
+            (-(1 << 20) + 1, (1 << 20) - 1, -(1 << 20) + 1, -(1 << 21) + 1),
+            (1 << 20, 3, 5, 7),
+            (3, 5, 7, 1 << 21),
+            (123_456, -98_765, 4_321, 1_337),
+        ] {
+            assert_eq!(js_lattice_mix(x, y, z, s), dbl(x, y, z, s), "{x} {y} {z} {s}");
+        }
+        assert_eq!(js_lattice_mix(-(1 << 20), -(1 << 20), -(1 << 20), -(1 << 21)), dbl(-(1 << 20), -(1 << 20), -(1 << 20), -(1 << 21)));
+        assert!(small(-(1 << 20), 20) && !small(-(1 << 20) - 1, 20) && small((1 << 20) - 1, 20) && !small(1 << 20, 20));
+    }
+}

@@ -18,7 +18,7 @@ pub use geom::{
     Aabb, AabbF32, CellGrid, hypot2, hypot3, ray_box, ray_box_f32, segment_to_square,
     segment_within, transformed_bounds, transformed_bounds_f32, yaw_dquat, yaw_quat,
 };
-pub use js::{js_cos, js_sin};
+pub use js::{js_cos, js_lattice_mix, js_lattice_mix2, js_sin, js_to_int32};
 pub use noise::{
     GRADIENT_SLOPE, GradientNoise3, NOISE_BOUND, ValueNoise2, ValueNoise3, smoothstep,
     smoothstep_f32,

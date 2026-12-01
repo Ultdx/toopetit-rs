@@ -29,6 +29,7 @@ pub mod terrain_edits;
 pub mod terrain_gen;
 pub mod timer;
 pub mod tree_lod;
+pub mod unstamp;
 pub mod water;
 pub mod weather_frame;
 

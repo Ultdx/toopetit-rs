@@ -367,6 +367,24 @@ impl TerrainStream {
         out
     }
 
+    /// The loaded columns' matter at voxel `(x, y, z)` of the terrain's frame (from its origin), None where no column is loaded
+    /// (`TreeLod.unstamp`'s `truth`): above a column's pile air, under it the column's deep matter (`fill`).
+    pub fn terrain_cell(&self, x: i32, y: i32, z: i32) -> Option<u8> {
+        let (cx, cz) = (x.div_euclid(COL_SIDE), z.div_euclid(COL_SIDE));
+        let col = self.columns.get(&(cx, cz))?;
+        let (lx, lz, ly) = (x - cx * COL_SIDE, z - cz * COL_SIDE, y - col.y_min_cm);
+        if ly >= col.volume.dims.y {
+            return Some(0);
+        }
+        if ly < 0 {
+            return Some(col.under.map(|u| u.1).filter(|&m| m != 0).unwrap_or_else(|| match col.volume.get(lx, 0, lz) {
+                0 => 1,
+                m => m,
+            }));
+        }
+        Some(col.volume.get(lx, ly, lz))
+    }
+
     pub fn col_coords(&self, wx: f64, wz: f64) -> (i32, i32) {
         (
             ((wx - self.origin.x) / COL_SIZE_M).floor() as i32,

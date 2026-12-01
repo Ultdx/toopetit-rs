@@ -963,10 +963,7 @@ impl ValueNoise2 {
 
     #[inline]
     fn hash(&self, x: i32, z: i32) -> f64 {
-        let mut h = x
-            .wrapping_mul(374_761_393)
-            .wrapping_add(z.wrapping_mul(668_265_263))
-            .wrapping_add(self.seed.wrapping_mul(2_147_483_647));
+        let mut h = tp_math::js_lattice_mix2(x, z, self.seed);
         h = (h ^ ((h as u32) >> 13) as i32).wrapping_mul(1_274_126_177);
         ((h ^ ((h as u32) >> 16) as i32) as u32) as f64 / 4_294_967_296.0
     }
@@ -1015,11 +1012,7 @@ impl ValueNoise3 {
 
     #[inline]
     fn hash(&self, x: i32, y: i32, z: i32) -> f64 {
-        let mut h = x
-            .wrapping_mul(374_761_393)
-            .wrapping_add(y.wrapping_mul(1_442_695_041))
-            .wrapping_add(z.wrapping_mul(668_265_263))
-            .wrapping_add(self.seed.wrapping_mul(2_147_483_647));
+        let mut h = tp_math::js_lattice_mix(x, y, z, self.seed);
         h = (h ^ ((h as u32) >> 13) as i32).wrapping_mul(1_274_126_177);
         ((h ^ ((h as u32) >> 16) as i32) as u32) as f64 / 4_294_967_296.0
     }
@@ -4328,10 +4321,7 @@ pub struct PyramidParams {
 
 #[inline]
 fn structure_hash(x: i32, z: i32, seed: i32) -> f64 {
-    let mut h = x
-        .wrapping_mul(374_761_393)
-        .wrapping_add(z.wrapping_mul(668_265_263))
-        .wrapping_add(seed.wrapping_mul(2_147_483_647));
+    let mut h = tp_math::js_lattice_mix2(x, z, seed);
     h = (h ^ ((h as u32) >> 13) as i32).wrapping_mul(1_274_126_177);
     ((h ^ ((h as u32) >> 16) as i32) as u32) as f64 / 4_294_967_296.0
 }

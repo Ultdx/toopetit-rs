@@ -111,8 +111,10 @@ blades, lightning, the wakes and hulls, outlines and painting)
 
 **World simulation**
 - **Scattered objects are world objects since Session 13** (made and dropped with their columns, resting on the terrain, the oracle's
-  ids, poses and bricks). Left: an edited one drawn as an object and unstamped from the terrain's tree (`TreeLod.unstamp`), decor's
-  rules, felling (`abattage`), the archetype tree generator's bush `e-thicket-01` (3 bricks of 565 from the oracle's).
+  ids, poses and bricks); ~~an edited one drawn as an object and unstamped from the terrain's tree~~ **since Session 13, Suite 2**
+  (`TreeLod.unstamp`, on the CPU); ~~the bush of `e-thicket-01`~~ (the lattice hash, fixed in Suite 2: every tree's crown).
+  Left: a cut one split into what stands and what falls (its crown stays in the air), felling (`abattage`), decor's rules, the
+  oracle's wait for the object's own tree before taking it out (`unstampWhole`).
 - **Regional objects built whole at load** (no lazy `RegionalVolume`): `big-city` ~95 s, `test-castle` 25.8 s; their fracture
   read by workers not ported.
 - **Model actors**: `actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face), seats and
@@ -1097,3 +1099,38 @@ released ones, a heavy one's wait for its boxes before it falls, decor's rules (
 With Session 14's fixes merged under it (`main` fast-forwarded to `8298cdf` at Yohan's request in that session): `cargo test
 --workspace --release` 112/112; gates PASS (`load` half 25.1×, full 19.1×, p99 1.0 and 1.3 ms; `collapse` p99 3.9 ms; `crash`,
 `water`, `gen-parity`, GPU and `test-forest` on it).
+
+### Session 13, Suite 2 — 30/11/2026 : A Changed Scattered Object Drawn as an Object; Every Tree's Crown as the Oracle's
+
+**A scattered object taken out of the terrain's render tree (`TreeLod.unstamp`):** `tp-render/src/unstamp.rs`. At its first change (a
+dig, a blast, its ground gone) `tp-app` adds its id to the renderer's generator's `unstamped` (no node made after stamps it again),
+and queues the level-0 bricks its variant's occupied bricks can reach (`ChunkJob.instanceBricks`, now `instance_bricks`), the nearest
+the eye first; each is made again without it, 3 ms a frame (`pump_unstamps`, the oracle's GPU generator here the CPU's
+`generate_node`), merged with an edit already stored there (its cells to what the world's column holds, `TerrainStream::terrain_cell`),
+and goes to the tree as an edit: stored, written, reduced into every ancestor (the coarse nodes lose it too). The object is then
+drawn as an object (it was already). `instance_of` (the oracle's `instanceOf`, from the pose it was stamped at), `instance_cell`.
+Golden `tools/oracle/dump_unstamp.mjs` (`dunes` and `test-river`, the largest instance of each rule around the spawn: 13 objects,
+trees, rocks, cacti, a sandstone, bushes, ferns, grass, flowers, a mushroom): **the same instance records, the same bricks reached,
+every brick the same before and after it is taken out**. The scene crate's instance ids were `scatter:<rule>:…`, not the oracle's
+`<terrain>:<rule or s + index>:…` the objects carry: an unstamped id would never have matched. `tp-bench gpu` draws the scattered
+objects that changed the app's way (`sync_scattered`). Seen: a dunes tree's trunk dug through at chest height, the gap shows (the
+terrain's copy gone) and one crown is drawn (`--scenes=dunes --eye=-9.56,1.5,14.5 --yaw=0 --pitch=-0.05 --sim=1 --dig=0.3
+--digs=6`). Not ported: the oracle's wait for the object's own tree to be whole for the eye before taking it out (session 67,
+`unstampWhole`): a hit tree may blink while its own tree arrives. The crown stays in the air: a cut resting object is not split
+into what stands and what falls yet (felling).
+
+**Every tree's crown was not the oracle's: the lattice hash in doubles.** The dunes tree's variant had 857 occupied bricks against
+the oracle's 874, its wood the same to the cell, its foliage 11 280 cells short: the lumps of its clusters. The oracle's lattice
+hashes (`valueNoise3`, `valueNoise`, `structureHash`) start with `(x * 374761393 + y * 1442695041 + z * 668265263 + seed *
+2147483647) | 0`, summed in doubles: with a variant's seed (~10⁹) the product passes 2⁵³ and is rounded before `| 0`. The port summed
+in 32-bit wrapping integers, the same only for small seeds (a scene's: the terrain never showed it). Now `tp_math::js_lattice_mix`
+(`js_to_int32`) in all five copies. The bush of `e-thicket-01`, put down to the archetype generator in Suite 1, was this: the
+scatter golden now holds all 57 objects' bricks, no exception. The WGSL's copies are not touched (no scene's seed passes 2²²).
+Its cost, measured: summed in doubles at every lattice point (`fmod` in `ToInt32`), the CPU terrain generation of `tp-bench
+gen-parity` took 2.5 times as long. Now 32-bit wrapping where the double sum is exact (coordinates under 2²⁰, a seed under 2²¹:
+every terrain noise call, counted, none in doubles), the doubles in a cold function (a variant's lumps while it is built). Against
+the wrapping hash in the same binary, run by run in alternation: `dunes` +4 %, `mountains` +6 %, `test-rules` +1 %,
+`test-inclusions` +7 %, `test-landscape` +10 % of the CPU terrain generation (the render tree is the GPU's; the world's columns
+and the unstamped bricks use it).
+`cargo test --workspace --release` 114/114; gates PASS (`load` half 25.6×, full 19.5×, p99 1.1 and 1.4 ms; `collapse` p99 3.7 ms;
+`crash`, `water`, `gen-parity` the same differences as before, 0/37/46/41/11 cells; GPU).

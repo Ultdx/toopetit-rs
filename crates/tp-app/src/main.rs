@@ -296,9 +296,26 @@ impl ActiveApp {
         }
 
         // 2. Sync poses and dirty/new volumes (not an intact scattered object: the terrain's render tree stamps it).
+        let eye = self.camera.eye;
         for (oid, obj) in &self.world.objects {
-            if obj.scatter.is_some_and(|s| s.intact(obj)) {
-                continue;
+            if let Some(s) = obj.scatter {
+                if s.intact(obj) {
+                    continue;
+                }
+                // (its first change: taken out of the terrain's tree and drawn as an object, `TreeLod.unstamp`)
+                if !self.renderer.tree_lod.unstamped(&obj.name) {
+                    let ((p, q), d) = (s.stamped_at, obj.volume.dims);
+                    let o = tp_render::unstamp::ScatteredObject {
+                        id: &obj.name,
+                        rule: s.rule,
+                        seed: s.seed,
+                        column: s.column,
+                        position: p.to_array(),
+                        rotation: [q.x, q.y, q.z, q.w],
+                        dims: [d.x, d.y, d.z],
+                    };
+                    self.renderer.tree_lod.unstamp(&o, Some(eye));
+                }
             }
             let pos = obj.position.to_array();
             let rot = [
@@ -498,6 +515,11 @@ impl ActiveApp {
                 self.renderer.blades.set_ground(k.0, k.1, g);
             }
             self.renderer.tree_lod.queue_terrain_edits(edits);
+        }
+        // (the scattered objects taken out of the terrain's tree: their bricks made again without them, a few ms a frame)
+        if self.renderer.tree_lod.unstamps_waiting() > 0 {
+            let terrain = &self.world.terrain;
+            self.renderer.tree_lod.pump_unstamps(3.0, &|x, y, z| terrain.terrain_cell(x, y, z));
         }
 
         let output = match self.surface.get_current_texture() {

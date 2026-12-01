@@ -171,6 +171,8 @@ pub struct TerrainRuntime {
     node_coords: FxHashMap<usize, (u8, i32, i32, i32)>,
     /// Nodes requested finer by GPU view rays (`node_id -> last asked instant`, 2.0 s TTL matching `tree-lod.ts:503`).
     ray_asked: FxHashMap<usize, Instant>,
+    /// The scattered objects being taken out of the tree (`unstamp.rs`).
+    pub(crate) unstamping: Vec<crate::unstamp::Unstamping>,
 }
 
 impl TerrainRuntime {
@@ -229,6 +231,7 @@ impl TerrainRuntime {
             slot_coords: vec![None; total_slots],
             node_coords: FxHashMap::default(),
             ray_asked: FxHashMap::default(),
+            unstamping: Vec::new(),
         })
     }
 
