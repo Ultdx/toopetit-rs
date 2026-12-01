@@ -214,12 +214,15 @@ const CUTS = [
   ['elbow-hole', 'immobile', 12, [['pivot', 10, 5]]],
   ['waist-hole', 'walker', 20, [['pivot', 3, 7]]],
   ['head-slab', 'runner', 8, [['head', [0, 3, 0, 99, 6, 99]]]],
+  // (limp first: the joint whose pivot lost its matter dropped, `checkJoints`, `dropTorn`)
+  ['limp-elbow-hole', 'immobile', 12, [['pivot', 10, 5]], [{ id: 'immobile', ragdoll: true }]],
 ];
 {
   const out = { cases: [] };
-  for (const [name, id, steps, boxes] of CUTS) {
+  for (const [name, id, steps, boxes, pre = []] of CUTS) {
     const w = world();
     for (let i = 0; i < steps; i++) step(w);
+    for (const c of pre) w.actors.command({ type: 'actor/v1', ...c });
     const a = w.actors.byId.get(id),
       before = new Set(w.objects.map((o) => o.id)),
       removed = [];
@@ -253,7 +256,7 @@ const CUTS = [
     const split = { parts: a.parts.map((o) => ({ id: o.id, dims: [...o.dims], mode: o.mode, ...cellsHash(o) })), made: made(), grains: w.granular?.grains?.length ?? null };
     step(w);
     const after = structuredClone({ ...limpState(w, a), made: made() });
-    out.cases.push({ name, actor: id, steps, removed, split, after });
+    out.cases.push({ name, actor: id, steps, before: pre, removed, split, after });
     console.log('cut:', name, removed.map((r) => `${r.part} ${r.cells}`).join(', '), '| made', split.made.map((m) => `${m.id} ${m.count}`).join(', '), '| limp', after.limp.join(','), '| joints', after.joints.map((j) => j.id).join(','), '| severed', after.severed.map((s) => s.part).join(','));
   }
   writeFileSync(dir + 'cuts.json', JSON.stringify(out));

@@ -688,6 +688,10 @@ pub struct ModelActors {
     /// Joints dropped since the world last built them (their Rapier joints to remove).
     pub dropped: Vec<crate::actor_physics::BuiltActorJoint>,
     models: FxHashMap<usize, Arc<ModelJoints>>,
+    /// Each model's glued parts (`gluedParts`, computed once per model).
+    glued: FxHashMap<usize, Arc<Vec<bool>>>,
+    /// The volume revision each limp part's body was built from (`actor_physics.rs`: built again when it moved).
+    pub body_revision: FxHashMap<ObjectId, u64>,
     next_key: u32,
 }
 
@@ -701,6 +705,8 @@ impl Default for ModelActors {
             pieces: Vec::new(),
             dropped: Vec::new(),
             models: FxHashMap::default(),
+            glued: FxHashMap::default(),
+            body_revision: FxHashMap::default(),
             next_key: 0x4000_0000,
         }
     }
@@ -948,7 +954,11 @@ impl ModelActors {
         };
         // (its parts: carried, kinematic, no body; the parts glued to each in the model never touch it; their mass the oracle's)
         let apart = a.limp_spec.self_collide == Some(false);
-        let glued = glued_parts(&data, ((RAGDOLL_GLUED[0] / data.cell + 0.5).floor() as i32).max(1));
+        let glued = Arc::clone(
+            self.glued
+                .entry(Arc::as_ptr(&data) as usize)
+                .or_insert_with(|| Arc::new(glued_parts(&data, ((RAGDOLL_GLUED[0] / data.cell + 0.5).floor() as i32).max(1)))),
+        );
         for (k, &o) in parts.iter().enumerate() {
             if let Some(x) = objects.get_mut(o) {
                 if let Some(h) = x.body.take() {

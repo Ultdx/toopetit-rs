@@ -126,7 +126,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
 - **Model actors**: ~~`actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face)~~, ~~fades
   between clips~~, ~~the far actors posed one step in four~~, ~~a model actor's ragdoll and cuts~~, ~~tools and rays do not hit
   their parts~~: **the oracle's since Session 19** (`model_actors.rs`, `actor_parts.rs`, `actor_physics.rs`; goldens
-  `dump_actors.mjs`: commands over 360 steps, the limp moment, cut parts and their pieces, picks; `stand` and `revive` too). Left:
+  `dump_actors.mjs`: commands over 360 steps, the limp moment, cut parts and their pieces, a limp actor's torn joint, picks; `stand`,
+  `revive`, `jump`, the upright pull and everything in Rapier ported but checked by the port's own tests only). Left:
   seats and `swap`, `player`, a `capsule` resized in place, `actor-spawn/v1` and `actor-remove/v1`, the hits' events, commands aimed
   at a step (`poseSeen`: `poses_at` exists, no port command carries a step), `shoot` through an animated part, the physics after
   the limp moment (Rapier 0.36's). The game's walkers stand until it moves them.
@@ -1332,11 +1333,19 @@ share divides by 0 → 1). Four files in `crates/tp-world/tests/data/actors/`, t
 - **`cuts.json`:** cells taken from an actor's parts (a slab through an upper arm, a hole about the elbow's pivot in both parts, a
   hole about the waist's, a slab through the neck), then `splitDisconnected` and a step: each part's cells (FNV-1a of its sorted
   cells), the pieces made (cells, corner, pose, velocity: an animated part's at the piece's centre, mass), then the limbs severed,
-  the parts limp, the joints, the stump joint between the arm's fallen piece and the forearm. **All the same.**
+  the parts limp, the joints, the stump joint between the arm's fallen piece and the forearm; and a limp actor's elbow holed
+  (`checkJoints`, `dropTorn`: its joint dropped, nothing told as severed). **All the same.**
 - **`picks.json`:** 99 rays toward each part from three sides (`pick`, the parts only): the part hit, its distance, point, cell.
   **All the same.**
 - `local/actors-erika.json` (git-ignored, Mixamo's): Erika's four actors in test-mixamo, 120 steps (an aim on her namespaced spine,
   fades, a clip played once, a heading), her forearm severed, a ragdoll. Test `erikas_actors_as_the_oracles`, skipped without her.
+
+**What the goldens reach, and what only the port's tests check:** compared with the oracle are the commands and the poses (fades,
+`then`, far actors, aim, move, path), the instant of going limp (parts, velocities, masses, joints' specs and rest poses, tone and
+targets as told, `follow`'s targets over three steps), cuts (pieces, severed limbs, stump, torn joints) and picks. Checked by the
+port's own tests only (`model_actor_tools.rs`), the oracle's world without physics having none of them: `jump` (a walking body),
+`stand` and `revive`, everything in Rapier (bodies, joints, stops, tone, the upright pull, the targets driven), a dig or a blast through
+the world's own commands.
 
 **Ported (`model_actors.rs`, `actor_parts.rs`, `actor_physics.rs`):**
 - **`actor/v1`** (`Command::ModelActor`, the oracle's JSON as written: absent, null and given mean three things), in `command`'s
@@ -1359,7 +1368,8 @@ share divides by 0 → 1). Four files in `crates/tp-world/tests/data/actors/`, t
   mass, `ACTOR_SIDE` contact points), its contacts with its parent, sisters and glued parts off (the filter's actor fields); each
   joint built once both bodies exist (Rapier 0.36's frames give its zero: the rest pose aligned, or where both were when made; a
   hinge a revolute joint about its axis), its stops Rapier's, its tone Rapier's acceleration-based motors (off while a target is
-  driven), the half-turn guard on six stops; the targets and the upright pulls driven by `joint_drive.rs` before the step.
+  driven), the half-turn guard on six stops; the targets and the upright pulls driven by `joint_drive.rs` before the step. A limp
+  part carved or cut gets a body of its new volume (its joints built again on it); one fallen under the world (`kill_y`) none.
 - **Cut parts (`actor_parts.rs`):** the pieces beside the cells taken, explored whole; the one nearest the part's bone's head
   stays, the others fall (dust under 4 cells, rubble up to 64, else a body with the part's velocity at its centre, `makeFragment`),
   kept as `PartPiece`s for `stump`. It runs before the resting objects' pass, which takes every object's removed cells.
@@ -1370,7 +1380,8 @@ share divides by 0 → 1). Four files in `crates/tp-world/tests/data/actors/`, t
 - **The world's own paths** (`model_actor_tools.rs`): a standing actor jumps 1.06 m and lands; a ragdoll lies on the floor after
   4 s, its 10 joints built, its parts within 1.25 m of its hips, then stands up where it lay and walks its clip; a cut actor revived
   whole; the world's ray meets an animated elbow, a dig there severs the forearm, which falls to the floor; a blast at a chest
-  carves 27 543 cells and severs both arms and the head.
+  carves 27 543 cells and severs both arms and the head; a ragdoll thrown off the floor is not made again under the world; a limp
+  part carved gets a body of its new volume.
 - **Seen:** `tp-bench gpu --scenes=test-models --sim=4 --actor-at=1.5 --actor=[{"id":"runner","ragdoll":true,...}]`: the walker
   mid-stride by the statue, the idle actor behind, the runner lying on the floor (`docs/reports/2026-12-01-model-actors-walker-ragdoll.webp`).
 
@@ -1385,8 +1396,13 @@ share divides by 0 → 1). Four files in `crates/tp-world/tests/data/actors/`, t
 - **The page:** `show`, `rootAt`, `drawAt` (the renderer reads the parts' poses each frame); a cut part's new volume and its pieces
   are not uploaded by `tp-bench gpu` (`tp-app`'s path for new objects not checked with them).
 - **`shoot`:** the port's is a projectile body, which passes through an animated part (no collider), not the oracle's hit `damage`.
+- **Drawn at 15 Hz past 24 m:** an actor far from the focus has its parts posed one step in four (the oracle's worker); without the
+  page's `show` (posing each frame from the actor's state), the renderer reads those poses: such an actor moves 15 times a second on
+  screen. Faithful to the worker, new on screen.
+- **Exactness:** the yaws within 1.1e-13 of the oracle's (the walk golden's too): most likely `atan2`, the platform's, not V8's
+  fdlibm (no `js_atan2` in `tp_math`); the drives' spins within 4e-15 (the same `atan2`). The goldens' bound is 1e-12.
 
-**Verification Gate:** `cargo test --workspace --release` **131/131** (Erika's golden run: her files are on this computer),
+**Verification Gate:** `cargo test --workspace --release` **133/133** (Erika's golden run: her files are on this computer),
 `cargo check --workspace --all-targets` 0 warnings, `wasm32` check of `tp-math`, `tp-voxel`, `tp-scene`, `tp-physics` and `tp-world`
 clean; `tp-bench load`, `collapse`, `crash`, `water` PASS, `gen-parity` PASS (5/5), `gpu --scenes=caves,test-landscape --frames=16`
 PASS (other sessions compiled at the same time: no timing read). Not checked in the `tp-app` window: the actor tool on a model

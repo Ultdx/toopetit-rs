@@ -160,3 +160,42 @@ fn a_blast_on_an_actor_carves_its_parts_and_it_goes_limp() {
     assert!(after < before, "its parts carved");
     assert!(!a.severed.is_empty(), "a joint cut");
 }
+
+#[test]
+fn a_ragdoll_thrown_off_the_floor_is_not_made_again_under_the_world() {
+    let Some(mut w) = world() else { return };
+    w.step(FIXED_DT);
+    // (test-models' slab ends at z = -5: the idle actor at z = -2.5 thrown over its edge)
+    act(&mut w, json!({ "id": "immobile", "ragdoll": true, "impulse": [0, 40, -900] }));
+    for _ in 0..300 {
+        w.step(FIXED_DT);
+    }
+    let a = actor(&w, "immobile");
+    let fallen = a.parts.iter().filter(|&&o| w.objects[o].body.is_none()).count();
+    let bodies = w.physics.bodies.len();
+    for _ in 0..30 {
+        w.step(FIXED_DT);
+    }
+    eprintln!("{fallen} of 11 parts without a body under the world (kill_y {:.2}), {bodies} bodies then {}", w.kill_y, w.physics.bodies.len());
+    assert_eq!(fallen, 11, "every part fell under the world");
+    assert_eq!(w.physics.bodies.len(), bodies, "none made again");
+}
+
+#[test]
+fn a_limp_part_carved_gets_its_new_volume_in_the_physics() {
+    let Some(mut w) = world() else { return };
+    w.step(FIXED_DT);
+    act(&mut w, json!({ "id": "immobile", "ragdoll": true }));
+    w.step(FIXED_DT);
+    let k = actor(&w, "immobile").part_index("spine1").unwrap();
+    let oid = actor(&w, "immobile").parts[k];
+    let h0 = w.objects[oid].body.expect("a body once limp");
+    let cells: Vec<glam::IVec3> = (0..50).flat_map(|x| (20..43).flat_map(move |y| (0..30).map(move |z| glam::IVec3::new(x, y, z)))).collect();
+    assert!(w.take_cells(oid, &cells) > 1000);
+    w.step(FIXED_DT);
+    let h1 = w.objects[oid].body.expect("a body still");
+    assert_ne!(h0, h1, "its body made again from its new volume");
+    let joints = w.model_actors.joints.iter().filter(|j| (j.a == oid || j.b == oid) && j.built.is_some_and(|b| b.h1 == h1 || b.h2 == h1)).count();
+    eprintln!("spine1 carved: body {h0:?} -> {h1:?}, {joints} joints on the new body");
+    assert!(joints >= 1, "its joints built again on it");
+}

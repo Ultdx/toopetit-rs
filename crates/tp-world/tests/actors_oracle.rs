@@ -44,7 +44,7 @@ impl Worst {
             Some(k) => k.1 = k.1.max(d),
             None => self.kinds.push((kind.to_string(), d)),
         }
-        if d > 1e-9 && self.first.is_none() {
+        if d > 1e-12 && self.first.is_none() {
             self.first = Some(format!("{at} {kind}: port {port} oracle {o}"));
         }
     }
@@ -329,6 +329,11 @@ fn an_actors_cut_parts_as_the_oracles() {
         let mut w = world(&s);
         for _ in 0..case["steps"].as_u64().unwrap() {
             w.step(FIXED_DT);
+        }
+        for c in case["before"].as_array().into_iter().flatten() {
+            let mut c = c.clone();
+            c["type"] = Value::from("actor/v1");
+            w.apply_command(Command::ModelActor(c));
         }
         let ai = w.model_actors.index_of(case["actor"].as_str().unwrap()).unwrap();
         let before: std::collections::HashSet<_> = w.objects.keys().collect();

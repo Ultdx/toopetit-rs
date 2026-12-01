@@ -53,18 +53,34 @@ impl VoxelWorld {
         self.drive_actor_joints(dt);
     }
 
-    /// Each limp part without a body given one (`rebuildAssemblies`): dynamic, its damping, its velocity at its centre of mass.
+    /// Each limp part without a body given one (`rebuildAssemblies`): dynamic, its damping, its velocity at its centre of mass; one
+    /// whose volume changed since (cut, carved) made again with it (its joints built again on its new body). None for a part that fell
+    /// under the world (`kill_y`: its body taken away for good).
     fn make_limp_bodies(&mut self) {
         let palette = std::sync::Arc::clone(&self.palette);
         let mass_fn = |m: u8| palette.material(m).map_or(0.0, |mat| mat.density) * 1e-6;
         let mut todo = Vec::new();
+        let mut stale = Vec::new();
         for a in &self.model_actors.list {
             let damping = [a.limp_spec.linear_damping.unwrap_or(RAGDOLL_DAMPING[0]), a.limp_spec.angular_damping.unwrap_or(RAGDOLL_DAMPING[1])];
             for (k, &o) in a.parts.iter().enumerate() {
-                if a.limp[k] && self.objects.get(o).is_some_and(|x| x.mode == Mode::Rigid && x.body.is_none() && x.volume.solid_count > 0) {
-                    todo.push((o, damping));
+                let Some(x) = self.objects.get(o) else { continue };
+                if !a.limp[k] || x.mode != Mode::Rigid || x.volume.solid_count == 0 || x.world_aabb().1.y < self.kill_y {
+                    continue;
                 }
+                if let Some(h) = x.body {
+                    if self.model_actors.body_revision.get(&o).is_some_and(|&r| r != x.revision) {
+                        stale.push((o, h));
+                        todo.push((o, damping));
+                    }
+                    continue;
+                }
+                todo.push((o, damping));
             }
+        }
+        for (o, h) in stale {
+            self.physics.remove_body(h);
+            self.objects[o].body = None;
         }
         for (oid, damping) in todo {
             let o = &self.objects[oid];
@@ -84,6 +100,7 @@ impl VoxelWorld {
                 rb.set_linvel(Vector::new(lv.x as f32, lv.y as f32, lv.z as f32), true);
             }
             self.objects[oid].body = Some(h);
+            self.model_actors.body_revision.insert(oid, rev);
         }
     }
 
