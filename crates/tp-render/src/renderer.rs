@@ -778,6 +778,7 @@ impl VoxelRenderer {
             desc.prefabs.clone(),
             self.palette.clone(),
             tp_scene::scatter_exclusions(&built),
+            tp_scene::terrain_carves(&built),
         )?;
 
         mark("terrain tree reset");
@@ -2407,6 +2408,32 @@ mod tests {
         renderer.sync_weather(&world);
         assert!(renderer.weather.is_none());
         assert_eq!(renderer.params.clouds, GpuParams::default().clouds);
+    }
+
+    /// An object placed with `replace` empties the terrain under its hull in the renderer's tree too (the oracle's `treeCarves`,
+    /// `GpuNodePool.prepare`): inside the dunes' cabin, 60 cm over its floor, the tree's leaf is not the dune's sand.
+    #[test]
+    fn the_dunes_cabin_is_carved_out_of_the_terrains_tree() {
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        if !oracle_scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let target = OffscreenTarget::new(&ctx.device, 320, 180);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let loaded = load_scene("dunes", &FsAssetSource::new(&oracle_scenes)).expect("load scene");
+        let built = tp_scene::build_scene_objects(&loaded).expect("objects");
+        let cabin = built.iter().find(|o| o.id == "cabin").expect("the cabin");
+        let inside = DVec3::from_array(cabin.position)
+            + cabin.rotation * DVec3::new(cabin.dims[0] as f64 * 0.005, 0.6, cabin.dims[2] as f64 * 0.005);
+        let mut cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        cam.eye = (inside + DVec3::new(0.0, 0.6, 0.0)).to_array();
+        cam.pitch = -1.25;
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 32).expect("warm_up");
+        let leaf = renderer.tree_lod.leaf_at(inside.to_array()).expect("a leaf there");
+        let sand = renderer.palette.material_index("sand").unwrap_or(0) as i32;
+        println!("the leaf 60 cm over the cabin's floor: level {}, kind {} (sand {sand})", leaf.0, leaf.2);
+        assert!(leaf.2 <= 0, "the terrain's matter fills the cabin: a uniform leaf of {} at level {}", leaf.2, leaf.0);
     }
 
     #[test]

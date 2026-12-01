@@ -21,7 +21,7 @@ use crate::context::GpuContext;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::terrain_gen::{
-    GpuNodeInstance, GpuTerrainGen, NODE_NORMAL_BYTES,
+    GpuNodeCarve, GpuNodeInstance, GpuTerrainGen, NODE_NORMAL_BYTES,
 };
 
 /// Hashed readback table size for nodes requested finer by view rays (`TREE_ASKED` in WGSL).
@@ -65,6 +65,12 @@ impl WarmFrustum {
             sec_y: (1.0 + fov_y * fov_y).sqrt(),
         }
     }
+}
+
+/// The carves of a batch as the generator reads them (`force`: the node unknown, generated).
+#[allow(clippy::type_complexity)]
+fn carve_refs(c: &Option<Vec<Option<([i32; 256], [i32; 256])>>>) -> Option<Vec<Option<GpuNodeCarve<'_>>>> {
+    c.as_ref().map(|v| v.iter().map(|o| o.as_ref().map(|(lo, hi)| GpuNodeCarve { lo, hi, force: true })).collect())
 }
 
 /// A walk of the tree under way (`tree-lod.ts:startWalk`): the eye, forward and thresholds it began with, its stack (node, stamp,
@@ -163,6 +169,8 @@ fn compute_volume_brick_normals(vol: &SparseVolume) -> FxHashMap<u32, [u8; NORMA
 pub struct TerrainRuntime {
     /// The last batch's scatter instances by part (ms): regions placed, instances found, variants built, near pages loaded.
     pub inst_parts: [f64; 4],
+    /// The `replace` placements' ranges of each level's 64 × 64 cells (`ChunkJob.treeCarves`' cache): 4,096 at most.
+    carve_cache: FxHashMap<(u8, i32, i32), Option<tp_scene::scatter::CarveRanges>>,
     pub spec: TerrainSpec,
     pub origin: [f64; 3],
     pub smooth: bool,
@@ -202,6 +210,7 @@ impl TerrainRuntime {
         prefabs: FxHashMap<String, Prefab>,
         palette: Palette,
         exclusions: Vec<[f64; 4]>,
+        carves: Vec<tp_scene::scatter::Carve>,
     ) -> Result<Self, RenderError> {
         let origin = spec.origin;
         let smooth = spec.smooth.unwrap_or(true);
@@ -219,6 +228,8 @@ impl TerrainRuntime {
         let mut job = TerrainChunkJob::new(spec.clone(), seed, prefabs, palette);
         // (the scene objects' footprints, kept clear of its scattered objects as the world's are: `TerrainField.exclude`)
         job.exclusions = exclusions;
+        // (the objects placed with `replace`: the terrain under their hulls cleared, its nodes there unknown and carved on the GPU)
+        job.carves = carves;
         let _ = job.warm_probe();
         let (far_bands, max_scatter_tall, max_scatter_sink) = job.scatter_far_bands(7);
         gpu_gen.set_far_bands(&far_bands);
@@ -231,6 +242,7 @@ impl TerrainRuntime {
         let total_slots = (slots[0] * slots[1] * slots[2]) as usize;
         Ok(Self {
             inst_parts: [0.0; 4],
+            carve_cache: FxHashMap::default(),
             spec,
             origin,
             smooth,
@@ -539,6 +551,48 @@ impl TerrainRuntime {
     /// Collect scatter instances for an entire batch of nodes `(k, bx, by, bz)`, pre-building any
     /// missing scatter variants in parallel across CPU threads and incrementally paging near
     /// variants into the persistent `statics_buf` with strict batch pinning.
+    /// Each node's carve (`GpuNodePool.prepare`): the ranges `[lo, hi)` (cells of its level from the terrain's origin) of its 16 × 16
+    /// columns where a `replace` placement's hull crosses it (the cabin's floor kept free of sand), none elsewhere; `None` without
+    /// placements.
+    #[allow(clippy::type_complexity)]
+    fn node_carves(&mut self, nodes: &[(u8, i32, i32, i32)]) -> Option<Vec<Option<([i32; 256], [i32; 256])>>> {
+        if self.job.carves.is_empty() {
+            return None;
+        }
+        let (carves, origin) = (&self.job.carves, self.spec.origin);
+        let mut out = Vec::with_capacity(nodes.len());
+        for &(k, bx, by, bz) in nodes {
+            let (cx, cz) = (bx.div_euclid(4), bz.div_euclid(4));
+            if self.carve_cache.len() > 4096 {
+                self.carve_cache.clear();
+            }
+            let c = self.carve_cache.entry((k, cx, cz)).or_insert_with(|| {
+                let s = 1i32 << k;
+                tp_scene::scatter::carve_ranges(carves, origin, cx * 64 * s, cz * 64 * s, 64, 64, s, 0)
+            });
+            let Some(c) = c.as_ref() else {
+                out.push(None);
+                continue;
+            };
+            let (ox, oz) = ((bx - 4 * cx) as usize, (bz - 4 * cz) as usize);
+            let at = |x: usize, z: usize| ox * 16 + x + 64 * (oz * 16 + z);
+            let crosses = (0..16).any(|z| (0..16).any(|x| c.lo[at(x, z)] < by * 16 + 16 && c.hi[at(x, z)] > by * 16));
+            if !crosses {
+                out.push(None);
+                continue;
+            }
+            let (mut lo, mut hi) = ([0i32; 256], [0i32; 256]);
+            for z in 0..16 {
+                for x in 0..16 {
+                    lo[x + 16 * z] = c.lo[at(x, z)];
+                    hi[x + 16 * z] = c.hi[at(x, z)];
+                }
+            }
+            out.push(Some((lo, hi)));
+        }
+        Some(out)
+    }
+
     /// The scattered objects of each node of a batch. `wait`: their missing variants built here (the warm-up); else on a thread of
     /// their own, `None` until they are (`warm_variants_detached`: the batch is sent at a later frame).
     fn instances_for_batch(
@@ -894,6 +948,7 @@ impl RenderTreeLod {
         prefabs: FxHashMap<String, Prefab>,
         palette: Palette,
         exclusions: Vec<[f64; 4]>,
+        carves: Vec<tp_scene::scatter::Carve>,
     ) -> Result<(), RenderError> {
         if let Some(ref mut rt) = self.terrain {
             rt.gpu_gen.cancel_pending_async(&ctx.device);
@@ -930,7 +985,7 @@ impl RenderTreeLod {
         self.edit_stats = (0, 0.0, 0, 0.0);
 
         if let Some(spec) = terrain_spec {
-            let rt = TerrainRuntime::new(ctx, shaders, spec, seed, prefabs, palette, exclusions)?;
+            let rt = TerrainRuntime::new(ctx, shaders, spec, seed, prefabs, palette, exclusions, carves)?;
             self.store = BrickTree::new(
                 rt.root_level,
                 IVec3::new(rt.slots[0], rt.slots[1], rt.slots[2]),
@@ -1311,11 +1366,13 @@ impl RenderTreeLod {
                     }
                     let insts = rt.instances_for_batch(ctx, &node_keys, true).unwrap_or_default();
                     let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
+                    let carves = rt.node_carves(&node_keys);
+                    let carve_refs = carve_refs(&carves);
                     let out = rt.gpu_gen.generate_nodes(
                         ctx,
                         &coords,
                         Some(&inst_refs),
-                        None,
+                        carve_refs.as_deref(),
                         rt.outside,
                         None,
                     )?;
@@ -1352,11 +1409,13 @@ impl RenderTreeLod {
                 }
                 let insts = rt.instances_for_batch(ctx, &node_keys, true).unwrap_or_default();
                 let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
+                let carves = rt.node_carves(&node_keys);
+                let carve_refs = carve_refs(&carves);
                 rt.gpu_gen.submit_nodes(
                     ctx,
                     &coords,
                     Some(&inst_refs),
-                    None,
+                    carve_refs.as_deref(),
                     rt.outside,
                     None,
                 )?;
@@ -1590,13 +1649,15 @@ impl RenderTreeLod {
             };
             let t_submit = Instant::now();
             let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
+            let carves = rt.node_carves(&node_keys);
+            let carve_refs = carve_refs(&carves);
 
             if warm_up_mode {
                 let out = rt.gpu_gen.generate_nodes(
                     ctx,
                     &coords,
                     Some(&inst_refs),
-                    None,
+                    carve_refs.as_deref(),
                     rt.outside,
                     None,
                 )?;
@@ -1640,7 +1701,7 @@ impl RenderTreeLod {
                     ctx,
                     &coords,
                     Some(&inst_refs),
-                    None,
+                    carve_refs.as_deref(),
                     rt.outside,
                     None,
                 )?;

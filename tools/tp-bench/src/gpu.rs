@@ -334,6 +334,15 @@ pub fn run(args: &[String]) -> ExitCode {
                 w.water.stats.amount_cells * w.water.config.cell.powi(3),
                 w.lava.tiles.len()
             );
+            // (`--inside=<object id>`: the eye 1.2 m over the middle of that object's floor, looking down: a `replace` placement's floor)
+            if let Some(id) = flag_value(args, "inside") {
+                if let Some(o) = w.objects.values().find(|o| o.name == id) {
+                    let (lo, hi) = o.world_aabb();
+                    cam.eye = [(lo.x + hi.x) * 0.5, lo.y + 1.2, (lo.z + hi.z) * 0.5];
+                    cam.pitch = -1.25;
+                    println!("  Inside {id}: its box {lo:.2} .. {hi:.2}, the eye at {:?}", cam.eye);
+                }
+            }
             // (`--aim-tree`: the camera turned to the foot of the nearest scattered object: digs, blasts and shots reach a tree)
             if args.iter().any(|a| a == "--aim-tree") {
                 let eye = glam::DVec3::from_array(cam.eye);

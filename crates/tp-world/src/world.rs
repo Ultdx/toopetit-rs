@@ -327,7 +327,7 @@ impl VoxelWorld {
         let built_all = build_scene_objects(loaded).ok();
         let exclusions = built_all.as_deref().map(tp_scene::scatter_exclusions).unwrap_or_default();
         // (the objects placed with `replace` on the terrain: their hulls cleared in its generator, `world.terrain.carve(o, hull)`)
-        let carves = built_all.as_deref().map(terrain_carves).unwrap_or_default();
+        let carves = built_all.as_deref().map(tp_scene::terrain_carves).unwrap_or_default();
         let gen_cfg = loaded.description.terrain.as_ref().map(|spec| TerrainGenConfig {
             spec: spec.clone(),
             seed: loaded.description.seed,
@@ -3075,37 +3075,4 @@ fn float_shape(v: &SparseVolume) -> FloatShape {
     FloatShape { revision: v.revision, samples, area: (s as f64 * 0.01) * (s as f64 * 0.01) }
 }
 
-/// The carves of the objects placed with `replace` on the terrain (`TerrainField.carve`): each its pose, dimensions, box in the world
-/// (`o.bounds()`: its corners turned) and vertical hull.
-fn terrain_carves(objects: &[tp_scene::BuiltObject]) -> Vec<tp_scene::scatter::Carve> {
-    objects
-        .iter()
-        .filter(|o| o.carves_terrain)
-        .filter_map(|o| {
-            let h = o.hull.as_ref()?;
-            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-            for k in 0..8 {
-                let c = DVec3::new(
-                    if k & 1 != 0 { o.dims[0] as f64 * 0.01 } else { 0.0 },
-                    if k & 2 != 0 { o.dims[1] as f64 * 0.01 } else { 0.0 },
-                    if k & 4 != 0 { o.dims[2] as f64 * 0.01 } else { 0.0 },
-                );
-                let w = DVec3::from_array(o.position) + o.rotation * c;
-                for a in 0..3 {
-                    lo[a] = lo[a].min(w[a]);
-                    hi[a] = hi[a].max(w[a]);
-                }
-            }
-            Some(tp_scene::scatter::Carve {
-                position: o.position,
-                rotation: o.rotation,
-                dims: o.dims,
-                box_min: lo,
-                box_max: hi,
-                lo: h.lo.clone(),
-                hi: h.hi.clone(),
-            })
-        })
-        .collect()
-}
 

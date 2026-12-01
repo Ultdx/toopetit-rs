@@ -1389,6 +1389,40 @@ pub fn scatter_exclusions(objects: &[BuiltObject]) -> Vec<[f64; 4]> {
         .collect()
 }
 
+/// The carves of the objects placed with `replace` on the terrain (`TerrainField.carve`): each its pose, dimensions, box in the world
+/// (`o.bounds()`: its corners turned) and vertical hull.
+pub fn terrain_carves(objects: &[BuiltObject]) -> Vec<crate::scatter::Carve> {
+    objects
+        .iter()
+        .filter(|o| o.carves_terrain)
+        .filter_map(|o| {
+            let h = o.hull.as_ref()?;
+            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            for k in 0..8 {
+                let c = DVec3::new(
+                    if k & 1 != 0 { o.dims[0] as f64 * 0.01 } else { 0.0 },
+                    if k & 2 != 0 { o.dims[1] as f64 * 0.01 } else { 0.0 },
+                    if k & 4 != 0 { o.dims[2] as f64 * 0.01 } else { 0.0 },
+                );
+                let w = DVec3::from_array(o.position) + o.rotation * c;
+                for a in 0..3 {
+                    lo[a] = lo[a].min(w[a]);
+                    hi[a] = hi[a].max(w[a]);
+                }
+            }
+            Some(crate::scatter::Carve {
+                position: o.position,
+                rotation: o.rotation,
+                dims: o.dims,
+                box_min: lo,
+                box_max: hi,
+                lo: h.lo.clone(),
+                hi: h.hi.clone(),
+            })
+        })
+        .collect()
+}
+
 pub fn build_scene_objects(scene: &LoadedScene) -> Result<Vec<BuiltObject>, SceneError> {
     let desc = &scene.description;
     let palette = &scene.palette;
