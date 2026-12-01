@@ -13,7 +13,7 @@ const oracle = 'C:/Development/Projects/test-voxel-engine/';
 const imp = (p) => import(pathToFileURL(oracle + p).href);
 const { loadScene, objectGenerator, validateScene } = await imp('src/engine/world/scene.js');
 const { sampleNode } = await imp('src/engine/rendering/object-trees.js');
-const { regionalBrick, brickKey } = await imp('src/engine/voxel/volume.js');
+const { regionalBrick, brickKey, RegionalVolume, encodeBrick } = await imp('src/engine/voxel/volume.js');
 const dir = new URL('../../crates/tp-scene/tests/data/regional/', import.meta.url);
 mkdirSync(dir, { recursive: true });
 const fnv = (cells) => {
@@ -29,10 +29,51 @@ const solid = (cells) => {
 const REACH = 0.5;
 const PER_LEVEL = 36;
 const BRICKS = 64;
+// (the objects whose RegionalVolume is put through a few operations too)
+const OPS = ['keep-stones', 'building-10'];
 const pick = {
   'test-castle': ['keep-masonry', 'keep-stones', 'keep-cobble'],
   'big-city': ['ground-1-1', 'building-10', 'building-9', 'house-38', 'tower-30', 'crane-22'],
 };
+// A RegionalVolume put through ensure, set, replaceBrick, evict, get after an eviction, peek and mayHold, on bricks `keys` (level 0),
+// its state after each: its count, its maps' sizes, what is edited, stored and dirty, its revision, the cells read.
+function operations(g, dims, keys) {
+  const v = new RegionalVolume(dims, g, null),
+    sorted = (s) => [...s].sort((a, b) => a - b),
+    state = (op, extra = {}) => ({ op, count: v.count, bricks: v.bricks.size, uniform: v.uniform.size, known: v.known.size, edited: sorted(v.edited), stored: sorted(v.stored.keys()), dirtyBlocks: sorted(v.dirtyBlocks), revision: v.revision, ...extra }),
+    at = (key, x, y, z) => [(key & 1023) * 16 + x, ((key >> 10) & 1023) * 16 + y, (key >>> 20) * 16 + z],
+    out = [state('new')];
+  for (const key of keys.slice(0, 8)) v.ensure(key);
+  out.push(state('ensure'));
+  const read = [];
+  for (const key of keys.slice(0, 4)) {
+    read.push(v.get(...at(key, 1, 2, 3)), v.get(...at(key, 5, 5, 5)));
+    v.set(...at(key, 1, 2, 3), 0);
+    v.set(...at(key, 5, 5, 5), 1);
+    v.set(...at(key, 6, 5, 5), v.get(...at(key, 6, 5, 5)));
+  }
+  out.push(state('set', { read }));
+  v.set(...at(keys[10], 7, 7, 7), 2);
+  out.push(state('set unknown'));
+  const half = new Uint8Array(4096);
+  for (let i = 0; i < 2048; i++) half[i] = 2;
+  v.replaceBrick(keys[12], 3);
+  v.replaceBrick(keys[1], half);
+  v.replaceBrick(keys[13], 0);
+  out.push(state('replaceBrick'));
+  const evicted = v.evict((key) => key === keys[2] || key === keys[3]);
+  out.push(state('evict', { evicted }));
+  const again = [v.get(...at(keys[0], 1, 2, 3)), v.get(...at(keys[0], 5, 5, 5)), v.get(...at(keys[1], 0, 0, 0)), v.get(...at(keys[1], 15, 15, 15))];
+  out.push(state('get', { again }));
+  const peeked = [];
+  for (const key of keys.slice(14, 30)) peeked.push(v.peek(...at(key, 8, 8, 8)), v.peek(...at(key, 0, 15, 3)));
+  out.push(state('peek', { peeked }));
+  const may = keys.slice(20, 40).map((key) => (v.mayHold(key) ? 1 : 0));
+  out.push(state('mayHold', { may }));
+  const runs = [...v.editedBricks()].sort((a, b) => a[0] - b[0]).map(([key, r]) => [key, fnv(r)]);
+  out.push(state('editedBricks', { runs }));
+  return out;
+}
 const only = process.argv[2];
 if (!only) {
   const out = { reach: REACH, scenes: [] };
@@ -53,7 +94,9 @@ for (const [id, ids] of Object.entries(pick)) {
     // (a Park-Miller generator: the same picks at each run)
     let seed = 12345;
     const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    const nodes = [];
+    const nodes = [],
+      // (the nodes with matter, for the level-0 bricks of a blocky document whose descent stops above them)
+      held = [];
     let level = [0],
       ms = 0;
     for (let k = R; k >= 1; k--) {
@@ -64,6 +107,7 @@ for (const [id, ids] of Object.entries(pick)) {
         ms += performance.now() - t;
         nodes.push([k, key, r.kind, r.mixed ? 1 : 0, r.cells ? solid(r.cells) : 0, r.cells ? fnv(r.cells) : '']);
         if (r.mixed) mixed.push(key);
+        else if (r.kind === -1) held.push([k, key]);
       }
       // (the children of the mixed ones, some of them)
       const kids = [];
@@ -77,6 +121,16 @@ for (const [id, ids] of Object.entries(pick)) {
       while (kids.length > most) kids.splice(Math.floor(rand() * kids.length), 1);
       level = kids;
     }
+    // (where the descent stopped above level 0, bricks under the nodes of cells it met: a random way down from one of them)
+    const have = new Set(level);
+    for (let tries = 0; level.length < BRICKS && held.length && tries < 4 * BRICKS; tries++) {
+      let [k, key] = held[Math.floor(rand() * held.length)];
+      for (; k > 0; k--) {
+        const o = Math.floor(rand() * 8);
+        key = brickKey(2 * (key & 1023) + (o & 1), 2 * ((key >> 10) & 1023) + ((o >> 1) & 1), 2 * (key >>> 20) + (o >> 2));
+      }
+      if (!have.has(key)) have.add(key), level.push(key);
+    }
     // Level 0: the bricks, as RegionalVolume.ensure makes them (no deltas).
     for (const key of level) {
       const t = performance.now(),
@@ -85,7 +139,7 @@ for (const [id, ids] of Object.entries(pick)) {
       nodes.push([0, key, r.kind, 0, r.cells ? solid(r.cells) : 0, r.cells ? fnv(r.cells) : '']);
     }
     console.error(id, oid, dims.join('x'), 'R', R, nodes.length, 'nodes', ms.toFixed(0), 'ms');
-    objects.push({ id: oid, dims, R, nodes });
+    objects.push({ id: oid, dims, R, nodes, ...(OPS.includes(oid) ? { ops: operations(g, dims, level) } : {}) });
   }
   console.log(JSON.stringify({ id, objects }));
 }
