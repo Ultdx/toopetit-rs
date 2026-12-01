@@ -254,7 +254,13 @@ pub fn mate_pose(target: &AnchorFrame, mine: &AnchorFrame) -> ([f64; 3], DQuat) 
 pub struct LoadedScene {
     pub description: SceneDescription,
     pub palette: Palette,
+    /// Its objects' volumes once made ([`materialize_all`]): the renderer's and the world's the same, made once.
+    pub volumes: VolumeCache,
 }
+
+/// Scene objects' volumes by id, made once for whoever builds the scene's objects (shared by the clones of a [`LoadedScene`]).
+#[derive(Debug, Clone, Default)]
+pub struct VolumeCache(Arc<std::sync::Mutex<FxHashMap<String, Arc<SparseVolume>>>>);
 
 /// Read `index.json` from an [`AssetSource`].
 pub fn list_scenes(source: &dyn AssetSource) -> Result<Vec<SceneEntry>, SceneError> {
@@ -348,6 +354,7 @@ pub fn load_scene(id: &str, source: &dyn AssetSource) -> Result<LoadedScene, Sce
     Ok(LoadedScene {
         description: desc,
         palette,
+        volumes: VolumeCache::default(),
     })
 }
 
@@ -1280,9 +1287,20 @@ impl VoxelGenerator for PreserveObjectWrapper {
 
 /// The volumes of `objects` made (`BuiltObject::materialize`) on all threads, a large one in parts of its bricks (the oracle's
 /// generation workers, `generateObjects`: slices of brick layers); a regional object's never (generated where it is read).
-pub fn materialize_all(objects: &mut [BuiltObject]) {
+/// With `cache` (the scene's [`LoadedScene::volumes`]): those made before copied, those made now kept there.
+pub fn materialize_all(objects: &mut [BuiltObject], cache: Option<&VolumeCache>) {
     use rayon::prelude::*;
     let threads = rayon::current_num_threads().max(1) as i32;
+    if let Some(c) = cache {
+        let kept = c.0.lock().unwrap();
+        for o in objects.iter_mut() {
+            if !o.regional && o.volume.is_none() {
+                if let Some(v) = kept.get(&o.id) {
+                    o.volume = Some(SparseVolume::clone(v));
+                }
+            }
+        }
+    }
     // (each object's parts: brick boxes along its longest axis in bricks)
     let mut parts: Vec<(usize, IVec3, IVec3)> = Vec::new();
     for (i, o) in objects.iter().enumerate() {
@@ -1292,7 +1310,7 @@ pub fn materialize_all(objects: &mut [BuiltObject]) {
         let n = IVec3::new((o.dims[0] + 15) / 16, (o.dims[1] + 15) / 16, (o.dims[2] + 15) / 16);
         let a = if n.x >= n.y && n.x >= n.z { 0 } else if n.y >= n.z { 1 } else { 2 };
         let bricks = n.x as i64 * n.y as i64 * n.z as i64;
-        let k = ((bricks / 4096) as i32).clamp(1, (2 * threads).min(n[a].max(1)));
+        let k = ((bricks / 512) as i32).clamp(1, (4 * threads).min(n[a].max(1)));
         for j in 0..k {
             let (mut b0, mut b1) = (IVec3::ZERO, n);
             b0[a] = n[a] * j / k;
@@ -1306,13 +1324,27 @@ pub fn materialize_all(objects: &mut [BuiltObject]) {
         .par_iter()
         .map(|&(i, b0, b1)| {
             let o = &objects[i];
-            (i, SparseVolume::from_generator_bricks(IVec3::from_array(o.dims), o.generator.as_ref(), b0, b1))
+            // (each part its document's caches of its own: invariant 13)
+            let own = o.generator.fresh();
+            let g: &dyn VoxelGenerator = own.as_ref().map_or(o.generator.as_ref() as &dyn VoxelGenerator, |g| g);
+            (i, SparseVolume::from_generator_bricks(IVec3::from_array(o.dims), g, b0, b1))
         })
         .collect();
+    let mut fresh: Vec<usize> = Vec::new();
     for (i, part) in made {
         match objects[i].volume.as_mut() {
             Some(v) => v.absorb(part),
-            None => objects[i].volume = Some(part),
+            None => {
+                objects[i].volume = Some(part);
+                fresh.push(i);
+            }
+        }
+    }
+    if let Some(c) = cache {
+        let mut kept = c.0.lock().unwrap();
+        for i in fresh {
+            let o = &objects[i];
+            kept.insert(o.id.clone(), Arc::new(o.volume.clone().unwrap()));
         }
     }
 }

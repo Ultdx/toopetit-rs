@@ -328,7 +328,7 @@ impl VoxelWorld {
         let mut resting: Vec<(ObjectId, String)> = Vec::new();
         if let Some(mut built_list) = built_all {
             // (their volumes made on all threads, a large one in parts; a regional one's never)
-            tp_scene::materialize_all(&mut built_list);
+            tp_scene::materialize_all(&mut built_list, Some(&loaded.volumes));
             for mut built in built_list {
                 let mode = match built.mode {
                     ObjectMode::Static => Mode::Static,

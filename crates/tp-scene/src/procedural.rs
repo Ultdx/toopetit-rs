@@ -192,6 +192,15 @@ impl BuiltGenerator {
         }
     }
 
+    /// A copy with caches of its own for another thread (a compiled document's: [`CompiledGeometry::fresh`]), `None` for a
+    /// generator without caches behind locks.
+    pub fn fresh(&self) -> Option<BuiltGenerator> {
+        match self {
+            BuiltGenerator::Geometry(g) => Some(BuiltGenerator::Geometry(g.fresh())),
+            _ => None,
+        }
+    }
+
     pub fn as_geometry(&self) -> Option<&CompiledGeometry> {
         match self {
             BuiltGenerator::Geometry(g) => Some(g),

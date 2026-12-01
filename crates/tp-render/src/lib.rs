@@ -16,6 +16,7 @@ pub mod error;
 pub mod hot_reload;
 pub mod lighting;
 pub mod objects;
+pub mod regional_trees;
 pub mod params;
 pub mod particles;
 pub mod post;

@@ -3229,6 +3229,31 @@ pub struct CompiledGeometry {
 }
 
 impl CompiledGeometry {
+    /// The same document with caches of its own (its lattices, directions, ways): a part of a large object made on another thread
+    /// keeps them within it (invariant 13: shared behind their locks, sixteen threads made a tiled tower 6 times slower than one).
+    pub fn fresh(&self) -> Self {
+        Self {
+            root: Arc::clone(&self.root),
+            dims: self.dims,
+            scale: self.scale,
+            inv_scale: self.inv_scale,
+            block_size: self.block_size,
+            surface: self.surface,
+            masonry: self.masonry.clone(),
+            has_masonry: self.has_masonry,
+            tiling: self.tiling.clone(),
+            has_tiling_rules: self.has_tiling_rules,
+            carved: self.carved,
+            nodes: self.nodes,
+            reads_seed: self.reads_seed,
+            extent: self.extent,
+            block_level: self.block_level,
+            lattices: RwLock::new(FxHashMap::default()),
+            directions: RwLock::new(FxHashMap::default()),
+            ways: RwLock::new(FxHashMap::default()),
+        }
+    }
+
     #[inline]
     fn sample_coord(&self, v: i32) -> f64 {
         if self.block_size == 1 {

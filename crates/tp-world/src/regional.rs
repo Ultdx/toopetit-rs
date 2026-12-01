@@ -88,7 +88,8 @@ impl VoxelWorld {
     }
 
     /// Bricks `keys` of regional object `oid` generated (those not known yet), never an edit. The static matter's hold on the
-    /// object's volume is let go first (refreshed after): the volume is written in place, never copied whole.
+    /// object's volume is let go first: the volume is written in place, never copied whole. The caller has the static matter read
+    /// again before anything reads it (`refresh_statics`: the step's own after `step_regional`, else at its end).
     fn regional_generate(&mut self, oid: ObjectId, keys: &[BrickKey]) {
         if keys.is_empty() {
             return;
@@ -100,17 +101,32 @@ impl VoxelWorld {
         let Some(o) = self.objects.get_mut(oid) else { return };
         let Some(part) = o.regional.as_deref_mut() else { return };
         let v = Arc::make_mut(&mut o.volume);
-        for &key in keys {
-            if !part.regional.is_known(key) {
-                part.regional.ensure(v, key);
-                part.generated += 1;
+        // (the generator's alone made on all threads, as the oracle's workers when asked ahead, `prefetch`, then adopted; an edited or
+        // overridden one here)
+        let (alone, here): (Vec<BrickKey>, Vec<BrickKey>) =
+            keys.iter().copied().filter(|&k| !part.regional.is_known(k)).partition(|&k| part.regional.wants(k));
+        if alone.len() > 8 {
+            use rayon::prelude::*;
+            let (g, dims) = (part.regional.generator.as_ref(), v.dims);
+            let made: Vec<(BrickKey, tp_voxel::RegionalBrick)> =
+                alone.par_iter().map(|&k| (k, tp_voxel::regional_brick(g, dims, k, false))).collect();
+            for (k, rb) in made {
+                part.regional.adopt(v, k, rb);
+            }
+        } else {
+            for &k in &alone {
+                part.regional.ensure(v, k);
             }
         }
+        for &k in &here {
+            part.regional.ensure(v, k);
+        }
+        part.generated += (alone.len() + here.len()) as u64;
     }
 
     /// Every regional object's bricks that world box `[lo, hi]` covers and that may hold matter, generated (a writer's box, a body's).
     /// Nothing past `most` bricks of an object's box (`AHEAD_BRICKS`).
-    pub fn regional_ensure_box(&mut self, lo: DVec3, hi: DVec3, most: i64) {
+    pub(crate) fn regional_ensure_box(&mut self, lo: DVec3, hi: DVec3, most: i64) {
         for oid in self.regional_ids() {
             let o = &self.objects[oid];
             let (olo, ohi) = o.world_aabb();
@@ -235,7 +251,8 @@ impl VoxelWorld {
         let sphere = |p: DVec3, r: f64| (p - DVec3::splat(r), p + DVec3::splat(r));
         let (lo, hi) = match c {
             Command::Dig { center, radius_m, .. } => sphere(*center, radius_m + 0.1),
-            Command::Explode { center, radius_m, .. } => sphere(*center, radius_m * 1.5 + 0.5),
+            // (its fracture's reach: 1.35 radius, 12 cm at least)
+            Command::Explode { center, radius_m, .. } => sphere(*center, radius_m.max(0.12) * 1.35 + 0.1),
             Command::Ignite { center, radius_m } => sphere(*center, radius_m + 0.5),
             Command::Recolor { center, radius_m, .. } => sphere(*center, radius_m + 0.1),
             Command::ModifyVolume { shape, .. } => match *shape {
@@ -251,6 +268,10 @@ impl VoxelWorld {
         };
         if self.objects.values().any(|o| o.regional.is_some()) {
             self.regional_ensure_box(lo, hi, i64::MAX);
+            // (the static matter read again now: the command, and a pick before the next step, read it)
+            if self.static_objects_dirty {
+                self.refresh_statics();
+            }
         }
     }
 
@@ -276,6 +297,10 @@ impl VoxelWorld {
             }
         }
         self.regional_generate(oid, &keys);
+        // (the static matter read again now: the support check runs after the step's refresh, before its physics)
+        if self.static_objects_dirty {
+            self.refresh_statics();
+        }
     }
 
     /// The regional objects' bricks edited since the last call (`(object, keys)`): what the renderer draws as they are.
@@ -293,6 +318,24 @@ impl VoxelWorld {
             out.push((oid, keys));
         }
         out
+    }
+
+    /// Bricks `keys` of object `oid` as they are (level 0), for the renderer: a regional object's edited bricks.
+    pub fn brick_contents(&self, oid: ObjectId, keys: &[BrickKey]) -> Vec<(BrickKey, tp_voxel::NodeContent)> {
+        let Some(o) = self.objects.get(oid) else { return Vec::new() };
+        keys.iter()
+            .map(|&k| {
+                let c = if let Some(b) = o.volume.bricks.get(&k) {
+                    tp_voxel::NodeContent::Detailed(b.cells.clone())
+                } else {
+                    match o.volume.uniform_at(k) {
+                        0 => tp_voxel::NodeContent::Empty,
+                        m => tp_voxel::NodeContent::Uniform(m),
+                    }
+                };
+                (k, c)
+            })
+            .collect()
     }
 
     /// The nearest regional object's matter along a ray (world, `dir` normalized) within `max` m, read from its bricks where they are

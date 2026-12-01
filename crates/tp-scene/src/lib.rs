@@ -53,7 +53,7 @@ pub use inclusions::{
     build_inclusions, inclusion_at, inclusions_touch, parts_in,
 };
 pub use loader::{
-    AnchorFrame, BuiltObject, LoadedScene, WEATHER_PRESETS, apply_scene_palette,
+    AnchorFrame, BuiltObject, LoadedScene, VolumeCache, WEATHER_PRESETS, apply_scene_palette,
     build_scene_objects, document_anchors, materialize_all, scatter_exclusions, list_scenes, load_scene, mate_pose, object_generator,
     resolve_grids, scene_fingerprint, validate_scene, validate_terrain,
 };

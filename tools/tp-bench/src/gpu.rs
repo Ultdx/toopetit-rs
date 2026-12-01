@@ -403,6 +403,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 w.step(FIXED_DT);
                 sync_water(&ctx, &mut renderer, w, &mut splashes, &cam, width as f64 / height as f64, false);
                 sync_scattered(&mut renderer, w, cam.eye, &mut scattered_synced);
+                sync_regional(&mut renderer, w);
                 let edits = w.take_terrain_edits();
                 if !edits.is_empty() {
                     for (k, g) in w.ground_over(&edits, tp_render::blades::GRASS_CELL) {
@@ -584,6 +585,13 @@ pub fn run(args: &[String]) -> ExitCode {
             stats.statics_near_mb,
             png_path.display()
         );
+        if renderer.objects.regional_received() > 0 || renderer.objects.regional_busy() > 0 {
+            println!(
+                "  Regional: {} nodes sampled by the samplers, {} requests in flight",
+                renderer.objects.regional_received(),
+                renderer.objects.regional_busy()
+            );
+        }
         if !stats.timings.passes.is_empty() {
             println!("  GPU Passes (last / EMA ms):");
             for p in &stats.timings.passes {
@@ -598,6 +606,16 @@ pub fn run(args: &[String]) -> ExitCode {
     } else {
         eprintln!("\nGPU BENCHMARK FAILED ({failures} scene errors).");
         ExitCode::FAILURE
+    }
+}
+
+/// The regional objects' bricks edited in the world drawn as they are (`take_regional_edits`): their trees reduced again over them,
+/// never rebuilt from the world's volume (which holds what was generated).
+pub fn sync_regional(renderer: &mut VoxelRenderer, world: &mut VoxelWorld) {
+    for (oid, keys) in world.take_regional_edits() {
+        let bricks = world.brick_contents(oid, &keys);
+        let name = world.objects[oid].name.clone();
+        renderer.edit_regional_object(&name, bricks);
     }
 }
 

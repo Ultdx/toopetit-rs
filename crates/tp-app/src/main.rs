@@ -330,6 +330,11 @@ impl ActiveApp {
                 .get(&oid)
                 .map(|(_, rev)| *rev != obj.revision)
                 .unwrap_or(true);
+            // (a regional object: its tree sampled from its document, fed its edited bricks below, never the world's volume)
+            if obj.regional.is_some() {
+                self.synced_revisions.insert(oid, (obj.name.clone(), obj.revision));
+                continue;
+            }
             if needs_upload {
                 self.renderer.upsert_object_volume(
                     obj.name.clone(),
@@ -342,6 +347,15 @@ impl ActiveApp {
             } else if !matches!(obj.mode, tp_world::Mode::Static) {
                 self.renderer.sync_object_pose(&obj.name, pos, rot);
             }
+        }
+    }
+
+    /// The regional objects' edited bricks drawn as they are (`take_regional_edits`).
+    fn sync_regional_edits(&mut self) {
+        for (oid, keys) in self.world.take_regional_edits() {
+            let bricks = self.world.brick_contents(oid, &keys);
+            let name = self.world.objects[oid].name.clone();
+            self.renderer.edit_regional_object(&name, bricks);
         }
     }
 
@@ -503,6 +517,7 @@ impl ActiveApp {
             }
             if substeps > 0 {
                 self.sync_world_to_renderer();
+                self.sync_regional_edits();
             }
             // (the water's and lava's changed tiles, a bounded number a frame: a river changes hundreds at every step)
             let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;

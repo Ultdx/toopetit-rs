@@ -782,7 +782,7 @@ impl VoxelRenderer {
         crate::drop_later(self.objects.take());
         mark("objects cleared");
         self.objects
-            .load_built(built, &mut self.tree_lod.store, &self.palette);
+            .load_built(built, &mut self.tree_lod.store, &self.palette, Some(&scene.volumes));
         self.point_lights = self.objects.collect_lights();
 
         // In closed indoor scenes with emissive ceiling panels (like `lab`), ensure bright room
@@ -814,6 +814,7 @@ impl VoxelRenderer {
             device,
             queue,
         );
+        self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
         self.tree_lod
             .sync_nodes(device, queue, &mut self.atlas, 0, true);
         self.atlas.flush(device, queue);
@@ -867,6 +868,7 @@ impl VoxelRenderer {
                 device,
                 queue,
             );
+        self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
             self.tree_lod
                 .sync_nodes(device, queue, &mut self.atlas, self.frame, true);
             self.atlas.flush(device, queue);
@@ -878,8 +880,13 @@ impl VoxelRenderer {
                 self.env.sea_level,
                 16_384,
             );
-            if r > 0 && n_gen == 0 {
+            // (and the regional objects' nodes asked of their samplers back: their trees wait for them)
+            let busy = self.objects.regional_busy();
+            if r > 0 && n_gen == 0 && busy == 0 {
                 break;
+            }
+            if busy > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
         self.ensure_targets(device, width, height, width, height);
@@ -958,6 +965,21 @@ impl VoxelRenderer {
             self.lighting.mark_sun_dirty();
         }
         changed
+    }
+
+    /// The world's edited bricks of regional object `id` drawn as they are (`bricks`: level 0, their content; `take_regional_edits`):
+    /// its tree reduced again over them, never rebuilt. False when `id` is not drawn as a regional object.
+    pub fn edit_regional_object(&mut self, id: &str, bricks: Vec<(tp_voxel::BrickKey, tp_voxel::NodeContent)>) -> bool {
+        let changed = self.objects.edit_regional(id, bricks, &mut self.tree_lod.store, &self.palette);
+        if changed {
+            self.lighting.mark_sun_dirty();
+        }
+        changed
+    }
+
+    /// Whether `id` is drawn as a regional object (its tree sampled, fed by its edited bricks, never by its world volume).
+    pub fn is_regional_object(&self, id: &str) -> bool {
+        self.objects.is_regional(id)
     }
 
     /// Remove a destroyed/removed simulation object from the rendered scene.
@@ -1213,6 +1235,7 @@ impl VoxelRenderer {
             device,
             queue,
         );
+        self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
         self.tree_lod.sync_nodes(
             device,
             queue,
