@@ -329,3 +329,80 @@ pub fn js_asin(x: f64) -> f64 {
 pub fn fdlibm_pow(x: f64, y: f64) -> f64 {
     libm::pow(x, y)
 }
+
+/// `+x.toFixed(d)` of JavaScript (`Number.prototype.toFixed`, then read back as a number): the integer n nearest x · 10^d, **the
+/// larger of two equally near** (a decimal tie rounds up: `0.125` gives 0.13), over 10^d, as the double nearest that decimal. Read on
+/// x's exact decimal digits (Rust's `{:.d}` rounds a tie to even: 0.12). A negative x is `-(+(-x).toFixed(d))` (JavaScript's own sign
+/// rule; `-0` stays `-0` only where JavaScript keeps it, `(-0.001).toFixed(2)` being "-0.00"); NaN, infinities and |x| ≥ 10²¹ (written
+/// in exponent form by JavaScript) come back as they are. `d` at most 100, as JavaScript allows.
+pub fn js_to_fixed(x: f64, d: usize) -> f64 {
+    if !x.is_finite() || x.abs() >= 1e21 {
+        return x;
+    }
+    let d = d.min(100);
+    let neg = x < 0.0;
+    // (every digit of the double: its fraction has at most 1074 of them)
+    let exact = format!("{:.1074}", x.abs());
+    let (int, frac) = exact.split_once('.').unwrap_or((&exact, ""));
+    let mut digits: Vec<u8> = int.bytes().chain(frac.bytes().take(d)).collect();
+    if frac.as_bytes().get(d).is_some_and(|&c| c >= b'5') {
+        // (the decimal's last digit up, carried)
+        let mut i = digits.len();
+        loop {
+            if i == 0 {
+                digits.insert(0, b'1');
+                break;
+            }
+            i -= 1;
+            if digits[i] == b'9' {
+                digits[i] = b'0';
+            } else {
+                digits[i] += 1;
+                break;
+            }
+        }
+    }
+    let split = digits.len() - d;
+    let text = format!(
+        "{}{}.{}",
+        if neg { "-" } else { "" },
+        std::str::from_utf8(&digits[..split]).unwrap_or("0"),
+        std::str::from_utf8(&digits[split..]).unwrap_or("")
+    );
+    text.parse().unwrap_or(x)
+}
+
+#[cfg(test)]
+mod fixed_tests {
+    use super::js_to_fixed;
+
+    /// Node 22's `+x.toFixed(d)` for these (`node -e`), ties and carries among them.
+    #[test]
+    fn to_fixed_is_javascripts() {
+        let cases: &[(f64, usize, f64)] = &[
+            (0.125, 2, 0.13),
+            (0.5, 0, 1.0),
+            (1.5, 0, 2.0),
+            (2.5, 0, 3.0),
+            (2.675, 2, 2.67),
+            (0.375, 2, 0.38),
+            (9.995, 2, 9.99),
+            (9.9951, 2, 10.0),
+            (99.5, 0, 100.0),
+            (-0.125, 2, -0.13),
+            (-2.5, 0, -3.0),
+            (1.23456789, 5, 1.23457),
+            (0.000049999, 4, 0.0),
+            (123456.789, 1, 123456.8),
+            (1e-7, 5, 0.0),
+        ];
+        for &(x, d, want) in cases {
+            let got = js_to_fixed(x, d);
+            assert_eq!(got.to_bits(), want.to_bits(), "({x}).toFixed({d}): {got} against {want}");
+        }
+        assert!(js_to_fixed(f64::NAN, 2).is_nan());
+        assert_eq!(js_to_fixed(1e21, 2), 1e21);
+        // ((-0.001).toFixed(2) is "-0.00": -0)
+        assert!(js_to_fixed(-0.001, 2) == 0.0 && js_to_fixed(-0.001, 2).is_sign_negative());
+    }
+}

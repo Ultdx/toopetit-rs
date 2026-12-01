@@ -2952,6 +2952,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tp-bake"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tp-scene",
+]
+
+[[package]]
 name = "tp-bench"
 version = "0.1.0"
 dependencies = [

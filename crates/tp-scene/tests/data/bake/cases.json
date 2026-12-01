@@ -1,0 +1,46 @@
+{
+ "cases": [
+  {
+   "name": "human",
+   "model": "humanoid.glb",
+   "args": [
+    "--id=human"
+   ]
+  },
+  {
+   "name": "human-rich",
+   "model": "humanoid.glb",
+   "args": [
+    "--id=human-rich",
+    "--clips=walk=walk.fbx:inPlace,idle",
+    "--anchors=hat:spine1:0,0.18,0;grip:foreArmR:0.02,0,0.05",
+    "--groups=skin:foreArmL,foreArmR,upperArmL,upperArmR;cloth:*",
+    "--interior=0.42,0.03,0.02",
+    "--compress=0.5,1",
+    "--min-cells=32",
+    "--colors=12"
+   ]
+  },
+  {
+   "name": "h-fbx",
+   "model": "h.fbx",
+   "args": [
+    "--id=h-fbx",
+    "--clips=walk=walk.fbx:inPlace",
+    "--scale=1.5",
+    "--cell=0.02",
+    "--matter=wood",
+    "--interior=0.5,0.4,0.3:stone:3"
+   ]
+  },
+  {
+   "name": "box-mask",
+   "model": "box.fbx",
+   "args": [
+    "--id=box-mask",
+    "--mask=mask.png:red=#ff0000,blue=#0000ff",
+    "--colors=6"
+   ]
+  }
+ ]
+}

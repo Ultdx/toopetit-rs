@@ -8,6 +8,7 @@
 //! `fbx`, their images by `png` and `jpeg`); an `.fbx` file that is absent (Mixamo's, not redistributed) leaves its objects and actors
 //! out of the scene, which builds without them.
 
+pub mod bake;
 pub mod fbx;
 pub mod gltf;
 pub mod jpeg;
@@ -344,6 +345,9 @@ pub struct SceneModelSpec {
     pub min_cells: Option<f64>,
     #[serde(default)]
     pub interior: Option<InteriorSpec>,
+    /// A mask of colour groups (`mask`, a bake's only: `bake.rs`).
+    #[serde(skip)]
+    pub mask: Option<voxelize::VoxelMask>,
 }
 
 /// A clip of a model (`SceneClip`): its name in the scene, from the model's file or another (`url`), its take, its walk taken off.
@@ -545,9 +549,9 @@ fn f32_base64(v: &[f32]) -> String {
     to_base64(&b)
 }
 
-/// `+x.toFixed(d)`: the double nearest the decimal with `d` digits nearest `x`.
+/// `+x.toFixed(d)` (`tp_math::js_to_fixed`: a decimal tie rounded up, as JavaScript does; Rust's `{:.d}` rounds it to even).
 fn to_fixed(x: f64, d: usize) -> f64 {
-    format!("{x:.d$}").parse().unwrap_or(x)
+    tp_math::js_to_fixed(x, d)
 }
 
 /// A model file's data (`modelData`): parsed, its clips picked (their files read by `read`), voxelised (`cell` m, `scale`), cut in
@@ -582,6 +586,7 @@ pub fn model_data(
             scale,
             colors: spec.colors.unwrap_or(16.0) as usize,
             interior,
+            mask: spec.mask.clone(),
         },
     )?;
     let mut skeleton = skeleton::skeleton_of(&model);
@@ -677,7 +682,7 @@ pub fn model_data(
         interior: (v.interior > 0).then_some(v.interior),
         parts: parts_data,
         skeleton,
-        labels: None,
+        labels: v.labels.clone(),
         stats: serde_json::json!({ "triangles": v.triangles, "cells": cells, "parts": parts.len(), "open": v.open, "colorError": to_fixed(v.color_error, 2) }),
         anchors: None,
         decoded: OnceLock::new(),

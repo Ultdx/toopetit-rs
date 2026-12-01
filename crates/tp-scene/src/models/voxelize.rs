@@ -14,6 +14,19 @@ pub struct VoxelizeOptions {
     pub colors: usize,
     /// The matter deeper than `skin` cells from the air takes this colour (linear RGB), a colour of its own after the palette's.
     pub interior: Option<([f64; 3], f64)>,
+    /// A mask over the same texture coordinates (`mask`, phase 38): each cell's group its last sample's, the palette reduced group
+    /// by group.
+    pub mask: Option<VoxelMask>,
+}
+
+/// A mask of colour groups (`VoxelizeOptions.mask`): its image (RGBA, row by row) and the colour that tells each group apart (sRGB
+/// 0–255); a sample's group the label nearest its pixel (the first of equals).
+#[derive(Debug, Clone, Default)]
+pub struct VoxelMask {
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<u8>,
+    pub labels: Vec<[u8; 3]>,
 }
 
 pub struct VoxelModel {
@@ -29,6 +42,8 @@ pub struct VoxelModel {
     pub bones: Option<Vec<u8>>,
     /// The interior's colour index + 1 in `cells` (its colour last in `palette`), 0 without one.
     pub interior: usize,
+    /// With a mask: each palette entry's group, its index in the mask's labels (-1: none).
+    pub labels: Option<Vec<i32>>,
     pub triangles: usize,
     pub open: usize,
     pub color_error: f64,
@@ -133,6 +148,9 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
     let mut bone_weight = skinned.then(|| vec![0.0f32; n_cells]);
     let inv = 1.0 / cell;
     let (ox, oy, oz) = (origin[0], origin[1], origin[2]);
+    // (phase 38: each cell's group in the mask, + 1, its last sample's)
+    let mask = o.mask.as_ref();
+    let mut group_of = mask.map(|_| vec![0u8; n_cells]);
     let mut w12 = [0.0f32; 12];
     let mut j12 = [0i32; 12];
     // Surface: samples every half cell over each triangle.
@@ -189,6 +207,21 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
                         g *= linear[tex.data[o + 1] as usize] as f64;
                         bl *= linear[tex.data[o + 2] as usize] as f64;
                         alpha *= tex.data[o + 3] as f64 / 255.0;
+                        if let (Some(go), Some(mk)) = (group_of.as_mut(), mask) {
+                            let (mw, mh) = (mk.width as f64, mk.height as f64);
+                            let mx = ((((s - s.floor()) * mw).floor() % mw) + mw) % mw;
+                            let my = ((((q - q.floor()) * mh).floor() % mh) + mh) % mh;
+                            let mo = 4 * (mx as usize + mk.width * my as usize);
+                            let (mut best, mut bd) = (0usize, f64::INFINITY);
+                            for (li, c) in mk.labels.iter().enumerate() {
+                                let d = (0..3).map(|a| (mk.data[mo + a] as f64 - c[a] as f64).powi(2)).sum::<f64>();
+                                if d < bd {
+                                    bd = d;
+                                    best = li;
+                                }
+                            }
+                            go[k] = (best + 1) as u8;
+                        }
                     }
                     // (a sample of an alpha mask under its opacity is no matter)
                     if alpha < cutoff {
@@ -379,7 +412,17 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
         }
     }
     let shown = where_.len();
-    let mut groups: Vec<Vec<usize>> = vec![(0..shown).collect()];
+    // (phase 38, a mask: the colours reduced group by group, each group its first box, in the order of its label)
+    let mut groups: Vec<Vec<usize>> = match group_of.as_ref() {
+        None => vec![(0..shown).collect()],
+        Some(go) => {
+            let mut by: std::collections::BTreeMap<u8, Vec<usize>> = std::collections::BTreeMap::new();
+            for (i, &k) in where_.iter().enumerate() {
+                by.entry(go[k]).or_default().push(i);
+            }
+            by.into_values().collect()
+        }
+    };
     // (200 colours at most: 254 and 255 mark the cells while they are filled)
     while groups.len() < o.colors.min(200) {
         // (the group with the widest channel, split at its median)
@@ -411,6 +454,7 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
         groups.splice(best..best + 1, [g, second]);
     }
     let mut palette: Vec<[f64; 3]> = Vec::new();
+    let mut labels: Vec<i32> = Vec::new();
     let mut index = vec![0u8; shown];
     let mut error = 0.0f64;
     for (gi, g) in groups.iter().enumerate() {
@@ -422,6 +466,9 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
         }
         let q = mean.map(js_round);
         palette.push(q.map(|v| srgb_to_linear(v / 255.0)));
+        if let Some(go) = group_of.as_ref() {
+            labels.push(g.first().map_or(-1, |&i| go[where_[i]] as i32 - 1));
+        }
         for &i in g {
             index[i] = gi as u8;
             for a in 0..3 {
@@ -558,6 +605,9 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
             }
         }
     }
+    if group_of.is_some() && deep > 0 {
+        labels.push(-1);
+    }
     let interior = if deep > 0 { palette.len() } else { 0 };
     Ok(VoxelModel {
         dims,
@@ -567,6 +617,7 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
         palette,
         bones: bone,
         interior,
+        labels: group_of.is_some().then_some(labels),
         triangles,
         open,
         color_error: if shown > 0 { error / shown as f64 } else { 0.0 },

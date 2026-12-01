@@ -109,10 +109,16 @@ impl VoxelWorld {
         let (alone, here): (Vec<BrickKey>, Vec<BrickKey>) =
             keys.iter().copied().filter(|&k| !part.regional.is_known(k)).partition(|&k| part.regional.wants(k));
         if alone.len() > 8 {
-            use rayon::prelude::*;
             let (g, dims) = (part.regional.generator.as_ref(), v.dims);
-            let made: Vec<(BrickKey, tp_voxel::RegionalBrick)> =
-                alone.par_iter().map(|&k| (k, tp_voxel::regional_brick(g, dims, k, false))).collect();
+            let make = |&k: &BrickKey| (k, tp_voxel::regional_brick(g, dims, k, false));
+            // (rayon on the native targets only: the core crates build for wasm32)
+            #[cfg(not(target_arch = "wasm32"))]
+            let made: Vec<(BrickKey, tp_voxel::RegionalBrick)> = {
+                use rayon::prelude::*;
+                alone.par_iter().map(make).collect()
+            };
+            #[cfg(target_arch = "wasm32")]
+            let made: Vec<(BrickKey, tp_voxel::RegionalBrick)> = alone.iter().map(make).collect();
             for (k, rb) in made {
                 part.regional.adopt(v, k, rb);
             }
