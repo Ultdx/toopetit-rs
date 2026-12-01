@@ -323,6 +323,14 @@ pub fn core_parts(piece: &FracturePiece, palette: &Palette) -> Vec<FracturePiece
     groups.into_values().collect()
 }
 
+/// What a brick of a fracture becomes (`execute_fracture`): left as it is, taken whole into a piece, or split cell by cell (what
+/// stays, the cells each piece takes).
+enum Decided {
+    Skip,
+    Whole(i32),
+    Split { remain: Brick, stayed: usize, took: usize, per_piece: FxHashMap<i32, (Brick, usize, f64)> },
+}
+
 /// Execute a Voronoi [`FracturePlan`] on `vol`, carving out all fractured cells in place and
 /// returning the extracted pieces plus island-search seeds along the boundary.
 pub fn execute_fracture(
@@ -411,7 +419,7 @@ pub fn execute_fracture(
     let mut island_seeds: Vec<IVec3> = Vec::new();
     let core_r2 = plan.core * plan.core;
 
-    for k in keys {
+    let decide = |&k: &BrickKey| -> Decided {
         let bx0 = (k.bx() as i32) * 16;
         let by0 = (k.by() as i32) * 16;
         let bz0 = (k.bz() as i32) * 16;
@@ -428,7 +436,7 @@ pub fn execute_fracture(
                     whole_piece = Some(piece_of(mid).0);
                 }
             } else {
-                continue;
+                return Decided::Skip;
             }
         } else {
             let mut same: Option<i32> = None;
@@ -476,48 +484,14 @@ pub fn execute_fracture(
         }
 
         if let Some(pk) = whole_piece {
-            if let Some(&u) = vol.uniform.get(&k) {
-                vol.set_uniform(k, 0);
-                let entry = pieces.entry(pk).or_insert_with(|| FracturePiece {
-                    is_core: pk == CORE_KEY,
-                    ..Default::default()
-                });
-                entry.uniform.push((k, u));
-                entry.count += 4096;
-                entry.density_sum += 4096.0 * palette.material(u).map_or(0.0, |mat| mat.density);
-                removed_cells += 4096;
-                if plan.reach.is_finite() {
-                    island_seeds.push(IVec3::new(bx0, by0, bz0));
-                }
-            } else if let Some(b) = vol.bricks.get(&k).cloned() {
-                let cnt = b.cells.iter().filter(|&&c| c != 0).count();
-                vol.set_uniform(k, 0);
-                let dens: f64 = b
-                    .cells
-                    .iter()
-                    .filter(|&&c| c != 0)
-                    .map(|&c| palette.material(c).map_or(0.0, |mat| mat.density))
-                    .sum();
-                let entry = pieces.entry(pk).or_insert_with(|| FracturePiece {
-                    is_core: pk == CORE_KEY,
-                    ..Default::default()
-                });
-                entry.bricks.push((k, b));
-                entry.count += cnt;
-                entry.density_sum += dens;
-                removed_cells += cnt;
-                if plan.reach.is_finite() {
-                    island_seeds.push(IVec3::new(bx0, by0, bz0));
-                }
-            }
-            continue;
+            return Decided::Whole(pk);
         }
 
         // Mixed brick: split cell by cell.
         let src_uniform = vol.uniform.get(&k).copied();
         let src_brick = vol.bricks.get(&k).cloned();
         if src_uniform.is_none() && src_brick.is_none() {
-            continue;
+            return Decided::Skip;
         }
         let mut remain = if let Some(u) = src_uniform {
             Brick::new_filled(u)
@@ -578,26 +552,76 @@ pub fn execute_fracture(
         }
 
         if took == 0 {
-            continue;
+            return Decided::Skip;
         }
-        removed_cells += took;
-        if stayed > 0 {
-            vol.insert_brick(k, remain, stayed as u32);
-            if plan.reach.is_finite() {
-                island_seeds.push(IVec3::new(bx0 + 8, by0 + 8, bz0 + 8));
-            }
-        } else {
-            vol.set_uniform(k, 0);
-        }
+        Decided::Split { remain, stayed, took, per_piece }
+    };
 
-        for (pk, (b, cnt, dens)) in per_piece {
-            let entry = pieces.entry(pk).or_insert_with(|| FracturePiece {
-                is_core: pk == CORE_KEY,
-                ..Default::default()
-            });
-            entry.bricks.push((k, b));
-            entry.count += cnt;
-            entry.density_sum += dens;
+    // (each brick decided on its own, in parallel natively: the cells' seeds and noise for a car's blast were 138 ms on one thread;
+    // then applied in the bricks' order, as before)
+    let decided = crate::par_map_slice(&keys, decide);
+    for (k, d) in keys.into_iter().zip(decided) {
+        let bx0 = (k.bx() as i32) * 16;
+        let by0 = (k.by() as i32) * 16;
+        let bz0 = (k.bz() as i32) * 16;
+        match d {
+            Decided::Skip => {}
+            Decided::Whole(pk) => {
+                if let Some(&u) = vol.uniform.get(&k) {
+                    vol.set_uniform(k, 0);
+                    let entry = pieces.entry(pk).or_insert_with(|| FracturePiece {
+                        is_core: pk == CORE_KEY,
+                        ..Default::default()
+                    });
+                    entry.uniform.push((k, u));
+                    entry.count += 4096;
+                    entry.density_sum += 4096.0 * palette.material(u).map_or(0.0, |mat| mat.density);
+                    removed_cells += 4096;
+                    if plan.reach.is_finite() {
+                        island_seeds.push(IVec3::new(bx0, by0, bz0));
+                    }
+                } else if let Some(b) = vol.bricks.get(&k).cloned() {
+                    let cnt = b.cells.iter().filter(|&&c| c != 0).count();
+                    vol.set_uniform(k, 0);
+                    let dens: f64 = b
+                        .cells
+                        .iter()
+                        .filter(|&&c| c != 0)
+                        .map(|&c| palette.material(c).map_or(0.0, |mat| mat.density))
+                        .sum();
+                    let entry = pieces.entry(pk).or_insert_with(|| FracturePiece {
+                        is_core: pk == CORE_KEY,
+                        ..Default::default()
+                    });
+                    entry.bricks.push((k, b));
+                    entry.count += cnt;
+                    entry.density_sum += dens;
+                    removed_cells += cnt;
+                    if plan.reach.is_finite() {
+                        island_seeds.push(IVec3::new(bx0, by0, bz0));
+                    }
+                }
+            }
+            Decided::Split { remain, stayed, took, per_piece } => {
+                removed_cells += took;
+                if stayed > 0 {
+                    vol.insert_brick(k, remain, stayed as u32);
+                    if plan.reach.is_finite() {
+                        island_seeds.push(IVec3::new(bx0 + 8, by0 + 8, bz0 + 8));
+                    }
+                } else {
+                    vol.set_uniform(k, 0);
+                }
+                for (pk, (b, cnt, dens)) in per_piece {
+                    let entry = pieces.entry(pk).or_insert_with(|| FracturePiece {
+                        is_core: pk == CORE_KEY,
+                        ..Default::default()
+                    });
+                    entry.bricks.push((k, b));
+                    entry.count += cnt;
+                    entry.density_sum += dens;
+                }
+            }
         }
     }
 
