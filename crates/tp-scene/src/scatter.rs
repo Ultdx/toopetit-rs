@@ -641,6 +641,11 @@ pub struct TerrainChunkJob {
     clearings: Option<ClearingCache>,
     point_columns: Option<FxHashMap<(i32, i32), Vec<(usize, usize)>>>,
     scatter_reach: Option<f64>,
+    /// What the variants' builds read, copied once (`variant_inputs`).
+    variant_inputs: Option<Arc<VariantInputs>>,
+    /// The variants being built on a thread of their own (`warm_variants_detached`): their keys, and the reply.
+    #[cfg(not(target_arch = "wasm32"))]
+    variant_job: Option<Arc<std::sync::Mutex<Option<Vec<((usize, i32), VariantCacheEntry)>>>>>,
 }
 
 impl TerrainChunkJob {
@@ -685,6 +690,9 @@ impl TerrainChunkJob {
             clearings: None,
             point_columns: None,
             scatter_reach: None,
+            variant_inputs: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            variant_job: None,
         }
     }
 
@@ -1616,127 +1624,18 @@ impl TerrainChunkJob {
     /// targets (sequential on `wasm32`) and insert their `SparseVolume`, occupied-brick
     /// `VariantGrid`, and reduced `VariantCells` (`k = 2..=STAMP_MOST`) into the cache.
     pub fn warm_variants(&mut self, keys: &[(usize, i32, bool)]) {
-        let Some(ref rules) = self.spec.scatter else {
-            return;
-        };
-        if rules.is_empty() || keys.is_empty() {
+        if self.spec.scatter.as_deref().is_none_or(|r| r.is_empty()) || keys.is_empty() {
             return;
         }
-        let n_rules = rules.len();
-        let mut missing_base: Vec<(usize, i32)> = Vec::new();
-        let mut seen_base = FxHashSet::default();
-        let mut missing_fine: Vec<(usize, i32)> = Vec::new();
-        let mut seen_fine = FxHashSet::default();
-
-        for &(rule_index, seed, want_fine) in keys {
-            if rule_index >= n_rules {
-                continue;
-            }
-            let base_ready = self.variants.get(&(rule_index, seed)).is_some_and(|e| {
-                e.volume.is_some()
-                    && e.grid.is_some()
-                    && e.levels.contains_key(&(1u32 << STAMP_MOST))
-            });
-            if !base_ready && seen_base.insert((rule_index, seed)) {
-                missing_base.push((rule_index, seed));
-            }
-            if want_fine && rules[rule_index].fine.is_some() {
-                let design_idx = n_rules + rule_index;
-                let fine_ready = self
-                    .variants
-                    .get(&(design_idx, seed))
-                    .is_some_and(|e| e.volume.is_some());
-                if !fine_ready && seen_fine.insert((rule_index, seed)) {
-                    missing_fine.push((rule_index, seed));
-                }
-            }
-        }
+        let (missing_base, missing_fine) = self.variants_missing(keys);
         if missing_base.is_empty() && missing_fine.is_empty() {
             return;
         }
-
-        let spec = &self.spec;
-        let prefabs = &self.prefabs;
-        let palette = &self.palette;
-        let cov_mask = cover_entries(palette);
-        let cf = self.cover_from();
-        let thin_max = spec.scatter_thin.unwrap_or(SCATTER_THIN);
-
-        let build_base = |rule_index: usize, seed: i32| -> Option<((usize, i32), VariantCacheEntry)> {
-            let rule = rules.get(rule_index)?;
-            let (gen_obj, dims) = build_rule_generator_static(rule, seed, false, palette, prefabs).ok()?;
-            let vol = Arc::new(SparseVolume::from_generator(
-                IVec3::from_array(dims),
-                &gen_obj,
-                None,
-            ));
-            let grid = build_variant_grid(&vol);
-            let mut levels = FxHashMap::default();
-            let mut finer = build_level1_cells(&vol);
-            let mut projections: FxHashMap<u32, Option<Projection>> = FxHashMap::default();
-            for k in 2..=STAMP_MOST {
-                let thin = if k <= THIN_LEVEL as u32 {
-                    thin_at(k as u8)
-                } else if k <= thin_max {
-                    ThinMode::Pair
-                } else {
-                    ThinMode::Off
-                };
-                let halved = halve_grid(
-                    &finer.cells,
-                    finer.dims,
-                    thin,
-                    Some(&cov_mask),
-                    k as i32,
-                    None,
-                    false,
-                );
-                let mut c = VariantCells {
-                    dims: halved.dims,
-                    cells: halved.cells,
-                    chance: None,
-                };
-                if k == 2 && cf <= STAMP_MOST {
-                    projections = build_projections(&c, cf, cf.max(STAMP_MOST));
-                }
-                if k >= cf {
-                    let proj = projections.remove(&k).flatten();
-                    apply_project_cover(spec, dims, k, &mut c, &finer, &cov_mask, proj);
-                }
-                levels.insert(1u32 << k, c.clone());
-                finer = c;
-            }
-            Some((
-                (rule_index, seed),
-                VariantCacheEntry {
-                    dims,
-                    volume: Some(vol),
-                    levels,
-                    projections: FxHashMap::default(),
-                    grid: Some(Arc::new(grid)),
-                },
-            ))
-        };
-
-        let build_fine = |rule_index: usize, seed: i32| -> Option<((usize, i32), VariantCacheEntry)> {
-            let rule = rules.get(rule_index)?;
-            let (gen_obj, dims) = build_rule_generator_static(rule, seed, true, palette, prefabs).ok()?;
-            let vol = Arc::new(SparseVolume::from_generator(
-                IVec3::from_array(dims),
-                &gen_obj,
-                None,
-            ));
-            Some((
-                (n_rules + rule_index, seed),
-                VariantCacheEntry {
-                    dims,
-                    volume: Some(vol),
-                    levels: FxHashMap::default(),
-                    projections: FxHashMap::default(),
-                    grid: None,
-                },
-            ))
-        };
+        let n_rules = self.spec.scatter.as_ref().map_or(0, |r| r.len());
+        let inputs = self.variant_inputs();
+        let inputs = &*inputs;
+        let build_base = |r: usize, seed: i32| build_variant_base(inputs, r, seed);
+        let build_fine = |r: usize, seed: i32| build_variant_fine(inputs, n_rules, r, seed);
 
         #[cfg(not(target_arch = "wasm32"))]
         let (built_base, built_fine): (Vec<_>, Vec<_>) = {
@@ -1768,6 +1667,103 @@ impl TerrainChunkJob {
         }
         for (k, entry) in built_fine {
             self.variants.insert(k, entry);
+        }
+    }
+
+    /// What the variants' builds read, copied once (the spec, prefabs and palette do not change after the job is made; its
+    /// exclusions, carves and craters, which do, are not read by them).
+    fn variant_inputs(&mut self) -> Arc<VariantInputs> {
+        if let Some(v) = &self.variant_inputs {
+            return Arc::clone(v);
+        }
+        let v = Arc::new(VariantInputs {
+            spec: self.spec.clone(),
+            prefabs: self.prefabs.clone(),
+            palette: self.palette.clone(),
+            cov_mask: cover_entries(&self.palette),
+            cover_from: self.cover_from(),
+            thin_max: self.spec.scatter_thin.unwrap_or(SCATTER_THIN),
+        });
+        self.variant_inputs = Some(Arc::clone(&v));
+        v
+    }
+
+    /// The variants missing of `keys` (as `warm_variants`): the base designs and the fine ones.
+    fn variants_missing(&self, keys: &[(usize, i32, bool)]) -> (Vec<(usize, i32)>, Vec<(usize, i32)>) {
+        let Some(ref rules) = self.spec.scatter else {
+            return (Vec::new(), Vec::new());
+        };
+        let n_rules = rules.len();
+        let (mut base, mut fine) = (Vec::new(), Vec::new());
+        let (mut seen_base, mut seen_fine) = (FxHashSet::default(), FxHashSet::default());
+        for &(rule_index, seed, want_fine) in keys {
+            if rule_index >= n_rules {
+                continue;
+            }
+            let base_ready = self.variants.get(&(rule_index, seed)).is_some_and(|e| {
+                e.volume.is_some() && e.grid.is_some() && e.levels.contains_key(&(1u32 << STAMP_MOST))
+            });
+            if !base_ready && seen_base.insert((rule_index, seed)) {
+                base.push((rule_index, seed));
+            }
+            if want_fine && rules[rule_index].fine.is_some() {
+                let fine_ready = self.variants.get(&(n_rules + rule_index, seed)).is_some_and(|e| e.volume.is_some());
+                if !fine_ready && seen_fine.insert((rule_index, seed)) {
+                    fine.push((rule_index, seed));
+                }
+            }
+        }
+        (base, fine)
+    }
+
+    /// The variants of `keys` ready, built on a thread of their own when missing (the oracle's generation workers build them):
+    /// true once all are in the cache; false while they are built, the caller trying again at a later frame. A tree variant took
+    /// 100 to 360 ms to build, which the frame that first met it waited for. On `wasm32`, built here (`warm_variants`).
+    pub fn warm_variants_detached(&mut self, keys: &[(usize, i32, bool)]) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.warm_variants(keys);
+            true
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // (a reply arrived: into the cache)
+            if let Some(slot) = &self.variant_job {
+                let reply = slot.lock().map(|mut r| r.take()).unwrap_or_else(|mut e| e.get_mut().take());
+                match reply {
+                    Some(built) => {
+                        for (k, entry) in built {
+                            self.variants.insert(k, entry);
+                        }
+                        self.variant_job = None;
+                    }
+                    // (its thread gone without a reply)
+                    None if Arc::strong_count(slot) == 1 => self.variant_job = None,
+                    None => {}
+                }
+            }
+            let (base, fine) = self.variants_missing(keys);
+            if base.is_empty() && fine.is_empty() {
+                return true;
+            }
+            // (one build at a time: these after it)
+            if self.variant_job.is_some() {
+                return false;
+            }
+            let inputs = self.variant_inputs();
+            let n_rules = self.spec.scatter.as_ref().map_or(0, |r| r.len());
+            let slot = Arc::new(std::sync::Mutex::new(None));
+            let reply = Arc::clone(&slot);
+            std::thread::spawn(move || {
+                use rayon::prelude::*;
+                let mut built: Vec<_> = base.par_iter().filter_map(|&(r, s)| build_variant_base(&inputs, r, s)).collect();
+                built.extend(fine.par_iter().filter_map(|&(r, s)| build_variant_fine(&inputs, n_rules, r, s)).collect::<Vec<_>>());
+                if let Ok(mut r) = reply.lock() {
+                    *r = Some(built);
+                }
+            });
+            self.variant_job = Some(slot);
+            false
         }
     }
 
@@ -3658,6 +3654,98 @@ fn rule_dims_static(
     generator_default_size(&kind, &params, &ctx)?
         .ok_or_else(|| SceneError::validation(format!("scatter rule '{kind}' requires dims")))
 }
+
+/// What a variant's build reads (`warm_variants`, and its thread: `warm_variants_detached`): the terrain's spec, its prefabs and
+/// palette, copied once.
+pub struct VariantInputs {
+    spec: TerrainSpec,
+    prefabs: FxHashMap<String, Prefab>,
+    palette: Palette,
+    cov_mask: [u8; 256],
+    cover_from: u32,
+    thin_max: u32,
+}
+
+fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> Option<((usize, i32), VariantCacheEntry)> {
+    let (spec, prefabs, palette, cov_mask, cf, thin_max) =
+    (&inputs.spec, &inputs.prefabs, &inputs.palette, &inputs.cov_mask, inputs.cover_from, inputs.thin_max);
+    let rules = spec.scatter.as_deref()?;
+        let rule = rules.get(rule_index)?;
+        let (gen_obj, dims) = build_rule_generator_static(rule, seed, false, palette, prefabs).ok()?;
+        let vol = Arc::new(SparseVolume::from_generator(
+            IVec3::from_array(dims),
+            &gen_obj,
+            None,
+        ));
+        let grid = build_variant_grid(&vol);
+        let mut levels = FxHashMap::default();
+        let mut finer = build_level1_cells(&vol);
+        let mut projections: FxHashMap<u32, Option<Projection>> = FxHashMap::default();
+        for k in 2..=STAMP_MOST {
+            let thin = if k <= THIN_LEVEL as u32 {
+                thin_at(k as u8)
+            } else if k <= thin_max {
+                ThinMode::Pair
+            } else {
+                ThinMode::Off
+            };
+            let halved = halve_grid(
+                &finer.cells,
+                finer.dims,
+                thin,
+                Some(&cov_mask),
+                k as i32,
+                None,
+                false,
+            );
+            let mut c = VariantCells {
+                dims: halved.dims,
+                cells: halved.cells,
+                chance: None,
+            };
+            if k == 2 && cf <= STAMP_MOST {
+                projections = build_projections(&c, cf, cf.max(STAMP_MOST));
+            }
+            if k >= cf {
+                let proj = projections.remove(&k).flatten();
+                apply_project_cover(spec, dims, k, &mut c, &finer, &cov_mask, proj);
+            }
+            levels.insert(1u32 << k, c.clone());
+            finer = c;
+        }
+        Some((
+            (rule_index, seed),
+            VariantCacheEntry {
+                dims,
+                volume: Some(vol),
+                levels,
+                projections: FxHashMap::default(),
+                grid: Some(Arc::new(grid)),
+            },
+        ))
+    }
+
+fn build_variant_fine(inputs: &VariantInputs, n_rules: usize, rule_index: usize, seed: i32) -> Option<((usize, i32), VariantCacheEntry)> {
+    let (prefabs, palette) = (&inputs.prefabs, &inputs.palette);
+    let rules = inputs.spec.scatter.as_deref()?;
+        let rule = rules.get(rule_index)?;
+        let (gen_obj, dims) = build_rule_generator_static(rule, seed, true, palette, prefabs).ok()?;
+        let vol = Arc::new(SparseVolume::from_generator(
+            IVec3::from_array(dims),
+            &gen_obj,
+            None,
+        ));
+        Some((
+            (n_rules + rule_index, seed),
+            VariantCacheEntry {
+                dims,
+                volume: Some(vol),
+                levels: FxHashMap::default(),
+                projections: FxHashMap::default(),
+                grid: None,
+            },
+        ))
+    }
 
 fn build_rule_generator_static(
     rule: &ScatterRule,

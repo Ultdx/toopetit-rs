@@ -214,6 +214,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let aa_cycle = args.iter().any(|a| a == "--aa-cycle");
     // (`--spin=deg`: the camera turned that many degrees a frame, standing where it is: a player looking around)
     let spin: Option<f64> = flag_value(args, "spin").and_then(|s| s.parse().ok());
+    // (`--slow=ms`: every frame longer than that printed with its parts: the world's step, the tree's, its uploads, the encoding)
+    let slow_ms: Option<f64> = flag_value(args, "slow").and_then(|s| s.parse().ok());
     let source = FsAssetSource::new(&scenes_dir);
     let mut failures = 0usize;
 
@@ -332,6 +334,23 @@ pub fn run(args: &[String]) -> ExitCode {
                 w.water.stats.amount_cells * w.water.config.cell.powi(3),
                 w.lava.tiles.len()
             );
+            // (`--aim-tree`: the camera turned to the foot of the nearest scattered object: digs, blasts and shots reach a tree)
+            if args.iter().any(|a| a == "--aim-tree") {
+                let eye = glam::DVec3::from_array(cam.eye);
+                let near = w
+                    .objects
+                    .values()
+                    .filter(|o| o.scatter.is_some())
+                    .map(|o| o.position + glam::DVec3::new(o.volume.dims.x as f64 * 0.005, 0.15, o.volume.dims.z as f64 * 0.005))
+                    .min_by(|a, b| (*a - eye).length().total_cmp(&(*b - eye).length()));
+                if let Some(p) = near {
+                    let d = (p - eye).normalize();
+                    cam.yaw = d.x.atan2(-d.z);
+                    cam.pitch = d.y.asin();
+                    let f = glam::DVec3::from_array(cam.forward());
+                    println!("  Aimed at a tree's foot ({:.2}, {:.2}, {:.2}), {:.1} m away, forward {:.2} {:.2} {:.2} (to it {:.2} {:.2} {:.2})", p.x, p.y, p.z, (p - eye).length(), f.x, f.y, f.z, d.x, d.y, d.z);
+                }
+            }
             splashes = Splashes::new(w.palette.material_index("snow").unwrap_or(0));
             sync_water(&ctx, &mut renderer, &mut w, &mut splashes, &cam, width as f64 / height as f64, true);
             w
@@ -394,6 +413,8 @@ pub fn run(args: &[String]) -> ExitCode {
                 cam.eye[0] += fly_step[0];
                 cam.eye[2] += fly_step[2];
             }
+            // (the world's time this frame: the dig or blast, its step, what is handed to the renderer)
+            let t_world = Instant::now();
             if let (Some((n, r, blast)), Some(w)) = (dig_walk, world.as_mut()) {
                 let k = f as usize / 6;
                 if f % 6 == 0 && k < n {
@@ -430,6 +451,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     renderer.tree_lod.queue_terrain_edits(edits);
                 }
             }
+            let world_ms = t_world.elapsed().as_secs_f64() * 1000.0;
             let t_frame = Instant::now();
             let frame_time = world.as_ref().map_or(clock_s as f32 + f as f32 * 0.016, |w| w.time_s as f32);
             let rendered = renderer.render_frame(&ctx, &cam, &target.view, width, height, frame_time);
@@ -441,6 +463,29 @@ pub fn run(args: &[String]) -> ExitCode {
                     let frame_cpu_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
                     if f >= 2 {
                         max_frame_cpu_ms = max_frame_cpu_ms.max(frame_cpu_ms);
+                    }
+                    if slow_ms.is_some_and(|s| frame_cpu_ms + world_ms > s) {
+                        println!(
+                            "  slow f{f:>5}: world {world_ms:7.1} ms | frame {frame_cpu_ms:7.1} ms (tree step {:.1} [harvest {:.1}, roots {:.1}, walk {:.1}, instances {:.1} = regions {:.1} + hits {:.1} + variants {:.1} + pages {:.1}, submit {:.1}] / sync {:.1} / enc {:.1} / sub {:.1}) | GPU {:.1} ms | nodes {} (+{}) | atlas {} bricks, {} layers",
+                            stats.cpu_step_ms,
+                            renderer.tree_lod.step_parts.harvest,
+                            renderer.tree_lod.step_parts.roots,
+                            renderer.tree_lod.step_parts.walk,
+                            renderer.tree_lod.step_parts.instances,
+                            renderer.tree_lod.terrain.as_ref().map_or(0.0, |t| t.inst_parts[0]),
+                            renderer.tree_lod.terrain.as_ref().map_or(0.0, |t| t.inst_parts[1]),
+                            renderer.tree_lod.terrain.as_ref().map_or(0.0, |t| t.inst_parts[2]),
+                            renderer.tree_lod.terrain.as_ref().map_or(0.0, |t| t.inst_parts[3]),
+                            renderer.tree_lod.step_parts.submit,
+                            stats.cpu_sync_ms,
+                            stats.cpu_encode_ms,
+                            stats.cpu_submit_ms,
+                            stats.timings.total_gpu_ms,
+                            stats.tree_nodes,
+                            stats.generated_nodes,
+                            stats.atlas_bricks,
+                            stats.atlas_layers
+                        );
                     }
                     cpu_step_sum += stats.cpu_step_ms;
                     cpu_sync_sum += stats.cpu_sync_ms;
