@@ -38,6 +38,8 @@ use crate::transactions::{
 
 /// A piece this small (cells) is rubble (`RUBBLE_VOXELS`): a falling grain laid as matter, not an object.
 pub const RUBBLE_VOXELS: usize = 64;
+/// Columns made a step at most for grains landing where none is loaded (the others wait: `deposits_waiting`).
+pub const DEPOSIT_COLUMNS: usize = 2;
 
 /// A fountain's jet of a scene's water source (`WaterJet`): from its point (x, z: on the ground), `rate` L/s, its drops thrown
 /// along `direction` at `speed` m/s over a cone of `spread` degrees; `seconds`: while it flows.
@@ -212,6 +214,8 @@ pub struct VoxelWorld {
     /// The terrain's cells taken by digs, shots and craters since the last step (voxels of the terrain's frame): its islands are
     /// looked for around them (`terrain_islands`).
     pub(crate) terrain_taken: Vec<IVec3>,
+    /// Grains landed where no column is loaded, waiting for theirs (`DEPOSIT_COLUMNS` made a step).
+    pub deposits_waiting: Vec<tp_physics::GrainDeposit>,
     /// The scattered objects of each loaded column (`TerrainField.loaded`'s `scatter`), and the ids of those that left their column
     /// (fell, `terrain.released`): never made again.
     pub scatter_of: FxHashMap<(i32, i32), Vec<ObjectId>>,
@@ -303,6 +307,7 @@ impl VoxelWorld {
             fire_removed: Vec::new(),
             support_regions: Vec::new(),
             terrain_taken: Vec::new(),
+            deposits_waiting: Vec::new(),
             scatter_of: FxHashMap::default(),
             released_scatter: FxHashSet::default(),
             scatter_ids: FxHashMap::default(),
@@ -2657,7 +2662,12 @@ impl VoxelWorld {
             .step_grains(dt, self.tick, -500.0, &self.static_matter);
         // (each grain landed laid: on a static object into it, on the terrain as a heap of its cells, `granular.ts:deposit`)
         let mut laid = crate::loose::Laid::default();
-        for dep in grain_deposits {
+        // (a column made for a grain landing where none is loaded: `DEPOSIT_COLUMNS` a step at most, the other grains waiting for
+        // the next steps; a blast's grains landing metres away made 5 to 16 columns a step, 1.3 ms each, their trees made objects)
+        let mut made = 0;
+        let mut deposits = std::mem::take(&mut self.deposits_waiting);
+        deposits.extend(grain_deposits);
+        for dep in deposits {
             // (on a static object, into it, `Granular.place` by `holderXYZ`: grown upwards by whole bricks to take a cell over its
             // top, as the oracle's `extend` on its positive side; laid in a column only where there is a terrain)
             let p = dep.world_pos;
@@ -2689,6 +2699,13 @@ impl VoxelWorld {
             if self.terrain.job_ro.is_none() && !self.terrain.flat_ground {
                 laid.lost += dep.count as u64;
                 continue;
+            }
+            if !self.terrain.columns.contains_key(&self.terrain.col_coords(p.x, p.z)) {
+                if made >= DEPOSIT_COLUMNS {
+                    self.deposits_waiting.push(dep);
+                    continue;
+                }
+                made += 1;
             }
             crate::loose::deposit(&mut self.terrain, &mut self.granular, dep, self.tick, &mut laid);
         }

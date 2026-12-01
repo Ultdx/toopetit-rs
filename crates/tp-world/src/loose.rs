@@ -109,6 +109,8 @@ struct TerrainGround<'a> {
     terrain: &'a mut TerrainStream,
     granular: &'a mut Granular,
     tick: u64,
+    /// The columns grown upwards for a cell laid over their top (`fitUp`).
+    grown: Vec<GrownColumn>,
 }
 
 impl TerrainGround<'_> {
@@ -132,7 +134,15 @@ impl Ground for TerrainGround<'_> {
     }
 
     fn place(&mut self, p: DVec3, m: u8) -> bool {
-        let (key, x, y, z, inside) = self.voxel(p);
+        let (key, mut x, mut y, mut z, mut inside) = self.voxel(p);
+        // (over its column's top: the column grown upwards to hold it, as the oracle's `Granular.set` does (`fitUp`, 16 cells
+        // over it by whole blocks); grown before every deposit, a box 70 cm over where it landed, the columns of a blast's grains
+        // were generated again a few hundred times, 1.5 ms each)
+        let d = self.terrain.columns[&key].volume.dims;
+        if !inside && y >= d.y && x >= 0 && z >= 0 && x < d.x && z < d.z {
+            self.grown.extend(self.terrain.fit(FitShape::Box { lo: p, hi: p }, true, self.tick));
+            (_, x, y, z, inside) = self.voxel(p);
+        }
         if y < 0 || !inside {
             return false;
         }
@@ -159,17 +169,13 @@ pub struct Laid {
     pub grown: Vec<GrownColumn>,
 }
 
-/// A grain landed on the terrain laid as matter (`granular.ts:deposit`), the columns around grown first for it (`fitUp`).
+/// A grain landed on the terrain laid as matter (`granular.ts:deposit`), a column grown upwards for a cell laid over its top (`fitUp`).
 pub fn deposit(terrain: &mut TerrainStream, granular: &mut Granular, dep: GrainDeposit, tick: u64, out: &mut Laid) {
     let p = dep.world_pos;
-    out.grown.extend(terrain.fit(
-        FitShape::Box { lo: DVec3::new(p.x - 0.03, p.y - 0.1, p.z - 0.03), hi: DVec3::new(p.x + 0.03, p.y + 0.7, p.z + 0.03) },
-        true,
-        tick,
-    ));
     let ms = if dep.matters.is_empty() { vec![dep.material; dep.count as usize] } else { dep.matters };
-    let mut ground = TerrainGround { terrain, granular, tick };
+    let mut ground = TerrainGround { terrain, granular, tick, grown: Vec::new() };
     let (laid, lost) = deposit_on(&mut ground, p, &ms, dep.fell);
+    out.grown.append(&mut ground.grown);
     out.laid += laid;
     out.lost += lost;
 }
