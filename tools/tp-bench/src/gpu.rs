@@ -647,6 +647,8 @@ pub fn sync_water(
     aspect: f64,
     first: bool,
 ) {
+    // (the authority's weather events, when they changed: the same sky, rain and bolts as the world's)
+    renderer.sync_weather(&world.scene_weather);
     let mut falls = Vec::new();
     // (the burning bricks, state; the dust and steam raised since the last frame, events aged from their step)
     let (dust, steam) = world.take_effects();

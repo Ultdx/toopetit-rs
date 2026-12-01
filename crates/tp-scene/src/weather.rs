@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tp_math::{js_cos, js_sin};
 
 /// The sea's mean wind direction (radians, `waves.ts:SEA_WIND`).
 pub const SEA_WIND: f64 = 0.3;
@@ -16,6 +17,27 @@ pub const CLOUD_PERIOD: f64 = 64.0;
 pub const CLOUD_GRID: usize = 32;
 const DRIFT_STEP: f64 = 5.0;
 const TAU: f64 = std::f64::consts::TAU;
+/// The events a world keeps at most (`MAX_EVENTS`): its state over all of them at every frame and step.
+pub const MAX_EVENTS: usize = 1024;
+
+/// The intensity of rain and snow by its name (`PRECIP_LEVELS`): light, moderate, heavy, a downpour or a blizzard.
+pub const PRECIP_LIGHT: f64 = 0.25;
+pub const PRECIP_MODERATE: f64 = 0.5;
+pub const PRECIP_HEAVY: f64 = 0.75;
+pub const PRECIP_DOWNPOUR: f64 = 1.0;
+pub const PRECIP_BLIZZARD: f64 = 1.0;
+
+/// The rain that falls at an intensity of 0 to 1, mm/h (`rainRate`: ~1 light, 7.5 moderate, 25 heavy, 60 a downpour).
+#[inline]
+pub fn rain_rate(i: f64) -> f64 {
+    60.0 * i * i * i
+}
+
+/// The snow that falls at an intensity of 0 to 1, cm/h (`snowRate`: ~0.3, 1.8, 5, 10).
+#[inline]
+pub fn snow_rate(i: f64) -> f64 {
+    10.0 * i.powf(2.5)
+}
 
 /// A moving front (`weather.ts:WeatherFront`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -223,6 +245,109 @@ pub fn weather_preset(name: &str) -> WeatherFields {
     }
 }
 
+/// A preset as an event, as a tool sends it by `weather/v1` (`weather-panel.ts:applyPreset`: `{ ...WEATHER_PRESETS[name], fade }`).
+pub fn preset_event(name: &str, fade: f64) -> WeatherEvent {
+    WeatherEvent { fade: Some(fade), fields: weather_preset(name), ..Default::default() }
+}
+
+/// A weather event refused (`eventProblem`: the message) or `None`. As the oracle's: a front's numbers other than its place and
+/// direction are positive numbers (its `tint`, a list, is refused there too); a lightning's `ground` 1 at most, its `rate` 20.
+pub fn event_problem(e: &WeatherEvent) -> Option<String> {
+    let finite = |v: Option<f64>| v.is_none_or(f64::is_finite);
+    let positive = |v: Option<f64>| v.is_none_or(|v| v.is_finite() && v >= 0.0);
+    if let Some(f) = &e.front {
+        for (k, v) in [
+            ("speed", f.speed),
+            ("length", f.length),
+            ("side", f.side),
+            ("wobble", f.wobble),
+            ("bend", f.bend),
+            ("ramp", f.ramp),
+            ("edge", f.edge),
+            ("ahead", f.ahead),
+            ("behind", f.behind),
+            ("rim", f.rim),
+            ("shelf", f.shelf),
+            ("drop", f.drop),
+            ("tiers", f.tiers),
+            ("cells", f.cells),
+            ("gaps", f.gaps),
+            ("anvil", f.anvil),
+        ] {
+            if !positive(v) {
+                return Some(format!("Weather: front.{k} must be a positive number"));
+            }
+        }
+        if f.tint.is_some() {
+            return Some("Weather: front.tint must be a positive number".into());
+        }
+        let (x, z) = (f.from.map(|p| p[0]), f.from.map(|p| p[1]));
+        for (k, v) in [("dir", f.dir), ("start", f.start), ("centre", f.centre), ("x", x), ("z", z)] {
+            if !finite(v) {
+                return Some(format!("Weather: front.{k} must be a number"));
+            }
+        }
+    }
+    if let Some(l) = &e.lightning {
+        for (k, v) in [("rate", l.rate), ("ground", l.ground), ("radius", l.radius), ("length", l.length), ("reach", l.reach)] {
+            if !positive(v) {
+                return Some(format!("Weather: lightning.{k} must be a positive number"));
+            }
+        }
+        let number = |v: Option<&Value>| v.and_then(Value::as_f64).is_some_and(f64::is_finite);
+        let centre_ok = match &l.centre {
+            None => true,
+            Some(Value::Array(a)) => number(a.first()) && number(a.get(1)),
+            Some(v) => number(Some(v)),
+        };
+        if !centre_ok {
+            return Some("Weather: lightning.centre must be a number".into());
+        }
+        if l.ground.unwrap_or(0.0) > 1.0 {
+            return Some("Weather: lightning.ground between 0 and 1".into());
+        }
+        if l.rate.unwrap_or(0.0) > 20.0 {
+            return Some("Weather: lightning.rate 20 at most".into());
+        }
+    }
+    let f = &e.fields;
+    for (k, v) in [
+        ("clouds", f.clouds),
+        ("cirrus", f.cirrus),
+        ("wind", f.wind),
+        ("gust", f.gust),
+        ("storm", f.storm),
+        ("rain", f.rain),
+        ("snow", f.snow),
+        ("rainbow", f.rainbow),
+        ("sea", f.sea),
+        ("windDir", f.wind_dir),
+        ("at", e.at),
+        ("until", e.until),
+        ("fade", e.fade),
+        ("lying", f.lying),
+        ("rainWater", f.rain_water),
+    ] {
+        if !finite(v) {
+            return Some(format!("Weather: {k} must be a number"));
+        }
+    }
+    for (k, v) in [("clouds", f.clouds), ("cirrus", f.cirrus), ("storm", f.storm), ("rain", f.rain), ("snow", f.snow), ("rainbow", f.rainbow)] {
+        if v.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+            return Some(format!("Weather: {k} between 0 and 1"));
+        }
+    }
+    for (k, v) in [("wind", f.wind), ("gust", f.gust), ("fade", e.fade), ("sea", f.sea), ("lying", f.lying), ("rainWater", f.rain_water)] {
+        if v.is_some_and(|v| v < 0.0) {
+            return Some(format!("Weather: {k} cannot be negative"));
+        }
+    }
+    if e.until.is_some_and(|u| u < e.at.unwrap_or(0.0)) {
+        return Some("Weather: until before at".into());
+    }
+    None
+}
+
 /// The state at a time (and a point, with the fronts over it).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WeatherState {
@@ -300,7 +425,7 @@ pub fn gusts() -> [[f64; 4]; 4] {
     for g in &mut out {
         let a = draw() * TAU;
         let k = TAU / (60.0 + 170.0 * draw());
-        *g = [a.cos() * k, a.sin() * k, 0.15 + 0.5 * draw(), draw() * TAU];
+        *g = [js_cos(a) * k, js_sin(a) * k, 0.15 + 0.5 * draw(), draw() * TAU];
     }
     out
 }
@@ -332,27 +457,27 @@ fn share(e: &WeatherEvent, t: f64) -> f64 {
 
 fn front_start(f: &WeatherFront, dir: f64) -> f64 {
     match f.from {
-        Some(p) => dir.cos() * p[0] + dir.sin() * p[1],
+        Some(p) => js_cos(dir) * p[0] + js_sin(dir) * p[1],
         None => f.start.unwrap_or(WeatherDefaults::FRONT_START),
     }
 }
 
 fn front_centre(f: &WeatherFront, dir: f64) -> f64 {
-    f.centre.unwrap_or_else(|| f.from.map_or(0.0, |p| -dir.sin() * p[0] + dir.cos() * p[1]))
+    f.centre.unwrap_or_else(|| f.from.map_or(0.0, |p| -js_sin(dir) * p[0] + js_cos(dir) * p[1]))
 }
 
 fn front_bend(across: f64, wobble: f64, bend: f64) -> f64 {
     if bend == 0.0 {
         0.0
     } else {
-        wobble * ((across * TAU / bend).sin() + 0.5 * (across * TAU * 2.3 / bend + 1.7).sin()) / 1.5
+        wobble * (js_sin((across * TAU) / bend) + 0.5 * js_sin((across * TAU * 2.3) / bend + 1.7)) / 1.5
     }
 }
 
 fn front_depth(e: &WeatherEvent, x: f64, z: f64, t: f64, wind: f64) -> f64 {
     let f = e.front.as_ref().unwrap();
     let dir = f.dir.unwrap_or(wind);
-    let (n, c) = dir.sin_cos();
+    let (c, n) = (js_cos(dir), js_sin(dir));
     front_start(f, dir) + f.speed.unwrap_or(WeatherDefaults::FRONT_SPEED) * (t - e.at.unwrap_or(0.0)) - (c * x + n * z)
         + front_bend(-n * x + c * z, f.wobble.unwrap_or(WeatherDefaults::FRONT_WOBBLE), f.bend.unwrap_or(WeatherDefaults::FRONT_BEND))
 }
@@ -362,10 +487,10 @@ fn front_cell(f: &WeatherFront, across: f64, d: f64) -> f64 {
     if size <= 0.0 {
         return 1.0;
     }
-    let a = across * TAU / size;
-    let b = d * TAU / size;
+    let a = (across * TAU) / size;
+    let b = (d * TAU) / size;
     smooth(clamp01(
-        (0.6 * (a + 1.4 * (a * 0.37 + 1.1).sin() + b * 0.3).sin() + 0.4 * (a * 1.9 + 2.2 - b * 0.45).sin() + 0.3) / 0.8,
+        (0.6 * js_sin(a + 1.4 * js_sin(a * 0.37 + 1.1) + b * 0.3) + 0.4 * js_sin(a * 1.9 + 2.2 - b * 0.45) + 0.3) / 0.8,
     ))
 }
 
@@ -382,7 +507,7 @@ fn front_fall(e: &WeatherEvent, d: f64, across: f64) -> f64 {
 fn front_share(e: &WeatherEvent, x: f64, z: f64, t: f64, wind: f64) -> f64 {
     let f = e.front.as_ref().unwrap();
     let dir = f.dir.unwrap_or(wind);
-    let (n, c) = dir.sin_cos();
+    let (c, n) = (js_cos(dir), js_sin(dir));
     let across = -n * x + c * z;
     let ahead = f.ahead.unwrap_or(WeatherDefaults::FRONT_AHEAD);
     let d = front_depth(e, x, z, t, wind);
@@ -409,6 +534,10 @@ pub struct Weather {
     pub cloud: CloudParams,
     pub seed_int: i32,
     pub seed_phase: f64,
+    /// Each change of the events (`revision`): what the page last took of the authority's.
+    pub revision: u64,
+    /// The doc's own `rainWater` (not its preset's): the share of the rain that falls into the water there is.
+    pub doc_rain_water: Option<f64>,
     drifts: Vec<f64>,
     depths: Vec<f64>,
     gusts: [[f64; 4]; 4],
@@ -457,6 +586,8 @@ impl Weather {
             cloud,
             seed_int: seed,
             seed_phase: (seed.wrapping_mul(2654435761u32 as i32) as u32) as f64 / 4294967296.0,
+            revision: 0,
+            doc_rain_water: doc.fields.rain_water,
             drifts: vec![0.0, 0.0],
             depths: Vec::new(),
             gusts: gusts(),
@@ -473,6 +604,45 @@ impl Weather {
     /// The direction of the sea's waves and of the scene's wind, for good.
     pub fn prevailing(&self) -> f64 {
         self.base.wind_dir.unwrap_or(SEA_WIND)
+    }
+
+    /// An event added at the end of the list (`add`; the authority's, `weather/v1`).
+    pub fn add(&mut self, e: WeatherEvent) {
+        self.events.push(e);
+        self.changed();
+    }
+
+    /// The events as the authority has them (`setEvents`: the page's copy, a save).
+    pub fn set_events(&mut self, list: Vec<WeatherEvent>) {
+        self.events = list;
+        self.changed();
+    }
+
+    /// Fronts forgotten (`dropFronts`, a tool's: the others stay).
+    pub fn drop_fronts(&mut self) {
+        self.events.retain(|e| e.front.is_none());
+        self.changed();
+    }
+
+    /// (each change of the events: a revision, the tables worked out again from the time 0)
+    fn changed(&mut self) {
+        self.revision += 1;
+        self.drifts.truncate(2);
+        self.depths.clear();
+    }
+
+    /// The rain falling into the water at (x, z), m/s (`rainInto`, phase 32.3): 0 unless the scene or an event asks for it
+    /// (`rainWater`, the last event from its `at` on).
+    pub fn rain_into(&self, x: f64, z: f64, t: f64) -> f64 {
+        let mut share = self.doc_rain_water.unwrap_or(0.0);
+        for e in &self.events {
+            if let Some(v) = e.fields.rain_water {
+                if e.at.unwrap_or(0.0) <= t {
+                    share = v;
+                }
+            }
+        }
+        if share > 0.0 { (rain_rate(self.state_at(x, z, t).rain) * share) / 3.6e6 } else { 0.0 }
     }
 
     /// The state at time t, fronts apart.
@@ -528,7 +698,7 @@ impl Weather {
             let fall = match e.front {
                 Some(ref fr) if f.rain.is_some() || f.snow.is_some() => {
                     let dir = fr.dir.unwrap_or(s.wind_dir);
-                    front_fall(e, front_depth(e, x, z, t, s.wind_dir), -dir.sin() * x + dir.cos() * z)
+                    front_fall(e, front_depth(e, x, z, t, s.wind_dir), -js_sin(dir) * x + js_cos(dir) * z)
                 }
                 _ => 1.0,
             };
@@ -591,8 +761,8 @@ impl Weather {
             let st = self.state(t);
             let dir = f.dir.unwrap_or(st.wind_dir);
             let bend = f.bend.unwrap_or(WeatherDefaults::FRONT_BEND);
-            out[0] = dir.cos();
-            out[1] = dir.sin();
+            out[0] = js_cos(dir);
+            out[1] = js_sin(dir);
             out[2] = front_start(f, dir) + f.speed.unwrap_or(WeatherDefaults::FRONT_SPEED) * (t - e.at.unwrap_or(0.0));
             out[3] = w;
             out[4] = f.ahead.unwrap_or(WeatherDefaults::FRONT_AHEAD);
@@ -646,8 +816,8 @@ impl Weather {
         let a = self.prevailing() - SEA_WIND;
         let s = self.state(t);
         SeaWind {
-            c: if a == 0.0 { 1.0 } else { a.cos() },
-            s: if a == 0.0 { 0.0 } else { a.sin() },
+            c: if a == 0.0 { 1.0 } else { js_cos(a) },
+            s: if a == 0.0 { 0.0 } else { js_sin(a) },
             gain: if s.sea >= 0.0 { s.sea } else { self.gain_of(s.wind) },
         }
     }
@@ -696,8 +866,8 @@ impl Weather {
         while i <= k {
             let at = (i as f64 + 0.5) * DRIFT_STEP;
             let s = self.state(at);
-            let mut x = s.wind_dir.cos() * s.wind;
-            let mut z = s.wind_dir.sin() * s.wind;
+            let mut x = js_cos(s.wind_dir) * s.wind;
+            let mut z = js_sin(s.wind_dir) * s.wind;
             // (a front carries its clouds at its own speed, as much as it holds)
             for ev in &self.events {
                 let Some(ref fr) = ev.front else {
@@ -709,8 +879,8 @@ impl Weather {
                 }
                 let dir = fr.dir.unwrap_or(s.wind_dir);
                 let speed = fr.speed.unwrap_or(WeatherDefaults::FRONT_SPEED);
-                x += (dir.cos() * speed - x) * w;
-                z += (dir.sin() * speed - z) * w;
+                x += (js_cos(dir) * speed - x) * w;
+                z += (js_sin(dir) * speed - z) * w;
             }
             let (px, pz) = (self.drifts[2 * i], self.drifts[2 * i + 1]);
             self.drifts.push(px + x * DRIFT_STEP);
@@ -745,7 +915,7 @@ impl Weather {
                     }
                 }
             }
-            let rate = if snow > 0.0 { 10.0 * snow.powf(2.5) } else { -self.melt };
+            let rate = if snow > 0.0 { snow_rate(snow) } else { -self.melt };
             let mut next = (self.depths[i] + rate * DRIFT_STEP / 3600.0).max(0.0);
             for ev in &self.events {
                 if let Some(lying) = ev.fields.lying {
@@ -775,7 +945,6 @@ impl Weather {
     /// The wind (x, z, m/s) at a point and time, the fronts over it (`weather.ts:wind`): its prevailing speed and direction there, the
     /// gusts' waves along and across it.
     pub fn wind(&mut self, x: f64, z: f64, t: f64) -> [f64; 2] {
-        use tp_math::{js_cos, js_sin};
         // (the phases first: their table reads other times)
         let p = self.gust_phases(t);
         let s = self.state_at(x, z, t);
@@ -829,7 +998,7 @@ impl Weather {
                     let (x, z);
                     if let Some(f) = e.front.as_ref() {
                         let dir = f.dir.unwrap_or_else(|| self.state(t).wind_dir);
-                        let (c, n) = (tp_math::js_cos(dir), tp_math::js_sin(dir));
+                        let (c, n) = (js_cos(dir), js_sin(dir));
                         let centre = match l.centre.as_ref().and_then(Value::as_f64) {
                             Some(v) => v,
                             None => front_centre(f, dir),
@@ -853,8 +1022,8 @@ impl Weather {
                         };
                         let a = r(2) * TAU;
                         let far = r(3).sqrt() * l.reach.unwrap_or(D::LIGHTNING_REACH);
-                        x = at[0] + tp_math::js_cos(a) * far;
-                        z = at[1] + tp_math::js_sin(a) * far;
+                        x = at[0] + js_cos(a) * far;
+                        z = at[1] + js_sin(a) * far;
                     }
                     out.push(Strike {
                         t,

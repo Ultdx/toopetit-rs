@@ -35,7 +35,6 @@ use crate::terrain_stream::{CraterRecord, TerrainGenConfig, TerrainStream};
 use crate::transactions::{
     BrickDelta, TargetVolume, TransactionEntry, TransactionLog, apply_shape_to_volume,
 };
-use crate::weather::Weather;
 
 /// A piece this small (cells) is rubble (`RUBBLE_VOXELS`): a falling grain laid as matter, not an object.
 pub const RUBBLE_VOXELS: usize = 64;
@@ -167,7 +166,8 @@ pub struct VoxelWorld {
     pub water: ShallowWater,
     pub lava: ShallowWater,
     pub fire: Fire,
-    pub weather: Weather,
+    /// The weather's flashes that reached the ground (`weatherStrikes`), each an explosion there.
+    pub weather_strikes: u64,
     pub actors: Actors,
     /// The scene's actors made of models (`model_actors.rs`).
     pub model_actors: crate::model_actors::ModelActors,
@@ -258,7 +258,7 @@ impl VoxelWorld {
             water: ShallowWater::new(ShallowConfig::default()),
             lava: ShallowWater::new(ShallowConfig::lava()),
             fire: Fire::new(FireConfig::default()),
-            weather: Weather::default(),
+            weather_strikes: 0,
             actors: Actors::new(),
             model_actors: Default::default(),
             vehicles: Vec::new(),
@@ -1156,14 +1156,7 @@ impl VoxelWorld {
                     CommandOutcome::Refused("Object not found for recolor".into())
                 }
             }
-            Command::SetWeatherPreset(p) => {
-                self.weather.set_preset(p);
-                CommandOutcome::Ok
-            }
-            Command::SetWeatherConfig(cfg) => {
-                self.weather.config = cfg;
-                CommandOutcome::Ok
-            }
+            Command::Weather(c) => self.weather_command(c),
             Command::Ignite { center, radius_m } => {
                 self.ignite(center, radius_m.clamp(0.02, 8.0));
                 CommandOutcome::Ok
@@ -2177,13 +2170,8 @@ impl VoxelWorld {
         self.stats.stream_ms = t_stream.elapsed().as_secs_f64() * 1000.0;
         self.stats.statics_ms = t_statics.elapsed().as_secs_f64() * 1000.0;
 
-        // 3. Weather + rain into shallow water + fire automaton.
-        self.weather.step(dt, self.focus);
-        let rain_here = self.weather.rain_at(self.focus.x, self.focus.z);
-        if rain_here > 0.05 && !self.water.tiles.is_empty() {
-            self.water
-                .rain_on((rain_here * 0.004 * dt) / self.water.config.cell);
-        }
+        // 3. The weather (its flashes on the ground, `stepWeather`), then the fire, which reads its rain and wind.
+        self.step_weather();
         self.step_fire();
         self.fire_islands();
         // (what rests where matter was taken falls if nothing holds it any more)
@@ -2513,6 +2501,8 @@ impl VoxelWorld {
         // (the ground read again where the terrain's matter changed, the water's tiles there woken and made: `water-thread.ts:step`)
         let edits = self.terrain.take_water_edits();
         crate::water_edits::apply(&self.terrain, &mut self.water, &mut self.lava, &edits);
+        // (the rain on the water there is, once a second: phase 32.3)
+        self.rain_on_water();
         if !self.water.active.is_empty() {
             let terrain = &self.terrain;
             let cell = self.water.config.cell;
@@ -2675,7 +2665,6 @@ impl VoxelWorld {
             tick: self.tick,
             time_s: self.time_s,
             floating_origin: self.physics.origin.origin,
-            weather: self.weather.snapshot(self.focus),
             object_poses,
             dirty_columns,
             flame_emitters: self.fire.emitters(),
@@ -2697,7 +2686,6 @@ pub(crate) fn water_ground(terrain: &TerrainStream, cell: f64, cx: i32, cz: i32)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::weather::WeatherPreset;
     use tp_voxel::BrickKey;
 
     #[test]
@@ -2821,36 +2809,6 @@ mod tests {
             world.apply_command(Command::ActorRevive { actor_id: aid }),
             CommandOutcome::Ok
         ));
-    }
-
-    #[test]
-    fn weather_storm_douses_fire_and_feeds_shallow_water() {
-        let mut world = VoxelWorld::new_empty(Palette::new());
-        let wood = world.palette.material_index("wood").unwrap();
-        let mut log = SparseVolume::new(IVec3::new(32, 16, 16));
-        log.set_uniform(BrickKey::new(0, 0, 0), wood);
-        log.set_uniform(BrickKey::new(1, 0, 0), wood);
-        world.add_object("log", Mode::Static, log, DVec3::ZERO, DQuat::IDENTITY);
-        world.refresh_statics();
-
-        world.apply_command(Command::WaterPour {
-            wx: 0.5,
-            wz: 0.5,
-            volume_m3: 0.3,
-        });
-        world.apply_command(Command::Ignite {
-            center: DVec3::new(0.08, 0.08, 0.08),
-            radius_m: 0.2,
-        });
-        assert!(world.fire.len() >= 1);
-
-        world.apply_command(Command::SetWeatherPreset(WeatherPreset::Storm));
-        for _ in 0..180 {
-            world.step(FIXED_DT);
-        }
-        let snap = world.weather.snapshot(DVec3::ZERO);
-        assert!(snap.rain > 0.9);
-        assert!(world.water.tiles.len() >= 1);
     }
 }
 

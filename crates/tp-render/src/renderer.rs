@@ -390,6 +390,8 @@ pub struct VoxelRenderer {
     pub weather: Option<tp_scene::weather::Weather>,
     pub weather_now: WeatherFrame,
     weather_state: WeatherFrameState,
+    /// The revision of the world's weather last taken (`sync_weather`).
+    weather_revision: u64,
     pub post: PostPipeline,
     pub options: RenderOptions,
     /// The frame budget's state (`resolutionScale`, the detail's steps) and the GPU time of the last frames measured.
@@ -550,6 +552,7 @@ impl VoxelRenderer {
             weather: None,
             weather_now: WeatherFrame::default(),
             weather_state: WeatherFrameState::default(),
+            weather_revision: 0,
             post,
             options: RenderOptions::default(),
             palette: Palette::new(),
@@ -619,6 +622,7 @@ impl VoxelRenderer {
             desc.seed,
         );
         self.weather = weather.active().then_some(weather);
+        self.weather_revision = 0;
         crate::weather_frame::reset_weather_params(&mut self.params);
         self.weather_state = WeatherFrameState::default();
         self.weather_now = WeatherFrame::default();
@@ -886,6 +890,25 @@ impl VoxelRenderer {
     /// rebuilding its brick tree.
     /// A blast's shock wave at `p` (`planner.ts:shockwave`): its front growing to `radius` m in 0.7 s, pushing the image out by up to
     /// `strength` of its height near it; `now`: the effects' clock (s, the time given to `render_frame`). 8 at most.
+    /// The world's weather when its events changed (`weather/v1`; the page's `world.weather.setEvents(m.weather)`, by the weather's
+    /// `revision`): the frame's weather is then the world's, its rain, snow and bolts those the world simulates (the same flashes
+    /// from the same events, seed and time). A scene without weather has one once events arrive, none when they are cleared again.
+    pub fn sync_weather(&mut self, world: &tp_scene::weather::Weather) {
+        if world.revision == self.weather_revision {
+            return;
+        }
+        self.weather_revision = world.revision;
+        match self.weather.as_mut() {
+            Some(w) => w.set_events(world.events.clone()),
+            None => self.weather = Some(world.clone()),
+        }
+        if !self.weather.as_ref().is_some_and(|w| w.active()) {
+            self.weather = None;
+            crate::weather_frame::reset_weather_params(&mut self.params);
+            self.weather_now = WeatherFrame::default();
+        }
+    }
+
     /// A short light at `p` (`planner.ts:flash`, an explosion: `[6, 3.6, 1.6]`, 6 m, 0.35 s by default): its colour, radius (m)
     /// and length (s), fading out from `now` (the effects' time, s).
     pub fn flash(&mut self, p: [f64; 3], color: [f32; 3], radius: f32, duration: f64, now: f64) {

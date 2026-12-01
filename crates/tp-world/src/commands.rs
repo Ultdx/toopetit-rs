@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tp_physics::{JointTone, ObjectId, VehicleControls};
 
 use crate::object::Mode;
-use crate::weather::{WeatherConfig, WeatherPreset};
+use crate::weather::WeatherCommand;
 
 /// Geometric region for `modify-volume/v1`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -128,8 +128,8 @@ pub enum Command {
         radius_m: f64,
         paint: u8,
     },
-    SetWeatherPreset(WeatherPreset),
-    SetWeatherConfig(WeatherConfig),
+    /// `weather/v1`: an event of the authority's weather (`VoxelWorld::weather_command`).
+    Weather(WeatherCommand),
     Ignite {
         center: DVec3,
         radius_m: f64,
