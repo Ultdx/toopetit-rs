@@ -842,6 +842,7 @@ impl VoxelRenderer {
 
         for r in 0..rounds {
             self.tree_lod.press(self.atlas.free_room_share());
+            self.tree_lod.rows_room = self.atlas.rows_room();
             let n_gen = self.tree_lod.step_terrain(
                 ctx,
                 camera.eye,
@@ -1164,6 +1165,7 @@ impl VoxelRenderer {
         //    update object brick trees, stage atlas bricks, and step splat map.
         let t_cpu0 = std::time::Instant::now();
         self.tree_lod.press(self.atlas.free_room_share());
+        self.tree_lod.rows_room = self.atlas.rows_room();
         let generated_nodes = self.tree_lod.step_terrain(
             ctx,
             camera.eye,
