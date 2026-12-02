@@ -2143,3 +2143,81 @@ constructions, (6) the renderer's regional trees giving back what they sampled. 
   thread (`designReady`, `askDesigns`).
 
 **Order:** pieces 2, 5, 6 (and 4 when Yohan answers), then 1 and 3 on the physics session's phase A.
+
+### Session 30, Suite (branch `claude/big-city-a45ec1`) — 02/12/2026 : Bounded Island Searches, the Regional Trees Giving Back, Constructions Drawn
+
+**Asked:** pieces 2, 5 and 6 of the audit above (4 waits on Yohan; 1 and 3 on the physics session's phase A, not on its branch yet).
+
+**2. Bounded island searches in a regional object.**
+- `tp_voxel::detached_islands_limited` (`islands.rs`) is the oracle's `detachedIslands` with its `limit`, line for line: every seed's
+  search at once, merged by their roots as they meet (the smaller arrays copied), uniform bricks as single nodes, the seeds touching each
+  other joined before exploring, rounds of 256 items a search, stopped when one search is left open; the limit looked at between two
+  searches too, past it `limited` and nothing closed. It reads through `IslandReader`: a `SparseVolume`, or a regional volume
+  (`RegionalReader`) whose bricks are generated as the search reads them (`RegionalVolume.get`, `uniformAt`). Without `anchored` (a
+  regional object has none).
+- **Golden `tools/oracle/dump_regional_islands.mjs`** (`crates/tp-world/tests/data/regional/islands-golden.json`, identical over two
+  runs; test `regional_islands_oracle.rs`): 13 cases, **all the same** (seeds, closed islands by length, FNV of their cells in order and
+  first cell, searches left open, `limited`, bricks known after): a wall of uniform bricks cut through (limited at 4 096, explored whole),
+  a block's neck cut on a slab, rods of detailed matter in a shell (limited at 2 000), several pieces cut at once; a construction of
+  3 M cells a half cut in two (limited at 262 144: nothing detaches); `big-city`'s building 10 with shells cut around blocks of its wall
+  (at 16 384, 262 144 and without a limit; and a block of 80³ limited at 16 384), the same 27 to 209 bricks generated as the oracle's.
+- **The world** (`regional.rs`, `split_regional`, in `step_regional` before the static matter is read again): a regional object's removed
+  cells are its search's seeds (a dig, `modify-volume`, a blast's fracture, the fire: `o.removed`, no longer cleared). The limit is
+  262 144 for a construction, `VoxelWorld::regional_islands` (the scene's `world.regionalIslands`, 16 384) for a scene's object, whose
+  search is skipped past an eighth of that in seeds (the oracle's `islandsSkipped`). Its bricks generated as read (the static matter lets
+  go of the volume first). What it cuts off goes as the oracle's resting branch: the parts still standing on its footprint
+  (`anchors_of`) static pieces of their own, the others dropped (`drop_cells`: rubble or a body); `RegionalPart.islands` counts searches,
+  limits, skips and parts.
+- **Departures:** a regional object is never released whole (`releaseSoon`): its body would be its generated bricks only (Session 20);
+  its search is bounded, so the rest of a building is the open search. No attachment anchors (`score`). `regionauxintacts` is
+  `regional_islands = 262 144` (no switch).
+- Tests `regional_islands.rs` (`test-castle`'s keep): a shell 2 cm thick cut around an 8 cm block of its wall: one search, the block cut off
+  and falling as a body, the keep kept; a 20 cm dig in it (thousands of seeds): skipped, nothing cut. Session 20's `regional_world.rs`
+  unchanged (its dig cuts nothing off).
+- `cut_resting.rs`: `standing_piece` and `drop_cells` made `pub(crate)` for this pass (asked of the coordinator).
+
+**6. The renderer's regional trees give back what they sampled** (`ObjectTrees.update`, `RegionalVolume.evict`).
+- When a tree knows more than 4 096 level-0 bricks, at the start of a selection pass: those far from the eye dropped (sampled again when
+  wanted), the edited ones kept compressed (`RegionalEntry.stored`) and brought back before anything reads them (the node drawing them
+  and the bricks around it its normals read, `regional_content`); a world's edit replaces them.
+- **The oracle's reach would not hold here:** `2 / detail + 16` voxels leaves out its selection's detail reach (3 m) and a node's
+  farthest child (16√3 past it): the bricks it gives back there are wanted by the next pass, asked again, and given back again before
+  they are drawn. The port's `a_regional_tree_samples_its_nodes_where_the_eye_wants_them` waited on its samplers for ever with it. The
+  reach is `2 / detail` + the detail reach + 32 voxels (`evict_reach`): only what the selection cannot want.
+- Test `a_regional_tree_gives_back_what_it_sampled_far_from_the_eye` (no sampler threads): > 4 096 bricks near a first eye, an edited one
+  among them; the eye far away: all of them given back, the edited one compressed; back: the edited brick drawn as the world wrote it,
+  the others as the sampler gives them.
+- Fixed in the world: `brick_contents` read an edited brick the focus had given back (stored) as air; it reads its runs.
+
+**5. Player constructions, the world's and the renderer's** (the command waits on the coordinator).
+- `VoxelWorld::create_structure` (`createStructure`): a regional static object without design (`tp_voxel::EmptyGenerator`), 16 to 16 384
+  voxels a side, its corner at its position; refused for an id taken, dims out of range, a rotation not normalized; named `structure-<n>`
+  (the first not taken: the oracle numbers it from its world's count of all it made), labelled `Construction`; its searches bounded at
+  262 144.
+- The renderer draws a regional object whose root is empty (it made no tree for one): `ObjectTrees::add_regional`,
+  `VoxelRenderer::add_regional_object` for one made at run time, given by `tp-app`. Test
+  `a_construction_draws_as_an_ordinary_volume_of_its_cells` (the oracle's `structures.test.mjs`): a construction edited before its tree
+  exists, compressed and drawn from its runs, the same tree cell for cell (and node for node: 546) as an ordinary volume of its cells.
+- **Left:** `create-structure/v1` as the oracle's command (the port's `Command::CreateStructure` is a filled box, used by the model actors'
+  test) and `modify-volume/v1`'s `targets` (64 M cells for a regional target).
+
+**Measured** (A-B-A-B under the bench lock: A `origin/main` `8fb1c3c` with `tp-bench city-blast` alone, B this branch; the machine shared
+with other sessions compiling: CPU 49 to 73 %, GPU 15 % / 1 505 MiB; orders of magnitude, PASS/FAIL):
+
+| Run | `collapse` p50 / p99 / max (ms) | max blast | `city-blast`: command, first step, all 120 steps (ms) | bricks generated |
+| --- | --- | --- | --- | --- |
+| A | 2.42 / 5.04 / 5.56 | 39.3 | 190, 83, 1 076 | 10 011 |
+| B | 2.62 / 6.03 / 8.10 | 35.1 | 171, 92, 1 053 | 10 166 |
+| A | 2.60 / 5.19 / 5.58 | 38.4 | 193, 78, 1 036 | 10 011 |
+| B | 2.90 / 5.11 / 17.2 | 38.7 | 180, 102, 1 064 | 10 166 |
+
+- `collapse`: **PASS** in all four (the tower is no regional object: nothing of this branch runs in it; B's max of 17.2 ms is one tick's
+  contacts, 11.2 ms, on the loaded machine).
+- `city-blast` (the oracle's `ville-roquette`: one 1.5 m rocket into building 10): the same, 1.22 to 1.27 s for the command and two seconds
+  of steps on both sides. B's island search after the rocket reads 155 bricks more (the rocket's fracture seeds its open search, limited
+  at 16 384) and takes ~15 ms of the first step. The rocket's command is 170 to 190 ms here, not Session 20's ~3.5 s (a 2 m blast with
+  every brick of its reach generated, on a busy machine): the fracture read by workers (piece 1) is left for the physics session's
+  `FractureJob`.
+
+**Verification Gate** (after merging `origin/main` `8fb1c3c`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, the wasm
+check **PASS**, `cargo test --workspace --release` **191/191** (70 suites, 0 ignored), `tp-bench collapse` **PASS**.
