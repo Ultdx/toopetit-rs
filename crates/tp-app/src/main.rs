@@ -381,8 +381,19 @@ impl ActiveApp {
                 .get(&oid)
                 .map(|(_, rev)| *rev != obj.revision)
                 .unwrap_or(true);
-            // (a regional object: its tree sampled from its document, fed its edited bricks below, never the world's volume)
-            if obj.regional.is_some() {
+            // (a regional object: its tree sampled from its document, fed its edited bricks below, never the world's volume; one made
+            // at run time, a player's construction, given its tree first)
+            if let Some(part) = obj.regional.as_deref() {
+                if !self.synced_revisions.contains_key(&oid) && !self.renderer.is_regional_object(&obj.name) {
+                    let d = obj.volume.dims;
+                    self.renderer.add_regional_object(
+                        obj.name.clone(),
+                        part.regional.generator.clone(),
+                        [d.x, d.y, d.z],
+                        pos,
+                        rot,
+                    );
+                }
                 self.synced_revisions.insert(oid, (obj.name.clone(), obj.revision));
                 continue;
             }

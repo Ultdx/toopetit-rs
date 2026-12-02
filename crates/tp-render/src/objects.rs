@@ -138,7 +138,8 @@ impl ObjectTreeEntry {
         let mut volume = SparseVolume::new(IVec3::from_array(dims));
         let mut levels: Vec<ObjectLevel> = (0..r_level).map(|_| ObjectLevel::new()).collect();
         regional.known[r_level as usize].insert(BrickKey::new(0, 0, 0));
-        let (content, mixed) = content_of(root)?;
+        // (nothing in its design, a player's construction: an empty root, its matter drawn from its edited bricks as they come)
+        let (content, mixed) = content_of(root).unwrap_or((NodeContent::Empty, false));
         place_content(&mut volume, &mut levels, r_level, BrickKey::new(0, 0, 0), content, mixed);
         let smooth_mode = match smooth {
             Some(false) => -1,
@@ -1365,6 +1366,35 @@ impl SceneObjectsGpu {
         }
     }
 
+    /// A regional object made at run time (a player's construction, `create-structure/v1`): its tree's root sampled from `generator`,
+    /// nothing else, its matter drawn from its edited bricks as they come ([`Self::edit_regional`]). False when `id` is drawn already
+    /// or there is no room for it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_regional(
+        &mut self,
+        id: String,
+        generator: Arc<dyn VoxelGenerator + Send + Sync>,
+        dims: [i32; 3],
+        position: [f64; 3],
+        rotation: [f64; 4],
+        store: &mut BrickTree,
+        palette: &Palette,
+    ) -> bool {
+        if self.entries.len() >= MAX_OBJECTS - 1 || self.entries.iter().any(|e| e.id == id) {
+            return false;
+        }
+        if self.pool.is_none() {
+            self.pool = SamplerPool::new();
+        }
+        let serial = self.serial;
+        self.serial += 1;
+        let q = DQuat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]).normalize();
+        let Some(mut entry) = ObjectTreeEntry::prepare_regional(id, generator, dims, position, q, None, serial) else { return false };
+        entry.install(store, palette);
+        self.entries.push(entry);
+        true
+    }
+
     /// The world's edited bricks of regional object `id` drawn as they are (`bricks`: level 0, their content; `dims`: the object's
     /// now, grown on its positive sides by what was laid on it: its tree follows while its root still covers it, `arbregrandi`).
     pub fn edit_regional(
@@ -1956,6 +1986,82 @@ mod brick_edit_tests {
 #[cfg(test)]
 mod regional_tests {
     use super::*;
+
+    /// A player's construction (no design) edited before its tree exists, its bricks given back compressed and drawn from them: the same
+    /// tree, cell for cell, as an ordinary volume of the same cells (the oracle's `structures.test.mjs`, "a structure edited before its
+    /// tree exists").
+    #[test]
+    fn a_construction_draws_as_an_ordinary_volume_of_its_cells() {
+        let dims = [1024, 512, 1024];
+        let empty: Arc<dyn VoxelGenerator + Send + Sync> = Arc::new(tp_voxel::EmptyGenerator);
+        let mut reg = tp_voxel::RegionalVolume::new(IVec3::from_array(dims), empty.clone(), std::iter::empty());
+        let mut full = SparseVolume::new(IVec3::from_array(dims));
+        for z in 90..110 {
+            for y in 0..120 {
+                for x in 200..400 {
+                    reg.set(x, y, z, 19);
+                    full.set(x, y, z, 19);
+                }
+            }
+        }
+        for z in 100..300 {
+            for y in 0..6 {
+                for x in 100..500 {
+                    reg.set(x, y, z, 3);
+                    full.set(x, y, z, 3);
+                }
+            }
+        }
+        // (compressed and read back, as after the focus left it)
+        reg.evict(|_| false);
+        let mut keys: Vec<BrickKey> = reg.regional.edited.iter().copied().collect();
+        keys.sort_unstable();
+        let bricks: Vec<(BrickKey, NodeContent)> = keys
+            .iter()
+            .map(|&k| {
+                let mut cells = Box::new([0u8; BRICK_CELLS]);
+                decode_brick_rle(&reg.regional.stored[&k], &mut cells);
+                (k, uniform_of_cells(cells))
+            })
+            .collect();
+        let palette = Palette::new();
+        let eye = [700.0, 400.0, 900.0];
+        let mut sa = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut a = ObjectTreeEntry::prepare_regional("s".into(), empty, dims, [0.0; 3], DQuat::IDENTITY, None, 1).unwrap();
+        a.install(&mut sa, &palette);
+        a.edit_regional(bricks, &mut sa, &palette);
+        a.select(&mut sa, eye, 0.0025, 0.0, &palette, None);
+        let mut sb = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut b = ObjectTreeEntry::from_volume("s".into(), full, [0.0; 3], DQuat::IDENTITY, None, &mut sb, &palette).unwrap();
+        b.select(&mut sb, eye, 0.0025, 0.0, &palette, None);
+        assert_eq!(a.r_level, b.r_level);
+        let cell = |t: &BrickTree, mut id: usize, mut k: u8, x: i32, y: i32, z: i32| -> i32 {
+            loop {
+                if t.child[id] != 0 && k > 0 {
+                    let o = ((x >> (k + 3)) & 1) + 2 * ((y >> (k + 3)) & 1) + 4 * ((z >> (k + 3)) & 1);
+                    id = t.child[id] as usize + o as usize;
+                    k -= 1;
+                } else if t.kind[id] >= 0 {
+                    return t.kind[id];
+                } else {
+                    return t.bricks[&id][(((x >> k) & 15) + 16 * ((y >> k) & 15) + 256 * ((z >> k) & 15)) as usize] as i32;
+                }
+            }
+        };
+        let mut wrong = 0;
+        for z in (0..400).step_by(5) {
+            for y in (0..200).step_by(4) {
+                for x in (0..600).step_by(5) {
+                    if cell(&sa, a.root, a.r_level, x, y, z) != cell(&sb, b.root, b.r_level, x, y, z) {
+                        wrong += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, 0, "cells drawn otherwise than the ordinary volume's");
+        eprintln!("nodes: construction {}, ordinary {}", sa.count, sb.count);
+        assert!(sa.count > 64 && sb.count > 64, "both trees refined near the eye: {} and {} nodes", sa.count, sb.count);
+    }
 
     /// A regional tree gives back the level-0 bricks it sampled far from the eye (`ObjectTrees.update`: past 4 096 known, beyond
     /// `2 / detail + 16` voxels), its edited ones compressed: sampled again, or brought back as edited, when the eye comes back.

@@ -15,7 +15,9 @@ use std::sync::Arc;
 use glam::{DQuat, DVec3, IVec3};
 use rustc_hash::FxHashSet;
 use tp_physics::ObjectId;
-use tp_voxel::{BrickKey, ChunkKey, Regional, RegionalReader, SparseVolume, VoxelGenerator, detached_islands_limited};
+use tp_voxel::{
+    BrickKey, ChunkKey, EmptyGenerator, Regional, RegionalReader, SparseVolume, VoxelGenerator, detached_islands_limited,
+};
 
 use crate::commands::{Command, ModifyShape};
 use crate::object::{Mode, VoxelObject};
@@ -35,6 +37,9 @@ pub const REGIONAL_ISLANDS: usize = 16_384;
 /// The voxels an island search explores at most in a player's construction (`o.structure`; and in any regional object at the oracle's
 /// `regionauxintacts`: [`VoxelWorld::regional_islands`] set to it).
 pub const STRUCTURE_ISLANDS: usize = 262_144;
+
+/// The voxels a side of a player's construction at most (`create-structure/v1`: 16 to 16 384).
+pub const STRUCTURE_MOST: i32 = 16_384;
 
 /// A regional object's state in the world (`o.regional`, its `RegionalVolume`, `activeChunks`).
 #[derive(Clone, Debug)]
@@ -99,6 +104,49 @@ fn bricks_of_box(o: &VoxelObject, lo: DVec3, hi: DVec3) -> Option<(IVec3, IVec3)
 }
 
 impl VoxelWorld {
+    /// `createStructure` (G5): a player's construction, a regional static object without design ([`EmptyGenerator`]): nothing
+    /// generated, all its matter its edited bricks (the truth, kept compressed when given back), 16 to [`STRUCTURE_MOST`] voxels a side,
+    /// its corner at `position` (m), turned by `rotation`. Its matter comes by `modify-volume/v1`. Named `id`, else the first
+    /// `structure-<n>` not taken (the oracle numbers it from the world's count of what it made); `label` its display name
+    /// (`Construction`). Refused for an id taken, dims out of range or a rotation not normalized (the transaction's checks).
+    pub fn create_structure(
+        &mut self,
+        id: Option<&str>,
+        label: Option<&str>,
+        position: DVec3,
+        rotation: DQuat,
+        dims: IVec3,
+    ) -> Result<ObjectId, String> {
+        if let Some(id) = id {
+            if self.objects.values().any(|o| o.name == id) {
+                return Err(format!("id already taken: {id}"));
+            }
+        }
+        if (0..3).any(|a| dims[a] < 16 || dims[a] > STRUCTURE_MOST) {
+            return Err(format!("dims: whole numbers from 16 to {STRUCTURE_MOST} voxels expected"));
+        }
+        if !position.is_finite() {
+            return Err("position [x, y, z] (its corner, m) expected".into());
+        }
+        let n = rotation.length();
+        if !n.is_finite() || (n - 1.0).abs() > 1e-3 {
+            return Err("rotation: a normalized quaternion expected".into());
+        }
+        let name = match id {
+            Some(id) => id.to_string(),
+            None => (1..).map(|k| format!("structure-{k}")).find(|n| !self.objects.values().any(|o| &o.name == n)).unwrap(),
+        };
+        let radius = self.objects.values().find_map(|o| o.regional.as_deref().map(|r| r.radius)).unwrap_or(FOCUS_RADIUS);
+        let mut vol = SparseVolume::new(dims);
+        let mut part = RegionalPart::new(&mut vol, Arc::new(EmptyGenerator), std::iter::empty(), radius);
+        part.construction = true;
+        let oid = self.add_object(name, Mode::Static, vol, position, rotation);
+        let o = &mut self.objects[oid];
+        o.label = Some(label.unwrap_or("Construction").chars().take(64).collect());
+        o.regional = Some(Box::new(part));
+        Ok(oid)
+    }
+
     /// The world's regional objects.
     pub fn regional_ids(&self) -> Vec<ObjectId> {
         self.objects.iter().filter(|(_, o)| o.regional.is_some()).map(|(id, _)| id).collect()

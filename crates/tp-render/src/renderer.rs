@@ -997,6 +997,19 @@ impl VoxelRenderer {
         changed
     }
 
+    /// A regional object the world made at run time (a player's construction) drawn: its tree from `generator` (its design, none for
+    /// a construction), fed by its edited bricks ([`Self::edit_regional_object`]). False when it is drawn already.
+    pub fn add_regional_object(
+        &mut self,
+        id: String,
+        generator: std::sync::Arc<dyn tp_voxel::VoxelGenerator + Send + Sync>,
+        dims: [i32; 3],
+        position: [f64; 3],
+        rotation: [f64; 4],
+    ) -> bool {
+        self.objects.add_regional(id, generator, dims, position, rotation, &mut self.tree_lod.store, &self.palette)
+    }
+
     /// Whether `id` is drawn as a regional object (its tree sampled, fed by its edited bricks, never by its world volume).
     pub fn is_regional_object(&self, id: &str) -> bool {
         self.objects.is_regional(id)
