@@ -45,7 +45,9 @@ cargo run --release -p tp-bake -- model.fbx --id=name [--clips=…] [--mask=…]
 5. Intact terrain slopes use **relief gradient normals** (with `RELIEF_BEND` guard) so ragdolls sleep reliably.
 6. Actor self-collision disabled within 3 cm (`gluedParts`), `ACTOR_SIDE = 4` points per box side, `guard_half_turns` for spherical joints near 180°.
 7. Island searches treat unloaded column borders as **unknown/held** (never air) and traverse loaded neighbors.
-8. Granular sand uses an **8-voxel repose base**, respects static objects, and deposits onto dynamic bodies.
+8. Granular matter relaxes by the oracle's rule: an **8-voxel repose base**, each drop **counted from the grain's own level** (sand
+   rests at 5/8 = 32.0°, gravel and snow at 6/8 = 36.9°); cohesive matter (soil, grass, stone) **crumbles** by overhang, span, needles
+   and collapse. It respects static objects and deposits onto dynamic bodies (`onBody`). Its work a tick is counted, never timed.
 9. Shallow water tile sleep checks **both depth change AND non-zero flux**.
 10. All gameplay rules live in `StepRules` so local play and `tp-server` execute identically.
 11. Every performance change is measured A-B-A-B on an idle CPU/GPU; revert if no measurable gain.

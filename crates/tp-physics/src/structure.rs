@@ -9,7 +9,10 @@
 //! - Intact calibration (`seat`, `need`, `free`) so large city buildings stand intact as designed
 //!   and collapse progressively wave by wave once sapped.
 
-use rustc_hash::FxHashMap;
+use std::collections::VecDeque;
+
+use rustc_hash::FxHashSet;
+use tp_math::js_hypot;
 use tp_voxel::{BrickKey, Palette, SparseVolume};
 
 use crate::fracture::FractureMask;
@@ -143,31 +146,47 @@ impl StructureNet {
         ]
     }
 
-    fn add_brick(&mut self, key: BrickKey, count: usize, m: u8, density: &[f64; 256], scale: f64) {
+    /// A brick's matter added to its cell (`add`): its count, its one matter or the first of its cells. The cell is the oracle's
+    /// `x + nx (z + nz y)` of the brick's halves, skipped only past the lattice's last cell (as the oracle: a key inside the volume
+    /// always falls in its own cell).
+    fn add_brick(&mut self, key: u32, count: u32, m: u8, density: &[f64; 256], scale: f64) {
         if count == 0 || m == 0 {
             return;
         }
-        let i = (key.bx() >> 1) as usize;
-        let j = (key.by() >> 1) as usize;
-        let k = (key.bz() >> 1) as usize;
-        if i >= self.dims[0] || j >= self.dims[1] || k >= self.dims[2] {
+        let [nx, _, nz] = self.dims;
+        let c = ((key & 1023) >> 1) as usize + nx * (((key >> 20) >> 1) as usize + nz * (((key >> 10) & 1023) >> 1) as usize);
+        if c >= self.fill.len() {
             return;
         }
-        let c = self.index(i, j, k);
+        // (every sum a multiple of 2⁻¹⁵ or 2⁻¹⁴ under 1: exact in `f32`, as the oracle's `f64` sum stored in a `Float32Array`)
         let cf = count as f32;
         self.fill[c] += cf / ((STRUCT_CELL * STRUCT_CELL * STRUCT_CELL) as f32);
         let half_denom = (STRUCT_CELL * STRUCT_CELL * 16) as f32;
-        self.half_y[2 * c + (key.by() & 1) as usize] += cf / half_denom;
-        self.half_x[2 * c + (key.bx() & 1) as usize] += cf / half_denom;
-        self.half_z[2 * c + (key.bz() & 1) as usize] += cf / half_denom;
-        self.mass[c] += (count as f64) * density[m as usize] * 1e-6 * scale;
-        if self.matter[c] == 0 || key.0 < self.from_key[c] {
+        self.half_y[2 * c + ((key >> 10) & 1) as usize] += cf / half_denom;
+        self.half_x[2 * c + (key & 1) as usize] += cf / half_denom;
+        self.half_z[2 * c + ((key >> 20) & 1) as usize] += cf / half_denom;
+        self.mass[c] += f64::from(count) * density[m as usize] * 1e-6 * scale;
+        if self.matter[c] == 0 || key < self.from_key[c] {
             self.matter[c] = m;
-            self.from_key[c] = key.0;
+            self.from_key[c] = key;
         }
     }
 
-    /// Populate the entire lattice from a [`SparseVolume`].
+    /// What a brick of `vol` adds to the lattice: its count and its one matter, or a mixed brick's count and the first matter of its
+    /// cells (the scan stops there); `None` for air.
+    fn brick_of(vol: &SparseVolume, key: BrickKey) -> Option<(u32, u8)> {
+        let u = vol.uniform_at(key);
+        if u != 0 {
+            return Some((4096, u));
+        }
+        let b = vol.bricks.get(&key)?;
+        let m = b.cells.iter().copied().find(|&m| m != 0)?;
+        Some((vol.brick_count_ref(key), m))
+    }
+
+    /// The lattice read whole from a [`SparseVolume`], as the world's read sums it (`readChunks`): each cell's bricks in ascending
+    /// key order, so its mass to the last bit (the oracle's whole `read` sums them in its maps' order: another last bit in 10 of
+    /// `test-city`'s wall's cells; the world never reads that way).
     pub fn read_volume(&mut self, vol: &SparseVolume, density: &[f64; 256], density_scale: f64) {
         self.fill.fill(0.0);
         self.mass.fill(0.0);
@@ -176,357 +195,171 @@ impl StructureNet {
         self.half_x.fill(0.0);
         self.half_z.fill(0.0);
         self.from_key.fill(u32::MAX);
-
-        for (&k, &u) in &vol.uniform {
-            if u != 0 {
-                self.add_brick(k, 4096, u, density, density_scale);
-            }
-        }
-        for (&k, b) in &vol.bricks {
-            let mut first = 0u8;
-            let mut count = 0usize;
-            for &m in b.cells.iter() {
-                if m != 0 {
-                    count += 1;
-                    if first == 0 {
-                        first = m;
-                    }
-                }
-            }
-            if count > 0 {
-                self.add_brick(k, count, first, density, density_scale);
+        let mut keys: Vec<BrickKey> = vol.uniform.iter().filter(|(_, u)| **u != 0).map(|(k, _)| *k).collect();
+        keys.extend(vol.bricks.keys().copied());
+        keys.sort_unstable();
+        for key in keys {
+            if let Some((count, m)) = Self::brick_of(vol, key) {
+                self.add_brick(key.0, count, m, density, density_scale);
             }
         }
     }
 
-    /// Calibrate `seat`, `need`, and `free` on an intact building so it stands as designed.
-    pub fn calibrate_intact(&mut self, rules: &StructureRules) {
+    /// The cells of the chunks of 64 voxels in `chunks` read again and taken out of it (`readChunks`), `most` chunks at most, in
+    /// their order: each chunk's 8 cells emptied, its bricks added again z, then y, then x (each cell's bricks in ascending key
+    /// order: the same lattice as [`Self::read_volume`] to the bit). `of`, when given, says what each brick holds instead of the
+    /// volume (`count × 256 + first matter`, 0 none: a regional object's design).
+    pub fn read_chunks(
+        &mut self,
+        vol: &SparseVolume,
+        density: &[f64; 256],
+        scale: f64,
+        chunks: &mut ChunkSet,
+        most: usize,
+        of: Option<&dyn Fn(u32) -> u32>,
+    ) {
+        let [nx, ny, nz] = self.dims;
+        let mut read = 0;
+        while let Some(ck) = chunks.front() {
+            if read >= most {
+                break;
+            }
+            read += 1;
+            chunks.pop_front();
+            let (cx, cy, cz) = ((ck & 1023) as usize, ((ck >> 10) & 1023) as usize, (ck >> 20) as usize);
+            for j in (2 * cy)..(2 * cy + 2).min(ny) {
+                for k in (2 * cz)..(2 * cz + 2).min(nz) {
+                    for i in (2 * cx)..(2 * cx + 2).min(nx) {
+                        let c = i + nx * (k + nz * j);
+                        self.fill[c] = 0.0;
+                        self.mass[c] = 0.0;
+                        self.matter[c] = 0;
+                        for h in [2 * c, 2 * c + 1] {
+                            self.half_y[h] = 0.0;
+                            self.half_x[h] = 0.0;
+                            self.half_z[h] = 0.0;
+                        }
+                    }
+                }
+            }
+            for bz in (4 * cz as u32)..(4 * cz as u32 + 4) {
+                for by in (4 * cy as u32)..(4 * cy as u32 + 4) {
+                    for bx in (4 * cx as u32)..(4 * cx as u32 + 4) {
+                        let key = bx | (by << 10) | (bz << 20);
+                        if let Some(of) = of {
+                            let c = of(key);
+                            if c != 0 {
+                                self.add_brick(key, c >> 8, (c & 255) as u8, density, scale);
+                            }
+                            continue;
+                        }
+                        if let Some((count, m)) = Self::brick_of(vol, BrickKey(key)) {
+                            self.add_brick(key, count, m, density, scale);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The bricks `keys[from..to]` added to the lattice (`readKeys`), each by `of` (`count × 256 + first matter`, 0 none): a regional
+    /// object's lattice read the first time by the bricks its design and its volume have.
+    pub fn read_keys(&mut self, keys: &[u32], from: usize, to: usize, of: &dyn Fn(u32) -> u32, density: &[f64; 256], scale: f64) {
+        for &key in &keys[from..to] {
+            let c = of(key);
+            if c != 0 {
+                self.add_brick(key, c >> 8, (c & 255) as u8, density, scale);
+            }
+        }
+    }
+
+    /// The cells that rest on the cell under them as the lattice is now (`seats`, intact): solid both, the one under not bearing.
+    pub fn seats(&self) -> Vec<u8> {
         let [nx, _, nz] = self.dims;
         let layer = nx * nz;
-        let mut seats = vec![0u8; self.fill.len()];
+        let mut out = vec![0u8; self.fill.len()];
         for c in layer..self.fill.len() {
             let d = c - layer;
             if self.fill[c] >= SOLID_SHARE
                 && self.fill[d] >= SOLID_SHARE
                 && !(self.half_y[2 * d] >= BEARS_SHARE && self.half_y[2 * d + 1] >= BEARS_SHARE)
             {
-                seats[c] = 1;
-            }
-        }
-        self.seat = Some(seats);
-        let gives = self.solve(rules);
-        let mut needs = vec![0.0f32; self.fill.len()];
-        let mut frees = vec![0u8; self.fill.len()];
-        let mut any_need = false;
-        let mut any_free = false;
-        for &c in &gives {
-            if self.state[c] == 1 && self.fill[c] > 0.0 {
-                needs[c] = (self.load[c] / (self.fill[c] as f64 * CELL_AREA)) as f32;
-                any_need = true;
-            } else if self.state[c] == 0 {
-                frees[c] = 1;
-                any_free = true;
-            }
-        }
-        self.need = any_need.then_some(needs);
-        self.free = any_free.then_some(frees);
-    }
-
-    /// Run all 5 structural sweeps and return lattice cell indices that fail (lowest layer first).
-    pub fn solve(&mut self, rules: &StructureRules) -> Vec<usize> {
-        let [nx, ny, nz] = self.dims;
-        let layer = nx * nz;
-        let total = self.fill.len();
-        self.state.fill(0);
-        self.load.fill(0.0);
-        let mut dist = vec![-1i32; total];
-        let mut root = vec![0usize; total];
-        let mut queue = vec![0usize; layer];
-
-        let bears = |c: usize| -> bool {
-            self.half_y[2 * c] >= BEARS_SHARE && self.half_y[2 * c + 1] >= BEARS_SHARE
-        };
-        let across_x = |c: usize, d: usize| -> bool {
-            self.half_x[2 * c + 1] >= SOLID_SHARE && self.half_x[2 * d] >= SOLID_SHARE
-        };
-        let across_z = |c: usize, d: usize| -> bool {
-            self.half_z[2 * c + 1] >= SOLID_SHARE && self.half_z[2 * d] >= SOLID_SHARE
-        };
-        let across_y = |c: usize, d: usize| -> bool {
-            self.half_y[2 * c + 1] >= SOLID_SHARE && self.half_y[2 * d] >= SOLID_SHARE
-        };
-
-        // 1. Bottom-up: standing cells + horizontal cantilever BFS.
-        for j in 0..ny {
-            let base = layer * j;
-            let mut head = 0usize;
-            let mut tail = 0usize;
-            for c in base..(base + layer) {
-                if self.fill[c] < SOLID_SHARE {
-                    continue;
-                }
-                let mat = self.matter[c] as usize;
-                let stands = j == 0
-                    || (self.state[c - layer] != 0
-                        && (bears(c - layer)
-                            || self.seat.as_ref().is_some_and(|s| s[c] != 0)
-                            || (rules.rests && rules.strength[mat].is_infinite())));
-                if stands {
-                    self.state[c] = 1;
-                    dist[c] = 0;
-                    root[c] = c;
-                    queue[tail] = c;
-                    tail += 1;
-                }
-            }
-            while head < tail {
-                let c = queue[head];
-                head += 1;
-                let r = c - base;
-                let i = r % nx;
-                let k = r / nx;
-                let next_d = dist[c] + 1;
-                let neighbors = [
-                    (i > 0, c.wrapping_sub(1), 0u8),
-                    (i + 1 < nx, c + 1, 1u8),
-                    (k > 0, c.wrapping_sub(nx), 2u8),
-                    (k + 1 < nz, c + nx, 3u8),
-                ];
-                for (valid, d, dir) in neighbors {
-                    if !valid || dist[d] >= 0 || self.fill[d] < SOLID_SHARE {
-                        continue;
-                    }
-                    if next_d > rules.span[self.matter[d] as usize] {
-                        continue;
-                    }
-                    let linked = match dir {
-                        0 => across_x(d, c),
-                        1 => across_x(c, d),
-                        2 => across_z(d, c),
-                        _ => across_z(c, d),
-                    };
-                    if !linked {
-                        continue;
-                    }
-                    dist[d] = next_d;
-                    root[d] = root[c];
-                    self.state[d] = 2;
-                    queue[tail] = d;
-                    tail += 1;
-                }
-            }
-        }
-
-        // 2. Top-down: hanging stubs held from above.
-        for j in (0..ny.saturating_sub(1)).rev() {
-            let base = layer * j;
-            for c in base..(base + layer) {
-                if self.fill[c] < SOLID_SHARE || self.state[c] != 0 || self.state[c + layer] == 0 {
-                    continue;
-                }
-                let drop = if self.state[c + layer] == 3 {
-                    dist[c + layer] + 1
-                } else {
-                    1
-                };
-                if drop <= rules.span[self.matter[c] as usize] {
-                    self.state[c] = 3;
-                    dist[c] = drop;
-                }
-            }
-        }
-
-        // 3. Load propagation: own weight + hanging upward, then cantilever/standing downward.
-        for j in 0..ny {
-            let base = layer * j;
-            if j == 0 {
-                for c in 0..layer {
-                    self.load[c] = if self.state[c] != 0 { self.mass[c] * GRAVITY } else { 0.0 };
-                }
-            }
-            if j + 1 < ny {
-                for c in (base + layer)..(base + 2 * layer) {
-                    self.load[c] = if self.state[c] != 0 { self.mass[c] * GRAVITY } else { 0.0 };
-                }
-                for c in base..(base + layer) {
-                    if self.state[c] == 3 {
-                        self.load[c + layer] += self.load[c];
-                    }
-                }
-            }
-        }
-        for j in (0..ny).rev() {
-            let base = layer * j;
-            for c in base..(base + layer) {
-                if self.state[c] == 2 {
-                    self.load[root[c]] += self.load[c];
-                }
-            }
-            if j > 0 {
-                for c in base..(base + layer) {
-                    if self.state[c] == 1 {
-                        self.load[c - layer] += self.load[c];
-                    }
-                }
-            }
-        }
-
-        // 4. Connected-component slender tipping check (Sessions 82–83).
-        let mut part: Vec<usize> = (0..total).collect();
-        let find = |mut c: usize, p: &mut [usize]| -> usize {
-            while p[c] != c {
-                p[c] = p[p[c]];
-                c = p[c];
-            }
-            c
-        };
-        let join = |a: usize, b: usize, p: &mut [usize]| {
-            let ra = find(a, p);
-            let rb = find(b, p);
-            if ra != rb {
-                let hi = ra.max(rb);
-                let lo = ra.min(rb);
-                p[hi] = lo;
-            }
-        };
-        for j in 0..ny {
-            let base = layer * j;
-            for c in base..(base + layer) {
-                if self.state[c] == 0 {
-                    continue;
-                }
-                let r = c - base;
-                let i = r % nx;
-                if i + 1 < nx && self.state[c + 1] != 0 && across_x(c, c + 1) {
-                    join(c, c + 1, &mut part);
-                }
-                if r + nx < layer && self.state[c + nx] != 0 && across_z(c, c + nx) {
-                    join(c, c + nx, &mut part);
-                }
-                if j + 1 < ny && self.state[c + layer] != 0 && across_y(c, c + layer) {
-                    join(c, c + layer, &mut part);
-                }
-            }
-        }
-
-        let mut sums: FxHashMap<usize, [f64; 3]> = FxHashMap::default();
-        let mut tips: FxHashMap<usize, usize> = FxHashMap::default();
-        for j in (0..ny).rev() {
-            let base = layer * j;
-            if !rules.no_tip {
-                let mut boxes: FxHashMap<usize, [usize; 4]> = FxHashMap::default();
-                for c in base..(base + layer) {
-                    if self.state[c] != 1 || !bears(c) {
-                        continue;
-                    }
-                    let comp = find(c, &mut part);
-                    let r = c - base;
-                    let i = r % nx;
-                    let k = r / nx;
-                    boxes
-                        .entry(comp)
-                        .and_modify(|b| {
-                            b[0] = b[0].min(i);
-                            b[1] = b[1].max(i + 1);
-                            b[2] = b[2].min(k);
-                            b[3] = b[3].max(k + 1);
-                        })
-                        .or_insert([i, i + 1, k, k + 1]);
-                }
-                for (comp, b) in boxes {
-                    if let Some(&s) = sums.get(&comp) {
-                        if s[0] > 0.0 {
-                            let x = s[1] / s[0];
-                            let z = s[2] / s[0];
-                            if x < b[0] as f64 || x > b[1] as f64 || z < b[2] as f64 || z > b[3] as f64 {
-                                tips.insert(comp, j);
-                            }
-                        }
-                    }
-                }
-            }
-            for c in base..(base + layer) {
-                if self.state[c] == 0 {
-                    continue;
-                }
-                let comp = find(c, &mut part);
-                let r = c - base;
-                let i = r % nx;
-                let k = r / nx;
-                let entry = sums.entry(comp).or_insert([0.0; 3]);
-                entry[0] += self.mass[c];
-                entry[1] += self.mass[c] * (i as f64 + 0.5);
-                entry[2] += self.mass[c] * (k as f64 + 0.5);
-            }
-        }
-        self.tipped = tips.values().copied().min();
-
-        // 5. Flood-keep calibrated `free` or infinite-strength decor touching holding cells.
-        let keep = if self.free.is_some() || rules.rests {
-            let mut kmap = vec![0u8; total];
-            let mut flood = Vec::new();
-            let can_keep = |d: usize, km: &[u8]| -> bool {
-                km[d] == 0
-                    && self.state[d] == 0
-                    && self.fill[d] >= SOLID_SHARE
-                    && (self.free.as_ref().is_some_and(|f| f[d] != 0)
-                        || (rules.rests && rules.strength[self.matter[d] as usize].is_infinite()))
-            };
-            let push_neighbors = |c: usize, km: &mut [u8], fl: &mut Vec<usize>| {
-                let r = c % layer;
-                let i = r % nx;
-                let k = r / nx;
-                let j = c / layer;
-                if i > 0 && can_keep(c - 1, km) { km[c - 1] = 1; fl.push(c - 1); }
-                if i + 1 < nx && can_keep(c + 1, km) { km[c + 1] = 1; fl.push(c + 1); }
-                if k > 0 && can_keep(c - nx, km) { km[c - nx] = 1; fl.push(c - nx); }
-                if k + 1 < nz && can_keep(c + nx, km) { km[c + nx] = 1; fl.push(c + nx); }
-                if j > 0 && can_keep(c - layer, km) { km[c - layer] = 1; fl.push(c - layer); }
-                if j + 1 < ny && can_keep(c + layer, km) { km[c + layer] = 1; fl.push(c + layer); }
-            };
-            for c in 0..total {
-                if self.state[c] != 0 {
-                    push_neighbors(c, &mut kmap, &mut flood);
-                }
-            }
-            let mut head = 0usize;
-            while head < flood.len() {
-                let c = flood[head];
-                head += 1;
-                push_neighbors(c, &mut kmap, &mut flood);
-            }
-            Some(kmap)
-        } else {
-            None
-        };
-
-        // Collect all failing cells (lowest layer first).
-        let mut out = Vec::new();
-        for j in 0..ny {
-            let base = layer * j;
-            for c in base..(base + layer) {
-                if self.fill[c] >= SOLID_SHARE && self.state[c] == 0 {
-                    if keep.as_ref().is_none_or(|km| km[c] == 0) {
-                        out.push(c);
-                    }
-                } else if self.state[c] == 1 {
-                    let comp = find(c, &mut part);
-                    let tipped_here = tips.get(&comp).copied() == Some(j);
-                    let cal_need = self
-                        .need
-                        .as_ref()
-                        .map_or(0.0, |n| (n[c] as f64) * rules.margin);
-                    let limit = rules.strength[self.matter[c] as usize].max(cal_need);
-                    if tipped_here || self.load[c] > limit * (self.fill[c] as f64) * CELL_AREA {
-                        out.push(c);
-                    }
-                }
+                out[c] = 1;
             }
         }
         out
     }
 
-    /// Pack the first `most` failing cells into a [`StructureWave`] mask for fracturing.
+    /// After a solve that gave `gives` (`needs`): the stress each cell that stood overloaded bore, Pa, rounded to `f32`.
+    pub fn needs(&self, gives: &[usize]) -> Vec<f32> {
+        let mut out = vec![0.0f32; self.fill.len()];
+        for &c in gives {
+            if self.state[c] == 1 {
+                out[c] = (self.load[c] / (f64::from(self.fill[c]) * CELL_AREA)) as f32;
+            }
+        }
+        out
+    }
+
+    /// After a solve that gave `gives` (`frees`): the cells that did not hold.
+    pub fn frees(&self, gives: &[usize]) -> Vec<u8> {
+        let mut out = vec![0u8; self.fill.len()];
+        for &c in gives {
+            if self.state[c] == 0 {
+                out[c] = 1;
+            }
+        }
+        out
+    }
+
+    /// Calibrated on the lattice as it is (intact, as designed): `seats`, a solve on them alone, then `needs` and `frees` of what it
+    /// gave (the oracle's calibration of a fresh lattice: no earlier `need` nor `free` in its solve).
+    pub fn calibrate_intact(&mut self, rules: &StructureRules) {
+        self.need = None;
+        self.free = None;
+        self.seat = Some(self.seats());
+        let gives = self.solve(rules);
+        self.need = Some(self.needs(&gives));
+        self.free = Some(self.frees(&gives));
+    }
+
+    /// The cells that give way, lowest layer first, then by their place in the layer; `state`, `load` and `tipped` say what the
+    /// others do. [`Self::steps`] driven to its end.
+    pub fn solve(&mut self, rules: &StructureRules) -> Vec<usize> {
+        let mut run = self.steps(usize::MAX);
+        loop {
+            if let Some(gives) = run.next(self, rules) {
+                return gives;
+            }
+        }
+    }
+
+    /// The solve a layer at a time (`steps`): `budget` cells of its layers between two yields (0: a layer a yield), the oracle's
+    /// passes counted alike, so that a world drives it over ticks as the oracle does. Not to be read again meanwhile.
+    pub fn steps(&self, budget: usize) -> StructureSolve {
+        let total = self.fill.len();
+        let layer = self.dims[0] * self.dims[2];
+        StructureSolve {
+            phase: Phase::Start,
+            step: 0,
+            went: 0,
+            budget: budget.max(1),
+            out: Vec::new(),
+            dist: vec![-1; total],
+            root: vec![0; total],
+            queue: vec![0; layer],
+            part: vec![-1; total],
+            tips: Vec::new(),
+            sums: Vec::new(),
+            boxes: Vec::new(),
+            box_layer: Vec::new(),
+            in_layer: Vec::new(),
+            keep: None,
+        }
+    }
+
+    /// The first `most` cells that gave way as what is broken at once (`wave`): a mask of the lattice, their count, the centre of
+    /// their centres and the sphere around it (voxels; its radius by `Math.hypot`, as the oracle).
     pub fn build_wave(&self, failing: &[usize], most: usize) -> StructureWave {
         let count = failing.len().min(most);
         let mut cells = vec![0u8; self.fill.len()];
@@ -535,17 +368,13 @@ impl StructureNet {
             cells[c] = 1;
             let p = self.center_voxels(c);
             for a in 0..3 {
-                center[a] += p[a] / (count.max(1) as f64);
+                center[a] += p[a] / (count as f64);
             }
         }
         let mut radius = 0.0f64;
         for &c in &failing[..count] {
             let p = self.center_voxels(c);
-            let d = ((p[0] - center[0]).powi(2)
-                + (p[1] - center[1]).powi(2)
-                + (p[2] - center[2]).powi(2))
-            .sqrt();
-            radius = radius.max(d);
+            radius = radius.max(js_hypot(&[p[0] - center[0], p[1] - center[1], p[2] - center[2]]));
         }
         StructureWave {
             mask: FractureMask { dims: self.dims, cells },
@@ -553,6 +382,468 @@ impl StructureNet {
             center_voxels: center,
             radius_voxels: radius,
         }
+    }
+}
+
+/// The chunks of 64 voxels of a lattice written since it was read (`latticeDirty`, a JavaScript `Set`): in the order they were first
+/// added, each once; read and taken out from the front.
+#[derive(Debug, Clone, Default)]
+pub struct ChunkSet {
+    order: VecDeque<u32>,
+    member: FxHashSet<u32>,
+}
+
+impl ChunkSet {
+    /// `chunk` added at the end, unless it is in already.
+    pub fn insert(&mut self, chunk: u32) {
+        if self.member.insert(chunk) {
+            self.order.push_back(chunk);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    pub fn contains(&self, chunk: u32) -> bool {
+        self.member.contains(&chunk)
+    }
+
+    fn front(&self) -> Option<u32> {
+        self.order.front().copied()
+    }
+
+    fn pop_front(&mut self) {
+        if let Some(c) = self.order.pop_front() {
+            self.member.remove(&c);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Start,
+    Stand,
+    Held,
+    LoadUp,
+    LoadDown,
+    Join,
+    Tip,
+    Keep,
+    Gives,
+    Done,
+}
+
+/// A solve under way ([`StructureNet::steps`], the oracle's `steps` generator): its passes, then the cells that give way. Each
+/// [`Self::next`] goes on to the oracle's next yield: once `budget` cells of layers have been gone through since the last one.
+#[derive(Debug, Clone)]
+pub struct StructureSolve {
+    phase: Phase,
+    /// (the layers of the phase done, in its own direction)
+    step: usize,
+    went: usize,
+    budget: usize,
+    out: Vec<usize>,
+    dist: Vec<i32>,
+    root: Vec<usize>,
+    queue: Vec<usize>,
+    part: Vec<i32>,
+    /// (by part: the layer where it tips, -1 none)
+    tips: Vec<i32>,
+    /// (by part: its mass and its moments over the layers done)
+    sums: Vec<[f64; 3]>,
+    /// (by part: its box of standing cells in the layer, and the layer it was set for)
+    boxes: Vec<[usize; 4]>,
+    box_layer: Vec<usize>,
+    in_layer: Vec<usize>,
+    keep: Option<Vec<u8>>,
+}
+
+impl StructureSolve {
+    /// On to the next yield; the cells that give way once the solve is done (then `net`'s `state`, `load` and `tipped` are its).
+    pub fn next(&mut self, net: &mut StructureNet, rules: &StructureRules) -> Option<Vec<usize>> {
+        let [nx, ny, nz] = net.dims;
+        let layer = nx * nz;
+        loop {
+            let steps = match self.phase {
+                Phase::Start => 0,
+                Phase::Held => ny.saturating_sub(1),
+                Phase::Keep => usize::from(self.keep.is_some()),
+                Phase::Done => return Some(std::mem::take(&mut self.out)),
+                _ => ny,
+            };
+            if self.step >= steps {
+                self.enter_next(net, rules);
+                continue;
+            }
+            let step = self.step;
+            self.step += 1;
+            let cost = match self.phase {
+                Phase::Stand => self.stand(net, rules, step),
+                Phase::Held => self.held(net, rules, ny - 2 - step),
+                Phase::LoadUp => self.load_up(net, step),
+                Phase::LoadDown => self.load_down(net, ny - 1 - step),
+                Phase::Join => self.join_layer(net, step),
+                Phase::Tip => self.tip(net, rules, ny - 1 - step),
+                Phase::Keep => self.flood(net, rules),
+                Phase::Gives => self.gives(net, rules, step),
+                Phase::Start | Phase::Done => unreachable!(),
+            };
+            debug_assert!(cost == layer || self.phase == Phase::Keep);
+            self.went += cost;
+            if self.went >= self.budget {
+                self.went = 0;
+                return None;
+            }
+        }
+    }
+
+    /// The work between two phases (none of it counted).
+    fn enter_next(&mut self, net: &mut StructureNet, rules: &StructureRules) {
+        self.step = 0;
+        self.phase = match self.phase {
+            Phase::Start => {
+                net.state.fill(0);
+                Phase::Stand
+            }
+            Phase::Stand => Phase::Held,
+            Phase::Held => Phase::LoadUp,
+            Phase::LoadUp => Phase::LoadDown,
+            Phase::LoadDown => {
+                for (c, p) in self.part.iter_mut().enumerate() {
+                    *p = if net.state[c] != 0 { c as i32 } else { -1 };
+                }
+                Phase::Join
+            }
+            Phase::Join => {
+                let total = net.fill.len();
+                self.tips = vec![-1; total];
+                self.sums = vec![[0.0; 3]; total];
+                self.boxes = vec![[0; 4]; total];
+                self.box_layer = vec![usize::MAX; total];
+                Phase::Tip
+            }
+            Phase::Tip => {
+                let tip = self.tips.iter().copied().filter(|&t| t >= 0).min();
+                net.tipped = tip.map(|t| t as usize);
+                self.keep = (net.free.is_some() || rules.rests).then(|| vec![0u8; net.fill.len()]);
+                Phase::Keep
+            }
+            Phase::Keep => Phase::Gives,
+            Phase::Gives | Phase::Done => Phase::Done,
+        };
+    }
+
+    fn find(part: &mut [i32], mut c: usize) -> usize {
+        while part[c] != c as i32 {
+            part[c] = part[part[c] as usize];
+            c = part[c] as usize;
+        }
+        c
+    }
+
+    /// What stands and what hangs in layer `j`: standing cells, then breadth first within `span` cells of their matter.
+    fn stand(&mut self, net: &mut StructureNet, rules: &StructureRules, j: usize) -> usize {
+        let [nx, _, nz] = net.dims;
+        let layer = nx * nz;
+        let base = layer * j;
+        let (mut head, mut tail) = (0usize, 0usize);
+        for c in base..base + layer {
+            self.dist[c] = -1;
+            if net.fill[c] < SOLID_SHARE {
+                continue;
+            }
+            if j == 0
+                || (net.state[c - layer] != 0
+                    && (net.bears(c - layer)
+                        || net.seat.as_ref().is_some_and(|s| s[c] != 0)
+                        || (rules.rests && rules.strength[net.matter[c] as usize] == f64::INFINITY)))
+            {
+                net.state[c] = 1;
+                self.dist[c] = 0;
+                self.root[c] = c;
+                self.queue[tail] = c;
+                tail += 1;
+            }
+        }
+        while head < tail {
+            let c = self.queue[head];
+            head += 1;
+            let i = (c - base) % nx;
+            let k = (c - base) / nx;
+            for f in 0..4 {
+                let edge = match f {
+                    0 => i == 0,
+                    1 => i == nx - 1,
+                    2 => k == 0,
+                    _ => k == nz - 1,
+                };
+                if edge {
+                    continue;
+                }
+                let d = match f {
+                    0 => c - 1,
+                    1 => c + 1,
+                    2 => c - nx,
+                    _ => c + nx,
+                };
+                if self.dist[d] >= 0 || net.fill[d] < SOLID_SHARE || self.dist[c] + 1 > rules.span[net.matter[d] as usize] {
+                    continue;
+                }
+                let linked = match f {
+                    0 => net.across_x(d, c),
+                    1 => net.across_x(c, d),
+                    2 => net.across_z(d, c),
+                    _ => net.across_z(c, d),
+                };
+                if !linked {
+                    continue;
+                }
+                self.dist[d] = self.dist[c] + 1;
+                self.root[d] = self.root[c];
+                net.state[d] = 2;
+                self.queue[tail] = d;
+                tail += 1;
+            }
+        }
+        layer
+    }
+
+    /// What is held from above in layer `j` (from the top down): under a cell that holds, `span` cells under one not so held at most.
+    fn held(&mut self, net: &mut StructureNet, rules: &StructureRules, j: usize) -> usize {
+        let layer = net.dims[0] * net.dims[2];
+        let base = layer * j;
+        for c in base..base + layer {
+            if net.fill[c] < SOLID_SHARE || net.state[c] != 0 || net.state[c + layer] == 0 {
+                continue;
+            }
+            let drop = (if net.state[c + layer] == 3 { self.dist[c + layer] } else { 0 }) + 1;
+            if drop <= rules.span[net.matter[c] as usize] {
+                net.state[c] = 3;
+                self.dist[c] = drop;
+            }
+        }
+        layer
+    }
+
+    /// Own weights, and what is held from above given to the cell over it (layer `j`, from the lowest up).
+    fn load_up(&mut self, net: &mut StructureNet, j: usize) -> usize {
+        let [nx, ny, nz] = net.dims;
+        let layer = nx * nz;
+        let base = layer * j;
+        if j == 0 {
+            for c in 0..layer {
+                net.load[c] = if net.state[c] != 0 { net.mass[c] * GRAVITY } else { 0.0 };
+            }
+        }
+        if j + 1 < ny {
+            for c in base + layer..base + 2 * layer {
+                net.load[c] = if net.state[c] != 0 { net.mass[c] * GRAVITY } else { 0.0 };
+            }
+            for c in base..base + layer {
+                if net.state[c] == 3 {
+                    net.load[c + layer] += net.load[c];
+                }
+            }
+        }
+        layer
+    }
+
+    /// What hangs to its root, what stands to the cell under it (layer `j`, from the top down).
+    fn load_down(&mut self, net: &mut StructureNet, j: usize) -> usize {
+        let layer = net.dims[0] * net.dims[2];
+        let base = layer * j;
+        for c in base..base + layer {
+            if net.state[c] == 2 {
+                let r = self.root[c];
+                net.load[r] += net.load[c];
+            }
+        }
+        if j > 0 {
+            for c in base..base + layer {
+                if net.state[c] == 1 {
+                    net.load[c - layer] += net.load[c];
+                }
+            }
+        }
+        layer
+    }
+
+    /// The parts of what holds (cells joined by their faces), layer `j`'s joins.
+    fn join_layer(&mut self, net: &StructureNet, j: usize) -> usize {
+        let [nx, ny, nz] = net.dims;
+        let layer = nx * nz;
+        let base = layer * j;
+        let part = &mut self.part;
+        let mut join = |a: usize, b: usize| {
+            let (ra, rb) = (Self::find(part, a), Self::find(part, b));
+            if ra != rb {
+                part[ra.max(rb)] = ra.min(rb) as i32;
+            }
+        };
+        for c in base..base + layer {
+            if net.state[c] == 0 {
+                continue;
+            }
+            let i = (c - base) % nx;
+            if i + 1 < nx && net.state[c + 1] != 0 && net.across_x(c, c + 1) {
+                join(c, c + 1);
+            }
+            if c - base + nx < layer && net.state[c + nx] != 0 && net.across_z(c, c + nx) {
+                join(c, c + nx);
+            }
+            if j + 1 < ny && net.state[c + layer] != 0 && net.across_y(c, c + layer) {
+                join(c, c + layer);
+            }
+        }
+        layer
+    }
+
+    /// What tips at layer `j` (from the top down): each part's centre of mass above the layer against the box of its standing cells
+    /// there that bear; then the layer's cells added to their parts' sums.
+    fn tip(&mut self, net: &StructureNet, rules: &StructureRules, j: usize) -> usize {
+        let nx = net.dims[0];
+        let layer = nx * net.dims[2];
+        let base = layer * j;
+        if !rules.no_tip {
+            self.in_layer.clear();
+            for c in base..base + layer {
+                if net.state[c] != 1 || !net.bears(c) {
+                    continue;
+                }
+                let r = Self::find(&mut self.part, c);
+                let (i, k) = ((c - base) % nx, (c - base) / nx);
+                if self.box_layer[r] != j {
+                    self.box_layer[r] = j;
+                    self.boxes[r] = [i, i + 1, k, k + 1];
+                    self.in_layer.push(r);
+                } else {
+                    let b = &mut self.boxes[r];
+                    b[0] = b[0].min(i);
+                    b[1] = b[1].max(i + 1);
+                    b[2] = b[2].min(k);
+                    b[3] = b[3].max(k + 1);
+                }
+            }
+            for &r in &self.in_layer {
+                let s = self.sums[r];
+                // (a part with no mass above: none)
+                if !(s[0] > 0.0) {
+                    continue;
+                }
+                let (x, z) = (s[1] / s[0], s[2] / s[0]);
+                let b = self.boxes[r];
+                if x < b[0] as f64 || x > b[1] as f64 || z < b[2] as f64 || z > b[3] as f64 {
+                    self.tips[r] = j as i32;
+                }
+            }
+        }
+        for c in base..base + layer {
+            if net.state[c] == 0 {
+                continue;
+            }
+            let r = Self::find(&mut self.part, c);
+            let (i, k) = ((c - base) % nx, (c - base) / nx);
+            let s = &mut self.sums[r];
+            s[0] += net.mass[c];
+            s[1] += net.mass[c] * (i as f64 + 0.5);
+            s[2] += net.mass[c] * (k as f64 + 0.5);
+        }
+        layer
+    }
+
+    /// What does not hold but is kept: a cell of a matter that never gives way (`rests`) or that did not hold intact (`free`),
+    /// touching by its faces, by cells kept, one that holds.
+    fn flood(&mut self, net: &StructureNet, rules: &StructureRules) -> usize {
+        let [nx, ny, nz] = net.dims;
+        let layer = nx * nz;
+        let cells = net.fill.len();
+        let Some(keep) = self.keep.as_mut() else { return 0 };
+        let keeps = |d: usize, keep: &[u8]| {
+            keep[d] == 0
+                && net.state[d] == 0
+                && net.fill[d] >= SOLID_SHARE
+                && (net.free.as_ref().is_some_and(|f| f[d] != 0)
+                    || (rules.rests && rules.strength[net.matter[d] as usize] == f64::INFINITY))
+        };
+        let mut flood: Vec<usize> = Vec::new();
+        let from = |c: usize, keep: &mut [u8], flood: &mut Vec<usize>| {
+            let r = c % layer;
+            let (i, k, j) = (r % nx, r / nx, c / layer);
+            for (ok, d) in [
+                (i > 0, c.wrapping_sub(1)),
+                (i + 1 < nx, c + 1),
+                (k > 0, c.wrapping_sub(nx)),
+                (k + 1 < nz, c + nx),
+                (j > 0, c.wrapping_sub(layer)),
+                (j + 1 < ny, c + layer),
+            ] {
+                if ok && keeps(d, keep) {
+                    keep[d] = 1;
+                    flood.push(d);
+                }
+            }
+        };
+        for c in 0..cells {
+            if net.state[c] != 0 {
+                from(c, keep, &mut flood);
+            }
+        }
+        let mut head = 0;
+        while head < flood.len() {
+            let c = flood[head];
+            head += 1;
+            from(c, keep, &mut flood);
+        }
+        cells
+    }
+
+    /// What gives way in layer `j`: what does not hold and is not kept, what stands overloaded or tipped.
+    fn gives(&mut self, net: &StructureNet, rules: &StructureRules, j: usize) -> usize {
+        let layer = net.dims[0] * net.dims[2];
+        let base = layer * j;
+        for c in base..base + layer {
+            if net.fill[c] >= SOLID_SHARE && net.state[c] == 0 {
+                if self.keep.as_ref().is_none_or(|k| k[c] == 0) {
+                    self.out.push(c);
+                }
+            } else if net.state[c] == 1 {
+                let tipped = self.tips[Self::find(&mut self.part, c)] == j as i32;
+                let need = net.need.as_ref().map_or(0.0, |n| f64::from(n[c]) * rules.margin);
+                let limit = rules.strength[net.matter[c] as usize].max(need);
+                if tipped || net.load[c] > limit * f64::from(net.fill[c]) * CELL_AREA {
+                    self.out.push(c);
+                }
+            }
+        }
+        layer
+    }
+}
+
+impl StructureNet {
+    #[inline]
+    fn bears(&self, c: usize) -> bool {
+        self.half_y[2 * c] >= BEARS_SHARE && self.half_y[2 * c + 1] >= BEARS_SHARE
+    }
+
+    // (matter on both sides of the face between c and its neighbour d along x, along z, or the cell over it)
+    #[inline]
+    fn across_x(&self, c: usize, d: usize) -> bool {
+        self.half_x[2 * c + 1] >= SOLID_SHARE && self.half_x[2 * d] >= SOLID_SHARE
+    }
+
+    #[inline]
+    fn across_z(&self, c: usize, d: usize) -> bool {
+        self.half_z[2 * c + 1] >= SOLID_SHARE && self.half_z[2 * d] >= SOLID_SHARE
+    }
+
+    #[inline]
+    fn across_y(&self, c: usize, d: usize) -> bool {
+        self.half_y[2 * c + 1] >= SOLID_SHARE && self.half_y[2 * d] >= SOLID_SHARE
     }
 }
 
