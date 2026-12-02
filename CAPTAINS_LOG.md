@@ -2161,3 +2161,65 @@ all batches are submitted one per frame (24 parents/frame) rather than pumped mu
 `cargo test --workspace --release` **186/186** PASS (0 failed, 0 ignored, 68 suites), `tp-bench shaders` PASS (57/57), `load` PASS,
 `collapse` PASS, `crash` PASS, `water` PASS, `gen-parity` PASS (6/6 scenes at snow 0 and 10 cm, `sureBad=0/0`),
 `gpu --scenes=caves,test-landscape --frames=16` PASS.
+
+### Session 29, Suite (branch `claude/physics-port-fcbfb5`) — 02/12/2026 : Phase B Begins — the Fracture's Gates, the Structure's Rules
+
+**Yohan's answers to the plan's questions** (relayed 02/12, "use your recommendations"): budgets count work, never the clock (the
+oracle's frozen-clock results are the reference: an infinitely fast machine's); Invariant #8 rewritten (`AGENTS.md`: the drop counted
+from the grain's own level, sand 32.0°, gravel and snow 36.9°; cohesive matter's crumble named; `onBody` kept); the oracle's `legacy`
+switches left alone, not ported; rubble as the oracle's; a static object's sand as the oracle's. **Known limitation (kept as the
+oracle's):** a static object's sand reads only its own volume inside its block, so another static object overlapping that block is not
+seen there.
+
+**A fix to phase A:** `FractureJob::write` went through `insert_brick`, which notes neither the volume's revision nor its dirty bricks
+(the old `execute_fracture` emptied a brick with `set_uniform`): now `replace_brick_cells` / `replace_brick_uniform`. Suite on it:
+75 suites, 223 passed, 0 failed, 21 ignored; `collapse`'s counts unchanged (its timings void: CPU at 100 %).
+
+**B1, the fracture's gates (`fracture_world.rs`, new; `world.rs` `explode`):** a blast breaks into blocks only what the oracle's
+`fractureBody` would: never a soft body, an actor's part, a vehicle, decor, a kinematic, fluid or flying object, an empty one, nor a
+piece of an earlier fracture under `HEAVY_CELLS` (262 144: pushed, not broken again); otherwise when its main matter (`mainMatterOf`,
+kept) has a `fracture`. Anything else it reaches gets its crater (`damageJob` at once, energy force × 0.2), as the oracle's: steel,
+wood and glass were broken into blocks. A regional object left as it was (the regional objects' `matterNear`). Test
+`fracture_gates.rs`.
+
+**B2, the structure in the world:** `StructureSettings` (the oracle's 0.12, 0.08, 3, 4, 1.5, 512, 4 096; a scene's `world.structure`
+over them: `test-city` 0.17) and their rules (`from_palette_scaled` with the margin); the objects flagged `structure: true` bear
+themselves and only those (was: every static object of 16 384 cells or more); never calibrated (the oracle calibrates a regional
+object's lattice only); each object's `density_scale` (`object.rs`) in its lattice's reads; waves of 512 cells. Every structure golden
+live; test `structure_world.rs` (`test-city`'s six flagged objects).
+
+**Measured** (`collapse`, each step against the one before, alternated, under the lock; the machine at 100 % CPU from other sessions'
+builds throughout: timings both sides WARN, compared only within a run):
+
+| Step | removed | bodies / chunks | max blast ms | p50 | p99 | max |
+| --- | --- | --- | --- | --- | --- | --- |
+| before B1 | 1 234 402 | 19 / 170 | 119 / 153 | 24.1 / 22.6 | 70.3 / 67.4 | 262 / 105 |
+| B1 | 1 234 402 | 19 / 133 | 113 / 112 | 24.0 / 20.3 | 75.5 / 59.5 | 113 / 78 |
+| B2 (against B1's 94–119) | 1 959 394 | 19 / 133 | 92 / 158 | 22.5 / 32.3 | 64.0 / 110 | 82 / 323 |
+
+B1: the pieces of the first blasts are no longer broken again (37 chunks fewer), nothing else moves. B2: the tower, sapped by its three
+blasts and no longer calibrated, now comes down almost whole (6 686 cells left of 1 966 080) in waves of 512 cells where one wave of 32
+broke at each blast: the plan's expected change; its timing within the load's noise. The wave's pieces still fly as the port's (the
+oracle's plan and classes are B7), and the structure still solves inside the blast's tick (B8).
+
+**A support fix B2 revealed (`cut_resting.rs`):** a resting object released by the resting cut now has what rested on it checked over
+its whole box, as the oracle's release does ("what rested on it"). The crates of `supports_oracle.rs` were bearing before B2 (16 384
+cells or more); no longer bearing, a dig under crate A dropped it through the resting cut and crate B stayed in the air.
+
+**B4, a soft object's carrier (`soft_world.rs`, new; `world.rs`):** the oracle's `addObject` for SOFT and `rebuildSoftColliders`: one
+dynamic body at the object's pose, a cuboid per node with matter (its voxels' mass, centre of mass and box inertia, friction 0.65, the
+matter's restitution), `VoxelContacts`' points over the node boxes for the static matter (Invariant #4: its proxies are Rapier
+colliders, so the lattice reads their impulses as any other contact). Each step, before the rigid one, the lattice steps on its carrier
+and on its node colliders' manifolds from Rapier's narrow phase (`contact_pairs_with`; a solver contact's point read from its manifold
+contact), its colliders follow it; the object takes the carrier's pose after. Test `a_soft_object_has_a_carrier_body` (body mass =
+lattice mass; `lab`'s block and cushion fall, rest, their lattices move). No gate holds a soft object. Left: the drawing (soft 5), kicks
+from impacts (`applyImpulse`), grabs, `settle`'s calm sleep, `resizeSoft`, `updateMass` and `cut` after an edit, a scene's
+`densityScale` other than 1 for a soft object (its lattice is made before the scale is set).
+
+**Paused 02/12 (Yohan moving):** stopped at tip `5b58997` + this WIP commit. B1, B2 and the support fix passed their own tests and
+`check`/wasm; the full release suite on B4's tip (`5b58997`) was running and was stopped before its end, so **B4 and the B1–B2 suite
+since `55fc956` are not yet confirmed by a full run** (the B1+B2 run before the support fix: 206 passed, 1 failed, the one fixed since).
+B5 (crash 5: the dent queue, the push into the body, no plough at a crash) is drafted, not wired and not built:
+`crates/tp-world/src/crash_world.rs` (not in `lib.rs`), `docs/plans/physics-port-b5-draft/` (its test and the script wiring `world.rs`).
+To resume: run the full suite on the tip, `collapse` for B4 (no soft object in it: counts should not move), then wire B5.
+
