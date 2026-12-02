@@ -50,6 +50,8 @@ pub fn col_index(x: i32, z: i32) -> usize {
 }
 /// Wet film depth left on a column that does not flow (cells).
 pub const FILM: f64 = 0.02;
+/// Multiples of a lava's cooling time after which a still column sets as rock (`water-thread.ts:LAVA_SET`).
+pub const LAVA_SET: f64 = 4.0;
 /// Level change rate below which a still tile sleeps (cells/s).
 pub const CALM: f64 = 0.01;
 /// Minimum outflow rate (cells/s) that keeps a tile awake even when depth is steady (Invariant #9!).
@@ -86,6 +88,8 @@ pub struct WaterTile {
     pub flux: [[f64; 4]; 256],
     /// Fluid age since leaving source (seconds) for cooling Bingham lava.
     pub age: Option<[f64; 256]>,
+    /// Last simulation time (s) when [`ShallowWater::setting`] looked at this tile (`shallow.ts:seen`), so asleep lava keeps cooling.
+    pub seen: Option<f64>,
     /// Sources: columns kept at a water level without end `(col_idx -> level, cells)` (`shallow.ts:source`).
     pub sources: FxHashMap<usize, f64>,
     /// Volumetric flow rates `(col_idx -> rate_cells3_per_s; f64::NEG_INFINITY = drain hole)`.
@@ -108,6 +112,7 @@ impl WaterTile {
             depth: [0.0; 256],
             flux: [[0.0; 4]; 256],
             age: cool.then_some([0.0; 256]),
+            seen: None,
             sources: FxHashMap::default(),
             flows: FxHashMap::default(),
             soak: [0.0; 256],
@@ -185,6 +190,8 @@ pub struct WaterStats {
     pub sea_cells: f64,
     /// What a basin's overflow sent away (no basin nor sea where it goes), cells (`stats.away`).
     pub away_cells: f64,
+    /// Water turned to steam by setting lava, cells (`stats.steamed`).
+    pub steamed_cells: f64,
 }
 
 /// Tile-based 2.5D shallow water & lava solver.
@@ -192,7 +199,9 @@ pub struct ShallowWater {
     pub config: ShallowConfig,
     /// (boxed: a step takes its tiles out of the map and puts them back, 14 KB each)
     pub tiles: FxHashMap<(i32, i32), Box<WaterTile>>,
-    pub active: FxHashSet<(i32, i32)>,
+    /// Creation order of `tiles` (matches JS `Map` iteration order for `setLava`).
+    tile_order: OrderedSet<(i32, i32)>,
+    pub active: OrderedSet<(i32, i32)>,
     pub changed: FxHashSet<(i32, i32)>,
     pub sea_level_cells: Option<f64>,
     /// Where the sea is (`sea.ts:SeaMap`): columns whose cell is reached from `sea.point` hold the sea's level
@@ -231,7 +240,8 @@ impl ShallowWater {
         Self {
             config,
             tiles: FxHashMap::default(),
-            active: FxHashSet::default(),
+            tile_order: OrderedSet::default(),
+            active: OrderedSet::default(),
             changed: FxHashSet::default(),
             sea_level_cells: None,
             sea_map: None,
@@ -293,8 +303,70 @@ impl ShallowWater {
                 }
             }
             self.tiles.insert((tx, tz), Box::new(t));
+            self.tile_order.insert((tx, tz));
         }
         self.tiles.get_mut(&(tx, tz)).unwrap()
+    }
+
+    /// Tile keys in creation order (matching JS `Map` iteration order on `ShallowWater.tiles`).
+    pub fn tile_keys(&self) -> Vec<(i32, i32)> {
+        self.tile_order.to_vec()
+    }
+
+    /// Lava over `cooled` of its time out of its spring and still, or with water on it, set (`shallow.ts:setting`, phase 32.7):
+    /// columns taken as `[x, z, ground, depth]` in cells of this layer, at most `most`, from tile `key`. `wet`: whether there is
+    /// water at column `(x, z)` of this layer.
+    pub fn setting(
+        &mut self,
+        key: (i32, i32),
+        cooled: f64,
+        wet: &mut impl FnMut(i32, i32) -> bool,
+        most: usize,
+        out: &mut Vec<f64>,
+        now: f64,
+    ) {
+        let asleep = !self.active.contains(&key);
+        let film = self.config.film;
+        let Some(t) = self.tiles.get_mut(&key) else {
+            return;
+        };
+        // (asleep it cools all the same: its step does not count its age)
+        if let Some(ref mut age) = t.age {
+            let gone = now - t.seen.unwrap_or(now);
+            t.seen = Some(now);
+            if gone > 0.0 && asleep {
+                for a in age.iter_mut() {
+                    *a += gone;
+                }
+            }
+        }
+        let (tx, tz) = key;
+        let mut n = 0usize;
+        for i in 0..256 {
+            if n >= most {
+                break;
+            }
+            let d = t.depth[i];
+            if d <= film || t.sources.contains_key(&i) {
+                continue;
+            }
+            let x = tx * TILE_SIDE + (i & 15) as i32;
+            let z = tz * TILE_SIDE + (i >> 4) as i32;
+            let cooled_still = cooled > 0.0
+                && t.age.as_ref().is_some_and(|a| a[i] > cooled)
+                && (t.flux[i][0].abs() + t.flux[i][1].abs() + t.flux[i][2].abs() + t.flux[i][3].abs()) < 1e-3;
+            if !wet(x, z) && !cooled_still {
+                continue;
+            }
+            out.extend_from_slice(&[x as f64, z as f64, t.ground[i], d]);
+            t.depth[i] = 0.0;
+            self.stats.amount_cells -= d;
+            self.changed.insert(key);
+            n += 1;
+        }
+        if n > 0 {
+            self.wake_col(tx * TILE_SIDE, tz * TILE_SIDE);
+        }
     }
 
     /// The ground of column `(x, z)` (cells; `shallow.ts:ground`, its tile made).
@@ -606,26 +678,25 @@ impl ShallowWater {
         self.overflow(dt, ground_fn);
         self.stats.steps += 1;
 
-        // (all awake tiles in a stable order; over the budget, a window that turns from step to step: the same tiles every step
-        // starved the rest of a long river; the others stay awake for the next steps, as the oracle's `all.slice(budget)`)
-        let mut all: Vec<(i32, i32)> = self.active.iter().copied().collect();
-        all.sort_unstable();
-        let work: Vec<(i32, i32)> = if all.len() > tile_budget {
-            let n = all.len();
-            let start = self.cursor % n;
-            self.cursor = (start + tile_budget) % n;
-            (0..tile_budget).map(|k| all[(start + k) % n]).collect()
+        // (all awake tiles in JS Set insertion order: the first `tile_budget` stepped, the rest kept for the next step,
+        // matching `shallow.ts:step`'s `all.slice(0, budget)` / `all.slice(budget)`)
+        let all = self.active.to_vec();
+        let (work, rest) = if all.len() > tile_budget {
+            all.split_at(tile_budget)
         } else {
-            all.clone()
+            (&all[..], &[][..])
         };
-        let work_set: FxHashSet<(i32, i32)> = work.iter().copied().collect();
-        self.active = all.into_iter().filter(|k| !work_set.contains(k)).collect();
+        self.active.clear();
+        for &k in rest {
+            self.active.insert(k);
+        }
+        let _ = &mut self.cursor;
 
         // (the active tiles and their 4 neighbours: water leaving a tile always enters one updated with it, never lost; their
         // neighbours made for the edges, their water read)
         let mut keys: Vec<(i32, i32)> = Vec::with_capacity(work.len() * 3);
         let mut index: FxHashMap<(i32, i32), usize> = FxHashMap::default();
-        for &(tx, tz) in &work {
+        for &(tx, tz) in work {
             for k in [(tx, tz), (tx + 1, tz), (tx - 1, tz), (tx, tz + 1), (tx, tz - 1)] {
                 if let std::collections::hash_map::Entry::Vacant(e) = index.entry(k) {
                     e.insert(keys.len());
@@ -752,7 +823,7 @@ impl ShallowWater {
 
         let mut nf = [[0.0f64; 4]; 256];
         let mut change = [0.0f64; 256];
-        let mut come = [0.0f64; 256];
+        let mut edge_come = [[0.0f64; 4]; 256];
         let mut infl = [0.0f64; 256];
         for _ in 0..n {
             stats.substeps += 1;
@@ -852,12 +923,13 @@ impl ShallowWater {
                     infl[i] = inflow;
                     change[i] = h * (inflow - f[0] - f[1] - f[2] - f[3]);
                     if aged && change[i] != 0.0 {
-                        // (what comes in has the age of where it comes from)
+                        // (edge terms from neighbour tiles; in-tile terms read live from `a` in the update loop below,
+                        // matching `shallow.ts:755-765` in-place age propagation)
                         let age = |tile: &WaterTile, k: usize| tile.age.as_ref().map_or(0.0, |a| a[k]);
-                        come[i] = ins[0] * if x < 15 { age(t, i + 1) } else { age(px, i - 15) }
-                            + ins[1] * if x > 0 { age(t, i - 1) } else { age(mx, i + 15) }
-                            + ins[2] * if z < 15 { age(t, i + 16) } else { age(pz, i - 240) }
-                            + ins[3] * if z > 0 { age(t, i - 16) } else { age(mz, i + 240) };
+                        edge_come[i][0] = if x == 15 { ins[0] * age(px, i - 15) } else { 0.0 };
+                        edge_come[i][1] = if x == 0 { ins[1] * age(mx, i + 15) } else { 0.0 };
+                        edge_come[i][2] = if z == 15 { ins[2] * age(pz, i - 240) } else { 0.0 };
+                        edge_come[i][3] = if z == 0 { ins[3] * age(mz, i + 240) } else { 0.0 };
                     }
                 }
                 let t = &mut slab[j];
@@ -889,11 +961,16 @@ impl ShallowWater {
                     }
                     // (a fluid that cools: what stays is older by h, what comes in has the age of where it comes from)
                     if let Some(ref mut a) = t.age {
+                        let (x, z) = (i & 15, i >> 4);
+                        let come = (if x < 15 { t.flux[i + 1][1] * a[i + 1] } else { edge_come[i][0] })
+                            + (if x > 0 { t.flux[i - 1][0] * a[i - 1] } else { edge_come[i][1] })
+                            + (if z < 15 { t.flux[i + 16][3] * a[i + 16] } else { edge_come[i][2] })
+                            + (if z > 0 { t.flux[i - 16][2] * a[i - 16] } else { edge_come[i][3] });
                         let f = t.flux[i];
                         let out = f[0] + f[1] + f[2] + f[3];
                         let stays = (t.depth[i] - h * out).max(0.0);
                         let next = t.depth[i] + c;
-                        a[i] = if next > 0.0 { (a[i] * stays + h * come[i]) / next.max(stays + h * infl[i]) + h } else { 0.0 };
+                        a[i] = if next > 0.0 { (a[i] * stays + h * come) / next.max(stays + h * infl[i]) + h } else { 0.0 };
                     }
                     t.depth[i] += c;
                     // (just wet beside a cave, perhaps: the world looks)
@@ -1232,6 +1309,56 @@ impl ShallowWater {
     }
 }
 
+/// Lava that meets water or has cooled until it stands (`water-thread.ts:setLava`, phase 32.7), four tiles a step in turn:
+/// taken from `lava`, returned as a flat array of world rock boxes `[x, z, y, h, c, ...]` (never mutating the world directly);
+/// water over each set column loses a third of the lava's volume as steam (`water.stats.steamed_cells`).
+pub fn set_lava<G: Ground + ?Sized>(
+    lava: &mut ShallowWater,
+    water: &mut ShallowWater,
+    lava_tiles: &mut Vec<(i32, i32)>,
+    now: f64,
+    water_ground: &mut G,
+) -> Vec<f64> {
+    if lava_tiles.is_empty() {
+        lava_tiles.extend(lava.tile_keys());
+    }
+    let ratio = lava.config.cell / water.config.cell;
+    let o = lava.origin;
+    let cooled = if lava.config.cool > 0.0 { lava.config.cool * LAVA_SET } else { 0.0 };
+    let r = ratio.ceil() as i32;
+    let mut out = Vec::new();
+    for _ in 0..4 {
+        let Some(k) = lava_tiles.pop() else { break };
+        let mut wet = |x: i32, z: i32| {
+            let a = ((x as f64 + 0.5) * ratio).floor() as i32;
+            let b = ((z as f64 + 0.5) * ratio).floor() as i32;
+            let film = water.config.film;
+            water.depth(a, b) > film
+                || water.depth(a - r, b) > film
+                || water.depth(a + r, b) > film
+                || water.depth(a, b - r) > film
+                || water.depth(a, b + r) > film
+        };
+        lava.setting(k, cooled, &mut wet, 32, &mut out, now);
+    }
+    let c = lava.config.cell;
+    let mut frozen = Vec::with_capacity((out.len() / 4) * 5);
+    for chunk in out.chunks_exact(4) {
+        let (x, z, g, d) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+        frozen.extend_from_slice(&[o.x + x * c, o.z + z * c, o.y + g * c, d * c, c]);
+        // (the water over it)
+        let a = ((x + 0.5) * ratio).floor() as i32;
+        let b = ((z + 0.5) * ratio).floor() as i32;
+        let wd = water.depth(a, b);
+        if wd > 0.0 && !water.sea_column(a, b, water_ground) {
+            let took = wd.min((d * ratio) / 3.0);
+            water.set(a, b, wd - took, water_ground);
+            water.stats.steamed_cells += took;
+        }
+    }
+    frozen
+}
+
 /// What the pockets read of a layer (`water-thread.ts:layer`'s `pocketWorld`): the world's air, the layer's ground floored, the top
 /// of its water, its sea's columns, water taken from and given to its columns.
 struct LayerPockets<'a, G: ?Sized, A> {
@@ -1517,6 +1644,9 @@ pub struct WaterFrameSnapshot {
     pub active_tiles: usize,
     pub total_tiles: usize,
     pub changed_tiles: Vec<WaterTileSnapshot>,
+    /// Lava columns set to rock since the previous snapshot (`[x, z, y, h, c, ...]`, world metres),
+    /// returned as an array for the world to write rather than mutating the world from the water thread.
+    pub frozen: Vec<f64>,
 }
 
 /// Commands accepted by [`WaterThread`].
@@ -1604,6 +1734,7 @@ impl WaterThread {
                                     active_tiles: sw.active.len(),
                                     total_tiles: sw.tiles.len(),
                                     changed_tiles: snaps,
+                                    frozen: Vec::new(),
                                 });
                             }
                         }

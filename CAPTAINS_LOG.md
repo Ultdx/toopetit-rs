@@ -154,11 +154,13 @@ blades, lightning, the wakes and hulls, outlines and painting)
 - **Water**: ~~lakes as filled columns, not the oracle's basins (implicit volume, outlets, overflow)~~ **the oracle's basins and
   pockets since Session 16**; the GPU particle water (PBF) and the volume model (`FlowLayer`) not ported. Its step and its edits are
   the oracle's since Session 14; ~~its columns counted from the world's origin, infiltration (`soak`) never applied, an edit's box
-  its written columns~~ **the oracle's since Session 16**. Left (Session 16): the water set up at load, not at the first step; the
-  terrain's written columns still read again besides the commands' boxes; a column that left and came back not probed again for
-  caves; the eye under a basin's or a cave's water (`levelOver`) not drawn as under the water; the oracle's lava set as rock
-  (`setLava`); a fed lake drawn beige and flat where the oracle's reads bluish and mottled (`test-lakes`' first lake; its second,
-  unfed, the same in both).
+  its written columns~~ **the oracle's since Session 16**; ~~the water set up at load, not at the first step; the terrain's written
+  columns still read again besides the commands' boxes; a column that left and came back not probed again for caves; the eye under a
+  basin's or a cave's water (`levelOver`) not drawn as under the water; the oracle's lava set as rock (`setLava`); a fed lake drawn
+  beige and flat where the oracle's reads bluish and mottled~~ **all six resolved since Session 23** (fed lake colour diagnosed: same
+  shader, oracle's `page-bench.mjs` ran live simulation ~35–60 s so Lake 1 rose from 20 cm to 52–69 cm; at matching sim time the port
+  matches). Left: `WaterThread` does not yet run `lava`/`basins`/`pockets` off-thread (its `WaterFrameSnapshot` carries `frozen` as an
+  array for when it does).
 - **The world's weather**: ~~still a preset model~~ **`weather.ts` since Session 18**: its events by `weather/v1`, `tp-app`'s
   presets as the oracle's panel sends them (a storm douses a fire), the rain into the water once a second, a ground strike the
   oracle's explosion there; golden `dump_weather.mjs`, to the bit. Left: **lying snow as matter** (`stepSnow`, `snowBricks`,
@@ -1967,3 +1969,46 @@ Ported the remaining runtime pieces of `src/engine/models/actors.ts` and `voxel-
 - `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world`: PASS
 - `cargo test --workspace --release`: PASS (**171 passed, 0 failed, 0 ignored across 65 suites**)
 - `tp-bench shaders` (57/57), `load`, `collapse`, `crash`, `water`, `gen-parity` (5/5, `dunes` `0.0000%`), `gpu --scenes=caves,test-landscape --frames=16`: all **PASS**.
+
+---
+
+### Session 23 (branch `water-rest`) — 02/12/2026 : The Water's Leftovers
+
+**Asked:** port the six remaining items from Session 16's "Left" and the "Water" line of "What Remains":
+1. Lava setting as rock (`setLava`, `setting`, `frozen` returned as an array from the water step, never a world reference; `setRock` in the world);
+2. Eye under a basin's or a cave's water drawn as underwater (`WaterSurface.levelOver`, `renderer.ts:7092-7109`, `:7217`, `shaders/under.wgsl`);
+3. Water setup deferred to the first step (`water-thread.ts:201`, `voxel-world.ts:4250`);
+4. Unloaded & reloaded columns probed again for caves;
+5. Written terrain columns read again only beside commands' edit boxes (`waterEdits`) and ground trace boxes (`waterGround`), removing whole-column `take_water_edits()`;
+6. Diagnose `test-lakes`' first lake appearing beige/flat in the port vs bluish/mottled in the oracle (`docs/reports/2026-12-01-lakes-oracle-vs-port.webp`).
+
+**Fed lake colour — root cause found (no shader bug):**
+- `basin.wgsl` is byte-for-byte identical to the oracle's `basinShader`; `BasinPage`, `P.seaWind = [1, 0, 1, 0]`, and `P.extras.y = 1.0` match.
+- `test-lakes`' Lake 1 (`lake-high`) starts only 20 cm deep (`level = 10.55 m` over its `10.35 m` sand bed) with `inflow = 0.4 m³/s`. At `--sim=2` (`22 cm`) and `--sim=12` (`32 cm`), Beer-Lambert absorption `exp(-deep * (0.42, 0.12, 0.09))` and ripple refraction `r * min(deep, 1.0) * 400` are weak so the bright sand bed shows through pale beige.
+- In `page-bench.mjs`, the oracle runs the simulation live at 60 Hz throughout its load and settle phases (~35–60 s of wall time), raising Lake 1 to `10.87–11.04 m` (`52–69 cm` deep — ~3× deeper), while unfed Lake 2 stays `20 cm` deep (beige) until Lake 1 spills at `11.10 m` (~68 s).
+- Confirmed in `tp-bench gpu` (`docs/reports/2026-12-02-water-rest.webp`): at `--sim=40` (`lake-high`), Lake 1 is bluish-green, mottled with ripples, and rises onto the grass banks; at `--sim=60` (`lake-middle`), unfed Lake 2 in front stays pale beige while fed Lake 1 behind reads cyan-blue with ripples — matching the oracle's screenshots.
+
+**Golden (`tools/oracle/dump_water_rest.mjs` -> `crates/tp-world/tests/data/water-rest.json`, 59,419 B, SHA-256 byte-identical across 2 runs):**
+- `lavaWet` (`dunes`, 180 ticks, water + lava sources meeting): `waterAmount`, `steamed`, `lavaAmount`, tile counts, `frozenWaiting`, all 26 steam puffs and column brick FNV-1a hashes match (`<= 1e-11` floats, exact bricks & steam ticks).
+- `lavaCool` (`dunes`, 300 ticks, `cool = 0.5 s` until still): `lavaAmount`, `lavaActive = 0`, all 19 steam puffs and column brick FNV-1a hashes match (`<= 1e-11`, exact bricks).
+- `lavaUnloaded` (`dunes`, column `(2, 2)` unloaded for 40 ticks then loaded): exact 8 waiting rock boxes in `frozen`, 0 after reload, steam `10 -> 18`, exact stone brick hashes written into `(2, 2)`.
+- `levelOver` (34 probes over shallow wet/thin/dry, basin marked/unmarked, cave pocket with roof under a lake, outside): exact to the bit (`tp-render/tests/water_level_over_oracle.rs`).
+- `deferredSetup` (`test-lakes`): `set = false`, `0` basins before first `step_water`; `set = true`, `3` basins after.
+- `editsVsGround` (`dunes`): `waterGround` at `[20, 0.5, 20]` creates 0 tiles (`37 -> 37`), `waterEdits` wakes and creates tiles (`37 -> 74`).
+- `reloadProbe` (`test-sea`): unloading and reloading a probed column clears it from `probed`, re-queues and re-probes it, and floods the full cave body to the exact 1,721 cells.
+
+**Ported:**
+- `tp-physics/src/shallow.rs` (+ `lib.rs`): `LAVA_SET = 4.0`, `WaterTile::seen`, `WaterStats::steamed_cells`, `ShallowWater::active` switched to `OrderedSet` and `tile_order` tracked in creation order (matching JS `Set`/`Map` order), in-place `t.age` propagation matching `shallow.ts:755-765`, `ShallowWater::setting`, `set_lava` returning `Vec<f64>` rock boxes (never taking a world reference), `WaterFrameSnapshot::frozen`.
+- `tp-world/src/terrain_stream.rs`: `TerrainStream::fit_up` (`terrain.ts:3818-3835`), `TerrainStream::unload_column`, removed `water_keys` and whole-column `take_water_edits()`.
+- `tp-world/src/water_world.rs`, `vehicles_world.rs`, `world.rs`: deferred `ensure_water_setup` on first `step_water` (including initial cave-probe queue), `springs` expiration moved into `step_water` after `set_lava` (`tick / 60.0`), `note_water_ground` wired from `vehicles_world::press` (`out.boxes`) and crash furrows, `set_rock` writing stone into air with `js_round`, `mark_written` (Invariant 12), steam puffs and edit boxes (unloaded boxes kept up to 20,000 floats), `queue_water_columns` clearing `terrain.left` from `probed`.
+- `tp-render/src/{basins.rs, water.rs, renderer.rs}`, `tp-app/src/main.rs`, `tools/tp-bench/src/gpu.rs`: `BasinPage` keeps insertion order and shallow `WaterTileSurface` mirror with `level`, `ground_at`, `level_over`, `level_over_world`; `WaterPassGpu::underwater` checks sea above terrain surface (`eye[1] > top`, keeping dry under-seabed caves dry) else `level_over_world` (shallow, basin, cave pockets); `sync_water` updates tile surfaces, eye surface/wave, and routes rain splashes through `level_over_world`.
+
+**Visuals:** `docs/reports/2026-12-02-water-rest.webp` (2×2 grid: `test-lakes` Lake 1 at `--sim=2` beige/22 cm vs `--sim=40` bluish-green/57 cm, `lake-middle` at `--sim=60` showing unfed beige Lake 2 and fed cyan Lake 1, and underwater inside Lake 1 at `y = 10.75 m` under `11.04 m` surface with `under.wgsl` blue-green haze and total internal reflection; Snell's window also verified at `pitch = 0.55`).
+
+**Not the oracle's yet:** `WaterThread` remains single-layer shallow water (its `WaterFrameSnapshot::frozen` carries frozen rock boxes when lava/basins/pockets are moved off-thread); `WaterMap` cross-thread ground copy is not ported.
+
+**Verification Gate (on `origin/main` `37265e7`; shared machine — GPU 21 % / 1,198 MiB, PASS/FAIL only):**
+- `cargo check --workspace --all-targets`: **PASS (0 warnings)**
+- `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world`: **PASS**
+- `cargo test --workspace --release`: **PASS (174 passed, 0 failed, 0 ignored; 67 suites)**
+- `tp-bench shaders`: **PASS**; `load`: **PASS**; `collapse`: **PASS**; `crash`: **PASS**; `water`: **PASS**; `gen-parity`: **PASS**; `gpu --scenes=caves,test-landscape --frames=16`: **PASS**.

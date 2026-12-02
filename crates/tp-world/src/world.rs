@@ -201,7 +201,7 @@ pub struct VoxelWorld {
     pub water_drawn: FxHashSet<(i32, i32)>,
     pub lava_drawn: FxHashSet<(i32, i32)>,
     /// Springs that dry after their `seconds` (`water-thread.ts:spring`): lava or water, column, time they stop.
-    springs: Vec<(bool, f64, f64, f64)>,
+    pub(crate) springs: Vec<(bool, f64, f64, f64)>,
     pub(crate) static_objects_dirty: bool,
     /// The scene's water sources with a jet (`description.water.sources`).
     pub water_jets: Vec<SceneJet>,
@@ -518,11 +518,6 @@ impl VoxelWorld {
         self.water_input.soak = crate::water_world::soak_rule(&loaded.description, spec.as_ref().and_then(|s| s.infiltration).unwrap_or(0.0003));
         self.water.soaks = terrain && self.water_input.soak.is_some();
         self.water.pockets_on = terrain;
-        // (the columns loaded now, the nearest first: their caves looked at, four a step)
-        let mut keys: Vec<(i32, i32)> = self.terrain.columns.keys().copied().collect();
-        let (fx, fz) = self.terrain.col_coords(self.focus.x, self.focus.z);
-        keys.sort_by_key(|&(x, z)| ((x - fx).pow(2) + (z - fz).pow(2), x, z));
-        self.water_input.queue = keys.into();
         let Some(spec) = spec else {
             return;
         };
@@ -548,10 +543,7 @@ impl VoxelWorld {
                 self.water.sea_mapped = sea.point.is_some();
             }
         }
-        let mut g = crate::water_world::layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
-        let now = self.time_s;
         for s in spec.sources.iter().flatten() {
-            let (x, z) = (s.point[0], s.point[s.point.len() - 1]);
             // (a fountain's jet: drops of the page while it flows, `VoxelWorld.jets`)
             if let (Some(jet), Some(rate)) = (&s.jet, s.rate) {
                 let num = |k: &str, d: f64| jet.get(k).and_then(|v| v.as_f64()).unwrap_or(d);
@@ -569,68 +561,23 @@ impl VoxelWorld {
                     seconds: s.seconds,
                 });
             }
-            match s.rate {
-                Some(rate) => self.water.set_flow(x, z, rate, false, &mut g),
-                None => self.water.set_source(x, z, s.depth.unwrap_or(0.5) / cell, &mut g),
-            }
-            if let Some(sec) = s.seconds {
-                self.springs.push((false, x, z, now + sec));
-            }
         }
-        for d in spec.drains.iter().flatten() {
-            match d.rate {
-                Some(rate) => self.water.set_flow(d.point[0], d.point[1], -rate.abs(), false, &mut g),
-                None => self.water.set_flow(d.point[0], d.point[1], 0.0, true, &mut g),
-            }
-        }
-        if let Some(ref lava) = spec.lava {
-            let lcell = lava.cell.unwrap_or(0.16);
-            let yield_m = lava.yield_stress.unwrap_or(0.03);
-            self.lava = ShallowWater::new(ShallowConfig {
-                cell: lcell,
-                damping: lava.damping.unwrap_or(6.0),
-                film: 0.03 / lcell,
-                still: yield_m / lcell,
-                bingham: yield_m / lcell,
-                cool: lava.cool.unwrap_or(120.0),
-                manning: 0.0,
-            });
-            self.lava.origin = self.terrain.origin;
-            let mut gl = crate::water_world::layer_ground(&self.terrain, &self.palette, None, &self.lava);
-            for s in lava.sources.iter().flatten() {
-                let (x, z) = (s.point[0], s.point[s.point.len() - 1]);
-                match s.rate {
-                    Some(rate) => self.lava.set_flow(x, z, rate, false, &mut gl),
-                    None => self.lava.set_source(x, z, s.depth.unwrap_or(0.5) / lcell, &mut gl),
-                }
-                if let Some(sec) = s.seconds {
-                    self.springs.push((true, x, z, now + sec));
-                }
-            }
-        }
-        // (the relief's rivers: their points in voxels from the terrain's origin, [x, z, y])
-        if let Some(ref rivers_spec) = spec.rivers {
-            let rivers: Vec<tp_scene::RiverParams> = loaded
+        // (the relief's rivers: their points in voxels from the terrain's origin, [x, z, y]; deferred with the rest of
+        // `water-thread.ts:setup` until the first `step_water`)
+        let rivers: Vec<tp_scene::RiverParams> = if spec.rivers.is_some() {
+            loaded
                 .description
                 .terrain
                 .as_ref()
                 .and_then(|t| serde_json::to_value(&t.generator.params).ok())
                 .and_then(|p| p.get("rivers").cloned())
                 .and_then(|r| serde_json::from_value(r).ok())
-                .unwrap_or_default();
-            for r in rivers_spec {
-                let chosen: Vec<(&[[f64; 3]], f64)> = match r.river {
-                    Some(i) => rivers.get(i).into_iter().map(|v| (&v.points[..], v.width.unwrap_or(200.0))).collect(),
-                    None => rivers.iter().map(|v| (&v.points[..], v.width.unwrap_or(200.0))).collect(),
-                };
-                self.water.lay_river(&chosen, r.depth.unwrap_or(0.3), r.rate, &mut g);
-            }
-        }
-        if let Some(lakes) = spec.lakes.as_deref() {
-            self.setup_lakes(lakes);
-        }
-        self.water_drawn.extend(self.water.changed.drain());
-        self.lava_drawn.extend(self.lava.changed.drain());
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        self.water_input.pending = Some(crate::water_world::PendingWaterSetup { spec, rivers });
+        self.water_input.set = false;
     }
 
     /// The jets of water to draw (`VoxelWorld.jets`): the scene's sources with a jet while they flow (`seconds`), each from its
@@ -1652,7 +1599,10 @@ impl VoxelWorld {
                 TargetVolume::Column(cx, cz) => {
                     if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
                         d.before.restore(col.volume_mut(), d.key);
+                        let [bx, by, bz] = d.key.coords();
+                        let at = col.world_origin() + DVec3::new(bx as f64 + 0.5, by as f64 + 0.5, bz as f64 + 0.5) * 0.16;
                         self.terrain.mark_written((cx, cz));
+                        self.note_water_edit(at, 0.18);
                     }
                 }
             }
@@ -1679,7 +1629,10 @@ impl VoxelWorld {
                 TargetVolume::Column(cx, cz) => {
                     if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
                         d.after.restore(col.volume_mut(), d.key);
+                        let [bx, by, bz] = d.key.coords();
+                        let at = col.world_origin() + DVec3::new(bx as f64 + 0.5, by as f64 + 0.5, bz as f64 + 0.5) * 0.16;
                         self.terrain.mark_written((cx, cz));
+                        self.note_water_edit(at, 0.18);
                     }
                 }
             }
@@ -2667,6 +2620,7 @@ impl VoxelWorld {
                 );
                 if res.cells_carved > 0 {
                     self.terrain.mark_written((cx, cz));
+                    self.note_water_ground(ev.point, 0.9);
                 }
             }
         }
@@ -2774,20 +2728,8 @@ impl VoxelWorld {
             }
         }
 
-        // 11. Shallow water & Bingham lava steps (springs dry after their `seconds`).
-        if !self.springs.is_empty() {
-            let now = self.time_s;
-            let (water, lava) = (&mut self.water, &mut self.lava);
-            self.springs.retain(|&(is_lava, x, z, until)| {
-                if now < until {
-                    return true;
-                }
-                if is_lava { lava.stop_source(x, z) } else { water.stop_source(x, z) }
-                false
-            });
-        }
-        // (the ground read again where the matter changed, the water's tiles there woken and made, the caves opened on it probed;
-        // the lava's flow, the water's, its pockets': `water-thread.ts:step`)
+        // 11. Shallow water & Bingham lava steps (`water-thread.ts:step`: deferred setup, lava & `set_lava`, timed springs,
+        // ground traces & command edits, cave probes, rain, water flow & pockets, `set_rock`).
         self.step_water(dt);
 
         // (each changed tile drawn again with its neighbours: their corners and sides read across the tile's edge)

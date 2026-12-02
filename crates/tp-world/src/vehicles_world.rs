@@ -118,6 +118,11 @@ impl VoxelWorld {
         for k in written {
             self.terrain.mark_written(k);
         }
+        if n > 0 {
+            for &(p, r) in &out.boxes {
+                self.note_water_ground(p, r);
+            }
+        }
         let im = &mut self.vehicles_state.imprinted;
         im.stamps += stamps.len() as u64;
         im.cells += n as u64;
