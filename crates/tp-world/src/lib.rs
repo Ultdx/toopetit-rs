@@ -15,6 +15,7 @@ mod column_pool;
 pub mod commands;
 pub mod cut_resting;
 mod fire_world;
+mod fracture_world;
 pub mod loose;
 mod scattered;
 pub mod supports;

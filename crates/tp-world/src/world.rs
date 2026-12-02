@@ -216,6 +216,8 @@ pub struct VoxelWorld {
     /// The terrain's cells taken by digs, shots and craters since the last step (voxels of the terrain's frame): its islands are
     /// looked for around them (`terrain_islands`).
     pub(crate) terrain_taken: Vec<IVec3>,
+    /// Each object's main matter once known (`mainMatterOf`, `fracture_world.rs`).
+    pub(crate) main_matters: rustc_hash::FxHashMap<ObjectId, u8>,
     /// Grains landed where no column is loaded, waiting for theirs (`DEPOSIT_COLUMNS` made a step).
     pub deposits_waiting: Vec<tp_physics::GrainDeposit>,
     /// The scattered objects of each loaded column (`TerrainField.loaded`'s `scatter`), and the ids of those that left their column
@@ -310,6 +312,7 @@ impl VoxelWorld {
             fire_removed: Vec::new(),
             support_regions: Vec::new(),
             terrain_taken: Vec::new(),
+            main_matters: Default::default(),
             deposits_waiting: Vec::new(),
             scatter_of: FxHashMap::default(),
             released_scatter: FxHashSet::default(),
@@ -2009,6 +2012,13 @@ impl VoxelWorld {
             let local_center = rot.conjugate() * (center - origin);
             let hit_vox = local_center / VOXEL_SIZE_M;
             let r_vox = (radius_m / VOXEL_SIZE_M).max(12.0);
+            // (the oracle's `fractureBody` gates at a blast: a soft body, a vehicle, decor, a piece of an earlier fracture, a matter
+            // without `fracture`... not broken into blocks; its crater carved instead where the blast reaches it, as the oracle's
+            // `damageJob` for whatever it does not break: `fracture_world.rs`)
+            if !self.blast_breaks(oid) {
+                report.object_cells_removed += self.blast_crater(oid, center, radius_m, force * 0.2) as u64;
+                continue;
+            }
 
             let obj = self.objects.get_mut(oid).unwrap();
             let vol = obj.volume_mut();
