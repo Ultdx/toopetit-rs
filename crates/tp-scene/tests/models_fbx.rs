@@ -98,7 +98,15 @@ fn fbx_files_of_the_oracles_generator_are_its_model_data() {
         ("box", serde_json::json!({ "id": "box", "url": "box.fbx" })),
         ("card", serde_json::json!({ "id": "card", "url": "card.fbx" })),
         ("share", serde_json::json!({ "id": "share", "url": "share.fbx" })),
+        ("rigid-bone", serde_json::json!({ "id": "rigid-bone", "url": "rigid-bone.fbx" })),
+        ("rigid-only", serde_json::json!({ "id": "rigid-only", "url": "rigid-only.fbx" })),
+        ("uv-vertex", serde_json::json!({ "id": "uv-vertex", "url": "uv-vertex.fbx" })),
+        ("uv-vertex-direct", serde_json::json!({ "id": "uv-vertex-direct", "url": "uv-vertex-direct.fbx" })),
+        ("col-index", serde_json::json!({ "id": "col-index", "url": "col-index.fbx" })),
+        ("euler-orders", serde_json::json!({ "id": "euler-orders", "url": "euler-orders.fbx" })),
+        ("pivots-geo", serde_json::json!({ "id": "pivots-geo", "url": "pivots-geo.fbx" })),
     ];
+    let poses_golden: Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/poses.json")).unwrap()).unwrap();
     for (id, s) in cases {
         let s = spec(s);
         let t = std::time::Instant::now();
@@ -106,6 +114,30 @@ fn fbx_files_of_the_oracles_generator_are_its_model_data() {
         eprintln!("{id}: {} parts, {} cells, {:.0} ms", got.parts.len(), got.parts.iter().map(|p| p.count).sum::<u64>(), t.elapsed().as_secs_f64() * 1e3);
         let want = read_baked(&std::fs::read(format!("{dir}/{id}.vox.json.gz")).unwrap(), id).unwrap().model;
         same(&got, &want, id);
+        if let Some(gp) = poses_golden.get(id) {
+            let mut max_p = 0.0f64;
+            let mut max_q = 0.0f64;
+            for (cname, samples) in gp["clips"].as_object().unwrap() {
+                for sample in samples.as_array().unwrap() {
+                    let time = sample["t"].as_f64().unwrap();
+                    let posed = tp_scene::models::pose::sample_pose(&got, Some(cname), time, [0.0; 3], 0.0).unwrap();
+                    let gparts = sample["parts"].as_array().unwrap();
+                    assert_eq!(posed.len(), gparts.len(), "{id}/{cname}@{time}: part count");
+                    for ((pname, p, q), gpart) in posed.iter().zip(gparts) {
+                        assert_eq!(pname.as_str(), gpart["part"].as_str().unwrap(), "{id}/{cname}@{time}: part name");
+                        for a in 0..3 {
+                            max_p = max_p.max((p[a] - gpart["p"][a].as_f64().unwrap()).abs());
+                        }
+                        for a in 0..4 {
+                            max_q = max_q.max((q[a] - gpart["q"][a].as_f64().unwrap()).abs());
+                        }
+                    }
+                }
+            }
+            eprintln!("  {id} poses max diff: p={max_p:e} m, q={max_q:e}");
+            assert!(max_p <= 1e-5, "{id}: pose position diff {max_p:e} > 1e-5 m");
+            assert!(max_q <= 1e-5, "{id}: pose rotation diff {max_q:e} > 1e-5");
+        }
     }
 }
 

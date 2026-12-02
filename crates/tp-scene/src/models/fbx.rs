@@ -725,22 +725,37 @@ pub fn parse_fbx(bytes: &[u8], geometry: bool) -> Result<GltfModel, SceneError> 
             let mut jv = skinned.then(|| vec![0u16; nv * 4]);
             let mut wv = skinned.then(|| vec![0.0f32; nv * 4]);
             let mut indices: Vec<u32> = (0..nv as u32).collect();
+            let idx_at = |arr: &Option<Rc<Vec<f64>>>, direct: bool, at: usize| -> Option<usize> {
+                if direct || arr.is_none() {
+                    Some(at)
+                } else {
+                    let v = arr.as_ref()?.get(at).copied()?;
+                    (v >= 0.0 && v.fract() == 0.0).then_some(v as usize)
+                }
+            };
             for (q, &corner) in corners.iter().enumerate() {
                 let raw = polys[corner] as i64 as i32;
                 let point = if raw < 0 { !raw } else { raw } as usize;
                 positions[3 * q..3 * q + 3].copy_from_slice(&points[3 * point..3 * point + 3]);
                 if let (Some(uvs), Some(uv)) = (uvs.as_mut(), uv.as_ref()) {
                     let at = if uv_by_corner { corner } else { point };
-                    let u = if uv_direct || uv_index.is_none() { at } else { uv_index.as_ref().unwrap()[at] as usize };
-                    uvs[2 * q] = uv.get(2 * u).copied().unwrap_or(f64::NAN) as f32;
-                    uvs[2 * q + 1] = (1.0 - uv.get(2 * u + 1).copied().unwrap_or(f64::NAN)) as f32;
+                    let (u0, u1) = match idx_at(&uv_index, uv_direct, at) {
+                        Some(u) => (uv.get(2 * u).copied().unwrap_or(f64::NAN), uv.get(2 * u + 1).copied().unwrap_or(f64::NAN)),
+                        None => (f64::NAN, f64::NAN),
+                    };
+                    uvs[2 * q] = u0 as f32;
+                    uvs[2 * q + 1] = (1.0 - u1) as f32;
                 }
                 if let (Some(colors), Some(col)) = (colors.as_mut(), col.as_ref()) {
                     // (vertex colours read as linear RGBA, as glTF's)
                     let at = if col_by_corner { corner } else { point };
-                    let c = if col_direct || col_index.is_none() { at } else { col_index.as_ref().unwrap()[at] as usize };
-                    for a in 0..4 {
-                        colors[4 * q + a] = col.get(4 * c + a).copied().unwrap_or(f64::NAN) as f32;
+                    match idx_at(&col_index, col_direct, at) {
+                        Some(c) => {
+                            for a in 0..4 {
+                                colors[4 * q + a] = col.get(4 * c + a).copied().unwrap_or(f64::NAN) as f32;
+                            }
+                        }
+                        None => colors[4 * q..4 * q + 4].fill(f32::NAN),
                     }
                 }
                 if let (Some(jv), Some(wv)) = (jv.as_mut(), wv.as_mut()) {

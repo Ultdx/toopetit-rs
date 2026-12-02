@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tp_math::hypot3;
+use tp_math::{hypot3, js_cos, js_sin};
 
 use crate::error::SceneError;
 
@@ -339,9 +339,9 @@ pub fn sample_curve(c: &Value) -> Result<Polyline, SceneError> {
             let count = if full { n } else { n + 1 };
             for i in 0..count {
                 let a = a0 + ((a1 - a0) * i as f64) / n as f64;
-                out.push(center[0] + rx * a.cos());
+                out.push(center[0] + rx * js_cos(a));
                 out.push(center[1]);
-                out.push(center[2] + rz * a.sin());
+                out.push(center[2] + rz * js_sin(a));
             }
             closed = full;
         }
@@ -518,8 +518,8 @@ pub fn transport_frames(points: &[f64], closed: bool, up: [f64; 3]) -> Vec<f64> 
         for i in 1..segs {
             let a = (phi * i as f64) / segs as f64;
             let u = cross(ns[i], ts[i]);
-            let ca = a.cos();
-            let sa = a.sin();
+            let ca = js_cos(a);
+            let sa = js_sin(a);
             ns[i] = norm([
                 ns[i][0] * ca + u[0] * sa,
                 ns[i][1] * ca + u[1] * sa,

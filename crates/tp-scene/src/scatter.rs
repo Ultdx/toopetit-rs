@@ -12,7 +12,8 @@ use crate::procedural::ReliefParts;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 use tp_math::{
-    DQuat, DVec3, IVec3, Mulberry32, first_random, hypot2, instance_threshold, yaw_dquat,
+    DQuat, DVec3, IVec3, Mulberry32, first_random, hypot2, instance_threshold, js_cos, js_sin,
+    yaw_dquat,
 };
 use tp_voxel::{
     BRICK_CELLS, BrickKey, GeneratedNode, NodeContent, Palette, SparseVolume, THIN_LEVEL,
@@ -1441,8 +1442,8 @@ impl TerrainChunkJob {
                         let angle = rng.next_f64() * 2.0 * std::f64::consts::PI;
                         let dist = r0 + (r1 - r0) * rng.next_f64().sqrt();
                         let yaw = rule.yaw.unwrap_or_else(|| rng.next_f64() * 360.0);
-                        let x = mx + angle.cos() * dist;
-                        let z = mz + angle.sin() * dist;
+                        let x = mx + js_cos(angle) * dist;
+                        let z = mz + js_sin(angle) * dist;
                         if ((x - o[0]) / CHUNK_METRES).floor() as i32 != cx
                             || ((z - o[2]) / CHUNK_METRES).floor() as i32 != cz
                         {
@@ -2861,8 +2862,8 @@ impl TerrainChunkJob {
                                         let dist = r0 + (r1 - r0) * rng.next_f64().sqrt();
                                         let yaw =
                                             rule.yaw.unwrap_or_else(|| rng.next_f64() * 360.0);
-                                        let x = mx + angle.cos() * dist;
-                                        let z = mz + angle.sin() * dist;
+                                        let x = mx + js_cos(angle) * dist;
+                                        let z = mz + js_sin(angle) * dist;
                                         if ((x - o[0]) / CHUNK_METRES).floor() as i32 != cx
                                             || ((z - o[2]) / CHUNK_METRES).floor() as i32 != cz
                                         {

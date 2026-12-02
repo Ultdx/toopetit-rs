@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use tp_math::hypot2;
+use tp_math::{hypot2, js_cos, js_sin};
 
 pub const TUFT_SPECIES: usize = 8;
 pub const TUFT_PROFILES: usize = 8;
@@ -449,10 +449,10 @@ pub fn draw_tuft(s: &TuftSpecies, size: usize, seed: i32) -> DrawnTile {
         let ax = fx;
         let ay = n - 1.0;
 
-        let mut bx = ax + angle.sin() * len * 0.5;
-        let mut by = ay - angle.cos() * len * 0.5;
-        let mut ex = ax + (angle + bend).sin() * len;
-        let mut ey = ay - (angle + bend).cos() * len * (1.0 - 0.25 * bend.abs());
+        let mut bx = ax + js_sin(angle) * len * 0.5;
+        let mut by = ay - js_cos(angle) * len * 0.5;
+        let mut ex = ax + js_sin(angle + bend) * len;
+        let mut ey = ay - js_cos(angle + bend) * len * (1.0 - 0.25 * bend.abs());
         let lo = bx.min(ex);
         let hi = bx.max(ex);
         let top = by.min(ey);
@@ -502,8 +502,8 @@ pub fn draw_tuft(s: &TuftSpecies, size: usize, seed: i32) -> DrawnTile {
                 let ll = len * 0.32 * (1.0 - t) + 2.0;
                 for side in [-1.0f64, 1.0f64] {
                     let a = 0.9 * side;
-                    let lx = tx * a.cos() - ty * a.sin();
-                    let ly = tx * a.sin() + ty * a.cos();
+                    let lx = tx * js_cos(a) - ty * js_sin(a);
+                    let ly = tx * js_sin(a) + ty * js_cos(a);
                     canvas.ellipse(x, y, lx, ly, ll, (ll * 0.18).max(0.6), cr, cg, cb);
                 }
             }
@@ -541,8 +541,8 @@ pub fn draw_tuft(s: &TuftSpecies, size: usize, seed: i32) -> DrawnTile {
                         for k in 0..6 {
                             let ang = (k as f64) * std::f64::consts::PI / 3.0;
                             canvas.disc(
-                                ex + ang.cos() * sz * 0.45,
-                                ey + ang.sin() * sz * 0.45,
+                                ex + js_cos(ang) * sz * 0.45,
+                                ey + js_sin(ang) * sz * 0.45,
                                 sz * 0.38,
                                 hr,
                                 hg,
