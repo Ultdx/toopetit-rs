@@ -2089,7 +2089,23 @@ as inputs (`SoftCarrier`, `SoftContacts`), the collider moves given back. The wo
 object's matter (bug soft 1 fixed: the cushion no longer 12.5 times too heavy) and no longer steps the old lattice (with no carrier
 the oracle's step returns at once: soft 4 gives the carrier). Goldens: lattice, kicks, cuts and removal, the four runs to the bit.
 
-**Measured** (`collapse` A-B-A-B against `main` 082ca1b, under the bench lock): see below.
+**Verification** (merged with `origin/main` 8fb1c3c): `cargo check --workspace --all-targets` 0 warnings; the wasm check PASS;
+`cargo test --workspace --release` **75 suites, 223 passed, 0 failed, 21 ignored** (the plan's later steps).
+
+**Measured** (`tp-bench collapse` A-B-A-B, A = `main` 8fb1c3c, B = this branch 3a16ec5, under the bench lock; the machine shared: CPU
+41–65 % from other sessions' builds, GPU 14 %, 1.5 GB):
+
+| Run | removed | bodies / chunks | max blast ms | p50 | p95 | p99 | max (peak tick) | rhythm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 1 230 832 | 20 / 175 | 37.69 | 2.607 | 4.583 | 5.271 | 5.378 (93) | 5.85× |
+| B | 1 234 402 | 19 / 170 | 40.93 | 1.478 | 2.863 | 3.999 | 10.812 (0) | 8.35× |
+| A | 1 230 832 | 20 / 175 | 36.57 | 2.733 | 4.666 | 5.026 | 5.949 (74) | 5.77× |
+| B | 1 234 402 | 19 / 170 | 38.78 | 1.581 | 2.691 | 3.883 | 10.208 (0) | 8.18× |
+
+Gate PASS both (p99 ≤ 12, max ≤ 25). The fracture as the oracle's: p50 −43 %, p95 −40 %, p99 −23 %, the blast +6 % (the island seeds
+and the job's cell rule); the max doubles (5.5 → 10.5 ms), at the first blast's tick, Rapier's step (8.7 ms) over the new bodies:
+the pieces now handed out in the order the job met them (bottom and front of the tower first), not in hash order, so other pieces
+become bodies until the plan's fracture 7 sorts them by size. `crash` PASS on both (its bounds are the free functions', unchanged).
 
 **Left (phase A):** granular A5 (waiting on the questions). Then phase B, a module at a time with its gates.
 ---
