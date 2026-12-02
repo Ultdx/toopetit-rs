@@ -11,6 +11,7 @@ use glam::{DQuat, DVec3, IVec3, Vec3};
 use rustc_hash::FxHashMap;
 use tp_voxel::{BRICK, Brick, BrickKey, Palette, SparseVolume};
 
+use crate::fracture_job::{FractureJob, draw_hash};
 use crate::static_matter::{ObjectId, StaticCursor, StaticMatter};
 
 /// Key offset for second-level subdivided Voronoi pieces (`SPLIT_KEY + 64 * seed + sub_idx`).
@@ -160,61 +161,6 @@ pub struct FractureOutput {
     pub island_seeds: Vec<IVec3>,
 }
 
-#[inline]
-fn draw_hash(i: i32, j: i32, k: i32, seed: u32) -> f64 {
-    let mut h = (i.wrapping_add(0x632b_e5ab_u32 as i32) as u32).wrapping_mul(0x9e37_79b1)
-        ^ (j.wrapping_add(0x1b87_3593) as u32).wrapping_mul(0x85eb_ca6b)
-        ^ (k.wrapping_add(0x27d4_eb2f) as u32).wrapping_mul(0xc2b2_ae35)
-        ^ seed.wrapping_mul(0x1656_67b1);
-    h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
-    h = (h ^ (h >> 12)).wrapping_mul(0x297a_2d39);
-    ((h ^ (h >> 15)) as f64) / 4_294_967_296.0
-}
-
-#[inline]
-fn edge_noise_at(x: f64, y: f64, z: f64, seed: u32) -> f64 {
-    let gx = ((x / 4.0).floor() * 4.0 + 2.0) / EDGE_CELL;
-    let gy = ((y / 4.0).floor() * 4.0 + 2.0) / EDGE_CELL;
-    let gz = ((z / 4.0).floor() * 4.0 + 2.0) / EDGE_CELL;
-    let i = gx.floor() as i32;
-    let j = gy.floor() as i32;
-    let k = gz.floor() as i32;
-    let mut c = [0.0f64; 8];
-    for n in 0..8 {
-        c[n] = draw_hash(
-            i + (n & 1) as i32,
-            j + ((n >> 1) & 1) as i32,
-            k + ((n >> 2) & 1) as i32,
-            seed.wrapping_add(11),
-        );
-    }
-    let smooth = |u: f64| u * u * (3.0 - 2.0 * u);
-    let fx = smooth(gx - i as f64);
-    let fy = smooth(gy - j as f64);
-    let fz = smooth(gz - k as f64);
-    let x0 = c[0] + (c[1] - c[0]) * fx;
-    let x1 = c[2] + (c[3] - c[2]) * fx;
-    let x2 = c[4] + (c[5] - c[4]) * fx;
-    let x3 = c[6] + (c[7] - c[6]) * fx;
-    let y0 = x0 + (x1 - x0) * fy;
-    let y1 = x2 + (x3 - x2) * fy;
-    1.0 + EDGE_NOISE * (2.0 * (y0 + (y1 - y0) * fz) - 1.0)
-}
-
-#[inline]
-fn nearest_seed(seeds: &[DVec3], p: DVec3) -> usize {
-    let mut best = 0usize;
-    let mut best_d = f64::INFINITY;
-    for (idx, &s) in seeds.iter().enumerate() {
-        let d = (p - s).length_squared();
-        if d < best_d {
-            best_d = d;
-            best = idx;
-        }
-    }
-    best
-}
-
 /// Generate Voronoi seeds in `vol` for `plan`.
 pub fn fracture_seeds(vol: &SparseVolume, plan: &FracturePlan) -> Vec<DVec3> {
     let g = plan.spacing.max(4.0);
@@ -283,353 +229,74 @@ pub fn fracture_seeds(vol: &SparseVolume, plan: &FracturePlan) -> Vec<DVec3> {
             }
         }
     }
-    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // (by rank, then x, y, z: the oracle's sort)
+    found.sort_by(|a, b| {
+        a.0.partial_cmp(&b.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.1.x.partial_cmp(&b.1.x).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.1.y.partial_cmp(&b.1.y).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.1.z.partial_cmp(&b.1.z).unwrap_or(std::cmp::Ordering::Equal))
+    });
     found.truncate(plan.most.max(1));
     found.into_iter().map(|(_, pt)| pt).collect()
 }
 
-/// Split a crater core piece into `2³`-brick (32-voxel) sub-pieces (`coreParts`, Session 87).
+/// The crater's core (piece [`CORE_KEY`]) in parts of 2³ bricks, 32 voxels a side (`coreParts`, session 87): in the order each part
+/// is first met, its bricks then its uniform bricks; each part's count and mass by its cells.
 pub fn core_parts(piece: &FracturePiece, palette: &Palette) -> Vec<FracturePiece> {
-    let mut groups: FxHashMap<u32, FracturePiece> = FxHashMap::default();
-    let group_key = |k: BrickKey| -> u32 {
-        (k.bx() >> 1) | ((k.by() >> 1) << 10) | ((k.bz() >> 1) << 20)
+    let density = densities(palette);
+    let mut parts: Vec<FracturePiece> = Vec::new();
+    let mut at: FxHashMap<u32, usize> = FxHashMap::default();
+    let mut part = |k: BrickKey, parts: &mut Vec<FracturePiece>| -> usize {
+        let g = (k.bx() >> 1) | ((k.by() >> 1) << 10) | ((k.bz() >> 1) << 20);
+        *at.entry(g).or_insert_with(|| {
+            parts.push(FracturePiece { is_core: true, ..Default::default() });
+            parts.len() - 1
+        })
     };
     for (k, b) in &piece.bricks {
-        let g = groups.entry(group_key(*k)).or_insert_with(|| FracturePiece {
-            is_core: true,
-            ..Default::default()
-        });
-        let mut n = 0usize;
-        let mut dens = 0.0;
-        for &m in b.cells.iter() {
-            if m != 0 {
+        let q = part(*k, &mut parts);
+        let (mut n, mut m) = (0usize, 0.0f64);
+        for &c in b.cells.iter() {
+            if c != 0 {
                 n += 1;
-                dens += palette.material(m).map_or(0.0, |mat| mat.density);
+                m += density[c as usize];
             }
         }
-        g.bricks.push((*k, b.clone()));
-        g.count += n;
-        g.density_sum += dens;
+        let q = &mut parts[q];
+        q.bricks.push((*k, b.clone()));
+        q.count += n;
+        q.density_sum += m;
     }
     for &(k, u) in &piece.uniform {
-        let g = groups.entry(group_key(k)).or_insert_with(|| FracturePiece {
-            is_core: true,
-            ..Default::default()
-        });
-        g.uniform.push((k, u));
-        g.count += 4096;
-        g.density_sum += 4096.0 * palette.material(u).map_or(0.0, |mat| mat.density);
+        let q = part(k, &mut parts);
+        let q = &mut parts[q];
+        q.uniform.push((k, u));
+        q.count += 4096;
+        q.density_sum += 4096.0 * density[u as usize];
     }
-    groups.into_values().collect()
+    parts
 }
 
-/// What a brick of a fracture becomes (`execute_fracture`): left as it is, taken whole into a piece, or split cell by cell (what
-/// stays, the cells each piece takes).
-enum Decided {
-    Skip,
-    Whole(i32),
-    Split { remain: Brick, stayed: usize, took: usize, per_piece: FxHashMap<i32, (Brick, usize, f64)> },
+/// The palette's densities (kg/m³) by entry: a plan's `density`.
+pub fn densities(palette: &Palette) -> [f64; 256] {
+    let mut d = [0.0f64; 256];
+    for (i, v) in d.iter_mut().enumerate().take(palette.len().min(256)) {
+        *v = palette.material(i as u8).map_or(0.0, |m| m.density);
+    }
+    d
 }
 
-/// Execute a Voronoi [`FracturePlan`] on `vol`, carving out all fractured cells in place and
-/// returning the extracted pieces plus island-search seeds along the boundary.
-pub fn execute_fracture(
-    vol: &mut SparseVolume,
-    plan: &FracturePlan,
-    palette: &Palette,
-) -> FractureOutput {
-    let seeds = fracture_seeds(vol, plan);
-    if seeds.is_empty() {
-        return FractureOutput::default();
+/// A [`FracturePlan`] carried out at once on `vol`: the oracle's [`FractureJob`] read to its end, its writes made. The pieces in the
+/// order first met (the oracle's `Map`), the cells that left, and the island seeds (the cells that leave beside a cell that stays,
+/// within each brick, then across the faces of the bricks written).
+pub fn execute_fracture(vol: &mut SparseVolume, plan: &FracturePlan, palette: &Palette) -> FractureOutput {
+    let mut job = FractureJob::new(plan.clone(), &densities(palette));
+    while !job.done {
+        job.step(vol, 0, usize::MAX);
     }
-
-    // Optional second-level seeds near impact.
-    let sub_seeds: Vec<Option<Vec<DVec3>>> = if plan.split > 0 && plan.mask.is_none() && plan.reach.is_finite() {
-        let near = plan.split_reach.unwrap_or(plan.reach * 0.5);
-        let w = plan.spacing.max(4.0);
-        seeds
-            .iter()
-            .enumerate()
-            .map(|(si, &s)| {
-                if (s - plan.point).length() > near {
-                    return None;
-                }
-                let mut sub = Vec::with_capacity(plan.split);
-                for t in 0..plan.split {
-                    let dx = (2.0 * draw_hash(si as i32, t as i32, 0, plan.seed.wrapping_add(23)) - 1.0) * w;
-                    let dy = (2.0 * draw_hash(si as i32, t as i32, 1, plan.seed.wrapping_add(23)) - 1.0) * w;
-                    let dz = (2.0 * draw_hash(si as i32, t as i32, 2, plan.seed.wrapping_add(23)) - 1.0) * w;
-                    sub.push(s + DVec3::new(dx, dy, dz));
-                }
-                Some(sub)
-            })
-            .collect()
-    } else {
-        vec![None; seeds.len()]
-    };
-
-    let seed_reaches: Vec<f64> = (0..seeds.len())
-        .map(|s| {
-            if plan.rough > 0.0 && plan.reach.is_finite() && plan.mask.is_none() {
-                plan.reach * (1.0 + plan.rough * (draw_hash(s as i32, 7, 13, plan.seed.wrapping_add(5)) - 0.5))
-            } else {
-                plan.reach
-            }
-        })
-        .collect();
-
-    let piece_of = |pt: DVec3| -> (i32, usize) {
-        let j = nearest_seed(&seeds, pt);
-        let pk = if let Some(ref subs) = sub_seeds[j] {
-            SPLIT_KEY + 64 * (j as i32) + (nearest_seed(subs, pt) as i32)
-        } else {
-            j as i32
-        };
-        (pk, j)
-    };
-
-    let max_reach = if plan.reach.is_infinite() {
-        f64::INFINITY
-    } else {
-        plan.reach * (1.0 + plan.rough * 0.5) * (1.0 + if plan.rough > 0.0 { EDGE_NOISE } else { 0.0 }) + 28.0
-    };
-
-    // Collect candidate brick keys overlapping the plan.
-    let mut keys: Vec<BrickKey> = Vec::new();
-    for &k in vol.uniform.keys().chain(vol.bricks.keys()) {
-        if let Some(ref mask) = plan.mask {
-            if !mask.contains_brick(k) {
-                continue;
-            }
-        } else if max_reach.is_finite() {
-            let mid = DVec3::new(
-                (k.bx() as f64) * 16.0 + 8.0,
-                (k.by() as f64) * 16.0 + 8.0,
-                (k.bz() as f64) * 16.0 + 8.0,
-            );
-            if (mid - plan.point).length() > max_reach {
-                continue;
-            }
-        }
-        keys.push(k);
-    }
-
-    let mut pieces: FxHashMap<i32, FracturePiece> = FxHashMap::default();
-    let mut removed_cells = 0usize;
-    let mut island_seeds: Vec<IVec3> = Vec::new();
-    let core_r2 = plan.core * plan.core;
-
-    let decide = |&k: &BrickKey| -> Decided {
-        let bx0 = (k.bx() as i32) * 16;
-        let by0 = (k.by() as i32) * 16;
-        let bz0 = (k.bz() as i32) * 16;
-
-        // Check whether all 8 brick corners map cleanly to one single piece (whole-brick fast path!).
-        let mut whole_piece: Option<i32> = None;
-        if plan.coarse {
-            let mid = DVec3::new(bx0 as f64 + 8.0, by0 as f64 + 8.0, bz0 as f64 + 8.0);
-            let d = (mid - plan.point).length();
-            if plan.mask.is_some() || d <= plan.reach {
-                if plan.core > 0.0 && d * d <= core_r2 {
-                    whole_piece = Some(CORE_KEY);
-                } else {
-                    whole_piece = Some(piece_of(mid).0);
-                }
-            } else {
-                return Decided::Skip;
-            }
-        } else {
-            let mut same: Option<i32> = None;
-            let mut all_in = true;
-            for c in 0..8 {
-                let pt = DVec3::new(
-                    bx0 as f64 + if c & 1 != 0 { 15.5 } else { 0.5 },
-                    by0 as f64 + if c & 2 != 0 { 15.5 } else { 0.5 },
-                    bz0 as f64 + if c & 4 != 0 { 15.5 } else { 0.5 },
-                );
-                let d2 = (pt - plan.point).length_squared();
-                let (pk, sj) = if plan.core > 0.0 && d2 <= core_r2 {
-                    (CORE_KEY, 0)
-                } else {
-                    piece_of(pt)
-                };
-                if plan.mask.is_none() && plan.reach.is_finite() {
-                    let lim = if pk == CORE_KEY {
-                        plan.core
-                    } else {
-                        seed_reaches[sj]
-                            * if plan.rough > 0.0 {
-                                edge_noise_at(pt.x, pt.y, pt.z, plan.seed)
-                            } else {
-                                1.0
-                            }
-                    };
-                    if d2 > lim * lim {
-                        all_in = false;
-                        break;
-                    }
-                }
-                match same {
-                    None => same = Some(pk),
-                    Some(prev) if prev != pk => {
-                        all_in = false;
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-            if all_in {
-                whole_piece = same;
-            }
-        }
-
-        if let Some(pk) = whole_piece {
-            return Decided::Whole(pk);
-        }
-
-        // Mixed brick: split cell by cell.
-        let src_uniform = vol.uniform.get(&k).copied();
-        let src_brick = vol.bricks.get(&k).cloned();
-        if src_uniform.is_none() && src_brick.is_none() {
-            return Decided::Skip;
-        }
-        let mut remain = if let Some(u) = src_uniform {
-            Brick::new_filled(u)
-        } else {
-            src_brick.unwrap()
-        };
-        let mut per_piece: FxHashMap<i32, (Brick, usize, f64)> = FxHashMap::default();
-        let mut took = 0usize;
-        let mut stayed = 0usize;
-
-        for lz in 0..BRICK {
-            for ly in 0..BRICK {
-                for lx in 0..BRICK {
-                    let idx = lx + 16 * ly + 256 * lz;
-                    let m = remain.cells[idx];
-                    if m == 0 {
-                        continue;
-                    }
-                    let pt = DVec3::new(
-                        (bx0 + lx as i32) as f64 + 0.5,
-                        (by0 + ly as i32) as f64 + 0.5,
-                        (bz0 + lz as i32) as f64 + 0.5,
-                    );
-                    let d2 = (pt - plan.point).length_squared();
-                    let (pk, sj) = if plan.core > 0.0 && d2 <= core_r2 {
-                        (CORE_KEY, 0)
-                    } else {
-                        piece_of(pt)
-                    };
-                    let inside = if plan.mask.is_some() || plan.reach.is_infinite() {
-                        true
-                    } else if pk == CORE_KEY {
-                        true
-                    } else {
-                        let lim = seed_reaches[sj]
-                            * if plan.rough > 0.0 {
-                                edge_noise_at(pt.x, pt.y, pt.z, plan.seed)
-                            } else {
-                                1.0
-                            };
-                        d2 <= lim * lim
-                    };
-                    if inside {
-                        remain.cells[idx] = 0;
-                        took += 1;
-                        let dens = palette.material(m).map_or(0.0, |mat| mat.density);
-                        let p_entry = per_piece
-                            .entry(pk)
-                            .or_insert_with(|| (Brick::new_zeroed(), 0, 0.0));
-                        p_entry.0.cells[idx] = m;
-                        p_entry.1 += 1;
-                        p_entry.2 += dens;
-                    } else {
-                        stayed += 1;
-                    }
-                }
-            }
-        }
-
-        if took == 0 {
-            return Decided::Skip;
-        }
-        Decided::Split { remain, stayed, took, per_piece }
-    };
-
-    // (each brick decided on its own, in parallel natively: the cells' seeds and noise for a car's blast were 138 ms on one thread;
-    // then applied in the bricks' order, as before)
-    let decided = crate::par_map_slice(&keys, decide);
-    for (k, d) in keys.into_iter().zip(decided) {
-        let bx0 = (k.bx() as i32) * 16;
-        let by0 = (k.by() as i32) * 16;
-        let bz0 = (k.bz() as i32) * 16;
-        match d {
-            Decided::Skip => {}
-            Decided::Whole(pk) => {
-                if let Some(&u) = vol.uniform.get(&k) {
-                    vol.set_uniform(k, 0);
-                    let entry = pieces.entry(pk).or_insert_with(|| FracturePiece {
-                        is_core: pk == CORE_KEY,
-                        ..Default::default()
-                    });
-                    entry.uniform.push((k, u));
-                    entry.count += 4096;
-                    entry.density_sum += 4096.0 * palette.material(u).map_or(0.0, |mat| mat.density);
-                    removed_cells += 4096;
-                    if plan.reach.is_finite() {
-                        island_seeds.push(IVec3::new(bx0, by0, bz0));
-                    }
-                } else if let Some(b) = vol.bricks.get(&k).cloned() {
-                    let cnt = b.cells.iter().filter(|&&c| c != 0).count();
-                    vol.set_uniform(k, 0);
-                    let dens: f64 = b
-                        .cells
-                        .iter()
-                        .filter(|&&c| c != 0)
-                        .map(|&c| palette.material(c).map_or(0.0, |mat| mat.density))
-                        .sum();
-                    let entry = pieces.entry(pk).or_insert_with(|| FracturePiece {
-                        is_core: pk == CORE_KEY,
-                        ..Default::default()
-                    });
-                    entry.bricks.push((k, b));
-                    entry.count += cnt;
-                    entry.density_sum += dens;
-                    removed_cells += cnt;
-                    if plan.reach.is_finite() {
-                        island_seeds.push(IVec3::new(bx0, by0, bz0));
-                    }
-                }
-            }
-            Decided::Split { remain, stayed, took, per_piece } => {
-                removed_cells += took;
-                if stayed > 0 {
-                    vol.insert_brick(k, remain, stayed as u32);
-                    if plan.reach.is_finite() {
-                        island_seeds.push(IVec3::new(bx0 + 8, by0 + 8, bz0 + 8));
-                    }
-                } else {
-                    vol.set_uniform(k, 0);
-                }
-                for (pk, (b, cnt, dens)) in per_piece {
-                    let entry = pieces.entry(pk).or_insert_with(|| FracturePiece {
-                        is_core: pk == CORE_KEY,
-                        ..Default::default()
-                    });
-                    entry.bricks.push((k, b));
-                    entry.count += cnt;
-                    entry.density_sum += dens;
-                }
-            }
-        }
-    }
-
-    FractureOutput {
-        pieces: pieces.into_iter().collect(),
-        removed_cells,
-        island_seeds,
-    }
+    job.write(vol);
+    FractureOutput { island_seeds: job.island_cells(), removed_cells: job.cells, pieces: std::mem::take(&mut job.pieces) }
 }
 
 /// Collapse dust cloud event emitted when heavy pieces smash or settle (`dust.ts` pass).

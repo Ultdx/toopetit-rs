@@ -8,14 +8,17 @@
 
 pub mod basins;
 pub mod crash;
+pub mod dent;
 pub mod fire;
 pub mod floating_origin;
 pub mod fracture;
+pub mod fracture_job;
 pub mod granular;
 pub mod held_off;
 pub mod imprint;
 pub mod islands;
 pub mod parts;
+pub mod plastic;
 pub mod joint_drive;
 pub mod kinematics;
 pub mod ordered;
@@ -30,8 +33,10 @@ pub mod voxel_contacts;
 pub mod walker;
 pub mod waves;
 
+pub use dent::DentJob;
+pub use plastic::{CrushJob, LATTICE as PLASTIC_LATTICE, ObjectFrame, Obstacle, PlasticNet, plane_at};
 pub use crash::{
-    CAMPBELL_STIFFNESS, CrushResult, PloughResult, break_reach, campbell_crush_depth,
+    CAMPBELL_STIFFNESS, CrushResult, DentSize, PloughResult, break_reach, campbell_crush_depth, dent_size,
     crush_volume_plastic, plough_furrow_in_volume, tear_volume,
 };
 pub use fire::{Burning, Fire, FireConfig, FireRef, FireStats, FireWorld, FlameEmitter};
@@ -40,7 +45,11 @@ pub use fracture::{
     CHUNK_BOUNCE, CHUNK_CELLS, CHUNK_FREE_TICKS, CHUNK_SLIDES, CHUNK_STEP, CORE_KEY,
     DustCloudEvent, EDGE_CELL, EDGE_NOISE, FEET_DIRS, FlyingChunk, FractureMask, FractureOutput,
     FracturePiece, FracturePlan, SMASH_CELLS, SMASH_LEAST, SMASH_MOST, SPLIT_KEY, core_parts,
-    execute_fracture, fracture_seeds, step_flying_chunks,
+    densities, execute_fracture, fracture_seeds, step_flying_chunks,
+};
+pub use fracture_job::{
+    BrickBefore, CELL_BRICK, FractureJob, FractureWrite, MasonryUnit, WHOLE_BRICK, cell_reach, draw_hash, edge_factor,
+    nearest_seed, piece_of, plan_box, seed_reach, sub_seeds,
 };
 pub use granular::{
     DEPOSIT_CELLS, DebrisField, DustParticle, Grain, GrainDeposit, Granular, GranularTable,
@@ -77,13 +86,16 @@ pub use shallow::{
     Ground, SEA, WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot, WaterStats,
     WaterThread, WaterTile, WaterTileSnapshot, set_lava,
 };
-pub use soft::{SoftBody, SoftNode, SoftSpring};
+pub use soft::{
+    GRID as SOFT_GRID, NoContacts, SoftBody, SoftCarrier, SoftContacts, SoftLink, SoftManifold, SoftNode, SoftStep, SoftTopology,
+    rotate_js,
+};
 pub use static_matter::{
     COLUMN_METRES, COLUMN_VOXELS, LIGHT_DENSITY, ObjectId, RELIEF_BEND, RELIEF_NEAR, RELIEF_SPAN,
     StaticColumnEntry, StaticContact, StaticCursor, StaticMatter, StaticObjectEntry, StaticRayHit,
     StaticTerrainView,
 };
-pub use structure::{BEARS_SHARE, SOLID_SHARE, STRUCT_CELL, StructureNet, StructureRules, StructureWave};
+pub use structure::{BEARS_SHARE, ChunkSet, SOLID_SHARE, STRUCT_CELL, StructureNet, StructureRules, StructureSolve, StructureWave};
 pub use vehicles::{
     ARC, BEND_CAMBER, BEND_REACH, BEND_SPEED, BEND_TOE, CRASH_ENERGY, CRASH_EVERY, CRASH_SPEED, ChassisBody, ControlAuthority,
     CrashEvent, ENGINE_BRAKE, EngineSpec, GripTable, IMPRINT_EVERY, MountedPart, PRESS_STEP, PartSpec, Pilot, RapierChassis,
