@@ -711,8 +711,10 @@ impl VoxelWorld {
                         h
                     });
                     let matter = (1..256).max_by_key(|&m| (h[m], std::cmp::Reverse(m))).unwrap_or(0) as u8;
-                    obj.soft = Some(SoftBody::new(obj.volume.as_ref(), matter, 1.0, &density));
+                    obj.soft = Some(SoftBody::new(obj.volume.as_ref(), matter, obj.density_scale, &density));
                 }
+                // (its carrier body, its colliders the lattice's nodes: `soft_world.rs`)
+                self.attach_soft_carrier(oid);
             }
             Mode::Fluid => {}
         }
@@ -2575,6 +2577,8 @@ impl VoxelWorld {
         // (a felled tree once tilted past `FELLED_LYING`: its spin damped, or its crown first on the ground and its trunk going on over
         // it, it ended standing on its head)
         self.damp_felled();
+        // (the soft lattices before the rigid step, on their carriers and the contacts of the last one: `soft_world.rs`)
+        self.step_soft_lattices(dt);
         let (_brittle_breaks, impacts) = self.physics.step(
             dt,
             self.tick,
@@ -2593,7 +2597,7 @@ impl VoxelWorld {
         let kill_y = self.kill_y;
         let mut fallen: Vec<ObjectId> = Vec::new();
         for (id, obj) in self.objects.iter_mut() {
-            if obj.body.is_some() && matches!(obj.mode, Mode::Rigid | Mode::Debris) {
+            if obj.body.is_some() && matches!(obj.mode, Mode::Rigid | Mode::Debris | Mode::Soft) {
                 obj.sync_from_physics(&self.physics);
                 if obj.world_aabb().1.y < kill_y {
                     fallen.push(id);
@@ -2754,8 +2758,6 @@ impl VoxelWorld {
         self.loose_lost += laid.lost;
         self.debris.step(self.tick as u32);
 
-        // (a soft object's lattice steps on its carrier body's contacts: none yet, soft step 4; with no carrier the oracle's step
-        // returns at once)
 
         // 11. Shallow water & Bingham lava steps (`water-thread.ts:step`: deferred setup, lava & `set_lava`, timed springs,
         // ground traces & command edits, cave probes, rain, water flow & pockets, `set_rock`).
