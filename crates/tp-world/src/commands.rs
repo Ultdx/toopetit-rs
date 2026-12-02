@@ -157,6 +157,12 @@ pub enum Command {
         impulse: DVec3,
         point: Option<DVec3>,
     },
+    /// Steering push (`push/v1` with `hit: false`): applies the impulse without recording an `ActorHit`.
+    PushSilent {
+        object: ObjectId,
+        impulse: DVec3,
+        point: Option<DVec3>,
+    },
     SetVelocity {
         object: ObjectId,
         linear: DVec3,
@@ -213,9 +219,20 @@ pub enum Command {
     ActorRevive {
         actor_id: u32,
     },
-    /// `actor/v1` on a scene's actor made of a model (`model_actors.rs`): the oracle's command as written (its fields absent, null or
-    /// given each mean something).
+    /// `actor/v1`, `actor-spawn/v1`, or `actor-remove/v1` on model actors (`model_actors.rs`): the oracle's JSON command
+    /// as written (absent, null, or present fields each carry their own meaning).
     ModelActor(serde_json::Value),
+    /// A `Dig`, `Bullet`, or `Explode` command aimed at the animated actor poses shown at fractional step `tick`
+    /// (`voxel-world.ts:poseSeen`, `reach`). For `Dig` and `Bullet` targeting a specific part, `object`, `local` (metres in
+    /// that part at `tick`), and `energy` may be provided; when `local` is `None`, it is derived from the world point and
+    /// `pose_seen(object, Some(tick))`.
+    Aimed {
+        tick: f64,
+        object: Option<ObjectId>,
+        local: Option<DVec3>,
+        energy: Option<f64>,
+        command: Box<Command>,
+    },
     GrabStart {
         object: ObjectId,
         local_point: DVec3,

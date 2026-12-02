@@ -38,6 +38,7 @@ pub mod weather;
 pub mod world;
 
 pub use actors::{ACTOR_FAR_DIST_M, Actor, ActorMode, ActorPartBinding, Actors, GLUED_PART_DIST_M};
+pub use model_actors::{ActorChanges, ActorHit, HitKind};
 pub use commands::{
     Command, CommandOutcome, ExplodeReport, ModifyOp, ModifyReport, ModifyShape, UndoMode,
 };

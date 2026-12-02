@@ -13,17 +13,18 @@
 
 use std::sync::Arc;
 
-use glam::{DQuat, DVec3};
+use glam::{DQuat, DVec3, IVec3};
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use slotmap::SlotMap;
 use tp_math::{hypot2, hypot3, js_cos, js_sin};
 use tp_physics::{Character, ObjectId, PhysicsEngine, StaticMatter, WalkerInput, walk_step};
-use tp_scene::SceneDescription;
-use tp_scene::models::ModelData;
 use tp_scene::models::gltf::js_hypot;
 use tp_scene::models::pose::{PartFrames, Poser, decode_skeleton, multiply_q, part_pose, rotate_to, yaw_q};
 use tp_scene::models::skeleton::SkeletonData;
+use tp_scene::models::{ModelData, ModelGenerator, actor_part_specs};
+use tp_scene::{SceneDescription, SceneError};
 use tp_voxel::SparseVolume;
 
 use crate::actors::StaticWalkerQueries;
@@ -271,6 +272,222 @@ fn stops_of(s: Option<&Value>, hinge: bool) -> Option<Vec<f64>> {
     }
 }
 
+/// The most a ball joint's stop may be (degrees; `kinematics.ts:STOP_MOST`).
+const STOP_MOST: f64 = 179.0;
+
+/// Valid actor id (`^[A-Za-z0-9][A-Za-z0-9_-]*$`).
+fn valid_actor_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    let Some(first) = bytes.next() else { return false };
+    first.is_ascii_alphanumeric() && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Validate a ball/hinge joint spec (`kinematics.ts:ballProblem`).
+fn ball_problem(stops: Option<&Value>, stiffness: Option<&Value>, damping: Option<&Value>, hinge: Option<&Value>) -> Option<String> {
+    if stops.is_none() && stiffness.is_none() && damping.is_none() && hinge.is_none() {
+        return None;
+    }
+    let check_stops_array = |v: &Value, expected: usize| -> bool {
+        let Some(a) = v.as_array() else { return false };
+        if a.len() != expected {
+            return false;
+        }
+        let mut nums = [0.0f64; 6];
+        for (i, x) in a.iter().enumerate() {
+            let Some(n) = x.as_f64().filter(|n| n.is_finite() && n.abs() <= STOP_MOST) else { return false };
+            nums[i] = n;
+        }
+        (0..expected / 2).all(|p| nums[2 * p] <= nums[2 * p + 1])
+    };
+    if let Some(h) = hinge {
+        let ok = vec_of::<3>(Some(h)).is_some_and(|v| js_hypot(&v) > 1e-9);
+        if !ok {
+            return Some("hinge [x, y, z]: non-zero axis expected".to_string());
+        }
+        if let Some(s) = stops {
+            let ok = match s {
+                Value::Number(n) => n.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0 && x <= STOP_MOST),
+                _ => check_stops_array(s, 2),
+            };
+            if !ok {
+                return Some(format!("hinge stops [min, max] in degrees expected, within ±{STOP_MOST}"));
+            }
+        }
+    } else if let Some(s) = stops {
+        let ok = match s {
+            Value::Number(n) => n.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0 && x <= STOP_MOST),
+            _ => check_stops_array(s, 6),
+        };
+        if !ok {
+            return Some(format!("stops [min x, max x, min y, max y, min z, max z] in degrees expected, within ±{STOP_MOST}, min <= max"));
+        }
+    }
+    for (name, v) in [("stiffness", stiffness), ("damping", damping)] {
+        if let Some(x) = v {
+            if !x.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0) {
+                return Some(format!("tone.{name} non-negative number expected"));
+            }
+        }
+    }
+    None
+}
+
+/// Validate a ragdoll spec (`actors.ts:ragdollProblem`): problem description, or `None`.
+pub fn ragdoll_problem(r: Option<&Value>) -> Option<String> {
+    let r = r?;
+    let Some(obj) = r.as_object() else {
+        return Some("ragdoll { stops, stiffness, damping, bones, selfCollide } expected".to_string());
+    };
+    if let Some(sc) = obj.get("selfCollide") {
+        if !sc.is_boolean() {
+            return Some("ragdoll.selfCollide true or false expected".to_string());
+        }
+    }
+    for f in ["linearDamping", "angularDamping"] {
+        if let Some(v) = obj.get(f) {
+            if !v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0) {
+                return Some(format!("ragdoll.{f} non-negative number expected"));
+            }
+        }
+    }
+    if let Some(bones) = obj.get("bones") {
+        if !bones.is_object() {
+            return Some("ragdoll.bones { bone: { stops, stiffness, damping } } expected".to_string());
+        }
+    }
+    let check_joint = |name: &str, j: &Value| -> Option<String> {
+        let where_str = if name.is_empty() { "ragdoll".to_string() } else { format!("ragdoll.bones.{name}") };
+        let Some(jo) = j.as_object() else {
+            return Some(format!("{where_str}: object expected"));
+        };
+        if let Some(Value::Number(n)) = jo.get("stops") {
+            if !n.as_f64().is_some_and(|x| x.is_finite() && x >= 0.0) {
+                return Some(format!("{where_str}.stops: non-negative angle expected"));
+            }
+        }
+        if jo.contains_key("hinge") && name.is_empty() {
+            return Some("ragdoll.hinge: only for a part (bones)".to_string());
+        }
+        if let Some(p) = ball_problem(jo.get("stops"), jo.get("stiffness"), jo.get("damping"), jo.get("hinge")) {
+            return Some(format!("{where_str}: {p}"));
+        }
+        None
+    };
+    if let Some(p) = check_joint("", r) {
+        return Some(p);
+    }
+    if let Some(bones) = obj.get("bones").and_then(Value::as_object) {
+        for (name, j) in bones {
+            if let Some(p) = check_joint(name, j) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Validate a walker capsule `{ height, radius? }` against the radius it will have (`actors.ts:capsuleOf`).
+pub fn capsule_of(id: &str, k: &Value, prev_radius: f64) -> Result<[f64; 2], String> {
+    let bad = || format!("Actor {id}: capsule {{ height, radius }} in metres expected (height > 2 * radius + 0.05, at most 4 m)");
+    let obj = k.as_object().ok_or_else(bad)?;
+    let h = obj.get("height").and_then(Value::as_f64).filter(|x| x.is_finite()).ok_or_else(bad)?;
+    let r = match obj.get("radius") {
+        None | Some(Value::Null) => prev_radius,
+        Some(v) => v.as_f64().filter(|x| x.is_finite()).ok_or_else(bad)?,
+    };
+    if !(r > 0.02 && h > 2.0 * r + 0.05 && h <= 4.0) {
+        return Err(bad());
+    }
+    Ok([h, r])
+}
+
+/// Normalize an `actor-spawn/v1` command into the published `SceneActor` spec (`actors.ts:469`).
+fn normalize_spawn_spec(c: &Value) -> Value {
+    let mut m = serde_json::Map::new();
+    if let Some(v) = c.get("id") {
+        m.insert("id".into(), v.clone());
+    }
+    if let Some(v) = c.get("model") {
+        m.insert("model".into(), v.clone());
+    }
+    if let Some(v) = c.get("position") {
+        m.insert("position".into(), v.clone());
+    }
+    for key in ["yaw", "clip", "speed", "pace", "boxBudget"] {
+        if let Some(v) = c.get(key) {
+            if !v.is_null() {
+                m.insert(key.into(), v.clone());
+            }
+        }
+    }
+    if let Some(p) = c.get("path").filter(|v| truthy(Some(v))) {
+        m.insert("path".into(), p.clone());
+    }
+    if let Some(r) = c.get("ragdoll").filter(|v| truthy(Some(v))) {
+        m.insert("ragdoll".into(), r.clone());
+    }
+    if c.get("exact") == Some(&Value::Bool(true)) {
+        m.insert("exact".into(), Value::Bool(true));
+    }
+    if let Some(k) = c.get("capsule").filter(|v| truthy(Some(v))) {
+        let mut cm = serde_json::Map::new();
+        if let Some(h) = k.get("height") {
+            cm.insert("height".into(), h.clone());
+        }
+        if let Some(r) = k.get("radius") {
+            if !r.is_null() {
+                cm.insert("radius".into(), r.clone());
+            }
+        }
+        m.insert("capsule".into(), Value::Object(cm));
+    }
+    if let Some(f) = c.get("from").filter(|v| truthy(Some(v))) {
+        let mut fm = serde_json::Map::new();
+        for key in ["poses", "tick", "blend"] {
+            if let Some(v) = f.get(key) {
+                fm.insert(key.into(), v.clone());
+            }
+        }
+        m.insert("from".into(), Value::Object(fm));
+    }
+    Value::Object(m)
+}
+
+/// Maximum actor hits kept per state or per rule step (`voxel-world.ts:4704-4706`).
+pub const MAX_ACTOR_HITS: usize = 256;
+
+/// Kind of command that hit an actor's part (`ActorHit['kind']`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HitKind {
+    Dig,
+    Shoot,
+    Explode,
+    Push,
+}
+
+/// A hit on an actor's part (`ActorHit`, phase 38): step, actor id, part name, kind, world point,
+/// local point (metres from the part's corner at the step aimed at), cells taken, optional player id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActorHit {
+    pub tick: u64,
+    pub actor: String,
+    pub part: String,
+    pub kind: HitKind,
+    pub point: [f64; 3],
+    pub local: [f64; 3],
+    pub cells: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// Actors added and removed since the last state (`Actors.takeChanges`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ActorChanges {
+    pub spawned: Vec<Value>,
+    pub despawned: Vec<String>,
+}
+
 // ---- joints (the machines' joints an actor makes: `Machines.addJoint`)
 
 /// A ball joint between two rigid objects made while the world runs (a limp actor's): `pivot` in a's frame (m), its stops, tone, zero
@@ -442,7 +659,7 @@ pub struct ModelActor {
 impl ModelActor {
     /// The skin poses for its clips' times and its aim, then each part's pose for root `p` turned by `yaw` (`posesOf`).
     #[allow(clippy::too_many_arguments)]
-    fn poses_with(&mut self, clip: usize, time: f64, from: i32, from_time: f64, w: f64, p: [f64; 3], yaw: f64, aim: Option<[f64; 2]>, tick: u64) -> Vec<Pose> {
+    fn poses_with(&mut self, clip: usize, time: f64, from: i32, from_time: f64, w: f64, p: [f64; 3], yaw: f64, aim: Option<[f64; 2]>, tick: f64) -> Vec<Pose> {
         self.aim_of(aim);
         let posed = match self.poser.as_mut() {
             Some(ps) => {
@@ -464,7 +681,7 @@ impl ModelActor {
     fn poses_now(&mut self, tick: u64) -> Vec<Pose> {
         let from = if self.fade_left > 0.0 { self.from } else { -1 };
         let w = if self.fade_left > 0.0 && self.fade > 0.0 { 1.0 - self.fade_left / self.fade } else { 1.0 };
-        self.poses_with(self.clip, self.time, from, self.from_time, w, self.p, self.yaw, self.aim, tick)
+        self.poses_with(self.clip, self.time, from, self.from_time, w, self.p, self.yaw, self.aim, tick as f64)
     }
     /// Its aim given to its poser (`aimOf`): its whole turn (yaw about its up, then pitch about its right), a share on each bone.
     fn aim_of(&mut self, aim: Option<[f64; 2]>) {
@@ -486,9 +703,9 @@ impl ModelActor {
         ps.aim_q = [q[0] * s, q[1] * s, q[2] * s, js_cos(angle / n as f64 / 2.0)];
     }
     /// Part k's pose faded from the pose it lay in (stood up), over the blend from its step (`faded`).
-    fn faded(&mut self, k: usize, tick: u64, part: &mut Pose) {
+    fn faded(&mut self, k: usize, tick: f64, part: &mut Pose) {
         let Some((poses, at, blend)) = self.stand_from.as_ref() else { return };
-        let t = (tick as f64 - *at as f64) / 60.0 / blend.max(1e-3);
+        let t = (tick - *at as f64) / 60.0 / blend.max(1e-3);
         if t >= 1.0 || t.is_nan() {
             self.stand_from = None;
             return;
@@ -621,7 +838,7 @@ impl ModelActor {
         };
         let dt = (tick - v[e]) / 60.0;
         let aim = if v[e + 11].is_nan() { None } else { Some([v[e + 11], v[e + 12]]) };
-        Some(self.poses_with(v[e + 5] as usize, v[e + 6] + dt * v[e + 7], v[e + 8] as i32, v[e + 9] + dt * v[e + 7], v[e + 10], p, v[e + 4] + turn * f, aim, tick as u64))
+        Some(self.poses_with(v[e + 5] as usize, v[e + 6] + dt * v[e + 7], v[e + 8] as i32, v[e + 9] + dt * v[e + 7], v[e + 10], p, v[e + 4] + turn * f, aim, tick))
     }
     /// Part `k`'s index by name.
     pub fn part_index(&self, name: &str) -> Option<usize> {
@@ -693,6 +910,23 @@ pub struct ModelActors {
     /// The volume revision each limp part's body was built from (`actor_physics.rs`: built again when it moved).
     pub body_revision: FxHashMap<ObjectId, u64>,
     next_key: u32,
+    /// The scene's models and their ragdoll specs (for `actor-spawn/v1` while the world runs).
+    pub model_data: FxHashMap<String, Arc<ModelData>>,
+    pub model_ragdolls: FxHashMap<String, Value>,
+    /// Actors added and removed since the last `take_changes` (incremental events).
+    pub spawned: Vec<Value>,
+    pub removed: Vec<String>,
+    /// All actors added while running (insertion-ordered) and scene actors removed (for full state).
+    extra: Vec<(String, Value)>,
+    gone: Vec<String>,
+    /// One-entry cache of `poses_at` for back-to-back queries (`poseSeen`, `reach`) at the same actor and tick.
+    seen: Option<(usize, f64, Vec<Pose>)>,
+    /// Hits on actors' parts since the last state (`take_hits`, capped at 256) and since the last rules step (`step_hits`).
+    pub actor_hits: Vec<ActorHit>,
+    pub step_hits: Vec<ActorHit>,
+    pub hits_dropped: u64,
+    /// Optional player id owning the command currently being applied (stamped into `ActorHit::by`).
+    pub command_player: Option<String>,
 }
 
 impl Default for ModelActors {
@@ -708,6 +942,17 @@ impl Default for ModelActors {
             glued: FxHashMap::default(),
             body_revision: FxHashMap::default(),
             next_key: 0x4000_0000,
+            model_data: FxHashMap::default(),
+            model_ragdolls: FxHashMap::default(),
+            spawned: Vec::new(),
+            removed: Vec::new(),
+            extra: Vec::new(),
+            gone: Vec::new(),
+            seen: None,
+            actor_hits: Vec::new(),
+            step_hits: Vec::new(),
+            hits_dropped: 0,
+            command_player: None,
         }
     }
 }
@@ -828,20 +1073,280 @@ impl ModelActors {
         palette: &tp_voxel::Palette,
     ) -> Self {
         let mut me = Self::default();
+        me.model_data = desc.model_data.clone();
         let ragdolls: FxHashMap<String, Value> = desc
             .models
             .iter()
             .flatten()
             .filter_map(|m| Some((m.get("id")?.as_str()?.to_string(), m.get("ragdoll")?.clone())))
             .collect();
+        me.model_ragdolls = ragdolls.clone();
         for spec in desc.actors.as_deref().unwrap_or_default() {
             let (Some(id), Some(model)) = (spec.get("id").and_then(Value::as_str), spec.get("model").and_then(Value::as_str)) else { continue };
             let Some(data) = desc.model_data.get(model) else { continue };
             let parts: Option<Vec<ObjectId>> = data.parts.iter().map(|p| ids.get(&format!("{id}/{}", p.name)).copied()).collect();
             let Some(parts) = parts else { continue };
-            me.add(spec, Arc::clone(data), parts, ragdolls.get(model), objects, physics, palette);
+            me.add(spec, Arc::clone(data), parts, ragdolls.get(model), 0, objects, physics, palette);
         }
         me
+    }
+
+    /// `actor-spawn/v1` (phase 37): add an actor while the world runs, making its parts with the same `ModelGenerator` /
+    /// `actor_part_specs` maker used at load. Returns `Ok(1)` when added, `Ok(0)` when `id` is already taken, or `Err` on an
+    /// invalid id, position, unknown model, model without skeleton, invalid ragdoll spec, or invalid capsule.
+    pub fn spawn(&mut self, c: &Value, tick: u64, quiet: bool, w: &mut ActorWorld) -> Result<u32, String> {
+        let spec = normalize_spawn_spec(c);
+        let id = spec.get("id").and_then(Value::as_str).unwrap_or_default();
+        if !valid_actor_id(id) {
+            return Err(format!("Actor: invalid id ({id})"));
+        }
+        let pos = vec_of::<3>(spec.get("position"))
+            .ok_or_else(|| format!("Actor {id}: position [x, y, z] expected"))?;
+        let model = spec.get("model").and_then(Value::as_str).unwrap_or_default();
+        let data = self
+            .model_data
+            .get(model)
+            .cloned()
+            .ok_or_else(|| format!("Actor {id}: unknown model {model}"))?;
+        if data.skeleton.is_none() {
+            return Err(format!("Actor {id}: model {model} has no skeleton"));
+        }
+        if let Some(problem) = ragdoll_problem(spec.get("ragdoll")) {
+            return Err(format!("Actor {id}: {problem}"));
+        }
+        if self.index_of(id).is_some() {
+            return Ok(0);
+        }
+        if let Some(cap) = spec.get("capsule") {
+            let _ = capsule_of(id, cap, 0.22)?;
+        }
+        // Make each part with the exact same `actor_part_specs` + `ModelGenerator` used at scene load.
+        let part_specs = actor_part_specs(&spec, model, &data)
+            .map_err(|e| format!("Actor {id}: {e}"))?;
+        let mut parts = Vec::with_capacity(part_specs.len());
+        for (k, ps) in part_specs.into_iter().enumerate() {
+            let maker = ModelGenerator::new(Arc::clone(&data), Some(k), |entry| {
+                w.palette
+                    .material_index(entry)
+                    .map_err(|e| SceneError::validation(format!("unknown material '{entry}': {e}")))
+            })
+            .map_err(|e| format!("Actor {id}: {e}"))?;
+            let vol = SparseVolume::from_generator(IVec3::from_array(ps.dims.unwrap_or_else(|| maker.dims())), &maker, None);
+            let oid = w.objects.insert_with_key(|oid| {
+                let mut obj = VoxelObject::new(oid, ps.id, Mode::Kinematic, vol);
+                obj.position = DVec3::from_array(pos);
+                obj.rotation = DQuat::IDENTITY;
+                obj.mass = oracle_mass(&obj.volume, w.palette);
+                obj
+            });
+            parts.push(oid);
+        }
+        let model_ragdoll = self.model_ragdolls.get(model).cloned();
+        self.add(&spec, data, parts, model_ragdoll.as_ref(), tick, w.objects, w.physics, w.palette);
+        self.extra_set(id.to_string(), spec.clone());
+        if !quiet {
+            self.spawned.push(spec);
+        }
+        Ok(1)
+    }
+
+    /// `actor-remove/v1` (phase 37): remove an actor, animated or limp — its walking body, its joints (including stumps),
+    /// and all of its part objects from the world. Returns `1` when removed, `0` when unknown.
+    pub fn remove(&mut self, id: &str, quiet: bool, w: &mut ActorWorld) -> u32 {
+        let Some(ai) = self.index_of(id) else { return 0 };
+        let mut a = self.list.remove(ai);
+        Self::drop_body(&mut a, w.physics);
+        let prefix = format!("{}:", a.id);
+        let gone_joints: Vec<String> = self.joints.iter().filter(|j| j.id.starts_with(&prefix)).map(|j| j.id.clone()).collect();
+        for jid in gone_joints {
+            self.remove_joint(&jid);
+        }
+        for &oid in &a.parts {
+            self.part_of.remove(&oid);
+            self.body_revision.remove(&oid);
+            w.physics.filter_meta.remove(&oid);
+            if let Some(obj) = w.objects.remove(oid) {
+                if let Some(h) = obj.body {
+                    w.physics.remove_body(h);
+                }
+            }
+        }
+        self.rebuild_part_of();
+        self.seen = None;
+        if !self.extra_remove(id) {
+            self.gone_insert(id);
+        }
+        if !quiet {
+            self.removed.push(id.to_string());
+        }
+        1
+    }
+
+    /// Actors added and removed since the last call (or all runtime-spawned and scene-removed actors when `full` is true;
+    /// `Actors.takeChanges`).
+    pub fn take_changes(&mut self, full: bool) -> ActorChanges {
+        let spawned = if full {
+            self.extra.iter().map(|(_, v)| v.clone()).collect()
+        } else {
+            std::mem::take(&mut self.spawned)
+        };
+        let despawned = if full {
+            self.gone.clone()
+        } else {
+            std::mem::take(&mut self.removed)
+        };
+        if full {
+            self.spawned.clear();
+            self.removed.clear();
+        }
+        ActorChanges { spawned, despawned }
+    }
+
+    /// Actors added and removed for saves (`Actors.saved`), `None` when empty.
+    pub fn saved_changes(&self) -> Option<ActorChanges> {
+        if self.extra.is_empty() && self.gone.is_empty() {
+            return None;
+        }
+        Some(ActorChanges {
+            spawned: self.extra.iter().map(|(_, v)| v.clone()).collect(),
+            despawned: self.gone.clone(),
+        })
+    }
+
+    /// Apply despawned then spawned actor changes quietly (`Actors.apply`).
+    pub fn apply_changes(&mut self, spawned: &[Value], despawned: &[String], tick: u64, w: &mut ActorWorld) -> Result<(), String> {
+        for id in despawned {
+            self.remove(id, true, w);
+        }
+        for spec in spawned {
+            let id = spec.get("id").and_then(Value::as_str).unwrap_or_default();
+            if self.index_of(id).is_none() {
+                self.spawn(spec, tick, true, w)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn extra_set(&mut self, id: String, spec: Value) {
+        if let Some(e) = self.extra.iter_mut().find(|(k, _)| k == &id) {
+            e.1 = spec;
+        } else {
+            self.extra.push((id, spec));
+        }
+    }
+
+    fn extra_remove(&mut self, id: &str) -> bool {
+        if let Some(i) = self.extra.iter().position(|(k, _)| k == id) {
+            self.extra.remove(i);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn gone_insert(&mut self, id: &str) {
+        if !self.gone.iter().any(|k| k == id) {
+            self.gone.push(id.to_string());
+        }
+    }
+
+    fn rebuild_part_of(&mut self) {
+        self.part_of.clear();
+        for (i, b) in self.list.iter().enumerate() {
+            for (k, &o) in b.parts.iter().enumerate() {
+                self.part_of.insert(o, (i, k));
+            }
+        }
+    }
+
+    /// Cached `poses_at` for actor `ai` at fractional step `tick` (`Actors.posesAt`).
+    pub fn poses_at(&mut self, ai: usize, tick: f64) -> Option<Vec<Pose>> {
+        if let Some((cached_ai, cached_tick, ref poses)) = self.seen {
+            if cached_ai == ai && cached_tick == tick {
+                return Some(poses.clone());
+            }
+        }
+        let poses = self.list.get_mut(ai)?.poses_at(tick)?;
+        self.seen = Some((ai, tick, poses.clone()));
+        Some(poses)
+    }
+
+    /// Part `oid`'s pose at fractional step `tick` (`Actors.poseAt`), `None` if limp or not animated.
+    pub fn pose_at(&mut self, oid: ObjectId, tick: f64) -> Option<Pose> {
+        let &(ai, k) = self.part_of.get(&oid)?;
+        if self.list[ai].limp[k] {
+            return None;
+        }
+        self.poses_at(ai, tick).and_then(|p| p.get(k).copied())
+    }
+
+    /// All parts of the actor touched by a sphere of `radius` m at world `point` aimed at part `oid` (`local` in it) at optional
+    /// step `tick` (`Actors.reach`), each with its local coordinates at that step.
+    pub fn reach(
+        &mut self,
+        oid: ObjectId,
+        local: [f64; 3],
+        radius: f64,
+        point: [f64; 3],
+        tick: Option<f64>,
+        objects: &SlotMap<ObjectId, VoxelObject>,
+    ) -> Vec<(ObjectId, [f64; 3])> {
+        let mut out = vec![(oid, local)];
+        let Some(&(ai, _)) = self.part_of.get(&oid) else { return out };
+        let poses = tick.and_then(|t| self.poses_at(ai, t));
+        let a = &self.list[ai];
+        let r2 = radius * radius;
+        for (k, &part_oid) in a.parts.iter().enumerate() {
+            if part_oid == oid {
+                continue;
+            }
+            let Some(part) = objects.get(part_oid) else { continue };
+            let pose = match poses.as_ref() {
+                Some(ps) if !a.limp[k] => ps[k],
+                _ => pose_of(part),
+            };
+            let l = rotate(sub3(point, pose.0), inv_q(pose.1));
+            let d = part.volume.dims;
+            let dims_m = [d.x as f64 * 0.01, d.y as f64 * 0.01, d.z as f64 * 0.01];
+            let mut gap = 0.0;
+            for i in 0..3 {
+                let g = 0.0_f64.max(-l[i]).max(l[i] - dims_m[i]);
+                gap += g * g;
+            }
+            if gap <= r2 && part.volume.solid_count > 0 {
+                out.push((part_oid, l));
+            }
+        }
+        out
+    }
+
+    /// Record a hit on an actor's part (`VoxelWorld.noteHit`, capped at 256 per state / per step).
+    pub fn note_hit(&mut self, tick: u64, oid: ObjectId, point: [f64; 3], local: [f64; 3], kind: HitKind, cells: u64) {
+        let Some(&(ai, k)) = self.part_of.get(&oid) else { return };
+        let a = &self.list[ai];
+        let h = ActorHit {
+            tick,
+            actor: a.id.clone(),
+            part: a.data.parts[k].name.clone(),
+            kind,
+            point,
+            local,
+            cells,
+            by: self.command_player.as_ref().filter(|s| !s.is_empty()).cloned(),
+        };
+        if self.actor_hits.len() < MAX_ACTOR_HITS {
+            self.actor_hits.push(h.clone());
+        } else {
+            self.hits_dropped += 1;
+        }
+        if self.step_hits.len() < MAX_ACTOR_HITS {
+            self.step_hits.push(h);
+        }
+    }
+
+    /// Drain all actor hits recorded since the last call (`world.actorHits.splice(0)`).
+    pub fn take_hits(&mut self) -> Vec<ActorHit> {
+        std::mem::take(&mut self.actor_hits)
     }
 
     /// Their bodies' footfalls of the last step (`footfalls`).
@@ -861,6 +1366,7 @@ impl ModelActors {
         data: Arc<ModelData>,
         parts: Vec<ObjectId>,
         model_ragdoll: Option<&Value>,
+        tick: u64,
         objects: &mut SlotMap<ObjectId, VoxelObject>,
         physics: &mut PhysicsEngine,
         palette: &tp_voxel::Palette,
@@ -990,7 +1496,6 @@ impl ModelActors {
         for (k, &o) in parts.iter().enumerate() {
             self.part_of.insert(o, (self.list.len(), k));
         }
-        let tick = 0;
         a.poses = a.poses_now(tick);
         for (k, &o) in parts.iter().enumerate() {
             if let Some(x) = objects.get_mut(o) {
@@ -1063,6 +1568,7 @@ impl ModelActors {
     /// every focus point); the joints checked (a limp actor's, an animated one's: a limb cut off); a limp actor following a clip has its
     /// joints' targets set. Then each animated part's drive placed, its velocity over the steps since it last moved, given to its part.
     pub fn step(&mut self, dt: f64, tick: u64, focus: &[DVec3], w: &mut ActorWorld) {
+        self.seen = None;
         for k in 0..self.list.len() {
             if self.list[k].ragdoll {
                 self.check_joints(k, w.objects);
@@ -1080,7 +1586,7 @@ impl ModelActors {
             let a = &mut self.list[k];
             if let Some(m) = a.mv {
                 if bodies {
-                    Self::body_of(a, w.physics);
+                    Self::body_of(a, w.statics, w.physics);
                 }
                 let l = hypot2(m[0], m[1]);
                 let share = l.min(1.0);
@@ -1094,7 +1600,7 @@ impl ModelActors {
                 }
             } else if a.path.as_ref().is_some_and(|p| !p.is_empty()) && a.pace.is_some_and(|x| x != 0.0 && !x.is_nan()) {
                 if bodies {
-                    Self::body_of(a, w.physics);
+                    Self::body_of(a, w.statics, w.physics);
                 }
                 let path = a.path.as_ref().unwrap();
                 let goal = path[a.leg % path.len()];
@@ -1115,7 +1621,7 @@ impl ModelActors {
             } else if a.jump || a.airborne > 0 || a.jump_wait > 0 {
                 // (a jump where it stands, its body made if it had none; its root on its body's feet until it lands)
                 if bodies {
-                    Self::body_of(a, w.physics);
+                    Self::body_of(a, w.statics, w.physics);
                 }
                 if a.body.is_some() {
                     a.walk([0.0, 0.0], 0.0, dt);
@@ -1134,6 +1640,10 @@ impl ModelActors {
                 if turn.abs() <= most {
                     a.face = f64::NAN;
                 }
+            }
+            // Retry a blocked capsule stand-up on an existing body even while standing still.
+            if bodies && a.body.is_some() {
+                Self::body_of(a, w.statics, w.physics);
             }
             // (its body's own step: the walker; its feet read at the next)
             if let Some(b) = a.body.as_mut() {
@@ -1203,23 +1713,58 @@ impl ModelActors {
         }
     }
 
-    /// Its walking body, made if it has none (`bodyOf`; made 5 cm over its feet, as the oracle's `actorBody`: it settles on the ground).
-    fn body_of(a: &mut ModelActor, physics: &mut PhysicsEngine) {
-        if a.body.is_some() {
+    /// Its walking body, made with its capsule if it has none, resized in place when its capsule changed (`bodyOf`; taller only
+    /// where there is overhead room, retried on the next step).
+    fn body_of(a: &mut ModelActor, statics: &StaticMatter, physics: &mut PhysicsEngine) {
+        let [h, r] = a.capsule.unwrap_or([1.7, 0.22]);
+        if a.body.is_none() {
+            let exact = a.made.get("exact") == Some(&Value::Bool(true));
+            let feet = if exact { DVec3::from_array(a.p) } else { DVec3::new(a.p[0], a.p[1] + 0.05, a.p[2]) };
+            a.body = Some(Character::spawn(
+                &mut physics.bodies,
+                &mut physics.colliders,
+                &physics.origin,
+                feet,
+                r,
+                h,
+                0.35,
+                1.1,
+                false,
+            ));
             return;
         }
-        let [h, r] = a.capsule.unwrap_or([1.7, 0.22]);
-        a.body = Some(Character::spawn(
-            &mut physics.bodies,
-            &mut physics.colliders,
-            &physics.origin,
-            DVec3::new(a.p[0], a.p[1] + 0.05, a.p[2]),
-            r,
-            h,
-            0.35,
-            1.1,
-            false,
-        ));
+        if let Some(b) = a.body.as_mut() {
+            if b.state.height != h || b.state.radius != r {
+                Self::resize_character(b, h, r, statics, physics);
+            }
+        }
+    }
+
+    /// Resize a walking character's capsule in place (`Character.resize`), verifying overhead clearance with five upward rays
+    /// when growing taller.
+    fn resize_character(b: &mut Character, height: f64, radius: f64, statics: &StaticMatter, physics: &mut PhysicsEngine) -> bool {
+        if !(height > 2.0 * radius + 0.05) || !(radius > 0.02) || height > 4.0 {
+            return false;
+        }
+        if height > b.state.height {
+            let p = b.state.position;
+            let r = 0.7 * radius.max(b.state.radius);
+            let max_t = height - b.state.height + 0.05;
+            let lo = DVec3::new(p.x - r - 0.01, p.y + b.state.height - 0.06, p.z - r - 0.01);
+            let hi = DVec3::new(p.x + r + 0.01, p.y + height + 0.06, p.z + r + 0.01);
+            let mut cur = statics.cursor();
+            cur.prepare(lo, hi, true, |_| b.ghost, false);
+            for [dx, dz] in [[0.0, 0.0], [r, 0.0], [-r, 0.0], [0.0, r], [0.0, -r]] {
+                let origin = DVec3::new(p.x + dx, p.y + b.state.height - 0.05, p.z + dz);
+                if cur.ray(origin, DVec3::Y, max_t, false).is_some() {
+                    return false;
+                }
+                if physics.cast_dynamic_ray(origin, DVec3::Y, max_t, Some(b.body)).is_some() {
+                    return false;
+                }
+            }
+        }
+        b.set_capsule_size(&mut physics.bodies, &mut physics.colliders, &physics.origin, height, radius)
     }
     fn drop_body(a: &mut ModelActor, physics: &mut PhysicsEngine) {
         if let Some(b) = a.body.take() {
@@ -1227,11 +1772,19 @@ impl ModelActors {
         }
     }
 
-    // ---- actor/v1
+    // ---- actor/v1, actor-spawn/v1, actor-remove/v1
 
-    /// `actor/v1` (`command`): 1 when applied, 0 otherwise; a command refused (an unknown clip, part or bone; a tone or aim out of
-    /// range): its reason.
+    /// `actor/v1`, `actor-spawn/v1`, `actor-remove/v1` (`command`): 1 when applied, 0 otherwise; a command refused (an unknown
+    /// model, clip, part or bone; an invalid id, ragdoll, capsule, tone or aim): its reason.
     pub fn command(&mut self, c: &Value, tick: u64, w: &mut ActorWorld) -> Result<u32, String> {
+        match c.get("type").and_then(Value::as_str) {
+            Some("actor-spawn/v1") => return self.spawn(c, tick, false, w),
+            Some("actor-remove/v1") => {
+                let id = c.get("id").and_then(Value::as_str).unwrap_or_default();
+                return Ok(self.remove(id, false, w));
+            }
+            _ => {}
+        }
         let id = c.get("id").and_then(Value::as_str).unwrap_or_default();
         // (stood up where it lies, its parts' poses faded to its clip's)
         if let Some(st) = c.get("stand") {
@@ -1253,7 +1806,7 @@ impl ModelActors {
                     o.insert("clip".into(), k.clone());
                 }
             }
-            self.respawn(ai, spec, w);
+            self.respawn(ai, spec, tick, w);
             return Ok(1);
         }
         let Some(ai) = self.index_of(id) else { return Ok(0) };
@@ -1276,7 +1829,22 @@ impl ModelActors {
         }
         let a = &mut self.list[ai];
         if let Some(k) = c.get("capsule") {
-            a.capsule = k.get("height").and_then(Value::as_f64).map(|h| [h, k.get("radius").and_then(Value::as_f64).unwrap_or(a.capsule.map_or(0.22, |x| x[1]))]);
+            if k.is_null() {
+                a.capsule = None;
+                if let Some(m) = a.made.as_object_mut() {
+                    m.remove("capsule");
+                }
+            } else {
+                let prev_r = a.capsule.map_or(0.22, |x| x[1]);
+                let cap = capsule_of(&a.id, k, prev_r)?;
+                a.capsule = Some(cap);
+                if let Some(m) = a.made.as_object_mut() {
+                    m.insert("capsule".into(), serde_json::json!({ "height": cap[0], "radius": cap[1] }));
+                }
+            }
+            if a.body.is_some() {
+                Self::body_of(a, w.statics, w.physics);
+            }
         }
         if let Some(h) = c.get("heading") {
             a.heading = match h.as_f64().filter(|x| x.is_finite()) {
@@ -1391,7 +1959,7 @@ impl ModelActors {
 
     /// An actor taken away and made again from `spec` (`remove` then `spawn`, its parts the same objects): its body, its joints and its
     /// parts' bodies gone, its parts' volumes as made, kinematic and carried again; last in the list, as a spawned actor is.
-    fn respawn(&mut self, ai: usize, spec: Value, w: &mut ActorWorld) {
+    fn respawn(&mut self, ai: usize, spec: Value, tick: u64, w: &mut ActorWorld) {
         let mut a = self.list.remove(ai);
         Self::drop_body(&mut a, w.physics);
         let prefix = format!("{}:", a.id);
@@ -1411,14 +1979,16 @@ impl ModelActors {
                 x.angular_velocity = DVec3::ZERO;
             }
         }
-        self.part_of.clear();
-        for (i, b) in self.list.iter().enumerate() {
-            for (k, &o) in b.parts.iter().enumerate() {
-                self.part_of.insert(o, (i, k));
-            }
+        self.rebuild_part_of();
+        self.seen = None;
+        if !self.extra_remove(&a.id) {
+            self.gone_insert(&a.id);
         }
+        self.removed.push(a.id.clone());
         let ragdoll = a.model_ragdoll.take();
-        self.add(&spec, Arc::clone(&a.data), a.parts.clone(), ragdoll.as_ref(), w.objects, w.physics, w.palette);
+        self.add(&spec, Arc::clone(&a.data), a.parts.clone(), ragdoll.as_ref(), tick, w.objects, w.physics, w.palette);
+        self.extra_set(a.id, spec.clone());
+        self.spawned.push(spec);
     }
 
     /// `stand` (`standUp`): a limp actor up again where it lies, on the ground under its hips (a ray down from 0.3 m over them, 3 m at
@@ -1461,7 +2031,7 @@ impl ModelActors {
                 o.insert("from".into(), serde_json::json!({ "poses": poses, "tick": tick, "blend": blend }));
             }
         }
-        self.respawn(ai, spec, w);
+        self.respawn(ai, spec, tick, w);
         1
     }
 
@@ -1760,7 +2330,7 @@ impl ModelActors {
             return;
         }
         a.time += dt * a.speed;
-        let poses = a.poses_with(a.follow as usize, a.time, -1, 0.0, 1.0, a.p, a.yaw, a.aim, tick);
+        let poses = a.poses_with(a.follow as usize, a.time, -1, 0.0, 1.0, a.p, a.yaw, a.aim, tick as f64);
         for k in 0..a.parts.len() {
             let up = a.parents[k];
             if up < 0 {
@@ -1945,8 +2515,13 @@ impl ModelActors {
     }
 }
 
+/// Transform a world point into a pose's local frame (`rotate(sub(point, p), inv_q(q))`).
+pub(crate) fn to_local_pose(point: [f64; 3], (p, q): Pose) -> [f64; 3] {
+    rotate(sub3(point, p), inv_q(q))
+}
+
 /// `math.ts:transformedBounds` of the box [0, hi) at a pose.
-fn transformed_bounds(hi: [f64; 3], pos: [f64; 3], q: [f64; 4]) -> ([f64; 3], [f64; 3]) {
+pub(crate) fn transformed_bounds(hi: [f64; 3], pos: [f64; 3], q: [f64; 4]) -> ([f64; 3], [f64; 3]) {
     let (qx, qy, qz, qw) = (q[0], q[1], q[2], q[3]);
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];

@@ -6,11 +6,13 @@
 //! next step (`ModelActors::step`, `checkCuts`), a piece holding a joint's pivot joined there (`stump`).
 
 use glam::{DVec3, IVec3};
+use rapier3d::prelude::Vector;
 use rustc_hash::FxHashSet;
 use tp_physics::{CollisionFilterMeta, ObjectId};
 use tp_voxel::SparseVolume;
 
-use crate::model_actors::{PartPiece, oracle_mass};
+use crate::commands::{Command, CommandOutcome, ModifyReport};
+use crate::model_actors::{ActorHit, HitKind, PartPiece, Pose, oracle_mass, to_local_pose, transformed_bounds};
 use crate::object::{Mode, VoxelObject};
 use crate::world::{RUBBLE_VOXELS, VoxelWorld};
 
@@ -252,5 +254,219 @@ impl VoxelWorld {
             }
         }
         self.take_cells(oid, &cells)
+    }
+
+    /// Where the page saw kinematic object `oid` at fractional step `tick` (`VoxelWorld.poseSeen`):
+    /// for an animated actor part, recomputed from its clip (`ModelActors::pose_at`); `None` if `tick` is `None`,
+    /// not `Mode::Kinematic`, limp, or older than the history ring.
+    pub fn pose_seen(&mut self, oid: ObjectId, tick: Option<f64>) -> Option<Pose> {
+        let t = tick?;
+        if self.objects.get(oid).is_none_or(|o| o.mode != Mode::Kinematic) {
+            return None;
+        }
+        self.model_actors.pose_at(oid, t)
+    }
+
+    /// Record a hit on an actor's part (`VoxelWorld.noteHit`). No-op if `oid` is not an actor's part.
+    pub fn note_hit(&mut self, oid: ObjectId, point: [f64; 3], local: [f64; 3], kind: HitKind, cells: u64) {
+        self.model_actors.note_hit(self.tick, oid, point, local, kind, cells);
+    }
+
+    /// Drain actor hits recorded since the last call (`world.actorHits.splice(0)`).
+    pub fn take_actor_hits(&mut self) -> Vec<ActorHit> {
+        self.model_actors.take_hits()
+    }
+
+    /// All parts of the actor reached by a sphere of `radius` m at `point` aimed at `oid` (`local` in it) at step `tick`
+    /// (`VoxelWorld.reach` -> `Actors.reach`).
+    pub fn reach_actor(
+        &mut self,
+        oid: ObjectId,
+        local: [f64; 3],
+        radius: f64,
+        point: [f64; 3],
+        tick: Option<f64>,
+    ) -> Vec<(ObjectId, [f64; 3])> {
+        self.model_actors.reach(oid, local, radius, point, tick, &self.objects)
+    }
+
+    /// Local point of world `point` inside object `oid` at optional past step `tick` (`pose_seen` fallback to current pose).
+    fn local_at(&mut self, oid: ObjectId, point: DVec3, tick: Option<f64>) -> Option<[f64; 3]> {
+        if let Some(seen) = self.pose_seen(oid, tick) {
+            return Some(to_local_pose(point.to_array(), seen));
+        }
+        let o = self.objects.get(oid)?;
+        let q = [o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w];
+        Some(to_local_pose(point.to_array(), (o.position.to_array(), q)))
+    }
+
+    /// Dig an actor part (and any neighbouring parts of the same actor reached at `tick`; `voxel-world.ts:dig`).
+    pub fn dig_part_at(&mut self, oid: ObjectId, point: DVec3, local: DVec3, radius_m: f64, energy: f64, tick: Option<f64>) -> u64 {
+        let reached = self.model_actors.reach(oid, local.to_array(), radius_m, point.to_array(), tick, &self.objects);
+        let mut total = 0u64;
+        for (part_oid, part_local) in reached {
+            let n = self.damage_part(part_oid, DVec3::from_array(part_local), radius_m, energy) as u64;
+            total += n;
+            self.note_hit(part_oid, point.to_array(), part_local, HitKind::Dig, n);
+        }
+        total
+    }
+
+    /// Shoot an actor part (and any neighbouring parts reached at `tick`; `voxel-world.ts:shoot`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn shoot_part_at(
+        &mut self,
+        oid: ObjectId,
+        point: DVec3,
+        direction: DVec3,
+        local: Option<DVec3>,
+        radius_m: f64,
+        energy: f64,
+        impulse: f64,
+        tick: Option<f64>,
+    ) -> ModifyReport {
+        let Some(local_arr) = local.map(|v| v.to_array()).or_else(|| self.local_at(oid, point, tick)) else {
+            return ModifyReport::default();
+        };
+        let reached = self.model_actors.reach(oid, local_arr, radius_m, point.to_array(), tick, &self.objects);
+        let mut report = ModifyReport::default();
+        for (part_oid, part_local) in reached {
+            let n = self.damage_part(part_oid, DVec3::from_array(part_local), radius_m, energy) as u64;
+            report.cells_changed += n;
+            if n > 0 {
+                report.objects_touched += 1;
+            }
+            self.note_hit(part_oid, point.to_array(), part_local, HitKind::Shoot, n);
+        }
+        let dir = direction.normalize_or_zero();
+        if let Some(h) = self.objects.get(oid).and_then(|o| o.body) {
+            self.physics.apply_impulse_at_point(h, point, dir * impulse);
+        }
+        report
+    }
+
+    /// Evaluate an explosion on all actor parts at optional past step `tick` (`voxel-world.ts:3471-3485`):
+    /// tests each part's bounds at `pose_seen(id, tick)` against `radius_m`, notes a `HitKind::Explode` (`cells = 0`),
+    /// and carves its crater with `damage_part`.
+    pub(crate) fn explode_actor_parts(&mut self, center: DVec3, radius_m: f64, energy: f64, tick: Option<f64>) -> u64 {
+        let ids: Vec<ObjectId> = self.objects.keys().filter(|id| self.model_actors.part_of.contains_key(id)).collect();
+        let c_arr = center.to_array();
+        let mut removed = 0u64;
+        for oid in ids {
+            let seen = self.pose_seen(oid, tick);
+            let Some((lo, hi, local)) = self.objects.get(oid).map(|o| {
+                let d = o.volume.dims;
+                let hi_m = [d.x as f64 * 0.01, d.y as f64 * 0.01, d.z as f64 * 0.01];
+                let (lo, hi, local) = if let Some(pose) = seen {
+                    let (a, b) = transformed_bounds(hi_m, pose.0, pose.1);
+                    (DVec3::from_array(a), DVec3::from_array(b), to_local_pose(c_arr, pose))
+                } else {
+                    let q = [o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w];
+                    let p = o.position.to_array();
+                    let (a, b) = transformed_bounds(hi_m, p, q);
+                    (DVec3::from_array(a), DVec3::from_array(b), to_local_pose(c_arr, (p, q)))
+                };
+                (lo, hi, local)
+            }) else {
+                continue;
+            };
+            let closest = center.clamp(lo, hi);
+            let dist = (closest - center).length();
+            if dist > radius_m {
+                continue;
+            }
+            self.note_hit(oid, c_arr, local, HitKind::Explode, 0);
+            removed += self.damage_part(oid, DVec3::from_array(local), radius_m, energy) as u64;
+        }
+        removed
+    }
+
+    /// Push an object (`push/v1`): notes `HitKind::Push` on actor parts (animated or limp) when `note_hit` is true,
+    /// then applies the impulse if the object has a dynamic body.
+    pub fn push_object(&mut self, object: ObjectId, point: Option<DVec3>, impulse: DVec3, note_hit: bool) -> CommandOutcome {
+        if note_hit {
+            if let Some((pt, local)) = self.objects.get(object).map(|o| {
+                let pt = point.unwrap_or(o.position);
+                let q = [o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w];
+                let l = to_local_pose(pt.to_array(), (o.position.to_array(), q));
+                (pt.to_array(), l)
+            }) {
+                self.note_hit(object, pt, local, HitKind::Push, 0);
+            }
+        }
+        if let Some(h) = self.objects.get(object).and_then(|o| o.body) {
+            if let Some(pt) = point {
+                self.physics.apply_impulse_at_point(h, pt, impulse);
+            } else if let Some(rb) = self.physics.bodies.get_mut(h) {
+                rb.apply_impulse(Vector::new(impulse.x as f32, impulse.y as f32, impulse.z as f32), true);
+            }
+            CommandOutcome::Ok
+        } else {
+            CommandOutcome::Refused("Target object has no dynamic body".into())
+        }
+    }
+
+    /// Execute a command aimed at fractional step `tick` (`Command::Aimed`).
+    pub(crate) fn apply_aimed(
+        &mut self,
+        tick: f64,
+        aimed_object: Option<ObjectId>,
+        local: Option<DVec3>,
+        energy_override: Option<f64>,
+        cmd: Command,
+    ) -> CommandOutcome {
+        match cmd {
+            Command::Dig { center, radius_m, material: None } => {
+                self.note_water_edit(center, radius_m + 0.1);
+                if let Some(oid) = aimed_object.filter(|id| self.model_actors.part_of.contains_key(id)) {
+                    let Some(l) = local.or_else(|| self.local_at(oid, center, Some(tick)).map(DVec3::from_array)) else {
+                        return CommandOutcome::Modify(ModifyReport::default());
+                    };
+                    let cells = self.dig_part_at(oid, center, l, radius_m, energy_override.unwrap_or(3.0), Some(tick));
+                    return CommandOutcome::Modify(ModifyReport {
+                        cells_changed: cells,
+                        objects_touched: usize::from(cells > 0),
+                        ..Default::default()
+                    });
+                }
+                // No target part specified: dig any actor parts whose pose at `tick` overlaps the sphere, plus normal world dig.
+                let energy = energy_override.unwrap_or(3.0);
+                let ids: Vec<ObjectId> = self.objects.keys().filter(|id| self.model_actors.part_of.contains_key(id)).collect();
+                let c_arr = center.to_array();
+                let mut cells = 0u64;
+                let mut touched = 0usize;
+                for oid in ids {
+                    let seen = self.pose_seen(oid, Some(tick));
+                    let Some((lo, hi, l)) = self.objects.get(oid).map(|o| {
+                        let d = o.volume.dims;
+                        let hi_m = [d.x as f64 * 0.01, d.y as f64 * 0.01, d.z as f64 * 0.01];
+                        let pose = seen.unwrap_or_else(|| (o.position.to_array(), [o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w]));
+                        let (a, b) = transformed_bounds(hi_m, pose.0, pose.1);
+                        (DVec3::from_array(a), DVec3::from_array(b), to_local_pose(c_arr, pose))
+                    }) else {
+                        continue;
+                    };
+                    if (center.clamp(lo, hi) - center).length() <= radius_m {
+                        let n = self.damage_part(oid, DVec3::from_array(l), radius_m, energy) as u64;
+                        self.note_hit(oid, c_arr, l, HitKind::Dig, n);
+                        cells += n;
+                        if n > 0 {
+                            touched += 1;
+                        }
+                    }
+                }
+                CommandOutcome::Modify(ModifyReport { cells_changed: cells, objects_touched: touched, ..Default::default() })
+            }
+            Command::Bullet { point, direction, radius_m, energy, impulse, object } => {
+                let target = object.or(aimed_object);
+                let e = energy_override.unwrap_or(energy);
+                CommandOutcome::Modify(self.bullet_hit_at(point, direction, radius_m, e, impulse, target, local, Some(tick)))
+            }
+            Command::Explode { center, radius_m, force, ignite, seed } => {
+                self.note_water_edit(center, radius_m + 0.1);
+                CommandOutcome::Explode(self.explode_at(center, radius_m, force, ignite, seed, Some(tick)))
+            }
+            other => self.apply_command(other),
+        }
     }
 }

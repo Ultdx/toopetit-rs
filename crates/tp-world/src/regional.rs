@@ -296,6 +296,10 @@ impl VoxelWorld {
 
     /// The bricks of the regional objects a command will write, generated first (its shape's box, a blast's crater with its reach).
     pub(crate) fn regional_before(&mut self, c: &Command) {
+        if let Command::Aimed { command, .. } = c {
+            self.regional_before(command);
+            return;
+        }
         let sphere = |p: DVec3, r: f64| (p - DVec3::splat(r), p + DVec3::splat(r));
         let (lo, hi) = match c {
             Command::Dig { center, radius_m, .. } => sphere(*center, radius_m + 0.1),

@@ -1107,20 +1107,22 @@ impl VoxelWorld {
                 radius_m,
                 material,
             } => {
-                let (op, mat) = match material {
-                    Some(m) => (ModifyOp::Add, m),
-                    None => (ModifyOp::Remove, 0),
+                let (op, mat, hit_kind) = match material {
+                    Some(m) => (ModifyOp::Add, m, None),
+                    None => (ModifyOp::Remove, 0, Some(crate::model_actors::HitKind::Dig)),
                 };
-                self.apply_command(Command::ModifyVolume {
-                    shape: ModifyShape::Sphere {
+                self.note_water_edit(center, radius_m + 0.1);
+                CommandOutcome::Modify(self.apply_modify_volume(
+                    ModifyShape::Sphere {
                         center: center.to_array(),
                         radius_m,
                     },
                     op,
-                    material: mat,
-                    only_materials: None,
-                    undo: UndoMode::Live,
-                })
+                    mat,
+                    None,
+                    UndoMode::Live,
+                    hit_kind,
+                ))
             }
             Command::Shoot {
                 origin,
@@ -1190,6 +1192,7 @@ impl VoxelWorld {
                     material,
                     only_materials.as_deref(),
                     undo,
+                    None,
                 ))
             }
             Command::CreateStructure {
@@ -1273,21 +1276,12 @@ impl VoxelWorld {
                 object,
                 impulse,
                 point,
-            } => {
-                if let Some(h) = self.objects.get(object).and_then(|o| o.body) {
-                    if let Some(pt) = point {
-                        self.physics.apply_impulse_at_point(h, pt, impulse);
-                    } else if let Some(rb) = self.physics.bodies.get_mut(h) {
-                        rb.apply_impulse(
-                            Vector::new(impulse.x as f32, impulse.y as f32, impulse.z as f32),
-                            true,
-                        );
-                    }
-                    CommandOutcome::Ok
-                } else {
-                    CommandOutcome::Refused("Target object has no dynamic body".into())
-                }
-            }
+            } => self.push_object(object, point, impulse, true),
+            Command::PushSilent {
+                object,
+                impulse,
+                point,
+            } => self.push_object(object, point, impulse, false),
             Command::SetVelocity {
                 object,
                 linear,
@@ -1423,6 +1417,13 @@ impl VoxelWorld {
                     Err(e) => CommandOutcome::Refused(e),
                 }
             }
+            Command::Aimed {
+                tick,
+                object,
+                local,
+                energy,
+                command,
+            } => self.apply_aimed(tick, object, local, energy, *command),
             Command::ActorRevive { actor_id } => {
                 let ground = self
                     .actors
@@ -1484,6 +1485,7 @@ impl VoxelWorld {
         material: u8,
         only_materials: Option<&[u8]>,
         undo: UndoMode,
+        hit_kind: Option<crate::model_actors::HitKind>,
     ) -> ModifyReport {
         let tx_id = self.transactions.allocate_id();
         let record_deltas = undo != UndoMode::None;
@@ -1531,6 +1533,15 @@ impl VoxelWorld {
                 resting.then_some(&mut taken),
             );
             obj.removed.extend(taken);
+            if let Some(kind) = hit_kind.filter(|_| op == ModifyOp::Remove && self.model_actors.part_of.contains_key(&oid)) {
+                let pt = match shape {
+                    ModifyShape::Sphere { center, .. } | ModifyShape::Blade { center, .. } => center,
+                    ModifyShape::Box { min, max } => [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5],
+                };
+                let q = [rot.x, rot.y, rot.z, rot.w];
+                let local = crate::model_actors::to_local_pose(pt, (origin.to_array(), q));
+                self.note_hit(oid, pt, local, kind, n);
+            }
             if n > 0 {
                 report.cells_changed += n;
                 report.objects_touched += 1;
@@ -1715,7 +1726,7 @@ impl VoxelWorld {
     /// A bullet's hit at `point` (the oracle's `shoot`, `voxel-world.ts`): matter m of the sphere of `radius_m` taken within
     /// `radius_m (1 − 0.35 hardness / energy)` (`damage`; none where that is not positive), a sixth of what goes thrown as spall
     /// (48 specks at most, living 0.8 to 1.6 s) toward the free side of the surface and back toward the shooter, the body hit
-    /// pushed by `impulse` N·s along `direction`. Not ported: brittle matter's cracks (`shatter`), the actors' hit events.
+    /// pushed by `impulse` N·s along `direction`. Not ported: brittle matter's cracks (`shatter`).
     pub fn bullet_hit(
         &mut self,
         point: DVec3,
@@ -1725,6 +1736,26 @@ impl VoxelWorld {
         impulse: f64,
         object: Option<ObjectId>,
     ) -> ModifyReport {
+        self.bullet_hit_at(point, direction, radius_m, energy, impulse, object, None, None)
+    }
+
+    /// A bullet's hit optionally aimed at an earlier step `tick` (`poseSeen`, `reach` for actor parts).
+    #[allow(clippy::too_many_arguments)]
+    pub fn bullet_hit_at(
+        &mut self,
+        point: DVec3,
+        direction: DVec3,
+        radius_m: f64,
+        energy: f64,
+        impulse: f64,
+        object: Option<ObjectId>,
+        local: Option<DVec3>,
+        tick: Option<f64>,
+    ) -> ModifyReport {
+        if let Some(oid) = object.filter(|id| self.model_actors.part_of.contains_key(id)) {
+            self.note_water_edit(point, radius_m + 0.1);
+            return self.shoot_part_at(oid, point, direction, local, radius_m, energy, impulse, tick);
+        }
         let dir = direction.normalize_or_zero();
         let free = (self.free_direction(point, radius_m) - dir * 0.7).normalize_or(DVec3::Y);
         // (each entry's reach, the entries of one reach carved together)
@@ -1781,6 +1812,7 @@ impl VoxelWorld {
                 0,
                 Some(&ms),
                 UndoMode::None,
+                Some(crate::model_actors::HitKind::Shoot),
             );
             report.cells_changed += rep.cells_changed;
             report.objects_touched = report.objects_touched.max(rep.objects_touched);
@@ -1909,6 +1941,19 @@ impl VoxelWorld {
         ignite: bool,
         seed: u32,
     ) -> ExplodeReport {
+        self.explode_at(center, radius_m, force, ignite, seed, None)
+    }
+
+    /// Execute an explosion, evaluating animated actor parts at optional past step `tick` (`poseSeen`).
+    pub fn explode_at(
+        &mut self,
+        center: DVec3,
+        radius_m: f64,
+        force: f64,
+        ignite: bool,
+        seed: u32,
+        tick: Option<f64>,
+    ) -> ExplodeReport {
         let t0 = Instant::now();
         let mut report = ExplodeReport {
             center,
@@ -1964,12 +2009,16 @@ impl VoxelWorld {
             loose.launch(&mut self.granular, center, force, Some(free), &mut rng, self.tick);
         }
 
-        // 2. Fracture overlapping voxel objects via 2-level Voronoi + core flying chunks.
+        // 2. Carve actor parts at `pose_seen(id, tick)` (`voxel-world.ts:3475-3484`), then fracture other overlapping objects.
+        report.object_cells_removed += self.explode_actor_parts(center, radius_m, force * 0.2, tick);
         let reach = radius_m * 1.45;
         let candidates: Vec<ObjectId> = self
             .objects
             .iter()
             .filter_map(|(id, o)| {
+                if self.model_actors.part_of.contains_key(&id) {
+                    return None;
+                }
                 let (lo, hi) = o.world_aabb();
                 let closest = center.clamp(lo, hi);
                 ((closest - center).length() <= reach).then_some(id)
@@ -1986,13 +2035,6 @@ impl VoxelWorld {
         let mut fractured_ids: Vec<(ObjectId, Vec<IVec3>)> = Vec::new();
 
         for oid in candidates {
-            // (an actor's part: its crater carved, `damage`, energy 0.2 of the force; what it cuts off falls, `actor_parts.rs`)
-            if self.model_actors.part_of.contains_key(&oid) {
-                let o = &self.objects[oid];
-                let local = o.rotation.conjugate() * (center - o.position);
-                report.object_cells_removed += self.damage_part(oid, local, radius_m, force * 0.2) as u64;
-                continue;
-            }
             let (origin, rot, name, is_static) = {
                 let Some(obj) = self.objects.get(oid) else { continue };
                 (
@@ -2455,7 +2497,7 @@ impl VoxelWorld {
             &self.static_matter,
             &mut self.physics,
         );
-        if !self.model_actors.list.is_empty() {
+        if !self.model_actors.list.is_empty() || !self.model_actors.dropped.is_empty() {
             // (the actors, the joints of the parts cut since the last step looked at)
             let (tick, focus) = (self.tick, [self.focus]);
             let mut w = crate::model_actors::ActorWorld {
@@ -2761,6 +2803,7 @@ impl VoxelWorld {
 
         // 12. The game's rules after the step (`RulesRunner.step`: their commands applied now, their events with the next state).
         self.rules_step();
+        self.model_actors.step_hits.clear();
 
         // 13. Publish lock-free RenderSnapshot and update telemetry stats.
         let step_ms = t_step.elapsed().as_secs_f64() * 1000.0;

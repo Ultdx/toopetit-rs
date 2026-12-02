@@ -5,11 +5,11 @@
 
 use std::path::Path;
 
-use glam::IVec3;
+use glam::{DVec3, IVec3};
 use serde_json::Value;
 use tp_scene::{FsAssetSource, LoadedScene, load_scene};
-use tp_world::model_actors::ModelActor;
-use tp_world::{Command, FIXED_DT, Mode, VoxelWorld};
+use tp_world::model_actors::{ActorHit, HitKind, ModelActor};
+use tp_world::{Command, CommandOutcome, FIXED_DT, Mode, VoxelWorld};
 
 fn scene() -> Option<LoadedScene> {
     let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
@@ -483,4 +483,310 @@ fn erikas_actors_as_the_oracles() {
     }
     assert_eq!((fi, li), (frames.len(), limp.len()));
     wst.report("Erika's actors");
+}
+
+fn check_hits(wst: &mut Worst, port: &[ActorHit], oracle: &Value, at: &str) {
+    let g = oracle.as_array().unwrap();
+    wst.same("hits len", port.len(), g.len(), at);
+    for (i, (h, gh)) in port.iter().zip(g).enumerate() {
+        let a = format!("{at} hit[{i}]");
+        wst.same("tick", h.tick, gh["tick"].as_u64().unwrap(), &a);
+        wst.same("actor", h.actor.as_str(), gh["actor"].as_str().unwrap(), &a);
+        wst.same("part", h.part.as_str(), gh["part"].as_str().unwrap(), &a);
+        let kind = match h.kind {
+            HitKind::Dig => "dig",
+            HitKind::Shoot => "shoot",
+            HitKind::Explode => "explode",
+            HitKind::Push => "push",
+        };
+        wst.same("kind", kind, gh["kind"].as_str().unwrap(), &a);
+        wst.nums("point", &h.point, &gh["point"], &a);
+        wst.nums("local", &h.local, &gh["local"], &a);
+        wst.same("cells", h.cells, gh["cells"].as_u64().unwrap(), &a);
+    }
+}
+
+fn v3(x: &Value) -> DVec3 {
+    DVec3::new(x[0].as_f64().unwrap(), x[1].as_f64().unwrap(), x[2].as_f64().unwrap())
+}
+
+fn find_part_oid(w: &VoxelWorld, name: &str) -> tp_physics::ObjectId {
+    w.objects.iter().find(|(_, o)| o.name == name).map(|(id, _)| id).unwrap_or_else(|| panic!("missing part {name}"))
+}
+
+#[test]
+fn actor_spawn_and_remove_as_the_oracles() {
+    let Some(s) = scene() else { return };
+    let mut w = world(&s);
+    let g = &golden("runtime.json")["spawnRemove"];
+    let mut wst = Worst::default();
+    for _ in 0..10 {
+        w.step(FIXED_DT);
+    }
+    for (i, b) in g["bad"].as_array().unwrap().iter().enumerate() {
+        let mut cmd = b["command"].clone();
+        // JSON serialized NaN as null in the golden; both are non-finite and must be refused.
+        let r = w.apply_command(Command::ModelActor(cmd.take()));
+        wst.same("bad refused", matches!(r, CommandOutcome::Refused(_)), !b["ok"].as_bool().unwrap(), &format!("bad[{i}]"));
+    }
+    // Duplicate id returns 0 (Ok, no new actor).
+    let before_n = w.model_actors.list.len();
+    let dup = w.apply_command(Command::ModelActor(serde_json::json!({ "type": "actor-spawn/v1", "id": "walker", "model": "human", "position": [0, 0, 0] })));
+    assert!(matches!(dup, CommandOutcome::Ok));
+    wst.same("dup count", w.model_actors.list.len(), before_n, "dup");
+    assert!(w.model_actors.take_changes(false).spawned.is_empty());
+
+    // Spawn guest
+    let r1 = w.apply_command(Command::ModelActor(g["spec1"].clone()));
+    assert!(matches!(r1, CommandOutcome::Ok), "{r1:?}");
+    let gi = &g["guestInit"];
+    let guest = w.model_actors.list.iter().find(|a| a.id == "guest").unwrap();
+    actor_state(&mut wst, guest, &gi["actor"], "guest init");
+    let gcap = &gi["capsule"];
+    wst.nums("guest capsule", &guest.capsule.unwrap(), &serde_json::json!([gcap["height"], gcap["radius"]]), "guest init");
+    for (k, gp) in gi["parts"].as_array().unwrap().iter().enumerate() {
+        let o = &w.objects[guest.parts[k]];
+        let at = format!("guest part {}", gp["id"].as_str().unwrap());
+        wst.same("id", o.name.as_str(), gp["id"].as_str().unwrap(), &at);
+        wst.nums("dims", &[o.volume.dims.x as f64, o.volume.dims.y as f64, o.volume.dims.z as f64], &gp["dims"], &at);
+        wst.same("count", o.volume.solid_count, gp["count"].as_u64().unwrap(), &at);
+        wst.same("hash", cells_hash(&o.volume), gp["hash"].as_str().unwrap().to_string(), &at);
+        let m = gp["mass"].as_f64().unwrap();
+        wst.num("mass (relative)", (o.mass - m) / m + 1.0, &Value::from(1.0), &at);
+    }
+    let ch1 = w.model_actors.take_changes(false);
+    wst.same("changes1 spawned", ch1.spawned, gi["changes1"]["spawned"].as_array().cloned().unwrap(), "changes1");
+    assert!(ch1.despawned.is_empty());
+    let ch1_empty = w.model_actors.take_changes(false);
+    assert!(ch1_empty.spawned.is_empty() && ch1_empty.despawned.is_empty());
+
+    for _ in 0..15 {
+        w.step(FIXED_DT);
+    }
+    let r2 = w.apply_command(Command::ModelActor(g["spec2"].clone()));
+    assert!(matches!(r2, CommandOutcome::Ok), "{r2:?}");
+    for _ in 0..10 {
+        w.step(FIXED_DT);
+    }
+    let br = &g["beforeRemove"];
+    wst.same("tick", w.tick, br["tick"].as_u64().unwrap(), "beforeRemove");
+    actor_state(&mut wst, w.model_actors.list.iter().find(|a| a.id == "guest").unwrap(), &br["guest"], "beforeRemove guest");
+    actor_state(&mut wst, w.model_actors.list.iter().find(|a| a.id == "guest2").unwrap(), &br["guest2"], "beforeRemove guest2");
+    wst.same("actorIds", w.model_actors.list.iter().map(|a| a.id.clone()).collect::<Vec<_>>(), br["actorIds"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>(), "beforeRemove");
+    wst.same("objectCount", w.objects.len() as u64, br["objectCount"].as_u64().unwrap(), "beforeRemove");
+
+    // Make guest limp (10 joints), then remove scene actor "immobile" and spawned actor "guest"
+    w.apply_command(Command::ModelActor(serde_json::json!({ "type": "actor/v1", "id": "guest", "ragdoll": true })));
+    let ar = &g["afterRemove"];
+    wst.same("guest joints before", w.model_actors.joints.iter().filter(|j| j.id.starts_with("guest:")).count() as u64, ar["guestJointsBefore"].as_u64().unwrap(), "afterRemove");
+    w.apply_command(Command::ModelActor(serde_json::json!({ "type": "actor-remove/v1", "id": "immobile" })));
+    w.apply_command(Command::ModelActor(serde_json::json!({ "type": "actor-remove/v1", "id": "immobile" })));
+    w.apply_command(Command::ModelActor(serde_json::json!({ "type": "actor-remove/v1", "id": "guest" })));
+    let inc = w.model_actors.take_changes(false);
+    let full = w.model_actors.take_changes(true);
+    wst.same("inc spawned", inc.spawned, ar["changesInc"]["spawned"].as_array().cloned().unwrap(), "inc");
+    wst.same("inc despawned", inc.despawned, ar["changesInc"]["despawned"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>(), "inc");
+    wst.same("full spawned", full.spawned, ar["changesFull"]["spawned"].as_array().cloned().unwrap(), "full");
+    wst.same("full despawned", full.despawned, ar["changesFull"]["despawned"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>(), "full");
+    for _ in 0..5 {
+        w.step(FIXED_DT);
+    }
+    wst.same("actorIds after", w.model_actors.list.iter().map(|a| a.id.clone()).collect::<Vec<_>>(), ar["actorIds"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>(), "afterRemove");
+    wst.same("objectCount after", w.objects.len() as u64, ar["objectCount"].as_u64().unwrap(), "afterRemove");
+    wst.same("jointCount after", w.model_actors.joints.len() as u64, ar["jointCount"].as_u64().unwrap(), "afterRemove");
+    for ga in ar["actors"].as_array().unwrap() {
+        let a = w.model_actors.list.iter().find(|a| a.id == ga["id"].as_str().unwrap()).unwrap();
+        actor_state(&mut wst, a, ga, &format!("afterRemove {}", a.id));
+    }
+    wst.report("actor spawn/remove");
+}
+
+#[test]
+fn actor_capsule_commands_as_the_oracles() {
+    let Some(s) = scene() else { return };
+    let mut w = world(&s);
+    let g = &golden("runtime.json")["capsule"];
+    let mut wst = Worst::default();
+    for (i, st) in g["steps"].as_array().unwrap().iter().enumerate() {
+        let at = format!("capsule[{i}]");
+        let r = w.apply_command(Command::ModelActor(st["command"].clone()));
+        wst.same("ok", matches!(r, CommandOutcome::Ok), st["ok"].as_bool().unwrap(), &at);
+        let a = w.model_actors.list.iter().find(|a| a.id == "immobile").unwrap();
+        match (a.capsule, st["capsule"].is_null()) {
+            (None, true) => {}
+            (Some(c), false) => wst.nums("capsule", &c, &serde_json::json!([st["capsule"]["height"], st["capsule"]["radius"]]), &at),
+            (c, _) => wst.fail(format!("{at} capsule: port {c:?} oracle {}", st["capsule"])),
+        }
+        match (a.made.get("capsule"), st["madeCapsule"].is_null()) {
+            (None, true) => {}
+            (Some(mc), false) => {
+                wst.num("madeCapsule.height", mc["height"].as_f64().unwrap(), &st["madeCapsule"]["height"], &at);
+                wst.num("madeCapsule.radius", mc["radius"].as_f64().unwrap(), &st["madeCapsule"]["radius"], &at);
+            }
+            (mc, _) => wst.fail(format!("{at} madeCapsule: port {mc:?} oracle {}", st["madeCapsule"])),
+        }
+    }
+    wst.report("actor capsule");
+}
+
+#[test]
+fn actor_hits_as_the_oracles() {
+    let Some(s) = scene() else { return };
+    let mut w = world(&s);
+    let g = &golden("runtime.json")["hits"];
+    let mut wst = Worst::default();
+    for _ in 0..20 {
+        w.step(FIXED_DT);
+    }
+    let head = find_part_oid(&w, "immobile/head");
+    let head_pt = v3(&g["headPt"]);
+    w.apply_command(Command::Push { object: head, impulse: DVec3::new(1.0, 0.0, 0.0), point: Some(head_pt) });
+    w.apply_command(Command::PushSilent { object: head, impulse: DVec3::new(1.0, 0.0, 0.0), point: Some(head_pt) });
+
+    let fore = find_part_oid(&w, "immobile/foreArmL");
+    let dig_cells = w.dig_part_at(fore, v3(&g["elbowPt"]), v3(&g["elbowLocal"]), 0.07, 3.0, None);
+    wst.same("digCells", dig_cells, g["digCells"].as_u64().unwrap(), "hits dig");
+
+    let sp = find_part_oid(&w, "walker/spine1");
+    let shoot_rep = w.bullet_hit_at(v3(&g["spPt"]), DVec3::NEG_Z, 0.05, 3.4, 0.5, Some(sp), Some(v3(&g["spLocal"])), None);
+    wst.same("shootCells", shoot_rep.cells_changed, g["shootCells"].as_u64().unwrap(), "hits shoot");
+
+    let exp_rep = w.explode_at(v3(&g["hipsPt"]), 0.3, 300.0, false, 1, None);
+    wst.same("explodeCells", exp_rep.object_cells_removed, g["explodeCells"].as_u64().unwrap(), "hits explode");
+
+    w.apply_command(Command::ModelActor(serde_json::json!({ "type": "actor/v1", "id": "immobile", "ragdoll": true })));
+    w.apply_command(Command::Push { object: head, impulse: DVec3::new(2.0, 0.0, 0.0), point: Some(head_pt) });
+
+    check_hits(&mut wst, &w.model_actors.actor_hits, &g["recorded"], "actorHits");
+    check_hits(&mut wst, &w.model_actors.step_hits, &g["stepRecorded"], "stepHits");
+    wst.same("dropped0", w.model_actors.hits_dropped, g["dropped0"].as_u64().unwrap(), "hits");
+
+    // 256-cap & hitsDropped check
+    let _ = w.take_actor_hits();
+    w.model_actors.step_hits.clear();
+    w.model_actors.hits_dropped = 0;
+    for _ in 0..260 {
+        w.apply_command(Command::Push { object: head, impulse: DVec3::new(0.1, 0.0, 0.0), point: Some(head_pt) });
+    }
+    wst.same("capLen", w.model_actors.actor_hits.len() as u64, g["capLen"].as_u64().unwrap(), "cap");
+    wst.same("capStepLen", w.model_actors.step_hits.len() as u64, g["capStepLen"].as_u64().unwrap(), "cap");
+    wst.same("capDropped", w.model_actors.hits_dropped, g["capDropped"].as_u64().unwrap(), "cap");
+    wst.report("actor hits");
+}
+
+#[test]
+fn actor_aimed_commands_as_the_oracles() {
+    let Some(s) = scene() else { return };
+    let mut w = world(&s);
+    let g = &golden("runtime.json")["aimed"];
+    let mut wst = Worst::default();
+    w.apply_command(Command::ModelActor(serde_json::json!({ "type": "actor/v1", "id": "runner", "move": [1, 0], "pace": 3.0 })));
+    w.apply_command(Command::ModelActor(serde_json::json!({ "type": "actor/v1", "id": "walker", "clip": "run" })));
+    for i in 1..=25u64 {
+        if i == 10 {
+            w.focus = DVec3::new(100.0, 0.0, 100.0);
+        }
+        w.step(FIXED_DT);
+    }
+    // poseSeen probes (integer, fractional, while far, too-old)
+    for (i, pr) in g["seenProbes"].as_array().unwrap().iter().enumerate() {
+        let oid = find_part_oid(&w, pr["object"].as_str().unwrap());
+        let tick = pr["tick"].as_f64().unwrap();
+        let seen = w.pose_seen(oid, Some(tick));
+        let at = format!("probe[{i}] {}@{tick}", pr["object"].as_str().unwrap());
+        match (seen, pr["pose"].is_null()) {
+            (None, true) => {}
+            (Some((p, q)), false) => wst.nums("poseSeen", &[p[0], p[1], p[2], q[0], q[1], q[2], q[3]], &pr["pose"], &at),
+            (s, _) => wst.fail(format!("{at}: port {s:?} oracle {}", pr["pose"])),
+        }
+    }
+
+    let fore = find_part_oid(&w, "runner/foreArmL");
+    let elbow_local = v3(&g["elbowLocal125"]);
+    let elbow_world = v3(&g["elbowWorld125"]);
+    let reached = w.reach_actor(fore, elbow_local.to_array(), 0.1, elbow_world.to_array(), Some(12.5));
+    let greach = g["reach125"].as_array().unwrap();
+    wst.same("reach125 len", reached.len(), greach.len(), "reach125");
+    for (i, ((oid, l), gr)) in reached.iter().zip(greach).enumerate() {
+        let at = format!("reach125[{i}]");
+        wst.same("object", w.objects[*oid].name.as_str(), gr["object"].as_str().unwrap(), &at);
+        wst.nums("local", l, &gr["local"], &at);
+    }
+
+    // Aimed dig at tick 12.5
+    let _ = w.take_actor_hits();
+    let dig_out = w.apply_command(Command::Aimed {
+        tick: 12.5,
+        object: Some(fore),
+        local: Some(elbow_local),
+        energy: Some(3.0),
+        command: Box::new(Command::Dig { center: elbow_world, radius_m: 0.1, material: None }),
+    });
+    let CommandOutcome::Modify(dig_rep) = dig_out else { panic!("expected Modify: {dig_out:?}") };
+    wst.same("aimed digCells", dig_rep.cells_changed, g["digCells"].as_u64().unwrap(), "aimed dig");
+    check_hits(&mut wst, &w.take_actor_hits(), &g["digHits"], "aimed dig");
+    for gp in g["digParts"].as_array().unwrap() {
+        let oid = find_part_oid(&w, gp["id"].as_str().unwrap());
+        let o = &w.objects[oid];
+        let at = format!("aimed dig part {}", gp["id"].as_str().unwrap());
+        wst.same("count", o.volume.solid_count, gp["count"].as_u64().unwrap(), &at);
+        wst.same("hash", cells_hash(&o.volume), gp["hash"].as_str().unwrap().to_string(), &at);
+    }
+
+    // Aimed shoot at tick 15.25 on walker/head (while far!)
+    let wk_head = find_part_oid(&w, "walker/head");
+    let shoot_out = w.apply_command(Command::Aimed {
+        tick: 15.25,
+        object: Some(wk_head),
+        local: Some(v3(&g["hLocal"])),
+        energy: None,
+        command: Box::new(Command::Bullet {
+            point: v3(&g["hWorld"]),
+            direction: DVec3::NEG_Z,
+            radius_m: 0.06,
+            energy: 3.4,
+            impulse: 0.4,
+            object: Some(wk_head),
+        }),
+    });
+    let CommandOutcome::Modify(shoot_rep) = shoot_out else { panic!("expected Modify: {shoot_out:?}") };
+    wst.same("aimed shootCells", shoot_rep.cells_changed, g["shootCells"].as_u64().unwrap(), "aimed shoot");
+    check_hits(&mut wst, &w.take_actor_hits(), &g["shootHits"], "aimed shoot");
+    let sp = &g["shootPart"];
+    wst.same("shoot count", w.objects[wk_head].volume.solid_count, sp["count"].as_u64().unwrap(), "aimed shoot");
+    wst.same("shoot hash", cells_hash(&w.objects[wk_head].volume), sp["hash"].as_str().unwrap().to_string(), "aimed shoot");
+
+    // Aimed explode at tick 14.0 on runner's hips
+    let exp_out = w.apply_command(Command::Aimed {
+        tick: 14.0,
+        object: None,
+        local: None,
+        energy: None,
+        command: Box::new(Command::Explode {
+            center: v3(&g["hipsWorld14"]),
+            radius_m: 0.35,
+            force: 300.0,
+            ignite: false,
+            seed: 1,
+        }),
+    });
+    let CommandOutcome::Explode(exp_rep) = exp_out else { panic!("expected Explode: {exp_out:?}") };
+    wst.same("aimed explodeCells", exp_rep.object_cells_removed, g["explodeCells"].as_u64().unwrap(), "aimed explode");
+    check_hits(&mut wst, &w.take_actor_hits(), &g["explodeHits"], "aimed explode");
+    for gp in g["explodeParts"].as_array().unwrap() {
+        let oid = find_part_oid(&w, gp["id"].as_str().unwrap());
+        let o = &w.objects[oid];
+        let at = format!("aimed explode part {}", gp["id"].as_str().unwrap());
+        wst.same("count", o.volume.solid_count, gp["count"].as_u64().unwrap(), &at);
+        wst.same("hash", cells_hash(&o.volume), gp["hash"].as_str().unwrap().to_string(), &at);
+    }
+
+    // Past ring overflow + limp poseSeen === None
+    for _ in 0..25 {
+        w.step(FIXED_DT);
+    }
+    wst.same("oldPose", w.pose_seen(fore, Some(12.0)).is_none(), g["oldPose"].is_null(), "oldPose");
+    w.apply_command(Command::ModelActor(serde_json::json!({ "type": "actor/v1", "id": "runner", "ragdoll": true })));
+    wst.same("limpPose", w.pose_seen(fore, Some(45.0)).is_none(), g["limpPose"].is_null(), "limpPose");
+    wst.report("aimed commands");
 }

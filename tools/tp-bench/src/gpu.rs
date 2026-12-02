@@ -282,8 +282,10 @@ pub fn run(args: &[String]) -> ExitCode {
                 if i == act_step {
                     for c in &actor_cmds {
                         let mut c = c.clone();
-                        c["type"] = serde_json::Value::from("actor/v1");
-                        println!("  actor/v1 at {actor_at:.2} s: {c} -> {:?}", w.apply_command(tp_world::Command::ModelActor(c.clone())));
+                        if c.get("type").is_none() {
+                            c["type"] = serde_json::Value::from("actor/v1");
+                        }
+                        println!("  actor at {actor_at:.2} s: {c} -> {:?}", w.apply_command(tp_world::Command::ModelActor(c.clone())));
                     }
                 }
                 w.step(FIXED_DT);
@@ -900,11 +902,23 @@ pub fn sync_water(
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
     }
-    // (the machines and every moving body: their poses drawn)
-    for obj in world.objects.values() {
+    // (actors added or removed while the world runs: their parts uploaded to or dropped from the renderer)
+    let changes = world.model_actors.take_changes(false);
+    for id in &changes.despawned {
+        for data in world.model_actors.model_data.values() {
+            for p in &data.parts {
+                renderer.remove_object(&format!("{id}/{}", p.name));
+            }
+        }
+    }
+    // (the machines and every moving body: their poses drawn; newly spawned actor parts uploaded once)
+    for (oid, obj) in &world.objects {
         if obj.mode != tp_world::Mode::Static {
             let q = obj.rotation;
-            renderer.sync_object_pose(&obj.name, obj.position.to_array(), [q.x, q.y, q.z, q.w]);
+            let (pos, rot) = (obj.position.to_array(), [q.x, q.y, q.z, q.w]);
+            if !renderer.sync_object_pose(&obj.name, pos, rot) && world.model_actors.part_of.contains_key(&oid) {
+                renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
+            }
         }
     }
     // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)

@@ -199,3 +199,103 @@ fn a_limp_part_carved_gets_its_new_volume_in_the_physics() {
     eprintln!("spine1 carved: body {h0:?} -> {h1:?}, {joints} joints on the new body");
     assert!(joints >= 1, "its joints built again on it");
 }
+
+#[test]
+fn a_walking_actors_capsule_resizes_in_place_and_waits_for_overhead_room() {
+    let Some(mut w) = world() else { return };
+    // Let walker spawn its walking character on the floor.
+    for _ in 0..10 {
+        w.step(FIXED_DT);
+    }
+    // Stop walker in place so it stays directly under the ceiling slab we place above it.
+    act(&mut w, json!({ "id": "walker", "path": null }));
+    let body_handle = actor(&w, "walker").body.as_ref().expect("walking body").body;
+    let feet = actor(&w, "walker").body.as_ref().unwrap().state.position;
+    assert!((actor(&w, "walker").body.as_ref().unwrap().state.height - 1.7).abs() < 1e-9);
+
+    // Crouch immediately in place on the same Rapier body.
+    act(&mut w, json!({ "id": "walker", "capsule": { "height": 1.0, "radius": 0.2 } }));
+    let b = actor(&w, "walker").body.as_ref().unwrap();
+    assert_eq!(b.body, body_handle, "resized in place on the same body");
+    assert!((b.state.height - 1.0).abs() < 1e-9);
+    assert!((b.state.radius - 0.2).abs() < 1e-9);
+
+    // Place a static concrete ceiling right over its crouched head at y = feet.y + 1.30 m.
+    let mat = w.palette.material_index("concrete").unwrap();
+    let ceil_origin = DVec3::new(feet.x - 0.5, feet.y + 1.30, feet.z - 0.5);
+    let ceil_id = match w.apply_command(Command::CreateStructure {
+        name: "low-ceiling".into(),
+        origin: ceil_origin,
+        rotation: glam::DQuat::IDENTITY,
+        dims_cm: [100, 12, 100],
+        material: mat,
+        mode: Mode::Static,
+        undo: tp_world::UndoMode::None,
+    }) {
+        tp_world::CommandOutcome::Spawned(id) => id,
+        other => panic!("expected Spawned: {other:?}"),
+    };
+    w.refresh_statics();
+
+    // Ask to stand back up to default 1.7 m: overhead rays must block growth.
+    act(&mut w, json!({ "id": "walker", "capsule": null }));
+    for _ in 0..5 {
+        w.step(FIXED_DT);
+    }
+    let b = actor(&w, "walker").body.as_ref().unwrap();
+    assert_eq!(b.body, body_handle);
+    assert!((b.state.height - 1.0).abs() < 1e-9, "blocked under ceiling: height = {}", b.state.height);
+
+    // Remove the ceiling and step: the capsule retries automatically and grows back to 1.7 m in place.
+    w.remove_object(ceil_id);
+    w.step(FIXED_DT);
+    let b = actor(&w, "walker").body.as_ref().unwrap();
+    assert_eq!(b.body, body_handle, "still the same body after standing up");
+    assert!((b.state.height - 1.7).abs() < 1e-9, "stood back up to 1.7 m: {}", b.state.height);
+    assert!((b.state.radius - 0.22).abs() < 1e-9, "radius restored to 0.22 m: {}", b.state.radius);
+}
+
+#[test]
+fn step_rules_observe_actor_hits_and_runtime_spawn_remove() {
+    use std::sync::{Arc, Mutex};
+    use tp_world::{ActorHit, HitKind, StepContext, StepRules};
+
+    let Some(mut w) = world() else { return };
+    let seen = Arc::new(Mutex::new(Vec::<Vec<ActorHit>>::new()));
+    struct HitWatcher(Arc<Mutex<Vec<Vec<ActorHit>>>>);
+    impl StepRules for HitWatcher {
+        fn on_start(&mut self, ctx: &mut StepContext<'_>) {
+            let r = ctx.command(Command::ModelActor(json!({
+                "type": "actor-spawn/v1", "id": "bot", "model": "human", "position": [0.8, 0, -1.5], "clip": "idle"
+            })));
+            assert!(matches!(r, tp_world::CommandOutcome::Ok));
+        }
+        fn on_step(&mut self, ctx: &mut StepContext<'_>) {
+            self.0.lock().unwrap().push(ctx.hits().to_vec());
+            if ctx.tick() == 3 {
+                let r = ctx.command(Command::ModelActor(json!({ "type": "actor-remove/v1", "id": "bot" })));
+                assert!(matches!(r, tp_world::CommandOutcome::Ok));
+            }
+        }
+    }
+    w.set_rules(Box::new(HitWatcher(Arc::clone(&seen))));
+    w.step(FIXED_DT);
+    assert!(w.model_actors.list.iter().any(|a| a.id == "bot"), "spawned by on_start");
+
+    // Push the spawned bot's head before tick 2: rules must observe it on tick 2 and see empty hits on tick 3.
+    let head = w.objects.iter().find(|(_, o)| o.name == "bot/head").map(|(id, _)| id).unwrap();
+    let pt = w.objects[head].position;
+    w.apply_command(Command::Push { object: head, impulse: DVec3::X, point: Some(pt) });
+    w.step(FIXED_DT);
+    w.step(FIXED_DT);
+    assert!(w.model_actors.list.iter().all(|a| a.id != "bot"), "removed on tick 3");
+
+    let log = seen.lock().unwrap();
+    assert_eq!(log.len(), 3);
+    assert!(log[0].is_empty());
+    assert_eq!(log[1].len(), 1);
+    assert_eq!(log[1][0].actor, "bot");
+    assert_eq!(log[1][0].part, "head");
+    assert_eq!(log[1][0].kind, HitKind::Push);
+    assert!(log[2].is_empty(), "step_hits cleared after each rules step");
+}

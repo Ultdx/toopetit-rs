@@ -83,8 +83,8 @@ date: strike an item when it lands, with its session.
   Snowxel (and its own matters, defined by its setup module).
 - ~~**The runtime SDK for games**: only the `StepRules` hook exists~~ **the oracle's since Session 27** (`step_rules.rs`, `world_queries.rs`,
   `place.rs`, `session.rs`, `tp_voxel::Setup`, `load_scene_with`; goldens `dump_step_rules.mjs`, `dump_queries.mjs`, `dump_setup.mjs`,
-  `dump_place.mjs`; a milestone by the public API). Left: `actor-spawn/v1` and `actor-remove/v1` (task C, Session 24), the rules' `hits()`
-  and `touching()` (with the actors' hit events), the queries' animated parts (`actors`, `ignoreActors`), a session in a window
+  `dump_place.mjs`; a milestone by the public API). Left: ~~`actor-spawn/v1` and `actor-remove/v1`, the rules' `hits()`~~ (**Session 24**),
+  `touching()`, the queries' animated parts (`actors`, `ignoreActors`), a session in a window
   (`startSession`: `tp-app` as a library), the networked side of `send` (kept for a server).
 - **Multiplayer** (the oracle's phase 8): the server, the binary protocol, prediction, interest by client, its persistence
   (`tp-net`, `tp-server`).
@@ -143,9 +143,10 @@ blades, lightning, the wakes and hulls, outlines and painting)
   between clips~~, ~~the far actors posed one step in four~~, ~~a model actor's ragdoll and cuts~~, ~~tools and rays do not hit
   their parts~~: **the oracle's since Session 19** (`model_actors.rs`, `actor_parts.rs`, `actor_physics.rs`; goldens
   `dump_actors.mjs`: commands over 360 steps, the limp moment, cut parts and their pieces, a limp actor's torn joint, picks; `stand`,
-  `revive`, `jump`, the upright pull and everything in Rapier ported but checked by the port's own tests only). Left:
-  seats and `swap`, `player`, a `capsule` resized in place, `actor-spawn/v1` and `actor-remove/v1`, the hits' events, commands aimed
-  at a step (`poseSeen`: `poses_at` exists, no port command carries a step), `shoot` through an animated part, the physics after
+  `revive`, `jump`, the upright pull and everything in Rapier ported but checked by the port's own tests only). ~~a `capsule`
+  resized in place, `actor-spawn/v1` and `actor-remove/v1`, the hits' events, commands aimed at a step (`poseSeen`), `shoot`
+  through an animated part~~ **since Session 24** (`runtime.json` golden in `dump_actors.mjs`, `actors_oracle.rs`,
+  `model_actor_tools.rs`). Left: seats and `swap`, `player`, the physics after
   the limp moment (Rapier 0.36's). The game's walkers stand until it moves them.
 - **Floating bodies float since Session 10** (`float_points`, `water_level_at`, the oracle's waves). ~~Left: the water of pockets
   under the rock and the oracle's basins in `water_level_at`~~: **both since Session 16** (a body in a flooded cave or a basin lake
@@ -1897,3 +1898,29 @@ through the world and the renderer, the forest's frame, the dig's and flight's f
 dunes' cabin carved in the GPU's and the CPU's tree, a bullet's hole, a tracer, an object edited by bricks), the five core crates'
 `wasm32` check clean, `cargo check --workspace --all-targets` 0 warnings; quiet machine (CPU 4 %): `tp-bench shaders`
 57/57, `gen-parity` PASS, the GPU scenes PASS, `crash`, `water` PASS, `load` PASS (full load p99 2.16 ms), `collapse` PASS (p99 3.17 ms).
+
+---
+
+## Session 24 (02/12/2026) — Model Actors Runtime (`actors-runtime`)
+
+Ported the remaining runtime pieces of `src/engine/models/actors.ts` and `voxel-world.ts` onto branch `actors-runtime` (based on `origin/main` `37265e7`; seats and `swap` left out of scope as they touch reserved vehicle files):
+
+- **`actor-spawn/v1` & `actor-remove/v1` + `spawned`/`despawned` events (`model_actors.rs`):**
+  - `ModelActors::of_scene` retains `model_data` and `model_ragdolls` from `SceneDescription` so runtime spawn works for any skeletal model in the scene even when `description.actors` starts empty.
+  - `ModelActors::spawn` validates actor id (`^[A-Za-z0-9][A-Za-z0-9_-]*$`), finite position, known skeletal model, `ragdoll_problem` (ported from `ragdollProblem` + `ballProblem`), and `capsule_of` before building parts; duplicate id returns `Ok(0)`. Parts are built through the exact same `tp_scene::models::actor_part_specs` + `ModelGenerator` + `SparseVolume::from_generator` path used at load.
+  - `ModelActors::remove` drops the walking `Character`, removes all joints with prefix `<id>:` (including `:stump`) into `dropped`, deletes all part objects and physics bodies/filter metadata, rebuilds `part_of`, clears `seen`, and updates incremental (`spawned`/`removed`) and full-state (`extra`/`gone`) tracking exposed via `take_changes(full)`, `saved_changes()`, and `apply_changes(...)`.
+  - Dispatched inside `ModelActors::command` so `tp-app`'s Actor tool (`c10aabd`) works without edits; `VoxelWorld::step` runs `sync_actor_physics` whenever `!dropped.is_empty()` so removing the last limp actor still clears its Rapier joints.
+- **Capsule resized in place (`model_actors.rs`):**
+  - Added `capsule_of` validation (inheriting previous `radius` when omitted, resetting to default `(1.7, 0.22)` on `null`, updating `made.capsule`).
+  - `ModelActors::body_of` and `resize_character` resize existing `Character` capsules in place via `Character::set_capsule_size` (`walker.rs`), checking overhead clearance with five upward rays against `StaticMatter` and `PhysicsEngine::cast_dynamic_ray` when growing taller, and automatically retrying each step until overhead room opens.
+- **Hit events (`model_actors.rs`, `actor_parts.rs`, `step_rules.rs`, `world.rs`):**
+  - Added `HitKind` (`Dig`, `Shoot`, `Explode`, `Push`), `ActorHit`, `ActorChanges` (re-exported from `tp-world`), `VoxelWorld::note_hit`, `VoxelWorld::take_actor_hits`, `StepContext::hits()` (cleared after `rules_step()`), 256-entry cap with `hits_dropped` counter, `Command::PushSilent` (`hit: false`), and hit recording across `Push`, `Dig`, `Bullet` (`shoot` now routes actor parts through `reach` + `damage_part` + `note_hit` instead of skipping carried kinematic parts), and `Explode` (`cells = 0`).
+- **Commands aimed at an earlier step (`model_actors.rs`, `actor_parts.rs`, `commands.rs`, `world.rs`):**
+  - Updated `poses_with` / `faded` to take fractional `tick: f64`, added cached `ModelActors::poses_at`, `pose_at`, `reach`, `VoxelWorld::pose_seen`, `dig_part_at`, `bullet_hit_at`, `explode_at`, and `Command::Aimed` (preserving all existing `Command` variant fields).
+- **Golden & Tests:**
+  - Extended `tools/oracle/dump_actors.mjs` with `crates/tp-world/tests/data/actors/runtime.json` (SHA-256 `FC1393557CEF87A1B61F0F5B04ED6F539AA30BB544059F79204FF7C2E1D6E538`, byte-identical across 2 runs; existing 4 goldens untouched).
+  - Note on oracle bug observed outside port scope: in `test-voxel-engine/src/engine/models/actors.ts:479-482`, `spawn()` pushes the newly created part objects into `world.objects` before `add()` validates `capsuleOf()`, leaking 11 orphan objects when a spawn command has an invalid capsule; the port validates `capsule_of` before inserting parts.
+  - Added 4 oracle tests in `actors_oracle.rs` (all 9/9 PASS; `0e0` max diff across spawn/remove, part cell hashes, capsule updates, hits, `poseSeen`, `reach`, and aimed `dig`/`shoot`/`explode`) and 2 live-physics/rules tests in `model_actor_tools.rs` (all 9/9 PASS: capsule resize blocked by ceiling and auto-standing once cleared; `StepRules` observing `ctx.hits()` and spawning/removing an actor).
+  - Visual check (`docs/reports/2026-12-02-actors-runtime.webp`): side-by-side `tp-bench gpu` captures on `test-models` confirming `actor-remove/v1 immobile` cleanly removes all 11 parts and `actor-spawn/v1 guest` & `guest2` upload and animate with shadows (35 → 46 objects).
+
+**Verification Gate (shared machine — GPU 15 % / 1,194 MiB; PASS/FAIL only):** `cargo check --workspace --all-targets` PASS (0 warnings), `wasm32-unknown-unknown` 5 core crates PASS, `cargo test --workspace --release` **177/177** PASS (65 suites), `tp-bench shaders` (57/57), `load`, `collapse`, `crash`, `water`, `gen-parity`, and `gpu --scenes=caves,test-landscape --frames=16` all PASS.

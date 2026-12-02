@@ -173,6 +173,11 @@ impl StepContext<'_> {
         self.world.player_views()
     }
 
+    /// Hits on model actors' parts since the rules' last step (`ctx.hits`).
+    pub fn hits(&self) -> &[crate::model_actors::ActorHit] {
+        &self.world.model_actors.step_hits
+    }
+
     /// A number in [0, 1) from the world's seed and the steps (the same on both sides).
     pub fn random(&mut self) -> f64 {
         self.state.random()
