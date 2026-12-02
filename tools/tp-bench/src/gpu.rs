@@ -89,6 +89,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let blast_r: Option<f64> = flag_value(args, "blast").and_then(|s| s.parse().ok());
     // (a fire of this radius lit where the camera looks, after the simulated seconds: its flames and smoke)
     let fire_r: Option<f64> = flag_value(args, "fire").and_then(|s| s.parse().ok());
+    // (`--snow=cm`: lying snow as matter over the terrain, phase 32.4)
+    let snow_cm: Option<f64> = flag_value(args, "snow").and_then(|s| s.parse().ok());
     // (that many digs, each where the camera's ray meets the floor the last one left: a shaft)
     let digs: usize = flag_value(args, "digs").and_then(|s| s.parse().ok()).unwrap_or(1).max(1);
     let eye_override: Option<[f64; 3]> = flag_value(args, "eye").and_then(|s| {
@@ -274,10 +276,30 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut splashes = Splashes::new(0);
         // (where the dig, blast or fire was: the water there printed after the frames)
         let mut edit_at: Option<glam::DVec3> = None;
-        let mut world = (sim_s > 0.0 || dig_r.is_some() || blast_r.is_some() || fire_r.is_some() || dig_walk.is_some()).then(|| {
+        let mut world = (sim_s > 0.0 || dig_r.is_some() || blast_r.is_some() || fire_r.is_some() || dig_walk.is_some() || snow_cm.is_some()).then(|| {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
             w.focus = glam::DVec3::from_array(cam.eye);
+            if let Some(depth) = snow_cm {
+                let cmd: tp_world::WeatherCommand =
+                    serde_json::from_value(serde_json::json!({ "clear": true, "event": { "at": 0.0, "fade": 0.0, "lying": depth } }))
+                        .expect("snow weather command");
+                w.apply_command(tp_world::Command::Weather(cmd));
+                // Step world past the 5 s snow bucket and settle loaded columns before any dig/blast.
+                let target_cm = (depth + 0.5).floor() as i32;
+                for _ in 0..360 {
+                    w.step(FIXED_DT);
+                }
+                for _ in 0..1024 {
+                    if w.terrain.snow_depth() == target_cm
+                        && w.terrain.columns.values().all(|c| c.snow == Some(target_cm))
+                    {
+                        break;
+                    }
+                    w.step_snow();
+                }
+                w.refresh_statics();
+            }
             // (`--loose=share`: a blast's crater thrown as loose matter, the app's 0.1)
             w.blast_loose = flag_value(args, "loose").and_then(|s| s.parse().ok()).unwrap_or(0.0);
             let act_step = (actor_at * 60.0).round() as usize;
@@ -656,6 +678,13 @@ pub fn run(args: &[String]) -> ExitCode {
                 "  Terrain edits: {n} bricks applied in {ms:.1} ms, {longest:.1} ms in a frame at most ({generated} parents generated here), {} stored, {} waiting",
                 renderer.tree_lod.edits.len(),
                 renderer.tree_lod.edit_queue.len()
+            );
+        }
+        if snow_cm.is_some() {
+            println!(
+                "  Snow tree: depth={} cm, queue_left={}",
+                renderer.tree_lod.snow_depth(),
+                renderer.tree_lod.snow_queue_len()
             );
         }
         let drained_timings = renderer.drain_timings(&ctx);

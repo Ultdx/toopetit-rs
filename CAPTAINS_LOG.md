@@ -166,11 +166,11 @@ blades, lightning, the wakes and hulls, outlines and painting)
   array for when it does).
 - **The world's weather**: ~~still a preset model~~ **`weather.ts` since Session 18**: its events by `weather/v1`, `tp-app`'s
   presets as the oracle's panel sends them (a storm douses a fire), the rain into the water once a second, a ground strike the
-  oracle's explosion there; golden `dump_weather.mjs`, to the bit. Left: **lying snow as matter** (`stepSnow`, `snowBricks`,
+  oracle's explosion there; golden `dump_weather.mjs`, to the bit. ~~**Lying snow as matter** (`stepSnow`, `snowBricks`,
   `mergeSnow`, `fitUp`; the depth shared with the column threads' jobs; the render tree's `TreeLod.setSnow`, in `tree_lod.rs`; the
-  generators' `lying`, CPU and GPU, never compared with the oracle's: only drawn as a cover today); a strike's crater without the
-  oracle's `energy` (matter harder than it stays) nor `settle`; ~~the rain into basins (none in the port yet)~~ (`rain_on` raises
-  them by their area since Session 16).
+  generators' `lying`, CPU and GPU)~~ **since Session 22** (golden `dump_snow.mjs`, `gen-parity` at snow 0 and 10 cm, `TreeLod`
+  progressive refresh). Left: a strike's crater without the oracle's `energy` (matter harder than it stays) nor `settle`; ~~the
+  rain into basins (none in the port yet)~~ (`rain_on` raises them by their area since Session 16).
 - **Columns**: shallow columns for vehicles (`SHALLOW_FAR`), unloading 4 s outside the focus' square (the port: only past the
   2,048 cap), craters carved by bricks in worker threads; grains, prints and furrows over a column's top still clipped.
 - **The walker against static objects**: 7 cm from the oracle's (test-models' walker into the statue).
@@ -2018,6 +2018,57 @@ Ported the remaining runtime pieces of `src/engine/models/actors.ts` and `voxel-
 
 ---
 
+### Session 22 (branch `snow-matter`) — 01–02/12/2026 : Lying Snow as Matter
+
+**Asked:** port the oracle's lying snow as real voxel matter across the terrain generators (CPU and GPU), the column worker threads,
+the world's loaded columns (`stepSnow`, `snowBricks`, `mergeSnow`, `fitUp`), and the render tree (`TreeLod.setSnow`, progressive
+`snowStep`, `takeOcclusion`).
+
+**Golden first: `tools/oracle/dump_snow.mjs`** (each scene in its own Node process to isolate the oracle's palette registry; byte-identical
+across two runs, SHA-256 `D2ED9F0F41C97D28A876EC654532ABD84EB36B05C75B86BBF044DF88D1CE3201`), written to
+`crates/tp-world/tests/data/snow/snow-golden.json.gz`, verified by `crates/tp-world/tests/snow_oracle.rs`:
+- **Generators and nodes:** `dunes`, `mountains`, `test-sea` (with `snowFloor` at sea level) and `test-rules` at snow depths 0, 4, 10
+  and 20 cm — column extents (`y_min`, `height`), full columns, `snowBricks`, and brick-tree nodes at levels 0, 2 and 4. **All exact**
+  (every brick's FNV-1a 64 hash / `u<m>`, structure, and `snowBricks` set match the oracle).
+- **World steps:** `dunes-rise-edit-melt` (0 → 10 cm, brick dig, 10 → 20 cm keeping edited dirt/sand while filling air with snow,
+  20 → 0 cm melt), `test-sea-shoreline` (sea-floor cutoff + 60 cm snow triggering `fitUp` to raise column height), and `caves-snow`
+  (snow on open surface above caves, none inside). **All exact** (same `snow_depth`, `fitUp` heights, and every brick's FNV-1a 64 hash
+  at every checkpoint). Also verified `ColumnPool` async `snow_bricks` parity with sync `step_snow`, sure-bounds invariant (no node
+  classified empty holds any cell), and real-matter raycast/dig on lying snow.
+
+**Ported:**
+- **CPU generator (`crates/tp-scene/src/procedural.rs`, `scatter.rs`, `lib.rs`):** lock-free `SharedSnow` (`AtomicU64` depth/floor +
+  matter index) shared live by kept reliefs; lazy `snow_shares_fast`/`snow_shares_slow`, updated `snow_cells`, `snow_top`, `solid_at`,
+  `classify0`, `surely_with_span`, `at`, `fill`; `TerrainChunkJob::snow`, `snow_was`, `set_snow_depth`, `set_snow_floor`, `snow_bricks`.
+- **World & column threads (`crates/tp-world/src/weather.rs`, `terrain_stream.rs`, `column_pool.rs`, `column_copy.rs`, `world.rs`):**
+  `SnowStepper` (`step_snow`, 5 s bucket / 1 cm threshold, 4 columns/step, `fit_up`, `merge_snow` keeping unedited bricks out of
+  `vol.dirty`/`edited_bricks`/`written` while keeping `static_keys` current per Invariant 12, and forwarding edited bricks' air↔snow
+  changes to `written`), `ColumnPool` `Ask::SnowBricks` + `SnowMade` (thread-local kept jobs updated without cross-thread locks,
+  Invariant 13), stale-snow `take_copy` guard, and `world.rs` hooks (`set_snow_floor` from `water.sea.level` at load, `step_snow()`
+  after `step_water(dt)`). Fixed `TerrainStream::column_surface` coordinate rounding to match `terrain.ts:3195` (`(wx - col.world_origin().x) * 100.0`).
+- **Render tree & GPU parity (`crates/tp-render/src/tree_lod.rs`, `terrain_edits.rs`, `renderer.rs`; `tools/tp-bench/src/gen_parity.rs`, `gpu.rs`):**
+  `shaders/terrain_gen.wgsl` and `terrain_gen_inclusions.wgsl` already carried `R.snow`/`R.snowFloor`; wired `set_snow_floor` and
+  `set_snow` into `VoxelRenderer`, added `snow_pad` (`snow_depth * 1.45 + 4.0`) to `is_provably_empty_sky` so empty-sky bounds stay
+  strictly sure, progressive `snow_queue` refresh (at most 24 parents/batch, preserving subtrees, skipping `EditStore` bricks, passing
+  `replace` carves and detached scatter handling, letting only urgent/asked leaves preempt snow refresh), and post-queue
+  `queue_snow_occlusion` (`takeOcclusion`). Extended `tp-bench gen-parity` with `--snow` (defaulting to both 0 and 10 cm plus
+  sure-bounds verification: `sureBad=0/0` across all 6 scenes) and `tp-bench gpu` with `--snow=<cm>`. Headless GPU test
+  `the_terrain_tree_updates_lying_snow_progressively` verifies progressive draining.
+
+**Visual check (`tp-bench gpu --snow=18`):** inspected `dunes` (bare vs 18 cm snow + 0.5 m dig exposing sand beneath the snow rim,
+barrels resting/tipped on snow), `mountains` (18 cm snow partially burying grass/flowers/rocks with re-baked contact AO), and
+`test-sea` (18 cm snow cutting off cleanly at sea level, bare beach trench and seafloor). Saved 2×2 report in
+`docs/reports/2026-12-01-snow-matter.webp`.
+
+**Not the oracle's yet:** `TreeLod::set_snow` sorts `snow_queue` by `hypot3 / cell` as the oracle (`tree-lod.ts:688`), which under
+`tp-app`/`tp-bench`'s wider `detail_reach_m = 12 m` queues `k = 1` foreground parents (`d = 700..1318`) after `k >= 2` parents;
+all batches are submitted one per frame (24 parents/frame) rather than pumped multiple times per frame via `ready < 48`.
+
+**Verification Gate:** rebased on `origin/main` (`082ca1b`), machine shared (GPU 14 % / 1,768 MiB; PASS/FAIL only):
+`cargo check --workspace --all-targets` PASS (0 warnings), `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world` PASS,
+`cargo test --workspace --release` **186/186** PASS (0 failed, 0 ignored, 68 suites), `tp-bench shaders` PASS (57/57), `load` PASS,
+`collapse` PASS, `crash` PASS, `water` PASS, `gen-parity` PASS (6/6 scenes at snow 0 and 10 cm, `sureBad=0/0`),
+`gpu --scenes=caves,test-landscape --frames=16` PASS.
 ### Session 31 (branch `claude/actors-1639f0`) — 02/12/2026 : The Model Actors' Leftovers — the Audit
 
 **Asked (by the coordinating session):** port what is left of the model actors (seats and `swap`, `player`, the physics after the limp

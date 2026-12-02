@@ -7,12 +7,12 @@ use glam::{DQuat, DVec3};
 use rustc_hash::{FxHashMap, FxHashSet};
 use tp_math::IVec3;
 use tp_physics::{ObjectId, StaticColumnEntry, StaticTerrainView};
-use tp_scene::{Prefab, ReliefParts, TerrainChunkJob, TerrainSpec};
+use tp_scene::{Prefab, ReliefParts, SharedSnow, TerrainChunkJob, TerrainSpec};
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::column_pool::ColumnPool;
+use crate::column_pool::{ColumnPool, SnowMade};
 use crate::column_copy::ColumnCopy;
-use tp_voxel::{BrickKey, ColumnDirectory, NodeContent, Palette, SparseVolume, VOXEL as VOXEL_SIZE_M};
+use tp_voxel::{BRICK_CELLS, BrickKey, ColumnDirectory, NodeContent, Palette, SparseVolume, VOXEL as VOXEL_SIZE_M};
 
 pub const COL_SIDE: i32 = 64;
 pub const COL_SIZE_M: f64 = (COL_SIDE as f64) * VOXEL_SIZE_M; // 0.64 m
@@ -117,6 +117,10 @@ pub struct TerrainColumn {
     pub last_touch_tick: u64,
     /// The bricks written since the renderer took them (`TreeLod.editColumns`: its tree draws the terrain, never the columns).
     pub written: FxHashSet<BrickKey>,
+    /// The bricks actually edited (digs, blasts, imprints, manual writes — never generated snow bricks; `o.editedBricks`).
+    pub edited_bricks: FxHashSet<BrickKey>,
+    /// Rounded snow depth (cm) this column holds (`o.snow`, phase 32.4); `None` when stale (e.g. restored from a copy).
+    pub snow: Option<i32>,
     /// `(y, m)`: under voxel height `y` from the terrain's origin it is all matter `m` as generated (`ChunkJob.under`): it grows
     /// down there by uniform bricks, without its relief.
     pub under: Option<(i32, u8)>,
@@ -158,6 +162,7 @@ impl TerrainColumn {
         };
         v.dirty.extend(self.volume.dirty.iter().map(shift));
         self.written = self.written.iter().map(shift).collect();
+        self.edited_bricks = self.edited_bricks.iter().map(shift).collect();
         self.y_min_cm = base;
         self.volume = Arc::new(v);
         self.revision = self.revision.wrapping_add(1);
@@ -168,7 +173,10 @@ impl TerrainColumn {
     pub fn note_written(&mut self) {
         if let Some(v) = Arc::get_mut(&mut self.volume) {
             if !v.dirty.is_empty() {
-                self.written.extend(v.dirty.drain());
+                for k in v.dirty.drain() {
+                    self.written.insert(k);
+                    self.edited_bricks.insert(k);
+                }
             }
         }
     }
@@ -262,6 +270,10 @@ pub struct TerrainStream {
     pub static_dirty: bool,
     /// The columns loaded, written or gone since the static matter's view last took them ([`Self::take_static_changes`]).
     static_keys: FxHashSet<(i32, i32)>,
+    /// Shared live lying snow state (`ChunkJob.snow`, phase 32.4): depth (cm), floor (voxels from origin), snow material.
+    pub snow: Arc<SharedSnow>,
+    /// Deepest lying snow depth seen (`ChunkJob.snowWas`), so melting scans up to where snow reached.
+    pub snow_was: f64,
 }
 
 impl TerrainStream {
@@ -273,6 +285,10 @@ impl TerrainStream {
             let _ = job.warm_probe();
             Arc::new(job)
         });
+        let snow = job_ro.as_ref().map_or_else(
+            || Arc::new(SharedSnow::new(0.0, f64::NEG_INFINITY, palette.material_index("snow").unwrap_or(0))),
+            |j| Arc::clone(&j.snow),
+        );
         let origin = gen_cfg.as_ref().map_or(DVec3::ZERO, |c| DVec3::from_array(c.spec.origin));
         let parts = job_ro.as_ref().and_then(|j| j.relief_parts());
         Self {
@@ -305,7 +321,42 @@ impl TerrainStream {
             unloaded_count: 0,
             static_dirty: true,
             static_keys: FxHashSet::default(),
+            snow,
+            snow_was: 0.0,
         }
+    }
+
+    /// Current lying snow depth (rounded cm, `job.snow.depth`).
+    #[inline]
+    pub fn snow_depth(&self) -> i32 {
+        (self.snow.depth() + 0.5).floor() as i32
+    }
+
+    /// Current lying snow floor (voxels from terrain origin, `job.snow.floor`).
+    #[inline]
+    pub fn snow_floor(&self) -> f64 {
+        self.snow.floor()
+    }
+
+    /// Snow palette material index (`job.snow.matter`).
+    #[inline]
+    pub fn snow_matter(&self) -> u8 {
+        self.snow.matter()
+    }
+
+    /// Set lying snow depth (cm), recording previous maximum in `snow_was` and updating kept jobs.
+    pub fn set_snow_depth(&mut self, depth: i32) {
+        let prev = self.snow.depth();
+        self.snow_was = self.snow_was.max(prev);
+        self.snow.set_depth(depth as f64);
+        if let Some(ref mut j) = self.sync_job {
+            j.snow_was = j.snow_was.max(self.snow_was);
+        }
+    }
+
+    /// Set lying snow floor (voxels from terrain origin, e.g. from sea level).
+    pub fn set_snow_floor(&mut self, floor: f64) {
+        self.snow.set_floor(floor);
     }
 
     /// World XZ -> column coordinates `(cx, cz)` in the frame of a terrain whose origin is `origin`.
@@ -324,9 +375,9 @@ impl TerrainStream {
     pub fn column_surface(&self, wx: f64, wz: f64) -> Option<(f64, u8)> {
         let (cx, cz) = self.col_coords(wx, wz);
         let col = self.columns.get(&(cx, cz))?;
-        let o = self.origin;
-        let lx = (((wx - o.x) / VOXEL_SIZE_M).floor() as i32 - cx * COL_SIDE).clamp(0, COL_SIDE - 1);
-        let lz = (((wz - o.z) / VOXEL_SIZE_M).floor() as i32 - cz * COL_SIDE).clamp(0, COL_SIDE - 1);
+        let pos = col.world_origin();
+        let lx = (((wx - pos.x) * 100.0).floor() as i32).clamp(0, COL_SIDE - 1);
+        let lz = (((wz - pos.z) * 100.0).floor() as i32).clamp(0, COL_SIDE - 1);
         let v = &col.volume;
         let mut y = v.dims.y - 1;
         while y >= 0 {
@@ -337,7 +388,7 @@ impl TerrainStream {
             }
             let m = v.get(lx, y, lz);
             if m != 0 {
-                return Some((o.y + ((col.y_min_cm + y + 1) as f64) * VOXEL_SIZE_M, m));
+                return Some((pos.y + (y + 1) as f64 * VOXEL_SIZE_M, m));
             }
             y -= 1;
         }
@@ -350,7 +401,10 @@ impl TerrainStream {
         let Some(cfg) = self.gen_cfg.as_ref() else { return Vec::new() };
         let Some(rules) = cfg.spec.scatter.clone() else { return Vec::new() };
         let terrain = cfg.spec.id.clone();
-        let mut job = self.sync_job.take().unwrap_or_else(|| Self::new_job(cfg, &self.palette, &self.parts));
+        let mut job = self
+            .sync_job
+            .take()
+            .unwrap_or_else(|| Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was));
         let mut out = Vec::new();
         for s in job.instances(cx, cz, None) {
             let rule = &rules[s.rule_index];
@@ -406,10 +460,11 @@ impl TerrainStream {
     ) -> TerrainColumn {
         // (its extent as the oracle's, `ChunkJob.extent`: whole blocks of 64 around its relief, down to its caves' floor, never
         // under the terrain's floor; its relief made once for both)
+        let snow_cm = job.as_ref().map_or(0, |j| (j.snow_depth() + 0.5).floor() as i32);
         let col = match job.map(|j| (j.generate_column_whole(cx, cz), j.column_under(cx, cz).ok().flatten())) {
             Some((Ok((y_min_cm, vol)), under)) => {
-                let copy = Arc::new(ColumnCopy::of(&vol, y_min_cm, under));
-                Self::column_of(origin, cx, cz, y_min_cm, vol, under, Some(copy), tick)
+                let copy = Arc::new(ColumnCopy::of(&vol, y_min_cm, under, snow_cm));
+                Self::column_of(origin, cx, cz, y_min_cm, vol, under, Some(copy), Some(snow_cm), tick)
             }
             _ => Self::flat_column(palette, origin, cx, cz, tick),
         };
@@ -425,7 +480,7 @@ impl TerrainStream {
         craters: &[CraterRecord],
         tick: u64,
     ) -> TerrainColumn {
-        let col = Self::column_of(origin, cx, cz, copy.y_min_cm, copy.volume(), copy.under, Some(Arc::clone(copy)), tick);
+        let col = Self::column_of(origin, cx, cz, copy.y_min_cm, copy.volume(), copy.under, Some(Arc::clone(copy)), Some(copy.snow), tick);
         Self::carved(col, craters)
     }
 
@@ -438,6 +493,7 @@ impl TerrainStream {
         vol: SparseVolume,
         under: Option<(i32, u8)>,
         copy: Option<Arc<ColumnCopy>>,
+        snow: Option<i32>,
         tick: u64,
     ) -> TerrainColumn {
         TerrainColumn {
@@ -451,6 +507,8 @@ impl TerrainStream {
             revision: 1,
             last_touch_tick: tick,
             written: FxHashSet::default(),
+            edited_bricks: FxHashSet::default(),
+            snow,
             under,
             copy,
         }
@@ -489,17 +547,27 @@ impl TerrainStream {
             revision: 1,
             last_touch_tick: tick,
             written: FxHashSet::default(),
+            edited_bricks: FxHashSet::default(),
+            snow: Some(0),
             under: None,
             copy: None,
         }
     }
 
-    /// A new job of the terrain, its reliefs' shared parts given.
-    fn new_job(cfg: &TerrainGenConfig, palette: &Palette, parts: &Option<ReliefParts>) -> TerrainChunkJob {
+    /// A new job of the terrain, its reliefs' shared parts and shared live snow state given.
+    fn new_job(
+        cfg: &TerrainGenConfig,
+        palette: &Palette,
+        parts: &Option<ReliefParts>,
+        snow: &Arc<SharedSnow>,
+        snow_was: f64,
+    ) -> TerrainChunkJob {
         let mut job = TerrainChunkJob::new(cfg.spec.clone(), cfg.seed, cfg.prefabs.clone(), palette.clone());
         job.set_relief_parts(parts.clone());
         job.exclusions = cfg.exclusions.clone();
         job.carves = cfg.carves.clone();
+        job.snow = Arc::clone(snow);
+        job.snow_was = snow_was;
         job
     }
 
@@ -603,11 +671,11 @@ impl TerrainStream {
         }
     }
 
-    /// The copy of a column that left, taken (the column carries it again).
+    /// The copy of a column that left, taken if it still matches the current snow depth (the column carries it again).
     fn take_copy(&mut self, key: (i32, i32)) -> Option<Arc<ColumnCopy>> {
         let (c, _) = self.copies.remove(&key)?;
         self.copy_bytes -= c.bytes();
-        Some(c)
+        (c.snow == self.snow_depth()).then_some(c)
     }
 
     /// The copies kept and their bytes.
@@ -695,10 +763,11 @@ impl TerrainStream {
             let count = self.take_arrivals(tick);
             let (fcx, fcz, missing) = self.missing_around(focus, tick);
             let room = self.pool.as_ref().map_or(0, |p| p.room());
+            let (sd, sf, sw) = (self.snow.depth(), self.snow.floor(), self.snow_was);
             for &(_, cx, cz) in missing.iter().take(room) {
                 let copy = self.take_copy((cx, cz));
                 self.copied_count += copy.is_some() as u64;
-                self.pool.as_mut().unwrap().ask(cx, cz, &self.craters, copy);
+                self.pool.as_mut().unwrap().ask(cx, cz, &self.craters, copy, sd, sf, sw);
             }
             if count > 0 {
                 self.evict_if_over_cap(fcx, fcz);
@@ -723,10 +792,11 @@ impl TerrainStream {
         #[cfg(not(target_arch = "wasm32"))]
         if self.pool.is_some() {
             let mut count = self.take_arrivals(tick);
+            let (sd, sf, sw) = (self.snow.depth(), self.snow.floor(), self.snow_was);
             for &(_, cx, cz) in &missing {
                 let copy = self.take_copy((cx, cz));
                 self.copied_count += copy.is_some() as u64;
-                self.pool.as_mut().unwrap().ask(cx, cz, &self.craters, copy);
+                self.pool.as_mut().unwrap().ask(cx, cz, &self.craters, copy, sd, sf, sw);
             }
             while let Some(m) = self.pool.as_mut().and_then(|p| p.wait()) {
                 if let Some(col) = m.column {
@@ -753,6 +823,8 @@ impl TerrainStream {
         let palette_ref = &*self.palette;
         let craters_ref = &self.craters;
         let parts = &self.parts;
+        let snow_ref = &self.snow;
+        let snow_was = self.snow_was;
         let origin = self.origin;
         let make = |job: &mut Option<TerrainChunkJob>, (cx, cz, copy): &(i32, i32, Option<Arc<ColumnCopy>>)| match copy {
             Some(c) => Self::column_from_copy(c, origin, *cx, *cz, craters_ref, tick),
@@ -761,11 +833,16 @@ impl TerrainStream {
         #[cfg(not(target_arch = "wasm32"))]
         let built: Vec<TerrainColumn> = {
             use rayon::prelude::*;
-            asks.par_iter().map_init(|| gen_cfg.map(|c| Self::new_job(c, palette_ref, parts)), make).collect()
+            asks.par_iter()
+                .map_init(|| gen_cfg.map(|c| Self::new_job(c, palette_ref, parts, snow_ref, snow_was)), make)
+                .collect()
         };
         #[cfg(target_arch = "wasm32")]
         let built: Vec<TerrainColumn> = {
-            let mut job = self.sync_job.take().or_else(|| gen_cfg.map(|c| Self::new_job(c, palette_ref, parts)));
+            let mut job = self
+                .sync_job
+                .take()
+                .or_else(|| gen_cfg.map(|c| Self::new_job(c, palette_ref, parts, snow_ref, snow_was)));
             let built = asks.iter().map(|a| make(&mut job, a)).collect();
             self.sync_job = job;
             built
@@ -786,7 +863,7 @@ impl TerrainStream {
             let mut job = self
                 .sync_job
                 .take()
-                .or_else(|| self.gen_cfg.as_ref().map(|c| Self::new_job(c, &self.palette, &self.parts)));
+                .or_else(|| self.gen_cfg.as_ref().map(|c| Self::new_job(c, &self.palette, &self.parts, &self.snow, self.snow_was)));
             let col = match self.take_copy(key) {
                 Some(c) => {
                     self.copied_count += 1;
@@ -985,6 +1062,8 @@ impl TerrainStream {
                     revision: 1,
                     last_touch_tick: tick,
                     written: FxHashSet::default(),
+                    edited_bricks: FxHashSet::default(),
+                    snow: None,
                     under: None,
                     copy: None,
                 };
@@ -1002,7 +1081,7 @@ impl TerrainStream {
             .map(|(k, _, _)| self.columns.get(k).map_or((0, 0, None), |c| (c.y_min_cm, c.y_min_cm + c.volume.dims.y, c.under)))
             .collect();
         let Some(cfg) = self.gen_cfg.as_ref() else { return out };
-        let new_job = || Self::new_job(cfg, &self.palette, &self.parts);
+        let new_job = || Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was);
         let mut kept = self.sync_job.take();
         let parts: Vec<(Option<SparseVolume>, Option<SparseVolume>)> = if plans.len() <= 4 || cfg!(target_arch = "wasm32") {
             let job = kept.get_or_insert_with(new_job);
@@ -1073,7 +1152,10 @@ impl TerrainStream {
         if plans.is_empty() {
             return grown;
         }
-        let mut job = self.sync_job.take().unwrap_or_else(|| Self::new_job(cfg, &self.palette, &self.parts));
+        let mut job = self.sync_job.take().unwrap_or_else(|| {
+            Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was)
+        });
+        job.snow_was = job.snow_was.max(self.snow_was);
         for (key, y_base, hi2) in plans {
             let (cx, cz) = key;
             let old_top = match self.columns.get(&key) {
@@ -1107,6 +1189,8 @@ impl TerrainStream {
                     revision: 1,
                     last_touch_tick: tick,
                     written: FxHashSet::default(),
+                    edited_bricks: FxHashSet::default(),
+                    snow: None,
                     under: None,
                     copy: None,
                 };
@@ -1125,6 +1209,95 @@ impl TerrainStream {
         }
         self.sync_job = Some(job);
         grown
+    }
+
+    /// Compute the surface bricks of column `(cx, cz)` at the current snow state (`ChunkJob.snowBricks`).
+    pub fn snow_bricks(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        y_base: i32,
+        height: i32,
+    ) -> Vec<(BrickKey, Box<[u8; BRICK_CELLS]>)> {
+        let Some(cfg) = self.gen_cfg.as_ref() else {
+            return Vec::new();
+        };
+        let mut job = self.sync_job.take().unwrap_or_else(|| {
+            Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was)
+        });
+        job.snow_was = job.snow_was.max(self.snow_was);
+        let res = job.snow_bricks(cx, cz, y_base, height).unwrap_or_default();
+        self.sync_job = Some(job);
+        res
+    }
+
+    /// Dispatch a `snow_bricks` job to the column worker pool (`ChunkPool.snowBricks`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn ask_snow_bricks(&mut self, cx: i32, cz: i32, y_base: i32, height: i32) -> bool {
+        let (sd, sf, sw) = (self.snow.depth(), self.snow.floor(), self.snow_was);
+        self.pool
+            .as_mut()
+            .is_some_and(|p| p.ask_snow_bricks(cx, cz, y_base, height, sd, sf, sw))
+    }
+
+    /// Harvest one completed async `snow_bricks` job from the column worker pool.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_snow_bricks(&mut self) -> Option<SnowMade> {
+        self.pool.as_mut().and_then(|p| p.take_snow())
+    }
+
+    /// Merge generated snow bricks into column `key` (`voxel-world.ts:mergeSnow`):
+    /// - Non-edited bricks update cells where air/terrain and snow differ, staying unedited (never pushed to `EditStore`).
+    /// - Edited bricks keep their edited matter, update only air <-> snow cells, stay edited, and notify `written`.
+    /// Always marks `static_keys` so `StaticMatter` sees the updated snow (Invariant 12).
+    pub fn merge_snow(
+        &mut self,
+        key: (i32, i32),
+        bricks: &[(BrickKey, Box<[u8; BRICK_CELLS]>)],
+    ) -> usize {
+        let snow_matter = self.snow.matter();
+        let Some(col) = self.columns.get_mut(&key) else {
+            return 0;
+        };
+        let mut updates: Vec<(BrickKey, Box<[u8; BRICK_CELLS]>, bool)> = Vec::new();
+        for (bk, cells) in bricks {
+            let was = col.volume.brick_data(*bk);
+            let edited = col.edited_bricks.contains(bk);
+            let mut out: Option<Box<[u8; BRICK_CELLS]>> = None;
+            for i in 0..BRICK_CELLS {
+                let a = was[i];
+                let b = cells[i];
+                let take = if edited {
+                    (a == 0 && b == snow_matter) || (a == snow_matter && b == 0)
+                } else {
+                    a == snow_matter || b == snow_matter
+                };
+                if a != b && take {
+                    out.get_or_insert_with(|| was.clone())[i] = b;
+                }
+            }
+            if let Some(new_cells) = out {
+                updates.push((*bk, new_cells, edited));
+            }
+        }
+        if updates.is_empty() {
+            return 0;
+        }
+        let count = updates.len();
+        let vol = Arc::make_mut(&mut col.volume);
+        for (bk, new_cells, edited) in updates {
+            vol.replace_brick_cells(bk, new_cells, None);
+            // Keep generated snow writes out of `vol.dirty` and `col.edited_bricks`!
+            // Edited bricks stay edited and forward to `col.written` so `EditStore` gets snow in their air.
+            vol.dirty.remove(&bk);
+            if edited {
+                col.written.insert(bk);
+            }
+        }
+        col.revision = col.revision.wrapping_add(1);
+        self.dirty_columns.insert(key);
+        self.static_keys.insert(key);
+        count
     }
 
     /// Column `key` was written: its volume's new bricks noted for the renderer, the column for the rules.

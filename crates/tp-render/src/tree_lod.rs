@@ -82,7 +82,7 @@ struct TreeWalk {
     join2: f64,
     buried_f: f64,
     stack: Vec<(usize, u32, u8, i32, i32, i32)>,
-    wants: Vec<(f64, usize, u32, u8, i32, i32, i32)>,
+    wants: Vec<(f64, usize, u32, u8, i32, i32, i32, bool)>,
 }
 
 /// Priority score matching `tree-lod.ts:wantKey` and `shaders/select.wgsl`.
@@ -199,6 +199,14 @@ pub struct TerrainRuntime {
     ray_asked: FxHashMap<usize, Instant>,
     /// The scattered objects being taken out of the tree (`unstamp.rs`).
     pub(crate) unstamping: Vec<crate::unstamp::Unstamping>,
+    /// Current lying snow depth (cm) reflected by the terrain render tree (`TreeLod.snowDepth`).
+    pub snow_depth: i32,
+    /// Surface parents waiting for progressive snow refresh, sorted furthest-first so `pop()` gets nearest-first.
+    pub(crate) snow_queue: Vec<(usize, u32, u8, [i32; 3], f64)>,
+    /// Fine (`k <= 1`) nodes rewritten by snow, awaiting a contact-AO pass once the snow queue empties (`TreeLod.snowFine`).
+    pub(crate) snow_fine: Vec<usize>,
+    /// Last eye position in terrain voxels (`TreeLod.eyeNow`), used if `set_snow` is called without an eye.
+    eye_v_now: [f64; 3],
 }
 
 impl TerrainRuntime {
@@ -264,6 +272,10 @@ impl TerrainRuntime {
             node_coords: FxHashMap::default(),
             ray_asked: FxHashMap::default(),
             unstamping: Vec::new(),
+            snow_depth: 0,
+            snow_queue: Vec::new(),
+            snow_fine: Vec::new(),
+            eye_v_now: [0.0; 3],
         })
     }
 
@@ -292,7 +304,7 @@ impl TerrainRuntime {
     /// hold solid matter. Prevents conservative relief padding (`undulation + mounds`) from
     /// subdividing tens of thousands of empty sky bricks and flooding `treeAsked`.
     fn is_provably_empty_sky(&self, k: u8, bx: i32, by: i32, bz: i32) -> bool {
-        if k > 7 || self.gpu_gen.has_inclusions() || self.job.snow.is_some() {
+        if k > 7 || self.gpu_gen.has_inclusions() {
             return false;
         }
         let s = (1u32 << k) as f64;
@@ -315,7 +327,13 @@ impl TerrainRuntime {
             return true;
         }
         let extra_tall = self.far_bands_tall[k as usize];
-        let margin = (h_max - h_min) * 0.5 + 2.0 * s + 24.0 + extra_tall;
+        let snow_depth = self.job.snow_depth();
+        let snow_pad = if snow_depth > 0.0 {
+            snow_depth * 1.45 + 4.0
+        } else {
+            0.0
+        };
+        let margin = (h_max - h_min) * 0.5 + 2.0 * s + 24.0 + extra_tall + snow_pad;
         lo_y > h_max + margin
     }
 
@@ -752,6 +770,10 @@ enum PendingTerrainGen {
         parents: Vec<(usize, u32, u8, i32, i32, i32)>,
         inst_empty: Vec<bool>,
     },
+    SnowRefresh {
+        parents: Vec<(usize, u32, u8, i32, i32, i32)>,
+        inst_empty: Vec<bool>,
+    },
 }
 
 /// Shared `BrickTree` manager + GPU node/mask/root buffers for terrain and objects.
@@ -779,9 +801,9 @@ pub struct RenderTreeLod {
     /// The walk of the tree under way (`tree-lod.ts:step`): resumed every frame for `walk_ms` at most, from the eye where it began;
     /// at its end its wants sorted into `want_queue`, which the generator's batches take from until the next walk ends.
     walk: Option<TreeWalk>,
-    /// The leaves that wanted children at the last walk's end, the best first (key, id, stamp, level, brick), `want_next` the next
-    /// to send; one freed, split or closed meanwhile is passed over.
-    want_queue: Vec<(f64, usize, u32, u8, i32, i32, i32)>,
+    /// The leaves that wanted children at the last walk's end, the best first (key, id, stamp, level, brick, urgent), `want_next`
+    /// the next to send; one freed, split or closed meanwhile is passed over.
+    want_queue: Vec<(f64, usize, u32, u8, i32, i32, i32, bool)>,
     want_next: usize,
     /// The walk's time a frame (ms, the oracle's `step(ms = 3)`): walked whole every frame, a forest's tree of a million nodes took
     /// 30 ms of every frame on its own.
@@ -1153,6 +1175,157 @@ impl RenderTreeLod {
         base_detail * (1.0 + (self.pressure - 1.0).max(0.0))
     }
 
+    /// Set the snow floor elevation in terrain voxels (`sea.level` in terrain frame; `-inf` = no floor).
+    pub fn set_snow_floor(&mut self, floor_voxels: f64) {
+        if let Some(ref mut rt) = self.terrain {
+            rt.job.set_snow_floor(floor_voxels);
+            rt.gpu_gen
+                .set_snow(rt.job.snow_depth() as f32, floor_voxels as f32);
+        }
+    }
+
+    /// Current lying snow depth (cm) reflected in the terrain render tree.
+    pub fn snow_depth(&self) -> i32 {
+        self.terrain.as_ref().map_or(0, |rt| rt.snow_depth)
+    }
+
+    /// Number of surface parent nodes still queued for progressive snow refresh.
+    pub fn snow_queue_len(&self) -> usize {
+        self.terrain.as_ref().map_or(0, |rt| rt.snow_queue.len())
+    }
+
+    /// Update lying snow depth (cm) on the terrain generators and queue affected resident surface
+    /// parents for progressive refresh (`tree-lod.ts:650-696`), nearest to the eye first.
+    pub fn set_snow(&mut self, depth: i32, eye_m: Option<[f64; 3]>) {
+        let Some(ref mut rt) = self.terrain else {
+            return;
+        };
+        if depth == rt.snow_depth {
+            return;
+        }
+        let was = rt.snow_depth;
+        rt.snow_depth = depth;
+        rt.job.set_snow_depth(depth as f64);
+        rt.gpu_gen
+            .set_snow(depth as f32, rt.job.snow_floor() as f32);
+        rt.snow_queue.clear();
+
+        let eye_v = match eye_m {
+            Some(em) => [
+                (em[0] - rt.origin[0]) * 100.0,
+                (em[1] - rt.origin[1]) * 100.0,
+                (em[2] - rt.origin[2]) * 100.0,
+            ],
+            None => rt.eye_v_now,
+        };
+        let most = (depth.max(was) as f64) * 1.45 + 2.0;
+
+        let mut stack: Vec<(usize, i32, i32, i32)> = Vec::new();
+        for (sl, &root_id) in self.store.roots.iter().enumerate() {
+            if root_id > 0 {
+                if let Some([bx, by, bz]) = rt.slot_coords[sl] {
+                    stack.push((root_id as usize, bx, by, bz));
+                }
+            }
+        }
+        let depth_f = depth as f64;
+        let was_f = was as f64;
+        while let Some((id, bx, by, bz)) = stack.pop() {
+            let k = self.store.level[id];
+            let first = self.store.child[id];
+            if first <= 0 || k < 1 {
+                continue;
+            }
+            let ku = k as u8;
+            let first = first as usize;
+            let size = (16i64 << ku) as f64;
+            if let Some(h) = rt.job.pristine_height(
+                rt.origin[0] + (bx as f64 + 0.5) * size * 0.01,
+                rt.origin[2] + (bz as f64 + 0.5) * size * 0.01,
+            ) {
+                let v = (h - rt.origin[1]) * 100.0;
+                let margin = size * 1.2 + most;
+                if (by + 1) as f64 * size < v - margin || by as f64 * size > v + margin {
+                    continue;
+                }
+            }
+            let cell = (1i64 << (ku - 1)) as f64;
+            if (depth > 0) != (was > 0)
+                || (depth_f * 2.9 / cell).floor() != (was_f * 2.9 / cell).floor()
+                || (depth_f * 1.1 / cell).floor() != (was_f * 1.1 / cell).floor()
+            {
+                let mut surface = false;
+                for o in 0..8usize {
+                    if self.store.open[first + o] < 2 {
+                        surface = true;
+                        break;
+                    }
+                }
+                if surface {
+                    let dx = (bx as f64 * size - eye_v[0])
+                        .max(eye_v[0] - (bx + 1) as f64 * size)
+                        .max(0.0);
+                    let dy = (by as f64 * size - eye_v[1])
+                        .max(eye_v[1] - (by + 1) as f64 * size)
+                        .max(0.0);
+                    let dz = (bz as f64 * size - eye_v[2])
+                        .max(eye_v[2] - (bz + 1) as f64 * size)
+                        .max(0.0);
+                    let d = tp_math::hypot3(dx, dy, dz) / cell;
+                    rt.snow_queue
+                        .push((id, self.store.stamp[id], ku, [bx, by, bz], d));
+                }
+            }
+            for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                let cid = first + o;
+                if self.store.child[cid] > 0 {
+                    stack.push((cid, 2 * bx + ox, 2 * by + oy, 2 * bz + oz));
+                }
+            }
+        }
+        // Furthest first so `pop()` gets the nearest parent first (`tree-lod.ts:694`).
+        rt.snow_queue.sort_by(|a, b| b.4.total_cmp(&a.4));
+    }
+
+    /// Re-queue contact AO for fine (`k <= 1`) nodes rewritten by snow once the entire snow queue
+    /// and any in-flight snow refresh batch have finished (`tree-lod.ts:takeOcclusion`, `planner.ts:2941`).
+    pub fn queue_snow_occlusion(&mut self) -> usize {
+        if matches!(self.pending_gen, Some(PendingTerrainGen::SnowRefresh { .. })) {
+            return 0;
+        }
+        let Some(ref mut rt) = self.terrain else {
+            return 0;
+        };
+        if rt.snow_fine.is_empty() || !rt.snow_queue.is_empty() {
+            return 0;
+        }
+        let list = std::mem::take(&mut rt.snow_fine);
+        let corner = rt.corner.unwrap_or([0; 3]);
+        let root_size = rt.root_size_voxels();
+        let mut queued = 0usize;
+        for id in list {
+            let Some(&row) = self.tree_rows.get(&id) else {
+                continue;
+            };
+            let Some(&(k, bx, by, bz)) = rt.node_coords.get(&id) else {
+                continue;
+            };
+            let side = 16i32 << k;
+            self.ao_jobs.push(BrickGpuJob {
+                row,
+                level: k as i32,
+                origin: [
+                    bx * side - corner[0] * root_size,
+                    by * side - corner[1] * root_size,
+                    bz * side - corner[2] * root_size,
+                ],
+                node_id: id,
+            });
+            queued += 1;
+        }
+        queued
+    }
+
     /// Effective pruning hysteresis (`0.60` nominal, tightened up to `0.92` under atlas pressure).
     #[inline]
     pub fn effective_merge(&self) -> f64 {
@@ -1247,6 +1420,17 @@ impl RenderTreeLod {
                     integrated += 8;
                 }
             }
+            PendingTerrainGen::SnowRefresh { parents, inst_empty } => {
+                integrated += apply_snow_refresh(
+                    &mut self.store,
+                    &mut self.pending_normals,
+                    &self.edits,
+                    rt,
+                    &parents,
+                    &inst_empty,
+                    &out,
+                );
+            }
         }
         for (id, k, b) in arrivals {
             self.arrived_edited(id, k, b);
@@ -1301,6 +1485,7 @@ impl RenderTreeLod {
             (eye_m[1] - rt.origin[1]) * 100.0,
             (eye_m[2] - rt.origin[2]) * 100.0,
         ];
+        rt.eye_v_now = eye_v;
 
         // Determine if eye is above or below terrain surface (`outside`).
         let surf_v = rt
@@ -1585,6 +1770,7 @@ impl RenderTreeLod {
             // so leaves within `detail_reach` behind the camera never get `apparent = cell / 1e-3`
             // (128M score) and starve visible coarse trees ahead of the eye!
             let apparent = cell / d / f;
+            let urgent = warm_up_mode || asked_recently;
             let mut key = want_key(
                 apparent,
                 d,
@@ -1601,7 +1787,7 @@ impl RenderTreeLod {
                     key += 5e5;
                 }
             }
-            walk.wants.push((key, id, stamp, k, bx, by, bz));
+            walk.wants.push((key, id, stamp, k, bx, by, bz, urgent));
         }
         self.step_parts.walk = t_part.elapsed().as_secs_f64() * 1000.0;
         if walk.stack.is_empty() {
@@ -1622,10 +1808,15 @@ impl RenderTreeLod {
         let max_parents = (leaf_budget / 8).max(1).min(room_parents);
         let mut wants: Vec<(f64, usize, u8, i32, i32, i32)> = Vec::new();
         let want_from = self.want_next;
+        let snow_waiting = !warm_up_mode && !rt.snow_queue.is_empty();
         if leaf_budget >= 8 && max_parents >= 1 && (warm_up_mode || self.pending_gen.is_none()) {
-            // (the queue's next still wanting children: not freed, split or closed since the walk saw them)
+            // (the queue's next still wanting children: not freed, split or closed since the walk saw them;
+            //  when snow refresh is queued, only urgent/asked leaves preempt progressive snow updates)
             while self.want_next < self.want_queue.len() && wants.len() < max_parents {
-                let (key, id, stamp, k, bx, by, bz) = self.want_queue[self.want_next];
+                let (key, id, stamp, k, bx, by, bz, urgent) = self.want_queue[self.want_next];
+                if snow_waiting && !urgent {
+                    break;
+                }
                 self.want_next += 1;
                 if self.store.stamp[id] == stamp && self.store.child[id] == 0 && self.store.open[id] != 0 {
                     wants.push((key, id, k, bx, by, bz));
@@ -1726,6 +1917,88 @@ impl RenderTreeLod {
                     inst_empty,
                 });
                 self.step_parts.submit = t_submit.elapsed().as_secs_f64() * 1000.0;
+            }
+        }
+
+        // 5. Progressive snow refresh (`tree-lod.ts:snowStep`): at most 24 parents per batch once
+        //    normal root/leaf generation is idle, nearest to the eye first.
+        let max_snow_parents = 24usize.min(room_parents);
+        if !rt.snow_queue.is_empty()
+            && max_snow_parents >= 1
+            && (warm_up_mode || self.pending_gen.is_none())
+        {
+            let mut chosen: Vec<(usize, u32, u8, i32, i32, i32)> =
+                Vec::with_capacity(max_snow_parents);
+            while chosen.len() < max_snow_parents {
+                let Some((pid, stamp, k, [bx, by, bz], _)) = rt.snow_queue.pop() else {
+                    break;
+                };
+                if pid >= self.store.stamp.len()
+                    || self.store.stamp[pid] != stamp
+                    || self.store.level[pid] != k as i32
+                    || self.store.child[pid] <= 0
+                {
+                    continue;
+                }
+                chosen.push((pid, stamp, k, bx, by, bz));
+            }
+            if !chosen.is_empty() {
+                let mut coords: Vec<[i32; 4]> = Vec::with_capacity(chosen.len() * 8);
+                let mut node_keys: Vec<(u8, i32, i32, i32)> = Vec::with_capacity(chosen.len() * 8);
+                for &(_, _, k, bx, by, bz) in &chosen {
+                    let ck = k - 1;
+                    for &[ox, oy, oz] in &OCT {
+                        let cbx = 2 * bx + ox;
+                        let cby = 2 * by + oy;
+                        let cbz = 2 * bz + oz;
+                        coords.push([ck as i32, cbx, cby, cbz]);
+                        node_keys.push((ck, cbx, cby, cbz));
+                    }
+                }
+                let Some(insts) = rt.instances_for_batch(ctx, &node_keys, warm_up_mode || !self.detach_scatter) else {
+                    for &(pid, stamp, k, bx, by, bz) in chosen.iter().rev() {
+                        rt.snow_queue.push((pid, stamp, k, [bx, by, bz], 0.0));
+                    }
+                    return Ok(generated);
+                };
+                let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
+                let inst_empty: Vec<bool> = insts.iter().map(Vec::is_empty).collect();
+                let carves = rt.node_carves(&node_keys);
+                let carve_refs = carve_refs(&carves);
+                if warm_up_mode {
+                    let out = rt.gpu_gen.generate_nodes(
+                        ctx,
+                        &coords,
+                        Some(&inst_refs),
+                        carve_refs.as_deref(),
+                        rt.outside,
+                        None,
+                    )?;
+                    generated += apply_snow_refresh(
+                        &mut self.store,
+                        &mut self.pending_normals,
+                        &self.edits,
+                        rt,
+                        &chosen,
+                        &inst_empty,
+                        &out,
+                    );
+                } else {
+                    rt.gpu_gen.submit_nodes(
+                        ctx,
+                        &coords,
+                        Some(&inst_refs),
+                        carve_refs.as_deref(),
+                        rt.outside,
+                        None,
+                    )?;
+                    self.trace.batches += 1;
+                    self.trace.parents_sent += chosen.len() as u64;
+                    self.pending_gen = Some(PendingTerrainGen::SnowRefresh {
+                        parents: chosen,
+                        inst_empty,
+                    });
+                }
             }
         }
 
@@ -1850,6 +2123,7 @@ impl RenderTreeLod {
                 }
             } else if let Some(row) = self.tree_rows.remove(&id) {
                 atlas.release_row(row);
+                self.surface_rows.remove(&row);
                 self.pending_normals.remove(&id);
             }
         }
@@ -2209,6 +2483,7 @@ fn apply_generated_node(
         store.kind[id] = m;
         store.bricks.remove(&id);
         store.normals.remove(&id);
+        store.known.remove(&id);
         pending_normals.remove(&id);
     }
     store.modified.insert(id);
@@ -2216,6 +2491,62 @@ fn apply_generated_node(
     if !is_root {
         store.arrived.insert(id);
     }
+}
+
+/// Apply an in-place snow refresh batch (`tree-lod.ts:852-880`): rewrites each parent's 8 children
+/// without dropping their subtrees, skips edited bricks, and records `k <= 1` nodes for a final
+/// contact-AO pass once the whole snow queue completes.
+fn apply_snow_refresh(
+    store: &mut BrickTree,
+    pending_normals: &mut FxHashMap<usize, Vec<u8>>,
+    edits: &crate::terrain_edits::EditStore,
+    rt: &mut TerrainRuntime,
+    parents: &[(usize, u32, u8, i32, i32, i32)],
+    inst_empty: &[bool],
+    out: &crate::terrain_gen::GpuGeneratedNodes,
+) -> usize {
+    let mut integrated = 0usize;
+    let has_edits = !edits.is_empty();
+    for (p_idx, &(pid, p_stamp, k, bx, by, bz)) in parents.iter().enumerate() {
+        if pid >= store.stamp.len()
+            || store.stamp[pid] != p_stamp
+            || store.child[pid] <= 0
+        {
+            continue;
+        }
+        let first = store.child[pid] as usize;
+        let ck = k - 1;
+        if k <= 2 {
+            for o in 0..8usize {
+                rt.snow_fine.push(first + o);
+            }
+        }
+        for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+            let cid = first + o;
+            let cbx = 2 * bx + ox;
+            let cby = 2 * by + oy;
+            let cbz = 2 * bz + oz;
+            if edits.has(ck, [cbx, cby, cbz]) {
+                continue;
+            }
+            let kept_child = store.child[cid];
+            apply_generated_node(store, pending_normals, cid, p_idx * 8 + o, out, false);
+            store.child[cid] = kept_child;
+            if store.open[cid] == 1
+                && store.kind[cid] == 0
+                && inst_empty[p_idx * 8 + o]
+                && rt.is_provably_empty_sky(ck, cbx, cby, cbz)
+            {
+                store.open[cid] = 0;
+            }
+            if store.open[cid] >= 2 && has_edits && edits.has_within_one(ck, [cbx, cby, cbz]) {
+                store.open[cid] = 1;
+            }
+        }
+        store.dirty.insert(pid);
+        integrated += 8;
+    }
+    integrated
 }
 
 fn drop_subtree_coords(
