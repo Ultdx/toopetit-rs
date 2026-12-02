@@ -10,7 +10,7 @@ use std::sync::{Arc, RwLock};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tp_math::{IVec3, hypot2, hypot3};
+use tp_math::{IVec3, hypot2, hypot3, js_cos, js_sin};
 use tp_voxel::{BRICK_CELLS, GeneratorView, Palette, VoxelGenerator};
 
 use crate::curves::{sample_curve, transport_frames, validate_curve};
@@ -926,7 +926,7 @@ pub fn validate_geometry(
                     let poly = sample_curve(cv)?;
                     let n = poly.points.len() / 3;
                     let limit = if poly.closed { n + 1 } else { n - 1 };
-                    let cos_lim = MAX_TURN_DEG.to_radians().cos();
+                    let cos_lim = js_cos(MAX_TURN_DEG.to_radians());
                     for i in 1..limit {
                         let a = i - 1;
                         let b = i % n;
@@ -1852,7 +1852,7 @@ fn local_dist(n: &Node, x: f64, y: f64, z: f64) -> f64 {
                 return d;
             }
             let h1 = -z;
-            let h2 = -(x * turn.sin() - z * turn.cos());
+            let h2 = -(x * js_sin(*turn) - z * js_cos(*turn));
             d.max(if *turn <= std::f64::consts::PI {
                 h1.max(h2)
             } else {
@@ -4184,8 +4184,8 @@ impl<'a> BuildCtx<'a> {
                 let mut children = Vec::with_capacity(cnt);
                 for i in 0..cnt {
                     let a = (i as f64 * step).to_radians();
-                    let co = a.cos();
-                    let si = a.sin();
+                    let co = js_cos(a);
+                    let si = js_sin(a);
                     children.push(wrap_node(
                         Arc::clone(&c),
                         [0.0; 3],
@@ -4363,7 +4363,7 @@ impl<'a> BuildCtx<'a> {
                 let d = obj.get("direction").and_then(as_vec3).unwrap_or([0.0, 1.0, 0.0]);
                 let l = hypot3(d[0], d[1], d[2]);
                 let dir = [d[0] / l, d[1] / l, d[2] / l];
-                let cos = obj.get("angle").and_then(Value::as_f64).unwrap_or(45.0).to_radians().cos();
+                let cos = js_cos(obj.get("angle").and_then(Value::as_f64).unwrap_or(45.0).to_radians());
                 let depth = obj.get("depth").and_then(Value::as_f64).unwrap_or(2.0);
                 let (lo, hi) = (child.lo, child.hi);
                 kids_for_bounds.push(Arc::clone(&child));

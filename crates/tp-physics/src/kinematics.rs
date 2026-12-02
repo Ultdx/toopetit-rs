@@ -6,6 +6,7 @@
 use glam::{DQuat, DVec3};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
+use tp_math::{js_cos, js_sin};
 
 use rapier3d::prelude::{ImpulseJointHandle, RigidBodyHandle};
 
@@ -49,6 +50,14 @@ impl TransformPose {
     }
 }
 
+/// Axis-angle quaternion using V8-exact `js_sin`/`js_cos` (assuming unit `axis`).
+#[inline]
+fn axis_angle_js(axis: DVec3, angle: f64) -> DQuat {
+    let half = angle * 0.5;
+    let s = js_sin(half);
+    DQuat::from_xyzw(axis.x * s, axis.y * s, axis.z * s, js_cos(half))
+}
+
 /// Transform for a single joint displacement `v` (metres if `slide`, radians if revolute).
 #[inline]
 pub fn move_of(slide: bool, pivot: DVec3, axis: DVec3, v: f64) -> TransformPose {
@@ -62,7 +71,7 @@ pub fn move_of(slide: bool, pivot: DVec3, axis: DVec3, v: f64) -> TransformPose 
             q: DQuat::IDENTITY,
         }
     } else {
-        let q = DQuat::from_axis_angle(n, v);
+        let q = axis_angle_js(n, v);
         TransformPose { p: pivot - q * pivot, q }
     }
 }
@@ -70,9 +79,9 @@ pub fn move_of(slide: bool, pivot: DVec3, axis: DVec3, v: f64) -> TransformPose 
 /// Convert intrinsic XYZ Euler angles (degrees) into a quaternion matching `anglesQ`.
 #[inline]
 pub fn angles_quat(deg_xyz: [f64; 3]) -> DQuat {
-    let qx = DQuat::from_axis_angle(DVec3::X, deg_xyz[0] * DEG);
-    let qy = DQuat::from_axis_angle(DVec3::Y, deg_xyz[1] * DEG);
-    let qz = DQuat::from_axis_angle(DVec3::Z, deg_xyz[2] * DEG);
+    let qx = axis_angle_js(DVec3::X, deg_xyz[0] * DEG);
+    let qy = axis_angle_js(DVec3::Y, deg_xyz[1] * DEG);
+    let qz = axis_angle_js(DVec3::Z, deg_xyz[2] * DEG);
     (qz * (qy * qx)).normalize()
 }
 
@@ -246,7 +255,7 @@ pub fn clamp_aim(spec: &JointSpec, q: DQuat) -> DQuat {
                 }
             }
         }
-        return DQuat::from_axis_angle(axis, angle);
+        return axis_angle_js(axis, angle);
     }
     let Some(ref st) = spec.stops_deg else {
         return n;
@@ -256,8 +265,8 @@ pub fn clamp_aim(spec: &JointSpec, q: DQuat) -> DQuat {
     }
     let mut v = [n.x, n.y, n.z];
     for a in 0..3 {
-        let lo = (st[2 * a] * DEG * 0.5).sin();
-        let hi = (st[2 * a + 1] * DEG * 0.5).sin();
+        let lo = js_sin(st[2 * a] * DEG * 0.5);
+        let hi = js_sin(st[2 * a + 1] * DEG * 0.5);
         v[a] = v[a].clamp(lo, hi);
     }
     let norm2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];

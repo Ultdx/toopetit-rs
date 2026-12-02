@@ -4,7 +4,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
-use tp_math::{hypot2, hypot3};
+use tp_math::{hypot2, hypot3, js_cos, js_sin};
 
 use crate::tufts::{DrawnTile, TileCanvas, tile_rand};
 
@@ -210,10 +210,10 @@ pub fn draw_frond(s: &FrondShape, size: usize, seed: i32) -> DrawnTile {
         let ax = fx;
         let ay = n - 1.0;
 
-        let mut bx = ax + a.sin() * len * 0.5;
-        let mut by = ay - a.cos() * len * 0.5;
-        let mut ex = ax + (a + bend).sin() * len;
-        let mut ey = ay - (a + bend).cos() * len * (1.0 - 0.25 * bend.abs());
+        let mut bx = ax + js_sin(a) * len * 0.5;
+        let mut by = ay - js_cos(a) * len * 0.5;
+        let mut ex = ax + js_sin(a + bend) * len;
+        let mut ey = ay - js_cos(a + bend) * len * (1.0 - 0.25 * bend.abs());
         let lo = bx.min(ex);
         let hi = bx.max(ex);
         let top = by.min(ey);
@@ -266,8 +266,8 @@ pub fn draw_frond(s: &FrondShape, size: usize, seed: i32) -> DrawnTile {
                 let cg = (s.color[1] + (tip[1] - s.color[1]) * t) * shade;
                 let cb = (s.color[2] + (tip[2] - s.color[2]) * t) * shade;
                 let q = (side as f64) * angle * (0.85 + 0.3 * tile_rand(seed, b * 64 + i, side + 20));
-                let lx = tx * q.cos() - ty * q.sin();
-                let ly = tx * q.sin() + ty * q.cos();
+                let lx = tx * js_cos(q) - ty * js_sin(q);
+                let ly = tx * js_sin(q) + ty * js_cos(q);
                 canvas.ellipse(x, y, lx, ly, ll, (ll * leaf_wide * 0.5).max(0.5), cr, cg, cb);
             }
         }

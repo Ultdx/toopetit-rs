@@ -4,6 +4,7 @@
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
+use tp_math::{js_cos, js_sin};
 use tp_voxel::{FlawSettings, Palette, ScalarOrRange};
 
 use crate::error::SceneError;
@@ -15,12 +16,12 @@ const MOST_SHADES: usize = 8;
 
 #[inline]
 fn cos_dir(i: usize) -> f64 {
-    ((i as f64) * std::f64::consts::PI / H as f64).cos()
+    js_cos((i as f64) * std::f64::consts::PI / H as f64)
 }
 
 #[inline]
 fn sin_dir(i: usize) -> f64 {
-    ((i as f64) * std::f64::consts::PI / H as f64).sin()
+    js_sin((i as f64) * std::f64::consts::PI / H as f64)
 }
 
 #[inline]
@@ -1856,8 +1857,8 @@ fn draw_crack(t: &TileRule, f: &CompiledFlaws, e: &ElemInfo) -> Option<CrackGeom
         } else {
             u1 * std::f64::consts::PI
         };
-        k.nu = th.cos();
-        k.nv = th.sin();
+        k.nu = js_cos(th);
+        k.nv = js_sin(th);
         across = (e.hu * k.nu).abs() + (e.hv * k.nv).abs();
         t_span = (e.hu * k.nv).abs() + (e.hv * k.nu).abs();
         k.band = 0.5 * (k.nu.abs() + k.nv.abs());
@@ -1869,8 +1870,8 @@ fn draw_crack(t: &TileRule, f: &CompiledFlaws, e: &ElemInfo) -> Option<CrackGeom
         let hl = if along_x { hx } else { hz };
         let hs = if along_x { hz } else { hx };
         let ph = if c.grain { (u1 - 0.5) * 0.3 } else { (u1 - 0.5) * 1.2 };
-        let cp = ph.cos();
-        let sp = ph.sin();
+        let cp = js_cos(ph);
+        let sp = js_sin(ph);
         let on_x = along_x != c.grain;
         k.nx = if on_x { cp } else { 0.0 };
         k.nz = if on_x { 0.0 } else { cp };
@@ -1937,8 +1938,8 @@ fn disc_at(
     };
     let (nx, ny, nz) = if ax >= 0 {
         let th = std::f64::consts::TAU * u1;
-        let ca = th.cos();
-        let sa = th.sin();
+        let ca = js_cos(th);
+        let sa = js_sin(th);
         match ax {
             0 => (0.0, ca, sa),
             1 => (ca, 0.0, sa),
@@ -1948,7 +1949,7 @@ fn disc_at(
         let w = 2.0 * u1 - 1.0;
         let q = (1.0 - w * w).sqrt();
         let ph = std::f64::consts::TAU * u2;
-        (q * ph.cos(), q * ph.sin(), w)
+        (q * js_cos(ph), q * js_sin(ph), w)
     };
     let dx = px - st.x;
     let dy = py - st.y;
@@ -2128,8 +2129,8 @@ fn flaw_cell(
                 let u = (hash4(f.seed ^ 0x1eb8, e.k, e.ix, ek) & 0xffff) as f64 / 65536.0;
                 let ramp = if t.frame != 0 {
                     let th = std::f64::consts::TAU * u;
-                    let cu = th.cos();
-                    let sv = th.sin();
+                    let cu = js_cos(th);
+                    let sv = js_sin(th);
                     let ext = (e.hu * cu).abs() + (e.hv * sv).abs();
                     if ext > 0.0 { 0.5 + (lu * cu + lv * sv) / (2.0 * ext) } else { 0.0 }
                 } else {
@@ -2417,9 +2418,9 @@ pub fn tile_unit(
             cu / t.u_turn
         };
         (
-            t.centre[0] + e.ca * (std::f64::consts::TAU * th).cos(),
+            t.centre[0] + e.ca * js_cos(std::f64::consts::TAU * th),
             t.o[1] as f64 + cv,
-            t.centre[1] + e.ca * (std::f64::consts::TAU * th).sin(),
+            t.centre[1] + e.ca * js_sin(std::f64::consts::TAU * th),
         )
     } else if e.dir == 0 {
         (t.o[0] as f64 + cu, t.o[1] as f64 + e.ca, t.o[2] as f64 + cv)

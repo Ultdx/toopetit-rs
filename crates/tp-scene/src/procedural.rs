@@ -15,7 +15,7 @@ use bytemuck::{Pod, Zeroable};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tp_math::{IVec3, Mulberry32, hypot2, hypot3, rule_hash};
+use tp_math::{IVec3, Mulberry32, hypot2, hypot3, js_cos, js_sin, rule_hash};
 use tp_voxel::{BRICK_CELLS, MaterialRef, Palette, VoxelGenerator, encode_normal};
 
 use crate::error::SceneError;
@@ -704,7 +704,7 @@ impl VoxelGenerator for VaseGenerator {
             x as f64 + 0.5 - self.dims[0] as f64 * 0.5,
             z as f64 + 0.5 - self.dims[2] as f64 * 0.5,
         );
-        let outer = self.radius + self.bulge * ((y as f64 / self.dims[1] as f64) * PI).sin();
+        let outer = self.radius + self.bulge * js_sin((y as f64 / self.dims[1] as f64) * PI);
         if r < outer && (r > outer - self.wall || (y as f64) < self.bottom) {
             self.material
         } else {
@@ -767,7 +767,7 @@ pub struct WireGenerator {
 impl VoxelGenerator for WireGenerator {
     #[inline]
     fn at(&self, x: i32, y: i32, z: i32) -> u8 {
-        if (x as f64 - (self.offset + (y as f64 * self.frequency).sin() * self.amplitude)).abs()
+        if (x as f64 - (self.offset + js_sin(y as f64 * self.frequency) * self.amplitude)).abs()
             < self.half_width
             && z >= self.z_min
             && z <= self.z_max
@@ -889,7 +889,7 @@ impl PlantGenerator {
         for i in 1..=4 {
             let t = i as f64 / 4.0;
             let p = lerp_pt(base, top, t);
-            let s = (t * PI).sin() * 3.0;
+            let s = js_sin(t * PI) * 3.0;
             let q = [p[0] - s, p[1], p[2] + s];
             let r = 1.7 - t * 0.6;
             stems.push(PlantStem {
@@ -931,7 +931,7 @@ impl PlantGenerator {
             let from = lerp_pt(base, top, h);
             let angle = i as f64 * 2.4 + rng.next_f64() * 0.6;
             let length = 12.0 + rng.next_f64() * 10.0;
-            let dir = [angle.cos(), 0.55 + rng.next_f64() * 0.5, angle.sin()];
+            let dir = [js_cos(angle), 0.55 + rng.next_f64() * 0.5, js_sin(angle)];
             let len = hypot3(dir[0], dir[1], dir[2]);
             let end = [
                 from[0] + (dir[0] / len) * length,
@@ -947,7 +947,7 @@ impl PlantGenerator {
         }
         for i in 0..3 {
             let angle = i as f64 * 2.1 + 0.7;
-            add_leaf(&mut rng, top, [angle.cos(), 0.9, angle.sin()]);
+            add_leaf(&mut rng, top, [js_cos(angle), 0.9, js_sin(angle)]);
         }
         Self {
             stem_mat,
@@ -1303,9 +1303,9 @@ impl BranchOff {
         match *self {
             BranchOff::None => [0.0, 0.0, 0.0],
             BranchOff::Trunk { wander, ny, waves } => [
-                wander * ny * ((t * 4.1 + waves[0]).sin() - waves[0].sin()),
+                wander * ny * (js_sin(t * 4.1 + waves[0]) - js_sin(waves[0])),
                 0.0,
-                wander * ny * ((t * 5.3 + waves[1]).sin() - waves[1].sin()),
+                wander * ny * (js_sin(t * 5.3 + waves[1]) - js_sin(waves[1])),
             ],
             BranchOff::Bend { w } => {
                 let k = 4.0 * t * (1.0 - t);
@@ -1414,8 +1414,8 @@ impl TreeGenerator {
                 dir[0] * u[1] - dir[1] * u[0],
             ];
             let phi = extra.next_f64() * 6.283;
-            let c = (phi.cos() * bend * length) / ul;
-            let s = (phi.sin() * bend * length) / ul;
+            let c = (js_cos(phi) * bend * length) / ul;
+            let s = (js_sin(phi) * bend * length) / ul;
             [
                 u[0] * c + v[0] * s,
                 u[1] * c + v[1] * s,
@@ -1518,8 +1518,8 @@ impl TreeGenerator {
                     dir[0] * u[1] - dir[1] * u[0],
                 ];
                 let phi = g.extra.next_f64() * 6.283;
-                let c = (phi.cos() * g.bend * length) / ul;
-                let s = (phi.sin() * g.bend * length) / ul;
+                let c = (js_cos(phi) * g.bend * length) / ul;
+                let s = (js_sin(phi) * g.bend * length) / ul;
                 BranchOff::Bend {
                     w: [
                         u[0] * c + v[0] * s,
@@ -1578,9 +1578,9 @@ impl TreeGenerator {
                 let turn = (i as f64 / children as f64) * PI * 2.0 + g.rng.next_f64() * 1.2;
                 let tilt = g.spread * (0.5 + g.rng.next_f64() * 0.5);
                 let d = [
-                    dir[0] * 0.5 + turn.cos() * tilt,
+                    dir[0] * 0.5 + js_cos(turn) * tilt,
                     dir[1] * 0.8 + g.rise - g.droop * level as f64,
-                    dir[2] * 0.5 + turn.sin() * tilt,
+                    dir[2] * 0.5 + js_sin(turn) * tilt,
                 ];
                 let len = hypot3(d[0], d[1], d[2]);
                 let child_len = length * (g.ratio + g.rng.next_f64() * 0.15);
@@ -1642,10 +1642,10 @@ impl TreeGenerator {
                     let length = ny
                         * (l0 + (l1 - l0) * t)
                         * (0.8 + 0.4 * extra.next_f64())
-                        * 0.2f64.max(1.0 + asym * (a - side).cos());
+                        * 0.2f64.max(1.0 + asym * js_cos(a - side));
                     let slope = s0 + (s1 - s0) * t + (extra.next_f64() - 0.5) * 0.15;
                     let dl = hypot2(1.0, slope);
-                    let dir = [a.cos() / dl, slope / dl, a.sin() / dl];
+                    let dir = [js_cos(a) / dl, slope / dl, js_sin(a) / dl];
                     let lift = curve * length;
                     let sway = if bend != 0.0 {
                         Some(make_bend(dir, length, &mut extra))
@@ -1688,7 +1688,7 @@ impl TreeGenerator {
                     push_chain(
                         &mut branches,
                         leader_at(h),
-                        [a.cos() / dl, slope / dl, a.sin() / dl],
+                        [js_cos(a) / dl, slope / dl, js_sin(a) / dl],
                         length,
                         0.8f64.max(radius_at(h) * 0.3),
                         0.6,
@@ -1735,7 +1735,7 @@ impl TreeGenerator {
                 grow(
                     &mut gctx,
                     base,
-                    [(a.cos() * s) / len, 1.0 / len, (a.sin() * s) / len],
+                    [(js_cos(a) * s) / len, 1.0 / len, (js_sin(a) * s) / len],
                     length,
                     trunk_radius * 0.7,
                     0,
@@ -1785,7 +1785,7 @@ impl TreeGenerator {
             for i in 0..k {
                 let a = (i as f64 / k as f64) * 6.283 + extra.next_f64() * 0.8;
                 let reach = trunk_radius * rl * (0.7 + 0.6 * extra.next_f64());
-                let (c, s) = (a.cos(), a.sin());
+                let (c, s) = (js_cos(a), js_sin(a));
                 branches.push(TreeCapsule {
                     a: [
                         base[0] + c * trunk_radius * 0.5,
@@ -1861,7 +1861,7 @@ impl TreeGenerator {
                 let cy = tip[1] + r * (rng.next_f64() * 0.5 - 0.15);
                 let flat_r = rr * (flat + rng.next_f64() * 0.2);
                 spheres.push(TreeSphere {
-                    c: [tip[0] + turn.cos() * out, cy, tip[2] + turn.sin() * out],
+                    c: [tip[0] + js_cos(turn) * out, cy, tip[2] + js_sin(turn) * out],
                     r: rr,
                     ry: flat_r,
                 });
@@ -1894,7 +1894,7 @@ impl TreeGenerator {
                 let cy = end[1] + r * (extra.next_f64() * 0.5 - 0.15);
                 let flat_r = rr * (flat + extra.next_f64() * 0.2);
                 spheres.push(TreeSphere {
-                    c: [end[0] + turn.cos() * out, cy, end[2] + turn.sin() * out],
+                    c: [end[0] + js_cos(turn) * out, cy, end[2] + js_sin(turn) * out],
                     r: rr,
                     ry: flat_r,
                 });
@@ -4636,7 +4636,7 @@ impl TerrainShared {
                 1.0 - (t - (1.0 - self.lee)) / self.lee
             }
         } else {
-            let d = 0.5 + 0.5 * ((u / self.wavelength) * PI * 2.0 + fbm * self.warp * PI).sin();
+            let d = 0.5 + 0.5 * js_sin((u / self.wavelength) * PI * 2.0 + fbm * self.warp * PI);
             d * d
         };
         let mut h = self.base + self.amplitude * dune + self.roughness * fbm;
@@ -4660,7 +4660,7 @@ impl TerrainShared {
             }
         }
         if self.ripples != 0.0 {
-            h += self.ripples * (0.5 + 0.5 * ((u / self.ripple_length) * PI * 2.0 + fbm * 9.0).sin());
+            h += self.ripples * (0.5 + 0.5 * js_sin((u / self.ripple_length) * PI * 2.0 + fbm * 9.0));
         }
         if self.mountains != 0.0 {
             let mut r = 0.0;
@@ -5033,7 +5033,7 @@ impl TerrainGenerator {
         let ripple_length = p.ripple_length.unwrap_or(12.0);
         let undulation_scale = p.undulation_scale.unwrap_or(800.0);
         let mound_scale = p.mound_scale.unwrap_or(2400.0);
-        let (cos, sin) = (direction.cos(), direction.sin());
+        let (cos, sin) = (js_cos(direction), js_sin(direction));
 
         let base_at_fn = |wx: f64, wz: f64| -> f64 {
             if replaced {
@@ -5063,7 +5063,7 @@ impl TerrainGenerator {
                     1.0 - (t - (1.0 - lee)) / lee
                 }
             } else {
-                let d = 0.5 + 0.5 * ((u / wavelength) * PI * 2.0 + fbm * warp * PI).sin();
+                let d = 0.5 + 0.5 * js_sin((u / wavelength) * PI * 2.0 + fbm * warp * PI);
                 d * d
             };
             let mut h = base + amplitude * dune + roughness * fbm;
@@ -5087,7 +5087,7 @@ impl TerrainGenerator {
                 }
             }
             if ripples != 0.0 {
-                h += ripples * (0.5 + 0.5 * ((u / ripple_length) * PI * 2.0 + fbm * 9.0).sin());
+                h += ripples * (0.5 + 0.5 * js_sin((u / ripple_length) * PI * 2.0 + fbm * 9.0));
             }
             if mountains != 0.0 {
                 let mut r = 0.0;

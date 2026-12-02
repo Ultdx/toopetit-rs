@@ -196,9 +196,11 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
   ms for two seconds.
 
 **Exactness**
-- FBX branches no golden covers: a rigid mesh under a bone, texture coordinates by vertex, colours by index, Euler orders other
-  than XYZ, pivots, offsets, post-rotations, geometric transforms.
-- `tp_math::js_sin`/`js_cos` not yet used in the rest of the port (`yaw_dquat`; the poses' yaws since Session 19).
+- ~~FBX branches no golden covers: a rigid mesh under a bone, texture coordinates by vertex, colours by index, Euler orders other
+  than XYZ, pivots, offsets, post-rotations, geometric transforms.~~ **Covered in Session 25** (7 new synthetic FBX fixtures + `poses.json`,
+  bit-exact `0e0` across all 12 fixtures).
+- ~~`tp_math::js_sin`/`js_cos` not yet used in the rest of the port (`yaw_dquat`; the poses' yaws since Session 19).~~ **Audited and
+  wired across all deterministic simulation and voxel-generation modules in Session 25** (`yaw_dquat` was already wired on `main`).
 
 ---
 
@@ -1924,3 +1926,44 @@ Ported the remaining runtime pieces of `src/engine/models/actors.ts` and `voxel-
   - Visual check (`docs/reports/2026-12-02-actors-runtime.webp`): side-by-side `tp-bench gpu` captures on `test-models` confirming `actor-remove/v1 immobile` cleanly removes all 11 parts and `actor-spawn/v1 guest` & `guest2` upload and animate with shadows (35 → 46 objects).
 
 **Verification Gate (shared machine — GPU 15 % / 1,194 MiB; PASS/FAIL only):** `cargo check --workspace --all-targets` PASS (0 warnings), `wasm32-unknown-unknown` 5 core crates PASS, `cargo test --workspace --release` **177/177** PASS (65 suites), `tp-bench shaders` (57/57), `load`, `collapse`, `crash`, `water`, `gen-parity`, and `gpu --scenes=caves,test-landscape --frames=16` all PASS.
+
+---
+
+### Session 25 (branch `exactness`) — 02/12/2026 : Task D — FBX Golden Coverage & Workspace `sin`/`cos` Exactness Audit
+
+**Completed:**
+- **D.1 Synthetic FBX golden fixtures & pose parity (`tools/oracle/dump_fbx.mjs`, `crates/tp-scene/src/models/fbx.rs`, `crates/tp-scene/tests/models_fbx.rs`, `tools/oracle/README.md`):**
+  - Fixed `dump_fbx.mjs`'s hardcoded output path to resolve relative to `import.meta.url` and added 7 deterministic synthetic FBX fixtures built by mutating oracle `writeFbx` / `writeTexturedBox` trees (plus `poses.json`, sampling `samplePose` at `[0, 0.15, 0.37, 0.62, 0.91]` across 5 rigged fixtures; `stats.ms = 0` on the new `.vox.json.gz` goldens, verified byte-identical across 2 consecutive Node runs; pre-existing 5 `.vox.json.gz`, `jpeg.json`, and `png.json` untouched):
+    - `rigid-bone.fbx` (84,630 cells, 10 parts): skinned humanoid + rigid hat mesh parented to `head` (with `Geometric*`) + rigid shield mesh under intermediate `Null` (`shieldMount`) under `foreArmL`.
+    - `rigid-only.fbx` (20,880 cells, 2 parts): pure 2-bone `LimbNode` hierarchy with zero `Skin`/`Cluster` deformers + rigid meshes + rotation clip.
+    - `uv-vertex.fbx` (1,000 cells, 16 colours): `LayerElementUV` `ByControlPoint` + `IndexToDirect`, selected via `currentUVSet`.
+    - `uv-vertex-direct.fbx` (1,000 cells, 16 colours): `LayerElementUV` `ByVertice` + `Direct`.
+    - `col-index.fbx` (3,456 cells, 16 colours): `LayerElementColor` `ByPolygonVertex` + `IndexToDirect` and `ByVertice` + `IndexToDirect`.
+    - `euler-orders.fbx` (80,762 cells, 10 parts): all 5 non-XYZ `RotationOrder`s (`XZY`, `YZX`, `YXZ`, `ZXY`, `ZYX`) with `RotationActive = 1`, 3-axis `PreRotation`, `Lcl Rotation`, and animated curves.
+    - `pivots-geo.fbx` (78,539 cells, 11 parts): `RotationPivot`, `RotationOffset`, `PostRotation`, `ScalingPivot`, `ScalingOffset`, non-unit `Lcl Scaling`, pivot-synthesized translation track on `head` from a rotation-only curve, and `GeometricTranslation`/`GeometricRotation`/`GeometricScaling` on a skinned mesh.
+  - Hardened `UVIndex` / `ColorIndex` lookup in `crates/tp-scene/src/models/fbx.rs` (`idx_at`) so negative (`-1`) or out-of-bounds indices map to `NaN` like JS `undefined -> NaN` instead of saturating to `0`.
+  - Extended `crates/tp-scene/tests/models_fbx.rs` to verify all 12 FBX fixtures (cells, parts, colours, bones, clips) plus `poses.json` (`p` & `q` within `1e-5` m): **4/4 PASS, bit-exact `0e0` diff across every brick and pose**.
+- **D.2 Workspace `sin`/`cos` audit & `tp_math::js_sin`/`js_cos` routing:**
+  - Note: `tp_math::yaw_dquat` (`crates/tp-math/src/geom.rs:331`) was already using `crate::js_sin`/`crate::js_cos` on `origin/main` `37265e7`.
+  - **Routed through `tp_math::js_sin`/`js_cos`:**
+    - `crates/tp-physics/src/kinematics.rs` (`axis_angle_js` in `move_of`, `angles_quat`, `clamp_aim`; `js_sin` in spherical stop clamp)
+    - `crates/tp-scene/src/curves.rs` (ellipse/arc sampling, closed-frame twist rotation)
+    - `crates/tp-scene/src/fronds.rs` (CPU frond tile rasterizer `draw_frond`)
+    - `crates/tp-scene/src/geometry.rs` (curve turn guard, `Revolve` sector, `polarArray`, `paintByNormal`)
+    - `crates/tp-scene/src/procedural.rs` (`VaseGenerator`, `WireGenerator`, `PlantGenerator`, `TreeGenerator` trunk/branches/whorls/stubs/stems/roots/crown spheres, and `TerrainShared`/`TerrainGenerator` dunes & wind ripples)
+    - `crates/tp-scene/src/scatter.rs` (`around` child scatter polar offsets, mutable and read-only passes)
+    - `crates/tp-scene/src/tiling.rs` (`cos_dir`/`sin_dir`, `crack_geom`, `disc_at`, `lean`, `axis` frame origin)
+    - `crates/tp-scene/src/tufts.rs` (CPU grass tuft tile rasterizer `draw_tuft`)
+  - **Left alone (intentionally non-bit-exact):**
+    - `crates/tp-math/src/geom.rs:322` (`yaw_quat`, `f32` render helper) & `crates/tp-math/src/js.rs` (doc comments)
+    - `crates/tp-render/src/{lighting,renderer,styles,surfaces,terrain_gen,water,weather_frame}.rs` and `crates/tp-app/src/main.rs` (GPU rendering, camera, shader uniform packing, UI shake)
+    - `crates/tp-physics/src/{fracture,rapier_world}.rs` (reserved physics files; Rapier half-turn joint guard & ballistic chunk integration)
+    - `crates/tp-world/src/{actor_physics,rigid_joints}.rs` (`DQuat::from_rotation_arc` feeding Rapier joint local frames)
+    - `crates/tp-world/src/{models,terrain_stream}.rs` (port-only procedural fallback humanoid ragdoll and port-only `crater_rim_noise`/`CraterRecord`)
+    - `tools/tp-bench/src/{column,gpu,load,ragdoll,stream}.rs` (standalone benchmark harnesses)
+
+**Verification Gate:** on `origin/main` `37265e7` (shared machine — GPU 14 %, 1,201 MiB; PASS/FAIL only):
+- `cargo check --workspace --all-targets`: PASS (0 warnings)
+- `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world`: PASS
+- `cargo test --workspace --release`: PASS (**171 passed, 0 failed, 0 ignored across 65 suites**)
+- `tp-bench shaders` (57/57), `load`, `collapse`, `crash`, `water`, `gen-parity` (5/5, `dunes` `0.0000%`), `gpu --scenes=caves,test-landscape --frames=16`: all **PASS**.
