@@ -1,0 +1,115 @@
+//! Player constructions (`create-structure/v1`, the oracle's `structures.test.mjs`): an empty regional object made and refused as the
+//! oracle's transaction makes and refuses it, built by `modify-volume/v1` with its id in `targets` (never the terrain), its far corner
+//! past 2³¹ cells, undone and redone; cut in two halves of millions of cells, its island search stops at its limit and nothing detaches.
+
+use std::time::Instant;
+
+use glam::{DQuat, DVec3};
+use tp_physics::ObjectId;
+use tp_voxel::Palette;
+use tp_world::{Command, CommandOutcome, ModifyOp, ModifyShape, UndoMode, VoxelWorld};
+
+fn world() -> VoxelWorld {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.preload_around(DVec3::ZERO, 0, 64);
+    w
+}
+
+fn create(w: &mut VoxelWorld, id: Option<&str>, dims: [i32; 3], rotation: DQuat) -> CommandOutcome {
+    let stone = w.palette.material_index("stone").unwrap();
+    w.apply_command(Command::CreateStructure {
+        id: id.map(String::from),
+        name: None,
+        position: DVec3::ZERO,
+        rotation,
+        dims,
+        material: stone,
+    })
+}
+
+/// A box of `center` ± `half` (m) added to (`m` Some) or removed from object `id` only.
+fn build(w: &mut VoxelWorld, id: ObjectId, center: [f64; 3], half: [f64; 3], m: Option<u8>) -> CommandOutcome {
+    let c = DVec3::from_array(center);
+    let h = DVec3::from_array(half);
+    w.apply_command(Command::ModifyVolume {
+        shape: ModifyShape::Box { min: (c - h).to_array(), max: (c + h).to_array() },
+        op: if m.is_some() { ModifyOp::Add } else { ModifyOp::Remove },
+        material: m.unwrap_or(0),
+        only_materials: None,
+        undo: UndoMode::Strict,
+        targets: Some(vec![id]),
+    })
+}
+
+fn get(w: &VoxelWorld, id: ObjectId, x: i32, y: i32, z: i32) -> u8 {
+    w.objects[id].regional.as_deref().unwrap().regional.peek(&w.objects[id].volume, x, y, z)
+}
+
+#[test]
+fn a_structure_is_made_built_and_undone_by_transactions() {
+    let mut w = world();
+    let tower = match create(&mut w, Some("tower"), [16384, 4096, 16384], DQuat::IDENTITY) {
+        CommandOutcome::Spawned(id) => id,
+        o => panic!("{o:?}"),
+    };
+    let o = &w.objects[tower];
+    let part = o.regional.as_deref().unwrap();
+    assert!(part.construction && part.regional.edited.is_empty() && o.label.as_deref() == Some("Construction"));
+    assert!(matches!(create(&mut w, Some("tower"), [64, 64, 64], DQuat::IDENTITY), CommandOutcome::Refused(e) if e.contains("taken")));
+    assert!(matches!(create(&mut w, None, [20000, 64, 64], DQuat::IDENTITY), CommandOutcome::Refused(e) if e.contains("16384")));
+    assert!(matches!(create(&mut w, None, [64, 64, 64], DQuat::from_xyzw(0.0, 0.0, 0.0, 2.0)), CommandOutcome::Refused(e) if e.contains("rotation")));
+    let unnamed = match create(&mut w, None, [64, 64, 64], DQuat::IDENTITY) {
+        CommandOutcome::Spawned(id) => id,
+        o => panic!("{o:?}"),
+    };
+    assert_eq!(w.objects[unnamed].name, "structure-1");
+    assert!(matches!(w.apply_command(Command::ModifyVolume {
+        shape: ModifyShape::Box { min: [0.0; 3], max: [1.0; 3] },
+        op: ModifyOp::Add,
+        material: 1,
+        only_materials: None,
+        undo: UndoMode::None,
+        targets: Some(vec![tower, ObjectId::default()]),
+    }), CommandOutcome::Refused(_)));
+
+    // A wall near the origin and a block at the far corner (its cells past 2³¹), the terrain under them never written.
+    let wood = w.palette.material_index("wood").unwrap();
+    let wall = build(&mut w, tower, [1.0, 0.5, 0.1], [1.0, 0.5, 0.1], Some(wood));
+    let CommandOutcome::Modify(wall) = wall else { panic!("{wall:?}") };
+    eprintln!("the wall: {} cells", wall.cells_changed);
+    assert!(wall.cells_changed >= 200 * 100 * 20 && wall.columns_touched == 0, "{wall:?}");
+    let far = build(&mut w, tower, [163.8, 40.9, 163.8], [0.04, 0.04, 0.04], Some(wood));
+    let CommandOutcome::Modify(far) = far else { panic!("{far:?}") };
+    assert!(far.cells_changed >= 8 * 8 * 8, "{far:?}");
+    assert_eq!(get(&w, tower, 16380, 4090, 16380), wood);
+    w.step(1.0 / 60.0);
+    assert!(w.objects[tower].regional.as_deref().unwrap().regional.edited.len() > 100, "its bricks edited, the truth");
+    w.apply_command(Command::Undo { mode: UndoMode::Strict });
+    assert_eq!(get(&w, tower, 16380, 4090, 16380), 0, "undone");
+    w.apply_command(Command::Redo);
+    assert_eq!(get(&w, tower, 16380, 4090, 16380), wood, "redone");
+}
+
+#[test]
+fn a_structure_cut_in_two_large_halves_detaches_nothing() {
+    let mut w = world();
+    let slab = match create(&mut w, Some("slab"), [1024, 256, 1024], DQuat::IDENTITY) {
+        CommandOutcome::Spawned(id) => id,
+        o => panic!("{o:?}"),
+    };
+    let stone = w.palette.material_index("stone").unwrap();
+    build(&mut w, slab, [3.0, 0.5, 3.0], [3.0, 0.5, 0.5], Some(stone));
+    w.step(1.0 / 60.0);
+    let before = w.objects.len();
+    let t = Instant::now();
+    let cut = build(&mut w, slab, [3.0, 0.5, 3.0], [0.02, 0.6, 0.6], None);
+    let CommandOutcome::Modify(cut) = cut else { panic!("{cut:?}") };
+    assert!(cut.cells_changed > 0);
+    w.step(1.0 / 60.0);
+    let ms = t.elapsed().as_secs_f64() * 1e3;
+    let part = w.objects[slab].regional.as_deref().unwrap();
+    eprintln!("the cut: {} cells, islands {:?}, {ms:.0} ms", cut.cells_changed, part.islands);
+    assert_eq!(part.islands, [1, 1, 0, 0], "one search, stopped at its limit, nothing cut off");
+    assert_eq!(w.objects.len(), before, "nothing detaches");
+    assert!(ms < 5000.0, "{ms:.0} ms");
+}

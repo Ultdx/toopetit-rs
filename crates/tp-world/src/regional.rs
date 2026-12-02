@@ -478,6 +478,16 @@ impl VoxelWorld {
         }
     }
 
+    /// After a command: the bricks it wrote in the regional objects noted as edited at once (`RegionalVolume.set` makes them so as it
+    /// writes): read as written by what reads them before the next step (`peek`, rays, a construction built and looked at).
+    pub(crate) fn regional_after(&mut self) {
+        if !self.objects.values().any(|o| o.regional.is_some() && !o.volume.dirty.is_empty()) {
+            return;
+        }
+        let ids = self.regional_ids();
+        self.regional_note_edits(&ids);
+    }
+
     /// The footing of regional object `oid` generated before its first support check (`supported`: `o.regional`'s whole columns in
     /// the oracle): in each of its columns of bricks, the lowest brick its design may hold matter in and the four over it.
     pub fn regional_footing(&mut self, oid: ObjectId) {

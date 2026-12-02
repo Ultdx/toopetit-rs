@@ -148,6 +148,7 @@ fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize
                     material: 0,
                     only_materials: None,
                     undo: UndoMode::None,
+                    targets: None,
                 });
             }
             if t % 30 == 0 {
@@ -161,6 +162,7 @@ fn run_profile(label: &str, n_actors: usize, n_vehicles: usize, n_diggers: usize
                     material: brick,
                     only_materials: None,
                     undo: UndoMode::None,
+                    targets: None,
                 });
             }
         }

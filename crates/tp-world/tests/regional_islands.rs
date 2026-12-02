@@ -40,6 +40,7 @@ fn remove_box(w: &mut VoxelWorld, lo: DVec3, hi: DVec3) {
         material: 0,
         only_materials: None,
         undo: UndoMode::None,
+        targets: None,
     });
 }
 

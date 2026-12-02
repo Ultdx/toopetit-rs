@@ -116,14 +116,19 @@ pub enum Command {
         ignite: bool,
         seed: u32,
     },
+    /// `modify-volume/v1`: `targets` (the objects' ids) edits those objects only, never the terrain, up to 64 M cells when they are all
+    /// regional (8 M otherwise); none: whatever the shape overlaps.
     ModifyVolume {
         shape: ModifyShape,
         op: ModifyOp,
         material: u8,
         only_materials: Option<Vec<u8>>,
         undo: UndoMode,
+        targets: Option<Vec<ObjectId>>,
     },
-    CreateStructure {
+    /// A block of `dims_cm` voxels of one matter, of any mode, made at once (the port's, for tests and tools: not the oracle's
+    /// `create-structure/v1`); undone by taking it away.
+    AddBlock {
         name: String,
         origin: DVec3,
         rotation: DQuat,
@@ -131,6 +136,17 @@ pub enum Command {
         material: u8,
         mode: Mode,
         undo: UndoMode,
+    },
+    /// `create-structure/v1` (`VoxelWorld::create_structure`): an empty regional static object for a player's construction, 16 to
+    /// 16 384 voxels a side, its corner at `position`; named `id` (else `structure-<n>`), labelled `name`; `material` its nominal
+    /// matter. Its matter comes by `modify-volume/v1` with its id in `targets`. Never undone.
+    CreateStructure {
+        id: Option<String>,
+        name: Option<String>,
+        position: DVec3,
+        rotation: DQuat,
+        dims: [i32; 3],
+        material: u8,
     },
     Undo {
         mode: UndoMode,
