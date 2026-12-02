@@ -137,8 +137,10 @@ blades, lightning, the wakes and hulls, outlines and painting)
   Session 20** (the world's bricks around the bodies, the commands' boxes and the focus; the renderer's nodes asked of sampler
   threads; their edits the truth; golden `dump_regional.mjs`: the oracle's nodes, bricks and volume operations). `big-city` loads in
   3 to 7 s, `test-castle` in ~4 s. Left: their fracture read by workers (a 2 m blast in a furnished building of `big-city` is ~3.5 s
-  of one step), bounded island searches and a regional building's lattice, persistence by 64³ block, player constructions, the
-  renderer's regional trees giving back what they sampled.
+  of one step), ~~bounded island searches~~ (**Session 30**, golden `dump_regional_islands.mjs`) and a regional building's lattice,
+  persistence by 64³ block, player constructions (the world's and the renderer's **since Session 30**; their command
+  `create-structure/v1` and `modify-volume/v1`'s `targets` left), ~~the renderer's regional trees giving back what they sampled~~
+  (**Session 30**).
 - **Model actors**: ~~`actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face)~~, ~~fades
   between clips~~, ~~the far actors posed one step in four~~, ~~a model actor's ragdoll and cuts~~, ~~tools and rays do not hit
   their parts~~: **the oracle's since Session 19** (`model_actors.rs`, `actor_parts.rs`, `actor_physics.rs`; goldens
