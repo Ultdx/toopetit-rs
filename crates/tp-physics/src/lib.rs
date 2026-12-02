@@ -11,6 +11,7 @@ pub mod crash;
 pub mod fire;
 pub mod floating_origin;
 pub mod fracture;
+pub mod fracture_job;
 pub mod granular;
 pub mod held_off;
 pub mod imprint;
@@ -40,7 +41,11 @@ pub use fracture::{
     CHUNK_BOUNCE, CHUNK_CELLS, CHUNK_FREE_TICKS, CHUNK_SLIDES, CHUNK_STEP, CORE_KEY,
     DustCloudEvent, EDGE_CELL, EDGE_NOISE, FEET_DIRS, FlyingChunk, FractureMask, FractureOutput,
     FracturePiece, FracturePlan, SMASH_CELLS, SMASH_LEAST, SMASH_MOST, SPLIT_KEY, core_parts,
-    execute_fracture, fracture_seeds, step_flying_chunks,
+    densities, execute_fracture, fracture_seeds, step_flying_chunks,
+};
+pub use fracture_job::{
+    BrickBefore, CELL_BRICK, FractureJob, FractureWrite, MasonryUnit, WHOLE_BRICK, cell_reach, draw_hash, edge_factor,
+    nearest_seed, piece_of, plan_box, seed_reach, sub_seeds,
 };
 pub use granular::{
     DEPOSIT_CELLS, DebrisField, DustParticle, Grain, GrainDeposit, Granular, GranularTable,
@@ -83,7 +88,7 @@ pub use static_matter::{
     StaticColumnEntry, StaticContact, StaticCursor, StaticMatter, StaticObjectEntry, StaticRayHit,
     StaticTerrainView,
 };
-pub use structure::{BEARS_SHARE, SOLID_SHARE, STRUCT_CELL, StructureNet, StructureRules, StructureWave};
+pub use structure::{BEARS_SHARE, ChunkSet, SOLID_SHARE, STRUCT_CELL, StructureNet, StructureRules, StructureSolve, StructureWave};
 pub use vehicles::{
     ARC, BEND_CAMBER, BEND_REACH, BEND_SPEED, BEND_TOE, CRASH_ENERGY, CRASH_EVERY, CRASH_SPEED, ChassisBody, ControlAuthority,
     CrashEvent, ENGINE_BRAKE, EngineSpec, GripTable, IMPRINT_EVERY, MountedPart, PRESS_STEP, PartSpec, Pilot, RapierChassis,

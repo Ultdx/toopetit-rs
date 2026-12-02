@@ -11,40 +11,8 @@ use crate::error::SceneError;
 
 pub type Mat4 = [f64; 16];
 
-/// `Math.hypot` as V8 computes it (its arguments over their largest, a Kahan sum of their squares): the oracle's numbers to the bit.
-pub fn js_hypot(v: &[f64]) -> f64 {
-    let mut max = 0.0f64;
-    for &x in v {
-        let a = x.abs();
-        if a == f64::INFINITY {
-            return f64::INFINITY;
-        }
-        if a.is_nan() {
-            return f64::NAN;
-        }
-        if a > max {
-            max = a;
-        }
-    }
-    if max == 0.0 {
-        return 0.0;
-    }
-    let (mut sum, mut c) = (0.0f64, 0.0f64);
-    for &x in v {
-        let n = x.abs() / max;
-        let s = n * n - c;
-        let p = sum + s;
-        c = p - sum - s;
-        sum = p;
-    }
-    sum.sqrt() * max
-}
-
-/// `Math.round`: halves up.
-#[inline]
-pub fn js_round(x: f64) -> f64 {
-    (x + 0.5).floor()
-}
+/// `Math.hypot` and `Math.round` as V8 computes them (`tp_math`'s, where the physics uses them too).
+pub use tp_math::{js_hypot, js_round};
 
 #[derive(Debug, Clone)]
 pub struct GltfNode {

@@ -12,8 +12,8 @@ use std::path::Path;
 
 use serde_json::Value;
 use tp_math::IVec3;
-use tp_physics::{StructureNet, StructureRules};
-use tp_scene::models::gltf::js_hypot;
+use tp_math::js_hypot;
+use tp_physics::{ChunkSet, StructureNet, StructureRules};
 use tp_voxel::{Brick, BrickKey, Palette, SparseVolume};
 
 fn golden() -> Option<Value> {
@@ -272,7 +272,7 @@ fn lattices_set_by_hand_solve_as_the_oracles() {
 }
 
 #[test]
-#[ignore = "until structure step 2 (read in the world's order): each cell's bricks summed in ascending key order, as `readChunks`"]
+// (since structure step 2, Session 29: each cell's bricks summed in ascending key order, as `readChunks`)
 fn lattices_read_as_the_oracles() {
     let Some(g) = golden() else { return };
     let rules = rules_of(&g["rules"]);
@@ -325,7 +325,7 @@ fn lattices_read_as_the_oracles() {
 }
 
 #[test]
-#[ignore = "until structure step 2 (read in the world's order): the loads to the bit need each cell's mass to the bit"]
+// (since structure step 2, Session 29: the loads to the bit, each cell's mass to the bit)
 fn cases_solve_as_the_oracles() {
     let Some(g) = golden() else { return };
     let rules = rules_of(&g["rules"]);
@@ -370,7 +370,7 @@ fn cases_solve_as_the_oracles() {
 }
 
 #[test]
-// (live since the plan, structure step 1: `seats`, the solve, `needs`, `frees` of the lattice intact; step 4 splits them out)
+// (live since the plan, structure step 1: `seats`, the solve, `needs`, `frees` of the lattice intact; split out since step 4)
 fn calibrations_as_the_oracles() {
     let Some(g) = golden() else { return };
     let rules = rules_of(&g["rules"]);
@@ -433,7 +433,7 @@ fn wave_differs(net: &StructureNet, gives: &[usize], want: &Value) -> Vec<String
 }
 
 #[test]
-#[ignore = "until structure step 3 (the wave's radius by `js_hypot`, its size the caller's): each case's first wave from the oracle's cells"]
+// (since structure step 3, Session 29: the wave's radius by `js_hypot`, its size the caller's)
 fn waves_as_the_oracles() {
     let Some(g) = golden() else { return };
     let rules = rules_of(&g["rules"]);
@@ -451,7 +451,7 @@ fn waves_as_the_oracles() {
 }
 
 #[test]
-#[ignore = "until structure step 3 (and step 2's read): wave by wave, the bricks of each wave's cells emptied, read and solved again"]
+// (since structure steps 2 and 3, Session 29: wave by wave, the bricks of each wave's cells emptied, read and solved again)
 fn wave_sequences_as_the_oracles() {
     let Some(g) = golden() else { return };
     let rules = rules_of(&g["rules"]);
@@ -643,4 +643,119 @@ fn the_rules_the_world_makes_give_way_as_the_oracles() {
         }
     }
     report("the world's rules", &problems);
+}
+
+/// A case's bricks changed in a volume read whole intact (`count` cells of the first matter, or the brick gone), each changed brick's
+/// chunk of 64 voxels noted.
+fn cut(vol: &mut SparseVolume, case: &Value, dirty: &mut ChunkSet) {
+    for p in i32s(&case["changed"]).chunks_exact(2) {
+        let key = BrickKey(p[0] as u32);
+        let (count, m) = ((p[1] >> 8) as usize, (p[1] & 255) as u8);
+        let mut b = Brick::new_zeroed();
+        if count > 0 && m != 0 {
+            b.cells[..count].fill(m);
+        }
+        vol.insert_brick(key, b, if m == 0 { 0 } else { count as u32 });
+        dirty.insert(key.chunk_key().0);
+    }
+}
+
+/// The lattice's arrays as they are read, to compare two reads to the bit.
+fn read_arrays(net: &StructureNet) -> [Vec<u8>; 6] {
+    [
+        bytes_f32(&net.fill),
+        bytes_f32(&net.half_y),
+        bytes_f32(&net.half_x),
+        bytes_f32(&net.half_z),
+        net.matter.clone(),
+        bytes_f64(&net.mass),
+    ]
+}
+
+#[test]
+// (structure step 4, Session 29: the world's reads; the oracle's own check, `tests/structure.test.mjs:163-169`)
+fn chunks_read_again_after_a_cut_are_the_whole_read() {
+    let Some(g) = golden() else { return };
+    let rules = rules_of(&g["rules"]);
+    let mut problems = Vec::new();
+    let mut cases = 0;
+    for case in g["cases"].as_array().unwrap() {
+        if i32s(&case["changed"]).is_empty() {
+            continue;
+        }
+        cases += 1;
+        let name = case["name"].as_str().unwrap();
+        let object = case["object"].as_str().unwrap();
+        let dims = dims_of(&g, object);
+        let scale = case["scale"].as_f64().unwrap();
+        let intact: BTreeMap<u32, i32> = i32s(&g["objects"][object]["bricks"]).chunks_exact(2).map(|p| (p[0] as u32, p[1])).collect();
+        let mut vol = volume_of(dims, &intact);
+        // (read by its keys first, as a regional object's: the same lattice as read whole)
+        let mut net = StructureNet::new(dims);
+        let keys: Vec<u32> = intact.keys().copied().collect();
+        let of = |k: u32| intact.get(&k).map_or(0, |&x| x as u32);
+        let half = keys.len() / 2;
+        net.read_keys(&keys, 0, half, &of, &rules.density, scale);
+        net.read_keys(&keys, half, keys.len(), &of, &rules.density, scale);
+        let mut whole = StructureNet::new(dims);
+        whole.read_volume(&vol, &rules.density, scale);
+        if read_arrays(&net) != read_arrays(&whole) {
+            problems.push(format!("{name}: read by keys is not the whole read"));
+        }
+        // (then cut, and its written chunks read again, 3 a call)
+        let mut dirty = ChunkSet::default();
+        cut(&mut vol, case, &mut dirty);
+        let mut calls = 0;
+        while !dirty.is_empty() {
+            net.read_chunks(&vol, &rules.density, scale, &mut dirty, 3, None);
+            calls += 1;
+        }
+        whole.read_volume(&vol, &rules.density, scale);
+        if read_arrays(&net) != read_arrays(&whole) {
+            problems.push(format!("{name}: chunks read again ({calls} calls) are not the whole read"));
+        }
+        if fnv(&bytes_f64(&net.mass)) != case["lattice"]["hash"]["mass"].as_str().unwrap() {
+            problems.push(format!("{name}: the mass read by chunks is not the oracle's"));
+        }
+    }
+    assert!(cases > 10, "{cases} cut cases");
+    report("chunks read again", &problems);
+}
+
+#[test]
+// (structure step 4, Session 29: a solve over ticks gives the solve's cells whatever its budget; it yields where the oracle's does)
+fn budgeted_solves_are_the_whole_solve() {
+    let Some(g) = golden() else { return };
+    let rules = rules_of(&g["rules"]);
+    let mut problems = Vec::new();
+    for case in g["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let (mut net, _, _) = net_of(&g, case, &rules);
+        let want = net.solve(&rules);
+        let (state, load, tipped) = (net.state.clone(), bits64(&net.load), net.tipped);
+        let [nx, ny, nz] = net.dims;
+        let layer = nx * nz;
+        for budget in [0, 1, layer, 7 * layer + 3, 32_768] {
+            let mut run = net.steps(budget);
+            let mut calls = 0;
+            let gives = loop {
+                calls += 1;
+                if let Some(gives) = run.next(&mut net, &rules) {
+                    break gives;
+                }
+            };
+            if gives != want || net.state != state || bits64(&net.load) != load || net.tipped != tipped {
+                problems.push(format!("{name}: budget {budget}: another solve"));
+            }
+            // (a layer a yield: each pass's layers, the keeping flood once, then the call that returns)
+            if budget <= layer {
+                let keep = usize::from(net.free.is_some() || rules.rests);
+                let want_calls = 7 * ny - 1 + keep + 1;
+                if calls != want_calls {
+                    problems.push(format!("{name}: budget {budget}: {calls} calls against {want_calls}"));
+                }
+            }
+        }
+    }
+    report("budgeted solves", &problems);
 }

@@ -321,10 +321,9 @@ pub fn js_asin(x: f64) -> f64 {
     libm::asin(x)
 }
 
-/// fdlibm's `pow` (`e_pow.c`, the `libm` crate's), the same on every platform: **not** `Math.pow` as V8 computes it (hence its name,
-/// apart from the V8-exact helpers above). Node 22's `Math.pow` differs from it in the last bit for ~5 % of arguments (and from the
-/// platform's `pow` as often), its code not found yet; what the port computes with it (a print's sinkage, a vehicle's resistance) is
-/// compared within ulps, the cells it decides exactly.
+/// fdlibm's `pow` (`e_pow.c`, the `libm` crate's), the same on every platform: **not** `Math.pow` as V8 computes it (that is
+/// [`crate::js_pow`]: V8 transcribed fdlibm's last step with other parentheses, ~5 % of last bits apart). What the port computes with
+/// this one (a print's sinkage, a vehicle's resistance) is compared within ulps, the cells it decides exactly.
 #[inline]
 pub fn fdlibm_pow(x: f64, y: f64) -> f64 {
     libm::pow(x, y)

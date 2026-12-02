@@ -1,10 +1,7 @@
 //! V8's `Math.exp`, `Math.pow`, `Math.atan2`, `Math.cbrt` and `Math.tan` over the arguments the physics modules give them
-//! (`tools/oracle/dump_js_math.mjs`, `tests/data/js-math.bin`), against the `libm` crate and Rust's own (the platform's library).
-//! Invariant #14 asks each computed as V8 does; `tp_math` has `js_sin` and `js_cos` only. On this sample `libm`'s `exp`, `atan2` and
-//! `tan` are V8's to the bit (Rust's own differ: printed), its `cbrt` and `pow` are not (`libm`'s are musl's; V8's are expected to be
-//! fdlibm 5.3's `s_cbrt.c` and `e_pow.c`, kept in its `base/ieee754.cc`: this golden is the acceptance test). Those two are ignored
-//! until step 0 of `docs/plans/physics-port.md` ports them into `tp_math` as `js_sin` was (`js_cbrt`, `js_pow`); then every test here
-//! calls `tp_math::js_<f>`.
+//! (`tools/oracle/dump_js_math.mjs`, `tests/data/js-math.bin`), against `tp_math`'s twins (Invariant #14): every one to the bit. The
+//! `libm` crate's and Rust's own are counted beside them (printed): `libm`'s `cbrt` is CORE-MATH's (correctly rounded) and its `pow`
+//! fdlibm's with the last step's parentheses V8 does not have.
 
 fn golden() -> Vec<f64> {
     include_bytes!("data/js-math.bin").chunks(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect()
@@ -49,46 +46,45 @@ fn the_golden_is_whole() {
 }
 
 #[test]
-// (step 0: tp_math::js_exp = libm::exp: the soft lattice's weights and kicks)
 fn exp_is_v8s() {
-    let (n, of, first) = differ("exp", |a| libm::exp(a[0]));
+    let (n, of, first) = differ("exp", |a| tp_math::js_exp(a[0]));
     let (std_n, ..) = differ("exp", |a| a[0].exp());
-    assert_eq!(n, 0, "libm: {n} of {of} differ (Rust's own: {std_n}); first {first}");
-    eprintln!("exp: libm's the same on all {of}, Rust's own differs on {std_n}");
+    assert_eq!(n, 0, "js_exp: {n} of {of} differ (Rust's own: {std_n}); first {first}");
+    eprintln!("exp: js_exp the same on all {of}, Rust's own differs on {std_n}");
 }
 
 #[test]
-#[ignore = "until step 0: tp_math::js_pow, fdlibm e_pow.c as V8 (the plastic net's fill^1.5)"]
 fn pow_is_v8s() {
-    let (n, of, first) = differ("pow15", |a| libm::pow(a[0], 1.5));
+    let (n, of, first) = differ("pow15", |a| tp_math::js_pow(a[0], 1.5));
+    let (libm_n, ..) = differ("pow15", |a| libm::pow(a[0], 1.5));
     let (std_n, ..) = differ("pow15", |a| a[0].powf(1.5));
-    assert_eq!(n, 0, "libm: {n} of {of} differ (Rust's own: {std_n}); first {first}");
+    assert_eq!(n, 0, "js_pow: {n} of {of} differ (libm: {libm_n}, Rust's own: {std_n}); first {first}");
+    eprintln!("pow: js_pow the same on all {of}, libm differs on {libm_n}, Rust's own on {std_n}");
 }
 
 #[test]
-// (step 0: tp_math::js_atan2 = libm::atan2: the tear's sectors)
 fn atan2_is_v8s() {
-    let (n, of, first) = differ("atan2", |a| libm::atan2(a[0], a[1]));
+    let (n, of, first) = differ("atan2", |a| tp_math::js_atan2(a[0], a[1]));
     let (std_n, ..) = differ("atan2", |a| a[0].atan2(a[1]));
-    assert_eq!(n, 0, "libm: {n} of {of} differ (Rust's own: {std_n}); first {first}");
-    eprintln!("atan2: libm's the same on all {of}, Rust's own differs on {std_n}");
+    assert_eq!(n, 0, "js_atan2: {n} of {of} differ (Rust's own: {std_n}); first {first}");
+    eprintln!("atan2: js_atan2 the same on all {of}, Rust's own differs on {std_n}");
 }
 
 #[test]
-#[ignore = "until step 0: tp_math::js_cbrt, fdlibm s_cbrt.c as V8 (a grain's piece side)"]
 fn cbrt_is_v8s() {
-    let (n, of, first) = differ("cbrt", |a| libm::cbrt(a[0]));
+    let (n, of, first) = differ("cbrt", |a| tp_math::js_cbrt(a[0]));
+    let (libm_n, ..) = differ("cbrt", |a| libm::cbrt(a[0]));
     let (std_n, ..) = differ("cbrt", |a| a[0].cbrt());
-    assert_eq!(n, 0, "libm: {n} of {of} differ (Rust's own: {std_n}); first {first}");
+    assert_eq!(n, 0, "js_cbrt: {n} of {of} differ (libm: {libm_n}, Rust's own: {std_n}); first {first}");
+    eprintln!("cbrt: js_cbrt the same on all {of}, libm differs on {libm_n}, Rust's own on {std_n}");
 }
 
 #[test]
-// (step 0: tp_math::js_tan = libm::tan: the repose angles)
 fn tan_is_v8s() {
     // (the radians as V8 made them: (d / 10) · π / 180, given in the golden)
-    let (n, of, first) = differ("tanDeg", |a| libm::tan(a[1]));
+    let (n, of, first) = differ("tanDeg", |a| tp_math::js_tan(a[1]));
     let (std_n, ..) = differ("tanDeg", |a| a[1].tan());
     let radians = section("tanDeg").iter().filter(|r| (r[0] * std::f64::consts::PI / 180.0).to_bits() != r[1].to_bits()).count();
-    assert_eq!(n, 0, "libm: {n} of {of} differ (Rust's own: {std_n}; radians computed otherwise: {radians}); first {first}");
-    eprintln!("tan: libm's the same on all {of}, Rust's own differs on {std_n}, radians computed otherwise {radians}");
+    assert_eq!(n, 0, "js_tan: {n} of {of} differ (Rust's own: {std_n}; radians computed otherwise: {radians}); first {first}");
+    eprintln!("tan: js_tan the same on all {of}, Rust's own differs on {std_n}, radians computed otherwise {radians}");
 }

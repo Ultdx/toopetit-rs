@@ -10,9 +10,11 @@ use std::path::Path;
 
 use glam::{DVec3, IVec3};
 use serde_json::Value;
+use std::sync::Arc;
+
 use tp_physics::{
-    CORE_KEY, FlyingChunk, FractureMask, FracturePiece, FracturePlan, core_parts, detached_islands, execute_fracture,
-    fracture_seeds,
+    CORE_KEY, FlyingChunk, FractureJob, FractureMask, FracturePiece, FracturePlan, MasonryUnit, core_parts, densities,
+    detached_islands, draw_hash, edge_factor, fracture_seeds, nearest_seed, piece_of, plan_box, seed_reach, sub_seeds,
 };
 use tp_voxel::{Brick, BrickKey, Palette, SparseVolume};
 
@@ -201,6 +203,46 @@ fn same_mass(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
 }
 
+/// The running-bond construction bricks of `brick-wall` (the script's `runningBond`): a brick cell's brick centre and id.
+fn running_bond(brick: u8) -> Arc<MasonryUnit> {
+    Arc::new(move |x, y, _z, m| {
+        if m != brick {
+            return None;
+        }
+        let c = y >> 3;
+        let off = (c & 1) * 12;
+        let u = (x + off).div_euclid(24);
+        Some([f64::from(u * 24 - off) + 11.5, f64::from(c * 8) + 3.5, 8.0, f64::from(c * 4096 + u + 1)])
+    })
+}
+
+/// A case's job (its plan, its construction bricks) run by `most` units a step to its end, its writes made in `v`.
+fn run_job(c: &Value, v: &mut SparseVolume, m: &Matters, palette: &Palette, most: usize) -> FractureJob {
+    let mut job = FractureJob::new(plan_of(&c["plan"]), &densities(palette));
+    if c["unit"].as_str() == Some("running-bond") {
+        job.unit = Some(running_bond(m.brick));
+    }
+    while !job.done {
+        job.step(v, 0, most);
+    }
+    assert!(!job.failed);
+    job.write(v);
+    job
+}
+
+/// A job's island seeds sorted z, y, x as the script's: as given (FNV-1a 64 of their `Int32Array`), and their distinct cells.
+fn island_lists(job: &FractureJob) -> (Vec<[i32; 3]>, Vec<[i32; 3]>) {
+    let mut all = job.island_seeds.clone();
+    all.sort_by_key(|s| (s[2], s[1], s[0]));
+    let mut unique = all.clone();
+    unique.dedup();
+    (all, unique)
+}
+
+fn fnv_cells(list: &[[i32; 3]]) -> String {
+    fnv(&list.iter().flatten().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())
+}
+
 /// What differs between the port's fracture of a case and the oracle's, in order: seeds, piece keys, counts, bricks, mass, what stays,
 /// the cells removed.
 fn case_problems(g: &Value, c: &Value, m: &Matters, palette: &Palette) -> Vec<String> {
@@ -217,8 +259,14 @@ fn case_problems(g: &Value, c: &Value, m: &Matters, palette: &Palette) -> Vec<St
     } else if let Some(i) = (0..got.len()).find(|&i| got[i].to_bits() != want[i].to_bits()) {
         out.push(format!("{name}: seed {} coordinate {} is {} against {}", i / 3, i % 3, got[i], want[i]));
     }
-    let res = execute_fracture(&mut v, &plan, palette);
-    let mut keys: Vec<i32> = res.pieces.iter().map(|(k, _)| *k).collect();
+    let res = run_job(c, &mut v, m, palette, usize::MAX);
+    // (since fracture step 2, Session 29: the pieces in the order first met, the oracle's `Map`'s)
+    let order: Vec<i32> = res.pieces.iter().map(|(k, _)| *k).collect();
+    let want_order: Vec<i32> = c["pieceOrder"].as_array().unwrap().iter().map(|k| k.as_i64().unwrap() as i32).collect();
+    if order != want_order {
+        out.push(format!("{name}: the pieces' order {order:?} against {want_order:?}"));
+    }
+    let mut keys = order;
     keys.sort();
     let pieces = c["pieces"].as_array().unwrap();
     let want_keys: Vec<i32> = pieces.iter().map(|p| p["key"].as_i64().unwrap() as i32).collect();
@@ -255,30 +303,78 @@ fn case_problems(g: &Value, c: &Value, m: &Matters, palette: &Palette) -> Vec<St
         out.push(format!("{name}: what stays of the volume differs ({differ} bricks)"));
     }
     let cells = c["cells"].as_u64().unwrap() as usize;
-    if res.removed_cells != cells {
-        out.push(format!("{name}: {} cells removed against {cells}", res.removed_cells));
+    if res.cells != cells {
+        out.push(format!("{name}: {} cells removed against {cells}", res.cells));
+    }
+    // (the writes: each brick's key, cells gone and left, what stays of it; their mass summed in their order)
+    let got: Vec<(u32, u64, u64, Option<String>)> = res
+        .writes
+        .iter()
+        .map(|w| (w.key.0, w.gone as u64, w.left as u64, w.after.as_ref().filter(|_| w.left > 0).map(|a| sig(a))))
+        .collect();
+    let want: Vec<(u32, u64, u64, Option<String>)> = writes
+        .iter()
+        .map(|w| (w[0].as_u64().unwrap() as u32, w[1].as_u64().unwrap(), w[2].as_u64().unwrap(), w[3].as_str().map(str::to_string)))
+        .collect();
+    if got != want {
+        let at = got.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
+        out.push(format!("{name}: {} writes against {}, the first difference at {at}", got.len(), want.len()));
+    }
+    let mass: f64 = res.writes.iter().fold(0.0, |t, w| t + w.mass);
+    if mass.to_bits() != num(&c["mass"]).to_bits() {
+        out.push(format!("{name}: the writes' mass {mass} against {}", c["mass"]));
     }
     out
 }
 
 #[test]
-#[ignore = "until fracture step 1 (primitives public: `draw_hash`, `edge_noise_at`, `nearest_seed`, `sub_seeds`, `piece_of`): their goldens' shapes only"]
-fn primitives_golden_shapes() {
+// (since fracture step 1, Session 29: `draw`, `edgeFactor`, `nearestSeed`, `subSeeds` and `pieceOf` to the bit)
+fn primitives_as_in_the_oracle() {
     let Some(g) = golden() else { return };
-    // (`draw`: [i, j, k, seed (int32), value]; to be `draw_hash(i, j, k, seed as u32)` to the bit once public)
-    let draw = g["draw"].as_array().unwrap();
-    assert_eq!(draw.len(), 9 * 11 * 5 * 5);
-    assert!(draw.iter().all(|d| d.as_array().unwrap().len() == 5 && (0.0..1.0).contains(&num(&d[4]))));
-    // (`edgeFactor`: [x, y, z, seed, value]; the port's `edge_noise_at(x, y, z, seed)`, private)
-    let edge = g["edgeFactor"].as_array().unwrap();
-    assert_eq!(edge.len(), 4 * 9 * 5 * 4);
-    assert!(edge.iter().all(|e| (1.0 - 0.18..=1.0 + 0.18).contains(&num(&e[4]))));
-    // (`nearestSeed`: the first of equals; the port's `nearest_seed`, private)
-    assert_eq!(g["nearest"]["seeds"].as_array().unwrap().len(), 21);
-    assert!(!g["nearest"]["points"].as_array().unwrap().is_empty());
-    // (`subSeeds` and `pieceOf`: the port computes them inside `execute_fracture` only)
-    assert!(g["subSeeds"]["subs"].as_array().unwrap().iter().any(|s| s.is_array()));
-    assert!(!g["subSeeds"]["pieceOf"].as_array().unwrap().is_empty());
+    let mut problems = Vec::new();
+    for d in g["draw"].as_array().unwrap() {
+        let [i, j, k, seed] = [0, 1, 2, 3].map(|a| d[a].as_i64().unwrap());
+        let got = draw_hash(i as i32, j as i32, k as i32, seed as i32 as u32);
+        if got.to_bits() != num(&d[4]).to_bits() {
+            problems.push(format!("draw({i}, {j}, {k}, {seed}) = {got} against {}", d[4]));
+        }
+    }
+    for e in g["edgeFactor"].as_array().unwrap() {
+        let got = edge_factor(num(&e[0]), num(&e[1]), num(&e[2]), e[3].as_i64().unwrap() as i32 as u32);
+        if got.to_bits() != num(&e[4]).to_bits() {
+            problems.push(format!("edgeFactor({e}) = {got}"));
+        }
+    }
+    let flat: Vec<f64> = g["nearest"]["seeds"].as_array().unwrap().iter().map(num).collect();
+    let seeds: Vec<DVec3> = flat.chunks_exact(3).map(|c| DVec3::new(c[0], c[1], c[2])).collect();
+    for q in g["nearest"]["points"].as_array().unwrap() {
+        let got = nearest_seed(&seeds, DVec3::new(num(&q[0]), num(&q[1]), num(&q[2])));
+        if got as u64 != q[3].as_u64().unwrap() {
+            problems.push(format!("nearestSeed({q}) = {got}"));
+        }
+    }
+    let s = &g["subSeeds"];
+    let plan = plan_of(&s["plan"]);
+    let flat: Vec<f64> = s["seeds"].as_array().unwrap().iter().map(num).collect();
+    let seeds: Vec<DVec3> = flat.chunks_exact(3).map(|c| DVec3::new(c[0], c[1], c[2])).collect();
+    let subs = sub_seeds(&plan, &seeds);
+    let want: Vec<Option<Vec<f64>>> =
+        s["subs"].as_array().unwrap().iter().map(|x| x.as_array().map(|a| a.iter().map(num).collect())).collect();
+    let got: Vec<Option<Vec<f64>>> =
+        subs.as_ref().unwrap().iter().map(|x| x.as_ref().map(|v| v.iter().flat_map(|q| [q.x, q.y, q.z]).collect())).collect();
+    if got.iter().map(|x| x.as_ref().map(|v| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>())).ne(want
+        .iter()
+        .map(|x| x.as_ref().map(|v| v.iter().map(|f| f.to_bits()).collect::<Vec<_>>())))
+    {
+        problems.push("subSeeds differ".into());
+    }
+    for q in s["pieceOf"].as_array().unwrap() {
+        let got = piece_of(subs.as_deref(), q[0].as_u64().unwrap() as usize, DVec3::new(num(&q[1]), num(&q[2]), num(&q[3])));
+        if i64::from(got) != q[4].as_i64().unwrap() {
+            problems.push(format!("pieceOf({q}) = {got}"));
+        }
+    }
+    assert!(problems.is_empty(), "{} problems, the first: {}", problems.len(), problems[0]);
 }
 
 #[test]
@@ -297,6 +393,22 @@ fn seeds_as_in_the_oracle() {
         if got.len() != want.len() || (0..got.len()).any(|i| got[i].to_bits() != want[i].to_bits()) {
             problems.push(format!("{name}: seeds differ ({} against {})", got.len() / 3, want.len() / 3));
         }
+        // (since fracture step 1, Session 29: each seed's reach and the plan's box to the bit)
+        let plan = plan_of(&c["plan"]);
+        let reach: Vec<u64> = (0..seeds.len()).map(|s| seed_reach(&plan, s).to_bits()).collect();
+        if reach != c["seedReach"].as_array().unwrap().iter().map(|r| num(r).to_bits()).collect::<Vec<_>>() {
+            problems.push(format!("{name}: the seeds' reaches differ"));
+        }
+        let want_box: Option<Vec<u64>> = c["box"].as_array().map(|b| b.iter().map(|x| num(x).to_bits()).collect());
+        if plan_box(&plan).map(|b| b.iter().map(|x| x.to_bits()).collect::<Vec<_>>()) != want_box {
+            problems.push(format!("{name}: its box {:?} against {}", plan_box(&plan), c["box"]));
+        }
+        let subs = sub_seeds(&plan, &seeds);
+        if subs.as_ref().map(|s| s.iter().map(|x| x.as_ref().map(|v| v.len() * 3)).collect::<Vec<_>>())
+            != c["subs"].as_array().map(|a| a.iter().map(|x| x.as_array().map(Vec::len)).collect::<Vec<_>>())
+        {
+            problems.push(format!("{name}: its second level's seeds differ"));
+        }
     }
     // (the plan of the second level's golden)
     let s = &g["subSeeds"];
@@ -310,7 +422,7 @@ fn seeds_as_in_the_oracle() {
 }
 
 #[test]
-#[ignore = "until fracture step 3 (`FractureJob` line for line: the whole-brick test with the brick's least edge factor, the core only for whole bricks, coarse only with no reach and no mask)"]
+// (since fracture steps 2 and 3, Session 29: `FractureJob` line for line)
 fn pieces_as_in_the_oracle() {
     let Some(g) = golden() else { return };
     let palette = Palette::new();
@@ -329,46 +441,48 @@ fn pieces_as_in_the_oracle() {
 }
 
 #[test]
-#[ignore = "until fracture step 5 (`FractureJob.unit`: a construction brick of masonry goes whole with its centre's piece; the port cuts through them)"]
+// (since fracture step 5's job, Session 29: `FractureJob.unit`, a construction brick goes whole with its centre's piece; the world
+// gives no unit yet)
 fn construction_bricks_as_in_the_oracle() {
     let Some(g) = golden() else { return };
     let palette = Palette::new();
     let m = matters(&g, &palette);
-    // (the port has no `unit`: run as plain cells, it gives the pieces of `world-blast-brick`, not these)
     let c = g["cases"].as_array().unwrap().iter().find(|c| c["unit"].as_str() == Some("running-bond")).unwrap();
     let problems = case_problems(&g, c, &m, &palette);
     assert!(problems.is_empty(), "{} problems, the first: {}", problems.len(), problems[0]);
 }
 
 #[test]
-#[ignore = "until fracture step 4 (island seeds: the cells that leave beside a cell that stays, in each brick and across its faces)"]
+// (since fracture step 4's job, Session 29: the cells that leave beside a cell that stays, in each brick, then across its faces)
 fn island_seeds_as_in_the_oracle() {
     let Some(g) = golden() else { return };
     let palette = Palette::new();
     let m = matters(&g, &palette);
     let mut problems = Vec::new();
     for c in g["cases"].as_array().unwrap() {
-        if !c["unit"].is_null() {
-            continue;
-        }
         let name = c["name"].as_str().unwrap();
         let mut v = volume(&g, c["volume"].as_str().unwrap(), &m);
-        let res = execute_fracture(&mut v, &plan_of(&c["plan"]), &palette);
-        let mut got: Vec<[i32; 3]> = res.island_seeds.iter().map(|s| [s.x, s.y, s.z]).collect();
-        // (the distinct cells, sorted z, y, x, against the oracle's: a cell on a brick's edge may be given there once a face)
-        got.sort_by_key(|s| (s[2], s[1], s[0]));
-        got.dedup();
-        let want = c["islands"]["unique"].as_u64().unwrap() as usize;
-        let bytes: Vec<u8> = got.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
-        if got.len() != want || fnv(&bytes) != c["islands"]["uniqueHash"].as_str().unwrap() {
-            problems.push(format!("{name}: {} island seeds against {want}", got.len()));
+        let job = run_job(c, &mut v, &m, &palette, usize::MAX);
+        let isl = &c["islands"];
+        // (as given, a cell on a brick's edge once a face: their count, where those between bricks begin, the sorted list; and the
+        // distinct cells)
+        let (all, unique) = island_lists(&job);
+        if all.len() as u64 != isl["count"].as_u64().unwrap() || fnv_cells(&all) != isl["hash"].as_str().unwrap() {
+            problems.push(format!("{name}: {} island seeds as given against {}", all.len(), isl["count"]));
+        }
+        if job.face_at as u64 != isl["faceAt"].as_u64().unwrap() {
+            problems.push(format!("{name}: those between bricks from {} against {}", job.face_at, isl["faceAt"]));
+        }
+        let want = isl["unique"].as_u64().unwrap() as usize;
+        if unique.len() != want || fnv_cells(&unique) != isl["uniqueHash"].as_str().unwrap() {
+            problems.push(format!("{name}: {} distinct island seeds against {want}", unique.len()));
         }
     }
     // (a pier cut across its whole width: what stood over the cut no longer holds. The islands' search from the oracle's seeds finds
     // it; from the port's, nothing: its top stays in the air)
     let c = g["cases"].as_array().unwrap().iter().find(|c| c["name"] == "pier").unwrap();
     let mut v = volume(&g, "pier", &m);
-    let res = execute_fracture(&mut v, &plan_of(&c["plan"]), &palette);
+    let res = run_job(c, &mut v, &m, &palette, usize::MAX);
     let theirs: Vec<IVec3> = c["islands"]["list"]
         .as_array()
         .unwrap()
@@ -376,7 +490,7 @@ fn island_seeds_as_in_the_oracle() {
         .map(|s| IVec3::new(s[0].as_i64().unwrap() as i32, s[1].as_i64().unwrap() as i32, s[2].as_i64().unwrap() as i32))
         .collect();
     let found = |seeds: &[IVec3]| detached_islands(&v, seeds, |_, y, _| y <= 0, 1 << 20).islands.iter().map(|i| i.len()).sum::<usize>();
-    let (from_theirs, from_mine) = (found(&theirs), found(&res.island_seeds));
+    let (from_theirs, from_mine) = (found(&theirs), found(&res.island_cells()));
     eprintln!("pier: the islands' search finds {from_theirs} cells from the oracle's seeds, {from_mine} from the port's");
     if from_theirs == 0 || from_mine != from_theirs {
         problems.push(format!("pier: {from_mine} cells cut off found from the port's seeds against {from_theirs} from the oracle's"));
@@ -385,7 +499,7 @@ fn island_seeds_as_in_the_oracle() {
 }
 
 #[test]
-#[ignore = "until fracture step 3 (the core's cells as the oracle's: `core_parts` of a different CORE piece cannot match)"]
+// (since fracture step 3, Session 29: the core's cells, then its parts in the oracle's order)
 fn core_parts_as_in_the_oracle() {
     let Some(g) = golden() else { return };
     let palette = Palette::new();
@@ -393,12 +507,9 @@ fn core_parts_as_in_the_oracle() {
     let mut problems = Vec::new();
     for c in g["cases"].as_array().unwrap() {
         let Some(want) = c["coreParts"].as_array() else { continue };
-        if !c["unit"].is_null() {
-            continue;
-        }
         let name = c["name"].as_str().unwrap();
         let mut v = volume(&g, c["volume"].as_str().unwrap(), &m);
-        let res = execute_fracture(&mut v, &plan_of(&c["plan"]), &palette);
+        let res = run_job(c, &mut v, &m, &palette, usize::MAX);
         let Some((_, core)) = res.pieces.iter().find(|(k, _)| *k == CORE_KEY) else {
             problems.push(format!("{name}: no core"));
             continue;
@@ -462,4 +573,31 @@ fn world_plans_golden_shape() {
         let case = format!("world-{}", p["name"].as_str().unwrap());
         assert!(g["cases"].as_array().unwrap().iter().any(|c| c["name"] == case.as_str()), "{case} missing");
     }
+}
+
+#[test]
+// (fracture step 6's job, Session 29: stepped by 7 units, as the script steps it, the job at once: the same pieces, writes, seeds)
+fn the_job_by_seven_units_is_the_job_at_once() {
+    let Some(g) = golden() else { return };
+    let palette = Palette::new();
+    let m = matters(&g, &palette);
+    let mut problems = Vec::new();
+    for c in g["cases"].as_array().unwrap() {
+        let name = c["name"].as_str().unwrap();
+        // (the large slab: 6.5 M cells, the same path as the small one)
+        if name == "world-whole-concrete-coarse" {
+            continue;
+        }
+        let (mut a, mut b) = (volume(&g, c["volume"].as_str().unwrap(), &m), volume(&g, c["volume"].as_str().unwrap(), &m));
+        let (x, y) = (run_job(c, &mut a, &m, &palette, 7), run_job(c, &mut b, &m, &palette, usize::MAX));
+        let pieces = |j: &FractureJob| j.pieces.iter().map(|(k, p)| (*k, piece_bricks(p), p.count, p.density_sum.to_bits())).collect::<Vec<_>>();
+        let writes = |j: &FractureJob| j.writes.iter().map(|w| (w.key.0, w.gone, w.left, w.mass.to_bits())).collect::<Vec<_>>();
+        if pieces(&x) != pieces(&y) || writes(&x) != writes(&y) || x.island_seeds != y.island_seeds || x.face_at != y.face_at {
+            problems.push(format!("{name}: by 7 units it differs"));
+        }
+        if bricks_of(&a) != bricks_of(&b) {
+            problems.push(format!("{name}: what stays differs"));
+        }
+    }
+    assert!(problems.is_empty(), "{} problems, the first: {}", problems.len(), problems[0]);
 }
