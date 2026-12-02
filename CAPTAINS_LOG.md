@@ -74,7 +74,8 @@ date: strike an item when it lands, with its session.
   flight's freezes (**fixed**), a blast's ejecta (objects rebuilt whole, columns grown and made for every grain: **fixed**, 34 → 25 ms a
   frame) and a vehicle's blast (the fracture on one thread: **174 → 51 ms**), terrain left floating (**the islands ported**), the
   renderer's `replace` carves (**fixed**), the Shoot tool (**the oracle's bullets**), the Actor tool (`actor-spawn/v1` asked for, Erika
-  or the humanoid: **waiting for the world's port**), the panel's titles. **Open:** the fir's pads under its fronds (the oracle's own
+  or the humanoid: ~~waiting for the world's port~~ **a voxel character since Session 31 where the scene declares the model**
+  (test-models: the humanoid; test-mixamo: Erika); **elsewhere still the old procedural ragdoll**), the panel's titles. **Open:** the fir's pads under its fronds (the oracle's own
   look: Yohan's call), his full atlas not reproduced at a standing eye (the reach now pulled in under its pressure), the generator's
   cap while turning (512 nodes a frame on main and here).
 
@@ -149,8 +150,9 @@ blades, lightning, the wakes and hulls, outlines and painting)
   `model_actor_tools.rs`). ~~Left: seats and `swap`, `player`~~ **the oracle's since Session 31** (`dump_actor_rules.mjs`: seats,
   carried actors, the rules' hits, the queries' parts; `velocity/v1` with `contacts`, `tone.ground`, `touching`); ~~the physics after
   the limp moment~~ **compared by behaviour in Session 31** (`tp-bench limp` against `ragdoll-bench.mjs` and `ragdoll-ground-bench.mjs`:
-  Rapier 0.36's, see there). Left: a player's walking character for `player` (nothing steps `physics.characters`), the oracle's
-  `wall-press-bench.mjs` (its 2D drive). The game's walkers stand until it moves them.
+  Rapier 0.36's, see there). Left: **the limp actors do not fall asleep** (Session 31: 5/20 asleep after 8 s on the plate against the
+  oracle's 17/20, Erika on demo-load's slope never), a player's walking character for `player` (nothing steps `physics.characters`), the
+  oracle's `wall-press-bench.mjs` (its 2D drive). The game's walkers stand until it moves them.
 - **Floating bodies float since Session 10** (`float_points`, `water_level_at`, the oracle's waves). ~~Left: the water of pockets
   under the rock and the oracle's basins in `water_level_at`~~: **both since Session 16** (a body in a flooded cave or a basin lake
   floats there).
@@ -2132,11 +2134,12 @@ physics session leaves it to this one.
   move, path and jump unused, carried no more once limp or made again. The port's players are `physics.characters` (`""` the first, then by
   their number, as `ctx.players` names them; `model_actors::player_body`). Golden: two characters moved step by step for 120 steps (the
   dump gives the oracle's `world.playerBody` as the worker does), three actors bound, let go, one gone limp, six binds by who asks:
-  **the oracle's** (roots exact, yaws within 1e-12). **Not portable:** nothing in the port's world steps `physics.characters` (no player
+  **the oracle's** (roots and yaws exact). **Not portable:** nothing in the port's world steps `physics.characters` (no player
   walks yet: `tp-app`'s camera flies); `Actors.drawAt`/`rootAt` are the page mirror's (the port's renderer reads the world's parts).
 - **`touching()`** (`ctx.touching`, `ModelActors::touching`): a limp actor's parts with contacts at the last step (`enabled_count`, kept
   while asleep), an animated actor's legs, feet and toes when its walking body or its carrier stands on the ground. The animated case in the
-  golden (the oracle's own `touching` stubbed to none there: no part has a body); the limp case by a test (a ragdoll lying 4 s: all 11 parts).
+  golden (the oracle's own `touching` stubbed to none there: no part has a body); the limp case by a test (a ragdoll lying 4 s: all 11
+  parts; put to sleep, the same parts).
 - **`hits()` through the rules** (`RulesRunner`, the worker clearing `stepHits` after the rules' turn, emulated in the dump): pushes,
   `hit: false`, a shot, a blast, a limp actor pushed between steps, the rules' own push gone before their next turn: **the oracle's**.
 - **`tone.ground`** (`grounded()`, the drive's `ground` map): the limp actors' parts touching the static matter at the last step (2 steps
@@ -2185,23 +2188,28 @@ physics session leaves it to this one.
 | parts under the floor; speeds tamed; ball joints opened near a half turn | 0 | 0; 0; 0 |
 | Erika (`runner-woman`) limp on demo-load's slope, 20 s (`ragdoll-ground-bench.mjs`) | asleep from 14 s (7 parts awake at 9 s, 3 at 13 s) | **never asleep**: 22/22 awake at 20 s, fastest 0.06 to 0.22 m/s, 17 to 62 mm moved a second from 3 s on |
 
-No explosion, no part through the floor, the same rest times about; **the port's ragdolls do not fall asleep.** Most of their parts lie
-still (a few mm/s) and stay awake: the port's rest watchdog (`run_rest_watchdog`) puts a jointed group to sleep only when no body of its
-Rapier island still moves, and one restless body keeps its island up (on the plate, r19's left arm swinging at 1.5 m/s and 7 rad/s at 8 s,
-its neighbours lying still beside it; on the slope, Erika's parts creeping 2 to 6 cm a second). Not chased further here: a follow-up
-(the oracle's own probes: `ragdoll-ground-bench.mjs --paires --normales`). `tp-bench limp [--n --seconds --detail]` and
-`tp-bench limp --scene=demo-load` are the port's twins (ms a step on the plate 6 to 7 on a quieter run; the oracle's run was loaded).
+No explosion, no part through the floor, the same rest times about; **the port's ragdolls do not fall asleep.** The same numbers come
+from `main` 082ca1b's build (the plate run alternated A-B-A-B, main and this branch: identical to the digit, the bodies' steps being
+deterministic): this is the port's, not this session's. **Not a neighbour keeping an island awake:** one humanoid alone on the plate comes
+to rest at 7.42 s, then moves again (its left leg at 0.11 m/s and 0.88 rad/s at 10 s) and never sleeps; 4 of them: 1 asleep in 10 s. On
+the plate at 8 s most parts lie still (a few mm/s) while one moves (r19's left arm at 1.5 m/s, 7 rad/s); on the slope Erika's parts creep
+2 to 6 cm a second. Where it comes from (a contact, a joint's stops, the parts meeting each other, the rest watchdog's island rule) is not
+found here: a follow-up, with the oracle's own probes (`ragdoll-ground-bench.mjs --paires --sanscontacts --normales`). `tp-bench limp [--n
+--seconds --detail]` and `tp-bench limp --scene=demo-load` are the port's twins (ms a step on the plate 6 to 7 on a quieter run; the
+oracle's run was loaded).
 
 **Not ported / left:** a player's walking character (`player` waits for one: nothing steps `physics.characters`); the oracle's 2D drive and its
 `wall-press-bench.mjs`, `active-ragdoll-bench.mjs`; the limp actors' sleep (above); the joint drive's differences of the audit (a zero
 hinge skipped, a non-finite held side written, the machines' joints out of the adjacency and never aimed, two drive passes a step) and the
 lean variant's twin; the soft CCD's angular term and stale predictions (`tame_and_ccd`) and `apply_grabs` twice a step (the physics
-session's); a `velocity/v1` body made in the same tick; the Actor tool in a scene that declares neither model. Erika's local golden
-(`tests/data/local/actors-erika.json`) is not on this machine: `erikas_actors_as_the_oracles` skipped.
+session's); a `velocity/v1` body made in the same tick; the Actor tool in a scene that declares neither model.
 
-**Verification Gate:** on `main` 082ca1b (origin/main has not moved): `cargo check --workspace --all-targets` 0 warnings, the five
-core crates' `wasm32` check clean, `cargo test --workspace --release` **189/189** (69 suites) (Erika's golden skipped). The machine busy (CPU 99 to
-100 %, other sessions compiling; GPU 15 to 18 %, 1.6 GB): `load --load=full` A-B-A-B against `main`: p50 1.61 / 1.66 / 2.11 / 2.33 ms,
+**Verification Gate:** after `origin/main` 8fb1c3c (the snow matter) merged in (`47afa73`): `cargo check --workspace --all-targets` 0
+warnings, the five core crates' `wasm32` check clean, `cargo test --workspace --release` **195/195** (70 suites), then the actors' and
+tp-scene's tests again with Erika's local files (her golden written by `dump_actors.mjs`, the five committed goldens byte-identical): all
+pass, `erikas_actors_as_the_oracles` run (yaws within 1.1e-13 of the oracle's on test-models, poses 1.1e-15, spins 3.6e-15; Erika's spins
+6.9e-18). The gates below were measured on this branch before that merge, against `main` 082ca1b, not run again after it. The machine
+busy (CPU 99 to 100 %, other sessions compiling; GPU 15 to 18 %, 1.6 GB): `load --load=full` A-B-A-B against `main`: p50 1.61 / 1.66 / 2.11 / 2.33 ms,
 p99 12.5 / 10.4 / 31.9 / 19.7 ms (within the machine's noise, WARN on both sides from p99); `collapse` A-B-A-B: the same 20 bodies and 175
 chunks, WARN on both (p99 34.7 / 49.3 / 34.7 / 27.6 ms); `crash`, `water` PASS; `gpu --scenes=test-models,test-mixamo,dunes
 --actor-tool` PASS. No timing read as a gain or a loss: to measure again on a quiet machine.

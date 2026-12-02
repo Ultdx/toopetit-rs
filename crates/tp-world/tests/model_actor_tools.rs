@@ -403,6 +403,15 @@ fn a_lying_ragdoll_touches_the_floor_and_its_tone_holds_on_the_ground() {
     let lying = w.model_actors.touching("runner", &w.objects, &w.physics);
     eprintln!("lying after 4 s (asleep: {asleep}): {lying:?}");
     assert!(lying.len() >= 3, "{lying:?}");
+    // (asleep, it still touches: its contacts' count kept while its body sleeps, `enabled`)
+    for &o in &parts {
+        if let Some(rb) = w.objects[o].body.and_then(|h| w.physics.bodies.get_mut(h)) {
+            rb.sleep();
+        }
+    }
+    w.step(FIXED_DT);
+    let still = w.model_actors.touching("runner", &w.objects, &w.physics);
+    assert_eq!(still, lying, "asleep, the same parts touch");
     // (its tone with `ground`, a target on its knees: the drive holds the sides resting on the floor)
     act(&mut w, json!({ "id": "runner", "tone": { "stiffness": 40, "damping": 4, "ground": true, "bones": { "legL": { "angles": [-60, 0, 0] }, "legR": { "angles": [-60, 0, 0] } } } }));
     assert_eq!(w.model_actors.grounded().len(), 11);
