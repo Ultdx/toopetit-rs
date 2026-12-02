@@ -15,7 +15,8 @@ risks and the questions for Yohan.
 - **Session 29 (02/12):** phase A's A0 (`tp_math::js_math`: `js_pow` and `js_cbrt` from V8 12.4's `base/ieee754.cc`, V8's pow
   being fdlibm's with other parentheses in its last step), A1 + A7 (structure 2–4), A2 with fracture 4 and 5's job (`FractureJob`,
   `fracture_job.rs`: the world's `execute_fracture` runs it, so the island seeds of B3 came with it), A3 + crash 2 and 3a (`DentJob`,
-  `PlasticNet`), A4 (soft 2–3). Left of phase A: crash 3b–4 (`CrushJob`), A5 (granular, waiting on the questions). The six questions
+  `PlasticNet`), A6 (crash 3b–4: `CrushJob`, the obstacle's shape), A4 (soft 2–3). Left of phase A: A5 (granular, waiting on
+  the questions). The six questions
   were put to Yohan; no answer yet.
 
 ## In short

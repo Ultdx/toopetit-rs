@@ -191,7 +191,7 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
   (`docs/plans/physics-port.md`'s phase A): ~~the fracture's job~~ (`FractureJob`: pieces, writes, island seeds, masonry units, cell
   for cell; the world's `execute_fracture` runs it), ~~the structure's lattice~~ (read, solve over ticks, waves, to the bit),
   ~~the soft lattice~~ (its mass, cuts, kicks and step on a given carrier and contacts, to the bit), ~~the crash's scalars, `DentJob`,
-  `PlasticNet`~~. Left: `CrushJob`, `TearJob`, `FlattenJob`, `ploughGround`, `BermJob`, the granular relaxation (waiting on the plan's
+  `PlasticNet`, `CrushJob`~~. Left: `TearJob`, `FlattenJob`, `ploughGround`, `BermJob`, the granular relaxation (waiting on the plan's
   questions), and every module's world wiring (the plan's phase B: the fracture's gates, plans, job over ticks and pieces' classes;
   the structure's rules, bearing objects and step; a soft object's carrier body; the dent queue).
 
@@ -2072,10 +2072,15 @@ the oracle's pieces and island seeds** (the plan's fracture 4, B3, comes with it
 the flying feet (step 7) and the world's plans (step 8): 20 cases cell for cell, their writes, masses to the bit, island seeds as given
 (duplicates and `faceAt`), construction bricks, core parts; the job stepped by 7 units the same.
 
-**A3 + crash 2–3a:** `dent_size` (Campbell's depth by mass, radius, zone), `break_reach` as the oracle's (B1, B6 fixed: nothing calls
+**A3 + A6, crash 1–4:** `dent_size` (Campbell's depth by mass, radius, zone), `break_reach` as the oracle's (B1, B6 fixed: nothing calls
 them in the world yet); `DentJob` (`dent.rs`: the inverse map by 4³ blocks from the bricks as they were, `js_round`, its writes made by
-the caller between calls); `plane_at`, `PlasticNet` (`plastic.rs`: fill by brick counts as `f32`, `plane` with `js_pow(f, 1.5)`).
-Goldens: dents (straight, oblique, side: trace, faces, bricks at 32 000 and 4 096 cells a call), 64 planes and 96 blows to the bit.
+the caller between calls); `plane_at`, `PlasticNet` (`plastic.rs`: fill by brick counts as `f32`, `plane` with `js_pow(f, 1.5)`); `CrushJob` (its plane over the
+obstacle's footprint seen through the body's frame, the brick columns nearest first, the solid test and its `DentJob`, lines read to
+their face and a window, buckled cells folded into neighbouring lines' air, packed, `travel`; an obstacle's surface read along rays
+and chamfered; `ObjectFrame` with `math.ts`'s `rotate`). None wired into the world yet (crash 5: the dent queue). Goldens: dents
+(straight, oblique, side: trace, faces, bricks at 32 000 and 4 096 cells a call), 64 planes and 96 blows, the six crushes (post,
+solid, ground, from-under, obstacle, rotated: plane, trace and travel to the bit, folds, losses, bricks, the net after), at two
+budgets each.
 
 **A4, soft lattice (`soft.rs`, rewritten):** the oracle's 5 × 4 × 5 lattice and 11 link directions, `update_mass` in the volume's
 `each` order (ascending keys, mixed bricks then uniform; an edited volume's order given), `cut`, `refresh_topology`, `kick` (`js_exp`),
@@ -2086,7 +2091,7 @@ the oracle's step returns at once: soft 4 gives the carrier). Goldens: lattice, 
 
 **Measured** (`collapse` A-B-A-B against `main` 082ca1b, under the bench lock): see below.
 
-**Left (phase A):** crash 3b–4 (`CrushJob`, the obstacle's shape), granular A5 (waiting on the questions). Then phase B.
+**Left (phase A):** granular A5 (waiting on the questions). Then phase B, a module at a time with its gates.
 ---
 
 ### Session 22 (branch `snow-matter`) — 01–02/12/2026 : Lying Snow as Matter
