@@ -19,6 +19,8 @@ use tp_voxel::{
 
 /// `ASKED`: requests of an object's nodes in flight at most (8 nodes each).
 pub const ASKED: usize = 48;
+/// The level-0 bricks a regional tree knows past which it gives back those far from the eye (`ObjectTrees.update`: `rv.known.size > 4096`).
+pub const EVICT_KNOWN: usize = 4096;
 
 /// A list of nodes `(k, key)` of one object to sample, the nearest first (`priority`: its distance, voxels).
 struct Job {
@@ -173,6 +175,10 @@ pub struct RegionalEntry {
     pub grew: bool,
     /// Its document's overrides, as the level-0 bricks they make, drawn as edited ones once its root is made.
     pub overrides: Vec<(BrickKey, NodeContent)>,
+    /// Edited level-0 bricks given back (far from the eye), as their runs (`RegionalVolume.stored`).
+    pub stored: FxHashMap<BrickKey, Vec<u8>>,
+    /// Level-0 bricks given back since it was made (a count, for the benches).
+    pub evicted: u64,
 }
 
 impl RegionalEntry {
@@ -190,6 +196,8 @@ impl RegionalEntry {
             received: 0,
             grew: false,
             overrides: Vec::new(),
+            stored: FxHashMap::default(),
+            evicted: 0,
         }
     }
 
