@@ -10,6 +10,23 @@ use rustc_hash::{FxHashMap, FxHashSet};
 /// Floats per basin tile instance (`shallow.ts:BASIN_FLOATS`): its corner (world x, z), the cell (m; negative: a hollow's basin,
 /// drawn as a river's water), the basin's slot of levels.
 pub const BASIN_FLOATS: usize = 4;
+const DRAWN_M: f64 = 0.02;
+const SEA_BASIN: u8 = 255;
+
+/// Shallow-water tile surface mirror for [`BasinPage::level_over`] (`WaterSurface.tiles`).
+#[derive(Debug, Clone)]
+pub struct WaterTileSurface {
+    pub key: (i32, i32),
+    pub ground: Box<[f32; 256]>,
+    pub depth: Box<[f32; 256]>,
+    pub basin: Box<[u8; 256]>,
+}
+
+struct ShallowTileState {
+    ground: Box<[f32; 256]>,
+    depth: Box<[f32; 256]>,
+    basin: Box<[u8; 256]>,
+}
 
 /// A basin for the page (`BasinMessage`): its id (a pocket's 128 + its id), level (cells), whether a hollow, tiles of its region.
 #[derive(Debug, Clone)]
@@ -51,10 +68,16 @@ pub(crate) struct BasinBuffers {
     slots: u32,
 }
 
-/// The page's copy of the basins and their slots (`WaterSurface.basins`, `basinSlots`, `freeBasins`, `basinDirty`, `basinOf`).
+/// The page's copy of the basins, shallow tile mirror, and their slots (`WaterSurface.basins`, `WaterSurface.tiles`,
+/// `basinSlots`, `freeBasins`, `basinDirty`, `basinOf`).
 #[derive(Default)]
 pub struct BasinPage {
     basins: FxHashMap<usize, BasinState>,
+    /// Insertion order of `basins` (matches JS `Map` iteration order in `WaterSurface.levelOver`).
+    order: Vec<usize>,
+    /// Shallow water tiles mirrored for `level_over` (`WaterSurface.tiles`).
+    tiles: FxHashMap<(i32, i32), ShallowTileState>,
+    sea: Option<f64>,
     pub(crate) slots: u32,
     free: Vec<u32>,
     dirty: FxHashSet<u32>,
@@ -70,6 +93,81 @@ impl BasinPage {
         *self = Self::default();
     }
 
+    /// Update the shallow-water tile mirror (`WaterSurface.apply`'s tiles) used by [`Self::level_over`].
+    pub fn apply_tiles(&mut self, tiles: &[WaterTileSurface], cell: f64, origin: [f64; 3], sea: Option<f64>) {
+        self.cell = cell;
+        self.origin = origin;
+        self.sea = sea;
+        for t in tiles {
+            self.tiles.insert(
+                t.key,
+                ShallowTileState { ground: t.ground.clone(), depth: t.depth.clone(), basin: t.basin.clone() },
+            );
+        }
+    }
+
+    /// The ground of column `(x, z)` in cells, `-Infinity` without its tile (`WaterSurface.groundAt`).
+    pub fn ground_at(&self, x: i32, z: i32) -> f64 {
+        let key = (x.div_euclid(16), z.div_euclid(16));
+        let i = (x.rem_euclid(16) + 16 * z.rem_euclid(16)) as usize;
+        self.tiles.get(&key).map_or(f64::NEG_INFINITY, |t| t.ground[i] as f64)
+    }
+
+    /// Water level of column `(x, z)` in cells, `None` when dry (`WaterSurface.level`).
+    pub fn level(&self, x: i32, z: i32) -> Option<f64> {
+        let key = (x.div_euclid(16), z.div_euclid(16));
+        let i = (x.rem_euclid(16) + 16 * z.rem_euclid(16)) as usize;
+        let t = self.tiles.get(&key)?;
+        let b = t.basin[i];
+        if b != 0 {
+            let l = if b == SEA_BASIN {
+                self.sea?
+            } else {
+                self.basins.get(&(b as usize - 1))?.level
+            };
+            return ((l - t.ground[i] as f64) * self.cell > 0.0).then_some(l);
+        }
+        let d = t.depth[i] as f64;
+        (d * self.cell > DRAWN_M).then(|| t.ground[i] as f64 + d)
+    }
+
+    /// Water level over cell `(x, y, z)` in cells, `None` when none (`WaterSurface.levelOver`, `shallow.ts:1135`):
+    /// a shallow column or basin over its ground, or a pocket's cells under their highest (`roof`).
+    pub fn level_over(&self, x: i32, y: f64, z: i32) -> Option<f64> {
+        if let Some(l) = self.level(x, z) {
+            if y < l && y > self.ground_at(x, z) {
+                return Some(l);
+            }
+        }
+        let key = (x.div_euclid(16), z.div_euclid(16));
+        let i = (x.rem_euclid(16) + 16 * z.rem_euclid(16)) as usize;
+        for &id in &self.order {
+            let Some(b) = self.basins.get(&id) else { continue };
+            let Some(t) = b.tiles.get(&key) else { continue };
+            if (t.mask[i >> 5] & (1u32 << (i & 31))) != 0
+                && y >= t.ground[i] as f64
+                && y < b.level
+                && t.roof.as_ref().is_none_or(|r| y < r[i] as f64)
+            {
+                return Some(b.level);
+            }
+        }
+        None
+    }
+
+    /// Water level over world point `(wx, wy, wz)` in world metres (`renderer.ts:7100-7108, 7215-7220`).
+    pub fn level_over_world(&self, wx: f64, wy: f64, wz: f64) -> Option<f64> {
+        if self.cell <= 0.0 {
+            return None;
+        }
+        let c = self.cell;
+        let [ox, oy, oz] = self.origin;
+        let x = ((wx - ox) / c).floor() as i32;
+        let z = ((wz - oz) / c).floor() as i32;
+        let y = (wy - oy) / c;
+        self.level_over(x, y, z).map(|l| oy + l * c)
+    }
+
     /// The basins' messages applied (`WaterSurface.apply`'s basins): a pocket gone (its level under -1e8, no tile) has its slots
     /// emptied and given again; a basin's tiles each a slot, written again when they come; a pocket's level into another layer
     /// writes its tiles again (its columns drawn are those whose highest cell is over it). `cell` (m) and `origin` (the terrain's,
@@ -80,6 +178,7 @@ impl BasinPage {
         for b in msgs {
             if b.level <= -1e8 && b.tiles.is_empty() {
                 if let Some(old) = self.basins.remove(&b.id) {
+                    self.order.retain(|&id| id != b.id);
                     for t in old.tiles.values() {
                         self.basin_of[t.slot as usize] = None;
                         self.dirty.insert(t.slot);
@@ -87,6 +186,9 @@ impl BasinPage {
                     }
                 }
                 continue;
+            }
+            if !self.basins.contains_key(&b.id) {
+                self.order.push(b.id);
             }
             let basin = self.basins.entry(b.id).or_insert_with(|| BasinState { level: b.level, hollow: false, tiles: FxHashMap::default() });
             if b.hollow {

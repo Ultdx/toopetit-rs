@@ -1055,6 +1055,68 @@ fn sync_water(
         fx.steam([p.x, p.y, p.z], t);
     }
     fx.fires = world.fire_records();
+    if first {
+        let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
+            level: m.level,
+            x0: m.x0,
+            z0: m.z0,
+            cell: m.cell,
+            nx: m.nx as u32,
+            nz: m.nz as u32,
+            mask: &m.mask,
+            shore: &m.shore,
+        });
+        renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+    }
+    // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)
+    let basins = world.take_basin_draws(first);
+    if !basins.is_empty() {
+        let draws: Vec<tp_render::basins::BasinDraw> = basins
+            .into_iter()
+            .map(|b| tp_render::basins::BasinDraw {
+                id: b.id,
+                level: b.level,
+                hollow: b.hollow,
+                tiles: b.tiles.into_iter().map(|t| tp_render::basins::BasinDrawTile { key: t.key, mask: t.mask, ground: t.ground, roof: t.roof }).collect(),
+            })
+            .collect();
+        let o = world.water.origin;
+        renderer.water.basins.apply(&draws, world.water.config.cell, [o.x, o.y, o.z]);
+    }
+    for lava in [false, true] {
+        loop {
+            let tiles = world.take_water_draws(lava, if first { 4096 } else { 384 });
+            if tiles.is_empty() {
+                break;
+            }
+            if !lava {
+                let o = world.water.origin;
+                let surfaces: Vec<tp_render::basins::WaterTileSurface> = tiles
+                    .iter()
+                    .filter_map(|(k, _)| {
+                        let t = world.water.tiles.get(k)?;
+                        let mut g = Box::new([0.0f32; 256]);
+                        let mut d = Box::new([0.0f32; 256]);
+                        for i in 0..256 {
+                            g[i] = t.ground[i] as f32;
+                            d[i] = t.depth[i] as f32;
+                        }
+                        Some(tp_render::basins::WaterTileSurface { key: *k, ground: g, depth: d, basin: Box::new(t.basin) })
+                    })
+                    .collect();
+                renderer.water.basins.apply_tiles(&surfaces, world.water.config.cell, [o.x, o.y, o.z], world.water.sea_level_cells);
+            }
+            renderer.water.upload_tiles(&ctx.device, &ctx.queue, lava, &tiles);
+            if !first {
+                break;
+            }
+        }
+    }
+    let eye = camera.eye;
+    renderer.water.set_eye_surface(
+        tp_world::water_world::surface_at(&world.terrain, eye[0], eye[2]),
+        world.sea_wave_at(eye[0], eye[2], world.time_s),
+    );
     // (the rigid bodies in the solver for the wakes and the hulls cut out of the water: `renderer.ts:wakes`)
     if renderer.water.active() {
         let bodies: Vec<tp_render::water::WakeBody<'_>> = world
@@ -1090,15 +1152,25 @@ fn sync_water(
     {
         let terrain = &world.terrain;
         let water = &world.water;
-        let ground = |x: f64, z: f64| terrain.job_ro.as_ref().map(|_| terrain.ground_height_m(x, z));
+        let basins_ref = &renderer.water.basins;
+        let ground = |x: f64, z: f64| tp_world::water_world::surface_at(terrain, x, z);
         let level = |x: f64, z: f64, y: f64| {
-            let l = match &water.sea_map {
-                Some(m) if m.near(x, z) => Some(m.level),
-                _ => water.surface_m_at(x, z),
-            };
-            l.filter(|&l| l > y)
+            let mut l: Option<f64> = None;
+            if let Some(m) = &water.sea_map {
+                if m.near(x, z) {
+                    let s = m.level + world.sea_wave_at(x, z, world.time_s);
+                    if s > y {
+                        l = Some(s);
+                    }
+                }
+            }
+            if let Some(s) = basins_ref.level_over_world(x, y, z) {
+                if s > l.unwrap_or(y) {
+                    l = Some(s);
+                }
+            }
+            l
         };
-        let eye = camera.eye;
         let rain = world.scene_weather.state_at(eye[0], eye[2], world.time_s).rain;
         let sky = SplashWorld { ground: &ground, water: &level, rain };
         let (sy, cy) = camera.yaw.sin_cos();
@@ -1117,44 +1189,4 @@ fn sync_water(
     let mut particles = world.particle_segments();
     particles.extend_from_slice(&splashes.list);
     renderer.set_particles(ctx, &particles);
-    if first {
-        let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
-            level: m.level,
-            x0: m.x0,
-            z0: m.z0,
-            cell: m.cell,
-            nx: m.nx as u32,
-            nz: m.nz as u32,
-            mask: &m.mask,
-            shore: &m.shore,
-        });
-        renderer.water.set_sea(&ctx.device, &ctx.queue, map);
-    }
-    // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)
-    let basins = world.take_basin_draws(first);
-    if !basins.is_empty() {
-        let draws: Vec<tp_render::basins::BasinDraw> = basins
-            .into_iter()
-            .map(|b| tp_render::basins::BasinDraw {
-                id: b.id,
-                level: b.level,
-                hollow: b.hollow,
-                tiles: b.tiles.into_iter().map(|t| tp_render::basins::BasinDrawTile { key: t.key, mask: t.mask, ground: t.ground, roof: t.roof }).collect(),
-            })
-            .collect();
-        let o = world.water.origin;
-        renderer.water.basins.apply(&draws, world.water.config.cell, [o.x, o.y, o.z]);
-    }
-    for lava in [false, true] {
-        loop {
-            let tiles = world.take_water_draws(lava, if first { 4096 } else { 384 });
-            if tiles.is_empty() {
-                break;
-            }
-            renderer.water.upload_tiles(&ctx.device, &ctx.queue, lava, &tiles);
-            if !first {
-                break;
-            }
-        }
-    }
 }

@@ -147,8 +147,11 @@ pub struct WaterPassGpu {
     sea_cpu: (u32, u32, Vec<u8>),
     water: InstanceLayer,
     lava: InstanceLayer,
-    /// The eye's depth under the sea (m), 0 over it (`renderer.ts:underwater`).
+    /// The eye's depth under the water (m), 0 over it (`renderer.ts:underwater`).
     pub under: f32,
+    /// World terrain surface height and sea wave offset at the eye supplied by the caller (`sync_water`);
+    /// when `None`, the renderer falls back to its own terrain generator height and zero wave.
+    pub eye_surface: Option<(Option<f64>, f64)>,
     wakes: WakeState,
 }
 
@@ -282,6 +285,7 @@ impl WaterPassGpu {
             water: InstanceLayer::new("tp-water-instances"),
             lava: InstanceLayer::new("tp-lava-instances"),
             under: 0.0,
+            eye_surface: None,
             wakes: WakeState { bytes: vec![0; 2 * HULL_SIDE * HULL_SIDE * HULLS], ..Default::default() },
         })
     }
@@ -295,6 +299,7 @@ impl WaterPassGpu {
         self.sea_mask = None;
         self.sea_shore = None;
         self.under = 0.0;
+        self.eye_surface = None;
         self.wakes = WakeState { bytes: vec![0; 2 * HULL_SIDE * HULL_SIDE * HULLS], dirty: true, ..Default::default() };
     }
 
@@ -466,6 +471,31 @@ impl WaterPassGpu {
     /// The sea's level, if there is one.
     pub fn sea_level(&self) -> Option<f64> {
         self.sea.map(|s| s[0])
+    }
+
+    /// Provide the world's terrain surface height (m) and sea wave offset (m) at the camera eye for [`Self::underwater`].
+    pub fn set_eye_surface(&mut self, terrain_surface_y: Option<f64>, sea_wave_m: f64) {
+        self.eye_surface = Some((terrain_surface_y, sea_wave_m));
+    }
+
+    /// Eye depth under water in metres (`renderer.ts:underwater`, `:7092-7109`): sea (above the terrain top, so dry caves under
+    /// the seabed stay dry), else shallow water, basin, or flooded cave pocket (`BasinPage::level_over_world`).
+    pub fn underwater(&self, eye: [f64; 3], terrain_surface_y: Option<f64>, sea_wave_m: f64) -> f32 {
+        if let Some(sea_level) = self.sea_level() {
+            if self.eye_over_sea(eye[0], eye[2]) {
+                let level = sea_level + sea_wave_m;
+                let top = terrain_surface_y.unwrap_or(f64::NEG_INFINITY);
+                if eye[1] < level && eye[1] > top {
+                    return (level - eye[1]) as f32;
+                }
+            }
+        }
+        if let Some(level) = self.basins.level_over_world(eye[0], eye[1], eye[2]) {
+            if eye[1] < level {
+                return (level - eye[1]) as f32;
+            }
+        }
+        0.0
     }
 
     /// Encode the water pass over the scene image (`scene_tex`, its copy read through the water), its light cache

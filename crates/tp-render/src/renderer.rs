@@ -1886,10 +1886,14 @@ impl VoxelRenderer {
         // Pass 8b: the water (phase 18): the image copied, then under the water, the lava, the sea and the shallow
         // water's columns over it, each pixel seeing what is behind it through the water it crosses.
         if self.options.water && self.water.active() && self.options.view_mode < 3 {
-            self.water.under = match self.water.sea_level() {
-                Some(level) if self.water.eye_over_sea(camera.eye[0], camera.eye[2]) && camera.eye[1] < level => (level - camera.eye[1]) as f32,
-                _ => 0.0,
+            let (top, wave) = match self.water.eye_surface {
+                Some(s) => s,
+                None => (
+                    self.tree_lod.terrain.as_ref().and_then(|t| t.job.height_at_world(camera.eye[0], camera.eye[2])),
+                    0.0,
+                ),
             };
+            self.water.under = self.water.underwater(camera.eye, top, wave);
             let near = self.params.depth_near;
             let far = self.params.depth_far;
             self.water.encode(

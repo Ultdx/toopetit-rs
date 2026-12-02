@@ -73,9 +73,9 @@ pub use waves::{sea_wave, wave_phases};
 pub use basins::{BASIN_LIMIT, Basin, BasinMessage, BasinTileMessage, Outlet, POCKET};
 pub use pockets::{Pocket, PocketWorld, Pockets};
 pub use shallow::{
-    CALM, FILM, FLOWING, SEA_WIND, STILL, SeaMap, ShallowConfig, ShallowWater, TILE_SIDE,
+    CALM, FILM, FLOWING, LAVA_SET, SEA_WIND, STILL, SeaMap, ShallowConfig, ShallowWater, TILE_SIDE,
     Ground, SEA, WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot, WaterStats,
-    WaterThread, WaterTile, WaterTileSnapshot,
+    WaterThread, WaterTile, WaterTileSnapshot, set_lava,
 };
 pub use soft::{SoftBody, SoftNode, SoftSpring};
 pub use static_matter::{

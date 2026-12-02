@@ -262,8 +262,6 @@ pub struct TerrainStream {
     pub static_dirty: bool,
     /// The columns loaded, written or gone since the static matter's view last took them ([`Self::take_static_changes`]).
     static_keys: FxHashSet<(i32, i32)>,
-    /// The columns written since the water last read its ground again (`waterEdits`: [`Self::take_water_edits`]).
-    water_keys: FxHashSet<(i32, i32)>,
 }
 
 impl TerrainStream {
@@ -307,7 +305,6 @@ impl TerrainStream {
             unloaded_count: 0,
             static_dirty: true,
             static_keys: FxHashSet::default(),
-            water_keys: FxHashSet::default(),
         }
     }
 
@@ -809,6 +806,22 @@ impl TerrainStream {
         col
     }
 
+    /// Unload a single column (`terrain.ts:unload`), keeping its generated copy and render backlog and recording it in `left`
+    /// and `static_keys`. Returns `true` if the column was loaded.
+    pub fn unload_column(&mut self, key: (i32, i32)) -> bool {
+        let Some(mut col) = self.columns.remove(&key) else {
+            return false;
+        };
+        self.left.push(key);
+        column_render_edits(&mut col, &mut self.render_backlog);
+        if let Some(c) = col.copy.take() {
+            self.keep_copy(key, c);
+        }
+        self.unloaded_count += 1;
+        self.static_keys.insert(key);
+        true
+    }
+
     fn evict_if_over_cap(&mut self, fcx: i32, fcz: i32) {
         if self.columns.len() <= self.max_columns {
             return;
@@ -826,15 +839,7 @@ impl TerrainStream {
             .collect();
         victims.sort_unstable_by(|a, b| b.0.cmp(&a.0));
         for (_, k) in victims.into_iter().take(over) {
-            if let Some(mut col) = self.columns.remove(&k) {
-                self.left.push(k);
-                column_render_edits(&mut col, &mut self.render_backlog);
-                if let Some(c) = col.copy.take() {
-                    self.keep_copy(k, c);
-                }
-            }
-            self.unloaded_count += 1;
-            self.static_keys.insert(k);
+            self.unload_column(k);
         }
     }
 
@@ -1035,29 +1040,100 @@ impl TerrainStream {
         out
     }
 
+    /// Grow already-loaded columns under `[lo, hi]` (world m) upward to hold matter up to world height `top` plus 16 cells,
+    /// never loading unloaded columns and never growing downward (`terrain.ts:fitUp`). Returns the keys of grown columns.
+    pub fn fit_up(&mut self, lo: DVec3, hi: DVec3, top: f64, tick: u64) -> Vec<(i32, i32)> {
+        let mut grown = Vec::new();
+        let Some(cfg) = self.gen_cfg.as_ref() else {
+            return grown;
+        };
+        if cfg.spec.blocks.is_none() {
+            return grown;
+        }
+        let (cx0, cz0) = self.col_coords(lo.x, lo.z);
+        let (cx1, cz1) = self.col_coords(hi.x, hi.z);
+        let mut plans: Vec<((i32, i32), i32, i32)> = Vec::new();
+        for cz in cz0..=cz1 {
+            for cx in cx0..=cx1 {
+                let key = (cx, cz);
+                let Some(col) = self.columns.get(&key) else { continue };
+                let ly = (top - col.world_origin().y) * 100.0;
+                let ny = col.volume.dims.y;
+                let y_base = col.y_min_cm;
+                if ly <= (ny - 16) as f64 {
+                    continue;
+                }
+                let hi2 = (y_base + MAX_COLUMN).min(y_base + ((ly + 16.0) / COL_BLOCK as f64).ceil() as i32 * COL_BLOCK);
+                if hi2 <= y_base + ny {
+                    continue;
+                }
+                plans.push((key, y_base, hi2));
+            }
+        }
+        if plans.is_empty() {
+            return grown;
+        }
+        let mut job = self.sync_job.take().unwrap_or_else(|| Self::new_job(cfg, &self.palette, &self.parts));
+        for (key, y_base, hi2) in plans {
+            let (cx, cz) = key;
+            let old_top = match self.columns.get(&key) {
+                Some(col) => col.y_min_cm + col.volume.dims.y,
+                None => continue,
+            };
+            let h = hi2 - old_top;
+            let over = job.generate_column_part(cx, cz, old_top, h).ok().map(|vol| {
+                let x0 = self.origin.x + cx as f64 * COL_SIZE_M;
+                let z0 = self.origin.z + cz as f64 * COL_SIZE_M;
+                let top_m = self.origin.y + hi2 as f64 * VOXEL_SIZE_M;
+                let cratered = self.craters.iter().any(|cr| {
+                    let r = cr.radius_m * cr.aspect.max(1.0) * 1.27;
+                    cr.center.y - cr.depth_m < top_m
+                        && cr.center.x + r > x0
+                        && cr.center.x - r < x0 + COL_SIZE_M
+                        && cr.center.z + r > z0
+                        && cr.center.z - r < z0 + COL_SIZE_M
+                });
+                if !cratered {
+                    return vol;
+                }
+                let mut tmp = TerrainColumn {
+                    id: ObjectId::default(),
+                    cx,
+                    cz,
+                    y_min_cm: old_top,
+                    origin: self.origin,
+                    volume: Arc::new(vol),
+                    edited: false,
+                    revision: 1,
+                    last_touch_tick: tick,
+                    written: FxHashSet::default(),
+                    under: None,
+                    copy: None,
+                };
+                for cr in &self.craters {
+                    apply_crater_to_column(&mut tmp, cr, None, None, None);
+                }
+                Arc::try_unwrap(tmp.volume).unwrap_or_else(|a| (*a).clone())
+            });
+            let Some(over) = over else { continue };
+            if let Some(col) = self.columns.get_mut(&key) {
+                col.reshape(y_base, hi2 - y_base, None, Some(over));
+                self.dirty_columns.insert(key);
+                self.static_keys.insert(key);
+                grown.push(key);
+            }
+        }
+        self.sync_job = Some(job);
+        grown
+    }
+
     /// Column `key` was written: its volume's new bricks noted for the renderer, the column for the rules.
     pub fn mark_written(&mut self, key: (i32, i32)) {
         self.dirty_columns.insert(key);
         self.static_keys.insert(key);
-        self.water_keys.insert(key);
         if let Some(col) = self.columns.get_mut(&key) {
             col.note_written();
         }
-    }
-
-    /// The columns written since the last call, as world boxes `(lo, hi)` (metres): where the water and the lava read their ground
-    /// again (the oracle's `waterEdits`, there a box around each edit's point; here the columns every write notes, digs, blasts,
-    /// matter laid, traces pressed).
-    pub fn take_water_edits(&mut self) -> Vec<(DVec3, DVec3)> {
-        let side = COL_SIDE as f64 * VOXEL_SIZE_M;
-        let o = self.origin;
-        self.water_keys
-            .drain()
-            .map(|(cx, cz)| {
-                let lo = DVec3::new(o.x + cx as f64 * side, o.y, o.z + cz as f64 * side);
-                (lo, lo + DVec3::new(side - 1e-6, 0.0, side - 1e-6))
-            })
-            .collect()
     }
 
     /// The bricks of the columns written since the renderer last took them (`TreeLod.editColumns`): their coordinates in the
