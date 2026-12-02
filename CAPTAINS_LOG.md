@@ -187,7 +187,13 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
   bit; the wheels teacher-forced. Left with the crashes: the hull's corners in the ground (`hull`, `hullContacts`: a vehicle on its
   belly or roof sinks into the terrain, the port's chassis skipping the terrain's contacts), its furrows, `goOn`, `overrun`, `wreck`,
   `blow`; seats), fracture, structure, soft bodies, islands. Their gates (`crash`, `collapse`, `load`, `water`) are the port's own
-  bounds, not the oracle's results. ~~Fire~~: compared since Session 13.
+  bounds, not the oracle's results. ~~Fire~~: compared since Session 13. **Their pure parts the oracle's since Session 29**
+  (`docs/plans/physics-port.md`'s phase A): ~~the fracture's job~~ (`FractureJob`: pieces, writes, island seeds, masonry units, cell
+  for cell; the world's `execute_fracture` runs it), ~~the structure's lattice~~ (read, solve over ticks, waves, to the bit),
+  ~~the soft lattice~~ (its mass, cuts, kicks and step on a given carrier and contacts, to the bit), ~~the crash's scalars, `DentJob`,
+  `PlasticNet`~~. Left: `CrushJob`, `TearJob`, `FlattenJob`, `ploughGround`, `BermJob`, the granular relaxation (waiting on the plan's
+  questions), and every module's world wiring (the plan's phase B: the fracture's gates, plans, job over ticks and pieces' classes;
+  the structure's rules, bearing objects and step; a soft object's carrier body; the dent queue).
 
 **Performance to chase**
 - `demo-load`: its first 2 simulated seconds take ~14 s of wall time (with or without Erika's walkers); a steady frame's
@@ -2027,3 +2033,57 @@ them: a soft object has no body (it hangs where placed); the sand's relaxation i
 a head-on crash dents nothing (the push points out of the body); a blast fractures any matter in reach (steel, glass, a vehicle, a
 soft body); the structure's rules are × 1 and margin 1.15 against the oracle's × 0.12 and 1.5, its wave 32 cells and never another;
 a pier cut across keeps its top in the air (the fracture's island seeds). `cargo test` of the new targets: green by default.
+
+### Session 29 (branch `claude/physics-port-fcbfb5`) — 02/12/2026 : The Physics Port's Phase A — JS Math, Structure, Fracture, Crash Scalars and Dents, Soft Lattice
+
+**Asked by the parent session:** port the physics Phase 3 simplified and nobody compared with the oracle (crashes, granular matter,
+fracture, structure, soft bodies, the rigid bodies' leftovers), following `docs/plans/physics-port.md` (branch
+`claude/physics-port-plan-48e15d`, merged onto `main` 082ca1b here: additive conflicts in this log and `tools/oracle/README.md`).
+Until Yohan answers the plan's six questions, phase A only (A0 to A4, A6, A7), no granular step, no budget choice between counts and
+the oracle's clock. The six questions are in the session's first message and in the notes folder (`physics-port-questions.md`).
+
+**A0, the JS math twins (`tp_math::js_math`):** `js_exp`, `js_tan` (`libm`'s, V8's on the golden), `js_hypot` and `js_round` moved
+from `tp_scene::models::gltf` (re-exported there), `js_cbrt` and `js_pow` ported from V8 12.4.254's own `base/ieee754.cc` (read for
+this): its `cbrt` is FreeBSD's `s_cbrt.c` (the `libm` crate's is CORE-MATH's, correctly rounded: 367 of 4 000 differ), its `pow`
+fdlibm's `e_pow.c` **as V8 transcribed it**: the last step reads `Divide(z·t1, (t1 − 2) − (w + z·w))` where fdlibm (and `libm`)
+reads `z·t1/(t1 − 2) − (w + z·w)`, which is why Node's `Math.pow` differs from `libm::pow` on ~5 % of arguments (the "code not found
+yet" of `fdlibm_pow`'s note). Both now V8's on every sample of `js-math.bin` and `crash-golden.json`'s `math`. `js_round` is now V8's
+`Float64Round` (ceil, less one past a half): **−0 for [−0.5, 0)** and 0 for `0.49999999999999994`, where `(x + 0.5).floor()` gave +0
+and 1 (the full suite passes; a golden that bit-compares a zero's sign would show it). `crash_marks` by `js_cbrt`, `crash_restitution`
+by `js_exp` (two lines in `vehicles.rs`, the vehicles session's file).
+
+**A1 + A7, structure (`structure.rs`):** the read sums each cell's bricks in ascending key order (the world's `readChunks`: every mass
+and load the oracle's to the bit, 29 cases); a mixed brick counted by its cached count and scanned to its first matter only (the
+port read all 4 096 cells); the wave's radius by `js_hypot`. The oracle's API: `seats`, `needs`, `frees`; `calibrate_intact` on a
+fresh lattice (no earlier need or free); `read_chunks` with a `ChunkSet` (a JS `Set`'s order) and an optional design `of`; `read_keys`;
+`steps(budget)` → `StructureSolve`, the solve a layer at a time yielding where the oracle's generator yields (`budgeted_solves_are_the_
+whole_solve` counts the calls). Goldens: every structure test live (11).
+
+**A2, fracture (`fracture_job.rs`, new):** the oracle's `FractureJob` line for line, pure: `list` (box distance, sorted keys), the
+first `step` listing only, then work units (1, `WHOLE_BRICK` 8, `CELL_BRICK` 200); the whole-brick test as the oracle's (CORE only when
+all 8 corners are in it, corners by seed only, the brick's least and most edge factors from its lattice corners, `coarse` only with no
+reach and no mask), `near` candidate seeds, the rough skip, 4³ sub-block factors; pieces in the order first met; writes as
+`writeBricks` takes them; island seeds within each brick and across the written bricks' faces (`faceSeeds`, `face_at`); the masonry
+`unit` hook (`MasonryUnit`); `reads`, `meets`, `plan_box`. Each brick read alone on all threads, folded in key order (Session 28's
+parallel speed kept). The primitives public (`draw_hash`, `edge_factor`, `nearest_seed`, `sub_seeds`, `piece_of`, `seed_reach`,
+`cell_reach`); the seeds' sort breaks ties by x, y, z. `execute_fracture` is the job run to its end and written: **the world now gets
+the oracle's pieces and island seeds** (the plan's fracture 4, B3, comes with it: ~100× more seeds into `shave_volume` and
+`detached_islands`; a pier cut across now loses its top). `core_parts` in the oracle's order. Goldens: every fracture test live but
+the flying feet (step 7) and the world's plans (step 8): 20 cases cell for cell, their writes, masses to the bit, island seeds as given
+(duplicates and `faceAt`), construction bricks, core parts; the job stepped by 7 units the same.
+
+**A3 + crash 2–3a:** `dent_size` (Campbell's depth by mass, radius, zone), `break_reach` as the oracle's (B1, B6 fixed: nothing calls
+them in the world yet); `DentJob` (`dent.rs`: the inverse map by 4³ blocks from the bricks as they were, `js_round`, its writes made by
+the caller between calls); `plane_at`, `PlasticNet` (`plastic.rs`: fill by brick counts as `f32`, `plane` with `js_pow(f, 1.5)`).
+Goldens: dents (straight, oblique, side: trace, faces, bricks at 32 000 and 4 096 cells a call), 64 planes and 96 blows to the bit.
+
+**A4, soft lattice (`soft.rs`, rewritten):** the oracle's 5 × 4 × 5 lattice and 11 link directions, `update_mass` in the volume's
+`each` order (ascending keys, mixed bricks then uniform; an edited volume's order given), `cut`, `refresh_topology`, `kick` (`js_exp`),
+`begin_grab`, `positions` (f32), and `step(dt, carrier, contacts, compliance, ζ)`: the implicit lattice on a carrier and contacts given
+as inputs (`SoftCarrier`, `SoftContacts`), the collider moves given back. The world builds it from the palette's density and the
+object's matter (bug soft 1 fixed: the cushion no longer 12.5 times too heavy) and no longer steps the old lattice (with no carrier
+the oracle's step returns at once: soft 4 gives the carrier). Goldens: lattice, kicks, cuts and removal, the four runs to the bit.
+
+**Measured** (`collapse` A-B-A-B against `main` 082ca1b, under the bench lock): see below.
+
+**Left (phase A):** crash 3b–4 (`CrushJob`, the obstacle's shape), granular A5 (waiting on the questions). Then phase B.
