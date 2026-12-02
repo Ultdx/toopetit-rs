@@ -2012,3 +2012,78 @@ Ported the remaining runtime pieces of `src/engine/models/actors.ts` and `voxel-
 - `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world`: **PASS**
 - `cargo test --workspace --release`: **PASS (174 passed, 0 failed, 0 ignored; 67 suites)**
 - `tp-bench shaders`: **PASS**; `load`: **PASS**; `collapse`: **PASS**; `crash`: **PASS**; `water`: **PASS**; `gen-parity`: **PASS**; `gpu --scenes=caves,test-landscape --frames=16`: **PASS**.
+
+### Session 30 (branch `claude/big-city-a45ec1`) — 02/12/2026 : The Big City's Regional Buildings, an Audit
+
+**Asked:** port what is left of the big city's regional buildings (the oracle's AGENTS.md « La grande ville détruite (session 87) »,
+« Objets régionaux », « Constructions de joueurs »; Session 20's "Not the oracle's yet"): (1) a blast in a regional building read by
+workers, (2) bounded island searches, (3) a regional building's lattice read from its design, (4) persistence by 64³ block, (5) player
+constructions, (6) the renderer's regional trees giving back what they sampled. This entry is the audit, on `main` `082ca1b`.
+
+**1. A blast in a regional building read by workers** (`runFractureTask`, `FractureJob.part`/`margin`/`adopt`/`ahead`/`reads`/`beyond`,
+`RegionalVolume.prefetch`/`adopt`/`peek`/`mayHold`/`editedIn`, `sampleRegionalBricks`, `world.regionalFractures`, `matterNear(…, true)`).
+- **Exists:** `Regional::{adopt, peek, may_hold, wants}`; `regional_generate` makes the bricks the generator alone answers for on all
+  threads and adopts them (the oracle's `prefetch` without its workers); `regional_before` generates a blast's reach (1.35 r + 0.1 m)
+  synchronously before the command runs.
+- **Differs:** the fracture runs whole in the command, on one thread, as for any object (`execute_fracture` on the object's volume),
+  after every brick of its reach is generated, `beyond` or not; its pieces become bodies and flying chunks (the oracle's blast in a
+  regional object makes none: `e.still`); the blast's matter is the object's, not the nearest that breaks (`matterNear(…, true)`: a
+  rocket into a pane broke nothing).
+- **Missing:** `FractureJob` itself (the physics session's fracture step 6, its phase B7), its parts by bands along x with a brick of
+  margin, `adopt` in key order, `reads` (only the edited bricks it reads sent), `beyond`, `editedIn`, a fracture queue per regional
+  object (`regionalFractures`, 4), `seedsMost` (`regionalIslands / 8`), the wait for the reach's bricks (`ahead`, `FETCH_WAIT`).
+  Builds on the physics session's phase A (A2: fracture steps 1–3) and its `FractureJob`: after them.
+- **Measured** (`tp-bench city-blast`, new: the oracle's `collapse-bench` scenario `ville-roquette`, building 10 and its ground slab,
+  one 1.5 m rocket at (-18, 6, -10.32), force 115, `loose` 0.15), a first run on a busy machine (other sessions compiling: orders of
+  magnitude only): the command 744 ms, then steps of 54 ms (p50) to 419 ms (the first), 9 272 bricks generated, 1.98 M cells removed,
+  10 bodies and 48 flying chunks.
+
+**2. Bounded island searches in a regional object** (`detachedIslands(…, limit)`, `world.regionalIslands`, `regionauxintacts`).
+- **Exists:** nothing for a regional object. `regional_note_edits` clears its `o.removed` every step; `evaluate_damaged_structures`
+  skips it (a search through bricks not generated would cut a wall where its generated part ends).
+- **The port's `detached_islands`** (`tp-physics/src/islands.rs`) is not the oracle's: one breadth-first search per seed in turn, each
+  capped (8 192 cells), anchored at `y ≤ 0`. The oracle's runs one search from every seed at once, merges those that meet, takes a
+  uniform brick as one node, stops when a single search is left open (the rest of the object), and counts what all of them explored
+  against `limit`, looked at between two searches too: past it nothing detaches (`limited`). Its volume read generates the bricks it
+  reads (`RegionalVolume.get`, `uniformAt`).
+- **The oracle's limits:** 262 144 for a player's construction (`o.structure`, set by `createStructure`; a scene's `structure: true` sets
+  `o.bearing`, not this), `world.regionalIslands` (16 384, the scene's `world.regionalIslands`) for a scene's regional object, whose
+  search is skipped when its seeds pass an eighth of that (`islandsSkipped`). `regionauxintacts` is the oracle's switch back to 262 144
+  without the skip: in the port a value of the setting, no switch.
+- **After it** (the oracle's resting branch for a static object on a support): its footprint's anchors (`anchorsOf`), the closed parts
+  that stand made static pieces, the others scattered or fragments, the object released when nothing holds it (`releaseSoon`).
+
+**3. A regional building's lattice** (`designBricks`, `o.remoteLattice`, `seats`/`needs`/`frees`, `lostMatter`).
+- **Exists:** nothing for a regional object: `StructureNet` reads a volume whole (`read_volume`), and is made for every static object of
+  16 384 cells or more at load and calibrated on its volume as loaded (the physics plan's structure B4).
+- **Missing:** the first lattice read by its known bricks without generating (`latticeOf`, `readKeys`), the design's bricks read by the
+  workers (`designBricks`: a mixed brick's count from 64 sample points), the calibration on the intact design (`seats`, `needs`, `frees`,
+  over ticks), `lostMatter` set by every write that removes matter from a bearing object (a regional volume's count sees its generated
+  bricks only), the regional wave (`regionalWave`, 4 096). Builds on the physics session's A7 (structure step 4): after it.
+
+**4. Persistence by 64³ block** (`obj:<id>:<block>`, `saveRegional`/`loadRegional`, `dirtyBlocks`).
+- **Exists:** `Regional::dirty_blocks`, `edited_bricks(block)` (golden: `dump_regional.mjs`'s `editedBricks`), `load_bricks`.
+- **Missing:** a store (`MemoryStore`, `putChunk`, `chunkKeys`), `saveRegional` (each dirty block's edited bricks as one record, an empty
+  one as none, the blocks then clean), `loadRegional`, a world's snapshot without the regional bricks (`serialize({ regional: false })`)
+  and with them, `restoreWorld`. Nothing clears `dirty_blocks`. The port has no saves at all: asked of Yohan first.
+
+**5. Player constructions** (`create-structure/v1`, `VoxelWorld.createStructure`).
+- **The port's `Command::CreateStructure` is another thing:** a box filled with its matter, of any mode, an ordinary object, undone by
+  taking it away; `model_actor_tools.rs` (the model actors' test) uses it as a ceiling.
+- **The oracle's:** an empty regional static object (`emptyGenerator`), `structure: true`, `boxBudget: 2`, 16 to 16 384 voxels a side, an
+  id `structure-<n>` unless given, refused for an id taken, dims out of range, a rotation not normalized or an unknown matter; never
+  undone (emptied by the undo of what was built in it). Its matter comes by `modify-volume/v1` with `targets` (the port's has none),
+  up to `MAX_REGIONAL_CELLS` (64 M against 8 M).
+- **Traps found:** the renderer makes no tree for a regional object whose root is empty (`prepare_regional`'s `content_of(root)?`): a
+  construction would never be drawn. `regional_footing` walks every column of bricks of its object (a `classed` entry each): 1 024² for
+  the largest construction.
+
+**6. The renderer's regional trees giving back** (`RegionalVolume.evict(keep)`, `regionalFocus`, the edited bricks compressed).
+- **Exists:** the world's `regional_focus` gives back the bricks out of its physics chunks when they change (around one focus point; the
+  oracle's around every point of the focus).
+- **Missing:** the renderer keeps every level-0 brick it sampled (`ObjectTreeEntry.volume`) and every node. The oracle's page gives back
+  its mirror's level-0 bricks when it knows more than 4 096, those beyond `2 / detail + 16` voxels of the eye, at the start of a selection
+  pass (edited ones compressed, its nodes keeping their own cells). Also not the oracle's: an edited node's design sampled on the render
+  thread (`designReady`, `askDesigns`).
+
+**Order:** pieces 2, 5, 6 (and 4 when Yohan answers), then 1 and 3 on the physics session's phase A.
