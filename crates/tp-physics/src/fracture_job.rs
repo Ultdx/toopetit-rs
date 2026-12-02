@@ -772,12 +772,13 @@ impl FractureJob {
         self.island_seeds.extend(out);
     }
 
-    /// The job's writes made in `v` (`writeBricks`): each brick emptied, or what stays of it.
+    /// The job's writes made in `v` (`writeBricks`): each brick emptied, or what stays of it, through the volume's own write paths
+    /// (its revision, its dirty bricks and written rows noted; `insert_brick` notes none of them).
     pub fn write(&self, v: &mut SparseVolume) {
         for w in &self.writes {
             match &w.after {
-                None => v.insert_brick(w.key, Brick::new_zeroed(), 0),
-                Some(cells) => v.insert_brick(w.key, Brick { cells: cells.clone(), revision: 0 }, w.left as u32),
+                None => v.replace_brick_uniform(w.key, 0),
+                Some(cells) => v.replace_brick_cells(w.key, cells.clone(), Some(w.left as u32)),
             }
         }
     }
