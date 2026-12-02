@@ -13,6 +13,7 @@ mod column_copy;
 #[cfg(not(target_arch = "wasm32"))]
 mod column_pool;
 pub mod commands;
+pub mod crater_carve;
 pub mod cut_resting;
 mod fire_world;
 pub mod loose;
@@ -53,8 +54,8 @@ pub use step_rules::{
     ACTION_STEPS, ACTIONS_MOST, ActorView, AnswerId, NoRules, PlayerView, RulesState, StepAction, StepContext, StepRules,
 };
 pub use terrain_stream::{
-    COL_BLOCK, COL_SIDE, COL_SIZE_M, CraterRecord, GrownColumn, MAX_COLUMN, TerrainColumn, TerrainGenConfig,
-    TerrainStream,
+    COL_BLOCK, COL_SIDE, COL_SIZE_M, ColSquare, CraterRecord, DEEPEN_ASKED, DEEPEN_MS, GrownColumn,
+    MAX_COLUMN, SHALLOW_FAR, SHALLOW_NEAR, TerrainColumn, TerrainGenConfig, TerrainStream,
 };
 pub use transactions::{
     BrickDelta, BrickState, MAX_LOG_BYTES, MAX_TRANSACTIONS, TargetVolume, TransactionEntry,

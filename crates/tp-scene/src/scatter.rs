@@ -20,7 +20,7 @@ use tp_voxel::{
     ThinMode, VOXEL, VoxelGenerator, halve_brick, halve_grid, thin_at,
 };
 
-use crate::craters::{ACROSS, Craters, INSIDE};
+use crate::craters::{ACROSS, Craters, INSIDE, OUTSIDE};
 use crate::error::SceneError;
 use crate::format::{PlaceMode, Prefab, ScatterRule, TerrainSpec};
 use crate::procedural::{
@@ -192,6 +192,16 @@ pub struct CarveRanges {
     pub hi: Vec<i32>,
 }
 
+/// Result of [`TerrainChunkJob::deeper`] (`ChunkJob.deeper`, session 47): new base and total height of the
+/// deepened column, the newly generated lower brick layers over `[base, old_y_base)`, and the crater count known
+/// when those layers were generated.
+pub struct DeeperColumn {
+    pub base: i32,
+    pub height: i32,
+    pub volume: SparseVolume,
+    pub craters: usize,
+}
+
 /// A generator without the matter of the `replace` placements (`carved`: ranges from [`carve_ranges`], `nx` voxel columns a row).
 pub struct Carved<'a, G: VoxelGenerator> {
     pub inner: &'a G,
@@ -235,6 +245,98 @@ impl<G: VoxelGenerator> VoxelGenerator for Carved<'_, G> {
             }
         }
         n
+    }
+}
+
+/// A generator with terrain craters carved out (`terrain.ts:cratered`, phase 14).
+pub struct Cratered<'a, G: VoxelGenerator> {
+    pub inner: &'a G,
+    pub craters: &'a Craters,
+    pub origin: [i32; 3],
+    pub scale: i32,
+}
+
+impl<G: VoxelGenerator> VoxelGenerator for Cratered<'_, G> {
+    fn at(&self, x: i32, y: i32, z: i32) -> u8 {
+        let m = self.inner.at(x, y, z);
+        if m == 0 || self.craters.is_empty() {
+            return m;
+        }
+        let o = self.origin;
+        let s = self.scale;
+        let bx = x & !15;
+        let by = y & !15;
+        let bz = z & !15;
+        let mut list = Vec::new();
+        self.craters.touch(
+            [(o[0] + bx * s) as f64, (o[1] + by * s) as f64, (o[2] + bz * s) as f64],
+            [(o[0] + (bx + 16) * s) as f64, (o[1] + (by + 16) * s) as f64, (o[2] + (bz + 16) * s) as f64],
+            Some(&mut list),
+            0,
+        );
+        if !list.is_empty()
+            && self.craters.carved(o[0] + x * s, o[1] + y * s, o[2] + z * s, s, Some(m), &list)
+        {
+            0
+        } else {
+            m
+        }
+    }
+
+    fn classify(&self, lo: IVec3, hi: IVec3) -> i16 {
+        let k = self.inner.classify(lo, hi);
+        if k == 0 || self.craters.is_empty() {
+            return k;
+        }
+        let o = self.origin;
+        let s = self.scale;
+        let t = self.craters.touch(
+            [(o[0] + lo.x * s) as f64, (o[1] + lo.y * s) as f64, (o[2] + lo.z * s) as f64],
+            [(o[0] + hi.x * s) as f64, (o[1] + hi.y * s) as f64, (o[2] + hi.z * s) as f64],
+            None,
+            0,
+        );
+        if t == INSIDE {
+            0
+        } else if t == ACROSS {
+            -1
+        } else {
+            k
+        }
+    }
+
+    fn fill(&self, lo: IVec3, hi: IVec3, cells: &mut [u8; tp_voxel::BRICK_CELLS]) -> u32 {
+        let n = self.inner.fill(lo, hi, cells);
+        if n == 0 || self.craters.is_empty() {
+            return n;
+        }
+        let o = self.origin;
+        let s = self.scale;
+        let mut list = Vec::new();
+        let t = self.craters.touch(
+            [(o[0] + lo.x * s) as f64, (o[1] + lo.y * s) as f64, (o[2] + lo.z * s) as f64],
+            [(o[0] + hi.x * s) as f64, (o[1] + hi.y * s) as f64, (o[2] + hi.z * s) as f64],
+            Some(&mut list),
+            0,
+        );
+        if t == OUTSIDE {
+            return n;
+        }
+        let carved = self.craters.carve(
+            cells,
+            [o[0] + lo.x * s, o[1] + lo.y * s, o[2] + lo.z * s],
+            s,
+            &list,
+            [
+                0,
+                (hi.x - lo.x) as usize,
+                0,
+                (hi.y - lo.y) as usize,
+                0,
+                (hi.z - lo.z) as usize,
+            ],
+        );
+        n - carved as u32
     }
 }
 
@@ -3471,28 +3573,90 @@ impl TerrainChunkJob {
         Ok(Some((self.carved_low(cx, cz).map_or(y, |c| y.min(c)), m)))
     }
 
-    /// Column `(cx, cz)` as generated over its extent (`column_extent`): its base and its volume, its relief made once.
-    pub fn generate_column_whole(&mut self, cx: i32, cz: i32) -> Result<(i32, SparseVolume), SceneError> {
-        let (base, height) = self.column_extent(cx, cz, false)?;
+    /// Column `(cx, cz)` as generated over its extent (`column_extent`, whole or `shallow`): its base and its volume, its relief made once.
+    pub fn generate_column_with_extent(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        shallow: bool,
+    ) -> Result<(i32, SparseVolume), SceneError> {
+        let (base, height) = self.column_extent(cx, cz, shallow)?;
         let volume = self.generate_column_part(cx, cz, base, height)?;
         Ok((base, volume))
     }
 
-    /// Column `(cx, cz)` over `[y_base, y_base + height)` from its own relief (`column_relief`, kept: the layers a column gains when it
-    /// grows cost their cells only).
-    pub fn generate_column_part(&mut self, cx: i32, cz: i32, y_base: i32, height: i32) -> Result<SparseVolume, SceneError> {
+    /// Column `(cx, cz)` as generated over its full extent (`column_extent`): its base and its volume, its relief made once.
+    pub fn generate_column_whole(&mut self, cx: i32, cz: i32) -> Result<(i32, SparseVolume), SceneError> {
+        self.generate_column_with_extent(cx, cz, false)
+    }
+
+    /// Lower layers a shallow column `(cx, cz)` over `[y_base, y_base + height)` gains when deepened to its full cave extent
+    /// (`ChunkJob.deeper`, session 47). Returns `None` if already deep enough.
+    pub fn deeper(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        y_base: i32,
+        height: i32,
+    ) -> Result<Option<DeeperColumn>, SceneError> {
+        let (b, h) = self.column_extent(cx, cz, false)?;
+        let top = (b + h).max(y_base + height);
+        let lo = b.min(y_base).max(top - COLUMN_MOST);
+        if lo >= y_base {
+            return Ok(None);
+        }
+        let total_h = top - lo;
+        let from = ((total_h + 15) / 16).min((y_base - lo) >> 4);
+        let volume = self.generate_column_layers(cx, cz, lo, total_h, Some([0, from]))?;
+        Ok(Some(DeeperColumn {
+            base: lo,
+            height: total_h,
+            volume,
+            craters: self.craters.len(),
+        }))
+    }
+
+    /// Column `(cx, cz)` over `[y_base, y_base + height)` (or brick layer slice `layers = Some([by0, by1))`)
+    /// from its own relief (`column_relief`), with `replace` placement carves and terrain `craters` applied.
+    pub fn generate_column_layers(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        y_base: i32,
+        height: i32,
+        layers: Option<[i32; 2]>,
+    ) -> Result<SparseVolume, SceneError> {
         let g = self.column_relief(cx, cz)?.with_offset(y_base, height);
         let dims = IVec3::new(CHUNK_SIZE, height, CHUNK_SIZE);
+        let origin = [cx * CHUNK_SIZE, y_base, cz * CHUNK_SIZE];
         // (objects placed with `replace` empty their hull, `carved` of `ChunkJob.generator`: the cabin's floor free of sand)
         let ranges = if self.carves.is_empty() {
             None
         } else {
             carve_ranges(&self.carves, self.spec.origin, cx * CHUNK_SIZE, cz * CHUNK_SIZE, CHUNK_SIZE as usize, CHUNK_SIZE as usize, 1, y_base)
         };
-        Ok(match ranges {
-            Some(ranges) => SparseVolume::from_generator(dims, &Carved { inner: &g, ranges, nx: CHUNK_SIZE }, None),
-            None => SparseVolume::from_generator(dims, &g, None),
+        let has_craters = !self.craters.is_empty();
+        Ok(match (ranges, has_craters) {
+            (Some(ranges), false) => {
+                SparseVolume::from_generator(dims, &Carved { inner: &g, ranges, nx: CHUNK_SIZE }, layers)
+            }
+            (None, false) => SparseVolume::from_generator(dims, &g, layers),
+            (Some(ranges), true) => {
+                let carved = Carved { inner: &g, ranges, nx: CHUNK_SIZE };
+                let cratered = Cratered { inner: &carved, craters: &self.craters, origin, scale: 1 };
+                SparseVolume::from_generator(dims, &cratered, layers)
+            }
+            (None, true) => {
+                let cratered = Cratered { inner: &g, craters: &self.craters, origin, scale: 1 };
+                SparseVolume::from_generator(dims, &cratered, layers)
+            }
         })
+    }
+
+    /// Column `(cx, cz)` over `[y_base, y_base + height)` from its own relief (`column_relief`, kept: the layers a column gains when it
+    /// grows cost their cells only), with `replace` placement carves and terrain `craters` applied.
+    pub fn generate_column_part(&mut self, cx: i32, cz: i32, y_base: i32, height: i32) -> Result<SparseVolume, SceneError> {
+        self.generate_column_layers(cx, cz, y_base, height, None)
     }
 
     /// Generate a single level-0 terrain column volume `(cx, cz)` over `[y_base, y_base + height)`.

@@ -1,24 +1,63 @@
 //! Streamed level-0 terrain columns (`64×H×64` voxels, 0.64 m XZ) with parallel generation,
-//! persistent crater carving (Phase 31.2), and `StaticTerrainView` snapshot building.
+//! shallow vehicle/walker columns (`SHALLOW_FAR` / `SHALLOW_NEAR` / `deepen`), simulated-clock
+//! timed unloading (`4 s` / `8 cols` / `2 s` pin / `10 s` neighbour pin / `12 s` circuit copy),
+//! solver dormancy (`farSince`), worker-thread brick crater carving (`CARVE_BATCH`, `carveBricks`),
+//! and `StaticTerrainView` snapshot building.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use glam::{DQuat, DVec3};
 use rustc_hash::{FxHashMap, FxHashSet};
-use tp_math::IVec3;
+use tp_math::{IVec3, hypot2, segment_within};
 use tp_physics::{ObjectId, StaticColumnEntry, StaticTerrainView};
-use tp_scene::{Prefab, ReliefParts, SharedSnow, TerrainChunkJob, TerrainSpec};
+use tp_scene::{
+    Crater, CraterShape, Craters, OUTSIDE, Prefab, ReliefParts, SharedSnow, TerrainChunkJob,
+    TerrainSpec, make_crater, reach_of,
+};
+use tp_voxel::{
+    BRICK_CELLS, BrickKey, ColumnDirectory, NodeContent, Palette, SparseVolume,
+    VOXEL as VOXEL_SIZE_M,
+};
+use web_time::Instant;
 
+use crate::column_copy::ColumnCopy;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::column_pool::{ColumnPool, SnowMade};
-use crate::column_copy::ColumnCopy;
-use tp_voxel::{BRICK_CELLS, BrickKey, ColumnDirectory, NodeContent, Palette, SparseVolume, VOXEL as VOXEL_SIZE_M};
+use crate::crater_carve::{ActiveBlast, CraterJob, carve_column_oracle, column_mass};
 
 pub const COL_SIDE: i32 = 64;
 pub const COL_SIZE_M: f64 = (COL_SIDE as f64) * VOXEL_SIZE_M; // 0.64 m
 /// A column grows by blocks of 64 voxels (`terrain.ts:fit`), at most this tall (its bricks' keys hold 1,024 layers).
 pub const COL_BLOCK: i32 = 64;
 pub const MAX_COLUMN: i32 = 16384 - COL_BLOCK;
+
+/// Distance (m) beyond which a column wanted only by vehicles/walkers (`rides`) is generated shallow (without cave depth).
+pub const SHALLOW_FAR: f64 = 32.0;
+/// Distance (m) within which a shallow column is deepened to its full cave depth.
+pub const SHALLOW_NEAR: f64 = 24.0;
+/// Per-stream time budget (ms) spent deepening shallow columns and applying worker deepen replies.
+pub const DEEPEN_MS: f64 = 2.0;
+/// Maximum shallow columns deepened in flight on worker threads at once (`DEEPEN_ASKED`).
+pub const DEEPEN_ASKED: usize = 4;
+
+/// Even-aligned square of level-0 columns around a focus point (`TerrainField.square`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColSquare {
+    pub x0: i32,
+    pub z0: i32,
+    pub n: i32,
+}
+
+impl ColSquare {
+    #[inline]
+    pub fn contains(&self, cx: i32, cz: i32, margin: i32) -> bool {
+        cx >= self.x0 - margin
+            && cx < self.x0 + self.n + margin
+            && cz >= self.z0 - margin
+            && cz < self.z0 + self.n + margin
+    }
+}
 
 /// What a command reaches, to fit the columns to (`TerrainStream::fit`), in world metres.
 #[derive(Debug, Clone, Copy)]
@@ -34,10 +73,13 @@ impl FitShape {
     fn bounds(&self) -> (DVec3, DVec3) {
         match *self {
             FitShape::Box { lo, hi } => (lo, hi),
-            FitShape::Sphere { centre, radius } => (centre - DVec3::splat(radius), centre + DVec3::splat(radius)),
-            FitShape::Bowl { centre, reach, depth, top } => {
-                (centre - DVec3::new(reach, depth, reach), centre + DVec3::new(reach, top, reach))
+            FitShape::Sphere { centre, radius } => {
+                (centre - DVec3::splat(radius), centre + DVec3::splat(radius))
             }
+            FitShape::Bowl { centre, reach, depth, top } => (
+                centre - DVec3::new(reach, depth, reach),
+                centre + DVec3::new(reach, top, reach),
+            ),
         }
     }
 
@@ -49,7 +91,9 @@ impl FitShape {
             (dx * dx + dz * dz).sqrt()
         };
         match *self {
-            FitShape::Box { lo, hi } => (x1 >= lo.x && x0 <= hi.x && z1 >= lo.z && z0 <= hi.z).then_some((lo.y, hi.y)),
+            FitShape::Box { lo, hi } => {
+                (x1 >= lo.x && x0 <= hi.x && z1 >= lo.z && z0 <= hi.z).then_some((lo.y, hi.y))
+            }
             FitShape::Sphere { centre, radius } => {
                 let d = near(centre);
                 (d < radius).then(|| {
@@ -117,22 +161,47 @@ pub struct TerrainColumn {
     pub last_touch_tick: u64,
     /// The bricks written since the renderer took them (`TreeLod.editColumns`: its tree draws the terrain, never the columns).
     pub written: FxHashSet<BrickKey>,
-    /// The bricks actually edited (digs, blasts, imprints, manual writes — never generated snow bricks; `o.editedBricks`).
+    /// The bricks actually edited (digs, blasts, imprints, manual writes — never generated snow or unedited crater bricks; `o.editedBricks`).
     pub edited_bricks: FxHashSet<BrickKey>,
-    /// Rounded snow depth (cm) this column holds (`o.snow`, phase 32.4); `None` when stale (e.g. restored from a copy).
+    /// Rounded snow depth (cm) this column holds (`o.snow`, phase 32.4); `None` when stale.
     pub snow: Option<i32>,
     /// `(y, m)`: under voxel height `y` from the terrain's origin it is all matter `m` as generated (`ChunkJob.under`): it grows
     /// down there by uniform bricks, without its relief.
     pub under: Option<(i32, u8)>,
     /// Itself as generated, in runs, made with it: kept by the stream when it leaves, it comes back from it.
     pub copy: Option<Arc<ColumnCopy>>,
+    /// True if generated shallow (without cave depth) for a far vehicle/walker (`o.shallow`).
+    pub shallow: bool,
+    /// True when outside the active physics solver region (`o.dormant`).
+    pub dormant: bool,
+    /// Simulation tick when this column first passed `physics_radius + margin` (`o.farSince`).
+    pub far_since: Option<u64>,
+    /// Simulation tick when this column last entered the active solver (`o.wokenAt`, 600-tick grace).
+    pub woken_at: Option<u64>,
+    /// Simulated time (ms) when this column was last pinned (`e.pinnedAt`).
+    pub pinned_at: Option<f64>,
+    /// Simulated time (ms) when this column first left `square + 2` (`e.leftAt`).
+    pub left_at: Option<f64>,
+    /// Whether this column was restored from a copy within `circuit_ms` (`e.copy.back` -> kept `keep_circuit_ms`).
+    pub copy_back: bool,
+    /// Number of blasts currently carving this column (`o.carving`).
+    pub carving: u32,
+    /// Approximate column mass in kg (`o.mass`).
+    pub mass: f64,
 }
 
 impl TerrainColumn {
     /// Itself over `[base, base + height)` voxels in place (`terrain.ts:reshape`, `regrown`): the layers gained under its old
     /// base (`under`) and over its old top (`over`), generated, its own bricks (edits included) kept as they are, moved up by the
     /// layers gained under it, and so are the bricks noted for the renderer.
-    fn reshape(&mut self, base: i32, height: i32, under: Option<SparseVolume>, over: Option<SparseVolume>) {
+    fn reshape(
+        &mut self,
+        base: i32,
+        height: i32,
+        under: Option<SparseVolume>,
+        over: Option<SparseVolume>,
+        palette: &Palette,
+    ) {
         let old_base = self.y_min_cm;
         let old_top = old_base + self.volume.dims.y;
         let d = ((old_base - base) / 16) as u32;
@@ -147,10 +216,13 @@ impl TerrainColumn {
                 v.set_uniform(BrickKey::new(x, y + dy, z), m);
             }
         };
+        let mut gained_mass = 0.0f64;
         if let Some(u) = under {
+            gained_mass += column_mass(&u, palette);
             copy(&u, 0, &mut v);
         }
         if let Some(o) = over {
+            gained_mass += column_mass(&o, palette);
             copy(&o, ((old_top - base) / 16) as u32, &mut v);
         }
         copy(&self.volume, d, &mut v);
@@ -165,6 +237,7 @@ impl TerrainColumn {
         self.edited_bricks = self.edited_bricks.iter().map(shift).collect();
         self.y_min_cm = base;
         self.volume = Arc::new(v);
+        self.mass += gained_mass;
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -227,18 +300,17 @@ pub struct TerrainStream {
     /// The terrain's origin in the world (metres): columns and the generator count from it.
     pub origin: DVec3,
     pub job_ro: Option<Arc<TerrainChunkJob>>,
-    /// The job of the columns made in a command (`ensure_column`, `fit`), kept.
+    /// The job of the columns made in a command (`ensure_column`, `fit`, `deepen`), kept.
     sync_job: Option<TerrainChunkJob>,
     /// What the terrain's reliefs share, made once (`job_ro`'s) and given to every job made after.
     parts: Option<ReliefParts>,
-    /// The threads that make its columns out of the step, once started ([`Self::start_pool`]); without them the columns are made
-    /// in the step.
+    /// The threads that make, deepen, and carve its columns out of the step, once started ([`Self::start_pool`]).
     #[cfg(not(target_arch = "wasm32"))]
     pool: Option<ColumnPool>,
-    /// The copies of the columns that left (`TerrainField.copies`), the least recently left forgotten past `copy_bytes_most`.
-    copies: FxHashMap<(i32, i32), (Arc<ColumnCopy>, u64)>,
+    /// The copies of the columns that left (`TerrainField.copies`): `(copy, seq, left_at_ms)`.
+    copies: FxHashMap<(i32, i32), (Arc<ColumnCopy>, u64, f64)>,
     /// The copies in the order they left, each with its number (an entry whose copy was taken or kept again since is stale).
-    copy_order: std::collections::VecDeque<((i32, i32), u64)>,
+    copy_order: VecDeque<((i32, i32), u64)>,
     copy_seq: u64,
     copy_bytes: usize,
     /// The bytes the copies of the columns that left may hold (`COPY_BYTES`, 256 MB).
@@ -253,16 +325,38 @@ pub struct TerrainStream {
     /// The columns loaded and those unloaded since the world last took them (`take_changes`): their scattered objects made or dropped.
     pub arrived: Vec<(i32, i32)>,
     pub left: Vec<(i32, i32)>,
+    /// Summary records of craters (kept for `weather_oracle.rs` and legacy `apply_crater` callers).
     pub craters: Vec<CraterRecord>,
+    /// Parallel flags marking which `self.craters` entries are backed by `self.crater_field` (never double-carved with legacy bowl).
+    crater_is_oracle: Vec<bool>,
+    /// Exact oracle crater field (`ChunkJob.craters`, phases 14 / 31.2 / 39.9).
+    pub crater_field: Craters,
     pub dirty_columns: FxHashSet<(i32, i32)>,
-    /// The written bricks of the columns unloaded before the renderer took them (a blast far from the focus: its columns
-    /// streamed out within the second).
+    /// The written bricks of the columns unloaded before the renderer took them.
     pub render_backlog: Vec<([i32; 3], NodeContent)>,
-    /// Columns said on their way besides those asked of the threads (`terrain.pending`: a test's, a tool's): the queries answer
-    /// PENDING across them ([`Self::is_pending`]).
+    /// Columns said on their way besides those asked of the threads (`terrain.pending`).
     pub pending_marks: FxHashSet<(i32, i32)>,
     pub directory: ColumnDirectory,
     pub active_radius_cols: i32,
+    /// Physics solver radius in metres (`spec.stream.radius ?? 6.0`).
+    pub physics_radius: f64,
+    /// Streaming square radius in metres (`TerrainField.radius`, defaults to `physics_radius`).
+    pub stream_radius: f64,
+    /// Hysteresis margin beyond `physics_radius` in metres (`spec.stream.margin ?? 1.5`).
+    pub margin: f64,
+    /// Retention time (ms) after last pin for a circuit column restored from copy (`spec.stream.keepCircuit ?? 12` s).
+    pub keep_circuit_ms: f64,
+    /// Max absence duration (ms) for a copy restore to be tagged as a circuit column (`spec.stream.circuit ?? 10` s).
+    pub circuit_ms: f64,
+    /// Simulated clock in milliseconds (`TerrainField.clock`, driven from `world.tick * 1000 / 60`).
+    pub clock_ms: f64,
+    /// Stream scan counter (shallow columns scanned every 4th update, `scans % 4 == 0`).
+    pub scans: u64,
+    /// Shallow columns deepened so far (`TerrainField.deepened`).
+    pub deepened_count: u64,
+    /// Columns requested shallow vs whole (`askedShallow`, `askedWhole`).
+    pub asked_shallow: u64,
+    pub asked_whole: u64,
     pub max_columns: usize,
     pub generated_count: u64,
     pub unloaded_count: u64,
@@ -274,6 +368,36 @@ pub struct TerrainStream {
     pub snow: Arc<SharedSnow>,
     /// Deepest lying snow depth seen (`ChunkJob.snowWas`), so melting scans up to where snow reached.
     pub snow_was: f64,
+    /// Last `want` and `pins` sets from `update_stream` (used by `take_arrivals`).
+    last_want: FxHashSet<(i32, i32)>,
+    last_pins: FxHashSet<(i32, i32)>,
+    /// Monotonic job ID counter for `ColumnPool::ask_carve`.
+    crater_job_seq: u64,
+    /// Active spread blasts carving columns side-by-side (`voxel-world.ts:blasts`).
+    pub active_blasts: VecDeque<ActiveBlast>,
+    /// Buffered worker carve replies routed by `(job_id, batch_id)`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_carve_replies: VecDeque<crate::column_pool::Carved>,
+}
+
+#[inline]
+fn js_round(v: f64) -> f64 {
+    (v + 0.5).floor()
+}
+
+fn spec_floor_y(cfg: Option<&TerrainGenConfig>) -> i32 {
+    let Some(c) = cfg else { return -16 };
+    if c.spec.blocks.is_some() || c.spec.band.is_some() {
+        let below = c
+            .spec
+            .blocks
+            .as_ref()
+            .and_then(|b| b.below)
+            .map_or(0, |b| ((b + COL_BLOCK - 1) / COL_BLOCK).max(0) * COL_BLOCK);
+        16 - below
+    } else {
+        0
+    }
 }
 
 impl TerrainStream {
@@ -291,6 +415,17 @@ impl TerrainStream {
         );
         let origin = gen_cfg.as_ref().map_or(DVec3::ZERO, |c| DVec3::from_array(c.spec.origin));
         let parts = job_ro.as_ref().and_then(|j| j.relief_parts());
+        let stream_spec = gen_cfg.as_ref().and_then(|c| c.spec.stream.as_ref());
+        let physics_radius = stream_spec.and_then(|s| s.radius).unwrap_or(6.0);
+        let margin = stream_spec.and_then(|s| s.margin).unwrap_or(1.5);
+        let keep_circuit_ms = stream_spec.and_then(|s| s.keep_circuit).unwrap_or(12.0) * 1000.0;
+        let circuit_ms = stream_spec.and_then(|s| s.circuit).unwrap_or(10.0) * 1000.0;
+        let active_radius_cols = if gen_cfg.is_some() {
+            (physics_radius / COL_SIZE_M).ceil() as i32
+        } else {
+            10
+        };
+        let crater_field = Craters::new(spec_floor_y(gen_cfg.as_ref()));
         Self {
             gen_cfg,
             origin,
@@ -300,7 +435,7 @@ impl TerrainStream {
             #[cfg(not(target_arch = "wasm32"))]
             pool: None,
             copies: FxHashMap::default(),
-            copy_order: std::collections::VecDeque::new(),
+            copy_order: VecDeque::new(),
             copy_seq: 0,
             copy_bytes: 0,
             copy_bytes_most: 256 << 20,
@@ -311,11 +446,23 @@ impl TerrainStream {
             arrived: Vec::new(),
             left: Vec::new(),
             craters: Vec::new(),
+            crater_is_oracle: Vec::new(),
+            crater_field,
             dirty_columns: FxHashSet::default(),
             render_backlog: Vec::new(),
             pending_marks: FxHashSet::default(),
             directory: ColumnDirectory::new(16),
-            active_radius_cols: 10,
+            active_radius_cols,
+            physics_radius,
+            stream_radius: physics_radius,
+            margin,
+            keep_circuit_ms,
+            circuit_ms,
+            clock_ms: 0.0,
+            scans: 0,
+            deepened_count: 0,
+            asked_shallow: 0,
+            asked_whole: 0,
             max_columns: 2048,
             generated_count: 0,
             unloaded_count: 0,
@@ -323,7 +470,91 @@ impl TerrainStream {
             static_keys: FxHashSet::default(),
             snow,
             snow_was: 0.0,
+            last_want: FxHashSet::default(),
+            last_pins: FxHashSet::default(),
+            crater_job_seq: 1,
+            active_blasts: VecDeque::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pending_carve_replies: VecDeque::new(),
         }
+    }
+
+    /// Effective stream radius in metres: scene `stream_radius` when backed by a `TerrainSpec`,
+    /// or `active_radius_cols * COL_SIZE_M` for hand-built flat-ground worlds (benches & tests).
+    #[inline]
+    pub fn effective_radius(&self) -> f64 {
+        if self.gen_cfg.is_none() {
+            self.active_radius_cols as f64 * COL_SIZE_M
+        } else {
+            self.stream_radius
+        }
+    }
+
+    /// Even-aligned square of level-0 columns around `p` (`TerrainField.square`).
+    #[inline]
+    pub fn square(&self, p: DVec3, radius: f64) -> ColSquare {
+        let n_half = 2 * ((radius / COL_SIZE_M / 2.0).ceil() as i32);
+        let cx = 2 * js_round((p.x - self.origin.x) / (2.0 * COL_SIZE_M)) as i32;
+        let cz = 2 * js_round((p.z - self.origin.z) / (2.0 * COL_SIZE_M)) as i32;
+        ColSquare { x0: cx - n_half, z0: cz - n_half, n: 2 * n_half }
+    }
+
+    /// Distance in metres (XZ) from point `p` to column `(cx, cz)` (`TerrainField.distance`).
+    #[inline]
+    pub fn distance_to_col(&self, cx: i32, cz: i32, p: DVec3) -> f64 {
+        let x0 = self.origin.x + cx as f64 * COL_SIZE_M;
+        let z0 = self.origin.z + cz as f64 * COL_SIZE_M;
+        let dx = (x0 - p.x).max(0.0).max(p.x - x0 - COL_SIZE_M);
+        let dz = (z0 - p.z).max(0.0).max(p.z - z0 - COL_SIZE_M);
+        hypot2(dx, dz)
+    }
+
+    /// Column coordinates covered by world bounds `[lo, hi]` expanded by `margin` m (`TerrainField.columnsUnder`).
+    pub fn columns_under(&self, lo: DVec3, hi: DVec3, margin: f64) -> Vec<(i32, i32)> {
+        let (a, b) = self.col_coords(lo.x - margin, lo.z - margin);
+        let (c, d) = self.col_coords(hi.x + margin, hi.z + margin);
+        let mut out = Vec::new();
+        for cz in b..=d {
+            for cx in a..=c {
+                if self.job_ro.as_ref().is_none_or(|j| j.in_extent(cx, cz)) {
+                    out.push((cx, cz));
+                }
+            }
+        }
+        out
+    }
+
+    /// Add columns whose square comes within `r` m of segment `[(ax, az), (bx, bz)]` (`TerrainField.columnsAlong`).
+    pub fn columns_along(
+        &self,
+        ax: f64,
+        az: f64,
+        bx: f64,
+        bz: f64,
+        r: f64,
+        out: &mut FxHashSet<(i32, i32)>,
+    ) {
+        let s = COL_SIZE_M;
+        let (c0, d0) = self.col_coords(ax.min(bx) - r, az.min(bz) - r);
+        let (c1, d1) = self.col_coords(ax.max(bx) + r, az.max(bz) + r);
+        for cz in d0..=d1 {
+            for cx in c0..=c1 {
+                if !self.job_ro.as_ref().is_none_or(|j| j.in_extent(cx, cz)) {
+                    continue;
+                }
+                let x0 = self.origin.x + cx as f64 * s;
+                let z0 = self.origin.z + cz as f64 * s;
+                if segment_within(ax, az, bx, bz, x0, z0, x0 + s, z0 + s, r) {
+                    out.insert((cx, cz));
+                }
+            }
+        }
+    }
+
+    /// Pristine terrain height at world `(wx, wz)`, or `None` outside extent / without terrain.
+    #[inline]
+    pub fn pristine_height_at(&self, wx: f64, wz: f64) -> Option<f64> {
+        self.job_ro.as_ref()?.height_at_world(wx, wz)
     }
 
     /// Current lying snow depth (rounded cm, `job.snow.depth`).
@@ -368,8 +599,6 @@ impl TerrainStream {
         )
     }
 
-    /// World XZ -> column coordinates `(cx, cz)` in the terrain's frame.
-    #[inline]
     /// The top of the loaded column under `(wx, wz)` (`TerrainField.surfaceAt`, `surfaceMatter` on the page): the height (m) over
     /// its highest solid cell and that cell's entry; `None` when no column is loaded there or it holds nothing there.
     pub fn column_surface(&self, wx: f64, wz: f64) -> Option<(f64, u8)> {
@@ -381,7 +610,6 @@ impl TerrainStream {
         let v = &col.volume;
         let mut y = v.dims.y - 1;
         while y >= 0 {
-            // (a brick of air skipped whole)
             if !v.has_brick(BrickKey::new((lx / 16) as u32, (y / 16) as u32, (lz / 16) as u32)) {
                 y = (y / 16) * 16 - 1;
                 continue;
@@ -395,16 +623,15 @@ impl TerrainStream {
         None
     }
 
-    /// The scattered objects of column `(cx, cz)` as world objects (`ChunkJob.generate`'s `scatter`, `TerrainField.makeScatter`): each
-    /// instance with its id (`<terrain>:<rule>:<cx>:<cz>:<i>`), its pose and its variant's volume, shared until it is written.
+    /// The scattered objects of column `(cx, cz)` as world objects (`ChunkJob.generate`'s `scatter`, `TerrainField.makeScatter`).
     pub fn scattered(&mut self, cx: i32, cz: i32) -> Vec<Scattered> {
         let Some(cfg) = self.gen_cfg.as_ref() else { return Vec::new() };
         let Some(rules) = cfg.spec.scatter.clone() else { return Vec::new() };
         let terrain = cfg.spec.id.clone();
-        let mut job = self
-            .sync_job
-            .take()
-            .unwrap_or_else(|| Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was));
+        let mut job = self.sync_job.take().unwrap_or_else(|| {
+            Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was, &self.crater_field)
+        });
+        Self::sync_job_craters(&mut job, &self.crater_field, &self.palette);
         let mut out = Vec::new();
         for s in job.instances(cx, cz, None) {
             let rule = &rules[s.rule_index];
@@ -424,8 +651,7 @@ impl TerrainStream {
         out
     }
 
-    /// The loaded columns' matter at voxel `(x, y, z)` of the terrain's frame (from its origin), None where no column is loaded
-    /// (`TreeLod.unstamp`'s `truth`): above a column's pile air, under it the column's deep matter (`fill`).
+    /// The loaded columns' matter at voxel `(x, y, z)` of the terrain's frame (from its origin), None where no column is loaded.
     pub fn terrain_cell(&self, x: i32, y: i32, z: i32) -> Option<u8> {
         let (cx, cz) = (x.div_euclid(COL_SIDE), z.div_euclid(COL_SIDE));
         let col = self.columns.get(&(cx, cz))?;
@@ -442,6 +668,7 @@ impl TerrainStream {
         Some(col.volume.get(lx, ly, lz))
     }
 
+    #[inline]
     pub fn col_coords(&self, wx: f64, wz: f64) -> (i32, i32) {
         (
             ((wx - self.origin.x) / COL_SIZE_M).floor() as i32,
@@ -449,39 +676,98 @@ impl TerrainStream {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn build_column_with_job(
         job: Option<&mut TerrainChunkJob>,
         origin: DVec3,
         palette: &Palette,
         cx: i32,
         cz: i32,
+        shallow: bool,
         craters: &[CraterRecord],
         tick: u64,
     ) -> TerrainColumn {
-        // (its extent as the oracle's, `ChunkJob.extent`: whole blocks of 64 around its relief, down to its caves' floor, never
-        // under the terrain's floor; its relief made once for both)
         let snow_cm = job.as_ref().map_or(0, |j| (j.snow_depth() + 0.5).floor() as i32);
-        let col = match job.map(|j| (j.generate_column_whole(cx, cz), j.column_under(cx, cz).ok().flatten())) {
+        let oracle_crater_count = job.as_ref().map_or(0, |j| j.craters.len());
+        let col = match job.map(|j| {
+            (
+                j.generate_column_with_extent(cx, cz, shallow),
+                j.column_under(cx, cz).ok().flatten(),
+            )
+        }) {
             Some((Ok((y_min_cm, vol)), under)) => {
-                let copy = Arc::new(ColumnCopy::of(&vol, y_min_cm, under, snow_cm));
-                Self::column_of(origin, cx, cz, y_min_cm, vol, under, Some(copy), Some(snow_cm), tick)
+                let copy = Arc::new(ColumnCopy::of(
+                    &vol,
+                    y_min_cm,
+                    under,
+                    snow_cm,
+                    shallow,
+                    oracle_crater_count,
+                ));
+                Self::column_of(
+                    origin,
+                    cx,
+                    cz,
+                    y_min_cm,
+                    vol,
+                    under,
+                    Some(copy),
+                    Some(snow_cm),
+                    shallow,
+                    false,
+                    palette,
+                    tick,
+                )
             }
             _ => Self::flat_column(palette, origin, cx, cz, tick),
         };
-        Self::carved(col, craters)
+        Self::carved(col, craters, None)
     }
 
-    /// Column `(cx, cz)` from its copy, then carved by the craters as a generated one.
+    /// Column `(cx, cz)` from its copy, then carved by craters made since it was generated.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn column_from_copy(
         copy: &Arc<ColumnCopy>,
         origin: DVec3,
+        palette: &Palette,
         cx: i32,
         cz: i32,
         craters: &[CraterRecord],
+        oracle_craters: &Craters,
+        copy_back: bool,
         tick: u64,
     ) -> TerrainColumn {
-        let col = Self::column_of(origin, cx, cz, copy.y_min_cm, copy.volume(), copy.under, Some(Arc::clone(copy)), Some(copy.snow), tick);
-        Self::carved(col, craters)
+        let vol = copy.volume();
+        let mass = column_mass(&vol, palette);
+        let mut col = TerrainColumn {
+            id: ObjectId::default(),
+            cx,
+            cz,
+            y_min_cm: copy.y_min_cm,
+            origin,
+            volume: Arc::new(vol),
+            edited: false,
+            revision: 1,
+            last_touch_tick: tick,
+            written: FxHashSet::default(),
+            edited_bricks: FxHashSet::default(),
+            snow: Some(copy.snow),
+            under: copy.under,
+            copy: Some(Arc::clone(copy)),
+            shallow: copy.shallow,
+            dormant: false,
+            far_since: None,
+            woken_at: None,
+            pinned_at: None,
+            left_at: None,
+            copy_back,
+            carving: 0,
+            mass,
+        };
+        if copy.craters < oracle_craters.len() {
+            carve_column_oracle(&mut col, oracle_craters, copy.craters, palette);
+        }
+        Self::carved(col, craters, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -494,8 +780,12 @@ impl TerrainStream {
         under: Option<(i32, u8)>,
         copy: Option<Arc<ColumnCopy>>,
         snow: Option<i32>,
+        shallow: bool,
+        copy_back: bool,
+        palette: &Palette,
         tick: u64,
     ) -> TerrainColumn {
+        let mass = column_mass(&vol, palette);
         TerrainColumn {
             id: ObjectId::default(),
             cx,
@@ -511,17 +801,31 @@ impl TerrainStream {
             snow,
             under,
             copy,
+            shallow,
+            dormant: false,
+            far_since: None,
+            woken_at: None,
+            pinned_at: None,
+            left_at: None,
+            copy_back,
+            carving: 0,
+            mass,
         }
     }
 
-    /// A column as generated carved by the craters made so far.
-    fn carved(mut col: TerrainColumn, craters: &[CraterRecord]) -> TerrainColumn {
-        // (as generated: nothing for the renderer, its tree generates the same relief; the craters carved next are sent, the
-        // one being made too, whose columns this may load: cleared after them, its bricks were never drawn)
+    /// A column as generated carved by legacy craters made so far.
+    fn carved(
+        mut col: TerrainColumn,
+        craters: &[CraterRecord],
+        is_oracle: Option<&[bool]>,
+    ) -> TerrainColumn {
         if let Some(v) = Arc::get_mut(&mut col.volume) {
             v.dirty.clear();
         }
-        for cr in craters {
+        for (i, cr) in craters.iter().enumerate() {
+            if is_oracle.is_some_and(|flags| flags.get(i).copied().unwrap_or(false)) {
+                continue;
+            }
             apply_crater_to_column(&mut col, cr, None, None, None);
         }
         col.note_written();
@@ -536,6 +840,7 @@ impl TerrainStream {
                 vol.set_uniform(BrickKey::new(bx, 0, bz), grass);
             }
         }
+        let mass = column_mass(&vol, palette);
         TerrainColumn {
             id: ObjectId::default(),
             cx,
@@ -551,16 +856,37 @@ impl TerrainStream {
             snow: Some(0),
             under: None,
             copy: None,
+            shallow: false,
+            dormant: false,
+            far_since: None,
+            woken_at: None,
+            pinned_at: None,
+            left_at: None,
+            copy_back: false,
+            carving: 0,
+            mass,
         }
     }
 
-    /// A new job of the terrain, its reliefs' shared parts and shared live snow state given.
+    fn sync_job_craters(job: &mut TerrainChunkJob, crater_field: &Craters, palette: &Palette) {
+        if job.craters.len() > crater_field.len() {
+            job.craters = Craters::new(crater_field.floor_y);
+        }
+        if job.craters.len() < crater_field.len() {
+            for c in &crater_field.list[job.craters.len()..] {
+                job.craters.add(c.clone(), palette);
+            }
+        }
+    }
+
+    /// A new job of the terrain, its reliefs' shared parts, live snow state, and oracle craters given.
     fn new_job(
         cfg: &TerrainGenConfig,
         palette: &Palette,
         parts: &Option<ReliefParts>,
         snow: &Arc<SharedSnow>,
         snow_was: f64,
+        crater_field: &Craters,
     ) -> TerrainChunkJob {
         let mut job = TerrainChunkJob::new(cfg.spec.clone(), cfg.seed, cfg.prefabs.clone(), palette.clone());
         job.set_relief_parts(parts.clone());
@@ -568,12 +894,21 @@ impl TerrainStream {
         job.carves = cfg.carves.clone();
         job.snow = Arc::clone(snow);
         job.snow_was = snow_was;
+        Self::sync_job_craters(&mut job, crater_field, palette);
         job
     }
 
-    /// Start the threads that make its columns out of the step (`threads`, 0: half the machine's, 2 to 6); the columns then
-    /// come in as they are made ([`Self::stream_around`]). Returns how many threads (0 without a terrain generator, or on
-    /// wasm32).
+    /// Legacy craters slice filtered to non-oracle entries for worker requests.
+    fn legacy_craters_vec(&self) -> Vec<CraterRecord> {
+        self.craters
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.crater_is_oracle.get(*i).copied().unwrap_or(false))
+            .map(|(_, c)| *c)
+            .collect()
+    }
+
+    /// Start the threads that make, deepen, and carve its columns out of the step (`threads`, 0: half the machine's, 2 to 6).
     pub fn start_pool(&mut self, threads: usize) -> usize {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -587,6 +922,14 @@ impl TerrainStream {
         {
             let _ = threads;
             0
+        }
+    }
+
+    /// Stop the column worker pool if running.
+    pub fn stop_pool(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.pool = None;
         }
     }
 
@@ -650,18 +993,31 @@ impl TerrainStream {
         }
     }
 
-    /// A column's copy kept as it leaves (the least recently left forgotten past the budget).
+    /// How many shallow columns are currently being deepened by worker threads.
+    pub fn deepening_waiting(&self) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.pool.as_ref().map_or(0, |p| p.deepening.len())
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0
+        }
+    }
+
+    /// A column's copy kept as it leaves (`TerrainField.unload`: records `left_at_ms = self.clock_ms`, LRU past budget).
     fn keep_copy(&mut self, key: (i32, i32), copy: Arc<ColumnCopy>) {
         self.copy_seq += 1;
         self.copy_bytes += copy.bytes();
-        if let Some((old, _)) = self.copies.insert(key, (copy, self.copy_seq)) {
+        let left_at = self.clock_ms;
+        if let Some((old, _, _)) = self.copies.insert(key, (copy, self.copy_seq, left_at)) {
             self.copy_bytes -= old.bytes();
         }
         self.copy_order.push_back((key, self.copy_seq));
         while self.copy_bytes > self.copy_bytes_most {
             let Some((k, n)) = self.copy_order.pop_front() else { break };
             if self.copies.get(&k).is_some_and(|c| c.1 == n) {
-                let (c, _) = self.copies.remove(&k).unwrap();
+                let (c, _, _) = self.copies.remove(&k).unwrap();
                 self.copy_bytes -= c.bytes();
             }
         }
@@ -671,11 +1027,28 @@ impl TerrainStream {
         }
     }
 
-    /// The copy of a column that left, taken if it still matches the current snow depth (the column carries it again).
-    fn take_copy(&mut self, key: (i32, i32)) -> Option<Arc<ColumnCopy>> {
-        let (c, _) = self.copies.remove(&key)?;
+    /// Take the kept copy of column `key` ONLY IF its `shallow` depth and `snow` depth match the request
+    /// (`terrain.ts:3393`: `c && !!c.shallow === shallow`). Returns `(copy, back)` where `back` is true
+    /// if the column returned within `self.circuit_ms` (a circuit column, kept `keep_circuit_ms`).
+    fn take_copy(&mut self, key: (i32, i32), shallow: bool) -> Option<(Arc<ColumnCopy>, bool)> {
+        let snow = self.snow_depth();
+        {
+            let (c, _, _) = self.copies.get(&key)?;
+            if c.shallow != shallow {
+                return None;
+            }
+            if c.snow != snow {
+                // Stale snow copy: evict and regenerate.
+                let (old, _, _) = self.copies.remove(&key)?;
+                self.copy_bytes -= old.bytes();
+                return None;
+            }
+        }
+        let (c, _, left_at) = self.copies.remove(&key)?;
         self.copy_bytes -= c.bytes();
-        (c.snow == self.snow_depth()).then_some(c)
+        let age = self.clock_ms - left_at;
+        let back = age < self.circuit_ms;
+        Some((c, back))
     }
 
     /// The copies kept and their bytes.
@@ -683,125 +1056,616 @@ impl TerrainStream {
         (self.copies.len(), self.copy_bytes)
     }
 
-    /// The columns missing within the active radius of `focus`, nearest first (those asked of the threads left out); the
-    /// loaded ones there are touched.
-    fn missing_around(&mut self, focus: DVec3, tick: u64) -> (i32, i32, Vec<(i32, i32, i32)>) {
-        let (fcx, fcz) = self.col_coords(focus.x, focus.z);
-        let r = self.active_radius_cols;
-        let mut missing: Vec<(i32, i32, i32)> = Vec::new();
-        // (a scene without a terrain has no columns, as the oracle's: its ground is its objects)
-        if self.job_ro.is_none() && !self.flat_ground {
-            return (fcx, fcz, missing);
-        }
-        for dz in -r..=r {
-            for dx in -r..=r {
-                let d2 = dx * dx + dz * dz;
-                if d2 > r * r {
-                    continue;
-                }
-                let key = (fcx + dx, fcz + dz);
-                if let Some(col) = self.columns.get_mut(&key) {
-                    col.last_touch_tick = tick;
-                    continue;
-                }
-                if let Some(ref j) = self.job_ro {
-                    if !j.in_extent(key.0, key.1) {
-                        continue;
-                    }
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                if self.pool.as_ref().is_some_and(|p| p.waiting.contains(&key)) {
-                    continue;
-                }
-                missing.push((d2, key.0, key.1));
-            }
-        }
-        missing.sort_unstable_by_key(|t| t.0);
-        (fcx, fcz, missing)
+    /// Whether a copy for column `key` is currently cached.
+    pub fn has_copy(&self, key: (i32, i32)) -> bool {
+        self.copies.contains_key(&key)
     }
 
-    /// A column made away from the world (by its threads, or in parallel in the step) taken in: carved by the craters made
-    /// since it was asked, unless a command loaded it meanwhile.
-    fn integrate(&mut self, mut col: TerrainColumn, craters: usize, tick: u64) -> bool {
+    /// Generate and immediately integrate column `(cx, cz)` (whole or `shallow`), applying any
+    /// crater-under-shallow immediate deepening (`TerrainField.integrate`). Useful for deterministic
+    /// tests mirroring `t.integrate(t.job.generate(cx, cz, false, false, shallow))`.
+    pub fn generate_and_integrate(&mut self, cx: i32, cz: i32, shallow: bool, tick: u64) -> bool {
+        let mut job = self.sync_job.take().or_else(|| {
+            self.gen_cfg.as_ref().map(|c| {
+                Self::new_job(c, &self.palette, &self.parts, &self.snow, self.snow_was, &self.crater_field)
+            })
+        });
+        if let Some(ref mut j) = job {
+            Self::sync_job_craters(j, &self.crater_field, &self.palette);
+        }
+        let legacy = self.legacy_craters_vec();
+        let oracle_n = self.crater_field.len();
+        let col = Self::build_column_with_job(
+            job.as_mut(),
+            self.origin,
+            &self.palette,
+            cx,
+            cz,
+            shallow,
+            &legacy,
+            tick,
+        );
+        self.sync_job = job;
+        let legacy_total = self.craters.len();
+        self.integrate(col, legacy_total, oracle_n, tick)
+    }
+
+    /// Deepen a loaded shallow column `key` down to its full cave depth (`TerrainField.deepen`).
+    /// When `later` is true and a worker pool is active, dispatches `Ask::Deepen` to workers (capped
+    /// at [`DEEPEN_ASKED`] = 4 in flight) and returns `false` until applied by [`Self::take_deepened`].
+    /// When `later` is false (or no pool), deepens synchronously in place and returns `true` if it grew.
+    pub fn deepen_column(&mut self, key: (i32, i32), later: bool) -> bool {
+        let Some((y_base, height, is_shallow)) =
+            self.columns.get(&key).map(|c| (c.y_min_cm, c.volume.dims.y, c.shallow))
+        else {
+            return false;
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if later {
+            if let Some(ref mut pool) = self.pool {
+                if !is_shallow || pool.deepening.contains(&key) || pool.deepening.len() >= DEEPEN_ASKED {
+                    return false;
+                }
+                let (sd, sf, sw) = (self.snow.depth(), self.snow.floor(), self.snow_was);
+                pool.ask_deepen(key.0, key.1, y_base, height, &self.crater_field.list, sd, sf, sw);
+                return false;
+            }
+        }
+        let _ = (is_shallow, later);
+        if let Some(col) = self.columns.get_mut(&key) {
+            col.shallow = false;
+        }
+        let Some(cfg) = self.gen_cfg.as_ref() else {
+            return false;
+        };
+        let mut job = self.sync_job.take().unwrap_or_else(|| {
+            Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was, &self.crater_field)
+        });
+        Self::sync_job_craters(&mut job, &self.crater_field, &self.palette);
+        job.snow_was = job.snow_was.max(self.snow_was);
+        let deeper = job.deeper(key.0, key.1, y_base, height).ok().flatten();
+        self.sync_job = Some(job);
+        let Some(d) = deeper else {
+            return false;
+        };
+        if let Some(col) = self.columns.get_mut(&key) {
+            col.reshape(d.base, d.height, Some(d.volume), None, &self.palette);
+            self.deepened_count += 1;
+            self.dirty_columns.insert(key);
+            self.static_keys.insert(key);
+            return true;
+        }
+        false
+    }
+
+    /// Apply completed worker `deepen` replies (`TerrainField.takeDeepened`) for at most `budget_ms`.
+    /// Each reply is applied ONLY IF the column is still loaded, still `shallow`, and its `y_min_cm`,
+    /// `height`, and `crater_field.len()` are unchanged since the request was sent.
+    pub fn take_deepened(&mut self, budget_ms: f64) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let start = Instant::now();
+            let mut applied = 0usize;
+            let mut n = 0usize;
+            while n == 0 || !budget_ms.is_finite() || start.elapsed().as_secs_f64() * 1000.0 < budget_ms {
+                let Some(rep) = self.pool.as_mut().and_then(|p| p.take_deepened()) else {
+                    break;
+                };
+                n += 1;
+                if self.apply_deepened_reply(rep) {
+                    applied += 1;
+                }
+            }
+            applied
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = budget_ms;
+            0
+        }
+    }
+
+    /// Block until all in-flight worker `deepen` requests finish and apply them.
+    pub fn wait_deepened(&mut self) -> usize {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut applied = 0usize;
+            while let Some(rep) = self.pool.as_mut().and_then(|p| p.wait_deepened()) {
+                if self.apply_deepened_reply(rep) {
+                    applied += 1;
+                }
+            }
+            applied
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            0
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_deepened_reply(&mut self, rep: crate::column_pool::Deepened) -> bool {
+        let key = (rep.cx, rep.cz);
+        let Some(col) = self.columns.get_mut(&key) else {
+            return false;
+        };
+        if col.y_min_cm != rep.y_base || col.volume.dims.y != rep.height || !col.shallow {
+            return false;
+        }
+        match rep.result {
+            Err(()) => false,
+            Ok(None) => {
+                col.shallow = false;
+                false
+            }
+            Ok(Some(d)) => {
+                if d.craters != self.crater_field.len() {
+                    return false;
+                }
+                col.shallow = false;
+                col.reshape(d.base, d.height, Some(d.volume), None, &self.palette);
+                self.deepened_count += 1;
+                self.dirty_columns.insert(key);
+                self.static_keys.insert(key);
+                true
+            }
+        }
+    }
+
+    /// A column made away from the world (by its threads, or in parallel in the step) taken in:
+    /// carved by craters made since it was asked, and deepened immediately if shallow under a crater.
+    fn integrate(
+        &mut self,
+        mut col: TerrainColumn,
+        legacy_craters: usize,
+        oracle_craters: usize,
+        tick: u64,
+    ) -> bool {
         let key = (col.cx, col.cz);
         if self.columns.contains_key(&key) {
             return false;
         }
         col.last_touch_tick = tick;
-        if craters < self.craters.len() {
-            for cr in &self.craters[craters..] {
-                apply_crater_to_column(&mut col, cr, None, None, None);
+        if col.mass == 0.0 && col.volume.solid_count > 0 {
+            col.mass = column_mass(&col.volume, &self.palette);
+        }
+        if legacy_craters < self.craters.len() {
+            for i in legacy_craters..self.craters.len() {
+                if !self.crater_is_oracle.get(i).copied().unwrap_or(false) {
+                    apply_crater_to_column(&mut col, &self.craters[i], None, None, None);
+                }
             }
             col.note_written();
         }
+        if oracle_craters < self.crater_field.len() {
+            carve_column_oracle(&mut col, &self.crater_field, oracle_craters, &self.palette);
+        }
+        // Shallow column reached from below by an existing crater -> deepen at once in place (`terrain.ts:3626-3631`).
+        let needs_deepen = col.shallow && self.crater_touches_under_shallow(&col);
         self.dirty_columns.insert(key);
         self.columns.insert(key, col);
         self.arrived.push(key);
         self.generated_count += 1;
         self.static_keys.insert(key);
+        if needs_deepen {
+            self.deepen_column(key, false);
+        }
         true
     }
 
-    /// The columns its threads made since the last call, taken in. Returns how many.
+    fn crater_touches_under_shallow(&self, col: &TerrainColumn) -> bool {
+        if self.crater_field.is_empty() {
+            return false;
+        }
+        let x0 = (col.cx * COL_SIDE) as f64;
+        let z0 = (col.cz * COL_SIDE) as f64;
+        let below = self
+            .gen_cfg
+            .as_ref()
+            .and_then(|c| c.spec.blocks.as_ref())
+            .and_then(|b| b.below)
+            .unwrap_or(0)
+            .max(0);
+        let floor = -((below + COL_BLOCK - 1) / COL_BLOCK * COL_BLOCK) as f64;
+        self.crater_field.touch(
+            [x0, floor, z0],
+            [x0 + COL_SIDE as f64, (col.y_min_cm + 16) as f64, z0 + COL_SIDE as f64],
+            None,
+            0,
+        ) != OUTSIDE
+    }
+
+    /// Harvest completed column builds from the worker pool (`TerrainField.arrive`).
     #[cfg(not(target_arch = "wasm32"))]
-    fn take_arrivals(&mut self, tick: u64) -> usize {
+    pub fn take_arrivals(&mut self, tick: u64) -> usize {
         let mut count = 0;
         while let Some(m) = self.pool.as_mut().and_then(|p| p.take()) {
+            let key = (m.cx, m.cz);
             if let Some(col) = m.column {
-                count += self.integrate(col, m.craters, tick) as usize;
+                let wanted = self.last_want.is_empty()
+                    || self.last_want.contains(&key)
+                    || self.last_pins.contains(&key);
+                if wanted {
+                    count += self.integrate(col, m.craters, m.oracle_craters, tick) as usize;
+                }
             }
         }
         count
     }
 
-    /// Stream level-0 columns around `focus`: with its threads ([`Self::start_pool`]), the columns made since the last call
-    /// taken in and the nearest missing ones asked (a few per thread at a time); without them, up to `budget` new columns made
-    /// now, in parallel. Returns the columns taken in.
-    pub fn stream_around(&mut self, focus: DVec3, tick: u64, budget: usize) -> usize {
+    /// Full oracle streaming pass (`TerrainField.update`):
+    /// - Multi-focus square (`points`, never skipping a column by its distance to one player), plus `pins`.
+    /// - Shallow columns for `rides_only` farther than [`SHALLOW_FAR`] (32 m) from EVERY focus point;
+    ///   scanned 1 in 4 updates and deepened within [`SHALLOW_NEAR`] (24 m) or when pinned by a body.
+    /// - Timed unloading counted in simulated `clock_ms`:
+    ///   - 4 s outside `square + 2`, immediate beyond `square + 8`;
+    ///   - previously pinned column kept 2 s, or 10 s while another pinned column is within 3 columns,
+    ///     or `keep_circuit_ms` (12 s) if restored from copy within `circuit_ms` (10 s).
+    /// Returns `(added_count, removed_count)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_stream(
+        &mut self,
+        points: &[DVec3],
+        pins: &FxHashSet<(i32, i32)>,
+        rides_only: Option<&FxHashSet<(i32, i32)>>,
+        under: Option<&FxHashSet<(i32, i32)>>,
+        tick: u64,
+        budget: usize,
+    ) -> (usize, usize) {
+        if self.job_ro.is_none() && !self.flat_ground {
+            return (0, 0);
+        }
+        let radius = self.effective_radius();
+        let scan = self.scans.is_multiple_of(4);
+        self.scans += 1;
+
+        // 1. Wanted columns: square around every focus point + all pins.
+        let mut want: FxHashMap<(i32, i32), f64> = FxHashMap::default();
+        let squares: Vec<ColSquare> = points.iter().map(|&p| self.square(p, radius)).collect();
+        for (&p, &q) in points.iter().zip(&squares) {
+            for cz in q.z0..q.z0 + q.n {
+                for cx in q.x0..q.x0 + q.n {
+                    if !self.job_ro.as_ref().is_none_or(|j| j.in_extent(cx, cz)) {
+                        continue;
+                    }
+                    let d = self.distance_to_col(cx, cz, p);
+                    let entry = want.entry((cx, cz)).or_insert(f64::INFINITY);
+                    if d < *entry {
+                        *entry = d;
+                    }
+                }
+            }
+        }
+        for &key in pins {
+            if !want.contains_key(&key) && self.job_ro.as_ref().is_none_or(|j| j.in_extent(key.0, key.1)) {
+                let d = if under.is_some_and(|u| u.contains(&key)) {
+                    self.physics_radius
+                } else {
+                    radius
+                };
+                want.insert(key, d);
+            }
+        }
+
+        // 2. Unloading & shallow-column scan (`terrain.ts:3463-3491`).
+        let now = self.clock_ms;
+        let near = |cx: i32, cz: i32, margin: i32| -> bool {
+            squares.iter().any(|q| q.contains(cx, cz, margin))
+        };
+        let by_pin = |cx: i32, cz: i32| -> bool {
+            if pins.is_empty() {
+                return false;
+            }
+            for dz in -3..=3 {
+                for dx in -3..=3 {
+                    if pins.contains(&(cx + dx, cz + dz)) {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+
+        let mut deeper: Vec<(i32, i32)> = Vec::new();
+        let mut gone: Vec<(i32, i32)> = Vec::new();
+        let keep_circuit = self.keep_circuit_ms;
+        let origin = self.origin;
+        for (&key, col) in self.columns.iter_mut() {
+            let (cx, cz) = key;
+            if scan
+                && col.shallow
+                && ((pins.contains(&key) && !rides_only.is_some_and(|r| r.contains(&key)))
+                    || points.iter().any(|&p| {
+                        let x0 = origin.x + cx as f64 * COL_SIZE_M;
+                        let z0 = origin.z + cz as f64 * COL_SIZE_M;
+                        let dx = (x0 - p.x).max(0.0).max(p.x - x0 - COL_SIZE_M);
+                        let dz = (z0 - p.z).max(0.0).max(p.z - z0 - COL_SIZE_M);
+                        hypot2(dx, dz) < SHALLOW_NEAR
+                    }))
+            {
+                deeper.push(key);
+            }
+            if pins.contains(&key) || col.carving > 0 {
+                col.pinned_at = Some(now);
+                col.left_at = None;
+            } else if near(cx, cz, 2) {
+                col.left_at = None;
+            } else if let Some(pa) = col.pinned_at {
+                let keep = if col.copy_back { keep_circuit } else { 2000.0 };
+                if now - pa < keep || (now - pa < 10_000.0 && by_pin(cx, cz)) {
+                    continue;
+                }
+                if !near(cx, cz, 8) || (now - *col.left_at.get_or_insert(now)) > 4000.0 {
+                    gone.push(key);
+                }
+            } else if !near(cx, cz, 8) || (now - *col.left_at.get_or_insert(now)) > 4000.0 {
+                gone.push(key);
+            }
+        }
+        let mut removed = 0usize;
+        for key in gone {
+            if self.unload_column(key) {
+                removed += 1;
+            }
+        }
+
+        // 3. Apply worker deepen replies & deepen triggered shallow columns (`terrain.ts:3493-3498`).
+        let deepen_start = Instant::now();
+        self.take_deepened(DEEPEN_MS);
+        for (idx, key) in deeper.into_iter().enumerate() {
+            if idx > 0 && budget < usize::MAX && deepen_start.elapsed().as_secs_f64() * 1000.0 > DEEPEN_MS {
+                break;
+            }
+            self.deepen_column(key, true);
+        }
+
+        // Save `last_want` and `last_pins` for `take_arrivals`.
+        self.last_want.clear();
+        self.last_want.extend(want.keys().copied());
+        self.last_pins.clear();
+        self.last_pins.extend(pins.iter().copied());
+
+        // 4. Prioritize missing columns (pinned / physics radius first, then by distance).
+        let mut todo: Vec<(f64, i32, i32)> = Vec::new();
+        for (&key, &d) in &want {
+            if self.columns.contains_key(&key) {
+                if let Some(col) = self.columns.get_mut(&key) {
+                    col.last_touch_tick = tick;
+                }
+                continue;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.pool.as_ref().is_some_and(|p| p.waiting.contains(&key)) {
+                continue;
+            }
+            let pinned = pins.contains(&key);
+            let p = if pinned || d <= self.physics_radius {
+                -1.0 + d / 100.0
+            } else {
+                d / 8.0
+            };
+            todo.push((p, key.0, key.1));
+        }
+        todo.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| (a.1, a.2).cmp(&(b.1, b.2))));
+
+        let is_shallow_for = |cx: i32, cz: i32, points: &[DVec3], rides_only: Option<&FxHashSet<(i32, i32)>>, origin: DVec3| -> bool {
+            if !rides_only.is_some_and(|r| r.contains(&(cx, cz))) {
+                return false;
+            }
+            let x0 = origin.x + cx as f64 * COL_SIZE_M;
+            let z0 = origin.z + cz as f64 * COL_SIZE_M;
+            points.iter().all(|&p| {
+                let dx = (x0 - p.x).max(0.0).max(p.x - x0 - COL_SIZE_M);
+                let dz = (z0 - p.z).max(0.0).max(p.z - z0 - COL_SIZE_M);
+                hypot2(dx, dz) > SHALLOW_FAR
+            })
+        };
+
         #[cfg(not(target_arch = "wasm32"))]
         if self.pool.is_some() {
-            let count = self.take_arrivals(tick);
-            let (fcx, fcz, missing) = self.missing_around(focus, tick);
+            let added = self.take_arrivals(tick);
             let room = self.pool.as_ref().map_or(0, |p| p.room());
             let (sd, sf, sw) = (self.snow.depth(), self.snow.floor(), self.snow_was);
-            for &(_, cx, cz) in missing.iter().take(room) {
-                let copy = self.take_copy((cx, cz));
-                self.copied_count += copy.is_some() as u64;
-                self.pool.as_mut().unwrap().ask(cx, cz, &self.craters, copy, sd, sf, sw);
+            let legacy = self.legacy_craters_vec();
+            let origin = self.origin;
+            for &(_, cx, cz) in todo.iter().take(room) {
+                let shallow = is_shallow_for(cx, cz, points, rides_only, origin);
+                if shallow {
+                    self.asked_shallow += 1;
+                } else {
+                    self.asked_whole += 1;
+                }
+                let (copy, copy_back) = match self.take_copy((cx, cz), shallow) {
+                    Some((c, back)) => {
+                        self.copied_count += 1;
+                        (Some(c), back)
+                    }
+                    None => (None, false),
+                };
+                self.pool.as_mut().unwrap().ask(
+                    cx,
+                    cz,
+                    shallow,
+                    &legacy,
+                    &self.crater_field.list,
+                    copy,
+                    copy_back,
+                    sd,
+                    sf,
+                    sw,
+                );
             }
-            if count > 0 {
+            if added > 0 && self.columns.len() > self.max_columns {
+                if let Some(&p0) = points.first() {
+                    let (fcx, fcz) = self.col_coords(p0.x, p0.z);
+                    self.evict_if_over_cap(fcx, fcz);
+                }
+            }
+            return (added, removed);
+        }
+
+        if todo.is_empty() {
+            return (0, removed);
+        }
+        todo.truncate(budget.max(1));
+        let origin = self.origin;
+        let asks: Vec<(i32, i32, bool)> = todo
+            .into_iter()
+            .map(|(_, cx, cz)| {
+                let shallow = is_shallow_for(cx, cz, points, rides_only, origin);
+                if shallow {
+                    self.asked_shallow += 1;
+                } else {
+                    self.asked_whole += 1;
+                }
+                (cx, cz, shallow)
+            })
+            .collect();
+        let added = self.build_now(&asks, tick);
+        if self.columns.len() > self.max_columns {
+            if let Some(&p0) = points.first() {
+                let (fcx, fcz) = self.col_coords(p0.x, p0.z);
                 self.evict_if_over_cap(fcx, fcz);
             }
-            return count;
         }
-        let (fcx, fcz, mut missing) = self.missing_around(focus, tick);
-        if missing.is_empty() {
-            return 0;
+        (added, removed)
+    }
+
+    /// Update solver dormancy (`farSince` / `wokenAt`, `voxel-world.ts:2646-2656`):
+    /// - A column past `physics_radius + margin` (and unpinned) records `far_since = tick` and becomes
+    ///   `dormant` once `tick - far_since > 240` (4 s at 60 Hz) unless woken within the last 600 ticks.
+    /// - A dormant column within `physics_radius` or pinned wakes immediately (`woken_at = tick`).
+    /// Returns `(woken_keys, slept_keys)`.
+    pub fn update_physics_region(
+        &mut self,
+        points: &[DVec3],
+        pins: &FxHashSet<(i32, i32)>,
+        tick: u64,
+    ) -> (Vec<(i32, i32)>, Vec<(i32, i32)>) {
+        let mut woken = Vec::new();
+        let mut slept = Vec::new();
+        let pr = self.physics_radius;
+        let pr_margin = pr + self.margin;
+        let origin = self.origin;
+        for (&key, col) in self.columns.iter_mut() {
+            let x0 = origin.x + col.cx as f64 * COL_SIZE_M;
+            let z0 = origin.z + col.cz as f64 * COL_SIZE_M;
+            let mut d = f64::INFINITY;
+            for &p in points {
+                let dx = (x0 - p.x).max(0.0).max(p.x - x0 - COL_SIZE_M);
+                let dz = (z0 - p.z).max(0.0).max(p.z - z0 - COL_SIZE_M);
+                d = d.min(hypot2(dx, dz));
+            }
+            let pinned = pins.contains(&key);
+            if d <= pr_margin || pinned {
+                col.far_since = None;
+            } else if col.far_since.is_none() {
+                col.far_since = Some(tick);
+            }
+            if col.dormant && (d <= pr || pinned) {
+                col.dormant = false;
+                col.woken_at = Some(tick);
+                woken.push(key);
+            } else if !col.dormant {
+                if let Some(fs) = col.far_since {
+                    let grace = col
+                        .woken_at
+                        .is_some_and(|wa| (wa as i64) > (tick as i64) - 600);
+                    if tick.saturating_sub(fs) > 240 && !grace {
+                        col.dormant = true;
+                        slept.push(key);
+                    }
+                }
+            }
         }
-        missing.truncate(budget.max(1));
-        let count = self.build_now(&missing, tick);
-        self.evict_if_over_cap(fcx, fcz);
-        count
+        (woken, slept)
+    }
+
+    /// Stream level-0 columns around a single `focus`: delegates to [`Self::update_stream`] with
+    /// simulated clock `tick * 1000 / 60`. Returns the columns taken in.
+    pub fn stream_around(&mut self, focus: DVec3, tick: u64, budget: usize) -> usize {
+        self.clock_ms = (tick as f64) * (1000.0 / 60.0);
+        let empty = FxHashSet::default();
+        self.update_stream(&[focus], &empty, None, None, tick, budget).0
     }
 
     /// Load the columns around `focus` now (up to `budget` of them), waiting for them: the first load of a world, a bench's.
     /// With its threads, asked of them all and waited for; without them, made in parallel here.
     pub fn preload_around(&mut self, focus: DVec3, tick: u64, budget: usize) -> usize {
-        let (fcx, fcz, mut missing) = self.missing_around(focus, tick);
+        self.clock_ms = (tick as f64) * (1000.0 / 60.0);
+        if self.job_ro.is_none() && !self.flat_ground {
+            return 0;
+        }
+        let radius = self.effective_radius();
+        let sq = self.square(focus, radius);
+        // Unload columns outside square+8 (or > 4 s beyond square+2), matching `update_stream`.
+        let now = self.clock_ms;
+        let mut gone = Vec::new();
+        for (&key, col) in self.columns.iter_mut() {
+            if sq.contains(key.0, key.1, 2) {
+                col.left_at = None;
+            } else if !sq.contains(key.0, key.1, 8) || (now - *col.left_at.get_or_insert(now)) > 4000.0 {
+                gone.push(key);
+            }
+        }
+        for key in gone {
+            self.unload_column(key);
+        }
+
+        let mut missing: Vec<(f64, i32, i32)> = Vec::new();
+        for cz in sq.z0..sq.z0 + sq.n {
+            for cx in sq.x0..sq.x0 + sq.n {
+                let key = (cx, cz);
+                if let Some(col) = self.columns.get_mut(&key) {
+                    col.last_touch_tick = tick;
+                    continue;
+                }
+                if !self.job_ro.as_ref().is_none_or(|j| j.in_extent(cx, cz)) {
+                    continue;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if self.pool.as_ref().is_some_and(|p| p.waiting.contains(&key)) {
+                    continue;
+                }
+                let d = self.distance_to_col(cx, cz, focus);
+                missing.push((d, cx, cz));
+            }
+        }
+        missing.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| (a.1, a.2).cmp(&(b.1, b.2))));
         missing.truncate(budget.max(1));
+
+        let (fcx, fcz) = self.col_coords(focus.x, focus.z);
         #[cfg(not(target_arch = "wasm32"))]
         if self.pool.is_some() {
+            self.last_want.clear();
             let mut count = self.take_arrivals(tick);
             let (sd, sf, sw) = (self.snow.depth(), self.snow.floor(), self.snow_was);
+            let legacy = self.legacy_craters_vec();
             for &(_, cx, cz) in &missing {
-                let copy = self.take_copy((cx, cz));
-                self.copied_count += copy.is_some() as u64;
-                self.pool.as_mut().unwrap().ask(cx, cz, &self.craters, copy, sd, sf, sw);
+                let (copy, copy_back) = match self.take_copy((cx, cz), false) {
+                    Some((c, back)) => {
+                        self.copied_count += 1;
+                        (Some(c), back)
+                    }
+                    None => (None, false),
+                };
+                self.pool.as_mut().unwrap().ask(
+                    cx,
+                    cz,
+                    false,
+                    &legacy,
+                    &self.crater_field.list,
+                    copy,
+                    copy_back,
+                    sd,
+                    sf,
+                    sw,
+                );
             }
             while let Some(m) = self.pool.as_mut().and_then(|p| p.wait()) {
                 if let Some(col) = m.column {
-                count += self.integrate(col, m.craters, tick) as usize;
-            }
+                    count += self.integrate(col, m.craters, m.oracle_craters, tick) as usize;
+                }
             }
             self.evict_if_over_cap(fcx, fcz);
             return count;
@@ -809,68 +1673,129 @@ impl TerrainStream {
         if missing.is_empty() {
             return 0;
         }
-        let count = self.build_now(&missing, tick);
+        let asks: Vec<(i32, i32, bool)> = missing.into_iter().map(|(_, cx, cz)| (cx, cz, false)).collect();
+        let count = self.build_now(&asks, tick);
         self.evict_if_over_cap(fcx, fcz);
         count
     }
 
-    /// Make the columns of `list` (`(d², cx, cz)`) here, in parallel (a job per thread, the reliefs' parts given; those that left
-    /// from their copies).
-    fn build_now(&mut self, list: &[(i32, i32, i32)], tick: u64) -> usize {
-        let asks: Vec<(i32, i32, Option<Arc<ColumnCopy>>)> = list.iter().map(|&(_, cx, cz)| (cx, cz, self.take_copy((cx, cz)))).collect();
-        self.copied_count += asks.iter().filter(|a| a.2.is_some()).count() as u64;
+    /// Make the columns of `list` (`(cx, cz, shallow)`) here, in parallel (a job per thread, the reliefs' parts given).
+    fn build_now(&mut self, list: &[(i32, i32, bool)], tick: u64) -> usize {
+        let asks: Vec<(i32, i32, bool, Option<(Arc<ColumnCopy>, bool)>)> = list
+            .iter()
+            .map(|&(cx, cz, shallow)| {
+                let c = self.take_copy((cx, cz), shallow);
+                if c.is_some() {
+                    self.copied_count += 1;
+                }
+                (cx, cz, shallow, c)
+            })
+            .collect();
         let gen_cfg = self.gen_cfg.as_ref();
         let palette_ref = &*self.palette;
-        let craters_ref = &self.craters;
+        let legacy_craters = self.legacy_craters_vec();
+        let oracle_craters_ref = &self.crater_field;
         let parts = &self.parts;
         let snow_ref = &self.snow;
         let snow_was = self.snow_was;
         let origin = self.origin;
-        let make = |job: &mut Option<TerrainChunkJob>, (cx, cz, copy): &(i32, i32, Option<Arc<ColumnCopy>>)| match copy {
-            Some(c) => Self::column_from_copy(c, origin, *cx, *cz, craters_ref, tick),
-            None => Self::build_column_with_job(job.as_mut(), origin, palette_ref, *cx, *cz, craters_ref, tick),
+        let make = |job: &mut Option<TerrainChunkJob>,
+                    (cx, cz, shallow, copy): &(i32, i32, bool, Option<(Arc<ColumnCopy>, bool)>)| match copy {
+            Some((c, back)) => Self::column_from_copy(
+                c,
+                origin,
+                palette_ref,
+                *cx,
+                *cz,
+                &legacy_craters,
+                oracle_craters_ref,
+                *back,
+                tick,
+            ),
+            None => Self::build_column_with_job(
+                job.as_mut(),
+                origin,
+                palette_ref,
+                *cx,
+                *cz,
+                *shallow,
+                &legacy_craters,
+                tick,
+            ),
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let built: Vec<TerrainColumn> = {
+        let built: Vec<TerrainColumn> = if asks.len() <= 1 {
+            let mut job = self.sync_job.take().or_else(|| {
+                gen_cfg.map(|c| Self::new_job(c, palette_ref, parts, snow_ref, snow_was, oracle_craters_ref))
+            });
+            if let Some(ref mut j) = job {
+                Self::sync_job_craters(j, oracle_craters_ref, palette_ref);
+            }
+            let built = asks.iter().map(|a| make(&mut job, a)).collect();
+            self.sync_job = job;
+            built
+        } else {
             use rayon::prelude::*;
             asks.par_iter()
-                .map_init(|| gen_cfg.map(|c| Self::new_job(c, palette_ref, parts, snow_ref, snow_was)), make)
+                .map_init(
+                    || gen_cfg.map(|c| Self::new_job(c, palette_ref, parts, snow_ref, snow_was, oracle_craters_ref)),
+                    make,
+                )
                 .collect()
         };
         #[cfg(target_arch = "wasm32")]
         let built: Vec<TerrainColumn> = {
-            let mut job = self
-                .sync_job
-                .take()
-                .or_else(|| gen_cfg.map(|c| Self::new_job(c, palette_ref, parts, snow_ref, snow_was)));
+            let mut job = self.sync_job.take().or_else(|| {
+                gen_cfg.map(|c| Self::new_job(c, palette_ref, parts, snow_ref, snow_was, oracle_craters_ref))
+            });
+            if let Some(ref mut j) = job {
+                Self::sync_job_craters(j, oracle_craters_ref, palette_ref);
+            }
             let built = asks.iter().map(|a| make(&mut job, a)).collect();
             self.sync_job = job;
             built
         };
-        let n = self.craters.len();
+        let n_legacy = self.craters.len();
+        let n_oracle = self.crater_field.len();
         let mut count = 0;
         for col in built {
-            count += self.integrate(col, n, tick) as usize;
+            count += self.integrate(col, n_legacy, n_oracle, tick) as usize;
         }
         count
     }
 
-    /// Ensure column `(cx, cz)` is loaded immediately (for edits, craters, imprints).
+    /// Ensure column `(cx, cz)` is loaded immediately (whole, for edits, craters, imprints).
     pub fn ensure_column(&mut self, cx: i32, cz: i32, tick: u64) -> &mut TerrainColumn {
         let key = (cx, cz);
         if !self.columns.contains_key(&key) {
-            // (its job kept from one call to the next: made for each, its spec and prefabs were copied and its reliefs made again)
-            let mut job = self
-                .sync_job
-                .take()
-                .or_else(|| self.gen_cfg.as_ref().map(|c| Self::new_job(c, &self.palette, &self.parts, &self.snow, self.snow_was)));
-            let col = match self.take_copy(key) {
-                Some(c) => {
+            let mut job = self.sync_job.take().or_else(|| {
+                self.gen_cfg.as_ref().map(|c| {
+                    Self::new_job(c, &self.palette, &self.parts, &self.snow, self.snow_was, &self.crater_field)
+                })
+            });
+            if let Some(ref mut j) = job {
+                Self::sync_job_craters(j, &self.crater_field, &self.palette);
+            }
+            let legacy = self.legacy_craters_vec();
+            let mut col = match self.take_copy(key, false) {
+                Some((c, back)) => {
                     self.copied_count += 1;
-                    Self::column_from_copy(&c, self.origin, cx, cz, &self.craters, tick)
+                    Self::column_from_copy(&c, self.origin, &self.palette, cx, cz, &legacy, &self.crater_field, back, tick)
                 }
-                None => Self::build_column_with_job(job.as_mut(), self.origin, &self.palette, cx, cz, &self.craters, tick),
+                None => Self::build_column_with_job(
+                    job.as_mut(),
+                    self.origin,
+                    &self.palette,
+                    cx,
+                    cz,
+                    false,
+                    &legacy,
+                    tick,
+                ),
             };
+            if col.mass == 0.0 && col.volume.solid_count > 0 {
+                col.mass = column_mass(&col.volume, &self.palette);
+            }
             self.sync_job = job;
             self.dirty_columns.insert(key);
             self.columns.insert(key, col);
@@ -907,7 +1832,7 @@ impl TerrainStream {
         let mut victims: Vec<(i32, (i32, i32))> = self
             .columns
             .iter()
-            .filter(|(_, c)| !c.edited)
+            .filter(|(_, c)| !c.edited && c.carving == 0)
             .map(|(&k, _)| {
                 let dx = k.0 - fcx;
                 let dz = k.1 - fcz;
@@ -920,8 +1845,6 @@ impl TerrainStream {
         }
     }
 
-    /// Carve a persistent crater (Phase 31.2 irregular bowl + optional elongated aspect) into
-    /// affected columns, recording it for future streamed columns.
     /// The terrain's floor (m): its origin less its blocks below (`blocks.below`), nothing under it; `None` without a terrain.
     pub fn floor_y(&self) -> Option<f64> {
         let below = self.gen_cfg.as_ref()?.spec.blocks.as_ref().and_then(|b| b.below).unwrap_or(0).max(0);
@@ -929,12 +1852,402 @@ impl TerrainStream {
         Some(self.origin.y + floor as f64 * VOXEL_SIZE_M)
     }
 
+    /// Build an oracle [`Crater`] from world point `point`, `radius_m`, `energy`, and optional `shape`
+    /// (`TerrainField.announceCrater`).
+    pub fn announce_crater(
+        &self,
+        point: DVec3,
+        radius_m: f64,
+        energy: f64,
+        shape: Option<&CraterShape>,
+    ) -> Crater {
+        make_crater(
+            [
+                (point.x - self.origin.x) / VOXEL_SIZE_M,
+                (point.y - self.origin.y) / VOXEL_SIZE_M,
+                (point.z - self.origin.z) / VOXEL_SIZE_M,
+            ],
+            radius_m * 100.0,
+            energy,
+            shape,
+        )
+    }
+
+    /// Register a previously announced oracle [`Crater`] into `self.crater_field` (`TerrainField.addMade`).
+    pub fn add_made_crater(&mut self, c: Crater) -> usize {
+        let s = c.as_slice();
+        let center = DVec3::new(
+            self.origin.x + s[0] * VOXEL_SIZE_M,
+            self.origin.y + s[1] * VOXEL_SIZE_M,
+            self.origin.z + s[2] * VOXEL_SIZE_M,
+        );
+        let radius_m = s[3] * VOXEL_SIZE_M;
+        let idx = self.crater_field.add(c.clone(), &self.palette);
+        self.craters.push(CraterRecord {
+            center,
+            radius_m,
+            depth_m: radius_m,
+            aspect: 1.0,
+            dir_rad: 0.0,
+            seed: idx as u32,
+        });
+        self.crater_is_oracle.push(true);
+        if let Some(ref mut job) = self.sync_job {
+            Self::sync_job_craters(job, &self.crater_field, &self.palette);
+        }
+        idx
+    }
+
+    /// Announce and add an oracle terrain crater in one call (`TerrainField.addCrater`).
+    pub fn add_oracle_crater(
+        &mut self,
+        point: DVec3,
+        radius_m: f64,
+        energy: f64,
+        shape: Option<&CraterShape>,
+    ) -> usize {
+        let c = self.announce_crater(point, radius_m, energy, shape);
+        self.add_made_crater(c)
+    }
+
+    /// Carve a newly added oracle crater `crater_index` into all touched loaded columns (and deepen any
+    /// touched shallow column in place first).
+    /// - When `use_pool` is true and a [`ColumnPool`] is active, wall bricks go to worker threads in
+    ///   batches of `CARVE_BATCH = 256` with `brick_sum` verification (`craterStepPool`), carving all
+    ///   columns of the blast side-by-side.
+    /// - When `use_pool` is true without a pool on native, wall-brick batches run in parallel via `rayon`
+    ///   using the exact same `carve_bricks` + checksum + face-scan pipeline.
+    /// - When `use_pool` is false (or on `wasm32`), carves locally via `crater_here`.
+    /// Returns `(total_removed_cells, per_column_surface_seeds)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn carve_oracle_blast(
+        &mut self,
+        crater_index: usize,
+        use_pool: bool,
+        mut sample: Option<&mut CellSample>,
+        mut loose: Option<&mut crate::loose::LooseThrow>,
+        mut taken: Option<&mut Vec<glam::IVec3>>,
+    ) -> (u64, Vec<((i32, i32), [i32; 3])>) {
+        let c = self.crater_field.list[crater_index].clone();
+        let s = c.as_slice();
+        let center = DVec3::new(
+            self.origin.x + s[0] * VOXEL_SIZE_M,
+            self.origin.y + s[1] * VOXEL_SIZE_M,
+            self.origin.z + s[2] * VOXEL_SIZE_M,
+        );
+        let reach_m = reach_of(&c, &self.palette) * VOXEL_SIZE_M + 0.02;
+        let (cx0, cz0) = self.col_coords(center.x - reach_m, center.z - reach_m);
+        let (cx1, cz1) = self.col_coords(center.x + reach_m, center.z + reach_m);
+
+        // Deepen any shallow loaded column touched from below by this crater before carving.
+        let mut keys: Vec<(i32, i32)> = Vec::new();
+        let mut to_deepen: Vec<(i32, i32)> = Vec::new();
+        for cz in cz0..=cz1 {
+            for cx in cx0..=cx1 {
+                let key = (cx, cz);
+                let Some(col) = self.columns.get(&key) else { continue };
+                let x0 = self.origin.x + cx as f64 * COL_SIZE_M;
+                let z0 = self.origin.z + cz as f64 * COL_SIZE_M;
+                let y0 = col.world_origin().y;
+                let y1 = y0 + col.volume.dims.y as f64 * VOXEL_SIZE_M;
+                let dx = (x0 - center.x).max(0.0).max(center.x - x0 - COL_SIZE_M);
+                let dy = (y0 - center.y).max(0.0).max(center.y - y1);
+                let dz = (z0 - center.z).max(0.0).max(center.z - z0 - COL_SIZE_M);
+                if dx * dx + dy * dy + dz * dz <= reach_m * reach_m {
+                    keys.push(key);
+                }
+                if col.shallow && self.crater_touches_under_shallow(col) {
+                    to_deepen.push(key);
+                }
+            }
+        }
+        for key in to_deepen {
+            self.deepen_column(key, false);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        if keys.is_empty() {
+            return (0, Vec::new());
+        }
+
+        // Build per-column CraterJobs and increment `carving` on each column.
+        let mut jobs: Vec<(u64, CraterJob)> = Vec::with_capacity(keys.len());
+        for &key in &keys {
+            if let Some(col) = self.columns.get_mut(&key) {
+                col.carving += 1;
+                let job_id = self.crater_job_seq;
+                self.crater_job_seq += 1;
+                jobs.push((job_id, CraterJob::new(col, &self.crater_field, crater_index, true)));
+            }
+        }
+
+        #[cfg(not(target_arch = "wasm32"))]
+        if use_pool && self.pool.is_some() {
+            // Pass 0: dispatch all wall-brick batches across ALL columns side-by-side to ColumnPool workers.
+            let mut in_flight_total = 0usize;
+            for (job_id, job) in &mut jobs {
+                let col = self.columns.get_mut(&job.col_key).unwrap();
+                let pool = self.pool.as_mut().unwrap();
+                job.crater_step_with(col, &self.crater_field, &self.palette, f64::INFINITY, |batch_id, task| {
+                    if pool.ask_carve(*job_id, batch_id, task) {
+                        in_flight_total += 1;
+                    }
+                });
+            }
+            // Wait for all worker batches to return and route each to its column job.
+            let job_idx_by_id: FxHashMap<u64, usize> =
+                jobs.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
+            while in_flight_total > 0 {
+                let Some(reply) = self.pool.as_mut().unwrap().wait_carved() else {
+                    break;
+                };
+                if let Some(&idx) = job_idx_by_id.get(&reply.job_id) {
+                    jobs[idx].1.deliver_batch(reply.batch_id, reply.result);
+                    in_flight_total -= 1;
+                } else {
+                    self.pending_carve_replies.push_back(reply);
+                }
+            }
+            // Finalize every column job (swap bricks, retry modified, empty INSIDE, scan faces).
+            for (_, job) in &mut jobs {
+                let col = self.columns.get_mut(&job.col_key).unwrap();
+                job.crater_step_with(col, &self.crater_field, &self.palette, f64::INFINITY, |_, _| {});
+            }
+        } else if use_pool {
+            // Synchronous native without ColumnPool: collect all CARVE_BATCH tasks across all columns
+            // and carve them in parallel with rayon using the exact same `carve_bricks` pipeline!
+            use rayon::prelude::*;
+            let mut tasks: Vec<(usize, u64, tp_scene::CarveTask)> = Vec::new();
+            for (idx, (_, job)) in jobs.iter_mut().enumerate() {
+                let col = self.columns.get_mut(&job.col_key).unwrap();
+                job.crater_step_with(col, &self.crater_field, &self.palette, f64::INFINITY, |batch_id, task| {
+                    tasks.push((idx, batch_id, task));
+                });
+            }
+            let palette_ref = &*self.palette;
+            let results: Vec<(usize, u64, tp_scene::CarveResult)> = if tasks.len() <= 1 {
+                tasks
+                    .into_iter()
+                    .map(|(idx, bid, t)| (idx, bid, tp_scene::carve_bricks(t, palette_ref)))
+                    .collect()
+            } else {
+                tasks
+                    .into_par_iter()
+                    .map(|(idx, bid, t)| (idx, bid, tp_scene::carve_bricks(t, palette_ref)))
+                    .collect()
+            };
+            for (idx, bid, res) in results {
+                jobs[idx].1.deliver_batch(bid, Some(res));
+            }
+            for (_, job) in &mut jobs {
+                let col = self.columns.get_mut(&job.col_key).unwrap();
+                job.crater_step_with(col, &self.crater_field, &self.palette, f64::INFINITY, |_, _| {});
+            }
+        } else {
+            for (_, job) in &mut jobs {
+                let col = self.columns.get_mut(&job.col_key).unwrap();
+                job.crater_here(col, &self.crater_field, &self.palette, f64::INFINITY);
+            }
+        }
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = use_pool;
+            for (_, job) in &mut jobs {
+                let col = self.columns.get_mut(&job.col_key).unwrap();
+                job.crater_here(col, &self.crater_field, &self.palette, f64::INFINITY);
+            }
+        }
+
+        let mut total_removed = 0u64;
+        let mut all_surface = Vec::new();
+        for (_, job) in jobs {
+            let key = job.col_key;
+            if let Some(col) = self.columns.get_mut(&key) {
+                col.carving = col.carving.saturating_sub(1);
+                if job.removed.count > 0 {
+                    let origin = col.world_origin();
+                    job.removed.feed_effects(origin, sample.as_deref_mut(), loose.as_deref_mut());
+                    if let Some(ref mut tk) = taken {
+                        let (bx, by, bz) = (col.cx * COL_SIDE, col.y_min_cm, col.cz * COL_SIDE);
+                        tk.extend(job.surface.iter().map(|&[x, y, z]| glam::IVec3::new(bx + x, by + y, bz + z)));
+                    }
+                    self.dirty_columns.insert(key);
+                    self.static_keys.insert(key);
+                }
+            }
+            total_removed += job.removed.count;
+            for pt in job.surface {
+                all_surface.push((key, pt));
+            }
+        }
+        (total_removed, all_surface)
+    }
+
+    /// Start a spread (multi-tick, side-by-side column) oracle blast (`applyCommand(..., { spread: true })`),
+    /// advanced incrementally by [`Self::step_blasts`]. Returns the crater index.
+    pub fn start_oracle_blast(
+        &mut self,
+        point: DVec3,
+        radius_m: f64,
+        energy: f64,
+        shape: Option<&CraterShape>,
+    ) -> usize {
+        let crater_index = self.add_oracle_crater(point, radius_m, energy, shape);
+        let c = self.crater_field.list[crater_index].clone();
+        let reach_m = reach_of(&c, &self.palette) * VOXEL_SIZE_M + 0.02;
+        let (cx0, cz0) = self.col_coords(point.x - reach_m, point.z - reach_m);
+        let (cx1, cz1) = self.col_coords(point.x + reach_m, point.z + reach_m);
+
+        let mut keys = Vec::new();
+        let mut to_deepen = Vec::new();
+        for cz in cz0..=cz1 {
+            for cx in cx0..=cx1 {
+                let key = (cx, cz);
+                let Some(col) = self.columns.get(&key) else { continue };
+                let x0 = self.origin.x + cx as f64 * COL_SIZE_M;
+                let z0 = self.origin.z + cz as f64 * COL_SIZE_M;
+                let y0 = col.world_origin().y;
+                let y1 = y0 + col.volume.dims.y as f64 * VOXEL_SIZE_M;
+                let dx = (x0 - point.x).max(0.0).max(point.x - x0 - COL_SIZE_M);
+                let dy = (y0 - point.y).max(0.0).max(point.y - y1);
+                let dz = (z0 - point.z).max(0.0).max(point.z - z0 - COL_SIZE_M);
+                if dx * dx + dy * dy + dz * dz <= reach_m * reach_m {
+                    keys.push(key);
+                }
+                if col.shallow && self.crater_touches_under_shallow(col) {
+                    to_deepen.push(key);
+                }
+            }
+        }
+        for key in to_deepen {
+            self.deepen_column(key, false);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+
+        let blast_id = self.crater_job_seq;
+        self.crater_job_seq += 1;
+        let mut jobs = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some(col) = self.columns.get_mut(&key) {
+                col.carving += 1;
+                jobs.push(CraterJob::new(col, &self.crater_field, crater_index, true));
+            }
+        }
+        self.active_blasts.push_back(ActiveBlast {
+            id: blast_id,
+            crater_index,
+            jobs,
+            count: 0,
+            surface: Vec::new(),
+            done: false,
+        });
+        crater_index
+    }
+
+    /// Advance active spread blasts for up to `budget_ms`, carving all columns of a blast
+    /// side-by-side (`voxel-world.ts:stepBlasts`). Returns completed blasts.
+    pub fn step_blasts(&mut self, budget_ms: f64) -> Vec<ActiveBlast> {
+        let start = Instant::now();
+        let mut finished_blasts = Vec::new();
+
+        // Drain any arrived worker carve replies into our buffer first.
+        #[cfg(not(target_arch = "wasm32"))]
+        while let Some(rep) = self.pool.as_mut().and_then(|p| p.take_carved()) {
+            self.pending_carve_replies.push_back(rep);
+        }
+
+        while let Some(mut blast) = self.active_blasts.pop_front() {
+            // Deliver any replies addressed to this blast's jobs (`job_id = (blast.id << 16) | job_col_index`).
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.pending_carve_replies.is_empty() {
+                let mut keep = VecDeque::new();
+                while let Some(rep) = self.pending_carve_replies.pop_front() {
+                    let b_id = rep.job_id >> 16;
+                    let col_i = (rep.job_id & 0xFFFF) as usize;
+                    if b_id == blast.id {
+                        if let Some(job) = blast.jobs.get_mut(col_i) {
+                            job.deliver_batch(rep.batch_id, rep.result);
+                        }
+                    } else {
+                        keep.push_back(rep);
+                    }
+                }
+                self.pending_carve_replies = keep;
+            }
+
+            // Two passes matching `voxel-world.ts:3863`:
+            // Pass 0: columns whose wall is NOT all sent yet (dispatch side-by-side to workers first!).
+            // Pass 1: all active columns (harvest replies & finalize).
+            let mut out_of_time = false;
+            for pass in 0..2 {
+                for (j_idx, job) in blast.jobs.iter_mut().enumerate() {
+                    if job.done {
+                        continue;
+                    }
+                    if pass == 0 && job.all_sent() {
+                        continue;
+                    }
+                    let left = budget_ms - start.elapsed().as_secs_f64() * 1000.0;
+                    if budget_ms.is_finite() && left <= 0.0 {
+                        out_of_time = true;
+                        break;
+                    }
+                    let key = job.col_key;
+                    let Some(col) = self.columns.get_mut(&key) else {
+                        job.done = true;
+                        continue;
+                    };
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let done = if let Some(ref mut pool) = self.pool {
+                        let job_id = (blast.id << 16) | (j_idx as u64 & 0xFFFF);
+                        job.crater_step_with(col, &self.crater_field, &self.palette, left, |batch_id, task| {
+                            pool.ask_carve(job_id, batch_id, task);
+                        })
+                    } else {
+                        job.crater_here(col, &self.crater_field, &self.palette, left)
+                    };
+                    #[cfg(target_arch = "wasm32")]
+                    let done = {
+                        let _ = j_idx;
+                        job.crater_here(col, &self.crater_field, &self.palette, left)
+                    };
+                    if done {
+                        col.carving = col.carving.saturating_sub(1);
+                        blast.count += job.removed.count;
+                        for pt in std::mem::take(&mut job.surface) {
+                            blast.surface.push((key, pt));
+                        }
+                        if job.removed.count > 0 {
+                            self.dirty_columns.insert(key);
+                            self.static_keys.insert(key);
+                        }
+                    }
+                }
+                if out_of_time {
+                    break;
+                }
+            }
+
+            if blast.jobs.iter().all(|j| j.done) {
+                blast.done = true;
+                finished_blasts.push(blast);
+            } else {
+                self.active_blasts.push_front(blast);
+                break;
+            }
+        }
+        finished_blasts
+    }
+
     pub fn apply_crater(&mut self, crater: CraterRecord, tick: u64) -> u64 {
         self.apply_crater_sampled(crater, tick, None, None, None)
     }
 
-    /// [`Self::apply_crater`], the cells it removes offered to `sample` (their world centres and palette entries) as they are
-    /// cleared: an explosion's particles drawn from them without listing them.
+    /// Legacy bowl crater (used by `column_pool.rs` tests and direct `CraterRecord` callers).
     pub fn apply_crater_sampled(
         &mut self,
         crater: CraterRecord,
@@ -944,6 +2257,7 @@ impl TerrainStream {
         mut taken: Option<&mut Vec<glam::IVec3>>,
     ) -> u64 {
         self.craters.push(crater);
+        self.crater_is_oracle.push(false);
         let reach = crater.radius_m * crater.aspect.max(1.0) + 0.5;
         let (cx0, cz0) = self.col_coords(crater.center.x - reach, crater.center.z - reach);
         let (cx1, cz1) = self.col_coords(crater.center.x + reach, crater.center.z + reach);
@@ -951,7 +2265,13 @@ impl TerrainStream {
         for cz in cz0..=cz1 {
             for cx in cx0..=cx1 {
                 let col = self.ensure_column(cx, cz, tick);
-                let n = apply_crater_to_column(col, &crater, sample.as_deref_mut(), loose.as_deref_mut(), taken.as_deref_mut());
+                let n = apply_crater_to_column(
+                    col,
+                    &crater,
+                    sample.as_deref_mut(),
+                    loose.as_deref_mut(),
+                    taken.as_deref_mut(),
+                );
                 col.note_written();
                 if n > 0 {
                     removed += n;
@@ -963,29 +2283,27 @@ impl TerrainStream {
         removed
     }
 
-    /// Columns grow where a command reaches (`terrain.ts:fit`): a removal keeps at least a block of matter under its deepest
-    /// cell in each column, an addition near the top gains a block of air over it; never under the terrain's floor (`blocks.below`
-    /// under its origin), at most `MAX_COLUMN` tall. Each column of the shape's box by the lowest and highest point the shape
-    /// reaches over it (the oracle's lesson: the corners of a blast's box grew blocks under nothing); columns not loaded are
-    /// loaded first; the gained layers generated in parallel. Returns the columns grown (their transactions' bricks move with
-    /// them).
+    /// Columns grow where a command reaches (`terrain.ts:fit`).
     pub fn fit(&mut self, shape: FitShape, up: bool, tick: u64) -> Vec<GrownColumn> {
         let mut out = Vec::new();
-        // (a column is not dug under its floor: the relief is cut at the terrain's origin, nothing under it but this)
-        let Some(below) = self.gen_cfg.as_ref().map(|c| c.spec.blocks.as_ref().and_then(|b| b.below).unwrap_or(0).max(0)) else {
+        let Some(below) = self.gen_cfg.as_ref().map(|c| {
+            c.spec.blocks.as_ref().and_then(|b| b.below).unwrap_or(0).max(0)
+        }) else {
             return out;
         };
         let floor = -((below + COL_BLOCK - 1) / COL_BLOCK * COL_BLOCK);
         let (lo, hi) = shape.bounds();
         let (cx0, cz0) = self.col_coords(lo.x, lo.z);
         let (cx1, cz1) = self.col_coords(hi.x, hi.z);
-        // 1. Each column's new extent.
+
         let mut plans: Vec<((i32, i32), i32, i32)> = Vec::new();
         for cz in cz0..=cz1 {
             for cx in cx0..=cx1 {
                 let x0 = self.origin.x + cx as f64 * COL_SIZE_M;
                 let z0 = self.origin.z + cz as f64 * COL_SIZE_M;
-                let Some((y_lo, y_hi)) = shape.reach(x0, x0 + COL_SIZE_M, z0, z0 + COL_SIZE_M) else { continue };
+                let Some((y_lo, y_hi)) = shape.reach(x0, x0 + COL_SIZE_M, z0, z0 + COL_SIZE_M) else {
+                    continue;
+                };
                 let col = self.ensure_column(cx, cz, tick);
                 let base = col.y_min_cm;
                 let ny = col.volume.dims.y;
@@ -1017,16 +2335,20 @@ impl TerrainStream {
         if plans.is_empty() {
             return out;
         }
-        // 2. The layers each gains (`regrown`): under the matter its relief never reaches (`under`), with no crater there, uniform
-        // bricks of it; else generated from its kept relief and carved by the craters made so far (as a whole column is at its
-        // generation). Several columns in parallel, one job per thread; a few on the kept job.
-        let parts_of = |job: &mut TerrainChunkJob, &((cx, cz), new_lo, new_hi): &((i32, i32), i32, i32), old: (i32, i32, Option<(i32, u8)>)| {
+
+        let legacy_craters = self.legacy_craters_vec();
+        let crater_field_ref = &self.crater_field;
+        let parts_of = |job: &mut TerrainChunkJob,
+                        &((cx, cz), new_lo, new_hi): &((i32, i32), i32, i32),
+                        old: (i32, i32, Option<(i32, u8)>)| {
             let (old_base, old_top, under) = old;
             let x0 = self.origin.x + cx as f64 * COL_SIZE_M;
             let z0 = self.origin.z + cz as f64 * COL_SIZE_M;
-            let mut part = |y0: i32, h: i32| -> Option<SparseVolume> {
+            let tx0 = (cx * COL_SIDE) as f64;
+            let tz0 = (cz * COL_SIDE) as f64;
+            let mut part = |y0: i32, h: i32, is_lower: bool| -> Option<SparseVolume> {
                 let top_m = self.origin.y + (y0 + h) as f64 * VOXEL_SIZE_M;
-                let cratered = self.craters.iter().any(|cr| {
+                let legacy_hit = legacy_craters.iter().any(|cr| {
                     let r = cr.radius_m * cr.aspect.max(1.0) * 1.27;
                     cr.center.y - cr.depth_m < top_m
                         && cr.center.x + r > x0
@@ -1034,7 +2356,13 @@ impl TerrainStream {
                         && cr.center.z + r > z0
                         && cr.center.z - r < z0 + COL_SIZE_M
                 });
-                if let (Some((uy, m)), false) = (under, cratered) {
+                let oracle_hit = crater_field_ref.touch(
+                    [tx0, y0 as f64, tz0],
+                    [tx0 + COL_SIDE as f64, (y0 + h) as f64, tz0 + COL_SIDE as f64],
+                    None,
+                    0,
+                ) != OUTSIDE;
+                if let (Some((uy, m)), false, false) = (under, legacy_hit, oracle_hit) {
                     if y0 + h <= uy {
                         let mut v = SparseVolume::new(IVec3::new(COL_SIDE, h, COL_SIDE));
                         for by in 0..(h / 16) as u32 {
@@ -1047,8 +2375,14 @@ impl TerrainStream {
                         return Some(v);
                     }
                 }
-                let vol = job.generate_column_part(cx, cz, y0, h).ok()?;
-                if !cratered {
+                let vol = if is_lower {
+                    let total_h = new_hi - new_lo;
+                    let layers = ((old_base - new_lo) / 16).min((total_h + 15) / 16);
+                    job.generate_column_layers(cx, cz, new_lo, total_h, Some([0, layers])).ok()?
+                } else {
+                    job.generate_column_part(cx, cz, y0, h).ok()?
+                };
+                if !legacy_hit {
                     return Some(vol);
                 }
                 let mut tmp = TerrainColumn {
@@ -1066,39 +2400,57 @@ impl TerrainStream {
                     snow: None,
                     under: None,
                     copy: None,
+                    shallow: false,
+                    dormant: false,
+                    far_since: None,
+                    woken_at: None,
+                    pinned_at: None,
+                    left_at: None,
+                    copy_back: false,
+                    carving: 0,
+                    mass: 0.0,
                 };
-                for cr in &self.craters {
+                for cr in &legacy_craters {
                     apply_crater_to_column(&mut tmp, cr, None, None, None);
                 }
                 Arc::try_unwrap(tmp.volume).ok()
             };
-            let below = (new_lo < old_base).then(|| part(new_lo, old_base - new_lo)).flatten();
-            let over = (new_hi > old_top).then(|| part(old_top, new_hi - old_top)).flatten();
+            let below = (new_lo < old_base).then(|| part(new_lo, old_base - new_lo, true)).flatten();
+            let over = (new_hi > old_top).then(|| part(old_top, new_hi - old_top, false)).flatten();
             (below, over)
         };
         let olds: Vec<(i32, i32, Option<(i32, u8)>)> = plans
             .iter()
-            .map(|(k, _, _)| self.columns.get(k).map_or((0, 0, None), |c| (c.y_min_cm, c.y_min_cm + c.volume.dims.y, c.under)))
+            .map(|(k, _, _)| {
+                self.columns
+                    .get(k)
+                    .map_or((0, 0, None), |c| (c.y_min_cm, c.y_min_cm + c.volume.dims.y, c.under))
+            })
             .collect();
         let Some(cfg) = self.gen_cfg.as_ref() else { return out };
-        let new_job = || Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was);
+        let new_job = || Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was, &self.crater_field);
         let mut kept = self.sync_job.take();
-        let parts: Vec<(Option<SparseVolume>, Option<SparseVolume>)> = if plans.len() <= 4 || cfg!(target_arch = "wasm32") {
-            let job = kept.get_or_insert_with(new_job);
-            plans.iter().zip(olds.iter()).map(|(plan, old)| parts_of(job, plan, *old)).collect()
-        } else {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                use rayon::prelude::*;
-                plans.par_iter().zip(olds.par_iter()).map_init(new_job, |job, (plan, old)| parts_of(job, plan, *old)).collect()
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                Vec::new()
-            }
-        };
+        let parts: Vec<(Option<SparseVolume>, Option<SparseVolume>)> =
+            if plans.len() <= 4 || cfg!(target_arch = "wasm32") {
+                let job = kept.get_or_insert_with(new_job);
+                Self::sync_job_craters(job, &self.crater_field, &self.palette);
+                plans.iter().zip(olds.iter()).map(|(plan, old)| parts_of(job, plan, *old)).collect()
+            } else {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    use rayon::prelude::*;
+                    plans
+                        .par_iter()
+                        .zip(olds.par_iter())
+                        .map_init(new_job, |job, (plan, old)| parts_of(job, plan, *old))
+                        .collect()
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    Vec::new()
+                }
+            };
         self.sync_job = kept;
-        // 3. Each column made again in place.
         for ((key, new_lo, new_hi), (under, over)) in plans.into_iter().zip(parts) {
             let Some(col) = self.columns.get_mut(&key) else { continue };
             let revision_before = col.revision;
@@ -1106,7 +2458,7 @@ impl TerrainStream {
             if (new_lo < old_base && under.is_none()) || (new_hi > old_base + col.volume.dims.y && over.is_none()) {
                 continue;
             }
-            col.reshape(new_lo, new_hi - new_lo, under, over);
+            col.reshape(new_lo, new_hi - new_lo, under, over, &self.palette);
             out.push(GrownColumn {
                 key,
                 layers_below: ((old_base - new_lo) / 16) as u32,
@@ -1142,7 +2494,8 @@ impl TerrainStream {
                 if ly <= (ny - 16) as f64 {
                     continue;
                 }
-                let hi2 = (y_base + MAX_COLUMN).min(y_base + ((ly + 16.0) / COL_BLOCK as f64).ceil() as i32 * COL_BLOCK);
+                let hi2 = (y_base + MAX_COLUMN)
+                    .min(y_base + ((ly + 16.0) / COL_BLOCK as f64).ceil() as i32 * COL_BLOCK);
                 if hi2 <= y_base + ny {
                     continue;
                 }
@@ -1152,9 +2505,11 @@ impl TerrainStream {
         if plans.is_empty() {
             return grown;
         }
+        let legacy_craters = self.legacy_craters_vec();
         let mut job = self.sync_job.take().unwrap_or_else(|| {
-            Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was)
+            Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was, &self.crater_field)
         });
+        Self::sync_job_craters(&mut job, &self.crater_field, &self.palette);
         job.snow_was = job.snow_was.max(self.snow_was);
         for (key, y_base, hi2) in plans {
             let (cx, cz) = key;
@@ -1167,7 +2522,7 @@ impl TerrainStream {
                 let x0 = self.origin.x + cx as f64 * COL_SIZE_M;
                 let z0 = self.origin.z + cz as f64 * COL_SIZE_M;
                 let top_m = self.origin.y + hi2 as f64 * VOXEL_SIZE_M;
-                let cratered = self.craters.iter().any(|cr| {
+                let legacy_hit = legacy_craters.iter().any(|cr| {
                     let r = cr.radius_m * cr.aspect.max(1.0) * 1.27;
                     cr.center.y - cr.depth_m < top_m
                         && cr.center.x + r > x0
@@ -1175,7 +2530,7 @@ impl TerrainStream {
                         && cr.center.z + r > z0
                         && cr.center.z - r < z0 + COL_SIZE_M
                 });
-                if !cratered {
+                if !legacy_hit {
                     return vol;
                 }
                 let mut tmp = TerrainColumn {
@@ -1193,15 +2548,24 @@ impl TerrainStream {
                     snow: None,
                     under: None,
                     copy: None,
+                    shallow: false,
+                    dormant: false,
+                    far_since: None,
+                    woken_at: None,
+                    pinned_at: None,
+                    left_at: None,
+                    copy_back: false,
+                    carving: 0,
+                    mass: 0.0,
                 };
-                for cr in &self.craters {
+                for cr in &legacy_craters {
                     apply_crater_to_column(&mut tmp, cr, None, None, None);
                 }
                 Arc::try_unwrap(tmp.volume).unwrap_or_else(|a| (*a).clone())
             });
             let Some(over) = over else { continue };
             if let Some(col) = self.columns.get_mut(&key) {
-                col.reshape(y_base, hi2 - y_base, None, Some(over));
+                col.reshape(y_base, hi2 - y_base, None, Some(over), &self.palette);
                 self.dirty_columns.insert(key);
                 self.static_keys.insert(key);
                 grown.push(key);
@@ -1223,8 +2587,9 @@ impl TerrainStream {
             return Vec::new();
         };
         let mut job = self.sync_job.take().unwrap_or_else(|| {
-            Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was)
+            Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was, &self.crater_field)
         });
+        Self::sync_job_craters(&mut job, &self.crater_field, &self.palette);
         job.snow_was = job.snow_was.max(self.snow_was);
         let res = job.snow_bricks(cx, cz, y_base, height).unwrap_or_default();
         self.sync_job = Some(job);
@@ -1235,9 +2600,9 @@ impl TerrainStream {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn ask_snow_bricks(&mut self, cx: i32, cz: i32, y_base: i32, height: i32) -> bool {
         let (sd, sf, sw) = (self.snow.depth(), self.snow.floor(), self.snow_was);
-        self.pool
-            .as_mut()
-            .is_some_and(|p| p.ask_snow_bricks(cx, cz, y_base, height, sd, sf, sw))
+        self.pool.as_mut().is_some_and(|p| {
+            p.ask_snow_bricks(cx, cz, y_base, height, &self.crater_field.list, sd, sf, sw)
+        })
     }
 
     /// Harvest one completed async `snow_bricks` job from the column worker pool.
@@ -1246,10 +2611,7 @@ impl TerrainStream {
         self.pool.as_mut().and_then(|p| p.take_snow())
     }
 
-    /// Merge generated snow bricks into column `key` (`voxel-world.ts:mergeSnow`):
-    /// - Non-edited bricks update cells where air/terrain and snow differ, staying unedited (never pushed to `EditStore`).
-    /// - Edited bricks keep their edited matter, update only air <-> snow cells, stay edited, and notify `written`.
-    /// Always marks `static_keys` so `StaticMatter` sees the updated snow (Invariant 12).
+    /// Merge generated snow bricks into column `key` (`voxel-world.ts:mergeSnow`).
     pub fn merge_snow(
         &mut self,
         key: (i32, i32),
@@ -1287,8 +2649,6 @@ impl TerrainStream {
         let vol = Arc::make_mut(&mut col.volume);
         for (bk, new_cells, edited) in updates {
             vol.replace_brick_cells(bk, new_cells, None);
-            // Keep generated snow writes out of `vol.dirty` and `col.edited_bricks`!
-            // Edited bricks stay edited and forward to `col.written` so `EditStore` gets snow in their air.
             vol.dirty.remove(&bk);
             if edited {
                 col.written.insert(bk);
@@ -1309,8 +2669,7 @@ impl TerrainStream {
         }
     }
 
-    /// The bricks of the columns written since the renderer last took them (`TreeLod.editColumns`): their coordinates in the
-    /// terrain's frame (level-0 bricks: voxels from its origin over 16) and their content now.
+    /// The bricks of the columns written since the renderer last took them (`TreeLod.editColumns`).
     pub fn take_render_edits(&mut self) -> Vec<([i32; 3], NodeContent)> {
         let mut out = std::mem::take(&mut self.render_backlog);
         for col in self.columns.values_mut() {
@@ -1319,8 +2678,7 @@ impl TerrainStream {
         out
     }
 
-    /// The columns loaded or written since the last call, as the static matter's view holds them, and those gone
-    /// ([`tp_physics::StaticMatter::update_terrain`]); `None` when none changed.
+    /// The columns loaded or written since the last call, as the static matter's view holds them, and those gone.
     pub fn take_static_changes(&mut self) -> Option<(Vec<StaticColumnEntry>, Vec<(i32, i32)>)> {
         if self.static_keys.is_empty() {
             return None;
@@ -1335,8 +2693,7 @@ impl TerrainStream {
         Some((changed, gone))
     }
 
-    /// Build a [`StaticTerrainView`] snapshot for [`tp_physics::StaticMatter::set_terrain`] (every column: the changes after it
-    /// go by [`Self::take_static_changes`]).
+    /// Build a [`StaticTerrainView`] snapshot for [`tp_physics::StaticMatter::set_terrain`].
     pub fn build_static_view(&mut self) -> StaticTerrainView {
         self.static_keys.clear();
         let mut cols = FxHashMap::default();
@@ -1352,8 +2709,6 @@ impl TerrainStream {
     }
 
     /// Query ground surface height in metres at world `(wx, wz)`.
-    /// Uses the fast analytic terrain heightfield for unedited columns (immune to stamped trees),
-    /// and scans voxel columns only when edited (craters, trenches, player digging).
     pub fn ground_height_m(&self, wx: f64, wz: f64) -> f64 {
         let (cx, cz) = self.col_coords(wx, wz);
         if let Some(col) = self.columns.get(&(cx, cz)) {
@@ -1373,8 +2728,6 @@ impl TerrainStream {
             if let Some(h) = j.height_at_world(wx, wz) {
                 return h;
             }
-            // (no relief over the terrain's origin: its floor, the relief is cut there; a sea floor under the origin is not
-            // the sea's level)
             if let Some(ref cfg) = self.gen_cfg {
                 return cfg.spec.origin[1];
             }
@@ -1483,7 +2836,6 @@ fn apply_crater_to_column(
         });
     }
     if let Some(loose) = loose {
-        // (the column's removed cells, in the order carved: its loose matter thrown, `blastLoose`)
         loose.column(to_clear.len(), |i| {
             let (lx, ly, lz) = to_clear[i];
             let p = DVec3::new(
@@ -1494,7 +2846,6 @@ fn apply_crater_to_column(
             (p, col.volume.get(lx, ly, lz))
         });
     }
-    // (the cells taken, in the terrain's voxels: where its islands are looked for)
     if let Some(taken) = taken {
         let (bx, by, bz) = (col.cx * COL_SIDE, col.y_min_cm, col.cz * COL_SIDE);
         taken.extend(to_clear.iter().map(|&(lx, ly, lz)| glam::IVec3::new(bx + lx, by + ly, bz + lz)));
@@ -1506,9 +2857,7 @@ fn apply_crater_to_column(
     to_clear.len() as u64
 }
 
-/// A uniform sample of `k` items of a stream whose length is not known (reservoir sampling, Li's algorithm L): the random draws
-/// skip over items, `O(k log(n / k))` of them for `n` items, never one an item. An explosion's particles are drawn from the cells
-/// its crater removes (the oracle's `blastParticles` over its removed list) without listing them.
+/// A uniform sample of `k` items of a stream whose length is not known (reservoir sampling, Li's algorithm L).
 pub struct CellSample {
     k: usize,
     seen: u64,
@@ -1524,7 +2873,6 @@ impl CellSample {
     }
 
     fn uniform(&mut self) -> f64 {
-        // (never 0: its logarithm)
         self.rng.next_f64().max(f64::MIN_POSITIVE)
     }
 
@@ -1547,7 +2895,6 @@ impl CellSample {
                 }
                 continue;
             }
-            // (the next item taken: `next` counts from the stream's start)
             let ahead = self.next.saturating_sub(self.seen);
             if ahead >= (n - i) as u64 {
                 self.seen += (n - i) as u64;

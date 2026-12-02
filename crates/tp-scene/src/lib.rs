@@ -28,7 +28,10 @@ pub use asset::{AssetSource, MemoryAssetSource};
 #[cfg(not(target_arch = "wasm32"))]
 pub use asset::FsAssetSource;
 
-pub use craters::{ACROSS, Crater, CraterForm, CraterShape, Craters, INSIDE, OUTSIDE};
+pub use craters::{
+    ACROSS, CARVE_BATCH, CarveResult, CarveTask, Crater, CraterForm, CraterShape, Craters, INSIDE,
+    OUTSIDE, box_kind, brick_sum, carve_bricks, make_crater, reach_of,
+};
 pub use error::SceneError;
 pub use format::{
     AroundSpec, AttachToSpec, CameraSpec, Clearing, ClusterSpec, ColorBlendSpec, EnvironmentSpec,
@@ -68,10 +71,10 @@ pub use procedural::{
 };
 pub use relief_curves::{CurveSpec, ReliefCurve, build_relief_curves, curve_at, curves_at, curves_bound};
 pub use scatter::{
-    CHUNK_METRES, CHUNK_SIZE, Carve, CarveRanges, ColumnRuns, MAX_COLUMN, RegionInstance,
-    STAMP_MOST, ScatterInstance, TerrainChunkJob, VariantCells, VariantGrid, carve_ranges,
-    column_runs, cover_chance, cover_entries, cover_nibbles, cover_of_node, place_on_surface,
-    scatter_mix,
+    CHUNK_METRES, CHUNK_SIZE, Carve, CarveRanges, ColumnRuns, Cratered, DeeperColumn, MAX_COLUMN,
+    RegionInstance, STAMP_MOST, ScatterInstance, TerrainChunkJob, VariantCells, VariantGrid,
+    carve_ranges, column_runs, cover_chance, cover_entries, cover_nibbles, cover_of_node,
+    place_on_surface, scatter_mix,
 };
 pub use splat::{SplatHalo, SplatLook, SplatMap, SplatShore};
 pub use style::{
