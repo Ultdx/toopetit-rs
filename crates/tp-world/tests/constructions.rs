@@ -113,3 +113,39 @@ fn a_structure_cut_in_two_large_halves_detaches_nothing() {
     assert_eq!(w.objects.len(), before, "nothing detaches");
     assert!(ms < 5000.0, "{ms:.0} ms");
 }
+
+/// A construction saved per 64³ block in a store and read back into another world (the oracle's "saved … per 64³ block in a
+/// store"): only its records, the blocks written once until edited again, the same cells read back, drawn as edits.
+#[test]
+fn a_structure_is_saved_per_block_and_read_back() {
+    use tp_world::{ChunkStore, MemoryStore};
+    let mut w = world();
+    let house = match create(&mut w, Some("house"), [2048, 1024, 2048], DQuat::IDENTITY) {
+        CommandOutcome::Spawned(id) => id,
+        o => panic!("{o:?}"),
+    };
+    let wood = w.palette.material_index("wood").unwrap();
+    build(&mut w, house, [3.0, 1.0, 3.0], [1.2, 0.8, 0.05], Some(wood));
+    build(&mut w, house, [3.0, 1.0, 3.0], [0.3, 0.5, 0.2], None);
+    let probe = |w: &VoxelWorld, id: ObjectId| -> Vec<u8> {
+        (0..5).map(|k| get(w, id, 200 + k * 30, 30 + k * 20, 300)).collect()
+    };
+    let mut store = MemoryStore::default();
+    let n = w.save_regional(&mut store, "scene");
+    let keys = store.chunk_keys("scene");
+    assert!(n > 1 && keys.len() == n && keys.iter().all(|k| k.starts_with("obj:house:")), "{keys:?}");
+    assert!(w.objects[house].regional.as_deref().unwrap().regional.dirty_blocks.is_empty());
+    assert_eq!(w.save_regional(&mut store, "scene"), 0, "nothing written again");
+
+    let mut again = world();
+    let back = match create(&mut again, Some("house"), [2048, 1024, 2048], DQuat::IDENTITY) {
+        CommandOutcome::Spawned(id) => id,
+        o => panic!("{o:?}"),
+    };
+    assert_eq!(again.load_regional(&store, "scene"), n);
+    assert_eq!(probe(&again, back), probe(&w, house));
+    assert!(probe(&again, back).iter().any(|&m| m == wood) && probe(&again, back).contains(&0));
+    let drawn: usize = again.take_regional_edits().iter().map(|(_, k)| k.len()).sum();
+    assert!(drawn > 0, "drawn as edits");
+    assert_eq!(again.save_regional(&mut store, "scene"), 0, "read back, not written again");
+}
