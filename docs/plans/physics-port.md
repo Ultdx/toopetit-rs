@@ -17,7 +17,7 @@ risks and the questions for Yohan.
   `fracture_job.rs`: the world's `execute_fracture` runs it, so the island seeds of B3 came with it), A3 + crash 2 and 3a (`DentJob`,
   `PlasticNet`), A6 (crash 3b–4: `CrushJob`, the obstacle's shape), A4 (soft 2–3). Left of phase A: A5 (granular, waiting on
   the questions). The six questions
-  were put to Yohan; no answer yet.
+  answered 02/12: see "Questions for Yohan".
 
 ## In short
 
@@ -1816,6 +1816,12 @@ path. Crash B10 waits for the prints session's `Cells` and `ImprintGround` (`imp
 - None of the gates holds a soft object; `tp-bench gpu lab` draws the two (soft 5).
 
 ## Questions for Yohan
+
+**Answered 02/12 ("use your recommendations"):** 1. count budgets, never the clock: the oracle's frozen-clock results are the
+reference (an infinitely fast machine's), the departure recorded; 2. Invariant #8 rewritten: the drop counted from the grain's own
+level, the cohesive matter's crumble named; 3. `onBody` ported in granular 6, the invariant kept; 4. the oracle's `legacy` switches
+left alone and not ported; 5. rubble as the oracle's; 6. a static object's sand as the oracle's (another static object inside its
+block not seen), noted as a known limitation.
 
 1. **Count budgets instead of the oracle's clock.** The oracle sizes per-tick work by wall time in three places: the crash jobs' `share`
    and `room()` (`voxel-world.ts:3647`), the fracture's `BLAST_READ` floor of 6 ms (`:6192`), the granular relaxation's `RELAX_MS` and
