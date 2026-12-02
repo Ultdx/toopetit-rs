@@ -163,6 +163,8 @@ pub struct VoxelWorld {
     /// The share of a blast's crater thrown as loose matter that lands and is laid again (the oracle's command `loose`: 0 by
     /// default as its; its grenades and thrown charges 0.1). Cells laid and lost since the world began.
     pub blast_loose: f64,
+    /// The voxels an island search explores at most in a regional object of a scene (`world.regionalIslands`, `regional.rs`).
+    pub regional_islands: usize,
     pub loose_laid: u64,
     pub loose_lost: u64,
     pub debris: DebrisField,
@@ -271,6 +273,7 @@ impl VoxelWorld {
             granular,
             granular_table,
             blast_loose: 0.0,
+            regional_islands: crate::regional::REGIONAL_ISLANDS,
             loose_laid: 0,
             loose_lost: 0,
             debris: DebrisField::new(),
@@ -346,6 +349,9 @@ impl VoxelWorld {
         // (`world.seed = d.seed`: the rules' random numbers from it)
         world.seed = loaded.description.seed;
         world.rules_state = RulesState::new(world.seed);
+        if let Some(n) = loaded.description.world.as_ref().and_then(|w| w.regional_islands) {
+            world.regional_islands = n as usize;
+        }
 
         if let Some(ref cam) = loaded.description.camera {
             world.focus = DVec3::from_array(cam.target);
@@ -1465,7 +1471,8 @@ impl VoxelWorld {
             let rev_after = obj.revision.wrapping_add(1);
             // (a resting object's cells taken: its island pass's seeds, `cut_resting.rs`; an actor's part's, `actor_parts.rs`)
             let mut taken: Vec<IVec3> = Vec::new();
-            let resting = Self::cut_resting(obj) || self.model_actors.part_of.contains_key(&oid);
+            // (and a regional object's: its bounded search's, `regional.rs`)
+            let resting = Self::cut_resting(obj) || obj.regional.is_some() || self.model_actors.part_of.contains_key(&oid);
             let n = apply_shape_to_volume(
                 TargetVolume::Object(oid),
                 obj.volume_mut(),
@@ -2143,7 +2150,7 @@ impl VoxelWorld {
         let fractured_ids: Vec<(ObjectId, Vec<IVec3>)> = fractured_ids
             .into_iter()
             .filter_map(|(id, seeds)| match self.objects.get_mut(id) {
-                Some(o) if Self::cut_resting(o) => {
+                Some(o) if Self::cut_resting(o) || o.regional.is_some() => {
                     o.removed.extend(seeds);
                     None
                 }

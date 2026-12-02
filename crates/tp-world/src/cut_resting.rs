@@ -343,7 +343,7 @@ impl VoxelWorld {
 
     /// Cells of a resting object that still stand once cut off from it: a static piece of its own, resting there (`standingPiece`:
     /// no parent, or the crown falling past it would wedge into it).
-    fn standing_piece(&mut self, oid: ObjectId, cells: &[[i32; 4]], regions: &mut Vec<SupportRegion>) {
+    pub(crate) fn standing_piece(&mut self, oid: ObjectId, cells: &[[i32; 4]], regions: &mut Vec<SupportRegion>) {
         let (lo, hi) = cell_box(cells);
         {
             let o = &self.objects[oid];
@@ -376,7 +376,7 @@ impl VoxelWorld {
 
     /// Cells cut off that fall (`parts` of the pass, then `flushFragments`): out of the object, then a grain per matter when it is
     /// rubble (`RUBBLE_VOXELS`), nothing more for decor (its particles), else a body with its parent's velocity (`makeFragment`).
-    fn drop_cells(&mut self, oid: ObjectId, cells: Vec<[i32; 4]>, regions: &mut Vec<SupportRegion>) {
+    pub(crate) fn drop_cells(&mut self, oid: ObjectId, cells: Vec<[i32; 4]>, regions: &mut Vec<SupportRegion>) {
         if cells.is_empty() {
             return;
         }

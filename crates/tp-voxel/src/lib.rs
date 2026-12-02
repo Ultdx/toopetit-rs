@@ -11,6 +11,7 @@
 
 pub mod brick;
 pub mod hull_foot;
+pub mod islands;
 pub mod materials;
 pub mod normals;
 pub mod palette;
@@ -51,6 +52,7 @@ pub use shapes::{
     exact_boxes, greedy_boxes, greedy_grid, layer_shapes, merge_shapes,
 };
 pub use hull_foot::hull_foot;
+pub use islands::{IslandReader, Islands, RegionalReader, detached_islands_limited};
 pub use slab::{BrickSlabPool, ColumnDirectory, PoolStats, PooledBrick, SharedPooledBrick};
 pub use tree::{
     BrickTree, COVER_FULL, GeneratedNode, HalvedGrid, KnownSummary, LevelStats, NODE_INTS,
@@ -61,7 +63,7 @@ pub use tree::{
 };
 pub use regional::{NODE_CELLS, NODE_NONE, SampledNode, THIN_REACH, sample_node};
 pub use volume::{
-    FnGenerator, GeneratorView, Regional, RegionalBrick, RegionalVolume, SparseVolume, VerticalHull,
+    EmptyGenerator, FnGenerator, GeneratorView, Regional, RegionalBrick, RegionalVolume, SparseVolume, VerticalHull,
     VoxelGenerator, VoxelReader, regional_brick, vertical_hull,
 };
 
