@@ -23,6 +23,7 @@ pub mod models;
 pub mod object;
 pub mod queries;
 pub mod regional;
+pub mod regional_lattice;
 pub mod storage;
 mod rigid_joints;
 pub mod place;

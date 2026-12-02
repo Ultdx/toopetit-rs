@@ -60,6 +60,12 @@ pub struct RegionalPart {
     /// Its island searches: run, stopped at their limit (`limited`), skipped for their seeds (`islandsSkipped`), and the parts they cut
     /// off (counts, for the benches and tests).
     pub islands: [u64; 4],
+    /// Matter written out of it since its structure was looked at (`lostMatter`: its volume's count sees its generated bricks only).
+    pub lost_matter: bool,
+    /// Its design's bricks as its lattice reads them (`designBricks`), read at its first loss of matter, never at load.
+    pub design: Option<Arc<Vec<(u32, u32)>>>,
+    /// Its lattice calibrated on that design intact (`latticeCal`).
+    pub calibration: Option<Arc<crate::regional_lattice::LatticeCalibration>>,
 }
 
 impl RegionalPart {
@@ -79,6 +85,9 @@ impl RegionalPart {
             unknown_writes: 0,
             construction: false,
             islands: [0; 4],
+            lost_matter: false,
+            design: None,
+            calibration: None,
         }
     }
 }
@@ -283,6 +292,8 @@ impl VoxelWorld {
                 continue;
             }
             let removed = std::mem::take(&mut o.removed);
+            // (matter taken out of it: its lattice to look at again, `lostMatter`)
+            o.regional.as_deref_mut().unwrap().lost_matter = true;
             if o.volume.solid_count == 0 {
                 continue;
             }
