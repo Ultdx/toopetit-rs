@@ -2056,13 +2056,6 @@ impl VoxelWorld {
             let local_center = rot.conjugate() * (center - origin);
             let hit_vox = local_center / VOXEL_SIZE_M;
             let r_vox = (radius_m / VOXEL_SIZE_M).max(12.0);
-
-            let obj = self.objects.get_mut(oid).unwrap();
-            let vol = obj.volume_mut();
-            // (the colour of the matter nearest the blast, its dust's: the oracle's `raiseDust(…, matterNear(body, local, r))`)
-            let dust_color = nearest_entry(vol, hit_vox, r_vox)
-                .and_then(|e| self.palette.look(self.palette.look_of(e)))
-                .map_or([0.62, 0.58, 0.52], |l| [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32]);
             let plan = FracturePlan {
                 point: hit_vox,
                 reach: r_vox * 1.35,
@@ -2077,6 +2070,18 @@ impl VoxelWorld {
                 split: 4,
                 split_reach: Some(r_vox * 0.9),
             };
+            // (a regional object: the bricks its fracture may read generated first, on all threads, `FractureJob.ahead`; its pieces no
+            // bodies, `e.still`)
+            let regional = self.objects[oid].regional.is_some();
+            if regional {
+                self.regional_prefetch(oid, &plan);
+            }
+            let obj = self.objects.get_mut(oid).unwrap();
+            let vol = obj.volume_mut();
+            // (the colour of the matter nearest the blast, its dust's: the oracle's `raiseDust(…, matterNear(body, local, r))`)
+            let dust_color = nearest_entry(vol, hit_vox, r_vox)
+                .and_then(|e| self.palette.look(self.palette.look_of(e)))
+                .map_or([0.62, 0.58, 0.52], |l| [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32]);
             let out = execute_fracture(vol, &plan, &self.palette);
             if out.pieces.is_empty() && out.removed_cells == 0 {
                 continue;
@@ -2098,9 +2103,11 @@ impl VoxelWorld {
                 .values()
                 .filter(|o| o.fragment && o.body.is_some())
                 .count();
-            let mut body_budget = MAX_FRACTURE_BODIES
-                .saturating_sub(active_frags + report.spawned_bodies)
-                .min(10);
+            let mut body_budget = if regional {
+                0
+            } else {
+                MAX_FRACTURE_BODIES.saturating_sub(active_frags + report.spawned_bodies).min(10)
+            };
             for (idx, (_key, piece)) in out.pieces.into_iter().enumerate() {
                 let Some((pvol, offset)) = piece.to_volume() else {
                     continue;
