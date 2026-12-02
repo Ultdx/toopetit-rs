@@ -24,7 +24,7 @@ use crate::craters::{ACROSS, Craters, INSIDE};
 use crate::error::SceneError;
 use crate::format::{PlaceMode, Prefab, ScatterRule, TerrainSpec};
 use crate::procedural::{
-    GeneratorContext, SnowCover, TerrainGenerator, TerrainParams, create_generator,
+    GeneratorContext, SharedSnow, TerrainGenerator, TerrainParams, create_generator,
     generator_default_size,
 };
 
@@ -621,7 +621,10 @@ pub struct TerrainChunkJob {
     pub exclusions: Vec<[f64; 4]>,
     pub carves: Vec<Carve>,
     pub craters: Craters,
-    pub snow: Option<SnowCover>,
+    /// Shared live lying snow state (`ChunkJob.snow`, phase 32.4), read on every call by kept reliefs.
+    pub snow: Arc<SharedSnow>,
+    /// Deepest snow depth seen on this job (`ChunkJob.snowWas`), so melting scans up to where snow reached.
+    pub snow_was: f64,
     pub inside: bool,
     pub unstamped: FxHashSet<String>,
 
@@ -665,6 +668,7 @@ impl TerrainChunkJob {
         } else {
             0
         };
+        let snow_matter = palette.material_index("snow").unwrap_or(0);
         Self {
             spec,
             seed,
@@ -673,7 +677,8 @@ impl TerrainChunkJob {
             exclusions: Vec::new(),
             carves: Vec::new(),
             craters: Craters::new(floor_y),
-            snow: None,
+            snow: Arc::new(SharedSnow::new(0.0, f64::NEG_INFINITY, snow_matter)),
+            snow_was: 0.0,
             inside: false,
             unstamped: FxHashSet::default(),
             probe: None,
@@ -695,6 +700,38 @@ impl TerrainChunkJob {
             #[cfg(not(target_arch = "wasm32"))]
             variant_job: None,
         }
+    }
+
+    #[inline]
+    pub fn snow_depth(&self) -> f64 {
+        self.snow.depth()
+    }
+
+    #[inline]
+    pub fn snow_floor(&self) -> f64 {
+        self.snow.floor()
+    }
+
+    #[inline]
+    pub fn snow_matter(&self) -> u8 {
+        self.snow.matter()
+    }
+
+    /// Update lying snow depth (cm), recording previous maximum in `snow_was`.
+    pub fn set_snow_depth(&mut self, depth: f64) {
+        self.snow_was = self.snow_was.max(self.snow.depth());
+        self.snow.set_depth(depth);
+    }
+
+    /// Update lying snow floor (voxels from terrain origin, e.g. from sea level).
+    pub fn set_snow_floor(&mut self, floor: f64) {
+        self.snow.set_floor(floor);
+    }
+
+    /// Update lying snow depth (cm) and floor (voxels from terrain origin).
+    pub fn set_snow(&mut self, depth: f64, floor: f64) {
+        self.snow_was = self.snow_was.max(self.snow.depth());
+        self.snow.set(depth, floor);
     }
 
     pub fn chunk_of(&self, x: f64, z: f64) -> (i32, i32) {
@@ -755,7 +792,7 @@ impl TerrainChunkJob {
                 self.spec.material.as_deref().unwrap_or("sand"),
                 &self.prefabs,
             );
-            ctx.snow = self.snow;
+            ctx.snow = Some(Arc::clone(&self.snow));
             ctx.resolved_grids = Some(&self.spec.resolved_grids);
             ctx.parts = self.parts.clone();
             let tg = TerrainGenerator::new(&tp, [CHUNK_SIZE, self.spec.height, CHUNK_SIZE], &ctx)?;
@@ -782,7 +819,7 @@ impl TerrainChunkJob {
         ctx.scale = s;
         ctx.tree = true;
         ctx.inside = self.inside;
-        ctx.snow = self.snow;
+        ctx.snow = Some(Arc::clone(&self.snow));
         ctx.resolved_grids = Some(&self.spec.resolved_grids);
         ctx.parts = self.parts.clone();
         let tg = TerrainGenerator::new(&tp, [CHUNK_SIZE, 16, CHUNK_SIZE], &ctx)?;
@@ -3318,7 +3355,7 @@ impl TerrainChunkJob {
             &self.prefabs,
         );
         ctx.offset = [cx * CHUNK_SIZE, 0, cz * CHUNK_SIZE];
-        ctx.snow = self.snow;
+        ctx.snow = Some(Arc::clone(&self.snow));
         ctx.resolved_grids = Some(&self.spec.resolved_grids);
         ctx.parts = self.parts.clone();
         let tg = TerrainGenerator::new(&tp, [CHUNK_SIZE, 16, CHUNK_SIZE], &ctx)?;
@@ -3363,7 +3400,8 @@ impl TerrainChunkJob {
         let [lowest, highest] = relief.range();
         let low = self.carved_low(cx, cz).map_or(lowest, |c| lowest.min(c as f64));
         const B: i32 = CHUNK_SIZE;
-        let snow = self.snow.map_or(0.0, |s| if s.depth > 0.0 { s.depth * 1.45 + 1.0 } else { 0.0 });
+        let snow_d = self.snow.depth();
+        let snow = if snow_d > 0.0 { snow_d * 1.45 + 1.0 } else { 0.0 };
         let c1 = (((highest + headroom as f64 + snow) / B as f64).ceil() as i32).max(1);
         // (with caves, down to the lowest block that may hold one here, and a block of rock under it: every column down to the
         // caves' depth, cave or not, cost its blocks to generate and to collide; the caves' depth counts from the local surface)
@@ -3473,7 +3511,7 @@ impl TerrainChunkJob {
             &self.prefabs,
         );
         ctx.offset = [cx * CHUNK_SIZE, y_base, cz * CHUNK_SIZE];
-        ctx.snow = self.snow;
+        ctx.snow = Some(Arc::clone(&self.snow));
         ctx.resolved_grids = Some(&self.spec.resolved_grids);
         ctx.parts = self.parts.clone();
         let tg = TerrainGenerator::new(&tp, [CHUNK_SIZE, height, CHUNK_SIZE], &ctx)?;
@@ -3483,6 +3521,109 @@ impl TerrainChunkJob {
             &tg,
             None,
         ))
+    }
+
+    /// Bricks of column `(cx, cz)` around its surface as the generator makes them now
+    /// (`ChunkJob.snowBricks`, phase 32.4), from under the lowest relief sample to over the
+    /// highest with current snow and `snow_was` headroom.
+    pub fn snow_bricks(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        y_base: i32,
+        height: i32,
+    ) -> Result<Vec<(BrickKey, Box<[u8; BRICK_CELLS]>)>, SceneError> {
+        let g = self.column_relief(cx, cz)?.with_offset(y_base, height);
+        let o = self.spec.origin;
+        let x0 = o[0] + cx as f64 * CHUNK_METRES;
+        let z0 = o[2] + cz as f64 * CHUNK_METRES;
+        let mut low = f64::INFINITY;
+        let mut high = f64::NEG_INFINITY;
+        let mut z = 0;
+        while z <= CHUNK_SIZE {
+            let mut x = 0;
+            while x <= CHUNK_SIZE {
+                let h = (self
+                    .pristine_height(x0 + x as f64 * VOXEL, z0 + z as f64 * VOXEL)
+                    .unwrap_or(0.0)
+                    - o[1])
+                    * 100.0
+                    - y_base as f64;
+                low = low.min(h);
+                high = high.max(h);
+                x += 16;
+            }
+            z += 16;
+        }
+        let depth = self.snow.depth();
+        let by0 = (((low - 8.0) / 16.0).floor() as i32).max(0);
+        let by1 = (((high + depth * 1.45 + 2.0 + (self.snow_was * 1.45 + 2.0)) / 16.0).floor()
+            as i32)
+            .min((height >> 4) - 1);
+        let carve = if !self.carves.is_empty() {
+            carve_ranges(
+                &self.carves,
+                o,
+                cx * CHUNK_SIZE,
+                cz * CHUNK_SIZE,
+                CHUNK_SIZE as usize,
+                CHUNK_SIZE as usize,
+                1,
+                y_base,
+            )
+        } else {
+            None
+        };
+        let mut out = Vec::new();
+        for by in by0..=by1 {
+            for bz in 0..(CHUNK_SIZE >> 4) {
+                for bx in 0..(CHUNK_SIZE >> 4) {
+                    let lo = IVec3::new(bx * 16, by * 16, bz * 16);
+                    let hi = IVec3::new(lo.x + 16, lo.y + 16, lo.z + 16);
+                    let mut k = g.classify(lo, hi);
+                    if let Some(ref c) = carve {
+                        if k > 0 {
+                            let mut cut = false;
+                            'c: for zz in lo.z..hi.z {
+                                for xx in lo.x..hi.x {
+                                    let i = (xx + CHUNK_SIZE * zz) as usize;
+                                    if c.lo[i] < hi.y && c.hi[i] > lo.y {
+                                        cut = true;
+                                        break 'c;
+                                    }
+                                }
+                            }
+                            if cut {
+                                k = -1;
+                            }
+                        }
+                    }
+                    if k > 0 {
+                        continue;
+                    }
+                    let mut b = Box::new([0u8; BRICK_CELLS]);
+                    if k < 0 {
+                        g.fill(lo, hi, &mut b);
+                        if let Some(ref c) = carve {
+                            for zz in lo.z..hi.z {
+                                for xx in lo.x..hi.x {
+                                    let i = (xx + CHUNK_SIZE * zz) as usize;
+                                    let y0 = c.lo[i].max(lo.y);
+                                    let y1 = c.hi[i].min(hi.y);
+                                    for yy in y0..y1 {
+                                        b[(xx & 15) as usize
+                                            + 16 * (yy & 15) as usize
+                                            + 256 * (zz & 15) as usize] = 0;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    out.push((BrickKey::new(bx as u32, by as u32, bz as u32), b));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Generate brick-tree node `(k, bx, by, bz)` content and octahedral normals.

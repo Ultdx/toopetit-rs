@@ -1,5 +1,7 @@
-//! Phase 1/2 Gate — CPU Rust (`tp-scene`) vs GPU WGSL (`tp-render::GpuTerrainGen`) terrain parity
-//! across `dunes`, `mountains`, `test-rules`, `test-inclusions`, and `test-landscape` at 0, 7, and 14 km.
+//! Phase 1/2 + Phase 32.4 Gate — CPU Rust (`tp-scene`) vs GPU WGSL (`tp-render::GpuTerrainGen`)
+//! terrain parity across `dunes`, `mountains`, `test-rules`, `test-inclusions`, `test-sea`, and
+//! `test-landscape` at 0, 7, and 14 km — bare and with lying snow (`--snow=<cm>`, like the oracle's
+//! `gen-gpu.html?snow=n`), including sure-bound verification (`gpu_sure_cpu_open == 0`).
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -12,10 +14,31 @@ use crate::flag_value;
 
 const DEFAULT_SCENES_DIR: &str = r"C:\Development\Projects\test-voxel-engine\scenes";
 
+struct ParityReport {
+    total_nodes: usize,
+    total_cells: usize,
+    diff_cells: usize,
+    gpu_sure_cpu_open: usize,
+    sure_wrong_cells: usize,
+    gpu_ms: f64,
+    cpu_ms: f64,
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let scenes_dir = flag_value(args, "scenes-dir").unwrap_or(DEFAULT_SCENES_DIR);
     let scene_list = flag_value(args, "scenes")
-        .unwrap_or("dunes,mountains,test-rules,test-inclusions,test-landscape");
+        .unwrap_or("dunes,mountains,test-rules,test-inclusions,test-sea,test-landscape");
+    let snow_depths: Vec<f64> = match flag_value(args, "snow") {
+        Some(s) => s
+            .split(',')
+            .filter_map(|p| p.trim().parse::<f64>().ok())
+            .collect(),
+        None => vec![0.0, 10.0],
+    };
+    if snow_depths.is_empty() {
+        eprintln!("Invalid --snow value");
+        return ExitCode::FAILURE;
+    }
 
     let dir_path = Path::new(scenes_dir);
     if !dir_path.is_dir() {
@@ -39,34 +62,42 @@ pub fn run(args: &[String]) -> ExitCode {
     );
 
     let mut all_ok = true;
-    for scene_id in scene_list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-        match check_scene(&ctx, &mut shaders, &asset_src, scene_id) {
-            Ok((total_nodes, total_cells, diff_cells, gpu_ms, cpu_ms)) => {
-                let pct = if total_cells > 0 {
-                    (diff_cells as f64) * 100.0 / (total_cells as f64)
-                } else {
-                    0.0
-                };
-                // CPU uses f64 while WGSL uses f32; tiny surface-boundary rounding (< 0.15%) is expected.
-                let pass = pct <= 0.25;
-                if !pass {
+    for &snow_cm in &snow_depths {
+        if snow_depths.len() > 1 || snow_cm > 0.0 {
+            println!("-- snow = {snow_cm:.0} cm --");
+        }
+        for scene_id in scene_list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            match check_scene(&ctx, &mut shaders, &asset_src, scene_id, snow_cm) {
+                Ok(r) => {
+                    let pct = if r.total_cells > 0 {
+                        (r.diff_cells as f64) * 100.0 / (r.total_cells as f64)
+                    } else {
+                        0.0
+                    };
+                    // CPU uses f64 while WGSL uses f32; tiny surface-boundary rounding (< 0.25%) is expected.
+                    // Any GPU sure-bound claiming empty/uniform where actual cells differ is a hard failure.
+                    let pass = pct <= 0.25 && r.gpu_sure_cpu_open == 0 && r.sure_wrong_cells == 0;
+                    if !pass {
+                        all_ok = false;
+                    }
+                    println!(
+                        "  [{:<4}] {:<16} nodes={:<3} cells={:<9} diff={:<6} ({:.4}%)  sureBad={}/{}  gpu={:.2} ms  cpu={:.2} ms",
+                        if pass { "PASS" } else { "FAIL" },
+                        scene_id,
+                        r.total_nodes,
+                        r.total_cells,
+                        r.diff_cells,
+                        pct,
+                        r.gpu_sure_cpu_open,
+                        r.sure_wrong_cells,
+                        r.gpu_ms,
+                        r.cpu_ms,
+                    );
+                }
+                Err(e) => {
+                    eprintln!("  [FAIL] {scene_id}: {e}");
                     all_ok = false;
                 }
-                println!(
-                    "  [{:<4}] {:<16} nodes={:<3} cells={:<9} diff={:<6} ({:.4}%)  gpu={:.2} ms  cpu={:.2} ms",
-                    if pass { "PASS" } else { "FAIL" },
-                    scene_id,
-                    total_nodes,
-                    total_cells,
-                    diff_cells,
-                    pct,
-                    gpu_ms,
-                    cpu_ms,
-                );
-            }
-            Err(e) => {
-                eprintln!("  [FAIL] {scene_id}: {e}");
-                all_ok = false;
             }
         }
     }
@@ -85,7 +116,8 @@ fn check_scene(
     shaders: &mut ShaderLibrary,
     src: &FsAssetSource,
     scene_id: &str,
-) -> Result<(usize, usize, usize, f64, f64), String> {
+    snow_cm: f64,
+) -> Result<ParityReport, String> {
     let loaded = load_scene(scene_id, src).map_err(|e| format!("load_scene: {e}"))?;
     let spec = loaded
         .description
@@ -108,6 +140,15 @@ fn check_scene(
         loaded.description.prefabs.clone(),
         loaded.palette.clone(),
     );
+
+    let snow_floor = loaded
+        .description
+        .water
+        .as_ref()
+        .and_then(|w| w.sea.as_ref())
+        .map_or(f64::NEG_INFINITY, |s| (s.level - spec.origin[1]) * 100.0);
+    cpu.set_snow(snow_cm, snow_floor);
+    gpu.set_snow(snow_cm as f32, snow_floor as f32);
 
     // Sample surface-crossing nodes across multiple LOD levels and distances (0, 7, 14 km when extent allows).
     let sample_distances_m: Vec<(f64, f64)> = if let Some(ref ext) = spec.extent {
@@ -145,8 +186,12 @@ fn check_scene(
             let by = vy.div_euclid(step);
             let bz = vz.div_euclid(step);
             nodes.push([k, bx, by, bz]);
-            // Also check one node below surface (subsurface/soil/caves/inclusions)
-            nodes.push([k, bx, by - 1, bz]);
+            // One node below surface (subsurface/soil/caves/inclusions)
+            if by > 0 {
+                nodes.push([k, bx, by - 1, bz]);
+            }
+            // One node above surface (lying snow protruding above brick boundary & sure-empty sky bound)
+            nodes.push([k, bx, by + 1, bz]);
         }
     }
 
@@ -158,8 +203,27 @@ fn check_scene(
     let t_cpu = std::time::Instant::now();
     let mut total_cells = 0usize;
     let mut diff_cells = 0usize;
+    let mut gpu_sure_cpu_open = 0usize;
+    let mut sure_wrong_cells = 0usize;
 
     for (idx, &[k, bx, by, bz]) in nodes.iter().enumerate() {
+        let cx = bx.div_euclid(4);
+        let cz = bz.div_euclid(4);
+        let rx = (bx - 4 * cx) * 16;
+        let rz = (bz - 4 * cz) * 16;
+        let cpu_st = if cpu.across_extent(k as u32, bx, bz) == 0 {
+            0
+        } else {
+            let relief = cpu
+                .tree_relief(k as u32, cx, cz)
+                .map_err(|e| format!("CPU tree_relief: {e}"))?;
+            relief.surely(
+                tp_math::IVec3::new(rx, by * 16, rz),
+                tp_math::IVec3::new(rx + 16, by * 16 + 16, rz + 16),
+                !cpu.inside,
+                true,
+            )
+        };
         let cpu_node = cpu
             .generate_node(k as u32, bx, by, bz, false)
             .map_err(|e| format!("CPU generate_node: {e}"))?;
@@ -173,6 +237,9 @@ fn check_scene(
 
         let mut gpu_cells = [0u8; BRICK_CELLS];
         let st = gpu_res.structure[idx];
+        if st >= 0 && cpu_st < 0 {
+            gpu_sure_cpu_open += 1;
+        }
         if st > 0 {
             gpu_cells.fill(st as u8);
         } else if st < 0 {
@@ -191,10 +258,21 @@ fn check_scene(
         for c in 0..BRICK_CELLS {
             if cpu_cells[c] != gpu_cells[c] {
                 diff_cells += 1;
+                if st >= 0 {
+                    sure_wrong_cells += 1;
+                }
             }
         }
     }
     let cpu_ms = t_cpu.elapsed().as_secs_f64() * 1000.0;
 
-    Ok((nodes.len(), total_cells, diff_cells, gpu_res.ms, cpu_ms))
+    Ok(ParityReport {
+        total_nodes: nodes.len(),
+        total_cells,
+        diff_cells,
+        gpu_sure_cpu_open,
+        sure_wrong_cells,
+        gpu_ms: gpu_res.ms,
+        cpu_ms,
+    })
 }

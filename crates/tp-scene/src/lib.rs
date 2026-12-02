@@ -62,7 +62,7 @@ pub use prefab::{CompiledPrefab, Part, PartAxis, PartRepeat, PartShape, PartsPre
 pub use procedural::{
     BUILT_IN_GENERATORS, BuiltGenerator, CaveField, CaveParams, GeneratorContext, GpuRiverSegment,
     GpuSurfaceRule, OverhangSpec, Overhangs, PyramidParams, RIVER_STRIDE, RULE_WORDS, RiverParams,
-    ReliefParts, RiverSet, SnowCover, SurfaceRule, SurfaceRuleSpec, TerrainGenerator, TerrainParams,
+    ReliefParts, RiverSet, SharedSnow, SnowCover, SurfaceRule, SurfaceRuleSpec, TerrainGenerator, TerrainParams,
     TreeGenerator, TreeParams, create_generator, generator_default_size, is_known_generator,
     is_scalable_generator, pyramid_at, terrain_inclusions,
 };
