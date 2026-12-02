@@ -8,6 +8,7 @@
 
 pub mod basins;
 pub mod crash;
+pub mod dent;
 pub mod fire;
 pub mod floating_origin;
 pub mod fracture;
@@ -17,6 +18,7 @@ pub mod held_off;
 pub mod imprint;
 pub mod islands;
 pub mod parts;
+pub mod plastic;
 pub mod joint_drive;
 pub mod kinematics;
 pub mod ordered;
@@ -31,8 +33,10 @@ pub mod voxel_contacts;
 pub mod walker;
 pub mod waves;
 
+pub use dent::DentJob;
+pub use plastic::{LATTICE as PLASTIC_LATTICE, PlasticNet, plane_at};
 pub use crash::{
-    CAMPBELL_STIFFNESS, CrushResult, PloughResult, break_reach, campbell_crush_depth,
+    CAMPBELL_STIFFNESS, CrushResult, DentSize, PloughResult, break_reach, campbell_crush_depth, dent_size,
     crush_volume_plastic, plough_furrow_in_volume, tear_volume,
 };
 pub use fire::{Burning, Fire, FireConfig, FireRef, FireStats, FireWorld, FlameEmitter};

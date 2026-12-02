@@ -8,7 +8,8 @@
 use glam::{DVec3, IVec3};
 use serde_json::Value;
 use tp_physics::{
-    CAMPBELL_STIFFNESS, break_reach, campbell_crush_depth, crash_marks, crash_restitution, crush_volume_plastic, tear_volume,
+    CAMPBELL_STIFFNESS, DentJob, DentSize, PlasticNet, break_reach, crash_marks, crash_restitution, crush_volume_plastic, dent_size,
+    plane_at, tear_volume,
 };
 use tp_voxel::{BrickKey, Palette, SparseVolume};
 
@@ -225,24 +226,20 @@ fn bodies_and_ground_rebuilt_as_the_oracles() {
 // ---- step 1: the scalars
 
 #[test]
-#[ignore = "until crash step 1: dent_size (Campbell's depth scaled by the mass, its radius and zone)"]
+// (since crash step 1, Session 29: `dentSize`, Campbell's depth scaled by the mass, its radius and zone)
 fn dent_size_as_the_oracles() {
     let g = golden();
     let s = &g["scalars"];
     assert_eq!(f(&s["crushStiffness"]), CAMPBELL_STIFFNESS, "Campbell's stiffness");
     let energies: Vec<f64> = s["energies"].as_array().unwrap().iter().map(f).collect();
     let masses: Vec<f64> = s["masses"].as_array().unwrap().iter().map(f).collect();
-    // (the port has no mass and no radius nor zone: its depth `campbell_crush_depth(e, CAMPBELL_STIFFNESS)` is what `world.rs`
-    // dents any body by; 1 300 kg first, the mass the oracle's stiffness is given for)
     let mut problems = Vec::new();
-    let mut order: Vec<usize> = (0..masses.len()).collect();
-    order.sort_by_key(|&k| masses[k] != 1300.0);
-    for &k in &order {
+    for (k, &mass) in masses.iter().enumerate() {
         for (i, &e) in energies.iter().enumerate() {
-            let want = f(&s["dentSize"][i][k][0]);
-            let got = campbell_crush_depth(e, CAMPBELL_STIFFNESS);
-            if got != want {
-                problems.push(format!("depth of {e} J into {} kg: {want} m (oracle) against {got} (port)", masses[k]));
+            let want = [0, 1, 2].map(|a| f(&s["dentSize"][i][k][a]).to_bits());
+            let got = dent_size(e, mass);
+            if [got.depth, got.radius, got.zone].map(f64::to_bits) != want {
+                problems.push(format!("size of {e} J into {mass} kg: {} (oracle) against {got:?} (port)", s["dentSize"][i][k]));
             }
         }
     }
@@ -250,7 +247,7 @@ fn dent_size_as_the_oracles() {
 }
 
 #[test]
-#[ignore = "until crash step 1: break_reach as the oracle's (0.15 + 0.12 sqrt(E / 1000), 2 m at most)"]
+// (since crash step 1, Session 29: 0.15 + 0.12 sqrt(E / 1000), 2 m at most)
 fn break_reach_as_the_oracles() {
     let g = golden();
     let s = &g["scalars"];
@@ -265,7 +262,7 @@ fn break_reach_as_the_oracles() {
 }
 
 #[test]
-#[ignore = "until crash step 1: the crash's scalars (passes today: crash_marks and crash_restitution are the oracle's)"]
+// (since crash step 1, Session 29: `crashMarks` by `js_cbrt`, `crashRestitution` by `js_exp`)
 fn crash_marks_and_restitution_as_the_oracles() {
     let g = golden();
     let s = &g["scalars"];
@@ -285,7 +282,7 @@ fn crash_marks_and_restitution_as_the_oracles() {
 }
 
 #[test]
-#[ignore = "until crash step 1: which of V8's Math.pow, atan2, cbrt, exp and hypot Rust's f64 matches (js_ helpers for the others)"]
+// (since crash step 1, Session 29: V8's `Math.pow`, `atan2`, `cbrt`, `exp` and `hypot` as `tp_math`'s twins compute them)
 fn js_math_as_rusts() {
     let g = golden();
     let m = &g["math"];
@@ -304,14 +301,16 @@ fn js_math_as_rusts() {
         }
         (bad, rows.len(), first)
     };
-    let families: [(&str, &dyn Fn(&[f64]) -> f64); 7] = [
-        ("pow15", &|a: &[f64]| a[0].powf(1.5)),
+    let families: [(&str, &dyn Fn(&[f64]) -> f64); 9] = [
+        ("pow15", &|a: &[f64]| tp_math::js_pow(a[0], 1.5)),
         ("pow2", &|a: &[f64]| a[0] * a[0]),
-        ("atan2", &|a: &[f64]| a[0].atan2(a[1])),
-        ("cbrt", &|a: &[f64]| a[0].cbrt()),
-        ("exp", &|a: &[f64]| a[0].exp()),
+        ("atan2", &|a: &[f64]| tp_math::js_atan2(a[0], a[1])),
+        ("cbrt", &|a: &[f64]| tp_math::js_cbrt(a[0])),
+        ("exp", &|a: &[f64]| tp_math::js_exp(a[0])),
         ("hypot2", &|a: &[f64]| tp_math::hypot2(a[0], a[1])),
         ("hypot3", &|a: &[f64]| tp_math::hypot3(a[0], a[1], a[2])),
+        ("hypot2", &|a: &[f64]| tp_math::js_hypot(&[a[0], a[1]])),
+        ("hypot3", &|a: &[f64]| tp_math::js_hypot(&[a[0], a[1], a[2]])),
     ];
     let mut problems = Vec::new();
     for (name, rust) in families {
@@ -326,53 +325,84 @@ fn js_math_as_rusts() {
 // ---- step 3: the plastic network and its plane
 
 #[test]
-#[ignore = "until crash step 3: plane_at, PlasticNet (fill by brick counts, plane)"]
+// (since crash step 3, Session 29: `planeAt` to the bit for 64 planes, each body's `fill` (f32), `PlasticNet::plane`'s depth for 96 blows)
 fn plastic_nets_as_the_oracles() {
     let g = golden();
-    // (the port has neither `planeAt` nor `PlasticNet`: the golden's shape only. Step 3 compares `plane_at` to the bit for the 64
-    // planes, each body's `fill` (a Float32Array: f32 values) and `PlasticNet::plane`'s depth for 96 blows)
-    let planes = g["planeAt"].as_array().unwrap();
-    assert_eq!(planes.len(), 64);
-    for p in planes {
-        assert_eq!(p.as_array().unwrap().len(), 8);
-        assert!(p[2].as_u64().unwrap() < 3);
+    let m = mats(&g);
+    let mut problems = Vec::new();
+    let a3 = |v: &Value| [f(&v[0]), f(&v[1]), f(&v[2])];
+    for (k, p) in g["planeAt"].as_array().unwrap().iter().enumerate() {
+        let got = plane_at(a3(&p[0]), a3(&p[1]), p[2].as_u64().unwrap() as usize, f(&p[3]), f(&p[4]), f(&p[5]), f(&p[6]));
+        if got.to_bits() != f(&p[7]).to_bits() {
+            problems.push(format!("planeAt {k}: {got} against {}", p[7]));
+        }
     }
     assert_eq!(g["lattice"].as_u64(), Some(32));
+    let mut nets = std::collections::HashMap::new();
     for name in ["block", "box", "cab"] {
-        let net = &g["nets"]["fill"][name];
-        let n: Vec<u64> = net["n"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
-        let fill = net["fill"].as_array().unwrap();
-        assert_eq!(fill.len() as u64, n[0] * n[1] * n[2], "{name}'s lattice");
-        assert!(fill.iter().all(|x| (0.0..=1.0).contains(&f(x)) && f(x) as f32 as f64 == f(x)), "{name}'s fill: f32 shares");
+        let v = body(name, &m);
+        let net = PlasticNet::new(&v, [v.dims.x, v.dims.y, v.dims.z]);
+        let want = &g["nets"]["fill"][name];
+        let n: Vec<usize> = want["n"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as usize).collect();
+        let fill: Vec<u32> = want["fill"].as_array().unwrap().iter().map(|x| (f(x) as f32).to_bits()).collect();
+        if net.n.to_vec() != n || net.fill.iter().map(|x| x.to_bits()).collect::<Vec<_>>() != fill {
+            problems.push(format!("{name}'s fill differs"));
+        }
+        nets.insert(name, net);
     }
-    let blows = g["nets"]["planes"].as_array().unwrap();
-    assert_eq!(blows.len(), 96);
-    assert!(blows.iter().all(|b| f(&b["depth"]) >= 0.0 && f(&b["depth"]) <= 120.0 + 1.0));
+    for (k, b) in g["nets"]["planes"].as_array().unwrap().iter().enumerate() {
+        let net = &nets[b["body"].as_str().unwrap()];
+        let foot: Option<Vec<u8>> = b["foot"].as_array().map(|f| f.iter().map(|x| x.as_u64().unwrap() as u8).collect());
+        let got = net.plane(b["a"].as_u64().unwrap() as usize, a3(&b["P"]), a3(&b["nrm"]), f(&b["energy"]), foot.as_deref(), None);
+        if got.to_bits() != f(&b["depth"]).to_bits() {
+            problems.push(format!("blow {k} ({}): depth {got} against {}", b["body"], b["depth"]));
+        }
+    }
+    report(&problems);
 }
 
 // ---- step 2: DentJob
 
 #[test]
-#[ignore = "until crash step 2: DentJob (an inverse map by 4³ blocks from the bricks as they were, a cell budget a call)"]
+// (since crash step 2, Session 29: `DentJob`, an inverse map by 4³ blocks from the bricks as they were, its writes made between calls;
+// stepped at 32 000 cells a call (the oracle's trace) and at 4 096: the same end)
 fn dents_as_the_oracles() {
     let g = golden();
     let m = mats(&g);
-    let palette = Palette::new();
-    // (the port's analogue: `crush_volume_plastic`, what `world.rs` dents every crash with, given the oracle's point, push, radius and
-    // the blow's energy (its Campbell depth the oracle's for 1 300 kg))
     let mut problems = Vec::new();
     for c in g["dents"].as_array().unwrap() {
         let name = c["name"].as_str().unwrap();
-        let mut v = body(c["body"].as_str().unwrap(), &m);
-        let push = v3(&c["push"]);
-        let res = crush_volume_plastic(&mut v, v3(&c["point"]), push, f(&c["size"]["radius"]), f(&c["energy"]), &palette);
-        if v.solid_count != c["count"].as_u64().unwrap() {
-            problems.push(format!("{name}: {} cells after (oracle, {} changed) against {} (port, {} moved)", c["count"], c["changed"], v.solid_count, res.voxels_moved));
+        let size = &c["size"];
+        let size = DentSize { depth: f(&size["depth"]), radius: f(&size["radius"]), zone: f(&size["zone"]) };
+        for budget in [32_000usize, 4096] {
+            let mut v = body(c["body"].as_str().unwrap(), &m);
+            let push = v3(&c["push"]);
+            let mut job = DentJob::new([v.dims.x, v.dims.y, v.dims.z], v3(&c["point"]), push, size);
+            let mut trace: Vec<[u64; 3]> = Vec::new();
+            while !job.done() {
+                let writes = job.step(&v, budget);
+                trace.push([writes.len() as u64, job.changed as u64, 0]);
+                for (k, cells) in writes {
+                    v.replace_brick_cells(k, cells, None);
+                }
+            }
+            let at = format!("{name} (budget {budget})");
+            if budget == 32_000 {
+                let want: Vec<[u64; 3]> =
+                    c["trace"].as_array().unwrap().iter().map(|t| [0, 1, 2].map(|a| t[a].as_f64().unwrap() as u64)).collect();
+                if trace != want {
+                    let first = trace.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(trace.len().min(want.len()));
+                    problems.push(format!("{at}: its trace differs from call {first} ({} calls against {})", trace.len(), want.len()));
+                }
+            }
+            if job.changed as u64 != c["changed"].as_u64().unwrap() || v.solid_count != c["count"].as_u64().unwrap() {
+                problems.push(format!("{at}: {} changed, {} cells after, against {} and {}", job.changed, v.solid_count, c["changed"], c["count"]));
+            }
+            if let Some(p) = faces_differ(&probe(&v, push), &faces_of(&c["faces"])) {
+                problems.push(format!("{at}: {p}"));
+            }
+            problems.extend(bricks_differ(&v, &c["bricks"]).into_iter().take(1).map(|p| format!("{at}: {p}")));
         }
-        if let Some(p) = faces_differ(&probe(&v, push), &faces_of(&c["faces"])) {
-            problems.push(format!("{name}: {p}"));
-        }
-        problems.extend(bricks_differ(&v, &c["bricks"]).into_iter().take(1).map(|p| format!("{name}: {p}")));
     }
     report(&problems);
 }

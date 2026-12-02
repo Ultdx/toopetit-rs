@@ -11,10 +11,28 @@ use tp_voxel::{Palette, SparseVolume};
 /// Standard Campbell automotive crush stiffness (`1 MN/m`).
 pub const CAMPBELL_STIFFNESS: f64 = 1.0e6;
 
-/// Radius (metres) of brittle/wood breakthrough from kinetic energy (Joules).
+/// The reach (m) of a break of brittle matter by a blow of `energy_j` J (`breakReach`): a car at 10 m/s (65 kJ) through a pane 1.1 m,
+/// a stone of 2 kg at 5 m/s 17 cm; 2 m at most.
 #[inline]
 pub fn break_reach(energy_j: f64) -> f64 {
-    (0.08 * (energy_j.max(0.0) / 1000.0).cbrt()).clamp(0.12, 1.4)
+    (0.15 + 0.12 * (energy_j.max(0.0) / 1000.0).sqrt()).min(2.0)
+}
+
+/// A dent's size (m, [`dent_size`]): its depth, its radius across, the zone pressed behind it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DentSize {
+    pub depth: f64,
+    pub radius: f64,
+    pub zone: f64,
+}
+
+/// A dent's size from the energy of the blow (J, ½ m Δv² of the body dented) and its mass (kg) (`dentSize`): its depth by Campbell's
+/// E = ½ k C² (k = 1 MN/m × mass / 1 300, 0.2 of it at least; 54 cm for a car at 15 m/s), 1 m at most.
+#[inline]
+pub fn dent_size(energy: f64, mass: f64) -> DentSize {
+    let k = CAMPBELL_STIFFNESS * (mass / 1300.0).max(0.2);
+    let depth = ((2.0 * energy.max(0.0)) / k).sqrt().min(1.0);
+    DentSize { depth, radius: (0.3 + 0.9 * depth).min(1.2), zone: 2.0 * depth + 0.1 }
 }
 
 /// Plastic crush depth (metres) from Campbell's law `E = 0.5 * k * C²`.

@@ -419,13 +419,13 @@ pub fn wheel_bend(at: DVec3, push: DVec3, k: f64) -> (f64, f64) {
 /// The restitution of a crash at a speed (~0.3 at low speed, ~0.15 at 15 m/s, under 0.1 at 25 m/s).
 #[inline]
 pub fn crash_restitution(speed: f64) -> f64 {
-    0.3f64.min(0.5 * (-speed / 12.0).exp())
+    0.3f64.min(0.5 * tp_math::js_exp(-speed / 12.0))
 }
 
 /// The marks of a crash of `energy` J: the radius of its crater in the ground and of the dent (m), as the cube root of the energy.
 #[inline]
 pub fn crash_marks(energy: f64) -> (f64, f64) {
-    let k = (energy.max(0.0) / 1000.0).cbrt();
+    let k = tp_math::js_cbrt(energy.max(0.0) / 1000.0);
     (2.5f64.min(0.2f64.max(0.12 * k)), 1.2f64.min(0.08f64.max(0.055 * k)))
 }
 
