@@ -13,7 +13,7 @@ use tp_physics::{
     BodyKind, CollisionFilterMeta, ContactBodyTask, DebrisField, DustCloudEvent, Fire, FireConfig,
     FlyingChunk, FracturePlan, GrabState, Granular, GranularTable, ImprintTable, Machines,
     ObjectId, PhysicsEngine, PhysicsStepStats, ShallowConfig, ShallowWater, SoftBody,
-    StaticMatter, StructureNet, StructureRules, TransformPose, Vehicle, VehicleSpec,
+    StaticMatter, StructureNet, StructureSettings, TransformPose, Vehicle, VehicleSpec,
     crush_volume_plastic, detached_islands, detect_vehicle_crashes, execute_fracture,
     plough_furrow_in_volume, shave_volume, step_flying_chunks,
 };
@@ -216,6 +216,8 @@ pub struct VoxelWorld {
     /// The terrain's cells taken by digs, shots and craters since the last step (voxels of the terrain's frame): its islands are
     /// looked for around them (`terrain_islands`).
     pub(crate) terrain_taken: Vec<IVec3>,
+    /// The structural settings (`VoxelWorld.structure`: the oracle's, a scene's `world.structure` over them).
+    pub structure_settings: StructureSettings,
     /// Each object's main matter once known (`mainMatterOf`, `fracture_world.rs`).
     pub(crate) main_matters: rustc_hash::FxHashMap<ObjectId, u8>,
     /// Grains landed where no column is loaded, waiting for theirs (`DEPOSIT_COLUMNS` made a step).
@@ -313,6 +315,7 @@ impl VoxelWorld {
             support_regions: Vec::new(),
             terrain_taken: Vec::new(),
             main_matters: Default::default(),
+            structure_settings: StructureSettings::default(),
             deposits_waiting: Vec::new(),
             scatter_of: FxHashMap::default(),
             released_scatter: FxHashSet::default(),
@@ -348,6 +351,12 @@ impl VoxelWorld {
         });
 
         let mut world = Self::new_empty(loaded.palette.clone());
+        // (the scene's `world.structure` over the oracle's settings; its objects flagged `structure: true` bear themselves)
+        if let Some(st) = loaded.description.world.as_ref().and_then(|w| w.structure.as_ref()) {
+            world.structure_settings = crate::fracture_world::structure_settings_of(st, world.structure_settings);
+        }
+        let bearing: FxHashSet<String> =
+            loaded.description.objects.iter().filter(|o| o.structure == Some(true)).map(|o| o.id.clone()).collect();
         world.terrain = TerrainStream::new(gen_cfg, Arc::clone(&palette));
         // (`world.seed = d.seed`: the rules' random numbers from it)
         world.seed = loaded.description.seed;
@@ -403,10 +412,14 @@ impl VoxelWorld {
                 let solid_count = vol.solid_count;
                 let oid = world.add_object(built.id.clone(), mode, vol, pos, rot);
                 ids.insert(built.id.clone(), oid);
+                if let Some(o) = world.objects.get_mut(oid) {
+                    o.density_scale = built.density_scale;
+                }
                 if let Some(s) = built.rests_on.take() {
                     resting.push((oid, s));
                 }
-                if mode == Mode::Static && solid_count >= 16_384 {
+                // (`spec.structure`: it bears itself, its lattice read; never a regional object's here)
+                if mode == Mode::Static && solid_count > 0 && bearing.contains(&built.id) {
                     world.enable_structure(oid);
                 }
             }
@@ -774,16 +787,15 @@ impl VoxelWorld {
         Some(handle)
     }
 
-    /// Enable and calibrate a [`StructureNet`] on a static voxel structure.
+    /// A static object made to bear itself (`bearing`, the scene's `structure: true`): its [`StructureNet`] read, never calibrated
+    /// (the oracle calibrates a regional object's lattice only, on its design).
     pub fn enable_structure(&mut self, oid: ObjectId) -> bool {
         let Some(obj) = self.objects.get_mut(oid) else {
             return false;
         };
-        let rules = StructureRules::from_palette(&self.palette);
         let dims = obj.volume.dims;
         let mut net = StructureNet::new([dims.x, dims.y, dims.z]);
-        net.read_volume(obj.volume.as_ref(), &self.density_lut, 1.0);
-        net.calibrate_intact(&rules);
+        net.read_volume(obj.volume.as_ref(), &self.density_lut, obj.density_scale);
         obj.structure = Some(net);
         true
     }
@@ -2207,7 +2219,8 @@ impl VoxelWorld {
 
     /// Run `StructureNet` stability wave + `detached_islands` on damaged static objects.
     fn evaluate_damaged_structures(&mut self, damaged: &[(ObjectId, Vec<IVec3>)]) {
-        let rules = StructureRules::from_palette(&self.palette);
+        let rules = self.structure_settings.rules(&self.palette);
+        let wave_cells = self.structure_settings.wave;
         let mut to_spawn_rigid: Vec<(String, SparseVolume, DVec3, DQuat, ObjectId)> = Vec::new();
         let mut to_spawn_fly: Vec<(String, SparseVolume, DVec3, DQuat, ObjectId)> = Vec::new();
 
@@ -2226,10 +2239,10 @@ impl VoxelWorld {
 
             // Check structural network collapse first if enabled.
             if let Some(mut net) = obj.structure.take() {
-                net.read_volume(obj.volume.as_ref(), &self.density_lut, 1.0);
+                net.read_volume(obj.volume.as_ref(), &self.density_lut, obj.density_scale);
                 let failed = net.solve(&rules);
                 if !failed.is_empty() {
-                    let wave = net.build_wave(&failed, 32);
+                    let wave = net.build_wave(&failed, wave_cells);
                     let plan = FracturePlan {
                         point: DVec3::from_array(wave.center_voxels),
                         reach: wave.radius_voxels + 32.0,

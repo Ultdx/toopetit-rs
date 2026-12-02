@@ -2,7 +2,8 @@
 //! objects a blast breaks, and the crater it carves in those it does not (its `damageJob`).
 
 use glam::DVec3;
-use tp_physics::ObjectId;
+use serde_json::Value;
+use tp_physics::{ObjectId, StructureSettings};
 
 use crate::object::Mode;
 use crate::world::VoxelWorld;
@@ -83,5 +84,19 @@ impl VoxelWorld {
         }
         let local = o.rotation.conjugate() * (center - o.position);
         self.damage_part(oid, local, radius_m, energy)
+    }
+}
+
+/// A scene's `world.structure` over `base` (`{ ...world.structure, ...d.world.structure }`): the keys it gives, the others kept.
+pub fn structure_settings_of(v: &Value, base: StructureSettings) -> StructureSettings {
+    let f = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d);
+    StructureSettings {
+        strength: f("strength", base.strength),
+        delay: f("delay", base.delay),
+        slender: f("slender", base.slender),
+        spread: f("spread", base.spread),
+        margin: f("margin", base.margin),
+        wave: f("wave", base.wave as f64) as usize,
+        regional_wave: f("regionalWave", base.regional_wave as f64) as usize,
     }
 }
