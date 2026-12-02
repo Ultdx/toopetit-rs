@@ -34,7 +34,7 @@ pub mod walker;
 pub mod waves;
 
 pub use dent::DentJob;
-pub use plastic::{LATTICE as PLASTIC_LATTICE, PlasticNet, plane_at};
+pub use plastic::{CrushJob, LATTICE as PLASTIC_LATTICE, ObjectFrame, Obstacle, PlasticNet, plane_at};
 pub use crash::{
     CAMPBELL_STIFFNESS, CrushResult, DentSize, PloughResult, break_reach, campbell_crush_depth, dent_size,
     crush_volume_plastic, plough_furrow_in_volume, tear_volume,

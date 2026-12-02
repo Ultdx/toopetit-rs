@@ -8,8 +8,8 @@
 use glam::{DVec3, IVec3};
 use serde_json::Value;
 use tp_physics::{
-    CAMPBELL_STIFFNESS, DentJob, DentSize, PlasticNet, break_reach, crash_marks, crash_restitution, crush_volume_plastic, dent_size,
-    plane_at, tear_volume,
+    CAMPBELL_STIFFNESS, CrushJob, DentJob, DentSize, ObjectFrame, Obstacle, PlasticNet, break_reach, crash_marks, crash_restitution,
+    crush_volume_plastic, dent_size, plane_at, tear_volume,
 };
 use tp_voxel::{BrickKey, Palette, SparseVolume};
 
@@ -409,27 +409,91 @@ fn dents_as_the_oracles() {
 
 // ---- steps 3 and 4: CrushJob
 
+/// A volume of `dims` voxels from the golden's `[[key, hash or u<m>], ...]` where every brick is uniform (`u<m>`).
+fn uniform_body(dims: &Value, bricks: &Value) -> SparseVolume {
+    let d = [0, 1, 2].map(|a| dims[a].as_u64().unwrap() as i32);
+    let mut v = SparseVolume::new(IVec3::new(d[0], d[1], d[2]));
+    for b in bricks.as_array().unwrap() {
+        let sig = b[1].as_str().unwrap();
+        let m: u8 = sig.strip_prefix('u').expect("an obstacle of uniform bricks").parse().unwrap();
+        v.replace_brick_cells(BrickKey(b[0].as_u64().unwrap() as u32), Box::new([m; 4096]), None);
+    }
+    v
+}
+
 #[test]
-#[ignore = "until crash steps 3 and 4: CrushJob (its plane, its lines packed and folded, a solid block's DentJob, an obstacle's shape)"]
+// (since crash steps 3 and 4, Session 29: `CrushJob`, its plane, its lines packed and folded, a solid block's `DentJob`, an
+// obstacle's shape; stepped at 32 000 a call (the oracle's trace, its `travel`) and at 9 000: the same end)
 fn crushes_as_the_oracles() {
     let g = golden();
     let m = mats(&g);
-    let palette = Palette::new();
-    // (the port's analogue: `crush_volume_plastic` as `world.rs` calls it, its reach 0.65 m, the blow's energy; it knows no
-    // footprint, no obstacle, no plane: the oracle's point and push in the body's frame given)
     let mut problems = Vec::new();
+    let q4 = |v: &Value| [0, 1, 2, 3].map(|a| f(&v[a]));
     for c in g["crushes"].as_array().unwrap() {
         let name = c["name"].as_str().unwrap();
-        let mut v = body(c["body"].as_str().unwrap(), &m);
-        let push = v3(&c["push"]);
-        let res = crush_volume_plastic(&mut v, v3(&c["point"]), push, 0.65, f(&c["energy"]), &palette);
-        if v.solid_count != c["count"].as_u64().unwrap() {
-            problems.push(format!("{name}: {} cells after (oracle, solid {}, lost {}) against {} (port, {} shattered)", c["count"], c["solid"], c["lost"], v.solid_count, res.voxels_shattered));
+        let size = &c["size"];
+        let size = DentSize { depth: f(&size["depth"]), radius: f(&size["radius"]), zone: f(&size["zone"]) };
+        let frame = ObjectFrame { position: v3(&c["position"]), rotation: q4(&c["rotation"]) };
+        let foot = c["foot"].as_array().map(|f| [0, 1].map(|k| [0, 1, 2].map(|a| self::f(&f[k][a]))));
+        let obstacle_volume = c["obstacle"].as_object().map(|o| uniform_body(&o["dims"], &o["bricks"]));
+        let obstacle = obstacle_volume.as_ref().map(|v| Obstacle {
+            volume: v,
+            frame: ObjectFrame { position: v3(&c["obstacle"]["position"]), rotation: [0.0, 0.0, 0.0, 1.0] },
+        });
+        for budget in [32_000usize, 9000] {
+            let mut v = body(c["body"].as_str().unwrap(), &m);
+            let dims = [v.dims.x, v.dims.y, v.dims.z];
+            let mut net = PlasticNet::new(&v, dims);
+            let push = v3(&c["push"]);
+            let mut job = CrushJob::new(v3(&c["point"]), push, f(&c["energy"]), foot, size);
+            let mut trace: Vec<[f64; 3]> = Vec::new();
+            while !job.done() {
+                let writes = job.step(&v, &frame, &net, obstacle.as_ref(), budget);
+                let keys: Vec<BrickKey> = writes.iter().map(|w| w.0).collect();
+                let n = writes.len();
+                for (k, cells) in writes {
+                    v.replace_brick_cells(k, cells, None);
+                }
+                if n > 0 {
+                    net.refresh(&v, keys);
+                }
+                trace.push([n as f64, job.changed as f64, job.travel()]);
+            }
+            let at = format!("{name} (budget {budget})");
+            let (depth, axis, cols, range) = job.plan();
+            if depth.to_bits() != f(&c["depth"]).to_bits() || axis as u64 != c["a"].as_u64().unwrap() || cols as u64 != c["cols"].as_u64().unwrap() {
+                problems.push(format!("{at}: plane {depth} axis {axis} {cols} columns against {} {} {}", c["depth"], c["a"], c["cols"]));
+            }
+            if range.map(i64::from).to_vec() != c["range"].as_array().unwrap().iter().map(|x| x.as_i64().unwrap()).collect::<Vec<_>>() {
+                problems.push(format!("{at}: its lines' range {range:?} against {}", c["range"]));
+            }
+            if budget == 32_000 {
+                let want: Vec<[f64; 3]> = c["trace"].as_array().unwrap().iter().map(|t| [0, 1, 2].map(|a| f(&t[a]))).collect();
+                if trace.iter().map(|t| t.map(f64::to_bits)).ne(want.iter().map(|t| t.map(f64::to_bits))) {
+                    let first = trace.iter().zip(&want).position(|(a, b)| a != b).unwrap_or(trace.len().min(want.len()));
+                    problems.push(format!("{at}: its trace differs from call {first} ({} calls against {})", trace.len(), want.len()));
+                }
+                if job.travel().to_bits() != f(&c["travel"]).to_bits() || u64::from(job.lines()) != c["lines"].as_u64().unwrap() {
+                    problems.push(format!("{at}: travel {} over {} lines against {} {}", job.travel(), job.lines(), c["travel"], c["lines"]));
+                }
+            }
+            let counts = [job.solid as u64, job.changed as u64, job.lost as u64, job.folded as u64];
+            let want = [c["solid"].as_bool().unwrap() as u64, c["changed"].as_u64().unwrap(), c["lost"].as_u64().unwrap(), c["folded"].as_u64().unwrap()];
+            if counts != want {
+                problems.push(format!("{at}: solid, changed, lost, folded {counts:?} against {want:?}"));
+            }
+            if v.solid_count != c["count"].as_u64().unwrap() {
+                problems.push(format!("{at}: {} cells after against {}", v.solid_count, c["count"]));
+            }
+            if let Some(p) = faces_differ(&probe(&v, push), &faces_of(&c["faces"])) {
+                problems.push(format!("{at}: {p}"));
+            }
+            problems.extend(bricks_differ(&v, &c["bricks"]).into_iter().take(1).map(|p| format!("{at}: {p}")));
+            let fill: Vec<u32> = c["fill"].as_array().unwrap().iter().map(|x| (f(x) as f32).to_bits()).collect();
+            if net.fill.iter().map(|x| x.to_bits()).collect::<Vec<_>>() != fill {
+                problems.push(format!("{at}: the net's fill after differs"));
+            }
         }
-        if let Some(p) = faces_differ(&probe(&v, push), &faces_of(&c["faces"])) {
-            problems.push(format!("{name}: {p} (the oracle's plane {:.1} cells in)", f(&c["depth"])));
-        }
-        problems.extend(bricks_differ(&v, &c["bricks"]).into_iter().take(1).map(|p| format!("{name}: {p}")));
     }
     report(&problems);
 }
