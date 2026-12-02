@@ -2,7 +2,7 @@
 //! and `ville-roquettes` (`tests/collapse-scenarios.mjs`): building 10, a regional object at scale 2, and the ground slab it stands
 //! on (`with`), the rest of the scene left out. One rocket (1.5 m, force 115) into its street front at (-18, 6, -10.32), or four at
 //! once (`--four`), after half a second of the world; then two simulated seconds. CPU only: what the blast's command and the steps
-//! after it cost (the regional bricks it generates, its fracture, what flies).
+//! after it cost (the regional bricks it generates, its fracture, what flies). `--radius=m`: another radius (the scenario's 1.5).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -33,6 +33,7 @@ fn scenes_dir(args: &[String]) -> PathBuf {
 
 pub fn run(args: &[String]) -> ExitCode {
     let four = has_flag(args, "four");
+    let radius: f64 = flag_value(args, "radius").and_then(|s| s.parse().ok()).unwrap_or(1.5);
     let steps: usize = flag_value(args, "steps").and_then(|s| s.parse().ok()).unwrap_or(120);
     let dir = scenes_dir(args);
     let t_load = Instant::now();
@@ -74,7 +75,7 @@ pub fn run(args: &[String]) -> ExitCode {
     for (i, &p) in points.iter().enumerate() {
         let tb = Instant::now();
         if let CommandOutcome::Explode(r) =
-            w.apply_command(Command::Explode { center: p, radius_m: 1.5, force: 115.0, ignite: false, seed: 1 + i as u32 })
+            w.apply_command(Command::Explode { center: p, radius_m: radius, force: 115.0, ignite: false, seed: 1 + i as u32 })
         {
             bodies += r.spawned_bodies;
             chunks += r.spawned_flying_chunks;
@@ -104,7 +105,10 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
 
-    println!("=== tp-bench city-blast ({}, {steps} steps after) ===", if four { "four rockets" } else { "one rocket" });
+    println!(
+        "=== tp-bench city-blast ({} of {radius} m, {steps} steps after) ===",
+        if four { "four rockets" } else { "one rocket" }
+    );
     println!("  load {load_ms:.0} ms, world {world_ms:.0} ms, half a second {warm_ms:.0} ms");
     println!(
         "  blast commands {commands_ms:.1} ms (each: {}), cells removed {cells}, bodies {bodies}, flying chunks {chunks}",

@@ -106,7 +106,10 @@ impl VoxelWorld {
     /// The cut resting objects looked at (`splitDisconnected`'s pass over them): each one's removed cells searched, what stands kept,
     /// what falls made bodies, the object released when nothing holds it any more; then what rests where matter went is checked.
     pub fn split_cut_objects(&mut self) {
-        let ids: Vec<ObjectId> = self.objects.iter().filter(|(_, o)| !o.removed.is_empty()).map(|(id, _)| id).collect();
+        // (a regional object's left for its own pass, bounded, at the next step: `regional.rs`, `split_regional`; searched here through
+        // its generated bricks only, a cut would end where they end and the building be released)
+        let ids: Vec<ObjectId> =
+            self.objects.iter().filter(|(_, o)| !o.removed.is_empty() && o.regional.is_none()).map(|(id, _)| id).collect();
         let mut regions: Vec<SupportRegion> = Vec::new();
         for oid in ids {
             let Some(o) = self.objects.get_mut(oid) else { continue };

@@ -482,6 +482,11 @@ impl ObjectTreeEntry {
     }
 
     fn assign_node(&mut self, store: &mut BrickTree, id: usize, k: u8, key: BrickKey, palette: &Palette) {
+        // (a regional brick given back while its node is still drawn (kept by the selection past the bricks' reach, a neighbour of an
+        // edit drawn again): sampled again, or brought back edited, before it is read; never drawn as air)
+        if k == 0 && self.regional.is_some() {
+            self.regional_content(0, key);
+        }
         // (a regional brick given back edited, and those around it its normals read: brought back first)
         if k == 0 && self.regional.as_deref().is_some_and(|r| !r.stored.is_empty()) {
             let [x, y, z] = key.coords();
@@ -1223,8 +1228,9 @@ fn detect_emissive_light(
 /// How far from the eye (voxels) a regional tree keeps its level-0 bricks: where its selection may want a level-1 node's children
 /// (`2 / detail` from the node, less the renderer's detail reach `reach_voxels`), and two bricks more (a node's farthest child is 16√3
 /// past it). The oracle's is `2 / detail + 16` (`ObjectTrees.update`, "twice the reach of level 0"), without its selection's detail
-/// reach (3 m) nor that child: past 4 096 bricks known, the bricks a pass gave back there were asked again by the next, and given back
-/// again before they were drawn (a selection waiting on its samplers for ever).
+/// reach (3 m) nor that child. With it here, past 4 096 bricks known, the bricks a pass gave back there were asked again by the next
+/// and given back again before they were drawn (a selection waiting on its samplers for ever); the oracle's own selection would seem to
+/// do the same (not checked in it).
 pub(crate) fn evict_reach(detail: f64, reach_voxels: f64) -> f64 {
     2.0 / detail + reach_voxels.max(0.0) + 32.0
 }
@@ -2111,6 +2117,41 @@ mod regional_tests {
         // (the node showing the edited brick: its cells the world's)
         let id = e.find(&store, 0, key).expect("the edited brick drawn again");
         assert_eq!(store.kind[id], 9);
+    }
+
+    /// A level-0 node still drawn after its brick was given back (the selection keeps a node's children past the bricks' reach) and
+    /// drawn again beside an edit: sampled again, never drawn as air.
+    #[test]
+    fn a_brick_given_back_but_still_drawn_stays_drawn_beside_an_edit() {
+        let g: Arc<dyn VoxelGenerator + Send + Sync> =
+            Arc::new(tp_voxel::FnGenerator(|x: i32, y: i32, z: i32| if y < 128 && (x / 3 + y / 5 + z / 7) % 2 == 0 { 3 } else { 0 }));
+        let dims = [1024, 128, 1024];
+        let palette = Palette::new();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut e = ObjectTreeEntry::prepare_regional("r".into(), g.clone(), dims, [0.0; 3], DQuat::IDENTITY, None, 1).unwrap();
+        e.install(&mut store, &palette);
+        let detail = 0.005;
+        e.select(&mut store, [100.0, 140.0, 100.0], detail, 0.0, &palette, None);
+        assert!(e.regional.as_deref().unwrap().known[0].len() > EVICT_KNOWN);
+        // (the eye 5 m along x: the first region's bricks past the reach given back, their nodes still kept)
+        e.select(&mut store, [600.0, 140.0, 100.0], detail, 0.0, &palette, None);
+        let r = e.regional.as_deref().unwrap();
+        assert!(r.evicted > 0);
+        let drawn: Vec<(BrickKey, usize)> = (0..64u32)
+            .flat_map(|x| (0..8u32).flat_map(move |y| (0..64u32).map(move |z| BrickKey::new(x, y, z))))
+            .filter(|k| !r.known[0].contains(k) && !r.edited[0].contains(k))
+            .filter_map(|k| e.find(&store, 0, k).map(|id| (k, id)))
+            .filter(|&(_, id)| store.kind[id] < 0)
+            .collect();
+        assert!(!drawn.is_empty(), "nodes drawn whose bricks were given back");
+        let (key, id) = drawn[drawn.len() / 2];
+        let before = store.bricks[&id].clone();
+        // (its neighbour edited: the nodes around it drawn again)
+        let n = BrickKey::new(key.bx() + 1, key.by(), key.bz());
+        e.edit_regional(vec![(n, NodeContent::Uniform(9))], &mut store, &palette);
+        let id = e.find(&store, 0, key).expect("still drawn");
+        assert!(store.kind[id] < 0, "drawn again as air");
+        assert_eq!(store.bricks[&id], before, "drawn again as the sampler gives it");
     }
 
     /// A keep of `test-castle` drawn as a regional object: its root sampled at load and nothing else, its nodes asked of the samplers

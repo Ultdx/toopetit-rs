@@ -11,7 +11,7 @@
 //!   tp-bench water
 //!   tp-bench load       [--load=half|full|both] [--steps=240]
 //!   tp-bench stream     [--scene=dunes] [--at=x,z] [--speed=15] [--seconds=20] [--pool=0|n|off] [--free]
-//!   tp-bench city-blast [--four] [--steps=120] [--scenes-dir=…]
+//!   tp-bench city-blast [--four] [--radius=1.5] [--steps=120] [--scenes-dir=…]
 
 mod load;
 mod city_blast;

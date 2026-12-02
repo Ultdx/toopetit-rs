@@ -1871,9 +1871,9 @@ impl VoxelWorld {
         if !removed.is_empty() {
             let mut damaged = Vec::with_capacity(removed.len());
             for (id, gone) in removed {
-                // (a resting object: its cells to its own pass, `cut_resting.rs`)
+                // (a resting object: its cells to its own pass, `cut_resting.rs`; a regional object's to its bounded one, `regional.rs`)
                 if let Some(o) = self.objects.get_mut(id) {
-                    if Self::cut_resting(o) {
+                    if Self::cut_resting(o) || o.regional.is_some() {
                         o.removed.extend(gone);
                         continue;
                     }

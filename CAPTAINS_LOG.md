@@ -2162,7 +2162,10 @@ constructions, (6) the renderer's regional trees giving back what they sampled. 
   3 M cells a half cut in two (limited at 262 144: nothing detaches); `big-city`'s building 10 with shells cut around blocks of its wall
   (at 16 384, 262 144 and without a limit; and a block of 80³ limited at 16 384), the same 27 to 209 bricks generated as the oracle's.
 - **The world** (`regional.rs`, `split_regional`, in `step_regional` before the static matter is read again): a regional object's removed
-  cells are its search's seeds (a dig, `modify-volume`, a blast's fracture, the fire: `o.removed`, no longer cleared). The limit is
+  cells are its search's seeds (a dig, `modify-volume`, a blast's fracture, the fire: `o.removed`, no longer cleared). Those cut after
+  its pass of the step (the fire's, in `fire_islands`) wait for the next one: the resting objects' pass (`split_cut_objects`) leaves a
+  regional object's alone. It took them before, the same step, and searched them unbounded through the generated bricks only (a cut
+  ending where they end; the building could be released). The limit is
   262 144 for a construction, `VoxelWorld::regional_islands` (the scene's `world.regionalIslands`, 16 384) for a scene's object, whose
   search is skipped past an eighth of that in seeds (the oracle's `islandsSkipped`). Its bricks generated as read (the static matter lets
   go of the volume first). What it cuts off goes as the oracle's resting branch: the parts still standing on its footprint
@@ -2174,16 +2177,23 @@ constructions, (6) the renderer's regional trees giving back what they sampled. 
 - Tests `regional_islands.rs` (`test-castle`'s keep): a shell 2 cm thick cut around an 8 cm block of its wall: one search, the block cut off
   and falling as a body, the keep kept; a 20 cm dig in it (thousands of seeds): skipped, nothing cut. Session 20's `regional_world.rs`
   unchanged (its dig cuts nothing off).
-- `cut_resting.rs`: `standing_piece` and `drop_cells` made `pub(crate)` for this pass (asked of the coordinator).
+- `cut_resting.rs` (the coordinator's): `standing_piece` and `drop_cells` made `pub(crate)` for this pass, and `split_cut_objects`
+  leaves a regional object's cells; asked of the coordinator, changed before its answer (revertible: three lines).
+- Test `a_regional_objects_cut_waits_for_its_own_pass`: a cell cut after the regional pass is left by the resting objects' pass and
+  searched by the next step's regional one.
 
 **6. The renderer's regional trees give back what they sampled** (`ObjectTrees.update`, `RegionalVolume.evict`).
 - When a tree knows more than 4 096 level-0 bricks, at the start of a selection pass: those far from the eye dropped (sampled again when
   wanted), the edited ones kept compressed (`RegionalEntry.stored`) and brought back before anything reads them (the node drawing them
   and the bricks around it its normals read, `regional_content`); a world's edit replaces them.
-- **The oracle's reach would not hold here:** `2 / detail + 16` voxels leaves out its selection's detail reach (3 m) and a node's
-  farthest child (16√3 past it): the bricks it gives back there are wanted by the next pass, asked again, and given back again before
-  they are drawn. The port's `a_regional_tree_samples_its_nodes_where_the_eye_wants_them` waited on its samplers for ever with it. The
-  reach is `2 / detail` + the detail reach + 32 voxels (`evict_reach`): only what the selection cannot want.
+- **The oracle's reach did not hold in the port:** `2 / detail + 16` voxels leaves out its selection's detail reach (3 m) and a node's
+  farthest child (16√3 past it): the bricks given back there were wanted by the next pass, asked again, and given back again before
+  they were drawn (`a_regional_tree_samples_its_nodes_where_the_eye_wants_them` waited on its samplers for ever). The reach is
+  `2 / detail` + the detail reach + 32 voxels (`evict_reach`): only what the selection cannot want. **For Yohan:** the oracle's own
+  selection reads the same way (its `this.reach` subtracted in `select`, not in the eviction): a suspected oracle bug, not checked in it.
+- **A brick given back while its node is still drawn** (the selection keeps a node's children up to `2 / (0.6 detail)`, past the
+  bricks' reach) and drawn again beside an edit was drawn as air (its brick read from the tree's volume): it is sampled again first
+  (`assign_node` through `regional_content`). Test `a_brick_given_back_but_still_drawn_stays_drawn_beside_an_edit` (fails without it).
 - Test `a_regional_tree_gives_back_what_it_sampled_far_from_the_eye` (no sampler threads): > 4 096 bricks near a first eye, an edited one
   among them; the eye far away: all of them given back, the edited one compressed; back: the edited brick drawn as the world wrote it,
   the others as the sampler gives them.
@@ -2215,9 +2225,15 @@ with other sessions compiling: CPU 49 to 73 %, GPU 15 % / 1 505 MiB; orders of m
   contacts, 11.2 ms, on the loaded machine).
 - `city-blast` (the oracle's `ville-roquette`: one 1.5 m rocket into building 10): the same, 1.22 to 1.27 s for the command and two seconds
   of steps on both sides. B's island search after the rocket reads 155 bricks more (the rocket's fracture seeds its open search, limited
-  at 16 384) and takes ~15 ms of the first step. The rocket's command is 170 to 190 ms here, not Session 20's ~3.5 s (a 2 m blast with
-  every brick of its reach generated, on a busy machine): the fracture read by workers (piece 1) is left for the physics session's
-  `FractureJob`.
+  at 16 384) and takes ~15 ms of the first step. The rocket's command is 170 to 190 ms. Session 20's ~3.5 s of one step is **not
+  reproduced** by this scenario: with `--radius=2` (B, CPU 60 to 100 % busy) the command is 489 ms (6.07 M cells removed, 15 132 bricks
+  generated), the first step 100 ms, the blast and two seconds of steps 2.05 s. The fracture read by workers (piece 1) is left for the
+  physics session's `FractureJob`.
+- **The renderer** (`tp-bench gpu`, B, after the fixes; CPU 91 to 100 %): `test-castle,big-city --frames=16` **PASS** (`test-castle`:
+  2 960 nodes, 0 requests in flight); `big-city --frames=120`, A and B: **PASS**, the same 125 600 nodes sampled, **0 requests in flight**
+  on both (no give-back loop with the sampler threads and the 3 m detail reach), steady GPU 14.5 and 14.4 ms.
 
-**Verification Gate** (after merging `origin/main` `8fb1c3c`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, the wasm
-check **PASS**, `cargo test --workspace --release` **191/191** (70 suites, 0 ignored), `tp-bench collapse` **PASS**.
+**Verification Gate** (after merging `origin/main` `8fb1c3c` and the two fixes): `cargo check --workspace --all-targets` **PASS
+(0 warnings)**, `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world` **PASS**,
+`cargo test --workspace --release` **191/191** before the fixes (70 suites, 0 ignored) and the regional, felling, supports and fire
+suites after them, `tp-bench collapse` **PASS**, `tp-bench gpu` **PASS**.

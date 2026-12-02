@@ -83,6 +83,24 @@ fn a_block_cut_off_a_regional_wall_falls() {
     assert!(w.objects[keep].volume.solid_count > 100_000, "the keep stays");
 }
 
+/// Cells cut from a regional object after its pass of the step (the fire's, a rule's command) wait for its next one: the resting
+/// objects' pass, unbounded, leaves them.
+#[test]
+fn a_regional_objects_cut_waits_for_its_own_pass() {
+    let Some((mut w, keep)) = castle() else { return };
+    w.step(FIXED_DT);
+    let c = in_wall(&mut w, keep);
+    let o = &w.objects[keep];
+    let l = o.rotation.conjugate() * (c - o.position) * 100.0;
+    let cell = glam::IVec3::new(l.x.floor() as i32, l.y.floor() as i32, l.z.floor() as i32);
+    w.objects[keep].removed.push(cell);
+    w.split_cut_objects();
+    assert_eq!(w.objects[keep].removed, vec![cell], "left for its own pass");
+    w.step(FIXED_DT);
+    let part = w.objects[keep].regional.as_deref().unwrap();
+    assert!(w.objects[keep].removed.is_empty() && part.islands[0] == 1, "searched by its own pass: {:?}", part.islands);
+}
+
 #[test]
 fn a_regional_cut_of_many_seeds_is_not_searched() {
     let Some((mut w, keep)) = castle() else { return };
