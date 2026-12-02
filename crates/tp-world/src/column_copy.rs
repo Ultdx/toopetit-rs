@@ -14,6 +14,8 @@ pub struct ColumnCopy {
     pub y_min_cm: i32,
     pub height: i32,
     pub under: Option<(i32, u8)>,
+    /// Rounded snow depth (cm) this copy was generated with.
+    pub snow: i32,
     solid: u64,
     runs: Vec<u8>,
     /// Each detailed brick: its key, where its runs end, its solid cells.
@@ -23,7 +25,7 @@ pub struct ColumnCopy {
 
 impl ColumnCopy {
     /// The copy of a column's volume as generated.
-    pub fn of(volume: &SparseVolume, y_min_cm: i32, under: Option<(i32, u8)>) -> Self {
+    pub fn of(volume: &SparseVolume, y_min_cm: i32, under: Option<(i32, u8)>, snow: i32) -> Self {
         let mut runs = Vec::with_capacity(volume.bricks.len() * 256);
         let mut detailed = Vec::with_capacity(volume.bricks.len());
         for (&k, b) in &volume.bricks {
@@ -31,7 +33,7 @@ impl ColumnCopy {
             detailed.push((k, runs.len() as u32, volume.brick_count_ref(k)));
         }
         let uniform = volume.uniform.iter().map(|(&k, &m)| (k, m)).collect();
-        Self { y_min_cm, height: volume.dims.y, under, solid: volume.solid_count, runs, detailed, uniform }
+        Self { y_min_cm, height: volume.dims.y, under, snow, solid: volume.solid_count, runs, detailed, uniform }
     }
 
     /// The bytes it holds.

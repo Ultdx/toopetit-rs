@@ -780,6 +780,17 @@ impl VoxelRenderer {
             tp_scene::scatter_exclusions(&built),
             tp_scene::terrain_carves(&built),
         )?;
+        // (lying snow floor at sea level, and any initial snow depth before warm-up: phase 32.4)
+        if let (Some(sea_y), Some(rt)) = (self.env.sea_level, self.tree_lod.terrain.as_ref()) {
+            let floor_v = (sea_y - rt.origin[1]) * 100.0;
+            self.tree_lod.set_snow_floor(floor_v);
+        }
+        if let Some(ref mut w) = self.weather {
+            let depth = (w.snow_depth(0.0) + 0.5).floor() as i32;
+            if depth != 0 {
+                self.tree_lod.set_snow(depth, None);
+            }
+        }
 
         mark("terrain tree reset");
         // (the scene before's objects freed on a thread of their own: `ville`'s took 20 s on this one)
@@ -1233,6 +1244,12 @@ impl VoxelRenderer {
         // 1. Update brick-atlas pressure, step terrain brick-tree LOD (non-blocking async),
         //    update object brick trees, stage atlas bricks, and step splat map.
         let t_cpu0 = std::time::Instant::now();
+        // (lying snow as matter in the terrain render tree, phase 32.4: `simulation-client.ts:249`)
+        let snow_cm = self
+            .weather
+            .as_mut()
+            .map_or(0, |w| (w.snow_depth(time_s as f64) + 0.5).floor() as i32);
+        self.tree_lod.set_snow(snow_cm, Some(camera.eye));
         self.tree_lod.press(self.atlas.free_room_share());
         self.tree_lod.rows_room = self.atlas.rows_room();
         let generated_nodes = self.tree_lod.step_terrain(
@@ -1272,6 +1289,8 @@ impl VoxelRenderer {
         );
         self.tree_lod.step_parts.nodes = t_part.elapsed().as_secs_f64() * 1000.0;
         let t_part = std::time::Instant::now();
+        // (snow's finest nodes, all there now: contact AO again against their updated neighbours, `planner.ts:2941`)
+        self.tree_lod.queue_snow_occlusion();
         self.atlas.flush(device, queue);
         self.tree_lod.step_parts.flush = t_part.elapsed().as_secs_f64() * 1000.0;
         let t_part = std::time::Instant::now();
@@ -2567,6 +2586,67 @@ mod tests {
         let trace = renderer.tree_lod.take_trace();
         assert_eq!(empty, 0, "slots without their root after the eye moved");
         assert!(trace.batches > 0, "the tree refines after its new roots: {trace:?}");
+    }
+
+    /// Lying snow depth changes on the render tree (`TreeLod.setSnow` + `snowStep`, phase 32.4):
+    /// surface parents are queued and refreshed progressively (at most 24 parents per batch, never all
+    /// at once), and the rendered ground turns snow-covered without dropping subtrees.
+    #[test]
+    fn the_terrain_tree_updates_lying_snow_progressively() {
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        if !oracle_scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let target = OffscreenTarget::new(&ctx.device, 320, 180);
+        let mut renderer =
+            VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format)
+                .expect("create VoxelRenderer");
+        let source = FsAssetSource::new(&oracle_scenes);
+        let loaded = load_scene("dunes", &source).expect("load scene");
+        let cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 8).expect("warm_up");
+
+        // Feed a weather event with 14 cm of lying snow (past the 5 s bucket at t = 10 s).
+        let desc = &loaded.description;
+        let mut weather = tp_scene::weather::Weather::from_value(
+            desc.environment.as_ref().and_then(|e| e.weather.as_ref()),
+            desc.seed,
+        );
+        let ev: tp_scene::weather::WeatherEvent =
+            serde_json::from_str(r#"{"at": 0, "fade": 0, "lying": 14}"#).unwrap();
+        weather.add(ev);
+        renderer.sync_weather(&weather);
+
+        // First frame with lying snow queues surface parents and pops at most 24 parents.
+        renderer
+            .render_frame(&ctx, &cam, &target.view, target.width, target.height, 10.0)
+            .expect("render_frame 0");
+        let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        assert_eq!(renderer.tree_lod.snow_depth(), 14);
+        let mut prev_q = renderer.tree_lod.snow_queue_len();
+        assert!(prev_q > 0, "expected progressive snow queue after 1 frame, got empty");
+
+        let mut drained_steps = 0usize;
+        for f in 1..300 {
+            renderer
+                .render_frame(&ctx, &cam, &target.view, target.width, target.height, 10.0 + f as f32 * 0.016)
+                .expect("render_frame");
+            let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            let cur_q = renderer.tree_lod.snow_queue_len();
+            assert!(
+                prev_q.saturating_sub(cur_q) <= 24,
+                "snow_step popped {} > 24 parents in a single frame",
+                prev_q.saturating_sub(cur_q)
+            );
+            prev_q = cur_q;
+            drained_steps += 1;
+            if cur_q == 0 {
+                break;
+            }
+        }
+        assert_eq!(prev_q, 0, "snow queue did not finish draining within 300 frames");
+        assert!(drained_steps >= 2, "snow refresh should span multiple frames (drained in {drained_steps})");
     }
 
     #[test]

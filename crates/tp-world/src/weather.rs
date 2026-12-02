@@ -10,9 +10,20 @@
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use tp_scene::weather::{MAX_EVENTS, Strike, WeatherEvent, event_problem, preset_event};
+use tp_voxel::{BRICK_CELLS, BrickKey, VOXEL as VOXEL_SIZE_M};
 
 use crate::commands::CommandOutcome;
 use crate::world::VoxelWorld;
+
+/// Per-world progressive lying-snow updater (`voxel-world.ts`: `snowQueue`, `snowAsked`, `snowScan`, phase 32.4).
+#[derive(Debug, Default)]
+pub struct SnowStepper {
+    pub(crate) queue: Vec<(i32, i32)>,
+    pub(crate) asked: usize,
+    pub(crate) scan: i32,
+    pub columns_updated: u64,
+    pub bricks_updated: u64,
+}
 
 /// The weather (`weather/v1`, `commands.ts:WeatherCommand`): an event of the authority's list, the same state on every client from
 /// it; its `at` absent: now (the world's `tick / 60`).
@@ -181,5 +192,125 @@ impl VoxelWorld {
             let cell = self.water.config.cell;
             self.water.rain_on(rain / cell);
         }
+    }
+
+    /// Number of async `snow_bricks` jobs currently in flight on the column worker pool.
+    #[inline]
+    pub fn snow_pending(&self) -> usize {
+        self.snow_stepper.asked
+    }
+
+    /// Lying snow as real matter on loaded terrain columns (`voxel-world.ts:stepSnow`, phase 32.4):
+    /// depth is a pure function of `weather_time()`, shared with the generators; loaded columns are
+    /// brought up to date progressively (1 per step synchronously, up to 4 in flight on `ColumnPool`),
+    /// merged where air/surface and snow differ while preserving edits.
+    pub fn step_snow(&mut self) {
+        if self.terrain.job_ro.is_none() {
+            return;
+        }
+        // Harvest any completed async `snow_bricks` jobs from the column worker pool.
+        #[cfg(not(target_arch = "wasm32"))]
+        while let Some(res) = self.terrain.take_snow_bricks() {
+            self.snow_stepper.asked = self.snow_stepper.asked.saturating_sub(1);
+            let key = (res.cx, res.cz);
+            let still_matches = self
+                .terrain
+                .columns
+                .get(&key)
+                .is_some_and(|c| c.y_min_cm == res.y_base && c.volume.dims.y == res.height);
+            if still_matches {
+                if let Some(bricks) = res.bricks {
+                    self.merge_snow(key, &bricks);
+                } else if let Some(col) = self.terrain.columns.get_mut(&key) {
+                    col.snow = None;
+                }
+            } else if let Some(col) = self.terrain.columns.get_mut(&key) {
+                col.snow = None;
+            }
+        }
+
+        let depth = (self.scene_weather.snow_depth(self.weather_time()) + 0.5).floor() as i32;
+        let job_depth = self.terrain.snow_depth();
+        if depth == 0 && job_depth == 0 && self.snow_stepper.queue.is_empty() && self.snow_stepper.asked == 0 {
+            return;
+        }
+        if depth != job_depth {
+            self.terrain.set_snow_depth(depth);
+            self.snow_stepper.scan = 0;
+        }
+        let scan = self.snow_stepper.scan;
+        self.snow_stepper.scan -= 1;
+        if scan <= 0 {
+            self.snow_stepper.scan = 30;
+            self.snow_stepper.queue.clear();
+            let mut behind: Vec<(i32, i32)> = self
+                .terrain
+                .columns
+                .iter()
+                .filter(|(_, c)| c.snow != Some(depth))
+                .map(|(&k, _)| k)
+                .collect();
+            behind.sort_unstable();
+            self.snow_stepper.queue = behind;
+        }
+        let has_pool = self.terrain.pool_size() > 0;
+        while self.snow_stepper.asked < 4 {
+            let Some(key) = self.snow_stepper.queue.pop() else {
+                break;
+            };
+            let Some(col) = self.terrain.columns.get(&key) else {
+                continue;
+            };
+            if col.snow == Some(depth) {
+                continue;
+            }
+            if depth > 0 {
+                let pos = col.world_origin();
+                let top = pos.y + (col.volume.dims.y - 16) as f64 * VOXEL_SIZE_M;
+                let surf = self
+                    .terrain
+                    .column_surface(pos.x + 0.32, pos.z + 0.32)
+                    .map(|s| s.0)
+                    .unwrap_or(0.0);
+                self.terrain.fit_up(
+                    DVec3::new(pos.x + 0.1, 0.0, pos.z + 0.1),
+                    DVec3::new(pos.x + 0.2, 0.0, pos.z + 0.2),
+                    top.max(surf + (depth as f64 * 1.6) / 100.0),
+                    self.tick,
+                );
+            }
+            let Some(col) = self.terrain.columns.get_mut(&key) else {
+                continue;
+            };
+            let (cx, cz) = key;
+            let y_base = col.y_min_cm;
+            let height = col.volume.dims.y;
+            col.snow = Some(depth);
+            if !has_pool {
+                let bricks = self.terrain.snow_bricks(cx, cz, y_base, height);
+                self.merge_snow(key, &bricks);
+                break;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                if self.terrain.ask_snow_bricks(cx, cz, y_base, height) {
+                    self.snow_stepper.asked += 1;
+                } else if let Some(col) = self.terrain.columns.get_mut(&key) {
+                    col.snow = None;
+                }
+            }
+        }
+    }
+
+    /// Merge generated snow bricks into loaded column `key` (`voxel-world.ts:mergeSnow`).
+    pub fn merge_snow(
+        &mut self,
+        key: (i32, i32),
+        bricks: &[(BrickKey, Box<[u8; BRICK_CELLS]>)],
+    ) -> usize {
+        let n = self.terrain.merge_snow(key, bricks);
+        self.snow_stepper.columns_updated += 1;
+        self.snow_stepper.bricks_updated += n as u64;
+        n
     }
 }

@@ -14,7 +14,7 @@ use std::thread::JoinHandle;
 use glam::DVec3;
 use rustc_hash::FxHashSet;
 use tp_scene::{ReliefParts, TerrainChunkJob};
-use tp_voxel::Palette;
+use tp_voxel::{BRICK_CELLS, BrickKey, Palette};
 
 use crate::column_copy::ColumnCopy;
 use crate::terrain_stream::{CraterRecord, TerrainColumn, TerrainGenConfig, TerrainStream};
@@ -23,12 +23,26 @@ use crate::terrain_stream::{CraterRecord, TerrainColumn, TerrainGenConfig, Terra
 /// when the focus moves.
 pub const WAITING_PER_THREAD: usize = 4;
 
-struct Ask {
-    cx: i32,
-    cz: i32,
-    craters: Arc<[CraterRecord]>,
-    /// Its copy when it left (decoded here instead of generated).
-    copy: Option<Arc<ColumnCopy>>,
+enum Ask {
+    Column {
+        cx: i32,
+        cz: i32,
+        craters: Arc<[CraterRecord]>,
+        /// Its copy when it left (decoded here instead of generated).
+        copy: Option<Arc<ColumnCopy>>,
+        snow_depth: f64,
+        snow_floor: f64,
+        snow_was: f64,
+    },
+    SnowBricks {
+        cx: i32,
+        cz: i32,
+        y_base: i32,
+        height: i32,
+        snow_depth: f64,
+        snow_floor: f64,
+        snow_was: f64,
+    },
 }
 
 /// A column made by the pool (`None`: its making panicked; asked again by the next stream), with the number of craters it was
@@ -40,10 +54,20 @@ pub(crate) struct Made {
     pub craters: usize,
 }
 
+/// A `snow_bricks` reply from the pool (`ChunkPool.snowBricks`, phase 32.4).
+pub(crate) struct SnowMade {
+    pub cx: i32,
+    pub cz: i32,
+    pub y_base: i32,
+    pub height: i32,
+    pub bricks: Option<Vec<(BrickKey, Box<[u8; BRICK_CELLS]>)>>,
+}
+
 /// The threads that make the terrain's columns.
 pub struct ColumnPool {
     asks: Option<Sender<Ask>>,
     made: Receiver<Made>,
+    snow_made: Receiver<SnowMade>,
     threads: Vec<JoinHandle<()>>,
     /// The columns asked and not taken yet.
     pub(crate) waiting: FxHashSet<(i32, i32)>,
@@ -71,6 +95,7 @@ impl ColumnPool {
         };
         let (ask_tx, ask_rx) = mpsc::channel::<Ask>();
         let (made_tx, made_rx) = mpsc::channel::<Made>();
+        let (snow_tx, snow_rx) = mpsc::channel::<SnowMade>();
         let ask_rx = Arc::new(Mutex::new(ask_rx));
         let work: Arc<[AtomicU64; 3]> = Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]);
         let stop = Arc::new(AtomicBool::new(false));
@@ -78,6 +103,7 @@ impl ColumnPool {
             .map(|i| {
                 let asks = Arc::clone(&ask_rx);
                 let made = made_tx.clone();
+                let snow_made = snow_tx.clone();
                 let cfg = cfg.clone();
                 let palette = Arc::clone(palette);
                 let parts = parts.clone();
@@ -105,39 +131,69 @@ impl ColumnPool {
                             if stop.load(Ordering::Relaxed) {
                                 return;
                             }
-                            let t = std::time::Instant::now();
-                            // (a panic in the generator: the column comes back empty-handed and is asked again later, its
-                            // job made anew; never a column waited for forever)
-                            let column = catch_unwind(AssertUnwindSafe(|| match &ask.copy {
-                                Some(c) => TerrainStream::column_from_copy(c, origin, ask.cx, ask.cz, &ask.craters, 0),
-                                None => TerrainStream::build_column_with_job(
-                                    Some(&mut job),
-                                    origin,
-                                    &palette,
-                                    ask.cx,
-                                    ask.cz,
-                                    &ask.craters,
-                                    0,
-                                ),
-                            }))
-                            .ok();
-                            if column.is_some() {
-                                work[0].fetch_add(1, Ordering::Relaxed);
-                                work[1].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                            } else {
-                                work[2].fetch_add(1, Ordering::Relaxed);
-                                job = new_job();
-                            }
-                            let m = Made { cx: ask.cx, cz: ask.cz, column, craters: ask.craters.len() };
-                            if made.send(m).is_err() {
-                                return;
+                            match ask {
+                                Ask::Column { cx, cz, craters, copy, snow_depth, snow_floor, snow_was } => {
+                                    job.snow_was = job.snow_was.max(snow_was);
+                                    job.set_snow(snow_depth, snow_floor);
+                                    let t = std::time::Instant::now();
+                                    // (a panic in the generator: the column comes back empty-handed and is asked again later, its
+                                    // job made anew; never a column waited for forever)
+                                    let column = catch_unwind(AssertUnwindSafe(|| match &copy {
+                                        Some(c) => TerrainStream::column_from_copy(c, origin, cx, cz, &craters, 0),
+                                        None => TerrainStream::build_column_with_job(
+                                            Some(&mut job),
+                                            origin,
+                                            &palette,
+                                            cx,
+                                            cz,
+                                            &craters,
+                                            0,
+                                        ),
+                                    }))
+                                    .ok();
+                                    if column.is_some() {
+                                        work[0].fetch_add(1, Ordering::Relaxed);
+                                        work[1].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                                    } else {
+                                        work[2].fetch_add(1, Ordering::Relaxed);
+                                        job = new_job();
+                                    }
+                                    let m = Made { cx, cz, column, craters: craters.len() };
+                                    if made.send(m).is_err() {
+                                        return;
+                                    }
+                                }
+                                Ask::SnowBricks { cx, cz, y_base, height, snow_depth, snow_floor, snow_was } => {
+                                    job.snow_was = job.snow_was.max(snow_was);
+                                    job.set_snow(snow_depth, snow_floor);
+                                    let bricks = catch_unwind(AssertUnwindSafe(|| {
+                                        job.snow_bricks(cx, cz, y_base, height).ok()
+                                    }))
+                                    .ok()
+                                    .flatten();
+                                    if bricks.is_none() {
+                                        job = new_job();
+                                    }
+                                    if snow_made.send(SnowMade { cx, cz, y_base, height, bricks }).is_err() {
+                                        return;
+                                    }
+                                }
                             }
                         }
                     })
                     .expect("column thread")
             })
             .collect();
-        Self { asks: Some(ask_tx), made: made_rx, threads, waiting: FxHashSet::default(), craters: Arc::from([]), work, stop }
+        Self {
+            asks: Some(ask_tx),
+            made: made_rx,
+            snow_made: snow_rx,
+            threads,
+            waiting: FxHashSet::default(),
+            craters: Arc::from([]),
+            work,
+            stop,
+        }
     }
 
     /// The columns its threads made, and the mean milliseconds of one.
@@ -161,8 +217,18 @@ impl ColumnPool {
         (self.size() * WAITING_PER_THREAD).saturating_sub(self.waiting.len())
     }
 
-    /// Ask for a column, with the craters made so far (and its copy, if it left).
-    pub(crate) fn ask(&mut self, cx: i32, cz: i32, craters: &[CraterRecord], copy: Option<Arc<ColumnCopy>>) {
+    /// Ask for a column, with the craters made so far (and its copy, if it left) and current snow state.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ask(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        craters: &[CraterRecord],
+        copy: Option<Arc<ColumnCopy>>,
+        snow_depth: f64,
+        snow_floor: f64,
+        snow_was: f64,
+    ) {
         if !self.waiting.insert((cx, cz)) {
             return;
         }
@@ -170,8 +236,40 @@ impl ColumnPool {
             self.craters = Arc::from(craters);
         }
         if let Some(tx) = &self.asks {
-            let _ = tx.send(Ask { cx, cz, craters: Arc::clone(&self.craters), copy });
+            let _ = tx.send(Ask::Column {
+                cx,
+                cz,
+                craters: Arc::clone(&self.craters),
+                copy,
+                snow_depth,
+                snow_floor,
+                snow_was,
+            });
         }
+    }
+
+    /// Ask a worker thread for `snow_bricks(cx, cz, y_base, height)` at the current snow state (`chunk-pool.ts:160`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ask_snow_bricks(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        y_base: i32,
+        height: i32,
+        snow_depth: f64,
+        snow_floor: f64,
+        snow_was: f64,
+    ) -> bool {
+        if let Some(tx) = &self.asks {
+            tx.send(Ask::SnowBricks { cx, cz, y_base, height, snow_depth, snow_floor, snow_was }).is_ok()
+        } else {
+            false
+        }
+    }
+
+    /// Harvest one completed `snow_bricks` reply if available.
+    pub(crate) fn take_snow(&mut self) -> Option<SnowMade> {
+        self.snow_made.try_recv().ok()
     }
 
     /// A column made, if one is there.
