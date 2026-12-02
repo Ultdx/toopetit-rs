@@ -65,8 +65,8 @@ pub use kinematics::{
 };
 pub use rapier_world::{
     BodyImpact, BodyKind, CALM_DRIFT, CALM_TIME, CALM_TURN, CCD_CHASSIS, CCD_STEP,
-    CollisionFilterMeta, DEFAULT_SPEED_MOST, DEFAULT_SPIN_MOST, GrabState, HALF_MARGIN_DEG,
-    HALF_SLACK_DEG, HalfTurnJoint, JOLT_STEPS, PhysicsEngine, PhysicsStepStats, RUBBLE_KICK,
+    CollisionFilterMeta, DEFAULT_KNOCK_SPIN, DEFAULT_SPEED_MOST, DEFAULT_SPIN_MOST, GrabState, HALF_MARGIN_DEG,
+    HALF_SLACK_DEG, HalfTurnJoint, HoldGroup, JOLT_STEPS, PhysicsEngine, PhysicsStepStats, RUBBLE_KICK,
     VoxelPhysicsHooks,
 };
 pub use waves::{sea_wave, wave_phases};

@@ -7,9 +7,13 @@
 //! A query that crosses a column on its way (asked of the column threads and not arrived, [`TerrainStream::is_pending`]) answers
 //! [`Pending`], never "empty"; a filter's `relief` reads such a column as its relief as generated instead.
 //!
-//! Not ported yet: the animated actors' parts as targets (`actors`, `ignoreActors`: they wait for the actors' runtime).
+//! The animated actors' parts are read apart, only when a filter asks for them (`actors`: they move at every step), in their own static
+//! matter made at the first such query; a filter's `ignoreActors` leaves every part of those actors out of every query (a caster's own
+//! body without listing its parts).
 //!
 //! [`TerrainStream::is_pending`]: crate::terrain_stream::TerrainStream::is_pending
+
+use std::cell::OnceCell;
 
 use glam::{DVec3, IVec3};
 use rustc_hash::FxHashSet;
@@ -40,6 +44,36 @@ pub struct QueryFilter {
     pub matters: Vec<String>,
     pub ignore: Vec<String>,
     pub relief: bool,
+    /// The animated actors' parts too (where their clip puts them; a limp part is a body): every actor's, or these actors' (`actors`).
+    pub actors: ActorsFilter,
+    /// Every part of some actors left out, limp or not (`ignoreActors`).
+    pub ignore_actors: ActorsFilter,
+}
+
+/// A filter's actors (`actorsOf`): none, every actor, or these actors (by id; an empty list: none).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ActorsFilter {
+    #[default]
+    None,
+    All,
+    Only(Vec<String>),
+}
+
+impl ActorsFilter {
+    /// None, all, or the actors' indices among the world's model actors.
+    fn resolve(&self, world: &VoxelWorld) -> Option<Option<FxHashSet<usize>>> {
+        match self {
+            ActorsFilter::None => None,
+            ActorsFilter::All => Some(None),
+            ActorsFilter::Only(ids) if ids.is_empty() => None,
+            ActorsFilter::Only(ids) => Some(Some(ids.iter().filter_map(|id| world.model_actors.index_of(id)).collect())),
+        }
+    }
+}
+
+/// Whether part `id`'s actor is among `set` (`None`: every actor).
+fn among(world: &VoxelWorld, set: &Option<FxHashSet<usize>>, id: ObjectId) -> bool {
+    world.model_actors.part_of.get(&id).is_some_and(|&(ai, _)| set.as_ref().is_none_or(|s| s.contains(&ai)))
 }
 
 /// What a ray met (`QueryHit`): its distance, point, normal, the object (`None`: the terrain) and its matter (an entry of the palette),
@@ -53,6 +87,10 @@ pub struct QueryHit {
     pub matter: u8,
     pub column: Option<String>,
     pub relief: bool,
+    /// An actor's part met: its actor, its part (its bone's name), the point in the part's frame (m from its corner).
+    pub actor: Option<String>,
+    pub part: Option<String>,
+    pub local: Option<DVec3>,
 }
 
 /// A body's room and the ground it wants (`SpawnOptions`): its radius and height (m), the ground searched within `reach` m around the
@@ -83,14 +121,21 @@ const COLUMN_METRES: f64 = 0.64;
 /// A body for the queries (`isBody`): a rigid or kinematic object where it is now; an animated actor's part (driven, no body) is not
 /// (a decor's scattered object is static: never a body).
 fn is_body(o: &VoxelObject) -> bool {
-    matches!(o.mode, Mode::Rigid | Mode::Kinematic) && !(o.mode == Mode::Kinematic && o.actor_id.is_some())
+    matches!(o.mode, Mode::Rigid | Mode::Kinematic) && !is_animated_part(o)
 }
 
-/// A world's queries (`WorldQueries`): the static matter as the world keeps it, the bodies read where they are when made.
+/// An animated actor's part (`isAnimatedPart`: met by a query only when its filter asks for actors).
+fn is_animated_part(o: &VoxelObject) -> bool {
+    o.mode == Mode::Kinematic && o.actor_id.is_some()
+}
+
+/// A world's queries (`WorldQueries`): the static matter as the world keeps it, the bodies read where they are when made; the animated
+/// actors' parts where they are, made at the first query that asks for them.
 pub struct WorldQueries<'w> {
     world: &'w VoxelWorld,
     bodies: StaticMatter,
     body_ids: FxHashSet<ObjectId>,
+    parts: OnceCell<StaticMatter>,
 }
 
 /// The two cursors of a query: the static matter (terrain and static objects) and the bodies.
@@ -134,21 +179,64 @@ impl<'w> WorldQueries<'w> {
         let list: Vec<_> = world.objects.values().filter(|o| is_body(o) && o.volume.solid_count > 0).map(|o| o.as_static_entry()).collect();
         let body_ids = list.iter().map(|e| e.id).collect();
         bodies.set_objects(list);
-        Self { world, bodies, body_ids }
+        Self { world, bodies, body_ids, parts: OnceCell::new() }
+    }
+
+    /// The animated actors' parts as static matter (`parts`), made once.
+    fn parts(&self) -> &StaticMatter {
+        self.parts.get_or_init(|| {
+            let mut m = StaticMatter::new(&self.world.palette);
+            let list = self
+                .world
+                .objects
+                .iter()
+                .filter(|(id, o)| is_animated_part(o) && o.volume.solid_count > 0 && self.world.model_actors.part_of.contains_key(id))
+                .map(|(_, o)| o.as_static_entry())
+                .collect();
+            m.set_objects(list);
+            m
+        })
     }
 
     fn cursors(&self) -> Cursors<'_> {
         Cursors { statics: self.world.static_matter.cursor(), bodies: self.bodies.cursor() }
     }
 
-    /// The candidates of box [lo, hi] as the filter says (`prepare`).
+    /// The candidates of box [lo, hi] as the filter says (`prepare`): every part of the actors `ignoreActors` names left out.
     fn prepare(&self, c: &mut Cursors<'_>, lo: DVec3, hi: DVec3, f: &QueryFilter) {
         let (statics, bodies) = (f.statics.unwrap_or(true), f.bodies.unwrap_or(true));
         let objects = &self.world.objects;
-        let ignored = |id: ObjectId| !f.ignore.is_empty() && objects.get(id).is_some_and(|o| f.ignore.iter().any(|x| *x == o.name));
+        let away = f.ignore_actors.resolve(self.world);
+        let w = self.world;
+        let ignored = |id: ObjectId| {
+            (!f.ignore.is_empty() && objects.get(id).is_some_and(|o| f.ignore.iter().any(|x| *x == o.name))) || away.as_ref().is_some_and(|s| among(w, s, id))
+        };
         let body_ids = &self.body_ids;
         c.statics.prepare(lo, hi, f.terrain.unwrap_or(true), |id| ignored(id) || (if body_ids.contains(&id) { !bodies } else { !statics }), false);
         c.bodies.prepare(lo, hi, false, |id| ignored(id) || !bodies, false);
+    }
+
+    /// The animated parts a filter asks for, prepared in box [lo, hi] (`prepareParts`): none when it asks for none.
+    fn prepare_parts(&self, lo: DVec3, hi: DVec3, f: &QueryFilter) -> Option<StaticCursor<'_>> {
+        let want = f.actors.resolve(self.world)?;
+        if self.world.model_actors.list.is_empty() {
+            return None;
+        }
+        let away = f.ignore_actors.resolve(self.world);
+        let (w, objects) = (self.world, &self.world.objects);
+        let mut c = self.parts().cursor();
+        c.prepare(
+            lo,
+            hi,
+            false,
+            |id| {
+                (!f.ignore.is_empty() && objects.get(id).is_some_and(|o| f.ignore.iter().any(|x| *x == o.name)))
+                    || !among(w, &want, id)
+                    || away.as_ref().is_some_and(|s| among(w, s, id))
+            },
+            false,
+        );
+        (!c.is_empty()).then_some(c)
     }
 
     /// The matters a filter keeps (`matterSet`): each named matter's (or entry's) matter.
@@ -244,6 +332,25 @@ impl<'w> WorldQueries<'w> {
             from = t + 0.011;
             k += 1;
         }
+        // (the animated actors' parts, when asked: the nearer of the two)
+        if let Some(mut parts) = self.prepare_parts(lo, hi, f) {
+            let most = best.as_ref().map_or(reach, |b| b.t);
+            let mut from2 = 0.0;
+            let mut k = 0;
+            while k < RAY_MOST && from2 < most {
+                let p = DVec3::new(o.x + n.x * from2, o.y + n.y * from2, o.z + n.z * from2);
+                let Some(h) = parts.ray(p, n, most - from2, true) else { break };
+                let t = from2 + h.t;
+                if only.as_ref().is_none_or(|s| s.contains(&self.world.palette.matter_of(h.matter))) {
+                    if best.as_ref().is_none_or(|b| t < b.t) {
+                        best = Some(self.hit_of(o, n, t, &h));
+                    }
+                    break;
+                }
+                from2 = t + 0.011;
+                k += 1;
+            }
+        }
         if let Some(mut b) = best {
             // (the terrain met in a column on its way, its relief as generated)
             if f.relief && b.object.is_none() && self.relief_at(b.point, n) {
@@ -276,7 +383,17 @@ impl<'w> WorldQueries<'w> {
             }
             _ => (None, None),
         };
-        QueryHit { t, point, normal: h.normal, object, matter: h.matter, column, relief: false }
+        let mut hit = QueryHit { t, point, normal: h.normal, object, matter: h.matter, column, relief: false, actor: None, part: None, local: None };
+        // (an actor's part: its actor, its part's name, the point in its frame)
+        if let Some((o, &(ai, _))) = h.object.and_then(|id| Some((self.world.objects.get(id)?, self.world.model_actors.part_of.get(&id)?))) {
+            let actor = &self.world.model_actors.list[ai].id;
+            let prefix = format!("{actor}/");
+            hit.part = Some(o.name.strip_prefix(&prefix).unwrap_or(&o.name).to_string());
+            hit.actor = Some(actor.clone());
+            let q = [o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w];
+            hit.local = Some(DVec3::from_array(crate::model_actors::to_local_pose(point.to_array(), (o.position.to_array(), q))));
+        }
+        hit
     }
 
     /// Whether box [lo, hi] (world metres) holds nothing the filter reads; [`Pending`] when its columns are on their way.

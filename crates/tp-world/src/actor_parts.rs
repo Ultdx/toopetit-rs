@@ -217,7 +217,49 @@ impl VoxelWorld {
     }
 }
 
+/// What the Actor tool did (`VoxelWorld::actor_tool`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ActorToolOutcome {
+    /// A model actor's part was under the ray: that actor gone limp.
+    Limp(String),
+    /// A voxel character spawned (`actor-spawn/v1`).
+    Spawned(String),
+    /// The spawn refused (the scene declares no such model): the procedural humanoid's active ragdoll instead.
+    Fallback { humanoid: u32, refused: String },
+}
+
 impl VoxelWorld {
+    /// The Actor tool (`tp-app`'s tool 7, `tp-bench gpu --actor-tool`; the port's own, the oracle's page has none): a model actor's part
+    /// under the ray made limp, shoved along it (`actor/v1`); else a voxel character `id` spawned where the ray meets the world
+    /// (`actor-spawn/v1`: model `model` playing `clip`, facing the camera whose yaw is `camera_yaw`, radians); a model the scene does not
+    /// declare is refused (the actors know their scene's models only), and the procedural humanoid's active ragdoll stands there instead.
+    pub fn actor_tool(&mut self, eye: DVec3, fwd: DVec3, id: &str, model: &str, clip: &str, camera_yaw: f64) -> ActorToolOutcome {
+        let hit = self.raycast(eye, fwd, 80.0);
+        if let Some(crate::queries::WorldHitTarget::ActorPart(o)) = hit.as_ref().map(|h| &h.target) {
+            if let Some(&(ai, _)) = self.model_actors.part_of.get(o) {
+                let id = self.model_actors.list[ai].id.clone();
+                let push = fwd.normalize_or_zero() * 120.0 + DVec3::new(0.0, 40.0, 0.0);
+                self.apply_command(Command::ModelActor(serde_json::json!({
+                    "type": "actor/v1", "id": id, "ragdoll": true, "impulse": [push.x, push.y, push.z]
+                })));
+                return ActorToolOutcome::Limp(id);
+            }
+        }
+        let at = hit.map(|h| h.point + DVec3::new(0.0, 0.04, 0.0)).unwrap_or_else(|| self.find_spawn(eye.x + fwd.x * 4.0, eye.z + fwd.z * 4.0, 0.04));
+        let yaw_deg = (camera_yaw.to_degrees() + 180.0).rem_euclid(360.0);
+        let spawn = serde_json::json!({
+            "type": "actor-spawn/v1", "id": id, "model": model, "clip": clip, "position": [at.x, at.y, at.z], "yaw": yaw_deg
+        });
+        let refused = match self.apply_command(Command::ModelActor(spawn)) {
+            CommandOutcome::Refused(e) => e,
+            _ if self.model_actors.index_of(id).is_some() => return ActorToolOutcome::Spawned(id.to_string()),
+            _ => format!("Actor {id}: already there"),
+        };
+        let humanoid = self.spawn_humanoid(at, camera_yaw);
+        self.apply_command(Command::ActorRagdoll { actor_id: humanoid, active: true, impulse: Some(DVec3::new(0.0, 0.5, 0.0)) });
+        ActorToolOutcome::Fallback { humanoid, refused }
+    }
+
     /// The matter of a sphere taken from an actor's part (`VoxelObject.damage`: `local` its centre in the part's frame, m): matter m
     /// goes where energy (1 − d / r) > 0.35 hardness, within r (1 − 0.35 hardness / energy) of the centre, cell centres compared. The
     /// cells taken (listed for its island search).

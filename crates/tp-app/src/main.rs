@@ -483,47 +483,23 @@ impl ActiveApp {
                 }
             }
             SandboxTool::SpawnActor => {
-                // (a scene's model actor under the ray: limp, shoved along it, `actor/v1`)
-                if let Some(hit) = self.world.raycast(eye, fwd, 80.0) {
-                    if let tp_world::WorldHitTarget::ActorPart(o) = hit.target {
-                        if let Some(&(ai, _)) = self.world.model_actors.part_of.get(&o) {
-                            let id = self.world.model_actors.list[ai].id.clone();
-                            let push = fwd.normalize_or_zero() * 120.0 + DVec3::new(0.0, 40.0, 0.0);
-                            self.world.apply_command(Command::ModelActor(serde_json::json!({
-                                "type": "actor/v1", "id": id, "ragdoll": true, "impulse": [push.x, push.y, push.z]
-                            })));
-                            self.set_toast(format!("{id}: limp"));
-                            return;
-                        }
+                // (a scene's model actor under the ray: limp, shoved along it; else a voxel character as the oracle's games add one,
+                // `actor-spawn/v1`: Erika when her files are here (models/local, never committed), else test-models' humanoid, facing the
+                // camera; a scene that declares neither refuses it: the humanoid ragdoll then. `VoxelWorld::actor_tool`, `tp-bench gpu
+                // --actor-tool`'s too)
+                let (model, clip) = self.actor_model();
+                let id = format!("panel-actor-{}", self.actor_seq + 1);
+                match self.world.actor_tool(eye, fwd, &id, model, clip, self.camera.yaw) {
+                    tp_world::ActorToolOutcome::Limp(id) => self.set_toast(format!("{id}: limp")),
+                    tp_world::ActorToolOutcome::Spawned(id) => {
+                        self.actor_seq += 1;
+                        self.set_toast(format!("{id}: {model}"));
+                    }
+                    tp_world::ActorToolOutcome::Fallback { humanoid, refused } => {
+                        self.actor_seq += 1;
+                        self.set_toast(format!("Spawned active ragdoll #{humanoid} ({refused})"));
                     }
                 }
-                let spawn_pos = self
-                    .world
-                    .raycast(eye, fwd, 80.0)
-                    .map(|h| h.point + DVec3::new(0.0, 0.04, 0.0))
-                    .unwrap_or_else(|| self.world.find_spawn(eye.x + fwd.x * 4.0, eye.z + fwd.z * 4.0, 0.04));
-                // (a voxel character as the oracle's games add one, `actor-spawn/v1`: Erika when her files are here (models/local,
-                // never committed), else test-models' humanoid, facing the camera; the world does not take `actor-spawn/v1` yet (an
-                // actor of that id made, or not): until it does, the humanoid ragdoll below)
-                let (model, clip) = self.actor_model();
-                self.actor_seq += 1;
-                let id = format!("panel-actor-{}", self.actor_seq);
-                let yaw_deg = (self.camera.yaw.to_degrees() + 180.0).rem_euclid(360.0);
-                self.world.apply_command(Command::ModelActor(serde_json::json!({
-                    "type": "actor-spawn/v1", "id": id, "model": model, "clip": clip,
-                    "position": [spawn_pos.x, spawn_pos.y, spawn_pos.z], "yaw": yaw_deg
-                })));
-                if self.world.model_actors.list.iter().any(|a| a.id == id) {
-                    self.set_toast(format!("{id}: {model}"));
-                    return;
-                }
-                let aid = self.world.spawn_humanoid(spawn_pos, self.camera.yaw);
-                self.world.apply_command(Command::ActorRagdoll {
-                    actor_id: aid,
-                    active: true,
-                    impulse: Some(DVec3::new(0.0, 0.5, 0.0)),
-                });
-                self.set_toast(format!("Spawned active ragdoll #{aid} ({model}: actor-spawn/v1 not ported yet)"));
             }
         }
     }

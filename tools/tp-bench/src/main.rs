@@ -10,6 +10,7 @@
 //!   tp-bench crash
 //!   tp-bench water
 //!   tp-bench load       [--load=half|full|both] [--steps=240]
+//!   tp-bench limp       [--n=20] [--seconds=8] | --scene=demo-load [--actor=runner-woman] [--at=x,y,z] [--seconds=20]
 //!   tp-bench stream     [--scene=dunes] [--at=x,z] [--speed=15] [--seconds=20] [--pool=0|n|off] [--free]
 
 mod load;
@@ -18,6 +19,7 @@ mod column;
 mod crash;
 mod gen_parity;
 mod gpu;
+mod limp;
 mod ragdoll;
 mod shaders;
 mod stream;
@@ -48,6 +50,7 @@ fn main() -> ExitCode {
         "water" => water::run(rest),
         "stream" => stream::run(rest),
         "load" => load::run(rest),
+        "limp" => limp::run(rest),
         other => {
             eprintln!("Unknown subcommand: {other}");
             ExitCode::FAILURE

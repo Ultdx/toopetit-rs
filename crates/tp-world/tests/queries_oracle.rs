@@ -23,6 +23,7 @@ fn filter(v: &Value) -> QueryFilter {
         matters: strings("matters"),
         ignore: strings("ignore"),
         relief: v.get("relief").and_then(Value::as_bool).unwrap_or(false),
+        ..Default::default()
     }
 }
 
