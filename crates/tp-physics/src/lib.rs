@@ -86,7 +86,10 @@ pub use shallow::{
     Ground, SEA, WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot, WaterStats,
     WaterThread, WaterTile, WaterTileSnapshot, set_lava,
 };
-pub use soft::{SoftBody, SoftNode, SoftSpring};
+pub use soft::{
+    GRID as SOFT_GRID, NoContacts, SoftBody, SoftCarrier, SoftContacts, SoftLink, SoftManifold, SoftNode, SoftStep, SoftTopology,
+    rotate_js,
+};
 pub use static_matter::{
     COLUMN_METRES, COLUMN_VOXELS, LIGHT_DENSITY, ObjectId, RELIEF_BEND, RELIEF_NEAR, RELIEF_SPAN,
     StaticColumnEntry, StaticContact, StaticCursor, StaticMatter, StaticObjectEntry, StaticRayHit,
