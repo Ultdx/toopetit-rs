@@ -84,6 +84,9 @@ impl CliConfig {
 
 /// The share of a blast's crater thrown as loose matter (the oracle's grenades' and thrown charges' `loose`).
 const BLAST_LOOSE: f64 = 0.1;
+/// The models the Actor tool asks for, in order, with their clip at rest: Erika (test-mixamo's, her FBX in the scenes' `models/local`,
+/// never committed), then test-models' humanoid; the first the scene's actors know.
+const ACTOR_TOOL_MODELS: &[(&str, &str)] = &[("erika", "rest"), ("human", "idle")];
 
 /// The gun's power (the oracle's `#muzzle`, 4 by default) and the hole's radius setting (`#radius`, 4 cm by default).
 const MUZZLE: f64 = 4.0;
@@ -484,16 +487,15 @@ impl ActiveApp {
             }
             SandboxTool::SpawnActor => {
                 // (a scene's model actor under the ray: limp, shoved along it; else a voxel character as the oracle's games add one,
-                // `actor-spawn/v1`: Erika when her files are here (models/local, never committed), else test-models' humanoid, facing the
-                // camera; a scene that declares neither refuses it: the humanoid ragdoll then. `VoxelWorld::actor_tool`, `tp-bench gpu
-                // --actor-tool`'s too)
-                let (model, clip) = self.actor_model();
+                // `actor-spawn/v1`: Erika when the scene has her (her files in models/local, never committed), else test-models'
+                // humanoid when it has it, facing the camera; a scene that declares neither refuses it: the humanoid ragdoll then.
+                // `VoxelWorld::actor_tool`, `tp-bench gpu --actor-tool`'s too)
                 let id = format!("panel-actor-{}", self.actor_seq + 1);
-                match self.world.actor_tool(eye, fwd, &id, model, clip, self.camera.yaw) {
+                match self.world.actor_tool(eye, fwd, &id, ACTOR_TOOL_MODELS, self.camera.yaw) {
                     tp_world::ActorToolOutcome::Limp(id) => self.set_toast(format!("{id}: limp")),
-                    tp_world::ActorToolOutcome::Spawned(id) => {
+                    tp_world::ActorToolOutcome::Spawned(what) => {
                         self.actor_seq += 1;
-                        self.set_toast(format!("{id}: {model}"));
+                        self.set_toast(what);
                     }
                     tp_world::ActorToolOutcome::Fallback { humanoid, refused } => {
                         self.actor_seq += 1;
@@ -501,16 +503,6 @@ impl ActiveApp {
                     }
                 }
             }
-        }
-    }
-
-    /// The model the Actor tool asks for (`actor-spawn/v1`) and its clip at rest: Erika (`test-mixamo`'s `erika`, her FBX in the
-    /// scenes' `models/local/`, git-ignored) when her files are there, else `test-models`' humanoid.
-    fn actor_model(&self) -> (&'static str, &'static str) {
-        if self.scenes_dir.join("models").join("local").join("erika-archer.fbx").is_file() {
-            ("erika", "rest")
-        } else {
-            ("human", "idle")
         }
     }
 

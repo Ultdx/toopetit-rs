@@ -117,6 +117,17 @@ fn plate(args: &[String]) -> ExitCode {
     println!("  asleep: {}", fmt(&asleep));
     println!("  largest part speed at the end: {trembling:.4} m/s; parts under the floor: {under}");
     println!("  tamed (too fast): {}, half turns opened: {}", w.physics.stats.too_fast - tamed0, w.physics.stats.half_turns_opened - opened0);
+    // (`--detail`: the parts still awake, their speed, spin and height)
+    if crate::has_flag(args, "detail") {
+        for (k, list) in parts.iter().enumerate() {
+            for &o in list {
+                let Some((s, false, p)) = part_state(&w, o) else { continue };
+                let x = &w.objects[o];
+                let a = x.body.and_then(|h| w.physics.bodies.get(h)).map_or(0.0, |b| b.angvel().length() as f64);
+                println!("    awake {} {}: {s:.3} m/s, {a:.2} rad/s, y {:.3}", ids[k], x.name, p.y);
+            }
+        }
+    }
     ExitCode::SUCCESS
 }
 
