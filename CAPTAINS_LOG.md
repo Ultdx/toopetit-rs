@@ -2294,3 +2294,9 @@ against 128 (the plans of a step are counted too).
 **Left:** a body's block grows on its positive sides only, its mass and colliders are not made again; the wait for a fracture reading the
 object (`fractureBox`: B7); `regional.rs` still generates bricks ahead of the grains, which read the design now.
 
+**Verification of A5 and B6 (04/12, on the code of `41094dd`):** `cargo check --workspace --all-targets` 0 warnings, the wasm check PASS,
+`cargo test --workspace --release --no-fail-fast` **79 suites, 238 passed, 0 failed, 7 ignored** (17 before). Gates against B5, A-B-A-B
+under the lock, other sessions at work (CPU 34–65 %): `crash`, `load` and `collapse` PASS on all twelve runs. `load` full p50 1.059 / 1.047
+→ 1.070 / 1.040 ms, p99 3.58 / 3.22 → 3.44 / 3.32; `collapse` p50 1.57 / 1.56 → 1.39 / 1.31, p99 3.93 / 3.61 → 4.22 / 3.44, longest 9.1 / 8.0
+→ 9.6 / 8.5. The tower keeps 6 661 cells against 6 686: 25 cells, not traced; what changed there is where its rubble's grains are laid.
+
