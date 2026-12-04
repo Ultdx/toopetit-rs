@@ -389,7 +389,8 @@ impl VoxelWorld {
     }
 
     /// Cells cut off that fall (`parts` of the pass, then `flushFragments`): out of the object, then a grain per matter when it is
-    /// rubble (`RUBBLE_VOXELS`), nothing more for decor (its particles), else a body with its parent's velocity (`makeFragment`).
+    /// rubble (`RUBBLE_VOXELS`; nothing while the grains are full), nothing more for decor (its particles), else a body with its parent's
+    /// velocity (`makeFragment`).
     pub(crate) fn drop_cells(&mut self, oid: ObjectId, cells: Vec<[i32; 4]>, regions: &mut Vec<SupportRegion>) {
         if cells.is_empty() {
             return;
@@ -412,7 +413,11 @@ impl VoxelWorld {
         if decor {
             return;
         }
-        if cells.len() <= RUBBLE_VOXELS && self.granular.grains.len() + 4 < tp_physics::MAX_GRAINS {
+        if cells.len() <= RUBBLE_VOXELS {
+            // (no room for its grains: gone, never a body: a crown shot to pieces made one of every cell, thousands a step)
+            if self.granular.grains.len() + 4 >= tp_physics::MAX_GRAINS {
+                return;
+            }
             let mut by: Vec<(u8, DVec3, u32)> = Vec::new();
             for c in &cells {
                 let at = DVec3::new(c[0] as f64 + 0.5, c[1] as f64 + 0.5, c[2] as f64 + 0.5);
