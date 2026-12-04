@@ -176,3 +176,29 @@ fn a_regional_blasts_fracture_as_the_oracles() {
     }
     assert!(wrong.is_empty(), "{} problems:\n{}", wrong.len(), wrong.join("\n"));
 }
+
+/// The world's own blast there (`Command::Explode`), its plan's seed the golden's: the golden's cells leave building 10.
+#[test]
+fn the_worlds_blast_in_a_regional_building_is_the_goldens() {
+    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    if !scenes.is_dir() {
+        eprintln!("the oracle's scenes not found: skipped");
+        return;
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/regional/fracture-golden.json");
+    let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let c = golden["cases"].as_array().unwrap().iter().find(|c| c["name"] == "rocket").unwrap();
+    let mut loaded = load_scene("big-city", &FsAssetSource::new(scenes)).unwrap();
+    loaded.description.objects.retain(|o| o.id == "building-10");
+    let mut w = tp_world::VoxelWorld::from_loaded_scene(&loaded);
+    let (id, o) = w.objects.iter().find(|(_, o)| o.name == "building-10").unwrap();
+    // (the golden's point, in the world; the plan's seed is the command's with the object's id)
+    let center = o.position + o.rotation * (DVec3::new(776.0, 568.0, 8.0) * 0.01);
+    let seed = 7 ^ (slotmap::Key::data(&id).as_ffi() as u32);
+    let out = w.apply_command(tp_world::Command::Explode { center, radius_m: 1.5, force: 115.0, ignite: false, seed });
+    let tp_world::CommandOutcome::Explode(r) = out else { panic!("{out:?}") };
+    let want = c["cells"].as_u64().unwrap();
+    eprintln!("the world's blast: {} cells, the golden's {want}; {} bodies, {} pieces flying", r.object_cells_removed, r.spawned_bodies, r.spawned_flying_chunks);
+    assert_eq!(r.object_cells_removed, want);
+    assert_eq!(r.spawned_bodies, 0, "no bodies in a regional object");
+}

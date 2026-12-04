@@ -149,3 +149,40 @@ fn a_structure_is_saved_per_block_and_read_back() {
     assert!(drawn > 0, "drawn as edits");
     assert_eq!(again.save_regional(&mut store, "scene"), 0, "read back, not written again");
 }
+
+/// What hangs in a regional object by matter that burns away falls (the fire's cuts go to its bounded island pass, `fire_islands` then
+/// `split_regional`): a stone block under a stone frame by a cloth link; the frame stays, no stone lost.
+#[test]
+fn what_hangs_in_a_construction_by_what_burns_away_falls() {
+    let mut w = world();
+    w.terrain.flat_ground = false;
+    let frame = match create(&mut w, Some("frame"), [128, 128, 64], DQuat::IDENTITY) {
+        CommandOutcome::Spawned(id) => id,
+        o => panic!("{o:?}"),
+    };
+    let (stone, cloth) = (w.palette.material_index("stone").unwrap(), w.palette.material_index("cloth").unwrap());
+    // (by bricks of 16 cm: a post, a beam over it, a cloth link under the beam's end, the block under the link)
+    let mut brick = |x: f64, y: f64, n: [f64; 2], m: u8| {
+        let (lo, hi) = (DVec3::new(x, y, 0.0) * 0.16, DVec3::new(x + n[0], y + n[1], 1.0) * 0.16);
+        let c = (lo + hi) * 0.5;
+        build(&mut w, frame, c.to_array(), ((hi - lo) * 0.5).to_array(), Some(m));
+    };
+    brick(0.0, 0.0, [1.0, 5.0], stone);
+    brick(1.0, 4.0, [4.0, 1.0], stone);
+    brick(4.0, 3.0, [1.0, 1.0], cloth);
+    brick(4.0, 2.0, [1.0, 1.0], stone);
+    let block = (4 * 16 + 8, 2 * 16 + 8, 8);
+    assert_eq!(get(&w, frame, block.0, block.1, block.2), stone);
+    let solid = w.objects[frame].volume.solid_count;
+    w.apply_command(Command::Ignite { center: DVec3::new(4.5, 3.5, 0.5) * 0.16, radius_m: 0.06 });
+    assert!(!w.fire.is_empty(), "the link burns");
+    for _ in 0..900 {
+        w.step(1.0 / 60.0);
+    }
+    let o = &w.objects[frame];
+    eprintln!("the frame: {} cells of {solid}, islands {:?}, {} objects", o.volume.solid_count, o.regional.as_deref().unwrap().islands, w.objects.len());
+    assert!(w.fire.is_empty(), "burnt out");
+    assert_eq!(get(&w, frame, 4 * 16 + 8, 3 * 16 + 8, 8), 0, "the link gone");
+    assert_eq!(get(&w, frame, block.0, block.1, block.2), 0, "the block left in the air");
+    assert_eq!(get(&w, frame, 8, 8, 8), stone, "the frame stays");
+}

@@ -2185,9 +2185,8 @@ constructions, (6) the renderer's regional trees giving back what they sampled. 
   object (`regionalFractures`, 4), `seedsMost` (`regionalIslands / 8`), the wait for the reach's bricks (`ahead`, `FETCH_WAIT`).
   Builds on the physics session's phase A (A2: fracture steps 1–3) and its `FractureJob`: after them.
 - **Measured** (`tp-bench city-blast`, new: the oracle's `collapse-bench` scenario `ville-roquette`, building 10 and its ground slab,
-  one 1.5 m rocket at (-18, 6, -10.32), force 115, `loose` 0.15), a first run on a busy machine (other sessions compiling: orders of
-  magnitude only): the command 744 ms, then steps of 54 ms (p50) to 419 ms (the first), 9 272 bricks generated, 1.98 M cells removed,
-  10 bodies and 48 flying chunks.
+  one 1.5 m rocket at (-18, 6, -10.32), force 115, `loose` 0.15): in the Suite entries, under the bench lock. (The times first given
+  here were taken without the lock, on a machine compiling: withdrawn.)
 
 **2. Bounded island searches in a regional object** (`detachedIslands(…, limit)`, `world.regionalIslands`, `regionauxintacts`).
 - **Exists:** nothing for a regional object. `regional_note_edits` clears its `o.removed` every step; `evaluate_damaged_structures`
@@ -2384,6 +2383,10 @@ port-fcbfb5` at `028ffe9`, merged).
   generated before the command.
 - No bodies for its pieces (`e.still`): they fly. Its seeds go to the bounded island pass, skipped past `regionalIslands / 8`
   (`seedsMost`).
+- Test `the_worlds_blast_in_a_regional_building_is_the_goldens`: `Command::Explode` with the golden's seed takes the golden's 2 654 007
+  cells out of building 10, 0 bodies, 53 pieces flying.
+- Test `what_hangs_in_a_construction_by_what_burns_away_falls` (`constructions.rs`): a fire's cuts go to the bounded island pass: a block
+  hanging by a cloth link falls once it is burnt, its frame stays.
 - **Golden `tools/oracle/dump_regional_fracture.mjs`** (`regional_fracture_oracle.rs`): the oracle's job read in place on building 10
   (generating as it reads, `beyond` skipped) for the port's 1.5 m rocket and for `fracture-away.test.mjs`'s case with edits in the reach:
   **the same seeds, 53 and 17 pieces, 2 654 007 and 5 875 488 cells, 1 527 and 3 162 writes and 121 668 and 235 834 island seeds**. The
