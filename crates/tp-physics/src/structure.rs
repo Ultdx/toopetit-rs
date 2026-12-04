@@ -43,18 +43,21 @@ pub struct StructureRules {
 }
 
 impl StructureRules {
+    /// The rules a world makes with the oracle's default settings ([`StructureSettings::default`]: strength × 0.12, margin 1.5).
     pub fn from_palette(palette: &Palette) -> Self {
-        Self::from_palette_scaled(palette, 1.0)
+        StructureSettings::default().rules(palette)
     }
 
-    pub fn from_palette_scaled(palette: &Palette, strength_scale: f64) -> Self {
+    /// The rules of the lattices from the palette (`rulesOfStructure`): each matter with a `fracture` its strength × `strength_scale`
+    /// and its span in cells; any other never gives way; a calibrated cell gives way past `margin` times its need.
+    pub fn from_palette_scaled(palette: &Palette, strength_scale: f64, margin: f64) -> Self {
         let mut r = Self {
             strength: [f64::INFINITY; 256],
             span: [i32::MAX / 4; 256],
             density: [0.0; 256],
             no_tip: false,
             rests: true,
-            margin: 1.15,
+            margin,
         };
         for i in 0..palette.len().min(256) {
             let Some(m) = palette.material(i as u8) else { continue };
@@ -65,6 +68,33 @@ impl StructureRules {
             }
         }
         r
+    }
+}
+
+/// A world's structural settings (`VoxelWorld.structure`, a scene's `world.structure` over them): strength scale, delay before a
+/// solve (s), slender ratio, spread, margin of a calibrated cell, the cells of a wave, of a regional object's wave.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StructureSettings {
+    pub strength: f64,
+    pub delay: f64,
+    pub slender: f64,
+    pub spread: f64,
+    pub margin: f64,
+    pub wave: usize,
+    pub regional_wave: usize,
+}
+
+impl Default for StructureSettings {
+    /// The oracle's: `{ strength: 0.12, delay: 0.08, slender: 3, spread: 4, margin: 1.5, wave: STRUCT_WAVE (512), regionalWave: 4096 }`.
+    fn default() -> Self {
+        Self { strength: 0.12, delay: 0.08, slender: 3.0, spread: 4.0, margin: 1.5, wave: 512, regional_wave: 4096 }
+    }
+}
+
+impl StructureSettings {
+    /// Its lattices' rules from the palette (`rulesOfStructure`).
+    pub fn rules(&self, palette: &Palette) -> StructureRules {
+        StructureRules::from_palette_scaled(palette, self.strength, self.margin)
     }
 }
 

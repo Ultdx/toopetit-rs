@@ -95,7 +95,7 @@ pub use static_matter::{
     StaticColumnEntry, StaticContact, StaticCursor, StaticMatter, StaticObjectEntry, StaticRayHit,
     StaticTerrainView,
 };
-pub use structure::{BEARS_SHARE, ChunkSet, SOLID_SHARE, STRUCT_CELL, StructureNet, StructureRules, StructureSolve, StructureWave};
+pub use structure::{BEARS_SHARE, ChunkSet, SOLID_SHARE, STRUCT_CELL, StructureNet, StructureRules, StructureSettings, StructureSolve, StructureWave};
 pub use vehicles::{
     ARC, BEND_CAMBER, BEND_REACH, BEND_SPEED, BEND_TOE, CRASH_ENERGY, CRASH_EVERY, CRASH_SPEED, ChassisBody, ControlAuthority,
     CrashEvent, ENGINE_BRAKE, EngineSpec, GripTable, IMPRINT_EVERY, MountedPart, PRESS_STEP, PartSpec, Pilot, RapierChassis,

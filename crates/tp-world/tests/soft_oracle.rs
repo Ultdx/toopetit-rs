@@ -151,15 +151,37 @@ fn kicks_are_the_oracles() {
     }
 }
 
-/// Soft step 4 (the world): a SOFT object has a carrier body (the oracle's `addObject`: one dynamic Rapier body, its colliders the
-/// lattice's node boxes). The port's world gives it none yet: it hangs where it was placed and nothing touches it.
+/// Soft step 4 (the world, Session 29): a SOFT object has a carrier body (the oracle's `addObject`: one dynamic body, its colliders
+/// the lattice's node boxes, its mass theirs); stepped, it comes to rest on what is under it and its lattice is driven (no numbers
+/// compared: Rapier 0.36's contacts are not the oracle's 0.17's).
 #[test]
-#[ignore = "until soft step 4: a soft object's carrier body and node colliders"]
 fn a_soft_object_has_a_carrier_body() {
-    let Some(w) = lab() else { return };
+    let Some(mut w) = lab() else { return };
+    let mut start = Vec::new();
     for id in ["rubber", "cushion"] {
         let o = w.objects.values().find(|o| o.name == id).unwrap();
-        assert!(o.body.is_some(), "{id}: no carrier body");
+        let body = o.body.unwrap_or_else(|| panic!("{id}: no carrier body"));
+        let s = o.soft.as_ref().unwrap();
+        let colliders = s.nodes.iter().filter(|n| n.collider.is_some()).count();
+        assert_eq!(colliders, s.nodes.iter().filter(|n| n.mass > 0.0).count(), "{id}: a collider a node with matter");
+        let mass = s.nodes.iter().map(|n| n.mass).sum::<f64>();
+        let rb = w.physics.bodies.get(body).unwrap();
+        assert!((f64::from(rb.mass()) - mass).abs() < 1e-3 * mass, "{id}: its body's mass {} against its lattice's {mass}", rb.mass());
+        start.push((id, o.position.y));
+    }
+    let mut driven = [false; 2];
+    for _ in 0..240 {
+        w.step(1.0 / 60.0);
+        for (k, (id, _)) in start.iter().enumerate() {
+            let o = w.objects.values().find(|o| o.name == *id).unwrap();
+            driven[k] |= o.soft.as_ref().unwrap().nodes.iter().any(|n| n.u.length() > 1e-5);
+        }
+    }
+    for (k, (id, y0)) in start.iter().enumerate() {
+        let o = w.objects.values().find(|o| o.name == *id).unwrap();
+        assert!(o.position.y <= y0 + 1e-6 && o.position.y > y0 - 2.0, "{id}: from {y0} to {}", o.position.y);
+        assert!(o.velocity.length() < 0.05, "{id}: still moving at {:?}", o.velocity);
+        assert!(driven[k], "{id}: its lattice never moved");
     }
 }
 
