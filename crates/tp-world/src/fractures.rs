@@ -1,10 +1,10 @@
 //! The fractures of the world (`fractureBody`, `stepFractures`, `flushFragments`, `throwLumps`, `freezeResting`, `voxel-world.ts`): an
-//! object broken is queued, read over the steps, then written and its pieces put in the world in one step: the largest as bodies within
+//! object broken is queued, read on a thread of its own, then written and its pieces put in the world in one step: the largest as bodies within
 //! the world's budget, the large ones past them flying without a body, the rest as lumps (grains) thrown over the steps, the crumbs as
 //! dust.
 //!
-//! What a step reads is counted (`BLAST_WORK`, `FRACTURE_WORK` units), never timed (the oracle reads a blast's while its step has room, 6 ms
-//! at least). An object written while it is read is not read again: the bricks written are merged with what left.
+//! The read ends at a step set by how much there is to read ([`READ_BRICKS`]), never by the clock (the oracle reads a blast's while its step
+//! has room, 6 ms at least). An object written while it is read is not read again: the bricks written are merged with what left.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use tp_math::{Mulberry32, js_cbrt, js_round};
 use tp_physics::granular::MAX_GRAINS;
 use tp_physics::granular_throw::{GrainBlast, thrown_velocity};
 use tp_physics::{
-    BrickBefore, CORE_KEY, CollisionFilterMeta, DustCloudEvent, FractureJob, FractureMask, FracturePiece, FractureSettings, ObjectId, RUBBLE_VOXELS,
+    BrickBefore, CORE_KEY, CollisionFilterMeta, DustCloudEvent, FractureJob, FractureMask, FracturePiece, FracturePlan, FractureSettings, ObjectId, RUBBLE_VOXELS,
     blast_plan, core_parts, densities, whole_plan,
 };
 use tp_voxel::{BrickKey, SparseVolume, VOXEL as VOXEL_SIZE_M};
@@ -24,9 +24,8 @@ use crate::object::{Mode, VoxelObject};
 use crate::supports::{RestsOn, SupportRegion};
 use crate::world::VoxelWorld;
 
-/// The units of work a blast's fracture does a step, and any other (`FRACTURE_WORK`): a brick taken whole costs 8, one cut 200.
-pub const BLAST_WORK: usize = 12_000;
-pub const FRACTURE_WORK: usize = 2000;
+/// The steps a fracture's read is given: two, and one for each so many bricks it may read.
+pub const READ_BRICKS: usize = 1000;
 /// Bricks of lumps thrown a step (`LUMP_BRICKS`); with no room among the grains, those laid at once (`LUMP_LAID`).
 const LUMP_BRICKS: usize = 128;
 const LUMP_LAID: usize = 1;
@@ -52,11 +51,52 @@ pub(crate) struct BlastReach {
 /// A fracture queued.
 pub struct Fracture {
     pub body: ObjectId,
-    job: FractureJob,
-    /// The object's matter as the job began to read it.
-    read: Option<Arc<SparseVolume>>,
+    pub plan: FracturePlan,
+    reading: Option<Reading>,
     /// Its blast's centre and force; `None`: a body broken whole.
     blast: Option<(DVec3, f64)>,
+}
+
+/// A fracture's read under way: the object's matter as it began, the step it is taken at.
+struct Reading {
+    volume: Arc<SparseVolume>,
+    due: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    thread: std::thread::JoinHandle<FractureJob>,
+    #[cfg(target_arch = "wasm32")]
+    job: FractureJob,
+}
+
+/// A job read to its end.
+fn read_whole(mut job: FractureJob, volume: &SparseVolume) -> FractureJob {
+    while !job.done {
+        job.step(volume, 0, usize::MAX);
+    }
+    job
+}
+
+impl Reading {
+    fn begin(job: FractureJob, volume: Arc<SparseVolume>, tick: u64) -> Self {
+        let all = volume.bricks.len() + volume.uniform.len();
+        let near = job.plan_box().map_or(all, |b| ((b[3] - b[0]) * (b[4] - b[1]) * (b[5] - b[2]) / 4096.0) as usize);
+        let due = tick + 2 + (all.min(near) / READ_BRICKS) as u64;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let v = Arc::clone(&volume);
+            Self { volume, due, thread: std::thread::spawn(move || read_whole(job, &v)) }
+        }
+        #[cfg(target_arch = "wasm32")]
+        Self { volume, due, job }
+    }
+
+    /// The job done, and the matter it read.
+    fn take(self) -> Option<(FractureJob, Arc<SparseVolume>)> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let job = self.thread.join().ok()?;
+        #[cfg(target_arch = "wasm32")]
+        let job = read_whole(self.job, &self.volume);
+        Some((job, self.volume))
+    }
 }
 
 /// The lumps of one fracture still to throw: the bricks of its small pieces.
@@ -268,8 +308,7 @@ impl VoxelWorld {
         let matter = self.breaking_matter(oid, local, blast.reach.max(0.5));
         let Some(spec) = self.palette.material(matter).and_then(|m| m.fracture.clone()) else { return false };
         let plan = blast_plan(&spec, &self.fractures.settings, local, blast.reach, blast.core, blast.mask, self.tick, self.seed as u32);
-        let job = FractureJob::new(plan, &densities(&self.palette));
-        self.fractures.queue.push(Fracture { body: oid, job, read: None, blast: Some((blast.center, blast.force)) });
+        self.fractures.queue.push(Fracture { body: oid, plan, reading: None, blast: Some((blast.center, blast.force)) });
         true
     }
 
@@ -286,14 +325,13 @@ impl VoxelWorld {
             return false;
         }
         let s = self.fractures.settings;
-        let waiting: usize = self.fractures.queue.iter().filter(|f| f.blast.is_none()).map(|f| s.bodies.min(f.job.plan.most)).sum();
+        let waiting: usize = self.fractures.queue.iter().filter(|f| f.blast.is_none()).map(|f| s.bodies.min(f.plan.most)).sum();
         let bodies = s.bodies.min(s.budget.saturating_sub(self.fragment_bodies() + waiting));
         if bodies < 2 {
             return false;
         }
         let plan = whole_plan(&spec, &s, local, energy, o.volume.solid_count as usize, bodies, self.tick, self.seed as u32);
-        let job = FractureJob::new(plan, &densities(&self.palette));
-        self.fractures.queue.push(Fracture { body: oid, job, read: None, blast: None });
+        self.fractures.queue.push(Fracture { body: oid, plan, reading: None, blast: None });
         true
     }
 
@@ -302,43 +340,40 @@ impl VoxelWorld {
         self.objects.values().filter(|o| o.fragment && o.body.is_some()).count()
     }
 
-    /// The fractures' step (`stepFractures`): the first blast's of an object no earlier one breaks, else the first; read `BLAST_WORK` units
-    /// further, or written with its pieces once it is read. Then the lumps thrown.
+    /// The fractures' step (`stepFractures`): those of an object no earlier one breaks begin to be read; one that is read by now is written,
+    /// with its pieces. Then the lumps thrown.
     pub(crate) fn step_fractures(&mut self) {
         self.throw_lumps();
-        let q = &self.fractures.queue;
-        let free = |i: usize| q[i].blast.is_some() && !q[..i].iter().any(|f| f.body == q[i].body);
-        let k = (0..q.len()).find(|&i| free(i)).unwrap_or(0);
-        let Some(body) = q.get(k).map(|f| f.body) else { return };
-        if !self.objects.contains_key(body) {
-            self.fractures.queue.remove(k);
-            return;
+        let objects = &self.objects;
+        self.fractures.queue.retain(|f| objects.contains_key(f.body));
+        for k in 0..self.fractures.queue.len() {
+            let q = &self.fractures.queue;
+            let body = q[k].body;
+            // (its dent first: it writes it)
+            if q[k].reading.is_some() || q[..k].iter().any(|f| f.body == body) || self.dents.queue.iter().any(|d| d.body == body) {
+                continue;
+            }
+            // (a regional object's bricks it may read, generated first)
+            let plan = q[k].plan.clone();
+            self.regional_prefetch(body, &plan);
+            let Some(volume) = self.objects.get(body).map(|o| Arc::clone(&o.volume)) else { continue };
+            let job = FractureJob::new(plan, &densities(&self.palette));
+            self.fractures.queue[k].reading = Some(Reading::begin(job, volume, self.tick));
         }
-        // (its dent first: it writes it)
-        if self.dents.queue.iter().any(|d| d.body == body) {
-            return;
-        }
+        let tick = self.tick;
+        let ready = self.fractures.queue.iter().position(|f| f.reading.as_ref().is_some_and(|r| r.due <= tick));
+        let Some(k) = ready else { return };
         let mut f = self.fractures.queue.remove(k);
-        if !f.job.done {
-            if f.read.is_none() {
-                // (a regional object's bricks it may read, generated first)
-                self.regional_prefetch(body, &f.job.plan);
-                f.read = self.objects.get(body).map(|o| Arc::clone(&o.volume));
-            }
-            if let Some(v) = &f.read {
-                f.job.step(v, 0, if f.blast.is_some() { BLAST_WORK } else { FRACTURE_WORK });
-            }
-            self.fractures.queue.insert(k, f);
-            return;
+        if let Some((job, read)) = f.reading.take().and_then(Reading::take) {
+            self.break_up(f, job, read);
         }
-        self.break_up(f);
     }
 
     /// A fracture read: its object written, its pieces put in the world.
-    fn break_up(&mut self, mut f: Fracture) {
+    fn break_up(&mut self, f: Fracture, mut job: FractureJob, read: Arc<SparseVolume>) {
         let s = self.fractures.settings;
         let oid = f.body;
-        let (wave, whole) = (f.job.plan.mask.is_some(), f.blast.is_none());
+        let (wave, whole) = (f.plan.mask.is_some(), f.blast.is_none());
         let Some(o) = self.objects.get(oid) else { return };
         let blast = f.blast;
         let at = blast.map_or(DVec3::ZERO, |b| o.rotation.conjugate() * (b.0 - o.position));
@@ -350,11 +385,11 @@ impl VoxelWorld {
 
         // 1. What leaves leaves the object first; one broken whole leaves the world.
         self.fractures.stats.done += 1;
-        self.fractures.stats.cells += f.job.cells as u64;
+        self.fractures.stats.cells += job.cells as u64;
         if whole {
             self.remove_object(oid);
         } else {
-            self.write_fracture(&mut f);
+            self.write_fracture(oid, &job, read);
         }
 
         // 2. Its pieces by size: bodies while the world has room for them, then pieces that fly, lumps, dust.
@@ -364,9 +399,9 @@ impl VoxelWorld {
             active -= self.freeze_resting((active + most).saturating_sub(s.budget), center);
         }
         let mut bodies = if regional { 0 } else { most.min(s.budget.saturating_sub(active)) };
-        let mut flyers = if wave { s.chunks.max(f.job.pieces.len()) } else { s.chunks };
+        let mut flyers = if wave { s.chunks.max(job.pieces.len()) } else { s.chunks };
         let mut pieces: Vec<FracturePiece> = Vec::new();
-        for (key, p) in f.job.pieces {
+        for (key, p) in std::mem::take(&mut job.pieces) {
             if key == CORE_KEY { pieces.extend(core_parts(&p, &self.palette)) } else { pieces.push(p) }
         }
         pieces.sort_by(|a, b| b.count.cmp(&a.count));
@@ -427,10 +462,10 @@ impl VoxelWorld {
         }
         // (a blast's dust was raised with it)
         if wave || whole {
-            let p = f.job.plan.point * VOXEL_SIZE_M;
-            let reach = if f.job.plan.reach.is_finite() { f.job.plan.reach * VOXEL_SIZE_M } else { 1.0 };
+            let p = f.plan.point * VOXEL_SIZE_M;
+            let reach = if f.plan.reach.is_finite() { f.plan.reach * VOXEL_SIZE_M } else { 1.0 };
             let at = blast.map_or(parent.position + parent.rotation * p, |b| b.0);
-            let strength = (f.job.cells as f64 / 4e5).clamp(0.2, 0.7);
+            let strength = (job.cells as f64 / 4e5).clamp(0.2, 0.7);
             self.dust_clouds.push(DustCloudEvent {
                 position: Vec3::new(at.x as f32, at.y as f32, at.z as f32),
                 radius: reach.clamp(0.5, 6.0) as f32,
@@ -441,45 +476,45 @@ impl VoxelWorld {
     }
 
     /// A fracture's writes made in its object, what stood on it or held by it looked at again.
-    fn write_fracture(&mut self, f: &mut Fracture) {
+    fn write_fracture(&mut self, oid: ObjectId, job: &FractureJob, read: Arc<SparseVolume>) {
         // (a regional object's bricks given back since they were read, generated again: merged with what left as they are)
-        self.regional_prefetch(f.body, &f.job.plan);
-        let read = f.read.take();
+        self.regional_prefetch(oid, &job.plan);
         // (nothing else holds a regional object's volume as it is written: thousands of bricks copied for it)
-        if self.objects.get(f.body).is_some_and(|o| o.regional.is_some()) {
+        if self.objects.get(oid).is_some_and(|o| o.regional.is_some()) {
             self.static_matter.set_objects(Vec::new());
             self.static_objects_dirty = true;
         }
-        let Some(o) = self.objects.get_mut(f.body) else { return };
-        let same = read.is_some_and(|r| Arc::ptr_eq(&r, &o.volume));
+        let Some(o) = self.objects.get_mut(oid) else { return };
+        let same = Arc::ptr_eq(&read, &o.volume);
+        drop(read);
         let (position, rotation, is_static) = (o.position, o.rotation, o.mode == Mode::Static);
         let v = o.volume_mut();
         if same {
-            f.job.write(v);
+            job.write(v);
         } else {
-            for w in &f.job.writes {
+            for w in &job.writes {
                 let now = v.brick_data(w.key);
                 v.replace_brick_cells(w.key, merged(&now, &w.before, w.after.as_deref()), None);
             }
         }
-        let seeds = f.job.island_cells();
+        let seeds = job.island_cells();
         // (a wave's crumbs and stubs go with it: `residue`)
-        if f.job.plan.mask.is_some() {
+        if job.plan.mask.is_some() {
             self.fractures.stats.dust += tp_physics::shave_volume(v, &seeds).len() as u64;
         }
         if is_static {
             self.static_objects_dirty = true;
         }
-        let plan = &f.job.plan;
+        let plan = &job.plan;
         let reach = if plan.mask.is_some() { f64::INFINITY } else { plan.reach * (1.0 + plan.rough / 2.0) * 1.25 * VOXEL_SIZE_M };
         let c = position + rotation * (plan.point * VOXEL_SIZE_M);
-        let (lo, hi) = if reach.is_finite() { (c - reach, c + reach) } else { self.objects[f.body].world_aabb() };
-        self.support_regions.push(SupportRegion { support: RestsOn::Object(f.body), lo, hi });
+        let (lo, hi) = if reach.is_finite() { (c - reach, c + reach) } else { self.objects[oid].world_aabb() };
+        self.support_regions.push(SupportRegion { support: RestsOn::Object(oid), lo, hi });
         // (a resting object's to its own pass, `cut_resting.rs`: what no longer stands on its support falls, however large; a regional one's
         // to its bounded search, `regional.rs`)
-        match self.objects.get_mut(f.body) {
+        match self.objects.get_mut(oid) {
             Some(o) if Self::cut_resting(o) || o.regional.is_some() => o.removed.extend(seeds),
-            _ => self.evaluate_damaged_structures(&[(f.body, seeds)]),
+            _ => self.evaluate_damaged_structures(&[(oid, seeds)]),
         }
         // (a regional object's writes noted as edits, the static matter it let go of read again)
         self.regional_after();
