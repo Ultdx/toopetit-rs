@@ -112,8 +112,14 @@ impl VoxelWorld {
             self.objects.iter().filter(|(_, o)| !o.removed.is_empty() && o.regional.is_none()).map(|(id, _)| id).collect();
         let mut regions: Vec<SupportRegion> = Vec::new();
         for oid in ids {
+            let body = self.objects.get(oid).is_some_and(|o| self.cut_body(oid, o));
             let Some(o) = self.objects.get_mut(oid) else { continue };
             let removed = std::mem::take(&mut o.removed);
+            // (a moving one: `cut_body.rs`)
+            if body {
+                self.split_body(oid, &removed);
+                continue;
+            }
             if !Self::cut_resting(o) || o.volume.solid_count == 0 {
                 continue;
             }
@@ -236,7 +242,7 @@ impl VoxelWorld {
     }
 
     /// Whether an object's matter leaves it as whole pieces moved by bricks (`byBricks`): neither sand (grains) nor soil (clods) in it.
-    fn falls_whole(&self, v: &SparseVolume) -> bool {
+    pub(crate) fn falls_whole(&self, v: &SparseVolume) -> bool {
         let mut seen = [false; 256];
         for b in v.bricks.values() {
             for &m in b.cells.iter() {
@@ -579,7 +585,7 @@ fn for_each_cell(v: &SparseVolume, mut f: impl FnMut(i32, i32, i32, u8)) {
 }
 
 /// The box `[lo, hi)` of cells.
-fn cell_box(cells: &[[i32; 4]]) -> (IVec3, IVec3) {
+pub(crate) fn cell_box(cells: &[[i32; 4]]) -> (IVec3, IVec3) {
     let (mut lo, mut hi) = (IVec3::splat(i32::MAX), IVec3::ZERO);
     for c in cells {
         let p = IVec3::new(c[0], c[1], c[2]);
@@ -590,7 +596,7 @@ fn cell_box(cells: &[[i32; 4]]) -> (IVec3, IVec3) {
 }
 
 /// A volume of `cells` shifted to `lo`, its dimensions `hi − lo` (`SparseVolume.fromEntries`).
-fn cells_volume(cells: &[[i32; 4]], lo: IVec3, hi: IVec3) -> SparseVolume {
+pub(crate) fn cells_volume(cells: &[[i32; 4]], lo: IVec3, hi: IVec3) -> SparseVolume {
     let mut v = SparseVolume::new(hi - lo);
     for c in cells {
         v.set(c[0] - lo.x, c[1] - lo.y, c[2] - lo.z, c[3] as u8);
@@ -599,7 +605,7 @@ fn cells_volume(cells: &[[i32; 4]], lo: IVec3, hi: IVec3) -> SparseVolume {
 }
 
 /// A piece's bricks as its volume (`SparseVolume.fromBricks`).
-fn piece_volume(piece: tp_physics::parts::PartPiece) -> SparseVolume {
+pub(crate) fn piece_volume(piece: tp_physics::parts::PartPiece) -> SparseVolume {
     let mut v = SparseVolume::new(piece.dims);
     for (k, cells) in piece.bricks {
         v.replace_brick_cells(k, cells, None);

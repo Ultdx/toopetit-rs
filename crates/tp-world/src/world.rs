@@ -749,38 +749,41 @@ impl VoxelWorld {
         angvel: DVec3,
         is_piece: bool,
     ) -> Option<RigidBodyHandle> {
-        let (pos, rot, ld, ad, vol, rev, felled, density_scale) = {
+        self.attach_body_of(oid, linvel, angvel, is_piece, 12)
+    }
+
+    /// The boxes of an object's body, `boxes` at most (a felled one's: `cut_resting::felled_shapes`), with the mass of its matter. `hint`: the
+    /// first size tried (`chunk_shapes`; 0: by halves, fewer tries for a large object).
+    pub(crate) fn body_shapes(&self, oid: ObjectId, boxes: usize, hint: i32) -> Vec<tp_voxel::Shape> {
+        let Some(o) = self.objects.get(oid) else { return Vec::new() };
+        let (palette, scale) = (&self.palette, o.density_scale);
+        let mass_fn = |m: u8| palette.material(palette.matter_of(m)).map_or(0.0, |mat| mat.density) * 1e-6 * scale;
+        // (a felled object: its boxes per chunk under the oracle's bound for a body cut free, `budgetOf`; its foliage's then whole
+        // boxes, sensors that hold nothing up, `airyBox`)
+        if o.felled {
+            crate::cut_resting::felled_shapes(o.volume.as_ref(), &mass_fn)
+        } else {
+            chunk_shapes(o.volume.as_ref(), IVec3::ZERO, o.volume.dims, boxes, &mass_fn, hint).shapes
+        }
+    }
+
+    /// [`Self::attach_dynamic_body`], the body made of `boxes` boxes at most.
+    pub(crate) fn attach_body_of(
+        &mut self,
+        oid: ObjectId,
+        linvel: DVec3,
+        angvel: DVec3,
+        is_piece: bool,
+        boxes: usize,
+    ) -> Option<RigidBodyHandle> {
+        let (pos, rot, ld, ad, dims, rev, felled) = {
             let obj = self.objects.get(oid)?;
-            (
-                obj.position,
-                obj.rotation,
-                obj.linear_damping,
-                obj.angular_damping,
-                Arc::clone(&obj.volume),
-                obj.revision,
-                obj.felled,
-                obj.density_scale,
-            )
+            (obj.position, obj.rotation, obj.linear_damping, obj.angular_damping, obj.volume.dims, obj.revision, obj.felled)
         };
         if let Some(old) = self.objects.get_mut(oid).and_then(|o| o.body.take()) {
             self.physics.remove_body(old);
         }
-        let palette = Arc::clone(&self.palette);
-        let mass_fn = |m: u8| {
-            palette
-                .material(palette.matter_of(m))
-                .map_or(0.0, |mat| mat.density)
-                * 1e-6
-                * density_scale
-        };
-        let dims = vol.dims;
-        // (a felled object: its boxes per chunk under the oracle's bound for a body cut free, `budgetOf`; its foliage's then whole
-        // boxes, sensors that hold nothing up, `airyBox`)
-        let shapes = if felled {
-            crate::cut_resting::felled_shapes(vol.as_ref(), &mass_fn)
-        } else {
-            chunk_shapes(vol.as_ref(), IVec3::ZERO, dims, 12, &mass_fn, 1).shapes
-        };
+        let shapes = self.body_shapes(oid, boxes, 1);
         if shapes.is_empty() {
             return None;
         }
@@ -1652,6 +1655,10 @@ impl VoxelWorld {
                 CommandOutcome::Ok
             }
             Command::Place(r) => CommandOutcome::Placed(self.place_object(&r)),
+            Command::Slice { object, point, normal, apart_mps } => match self.slice_object(object, point, normal, apart_mps) {
+                Ok(r) => CommandOutcome::Sliced(r),
+                Err(why) => CommandOutcome::Refused(why.into()),
+            },
         }
     }
 
@@ -1695,12 +1702,13 @@ impl VoxelWorld {
             {
                 continue;
             }
+            let body = self.cut_body(oid, &self.objects[oid]);
             let obj = self.objects.get_mut(oid).unwrap();
             let rev_after = obj.revision.wrapping_add(1);
             // (a resting object's cells taken: its island pass's seeds, `cut_resting.rs`; an actor's part's, `actor_parts.rs`)
             let mut taken: Vec<IVec3> = Vec::new();
-            // (and a regional object's: its bounded search's, `regional.rs`)
-            let resting = Self::cut_resting(obj) || obj.regional.is_some() || self.model_actors.part_of.contains_key(&oid);
+            // (and a regional object's: its bounded search's, `regional.rs`; a moving body's, `cut_body.rs`)
+            let resting = body || Self::cut_resting(obj) || obj.regional.is_some() || self.model_actors.part_of.contains_key(&oid);
             let n = apply_shape_to_volume(
                 TargetVolume::Object(oid),
                 obj.volume_mut(),
@@ -1729,6 +1737,10 @@ impl VoxelWorld {
                 report.objects_touched += 1;
                 if is_static {
                     self.static_objects_dirty = true;
+                }
+                // (matter added to a moving body: its boxes and mass made again; taken from it, once its pieces left)
+                if body && op != ModifyOp::Remove {
+                    self.rebuild_body(oid);
                 }
                 // (matter taken from it: what rests on it is checked, `checkSupports`)
                 if op == ModifyOp::Remove {
@@ -2099,8 +2111,9 @@ impl VoxelWorld {
             let mut damaged = Vec::with_capacity(removed.len());
             for (id, gone) in removed {
                 // (a resting object: its cells to its own pass, `cut_resting.rs`; a regional object's to its bounded one, `regional.rs`)
+                let body = self.objects.get(id).is_some_and(|o| self.cut_body(id, o));
                 if let Some(o) = self.objects.get_mut(id) {
-                    if Self::cut_resting(o) || o.regional.is_some() {
+                    if body || Self::cut_resting(o) || o.regional.is_some() {
                         o.removed.extend(gone);
                         continue;
                     }

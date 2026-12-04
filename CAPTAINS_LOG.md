@@ -3043,3 +3043,27 @@ both its falls from the start; `dunes` and `test-landscape` load and draw. The t
 
 **Left:** the standing rivers are not stepped (digging their bank does not drain them); a spring's water runs on the terrain, never on an
 object's floor (the oracle's columns); the played sea past its map has no shore distance, so its waves do not turn toward the coast there.
+
+---
+
+### Session 29, slicing (branch `claude/physics-slice`) — 04/12/2026 : Cutting a Moving Object, Slicing along a Plane
+
+**Asked (by the coordinating session, for Yohan's inspection game: slicing objects to find what is hidden in them):** steps 1 and 6 of
+`docs/plans/object-voxel-size.md`: a moving body that is cut splits, a clean slice with no matter lost, a tool to try it.
+
+**A moving object cut (`cut_body.rs`, new):** its cells taken were gone and nothing else happened: it stayed one body, with its old boxes and
+mass. They are now looked at once a step, as the oracle's `splitDisconnected` does for a body: with one side left open, every closed part
+leaves; with all closed, the largest stays. What leaves is sand as grains, soil as clods, 64 cells or fewer as rubble, else a body with the
+motion it had there (the spin's share included). **`rebuild_body`** makes a body's boxes, contact points and mass again and keeps its motion,
+its joints and what holds it: after a cut, a slice, matter added, and a crash's dent (a dented car kept its old boxes). A grab follows the
+piece it holds. Digs, blades, bullets, fire and fractures all feed it. **Golden** `dump_cut_body.mjs`: 12 cases, cell for cell.
+**A clean slice (`tp_physics::slice`, new; `Command::Slice`; the oracle has none):** each cell goes to the side its centre is on; the largest
+piece stays the object, the others are bodies named `name#id` (the renderer finds an object by its name: every piece cut off was
+`name_piece`). Parts the plane does not touch, and crumbs under 27 cells, stay with the largest piece of their side. A static object becomes
+bodies; a building, a vehicle, an actor's part, a soft or bearing object is refused. All in cells, metres converted once per function, for the
+finer voxels to come. Tests `slice.rs` (any plane: no cell lost, none twice, each on its side), `cut_body_world.rs` (sliced again and again:
+same cells, same mass; both halves of a resting object held).
+**`tp-app`:** the Slice tool, key 9, T turns the cut (a line on the screen shows it).
+**Left:** undo after a slice brings the bricks back and leaves the pieces; a piece's boxes are 32 at most, coarser than its cut face on a
+slanted plane; small parts of a cut still become rubble laid as 1 cm cells.
+

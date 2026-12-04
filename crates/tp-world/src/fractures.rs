@@ -511,9 +511,10 @@ impl VoxelWorld {
         let (lo, hi) = if reach.is_finite() { (c - reach, c + reach) } else { self.objects[oid].world_aabb() };
         self.support_regions.push(SupportRegion { support: RestsOn::Object(oid), lo, hi });
         // (a resting object's to its own pass, `cut_resting.rs`: what no longer stands on its support falls, however large; a regional one's
-        // to its bounded search, `regional.rs`)
+        // to its bounded search, `regional.rs`; a moving one's, `cut_body.rs`)
+        let body = self.objects.get(oid).is_some_and(|o| self.cut_body(oid, o));
         match self.objects.get_mut(oid) {
-            Some(o) if Self::cut_resting(o) || o.regional.is_some() => o.removed.extend(seeds),
+            Some(o) if body || Self::cut_resting(o) || o.regional.is_some() => o.removed.extend(seeds),
             _ => self.evaluate_damaged_structures(&[(oid, seeds)]),
         }
         // (a regional object's writes noted as edits, the static matter it let go of read again)

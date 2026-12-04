@@ -123,6 +123,8 @@ struct ActiveApp {
     shot: Option<(PathBuf, Instant)>,
     done: bool,
     active_tool: SandboxTool,
+    /// The Slice tool's cut, turned about the line of sight (eighths of a turn from upright).
+    slice_turn: u32,
     current_weather: WeatherPreset,
     blast_seed: u32,
     /// The Actor tool's actors so far (their ids).
@@ -277,6 +279,7 @@ impl ActiveApp {
             sim_running: true,
             time_scale: 1.0,
             active_tool: SandboxTool::Inspect,
+            slice_turn: 0,
             current_weather: WeatherPreset::Clear,
             blast_seed: 1,
             actor_seq: 0,
@@ -522,6 +525,24 @@ impl ActiveApp {
                 }
                 Err(why) => self.set_toast(why),
             },
+            SandboxTool::Slice => {
+                let hit = self.world.raycast(eye, fwd, 20.0);
+                let Some(tp_world::WorldHitTarget::StaticObject(object) | tp_world::WorldHitTarget::DynamicBody(object)) = hit.as_ref().map(|h| h.target.clone())
+                else {
+                    self.set_toast("Nothing to slice there");
+                    return;
+                };
+                // (the plane holds the line of sight, turned about it: the line drawn on the screen)
+                let right = DVec3::from_array(self.camera.right());
+                let (sin, cos) = (f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4).sin_cos();
+                let normal = right * cos + right.cross(fwd) * sin;
+                let point = hit.map_or(eye, |h| h.point);
+                match self.world.apply_command(Command::Slice { object, point, normal, apart_mps: 0.4 }) {
+                    CommandOutcome::Sliced(r) => self.set_toast(format!("Sliced into {} pieces", r.pieces.len())),
+                    CommandOutcome::Refused(why) => self.set_toast(format!("Not sliced: {why}")),
+                    _ => {}
+                }
+            }
             SandboxTool::SpawnActor => {
                 // (a scene's model actor under the ray: limp, shoved along it; else a voxel character as the oracle's games add one,
                 // `actor-spawn/v1`: Erika when the scene has her (her files in models/local, never committed), else test-models'
@@ -777,6 +798,9 @@ impl ActiveApp {
                 toast_str,
                 &mut springs,
             );
+            if self.active_tool == SandboxTool::Slice {
+                ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
+            }
         });
         self.spring_rate = springs.rate;
         if springs.speed != self.water_speed {
@@ -944,6 +968,8 @@ impl ApplicationHandler for AppRunner {
                         app.switch_scene(&id);
                     } else if pressed && code == KeyCode::KeyR && !resp.consumed {
                         app.camera = app.default_camera;
+                    } else if pressed && code == KeyCode::KeyT && !resp.consumed && app.active_tool == SandboxTool::Slice {
+                        app.slice_turn = (app.slice_turn + 1) % 4;
                     } else if pressed && code == KeyCode::KeyP && !resp.consumed {
                         app.sim_running = !app.sim_running;
                         app.set_toast(if app.sim_running { "Simulation resumed" } else { "Simulation paused" });
@@ -967,6 +993,7 @@ impl ApplicationHandler for AppRunner {
                                 | KeyCode::Digit6
                                 | KeyCode::Digit7
                                 | KeyCode::Digit8
+                                | KeyCode::Digit9
                         )
                     {
                         let idx = match code {
@@ -977,7 +1004,8 @@ impl ApplicationHandler for AppRunner {
                             KeyCode::Digit5 => 4,
                             KeyCode::Digit6 => 5,
                             KeyCode::Digit7 => 6,
-                            _ => 7,
+                            KeyCode::Digit8 => 7,
+                            _ => 8,
                         };
                         app.active_tool = SandboxTool::ALL[idx];
                         app.set_toast(format!("Tool: {}", app.active_tool.label()));

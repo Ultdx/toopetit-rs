@@ -71,7 +71,7 @@ impl VehiclesState {
 }
 
 /// A body's colliders' masses and inertias scaled by `k` (`Vehicles.weigh`: its matter's density scaled, its centre of mass kept).
-fn scale_mass(physics: &mut PhysicsEngine, h: RigidBodyHandle, k: f64) {
+pub(crate) fn scale_mass(physics: &mut PhysicsEngine, h: RigidBodyHandle, k: f64) {
     let Some(rb) = physics.bodies.get(h) else { return };
     let handles = rb.colliders().to_vec();
     for ch in handles {

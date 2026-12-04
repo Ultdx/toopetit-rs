@@ -79,6 +79,8 @@ pub enum CommandOutcome {
     Refused(String),
     /// `place/v1`'s answer: the object made, or why not.
     Placed(crate::place::PlaceReport),
+    /// What a slice made.
+    Sliced(crate::cut_body::SliceReport),
     /// How many things a command did (`velocity/v1`: the bodies whose velocities it set).
     Count(u32),
     /// `vehicle/v1`'s `seat`: the seat taken or left.
@@ -97,6 +99,14 @@ pub struct VelocityBody {
 /// Strongly-typed command dispatched to [`crate::VoxelWorld::apply_command`].
 #[derive(Debug, Clone)]
 pub enum Command {
+    /// An object parted along the plane through `point` across `normal`, no matter lost, its sides leaving each other at `apart_mps`: each
+    /// piece a body of its own (`cut_body.rs`).
+    Slice {
+        object: ObjectId,
+        point: DVec3,
+        normal: DVec3,
+        apart_mps: f64,
+    },
     Dig {
         center: DVec3,
         radius_m: f64,
