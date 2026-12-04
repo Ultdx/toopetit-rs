@@ -71,6 +71,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let latency: usize = flag_value(args, "latency").and_then(|s| s.parse().ok()).unwrap_or(0);
     // (`--pace=fps`: a frame every 1/fps s, as a window's; what is built on other threads gets the time it has in play)
     // (`--sharp`: after how many frames the rays ask for no finer leaf, 12 at most; `--census`: what fills the atlas at the end)
+    let walk = crate::has_flag(args, "walk");
     let pace: Option<f64> = flag_value(args, "pace").and_then(|s| s.parse().ok());
     let sharp = crate::has_flag(args, "sharp");
     let census = crate::has_flag(args, "census");
@@ -507,6 +508,12 @@ pub fn run(args: &[String]) -> ExitCode {
             if fly && f > 0 {
                 cam.eye[0] += fly_step[0];
                 cam.eye[2] += fly_step[2];
+                // (`--walk`: the eye 1.7 m over the ground, as a player walks; a flight at one height ended inside a hillside, the image black)
+                if walk {
+                    if let Some(y) = renderer.tree_lod.terrain.as_ref().and_then(|t| t.surface_at(cam.eye[0], cam.eye[2])) {
+                        cam.eye[1] = y + 1.7;
+                    }
+                }
                 // (the world's columns follow the eye, as the app's)
                 if let Some(ref mut w) = world {
                     w.focus = glam::DVec3::from_array(cam.eye);
@@ -600,8 +607,9 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                     if slow_ms.is_some_and(|s| frame_cpu_ms + world_ms > s) {
                         println!(
-                            "  slow f{f:>5}: world {world_ms:7.1} ms [stream {:.1}, of it statics {:.1}] | frame {frame_cpu_ms:7.1} ms (tree step {:.1} [harvest {:.1}, roots {:.1}, walk {:.1}, instances {:.1} = regions {:.1} + hits {:.1} + variants {:.1} + pages {:.1}, submit {:.1}] / sync {:.1} [objects {:.1}, nodes {:.1}, flush {:.1}, splat {:.1}] / enc {:.1} / sub {:.1}) | GPU {:.1} ms | nodes {} (+{}) | atlas {} bricks, {} layers",
+                            "  slow f{f:>5}: world {world_ms:7.1} ms [stream {:.1}, of it scattered {:.1}, statics {:.1}] | frame {frame_cpu_ms:7.1} ms (tree step {:.1} [harvest {:.1}, roots {:.1}, walk {:.1}, instances {:.1} = regions {:.1} + hits {:.1} + variants {:.1} + pages {:.1}, submit {:.1}] / sync {:.1} [objects {:.1}, nodes {:.1}, flush {:.1}, splat {:.1}] / enc {:.1} / sub {:.1}) | GPU {:.1} ms | nodes {} (+{}) | atlas {} bricks, {} layers",
                             world.as_ref().map_or(0.0, |w| w.stats.stream_ms),
+                            world.as_ref().map_or(0.0, |w| w.stats.scatter_ms),
                             world.as_ref().map_or(0.0, |w| w.stats.statics_ms),
                             stats.cpu_step_ms,
                             renderer.tree_lod.step_parts.harvest,
