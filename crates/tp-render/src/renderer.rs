@@ -840,6 +840,7 @@ impl VoxelRenderer {
             self.palette.clone(),
             tp_scene::scatter_exclusions(&built),
             tp_scene::terrain_carves(&built),
+            self.env.view_distance as f64,
         )?;
         // (lying snow floor at sea level, and any initial snow depth before warm-up: phase 32.4)
         if let (Some(sea_y), Some(rt)) = (self.env.sea_level, self.tree_lod.terrain.as_ref()) {
