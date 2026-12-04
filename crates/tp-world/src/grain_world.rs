@@ -38,6 +38,8 @@ pub(crate) struct WorldGrains<'a> {
     /// The top of the matter of each column (m).
     tops: FxHashMap<(i32, i32), f64>,
     columns_made: usize,
+    /// The dynamic bodies, their boxes, and whether each is a transient fragment: asked once a step.
+    bodies: Option<Vec<(ObjectId, DVec3, DVec3, bool)>>,
     /// The columns grown upwards for a cell laid over their top (for the transactions).
     pub grown: Vec<GrownColumn>,
 }
@@ -98,7 +100,7 @@ fn write_object(o: &mut VoxelObject, c: IVec3, m: u8) {
 
 impl<'a> WorldGrains<'a> {
     pub fn new(w: &'a mut VoxelWorld) -> Self {
-        Self { w, near: FxHashMap::default(), over: FxHashMap::default(), tops: FxHashMap::default(), columns_made: 0, grown: Vec::new() }
+        Self { w, near: FxHashMap::default(), over: FxHashMap::default(), tops: FxHashMap::default(), columns_made: 0, bodies: None, grown: Vec::new() }
     }
 
     fn has_terrain(&self) -> bool {
@@ -134,6 +136,15 @@ impl<'a> WorldGrains<'a> {
             }
         }
         None
+    }
+
+    /// The dynamic bodies grains may meet.
+    fn dynamic(&mut self) -> &[(ObjectId, DVec3, DVec3, bool)] {
+        let objects = &self.w.objects;
+        self.bodies.get_or_insert_with(|| {
+            let moving = objects.iter().filter(|(_, o)| o.mode == Mode::Rigid && o.body.is_some() && o.soft.is_none());
+            moving.map(|(id, o)| { let (lo, hi) = o.world_aabb(); (id, lo, hi, o.fragment) }).collect()
+        })
     }
 
     /// Whether the terrain itself holds a point: its column's matter, or its relief where none is loaded.
@@ -384,16 +395,14 @@ impl GrainWorld for WorldGrains<'_> {
     }
 
     fn movable(&mut self) -> Vec<[DVec3; 2]> {
-        let bodies = self.w.objects.values().filter(|o| o.mode == Mode::Rigid && o.body.is_some() && !o.fragment && o.soft.is_none());
-        bodies.map(|o| o.world_aabb().into()).collect()
+        self.dynamic().iter().filter(|b| !b.3).map(|b| [b.1, b.2]).collect()
     }
 
     fn body(&mut self, p: DVec3) -> Option<(ObjectId, bool)> {
-        let bodies = self.w.objects.values().filter(|o| o.mode == Mode::Rigid && o.body.is_some() && o.soft.is_none());
-        for o in bodies {
-            let (lo, hi) = o.world_aabb();
-            if p.cmpge(lo).all() && p.cmplt(hi).all() && object_matter(o, object_cell(o, p)) != 0 {
-                return Some((o.id, o.fragment));
+        self.dynamic();
+        for &(id, lo, hi, fragment) in self.bodies.iter().flatten() {
+            if p.cmpge(lo).all() && p.cmplt(hi).all() && self.w.objects.get(id).is_some_and(|o| object_matter(o, object_cell(o, p)) != 0) {
+                return Some((id, fragment));
             }
         }
         None
@@ -401,7 +410,13 @@ impl GrainWorld for WorldGrains<'_> {
 
     fn on_body(&mut self, body: ObjectId, p: DVec3, ms: &[u8]) -> usize {
         let Some(o) = self.w.objects.get_mut(body) else { return 0 };
-        lay_on_body(o, p, ms)
+        let laid = lay_on_body(o, p, ms);
+        // (its box as it is now)
+        let (lo, hi) = o.world_aabb();
+        for b in self.bodies.iter_mut().flatten().filter(|b| b.0 == body) {
+            (b.1, b.2) = (lo, hi);
+        }
+        laid
     }
 }
 

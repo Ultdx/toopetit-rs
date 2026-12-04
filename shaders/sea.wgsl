@@ -315,7 +315,10 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   if (abs(behind.w) < d) { behind = here; }
   // (a river's water, crest < 0: turbid, greener; 40 cm of clear water over its gravel did not show)
   let river = select(0.0, 1.0, crest < 0.0);
-  let T = exp(-max(0.0, abs(behind.w) - d) * (vec3f(0.42, 0.12, 0.09) + river * vec3f(1.3, 1.1, 1.2)));
+  // (a river far away, the port's: its bed drawn by the terrain's coarse bricks comes up through 40 cm of water, and the shore's fade took
+  // its sky away: a grey line like its gravel. V.drift[5].w 1: some water over the bed whatever its bricks say, and the sky in it)
+  let far = river * V.drift[5].w * smoothstep(12.0, 90.0, d);
+  let T = exp(-max(far * 0.6 / max(view.y, 0.15), abs(behind.w) - d) * (vec3f(0.42, 0.12, 0.09) + river * vec3f(1.3, 1.1, 1.2)));
   let sunNow = waterSun(world);
   let sun = sunNow.x;
   let lit = P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4 * sun;
@@ -329,7 +332,7 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   // (a shore: the reflection and the glint fade where the water is thin, over a band widening with the distance; at a grazing
   // angle far away, the coarse terrain's steps through the surface made a checkerboard of sky and sand)
   let thick = max(0.0, abs(here.w) - d);
-  let shore = smoothstep(0.0, 0.02 + d * 0.003, thick * max(abs(view.y), 0.02));
+  let shore = max(smoothstep(0.0, 0.02 + d * 0.003, thick * max(abs(view.y), 0.02)), far);
   let glint = P.sunColor.xyz * pow(max(0.0, dot(reflect(-P.sunDir.xyz, n), view)), 300.0) * 4.0 * sunNow.y * shore;
   // Foam: lapping on the shore (where the water is under ~30 cm, in bands coming in with the waves), whitecaps on the highest
   // crests, the wakes'; broken by noise, gone far away (it would shimmer).
@@ -343,7 +346,7 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   foam += clamp(wk.z, 0.0, 1.0) * smoothstep(0.25, 0.65, foamN + 0.2);
   foam = clamp(foam, 0.0, 0.9) * (1.0 - smoothstep(60.0, 160.0, d));
   let white = (P.skyLight.xyz * 0.8 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.7 * sun) * 0.9;
-  let water = mix(under, mirrored * 0.9, f * shore) + glint;
+  let water = mix(under, mirrored * 0.9, max(f * shore, far * 0.28)) + glint;
   o.color = vec4f(curtained(atmosphere(mix(water, white, foam), -view, d), pix, world), 1.0);
   o.light = vec4f(0.0);
   return o;
@@ -494,10 +497,27 @@ fn seaHere(p: vec2f) -> bool {
   let g = textureLoad(seaMask, clamp(c + vec2i(1, 1), vec2i(0), n - 1), 0).r;
   return mix(mix(a, b, f.x), mix(e, g, f.x), f.y) >= 0.5;
 }
-struct Sea { @builtin(position) position: vec4f, @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) crest: f32 };
+struct Sea { @builtin(position) position: vec4f, @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) crest: f32, @location(3) @interpolate(flat) far: f32 };
+// The sea beyond its rings (the port's: the oracle's sea ends at 819 m): four flat sides of a square ring from 740 m to past the fog's
+// end. At those distances the depth buffer's steps are metres (1.2e-6 d²): over it in depth, cut by the image's own distances instead.
+const RINGS = 8u * 4096u; const FAR_FROM = 740.0;
+fn seaFar(v: u32, side: u32) -> Sea {
+  var o: Sea;
+  let to = max(select(30000.0, P.fogEnd * 1.05, P.fogEnd > 0.0), FAR_FROM);
+  let u = select(-1.0, 1.0, v == 1u || v == 2u || v == 4u);
+  let r = select(FAR_FROM, to, v == 2u || v == 4u || v == 5u);
+  let q = vec2f(u * r, r);
+  let k = side & 3u;
+  let p = P.eye.xz + select(select(select(vec2f(q.y, -q.x), -q, k == 2u), vec2f(-q.y, q.x), k == 1u), q, k == 0u);
+  o.world = vec3f(p.x, V.now.z, p.y); o.normal = vec3f(0.0, 1.0, 0.0); o.crest = 0.0; o.far = 1.0;
+  o.position = V.viewProjection * vec4f(o.world - P.eye.xyz, 1.0);
+  o.position.z = 0.0;
+  return o;
+}
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) s: u32) -> Sea {
   var o: Sea;
-  o.position = vec4f(0.0, 0.0, 0.0, 1.0); o.world = vec3f(0.0); o.normal = vec3f(0.0, 1.0, 0.0); o.crest = 0.0;
+  o.position = vec4f(0.0, 0.0, 0.0, 1.0); o.world = vec3f(0.0); o.normal = vec3f(0.0, 1.0, 0.0); o.crest = 0.0; o.far = 0.0;
+  if (s >= RINGS) { return seaFar(v, s - RINGS); }
   let ring = s / 4096u; let c = s % 4096u;
   let i = i32(c % 64u) - 32; let j = i32(c / 64u) - 32;
   if (ring > 0u && i >= -14 && i < 14 && j >= -14 && j < 14) { return o; }
@@ -523,7 +543,11 @@ struct Sea { @builtin(position) position: vec4f, @location(0) world: vec3f, @loc
   // (the swell's normal at the pixel, its waves faded by the pixel's footprint, not the grid's: seen in the light up to the horizon
   // where the grid is flat, phase 30h.5)
   let d = distance(i.world, P.eye.xyz);
-  let w = seaWave(i.world.xz, waterFoot(d, (P.eye.xyz - i.world) / max(d, 1e-4)) * 0.7, shoreAt(i.world.xz));
+  if (i.far > 0.5 && abs(textureLoad(sceneCopy, vec2i(i.position.xy), 0).w) < d * 0.9995) { discard; }
+  // (a pixel wider than the longest wave: none of them seen in it, seaWave's fades)
+  let foot = waterFoot(d, (P.eye.xyz - i.world) / max(d, 1e-4)) * 0.7;
+  var w = vec3f(0.0);
+  if (foot < 3.5) { w = seaWave(i.world.xz, foot, shoreAt(i.world.xz)); }
   // (never under 0: waterColor takes a negative crest for a river's turbid water, and every trough of the swell was drawn as one,
   // dark bands moving with the waves)
   return waterColor(i.world, normalize(vec3f(-w.y, 1.0, -w.z)), i.position.xy, max(i.crest, 0.0));

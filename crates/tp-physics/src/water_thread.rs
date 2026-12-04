@@ -30,6 +30,17 @@ pub struct WaterTileSnapshot {
     pub ground_m: [f32; 256],
     pub depth_m: [f32; 256],
     pub flowing: bool,
+    /// Its columns of a basin or the sea (`WaterTile::basin`).
+    pub basin: [u8; 256],
+}
+
+/// A tile's instances to draw, made on the water's thread (`build_tile_instances_with_feet`): the main thread only uploads them.
+#[derive(Debug, Clone)]
+pub struct WaterTileDraw {
+    pub key: (i32, i32),
+    pub lava: bool,
+    pub instances: Box<[f32]>,
+    pub feet: Vec<f32>,
 }
 
 /// Snapshot emitted by [`WaterThread`] after stepping water, lava, basins, and pockets.
@@ -58,6 +69,11 @@ pub struct WaterFrameSnapshot {
     pub pocket_cells: usize,
     pub pocket_m3: f64,
     pub steamed_m3: f64,
+    /// The tiles to draw again ([`WaterStepInput::draws`]), and the water's counts.
+    pub draws: Vec<WaterTileDraw>,
+    /// The caves' water, when it changed (looked at every 30 steps, with the draws): a body's level in it is read there.
+    pub pockets: Option<Box<crate::pockets::Pockets>>,
+    pub stats: crate::shallow::WaterStats,
 }
 
 /// Per-step world changes sent into [`WaterThread`] (`water-thread.ts:WaterInput`).
@@ -75,10 +91,15 @@ pub struct WaterStepInput {
     pub columns: Vec<[f64; 6]>,
     /// Extra air-block retry hint when the writer refreshed existing blocks.
     pub retry: bool,
-    /// Rainfall rate (m/s) applied once per second (`tick % 60 == 0`).
+    /// A second of rain over the water there is (m), in the step of each second its sender chooses (0 in the others).
     pub rain_m_per_s: f64,
     /// Emit all tiles/basins instead of incremental deltas.
     pub full_snapshot: bool,
+    /// Steps of the water in this one (its speed: the lava, the rain and the edits once).
+    pub steps: usize,
+    /// Only the tiles whose columns moved by more than `ShallowWater::seen_m` since they were sent, with their instances to draw
+    /// (`shallow.ts:takeChanges`, session 42).
+    pub draws: bool,
 }
 
 impl Default for WaterStepInput {
@@ -94,6 +115,8 @@ impl Default for WaterStepInput {
             retry: false,
             rain_m_per_s: 0.0,
             full_snapshot: false,
+            steps: 1,
+            draws: false,
         }
     }
 }
@@ -156,7 +179,7 @@ fn pack_tile_snapshots(sw: &mut ShallowWater, full: bool) -> Vec<WaterTileSnapsh
     let cell = sw.config.cell;
     let mut snaps = Vec::with_capacity(keys.len());
     for (tx, tz) in keys {
-        if let Some(t) = sw.tiles.get(&(tx, tz)) {
+        if let Some(t) = sw.tiles.get(&(tx, tz)).filter(|t| !t.waiting) {
             let mut gm = [0.0f32; 256];
             let mut dm = [0.0f32; 256];
             for i in 0..256 {
@@ -169,10 +192,54 @@ fn pack_tile_snapshots(sw: &mut ShallowWater, full: bool) -> Vec<WaterTileSnapsh
                 ground_m: gm,
                 depth_m: dm,
                 flowing: t.flowing,
+                basin: t.basin,
             });
         }
     }
     snaps
+}
+
+/// The tiles that visibly changed since they were last sent (`sent`: their levels then, m), and the instances of these and of those beside
+/// them (their corners and sides read across a tile's edge).
+fn seen_changes(sw: &mut ShallowWater, lava: bool, sent: &mut FxHashMap<(i32, i32), Box<[f32; 256]>>, draws: &mut Vec<WaterTileDraw>) -> Vec<WaterTileSnapshot> {
+    let (cell, seen) = (sw.config.cell, sw.seen_m as f32);
+    let mut moved: OrderedSet<(i32, i32)> = OrderedSet::default();
+    for k in sw.changed.drain() {
+        let Some(t) = sw.tiles.get(&k).filter(|t| !t.waiting) else { continue };
+        let at = |i: usize| ((t.ground[i] + t.depth[i]) * cell) as f32;
+        let was = sent.entry(k).or_insert_with(|| Box::new([f32::NAN; 256]));
+        // (never sent: NaN, sent)
+        if (0..256).any(|i| !((at(i) - was[i]).abs() <= seen)) {
+            for i in 0..256 {
+                was[i] = at(i);
+            }
+            moved.insert(k);
+        }
+    }
+    let mut out = Vec::with_capacity(moved.len());
+    let mut drawn: OrderedSet<(i32, i32)> = OrderedSet::default();
+    for &(tx, tz) in moved.iter() {
+        let t = &sw.tiles[&(tx, tz)];
+        out.push(WaterTileSnapshot {
+            tx,
+            tz,
+            ground_m: std::array::from_fn(|i| (t.ground[i] * cell) as f32),
+            depth_m: std::array::from_fn(|i| (t.depth[i] * cell) as f32),
+            flowing: t.flowing,
+            basin: t.basin,
+        });
+        for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+            drawn.insert((tx + dx, tz + dz));
+        }
+    }
+    for &k in drawn.iter() {
+        if sw.tiles.get(&k).is_some_and(|t| !t.waiting) {
+            let mut feet = Vec::new();
+            let instances = Box::from(&sw.build_tile_instances_with_feet(k.0, k.1, &mut feet)[..]);
+            draws.push(WaterTileDraw { key: k, lava, instances, feet });
+        }
+    }
+    out
 }
 
 /// Core state machine executed inside the off-thread water runner (`water-thread.ts:WaterThread` +
@@ -189,6 +256,13 @@ pub struct WaterRunner {
     lava_tiles: Vec<(i32, i32)>,
     pending_air: OrderedSet<(i32, i32, i32)>,
     revision: u64,
+    /// The levels of the water's and the lava's tiles as last sent ([`WaterStepInput::draws`]).
+    sent: [FxHashMap<(i32, i32), Box<[f32; 256]>>; 2],
+    /// The caves' cells, pockets and water as last sent, the steps taken.
+    pockets_sent: (usize, usize, f64),
+    taken: u64,
+    /// Boxes of cells to look at for caves.
+    probes: Vec<(i32, i32, f64, f64, i32, i32)>,
 }
 
 impl WaterRunner {
@@ -219,6 +293,10 @@ impl WaterRunner {
             lava_tiles: Vec::new(),
             pending_air: OrderedSet::default(),
             revision: 0,
+            sent: Default::default(),
+            pockets_sent: (0, 0, 0.0),
+            taken: 0,
+            probes: Vec::new(),
         }
     }
 
@@ -424,7 +502,6 @@ impl WaterRunner {
                 cell: wcell,
             };
             let air_reader = &mut self.air;
-            let mut air_fn = |x: i32, y: i32, z: i32| air_reader.air(x, y, z);
 
             for &(p, r) in &input.ground {
                 self.water.forget_box(p - DVec3::splat(r), p + DVec3::splat(r), &mut wg);
@@ -436,45 +513,63 @@ impl WaterRunner {
                     let (x0, z0) = self.water.world_to_col(lo.x, lo.z);
                     let (x1, z1) = self.water.world_to_col(hi.x, hi.z);
                     let (y0, y1) = (((lo.y - o.y) / wcell).floor(), ((hi.y - o.y) / wcell).floor());
-                    self.water.probe_pockets(&mut wg, &mut air_fn, x0, x1, y0, y1, z0, z1);
+                    self.probes.push((x0, x1, y0, y1, z0, z1));
                 }
             }
             if self.water.pockets_on {
                 let wet = std::mem::take(&mut self.water.wetted);
-                for c in wet.chunks_exact(2) {
-                    self.water.probe_pockets(&mut wg, &mut air_fn, c[0], c[0], -1e9, 1e9, c[1], c[1]);
-                }
-                for &[ax, ay, az, bx, by, bz] in &input.columns {
-                    self.water.probe_pockets(
-                        &mut wg,
-                        &mut air_fn,
+                self.probes.extend(wet.chunks_exact(2).map(|c| (c[0], c[0], -1e9, 1e9, c[1], c[1])));
+                self.probes.extend(input.columns.iter().map(|&[ax, ay, az, bx, by, bz]| {
+                    (
                         ((ax - o.x) / wcell).floor() as i32,
                         ((bx - o.x) / wcell).ceil() as i32 - 1,
                         ((ay - o.y) / wcell).floor(),
                         ((by - o.y) / wcell).ceil(),
                         ((az - o.z) / wcell).floor() as i32,
                         ((bz - o.z) / wcell).ceil() as i32 - 1,
-                    );
+                    )
+                }));
+                // (looked at again once what they lacked of the ground or the air has come: an arrived column is sent once, and its cave
+                // was never found)
+                for p in std::mem::take(&mut self.probes) {
+                    let (x0, x1, y0, y1, z0, z1) = p;
+                    let asked = wg.reader.asked.len() + air_reader.asked.len();
+                    self.water.probe_pockets(&mut wg, &mut |x, y, z| air_reader.air(x, y, z), x0, x1, y0, y1, z0, z1);
+                    let tiles = |a: i32, b: i32| (a - 1).div_euclid(TILE_SIDE)..=(b + 1).div_euclid(TILE_SIDE);
+                    let waits = tiles(z0, z1).any(|tz| tiles(x0, x1).any(|tx| self.water.waits(tx * TILE_SIDE, tz * TILE_SIDE)));
+                    if (waits || wg.reader.asked.len() + air_reader.asked.len() > asked) && self.probes.len() < 4096 {
+                        self.probes.push(p);
+                    }
                 }
                 if !input.columns.is_empty() || retry || settled > 0 {
                     self.water.pockets.retry();
                 }
             }
-            if input.rain_m_per_s > 0.0 && input.tick % 60 == 0 {
+            if input.rain_m_per_s > 0.0 {
                 self.water.rain_on(input.rain_m_per_s / wcell);
             }
-            self.water.step(input.dt, input.max_water_tiles, &mut wg);
-            if self.water.pockets_on && !self.water.pockets.list.is_empty() {
-                self.water.step_pockets(input.dt, &mut wg, &mut air_fn);
+            for _ in 0..input.steps.max(1) {
+                self.water.step(input.dt, input.max_water_tiles, &mut wg);
+                if self.water.pockets_on && !self.water.pockets.list.is_empty() {
+                    self.water.step_pockets(input.dt, &mut wg, &mut |x, y, z| air_reader.air(x, y, z));
+                }
             }
         }
 
         // 6. Publish tile snapshots, basins/pockets, frozen lava boxes, and newly asked map entries.
-        let changed_tiles = pack_tile_snapshots(&mut self.water, input.full_snapshot);
-        let lava_changed_tiles = self
-            .lava
-            .as_mut()
-            .map_or_else(Vec::new, |l| pack_tile_snapshots(l, input.full_snapshot));
+        let mut draws = Vec::new();
+        let (changed_tiles, lava_changed_tiles) = if input.draws {
+            let [sw, sl] = &mut self.sent;
+            (
+                seen_changes(&mut self.water, false, sw, &mut draws),
+                self.lava.as_mut().map_or_else(Vec::new, |l| seen_changes(l, true, sl, &mut draws)),
+            )
+        } else {
+            (
+                pack_tile_snapshots(&mut self.water, input.full_snapshot),
+                self.lava.as_mut().map_or_else(Vec::new, |l| pack_tile_snapshots(l, input.full_snapshot)),
+            )
+        };
         let basins = {
             let mut wg = GroundMapReaderGround {
                 reader: &mut self.water_ground,
@@ -501,6 +596,12 @@ impl WaterRunner {
         {
             self.revision += 1;
         }
+        self.taken += 1;
+        let caves = (self.water.pockets.stats.cells, self.water.pockets.list.len(), self.water.pockets.stats.volume);
+        let pockets = (input.draws && self.taken % 30 == 0 && caves != self.pockets_sent).then(|| {
+            self.pockets_sent = caves;
+            Box::new(self.water.pockets.clone())
+        });
         let cell3 = wcell * wcell * wcell;
         let lava_m3 = self
             .lava
@@ -524,6 +625,9 @@ impl WaterRunner {
             pocket_cells: self.water.pockets.stats.cells,
             pocket_m3: self.water.pockets.stats.volume * cell3,
             steamed_m3: self.water.stats.steamed_cells * cell3,
+            draws,
+            pockets,
+            stats: self.water.stats,
         }
     }
 }
@@ -649,12 +753,16 @@ impl WaterThread {
     /// Spawn a full mapped off-thread water+lava+basins+pockets worker reading shared
     /// [`GroundMapReader`] and [`AirMapReader`] handles (`water-worker.ts`).
     pub fn spawn_mapped(init: WaterThreadInit) -> Self {
+        Self::spawn_runner(WaterRunner::new(init))
+    }
+
+    /// Spawn the thread of a runner already made (a scene's water handed over: [`WaterLink::adopt`]).
+    pub fn spawn_runner(mut runner: WaterRunner) -> Self {
         let (tx_cmd, rx_cmd) = std::sync::mpsc::channel::<WaterCommand>();
         let (tx_snap, rx_snap) = std::sync::mpsc::channel::<WaterFrameSnapshot>();
         let handle = std::thread::Builder::new()
             .name("tp-water".to_string())
             .spawn(move || {
-                let mut runner = WaterRunner::new(init);
                 while let Ok(cmd) = rx_cmd.recv() {
                     if let Some(snap) = runner.handle(cmd) {
                         let _ = tx_snap.send(snap);
@@ -690,6 +798,11 @@ impl WaterThread {
             out.push(snap);
         }
         out
+    }
+
+    /// The next snapshot ready, given away (its draws are megabytes: not copied).
+    pub fn take_snapshot(&mut self) -> Option<WaterFrameSnapshot> {
+        self.rx_snap.try_recv().ok()
     }
 
     /// Block until the next snapshot arrives from the worker thread (deterministic test sync).
@@ -745,8 +858,12 @@ impl WaterThread {
     }
 
     pub fn spawn_mapped(init: WaterThreadInit) -> Self {
+        Self::spawn_runner(WaterRunner::new(init))
+    }
+
+    pub fn spawn_runner(runner: WaterRunner) -> Self {
         Self {
-            mode: WasmWaterMode::Mapped(Box::new(WaterRunner::new(init))),
+            mode: WasmWaterMode::Mapped(Box::new(runner)),
             latest: WaterFrameSnapshot::default(),
             pending_snaps: Vec::new(),
         }
@@ -849,6 +966,10 @@ impl WaterThread {
         std::mem::take(&mut self.pending_snaps)
     }
 
+    pub fn take_snapshot(&mut self) -> Option<WaterFrameSnapshot> {
+        (!self.pending_snaps.is_empty()).then(|| self.pending_snaps.remove(0))
+    }
+
     pub fn wait_snapshot(&mut self) -> Option<WaterFrameSnapshot> {
         if !self.pending_snaps.is_empty() {
             Some(self.pending_snaps.remove(0))
@@ -866,6 +987,8 @@ pub struct WaterMirror {
     pub cell: f64,
     pub tiles: FxHashMap<(i32, i32), WaterTileSnapshot>,
     pub basins: FxHashMap<usize, BasinMessage>,
+    /// Its tiles kept by the caller (`ShallowWater::mirror`).
+    pub basins_only: bool,
 }
 
 impl WaterMirror {
@@ -875,17 +998,38 @@ impl WaterMirror {
             cell,
             tiles: FxHashMap::default(),
             basins: FxHashMap::default(),
+            basins_only: false,
         }
     }
 
     pub fn apply(&mut self, snap: &WaterFrameSnapshot) {
-        for t in &snap.changed_tiles {
+        for t in snap.changed_tiles.iter().filter(|_| !self.basins_only) {
             self.tiles.insert((t.tx, t.tz), t.clone());
         }
+        // (a message holds only what changed: its level, the tiles whose ground did; a pocket joined to another: gone)
         for b in &snap.basins {
-            self.basins.insert(b.id, b.clone());
+            if b.level <= -1e8 && b.tiles.is_empty() {
+                self.basins.remove(&b.id);
+                continue;
+            }
+            match self.basins.get_mut(&b.id) {
+                None => {
+                    self.basins.insert(b.id, b.clone());
+                }
+                Some(old) => {
+                    old.level = b.level;
+                    old.hollow |= b.hollow;
+                    for t in &b.tiles {
+                        match old.tiles.iter_mut().find(|o| o.key == t.key) {
+                            Some(o) => *o = t.clone(),
+                            None => old.tiles.push(t.clone()),
+                        }
+                    }
+                }
+            }
         }
     }
+
 
     /// Water surface elevation (world m) at `(wx, wz)`, or `None` if dry (`depth <= 0.05 cells`).
     pub fn level_at(&self, wx: f64, wz: f64) -> Option<f64> {
@@ -916,6 +1060,21 @@ impl WaterMirror {
             }
         }
         None
+    }
+}
+
+/// A tile's ground as its layer read it, for the map it is handed to.
+struct TileSource<'a>(&'a crate::shallow::WaterTile);
+
+impl GroundMapSource for TileSource<'_> {
+    fn ground(&mut self, x: i32, z: i32) -> f64 {
+        self.0.ground[col_index(x, z)]
+    }
+    fn soak(&mut self, x: i32, z: i32) -> f32 {
+        self.0.soak[col_index(x, z)]
+    }
+    fn sea(&mut self, x: i32, z: i32) -> bool {
+        self.0.is_sea(col_index(x, z))
     }
 }
 
@@ -994,6 +1153,60 @@ impl WaterLink {
         }
     }
 
+    /// The thread of a world's water and lava as they are, handed over whole (their tiles' ground given to the maps as they read it, never
+    /// read again), with the springs that stop (`(lava, x, z, until)`) and the lava's tiles to look at.
+    pub fn adopt(mut water: ShallowWater, lava: Option<ShallowWater>, springs: Vec<(bool, f64, f64, f64)>, lava_tiles: Vec<(i32, i32)>) -> Self {
+        let (origin, cell) = (water.origin, water.config.cell);
+        let (soaks, sea) = (water.soaks, water.sea_level_cells.is_some() && water.sea_mapped && water.sea_map.is_some());
+        let map_of = |w: &mut ShallowWater, soaks: bool, sea: bool| {
+            let mut map = GroundMap::new(w.tiles.len().max(256), soaks, sea);
+            for (tx, tz) in w.tile_keys() {
+                let Some(t) = w.tiles.get_mut(&(tx, tz)) else { continue };
+                t.slot = Some(map.ask(tx, tz, &mut TileSource(t)));
+            }
+            map
+        };
+        let ground = map_of(&mut water, soaks, sea);
+        let mut lava = lava;
+        let lava_cell = lava.as_ref().map(|l| l.config.cell);
+        let lava_ground = lava.as_mut().map(|l| map_of(l, false, false));
+        let air = AirMap::new(64);
+        let runner = WaterRunner {
+            origin,
+            sea_map: water.sea_map.clone(),
+            water,
+            lava,
+            water_ground: ground.attach(),
+            lava_ground: lava_ground.as_ref().map(GroundMap::attach),
+            air: air.attach(),
+            springs,
+            lava_tiles,
+            pending_air: OrderedSet::default(),
+            revision: 0,
+            sent: Default::default(),
+            pockets_sent: (0, 0, 0.0),
+            taken: 0,
+            probes: Vec::new(),
+        };
+        Self {
+            origin,
+            cell,
+            lava_cell,
+            ground,
+            lava_ground,
+            air,
+            thread: WaterThread::spawn_runner(runner),
+            mirror: WaterMirror { basins_only: true, ..WaterMirror::new(origin, cell) },
+            frozen: Vec::new(),
+            asked_water: OrderedSet::default(),
+            asked_lava: OrderedSet::default(),
+            asked_air: OrderedSet::default(),
+            posted: 0,
+            received: 0,
+            last_stats: WaterFrameSnapshot::default(),
+        }
+    }
+
     /// Queue a command for the worker thread, pre-populating the target column's tile in `ground`
     /// first (`water-link.ts:command`).
     pub fn command<S: GroundMapSource + ?Sized>(&mut self, cmd: WaterCommand, water_src: &mut S) {
@@ -1039,9 +1252,10 @@ impl WaterLink {
 
     /// Ingest any snapshots already emitted by the worker thread without blocking.
     pub fn poll(&mut self) -> Vec<WaterFrameSnapshot> {
-        let snaps = self.thread.drain_snapshots();
-        for snap in &snaps {
-            self.ingest(snap);
+        let mut snaps = Vec::new();
+        while let Some(snap) = self.thread.take_snapshot() {
+            self.ingest(&snap);
+            snaps.push(snap);
         }
         snaps
     }
@@ -1074,13 +1288,42 @@ impl WaterLink {
         for &k in &snap.asked_air_blocks {
             self.asked_air.insert(k);
         }
-        self.last_stats = snap.clone();
+        // (its counts only: its tiles and draws are the caller's)
+        self.last_stats = WaterFrameSnapshot {
+            revision: snap.revision,
+            tick: snap.tick,
+            active_tiles: snap.active_tiles,
+            total_tiles: snap.total_tiles,
+            water_m3: snap.water_m3,
+            lava_m3: snap.lava_m3,
+            pocket_cells: snap.pocket_cells,
+            pocket_m3: snap.pocket_m3,
+            steamed_m3: snap.steamed_m3,
+            stats: snap.stats,
+            ..Default::default()
+        };
+    }
+
+    /// [`Self::post`] after what the worker answered is taken in (`water-link.ts:step`).
+    pub fn step<WS, LS, AS>(
+        &mut self,
+        input: WaterStepInput,
+        water_src: &mut WS,
+        lava_src: Option<&mut LS>,
+        air_src: &mut AS,
+        fill_budget: usize,
+    ) where
+        WS: GroundMapSource + ?Sized,
+        LS: GroundMapSource + ?Sized,
+        AS: AirMapSource + ?Sized,
+    {
+        self.poll();
+        self.post(input, water_src, lava_src, air_src, fill_budget);
     }
 
     /// Service pending map requests (up to `fill_budget` tiles/blocks), refresh edited regions on
-    /// the writer maps, and dispatch the next step to the off-thread worker (`water-link.ts:step`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn step<WS, LS, AS>(
+    /// the writer maps, and dispatch the next step to the off-thread worker.
+    pub fn post<WS, LS, AS>(
         &mut self,
         input: WaterStepInput,
         water_src: &mut WS,
@@ -1092,7 +1335,6 @@ impl WaterLink {
         LS: GroundMapSource + ?Sized,
         AS: AirMapSource + ?Sized,
     {
-        self.poll();
 
         // 1. Fulfill worker tile/block requests (ground tiles first, then air blocks).
         let mut filled = 0usize;

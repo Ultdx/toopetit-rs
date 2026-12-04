@@ -88,8 +88,6 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let mut step_ms = Vec::with_capacity(steps);
     let mut blast_ms = Vec::new();
-    let mut total_bodies = 0usize;
-    let mut total_chunks = 0usize;
     let mut peak_breakdown = (0usize, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
 
     let mut awake = 0usize;
@@ -107,10 +105,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 });
                 let dt_b = tb.elapsed().as_secs_f64() * 1000.0;
                 blast_ms.push(dt_b);
-                if let CommandOutcome::Explode(rep) = out {
-                    total_bodies += rep.spawned_bodies;
-                    total_chunks += rep.spawned_flying_chunks;
-                }
+                assert!(matches!(out, CommandOutcome::Explode(_)));
             }
         }
         let ts = Instant::now();
@@ -128,6 +123,8 @@ pub fn run(args: &[String]) -> ExitCode {
         step_ms.push(dt_s);
         awake += world.physics.stats.awake_bodies;
     }
+    let made = world.fractures.stats;
+    let (total_bodies, total_chunks) = (made.bodies, made.chunks);
     let wall_s = wall_t0.elapsed().as_secs_f64();
     let sim_s = (steps as f64) * FIXED_DT;
 
@@ -152,8 +149,8 @@ pub fn run(args: &[String]) -> ExitCode {
         initial_voxels.saturating_sub(remaining_voxels)
     );
     println!(
-        "  spawned: {} dynamic bodies, {} flying chunks | max blast: {:.2} ms",
-        total_bodies, total_chunks, max_blast
+        "  spawned: {} dynamic bodies, {} flying chunks, {} lumps ({} fractures, {} cells, {} as dust) | max blast: {:.2} ms",
+        total_bodies, total_chunks, made.lumps, made.done, made.cells, made.dust, max_blast
     );
     println!(
         "  tick ms: p50={:.3}  p95={:.3}  p99={:.3}  max={:.3} (peak tick {}: stream={:.2} contacts={:.2} rapier={:.2}) | rhythm={:.2}x",

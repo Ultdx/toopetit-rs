@@ -210,10 +210,14 @@ fn a_blast_breaks_a_construction_by_the_matter_it_strikes() {
         assert!(part.regional.known.is_empty() && !part.regional.stored.is_empty());
         let out = w.apply_command(Command::Explode { center: DVec3::splat(1.28), radius_m: 0.3, force: 400.0, ignite: false, seed: 3 });
         let CommandOutcome::Explode(r) = out else { panic!("{out:?}") };
-        eprintln!("{matter}: {} cells, {} broken, {} pieces flying, {} bodies", r.object_cells_removed, r.fractured_objects, r.spawned_flying_chunks, r.spawned_bodies);
+        while w.fractures.busy() {
+            w.step(1.0 / 60.0);
+        }
+        let made = w.fractures.stats;
+        eprintln!("{matter}: {} cells carved, {} broken, {made:?}", r.object_cells_removed, r.fractured_objects);
         assert_eq!(r.fractured_objects, usize::from(breaks), "{matter}");
-        assert_eq!(r.spawned_flying_chunks > 0, breaks, "{matter}");
-        assert!(r.object_cells_removed > 1000 && r.spawned_bodies == 0);
+        assert_eq!(made.chunks > 0, breaks, "{matter}");
+        assert!(r.object_cells_removed + made.cells > 1000 && made.bodies == 0);
         assert_eq!(get(&w, id, 128, 128, 128), 0, "{matter}: its middle gone");
         assert_eq!(get(&w, id, 40, 40, 40), m, "{matter}: its corner stays");
     }

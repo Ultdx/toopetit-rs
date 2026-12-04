@@ -177,7 +177,8 @@ fn a_regional_blasts_fracture_as_the_oracles() {
     assert!(wrong.is_empty(), "{} problems:\n{}", wrong.len(), wrong.join("\n"));
 }
 
-/// The world's own blast there (`Command::Explode`), its plan's seed the golden's: the golden's cells leave building 10.
+/// The world's own blast there (`Command::Explode`): the cells the oracle's plan takes leave building 10, over the next steps,
+/// whether the focus stays or leaves before it is written.
 #[test]
 fn the_worlds_blast_in_a_regional_building_is_the_goldens() {
     let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
@@ -187,18 +188,39 @@ fn the_worlds_blast_in_a_regional_building_is_the_goldens() {
     }
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/regional/fracture-golden.json");
     let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let c = golden["cases"].as_array().unwrap().iter().find(|c| c["name"] == "rocket").unwrap();
+    let c = golden["cases"].as_array().unwrap().iter().find(|c| c["name"] == "world").unwrap();
     let mut loaded = load_scene("big-city", &FsAssetSource::new(scenes)).unwrap();
     loaded.description.objects.retain(|o| o.id == "building-10");
-    let mut w = tp_world::VoxelWorld::from_loaded_scene(&loaded);
-    let (id, o) = w.objects.iter().find(|(_, o)| o.name == "building-10").unwrap();
-    // (the golden's point, in the world; the plan's seed is the command's with the object's id)
-    let center = o.position + o.rotation * (DVec3::new(776.0, 568.0, 8.0) * 0.01);
-    let seed = 7 ^ (slotmap::Key::data(&id).as_ffi() as u32);
-    let out = w.apply_command(tp_world::Command::Explode { center, radius_m: 1.5, force: 115.0, ignite: false, seed });
-    let tp_world::CommandOutcome::Explode(r) = out else { panic!("{out:?}") };
-    let want = c["cells"].as_u64().unwrap();
-    eprintln!("the world's blast: {} cells, the golden's {want}; {} bodies, {} pieces flying", r.object_cells_removed, r.spawned_bodies, r.spawned_flying_chunks);
-    assert_eq!(r.object_cells_removed, want);
-    assert_eq!(r.spawned_bodies, 0, "no bodies in a regional object");
+    let mut left: Option<Vec<u8>> = None;
+    for away in [false, true] {
+        let mut w = tp_world::VoxelWorld::from_loaded_scene(&loaded);
+        let (id, o) = w.objects.iter().find(|(_, o)| o.name == "building-10").unwrap();
+        // (the golden's point, in the world)
+        let center = o.position + o.rotation * (DVec3::new(776.0, 568.0, 8.0) * 0.01);
+        w.focus = center;
+        let out = w.apply_command(tp_world::Command::Explode { center, radius_m: 1.5, force: 115.0, ignite: false, seed: 7 });
+        let tp_world::CommandOutcome::Explode(r) = out else { panic!("{out:?}") };
+        assert_eq!(r.fractured_objects, 1);
+        let mut steps = 0;
+        while w.fractures.stats.done == 0 && steps < 600 {
+            // (the player gone meanwhile: the bricks read are given back before it is written)
+            if away && steps == 2 {
+                w.focus = center + DVec3::new(500.0, 0.0, 0.0);
+            }
+            w.step(tp_world::FIXED_DT);
+            steps += 1;
+        }
+        let (made, want) = (w.fractures.stats, c["cells"].as_u64().unwrap());
+        eprintln!("the world's blast, read in {steps} steps: {made:?}, the golden's {want} cells");
+        assert_eq!(made.cells, want);
+        assert_eq!(made.bodies, 0, "no bodies in a regional object");
+        let o = &w.objects[id];
+        let part = o.regional.as_deref().unwrap();
+        assert_eq!(part.unknown_writes, 0, "nothing written into a brick not generated");
+        // (what it leaves around its crater, one cell in 8 each way: the same wherever the player is)
+        let around = (464..1088).step_by(8).flat_map(|x| (256..880).step_by(8).flat_map(move |y| (0..320).step_by(8).map(move |z| (x, y, z))));
+        let now: Vec<u8> = around.map(|(x, y, z)| part.regional.peek(&o.volume, x, y, z)).collect();
+        assert!(now.iter().any(|&m| m != 0));
+        assert!(*left.get_or_insert_with(|| now.clone()) == now, "what is left depends on where the player is");
+    }
 }

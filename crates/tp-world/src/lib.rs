@@ -17,10 +17,12 @@ mod column_copy;
 mod column_pool;
 pub mod commands;
 pub mod crater_carve;
+pub mod cut_body;
 pub mod cut_resting;
 mod fire_world;
 pub mod crash_world;
 mod fracture_world;
+pub mod fractures;
 mod soft_world;
 mod grain_world;
 pub mod loose;
@@ -38,12 +40,15 @@ pub mod place;
 pub mod rules;
 pub mod session;
 mod springs;
+pub mod standing_rivers;
 pub mod step_rules;
 pub mod world_queries;
 pub mod terrain_islands;
 pub mod terrain_stream;
 pub mod transactions;
 pub mod vehicles_world;
+mod water_off;
+pub use water_off::WATER_SPEED;
 pub mod water_particles_world;
 pub mod water_world;
 pub mod weather;
@@ -69,13 +74,14 @@ pub use terrain_stream::{
     COL_BLOCK, COL_SIDE, COL_SIZE_M, ColSquare, CraterRecord, DEEPEN_ASKED, DEEPEN_MS, GrownColumn,
     MAX_COLUMN, SHALLOW_FAR, SHALLOW_NEAR, TerrainColumn, TerrainGenConfig, TerrainStream,
 };
+pub use cut_body::SliceReport;
 pub use transactions::{
     BrickDelta, BrickState, MAX_LOG_BYTES, MAX_TRANSACTIONS, TargetVolume, TransactionEntry,
     TransactionLog,
 };
 pub use vehicles_world::{Imprinted, VehiclesState};
 pub use weather::{PRESET_FADE, WeatherCommand, WeatherPreset};
-pub use world::{FIXED_DT, MAX_FRACTURE_BODIES, SceneJet, StepPace, VoxelWorld, WorldStats};
+pub use world::{FIXED_DT, SceneJet, StepPace, VoxelWorld, WorldStats};
 pub use world_queries::{ActorsFilter, Pending, Query, QueryFilter, QueryHit, SPAWN_DEFAULTS, SpawnOptions, WorldQueries};
 pub use place::{PlaceLight, PlaceReport, PlaceRequest};
 pub use session::{Session, SessionError, SessionOptions};

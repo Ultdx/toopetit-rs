@@ -399,3 +399,45 @@ pub fn part_piece(v: &SparseVolume, nodes: &[u64], memo: &mut PartsMemo) -> Part
     }
     piece
 }
+
+/// Every connected part of a volume: the nodes of each, by the lowest key met.
+pub fn all_parts(v: &SparseVolume, memo: &mut PartsMemo) -> Vec<Vec<u64>> {
+    let mut keys: Vec<BrickKey> = v.bricks.keys().copied().chain(v.uniform.iter().filter(|e| *e.1 != 0).map(|e| *e.0)).collect();
+    keys.sort_unstable();
+    let mut met: rustc_hash::FxHashSet<u64> = Default::default();
+    let mut out = Vec::new();
+    for key in keys {
+        let Some(parts) = volume_parts(v, key, memo) else { continue };
+        for label in 1..=parts.n as u16 {
+            if !met.insert(node_of(key, label)) {
+                continue;
+            }
+            let mut nodes = vec![node_of(key, label)];
+            let mut at = 0;
+            while at < nodes.len() {
+                let (k, l) = split(nodes[at]);
+                at += 1;
+                let Some(mine) = volume_parts(v, k, memo) else { continue };
+                let base = (l as usize - 1) * 48;
+                let b = IVec3::from_array(k.coords().map(|c| c as i32));
+                for (f, d) in AROUND.iter().enumerate() {
+                    let n = b + *d;
+                    if n.min_element() < 0 || n.max_element() > 1023 {
+                        continue;
+                    }
+                    let k2 = BrickKey::new(n.x as u32, n.y as u32, n.z as u32);
+                    let Some(theirs) = volume_parts(v, k2, memo) else { continue };
+                    let (a, g) = (base + f * 8, f ^ 1);
+                    for q in 0..theirs.n {
+                        let other = q * 48 + g * 8;
+                        if (0..8).any(|w| mine.faces[a + w] & theirs.faces[other + w] != 0) && met.insert(node_of(k2, q as u16 + 1)) {
+                            nodes.push(node_of(k2, q as u16 + 1));
+                        }
+                    }
+                }
+            }
+            out.push(nodes);
+        }
+    }
+    out
+}
