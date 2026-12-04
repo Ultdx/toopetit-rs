@@ -6,14 +6,17 @@
 //! (in sub-phases 3B–3E) granular sand, islands, structural fracture, vehicles/crashes,
 //! kinematics, soft bodies, shallow water, and fire.
 
+pub mod air_map;
 pub mod basins;
 pub mod crash;
 pub mod dent;
 pub mod fire;
 pub mod floating_origin;
+pub mod flow;
 pub mod fracture;
 pub mod fracture_job;
 pub mod granular;
+pub mod ground_map;
 pub mod held_off;
 pub mod imprint;
 pub mod islands;
@@ -31,6 +34,8 @@ pub mod structure;
 pub mod vehicles;
 pub mod voxel_contacts;
 pub mod walker;
+pub mod water_particles;
+pub mod water_thread;
 pub mod waves;
 
 pub use dent::DentJob;
@@ -41,6 +46,11 @@ pub use crash::{
 };
 pub use fire::{Burning, Fire, FireConfig, FireRef, FireStats, FireWorld, FlameEmitter};
 pub use floating_origin::{FloatingOrigin, SHIFT_STEP, SHIFT_THRESHOLD};
+pub use flow::{
+    FLOW_FALLING, FLOW_FULL, FLOW_KNOWN, FLOW_LEAST, FLOW_LEVELS, FLOW_MOST, FLOW_SOLID,
+    FLOW_SOURCE, FLOW_SQUEEZE, FlowBlock, FlowLayer, FlowMode, FlowStats, flow_block_coords,
+    flow_block_key, flow_cell_coords, flow_cell_key, flow_stable,
+};
 pub use fracture::{
     CHUNK_BOUNCE, CHUNK_CELLS, CHUNK_FREE_TICKS, CHUNK_SLIDES, CHUNK_STEP, CORE_KEY,
     DustCloudEvent, EDGE_CELL, EDGE_NOISE, FEET_DIRS, FlyingChunk, FractureMask, FractureOutput,
@@ -79,13 +89,24 @@ pub use rapier_world::{
     VoxelPhysicsHooks,
 };
 pub use waves::{sea_wave, wave_phases};
+pub use water_particles::{
+    ClusterVolume, FluidBox, ParticleWater, WATER_CELL_M, WATER_CLUSTER_VOXELS, WATER_DEFAULT_RHO0,
+    WATER_LOAD_SMOOTHING, WATER_STEP_DT, WaterGpuBackend, WaterLoad, WaterParticle, WaterStepArgs,
+    WaterStepResult, WaterTimings, density_volumes, pack_colliders_bvh,
+};
+pub use air_map::{AirMap, AirMapReader, AirMapSource};
+pub use ground_map::{
+    GroundMap, GroundMapReader, GroundMapReaderGround, GroundMapSource, GroundMapWriterGround,
+    GroundSourceAdapter, READER_WALL_CELLS,
+};
 pub use basins::{BASIN_LIMIT, Basin, BasinMessage, BasinTileMessage, Outlet, POCKET};
 pub use pockets::{Pocket, PocketWorld, Pockets};
 pub use shallow::{
     CALM, FILM, FLOWING, LAVA_SET, SEA_WIND, STILL, SeaMap, ShallowConfig, ShallowWater, TILE_SIDE,
-    Ground, SEA, WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot, WaterStats,
-    WaterThread, WaterTile, WaterTileSnapshot, set_lava,
+    Ground, SEA, TileGround, WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot,
+    WaterStats, WaterThread, WaterTile, WaterTileSnapshot, set_lava,
 };
+pub use water_thread::{WaterLink, WaterMirror, WaterRunner, WaterStepInput, WaterThreadInit};
 pub use soft::{
     GRID as SOFT_GRID, NoContacts, SoftBody, SoftCarrier, SoftContacts, SoftLink, SoftManifold, SoftNode, SoftStep, SoftTopology,
     rotate_js,

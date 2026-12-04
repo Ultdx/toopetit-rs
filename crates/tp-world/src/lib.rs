@@ -36,6 +36,7 @@ pub mod terrain_islands;
 pub mod terrain_stream;
 pub mod transactions;
 pub mod vehicles_world;
+pub mod water_particles_world;
 pub mod water_world;
 pub mod weather;
 pub mod world;

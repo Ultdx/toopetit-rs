@@ -23,6 +23,17 @@ pub const SEA: u8 = 255;
 /// A column's water that may feed a pocket (cells: 4 cm).
 pub const FEED: f64 = 0.5;
 
+/// Result of [`Ground::fill_tile`] for shared-map ground readers (`ground-map.ts`, Phase 29.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileGround {
+    /// No bulk map backing: fall back to per-column `ground`/`soak`/`sea_at`.
+    Fallback,
+    /// Tile copied atomically from shared [`crate::ground_map::GroundMap`] slot `usize`.
+    Loaded(usize),
+    /// Off-thread reader does not have this tile yet: treated as a wall (`1e6`) until [`ShallowWater::settle`].
+    Waiting,
+}
+
 /// What a layer reads of the world for a column (cells from the layer's origin; `water-thread.ts:LayerSource`): its ground (cells,
 /// not rounded), its infiltration (cells a second, read only when the layer soaks), and whether it is the sea's (`seaAt`; `None`
 /// without a sea map: a column is then the sea's when its ground is under the level). A closure of `(x, z)` is a ground alone.
@@ -33,6 +44,25 @@ pub trait Ground {
     }
     fn sea_at(&mut self, _x: i32, _z: i32) -> Option<bool> {
         None
+    }
+    /// Optional bulk tile load from a shared [`crate::ground_map::GroundMap`] or [`crate::ground_map::GroundMapReader`].
+    fn fill_tile(
+        &mut self,
+        _tx: i32,
+        _tz: i32,
+        _ground: &mut [f64; 256],
+        _soak: Option<&mut [f32; 256]>,
+        _sea: Option<&mut [u8; 256]>,
+    ) -> TileGround {
+        TileGround::Fallback
+    }
+    /// Optional single-column tear-free read from an already-bound map `slot` (used by `forget`).
+    fn column_from_slot(&mut self, _slot: usize, _i: usize) -> Option<(f64, f32)> {
+        None
+    }
+    /// Whether `fill_tile` populates explicit sea column flags (`GroundMap::holds_sea`).
+    fn holds_sea(&self) -> bool {
+        false
     }
 }
 
@@ -92,8 +122,9 @@ pub struct WaterTile {
     pub seen: Option<f64>,
     /// Sources: columns kept at a water level without end `(col_idx -> level, cells)` (`shallow.ts:source`).
     pub sources: FxHashMap<usize, f64>,
-    /// Volumetric flow rates `(col_idx -> rate_cells3_per_s; f64::NEG_INFINITY = drain hole)`.
-    pub flows: FxHashMap<usize, f64>,
+    /// Volumetric flow rates `(col_idx, rate_cells3_per_s; f64::NEG_INFINITY = drain hole)`,
+    /// kept in JS `Map` insertion order so multi-flow updates match the oracle to the bit.
+    pub flows: Vec<(usize, f64)>,
     /// Optional infiltration rate per column (cells/s).
     pub soak: [f32; 256],
     /// True if any column in this tile currently has non-zero outflow flux.
@@ -101,6 +132,10 @@ pub struct WaterTile {
     /// Its columns of a basin (the basin's index + 1) or of the sea ([`SEA`]), 0 for none (`shallow.ts` `basin`): held at their
     /// level, what they give or take charged to the basin's volume (the sea's: without end), drawn by the basins and the sea pass.
     pub basin: [u8; 256],
+    /// Slot index in the shared [`crate::ground_map::GroundMap`] when backed by one (`shallow.ts:Tile.slot`).
+    pub slot: Option<usize>,
+    /// True when made by an off-thread reader before the map had its ground: acts as a wall until [`ShallowWater::settle`].
+    pub waiting: bool,
 }
 
 impl WaterTile {
@@ -114,10 +149,12 @@ impl WaterTile {
             age: cool.then_some([0.0; 256]),
             seen: None,
             sources: FxHashMap::default(),
-            flows: FxHashMap::default(),
+            flows: Vec::new(),
             soak: [0.0; 256],
             flowing: false,
             basin: [0; 256],
+            slot: None,
+            waiting: false,
         }
     }
 
@@ -125,6 +162,22 @@ impl WaterTile {
     #[inline]
     pub fn is_sea(&self, i: usize) -> bool {
         self.basin[i] == SEA
+    }
+
+    #[inline]
+    pub fn set_flow_entry(&mut self, idx: usize, rate: f64) {
+        if let Some(entry) = self.flows.iter_mut().find(|(k, _)| *k == idx) {
+            entry.1 = rate;
+        } else {
+            self.flows.push((idx, rate));
+        }
+    }
+
+    #[inline]
+    pub fn remove_flow_entry(&mut self, idx: usize) {
+        if let Some(pos) = self.flows.iter().position(|(k, _)| *k == idx) {
+            self.flows.remove(pos);
+        }
     }
 }
 
@@ -225,6 +278,8 @@ pub struct ShallowWater {
     pub soaks: bool,
     /// Tiles holding water on porous ground, soaked asleep every 30 steps (`soaking`).
     soaking: OrderedSet<(i32, i32)>,
+    /// Tiles created before an off-thread [`crate::ground_map::GroundMapReader`] had their ground (`shallow.ts:waitingTiles`).
+    pub waiting_tiles: OrderedSet<(i32, i32)>,
     sweep: u64,
     /// A tile drawn again only when a column moved by more than this (m; `shallow.ts:seen`), its basins' levels too.
     pub seen_m: f64,
@@ -253,6 +308,7 @@ impl ShallowWater {
             wetted: Vec::new(),
             soaks: false,
             soaking: OrderedSet::default(),
+            waiting_tiles: OrderedSet::default(),
             sweep: 0,
             seen_m: 0.003,
             stats: WaterStats::default(),
@@ -278,27 +334,69 @@ impl ShallowWater {
     {
         if !self.tiles.contains_key(&(tx, tz)) {
             let mut t = WaterTile::new(tx, tz, self.config.cool > 0.0);
-            for i in 0..256 {
-                t.ground[i] = ground_fn.ground(tx * TILE_SIDE + (i & 15) as i32, tz * TILE_SIDE + (i >> 4) as i32);
-            }
-            if self.soaks {
-                for i in 0..256 {
-                    t.soak[i] = ground_fn.soak(tx * TILE_SIDE + (i & 15) as i32, tz * TILE_SIDE + (i >> 4) as i32) as f32;
+            let mut sea_buf = [0u8; 256];
+            let holds_sea = ground_fn.holds_sea();
+            match ground_fn.fill_tile(
+                tx,
+                tz,
+                &mut t.ground,
+                self.soaks.then_some(&mut t.soak),
+                (self.sea_level_cells.is_some() && holds_sea).then_some(&mut sea_buf),
+            ) {
+                TileGround::Loaded(slot) => {
+                    t.slot = Some(slot);
+                    for b in &self.basins {
+                        mark(&mut t, (tx, tz), b, &mut self.changed);
+                    }
+                    if let Some(sea) = self.sea_level_cells {
+                        for i in 0..256 {
+                            let at = if holds_sea {
+                                sea_buf[i] == 1
+                            } else {
+                                t.ground[i] < sea
+                            };
+                            if at {
+                                t.basin[i] = SEA;
+                                t.depth[i] = (sea - t.ground[i]).max(0.0);
+                            }
+                        }
+                    }
                 }
-            }
-            for b in &self.basins {
-                mark(&mut t, (tx, tz), b, &mut self.changed);
-            }
-            if let Some(sea) = self.sea_level_cells {
-                for i in 0..256 {
-                    let (gx, gz) = (tx * TILE_SIDE + (i & 15) as i32, tz * TILE_SIDE + (i >> 4) as i32);
-                    let at = match ground_fn.sea_at(gx, gz) {
-                        Some(s) => s,
-                        None => t.ground[i] < sea,
-                    };
-                    if at {
-                        t.basin[i] = SEA;
-                        t.depth[i] = (sea - t.ground[i]).max(0.0);
+                TileGround::Waiting => {
+                    t.ground.fill(1e6);
+                    t.waiting = true;
+                    self.waiting_tiles.insert((tx, tz));
+                    for b in &self.basins {
+                        mark(&mut t, (tx, tz), b, &mut self.changed);
+                    }
+                }
+                TileGround::Fallback => {
+                    for i in 0..256 {
+                        t.ground[i] = ground_fn
+                            .ground(tx * TILE_SIDE + (i & 15) as i32, tz * TILE_SIDE + (i >> 4) as i32);
+                    }
+                    if self.soaks {
+                        for i in 0..256 {
+                            t.soak[i] = ground_fn
+                                .soak(tx * TILE_SIDE + (i & 15) as i32, tz * TILE_SIDE + (i >> 4) as i32)
+                                as f32;
+                        }
+                    }
+                    for b in &self.basins {
+                        mark(&mut t, (tx, tz), b, &mut self.changed);
+                    }
+                    if let Some(sea) = self.sea_level_cells {
+                        for i in 0..256 {
+                            let (gx, gz) = (tx * TILE_SIDE + (i & 15) as i32, tz * TILE_SIDE + (i >> 4) as i32);
+                            let at = match ground_fn.sea_at(gx, gz) {
+                                Some(s) => s,
+                                None => t.ground[i] < sea,
+                            };
+                            if at {
+                                t.basin[i] = SEA;
+                                t.depth[i] = (sea - t.ground[i]).max(0.0);
+                            }
+                        }
                     }
                 }
             }
@@ -306,6 +404,64 @@ impl ShallowWater {
             self.tile_order.insert((tx, tz));
         }
         self.tiles.get_mut(&(tx, tz)).unwrap()
+    }
+
+    /// Fill any tiles previously marked `waiting` whose ground has now been populated in `reader`
+    /// (`shallow.ts:settle`). Returns how many tiles settled.
+    pub fn settle(&mut self, reader: &mut crate::ground_map::GroundMapReader) -> usize {
+        if self.waiting_tiles.is_empty() {
+            return 0;
+        }
+        let keys = self.waiting_tiles.to_vec();
+        let holds_sea = reader.holds_sea();
+        let mut settled = 0usize;
+        let mut sea_buf = [0u8; 256];
+        for (tx, tz) in keys {
+            let Some(slot) = reader.find(tx, tz) else {
+                if self.tiles.contains_key(&(tx, tz)) {
+                    reader.asked.insert((tx, tz));
+                }
+                continue;
+            };
+            self.waiting_tiles.remove(&(tx, tz));
+            let Some(t) = self.tiles.get_mut(&(tx, tz)) else {
+                continue;
+            };
+            t.waiting = false;
+            t.slot = Some(slot);
+            reader.copy(
+                slot,
+                &mut t.ground,
+                self.soaks.then_some(&mut t.soak),
+                (self.sea_level_cells.is_some() && holds_sea).then_some(&mut sea_buf),
+            );
+            for b in &self.basins {
+                mark(t, (tx, tz), b, &mut self.changed);
+            }
+            if let Some(sea) = self.sea_level_cells {
+                for i in 0..256 {
+                    let at = if holds_sea {
+                        sea_buf[i] == 1
+                    } else {
+                        t.ground[i] < sea
+                    };
+                    if at {
+                        t.basin[i] = SEA;
+                        t.depth[i] = (sea - t.ground[i]).max(0.0);
+                    }
+                }
+            }
+            settled += 1;
+        }
+        settled
+    }
+
+    /// Whether column `(x, z)`'s tile is waiting for its ground from another thread (`shallow.ts:waits`).
+    #[inline]
+    pub fn waits(&self, x: i32, z: i32) -> bool {
+        self.tiles
+            .get(&(x.div_euclid(TILE_SIDE), z.div_euclid(TILE_SIDE)))
+            .is_some_and(|t| t.waiting)
     }
 
     /// Tile keys in creation order (matching JS `Map` iteration order on `ShallowWater.tiles`).
@@ -396,7 +552,7 @@ impl ShallowWater {
         let i = col_index(x, z);
         let t = self.ensure_tile(x >> 4, z >> 4, ground_fn);
         t.sources.remove(&i);
-        t.flows.remove(&i);
+        t.remove_flow_entry(i);
         self.wake_col(x, z);
     }
 
@@ -421,16 +577,22 @@ impl ShallowWater {
         let key = (x.div_euclid(TILE_SIDE), z.div_euclid(TILE_SIDE));
         let level = self.sea_level_cells;
         let soaks = self.soaks;
-        let Some(t) = self.tiles.get_mut(&key) else {
-            return;
-        };
         // (a layer that knows its sea's columns, `seaAt`: an edit never changes them)
-        let mapped = level.is_some() && ground_fn.sea_at(x, z).is_some();
+        let mapped = level.is_some() && (ground_fn.holds_sea() || ground_fn.sea_at(x, z).is_some());
         let i = col_index(x, z);
+        self.ensure_tile(key.0, key.1, ground_fn);
+        let t = self.tiles.get_mut(&key).unwrap();
         let was = t.ground[i];
-        t.ground[i] = ground_fn.ground(x, z);
-        if soaks {
-            t.soak[i] = ground_fn.soak(x, z) as f32;
+        if let Some((g, s)) = t.slot.and_then(|slot| ground_fn.column_from_slot(slot, i)) {
+            t.ground[i] = g;
+            if soaks {
+                t.soak[i] = s;
+            }
+        } else {
+            t.ground[i] = ground_fn.ground(x, z);
+            if soaks {
+                t.soak[i] = ground_fn.soak(x, z) as f32;
+            }
         }
         // (a basin's column: its counts too, not its level)
         let b = t.basin[i];
@@ -512,7 +674,8 @@ impl ShallowWater {
         G: Ground + ?Sized,
     {
         let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
-        self.ensure_tile(x.div_euclid(TILE_SIDE), z.div_euclid(TILE_SIDE), ground_fn).flows.insert(idx, rate);
+        self.ensure_tile(x.div_euclid(TILE_SIDE), z.div_euclid(TILE_SIDE), ground_fn)
+            .set_flow_entry(idx, rate);
         self.wake_col(x, z);
     }
 
@@ -573,9 +736,9 @@ impl ShallowWater {
         };
         let tile = self.ensure_tile(tx, tz, ground_fn);
         if rate_cells == 0.0 {
-            tile.flows.remove(&idx);
+            tile.remove_flow_entry(idx);
         } else {
-            tile.flows.insert(idx, rate_cells);
+            tile.set_flow_entry(idx, rate_cells);
         }
         self.wake_col(x, z);
     }
@@ -588,7 +751,7 @@ impl ShallowWater {
         let idx = (x.rem_euclid(TILE_SIDE) + 16 * z.rem_euclid(TILE_SIDE)) as usize;
         if let Some(tile) = self.tiles.get_mut(&(tx, tz)) {
             tile.sources.remove(&idx);
-            tile.flows.remove(&idx);
+            tile.remove_flow_entry(idx);
             self.wake_col(x, z);
         }
     }
@@ -737,7 +900,7 @@ impl ShallowWater {
         let g = G / self.config.cell;
         let n = ((dt * (g * most.max(self.deepest)).sqrt()) / 0.33).ceil().clamp(1.0, 16.0) as usize;
         let h = dt / n as f64;
-        let keep = (-self.config.damping * h).exp();
+        let keep = tp_math::js_exp(-self.config.damping * h);
         let (cell, still, film) = (self.config.cell, self.config.still, self.config.film);
         let mk = h * 9.81 * self.config.manning * self.config.manning * cell;
         let (bingham, cool) = (self.config.bingham, self.config.cool);
@@ -757,9 +920,9 @@ impl ShallowWater {
         let pour = |slab: &mut [Box<WaterTile>], stats: &mut WaterStats, basins: &mut Vec<Basin>, touched: &mut Vec<usize>, flowing: bool| {
             for t in slab[..updated].iter_mut() {
                 if flowing {
-                    for (&i, &rate) in &t.flows {
+                    for &(i, rate) in &t.flows {
                         let b = t.basin[i];
-                        let basin = (b != 0 && b != SEA).then_some(b as usize - 1);
+                        let basin = (b != 0 && b != SEA).then(|| b as usize - 1);
                         if rate > 0.0 {
                             stats.poured_cells += rate * h;
                             if b == SEA {
@@ -1372,7 +1535,8 @@ impl<G: Ground + ?Sized, A: FnMut(i32, i32, i32) -> Option<bool>> PocketWorld fo
         (self.air)(x, y, z)
     }
     fn ground(&mut self, x: i32, z: i32) -> f64 {
-        self.w.ground_at(x, z, self.ground).floor()
+        let g = self.w.ground_at(x, z, self.ground);
+        if self.w.waits(x, z) { f64::NAN } else { g.floor() }
     }
     fn top(&mut self, x: i32, z: i32) -> f64 {
         self.w.top(x, z, self.ground)
@@ -1627,232 +1791,7 @@ impl SeaMap {
     }
 }
 
-/// Compact render/query snapshot of a single shallow-water tile published across threads.
-#[derive(Debug, Clone)]
-pub struct WaterTileSnapshot {
-    pub tx: i32,
-    pub tz: i32,
-    pub ground_m: [f32; 256],
-    pub depth_m: [f32; 256],
-    pub flowing: bool,
-}
-
-/// Snapshot emitted by [`WaterThread`] when tiles change.
-#[derive(Debug, Clone, Default)]
-pub struct WaterFrameSnapshot {
-    pub revision: u64,
-    pub active_tiles: usize,
-    pub total_tiles: usize,
-    pub changed_tiles: Vec<WaterTileSnapshot>,
-    /// Lava columns set to rock since the previous snapshot (`[x, z, y, h, c, ...]`, world metres),
-    /// returned as an array for the world to write rather than mutating the world from the water thread.
-    pub frozen: Vec<f64>,
-}
-
-/// Commands accepted by [`WaterThread`].
-#[derive(Debug, Clone)]
-pub enum WaterCommand {
-    Pour { wx: f64, wz: f64, volume_m3: f64 },
-    SetSource { wx: f64, wz: f64, depth_cells: f64 },
-    SetFlow { wx: f64, wz: f64, rate_l_per_s: f64, drain: bool },
-    StopSource { wx: f64, wz: f64 },
-    RainOn { cells: f64 },
-    SetTileGround { tx: i32, tz: i32, ground_cells: [f64; 256] },
-    Step { dt: f64, max_tiles: usize },
-}
-
-/// Dedicated native OS-thread runner for [`ShallowWater`] (runs inline on `wasm32`), keeping
-/// fluid simulation completely off the main Rapier/render thread.
-#[cfg(not(target_arch = "wasm32"))]
-pub struct WaterThread {
-    tx_cmd: std::sync::mpsc::Sender<WaterCommand>,
-    rx_snap: std::sync::mpsc::Receiver<WaterFrameSnapshot>,
-    latest: WaterFrameSnapshot,
-    handle: Option<std::thread::JoinHandle<()>>,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl WaterThread {
-    pub fn spawn(
-        config: ShallowConfig,
-        default_ground: impl Fn(i32, i32) -> f64 + Send + 'static,
-    ) -> Self {
-        let (tx_cmd, rx_cmd) = std::sync::mpsc::channel::<WaterCommand>();
-        let (tx_snap, rx_snap) = std::sync::mpsc::channel::<WaterFrameSnapshot>();
-        let handle = std::thread::Builder::new()
-            .name("tp-water".to_string())
-            .spawn(move || {
-                let mut sw = ShallowWater::new(config);
-                let mut ground = default_ground;
-                let mut rev = 0u64;
-                while let Ok(cmd) = rx_cmd.recv() {
-                    match cmd {
-                        WaterCommand::Pour { wx, wz, volume_m3 } => {
-                            sw.pour(wx, wz, volume_m3, &mut ground);
-                        }
-                        WaterCommand::SetSource { wx, wz, depth_cells } => {
-                            sw.set_source(wx, wz, depth_cells, &mut ground);
-                        }
-                        WaterCommand::SetFlow { wx, wz, rate_l_per_s, drain } => {
-                            sw.set_flow(wx, wz, rate_l_per_s, drain, &mut ground);
-                        }
-                        WaterCommand::StopSource { wx, wz } => sw.stop_source(wx, wz),
-                        WaterCommand::RainOn { cells } => {
-                            sw.rain_on(cells);
-                        }
-                        WaterCommand::SetTileGround { tx, tz, ground_cells } => {
-                            let tile = sw.ensure_tile(tx, tz, &mut ground);
-                            tile.ground = ground_cells;
-                            sw.active.insert((tx, tz));
-                        }
-                        WaterCommand::Step { dt, max_tiles } => {
-                            sw.step(dt, max_tiles, &mut ground);
-                            if !sw.changed.is_empty() {
-                                rev += 1;
-                                let cell = sw.config.cell;
-                                let changed_keys: Vec<(i32, i32)> = sw.changed.drain().collect();
-                                let mut snaps = Vec::with_capacity(changed_keys.len());
-                                for (tx, tz) in changed_keys {
-                                    if let Some(t) = sw.tiles.get(&(tx, tz)) {
-                                        let mut gm = [0.0f32; 256];
-                                        let mut dm = [0.0f32; 256];
-                                        for i in 0..256 {
-                                            gm[i] = (t.ground[i] * cell) as f32;
-                                            dm[i] = (t.depth[i] * cell) as f32;
-                                        }
-                                        snaps.push(WaterTileSnapshot {
-                                            tx,
-                                            tz,
-                                            ground_m: gm,
-                                            depth_m: dm,
-                                            flowing: t.flowing,
-                                        });
-                                    }
-                                }
-                                let _ = tx_snap.send(WaterFrameSnapshot {
-                                    revision: rev,
-                                    active_tiles: sw.active.len(),
-                                    total_tiles: sw.tiles.len(),
-                                    changed_tiles: snaps,
-                                    frozen: Vec::new(),
-                                });
-                            }
-                        }
-                    }
-                }
-            })
-            .expect("spawn tp-water thread");
-        Self {
-            tx_cmd,
-            rx_snap,
-            latest: WaterFrameSnapshot::default(),
-            handle: Some(handle),
-        }
-    }
-
-    pub fn send(&self, cmd: WaterCommand) {
-        let _ = self.tx_cmd.send(cmd);
-    }
-
-    /// Non-blocking drain of the latest published water snapshot.
-    pub fn poll_snapshot(&mut self) -> &WaterFrameSnapshot {
-        while let Ok(snap) = self.rx_snap.try_recv() {
-            self.latest = snap;
-        }
-        &self.latest
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for WaterThread {
-    fn drop(&mut self) {
-        // Dropping `tx_cmd` closes the channel cleanly; join the worker thread if active.
-        let (dummy_tx, _) = std::sync::mpsc::channel();
-        let _ = std::mem::replace(&mut self.tx_cmd, dummy_tx);
-        if let Some(h) = self.handle.take() {
-            let _ = h.join();
-        }
-    }
-}
-
-/// Inline `wasm32` fallback for [`WaterThread`] with identical command/snapshot API.
-#[cfg(target_arch = "wasm32")]
-pub struct WaterThread {
-    sw: ShallowWater,
-    ground: Box<dyn FnMut(i32, i32) -> f64>,
-    latest: WaterFrameSnapshot,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl WaterThread {
-    pub fn spawn(
-        config: ShallowConfig,
-        default_ground: impl Fn(i32, i32) -> f64 + 'static,
-    ) -> Self {
-        Self {
-            sw: ShallowWater::new(config),
-            ground: Box::new(default_ground),
-            latest: WaterFrameSnapshot::default(),
-        }
-    }
-
-    pub fn send(&mut self, cmd: WaterCommand) {
-        let mut g = |x: i32, z: i32| (self.ground)(x, z);
-        match cmd {
-            WaterCommand::Pour { wx, wz, volume_m3 } => {
-                self.sw.pour(wx, wz, volume_m3, &mut g);
-            }
-            WaterCommand::SetSource { wx, wz, depth_cells } => {
-                self.sw.set_source(wx, wz, depth_cells, &mut g);
-            }
-            WaterCommand::SetFlow { wx, wz, rate_l_per_s, drain } => {
-                self.sw.set_flow(wx, wz, rate_l_per_s, drain, &mut g);
-            }
-            WaterCommand::StopSource { wx, wz } => self.sw.stop_source(wx, wz),
-            WaterCommand::RainOn { cells } => {
-                self.sw.rain_on(cells);
-            }
-            WaterCommand::SetTileGround { tx, tz, ground_cells } => {
-                let tile = self.sw.ensure_tile(tx, tz, &mut g);
-                tile.ground = ground_cells;
-                self.sw.active.insert((tx, tz));
-            }
-            WaterCommand::Step { dt, max_tiles } => {
-                self.sw.step(dt, max_tiles, &mut g);
-                if !self.sw.changed.is_empty() {
-                    self.latest.revision += 1;
-                    let cell = self.sw.config.cell;
-                    let keys: Vec<(i32, i32)> = self.sw.changed.drain().collect();
-                    let mut snaps = Vec::with_capacity(keys.len());
-                    for (tx, tz) in keys {
-                        if let Some(t) = self.sw.tiles.get(&(tx, tz)) {
-                            let mut gm = [0.0f32; 256];
-                            let mut dm = [0.0f32; 256];
-                            for i in 0..256 {
-                                gm[i] = (t.ground[i] * cell) as f32;
-                                dm[i] = (t.depth[i] * cell) as f32;
-                            }
-                            snaps.push(WaterTileSnapshot {
-                                tx,
-                                tz,
-                                ground_m: gm,
-                                depth_m: dm,
-                                flowing: t.flowing,
-                            });
-                        }
-                    }
-                    self.latest.active_tiles = self.sw.active.len();
-                    self.latest.total_tiles = self.sw.tiles.len();
-                    self.latest.changed_tiles = snaps;
-                }
-            }
-        }
-    }
-
-    pub fn poll_snapshot(&mut self) -> &WaterFrameSnapshot {
-        &self.latest
-    }
-}
+pub use crate::water_thread::{WaterCommand, WaterFrameSnapshot, WaterThread, WaterTileSnapshot};
 
 #[cfg(test)]
 mod tests {
