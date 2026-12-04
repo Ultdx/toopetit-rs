@@ -69,7 +69,9 @@ pub fn run(args: &[String]) -> ExitCode {
     // window's moves: the shadows that flash while moving)
     // (`--latency=n`: the frames paced as a window's, the GPU up to n frames behind; else each frame waits for it)
     let latency: usize = flag_value(args, "latency").and_then(|s| s.parse().ok()).unwrap_or(0);
+    // (`--pace=fps`: a frame every 1/fps s, as a window's; what is built on other threads gets the time it has in play)
     // (`--sharp`: after how many frames the rays ask for no finer leaf, 12 at most; `--census`: what fills the atlas at the end)
+    let pace: Option<f64> = flag_value(args, "pace").and_then(|s| s.parse().ok());
     let sharp = crate::has_flag(args, "sharp");
     let census = crate::has_flag(args, "census");
     let luma: Option<f64> = flag_value(args, "luma").and_then(|s| s.parse().ok());
@@ -315,6 +317,10 @@ pub fn run(args: &[String]) -> ExitCode {
                     w.step_snow();
                 }
                 w.refresh_statics();
+            }
+            // (a flight through the world: its columns made out of the step, as `tp-app` starts its threads)
+            if fly && !crate::has_flag(args, "no-pool") {
+                w.terrain.start_pool(0);
             }
             // (`--loose=share`: a blast's crater thrown as loose matter, the app's 0.1)
             w.blast_loose = flag_value(args, "loose").and_then(|s| s.parse().ok()).unwrap_or(0.0);
@@ -579,15 +585,24 @@ pub fn run(args: &[String]) -> ExitCode {
                     sharp_done = true;
                 }
             }
+            let spent_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
+            if let Some(fps) = pace {
+                let next = t_run + std::time::Duration::from_secs_f64((f + 1) as f64 / fps);
+                if let Some(wait) = next.checked_duration_since(Instant::now()) {
+                    std::thread::sleep(wait);
+                }
+            }
             match rendered {
                 Ok(stats) => {
-                    let frame_cpu_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
+                    let frame_cpu_ms = spent_ms;
                     if f >= 2 {
                         max_frame_cpu_ms = max_frame_cpu_ms.max(frame_cpu_ms);
                     }
                     if slow_ms.is_some_and(|s| frame_cpu_ms + world_ms > s) {
                         println!(
-                            "  slow f{f:>5}: world {world_ms:7.1} ms | frame {frame_cpu_ms:7.1} ms (tree step {:.1} [harvest {:.1}, roots {:.1}, walk {:.1}, instances {:.1} = regions {:.1} + hits {:.1} + variants {:.1} + pages {:.1}, submit {:.1}] / sync {:.1} [objects {:.1}, nodes {:.1}, flush {:.1}, splat {:.1}] / enc {:.1} / sub {:.1}) | GPU {:.1} ms | nodes {} (+{}) | atlas {} bricks, {} layers",
+                            "  slow f{f:>5}: world {world_ms:7.1} ms [stream {:.1}, of it statics {:.1}] | frame {frame_cpu_ms:7.1} ms (tree step {:.1} [harvest {:.1}, roots {:.1}, walk {:.1}, instances {:.1} = regions {:.1} + hits {:.1} + variants {:.1} + pages {:.1}, submit {:.1}] / sync {:.1} [objects {:.1}, nodes {:.1}, flush {:.1}, splat {:.1}] / enc {:.1} / sub {:.1}) | GPU {:.1} ms | nodes {} (+{}) | atlas {} bricks, {} layers",
+                            world.as_ref().map_or(0.0, |w| w.stats.stream_ms),
+                            world.as_ref().map_or(0.0, |w| w.stats.statics_ms),
                             stats.cpu_step_ms,
                             renderer.tree_lod.step_parts.harvest,
                             renderer.tree_lod.step_parts.roots,
@@ -669,6 +684,13 @@ pub fn run(args: &[String]) -> ExitCode {
                                 let darker = tiles.iter().zip(t0).filter(|(a, b)| **a < **b * ratio).count();
                                 if mean < m0 * ratio || darker * 8 > tiles.len() {
                                     println!("  luma f{f:>5}: mean {m0:.2} -> {mean:.2}, {darker} of {} tiles darker", tiles.len());
+                                }
+                            }
+                            if let Some(path) = flag_value(args, "luma-csv") {
+                                use std::io::Write;
+                                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                                    let row: Vec<String> = tiles.iter().map(|v| format!("{v:.2}")).collect();
+                                    let _ = writeln!(file, "{scene_id},{f},{},{}", corner.map_or(0, |c| c[0] * 1_000_000 + c[1] * 1000 + c[2]), row.join(","));
                                 }
                             }
                             luma_before = Some((mean, tiles));
