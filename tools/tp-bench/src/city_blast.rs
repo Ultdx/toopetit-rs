@@ -70,15 +70,13 @@ pub fn run(args: &[String]) -> ExitCode {
     let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
 
     let t_blast = Instant::now();
-    let (mut bodies, mut chunks, mut cells) = (0usize, 0usize, 0u64);
+    let mut cells = 0u64;
     let mut blast_ms = Vec::new();
     for (i, &p) in points.iter().enumerate() {
         let tb = Instant::now();
         if let CommandOutcome::Explode(r) =
             w.apply_command(Command::Explode { center: p, radius_m: radius, force: 115.0, ignite: false, seed: 1 + i as u32 })
         {
-            bodies += r.spawned_bodies;
-            chunks += r.spawned_flying_chunks;
             cells += r.object_cells_removed;
         }
         blast_ms.push(tb.elapsed().as_secs_f64() * 1000.0);
@@ -91,6 +89,10 @@ pub fn run(args: &[String]) -> ExitCode {
         w.step(FIXED_DT);
         step_ms.push(ts.elapsed().as_secs_f64() * 1000.0);
     }
+    // (what each blast broke leaves with its pieces over the steps)
+    let made = w.fractures.stats;
+    let (bodies, chunks) = (made.bodies, made.chunks);
+    cells += made.cells;
     let first_step = step_ms.first().copied().unwrap_or(0.0);
     let total_steps: f64 = step_ms.iter().sum();
     step_ms.sort_by(|a, b| a.total_cmp(b));

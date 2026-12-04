@@ -329,7 +329,25 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                     if actor_tool {
                         let (eye, fwd) = (glam::DVec3::from_array(cam.eye), glam::DVec3::from_array(cam.forward()));
-                        let r = w.actor_tool(eye, fwd, "panel-actor-1", &[("erika", "rest"), ("human", "idle")], cam.yaw);
+                        // (a scene that declares none of the tool's models: the first there is, as `tp-app` adds it)
+                        for &(model, _, scene) in tp_world::ACTOR_TOOL_MODELS {
+                            if w.knows_model(model) {
+                                break;
+                            }
+                            match tp_scene::models::read_scene_model(scene, model, &source) {
+                                Ok(Some(m)) => match w.add_model(&m) {
+                                    Ok(_) => {
+                                        renderer.extend_palette(&ctx, &w.palette);
+                                        println!("  model {model} added: {} palette entries", w.palette.len());
+                                        break;
+                                    }
+                                    Err(e) => println!("  model {model}: {e}"),
+                                },
+                                Ok(None) => println!("  model {model}: not there"),
+                                Err(e) => println!("  model {model}: {e}"),
+                            }
+                        }
+                        let r = w.actor_tool(eye, fwd, "panel-actor-1", cam.yaw);
                         println!("  actor tool at {actor_at:.2} s: {r:?}");
                     }
                 }
@@ -532,11 +550,10 @@ pub fn run(args: &[String]) -> ExitCode {
                                 let r = w.apply_command(tp_world::Command::Explode { center: h.point, radius_m: r, force: 1600.0, ignite: false, seed: k as u32 });
                                 if let tp_world::CommandOutcome::Explode(r) = r {
                                     println!(
-                                        "  blast f{f}: {:.1} ms, {} terrain cells, {} bodies, {} flying chunks, {} grains, {} objects now",
+                                        "  blast f{f}: {:.1} ms, {} terrain cells, {} objects breaking, {} grains, {} objects now",
                                         w.stats.last_blast_ms,
                                         r.terrain_cells_removed,
-                                        r.spawned_bodies,
-                                        r.spawned_flying_chunks,
+                                        r.fractured_objects,
                                         r.grains_released,
                                         w.objects.len()
                                     );

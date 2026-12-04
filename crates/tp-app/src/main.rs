@@ -10,6 +10,7 @@
 //! - F3: Toggle the telemetry, physics and visual control panel
 //! - F5: Reload current scene JSON from disk | R: Reset camera
 
+mod actor_tool;
 mod camera;
 mod ui;
 
@@ -86,9 +87,6 @@ impl CliConfig {
 const BLAST_LOOSE: f64 = 0.1;
 /// What a spring of the Spring tool gives at first (L/s).
 const SPRING_RATE: f64 = 200.0;
-/// The models the Actor tool asks for, in order, with their clip at rest: Erika (test-mixamo's, her FBX in the scenes' `models/local`,
-/// never committed), then test-models' humanoid; the first the scene's actors know.
-const ACTOR_TOOL_MODELS: &[(&str, &str)] = &[("erika", "rest"), ("human", "idle")];
 
 /// The gun's power (the oracle's `#muzzle`, 4 by default) and the hole's radius setting (`#radius`, 4 cm by default).
 const MUZZLE: f64 = 4.0;
@@ -123,10 +121,13 @@ struct ActiveApp {
     shot: Option<(PathBuf, Instant)>,
     done: bool,
     active_tool: SandboxTool,
+    /// The Slice tool's cut, turned about the line of sight (eighths of a turn from upright).
+    slice_turn: u32,
     current_weather: WeatherPreset,
     blast_seed: u32,
     /// The Actor tool's actors so far (their ids).
     actor_seq: u32,
+    actor_models: actor_tool::ActorToolModels,
     /// What the Spring tool's next spring gives (L/s); the water's steps a world step.
     spring_rate: f64,
     water_speed: usize,
@@ -277,9 +278,11 @@ impl ActiveApp {
             sim_running: true,
             time_scale: 1.0,
             active_tool: SandboxTool::Inspect,
+            slice_turn: 0,
             current_weather: WeatherPreset::Clear,
             blast_seed: 1,
             actor_seq: 0,
+            actor_models: Default::default(),
             spring_rate: SPRING_RATE,
             water_speed: tp_world::WATER_SPEED,
             bullets: Vec::new(),
@@ -484,8 +487,8 @@ impl ActiveApp {
                         seed: self.blast_seed,
                     }) {
                         self.set_toast(format!(
-                            "Blast: {} bodies, {} chunks ({:.1} ms)",
-                            rep.spawned_bodies, rep.spawned_flying_chunks, self.world.stats.last_blast_ms
+                            "Blast: {} objects breaking ({:.1} ms)",
+                            rep.fractured_objects, self.world.stats.last_blast_ms
                         ));
                     }
                 }
@@ -522,23 +525,55 @@ impl ActiveApp {
                 }
                 Err(why) => self.set_toast(why),
             },
-            SandboxTool::SpawnActor => {
-                // (a scene's model actor under the ray: limp, shoved along it; else a voxel character as the oracle's games add one,
-                // `actor-spawn/v1`: Erika when the scene has her (her files in models/local, never committed), else test-models'
-                // humanoid when it has it, facing the camera; a scene that declares neither refuses it: the humanoid ragdoll then.
-                // `VoxelWorld::actor_tool`, `tp-bench gpu --actor-tool`'s too)
-                let id = format!("panel-actor-{}", self.actor_seq + 1);
-                match self.world.actor_tool(eye, fwd, &id, ACTOR_TOOL_MODELS, self.camera.yaw) {
-                    tp_world::ActorToolOutcome::Limp(id) => self.set_toast(format!("{id}: limp")),
-                    tp_world::ActorToolOutcome::Spawned(what) => {
-                        self.actor_seq += 1;
-                        self.set_toast(what);
-                    }
-                    tp_world::ActorToolOutcome::Fallback { humanoid, refused } => {
-                        self.actor_seq += 1;
-                        self.set_toast(format!("Spawned active ragdoll #{humanoid} ({refused})"));
-                    }
+            SandboxTool::Slice => {
+                let hit = self.world.raycast(eye, fwd, 20.0);
+                let Some(tp_world::WorldHitTarget::StaticObject(object) | tp_world::WorldHitTarget::DynamicBody(object)) = hit.as_ref().map(|h| h.target.clone())
+                else {
+                    self.set_toast("Nothing to slice there");
+                    return;
+                };
+                // (the plane holds the line of sight, turned about it: the line drawn on the screen)
+                let right = DVec3::from_array(self.camera.right());
+                let (sin, cos) = (f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4).sin_cos();
+                let normal = right * cos + right.cross(fwd) * sin;
+                let point = hit.map_or(eye, |h| h.point);
+                match self.world.apply_command(Command::Slice { object, point, normal, apart_mps: 0.4 }) {
+                    CommandOutcome::Sliced(r) => self.set_toast(format!("Sliced into {} pieces", r.pieces.len())),
+                    CommandOutcome::Refused(why) => self.set_toast(format!("Not sliced: {why}")),
+                    _ => {}
                 }
+            }
+            SandboxTool::SpawnActor => {
+                let u = actor_tool::Use { eye, fwd, yaw: self.camera.yaw, scene: self.current_scene.clone() };
+                // (a model actor under the ray goes limp: no model to have)
+                let limp = matches!(self.world.raycast(eye, fwd, 80.0).map(|h| h.target), Some(tp_world::WorldHitTarget::ActorPart(_)));
+                self.use_actor_tool(u, limp);
+            }
+        }
+    }
+
+    /// The Actor tool: a model actor under the ray limp, shoved along it; else a voxel character as the oracle's games add one
+    /// (`actor-spawn/v1`), facing the camera: Erika when her files are there (models/local, never committed), else test-models' humanoid,
+    /// read and added to the scene when it does not declare them ([`actor_tool`]); with neither, the procedural humanoid's ragdoll.
+    /// (`VoxelWorld::actor_tool`, `tp-bench gpu --actor-tool`'s too)
+    fn use_actor_tool(&mut self, u: actor_tool::Use, limp: bool) {
+        if !limp {
+            match self.actor_models.ready(&mut self.world, &self.scenes_dir, &u) {
+                actor_tool::Ready::Now(true) => self.renderer.extend_palette(&self.ctx, &self.world.palette),
+                actor_tool::Ready::Now(false) => {}
+                actor_tool::Ready::Reading => return self.set_toast("Reading the character's model..."),
+            }
+        }
+        let id = format!("panel-actor-{}", self.actor_seq + 1);
+        match self.world.actor_tool(u.eye, u.fwd, &id, u.yaw) {
+            tp_world::ActorToolOutcome::Limp(id) => self.set_toast(format!("{id}: limp")),
+            tp_world::ActorToolOutcome::Spawned(what) => {
+                self.actor_seq += 1;
+                self.set_toast(what);
+            }
+            tp_world::ActorToolOutcome::Fallback { humanoid, refused } => {
+                self.actor_seq += 1;
+                self.set_toast(format!("Spawned active ragdoll #{humanoid} ({refused})"));
             }
         }
     }
@@ -664,6 +699,10 @@ impl ActiveApp {
         self.fps_ema = self.fps_ema * 0.92 + inst_fps * 0.08;
 
         self.poll_hot_reload();
+        // (a character asked for in the scene still there, its model read)
+        if let Some(u) = self.actor_models.poll().filter(|u| u.scene == self.current_scene) {
+            self.use_actor_tool(u, false);
+        }
         self.fly.step(&mut self.camera, dt_s);
 
         // Step the live simulation at fixed 60 Hz with smooth time scaling.
@@ -777,6 +816,9 @@ impl ActiveApp {
                 toast_str,
                 &mut springs,
             );
+            if self.active_tool == SandboxTool::Slice {
+                ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
+            }
         });
         self.spring_rate = springs.rate;
         if springs.speed != self.water_speed {
@@ -944,16 +986,22 @@ impl ApplicationHandler for AppRunner {
                         app.switch_scene(&id);
                     } else if pressed && code == KeyCode::KeyR && !resp.consumed {
                         app.camera = app.default_camera;
+                    } else if pressed && code == KeyCode::KeyT && !resp.consumed && app.active_tool == SandboxTool::Slice {
+                        app.slice_turn = (app.slice_turn + 1) % 4;
                     } else if pressed && code == KeyCode::KeyP && !resp.consumed {
                         app.sim_running = !app.sim_running;
                         app.set_toast(if app.sim_running { "Simulation resumed" } else { "Simulation paused" });
                     } else if pressed && code == KeyCode::KeyZ && !resp.consumed {
-                        if let CommandOutcome::Undone(id) = app.world.apply_command(Command::Undo { mode: UndoMode::Live }) {
-                            app.set_toast(format!("Undid transaction #{id}"));
+                        match app.world.apply_command(Command::Undo { mode: UndoMode::Live }) {
+                            CommandOutcome::Undone(id) => app.set_toast(format!("Undid transaction #{id}")),
+                            CommandOutcome::Refused(why) => app.set_toast(why),
+                            _ => {}
                         }
                     } else if pressed && code == KeyCode::KeyY && !resp.consumed {
-                        if let CommandOutcome::Redone(id) = app.world.apply_command(Command::Redo) {
-                            app.set_toast(format!("Redid transaction #{id}"));
+                        match app.world.apply_command(Command::Redo) {
+                            CommandOutcome::Redone(id) => app.set_toast(format!("Redid transaction #{id}")),
+                            CommandOutcome::Refused(why) => app.set_toast(why),
+                            _ => {}
                         }
                     } else if pressed
                         && !resp.consumed
@@ -967,6 +1015,7 @@ impl ApplicationHandler for AppRunner {
                                 | KeyCode::Digit6
                                 | KeyCode::Digit7
                                 | KeyCode::Digit8
+                                | KeyCode::Digit9
                         )
                     {
                         let idx = match code {
@@ -977,7 +1026,8 @@ impl ApplicationHandler for AppRunner {
                             KeyCode::Digit5 => 4,
                             KeyCode::Digit6 => 5,
                             KeyCode::Digit7 => 6,
-                            _ => 7,
+                            KeyCode::Digit8 => 7,
+                            _ => 8,
                         };
                         app.active_tool = SandboxTool::ALL[idx];
                         app.set_toast(format!("Tool: {}", app.active_tool.label()));

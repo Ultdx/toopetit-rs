@@ -206,6 +206,16 @@ impl SurfaceTilesGpu {
     }
 
     /// Bake seamless 512×512 PBR surface tiles + full mip pyramid for every look with `surface`.
+    /// The table of looks written for a palette that grew, its tiles kept (`false` when a new look has tiles of its own: the whole bake).
+    pub fn refresh_table(&self, queue: &wgpu::Queue, palette: &Palette) -> bool {
+        let (table, tiled) = pack_surface_tables(palette);
+        if tiled != self.tiled_looks {
+            return false;
+        }
+        queue.write_buffer(&self.tiles_uniform, 0, bytemuck::cast_slice(&table));
+        true
+    }
+
     pub fn bake_for_palette(
         &mut self,
         device: &wgpu::Device,

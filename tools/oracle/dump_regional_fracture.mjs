@@ -10,7 +10,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const oracle = 'C:/Development/Projects/test-voxel-engine/';
 const imp = (p) => import(pathToFileURL(oracle + p).href);
-const { loadScene, objectGenerator, validateScene } = await imp('src/engine/world/scene.js');
+const { buildWorld, loadScene, objectGenerator, validateScene } = await imp('src/engine/world/scene.js');
 const F = await imp('src/engine/physics/fracture.js');
 const { RegionalVolume } = await imp('src/engine/voxel/volume.js');
 const { materials } = await imp('src/engine/voxel/materials.js');
@@ -37,9 +37,21 @@ const concrete = materials.findIndex((m) => m?.id === 'concrete');
 // (the port's explode for r = 1.5 m: reach 1.35 r, fine 0.75 r, spacing 0.45 r within 16..40, 24 pieces, rough 0.25, core 0.55 r, a second
 // level of 4 within 0.9 r)
 const r = 150;
+// (the plan the oracle's own world queues for that blast, at its first step: the building alone, as the port's test)
+const worldPlan = () => {
+  const alone = structuredClone(d);
+  alone.objects = alone.objects.filter((o) => o.id === 'building-10');
+  const w = buildWorld(alone),
+    o = w.objects.find((x) => x.id === 'building-10');
+  o.materialize();
+  w.applyCommand({ type: 'explode', object: 'building-10', point: o.toWorld([7.76, 5.68, 0.08]), radius: 1.5, force: 115 });
+  const { density, mask, ...plan } = w.fractures[0].job.plan;
+  return plan;
+};
 const CASES = [
   { name: 'rocket', plan: { point: [776, 568, 8], reach: r * 1.35, fine: r * 0.75, spacing: Math.min(40, Math.max(16, r * 0.45)), most: 24, seed: 7, rough: 0.25, core: r * 0.55, split: 4, splitReach: r * 0.9 } },
   { name: 'edited', edits: true, plan: { point: [776, 568, 8], reach: 270, fine: 270, spacing: 20, most: 16, seed: 12345, rough: 0.3, core: 75 } },
+  { name: 'world', plan: worldPlan() },
 ];
 const out = { dims, density: [...DENSITY], concrete, cases: [] };
 for (const c of CASES) {

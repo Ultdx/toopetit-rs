@@ -75,7 +75,8 @@ date: strike an item when it lands, with its session.
   frame) and a vehicle's blast (the fracture on one thread: **174 → 51 ms**), terrain left floating (**the islands ported**), the
   renderer's `replace` carves (**fixed**), the Shoot tool (**the oracle's bullets**), the Actor tool (`actor-spawn/v1` asked for, Erika
   or the humanoid: ~~waiting for the world's port~~ **a voxel character since Session 31 where the scene declares the model**
-  (test-models: the humanoid; test-mixamo: Erika); **elsewhere still the old procedural ragdoll**), the panel's titles. **Open:** the fir's pads under its fronds (the oracle's own
+  (test-models: the humanoid; test-mixamo: Erika); ~~elsewhere still the old procedural ragdoll~~ **in any scene since Session 31, suite 3**),
+  the panel's titles. **Open:** the fir's pads under its fronds (the oracle's own
   look: Yohan's call), his full atlas not reproduced at a standing eye (the reach now pulled in under its pressure), the generator's
   cap while turning (512 nodes a frame on main and here).
 
@@ -154,9 +155,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
   `model_actor_tools.rs`). ~~Left: seats and `swap`, `player`~~ **the oracle's since Session 31** (`dump_actor_rules.mjs`: seats,
   carried actors, the rules' hits, the queries' parts; `velocity/v1` with `contacts`, `tone.ground`, `touching`); ~~the physics after
   the limp moment~~ **compared by behaviour in Session 31** (`tp-bench limp` against `ragdoll-bench.mjs` and `ragdoll-ground-bench.mjs`:
-  Rapier 0.36's, see there). Left: **the limp actors do not all fall asleep** (Session 31: 5/20 asleep after 8 s on the plate against the
-  oracle's 17/20, Erika on demo-load's slope never; one cause found and its fix written, off by default: `VoxelContacts::hold_resting`,
-  see Session 31, suite 2), a player's walking character for `player` (nothing steps `physics.characters`), the
+  Rapier 0.36's, see there). ~~The limp actors do not all fall asleep~~ **they do since Session 31, suite 3** (195 of 200 after 10 s, 48 before; Erika on demo-load's slope
+  after 5 s). Left: a player's walking character for `player` (nothing steps `physics.characters`), the
   oracle's `wall-press-bench.mjs` (its 2D drive). The game's walkers stand until it moves them.
 - **Floating bodies float since Session 10** (`float_points`, `water_level_at`, the oracle's waves). ~~Left: the water of pockets
   under the rock and the oracle's basins in `water_level_at`~~: **both since Session 16** (a body in a flooded cave or a basin lake
@@ -2316,6 +2316,36 @@ under the lock, other sessions at work (CPU 34–65 %): `crash`, `load` and `col
 → 1.070 / 1.040 ms, p99 3.58 / 3.22 → 3.44 / 3.32; `collapse` p50 1.57 / 1.56 → 1.39 / 1.31, p99 3.93 / 3.61 → 4.22 / 3.44, longest 9.1 / 8.0
 → 9.6 / 8.5. The tower keeps 6 661 cells against 6 686: 25 cells, not traced; what changed there is where its rubble's grains are laid.
 
+**B7, an object broken over the steps (`fractures.rs`, `fracture_plan.rs`, new; `world.rs`, `fracture.rs`, `islands.rs`):** a blast no
+longer breaks an object in its own call. What it reaches is queued with the oracle's plan (`blast_plan`: the matter's reach, core and piece
+sizes; `whole_plan` for a body hit hard), read whole on its own thread and taken at a step set by its size (2 steps, one more per 1 000
+bricks: the same on every machine), then written **with** its pieces in one step: 4 bodies at
+most for a blast (12 else), within the world's 16 fragments, those at rest frozen to make room (`settle_piece`, resting on what holds them);
+the pieces of 4 096 cells and more past them fly; the rest is lumps thrown over the steps as grains, the crumbs dust. An object is broken
+only within the blast's radius (the port took 1.45 times it). A lattice's wave goes through the same queue, and the object is solved again
+once it is written. A body breaks at its matter's own speed (`fracture.speed`; 4.5 m/s for any, and nothing came of it). `takeOff`'s feet.
+The scene's `fracturePieces`, `fractureBodies`, `fractureChunks`, `blastPieces`, `blastBodies`, `blastSplit`, `fragmentBudget` are read.
+**Goldens live:** the feet and the world's five plans: no fracture golden is ignored any more. `tests/fractures_world.rs`: a wall blasted,
+every cell of it counted afterwards (what stands, pieces, laid grains, dust).
+**A bug found (`detached_islands`):** a search that stopped at an anchor or at its 8 192 cells left its cells marked; a corner they enclosed
+was then taken for an island and dropped, from a whole block too (test `a_corner_enclosed_by_a_stopped_search_is_not_an_island`: two).
+Meeting another search's cells now means held; the search is also five times faster (86 → 16 ms on the same loaded machine).
+**Regional objects (the big city's buildings):** the same queue, their bricks generated before they are read, no bodies made of them, their
+islands left to `regional.rs`; the volume is never copied (its bricks are shared). Golden `world`: a blast on building 10 takes the oracle's
+4 409 196 cells; first read 85 steps after the blast, 9 now.
+**Departures:** a blast's fracture is read by count (the oracle: while its step has room, 6 ms at least). An object written while it is
+read is not read again (three times at most there): the bricks written are merged with what left. `shave_volume` only after a wave, as the
+oracle's `residue` (a blast shaved 1 400 cells of a wall, gone uncounted).
+**Left:** `releaseSoon` breaking a heavy object where it stands (`voxel-world.ts:6741`), `relaunch` of a settled piece, smashes and the
+flying pieces' own steps (fracture 9, B11), masonry units (the generator's, not reachable from an object), `shatter` (glass), the lattice's
+delay and its solve spread over the ticks (B8). `regional_generate` is visible to the crate (one word in `regional.rs`).
+**Verification of B7 (04/12):** the full suite on `dc73982`: 94 suites, 294 passed, 1 failed (the `world` golden, then planned with the wrong
+matter: fixed since), 5 ignored. Gates against `main` `f81dfe4`, A-B-A-B under the lock, the machine quiet: `crash`, `load`, `collapse`,
+`water` PASS on every run, `city-blast` ran. `collapse`'s blast call 29.0 / 29.3 → **3.9 / 3.5 ms**; `city-blast`'s 77 → **2.6 ms**.
+**Known point, the steps after a blast are slower** (`collapse`): p50 1.32 / 1.40 → 2.66 / 2.61 ms, the longest 8.0 / 7.9 → 16.2 / 15.7 ms, and
+22.6 ms on one run since the thread (the gate: 25). More of the tower breaks now (6 661 cells left → 74). The cause is not traced; first
+suspect, not checked: some 300 lumps of up to 4 096 cells laid as grains 1 000 cells a step.
+
 ---
 
 ### Session 31 (branch `claude/actors-1639f0`) — 02/12/2026 : The Model Actors' Leftovers — the Audit
@@ -2936,6 +2966,23 @@ refused (since Session 32: before it, edited columns never left). The renderer's
 
 ---
 
+### Session 30, Suite 5 (branch `claude/big-city-a45ec1`) — 04/12/2026 : Blocks Drawn Over Craters That Were Not There (Item 6, Part 2)
+
+**Reproduced with the real renderer, the frame as the game makes it** (`crates/tp-render/tests/blast_drawn.rs`: 16 blasts of the game's tool on
+the rocks and plants of `test-river`): **71 817 voxels of the intact relief drawn over the craters in 32 bricks** from 10 m, 90 693 in 44 bricks
+from 3 m; the largest a slab of grass of 48 × 16 × 64 cm, flat on brick borders, with nothing of it in the world.
+- **Cause, not the atlas:** a scattered object that a blast changes is taken out of the terrain's tree, the bricks under it made again
+  (`pump_unstamps`). The blast's crater still waited in the queue of edits, the store alone was read: the generator's relief, without the
+  crater, took its place in the queue, for good. The oracle's generator carves its craters itself; the port's does not.
+- **Fixed:** the edit still waiting is read first. **0 voxels** in both sequences. Where the column has left, an object's cell already open
+  stays open.
+- **Why the earlier tests missed it:** they compared what the world sends with its columns, without the scattered objects' bricks.
+
+**Verification Gate** (on `next` `a9eae5a`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, `blast_drawn` **2 passed** (the
+same run without the fix counted the bricks above).
+
+---
+
 ### Session 36 (branch `claude/water-0cbc14`) — 04/12/2026 : The Water of Yohan's Play Test (Items 8, 9 and 10)
 
 **Asked:** items 10 (a Spring tool in `tp-app`), 8 parts 2 and 3 (the sea to the horizon, distant rivers visible) and 9 (water that
@@ -3013,3 +3060,78 @@ both its falls from the start; `dunes` and `test-landscape` load and draw. The t
 
 **Left:** the standing rivers are not stepped (digging their bank does not drain them); a spring's water runs on the terrain, never on an
 object's floor (the oracle's columns); the played sea past its map has no shore distance, so its waves do not turn toward the coast there.
+
+---
+
+### Session 29, slicing (branch `claude/physics-slice`) — 04/12/2026 : Cutting a Moving Object, Slicing along a Plane
+
+**Asked (by the coordinating session, for Yohan's inspection game: slicing objects to find what is hidden in them):** steps 1 and 6 of
+`docs/plans/object-voxel-size.md`: a moving body that is cut splits, a clean slice with no matter lost, a tool to try it.
+
+**A moving object cut (`cut_body.rs`, new):** its cells taken were gone and nothing else happened: it stayed one body, with its old boxes and
+mass. They are now looked at once a step, as the oracle's `splitDisconnected` does for a body: with one side left open, every closed part
+leaves; with all closed, the largest stays. What leaves is sand as grains, soil as clods, 64 cells or fewer as rubble, else a body with the
+motion it had there (the spin's share included). **`rebuild_body`** makes a body's boxes, contact points and mass again and keeps its motion,
+its joints and what holds it: after a cut, a slice, matter added, and a crash's dent (a dented car kept its old boxes). A grab follows the
+piece it holds. Digs, blades, bullets, fire and fractures all feed it. **Golden** `dump_cut_body.mjs`: 12 cases, cell for cell.
+**A clean slice (`tp_physics::slice`, new; `Command::Slice`; the oracle has none):** each cell goes to the side its centre is on; the largest
+piece stays the object, the others are bodies named `name#id` (the renderer finds an object by its name: every piece cut off was
+`name_piece`). Parts the plane does not touch, and crumbs under 27 cells, stay with the largest piece of their side. A static object becomes
+bodies; a building, a vehicle, an actor's part, a soft or bearing object is refused. All in cells, metres converted once per function, for the
+finer voxels to come. Tests `slice.rs` (any plane: no cell lost, none twice, each on its side), `cut_body_world.rs` (sliced again and again:
+same cells, same mass; both halves of a resting object held).
+**`tp-app`:** the Slice tool, key 9, T turns the cut (a line on the screen shows it).
+**Undo (Z):** a slice is undone whole: its pieces go, its object stands where and as it stood; redo slices it again. It is refused, with a
+message, once one of the pieces has lost or gained matter. **An undo takes back only the cells its edit changed**, and leaves those changed
+since: it put back whole bricks, so the matter of a piece cut off since came twice (the oracle refuses such an undo; here what can come back
+does). A moving body's boxes and mass follow an undo. Tests `a_slice_undone_is_whole_again`, `an_undo_never_doubles_matter`.
+**Left:** a piece's boxes are 32 at most, coarser than its cut face on a slanted plane; small parts of a cut still become rubble laid as 1 cm
+cells.
+
+---
+
+### Session 31, suite 3 (branch `claude/actors-1639f0`) — 04/12/2026 : Limp Actors Fall Asleep; the Actor Tool in Any Scene; Contacts After an Origin Shift
+
+**Why limp actors did not fall asleep.** Every reset of a part's time at rest was logged in a scratch copy of Rapier 0.36: about 95 % came from
+its **static contacts' proxies**. Any change of a proxy (its pose written, even the same one; enabled; disabled) counts as a change of the world
+and starts the time at rest of the body on it again (`handle_user_changes_on_colliders`), and Rapier puts bodies to sleep by whole islands: one
+part's contact flickering kept its ragdoll awake, and the pile it touched.
+
+**The fix (`VoxelContacts::keep_proxies`, an actor's parts alone, every other body as before):** a part under 0.2 m/s keeps the proxies it has until
+its farthest point has moved 5 mm, or the matter under it changed; a new contact without one gets its own. A departure from the oracle, whose
+Rapier 0.17 does not need it (`tp-bench limp --no-keep` turns it off).
+
+| Asleep after 10 s on the plate | as it was | kept |
+| --- | --- | --- |
+| 1, 4, 7, 9, 13, 16, 20 ragdolls (70) | 22 | **68** |
+| 2, 3, 5, 6, 8, 10, 11, 12, 14, 17, 18, 24 ragdolls (130) | 26 | **127** |
+| Erika on demo-load's slope | never | **from 5 s** |
+
+Their steps take about half the time once asleep (20 ragdolls, mean over 10 s: 4.85 to 2.2 ms; the machine was busy: CPU 57 to 77 %, so read it as a
+trend). Left: 5 of the 200 were still awake, in two of the nineteen piles; one part of the 17 still moved at 3 m/s.
+
+**Removed: `hold_resting`** (suite 2, off by default). With the proxies kept it made things worse (113 of 130 instead of 127), cost 7 to 17 %, and
+in one run, alone, it left an actor under the floor (11 parts). **Tried and dropped:** leaving it to Rapier to put a calm actor to sleep whole (its time at rest
+counted as done, instead of `sleep()` on each part): the same results to the digit.
+
+**The Actor tool in any scene** (reported by Yohan): Erika when her FBX is there, else test-models' humanoid, in scenes that declare neither. The model
+is read alone (`tp_scene::models::read_scene_model`), on a thread in `tp-app` (Erika: 0.8 s; "Reading the character's model..." meanwhile), kept for the
+next scenes; its entries are added after the scene's (`VoxelWorld::add_model`, `VoxelRenderer::extend_palette`). Nothing is read nor made until the tool is
+used. Checked: in dunes her parts hold the same matter, cell for cell by entry, as in test-models (`model_actor_tools.rs`); `tp-bench gpu --scenes=dunes
+--sim=3 --actor-tool --actor-at=1` shows her standing on the sand (37 entries, then 62). **Not tried in `tp-app`'s window.**
+
+**A bug found on the way: after the floating origin shifts, things fell through the ground.** Over 512 m from it, the origin moves and every body with it,
+the contacts' shared fixed body too; contacts were then placed as if it had not. In `main` since Phase 3. Fixed (`voxel_contacts.rs`, a commit of its own):
+it goes back to the origin, its proxies where they were. New test `origin_shift.rs`: a steel cube dropped after the shift lands at 2.160 m; without the fix
+it fell to -0.197 m.
+
+**A test made steadier:** `velocities_written_into_a_wall_are_held_off_with_contacts` took one way the actor may lie before it is pushed; over 100 ways the
+deepest contact goes from 0.6 to 24 mm (mean 5.9 mm before, 6.9 with the proxies kept: the starting poses differ, the push is identical to the digit). It takes
+the median of five now.
+
+**Verification (04/12/2026):** before `next` was merged, `cargo test --workspace --release` **293 passed, 0 failed, 7 ignored** (94 suites); after merging it
+(`cf43fc1`), `cargo check --workspace --all-targets` 0 warnings, the `wasm32` check clean, and the 29 tests of the actors and of the origin shift pass (the full
+suite runs on `next`). Gates under the bench lock, `main` f81dfe4 against this branch before that merge, A-B-A-B (CPU 66, 40, 31, 14 %, RTX 2070 5 to 10 %):
+- `load` (full): p50 1.95 / 1.29 / 1.28 / 1.34 ms, p99 11.7 / 3.3 / 3.4 / 3.5 ms, PASS on all four (the first `main` run on a busy machine).
+- `collapse`: p50 1.91 / 1.56 / 1.51 / 1.51 ms, PASS but for the first `main` run (busy machine, WARN).
+- `crash`: PASS on all four.
