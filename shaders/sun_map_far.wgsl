@@ -164,7 +164,16 @@ fn obj(i: i32, id: i32) -> vec4f { return textureLoad(objects, vec2i(i, id), 0);
 fn smoothing(m: i32) -> f32 { return P.entries[m].y; }
 // Does a ray of skipMat -2 (the light's) or -3 (a light's own, its cube map) go through matter m (P.entries[m].w: 1 transparent,
 // 2 emitter)?
-fn skipThrough(m: i32, skipMat: i32) -> bool { let f = u32(P.entries[m].w); return select((f & 1u) != 0u, f != 0u, skipMat == -3); }
+fn skipThrough(m: i32, skipMat: i32) -> bool { let f = u32(P.entries[m].w); return select((f & 1u) != 0u, (f & 3u) != 0u, skipMat == -3); }
+// A crown drawn in fronds near the eye (P.entries[m].w: 4): its matter is in no node of 1 or 2 cm, and air to the view's rays up to
+// crownFrom (cm), then in fewer and fewer of its blocks of 8 cm up to crownTo (0: every other ray, which sees it everywhere, its shade
+// and the light under it those of the whole crown). The blocks count from the tree's corner, which moves by whole roots.
+var<private> crownFrom: f32; var<private> crownTo: f32;
+fn crownAir(m: i32, t: f32, v: vec3i) -> bool {
+  if (t >= crownTo || (u32(P.entries[m].w) & 4u) == 0u) { return false; }
+  let q = vec3u((v >> vec3u(3u)) & vec3i(511)); var h = (q.x * 1597334677u) ^ (q.y * 3812015801u) ^ (q.z * 2246822519u); h = (h ^ (h >> 15u)) * 2246822519u;
+  return t < mix(crownFrom, crownTo, f32(h >> 16u) / 65535.0);
+}
 // The look of cell matter m of object id (phase 20): the object's own when it has looks (recolor/v1: after its entry slots, a byte
 // per entry, texel 1.w = their first word + 1), else the entry's.
 fn lookAt(m: i32, id: i32) -> i32 {
@@ -233,11 +242,11 @@ fn hitLevel(h: Hit) -> i32 { return (h.info >> 24u) & 15; }
 // into the tree's frame; [lo, hi) its box (voxels); id the slot of its hits; normals: stored
 // normals for every matter (1), the smooth ones (0) or none (-1). An object's rays start at its entry
 // slots (grid of level Rg from objectSlots[slots]); the terrain's at its roots (Rg = R).
-struct TreeView { base: vec3i, root: i32, frac: vec3f, R: i32, rot: vec4f, lo: vec3f, id: i32, hi: vec3f, normals: i32, grid: vec3i, Rg: i32, slots: i32 };
+struct TreeView { base: vec3i, root: i32, frac: vec3f, R: i32, rot: vec4f, lo: vec3f, id: i32, hi: vec3f, normals: i32, grid: vec3i, Rg: i32, slots: i32, crowns: bool };
 fn terrainView() -> TreeView {
   var w: TreeView;
   w.base = P.treeEye.xyz; w.frac = P.treeEyeFrac.xyz; w.root = -1; w.R = P.treeGrid.w; w.rot = vec4f(0.0, 0.0, 0.0, 1.0);
-  w.lo = vec3f(0.0); w.hi = vec3f(P.treeGrid.xyz * (16 << u32(P.treeGrid.w))); w.id = TREE_ID; w.normals = select(0, 1, P.treeSmooth > 0); w.Rg = P.treeGrid.w;
+  w.lo = vec3f(0.0); w.hi = vec3f(P.treeGrid.xyz * (16 << u32(P.treeGrid.w))); w.id = TREE_ID; w.normals = select(0, 1, P.treeSmooth > 0); w.Rg = P.treeGrid.w; w.crowns = true;
   return w;
 }
 // The ray goes down while the cells are larger than its pixel and the child is there, up through the
@@ -373,6 +382,8 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
   // Last node asked for by this ray (it crosses many cells of a node without children).
   var asked = -1;
   let ahead = step(vec3f(0.0), rd);
+  // (the masks without the crowns, after the others)
+  let nearMasks = i32(arrayLength(&treeMasks) >> 1u);
   for (var i = 0; i < 1024; i++) {
     if (t > end) { break; }
     treeSteps += 1;
@@ -439,10 +450,12 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
       // Sub-block empty at every finer level: crossed here, without going down.
       if ((P.treeFlags & 4) != 0) {
         let sb = (v - lo) >> vec3u(u32(level) + 2u); let bit = sb.x + (sb.y << 2u) + (sb.z << 4u);
-        let mk = treeMasks[node]; let word = select(mk.y, mk.x, bit < 32);
+        let mk = treeMasks[node + select(0, nearMasks, view.crowns && t < crownFrom)]; let word = select(mk.y, mk.x, bit < 32);
         // (.zw: the sub-blocks whose 3³ box of sub-blocks is clear too, crossed as a whole)
         if (((word >> u32(bit & 31)) & 1u) == 0u) { clear = true; wide = (P.treeFlags & 32) != 0 && ((select(mk.w, mk.z, bit < 32) >> u32(bit & 31)) & 1u) != 0u; break; }
       }
+      // (bit 31: a node with a crown drawn in fronds, whose finer nodes hold its wood alone; a ray that sees the crowns stops there)
+      if (level == 2 && n.w < 0 && t >= crownFrom) { break; }
       let half = 8 << u32(level);
       let o = select(vec3i(0), vec3i(1), v - lo >= vec3i(half));
       let child = n.y + o.x + 2 * o.y + 4 * o.z;
@@ -464,7 +477,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
       let info = brickInfo(n.x);
       m = cellIn(info, c);
       // (skipMat -2: the light's rays go through every transparent look; -3 also through the emitters, a light's own: phase 20.2)
-      if (m == skipMat || (skipMat <= -2 && skipThrough(m, skipMat))) { m = 0; }
+      if (m == skipMat || (skipMat <= -2 && skipThrough(m, skipMat)) || (view.crowns && crownAir(m, t, v))) { m = 0; }
       if (m == 0) {
         let bits = info.xy;
         let sb = c >> vec3u(2u); let bit = sb.x + (sb.y << 2u) + (sb.z << 4u);
@@ -474,7 +487,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
         else if ((P.treeFlags & 256) != 0 && blockAir(info, c)) { skip = vec3i(2 << u32(level)); skipLo = lo + ((c & vec3i(~1)) << vec3u(u32(level))); if (STEP_KINDS) { stepKind(5, level); } }
         else { skip = vec3i(1 << u32(level)); skipLo = lo + (c << vec3u(u32(level))); if (STEP_KINDS) { stepKind(6, level); } }
       }
-    } else if (n.x < 0 && -n.x != skipMat && !(skipMat <= -2 && skipThrough(-n.x, skipMat))) { m = -n.x; }
+    } else if (n.x < 0 && -n.x != skipMat && !(skipMat <= -2 && skipThrough(-n.x, skipMat)) && !(view.crowns && crownAir(-n.x, t, v))) { m = -n.x; }
     if (STEP_KINDS && m > 0) { stepKind(7, level); } else if (STEP_KINDS && !clear && n.x == 0) { stepKind(3, level); }
     // Stored normal of the cell's block of 2³ (smooth matter), else the face.
     var hn = normal; var stored = 0;
@@ -532,7 +545,7 @@ fn trace(ro: vec3f, rd: vec3f, skip: i32, skipMat: i32, maxT: f32, t0: f32) -> H
     var view: TreeView;
     let slots = obj(0, id); let rotation = obj(2, id); let eye = obj(4, id); let lo = obj(5, id); let hi = obj(6, id); let f = obj(7, id);
     view.base = vec3i(eye.xyz); view.frac = f.xyz; view.root = i32(eye.w); view.R = i32(lo.w); view.rot = vec4f(-rotation.xyz, rotation.w);
-    view.lo = lo.xyz * 100.0; view.hi = hi.xyz * 100.0; view.id = id; view.grid = vec3i(slots.xyz); view.Rg = i32(slots.w); view.slots = i32(hi.w); view.normals = select(-1, i32(f.w), (P.treeFlags & 8) != 0);
+    view.lo = lo.xyz * 100.0; view.hi = hi.xyz * 100.0; view.id = id; view.grid = vec3i(slots.xyz); view.Rg = i32(slots.w); view.slots = i32(hi.w); view.normals = select(-1, i32(f.w), (P.treeFlags & 8) != 0); view.crowns = obj(3, id).x > 0.0;
     treeTrace(view, ro, rd, &hit, objT0 * 100.0, 0.0, skipMat, true);
   }
   return hit;

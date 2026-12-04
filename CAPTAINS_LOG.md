@@ -133,8 +133,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
   (`TreeLod.unstamp`, on the CPU); ~~the bush of `e-thicket-01`~~ (the lattice hash, fixed in Suite 2: every tree's crown).
   ~~A cut one split into what stands and what falls~~ and ~~felling~~ **since Session 13, Suite 3** (`cut_resting.rs`, the oracle's
   cut to the cell and its tip to the bit; a felled tree's boxes and damping). Left: the blade's way (`fallWay`: the port has no axe),
-  sand and soil parts as grains and clods, decor's rules, the oracle's wait for the object's own tree before taking it out
-  (`unstampWhole`), a heavy object's wait for its boxes (built in the pass, `releaseSoon`).
+  sand and soil parts as grains and clods, decor's rules, ~~the oracle's wait for the object's own tree before taking it out
+  (`unstampWhole`)~~ (**Session 35**), a heavy object's wait for its boxes (built in the pass, `releaseSoon`).
 - ~~**Regional objects built whole at load**~~ (`big-city` ~95 s, `test-castle` 25.8 s): **generated where they are read since
   Session 20** (the world's bricks around the bodies, the commands' boxes and the focus; the renderer's nodes asked of sampler
   threads; their edits the truth; golden `dump_regional.mjs`: the oracle's nodes, bricks and volume operations). `big-city` loads in
@@ -3170,3 +3170,48 @@ the bench's flight ended inside a hillside, so it says nothing there.
 
 **Verification** (on `next` at the merge, branch tip): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `tp-render`'s
 budget, quality line, shade, tree and light-grid tests pass (8 passed, on `442dbd0`, before the merge of `next`).
+
+### Session 35 (branch `near-crowns`) — 04–05/12/2026 : The Trees of Yohan's Play Test (Items 2 and 7, the Fronds of Item 1)
+
+**A cut tree stays one tree, in its place (item 7).** Its place was not the cause: a stamped tree and the object it becomes hold the same
+voxels to within one, at the same yaw (test `stamped_pose.rs`, the renderer's regions and the world's columns compared too). What was seen:
+- **It stood twice.** Taking an oak of `test-forest` out of the terrain's tree made 11,000 to 15,000 bricks again on one thread (400 to 900 ms,
+  3 ms a frame: 2 to 5 s), kept as edits at every level for good (37,291 stored after one dig by the trees). Nine tenths of them end
+  empty: `unstamp.rs` now empties at once the nodes nothing else fills, and the GPU generator makes the others again
+  (`RenderTreeLod::submit_refresh`, their normals and coverage too); only a brick that holds an edit is made on the CPU. A node made again
+  in place does not "arrive": its parents, down from the root, faded in over it in blocks of metres.
+- **The frame froze.** The object's own tree was made in the frame that cut it, its normals above all: 1.4 s (a dig by the trees), 2.2 s (a
+  birch felled 2 m away), release build. It is now made on a thread and added 384 bricks a frame; the terrain's tree shows the object until its own
+  is whole for the eye (the oracle's `unstampWhole`), one that falls is drawn as soon as its tree is made. Test `a_cut_tree_is_drawn_once`:
+  a birch drawn as an object 3 frames after the cut, out of the terrain's tree 3 frames later, nothing missing in between.
+- **It lost its fronds** (`foliageObjects` not ported): they follow its object's pose, those whose wood or cluster is gone left out.
+- **A far tree could not be cut:** the world's ray meets the loaded columns alone, about 4 m around. `VoxelWorld::reach` (the tools of
+  `tp-app`) finds the first tree or ground beyond them by the generator, loads its columns, then casts again: ~20 ms a use. Test `far_tree.rs`.
+- Also: an object tree removed or built again whole gave neither its nodes nor its atlas rows back; a rule without `smooth` was stamped without
+  smooth normals (the oracle: only `smooth: false` is).
+
+**The forest's hitches (item 1, its trees).** The fronds' pass placed the missing scatter regions and tested each tree against its variant's
+volume, made in the frame if need be: it reads the regions held, one placed a frame at most, its anchors made on a thread
+(`instances_held`, `warm_anchors_detached`; test `foliage_held.rs`). Flying, gathering them took up to 6 ms in a frame (partly
+underground: not the worst case). **The world's step made a tree's volume where it met its variant first** (100 to 1,000 ms in an unoptimized
+build): the volumes are the scene's, made once for the renderer and the world, and with the columns' threads running the step waits for none
+(`scattered_ready`; test `scatter_aside.rs`: no step over 2 ms). To measure walking on `next`.
+
+**Near trees in branches and fronds alone (item 2), a wanted departure from the oracle**, which draws its fronds over its voxel crowns. On in
+`tp-app`, off elsewhere (`RenderOptions::near_crowns`); the F3 panel's "Fine Crowns" goes from one to the other, the scene loaded again in place:
+- the nodes of 1 and 2 cm hold a fronded tree's wood alone (`TerrainChunkJob::set_bare`, in place of its `fine` design if it has one:
+  `test-forest-core`'s shrunken cores too);
+- its crown's voxels are air to the view's rays up to 21 m, then in fewer and fewer of their blocks of 8 cm up to 25.5 m, where the fronds shrink,
+  whatever the level of detail drawn there (a screen-space dither left a dotted pattern); farther, the crown is whole;
+- every other ray (the sun's, the sky's) stops at the crown's cells of 4 cm (bit 31 of a node): the shade under a tree stays;
+- the view's rays read occupancy masks that do not count the crowns (`crowns.rs`), so they cross them without entering their emptied nodes.
+Seen at eye height in `test-forest` (the hillside, the undergrowth, a trunk, a tree to fell). `test-river` has no fronds: nothing changes there.
+Cost on the RTX 2070, 1920 × 1080, main, off and on in turn, twice (other sessions compiling on the CPU): the view pass 4.4 to 5.0 ms on main near trees,
++0.1 to 0.2 ms off, +1.0 to 1.4 ms more on; far trees only, no difference. One run of main gave 14 ms, and one off 5.6 ms: left out as spikes.
+
+**Not checked.** The app's window; the release build's worst frame after a cut (an earlier version of this branch: 89 ms against 2.2 s; the bricks
+added a frame are bounded since); the walking figures of the step's volumes (to measure on `next`). A branch cut off a tree falls without
+fronds, in voxels (the oracle's too). A tree felled by a blast may keep its crown's old place for the frames its own tree takes to be made.
+
+**Verification.** `cargo check --workspace --all-targets` 0 warnings, the five crates' `wasm32` check; the tests named above and the oracle's
+goldens of the scattered, felled and unstamped objects, the columns and the craters; `blast_drawn.rs` (no relief back over a crater).

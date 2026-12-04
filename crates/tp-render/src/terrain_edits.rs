@@ -57,6 +57,11 @@ impl EditStore {
         }
     }
 
+    /// The edited bricks of level `k`.
+    pub fn level(&self, k: u8) -> impl Iterator<Item = &[i32; 3]> {
+        self.levels.get(k as usize).into_iter().flat_map(|m| m.keys())
+    }
+
     /// Is brick `b` of level `k` within `d` bricks of the box of that level's edits?
     pub fn near(&self, k: u8, b: [i32; 3], d: i32) -> bool {
         self.bounds.get(k as usize).copied().flatten().is_some_and(|bb| {
@@ -110,9 +115,9 @@ impl EditQueue {
         self.latest.is_empty()
     }
 
-    /// The cells level-0 brick `b` takes once its waiting edit is applied.
-    pub fn cells(&self, b: [i32; 3]) -> Option<Box<[u8; BRICK_CELLS]>> {
-        self.latest.get(&b).map(|c| cells_from(c.clone()))
+    /// Is an edit waiting in the bricks from `lo` to `hi` (excluded)?
+    pub fn waits_within(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
+        self.latest.keys().any(|b| (0..3).all(|a| b[a] >= lo[a] && b[a] < hi[a]))
     }
 }
 
@@ -179,7 +184,7 @@ impl RenderTreeLod {
     /// The scattered objects still drawn with the terrain keep their matter in the air of an edited brick: the world's columns never held
     /// them (departs from the oracle, whose edited bricks lose it: a plant beside a crater was cut flat at the brick's border, its top in
     /// the air). Taken out since, an object leaves these cells too (`pump_unstamps`).
-    fn keep_stamped(&mut self, b: [i32; 3], cells: &mut Cells) {
+    pub(crate) fn keep_stamped(&mut self, b: [i32; 3], cells: &mut Cells) {
         let Some(rt) = self.terrain.as_mut() else { return };
         if rt.spec.scatter.as_ref().is_none_or(|s| s.is_empty()) || !cells.contains(&0) {
             return;
@@ -262,6 +267,15 @@ impl RenderTreeLod {
             }
             k += 1;
         }
+    }
+
+    /// Edited node `(k, b)` stored with `cells`, and written where it is resident.
+    pub(crate) fn store_edited(&mut self, k: u8, b: [i32; 3], cells: Cells) {
+        let id = self.node_at(k, b);
+        if id > 0 {
+            self.write_edited(id, cells.clone());
+        }
+        self.edits.set(k, b, cells);
     }
 
     /// A copy of the cells of node `(k, b)` (`cellsOf`): edited, resident, or from the CPU generator.

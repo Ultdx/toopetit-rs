@@ -27,7 +27,7 @@ use crate::context::GpuContext;
 use crate::error::RenderError;
 use crate::hot_reload::ReloadEvent;
 use crate::lighting::{LightingSystem, sky_at};
-use crate::objects::{SceneObjectsGpu, ScenePointLight};
+use crate::objects::{SceneObjectsGpu, ScenePointLight, Stamped};
 use crate::params::{
     GPU_PARAMS_HEAD_BYTES, GPU_PARAMS_SIZE, GpuParams, LAYER_WORDS, MIX_WORDS, pack_blend_groups,
     pack_layer_tables,
@@ -184,6 +184,8 @@ pub struct RenderOptions {
     pub max_gen_nodes_per_frame: usize,
     /// The terrain's edits applied in a frame at most (ms, `renderer.editMs`).
     pub edit_ms: f64,
+    /// What the objects' trees may take of a frame to add nodes (ms).
+    pub object_ms: f64,
     pub smooth_surface: bool,
     pub smooth_surface_all: bool,
     pub beams: bool,
@@ -210,6 +212,9 @@ pub struct RenderOptions {
     /// The image's style (phase 36, `STYLE_PRESET_NAMES`): its outlines and painting drawn (its cel shading and pixel art not yet).
     pub style: tp_scene::style::ImageStyle,
     pub foliage: bool,
+    /// Near the eye, a tree drawn in fronds shows its wood and its fronds alone, its voxel crown from where they fade (a departure from
+    /// the oracle, which draws both). Read when a scene is loaded.
+    pub near_crowns: bool,
     /// The water passes (phase 18: sea, shallow water, lava, under the water).
     pub water: bool,
     /// The weather's clouds (phase 32.2) and rain and snow in flight (32.3), and their settings.
@@ -241,6 +246,7 @@ impl Default for RenderOptions {
             detail_reach_m: 3.0,
             max_gen_nodes_per_frame: 512,
             edit_ms: 4.0,
+            object_ms: 4.0,
             smooth_surface: false,
             smooth_surface_all: false,
             beams: true,
@@ -266,6 +272,7 @@ impl Default for RenderOptions {
             tufts: true,
             style: tp_scene::style::neutral_style(),
             foliage: true,
+            near_crowns: false,
             water: true,
             clouds: true,
             cloud: CloudSettings::default(),
@@ -383,6 +390,9 @@ impl Default for SceneEnvironment {
     }
 }
 
+/// Bricks the objects' trees may add in a frame (`objectBricks`): a cut tree's own, 2,000 to 7,000, over a dozen frames.
+const OBJECT_BRICKS: usize = 384;
+
 /// Main native `wgpu 29` voxel renderer.
 pub struct VoxelRenderer {
     pub shaders: ShaderLibrary,
@@ -394,6 +404,8 @@ pub struct VoxelRenderer {
     pub surfaces: SurfaceTilesGpu,
     pub tufts: TuftsPassGpu,
     pub foliage: FoliagePassGpu,
+    /// By scatter rule, the entry of its crown when fronds stand for it near the eye.
+    crowns: Vec<Option<u8>>,
     /// Grains, debris and dust in flight (`setParticles`): traced light, then cubes over the rays' image.
     pub particles: ParticlePassGpu,
     /// Fire, steam and the dust of collapses and blasts (`flames.ts`, `dust.ts`), after the water.
@@ -569,6 +581,7 @@ impl VoxelRenderer {
             surfaces,
             tufts,
             foliage,
+            crowns: Vec::new(),
             particles,
             effects,
             blades,
@@ -632,6 +645,7 @@ impl VoxelRenderer {
         self.palette = palette.clone();
         self.params.write_palette(&self.palette);
         queue.write_buffer(&self.param_buf, 0, bytemuck::bytes_of(&self.params));
+        self.flag_crowns(queue);
         queue.write_buffer(&self.layers_buf, 0, &pack_layer_tables(&self.palette).bytes);
         queue.write_buffer(&self.mixes_buf, 0, bytemuck::cast_slice(&pack_blend_groups(&self.palette, self.mixes_by_matter)));
         if !self.surfaces.refresh_table(queue, &self.palette) {
@@ -839,6 +853,19 @@ impl VoxelRenderer {
             }
         }
 
+        // (the scattered objects' volumes: those the world reads, made once)
+        self.crowns = Vec::new();
+        if let Some(rt) = self.tree_lod.terrain.as_mut() {
+            rt.job.volumes = scene.volumes.clone();
+            // (the trees drawn in fronds near the eye: no crown in their finest nodes)
+            if self.options.near_crowns {
+                self.crowns = rt.job.set_bare(self.foliage.fronded());
+            }
+        }
+        self.flag_crowns(queue);
+        self.objects.crowns.clone_from(&self.crowns);
+        self.tree_lod.set_crowns(device, &self.crowns);
+
         mark("terrain tree reset");
         // (the scene before's objects freed on a thread of their own: `ville`'s took 20 s on this one)
         crate::drop_later(self.objects.take());
@@ -883,6 +910,19 @@ impl VoxelRenderer {
 
         mark("first upload");
         Ok(camera)
+    }
+
+    /// The crowns drawn in fronds near the eye marked in the palette's table (`entries[e].w`: 4), which is sent with the palette, not with
+    /// each frame.
+    fn flag_crowns(&mut self, queue: &wgpu::Queue) {
+        if self.crowns.iter().all(Option::is_none) {
+            return;
+        }
+        for c in self.crowns.iter().flatten() {
+            let flags = &mut self.params.entries[*c as usize][3];
+            *flags = (*flags as u32 | 4) as f32;
+        }
+        queue.write_buffer(&self.param_buf, 0, bytemuck::bytes_of(&self.params));
     }
 
     /// Pre-populate terrain LOD bricks, splat map, and shadow cascades around `camera` before
@@ -951,6 +991,9 @@ impl VoxelRenderer {
             if busy > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
+        }
+        if let (true, Some(rt)) = (self.options.foliage, self.tree_lod.terrain.as_mut()) {
+            self.foliage.warm_up(rt, camera.eye);
         }
         self.ensure_targets(device, width, height, width, height);
         self.lighting.mark_sun_dirty();
@@ -1040,6 +1083,20 @@ impl VoxelRenderer {
         self.upsert_object_volume(id.to_string(), vol.clone(), position, rotation, None)
     }
 
+    /// Scattered object `o` of the world, no longer as the terrain's tree stamps it: its volume and pose now, `changed` since the last
+    /// call, `moving` when it fell. Its own tree is made aside, drawn once whole, and only then taken out of the terrain's
+    /// (`SceneObjectsGpu::leave`, the oracle's `unstampWhole`).
+    pub fn draw_scattered(&mut self, o: &Stamped, vol: &std::sync::Arc<SparseVolume>, position: [f64; 3], rotation: [f64; 4], changed: bool, moving: bool) {
+        if !self.tree_lod.unstamped(&o.id) && self.objects.leave(o, vol, position, rotation, moving, &self.palette) {
+            return;
+        }
+        if changed {
+            self.update_object_volume(&o.id, vol, position, rotation);
+        } else if moving {
+            self.sync_object_pose(&o.id, position, rotation);
+        }
+    }
+
     /// The world's edited bricks of regional object `id` drawn as they are (`bricks`: level 0, their content; `take_regional_edits`;
     /// `dims`: the object's now): its tree reduced again over them, never rebuilt. False when `id` is not drawn as a regional object.
     pub fn edit_regional_object(
@@ -1075,7 +1132,7 @@ impl VoxelRenderer {
 
     /// Remove a destroyed/removed simulation object from the rendered scene.
     pub fn remove_object(&mut self, id: &str) -> bool {
-        let changed = self.objects.remove_by_id(id);
+        let changed = self.objects.remove_by_id(id, &mut self.tree_lod.store);
         if changed {
             self.lighting.mark_sun_dirty();
         }
@@ -1377,6 +1434,10 @@ impl VoxelRenderer {
         let t_cpu1 = std::time::Instant::now();
         let eff_detail = self.tree_lod.effective_detail(detail);
         let t_part = std::time::Instant::now();
+        // (a few ms a frame: `buildMs`)
+        if self.frame >= 4 {
+            (self.objects.build_ms, self.objects.build_bricks) = (self.options.object_ms, OBJECT_BRICKS);
+        }
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
@@ -1386,6 +1447,11 @@ impl VoxelRenderer {
             device,
             queue,
         );
+        (self.objects.build_ms, self.objects.build_bricks) = (f64::INFINITY, usize::MAX);
+        // (the scattered objects drawn as objects from this frame on leave the terrain's tree)
+        for o in std::mem::take(&mut self.objects.left) {
+            self.tree_lod.unstamp(&o);
+        }
         self.tree_lod.step_parts.objects = t_part.elapsed().as_secs_f64() * 1000.0;
         let t_part = std::time::Instant::now();
         self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
@@ -1562,6 +1628,11 @@ impl VoxelRenderer {
                 0
             }
             | 256;
+        // (bit 9 = crowns: their voxels air to the view's rays up to a distance dithered between bits 16 to 23 and 24 to 30, m)
+        if self.options.foliage && self.crowns.iter().any(Option::is_some) {
+            let (from, to) = self.foliage.crown_range();
+            p.tree_flags |= 512 | (from.clamp(0.0, 255.0) as i32) << 16 | (to.clamp(0.0, 127.0) as i32) << 24;
+        }
         // The weather of the frame (phase 32): the shaders' numbers, and overcast the sky turned grey and darker.
         if let Some(ref mut w) = self.weather {
             // (a bolt down to the ground's height under it, the generated relief's)
@@ -2005,6 +2076,7 @@ impl VoxelRenderer {
                 &self.lighting.coarse_grid.view_tex,
                 &self.lighting.sky_sampler,
                 self.tree_lod.terrain.as_mut(),
+                &self.objects,
                 camera.eye,
                 time_s,
                 &mut self.timer,
@@ -2822,6 +2894,131 @@ mod tests {
         }
         assert_eq!(prev_q, 0, "snow queue did not finish draining within 300 frames");
         assert!(drained_steps >= 2, "snow refresh should span multiple frames (drained in {drained_steps})");
+    }
+
+    /// A tree cut becomes an object without showing twice nor going missing: the terrain's tree shows it until its own is whole, then
+    /// loses it, at every level, within half a second (it stood beside the one that fell for seconds), and its fronds go with it.
+    #[test]
+    fn a_cut_tree_is_drawn_once() {
+        use tp_scene::scatter::instance_cell;
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        if !oracle_scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let target = OffscreenTarget::new(&ctx.device, 960, 540);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let loaded = load_scene("test-forest", &FsAssetSource::new(&oracle_scenes)).expect("load scene");
+        let mut cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        (cam.eye, cam.yaw, cam.pitch) = ([137.96, 31.61, 162.45], -1.897, 0.0);
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 16).expect("warm_up");
+
+        // (the nearest tree)
+        let rt = renderer.tree_lod.terrain.as_mut().unwrap();
+        let e = [0, 1, 2].map(|a| (cam.eye[a] - rt.origin[a]) * 100.0);
+        let near = rt.job.instances_in_lod(e.map(|v| v - 800.0), e.map(|v| v + 800.0), 300, false);
+        let mid = |s: &tp_scene::RegionInstance| (s.lo[0] + s.hi[0] - 2.0 * e[0]).hypot(s.lo[2] + s.hi[2] - 2.0 * e[2]);
+        let tree = near.iter().min_by(|a, b| mid(a).total_cmp(&mid(b))).expect("a tree by the eye").clone();
+        let volume = rt.job.variant_volume(tree.rule_index, tree.seed, false).unwrap();
+        let bricks = rt.job.instance_bricks(&tree).unwrap();
+
+        // (its cells in the terrain tree's resident bricks of 1 cm that nothing else puts there)
+        let ghost = |r: &mut VoxelRenderer| -> usize {
+            let mut n = 0;
+            for &b in &bricks {
+                let id = r.tree_lod.node_at(0, b);
+                if id == 0 || r.tree_lod.store.kind[id] == 0 {
+                    continue;
+                }
+                let cells = r.tree_lod.store.bricks.get(&id).cloned();
+                let kind = r.tree_lod.store.kind[id];
+                let at = |i: usize| cells.as_ref().map_or(kind.max(0) as u8, |c| c[i]);
+                let mut mine = Vec::new();
+                for i in 0..tp_voxel::BRICK_CELLS {
+                    let (x, y, z) = ((i & 15) as i32, ((i >> 4) & 15) as i32, (i >> 8) as i32);
+                    let m = instance_cell(&volume, &tree, b[0] * 16 + x, b[1] * 16 + y, b[2] * 16 + z);
+                    if m != 0 && at(i) == m {
+                        mine.push((i, m));
+                    }
+                }
+                if mine.is_empty() {
+                    continue;
+                }
+                // (the generator without it)
+                let job = &mut r.tree_lod.terrain.as_mut().unwrap().job;
+                let held = job.unstamped.insert(tree.id.clone());
+                let made = job.generate_node(0, b[0], b[1], b[2], true).unwrap().content;
+                if held {
+                    job.unstamped.remove(&tree.id);
+                }
+                let without = |i: usize| match &made {
+                    tp_voxel::NodeContent::Empty => 0,
+                    tp_voxel::NodeContent::Uniform(m) => *m,
+                    tp_voxel::NodeContent::Detailed(c) => c[i],
+                };
+                n += mine.iter().filter(|&&(i, m)| without(i) != m).count();
+            }
+            n
+        };
+        let before = ghost(&mut renderer);
+        assert!(before > 10_000, "{} has {before} cells in the terrain's tree", tree.id);
+
+        // (its first cut: a ball of 30 cm out of its trunk)
+        let mut cut = (*volume).clone();
+        let (cx, cz) = (cut.dims.x / 2, cut.dims.z / 2);
+        for x in -30..30 {
+            for y in -30..30 {
+                for z in -30..30 {
+                    if x * x + y * y + z * z < 900 {
+                        cut.set(cx + x, 100 + y, cz + z, 0);
+                    }
+                }
+            }
+        }
+        let cut = std::sync::Arc::new(cut);
+        let q = tree.rotation;
+        let o = Stamped {
+            id: tree.id.clone(),
+            rule: tree.rule_index,
+            seed: tree.seed,
+            column: (tree.col_x, tree.col_z),
+            position: tree.position,
+            rotation: [q.x, q.y, q.z, q.w],
+            dims: tree.dims,
+        };
+        let (mut drawn, mut gone, mut worst) = (None, None, 0.0f64);
+        for f in 0..240 {
+            let t = std::time::Instant::now();
+            renderer.draw_scattered(&o, &cut, o.position, o.rotation, f == 0, false);
+            if renderer.tree_lod.unstamps_waiting() > 0 {
+                renderer.tree_lod.pump_unstamps(3.0, &|_, _, _| None);
+            }
+            renderer.render_frame(&ctx, &cam, &target.view, target.width, target.height, f as f32 * 0.016).expect("render_frame");
+            worst = worst.max(t.elapsed().as_secs_f64() * 1e3);
+            let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            let shown = renderer.objects.entries.iter().any(|e| e.id == o.id && !e.hidden);
+            if shown && drawn.is_none() {
+                drawn = Some(f);
+            }
+            if drawn.is_none() && f % 8 == 0 {
+                assert_eq!(ghost(&mut renderer), before, "frame {f}: cells gone before it is drawn as an object");
+            }
+            if drawn.is_some() && renderer.tree_lod.unstamps_waiting() == 0 {
+                gone = Some(f);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (drawn, gone) = (drawn.expect("never drawn as an object"), gone.expect("never out of the terrain's tree"));
+        eprintln!("{}: {before} cells; drawn as an object at frame {drawn}, out of the terrain's tree at {gone}; the worst frame {worst:.1} ms", tree.id);
+        assert!(gone - drawn <= 30, "shown twice from frame {drawn} to {gone}");
+        for f in 0..4 {
+            renderer.render_frame(&ctx, &cam, &target.view, target.width, target.height, 5.0 + f as f32 * 0.016).expect("render_frame");
+            let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        }
+        let left = ghost(&mut renderer);
+        assert!(left * 1000 < before, "{left} of its {before} cells stay in the terrain's tree");
+        assert_eq!(renderer.foliage.felled_near().len(), 1, "its fronds are not drawn with it");
     }
 
     #[test]

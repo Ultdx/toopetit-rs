@@ -247,6 +247,14 @@ impl BuiltGenerator {
         }
     }
 
+    /// The palette entry of a tree's crown.
+    pub fn crown(&self) -> Option<u8> {
+        match self {
+            BuiltGenerator::Tree(t) => Some(t.foliage),
+            _ => None,
+        }
+    }
+
     pub fn distance(&self, x: f64, y: f64, z: f64) -> Option<f64> {
         match self {
             BuiltGenerator::Superellipsoid(g) => Some(g.distance(x, y, z)),

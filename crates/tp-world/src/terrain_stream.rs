@@ -344,6 +344,8 @@ pub struct TerrainGenConfig {
     pub exclusions: Vec<[f64; 4]>,
     /// The objects placed with `replace` on the terrain (`TerrainField.carve`): the terrain under their hulls cleared, in every job.
     pub carves: Vec<tp_scene::scatter::Carve>,
+    /// The scene's volumes: a scattered object's variant is the renderer's when it made it first.
+    pub volumes: tp_scene::VolumeCache,
 }
 
 /// Streamed level-0 terrain manager backing physics, picking, editing, and shallow water.
@@ -678,6 +680,35 @@ impl TerrainStream {
         None
     }
 
+    /// `f` of the terrain's generation job, kept from one call to the next; `None` without a generated terrain.
+    pub(crate) fn with_job<R>(&mut self, f: impl FnOnce(&mut TerrainChunkJob) -> R) -> Option<R> {
+        let cfg = self.gen_cfg.as_ref()?;
+        let mut job = self.sync_job.take().unwrap_or_else(|| {
+            Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was, &self.crater_field)
+        });
+        Self::sync_job_craters(&mut job, &self.crater_field, &self.palette);
+        let out = f(&mut job);
+        self.sync_job = Some(job);
+        Some(out)
+    }
+
+    /// Are the volumes of column `(cx, cz)`'s scattered objects made? Always, without the threads of [`Self::start_pool`] (made in the
+    /// step, as before); with them, the missing ones are made aside and it is asked again at a later step.
+    pub fn scattered_ready(&mut self, cx: i32, cz: i32) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let threads = self.pool.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let threads = false;
+        if !threads {
+            return true;
+        }
+        self.with_job(|job| {
+            let keys: Vec<(usize, i32)> = job.instances(cx, cz, None).iter().map(|s| (s.rule_index, s.seed)).collect();
+            job.volumes_ready(&keys)
+        })
+        .unwrap_or(true)
+    }
+
     /// The scattered objects of column `(cx, cz)` as world objects (`ChunkJob.generate`'s `scatter`, `TerrainField.makeScatter`).
     pub fn scattered(&mut self, cx: i32, cz: i32) -> Vec<Scattered> {
         let Some(cfg) = self.gen_cfg.as_ref() else { return Vec::new() };
@@ -950,6 +981,7 @@ impl TerrainStream {
         job.set_relief_parts(parts.clone());
         job.exclusions = cfg.exclusions.clone();
         job.carves = cfg.carves.clone();
+        job.volumes = cfg.volumes.clone();
         job.snow = Arc::clone(snow);
         job.snow_was = snow_was;
         Self::sync_job_craters(&mut job, crater_field, palette);

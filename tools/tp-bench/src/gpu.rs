@@ -162,6 +162,10 @@ pub fn run(args: &[String]) -> ExitCode {
     // left coarse; `--unbounded` as before)
     let unbounded = args.iter().any(|a| a == "--unbounded");
     renderer.options.light_debug = light_debug;
+    // (`--near-crowns=1|0`: the trees up close in branches and fronds alone, or with their voxel crowns)
+    if let Some(v) = flag_value(args, "near-crowns") {
+        renderer.options.near_crowns = v != "0";
+    }
     // (passes turned off one by one, to find which one draws a defect: --off=contact_ao,sun_map,light_grid,...)
     for name in flag_value(args, "off").unwrap_or("").split(',').filter(|n| !n.is_empty()) {
         let o = &mut renderer.options;
@@ -577,7 +581,7 @@ pub fn run(args: &[String]) -> ExitCode {
             if let Some(ref mut w) = world {
                 w.step(FIXED_DT);
                 sync_water(&ctx, &mut renderer, w, &mut splashes, &cam, width as f64 / height as f64, false);
-                sync_scattered(&mut renderer, w, cam.eye, &mut scattered_synced);
+                sync_scattered(&mut renderer, w, &mut scattered_synced);
                 sync_regional(&mut renderer, w);
                 let edits = w.take_terrain_edits();
                 if !edits.is_empty() {
@@ -918,7 +922,7 @@ pub fn sync_regional(renderer: &mut VoxelRenderer, world: &mut VoxelWorld) {
 /// The world's scattered objects that changed and the pieces cut off anything, as the app draws them (`sync_world_to_renderer`): at
 /// its first change a scattered object is taken out of the terrain's tree (`TreeLod.unstamp`) and drawn as an object; its bricks made
 /// again a few milliseconds a frame. The scene's own objects are left to the renderer's copy, as before.
-pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, eye: [f64; 3], synced: &mut rustc_hash::FxHashMap<tp_physics::ObjectId, u64>) {
+pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, synced: &mut rustc_hash::FxHashMap<tp_physics::ObjectId, u64>) {
     for (oid, obj) in &world.objects {
         let Some(s) = obj.scatter else {
             // (a piece cut off: a stump left standing, a part that falls)
@@ -936,26 +940,20 @@ pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, eye: [f6
         if s.intact(obj) {
             continue;
         }
-        if !renderer.tree_lod.unstamped(&obj.name) {
-            let ((p, q), d) = (s.stamped_at, obj.volume.dims);
-            let o = tp_render::unstamp::ScatteredObject {
-                id: &obj.name,
-                rule: s.rule,
-                seed: s.seed,
-                column: s.column,
-                position: p.to_array(),
-                rotation: [q.x, q.y, q.z, q.w],
-                dims: [d.x, d.y, d.z],
-            };
-            renderer.tree_lod.unstamp(&o, Some(eye));
-        }
-        let (pos, rot) = (obj.position.to_array(), [obj.rotation.x, obj.rotation.y, obj.rotation.z, obj.rotation.w]);
-        if synced.get(&oid) != Some(&obj.revision) {
-            renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
-            synced.insert(oid, obj.revision);
-        } else if !matches!(obj.mode, tp_world::Mode::Static) {
-            renderer.sync_object_pose(&obj.name, pos, rot);
-        }
+        let ((p, q), d) = (s.stamped_at, obj.volume.dims);
+        let o = tp_render::Stamped {
+            id: obj.name.clone(),
+            rule: s.rule,
+            seed: s.seed,
+            column: s.column,
+            position: p.to_array(),
+            rotation: [q.x, q.y, q.z, q.w],
+            dims: [d.x, d.y, d.z],
+        };
+        let r = obj.rotation;
+        let moving = !matches!(obj.mode, tp_world::Mode::Static);
+        renderer.draw_scattered(&o, &obj.volume, obj.position.to_array(), [r.x, r.y, r.z, r.w], synced.get(&oid) != Some(&obj.revision), moving);
+        synced.insert(oid, obj.revision);
     }
     if renderer.tree_lod.unstamps_waiting() > 0 {
         let terrain = &world.terrain;

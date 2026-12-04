@@ -60,6 +60,8 @@ pub struct SpringPanel {
 pub struct UiActions {
     pub load_scene: Option<String>,
     pub reload_scene: bool,
+    /// The scene loaded again, seen from where the eye is (an option its trees are made with changed).
+    pub reload_in_place: bool,
     pub reset_camera: bool,
     pub undo: bool,
     pub redo: bool,
@@ -330,6 +332,10 @@ pub fn draw_overlay(
                         ui.checkbox(&mut options.splat, "Splat Blend");
                         ui.checkbox(&mut options.tufts, "Grass Tufts");
                         ui.checkbox(&mut options.foliage, "Crown Fronds");
+                        actions.reload_in_place |= ui
+                            .checkbox(&mut options.near_crowns, "Fine Crowns")
+                            .on_hover_text("Up close, trees in branches and fronds alone, without their voxel crowns (the scene is loaded again)")
+                            .changed();
                     });
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut options.contact_shadows, "SSCS");

@@ -337,6 +337,7 @@ impl VoxelWorld {
             prefabs: loaded.description.prefabs.clone(),
             exclusions,
             carves,
+            volumes: loaded.volumes.clone(),
         });
 
         let mut world = Self::new_empty(loaded.palette.clone());
@@ -2548,7 +2549,7 @@ impl VoxelWorld {
             }
         }
         self.queue_water_columns();
-        self.integrate_scatter();
+        self.integrate_columns(false);
         // (the regional objects' edits noted, their bricks given back away from the focus, made around the bodies awake)
         self.step_regional();
         let t_statics = Instant::now();

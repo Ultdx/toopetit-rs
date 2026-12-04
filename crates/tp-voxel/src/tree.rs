@@ -1116,11 +1116,9 @@ pub fn occupancy(
     ids: impl IntoIterator<Item = usize>,
     mask: &mut [u32],
     own: &mut [u32],
-    mut changed: Option<&mut FxHashSet<usize>>,
+    changed: Option<&mut FxHashSet<usize>>,
 ) {
-    let tables = occupancy_tables();
     let mut queue: Vec<usize> = Vec::new();
-    let mut waiting: FxHashSet<usize> = FxHashSet::default();
 
     for id in ids {
         let k = t.kind[id];
@@ -1139,7 +1137,20 @@ pub fn occupancy(
         }
         queue.push(id);
     }
+    raise_occupancy(t, queue, mask, own, changed);
+}
 
+/// The masks of the nodes of `queue` made from their own cells (`own`) and their children's masks, then those of the nodes over them,
+/// while they change (the second half of [`occupancy`]).
+pub fn raise_occupancy(
+    t: &BrickTree,
+    mut queue: Vec<usize>,
+    mask: &mut [u32],
+    own: &[u32],
+    mut changed: Option<&mut FxHashSet<usize>>,
+) {
+    let tables = occupancy_tables();
+    let mut waiting: FxHashSet<usize> = FxHashSet::default();
     let mut q_idx = 0usize;
     while q_idx < queue.len() {
         let id = queue[q_idx];
