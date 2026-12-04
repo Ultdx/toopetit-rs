@@ -20,7 +20,8 @@ pub const SUN_NEAR_WIDTH: u32 = SUN_MAP_SIZE + SUN_FINE_SIZE; // 1536 (near + fi
 pub const SUN_NEAR_TEX_WIDTH: u32 = SUN_NEAR_WIDTH * 2; // 3072 (active + O.10 fade copy)
 pub const SUN_MAP_ROWS: u32 = 64;
 pub const SUN_EDIT_TILES: usize = 2048;
-pub const SUN_TILES_MAX: usize = 40_960;
+/// The first frame traces every sheet whole: near 16,384 tiles, its fine one 4,096, far and world 16,384 each.
+pub const SUN_TILES_MAX: usize = 57_344;
 const NORMAL_JOBS_MAX: usize = 256;
 const SURFACE_JOBS_MAX: usize = 512;
 const AO_JOBS_MAX: usize = 256;
@@ -510,6 +511,8 @@ struct SunMap {
     u: Vec3,
     v: Vec3,
     l: Vec3,
+    /// The second sheet at the right of its own in its texture: the near map's fine one, or the far map's world one (`sunMapWorld`, the
+    /// shadows of the mountains beyond it, its own plane farther up the light).
     fine: Option<SunSheet>,
 }
 
@@ -534,6 +537,8 @@ struct SunCascade {
     held: [Option<SunMap>; 2],
     pending: Option<SunMap>,
     anchor: Option<(Vec3, f32)>,
+    /// The world sheet's own (`worldAnchor`).
+    world_anchor: Option<(Vec3, f32)>,
     fade: Option<SunFadeState>,
     swapped_frame: Option<u32>,
 }
@@ -1126,6 +1131,7 @@ impl LightingSystem {
         sun_map_on: bool,
         sun_range: f32,
         sun_far_range: f32,
+        sun_world: f32,
         sun_fine_range: f32,
         sun_soft: f32,
         dirty_boxes: &mut Vec<[f32; 6]>,
@@ -1173,6 +1179,9 @@ impl LightingSystem {
         } else {
             0.0
         };
+
+        // (the far map's world sheet, `sunMapWorld` m around the eye: 0, none)
+        let wtexel = if sun_world > 0.0 { 2.0 * sun_world / SUN_MAP_SIZE as f32 } else { 0.0 };
 
         // 1. O.7 Tile Scroll: active near (+ fine) cascade follows the eye's foot by whole 8-texel tiles.
         if !self.sun_needs_refresh {
@@ -1241,15 +1250,11 @@ impl LightingSystem {
                     continue;
                 }
                 let cas = &mut self.sun_cascades[c];
-                if let Some(m) = cas.held[cas.at].as_mut() {
+                let at = cas.at;
+                for m in [cas.held[at].as_mut(), cas.pending.as_mut()].into_iter().flatten() {
                     m.sheet.mark_box(m.u, m.v, b);
-                    if let Some(f) = m.fine.as_mut() {
-                        f.mark_box(m.u, m.v, b);
-                    }
-                }
-                if let Some(m) = cas.pending.as_mut() {
-                    m.sheet.mark_box(m.u, m.v, b);
-                    if let Some(f) = m.fine.as_mut() {
+                    // (the world sheet: boxes of a quarter of its texel and more)
+                    if let Some(f) = m.fine.as_mut().filter(|f| c == 0 || max_ext >= f.texel * 0.25) {
                         f.mark_box(m.u, m.v, b);
                     }
                 }
@@ -1272,11 +1277,13 @@ impl LightingSystem {
                 let Some(m) = m_opt else {
                     continue;
                 };
-                if let Some(f) = m.fine.as_mut() {
+                // (the near map's fine sheet first, the nearest to the eye; the far map's world one after it, at the next frame if need be)
+                if let Some(f) = m.fine.as_mut().filter(|_| c == 0 || m.sheet.dirty_count == 0) {
                     if f.dirty_count > 0 && edit_budget > 0 {
                         let n = f.size >> 3;
                         let first = m.sheet.size >> 3;
-                        for &t in &self.sun_order_64 {
+                        let order = if n == 64 { &self.sun_order_64 } else { &self.sun_order_128 };
+                        for &t in order {
                             if edit_budget == 0 || f.dirty_count == 0 || plan.tiles.len() >= SUN_TILES_MAX {
                                 break;
                             }
@@ -1353,7 +1360,10 @@ impl LightingSystem {
                     Some(f) => f.size != fsize || (f.texel - ftexel).abs() > 1e-6,
                     None => fsize > 0,
                 });
+            let world_off = c == 1
+                && cur.is_some_and(|m| m.fine.as_ref().map_or(wtexel > 0.0, |f| (f.texel - wtexel).abs() > 1e-6));
             let stale = self.sun_needs_refresh
+                || world_off
                 || cur.is_none()
                 || cur.is_some_and(|m| {
                     m.sheet.size != SUN_MAP_SIZE
@@ -1369,6 +1379,20 @@ impl LightingSystem {
                     let fu = ((foot.dot(u) - cu) / ftexel).round() * ftexel;
                     let fv = ((foot.dot(v) - cv) / ftexel).round() * ftexel;
                     Some(SunSheet::new(center + u * fu + v * fv, ftexel, fsize, depth))
+                } else if c == 1 && wtexel > 0.0 {
+                    // (about the eye's foot, its rays through a point of the ground kept from sheet to sheet, its plane `sunMapWorld` +
+                    // 150 m up the light from the eye)
+                    let from = match cas.world_anchor {
+                        Some((a, t)) if (t - wtexel).abs() < 1e-6 => a,
+                        _ => foot,
+                    };
+                    let wu = ((foot - from).dot(u) / wtexel).round() * wtexel;
+                    let wv = ((foot - from).dot(v) / wtexel).round() * wtexel;
+                    let at_w = from + u * wu + v * wv;
+                    let hw = sun_world + 150.0;
+                    cas.world_anchor = Some((at_w, wtexel));
+                    let at = u * (at_w.dot(u) - 0.5 * wtexel) + v * (at_w.dot(v) - 0.5 * wtexel) + l * (eye.dot(l) + hw);
+                    Some(SunSheet::new(at, wtexel, SUN_MAP_SIZE, 2.0 * hw + 100.0))
                 } else {
                     None
                 };
@@ -1544,6 +1568,14 @@ impl LightingSystem {
         } else {
             params.sun_far_v = [0.0; 4];
         }
+        // (the world sheet the lighting reads, in the far map's texture: `sunWorldRead`)
+        let world_read: [f32; 8] = match self.sun_cascades[1].held[self.sun_cascades[1].at].as_ref() {
+            Some(SunMap { sheet, fine: Some(f), .. }) => {
+                [f.center.x, f.center.y, f.center.z, f.texel, f.size as f32, sheet.size as f32, 0.0, 0.0]
+            }
+            _ => [0.0; 8],
+        };
+        queue.write_buffer(&self.sun_world_buf, 0, bytemuck::cast_slice(&world_read));
 
         // If O.7 scroll occurred, swap `sun_maps[slot]` with `sun_spare` NOW so `build_ray_group`
         // binds the destination texture while `encode_sun_maps` copies shifted texels from `sun_spare`.
@@ -1667,6 +1699,9 @@ impl LightingSystem {
                                 u.fine[2 * k] = [f.center.x, f.center.y, f.center.z, f.texel];
                                 u.fine[2 * k + 1] = [f.size as f32, m.sheet.size as f32, 0.0, 0.0];
                             }
+                        } else if let Some(f) = &m.fine {
+                            u.world[2 * k] = [f.center.x, f.center.y, f.center.z, f.texel];
+                            u.world[2 * k + 1] = [f.size as f32, f.depth, 0.0, 0.0];
                         }
                     }
                 }

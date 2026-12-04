@@ -354,6 +354,8 @@ struct SceneEnvironment {
     fog_density: f32,
     far_distance: f32,
     view_distance: f32,
+    /// How far the mountains' shadows reach (m around the eye, `sunMapWorld`; 0: the far map's 600 m alone).
+    sun_map_world: f32,
     fog_start_frac: f32,
     fog_height: f32,
     fog_falloff: f32,
@@ -375,6 +377,7 @@ impl Default for SceneEnvironment {
             fog_density: 0.0,
             far_distance: 1200.0,
             view_distance: 800.0,
+            sun_map_world: 0.0,
             fog_start_frac: 0.7,
             fog_height: 0.0,
             fog_falloff: 0.0,
@@ -736,6 +739,7 @@ impl VoxelRenderer {
             }
             env.fog_density = e.fog_density.unwrap_or(0.0) as f32;
             env.view_distance = e.view_distance.unwrap_or(0.0) as f32;
+            env.sun_map_world = e.sun_map_world.unwrap_or(0.0) as f32;
             env.far_distance = e
                 .far_distance
                 .or(e.view_distance)
@@ -1699,6 +1703,7 @@ impl VoxelRenderer {
             self.options.sun_map && !self.env.indoor,
             self.options.sun_range,
             self.options.sun_far_range,
+            self.env.sun_map_world,
             self.options.sun_fine_range,
             self.options.sun_soft,
             &mut self.tree_lod.sun_dirty_boxes,
