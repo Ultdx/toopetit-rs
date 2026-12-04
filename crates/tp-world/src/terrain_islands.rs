@@ -2,135 +2,491 @@
 //! dig, a shot or a crater, the matter beside what was taken is searched for what still holds to the ground; a piece that does not
 //! (an overhang cut off, a slab of snow-covered ground dug under) is taken out of its columns and falls.
 //!
-//! Held (`terrain.ts`'s island view): a cell in its column's solid run from the bottom, under a column's base, in an unloaded column
-//! or beyond `ISLAND_REACH` columns of the edit (invariant 7: never air). The oracle's search goes by bricks and parts of bricks;
-//! this one by cells, bounded by `ISLAND_MOST` (a search that reaches it counts as held).
+//! Held (`terrain.ts:islandView`): a cell in its column's solid run from the bottom, under a column's base, in an unloaded column or
+//! beyond `ISLAND_REACH` columns of the edit (invariant 7: never air). The search goes by bricks: one never edited is a single node, an
+//! edited one a node for each connected part of its matter ([`terrain_islands`]). It has no limit: searched cell by cell and given up past
+//! 262 144 of them, a large slab cut off all around stayed in the air.
+
+use std::rc::Rc;
 
 use glam::IVec3;
 use rustc_hash::FxHashMap;
-use tp_voxel::{BrickKey, SparseVolume};
+use tp_voxel::{BRICK_CELLS, BrickKey, NodeContent, SparseVolume};
 
 use crate::terrain_stream::TerrainStream;
 
 /// Columns around the edit's own that a search may cross (`islandView(o, 3)`: 7 × 7 columns).
 pub const ISLAND_REACH: i32 = 3;
-/// The cells of a search at most before it counts as held.
-pub const ISLAND_MOST: usize = 262_144;
+/// Unknown matter or bedrock: solid, held (`islandView`'s 255).
+pub const HELD: u8 = 255;
 
-const FACES: [IVec3; 6] = [
-    IVec3::new(1, 0, 0),
-    IVec3::new(-1, 0, 0),
-    IVec3::new(0, 1, 0),
-    IVec3::new(0, -1, 0),
-    IVec3::new(0, 0, 1),
-    IVec3::new(0, 0, -1),
-];
+const OFFSETS: [[i32; 3]; 6] = [[-1, 0, 0], [1, 0, 0], [0, -1, 0], [0, 1, 0], [0, 0, -1], [0, 0, 1]];
 
-/// The terrain as a search reads it, in voxels of the terrain's frame (from its origin, as the generator's).
-pub trait IslandGround {
-    /// The matter at `p`, `None` where it is held whatever it holds (an unloaded column, beyond the reach, under a column's base).
-    fn at(&mut self, p: IVec3) -> Option<u8>;
-    /// Whether `p` is in its column's solid run from the bottom (held).
-    fn in_run(&mut self, p: IVec3) -> bool;
+/// A brick as a search reads it: one matter for all its cells ([`HELD`]: unknown), or each of them.
+#[derive(Clone, Copy)]
+pub enum Cells<'a> {
+    All(u8),
+    Each(&'a [u8; BRICK_CELLS]),
 }
 
-/// The cells of the pieces that no longer hold to the ground, around the cells `removed` (taken by an edit; its faces' neighbours
-/// with matter are the searches' seeds). A search that meets a held cell, a cell of another search or `most` cells is held; a cell
-/// met by an earlier search is never searched again.
-pub fn find_islands(ground: &mut dyn IslandGround, removed: &[IVec3], most: usize) -> Vec<Vec<(IVec3, u8)>> {
-    // (which search met each cell)
-    let mut owner: FxHashMap<IVec3, u32> = FxHashMap::default();
-    let mut islands = Vec::new();
-    let mut next = 0u32;
-    let mut queue: Vec<IVec3> = Vec::new();
-    // (what was taken, as bits over its box: a crater's hundreds of thousands of cells, its inner neighbours passed over at once)
-    let (mut lo, mut hi) = (IVec3::splat(i32::MAX), IVec3::splat(i32::MIN));
-    for &r in removed {
-        lo = lo.min(r);
-        hi = hi.max(r);
-    }
-    let span = (hi - lo + IVec3::ONE).max(IVec3::ZERO);
-    let mut taken = vec![0u64; ((span.x as usize * span.y as usize * span.z as usize) + 63) / 64];
-    let bit = |p: IVec3| -> Option<usize> {
-        let q = p - lo;
-        (q.cmpge(IVec3::ZERO).all() && q.cmplt(span).all())
-            .then(|| q.x as usize + span.x as usize * (q.y as usize + span.y as usize * q.z as usize))
-    };
-    for &r in removed {
-        if let Some(i) = bit(r) {
-            taken[i >> 6] |= 1 << (i & 63);
+impl Cells<'_> {
+    #[inline]
+    fn at(&self, i: usize) -> u8 {
+        match self {
+            Self::All(m) => *m,
+            Self::Each(c) => c[i],
         }
     }
-    for &r in removed {
-        for f in FACES {
-            let seed = r + f;
-            if bit(seed).is_some_and(|i| taken[i >> 6] >> (i & 63) & 1 != 0) || owner.contains_key(&seed) {
+}
+
+/// The terrain as a search reads it, in bricks and voxels of the terrain's frame (`TerrainField.islandView`).
+pub trait IslandView<'a> {
+    fn cells(&mut self, b: IVec3) -> Cells<'a>;
+    /// Whether brick `b` was edited since it was generated, or cut by a crater: split into its connected parts.
+    fn edited(&mut self, b: IVec3) -> bool;
+    /// Whether cell `p` is in its column's solid run from the bottom, or unknown.
+    fn anchored(&mut self, p: IVec3) -> bool;
+    /// Whether brick `b` holds matter of such a run, or is unknown.
+    fn brick_anchored(&mut self, b: IVec3) -> bool;
+}
+
+/// The connected parts of an edited brick's matter (`labelTerrainBrick`): a label a cell, numbered in the order of their first cell, and
+/// each part's lowest cell in each voxel column (those of part `l` at `from[l]..from[l + 1]`).
+struct Parts {
+    labels: Box<[u16; BRICK_CELLS]>,
+    from: Vec<u32>,
+    lows: Vec<u16>,
+}
+
+/// What labelling a brick works in, kept from one to the next: its runs of matter (2 048 at most, every other cell).
+struct Runs {
+    span: Box<[(u8, u8); 2048]>,
+    eq: Box<[u16; 2048]>,
+    number: Box<[u16; 2048]>,
+    /// The last voxel column each part was seen in.
+    seen: Box<[u16; BRICK_CELLS + 1]>,
+}
+
+impl Default for Runs {
+    fn default() -> Self {
+        Self { span: Box::new([(0, 0); 2048]), eq: Box::new([0; 2048]), number: Box::new([0; 2048]), seen: Box::new([0; BRICK_CELLS + 1]) }
+    }
+}
+
+fn root(eq: &mut [u16; 2048], mut a: u16) -> u16 {
+    while eq[a as usize] != a {
+        eq[a as usize] = eq[eq[a as usize] as usize];
+        a = eq[a as usize];
+    }
+    a
+}
+
+impl Parts {
+    fn of(c: &Cells, w: &mut Runs) -> Self {
+        let mut labels = Box::new([0u16; BRICK_CELLS]);
+        let Cells::Each(c) = c else {
+            labels.fill(1);
+            return Self::lows(labels, 1, w);
+        };
+        // (by runs of matter along x, each joined to those of the rows before it in y and z that it overlaps)
+        let (mut first, mut runs) = ([0usize; 257], 0usize);
+        for r in 0..256usize {
+            first[r] = runs;
+            let row: &[u8; 16] = c[r << 4..(r << 4) + 16].try_into().unwrap();
+            if u128::from_ne_bytes(*row) == 0 {
                 continue;
             }
-            let Some(m) = ground.at(seed) else { continue };
-            if m == 0 || ground.in_run(seed) {
-                continue;
-            }
-            let id = next;
-            next += 1;
-            owner.insert(seed, id);
-            queue.clear();
-            queue.push(seed);
-            let mut cells: Vec<(IVec3, u8)> = vec![(seed, m)];
-            let mut held = false;
-            'search: while let Some(c) = queue.pop() {
-                for e in FACES {
-                    let n = c + e;
-                    if let Some(&o) = owner.get(&n) {
-                        if o != id {
-                            // (another search's cell: held with it, an island being closed whole)
-                            held = true;
-                            break 'search;
-                        }
-                        continue;
+            let mut x = 0;
+            while x < 16 {
+                if row[x] == 0 {
+                    x += 1;
+                    continue;
+                }
+                let from = x;
+                while x < 16 && row[x] != 0 {
+                    x += 1;
+                }
+                w.span[runs] = (from as u8, x as u8);
+                w.eq[runs] = runs as u16;
+                let before = [if r & 15 != 0 { first[r - 1]..first[r] } else { 0..0 }, if r >= 16 { first[r - 16]..first[r - 15] } else { 0..0 }];
+                for q in before.into_iter().flatten() {
+                    if (w.span[q].0 as usize) < x && w.span[q].1 as usize > from {
+                        let (ra, rb) = (root(&mut w.eq, q as u16), root(&mut w.eq, runs as u16));
+                        w.eq[ra.max(rb) as usize] = ra.min(rb);
                     }
-                    let Some(nm) = ground.at(n) else {
-                        held = true;
-                        break 'search;
+                }
+                runs += 1;
+            }
+        }
+        first[256] = runs;
+        w.number[..runs].fill(0);
+        let mut parts = 0u16;
+        for r in 0..256usize {
+            for q in first[r]..first[r + 1] {
+                let n = &mut w.number[root(&mut w.eq, q as u16) as usize];
+                if *n == 0 {
+                    parts += 1;
+                    *n = parts;
+                }
+                labels[(r << 4) + w.span[q].0 as usize..(r << 4) + w.span[q].1 as usize].fill(*n);
+            }
+        }
+        Self::lows(labels, parts as usize, w)
+    }
+
+    fn lows(labels: Box<[u16; BRICK_CELLS]>, n: usize, w: &mut Runs) -> Self {
+        // (counted, then placed)
+        let mut from = vec![0u32; n + 2];
+        let each = |seen: &mut [u16], f: &mut dyn FnMut(usize, u16)| {
+            seen[..=n].fill(u16::MAX);
+            for xz in 0..256u16 {
+                let base = ((xz & 15) + 256 * (xz >> 4)) as usize;
+                let mut last = 0;
+                for y in 0..16 {
+                    let l = labels[base + 16 * y];
+                    if l != last && l != 0 && seen[l as usize] != xz {
+                        seen[l as usize] = xz;
+                        f(l as usize, (base + 16 * y) as u16);
+                    }
+                    last = l;
+                }
+            }
+        };
+        each(&mut w.seen[..], &mut |l, _| from[l + 1] += 1);
+        for l in 1..n + 2 {
+            from[l] += from[l - 1];
+        }
+        let mut lows = vec![0u16; from[n + 1] as usize];
+        let mut at = from.clone();
+        each(&mut w.seen[..], &mut |l, c| {
+            lows[at[l] as usize] = c;
+            at[l] += 1;
+        });
+        Self { labels, from, lows }
+    }
+}
+
+#[derive(Clone)]
+struct Brick<'a> {
+    cells: Cells<'a>,
+    parts: Option<Rc<Parts>>,
+}
+
+#[derive(Default)]
+struct Search {
+    /// Nodes to explore: a brick and its part (0 the whole brick, never edited).
+    queue: Vec<(IVec3, u16)>,
+    head: usize,
+    entries: Vec<(IVec3, u16)>,
+    done: bool,
+    held: bool,
+}
+
+/// A piece of the terrain cut off from its ground: its matter brick by brick (its own cells only).
+pub struct Island {
+    pub bricks: Vec<(IVec3, NodeContent)>,
+    pub count: u64,
+}
+
+struct Searches<'v, 'a, V> {
+    view: &'v mut V,
+    bricks: FxHashMap<IVec3, Brick<'a>>,
+    visited: FxHashMap<(IVec3, u16), usize>,
+    searches: Vec<Search>,
+    parent: Vec<usize>,
+    runs: Runs,
+    /// Whether a search is held: the others must then close or reach it.
+    held: bool,
+}
+
+impl<'a, V: IslandView<'a>> Searches<'_, 'a, V> {
+    fn find(&mut self, mut i: usize) -> usize {
+        while self.parent[i] != i {
+            self.parent[i] = self.parent[self.parent[i]];
+            i = self.parent[i];
+        }
+        i
+    }
+
+    fn brick(&mut self, b: IVec3) -> Brick<'a> {
+        if let Some(k) = self.bricks.get(&b) {
+            return k.clone();
+        }
+        let cells = self.view.cells(b);
+        let edited = !matches!(cells, Cells::All(0 | HELD)) && self.view.edited(b);
+        let k = Brick { cells, parts: edited.then(|| Rc::new(Parts::of(&cells, &mut self.runs))) };
+        self.bricks.insert(b, k.clone());
+        k
+    }
+
+    fn hold(&mut self, i: usize) {
+        self.searches[i] = Search { done: true, held: true, ..Search::default() };
+    }
+
+    /// Node `(b, part)` reached by search `i` (a new one when `None`), queued the first time; whether search `i` is over (held).
+    fn reach(&mut self, i: Option<usize>, b: IVec3, part: u16) -> bool {
+        let Some(&owner) = self.visited.get(&(b, part)) else {
+            let id = i.unwrap_or_else(|| {
+                self.parent.push(self.searches.len());
+                self.searches.push(Search::default());
+                self.searches.len() - 1
+            });
+            self.visited.insert((b, part), id);
+            let anchored = if part == 0 {
+                self.view.brick_anchored(b)
+            } else {
+                let k = self.brick(b);
+                let parts = k.parts.as_ref().unwrap();
+                let (from, to) = (parts.from[part as usize] as usize, parts.from[part as usize + 1] as usize);
+                parts.lows[from..to].iter().any(|&c| {
+                    let c = i32::from(c);
+                    self.view.anchored(b * 16 + IVec3::new(c & 15, (c >> 4) & 15, c >> 8))
+                })
+            };
+            if anchored {
+                self.hold(id);
+                self.held = true;
+                return true;
+            }
+            self.searches[id].queue.push((b, part));
+            return false;
+        };
+        let Some(i) = i else { return false };
+        let other = self.find(owner);
+        if other == i {
+            return false;
+        }
+        if self.searches[other].held {
+            self.parent[i] = other;
+            self.hold(i);
+            return true;
+        }
+        // (the other search merged into this one)
+        self.parent[other] = i;
+        let o = std::mem::take(&mut self.searches[other]);
+        let s = &mut self.searches[i];
+        s.queue.extend_from_slice(&o.queue[o.head..]);
+        s.entries.extend_from_slice(&o.entries);
+        false
+    }
+
+    /// The next node of search `i` explored: through each face, where its matter touches matter.
+    fn explore(&mut self, i: usize) {
+        let s = &mut self.searches[i];
+        let (at, part) = s.queue[s.head];
+        s.head += 1;
+        s.entries.push((at, part));
+        let b = self.brick(at);
+        for [dx, dy, dz] in OFFSETS {
+            let next = at + IVec3::new(dx, dy, dz);
+            let o = self.brick(next);
+            if matches!(o.cells, Cells::All(0)) {
+                continue;
+            }
+            // (this node's face: its cells at 15 toward +, at 0 toward −; the other brick's, the opposite)
+            let stride: i32 = if dx != 0 { 1 } else if dy != 0 { 16 } else { 256 };
+            let side = if dx + dy + dz > 0 { 15 } else { 0 };
+            let (su, sv) = (if dx != 0 { 16 } else { 1 }, if dz != 0 { 16 } else { 256 });
+            let mut last = 0;
+            'face: for u in 0..16 {
+                for v in 0..16 {
+                    let c = side * stride + u * su + v * sv;
+                    let q = (c + (15 - 2 * side) * stride) as usize;
+                    let here = match (&b.parts, part) {
+                        (Some(p), part) if part != 0 => p.labels[c as usize] == part,
+                        _ => b.cells.at(c as usize) != 0,
                     };
-                    if nm == 0 {
+                    if !here || o.cells.at(q) == 0 {
                         continue;
                     }
-                    if ground.in_run(n) {
-                        held = true;
-                        break 'search;
+                    // (a whole brick on the other side needs one link, an edited one a link to each of its parts touched)
+                    let Some(p) = &o.parts else {
+                        if self.reach(Some(i), next, 0) {
+                            return;
+                        }
+                        break 'face;
+                    };
+                    let p = p.labels[q];
+                    if p == last {
+                        continue;
                     }
-                    owner.insert(n, id);
-                    cells.push((n, nm));
-                    queue.push(n);
-                    if cells.len() > most {
-                        held = true;
-                        break 'search;
+                    last = p;
+                    if self.reach(Some(i), next, p) {
+                        return;
                     }
                 }
             }
-            if !held {
-                islands.push(cells);
+        }
+    }
+}
+
+/// The islands around the cells `removed` (`volume.ts:terrainIslands`). Searches start at the matter beside them, and those that meet are
+/// merged; once one reaches held matter the others must close or reach it; with none held, the last one left open is the rest of the
+/// terrain.
+pub fn terrain_islands<'a, V: IslandView<'a>>(view: &mut V, removed: &[IVec3]) -> Vec<Island> {
+    let mut s = Searches {
+        view,
+        bricks: FxHashMap::default(),
+        visited: FxHashMap::default(),
+        searches: Vec::new(),
+        parent: Vec::new(),
+        runs: Runs::default(),
+        held: false,
+    };
+    // (the removed cells' brick, the last one read across a face and the last node reached kept aside: they come brick by brick)
+    let (mut own, mut other, mut reached) = (None::<(IVec3, Brick)>, None::<(IVec3, Brick)>, None);
+    for &r in removed {
+        for [dx, dy, dz] in OFFSETS {
+            let p = r + IVec3::new(dx, dy, dz);
+            let at: IVec3 = p >> 4;
+            let near = if at == r >> 4 { &mut own } else { &mut other };
+            if near.as_ref().is_none_or(|l| l.0 != at) {
+                *near = Some((at, s.brick(at)));
+            }
+            let b = &near.as_ref().unwrap().1;
+            let c = ((p.x & 15) + 16 * (p.y & 15) + 256 * (p.z & 15)) as usize;
+            if b.cells.at(c) == 0 {
+                continue;
+            }
+            let node = (at, b.parts.as_ref().map_or(0, |p| p.labels[c]));
+            if reached != Some(node) {
+                reached = Some(node);
+                s.reach(None, node.0, node.1);
             }
         }
+    }
+    let mut active: Vec<usize> = (0..s.searches.len()).filter(|&i| !s.searches[i].done).collect();
+    while active.len() > usize::from(!s.held) {
+        for &i in &active {
+            if s.find(i) != i || s.searches[i].done {
+                continue;
+            }
+            for _ in 0..64 {
+                let e = &s.searches[i];
+                if e.head >= e.queue.len() || e.held || s.parent[i] != i {
+                    break;
+                }
+                s.explore(i);
+            }
+            let root = s.find(i) == i;
+            let e = &mut s.searches[i];
+            if !e.held && root && e.head >= e.queue.len() {
+                e.done = true;
+                e.queue = Vec::new();
+                e.head = 0;
+            }
+        }
+        active = active.into_iter().filter(|&i| s.parent[i] == i && !s.searches[i].done).collect();
+    }
+    let mut islands = Vec::new();
+    for i in 0..s.searches.len() {
+        if s.parent[i] != i || !s.searches[i].done || s.searches[i].held {
+            continue;
+        }
+        let (mut bricks, mut count) = (Vec::new(), 0u64);
+        for (at, part) in std::mem::take(&mut s.searches[i].entries) {
+            let b = s.brick(at);
+            match (b.cells, &b.parts) {
+                (Cells::All(0 | HELD), _) => {}
+                (Cells::All(m), _) => {
+                    bricks.push((at, NodeContent::Uniform(m)));
+                    count += BRICK_CELLS as u64;
+                }
+                (Cells::Each(c), parts) => {
+                    let mut own = Box::new(*c);
+                    if let Some(p) = parts {
+                        for (m, &l) in own.iter_mut().zip(p.labels.iter()) {
+                            *m = if l == part { *m } else { 0 };
+                        }
+                    }
+                    count += own.iter().filter(|&&m| m != 0).count() as u64;
+                    bricks.push((at, NodeContent::Detailed(own)));
+                }
+            }
+        }
+        islands.push(Island { bricks, count });
     }
     islands
 }
 
-/// The loaded columns as a search's ground, around column `centre` (`reach` columns).
-pub struct ColumnsGround<'a> {
-    pub terrain: &'a TerrainStream,
-    pub centre: (i32, i32),
-    pub reach: i32,
-    /// Each voxel column's solid run from the bottom (voxels over the column's base), read once; and each brick column's uniform
-    /// layers of matter from the bottom.
-    runs: FxHashMap<(i32, i32), i32>,
-    bases: FxHashMap<(i32, i32), i32>,
+/// The loaded columns as a search's view, around column `centre` (`reach` columns).
+pub struct ColumnsView<'a> {
+    terrain: &'a TerrainStream,
+    centre: (i32, i32),
+    reach: i32,
+    /// Each voxel column's solid run from the bottom (voxels over the column's base), by brick column: their heights and the highest.
+    runs: FxHashMap<(i32, i32), (Box<[i32; 256]>, i32)>,
 }
 
-impl<'a> ColumnsGround<'a> {
+impl<'a> ColumnsView<'a> {
     pub fn new(terrain: &'a TerrainStream, centre: (i32, i32), reach: i32) -> Self {
-        Self { terrain, centre, reach, runs: FxHashMap::default(), bases: FxHashMap::default() }
+        Self { terrain, centre, reach, runs: FxHashMap::default() }
+    }
+
+    /// The loaded column of brick column `(bx, bz)` within the reach.
+    fn column(&self, bx: i32, bz: i32) -> Option<&'a crate::terrain_stream::TerrainColumn> {
+        let (cx, cz) = (bx >> 2, bz >> 2);
+        if (cx - self.centre.0).abs() > self.reach || (cz - self.centre.1).abs() > self.reach {
+            return None;
+        }
+        self.terrain.columns.get(&(cx, cz))
+    }
+
+    fn runs(&mut self, bx: i32, bz: i32) -> Option<(&(Box<[i32; 256]>, i32), i32)> {
+        let col = self.column(bx, bz)?;
+        let runs = self.runs.entry((bx, bz)).or_insert_with(|| {
+            let (lx, lz) = ((bx & 3) * 16, (bz & 3) * 16);
+            let base = uniform_base(&col.volume, (bx & 3) as u32, (bz & 3) as u32);
+            let mut runs = Box::new([0i32; 256]);
+            for (i, r) in runs.iter_mut().enumerate() {
+                *r = solid_run(&col.volume, lx + (i as i32 & 15), lz + (i as i32 >> 4), base);
+            }
+            let most = runs.iter().copied().max().unwrap_or(0);
+            (runs, most)
+        });
+        Some((runs, col.y_min_cm))
+    }
+}
+
+impl<'a> IslandView<'a> for ColumnsView<'a> {
+    fn cells(&mut self, b: IVec3) -> Cells<'a> {
+        let Some(col) = self.column(b.x, b.z) else { return Cells::All(HELD) };
+        let y = b.y - col.y_min_cm.div_euclid(16);
+        if y < 0 {
+            return Cells::All(HELD);
+        }
+        if y * 16 >= col.volume.dims.y {
+            return Cells::All(0);
+        }
+        let key = BrickKey::new((b.x & 3) as u32, y as u32, (b.z & 3) as u32);
+        match col.volume.bricks.get(&key) {
+            Some(k) => Cells::Each(&k.cells),
+            None => Cells::All(col.volume.uniform_at(key)),
+        }
+    }
+
+    fn edited(&mut self, b: IVec3) -> bool {
+        let Some(col) = self.column(b.x, b.z) else { return false };
+        let y = b.y - col.y_min_cm.div_euclid(16);
+        if y < 0 {
+            return false;
+        }
+        if col.edited_bricks.contains(&BrickKey::new((b.x & 3) as u32, y as u32, (b.z & 3) as u32)) {
+            return true;
+        }
+        let craters = &self.terrain.crater_field;
+        let lo = (b * 16).as_dvec3().to_array();
+        !craters.is_empty() && craters.touch(lo, lo.map(|v| v + 16.0), None, 0) == tp_scene::ACROSS
+    }
+
+    fn anchored(&mut self, p: IVec3) -> bool {
+        let Some((runs, base)) = self.runs(p.x >> 4, p.z >> 4) else { return true };
+        p.y - base < runs.0[((p.x & 15) + 16 * (p.z & 15)) as usize]
+    }
+
+    fn brick_anchored(&mut self, b: IVec3) -> bool {
+        let Some((runs, base)) = self.runs(b.x, b.z) else { return true };
+        b.y * 16 - base < runs.1
     }
 }
 
@@ -153,96 +509,6 @@ pub fn solid_run(v: &SparseVolume, x: i32, z: i32, base: i32) -> i32 {
     v.dims.y
 }
 
-impl IslandGround for ColumnsGround<'_> {
-    fn at(&mut self, p: IVec3) -> Option<u8> {
-        let side = crate::terrain_stream::COL_SIDE;
-        let (cx, cz) = (p.x.div_euclid(side), p.z.div_euclid(side));
-        if (cx - self.centre.0).abs() > self.reach || (cz - self.centre.1).abs() > self.reach {
-            return None;
-        }
-        let col = self.terrain.columns.get(&(cx, cz))?;
-        let ly = p.y - col.y_min_cm;
-        if ly < 0 {
-            return None;
-        }
-        if ly >= col.volume.dims.y {
-            return Some(0);
-        }
-        Some(col.volume.get(p.x - cx * side, ly, p.z - cz * side))
-    }
-
-    fn in_run(&mut self, p: IVec3) -> bool {
-        let side = crate::terrain_stream::COL_SIDE;
-        let (cx, cz) = (p.x.div_euclid(side), p.z.div_euclid(side));
-        let Some(col) = self.terrain.columns.get(&(cx, cz)) else { return true };
-        let (lx, lz) = (p.x - cx * side, p.z - cz * side);
-        let run = match self.runs.get(&(p.x, p.z)) {
-            Some(&r) => r,
-            None => {
-                let base = *self
-                    .bases
-                    .entry((p.x >> 4, p.z >> 4))
-                    .or_insert_with(|| uniform_base(&col.volume, (lx >> 4) as u32, (lz >> 4) as u32));
-                let r = solid_run(&col.volume, lx, lz, base);
-                self.runs.insert((p.x, p.z), r);
-                r
-            }
-        };
-        p.y - col.y_min_cm < run
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A grid of cells over a floor at y < 0 (held), as a search's ground.
-    struct Grid(FxHashMap<IVec3, u8>);
-
-    impl IslandGround for Grid {
-        fn at(&mut self, p: IVec3) -> Option<u8> {
-            if p.y < 0 { None } else { Some(self.0.get(&p).copied().unwrap_or(0)) }
-        }
-        fn in_run(&mut self, p: IVec3) -> bool {
-            // (the run: the cells from y = 0 up, unbroken)
-            (0..=p.y).all(|y| self.0.contains_key(&IVec3::new(p.x, y, p.z)))
-        }
-    }
-
-    /// An overhang cut from the wall that held it falls; one still joined by a cell does not; a pillar from the floor does not.
-    #[test]
-    fn an_overhang_cut_off_is_an_island_and_one_still_joined_is_not() {
-        let mut g = Grid(FxHashMap::default());
-        // (a wall at x = 0, 0..10 high, and a ledge from it at y = 8, x = 1..6)
-        for y in 0..10 {
-            g.0.insert(IVec3::new(0, y, 0), 3);
-        }
-        for x in 1..6 {
-            g.0.insert(IVec3::new(x, 8, 0), 3);
-        }
-        // (the ledge's first cell taken: the rest of it hangs on nothing)
-        g.0.remove(&IVec3::new(1, 8, 0));
-        let islands = find_islands(&mut g, &[IVec3::new(1, 8, 0)], 1000);
-        assert_eq!(islands.len(), 1);
-        assert_eq!(islands[0].len(), 4);
-        // (a ledge still joined: no island)
-        let mut g2 = Grid(FxHashMap::default());
-        for y in 0..10 {
-            g2.0.insert(IVec3::new(0, y, 0), 3);
-        }
-        for x in 1..6 {
-            g2.0.insert(IVec3::new(x, 8, 0), 3);
-        }
-        g2.0.remove(&IVec3::new(3, 8, 0));
-        let islands = find_islands(&mut g2, &[IVec3::new(3, 8, 0)], 1000);
-        assert_eq!(islands.len(), 1, "the far part (x 4..5) falls, the near part (x 1..2) holds to the wall");
-        assert_eq!(islands[0].len(), 2);
-        // (a search past its bound counts as held)
-        let islands = find_islands(&mut g2, &[IVec3::new(3, 8, 0)], 1);
-        assert!(islands.is_empty());
-    }
-}
-
 impl crate::world::VoxelWorld {
     /// The terrain cut off by the edits since the last step, detached (`splitDisconnected` on the terrain's columns, then
     /// `detachClosed`): searched around the cells they took (`terrain_taken`), within `ISLAND_REACH` columns of their box.
@@ -261,66 +527,93 @@ impl crate::world::VoxelWorld {
         let mid = (lo + hi) / 2;
         let centre = (mid.x.div_euclid(side), mid.z.div_euclid(side));
         let reach = ISLAND_REACH + ((hi.x - lo.x).max(hi.z - lo.z) / 2 + side - 1) / side;
-        let islands = {
-            let mut ground = ColumnsGround::new(&self.terrain, centre, reach);
-            find_islands(&mut ground, &taken, ISLAND_MOST)
-        };
+        let islands = terrain_islands(&mut ColumnsView::new(&self.terrain, centre, reach), &taken);
         self.stats.islands += islands.len() as u64;
-        for (i, cells) in islands.into_iter().enumerate() {
-            self.detach_terrain(i, cells);
+        for (i, island) in islands.into_iter().enumerate() {
+            self.detach_terrain(i, island);
         }
         self.stats.islands_ms = t0.elapsed().as_secs_f64() * 1000.0;
     }
 
     /// An island of the terrain taken out of its columns and dropped (`detachClosed`, `flushFragments`): its granular cells as
-    /// grains (`granular.scatter`: clumps of `MAX_CLUMP` at most), the rest as rubble when small (`RUBBLE_VOXELS`), else a body.
+    /// grains (`granular.scatter`: clumps of `MAX_CLUMP` at most), the rest as rubble when small (`RUBBLE_VOXELS`), else a body; what the
+    /// grains have no room for falls with the body (lost, it left the air where it was). Written and moved brick by brick.
     /// Not ported: soil's and grass's clods (a body here), decor's particles, the fragment budget.
-    fn detach_terrain(&mut self, index: usize, cells: Vec<(IVec3, u8)>) {
+    fn detach_terrain(&mut self, index: usize, island: Island) {
         use glam::DVec3;
-        let side = crate::terrain_stream::COL_SIDE;
         let origin = self.terrain.origin;
         let world_of = |p: IVec3| origin + p.as_dvec3() * tp_voxel::VOXEL;
         let mut parent = None;
         let mut touched: Vec<(i32, i32)> = Vec::new();
-        let (mut lo, mut hi) = (IVec3::splat(i32::MAX), IVec3::splat(i32::MIN));
-        for &(p, _) in &cells {
-            lo = lo.min(p);
-            hi = hi.max(p);
-            let key = (p.x.div_euclid(side), p.z.div_euclid(side));
-            if let Some(col) = self.terrain.columns.get_mut(&key) {
-                let ly = p.y - col.y_min_cm;
-                col.volume_mut().set(p.x - key.0 * side, ly, p.z - key.1 * side, 0);
-                parent.get_or_insert(col.id);
-                if !touched.contains(&key) {
-                    touched.push(key);
+        for (at, content) in &island.bricks {
+            let key = (at.x >> 2, at.z >> 2);
+            let Some(col) = self.terrain.columns.get_mut(&key) else { continue };
+            parent.get_or_insert(col.id);
+            if !touched.contains(&key) {
+                touched.push(key);
+            }
+            let k = BrickKey::new((at.x & 3) as u32, (at.y - col.y_min_cm.div_euclid(16)) as u32, (at.z & 3) as u32);
+            let v = col.volume_mut();
+            match content {
+                NodeContent::Detailed(own) => {
+                    let mut left = v.brick_data(k);
+                    for (m, &o) in left.iter_mut().zip(own.iter()) {
+                        *m = if o != 0 { 0 } else { *m };
+                    }
+                    v.replace_brick_cells(k, left, None);
                 }
+                _ => v.replace_brick_uniform(k, 0),
             }
         }
         for key in touched {
             self.terrain.mark_written(key);
         }
         let Some(parent) = parent else { return };
+
+        let (mut lo, mut hi) = (IVec3::splat(i32::MAX), IVec3::splat(i32::MIN));
+        let (mut grains, mut rest): (Vec<(IVec3, u8)>, Vec<(IVec3, u8)>) = (Vec::new(), Vec::new());
+        let most = tp_physics::MAX_GRAINS.saturating_sub(self.granular.grains.len()) * tp_physics::MAX_CLUMP as usize;
+        let mut whole: Vec<(IVec3, u8)> = Vec::new();
+        for (at, content) in island.bricks {
+            let o = at * 16;
+            if let NodeContent::Uniform(m) = content {
+                (lo, hi) = (lo.min(o), hi.max(o + 16));
+                if !self.granular.table.is_granular(m) || grains.len() + BRICK_CELLS > most {
+                    whole.push((at, m));
+                    continue;
+                }
+            }
+            for i in 0..BRICK_CELLS as i32 {
+                let m = match &content {
+                    NodeContent::Detailed(c) => c[i as usize],
+                    NodeContent::Uniform(m) => *m,
+                    NodeContent::Empty => 0,
+                };
+                if m == 0 {
+                    continue;
+                }
+                let p = o + IVec3::new(i & 15, (i >> 4) & 15, i >> 8);
+                (lo, hi) = (lo.min(p), hi.max(p + 1));
+                let grain = self.granular.table.is_granular(m) && grains.len() < most;
+                if grain { &mut grains } else { &mut rest }.push((p, m));
+            }
+        }
         // (the water reads its ground there again; what rests on it is checked)
-        let (wlo, whi) = (world_of(lo), world_of(hi + IVec3::ONE));
+        let (wlo, whi) = (world_of(lo), world_of(hi));
         self.note_water_edit((wlo + whi) * 0.5, ((whi - wlo) * 0.5).max_element() + 0.1);
         self.support_regions
             .push(crate::supports::SupportRegion { support: crate::supports::RestsOn::Terrain, lo: wlo, hi: whi });
 
-        let (grains, rest): (Vec<(IVec3, u8)>, Vec<(IVec3, u8)>) =
-            cells.into_iter().partition(|&(_, m)| self.granular.table.is_granular(m));
         let tick = self.tick;
         for clump in grains.chunks(tp_physics::MAX_CLUMP as usize) {
-            if self.granular.grains.len() >= tp_physics::MAX_GRAINS {
-                break;
-            }
             let mid = clump.iter().map(|&(p, _)| p.as_dvec3() + DVec3::splat(0.5)).sum::<DVec3>() / clump.len() as f64;
             let ms: Vec<u8> = clump.iter().map(|&(_, m)| m).collect();
             self.granular.spawn_cells(origin + mid * tp_voxel::VOXEL, DVec3::ZERO, tick, ms[0], ms.len() as u32, 0, ms, 0);
         }
-        if rest.is_empty() {
+        if rest.is_empty() && whole.is_empty() {
             return;
         }
-        if rest.len() <= crate::world::RUBBLE_VOXELS {
+        if whole.is_empty() && rest.len() <= crate::world::RUBBLE_VOXELS {
             // (a grain a matter, laid where it lands)
             let mut by: Vec<(u8, DVec3, u32)> = Vec::new();
             for &(p, m) in &rest {
@@ -345,7 +638,20 @@ impl crate::world::VoxelWorld {
             rlo = rlo.min(p);
             rhi = rhi.max(p);
         }
+        for &(at, _) in &whole {
+            rlo = rlo.min(at * 16);
+            rhi = rhi.max(at * 16 + 15);
+        }
+        // (with whole bricks in it, its frame on theirs: they are set as they are)
+        if !whole.is_empty() {
+            rlo = (rlo >> 4) * 16;
+        }
         let mut vol = SparseVolume::new(rhi - rlo + IVec3::ONE);
+        for &(at, m) in &whole {
+            let first: IVec3 = rlo >> 4;
+            let b = at - first;
+            vol.replace_brick_uniform(BrickKey::new(b.x as u32, b.y as u32, b.z as u32), m);
+        }
         for &(p, m) in &rest {
             let q = p - rlo;
             vol.set(q.x, q.y, q.z, m);

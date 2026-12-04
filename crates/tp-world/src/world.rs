@@ -13,7 +13,7 @@ use tp_physics::{
     BodyKind, ClusterVolume, CollisionFilterMeta, ContactBodyTask, DebrisField, DustCloudEvent, Fire, FireConfig,
     FlyingChunk, GrabState, Granular, ImprintTable, Machines,
     ObjectId, ParticleWater, PhysicsEngine, PhysicsStepStats, ShallowConfig, ShallowWater, SoftBody,
-    StaticMatter, StructureNet, StructureSettings, TransformPose, Vehicle, VehicleSpec, WaterGpuBackend,
+    StaticMatter, StructureNet, StructureSettings, TransformPose, Vehicle, VehicleSpec, WaterCommand, WaterGpuBackend,
     detached_islands, detect_vehicle_crashes, step_flying_chunks,
 };
 use tp_scene::{LoadedScene, ObjectMode, build_scene_objects};
@@ -1505,34 +1505,12 @@ impl VoxelWorld {
                 self.pace.target_scale = scale.clamp(0.05, 2.0);
                 CommandOutcome::Ok
             }
-            Command::WaterPour { wx, wz, volume_m3 } => {
-                let mut g = crate::water_world::layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
-                self.water.pour(wx, wz, volume_m3, &mut g);
-                CommandOutcome::Ok
+            Command::WaterPour { wx, wz, volume_m3 } => self.water_command(WaterCommand::Pour { wx, wz, volume_m3 }),
+            Command::WaterSource { wx, wz, depth_cells } => self.water_command(WaterCommand::SetSource { wx, wz, depth_cells }),
+            Command::WaterFlow { wx, wz, rate_l_per_s, drain } => {
+                self.water_command(WaterCommand::SetFlow { wx, wz, rate_l_per_s, drain })
             }
-            Command::WaterSource {
-                wx,
-                wz,
-                depth_cells,
-            } => {
-                let mut g = crate::water_world::layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
-                self.water.set_source(wx, wz, depth_cells, &mut g);
-                CommandOutcome::Ok
-            }
-            Command::WaterFlow {
-                wx,
-                wz,
-                rate_l_per_s,
-                drain,
-            } => {
-                let mut g = crate::water_world::layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
-                self.water.set_flow(wx, wz, rate_l_per_s, drain, &mut g);
-                CommandOutcome::Ok
-            }
-            Command::WaterStop { wx, wz } => {
-                self.water.stop_source(wx, wz);
-                CommandOutcome::Ok
-            }
+            Command::WaterStop { wx, wz } => self.water_command(WaterCommand::StopSource { wx, wz }),
             Command::SetMotor {
                 joint_id,
                 target,

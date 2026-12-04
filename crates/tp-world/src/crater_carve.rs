@@ -265,7 +265,7 @@ fn brick_side(vol: &SparseVolume, ex: i32, ey: i32, ez: i32, x: i32, y: i32, z: 
     }
 }
 
-fn palette_densities(palette: &Palette) -> [f64; 256] {
+pub(crate) fn palette_densities(palette: &Palette) -> [f64; 256] {
     let mut d = [0.0f64; 256];
     for (i, m) in palette.materials().iter().enumerate().take(256) {
         d[i] = m.density;

@@ -188,6 +188,22 @@ pub struct TerrainColumn {
     pub carving: u32,
     /// Approximate column mass in kg (`o.mass`).
     pub mass: f64,
+    /// Its volume's revision when its written bricks were last noted while the volume was shared ([`Self::note_written`]).
+    noted: u64,
+}
+
+/// An edited brick of a column that left: its place (x and z in the column, its layer counted from the terrain's origin) and its runs.
+pub struct StoredBrick {
+    pub at: [i32; 3],
+    pub runs: Vec<u8>,
+}
+
+/// What a column that left keeps of its edits (`TerrainField.stored`).
+pub struct StoredColumn {
+    pub revision: u64,
+    pub bricks: Vec<StoredBrick>,
+    /// Its base (voxels from the terrain's origin) when a crater reaches under the one it is generated with: it comes back as deep.
+    pub base: Option<i32>,
 }
 
 impl TerrainColumn {
@@ -241,17 +257,53 @@ impl TerrainColumn {
         self.revision = self.revision.wrapping_add(1);
     }
 
-    /// The bricks its volume marked written, moved to `written` (while the volume is not shared: right after a write; the
-    /// static matter's view shares it from its next refresh on, and a copy of a column to empty a set would cost its bricks).
+    /// The bricks its volume marked written, noted in `written` for the renderer and as edited. While the volume is shared (the static
+    /// matter's view shares it from its next refresh on) they are read there and stay marked: a copy of a column to empty a set would
+    /// cost its bricks. A brick never noted stays drawn as it was.
     pub fn note_written(&mut self) {
-        if let Some(v) = Arc::get_mut(&mut self.volume) {
-            if !v.dirty.is_empty() {
+        if self.volume.dirty.is_empty() || self.noted == self.volume.revision {
+            return;
+        }
+        match Arc::get_mut(&mut self.volume) {
+            Some(v) => {
                 for k in v.dirty.drain() {
                     self.written.insert(k);
                     self.edited_bricks.insert(k);
                 }
             }
+            None => {
+                self.written.extend(self.volume.dirty.iter().copied());
+                self.edited_bricks.extend(self.volume.dirty.iter().copied());
+                self.noted = self.volume.revision;
+            }
         }
+    }
+
+    /// Its edited bricks in runs (`TerrainField.edits`), `None` when it is as generated. `craters`: those it was carved by.
+    fn edits(&self, craters: &Craters) -> Option<StoredColumn> {
+        // (its crater's bricks are made with it, and are no edits: generated at its usual depth, the physics would stand on its base, in the
+        // middle of a pit drawn whole; not the oracle's, whose columns come back so)
+        let (x, z) = ((self.cx * COL_SIDE) as f64, (self.cz * COL_SIDE) as f64);
+        let base = self.copy.as_ref().filter(|c| self.y_min_cm < c.y_min_cm).map(|c| f64::from(c.y_min_cm + COL_BLOCK));
+        let base = base
+            .filter(|&top| {
+                craters.touch([x, f64::from(self.y_min_cm), z], [x + COL_SIDE as f64, top, z + COL_SIDE as f64], None, 0) != OUTSIDE
+            })
+            .map(|_| self.y_min_cm);
+        if self.edited_bricks.is_empty() && base.is_none() {
+            return None;
+        }
+        let by0 = self.y_min_cm.div_euclid(16);
+        let bricks = self
+            .edited_bricks
+            .iter()
+            .map(|&k| {
+                let [x, y, z] = k.coords();
+                let runs = tp_voxel::encode_brick_vec(&self.volume.brick_data(k));
+                StoredBrick { at: [x as i32, by0 + y as i32, z as i32], runs }
+            })
+            .collect();
+        Some(StoredColumn { revision: self.revision, bricks, base })
     }
 
     pub fn world_origin(&self) -> DVec3 {
@@ -334,6 +386,8 @@ pub struct TerrainStream {
     pub dirty_columns: FxHashSet<(i32, i32)>,
     /// The written bricks of the columns unloaded before the renderer took them.
     pub render_backlog: Vec<([i32; 3], NodeContent)>,
+    /// The edits of the columns that left, put back when they come again (`TerrainField.stored`).
+    pub stored: FxHashMap<(i32, i32), StoredColumn>,
     /// Columns said on their way besides those asked of the threads (`terrain.pending`).
     pub pending_marks: FxHashSet<(i32, i32)>,
     pub directory: ColumnDirectory,
@@ -450,6 +504,7 @@ impl TerrainStream {
             crater_field,
             dirty_columns: FxHashSet::default(),
             render_backlog: Vec::new(),
+            stored: FxHashMap::default(),
             pending_marks: FxHashSet::default(),
             directory: ColumnDirectory::new(16),
             active_radius_cols,
@@ -763,6 +818,7 @@ impl TerrainStream {
             copy_back,
             carving: 0,
             mass,
+            noted: 0,
         };
         if copy.craters < oracle_craters.len() {
             carve_column_oracle(&mut col, oracle_craters, copy.craters, palette);
@@ -810,6 +866,7 @@ impl TerrainStream {
             copy_back,
             carving: 0,
             mass,
+            noted: 0,
         }
     }
 
@@ -865,6 +922,7 @@ impl TerrainStream {
             copy_back: false,
             carving: 0,
             mass,
+            noted: 0,
         }
     }
 
@@ -1240,17 +1298,68 @@ impl TerrainStream {
         if oracle_craters < self.crater_field.len() {
             carve_column_oracle(&mut col, &self.crater_field, oracle_craters, &self.palette);
         }
-        // Shallow column reached from below by an existing crater -> deepen at once in place (`terrain.ts:3626-3631`).
-        let needs_deepen = col.shallow && self.crater_touches_under_shallow(&col);
         self.dirty_columns.insert(key);
         self.columns.insert(key, col);
         self.arrived.push(key);
         self.generated_count += 1;
         self.static_keys.insert(key);
-        if needs_deepen {
+        self.restore_edits(key, tick);
+        // Shallow column reached from below by an existing crater -> deepen at once in place (`terrain.ts:3626-3631`).
+        if self.columns.get(&key).is_some_and(|c| c.shallow && self.crater_touches_under_shallow(c)) {
             self.deepen_column(key, false);
         }
         true
+    }
+
+    /// The edits column `key` left with put back in it (`TerrainField.makeColumn`, `adopt`): it grows first where they go beyond what was
+    /// generated (dug deeper). Nothing to draw again: the renderer has them.
+    fn restore_edits(&mut self, key: (i32, i32), tick: u64) {
+        let Some(stored) = self.stored.remove(&key) else { return };
+        let Some(col) = self.columns.get(&key) else { return };
+        if self.gen_cfg.as_ref().is_some_and(|c| c.spec.blocks.is_some()) {
+            let (base, top) = (col.y_min_cm, col.y_min_cm + col.volume.dims.y);
+            let layers = |f: fn(i32, i32) -> i32| stored.bricks.iter().map(|b| b.at[1].div_euclid(COL_BLOCK / 16)).reduce(f);
+            let mut lo = layers(i32::min).map_or(base, |b| base.min(b * COL_BLOCK)).min(stored.base.unwrap_or(base));
+            let mut hi = layers(i32::max).map_or(top, |b| top.max((b + 1) * COL_BLOCK));
+            if hi - lo > MAX_COLUMN {
+                if lo < base {
+                    lo = hi - MAX_COLUMN;
+                } else {
+                    hi = lo + MAX_COLUMN;
+                }
+            }
+            if lo < base || hi > top {
+                self.grow(vec![(key, lo.min(base), hi.max(top))], tick);
+            }
+        }
+        let density = crate::crater_carve::palette_densities(&self.palette);
+        let col = self.columns.get_mut(&key).unwrap();
+        let (by0, ny) = (col.y_min_cm.div_euclid(16), (col.volume.dims.y + 15) / 16);
+        let mut mass = 0.0;
+        let v = Arc::make_mut(&mut col.volume);
+        for b in &stored.bricks {
+            let y = b.at[1] - by0;
+            if y < 0 || y >= ny {
+                continue;
+            }
+            let k = BrickKey::new(b.at[0] as u32, y as u32, b.at[2] as u32);
+            let was = v.brick_data(k);
+            let mut cells = Box::new([0u8; BRICK_CELLS]);
+            tp_voxel::decode_brick_rle(&b.runs, &mut cells);
+            for i in 0..BRICK_CELLS {
+                if was[i] != cells[i] {
+                    mass += density[cells[i] as usize] - density[was[i] as usize];
+                }
+            }
+            v.replace_brick_cells(k, cells, None);
+            v.dirty.remove(&k);
+            col.edited_bricks.insert(k);
+        }
+        col.mass += mass * 1e-6;
+        col.edited = true;
+        // (never a revision it had before: a strict undo of what was written then is refused, its cells may have moved)
+        col.revision = col.revision.max(stored.revision).wrapping_add(1);
+        self.static_keys.insert(key);
     }
 
     fn crater_touches_under_shallow(&self, col: &TerrainColumn) -> bool {
@@ -1802,13 +1911,14 @@ impl TerrainStream {
             self.arrived.push(key);
             self.generated_count += 1;
             self.static_keys.insert(key);
+            self.restore_edits(key, tick);
         }
         let col = self.columns.get_mut(&key).unwrap();
         col.last_touch_tick = tick;
         col
     }
 
-    /// Unload a single column (`terrain.ts:unload`), keeping its generated copy and render backlog and recording it in `left`
+    /// Unload a single column (`terrain.ts:unload`), keeping its edits, its generated copy and its render backlog, recording it in `left`
     /// and `static_keys`. Returns `true` if the column was loaded.
     pub fn unload_column(&mut self, key: (i32, i32)) -> bool {
         let Some(mut col) = self.columns.remove(&key) else {
@@ -1816,6 +1926,11 @@ impl TerrainStream {
         };
         self.left.push(key);
         column_render_edits(&mut col, &mut self.render_backlog);
+        // (its edits kept: as generated when it came again, the ground dug or blasted there was whole for the physics, and the renderer,
+        // which draws it dug, was never told of what the next blast took)
+        if let Some(e) = col.edits(&self.crater_field) {
+            self.stored.insert(key, e);
+        }
         if let Some(c) = col.copy.take() {
             self.keep_copy(key, c);
         }
@@ -2285,11 +2400,10 @@ impl TerrainStream {
 
     /// Columns grow where a command reaches (`terrain.ts:fit`).
     pub fn fit(&mut self, shape: FitShape, up: bool, tick: u64) -> Vec<GrownColumn> {
-        let mut out = Vec::new();
         let Some(below) = self.gen_cfg.as_ref().map(|c| {
             c.spec.blocks.as_ref().and_then(|b| b.below).unwrap_or(0).max(0)
         }) else {
-            return out;
+            return Vec::new();
         };
         let floor = -((below + COL_BLOCK - 1) / COL_BLOCK * COL_BLOCK);
         let (lo, hi) = shape.bounds();
@@ -2332,6 +2446,13 @@ impl TerrainStream {
                 plans.push(((cx, cz), new_lo, new_hi));
             }
         }
+        self.grow(plans, tick)
+    }
+
+    /// Columns grown to the bases and tops planned (voxels from the terrain's origin), the layers they gain generated, their own bricks
+    /// kept (`terrain.ts:reshape`, `regrown`).
+    fn grow(&mut self, plans: Vec<((i32, i32), i32, i32)>, tick: u64) -> Vec<GrownColumn> {
+        let mut out = Vec::new();
         if plans.is_empty() {
             return out;
         }
@@ -2409,6 +2530,7 @@ impl TerrainStream {
                     copy_back: false,
                     carving: 0,
                     mass: 0.0,
+                    noted: 0,
                 };
                 for cr in &legacy_craters {
                     apply_crater_to_column(&mut tmp, cr, None, None, None);
@@ -2557,6 +2679,7 @@ impl TerrainStream {
                     copy_back: false,
                     carving: 0,
                     mass: 0.0,
+                    noted: 0,
                 };
                 for cr in &legacy_craters {
                     apply_crater_to_column(&mut tmp, cr, None, None, None);

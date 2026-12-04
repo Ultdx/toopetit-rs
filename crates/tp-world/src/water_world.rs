@@ -18,6 +18,7 @@ use tp_physics::shallow::{Ground, SeaMap, ShallowConfig, ShallowWater};
 use tp_physics::{BASIN_LIMIT, BasinMessage};
 use tp_voxel::{BRICK_CELLS, BrickKey, Palette};
 
+use crate::commands::CommandOutcome;
 use crate::terrain_stream::{COL_SIDE, COL_SIZE_M, TerrainColumn, TerrainStream};
 use tp_voxel::VOXEL as VOXEL_SIZE_M;
 use crate::world::VoxelWorld;
@@ -80,6 +81,8 @@ pub struct WaterInput {
     pub lava_tiles: Vec<(i32, i32)>,
     /// Lava rock boxes `[x, z, y, h, c, ...]` waiting to be written into columns (unloaded columns keep theirs until loaded, capped at 20,000 floats).
     pub frozen: Vec<f64>,
+    /// The Spring tool's springs (`springs.rs`), where they rise.
+    pub user_springs: Vec<DVec3>,
 }
 
 /// The ground, infiltration and sea's columns of a layer of `cell` m (`layerSource`; `groundOf`, `soakAt`, `seaAt`), in cells from
@@ -265,6 +268,22 @@ impl VoxelWorld {
             origin: self.water.origin,
             cell: self.water.config.cell,
         }
+    }
+
+    /// A water command (`water-thread.ts:command`): from it on the scene has water (`hasWater`), a dry one too (its bodies float, its
+    /// fires and its edits know of the water).
+    pub(crate) fn water_command(&mut self, command: tp_physics::WaterCommand) -> CommandOutcome {
+        use tp_physics::WaterCommand as W;
+        self.has_water = true;
+        let mut g = layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
+        match command {
+            W::Pour { wx, wz, volume_m3 } => self.water.pour(wx, wz, volume_m3, &mut g),
+            W::SetSource { wx, wz, depth_cells } => self.water.set_source(wx, wz, depth_cells, &mut g),
+            W::SetFlow { wx, wz, rate_l_per_s, drain } => self.water.set_flow(wx, wz, rate_l_per_s, drain, &mut g),
+            W::StopSource { wx, wz } => self.water.stop_source(wx, wz),
+            _ => return CommandOutcome::Refused("Not a water command of the world's".into()),
+        }
+        CommandOutcome::Ok
     }
 
     /// Whether the world has water to tell of its edits (`hasWater`).
