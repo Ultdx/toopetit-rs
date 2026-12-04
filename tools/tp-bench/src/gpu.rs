@@ -80,6 +80,9 @@ pub fn run(args: &[String]) -> ExitCode {
         })
         .unwrap_or_default();
     let actor_at: f64 = flag_value(args, "actor-at").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    // (`--actor-tool`: `tp-app`'s Actor tool used once at `--actor-at` where the camera looks, `VoxelWorld::actor_tool`: Erika when the
+    // scene has her, else test-models' humanoid when it has it, else the procedural humanoid's ragdoll)
+    let actor_tool = crate::has_flag(args, "actor-tool");
     // (a dig or a blast of this radius where the camera looks, after the simulated seconds, then a second of the world: what
     // it leaves in the terrain, drawn by its render tree)
     let dig_r: Option<f64> = flag_value(args, "dig").and_then(|s| s.parse().ok());
@@ -308,6 +311,11 @@ pub fn run(args: &[String]) -> ExitCode {
                             c["type"] = serde_json::Value::from("actor/v1");
                         }
                         println!("  actor at {actor_at:.2} s: {c} -> {:?}", w.apply_command(tp_world::Command::ModelActor(c.clone())));
+                    }
+                    if actor_tool {
+                        let (eye, fwd) = (glam::DVec3::from_array(cam.eye), glam::DVec3::from_array(cam.forward()));
+                        let r = w.actor_tool(eye, fwd, "panel-actor-1", &[("erika", "rest"), ("human", "idle")], cam.yaw);
+                        println!("  actor tool at {actor_at:.2} s: {r:?}");
                     }
                 }
                 w.step(FIXED_DT);

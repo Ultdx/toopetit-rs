@@ -647,6 +647,10 @@ pub struct ModelActor {
     /// The poses its parts fade from (stood up): 7 numbers a part, from step `tick`, over `blend` s.
     stand_from: Option<(Vec<f64>, u64, f64)>,
     pub capsule: Option<[f64; 2]>,
+    /// The player whose walking character carries it (`carrier`: its id, `""` the local player's; `None`: carried by none).
+    pub carrier: Option<String>,
+    /// The seat it rides (`riding`): its vehicle's object name and the seat's id.
+    pub riding: Option<(String, String)>,
     /// The spec it was made from (revive, stand).
     pub made: Value,
     /// Its parts' drives while they are animated (none once limp).
@@ -927,6 +931,8 @@ pub struct ModelActors {
     pub hits_dropped: u64,
     /// Optional player id owning the command currently being applied (stamped into `ActorHit::by`).
     pub command_player: Option<String>,
+    /// The bodies `velocity/v1` set with `contacts`, to hold off the static matter together at the next step (`holdVelocities`).
+    pub velocity_holds: Vec<(Vec<ObjectId>, tp_physics::HoldOptions)>,
 }
 
 impl Default for ModelActors {
@@ -953,6 +959,7 @@ impl Default for ModelActors {
             step_hits: Vec::new(),
             hits_dropped: 0,
             command_player: None,
+            velocity_holds: Vec::new(),
         }
     }
 }
@@ -1060,6 +1067,19 @@ pub struct ActorWorld<'a> {
     pub statics: &'a StaticMatter,
     pub physics: &'a mut PhysicsEngine,
     pub palette: &'a tp_voxel::Palette,
+    /// Where the seats the actors ride are (`seatAt`, by vehicle and seat: the seat's point in the world, the vehicle's heading in
+    /// degrees); a seat gone or its vehicle: none.
+    pub seats: &'a SeatPlaces,
+}
+
+/// The seats the actors ride, where they are (`seatAt`).
+pub type SeatPlaces = FxHashMap<(String, String), ([f64; 3], f64)>;
+
+/// The walking character of player `id` (`world.playerBody`): the port's players are the physics' characters, `""` the first (the
+/// local player's), then each by its number, as `players()` names them.
+pub fn player_body<'p>(physics: &'p PhysicsEngine, id: &str) -> Option<&'p Character> {
+    let i = if id.is_empty() { 0 } else { id.parse::<usize>().ok().filter(|&i| i > 0)? };
+    physics.characters.get(i)
 }
 
 impl ModelActors {
@@ -1462,6 +1482,8 @@ impl ModelActors {
             aim_names: None,
             stand_from,
             capsule,
+            carrier: None,
+            riding: None,
             made: spec.clone(),
             drives: Vec::new(),
             model_ragdoll: model_ragdoll.cloned(),
@@ -1481,6 +1503,8 @@ impl ModelActors {
                 }
                 x.mode = Mode::Kinematic;
                 x.mass = oracle_mass(&x.volume, palette);
+                // (an actor's part: the queries meet it only when their filter asks for actors, `o.actor`)
+                x.actor_id = Some(key);
             }
             let parent = a.parents[k];
             let meta = tp_physics::CollisionFilterMeta {
@@ -1556,6 +1580,53 @@ impl ModelActors {
         self.list.iter().position(|a| a.id == id)
     }
 
+    /// An actor on a seat (`ride`: its body taken away, its root carried by the seat, its walk dropped) or off it, standing at `exit`.
+    pub fn ride(&mut self, id: &str, on: Option<(String, String)>, exit: Option<DVec3>, physics: &mut PhysicsEngine) {
+        let Some(a) = self.list.iter_mut().find(|a| a.id == id) else { return };
+        if on.is_some() {
+            a.riding = on;
+            a.mv = None;
+            Self::drop_body(a, physics);
+            return;
+        }
+        a.riding = None;
+        if let Some(e) = exit {
+            a.p = e.to_array();
+        }
+    }
+
+    /// The parts of the limp actors whose tone holds their drive on the ground (`grounded`: `tone.ground`), their cut parts left out.
+    pub fn grounded(&self) -> Vec<ObjectId> {
+        let mut out = Vec::new();
+        for a in self.list.iter().filter(|a| a.ground == Some(true) && a.ragdoll) {
+            out.extend(a.parts.iter().enumerate().filter(|&(k, _)| !a.cut[k]).map(|(_, &o)| o));
+        }
+        out
+    }
+
+    /// Actor `id`'s parts touching the static matter at the last step, by name (`touching`): a limp part's body's contacts; an animated
+    /// actor's feet, toes and legs when its walking body (or the character carrying it) is on the ground.
+    pub fn touching(&self, id: &str, objects: &SlotMap<ObjectId, VoxelObject>, physics: &PhysicsEngine) -> Vec<String> {
+        let Some(a) = self.list.iter().find(|a| a.id == id) else { return Vec::new() };
+        if !a.ragdoll && !a.limp.iter().any(|&l| l) {
+            let body = a.body.as_ref().or_else(|| a.carrier.as_deref().and_then(|c| player_body(physics, c)));
+            if !body.is_some_and(|b| b.state.grounded) {
+                return Vec::new();
+            }
+            let low = |n: &str| {
+                let n = n.to_ascii_lowercase();
+                n.contains("foot") || n.contains("toe") || n.contains("leg")
+            };
+            return a.data.parts.iter().filter(|p| low(&p.name)).map(|p| p.name.clone()).collect();
+        }
+        a.parts
+            .iter()
+            .enumerate()
+            .filter(|&(_, &o)| objects.get(o).and_then(|x| x.body).is_some_and(|h| physics.contacts.enabled_count.get(&h).is_some_and(|&n| n > 0)))
+            .map(|(k, _)| a.data.parts[k].name.clone())
+            .collect()
+    }
+
     /// Where part o is held (`headOf`): its bone's head in its cells; none without a bone.
     pub fn head_of(&self, o: ObjectId) -> Option<[f64; 3]> {
         let &(ai, k) = self.part_of.get(&o)?;
@@ -1584,7 +1655,30 @@ impl ModelActors {
             }
             let bodies = self.bodies;
             let a = &mut self.list[k];
-            if let Some(m) = a.mv {
+            if a.riding.is_some() {
+                // (riding a seat: its root where the seat is, its heading the vehicle's; its body away)
+                match a.riding.as_ref().and_then(|(v, s)| w.seats.get(&(v.clone(), s.clone()))) {
+                    Some(&(p, yaw)) => {
+                        a.p = p;
+                        a.yaw = yaw;
+                    }
+                    None => a.riding = None,
+                }
+                Self::drop_body(a, w.physics);
+            } else if let Some(c) = a.carrier.clone() {
+                // (carried by a player's walking character: its root on its feet, turned to its heading or its way; its own body away.
+                // The actors move before the characters take their step: its root is its carrier's feet of the step before)
+                Self::drop_body(a, w.physics);
+                if let Some(feet) = player_body(w.physics, &c).map(|b| b.state.position) {
+                    let (dx, dz) = (feet.x - a.p[0], feet.z - a.p[2]);
+                    a.p = feet.to_array();
+                    if !a.heading.is_nan() {
+                        a.turn_to(a.heading, dt);
+                    } else if dx * dx + dz * dz > 1e-6 {
+                        a.turn_to((dx.atan2(dz) / DEG + 360.0) % 360.0, dt);
+                    }
+                }
+            } else if let Some(m) = a.mv {
                 if bodies {
                     Self::body_of(a, w.statics, w.physics);
                 }
@@ -1844,6 +1938,23 @@ impl ModelActors {
             }
             if a.body.is_some() {
                 Self::body_of(a, w.statics, w.physics);
+            }
+        }
+        // (carried by a player's walking character: on a server, a client binds an actor to its own character only, `""` from it its
+        // own; the server's rules and a local game, to any)
+        if let Some(p) = c.get("player") {
+            if p.is_null() {
+                a.carrier = None;
+            } else {
+                let by = self.command_player.as_deref();
+                let who = match (p.as_str(), by) {
+                    (Some(""), Some(b)) => Some(b),
+                    (s, _) => s,
+                };
+                match who {
+                    Some(who) if by.is_none_or(|b| b == who) => a.carrier = Some(who.to_string()),
+                    _ => return Err(format!("Actor {}: carried only by the character of the one who asks", a.id)),
+                }
             }
         }
         if let Some(h) = c.get("heading") {
@@ -2223,6 +2334,7 @@ impl ModelActors {
     pub fn ragdoll(&mut self, ai: usize, impulse: [f64; 3], w: &mut ActorWorld) {
         let a = &mut self.list[ai];
         a.ragdoll = true;
+        a.carrier = None;
         Self::drop_body(a, w.physics);
         let list: Vec<usize> = (0..a.parts.len()).filter(|&k| !a.limp[k]).collect();
         self.limpen(ai, &list, impulse, w);

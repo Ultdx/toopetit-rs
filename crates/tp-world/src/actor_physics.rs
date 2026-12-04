@@ -10,9 +10,10 @@
 use glam::{DQuat, DVec3, IVec3};
 use rapier3d::prelude::{GenericJointBuilder, ImpulseJointHandle, JointAxesMask, JointAxis, MotorModel, Pose, RigidBodyHandle, Rotation, Vector};
 use rustc_hash::FxHashMap;
-use tp_physics::{BodyKind, DrivenJoint, HalfTurnJoint, JointEdge, UprightPull};
+use tp_physics::{BodyKind, DrivenJoint, HalfTurnJoint, HoldGroup, HoldOptions, JointEdge, ObjectId, UprightPull};
 use tp_voxel::chunk_shapes;
 
+use crate::commands::{CommandOutcome, VelocityBody};
 use crate::model_actors::RAGDOLL_DAMPING;
 use crate::object::Mode;
 use crate::world::VoxelWorld;
@@ -36,7 +37,79 @@ fn quat(q: [f64; 4]) -> DQuat {
     DQuat::from_xyzw(q[0], q[1], q[2], q[3])
 }
 
+/// The most bodies one `velocity/v1` sets.
+pub const VELOCITY_BODIES: usize = 64;
+
 impl VoxelWorld {
+    /// `velocity/v1` (`setVelocity` for each body): each body's velocities set as they are before the next step (one left out kept), its
+    /// body woken; static, kinematic and mounted objects skipped; with `contacts`, the bodies held off the static matter together at the
+    /// next step. How many bodies it set (an object whose body is not made yet counted, as the oracle's, its velocity not set: the oracle
+    /// makes it at once).
+    pub(crate) fn set_velocities(&mut self, list: &[VelocityBody], contacts: Option<HoldOptions>) -> CommandOutcome {
+        if list.len() > VELOCITY_BODIES {
+            return CommandOutcome::Refused(format!("Velocities: a list of {VELOCITY_BODIES} bodies at most expected"));
+        }
+        let finite = |v: Option<DVec3>| v.is_none_or(|v| v.is_finite());
+        if list.iter().any(|b| !finite(b.linear) || !finite(b.angular)) {
+            return CommandOutcome::Refused("Velocities: an object and finite velocities expected".into());
+        }
+        if let Some(o) = contacts {
+            if [o.keep, o.floor_keep, o.out, o.turn, o.step].iter().any(|x| !(x.is_finite() && *x >= 0.0)) {
+                return CommandOutcome::Refused("Velocities: contacts true, false or { keep, floorKeep, out, turn, step } positive expected".into());
+            }
+        }
+        let mut n = 0;
+        let mut held = Vec::new();
+        for b in list {
+            let Some(o) = self.objects.get(b.object) else { continue };
+            let mounted = self.vehicles.iter().any(|v| v.parts.iter().any(|p| p.object == b.object));
+            if matches!(o.mode, Mode::Static | Mode::Kinematic) || mounted {
+                continue;
+            }
+            if let Some(rb) = o.body.and_then(|h| self.physics.bodies.get_mut(h)) {
+                if let Some(v) = b.linear {
+                    rb.set_linvel(Vector::new(v.x as f32, v.y as f32, v.z as f32), true);
+                }
+                if let Some(w) = b.angular {
+                    rb.set_angvel(Vector::new(w.x as f32, w.y as f32, w.z as f32), true);
+                }
+            }
+            if contacts.is_some() {
+                held.push(b.object);
+            }
+            n += 1;
+        }
+        if let (Some(o), false) = (contacts, held.is_empty()) {
+            self.model_actors.velocity_holds.push((held, o));
+        }
+        CommandOutcome::Count(n)
+    }
+
+    /// The groups `velocity/v1` held, for the physics' step (`holdVelocities`): each group's bodies, a body carried through one of the
+    /// actors' joints by another of the group (the joint's pivot and hinge in that body's frame), each one's lowest point.
+    pub(crate) fn build_holds(&mut self) {
+        for (objects, options) in std::mem::take(&mut self.model_actors.velocity_holds) {
+            let mut g = HoldGroup { bodies: Vec::new(), up: Vec::new(), lowest: Vec::new(), options };
+            let mut index: FxHashMap<ObjectId, usize> = FxHashMap::default();
+            for o in objects {
+                let Some((h, x)) = self.objects.get(o).and_then(|x| Some((x.body?, x))) else { continue };
+                index.entry(o).or_insert(g.bodies.len());
+                g.bodies.push(h);
+                g.up.push(None);
+                g.lowest.push(x.world_aabb().0.y);
+            }
+            for j in &self.model_actors.joints {
+                let (Some(&a), Some(&b)) = (index.get(&j.a), index.get(&j.b)) else { continue };
+                if j.built.is_some() {
+                    g.up[b] = Some((a, DVec3::from_array(j.pivot), j.hinge.map(DVec3::from_array)));
+                }
+            }
+            if !g.bodies.is_empty() {
+                self.physics.holds.push(g);
+            }
+        }
+    }
+
     /// The limp parts' bodies, the actors' joints in Rapier and their drives, before the physics' step.
     pub(crate) fn sync_actor_physics(&mut self, dt: f64) {
         for b in std::mem::take(&mut self.model_actors.dropped) {
@@ -220,8 +293,27 @@ impl VoxelWorld {
                 uprights.push(UprightPull { part, frame: DQuat::IDENTITY, bodies, stiffness: u.stiffness, damping: u.damping });
             }
         }
-        if !driven.is_empty() || !uprights.is_empty() {
-            self.physics.run_joint_drives(&driven, &uprights, &adjacency, dt, None);
+        if driven.is_empty() && uprights.is_empty() {
+            return;
         }
+        // (the parts resting on the static matter at the last step of the actors whose tone says so, `ground`, and where: the mean of
+        // their contacts' points, in Rapier's frame as the drive reads its bodies; a side of a joint resting on it is held by it, an
+        // upright turns about it)
+        let mut ground: FxHashMap<RigidBodyHandle, DVec3> = FxHashMap::default();
+        for o in self.model_actors.grounded() {
+            let Some(h) = self.objects.get(o).and_then(|x| x.body) else { continue };
+            if self.physics.bodies.get(h).is_none() || !self.physics.contacts.enabled_count.get(&h).is_some_and(|&n| n > 0) {
+                continue;
+            }
+            let Some(l) = self.physics.contacts.last.get(&h) else { continue };
+            if self.tick.saturating_sub(l.tick) > 2 || l.samples.is_empty() {
+                continue;
+            }
+            let sum = l.samples.iter().fold(DVec3::ZERO, |s, c| s + c.point);
+            let at = self.physics.origin.world_to_rapier(sum / l.samples.len() as f64);
+            ground.insert(h, DVec3::new(at.x as f64, at.y as f64, at.z as f64));
+        }
+        let ground = (!ground.is_empty()).then_some(&ground);
+        self.physics.run_joint_drives(&driven, &uprights, &adjacency, dt, ground);
     }
 }

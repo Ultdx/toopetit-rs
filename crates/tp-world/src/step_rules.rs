@@ -178,6 +178,12 @@ impl StepContext<'_> {
         &self.world.model_actors.step_hits
     }
 
+    /// Actor `id`'s parts touching the static matter at the last step, by name (`ctx.touching`): a limp actor's parts in contact; an
+    /// animated actor's feet, toes and legs when its walking body (or the character carrying it) is on the ground.
+    pub fn touching(&self, id: &str) -> Vec<String> {
+        self.world.model_actors.touching(id, &self.world.objects, &self.world.physics)
+    }
+
     /// A number in [0, 1) from the world's seed and the steps (the same on both sides).
     pub fn random(&mut self) -> f64 {
         self.state.random()

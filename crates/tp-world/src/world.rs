@@ -373,6 +373,12 @@ impl VoxelWorld {
             world.focus = DVec3::from_array(w.eye);
         }
         world.physics = PhysicsEngine::new(world.focus);
+        // (no body faster than the scene's `world.speedMost` m/s nor `spinMost` rad/s: `tame`)
+        if let Some(s) = loaded.description.world.as_ref() {
+            world.physics.speed_most = s.speed_most.unwrap_or(world.physics.speed_most);
+            world.physics.spin_most = s.spin_most.unwrap_or(world.physics.spin_most);
+            world.physics.knock_spin = s.knock_spin.unwrap_or(world.physics.knock_spin);
+        }
 
         // Materialize and insert scene objects via `tp_scene::build_scene_objects`.
         let mut ids: FxHashMap<String, ObjectId> = FxHashMap::default();
@@ -1280,6 +1286,8 @@ impl VoxelWorld {
                     CommandOutcome::Refused("Target object has no physics body".into())
                 }
             }
+            Command::Velocity { bodies, contacts } => self.set_velocities(&bodies, contacts),
+            Command::VehicleSeat(r) => self.seat_command(&r),
             Command::SetTimeScale { scale } => {
                 self.pace.target_scale = scale.clamp(0.05, 2.0);
                 CommandOutcome::Ok
@@ -1381,11 +1389,13 @@ impl VoxelWorld {
             }
             Command::ModelActor(c) => {
                 let tick = self.tick;
+                let seats = crate::model_actors::SeatPlaces::default();
                 let mut w = crate::model_actors::ActorWorld {
                     objects: &mut self.objects,
                     statics: &self.static_matter,
                     physics: &mut self.physics,
                     palette: &self.palette,
+                    seats: &seats,
                 };
                 match self.model_actors.command(&c, tick, &mut w) {
                     Ok(_) => CommandOutcome::Ok,
@@ -2192,7 +2202,7 @@ impl VoxelWorld {
         // (enough to move furniture); never on the pieces this blast made (they leave with their own speed). The whole force on any
         // body within three radii launched a 2 kg piece at 800 m/s, through the walls, and it never came down.
         let fresh: FxHashSet<ObjectId> = self.objects.keys().filter(|id| !before.contains(id)).collect();
-        let mut knocks: Vec<(RigidBodyHandle, DVec3, DVec3)> = Vec::new();
+        let mut knocks: Vec<(RigidBodyHandle, DVec3, DVec3, DVec3, f64)> = Vec::new();
         for (id, obj) in &self.objects {
             let Some(h) = obj.body else { continue };
             if fresh.contains(&id) {
@@ -2209,10 +2219,14 @@ impl VoxelWorld {
             let falloff = (1.0 - d / radius_m).max(0.0);
             let mass = self.physics.bodies.get(h).map_or(0.0, |b| b.mass() as f64);
             let capped = (force * falloff * 0.85).min(4.5 * mass.max(0.05));
-            knocks.push((h, closest, dir * capped));
+            // (its spin bounded, `knockSpin`: the push at its box's corner, far from a thin limb's axis)
+            let d = obj.volume.dims;
+            let half = DVec3::new(d.x as f64, d.y as f64, d.z as f64) * 0.005;
+            knocks.push((h, closest, dir * capped, obj.position + obj.rotation * half, half.length()));
         }
-        for (h, at, j) in knocks {
-            self.physics.apply_impulse_at_point(h, at, j);
+        let spin = self.physics.knock_spin;
+        for (h, at, j, mid, half) in knocks {
+            self.physics.apply_impulse_spun(h, at, j, spin, mid, half);
         }
 
 
@@ -2489,11 +2503,13 @@ impl VoxelWorld {
         if !self.model_actors.list.is_empty() || !self.model_actors.dropped.is_empty() {
             // (the actors, the joints of the parts cut since the last step looked at)
             let (tick, focus) = (self.tick, [self.focus]);
+            let seats = self.seat_places();
             let mut w = crate::model_actors::ActorWorld {
                 objects: &mut self.objects,
                 statics: &self.static_matter,
                 physics: &mut self.physics,
                 palette: &self.palette,
+                seats: &seats,
             };
             self.model_actors.step(dt, tick, &focus, &mut w);
             self.sync_actor_physics(dt);
@@ -2581,6 +2597,10 @@ impl VoxelWorld {
         self.damp_felled();
         // (the soft lattices before the rigid step, on their carriers and the contacts of the last one: `soft_world.rs`)
         self.step_soft_lattices(dt);
+        // (velocity/v1's `contacts`: the groups held off at this step)
+        if !self.model_actors.velocity_holds.is_empty() {
+            self.build_holds();
+        }
         let (_brittle_breaks, impacts) = self.physics.step(
             dt,
             self.tick,

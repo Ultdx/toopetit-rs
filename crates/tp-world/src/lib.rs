@@ -7,7 +7,10 @@
 //! Zero `wgpu`/`winit`/`egui`/`std::fs` dependencies; 100% `wasm32-unknown-unknown` compatible.
 
 pub mod actor_parts;
+pub use actor_parts::ActorToolOutcome;
 pub mod actor_physics;
+pub mod actor_seats;
+pub use actor_seats::{SeatAnswer, SeatRequest, SeatSwapped};
 pub mod actors;
 mod column_copy;
 #[cfg(not(target_arch = "wasm32"))]
@@ -43,7 +46,7 @@ pub mod world;
 pub use actors::{ACTOR_FAR_DIST_M, Actor, ActorMode, ActorPartBinding, Actors, GLUED_PART_DIST_M};
 pub use model_actors::{ActorChanges, ActorHit, HitKind};
 pub use commands::{
-    Command, CommandOutcome, ExplodeReport, ModifyOp, ModifyReport, ModifyShape, UndoMode,
+    Command, CommandOutcome, ExplodeReport, ModifyOp, ModifyReport, ModifyShape, UndoMode, VelocityBody,
 };
 pub use models::{
     ModelJointKind, ModelPart, VoxelModel, evaluate_walk_poses, procedural_humanoid,
@@ -66,6 +69,6 @@ pub use transactions::{
 pub use vehicles_world::{Imprinted, VehiclesState};
 pub use weather::{PRESET_FADE, WeatherCommand, WeatherPreset};
 pub use world::{FIXED_DT, MAX_FRACTURE_BODIES, SceneJet, StepPace, VoxelWorld, WorldStats};
-pub use world_queries::{Pending, Query, QueryFilter, QueryHit, SPAWN_DEFAULTS, SpawnOptions, WorldQueries};
+pub use world_queries::{ActorsFilter, Pending, Query, QueryFilter, QueryHit, SPAWN_DEFAULTS, SpawnOptions, WorldQueries};
 pub use place::{PlaceLight, PlaceReport, PlaceRequest};
 pub use session::{Session, SessionError, SessionOptions};

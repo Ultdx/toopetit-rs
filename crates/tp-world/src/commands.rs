@@ -80,6 +80,19 @@ pub enum CommandOutcome {
     Refused(String),
     /// `place/v1`'s answer: the object made, or why not.
     Placed(crate::place::PlaceReport),
+    /// How many things a command did (`velocity/v1`: the bodies whose velocities it set).
+    Count(u32),
+    /// `vehicle/v1`'s `seat`: the seat taken or left.
+    Seated(crate::actor_seats::SeatAnswer),
+}
+
+/// One body of `velocity/v1`: its object, its linear velocity (m/s, its centre of mass's) and angular velocity (rad/s) in the world's
+/// frame; one left out kept.
+#[derive(Debug, Clone, Copy)]
+pub struct VelocityBody {
+    pub object: ObjectId,
+    pub linear: Option<DVec3>,
+    pub angular: Option<DVec3>,
 }
 
 /// Strongly-typed command dispatched to [`crate::VoxelWorld::apply_command`].
@@ -168,6 +181,15 @@ pub enum Command {
         linear: DVec3,
         angular: Option<DVec3>,
     },
+    /// `velocity/v1`: velocities given to bodies as they are before the next step (64 at most; static, kinematic and mounted objects
+    /// skipped), applied where a push is, before the step's speed caps; with `contacts`, the bodies held off the static matter together at
+    /// the next step (`tp_physics::hold_off`: `HoldOptions::default()` is `contacts: true`). Answers how many bodies it set.
+    Velocity {
+        bodies: Vec<VelocityBody>,
+        contacts: Option<tp_physics::HoldOptions>,
+    },
+    /// `vehicle/v1`'s `seat` (`actor_seats.rs`): a seat taken or left, an actor of the world carried by it or set down.
+    VehicleSeat(crate::actor_seats::SeatRequest),
     SetTimeScale {
         scale: f64,
     },

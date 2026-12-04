@@ -74,7 +74,8 @@ date: strike an item when it lands, with its session.
   flight's freezes (**fixed**), a blast's ejecta (objects rebuilt whole, columns grown and made for every grain: **fixed**, 34 → 25 ms a
   frame) and a vehicle's blast (the fracture on one thread: **174 → 51 ms**), terrain left floating (**the islands ported**), the
   renderer's `replace` carves (**fixed**), the Shoot tool (**the oracle's bullets**), the Actor tool (`actor-spawn/v1` asked for, Erika
-  or the humanoid: **waiting for the world's port**), the panel's titles. **Open:** the fir's pads under its fronds (the oracle's own
+  or the humanoid: ~~waiting for the world's port~~ **a voxel character since Session 31 where the scene declares the model**
+  (test-models: the humanoid; test-mixamo: Erika); **elsewhere still the old procedural ragdoll**), the panel's titles. **Open:** the fir's pads under its fronds (the oracle's own
   look: Yohan's call), his full atlas not reproduced at a standing eye (the reach now pulled in under its pressure), the generator's
   cap while turning (512 nodes a frame on main and here).
 
@@ -84,7 +85,7 @@ date: strike an item when it lands, with its session.
 - ~~**The runtime SDK for games**: only the `StepRules` hook exists~~ **the oracle's since Session 27** (`step_rules.rs`, `world_queries.rs`,
   `place.rs`, `session.rs`, `tp_voxel::Setup`, `load_scene_with`; goldens `dump_step_rules.mjs`, `dump_queries.mjs`, `dump_setup.mjs`,
   `dump_place.mjs`; a milestone by the public API). Left: ~~`actor-spawn/v1` and `actor-remove/v1`, the rules' `hits()`~~ (**Session 24**),
-  `touching()`, the queries' animated parts (`actors`, `ignoreActors`), a session in a window
+  ~~`touching()`, the queries' animated parts (`actors`, `ignoreActors`)~~ (**Session 31**: `rules.json` golden), a session in a window
   (`startSession`: `tp-app` as a library), the networked side of `send` (kept for a server).
 - **Multiplayer** (the oracle's phase 8): the server, the binary protocol, prediction, interest by client, its persistence
   (`tp-net`, `tp-server`).
@@ -146,8 +147,12 @@ blades, lightning, the wakes and hulls, outlines and painting)
   `revive`, `jump`, the upright pull and everything in Rapier ported but checked by the port's own tests only). ~~a `capsule`
   resized in place, `actor-spawn/v1` and `actor-remove/v1`, the hits' events, commands aimed at a step (`poseSeen`), `shoot`
   through an animated part~~ **since Session 24** (`runtime.json` golden in `dump_actors.mjs`, `actors_oracle.rs`,
-  `model_actor_tools.rs`). Left: seats and `swap`, `player`, the physics after
-  the limp moment (Rapier 0.36's). The game's walkers stand until it moves them.
+  `model_actor_tools.rs`). ~~Left: seats and `swap`, `player`~~ **the oracle's since Session 31** (`dump_actor_rules.mjs`: seats,
+  carried actors, the rules' hits, the queries' parts; `velocity/v1` with `contacts`, `tone.ground`, `touching`); ~~the physics after
+  the limp moment~~ **compared by behaviour in Session 31** (`tp-bench limp` against `ragdoll-bench.mjs` and `ragdoll-ground-bench.mjs`:
+  Rapier 0.36's, see there). Left: **the limp actors do not fall asleep** (Session 31: 5/20 asleep after 8 s on the plate against the
+  oracle's 17/20, Erika on demo-load's slope never), a player's walking character for `player` (nothing steps `physics.characters`), the
+  oracle's `wall-press-bench.mjs` (its 2D drive). The game's walkers stand until it moves them.
 - **Floating bodies float since Session 10** (`float_points`, `water_level_at`, the oracle's waves). ~~Left: the water of pockets
   under the rock and the oracle's basins in `water_level_at`~~: **both since Session 16** (a body in a flooded cave or a basin lake
   floats there).
@@ -176,7 +181,7 @@ blades, lightning, the wakes and hulls, outlines and painting)
 what falls under the world. Small pieces are rubble since Session 13 (`RUBBLE_VOXELS`), laid in the object that holds them.
 Not checked: a burning rigid object (its colliders and mass as the fire writes it). Not ported: the oracle's fragment budget
 (`fragmentBudget`, `freezeResting`), `settlePiece` (a large piece at
-rest made static matter), the knock's spin bound (`knockSpin`). ~~Terrain islands after a crater (overhangs cut off stay)~~: **since
+rest made static matter), ~~the knock's spin bound (`knockSpin`)~~ (**Session 31**, `knock_spin.rs`). ~~Terrain islands after a crater (overhangs cut off stay)~~: **since
 Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's clods and decor's particles not ported).
 
 **Ported in Phase 3 and never compared with the oracle** (each module compared since was a simplification of it)
@@ -2264,3 +2269,158 @@ A car of a million cells crushed against a wall: 1.0 to 1.2 ms in its longest st
 **`main` timed on a quiet machine (owed since the merge of `f01f27e`):** `collapse`, 028ffe9 against f01f27e, A-B-A-B, CPU 5–8 %, PASS four
 times. Longest tick 8.2 / 6.8 ms before, **7.4 / 7.3 after**; p50 1.12 / 1.07 and 1.13 / 1.14; the longest blast 27.2 / 27.0 and
 **31.1 / 32.7 ms** (B2's lattice, as measured then). The 55.8 ms tick of the loaded run was the load's.
+
+---
+
+### Session 31 (branch `claude/actors-1639f0`) — 02/12/2026 : The Model Actors' Leftovers — the Audit
+
+**Asked (by the coordinating session):** port what is left of the model actors (seats and `swap`, `player`, the physics after the limp
+moment, `touching()`, `hits()` against the oracle's `ctx.hits()`, the queries' animated parts), then audit the port against the oracle's
+`AGENTS.md` sections « Retours des jeux (phase 38) », « Le coût d'un bonhomme en ragdoll actif (session 102) » and « Les acteurs pilotés
+par vitesses (session 104) », and check `tp-app`'s Actor tool. This first entry is the audit, before any code; what is ported follows in
+« Session 31, suite ».
+
+**Two actor paths.** The port has the model actors (`model_actors.rs`, `actor_parts.rs`, `actor_physics.rs`: the oracle's `actors.ts`)
+and an older procedural humanoid (`actors.rs`, Phase 3: `Actors`, its own drives and guards). Only the first counts as ported below; the
+second is not the oracle's and is left alone.
+
+**The audit** (each feature: where it lives in the port, what differs from the oracle; the joint drive, the hold-off and the guards
+compared function by function):
+
+| Oracle feature | Port | Status |
+|---|---|---|
+| Joint targets driven by the engine (`joint-drive.ts`, `driveJoints`, `driveTargets`) | `tp_physics::drive_joints` from `actor_physics.rs:drive_actor_joints` | **Ported.** Same: the sides, the loop skip, the 6 × 6 system, the near-target test, the bound `2e-3`, the upright pulls; the frames identity (the port's bodies carry their objects' rotation, the oracle's `bodyRotation`). Differs: a zero-length hinge skipped (the oracle drives it with nothing: stats only); no finite check on a held side (a NaN pivot is written where the oracle skips the joint; JS `Math.max` turns NaN into a group not written, glam's drops it); the adjacency of the model actors' joints only (the oracle's: every machine joint); the machines' ball joints with an `aim` never driven (`rigid_joints.rs` has none); two drive passes a step (`actors.rs` and the model actors'), the second's stats kept. The lean variant's twin `driveJointsBefore` (`legacy`) not ported. |
+| `tone.ground` (`Actors.grounded()`, the drive's `ground` map) | parsed (`ModelActor.ground`), **never read**: `run_joint_drives(…, None)` | **Missing.** A side resting on the ground is never held, an upright never turns about where it rests. |
+| `upright`, `follow` | `followClip` → `follow_clip`, the upright pulls in `drive_actor_joints` | **Ported** (Session 19; `limp.json` golden for the targets set, Rapier behaviour by the port's tests). |
+| `push/v1` with `hit: false` | `Command::PushSilent` (Session 24) | **Ported**: not noted, not read by `hits()`. A push on an object without a body is refused (the oracle answers 0). |
+| `velocity/v1` and its `contacts` (`held-off.ts`, `holdOffContacts`) | `Command::SetVelocity` (one body, no list, no `contacts`); `tp_physics::hold_off` ported alone | **Missing**: no list of 64, no component kept when left out, static and kinematic objects not skipped; `hold_off` never called (`run_hold_off` has no caller), nothing between the contacts' placing and Rapier's step, the groups' joints and pivots (`holdOffContacts`) not built. `hold_off` itself: constants the same (keep 0.005, floorKeep 0.02, out 2, turn 40, step 0, FLOOR 0.7, LEVER 0.03); differs at `dt = 0` (returns), a jointed body without a pivot (the oracle throws), a NaN shared motion (applied). |
+| `guardHalfTurns` | `PhysicsEngine::guard_half_turns`, model actors' ball joints with 6 stops and no hinge | **Ported**, same margins (3°, 5°) and rules. It reads the bodies' relative rotation, the joint's only for an aligned joint: a joint with stops is always aligned (`alignedOf`: stops make it so, and they come with the spec), so the case does not arise. `f64::sin` for `Math.sin` (last bit); the relative spin in `f32`. `actors.rs` puts guards on joints built without stops (its own path). |
+| `world.speedMost` / `spinMost` (`tame`) | `PhysicsEngine::tame_and_ccd` | **Differs**: the port's defaults 250 m/s and **120 rad/s** (the oracle's 300 and **1000**), and the scene's `world.speedMost`/`spinMost` parsed but never given to the physics: the port tamed every spin between 120 and 1000 rad/s. The soft CCD beside it: the angular term `0.5 · |w|` where the oracle's is the body's extent; the speeds before taming; a sleeping body's prediction never reset; written past 1e-4 only. |
+| `knockSpin` (an explosion's push spinning a body no faster than a blow) | none (`format.rs` parses `knock_spin`) | **Missing**: the blast's knock `apply_impulse_at_point` at the box's corner, unbounded. |
+| `relief: true` queries | `world_queries.rs` (Session 27) | **Ported** (`queries_oracle.rs`). |
+| Glued parts (`gluedParts`, `RAGDOLL_GLUED` [0.03, 0]) | `model_actors.rs:glued_parts`, the contact filter's `actor_glued` | **Ported** (`limp.json`: glued parts the oracle's). |
+| Relief normals (29.17: `RELIEF_NEAR` 0.05, `RELIEF_SPAN` 0.10, `RELIEF_BEND` 0.025) | `static_matter.rs` | **Ported**, the same constants (invariant 5). |
+| `ACTOR_SIDE` (4 points a box side) | `voxel_contacts.rs` | **Ported**. |
+| `touching()` (step rules, `Actors.touching`, `PhysicsWorld.touching`) | none | **Missing.** |
+| `hits()` | `StepContext::hits` (Session 24), cleared after the rules' turn | **Ported**, compared at the world (`runtime.json`), not through the rules' turn. |
+| The queries' animated parts (`actors`, `ignoreActors`, the parts' own `StaticMatter`, a hit's `actor`/`part`/`local`) | none | **Missing.** |
+| A carried actor (`player`, `carrier`, `world.playerBody`) | none | **Missing.** The port's players are `physics.characters` (`ctx.players`), never stepped by the world: the authority's side only can be ported. `Actors.drawAt`/`rootAt` are the page mirror's: the port's renderer reads the world's parts, nothing to port. |
+| Seats and `swap` (`vehicle/v1` `seat`, `Actors.ride`, `seatAt`) | `VehicleSpec.seats` and `Vehicle.riders` parsed, no `seat` command | **Missing.** |
+
+**Also found:** `apply_grabs` runs twice a step (`world.rs` before the contacts' tasks, and `PhysicsEngine::step`); the oracle's once. Not
+an actor's: reported to the coordinating session for the physics session.
+
+**Plan:** `touching()` and `tone.ground` (both read the contacts' counts and points), the queries' animated parts (golden), `player`
+(golden: the oracle's `world.playerBody` scripted), `velocity/v1` with `contacts` (a queue as the oracle's `holds`, run in the physics'
+step between the contacts and Rapier), `hits()` through the rules (golden), seats and `swap` (golden), the speed caps, the limp physics
+against `ragdoll-bench.mjs` and `ragdoll-ground-bench.mjs` (behaviour: rest, sleep, parts awake, largest speed), `knockSpin` if the
+physics session leaves it to this one.
+
+### Session 31, suite (branch `claude/actors-1639f0`) — 02/12/2026 : What Was Left of the Model Actors
+
+**Goldens first: `tools/oracle/dump_actor_rules.mjs`** (test-models without physics, as `dump_actors.mjs` builds it), into
+`crates/tp-world/tests/data/actors/rules.json`, and **`tools/oracle/dump_held_off.mjs`** (`held-off.ts`, pure) into
+`crates/tp-physics/tests/data/held-off.json`; each dump run twice, byte-identical. Tests in `actors_oracle.rs` and `held_off_oracle.rs`.
+
+**Ported:**
+- **The queries' animated parts** (`queries.ts`: `actors`, `ignoreActors`, the parts' own static matter): `QueryFilter.actors` and
+  `ignore_actors` (`ActorsFilter`: none, all, these), the parts read apart in a `StaticMatter` made at the first query that asks for them
+  (nothing made otherwise), only the ray reads them (the nearer of the two), `ignoreActors` leaving an actor's every part (animated or limp)
+  out of every query; a hit's `actor`, `part` (its bone's name) and `local` (the point in the part, m from its corner). Golden: 287 rays and
+  free boxes toward seven parts of three actors, one limp, with 12 filters: **all the oracle's** (116 hits on a part, t and points exact,
+  normals within 2.2e-16). **Found by it, fixed:** the model actors' parts never had `actor_id`, so the port's queries met every animated
+  part as a body by default (the oracle's never, unless asked).
+- **A carried actor** (`player`, `carrier`, `world.playerBody`): `actor/v1`'s `player` (who may bind: on a server a client its own
+  character only, `""` from it its own), the actor's root on its carrier's feet a step behind, turned to its way or its heading, its body,
+  move, path and jump unused, carried no more once limp or made again. The port's players are `physics.characters` (`""` the first, then by
+  their number, as `ctx.players` names them; `model_actors::player_body`). Golden: two characters moved step by step for 120 steps (the
+  dump gives the oracle's `world.playerBody` as the worker does), three actors bound, let go, one gone limp, six binds by who asks:
+  **the oracle's** (roots and yaws exact). **Not portable:** nothing in the port's world steps `physics.characters` (no player
+  walks yet: `tp-app`'s camera flies); `Actors.drawAt`/`rootAt` are the page mirror's (the port's renderer reads the world's parts).
+- **`touching()`** (`ctx.touching`, `ModelActors::touching`): a limp actor's parts with contacts at the last step (`enabled_count`, kept
+  while asleep), an animated actor's legs, feet and toes when its walking body or its carrier stands on the ground. The animated case in the
+  golden (the oracle's own `touching` stubbed to none there: no part has a body); the limp case by a test (a ragdoll lying 4 s: all 11
+  parts; put to sleep, the same parts).
+- **`hits()` through the rules** (`RulesRunner`, the worker clearing `stepHits` after the rules' turn, emulated in the dump): pushes,
+  `hit: false`, a shot, a blast, a limp actor pushed between steps, the rules' own push gone before their next turn: **the oracle's**.
+- **`tone.ground`** (`grounded()`, the drive's `ground` map): the limp actors' parts touching the static matter at the last step (2 steps
+  at most), the mean of their contacts' points in Rapier's frame; a side resting on it held, an upright turned about it. Test: a lying
+  ragdoll toned with `ground` and its knees bent: a side held by the ground (`DriveStats.held`).
+- **`velocity/v1`** (`Command::Velocity`, `CommandOutcome::Count`): a list of 64 at most, a component left out kept, static, kinematic and
+  mounted objects skipped, how many set; with `contacts` (`tp_physics::HoldOptions`) the bodies queued (`velocity_holds`), their group built
+  before the physics' step (`build_holds`: a body carried through one of the actors' joints by another, its pivot and hinge in that body's
+  frame, each one's lowest point) and **held off in `PhysicsEngine::step` after the contacts are placed, before the half-turn guard and
+  Rapier** (`hold_off_contacts`: the oracle's `holdOffContacts`, its tall-wall test by the static matter 1 to 3 cm behind a face). Golden:
+  `holdOff` on 300 groups (chains, hinges, walls, floors, ceilings, steps, each option): **within 1.4e-14** (`hypot`'s last bits), the same
+  counts. Behaviour: a ragdoll written 2 m/s toward the statue for 150 steps, held: its deepest contact 5.6 mm, no cell in it. **Differs:**
+  without `contacts` the port's proxies hold that push too (5.3 mm): the oracle's 3 cm needs its 2D drive's forearm along a wall
+  (`wall-press-bench.mjs`), not ported; a body made in the same tick (a part gone limp) is counted, its velocity not set (the oracle makes
+  its body at once).
+- **Seats and `swap`** (`vehicle/v1` `seat`: `Command::VehicleSeat`, `CommandOutcome::Seated`, `actor_seats.rs`): a seat taken, refused,
+  exchanged (`swap`), left; its exit the seat's own or a metre out of the nearer side, the other, behind, ahead, the first where the queries
+  find room (`findSpawn` within a metre, the body's `size`); an actor named carried by its seat (`ride`: its body away, its root at the seat,
+  its heading the vehicle's, `seatAt` read once a step for those that ride) or set down at its exit, the other of an exchange too; the riders
+  kept as the oracle's `Map` (`Vehicle.riders`). `tp-physics/vehicles.rs` untouched. Golden: a cart with three seats added to test-models
+  (turned 30°), 14 commands by three actors and a player that is no actor: **every answer, exit, rider list, seat and root the oracle's**.
+- **The speed caps** (`world.speedMost`, `spinMost`, `tame`): the port's defaults were 250 m/s and **120 rad/s** (the oracle's 300 and
+  1000) and the scene's values never read: now the oracle's defaults, the scene's given to the physics.
+- **`knockSpin`** (`world.knockSpin`, 3): a blast's knock spins a body at most as a blow on its matter would (`apply_impulse_spun`, the
+  oracle's `spinOf`: the angular impulse about the centre of mass scaled so the rim, the farthest corner of the object's box, turns at most
+  3 times the speed the push gives; the push whole; under the bound, at the point as before). Test `knock_spin.rs` (the oracle's
+  `knock-spin.test.mjs`): a steel rod 3 × 40 × 3 cells at 45°, pushed at its box's corner nearest a blast 25 cm away: 0.708 m/s either
+  way, 10.6 rad/s (its rim at 2.12 m/s, the bound) against 54.5 unbounded; a body thrown at 5,000 m/s and 40,000 rad/s tamed to
+  300 and 1,000, its direction kept, counted once. Settled as this session's by the coordinator (the physics session's note).
+- **The Actor tool** (`tp-app`'s 7, the port's own: the oracle's page has none) is `VoxelWorld::actor_tool`, shared with
+  `tp-bench gpu --actor-tool`. **Found:** it asked for `erika` whenever her FBX was on the machine, and only test-mixamo and the demo
+  scenes declare her: everywhere else, test-models among them, it fell back to the old procedural ragdoll under a toast saying
+  `actor-spawn/v1` was not ported. Now the first of Erika and the humanoid that the scene's actors know, facing back along the ray (the
+  old yaw, the camera's plus 180°, faced the camera only when it looked along x). Captured (`tp-bench gpu --scenes=test-models,
+  test-mixamo,dunes --sim=3 --actor-tool --actor-at=1`, PASS): test-models spawns the humanoid
+  (`docs/reports/2026-12-02-actor-tool.webp`), test-mixamo spawns Erika (her capture kept local), dunes declares neither: refused, the
+  procedural ragdoll. A model given to a scene that does not declare it would need its palette entries added at run time: not done.
+
+**The physics after the limp moment** (Rapier 0.36 against the oracle's 0.17: behaviour, `tp-bench limp`, the oracle's two benches):
+
+| 20 humanoids on test-models' plate, limp at once (`ragdoll-bench.mjs`) | oracle (Rapier 0.17) | port (Rapier 0.36) |
+|---|---|---|
+| at rest (parts under 1 cm/s) within 8 s | 19/20, p50 3.07 s, last 7.15 s | 15/20, p50 3.45 s, last 6.08 s (16 s: 18/20, last 10.35 s) |
+| asleep within 8 s | 17/20, p50 5.68 s, last 7.78 s | **5/20**, p50 4.52 s, last 6.52 s (16 s: **7/20**, last 13.77 s) |
+| largest part speed at the end | 0.19 m/s | **1.49 m/s** (16 s: 1.19 m/s) |
+| parts under the floor; speeds tamed; ball joints opened near a half turn | 0 | 0; 0; 0 |
+| Erika (`runner-woman`) limp on demo-load's slope, 20 s (`ragdoll-ground-bench.mjs`) | asleep from 14 s (7 parts awake at 9 s, 3 at 13 s) | **never asleep**: 22/22 awake at 20 s, fastest 0.06 to 0.22 m/s, 17 to 62 mm moved a second from 3 s on |
+
+No explosion, no part through the floor, the same rest times about; **the port's ragdolls do not fall asleep.** The same numbers come
+from `main` 082ca1b's build (the plate run alternated A-B-A-B, main and this branch: identical to the digit, the bodies' steps being
+deterministic): this is the port's, not this session's. **Not a neighbour keeping an island awake:** one humanoid alone on the plate comes
+to rest at 7.42 s, then moves again (its left leg at 0.11 m/s and 0.88 rad/s at 10 s) and never sleeps; 4 of them: 1 asleep in 10 s. On
+the plate at 8 s most parts lie still (a few mm/s) while one moves (r19's left arm at 1.5 m/s, 7 rad/s); on the slope Erika's parts creep
+2 to 6 cm a second. Where it comes from (a contact, a joint's stops, the parts meeting each other, the rest watchdog's island rule) is not
+found here: a follow-up, with the oracle's own probes (`ragdoll-ground-bench.mjs --paires --sanscontacts --normales`). `tp-bench limp [--n
+--seconds --detail]` and `tp-bench limp --scene=demo-load` are the port's twins (ms a step on the plate 6 to 7 on a quieter run; the
+oracle's run was loaded).
+
+**Not ported / left:** a player's walking character (`player` waits for one: nothing steps `physics.characters`); the oracle's 2D drive and its
+`wall-press-bench.mjs`, `active-ragdoll-bench.mjs`; the limp actors' sleep (above); the joint drive's differences of the audit (a zero
+hinge skipped, a non-finite held side written, the machines' joints out of the adjacency and never aimed, two drive passes a step) and the
+lean variant's twin; the soft CCD's angular term and stale predictions (`tame_and_ccd`) and `apply_grabs` twice a step (the physics
+session's); a `velocity/v1` body made in the same tick; the Actor tool in a scene that declares neither model.
+
+**Verification Gate (04/12/2026):** on `main` f01f27e merged in (`2633294`; the soft bodies' carrier adds its own bodies and contacts and
+changes no joint, stop nor the rest watchdog; its blast gate leaves the actors' parts to their own path): `cargo check --workspace
+--all-targets` 0 warnings, the five core crates' `wasm32` check clean, `cargo test --workspace --release` **238 passed, 0 failed** (79 suites;
+18 ignored, all the physics port's, until its later steps), Erika's golden among them (her files local; the five committed goldens
+byte-identical). Measured under the bench lock on a quiet machine (CPU 2 to 20 % before most runs, GPU 5 %), `main` f01f27e against this branch,
+each built in its own target folder:
+- `load --load=full` A-B-A-B: p50 0.90 / 0.86 / 0.93 / 1.13 ms (CPU at 62 % before the last), p99 2.4 / 2.7 / 2.5 / 4.6 ms, PASS on both.
+- `crash`, `water`: PASS on both.
+- `collapse`: PASS on the branch; its median tick is **2.1 ms against `main`'s 1.2**, the same 19 bodies and 133 chunks. Each setting alone
+  (`--knock-spin`, `--speed-most`, `--spin-most`, new): the caps change nothing (nothing tamed), without the spin bound 1.05 ms, with both as
+  before 1.2. The bound swept (1 to 8): 1.74, 1.57, 1.17, 1.51, **2.10** (the oracle's 3), 1.28, 1.33, 1.01, 1.48 ms against 1.13 to 1.15 unbounded:
+  no trend, the rubble of this one scene settling later or sooner; its mean over the bounds is a little higher than without one, which one scene
+  cannot separate from chance. Kept at the oracle's 3.
+- `limp --n=20`: the simulated results identical to the digit; ms a step over six alternated pairs −7.4 to +5.8 %, median +2.8 %: not separable
+  from the noise (the first two pairs had read +5.6 and +12.4 %).
+
+**Method, corrected:** the first `limp` A-B-A-B ran without the bench lock and its `main` binary was built with `CARGO_TARGET_DIR` on this worktree's
+`target`, against the rules of these sessions. Checked since: that binary held none of three texts only this branch has, so it was `main`; the
+runs above replace it, under the lock, with a target folder each.

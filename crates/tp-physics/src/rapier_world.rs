@@ -34,9 +34,12 @@ pub const CALM_TIME: f64 = 1.5;
 pub const HALF_MARGIN_DEG: f64 = 3.0;
 /// Ball joint half-turn guard closing slack (degrees beyond limits).
 pub const HALF_SLACK_DEG: f64 = 5.0;
-/// Default maximum linear speed (m/s) and angular speed (rad/s) before taming.
-pub const DEFAULT_SPEED_MOST: f64 = 250.0;
-pub const DEFAULT_SPIN_MOST: f64 = 120.0;
+/// Default maximum linear speed (m/s) and angular speed (rad/s) before taming (`world.speedMost`, `spinMost`: no body of a world
+/// comes near them; a game's controller pushing a limb in proportion to its speed does).
+pub const DEFAULT_SPEED_MOST: f64 = 300.0;
+pub const DEFAULT_SPIN_MOST: f64 = 1000.0;
+/// The most an explosion's push spins a body: its rim at this many times the speed the push gives it (`world.knockSpin`).
+pub const DEFAULT_KNOCK_SPIN: f64 = 3.0;
 /// Steps over which velocity changes accumulate for impact fracture (`JOLT_STEPS`).
 pub const JOLT_STEPS: usize = 6;
 /// Rubble speed-kick cap per step (m/s, Phase 33.4).
@@ -191,6 +194,17 @@ pub struct HalfTurnJoint {
     pub open: bool,
 }
 
+/// A group of bodies held off the static matter at a step (`velocity/v1` with `contacts`, the oracle's `holds`): its bodies in the
+/// command's order, each one's carrier in the group (its index, the joint's pivot in the carrier body's frame, its hinge in that frame),
+/// each one's lowest point (m: its object's box), the options.
+#[derive(Debug, Clone)]
+pub struct HoldGroup {
+    pub bodies: Vec<RigidBodyHandle>,
+    pub up: Vec<Option<(usize, DVec3, Option<DVec3>)>>,
+    pub lowest: Vec<f64>,
+    pub options: HoldOptions,
+}
+
 /// Impact event detected after a Rapier step for brittle or fracturing dynamic bodies.
 #[derive(Debug, Clone)]
 pub struct BodyImpact {
@@ -249,10 +263,16 @@ pub struct PhysicsEngine {
     calm_anchors: FxHashMap<RigidBodyHandle, CalmAnchor>,
     /// Spherical joint half-turn guard records.
     pub half_turn_joints: Vec<HalfTurnJoint>,
+    /// The groups of bodies whose velocities `velocity/v1` set with `contacts`, held off the static matter at this step (`holds`):
+    /// after its contacts are placed, before Rapier's step.
+    pub holds: Vec<HoldGroup>,
     /// Multi-step velocity delta history for `JOLT_STEPS` fracture detection.
     jolt_history: FxHashMap<RigidBodyHandle, (u64, [DVec3; JOLT_STEPS - 1])>,
     pub speed_most: f64,
     pub spin_most: f64,
+    /// An explosion's push spins a body at most as a blow on its matter would: its rim at most `knock_spin` times the speed the push gives
+    /// it (`world.knockSpin`, 3; infinite: unbounded, the oracle's `legacy` 'coupcoin').
+    pub knock_spin: f64,
     pub stats: PhysicsStepStats,
 }
 
@@ -293,9 +313,11 @@ impl PhysicsEngine {
             grabs: FxHashMap::default(),
             calm_anchors: FxHashMap::default(),
             half_turn_joints: Vec::new(),
+            holds: Vec::new(),
             jolt_history: FxHashMap::default(),
             speed_most: DEFAULT_SPEED_MOST,
             spin_most: DEFAULT_SPIN_MOST,
+            knock_spin: DEFAULT_KNOCK_SPIN,
             stats: PhysicsStepStats::default(),
         }
     }
@@ -465,6 +487,37 @@ impl PhysicsEngine {
                     true,
                 );
             }
+        }
+    }
+
+    /// A push at `point` whose spin is bounded (`impulse(o, point, force, { spin })`, session 98): its angular impulse about the body's
+    /// centre of mass scaled down when it would turn the body's rim faster than `spin` times the speed the push gives it (`spinOf`: the rim
+    /// the farthest corner of its object's box from its centre of mass, `mid` its box's middle and `half` its half diagonal, m), then the
+    /// push applied whole at the centre of mass with that angular impulse; under the bound (or not finite), at the point as before.
+    pub fn apply_impulse_spun(&mut self, handle: RigidBodyHandle, point: DVec3, impulse: DVec3, spin: f64, mid: DVec3, half: f64) {
+        let origin = &self.origin;
+        let Some(rb) = self.bodies.get_mut(handle) else { return };
+        if !rb.is_dynamic() {
+            return;
+        }
+        let c = origin.rapier_to_world(rb.center_of_mass());
+        let t = (point - c).cross(impulse);
+        let s = rb.mass_properties().effective_world_inv_inertia;
+        let inv = glam::DMat3::from_cols(
+            DVec3::new(s.m11 as f64, s.m12 as f64, s.m13 as f64),
+            DVec3::new(s.m12 as f64, s.m22 as f64, s.m23 as f64),
+            DVec3::new(s.m13 as f64, s.m23 as f64, s.m33 as f64),
+        );
+        // (the spin it would give, I⁻¹ t: the oracle's S·S·t with S the inverse inertia's square root; and the most it may)
+        let w = (inv * t).length();
+        let rim = half + (mid - c).length();
+        let most = spin * impulse.length() / ((rb.mass() as f64).max(1e-6) * rim.max(0.01));
+        if w > most && w.is_finite() {
+            let turn = t * (most / w);
+            rb.apply_impulse(Vector::new(impulse.x as f32, impulse.y as f32, impulse.z as f32), true);
+            rb.apply_torque_impulse(Vector::new(turn.x as f32, turn.y as f32, turn.z as f32), true);
+        } else {
+            rb.apply_impulse_at_point(Vector::new(impulse.x as f32, impulse.y as f32, impulse.z as f32), origin.world_to_rapier(point), true);
         }
     }
 
@@ -664,28 +717,72 @@ impl PhysicsEngine {
             drive_joints(&mut self.bodies, joints, uprights, adjacency, dt, 2e-3, ground);
     }
 
-    /// Run `hold_off` on velocity-driven articulated groups after voxel contacts are placed.
-    pub fn run_hold_off<F>(
-        &mut self,
-        groups: &mut [(Vec<RigidBodyHandle>, Vec<HeldBody>, HoldOptions, f64)],
-        dt: f64,
-        mut tall_wall: Option<F>,
-    ) where
-        F: FnMut(f64, f64, f64, f64, f64) -> bool,
-    {
-        for (handles, data, opts, lowest_y) in groups.iter_mut() {
-            hold_off(
-                data,
-                dt,
-                *opts,
-                Some(&mut self.stats.hold_stats),
-                *lowest_y,
-                tall_wall.as_mut(),
-            );
-            for (h, d) in handles.iter().zip(data.iter()) {
+    /// The groups held off (`holdOffContacts`, session 104): each group's bodies (dynamic, awake, once), their joints within it (a body
+    /// carried by another: the joint's pivot and hinge where its carrier is now), their contacts of this step; a group none of whose
+    /// bodies touches the static matter now left as it is; their velocities written back.
+    fn hold_off_contacts(&mut self, dt: f64, tick: u64, statics: &StaticMatter) {
+        for g in std::mem::take(&mut self.holds) {
+            let mut at: Vec<Option<usize>> = vec![None; g.bodies.len()];
+            let mut kept: Vec<RigidBodyHandle> = Vec::with_capacity(g.bodies.len());
+            let mut data: Vec<HeldBody> = Vec::with_capacity(g.bodies.len());
+            let mut lowest = f64::INFINITY;
+            for (i, &h) in g.bodies.iter().enumerate() {
+                let Some(rb) = self.bodies.get(h) else { continue };
+                if !rb.is_dynamic() || rb.is_sleeping() || kept.contains(&h) {
+                    continue;
+                }
+                let contacts = self.contacts.last.get(&h).filter(|l| l.tick == tick).map_or_else(Vec::new, |l| {
+                    l.samples.iter().map(|c| (c.point, c.normal, c.depth)).collect()
+                });
+                let (v, w) = (rb.linvel(), rb.angvel());
+                data.push(HeldBody {
+                    mass: rb.mass() as f64,
+                    com: self.origin.rapier_to_world(rb.center_of_mass()),
+                    linvel: DVec3::new(v.x as f64, v.y as f64, v.z as f64),
+                    angvel: DVec3::new(w.x as f64, w.y as f64, w.z as f64),
+                    parent: None,
+                    pivot: None,
+                    hinge: None,
+                    contacts,
+                });
+                at[i] = Some(kept.len());
+                kept.push(h);
+                lowest = lowest.min(g.lowest[i]);
+            }
+            if !data.iter().any(|d| !d.contacts.is_empty()) {
+                continue;
+            }
+            // (the joints within the group: b carried by a through its pivot, its hinge turned as a is)
+            for (i, up) in g.up.iter().enumerate() {
+                let (Some(b), Some((a, anchor, hinge))) = (at[i], up) else { continue };
+                let Some(ai) = at[*a] else { continue };
+                let rb = &self.bodies[kept[ai]];
+                let r = rb.rotation();
+                let q = DQuat::from_xyzw(r.x as f64, r.y as f64, r.z as f64, r.w as f64);
+                let t = rb.translation();
+                let t = self.origin.rapier_to_world(t);
+                data[b].parent = Some(ai);
+                data[b].pivot = Some(t + q * *anchor);
+                data[b].hinge = hinge.map(|h| q * h).filter(|h| h.length() > 0.0).map(DVec3::normalize);
+            }
+            // (a step's test: the static matter 1 to 3 cm behind the face at the height of the group's lowest point plus `step`)
+            let mut cur = statics.cursor();
+            let tall = |x: f64, y: f64, z: f64, fx: f64, fz: f64| {
+                cur.prepare(DVec3::new(x - 0.04, y - 0.01, z - 0.04), DVec3::new(x + 0.04, y + 0.01, z + 0.04), true, |_| false, false);
+                let mut hit = false;
+                let mut k = 0.005;
+                while k < 0.035 && !hit {
+                    hit = cur.at(x - fx * k, y, z - fz * k) > 0;
+                    k += 0.01;
+                }
+                cur.wide();
+                hit
+            };
+            hold_off(&mut data, dt, g.options, Some(&mut self.stats.hold_stats), lowest, (g.options.step > 0.0).then_some(tall));
+            for (h, d) in kept.iter().zip(&data) {
                 if let Some(rb) = self.bodies.get_mut(*h) {
-                    rb.set_linvel(Vector::new(d.v_x(), d.v_y(), d.v_z()), true);
-                    rb.set_angvel(Vector::new(d.w_x(), d.w_y(), d.w_z()), true);
+                    rb.set_linvel(Vector::new(d.linvel.x as f32, d.linvel.y as f32, d.linvel.z as f32), true);
+                    rb.set_angvel(Vector::new(d.angvel.x as f32, d.angvel.y as f32, d.angvel.z as f32), true);
                 }
             }
         }
@@ -745,6 +842,11 @@ impl PhysicsEngine {
         self.stats.contacts_ms = t_contacts.elapsed().as_secs_f64() * 1000.0;
         self.stats.contact_stats = self.contacts.stats;
         let breaks = std::mem::take(&mut self.contacts.breaks);
+
+        // (velocity/v1's `contacts`: its bodies' approach toward the static matter of their contacts bounded, `held_off.rs`)
+        if !self.holds.is_empty() {
+            self.hold_off_contacts(dt, tick, statics);
+        }
 
         // 3. Spherical joint half-turn guard.
         self.guard_half_turns(dt);
@@ -1018,24 +1120,6 @@ impl PhysicsEngine {
             oid,
         ))
     }
-}
-
-trait HeldBodyExt {
-    fn v_x(&self) -> f32;
-    fn v_y(&self) -> f32;
-    fn v_z(&self) -> f32;
-    fn w_x(&self) -> f32;
-    fn w_y(&self) -> f32;
-    fn w_z(&self) -> f32;
-}
-
-impl HeldBodyExt for HeldBody {
-    #[inline] fn v_x(&self) -> f32 { self.linvel.x as f32 }
-    #[inline] fn v_y(&self) -> f32 { self.linvel.y as f32 }
-    #[inline] fn v_z(&self) -> f32 { self.linvel.z as f32 }
-    #[inline] fn w_x(&self) -> f32 { self.angvel.x as f32 }
-    #[inline] fn w_y(&self) -> f32 { self.angvel.y as f32 }
-    #[inline] fn w_z(&self) -> f32 { self.angvel.z as f32 }
 }
 
 /// Rigid body kind for [`PhysicsEngine::insert_body`].
