@@ -6,7 +6,9 @@
 //! `tp-bench stream [--scene=dunes] [--scenes-dir=…] [--at=x,z] [--yaw=deg] [--speed=15] [--seconds=20] [--pool=0|n|off]
 //! [--near=4] [--free] [--circuit=r] [--copies=MB]` (`--circuit`: laps of a circle of r metres; `--copies`: the bytes the copies
 //! of the columns that left may hold, 0: none); `--make=n`: n columns made one after the other on one thread (a square around `--at`, two rounds on
-//! two squares), the ms of a column's relief, extent and cells (the oracle's `column-bench.mjs --at=x,z`).
+//! two squares), the ms of a column's relief, extent and cells (the oracle's `column-bench.mjs --at=x,z`); `--blast=r` `[--rounds=2]`:
+//! A-B-A-B crater benchmark of an `r`-metre blast comparing legacy cell-by-cell (`apply_crater_sampled`) vs brick-based local (`crater_here`),
+//! worker-pool synchronous (`carve_oracle_blast`), and worker-pool spread (`start_oracle_blast` + `step_blasts(4.0)`).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -72,6 +74,10 @@ pub fn run(args: &[String]) -> ExitCode {
     };
     if let Some(n) = flag_value(args, "make").and_then(|s| s.parse::<i32>().ok()) {
         return make(&loaded, n, flag_value(args, "at"));
+    }
+    if let Some(r) = flag_value(args, "blast").and_then(|s| s.parse::<f64>().ok()) {
+        let rounds: usize = flag_value(args, "rounds").and_then(|s| s.parse().ok()).unwrap_or(2);
+        return blast_bench(&loaded, scene, r, flag_value(args, "at"), pool, rounds);
     }
     let t0 = Instant::now();
     let mut world = VoxelWorld::from_loaded_scene(&loaded);
@@ -230,5 +236,192 @@ fn make(loaded: &tp_scene::LoadedScene, n: i32, at: Option<&str>) -> ExitCode {
             bricks as f64 / m
         );
     }
+    ExitCode::SUCCESS
+}
+
+/// `--blast=r [--rounds=2]`: A-B-A-B crater carving benchmark on freshly preloaded columns at `--at`.
+/// Compares:
+/// - A (`legacy`): pre-Session-32 cell-by-cell `apply_crater_sampled`
+/// - B1 (`here`): single-threaded brick-based `carve_oracle_blast(use_pool = false)`
+/// - B2 (`pool`): worker-thread brick-based `carve_oracle_blast(use_pool = true)`
+/// - B3 (`spread`): worker-thread brick-based `start_oracle_blast` + `step_blasts(4.0)` across ticks
+fn blast_bench(
+    loaded: &tp_scene::LoadedScene,
+    scene: &str,
+    radius: f64,
+    at: Option<&str>,
+    pool_flag: &str,
+    rounds: usize,
+) -> ExitCode {
+    use tp_world::terrain_stream::{CraterRecord, FitShape};
+    let (x, z) = at
+        .and_then(|s| {
+            let v: Vec<f64> = s.split(',').filter_map(|x| x.parse().ok()).collect();
+            (v.len() == 2).then(|| (v[0], v[1]))
+        })
+        .unwrap_or((0.94, 3.56));
+    let force = 1600.0;
+    let energy = force * 0.2;
+    let pool_threads: usize = if pool_flag == "off" { 0 } else { pool_flag.parse().unwrap_or(0) };
+
+    println!("blast bench: scene={scene} at=({x:.2},{z:.2}) radius={radius:.2} m force={force:.0} energy={energy:.1} rounds={rounds}");
+
+    let prep = || {
+        let mut w = VoxelWorld::from_loaded_scene(loaded);
+        let y = w.terrain.ground_height_m(x, z);
+        let center = DVec3::new(x, y, z);
+        w.focus = center;
+        w.terrain.active_radius_cols = ((radius + 3.0) / 0.64).ceil() as i32;
+        w.terrain.preload_around(center, 0, 512);
+        (w, center)
+    };
+
+    let shape = tp_scene::CraterShape {
+        along: None,
+        stretch: None,
+        flat: Some(0.6),
+        rough: Some(12.0),
+        normal: None,
+    };
+
+    let mut legacy_ms = Vec::new();
+    let mut here_ms = Vec::new();
+    let mut pool_ms = Vec::new();
+    let mut spread_max_ms = Vec::new();
+    let mut spread_total_ms = Vec::new();
+
+    for round in 0..rounds {
+        // A: Legacy cell-by-cell (`apply_crater_sampled`, the exact path on main before Session 32).
+        {
+            let (mut w, center) = prep();
+            let t0 = Instant::now();
+            let bowl = FitShape::Bowl {
+                centre: center,
+                reach: radius * 1.27,
+                depth: radius * 0.62,
+                top: radius,
+            };
+            let _ = w.terrain.fit(bowl, false, 0);
+            let fit_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let t1 = Instant::now();
+            let removed = w.terrain.apply_crater_sampled(
+                CraterRecord {
+                    center,
+                    radius_m: radius,
+                    depth_m: radius * 0.62,
+                    aspect: 1.0,
+                    dir_rad: 0.0,
+                    seed: 7,
+                },
+                0,
+                None,
+                None,
+                None,
+            );
+            let carve_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            let bricks = w.take_terrain_edits().len();
+            legacy_ms.push(carve_ms);
+            println!("  r{round} A  legacy : fit {fit_ms:6.2} ms | carve {carve_ms:6.2} ms | removed {removed:>9} | bricks {bricks}");
+        }
+
+        // B1: Oracle brick-based local (`crater_here`).
+        let (here_removed, here_surf) = {
+            let (mut w, center) = prep();
+            let t0 = Instant::now();
+            let made = w.terrain.announce_crater(center, radius, energy, Some(&shape));
+            let rg = (tp_scene::reach_of(&made, &w.palette) * 0.01).max(radius);
+            let _ = w.terrain.fit(FitShape::Sphere { centre: center, radius: rg + 0.02 }, false, 0);
+            let fit_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let t1 = Instant::now();
+            let idx = w.terrain.add_made_crater(made);
+            let (removed, surf) = w.terrain.carve_oracle_blast(idx, false, None, None, None);
+            let carve_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            let bricks = w.take_terrain_edits().len();
+            here_ms.push(carve_ms);
+            println!("  r{round} B1 here   : fit {fit_ms:6.2} ms | carve {carve_ms:6.2} ms | removed {removed:>9} | surf {:>6} | bricks {bricks}", surf.len());
+            (removed, surf.len())
+        };
+
+        // B2: Oracle brick-based worker-pool sync (`craterStepPool` / `ColumnPool`).
+        let (pool_removed, pool_surf) = {
+            let (mut w, center) = prep();
+            let nt = if pool_flag == "off" { 0 } else { w.terrain.start_pool(pool_threads) };
+            let t0 = Instant::now();
+            let made = w.terrain.announce_crater(center, radius, energy, Some(&shape));
+            let rg = (tp_scene::reach_of(&made, &w.palette) * 0.01).max(radius);
+            let _ = w.terrain.fit(FitShape::Sphere { centre: center, radius: rg + 0.02 }, false, 0);
+            let fit_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let t1 = Instant::now();
+            let idx = w.terrain.add_made_crater(made);
+            let (removed, surf) = w.terrain.carve_oracle_blast(idx, true, None, None, None);
+            let carve_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            let bricks = w.take_terrain_edits().len();
+            pool_ms.push(carve_ms);
+            println!("  r{round} B2 pool({nt}): fit {fit_ms:6.2} ms | carve {carve_ms:6.2} ms | removed {removed:>9} | surf {:>6} | bricks {bricks}", surf.len());
+            (removed, surf.len())
+        };
+
+        // B3: Oracle brick-based worker-pool spread across ticks (4 ms budget/step, `step_blasts`).
+        let (spread_removed, spread_surf) = {
+            let (mut w, center) = prep();
+            let nt = if pool_flag == "off" { 0 } else { w.terrain.start_pool(pool_threads) };
+            let t0 = Instant::now();
+            let made = w.terrain.announce_crater(center, radius, energy, Some(&shape));
+            let rg = (tp_scene::reach_of(&made, &w.palette) * 0.01).max(radius);
+            let _ = w.terrain.fit(FitShape::Sphere { centre: center, radius: rg + 0.02 }, false, 0);
+            let fit_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let t1 = Instant::now();
+            let _idx = w.terrain.start_oracle_blast(center, radius, energy, Some(&shape));
+            let mut ticks = 0usize;
+            let mut step_times = Vec::new();
+            let mut removed = 0u64;
+            let mut surf = 0usize;
+            while !w.terrain.active_blasts.is_empty() && ticks < 2000 {
+                let ts = Instant::now();
+                let done = w.terrain.step_blasts(4.0);
+                step_times.push(ts.elapsed().as_secs_f64() * 1000.0);
+                ticks += 1;
+                for b in done {
+                    removed += b.count;
+                    surf += b.surface.len();
+                }
+                if !w.terrain.active_blasts.is_empty() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            let wall_ms = t1.elapsed().as_secs_f64() * 1000.0;
+            let cpu_ms: f64 = step_times.iter().sum();
+            step_times.sort_by(f64::total_cmp);
+            let max_step = pct(&step_times, 1.0);
+            let p50_step = pct(&step_times, 0.5);
+            let bricks = w.take_terrain_edits().len();
+            spread_max_ms.push(max_step);
+            spread_total_ms.push(wall_ms);
+            println!(
+                "  r{round} B3 spread({nt}): fit {fit_ms:6.2} ms | {ticks} ticks (p50 {p50_step:5.2} max {max_step:5.2} ms, cpu {cpu_ms:5.2} ms, wall {wall_ms:5.2} ms) | removed {removed:>9} | surf {surf:>6} | bricks {bricks}"
+            );
+            (removed, surf)
+        };
+
+        if here_removed != pool_removed || here_removed != spread_removed || here_surf != pool_surf || here_surf != spread_surf {
+            eprintln!(
+                "ERROR: parity mismatch: here=({here_removed}, {here_surf}) pool=({pool_removed}, {pool_surf}) spread=({spread_removed}, {spread_surf})"
+            );
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    let a = avg(&legacy_ms);
+    let b1 = avg(&here_ms);
+    let b2 = avg(&pool_ms);
+    let b3_max = avg(&spread_max_ms);
+    let b3_wall = avg(&spread_total_ms);
+    println!(
+        "SUMMARY ({rounds} rounds): legacy={a:.2} ms | here={b1:.2} ms ({:.2}x) | pool={b2:.2} ms ({:.2}x) | spread max_tick={b3_max:.2} ms ({:.1}x lower peak), wall={b3_wall:.2} ms — exact parity OK",
+        a / b1.max(0.001),
+        a / b2.max(0.001),
+        a / b3_max.max(0.001),
+    );
     ExitCode::SUCCESS
 }

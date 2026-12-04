@@ -31,7 +31,7 @@ use crate::queries::{WorldRayHit, find_spawn, raycast_world};
 use crate::rules::{RenderObjectPose, RenderSnapshot};
 use crate::step_rules::{NoRules, RulesState, StepRules};
 use crate::supports::{RestsOn, SupportRegion};
-use crate::terrain_stream::{CraterRecord, TerrainGenConfig, TerrainStream};
+use crate::terrain_stream::{TerrainGenConfig, TerrainStream};
 use crate::transactions::{
     BrickDelta, TargetVolume, TransactionEntry, TransactionLog, apply_shape_to_volume,
 };
@@ -197,6 +197,8 @@ pub struct VoxelWorld {
     pub tick: u64,
     pub time_s: f64,
     pub focus: DVec3,
+    /// Optional multi-player focus points (when empty, [`Self::focus`] is used as the sole focus point).
+    pub focus_points: Vec<DVec3>,
     pub stats: WorldStats,
     /// Water and lava tiles whose drawn instances must be packed again (changed, or beside one that changed:
     /// a column's corners and sides read its neighbours). Kept across substeps until the renderer takes them.
@@ -304,6 +306,7 @@ impl VoxelWorld {
             tick: 0,
             time_s: 0.0,
             focus: DVec3::ZERO,
+            focus_points: Vec::new(),
             stats: WorldStats::default(),
             water_drawn: FxHashSet::default(),
             lava_drawn: FxHashSet::default(),
@@ -964,6 +967,172 @@ impl VoxelWorld {
             out.push((p + (r - p) * (frac / 2.0), frac * f.area * (y1 - y0) * 0.01));
         }
         (!out.is_empty()).then_some(out)
+    }
+
+    /// Highest pristine terrain height (m) at the corners and centre of `[lo, hi]` swept 1 s along `ahead`
+    /// (`voxel-world.ts:reliefTop`). Used by [`Self::stream_pins`] so flying vehicles high over terrain pin nothing.
+    pub fn relief_top(&self, lo: DVec3, hi: DVec3, ahead: DVec3) -> f64 {
+        let x0 = lo.x.min(lo.x + ahead.x);
+        let x1 = hi.x.max(hi.x + ahead.x);
+        let z0 = lo.z.min(lo.z + ahead.z);
+        let z1 = hi.z.max(hi.z + ahead.z);
+        let mut top = f64::NEG_INFINITY;
+        for (x, z) in [
+            (x0, z0),
+            (x1, z0),
+            (x0, z1),
+            (x1, z1),
+            ((x0 + x1) * 0.5, (z0 + z1) * 0.5),
+        ] {
+            let h = self.terrain.pristine_height_at(x, z).unwrap_or(f64::INFINITY);
+            top = top.max(h);
+        }
+        top
+    }
+
+    /// Columns pinned by moving bodies (`pins`), vehicles & animated walkers (`rides`), and currently
+    /// beneath a body (`under`, prioritized ahead of look-ahead columns) (`voxel-world.ts:streamPins`).
+    /// Animated walkers are counted by their root (not their parts), with 0.35 m margin and 0.5 s look-ahead.
+    pub fn stream_pins(
+        &self,
+    ) -> (FxHashSet<(i32, i32)>, FxHashSet<(i32, i32)>, FxHashSet<(i32, i32)>) {
+        let mut pins = FxHashSet::default();
+        let mut rides = FxHashSet::default();
+        let mut under = FxHashSet::default();
+        let t = &self.terrain;
+        if t.job_ro.is_none() && !t.flat_ground {
+            return (pins, rides, under);
+        }
+
+        // 1. Animated walkers counted by root (not parts!): 0.35 m margin + 0.5 s ahead (`voxel-world.ts:2417-2430`).
+        let mut animated_parts = FxHashSet::default();
+        for actor in &self.model_actors.list {
+            if actor.ragdoll {
+                continue;
+            }
+            for &pid in &actor.parts {
+                animated_parts.insert(pid);
+            }
+            let p = DVec3::from_array(actor.p);
+            let lo = DVec3::new(p.x - 0.3, p.y, p.z - 0.3);
+            let hi = DVec3::new(p.x + 0.3, p.y + 1.8, p.z + 0.3);
+            for k in t.columns_under(lo, hi, 0.35) {
+                rides.insert(k);
+                under.insert(k);
+            }
+            if let Some(ref ch) = actor.body {
+                let v = (ch.state.position - ch.before) / FIXED_DT;
+                if v.x * v.x + v.z * v.z > 0.09 {
+                    let shift = DVec3::new(v.x * 0.5, 0.0, v.z * 0.5);
+                    for k in t.columns_under(lo + shift, hi + shift, 0.35) {
+                        rides.insert(k);
+                    }
+                }
+            }
+        }
+        for actor in &self.actors.list {
+            if matches!(
+                actor.mode,
+                crate::actors::ActorMode::LimpRagdoll | crate::actors::ActorMode::ActiveRagdoll
+            ) {
+                continue;
+            }
+            for pb in &actor.parts {
+                animated_parts.insert(pb.object_id);
+            }
+            let p = actor.character.state.position;
+            let lo = DVec3::new(p.x - 0.3, p.y, p.z - 0.3);
+            let hi = DVec3::new(p.x + 0.3, p.y + 1.8, p.z + 0.3);
+            for k in t.columns_under(lo, hi, 0.35) {
+                rides.insert(k);
+                under.insert(k);
+            }
+            let v = (actor.character.state.position - actor.character.before) / FIXED_DT;
+            if v.x * v.x + v.z * v.z > 0.09 {
+                let shift = DVec3::new(v.x * 0.5, 0.0, v.z * 0.5);
+                for k in t.columns_under(lo + shift, hi + shift, 0.35) {
+                    rides.insert(k);
+                }
+            }
+        }
+
+        // 2. Vehicles: oriented footprint along longest horizontal axis + 1 s ahead (`voxel-world.ts:2440-2462`).
+        let mut vehicle_ids = FxHashSet::default();
+        for v in &self.vehicles {
+            vehicle_ids.insert(v.id);
+            for m in &v.parts {
+                vehicle_ids.insert(m.object);
+            }
+            let Some(o) = self.objects.get(v.id) else { continue };
+            let sleeping = self.physics.bodies.get(v.body).is_some_and(|rb| rb.is_sleeping());
+            let ahead = if sleeping { DVec3::ZERO } else { o.velocity };
+            let (lo, hi) = o.world_aabb();
+            if lo.y - ahead.y.min(0.0) > self.relief_top(lo, hi, ahead) + 6.0 {
+                continue;
+            }
+            let h = DVec3::new(
+                o.volume.dims.x as f64 * 0.005,
+                o.volume.dims.y as f64 * 0.005,
+                o.volume.dims.z as f64 * 0.005,
+            );
+            let c = o.position + o.rotation * h;
+            let axes = [
+                o.rotation * DVec3::new(h.x, 0.0, 0.0),
+                o.rotation * DVec3::new(0.0, h.y, 0.0),
+                o.rotation * DVec3::new(0.0, 0.0, h.z),
+            ];
+            let long = axes
+                .into_iter()
+                .max_by(|a, b| tp_math::hypot2(a.x, a.z).total_cmp(&tp_math::hypot2(b.x, b.z)))
+                .unwrap_or(DVec3::X);
+            let ul = tp_math::hypot2(long.x, long.z);
+            let ul = if ul > 0.0 { ul } else { 1.0 };
+            let ux = long.x / ul;
+            let uz = long.z / ul;
+            let hl: f64 = axes.iter().map(|a| (a.x * ux + a.z * uz).abs()).sum();
+            let hw: f64 = axes.iter().map(|a| (a.z * ux - a.x * uz).abs()).sum::<f64>() + 0.1;
+            let way = tp_math::hypot2(ahead.x, ahead.z);
+            let n = if way > 1.0 { (way / hw.max(0.5)).ceil() as usize } else { 0 };
+            t.columns_along(c.x - ux * hl, c.z - uz * hl, c.x + ux * hl, c.z + uz * hl, hw, &mut under);
+            t.columns_along(c.x - ux * hl, c.z - uz * hl, c.x + ux * hl, c.z + uz * hl, hw, &mut rides);
+            for k in 1..=n {
+                let f = k as f64 / n as f64;
+                let x = c.x + ahead.x * f;
+                let z = c.z + ahead.z * f;
+                t.columns_along(x - ux * hl, z - uz * hl, x + ux * hl, z + uz * hl, hw, &mut rides);
+            }
+        }
+
+        // 3. Other moving bodies (excluding animated walker parts, vehicle chassis/mounted parts, sleeping fragments, static objects).
+        for (oid, o) in &self.objects {
+            if o.mode == Mode::Static || vehicle_ids.contains(&oid) || animated_parts.contains(&oid) {
+                continue;
+            }
+            if let Some(&(actor_idx, _)) = self.model_actors.part_of.get(&oid) {
+                if self.model_actors.list.get(actor_idx).is_some_and(|a| !a.ragdoll) {
+                    continue;
+                }
+            }
+            if o.fragment {
+                let sleeping = o
+                    .body
+                    .and_then(|h| self.physics.bodies.get(h))
+                    .is_some_and(|rb| rb.is_sleeping());
+                if sleeping {
+                    continue;
+                }
+            }
+            let (lo, hi) = o.world_aabb();
+            if lo.y > self.relief_top(lo, hi, DVec3::ZERO) + 6.0 {
+                continue;
+            }
+            for k in t.columns_under(lo, hi, 0.1) {
+                pins.insert(k);
+                under.insert(k);
+            }
+        }
+
+        (pins, rides, under)
     }
 
     /// Refresh [`StaticMatter`] whenever static objects or terrain columns changed.
@@ -1920,7 +2089,7 @@ impl VoxelWorld {
         ignite: bool,
         seed: u32,
     ) -> ExplodeReport {
-        self.explode_at(center, radius_m, force, ignite, seed, None)
+        self.explode_at_with_energy(center, radius_m, force, None, ignite, seed, None)
     }
 
     /// Execute an explosion, evaluating animated actor parts at optional past step `tick` (`poseSeen`).
@@ -1929,6 +2098,22 @@ impl VoxelWorld {
         center: DVec3,
         radius_m: f64,
         force: f64,
+        ignite: bool,
+        seed: u32,
+        tick: Option<f64>,
+    ) -> ExplodeReport {
+        self.explode_at_with_energy(center, radius_m, force, None, ignite, seed, tick)
+    }
+
+    /// Execute an explosion with an optional explicit crater `energy` override (e.g. lightning strikes
+    /// use `s.radius * 1.5` instead of `force * 0.2`, `voxel-world.ts:4099`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn explode_at_with_energy(
+        &mut self,
+        center: DVec3,
+        radius_m: f64,
+        force: f64,
+        energy_override: Option<f64>,
         ignite: bool,
         seed: u32,
         tick: Option<f64>,
@@ -1944,48 +2129,87 @@ impl VoxelWorld {
             report.bricks_ignited = self.ignite(center, (radius_m * 1.25).clamp(0.02, 8.0));
         }
 
-        // 1. Carve persistent irregular bowl crater into terrain columns, grown first under its floor.
-        // (the bowl's widest radius: its rim's noise reaches 1.27 times its radius)
-        let bowl = crate::terrain_stream::FitShape::Bowl {
-            centre: center,
-            reach: radius_m * 1.27,
-            depth: radius_m * 0.62,
-            top: radius_m,
-        };
-        for g in self.terrain.fit(bowl, false, self.tick) {
-            self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
-        }
         // (the objects before the blast: its knock spares the pieces it makes)
         let before: FxHashSet<ObjectId> = self.objects.keys().collect();
-        // (the free side of the ground, read before the crater: its particles leave toward it)
-        let free = self.free_direction(center, radius_m);
-        let mut sample = crate::terrain_stream::CellSample::new(BLAST_PARTICLES, seed as i32 ^ self.tick as i32);
-        let mut loose = (self.blast_loose > 0.0)
-            .then(|| crate::loose::LooseThrow::new(self.blast_loose, &self.granular.table, self.granular.grains.len()));
-        let mut taken = std::mem::take(&mut self.terrain_taken);
-        report.terrain_cells_removed = self.terrain.apply_crater_sampled(
-            CraterRecord {
-                center,
-                radius_m,
-                depth_m: radius_m * 0.62,
-                aspect: 1.0,
-                dir_rad: 0.0,
-                seed,
-            },
-            self.tick,
-            Some(&mut sample),
-            loose.as_mut(),
-            Some(&mut taken),
-        );
-        self.terrain_taken = taken;
-        // The crater's matter flies as visual particles (`blastParticles`): no pieces, grains nor rubble.
-        self.blast_particles(&sample, report.terrain_cells_removed, center, force, Some(free), 1.0, BLAST_PARTICLES, (2.5, 2.0), seed);
-        // (its loose matter thrown, to land and be laid again)
-        if let Some(loose) = loose {
-            report.loose_cells = loose.thrown;
-            report.grains_released += loose.throws.len();
-            let mut rng = tp_math::Mulberry32::new(seed.wrapping_add(self.tick as u32) as i32);
-            loose.launch(&mut self.granular, center, force, Some(free), &mut rng, self.tick);
+
+        // 1. Announce oracle crater (using oracle default `craterShape` on the surface), ensure/grow
+        // columns underneath (`fit`), register crater, then carve by bricks in parallel across worker threads.
+        // Only when the world has terrain (or already-loaded columns): never fabricate columns in `lab`.
+        let has_terrain = self.terrain.gen_cfg.is_some()
+            || self.terrain.flat_ground
+            || !self.terrain.columns.is_empty();
+        if has_terrain {
+            let energy = energy_override.unwrap_or_else(|| (force * 0.2).max(0.01));
+            let default_shape = {
+                let top = self
+                    .terrain
+                    .column_surface(center.x, center.z)
+                    .map(|(y, _)| y)
+                    .or_else(|| self.terrain.pristine_height_at(center.x, center.z));
+                let above = top.map_or(f64::NEG_INFINITY, |y| center.y - y);
+                tp_scene::CraterShape {
+                    along: None,
+                    stretch: None,
+                    flat: (above > -0.3 * radius_m && above < radius_m).then_some(0.6),
+                    rough: Some(12.0),
+                    normal: None,
+                }
+            };
+            let made = self.terrain.announce_crater(center, radius_m, energy, Some(&default_shape));
+            let rg = (tp_scene::reach_of(&made, &self.palette) * VOXEL_SIZE_M).max(radius_m);
+            let reach = rg + 0.02;
+            // Ensure unloaded columns touched by the blast BEFORE `add_made_crater` so their pristine
+            // bricks are carved and emitted via `take_terrain_edits()`.
+            let (cx0, cz0) = self.terrain.col_coords(center.x - reach, center.z - reach);
+            let (cx1, cz1) = self.terrain.col_coords(center.x + reach, center.z + reach);
+            for cz in cz0..=cz1 {
+                for cx in cx0..=cx1 {
+                    if !self.terrain.columns.contains_key(&(cx, cz)) {
+                        let mx = self.terrain.origin.x + (cx as f64 + 0.5) * crate::terrain_stream::COL_SIZE_M;
+                        let mz = self.terrain.origin.z + (cz as f64 + 0.5) * crate::terrain_stream::COL_SIZE_M;
+                        let top_est = if self.terrain.gen_cfg.is_some() {
+                            self.terrain.ground_height_m(mx, mz) + 1.0
+                        } else {
+                            self.terrain.origin.y + 0.5
+                        };
+                        if center.y - reach <= top_est {
+                            let _ = self.terrain.ensure_column(cx, cz, self.tick);
+                        }
+                    }
+                }
+            }
+            let sphere = crate::terrain_stream::FitShape::Sphere {
+                centre: center,
+                radius: reach,
+            };
+            for g in self.terrain.fit(sphere, false, self.tick) {
+                self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
+            }
+            let crater_idx = self.terrain.add_made_crater(made);
+            // (the free side of the ground, read before the crater: its particles leave toward it)
+            let free = self.free_direction(center, radius_m);
+            let mut sample = crate::terrain_stream::CellSample::new(BLAST_PARTICLES, seed as i32 ^ self.tick as i32);
+            let mut loose = (self.blast_loose > 0.0)
+                .then(|| crate::loose::LooseThrow::new(self.blast_loose, &self.granular.table, self.granular.grains.len()));
+            let mut taken = std::mem::take(&mut self.terrain_taken);
+            let (removed, _) = self.terrain.carve_oracle_blast(
+                crater_idx,
+                true,
+                Some(&mut sample),
+                loose.as_mut(),
+                Some(&mut taken),
+            );
+            report.terrain_cells_removed = removed;
+            self.terrain_taken = taken;
+            // The crater's matter flies as visual particles (`blastParticles`): no pieces, grains nor rubble.
+            self.blast_particles(&sample, report.terrain_cells_removed, center, force, Some(free), 1.0, BLAST_PARTICLES, (2.5, 2.0), seed);
+            // (its loose matter thrown, to land and be laid again)
+            if let Some(loose) = loose {
+                report.loose_cells = loose.thrown;
+                report.grains_released += loose.throws.len();
+                let mut rng = tp_math::Mulberry32::new(seed.wrapping_add(self.tick as u32) as i32);
+                loose.launch(&mut self.granular, center, force, Some(free), &mut rng, self.tick);
+            }
         }
 
         // 2. Carve actor parts at `pose_seen(id, tick)` (`voxel-world.ts:3475-3484`), then fracture other overlapping objects.
@@ -2411,9 +2635,42 @@ impl VoxelWorld {
         // (the weather's flashes on the ground, `stepWeather`: blasts as the commands', before the static matter is read again)
         self.step_weather();
 
-        // 2. Stream nearby level-0 terrain columns & refresh `StaticMatter`.
+        // 2. Stream nearby level-0 terrain columns (with shallow vehicle/walker columns, timed unloading,
+        //    and solver `farSince` dormancy), advance spread blasts, & refresh `StaticMatter`.
         let t_stream = Instant::now();
-        self.terrain.stream_around(self.focus, self.tick, 8);
+        self.terrain.clock_ms = (self.tick as f64) * (1000.0 / 60.0);
+        let points: Vec<DVec3> = if self.focus_points.is_empty() {
+            vec![self.focus]
+        } else {
+            self.focus_points.clone()
+        };
+        let (pins, rides, under) = self.stream_pins();
+        let loads: FxHashSet<(i32, i32)> = if rides.is_empty() {
+            pins.clone()
+        } else {
+            pins.iter().chain(rides.iter()).copied().collect()
+        };
+        let rides_only: FxHashSet<(i32, i32)> =
+            rides.iter().copied().filter(|k| !pins.contains(k)).collect();
+        self.terrain.update_stream(
+            &points,
+            &loads,
+            (!rides_only.is_empty()).then_some(&rides_only),
+            (!under.is_empty()).then_some(&under),
+            self.tick,
+            8,
+        );
+        self.terrain.update_physics_region(&points, &pins, self.tick);
+        for finished in self.terrain.step_blasts(4.0) {
+            for (key, [lx, ly, lz]) in finished.surface {
+                if let Some(col) = self.terrain.columns.get(&key) {
+                    let bx = col.cx * crate::terrain_stream::COL_SIDE;
+                    let by = col.y_min_cm;
+                    let bz = col.cz * crate::terrain_stream::COL_SIDE;
+                    self.terrain_taken.push(IVec3::new(bx + lx, by + ly, bz + lz));
+                }
+            }
+        }
         self.queue_water_columns();
         self.integrate_scatter();
         // (the regional objects' edits noted, their bricks given back away from the focus, made around the bodies awake)
@@ -2663,11 +2920,12 @@ impl VoxelWorld {
 
         // 10. Ballistic flying fracture chunks, granular sand, debris streaks, and soft bodies.
         if !self.flying_chunks.is_empty() {
+            let kill_y = self.kill_y;
             let (settled_idxs, _smashes, dust) = step_flying_chunks(
                 &mut self.flying_chunks,
                 dt,
                 self.tick,
-                -500.0,
+                kill_y,
                 &self.static_matter,
             );
             self.dust_clouds.extend(dust);
@@ -2684,6 +2942,12 @@ impl VoxelWorld {
                 .count();
             for &idx in &settled_idxs {
                 let oid = self.flying_chunks[idx].object;
+                // Fallen out of the world (`voxel-world.ts:6650`): remove the fragment instead of leaving it below `kill_y`.
+                if self.flying_chunks[idx].position.y < kill_y {
+                    self.remove_object(oid);
+                    self.stats.fallen += 1;
+                    continue;
+                }
                 let cells = self.flying_chunks[idx].cells;
                 if let Some(obj) = self.objects.get_mut(oid) {
                     obj.fragment = true;
@@ -2701,7 +2965,7 @@ impl VoxelWorld {
 
         let grain_deposits = self
             .granular
-            .step_grains(dt, self.tick, -500.0, &self.static_matter);
+            .step_grains(dt, self.tick, self.kill_y, &self.static_matter);
         // (each grain landed laid: on a static object into it, on the terrain as a heap of its cells, `granular.ts:deposit`)
         let mut laid = crate::loose::Laid::default();
         // (a column made for a grain landing where none is loaded: `DEPOSIT_COLUMNS` a step at most, the other grains waiting for

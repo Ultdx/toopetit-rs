@@ -166,10 +166,12 @@ blades, lightning, the wakes and hulls, outlines and painting)
   oracle's explosion there; golden `dump_weather.mjs`, to the bit. ~~**Lying snow as matter** (`stepSnow`, `snowBricks`,
   `mergeSnow`, `fitUp`; the depth shared with the column threads' jobs; the render tree's `TreeLod.setSnow`, in `tree_lod.rs`; the
   generators' `lying`, CPU and GPU)~~ **since Session 22** (golden `dump_snow.mjs`, `gen-parity` at snow 0 and 10 cm, `TreeLod`
-  progressive refresh). Left: a strike's crater without the oracle's `energy` (matter harder than it stays) nor `settle`; ~~the
+  progressive refresh). Left: a strike's crater without the oracle's ~~`energy` (matter harder than it stays)~~ (**since Session 32**) nor `settle`; ~~the
   rain into basins (none in the port yet)~~ (`rain_on` raises them by their area since Session 16).
-- **Columns**: shallow columns for vehicles (`SHALLOW_FAR`), unloading 4 s outside the focus' square (the port: only past the
-  2,048 cap), craters carved by bricks in worker threads; grains, prints and furrows over a column's top still clipped.
+- **Columns**: ~~shallow columns for vehicles (`SHALLOW_FAR`), unloading 4 s outside the focus' square (the port: only past the
+  2,048 cap), craters carved by bricks in worker threads; prints over a column's top still clipped~~ **since Session 32**
+  (goldens `dump_columns.mjs`, `dump_craters.mjs`; `columns_oracle.rs`, `craters_oracle.rs`). Left: grains and furrows over a
+  column's top (physics session).
 - **The walker against static objects**: 7 cm from the oracle's (test-models' walker into the statue).
 
 **Rigid bodies and fragments** (Session 8): the knock of a blast and the flying chunks are the oracle's; the fall height culls
@@ -199,7 +201,7 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
 - `demo-load`: its first 2 simulated seconds take ~14 s of wall time (with or without Erika's walkers); a steady frame's
   step is 3 ms.
 - `test-rules` ~137 ms a step (its rule-heavy relief generated in the step); `test-landscape` 3 s simulated in 11.2 s.
-- Blasts and digs: a 2 m blast 289 ms, a 0.4 m dig 8–10 ms (the oracle spreads a crater over ticks and workers). A 0.65 m blast at a
+- Blasts and digs: ~~a 2 m blast 289 ms~~ **94 ms sync worker pool / 5.95 ms max tick spread over 13–14 ticks (Session 32; 5.33× faster sync, 84× lower peak vs legacy cell-by-cell)**, a 0.4 m dig 8–10 ms. A 0.65 m blast at a
   car 51 ms since Session 28 (its bodies' colliders 12 ms, its flying chunks 17 ms); a blast's grains landing: world steps of 10 to 22
   ms for two seconds.
 
@@ -2233,3 +2235,48 @@ from impacts (`applyImpulse`), grabs, `settle`'s calm sleep, `resizeSoft`, `upda
 `water` PASS on both; `collapse` with the counts of B1 + B2 above (6 686 cells left, 19 bodies, 133 chunks), PASS on one run and **WARN on
 the other (longest tick 55.8 ms)**, with the CPU at 79–93 % from other sessions' suites (`main` in the same minutes: longest ticks 20.3 and
 11.7 ms). B1 + B2 gave 7.0 to 7.5 ms on a quiet machine; the tip itself has not been timed on one.
+
+---
+
+### Session 32 (branch `columns`) — 02–04/12/2026 : Columns Leftovers (Shallow Columns, Timed Unloading, Worker Brick Craters, Print `fit_up`)
+
+**Asked:** port the four remaining column items against the oracle (`terrain.ts`, `craters.ts`, `voxel-world.ts`): shallow columns for vehicles and animated walkers with async/in-place deepening, simulated-clock timed unloading & solver `farSince` dormancy, worker-thread brick crater carving (`craterStepPool`, `carveBricks`, side-by-side multi-column blasts), and growing columns upward with `fit_up` for prints over a column's top (leaving grains & furrows for Session 29).
+
+**Goldens first** (each run twice and verified SHA-256 byte-identical):
+- `tools/oracle/dump_columns.mjs` → `crates/tp-world/tests/data/columns/columns-golden.json.gz` (SHA-256 `83D81791B200836C2AEE8AF1FD40DA1A7D02B7685589CEE33F68B68CF8B1CE1A`), verified by `crates/tp-world/tests/columns_oracle.rs` (**6/6 PASS** bit-for-bit):
+  - `caves` shallow vs full `column_extent`, in-place and worker `ChunkJob.deeper` deepening equal to whole-built column (`column-depth.test.mjs`).
+  - Stream shallow/deepen hysteresis (`SHALLOW_FAR = 32 m`, `SHALLOW_NEAR = 24 m`), 2-player focus points (never skipping by one player's distance), body pin deepening, and immediate in-place crater-under-shallow deepening.
+  - `dunes` simulated-clock (`clock_ms = tick * 1000 / 60`) timed unloading: 4 s outside focus square + 2, immediate > 8 columns beyond, 2 s pin release, 10 s retention while any pinned column is within 3 columns, 12 s `keepCircuit` when restored from copy within `circuit` (10 s), and `copy.shallow == shallow` copy guard.
+  - Solver `farSince` (> 240 ticks beyond `physics_radius + margin`) and 600-tick `wokenAt` grace.
+  - Prints near a column's top growing the column with `fit_up` before `press_ground`; animated walkers counted by root (0.35 m margin + 0.5 s look-ahead), not parts.
+- `tools/oracle/dump_craters.mjs` → `crates/tp-world/tests/data/columns/craters-golden.json` (SHA-256 `5D562C0E7D71AE18DA7A3C48B68B6BD4F15448C87E20F82B`), verified by `crates/tp-world/tests/craters_oracle.rs` (**5/5 PASS** bit-for-bit):
+  - `brick_sum` checksums, direct `carve_bricks` worker batches (`CARVE_BATCH = 256`) for spherical, upright-shaped, oriented, and floor-clipped craters.
+  - Worker-pool `crater_step_with` vs local `crater_here` producing identical cells, removed counts, `edited_bricks`, and surface seed sets (`craters.test.mjs`), plus modified-brick checksum retry and generator/`carve_column_oracle` parity.
+
+**Ported:**
+- **Craters & deeper layers (`crates/tp-scene/src/craters.rs`, `scatter.rs`, `lib.rs`):** `CARVE_BATCH = 256`, `reach_of`, `brick_sum`, `CarveTask`, `CarveResult`, `carve_bricks`, `Cratered<'a, G>`, `DeeperColumn`, `generate_column_with_extent`, `generate_column_layers`, and `deeper` (passing full `top - lo` to `with_offset` and slicing with `layers = Some([0, from])` so `TerrainGenerator::from_shared` never clamps terrain surface height to `y_base - 1`).
+- **Worker brick carving (`crates/tp-world/src/crater_carve.rs`, new; `column_pool.rs`, `column_copy.rs`):** `RemovedCells`, `CraterJob` (`crater_here`, `crater_step_with`, `deliver_batch`), `write_crater_bricks` with exact `face_cells` and `DeepSkip` surface scan, `column_mass`, `carve_column_oracle`, `ActiveBlast`; `ColumnPool` `Ask::Deepen`/`Deepened` (`DEEPEN_ASKED = 4`) and `Ask::Carve`/`Carved` with per-worker crater sync; `ColumnCopy` storing `shallow` and `craters`.
+- **Streaming, unloading & world hooks (`crates/tp-world/src/terrain_stream.rs`, `world.rs`, `vehicles_world.rs`, `weather.rs`):** `ColSquare`, `update_stream` (shallow/whole scheduling, every-4th-scan deepening, simulated-clock unloading), `update_physics_region` (`far_since` / `woken_at`), `deepen_column` / `take_deepened` / `wait_deepened`, `announce_crater`, `add_made_crater`, `carve_oracle_blast` (side-by-side worker pool / `rayon` / local), `start_oracle_blast` + two-pass `step_blasts`; `VoxelWorld::focus_points`, `relief_top`, `stream_pins`; `fit_up` in `VoxelWorld::press` before `press_ground`; lightning strikes wired with oracle `energy = s.radius * 1.5` (`voxel-world.ts:4099`).
+- **Bugs exposed and fixed along the way:**
+  - `explode_at` previously fabricated flat grass columns under terrainless scenes (`lab`), hiding that `step_flying_chunks` passed hardcoded `-500.0` instead of `self.kill_y` and left fallen flying chunks in `self.objects`; guarded `explode_at` behind `has_terrain`, wired `self.kill_y` + fragment culling for fallen flying chunks (`voxel-world.ts:6650`), and set flat-ground `spec_floor_y(None) = -16` so craters carve flat grass columns.
+  - Passed real `palette` into `column_from_copy` (was `&Palette::default()`).
+  - Updated `weather_oracle.rs` distance bound from Euclidean circle to Chebyshev square (`TerrainField.square`) and `blast_fragments.rs` count check to include culled floor-hole fallers (`pieces >= 15 && pieces + fallen > 20`, after B1 reduced `lab` fractures to concrete `floor` only).
+- **Benchmark harness (`tools/tp-bench/src/stream.rs`):** added `--blast=r [--rounds=2]` A-B-A-B crater benchmark with exact cell & surface parity check.
+
+**Verification (merged with `origin/main` `f01f27e`):**
+- `cargo check --workspace --all-targets`: **PASS (0 warnings)**.
+- `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world`: **PASS (0 warnings)**.
+- `cargo test --workspace --release`: **79 suites, 240 passed, 0 failed, 18 ignored** (`columns_oracle` 6/6, `craters_oracle` 5/5, `weather_oracle` 6/6, `blast_fragments` 1/1, `terrain_edits` 2/2, `terrain_growth` 2/2, `terrain_islands` 3/3).
+
+**Gates & A-B-A-B 2 m blast** (under `toopetit-rs-bench.lock`, shared machine: CPU 91 %, RTX 2070 GPU 12 % / mem 4 % / 2,134 MiB / 34 °C):
+- `tp-bench load`: **PASS** — `half-load` rhythm `11.15×`, p50 `1.159` / p99 `3.977` / max `4.918` ms (`1,542` cols, `237` print stamps); `full-load` rhythm `5.93×`, p50 `2.133` / p99 `8.345` / max `9.099` ms (`1,851` cols, `471` print stamps; `stream_pins` now streams columns beneath vehicles at `r = 14..18 m` instead of letting them fall into air).
+- `tp-bench crash`: **PASS** (`383.9 ms`, Campbell `0.637 m`, snow furrow `39,788` carved / `16,464` berm, Bekker sink `0.039 m`, peak speed `16.01 m/s`).
+- `tp-bench column`: **PASS** (bit-for-bit parity OK on `dunes` and `world`, 0 differing voxels).
+- `tp-bench stream --scene=mountains --at=0.94,3.56 --blast=2.0 --rounds=2` (A-B-A-B, exact parity across `here`, `pool`, `spread`: `8,916,972` removed cells, `471,329` surface seeds, `2,929` edited bricks):
+
+| Path | Round 0 fit / carve | Round 1 fit / carve | Mean carve | vs A (`legacy`) |
+| --- | --- | --- | --- | --- |
+| A — `legacy` cell-by-cell (`apply_crater_sampled`) | `26.19` / `531.95 ms` | `15.84` / `470.12 ms` | **`501.04 ms`** | `1.00×` |
+| B1 — `here` brick local (`crater_here`) | `10.50` / `302.66 ms` | `6.80` / `262.15 ms` | **`282.40 ms`** | **`1.77×`** |
+| B2 — `pool(6)` brick workers sync (`craterStepPool`) | `8.60` / `89.09 ms` | `6.31` / `98.94 ms` | **`94.02 ms`** | **`5.33×`** |
+| B3 — `spread(6)` brick workers (`step_blasts(4.0)`) | `8.60` / `13 ticks` (p50 `4.18`, max `4.66`, wall `93.57 ms`) | `12.80` / `14 ticks` (p50 `4.34`, max `7.24`, wall `91.13 ms`) | **`5.95 ms` peak** (`92.35 ms` wall) | **`84.2×` lower peak** |
