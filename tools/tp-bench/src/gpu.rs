@@ -166,6 +166,8 @@ pub fn run(args: &[String]) -> ExitCode {
             "tufts" => o.tufts = false,
             "foliage" => o.foliage = false,
             "water" => o.water = false,
+            // (the port's far water: the sea to the horizon, the rivers bright far away and standing in their beds)
+            "far_water" => renderer.water.far = false,
             "clouds" => o.clouds = false,
             "taa" => o.post.reconstruct = false,
             other => eprintln!("unknown --off option: {other}"),
@@ -281,6 +283,9 @@ pub fn run(args: &[String]) -> ExitCode {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
             w.focus = glam::DVec3::from_array(cam.eye);
+            if renderer.water.far {
+                w.stand_rivers(&loaded);
+            }
             if !w.particle_water.particles.is_empty() {
                 if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&ctx) {
                     w.set_water_gpu(Some(Box::new(gpu_water)));
@@ -888,6 +893,8 @@ pub fn sync_water(
             shore: &m.shore,
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+        let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
+        renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
     }
     // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)
     let basins = world.take_basin_draws(first);

@@ -83,6 +83,8 @@ pub struct WaterInput {
     pub frozen: Vec<f64>,
     /// The Spring tool's springs (`springs.rs`), where they rise.
     pub user_springs: Vec<DVec3>,
+    /// The rivers standing in their beds (`standing_rivers.rs`).
+    pub standing: Option<crate::standing_rivers::StandingRivers>,
 }
 
 /// The ground, infiltration and sea's columns of a layer of `cell` m (`layerSource`; `groundOf`, `soakAt`, `seaAt`), in cells from
@@ -685,7 +687,9 @@ impl VoxelWorld {
                 return Some(o.y + b.level * c);
             }
         }
-        None
+        // (a river standing in its bed)
+        let l = self.water_input.standing.as_ref()?.level_at(x, z)?;
+        surface_at(&self.terrain, x, z).is_none_or(|s| s < l).then_some(l)
     }
 
     /// The basins and pockets to draw (`ShallowWater.takeBasins`; `all`: everything again): new ones whole, then their levels when

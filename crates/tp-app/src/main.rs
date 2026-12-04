@@ -235,6 +235,7 @@ impl ActiveApp {
         );
         // (a blast throws a tenth of its crater as loose matter, laid again where it lands: the oracle's grenades and thrown charges)
         world.blast_loose = BLAST_LOOSE;
+        world.stand_rivers(&loaded);
         // (its columns made out of the step, as the oracle's page starts its generation workers)
         world.terrain.start_pool(0);
         let mut splashes = splashes_of(&world);
@@ -325,6 +326,7 @@ impl ActiveApp {
                         }
                     }
                     self.world.blast_loose = BLAST_LOOSE;
+                    self.world.stand_rivers(&loaded);
                     self.world.terrain.start_pool(0);
                     self.splashes = splashes_of(&self.world);
                     let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
@@ -1077,6 +1079,8 @@ fn sync_water(
             shore: &m.shore,
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+        let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
+        renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
     }
     // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)
     let basins = world.take_basin_draws(first);

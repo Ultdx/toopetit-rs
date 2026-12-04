@@ -315,7 +315,10 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   if (abs(behind.w) < d) { behind = here; }
   // (a river's water, crest < 0: turbid, greener; 40 cm of clear water over its gravel did not show)
   let river = select(0.0, 1.0, crest < 0.0);
-  let T = exp(-max(0.0, abs(behind.w) - d) * (vec3f(0.42, 0.12, 0.09) + river * vec3f(1.3, 1.1, 1.2)));
+  // (a river far away, the port's: its bed drawn by the terrain's coarse bricks comes up through 40 cm of water, and the shore's fade took
+  // its sky away: a grey line like its gravel. V.drift[5].w 1: some water over the bed whatever its bricks say, and the sky in it)
+  let far = river * V.drift[5].w * smoothstep(40.0, 160.0, d);
+  let T = exp(-max(far * 0.6 / max(view.y, 0.15), abs(behind.w) - d) * (vec3f(0.42, 0.12, 0.09) + river * vec3f(1.3, 1.1, 1.2)));
   let sunNow = waterSun(world);
   let sun = sunNow.x;
   let lit = P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4 * sun;
@@ -329,7 +332,7 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   // (a shore: the reflection and the glint fade where the water is thin, over a band widening with the distance; at a grazing
   // angle far away, the coarse terrain's steps through the surface made a checkerboard of sky and sand)
   let thick = max(0.0, abs(here.w) - d);
-  let shore = smoothstep(0.0, 0.02 + d * 0.003, thick * max(abs(view.y), 0.02));
+  let shore = max(smoothstep(0.0, 0.02 + d * 0.003, thick * max(abs(view.y), 0.02)), far);
   let glint = P.sunColor.xyz * pow(max(0.0, dot(reflect(-P.sunDir.xyz, n), view)), 300.0) * 4.0 * sunNow.y * shore;
   // Foam: lapping on the shore (where the water is under ~30 cm, in bands coming in with the waves), whitecaps on the highest
   // crests, the wakes'; broken by noise, gone far away (it would shimmer).
@@ -343,7 +346,7 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   foam += clamp(wk.z, 0.0, 1.0) * smoothstep(0.25, 0.65, foamN + 0.2);
   foam = clamp(foam, 0.0, 0.9) * (1.0 - smoothstep(60.0, 160.0, d));
   let white = (P.skyLight.xyz * 0.8 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.7 * sun) * 0.9;
-  let water = mix(under, mirrored * 0.9, f * shore) + glint;
+  let water = mix(under, mirrored * 0.9, max(f * shore, far * 0.35)) + glint;
   o.color = vec4f(curtained(atmosphere(mix(water, white, foam), -view, d), pix, world), 1.0);
   o.light = vec4f(0.0);
   return o;
@@ -380,7 +383,10 @@ struct Water { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
     p.y = mix(min(b, top), top, t);
     o.fall = max(top0, top1) - b;
   }
-  o.position = V.viewProjection * vec4f(p - P.eye.xyz, 1.0);
+  // (far away, the port's: nearer in depth than they are, at the same pixel, by what the terrain's coarse bricks may rise over their bed)
+  let e = p - P.eye.xyz; let d = max(length(e), 1e-3);
+  let over = V.drift[5].w * smoothstep(40.0, 160.0, d) * min(0.006 / max(abs(e.y) / d, 0.05), 0.12);
+  o.position = V.viewProjection * vec4f(e * (1.0 - over), 1.0);
   o.world = p; o.normal = n;
   return o;
 }
@@ -403,4 +409,38 @@ struct Water { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
     o.color = vec4f(mix(o.color.xyz, seen, 0.3 + 0.6 * smoothstep(0.3, 0.75, s)), 1.0);
   }
   return o;
+}
+// A standing river (the port's: `standing_rivers.rs`, a relief's river whose water the world does not step: kilometres of it): one segment
+// an instance, its middle and the two ends its joints leave it, its surface over the bed as the relief digs it (`river_place`). Cut by the
+// image's distances, as the far sea, with room for the terrain's coarse bricks.
+struct River { @builtin(position) position: vec4f, @location(0) world: vec3f, @location(1) @interpolate(flat) a: vec4f, @location(2) @interpolate(flat) b: vec4f, @location(3) @interpolate(flat) joints: vec4f };
+@vertex fn vs_river(@builtin(vertex_index) v: u32, @location(0) a0: vec4f, @location(1) a1: vec4f, @location(2) a2: vec4f) -> River {
+  var o: River;
+  let part = v / 6u; let k = v % 6u;
+  let u = select(0.0, 1.0, k == 1u || k == 2u || k == 4u);
+  let side = select(-1.0, 1.0, k == 2u || k == 4u || k == 5u);
+  let along = a1.xy - a0.xy; let l = max(length(along), 1e-3); let dir = along / l;
+  // (a0: x, z, the water's level, half its width; a1: the other end, its bed's slope)
+  var s = u * l; var y = mix(a0.z, a1.z, u);
+  if (part == 0u) { s = (u - 1.0) * a0.w; y = a0.z; }
+  if (part == 2u) { s = l + u * a0.w; y = a1.z; }
+  let p = a0.xy + dir * s + vec2f(-dir.y, dir.x) * side * a0.w;
+  o.world = vec3f(p.x, y, p.y); o.a = a0; o.b = a1; o.joints = a2;
+  o.position = V.viewProjection * vec4f(o.world - P.eye.xyz, 1.0);
+  o.position.z = 0.0;
+  return o;
+}
+@fragment fn fs_river(i: River) -> WaterOut {
+  let p = i.world.xz; let ab = i.b.xy - i.a.xy;
+  var t = dot(p - i.a.xy, ab) / max(dot(ab, ab), 1e-6);
+  if (t < 0.0) { if (dot(p - i.a.xy, i.joints.xy) < 0.0) { discard; } t = 0.0; }
+  if (t > 1.0) { if (dot(p - i.b.xy, i.joints.zw) > 0.0) { discard; } t = 1.0; }
+  if (distance(p, i.a.xy + t * ab) > i.a.w || inHull(i.world)) { discard; }
+  let e = P.eye.xyz - i.world; let d = length(e); let down = abs(e.y) / max(d, 1e-3);
+  let seen = abs(textureLoad(sceneCopy, vec2i(i.position.xy), 0).w);
+  let room = 0.0015 + smoothstep(40.0, 160.0, d) * min(0.006 / max(down, 0.05), 0.12);
+  // (ground far under its level is not its bed: the surface would hang over a hollow)
+  if (seen < d * (1.0 - room) || (seen - d) * down > 2.0 + d * 0.01) { discard; }
+  let fall = (i.b.z - i.a.z) / max(dot(ab, ab), 1e-6);
+  return waterColor(i.world, normalize(vec3f(-ab.x * fall, 1.0, -ab.y * fall)), i.position.xy, -1.0);
 }
