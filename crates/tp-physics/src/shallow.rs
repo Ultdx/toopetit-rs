@@ -104,6 +104,8 @@ const DRAWN_M: f64 = 0.02;
 const FALL_M: f64 = 0.24;
 const FOOT_M: f64 = 0.15;
 const LIFT_M: f64 = 0.004;
+/// How far over the rock a fall's sheet stands on its face ([`ShallowWater::cascades`]).
+const STEP_LIFT_M: f64 = 0.06;
 const SIDE_X: [i32; 4] = [1, -1, 0, 0];
 const SIDE_Z: [i32; 4] = [0, 0, 1, -1];
 
@@ -1508,7 +1510,8 @@ impl ShallowWater {
                     lower = lower.max((own - t2.ground[i2]) * c);
                 }
             }
-            // (`drop` from over it, `lower` on from it)
+            // (on the face of a fall: `drop` from over it, `lower` on from it. Its sheet follows the slope between its neighbours, a little over
+            // the rock: flat, a cell 16 cm wide was half in a face of 70 degrees, bare rock between white bars)
             let step = self.cascades && drop > FALL_M && lower > FALL_M;
             if lower > FOOT_M.max(0.75 * drop) {
                 foot = false;
@@ -1520,10 +1523,9 @@ impl ShallowWater {
             let o = i * WATER_FLOATS;
             out[o] = (ox + x as f64 * c) as f32;
             out[o + 1] = (oz + z as f64 * c) as f32;
-            out[o + 2] = floor.max(corner(x, z, own, all)) as f32;
-            out[o + 3] = floor.max(corner(x + 1, z, own, all)) as f32;
-            out[o + 4] = floor.max(corner(x, z + 1, own, all)) as f32;
-            out[o + 5] = floor.max(corner(x + 1, z + 1, own, all)) as f32;
+            for (k, (u, w)) in [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].into_iter().enumerate() {
+                out[o + 2 + k] = if step { corner(u, w, own, true) + STEP_LIFT_M } else { floor.max(corner(u, w, own, all)) } as f32;
+            }
             out[o + 6] = (d * c + if step { WATER_STEP as f64 } else if foot { WATER_FOOT as f64 } else { 0.0 }) as f32;
             out[o + 7] = side(x + 1, z);
             out[o + 8] = side(x - 1, z);
