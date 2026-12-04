@@ -2947,8 +2947,8 @@ from 3 m; the largest a slab of grass of 48 × 16 × 64 cm, flat on brick border
   stays open.
 - **Why the earlier tests missed it:** they compared what the world sends with its columns, without the scattered objects' bricks.
 
-**Verification Gate** (on `next` `a9eae5a`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, `blast_drawn` **2 passed** (it fails
-without the fix).
+**Verification Gate** (on `next` `a9eae5a`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, `blast_drawn` **2 passed** (the
+same run without the fix counted the bricks above).
 
 ---
 
