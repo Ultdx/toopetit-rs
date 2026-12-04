@@ -69,3 +69,84 @@ fn a_pit_dug_beside_the_water_on_its_thread_fills() {
     println!("{depth:.2} m of water in the pit after 5 s");
     assert!(depth > 0.4, "the pit filled from the river: {depth} m of water");
 }
+
+/// Lakes as basins, the first fed: their levels on the thread those of the world's own step.
+#[test]
+fn lakes_on_their_thread_rise_as_in_the_step() {
+    let Some(loaded) = scene("test-lakes") else { return };
+    let run = |thread: bool| {
+        let mut w = VoxelWorld::from_loaded_scene(&loaded);
+        if thread {
+            w.start_water_thread(1);
+        }
+        let mut levels = Vec::new();
+        for _ in 0..20 * 60 {
+            w.tick += 1;
+            w.step_water(FIXED_DT);
+            w.settle_water_thread();
+        }
+        for p in loaded.description.water.as_ref().unwrap().lakes.iter().flatten() {
+            levels.push(w.water_level_at(p.point[0], p.point[p.point.len() - 1], None).expect("a lake"));
+        }
+        let drawn = w.take_basin_draws(false).len();
+        (levels, drawn)
+    };
+    let ((a, _), (b, drawn)) = (run(false), run(true));
+    println!("in the step {a:.3?}, on the thread {b:.3?}");
+    assert!(drawn > 0, "their levels come to be drawn");
+    assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 0.005), "{a:?} against {b:?}");
+}
+
+/// A cave open on the sea, under columns that arrive: flooded on the thread, its level read by a body in it.
+#[test]
+fn a_sea_cave_floods_on_the_thread() {
+    let Some(mut loaded) = scene("test-sea") else { return };
+    if let Some(t) = loaded.description.terrain.as_mut() {
+        t.scatter = None;
+    }
+    let golden: serde_json::Value = serde_json::from_str(include_str!("data/sea-caves.json")).unwrap();
+    let mut w = VoxelWorld::from_loaded_scene(&loaded);
+    w.start_water_thread(1);
+    for k in golden["columns"].as_array().unwrap() {
+        w.terrain.ensure_column(k[0].as_i64().unwrap() as i32, k[1].as_i64().unwrap() as i32, 0);
+    }
+    w.queue_water_columns();
+    for _ in 0..600 {
+        w.tick += 1;
+        w.step_water(FIXED_DT);
+        w.settle_water_thread();
+    }
+    let (mut wet, mut all) = (0, 0);
+    for l in golden["levels"].as_array().unwrap() {
+        let Some(want) = l[3].as_f64() else { continue };
+        let (x, y, z) = (l[0].as_f64().unwrap(), l[1].as_f64().unwrap(), l[2].as_f64().unwrap());
+        all += 1;
+        let got = w.water_level_at(x, z, Some(y));
+        wet += (got == Some(want)) as usize;
+    }
+    assert!(all > 0 && wet == all, "{wet} of {all} points of the cave at the oracle's level");
+}
+
+/// The lava goes with the water: as far down its bed on the thread as in the step, and drawn.
+#[test]
+fn lava_on_the_waters_thread_flows_as_in_the_step() {
+    let Some(loaded) = scene("test-lava") else { return };
+    let run = |thread: bool| {
+        let mut w = VoxelWorld::from_loaded_scene(&loaded);
+        if thread {
+            w.start_water_thread(1);
+        }
+        for _ in 0..20 * 60 {
+            w.tick += 1;
+            w.step_water(FIXED_DT);
+            w.settle_water_thread();
+        }
+        w.note_water_draws();
+        let cells: f64 = w.lava.tiles.values().flat_map(|t| t.depth.iter()).sum();
+        (cells * w.lava.config.cell.powi(3), w.take_water_draws(true, 4096).len())
+    };
+    let ((a, da), (b, db)) = (run(false), run(true));
+    println!("lava after 20 s: {a:.2} m3 in the step ({da} tiles drawn), {b:.2} m3 on the thread ({db})");
+    assert!(a > 0.0 && (a - b).abs() < 0.03 * a, "{a} against {b}");
+    assert!(da > 0 && db > 0, "drawn");
+}

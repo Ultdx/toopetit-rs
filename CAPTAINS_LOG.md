@@ -2904,7 +2904,7 @@ water, lava (`frozen`), basins and pockets via shared `GroundMap` and `AirMap` (
 **Asked:** items 10 (a Spring tool in `tp-app`), 8 parts 2 and 3 (the sea to the horizon, distant rivers visible) and 9 (water that
 spreads briskly without costing frames) of the play test on `main` f81dfe4, a merge request each.
 
-**1. The Spring tool (key 8; `tp-world/src/springs.rs`):** a spring where the camera looks, at the panel's L/s (100 by default), running
+**1. The Spring tool (key 8; `tp-world/src/springs.rs`):** a spring where the camera looks, at the panel's L/s (200 by default), running
 until "Stop springs" (the scene's own springs never stopped). Its flow rises through a disc of 25 cm: in one column of water 8 cm wide,
 400 L/s stood up as a spike of 35 cm. Refused with its reason where nothing would be seen: no terrain (the water runs on it), a floor
 or a roof of an object. **A dry scene has water from its first water command on**, as in the oracle (`hasWater`: its layer made): the
@@ -2952,7 +2952,11 @@ step is the oracle's, every golden to the bit (`flow`, `basins`, `pockets`, `sha
 from (`ShallowWater::mirror`), which is what the app's many readers of `world.water` needed. The step was not the cost, the drawing was: 62 tiles
 packed again at every step. The thread packs them, and sends a tile only when a column of it moved by 3 mm since (the oracle's rule of its
 session 42, missing here): a river running smooth sends nothing. A thread behind by three steps slows the water, never the frame.
-`WaterMirror` forgot a basin's tiles at its first change of level: fixed. Volume conserved at every speed (`water_off.rs`: 1 and 3 steps).
+Session 33's link had never run a world: its copy forgot a basin's tiles at its first change of level; a lake's outlet, searched on the
+thread before the ground between the lakes had come, met walls (the fed lake of `test-lakes` 3 cm too high after 20 s: found at the hand-over
+now); an arrived column was looked at once for caves, before its air had come, and no cave flooded (looked at again until it has what it
+asked for). `water_off.rs`, against the world's own step: volume conserved at 1 and 3 steps a step, a pit dug beside the river fills, lakes
+within 2 mm, `test-sea`'s cave the oracle's 1,721 cells and levels, `test-lava`'s lava 10.54 m³ against 10.57; `spring_tool.rs` on it too.
 
 Quiet machine, A-B-A-B (CPU 4 to 8 %, GPU 6 to 8 %, 35 °C; A: the oracle's water in the step, B: played, its thread; `test-river`, its bed dry at first):
 

@@ -334,6 +334,7 @@ impl ShallowWater {
         m.sea_mapped = self.sea_mapped;
         m.origin = self.origin;
         m.basins = self.basins.clone();
+        m.pockets = self.pockets.clone();
         m.pockets_on = self.pockets_on;
         m.soaks = self.soaks;
         m.stats = self.stats;

@@ -78,6 +78,11 @@ impl VoxelWorld {
             return;
         }
         self.ensure_water_setup();
+        {
+            // (the lakes' outlets found here: the thread has not the ground between them yet)
+            let mut g = layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
+            self.water.link_basins(&mut g);
+        }
         let copy = self.water.mirror();
         let water = std::mem::replace(&mut self.water, copy);
         let copy = self.lava.mirror();
@@ -154,6 +159,9 @@ impl VoxelWorld {
                 off.ready[d.lava as usize].insert(d.key, d.instances);
             }
             off.basins.extend(s.basins);
+            if let Some(p) = s.pockets {
+                self.water.pockets = *p;
+            }
             self.water.stats = s.stats;
         }
         self.water_input.frozen.extend(off.link.take_frozen());
@@ -225,10 +233,5 @@ impl VoxelWorld {
     /// The basins' and pockets' messages of the thread (`take_basin_draws`).
     pub(crate) fn take_thread_basins(&mut self) -> Vec<BasinMessage> {
         self.water_input.off.as_mut().map_or_else(Vec::new, |o| std::mem::take(&mut o.basins))
-    }
-
-    /// The level (cells) of a cave's water in a cell, the water on its thread.
-    pub(crate) fn thread_pocket(&self, x: i32, y: i32, z: i32) -> Option<f64> {
-        self.water_input.off.as_ref()?.link.mirror.pocket_at(x, y, z)
     }
 }

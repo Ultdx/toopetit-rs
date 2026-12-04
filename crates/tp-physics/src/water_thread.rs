@@ -71,6 +71,8 @@ pub struct WaterFrameSnapshot {
     pub steamed_m3: f64,
     /// The tiles to draw again ([`WaterStepInput::draws`]), and the water's counts.
     pub draws: Vec<WaterTileDraw>,
+    /// The caves' water, when it changed (looked at every 30 steps, with the draws): a body's level in it is read there.
+    pub pockets: Option<Box<crate::pockets::Pockets>>,
     pub stats: crate::shallow::WaterStats,
 }
 
@@ -256,6 +258,11 @@ pub struct WaterRunner {
     revision: u64,
     /// The levels of the water's and the lava's tiles as last sent ([`WaterStepInput::draws`]).
     sent: [FxHashMap<(i32, i32), Box<[f32; 256]>>; 2],
+    /// The caves' cells, pockets and water as last sent, the steps taken.
+    pockets_sent: (usize, usize, f64),
+    taken: u64,
+    /// Boxes of cells to look at for caves.
+    probes: Vec<(i32, i32, f64, f64, i32, i32)>,
 }
 
 impl WaterRunner {
@@ -287,6 +294,9 @@ impl WaterRunner {
             pending_air: OrderedSet::default(),
             revision: 0,
             sent: Default::default(),
+            pockets_sent: (0, 0, 0.0),
+            taken: 0,
+            probes: Vec::new(),
         }
     }
 
@@ -492,7 +502,6 @@ impl WaterRunner {
                 cell: wcell,
             };
             let air_reader = &mut self.air;
-            let mut air_fn = |x: i32, y: i32, z: i32| air_reader.air(x, y, z);
 
             for &(p, r) in &input.ground {
                 self.water.forget_box(p - DVec3::splat(r), p + DVec3::splat(r), &mut wg);
@@ -504,25 +513,33 @@ impl WaterRunner {
                     let (x0, z0) = self.water.world_to_col(lo.x, lo.z);
                     let (x1, z1) = self.water.world_to_col(hi.x, hi.z);
                     let (y0, y1) = (((lo.y - o.y) / wcell).floor(), ((hi.y - o.y) / wcell).floor());
-                    self.water.probe_pockets(&mut wg, &mut air_fn, x0, x1, y0, y1, z0, z1);
+                    self.probes.push((x0, x1, y0, y1, z0, z1));
                 }
             }
             if self.water.pockets_on {
                 let wet = std::mem::take(&mut self.water.wetted);
-                for c in wet.chunks_exact(2) {
-                    self.water.probe_pockets(&mut wg, &mut air_fn, c[0], c[0], -1e9, 1e9, c[1], c[1]);
-                }
-                for &[ax, ay, az, bx, by, bz] in &input.columns {
-                    self.water.probe_pockets(
-                        &mut wg,
-                        &mut air_fn,
+                self.probes.extend(wet.chunks_exact(2).map(|c| (c[0], c[0], -1e9, 1e9, c[1], c[1])));
+                self.probes.extend(input.columns.iter().map(|&[ax, ay, az, bx, by, bz]| {
+                    (
                         ((ax - o.x) / wcell).floor() as i32,
                         ((bx - o.x) / wcell).ceil() as i32 - 1,
                         ((ay - o.y) / wcell).floor(),
                         ((by - o.y) / wcell).ceil(),
                         ((az - o.z) / wcell).floor() as i32,
                         ((bz - o.z) / wcell).ceil() as i32 - 1,
-                    );
+                    )
+                }));
+                // (looked at again once what they lacked of the ground or the air has come: an arrived column is sent once, and its cave
+                // was never found)
+                for p in std::mem::take(&mut self.probes) {
+                    let (x0, x1, y0, y1, z0, z1) = p;
+                    let asked = wg.reader.asked.len() + air_reader.asked.len();
+                    self.water.probe_pockets(&mut wg, &mut |x, y, z| air_reader.air(x, y, z), x0, x1, y0, y1, z0, z1);
+                    let tiles = |a: i32, b: i32| (a - 1).div_euclid(TILE_SIDE)..=(b + 1).div_euclid(TILE_SIDE);
+                    let waits = tiles(z0, z1).any(|tz| tiles(x0, x1).any(|tx| self.water.waits(tx * TILE_SIDE, tz * TILE_SIDE)));
+                    if (waits || wg.reader.asked.len() + air_reader.asked.len() > asked) && self.probes.len() < 4096 {
+                        self.probes.push(p);
+                    }
                 }
                 if !input.columns.is_empty() || retry || settled > 0 {
                     self.water.pockets.retry();
@@ -534,7 +551,7 @@ impl WaterRunner {
             for _ in 0..input.steps.max(1) {
                 self.water.step(input.dt, input.max_water_tiles, &mut wg);
                 if self.water.pockets_on && !self.water.pockets.list.is_empty() {
-                    self.water.step_pockets(input.dt, &mut wg, &mut air_fn);
+                    self.water.step_pockets(input.dt, &mut wg, &mut |x, y, z| air_reader.air(x, y, z));
                 }
             }
         }
@@ -579,6 +596,12 @@ impl WaterRunner {
         {
             self.revision += 1;
         }
+        self.taken += 1;
+        let caves = (self.water.pockets.stats.cells, self.water.pockets.list.len(), self.water.pockets.stats.volume);
+        let pockets = (input.draws && self.taken % 30 == 0 && caves != self.pockets_sent).then(|| {
+            self.pockets_sent = caves;
+            Box::new(self.water.pockets.clone())
+        });
         let cell3 = wcell * wcell * wcell;
         let lava_m3 = self
             .lava
@@ -603,6 +626,7 @@ impl WaterRunner {
             pocket_m3: self.water.pockets.stats.volume * cell3,
             steamed_m3: self.water.stats.steamed_cells * cell3,
             draws,
+            pockets,
             stats: self.water.stats,
         }
     }
@@ -1006,17 +1030,6 @@ impl WaterMirror {
         }
     }
 
-    /// The level (cells) of the cave's water holding the cell `(x, y, z)` (a pocket's: under its highest cell there).
-    pub fn pocket_at(&self, x: i32, y: i32, z: i32) -> Option<f64> {
-        let key = (x.div_euclid(TILE_SIDE), z.div_euclid(TILE_SIDE));
-        let i = col_index(x, z);
-        self.basins.values().filter(|b| b.id >= crate::basins::POCKET).find_map(|b| {
-            let t = b.tiles.iter().find(|t| t.key == key)?;
-            let roof = t.roof.as_ref().map_or(f64::INFINITY, |r| r[i] as f64);
-            let inside = t.mask[i >> 5] & (1u32 << (i & 31)) != 0 && y as f64 >= t.ground[i] as f64 && (y as f64) < b.level && (y as f64) < roof;
-            inside.then_some(b.level.min(roof))
-        })
-    }
 
     /// Water surface elevation (world m) at `(wx, wz)`, or `None` if dry (`depth <= 0.05 cells`).
     pub fn level_at(&self, wx: f64, wz: f64) -> Option<f64> {
@@ -1171,6 +1184,9 @@ impl WaterLink {
             pending_air: OrderedSet::default(),
             revision: 0,
             sent: Default::default(),
+            pockets_sent: (0, 0, 0.0),
+            taken: 0,
+            probes: Vec::new(),
         };
         Self {
             origin,

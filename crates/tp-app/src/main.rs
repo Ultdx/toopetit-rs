@@ -85,7 +85,7 @@ impl CliConfig {
 /// The share of a blast's crater thrown as loose matter (the oracle's grenades' and thrown charges' `loose`).
 const BLAST_LOOSE: f64 = 0.1;
 /// What a spring of the Spring tool gives at first (L/s).
-const SPRING_RATE: f64 = 100.0;
+const SPRING_RATE: f64 = 200.0;
 /// The models the Actor tool asks for, in order, with their clip at rest: Erika (test-mixamo's, her FBX in the scenes' `models/local`,
 /// never committed), then test-models' humanoid; the first the scene's actors know.
 const ACTOR_TOOL_MODELS: &[(&str, &str)] = &[("erika", "rest"), ("human", "idle")];

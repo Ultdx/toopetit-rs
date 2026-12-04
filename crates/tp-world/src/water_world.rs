@@ -707,12 +707,6 @@ impl VoxelWorld {
         let w = &self.water;
         let has_terrain = self.terrain.job_ro.is_some();
         let (o, c) = (w.origin, w.config.cell);
-        if let Some(y) = y.filter(|_| self.water_input.off.is_some()) {
-            let (cx, cy, cz) = (((x - o.x) / c).floor() as i32, ((y - o.y) / c).floor() as i32, ((z - o.z) / c).floor() as i32);
-            if let Some(l) = self.thread_pocket(cx, cy, cz) {
-                return Some(o.y + l * c);
-            }
-        }
         if let Some(y) = y.filter(|_| !w.pockets.list.is_empty() && has_terrain) {
             let (cx, cy, cz) = (((x - o.x) / c).floor() as i32, ((y - o.y) / c).floor() as i32, ((z - o.z) / c).floor() as i32);
             if let Some(p) = w.pockets.owner(cx, cy, cz) {
