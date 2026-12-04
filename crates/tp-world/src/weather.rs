@@ -138,9 +138,18 @@ impl VoxelWorld {
             if !self.column_near(at, s.radius) {
                 continue;
             }
-            // (its crater only: the oracle's strike throws no loose matter, whatever the tools' blasts do)
+            // (its crater only: the oracle's strike throws no loose matter, whatever the tools' blasts do,
+            // and uses explicit energy `s.radius * 1.5`, `voxel-world.ts:4099`)
             let loose = std::mem::replace(&mut self.blast_loose, 0.0);
-            self.explode(at, s.radius, s.radius * 3.0, false, (s.seed * 4294967296.0) as u32);
+            self.explode_at_with_energy(
+                at,
+                s.radius,
+                s.radius * 3.0,
+                Some(s.radius * 1.5),
+                false,
+                (s.seed * 4294967296.0) as u32,
+                None,
+            );
             self.blast_loose = loose;
         }
     }

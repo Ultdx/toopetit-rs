@@ -384,6 +384,8 @@ pub struct VoxelRenderer {
     /// The style the scene last asked for (JSON): applied when it changes, so a style chosen by the player stays (`sceneStyleKey`).
     scene_style_key: Option<String>,
     pub water: WaterPassGpu,
+    fluid_cluster_ids: Vec<String>,
+    fluid_cluster_rev: Option<u64>,
     pub clouds: CloudPassGpu,
     pub precip: PrecipPassGpu,
     /// The scene's weather (`environment.weather`), the frame's, and what it keeps from frame to frame.
@@ -549,6 +551,8 @@ impl VoxelRenderer {
             paint,
             scene_style_key: None,
             water,
+            fluid_cluster_ids: Vec::new(),
+            fluid_cluster_rev: None,
             clouds,
             precip,
             weather: None,
@@ -619,6 +623,8 @@ impl VoxelRenderer {
         self.palette = scene.palette.clone();
         self.frame = 0;
         self.water.clear();
+        self.fluid_cluster_ids.clear();
+        self.fluid_cluster_rev = None;
         // (the scene's weather: none without one, the sky as it always was)
         let weather = tp_scene::weather::Weather::from_value(
             desc.environment.as_ref().and_then(|e| e.weather.as_ref()),
@@ -1033,6 +1039,54 @@ impl VoxelRenderer {
             self.lighting.mark_sun_dirty();
         }
         changed
+    }
+
+    /// Synchronize 64-voxel-aligned particle-water iso-surface clusters (`__fluid_<key>`) with
+    /// the rendered object table. Skips all work when `revision` is unchanged.
+    pub fn sync_fluid_clusters(
+        &mut self,
+        revision: u64,
+        clusters: &[tp_physics::ClusterVolume],
+    ) {
+        if self.fluid_cluster_rev == Some(revision) {
+            return;
+        }
+        let mut next_ids: Vec<String> = Vec::with_capacity(clusters.len());
+        let mut next_set: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+        for c in clusters {
+            let id = format!("__fluid_{}", c.key);
+            next_set.insert(id.clone());
+            next_ids.push(id);
+        }
+        let old_ids = std::mem::take(&mut self.fluid_cluster_ids);
+        for old in old_ids {
+            if !next_set.contains(&old) {
+                self.remove_object(&old);
+            }
+        }
+        for (id, c) in next_ids.iter().zip(clusters.iter()) {
+            let rot = [0.0, 0.0, 0.0, 1.0];
+            if !self.objects.update_volume(
+                id,
+                &c.volume,
+                c.position,
+                rot,
+                &mut self.tree_lod.store,
+                &self.palette,
+            ) {
+                self.upsert_object_volume(
+                    id.clone(),
+                    c.volume.clone(),
+                    c.position,
+                    rot,
+                    Some(true),
+                );
+            } else {
+                self.lighting.mark_sun_dirty();
+            }
+        }
+        self.fluid_cluster_ids = next_ids;
+        self.fluid_cluster_rev = Some(revision);
     }
 
     /// Hot-reload any changed `.wgsl` shaders reported by [`crate::HotReloader`].
