@@ -3135,3 +3135,27 @@ suite runs on `next`). Gates under the bench lock, `main` f81dfe4 against this b
 - `load` (full): p50 1.95 / 1.29 / 1.28 / 1.34 ms, p99 11.7 / 3.3 / 3.4 / 3.5 ms, PASS on all four (the first `main` run on a busy machine).
 - `collapse`: p50 1.91 / 1.56 / 1.51 / 1.51 ms, PASS but for the first `main` run (busy machine, WARN).
 - `crash`: PASS on all four.
+
+### Session 34 (branch `night-1-flash-budget`) — 04/12/2026 : Yohan's Play Test, Items 1 (the Dark Flash) and 3
+
+**1. The shade that flashes darker while moving.** The light grids (`plan_light_grids`) started again from dark whenever the terrain's
+root window moved, every 82 m: crowns and the shade darker for the few frames the light took to spread. The oracle does the same
+(`planner.ts`: "none when the tree's window moved"), so this departs from it: a cell keeps its light, the grids' window now counted in absolute
+cells; the sun's bounce, whose grid was not, is too (`bounce.wgsl`, `sky_grid.wgsl` and the `gridBounce` line of 19 shaders).
+Measured by the bench (`tp-bench gpu --luma`, `test-forest`, 12 m/s, one run each): as the window moved, `main`'s mean luminance fell from
+134.45 to 129.42 in one frame (204 of 576 tiles darker), and with the fix no fall was reported there. A test renders the shade just before
+and after such a move (`the_shade_keeps_its_light_when_the_root_window_moves`); **not checked: that it fails without the fix**. In `test-river`
+the bench's flight ended inside a hillside, so it says nothing there.
+
+**3. "Adapt to frame rate" and the resolution shown.**
+- **What the F3 panel says:** the resolution, the LOD scale and the fine reach as drawn: the traced pixels over the window's, the reach as
+  the full atlas pulls it in ("of 16.0: the atlas is full"). It showed the budget's share alone, 100 % while the player's slider said 80 %.
+- **The resolution** now goes down by steps from the "best" set to the "least" set (80 % to 66.7 %: before, the two multiplied, 53 %).
+- **Frames the CPU holds** lighten the tree's detail where its own time is at least a fifth of the frame's; a step that does not lower that
+  time is taken back. (Session 14's rule on the time between frames alone was reverted: it drove the detail to its coarsest for nothing.)
+- The resolution follows the GPU's time only. Four unit tests. **Not run in `tp-app`'s window, nor its effect on the frame rate measured.**
+
+**Bench tools added:** `tp-bench gpu --luma=ratio`, `--speed`, `--latency=n` (frames paced as a window's), `--sharp`, `--census`.
+
+**Verification** (on `next` at the merge, branch tip): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `tp-render`'s
+budget, quality line, shade, tree and light-grid tests pass (8 passed, on `442dbd0`, before the merge of `next`).
