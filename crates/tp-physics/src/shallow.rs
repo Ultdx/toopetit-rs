@@ -497,6 +497,10 @@ impl ShallowWater {
                 continue;
             };
             t.waiting = false;
+            // (its springs ran on no ground: it fell asleep)
+            if !t.sources.is_empty() || !t.flows.is_empty() {
+                self.active.insert((tx, tz));
+            }
             t.slot = Some(slot);
             reader.copy(
                 slot,

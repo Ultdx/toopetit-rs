@@ -162,6 +162,8 @@ pub enum WaterCommand {
         rate_l_per_s: Option<f64>,
     },
     RainOn { cells: f64 },
+    /// Columns (x, z, cells) kept at a level (cells) without end: a standing river beside what was dug.
+    Hold(Vec<(i32, i32, f64)>),
     SetTileGround { tx: i32, tz: i32, ground_cells: [f64; 256] },
     /// Simple legacy step (water layer only, keeps backward compatibility with existing callers).
     Step { dt: f64, max_tiles: usize },
@@ -404,6 +406,13 @@ impl WaterRunner {
             }
             WaterCommand::RainOn { cells } => {
                 self.water.rain_on(cells);
+                None
+            }
+            WaterCommand::Hold(columns) => {
+                let mut g = GroundMapReaderGround::new(&mut self.water_ground);
+                for (x, z, level) in columns {
+                    self.water.source_level(x, z, level, &mut g);
+                }
                 None
             }
             WaterCommand::SetTileGround { tx, tz, ground_cells } => {
@@ -698,6 +707,9 @@ impl WaterThread {
                         WaterCommand::RainOn { cells } => {
                             sw.rain_on(cells);
                         }
+                        WaterCommand::Hold(columns) => {
+                            columns.into_iter().for_each(|(x, z, level)| sw.source_level(x, z, level, &mut ground));
+                        }
                         WaterCommand::SetTileGround { tx, tz, ground_cells } => {
                             let tile = sw.ensure_tile(tx, tz, &mut ground);
                             tile.ground = ground_cells;
@@ -909,6 +921,9 @@ impl WaterThread {
                         sw.lay_river(&[(&points[..], width)], depth_m, rate_l_per_s, &mut g);
                     }
                     WaterCommand::RainOn { cells } => sw.rain_on(cells),
+                    WaterCommand::Hold(columns) => {
+                        columns.into_iter().for_each(|(x, z, level)| sw.source_level(x, z, level, &mut g));
+                    }
                     WaterCommand::SetTileGround { tx, tz, ground_cells } => {
                         let tile = sw.ensure_tile(tx, tz, &mut g);
                         tile.ground = ground_cells;
