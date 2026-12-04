@@ -63,6 +63,16 @@ pub fn run(args: &[String]) -> ExitCode {
     // refinement printed every second of frames, and `--snaps=f,g,...`: the image at those frames)
     let turn_deg: Option<f64> = flag_value(args, "turn").and_then(|s| s.parse().ok());
     let trace_lod = args.iter().any(|a| a == "--trace-lod");
+    // (`--speed=m/s`: the flight's speed, 12 m/s by default: 0.2 m a frame)
+    let fly_speed: f64 = flag_value(args, "speed").and_then(|s| s.parse().ok()).unwrap_or(12.0);
+    // (`--luma=r`: the image read back every frame, its frames darker than the one before by that ratio printed with the root
+    // window's moves: the shadows that flash while moving)
+    // (`--latency=n`: the frames paced as a window's, the GPU up to n frames behind; else each frame waits for it)
+    let latency: usize = flag_value(args, "latency").and_then(|s| s.parse().ok()).unwrap_or(0);
+    // (`--sharp`: after how many frames the rays ask for no finer leaf, 12 at most; `--census`: what fills the atlas at the end)
+    let sharp = crate::has_flag(args, "sharp");
+    let census = crate::has_flag(args, "census");
+    let luma: Option<f64> = flag_value(args, "luma").and_then(|s| s.parse().ok());
     let snaps: Vec<u32> = flag_value(args, "snaps")
         .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
         .unwrap_or_default();
@@ -152,6 +162,10 @@ pub fn run(args: &[String]) -> ExitCode {
     // left coarse; `--unbounded` as before)
     let unbounded = args.iter().any(|a| a == "--unbounded");
     renderer.options.light_debug = light_debug;
+    // (`--near-crowns=1|0`: the trees up close in branches and fronds alone, or with their voxel crowns)
+    if let Some(v) = flag_value(args, "near-crowns") {
+        renderer.options.near_crowns = v != "0";
+    }
     // (passes turned off one by one, to find which one draws a defect: --off=contact_ao,sun_map,light_grid,...)
     for name in flag_value(args, "off").unwrap_or("").split(',').filter(|n| !n.is_empty()) {
         let o = &mut renderer.options;
@@ -355,6 +369,16 @@ pub fn run(args: &[String]) -> ExitCode {
                 // (the water on its own thread keeps up with a simulation run faster than the clock)
                 w.settle_water_thread();
             }
+            // (`--spring=L/s`: the Spring tool used where the camera looks, then `--spring-for=s` seconds of it, 10 by default)
+            if let Some(rate) = flag_value(args, "spring").and_then(|s| s.parse().ok()) {
+                let (eye, fwd) = (glam::DVec3::from_array(cam.eye), glam::DVec3::from_array(cam.forward()));
+                println!("  Spring of {rate} L/s: {:?}", w.spring_tool(eye, fwd, rate));
+                let s: f64 = flag_value(args, "spring-for").and_then(|s| s.parse().ok()).unwrap_or(10.0);
+                for _ in 0..(s * 60.0) as usize {
+                    w.step(FIXED_DT);
+                    w.settle_water_thread();
+                }
+            }
             if !w.particle_water.particles.is_empty() {
                 w.settle_particle_water();
             }
@@ -495,7 +519,12 @@ pub fn run(args: &[String]) -> ExitCode {
         let t_run = Instant::now();
         let fly_fwd = cam.forward();
         let fly_horiz_len = (fly_fwd[0] * fly_fwd[0] + fly_fwd[2] * fly_fwd[2]).sqrt().max(1e-6);
-        let fly_step = [fly_fwd[0] / fly_horiz_len * 0.20, 0.0, fly_fwd[2] / fly_horiz_len * 0.20];
+        let fly_m = fly_speed / 60.0;
+        let fly_step = [fly_fwd[0] / fly_horiz_len * fly_m, 0.0, fly_fwd[2] / fly_horiz_len * fly_m];
+        let mut in_flight = std::collections::VecDeque::new();
+        let (mut sharp_done, mut calm, mut coarse_sum) = (false, 0u32, 0usize);
+        let mut luma_before: Option<(f64, Vec<f64>)> = None;
+        let mut corner_before = None;
         let snap_step = (frames / 4).max(1);
         let mut snap_idx = 0usize;
 
@@ -516,6 +545,10 @@ pub fn run(args: &[String]) -> ExitCode {
             if fly && f > 0 {
                 cam.eye[0] += fly_step[0];
                 cam.eye[2] += fly_step[2];
+                // (the world's columns follow the eye, as the app's)
+                if let Some(ref mut w) = world {
+                    w.focus = glam::DVec3::from_array(cam.eye);
+                }
             }
             // (the world's time this frame: the dig or blast, its step, what is handed to the renderer)
             let t_world = Instant::now();
@@ -558,7 +591,7 @@ pub fn run(args: &[String]) -> ExitCode {
             if let Some(ref mut w) = world {
                 w.step(FIXED_DT);
                 sync_water(&ctx, &mut renderer, w, &mut splashes, &cam, width as f64 / height as f64, false);
-                sync_scattered(&mut renderer, w, cam.eye, &mut scattered_synced);
+                sync_scattered(&mut renderer, w, &mut scattered_synced);
                 sync_regional(&mut renderer, w);
                 let edits = w.take_terrain_edits();
                 if !edits.is_empty() {
@@ -575,8 +608,22 @@ pub fn run(args: &[String]) -> ExitCode {
             let t_frame = Instant::now();
             let frame_time = world.as_ref().map_or(clock_s as f32 + f as f32 * 0.016, |w| w.time_s as f32);
             let rendered = renderer.render_frame(&ctx, &cam, &target.view, width, height, frame_time);
-            if !unbounded {
+            if latency > 0 {
+                in_flight.push_back(ctx.queue.submit(std::iter::empty()));
+                if in_flight.len() > latency {
+                    let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: in_flight.pop_front(), timeout: None });
+                }
+            } else if !unbounded {
                 let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            }
+            if sharp && !sharp_done {
+                let n = renderer.tree_lod.asked_coarse;
+                coarse_sum += n;
+                calm = if n <= 12 { calm + 1 } else { 0 };
+                if calm >= 8 && f >= 20 {
+                    println!("  sharp after {} frames, {:.2} s ({:.0} leaves too coarse a frame on average)", f - 7, t_run.elapsed().as_secs_f64(), coarse_sum as f64 / (f + 1) as f64);
+                    sharp_done = true;
+                }
             }
             match rendered {
                 Ok(stats) => {
@@ -622,7 +669,7 @@ pub fn run(args: &[String]) -> ExitCode {
                             "  budget f{:>5} | GPU {:>6.2} ms | resolution {:>3.0}% ({}x{}) | LOD scale {:.2} | reach {:>4.1} m | nodes {:>7} | atlas {} bricks, {} layers P {:.2}",
                             f + 1,
                             stats.timings.total_gpu_ms,
-                            stats.budget_resolution * 100.0,
+                            stats.resolution_share() * 100.0,
                             stats.trace_width,
                             stats.trace_height,
                             stats.detail_scale,
@@ -655,6 +702,23 @@ pub fn run(args: &[String]) -> ExitCode {
                             stats.atlas_pressure
                         );
                         gen_since = 0;
+                    }
+                    if let Some(ratio) = luma {
+                        let corner = renderer.tree_lod.terrain.as_ref().and_then(|t| t.corner);
+                        if corner != corner_before {
+                            println!("  luma f{f:>5}: root window at {corner:?}");
+                            corner_before = corner;
+                        }
+                        if let Ok(rgba) = target.read_rgba8(&ctx) {
+                            let (mean, tiles) = tile_lumas(&rgba, width as usize, height as usize);
+                            if let Some((m0, t0)) = &luma_before {
+                                let darker = tiles.iter().zip(t0).filter(|(a, b)| **a < **b * ratio).count();
+                                if mean < m0 * ratio || darker * 8 > tiles.len() {
+                                    println!("  luma f{f:>5}: mean {m0:.2} -> {mean:.2}, {darker} of {} tiles darker", tiles.len());
+                                }
+                            }
+                            luma_before = Some((mean, tiles));
+                        }
                     }
                     if snaps.contains(&f) {
                         let snap_path = out_dir.join(format!("{scene_id}{suffix}_f{f}.png"));
@@ -727,6 +791,19 @@ pub fn run(args: &[String]) -> ExitCode {
                 renderer.tree_lod.snow_depth(),
                 renderer.tree_lod.snow_queue_len()
             );
+        }
+        if census {
+            let reach = renderer.reach_now();
+            let rows = renderer.tree_lod.census(cam.eye, cam.forward(), 0.75, reach + 2.0);
+            println!("  Terrain rows by level (within the fine reach + 2 m, before the eye, out of view):");
+            for (k, r) in rows.iter().enumerate() {
+                println!("    {:>6} cm: {:>7} {:>7} {:>7}", 1u32 << k, r[0], r[1], r[2]);
+            }
+            let sum = |i: usize| rows.iter().map(|r| r[i]).sum::<usize>();
+            println!("    total    : {:>7} {:>7} {:>7} of {} rows", sum(0), sum(1), sum(2), renderer.atlas.used_rows());
+        }
+        if sharp && !sharp_done {
+            println!("  sharp: not within {frames} frames ({} leaves too coarse now, {:.0} a frame on average)", renderer.tree_lod.asked_coarse, coarse_sum as f64 / frames as f64);
         }
         let drained_timings = renderer.drain_timings(&ctx);
         let wall_ms = t_run.elapsed().as_secs_f64() * 1000.0 / (frames as f64);
@@ -826,6 +903,22 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
+/// The image's mean luminance and that of its 32 × 18 tiles (0 to 255).
+fn tile_lumas(rgba: &[u8], w: usize, h: usize) -> (f64, Vec<f64>) {
+    let (nx, ny) = (32usize, 18usize);
+    let (mut sum, mut n) = (vec![0.0f64; nx * ny], vec![0u32; nx * ny]);
+    for y in (0..h).step_by(2) {
+        for x in (0..w).step_by(2) {
+            let p = &rgba[4 * (y * w + x)..];
+            let t = y * ny / h * nx + x * nx / w;
+            sum[t] += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+            n[t] += 1;
+        }
+    }
+    let mean = sum.iter().sum::<f64>() / n.iter().sum::<u32>().max(1) as f64;
+    (mean, sum.iter().zip(&n).map(|(s, n)| s / (*n).max(1) as f64).collect())
+}
+
 /// The regional objects' bricks edited in the world drawn as they are (`take_regional_edits`): their trees reduced again over them,
 /// never rebuilt from the world's volume (which holds what was generated).
 pub fn sync_regional(renderer: &mut VoxelRenderer, world: &mut VoxelWorld) {
@@ -839,7 +932,7 @@ pub fn sync_regional(renderer: &mut VoxelRenderer, world: &mut VoxelWorld) {
 /// The world's scattered objects that changed and the pieces cut off anything, as the app draws them (`sync_world_to_renderer`): at
 /// its first change a scattered object is taken out of the terrain's tree (`TreeLod.unstamp`) and drawn as an object; its bricks made
 /// again a few milliseconds a frame. The scene's own objects are left to the renderer's copy, as before.
-pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, eye: [f64; 3], synced: &mut rustc_hash::FxHashMap<tp_physics::ObjectId, u64>) {
+pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, synced: &mut rustc_hash::FxHashMap<tp_physics::ObjectId, u64>) {
     for (oid, obj) in &world.objects {
         let Some(s) = obj.scatter else {
             // (a piece cut off: a stump left standing, a part that falls)
@@ -857,26 +950,20 @@ pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, eye: [f6
         if s.intact(obj) {
             continue;
         }
-        if !renderer.tree_lod.unstamped(&obj.name) {
-            let ((p, q), d) = (s.stamped_at, obj.volume.dims);
-            let o = tp_render::unstamp::ScatteredObject {
-                id: &obj.name,
-                rule: s.rule,
-                seed: s.seed,
-                column: s.column,
-                position: p.to_array(),
-                rotation: [q.x, q.y, q.z, q.w],
-                dims: [d.x, d.y, d.z],
-            };
-            renderer.tree_lod.unstamp(&o, Some(eye));
-        }
-        let (pos, rot) = (obj.position.to_array(), [obj.rotation.x, obj.rotation.y, obj.rotation.z, obj.rotation.w]);
-        if synced.get(&oid) != Some(&obj.revision) {
-            renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
-            synced.insert(oid, obj.revision);
-        } else if !matches!(obj.mode, tp_world::Mode::Static) {
-            renderer.sync_object_pose(&obj.name, pos, rot);
-        }
+        let ((p, q), d) = (s.stamped_at, obj.volume.dims);
+        let o = tp_render::Stamped {
+            id: obj.name.clone(),
+            rule: s.rule,
+            seed: s.seed,
+            column: s.column,
+            position: p.to_array(),
+            rotation: [q.x, q.y, q.z, q.w],
+            dims: [d.x, d.y, d.z],
+        };
+        let r = obj.rotation;
+        let moving = !matches!(obj.mode, tp_world::Mode::Static);
+        renderer.draw_scattered(&o, &obj.volume, obj.position.to_array(), [r.x, r.y, r.z, r.w], synced.get(&oid) != Some(&obj.revision), moving);
+        synced.insert(oid, obj.revision);
     }
     if renderer.tree_lod.unstamps_waiting() > 0 {
         let terrain = &world.terrain;

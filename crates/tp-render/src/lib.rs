@@ -13,6 +13,7 @@ pub mod clouds;
 pub mod context;
 pub mod effects;
 pub mod error;
+pub mod far_view;
 pub mod hot_reload;
 pub mod lighting;
 pub mod objects;
@@ -31,6 +32,7 @@ pub mod terrain_edits;
 pub mod terrain_gen;
 pub mod timer;
 pub mod tree_lod;
+pub(crate) mod crowns;
 pub mod unstamp;
 pub mod water;
 pub mod water_pbf;
@@ -45,7 +47,7 @@ pub use context::{GpuCapabilities, GpuContext, OffscreenTarget};
 pub use error::RenderError;
 pub use hot_reload::{HotReloader, ReloadEvent};
 pub use lighting::{LightingSystem, SkyState, sky_at};
-pub use objects::{MAX_OBJECTS, ObjectTreeEntry, SceneObjectsGpu, ScenePointLight, TREE_ID};
+pub use objects::{MAX_OBJECTS, ObjectTreeEntry, SceneObjectsGpu, ScenePointLight, Stamped, TREE_ID};
 pub use params::{
     GPU_PARAMS_HEAD_BYTES, GPU_PARAMS_SIZE, GpuParams, LAYER_HEAD, LAYER_STRIDE, LAYER_TOTAL,
     LAYER_WORDS, MIX_WORDS, PALETTE_ENTRIES, PALETTE_LOOKS, PackedLayers, pack_blend_groups,

@@ -5,10 +5,13 @@
 
 use tp_scene::LoadedScene;
 
+use crate::water_world::surface_at;
 use crate::world::VoxelWorld;
 
 /// The water's depth over a bed (m).
 const DEPTH: f64 = 0.5;
+/// The water's columns a river is held through beside a dig: one in three each way.
+const HELD: i32 = 3;
 
 /// Standing rivers: a segment each, in world metres.
 #[derive(Debug, Clone, Default)]
@@ -89,6 +92,42 @@ impl VoxelWorld {
     pub fn stand_rivers(&mut self, loaded: &LoadedScene) -> usize {
         self.water_input.standing = StandingRivers::of(loaded, self.terrain.origin);
         self.water_input.standing.as_ref().map_or(0, |r| r.segs.len())
+    }
+
+    /// The level of `rivers` over world `(x, z)`; none where the relief lies 2 m or more under it: a hollow their line crosses, not their
+    /// bed (nothing drawn there either, `water.wgsl:fs_river`).
+    fn river_level(&self, rivers: &StandingRivers, x: f64, z: f64) -> Option<f64> {
+        let l = rivers.level_at(x, z)?;
+        self.terrain.job_ro.as_ref()?.height_at_world(x, z).is_some_and(|h| l - h < 2.0).then_some(l)
+    }
+
+    /// The level of the river standing over world `(x, z)`, over the ground as it is now.
+    pub(crate) fn standing_level(&self, x: f64, z: f64) -> Option<f64> {
+        let l = self.river_level(self.water_input.standing.as_ref()?, x, z)?;
+        surface_at(&self.terrain, x, z).is_none_or(|s| s < l).then_some(l)
+    }
+
+    /// What was dug beside the standing rivers since the last step opened on them: their columns there kept at their level without end (a
+    /// river's water comes from upstream), so it fills the pit and runs out through a bank cut open.
+    pub(crate) fn open_rivers(&mut self) {
+        let Some(rivers) = self.water_input.standing.as_ref().filter(|_| !self.water_input.edits.is_empty()) else { return };
+        let (o, cell) = (self.water.origin, self.water.config.cell);
+        let mut held = Vec::new();
+        for &(p, r) in &self.water_input.edits {
+            let (x0, z0) = self.water.world_to_col(p.x - r, p.z - r);
+            let (x1, z1) = self.water.world_to_col(p.x + r, p.z + r);
+            for z in (z0..=z1).filter(|z| z.rem_euclid(HELD) == 0) {
+                for x in (x0..=x1).filter(|x| x.rem_euclid(HELD) == 0) {
+                    let (wx, wz) = (o.x + (x as f64 + 0.5) * cell, o.z + (z as f64 + 0.5) * cell);
+                    if let Some(l) = self.river_level(rivers, wx, wz).filter(|&l| surface_at(&self.terrain, wx, wz).is_some_and(|s| s < l)) {
+                        held.push((x, z, (l - o.y) / cell));
+                    }
+                }
+            }
+        }
+        if !held.is_empty() {
+            self.water_command(tp_physics::WaterCommand::Hold(held));
+        }
     }
 
     /// The rivers that stand ([`Self::stand_rivers`]).

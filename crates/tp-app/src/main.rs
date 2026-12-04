@@ -204,6 +204,8 @@ impl ActiveApp {
         renderer.options.post.reconstruct_scale = 1.0;
         renderer.options.detail_scale = 0.75;
         renderer.options.detail_reach_m = 10.0;
+        // (the trees up close in branches and fronds, Yohan's wish: the F3 panel's "Fine Crowns" goes back to the oracle's)
+        renderer.options.near_crowns = true;
 
         let source = FsAssetSource::new(&cfg.scenes_dir);
         let available_scenes = list_scenes(&source)
@@ -373,26 +375,28 @@ impl ActiveApp {
         }
 
         // 2. Sync poses and dirty/new volumes (not an intact scattered object: the terrain's render tree stamps it).
-        let eye = self.camera.eye;
         for (oid, obj) in &self.world.objects {
             if let Some(s) = obj.scatter {
                 if s.intact(obj) {
                     continue;
                 }
-                // (its first change: taken out of the terrain's tree and drawn as an object, `TreeLod.unstamp`)
-                if !self.renderer.tree_lod.unstamped(&obj.name) {
-                    let ((p, q), d) = (s.stamped_at, obj.volume.dims);
-                    let o = tp_render::unstamp::ScatteredObject {
-                        id: &obj.name,
-                        rule: s.rule,
-                        seed: s.seed,
-                        column: s.column,
-                        position: p.to_array(),
-                        rotation: [q.x, q.y, q.z, q.w],
-                        dims: [d.x, d.y, d.z],
-                    };
-                    self.renderer.tree_lod.unstamp(&o, Some(eye));
-                }
+                // (from its first change on drawn as an object, out of the terrain's tree: `VoxelRenderer::draw_scattered`)
+                let ((p, q), d) = (s.stamped_at, obj.volume.dims);
+                let o = tp_render::Stamped {
+                    id: obj.name.clone(),
+                    rule: s.rule,
+                    seed: s.seed,
+                    column: s.column,
+                    position: p.to_array(),
+                    rotation: [q.x, q.y, q.z, q.w],
+                    dims: [d.x, d.y, d.z],
+                };
+                let changed = self.synced_revisions.get(&oid).is_none_or(|(_, rev)| *rev != obj.revision);
+                let r = obj.rotation;
+                let moving = !matches!(obj.mode, tp_world::Mode::Static);
+                self.renderer.draw_scattered(&o, &obj.volume, obj.position.to_array(), [r.x, r.y, r.z, r.w], changed, moving);
+                self.synced_revisions.insert(oid, (obj.name.clone(), obj.revision));
+                continue;
             }
             let pos = obj.position.to_array();
             let rot = [
@@ -447,7 +451,7 @@ impl ActiveApp {
         let fwd = DVec3::from_array(self.camera.forward());
         match self.active_tool {
             SandboxTool::Inspect => {
-                if let Some(hit) = self.world.raycast(eye, fwd, 120.0) {
+                if let Some(hit) = self.world.reach(eye, fwd, 120.0) {
                     self.set_toast(format!(
                         "Hit {:?} at {:.2} m (mat {})",
                         hit.target, hit.distance_m, hit.material
@@ -455,7 +459,7 @@ impl ActiveApp {
                 }
             }
             SandboxTool::Dig => {
-                if let Some(hit) = self.world.raycast(eye, fwd, 80.0) {
+                if let Some(hit) = self.world.reach(eye, fwd, 80.0) {
                     if let CommandOutcome::Modify(rep) = self.world.apply_command(Command::Dig {
                         center: hit.point,
                         radius_m: 0.28,
@@ -466,7 +470,7 @@ impl ActiveApp {
                 }
             }
             SandboxTool::Explode => {
-                if let Some(hit) = self.world.raycast(eye, fwd, 120.0) {
+                if let Some(hit) = self.world.reach(eye, fwd, 120.0) {
                     self.blast_seed = self.blast_seed.wrapping_add(1);
                     // (its shock wave through the image and the camera shaken, as the oracle's app: `app.ts`, tool `explode`; its
                     // force on the oracle's scale of 100)
@@ -500,7 +504,7 @@ impl ActiveApp {
                 self.spawn_bullet();
             }
             SandboxTool::Ignite => {
-                if let Some(hit) = self.world.raycast(eye, fwd, 80.0) {
+                if let Some(hit) = self.world.reach(eye, fwd, 80.0) {
                     self.world.apply_command(Command::Ignite {
                         center: hit.point,
                         radius_m: 0.5,
@@ -509,7 +513,7 @@ impl ActiveApp {
                 }
             }
             SandboxTool::Water => {
-                if let Some(hit) = self.world.raycast(eye, fwd, 80.0) {
+                if let Some(hit) = self.world.reach(eye, fwd, 80.0) {
                     self.world.apply_command(Command::WaterPour {
                         wx: hit.point.x,
                         wz: hit.point.z,
@@ -886,6 +890,10 @@ impl ActiveApp {
         } else if actions.reload_scene {
             let id = self.current_scene.clone();
             self.switch_scene(&id);
+        } else if actions.reload_in_place {
+            let (id, seen_from) = (self.current_scene.clone(), self.camera);
+            self.switch_scene(&id);
+            self.camera = seen_from;
         }
         if actions.reset_camera {
             self.camera = self.default_camera;

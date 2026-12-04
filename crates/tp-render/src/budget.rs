@@ -4,8 +4,13 @@
 //! The oracle lowers the rays' share of the canvas (`resolutionScale`, by 5 % down to `minScale`), then its presentation
 //! (`degraded`, two levels). Here the steps past the least resolution are the terrain tree's detail: its LOD scale toward the
 //! coarsest allowed and its fine reach toward the least allowed (what the player sets as the best, in `RenderOptions`, is never
-//! changed: the frame uses `effective_*`). The budget is set as frame rates: the frames aimed at (`comfort_fps`, the oracle's
-//! game: 14 ms, ~70 a second) and the least wanted (`target_fps`): under it the steps come three times as often.
+//! changed: the frame uses `resolution` and `effective_*`). The budget is set as frame rates: the frames aimed at (`comfort_fps`, the
+//! oracle's game: 14 ms, ~70 a second) and the least wanted (`target_fps`): under it the steps come three times as often.
+//!
+//! A frame the CPU holds is followed too (not the oracle's): where the GPU is within its budget and the frames still come under the
+//! least rate, the tree's detail is lightened a step, and the step taken back when the tree's own CPU time did not fall with it
+//! (the world's step or another program: a coarser tree would not help). The time between frames alone, tried in Session 14, drove
+//! the detail to its coarsest for nothing. The resolution follows the GPU alone: the CPU's time does not depend on it.
 
 /// The frame budget's settings (`RenderOptions::budget`).
 #[derive(Debug, Clone, PartialEq)]
@@ -54,68 +59,140 @@ impl FrameBudget {
 
 /// Steps of the tree's detail between the player's and the coarsest allowed.
 pub const DETAIL_STEPS: u32 = 8;
+/// A step of the resolution, on a side (the oracle's 5 %).
+const RESOLUTION_STEP: f32 = 0.05;
+/// The tree's share of the least frame rate's time under which lightening it is not tried.
+const TREE_SHARE: f64 = 0.2;
+/// What the tree's time must fall to for a step taken for the CPU to be kept.
+const CPU_GAIN: f64 = 0.95;
+/// Measures without a step for the CPU after one that did not help, and before the detail comes back after one that did.
+const CPU_HOLD: u32 = 20;
+
+/// What a frame took (ms; NaN or 0: unknown).
+#[derive(Debug, Clone, Copy)]
+pub struct FrameLoad {
+    /// Its GPU time (without timestamp queries, the time between frames).
+    pub gpu_ms: f64,
+    /// The time since the frame before.
+    pub frame_ms: f64,
+    /// The CPU time of the terrain's and the objects' trees: what their detail changes.
+    pub tree_ms: f64,
+}
+
+impl FrameLoad {
+    /// Only the GPU's time known.
+    pub fn gpu(gpu_ms: f64) -> Self {
+        Self { gpu_ms, frame_ms: f64::NAN, tree_ms: f64::NAN }
+    }
+}
+
+/// An average over the frames since the last step.
+#[derive(Debug, Clone, Copy, Default)]
+struct Mean(f64, u32);
+
+impl Mean {
+    fn add(&mut self, ms: f64) {
+        if ms.is_finite() && ms > 0.0 {
+            self.0 += ms;
+            self.1 += 1;
+        }
+    }
+
+    fn get(&self) -> f64 {
+        if self.1 > 0 { self.0 / self.1 as f64 } else { f64::NAN }
+    }
+}
 
 /// The budget's state (the oracle's `resolutionScale`, `degraded`, `budgetAt`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BudgetState {
-    /// The share of the resolution on a side (1: as set).
-    pub resolution: f32,
+    /// The resolution lowered by that many steps of 5 % under the player's.
+    pub resolution_steps: u32,
     /// The tree's detail lightened by that many steps (0..=`DETAIL_STEPS`).
     pub detail_steps: u32,
     /// The frame of the last measure.
     at: Option<u32>,
-    /// The GPU time measured lately (ms, an average over the frames since the last step).
-    sum_ms: f64,
-    count: u32,
-}
-
-impl Default for BudgetState {
-    fn default() -> Self {
-        Self { resolution: 1.0, detail_steps: 0, at: None, sum_ms: 0.0, count: 0 }
-    }
+    gpu: Mean,
+    frame: Mean,
+    tree: Mean,
+    /// The tree's time before a step taken for the CPU, until the next measure judges it.
+    cpu_try: Option<f64>,
+    /// Measures left before another such step, or before the detail comes back.
+    hold: u32,
 }
 
 impl BudgetState {
-    /// A frame's GPU time (ms; NaN or 0 when unknown: nothing learnt) at frame `frame`; the steps taken as the oracle's
-    /// `budget()`: over the budget, the resolution 5 % lower down to its least, then the detail a step coarser; under 70 % of it,
-    /// the detail a step back, then the resolution 5 % higher.
-    pub fn frame(&mut self, b: &FrameBudget, frame: u32, gpu_ms: f64, resolution_adapts: bool) {
+    /// A frame's times at frame `frame`; the steps taken as the oracle's `budget()`: over the budget, the resolution 5 % lower down to
+    /// its least, then the detail a step coarser; under 70 % of it, the detail a step back, then the resolution 5 % higher, never over
+    /// `best`, the player's. `resolution_adapts`: the image is rebuilt at the window's size (the TAA), else only the detail follows.
+    pub fn frame(&mut self, b: &FrameBudget, frame: u32, load: FrameLoad, best: f32, resolution_adapts: bool) {
         if !b.enabled {
             *self = Self::default();
             return;
         }
-        if gpu_ms.is_finite() && gpu_ms > 0.0 {
-            self.sum_ms += gpu_ms;
-            self.count += 1;
-        }
+        self.gpu.add(load.gpu_ms);
+        self.frame.add(load.frame_ms);
+        self.tree.add(load.tree_ms);
         let at = *self.at.get_or_insert(frame);
-        let ms = if self.count > 0 { self.sum_ms / self.count as f64 } else { f64::NAN };
+        let (gpu, between, tree) = (self.gpu.get(), self.frame.get(), self.tree.get());
+        let least_ms = 1000.0 / b.target_fps.max(1.0) as f64;
         // (under the least frame rate wanted: three times as often)
-        let every = if ms > 1000.0 / b.target_fps.max(1.0) as f64 { 10 } else { 30 };
-        if frame.wrapping_sub(at) < every || !ms.is_finite() {
+        let every = if gpu > least_ms { 10 } else { 30 };
+        if frame.wrapping_sub(at) < every || !gpu.is_finite() {
             return;
         }
         self.at = Some(frame);
-        self.sum_ms = 0.0;
-        self.count = 0;
+        (self.gpu, self.frame, self.tree) = Default::default();
+        self.hold = self.hold.saturating_sub(1);
+        if !resolution_adapts {
+            self.resolution_steps = 0;
+        }
         let budget = b.budget_ms();
-        let least = b.min_resolution.clamp(0.25, 1.0);
-        if ms > budget {
-            if resolution_adapts && self.resolution > least + 1e-4 {
-                self.resolution = ((self.resolution - 0.05) * 100.0).round().max(least * 100.0) / 100.0;
+        // (the GPU within its budget and the frames under the least rate: the CPU holds them)
+        let cpu_over = between > least_ms * 1.05 && gpu <= budget;
+        if let Some(before) = self.cpu_try.take() {
+            if cpu_over && tree.is_finite() && tree > before * CPU_GAIN {
+                self.detail_steps = self.detail_steps.saturating_sub(1);
+                self.hold = CPU_HOLD;
+                return;
+            }
+        }
+        if gpu > budget {
+            if resolution_adapts && self.resolution(b, best) > Self::least(b, best) + 1e-4 {
+                self.resolution_steps += 1;
             } else if self.detail_steps < DETAIL_STEPS {
                 self.detail_steps += 1;
             }
-        } else if ms < budget * 0.7 {
+        } else if cpu_over {
+            if self.hold == 0 && tree >= least_ms * TREE_SHARE && self.detail_steps < DETAIL_STEPS {
+                self.cpu_try = Some(tree);
+                self.detail_steps += 1;
+            }
+        } else if gpu < budget * 0.7 && self.hold == 0 {
             if self.detail_steps > 0 {
                 self.detail_steps -= 1;
-            } else if self.resolution < 1.0 {
-                self.resolution = ((self.resolution + 0.05) * 100.0).round().min(100.0) / 100.0;
+                // (a step taken for the CPU comes back slowly: the frames may need it again at once)
+                if tree >= least_ms * TREE_SHARE {
+                    self.hold = CPU_HOLD;
+                }
+            } else {
+                self.resolution_steps = self.resolution_steps.saturating_sub(1);
             }
         }
-        if !resolution_adapts {
-            self.resolution = 1.0;
+    }
+
+    /// The least share of the resolution, never over the player's.
+    fn least(b: &FrameBudget, best: f32) -> f32 {
+        b.min_resolution.clamp(0.25, 1.0).min(best)
+    }
+
+    /// The share of the window's resolution traced, on a side: the player's (`best`), lowered by the steps down to the least.
+    pub fn resolution(&self, b: &FrameBudget, best: f32) -> f32 {
+        if !b.enabled {
+            return best;
         }
+        let r = ((best - self.resolution_steps as f32 * RESOLUTION_STEP) * 100.0).round() / 100.0;
+        r.max(Self::least(b, best))
     }
 
     /// The share of the tree's detail lightened (0: the player's, 1: the coarsest allowed).
@@ -146,42 +223,89 @@ impl BudgetState {
 mod tests {
     use super::*;
 
+    /// `n` frames of the same load.
+    fn run(s: &mut BudgetState, b: &FrameBudget, f: &mut u32, n: u32, load: FrameLoad, best: f32) {
+        for _ in 0..n {
+            s.frame(b, *f, load, best, true);
+            *f += 1;
+        }
+    }
+
     #[test]
     fn the_budget_lowers_the_resolution_then_the_detail_and_raises_them_back() {
         let b = FrameBudget::app();
         let mut s = BudgetState::default();
         let mut f = 0u32;
         // (slow frames: 20 ms, under 60 a second, a step every 10 frames)
-        for _ in 0..400 {
-            s.frame(&b, f, 20.0, true);
-            f += 1;
-        }
-        assert!((s.resolution - 0.667).abs() < 1e-4, "{}", s.resolution);
+        run(&mut s, &b, &mut f, 400, FrameLoad::gpu(20.0), 1.0);
+        assert!((s.resolution(&b, 1.0) - 0.667).abs() < 1e-4, "{}", s.resolution(&b, 1.0));
         assert_eq!(s.detail_steps, DETAIL_STEPS);
         assert!((s.effective_detail_scale(&b, 0.5) - 1.0).abs() < 1e-9);
         assert!((s.effective_reach_m(&b, 12.0) - 3.0).abs() < 1e-9);
         // (fast frames: 8 ms, under 70 % of 14.3; the detail first, then the resolution)
-        for _ in 0..30 * (DETAIL_STEPS + 2) {
-            s.frame(&b, f, 8.0, true);
-            f += 1;
-        }
+        run(&mut s, &b, &mut f, 30 * (DETAIL_STEPS + 2), FrameLoad::gpu(8.0), 1.0);
         assert_eq!(s.detail_steps, 0);
-        assert!(s.resolution > 0.667 && s.resolution < 1.0, "{}", s.resolution);
-        for _ in 0..30 * 10 {
-            s.frame(&b, f, 8.0, true);
-            f += 1;
-        }
-        assert_eq!(s.resolution, 1.0);
+        let r = s.resolution(&b, 1.0);
+        assert!(r > 0.667 && r < 1.0, "{r}");
+        run(&mut s, &b, &mut f, 30 * 10, FrameLoad::gpu(8.0), 1.0);
+        assert_eq!(s.resolution(&b, 1.0), 1.0);
         assert_eq!(s.effective_detail_scale(&b, 0.5), 0.5);
         // (within the band: nothing moves)
         let before = s.clone();
-        for _ in 0..300 {
-            s.frame(&b, f, 12.0, true);
+        run(&mut s, &b, &mut f, 300, FrameLoad::gpu(12.0), 1.0);
+        assert_eq!((s.resolution_steps, s.detail_steps), (before.resolution_steps, before.detail_steps));
+        // (off: as set)
+        s.frame(&FrameBudget::default(), f, FrameLoad::gpu(30.0), 0.8, true);
+        assert_eq!((s.resolution(&FrameBudget::default(), 0.8), s.detail_steps), (0.8, 0));
+    }
+
+    #[test]
+    fn the_resolution_stays_between_the_least_and_the_best_set() {
+        let b = FrameBudget::app();
+        let mut s = BudgetState::default();
+        let mut f = 0u32;
+        // (80 % at best: the first step is under it, the last is the least, 66.7 %: it was 80 % x 66.7 % = 53 %)
+        assert_eq!(s.resolution(&b, 0.8), 0.8);
+        run(&mut s, &b, &mut f, 11, FrameLoad::gpu(20.0), 0.8);
+        assert_eq!(s.resolution(&b, 0.8), 0.75);
+        run(&mut s, &b, &mut f, 400, FrameLoad::gpu(20.0), 0.8);
+        assert!((s.resolution(&b, 0.8) - 0.667).abs() < 1e-4);
+        run(&mut s, &b, &mut f, 3000, FrameLoad::gpu(6.0), 0.8);
+        assert_eq!(s.resolution(&b, 0.8), 0.8);
+        // (a best under the least: the best)
+        assert_eq!(s.resolution(&b, 0.5), 0.5);
+        run(&mut s, &b, &mut f, 400, FrameLoad::gpu(20.0), 0.5);
+        assert_eq!(s.resolution(&b, 0.5), 0.5);
+    }
+
+    #[test]
+    fn frames_the_cpu_holds_lighten_the_tree_only_where_it_helps() {
+        let b = FrameBudget::app();
+        let mut f = 0u32;
+        // (the tree takes 4 to 12 ms by its detail: 30 ms between frames until it is light enough)
+        let mut s = BudgetState::default();
+        for _ in 0..2000 {
+            let tree = 12.0 - s.detail_steps as f64;
+            s.frame(&b, f, FrameLoad { gpu_ms: 10.0, frame_ms: 9.0 + tree, tree_ms: tree }, 1.0, true);
             f += 1;
         }
-        assert_eq!((s.resolution, s.detail_steps), (before.resolution, before.detail_steps));
-        // (off: as set)
-        s.frame(&FrameBudget::default(), f, 30.0, true);
-        assert_eq!((s.resolution, s.detail_steps), (1.0, 0));
+        assert!(s.detail_steps >= 3, "{}", s.detail_steps);
+        assert_eq!(s.resolution(&b, 1.0), 1.0, "the CPU's time does not depend on the resolution");
+        // (the tree's time the same whatever its detail, the world's step the cause: the steps tried are taken back)
+        let mut s = BudgetState::default();
+        let mut most = 0;
+        for _ in 0..2000 {
+            s.frame(&b, f, FrameLoad { gpu_ms: 10.0, frame_ms: 35.0, tree_ms: 6.0 }, 1.0, true);
+            f += 1;
+            most = most.max(s.detail_steps);
+        }
+        assert!(most <= 1, "{most}");
+        // (a tree that takes nothing: not even tried)
+        let mut s = BudgetState::default();
+        for _ in 0..600 {
+            s.frame(&b, f, FrameLoad { gpu_ms: 10.0, frame_ms: 35.0, tree_ms: 1.0 }, 1.0, true);
+            f += 1;
+            assert_eq!(s.detail_steps, 0);
+        }
     }
 }

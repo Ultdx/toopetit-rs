@@ -133,14 +133,14 @@ blades, lightning, the wakes and hulls, outlines and painting)
   (`TreeLod.unstamp`, on the CPU); ~~the bush of `e-thicket-01`~~ (the lattice hash, fixed in Suite 2: every tree's crown).
   ~~A cut one split into what stands and what falls~~ and ~~felling~~ **since Session 13, Suite 3** (`cut_resting.rs`, the oracle's
   cut to the cell and its tip to the bit; a felled tree's boxes and damping). Left: the blade's way (`fallWay`: the port has no axe),
-  sand and soil parts as grains and clods, decor's rules, the oracle's wait for the object's own tree before taking it out
-  (`unstampWhole`), a heavy object's wait for its boxes (built in the pass, `releaseSoon`).
+  sand and soil parts as grains and clods, decor's rules, ~~the oracle's wait for the object's own tree before taking it out
+  (`unstampWhole`)~~ (**Session 35**), a heavy object's wait for its boxes (built in the pass, `releaseSoon`).
 - ~~**Regional objects built whole at load**~~ (`big-city` ~95 s, `test-castle` 25.8 s): **generated where they are read since
   Session 20** (the world's bricks around the bodies, the commands' boxes and the focus; the renderer's nodes asked of sampler
   threads; their edits the truth; golden `dump_regional.mjs`: the oracle's nodes, bricks and volume operations). `big-city` loads in
   3 to 7 s, `test-castle` in ~4 s. Left:
   ~~their fracture read by workers~~ (**Session 30**: on all threads, golden `dump_regional_fracture.mjs`; its queue and its job over
-  ticks with the physics port's B7), ~~bounded island searches~~ (**Session 30**, `dump_regional_islands.mjs`), a regional building's
+  ticks since the physics port's B7), ~~bounded island searches~~ (**Session 30**, `dump_regional_islands.mjs`), a regional building's
   lattice solved (~~read from its design and calibrated~~ **Session 30**, `dump_regional_lattice.mjs`; its solve over ticks with the
   physics port's B8), ~~persistence by 64³ block~~ (**Session 30**, a memory store; a disk store with the port's saves), ~~player
   constructions~~ (**Session 30**), ~~the renderer's regional trees giving back what they sampled~~, ~~an edited node's design sampled on
@@ -2974,12 +2974,23 @@ from 3 m; the largest a slab of grass of 48 × 16 × 64 cm, flat on brick border
 - **Cause, not the atlas:** a scattered object that a blast changes is taken out of the terrain's tree, the bricks under it made again
   (`pump_unstamps`). The blast's crater still waited in the queue of edits, the store alone was read: the generator's relief, without the
   crater, took its place in the queue, for good. The oracle's generator carves its craters itself; the port's does not.
-- **Fixed:** the edit still waiting is read first. **0 voxels** in both sequences. Where the column has left, an object's cell already open
+- **Fixed:** the edit still waiting is read first (`pump_unstamps` written anew since by Session 35: an object waits for the edits under it). **0 voxels** in both sequences. Where the column has left, an object's cell already open
   stays open.
 - **Why the earlier tests missed it:** they compared what the world sends with its columns, without the scattered objects' bricks.
+- **Found on the way, fixed: plants beside a crater cut flat at a brick's border**, their tops in the air, the ground whole under them. An
+  edited brick is the column's, which never held the scattered objects stamped in the tree. They now keep their matter in the brick's air
+  (`keep_stamped`; **departs from the oracle**, whose edited bricks lose it). 16 blasts: 88 such pieces before, **none** after; a 10 cm hole at
+  the foot of 24 plants lost 17 941 of their 19 108 cells there, **0** now (`edited_plants.rs`). Not timed on an idle machine (20 and 39 µs a
+  brick without, 30 and 79 with, other builds running); the edits have 4 ms a frame as before.
+- **The atlas was not full in Yohan's play**: 357 587 bricks of 393 216, about 35 000 rows free, a blast writes about 1 300 nodes.
+- **Checked on `next` with Session 35's code**, 16 blasts from 3 m and from 10 m: nothing hangs in the image but thrown grains and one piece of
+  135 cells of a blasted bush, which stands there in the world.
+- **A full atlas draws no wrong block either** (Session 34's `full_atlas_edits.rs`, 40 quick blasts in an atlas held to 65 536 rows, what a ray
+  meets against the stored edits): 0 voxels of 384 768 differ at 1 cm, the rest drawn at 2 to 4 cm, with Session 34's 4 096 rows kept for edits
+  and without them (256 kept, 259 left free). `terrain_edits.rs` needed no change for it.
 
 **Verification Gate** (on `next` `a9eae5a`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, `blast_drawn` **2 passed** (the
-same run without the fix counted the bricks above).
+same run without the fix counted the bricks above), `edited_plants` **1 passed** (it fails without its fix).
 
 ---
 
@@ -3085,6 +3096,15 @@ same cells, same mass; both halves of a resting object held).
 message, once one of the pieces has lost or gained matter. **An undo takes back only the cells its edit changed**, and leaves those changed
 since: it put back whole bricks, so the matter of a piece cut off since came twice (the oracle refuses such an undo; here what can come back
 does). A moving body's boxes and mass follow an undo. Tests `a_slice_undone_is_whole_again`, `an_undo_never_doubles_matter`.
+**A pile that fell through the floor** (the table of `lab`, with all on it, in 2 of 32 slices of its vase): once all is still, the rest watchdog
+puts its bodies to sleep by hand. Rapier keeps an island awake while it has lost a contact it has not looked at yet, and moves its bodies by
+their weight, without the contacts a sleeping body does not get. `PhysicsEngine::hold_dozing` puts back what it moved so, asleep again, or
+awake when something in the island is. Any pile could fall so, not only a sliced one. 60 runs: none falls; 40 slices followed for 20 s: all
+come to rest. Test `a_table_stays_up_once_all_on_it_rests` (fails without it).
+**Pieces cut off, two faults:** they shared names (`oak_piece`, `wall_isl_0`), and what is drawn is found by its name: of two such pieces one
+was solid and not drawn. Each piece has its own now (`piece_name`). And they were bodies without a limit: past the scene's `fragmentBudget`
+(16), one at rest is frozen for the new one, else it falls as rubble (`fragment_room`; the oracle recycles a fragment or drops the piece).
+Brick by brick pieces and the terrain's islands are always bodies, as there. Test `pieces_past_the_worlds_budget_are_rubble`.
 **Left:** a piece's boxes are 32 at most, coarser than its cut face on a slanted plane; small parts of a cut still become rubble laid as 1 cm
 cells.
 
@@ -3135,3 +3155,114 @@ suite runs on `next`). Gates under the bench lock, `main` f81dfe4 against this b
 - `load` (full): p50 1.95 / 1.29 / 1.28 / 1.34 ms, p99 11.7 / 3.3 / 3.4 / 3.5 ms, PASS on all four (the first `main` run on a busy machine).
 - `collapse`: p50 1.91 / 1.56 / 1.51 / 1.51 ms, PASS but for the first `main` run (busy machine, WARN).
 - `crash`: PASS on all four.
+
+### Session 34 (branch `night-1-flash-budget`) — 04/12/2026 : Yohan's Play Test, Items 1 (the Dark Flash) and 3
+
+**1. The shade that flashes darker while moving.** The light grids (`plan_light_grids`) started again from dark whenever the terrain's
+root window moved, every 82 m: crowns and the shade darker for the few frames the light took to spread. The oracle does the same
+(`planner.ts`: "none when the tree's window moved"), so this departs from it: a cell keeps its light, the grids' window now counted in absolute
+cells; the sun's bounce, whose grid was not, is too (`bounce.wgsl`, `sky_grid.wgsl` and the `gridBounce` line of 19 shaders).
+Measured by the bench (`tp-bench gpu --luma`, `test-forest`, 12 m/s, one run each): as the window moved, `main`'s mean luminance fell from
+134.45 to 129.42 in one frame (204 of 576 tiles darker), and with the fix no fall was reported there. A test renders the shade just before
+and after such a move (`the_shade_keeps_its_light_when_the_root_window_moves`); **not checked: that it fails without the fix**. In `test-river`
+the bench's flight ended inside a hillside, so it says nothing there.
+
+**3. "Adapt to frame rate" and the resolution shown.**
+- **What the F3 panel says:** the resolution, the LOD scale and the fine reach as drawn: the traced pixels over the window's, the reach as
+  the full atlas pulls it in ("of 16.0: the atlas is full"). It showed the budget's share alone, 100 % while the player's slider said 80 %.
+- **The resolution** now goes down by steps from the "best" set to the "least" set (80 % to 66.7 %: before, the two multiplied, 53 %).
+- **Frames the CPU holds** lighten the tree's detail where its own time is at least a fifth of the frame's; a step that does not lower that
+  time is taken back. (Session 14's rule on the time between frames alone was reverted: it drove the detail to its coarsest for nothing.)
+- The resolution follows the GPU's time only. Four unit tests. **Not run in `tp-app`'s window, nor its effect on the frame rate measured.**
+
+**Bench tools added:** `tp-bench gpu --luma=ratio`, `--speed`, `--latency=n` (frames paced as a window's), `--sharp`, `--census`.
+
+**Verification** (on `next` at the merge, branch tip): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `tp-render`'s
+budget, quality line, shade, tree and light-grid tests pass (8 passed, on `442dbd0`, before the merge of `next`).
+
+### Session 35 (branch `near-crowns`) — 04–05/12/2026 : The Trees of Yohan's Play Test (Items 2 and 7, the Fronds of Item 1)
+
+**A cut tree stays one tree, in its place (item 7).** Its place was not the cause: a stamped tree and the object it becomes hold the same
+voxels to within one, at the same yaw (test `stamped_pose.rs`, the renderer's regions and the world's columns compared too). What was seen:
+- **It stood twice.** Taking an oak of `test-forest` out of the terrain's tree made 11,000 to 15,000 bricks again on one thread (400 to 900 ms,
+  3 ms a frame: 2 to 5 s), kept as edits at every level for good (37,291 stored after one dig by the trees). Nine tenths of them end
+  empty: `unstamp.rs` now empties at once the nodes nothing else fills, and the GPU generator makes the others again
+  (`RenderTreeLod::submit_refresh`, their normals and coverage too); only a brick that holds an edit is made on the CPU. A node made again
+  in place does not "arrive": its parents, down from the root, faded in over it in blocks of metres.
+- **The frame froze.** The object's own tree was made in the frame that cut it, its normals above all: 1.4 s (a dig by the trees), 2.2 s (a
+  birch felled 2 m away), release build. It is now made on a thread and added 384 bricks a frame; the terrain's tree shows the object until its own
+  is whole for the eye (the oracle's `unstampWhole`), one that falls is drawn as soon as its tree is made. Test `a_cut_tree_is_drawn_once`:
+  a birch drawn as an object 3 frames after the cut, out of the terrain's tree 3 frames later, nothing missing in between.
+- **It lost its fronds** (`foliageObjects` not ported): they follow its object's pose, those whose wood or cluster is gone left out.
+- **A far tree could not be cut:** the world's ray meets the loaded columns alone, about 4 m around. `VoxelWorld::reach` (the tools of
+  `tp-app`) finds the first tree or ground beyond them by the generator, loads its columns, then casts again: ~20 ms a use. Test `far_tree.rs`.
+- Also: an object tree removed or built again whole gave neither its nodes nor its atlas rows back; a rule without `smooth` was stamped without
+  smooth normals (the oracle: only `smooth: false` is).
+
+**The forest's hitches (item 1, its trees).** The fronds' pass placed the missing scatter regions and tested each tree against its variant's
+volume, made in the frame if need be: it reads the regions held, one placed a frame at most, its anchors made on a thread
+(`instances_held`, `warm_anchors_detached`; test `foliage_held.rs`). Flying, gathering them took up to 6 ms in a frame (partly
+underground: not the worst case). **The world's step made a tree's volume where it met its variant first** (100 to 1,000 ms in an unoptimized
+build): the volumes are the scene's, made once for the renderer and the world, and with the columns' threads running the step waits for none
+(`scattered_ready`; test `scatter_aside.rs`: no step over 2 ms). To measure walking on `next`.
+
+**Near trees in branches and fronds alone (item 2), a wanted departure from the oracle**, which draws its fronds over its voxel crowns. On in
+`tp-app`, off elsewhere (`RenderOptions::near_crowns`); the F3 panel's "Fine Crowns" goes from one to the other, the scene loaded again in place:
+- the nodes of 1 and 2 cm hold a fronded tree's wood alone (`TerrainChunkJob::set_bare`, in place of its `fine` design if it has one:
+  `test-forest-core`'s shrunken cores too);
+- its crown's voxels are air to the view's rays up to 21 m, then in fewer and fewer of their blocks of 8 cm up to 25.5 m, where the fronds shrink,
+  whatever the level of detail drawn there (a screen-space dither left a dotted pattern); farther, the crown is whole;
+- every other ray (the sun's, the sky's) stops at the crown's cells of 4 cm (bit 31 of a node): the shade under a tree stays;
+- the view's rays read occupancy masks that do not count the crowns (`crowns.rs`), so they cross them without entering their emptied nodes.
+Seen at eye height in `test-forest` (the hillside, the undergrowth, a trunk, a tree to fell). `test-river` has no fronds: nothing changes there.
+Cost on the RTX 2070, 1920 × 1080, main, off and on in turn, twice (other sessions compiling on the CPU): the view pass 4.4 to 5.0 ms on main near trees,
++0.1 to 0.2 ms off, +1.0 to 1.4 ms more on; far trees only, no difference. One run of main gave 14 ms, and one off 5.6 ms: left out as spikes.
+
+**Not checked.** The app's window; the release build's worst frame after a cut (an earlier version of this branch: 89 ms against 2.2 s; the bricks
+added a frame are bounded since); the walking figures of the step's volumes (to measure on `next`). A branch cut off a tree falls without
+fronds, in voxels (the oracle's too). A tree felled by a blast may keep its crown's old place for the frames its own tree takes to be made.
+
+**Verification.** `cargo check --workspace --all-targets` 0 warnings, the five crates' `wasm32` check; the tests named above and the oracle's
+goldens of the scattered, felled and unstamped objects, the columns and the craters; `blast_drawn.rs` (no relief back over a crater).
+
+### Session 36, Suite (branch `claude/water-0cbc14`) — 04/12/2026 : Flying over the Water as It Is Played
+
+**Asked:** fly over a sea scene, `test-river` and `test-landscape` in the real renderer, fix what looks wrong in the water; let the standing
+rivers drain where a bank is dug, if it is small. Every view of `test-river`, `test-sea`, `test-lakes` and `test-landscape` drawn with the
+played water (`tp-bench gpu --water-play=2`), a spring in `dunes` and `test-forest` (`--spring=L/s`, new).
+
+- **`test-lakes`' lakes were not drawn in play** (Session 36's own): the thread sent their tiles before the ground under them had come, a wall.
+  The world's copy sends them whole now, the thread their levels. `water_off.rs` counts the columns of lake drawn: 4,445 as in the step.
+- **A river from close by looked like a grey road** (20 cm of clear water over gravel): some body and sky from close by too, its ripples livelier.
+- **A cascade was white bars with bare rock between**: each flat top of water, 16 cm wide, half in a face of 70 degrees. On
+  the face of a fall the played water's sheet follows the slope, white (`ShallowWater::cascades`; the oracle's instances without).
+- **A standing river runs out through a bank dug open** (`open_rivers`): its columns beside a dig kept at its level without end, as its
+  water comes from upstream; 0.63 m in a trench dug 1.1 m past its edge. The river itself does not lower. A spring whose tile waited for
+  its ground on the thread fell asleep for good: woken when the ground comes. No water felt over the hollows its line crosses (none was drawn).
+
+`docs/reports/2026-12-04-water-flight.jpg` (the fall, the first lake, a river seen from close by, before and after).
+
+### Session 34, Suite 2 (branch `night-3-far`) — 05/12/2026 : Yohan's Play Test, Item 8 Part 1 (the 10 to 14 km View)
+
+**The terrain's window of roots follows the scene's view distance** (`far_view.rs`, `TerrainRuntime::new`): `test-landscape` sees 10 km and its
+own window (level 9, 26 roots of 82 m) ended at 1 km. Now 18 × 4 × 18 roots of 1,311 m (level 13), so at least 10.4 km around the eye. Scenes whose
+window already covers their view keep it (the unit test: views of 600, 900 and 1,000 m). The oracle's page gives the window by
+hand (`?racines=13:16,4,16`).
+
+**The mountains' shadows** reach as far as the scene asks (`sunMapWorld`, 6 km in `test-landscape`): the world sheet of the far shadow map
+(the shaders held it already, `sun_map_far.wgsl`, `sunWorld`), planned as the oracle's `planner.ts`.
+
+**A slider** (F3, Quality): "View (km, 0: the scene's)", up to 14 km, applied when the scene is loaded again: the window is made at the load.
+
+**Drawn by the water session** on an earlier tip (`d3fd659`; untimed, a dev build, five places of `test-landscape`): islands and hills to the
+horizon, its sea between them.
+**Not measured alone: what it costs a frame.**
+
+**Left:**
+- **Forests beyond about 2 km are not drawn:** `instances_for_batch` gives no scattered objects to nodes coarser than level 7. Lifting that
+  limit needs far more regions of trees than the cache holds (over 100,000 for a forest seen to 10 km, the cap is 32,768): the far regions would
+  be placed on their thread and not kept.
+- `depth_near` 0.05 and no reversed Z: agreed with the water session, which cuts its sea by the image's distance.
+
+**Verification** (on `next` `1e4b30f`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; the root window's unit test run
+alone. No GPU test of this piece has run.

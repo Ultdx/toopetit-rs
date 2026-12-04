@@ -283,7 +283,8 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   let now = V.now.x / 60.0;
   let view = normalize(P.eye.xyz - world);
   let wk = wakes(world.xz);
-  let r = ripple(world.xz, waterFoot(d, view)) + wk.xy;
+  // (a river's water, the port's: livelier, flowing over its bed; calm and clear over gravel it looked like a grey road from close by)
+  let r = ripple(world.xz, waterFoot(d, view)) * (1.0 + 1.8 * V.drift[5].w * select(0.0, 1.0, crest < 0.0)) + wk.xy;
   // (the eye out of the water, a normal turned away from it (the back of a wave at a grazing angle): turned toward the eye, the
   // surface seen from above; it was drawn as seen from under the water, dark patches, phase 30h.3)
   let nv = dot(view, surface);
@@ -317,7 +318,8 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   let river = select(0.0, 1.0, crest < 0.0);
   // (a river far away, the port's: its bed drawn by the terrain's coarse bricks comes up through 40 cm of water, and the shore's fade took
   // its sky away: a grey line like its gravel. V.drift[5].w 1: some water over the bed whatever its bricks say, and the sky in it)
-  let far = river * V.drift[5].w * smoothstep(12.0, 90.0, d);
+  let over = max(0.0, abs(here.w) - d) * abs(view.y);
+  let far = river * V.drift[5].w * mix(0.5 * smoothstep(0.01, 0.12, over), 1.0, smoothstep(12.0, 90.0, d));
   let T = exp(-max(far * 0.6 / max(view.y, 0.15), abs(behind.w) - d) * (vec3f(0.42, 0.12, 0.09) + river * vec3f(1.3, 1.1, 1.2)));
   let sunNow = waterSun(world);
   let sun = sunNow.x;
@@ -356,8 +358,10 @@ struct Water { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
   var o: Water;
   o.position = vec4f(0.0, 0.0, 0.0, 1.0); o.world = vec3f(0.0); o.normal = vec3f(0.0, 1.0, 0.0); o.fall = 0.0;
   // (at the foot of a waterfall: its depth + 100)
-  o.foot = select(0.0, 1.0, a1.z > 50.0);
-  o.depth = a1.z - o.foot * 100.0;
+  // (on its face, the port's: its depth + 200)
+  let step = a1.z > 150.0;
+  o.foot = select(0.0, 1.0, a1.z > 50.0 && !step);
+  o.depth = a1.z - o.foot * 100.0 - select(0.0, 200.0, step);
   if (a1.z <= 0.0) { return o; }
   let face = v / 6u; let k = v % 6u;
   let u = select(0.0, 1.0, k == 1u || k == 2u || k == 4u);
@@ -370,6 +374,9 @@ struct Water { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
     n = normalize(vec3f(-(a0.w - a0.z + a1.y - a1.x) * 0.5, c, -(a1.x - a0.z + a1.y - a0.w) * 0.5));
     // (a sheet down a rock face: falling water too)
     o.fall = select(0.0, 1.0, n.y < 0.75);
+    // (the port's: the top of a column whose water falls from its side, the steps of a cascade: white as its curtains, not bare rock between)
+    let low = min(min(a1.w, a2.x), min(a2.y, a2.z));
+    if (step || (V.drift[5].w > 0.0 && low < max(max(a0.z, a0.w), max(a1.x, a1.y)) - 0.24)) { o.fall = 1.0; }
   } else {
     // (sides +x, -x, +z, -z: along the edge (u), from its bottom to the edge (t))
     var top0 = a0.z; var top1 = a0.w; var b = a2.z; var e0 = vec3f(x, 0.0, z); var e1 = vec3f(x + c, 0.0, z); n = vec3f(0.0, 0.0, -1.0);
