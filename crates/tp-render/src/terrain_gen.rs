@@ -5,6 +5,7 @@
 //! scatter-variant binary layouts with `tp-scene` so CPU and GPU terrain generation stay bit-exact
 //! (verified by `tp-bench gen-parity` at 0, 7, and 14 km).
 
+use std::collections::VecDeque;
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -125,8 +126,13 @@ fn align_words_4(words: usize) -> usize {
     words.div_ceil(4) * 4
 }
 
+/// Batches of nodes in flight at most: a window's frame waits for the GPU two frames behind, so one batch at a time came back every
+/// third frame (the oracle keeps its requests going, `TreeLod.pump`).
+pub const GEN_IN_FLIGHT: usize = 3;
+
 struct PendingAsyncBatch {
     count: usize,
+    read_buf: wgpu::Buffer,
     copy_bytes: u64,
     started: Instant,
     rx: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
@@ -165,8 +171,9 @@ pub struct GpuTerrainGen {
     far_descs: FxHashMap<u32, [u32; 4]>,
     near_allocs: FxHashMap<u32, (usize, usize)>,
 
-    // Non-blocking async GPU node generation readback slot.
-    pending_async: Option<PendingAsyncBatch>,
+    // Non-blocking async GPU node generation: the batches in flight, the oldest first, and their readback buffers to use again.
+    pending_async: VecDeque<PendingAsyncBatch>,
+    read_spare: Vec<wgpu::Buffer>,
 
     bind_layout: wgpu::BindGroupLayout,
     main_pipeline: wgpu::ComputePipeline,
@@ -698,7 +705,8 @@ impl GpuTerrainGen {
             free_ranges: Vec::new(),
             far_descs: FxHashMap::default(),
             near_allocs: FxHashMap::default(),
-            pending_async: None,
+            pending_async: VecDeque::new(),
+            read_spare: Vec::new(),
             bind_layout,
             main_pipeline,
             corners_pipeline,
@@ -939,9 +947,10 @@ impl GpuTerrainGen {
         self.near_allocs.contains_key(&slot)
     }
 
+    /// Whether another batch can be sent now (`GEN_IN_FLIGHT`).
     #[inline]
-    pub fn has_pending_async(&self) -> bool {
-        self.pending_async.is_some()
+    pub fn can_submit(&self) -> bool {
+        self.pending_async.len() < GEN_IN_FLIGHT
     }
 
     /// Exact number of `u32` words needed to page in a variant's near data (`k = 0..=3`).
@@ -1519,8 +1528,8 @@ impl GpuTerrainGen {
         craters: Option<(&[Option<GpuNodeCraters>], &Craters)>,
     ) -> Result<(), RenderError> {
         debug_assert!(
-            self.pending_async.is_none(),
-            "submit_nodes called while previous async batch is still pending"
+            self.can_submit(),
+            "submit_nodes called with GEN_IN_FLIGHT batches pending"
         );
         let m = nodes.len();
         if m == 0 {
@@ -1565,7 +1574,17 @@ impl GpuTerrainGen {
 
         let out_buf = self.out_buf.as_ref().unwrap();
         let corners_buf = self.corners_buf.as_ref().unwrap();
-        let read_buf = self.read_buf.as_ref().unwrap();
+        let copy_bytes = (m * REC_BYTES) as u64;
+        // (its own readback buffer, given back once read; the others are shared: each submission reads what was written before it)
+        let read_buf = match self.read_spare.iter().position(|b| b.size() >= copy_bytes) {
+            Some(i) => self.read_spare.swap_remove(i),
+            None => ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("terrain-gen-readback-async"),
+                size: (m.max(256).next_power_of_two() * REC_BYTES) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        };
 
         let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("terrain-gen-bg-async"),
@@ -1620,8 +1639,7 @@ impl GpuTerrainGen {
             cp.set_pipeline(&self.main_pipeline);
             cp.dispatch_workgroups(gx, gy, 1);
         }
-        let copy_bytes = (m * REC_BYTES) as u64;
-        enc.copy_buffer_to_buffer(out_buf, 0, read_buf, 0, copy_bytes);
+        enc.copy_buffer_to_buffer(out_buf, 0, &read_buf, 0, copy_bytes);
         ctx.queue.submit(Some(enc.finish()));
 
         let (tx, rx) = mpsc::channel();
@@ -1630,8 +1648,9 @@ impl GpuTerrainGen {
             .map_async(wgpu::MapMode::Read, move |res| {
                 let _ = tx.send(res);
             });
-        self.pending_async = Some(PendingAsyncBatch {
+        self.pending_async.push_back(PendingAsyncBatch {
             count: m,
+            read_buf,
             copy_bytes,
             started: t0,
             rx,
@@ -1639,23 +1658,23 @@ impl GpuTerrainGen {
         Ok(())
     }
 
-    /// Non-blocking poll of any in-flight [`Self::submit_nodes`] batch. Returns `None` while the
-    /// GPU is still executing, or `Some(Ok(out))` as soon as the mapped readback is ready.
+    /// Non-blocking poll of the oldest in-flight [`Self::submit_nodes`] batch. Returns `None` while the
+    /// GPU is still executing, or `Some(Ok(out))` as soon as its mapped readback is ready.
     pub fn try_harvest_nodes(
         &mut self,
         device: &wgpu::Device,
     ) -> Option<Result<GpuGeneratedNodes, RenderError>> {
-        if self.pending_async.is_none() {
+        if self.pending_async.is_empty() {
             return None;
         }
         let _ = device.poll(wgpu::PollType::Poll);
-        let ready = match self.pending_async.as_ref().unwrap().rx.try_recv() {
+        let ready = match self.pending_async.front()?.rx.try_recv() {
             Ok(res) => Some(res),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => Some(Err(wgpu::BufferAsyncError)),
         }?;
-        let pending = self.pending_async.take().unwrap();
-        let read_buf = self.read_buf.as_ref().unwrap();
+        let pending = self.pending_async.pop_front()?;
+        let read_buf = pending.read_buf;
         if let Err(e) = ready {
             read_buf.unmap();
             return Some(Err(RenderError::BufferMap(format!("{e:?}"))));
@@ -1703,6 +1722,7 @@ impl GpuTerrainGen {
         }
         drop(mapped);
         read_buf.unmap();
+        self.read_spare.push(read_buf);
 
         Some(Ok(GpuGeneratedNodes {
             structure,
@@ -1718,12 +1738,12 @@ impl GpuTerrainGen {
 
     /// Block until any pending async batch finishes (used before scene reset or sync warm-up).
     pub fn cancel_pending_async(&mut self, device: &wgpu::Device) {
-        if self.pending_async.is_some() {
+        if !self.pending_async.is_empty() {
             let _ = device.poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: None,
             });
-            let _ = self.try_harvest_nodes(device);
+            while !self.pending_async.is_empty() && self.try_harvest_nodes(device).is_some() {}
         }
     }
 

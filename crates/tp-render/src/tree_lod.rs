@@ -4,6 +4,7 @@
 //! window, GPU node/mask/root/coord/asked buffers, and synchronous/batched terrain node generation
 //! through [`GpuTerrainGen`] (with full scatter variant stamping and CPU fallback).
 
+use std::collections::VecDeque;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
@@ -26,6 +27,10 @@ use crate::terrain_gen::{
 
 /// Hashed readback table size for nodes requested finer by view rays (`TREE_ASKED` in WGSL).
 pub const TREE_ASKED_WORDS: usize = 16_384;
+/// How many times coarser the nodes out of the view are drawn at most, the atlas short of rows (`RenderTreeLod::unseen`), and how far
+/// the eye's surroundings stay as they are (voxels): what a turn of the head shows at once.
+const UNSEEN_COARSER: f64 = 4.0;
+const UNSEEN_FROM: f64 = 400.0;
 /// Default angular threshold factor (`TREE_DETAIL = 2.0` pixels at 890p, 48 deg vertical FOV).
 pub const DEFAULT_DETAIL_RAD: f64 = 0.002003; // 2 * tan(24 deg) / 890 * 2.0
 
@@ -81,6 +86,7 @@ struct TreeWalk {
     split2: f64,
     join2: f64,
     buried_f: f64,
+    unseen: f64,
     stack: Vec<(usize, u32, u8, i32, i32, i32)>,
     wants: Vec<(f64, usize, u32, u8, i32, i32, i32, bool)>,
 }
@@ -788,12 +794,22 @@ pub struct RenderTreeLod {
     pub node_coords_buf: wgpu::Buffer,
     asked_ring: [AskedReadSlot; 2],
     asked_active: Option<usize>,
-    pending_gen: Option<PendingTerrainGen>,
+    /// The batches the generator has in flight, the oldest first, and the parents they make children for.
+    pending_gen: VecDeque<PendingTerrainGen>,
+    in_flight: FxHashSet<usize>,
+    /// The leaves the last readback's rays wanted finer, the best last (as `want_queue`'s entries): sent before the walk's, whose
+    /// queue is as old as the walk, a dozen frames in a forest.
+    asked_queue: Vec<(f64, usize, u32, u8, i32, i32, i32)>,
+    /// What the selection reads of the last frame: the eye (voxels), the detail and its reach (voxels).
+    sight: ([f64; 3], f64, f64),
 
     /// Oracle `TreeLod::press` atlas headroom pressure (`0..=2`): `0..=1` tightens pruning
     /// hysteresis (`merge` `0.6 -> 0.92`) to drop nodes left behind the camera first; `1..=2`
     /// relaxes detail up to `2x` so the atlas never saturates or deadlocks.
     pub pressure: f64,
+    /// The atlas's first strain (0 to 1, not the oracle's), long before the pressure: the nodes out of the view drawn up to
+    /// `UNSEEN_COARSER` times coarser, their rows given to what is seen.
+    pub unseen: f64,
     pressed_at: Option<Instant>,
     /// The nodes edits wrote, in the order written: given their rows before the other modified nodes (the oracle's `modified`, a
     /// `Set` in insertion order, the edited ones first; the port drained a hash set, a dig's nodes waiting behind any others).
@@ -928,8 +944,12 @@ impl RenderTreeLod {
             node_coords_buf,
             asked_ring,
             asked_active: None,
-            pending_gen: None,
+            pending_gen: VecDeque::new(),
+            in_flight: FxHashSet::default(),
+            asked_queue: Vec::new(),
+            sight: ([0.0; 3], 1.0, 0.0),
             pressure: 0.0,
+            unseen: 0.0,
             pressed_at: None,
             edited_first: Vec::new(),
             walk: None,
@@ -987,8 +1007,11 @@ impl RenderTreeLod {
         if let Some(ref mut rt) = self.terrain {
             rt.gpu_gen.cancel_pending_async(&ctx.device);
         }
-        self.pending_gen = None;
+        self.pending_gen.clear();
+        self.in_flight.clear();
+        self.asked_queue.clear();
         self.pressure = 0.0;
+        self.unseen = 0.0;
         self.pressed_at = None;
         self.edited_first.clear();
         self.walk = None;
@@ -1091,12 +1114,35 @@ impl RenderTreeLod {
         self.trace.readbacks += 1;
         if let Some(ref mut rt) = self.terrain {
             let now = Instant::now();
+            // (those still leaves, the best first: what the image shows too coarse now)
             let store = &self.store;
-            self.asked_coarse = ids
-                .iter()
-                .map(|&id| id as usize)
-                .filter(|id| rt.node_coords.get(id).is_some_and(|c| c.0 > 0) && store.child[*id] == 0 && store.open[*id] != 0)
-                .count();
+            let (eye, detail, reach) = self.sight;
+            let buried_most = if rt.outside { rt.buried_factor } else { 1.0 };
+            let mut queue = std::mem::take(&mut self.asked_queue);
+            queue.clear();
+            for &id in ids {
+                let id = id as usize;
+                let Some(&(k, bx, by, bz)) = rt.node_coords.get(&id) else { continue };
+                if k == 0 || store.child[id] != 0 || store.open[id] == 0 {
+                    continue;
+                }
+                let cell = (1u64 << k) as f64;
+                let size = 16.0 * cell;
+                let d = [bx, by, bz]
+                    .iter()
+                    .zip(eye)
+                    .map(|(&b, e)| (b as f64 * size - e).max(e - (b + 1) as f64 * size).max(0.0).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+                    .max(1e-3);
+                let f = if store.open[id] == 2 { buried_most.min((d / 800.0).max(1.0)) } else { 1.0 };
+                if cell / (d - reach).max(1e-3) / f > detail {
+                    queue.push((want_key(cell / d / f, d, detail, false, false), id, store.stamp[id], k, bx, by, bz));
+                }
+            }
+            queue.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            self.asked_coarse = queue.len();
+            self.asked_queue = queue;
             for &id in ids {
                 if id != 0 {
                     self.trace.asked_ids += 1;
@@ -1192,6 +1238,12 @@ impl RenderTreeLod {
             return;
         }
         self.pressed_at = Some(now);
+        // (the rows behind the eye first: the whole image was drawn up to twice as coarse while half of the atlas held what is not seen)
+        if free_room < 0.25 {
+            self.unseen = (self.unseen + 0.1).min(1.0);
+        } else if free_room > 0.40 {
+            self.unseen = (self.unseen - 0.02).max(0.0);
+        }
         if free_room < 0.06 {
             self.pressure = (self.pressure + 0.1).min(2.0);
         } else if free_room > 0.15 {
@@ -1320,7 +1372,7 @@ impl RenderTreeLod {
     /// Re-queue contact AO for fine (`k <= 1`) nodes rewritten by snow once the entire snow queue
     /// and any in-flight snow refresh batch have finished (`tree-lod.ts:takeOcclusion`, `planner.ts:2941`).
     pub fn queue_snow_occlusion(&mut self) -> usize {
-        if matches!(self.pending_gen, Some(PendingTerrainGen::SnowRefresh { .. })) {
+        if self.pending_gen.iter().any(|p| matches!(p, PendingTerrainGen::SnowRefresh { .. })) {
             return 0;
         }
         let Some(ref mut rt) = self.terrain else {
@@ -1362,19 +1414,27 @@ impl RenderTreeLod {
         0.6 + (0.92 - 0.6) * self.pressure.min(1.0)
     }
 
-    /// Non-blocking harvest of any completed async GPU terrain generation batch.
+    /// Non-blocking harvest of the oldest async GPU terrain generation batch when it is there (one a frame: its nodes take a
+    /// millisecond or two to lay in the tree).
     fn harvest_pending_gen(&mut self, device: &wgpu::Device) -> Result<usize, RenderError> {
         let Some(ref mut rt) = self.terrain else {
-            self.pending_gen = None;
+            self.pending_gen.clear();
             return Ok(0);
         };
         let Some(res) = rt.gpu_gen.try_harvest_nodes(device) else {
             return Ok(0);
         };
-        let Some(pending) = self.pending_gen.take() else {
+        let Some(pending) = self.pending_gen.pop_front() else {
             return Ok(0);
         };
-        let out = res?;
+        let out = match res {
+            Ok(out) => out,
+            // (a batch lost: its parents wanted again)
+            Err(e) => {
+                self.in_flight.clear();
+                return Err(e);
+            }
+        };
         let r_lvl = rt.root_level;
         let mut integrated = 0usize;
         // (the nodes arrived, which take their stored edits once all are in: `override`)
@@ -1382,11 +1442,11 @@ impl RenderTreeLod {
 
         match pending {
             PendingTerrainGen::Roots { entries, corner } => {
-                if rt.corner != Some(corner) {
-                    return Ok(0);
-                }
+                // (the window may have moved meanwhile: the roots still in it are kept)
+                let (now, slots) = (rt.corner.unwrap_or(corner), rt.slots);
                 for (i, (slot_idx, bx, by, bz)) in entries.into_iter().enumerate() {
-                    if rt.slot_coords[slot_idx].is_some() || self.store.roots[slot_idx] > 0 {
+                    let inside = [bx, by, bz].iter().zip(now).zip(slots).all(|((&b, c), n)| b >= c && b < c + n);
+                    if !inside || rt.slot_coords[slot_idx].is_some() || self.store.roots[slot_idx] > 0 {
                         continue;
                     }
                     let id = self.store.alloc(1);
@@ -1411,6 +1471,7 @@ impl RenderTreeLod {
             }
             PendingTerrainGen::Children { parents, inst_empty } => {
                 for (p_idx, (pid, p_stamp, k, bx, by, bz)) in parents.into_iter().enumerate() {
+                    self.in_flight.remove(&pid);
                     if pid >= self.store.stamp.len()
                         || self.store.stamp[pid] != p_stamp
                         || self.store.child[pid] != 0
@@ -1486,18 +1547,19 @@ impl RenderTreeLod {
         let warm_up_mode = warm_frustum.is_some();
         self.edit_queue.eye = eye_m;
         self.trace.frames += 1;
-        if self.pending_gen.is_some() {
+        if !self.pending_gen.is_empty() {
             self.trace.busy_frames += 1;
         }
         let t_part = Instant::now();
         let mut generated = self.harvest_pending_gen(&ctx.device)?;
         self.step_parts = StepParts { harvest: t_part.elapsed().as_secs_f64() * 1000.0, ..StepParts::default() };
         let t_part = Instant::now();
-        if warm_up_mode && self.pending_gen.is_some() {
+        if warm_up_mode && !self.pending_gen.is_empty() {
             if let Some(ref mut rt) = self.terrain {
                 rt.gpu_gen.cancel_pending_async(&ctx.device);
             }
-            self.pending_gen = None;
+            self.pending_gen.clear();
+            self.in_flight.clear();
         }
 
         let detail = self.effective_detail(base_detail);
@@ -1516,6 +1578,7 @@ impl RenderTreeLod {
             (eye_m[2] - rt.origin[2]) * 100.0,
         ];
         rt.eye_v_now = eye_v;
+        self.sight = (eye_v, detail, detail_reach_voxels);
 
         // Determine if eye is above or below terrain surface (`outside`).
         let surf_v = rt
@@ -1569,7 +1632,9 @@ impl RenderTreeLod {
         }
 
         // 2. Generate missing roots nearest to eye (sync in warm_up, non-blocking async live).
-        if !missing_roots.is_empty() && (warm_up_mode || self.pending_gen.is_none()) {
+        // (one batch of roots at a time: those missing are asked again each frame)
+        let roots_in_flight = self.pending_gen.iter().any(|p| matches!(p, PendingTerrainGen::Roots { .. }));
+        if !missing_roots.is_empty() && (warm_up_mode || (!roots_in_flight && rt.gpu_gen.can_submit())) {
             missing_roots.sort_by(|a, b| {
                 let da = root_dist2(a.1, a.2, a.3, root_size, eye_v);
                 let db = root_dist2(b.1, b.2, b.3, root_size, eye_v);
@@ -1644,7 +1709,7 @@ impl RenderTreeLod {
                     None,
                 )?;
                 self.trace.root_batches += 1;
-                self.pending_gen = Some(PendingTerrainGen::Roots {
+                self.pending_gen.push_back(PendingTerrainGen::Roots {
                     entries: batch,
                     corner,
                 });
@@ -1674,7 +1739,8 @@ impl RenderTreeLod {
         let mut walk = match self.walk.take() {
             Some(w) => w,
             None => {
-                let mut w = TreeWalk { eye_v, forward, split2, join2, buried_f, stack: Vec::new(), wants: Vec::new() };
+                let unseen = if warm_up_mode { 1.0 } else { 1.0 + (UNSEEN_COARSER - 1.0) * self.unseen };
+                let mut w = TreeWalk { eye_v, forward, split2, join2, buried_f, unseen, stack: Vec::new(), wants: Vec::new() };
                 for (slot_idx, &root_id) in self.store.roots.iter().enumerate() {
                     if root_id <= 0 {
                         continue;
@@ -1715,8 +1781,18 @@ impl RenderTreeLod {
             } else {
                 1.0
             };
-            let lod_d = (d - detail_reach_voxels).max(1e-3);
-            let r2 = (cell * cell) / (lod_d * lod_d) / (f * f);
+            let cc = [
+                lo[0] + size * 0.5 - weye[0],
+                lo[1] + size * 0.5 - weye[1],
+                lo[2] + size * 0.5 - weye[2],
+            ];
+            let cc_len = (cc[0] * cc[0] + cc[1] * cc[1] + cc[2] * cc[2]).sqrt().max(1.0);
+            let dot_fwd = (cc[0] * wfwd[0] + cc[1] * wfwd[1] + cc[2] * wfwd[2]) / cc_len;
+            let behind = dot_fwd < 0.25 && d2 > size * size;
+            // (short of rows: out of the view as if that much farther, for its children to come as for them to go)
+            let g = if behind && d > UNSEEN_FROM { walk.unseen } else { 1.0 };
+            let lod_d = (d - detail_reach_voxels / g).max(1e-3);
+            let r2 = (cell * cell) / (lod_d * lod_d) / (f * f * g * g);
 
             let child = self.store.child[id];
             if child != 0 {
@@ -1752,15 +1828,6 @@ impl RenderTreeLod {
                 .ray_asked
                 .get(&id)
                 .is_some_and(|&t_ask| now.duration_since(t_ask).as_millis() < 2000);
-            let cc = [
-                lo[0] + size * 0.5 - weye[0],
-                lo[1] + size * 0.5 - weye[1],
-                lo[2] + size * 0.5 - weye[2],
-            ];
-            let cc_len = (cc[0] * cc[0] + cc[1] * cc[1] + cc[2] * cc[2]).sqrt().max(1.0);
-            let dot_fwd = (cc[0] * wfwd[0] + cc[1] * wfwd[1] + cc[2] * wfwd[2]) / cc_len;
-            let behind = dot_fwd < 0.25 && d2 > size * size;
-
             if let Some(wf) = warm_frustum {
                 // During warm-up, skip buried soil (`open == 3`), and skip far uniform-solid nodes
                 // (`kind > 0`) while still refining near (`<= 12 m`) uniform-but-open cliff boundary
@@ -1834,12 +1901,23 @@ impl RenderTreeLod {
         // (no more parents than the atlas's room holds their 8 children past 256 rows and the nodes waiting for one: asked without
         // rows, a full atlas's children waited for them, their parents drawn instead)
         let leaf_budget = max_gen_nodes;
-        let room_parents = self.rows_room.saturating_sub(256 + self.store.modified.len()) / 8;
+        let room_parents = self.rows_room.saturating_sub(256 + self.store.modified.len() + 8 * self.in_flight.len()) / 8;
         let max_parents = (leaf_budget / 8).max(1).min(room_parents);
         let mut wants: Vec<(f64, usize, u8, i32, i32, i32)> = Vec::new();
         let want_from = self.want_next;
         let snow_waiting = !warm_up_mode && !rt.snow_queue.is_empty();
-        if leaf_budget >= 8 && max_parents >= 1 && (warm_up_mode || self.pending_gen.is_none()) {
+        if leaf_budget >= 8 && max_parents >= 1 && (warm_up_mode || rt.gpu_gen.can_submit()) {
+            // (what the rays of the last readback want finer first, the best first; then the walk's, seen or not)
+            let wanted = |store: &BrickTree, in_flight: &FxHashSet<usize>, id: usize, stamp: u32| {
+                id < store.stamp.len() && store.stamp[id] == stamp && store.child[id] == 0 && store.open[id] != 0 && !in_flight.contains(&id)
+            };
+            while !warm_up_mode && wants.len() < max_parents {
+                let Some((key, id, stamp, k, bx, by, bz)) = self.asked_queue.pop() else { break };
+                if wanted(&self.store, &self.in_flight, id, stamp) {
+                    wants.push((key, id, k, bx, by, bz));
+                }
+            }
+            let sent: FxHashSet<usize> = wants.iter().map(|w| w.1).collect();
             // (the queue's next still wanting children: not freed, split or closed since the walk saw them;
             //  when snow refresh is queued, only urgent/asked leaves preempt progressive snow updates)
             while self.want_next < self.want_queue.len() && wants.len() < max_parents {
@@ -1848,7 +1926,7 @@ impl RenderTreeLod {
                     break;
                 }
                 self.want_next += 1;
-                if self.store.stamp[id] == stamp && self.store.child[id] == 0 && self.store.open[id] != 0 {
+                if wanted(&self.store, &self.in_flight, id, stamp) && !sent.contains(&id) {
                     wants.push((key, id, k, bx, by, bz));
                 }
             }
@@ -1942,7 +2020,8 @@ impl RenderTreeLod {
                     .map(|&(_, pid, k, bx, by, bz)| (pid, self.store.stamp[pid], k, bx, by, bz))
                     .collect();
                 let inst_empty: Vec<bool> = insts.iter().map(Vec::is_empty).collect();
-                self.pending_gen = Some(PendingTerrainGen::Children {
+                self.in_flight.extend(parents.iter().map(|p| p.0));
+                self.pending_gen.push_back(PendingTerrainGen::Children {
                     parents,
                     inst_empty,
                 });
@@ -1955,7 +2034,7 @@ impl RenderTreeLod {
         let max_snow_parents = 24usize.min(room_parents);
         if !rt.snow_queue.is_empty()
             && max_snow_parents >= 1
-            && (warm_up_mode || self.pending_gen.is_none())
+            && (warm_up_mode || self.pending_gen.is_empty())
         {
             let mut chosen: Vec<(usize, u32, u8, i32, i32, i32)> =
                 Vec::with_capacity(max_snow_parents);
@@ -2024,7 +2103,7 @@ impl RenderTreeLod {
                     )?;
                     self.trace.batches += 1;
                     self.trace.parents_sent += chosen.len() as u64;
-                    self.pending_gen = Some(PendingTerrainGen::SnowRefresh {
+                    self.pending_gen.push_back(PendingTerrainGen::SnowRefresh {
                         parents: chosen,
                         inst_empty,
                     });
