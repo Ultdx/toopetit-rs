@@ -150,8 +150,9 @@ blades, lightning, the wakes and hulls, outlines and painting)
   `model_actor_tools.rs`). ~~Left: seats and `swap`, `player`~~ **the oracle's since Session 31** (`dump_actor_rules.mjs`: seats,
   carried actors, the rules' hits, the queries' parts; `velocity/v1` with `contacts`, `tone.ground`, `touching`); ~~the physics after
   the limp moment~~ **compared by behaviour in Session 31** (`tp-bench limp` against `ragdoll-bench.mjs` and `ragdoll-ground-bench.mjs`:
-  Rapier 0.36's, see there). Left: **the limp actors do not fall asleep** (Session 31: 5/20 asleep after 8 s on the plate against the
-  oracle's 17/20, Erika on demo-load's slope never), a player's walking character for `player` (nothing steps `physics.characters`), the
+  Rapier 0.36's, see there). Left: **the limp actors do not all fall asleep** (Session 31: 5/20 asleep after 8 s on the plate against the
+  oracle's 17/20, Erika on demo-load's slope never; one cause found and its fix written, off by default: `VoxelContacts::hold_resting`,
+  see Session 31, suite 2), a player's walking character for `player` (nothing steps `physics.characters`), the
   oracle's `wall-press-bench.mjs` (its 2D drive). The game's walkers stand until it moves them.
 - **Floating bodies float since Session 10** (`float_points`, `water_level_at`, the oracle's waves). ~~Left: the water of pockets
   under the rock and the oracle's basins in `water_level_at`~~: **both since Session 16** (a body in a flooded cave or a basin lake
@@ -2360,8 +2361,7 @@ from `main` 082ca1b's build (the plate run alternated A-B-A-B, main and this bra
 deterministic): this is the port's, not this session's. **Not a neighbour keeping an island awake:** one humanoid alone on the plate comes
 to rest at 7.42 s, then moves again (its left leg at 0.11 m/s and 0.88 rad/s at 10 s) and never sleeps; 4 of them: 1 asleep in 10 s. On
 the plate at 8 s most parts lie still (a few mm/s) while one moves (r19's left arm at 1.5 m/s, 7 rad/s); on the slope Erika's parts creep
-2 to 6 cm a second. Where it comes from (a contact, a joint's stops, the parts meeting each other, the rest watchdog's island rule) is not
-found here: a follow-up, with the oracle's own probes (`ragdoll-ground-bench.mjs --paires --sanscontacts --normales`). `tp-bench limp [--n
+2 to 6 cm a second. Where it comes from: Session 31, suite 2. `tp-bench limp [--n
 --seconds --detail]` and `tp-bench limp --scene=demo-load` are the port's twins (ms a step on the plate 6 to 7 on a quieter run; the
 oracle's run was loaded).
 
@@ -2390,3 +2390,38 @@ each built in its own target folder:
 **Method, corrected:** the first `limp` A-B-A-B ran without the bench lock and its `main` binary was built with `CARGO_TARGET_DIR` on this worktree's
 `target`, against the rules of these sessions. Checked since: that binary held none of three texts only this branch has, so it was `main`; the
 runs above replace it, under the lock, with a target folder each.
+
+### Session 31, suite 2 (branch `claude/actors-1639f0`, not pushed) — 04/12/2026 : Why Limp Actors Do Not Fall Asleep
+
+**The smallest case:** one humanoid limp on test-models' plate. The oracle's is at rest at 2.1 s and asleep at 3.6 s; the port's at 7.4 s, then
+moves again and never sleeps. Crowding is not needed. `tp-bench limp` gained `--trace`, `--kicks` (the step where a resting part gains energy:
+its static contacts before and after, the parts it touches, how many slept) and a switch per suspect.
+
+**One cause, found and fixed (off by default):** a resting part loses **all** its ground contacts in one step (9, 15, 16 to 0), falls a step
+(−0.1 m/s), lands and is knocked about. A point on the floor is found while it is inside it, or along its own motion when just above it. The
+oracle's resting bodies sink about a millimetre; Rapier 0.36's sit within 0.3 mm of the surface, so a part drifting up at a few mm/s is looked
+for away from the floor. **`VoxelContacts::hold_resting`** looks for such a point along its outward side too. One ragdoll: asleep at 3.48 s
+(the oracle: 3.55).
+
+**Checked on counts not used to tune it** (7, 13 and 16 ragdolls for 10 s, 36 in all; asleep): the port as it is **10**, with it **17**, the
+oracle **34** (at 7 it did worse, 5 against 6). Erika on demo-load's slope still never sleeps, but her parts shift about 1 mm in the last
+second instead of about 60. With it on: `cargo test --workspace --release` 238 passed, 0 failed (79 suites); gates against off, alternated,
+quiet machine (CPU 6 to 18 %): `load` the same (0.88, 0.90 against 0.90, 0.90 ms), `crash` and `water` PASS, `collapse` PASS (median 2.05, 2.17
+to 1.54, 1.62 ms: one chaotic scene, not read as a gain), 20 ragdolls at rest 17 to 20, asleep 6 to 8, fastest part 3.6 to 0.09 m/s, **their
+step 7 to 17 % slower**. It is in the contacts of every body in the world, so it stays off until the physics session and the coordinating one agree.
+
+**The other cause, not fixed:** Rapier 0.36 keeps its own record of which **islands** sleep and wakes a whole one only from it. The rest watchdog
+(`run_rest_watchdog`) calls `sleep()` on each body, which an island Rapier holds awake does not follow: a touch then wakes **one part alone**, which
+falls a step with no joint or contact solved (its velocity changing by exactly −0.16 m/s, gravity's step), and the jolt knocks it and its
+neighbours about (9 ragdolls: 4.2 J a second after one was woken so). Larger kicks (13 J to one part) were seen without its sleep recorded:
+not explained. Rapier does not put an island to sleep while it has contacts being removed and not yet looked at (`constraint_remove_count`, private):
+four ragdolls exactly still (0.0000 m/s) were still not asleep after 10 s. In a pile limbs touch and part all the time; read in its source,
+not measured.
+
+**Tried and dropped** (each switched alone, on 1, 4, 9 and 20 ragdolls; runs of one chaotic system, no setting near the oracle's): more solver
+iterations (global, or for limp parts alone), the oracle's allowed penetration and prediction distance, contact recycling and clustering off,
+joints warm-started, no contact between an actor's parts, waking a ragdoll's parts together, Rapier's own sleep at 0.4, 0.1 and 0.05 m/s, stilling
+a calm part instead of putting it to sleep.
+
+**A test corrected:** `a_ragdoll_falls_on_the_floor_and_stands_up` compared where an actor stands with a **corner** of its hips (32 to 34 cm from where
+`stand` puts it, by how it lay); now with their centre, where `standUp` looks for the place: 0.000 m, with the fix on and off.

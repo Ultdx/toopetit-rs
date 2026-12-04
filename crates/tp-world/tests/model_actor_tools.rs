@@ -65,6 +65,9 @@ fn a_ragdoll_falls_on_the_floor_and_stands_up() {
     // (each part's lowest corner: the floor holds them, the joints hold them together)
     let lowest = parts.iter().map(|o| o.world_aabb().0.y).fold(f64::INFINITY, f64::min);
     let hips = parts[0].position;
+    // (the hips' centre, where `stand` looks for its place, `standUp`: the part's position is its corner, up to 25 cm from it as it lies)
+    let d = parts[0].volume.dims;
+    let centre = hips + parts[0].rotation * (DVec3::new(d.x as f64, d.y as f64, d.z as f64) * 0.005);
     let spread = parts.iter().map(|o| (o.position - hips).length()).fold(0.0, f64::max);
     eprintln!("after 4 s limp: {built} joints built, its lowest at {lowest:.3} m, its parts within {spread:.2} m of its hips at {hips:?}");
     assert!(parts.iter().all(|o| o.mode == Mode::Rigid && o.body.is_some()));
@@ -76,7 +79,9 @@ fn a_ragdoll_falls_on_the_floor_and_stands_up() {
     act(&mut w, json!({ "id": "walker", "stand": { "clip": "idle" } }));
     let a = actor(&w, "walker");
     assert!(!a.ragdoll && a.limp.iter().all(|&l| !l));
-    assert!((a.p[0] - hips.x).abs() < 0.3 && (a.p[2] - hips.z).abs() < 0.3, "where its hips were");
+    let off = [a.p[0] - centre.x, a.p[2] - centre.z];
+    eprintln!("stands {:.3} m from its hips' centre, {:.3} m from their corner", off[0].hypot(off[1]), (a.p[0] - hips.x).hypot(a.p[2] - hips.z));
+    assert!(off[0].abs() < 0.3 && off[1].abs() < 0.3, "where its hips were: {off:?}");
     assert!(a.p[1].abs() < 0.05, "its feet on the floor: {}", a.p[1]);
     assert_eq!(w.model_actors.joints.iter().filter(|j| j.id.starts_with("walker:")).count(), 0);
     for _ in 0..60 {
