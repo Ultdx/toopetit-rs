@@ -3101,6 +3101,10 @@ puts its bodies to sleep by hand. Rapier keeps an island awake while it has lost
 their weight, without the contacts a sleeping body does not get. `PhysicsEngine::hold_dozing` puts back what it moved so, asleep again, or
 awake when something in the island is. Any pile could fall so, not only a sliced one. 60 runs: none falls; 40 slices followed for 20 s: all
 come to rest. Test `a_table_stays_up_once_all_on_it_rests` (fails without it).
+**Pieces cut off, two faults:** they shared names (`oak_piece`, `wall_isl_0`), and what is drawn is found by its name: of two such pieces one
+was solid and not drawn. Each piece has its own now (`piece_name`). And they were bodies without a limit: past the scene's `fragmentBudget`
+(16), one at rest is frozen for the new one, else it falls as rubble (`fragment_room`; the oracle recycles a fragment or drops the piece).
+Brick by brick pieces and the terrain's islands are always bodies, as there. Test `pieces_past_the_worlds_budget_are_rubble`.
 **Left:** a piece's boxes are 32 at most, coarser than its cut face on a slanted plane; small parts of a cut still become rubble laid as 1 cm
 cells.
 

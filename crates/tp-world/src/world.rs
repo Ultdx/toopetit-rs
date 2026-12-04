@@ -879,7 +879,7 @@ impl VoxelWorld {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_flying_chunk(
         &mut self,
-        name: impl Into<String>,
+        of: &str,
         volume: SparseVolume,
         position: DVec3,
         rotation: DQuat,
@@ -890,7 +890,8 @@ impl VoxelWorld {
     ) -> ObjectId {
         let (center_local, feet_local) = FlyingChunk::compute_feet(&volume);
         let cells = volume.solid_count as usize;
-        let oid = self.add_object(name, Mode::Debris, volume, position, rotation);
+        let oid = self.add_object("", Mode::Debris, volume, position, rotation);
+        self.objects[oid].name = crate::object::piece_name(of, oid);
         self.flying_chunks.push(FlyingChunk {
             object: oid,
             parent,
@@ -2460,9 +2461,9 @@ impl VoxelWorld {
                                 * (DVec3::new(lo.x as f64, lo.y as f64, lo.z as f64)
                                     * VOXEL_SIZE_M);
                         if i < 6 && ivol.solid_count >= 64 {
-                            to_spawn_rigid.push((format!("{name}_isl_{i}"), ivol, wp, rot, oid));
+                            to_spawn_rigid.push((name.clone(), ivol, wp, rot, oid));
                         } else {
-                            to_spawn_fly.push((format!("{name}_isl_c_{i}"), ivol, wp, rot, oid));
+                            to_spawn_fly.push((name.clone(), ivol, wp, rot, oid));
                         }
                     }
                 }
@@ -2472,10 +2473,14 @@ impl VoxelWorld {
         let group = self.spawn_group_seq;
         self.spawn_group_seq += 1;
         for (name, volume, at, rot, parent) in to_spawn_rigid {
-            self.spawn_piece(name, volume, at, rot, DVec3::ZERO, DVec3::ZERO, parent, group, None);
+            if self.fragment_room(at) {
+                self.spawn_piece(&name, volume, at, rot, DVec3::ZERO, DVec3::ZERO, parent, group, None);
+            } else {
+                to_spawn_fly.push((name, volume, at, rot, parent));
+            }
         }
         for (name, volume, at, rot, parent) in to_spawn_fly {
-            self.spawn_flying_chunk(name, volume, at, rot, DVec3::new(0.0, -0.5, 0.0), DVec3::ZERO, Some(parent), false);
+            self.spawn_flying_chunk(&name, volume, at, rot, DVec3::new(0.0, -0.5, 0.0), DVec3::ZERO, Some(parent), false);
         }
         // (what its lattice says gives way: broken out over the next steps, solved again once it is)
         for (oid, wave) in waves {

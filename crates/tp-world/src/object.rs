@@ -108,6 +108,11 @@ pub struct VoxelObject {
     pub anchors: Vec<ObjectAnchor>,
 }
 
+/// The name of a piece of the object named `of`: its own. What is drawn is found by its name: two pieces of one name were drawn as one.
+pub fn piece_name(of: &str, id: ObjectId) -> String {
+    format!("{}#{}", of.split('#').next().unwrap_or("piece"), slotmap::Key::data(&id).as_ffi() & 0xffff_ffff)
+}
+
 impl VoxelObject {
     pub fn new(id: ObjectId, name: impl Into<String>, mode: Mode, volume: SparseVolume) -> Self {
         Self {

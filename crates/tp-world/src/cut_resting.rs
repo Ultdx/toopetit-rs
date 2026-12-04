@@ -22,7 +22,7 @@ use tp_physics::parts::{PartSearch, PartsMemo, node_of, part_cells, part_count, 
 use tp_physics::{CollisionFilterMeta, ObjectId};
 use tp_voxel::{BrickKey, SparseVolume};
 
-use crate::object::{Mode, VoxelObject};
+use crate::object::{Mode, VoxelObject, piece_name};
 use crate::supports::{RestsOn, SupportRegion};
 use crate::world::{RUBBLE_VOXELS, VoxelWorld};
 
@@ -333,12 +333,12 @@ impl VoxelWorld {
             (o.rests_on, o.rotation)
         };
         let name = self.objects[oid].name.clone();
-        for (i, piece) in pieces.into_iter().enumerate() {
+        for piece in pieces {
             let at = to_world(&self.objects[oid], piece.lo.as_dvec3() * 0.01);
             let vol = piece_volume(piece);
             let palette = std::sync::Arc::clone(&self.palette);
             self.objects.insert_with_key(|id| {
-                let mut p = VoxelObject::new(id, format!("{name}_stands_{i}"), Mode::Static, vol);
+                let mut p = VoxelObject::new(id, piece_name(&name, id), Mode::Static, vol);
                 p.position = at;
                 p.rotation = rot;
                 p.fragment = true;
@@ -347,11 +347,11 @@ impl VoxelWorld {
                 p
             });
         }
-        for (i, piece) in loose.into_iter().enumerate() {
+        for piece in loose {
             let at = to_world(&self.objects[oid], piece.lo.as_dvec3() * 0.01);
             let vol = piece_volume(piece);
             let (vel, ang) = (self.objects[oid].velocity, self.objects[oid].angular_velocity);
-            self.add_fragment(oid, format!("{name}_falls_{i}"), vol, at, rot, vel, ang);
+            self.add_fragment(oid, &name, vol, at, rot, vel, ang);
         }
     }
 
@@ -378,7 +378,7 @@ impl VoxelWorld {
         let vol = cells_volume(cells, lo, hi);
         let palette = std::sync::Arc::clone(&self.palette);
         self.objects.insert_with_key(|id| {
-            let mut p = VoxelObject::new(id, format!("{name}_stands"), Mode::Static, vol);
+            let mut p = VoxelObject::new(id, piece_name(&name, id), Mode::Static, vol);
             p.position = at;
             p.rotation = rot;
             p.fragment = true;
@@ -430,16 +430,25 @@ impl VoxelWorld {
             return;
         }
         let at = to_world(o, lo.as_dvec3() * 0.01);
+        // (the world has its bodies: it falls as rubble, `flushFragments`)
+        if !self.fragment_room(at) {
+            let o = &self.objects[oid];
+            let frame = tp_physics::ObjectFrame { position: o.position, rotation: [o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w] };
+            let parent = tp_physics::granular_throw::GrainParent { frame, velocity: vel };
+            let cells: Vec<_> = cells.iter().map(|c| (IVec3::new(c[0], c[1], c[2]), c[3] as u8)).collect();
+            self.crumble(&parent, &cells);
+            return;
+        }
         let vol = cells_volume(&cells, lo, hi);
-        self.add_fragment(oid, format!("{name}_piece"), vol, at, rot, vel, ang);
+        self.add_fragment(oid, &name, vol, at, rot, vel, ang);
     }
 
     /// A body cut off object `parent` (`makeFragment`'s, joined to the world): a fragment ignoring its parent while they separate.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn add_fragment(&mut self, parent: ObjectId, name: String, vol: SparseVolume, at: DVec3, rot: DQuat, vel: DVec3, ang: DVec3) {
+    pub(crate) fn add_fragment(&mut self, parent: ObjectId, name: impl AsRef<str>, vol: SparseVolume, at: DVec3, rot: DQuat, vel: DVec3, ang: DVec3) {
         let palette = std::sync::Arc::clone(&self.palette);
         let id = self.objects.insert_with_key(|id| {
-            let mut p = VoxelObject::new(id, name, Mode::Rigid, vol);
+            let mut p = VoxelObject::new(id, piece_name(name.as_ref(), id), Mode::Rigid, vol);
             p.position = at;
             p.rotation = rot;
             p.velocity = vel;

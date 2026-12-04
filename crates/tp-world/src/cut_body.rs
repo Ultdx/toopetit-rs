@@ -12,7 +12,6 @@
 use std::sync::Arc;
 
 use glam::{DQuat, DVec3, IVec3};
-use slotmap::Key;
 use tp_physics::granular_throw::{Entry, GrainBlast, GrainParent, clods, scatter};
 use tp_physics::parts::{PartSearch, part_cells};
 use tp_physics::slice::slice;
@@ -20,7 +19,7 @@ use tp_physics::{MAX_GRAINS, ObjectFrame, ObjectId, RUBBLE_VOXELS};
 use tp_voxel::{BRICK_CELLS, BrickKey, IslandReader, SparseVolume, VOXEL, detached_islands_limited};
 
 use crate::cut_resting::{HEAVY_CELLS, cell_box, cells_volume, piece_volume};
-use crate::object::{Mode, VoxelObject};
+use crate::object::{Mode, VoxelObject, piece_name};
 use crate::supports::{Footing, RestsOn, SupportRegion};
 use crate::transactions::{BrickDelta, BrickState, TargetVolume, TransactionEntry};
 use crate::world::VoxelWorld;
@@ -127,7 +126,9 @@ impl VoxelWorld {
             let frame = ObjectFrame { position: o.position, rotation: [o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w] };
             let parent = GrainParent { frame, velocity: o.velocity };
             let left = self.throw_loose(&parent, cells);
-            if left.len() > RUBBLE_VOXELS {
+            if left.len() > RUBBLE_VOXELS && !self.fragment_room(parent.frame.position) {
+                self.crumble(&parent, &left);
+            } else if left.len() > RUBBLE_VOXELS {
                 let cells: Vec<[i32; 4]> = left.iter().map(|(c, m)| [c.x, c.y, c.z, i32::from(*m)]).collect();
                 let (lo, hi) = cell_box(&cells);
                 pieces.push(Piece { volume: cells_volume(&cells, lo, hi), lo, push: DVec3::ZERO });
@@ -155,6 +156,20 @@ impl VoxelWorld {
         left
     }
 
+    /// Cells that fall as rubble, clumps of `RUBBLE_VOXELS` at most, while the grains have room; the rest is lost (`retire`).
+    pub(crate) fn crumble(&mut self, parent: &GrainParent, cells: &[Entry]) {
+        let (blast, tick) = (GrainBlast::default(), self.tick);
+        for part in cells.chunks(RUBBLE_VOXELS) {
+            let flying = self.granular.grains.len();
+            if flying >= MAX_GRAINS {
+                return;
+            }
+            if let Some(t) = tp_physics::granular_throw::rubble(flying, parent, part, &blast) {
+                self.granular.spawn_cells(t.p, t.v, tick, t.m, t.n, t.piece, t.ms, 0);
+            }
+        }
+    }
+
     /// `pieces` made objects of their own, moving as object `oid` did where they were, and its own body made again. `debris`: pieces the world
     /// may freeze or clear when it has too many (a cut's); a slice's are kept. The new objects.
     fn part_body(&mut self, oid: ObjectId, pieces: Vec<Piece>, debris: bool) -> Vec<ObjectId> {
@@ -172,10 +187,9 @@ impl VoxelWorld {
             let o = &self.objects[oid];
             let (position, rotation, scale) = (o.position + o.rotation * (p.lo.as_dvec3() * VOXEL), o.rotation, o.density_scale);
             let (friction, restitution, linear, angular) = (o.friction, o.restitution, o.linear_damping, o.angular_damping);
-            let (base, palette) = (o.name.split('#').next().unwrap_or("piece").to_string(), Arc::clone(&self.palette));
+            let (base, palette) = (o.name.clone(), Arc::clone(&self.palette));
             let id = self.objects.insert_with_key(|id| {
-                // (each its own name: what is drawn is found by it)
-                let mut n = VoxelObject::new(id, format!("{base}#{}", id.data().as_ffi() & 0xffff_ffff), Mode::Rigid, p.volume);
+                let mut n = VoxelObject::new(id, piece_name(&base, id), Mode::Rigid, p.volume);
                 (n.position, n.rotation, n.density_scale) = (position, rotation, scale);
                 (n.friction, n.restitution, n.linear_damping, n.angular_damping) = (friction, restitution, linear, angular);
                 n.mass = n.estimate_mass(&palette) * scale;
