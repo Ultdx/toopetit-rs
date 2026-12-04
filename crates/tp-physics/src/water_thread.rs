@@ -1182,6 +1182,13 @@ impl WaterLink {
             map
         };
         let ground = map_of(&mut water, soaks, sea);
+        // (the lakes whole are sent by the world's copy: their ground, where no tile is, has not come here and read as a wall, and they were
+        // not drawn; from here their levels)
+        for b in water.basins.iter_mut() {
+            b.sent = true;
+            b.sent_level = b.level;
+            b.changed_tiles.clear();
+        }
         let mut lava = lava;
         let lava_cell = lava.as_ref().map(|l| l.config.cell);
         let lava_ground = lava.as_mut().map(|l| map_of(l, false, false));
