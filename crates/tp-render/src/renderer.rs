@@ -237,6 +237,9 @@ pub struct RenderOptions {
     /// The frame budget (the oracle's `frameBudget`, `minScale`): the resolution and the tree's detail follow the frame rate.
     /// `detail_scale` and `detail_reach_m` are then the finest it draws.
     pub budget: crate::budget::FrameBudget,
+    /// How far the terrain is drawn (m), in place of the scene's `viewDistance`, from the next load on (`None`: the scene's). Its root window
+    /// follows (`far_view::root_window`): what a PC does not keep up with, shorter.
+    pub view_distance_m: Option<f32>,
 }
 
 impl Default for RenderOptions {
@@ -291,6 +294,7 @@ impl Default for RenderOptions {
             sync_timings: false,
             post: PostSettings::default(),
             budget: crate::budget::FrameBudget::default(),
+            view_distance_m: None,
         }
     }
 }
@@ -354,6 +358,8 @@ struct SceneEnvironment {
     fog_density: f32,
     far_distance: f32,
     view_distance: f32,
+    /// How far the mountains' shadows reach (m around the eye, `sunMapWorld`; 0: the far map's 600 m alone).
+    sun_map_world: f32,
     fog_start_frac: f32,
     fog_height: f32,
     fog_falloff: f32,
@@ -375,6 +381,7 @@ impl Default for SceneEnvironment {
             fog_density: 0.0,
             far_distance: 1200.0,
             view_distance: 800.0,
+            sun_map_world: 0.0,
             fog_start_frac: 0.7,
             fog_height: 0.0,
             fog_falloff: 0.0,
@@ -736,6 +743,7 @@ impl VoxelRenderer {
             }
             env.fog_density = e.fog_density.unwrap_or(0.0) as f32;
             env.view_distance = e.view_distance.unwrap_or(0.0) as f32;
+            env.sun_map_world = e.sun_map_world.unwrap_or(0.0) as f32;
             env.far_distance = e
                 .far_distance
                 .or(e.view_distance)
@@ -798,6 +806,11 @@ impl VoxelRenderer {
                 env.scatter = 0.0;
             }
         }
+        // (the player's own view distance: the fog and the depth's end with it)
+        if let Some(v) = self.options.view_distance_m.filter(|_| env.view_distance > 0.0) {
+            env.far_distance *= v / env.view_distance;
+            env.view_distance = v;
+        }
         self.env = env;
 
         // (the scene's image style, applied when it changes: `setEnvironment`'s `sceneStyleKey`)
@@ -840,6 +853,7 @@ impl VoxelRenderer {
             self.palette.clone(),
             tp_scene::scatter_exclusions(&built),
             tp_scene::terrain_carves(&built),
+            self.env.view_distance as f64,
         )?;
         // (lying snow floor at sea level, and any initial snow depth before warm-up: phase 32.4)
         if let (Some(sea_y), Some(rt)) = (self.env.sea_level, self.tree_lod.terrain.as_ref()) {
@@ -1698,6 +1712,7 @@ impl VoxelRenderer {
             self.options.sun_map && !self.env.indoor,
             self.options.sun_range,
             self.options.sun_far_range,
+            self.env.sun_map_world,
             self.options.sun_fine_range,
             self.options.sun_soft,
             &mut self.tree_lod.sun_dirty_boxes,

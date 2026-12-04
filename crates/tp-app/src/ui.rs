@@ -316,6 +316,11 @@ pub fn draw_overlay(
                     ui.add(egui::Slider::new(&mut b.coarsest_detail_scale, 0.5..=2.5).text("LOD Scale (coarsest)"));
                     ui.add(egui::Slider::new(&mut options.detail_reach_m, 0.0..=16.0).text("Fine Reach (m, farthest)"));
                     ui.add(egui::Slider::new(&mut b.least_reach_m, 0.0..=16.0).text("Fine Reach (m, least)"));
+                    // (the terrain's window of roots is made at the load: the distance asked applies when the scene is loaded again)
+                    let mut km = options.view_distance_m.map_or(0.0, |m| m as f64 / 1000.0);
+                    if ui.add(egui::Slider::new(&mut km, 0.0..=14.0).step_by(0.5).text("View (km, 0: the scene's), at Reload")).changed() {
+                        options.view_distance_m = (km > 0.0).then_some((km * 1000.0) as f32);
+                    }
                     ui.label(egui::RichText::new(format!("Drawn: {}", stats.quality_line())).small());
                 });
 

@@ -242,6 +242,7 @@ impl TerrainRuntime {
         palette: Palette,
         exclusions: Vec<[f64; 4]>,
         carves: Vec<tp_scene::scatter::Carve>,
+        view_m: f64,
     ) -> Result<Self, RenderError> {
         let origin = spec.origin;
         let smooth = spec.smooth.unwrap_or(true);
@@ -255,6 +256,7 @@ impl TerrainRuntime {
             .as_ref()
             .and_then(|t| t.roots)
             .unwrap_or([16, 8, 16]);
+        let (root_level, slots) = crate::far_view::root_window(root_level, slots, view_m);
         let mut gpu_gen = GpuTerrainGen::from_terrain_spec(ctx, shaders, &spec, seed, &palette)?;
         let mut job = TerrainChunkJob::new(spec.clone(), seed, prefabs, palette);
         // (the scene objects' footprints, kept clear of its scattered objects as the world's are: `TerrainField.exclude`)
@@ -1122,6 +1124,7 @@ impl RenderTreeLod {
         palette: Palette,
         exclusions: Vec<[f64; 4]>,
         carves: Vec<tp_scene::scatter::Carve>,
+        view_m: f64,
     ) -> Result<(), RenderError> {
         if let Some(ref mut rt) = self.terrain {
             rt.gpu_gen.cancel_pending_async(&ctx.device);
@@ -1163,7 +1166,7 @@ impl RenderTreeLod {
         self.edit_stats = (0, 0.0, 0, 0.0);
 
         if let Some(spec) = terrain_spec {
-            let rt = TerrainRuntime::new(ctx, shaders, spec, seed, prefabs, palette, exclusions, carves)?;
+            let rt = TerrainRuntime::new(ctx, shaders, spec, seed, prefabs, palette, exclusions, carves, view_m)?;
             self.store = BrickTree::new(
                 rt.root_level,
                 IVec3::new(rt.slots[0], rt.slots[1], rt.slots[2]),

@@ -94,6 +94,8 @@ pub const TILE_SIDE: i32 = 16;
 pub const WATER_FLOATS: usize = 12;
 /// Depth offset added by `build_tile_instances` for columns at the foot of a waterfall (`water.wgsl:356`).
 pub const WATER_FOOT: f32 = 100.0;
+/// Added, with [`ShallowWater::cascades`], to the depth of a column on the face of a fall: water comes down on it and on from it.
+pub const WATER_STEP: f32 = 200.0;
 /// Base ocean wind angle in radians (`waves.ts:SEA_WIND`).
 pub const SEA_WIND: f64 = 0.3;
 
@@ -102,6 +104,8 @@ const DRAWN_M: f64 = 0.02;
 const FALL_M: f64 = 0.24;
 const FOOT_M: f64 = 0.15;
 const LIFT_M: f64 = 0.004;
+/// How far over the rock a fall's sheet stands on its face ([`ShallowWater::cascades`]).
+const STEP_LIFT_M: f64 = 0.06;
 const SIDE_X: [i32; 4] = [1, -1, 0, 0];
 const SIDE_Z: [i32; 4] = [0, 0, 1, -1];
 
@@ -294,6 +298,9 @@ pub struct ShallowWater {
     /// The sea beyond its map as its nearest edge says, as it is drawn (the port's, false: the oracle's, no sea there: `test-landscape`'s
     /// coast, 2.6 km from its sea's point, had its sea drawn and nothing floated in it).
     pub sea_past: bool,
+    /// The steps of a fall marked in the instances (`WATER_STEP`), to be drawn as falling water (the port's; the oracle's, rock between
+    /// its curtains).
+    pub cascades: bool,
 }
 
 impl ShallowWater {
@@ -322,6 +329,7 @@ impl ShallowWater {
             deepest: 1.0,
             least_radius_m: 0.0,
             sea_past: false,
+            cascades: false,
         }
     }
 
@@ -340,6 +348,7 @@ impl ShallowWater {
         m.stats = self.stats;
         m.least_radius_m = self.least_radius_m;
         m.sea_past = self.sea_past;
+        m.cascades = self.cascades;
         for k in self.tile_order.to_vec() {
             if let Some(t) = self.tiles.get(&k).filter(|t| !t.waiting) {
                 m.tiles.insert(k, t.clone());
@@ -497,6 +506,10 @@ impl ShallowWater {
                 continue;
             };
             t.waiting = false;
+            // (its springs ran on no ground: it fell asleep)
+            if !t.sources.is_empty() || !t.flows.is_empty() {
+                self.active.insert((tx, tz));
+            }
             t.slot = Some(slot);
             reader.copy(
                 slot,
@@ -1460,7 +1473,8 @@ impl ShallowWater {
                 let l = wet(u, w);
                 let g = ground_of(u, w);
                 if !l.is_nan() {
-                    if l < own - fall && !film {
+                    // (a film's curtain too, the port's: without, its sheet broke over each step's rock face)
+                    if l < own - fall && (!film || self.cascades) {
                         (oy + l * c + LIFT_M) as f32
                     } else {
                         f32::INFINITY
@@ -1496,6 +1510,9 @@ impl ShallowWater {
                     lower = lower.max((own - t2.ground[i2]) * c);
                 }
             }
+            // (on the face of a fall: `drop` from over it, `lower` on from it. Its sheet follows the slope between its neighbours, a little over
+            // the rock: flat, a cell 16 cm wide was half in a face of 70 degrees, bare rock between white bars)
+            let step = self.cascades && drop > FALL_M && lower > FALL_M;
             if lower > FOOT_M.max(0.75 * drop) {
                 foot = false;
             }
@@ -1506,11 +1523,10 @@ impl ShallowWater {
             let o = i * WATER_FLOATS;
             out[o] = (ox + x as f64 * c) as f32;
             out[o + 1] = (oz + z as f64 * c) as f32;
-            out[o + 2] = floor.max(corner(x, z, own, all)) as f32;
-            out[o + 3] = floor.max(corner(x + 1, z, own, all)) as f32;
-            out[o + 4] = floor.max(corner(x, z + 1, own, all)) as f32;
-            out[o + 5] = floor.max(corner(x + 1, z + 1, own, all)) as f32;
-            out[o + 6] = (d * c + if foot { WATER_FOOT as f64 } else { 0.0 }) as f32;
+            for (k, (u, w)) in [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].into_iter().enumerate() {
+                out[o + 2 + k] = if step { corner(u, w, own, true) + STEP_LIFT_M } else { floor.max(corner(u, w, own, all)) } as f32;
+            }
+            out[o + 6] = (d * c + if step { WATER_STEP as f64 } else if foot { WATER_FOOT as f64 } else { 0.0 }) as f32;
             out[o + 7] = side(x + 1, z);
             out[o + 8] = side(x - 1, z);
             out[o + 9] = side(x, z + 1);

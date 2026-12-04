@@ -140,7 +140,7 @@ blades, lightning, the wakes and hulls, outlines and painting)
   threads; their edits the truth; golden `dump_regional.mjs`: the oracle's nodes, bricks and volume operations). `big-city` loads in
   3 to 7 s, `test-castle` in ~4 s. Left:
   ~~their fracture read by workers~~ (**Session 30**: on all threads, golden `dump_regional_fracture.mjs`; its queue and its job over
-  ticks with the physics port's B7), ~~bounded island searches~~ (**Session 30**, `dump_regional_islands.mjs`), a regional building's
+  ticks since the physics port's B7), ~~bounded island searches~~ (**Session 30**, `dump_regional_islands.mjs`), a regional building's
   lattice solved (~~read from its design and calibrated~~ **Session 30**, `dump_regional_lattice.mjs`; its solve over ticks with the
   physics port's B8), ~~persistence by 64³ block~~ (**Session 30**, a memory store; a disk store with the port's saves), ~~player
   constructions~~ (**Session 30**), ~~the renderer's regional trees giving back what they sampled~~, ~~an edited node's design sampled on
@@ -2974,7 +2974,7 @@ from 3 m; the largest a slab of grass of 48 × 16 × 64 cm, flat on brick border
 - **Cause, not the atlas:** a scattered object that a blast changes is taken out of the terrain's tree, the bricks under it made again
   (`pump_unstamps`). The blast's crater still waited in the queue of edits, the store alone was read: the generator's relief, without the
   crater, took its place in the queue, for good. The oracle's generator carves its craters itself; the port's does not.
-- **Fixed:** the edit still waiting is read first. **0 voxels** in both sequences. Where the column has left, an object's cell already open
+- **Fixed:** the edit still waiting is read first (`pump_unstamps` written anew since by Session 35: an object waits for the edits under it). **0 voxels** in both sequences. Where the column has left, an object's cell already open
   stays open.
 - **Why the earlier tests missed it:** they compared what the world sends with its columns, without the scattered objects' bricks.
 - **Found on the way, fixed: plants beside a crater cut flat at a brick's border**, their tops in the air, the ground whole under them. An
@@ -2983,6 +2983,11 @@ from 3 m; the largest a slab of grass of 48 × 16 × 64 cm, flat on brick border
   the foot of 24 plants lost 17 941 of their 19 108 cells there, **0** now (`edited_plants.rs`). Not timed on an idle machine (20 and 39 µs a
   brick without, 30 and 79 with, other builds running); the edits have 4 ms a frame as before.
 - **The atlas was not full in Yohan's play**: 357 587 bricks of 393 216, about 35 000 rows free, a blast writes about 1 300 nodes.
+- **Checked on `next` with Session 35's code**, 16 blasts from 3 m and from 10 m: nothing hangs in the image but thrown grains and one piece of
+  135 cells of a blasted bush, which stands there in the world.
+- **A full atlas draws no wrong block either** (Session 34's `full_atlas_edits.rs`, 40 quick blasts in an atlas held to 65 536 rows, what a ray
+  meets against the stored edits): 0 voxels of 384 768 differ at 1 cm, the rest drawn at 2 to 4 cm, with Session 34's 4 096 rows kept for edits
+  and without them (256 kept, 259 left free). `terrain_edits.rs` needed no change for it.
 
 **Verification Gate** (on `next` `a9eae5a`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, `blast_drawn` **2 passed** (the
 same run without the fix counted the bricks above), `edited_plants` **1 passed** (it fails without its fix).
@@ -3215,3 +3220,45 @@ fronds, in voxels (the oracle's too). A tree felled by a blast may keep its crow
 
 **Verification.** `cargo check --workspace --all-targets` 0 warnings, the five crates' `wasm32` check; the tests named above and the oracle's
 goldens of the scattered, felled and unstamped objects, the columns and the craters; `blast_drawn.rs` (no relief back over a crater).
+
+### Session 36, Suite (branch `claude/water-0cbc14`) — 04/12/2026 : Flying over the Water as It Is Played
+
+**Asked:** fly over a sea scene, `test-river` and `test-landscape` in the real renderer, fix what looks wrong in the water; let the standing
+rivers drain where a bank is dug, if it is small. Every view of `test-river`, `test-sea`, `test-lakes` and `test-landscape` drawn with the
+played water (`tp-bench gpu --water-play=2`), a spring in `dunes` and `test-forest` (`--spring=L/s`, new).
+
+- **`test-lakes`' lakes were not drawn in play** (Session 36's own): the thread sent their tiles before the ground under them had come, a wall.
+  The world's copy sends them whole now, the thread their levels. `water_off.rs` counts the columns of lake drawn: 4,445 as in the step.
+- **A river from close by looked like a grey road** (20 cm of clear water over gravel): some body and sky from close by too, its ripples livelier.
+- **A cascade was white bars with bare rock between**: each flat top of water, 16 cm wide, half in a face of 70 degrees. On
+  the face of a fall the played water's sheet follows the slope, white (`ShallowWater::cascades`; the oracle's instances without).
+- **A standing river runs out through a bank dug open** (`open_rivers`): its columns beside a dig kept at its level without end, as its
+  water comes from upstream; 0.63 m in a trench dug 1.1 m past its edge. The river itself does not lower. A spring whose tile waited for
+  its ground on the thread fell asleep for good: woken when the ground comes. No water felt over the hollows its line crosses (none was drawn).
+
+`docs/reports/2026-12-04-water-flight.jpg` (the fall, the first lake, a river seen from close by, before and after).
+
+### Session 34, Suite 2 (branch `night-3-far`) — 05/12/2026 : Yohan's Play Test, Item 8 Part 1 (the 10 to 14 km View)
+
+**The terrain's window of roots follows the scene's view distance** (`far_view.rs`, `TerrainRuntime::new`): `test-landscape` sees 10 km and its
+own window (level 9, 26 roots of 82 m) ended at 1 km. Now 18 × 4 × 18 roots of 1,311 m (level 13), so at least 10.4 km around the eye. Scenes whose
+window already covers their view keep it (the unit test: views of 600, 900 and 1,000 m). The oracle's page gives the window by
+hand (`?racines=13:16,4,16`).
+
+**The mountains' shadows** reach as far as the scene asks (`sunMapWorld`, 6 km in `test-landscape`): the world sheet of the far shadow map
+(the shaders held it already, `sun_map_far.wgsl`, `sunWorld`), planned as the oracle's `planner.ts`.
+
+**A slider** (F3, Quality): "View (km, 0: the scene's)", up to 14 km, applied when the scene is loaded again: the window is made at the load.
+
+**Drawn by the water session** on an earlier tip (`d3fd659`; untimed, a dev build, five places of `test-landscape`): islands and hills to the
+horizon, its sea between them.
+**Not measured alone: what it costs a frame.**
+
+**Left:**
+- **Forests beyond about 2 km are not drawn:** `instances_for_batch` gives no scattered objects to nodes coarser than level 7. Lifting that
+  limit needs far more regions of trees than the cache holds (over 100,000 for a forest seen to 10 km, the cap is 32,768): the far regions would
+  be placed on their thread and not kept.
+- `depth_near` 0.05 and no reversed Z: agreed with the water session, which cuts its sea by the image's distance.
+
+**Verification** (on `next` `1e4b30f`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; the root window's unit test run
+alone. No GPU test of this piece has run.

@@ -13,6 +13,7 @@ pub mod clouds;
 pub mod context;
 pub mod effects;
 pub mod error;
+pub mod far_view;
 pub mod hot_reload;
 pub mod lighting;
 pub mod objects;

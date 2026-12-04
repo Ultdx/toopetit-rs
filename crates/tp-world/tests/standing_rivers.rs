@@ -2,8 +2,9 @@
 
 use std::path::Path;
 
+use glam::DVec3;
 use tp_scene::{FsAssetSource, LoadedScene, load_scene};
-use tp_world::VoxelWorld;
+use tp_world::{Command, FIXED_DT, VoxelWorld};
 
 fn scene(id: &str) -> Option<LoadedScene> {
     let dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
@@ -53,4 +54,47 @@ fn the_played_sea_goes_on_past_its_map() {
     assert!(level.abs() < 1.5, "at its level, waves included: {level}");
     let inland = (-1400.0, -3500.0);
     assert_eq!(w.water_level_at(inland.0, inland.1, None), None, "no sea in the forest");
+}
+
+/// A bank dug open: the river's water fills the pit, on the water's own thread.
+#[test]
+fn a_standing_river_runs_into_a_pit_dug_in_its_bank() {
+    let Some(loaded) = scene("test-landscape") else { return };
+    let mut w = VoxelWorld::from_loaded_scene(&loaded);
+    w.play_water(&loaded, 2);
+    // (the middle of a segment in its bed, and its side: where the bank comes out of the water)
+    let job = w.terrain.job_ro.clone().unwrap();
+    let rivers = w.standing_rivers().unwrap().clone();
+    let (mx, mz, nx, nz, level, at) = rivers
+        .segments()
+        .iter()
+        .find_map(|s| {
+            let (mx, mz) = ((s[0] + s[4]) as f64 / 2.0, (s[1] + s[5]) as f64 / 2.0);
+            let l = (s[4] - s[0]).hypot(s[5] - s[1]) as f64;
+            let (nx, nz) = (-(s[5] - s[1]) as f64 / l, (s[4] - s[0]) as f64 / l);
+            let (level, at) = (rivers.level_at(mx, mz)?, s[3] as f64 - 0.3);
+            let h = |d: f64| job.height_at_world(mx + nx * d, mz + nz * d).unwrap();
+            (level - h(0.0) < 0.6 && h(at + 1.4) > level + 0.2 && h(at + 1.4) < level + 1.0).then_some((mx, mz, nx, nz, level, at))
+        })
+        .expect("a bank over the water");
+    let (x, z) = (mx + nx * at, mz + nz * at);
+    w.focus = DVec3::new(x, level + 2.0, z);
+    for _ in 0..60 {
+        w.step(FIXED_DT);
+    }
+    assert!(w.water.tiles.is_empty(), "nothing stepped before the dig");
+    // (a trench out of the river, 1.5 m past its edge, 0.6 m under its level)
+    for k in 0..4 {
+        let d = at + 0.5 * k as f64;
+        w.apply_command(Command::Dig { center: DVec3::new(mx + nx * d, level, mz + nz * d), radius_m: 0.6, material: None });
+    }
+    for _ in 0..8 * 60 {
+        w.step(FIXED_DT);
+        w.settle_water_thread();
+    }
+    let d = at + 1.4;
+    let (px, pz) = (mx + nx * d, mz + nz * d);
+    let (depth, ground) = (w.water.depth_m_at(px, pz), tp_world::water_world::surface_at(&w.terrain, px, pz).unwrap());
+    println!("the river at {level:.2} m; the trench's end, 1.1 m past it, dug to {ground:.2} m: {depth:.2} m of water, {} tiles", w.water.tiles.len());
+    assert!(ground < level - 0.3 && depth > 0.2, "{depth} m of water over {ground}, the river at {level}");
 }

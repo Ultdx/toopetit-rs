@@ -283,7 +283,8 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   let now = V.now.x / 60.0;
   let view = normalize(P.eye.xyz - world);
   let wk = wakes(world.xz);
-  let r = ripple(world.xz, waterFoot(d, view)) + wk.xy;
+  // (a river's water, the port's: livelier, flowing over its bed; calm and clear over gravel it looked like a grey road from close by)
+  let r = ripple(world.xz, waterFoot(d, view)) * (1.0 + 1.8 * V.drift[5].w * select(0.0, 1.0, crest < 0.0)) + wk.xy;
   // (the eye out of the water, a normal turned away from it (the back of a wave at a grazing angle): turned toward the eye, the
   // surface seen from above; it was drawn as seen from under the water, dark patches, phase 30h.3)
   let nv = dot(view, surface);
@@ -317,7 +318,8 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   let river = select(0.0, 1.0, crest < 0.0);
   // (a river far away, the port's: its bed drawn by the terrain's coarse bricks comes up through 40 cm of water, and the shore's fade took
   // its sky away: a grey line like its gravel. V.drift[5].w 1: some water over the bed whatever its bricks say, and the sky in it)
-  let far = river * V.drift[5].w * smoothstep(12.0, 90.0, d);
+  let over = max(0.0, abs(here.w) - d) * abs(view.y);
+  let far = river * V.drift[5].w * mix(0.5 * smoothstep(0.01, 0.12, over), 1.0, smoothstep(12.0, 90.0, d));
   let T = exp(-max(far * 0.6 / max(view.y, 0.15), abs(behind.w) - d) * (vec3f(0.42, 0.12, 0.09) + river * vec3f(1.3, 1.1, 1.2)));
   let sunNow = waterSun(world);
   let sun = sunNow.x;

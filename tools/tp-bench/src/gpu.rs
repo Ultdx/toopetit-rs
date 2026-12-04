@@ -376,6 +376,16 @@ pub fn run(args: &[String]) -> ExitCode {
                 // (the water on its own thread keeps up with a simulation run faster than the clock)
                 w.settle_water_thread();
             }
+            // (`--spring=L/s`: the Spring tool used where the camera looks, then `--spring-for=s` seconds of it, 10 by default)
+            if let Some(rate) = flag_value(args, "spring").and_then(|s| s.parse().ok()) {
+                let (eye, fwd) = (glam::DVec3::from_array(cam.eye), glam::DVec3::from_array(cam.forward()));
+                println!("  Spring of {rate} L/s: {:?}", w.spring_tool(eye, fwd, rate));
+                let s: f64 = flag_value(args, "spring-for").and_then(|s| s.parse().ok()).unwrap_or(10.0);
+                for _ in 0..(s * 60.0) as usize {
+                    w.step(FIXED_DT);
+                    w.settle_water_thread();
+                }
+            }
             if !w.particle_water.particles.is_empty() {
                 w.settle_particle_water();
             }
