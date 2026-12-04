@@ -12,6 +12,7 @@
 
 mod actor_tool;
 mod camera;
+mod measure;
 mod ui;
 
 use std::collections::HashMap;
@@ -47,6 +48,7 @@ struct CliConfig {
     shaders_dir: PathBuf,
     /// `--shot=<png>`: the frame saved there `--shot-after=<s>` seconds (6 by default) after the scene's load, then the app closes.
     shot: Option<(PathBuf, f64)>,
+    measure: measure::MeasureArgs,
 }
 
 impl CliConfig {
@@ -79,6 +81,7 @@ impl CliConfig {
             scenes_dir,
             shaders_dir,
             shot,
+            measure: measure::MeasureArgs::parse(&flag),
         }
     }
 }
@@ -119,6 +122,7 @@ struct ActiveApp {
     time_scale: f64,
     /// `--shot`: where and when the frame is saved; `done` once it is (the app then closes).
     shot: Option<(PathBuf, Instant)>,
+    measure: Option<measure::Measure>,
     done: bool,
     active_tool: SandboxTool,
     /// The Slice tool's cut, turned about the line of sight (eighths of a turn from upright).
@@ -206,6 +210,7 @@ impl ActiveApp {
         renderer.options.detail_reach_m = 10.0;
         // (the trees up close in branches and fronds, Yohan's wish: the F3 panel's "Fine Crowns" goes back to the oracle's)
         renderer.options.near_crowns = true;
+        renderer.options.view_distance_m = cfg.measure.view_km.map(|km| (km * 1000.0) as f32);
 
         let source = FsAssetSource::new(&cfg.scenes_dir);
         let available_scenes = list_scenes(&source)
@@ -218,6 +223,7 @@ impl ActiveApp {
         let camera = renderer
             .load_scene(&ctx, &loaded)
             .map_err(|e| format!("renderer.load_scene failed: {e}"))?;
+        let camera = cfg.measure.place(camera);
         let t_warm = Instant::now();
         let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 32);
         let t_world = Instant::now();
@@ -309,6 +315,7 @@ impl ActiveApp {
             last_stats: RenderStats::default(),
             toast: None,
             shot: cfg.shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + Duration::from_secs_f64(*s))),
+            measure: cfg.measure.seconds.map(measure::Measure::new),
             done: false,
         })
     }
@@ -884,6 +891,9 @@ impl ActiveApp {
         }
 
         output.present();
+        if self.measure.as_mut().is_some_and(|m| m.frame(&self.last_stats)) {
+            self.done = true;
+        }
 
         if let Some(next) = actions.load_scene {
             self.switch_scene(&next);
@@ -937,9 +947,11 @@ impl ApplicationHandler for AppRunner {
         if self.state.is_some() {
             return;
         }
+        let (w, h) = self.cfg.measure.window.unwrap_or((1280, 720));
         let attrs = Window::default_attributes()
             .with_title(format!("toopetit-rs — {}", self.cfg.scene_id))
-            .with_inner_size(PhysicalSize::new(1280u32, 720u32));
+            .with_decorations(self.cfg.measure.window.is_none())
+            .with_inner_size(PhysicalSize::new(w, h));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         match ActiveApp::new(window, &self.cfg) {
             Ok(app) => self.state = Some(app),

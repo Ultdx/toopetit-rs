@@ -207,6 +207,8 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     // (`--detail=s`, `--reach=m`: the tree's LOD scale and fine reach; `--budget`: the application's frame budget, `tp-app`'s
     // quality (`--budget=app`: also its resolution 100 %, LOD 0.5, 12 m), its state printed every second of frames)
+    // (`--view-km=km`: the view distance, the terrain's window with it; the scene's without)
+    renderer.options.view_distance_m = flag_value(args, "view-km").and_then(|s| s.parse::<f32>().ok()).map(|km| km * 1000.0);
     if let Some(s) = flag_value(args, "detail").and_then(|s| s.parse().ok()) {
         renderer.options.detail_scale = s;
     }
