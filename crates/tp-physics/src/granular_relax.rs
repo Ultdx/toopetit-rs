@@ -1,0 +1,784 @@
+//! The relaxation of granular and cohesive matter (`granular.ts`: `outside`, `collect`, `relax`, `check`, `crumble`): the cells around an
+//! edit are checked, a pass every other step. Sand slides down to its angle of repose, matter with nothing under it falls as grains,
+//! cohesive matter past its ledge or its roof's span crumbles.
+//!
+//! - A top grain is compared with the columns beside it: the drop D_k counted from the grain's own level, unstable at D_1 ≥ 2, D_2 ≥ 3,
+//!   D_4 ≥ 4 or D_8 > 8 tan θ (Invariant #8).
+//! - What is done a pass is counted (`RELAX_CHECKS` cells), never timed: the oracle's result with its clock frozen.
+//! - The order of the checks decides what comes of them: the queues are the oracle's `Set`s (the order cells were added), filled brick by
+//!   brick as its marks are flushed.
+
+use std::collections::VecDeque;
+
+use glam::{DVec3, IVec3};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::granular::{Grain, Granular, MAX_CLUMP, MAX_DROP, POUR_DROP, RELAX_CHECKS, REPOSE_BASE};
+use crate::granular_throw::piece_side;
+use crate::static_matter::ObjectId;
+
+/// Cells of a layer crumbling together at most (`CRUMBLE_REGION`).
+pub const CRUMBLE_REGION: usize = 256;
+/// Columns of a roof come down as one block at most, and the cells above each (`COLLAPSE_REGION`, `COLLAPSE_DEPTH`).
+pub const COLLAPSE_REGION: usize = 4096;
+pub const COLLAPSE_DEPTH: i32 = 256;
+/// Fewer cells than this: no block, crumbled as usual (`RUBBLE_LIMIT`).
+pub const RUBBLE_LIMIT: usize = 512;
+/// Reach of the relaxation around an edit from outside (`ZONE_MARGIN`, cells).
+pub const ZONE_MARGIN: i32 = 24;
+
+const DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+
+/// Where grains lie: the terrain (`None`, its cells across its columns) or a static object (its cells).
+pub type Space = Option<ObjectId>;
+
+/// The matter the grains read and write (`Space`, for every space at once: a check in one may lay grains in another).
+pub trait GrainWorld {
+    /// Matter at a cell; 255: unknown, or another object's.
+    fn get(&mut self, s: Space, x: i32, y: i32, z: i32) -> u8;
+    /// Matter of the space itself at a cell.
+    fn matter(&mut self, s: Space, x: i32, y: i32, z: i32) -> u8;
+    /// A cell written; false where it cannot be, or holds `m` already.
+    fn set(&mut self, s: Space, x: i32, y: i32, z: i32, m: u8) -> bool;
+    /// The world point of a cell's centre (`x` may lie between cells).
+    fn world(&self, s: Space, x: f64, y: f64, z: f64) -> DVec3;
+    /// Whether the space is still there, and holds matter that moves (`holdsGranular`).
+    fn holds(&mut self, _s: Space) -> bool {
+        true
+    }
+    /// Whether the space is an object resting on a support: it never crumbles (`restsOn`).
+    fn rests(&self, _s: Space) -> bool {
+        false
+    }
+    /// The first cell of the terrain's column holding (`x`, `z`); `None` in an object: its roofs never come down as one block.
+    fn column_base(&mut self, _s: Space, _x: i32, _z: i32) -> Option<IVec3> {
+        None
+    }
+    /// A grain about to fly: false to keep it out of the grains in flight (a test's record).
+    fn spawned(&mut self, _g: &Grain) -> bool {
+        true
+    }
+    /// Whether static matter holds a world point (`solidXYZ`; unknown: solid).
+    fn solid(&mut self, p: DVec3) -> bool;
+    /// One cell of matter `m` laid at a world point, in what holds it from below (`place`); `None` where it cannot be.
+    fn place(&mut self, p: DVec3, m: u8) -> Option<(Space, IVec3)>;
+    /// Whether what a grain landed on at `p` is not ready for it yet: it waits there at rest (`reading`).
+    fn waits(&mut self, _p: DVec3) -> bool {
+        false
+    }
+    /// Around a deposit at `p`: what is kept of the matter's tops there is out of date (`forgetTops`).
+    fn laid_at(&mut self, _p: DVec3) {}
+    /// The terrain's brick holding a point: its corners when it is empty; `None` without terrain (`emptyBrick`).
+    fn empty_brick(&mut self, _p: DVec3) -> Option<Option<[DVec3; 2]>> {
+        None
+    }
+    /// The highest top of the static matter over a box of x and z (`pathTop`); NaN without terrain, or where it is not loaded.
+    fn top(&mut self, _lo: [f64; 2], _hi: [f64; 2]) -> f64 {
+        f64::NAN
+    }
+    /// The boxes of the movable rigid bodies a grain may come to rest on (`movable`: fragments are transient).
+    fn movable(&mut self) -> Vec<[DVec3; 2]> {
+        Vec::new()
+    }
+    /// The dynamic body whose matter is at a point, and whether it is a transient fragment (`voxelBody`).
+    fn body(&mut self, _p: DVec3) -> Option<(ObjectId, bool)> {
+        None
+    }
+    /// The cells `ms` laid on a body around a point (`onBody`): how many.
+    fn on_body(&mut self, _body: ObjectId, _p: DVec3, _ms: &[u8]) -> usize {
+        0
+    }
+}
+
+/// A set of cells as a JS `Set`: taken in the order they were added; a cell taken out, then added again, comes last.
+#[derive(Default)]
+pub(crate) struct Cells {
+    order: VecDeque<(u64, u32)>,
+    at: FxHashMap<u64, u32>,
+    next: u32,
+}
+
+/// (24 bits for x and z, 16 for y: ± 83 km, ± 327 m)
+fn key(x: i32, y: i32, z: i32) -> u64 {
+    (((x + (1 << 23)) as u64 & 0xff_ffff) << 40) | (((z + (1 << 23)) as u64 & 0xff_ffff) << 16) | ((y + (1 << 15)) as u64 & 0xffff)
+}
+
+fn cell(k: u64) -> IVec3 {
+    IVec3::new((k >> 40) as i32 - (1 << 23), (k & 0xffff) as i32 - (1 << 15), (k >> 16 & 0xff_ffff) as i32 - (1 << 23))
+}
+
+impl Cells {
+    fn insert(&mut self, k: u64) {
+        if let std::collections::hash_map::Entry::Vacant(e) = self.at.entry(k) {
+            e.insert(self.next);
+            self.order.push_back((k, self.next));
+            self.next = self.next.wrapping_add(1);
+        }
+    }
+
+    fn remove(&mut self, k: u64) {
+        self.at.remove(&k);
+    }
+
+    fn pop(&mut self) -> Option<u64> {
+        while let Some((k, n)) = self.order.pop_front() {
+            if self.at.get(&k) == Some(&n) {
+                self.at.remove(&k);
+                return Some(k);
+            }
+        }
+        None
+    }
+
+    fn iter(&self) -> impl Iterator<Item = u64> + '_ {
+        self.order.iter().filter(|(k, n)| self.at.get(k) == Some(n)).map(|e| e.0)
+    }
+}
+
+/// The cells of a brick marked to check, one bit each, in the order of a scan of the brick (x, then y, then z).
+struct Marks {
+    brick: IVec3,
+    cells: [u64; 64],
+}
+
+/// The cells written in a column of the terrain or in an object since they were last collected (`VoxelObject.edited`), in the space's
+/// cells; those past `mark` come from outside the relaxation.
+struct Edits {
+    space: Space,
+    column: (i32, i32),
+    cells: Vec<IVec3>,
+    mark: usize,
+}
+
+/// A settling deadline (`calm`): matter within `r` of `c` slides and crumbles no more from step `at` on.
+#[derive(Debug, Clone, Copy)]
+pub struct Calm {
+    pub c: DVec3,
+    pub r: f64,
+    pub at: u64,
+}
+
+/// What the relaxation did since the start (`stats`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RelaxStats {
+    pub moved: u64,
+    /// Cells of roofs come down as one block.
+    pub collapsed: u64,
+}
+
+/// The relaxation's state: the cells to check, where they may move, the edits not collected yet.
+#[derive(Default)]
+pub struct Relaxation {
+    /// The cells with nothing under them, checked first, then the others; per space.
+    queues: [Vec<(Space, Cells)>; 2],
+    /// The 16³ cells of each space where grains may move.
+    zones: FxHashMap<Space, FxHashSet<IVec3>>,
+    edits: Vec<Edits>,
+    edited: FxHashMap<(Space, (i32, i32)), usize>,
+    marks: Vec<Marks>,
+    marked: FxHashMap<IVec3, usize>,
+    last: Option<(IVec3, usize)>,
+    pub calms: Vec<Calm>,
+    /// The steps since the start: a pass every other one, the first direction a grain looks in turned by it.
+    pub pass: u64,
+    pub stats: RelaxStats,
+}
+
+const URGENT: usize = 0;
+const ACTIVE: usize = 1;
+
+fn queue(q: &mut Vec<(Space, Cells)>, s: Space) -> &mut Cells {
+    let i = q.iter().position(|e| e.0 == s).unwrap_or_else(|| {
+        q.push((s, Cells::default()));
+        q.len() - 1
+    });
+    &mut q[i].1
+}
+
+impl Relaxation {
+    /// The cells to check, as the next pass reads them.
+    pub fn queued(&self) -> impl Iterator<Item = (Space, IVec3)> + '_ {
+        self.queues.iter().flatten().flat_map(|(s, c)| c.iter().map(|k| (*s, cell(k))))
+    }
+
+    /// The cells with nothing under them queued, and the others.
+    pub fn queued_count(&self) -> [usize; 2] {
+        [URGENT, ACTIVE].map(|q| self.queues[q].iter().map(|e| e.1.at.len()).sum())
+    }
+
+    /// Whether cells are queued, or edits not collected yet (`busy`, the grains in flight aside).
+    pub fn busy(&self) -> bool {
+        self.queued_count() != [0, 0] || self.edits.iter().any(|e| !e.cells.is_empty())
+    }
+
+    /// The edits not collected yet and the zones forgotten: nothing will relax.
+    pub fn forget(&mut self) {
+        self.edits.clear();
+        self.edited.clear();
+        self.zones.clear();
+    }
+
+    /// The list of the cells written in a column of the terrain, or in an object (`column` (0, 0)). The lists are collected in the order
+    /// they were made, kept until nothing is left to settle.
+    pub fn track(&mut self, s: Space, column: (i32, i32)) -> usize {
+        let edits = &mut self.edits;
+        *self.edited.entry((s, column)).or_insert_with(|| {
+            edits.push(Edits { space: s, column, cells: Vec::new(), mark: 0 });
+            edits.len() - 1
+        })
+    }
+
+    /// A cell written: what lies around it is checked at the next pass.
+    pub fn edit(&mut self, s: Space, c: IVec3) {
+        let i = self.track(s, if s.is_none() { (c.x >> 6, c.z >> 6) } else { (0, 0) });
+        self.edits[i].cells.push(c);
+    }
+
+    /// The 16³ cells of a space where grains may move: the box `lo`..`hi` and `margin` around it (`zone`).
+    pub fn zone(&mut self, s: Space, lo: IVec3, hi: IVec3, margin: i32) {
+        let set = self.zones.entry(s).or_default();
+        for z in (lo.z - margin) >> 4..=(hi.z + margin) >> 4 {
+            for y in (lo.y - margin) >> 4..=(hi.y + margin) >> 4 {
+                for x in (lo.x - margin) >> 4..=(hi.x + margin) >> 4 {
+                    set.insert(IVec3::new(x, y, z));
+                }
+            }
+        }
+    }
+
+    fn mark(&mut self, x: i32, y: i32, z: i32) {
+        let brick = IVec3::new(x >> 4, y >> 4, z >> 4);
+        let i = match self.last {
+            Some((b, i)) if b == brick => i,
+            _ => {
+                let marks = &mut self.marks;
+                let i = *self.marked.entry(brick).or_insert_with(|| {
+                    marks.push(Marks { brick, cells: [0; 64] });
+                    marks.len() - 1
+                });
+                self.last = Some((brick, i));
+                i
+            }
+        };
+        let k = ((x & 15) + 16 * (y & 15) + 256 * (z & 15)) as usize;
+        self.marks[i].cells[k >> 6] |= 1 << (k & 63);
+    }
+
+    /// A settling deadline around `c` (radius `r`) from step `at` (`calm`).
+    pub fn calm(&mut self, c: DVec3, r: f64, at: u64) {
+        self.calms.push(Calm { c, r, at });
+    }
+}
+
+impl Granular {
+    /// A cell written by the grains themselves: its neighbours are checked again.
+    fn write<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, m: u8) -> bool {
+        let done = w.set(s, x, y, z, m);
+        if done {
+            self.relaxation.edit(s, IVec3::new(x, y, z));
+        }
+        done
+    }
+
+    /// The edits made since the last step's end (`outside`: commands, merges) open a zone around them.
+    pub fn outside<W: GrainWorld + ?Sized>(&mut self, w: &mut W) {
+        let r = &mut self.relaxation;
+        let boxes: Vec<(Space, IVec3, IVec3)> = r
+            .edits
+            .iter()
+            .filter(|e| e.cells.len() > e.mark && w.holds(e.space))
+            .map(|e| {
+                let new = &e.cells[e.mark..];
+                let box_of = |a: (IVec3, IVec3), c: &IVec3| (a.0.min(*c), a.1.max(*c));
+                let (lo, hi) = new.iter().fold((IVec3::MAX, IVec3::MIN), box_of);
+                (e.space, lo, hi)
+            })
+            .collect();
+        for (s, lo, hi) in boxes {
+            r.zone(s, lo, hi, ZONE_MARGIN);
+        }
+    }
+
+    /// Whether this step relaxes (one in two, 30 Hz); the edits are collected then (`advance`).
+    pub fn gather<W: GrainWorld + ?Sized>(&mut self, w: &mut W, tick: u64) -> bool {
+        let r = &mut self.relaxation;
+        r.pass += 1;
+        if r.pass & 1 == 0 {
+            return false;
+        }
+        // (a deadline is kept 10 s past its step: a later dig there settles again)
+        r.calms.retain(|k| tick < k.at + 600);
+        self.collect(w);
+        true
+    }
+
+    /// The pass itself (`relax`), then the zones closed when nothing is left to settle.
+    pub fn settle<W: GrainWorld + ?Sized>(&mut self, w: &mut W, tick: u64) {
+        self.relax(w, tick);
+        let r = &mut self.relaxation;
+        if self.grains.is_empty() && r.queues.iter().all(|q| q.is_empty()) {
+            r.zones.clear();
+            r.edits.retain(|e| !e.cells.is_empty());
+            r.edited = r.edits.iter().enumerate().map(|(i, e)| ((e.space, e.column), i)).collect();
+        }
+    }
+
+    /// The end of a step: what is edited from here on comes from outside.
+    pub fn end_step(&mut self) {
+        for e in &mut self.relaxation.edits {
+            e.mark = e.cells.len();
+        }
+    }
+
+    /// Every cell written wakes those that may now move (`collect`): itself, the cells below and above it, those beside all three.
+    fn collect<W: GrainWorld + ?Sized>(&mut self, w: &mut W) {
+        for i in 0..self.relaxation.edits.len() {
+            let s = self.relaxation.edits[i].space;
+            let mut cells = std::mem::take(&mut self.relaxation.edits[i].cells);
+            self.relaxation.edits[i].mark = 0;
+            if w.holds(s) {
+                for (k, c) in cells.iter().enumerate() {
+                    for y in c.y - 1..=c.y + 1 {
+                        for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                            self.relaxation.mark(c.x + dx, y, c.z + dz);
+                        }
+                    }
+                    // (the oracle's test, on its flat list of x, y, z: a flush at two of the multiples of 256 cells in four)
+                    if (3 * (k + 1)) & 767 == 0 {
+                        self.flush_marks(w, s);
+                    }
+                }
+                self.flush_marks(w, s);
+            }
+            cells.clear();
+            self.relaxation.edits[i].cells = cells;
+        }
+    }
+
+    /// The marked cells that may move queued (`flushMarks`), brick by brick in the order marked, their cells in the order of a scan.
+    fn flush_marks<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space) {
+        let mut marks = std::mem::take(&mut self.relaxation.marks);
+        self.relaxation.marked.clear();
+        self.relaxation.last = None;
+        for m in &marks {
+            if !self.relaxation.zones.get(&s).is_some_and(|z| z.contains(&m.brick)) {
+                continue;
+            }
+            for (i, &word) in m.cells.iter().enumerate() {
+                let mut bits = word;
+                while bits != 0 {
+                    let k = ((i as i32) << 6) + bits.trailing_zeros() as i32;
+                    bits &= bits - 1;
+                    let (x, y, z) = (m.brick.x * 16 + (k & 15), m.brick.y * 16 + (k >> 4 & 15), m.brick.z * 16 + (k >> 8));
+                    if !self.table.moves[w.matter(s, x, y, z) as usize] {
+                        continue;
+                    }
+                    let under = w.get(s, x, y - 1, z);
+                    if under != 0 && !self.may_move_on(w, s, x, y, z) {
+                        continue;
+                    }
+                    queue(&mut self.relaxation.queues[if under == 0 { URGENT } else { ACTIVE }], s).insert(key(x, y, z));
+                }
+            }
+        }
+        marks.clear();
+        self.relaxation.marks = marks;
+    }
+
+    /// Whether a cell with matter under it can move at all (`mayMoveOn`): sand free above or on three sides; cohesive matter as a needle,
+    /// nothing above, one neighbour at most on its layer and under it.
+    fn may_move_on<W: GrainWorld + ?Sized>(&self, w: &mut W, s: Space, x: i32, y: i32, z: i32) -> bool {
+        let m = w.get(s, x, y, z);
+        let above = w.get(s, x, y + 1, z);
+        if self.table.is_granular(m) {
+            return above == 0 || sides(w, s, x, y, z) <= 1;
+        }
+        above == 0 && sides(w, s, x, y, z) <= 1 && sides(w, s, x, y - 1, z) <= 1
+    }
+
+    /// At most `RELAX_CHECKS` cells checked (`relax`): those with nothing under them first.
+    fn relax<W: GrainWorld + ?Sized>(&mut self, w: &mut W, tick: u64) {
+        let mut budget = RELAX_CHECKS;
+        for q in [URGENT, ACTIVE] {
+            while let Some(s) = self.relaxation.queues[q].first().map(|e| e.0) {
+                while !self.relaxation.queues[q][0].1.at.is_empty() {
+                    if budget == 0 {
+                        return;
+                    }
+                    budget -= 1;
+                    let Some(k) = self.relaxation.queues[q][0].1.pop() else { break };
+                    let c = cell(k);
+                    if self.check(w, s, c.x, c.y, c.z, tick) {
+                        self.relaxation.stats.moved += 1;
+                    }
+                }
+                self.relaxation.queues[q].remove(0);
+            }
+        }
+    }
+
+    /// Whether a cell is past a settling deadline (`calmed`): it may only fall.
+    fn calmed<W: GrainWorld + ?Sized>(&self, w: &W, s: Space, x: i32, y: i32, z: i32, tick: u64) -> bool {
+        if self.relaxation.calms.is_empty() {
+            return false;
+        }
+        let p = w.world(s, f64::from(x), f64::from(y), f64::from(z));
+        self.relaxation.calms.iter().any(|k| {
+            let d = p - k.c;
+            tick >= k.at && d.x * d.x + d.y * d.y + d.z * d.z < k.r * k.r
+        })
+    }
+
+    /// The slide of an unstable top grain (`slide`): towards the deepest unstable direction, to the first column of the path at least two
+    /// cells lower: its way, how far it is and how deep.
+    fn slide<W: GrainWorld + ?Sized>(&self, w: &mut W, s: Space, x: i32, y: i32, z: i32, tan: f64) -> Option<(i32, i32, i32, i32)> {
+        let mut best: Option<(i32, i32, i32, i32)> = None;
+        let turn = (i64::from(x) * 7 + i64::from(z) * 13 + self.relaxation.pass as i64) & 3;
+        for i in 0..4 {
+            let (dx, dz) = DIRS[((i + turn) & 3) as usize];
+            let (mut target, mut depth, mut unstable) = (0, 0, false);
+            for k in 1..=REPOSE_BASE {
+                let d = drop_at(w, s, x + dx * k, y, z + dz * k);
+                if d < 0 {
+                    break;
+                }
+                if target == 0 && d >= 2 {
+                    (target, depth) = (k, d);
+                }
+                if (k == 1 && d >= 2) || (k == 2 && d >= 3) || (k == 4 && d >= 4) || (k == REPOSE_BASE && f64::from(d) > f64::from(REPOSE_BASE) * tan) {
+                    unstable = true;
+                }
+                if unstable && target != 0 {
+                    break;
+                }
+            }
+            if unstable && target != 0 && best.is_none_or(|b| depth > b.3) {
+                best = Some((dx, dz, target, depth));
+            }
+        }
+        best
+    }
+
+    /// One cell checked (`check`): it falls, slides, crumbles or stays; whether it moved. A sliding grain follows the slope down to where
+    /// it rests within the same check.
+    pub fn check<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, tick: u64) -> bool {
+        let m = w.get(s, x, y, z);
+        let tan = f64::from(self.table.repose[m as usize]);
+        if !(tan > 0.0) {
+            // (past a settling deadline, only what has nothing under it or stands thin moves: slopes and ledges stay)
+            return self.table.overhang[m as usize] > 0
+                && (sides(w, s, x, y, z) < 2 || !self.calmed(w, s, x, y, z, tick))
+                && self.crumble(w, s, x, y, z, m, tick);
+        }
+        if w.get(s, x, y - 1, z) == 0 {
+            // (the grains above it fall with it, as one)
+            let mut ms = vec![m];
+            let mut k = y + 1;
+            while ms.len() < MAX_CLUMP as usize {
+                let c = w.get(s, x, k, z);
+                if c == 0 || c == 255 || !self.table.is_granular(c) {
+                    break;
+                }
+                ms.push(c);
+                k += 1;
+            }
+            for k in 0..ms.len() as i32 {
+                self.write(w, s, x, y + k, z, 0);
+            }
+            let mut p = w.world(s, f64::from(x), f64::from(y), f64::from(z));
+            p.y += (ms.len() - 1) as f64 * 0.005;
+            self.spawn(w, p, DVec3::ZERO, ms, 0, 0, tick);
+            return true;
+        }
+        let walled = sides(w, s, x, y, z) > 1;
+        if walled && (self.calmed(w, s, x, y, z, tick) || w.get(s, x, y + 1, z) != 0) {
+            return false;
+        }
+        let Some(first) = self.slide(w, s, x, y, z, tan) else { return false };
+        self.write(w, s, x, y, z, 0);
+        let (mut tx, mut ty, mut tz) = (x, y, z);
+        let mut best = Some(first);
+        for _ in 0..32 {
+            let Some((dx, dz, k, depth)) = best else { break };
+            if k == 1 && depth > POUR_DROP {
+                // (over a deeper edge the grain pours off and falls)
+                let p = w.world(s, f64::from(tx + dx), f64::from(ty), f64::from(tz + dz));
+                self.spawn(w, p, DVec3::new(f64::from(dx) * 0.2, 0.0, f64::from(dz) * 0.2), vec![m], 0, 0, tick);
+                return true;
+            }
+            tx += dx * k;
+            ty -= depth - 1;
+            tz += dz * k;
+            best = self.slide(w, s, tx, ty, tz, tan);
+        }
+        if self.write(w, s, tx, ty, tz, m) {
+            return true;
+        }
+        self.write(w, s, x, y, z, m);
+        false
+    }
+
+    /// A cohesive cell with nothing under it falls unless its layer holds it (`crumble`); a needle crumbles from the top down to a stub.
+    #[allow(clippy::too_many_arguments)]
+    fn crumble<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, m: u8, tick: u64) -> bool {
+        if w.rests(s) {
+            return false;
+        }
+        let at = |w: &W, x: i32, y: i32, z: i32| w.world(s, f64::from(x), f64::from(y), f64::from(z));
+        if w.get(s, x, y - 1, z) != 0 {
+            if w.get(s, x, y + 1, z) != 0 || sides(w, s, x, y, z) > 1 || sides(w, s, x, y - 1, z) > 1 {
+                return false;
+            }
+            self.write(w, s, x, y, z, 0);
+            // (pushed off its stub, away from its neighbour)
+            let dx = if w.get(s, x + 1, y, z) != 0 {
+                -1
+            } else if w.get(s, x - 1, y, z) != 0 {
+                1
+            } else {
+                0
+            };
+            let dz = if dx != 0 {
+                0
+            } else if w.get(s, x, y, z + 1) != 0 {
+                -1
+            } else {
+                1
+            };
+            let (p, q) = (at(w, x, y, z), at(w, x + dx, y, z + dz));
+            let v = DVec3::new((q.x - p.x) * 40.0, 0.4, (q.z - p.z) * 40.0);
+            self.spawn(w, p, v, vec![self.table.loose[m as usize]], 0, 0, tick);
+            return true;
+        }
+        if self.held(w, s, x, y, z, m) {
+            return false;
+        }
+        // (the unheld cells around it on its layer fall with it, and with each the cells above it that its fall leaves unheld)
+        let mut region = vec![(x, z)];
+        let mut seen: FxHashSet<(i32, i32)> = FxHashSet::from_iter([(x, z)]);
+        let mut i = 0;
+        self.spread(w, s, y, &mut region, &mut seen, &mut i, CRUMBLE_REGION);
+        let piece = self.table.piece[m as usize];
+        if piece > 0 && region.len() >= CRUMBLE_REGION && self.collapse(w, s, &mut region, y, tick) {
+            return true;
+        }
+        // (matter breaking in pieces: blocks of `side`² columns cut every `side` layers, each a piece kept whole)
+        let side = if piece > 0 { piece_side(piece, region.len() * piece as usize) } else { 4 };
+        let mut blocks = Blocks::default();
+        for &(cx, cz) in &region {
+            let mut k = y;
+            while k - y < MAX_CLUMP as i32 {
+                let c = w.get(s, cx, k, cz);
+                if !self.crumbles(c) || (k > y && self.held(w, s, cx, k, cz, c)) {
+                    break;
+                }
+                let layer = if piece > 0 { (k - y) / i32::from(side) } else { 0 };
+                let b = IVec3::new(cx.div_euclid(i32::from(side)), layer, cz.div_euclid(i32::from(side)));
+                blocks.add(b, cx, k, cz, if piece > 0 { self.table.kept[c as usize] } else { self.table.loose[c as usize] });
+                k += 1;
+            }
+            for j in y..k {
+                self.write(w, s, cx, j, cz, 0);
+            }
+        }
+        self.throw_blocks(w, s, blocks, if piece > 0 { side } else { 0 }, tick);
+        true
+    }
+
+    /// Whether matter `c` crumbles (cohesive, known).
+    fn crumbles(&self, c: u8) -> bool {
+        c != 0 && c != 255 && self.table.overhang[c as usize] > 0
+    }
+
+    /// The unheld cells of layer `y` with nothing under them around `region`, added to it until it holds `most` (from its `i`-th on).
+    #[allow(clippy::too_many_arguments)]
+    fn spread<W: GrainWorld + ?Sized>(
+        &mut self,
+        w: &mut W,
+        s: Space,
+        y: i32,
+        region: &mut Vec<(i32, i32)>,
+        seen: &mut FxHashSet<(i32, i32)>,
+        i: &mut usize,
+        most: usize,
+    ) {
+        while *i < region.len() && region.len() < most {
+            let (x, z) = region[*i];
+            *i += 1;
+            for (dx, dz) in DIRS {
+                let (nx, nz) = (x + dx, z + dz);
+                if !seen.insert((nx, nz)) {
+                    continue;
+                }
+                let c = w.get(s, nx, y, nz);
+                if !self.crumbles(c) || w.get(s, nx, y - 1, nz) != 0 || self.held(w, s, nx, y, nz, c) {
+                    continue;
+                }
+                region.push((nx, nz));
+            }
+        }
+    }
+
+    /// A roof come down at once (`collapse`, the terrain's only): the unheld cells of layer `y` around `region` and, in each of their
+    /// columns, the cohesive matter above them up to air or a held cell (tested one layer in 4), all thrown as pieces. False when too
+    /// little is found.
+    fn collapse<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, region: &mut Vec<(i32, i32)>, y: i32, tick: u64) -> bool {
+        if w.column_base(s, region[0].0, region[0].1).is_none() {
+            return false;
+        }
+        let mut seen: FxHashSet<(i32, i32)> = region.iter().copied().collect();
+        let mut i = 0;
+        self.spread(w, s, y, region, &mut seen, &mut i, COLLAPSE_REGION);
+        let Some(base) = w.column_base(s, region[0].0, region[0].1) else { return false };
+        let mut entries: Vec<(IVec3, u8)> = Vec::new();
+        for &(cx, cz) in region.iter() {
+            for k in y..y + COLLAPSE_DEPTH {
+                let c = w.get(s, cx, k, cz);
+                if !self.crumbles(c) || (k > y && (k - y) % 4 == 0 && self.held(w, s, cx, k, cz, c)) {
+                    break;
+                }
+                entries.push((IVec3::new(cx, k, cz), c));
+            }
+        }
+        if entries.len() <= RUBBLE_LIMIT {
+            return false;
+        }
+        let first = self.table.piece[entries[0].1 as usize];
+        let side = piece_side(if first > 0 { first } else { 4 }, entries.len());
+        let d = i32::from(side);
+        let mut blocks = Blocks::default();
+        for (c, m) in &entries {
+            self.write(w, s, c.x, c.y, c.z, 0);
+            let b = IVec3::new((c.x - base.x).div_euclid(d), (c.y - y).div_euclid(d), (c.z - base.z).div_euclid(d));
+            blocks.add(b, c.x, c.y, c.z, self.table.kept[*m as usize]);
+        }
+        self.throw_blocks(w, s, blocks, side, tick);
+        self.relaxation.stats.collapsed += entries.len() as u64;
+        true
+    }
+
+    fn throw_blocks<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, blocks: Blocks, side: u8, tick: u64) {
+        for b in blocks.list {
+            let n = b.ms.len() as f64;
+            let p = w.world(s, b.sum[0] / n, b.sum[1] / n, b.sum[2] / n);
+            let piece = if b.ms.len() > 1 { side } else { 0 };
+            self.spawn(w, p, DVec3::ZERO, b.ms, piece, 0, tick);
+        }
+    }
+
+    /// Whether a cohesive cell is held through its own layer (`held`): along one direction to a cell standing on matter at least as deep
+    /// as it is far, within its ledge; or along two opposite ones within its roof's span together. Unknown cells hold.
+    fn held<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, m: u8) -> bool {
+        const WALKING: i32 = -1;
+        const NONE: i32 = i32::MAX;
+        let over = i32::from(self.table.overhang[m as usize]);
+        let span = i32::from(self.table.span[m as usize]);
+        let mut dist = [WALKING; 4];
+        for k in 1..=over.max(span) {
+            let mut walking = false;
+            for d in 0..4 {
+                if dist[d] != WALKING {
+                    continue;
+                }
+                let o = dist[d ^ 1];
+                // (too far to hold alone, and the opposite side cannot make up the span with it: dropped)
+                if k > over && (o == NONE || if o >= 0 { o + k > span } else { 2 * k > span }) {
+                    dist[d] = NONE;
+                    continue;
+                }
+                let (px, pz) = (x + DIRS[d].0 * k, z + DIRS[d].1 * k);
+                let c = w.get(s, px, y, pz);
+                if c == 0 {
+                    dist[d] = NONE;
+                    continue;
+                }
+                if c != 255 && !(1..=k.min(over)).all(|j| w.get(s, px, y - j, pz) != 0) {
+                    walking = true;
+                    continue;
+                }
+                dist[d] = k;
+                if k <= over {
+                    self.holding(w, s, x, y, z, m, d, k, 0);
+                    return true;
+                }
+                if o >= 0 && o != NONE && o + k <= span {
+                    self.holding(w, s, x, y, z, m, d, k, o);
+                    return true;
+                }
+            }
+            if !walking {
+                break;
+            }
+        }
+        false
+    }
+
+    /// The cells of a held cell's layer between its supports (`k` cells away along `d`, `o` along the opposite way) leave the queues:
+    /// held by the same supports, or nearer ones (`holding`).
+    #[allow(clippy::too_many_arguments)]
+    fn holding<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, m: u8, d: usize, k: i32, o: i32) {
+        let at = [URGENT, ACTIVE].map(|q| self.relaxation.queues[q].iter().position(|e| e.0 == s && !e.1.at.is_empty()));
+        if at == [None, None] {
+            return;
+        }
+        for j in if o > 0 { 1 - o } else { 0 }..k {
+            if j == 0 {
+                continue;
+            }
+            let (px, pz) = (x + DIRS[d].0 * j, z + DIRS[d].1 * j);
+            if w.get(s, px, y, pz) != m {
+                continue;
+            }
+            for q in [URGENT, ACTIVE] {
+                if let Some(i) = at[q] {
+                    self.relaxation.queues[q][i].1.remove(key(px, y, pz));
+                }
+            }
+        }
+    }
+
+}
+
+/// The blocks a crumbling region breaks into, in the order their first cell comes (a JS `Map`).
+#[derive(Default)]
+struct Blocks {
+    at: FxHashMap<IVec3, usize>,
+    list: Vec<Block>,
+}
+
+struct Block {
+    ms: Vec<u8>,
+    sum: [f64; 3],
+}
+
+impl Blocks {
+    fn add(&mut self, b: IVec3, x: i32, y: i32, z: i32, m: u8) {
+        let list = &mut self.list;
+        let i = *self.at.entry(b).or_insert_with(|| {
+            list.push(Block { ms: Vec::new(), sum: [0.0; 3] });
+            list.len() - 1
+        });
+        let e = &mut self.list[i];
+        e.ms.push(m);
+        for (a, v) in [x, y, z].into_iter().enumerate() {
+            e.sum[a] += f64::from(v);
+        }
+    }
+}
+
+/// Matter beside a cell on its layer (`sides`, 0 to 4).
+fn sides<W: GrainWorld + ?Sized>(w: &mut W, s: Space, x: i32, y: i32, z: i32) -> u32 {
+    DIRS.iter().map(|(dx, dz)| u32::from(w.get(s, x + dx, y, z + dz) != 0)).sum()
+}
+
+/// The empty cells from (x, y, z) down to matter (`drop`: 1 at least), or -1 when it is solid.
+fn drop_at<W: GrainWorld + ?Sized>(w: &mut W, s: Space, x: i32, y: i32, z: i32) -> i32 {
+    if w.get(s, x, y, z) != 0 {
+        return -1;
+    }
+    let mut d = 1;
+    while d < MAX_DROP && w.get(s, x, y - d, z) == 0 {
+        d += 1;
+    }
+    d
+}

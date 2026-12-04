@@ -18,6 +18,10 @@ risks and the questions for Yohan.
   `PlasticNet`), A6 (crash 3b–4: `CrushJob`, the obstacle's shape), A4 (soft 2–3). Left of phase A: A5 (granular, waiting on
   the questions). The six questions
   answered 02/12: see "Questions for Yohan".
+- **Session 32 (02/12 to 04/12):** B1 (the blast's matter gates), B2 (which objects bear, the scene's strength), B4 (the soft carrier), B5
+  (a crash dents what it strikes), A5 (granular 1 to 5) and B6 (granular 6: flight and deposit). Granular 7's golden
+  (`terrain_relaxations_as_the_oracles`) already passes, driven by the test: left of it, the world's writes noted as edits, `settle` of
+  `Explode`, and the gates. Next by the order below: B7.
 
 ## In short
 

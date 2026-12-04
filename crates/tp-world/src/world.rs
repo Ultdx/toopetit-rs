@@ -11,7 +11,7 @@ use slotmap::{Key, SlotMap};
 use tp_math::IVec3;
 use tp_physics::{
     BodyKind, CollisionFilterMeta, ContactBodyTask, DebrisField, DustCloudEvent, Fire, FireConfig,
-    FlyingChunk, FracturePlan, GrabState, Granular, GranularTable, ImprintTable, Machines,
+    FlyingChunk, FracturePlan, GrabState, Granular, ImprintTable, Machines,
     ObjectId, PhysicsEngine, PhysicsStepStats, ShallowConfig, ShallowWater, SoftBody,
     StaticMatter, StructureNet, StructureSettings, TransformPose, Vehicle, VehicleSpec,
     detached_islands, detect_vehicle_crashes, execute_fracture, shave_volume, step_flying_chunks,
@@ -37,7 +37,7 @@ use crate::transactions::{
 
 /// A piece this small (cells) is rubble (`RUBBLE_VOXELS`): a falling grain laid as matter, not an object.
 pub const RUBBLE_VOXELS: usize = 64;
-/// Columns made a step at most for grains landing where none is loaded (the others wait: `deposits_waiting`).
+/// Columns made a step at most for grains landing where none is loaded (the others wait where they landed).
 pub const DEPOSIT_COLUMNS: usize = 2;
 
 /// A fountain's jet of a scene's water source (`WaterJet`): from its point (x, z: on the ground), `rate` L/s, its drops thrown
@@ -158,7 +158,6 @@ pub struct VoxelWorld {
     pub static_matter: StaticMatter,
     pub physics: PhysicsEngine,
     pub granular: Granular,
-    pub granular_table: GranularTable,
     /// The share of a blast's crater thrown as loose matter that lands and is laid again (the oracle's command `loose`: 0 by
     /// default as its; its grenades and thrown charges 0.1). Cells laid and lost since the world began.
     pub blast_loose: f64,
@@ -223,8 +222,6 @@ pub struct VoxelWorld {
     pub dents: crate::crash_world::Dents,
     /// Each object's main matter once known (`mainMatterOf`, `fracture_world.rs`).
     pub(crate) main_matters: rustc_hash::FxHashMap<ObjectId, u8>,
-    /// Grains landed where no column is loaded, waiting for theirs (`DEPOSIT_COLUMNS` made a step).
-    pub deposits_waiting: Vec<tp_physics::GrainDeposit>,
     /// The scattered objects of each loaded column (`TerrainField.loaded`'s `scatter`), and the ids of those that left their column
     /// (fell, `terrain.released`): never made again.
     pub scatter_of: FxHashMap<(i32, i32), Vec<ObjectId>>,
@@ -263,7 +260,6 @@ impl VoxelWorld {
         let palette = Arc::new(palette);
         let static_matter = StaticMatter::new(&palette);
         let granular = Granular::new(&palette);
-        let granular_table = GranularTable::from_palette(&palette);
         let imprint_table = ImprintTable::from_palette(&palette);
         let default_humanoid = Arc::new(procedural_humanoid(&palette));
         // (a flat ground of columns: a world built by hand stands on it; a scene's world takes its own terrain, or none)
@@ -278,7 +274,6 @@ impl VoxelWorld {
             static_matter,
             physics: PhysicsEngine::new(DVec3::ZERO),
             granular,
-            granular_table,
             blast_loose: 0.0,
             regional_islands: crate::regional::REGIONAL_ISLANDS,
             loose_laid: 0,
@@ -321,7 +316,6 @@ impl VoxelWorld {
             main_matters: Default::default(),
             dents: Default::default(),
             structure_settings: StructureSettings::default(),
-            deposits_waiting: Vec::new(),
             scatter_of: FxHashMap::default(),
             released_scatter: FxHashSet::default(),
             scatter_ids: FxHashMap::default(),
@@ -2754,63 +2748,8 @@ impl VoxelWorld {
             self.flying_chunks.retain(|c| !c.settled);
         }
 
-        let grain_deposits = self
-            .granular
-            .step_grains(dt, self.tick, -500.0, &self.static_matter);
-        // (each grain landed laid: on a static object into it, on the terrain as a heap of its cells, `granular.ts:deposit`)
-        let mut laid = crate::loose::Laid::default();
-        // (a column made for a grain landing where none is loaded: `DEPOSIT_COLUMNS` a step at most, the other grains waiting for
-        // the next steps; a blast's grains landing metres away made 5 to 16 columns a step, 1.3 ms each, their trees made objects)
-        let mut made = 0;
-        let mut deposits = std::mem::take(&mut self.deposits_waiting);
-        deposits.extend(grain_deposits);
-        for dep in deposits {
-            // (on a static object, into it, `Granular.place` by `holderXYZ`: grown upwards by whole bricks to take a cell over its
-            // top, as the oracle's `extend` on its positive side; laid in a column only where there is a terrain)
-            let p = dep.world_pos;
-            let holder = {
-                let mut cur = self.static_matter.cursor();
-                cur.prepare(p - DVec3::new(0.02, 0.05, 0.02), p + DVec3::splat(0.02), true, |_| false, false);
-                cur.ray(p + DVec3::new(0.0, 0.005, 0.0), DVec3::NEG_Y, 0.03, false).filter(|h| !h.is_column).and_then(|h| h.object)
-            };
-            // (a regional holder: the bricks its heap can reach generated first, `regional.rs`)
-            if let Some(id) = holder {
-                self.regional_ensure_heap(id, p);
-            }
-            if let Some(o) = holder.and_then(|id| self.objects.get_mut(id)).filter(|o| o.mode == Mode::Static) {
-                let l = o.rotation.conjugate() * (p - o.position) / VOXEL_SIZE_M;
-                let c = IVec3::new(l.x.floor() as i32, l.y.floor() as i32, l.z.floor() as i32);
-                let d = o.volume.dims;
-                if c.x >= 0 && c.y >= 0 && c.z >= 0 && c.x < d.x && c.z < d.z && c.y < 16_384 {
-                    let v = o.volume_mut();
-                    // (its heap: up to 8 layers over the cell it landed in)
-                    if c.y + 8 > v.dims.y {
-                        v.dims.y = ((c.y + 32) / 16 + 1).min(1024) * 16;
-                    }
-                    Granular::deposit_into_volume(v, c, dep.material, dep.count);
-                    self.static_objects_dirty = true;
-                    laid.laid += dep.count as u64;
-                    continue;
-                }
-            }
-            if self.terrain.job_ro.is_none() && !self.terrain.flat_ground {
-                laid.lost += dep.count as u64;
-                continue;
-            }
-            if !self.terrain.columns.contains_key(&self.terrain.col_coords(p.x, p.z)) {
-                if made >= DEPOSIT_COLUMNS {
-                    self.deposits_waiting.push(dep);
-                    continue;
-                }
-                made += 1;
-            }
-            crate::loose::deposit(&mut self.terrain, &mut self.granular, dep, self.tick, &mut laid);
-        }
-        for g in laid.grown {
-            self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
-        }
-        self.loose_laid += laid.laid;
-        self.loose_lost += laid.lost;
+        // (the grains in flight, those landed laid: `grain_world.rs`. Nothing relaxes in the world yet: granular 7)
+        self.step_granular(false);
         self.debris.step(self.tick as u32);
 
 

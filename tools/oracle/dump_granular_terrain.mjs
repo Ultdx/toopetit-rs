@@ -64,6 +64,8 @@ for (const c of CASES) {
   const w = buildWorld(structuredClone(c.scene));
   w.stream([c.focus], { all: true });
   const columns = w.objects.filter((o) => o.column).sort((a, b) => a.column[0] - b.column[0] || a.column[1] - b.column[1]),
+    // (the world's own order, nearest the focus first: the edits are collected column by column in it)
+    order = w.objects.filter((o) => o.column).map((o) => o.column),
     statics = w.objects.filter((o) => !o.column && o.mode === 'STATIC'),
     byKey = new Map(columns.map((o) => [o.column[0] + ':' + o.column[1], o])),
     g = w.granular;
@@ -136,7 +138,7 @@ for (const c of CASES) {
     }
   }
   states.push(state(rest ?? MAX_STEPS));
-  results.push({ name: c.name, scene: c.scene, focus: c.focus, edits: c.edits, edited, start, rest, states, series });
+  results.push({ name: c.name, scene: c.scene, focus: c.focus, order, edits: c.edits, edited, start, rest, states, series });
   console.log(c.name, 'columns', columns.length, 'edited', edited, 'rest', rest, JSON.stringify(g.stats), 'spawns', spawns, JSON.stringify(counts()));
 }
 mkdirSync(dirname(out), { recursive: true });

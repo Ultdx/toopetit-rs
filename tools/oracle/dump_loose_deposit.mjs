@@ -6,7 +6,7 @@ import { writeFileSync } from 'node:fs';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
 const oracle = 'C:/Development/Projects/test-voxel-engine/';
-const out = process.argv[2] ?? fileURLToPath(new URL('../../crates/tp-world/tests/data/loose-deposit.json', import.meta.url));
+const out = process.argv[2] ?? fileURLToPath(new URL('../../crates/tp-physics/tests/data/loose-deposit.json', import.meta.url));
 const { Granular } = await import(pathToFileURL(oracle + 'src/engine/physics/granular.js').href);
 
 // (the ground's top in voxels by column: matter under it)

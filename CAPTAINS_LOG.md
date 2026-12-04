@@ -2274,6 +2274,41 @@ A car of a million cells crushed against a wall: 1.0 to 1.2 ms in its longest st
 times. Longest tick 8.2 / 6.8 ms before, **7.4 / 7.3 after**; p50 1.12 / 1.07 and 1.13 / 1.14; the longest blast 27.2 / 27.0 and
 **31.1 / 32.7 ms** (B2's lattice, as measured then). The 55.8 ms tick of the loaded run was the load's.
 
+**A5, granular 1 to 5, the relaxation as the oracle's (`granular_relax.rs`, `granular_throw.rs`, new; tp-physics; nothing calls it in the
+world yet):** the matter the grains read and write is a trait (`GrainWorld`: the terrain or a static object, every space at once); the
+sand's check (its drops counted from the grain's own level, the slope followed down within the check, a column over a gap fallen as one
+grain), the cohesive matter's needles, ledges, roofs and collapse, the edits' marks, the queues, the 16³ zones; `scatter`, `clods`,
+`rubble`. `relax_volume` and `wake_cell` (no caller) are gone, plan bugs granular 2.1 and 2.2 with them. **Goldens live, to the bit:** the
+tables and `pieceSide`, 37 single checks, 9 relaxations alone (the queue before each pass in its order, the bricks, every grain spawned),
+60 thrown groups. What decides an order is copied as it is: the oracle flushes its marks when `(i + 3) & 767` is 0 over a flat list, two of
+the multiples of 256 cells in four, not each.
+
+**B6, granular 6, the flight and the deposit (`granular_flight.rs`, `grain_world.rs`, new; `loose.rs` keeps the throw alone):** a grain's
+parabola is planned once, to where it meets matter (1 cm samples, empty bricks crossed, skipped above the highest top under its path), not
+cast a ray a step; then landed, bounced or planned again; laid cell by cell in what holds each cell from below (the static object or the
+terrain; plan bugs 2.4 and 2.5: a heap floated on an object, was counted whole, and lost its matters). At `MAX_GRAINS` a grain spawned by
+the relaxation is laid at once (2.3). **Goldens:** 9 relaxations with their grains flown and laid, the 150 landed grains of Session 14 on
+the new code, and the **terrain** golden (two sand pits, one around a post, a grass roof of 98 542 cells come down: every step's queues and
+counts, the bricks), driven by the test through `VoxelWorld::step_granular(true)`; the world's step passes `false` until granular 7.
+**Departures from the oracle:**
+- A grain landing on a **movable body** becomes its matter (Invariant #8, Yohan's answer 3). The oracle's `onBody`, run as it is, loses
+  every grain that lands on a flat top (25 of 25 cells from 2 to 60 cm: each column is solid at the grain's level). The port lifts the grain
+  out of the matter first; what finds no place falls on from where it came.
+- Where no column is loaded the oracle reads solid matter; the port flies over the relief and makes the column a grain lands on, two a step
+  (`DEPOSIT_COLUMNS`, as before), the others waiting where they landed.
+- Two columns of a heap that fall in one cell (a grain exactly on a boundary): the second rises instead of being laid in the terrain.
+**Measured** (`blast_loose.rs`: 3 404 grains, 97 872 cells, under the lock, alternated three times, CPU 9–39 %): a step while they fly p50
+1.00 / 0.91 / 1.27 → **0.69 / 0.64 / 0.87 ms**, the longest the same (the blast's own, 80 to 87 ms); all laid, none lost, down in 157 steps
+against 128 (the plans of a step are counted too).
+**Left:** a body's block grows on its positive sides only, its mass and colliders are not made again; the wait for a fracture reading the
+object (`fractureBox`: B7); `regional.rs` still generates bricks ahead of the grains, which read the design now.
+
+**Verification of A5 and B6 (04/12, on the code of `41094dd`):** `cargo check --workspace --all-targets` 0 warnings, the wasm check PASS,
+`cargo test --workspace --release --no-fail-fast` **79 suites, 238 passed, 0 failed, 7 ignored** (17 before). Gates against B5, A-B-A-B
+under the lock, other sessions at work (CPU 34–65 %): `crash`, `load` and `collapse` PASS on all twelve runs. `load` full p50 1.059 / 1.047
+→ 1.070 / 1.040 ms, p99 3.58 / 3.22 → 3.44 / 3.32; `collapse` p50 1.57 / 1.56 → 1.39 / 1.31, p99 3.93 / 3.61 → 4.22 / 3.44, longest 9.1 / 8.0
+→ 9.6 / 8.5. The tower keeps 6 661 cells against 6 686: 25 cells, not traced; what changed there is where its rubble's grains are laid.
+
 ---
 
 ### Session 31 (branch `claude/actors-1639f0`) — 02/12/2026 : The Model Actors' Leftovers — the Audit

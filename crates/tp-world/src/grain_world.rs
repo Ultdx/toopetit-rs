@@ -1,0 +1,464 @@
+//! The matter the grains fly through, land on and are laid in (`granular.ts`: `TerrainSpace`, `ObjectSpace`, `solidXYZ`, `holderXYZ`,
+//! `place`, `pathTop`, `onBody`): the loaded columns and the static objects as they are now, cells laid this step included.
+//!
+//! Where no column is loaded the oracle reads solid matter; the port flies over its relief, and makes the column a grain lands on,
+//! `DEPOSIT_COLUMNS` a step at most, the other grains waiting where they landed.
+
+use glam::{DVec3, IVec3};
+use rustc_hash::FxHashMap;
+use tp_physics::static_matter::to_local;
+use tp_physics::{GrainWorld, ObjectId, Space};
+use tp_voxel::BrickKey;
+
+use crate::object::{Mode, VoxelObject};
+use crate::terrain_stream::{COL_SIDE, FitShape, GrownColumn};
+use crate::world::{DEPOSIT_COLUMNS, VoxelWorld};
+
+/// The side of a column (m), and of a cell of the static objects' index.
+const COLUMN_M: f64 = 0.64;
+const INDEX_M: f64 = 0.5;
+/// What an object grows past the cell laid on it (`place`: margin for what comes next), and the most it may be (a brick's key: 10 bits).
+const GROWTH: i32 = 32;
+const MOST: i32 = 16_384;
+
+/// A static object over a cell of the index: its box and frame.
+#[derive(Clone, Copy)]
+struct Near {
+    id: ObjectId,
+    lo: DVec3,
+    hi: DVec3,
+}
+
+/// The world as the grains of one step see it.
+pub(crate) struct WorldGrains<'a> {
+    w: &'a mut VoxelWorld,
+    /// The static objects over each 50 cm cell, and whether one stands over each column: asked once a step.
+    near: FxHashMap<(i32, i32), Vec<Near>>,
+    over: FxHashMap<(i32, i32), bool>,
+    /// The top of the matter of each column (m).
+    tops: FxHashMap<(i32, i32), f64>,
+    columns_made: usize,
+    /// The columns grown upwards for a cell laid over their top (for the transactions).
+    pub grown: Vec<GrownColumn>,
+}
+
+impl VoxelWorld {
+    /// The grains' step (`Granular.step`): those in flight, those landed laid; with `relax`, what the edits woke then settles, one step in
+    /// two.
+    pub fn step_granular(&mut self, relax: bool) {
+        if self.granular.grains.is_empty() && !relax {
+            return;
+        }
+        let mut g = std::mem::take(&mut self.granular);
+        let was = g.flown;
+        let (tick, kill_y) = (self.tick, self.kill_y);
+        let mut host = WorldGrains::new(self);
+        if relax {
+            g.outside(&mut host);
+        }
+        g.fly(&mut host, tick, kill_y);
+        if !relax {
+            g.relaxation.forget();
+        } else if g.gather(&mut host, tick) {
+            g.settle(&mut host, tick);
+        }
+        g.end_step();
+        for c in host.grown {
+            self.transactions.shift_column(c.key.0, c.key.1, c.layers_below, c.revision_before, c.revision_after);
+        }
+        self.loose_laid += g.flown.deposited - was.deposited;
+        self.loose_lost += g.flown.lost - was.lost;
+        self.granular = g;
+    }
+}
+
+/// An object's cell at a world point.
+fn object_cell(o: &VoxelObject, p: DVec3) -> IVec3 {
+    (to_local(o.rotation.conjugate(), p - o.position) * 100.0).floor().as_ivec3()
+}
+
+/// An object's matter at a cell, its design's where a regional one is not generated yet.
+fn object_matter(o: &VoxelObject, c: IVec3) -> u8 {
+    match o.regional.as_deref() {
+        Some(part) => part.regional.peek(&o.volume, c.x, c.y, c.z),
+        None => o.volume.get(c.x, c.y, c.z),
+    }
+}
+
+/// A cell of an object written, its brick generated first in a regional one.
+fn write_object(o: &mut VoxelObject, c: IVec3, m: u8) {
+    let mut regional = o.regional.take();
+    let v = o.volume_mut();
+    match regional.as_deref_mut() {
+        Some(part) => part.regional.set(v, c.x, c.y, c.z, m),
+        None => v.set(c.x, c.y, c.z, m),
+    }
+    o.regional = regional;
+}
+
+impl<'a> WorldGrains<'a> {
+    pub fn new(w: &'a mut VoxelWorld) -> Self {
+        Self { w, near: FxHashMap::default(), over: FxHashMap::default(), tops: FxHashMap::default(), columns_made: 0, grown: Vec::new() }
+    }
+
+    fn has_terrain(&self) -> bool {
+        self.w.terrain.job_ro.is_some() || self.w.terrain.flat_ground
+    }
+
+    fn terrain_voxel(&self, p: DVec3) -> IVec3 {
+        ((p - self.w.terrain.origin) * 100.0).floor().as_ivec3()
+    }
+
+    /// The static objects over the 50 cm cell holding (x, z).
+    fn near(&mut self, x: f64, z: f64) -> &[Near] {
+        let key = ((x / INDEX_M).floor() as i32, (z / INDEX_M).floor() as i32);
+        let statics = &self.w.static_matter;
+        self.near.entry(key).or_insert_with(|| {
+            let lo = [f64::from(key.0) * INDEX_M, f64::from(key.1) * INDEX_M];
+            let wide = DVec3::splat(1e-6);
+            let over = statics.objects_over(lo, [lo[0] + INDEX_M, lo[1] + INDEX_M]);
+            over.into_iter().map(|o| Near { id: o.id, lo: o.lo - wide, hi: o.hi + wide }).collect()
+        })
+    }
+
+    /// The static object whose matter is at a point, `except` aside.
+    fn object_at(&mut self, p: DVec3, except: Option<ObjectId>) -> Option<ObjectId> {
+        for i in 0..self.near(p.x, p.z).len() {
+            let n = self.near(p.x, p.z)[i];
+            if Some(n.id) == except || !(p.cmpge(n.lo).all() && p.cmple(n.hi).all()) {
+                continue;
+            }
+            let Some(o) = self.w.objects.get(n.id).filter(|o| o.mode == Mode::Static) else { continue };
+            if object_matter(o, object_cell(o, p)) != 0 {
+                return Some(n.id);
+            }
+        }
+        None
+    }
+
+    /// Whether the terrain itself holds a point: its column's matter, or its relief where none is loaded.
+    fn terrain_solid(&self, p: DVec3) -> bool {
+        let t = &self.w.terrain;
+        let v = self.terrain_voxel(p);
+        match t.columns.get(&(v.x >> 6, v.z >> 6)) {
+            Some(c) => v.y < c.y_min_cm || c.volume.get(v.x & 63, v.y - c.y_min_cm, v.z & 63) != 0,
+            None => match &t.job_ro {
+                Some(j) => j.height_at_world(p.x, p.z).is_some_and(|h| p.y < h),
+                None => t.flat_ground && p.y < t.origin.y,
+            },
+        }
+    }
+
+    /// Matter of the space itself at a cell of the terrain: its column's, 0 over it and where none is loaded.
+    fn column_matter(&self, x: i32, y: i32, z: i32) -> u8 {
+        let c = self.w.terrain.columns.get(&(x >> 6, z >> 6));
+        c.map_or(0, |c| c.volume.get(x & 63, y - c.y_min_cm, z & 63))
+    }
+
+    /// Whether a static object stands over a column.
+    fn built_over(&mut self, cx: i32, cz: i32) -> bool {
+        let o = self.w.terrain.origin;
+        let statics = &self.w.static_matter;
+        *self.over.entry((cx, cz)).or_insert_with(|| {
+            let lo = [o.x + f64::from(cx) * COLUMN_M, o.z + f64::from(cz) * COLUMN_M];
+            !statics.objects_over(lo, [lo[0] + COLUMN_M, lo[1] + COLUMN_M]).is_empty()
+        })
+    }
+
+    /// The highest top of column (cx, cz): its highest layer of bricks with matter; NaN where none is loaded.
+    fn column_top(&mut self, cx: i32, cz: i32) -> f64 {
+        let t = &self.w.terrain;
+        *self.tops.entry((cx, cz)).or_insert_with(|| {
+            let Some(c) = t.columns.get(&(cx, cz)) else { return f64::NAN };
+            let v = &c.volume;
+            let top = v.bricks.keys().chain(v.uniform.iter().filter(|e| *e.1 != 0).map(|e| e.0)).map(|k| k.coords()[1] as i32 + 1).max();
+            top.map_or(f64::NEG_INFINITY, |y| t.origin.y + f64::from(c.y_min_cm + y * 16) * 0.01)
+        })
+    }
+
+    /// One cell laid in a static object, grown on its positive sides to hold it.
+    fn lay_in(&mut self, id: ObjectId, p: DVec3, m: u8) -> Option<IVec3> {
+        // (a regional object's bricks its heap can reach, generated first)
+        self.w.regional_ensure_heap(id, p);
+        let o = self.w.objects.get_mut(id)?;
+        let c = object_cell(o, p);
+        let mut dims = o.volume.dims;
+        if c.min_element() < 0 {
+            return None;
+        }
+        if c.cmpge(dims).any() {
+            if o.streamed || c.max_element() + GROWTH >= MOST {
+                return None;
+            }
+            let grown = |n: i32, c: i32| if c >= n { (c + GROWTH + 15) / 16 * 16 } else { n };
+            dims = IVec3::new(grown(dims.x, c.x), grown(dims.y, c.y), grown(dims.z, c.z));
+        }
+        let taller = o.volume.dims != dims;
+        o.volume_mut().dims = dims;
+        write_object(o, c, m);
+        if taller {
+            // (its box as it is now, for what is laid on it next)
+            let (lo, hi) = o.world_aabb();
+            for n in self.near.values_mut().flatten().filter(|n| n.id == id) {
+                (n.lo, n.hi) = (n.lo.min(lo), n.hi.max(hi));
+            }
+        }
+        self.w.static_objects_dirty = true;
+        Some(c)
+    }
+
+    /// One cell laid in the terrain, its column made or grown upwards for it.
+    fn lay_in_terrain(&mut self, v: IVec3, p: DVec3, m: u8) -> bool {
+        let key = (v.x >> 6, v.z >> 6);
+        let tick = self.w.tick;
+        let t = &mut self.w.terrain;
+        let c = t.ensure_column(key.0, key.1, tick);
+        if v.y - c.y_min_cm >= c.volume.dims.y {
+            self.grown.extend(t.fit(FitShape::Box { lo: p, hi: p }, true, tick));
+        }
+        self.write_terrain(v, m)
+    }
+
+    fn write_terrain(&mut self, v: IVec3, m: u8) -> bool {
+        let key = (v.x >> 6, v.z >> 6);
+        let Some(c) = self.w.terrain.columns.get_mut(&key) else { return false };
+        let (x, y, z) = (v.x & (COL_SIDE - 1), v.y - c.y_min_cm, v.z & (COL_SIDE - 1));
+        if y < 0 || y >= c.volume.dims.y || c.volume.get(x, y, z) == m {
+            return false;
+        }
+        c.volume_mut().set(x, y, z, m);
+        self.w.terrain.mark_written(key);
+        true
+    }
+}
+
+impl GrainWorld for WorldGrains<'_> {
+    fn get(&mut self, s: Space, x: i32, y: i32, z: i32) -> u8 {
+        let Some(id) = s else {
+            let Some(c) = self.w.terrain.columns.get(&(x >> 6, z >> 6)) else { return 255 };
+            if y < c.y_min_cm {
+                return 255;
+            }
+            let m = c.volume.get(x & 63, y - c.y_min_cm, z & 63);
+            if m != 0 || !self.built_over(x >> 6, z >> 6) {
+                return m;
+            }
+            let p = self.world(s, f64::from(x), f64::from(y), f64::from(z));
+            return if self.object_at(p, None).is_some() { 255 } else { 0 };
+        };
+        let Some(o) = self.w.objects.get(id) else { return 255 };
+        let d = o.volume.dims;
+        if x >= 0 && y >= 0 && z >= 0 && x < d.x && y < d.y && z < d.z {
+            return object_matter(o, IVec3::new(x, y, z));
+        }
+        let p = self.world(s, f64::from(x), f64::from(y), f64::from(z));
+        if self.terrain_solid(p) || self.object_at(p, s).is_some() { 255 } else { 0 }
+    }
+
+    fn matter(&mut self, s: Space, x: i32, y: i32, z: i32) -> u8 {
+        match s {
+            None => self.column_matter(x, y, z),
+            Some(id) => self.w.objects.get(id).map_or(0, |o| object_matter(o, IVec3::new(x, y, z))),
+        }
+    }
+
+    fn set(&mut self, s: Space, x: i32, y: i32, z: i32, m: u8) -> bool {
+        let Some(id) = s else { return self.write_terrain(IVec3::new(x, y, z), m) };
+        let Some(o) = self.w.objects.get_mut(id) else { return false };
+        let d = o.volume.dims;
+        if x < 0 || y < 0 || z < 0 || x >= d.x || y >= d.y || z >= d.z || object_matter(o, IVec3::new(x, y, z)) == m {
+            return false;
+        }
+        write_object(o, IVec3::new(x, y, z), m);
+        self.w.static_objects_dirty = true;
+        true
+    }
+
+    fn world(&self, s: Space, x: f64, y: f64, z: f64) -> DVec3 {
+        let l = DVec3::new((x + 0.5) * 0.01, (y + 0.5) * 0.01, (z + 0.5) * 0.01);
+        match s.and_then(|id| self.w.objects.get(id)) {
+            Some(o) => o.position + to_local(o.rotation, l),
+            None => self.w.terrain.origin + l,
+        }
+    }
+
+    fn rests(&self, s: Space) -> bool {
+        s.and_then(|id| self.w.objects.get(id)).is_some_and(|o| o.rests_on.is_some())
+    }
+
+    fn column_base(&mut self, s: Space, x: i32, z: i32) -> Option<IVec3> {
+        let c = self.w.terrain.columns.get(&(x >> 6, z >> 6)).filter(|_| s.is_none())?;
+        Some(IVec3::new(c.cx * COL_SIDE, c.y_min_cm, c.cz * COL_SIDE))
+    }
+
+    fn solid(&mut self, p: DVec3) -> bool {
+        self.terrain_solid(p) || self.object_at(p, None).is_some()
+    }
+
+    fn waits(&mut self, p: DVec3) -> bool {
+        let v = self.terrain_voxel(p);
+        let (cx, cz) = (v.x >> 6, v.z >> 6);
+        if !self.has_terrain() || self.w.terrain.columns.contains_key(&(cx, cz)) {
+            return false;
+        }
+        if self.columns_made >= DEPOSIT_COLUMNS {
+            return true;
+        }
+        self.columns_made += 1;
+        let tick = self.w.tick;
+        self.w.terrain.ensure_column(cx, cz, tick);
+        false
+    }
+
+    fn place(&mut self, p: DVec3, m: u8) -> Option<(Space, IVec3)> {
+        // (two columns of a heap may meet in one cell, on its boundary: the second finds it taken, its heap rises)
+        if self.solid(p) {
+            return None;
+        }
+        let under = DVec3::new(p.x, p.y - 0.01, p.z);
+        // (what holds it from below: the terrain's own matter first; a scattered rock or tree, the terrain's cell)
+        if !self.terrain_solid(under) {
+            if let Some(id) = self.object_at(under, None).filter(|id| !self.has_terrain() || !self.w.objects[*id].streamed) {
+                if let Some(cell) = self.lay_in(id, p, m) {
+                    return Some((Some(id), cell));
+                }
+            }
+        }
+        let cell = self.terrain_voxel(p);
+        (self.has_terrain() && self.lay_in_terrain(cell, p, m)).then_some((None, cell))
+    }
+
+    fn laid_at(&mut self, p: DVec3) {
+        let v = self.terrain_voxel(p);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                self.tops.remove(&((v.x >> 6) + dx, (v.z >> 6) + dz));
+            }
+        }
+    }
+
+    fn empty_brick(&mut self, p: DVec3) -> Option<Option<[DVec3; 2]>> {
+        if !self.has_terrain() {
+            return None;
+        }
+        let v = self.terrain_voxel(p);
+        let t = &self.w.terrain;
+        let empty = t.columns.get(&(v.x >> 6, v.z >> 6)).is_some_and(|c| {
+            let y = v.y - c.y_min_cm;
+            y >= c.volume.dims.y || (y >= 0 && !c.volume.has_brick(BrickKey::from_voxel(v.x & 63, y, v.z & 63)))
+        });
+        if !empty || self.built_over(v.x >> 6, v.z >> 6) {
+            return Some(None);
+        }
+        let o = self.w.terrain.origin;
+        let corner = |d: i32| {
+            let b = IVec3::new((v.x >> 4) + d, (v.y >> 4) + d, (v.z >> 4) + d).as_dvec3();
+            DVec3::new(o.x + b.x * 0.16, o.y + b.y * 0.16, o.z + b.z * 0.16)
+        };
+        Some(Some([corner(0), corner(1)]))
+    }
+
+    fn top(&mut self, lo: [f64; 2], hi: [f64; 2]) -> f64 {
+        if !self.has_terrain() {
+            return f64::NAN;
+        }
+        let o = self.w.terrain.origin;
+        let cells = |lo: f64, hi: f64, o: f64, side: f64| ((lo - 0.01 - o) / side).floor() as i32..=((hi + 0.01 - o) / side).floor() as i32;
+        let mut top = f64::NEG_INFINITY;
+        for cx in cells(lo[0], hi[0], o.x, COLUMN_M) {
+            for cz in cells(lo[1], hi[1], o.z, COLUMN_M) {
+                let h = self.column_top(cx, cz);
+                if h.is_nan() {
+                    return h;
+                }
+                top = top.max(h);
+            }
+        }
+        for x in cells(lo[0], hi[0], 0.0, INDEX_M) {
+            for z in cells(lo[1], hi[1], 0.0, INDEX_M) {
+                let (x, z) = ((f64::from(x) + 0.5) * INDEX_M, (f64::from(z) + 0.5) * INDEX_M);
+                top = self.near(x, z).iter().fold(top, |t, n| t.max(n.hi.y));
+            }
+        }
+        top
+    }
+
+    fn movable(&mut self) -> Vec<[DVec3; 2]> {
+        let bodies = self.w.objects.values().filter(|o| o.mode == Mode::Rigid && o.body.is_some() && !o.fragment && o.soft.is_none());
+        bodies.map(|o| o.world_aabb().into()).collect()
+    }
+
+    fn body(&mut self, p: DVec3) -> Option<(ObjectId, bool)> {
+        let bodies = self.w.objects.values().filter(|o| o.mode == Mode::Rigid && o.body.is_some() && o.soft.is_none());
+        for o in bodies {
+            let (lo, hi) = o.world_aabb();
+            if p.cmpge(lo).all() && p.cmplt(hi).all() && object_matter(o, object_cell(o, p)) != 0 {
+                return Some((o.id, o.fragment));
+            }
+        }
+        None
+    }
+
+    fn on_body(&mut self, body: ObjectId, p: DVec3, ms: &[u8]) -> usize {
+        let Some(o) = self.w.objects.get_mut(body) else { return 0 };
+        lay_on_body(o, p, ms)
+    }
+}
+
+/// How far into a body a grain may be read at the end of a step (cells): 20 m/s.
+const DEEPEST: usize = 33;
+
+/// The cells `ms` heaped on a movable body around a point, in its frame (`onBody`): the same compact heap as on the ground, the body's
+/// block grown on its positive sides to hold it. How many were laid. (The grain is read inside the body's matter: it rises out of it first.
+/// The oracle skips each column that is solid at the grain's level, all of a flat top's: every grain landing there is lost.)
+fn lay_on_body(o: &mut VoxelObject, mut p: DVec3, ms: &[u8]) -> usize {
+    for _ in 0..DEEPEST {
+        if object_matter(o, object_cell(o, p)) == 0 {
+            break;
+        }
+        p.y += 0.01;
+    }
+    let mut heap: Vec<(i32, i32, i32)> = (0..6).flat_map(|y| (-2..=2).flat_map(move |z| (-2..=2).map(move |x| (x, y, z)))).collect();
+    heap.sort_by_key(|&(x, y, z)| (y, x * x + z * z));
+    // (each column's top, in the body's cells)
+    let mut tops: FxHashMap<(i32, i32), IVec3> = FxHashMap::default();
+    let mut laid = 0;
+    for (x, y, z) in heap {
+        if laid == ms.len() {
+            break;
+        }
+        let mut c = object_cell(o, p + DVec3::new(f64::from(x) * 0.01, 0.0, f64::from(z) * 0.01));
+        let solid = |c: IVec3| o.volume.get(c.x, c.y, c.z) != 0;
+        if y == 0 {
+            if solid(c) {
+                continue;
+            }
+            for _ in 0..8 {
+                if solid(c - IVec3::Y) {
+                    break;
+                }
+                c.y -= 1;
+            }
+            if !solid(c - IVec3::Y) {
+                continue;
+            }
+        } else {
+            let Some(&t) = tops.get(&(x, z)) else { continue };
+            c = t + IVec3::Y;
+            if solid(c) {
+                continue;
+            }
+        }
+        if c.min_element() < 0 || c.max_element() >= MOST {
+            continue;
+        }
+        let grown = |n: i32, c: i32| if c >= n { (c / 16 + 1) * 16 } else { n };
+        let d = o.volume.dims;
+        let v = o.volume_mut();
+        v.dims = IVec3::new(grown(d.x, c.x), grown(d.y, c.y), grown(d.z, c.z));
+        v.set(c.x, c.y, c.z, ms[laid]);
+        laid += 1;
+        tops.insert((x, z), c);
+    }
+    laid
+}

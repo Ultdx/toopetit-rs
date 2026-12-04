@@ -21,6 +21,7 @@ mod fire_world;
 pub mod crash_world;
 mod fracture_world;
 mod soft_world;
+mod grain_world;
 pub mod loose;
 mod scattered;
 pub mod supports;
