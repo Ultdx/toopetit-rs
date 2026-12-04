@@ -368,32 +368,26 @@ impl VoxelWorld {
         self.support_regions.extend(regions);
     }
 
-    /// `regionalFocus`: each regional object's physics chunks within its radius of the focus; when they change, its bricks outside them
-    /// given back (generated ones dropped, edited ones compressed).
+    /// `regionalFocus`: each regional object's physics chunks within its radius of any focus point (the focus alone when none is given);
+    /// when they change, its bricks outside them given back (generated ones dropped, edited ones compressed).
     fn regional_focus(&mut self, ids: &[ObjectId]) {
-        let focus = self.focus;
+        let points = if self.focus_points.is_empty() { vec![self.focus] } else { self.focus_points.clone() };
         for &oid in ids {
             let o = &self.objects[oid];
             let part = o.regional.as_deref().unwrap();
             let d = o.volume.dims;
             let n = IVec3::new((d.x + 63) / 64, (d.y + 63) / 64, (d.z + 63) / 64);
             let r = part.radius * 100.0;
-            let l = o.rotation.conjugate() * (focus - o.position) * 100.0;
             let mut next = FxHashSet::default();
-            let lo = IVec3::new(
-                (((l.x - r) / 64.0).floor() as i32).max(0),
-                (((l.y - r) / 64.0).floor() as i32).max(0),
-                (((l.z - r) / 64.0).floor() as i32).max(0),
-            );
-            let hi = IVec3::new(
-                (((l.x + r) / 64.0).floor() as i32).min(n.x - 1),
-                (((l.y + r) / 64.0).floor() as i32).min(n.y - 1),
-                (((l.z + r) / 64.0).floor() as i32).min(n.z - 1),
-            );
-            for z in lo.z..=hi.z {
-                for y in lo.y..=hi.y {
-                    for x in lo.x..=hi.x {
-                        next.insert(ChunkKey::new(x as u32, y as u32, z as u32));
+            for &p in &points {
+                let l = o.rotation.conjugate() * (p - o.position) * 100.0;
+                let lo = ((l - r) / 64.0).floor().as_ivec3().max(IVec3::ZERO);
+                let hi = ((l + r) / 64.0).floor().as_ivec3().min(n - 1);
+                for z in lo.z..=hi.z {
+                    for y in lo.y..=hi.y {
+                        for x in lo.x..=hi.x {
+                            next.insert(ChunkKey::new(x as u32, y as u32, z as u32));
+                        }
                     }
                 }
             }

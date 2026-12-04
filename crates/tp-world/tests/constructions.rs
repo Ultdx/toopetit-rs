@@ -218,3 +218,37 @@ fn a_blast_breaks_a_construction_by_the_matter_it_strikes() {
         assert_eq!(get(&w, id, 40, 40, 40), m, "{matter}: its corner stays");
     }
 }
+
+/// A construction's bricks kept around each focus point (the oracle's `regionalFocus(points)`): what stands by one player is not given back
+/// because another is elsewhere.
+#[test]
+fn bricks_are_kept_around_each_focus_point() {
+    let mut w = world();
+    let id = match create(&mut w, Some("wall"), [16384, 1024, 1024], DQuat::IDENTITY) {
+        CommandOutcome::Spawned(id) => id,
+        o => panic!("{o:?}"),
+    };
+    let stone = w.palette.material_index("stone").unwrap();
+    let points = [DVec3::new(3.0, 1.0, 3.0), DVec3::new(150.0, 1.0, 3.0)];
+    for p in points {
+        build(&mut w, id, p.to_array(), [0.5; 3], Some(stone));
+    }
+    let known = |w: &VoxelWorld| {
+        let r = &w.objects[id].regional.as_deref().unwrap().regional;
+        points.map(|p| r.is_known(tp_voxel::BrickKey::new((p.x * 100.0) as u32 >> 4, (p.y * 100.0) as u32 >> 4, (p.z * 100.0) as u32 >> 4)))
+    };
+    w.focus = points[0];
+    w.focus_points = points.to_vec();
+    w.step(1.0 / 60.0);
+    assert_eq!(known(&w), [true, true], "both players' bricks kept");
+    // (one player left: the other's bricks given back, their matter kept)
+    w.focus_points = vec![points[0]];
+    w.step(1.0 / 60.0);
+    assert_eq!(known(&w), [true, false]);
+    assert_eq!(get(&w, id, 15000, 100, 300), stone);
+    // (none given: the focus alone)
+    w.focus_points.clear();
+    w.focus = DVec3::new(500.0, 1.0, 500.0);
+    w.step(1.0 / 60.0);
+    assert_eq!(known(&w), [false, false]);
+}
