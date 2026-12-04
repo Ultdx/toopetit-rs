@@ -689,13 +689,16 @@ impl VoxelWorld {
                 }
             }
             Mode::Soft => {
+                let density = self.density_lut;
                 if let Some(obj) = self.objects.get_mut(oid) {
-                    obj.soft = Some(SoftBody::from_volume(
-                        obj.volume.as_ref(),
-                        1000.0,
-                        400.0,
-                        12.0,
-                    ));
+                    // (its matter: the volume's most common, the scene's `material` of a soft object)
+                    let h = obj.volume.known_histogram().copied().unwrap_or_else(|| {
+                        let mut h = [0u64; 256];
+                        obj.volume.each(|_, _, _, m| h[m as usize] += 1);
+                        h
+                    });
+                    let matter = (1..256).max_by_key(|&m| (h[m], std::cmp::Reverse(m))).unwrap_or(0) as u8;
+                    obj.soft = Some(SoftBody::new(obj.volume.as_ref(), matter, 1.0, &density));
                 }
             }
             Mode::Fluid => {}
@@ -2992,11 +2995,8 @@ impl VoxelWorld {
         self.loose_lost += laid.lost;
         self.debris.step(self.tick as u32);
 
-        for obj in self.objects.values_mut() {
-            if let Some(ref mut soft) = obj.soft {
-                soft.step(dt);
-            }
-        }
+        // (a soft object's lattice steps on its carrier body's contacts: none yet, soft step 4; with no carrier the oracle's step
+        // returns at once)
 
         // 11. Shallow water & Bingham lava steps (`water-thread.ts:step`: deferred setup, lava & `set_lava`, timed springs,
         // ground traces & command edits, cave probes, rain, water flow & pockets, `set_rock`).
