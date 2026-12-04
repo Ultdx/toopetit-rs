@@ -4,18 +4,22 @@
 use std::path::Path;
 
 use glam::{DQuat, DVec3};
-use tp_scene::{FsAssetSource, load_scene};
+use tp_scene::{FsAssetSource, LoadedScene, load_scene};
 use tp_voxel::SparseVolume;
 use tp_math::IVec3;
 use tp_world::{FIXED_DT, Mode, VoxelWorld};
 
-fn world(scene: &str) -> Option<VoxelWorld> {
+fn scene(id: &str) -> Option<LoadedScene> {
     let dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
     if !dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return None;
     }
-    Some(VoxelWorld::from_loaded_scene(&load_scene(scene, &FsAssetSource::new(dir)).unwrap()))
+    Some(load_scene(id, &FsAssetSource::new(dir)).unwrap())
+}
+
+fn world(id: &str) -> Option<VoxelWorld> {
+    Some(VoxelWorld::from_loaded_scene(&scene(id)?))
 }
 
 /// Where the ray of the tool meets the ground under the scene's focus.
@@ -88,4 +92,36 @@ fn no_spring_without_a_terrain() {
     let eye = DVec3::new(0.0, 3.0, 0.0);
     assert!(w.spring_tool(eye, DVec3::NEG_Y, 60.0).is_err());
     assert!(w.user_springs().is_empty());
+}
+
+/// As `tp-app` plays it: the water on its own thread, the scene dry.
+#[test]
+fn a_spring_runs_on_a_dry_scene_with_the_water_on_its_thread() {
+    let Some(loaded) = scene("dunes") else { return };
+    let mut w = VoxelWorld::from_loaded_scene(&loaded);
+    w.play_water(&loaded, 2);
+    for _ in 0..30 {
+        w.step(FIXED_DT);
+    }
+    assert!(w.take_water_draws(false, 4096).is_empty(), "nothing to draw on a dry scene");
+    let (eye, dir) = down(&w);
+    let at = w.spring_tool(eye, dir, 60.0).expect("a spring in the dunes");
+    for _ in 0..5 * 60 {
+        w.step(FIXED_DT);
+        w.settle_water_thread();
+    }
+    let m3 = |c: f64| c * w.water.config.cell.powi(3);
+    println!("{:.3} m3 poured in 5 s at two steps a step, {} tiles", m3(w.water.stats.poured_cells), w.water.tiles.len());
+    assert!((m3(w.water.stats.poured_cells) - 0.3).abs() < 0.01, "60 L/s of the world's time");
+    assert!(w.water_level_at(at.x, at.z, None).is_some_and(|l| l > at.y), "water over the spring");
+    assert!(!w.take_water_draws(false, 4096).is_empty(), "its tiles to draw");
+    assert_eq!(w.stop_user_springs(), 1);
+    w.step(FIXED_DT);
+    w.settle_water_thread();
+    let poured = w.water.stats.poured_cells;
+    for _ in 0..30 {
+        w.step(FIXED_DT);
+        w.settle_water_thread();
+    }
+    assert_eq!(w.water.stats.poured_cells, poured, "stopped");
 }

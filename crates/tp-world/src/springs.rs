@@ -51,8 +51,10 @@ impl VoxelWorld {
         self.water_input.user_springs = kept;
         self.stop_springs(over);
         let columns = self.spring_columns(at);
+        // (its litres a second of the world's, the water taking several steps a world step)
+        let share = columns.len() as f64 * self.water_speed().unwrap_or(1) as f64;
         for &(wx, wz) in &columns {
-            let rate_l_per_s = rate_l_per_s / columns.len() as f64;
+            let rate_l_per_s = rate_l_per_s / share;
             if !matches!(self.apply_command(Command::WaterFlow { wx, wz, rate_l_per_s, drain: false }), CommandOutcome::Ok) {
                 return Err("No spring there");
             }

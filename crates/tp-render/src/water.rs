@@ -15,8 +15,10 @@ use crate::timer::PassTimer;
 pub const WATER_FLOATS: usize = 12;
 /// Floats of one tile's instances.
 pub const TILE_FLOATS: usize = 256 * WATER_FLOATS;
-/// The sea's rings of `64 × 64` quads around the eye (`renderer.ts:SEA_RINGS`).
+/// The sea's rings of `64 × 64` quads around the eye (`renderer.ts:SEA_RINGS`): 819 m; from there to the horizon, the four sides of
+/// `sea.wgsl:seaFar` (the port's), when the fog ends further.
 const SEA_RINGS: u32 = 8;
+const SEA_FAR_M: f32 = 800.0;
 /// `struct View` of the water shaders: a matrix, `now`, `mask`, `shore`, 3 + 6 `vec4f`.
 const VIEW_FLOATS: usize = 64;
 /// `struct Wakes`: count, 64 rings, 24 hull rows, 3 600 foot words (`renderer.ts:4806`).
@@ -153,6 +155,11 @@ pub struct WaterPassGpu {
     /// when `None`, the renderer falls back to its own terrain generator height and zero wave.
     pub eye_surface: Option<(Option<f64>, f64)>,
     wakes: WakeState,
+    /// The standing rivers' segments (`set_rivers`) and their count.
+    river_pipe: wgpu::RenderPipeline,
+    rivers: Option<(wgpu::Buffer, u32)>,
+    /// The port's far water: the sea to the horizon, the rivers kept bright far away (the oracle's look without).
+    pub far: bool,
 }
 
 impl WaterPassGpu {
@@ -224,16 +231,18 @@ impl WaterPassGpu {
             bias: Default::default(),
         };
         let le = wgpu::CompareFunction::LessEqual;
-        let water_pipe = build(device, shaders, "water", &layout, &instances, depth(false, le))?;
-        let lava_pipe = build(device, shaders, "lava", &layout, &instances, depth(true, le))?;
-        let sea_pipe = build(device, shaders, "sea", &sea_layout, &[], depth(false, le))?;
-        let under_pipe = build(device, shaders, "under", &layout, &[], depth(false, wgpu::CompareFunction::Always))?;
+        let always = wgpu::CompareFunction::Always;
+        let water_pipe = build(device, shaders, "water", ["vs", "fs"], &layout, &instances, depth(false, le))?;
+        let river_pipe = build(device, shaders, "water", ["vs_river", "fs_river"], &layout, &instances, depth(false, always))?;
+        let lava_pipe = build(device, shaders, "lava", ["vs", "fs"], &layout, &instances, depth(true, le))?;
+        let sea_pipe = build(device, shaders, "sea", ["vs", "fs"], &sea_layout, &[], depth(false, le))?;
+        let under_pipe = build(device, shaders, "under", ["vs", "fs"], &layout, &[], depth(false, always))?;
         let basin_instances = [wgpu::VertexBufferLayout {
             array_stride: (crate::basins::BASIN_FLOATS * 4) as u64,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 }],
         }];
-        let basin_pipe = build(device, shaders, "basin", &basin_layout, &basin_instances, depth(false, le))?;
+        let basin_pipe = build(device, shaders, "basin", ["vs", "fs"], &basin_layout, &basin_instances, depth(false, le))?;
 
         let view_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tp-water-view"),
@@ -287,6 +296,9 @@ impl WaterPassGpu {
             under: 0.0,
             eye_surface: None,
             wakes: WakeState { bytes: vec![0; 2 * HULL_SIDE * HULL_SIDE * HULLS], ..Default::default() },
+            river_pipe,
+            rivers: None,
+            far: true,
         })
     }
 
@@ -295,6 +307,7 @@ impl WaterPassGpu {
         self.water.clear();
         self.lava.clear();
         self.basins.clear();
+        self.rivers = None;
         self.sea = None;
         self.sea_mask = None;
         self.sea_shore = None;
@@ -463,9 +476,25 @@ impl WaterPassGpu {
         layer.upload(device, queue, tiles);
     }
 
+    /// The standing rivers (none: an empty list): a segment each, in world metres: x, z, its water's level and half its width, the other
+    /// end's x, z, level and 0, then the directions of the segments before and after it (`tp_world::StandingRivers::segments`).
+    pub fn set_rivers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, segments: &[[f32; WATER_FLOATS]]) {
+        self.rivers = (!segments.is_empty()).then(|| {
+            let buf = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tp-rivers"),
+                size: (segments.len() * WATER_FLOATS * 4) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            queue.write_buffer(&buf, 0, bytemuck::cast_slice(segments));
+            (buf, segments.len() as u32)
+        });
+    }
+
     /// Whether anything is to be drawn.
     pub fn active(&self) -> bool {
-        self.sea.is_some() || self.water.count > 0 || self.lava.count > 0 || self.basins.slots > 0
+        self.rivers.is_some()
+            || self.sea.is_some() || self.water.count > 0 || self.lava.count > 0 || self.basins.slots > 0
     }
 
     /// The sea's level, if there is one.
@@ -554,6 +583,8 @@ impl WaterPassGpu {
             data[27] = 1.0;
         }
         water_clock(&mut data, time_s);
+        // (`V.drift[5].w`: the rivers kept bright far away)
+        data[63] = if self.far { 1.0 } else { 0.0 };
         queue.write_buffer(&self.view_buf, 0, bytemuck::cast_slice(&data));
         // (the basins' tiles written when new or changed, their levels every frame)
         self.basins.upload(device, queue);
@@ -644,7 +675,14 @@ impl WaterPassGpu {
         if let Some(ref g) = sea_group {
             wp.set_pipeline(&self.sea_pipe);
             wp.set_bind_group(0, g, &[]);
-            wp.draw(0..6, 0..SEA_RINGS * 4096);
+            // (to the horizon where the fog lets it be seen that far; none: past the far plane, 4 more instances)
+            wp.draw(0..6, 0..SEA_RINGS * 4096 + if self.far && far > SEA_FAR_M { 4 } else { 0 });
+        }
+        if let Some((ref buf, n)) = self.rivers {
+            wp.set_pipeline(&self.river_pipe);
+            wp.set_bind_group(0, &group, &[]);
+            wp.set_vertex_buffer(0, buf.slice(..));
+            wp.draw(0..18, 0..n);
         }
         if let Some((ref g, buf)) = basin_group {
             wp.set_pipeline(&self.basin_pipe);
@@ -721,6 +759,7 @@ fn build(
     device: &wgpu::Device,
     shaders: &mut ShaderLibrary,
     name: &str,
+    entries: [&str; 2],
     layout: &wgpu::BindGroupLayout,
     buffers: &[wgpu::VertexBufferLayout<'_>],
     depth: wgpu::DepthStencilState,
@@ -738,10 +777,10 @@ fn build(
     Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(name),
         layout: Some(&pl),
-        vertex: wgpu::VertexState { module, entry_point: Some("vs"), buffers, compilation_options: Default::default() },
+        vertex: wgpu::VertexState { module, entry_point: Some(entries[0]), buffers, compilation_options: Default::default() },
         fragment: Some(wgpu::FragmentState {
             module,
-            entry_point: Some("fs"),
+            entry_point: Some(entries[1]),
             targets: &[
                 Some(wgpu::ColorTargetState { format: HDR, blend: Some(opaque_keep_alpha), write_mask: wgpu::ColorWrites::ALL }),
                 Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::empty() }),
