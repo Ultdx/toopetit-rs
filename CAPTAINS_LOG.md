@@ -2964,12 +2964,13 @@ Quiet machine, A-B-A-B (CPU 4 to 8 %, GPU 6 to 8 %, 35 °C; A: the oracle's wate
 | --- | --- | --- | --- | --- |
 | `tp-bench water --front=60`: the water's share of a world step (ms) | 0.28 + 0.92 drawn | **0.014 + 0.001** | 0.28 + 0.90 | **0.014 + 0.001** |
 | the front after 30 s / 60 s (m; the mouth: 102) | 30.7 / 53.8 | **60.0 / 101.7** | 30.7 / 53.8 | **60.0 / 101.7** |
-| `gpu test-river`: the world's share of a frame (ms) | 2.35 | **0.059** | 2.16 | **0.060** |
-| ... the whole frame, wall (ms) | 7.61 | **5.39** | 7.14 | **5.27** |
-| `gpu test-river`: the water's pass (ms GPU) | 0.086 | 0.168 | 0.086 | 0.169 |
+| `gpu test-river`: the world's share of a frame (ms) | 2.19 | **0.060** | 2.19 | **0.059** |
+| ... the whole frame, wall (ms) | 7.30 | **5.32** | 7.25 | **5.20** |
+| `gpu test-river`: the water's pass (ms GPU) | 0.088 | 0.171 | 0.088 | 0.171 |
+| `gpu test-sea`, flown along its beach (water at rest): the world's share of a frame (ms) | 0.199 | 0.211 | 0.209 | 0.201 |
 | `gpu test-landscape`, 300 m over the sea: the water's pass, far sea off / on | 0.161 | 0.250 | 0.161 | 0.257 |
 
-(Its thread takes 1.25 ms a world step, a tenth of a core. The two GPU rows of `test-river` were drawn with friction 0.08.) `load` A-B-A-B
+(Its thread takes 1.25 ms a world step, a tenth of a core.) `load` A-B-A-B
 against `main`: the same (full load p99 2.74 / 2.91 / 2.56 / 2.64 ms), PASS. `water` PASS. In `tp-app` (`--shot`): `test-river` runs full over
 both its falls from the start; `dunes` and `test-landscape` load and draw. The tools were not clicked in its window.
 
