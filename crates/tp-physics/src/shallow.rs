@@ -1471,7 +1471,8 @@ impl ShallowWater {
                 let l = wet(u, w);
                 let g = ground_of(u, w);
                 if !l.is_nan() {
-                    if l < own - fall && !film {
+                    // (a film's curtain too, the port's: without, its sheet broke over each step's rock face)
+                    if l < own - fall && (!film || self.cascades) {
                         (oy + l * c + LIFT_M) as f32
                     } else {
                         f32::INFINITY
