@@ -6,12 +6,12 @@ use std::time::Instant;
 
 use tp_physics::{ShallowConfig, ShallowWater, WaterCommand, WaterThread};
 
-/// `tp-bench water --front[=seconds] [--radius=m] [--speed=n] [--least=m] [--lay=m]`: a river's front followed from its spring on a scene
+/// `tp-bench water --front[=seconds] [--radius=m] [--speed=n] [--least=m] [--manning=n] [--lay=m] [--thread]`: a river's front followed from its spring on a scene
 /// (`--scene=`, `test-river` by default), the world's own water stepped alone: how far down the bed it is (m along the river, water
 /// over 2 cm), what was poured and kept, the awake tiles and the step's time.
 fn front(args: &[String]) -> ExitCode {
     let num = |k: &str, d: f64| crate::flag_value(args, k).and_then(|s| s.parse().ok()).unwrap_or(d);
-    let dir = std::path::Path::new(r"C:DevelopmentProjects	est-voxel-enginescenes");
+    let dir = std::path::Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
     let scene = crate::flag_value(args, "scene").unwrap_or("test-river");
     let loaded = match tp_scene::load_scene(scene, &tp_scene::FsAssetSource::new(dir)) {
         Ok(l) => l,
@@ -29,6 +29,7 @@ fn front(args: &[String]) -> ExitCode {
         .unwrap_or_default();
     let mut w = tp_world::VoxelWorld::from_loaded_scene(&loaded);
     w.water.least_radius_m = num("least", 0.0);
+    w.water.config.manning = num("manning", w.water.config.manning);
     let lay = num("lay", 0.0);
     if lay > 0.0 {
         let t = Instant::now();
@@ -37,6 +38,11 @@ fn front(args: &[String]) -> ExitCode {
     }
     let speed = num("speed", 1.0) as usize;
     let seconds = num("front", 90.0);
+    // (the water on its own thread: the world's side of each step timed, the thread waited for apart)
+    let thread = crate::has_flag(args, "thread");
+    if thread {
+        w.start_water_thread(speed);
+    }
     let o = w.water.origin;
     // (the first river's bed, a point every 25 cm)
     let mut path: Vec<(f64, f64, f64)> = Vec::new();
@@ -51,7 +57,7 @@ fn front(args: &[String]) -> ExitCode {
         along += l;
     }
     println!("=== The river's front: {scene}, {along:.0} m of bed, {speed} steps a tick, least depth for the drag {} m ===", w.water.least_radius_m);
-    let (mut spent, mut peak, mut draw, mut drawn) = (0.0f64, 0.0f64, 0.0f64, 0usize);
+    let (mut spent, mut peak, mut draw, mut drawn, mut waited) = (0.0f64, 0.0f64, 0.0f64, 0usize, 0.0f64);
     let every = (seconds / 10.0).max(1.0);
     for s in 0..10 {
         let mut part = 0.0;
@@ -59,12 +65,17 @@ fn front(args: &[String]) -> ExitCode {
         for _ in 0..ticks {
             w.tick += 1;
             let t = Instant::now();
-            for _ in 0..speed {
+            for _ in 0..if thread { 1 } else { speed } {
                 w.step_water(1.0 / 60.0);
             }
             let ms = t.elapsed().as_secs_f64() * 1e3;
             part += ms;
             peak = peak.max(ms);
+            if thread {
+                let t = Instant::now();
+                w.settle_water_thread();
+                waited += t.elapsed().as_secs_f64() * 1e3;
+            }
             // (what the page draws again, as `tp-app` takes it at each frame)
             let t = Instant::now();
             w.note_water_draws();
@@ -83,7 +94,7 @@ fn front(args: &[String]) -> ExitCode {
             st.soaked_cells * c3,
             st.sea_cells * c3,
             w.water.tiles.len(),
-            w.water.active.len(),
+            w.water_counts().0,
             part / ticks as f64
         );
         // (what was poured is what is kept, soaked, gone to the sea, sent away or drained)
@@ -95,6 +106,9 @@ fn front(args: &[String]) -> ExitCode {
     }
     let n = every * 600.0;
     println!("  {spent:.0} ms in all, the longest tick {peak:.2} ms; drawn again: {:.1} tiles, {:.3} ms a tick", drawn as f64 / n, draw / n);
+    if thread {
+        println!("  its thread: {:.3} ms a tick", waited / n);
+    }
     ExitCode::SUCCESS
 }
 
