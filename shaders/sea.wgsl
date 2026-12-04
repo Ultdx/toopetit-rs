@@ -544,7 +544,10 @@ fn seaFar(v: u32, side: u32) -> Sea {
   // where the grid is flat, phase 30h.5)
   let d = distance(i.world, P.eye.xyz);
   if (i.far > 0.5 && abs(textureLoad(sceneCopy, vec2i(i.position.xy), 0).w) < d * 0.9995) { discard; }
-  let w = seaWave(i.world.xz, waterFoot(d, (P.eye.xyz - i.world) / max(d, 1e-4)) * 0.7, shoreAt(i.world.xz));
+  // (a pixel wider than the longest wave: none of them seen in it, seaWave's fades)
+  let foot = waterFoot(d, (P.eye.xyz - i.world) / max(d, 1e-4)) * 0.7;
+  var w = vec3f(0.0);
+  if (foot < 3.5) { w = seaWave(i.world.xz, foot, shoreAt(i.world.xz)); }
   // (never under 0: waterColor takes a negative crest for a river's turbid water, and every trough of the swell was drawn as one,
   // dark bands moving with the waves)
   return waterColor(i.world, normalize(vec3f(-w.y, 1.0, -w.z)), i.position.xy, max(i.crest, 0.0));
