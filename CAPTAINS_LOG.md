@@ -3262,3 +3262,32 @@ horizon, its sea between them.
 
 **Verification** (on `next` `1e4b30f`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; the root window's unit test run
 alone. No GPU test of this piece has run.
+
+### Session 34, Suite 3 (branch `night-2-tree`) — 05/12/2026 : Yohan's Play Test, Items 1 (the Freezes, the Drawing Side) and 4-5
+
+**The freezes in the forest have two causes, both measured on foot in `test-forest` on this machine (8 m/s, 60 frames a second, the app's column
+threads):**
+- **The world's step** (75 to 835 ms, nearly all of it `scattered`): it built the 1 cm volume of each tree it met. Session 35 (trees) moved that off the
+  step; **not measured here after the merge.**
+- **The drawing side** (this piece): beyond those stalls, `main`'s tree had seven frames of 23 to 32 ms, this one none over 21 ms (one run each).
+  What held them: one batch of nodes in flight at a time; a batch that waited for a tree still being built held the whole queue; the near model of a
+  tree (its normals, its copy to the generator) made in the frame, 12 to 19 ms. Now: three batches in flight; each node waits for its own trees
+  alone (`instances_for_batch` gives one answer a node, a parent whose children wait is asked again 100 ms later); the scatter's regions placed on a
+  thread (`region_thread.rs`), the variants on their own pool (`tp_scene::background`: on rayon's global pool they sat in front of the physics' step),
+  the near models made off the frame and sent 4 MB a frame. What the rays of the last readback asked for is sent first, before the walk's queue.
+
+**Atlas (items 4 and 5):**
+- The rows of nodes behind the eye are given back first, drawn up to 4 times coarser (`RenderTreeLod::unseen`, from 25 % of free rows), before the whole view coarsens.
+  **Not measured with a full atlas: none was reproduced** (at most 59 % full after 25 s of roaming on foot).
+- **`tp-app`'s detail: LOD 0.5 and 3 m of fine reach** (was 0.75 and 10 m). Near detail the same (1 cm cells out to 23 m), the distance half again finer.
+  Roaming `test-river` and `test-forest` 25 s: 185,000 to 233,000 of the atlas's 393,000 rows, the pressure at 0.
+- **What it costs:** in `test-river`, roaming unpaced at LOD 0.5 and 3 m, a frame of 8.9 ms against 6.3 for `main`'s tree (GPU 4.9 against
+  4.6; one run each): the tree now fills in what it left coarse, twice the bricks. The frame budget can lighten it.
+
+**Item 6 part 2 (the full atlas)**: big-city's run of `full_atlas_edits.rs` (40 blasts, the atlas capped at 65,536 rows) found 0 of 384,768 voxels
+wrong: a full atlas does not draw wrong blocks. The reserve I had added for edits is gone.
+
+**Left:** longer play with the atlas full; forests beyond 2 km (item 8, see Suite 2).
+
+**Verification**: `cargo check --workspace --all-targets` 0 warnings, the wasm check clean (on `next` `aa5a896`). **No test of this branch has run**:
+the coordinator runs the suite on `next`.
