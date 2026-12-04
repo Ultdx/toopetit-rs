@@ -237,6 +237,9 @@ pub struct RenderOptions {
     /// The frame budget (the oracle's `frameBudget`, `minScale`): the resolution and the tree's detail follow the frame rate.
     /// `detail_scale` and `detail_reach_m` are then the finest it draws.
     pub budget: crate::budget::FrameBudget,
+    /// How far the terrain is drawn (m), in place of the scene's `viewDistance`, from the next load on (`None`: the scene's). Its root window
+    /// follows (`far_view::root_window`): what a PC does not keep up with, shorter.
+    pub view_distance_m: Option<f32>,
 }
 
 impl Default for RenderOptions {
@@ -291,6 +294,7 @@ impl Default for RenderOptions {
             sync_timings: false,
             post: PostSettings::default(),
             budget: crate::budget::FrameBudget::default(),
+            view_distance_m: None,
         }
     }
 }
@@ -801,6 +805,11 @@ impl VoxelRenderer {
                 env.far_distance = 80.0;
                 env.scatter = 0.0;
             }
+        }
+        // (the player's own view distance: the fog and the depth's end with it)
+        if let Some(v) = self.options.view_distance_m.filter(|_| env.view_distance > 0.0) {
+            env.far_distance *= v / env.view_distance;
+            env.view_distance = v;
         }
         self.env = env;
 

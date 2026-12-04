@@ -3237,3 +3237,28 @@ played water (`tp-bench gpu --water-play=2`), a spring in `dunes` and `test-fore
   its ground on the thread fell asleep for good: woken when the ground comes. No water felt over the hollows its line crosses (none was drawn).
 
 `docs/reports/2026-12-04-water-flight.jpg` (the fall, the first lake, a river seen from close by, before and after).
+
+### Session 34, Suite 2 (branch `night-3-far`) — 05/12/2026 : Yohan's Play Test, Item 8 Part 1 (the 10 to 14 km View)
+
+**The terrain's window of roots follows the scene's view distance** (`far_view.rs`, `TerrainRuntime::new`): `test-landscape` sees 10 km and its
+own window (level 9, 26 roots of 82 m) ended at 1 km. Now 18 × 4 × 18 roots of 1,311 m (level 13), so at least 10.4 km around the eye. Scenes whose
+window already covers their view keep it (the unit test: views of 600, 900 and 1,000 m). The oracle's page gives the window by
+hand (`?racines=13:16,4,16`).
+
+**The mountains' shadows** reach as far as the scene asks (`sunMapWorld`, 6 km in `test-landscape`): the world sheet of the far shadow map
+(the shaders held it already, `sun_map_far.wgsl`, `sunWorld`), planned as the oracle's `planner.ts`.
+
+**A slider** (F3, Quality): "View (km, 0: the scene's)", up to 14 km, applied when the scene is loaded again: the window is made at the load.
+
+**Drawn by the water session** on an earlier tip (`d3fd659`; untimed, a dev build, five places of `test-landscape`): islands and hills to the
+horizon, its sea between them.
+**Not measured alone: what it costs a frame.**
+
+**Left:**
+- **Forests beyond about 2 km are not drawn:** `instances_for_batch` gives no scattered objects to nodes coarser than level 7. Lifting that
+  limit needs far more regions of trees than the cache holds (over 100,000 for a forest seen to 10 km, the cap is 32,768): the far regions would
+  be placed on their thread and not kept.
+- `depth_near` 0.05 and no reversed Z: agreed with the water session, which cuts its sea by the image's distance.
+
+**Verification** (on `next` `1e4b30f`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; the root window's unit test run
+alone. No GPU test of this piece has run.
