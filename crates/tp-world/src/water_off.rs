@@ -13,13 +13,15 @@ use crate::water_world::{WorldAirSource, layer_ground};
 use crate::world::VoxelWorld;
 
 /// The water as it is played (`play_water`: the port's; the oracle's, the default, without): its steps a world step; its bed's friction
-/// (Manning: the oracle's 0.15 is a thicket's; under 0.07 `test-river` breaks into surges of 15 to 50 cm, at 0.07 and over it runs
-/// smooth), unless the scene gives its own; the depth its thin fronts are rubbed as (m); the depth a river its scene's spring feeds is
-/// filled to at the load (m).
+/// (Manning: the oracle's 0.15; under 0.07 `test-river` breaks into surges of 15 to 50 cm, at 0.08 what a dig sends down it lasts 45 s, at
+/// 0.11 a few), unless the scene gives its own; the depth its thin fronts are rubbed as (m); the depth a river its scene's spring feeds is
+/// filled to at the load (m), and the steps it then runs ahead, `AHEAD` a world step, to run calm (20 s of it in 1.7).
 pub const WATER_SPEED: usize = 2;
-const WATER_MANNING: f64 = 0.08;
+const WATER_MANNING: f64 = 0.11;
 const WATER_LEAST: f64 = 0.05;
 const RIVER_FILL: f64 = 0.2;
+const RUN_AHEAD: usize = 1200;
+const AHEAD: usize = 12;
 
 /// Steps sent and not answered at most: past it, the water goes slower than the world, never the frame.
 const BEHIND: u64 = 3;
@@ -31,6 +33,8 @@ pub struct WaterOff {
     link: WaterLink,
     /// The water's steps a world step (its speed).
     pub steps: usize,
+    /// Steps left to run ahead (`RUN_AHEAD`).
+    ahead: usize,
     /// Tiles packed to draw, the water's and the lava's.
     ready: [FxHashMap<(i32, i32), Box<[f32]>>; 2],
     basins: Vec<BasinMessage>,
@@ -56,8 +60,11 @@ impl VoxelWorld {
         if loaded.description.water.as_ref().is_none_or(|w| w.manning.is_none()) {
             self.water.config.manning = WATER_MANNING;
         }
-        self.fill_rivers(loaded, RIVER_FILL);
+        let filled = self.fill_rivers(loaded, RIVER_FILL);
         self.start_water_thread(steps);
+        if let Some(off) = self.water_input.off.as_mut().filter(|_| filled > 0) {
+            off.ahead = RUN_AHEAD;
+        }
     }
 
     /// Step the water on a thread of its own from now on, `steps` of its steps a world step.
@@ -81,6 +88,7 @@ impl VoxelWorld {
         self.water_input.off = Some(Box::new(WaterOff {
             link: WaterLink::adopt(water, lava, std::mem::take(&mut self.springs), std::mem::take(&mut self.water_input.lava_tiles)),
             steps: steps.max(1),
+            ahead: 0,
             ready: Default::default(),
             basins: Vec::new(),
             edits: Vec::new(),
@@ -184,6 +192,8 @@ impl VoxelWorld {
                 let at = |c: i32, lo: f64| ((c as f64 * COL_SIZE_M + lo) / cell).floor() as i32;
                 off.link.air.refresh(at(cx, 0.0), at(cx, COL_SIZE_M - 1e-6), -(1 << 20), 1 << 20, at(cz, 0.0), at(cz, COL_SIZE_M - 1e-6), &mut air);
             }
+            let steps = if off.ahead > 0 { off.steps.max(AHEAD) } else { off.steps };
+            off.ahead = off.ahead.saturating_sub(steps);
             let input = WaterStepInput {
                 tick: self.tick,
                 dt,
@@ -191,7 +201,7 @@ impl VoxelWorld {
                 ground: std::mem::take(&mut off.ground),
                 columns: std::mem::take(&mut off.columns),
                 rain_m_per_s: std::mem::take(&mut off.rain),
-                steps: off.steps,
+                steps,
                 draws: true,
                 ..Default::default()
             };

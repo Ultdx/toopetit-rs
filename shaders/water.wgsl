@@ -317,7 +317,7 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   let river = select(0.0, 1.0, crest < 0.0);
   // (a river far away, the port's: its bed drawn by the terrain's coarse bricks comes up through 40 cm of water, and the shore's fade took
   // its sky away: a grey line like its gravel. V.drift[5].w 1: some water over the bed whatever its bricks say, and the sky in it)
-  let far = river * V.drift[5].w * smoothstep(40.0, 160.0, d);
+  let far = river * V.drift[5].w * smoothstep(12.0, 90.0, d);
   let T = exp(-max(far * 0.6 / max(view.y, 0.15), abs(behind.w) - d) * (vec3f(0.42, 0.12, 0.09) + river * vec3f(1.3, 1.1, 1.2)));
   let sunNow = waterSun(world);
   let sun = sunNow.x;
@@ -346,7 +346,7 @@ fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut 
   foam += clamp(wk.z, 0.0, 1.0) * smoothstep(0.25, 0.65, foamN + 0.2);
   foam = clamp(foam, 0.0, 0.9) * (1.0 - smoothstep(60.0, 160.0, d));
   let white = (P.skyLight.xyz * 0.8 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.7 * sun) * 0.9;
-  let water = mix(under, mirrored * 0.9, max(f * shore, far * 0.35)) + glint;
+  let water = mix(under, mirrored * 0.9, max(f * shore, far * 0.28)) + glint;
   o.color = vec4f(curtained(atmosphere(mix(water, white, foam), -view, d), pix, world), 1.0);
   o.light = vec4f(0.0);
   return o;

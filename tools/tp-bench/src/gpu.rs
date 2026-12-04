@@ -396,7 +396,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 sim_s,
                 t_sim.elapsed().as_secs_f64() * 1000.0,
                 w.water.tiles.len(),
-                w.water.active.len(),
+                w.water_counts().0,
                 w.water.stats.amount_cells * w.water.config.cell.powi(3),
                 w.lava.tiles.len()
             );
@@ -469,6 +469,7 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut max_frame_cpu_ms = 0.0f64;
         let mut cpu_step_sum = 0.0f64;
         let mut cpu_sync_sum = 0.0f64;
+        let mut world_times: Vec<f64> = Vec::new();
         let mut cpu_enc_sum = 0.0f64;
         let mut cpu_sub_sum = 0.0f64;
         let mut total_gen_nodes = 0usize;
@@ -551,6 +552,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
             let world_ms = t_world.elapsed().as_secs_f64() * 1000.0;
+            if f >= 2 {
+                world_times.push(world_ms);
+            }
             let t_frame = Instant::now();
             let frame_time = world.as_ref().map_or(clock_s as f32 + f as f32 * 0.016, |w| w.time_s as f32);
             let rendered = renderer.render_frame(&ctx, &cam, &target.view, width, height, frame_time);
@@ -717,6 +721,18 @@ pub fn run(args: &[String]) -> ExitCode {
             stats.timings = drained_timings;
         }
 
+        // (the world's step and what it hands to the renderer, each frame)
+        if world.is_some() && !world_times.is_empty() {
+            world_times.sort_by(f64::total_cmp);
+            let n = world_times.len();
+            println!(
+                "  World/frame: {:.3} ms (median {:.3}, p99 {:.3}, worst {:.3})",
+                world_times.iter().sum::<f64>() / n as f64,
+                world_times[n / 2],
+                world_times[(n * 99 / 100).min(n - 1)],
+                world_times[n - 1]
+            );
+        }
         let png_path = out_dir.join(format!("{scene_id}{suffix}.png"));
         if let Err(e) = target.save_png(&ctx, &png_path) {
             eprintln!("  FAILED to save PNG {}: {e}", png_path.display());
