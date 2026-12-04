@@ -2983,6 +2983,9 @@ from 3 m; the largest a slab of grass of 48 × 16 × 64 cm, flat on brick border
   the foot of 24 plants lost 17 941 of their 19 108 cells there, **0** now (`edited_plants.rs`). Not timed on an idle machine (20 and 39 µs a
   brick without, 30 and 79 with, other builds running); the edits have 4 ms a frame as before.
 - **The atlas was not full in Yohan's play**: 357 587 bricks of 393 216, about 35 000 rows free, a blast writes about 1 300 nodes.
+- **A full atlas draws no wrong block either** (Session 34's `full_atlas_edits.rs`, 40 quick blasts in an atlas held to 65 536 rows, what a ray
+  meets against the stored edits): 0 voxels of 384 768 differ at 1 cm, the rest drawn at 2 to 4 cm, with Session 34's 4 096 rows kept for edits
+  and without them (256 kept, 259 left free). `terrain_edits.rs` needed no change for it.
 
 **Verification Gate** (on `next` `a9eae5a`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, `blast_drawn` **2 passed** (the
 same run without the fix counted the bricks above), `edited_plants` **1 passed** (it fails without its fix).
