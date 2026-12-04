@@ -142,8 +142,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
   ticks with the physics port's B7), ~~bounded island searches~~ (**Session 30**, `dump_regional_islands.mjs`), a regional building's
   lattice solved (~~read from its design and calibrated~~ **Session 30**, `dump_regional_lattice.mjs`; its solve over ticks with the
   physics port's B8), ~~persistence by 64³ block~~ (**Session 30**, a memory store; a disk store with the port's saves), ~~player
-  constructions~~ (**Session 30**), ~~the renderer's regional trees giving back what they sampled~~ (**Session 30**); an edited node's
-  design sampled on the render thread (`askDesigns`), one focus point (the oracle: each of them).
+  constructions~~ (**Session 30**), ~~the renderer's regional trees giving back what they sampled~~, ~~an edited node's design sampled on
+  the render thread~~ (`askDesigns`, **Session 30**); one focus point (the oracle: each of them).
 - **Model actors**: ~~`actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face)~~, ~~fades
   between clips~~, ~~the far actors posed one step in four~~, ~~a model actor's ragdoll and cuts~~, ~~tools and rays do not hit
   their parts~~: **the oracle's since Session 19** (`model_actors.rs`, `actor_parts.rs`, `actor_physics.rs`; goldens
@@ -2720,3 +2720,18 @@ A `main` `f01f27e` with `tp-bench city-blast` alone, B `cf72eb8`):
 check **PASS**, `cargo test --workspace --release` **247 passed, 0 failed, 18 ignored** (84 suites; the ignored ones the physics port's
 later steps), `tp-bench collapse`, `load`, `crash`, `water`, `gen-parity` **PASS**, `gpu --scenes=test-castle,big-city --frames=120` **PASS**
 (0 regional requests left in flight).
+
+### Session 30, Suite 3 (branch `claude/big-city-a45ec1`) — 04/12/2026 : A Regional Building's Hole Waits for Its Designs, Not the Frame
+
+**Asked:** what is left of the six pieces. An edited node of a regional tree needs its design (what the building shows there untouched); one
+the eye had never wanted was sampled on the render thread, with its children's.
+- **Measured first** (under the bench lock, 1 233 bricks of `big-city`'s building 10 edited by a 2 m hole, a tree made for each eye): 6 ms
+  seen from 8 m (its designs known), but **52 ms from 60 m and ~100 ms from 200 m**: three to six frames.
+- **Ported** (`designReady`, `askDesigns`, `redo`): the designs missing on an edit's paths are asked of the samplers, before the trees'
+  nodes; each edited brick is drawn once those of its own path are here, the tree showing what it showed until then. Without samplers, as
+  before (the same test suite).
+- **After** (the same measure, CPU 46 %, a compiler running): the edit 0.7 to 1.1 ms, then 5.0 ms a frame at most (60 m) and 4.3 (200 m).
+- **Not the oracle's:** a parent computed while another of its edited children still waits keeps that child's octant as its own design shows
+  it. The oracle reads such a child as nothing (`content` of a node whose `compute` waits): ported so, 71 octants of the building vanished
+  for a few frames (test `an_edit_waits_for_its_designs_and_loses_nothing_meanwhile`, against a twin edited at once). **For Yohan:** the
+  oracle's page reads the same way, not checked in it.
