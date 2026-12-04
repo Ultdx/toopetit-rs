@@ -58,89 +58,110 @@ struct Parts {
     lows: Vec<u16>,
 }
 
+/// What labelling a brick works in, kept from one to the next: its runs of matter (2 048 at most, every other cell).
+struct Runs {
+    span: Box<[(u8, u8); 2048]>,
+    eq: Box<[u16; 2048]>,
+    number: Box<[u16; 2048]>,
+    /// The last voxel column each part was seen in.
+    seen: Box<[u16; BRICK_CELLS + 1]>,
+}
+
+impl Default for Runs {
+    fn default() -> Self {
+        Self { span: Box::new([(0, 0); 2048]), eq: Box::new([0; 2048]), number: Box::new([0; 2048]), seen: Box::new([0; BRICK_CELLS + 1]) }
+    }
+}
+
+fn root(eq: &mut [u16; 2048], mut a: u16) -> u16 {
+    while eq[a as usize] != a {
+        eq[a as usize] = eq[eq[a as usize] as usize];
+        a = eq[a as usize];
+    }
+    a
+}
+
 impl Parts {
-    fn of(c: &Cells) -> Self {
+    fn of(c: &Cells, w: &mut Runs) -> Self {
         let mut labels = Box::new([0u16; BRICK_CELLS]);
         let Cells::Each(c) = c else {
             labels.fill(1);
-            return Self::lows(labels, 1);
+            return Self::lows(labels, 1, w);
         };
         // (by runs of matter along x, each joined to those of the rows before it in y and z that it overlaps)
-        let mut first = [0usize; 257];
-        let (mut runs, mut eq): (Vec<(u8, u8)>, Vec<u32>) = (Vec::new(), Vec::new());
-        fn root(eq: &mut [u32], mut a: u32) -> u32 {
-            while eq[a as usize] != a {
-                eq[a as usize] = eq[eq[a as usize] as usize];
-                a = eq[a as usize];
-            }
-            a
-        }
+        let (mut first, mut runs) = ([0usize; 257], 0usize);
         for r in 0..256usize {
-            first[r] = runs.len();
-            let o = r << 4;
+            first[r] = runs;
+            let row: &[u8; 16] = c[r << 4..(r << 4) + 16].try_into().unwrap();
+            if u128::from_ne_bytes(*row) == 0 {
+                continue;
+            }
             let mut x = 0;
             while x < 16 {
-                if c[o + x] == 0 {
+                if row[x] == 0 {
                     x += 1;
                     continue;
                 }
                 let from = x;
-                while x < 16 && c[o + x] != 0 {
+                while x < 16 && row[x] != 0 {
                     x += 1;
                 }
-                let me = runs.len() as u32;
-                runs.push((from as u8, x as u8));
-                eq.push(me);
-                let mut join = |rows: std::ops::Range<usize>| {
-                    for q in rows {
-                        if (runs[q].0 as usize) < x && runs[q].1 as usize > from {
-                            let (ra, rb) = (root(&mut eq, q as u32), root(&mut eq, me));
-                            eq[ra.max(rb) as usize] = ra.min(rb);
-                        }
+                w.span[runs] = (from as u8, x as u8);
+                w.eq[runs] = runs as u16;
+                let before = [if r & 15 != 0 { first[r - 1]..first[r] } else { 0..0 }, if r >= 16 { first[r - 16]..first[r - 15] } else { 0..0 }];
+                for q in before.into_iter().flatten() {
+                    if (w.span[q].0 as usize) < x && w.span[q].1 as usize > from {
+                        let (ra, rb) = (root(&mut w.eq, q as u16), root(&mut w.eq, runs as u16));
+                        w.eq[ra.max(rb) as usize] = ra.min(rb);
                     }
-                };
-                if r & 15 != 0 {
-                    join(first[r - 1]..first[r]);
                 }
-                if r >= 16 {
-                    join(first[r - 16]..first[r - 15]);
-                }
+                runs += 1;
             }
         }
-        first[256] = runs.len();
-        let (mut number, mut parts) = (vec![0u16; runs.len()], 0u16);
+        first[256] = runs;
+        w.number[..runs].fill(0);
+        let mut parts = 0u16;
         for r in 0..256usize {
             for q in first[r]..first[r + 1] {
-                let n = &mut number[root(&mut eq, q as u32) as usize];
+                let n = &mut w.number[root(&mut w.eq, q as u16) as usize];
                 if *n == 0 {
                     parts += 1;
                     *n = parts;
                 }
-                labels[(r << 4) + runs[q].0 as usize..(r << 4) + runs[q].1 as usize].fill(*n);
+                labels[(r << 4) + w.span[q].0 as usize..(r << 4) + w.span[q].1 as usize].fill(*n);
             }
         }
-        Self::lows(labels, parts as usize)
+        Self::lows(labels, parts as usize, w)
     }
 
-    fn lows(labels: Box<[u16; BRICK_CELLS]>, n: usize) -> Self {
-        let mut of: Vec<Vec<u16>> = vec![Vec::new(); n + 1];
-        let mut seen = vec![u16::MAX; n + 1];
-        for xz in 0..256u16 {
-            let base = ((xz & 15) + 256 * (xz >> 4)) as usize;
-            for y in 0..16 {
-                let l = labels[base + 16 * y] as usize;
-                if l != 0 && seen[l] != xz {
-                    seen[l] = xz;
-                    of[l].push((base + 16 * y) as u16);
+    fn lows(labels: Box<[u16; BRICK_CELLS]>, n: usize, w: &mut Runs) -> Self {
+        // (counted, then placed)
+        let mut from = vec![0u32; n + 2];
+        let each = |seen: &mut [u16], f: &mut dyn FnMut(usize, u16)| {
+            seen[..=n].fill(u16::MAX);
+            for xz in 0..256u16 {
+                let base = ((xz & 15) + 256 * (xz >> 4)) as usize;
+                let mut last = 0;
+                for y in 0..16 {
+                    let l = labels[base + 16 * y];
+                    if l != last && l != 0 && seen[l as usize] != xz {
+                        seen[l as usize] = xz;
+                        f(l as usize, (base + 16 * y) as u16);
+                    }
+                    last = l;
                 }
             }
+        };
+        each(&mut w.seen[..], &mut |l, _| from[l + 1] += 1);
+        for l in 1..n + 2 {
+            from[l] += from[l - 1];
         }
-        let (mut from, mut lows) = (Vec::with_capacity(n + 2), Vec::new());
-        for l in &of {
-            from.push(lows.len() as u32);
-            lows.extend_from_slice(l);
-        }
-        from.push(lows.len() as u32);
+        let mut lows = vec![0u16; from[n + 1] as usize];
+        let mut at = from.clone();
+        each(&mut w.seen[..], &mut |l, c| {
+            lows[at[l] as usize] = c;
+            at[l] += 1;
+        });
         Self { labels, from, lows }
     }
 }
@@ -173,6 +194,7 @@ struct Searches<'v, 'a, V> {
     visited: FxHashMap<(IVec3, u16), usize>,
     searches: Vec<Search>,
     parent: Vec<usize>,
+    runs: Runs,
     /// Whether a search is held: the others must then close or reach it.
     held: bool,
 }
@@ -192,7 +214,7 @@ impl<'a, V: IslandView<'a>> Searches<'_, 'a, V> {
         }
         let cells = self.view.cells(b);
         let edited = !matches!(cells, Cells::All(0 | HELD)) && self.view.edited(b);
-        let k = Brick { cells, parts: edited.then(|| Rc::new(Parts::of(&cells))) };
+        let k = Brick { cells, parts: edited.then(|| Rc::new(Parts::of(&cells, &mut self.runs))) };
         self.bricks.insert(b, k.clone());
         k
     }
@@ -308,18 +330,20 @@ pub fn terrain_islands<'a, V: IslandView<'a>>(view: &mut V, removed: &[IVec3]) -
         visited: FxHashMap::default(),
         searches: Vec::new(),
         parent: Vec::new(),
+        runs: Runs::default(),
         held: false,
     };
-    // (the last brick read and the last node reached kept aside: the removed cells come brick by brick)
-    let (mut last, mut reached) = (None::<(IVec3, Brick)>, None);
+    // (the removed cells' brick, the last one read across a face and the last node reached kept aside: they come brick by brick)
+    let (mut own, mut other, mut reached) = (None::<(IVec3, Brick)>, None::<(IVec3, Brick)>, None);
     for &r in removed {
         for [dx, dy, dz] in OFFSETS {
             let p = r + IVec3::new(dx, dy, dz);
-            let at = p >> 4;
-            if last.as_ref().is_none_or(|l| l.0 != at) {
-                last = Some((at, s.brick(at)));
+            let at: IVec3 = p >> 4;
+            let near = if at == r >> 4 { &mut own } else { &mut other };
+            if near.as_ref().is_none_or(|l| l.0 != at) {
+                *near = Some((at, s.brick(at)));
             }
-            let b = &last.as_ref().unwrap().1;
+            let b = &near.as_ref().unwrap().1;
             let c = ((p.x & 15) + 16 * (p.y & 15) + 256 * (p.z & 15)) as usize;
             if b.cells.at(c) == 0 {
                 continue;

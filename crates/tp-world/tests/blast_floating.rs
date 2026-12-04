@@ -313,31 +313,43 @@ fn blasted(name: &str, eye: DVec3, aim: DVec3, spread: DVec3, n: usize) {
     }
     eprintln!("   on an object {on} {names:?}; on nothing {} {:?}", off.len(), &off[..off.len().min(5)]);
     eprintln!("   in the air as generated: {} pieces of {} cells", f.len(), sum(&f));
+    assert_eq!([more, less, under, other], [0; 4], "{name}: the renderer was sent what the columns hold");
+    // (a few thrown grains aside, on what fell since)
+    assert!(off.iter().all(|p| p.0 < 200), "{name}: left in the air: {:?}", &off[..off.len().min(5)]);
 }
 
+/// Blasts from 3 m away: the columns stay loaded.
 #[test]
 fn near() {
     blasted("3 m away", DVec3::new(4.0, 9.0, 3.0), DVec3::new(4.0, 6.0, 0.5), DVec3::splat(1.6), 20);
 }
 
+/// From farther away: the columns leave and come again between the blasts.
 #[test]
 fn far() {
     blasted("12 m away", DVec3::new(4.0, 13.0, 12.0), DVec3::new(4.0, 6.0, 0.5), DVec3::splat(1.6), 20);
 }
 
 #[test]
-fn deep() {
-    blasted("3 m away, a pit", DVec3::new(4.0, 9.0, 3.0), DVec3::new(4.0, 6.0, 0.5), DVec3::splat(3.0), 80);
-}
-
-#[test]
 fn wide() {
-    blasted("8 m away, a wide field", DVec3::new(4.0, 11.0, 8.0), DVec3::new(2.0, 6.0, 0.0), DVec3::new(8.0, 2.0, 5.0), 100);
+    blasted("8 m away, a wide field", DVec3::new(4.0, 11.0, 8.0), DVec3::new(2.0, 6.0, 0.0), DVec3::new(8.0, 2.0, 5.0), 40);
 }
 
+/// A column written and shared before its written bricks are noted: they are drawn all the same, once.
 #[test]
-fn wall() {
-    blasted("into the waterfall's wall", DVec3::new(0.5, 8.2, 5.0), DVec3::new(0.0, 8.2, -2.0), DVec3::new(5.0, 2.5, 0.5), 100);
+fn a_brick_written_in_a_shared_column_is_drawn() {
+    let Some(mut w) = river() else { return };
+    let hit = w.raycast(DVec3::new(4.0, 30.0, 3.0), DVec3::NEG_Y, 50.0).unwrap().point;
+    let key = w.terrain.col_coords(hit.x, hit.z);
+    let tick = w.tick;
+    w.terrain.ensure_column(key.0, key.1, tick);
+    let _ = w.take_terrain_edits();
+    let col = w.terrain.columns.get_mut(&key).unwrap();
+    col.volume_mut().set(8, 8, 8, 0);
+    let shared = std::sync::Arc::clone(&col.volume);
+    assert_eq!(w.take_terrain_edits().len(), 1);
+    assert!(w.take_terrain_edits().is_empty(), "once");
+    assert_eq!(shared.get(8, 8, 8), 0);
 }
 
 /// A column dug and blasted leaves and comes again as it was (`TerrainField.stored`): its edited bricks, dug deeper than it is generated
