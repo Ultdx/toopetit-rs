@@ -510,6 +510,23 @@ impl VoxelWorld {
         self.regional_generate(oid, &keys);
     }
 
+    /// Whether a blast of `radius_m` at `local` (m, in its frame) breaks regional object `oid` into blocks (`fractureBody`): by the nearest
+    /// matter that breaks within its radius ([`matter_near`]), else by its main one, of the bricks generated so far (`mainMatterOf`).
+    pub(crate) fn regional_breaks(&mut self, oid: ObjectId, local: DVec3, radius_m: f64) -> bool {
+        let palette = Arc::clone(&self.palette);
+        let breaks = |m: u8| palette.material(m).is_some_and(|x| x.fracture.is_some());
+        let Some(o) = self.objects.get(oid) else { return false };
+        let Some(part) = o.regional.as_deref() else { return false };
+        if matter_near(&part.regional, &o.volume, local, radius_m, &breaks, true) != 0 {
+            return true;
+        }
+        // (its bricks come and go: never the matter kept from an earlier look)
+        self.main_matters.remove(&oid);
+        let m = self.main_matter_of(oid);
+        self.main_matters.remove(&oid);
+        breaks(m)
+    }
+
     /// The footing of regional object `oid` generated before its first support check (`supported`: `o.regional`'s whole columns in
     /// the oracle): in each of its columns of bricks, the lowest brick its design may hold matter in and the four over it.
     pub fn regional_footing(&mut self, oid: ObjectId) {

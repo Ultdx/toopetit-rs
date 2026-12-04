@@ -13,7 +13,7 @@ use tp_physics::{
     BodyKind, CollisionFilterMeta, ContactBodyTask, DebrisField, DustCloudEvent, Fire, FireConfig,
     FlyingChunk, FracturePlan, GrabState, Granular, GranularTable, ImprintTable, Machines,
     ObjectId, PhysicsEngine, PhysicsStepStats, ShallowConfig, ShallowWater, SoftBody,
-    StaticMatter, StructureNet, StructureRules, TransformPose, Vehicle, VehicleSpec,
+    StaticMatter, StructureNet, StructureSettings, TransformPose, Vehicle, VehicleSpec,
     crush_volume_plastic, detached_islands, detect_vehicle_crashes, execute_fracture,
     plough_furrow_in_volume, shave_volume, step_flying_chunks,
 };
@@ -218,6 +218,10 @@ pub struct VoxelWorld {
     /// The terrain's cells taken by digs, shots and craters since the last step (voxels of the terrain's frame): its islands are
     /// looked for around them (`terrain_islands`).
     pub(crate) terrain_taken: Vec<IVec3>,
+    /// The structural settings (`VoxelWorld.structure`: the oracle's, a scene's `world.structure` over them).
+    pub structure_settings: StructureSettings,
+    /// Each object's main matter once known (`mainMatterOf`, `fracture_world.rs`).
+    pub(crate) main_matters: rustc_hash::FxHashMap<ObjectId, u8>,
     /// Grains landed where no column is loaded, waiting for theirs (`DEPOSIT_COLUMNS` made a step).
     pub deposits_waiting: Vec<tp_physics::GrainDeposit>,
     /// The scattered objects of each loaded column (`TerrainField.loaded`'s `scatter`), and the ids of those that left their column
@@ -313,6 +317,8 @@ impl VoxelWorld {
             fire_removed: Vec::new(),
             support_regions: Vec::new(),
             terrain_taken: Vec::new(),
+            main_matters: Default::default(),
+            structure_settings: StructureSettings::default(),
             deposits_waiting: Vec::new(),
             scatter_of: FxHashMap::default(),
             released_scatter: FxHashSet::default(),
@@ -348,6 +354,12 @@ impl VoxelWorld {
         });
 
         let mut world = Self::new_empty(loaded.palette.clone());
+        // (the scene's `world.structure` over the oracle's settings; its objects flagged `structure: true` bear themselves)
+        if let Some(st) = loaded.description.world.as_ref().and_then(|w| w.structure.as_ref()) {
+            world.structure_settings = crate::fracture_world::structure_settings_of(st, world.structure_settings);
+        }
+        let bearing: FxHashSet<String> =
+            loaded.description.objects.iter().filter(|o| o.structure == Some(true)).map(|o| o.id.clone()).collect();
         world.terrain = TerrainStream::new(gen_cfg, Arc::clone(&palette));
         // (`world.seed = d.seed`: the rules' random numbers from it)
         world.seed = loaded.description.seed;
@@ -406,10 +418,14 @@ impl VoxelWorld {
                 let solid_count = vol.solid_count;
                 let oid = world.add_object(built.id.clone(), mode, vol, pos, rot);
                 ids.insert(built.id.clone(), oid);
+                if let Some(o) = world.objects.get_mut(oid) {
+                    o.density_scale = built.density_scale;
+                }
                 if let Some(s) = built.rests_on.take() {
                     resting.push((oid, s));
                 }
-                if mode == Mode::Static && solid_count >= 16_384 {
+                // (`spec.structure`: it bears itself, its lattice read; never a regional object's here)
+                if mode == Mode::Static && solid_count > 0 && bearing.contains(&built.id) {
                     world.enable_structure(oid);
                 }
             }
@@ -701,8 +717,10 @@ impl VoxelWorld {
                         h
                     });
                     let matter = (1..256).max_by_key(|&m| (h[m], std::cmp::Reverse(m))).unwrap_or(0) as u8;
-                    obj.soft = Some(SoftBody::new(obj.volume.as_ref(), matter, 1.0, &density));
+                    obj.soft = Some(SoftBody::new(obj.volume.as_ref(), matter, obj.density_scale, &density));
                 }
+                // (its carrier body, its colliders the lattice's nodes: `soft_world.rs`)
+                self.attach_soft_carrier(oid);
             }
             Mode::Fluid => {}
         }
@@ -777,16 +795,15 @@ impl VoxelWorld {
         Some(handle)
     }
 
-    /// Enable and calibrate a [`StructureNet`] on a static voxel structure.
+    /// A static object made to bear itself (`bearing`, the scene's `structure: true`): its [`StructureNet`] read, never calibrated
+    /// (the oracle calibrates a regional object's lattice only, on its design).
     pub fn enable_structure(&mut self, oid: ObjectId) -> bool {
         let Some(obj) = self.objects.get_mut(oid) else {
             return false;
         };
-        let rules = StructureRules::from_palette(&self.palette);
         let dims = obj.volume.dims;
         let mut net = StructureNet::new([dims.x, dims.y, dims.z]);
-        net.read_volume(obj.volume.as_ref(), &self.density_lut, 1.0);
-        net.calibrate_intact(&rules);
+        net.read_volume(obj.volume.as_ref(), &self.density_lut, obj.density_scale);
         obj.structure = Some(net);
         true
     }
@@ -2056,6 +2073,18 @@ impl VoxelWorld {
             let local_center = rot.conjugate() * (center - origin);
             let hit_vox = local_center / VOXEL_SIZE_M;
             let r_vox = (radius_m / VOXEL_SIZE_M).max(12.0);
+            // (the oracle's `fractureBody` gates at a blast: a soft body, a vehicle, decor, a piece of an earlier fracture, a matter
+            // without `fracture`... not broken into blocks; its crater carved instead where the blast reaches it, as the oracle's
+            // `damageJob` for whatever it does not break: `fracture_world.rs`; a regional object by the matter struck, `matterNear`)
+            let regional = self.objects[oid].regional.is_some();
+            if !self.blast_breaks(oid) || (regional && !self.regional_breaks(oid, local_center, radius_m)) {
+                if regional {
+                    self.regional_ensure_box(center - DVec3::splat(radius_m + 0.1), center + DVec3::splat(radius_m + 0.1), i64::MAX);
+                }
+                report.object_cells_removed += self.blast_crater(oid, center, radius_m, force * 0.2) as u64;
+                continue;
+            }
+
             let plan = FracturePlan {
                 point: hit_vox,
                 reach: r_vox * 1.35,
@@ -2072,7 +2101,6 @@ impl VoxelWorld {
             };
             // (a regional object: the bricks its fracture may read generated first, on all threads, `FractureJob.ahead`; its pieces no
             // bodies, `e.still`)
-            let regional = self.objects[oid].regional.is_some();
             if regional {
                 self.regional_prefetch(oid, &plan);
             }
@@ -2251,7 +2279,8 @@ impl VoxelWorld {
 
     /// Run `StructureNet` stability wave + `detached_islands` on damaged static objects.
     fn evaluate_damaged_structures(&mut self, damaged: &[(ObjectId, Vec<IVec3>)]) {
-        let rules = StructureRules::from_palette(&self.palette);
+        let rules = self.structure_settings.rules(&self.palette);
+        let wave_cells = self.structure_settings.wave;
         let mut to_spawn_rigid: Vec<(String, SparseVolume, DVec3, DQuat, ObjectId)> = Vec::new();
         let mut to_spawn_fly: Vec<(String, SparseVolume, DVec3, DQuat, ObjectId)> = Vec::new();
 
@@ -2270,10 +2299,10 @@ impl VoxelWorld {
 
             // Check structural network collapse first if enabled.
             if let Some(mut net) = obj.structure.take() {
-                net.read_volume(obj.volume.as_ref(), &self.density_lut, 1.0);
+                net.read_volume(obj.volume.as_ref(), &self.density_lut, obj.density_scale);
                 let failed = net.solve(&rules);
                 if !failed.is_empty() {
-                    let wave = net.build_wave(&failed, 32);
+                    let wave = net.build_wave(&failed, wave_cells);
                     let plan = FracturePlan {
                         point: DVec3::from_array(wave.center_voxels),
                         reach: wave.radius_voxels + 32.0,
@@ -2606,6 +2635,8 @@ impl VoxelWorld {
         // (a felled tree once tilted past `FELLED_LYING`: its spin damped, or its crown first on the ground and its trunk going on over
         // it, it ended standing on its head)
         self.damp_felled();
+        // (the soft lattices before the rigid step, on their carriers and the contacts of the last one: `soft_world.rs`)
+        self.step_soft_lattices(dt);
         let (_brittle_breaks, impacts) = self.physics.step(
             dt,
             self.tick,
@@ -2624,7 +2655,7 @@ impl VoxelWorld {
         let kill_y = self.kill_y;
         let mut fallen: Vec<ObjectId> = Vec::new();
         for (id, obj) in self.objects.iter_mut() {
-            if obj.body.is_some() && matches!(obj.mode, Mode::Rigid | Mode::Debris) {
+            if obj.body.is_some() && matches!(obj.mode, Mode::Rigid | Mode::Debris | Mode::Soft) {
                 obj.sync_from_physics(&self.physics);
                 if obj.world_aabb().1.y < kill_y {
                     fallen.push(id);
@@ -2785,8 +2816,6 @@ impl VoxelWorld {
         self.loose_lost += laid.lost;
         self.debris.step(self.tick as u32);
 
-        // (a soft object's lattice steps on its carrier body's contacts: none yet, soft step 4; with no carrier the oracle's step
-        // returns at once)
 
         // 11. Shallow water & Bingham lava steps (`water-thread.ts:step`: deferred setup, lava & `set_lava`, timed springs,
         // ground traces & command edits, cave probes, rain, water flow & pockets, `set_rock`).

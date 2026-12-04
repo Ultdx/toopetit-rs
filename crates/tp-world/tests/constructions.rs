@@ -186,3 +186,35 @@ fn what_hangs_in_a_construction_by_what_burns_away_falls() {
     assert_eq!(get(&w, frame, block.0, block.1, block.2), 0, "the block left in the air");
     assert_eq!(get(&w, frame, 8, 8, 8), stone, "the frame stays");
 }
+
+/// A blast in a construction of a matter that does not break into blocks carves its crater there (the oracle's `damageJob`), no pieces; in
+/// one of stone it breaks it into blocks (`matterNear`: the matter struck).
+#[test]
+fn a_blast_breaks_a_construction_by_the_matter_it_strikes() {
+    for (matter, breaks) in [("cloth", false), ("stone", true)] {
+        let mut w = world();
+        w.terrain.flat_ground = false;
+        let id = match create(&mut w, Some("block"), [256, 256, 256], DQuat::IDENTITY) {
+            CommandOutcome::Spawned(id) => id,
+            o => panic!("{o:?}"),
+        };
+        let m = w.palette.material_index(matter).unwrap();
+        build(&mut w, id, [1.28, 1.28, 1.28], [1.0, 1.0, 1.0], Some(m));
+        assert_eq!(get(&w, id, 128, 128, 128), m);
+        // (given back by the focus, its matter in its runs only: what the blast reads is brought back first)
+        for focus in [DVec3::splat(1.28), DVec3::new(500.0, 1.0, 500.0)] {
+            w.focus = focus;
+            w.step(1.0 / 60.0);
+        }
+        let part = w.objects[id].regional.as_deref().unwrap();
+        assert!(part.regional.known.is_empty() && !part.regional.stored.is_empty());
+        let out = w.apply_command(Command::Explode { center: DVec3::splat(1.28), radius_m: 0.3, force: 400.0, ignite: false, seed: 3 });
+        let CommandOutcome::Explode(r) = out else { panic!("{out:?}") };
+        eprintln!("{matter}: {} cells, {} broken, {} pieces flying, {} bodies", r.object_cells_removed, r.fractured_objects, r.spawned_flying_chunks, r.spawned_bodies);
+        assert_eq!(r.fractured_objects, usize::from(breaks), "{matter}");
+        assert_eq!(r.spawned_flying_chunks > 0, breaks, "{matter}");
+        assert!(r.object_cells_removed > 1000 && r.spawned_bodies == 0);
+        assert_eq!(get(&w, id, 128, 128, 128), 0, "{matter}: its middle gone");
+        assert_eq!(get(&w, id, 40, 40, 40), m, "{matter}: its corner stays");
+    }
+}

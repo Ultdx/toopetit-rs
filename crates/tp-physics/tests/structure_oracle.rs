@@ -13,7 +13,7 @@ use std::path::Path;
 use serde_json::Value;
 use tp_math::IVec3;
 use tp_math::js_hypot;
-use tp_physics::{ChunkSet, StructureNet, StructureRules};
+use tp_physics::{ChunkSet, StructureNet, StructureRules, StructureSettings};
 use tp_voxel::{Brick, BrickKey, Palette, SparseVolume};
 
 fn golden() -> Option<Value> {
@@ -525,7 +525,7 @@ fn wave_sequences_as_the_oracles() {
 }
 
 #[test]
-#[ignore = "until structure step 5 (the world's rules): strength × the scene's `world.structure.strength`, margin 1.5"]
+// (since structure step 5, Session 29: strength × the scene's `world.structure.strength`, margin 1.5)
 fn rules_are_the_worlds() {
     let Some(g) = golden() else { return };
     let want = rules_of(&g["rules"]);
@@ -542,7 +542,7 @@ fn rules_are_the_worlds() {
         eprintln!("the oracle's scenes not found: `test-city`'s palette skipped");
     }
     for (which, palette, n) in palettes {
-        let got = StructureRules::from_palette_scaled(&palette, scale);
+        let got = StructureSettings { strength: scale, ..StructureSettings::default() }.rules(&palette);
         for i in 0..n {
             if got.strength[i].to_bits() != want.strength[i].to_bits() {
                 problems.push(format!("{which}: strength of {i} {} against {}", got.strength[i], want.strength[i]));
@@ -618,11 +618,11 @@ fn test_city_volumes_are_the_goldens() {
 }
 
 #[test]
-#[ignore = "until structure step 5 (the world's rules): the rules `world.rs` makes today (`from_palette`: strength × 1, margin 1.15) solve the cases"]
+// (since structure step 5, Session 29: the rules the world makes for `test-city` (its `world.structure.strength` 0.17) solve the cases)
 fn the_rules_the_world_makes_give_way_as_the_oracles() {
     let Some(g) = golden() else { return };
     let want_rules = rules_of(&g["rules"]);
-    // (`world.rs:764` and `:2005`: `StructureRules::from_palette(&self.palette)`, the scene's palette)
+    // (the world's: its settings, `test-city`'s strength over the oracle's defaults, the scene's palette)
     let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
     let palette = if scenes.is_dir() {
         tp_scene::load_scene("test-city", &tp_scene::FsAssetSource::new(scenes)).unwrap().palette
@@ -630,7 +630,7 @@ fn the_rules_the_world_makes_give_way_as_the_oracles() {
         eprintln!("the oracle's scenes not found: the built-in palette");
         Palette::new()
     };
-    let world_rules = StructureRules::from_palette(&palette);
+    let world_rules = StructureSettings { strength: g["structure"]["strength"].as_f64().unwrap(), ..StructureSettings::default() }.rules(&palette);
     let mut problems = Vec::new();
     for case in g["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();

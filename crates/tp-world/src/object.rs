@@ -89,6 +89,8 @@ pub struct VoxelObject {
     pub vehicle_id: Option<u32>,
     pub is_machine: bool,
     pub calm_time: f64,
+    /// Its matter's density times this (`densityScale`, the scene's): its mass and its lattice's loads.
+    pub density_scale: f64,
     /// What it rests on (`restsOn`: placed on the terrain or on an object) and its footprint there (`supports.rs`).
     pub rests_on: Option<crate::supports::RestsOn>,
     /// A scattered instance of a terrain column made a world object (`o.scatter`, `stampedAt`): its rule and seed, its column, the
@@ -134,6 +136,7 @@ impl VoxelObject {
             vehicle_id: None,
             is_machine: false,
             calm_time: 0.0,
+            density_scale: 1.0,
             rests_on: None,
             scatter: None,
             footprint: None,

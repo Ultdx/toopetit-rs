@@ -2104,10 +2104,20 @@ the oracle's step returns at once: soft 4 gives the carrier). Goldens: lattice, 
 | A | 1 230 832 | 20 / 175 | 36.57 | 2.733 | 4.666 | 5.026 | 5.949 (74) | 5.77× |
 | B | 1 234 402 | 19 / 170 | 38.78 | 1.581 | 2.691 | 3.883 | 10.208 (0) | 8.18× |
 
-Gate PASS both (p99 ≤ 12, max ≤ 25). The fracture as the oracle's: p50 −43 %, p95 −40 %, p99 −23 %, the blast +6 % (the island seeds
-and the job's cell rule); the max doubles (5.5 → 10.5 ms), at the first blast's tick, Rapier's step (8.7 ms) over the new bodies:
-the pieces now handed out in the order the job met them (bottom and front of the tower first), not in hash order, so other pieces
-become bodies until the plan's fracture 7 sorts them by size. `crash` PASS on both (its bounds are the free functions', unchanged).
+Gate PASS both (p99 ≤ 12, max ≤ 25); `crash` PASS on both (its bounds are the free functions', unchanged).
+
+**Measured again on a quiet machine (04/12, CPU 12–31 %, the numbers to keep;** A = `main` 8fb1c3c, B = 028ffe9, A-B-A-B):
+
+| Run | bodies / chunks | max blast ms | p50 | p95 | p99 | max (peak tick) | rhythm |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| A | 20 / 175 | 27.29 | 1.810 | 3.163 | 3.793 | 4.113 (71) | 8.09× |
+| B | 19 / 170 | 27.37 | 1.157 | 1.880 | 3.039 | 6.839 (0) | 11.18× |
+| A | 20 / 175 | 27.55 | 1.854 | 3.092 | 3.357 | 4.096 (12) | 8.21× |
+| B | 19 / 170 | 25.89 | 1.157 | 2.055 | 3.282 | 7.200 (0) | 10.97× |
+
+The blast costs the same (the +6 % above was the load's); p50 −37 %, p99 −12 %, and the longest tick 4.1 → 7.0 ms, at the first blast's
+tick, in Rapier's step over the new bodies. Why is not tested: other pieces become bodies since they come in the job's order, not a
+hash map's, which is the likely cause.
 
 **Left (phase A):** granular A5 (waiting on the questions). Then phase B, a module at a time with its gates.
 ---
@@ -2163,6 +2173,68 @@ all batches are submitted one per frame (24 parents/frame) rather than pumped mu
 `cargo test --workspace --release` **186/186** PASS (0 failed, 0 ignored, 68 suites), `tp-bench shaders` PASS (57/57), `load` PASS,
 `collapse` PASS, `crash` PASS, `water` PASS, `gen-parity` PASS (6/6 scenes at snow 0 and 10 cm, `sureBad=0/0`),
 `gpu --scenes=caves,test-landscape --frames=16` PASS.
+
+### Session 29, Suite (branch `claude/physics-port-fcbfb5`) — 02/12/2026 : Phase B Begins — the Fracture's Gates, the Structure's Rules
+
+**Yohan's answers to the plan's questions** (relayed 02/12, "use your recommendations"): budgets count work, never the clock (the
+oracle's frozen-clock results are the reference: an infinitely fast machine's); Invariant #8 rewritten (`AGENTS.md`: the drop counted
+from the grain's own level, sand 32.0°, gravel and snow 36.9°; cohesive matter's crumble named; `onBody` kept); the oracle's `legacy`
+switches left alone, not ported; rubble as the oracle's; a static object's sand as the oracle's. **Known limitation (kept as the
+oracle's):** a static object's sand reads only its own volume inside its block, so another static object overlapping that block is not
+seen there.
+
+**A fix to phase A:** `FractureJob::write` went through `insert_brick`, which notes neither the volume's revision nor its dirty bricks
+(the old `execute_fracture` emptied a brick with `set_uniform`): now `replace_brick_cells` / `replace_brick_uniform`. Suite on it:
+75 suites, 223 passed, 0 failed, 21 ignored; `collapse`'s counts unchanged (its timings void: CPU at 100 %).
+
+**B1, the fracture's gates (`fracture_world.rs`, new; `world.rs` `explode`):** a blast breaks into blocks only what the oracle's
+`fractureBody` would: never a soft body, an actor's part, a vehicle, decor, a kinematic, fluid or flying object, an empty one, nor a
+piece of an earlier fracture under `HEAVY_CELLS` (262 144: pushed, not broken again); otherwise when its main matter (`mainMatterOf`,
+kept) has a `fracture`. Anything else it reaches gets its crater (`damageJob` at once, energy force × 0.2), as the oracle's: steel,
+wood and glass were broken into blocks. A regional object left as it was (the regional objects' `matterNear`). Test
+`fracture_gates.rs`.
+
+**B2, the structure in the world:** `StructureSettings` (the oracle's 0.12, 0.08, 3, 4, 1.5, 512, 4 096; a scene's `world.structure`
+over them: `test-city` 0.17) and their rules (`from_palette_scaled` with the margin); the objects flagged `structure: true` bear
+themselves and only those (was: every static object of 16 384 cells or more); never calibrated (the oracle calibrates a regional
+object's lattice only); each object's `density_scale` (`object.rs`) in its lattice's reads; waves of 512 cells. Every structure golden
+live; test `structure_world.rs` (`test-city`'s six flagged objects).
+
+**Measured** (`collapse`, `main` 028ffe9, B1 and B1 + B2 alternated twice, under the lock, on a quiet machine, 04/12, CPU 4–8 %; the runs
+of 02/12 were at 100 % CPU, void):
+
+| Run | cells left of 1 966 080 | bodies / chunks | max blast ms | p50 | p99 | max | gate |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `main` | 731 678 | 19 / 170 | 24.5 / 25.3 | 1.06 / 1.08 | 3.09 / 2.96 | 7.2 / 7.4 | PASS |
+| B1 | 731 678 | 19 / 133 | 25.8 / 25.1 | 1.04 / 1.11 | 2.25 / 2.47 | 7.2 / 6.9 | PASS |
+| B1 + B2 | 6 686 | 19 / 133 | 32.0 / 31.6 | 1.15 / 1.15 | 2.50 / 2.27 | 7.5 / 7.0 | PASS |
+
+B1: the first blasts' pieces are no longer broken again (37 chunks fewer), nothing else moves. B2: the blast costs 6 to 7 ms more and the
+sapped tower comes down almost whole. **Compared with the oracle** (the same tower and blasts in its world without physics, on a floor,
+the tower bearing itself, its force 1 800 or 30): nothing of it is left by tick 40. The end is the oracle's; the way is not: there its
+lattice gives way on 0 to 6 cells, and the tower cut free by the blasts is broken where it stands (`voxel-world.ts:6741`); in the port
+a wave of the lattice takes it down. That rule, the wave's pieces (the port's still all fly: B7) and the solve outside the blast's tick
+(B8) are left.
+
+**A support fix B2 revealed (`cut_resting.rs`):** a resting object released by the resting cut now has what rested on it checked over
+its whole box, as the oracle's release does ("what rested on it"). The crates of `supports_oracle.rs` were bearing before B2 (16 384
+cells or more); no longer bearing, a dig under crate A dropped it through the resting cut and crate B stayed in the air.
+
+**B4, a soft object's carrier (`soft_world.rs`, new; `world.rs`):** the oracle's `addObject` for SOFT and `rebuildSoftColliders`: one
+dynamic body at the object's pose, a cuboid per node with matter (its voxels' mass, centre of mass and box inertia, friction 0.65, the
+matter's restitution), `VoxelContacts`' points over the node boxes for the static matter (Invariant #4: its proxies are Rapier
+colliders, so the lattice reads their impulses as any other contact). Each step, before the rigid one, the lattice steps on its carrier
+and on its node colliders' manifolds from Rapier's narrow phase (`contact_pairs_with`; a solver contact's point read from its manifold
+contact), its colliders follow it; the object takes the carrier's pose after. Test `a_soft_object_has_a_carrier_body` (body mass =
+lattice mass; `lab`'s block and cushion fall, rest, their lattices move). No gate holds a soft object. Left: the drawing (soft 5), kicks
+from impacts (`applyImpulse`), grabs, `settle`'s calm sleep, `resizeSoft`, `updateMass` and `cut` after an edit, a scene's
+`densityScale` other than 1 for a soft object (its lattice is made before the scale is set).
+
+**Verification (04/12, on `339de6d`, after the pause):** `cargo check --workspace --all-targets` 0 warnings, the wasm check PASS, `cargo test
+--workspace --release --no-fail-fast` **77 suites, 229 passed, 0 failed, 18 ignored**. Gates against `main` 028ffe9: `crash`, `load` and
+`water` PASS on both; `collapse` with the counts of B1 + B2 above (6 686 cells left, 19 bodies, 133 chunks), PASS on one run and **WARN on
+the other (longest tick 55.8 ms)**, with the CPU at 79–93 % from other sessions' suites (`main` in the same minutes: longest ticks 20.3 and
+11.7 ms). B1 + B2 gave 7.0 to 7.5 ms on a quiet machine; the tip itself has not been timed on one.
 
 ### Session 30 (branch `claude/big-city-a45ec1`) — 02/12/2026 : The Big City's Regional Buildings, an Audit
 
@@ -2394,6 +2466,10 @@ port-fcbfb5` at `028ffe9`, merged).
 - **Not ported:** a fracture's share read by another process (`runFractureTask`, `part`, `margin`, `adopt`, `editedIn`, `reads`): here the
   job and the generation run on all threads of one process, sharing the volume. `beyond` (a brick no seed can reach not generated): the
   port generates up to 7 % more. The fractures queued per regional object (`regionalFractures`) and the job over ticks: the physics port's
-  B7. The blast's matter the nearest that breaks (`matterNear(…, true)`) and the oracle's plans by matter: its B1 and B7.
+  B7. The oracle's plans by matter: its fracture step 8.
+- **The matter struck** (after `main` `f01f27e`, the physics port's B1: its gates leave a regional object to this): `matter_near` is the
+  oracle's `matterNear` (golden `dump_regional_matter.mjs`, 183 cases in building 10, 61 where the nearest matter does not break: a
+  window's glass passed over), nothing generated for it. A regional object no matter that breaks is near of gets B1's crater, its bricks
+  generated first. Test `a_blast_breaks_a_construction_by_the_matter_it_strikes`: cloth gets a crater and no piece, stone 42 pieces that fly.
 
 **Stopped here (02/12, paused for Yohan's move):** pieces 1, 3, 4 and 5 committed on `27fc583` and after, with `origin/claude/physics-port-fcbfb5` `028ffe9` merged in (now `main`; `origin/main` not merged again yet). Their own suites pass (`regional_*`, `constructions`); the full `cargo test --workspace --release` on this tip was running and was stopped before its end (not run to completion), so were the A-B-A-B of `collapse` and `city-blast` and the gpu gate on it (not run). Next: merge `origin/main`, then check, wasm, the full suite and the gates on the tip, then the merge request.

@@ -120,7 +120,7 @@ fn a_regional_buildings_lattice_reads_its_design_and_its_edits() {
     w.apply_command(tp_world::Command::Dig { center: into, radius_m: 0.2, material: None });
     w.step(1.0 / 60.0);
     assert!(w.objects[b].regional.as_deref().unwrap().lost_matter, "its lost matter noted");
-    let rules = StructureRules::from_palette_scaled(&w.palette, 0.12);
+    let rules = StructureRules::from_palette_scaled(&w.palette, 0.12, 1.5);
     let generated = w.objects[b].regional.as_deref().unwrap().regional.known.len();
     let t = std::time::Instant::now();
     let net = w.regional_lattice(b, &rules, 1.0).unwrap();
