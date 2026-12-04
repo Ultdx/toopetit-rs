@@ -220,6 +220,11 @@ impl VoxelWorld {
             }
         }
         if release {
+            // (what rested on it checked over its whole box, as the oracle's release does: `voxel-world.ts`, "what rested on it")
+            if let Some(o) = self.objects.get(oid) {
+                let (lo, hi) = o.world_aabb();
+                regions.push(SupportRegion { support: RestsOn::Object(oid), lo, hi });
+            }
             self.release_cut(oid, removed, &bottom);
         }
         for part in falling {
