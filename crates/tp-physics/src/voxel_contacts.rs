@@ -16,7 +16,7 @@
 use glam::{DQuat, DVec3, IVec3, Vec3};
 use rapier3d::prelude::{
     ActiveHooks, ColliderBuilder, ColliderHandle, ColliderSet, Pose, RigidBodyBuilder,
-    RigidBodyHandle, RigidBodySet, Rotation, SoftBodySet,
+    RigidBodyHandle, RigidBodySet, Rotation, SoftBodySet, Vector,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use tp_voxel::{Palette, Shape};
@@ -62,6 +62,8 @@ pub struct BodyPoints {
     pub dense: bool,
     pub cover_sq: f64,
     pub bounded: bool,
+    /// The body is an actor's part (a humanoid's, a model's): `keep_proxies` is theirs alone.
+    pub actor: bool,
 }
 
 impl BodyPoints {
@@ -204,6 +206,7 @@ impl BodyPoints {
             dense: spacing < 0.1,
             cover_sq,
             bounded,
+            actor: is_actor,
         }
     }
 }
@@ -260,6 +263,8 @@ pub struct ContactBodyResult {
     pub lookups: u64,
     pub rays: u64,
     pub over_skipped: u64,
+    /// The body's position and rotation, its farthest point from there (m).
+    at: (DVec3, DQuat, f64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -305,9 +310,31 @@ pub struct VoxelContacts {
     pub last: FxHashMap<RigidBodyHandle, LastBodyContacts>,
     pub breaks: Vec<BrittleBreakEvent>,
     pub stats: VoxelContactStats,
-    /// A point in contact at the last step, now just over its surface and moving away from it, looked for along its outward side too, not
-    /// only along its motion (off: the oracle's, whose resting bodies sink a millimetre and never leave their surface).
-    pub hold_resting: bool,
+    /// An actor's slow parts alone: their proxies stay as they are while they hardly move, new ones added. Any change of a proxy (its pose
+    /// written, even the same one; enabled; disabled) starts the time at rest of the body on it again, and Rapier 0.36 puts bodies to sleep
+    /// by whole islands: rewritten at each step, a limp actor never slept (`false`: the oracle's contacts).
+    pub keep_proxies: bool,
+    /// Where an actor's part was when it began to keep its proxies.
+    lingering: FxHashMap<RigidBodyHandle, KeptPose>,
+}
+
+/// A slow actor's part keeps the proxies it has until it has moved `LINGER_DIST` (its farthest point, m) from where it began to, as long as
+/// it is under `LINGER_SPEED` (m/s) and has no more than `LINGER_MOST`.
+const LINGER_DIST: f64 = 0.005;
+const LINGER_SPEED: f64 = 0.2;
+const LINGER_MOST: usize = 32;
+/// A contact has its proxy already when one is this near it: along its normal, along its surface (a proxy is 6 cm wide, m), and their
+/// normals this close (the cosine of their angle: 1.8 degrees).
+const LINGER_OFF: f32 = 0.001;
+const LINGER_ALONG: f32 = 0.01;
+const LINGER_TURN: f32 = 0.9995;
+
+/// Whether the proxy at `has` is the one a contact wants at `wants`.
+fn same_proxy(has: &Pose, wants: &Pose) -> bool {
+    let n = has.rotation * Vector::Y;
+    let d = wants.translation - has.translation;
+    let off = d.dot(n);
+    off.abs() <= LINGER_OFF && (d - n * off).length() <= LINGER_ALONG && n.dot(wants.rotation * Vector::Y) >= LINGER_TURN
 }
 
 impl Default for VoxelContacts {
@@ -331,7 +358,8 @@ impl VoxelContacts {
             last: FxHashMap::default(),
             breaks: Vec::new(),
             stats: VoxelContactStats::default(),
-            hold_resting: false,
+            keep_proxies: true,
+            lingering: FxHashMap::default(),
         }
     }
 
@@ -383,7 +411,7 @@ impl VoxelContacts {
         let born_map = &self.born;
         let kept_map = &self.kept;
         let pools_map = &self.pools;
-        let hold_resting = self.hold_resting;
+        let keep_proxies = self.keep_proxies;
 
         let eval = |task: &ContactBodyTask| -> Option<ContactBodyResult> {
             let shape = points_cache.get(&task.body)?;
@@ -400,7 +428,7 @@ impl VoxelContacts {
                 born_map.get(&task.body),
                 kept_map.get(&task.body),
                 pools_map.contains_key(&task.body),
-                hold_resting,
+                keep_proxies && shape.actor,
             ))
         };
 
@@ -456,22 +484,57 @@ impl VoxelContacts {
             let pool = self.pools.entry(res.body).or_default();
             let prev_on = self.enabled_count.get(&res.body).copied().unwrap_or(0);
 
-            for (idx, &(surf_world, normal, target_obj)) in res.proxies.iter().enumerate() {
-                let center_world = surf_world - normal * (PROXY_THICK as f64);
-                let center_local = origin.world_to_rapier(center_world);
-                let q = quat_from_normal(normal);
-                let handle = if idx < pool.len() {
+            let poses: Vec<Pose> = res
+                .proxies
+                .iter()
+                .map(|&(surf_world, normal, _)| {
+                    let center_world = surf_world - normal * (PROXY_THICK as f64);
+                    Pose::from_parts(origin.world_to_rapier(center_world), quat_from_normal(normal))
+                })
+                .collect();
+            let actor = self.keep_proxies && self.points_cache.get(&res.body).is_some_and(|p| p.actor);
+            let (pos, rot, far) = res.at;
+            let mut lingers = actor
+                && self.lingering.get(&res.body).is_some_and(|k| {
+                    let turned = 2.0 * k.rot.dot(rot).abs().min(1.0).acos();
+                    Some(k.sig) == res.sig && (pos - k.pos).length() + turned * far < LINGER_DIST
+                });
+            // (each contact's proxy: one there already, or its slot in the pool)
+            let mut on = if lingers { prev_on.min(pool.len()) } else { 0 };
+            let was = on;
+            let mut slots: Vec<(usize, bool)> = Vec::with_capacity(count);
+            for want in &poses {
+                let there = (0..was).find(|&k| colliders.get(pool[k]).and_then(|c| c.position_wrt_parent()).is_some_and(|has| same_proxy(has, want)));
+                slots.push(there.map_or((on, false), |k| (k, true)));
+                on += usize::from(there.is_none());
+            }
+            if lingers && on > LINGER_MOST {
+                lingers = false;
+                slots = (0..count).map(|k| (k, false)).collect();
+                on = count;
+            }
+            if actor && !lingers {
+                match res.sig {
+                    Some(sig) => self.lingering.insert(res.body, KeptPose { pos, rot, sig }),
+                    None => self.lingering.remove(&res.body),
+                };
+            }
+            for (target, &(idx, stays)) in slots.iter().enumerate() {
+                let (pose, target_obj) = (poses[target], res.proxies[target].2);
+                let handle = if stays {
+                    pool[idx]
+                } else if idx < pool.len() {
                     let h = pool[idx];
                     if let Some(col) = colliders.get_mut(h) {
                         if idx >= prev_on && !col.is_enabled() {
                             col.set_enabled(true);
                         }
-                        col.set_position_wrt_parent(Pose::from_parts(center_local, q));
+                        col.set_position_wrt_parent(pose);
                     }
                     h
                 } else {
                     let col = ColliderBuilder::cuboid(PROXY_HALF, PROXY_THICK, PROXY_HALF)
-                        .position(Pose::from_parts(center_local, q))
+                        .position(pose)
                         .friction(0.65)
                         .restitution(0.0)
                         .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS)
@@ -488,14 +551,14 @@ impl VoxelContacts {
                 }
             }
 
-            if prev_on > count {
-                for &h in &pool[count..prev_on.min(pool.len())] {
+            if prev_on > on {
+                for &h in &pool[on..prev_on.min(pool.len())] {
                     if let Some(col) = colliders.get_mut(h) {
                         col.set_enabled(false);
                     }
                 }
             }
-            self.enabled_count.insert(res.body, count);
+            self.enabled_count.insert(res.body, on);
             self.held.insert(res.body, res.held_indices);
 
             // Manage born-in-object grace set.
@@ -533,6 +596,7 @@ impl VoxelContacts {
             self.born.remove(&b);
             self.kept.remove(&b);
             self.last.remove(&b);
+            self.lingering.remove(&b);
         }
 
         self.stats.proxies = self.pools.values().map(|p| p.len() as u64).sum();
@@ -588,7 +652,7 @@ fn eval_body_contacts(
     born_set: Option<&FxHashSet<ObjectId>>,
     kept: Option<&KeptPose>,
     has_pool: bool,
-    hold_resting: bool,
+    lingers: bool,
 ) -> ContactBodyResult {
     let mut cur = statics.cursor();
     let n = shape.local.len();
@@ -627,7 +691,7 @@ fn eval_body_contacts(
     );
 
     // Resting proxy reuse check when moving slowly and static matter is unchanged.
-    let sig = if speed < SLOW_SPEED {
+    let sig = if speed < if lingers { LINGER_SPEED } else { SLOW_SPEED } {
         Some(cur.signature(lo, hi))
     } else {
         None
@@ -650,6 +714,7 @@ fn eval_body_contacts(
                     lookups: cur.lookups,
                     rays: cur.rays,
                     over_skipped: 0,
+                    at: (task.world_pos, task.rotation, far),
                 };
             }
         }
@@ -800,14 +865,13 @@ fn eval_body_contacts(
                             }
                             let ray_len = (if moving { along_cap } else { 0.0 })
                                 + if kept_pt { 2.0 * MARGIN } else { MARGIN };
-                            let mut found = cur.ray(wp, dir, ray_len, true).map(|h| (-h.normal.dot(dir), h)).filter(|(cos, _)| *cos > 0.05);
-                            // (a point that was in contact, drifting off its surface: along its outward side, toward what held it)
-                            if found.is_none() && kept_pt && hold_resting {
-                                found = cur.ray(wp, out_w, 2.0 * MARGIN, true).map(|h| (-h.normal.dot(out_w), h)).filter(|(cos, _)| *cos > 0.05);
-                            }
-                            let Some((cos, hit)) = found else {
+                            let Some(hit) = cur.ray(wp, dir, ray_len, true) else {
                                 continue;
                             };
+                            let cos = -hit.normal.dot(dir);
+                            if cos <= 0.05 {
+                                continue;
+                            }
                             (-hit.t * cos, hit.normal, hit.object, hit.is_column, hit.matter)
                         };
 
@@ -927,6 +991,7 @@ fn eval_body_contacts(
         lookups: cur.lookups,
         rays: cur.rays,
         over_skipped,
+        at: (task.world_pos, task.rotation, far),
     }
 }
 
