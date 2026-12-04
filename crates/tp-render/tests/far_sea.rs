@@ -46,8 +46,8 @@ fn the_sea_goes_on_past_its_rings() {
     for d in [600.0, 1500.0, 3000.0] {
         println!("{d:>5} m: red {:.0} with the far sea, {:.0} without", with(d), without(d));
     }
-    // (within its rings the same; past them water, darker than the fog that showed there)
+    // (within its rings the same; past them water, brighter with the distance, where the fog showed)
     assert!((with(600.0) - without(600.0)).abs() < 12.0, "the sea within its rings kept");
-    assert!(with(1500.0) < with(600.0) + 40.0, "water at 1.5 km, as at 600 m");
-    assert!(with(1500.0) < without(1500.0) - 25.0 && with(3000.0) < without(3000.0) - 15.0, "the sea past 819 m");
+    assert!(with(600.0) < with(1500.0) && with(1500.0) < with(3000.0), "the sky more and more in it");
+    assert!(with(1500.0) < without(1500.0) - 50.0 && with(3000.0) < without(3000.0) - 30.0, "the sea past 819 m");
 }

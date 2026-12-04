@@ -173,7 +173,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
   at matching sim time the port matches). ~~Left: `WaterThread` does not yet run `lava`/`basins`/`pockets` off-thread (its
   `WaterFrameSnapshot` carries `frozen` as an array for when it does).~~ **Off-thread `WaterThread` (`spawn_mapped`, `WaterLink`) now
   runs water, Bingham lava with `frozen` rock boxes, basins and undercut pockets over lock-free `GroundMap` and `AirMap` since
-  Session 33** (`ground_map.rs`, `air_map.rs`, `water_thread.rs`; `VoxelWorld` stays synchronous by default for deterministic steps).
+  Session 33** (`ground_map.rs`, `air_map.rs`, `water_thread.rs`; `VoxelWorld` stays synchronous by default for deterministic steps). **`tp-app` runs it
+  since Session 36** (`play_water`), with the sea to the horizon and rivers standing in their beds.
 - **The world's weather**: ~~still a preset model~~ **`weather.ts` since Session 18**: its events by `weather/v1`, `tp-app`'s
   presets as the oracle's panel sends them (a storm douses a fire), the rain into the water once a second, a ground strike the
   oracle's explosion there; golden `dump_weather.mjs`, to the bit. ~~**Lying snow as matter** (`stepSnow`, `snowBricks`,
@@ -2910,3 +2911,63 @@ or a roof of an object. **A dry scene has water from its first water command on*
 port kept `has_water` as at the load, so nothing floated in water poured there, and its fires did not know of it. Test `spring_tool.rs`
 (`dunes`: 60 L/s for 10 s is 0.600 m³ poured, kept and soaked to 1e-6; a block of wood floats in the pit a spring filled, 1.2 m over its
 floor; stopped; `lab`, without a terrain: refused).
+
+**2. The sea to the horizon, far rivers (`sea.wgsl:seaFar`, `water.wgsl`, `tp-world/src/standing_rivers.rs`).** Reproduced before touching
+anything: from 300 m over `test-landscape`'s sea, a hard line 819 m away (the oracle's eight rings: its own sea ends there too); from 100 m
+over `test-river`, a river grey as its gravel; `test-landscape`'s three rivers, kilometres of dry beds (its `water` gives them none).
+- The sea: past its rings, the four flat sides of a square ring from 740 m to past the fog's end (4 more instances; only where the fog
+  ends past 800 m). The depth buffer (near 5 cm, `Depth32Float`) has steps of 1.2e-6 d² m, 30 m at 5 km: those sides are drawn over it and
+  cut by the image's own distances (a half float: 4 m at 5 km), which terrain-lod's far terrain needs too (its branch merged with this one: both drawn right).
+- Far rivers: past 40 to 160 m, a river's water keeps 60 cm over its bed whatever the terrain's coarse bricks say (they came up through
+  40 cm of it), the sky in it (the shore's fade took it away), and stands a little nearer in depth than those bricks.
+- Standing rivers: a scene with a sea, rivers in its relief and no water given to them (no spring, lake, filled river or lava) has a
+  surface 50 cm over their beds, drawn by segment as the relief digs them (`river_place`) and felt by bodies (`water_level_at`); never
+  stepped. `test-landscape` only: 64 segments, 61 with their water in their bed, 3 over a hollow (not drawn there). Asked for by `tp-app` and
+  the GPU bench (`stand_rivers`); the goldens' world without.
+- The sea past its map (512 m around its point) is felt as it is drawn by the played water (`ShallowWater::sea_past`): at the `coast` view,
+  2.6 km from the point, nothing floated in it. The oracle's, no sea there, kept for the goldens.
+- `--off=far_water` in `tp-bench gpu`: the look before. Tests `far_sea.rs` (red 113 at 1.5 km and 151 at 3 km from 300 m up, where the fog's 214 showed), `standing_rivers.rs`.
+
+`docs/reports/2026-12-04-far-water.jpg` (before, after; drawn with terrain-lod's 10 km view merged: without this sea it shows the seabed
+bare past 819 m). `test-sea` is unchanged (its fog ends at 800 m).
+
+**3. Brisk water, off the frame (`tp-world/src/water_off.rs`, `water_thread.rs`, `shallow.rs`).** Measured first, and the suspected cause was
+not it: `test-river`'s front is 54 m down its 102 m of bed after 60 s, and the drag of its thin front floored at 5 cm leaves it there to the
+metre (the floor matters on gentle ground: 10 to 15 % further on a slope of 3 %). What holds it is the bed's friction (Manning 0.15, the
+oracle's) and the spring's flow. What each friction does (front after 60 s; how much the depth moves over 10 s once it runs):
+
+| Manning | 0.15 | 0.10 | 0.07 | 0.05 | 0.035 |
+| --- | --- | --- | --- | --- | --- |
+| front (m) | 54 | 62 | 72 | 79 | 88 |
+| surges, mean (cm) | 0.0 | 0.1 | 0.1 | 23 | 33 |
+
+Under 0.07 the river breaks into the surges the oracle's 0.15 is there against; at 0.08 it runs smooth, but a cubic metre thrown in goes down
+it as surges for 45 s; **at 0.11 they fade in a few**. So the played water (`VoxelWorld::play_water`: `tp-app`, `tp-bench gpu --water-play=n`)
+is friction 0.11 (a scene's own `manning` kept), the 5 cm floor, **two steps a world step** (the panel's Water Speed, 1 to 4), and a river
+its scene's spring feeds filled at the load to 20 cm (`fill_rivers`, the oracle's own `layRiver`: 14 ms), then run 20 s ahead on its thread
+in 1.7 s of play: filled all at once, it speeds up into surges that take that long to fade. Each is an option of the port's: the world's own
+step is the oracle's, every golden to the bit (`flow`, `basins`, `pockets`, `shallow_dig`, `water_rest`, `water_world`, `water_thread`).
+
+**Its own thread:** the water's layers handed over whole after the load (`WaterLink::adopt`), the world keeping a copy to read and draw
+from (`ShallowWater::mirror`), which is what the app's many readers of `world.water` needed. The step was not the cost, the drawing was: 62 tiles
+packed again at every step. The thread packs them, and sends a tile only when a column of it moved by 3 mm since (the oracle's rule of its
+session 42, missing here): a river running smooth sends nothing. A thread behind by three steps slows the water, never the frame.
+`WaterMirror` forgot a basin's tiles at its first change of level: fixed. Volume conserved at every speed (`water_off.rs`: 1 and 3 steps).
+
+Quiet machine, A-B-A-B (CPU 4 to 8 %, GPU 6 to 8 %, 35 °C; A: the oracle's water in the step, B: played, its thread; `test-river`, its bed dry at first):
+
+| | A | B | A | B |
+| --- | --- | --- | --- | --- |
+| `tp-bench water --front=60`: the water's share of a world step (ms) | 0.28 + 0.92 drawn | **0.014 + 0.001** | 0.28 + 0.90 | **0.014 + 0.001** |
+| the front after 30 s / 60 s (m; the mouth: 102) | 30.7 / 53.8 | **60.0 / 101.7** | 30.7 / 53.8 | **60.0 / 101.7** |
+| `gpu test-river`: the world's share of a frame (ms) | 2.35 | **0.059** | 2.16 | **0.060** |
+| ... the whole frame, wall (ms) | 7.61 | **5.39** | 7.14 | **5.27** |
+| `gpu test-river`: the water's pass (ms GPU) | 0.086 | 0.168 | 0.086 | 0.169 |
+| `gpu test-landscape`, 300 m over the sea: the water's pass, far sea off / on | 0.161 | 0.250 | 0.161 | 0.257 |
+
+(Its thread takes 1.25 ms a world step, a tenth of a core. The two GPU rows of `test-river` were drawn with friction 0.08.) `load` A-B-A-B
+against `main`: the same (full load p99 2.74 / 2.91 / 2.56 / 2.64 ms), PASS. `water` PASS. In `tp-app` (`--shot`): `test-river` runs full over
+both its falls from the start; `dunes` and `test-landscape` load and draw. The tools were not clicked in its window.
+
+**Left:** the standing rivers are not stepped (digging their bank does not drain them); a spring's water runs on the terrain, never on an
+object's floor (the oracle's columns); the played sea past its map has no shore distance, so its waves do not turn toward the coast there.
