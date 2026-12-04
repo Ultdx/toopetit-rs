@@ -2977,9 +2977,15 @@ from 3 m; the largest a slab of grass of 48 × 16 × 64 cm, flat on brick border
 - **Fixed:** the edit still waiting is read first. **0 voxels** in both sequences. Where the column has left, an object's cell already open
   stays open.
 - **Why the earlier tests missed it:** they compared what the world sends with its columns, without the scattered objects' bricks.
+- **Found on the way, fixed: plants beside a crater cut flat at a brick's border**, their tops in the air, the ground whole under them. An
+  edited brick is the column's, which never held the scattered objects stamped in the tree. They now keep their matter in the brick's air
+  (`keep_stamped`; **departs from the oracle**, whose edited bricks lose it). 16 blasts: 88 such pieces before, **none** after; a 10 cm hole at
+  the foot of 24 plants lost 17 941 of their 19 108 cells there, **0** now (`edited_plants.rs`). Not timed on an idle machine (20 and 39 µs a
+  brick without, 30 and 79 with, other builds running); the edits have 4 ms a frame as before.
+- **The atlas was not full in Yohan's play**: 357 587 bricks of 393 216, about 35 000 rows free, a blast writes about 1 300 nodes.
 
 **Verification Gate** (on `next` `a9eae5a`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, `blast_drawn` **2 passed** (the
-same run without the fix counted the bricks above).
+same run without the fix counted the bricks above), `edited_plants` **1 passed** (it fails without its fix).
 
 ---
 
