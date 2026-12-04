@@ -136,11 +136,13 @@ blades, lightning, the wakes and hulls, outlines and painting)
 - ~~**Regional objects built whole at load**~~ (`big-city` ~95 s, `test-castle` 25.8 s): **generated where they are read since
   Session 20** (the world's bricks around the bodies, the commands' boxes and the focus; the renderer's nodes asked of sampler
   threads; their edits the truth; golden `dump_regional.mjs`: the oracle's nodes, bricks and volume operations). `big-city` loads in
-  3 to 7 s, `test-castle` in ~4 s. Left: their fracture read by workers (a 2 m blast in a furnished building of `big-city` is ~3.5 s
-  of one step), ~~bounded island searches~~ (**Session 30**, golden `dump_regional_islands.mjs`) and a regional building's lattice,
-  persistence by 64³ block, player constructions (the world's and the renderer's **since Session 30**; their command
-  `create-structure/v1` and `modify-volume/v1`'s `targets` left), ~~the renderer's regional trees giving back what they sampled~~
-  (**Session 30**).
+  3 to 7 s, `test-castle` in ~4 s. Left:
+  ~~their fracture read by workers~~ (**Session 30**: on all threads, golden `dump_regional_fracture.mjs`; its queue and its job over
+  ticks with the physics port's B7), ~~bounded island searches~~ (**Session 30**, `dump_regional_islands.mjs`), a regional building's
+  lattice solved (~~read from its design and calibrated~~ **Session 30**, `dump_regional_lattice.mjs`; its solve over ticks with the
+  physics port's B8), ~~persistence by 64³ block~~ (**Session 30**, a memory store; a disk store with the port's saves), ~~player
+  constructions~~ (**Session 30**), ~~the renderer's regional trees giving back what they sampled~~ (**Session 30**); an edited node's
+  design sampled on the render thread (`askDesigns`), one focus point (the oracle: each of them).
 - **Model actors**: ~~`actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face)~~, ~~fades
   between clips~~, ~~the far actors posed one step in four~~, ~~a model actor's ragdoll and cuts~~, ~~tools and rays do not hit
   their parts~~: **the oracle's since Session 19** (`model_actors.rs`, `actor_parts.rs`, `actor_physics.rs`; goldens
@@ -2472,4 +2474,21 @@ port-fcbfb5` at `028ffe9`, merged).
   window's glass passed over), nothing generated for it. A regional object no matter that breaks is near of gets B1's crater, its bricks
   generated first. Test `a_blast_breaks_a_construction_by_the_matter_it_strikes`: cloth gets a crater and no piece, stone 42 pieces that fly.
 
-**Stopped here (02/12, paused for Yohan's move):** pieces 1, 3, 4 and 5 committed on `27fc583` and after, with `origin/claude/physics-port-fcbfb5` `028ffe9` merged in (now `main`; `origin/main` not merged again yet). Their own suites pass (`regional_*`, `constructions`); the full `cargo test --workspace --release` on this tip was running and was stopped before its end (not run to completion), so were the A-B-A-B of `collapse` and `city-blast` and the gpu gate on it (not run). Next: merge `origin/main`, then check, wasm, the full suite and the gates on the tip, then the merge request.
+**Measured** (04/12, resumed after a pause; A-B-A-B under the bench lock, a quiet machine: no compiler running, CPU 2 to 16 %, GPU 16 %;
+A `main` `f01f27e` with `tp-bench city-blast` alone, B `cf72eb8`):
+
+| Run | `collapse` p50 / p99 / max (ms) | `city-blast`: command, median step, the blast and two seconds (ms) | bricks generated | pieces |
+| --- | --- | --- | --- | --- |
+| A | 1.21 / 2.59 / 8.49 | 122.9, 2.31, 727 | 10 906 | 10 bodies, 48 flying |
+| B | 1.12 / 2.44 / 7.85 | **90.1, 0.89, 591** | 10 630 | 58 flying |
+| A | 1.14 / 2.62 / 6.67 | 121.4, 2.27, 736 | 10 906 | 10 bodies, 48 flying |
+| B | 1.16 / 2.51 / 6.96 | **93.1, 0.88, 572** | 10 630 | 58 flying |
+
+- `collapse`: the same (no regional object in it). `city-blast`: the command 25 % shorter, the whole 20 %, mostly its pieces making no
+  bodies. The same 1 980 688 cells leave on both sides: the reach now generated for the fracture changes no cell of this blast.
+- Session 20's "~3.5 s of one step" is not reproduced: the rocket's command is 0.09 s here, 0.12 s on `main`.
+
+**Verification Gate** (`cf72eb8`, `origin/main` `f01f27e` merged): `cargo check --workspace --all-targets` **PASS (0 warnings)**, the wasm
+check **PASS**, `cargo test --workspace --release` **247 passed, 0 failed, 18 ignored** (84 suites; the ignored ones the physics port's
+later steps), `tp-bench collapse`, `load`, `crash`, `water`, `gen-parity` **PASS**, `gpu --scenes=test-castle,big-city --frames=120` **PASS**
+(0 regional requests left in flight).
