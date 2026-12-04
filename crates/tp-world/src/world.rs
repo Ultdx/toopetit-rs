@@ -984,7 +984,7 @@ impl VoxelWorld {
         let (cx, cz) = ((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0);
         // (on the open sea at its centre: the sea's waves at each column, the sea not asked again per column)
         let open = match (self.sea_level, self.water.sea_map.as_ref()) {
-            (Some(level), Some(m)) => self.terrain.job_ro.is_some() && m.near(cx, cz) && self.terrain.ground_height_m(cx, cz) < level - 0.5,
+            (Some(level), Some(_)) => self.terrain.job_ro.is_some() && self.water.sea_near(cx, cz) && self.terrain.ground_height_m(cx, cz) < level - 0.5,
             _ => false,
         };
         // (the body's frame once: a sample's two ends are its origin plus the rotated local points)

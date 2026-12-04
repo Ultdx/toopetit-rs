@@ -291,6 +291,9 @@ pub struct ShallowWater {
     /// The least depth the bed's friction reads (m; the port's, 0: the oracle's): Manning's drag grows as 1 / depth^(7/3), and a front
     /// a few centimetres deep crept down its bed.
     pub least_radius_m: f64,
+    /// The sea beyond its map as its nearest edge says, as it is drawn (the port's, false: the oracle's, no sea there: `test-landscape`'s
+    /// coast, 2.6 km from its sea's point, had its sea drawn and nothing floated in it).
+    pub sea_past: bool,
 }
 
 impl ShallowWater {
@@ -318,6 +321,7 @@ impl ShallowWater {
             cursor: 0,
             deepest: 1.0,
             least_radius_m: 0.0,
+            sea_past: false,
         }
     }
 
@@ -334,6 +338,7 @@ impl ShallowWater {
         m.soaks = self.soaks;
         m.stats = self.stats;
         m.least_radius_m = self.least_radius_m;
+        m.sea_past = self.sea_past;
         for k in self.tile_order.to_vec() {
             if let Some(t) = self.tiles.get(&k).filter(|t| !t.waiting) {
                 m.tiles.insert(k, t.clone());
@@ -373,6 +378,11 @@ impl ShallowWater {
         for t in &b.tiles {
             *basin.region.get_or_insert_with(t.key, || [0; 8]) = t.mask;
         }
+    }
+
+    /// Whether world `(x, z)` is near the reached sea ([`SeaMap::near`]; past the map, with `sea_past`).
+    pub fn sea_near(&self, x: f64, z: f64) -> bool {
+        self.sea_map.as_ref().is_some_and(|m| m.near(x, z) || (self.sea_past && m.past(x, z)))
     }
 
     /// The column of a world point (cells from the origin).
@@ -1834,6 +1844,13 @@ impl SeaMap {
             && (u as usize) < self.nx
             && (w as usize) < self.nz
             && self.mask[u as usize + self.nx * w as usize] == 255
+    }
+
+    /// Whether `(x, z)` is off the map beside a reached cell of its edge: the open sea going on.
+    pub fn past(&self, x: f64, z: f64) -> bool {
+        let (u, w) = (((x - self.x0) / self.cell).floor(), ((z - self.z0) / self.cell).floor());
+        let (a, b) = (u.clamp(0.0, (self.nx - 1) as f64), w.clamp(0.0, (self.nz - 1) as f64));
+        (a != u || b != w) && self.mask[a as usize + self.nx * b as usize] == 255
     }
 
     /// Distance (m) to the shore at `(x, z)`, bilinear between cell centres (`sea.ts:distance`; beyond the grid: infinity).

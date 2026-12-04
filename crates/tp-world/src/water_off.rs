@@ -57,6 +57,7 @@ impl VoxelWorld {
     pub fn play_water(&mut self, loaded: &tp_scene::LoadedScene, steps: usize) {
         self.stand_rivers(loaded);
         self.water.least_radius_m = WATER_LEAST;
+        self.water.sea_past = true;
         if loaded.description.water.as_ref().is_none_or(|w| w.manning.is_none()) {
             self.water.config.manning = WATER_MANNING;
         }

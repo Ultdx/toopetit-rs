@@ -38,3 +38,19 @@ fn a_river_without_its_own_water_stands_in_its_bed() {
     let mut w = VoxelWorld::from_loaded_scene(&river);
     assert_eq!(w.stand_rivers(&river), 0);
 }
+
+/// The sea past its map (512 m around its point): drawn to the horizon, felt there too by the water as it is played; the oracle's, none.
+#[test]
+fn the_played_sea_goes_on_past_its_map() {
+    let Some(loaded) = scene("test-landscape") else { return };
+    let mut w = VoxelWorld::from_loaded_scene(&loaded);
+    let job = w.terrain.job_ro.clone().unwrap();
+    // (the bay of the `coast` view, 2.4 km from the sea's point)
+    let (x, z) = (0..100).map(|k| (-4400.0 + 10.0 * k as f64, -1120.0)).find(|&(x, z)| job.height_at_world(x, z).is_some_and(|h| h < -3.0)).expect("sea there");
+    assert_eq!(w.water_level_at(x, z, None), None, "the oracle's map ends before");
+    w.play_water(&loaded, 1);
+    let level = w.water_level_at(x, z, None).expect("the sea there");
+    assert!(level.abs() < 1.5, "at its level, waves included: {level}");
+    let inland = (-1400.0, -3500.0);
+    assert_eq!(w.water_level_at(inland.0, inland.1, None), None, "no sea in the forest");
+}

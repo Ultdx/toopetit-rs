@@ -36,6 +36,8 @@ fn front(args: &[String]) -> ExitCode {
         let n = w.fill_rivers(&loaded, lay);
         println!("  {n} rivers filled to {lay} m in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
     }
+    // (what the bed was filled with: kept, never poured)
+    let laid = w.water.stats.amount_cells;
     let speed = num("speed", 1.0) as usize;
     let seconds = num("front", 90.0);
     // (the water on its own thread: the world's side of each step timed, the thread waited for apart)
@@ -98,7 +100,7 @@ fn front(args: &[String]) -> ExitCode {
             part / ticks as f64
         );
         // (what was poured is what is kept, soaked, gone to the sea, sent away or drained)
-        let gap = st.poured_cells - st.drained_cells - st.soaked_cells - st.sea_cells - st.away_cells - st.amount_cells;
+        let gap = st.poured_cells - st.drained_cells - st.soaked_cells - st.sea_cells - st.away_cells - (st.amount_cells - laid);
         if gap.abs() > 1e-6 * st.poured_cells.max(1.0) {
             println!("  NOT CONSERVED: {gap:.6} cells of {:.0}", st.poured_cells);
             return ExitCode::FAILURE;
