@@ -39,6 +39,135 @@ pub fn run(args: &[String]) -> ExitCode {
     if flag_value(args, "scene").is_some() { ground(args) } else { plate(args) }
 }
 
+/// One setting of the physics changed alone, to see what keeps a limp actor moving: `--no-self` (none of an actor's parts touches another),
+/// `--iterations=n`, `--pgs=n`, `--stabilization=n`, `--no-recycle`, `--no-cluster`, `--warm-joints`, `--bias-friction`, `--prediction=m`,
+/// `--hold` (a resting point kept on its surface, `VoxelContacts::hold_resting`), `--allowed=m`; `--extra=n` (the limp parts' bodies alone solved n times more, [`extra`]).
+fn settings(args: &[String], w: &mut VoxelWorld) {
+    let num = |name: &str| flag_value(args, name).and_then(|v| v.parse::<f64>().ok());
+    let p = &mut w.physics.params;
+    if let Some(x) = num("iterations") {
+        p.num_solver_iterations = x as usize;
+    }
+    if let Some(x) = num("pgs") {
+        p.num_internal_pgs_iterations = x as usize;
+    }
+    if let Some(x) = num("stabilization") {
+        p.num_internal_stabilization_iterations = x as usize;
+    }
+    if let Some(x) = num("prediction") {
+        p.normalized_prediction_distance = x as f32;
+    }
+    if let Some(x) = num("allowed") {
+        p.normalized_allowed_linear_error = x as f32;
+    }
+    w.physics.contacts.hold_resting |= crate::has_flag(args, "hold");
+    let p = &mut w.physics.params;
+    p.contact_recycling &= !crate::has_flag(args, "no-recycle");
+    p.contact_clustering &= !crate::has_flag(args, "no-cluster");
+    p.warmstart_joints |= crate::has_flag(args, "warm-joints");
+    p.friction_in_bias_pass |= crate::has_flag(args, "bias-friction");
+    if crate::has_flag(args, "no-self") {
+        for m in w.physics.filter_meta.values_mut().filter(|m| m.actor_id.is_some()) {
+            m.actor_apart = true;
+        }
+    }
+}
+
+/// `--extra=n`: the limp parts' bodies solved n times more at each step (Rapier's per-body iterations), the other bodies as they are.
+fn extra(args: &[String], w: &mut VoxelWorld, parts: &[Vec<tp_physics::ObjectId>]) {
+    let Some(n) = flag_value(args, "extra").and_then(|v| v.parse::<usize>().ok()) else { return };
+    for &o in parts.iter().flatten() {
+        if let Some(rb) = w.objects[o].body.and_then(|h| w.physics.bodies.get_mut(h)) {
+            rb.set_additional_solver_iterations(n);
+        }
+    }
+}
+
+/// A part's state before a step, for `--kicks`.
+struct Before {
+    part: tp_physics::ObjectId,
+    energy: f64,
+    v: DVec3,
+    w: DVec3,
+    contacts: usize,
+    normal: DVec3,
+    slept: bool,
+}
+
+/// The static contacts of body `h` at the last step: how many, their mean normal, the deepest (m; a gap negative).
+fn ground_contacts(w: &VoxelWorld, h: rapier3d::prelude::RigidBodyHandle) -> (usize, DVec3, f64) {
+    let Some(l) = w.physics.contacts.last.get(&h) else { return (0, DVec3::ZERO, 0.0) };
+    let n = l.samples.iter().fold(DVec3::ZERO, |s, c| s + c.normal) / l.samples.len().max(1) as f64;
+    (l.samples.len(), n, l.samples.iter().fold(f64::NEG_INFINITY, |d, c| d.max(c.depth)))
+}
+
+fn before(w: &VoxelWorld, parts: &[Vec<tp_physics::ObjectId>]) -> Vec<Before> {
+    parts
+        .iter()
+        .flatten()
+        .filter_map(|&part| {
+            let h = w.objects[part].body?;
+            let rb = w.physics.bodies.get(h)?;
+            let (v, a) = (rb.linvel(), rb.angvel());
+            let (contacts, normal, _) = ground_contacts(w, h);
+            Some(Before { part, energy: rb.kinetic_energy() as f64, v: DVec3::new(v.x as f64, v.y as f64, v.z as f64), w: DVec3::new(a.x as f64, a.y as f64, a.z as f64), contacts, normal, slept: rb.is_sleeping() })
+        })
+        .collect()
+}
+
+/// `--kicks`: a part that was slow gains energy in one step (over `--gain` mJ, 5 by default): the step, what it gained, its static contacts
+/// before and after, the other parts it touches (the deepest overlap, mm). `most` lines in all.
+fn kicks(args: &[String], w: &VoxelWorld, was: &[Before], step: usize, most: &mut usize) {
+    let gain = flag_value(args, "gain").and_then(|v| v.parse::<f64>().ok()).unwrap_or(5.0);
+    // (how many parts were asleep before the step, and after)
+    let slept = was.iter().filter(|b| b.slept).count();
+    let sleeping = was.iter().filter(|b| w.objects[b.part].body.and_then(|h| w.physics.bodies.get(h)).is_some_and(|r| r.is_sleeping())).count();
+    for b in was {
+        let Some(h) = w.objects[b.part].body else { continue };
+        let Some(rb) = w.physics.bodies.get(h) else { continue };
+        let more = (rb.kinetic_energy() as f64 - b.energy) * 1000.0;
+        if more < gain || b.energy * 1000.0 > 60.0 || *most == 0 {
+            continue;
+        }
+        *most -= 1;
+        let (v, a) = (rb.linvel(), rb.angvel());
+        let (dv, dw) = (DVec3::new(v.x as f64, v.y as f64, v.z as f64) - b.v, DVec3::new(a.x as f64, a.y as f64, a.z as f64) - b.w);
+        let (n, normal, deep) = ground_contacts(w, h);
+        let mut others = Vec::new();
+        for &c in rb.colliders() {
+            for pair in w.physics.narrow_phase.contact_pairs_with(c) {
+                let o = if pair.collider1 == c { pair.collider2 } else { pair.collider1 };
+                let Some(&id) = w.physics.collider_objects.get(&o) else { continue };
+                let deepest = pair.manifolds().iter().flat_map(|m| m.points.iter()).map(|p| p.dist as f64).fold(f64::INFINITY, f64::min);
+                if deepest < 0.002 {
+                    others.push(format!("{} {:.1}", w.objects[id].name.rsplit('/').next().unwrap_or(""), -deepest * 1000.0));
+                }
+            }
+        }
+        println!(
+            "    step {step} ({:.2} s) {}: was {}, asleep {slept} -> {sleeping}: +{more:.0} mJ, dv [{:.2} {:.2} {:.2}] dw {:.1}; ground {} -> {n} contacts, normal [{:.2} {:.2} {:.2}] -> [{:.2} {:.2} {:.2}], deepest {:.1} mm; touches [{}]",
+            step as f64 / 60.0, w.objects[b.part].name, if b.slept { "asleep" } else { "awake" }, dv.x, dv.y, dv.z, dw.length(), b.contacts, b.normal.x, b.normal.y, b.normal.z, normal.x, normal.y, normal.z, deep * 1000.0, others.join(", ")
+        );
+    }
+}
+
+/// `--trace`: at a second, the actors' kinetic energy (mJ), their parts awake, those with static contacts, the fastest part.
+fn trace(w: &VoxelWorld, parts: &[Vec<tp_physics::ObjectId>], s: usize) {
+    let (mut energy, mut awake, mut grounded, mut fastest) = (0.0f64, 0, 0, (0.0f64, String::new()));
+    for &o in parts.iter().flatten() {
+        let Some(h) = w.objects[o].body else { continue };
+        let Some(rb) = w.physics.bodies.get(h) else { continue };
+        energy += rb.kinetic_energy() as f64;
+        awake += usize::from(!rb.is_sleeping());
+        grounded += usize::from(w.physics.contacts.enabled_count.get(&h).is_some_and(|&n| n > 0));
+        let v = part_state(w, o).map_or(0.0, |x| x.0);
+        if v > fastest.0 {
+            fastest = (v, w.objects[o].name.clone());
+        }
+    }
+    println!("    {:>2} s: energy {:>9.3} mJ, awake {awake}, on the ground {grounded}, fastest {} {:.3} m/s", s / 60, energy * 1000.0, fastest.1, fastest.0);
+}
+
 fn plate(args: &[String]) -> ExitCode {
     let n: usize = flag_value(args, "n").and_then(|v| v.parse().ok()).unwrap_or(20);
     let seconds: f64 = flag_value(args, "seconds").and_then(|v| v.parse().ok()).unwrap_or(8.0);
@@ -66,16 +195,27 @@ fn plate(args: &[String]) -> ExitCode {
     for id in &ids {
         w.apply_command(Command::ModelActor(json!({ "type": "actor/v1", "id": id, "ragdoll": true, "impulse": [0, 0, 15] })));
     }
+    settings(args, &mut w);
     let parts: Vec<Vec<tp_physics::ObjectId>> = ids.iter().map(|id| w.model_actors.list.iter().find(|a| a.id == *id).unwrap().parts.clone()).collect();
     let (mut rest, mut asleep) = (vec![None; n], vec![None; n]);
     let (mut worst, mut per_second) = (0.0f64, Vec::new());
     let mut ms = Vec::new();
     let steps = (seconds * 60.0) as usize;
     let (tamed0, opened0) = (w.physics.stats.too_fast, w.physics.stats.half_turns_opened);
+    let watch = crate::has_flag(args, "kicks");
+    let mut lines = flag_value(args, "lines").and_then(|v| v.parse().ok()).unwrap_or(25usize);
     for s in 0..steps {
+        let was = if watch && s > 180 { before(&w, &parts) } else { Vec::new() };
         let t = Instant::now();
         w.step(FIXED_DT);
         let dt = t.elapsed().as_secs_f64() * 1000.0;
+        if watch && s > 180 {
+            kicks(args, &w, &was, s + 1, &mut lines);
+        }
+        // (their bodies are made in the first step)
+        if s == 0 {
+            extra(args, &mut w, &parts);
+        }
         ms.push(dt);
         worst = worst.max(dt);
         for (k, list) in parts.iter().enumerate() {
@@ -90,6 +230,9 @@ fn plate(args: &[String]) -> ExitCode {
         if (s + 1) % 60 == 0 {
             per_second.push(ms.iter().sum::<f64>() / ms.len() as f64);
             ms.clear();
+            if crate::has_flag(args, "trace") {
+                trace(&w, &parts, s + 1);
+            }
         }
     }
     let trembling = parts.iter().flatten().filter_map(|&o| part_state(&w, o)).map(|s| s.0).fold(0.0f64, f64::max);
@@ -169,10 +312,15 @@ fn ground(args: &[String]) -> ExitCode {
     println!("limp on the ground: {actor} of {scene} at {at:?}, ready in {:.1} s; {} parts, {} columns", t0.elapsed().as_secs_f64(), parts.len(), w.terrain.columns.len());
     let mut last: Vec<DVec3> = parts.iter().map(|&o| w.objects[o].position).collect();
     let (mut ms, mut asleep_at) = (Vec::new(), None);
+    settings(args, &mut w);
+    let grouped = vec![parts.clone()];
     for s in 0..(seconds * 60.0) as usize {
         let t = Instant::now();
         w.step(FIXED_DT);
         ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        if s == 0 {
+            extra(args, &mut w, &grouped);
+        }
         if (s + 1) % 60 == 0 {
             let states: Vec<_> = parts.iter().map(|&o| part_state(&w, o)).collect();
             let awake = states.iter().flatten().filter(|s| !s.1).count();
