@@ -408,6 +408,8 @@ pub struct VoxelRenderer {
     param_buf: wgpu::Buffer,
     layers_buf: wgpu::Buffer,
     mixes_buf: wgpu::Buffer,
+    /// The scene blends its colours by matter (`color_blend: matter`), for a palette that grows.
+    mixes_by_matter: bool,
     sun_dummy: wgpu::Texture,
 
     ray_layout: wgpu::BindGroupLayout,
@@ -567,6 +569,7 @@ impl VoxelRenderer {
             param_buf,
             layers_buf,
             mixes_buf,
+            mixes_by_matter: false,
             sun_dummy,
             ray_layout,
             view_tile_layout,
@@ -597,6 +600,19 @@ impl VoxelRenderer {
             scene_id: String::new(),
             frame: 0,
         })
+    }
+
+    /// The palette of a running world that grew (`VoxelWorld::add_model`: entries added at its end): its looks and layers written again.
+    pub fn extend_palette(&mut self, ctx: &GpuContext, palette: &Palette) {
+        let (device, queue) = (&ctx.device, &ctx.queue);
+        self.palette = palette.clone();
+        self.params.write_palette(&self.palette);
+        queue.write_buffer(&self.param_buf, 0, bytemuck::bytes_of(&self.params));
+        queue.write_buffer(&self.layers_buf, 0, &pack_layer_tables(&self.palette).bytes);
+        queue.write_buffer(&self.mixes_buf, 0, bytemuck::cast_slice(&pack_blend_groups(&self.palette, self.mixes_by_matter)));
+        if !self.surfaces.refresh_table(queue, &self.palette) {
+            self.surfaces.bake_for_palette(device, queue, &self.palette, &self.param_buf, &self.layers_buf);
+        }
     }
 
     /// Load a validated [`LoadedScene`] into the renderer, baking Phase 42 PBR tiles, tufts,
@@ -645,6 +661,7 @@ impl VoxelRenderer {
             Some(ColorBlendSpec::Mode(m)) if m == "matter"
         );
         let packed_mixes = pack_blend_groups(&self.palette, by_matter);
+        self.mixes_by_matter = by_matter;
         queue.write_buffer(&self.param_buf, 0, bytemuck::bytes_of(&self.params));
         queue.write_buffer(&self.layers_buf, 0, &packed_layers.bytes);
         queue.write_buffer(&self.mixes_buf, 0, bytemuck::cast_slice(&packed_mixes));

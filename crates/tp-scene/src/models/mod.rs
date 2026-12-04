@@ -812,6 +812,40 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
     Ok(())
 }
 
+/// A model read alone, to add to a world already running (`VoxelWorld::add_model`: `actor-spawn/v1` of a model its scene does not
+/// declare): its data, the ragdoll its scene gives it, the entries it adds to the palette.
+#[derive(Debug, Clone)]
+pub struct AddedModel {
+    pub id: String,
+    pub data: Arc<ModelData>,
+    pub ragdoll: Option<Value>,
+    pub palette: Vec<ScenePaletteItem>,
+}
+
+/// Model `model` as scene `scene` declares it, read alone by [`resolve_models`] (none of the scene's other models, objects nor palette):
+/// `None` when the scene does not declare it, or its files are not there (Mixamo's, never committed).
+pub fn read_scene_model(scene: &str, model: &str, source: &dyn AssetSource) -> Result<Option<AddedModel>, SceneError> {
+    let path = format!("{scene}.json");
+    let text = match source.read_text(&path) {
+        Ok(t) => t,
+        Err(SceneError::Asset { .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut value: Value = serde_json::from_str(&text).map_err(|source| SceneError::Json { path: path.clone(), source })?;
+    let Some(spec) = value["models"].as_array().and_then(|m| m.iter().find(|m| m["id"] == model)).cloned() else { return Ok(None) };
+    let ragdoll = spec.get("ragdoll").cloned();
+    let o = value.as_object_mut().ok_or_else(|| SceneError::validation(format!("{scene}: an object expected")))?;
+    o.insert("models".into(), Value::Array(vec![spec]));
+    o.insert("objects".into(), Value::Array(Vec::new()));
+    for k in ["actors", "palette", "imports", "terrain", "prefabs", "water"] {
+        o.remove(k);
+    }
+    let mut desc: SceneDescription = serde_json::from_value(value).map_err(|source| SceneError::Json { path, source })?;
+    resolve_models(&mut desc, source)?;
+    let Some(data) = desc.model_data.remove(model) else { return Ok(None) };
+    Ok(Some(AddedModel { id: model.to_string(), data, ragdoll, palette: desc.palette.unwrap_or_default() }))
+}
+
 /// Where an actor's part stands when its world is built: its clip's first pose at its root and yaw (`Actors.add`).
 pub fn actor_part_start(desc: &SceneDescription, actor: &str, g: &crate::format::GeneratorSpec) -> Option<([f64; 3], [f64; 4])> {
     if g.kind != "model" {

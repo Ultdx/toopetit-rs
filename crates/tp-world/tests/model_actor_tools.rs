@@ -428,3 +428,66 @@ fn a_lying_ragdoll_touches_the_floor_and_its_tone_holds_on_the_ground() {
     eprintln!("drive with ground: {:?}", w.physics.stats.drive_stats);
     assert!(held > 0, "a side held by the ground at some step");
 }
+
+/// The Actor tool in a scene that declares no character (`add_model`): test-models' humanoid read alone, its entries added after the
+/// scene's, then it stands in the dunes as it does in its own scene, each part's cells of the same entries.
+#[test]
+fn the_actor_tool_stands_a_character_in_a_scene_without_one() {
+    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let Some(mut home) = world() else { return };
+    let source = FsAssetSource::new(dir);
+    let mut w = VoxelWorld::from_loaded_scene(&load_scene("dunes", &source).unwrap());
+    assert!(tp_world::ACTOR_TOOL_MODELS.iter().all(|(m, ..)| !w.knows_model(m)), "the dunes declare none");
+    assert!(tp_scene::models::read_scene_model("test-models", "nobody", &source).unwrap().is_none());
+    assert!(tp_scene::models::read_scene_model("no-such-scene", "human", &source).unwrap().is_none());
+
+    let before = w.palette.clone();
+    let m = tp_scene::models::read_scene_model("test-models", "human", &source).unwrap().expect("test-models' humanoid");
+    assert!(w.add_model(&m).unwrap(), "added");
+    assert!(!w.add_model(&m).unwrap(), "known since");
+    assert!(w.palette.len() > before.len());
+    for k in 0..before.len() as u8 {
+        assert_eq!(before.material(k).map(|m| &m.id), w.palette.material(k).map(|m| &m.id), "the scene's entry {k} keeps its place");
+    }
+
+    // (each part's cells by entry's name: the two worlds' palettes differ in their order)
+    let cells = |w: &VoxelWorld, id: &str| -> Vec<std::collections::BTreeMap<String, usize>> {
+        actor(w, id)
+            .parts
+            .iter()
+            .map(|&o| {
+                let v = &w.objects[o].volume;
+                let mut n = std::collections::BTreeMap::new();
+                for (x, y, z) in (0..v.dims.x).flat_map(|x| (0..v.dims.y).flat_map(move |y| (0..v.dims.z).map(move |z| (x, y, z)))) {
+                    let c = v.get(x, y, z);
+                    if c != 0 {
+                        *n.entry(w.palette.material(c).unwrap().id.clone()).or_default() += 1;
+                    }
+                }
+                n
+            })
+            .collect()
+    };
+    let down = |w: &mut VoxelWorld, at: DVec3| {
+        let eye = at + DVec3::new(0.0, 3.0, 0.0);
+        let r = w.actor_tool(eye, DVec3::new(0.1, -1.0, 0.1).normalize(), "stood", 0.0);
+        assert!(matches!(r, tp_world::ActorToolOutcome::Spawned(_)), "{r:?}");
+    };
+    let ground = w.find_spawn(0.0, 0.0, 0.0);
+    down(&mut w, ground);
+    down(&mut home, DVec3::new(0.0, 0.0, 6.0));
+    let (here, there) = (cells(&w, "stood"), cells(&home, "stood"));
+    assert_eq!(here, there, "the same matter, part by part");
+    let total: usize = here.iter().flat_map(|p| p.values()).sum();
+    eprintln!("{} palette entries, then {}; {} parts, {total} cells", before.len(), w.palette.len(), here.len());
+    assert!(here.len() == 11 && total > 1000);
+    // (it stands on the sand, its mass its matter's)
+    for _ in 0..60 {
+        w.step(FIXED_DT);
+    }
+    let a = actor(&w, "stood");
+    assert!((DVec3::from_array(a.p) - ground).length() < 1.0, "{:?}, the ground at {ground:?}", a.p);
+    for (&x, &y) in a.parts.iter().zip(&actor(&home, "stood").parts) {
+        assert!((w.objects[x].mass - home.objects[y].mass).abs() < 1e-9);
+    }
+}
