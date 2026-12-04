@@ -3091,6 +3091,11 @@ same cells, same mass; both halves of a resting object held).
 message, once one of the pieces has lost or gained matter. **An undo takes back only the cells its edit changed**, and leaves those changed
 since: it put back whole bricks, so the matter of a piece cut off since came twice (the oracle refuses such an undo; here what can come back
 does). A moving body's boxes and mass follow an undo. Tests `a_slice_undone_is_whole_again`, `an_undo_never_doubles_matter`.
+**A pile that fell through the floor** (the table of `lab`, with all on it, in 2 of 32 slices of its vase): once all is still, the rest watchdog
+puts its bodies to sleep by hand. Rapier keeps an island awake while it has lost a contact it has not looked at yet, and moves its bodies by
+their weight, without the contacts a sleeping body does not get. `PhysicsEngine::hold_dozing` puts back what it moved so, asleep again, or
+awake when something in the island is. Any pile could fall so, not only a sliced one. 60 runs: none falls; 40 slices followed for 20 s: all
+come to rest. Test `a_table_stays_up_once_all_on_it_rests` (fails without it).
 **Left:** a piece's boxes are 32 at most, coarser than its cut face on a slanted plane; small parts of a cut still become rubble laid as 1 cm
 cells.
 
