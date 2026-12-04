@@ -273,10 +273,16 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut splashes = Splashes::new(0);
         // (where the dig, blast or fire was: the water there printed after the frames)
         let mut edit_at: Option<glam::DVec3> = None;
-        let mut world = (sim_s > 0.0 || dig_r.is_some() || blast_r.is_some() || fire_r.is_some() || dig_walk.is_some() || snow_cm.is_some()).then(|| {
+        let has_fluids = loaded.description.fluids.as_ref().is_some_and(|f| !f.is_empty());
+        let mut world = (sim_s > 0.0 || has_fluids || dig_r.is_some() || blast_r.is_some() || fire_r.is_some() || dig_walk.is_some() || snow_cm.is_some()).then(|| {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
             w.focus = glam::DVec3::from_array(cam.eye);
+            if !w.particle_water.particles.is_empty() {
+                if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&ctx) {
+                    w.set_water_gpu(Some(Box::new(gpu_water)));
+                }
+            }
             if let Some(depth) = snow_cm {
                 let cmd: tp_world::WeatherCommand =
                     serde_json::from_value(serde_json::json!({ "clear": true, "event": { "at": 0.0, "fade": 0.0, "lying": depth } }))
@@ -311,6 +317,9 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                 }
                 w.step(FIXED_DT);
+            }
+            if !w.particle_water.particles.is_empty() {
+                w.settle_particle_water();
             }
             if dig_r.is_some() || blast_r.is_some() || fire_r.is_some() {
                 let eye = glam::DVec3::from_array(cam.eye);
@@ -999,5 +1008,10 @@ pub fn sync_water(
                 renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
             }
         }
+    }
+    let rev = world.particle_water.revision;
+    if !world.particle_water.particles.is_empty() || rev != 0 || first {
+        let clusters = world.particle_water_volumes();
+        renderer.sync_fluid_clusters(rev, clusters);
     }
 }

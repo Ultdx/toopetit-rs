@@ -10,12 +10,12 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::{Key, SlotMap};
 use tp_math::IVec3;
 use tp_physics::{
-    BodyKind, CollisionFilterMeta, ContactBodyTask, DebrisField, DustCloudEvent, Fire, FireConfig,
-    FlyingChunk, FracturePlan, GrabState, Granular, GranularTable, ImprintTable, Machines,
-    ObjectId, PhysicsEngine, PhysicsStepStats, ShallowConfig, ShallowWater, SoftBody,
-    StaticMatter, StructureNet, StructureSettings, TransformPose, Vehicle, VehicleSpec,
-    crush_volume_plastic, detached_islands, detect_vehicle_crashes, execute_fracture,
-    plough_furrow_in_volume, shave_volume, step_flying_chunks,
+    BodyKind, ClusterVolume, CollisionFilterMeta, ContactBodyTask, DebrisField, DustCloudEvent,
+    Fire, FireConfig, FlyingChunk, FracturePlan, GrabState, Granular, GranularTable, ImprintTable,
+    Machines, ObjectId, ParticleWater, PhysicsEngine, PhysicsStepStats, ShallowConfig,
+    ShallowWater, SoftBody, StaticMatter, StructureNet, StructureSettings, TransformPose, Vehicle,
+    VehicleSpec, WaterGpuBackend, crush_volume_plastic, detached_islands, detect_vehicle_crashes,
+    execute_fracture, plough_furrow_in_volume, shave_volume, step_flying_chunks,
 };
 use tp_scene::{LoadedScene, ObjectMode, build_scene_objects};
 use tp_voxel::{Palette, SparseVolume, VOXEL as VOXEL_SIZE_M, chunk_shapes};
@@ -170,6 +170,12 @@ pub struct VoxelWorld {
     pub machines: Machines,
     pub water: ShallowWater,
     pub lava: ShallowWater,
+    /// Asynchronous GPU PBF particle water (`water.ts`, `water-pbf.ts`).
+    pub particle_water: ParticleWater,
+    pub(crate) water_gpu: Option<Box<dyn WaterGpuBackend>>,
+    pub(crate) fluid_box_cache: crate::water_particles_world::FluidBoxCache,
+    pub(crate) particle_water_clusters_rev: u64,
+    pub(crate) particle_water_clusters: Vec<ClusterVolume>,
     pub fire: Fire,
     /// The weather's flashes that reached the ground (`weatherStrikes`), each an explosion there.
     pub weather_strikes: u64,
@@ -284,6 +290,11 @@ impl VoxelWorld {
             machines: Machines::new(),
             water: ShallowWater::new(ShallowConfig::default()),
             lava: ShallowWater::new(ShallowConfig::lava()),
+            particle_water: ParticleWater::new(),
+            water_gpu: None,
+            fluid_box_cache: crate::water_particles_world::FluidBoxCache::default(),
+            particle_water_clusters_rev: 0,
+            particle_water_clusters: Vec::new(),
             fire: Fire::new(FireConfig::default()),
             weather_strikes: 0,
             snow_stepper: crate::weather::SnowStepper::default(),
@@ -410,11 +421,15 @@ impl VoxelWorld {
                 built.materialize();
                 let vol = built.volume.take().unwrap();
                 let solid_count = vol.solid_count;
-                let oid = world.add_object(built.id.clone(), mode, vol, pos, rot);
+                let oid = world.add_object_with_density_scale(
+                    built.id.clone(),
+                    mode,
+                    vol,
+                    pos,
+                    rot,
+                    built.density_scale,
+                );
                 ids.insert(built.id.clone(), oid);
-                if let Some(o) = world.objects.get_mut(oid) {
-                    o.density_scale = built.density_scale;
-                }
                 if let Some(s) = built.rests_on.take() {
                     resting.push((oid, s));
                 }
@@ -441,6 +456,7 @@ impl VoxelWorld {
         world.integrate_scatter();
         world.refresh_statics();
         world.setup_water(loaded);
+        world.setup_particle_fluids(loaded, &ids);
         world.setup_machines(loaded, &ids);
         world.setup_vehicles(loaded, &ids);
         world.model_actors = crate::model_actors::ModelActors::of_scene(
@@ -660,12 +676,25 @@ impl VoxelWorld {
         position: DVec3,
         rotation: DQuat,
     ) -> ObjectId {
+        self.add_object_with_density_scale(name, mode, volume, position, rotation, 1.0)
+    }
+
+    fn add_object_with_density_scale(
+        &mut self,
+        name: impl Into<String>,
+        mode: Mode,
+        volume: SparseVolume,
+        position: DVec3,
+        rotation: DQuat,
+        density_scale: f64,
+    ) -> ObjectId {
         let palette = Arc::clone(&self.palette);
         let oid = self.objects.insert_with_key(|id| {
             let mut obj = VoxelObject::new(id, name, mode, volume);
             obj.position = position;
             obj.rotation = rotation;
-            obj.mass = obj.estimate_mass(&palette);
+            obj.density_scale = density_scale;
+            obj.mass = obj.estimate_mass(&palette) * density_scale;
             obj
         });
 
@@ -729,7 +758,7 @@ impl VoxelWorld {
         angvel: DVec3,
         is_piece: bool,
     ) -> Option<RigidBodyHandle> {
-        let (pos, rot, ld, ad, vol, rev, felled) = {
+        let (pos, rot, ld, ad, vol, rev, felled, density_scale) = {
             let obj = self.objects.get(oid)?;
             (
                 obj.position,
@@ -739,6 +768,7 @@ impl VoxelWorld {
                 Arc::clone(&obj.volume),
                 obj.revision,
                 obj.felled,
+                obj.density_scale,
             )
         };
         if let Some(old) = self.objects.get_mut(oid).and_then(|o| o.body.take()) {
@@ -750,6 +780,7 @@ impl VoxelWorld {
                 .material(palette.matter_of(m))
                 .map_or(0.0, |mat| mat.density)
                 * 1e-6
+                * density_scale
         };
         let dims = vol.dims;
         // (a felled object: its boxes per chunk under the oracle's bound for a body cut free, `budgetOf`; its foliage's then whole
@@ -2757,6 +2788,7 @@ impl VoxelWorld {
         self.loose_laid += laid.laid;
         self.loose_lost += laid.lost;
         self.debris.step(self.tick as u32);
+        self.step_particle_water(dt);
 
 
         // 11. Shallow water & Bingham lava steps (`water-thread.ts:step`: deferred setup, lava & `set_lava`, timed springs,

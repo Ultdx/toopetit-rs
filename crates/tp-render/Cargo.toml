@@ -8,6 +8,7 @@ license.workspace = true
 tp-math = { path = "../tp-math" }
 tp-voxel = { path = "../tp-voxel" }
 tp-scene = { path = "../tp-scene" }
+tp-physics = { path = "../tp-physics" }
 wgpu.workspace = true
 naga.workspace = true
 glam.workspace = true
@@ -18,6 +19,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 pollster = "0.4"
 png = "0.17"
+
+[dev-dependencies]
+tp-world = { path = "../tp-world" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 notify = "8"

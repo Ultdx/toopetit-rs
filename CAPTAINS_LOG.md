@@ -152,15 +152,18 @@ blades, lightning, the wakes and hulls, outlines and painting)
   under the rock and the oracle's basins in `water_level_at`~~: **both since Session 16** (a body in a flooded cave or a basin lake
   floats there).
 - **Water**: ~~lakes as filled columns, not the oracle's basins (implicit volume, outlets, overflow)~~ **the oracle's basins and
-  pockets since Session 16**; the GPU particle water (PBF) and the volume model (`FlowLayer`) not ported. Its step and its edits are
-  the oracle's since Session 14; ~~its columns counted from the world's origin, infiltration (`soak`) never applied, an edit's box
-  its written columns~~ **the oracle's since Session 16**; ~~the water set up at load, not at the first step; the terrain's written
-  columns still read again besides the commands' boxes; a column that left and came back not probed again for caves; the eye under a
-  basin's or a cave's water (`levelOver`) not drawn as under the water; the oracle's lava set as rock (`setLava`); a fed lake drawn
-  beige and flat where the oracle's reads bluish and mottled~~ **all six resolved since Session 23** (fed lake colour diagnosed: same
-  shader, oracle's `page-bench.mjs` ran live simulation ~35–60 s so Lake 1 rose from 20 cm to 52–69 cm; at matching sim time the port
-  matches). Left: `WaterThread` does not yet run `lava`/`basins`/`pockets` off-thread (its `WaterFrameSnapshot` carries `frozen` as an
-  array for when it does).
+  pockets since Session 16**; ~~the GPU particle water (PBF) and the volume model (`FlowLayer`) not ported~~ **both since Session 33**
+  (`flow.rs`, `water_particles.rs`, `shaders/water_pbf.wgsl`, `water_pbf.rs`, `water_particles_world.rs`, `sync_fluid_clusters`).
+  Its step and its edits are the oracle's since Session 14; ~~its columns counted from the world's origin, infiltration (`soak`) never
+  applied, an edit's box its written columns~~ **the oracle's since Session 16**; ~~the water set up at load, not at the first step;
+  the terrain's written columns still read again besides the commands' boxes; a column that left and came back not probed again for
+  caves; the eye under a basin's or a cave's water (`levelOver`) not drawn as under the water; the oracle's lava set as rock
+  (`setLava`); a fed lake drawn beige and flat where the oracle's reads bluish and mottled~~ **all six resolved since Session 23**
+  (fed lake colour diagnosed: same shader, oracle's `page-bench.mjs` ran live simulation ~35–60 s so Lake 1 rose from 20 cm to 52–69 cm;
+  at matching sim time the port matches). ~~Left: `WaterThread` does not yet run `lava`/`basins`/`pockets` off-thread (its
+  `WaterFrameSnapshot` carries `frozen` as an array for when it does).~~ **Off-thread `WaterThread` (`spawn_mapped`, `WaterLink`) now
+  runs water, Bingham lava with `frozen` rock boxes, basins and undercut pockets over lock-free `GroundMap` and `AirMap` since
+  Session 33** (`ground_map.rs`, `air_map.rs`, `water_thread.rs`; `VoxelWorld` stays synchronous by default for deterministic steps).
 - **The world's weather**: ~~still a preset model~~ **`weather.ts` since Session 18**: its events by `weather/v1`, `tp-app`'s
   presets as the oracle's panel sends them (a storm douses a fire), the rain into the water once a second, a ground strike the
   oracle's explosion there; golden `dump_weather.mjs`, to the bit. ~~**Lying snow as matter** (`stepSnow`, `snowBricks`,
@@ -2233,3 +2236,77 @@ from impacts (`applyImpulse`), grabs, `settle`'s calm sleep, `resizeSoft`, `upda
 `water` PASS on both; `collapse` with the counts of B1 + B2 above (6 686 cells left, 19 bodies, 133 chunks), PASS on one run and **WARN on
 the other (longest tick 55.8 ms)**, with the CPU at 79–93 % from other sessions' suites (`main` in the same minutes: longest ticks 20.3 and
 11.7 ms). B1 + B2 gave 7.0 to 7.5 ms on a quiet machine; the tip itself has not been timed on one.
+
+### Session 33 (branch `water-particles`) — 04/12/2026 : `FlowLayer`, GPU PBF Particle Water, and Off-Thread `WaterThread` with Ground & Air Maps
+
+**Asked:** port the water leftovers: (1) the sparse volume model `FlowLayer` (`flow.ts`) bit-exact against `water-bench.mjs` and
+`flow.test.mjs`; (2) the GPU PBF particle water (`water.ts`, `gpu/water-pbf.ts`, `particle-volumes.ts`, `fluidBoxes`) keeping `tp-physics`
+GPU-free and `wasm32`-clean, verified against `/tests/gpu.html` and `/tests/vase.html` in `lab`; (3) off-thread `WaterThread` running
+water, lava (`frozen`), basins and pockets via shared `GroundMap` and `AirMap` (`ground-map.ts`, `air-map.ts`, `water-thread.ts`,
+`water-link.ts`). Zero files owned by Sessions 29, 30 or 31 were edited (`soft.rs` untouched).
+
+**1. `FlowLayer` volume model and `fontaine` parity (bit-exact):**
+- **Golden (`tools/oracle/dump_flow.mjs`):** run twice, SHA-256 identical
+  (`1292DBF073E2D8889D2CD08DDEBF02C7B5402DB46DADF641C97ABFEB92A8BC09`), stored in
+  `crates/tp-physics/tests/data/flow-golden.json.gz` (15,944 B raw / 2,304 B gz).
+- **Ported (`crates/tp-physics/src/flow.rs`):** sparse 16³ blocks allocated only where water exists, `f64` volumes, deterministic
+  cell-counted round budget (never timed), `place` / `rest` resting lakes, `FALLING` vertical drop before lateral spread, and source
+  emitters.
+- **Pre-existing `shallow.rs` bugs fixed** (exposed by `fontaine` over 3,600 steps): lazy `.then(|| b as usize - 1)` avoiding debug
+  underflow when `b == 0`; insertion-ordered `Vec<(usize, f64)>` for `WaterTile.flows` plus `tp_math::js_exp` eliminating 1-ULP drift.
+- **Verified (`crates/tp-physics/tests/flow_oracle.rs`, 3/3 bit-for-bit PASS):** `flow.test.mjs` unit cases, all five `water-bench.mjs`
+  `FlowLayer` scenes (`lake`, `breach`, `river`, `crater`, `spring`), and `shallow` `--scenes=fontaine`.
+
+**2. GPU PBF particle water and 64-voxel cluster rendering:**
+- **GPU-free core (`crates/tp-physics/src/water_particles.rs`):** `WaterParticle`, `FluidBox`, `WaterStepArgs`, `WaterStepResult`,
+  `WaterGpuBackend` trait, `WaterLoad`, `WaterTimings`, `ClusterVolume`, `ParticleWater`, `pack_colliders_bvh`, and 64-voxel-aligned
+  poly6 iso-surface `density_volumes` (never one volume spanning all particles). `tp-physics` stays 100 % GPU-free and `wasm32`-clean.
+- **Compute backend (`shaders/water_pbf.wgsl`, `crates/tp-render/src/water_pbf.rs`):** 1 uniform + 9 storage buffers (checked against
+  `caps.max_storage_buffers_per_stage >= 9`), 12 compute entry points, async 1/30 s batches (4 substeps, 6 pressure iterations), smoothed
+  velocity sleep (`vel.w`), negative-pressure cohesion, supporting-surface friction, and non-blocking `map_async` readback
+  (`PollType::Poll` in `poll_result()`, `PollType::wait_indefinitely()` in `wait_result()`).
+- **World integration (`crates/tp-world/src/water_particles_world.rs`, `crates/tp-world/src/world.rs`):** `FluidBoxCache` builds the
+  exact 1 cm union per 64³ chunk (`exact_boxes` + `merge_shapes`, cached per revision and world pose; terrain heightfield strips plus
+  overhang `exact_boxes`; soft-body node colliders read straight from Rapier `body.colliders()` without touching `soft.rs`), filtered by
+  a 16 cm `CellGrid`; summed per-particle wall corrections become a smoothed persistent force/torque (`LOAD_SMOOTHING = 0.35`, never
+  one-off impulses). Fixed `density_scale` in `world.rs` (`add_object_with_density_scale` and `attach_dynamic_body` scaling `mass_fn`)
+  so `lab`'s porcelain vase gets its true oracle mass (`densityScale: 0.1`).
+- **Rendering (`crates/tp-render/src/renderer.rs`, `crates/tp-app/src/main.rs`, `tools/tp-bench/src/gpu.rs`):**
+  `VoxelRenderer::sync_fluid_clusters` uploads 64-voxel fluid cluster volumes each frame; wired `WaterPbfGpu::new(&ctx)` in `tp-app`
+  and `tp-bench gpu` (which now creates a world when `loaded.description.fluids` is non-empty).
+- **Verified (`crates/tp-render/tests/water_pbf_gpu.rs`, 4/4 PASS dev & release):**
+  - `gpu.html` standalone checks (1 s free fall, 5×5×5 pressure cube, swept thin 5 cm floor collision, support removal).
+  - `lab` `fluidBoxes` exact hollow-vase union (> 20 wall boxes), 16 cm `CellGrid` culling, pose cache, soft-body `rubber` node colliders,
+    and 64-voxel water clusters.
+  - `vase.html` on `lab` (release): contained at 1 s; `t = 4.50..7.00 s` every check `sleep=true`, total drift `0.00120 m` (0.6–1.2 mm
+    from `table`/`leg0..3` settling before 4.5 s while `attachments` are not yet welded), settled drift `0.00000 m`, `vaseSpeed=0.0000`,
+    `waterMed=0.0000`, `waterY=0.9239`; destroying the vase drains water (`after < before - 0.04`).
+  - Non-blocking async mode (`blocking = false`) advances and settles.
+
+**3. Off-thread `WaterThread` with lock-free `GroundMap` and `AirMap`:**
+- **`crates/tp-physics/src/ground_map.rs` & `air_map.rs`:** zero-`unsafe` lock-free shared maps — per-slot `AtomicU32` seqlock + atomic
+  heights/soaks/seas for `GroundMap`/`GroundMapReader`, and 2-bit-per-cell 16³ blocks packed in 256 `AtomicU32` words + column stacks for
+  `AirMap`/`AirMapReader`.
+- **`crates/tp-physics/src/water_thread.rs`, `shallow.rs`, `tp-world/src/water_world.rs`:** `WaterThread::spawn_mapped`, `WaterRunner`,
+  `WaterLink`, `WaterMirror`, `WorldAirSource` (`VoxelWorld::water_air`), `TileGround` / `waiting` / `waits` / `settle` and `forget`
+  (`ensure_tile` as `shallow.ts:562`), extending `WaterFrameSnapshot` with `lava_changed_tiles`, `basins`, `frozen`, `asked_*`, and
+  volume/pocket/steam stats while preserving backward-compatible `WaterThread::spawn`.
+- **Verified (`crates/tp-physics/tests/water_thread_oracle.rs`, 5/5 PASS):** `GroundMap` fill/refresh/grow/attach, multithreaded
+  tear-free copy (`torn == 0`), bit-exact `ShallowWater` parity reading `GroundMap` vs direct ground, `AirMap` fill/refresh/grow/attach,
+  and dedicated `tp-water` OS thread running water, Bingham lava + `frozen` rock boxes + steam, lake basins, and undercut pockets.
+
+**Verification & Gates (04/12/2026, under `toopetit-rs-bench.lock`, shared machine: CPU 100 % from other sessions, RTX 2070 `19 % / 7 % / 1,895 MiB / 40 °C` → `5 % / 1 % / 1,966 MiB / 45 °C`; PASS/FAIL valid, CPU timings under load):**
+- `cargo check --workspace --all-targets`: PASS (0 warnings).
+- `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world`: PASS (0 warnings).
+- `cargo test --workspace --release`: **80 suites, 243 unique tests passed, 0 failed, 18 ignored** (240 in CPU pass + 3 GPU tests in locked
+  `water_pbf_gpu` run; 4/4 in `water_pbf_gpu`).
+- `tp-bench shaders`: PASS (Naga 58/58 in 880.5 ms, native wgpu 58/58 in 566.1 ms, including `shaders/water_pbf.wgsl`).
+- `tp-bench water`: PASS (basin 621.2 µs/tick, volume drift 4.00e-11; river 142.5 µs/tick, downstream `(1,0)` awake=true [Invariant #9];
+  Bingham lava 51 tiles / 3,537 updates; lakes 1.7 µs/tick, 4 basins, hollow made=true, poured 24.0 m³, to sea 20.9 m³; `WaterThread` 120
+  async steps 53.36 ms).
+- `tp-bench load`: PASS (`half-load`: rhythm 7.29×, p50 1.958 / p99 6.208 / max 6.661 ms; `full-load`: rhythm 6.15×, p50 2.158 / p99
+  6.849 / max 7.869 ms).
+- `tp-bench gpu --scenes=lab --sim=4 --frames=16`: PASS — overview (30 objects = 26 scene + 4 fluid clusters, 17,801 nodes, 8,544 bricks,
+  steady GPU 3.49 ms / 286.4 FPS), vase view (`--eye=1.63,1.59,0.98 --yaw=-0.25 --pitch=-0.5`: sim 4.0 s in 565 ms, steady GPU 3.30 ms /
+  303.1 FPS), top-down vase view (`--eye=1.38,1.55,0.12 --yaw=0.0 --pitch=-1.35`: steady GPU 5.41 ms / 184.8 FPS). Visually inspected:
+  translucent blue water cleanly fills the inside of the porcelain vase while the vase rests stably on the workbench.

@@ -212,6 +212,11 @@ impl ActiveApp {
         let t_world = Instant::now();
 
         let mut world = VoxelWorld::from_loaded_scene(&loaded);
+        if !world.particle_water.particles.is_empty() {
+            if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&ctx) {
+                world.set_water_gpu(Some(Box::new(gpu_water)));
+            }
+        }
         // (the load's parts on the console: the scene and renderer, the warm-up, the world)
         println!(
             "tp-app: scene '{}' loaded in {:.2} s (renderer {:.2} s, warm-up {:.2} s, world {:.2} s)",
@@ -306,6 +311,11 @@ impl ActiveApp {
                     self.default_camera = cam;
                     // (the world before freed on a thread of its own: `ville`'s takes seconds)
                     tp_render::drop_later(std::mem::replace(&mut self.world, VoxelWorld::from_loaded_scene(&loaded)));
+                    if !self.world.particle_water.particles.is_empty() {
+                        if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&self.ctx) {
+                            self.world.set_water_gpu(Some(Box::new(gpu_water)));
+                        }
+                    }
                     self.world.blast_loose = BLAST_LOOSE;
                     self.world.terrain.start_pool(0);
                     self.splashes = splashes_of(&self.world);
@@ -1189,4 +1199,9 @@ fn sync_water(
     let mut particles = world.particle_segments();
     particles.extend_from_slice(&splashes.list);
     renderer.set_particles(ctx, &particles);
+    let rev = world.particle_water.revision;
+    if !world.particle_water.particles.is_empty() || rev != 0 || first {
+        let clusters = world.particle_water_volumes();
+        renderer.sync_fluid_clusters(rev, clusters);
+    }
 }
