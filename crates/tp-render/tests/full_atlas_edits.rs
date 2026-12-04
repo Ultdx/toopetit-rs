@@ -27,6 +27,18 @@ fn blasts_in_a_full_atlas_show_what_the_columns_hold() {
     for _ in 0..60 {
         world.step(FIXED_DT);
     }
+    // (the eye and the world's focus about 3 m from the blasts: their columns stay loaded, every edit is sent)
+    let first = world
+        .raycast(glam::DVec3::from_array(cam.eye), glam::DVec3::from_array(cam.forward()), 60.0)
+        .expect("the slope before the eye")
+        .point;
+    let back = -glam::DVec3::new(cam.yaw.sin(), 0.0, -cam.yaw.cos());
+    let eye = first + back * 2.2 + glam::DVec3::Y * 2.0;
+    cam = tp_render::Camera::look_at(eye.to_array(), first.to_array(), cam.fov_deg);
+    world.focus = first;
+    for _ in 0..60 {
+        world.step(FIXED_DT);
+    }
     renderer.warm_up(&ctx, &cam, target.width, target.height, 8).expect("warm_up");
     let frame = |renderer: &mut VoxelRenderer, cam: &tp_render::Camera| {
         renderer.render_frame(&ctx, cam, &target.view, target.width, target.height, 1.0).expect("render_frame");
@@ -41,8 +53,6 @@ fn blasts_in_a_full_atlas_show_what_the_columns_hold() {
     let room = renderer.atlas.rows_room();
     assert!(room < 16_384, "the atlas filled before the blasts: {room} rows left");
 
-    let (eye, fwd) = (glam::DVec3::from_array(cam.eye), glam::DVec3::from_array(cam.forward()));
-    let first = world.raycast(eye, fwd, 60.0).expect("the slope before the eye").point;
     let mut written = rustc_hash::FxHashSet::default();
     for k in 0..12u32 {
         let a = k as f64 * 2.4;
