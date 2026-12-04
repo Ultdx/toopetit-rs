@@ -335,7 +335,7 @@ impl VoxelWorld {
     }
 
     /// A fracture read: its object written, its pieces put in the world.
-    fn break_up(&mut self, f: Fracture) {
+    fn break_up(&mut self, mut f: Fracture) {
         let s = self.fractures.settings;
         let oid = f.body;
         let (wave, whole) = (f.job.plan.mask.is_some(), f.blast.is_none());
@@ -354,7 +354,7 @@ impl VoxelWorld {
         if whole {
             self.remove_object(oid);
         } else {
-            self.write_fracture(&f);
+            self.write_fracture(&mut f);
         }
 
         // 2. Its pieces by size: bodies while the world has room for them, then pieces that fly, lumps, dust.
@@ -441,11 +441,17 @@ impl VoxelWorld {
     }
 
     /// A fracture's writes made in its object, what stood on it or held by it looked at again.
-    fn write_fracture(&mut self, f: &Fracture) {
+    fn write_fracture(&mut self, f: &mut Fracture) {
         // (a regional object's bricks given back since they were read, generated again: merged with what left as they are)
         self.regional_prefetch(f.body, &f.job.plan);
+        let read = f.read.take();
+        // (nothing else holds a regional object's volume as it is written: thousands of bricks copied for it)
+        if self.objects.get(f.body).is_some_and(|o| o.regional.is_some()) {
+            self.static_matter.set_objects(Vec::new());
+            self.static_objects_dirty = true;
+        }
         let Some(o) = self.objects.get_mut(f.body) else { return };
-        let same = f.read.as_ref().is_some_and(|r| Arc::ptr_eq(r, &o.volume));
+        let same = read.is_some_and(|r| Arc::ptr_eq(&r, &o.volume));
         let (position, rotation, is_static) = (o.position, o.rotation, o.mode == Mode::Static);
         let v = o.volume_mut();
         if same {
@@ -475,6 +481,8 @@ impl VoxelWorld {
             Some(o) if Self::cut_resting(o) || o.regional.is_some() => o.removed.extend(seeds),
             _ => self.evaluate_damaged_structures(&[(f.body, seeds)]),
         }
+        // (a regional object's writes noted as edits, the static matter it let go of read again)
+        self.regional_after();
     }
 
     /// A crumb gone as one particle of dust.
