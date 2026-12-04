@@ -2371,12 +2371,22 @@ hinge skipped, a non-finite held side written, the machines' joints out of the a
 lean variant's twin; the soft CCD's angular term and stale predictions (`tame_and_ccd`) and `apply_grabs` twice a step (the physics
 session's); a `velocity/v1` body made in the same tick; the Actor tool in a scene that declares neither model.
 
-**Verification Gate:** after `origin/main` 8fb1c3c (the snow matter) merged in (`47afa73`): `cargo check --workspace --all-targets` 0
-warnings, the five core crates' `wasm32` check clean, `cargo test --workspace --release` **195/195** (70 suites), then the actors' and
-tp-scene's tests again with Erika's local files (her golden written by `dump_actors.mjs`, the five committed goldens byte-identical): all
-pass, `erikas_actors_as_the_oracles` run (yaws within 1.1e-13 of the oracle's on test-models, poses 1.1e-15, spins 3.6e-15; Erika's spins
-6.9e-18). The gates below were measured on this branch before that merge, against `main` 082ca1b, not run again after it. The machine
-busy (CPU 99 to 100 %, other sessions compiling; GPU 15 to 18 %, 1.6 GB): `load --load=full` A-B-A-B against `main`: p50 1.61 / 1.66 / 2.11 / 2.33 ms,
-p99 12.5 / 10.4 / 31.9 / 19.7 ms (within the machine's noise, WARN on both sides from p99); `collapse` A-B-A-B: the same 20 bodies and 175
-chunks, WARN on both (p99 34.7 / 49.3 / 34.7 / 27.6 ms); `crash`, `water` PASS; `gpu --scenes=test-models,test-mixamo,dunes
---actor-tool` PASS. No timing read as a gain or a loss: to measure again on a quiet machine.
+**Verification Gate (04/12/2026):** on `main` f01f27e merged in (`2633294`; the soft bodies' carrier adds its own bodies and contacts and
+changes no joint, stop nor the rest watchdog; its blast gate leaves the actors' parts to their own path): `cargo check --workspace
+--all-targets` 0 warnings, the five core crates' `wasm32` check clean, `cargo test --workspace --release` **238 passed, 0 failed** (79 suites;
+18 ignored, all the physics port's, until its later steps), Erika's golden among them (her files local; the five committed goldens
+byte-identical). Measured under the bench lock on a quiet machine (CPU 2 to 20 % before most runs, GPU 5 %), `main` f01f27e against this branch,
+each built in its own target folder:
+- `load --load=full` A-B-A-B: p50 0.90 / 0.86 / 0.93 / 1.13 ms (CPU at 62 % before the last), p99 2.4 / 2.7 / 2.5 / 4.6 ms, PASS on both.
+- `crash`, `water`: PASS on both.
+- `collapse`: PASS on the branch; its median tick is **2.1 ms against `main`'s 1.2**, the same 19 bodies and 133 chunks. Each setting alone
+  (`--knock-spin`, `--speed-most`, `--spin-most`, new): the caps change nothing (nothing tamed), without the spin bound 1.05 ms, with both as
+  before 1.2. The bound swept (1 to 8): 1.74, 1.57, 1.17, 1.51, **2.10** (the oracle's 3), 1.28, 1.33, 1.01, 1.48 ms against 1.13 to 1.15 unbounded:
+  no trend, the rubble of this one scene settling later or sooner; its mean over the bounds is a little higher than without one, which one scene
+  cannot separate from chance. Kept at the oracle's 3.
+- `limp --n=20`: the simulated results identical to the digit; ms a step over six alternated pairs −7.4 to +5.8 %, median +2.8 %: not separable
+  from the noise (the first two pairs had read +5.6 and +12.4 %).
+
+**Method, corrected:** the first `limp` A-B-A-B ran without the bench lock and its `main` binary was built with `CARGO_TARGET_DIR` on this worktree's
+`target`, against the rules of these sessions. Checked since: that binary held none of three texts only this branch has, so it was `main`; the
+runs above replace it, under the lock, with a target folder each.
