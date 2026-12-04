@@ -189,18 +189,20 @@ impl VoxelWorld {
     /// The rain on the water there is (`water-thread.ts:step`, phase 32.3): once a second (the step whose tick is a multiple of 60),
     /// a second of what falls into it at the focus (`Weather::rain_into`, m/s), before the water's step; nothing woken.
     pub(crate) fn rain_on_water(&mut self) {
-        if self.tick % 60 != 0 {
-            return;
-        }
-        let w = &self.scene_weather;
-        if w.events.is_empty() && !w.doc_rain_water.is_some_and(|v| v != 0.0) {
-            return;
-        }
-        let rain = w.rain_into(self.focus.x, self.focus.z, self.weather_time());
+        let rain = self.water_rain();
         if rain > 0.0 {
             let cell = self.water.config.cell;
             self.water.rain_on(rain / cell);
         }
+    }
+
+    /// What rains into the water at this step (m): a second of it once a second, 0 at the others.
+    pub(crate) fn water_rain(&self) -> f64 {
+        let w = &self.scene_weather;
+        if self.tick % 60 != 0 || (w.events.is_empty() && !w.doc_rain_water.is_some_and(|v| v != 0.0)) {
+            return 0.0;
+        }
+        w.rain_into(self.focus.x, self.focus.z, self.weather_time())
     }
 
     /// Number of async `snow_bricks` jobs currently in flight on the column worker pool.

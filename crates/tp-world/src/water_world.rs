@@ -83,6 +83,10 @@ pub struct WaterInput {
     pub frozen: Vec<f64>,
     /// The Spring tool's springs (`springs.rs`), where they rise.
     pub user_springs: Vec<DVec3>,
+    /// The rivers standing in their beds (`standing_rivers.rs`).
+    pub standing: Option<crate::standing_rivers::StandingRivers>,
+    /// The water on its own thread (`water_off.rs`); none: stepped in the world's step.
+    pub off: Option<Box<crate::water_off::WaterOff>>,
 }
 
 /// The ground, infiltration and sea's columns of a layer of `cell` m (`layerSource`; `groundOf`, `soakAt`, `seaAt`), in cells from
@@ -93,8 +97,9 @@ pub struct WorldGround<'a> {
     soak: Option<&'a SoakRule>,
     cell: f64,
     origin: DVec3,
-    /// The sea map and level (m): `seaAt`.
+    /// The sea map and level (m): `seaAt`; the sea past the map (`ShallowWater::sea_past`).
     sea: Option<(Arc<SeaMap>, f64)>,
+    sea_past: bool,
 }
 
 /// The ground of `layer` over `terrain` (its infiltration when `soak` is given: the water's, never the lava's).
@@ -106,6 +111,7 @@ pub fn layer_ground<'a>(terrain: &'a TerrainStream, palette: &'a Palette, soak: 
         cell: layer.config.cell,
         origin: layer.origin,
         sea: layer.sea_map.clone().filter(|_| layer.sea_mapped).zip(layer.sea_level_cells.map(|l| layer.origin.y + l * layer.config.cell)),
+        sea_past: layer.sea_past,
     }
 }
 
@@ -225,7 +231,7 @@ impl Ground for WorldGround<'_> {
         let (map, level) = self.sea.as_ref()?;
         let o = self.origin;
         let (wx, wz) = (o.x + (x as f64 + 0.5) * self.cell, o.z + (z as f64 + 0.5) * self.cell);
-        if !map.near(wx, wz) {
+        if !map.near(wx, wz) && !(self.sea_past && map.past(wx, wz)) {
             return Some(false);
         }
         let h = self.terrain.job_ro.as_ref().and_then(|j| j.height_at_world(wx, wz));
@@ -239,6 +245,12 @@ pub struct WorldAirSource<'a> {
     terrain: &'a TerrainStream,
     origin: DVec3,
     cell: f64,
+}
+
+impl<'a> WorldAirSource<'a> {
+    pub(crate) fn new(terrain: &'a TerrainStream, origin: DVec3, cell: f64) -> Self {
+        Self { terrain, origin, cell }
+    }
 }
 
 impl tp_physics::AirMapSource for WorldAirSource<'_> {
@@ -275,6 +287,10 @@ impl VoxelWorld {
     pub(crate) fn water_command(&mut self, command: tp_physics::WaterCommand) -> CommandOutcome {
         use tp_physics::WaterCommand as W;
         self.has_water = true;
+        if self.water_input.off.is_some() {
+            self.send_water(command);
+            return CommandOutcome::Ok;
+        }
         let mut g = layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
         match command {
             W::Pour { wx, wz, volume_m3 } => self.water.pour(wx, wz, volume_m3, &mut g),
@@ -409,6 +425,54 @@ impl VoxelWorld {
         }
     }
 
+    /// The relief's rivers a spring of the scene feeds (a source within its width of the river's bed), their beds filled to `depth_m` at
+    /// once (`layRiver`, what a scene's `water.rivers` asks for): they run from the start, where the spring alone takes minutes to
+    /// reach their mouth (the port's, `tp-app`'s; how many rivers).
+    pub fn fill_rivers(&mut self, loaded: &tp_scene::LoadedScene, depth_m: f64) -> usize {
+        let Some(spec) = loaded.description.water.as_ref() else { return 0 };
+        let Some(sources) = spec.sources.as_ref().filter(|_| spec.rivers.is_none() && spec.lava.is_none()) else { return 0 };
+        let rivers: Vec<tp_scene::RiverParams> = loaded
+            .description
+            .terrain
+            .as_ref()
+            .and_then(|t| serde_json::to_value(&t.generator.params).ok())
+            .and_then(|p| serde_json::from_value(p.get("rivers")?.clone()).ok())
+            .unwrap_or_default();
+        self.ensure_water_setup();
+        let o = self.terrain.origin;
+        let mut n = 0;
+        for r in &rivers {
+            let width = r.width.unwrap_or(200.0);
+            let fed = sources.iter().any(|s| {
+                let (x, z) = ((s.point[0] - o.x) * 100.0, (s.point[s.point.len() - 1] - o.z) * 100.0);
+                r.points.windows(2).any(|p| {
+                    let (dx, dz) = (p[1][0] - p[0][0], p[1][1] - p[0][1]);
+                    let t = (((x - p[0][0]) * dx + (z - p[0][1]) * dz) / (dx * dx + dz * dz).max(1e-9)).clamp(0.0, 1.0);
+                    tp_math::hypot2(x - p[0][0] - t * dx, z - p[0][1] - t * dz) <= width
+                })
+            });
+            if fed {
+                let mut g = layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
+                self.water.lay_river(&[(&r.points[..], width)], depth_m, None, &mut g);
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// The tiles the last steps changed, with those beside them (their corners and sides read across a tile's edge), to be drawn again.
+    pub fn note_water_draws(&mut self) {
+        for (layer, set) in [(&mut self.water, &mut self.water_drawn), (&mut self.lava, &mut self.lava_drawn)] {
+            for (tx, tz) in layer.changed.drain() {
+                for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    if layer.tiles.contains_key(&(tx + dx, tz + dz)) {
+                        set.insert((tx + dx, tz + dz));
+                    }
+                }
+            }
+        }
+    }
+
     /// The lakes of the scene as basins (`water-thread.ts:setup`): each from its point's column, up to its level, fed from afar
     /// (`inflow` m³/s).
     pub(crate) fn setup_lakes(&mut self, lakes: &[tp_scene::format::LakeSpec]) {
@@ -430,6 +494,9 @@ impl VoxelWorld {
     /// ground read again beside `ground` traces (existing tiles only) and `edits` boxes (tiles woken/made, caves probed); caves
     /// beside wetted and arrived columns; rain; water flow and pockets; rock boxes written to loaded columns (`set_rock`).
     pub fn step_water(&mut self, dt: f64) {
+        if self.water_input.off.is_some() {
+            return self.step_water_off(dt);
+        }
         self.ensure_water_setup();
         if !self.holds_water() && self.lava.tiles.is_empty() && self.lava.active.is_empty() && self.water_input.frozen.is_empty() {
             return;
@@ -542,7 +609,7 @@ impl VoxelWorld {
     /// Write lava rock boxes (`water_input.frozen`, `[x, z, y, h, c, ...]`) into loaded terrain columns as `stone`
     /// (`voxel-world.ts:setRock`, phase 32.7): air voxels only, written by bricks, raising steam and noting water edits.
     /// Boxes over unloaded columns wait in `water_input.frozen` (capped at 20,000 floats).
-    fn set_rock(&mut self) {
+    pub(crate) fn set_rock(&mut self) {
         let list = std::mem::take(&mut self.water_input.frozen);
         if self.terrain.job_ro.is_none() && !self.terrain.flat_ground {
             return;
@@ -619,6 +686,9 @@ impl VoxelWorld {
         for &k in &self.terrain.left {
             self.water_input.probed.remove(&k);
         }
+        if let Some(off) = self.water_input.off.as_mut() {
+            off.air_of.extend(self.terrain.left.iter().chain(&self.terrain.arrived).copied());
+        }
         // (none without water: nothing would take them)
         if self.water.pockets_on && self.holds_water() {
             for &k in &self.terrain.arrived {
@@ -648,8 +718,8 @@ impl VoxelWorld {
             // (`seaMap()?.at(x, z) ?? true`: a sea map only with a sea point)
             let at = |x: f64, z: f64| {
                 !w.sea_mapped
-                    || w.sea_map.as_ref().is_none_or(|m| {
-                        m.near(x, z) && self.terrain.job_ro.as_ref().and_then(|j| j.height_at_world(x, z)).is_none_or(|h| h < sea)
+                    || w.sea_map.as_ref().is_none_or(|_| {
+                        w.sea_near(x, z) && self.terrain.job_ro.as_ref().and_then(|j| j.height_at_world(x, z)).is_none_or(|h| h < sea)
                     })
             };
             if !has_terrain || at(x, z) {
@@ -685,14 +755,21 @@ impl VoxelWorld {
                 return Some(o.y + b.level * c);
             }
         }
-        None
+        // (a river standing in its bed)
+        let l = self.water_input.standing.as_ref()?.level_at(x, z)?;
+        surface_at(&self.terrain, x, z).is_none_or(|s| s < l).then_some(l)
     }
 
     /// The basins and pockets to draw (`ShallowWater.takeBasins`; `all`: everything again): new ones whole, then their levels when
     /// they move and their tiles whose ground changed; a pocket joined to another sunk out of sight.
     pub fn take_basin_draws(&mut self, all: bool) -> Vec<BasinMessage> {
-        let mut g = layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
-        let msgs = self.water.take_basins(all, &mut g);
+        let mut msgs = if self.water_input.off.is_none() || all {
+            let mut g = layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water);
+            self.water.take_basins(all, &mut g)
+        } else {
+            Vec::new()
+        };
+        msgs.extend(self.take_thread_basins());
         // (a basin's level changed: the water's tiles holding its columns, whose corners read it, drawn again)
         for m in msgs.iter().filter(|m| m.id < tp_physics::POCKET) {
             let b = (m.id + 1) as u8;

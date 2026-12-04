@@ -262,6 +262,26 @@ pub struct LoadedScene {
 #[derive(Debug, Clone, Default)]
 pub struct VolumeCache(Arc<std::sync::Mutex<FxHashMap<String, Arc<SparseVolume>>>>);
 
+impl VolumeCache {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn holds(&self, id: &str) -> bool {
+        self.0.lock().is_ok_and(|m| m.contains_key(id))
+    }
+
+    /// The volume of `id`, made by `make` the first time (outside the lock: two threads asking at once may both make it, the first kept).
+    pub(crate) fn get_or_make(&self, id: &str, make: impl FnOnce() -> SparseVolume) -> Arc<SparseVolume> {
+        let held = |c: &Self| c.0.lock().ok().and_then(|m| m.get(id).cloned());
+        if let Some(v) = held(self) {
+            return v;
+        }
+        let made = Arc::new(make());
+        match self.0.lock() {
+            Ok(mut m) => Arc::clone(m.entry(id.to_string()).or_insert(made)),
+            Err(_) => made,
+        }
+    }
+}
+
 /// Read `index.json` from an [`AssetSource`].
 pub fn list_scenes(source: &dyn AssetSource) -> Result<Vec<SceneEntry>, SceneError> {
     let text = source.read_text("index.json")?;
@@ -436,6 +456,11 @@ pub fn apply_scene_palette(
             "scene palette may contain at most 200 entries",
         ));
     }
+    apply_paints(items, palette)
+}
+
+/// Painted entries defined in `palette`, in their order (a scene's, or a model's added to a running world).
+pub fn apply_paints(items: &[ScenePaletteItem], palette: &mut Palette) -> Result<(), SceneError> {
     for item in items {
         let entry = match item {
             ScenePaletteItem::Inline(e) => e,

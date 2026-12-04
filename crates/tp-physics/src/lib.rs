@@ -15,6 +15,7 @@ pub mod floating_origin;
 pub mod flow;
 pub mod fracture;
 pub mod fracture_job;
+pub mod fracture_plan;
 pub mod granular;
 pub mod granular_flight;
 pub mod granular_relax;
@@ -31,6 +32,7 @@ pub mod ordered;
 pub mod pockets;
 pub mod rapier_world;
 pub mod shallow;
+pub mod slice;
 pub mod soft;
 pub mod static_matter;
 pub mod structure;
@@ -64,6 +66,7 @@ pub use fracture_job::{
     BrickBefore, CELL_BRICK, FractureJob, FractureWrite, MasonryUnit, WHOLE_BRICK, cell_reach, draw_hash, edge_factor,
     nearest_seed, piece_of, plan_box, seed_reach, sub_seeds,
 };
+pub use fracture_plan::{BLAST_ROUGH, FractureSettings, LUMP_CELLS, blast_plan, plan_seed, whole_plan};
 pub use granular::{
     DEPOSIT_CELLS, DebrisField, DustParticle, Grain, Granular, GranularTable,
     MAX_CLUMP, MAX_DEBRIS, MAX_DROP, MAX_GRAINS, POUR_DROP, RELAX_CHECKS, REPOSE_BASE,

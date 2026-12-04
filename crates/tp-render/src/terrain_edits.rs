@@ -15,6 +15,7 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use tp_scene::scatter::instance_cell;
 use tp_voxel::{BRICK_CELLS, NodeCellsRef, NodeContent, ThinMode, reduce_octant, uniform_material_of};
 
 use crate::tree_lod::RenderTreeLod;
@@ -54,6 +55,11 @@ impl EditStore {
             bb[a] = bb[a].min(b[a]);
             bb[a + 3] = bb[a + 3].max(b[a]);
         }
+    }
+
+    /// The edited bricks of level `k`.
+    pub fn level(&self, k: u8) -> impl Iterator<Item = &[i32; 3]> {
+        self.levels.get(k as usize).into_iter().flat_map(|m| m.keys())
     }
 
     /// Is brick `b` of level `k` within `d` bricks of the box of that level's edits?
@@ -108,6 +114,11 @@ impl EditQueue {
     pub fn is_empty(&self) -> bool {
         self.latest.is_empty()
     }
+
+    /// Is an edit waiting in the bricks from `lo` to `hi` (excluded)?
+    pub fn waits_within(&self, lo: [i32; 3], hi: [i32; 3]) -> bool {
+        self.latest.keys().any(|b| (0..3).all(|a| b[a] >= lo[a] && b[a] < hi[a]))
+    }
 }
 
 fn cells_from(content: NodeContent) -> Cells {
@@ -153,7 +164,9 @@ impl RenderTreeLod {
             while batch.len() < EDIT_BATCH {
                 let Some(b) = self.edit_queue.order.pop_front() else { break };
                 if let Some(content) = self.edit_queue.latest.remove(&b) {
-                    batch.push((b, cells_from(content)));
+                    let mut cells = cells_from(content);
+                    self.keep_stamped(b, &mut cells);
+                    batch.push((b, cells));
                 }
             }
             self.edit_stats.0 += batch.len() as u64;
@@ -166,6 +179,32 @@ impl RenderTreeLod {
         self.edit_stats.1 += spent;
         self.edit_stats.3 = self.edit_stats.3.max(spent);
         self.edit_queue.len()
+    }
+
+    /// The scattered objects still drawn with the terrain keep their matter in the air of an edited brick: the world's columns never held
+    /// them (departs from the oracle, whose edited bricks lose it: a plant beside a crater was cut flat at the brick's border, its top in
+    /// the air). Taken out since, an object leaves these cells too (`pump_unstamps`).
+    pub(crate) fn keep_stamped(&mut self, b: [i32; 3], cells: &mut Cells) {
+        let Some(rt) = self.terrain.as_mut() else { return };
+        if rt.spec.scatter.as_ref().is_none_or(|s| s.is_empty()) || !cells.contains(&0) {
+            return;
+        }
+        let o = b.map(|v| v * 16);
+        for inst in rt.job.instances_in(o.map(f64::from), o.map(|v| f64::from(v + 16))) {
+            let Ok(v) = rt.job.variant_volume(inst.rule_index, inst.seed, false) else { continue };
+            let lo = |a: usize| 0.max(inst.lo[a].floor() as i32 - 1 - o[a]);
+            let hi = |a: usize| 16.min(inst.hi[a].ceil() as i32 + 1 - o[a]);
+            for z in lo(2)..hi(2) {
+                for y in lo(1)..hi(1) {
+                    for x in lo(0)..hi(0) {
+                        let c = &mut cells[(x + 16 * y + 256 * z) as usize];
+                        if *c == 0 {
+                            *c = instance_cell(&v, &inst, o[0] + x, o[1] + y, o[2] + z);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Bricks of level 0 stored and written where resident, then each parent's octant holding them reduced again, level
@@ -228,6 +267,15 @@ impl RenderTreeLod {
             }
             k += 1;
         }
+    }
+
+    /// Edited node `(k, b)` stored with `cells`, and written where it is resident.
+    pub(crate) fn store_edited(&mut self, k: u8, b: [i32; 3], cells: Cells) {
+        let id = self.node_at(k, b);
+        if id > 0 {
+            self.write_edited(id, cells.clone());
+        }
+        self.edits.set(k, b, cells);
     }
 
     /// A copy of the cells of node `(k, b)` (`cellsOf`): edited, resident, or from the CPU generator.

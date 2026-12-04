@@ -13,8 +13,8 @@ use serde_json::Value;
 use std::sync::Arc;
 
 use tp_physics::{
-    CORE_KEY, FlyingChunk, FractureJob, FractureMask, FracturePiece, FracturePlan, MasonryUnit, core_parts, densities,
-    detached_islands, draw_hash, edge_factor, fracture_seeds, nearest_seed, piece_of, plan_box, seed_reach, sub_seeds,
+    CORE_KEY, FlyingChunk, FractureJob, FractureMask, FracturePiece, FracturePlan, FractureSettings, MasonryUnit, blast_plan, core_parts, densities,
+    detached_islands, draw_hash, edge_factor, fracture_seeds, nearest_seed, piece_of, plan_box, seed_reach, sub_seeds, whole_plan,
 };
 use tp_voxel::{Brick, BrickKey, Palette, SparseVolume};
 
@@ -531,7 +531,6 @@ fn core_parts_as_in_the_oracle() {
 }
 
 #[test]
-#[ignore = "until fracture step 7 (a flying piece's feet as `takeOff`: 26 of them, a uniform brick's face centre, the box's middle as its centre)"]
 fn feet_as_in_the_oracle() {
     let Some(g) = golden() else { return };
     let palette = Palette::new();
@@ -556,23 +555,34 @@ fn feet_as_in_the_oracle() {
     assert!(problems.is_empty(), "{} problems, the first: {}\n{}", problems.len(), problems[0], problems.join("\n"));
 }
 
+/// The plans `fractureBody` builds: a blast's, a body's broken whole, a structure's wave; their jobs are the cases `world-<name>` above.
 #[test]
-#[ignore = "until fracture step 8 (the call sites: `VoxelWorld::explode` and the structure's wave build the oracle's plans, in tp-world)"]
-fn world_plans_golden_shape() {
+fn world_plans_as_in_the_oracle() {
     let Some(g) = golden() else { return };
-    // (the plans `fractureBody` builds; their jobs are cases `world-<name>` above. Compared once the port's call sites build them:
-    // reach r × the matter's `fracture.reach`, fine = reach, spacing its pieces' mean size, most `blastPieces` 16, rough 0.3, core r ×
-    // its `core`, split 3 within half the reach; a body broken whole: reach Infinity, fine from its energy, most 48, coarse past
-    // 12 × LUMP_CELLS cells; a mask: rough 0, no core, no split)
-    let plans = g["worldPlans"].as_array().unwrap();
-    let names: Vec<&str> = plans.iter().map(|p| p["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["blast-concrete", "blast-brick", "whole-concrete", "whole-concrete-coarse", "mask-brick"]);
-    for p in plans {
-        let plan = plan_of(&p["plan"]);
-        assert!(plan.spacing > 0.0 && plan.most > 0);
-        let case = format!("world-{}", p["name"].as_str().unwrap());
-        assert!(g["cases"].as_array().unwrap().iter().any(|c| c["name"] == case.as_str()), "{case} missing");
+    let palette = Palette::new();
+    let m = matters(&g, &palette);
+    let set = FractureSettings::default();
+    let mut problems = Vec::new();
+    for p in g["worldPlans"].as_array().unwrap() {
+        let name = p["name"].as_str().unwrap();
+        let want = plan_of(&p["plan"]);
+        let id = if name.contains("brick") { "brick" } else { "concrete" };
+        let spec = palette.material(palette.material_index(id).unwrap()).unwrap().fracture.clone().unwrap();
+        let local = DVec3::new(num(&p["local"][0]), num(&p["local"][1]), num(&p["local"][2]));
+        let (tick, seed) = (p["tick"].as_u64().unwrap(), p["worldSeed"].as_u64().unwrap() as u32);
+        let got = if p["blast"].is_null() {
+            let count = volume(&g, p["volume"].as_str().unwrap(), &m).solid_count as usize;
+            whole_plan(&spec, &set, local, num(&p["energy"]), count, set.bodies, tick, seed)
+        } else {
+            let core = p["blast"]["core"].as_f64().unwrap_or(0.0);
+            blast_plan(&spec, &set, local, num(&p["blast"]["reach"]), core, want.mask.clone(), tick, seed)
+        };
+        let of = |p: &FracturePlan| format!("{:?} {} {:?} {:?} {:?}", (p.point, p.reach, p.fine, p.spacing), p.most, (p.seed, p.coarse), (p.rough, p.core), (p.split, p.split_reach));
+        if of(&got) != of(&want) {
+            problems.push(format!("{name}: {} against {}", of(&got), of(&want)));
+        }
     }
+    assert!(problems.is_empty(), "{problems:#?}");
 }
 
 #[test]

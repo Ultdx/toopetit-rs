@@ -89,6 +89,7 @@ fn flat_terrain_stream() -> TerrainStream {
         prefabs: Default::default(),
         exclusions: Vec::new(),
         carves: Vec::new(),
+        volumes: Default::default(),
     };
     let mut t = TerrainStream::new(Some(cfg), palette);
     let empty = Default::default();

@@ -165,6 +165,10 @@ pub fn run(args: &[String]) -> ExitCode {
     // left coarse; `--unbounded` as before)
     let unbounded = args.iter().any(|a| a == "--unbounded");
     renderer.options.light_debug = light_debug;
+    // (`--near-crowns=1|0`: the trees up close in branches and fronds alone, or with their voxel crowns)
+    if let Some(v) = flag_value(args, "near-crowns") {
+        renderer.options.near_crowns = v != "0";
+    }
     // (passes turned off one by one, to find which one draws a defect: --off=contact_ao,sun_map,light_grid,...)
     for name in flag_value(args, "off").unwrap_or("").split(',').filter(|n| !n.is_empty()) {
         let o = &mut renderer.options;
@@ -179,6 +183,8 @@ pub fn run(args: &[String]) -> ExitCode {
             "tufts" => o.tufts = false,
             "foliage" => o.foliage = false,
             "water" => o.water = false,
+            // (the port's far water: the sea to the horizon, the rivers bright far away and standing in their beds)
+            "far_water" => renderer.water.far = false,
             "clouds" => o.clouds = false,
             "taa" => o.post.reconstruct = false,
             other => eprintln!("unknown --off option: {other}"),
@@ -294,6 +300,13 @@ pub fn run(args: &[String]) -> ExitCode {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
             w.focus = glam::DVec3::from_array(cam.eye);
+            if renderer.water.far {
+                w.stand_rivers(&loaded);
+            }
+            // (`--water-play=n`: the water as `tp-app` plays it, n steps a world step)
+            if let Some(n) = flag_value(args, "water-play").and_then(|s| s.parse().ok()) {
+                w.play_water(&loaded, n);
+            }
             if !w.particle_water.particles.is_empty() {
                 if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&ctx) {
                     w.set_water_gpu(Some(Box::new(gpu_water)));
@@ -337,11 +350,31 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                     if actor_tool {
                         let (eye, fwd) = (glam::DVec3::from_array(cam.eye), glam::DVec3::from_array(cam.forward()));
-                        let r = w.actor_tool(eye, fwd, "panel-actor-1", &[("erika", "rest"), ("human", "idle")], cam.yaw);
+                        // (a scene that declares none of the tool's models: the first there is, as `tp-app` adds it)
+                        for &(model, _, scene) in tp_world::ACTOR_TOOL_MODELS {
+                            if w.knows_model(model) {
+                                break;
+                            }
+                            match tp_scene::models::read_scene_model(scene, model, &source) {
+                                Ok(Some(m)) => match w.add_model(&m) {
+                                    Ok(_) => {
+                                        renderer.extend_palette(&ctx, &w.palette);
+                                        println!("  model {model} added: {} palette entries", w.palette.len());
+                                        break;
+                                    }
+                                    Err(e) => println!("  model {model}: {e}"),
+                                },
+                                Ok(None) => println!("  model {model}: not there"),
+                                Err(e) => println!("  model {model}: {e}"),
+                            }
+                        }
+                        let r = w.actor_tool(eye, fwd, "panel-actor-1", cam.yaw);
                         println!("  actor tool at {actor_at:.2} s: {r:?}");
                     }
                 }
                 w.step(FIXED_DT);
+                // (the water on its own thread keeps up with a simulation run faster than the clock)
+                w.settle_water_thread();
             }
             if !w.particle_water.particles.is_empty() {
                 w.settle_particle_water();
@@ -402,7 +435,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 sim_s,
                 t_sim.elapsed().as_secs_f64() * 1000.0,
                 w.water.tiles.len(),
-                w.water.active.len(),
+                w.water_counts().0,
                 w.water.stats.amount_cells * w.water.config.cell.powi(3),
                 w.lava.tiles.len()
             );
@@ -475,6 +508,7 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut max_frame_cpu_ms = 0.0f64;
         let mut cpu_step_sum = 0.0f64;
         let mut cpu_sync_sum = 0.0f64;
+        let mut world_times: Vec<f64> = Vec::new();
         let mut cpu_enc_sum = 0.0f64;
         let mut cpu_sub_sum = 0.0f64;
         let mut total_gen_nodes = 0usize;
@@ -542,11 +576,10 @@ pub fn run(args: &[String]) -> ExitCode {
                                 let r = w.apply_command(tp_world::Command::Explode { center: h.point, radius_m: r, force: 1600.0, ignite: false, seed: k as u32 });
                                 if let tp_world::CommandOutcome::Explode(r) = r {
                                     println!(
-                                        "  blast f{f}: {:.1} ms, {} terrain cells, {} bodies, {} flying chunks, {} grains, {} objects now",
+                                        "  blast f{f}: {:.1} ms, {} terrain cells, {} objects breaking, {} grains, {} objects now",
                                         w.stats.last_blast_ms,
                                         r.terrain_cells_removed,
-                                        r.spawned_bodies,
-                                        r.spawned_flying_chunks,
+                                        r.fractured_objects,
                                         r.grains_released,
                                         w.objects.len()
                                     );
@@ -561,7 +594,7 @@ pub fn run(args: &[String]) -> ExitCode {
             if let Some(ref mut w) = world {
                 w.step(FIXED_DT);
                 sync_water(&ctx, &mut renderer, w, &mut splashes, &cam, width as f64 / height as f64, false);
-                sync_scattered(&mut renderer, w, cam.eye, &mut scattered_synced);
+                sync_scattered(&mut renderer, w, &mut scattered_synced);
                 sync_regional(&mut renderer, w);
                 let edits = w.take_terrain_edits();
                 if !edits.is_empty() {
@@ -572,6 +605,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
             let world_ms = t_world.elapsed().as_secs_f64() * 1000.0;
+            if f >= 2 {
+                world_times.push(world_ms);
+            }
             let t_frame = Instant::now();
             let frame_time = world.as_ref().map_or(clock_s as f32 + f as f32 * 0.016, |w| w.time_s as f32);
             let rendered = renderer.render_frame(&ctx, &cam, &target.view, width, height, frame_time);
@@ -799,6 +835,18 @@ pub fn run(args: &[String]) -> ExitCode {
             stats.timings = drained_timings;
         }
 
+        // (the world's step and what it hands to the renderer, each frame)
+        if world.is_some() && !world_times.is_empty() {
+            world_times.sort_by(f64::total_cmp);
+            let n = world_times.len();
+            println!(
+                "  World/frame: {:.3} ms (median {:.3}, p99 {:.3}, worst {:.3})",
+                world_times.iter().sum::<f64>() / n as f64,
+                world_times[n / 2],
+                world_times[(n * 99 / 100).min(n - 1)],
+                world_times[n - 1]
+            );
+        }
         let png_path = out_dir.join(format!("{scene_id}{suffix}.png"));
         if let Err(e) = target.save_png(&ctx, &png_path) {
             eprintln!("  FAILED to save PNG {}: {e}", png_path.display());
@@ -904,7 +952,7 @@ pub fn sync_regional(renderer: &mut VoxelRenderer, world: &mut VoxelWorld) {
 /// The world's scattered objects that changed and the pieces cut off anything, as the app draws them (`sync_world_to_renderer`): at
 /// its first change a scattered object is taken out of the terrain's tree (`TreeLod.unstamp`) and drawn as an object; its bricks made
 /// again a few milliseconds a frame. The scene's own objects are left to the renderer's copy, as before.
-pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, eye: [f64; 3], synced: &mut rustc_hash::FxHashMap<tp_physics::ObjectId, u64>) {
+pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, synced: &mut rustc_hash::FxHashMap<tp_physics::ObjectId, u64>) {
     for (oid, obj) in &world.objects {
         let Some(s) = obj.scatter else {
             // (a piece cut off: a stump left standing, a part that falls)
@@ -922,26 +970,20 @@ pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, eye: [f6
         if s.intact(obj) {
             continue;
         }
-        if !renderer.tree_lod.unstamped(&obj.name) {
-            let ((p, q), d) = (s.stamped_at, obj.volume.dims);
-            let o = tp_render::unstamp::ScatteredObject {
-                id: &obj.name,
-                rule: s.rule,
-                seed: s.seed,
-                column: s.column,
-                position: p.to_array(),
-                rotation: [q.x, q.y, q.z, q.w],
-                dims: [d.x, d.y, d.z],
-            };
-            renderer.tree_lod.unstamp(&o, Some(eye));
-        }
-        let (pos, rot) = (obj.position.to_array(), [obj.rotation.x, obj.rotation.y, obj.rotation.z, obj.rotation.w]);
-        if synced.get(&oid) != Some(&obj.revision) {
-            renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
-            synced.insert(oid, obj.revision);
-        } else if !matches!(obj.mode, tp_world::Mode::Static) {
-            renderer.sync_object_pose(&obj.name, pos, rot);
-        }
+        let ((p, q), d) = (s.stamped_at, obj.volume.dims);
+        let o = tp_render::Stamped {
+            id: obj.name.clone(),
+            rule: s.rule,
+            seed: s.seed,
+            column: s.column,
+            position: p.to_array(),
+            rotation: [q.x, q.y, q.z, q.w],
+            dims: [d.x, d.y, d.z],
+        };
+        let r = obj.rotation;
+        let moving = !matches!(obj.mode, tp_world::Mode::Static);
+        renderer.draw_scattered(&o, &obj.volume, obj.position.to_array(), [r.x, r.y, r.z, r.w], synced.get(&oid) != Some(&obj.revision), moving);
+        synced.insert(oid, obj.revision);
     }
     if renderer.tree_lod.unstamps_waiting() > 0 {
         let terrain = &world.terrain;
@@ -997,6 +1039,8 @@ pub fn sync_water(
             shore: &m.shore,
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+        let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
+        renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
     }
     // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)
     let basins = world.take_basin_draws(first);
@@ -1059,7 +1103,7 @@ pub fn sync_water(
             .collect();
         let water = &world.water;
         let level_at = |x: f64, z: f64| match &water.sea_map {
-            Some(m) if m.near(x, z) => Some(m.level),
+            Some(m) if water.sea_near(x, z) => Some(m.level),
             _ => water.surface_m_at(x, z),
         };
         falls = renderer.water.set_wakes(&ctx.queue, &bodies, &level_at, now);
@@ -1077,7 +1121,7 @@ pub fn sync_water(
         let level = |x: f64, z: f64, y: f64| {
             let mut l: Option<f64> = None;
             if let Some(m) = &water.sea_map {
-                if m.near(x, z) {
+                if water.sea_near(x, z) {
                     let s = m.level + world.sea_wave_at(x, z, world.time_s);
                     if s > y {
                         l = Some(s);

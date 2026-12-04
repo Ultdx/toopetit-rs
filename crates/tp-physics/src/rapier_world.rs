@@ -28,6 +28,8 @@ pub const CCD_CHASSIS: f64 = 0.30;
 pub const CALM_DRIFT: f64 = 0.01;
 /// Rest watchdog orientation drift threshold (`1 - |q·q0|`, ~2.8°).
 pub const CALM_TURN: f64 = 3e-4;
+/// The steps a body put to sleep is held where it was while Rapier still moves it.
+const DOZE_STEPS: u8 = 8;
 /// Rest watchdog calm window before putting a body to sleep (seconds).
 pub const CALM_TIME: f64 = 1.5;
 /// Ball joint half-turn guard opening margin (degrees from 180°).
@@ -261,6 +263,8 @@ pub struct PhysicsEngine {
     pub grabs: FxHashMap<String, GrabState>,
     /// Rest watchdog anchors per dynamic body.
     calm_anchors: FxHashMap<RigidBodyHandle, CalmAnchor>,
+    /// The bodies the rest watchdog put to sleep that Rapier may still move: where they were, the steps it took so far ([`Self::hold_dozing`]).
+    dozing: FxHashMap<RigidBodyHandle, (DVec3, Rotation, u8)>,
     /// Spherical joint half-turn guard records.
     pub half_turn_joints: Vec<HalfTurnJoint>,
     /// The groups of bodies whose velocities `velocity/v1` set with `contacts`, held off the static matter at this step (`holds`):
@@ -312,6 +316,7 @@ impl PhysicsEngine {
             characters: Vec::new(),
             grabs: FxHashMap::default(),
             calm_anchors: FxHashMap::default(),
+            dozing: FxHashMap::default(),
             half_turn_joints: Vec::new(),
             holds: Vec::new(),
             jolt_history: FxHashMap::default(),
@@ -431,6 +436,23 @@ impl PhysicsEngine {
         handles
     }
 
+    /// The boxes of `object` on a body made again from `shapes`, its mass with them: its motion kept (its velocity is its centre of mass's,
+    /// which moved), its joints and what holds it too.
+    pub fn replace_voxel_shapes(&mut self, body: RigidBodyHandle, object: ObjectId, shapes: &[Shape], felled: bool) {
+        let Some(rb) = self.bodies.get(body) else { return };
+        let (was, v, w) = (rb.center_of_mass(), rb.linvel(), rb.angvel());
+        let old: Vec<ColliderHandle> = rb.colliders().iter().copied().filter(|c| self.collider_objects.get(c) == Some(&object)).collect();
+        for c in old {
+            self.collider_objects.remove(&c);
+            self.colliders.remove(c, &mut self.islands, &mut self.bodies, &mut self.soft_bodies, true);
+        }
+        self.attach_voxel_shapes(body, object, shapes, DVec3::ZERO, DQuat::IDENTITY, felled, true);
+        if let Some(rb) = self.bodies.get_mut(body) {
+            rb.recompute_mass_properties_from_colliders(&self.colliders);
+            rb.set_linvel(v + w.cross(rb.center_of_mass() - was), true);
+        }
+    }
+
     /// Remove a rigid body and all its attached colliders/joints cleanly.
     pub fn remove_body(&mut self, handle: RigidBodyHandle) {
         if let Some(rb) = self.bodies.get(handle) {
@@ -439,6 +461,7 @@ impl PhysicsEngine {
             }
         }
         self.calm_anchors.remove(&handle);
+        self.dozing.remove(&handle);
         self.jolt_history.remove(&handle);
         self.bodies.remove(
             handle,
@@ -851,6 +874,10 @@ impl PhysicsEngine {
         // 3. Spherical joint half-turn guard.
         self.guard_half_turns(dt);
 
+        // (woken since: they move with their contacts)
+        let bodies = &self.bodies;
+        self.dozing.retain(|h, _| bodies.get(*h).is_some_and(|rb| rb.is_sleeping()));
+
         // 4. In-process Rapier step (`simd8` + `parallel` on native).
         let t_rapier = Instant::now();
         {
@@ -927,6 +954,7 @@ impl PhysicsEngine {
         }
 
         // 6. Rest watchdog (`CALM_DRIFT`, `CALM_TURN`, `CALM_TIME`).
+        self.hold_dozing();
         self.run_rest_watchdog(dt);
 
         // Update census counters.
@@ -980,6 +1008,40 @@ impl PhysicsEngine {
                 if self.bodies.get(other).is_some_and(|rb| rb.is_dynamic()) && seen.insert(other) {
                     stack.push(other);
                 }
+            }
+        }
+    }
+
+    /// The bodies put to sleep by the watchdog that Rapier went on moving, back where they were. Rapier keeps an island awake while it has lost a
+    /// contact it has not looked at (`constraint_remove_count`), even with all its bodies asleep, and moves them by their weight without their
+    /// contacts: a vase sliced on the lab's table, and once all was still the table fell through the floor with all it bore. They sleep again, Rapier
+    /// looking at their island meanwhile; they wake when something in it moves, or after `DOZE_STEPS`.
+    fn hold_dozing(&mut self) {
+        if self.dozing.is_empty() {
+            return;
+        }
+        let dozing = std::mem::take(&mut self.dozing);
+        let active: FxHashSet<RigidBodyHandle> = self.islands.active_bodies().collect();
+        let mut restless: FxHashSet<u32> = FxHashSet::default();
+        for &x in &active {
+            if self.bodies.get(x).is_some_and(|rb| rb.is_dynamic() && rb.is_enabled() && !rb.is_sleeping()) {
+                restless.extend(self.islands.persistent_island_of(&self.bodies, x));
+            }
+        }
+        for (h, (pos, rot, steps)) in dozing {
+            if !active.contains(&h) {
+                continue;
+            }
+            let stirred = self.islands.persistent_island_of(&self.bodies, h).is_some_and(|id| restless.contains(&id));
+            let at = self.origin.world_to_rapier(pos);
+            let Some(rb) = self.bodies.get_mut(h) else { continue };
+            rb.set_position(Pose::from_parts(at, rot), false);
+            rb.sleep();
+            if stirred || steps >= DOZE_STEPS {
+                rb.wake_up(true);
+                self.calm_anchors.remove(&h);
+            } else {
+                self.dozing.insert(h, (pos, rot, steps + 1));
             }
         }
     }
@@ -1075,6 +1137,7 @@ impl PhysicsEngine {
                     if ready_set.contains(&x) {
                         if let Some(rb) = self.bodies.get_mut(x) {
                             rb.sleep();
+                            self.dozing.insert(x, (self.origin.rapier_to_world(rb.translation()), *rb.rotation(), 0));
                         }
                     }
                 }

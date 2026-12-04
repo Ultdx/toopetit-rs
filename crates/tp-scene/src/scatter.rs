@@ -749,6 +749,12 @@ pub struct TerrainChunkJob {
     pub snow_was: f64,
     pub inside: bool,
     pub unstamped: FxHashSet<String>,
+    /// The scene's volumes, where a variant's is found when the renderer or the world made it first (each keeps its own cache: read once a
+    /// variant). An empty one: this job's alone.
+    pub volumes: crate::loader::VolumeCache,
+    /// By rule: is its crown drawn in fronds near the eye? Its nodes of 1 and 2 cm then hold its wood alone (`set_bare`), in place of its
+    /// `fine` design if it has one; a departure from the oracle, which mixes its fronds with its crowns. None by default.
+    bare: Vec<bool>,
 
     probe: Option<TerrainGenerator>,
     reliefs: FxHashMap<(u32, i32, i32, bool), TerrainGenerator>,
@@ -772,7 +778,17 @@ pub struct TerrainChunkJob {
     /// The variants being built on a thread of their own (`warm_variants_detached`): their keys, and the reply.
     #[cfg(not(target_arch = "wasm32"))]
     variant_job: Option<Arc<std::sync::Mutex<Option<Vec<((usize, i32), VariantCacheEntry)>>>>>,
+    /// Held by the threads making volumes (`volumes_ready`) until they are done.
+    #[cfg(not(target_arch = "wasm32"))]
+    volume_job: Option<Arc<()>>,
+    /// The anchors being made on a thread of their own (`warm_anchors_detached`), and the reply.
+    #[cfg(not(target_arch = "wasm32"))]
+    anchor_job: Option<Arc<std::sync::Mutex<Option<Vec<AnchorsOf>>>>>,
 }
+
+/// A variant `(rule_index, seed)` and its crown's anchors (`None`: it has none).
+#[cfg(not(target_arch = "wasm32"))]
+type AnchorsOf = ((usize, i32), Option<Vec<f32>>);
 
 impl TerrainChunkJob {
     pub fn new(
@@ -803,6 +819,8 @@ impl TerrainChunkJob {
             snow_was: 0.0,
             inside: false,
             unstamped: FxHashSet::default(),
+            volumes: crate::loader::VolumeCache::default(),
+            bare: Vec::new(),
             probe: None,
             reliefs: FxHashMap::default(),
             column_reliefs: FxHashMap::default(),
@@ -821,6 +839,10 @@ impl TerrainChunkJob {
             variant_inputs: None,
             #[cfg(not(target_arch = "wasm32"))]
             variant_job: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            volume_job: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            anchor_job: None,
         }
     }
 
@@ -1830,6 +1852,31 @@ impl TerrainChunkJob {
         }
     }
 
+    /// The rules whose crowns are drawn in fronds near the eye (`bare`), before any node is made. Returns their crowns' entries by rule.
+    pub fn set_bare(&mut self, bare: Vec<bool>) -> Vec<Option<u8>> {
+        self.bare = bare;
+        self.variant_inputs = None;
+        let rules = self.spec.scatter.clone().unwrap_or_default();
+        let crowns: Vec<Option<u8>> = rules
+            .iter()
+            .enumerate()
+            .map(|(r, rule)| {
+                let near = self.bare.get(r).copied().unwrap_or(false);
+                near.then(|| self.build_rule_generator(rule, self.seed, false).ok().and_then(|(g, _)| g.crown())).flatten()
+            })
+            .collect();
+        // (a rule without a crown of its own keeps its design)
+        for (b, c) in self.bare.iter_mut().zip(&crowns) {
+            *b &= c.is_some();
+        }
+        crowns
+    }
+
+    /// Has the rule a design of its own for the nodes of 1 and 2 cm?
+    fn has_near_design(&self, rule_index: usize) -> bool {
+        self.bare.get(rule_index).copied().unwrap_or(false) || self.spec.scatter.as_ref().is_some_and(|r| r[rule_index].fine.is_some())
+    }
+
     /// What the variants' builds read, copied once (the spec, prefabs and palette do not change after the job is made; its
     /// exclusions, carves and craters, which do, are not read by them).
     fn variant_inputs(&mut self) -> Arc<VariantInputs> {
@@ -1843,6 +1890,8 @@ impl TerrainChunkJob {
             cov_mask: cover_entries(&self.palette),
             cover_from: self.cover_from(),
             thin_max: self.spec.scatter_thin.unwrap_or(SCATTER_THIN),
+            volumes: self.volumes.clone(),
+            bare: self.bare.clone(),
         });
         self.variant_inputs = Some(Arc::clone(&v));
         v
@@ -1866,7 +1915,7 @@ impl TerrainChunkJob {
             if !base_ready && seen_base.insert((rule_index, seed)) {
                 base.push((rule_index, seed));
             }
-            if want_fine && rules[rule_index].fine.is_some() {
+            if want_fine && self.has_near_design(rule_index) {
                 let fine_ready = self.variants.get(&(n_rules + rule_index, seed)).is_some_and(|e| e.volume.is_some());
                 if !fine_ready && seen_fine.insert((rule_index, seed)) {
                     fine.push((rule_index, seed));
@@ -1928,6 +1977,44 @@ impl TerrainChunkJob {
         }
     }
 
+    /// Are the volumes of variants `keys` made, by this job or by another of the scene's? The missing ones are made on threads of their
+    /// own, false until they are (a tree's takes 100 to 800 ms, in the step that met it first). On `wasm32`, always true: made when read.
+    pub fn volumes_ready(&mut self, keys: &[(usize, i32)]) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = keys;
+            true
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            /// Volumes made at once, at most.
+            const AT_ONCE: usize = 3;
+            let held = |k: &(usize, i32)| self.variants.get(k).is_some_and(|e| e.volume.is_some()) || self.volumes.holds(&variant_name(k.0, k.1));
+            let missing: rustc_hash::FxHashSet<(usize, i32)> = keys.iter().filter(|k| !held(k)).copied().collect();
+            if missing.is_empty() {
+                return true;
+            }
+            if self.volume_job.as_ref().is_some_and(|j| Arc::strong_count(j) > 1) {
+                return false;
+            }
+            let inputs = self.variant_inputs();
+            let busy = Arc::new(());
+            for (r, seed) in missing.into_iter().take(AT_ONCE) {
+                let (inputs, held) = (Arc::clone(&inputs), Arc::clone(&busy));
+                std::thread::spawn(move || {
+                    let _held = held;
+                    let Some(rule) = inputs.spec.scatter.as_deref().and_then(|s| s.get(r)) else { return };
+                    if let Ok((made, dims)) = build_rule_generator_static(rule, seed, false, &inputs.palette, &inputs.prefabs) {
+                        let make = || SparseVolume::from_generator(IVec3::from_array(dims), &made, None);
+                        inputs.volumes.get_or_make(&variant_name(r, seed), make);
+                    }
+                });
+            }
+            self.volume_job = Some(busy);
+            false
+        }
+    }
+
     /// Build or fetch a variant's `1 cm` sparse volume.
     pub fn variant_volume(
         &mut self,
@@ -1940,24 +2027,27 @@ impl TerrainChunkJob {
             .scatter
             .as_ref()
             .ok_or_else(|| SceneError::validation("terrain has no scatter rules"))?;
-        let design_idx = if fine && rules[rule_index].fine.is_some() {
-            rules.len() + rule_index
-        } else {
-            rule_index
-        };
+        let near = fine && self.has_near_design(rule_index);
+        let design_idx = if near { rules.len() + rule_index } else { rule_index };
         let key = (design_idx, seed);
         if let Some(entry) = self.variants.get(&key) {
             if let Some(ref v) = entry.volume {
                 return Ok(Arc::clone(v));
             }
         }
+        if near && self.bare.get(rule_index) == Some(&true) {
+            let n_rules = rules.len();
+            let inputs = self.variant_inputs();
+            let (_, entry) = build_variant_fine(&inputs, n_rules, rule_index, seed).ok_or_else(|| SceneError::validation("a tree's near design failed"))?;
+            let vol = entry.volume.clone().unwrap();
+            self.variants.insert(key, entry);
+            return Ok(vol);
+        }
         let rule = rules[rule_index].clone();
         let (gen_obj, dims) = self.build_rule_generator(&rule, seed, fine)?;
-        let vol = Arc::new(SparseVolume::from_generator(
-            IVec3::from_array(dims),
-            &gen_obj,
-            None,
-        ));
+        let vol = self
+            .volumes
+            .get_or_make(&variant_name(design_idx, seed), || SparseVolume::from_generator(IVec3::from_array(dims), &gen_obj, None));
         let entry = self.variants.entry(key).or_insert_with(|| VariantCacheEntry {
             dims,
             volume: None,
@@ -1975,13 +2065,131 @@ impl TerrainChunkJob {
         if let Some(a) = self.anchors.get(&key) {
             return a.clone();
         }
-        let rule = self.spec.scatter.as_ref()?.get(rule_index)?.clone();
-        let res = self
-            .build_rule_generator(&rule, seed, false)
-            .ok()
-            .and_then(|(g, _)| g.anchors().map(|s| s.to_vec()));
+        let inputs = self.variant_inputs();
+        let res = build_variant_anchors(&inputs, rule_index, seed);
         self.anchors.insert(key, res.clone());
         res
+    }
+
+    /// The anchors of variant `(rule_index, seed)` if they are made: `None` not yet, `Some(None)` the variant has none.
+    pub fn anchors_held(&self, rule_index: usize, seed: i32) -> Option<Option<&[f32]>> {
+        self.anchors.get(&(rule_index, seed)).map(|a| a.as_deref())
+    }
+
+    /// The anchors of `keys` made on a thread of their own (a variant's generator built without its voxels, a few ms each: the
+    /// frame that first met a tree waited for them). True once all are held, false while they are made, the caller asking again at
+    /// a later frame. On `wasm32`, one variant a call, here.
+    pub fn warm_anchors_detached(&mut self, keys: &[(usize, i32)]) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            if let Some(&(r, s)) = keys.iter().find(|k| !self.anchors.contains_key(k)) {
+                self.variant_anchors(r, s);
+            }
+            keys.iter().all(|k| self.anchors.contains_key(k))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(slot) = &self.anchor_job {
+                let reply = slot.lock().map(|mut r| r.take()).unwrap_or_else(|mut e| e.get_mut().take());
+                match reply {
+                    Some(made) => {
+                        self.anchors.extend(made);
+                        self.anchor_job = None;
+                    }
+                    // (its thread gone without a reply)
+                    None if Arc::strong_count(slot) == 1 => self.anchor_job = None,
+                    None => {}
+                }
+            }
+            let mut missing: Vec<(usize, i32)> = keys.iter().copied().filter(|k| !self.anchors.contains_key(k)).collect();
+            if missing.is_empty() {
+                return true;
+            }
+            // (one thread at a time: these after it)
+            if self.anchor_job.is_some() {
+                return false;
+            }
+            missing.sort_unstable();
+            missing.dedup();
+            let inputs = self.variant_inputs();
+            let slot = Arc::new(std::sync::Mutex::new(None));
+            let reply = Arc::clone(&slot);
+            std::thread::spawn(move || {
+                let made: Vec<AnchorsOf> = missing.into_iter().map(|(r, s)| ((r, s), build_variant_anchors(&inputs, r, s))).collect();
+                if let Ok(mut r) = reply.lock() {
+                    *r = Some(made);
+                }
+            });
+            self.anchor_job = Some(slot);
+            false
+        }
+    }
+
+    /// The scattered instances of the rules `want` whose foot is within `far` voxels of `(x, z)` (terrain voxels, horizontally), read
+    /// from the regions already held (`GpuNodePool.table`: the tree's nodes there held them first). A region not held yet is placed
+    /// here, `place` of them at most, the rules too small for `want` left out; returns how many are still missing.
+    /// The exact test of `instances_in` (an occupied brick in the box) is not made: it builds the variants' volumes.
+    pub fn instances_held(&mut self, x: f64, z: f64, far: f64, want: &[bool], place: usize, mut f: impl FnMut(&RegionInstance)) -> usize {
+        let dims = self.rule_max_dims();
+        let Some(least) = dims.iter().zip(want).filter(|&(_, &w)| w).map(|(&d, _)| d).min() else {
+            return 0;
+        };
+        // (the regions held for the coarse levels leave out the rules under half a cell: `instances_for_batch`)
+        let coarse: Vec<i32> = (4..=STAMP_MOST).map(|k| (1i32 << k) / 2).filter(|&d| d <= least).collect();
+        let span = (CHUNK_SIZE * 16) as f64;
+        let at = |v: f64| (v / span).floor() as i32;
+        let (mut placed, mut missing) = (0, 0);
+        for rx in at(x - far)..=at(x + far) {
+            for rz in at(z - far)..=at(z + far) {
+                let mut key = coarse.iter().copied().find(|&d| self.lod_regions.contains_key(&(rx, rz, d)));
+                if key.is_none() && !self.regions.contains_key(&(rx, rz)) {
+                    if placed == place {
+                        missing += 1;
+                        continue;
+                    }
+                    placed += 1;
+                    match coarse.last() {
+                        Some(&d) => {
+                            let mask: Vec<bool> = dims.iter().map(|&m| m >= d).collect();
+                            let built = self.place_region(rx, rz, Some(&mask));
+                            self.lod_regions.insert((rx, rz, d), CachedRegion::from_items(built));
+                            key = Some(d);
+                        }
+                        None => {
+                            let built = self.place_region(rx, rz, None);
+                            self.regions.insert((rx, rz), CachedRegion::from_items(built));
+                        }
+                    }
+                }
+                let held = self.regions.get(&(rx, rz)).or_else(|| self.lod_regions.get(&(rx, rz, key?)));
+                for s in held.iter().flat_map(|r| &r.items) {
+                    if want.get(s.rule_index).copied().unwrap_or(false)
+                        && hypot2(s.p[0] - x, s.p[2] - z) <= far
+                        && !self.unstamped.contains(&s.id)
+                    {
+                        f(s);
+                    }
+                }
+            }
+        }
+        missing
+    }
+
+    /// How far a scattered instance's matter reaches from its foot, at most (`instanceReach`, voxels).
+    pub fn instance_reach(&mut self) -> f64 {
+        if let Some(r) = self.scatter_reach {
+            return r;
+        }
+        let mut reach = 0.0f64;
+        if let Some(ref rules) = self.spec.scatter {
+            for rule in rules {
+                if let Ok(d) = self.rule_dims(rule, self.seed) {
+                    reach = reach.max(hypot2(d[0] as f64, d[2] as f64));
+                }
+            }
+        }
+        self.scatter_reach = Some(reach);
+        reach
     }
 
     /// Build or fetch a variant's occupied-brick boolean grid as a zero-copy shared `Arc`.
@@ -2495,6 +2703,35 @@ impl TerrainChunkJob {
             }
         }
         false
+    }
+
+    /// Where a ray (terrain voxels, `dir` unit) meets the matter of instance `inst` within `end` voxels of `from`.
+    pub fn instance_ray(&mut self, inst: &RegionInstance, from: [f64; 3], dir: [f64; 3], end: f64) -> Option<f64> {
+        let (mut t0, mut t1) = (0.0f64, end);
+        for a in 0..3 {
+            if dir[a].abs() < 1e-12 {
+                if from[a] < inst.lo[a] || from[a] > inst.hi[a] {
+                    return None;
+                }
+                continue;
+            }
+            let (u, v) = ((inst.lo[a] - from[a]) / dir[a], (inst.hi[a] - from[a]) / dir[a]);
+            t0 = t0.max(u.min(v));
+            t1 = t1.min(u.max(v));
+        }
+        if t0 > t1 {
+            return None;
+        }
+        let volume = self.variant_volume(inst.rule_index, inst.seed, false).ok()?;
+        let mut t = t0;
+        while t <= t1 {
+            let [x, y, z] = [0, 1, 2].map(|a| (from[a] + dir[a] * t).floor() as i32);
+            if instance_cell(&volume, inst, x, y, z) != 0 {
+                return Some(t);
+            }
+            t += 0.5;
+        }
+        None
     }
 
     /// The instance record of a scattered object stamped at `position`, `rotation` (world metres) with dimensions `dims`
@@ -3364,18 +3601,7 @@ impl TerrainChunkJob {
     }
 
     pub fn instances_in(&mut self, lo: [f64; 3], hi: [f64; 3]) -> Vec<RegionInstance> {
-        if self.scatter_reach.is_none() {
-            let mut reach = 0.0f64;
-            if let Some(ref rules) = self.spec.scatter {
-                for rule in rules {
-                    if let Ok(d) = self.rule_dims(rule, self.seed) {
-                        reach = reach.max(hypot2(d[0] as f64, d[2] as f64));
-                    }
-                }
-            }
-            self.scatter_reach = Some(reach);
-        }
-        let reach = self.scatter_reach.unwrap();
+        let reach = self.instance_reach();
         let span = (CHUNK_SIZE * 16) as f64;
         let rz0 = ((lo[2] - reach) / span).floor() as i32;
         let rz1 = ((hi[2] + reach) / span).floor() as i32;
@@ -4029,6 +4255,13 @@ pub struct VariantInputs {
     cov_mask: [u8; 256],
     cover_from: u32,
     thin_max: u32,
+    volumes: crate::loader::VolumeCache,
+    bare: Vec<bool>,
+}
+
+/// A variant's name among the scene's volumes (`design`: its rule, its fine design's past the rules').
+fn variant_name(design: usize, seed: i32) -> String {
+    format!("scatter:{design}:{seed}")
 }
 
 fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> Option<((usize, i32), VariantCacheEntry)> {
@@ -4037,11 +4270,9 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
     let rules = spec.scatter.as_deref()?;
         let rule = rules.get(rule_index)?;
         let (gen_obj, dims) = build_rule_generator_static(rule, seed, false, palette, prefabs).ok()?;
-        let vol = Arc::new(SparseVolume::from_generator(
-            IVec3::from_array(dims),
-            &gen_obj,
-            None,
-        ));
+        let vol = inputs
+            .volumes
+            .get_or_make(&variant_name(rule_index, seed), || SparseVolume::from_generator(IVec3::from_array(dims), &gen_obj, None));
         let grid = build_variant_grid(&vol);
         let mut levels = FxHashMap::default();
         let mut finer = build_level1_cells(&vol);
@@ -4090,16 +4321,48 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
         ))
     }
 
+/// Volume `v` without its cells of entry `m`.
+fn without_matter(v: &SparseVolume, m: u8) -> SparseVolume {
+    let mut out = SparseVolume::new(v.dims);
+    for (&key, b) in &v.bricks {
+        let mut cells = b.cells.clone();
+        let mut left = false;
+        for c in cells.iter_mut() {
+            if *c == m {
+                *c = 0;
+            }
+            left |= *c != 0;
+        }
+        if left {
+            out.replace_brick_cells(key, cells, None);
+        }
+    }
+    for (&key, &u) in &v.uniform {
+        if u != 0 && u != m {
+            out.replace_brick_uniform(key, u);
+        }
+    }
+    out
+}
+
+/// A variant's crown anchors, from its generator alone (never its voxels).
+fn build_variant_anchors(inputs: &VariantInputs, rule_index: usize, seed: i32) -> Option<Vec<f32>> {
+    let rule = inputs.spec.scatter.as_deref()?.get(rule_index)?;
+    let (generator, _) = build_rule_generator_static(rule, seed, false, &inputs.palette, &inputs.prefabs).ok()?;
+    generator.anchors().map(|a| a.to_vec())
+}
+
 fn build_variant_fine(inputs: &VariantInputs, n_rules: usize, rule_index: usize, seed: i32) -> Option<((usize, i32), VariantCacheEntry)> {
     let (prefabs, palette) = (&inputs.prefabs, &inputs.palette);
     let rules = inputs.spec.scatter.as_deref()?;
         let rule = rules.get(rule_index)?;
-        let (gen_obj, dims) = build_rule_generator_static(rule, seed, true, palette, prefabs).ok()?;
-        let vol = Arc::new(SparseVolume::from_generator(
-            IVec3::from_array(dims),
-            &gen_obj,
-            None,
-        ));
+        let bare = inputs.bare.get(rule_index).copied().unwrap_or(false);
+        let (gen_obj, dims) = build_rule_generator_static(rule, seed, !bare, palette, prefabs).ok()?;
+        let make = || SparseVolume::from_generator(IVec3::from_array(dims), &gen_obj, None);
+        let vol = match gen_obj.crown().filter(|_| bare) {
+            Some(crown) => Arc::new(without_matter(&inputs.volumes.get_or_make(&variant_name(rule_index, seed), make), crown)),
+            None => inputs.volumes.get_or_make(&variant_name(n_rules + rule_index, seed), make),
+        };
         Some((
             (n_rules + rule_index, seed),
             VariantCacheEntry {

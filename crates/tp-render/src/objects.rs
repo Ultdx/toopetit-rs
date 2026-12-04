@@ -6,7 +6,10 @@
 //! `Rgba32Float` object metadata texture, and computes per-`8×8`-tile nearest object distances for
 //! `view_tile_compute.wgsl`.
 
-use std::sync::Arc;
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tp_math::{DQuat, DVec3, IVec3};
@@ -84,6 +87,12 @@ pub struct ObjectTreeEntry {
     pub occupied_lo: [f32; 3],
     pub occupied_hi: [f32; 3],
     last_eye: Option<[f64; 3]>,
+    /// Its edits so far (`edit_bricks`).
+    pub revision: u64,
+    /// The entry of its crown, drawn in fronds near the eye: none of it in its bricks of 1 and 2 cm (`RenderOptions::near_crowns`).
+    crown: Option<u8>,
+    /// Not drawn yet: a scattered object whose own tree is not whole for the eye, the terrain's tree still showing it.
+    pub(crate) hidden: bool,
     /// A regional object's (`regional_trees.rs`): its nodes sampled where wanted, no pyramid built up front.
     pub regional: Option<Box<RegionalEntry>>,
 }
@@ -164,6 +173,9 @@ impl ObjectTreeEntry {
             occupied_lo: [0.0; 3],
             occupied_hi: [dims[0] as f32 * 0.01, dims[1] as f32 * 0.01, dims[2] as f32 * 0.01],
             last_eye: None,
+            revision: 0,
+            crown: None,
+            hidden: false,
             regional: Some(regional),
         })
     }
@@ -357,6 +369,9 @@ impl ObjectTreeEntry {
             occupied_lo,
             occupied_hi,
             last_eye: None,
+            revision: 0,
+            crown: None,
+            hidden: false,
             regional: None,
         })
     }
@@ -418,20 +433,38 @@ impl ObjectTreeEntry {
         if self.smooth_mode < 0 {
             return None;
         }
-        if k == 0 {
-            if let Some(cached) = self.level0_normals.get(&key) {
-                return cached.clone();
-            }
-        } else if let Some(cached) = self.levels[(k - 1) as usize].normals.get(&key) {
+        if let Some(cached) = self.normals_kept(k).get(&key) {
             return cached.clone();
         }
+        let made = self.brick_normals_of(k, key, palette)?;
+        self.normals_kept(k).insert(key, made.clone());
+        made
+    }
 
-        let cells = if k == 0 {
-            self.volume.bricks.get(&key)?.cells.clone()
-        } else {
-            self.levels[(k - 1) as usize].bricks.get(&key)?.clone()
-        };
+    /// The normals kept of level `k`'s bricks (`None`: a brick without any).
+    fn normals_kept(&mut self, k: u8) -> &mut FxHashMap<BrickKey, Option<Box<[u8; NORMAL_BYTES]>>> {
+        if k == 0 { &mut self.level0_normals } else { &mut self.levels[(k - 1) as usize].normals }
+    }
 
+    /// Every brick's normals from level `finest` up, on all threads (a tree's: 5,000 bricks, half a second on one).
+    fn make_normals(&mut self, finest: u8, palette: &Palette) {
+        use rayon::prelude::*;
+        if self.smooth_mode < 0 || self.regional.is_some() {
+            return;
+        }
+        for k in finest..=self.r_level {
+            let keys: Vec<BrickKey> =
+                if k == 0 { self.volume.bricks.keys().copied().collect() } else { self.levels[(k - 1) as usize].bricks.keys().copied().collect() };
+            let made: Vec<_> = keys.into_par_iter().filter_map(|key| Some((key, self.brick_normals_of(k, key, palette)?))).collect();
+            self.normals_kept(k).extend(made);
+        }
+    }
+
+    /// The normals of brick `(k, key)` from its cells and those around it (`Some(None)`: no smooth matter), `None` when it has no cells.
+    #[allow(clippy::type_complexity)]
+    fn brick_normals_of(&self, k: u8, key: BrickKey, palette: &Palette) -> Option<Option<Box<[u8; NORMAL_BYTES]>>> {
+        let cells = self.cells_shown(k, key)?;
+        let cells = &*cells;
         let smooth_all = self.smooth_mode > 0;
         let has_smooth = if smooth_all {
             cells.iter().any(|&m| m != 0)
@@ -441,12 +474,7 @@ impl ObjectTreeEntry {
                 .any(|&m| m != 0 && palette.material(m).is_some_and(|mat| mat.smooth == Some(true)))
         };
         if !has_smooth {
-            if k == 0 {
-                self.level0_normals.insert(key, None);
-            } else {
-                self.levels[(k - 1) as usize].normals.insert(key, None);
-            }
-            return None;
+            return Some(None);
         }
 
         let [bx, by, bz] = key.coords();
@@ -460,11 +488,11 @@ impl ObjectTreeEntry {
             })
         };
         let nrm = Box::new(brick_normals(
-            &cells,
+            cells,
             |dx, dy, dz| {
                 let (x, y, z) = (ox + dx, oy + dy, oz + dz);
                 if (0..16).contains(&dx) && (0..16).contains(&dy) && (0..16).contains(&dz) || !unknown(x, y, z) {
-                    return self.cell_at(k, x, y, z) != 0;
+                    return self.shown(k, self.cell_at(k, x, y, z)) != 0;
                 }
                 cells[(dx.clamp(0, 15) + 16 * dy.clamp(0, 15) + 256 * dz.clamp(0, 15)) as usize] != 0
             },
@@ -473,12 +501,23 @@ impl ObjectTreeEntry {
             None,
             None,
         ));
-        if k == 0 {
-            self.level0_normals.insert(key, Some(nrm.clone()));
-        } else {
-            self.levels[(k - 1) as usize].normals.insert(key, Some(nrm.clone()));
+        Some(Some(nrm))
+    }
+
+    /// Entry `m` as level `k` draws it: a crown drawn in fronds is in none of the bricks of 1 and 2 cm.
+    fn shown(&self, k: u8, m: u8) -> u8 {
+        if k <= 1 && self.crown == Some(m) { 0 } else { m }
+    }
+
+    /// The cells of brick `(k, key)` as they are drawn.
+    fn cells_shown(&self, k: u8, key: BrickKey) -> Option<Cow<'_, Box<[u8; BRICK_CELLS]>>> {
+        let cells = if k == 0 { &self.volume.bricks.get(&key)?.cells } else { self.levels[(k - 1) as usize].bricks.get(&key)? };
+        if k > 1 || self.crown.is_none() {
+            return Some(Cow::Borrowed(cells));
         }
-        Some(nrm)
+        let mut out = cells.clone();
+        out.iter_mut().for_each(|m| *m = self.shown(k, *m));
+        Some(Cow::Owned(out))
     }
 
     fn assign_node(&mut self, store: &mut BrickTree, id: usize, k: u8, key: BrickKey, palette: &Palette) {
@@ -497,17 +536,16 @@ impl ObjectTreeEntry {
                 }
             }
         }
-        let kind = self.content_kind(k, key).unwrap_or(0);
+        let mut kind = self.content_kind(k, key).unwrap_or(0);
+        if kind > 0 {
+            kind = self.shown(k, kind as u8) as i32;
+        }
         store.kind[id] = kind;
         if kind >= 0 {
             store.bricks.remove(&id);
             store.normals.remove(&id);
         } else {
-            let cells = if k == 0 {
-                self.volume.bricks[&key].cells.clone()
-            } else {
-                self.levels[(k - 1) as usize].bricks[&key].clone()
-            };
+            let cells = self.cells_shown(k, key).expect("a detailed brick has cells").into_owned();
             store.bricks.insert(id, cells);
             if let Some(nrm) = self.compute_brick_normals(k, key, palette) {
                 store.normals.insert(id, nrm);
@@ -520,6 +558,7 @@ impl ObjectTreeEntry {
     }
 
     /// Select LOD nodes around `eye_local` (in object voxels) and populate/prune children in `store`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn select(
         &mut self,
@@ -530,6 +569,23 @@ impl ObjectTreeEntry {
         palette: &Palette,
         pool: Option<&SamplerPool>,
     ) {
+        self.select_until(store, eye_local, detail, reach_voxels, palette, pool, None, &mut usize::MAX.clone());
+    }
+
+    /// Select LOD nodes around `eye_local` (in object voxels) and populate/prune children in `store`; children are added
+    /// until `until`, the rest at a later call. Returns whether the tree is whole for this eye.
+    #[allow(clippy::too_many_arguments)]
+    fn select_until(
+        &mut self,
+        store: &mut BrickTree,
+        eye_local: [f64; 3],
+        detail: f64,
+        reach_voxels: f64,
+        palette: &Palette,
+        pool: Option<&SamplerPool>,
+        until: Option<Instant>,
+        bricks: &mut usize,
+    ) -> bool {
         let d_box = box_distance(eye_local, [0.0; 3], [self.dims[0] as f64, self.dims[1] as f64, self.dims[2] as f64]);
         // (a regional object whose children were waited for, or came: a pass again whatever the eye did)
         let short = self.regional.as_deref_mut().is_some_and(|r| std::mem::take(&mut r.short));
@@ -539,15 +595,17 @@ impl ObjectTreeEntry {
                 + (eye_local[2] - prev[2]).powi(2))
             .sqrt();
             if moved <= (0.1 * d_box).max(16.0) {
-                return;
+                return true;
             }
         }
         self.last_eye = Some(eye_local);
         self.regional_evict(eye_local, detail, reach_voxels);
 
         let merge = 0.6;
-        let mut stack: Vec<(usize, u8, u32, u32, u32)> = vec![(self.root, self.r_level, 0, 0, 0)];
-        while let Some((id, k, bx, by, bz)) = stack.pop() {
+        // (the coarse nodes first: past the frame's time, the rest of it stays coarser until the next frame)
+        let mut whole = true;
+        let mut queue: VecDeque<(usize, u8, u32, u32, u32)> = VecDeque::from([(self.root, self.r_level, 0, 0, 0)]);
+        while let Some((id, k, bx, by, bz)) = queue.pop_front() {
             if k == 0 {
                 continue;
             }
@@ -573,6 +631,11 @@ impl ObjectTreeEntry {
                 if !want {
                     continue;
                 }
+                if !whole || *bricks < 8 || until.is_some_and(|t| Instant::now() >= t) {
+                    whole = false;
+                    self.last_eye = None;
+                    continue;
+                }
                 // (a regional object's children sampled by the samplers: the node waits for them, `ObjectTrees.ask`)
                 if self.regional.is_some() {
                     if !self.regional_children(k, bx, by, bz, d, pool) {
@@ -594,14 +657,31 @@ impl ObjectTreeEntry {
                     store.open[c] = 0;
                     let ck = BrickKey::new(2 * bx + ox, 2 * by + oy, 2 * bz + oz);
                     self.assign_node(store, c, k - 1, ck, palette);
+                    *bricks -= (store.kind[c] < 0) as usize;
                     store.landed.insert(c);
                 }
             }
             let first = store.child[id] as usize;
             for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
-                stack.push((first + o, k - 1, 2 * bx + ox, 2 * by + oy, 2 * bz + oz));
+                queue.push_back((first + o, k - 1, 2 * bx + ox, 2 * by + oy, 2 * bz + oz));
             }
         }
+        whole
+    }
+
+    /// Are all its nodes' bricks in the atlas (`staged`)?
+    fn staged(&self, store: &BrickTree) -> bool {
+        let mut stack = vec![self.root];
+        while let Some(id) = stack.pop() {
+            if store.kind[id] < 0 && store.modified.contains(&id) {
+                return false;
+            }
+            let c = store.child[id];
+            if c > 0 {
+                stack.extend(c as usize..c as usize + 8);
+            }
+        }
+        true
     }
 
     /// Recompute `objectSlots` entry grid (`object-trees.ts:computeSlots` parity).
@@ -613,7 +693,8 @@ impl ObjectTreeEntry {
                 .map(|&n| ((n + s - 1) / s).max(1) as usize)
                 .product()
         };
-        let mut rg = 0u8;
+        // (a ray that sees the crowns stops at their cells of 4 cm: none enters below)
+        let mut rg = if self.crown.is_some() { 2.min(self.r_level) } else { 0 };
         while rg < self.r_level && cells_at(rg) > MAX_ENTRY_SLOTS {
             rg += 1;
         }
@@ -1020,6 +1101,7 @@ impl ObjectTreeEntry {
     /// rebuilt: grains laid on a scattered bush of 1.4 M cells rebuilt its whole tree at each step, 30 to 50 ms a frame.
     fn edit_bricks(&mut self, edits: Vec<(BrickKey, Option<NodeContent>)>, store: &mut BrickTree, palette: &Palette) {
         let reach = 1u32 << self.r_level;
+        self.revision += 1;
         let mut changed: FxHashSet<BrickKey> = FxHashSet::default();
         for (key, c) in edits {
             if key.bx() >= reach || key.by() >= reach || key.bz() >= reach {
@@ -1308,6 +1390,36 @@ fn box_distance(p: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> f64 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
+/// A scattered object of the world as the terrain's tree stamps it: its id (the generator's instance id), rule, seed and column, the
+/// pose it was stamped at (world metres) and its dimensions (voxels).
+#[derive(Clone, Debug)]
+pub struct Stamped {
+    pub id: String,
+    pub rule: usize,
+    pub seed: i32,
+    pub column: (i32, i32),
+    pub position: [f64; 3],
+    pub rotation: [f64; 4],
+    pub dims: [i32; 3],
+}
+
+/// Frames a scattered object leaving the terrain's tree waits for its own to be whole, at most (`LEAVE_FRAMES`: an atlas without rows).
+const LEAVE_FRAMES: u32 = 90;
+
+/// A scattered object at its first change: its tree made on a thread of its own, the terrain's tree showing it meanwhile.
+struct Leaving {
+    stamped: Stamped,
+    made: Arc<Mutex<Option<Option<ObjectTreeEntry>>>>,
+    built: Arc<SparseVolume>,
+    /// Its volume and pose now (it may be cut again, or fall, while its tree is made).
+    volume: Arc<SparseVolume>,
+    position: [f64; 3],
+    rotation: [f64; 4],
+    moving: bool,
+    drawn: bool,
+    frames: u32,
+}
+
 /// GPU tables and BVH for all drawn voxel objects in a scene.
 pub struct SceneObjectsGpu {
     pub entries: Vec<ObjectTreeEntry>,
@@ -1326,6 +1438,18 @@ pub struct SceneObjectsGpu {
     /// The regional objects' samplers (made with the first one), the tag of the next regional tree.
     pool: Option<SamplerPool>,
     serial: u64,
+    /// The scattered objects at their first change, by id, their own trees not drawn yet (`leave`), and those just drawn, to be taken
+    /// out of the terrain's tree.
+    leaving: FxHashMap<String, Leaving>,
+    /// By scatter rule, the entry of its crown when fronds stand for it near the eye.
+    pub crowns: Vec<Option<u8>>,
+    pub left: Vec<Stamped>,
+    /// What the trees may take of a frame to add nodes (ms): a tree of 16,000 nodes near the eye, a wall turned to.
+    pub build_ms: f64,
+    /// The bricks they may add (each takes the atlas 20 µs).
+    pub build_bricks: usize,
+    /// The detail and the fine reach (voxels) of the last update, and its eye.
+    seen: ([f64; 3], f64, f64),
     /// World boxes (m) of the regional objects whose trees grew since they were taken: their sun shadows made again there
     /// (`TreeLod::sun_dirty_boxes`, as the terrain's nodes arriving).
     pub sun_boxes: Vec<[f32; 6]>,
@@ -1385,6 +1509,12 @@ impl SceneObjectsGpu {
             pool: None,
             serial: 1,
             sun_boxes: Vec::new(),
+            leaving: FxHashMap::default(),
+            crowns: Vec::new(),
+            left: Vec::new(),
+            build_ms: f64::INFINITY,
+            build_bricks: usize::MAX,
+            seen: ([0.0; 3], 0.0, 0.0),
         }
     }
 
@@ -1398,6 +1528,8 @@ impl SceneObjectsGpu {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.leaving.clear();
+        self.left.clear();
         self.bvh_node_count = 0;
         self.bvh_bounds.clear();
     }
@@ -1528,6 +1660,7 @@ impl SceneObjectsGpu {
         let q = DQuat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]).normalize();
         let entry_opt = ObjectTreeEntry::from_volume(id.clone(), vol, position, q, smooth, store, palette);
         if let Some(idx) = self.entries.iter().position(|e| e.id == id) {
+            store.drop_root(self.entries[idx].root);
             match entry_opt {
                 Some(entry) => {
                     self.entries[idx] = entry;
@@ -1575,10 +1708,111 @@ impl SceneObjectsGpu {
         true
     }
 
-    /// Remove a rendered object by ID.
-    pub fn remove_by_id(&mut self, id: &str) -> bool {
+    /// Scattered object `o` of the world changed (its volume and pose now; `moving`: it fell): its own tree is made on a thread, the
+    /// terrain's tree showing it until it is whole for the eye; one that moves is drawn as soon as its tree is made. False once it is drawn
+    /// as an object (`update_volume`, `sync_pose` then).
+    pub fn leave(&mut self, o: &Stamped, volume: &Arc<SparseVolume>, position: [f64; 3], rotation: [f64; 4], moving: bool, palette: &Palette) -> bool {
+        if let Some(l) = self.leaving.get_mut(&o.id) {
+            l.volume = Arc::clone(volume);
+            (l.position, l.rotation, l.moving) = (position, rotation, moving);
+            return true;
+        }
+        if self.entries.iter().any(|e| e.id == o.id) {
+            return false;
+        }
+        let made = Arc::new(Mutex::new(None));
+        let (reply, vol, palette, id) = (Arc::clone(&made), Arc::clone(volume), palette.clone(), o.id.clone());
+        let (eye, detail, reach) = self.seen;
+        let q = DQuat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]).normalize();
+        let crown = self.crowns.get(o.rule).copied().flatten();
+        let build = move || {
+            let local = (q.inverse() * (DVec3::from_array(eye) - DVec3::from_array(position))) * 100.0;
+            let d = box_distance(local.to_array(), [0.0; 3], [vol.dims.x as f64, vol.dims.y as f64, vol.dims.z as f64]) - reach;
+            let entry = ObjectTreeEntry::prepare(id, (*vol).clone(), position, q, None, &palette).map(|mut e| {
+                // (the levels the eye wants, and one finer)
+                e.crown = crown;
+                let finest = (d.max(1.0) * detail).log2().floor() - 1.0;
+                e.make_normals(finest.clamp(0.0, e.r_level as f64) as u8, &palette);
+                e
+            });
+            if let Ok(mut r) = reply.lock() {
+                *r = Some(entry);
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        build();
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(build);
+        self.leaving.insert(
+            o.id.clone(),
+            Leaving {
+                stamped: o.clone(),
+                made,
+                built: Arc::clone(volume),
+                volume: Arc::clone(volume),
+                position,
+                rotation,
+                moving,
+                drawn: false,
+                frames: 0,
+            },
+        );
+        true
+    }
+
+    /// Scattered objects whose own trees are not drawn yet.
+    pub fn leaving(&self) -> usize {
+        self.leaving.len()
+    }
+
+    /// The trees made by their threads put among the drawn objects, hidden until whole unless they move (`leave`).
+    fn install_left(&mut self, store: &mut BrickTree, palette: &Palette) {
+        let mut gone = Vec::new();
+        for (id, l) in &mut self.leaving {
+            l.frames += 1;
+            if l.drawn {
+                let Some(e) = self.entries.iter_mut().find(|e| e.id == *id) else {
+                    gone.push(id.clone());
+                    continue;
+                };
+                (e.position, e.rotation) = (l.position, l.rotation);
+                e.hidden &= !l.moving && l.frames < LEAVE_FRAMES;
+                if !Arc::ptr_eq(&l.built, &l.volume) {
+                    let edits = brick_edits(&e.volume, &l.volume);
+                    e.edit_bricks(edits, store, palette);
+                    l.built = Arc::clone(&l.volume);
+                }
+                continue;
+            }
+            let reply = l.made.lock().map(|mut r| r.take()).unwrap_or_else(|mut e| e.get_mut().take());
+            match reply {
+                Some(Some(mut e)) if self.entries.len() < MAX_OBJECTS - 1 => {
+                    (e.position, e.rotation) = (l.position, l.rotation);
+                    e.hidden = !l.moving;
+                    e.install(store, palette);
+                    self.entries.push(e);
+                    l.drawn = true;
+                }
+                // (emptied, or no room for it: out of the terrain's tree, as it is out of the world)
+                Some(_) => gone.push(id.clone()),
+                None if Arc::strong_count(&l.made) == 1 => gone.push(id.clone()),
+                None => {}
+            }
+        }
+        for id in gone {
+            if let Some(l) = self.leaving.remove(&id) {
+                self.left.push(l.stamped);
+            }
+        }
+    }
+
+    /// Remove a rendered object by ID, its nodes given back to `store`.
+    pub fn remove_by_id(&mut self, id: &str, store: &mut BrickTree) -> bool {
+        if let Some(l) = self.leaving.remove(id) {
+            self.left.push(l.stamped);
+        }
         if let Some(idx) = self.entries.iter().position(|e| e.id == id) {
-            self.entries.swap_remove(idx);
+            store.drop_root(self.entries.swap_remove(idx).root);
             true
         } else {
             false
@@ -1605,11 +1839,15 @@ impl SceneObjectsGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) {
+        self.seen = (eye, detail, detail_reach_voxels);
+        self.install_left(store, palette);
         let n = self.entries.len();
         if n == 0 {
             self.bvh_node_count = 0;
             return;
         }
+        let mut bricks = self.build_bricks;
+        let until = self.build_ms.is_finite().then(|| Instant::now() + std::time::Duration::from_secs_f64(self.build_ms * 1e-3));
 
         // 1. Update object LOD selection & entry slots.
         let mut total_slots = 0usize;
@@ -1634,7 +1872,10 @@ impl SceneObjectsGpu {
             }
             let q = DQuat::from_xyzw(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
             let local_eye = (q.inverse() * (eye_v - DVec3::from_array(e.position))) * 100.0;
-            e.select(store, local_eye.to_array(), detail, detail_reach_voxels, palette, pool);
+            // (its nodes of the last frame in the atlas, and none missing: drawn from now on)
+            let staged = e.hidden && e.staged(store);
+            let whole = e.select_until(store, local_eye.to_array(), detail, detail_reach_voxels, palette, pool, until, &mut bricks);
+            e.hidden &= !(whole && staged);
             if e.regional.as_deref_mut().is_some_and(|r| std::mem::take(&mut r.grew)) {
                 let q = DQuat::from_xyzw(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
                 let (mut lo, mut hi) = (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY));
@@ -1656,6 +1897,13 @@ impl SceneObjectsGpu {
             }
             slot_offsets[i] = total_slots;
             total_slots += e.slots.len();
+        }
+
+        let drawn: Vec<String> = self.leaving.iter().filter(|(id, l)| l.drawn && self.entries.iter().any(|e| e.id == **id && !e.hidden)).map(|(id, _)| id.clone()).collect();
+        for id in drawn {
+            if let Some(l) = self.leaving.remove(&id) {
+                self.left.push(l.stamped);
+            }
         }
 
         if any_slots_dirty || total_slots > self.slots_cap {
@@ -1715,6 +1963,8 @@ impl SceneObjectsGpu {
             let ey = r10.abs() * hx + r11.abs() * hy + r12.abs() * hz;
             let ez = r20.abs() * hx + r21.abs() * hy + r22.abs() * hz;
 
+            // (one not drawn yet: an empty box far under it)
+            let (wy, ex, ey, ez) = if e.hidden { (wy - 1000.0, 0.0, 0.0, 0.0) } else { (wy, ex, ey, ez) };
             let j = i * 6;
             self.bvh_bounds[j] = wx - ex;
             self.bvh_bounds[j + 1] = wy - ey;
@@ -1746,7 +1996,8 @@ impl SceneObjectsGpu {
             self.meta[b + 10] = z as f32;
             self.meta[b + 11] = w as f32;
             // Texel 3: renderOffset.xyz, stress/moving (0 = static/resting)
-            self.meta[b + 12] = 0.0;
+            // (and whether its crown is air to the view's rays near the eye)
+            self.meta[b + 12] = e.crown.is_some() as u8 as f32;
             self.meta[b + 13] = 0.0;
             self.meta[b + 14] = 0.0;
             self.meta[b + 15] = 0.0;

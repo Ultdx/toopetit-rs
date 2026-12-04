@@ -326,11 +326,8 @@ impl ShallowWater {
         }
     }
 
-    /// Lakes linked (`shallow.ts:overflow`, at the start of each step): each basin's water poured from afar, and over its pass sent
-    /// where it goes by a weir's law (1.7 b H^1.5, b = 1 m), the way between not simulated; unless tiles are at its pass: woken, the
-    /// 2.5D carries it. The outlets found at the first step (every basin of the scene made) and for each basin made after (a hollow
-    /// made on an outlet's way has its own found in the same pass).
-    pub(crate) fn overflow<G: Ground + ?Sized>(&mut self, dt: f64, ground: &mut G) {
+    /// The outlets not found yet ([`Self::outlet`]; those of the hollows they make too).
+    pub fn link_basins<G: Ground + ?Sized>(&mut self, ground: &mut G) {
         let mut i = 0;
         while i < self.basins.len() {
             if !self.basins[i].linked {
@@ -338,6 +335,14 @@ impl ShallowWater {
             }
             i += 1;
         }
+    }
+
+    /// Lakes linked (`shallow.ts:overflow`, at the start of each step): each basin's water poured from afar, and over its pass sent
+    /// where it goes by a weir's law (1.7 b H^1.5, b = 1 m), the way between not simulated; unless tiles are at its pass: woken, the
+    /// 2.5D carries it. The outlets found at the first step (every basin of the scene made) and for each basin made after (a hollow
+    /// made on an outlet's way has its own found in the same pass).
+    pub(crate) fn overflow<G: Ground + ?Sized>(&mut self, dt: f64, ground: &mut G) {
+        self.link_basins(ground);
         let c3 = self.config.cell.powf(3.0);
         for i in 0..self.basins.len() {
             {
