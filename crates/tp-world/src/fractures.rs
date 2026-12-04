@@ -1,0 +1,659 @@
+//! The fractures of the world (`fractureBody`, `stepFractures`, `flushFragments`, `throwLumps`, `freezeResting`, `voxel-world.ts`): an
+//! object broken is queued, read over the steps, then written and its pieces put in the world in one step: the largest as bodies within
+//! the world's budget, the large ones past them flying without a body, the rest as lumps (grains) thrown over the steps, the crumbs as
+//! dust.
+//!
+//! What a step reads is counted (`BLAST_WORK`, `FRACTURE_WORK` units), never timed (the oracle reads a blast's while its step has room, 6 ms
+//! at least). An object written while it is read is not read again: the bricks written are merged with what left.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use glam::{DQuat, DVec3, IVec3, Vec3};
+use tp_math::{Mulberry32, js_cbrt, js_round};
+use tp_physics::granular::MAX_GRAINS;
+use tp_physics::granular_throw::{GrainBlast, thrown_velocity};
+use tp_physics::{
+    BrickBefore, CORE_KEY, CollisionFilterMeta, DustCloudEvent, FractureJob, FractureMask, FracturePiece, FractureSettings, ObjectId, RUBBLE_VOXELS,
+    blast_plan, core_parts, densities, whole_plan,
+};
+use tp_voxel::{BrickKey, SparseVolume, VOXEL as VOXEL_SIZE_M};
+
+use crate::grain_world::WorldGrains;
+use crate::object::{Mode, VoxelObject};
+use crate::supports::{RestsOn, SupportRegion};
+use crate::world::VoxelWorld;
+
+/// The units of work a blast's fracture does a step, and any other (`FRACTURE_WORK`): a brick taken whole costs 8, one cut 200.
+pub const BLAST_WORK: usize = 12_000;
+pub const FRACTURE_WORK: usize = 2000;
+/// Bricks of lumps thrown a step (`LUMP_BRICKS`); with no room among the grains, those laid at once (`LUMP_LAID`).
+const LUMP_BRICKS: usize = 128;
+const LUMP_LAID: usize = 1;
+/// The fractures of one object at most (its blasts').
+const PER_OBJECT: usize = 2;
+/// A piece of a fracture is not broken again by a blow before this many steps (`FRACTURE_REST`).
+const FRACTURE_REST: u64 = 120;
+/// The least spin of a piece that flies (`CHUNK_TUMBLE`, rad/s).
+const CHUNK_TUMBLE: f64 = 1.5;
+/// The push of what a structure's wave breaks (`STRUCT_PUSH`).
+const STRUCT_PUSH: f64 = 0.5;
+
+/// A blast as a fracture reads it: its centre in the world, its force, what it reaches (m) and its crater's core there; or the cells of a
+/// structure's wave only.
+pub(crate) struct BlastReach {
+    pub center: DVec3,
+    pub force: f64,
+    pub reach: f64,
+    pub core: f64,
+    pub mask: Option<FractureMask>,
+}
+
+/// A fracture queued.
+pub struct Fracture {
+    pub body: ObjectId,
+    job: FractureJob,
+    /// The object's matter as the job began to read it.
+    read: Option<Arc<SparseVolume>>,
+    /// Its blast's centre and force; `None`: a body broken whole.
+    blast: Option<(DVec3, f64)>,
+}
+
+/// The lumps of one fracture still to throw: the bricks of its small pieces.
+struct Lumps {
+    parent: GrainParentOf,
+    bricks: Vec<(BrickKey, Option<Box<[u8; 4096]>>, u8)>,
+    next: usize,
+    count: u32,
+    blast: Option<(DVec3, f64)>,
+    sides: Sides,
+    free: DVec3,
+    rng: Mulberry32,
+}
+
+/// The pose and velocity of the object lumps leave.
+#[derive(Clone, Copy)]
+struct GrainParentOf {
+    position: DVec3,
+    rotation: DQuat,
+    velocity: DVec3,
+}
+
+/// What came of the fractures since the start.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FractureStats {
+    pub done: u64,
+    pub cells: u64,
+    pub bodies: u64,
+    pub chunks: u64,
+    pub lumps: u64,
+    /// Crumbs gone as dust (cells).
+    pub dust: u64,
+    /// Fragments at rest frozen to make room.
+    pub frozen: u64,
+}
+
+/// The scene's `world.fracture…`, `world.blast…` over the oracle's.
+pub(crate) fn fracture_settings_of(w: &tp_scene::WorldSettings) -> FractureSettings {
+    let d = FractureSettings::default();
+    let or = |v: Option<u32>, d: usize| v.map_or(d, |v| v as usize);
+    FractureSettings {
+        pieces: or(w.fracture_pieces, d.pieces),
+        blast_pieces: or(w.blast_pieces, d.blast_pieces),
+        bodies: or(w.fracture_bodies, d.bodies),
+        blast_bodies: or(w.blast_bodies, d.blast_bodies),
+        budget: or(w.fragment_budget, d.budget),
+        chunks: or(w.fracture_chunks, d.chunks),
+        blast_split: or(w.blast_split, d.blast_split),
+    }
+}
+
+#[derive(Default)]
+pub struct Fractures {
+    pub settings: FractureSettings,
+    pub queue: Vec<Fracture>,
+    lumps: VecDeque<Lumps>,
+    pub stats: FractureStats,
+}
+
+impl Fractures {
+    /// Whether something is still being broken, or thrown.
+    pub fn busy(&self) -> bool {
+        !self.queue.is_empty() || !self.lumps.is_empty()
+    }
+}
+
+/// The directions open from a blast in an object (`openSides`), in the object and in the world, and the blast's cell.
+#[derive(Clone, Default)]
+struct Sides {
+    open: Vec<(DVec3, DVec3)>,
+    at: DVec3,
+}
+
+impl Sides {
+    /// The axis directions of `o` open from `local` (m, in it) over 2 m: no matter on the way, in it.
+    fn of(o: &VoxelObject, local: DVec3) -> Self {
+        let c = (local * 100.0).floor().as_ivec3();
+        let d = o.volume.dims;
+        let mut open = Vec::new();
+        for way in [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z] {
+            let cells = (1..=200).map(|s| c + way * s).take_while(|q| q.cmpge(IVec3::ZERO).all() && q.cmplt(d).all());
+            if cells.into_iter().all(|q| o.volume.get(q.x, q.y, q.z) == 0) {
+                open.push((way.as_dvec3(), o.rotation * way.as_dvec3()));
+            }
+        }
+        Self { open, at: local * 100.0 }
+    }
+
+    /// The push of what lies at `p` (cells) out of the crater (`sidePush`): along the open sides on its side of the centre; `even`: which
+    /// one, in the middle.
+    fn push(&self, p: DVec3, even: bool) -> Option<DVec3> {
+        let mut sum = DVec3::ZERO;
+        let mut any = false;
+        for (l, w) in &self.open {
+            let d = (p - self.at).dot(*l);
+            if d > 1.0 || (d >= -1.0 && even == (l.element_sum() > 0.0)) {
+                sum += *w;
+                any = true;
+            }
+        }
+        any.then_some(sum * 2.5)
+    }
+}
+
+/// The free side of an object's surface at `local` (m, in it; `freeDirection`), in the world.
+fn free_side(o: &VoxelObject, local: DVec3, radius: f64) -> DVec3 {
+    let c = (local * 100.0).floor().as_ivec3();
+    let r = ((radius * 100.0).ceil() as i32).max(3);
+    let stride = js_round(f64::from(r) / 12.0).max(1.0) as usize;
+    let mut sum = DVec3::ZERO;
+    for z in (-r..=r).step_by(stride) {
+        for y in (-r..=r).step_by(stride) {
+            for x in (-r..=r).step_by(stride) {
+                let d2 = x * x + y * y + z * z;
+                if d2 != 0 && d2 <= r * r && o.volume.get(c.x + x, c.y + y, c.z + z) != 0 {
+                    sum -= DVec3::new(f64::from(x), f64::from(y), f64::from(z)) / f64::from(d2);
+                }
+            }
+        }
+    }
+    if sum.length() < 1e-6 { DVec3::Y } else { (o.rotation * sum).normalize() }
+}
+
+/// What stays of a brick written since it was read: its cells now, less those that left.
+fn merged(now: &[u8; 4096], before: &BrickBefore, after: Option<&[u8; 4096]>) -> Box<[u8; 4096]> {
+    let mut out = Box::new(*now);
+    for (i, c) in out.iter_mut().enumerate() {
+        let was = match before {
+            BrickBefore::Cells(b) => b[i],
+            BrickBefore::Uniform(u) => *u,
+        };
+        if was != 0 && *c == was && after.is_none_or(|a| a[i] == 0) {
+            *c = 0;
+        }
+    }
+    out
+}
+
+impl VoxelWorld {
+    /// The matter nearest `local` (m, in the object) along its axes within `reach` m (`matterNear`; `breaking`: that breaks into blocks); 0:
+    /// none.
+    pub(crate) fn matter_near(&self, oid: ObjectId, local: DVec3, reach: f64, breaking: bool) -> u8 {
+        let Some(o) = self.objects.get(oid) else { return 0 };
+        let c = (local * 100.0).floor().as_ivec3();
+        let cell = |q: IVec3| match o.regional.as_deref() {
+            Some(part) => part.regional.peek(&o.volume, q.x, q.y, q.z),
+            None => o.volume.get(q.x, q.y, q.z),
+        };
+        for s in 0..=js_round(reach * 100.0) as i32 {
+            for way in [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z].iter().take(if s > 0 { 6 } else { 1 }) {
+                let m = cell(c + *way * s);
+                if m != 0 && (!breaking || self.palette.material(m).is_some_and(|mat| mat.fracture.is_some())) {
+                    return m;
+                }
+            }
+        }
+        0
+    }
+
+    /// An object a blast at `center` reaches broken into blocks (`explode`): what its matter's `fracture` gives for `radius` m, the crater's
+    /// core with it. False when it does not break.
+    pub(crate) fn blast_breaks_object(&mut self, oid: ObjectId, center: DVec3, radius: f64, force: f64) -> bool {
+        let main = self.main_matter_of(oid);
+        let Some(o) = self.objects.get(oid) else { return false };
+        let local = o.rotation.conjugate() * (center - o.position);
+        let spec = |w: &Self, m: u8| w.palette.material(m).and_then(|m| m.fracture.clone());
+        let near = self.matter_near(oid, local, radius, o.regional.is_some());
+        let Some(f) = spec(self, if o.regional.is_some() && near != 0 { near } else { main }) else { return false };
+        let core = radius * spec(self, near).as_ref().unwrap_or(&f).core;
+        self.break_by_blast(oid, BlastReach { center, force: force * 0.25, reach: radius * f.reach, core, mask: None })
+    }
+
+    /// What lies within a blast's reach in an object broken (`fractureBody` with a blast): queued. False when it does not break, or already
+    /// has its share of the queue: its crater is carved instead.
+    pub(crate) fn break_by_blast(&mut self, oid: ObjectId, blast: BlastReach) -> bool {
+        let wave = blast.mask.is_some();
+        if !wave && !self.blast_breaks(oid) {
+            return false;
+        }
+        let mine = self.fractures.queue.iter().filter(|f| f.body == oid).count();
+        if mine >= if wave { 1 } else { PER_OBJECT } {
+            return false;
+        }
+        let main = self.main_matter_of(oid);
+        let Some(o) = self.objects.get(oid) else { return false };
+        let local = o.rotation.conjugate() * (blast.center - o.position);
+        let matter = if o.regional.is_some() { self.matter_near(oid, local, blast.reach.max(0.5), true) } else { main };
+        let Some(spec) = self.palette.material(if matter != 0 { matter } else { main }).and_then(|m| m.fracture.clone()) else { return false };
+        let plan = blast_plan(&spec, &self.fractures.settings, local, blast.reach, blast.core, blast.mask, self.tick, self.seed as u32);
+        let job = FractureJob::new(plan, &densities(&self.palette));
+        self.fractures.queue.push(Fracture { body: oid, job, read: None, blast: Some((blast.center, blast.force)) });
+        true
+    }
+
+    /// A body hit at `local` (m, in it) with `energy` J broken whole (`fractureBody` without a blast): queued. False when its matter does not
+    /// break, the blow is too weak, or the world has no room for its pieces.
+    pub fn break_whole(&mut self, oid: ObjectId, local: DVec3, energy: f64) -> bool {
+        let main = self.main_matter_of(oid);
+        let Some(o) = self.objects.get(oid) else { return false };
+        if o.mode != Mode::Rigid || o.vehicle_id.is_some() || o.volume.solid_count == 0 || self.model_actors.part_of.contains_key(&oid) {
+            return false;
+        }
+        let Some(spec) = self.palette.material(main).and_then(|m| m.fracture.clone()).filter(|f| energy >= f.energy) else { return false };
+        if self.fractures.queue.iter().any(|f| f.body == oid) {
+            return false;
+        }
+        let s = self.fractures.settings;
+        let waiting: usize = self.fractures.queue.iter().filter(|f| f.blast.is_none()).map(|f| s.bodies.min(f.job.plan.most)).sum();
+        let bodies = s.bodies.min(s.budget.saturating_sub(self.fragment_bodies() + waiting));
+        if bodies < 2 {
+            return false;
+        }
+        let plan = whole_plan(&spec, &s, local, energy, o.volume.solid_count as usize, bodies, self.tick, self.seed as u32);
+        let job = FractureJob::new(plan, &densities(&self.palette));
+        self.fractures.queue.push(Fracture { body: oid, job, read: None, blast: None });
+        true
+    }
+
+    /// The fragments that are bodies.
+    fn fragment_bodies(&self) -> usize {
+        self.objects.values().filter(|o| o.fragment && o.body.is_some()).count()
+    }
+
+    /// The fractures' step (`stepFractures`): the first blast's of an object no earlier one breaks, else the first; read `BLAST_WORK` units
+    /// further, or written with its pieces once it is read. Then the lumps thrown.
+    pub(crate) fn step_fractures(&mut self) {
+        self.throw_lumps();
+        let q = &self.fractures.queue;
+        let free = |i: usize| q[i].blast.is_some() && !q[..i].iter().any(|f| f.body == q[i].body);
+        let k = (0..q.len()).find(|&i| free(i)).unwrap_or(0);
+        let Some(body) = q.get(k).map(|f| f.body) else { return };
+        if !self.objects.contains_key(body) {
+            self.fractures.queue.remove(k);
+            return;
+        }
+        // (its dent first: it writes it)
+        if self.dents.queue.iter().any(|d| d.body == body) {
+            return;
+        }
+        let mut f = self.fractures.queue.remove(k);
+        if !f.job.done {
+            if f.read.is_none() {
+                self.read_regional(&f);
+                f.read = self.objects.get(body).map(|o| Arc::clone(&o.volume));
+            }
+            if let Some(v) = &f.read {
+                f.job.step(v, 0, if f.blast.is_some() { BLAST_WORK } else { FRACTURE_WORK });
+            }
+            self.fractures.queue.insert(k, f);
+            return;
+        }
+        self.break_up(f);
+    }
+
+    /// A regional object's bricks a fracture reads generated before it does.
+    fn read_regional(&mut self, f: &Fracture) {
+        let Some(o) = self.objects.get_mut(f.body) else { return };
+        let Some(part) = o.regional.as_deref_mut() else { return };
+        let d = o.volume.dims;
+        let b = f.job.plan_box().unwrap_or([0.0, 0.0, 0.0, f64::from(d.x), f64::from(d.y), f64::from(d.z)]);
+        let lo = DVec3::new(b[0], b[1], b[2]).floor().as_ivec3().max(IVec3::ZERO);
+        let hi = DVec3::new(b[3], b[4], b[5]).ceil().as_ivec3().min(d);
+        let mut keys = Vec::new();
+        part.regional.wanted_in(&o.volume, lo, hi, &mut keys);
+        self.regional_generate(f.body, &keys);
+        self.refresh_statics();
+    }
+
+    /// A fracture read: its object written, its pieces put in the world.
+    fn break_up(&mut self, f: Fracture) {
+        let s = self.fractures.settings;
+        let oid = f.body;
+        let (wave, whole) = (f.job.plan.mask.is_some(), f.blast.is_none());
+        let Some(o) = self.objects.get(oid) else { return };
+        let blast = f.blast;
+        let at = blast.map_or(DVec3::ZERO, |b| o.rotation.conjugate() * (b.0 - o.position));
+        let free = if blast.is_some() { free_side(o, at, 0.5) } else { DVec3::ZERO };
+        let sides = if blast.is_some() { Sides::of(o, at) } else { Sides::default() };
+        let parent = GrainParentOf { position: o.position, rotation: o.rotation, velocity: o.velocity };
+        let (name, spin, density_scale) = (o.name.clone(), o.angular_velocity, o.density_scale);
+        let (regional, middle) = (o.regional.is_some(), o.position + o.rotation * (o.volume.dims.as_dvec3() * (0.5 * VOXEL_SIZE_M)));
+
+        // 1. What leaves leaves the object first; one broken whole leaves the world.
+        self.fractures.stats.done += 1;
+        self.fractures.stats.cells += f.job.cells as u64;
+        if whole {
+            self.remove_object(oid);
+        } else {
+            self.write_fracture(&f);
+        }
+
+        // 2. Its pieces by size: bodies while the world has room for them, then pieces that fly, lumps, dust.
+        let most = if blast.is_some() && !wave { s.blast_bodies } else { s.bodies };
+        let mut active = self.fragment_bodies();
+        if let Some((center, _)) = blast {
+            active -= self.freeze_resting((active + most).saturating_sub(s.budget), center);
+        }
+        let mut bodies = if regional { 0 } else { most.min(s.budget.saturating_sub(active)) };
+        let mut flyers = if wave { s.chunks.max(f.job.pieces.len()) } else { s.chunks };
+        let mut pieces: Vec<FracturePiece> = Vec::new();
+        for (key, p) in f.job.pieces {
+            if key == CORE_KEY { pieces.extend(core_parts(&p, &self.palette)) } else { pieces.push(p) }
+        }
+        pieces.sort_by(|a, b| b.count.cmp(&a.count));
+        let mut rng = Mulberry32::from_u32((self.seed as u32).wrapping_add(self.tick as u32).wrapping_add(7919));
+        let mut lumps = Vec::new();
+        let group = self.spawn_group_seq;
+        self.spawn_group_seq += 1;
+        let mut made = 0usize;
+        for p in pieces {
+            if p.count <= RUBBLE_VOXELS {
+                self.fractures.stats.dust += p.count as u64;
+                self.crumb(&p, &parent, blast, &mut rng);
+                continue;
+            }
+            let body = bodies > 0 && !p.is_core;
+            if !body && (flyers == 0 || p.count < tp_physics::CHUNK_CELLS) {
+                lumps.extend(p.bricks.into_iter().map(|(k, b)| (k, Some(b.cells), 0)));
+                lumps.extend(p.uniform.into_iter().map(|(k, m)| (k, None, m)));
+                continue;
+            }
+            let Some((volume, offset)) = p.to_volume() else { continue };
+            let half = volume.dims.as_dvec3() * 0.5;
+            let position = parent.position + parent.rotation * (offset.as_dvec3() * VOXEL_SIZE_M);
+            let centre = position + parent.rotation * (half * VOXEL_SIZE_M);
+            // (out of the crater, the free side first: `flushFragments`; a wave's from the middle of what it left)
+            let noise = DVec3::new(rng.next_f64() - 0.5, rng.next_f64() * 0.5, rng.next_f64() - 0.5);
+            let push = match blast {
+                Some((c, force)) => Some((c, force, sides.push(offset.as_dvec3() + half, made % 2 == 0).map_or(free, |v| v * 0.25))),
+                None if !body && self.structure_settings.spread > 0.0 => Some((middle, self.structure_settings.spread, DVec3::ZERO)),
+                None => None,
+            };
+            let (mut velocity, mut turn) = (parent.velocity, spin);
+            if let Some((c, force, free)) = push {
+                let dir = ((centre - c).normalize_or_zero() * 0.6 + free * 1.6 + noise * 0.4).normalize_or_zero();
+                velocity += dir * (force.max(0.0).sqrt() * 0.8).min(8.0);
+                turn = noise * 8.0;
+            }
+            made += 1;
+            let label = format!("{name}_piece_{}", self.fractures.stats.bodies + self.fractures.stats.chunks);
+            if body {
+                bodies -= 1;
+                self.fractures.stats.bodies += 1;
+                let mass = p.density_sum * 1e-6 * density_scale;
+                self.spawn_piece(label, volume, position, parent.rotation, velocity, turn, oid, group, Some(mass));
+            } else {
+                flyers -= 1;
+                self.fractures.stats.chunks += 1;
+                // (it tumbles)
+                if turn.length() < CHUNK_TUMBLE {
+                    let a = DVec3::new(rng.next_f64() - 0.5, rng.next_f64() - 0.5, rng.next_f64() - 0.5);
+                    turn = a * (CHUNK_TUMBLE * (1.0 + rng.next_f64()) / a.length().max(1e-9));
+                }
+                self.spawn_flying_chunk(label, volume, position, parent.rotation, velocity, turn, Some(oid), wave || whole);
+            }
+        }
+        if !lumps.is_empty() {
+            self.fractures.lumps.push_back(Lumps { parent, bricks: lumps, next: 0, count: 0, blast, sides, free, rng });
+        }
+        // (a blast's dust was raised with it)
+        if wave || whole {
+            let p = f.job.plan.point * VOXEL_SIZE_M;
+            let reach = if f.job.plan.reach.is_finite() { f.job.plan.reach * VOXEL_SIZE_M } else { 1.0 };
+            let at = blast.map_or(parent.position + parent.rotation * p, |b| b.0);
+            let strength = (f.job.cells as f64 / 4e5).clamp(0.2, 0.7);
+            self.dust_clouds.push(DustCloudEvent {
+                position: Vec3::new(at.x as f32, at.y as f32, at.z as f32),
+                radius: reach.clamp(0.5, 6.0) as f32,
+                color: [0.65, 0.61, 0.55],
+                opacity: strength as f32,
+            });
+        }
+    }
+
+    /// A fracture's writes made in its object, what stood on it or held by it looked at again.
+    fn write_fracture(&mut self, f: &Fracture) {
+        let Some(o) = self.objects.get_mut(f.body) else { return };
+        let same = f.read.as_ref().is_some_and(|r| Arc::ptr_eq(r, &o.volume));
+        let (position, rotation, is_static) = (o.position, o.rotation, o.mode == Mode::Static);
+        let v = o.volume_mut();
+        if same {
+            f.job.write(v);
+        } else {
+            for w in &f.job.writes {
+                let now = v.brick_data(w.key);
+                v.replace_brick_cells(w.key, merged(&now, &w.before, w.after.as_deref()), None);
+            }
+        }
+        let seeds = f.job.island_cells();
+        // (a wave's crumbs and stubs go with it: `residue`)
+        if f.job.plan.mask.is_some() {
+            self.fractures.stats.dust += tp_physics::shave_volume(v, &seeds).len() as u64;
+        }
+        if is_static {
+            self.static_objects_dirty = true;
+        }
+        let plan = &f.job.plan;
+        let reach = if plan.mask.is_some() { f64::INFINITY } else { plan.reach * (1.0 + plan.rough / 2.0) * 1.25 * VOXEL_SIZE_M };
+        let c = position + rotation * (plan.point * VOXEL_SIZE_M);
+        let (lo, hi) = if reach.is_finite() { (c - reach, c + reach) } else { self.objects[f.body].world_aabb() };
+        self.support_regions.push(SupportRegion { support: RestsOn::Object(f.body), lo, hi });
+        // (a resting object's to its own pass, `cut_resting.rs`: what no longer stands on its support falls, however large)
+        match self.objects.get_mut(f.body) {
+            Some(o) if Self::cut_resting(o) => o.removed.extend(seeds),
+            _ => self.evaluate_damaged_structures(&[(f.body, seeds)]),
+        }
+    }
+
+    /// A crumb gone as one particle of dust.
+    fn crumb(&mut self, p: &FracturePiece, parent: &GrainParentOf, blast: Option<(DVec3, f64)>, rng: &mut Mulberry32) {
+        let noise = DVec3::new(rng.next_f64() - 0.5, rng.next_f64() * 0.6, rng.next_f64() - 0.5);
+        let (key, i, m) = match (p.bricks.first(), p.uniform.first()) {
+            (Some((k, b)), _) => {
+                let i = b.cells.iter().position(|&c| c != 0).unwrap_or(0);
+                (*k, i as i32, b.cells[i])
+            }
+            (None, Some(&(k, m))) => (k, 0, m),
+            _ => return,
+        };
+        let cell = IVec3::new(key.bx() as i32 * 16 + (i & 15), key.by() as i32 * 16 + (i >> 4 & 15), key.bz() as i32 * 16 + (i >> 8));
+        let at = parent.position + parent.rotation * ((cell.as_dvec3() + 0.5) * VOXEL_SIZE_M);
+        let (center, force) = blast.map_or((None, 0.0), |b| (Some(b.0), b.1));
+        self.debris.spawn(&[(at, m)], center, force, noise, None, 1.0, 2.5, self.tick as u32, parent.velocity, false);
+    }
+
+    /// A piece of a fracture put in the world as a body: it ignores its parent and its fellow pieces while they separate.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_piece(
+        &mut self,
+        name: String,
+        volume: SparseVolume,
+        position: DVec3,
+        rotation: DQuat,
+        velocity: DVec3,
+        spin: DVec3,
+        parent: ObjectId,
+        group: u64,
+        mass: Option<f64>,
+    ) -> ObjectId {
+        let palette = Arc::clone(&self.palette);
+        let id = self.objects.insert_with_key(|id| {
+            let mut o = VoxelObject::new(id, name, Mode::Rigid, volume);
+            o.position = position;
+            o.rotation = rotation;
+            o.mass = mass.unwrap_or_else(|| o.estimate_mass(&palette)).max(0.25);
+            o.fragment = true;
+            o.broken_of = Some(parent);
+            o
+        });
+        self.attach_dynamic_body(id, velocity, spin, true);
+        let meta = CollisionFilterMeta { object: Some(id), is_fragment: true, born_tick: self.tick, parent_id: Some(parent), spawn_group: group, ..Default::default() };
+        self.physics.filter_meta.insert(id, meta);
+        id
+    }
+
+    /// Up to `n` fragments at rest frozen where they lie, the farthest from `center` first (`freezeResting`): room for a blast's pieces as
+    /// bodies. How many.
+    fn freeze_resting(&mut self, n: usize, center: DVec3) -> usize {
+        if n == 0 {
+            return 0;
+        }
+        let mut resting: Vec<(f64, ObjectId)> = Vec::new();
+        for (id, o) in &self.objects {
+            let Some(h) = o.body.filter(|_| o.fragment && o.mode == Mode::Rigid) else { continue };
+            let Some((_, _, v, w, asleep)) = self.physics.body_pose(h) else { continue };
+            if (asleep || (v.length() <= 0.08 && w.length() <= 0.3)) && !self.fractures.queue.iter().any(|f| f.body == id) {
+                resting.push((o.position.distance(center), id));
+            }
+        }
+        resting.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut frozen = 0;
+        for (_, id) in resting {
+            if frozen >= n {
+                break;
+            }
+            frozen += usize::from(self.settle_piece(id));
+        }
+        self.fractures.stats.frozen += frozen as u64;
+        frozen
+    }
+
+    /// A piece asleep on static matter becomes static matter where it lies (`settlePiece`): it leaves the solver, and falls again once what
+    /// it rests on goes. False when nothing holds it.
+    fn settle_piece(&mut self, id: ObjectId) -> bool {
+        let Some(o) = self.objects.get(id) else { return false };
+        let (_, feet) = tp_physics::FlyingChunk::compute_feet(&o.volume);
+        let mut points: Vec<DVec3> = feet.iter().map(|f| o.position + o.rotation * *f).collect();
+        points.sort_by(|a, b| a.y.total_cmp(&b.y));
+        let (lo, hi) = o.world_aabb();
+        let mut cur = self.static_matter.cursor();
+        cur.prepare(lo - DVec3::splat(0.1), hi, true, |_| false, false);
+        let held = points.iter().take(4).find_map(|p| cur.ray(*p + DVec3::new(0.0, 0.005, 0.0), DVec3::NEG_Y, 0.04, false));
+        let Some(hit) = held else { return false };
+        let rests = match hit.object.filter(|_| !hit.is_column) {
+            Some(on) => RestsOn::Object(on),
+            None => RestsOn::Terrain,
+        };
+        let Some(o) = self.objects.get_mut(id) else { return false };
+        o.rests_on = Some(rests);
+        o.footprint = None;
+        if !self.supported(id, None) {
+            if let Some(o) = self.objects.get_mut(id) {
+                (o.rests_on, o.footprint) = (None, None);
+            }
+            return false;
+        }
+        let Some(o) = self.objects.get_mut(id) else { return false };
+        o.mode = Mode::Static;
+        (o.velocity, o.angular_velocity) = (DVec3::ZERO, DVec3::ZERO);
+        if let Some(h) = o.body.take() {
+            self.physics.remove_body(h);
+        }
+        self.physics.filter_meta.remove(&id);
+        self.static_objects_dirty = true;
+        true
+    }
+
+    /// The lumps of the fractures thrown over the steps (`throwLumps`, `lumpBrick`): a brick half full or more is one lump, else each eighth
+    /// of it; while the grains have no room, a brick a step, laid at once straight below.
+    fn throw_lumps(&mut self) {
+        let Some(mut l) = self.fractures.lumps.pop_front() else { return };
+        let mut g = std::mem::take(&mut self.granular);
+        let tick = self.tick;
+        let mut host = WorldGrains::new(self);
+        let (mut thrown, mut laid, mut lumps) = (0, 0, 0u64);
+        while l.next < l.bricks.len() && thrown < LUMP_BRICKS {
+            if g.grains.len() + 8 > MAX_GRAINS {
+                if laid >= LUMP_LAID {
+                    break;
+                }
+                laid += 1;
+            }
+            thrown += 1;
+            let (key, cells, u) = &l.bricks[l.next];
+            l.next += 1;
+            let corner = IVec3::new(key.bx() as i32, key.by() as i32, key.bz() as i32) * 16;
+            let at = |i: usize| cells.as_ref().map_or(*u, |c| c[i]);
+            let all = (0..4096).filter(|&i| at(i) != 0).count();
+            let parts = if all >= 2048 { 1 } else { 8 };
+            for part in 0..parts {
+                let (mut ms, mut sum) = (Vec::new(), DVec3::ZERO);
+                for i in 0..4096 {
+                    let (x, y, z) = (i & 15, i >> 4 & 15, i >> 8);
+                    let m = at(i);
+                    if m != 0 && (parts == 1 || part == (x >> 3) + 2 * (y >> 3) + 4 * (z >> 3)) {
+                        ms.push(m);
+                        sum += DVec3::new(x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5);
+                    }
+                }
+                if ms.is_empty() {
+                    continue;
+                }
+                let n = ms.len();
+                let p = corner.as_dvec3() + sum / n as f64;
+                let world = l.parent.position + l.parent.rotation * (p * VOXEL_SIZE_M);
+                let noise = [l.rng.next_f64() - 0.5, l.rng.next_f64() * 0.5, l.rng.next_f64() - 0.5];
+                let free = l.sides.push(p, l.count % 2 == 0).unwrap_or(l.free);
+                let blast = match l.blast {
+                    Some((c, force)) => GrainBlast { center: Some(c), force, free: Some(free), noise },
+                    None => GrainBlast::default(),
+                };
+                let v = thrown_velocity(world, l.parent.velocity, n as u32, &blast, l.count);
+                let edge = js_round(js_cbrt(n as f64)).clamp(1.0, if parts == 1 { 16.0 } else { 8.0 }) as u8;
+                g.spawn(&mut host, world, v, ms, edge, 0, tick);
+                l.count += 1;
+                lumps += 1;
+            }
+        }
+        let grown = std::mem::take(&mut host.grown);
+        self.granular = g;
+        for c in grown {
+            self.transactions.shift_column(c.key.0, c.key.1, c.layers_below, c.revision_before, c.revision_after);
+        }
+        self.fractures.stats.lumps += lumps;
+        if l.next < l.bricks.len() {
+            self.fractures.lumps.push_front(l);
+        }
+    }
+
+    /// A structure's wave given way (`stepStructures`): its cells broken out, all of them flying.
+    pub(crate) fn break_wave(&mut self, oid: ObjectId, mask: FractureMask, centre: [f64; 3], radius: f64) -> bool {
+        let Some(o) = self.objects.get(oid) else { return false };
+        let center = o.position + o.rotation * (DVec3::from_array(centre) * VOXEL_SIZE_M);
+        self.break_by_blast(oid, BlastReach { center, force: STRUCT_PUSH, reach: (radius + 32.0 * 0.87) * 0.01, core: 0.0, mask: Some(mask) })
+    }
+
+    /// The bodies hit hard broken whole (`impacts`), by the energy of the velocity each lost; never a piece just made.
+    pub(crate) fn break_by_impacts(&mut self, impacts: &[tp_physics::BodyImpact]) {
+        for i in impacts {
+            let Some(o) = self.objects.get(i.object) else { continue };
+            let born = self.physics.filter_meta.get(&i.object).filter(|_| o.fragment).map(|m| m.born_tick);
+            if born.is_some_and(|b| self.tick.saturating_sub(b) < FRACTURE_REST) {
+                continue;
+            }
+            let local = o.rotation.conjugate() * (i.point - o.position);
+            let energy = 0.5 * o.mass * i.delta_v * i.delta_v;
+            self.break_whole(i.object, local, energy);
+        }
+    }
+}

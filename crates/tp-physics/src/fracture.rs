@@ -324,6 +324,8 @@ pub struct FlyingChunk {
     pub feet_local: Vec<DVec3>,
     pub cells: usize,
     pub slides: u32,
+    /// It flies through what is left of its parent (`through`: a wave's, an object's broken where it stands).
+    pub through: bool,
     pub bounced: bool,
     pub settled: bool,
 }
@@ -411,7 +413,7 @@ fn step_single_chunk(
     let v0 = DVec3::new(ch.velocity.x, ch.velocity.y - 9.81 * dt, ch.velocity.z);
     let n = ((v0.length() * dt) / CHUNK_STEP).ceil().max(1.0) as usize;
     let h = dt / n as f64;
-    let skip_parent = tick.saturating_sub(ch.born_tick) < CHUNK_FREE_TICKS;
+    let skip_parent = ch.through || tick.saturating_sub(ch.born_tick) < CHUNK_FREE_TICKS;
     let c = ch.center_local;
 
     // The static matter around its whole way this step (its moves down, off a side and the looks under it within the margin).

@@ -17,6 +17,7 @@ pub mod cut_resting;
 mod fire_world;
 pub mod crash_world;
 mod fracture_world;
+pub mod fractures;
 mod soft_world;
 mod grain_world;
 pub mod loose;
@@ -66,7 +67,7 @@ pub use transactions::{
 };
 pub use vehicles_world::{Imprinted, VehiclesState};
 pub use weather::{PRESET_FADE, WeatherCommand, WeatherPreset};
-pub use world::{FIXED_DT, MAX_FRACTURE_BODIES, SceneJet, StepPace, VoxelWorld, WorldStats};
+pub use world::{FIXED_DT, SceneJet, StepPace, VoxelWorld, WorldStats};
 pub use world_queries::{Pending, Query, QueryFilter, QueryHit, SPAWN_DEFAULTS, SpawnOptions, WorldQueries};
 pub use place::{PlaceLight, PlaceReport, PlaceRequest};
 pub use session::{Session, SessionError, SessionOptions};

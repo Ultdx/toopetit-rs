@@ -50,9 +50,8 @@ pub struct ExplodeReport {
     pub radius_m: f64,
     pub terrain_cells_removed: u64,
     pub object_cells_removed: u64,
+    /// Objects being broken: their pieces come over the next steps (`VoxelWorld::fractures`).
     pub fractured_objects: usize,
-    pub spawned_bodies: usize,
-    pub spawned_flying_chunks: usize,
     pub grains_released: usize,
     pub bricks_ignited: usize,
     /// Cells of the crater thrown as loose matter (`blastLoose`).

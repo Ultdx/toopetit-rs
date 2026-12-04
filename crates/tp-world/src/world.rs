@@ -7,14 +7,14 @@ use std::sync::Arc;
 use glam::{DQuat, DVec3, Vec3};
 use rapier3d::prelude::{RigidBodyHandle, Vector};
 use rustc_hash::{FxHashMap, FxHashSet};
-use slotmap::{Key, SlotMap};
+use slotmap::SlotMap;
 use tp_math::IVec3;
 use tp_physics::{
     BodyKind, CollisionFilterMeta, ContactBodyTask, DebrisField, DustCloudEvent, Fire, FireConfig,
-    FlyingChunk, FracturePlan, GrabState, Granular, ImprintTable, Machines,
+    FlyingChunk, GrabState, Granular, ImprintTable, Machines,
     ObjectId, PhysicsEngine, PhysicsStepStats, ShallowConfig, ShallowWater, SoftBody,
     StaticMatter, StructureNet, StructureSettings, TransformPose, Vehicle, VehicleSpec,
-    detached_islands, detect_vehicle_crashes, execute_fracture, shave_volume, step_flying_chunks,
+    detached_islands, detect_vehicle_crashes, step_flying_chunks,
 };
 use tp_scene::{LoadedScene, ObjectMode, build_scene_objects};
 use tp_voxel::{Palette, SparseVolume, VOXEL as VOXEL_SIZE_M, chunk_shapes};
@@ -52,38 +52,11 @@ pub struct SceneJet {
     pub seconds: Option<f64>,
 }
 
-/// The palette entry of the solid cell nearest `at` (voxels, in `vol`) within `r` voxels (`voxel-world.ts:matterNear`), from a
-/// lattice of 9³ points over its box and then the cell itself: never a scan of the volume.
-fn nearest_entry(vol: &SparseVolume, at: DVec3, r: f64) -> Option<u8> {
-    let c = at.floor();
-    let here = vol.get(c.x as i32, c.y as i32, c.z as i32);
-    if here != 0 {
-        return Some(here);
-    }
-    let step = (r / 4.0).max(1.0);
-    let mut best: Option<(f64, u8)> = None;
-    for k in -4..=4 {
-        for j in -4..=4 {
-            for i in -4..=4 {
-                let d = DVec3::new(i as f64, j as f64, k as f64) * step;
-                let q = (at + d).floor();
-                let m = vol.get(q.x as i32, q.y as i32, q.z as i32);
-                if m != 0 && best.is_none_or(|(b, _)| d.length_squared() < b) {
-                    best = Some((d.length_squared(), m));
-                }
-            }
-        }
-    }
-    best.map(|(_, m)| m)
-}
-
 /// The most particles an explosion throws (`voxel-world.ts` `BLAST_PARTICLES`).
 const BLAST_PARTICLES: usize = 240;
 
 /// Fixed simulation timestep (60 Hz).
 pub const FIXED_DT: f64 = 1.0 / 60.0;
-/// Maximum dynamic bodies spawned from a single Voronoi fracture before overflow becomes flying chunks.
-pub const MAX_FRACTURE_BODIES: usize = 20;
 
 /// Simulation pacing & slow-motion clock (`StepPace`, Phase 23).
 #[derive(Debug, Clone, Copy)]
@@ -216,6 +189,8 @@ pub struct VoxelWorld {
     pub(crate) terrain_taken: Vec<IVec3>,
     /// The structural settings (`VoxelWorld.structure`: the oracle's, a scene's `world.structure` over them).
     pub structure_settings: StructureSettings,
+    /// What is being broken (`fractures.rs`).
+    pub fractures: crate::fractures::Fractures,
     /// The dents and crushes queued, the vehicles' plastic networks (`crash_world.rs`).
     pub dents: crate::crash_world::Dents,
     /// Each object's main matter once known (`mainMatterOf`, `fracture_world.rs`).
@@ -311,6 +286,7 @@ impl VoxelWorld {
             support_regions: Vec::new(),
             terrain_taken: Vec::new(),
             main_matters: Default::default(),
+            fractures: Default::default(),
             dents: Default::default(),
             structure_settings: StructureSettings::default(),
             scatter_of: FxHashMap::default(),
@@ -353,6 +329,9 @@ impl VoxelWorld {
         }
         let bearing: FxHashSet<String> =
             loaded.description.objects.iter().filter(|o| o.structure == Some(true)).map(|o| o.id.clone()).collect();
+        if let Some(w) = loaded.description.world.as_ref() {
+            world.fractures.settings = crate::fractures::fracture_settings_of(w);
+        }
         world.terrain = TerrainStream::new(gen_cfg, Arc::clone(&palette));
         // (`world.seed = d.seed`: the rules' random numbers from it)
         world.seed = loaded.description.seed;
@@ -846,7 +825,8 @@ impl VoxelWorld {
     }
 
     /// Spawn a lightweight ballistic flying chunk (no Rapier body; settles as static rubble).
-    fn spawn_flying_chunk(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_flying_chunk(
         &mut self,
         name: impl Into<String>,
         volume: SparseVolume,
@@ -855,6 +835,7 @@ impl VoxelWorld {
         velocity: DVec3,
         angular_velocity: DVec3,
         parent: Option<ObjectId>,
+        through: bool,
     ) -> ObjectId {
         let (center_local, feet_local) = FlyingChunk::compute_feet(&volume);
         let cells = volume.solid_count as usize;
@@ -871,6 +852,7 @@ impl VoxelWorld {
             feet_local,
             cells,
             slides: 0,
+            through,
             bounced: false,
             settled: false,
         });
@@ -1986,7 +1968,6 @@ impl VoxelWorld {
 
         // 2. Carve actor parts at `pose_seen(id, tick)` (`voxel-world.ts:3475-3484`), then fracture other overlapping objects.
         report.object_cells_removed += self.explode_actor_parts(center, radius_m, force * 0.2, tick);
-        let reach = radius_m * 1.45;
         let candidates: Vec<ObjectId> = self
             .objects
             .iter()
@@ -1996,190 +1977,39 @@ impl VoxelWorld {
                 }
                 let (lo, hi) = o.world_aabb();
                 let closest = center.clamp(lo, hi);
-                ((closest - center).length() <= reach).then_some(id)
+                ((closest - center).length() <= radius_m).then_some(id)
             })
             .collect();
 
-        let group = self.spawn_group_seq;
-        self.spawn_group_seq += 1;
-
-        let mut spawned_rigid: Vec<(String, SparseVolume, DVec3, DQuat, DVec3, ObjectId)> =
-            Vec::new();
-        let mut spawned_fly: Vec<(String, SparseVolume, DVec3, DQuat, DVec3, ObjectId)> =
-            Vec::new();
-        let mut fractured_ids: Vec<(ObjectId, Vec<IVec3>)> = Vec::new();
-
+        // (an object of matter that breaks into blocks: what the blast reaches broken over the next steps, the crater's core with it,
+        // `fractures.rs`; any other, its crater carved now)
+        let mut dusted = false;
         for oid in candidates {
-            let (origin, rot, name, is_static) = {
-                let Some(obj) = self.objects.get(oid) else { continue };
-                (
-                    obj.position,
-                    obj.rotation,
-                    obj.name.clone(),
-                    obj.mode == Mode::Static,
-                )
-            };
-            let local_center = rot.conjugate() * (center - origin);
-            let hit_vox = local_center / VOXEL_SIZE_M;
-            let r_vox = (radius_m / VOXEL_SIZE_M).max(12.0);
-            // (the oracle's `fractureBody` gates at a blast: a soft body, a vehicle, decor, a piece of an earlier fracture, a matter
-            // without `fracture`... not broken into blocks; its crater carved instead where the blast reaches it, as the oracle's
-            // `damageJob` for whatever it does not break: `fracture_world.rs`)
-            if !self.blast_breaks(oid) {
+            if !self.blast_breaks_object(oid, center, radius_m, force) {
                 report.object_cells_removed += self.blast_crater(oid, center, radius_m, force * 0.2) as u64;
                 continue;
             }
-
-            let obj = self.objects.get_mut(oid).unwrap();
-            let vol = obj.volume_mut();
-            // (the colour of the matter nearest the blast, its dust's: the oracle's `raiseDust(…, matterNear(body, local, r))`)
-            let dust_color = nearest_entry(vol, hit_vox, r_vox)
-                .and_then(|e| self.palette.look(self.palette.look_of(e)))
-                .map_or([0.62, 0.58, 0.52], |l| [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32]);
-            let plan = FracturePlan {
-                point: hit_vox,
-                reach: r_vox * 1.35,
-                fine: r_vox * 0.75,
-                spacing: (r_vox * 0.45).clamp(16.0, 40.0),
-                most: 24,
-                seed: seed ^ (oid.data().as_ffi() as u32),
-                coarse: false,
-                mask: None,
-                rough: 0.25,
-                core: r_vox * 0.55,
-                split: 4,
-                split_reach: Some(r_vox * 0.9),
-            };
-            let out = execute_fracture(vol, &plan, &self.palette);
-            if out.pieces.is_empty() && out.removed_cells == 0 {
-                continue;
-            }
-            report.object_cells_removed += out.removed_cells as u64;
             report.fractured_objects += 1;
-            if is_static {
-                self.static_objects_dirty = true;
+            // (its dust with the blast, once, the colour of the matter nearest it: `raiseDust(center, max(0.8, min(5, 1.8 r)), 0.6, matter)`)
+            if !std::mem::replace(&mut dusted, true) {
+                let local = self.objects.get(oid).map_or(DVec3::ZERO, |o| o.rotation.conjugate() * (center - o.position));
+                let near = self.matter_near(oid, local, radius_m, false);
+                let entry = if near != 0 { near } else { self.main_matter_of(oid) };
+                let color = self.palette.look(self.palette.look_of(entry)).map_or([0.62, 0.58, 0.52], |l| [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32]);
+                self.dust_clouds.push(DustCloudEvent {
+                    position: Vec3::new(center.x as f32, center.y as f32, center.z as f32),
+                    radius: (radius_m * 1.8).clamp(0.8, 5.0) as f32,
+                    color,
+                    opacity: 0.6,
+                });
             }
-
-            // Shave 1-voxel stubs around newly opened cavity.
-            shave_volume(vol, &out.island_seeds);
-            fractured_ids.push((oid, out.island_seeds));
-
-            // Global active fracture-body cap (Session 80): keep total awake dynamic fragments bounded
-            // so stacked blasts never overload Rapier; overflow pieces fly ballistically as FlyingChunks.
-            let active_frags = self
-                .objects
-                .values()
-                .filter(|o| o.fragment && o.body.is_some())
-                .count();
-            let mut body_budget = MAX_FRACTURE_BODIES
-                .saturating_sub(active_frags + report.spawned_bodies)
-                .min(10);
-            for (idx, (_key, piece)) in out.pieces.into_iter().enumerate() {
-                let Some((pvol, offset)) = piece.to_volume() else {
-                    continue;
-                };
-                let world_p = origin
-                    + rot
-                        * (DVec3::new(offset.x as f64, offset.y as f64, offset.z as f64)
-                            * VOXEL_SIZE_M);
-                let away = (world_p - center).normalize_or_zero();
-                let dist = (world_p - center).length().max(0.2);
-                let speed = (force * 0.012 / (dist + 0.5)).clamp(2.0, 26.0);
-                let vel = away * speed + DVec3::new(0.0, 2.5 + (idx % 3) as f64, 0.0);
-
-                if !piece.is_core && body_budget > 0 && pvol.solid_count >= 128 {
-                    body_budget -= 1;
-                    report.spawned_bodies += 1;
-                    spawned_rigid.push((
-                        format!("{name}_frag_{idx}"),
-                        pvol,
-                        world_p,
-                        rot,
-                        vel,
-                        oid,
-                    ));
-                } else {
-                    report.spawned_flying_chunks += 1;
-                    spawned_fly.push((
-                        format!("{name}_chunk_{idx}"),
-                        pvol,
-                        world_p,
-                        rot,
-                        vel,
-                        oid,
-                    ));
-                }
-            }
-
-            // (its dust with the blast, as the oracle's `raiseDust(center, max(0.8, min(5, 1.8 r)), 0.6, matter)`)
-            self.dust_clouds.push(DustCloudEvent {
-                position: Vec3::new(center.x as f32, center.y as f32, center.z as f32),
-                radius: (radius_m * 1.8).clamp(0.8, 5.0) as f32,
-                color: dust_color,
-                opacity: 0.6,
-            });
         }
 
-        // Insert newly fractured dynamic bodies with `is_piece = true` (`PIECE_POINTS = 512`) and
-        // 15-tick parent-separation grace period so newly cut faces never snag inside the parent wall.
-        for (fname, fvol, pos, rot, vel, parent_id) in spawned_rigid {
-            let palette = Arc::clone(&self.palette);
-            let fid = self.objects.insert_with_key(|id| {
-                let mut obj = VoxelObject::new(id, fname, Mode::Rigid, fvol);
-                obj.position = pos;
-                obj.rotation = rot;
-                obj.mass = obj.estimate_mass(&palette);
-                obj.fragment = true;
-                obj.broken_of = Some(parent_id);
-                obj
-            });
-            self.attach_dynamic_body(fid, vel, DVec3::ZERO, true);
-            self.physics.filter_meta.insert(
-                fid,
-                CollisionFilterMeta {
-                    object: Some(fid),
-                    is_fragment: true,
-                    born_tick: self.tick,
-                    parent_id: Some(parent_id),
-                    spawn_group: group,
-                    ..Default::default()
-                },
-            );
-        }
-
-        for (cname, cvol, pos, rot, vel, parent_id) in spawned_fly {
-            self.spawn_flying_chunk(
-                cname,
-                cvol,
-                pos,
-                rot,
-                vel,
-                DVec3::new(1.5, 2.0, -1.2),
-                Some(parent_id),
-            );
-        }
-
-        // 3. Re-evaluate structural networks & detached islands on damaged static objects.
-        // (matter taken from the terrain and the objects it broke: what rests there is checked, `checkSupports`)
+        // 3. Matter taken from the terrain: what rests there is checked, `checkSupports`.
         let reach = DVec3::splat(radius_m * 1.35);
         if report.terrain_cells_removed > 0 {
             self.support_regions.push(SupportRegion { support: RestsOn::Terrain, lo: center - reach, hi: center + reach });
         }
-        for (oid, _) in &fractured_ids {
-            self.support_regions.push(SupportRegion { support: RestsOn::Object(*oid), lo: center - reach, hi: center + reach });
-        }
-        // (a resting object's seeds to its own pass, `cut_resting.rs`: what no longer stands on its support falls, however large)
-        let fractured_ids: Vec<(ObjectId, Vec<IVec3>)> = fractured_ids
-            .into_iter()
-            .filter_map(|(id, seeds)| match self.objects.get_mut(id) {
-                Some(o) if Self::cut_resting(o) => {
-                    o.removed.extend(seeds);
-                    None
-                }
-                _ => Some((id, seeds)),
-            })
-            .collect();
-        self.evaluate_damaged_structures(&fractured_ids);
 
         // 4. The blast's knock on the bodies it reaches (`voxel-world.ts:explode`): at the point of each nearest the blast, away from
         // it through the body's middle, falling off with that point's distance over the blast's radius, at most 4.5 m/s on the body
@@ -2216,9 +2046,10 @@ impl VoxelWorld {
     }
 
     /// Run `StructureNet` stability wave + `detached_islands` on damaged static objects.
-    fn evaluate_damaged_structures(&mut self, damaged: &[(ObjectId, Vec<IVec3>)]) {
+    pub(crate) fn evaluate_damaged_structures(&mut self, damaged: &[(ObjectId, Vec<IVec3>)]) {
         let rules = self.structure_settings.rules(&self.palette);
         let wave_cells = self.structure_settings.wave;
+        let mut waves = Vec::new();
         let mut to_spawn_rigid: Vec<(String, SparseVolume, DVec3, DQuat, ObjectId)> = Vec::new();
         let mut to_spawn_fly: Vec<(String, SparseVolume, DVec3, DQuat, ObjectId)> = Vec::new();
 
@@ -2240,46 +2071,7 @@ impl VoxelWorld {
                 net.read_volume(obj.volume.as_ref(), &self.density_lut, obj.density_scale);
                 let failed = net.solve(&rules);
                 if !failed.is_empty() {
-                    let wave = net.build_wave(&failed, wave_cells);
-                    let plan = FracturePlan {
-                        point: DVec3::from_array(wave.center_voxels),
-                        reach: wave.radius_voxels + 32.0,
-                        fine: 32.0,
-                        spacing: 32.0,
-                        most: 16,
-                        seed: (self.tick as u32) ^ (oid.data().as_ffi() as u32),
-                        coarse: true,
-                        mask: Some(wave.mask),
-                        rough: 0.2,
-                        core: 0.0,
-                        split: 0,
-                        split_reach: None,
-                    };
-                    let out = execute_fracture(obj.volume_mut(), &plan, &self.palette);
-                    if !out.pieces.is_empty() {
-                        self.static_objects_dirty = true;
-                        for (idx, (_, piece)) in out.pieces.into_iter().enumerate() {
-                            if let Some((cvol, off)) = piece.to_volume() {
-                                let wp = origin
-                                    + rot
-                                        * (DVec3::new(off.x as f64, off.y as f64, off.z as f64)
-                                            * VOXEL_SIZE_M);
-                                to_spawn_fly.push((
-                                    format!("{name}_collapse_{idx}"),
-                                    cvol,
-                                    wp,
-                                    rot,
-                                    oid,
-                                ));
-                            }
-                        }
-                        self.dust_clouds.push(DustCloudEvent {
-                            position: Vec3::new(origin.x as f32, origin.y as f32, origin.z as f32),
-                            radius: 3.5,
-                            color: [0.65, 0.61, 0.55],
-                            opacity: 0.85,
-                        });
-                    }
+                    waves.push((oid, net.build_wave(&failed, wave_cells)));
                 }
                 obj.structure = Some(net);
             }
@@ -2342,42 +2134,17 @@ impl VoxelWorld {
             }
         }
 
-        let isl_group = self.spawn_group_seq;
+        let group = self.spawn_group_seq;
         self.spawn_group_seq += 1;
-        for (iname, ivol, pos, rot, parent_id) in to_spawn_rigid {
-            let palette = Arc::clone(&self.palette);
-            let id = self.objects.insert_with_key(|oid| {
-                let mut o = VoxelObject::new(oid, iname, Mode::Rigid, ivol);
-                o.position = pos;
-                o.rotation = rot;
-                o.mass = o.estimate_mass(&palette);
-                o.fragment = true;
-                o.broken_of = Some(parent_id);
-                o
-            });
-            self.attach_dynamic_body(id, DVec3::ZERO, DVec3::ZERO, true);
-            self.physics.filter_meta.insert(
-                id,
-                CollisionFilterMeta {
-                    object: Some(id),
-                    is_fragment: true,
-                    born_tick: self.tick,
-                    parent_id: Some(parent_id),
-                    spawn_group: isl_group,
-                    ..Default::default()
-                },
-            );
+        for (name, volume, at, rot, parent) in to_spawn_rigid {
+            self.spawn_piece(name, volume, at, rot, DVec3::ZERO, DVec3::ZERO, parent, group, None);
         }
-        for (cname, cvol, pos, rot, parent_id) in to_spawn_fly {
-            self.spawn_flying_chunk(
-                cname,
-                cvol,
-                pos,
-                rot,
-                DVec3::new(0.0, -0.5, 0.0),
-                DVec3::ZERO,
-                Some(parent_id),
-            );
+        for (name, volume, at, rot, parent) in to_spawn_fly {
+            self.spawn_flying_chunk(name, volume, at, rot, DVec3::new(0.0, -0.5, 0.0), DVec3::ZERO, Some(parent), false);
+        }
+        // (what its lattice says gives way: broken out over the next steps, solved again once it is)
+        for (oid, wave) in waves {
+            self.break_wave(oid, wave.mask, wave.center_voxels, wave.radius_voxels);
         }
     }
 
@@ -2406,6 +2173,9 @@ impl VoxelWorld {
 
         // (the weather's flashes on the ground, `stepWeather`: blasts as the commands', before the static matter is read again)
         self.step_weather();
+
+        // (what is being broken, its pieces put in the world: `fractures.rs`)
+        self.step_fractures();
 
         // 2. Stream nearby level-0 terrain columns & refresh `StaticMatter`.
         let t_stream = Instant::now();
@@ -2504,6 +2274,12 @@ impl VoxelWorld {
         let mut live_bodies: FxHashSet<RigidBodyHandle> = FxHashSet::default();
         let mut brittle_watch: Vec<(RigidBodyHandle, ObjectId, f64, bool)> = Vec::new();
 
+        // (the blow a body breaks at: its main matter's, `fracture.speed`; a matter without one never breaks so)
+        let unknown: Vec<ObjectId> =
+            self.objects.iter().filter(|(id, o)| o.mode == Mode::Rigid && o.body.is_some() && !self.main_matters.contains_key(id)).map(|(id, _)| id).collect();
+        for id in unknown {
+            self.main_matter_of(id);
+        }
         for (oid, obj) in &self.objects {
             let Some(h) = obj.body else { continue };
             live_bodies.insert(h);
@@ -2548,8 +2324,9 @@ impl VoxelWorld {
                     ignored,
                     breaking_objects: FxHashSet::default(),
                 });
-                if obj.mode == Mode::Rigid {
-                    brittle_watch.push((h, oid, 4.5, false));
+                let matter = self.main_matters.get(&oid).filter(|_| obj.mode == Mode::Rigid);
+                if let Some(f) = matter.and_then(|&m| self.palette.material(m)).and_then(|m| m.fracture.as_ref()) {
+                    brittle_watch.push((h, oid, f.speed, false));
                 }
             }
         }
@@ -2585,7 +2362,7 @@ impl VoxelWorld {
             &chassis_bodies,
             &brittle_watch,
         );
-        let _ = impacts;
+        self.break_by_impacts(&impacts);
 
         // 8. Sync live rigid-body poses back into `VoxelObject`s; what fell below the world goes (`physics.killY`, 2 m under the
         // lowest static matter: a piece through a hole is removed, a scene's object loses its body; else they fall for ever, never
@@ -2910,12 +2687,13 @@ mod tests {
             other => panic!("expected Explode, got {other:?}"),
         };
         assert!(report.fractured_objects >= 1);
-        assert!(report.spawned_bodies + report.spawned_flying_chunks >= 1);
 
         for _ in 0..60 {
             let snap = world.step(FIXED_DT);
             assert!(snap.floating_origin.is_finite());
         }
+        let made = world.fractures.stats;
+        assert!(made.bodies + made.chunks >= 1, "{made:?}");
         assert_eq!(world.stats.tick, 60);
     }
 

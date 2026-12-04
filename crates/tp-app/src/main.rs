@@ -451,8 +451,8 @@ impl ActiveApp {
                         seed: self.blast_seed,
                     }) {
                         self.set_toast(format!(
-                            "Blast: {} bodies, {} chunks ({:.1} ms)",
-                            rep.spawned_bodies, rep.spawned_flying_chunks, self.world.stats.last_blast_ms
+                            "Blast: {} objects breaking ({:.1} ms)",
+                            rep.fractured_objects, self.world.stats.last_blast_ms
                         ));
                     }
                 }

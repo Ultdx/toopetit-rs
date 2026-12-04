@@ -43,5 +43,7 @@ fn a_blasts_pieces_come_to_rest_in_the_room() {
         assert!(v.length() < 0.5, "{} still moving at {:.2} m/s", o.name, v.length());
     }
     eprintln!("{pieces} bodies and pieces at rest in the room (at most {worst:.2} m/s), {} fell out", w.stats.fallen);
-    assert!(pieces > 20);
+    // (its crater and its knock: the concrete floor is out of its radius, the oracle breaks only what is within it; a fracture's own pieces:
+    // `fractures_world.rs`)
+    assert!(pieces > 10);
 }

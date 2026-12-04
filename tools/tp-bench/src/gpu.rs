@@ -493,11 +493,10 @@ pub fn run(args: &[String]) -> ExitCode {
                                 let r = w.apply_command(tp_world::Command::Explode { center: h.point, radius_m: r, force: 1600.0, ignite: false, seed: k as u32 });
                                 if let tp_world::CommandOutcome::Explode(r) = r {
                                     println!(
-                                        "  blast f{f}: {:.1} ms, {} terrain cells, {} bodies, {} flying chunks, {} grains, {} objects now",
+                                        "  blast f{f}: {:.1} ms, {} terrain cells, {} objects breaking, {} grains, {} objects now",
                                         w.stats.last_blast_ms,
                                         r.terrain_cells_removed,
-                                        r.spawned_bodies,
-                                        r.spawned_flying_chunks,
+                                        r.fractured_objects,
                                         r.grains_released,
                                         w.objects.len()
                                     );
