@@ -27,6 +27,9 @@ use crate::terrain_gen::{
 
 /// Hashed readback table size for nodes requested finer by view rays (`TREE_ASKED` in WGSL).
 pub const TREE_ASKED_WORDS: usize = 16_384;
+/// The atlas's rows the generator leaves for edits (a blast's crater writes about 1,300 nodes): asked without rows, a dig in a full
+/// atlas was drawn at its ancestors' cells, 16 to 64 cm.
+const EDIT_ROWS: usize = 4096;
 /// How long a parent whose scattered objects are being built is left before it is asked again.
 const DEFER_MS: u128 = 100;
 /// The bytes of near variants sent to the generator in a frame at most (one variant whatever its size): copying a forest's at once
@@ -1113,6 +1116,32 @@ impl RenderTreeLod {
         best
     }
 
+    /// The finest cell the GPU's table shows at world point `p`: its level and matter (a ray stops there or above it). None without
+    /// the root.
+    pub fn shown_at(&self, p: [f64; 3]) -> Option<(u8, u8)> {
+        let rt = self.terrain.as_ref()?;
+        let v = [0, 1, 2].map(|a| ((p[a] - rt.origin[a]) * 100.0).floor() as i32);
+        let root = v.map(|c| c.div_euclid(rt.root_size_voxels()));
+        let s = rt.slots;
+        let slot = (root[0].rem_euclid(s[0]) + s[0] * (root[1].rem_euclid(s[1]) + s[1] * root[2].rem_euclid(s[2]))) as usize;
+        if rt.slot_coords.get(slot).copied().flatten() != Some(root) {
+            return None;
+        }
+        let (mut id, mut k) = (*self.store.roots.get(slot)? as usize, rt.root_level);
+        loop {
+            let child = *self.tree_table.get(id * 4 + 1)?;
+            if k == 0 || child <= 0 {
+                let x = self.tree_table[id * 4];
+                let at = v.map(|c| ((c >> k) & 15) as usize);
+                let matter = if x < 0 { -x as u8 } else if x > 0 { self.store.bricks.get(&id)?[at[0] + 16 * at[1] + 256 * at[2]] } else { 0 };
+                return Some((k, matter));
+            }
+            let o = v.map(|c| ((c >> (k + 3)) & 1) as usize);
+            id = child as usize + o[0] + 2 * o[1] + 4 * o[2];
+            k -= 1;
+        }
+    }
+
     /// The terrain's rows in the atlas (a bench's diagnostic): by level, those within `near_m` of `eye`, those before it in the
     /// view's cone (`half` radians around `forward`) and those out of it.
     pub fn census(&self, eye: [f64; 3], forward: [f64; 3], half: f64, near_m: f64) -> Vec<[usize; 3]> {
@@ -1263,6 +1292,8 @@ impl RenderTreeLod {
             return;
         }
         self.pressed_at = Some(now);
+        // (edited nodes left without a row at the last upload: the atlas is full, whatever its count says)
+        let free_room = if self.edited_first.is_empty() { free_room } else { 0.0 };
         // (the rows behind the eye first: the whole image was drawn up to twice as coarse while half of the atlas held what is not seen)
         if free_room < 0.25 {
             self.unseen = (self.unseen + 0.1).min(1.0);
@@ -1932,10 +1963,10 @@ impl RenderTreeLod {
         }
 
         // 4. Generate highest-priority leaves in one GPU batch (sync in warm_up, async live).
-        // (no more parents than the atlas's room holds their 8 children past 256 rows and the nodes waiting for one: asked without
+        // (no more parents than the atlas's room holds their 8 children past `EDIT_ROWS` rows and the nodes waiting for one: asked without
         // rows, a full atlas's children waited for them, their parents drawn instead)
         let leaf_budget = max_gen_nodes;
-        let room_parents = self.rows_room.saturating_sub(256 + self.store.modified.len() + 8 * self.in_flight.len()) / 8;
+        let room_parents = self.rows_room.saturating_sub(EDIT_ROWS + self.store.modified.len() + 8 * self.in_flight.len()) / 8;
         let max_parents = (leaf_budget / 8).max(1).min(room_parents);
         let mut wants: Vec<(f64, usize, u8, i32, i32, i32)> = Vec::new();
         let snow_waiting = !warm_up_mode && !rt.snow_queue.is_empty();
