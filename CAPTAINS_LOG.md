@@ -2966,6 +2966,23 @@ refused (since Session 32: before it, edited columns never left). The renderer's
 
 ---
 
+### Session 30, Suite 5 (branch `claude/big-city-a45ec1`) — 04/12/2026 : Blocks Drawn Over Craters That Were Not There (Item 6, Part 2)
+
+**Reproduced with the real renderer, the frame as the game makes it** (`crates/tp-render/tests/blast_drawn.rs`: 16 blasts of the game's tool on
+the rocks and plants of `test-river`): **71 817 voxels of the intact relief drawn over the craters in 32 bricks** from 10 m, 90 693 in 44 bricks
+from 3 m; the largest a slab of grass of 48 × 16 × 64 cm, flat on brick borders, with nothing of it in the world.
+- **Cause, not the atlas:** a scattered object that a blast changes is taken out of the terrain's tree, the bricks under it made again
+  (`pump_unstamps`). The blast's crater still waited in the queue of edits, the store alone was read: the generator's relief, without the
+  crater, took its place in the queue, for good. The oracle's generator carves its craters itself; the port's does not.
+- **Fixed:** the edit still waiting is read first. **0 voxels** in both sequences. Where the column has left, an object's cell already open
+  stays open.
+- **Why the earlier tests missed it:** they compared what the world sends with its columns, without the scattered objects' bricks.
+
+**Verification Gate** (on `next` `a9eae5a`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, `blast_drawn` **2 passed** (the
+same run without the fix counted the bricks above).
+
+---
+
 ### Session 36 (branch `claude/water-0cbc14`) — 04/12/2026 : The Water of Yohan's Play Test (Items 8, 9 and 10)
 
 **Asked:** items 10 (a Spring tool in `tp-app`), 8 parts 2 and 3 (the sea to the horizon, distant rivers visible) and 9 (water that
