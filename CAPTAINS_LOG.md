@@ -2974,7 +2974,7 @@ from 3 m; the largest a slab of grass of 48 × 16 × 64 cm, flat on brick border
 - **Cause, not the atlas:** a scattered object that a blast changes is taken out of the terrain's tree, the bricks under it made again
   (`pump_unstamps`). The blast's crater still waited in the queue of edits, the store alone was read: the generator's relief, without the
   crater, took its place in the queue, for good. The oracle's generator carves its craters itself; the port's does not.
-- **Fixed:** the edit still waiting is read first. **0 voxels** in both sequences. Where the column has left, an object's cell already open
+- **Fixed:** the edit still waiting is read first (`pump_unstamps` written anew since by Session 35: an object waits for the edits under it). **0 voxels** in both sequences. Where the column has left, an object's cell already open
   stays open.
 - **Why the earlier tests missed it:** they compared what the world sends with its columns, without the scattered objects' bricks.
 - **Found on the way, fixed: plants beside a crater cut flat at a brick's border**, their tops in the air, the ground whole under them. An
@@ -2983,6 +2983,8 @@ from 3 m; the largest a slab of grass of 48 × 16 × 64 cm, flat on brick border
   the foot of 24 plants lost 17 941 of their 19 108 cells there, **0** now (`edited_plants.rs`). Not timed on an idle machine (20 and 39 µs a
   brick without, 30 and 79 with, other builds running); the edits have 4 ms a frame as before.
 - **The atlas was not full in Yohan's play**: 357 587 bricks of 393 216, about 35 000 rows free, a blast writes about 1 300 nodes.
+- **Checked on `next` with Session 35's code**, 16 blasts from 3 m and from 10 m: nothing hangs in the image but thrown grains and one piece of
+  135 cells of a blasted bush, which stands there in the world.
 - **A full atlas draws no wrong block either** (Session 34's `full_atlas_edits.rs`, 40 quick blasts in an atlas held to 65 536 rows, what a ray
   meets against the stored edits): 0 voxels of 384 768 differ at 1 cm, the rest drawn at 2 to 4 cm, with Session 34's 4 096 rows kept for edits
   and without them (256 kept, 259 left free). `terrain_edits.rs` needed no change for it.
