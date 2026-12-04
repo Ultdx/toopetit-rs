@@ -14,6 +14,8 @@ pub mod floating_origin;
 pub mod fracture;
 pub mod fracture_job;
 pub mod granular;
+pub mod granular_relax;
+pub mod granular_throw;
 pub mod held_off;
 pub mod imprint;
 pub mod islands;
@@ -56,6 +58,8 @@ pub use granular::{
     MAX_CLUMP, MAX_DEBRIS, MAX_DROP, MAX_GRAINS, POUR_DROP, RELAX_CHECKS, REPOSE_BASE,
     SEGMENT_FLOATS, ballistic,
 };
+pub use granular_relax::{Calm, GrainWorld, RelaxStats, Relaxation, Space};
+pub use granular_throw::{GrainBlast, GrainParent, Thrown, piece_side};
 pub use held_off::{HOLD_DEFAULTS, HeldBody, HoldOptions, HoldStats, hold_off};
 pub use imprint::{
     FootSide, Gait, GroundProbe, ImprintParams, ImprintTable, OneColumn, PACKED_CELLS, PressOutcome, PrintChange, PrintColumn,

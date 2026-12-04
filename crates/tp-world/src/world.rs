@@ -11,7 +11,7 @@ use slotmap::{Key, SlotMap};
 use tp_math::IVec3;
 use tp_physics::{
     BodyKind, CollisionFilterMeta, ContactBodyTask, DebrisField, DustCloudEvent, Fire, FireConfig,
-    FlyingChunk, FracturePlan, GrabState, Granular, GranularTable, ImprintTable, Machines,
+    FlyingChunk, FracturePlan, GrabState, Granular, ImprintTable, Machines,
     ObjectId, PhysicsEngine, PhysicsStepStats, ShallowConfig, ShallowWater, SoftBody,
     StaticMatter, StructureNet, StructureSettings, TransformPose, Vehicle, VehicleSpec,
     detached_islands, detect_vehicle_crashes, execute_fracture, shave_volume, step_flying_chunks,
@@ -158,7 +158,6 @@ pub struct VoxelWorld {
     pub static_matter: StaticMatter,
     pub physics: PhysicsEngine,
     pub granular: Granular,
-    pub granular_table: GranularTable,
     /// The share of a blast's crater thrown as loose matter that lands and is laid again (the oracle's command `loose`: 0 by
     /// default as its; its grenades and thrown charges 0.1). Cells laid and lost since the world began.
     pub blast_loose: f64,
@@ -261,7 +260,6 @@ impl VoxelWorld {
         let palette = Arc::new(palette);
         let static_matter = StaticMatter::new(&palette);
         let granular = Granular::new(&palette);
-        let granular_table = GranularTable::from_palette(&palette);
         let imprint_table = ImprintTable::from_palette(&palette);
         let default_humanoid = Arc::new(procedural_humanoid(&palette));
         // (a flat ground of columns: a world built by hand stands on it; a scene's world takes its own terrain, or none)
@@ -276,7 +274,6 @@ impl VoxelWorld {
             static_matter,
             physics: PhysicsEngine::new(DVec3::ZERO),
             granular,
-            granular_table,
             blast_loose: 0.0,
             loose_laid: 0,
             loose_lost: 0,
