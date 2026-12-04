@@ -2897,3 +2897,16 @@ water, lava (`frozen`), basins and pockets via shared `GroundMap` and `AirMap` (
   steady GPU 3.49 ms / 286.4 FPS), vase view (`--eye=1.63,1.59,0.98 --yaw=-0.25 --pitch=-0.5`: sim 4.0 s in 565 ms, steady GPU 3.30 ms /
   303.1 FPS), top-down vase view (`--eye=1.38,1.55,0.12 --yaw=0.0 --pitch=-1.35`: steady GPU 5.41 ms / 184.8 FPS). Visually inspected:
   translucent blue water cleanly fills the inside of the porcelain vase while the vase rests stably on the workbench.
+
+### Session 36 (branch `claude/water-0cbc14`) — 04/12/2026 : The Water of Yohan's Play Test (Items 8, 9 and 10)
+
+**Asked:** items 10 (a Spring tool in `tp-app`), 8 parts 2 and 3 (the sea to the horizon, distant rivers visible) and 9 (water that
+spreads briskly without costing frames) of the play test on `main` f81dfe4, a merge request each.
+
+**1. The Spring tool (key 8; `tp-world/src/springs.rs`):** a spring where the camera looks, at the panel's L/s (100 by default), running
+until "Stop springs" (the scene's own springs never stopped). Its flow rises through a disc of 25 cm: in one column of water 8 cm wide,
+400 L/s stood up as a spike of 35 cm. Refused with its reason where nothing would be seen: no terrain (the water runs on it), a floor
+or a roof of an object. **A dry scene has water from its first water command on**, as in the oracle (`hasWater`: its layer made): the
+port kept `has_water` as at the load, so nothing floated in water poured there, and its fires did not know of it. Test `spring_tool.rs`
+(`dunes`: 60 L/s for 10 s is 0.600 m³ poured, kept and soaked to 1e-6; a block of wood floats in the pit a spring filled, 1.2 m over its
+floor; stopped; `lab`, without a terrain: refused).
