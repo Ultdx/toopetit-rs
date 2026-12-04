@@ -707,6 +707,26 @@ impl CachedRegion {
     }
 }
 
+/// The scatter's regions of 16 × 16 columns to place: whole, and for a level's rules only (its least dimension, the rules kept).
+#[derive(Default, Clone)]
+pub struct RegionAsks {
+    pub full: Vec<(i32, i32)>,
+    pub lod: Vec<(i32, i32, i32, Vec<bool>)>,
+}
+
+impl RegionAsks {
+    pub fn is_empty(&self) -> bool {
+        self.full.is_empty() && self.lod.is_empty()
+    }
+}
+
+/// Regions placed (`TerrainChunkJob::place_regions`): their objects.
+#[derive(Default)]
+pub struct PlacedRegions {
+    pub full: Vec<((i32, i32), Vec<RegionInstance>)>,
+    pub lod: Vec<((i32, i32, i32), Vec<RegionInstance>)>,
+}
+
 /// Deterministic chunk & brick-tree generator job (`ChunkJob` parity).
 /// A column at most this tall (voxels, `MAX_COLUMN`: its bricks' keys hold 1,024 layers, a block left).
 pub const COLUMN_MOST: i32 = 16384 - CHUNK_SIZE;
@@ -1894,7 +1914,8 @@ impl TerrainChunkJob {
             let n_rules = self.spec.scatter.as_ref().map_or(0, |r| r.len());
             let slot = Arc::new(std::sync::Mutex::new(None));
             let reply = Arc::clone(&slot);
-            std::thread::spawn(move || {
+            // (on the threads of what no frame waits for: on rayon's own pool, the physics' step waited behind the trees being built)
+            crate::background::background().spawn(move || {
                 use rayon::prelude::*;
                 let mut built: Vec<_> = base.par_iter().filter_map(|&(r, s)| build_variant_base(&inputs, r, s)).collect();
                 built.extend(fine.par_iter().filter_map(|&(r, s)| build_variant_fine(&inputs, n_rules, r, s)).collect::<Vec<_>>());
@@ -3131,14 +3152,18 @@ impl TerrainChunkJob {
     /// Pre-populate all uncached scatter regions touched by a batch of `(lo, hi, min_dim)` LOD
     /// queries in parallel across CPU cores (`rayon` on native targets, sequential on `wasm32`).
     pub fn warm_regions_lod(&mut self, queries: &[([f64; 3], [f64; 3], i32)]) {
+        let asks = self.regions_missing(queries);
+        let placed = self.place_regions(&asks);
+        self.take_regions(placed);
+    }
+
+    /// The regions those queries read that are not there yet.
+    pub fn regions_missing(&mut self, queries: &[([f64; 3], [f64; 3], i32)]) -> RegionAsks {
         if queries.is_empty()
             || self.spec.scatter.as_deref().is_none_or(|s| s.is_empty())
         {
-            return;
+            return RegionAsks::default();
         }
-        let _ = self.warm_probe();
-        self.ensure_clearings();
-        self.ensure_point_columns();
         let max_dims = self.rule_max_dims();
         let n_rules = max_dims.len();
         let span = (CHUNK_SIZE * 16) as f64;
@@ -3186,9 +3211,19 @@ impl TerrainChunkJob {
                 }
             }
         }
+        RegionAsks { full: missing_full, lod: missing_lod }
+    }
+
+    /// Those regions placed, in parallel: by this job or another of the same terrain on a thread of its own (the same draws, the same
+    /// objects), given back by [`Self::take_regions`].
+    pub fn place_regions(&mut self, asks: &RegionAsks) -> PlacedRegions {
+        let RegionAsks { full: missing_full, lod: missing_lod } = asks;
         if missing_full.is_empty() && missing_lod.is_empty() {
-            return;
+            return PlacedRegions::default();
         }
+        let _ = self.warm_probe();
+        self.ensure_clearings();
+        self.ensure_point_columns();
 
         #[cfg(not(target_arch = "wasm32"))]
         let (built_full, built_lod): (Vec<_>, Vec<_>) = {
@@ -3215,6 +3250,12 @@ impl TerrainChunkJob {
                 .collect(),
         );
 
+        PlacedRegions { full: built_full, lod: built_lod }
+    }
+
+    /// The regions placed kept where the queries read them.
+    pub fn take_regions(&mut self, placed: PlacedRegions) {
+        let PlacedRegions { full: built_full, lod: built_lod } = placed;
         if self.regions.len() + built_full.len() > 32_768 {
             self.regions.clear();
         }

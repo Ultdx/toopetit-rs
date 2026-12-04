@@ -16,6 +16,8 @@ pub mod error;
 pub mod hot_reload;
 pub mod lighting;
 pub mod objects;
+#[cfg(not(target_arch = "wasm32"))]
+mod region_thread;
 pub mod regional_trees;
 pub mod params;
 pub mod particles;

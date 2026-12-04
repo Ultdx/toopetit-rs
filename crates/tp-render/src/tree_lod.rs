@@ -194,6 +194,9 @@ pub struct TerrainRuntime {
     pub outside: bool,
     pub buried_factor: f64,
     pub job: TerrainChunkJob,
+    /// The thread that places the scatter's regions while the world is drawn.
+    #[cfg(not(target_arch = "wasm32"))]
+    region_thread: Option<crate::region_thread::RegionThread>,
     pub gpu_gen: GpuTerrainGen,
     max_scatter_tall: f64,
     max_scatter_sink: f64,
@@ -263,6 +266,8 @@ impl TerrainRuntime {
         }
         let total_slots = (slots[0] * slots[1] * slots[2]) as usize;
         Ok(Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            region_thread: crate::region_thread::RegionThread::start(&job),
             inst_parts: [0.0; 4],
             carve_cache: FxHashMap::default(),
             spec,
@@ -629,6 +634,23 @@ impl TerrainRuntime {
         Some(out)
     }
 
+    /// The regions those queries read asked of their thread, what it placed taken: true when some are still missing. (False without the
+    /// thread: placed by the caller.)
+    fn ask_regions(&mut self, queries: &[([f64; 3], [f64; 3], i32)]) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(t) = self.region_thread.as_mut() {
+            if t.take(&mut self.job) {
+                let asks = self.job.regions_missing(queries);
+                let missing = !asks.is_empty();
+                t.ask(asks);
+                return missing;
+            }
+            self.region_thread = None;
+        }
+        let _ = queries;
+        false
+    }
+
     /// The scattered objects of each node of a batch. `wait`: their missing variants built here (the warm-up); else on a thread of
     /// their own, `None` for the nodes that meet them until they are (`warm_variants_detached`: asked again at a later frame, the
     /// others sent meanwhile).
@@ -695,9 +717,13 @@ impl TerrainRuntime {
             return vec![Some(Vec::new()); nodes.len()];
         }
 
-        // Warm all uncached scatter regions for this batch in parallel across CPU cores.
+        // The scatter regions not there yet: placed here during the warm-up, else on their thread, their nodes asked again later.
         let t0 = Instant::now();
-        self.job.warm_regions_lod(&region_queries);
+        let placing = !wait && self.ask_regions(&region_queries);
+        if !placing {
+            self.job.warm_regions_lod(&region_queries);
+        }
+        let mut late_nodes: Vec<usize> = Vec::new();
         self.inst_parts[0] = t0.elapsed().as_secs_f64() * 1000.0;
         let t0 = Instant::now();
 
@@ -706,6 +732,10 @@ impl TerrainRuntime {
             Vec::with_capacity(active_nodes.len());
         let mut warm_keys: Vec<(usize, i32, bool)> = Vec::new();
         for (idx, k, lo, hi, min_dim) in active_nodes {
+            if placing && !self.job.regions_missing(&[(lo, hi, min_dim)]).is_empty() {
+                late_nodes.push(idx);
+                continue;
+            }
             let hits = self.job.instances_in_lod(lo, hi, min_dim, false);
             if !hits.is_empty() {
                 let need_near = k <= 3;
@@ -731,6 +761,9 @@ impl TerrainRuntime {
 
         // Pass 3: exact occupied-brick filtering (k <= 3) + stable slot registration + batch pinning.
         let mut out: Vec<Option<Vec<GpuNodeInstance>>> = vec![Some(Vec::new()); nodes.len()];
+        for idx in late_nodes {
+            out[idx] = None;
+        }
         let mut batch_pins: FxHashSet<u32> = FxHashSet::default();
         for (idx, k, lo, hi, hits) in raw_hits {
             if building {
@@ -821,6 +854,10 @@ pub struct RenderTreeLod {
     /// The batches the generator has in flight, the oldest first, and the parents they make children for.
     pending_gen: VecDeque<PendingTerrainGen>,
     in_flight: FxHashSet<usize>,
+    /// The batches sent so far and those taken in (they come back in order): what must wait for a batch sent before it waits until as
+    /// many are done as were sent then.
+    pub(crate) batches_sent: u64,
+    pub(crate) batches_done: u64,
     /// The parents whose scattered objects were still being built, and when: asked again `DEFER_MS` later.
     deferred: FxHashMap<usize, Instant>,
     /// The leaves the last readback's rays wanted finer, the best last (as `want_queue`'s entries): sent before the walk's, whose
@@ -972,6 +1009,8 @@ impl RenderTreeLod {
             asked_active: None,
             pending_gen: VecDeque::new(),
             in_flight: FxHashSet::default(),
+            batches_sent: 0,
+            batches_done: 0,
             deferred: FxHashMap::default(),
             asked_queue: Vec::new(),
             sight: ([0.0; 3], 1.0, 0.0),
@@ -1036,6 +1075,7 @@ impl RenderTreeLod {
         }
         self.pending_gen.clear();
         self.in_flight.clear();
+        self.batches_done = self.batches_sent;
         self.deferred.clear();
         self.asked_queue.clear();
         self.pressure = 0.0;
@@ -1483,6 +1523,7 @@ impl RenderTreeLod {
         let Some(pending) = self.pending_gen.pop_front() else {
             return Ok(0);
         };
+        self.batches_done += 1;
         let out = match res {
             Ok(out) => out,
             // (a batch lost: its parents wanted again)
@@ -1616,6 +1657,7 @@ impl RenderTreeLod {
             }
             self.pending_gen.clear();
             self.in_flight.clear();
+            self.batches_done = self.batches_sent;
         }
 
         let detail = self.effective_detail(base_detail);
@@ -1773,6 +1815,7 @@ impl RenderTreeLod {
                         None,
                     )?;
                     self.trace.root_batches += 1;
+                    self.batches_sent += 1;
                     self.pending_gen.push_back(PendingTerrainGen::Roots {
                         entries: batch,
                         corner,
@@ -2099,6 +2142,7 @@ impl RenderTreeLod {
                     .collect();
                 let inst_empty: Vec<bool> = insts.iter().map(Vec::is_empty).collect();
                 self.in_flight.extend(parents.iter().map(|p| p.0));
+                self.batches_sent += 1;
                 self.pending_gen.push_back(PendingTerrainGen::Children {
                     parents,
                     inst_empty,
@@ -2182,6 +2226,7 @@ impl RenderTreeLod {
                     )?;
                     self.trace.batches += 1;
                     self.trace.parents_sent += chosen.len() as u64;
+                    self.batches_sent += 1;
                     self.pending_gen.push_back(PendingTerrainGen::SnowRefresh {
                         parents: chosen,
                         inst_empty,
