@@ -63,6 +63,11 @@ pub fn run(args: &[String]) -> ExitCode {
     // refinement printed every second of frames, and `--snaps=f,g,...`: the image at those frames)
     let turn_deg: Option<f64> = flag_value(args, "turn").and_then(|s| s.parse().ok());
     let trace_lod = args.iter().any(|a| a == "--trace-lod");
+    // (`--speed=m/s`: the flight's speed, 12 m/s by default: 0.2 m a frame)
+    let fly_speed: f64 = flag_value(args, "speed").and_then(|s| s.parse().ok()).unwrap_or(12.0);
+    // (`--luma=r`: the image read back every frame, its frames darker than the one before by that ratio printed with the root
+    // window's moves: the shadows that flash while moving)
+    let luma: Option<f64> = flag_value(args, "luma").and_then(|s| s.parse().ok());
     let snaps: Vec<u32> = flag_value(args, "snaps")
         .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
         .unwrap_or_default();
@@ -465,7 +470,10 @@ pub fn run(args: &[String]) -> ExitCode {
         let t_run = Instant::now();
         let fly_fwd = cam.forward();
         let fly_horiz_len = (fly_fwd[0] * fly_fwd[0] + fly_fwd[2] * fly_fwd[2]).sqrt().max(1e-6);
-        let fly_step = [fly_fwd[0] / fly_horiz_len * 0.20, 0.0, fly_fwd[2] / fly_horiz_len * 0.20];
+        let fly_m = fly_speed / 60.0;
+        let fly_step = [fly_fwd[0] / fly_horiz_len * fly_m, 0.0, fly_fwd[2] / fly_horiz_len * fly_m];
+        let mut luma_before: Option<(f64, Vec<f64>)> = None;
+        let mut corner_before = None;
         let snap_step = (frames / 4).max(1);
         let mut snap_idx = 0usize;
 
@@ -486,6 +494,10 @@ pub fn run(args: &[String]) -> ExitCode {
             if fly && f > 0 {
                 cam.eye[0] += fly_step[0];
                 cam.eye[2] += fly_step[2];
+                // (the world's columns follow the eye, as the app's)
+                if let Some(ref mut w) = world {
+                    w.focus = glam::DVec3::from_array(cam.eye);
+                }
             }
             // (the world's time this frame: the dig or blast, its step, what is handed to the renderer)
             let t_world = Instant::now();
@@ -590,7 +602,7 @@ pub fn run(args: &[String]) -> ExitCode {
                             "  budget f{:>5} | GPU {:>6.2} ms | resolution {:>3.0}% ({}x{}) | LOD scale {:.2} | reach {:>4.1} m | nodes {:>7} | atlas {} bricks, {} layers P {:.2}",
                             f + 1,
                             stats.timings.total_gpu_ms,
-                            stats.budget_resolution * 100.0,
+                            stats.resolution_share() * 100.0,
                             stats.trace_width,
                             stats.trace_height,
                             stats.detail_scale,
@@ -623,6 +635,23 @@ pub fn run(args: &[String]) -> ExitCode {
                             stats.atlas_pressure
                         );
                         gen_since = 0;
+                    }
+                    if let Some(ratio) = luma {
+                        let corner = renderer.tree_lod.terrain.as_ref().and_then(|t| t.corner);
+                        if corner != corner_before {
+                            println!("  luma f{f:>5}: root window at {corner:?}");
+                            corner_before = corner;
+                        }
+                        if let Ok(rgba) = target.read_rgba8(&ctx) {
+                            let (mean, tiles) = tile_lumas(&rgba, width as usize, height as usize);
+                            if let Some((m0, t0)) = &luma_before {
+                                let darker = tiles.iter().zip(t0).filter(|(a, b)| **a < **b * ratio).count();
+                                if mean < m0 * ratio || darker * 8 > tiles.len() {
+                                    println!("  luma f{f:>5}: mean {m0:.2} -> {mean:.2}, {darker} of {} tiles darker", tiles.len());
+                                }
+                            }
+                            luma_before = Some((mean, tiles));
+                        }
                     }
                     if snaps.contains(&f) {
                         let snap_path = out_dir.join(format!("{scene_id}{suffix}_f{f}.png"));
@@ -780,6 +809,22 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("\nGPU BENCHMARK FAILED ({failures} scene errors).");
         ExitCode::FAILURE
     }
+}
+
+/// The image's mean luminance and that of its 32 × 18 tiles (0 to 255).
+fn tile_lumas(rgba: &[u8], w: usize, h: usize) -> (f64, Vec<f64>) {
+    let (nx, ny) = (32usize, 18usize);
+    let (mut sum, mut n) = (vec![0.0f64; nx * ny], vec![0u32; nx * ny]);
+    for y in (0..h).step_by(2) {
+        for x in (0..w).step_by(2) {
+            let p = &rgba[4 * (y * w + x)..];
+            let t = y * ny / h * nx + x * nx / w;
+            sum[t] += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+            n[t] += 1;
+        }
+    }
+    let mean = sum.iter().sum::<f64>() / n.iter().sum::<u32>().max(1) as f64;
+    (mean, sum.iter().zip(&n).map(|(s, n)| s / (*n).max(1) as f64).collect())
 }
 
 /// The regional objects' bricks edited in the world drawn as they are (`take_regional_edits`): their trees reduced again over them,
