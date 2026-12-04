@@ -37,6 +37,7 @@ mod rigid_joints;
 pub mod place;
 pub mod rules;
 pub mod session;
+mod springs;
 pub mod step_rules;
 pub mod world_queries;
 pub mod terrain_islands;

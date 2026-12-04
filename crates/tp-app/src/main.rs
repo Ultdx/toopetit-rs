@@ -3,10 +3,10 @@
 //!
 //! Controls:
 //! - Right Mouse Button (hold) + Move: Look around
-//! - Left Mouse Button: Apply active sandbox tool (Dig / Explode / Shoot / Fire / Water / Actor)
+//! - Left Mouse Button: Apply active sandbox tool (Dig / Explode / Shoot / Fire / Water / Actor / Spring)
 //! - WASD / Arrow Keys + Space/E (up) + C/Q (down): Fly camera (Shift = 4x boost, Ctrl = 0.25x slow)
 //! - Mouse Wheel: Adjust fly speed
-//! - 1..7: Select sandbox tool | P: Pause/Resume simulation | Z/Y: Undo/Redo
+//! - 1..8: Select sandbox tool | P: Pause/Resume simulation | Z/Y: Undo/Redo
 //! - F3: Toggle the telemetry, physics and visual control panel
 //! - F5: Reload current scene JSON from disk | R: Reset camera
 
@@ -84,6 +84,8 @@ impl CliConfig {
 
 /// The share of a blast's crater thrown as loose matter (the oracle's grenades' and thrown charges' `loose`).
 const BLAST_LOOSE: f64 = 0.1;
+/// What a spring of the Spring tool gives at first (L/s).
+const SPRING_RATE: f64 = 100.0;
 /// The models the Actor tool asks for, in order, with their clip at rest: Erika (test-mixamo's, her FBX in the scenes' `models/local`,
 /// never committed), then test-models' humanoid; the first the scene's actors know.
 const ACTOR_TOOL_MODELS: &[(&str, &str)] = &[("erika", "rest"), ("human", "idle")];
@@ -125,6 +127,8 @@ struct ActiveApp {
     blast_seed: u32,
     /// The Actor tool's actors so far (their ids).
     actor_seq: u32,
+    /// What the Spring tool's next spring gives (L/s).
+    spring_rate: f64,
     /// The bullets in flight (16 at most), the button held (`firing`) and the time toward the next shot.
     bullets: Vec<Bullet>,
     firing: bool,
@@ -274,6 +278,7 @@ impl ActiveApp {
             current_weather: WeatherPreset::Clear,
             blast_seed: 1,
             actor_seq: 0,
+            spring_rate: SPRING_RATE,
             bullets: Vec::new(),
             firing: false,
             fire_acc: 0.0,
@@ -506,6 +511,13 @@ impl ActiveApp {
                     self.set_toast(format!("Water poured ({} active tiles)", self.world.water.active.len()));
                 }
             }
+            SandboxTool::Spring => match self.world.spring_tool(eye, fwd, self.spring_rate) {
+                Ok(p) => {
+                    let n = self.world.user_springs().len();
+                    self.set_toast(format!("Spring at ({:.1}, {:.1}): {:.0} L/s, {n} running", p.x, p.z, self.spring_rate));
+                }
+                Err(why) => self.set_toast(why),
+            },
             SandboxTool::SpawnActor => {
                 // (a scene's model actor under the ray: limp, shoved along it; else a voxel character as the oracle's games add one,
                 // `actor-spawn/v1`: Erika when the scene has her (her files in models/local, never committed), else test-models'
@@ -739,6 +751,7 @@ impl ActiveApp {
             .and_then(|(m, until)| if Instant::now() < *until { Some(m.as_str()) } else { None });
         let raw_input = self.egui_state.take_egui_input(&self.window);
         let mut actions = ui::UiActions::default();
+        let mut springs = ui::SpringPanel { rate: self.spring_rate, count: self.world.user_springs().len() };
         let full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
             actions = ui::draw_overlay(
                 ctx,
@@ -758,8 +771,10 @@ impl ActiveApp {
                 &self.available_scenes,
                 &mut self.renderer.options,
                 toast_str,
+                &mut springs,
             );
         });
+        self.spring_rate = springs.rate;
         self.egui_state
             .handle_platform_output(&self.window, full_output.platform_output);
 
@@ -824,6 +839,10 @@ impl ActiveApp {
         }
         if actions.reset_camera {
             self.camera = self.default_camera;
+        }
+        if actions.stop_springs {
+            let n = self.world.stop_user_springs();
+            self.set_toast(format!("{n} springs stopped"));
         }
         if actions.undo {
             match self.world.apply_command(Command::Undo { mode: UndoMode::Live }) {
@@ -939,6 +958,7 @@ impl ApplicationHandler for AppRunner {
                                 | KeyCode::Digit5
                                 | KeyCode::Digit6
                                 | KeyCode::Digit7
+                                | KeyCode::Digit8
                         )
                     {
                         let idx = match code {
@@ -948,7 +968,8 @@ impl ApplicationHandler for AppRunner {
                             KeyCode::Digit4 => 3,
                             KeyCode::Digit5 => 4,
                             KeyCode::Digit6 => 5,
-                            _ => 6,
+                            KeyCode::Digit7 => 6,
+                            _ => 7,
                         };
                         app.active_tool = SandboxTool::ALL[idx];
                         app.set_toast(format!("Tool: {}", app.active_tool.label()));

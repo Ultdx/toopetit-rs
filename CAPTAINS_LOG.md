@@ -2932,3 +2932,18 @@ refused (since Session 32: before it, edited columns never left). The renderer's
 `cargo test --workspace --release` without the tests that drive the GPU (`pbf_gpu_`) **295 passed, 0 failed, 7 ignored** (95 suites),
 `tp-bench load`, `collapse`, `crash`, `water`, `gen-parity`, `city-blast`, `column` **PASS**, `gpu --scenes=test-river` **PASS**; on `653c277`,
 `gpu --scenes=test-castle,big-city` **PASS** (the gate owed on `0f62660`).
+
+---
+
+### Session 36 (branch `claude/water-0cbc14`) — 04/12/2026 : The Water of Yohan's Play Test (Items 8, 9 and 10)
+
+**Asked:** items 10 (a Spring tool in `tp-app`), 8 parts 2 and 3 (the sea to the horizon, distant rivers visible) and 9 (water that
+spreads briskly without costing frames) of the play test on `main` f81dfe4, a merge request each.
+
+**1. The Spring tool (key 8; `tp-world/src/springs.rs`):** a spring where the camera looks, at the panel's L/s (100 by default), running
+until "Stop springs" (the scene's own springs never stopped). Its flow rises through a disc of 25 cm: in one column of water 8 cm wide,
+400 L/s stood up as a spike of 35 cm. Refused with its reason where nothing would be seen: no terrain (the water runs on it), a floor
+or a roof of an object. **A dry scene has water from its first water command on**, as in the oracle (`hasWater`: its layer made): the
+port kept `has_water` as at the load, so nothing floated in water poured there, and its fires did not know of it. Test `spring_tool.rs`
+(`dunes`: 60 L/s for 10 s is 0.600 m³ poured, kept and soaked to 1e-6; a block of wood floats in the pit a spring filled, 1.2 m over its
+floor; stopped; `lab`, without a terrain: refused).

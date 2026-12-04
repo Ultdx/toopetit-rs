@@ -15,10 +15,11 @@ pub enum SandboxTool {
     Ignite,
     Water,
     SpawnActor,
+    Spring,
 }
 
 impl SandboxTool {
-    pub const ALL: [SandboxTool; 7] = [
+    pub const ALL: [SandboxTool; 8] = [
         SandboxTool::Inspect,
         SandboxTool::Dig,
         SandboxTool::Explode,
@@ -26,6 +27,7 @@ impl SandboxTool {
         SandboxTool::Ignite,
         SandboxTool::Water,
         SandboxTool::SpawnActor,
+        SandboxTool::Spring,
     ];
 
     pub fn label(self) -> &'static str {
@@ -37,8 +39,16 @@ impl SandboxTool {
             SandboxTool::Ignite => "Fire (5)",
             SandboxTool::Water => "Water (6)",
             SandboxTool::SpawnActor => "Actor (7)",
+            SandboxTool::Spring => "Spring (8)",
         }
     }
+}
+
+/// The Spring tool's settings: what a spring gives (L/s), and how many run.
+#[derive(Debug, Clone, Copy)]
+pub struct SpringPanel {
+    pub rate: f64,
+    pub count: usize,
 }
 
 /// Actions requested from the F3 overlay back to the main application loop.
@@ -50,6 +60,7 @@ pub struct UiActions {
     pub undo: bool,
     pub redo: bool,
     pub weather_preset: Option<WeatherPreset>,
+    pub stop_springs: bool,
 }
 
 /// Draw the compact F3 telemetry HUD, visual feature controls, and live physics simulation panel.
@@ -72,6 +83,7 @@ pub fn draw_overlay(
     available_scenes: &[String],
     options: &mut RenderOptions,
     toast: Option<&str>,
+    springs: &mut SpringPanel,
 ) -> UiActions {
     let mut actions = UiActions::default();
 
@@ -201,6 +213,14 @@ pub fn draw_overlay(
                             ui.selectable_value(active_tool, tool, tool.label());
                         }
                     });
+                    if *active_tool == SandboxTool::Spring || springs.count > 0 {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Slider::new(&mut springs.rate, 5.0..=1000.0).logarithmic(true).text("Spring").suffix(" L/s"));
+                            if ui.add_enabled(springs.count > 0, egui::Button::new(format!("Stop springs ({})", springs.count))).clicked() {
+                                actions.stop_springs = true;
+                            }
+                        });
+                    }
                     ui.horizontal(|ui| {
                         ui.label("Weather:");
                         for (preset, name) in [
