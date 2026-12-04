@@ -162,6 +162,8 @@ pub struct VoxelWorld {
     /// The share of a blast's crater thrown as loose matter that lands and is laid again (the oracle's command `loose`: 0 by
     /// default as its; its grenades and thrown charges 0.1). Cells laid and lost since the world began.
     pub blast_loose: f64,
+    /// The voxels an island search explores at most in a regional object of a scene (`world.regionalIslands`, `regional.rs`).
+    pub regional_islands: usize,
     pub loose_laid: u64,
     pub loose_lost: u64,
     pub debris: DebrisField,
@@ -278,6 +280,7 @@ impl VoxelWorld {
             granular,
             granular_table,
             blast_loose: 0.0,
+            regional_islands: crate::regional::REGIONAL_ISLANDS,
             loose_laid: 0,
             loose_lost: 0,
             debris: DebrisField::new(),
@@ -363,6 +366,9 @@ impl VoxelWorld {
         // (`world.seed = d.seed`: the rules' random numbers from it)
         world.seed = loaded.description.seed;
         world.rules_state = RulesState::new(world.seed);
+        if let Some(n) = loaded.description.world.as_ref().and_then(|w| w.regional_islands) {
+            world.regional_islands = n as usize;
+        }
         if let Some(sea) = loaded.description.water.as_ref().and_then(|w| w.sea.as_ref()) {
             world.terrain.set_snow_floor((sea.level - world.terrain.origin.y) * 100.0);
         }
@@ -1080,8 +1086,14 @@ impl VoxelWorld {
 
     /// Execute a single typed [`Command`] immediately.
     pub fn apply_command(&mut self, cmd: Command) -> CommandOutcome {
-        // (the bricks of the regional objects it writes, generated first)
+        // (the bricks of the regional objects it writes, generated first; what it wrote in them edited at once, read as written)
         self.regional_before(&cmd);
+        let out = self.run_command(cmd);
+        self.regional_after();
+        out
+    }
+
+    fn run_command(&mut self, cmd: Command) -> CommandOutcome {
         match cmd {
             Command::Dig {
                 center,
@@ -1103,6 +1115,7 @@ impl VoxelWorld {
                     None,
                     UndoMode::Live,
                     hit_kind,
+                    None,
                 ))
             }
             Command::Shoot {
@@ -1156,7 +1169,21 @@ impl VoxelWorld {
                 material,
                 only_materials,
                 undo,
+                targets,
             } => {
+                // (`targets`: those objects only, all of them there; a shape of `MAX_CELLS` at most, 64 M for regional ones)
+                if let Some(t) = &targets {
+                    if t.iter().any(|&id| !self.objects.contains_key(id)) {
+                        return CommandOutcome::Refused("missing target".into());
+                    }
+                    let regional = !t.is_empty() && t.iter().all(|&id| self.objects[id].regional.is_some());
+                    let most = if regional { crate::transactions::MAX_REGIONAL_CELLS } else { crate::transactions::MAX_CELLS };
+                    let (lo, hi) = crate::transactions::shape_world_aabb(&shape);
+                    let d = hi - lo;
+                    if d.x * d.y * d.z * 1e6 > most {
+                        return CommandOutcome::Refused(format!("shape too large (more than {most} cells)"));
+                    }
+                }
                 // (the command's point and radius, `waterEdits`: a box its centre and half its largest side)
                 let (point, r) = match &shape {
                     ModifyShape::Sphere { center, radius_m } => (DVec3::from_array(*center), *radius_m),
@@ -1174,9 +1201,19 @@ impl VoxelWorld {
                     only_materials.as_deref(),
                     undo,
                     None,
+                    targets.as_deref(),
                 ))
             }
-            Command::CreateStructure {
+            Command::CreateStructure { id, name, position, rotation, dims, material } => {
+                if self.palette.material(material).is_none() {
+                    return CommandOutcome::Refused(format!("unknown matter {material}"));
+                }
+                match self.create_structure(id.as_deref(), name.as_deref(), position, rotation, IVec3::from_array(dims)) {
+                    Ok(oid) => CommandOutcome::Spawned(oid),
+                    Err(e) => CommandOutcome::Refused(e),
+                }
+            }
+            Command::AddBlock {
                 name,
                 origin,
                 rotation,
@@ -1471,6 +1508,7 @@ impl VoxelWorld {
         only_materials: Option<&[u8]>,
         undo: UndoMode,
         hit_kind: Option<crate::model_actors::HitKind>,
+        targets: Option<&[ObjectId]>,
     ) -> ModifyReport {
         let tx_id = self.transactions.allocate_id();
         let record_deltas = undo != UndoMode::None;
@@ -1482,8 +1520,11 @@ impl VoxelWorld {
 
         let (wlo, whi) = crate::transactions::shape_world_aabb(&shape);
 
-        // 1. Edit overlapping voxel objects.
-        let obj_ids: Vec<ObjectId> = self.objects.keys().collect();
+        // 1. Edit overlapping voxel objects (`targets`: those only).
+        let obj_ids: Vec<ObjectId> = match targets {
+            Some(t) => t.to_vec(),
+            None => self.objects.keys().collect(),
+        };
         for oid in obj_ids {
             let (olo, ohi, origin, rot, is_static) = {
                 let obj = &self.objects[oid];
@@ -1503,7 +1544,8 @@ impl VoxelWorld {
             let rev_after = obj.revision.wrapping_add(1);
             // (a resting object's cells taken: its island pass's seeds, `cut_resting.rs`; an actor's part's, `actor_parts.rs`)
             let mut taken: Vec<IVec3> = Vec::new();
-            let resting = Self::cut_resting(obj) || self.model_actors.part_of.contains_key(&oid);
+            // (and a regional object's: its bounded search's, `regional.rs`)
+            let resting = Self::cut_resting(obj) || obj.regional.is_some() || self.model_actors.part_of.contains_key(&oid);
             let n = apply_shape_to_volume(
                 TargetVolume::Object(oid),
                 obj.volume_mut(),
@@ -1540,51 +1582,55 @@ impl VoxelWorld {
             }
         }
 
-        // 2. Edit overlapping terrain columns, grown first where the command reaches under their base or over their top
-        // (`terrain.ts:fit`: a block of matter under its deepest cell, of air over an addition).
-        let up = matches!(op, ModifyOp::Add | ModifyOp::Replace);
-        let fit = match shape {
-            ModifyShape::Sphere { center, radius_m } => {
-                crate::terrain_stream::FitShape::Sphere { centre: DVec3::from_array(center), radius: radius_m }
+        // 2. Edit overlapping terrain columns (never with `targets`), grown first where the command reaches under their base or over
+        // their top.
+        if targets.is_none() {
+            // (`terrain.ts:fit`: a block of matter under its deepest cell, of air over an addition).
+            let up = matches!(op, ModifyOp::Add | ModifyOp::Replace);
+            let fit = match shape {
+                ModifyShape::Sphere { center, radius_m } => {
+                    crate::terrain_stream::FitShape::Sphere { centre: DVec3::from_array(center), radius: radius_m }
+                }
+                _ => crate::terrain_stream::FitShape::Box { lo: wlo, hi: whi },
+            };
+            for g in self.terrain.fit(fit, up, self.tick) {
+                self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
             }
-            _ => crate::terrain_stream::FitShape::Box { lo: wlo, hi: whi },
-        };
-        for g in self.terrain.fit(fit, up, self.tick) {
-            self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
-        }
-        let (cx0, cz0) = self.terrain.col_coords(wlo.x, wlo.z);
-        let (cx1, cz1) = self.terrain.col_coords(whi.x, whi.z);
-        for cz in cz0..=cz1 {
-            for cx in cx0..=cx1 {
-                let col = self.terrain.ensure_column(cx, cz, self.tick);
-                let origin = col.world_origin();
-                let rev_after = col.revision.wrapping_add(1);
-                // (the cells it takes: where the terrain's islands are looked for, `terrain_islands`)
-                let mut taken: Vec<IVec3> = Vec::new();
-                let n = apply_shape_to_volume(
-                    TargetVolume::Column(cx, cz),
-                    col.volume_mut(),
-                    origin,
-                    DQuat::IDENTITY,
-                    &shape,
-                    op,
-                    material,
-                    only_materials,
-                    record_deltas.then_some(&mut deltas),
-                    rev_after,
-                    (op == ModifyOp::Remove).then_some(&mut taken),
-                );
-                let (bx, by, bz) = (cx * crate::terrain_stream::COL_SIDE, col.y_min_cm, cz * crate::terrain_stream::COL_SIDE);
-                self.terrain_taken.extend(taken.into_iter().map(|c| IVec3::new(bx + c.x, by + c.y, bz + c.z)));
-                if n > 0 {
-                    report.cells_changed += n;
-                    report.columns_touched += 1;
-                    self.terrain.mark_written((cx, cz));
-                    if op == ModifyOp::Remove {
-                        self.support_regions.push(SupportRegion { support: RestsOn::Terrain, lo: wlo, hi: whi });
+            let (cx0, cz0) = self.terrain.col_coords(wlo.x, wlo.z);
+            let (cx1, cz1) = self.terrain.col_coords(whi.x, whi.z);
+            for cz in cz0..=cz1 {
+                for cx in cx0..=cx1 {
+                    let col = self.terrain.ensure_column(cx, cz, self.tick);
+                    let origin = col.world_origin();
+                    let rev_after = col.revision.wrapping_add(1);
+                    // (the cells it takes: where the terrain's islands are looked for, `terrain_islands`)
+                    let mut taken: Vec<IVec3> = Vec::new();
+                    let n = apply_shape_to_volume(
+                        TargetVolume::Column(cx, cz),
+                        col.volume_mut(),
+                        origin,
+                        DQuat::IDENTITY,
+                        &shape,
+                        op,
+                        material,
+                        only_materials,
+                        record_deltas.then_some(&mut deltas),
+                        rev_after,
+                        (op == ModifyOp::Remove).then_some(&mut taken),
+                    );
+                    let (bx, by, bz) = (cx * crate::terrain_stream::COL_SIDE, col.y_min_cm, cz * crate::terrain_stream::COL_SIDE);
+                    self.terrain_taken.extend(taken.into_iter().map(|c| IVec3::new(bx + c.x, by + c.y, bz + c.z)));
+                    if n > 0 {
+                        report.cells_changed += n;
+                        report.columns_touched += 1;
+                        self.terrain.mark_written((cx, cz));
+                        if op == ModifyOp::Remove {
+                            self.support_regions.push(SupportRegion { support: RestsOn::Terrain, lo: wlo, hi: whi });
+                        }
                     }
                 }
             }
+
         }
 
         if record_deltas && !deltas.is_empty() {
@@ -1804,6 +1850,7 @@ impl VoxelWorld {
                 Some(&ms),
                 UndoMode::None,
                 Some(crate::model_actors::HitKind::Shoot),
+                None,
             );
             report.cells_changed += rep.cells_changed;
             report.objects_touched = report.objects_touched.max(rep.objects_touched);
@@ -1896,9 +1943,9 @@ impl VoxelWorld {
         if !removed.is_empty() {
             let mut damaged = Vec::with_capacity(removed.len());
             for (id, gone) in removed {
-                // (a resting object: its cells to its own pass, `cut_resting.rs`)
+                // (a resting object: its cells to its own pass, `cut_resting.rs`; a regional object's to its bounded one, `regional.rs`)
                 if let Some(o) = self.objects.get_mut(id) {
-                    if Self::cut_resting(o) {
+                    if Self::cut_resting(o) || o.regional.is_some() {
                         o.removed.extend(gone);
                         continue;
                     }
@@ -2040,18 +2087,16 @@ impl VoxelWorld {
             let r_vox = (radius_m / VOXEL_SIZE_M).max(12.0);
             // (the oracle's `fractureBody` gates at a blast: a soft body, a vehicle, decor, a piece of an earlier fracture, a matter
             // without `fracture`... not broken into blocks; its crater carved instead where the blast reaches it, as the oracle's
-            // `damageJob` for whatever it does not break: `fracture_world.rs`)
-            if !self.blast_breaks(oid) {
+            // `damageJob` for whatever it does not break: `fracture_world.rs`; a regional object by the matter struck, `matterNear`)
+            let regional = self.objects[oid].regional.is_some();
+            if !self.blast_breaks(oid) || (regional && !self.regional_breaks(oid, local_center, radius_m)) {
+                if regional {
+                    self.regional_ensure_box(center - DVec3::splat(radius_m + 0.1), center + DVec3::splat(radius_m + 0.1), i64::MAX);
+                }
                 report.object_cells_removed += self.blast_crater(oid, center, radius_m, force * 0.2) as u64;
                 continue;
             }
 
-            let obj = self.objects.get_mut(oid).unwrap();
-            let vol = obj.volume_mut();
-            // (the colour of the matter nearest the blast, its dust's: the oracle's `raiseDust(…, matterNear(body, local, r))`)
-            let dust_color = nearest_entry(vol, hit_vox, r_vox)
-                .and_then(|e| self.palette.look(self.palette.look_of(e)))
-                .map_or([0.62, 0.58, 0.52], |l| [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32]);
             let plan = FracturePlan {
                 point: hit_vox,
                 reach: r_vox * 1.35,
@@ -2066,6 +2111,17 @@ impl VoxelWorld {
                 split: 4,
                 split_reach: Some(r_vox * 0.9),
             };
+            // (a regional object: the bricks its fracture may read generated first, on all threads, `FractureJob.ahead`; its pieces no
+            // bodies, `e.still`)
+            if regional {
+                self.regional_prefetch(oid, &plan);
+            }
+            let obj = self.objects.get_mut(oid).unwrap();
+            let vol = obj.volume_mut();
+            // (the colour of the matter nearest the blast, its dust's: the oracle's `raiseDust(…, matterNear(body, local, r))`)
+            let dust_color = nearest_entry(vol, hit_vox, r_vox)
+                .and_then(|e| self.palette.look(self.palette.look_of(e)))
+                .map_or([0.62, 0.58, 0.52], |l| [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32]);
             let out = execute_fracture(vol, &plan, &self.palette);
             if out.pieces.is_empty() && out.removed_cells == 0 {
                 continue;
@@ -2087,9 +2143,11 @@ impl VoxelWorld {
                 .values()
                 .filter(|o| o.fragment && o.body.is_some())
                 .count();
-            let mut body_budget = MAX_FRACTURE_BODIES
-                .saturating_sub(active_frags + report.spawned_bodies)
-                .min(10);
+            let mut body_budget = if regional {
+                0
+            } else {
+                MAX_FRACTURE_BODIES.saturating_sub(active_frags + report.spawned_bodies).min(10)
+            };
             for (idx, (_key, piece)) in out.pieces.into_iter().enumerate() {
                 let Some((pvol, offset)) = piece.to_volume() else {
                     continue;
@@ -2188,7 +2246,7 @@ impl VoxelWorld {
         let fractured_ids: Vec<(ObjectId, Vec<IVec3>)> = fractured_ids
             .into_iter()
             .filter_map(|(id, seeds)| match self.objects.get_mut(id) {
-                Some(o) if Self::cut_resting(o) => {
+                Some(o) if Self::cut_resting(o) || o.regional.is_some() => {
                     o.removed.extend(seeds);
                     None
                 }
@@ -2945,6 +3003,7 @@ mod tests {
             material: 0,
             only_materials: None,
             undo: UndoMode::Strict,
+            targets: None,
         });
         let carved = match out {
             CommandOutcome::Modify(r) => r.cells_changed,

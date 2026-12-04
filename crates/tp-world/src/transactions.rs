@@ -12,6 +12,9 @@ use tp_voxel::{BRICK_CELLS, Brick, BrickKey, SparseVolume, VOXEL as VOXEL_SIZE_M
 use crate::commands::{ModifyOp, ModifyShape};
 
 pub const MAX_TRANSACTIONS: usize = 64;
+/// The cells a `modify-volume/v1` shape covers at most (`MAX_CELLS`), and for regional targets (`MAX_REGIONAL_CELLS`).
+pub const MAX_CELLS: f64 = 8_000_000.0;
+pub const MAX_REGIONAL_CELLS: f64 = 64_000_000.0;
 pub const MAX_LOG_BYTES: usize = 64 * 1024 * 1024;
 
 /// Snapshot of a brick before/after a transactional edit.

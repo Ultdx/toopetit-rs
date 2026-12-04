@@ -12,8 +12,10 @@
 //!   tp-bench load       [--load=half|full|both] [--steps=240]
 //!   tp-bench limp       [--n=20] [--seconds=8] | --scene=demo-load [--actor=runner-woman] [--at=x,y,z] [--seconds=20]
 //!   tp-bench stream     [--scene=dunes] [--at=x,z] [--speed=15] [--seconds=20] [--pool=0|n|off] [--free]
+//!   tp-bench city-blast [--four] [--radius=1.5] [--steps=120] [--scenes-dir=…]
 
 mod load;
+mod city_blast;
 mod collapse;
 mod column;
 mod crash;
@@ -32,7 +34,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!(
-            "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=world|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]\n  tp-bench gen-parity [--scenes=dunes,mountains,test-rules,test-inclusions,test-landscape]\n  tp-bench gpu [--scenes=lab,dunes,mountains,test-forest,test-landscape] [--width=1280] [--height=720] [--frames=16]\n  tp-bench collapse [--steps=300]\n  tp-bench crash\n  tp-bench water\n  tp-bench load [--load=half|full|both] [--steps=240]"
+            "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=world|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]\n  tp-bench gen-parity [--scenes=dunes,mountains,test-rules,test-inclusions,test-landscape]\n  tp-bench gpu [--scenes=lab,dunes,mountains,test-forest,test-landscape] [--width=1280] [--height=720] [--frames=16]\n  tp-bench collapse [--steps=300]\n  tp-bench crash\n  tp-bench water\n  tp-bench load [--load=half|full|both] [--steps=240]
+  tp-bench city-blast [--four] [--steps=120]"
         );
         return ExitCode::FAILURE;
     }
@@ -51,6 +54,7 @@ fn main() -> ExitCode {
         "stream" => stream::run(rest),
         "load" => load::run(rest),
         "limp" => limp::run(rest),
+        "city-blast" => city_blast::run(rest),
         other => {
             eprintln!("Unknown subcommand: {other}");
             ExitCode::FAILURE

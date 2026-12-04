@@ -106,7 +106,10 @@ impl VoxelWorld {
     /// The cut resting objects looked at (`splitDisconnected`'s pass over them): each one's removed cells searched, what stands kept,
     /// what falls made bodies, the object released when nothing holds it any more; then what rests where matter went is checked.
     pub fn split_cut_objects(&mut self) {
-        let ids: Vec<ObjectId> = self.objects.iter().filter(|(_, o)| !o.removed.is_empty()).map(|(id, _)| id).collect();
+        // (a regional object's left for its own pass, bounded, at the next step: `regional.rs`, `split_regional`; searched here through
+        // its generated bricks only, a cut would end where they end and the building be released)
+        let ids: Vec<ObjectId> =
+            self.objects.iter().filter(|(_, o)| !o.removed.is_empty() && o.regional.is_none()).map(|(id, _)| id).collect();
         let mut regions: Vec<SupportRegion> = Vec::new();
         for oid in ids {
             let Some(o) = self.objects.get_mut(oid) else { continue };
@@ -348,7 +351,7 @@ impl VoxelWorld {
 
     /// Cells of a resting object that still stand once cut off from it: a static piece of its own, resting there (`standingPiece`:
     /// no parent, or the crown falling past it would wedge into it).
-    fn standing_piece(&mut self, oid: ObjectId, cells: &[[i32; 4]], regions: &mut Vec<SupportRegion>) {
+    pub(crate) fn standing_piece(&mut self, oid: ObjectId, cells: &[[i32; 4]], regions: &mut Vec<SupportRegion>) {
         let (lo, hi) = cell_box(cells);
         {
             let o = &self.objects[oid];
@@ -381,7 +384,7 @@ impl VoxelWorld {
 
     /// Cells cut off that fall (`parts` of the pass, then `flushFragments`): out of the object, then a grain per matter when it is
     /// rubble (`RUBBLE_VOXELS`), nothing more for decor (its particles), else a body with its parent's velocity (`makeFragment`).
-    fn drop_cells(&mut self, oid: ObjectId, cells: Vec<[i32; 4]>, regions: &mut Vec<SupportRegion>) {
+    pub(crate) fn drop_cells(&mut self, oid: ObjectId, cells: Vec<[i32; 4]>, regions: &mut Vec<SupportRegion>) {
         if cells.is_empty() {
             return;
         }

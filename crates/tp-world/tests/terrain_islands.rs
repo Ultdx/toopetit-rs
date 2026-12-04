@@ -25,6 +25,7 @@ fn cut(w: &mut VoxelWorld, min: DVec3, max: DVec3) {
         material: 0,
         only_materials: None,
         undo: UndoMode::None,
+        targets: None,
     });
 }
 

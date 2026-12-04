@@ -223,7 +223,7 @@ fn a_walking_actors_capsule_resizes_in_place_and_waits_for_overhead_room() {
     // Place a static concrete ceiling right over its crouched head at y = feet.y + 1.30 m.
     let mat = w.palette.material_index("concrete").unwrap();
     let ceil_origin = DVec3::new(feet.x - 0.5, feet.y + 1.30, feet.z - 0.5);
-    let ceil_id = match w.apply_command(Command::CreateStructure {
+    let ceil_id = match w.apply_command(Command::AddBlock {
         name: "low-ceiling".into(),
         origin: ceil_origin,
         rotation: glam::DQuat::IDENTITY,

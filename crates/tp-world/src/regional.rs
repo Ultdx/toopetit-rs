@@ -15,11 +15,14 @@ use std::sync::Arc;
 use glam::{DQuat, DVec3, IVec3};
 use rustc_hash::FxHashSet;
 use tp_physics::ObjectId;
-use tp_voxel::{BrickKey, ChunkKey, Regional, SparseVolume, VoxelGenerator};
+use tp_voxel::{
+    BrickKey, ChunkKey, EmptyGenerator, Regional, RegionalReader, SparseVolume, VoxelGenerator, detached_islands_limited,
+};
 
 use crate::commands::{Command, ModifyShape};
 use crate::object::{Mode, VoxelObject};
 use crate::queries::{WorldHitTarget, WorldRayHit};
+use crate::supports::SupportRegion;
 use crate::world::VoxelWorld;
 
 /// `AHEAD_S`: how far ahead (s) of a body awake its bricks are generated.
@@ -28,6 +31,15 @@ pub const AHEAD_S: f64 = 0.33;
 pub const AHEAD_BRICKS: i64 = 32_768;
 /// The stream's physics radius without a scene's (`terrain.physicsRadius ?? 6`, m).
 pub const FOCUS_RADIUS: f64 = 6.0;
+/// `world.regionalIslands`: the voxels an island search explores at most in a regional object of a scene (the big city's buildings: their
+/// blasts' pieces are their fracture's), its search skipped when its seeds pass an eighth of it; the scene's `world.regionalIslands`.
+pub const REGIONAL_ISLANDS: usize = 16_384;
+/// The voxels an island search explores at most in a player's construction (`o.structure`; and in any regional object at the oracle's
+/// `regionauxintacts`: [`VoxelWorld::regional_islands`] set to it).
+pub const STRUCTURE_ISLANDS: usize = 262_144;
+
+/// The voxels a side of a player's construction at most (`create-structure/v1`: 16 to 16 384).
+pub const STRUCTURE_MOST: i32 = 16_384;
 
 /// A regional object's state in the world (`o.regional`, its `RegionalVolume`, `activeChunks`).
 #[derive(Clone, Debug)]
@@ -43,6 +55,17 @@ pub struct RegionalPart {
     pub generated: u64,
     /// Bricks written before they were generated (taken as written: the design's cells there lost, unless it had none there).
     pub unknown_writes: u64,
+    /// A player's construction (`o.structure`: no design, its edited bricks the whole of it, `create-structure/v1`).
+    pub construction: bool,
+    /// Its island searches: run, stopped at their limit (`limited`), skipped for their seeds (`islandsSkipped`), and the parts they cut
+    /// off (counts, for the benches and tests).
+    pub islands: [u64; 4],
+    /// Matter written out of it since its structure was looked at (`lostMatter`: its volume's count sees its generated bricks only).
+    pub lost_matter: bool,
+    /// Its design's bricks as its lattice reads them (`designBricks`), read at its first loss of matter, never at load.
+    pub design: Option<Arc<Vec<(u32, u32)>>>,
+    /// Its lattice calibrated on that design intact (`latticeCal`).
+    pub calibration: Option<Arc<crate::regional_lattice::LatticeCalibration>>,
 }
 
 impl RegionalPart {
@@ -60,6 +83,11 @@ impl RegionalPart {
             drawn: FxHashSet::default(),
             generated: 0,
             unknown_writes: 0,
+            construction: false,
+            islands: [0; 4],
+            lost_matter: false,
+            design: None,
+            calibration: None,
         }
     }
 }
@@ -85,6 +113,49 @@ fn bricks_of_box(o: &VoxelObject, lo: DVec3, hi: DVec3) -> Option<(IVec3, IVec3)
 }
 
 impl VoxelWorld {
+    /// `createStructure` (G5): a player's construction, a regional static object without design ([`EmptyGenerator`]): nothing
+    /// generated, all its matter its edited bricks (the truth, kept compressed when given back), 16 to [`STRUCTURE_MOST`] voxels a side,
+    /// its corner at `position` (m), turned by `rotation`. Its matter comes by `modify-volume/v1`. Named `id`, else the first
+    /// `structure-<n>` not taken (the oracle numbers it from the world's count of what it made); `label` its display name
+    /// (`Construction`). Refused for an id taken, dims out of range or a rotation not normalized (the transaction's checks).
+    pub fn create_structure(
+        &mut self,
+        id: Option<&str>,
+        label: Option<&str>,
+        position: DVec3,
+        rotation: DQuat,
+        dims: IVec3,
+    ) -> Result<ObjectId, String> {
+        if let Some(id) = id {
+            if self.objects.values().any(|o| o.name == id) {
+                return Err(format!("id already taken: {id}"));
+            }
+        }
+        if (0..3).any(|a| dims[a] < 16 || dims[a] > STRUCTURE_MOST) {
+            return Err(format!("dims: whole numbers from 16 to {STRUCTURE_MOST} voxels expected"));
+        }
+        if !position.is_finite() {
+            return Err("position [x, y, z] (its corner, m) expected".into());
+        }
+        let n = rotation.length();
+        if !n.is_finite() || (n - 1.0).abs() > 1e-3 {
+            return Err("rotation: a normalized quaternion expected".into());
+        }
+        let name = match id {
+            Some(id) => id.to_string(),
+            None => (1..).map(|k| format!("structure-{k}")).find(|n| !self.objects.values().any(|o| &o.name == n)).unwrap(),
+        };
+        let radius = self.objects.values().find_map(|o| o.regional.as_deref().map(|r| r.radius)).unwrap_or(FOCUS_RADIUS);
+        let mut vol = SparseVolume::new(dims);
+        let mut part = RegionalPart::new(&mut vol, Arc::new(EmptyGenerator), std::iter::empty(), radius);
+        part.construction = true;
+        let oid = self.add_object(name, Mode::Static, vol, position, rotation);
+        let o = &mut self.objects[oid];
+        o.label = Some(label.unwrap_or("Construction").chars().take(64).collect());
+        o.regional = Some(Box::new(part));
+        Ok(oid)
+    }
+
     /// The world's regional objects.
     pub fn regional_ids(&self) -> Vec<ObjectId> {
         self.objects.iter().filter(|(_, o)| o.regional.is_some()).map(|(id, _)| id).collect()
@@ -181,17 +252,16 @@ impl VoxelWorld {
             return;
         }
         self.regional_note_edits(&ids);
+        self.split_regional(&ids);
         self.regional_focus(&ids);
         self.regional_ahead();
     }
 
     /// The bricks of the regional objects written since the last look (their volumes' `dirty`): edited, the truth from now on, to be
-    /// drawn as they are. Their removed cells are not searched for islands (a search through bricks not generated would cut a wall
-    /// where its generated part ends: the oracle's searches are bounded, `regionalIslands`).
+    /// drawn as they are.
     fn regional_note_edits(&mut self, ids: &[ObjectId]) {
         for &oid in ids {
             let o = &mut self.objects[oid];
-            o.removed.clear();
             if o.volume.dirty.is_empty() {
                 continue;
             }
@@ -205,6 +275,97 @@ impl VoxelWorld {
                 part.drawn.insert(key);
             }
         }
+    }
+
+    /// The regional objects' island searches (`splitDisconnected` for `o.regional`, session 87): from the cells removed since the last
+    /// look, bounded (`detachedIslands(…, limit)`: [`STRUCTURE_ISLANDS`] for a construction, [`VoxelWorld::regional_islands`] for a scene's
+    /// object, skipped past an eighth of that in seeds), reading the object through its bricks as they are generated (never a cut where
+    /// its generated part ends). Past its limit nothing detaches. What it cuts off goes as the oracle's resting branch has it: a part still
+    /// standing on the object's support a static piece of its own, the others falling (rubble or a body). A regional object is never
+    /// released whole (a body of its generated bricks only): its search is bounded, the rest of it held. Run before the static matter is
+    /// read again; what rests where matter went is checked with the step's other regions.
+    fn split_regional(&mut self, ids: &[ObjectId]) {
+        let mut regions: Vec<SupportRegion> = Vec::new();
+        for &oid in ids {
+            let Some(o) = self.objects.get_mut(oid) else { continue };
+            if o.removed.is_empty() {
+                continue;
+            }
+            let removed = std::mem::take(&mut o.removed);
+            // (matter taken out of it: its lattice to look at again, `lostMatter`)
+            o.regional.as_deref_mut().unwrap().lost_matter = true;
+            if o.volume.solid_count == 0 {
+                continue;
+            }
+            let part = o.regional.as_deref_mut().unwrap();
+            let limit = if part.construction { STRUCTURE_ISLANDS } else { self.regional_islands };
+            // (a scene's object with more seeds than an eighth of what it may explore: limited, nothing would detach, never searched: a
+            // fracture's cut in a building of the big city, thousands of seeds)
+            if limit == self.regional_islands && removed.len() > limit / 8 {
+                part.islands[2] += 1;
+                continue;
+            }
+            // (its bricks generated as the search reads them: the static matter lets go of its volume first, written in place)
+            if !self.static_matter.objects.is_empty() {
+                self.static_matter.set_objects(Vec::new());
+            }
+            self.static_objects_dirty = true;
+            let o = &mut self.objects[oid];
+            let part = o.regional.as_deref_mut().unwrap();
+            let v = Arc::make_mut(&mut o.volume);
+            let before = part.regional.known.len();
+            let found = {
+                let mut reader = RegionalReader { regional: &mut part.regional, volume: v };
+                detached_islands_limited(&mut reader, &removed, false, limit)
+            };
+            part.generated += part.regional.known.len().saturating_sub(before) as u64;
+            part.islands[0] += 1;
+            if found.limited {
+                part.islands[1] += 1;
+            }
+            if found.closed.is_empty() {
+                continue;
+            }
+            let open = found.open_count > 0;
+            let mut closed = found.closed;
+            let (resting, nx) = (o.mode == Mode::Static && o.rests_on.is_some(), o.volume.dims.x);
+            // (no anchor by an attachment: every part scores 0, the largest stays the object when all were closed)
+            let mut parts: Vec<Vec<[i32; 4]>> = if open {
+                closed.clone()
+            } else {
+                closed.sort_by(|a, b| b.len().cmp(&a.len()));
+                closed[1..].to_vec()
+            };
+            if resting {
+                let bottom: FxHashSet<(i32, i32)> = self.anchors_of(oid).into_iter().collect();
+                let holds = |part: &[[i32; 4]]| part.iter().any(|c| bottom.contains(&(c[0] + nx * c[2], c[1])));
+                if open {
+                    // (the parts cut off that still stand: static pieces of their own; the others fall)
+                    let (standing, falling): (Vec<_>, Vec<_>) = closed.into_iter().partition(|p| holds(p));
+                    for p in &standing {
+                        self.standing_piece(oid, p, &mut regions);
+                    }
+                    parts = falling;
+                } else {
+                    let mut loose: Vec<Vec<[i32; 4]>> = closed.into_iter().filter(|p| !holds(p)).collect();
+                    loose.sort_by(|a, b| b.len().cmp(&a.len()));
+                    // (the largest piece stays the object; never released whole: see above)
+                    let count = self.objects[oid].volume.solid_count as usize;
+                    let falls: usize = loose.iter().map(|p| p.len()).sum();
+                    if !loose.is_empty() && loose[0].len() > count.saturating_sub(falls) {
+                        loose.remove(0);
+                    }
+                    parts = loose;
+                }
+            }
+            if let Some(part) = self.objects[oid].regional.as_deref_mut() {
+                part.islands[3] += parts.len() as u64;
+            }
+            for p in parts {
+                self.drop_cells(oid, p, &mut regions);
+            }
+        }
+        self.support_regions.extend(regions);
     }
 
     /// `regionalFocus`: each regional object's physics chunks within its radius of the focus; when they change, its bricks outside them
@@ -304,8 +465,7 @@ impl VoxelWorld {
         let (lo, hi) = match c {
             Command::Dig { center, radius_m, .. } => sphere(*center, radius_m + 0.1),
             Command::Bullet { point, radius_m, .. } => sphere(*point, radius_m + 0.1),
-            // (its fracture's reach: 1.35 radius, 12 cm at least)
-            Command::Explode { center, radius_m, .. } => sphere(*center, radius_m.max(0.12) * 1.35 + 0.1),
+            // (a blast: the bricks its fracture reads, generated by the blast itself as its plan's job reads them, `regional_prefetch`)
             Command::Ignite { center, radius_m } => sphere(*center, radius_m + 0.5),
             Command::Recolor { center, radius_m, .. } => sphere(*center, radius_m + 0.1),
             Command::ModifyVolume { shape, .. } => match *shape {
@@ -326,6 +486,45 @@ impl VoxelWorld {
                 self.refresh_statics();
             }
         }
+    }
+
+    /// After a command: the bricks it wrote in the regional objects noted as edited at once (`RegionalVolume.set` makes them so as it
+    /// writes): read as written by what reads them before the next step (`peek`, rays, a construction built and looked at).
+    pub(crate) fn regional_after(&mut self) {
+        if self.objects.values().any(|o| o.regional.is_some() && !o.volume.dirty.is_empty()) {
+            let ids = self.regional_ids();
+            self.regional_note_edits(&ids);
+        }
+        // (bricks generated by the command let go of the static matter: read again now, a pick before the next step reads it)
+        if self.static_objects_dirty && self.static_matter.objects.is_empty() && self.objects.values().any(|o| o.regional.is_some()) {
+            self.refresh_statics();
+        }
+    }
+
+    /// The bricks a fracture of `plan` may read in regional object `oid` ([`fracture_ahead`]) generated, on all threads (the oracle's
+    /// `RegionalVolume.prefetch(job.ahead())` to its generation workers, before its job reads); the static matter read again after.
+    pub(crate) fn regional_prefetch(&mut self, oid: ObjectId, plan: &tp_physics::FracturePlan) {
+        let Some(o) = self.objects.get_mut(oid) else { return };
+        let Some(part) = o.regional.as_deref_mut() else { return };
+        let keys = fracture_ahead(&mut part.regional, &o.volume, plan);
+        self.regional_generate(oid, &keys);
+    }
+
+    /// Whether a blast of `radius_m` at `local` (m, in its frame) breaks regional object `oid` into blocks (`fractureBody`): by the nearest
+    /// matter that breaks within its radius ([`matter_near`]), else by its main one, of the bricks generated so far (`mainMatterOf`).
+    pub(crate) fn regional_breaks(&mut self, oid: ObjectId, local: DVec3, radius_m: f64) -> bool {
+        let palette = Arc::clone(&self.palette);
+        let breaks = |m: u8| palette.material(m).is_some_and(|x| x.fracture.is_some());
+        let Some(o) = self.objects.get(oid) else { return false };
+        let Some(part) = o.regional.as_deref() else { return false };
+        if matter_near(&part.regional, &o.volume, local, radius_m, &breaks, true) != 0 {
+            return true;
+        }
+        // (its bricks come and go: never the matter kept from an earlier look)
+        self.main_matters.remove(&oid);
+        let m = self.main_matter_of(oid);
+        self.main_matters.remove(&oid);
+        breaks(m)
     }
 
     /// The footing of regional object `oid` generated before its first support check (`supported`: `o.regional`'s whole columns in
@@ -392,8 +591,21 @@ impl VoxelWorld {
     /// Bricks `keys` of object `oid` as they are (level 0), for the renderer: a regional object's edited bricks.
     pub fn brick_contents(&self, oid: ObjectId, keys: &[BrickKey]) -> Vec<(BrickKey, tp_voxel::NodeContent)> {
         let Some(o) = self.objects.get(oid) else { return Vec::new() };
+        let stored = o.regional.as_deref().map(|p| &p.regional.stored);
         keys.iter()
             .map(|&k| {
+                // (an edited brick the focus gave back: its runs, never read as air)
+                if let Some(rle) = stored.and_then(|s| s.get(&k)) {
+                    let mut cells = Box::new([0u8; tp_voxel::BRICK_CELLS]);
+                    tp_voxel::decode_brick_rle(rle, &mut cells);
+                    let m = cells[0];
+                    let c = if cells.iter().all(|&c| c == m) {
+                        if m == 0 { tp_voxel::NodeContent::Empty } else { tp_voxel::NodeContent::Uniform(m) }
+                    } else {
+                        tp_voxel::NodeContent::Detailed(cells)
+                    };
+                    return (k, c);
+                }
                 let c = if let Some(b) = o.volume.bricks.get(&k) {
                     tp_voxel::NodeContent::Detailed(b.cells.clone())
                 } else {
@@ -518,4 +730,108 @@ fn ray_object(o: &VoxelObject, part: &RegionalPart, origin: DVec3, dir: DVec3, l
         axis = a;
     }
     None
+}
+
+/// The bricks a fracture of `plan` may read in a regional volume (`FractureJob.ahead`, `list(false)`), those its design may hold, not
+/// known yet: within its reach (`reach × (1 + rough / 2) × (1 + EDGE_NOISE)` of its point, by their boxes), a brick more for the faces its
+/// island seeds read, and the boxes its seeds are drawn in (`reach + 2 spacing`); a mask's bricks and those beside them. Generated before
+/// its job reads, they are what it reads in place in the oracle (`ensure` as it reads): the same seeds, pieces, writes and island seeds.
+pub fn fracture_ahead(regional: &mut Regional, volume: &SparseVolume, plan: &tp_physics::FracturePlan) -> Vec<BrickKey> {
+    let dims = volume.dims;
+    let n = IVec3::new((dims.x + 15) / 16, (dims.y + 15) / 16, (dims.z + 15) / 16);
+    let mut out = Vec::new();
+    let mut take = |regional: &mut Regional, key: BrickKey| {
+        if !regional.is_known(key) && regional.may_hold(volume, key) {
+            out.push(key);
+        }
+    };
+    if let Some(mask) = &plan.mask {
+        let [mx, my, mz] = mask.dims;
+        for j in 0..my {
+            for k in 0..mz {
+                for i in 0..mx {
+                    if mask.cells[i + mx * (k + mz * j)] == 0 {
+                        continue;
+                    }
+                    // (its 2³ bricks and a brick around them)
+                    for dz in -1..3i32 {
+                        for dy in -1..3i32 {
+                            for dx in -1..3i32 {
+                                let b = IVec3::new(2 * i as i32 + dx, 2 * j as i32 + dy, 2 * k as i32 + dz);
+                                if b.cmpge(IVec3::ZERO).all() && b.cmplt(n).all() {
+                                    take(regional, BrickKey::new(b.x as u32, b.y as u32, b.z as u32));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        return out;
+    }
+    let edge = if plan.rough > 0.0 { 1.0 + tp_physics::fracture::EDGE_NOISE } else { 1.0 };
+    let r = (plan.reach * (1.0 + plan.rough / 2.0) * edge + 16.0).max(plan.reach + 2.0 * plan.spacing.max(4.0));
+    if !r.is_finite() {
+        return out;
+    }
+    let p = plan.point;
+    let lo = IVec3::new(((p.x - r) / 16.0).floor() as i32, ((p.y - r) / 16.0).floor() as i32, ((p.z - r) / 16.0).floor() as i32).max(IVec3::ZERO);
+    let hi = IVec3::new(((p.x + r) / 16.0).floor() as i32, ((p.y + r) / 16.0).floor() as i32, ((p.z + r) / 16.0).floor() as i32).min(n - 1);
+    for bz in lo.z..=hi.z {
+        for by in lo.y..=hi.y {
+            for bx in lo.x..=hi.x {
+                let mut d = 0.0;
+                for (a, b) in [(p.x, bx), (p.y, by), (p.z, bz)] {
+                    let b = f64::from(b) * 16.0;
+                    let g = (b - a).max(a - (b + 16.0)).max(0.0);
+                    d += g * g;
+                }
+                if d <= r * r {
+                    take(regional, BrickKey::new(bx as u32, by as u32, bz as u32));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The matter of a regional object at `local` (m, in its frame), or the nearest along its axes within `reach` m (`matterNear`), 0 none;
+/// `breaks`: those that count (with `broken`, the matters that break into blocks: a rocket into a window strikes the wall, not its
+/// glass). None of them on the axes: the nearest on a lattice of 13³ within the sphere (`wide`, the oracle's `broken` only), its design's
+/// cells read without generating anything (`peek`).
+pub fn matter_near(regional: &Regional, volume: &SparseVolume, local: DVec3, reach: f64, breaks: &dyn Fn(u8) -> bool, wide: bool) -> u8 {
+    let c = (local * 100.0).floor();
+    let c = IVec3::new(c.x as i32, c.y as i32, c.z as i32);
+    let r = tp_math::js_round(reach * 100.0) as i32;
+    for s in 0..=r {
+        for a in 0..if s > 0 { 6 } else { 1 } {
+            let mut q = c;
+            q[a >> 1] += if a & 1 != 0 { -s } else { s };
+            let m = regional.peek(volume, q.x, q.y, q.z);
+            if m != 0 && breaks(m) {
+                return m;
+            }
+        }
+    }
+    let (mut best, mut d2) = (0u8, i32::MAX);
+    if wide {
+        let step = (tp_math::js_round(f64::from(r) / 6.0) as i32).max(1);
+        for dz in (-r..=r).step_by(step as usize) {
+            for dy in (-r..=r).step_by(step as usize) {
+                for dx in (-r..=r).step_by(step as usize) {
+                    let e = dx * dx + dy * dy + dz * dz;
+                    if e >= d2 || e > r * r {
+                        continue;
+                    }
+                    let m = regional.peek(volume, c.x + dx, c.y + dy, c.z + dz);
+                    if m != 0 && breaks(m) {
+                        (best, d2) = (m, e);
+                    }
+                }
+            }
+        }
+    }
+    best
 }

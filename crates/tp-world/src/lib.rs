@@ -29,6 +29,8 @@ pub mod models;
 pub mod object;
 pub mod queries;
 pub mod regional;
+pub mod regional_lattice;
+pub mod storage;
 mod rigid_joints;
 pub mod place;
 pub mod rules;
@@ -54,6 +56,7 @@ pub use models::{
 pub use object::{Mode, ObjectAnchor, ObjectLight, ScatterMark, VoxelObject};
 pub use queries::{WorldHitTarget, WorldRayHit, find_spawn, raycast_world};
 pub use regional::RegionalPart;
+pub use storage::{ChunkRecord, ChunkStore, MemoryStore, load_regional_volume, regional_key, save_regional_volume};
 pub use rules::{RenderObjectPose, RenderSnapshot};
 pub use step_rules::{
     ACTION_STEPS, ACTIONS_MOST, ActorView, AnswerId, NoRules, PlayerView, RulesState, StepAction, StepContext, StepRules,

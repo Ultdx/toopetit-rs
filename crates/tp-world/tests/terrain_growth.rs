@@ -55,6 +55,7 @@ fn a_dig_goes_down_past_its_column_and_an_addition_over_its_top() {
         material: 1,
         only_materials: None,
         undo: UndoMode::None,
+        targets: None,
     });
     for _ in 0..3 {
         w.step(DT);
@@ -77,6 +78,7 @@ fn an_undo_after_a_column_grew_restores_its_cells_where_they_were() {
         material: 0,
         only_materials: None,
         undo: UndoMode::Strict,
+        targets: None,
     });
     for _ in 0..3 {
         w.step(DT);
@@ -91,6 +93,7 @@ fn an_undo_after_a_column_grew_restores_its_cells_where_they_were() {
         material: 0,
         only_materials: None,
         undo: UndoMode::None,
+        targets: None,
     });
     assert!(w.terrain.columns[&(cx, cz)].y_min_cm < base, "the column grew down");
     for _ in 0..3 {

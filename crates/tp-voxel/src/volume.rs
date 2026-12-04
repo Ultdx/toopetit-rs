@@ -79,6 +79,22 @@ pub trait VoxelGenerator {
     }
 }
 
+/// No design (`voxel-world.ts:emptyGenerator`): a player's construction, nothing generated, its edited bricks only.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EmptyGenerator;
+
+impl VoxelGenerator for EmptyGenerator {
+    fn at(&self, _x: i32, _y: i32, _z: i32) -> u8 {
+        0
+    }
+    fn classify(&self, _lo: IVec3, _hi: IVec3) -> i16 {
+        0
+    }
+    fn fill(&self, _lo: IVec3, _hi: IVec3, _cells: &mut [u8; BRICK_CELLS]) -> u32 {
+        0
+    }
+}
+
 /// A generator narrowed to a box (`volume.ts:GeneratorView`): its classification, one cell, a narrower view and its distance, the
 /// same answers as the whole generator's within its box (a coarse node sampled by octants, `object-trees.ts:sampleBox`).
 pub trait GeneratorView {
