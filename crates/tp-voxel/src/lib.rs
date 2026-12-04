@@ -58,7 +58,7 @@ pub use tree::{
     BrickTree, COVER_FULL, GeneratedNode, HalvedGrid, KnownSummary, LevelStats, NODE_INTS,
     NodeCellsRef, NodeContent, NodeSource, THIN_LEVEL, THIN_SHELL, THIN_SINGLE, TREE_DETAIL,
     ThinMode, TreePart, TreeStats, cover_at, halve_brick, halve_grid, halve_volume, keeps_thin,
-    majority, occupancy, pack_cover, reduce_children, reduce_cover, reduce_octant, thin_around,
+    majority, occupancy, pack_cover, raise_occupancy, reduce_children, reduce_cover, reduce_octant, thin_around,
     thin_at, uniform_of,
 };
 pub use regional::{NODE_CELLS, NODE_NONE, SampledNode, THIN_REACH, sample_node};

@@ -22,6 +22,7 @@ use crate::error::RenderError;
 use crate::params::{PALETTE_LOOKS, pack_surface_tables};
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
+use crate::objects::SceneObjectsGpu;
 use crate::tree_lod::TerrainRuntime;
 
 pub const SURFACE_TILE_SIZE: u32 = 512;
@@ -976,6 +977,16 @@ impl TuftsPassGpu {
     }
 }
 
+/// A tree out of the terrain's tree, drawn as an object: what its fronds read of it, the pose they were last drawn at and its anchors
+/// hidden (a bit each, the object's tree and revision they were made from).
+struct FelledTree {
+    rule: usize,
+    seed: i32,
+    frond_seed: u32,
+    pose: [f64; 7],
+    mask: (usize, u64, Vec<u32>),
+}
+
 /// Phase 42.6 indirect-drawn tree crown fronds.
 pub struct FoliagePassGpu {
     cull_layout: wgpu::BindGroupLayout,
@@ -999,7 +1010,17 @@ pub struct FoliagePassGpu {
     per_anchor: Vec<u32>,
     range_m: f64,
     vertices: u32,
-    variant_anchors: FxHashMap<(usize, i32), (u32, u32)>, // (rule_index, seed) -> (first_anchor, count)
+    /// By variant (rule, seed): its first anchor and their count, `None` without any.
+    variant_anchors: FxHashMap<(usize, i32), Option<(u32, u32)>>,
+    /// The variants met whose anchors are being made.
+    waiting: Vec<(usize, i32)>,
+    /// The trees drawn as objects, by id, and those within reach of the eye.
+    felled: FxHashMap<String, FelledTree>,
+    felled_near: Vec<String>,
+    masks_cap: usize,
+    /// The trees out of the terrain's tree at the last gathering, and the regions that were not held.
+    unstamped: usize,
+    regions_missing: usize,
     anchors_data: Vec<f32>,
     anchors_uploaded: usize,
     cached_eye: [f64; 2],
@@ -1120,6 +1141,12 @@ impl FoliagePassGpu {
             range_m: FOLIAGE_DEFAULTS.range,
             vertices: 24,
             variant_anchors: FxHashMap::default(),
+            waiting: Vec::new(),
+            felled: FxHashMap::default(),
+            felled_near: Vec::new(),
+            masks_cap: 16,
+            unstamped: 0,
+            regions_missing: 0,
             anchors_data: Vec::new(),
             anchors_uploaded: 0,
             cached_eye: [f64::NAN, f64::NAN],
@@ -1140,6 +1167,11 @@ impl FoliagePassGpu {
         scatter_rule_ids: &[String],
     ) {
         self.variant_anchors.clear();
+        self.waiting.clear();
+        self.felled.clear();
+        self.felled_near.clear();
+        self.unstamped = 0;
+        self.regions_missing = 0;
         self.anchors_data.clear();
         self.anchors_uploaded = 0;
         self.cached_eye = [f64::NAN, f64::NAN];
@@ -1216,6 +1248,172 @@ impl FoliagePassGpu {
         self.active = true;
     }
 
+    /// The trees within reach of the eye, from the regions the terrain's job holds (`foliageGather`; `place`: how many of those it does
+    /// not hold are placed here, at most). A tree whose variant has no anchors yet waits for them, without fronds.
+    fn gather(&mut self, rt: &mut TerrainRuntime, eye_m: [f64; 3], place: usize) {
+        self.cached_eye = [eye_m[0], eye_m[2]];
+        self.cache_age = 0;
+        self.unstamped = rt.job.unstamped.len();
+        self.cached_inst_data.clear();
+        self.cached_inst_count = 0;
+        self.cached_max_records = 0;
+        self.insts_dirty = true;
+
+        let want: Vec<bool> = self.rule_to_shape.iter().map(|&s| s >= 0).collect();
+        let (vx, vz) = ((eye_m[0] - rt.origin[0]) * 100.0, (eye_m[2] - rt.origin[2]) * 100.0);
+        let far = self.range_m * 100.0 + rt.job.instance_reach();
+        let mut near: Vec<(usize, i32, [f64; 3], f64, u32)> = Vec::new();
+        self.regions_missing = rt.job.instances_held(vx, vz, far, &want, place, |inst| {
+            let half = inst.sin.atan2(inst.cos) * 0.5;
+            near.push((inst.rule_index, inst.seed, inst.position, half, foliage_seed(inst.col_x, inst.col_z, inst.index)));
+        });
+        for (rule, seed, at, half, frond_seed) in near {
+            let shape = self.rule_to_shape[rule];
+            let Some((first, count)) = self.place_anchors(rt, rule, seed) else { continue };
+            self.cached_inst_data.extend_from_slice(&[
+                at[0] as f32,
+                at[1] as f32,
+                at[2] as f32,
+                first as f32,
+                0.0,
+                half.sin() as f32,
+                0.0,
+                half.cos() as f32,
+                count as f32,
+                shape as f32,
+                -1.0,
+                (2 * frond_seed) as f32,
+            ]);
+            self.cached_inst_count += 1;
+            self.cached_max_records += count * self.per_anchor[shape as usize];
+        }
+
+        // (the trees drawn as objects: within 10 m more, they may fall toward the eye)
+        self.felled_near.clear();
+        for o in &rt.left {
+            if self.rule_to_shape.get(o.rule).is_none_or(|&s| s < 0) {
+                continue;
+            }
+            if (o.position[0] - eye_m[0]).hypot(o.position[2] - eye_m[2]) * 100.0 > far + 1000.0 {
+                continue;
+            }
+            self.felled.entry(o.id.clone()).or_insert_with(|| {
+                // (its id ends with its index: the seed its fronds had stamped)
+                let index = o.id.rsplit(':').next().and_then(|i| i.parse().ok()).unwrap_or(0);
+                FelledTree {
+                    rule: o.rule,
+                    seed: o.seed,
+                    frond_seed: foliage_seed(o.column.0, o.column.1, index),
+                    pose: [f64::NAN; 7],
+                    mask: (0, 0, Vec::new()),
+                }
+            });
+            self.felled_near.push(o.id.clone());
+        }
+    }
+
+    /// By scatter rule: is it drawn in fronds?
+    pub fn fronded(&self) -> Vec<bool> {
+        self.rule_to_shape.iter().map(|&s| self.active && s >= 0).collect()
+    }
+
+    /// Where the voxel crowns take over from the fronds (m): from where these begin to shrink to halfway to their end.
+    pub fn crown_range(&self) -> (f64, f64) {
+        let (end, fade) = (self.table_f32[2] as f64, self.table_f32[3] as f64);
+        (fade, 0.5 * (fade + end))
+    }
+
+    /// The trees drawn as objects within reach of the eye, by id.
+    pub fn felled_near(&self) -> &[String] {
+        &self.felled_near
+    }
+
+    /// The trees drawn as objects, every frame after the intact ones (`foliageObjects`): at their objects' poses (a felled tree falls with
+    /// its fronds), moving while these change (no history for the TAA), the fronds whose wood or cluster is gone left out. Returns the
+    /// masks' words.
+    fn felled_fronds(&mut self, rt: &TerrainRuntime, objects: &SceneObjectsGpu, data: &mut Vec<f32>, records: &mut u32) -> Vec<u32> {
+        let mut words: Vec<u32> = Vec::new();
+        let near = std::mem::take(&mut self.felled_near);
+        for id in near {
+            let Some(mut t) = self.felled.remove(&id) else { continue };
+            if let (Some(e), Some((first, count))) = (objects.entries.iter().find(|e| e.id == id), self.place_anchors(rt, t.rule, t.seed)) {
+                if (t.mask.0, t.mask.1) != (e.root, e.revision) {
+                    let mut mask = vec![0u32; count.div_ceil(32) as usize];
+                    let solid = |a: &[f32]| {
+                        let c = [a[0], a[1], a[2]].map(|v| v.floor() as i32);
+                        (0..3).all(|i| c[i] >= 0 && c[i] < e.dims[i]) && e.volume.get(c[0], c[1], c[2]) != 0
+                    };
+                    for i in 0..count as usize {
+                        let a = &self.anchors_data[(first as usize + i) * 16..][..16];
+                        if !solid(&a[12..15]) || !solid(&a[0..3]) {
+                            mask[i >> 5] |= 1 << (i & 31);
+                        }
+                    }
+                    t.mask = (e.root, e.revision, mask);
+                }
+                let (p, q) = (e.position, e.rotation);
+                let pose = [p[0], p[1], p[2], q[0], q[1], q[2], q[3]];
+                let moved = !(0..7).all(|i| (pose[i] - t.pose[i]).abs() < 1e-6);
+                t.pose = pose;
+                let shape = self.rule_to_shape[t.rule];
+                data.extend_from_slice(&[
+                    p[0] as f32,
+                    p[1] as f32,
+                    p[2] as f32,
+                    first as f32,
+                    q[0] as f32,
+                    q[1] as f32,
+                    q[2] as f32,
+                    q[3] as f32,
+                    count as f32,
+                    shape as f32,
+                    words.len() as f32,
+                    (2 * t.frond_seed + moved as u32) as f32,
+                ]);
+                words.extend_from_slice(&t.mask.2);
+                *records += count * self.per_anchor[shape as usize];
+            }
+            self.felled.insert(id.clone(), t);
+            self.felled_near.push(id);
+        }
+        words
+    }
+
+    /// Where a variant's anchors are in the buffer and how many, appended to it the first time (`foliageMake`); `None` without any, or
+    /// while they are made.
+    fn place_anchors(&mut self, rt: &TerrainRuntime, rule: usize, seed: i32) -> Option<(u32, u32)> {
+        let key = (rule, seed);
+        if let Some(&at) = self.variant_anchors.get(&key) {
+            return at;
+        }
+        let Some(raw) = rt.job.anchors_held(rule, seed) else {
+            if !self.waiting.contains(&key) {
+                self.waiting.push(key);
+            }
+            return None;
+        };
+        let at = raw.filter(|r| !r.is_empty()).map(|r| {
+            let packed = pack_anchors(r);
+            let first = (self.anchors_data.len() / 16) as u32;
+            self.anchors_data.extend_from_slice(&packed);
+            (first, (packed.len() / 16) as u32)
+        });
+        self.variant_anchors.insert(key, at);
+        at
+    }
+
+    /// The fronds around `eye_m` ready for the first image, waited for (the scene's load).
+    pub fn warm_up(&mut self, rt: &mut TerrainRuntime, eye_m: [f64; 3]) {
+        if !self.active {
+            return;
+        }
+        self.gather(rt, eye_m, usize::MAX);
+        for (rule, seed) in std::mem::take(&mut self.waiting) {
+            rt.job.variant_anchors(rule, seed);
+        }
+        self.cached_eye = [f64::NAN, f64::NAN];
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
@@ -1230,6 +1428,7 @@ impl FoliagePassGpu {
         coarse_grid_tex: &wgpu::Texture,
         sky_sampler: &wgpu::Sampler,
         terrain: Option<&mut TerrainRuntime>,
+        objects: &SceneObjectsGpu,
         eye_m: [f64; 3],
         time_s: f32,
         timer: &mut PassTimer,
@@ -1237,84 +1436,37 @@ impl FoliagePassGpu {
         if !self.active {
             return;
         }
-        let (Some(rt), Some(atlas_tex)) = (terrain, &self.atlas_tex) else {
+        let (Some(rt), Some(atlas_tex)) = (terrain, self.atlas_tex.clone()) else {
             return;
         };
 
-        // Re-gather nearby tree instances only when the eye moves >= 1 m in XZ or every 30 frames
-        // (exact `planner.ts:3658` cadence, avoiding redundant per-frame scatter region queries).
+        // The anchors waited for (made on a thread of their own), then the trees gathered again: the eye moved by a metre, a tree was
+        // taken out of the terrain's tree, anchors or a region arrived, or every 30 frames (`planner.ts:foliageFrame`).
+        if !self.waiting.is_empty() && rt.job.warm_anchors_detached(&self.waiting) {
+            self.waiting.clear();
+            self.cached_eye = [f64::NAN, f64::NAN];
+        }
         let moved_xz = (eye_m[0] - self.cached_eye[0]).hypot(eye_m[2] - self.cached_eye[1]);
         self.cache_age = self.cache_age.saturating_add(1);
-        if !(moved_xz < 1.0) || self.cache_age > 30 {
-            self.cached_eye = [eye_m[0], eye_m[2]];
-            self.cache_age = 0;
-            self.cached_inst_data.clear();
-            self.cached_inst_count = 0;
-            self.cached_max_records = 0;
-
-            let far_v = (self.range_m + 12.0) * 100.0;
-            let vx = (eye_m[0] - rt.origin[0]) * 100.0;
-            let vz = (eye_m[2] - rt.origin[2]) * 100.0;
-            let nearby = rt
-                .job
-                .instances_in([vx - far_v, -1e9, vz - far_v], [vx + far_v, 1e9, vz + far_v]);
-            self.cached_inst_data.reserve(nearby.len() * 12);
-
-            for inst in &nearby {
-                let ri = inst.rule_index;
-                let shape = self.rule_to_shape.get(ri).copied().unwrap_or(-1);
-                if shape < 0 {
-                    continue;
-                }
-                let key = (inst.rule_index, inst.seed);
-                let (first, count) = match self.variant_anchors.get(&key).copied() {
-                    Some(pair) => pair,
-                    None => {
-                        let pair = if let Some(raw_anchors) =
-                            rt.job.variant_anchors(inst.rule_index, inst.seed)
-                        {
-                            let packed = pack_anchors(&raw_anchors);
-                            let cnt = (packed.len() / 16) as u32;
-                            let first_idx = (self.anchors_data.len() / 16) as u32;
-                            self.anchors_data.extend_from_slice(&packed);
-                            (first_idx, cnt)
-                        } else {
-                            (0, 0)
-                        };
-                        self.variant_anchors.insert(key, pair);
-                        pair
-                    }
-                };
-                if count == 0 {
-                    continue;
-                }
-                let half = inst.sin.atan2(inst.cos) * 0.5;
-                let seed = foliage_seed(inst.col_x, inst.col_z, inst.index);
-                self.cached_inst_data.extend_from_slice(&[
-                    inst.position[0] as f32,
-                    inst.position[1] as f32,
-                    inst.position[2] as f32,
-                    first as f32,
-                    0.0,
-                    half.sin() as f32,
-                    0.0,
-                    half.cos() as f32,
-                    count as f32,
-                    shape as f32,
-                    -1.0,
-                    (2 * seed) as f32,
-                ]);
-                self.cached_inst_count += 1;
-                self.cached_max_records += count * self.per_anchor[shape as usize];
-            }
-            self.insts_dirty = true;
+        if !(moved_xz < 1.0) || self.cache_age > 30 || self.unstamped != rt.job.unstamped.len() || self.regions_missing > 0 {
+            self.gather(rt, eye_m, 1);
         }
 
-        let inst_count = self.cached_inst_count;
+        let mut max_records = self.cached_max_records;
+        let mut felled = Vec::new();
+        let masks = self.felled_fronds(rt, objects, &mut felled, &mut max_records);
+        let inst_count = self.cached_inst_count + (felled.len() / 12) as u32;
         if inst_count == 0 || self.anchors_data.is_empty() {
             return;
         }
-        let max_records = self.cached_max_records.min(1 << 19);
+        let max_records = max_records.min(1 << 19);
+        if masks.len() > self.masks_cap {
+            self.masks_cap = masks.len().next_power_of_two();
+            self.masks_buf = create_buf(device, "tp-foliage-masks", (self.masks_cap * 4) as u64, true);
+        }
+        if !masks.is_empty() {
+            queue.write_buffer(&self.masks_buf, 0, bytemuck::cast_slice(&masks));
+        }
 
         // Grow GPU buffers if needed.
         if inst_count > self.insts_cap {
@@ -1349,6 +1501,9 @@ impl FoliagePassGpu {
         if self.insts_dirty {
             queue.write_buffer(&self.insts_buf, 0, bytemuck::cast_slice(&self.cached_inst_data));
             self.insts_dirty = false;
+        }
+        if !felled.is_empty() {
+            queue.write_buffer(&self.insts_buf, self.cached_inst_count as u64 * 48, bytemuck::cast_slice(&felled));
         }
         let zero_args: [u32; 4] = [self.vertices, 0, 0, 0];
         queue.write_buffer(&self.args_buf, 0, bytemuck::cast_slice(&zero_args));

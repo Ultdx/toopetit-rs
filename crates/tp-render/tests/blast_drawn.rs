@@ -6,8 +6,7 @@ use std::path::Path;
 
 use glam::DVec3;
 use rustc_hash::FxHashSet;
-use tp_render::unstamp::ScatteredObject;
-use tp_render::{Camera, GpuContext, OffscreenTarget, ShaderLibrary, VoxelRenderer};
+use tp_render::{Stamped, Camera, GpuContext, OffscreenTarget, ShaderLibrary, VoxelRenderer};
 use tp_scene::{FsAssetSource, load_scene};
 use tp_world::{Command, FIXED_DT, VoxelWorld};
 
@@ -17,12 +16,12 @@ fn frame(w: &mut VoxelWorld, r: &mut VoxelRenderer, ctx: &GpuContext, t: &Offscr
     w.step(FIXED_DT);
     for (_, obj) in &w.objects {
         let Some(s) = obj.scatter else { continue };
-        if s.intact(obj) || r.tree_lod.unstamped(&obj.name) {
+        if s.intact(obj) {
             continue;
         }
-        let ((p, q), d) = (s.stamped_at, obj.volume.dims);
-        let o = ScatteredObject {
-            id: &obj.name,
+        let ((p, q), d, r0) = (s.stamped_at, obj.volume.dims, obj.rotation);
+        let o = Stamped {
+            id: obj.name.clone(),
             rule: s.rule,
             seed: s.seed,
             column: s.column,
@@ -30,7 +29,8 @@ fn frame(w: &mut VoxelWorld, r: &mut VoxelRenderer, ctx: &GpuContext, t: &Offscr
             rotation: [q.x, q.y, q.z, q.w],
             dims: [d.x, d.y, d.z],
         };
-        r.tree_lod.unstamp(&o, Some(cam.eye));
+        let moving = !matches!(obj.mode, tp_world::Mode::Static);
+        r.draw_scattered(&o, &obj.volume, obj.position.to_array(), [r0.x, r0.y, r0.z, r0.w], true, moving);
     }
     let edits = w.take_terrain_edits();
     sent.extend(edits.iter().map(|e| e.0));

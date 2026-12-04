@@ -29,7 +29,7 @@ pub const TREE_ASKED_WORDS: usize = 16_384;
 /// Default angular threshold factor (`TREE_DETAIL = 2.0` pixels at 890p, 48 deg vertical FOV).
 pub const DEFAULT_DETAIL_RAD: f64 = 0.002003; // 2 * tan(24 deg) / 890 * 2.0
 
-const OCT: [[i32; 3]; 8] = [
+pub(crate) const OCT: [[i32; 3]; 8] = [
     [0, 0, 0],
     [1, 0, 0],
     [0, 1, 0],
@@ -199,6 +199,11 @@ pub struct TerrainRuntime {
     ray_asked: FxHashMap<usize, Instant>,
     /// The scattered objects being taken out of the tree (`unstamp.rs`).
     pub(crate) unstamping: Vec<crate::unstamp::Unstamping>,
+    /// Those taken out of it so far, drawn as objects (their fronds go with them).
+    pub left: Vec<crate::objects::Stamped>,
+    /// The parents whose children they leave, the furthest first, and those sent to the generator (`submit_refresh`).
+    pub(crate) refresh_queue: Vec<crate::unstamp::Refresh>,
+    refresh_sent: Vec<crate::unstamp::Refresh>,
     /// Current lying snow depth (cm) reflected by the terrain render tree (`TreeLod.snowDepth`).
     pub snow_depth: i32,
     /// Surface parents waiting for progressive snow refresh, sorted furthest-first so `pop()` gets nearest-first.
@@ -206,7 +211,7 @@ pub struct TerrainRuntime {
     /// Fine (`k <= 1`) nodes rewritten by snow, awaiting a contact-AO pass once the snow queue empties (`TreeLod.snowFine`).
     pub(crate) snow_fine: Vec<usize>,
     /// Last eye position in terrain voxels (`TreeLod.eyeNow`), used if `set_snow` is called without an eye.
-    eye_v_now: [f64; 3],
+    pub(crate) eye_v_now: [f64; 3],
 }
 
 impl TerrainRuntime {
@@ -272,6 +277,9 @@ impl TerrainRuntime {
             node_coords: FxHashMap::default(),
             ray_asked: FxHashMap::default(),
             unstamping: Vec::new(),
+            left: Vec::new(),
+            refresh_queue: Vec::new(),
+            refresh_sent: Vec::new(),
             snow_depth: 0,
             snow_queue: Vec::new(),
             snow_fine: Vec::new(),
@@ -299,11 +307,16 @@ impl TerrainRuntime {
         self.job.weights_at_world(x, z, most)
     }
 
+    /// Are nodes an unstamped object leaves still to be made again (`submit_refresh`)?
+    pub(crate) fn refreshing(&self) -> bool {
+        !self.refresh_queue.is_empty() || !self.refresh_sent.is_empty()
+    }
+
     /// Returns `true` when an all-air (`kind == 0`), scatter-free generated node at level `k <= 7`
     /// lies strictly above the local relief + omitted-scatter ceiling so no finer child can ever
     /// hold solid matter. Prevents conservative relief padding (`undulation + mounds`) from
     /// subdividing tens of thousands of empty sky bricks and flooding `treeAsked`.
-    fn is_provably_empty_sky(&self, k: u8, bx: i32, by: i32, bz: i32) -> bool {
+    pub(crate) fn is_provably_empty_sky(&self, k: u8, bx: i32, by: i32, bz: i32) -> bool {
         if k > 7 || self.gpu_gen.has_inclusions() {
             return false;
         }
@@ -388,12 +401,13 @@ impl TerrainRuntime {
         }
         let rule_index = self.variants_cache[idx].rule_index;
         let seed = self.variants_cache[idx].seed;
+        // (every rule but one that says no, as the object it becomes: `gpu-node-pool.ts`)
         let smooth_rule = self
             .spec
             .scatter
             .as_deref()
             .and_then(|s| s.get(rule_index))
-            .is_some_and(|r| r.smooth.unwrap_or(false));
+            .is_some_and(|r| r.smooth != Some(false));
 
         let mut reduced_near = FxHashMap::default();
         for k in [2u32, 3u32] {
@@ -789,6 +803,8 @@ pub struct RenderTreeLod {
     asked_ring: [AskedReadSlot; 2],
     asked_active: Option<usize>,
     pending_gen: Option<PendingTerrainGen>,
+    /// The generator's batches taken in so far.
+    pub(crate) harvested: u64,
 
     /// Oracle `TreeLod::press` atlas headroom pressure (`0..=2`): `0..=1` tightens pruning
     /// hysteresis (`merge` `0.6 -> 0.92`) to drop nodes left behind the camera first; `1..=2`
@@ -825,6 +841,8 @@ pub struct RenderTreeLod {
     tree_mask: Vec<u32>,
     tree_own: Vec<u32>,
     tree_gpu_mask: Vec<u32>,
+    /// The masks the view's rays read near the eye, without the crowns drawn in fronds.
+    pub(crate) crowns: crate::crowns::CrownMasks,
     node_coords_cpu: Vec<i32>,
     dirty_nodes: FxHashSet<usize>,
     dirty_masks: FxHashSet<usize>,
@@ -848,6 +866,8 @@ pub struct RenderTreeLod {
     pub edit_queue: crate::terrain_edits::EditQueue,
     pub(crate) gpu_normal_ids: FxHashSet<usize>,
     pub edit_stats: (u64, f64, u64, f64),
+    /// The leaves the last readback's rays wanted finer: the image is as sharp as asked near 0 (the oracle's `imageNette`: 12).
+    pub asked_coarse: usize,
     /// What the selection did, summed since the last `take_trace` (a bench's diagnostic of the refinement).
     pub trace: LodTrace,
 }
@@ -927,6 +947,7 @@ impl RenderTreeLod {
             asked_ring,
             asked_active: None,
             pending_gen: None,
+            harvested: 0,
             pressure: 0.0,
             pressed_at: None,
             edited_first: Vec::new(),
@@ -944,6 +965,7 @@ impl RenderTreeLod {
             tree_mask: vec![0; init_cap * 2],
             tree_own: vec![0; init_cap * 2],
             tree_gpu_mask: vec![0; init_cap * 4],
+            crowns: Default::default(),
             node_coords_cpu: vec![-1; init_cap * 4],
             dirty_nodes: FxHashSet::default(),
             dirty_masks: FxHashSet::default(),
@@ -958,6 +980,7 @@ impl RenderTreeLod {
             edit_queue: Default::default(),
             gpu_normal_ids: FxHashSet::default(),
             edit_stats: (0, 0.0, 0, 0.0),
+            asked_coarse: 0,
             trace: LodTrace::default(),
         }
     }
@@ -1062,11 +1085,38 @@ impl RenderTreeLod {
         best
     }
 
+    /// The terrain's rows in the atlas (a bench's diagnostic): by level, those within `near_m` of `eye`, those before it in the
+    /// view's cone (`half` radians around `forward`) and those out of it.
+    pub fn census(&self, eye: [f64; 3], forward: [f64; 3], half: f64, near_m: f64) -> Vec<[usize; 3]> {
+        let mut out = Vec::new();
+        let Some(rt) = self.terrain.as_ref() else { return out };
+        for id in self.tree_rows.keys() {
+            let Some(&(k, bx, by, bz)) = rt.node_coords.get(id) else { continue };
+            let side = 0.16 * (1u64 << k) as f64;
+            let c = [bx, by, bz].map(|b| (b as f64 + 0.5) * side);
+            let d = [0, 1, 2].map(|a| rt.origin[a] + c[a] - eye[a]);
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let dot = (d[0] * forward[0] + d[1] * forward[1] + d[2] * forward[2]) / l.max(1e-6);
+            if out.len() <= k as usize {
+                out.resize(k as usize + 1, [0; 3]);
+            }
+            let at = if l < near_m { 0 } else if dot > half.cos() || l < side { 1 } else { 2 };
+            out[k as usize][at] += 1;
+        }
+        out
+    }
+
     /// Record node IDs that GPU view rays wanted finer (2.0 s wall-clock TTL, matching `tree-lod.ts:503`).
     pub fn record_asked(&mut self, ids: &[u32], _frame: u32) {
         self.trace.readbacks += 1;
         if let Some(ref mut rt) = self.terrain {
             let now = Instant::now();
+            let store = &self.store;
+            self.asked_coarse = ids
+                .iter()
+                .map(|&id| id as usize)
+                .filter(|id| rt.node_coords.get(id).is_some_and(|c| c.0 > 0) && store.child[*id] == 0 && store.open[*id] != 0)
+                .count();
             for &id in ids {
                 if id != 0 {
                     self.trace.asked_ids += 1;
@@ -1344,6 +1394,8 @@ impl RenderTreeLod {
         let Some(pending) = self.pending_gen.take() else {
             return Ok(0);
         };
+        self.harvested += 1;
+        rt.refresh_sent.clear();
         let out = res?;
         let r_lvl = rt.root_level;
         let mut integrated = 0usize;
@@ -1429,6 +1481,7 @@ impl RenderTreeLod {
                     &parents,
                     &inst_empty,
                     &out,
+                    &mut self.sun_dirty_boxes,
                 );
             }
         }
@@ -1468,6 +1521,10 @@ impl RenderTreeLod {
                 rt.gpu_gen.cancel_pending_async(&ctx.device);
             }
             self.pending_gen = None;
+        }
+
+        if !warm_up_mode && self.pending_gen.is_none() {
+            self.submit_refresh(ctx)?;
         }
 
         let detail = self.effective_detail(base_detail);
@@ -1982,6 +2039,7 @@ impl RenderTreeLod {
                         &chosen,
                         &inst_empty,
                         &out,
+                        &mut self.sun_dirty_boxes,
                     );
                 } else {
                     rt.gpu_gen.submit_nodes(
@@ -2164,6 +2222,7 @@ impl RenderTreeLod {
             &mut self.tree_own,
             Some(&mut self.dirty_masks),
         );
+        self.crowns.update(&self.store, &dirty_list, &self.tree_own);
         for &id in &self.dirty_masks {
             let lo = self.tree_mask[2 * id];
             let hi = self.tree_mask[2 * id + 1];
@@ -2217,7 +2276,7 @@ impl RenderTreeLod {
                 0
             };
             self.tree_table[at + 3] =
-                (self.tree_table[at + 3] & 0x0fff_ffff) | open_flag | buried_flag;
+                (self.tree_table[at + 3] & 0x0fff_ffff) | open_flag | buried_flag | if self.crowns.stops(id) { i32::MIN } else { 0 };
             self.dirty_nodes.insert(id);
 
             if let Some(ref rt) = self.terrain {
@@ -2327,6 +2386,7 @@ impl RenderTreeLod {
             }
             self.dirty_masks.clear();
         }
+        self.crowns.upload(queue, &self.tree_masks_buf, self.gpu_node_cap, self.store.count.max(1), grown);
         if self.roots_dirty {
             let rlen = self.store.roots.len().max(1);
             if rlen > self.gpu_roots_cap {
@@ -2350,13 +2410,21 @@ impl RenderTreeLod {
         }
     }
 
+    /// The entries of the crowns drawn in fronds near the eye, by scatter rule (a scene's load, before its nodes are sent).
+    pub fn set_crowns(&mut self, device: &wgpu::Device, crowns: &[Option<u8>]) {
+        self.crowns.set(crowns);
+        self.gpu_node_cap = 0;
+        self.ensure_gpu_buffers(device);
+    }
+
     fn ensure_gpu_buffers(&mut self, device: &wgpu::Device) {
         let cap = self.store.capacity();
         if cap > self.gpu_node_cap {
             self.gpu_node_cap = cap.next_power_of_two().max(1024);
             let bytes = (self.gpu_node_cap * 16) as u64;
             self.tree_nodes_buf = create_storage_buf(device, "tp-tree-nodes", bytes, false);
-            self.tree_masks_buf = create_storage_buf(device, "tp-tree-masks", bytes, false);
+            let masks = if self.crowns.on { 2 } else { 1 };
+            self.tree_masks_buf = create_storage_buf(device, "tp-tree-masks", bytes * masks, false);
             self.node_coords_buf = create_storage_buf(device, "tp-node-coords", bytes, false);
             self.version += 1;
         }
@@ -2493,6 +2561,82 @@ fn apply_generated_node(
     }
 }
 
+/// Parents whose children `submit_refresh` sends at once (the generator's cap of 512 nodes a frame).
+const REFRESH_PARENTS: usize = 64;
+
+impl RenderTreeLod {
+    /// Is a batch with the generator?
+    pub(crate) fn generating(&self) -> bool {
+        self.pending_gen.is_some()
+    }
+
+    /// The nodes an unstamped object leaves (`unstamp.rs`) sent to the generator, the nearest first, before the leaves wanting
+    /// children: until they are back, it stands in them beside the one drawn as an object.
+    fn submit_refresh(&mut self, ctx: &GpuContext) -> Result<(), RenderError> {
+        let Some(rt) = self.terrain.as_mut() else { return Ok(()) };
+        // (a batch given up before it came back: sent again)
+        let lost = std::mem::take(&mut rt.refresh_sent);
+        rt.refresh_queue.extend(lost);
+        let mut chosen: Vec<crate::unstamp::Refresh> = Vec::new();
+        while chosen.len() < REFRESH_PARENTS {
+            let Some(r) = rt.refresh_queue.pop() else { break };
+            if self.store.stamp.get(r.0) == Some(&r.1) && self.store.child[r.0] > 0 {
+                chosen.push(r);
+            }
+        }
+        if chosen.is_empty() {
+            return Ok(());
+        }
+        let mut coords: Vec<[i32; 4]> = Vec::with_capacity(chosen.len() * 8);
+        let mut keys: Vec<(u8, i32, i32, i32)> = Vec::with_capacity(chosen.len() * 8);
+        for &(_, _, k, b, _) in &chosen {
+            for d in &OCT {
+                let c = [2 * b[0] + d[0], 2 * b[1] + d[1], 2 * b[2] + d[2]];
+                coords.push([k as i32 - 1, c[0], c[1], c[2]]);
+                keys.push((k - 1, c[0], c[1], c[2]));
+            }
+        }
+        let Some(insts) = rt.instances_for_batch(ctx, &keys, !self.detach_scatter) else {
+            rt.refresh_queue.extend(chosen.into_iter().rev());
+            return Ok(());
+        };
+        let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
+        let carves = rt.node_carves(&keys);
+        let carve_refs = carve_refs(&carves);
+        rt.gpu_gen.submit_nodes(ctx, &coords, Some(&inst_refs), carve_refs.as_deref(), rt.outside, None)?;
+        self.trace.batches += 1;
+        self.trace.parents_sent += chosen.len() as u64;
+        self.pending_gen = Some(PendingTerrainGen::SnowRefresh {
+            parents: chosen.iter().map(|&(id, stamp, k, b, _)| (id, stamp, k, b[0], b[1], b[2])).collect(),
+            inst_empty: insts.iter().map(Vec::is_empty).collect(),
+        });
+        rt.refresh_sent = chosen;
+        Ok(())
+    }
+
+    /// Terrain node `id` emptied for good, its subtree freed (nothing is left in it at any level).
+    pub(crate) fn empty_node(&mut self, id: usize) {
+        if self.store.child[id] > 0 {
+            if let Some(rt) = self.terrain.as_mut() {
+                for o in 0..8 {
+                    drop_subtree_coords(&self.store, self.store.child[id] as usize + o, &mut rt.node_coords);
+                }
+            }
+            self.store.prune(id);
+        }
+        let s = &mut self.store;
+        s.bricks.remove(&id);
+        s.normals.remove(&id);
+        s.cover.remove(&id);
+        s.known.remove(&id);
+        s.kind[id] = 0;
+        s.open[id] = 0;
+        s.modified.insert(id);
+        s.dirty.insert(id);
+        self.pending_normals.remove(&id);
+    }
+}
+
 /// Apply an in-place snow refresh batch (`tree-lod.ts:852-880`): rewrites each parent's 8 children
 /// without dropping their subtrees, skips edited bricks, and records `k <= 1` nodes for a final
 /// contact-AO pass once the whole snow queue completes.
@@ -2504,6 +2648,7 @@ fn apply_snow_refresh(
     parents: &[(usize, u32, u8, i32, i32, i32)],
     inst_empty: &[bool],
     out: &crate::terrain_gen::GpuGeneratedNodes,
+    sun_boxes: &mut Vec<[f32; 6]>,
 ) -> usize {
     let mut integrated = 0usize;
     let has_edits = !edits.is_empty();
@@ -2530,7 +2675,8 @@ fn apply_snow_refresh(
                 continue;
             }
             let kept_child = store.child[cid];
-            apply_generated_node(store, pending_normals, cid, p_idx * 8 + o, out, false);
+            // (made again where it stands, no node arriving: its parent, down from the root, faded in again over it in blocks of metres)
+            apply_generated_node(store, pending_normals, cid, p_idx * 8 + o, out, true);
             store.child[cid] = kept_child;
             if store.open[cid] == 1
                 && store.kind[cid] == 0
@@ -2544,6 +2690,10 @@ fn apply_snow_refresh(
             }
         }
         store.dirty.insert(pid);
+        let side = (16i64 << k) as f64 * 0.01;
+        let lo = [bx, by, bz].map(|v| v as f64 * side);
+        let (lo, hi) = ([0, 1, 2].map(|a| (rt.origin[a] + lo[a]) as f32), [0, 1, 2].map(|a| (rt.origin[a] + lo[a] + side) as f32));
+        sun_boxes.push([lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]]);
         integrated += 8;
     }
     integrated
@@ -2575,7 +2725,7 @@ fn root_dist2(bx: i32, by: i32, bz: i32, root_size: i32, eye_v: [f64; 3]) -> f64
     cx * cx + cy * cy + cz * cz
 }
 
-fn coalesce_dirty_runs(dirty: &FxHashSet<usize>, count: usize) -> Vec<(usize, usize)> {
+pub(crate) fn coalesce_dirty_runs(dirty: &FxHashSet<usize>, count: usize) -> Vec<(usize, usize)> {
     let mut ids: Vec<usize> = dirty.iter().copied().filter(|&id| id < count).collect();
     if ids.is_empty() {
         return Vec::new();

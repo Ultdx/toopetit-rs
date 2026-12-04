@@ -60,6 +60,8 @@ pub struct SpringPanel {
 pub struct UiActions {
     pub load_scene: Option<String>,
     pub reload_scene: bool,
+    /// The scene loaded again, seen from where the eye is (an option its trees are made with changed).
+    pub reload_in_place: bool,
     pub reset_camera: bool,
     pub undo: bool,
     pub redo: bool,
@@ -157,14 +159,7 @@ pub fn draw_overlay(
                 "FPS: {:5.1} | CPU: {:5.2} ms | GPU: {:5.2} ms | {res_str}",
                 fps, cpu_ms, stats.timings.total_gpu_ms
             ));
-            if options.budget.enabled {
-                ui.label(format!(
-                    "Budget: resolution {:.0}% | LOD scale {:.2} | fine reach {:.1} m",
-                    stats.budget_resolution * 100.0,
-                    stats.detail_scale,
-                    stats.detail_reach_m
-                ));
-            }
+            ui.label(format!("Drawn: {}", stats.quality_line()));
             ui.label(format!(
                 "Eye: ({:.2}, {:.2}, {:.2}) m | Speed: {:.1} m/s",
                 camera.eye[0], camera.eye[1], camera.eye[2], fly_speed
@@ -321,15 +316,7 @@ pub fn draw_overlay(
                     ui.add(egui::Slider::new(&mut b.coarsest_detail_scale, 0.5..=2.5).text("LOD Scale (coarsest)"));
                     ui.add(egui::Slider::new(&mut options.detail_reach_m, 0.0..=16.0).text("Fine Reach (m, farthest)"));
                     ui.add(egui::Slider::new(&mut b.least_reach_m, 0.0..=16.0).text("Fine Reach (m, least)"));
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Drawn: resolution {:.0}% | LOD scale {:.2} | fine reach {:.1} m",
-                            stats.budget_resolution * 100.0 * if options.post.aa_mode == AaMode::Taa { options.post.reconstruct_scale } else { 1.0 },
-                            stats.detail_scale,
-                            stats.detail_reach_m
-                        ))
-                        .small(),
-                    );
+                    ui.label(egui::RichText::new(format!("Drawn: {}", stats.quality_line())).small());
                 });
 
             ui.separator();
@@ -345,6 +332,10 @@ pub fn draw_overlay(
                         ui.checkbox(&mut options.splat, "Splat Blend");
                         ui.checkbox(&mut options.tufts, "Grass Tufts");
                         ui.checkbox(&mut options.foliage, "Crown Fronds");
+                        actions.reload_in_place |= ui
+                            .checkbox(&mut options.near_crowns, "Fine Crowns")
+                            .on_hover_text("Up close, trees in branches and fronds alone, without their voxel crowns (the scene is loaded again)")
+                            .changed();
                     });
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut options.contact_shadows, "SSCS");
