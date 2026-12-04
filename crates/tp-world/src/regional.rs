@@ -779,3 +779,42 @@ pub fn fracture_ahead(regional: &mut Regional, volume: &SparseVolume, plan: &tp_
     }
     out
 }
+
+/// The matter of a regional object at `local` (m, in its frame), or the nearest along its axes within `reach` m (`matterNear`), 0 none;
+/// `breaks`: those that count (with `broken`, the matters that break into blocks: a rocket into a window strikes the wall, not its
+/// glass). None of them on the axes: the nearest on a lattice of 13³ within the sphere (`wide`, the oracle's `broken` only), its design's
+/// cells read without generating anything (`peek`).
+pub fn matter_near(regional: &Regional, volume: &SparseVolume, local: DVec3, reach: f64, breaks: &dyn Fn(u8) -> bool, wide: bool) -> u8 {
+    let c = (local * 100.0).floor();
+    let c = IVec3::new(c.x as i32, c.y as i32, c.z as i32);
+    let r = tp_math::js_round(reach * 100.0) as i32;
+    for s in 0..=r {
+        for a in 0..if s > 0 { 6 } else { 1 } {
+            let mut q = c;
+            q[a >> 1] += if a & 1 != 0 { -s } else { s };
+            let m = regional.peek(volume, q.x, q.y, q.z);
+            if m != 0 && breaks(m) {
+                return m;
+            }
+        }
+    }
+    let (mut best, mut d2) = (0u8, i32::MAX);
+    if wide {
+        let step = (tp_math::js_round(f64::from(r) / 6.0) as i32).max(1);
+        for dz in (-r..=r).step_by(step as usize) {
+            for dy in (-r..=r).step_by(step as usize) {
+                for dx in (-r..=r).step_by(step as usize) {
+                    let e = dx * dx + dy * dy + dz * dz;
+                    if e >= d2 || e > r * r {
+                        continue;
+                    }
+                    let m = regional.peek(volume, c.x + dx, c.y + dy, c.z + dz);
+                    if m != 0 && breaks(m) {
+                        (best, d2) = (m, e);
+                    }
+                }
+            }
+        }
+    }
+    best
+}
