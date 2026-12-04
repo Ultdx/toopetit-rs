@@ -27,6 +27,11 @@ use crate::terrain_gen::{
 
 /// Hashed readback table size for nodes requested finer by view rays (`TREE_ASKED` in WGSL).
 pub const TREE_ASKED_WORDS: usize = 16_384;
+/// How long a parent whose scattered objects are being built is left before it is asked again.
+const DEFER_MS: u128 = 100;
+/// The bytes of near variants sent to the generator in a frame at most (one variant whatever its size): copying a forest's at once
+/// froze the frame that entered it.
+const PAGE_MOST: usize = 8 * 1024 * 1024;
 /// How many times coarser the nodes out of the view are drawn at most, the atlas short of rows (`RenderTreeLod::unseen`), and how far
 /// the eye's surroundings stay as they are (voxels): what a turn of the head shows at once.
 const UNSEEN_COARSER: f64 = 4.0;
@@ -428,7 +433,8 @@ impl TerrainRuntime {
             } else {
                 let job = Arc::new(std::sync::Mutex::new(None));
                 let (reply, vol) = (Arc::clone(&job), Arc::clone(&fine_vol));
-                std::thread::spawn(move || {
+                #[cfg(not(target_arch = "wasm32"))]
+                tp_scene::background::background().spawn(move || {
                     let n = compute_volume_brick_normals(&vol);
                     if let Ok(mut r) = reply.lock() {
                         *r = Some(n);
@@ -451,19 +457,17 @@ impl TerrainRuntime {
     /// pinning all `batch_pins` so NO variant in the batch is ever evicted mid-batch!
     /// Unpinned LRU variants are evicted first when over budget; if all resident variants are
     /// pinned, `statics_buf` grows GPU-to-GPU up to the adapter binding cap.
-    /// False (nothing paged) while a variant's normals are computed on their thread (`wait` false).
-    fn page_in_batch_near(&mut self, ctx: &GpuContext, batch_pins: &FxHashSet<u32>, wait: bool) -> bool {
+    /// Returns the variants not there yet (`wait` false): their normals computed on their thread, or `PAGE_MOST` bytes paged already
+    /// this time.
+    fn page_in_batch_near(&mut self, ctx: &GpuContext, batch_pins: &FxHashSet<u32>, wait: bool) -> FxHashSet<u32> {
+        let mut late: FxHashSet<u32> = FxHashSet::default();
         if batch_pins.is_empty() {
-            return true;
+            return late;
         }
-        let mut ready = true;
         for &slot in batch_pins {
-            if !self.gpu_gen.is_near_paged(slot) {
-                ready &= self.prepare_near_cpu(slot, wait);
+            if !self.gpu_gen.is_near_paged(slot) && !self.prepare_near_cpu(slot, wait) {
+                late.insert(slot);
             }
-        }
-        if !ready {
-            return false;
         }
         self.variant_clock = self.variant_clock.wrapping_add(1);
         let clock = self.variant_clock;
@@ -480,12 +484,16 @@ impl TerrainRuntime {
         let mut to_page: Vec<u32> = batch_pins
             .iter()
             .copied()
-            .filter(|&slot| !self.gpu_gen.is_near_paged(slot))
+            .filter(|slot| !self.gpu_gen.is_near_paged(*slot) && !late.contains(slot))
             .collect();
         to_page.sort_unstable();
 
+        let mut paged = 0usize;
         for slot in to_page {
-            self.prepare_near_cpu(slot, true);
+            if !wait && paged >= PAGE_MOST {
+                late.insert(slot);
+                continue;
+            }
             let idx = slot as usize;
             let Some(vol) = self.variants_cache[idx].volume.as_deref() else {
                 continue;
@@ -496,6 +504,7 @@ impl TerrainRuntime {
                 .map(|(&k, v)| (k, v))
                 .collect();
             let need_bytes = GpuTerrainGen::near_words_needed(vol, &reduced_refs) * 4;
+            paged += need_bytes;
 
             // Evict least-recently-used unpinned slots while over soft budget.
             while self.gpu_gen.paged_near_bytes() + need_bytes > soft_budget {
@@ -569,7 +578,7 @@ impl TerrainRuntime {
                 }
             }
         }
-        true
+        late
     }
 
     /// Collect scatter instances for an entire batch of nodes `(k, bx, by, bz)`, pre-building any
@@ -618,15 +627,16 @@ impl TerrainRuntime {
     }
 
     /// The scattered objects of each node of a batch. `wait`: their missing variants built here (the warm-up); else on a thread of
-    /// their own, `None` until they are (`warm_variants_detached`: the batch is sent at a later frame).
+    /// their own, `None` for the nodes that meet them until they are (`warm_variants_detached`: asked again at a later frame, the
+    /// others sent meanwhile).
     fn instances_for_batch(
         &mut self,
         ctx: &GpuContext,
         nodes: &[(u8, i32, i32, i32)],
         wait: bool,
-    ) -> Option<Vec<Vec<GpuNodeInstance>>> {
+    ) -> Vec<Option<Vec<GpuNodeInstance>>> {
         if self.spec.scatter.as_deref().is_none_or(|s| s.is_empty()) {
-            return Some(vec![Vec::new(); nodes.len()]);
+            return vec![Some(Vec::new()); nodes.len()];
         }
 
         // Pass 1: fast vertical culling + batch region pre-warming across CPU cores.
@@ -679,7 +689,7 @@ impl TerrainRuntime {
         }
 
         if active_nodes.is_empty() {
-            return Some(vec![Vec::new(); nodes.len()]);
+            return vec![Some(Vec::new()); nodes.len()];
         }
 
         // Warm all uncached scatter regions for this batch in parallel across CPU cores.
@@ -705,21 +715,28 @@ impl TerrainRuntime {
 
         self.inst_parts[1] = t0.elapsed().as_secs_f64() * 1000.0;
         let t0 = Instant::now();
+        let mut building = false;
         if !warm_keys.is_empty() {
             if wait {
                 self.job.warm_variants(&warm_keys);
-            } else if !self.job.warm_variants_detached(&warm_keys) {
-                self.inst_parts[2] = t0.elapsed().as_secs_f64() * 1000.0;
-                return None;
+            } else {
+                building = !self.job.warm_variants_detached(&warm_keys);
             }
         }
         self.inst_parts[2] = t0.elapsed().as_secs_f64() * 1000.0;
         let t0 = Instant::now();
 
         // Pass 3: exact occupied-brick filtering (k <= 3) + stable slot registration + batch pinning.
-        let mut out = vec![Vec::new(); nodes.len()];
+        let mut out: Vec<Option<Vec<GpuNodeInstance>>> = vec![Some(Vec::new()); nodes.len()];
         let mut batch_pins: FxHashSet<u32> = FxHashSet::default();
         for (idx, k, lo, hi, hits) in raw_hits {
+            if building {
+                let keys: Vec<(usize, i32, bool)> = hits.iter().map(|i| (i.rule_index, i.seed, k <= 3)).collect();
+                if !self.job.warm_variants_detached(&keys) {
+                    out[idx] = None;
+                    continue;
+                }
+            }
             let exact_touch = k <= 3;
             let need_near = k <= 3;
             let mut node_insts = Vec::with_capacity(hits.len());
@@ -744,15 +761,19 @@ impl TerrainRuntime {
                     inst_index: inst.index,
                 });
             }
-            out[idx] = node_insts;
+            out[idx] = Some(node_insts);
         }
         // Page in all pinned near (`k <= 3`) variants together without ever evicting a pinned slot.
-        if !self.page_in_batch_near(ctx, &batch_pins, wait) {
-            self.inst_parts[3] = t0.elapsed().as_secs_f64() * 1000.0;
-            return None;
+        let late = self.page_in_batch_near(ctx, &batch_pins, wait);
+        if !late.is_empty() {
+            for (o, node) in out.iter_mut().zip(nodes) {
+                if node.0 <= 3 && o.as_ref().is_some_and(|l| l.iter().any(|i| late.contains(&i.slot))) {
+                    *o = None;
+                }
+            }
         }
         self.inst_parts[3] = t0.elapsed().as_secs_f64() * 1000.0;
-        Some(out)
+        out
     }
 }
 
@@ -797,6 +818,8 @@ pub struct RenderTreeLod {
     /// The batches the generator has in flight, the oldest first, and the parents they make children for.
     pending_gen: VecDeque<PendingTerrainGen>,
     in_flight: FxHashSet<usize>,
+    /// The parents whose scattered objects were still being built, and when: asked again `DEFER_MS` later.
+    deferred: FxHashMap<usize, Instant>,
     /// The leaves the last readback's rays wanted finer, the best last (as `want_queue`'s entries): sent before the walk's, whose
     /// queue is as old as the walk, a dozen frames in a forest.
     asked_queue: Vec<(f64, usize, u32, u8, i32, i32, i32)>,
@@ -946,6 +969,7 @@ impl RenderTreeLod {
             asked_active: None,
             pending_gen: VecDeque::new(),
             in_flight: FxHashSet::default(),
+            deferred: FxHashMap::default(),
             asked_queue: Vec::new(),
             sight: ([0.0; 3], 1.0, 0.0),
             pressure: 0.0,
@@ -1009,6 +1033,7 @@ impl RenderTreeLod {
         }
         self.pending_gen.clear();
         self.in_flight.clear();
+        self.deferred.clear();
         self.asked_queue.clear();
         self.pressure = 0.0;
         self.unseen = 0.0;
@@ -1653,7 +1678,8 @@ impl RenderTreeLod {
                         coords.push([r_lvl as i32, bx, by, bz]);
                         node_keys.push((r_lvl, bx, by, bz));
                     }
-                    let insts = rt.instances_for_batch(ctx, &node_keys, true).unwrap_or_default();
+                    let insts: Vec<Vec<GpuNodeInstance>> =
+                        rt.instances_for_batch(ctx, &node_keys, true).into_iter().map(Option::unwrap_or_default).collect();
                     let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
                     let carves = rt.node_carves(&node_keys);
                     let carve_refs = carve_refs(&carves);
@@ -1688,31 +1714,39 @@ impl RenderTreeLod {
                 }
             } else {
                 let root_cap = max_gen_nodes.clamp(128, 1024);
-                let batch: Vec<(usize, i32, i32, i32)> =
+                let asked: Vec<(usize, i32, i32, i32)> =
                     missing_roots.into_iter().take(root_cap).collect();
-                let mut coords: Vec<[i32; 4]> = Vec::with_capacity(batch.len());
-                let mut node_keys: Vec<(u8, i32, i32, i32)> = Vec::with_capacity(batch.len());
-                for &(_, bx, by, bz) in &batch {
-                    coords.push([r_lvl as i32, bx, by, bz]);
-                    node_keys.push((r_lvl, bx, by, bz));
+                let node_keys: Vec<(u8, i32, i32, i32)> = asked.iter().map(|&(_, bx, by, bz)| (r_lvl, bx, by, bz)).collect();
+                // (those whose scattered objects are still built: at a later frame, never waited for)
+                let found = rt.instances_for_batch(ctx, &node_keys, !self.detach_scatter);
+                let mut batch: Vec<(usize, i32, i32, i32)> = Vec::with_capacity(asked.len());
+                let mut insts: Vec<Vec<GpuNodeInstance>> = Vec::with_capacity(asked.len());
+                for (e, list) in asked.into_iter().zip(found) {
+                    if let Some(list) = list {
+                        batch.push(e);
+                        insts.push(list);
+                    }
                 }
-                let insts = rt.instances_for_batch(ctx, &node_keys, true).unwrap_or_default();
+                let coords: Vec<[i32; 4]> = batch.iter().map(|&(_, bx, by, bz)| [r_lvl as i32, bx, by, bz]).collect();
+                let node_keys: Vec<(u8, i32, i32, i32)> = batch.iter().map(|&(_, bx, by, bz)| (r_lvl, bx, by, bz)).collect();
                 let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
                 let carves = rt.node_carves(&node_keys);
                 let carve_refs = carve_refs(&carves);
-                rt.gpu_gen.submit_nodes(
-                    ctx,
-                    &coords,
-                    Some(&inst_refs),
-                    carve_refs.as_deref(),
-                    rt.outside,
-                    None,
-                )?;
-                self.trace.root_batches += 1;
-                self.pending_gen.push_back(PendingTerrainGen::Roots {
-                    entries: batch,
-                    corner,
-                });
+                if !batch.is_empty() {
+                    rt.gpu_gen.submit_nodes(
+                        ctx,
+                        &coords,
+                        Some(&inst_refs),
+                        carve_refs.as_deref(),
+                        rt.outside,
+                        None,
+                    )?;
+                    self.trace.root_batches += 1;
+                    self.pending_gen.push_back(PendingTerrainGen::Roots {
+                        entries: batch,
+                        corner,
+                    });
+                }
             }
         }
 
@@ -1904,12 +1938,18 @@ impl RenderTreeLod {
         let room_parents = self.rows_room.saturating_sub(256 + self.store.modified.len() + 8 * self.in_flight.len()) / 8;
         let max_parents = (leaf_budget / 8).max(1).min(room_parents);
         let mut wants: Vec<(f64, usize, u8, i32, i32, i32)> = Vec::new();
-        let want_from = self.want_next;
         let snow_waiting = !warm_up_mode && !rt.snow_queue.is_empty();
         if leaf_budget >= 8 && max_parents >= 1 && (warm_up_mode || rt.gpu_gen.can_submit()) {
             // (what the rays of the last readback want finer first, the best first; then the walk's, seen or not)
+            self.deferred.retain(|_, t| now.duration_since(*t).as_millis() < DEFER_MS);
+            let deferred = &self.deferred;
             let wanted = |store: &BrickTree, in_flight: &FxHashSet<usize>, id: usize, stamp: u32| {
-                id < store.stamp.len() && store.stamp[id] == stamp && store.child[id] == 0 && store.open[id] != 0 && !in_flight.contains(&id)
+                id < store.stamp.len()
+                    && store.stamp[id] == stamp
+                    && store.child[id] == 0
+                    && store.open[id] != 0
+                    && !in_flight.contains(&id)
+                    && !deferred.contains_key(&id)
             };
             while !warm_up_mode && wants.len() < max_parents {
                 let Some((key, id, stamp, k, bx, by, bz)) = self.asked_queue.pop() else { break };
@@ -1932,29 +1972,36 @@ impl RenderTreeLod {
             }
         }
         if !wants.is_empty() {
-            let take_parents = wants.len();
-            let chosen = &wants[..take_parents];
-
-            let mut coords: Vec<[i32; 4]> = Vec::with_capacity(take_parents * 8);
-            let mut node_keys: Vec<(u8, i32, i32, i32)> = Vec::with_capacity(take_parents * 8);
-            for &(_, _, k, bx, by, bz) in chosen {
-                let ck = k - 1;
+            let mut node_keys: Vec<(u8, i32, i32, i32)> = Vec::with_capacity(wants.len() * 8);
+            for &(_, _, k, bx, by, bz) in &wants {
                 for &[ox, oy, oz] in &OCT {
-                    let cbx = 2 * bx + ox;
-                    let cby = 2 * by + oy;
-                    let cbz = 2 * bz + oz;
-                    coords.push([ck as i32, cbx, cby, cbz]);
-                    node_keys.push((ck, cbx, cby, cbz));
+                    node_keys.push((k - 1, 2 * bx + ox, 2 * by + oy, 2 * bz + oz));
                 }
             }
             let t_inst = Instant::now();
-            let insts = rt.instances_for_batch(ctx, &node_keys, warm_up_mode || !self.detach_scatter);
+            let found = rt.instances_for_batch(ctx, &node_keys, warm_up_mode || !self.detach_scatter);
             self.step_parts.instances = t_inst.elapsed().as_secs_f64() * 1000.0;
-            // (their variants still built on their thread: these parents asked again at a later frame)
-            let Some(insts) = insts else {
-                self.want_next = want_from;
+            // (the parents whose objects are still built on their thread: asked again a moment later, the others sent)
+            let mut chosen: Vec<(f64, usize, u8, i32, i32, i32)> = Vec::with_capacity(wants.len());
+            let mut insts: Vec<Vec<GpuNodeInstance>> = Vec::with_capacity(node_keys.len());
+            let mut kept: Vec<(u8, i32, i32, i32)> = Vec::with_capacity(node_keys.len());
+            let mut found = found.into_iter();
+            for (p, w) in wants.iter().enumerate() {
+                let eight: Option<Vec<Vec<GpuNodeInstance>>> = found.by_ref().take(8).collect::<Vec<_>>().into_iter().collect();
+                let Some(eight) = eight else {
+                    self.deferred.insert(w.1, now);
+                    continue;
+                };
+                insts.extend(eight);
+                kept.extend(&node_keys[p * 8..p * 8 + 8]);
+                chosen.push(*w);
+            }
+            let node_keys = kept;
+            let coords: Vec<[i32; 4]> = node_keys.iter().map(|&(k, x, y, z)| [k as i32, x, y, z]).collect();
+            let take_parents = chosen.len();
+            if take_parents == 0 {
                 return Ok(generated);
-            };
+            }
             let t_submit = Instant::now();
             let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
             let carves = rt.node_carves(&node_keys);
@@ -2064,7 +2111,8 @@ impl RenderTreeLod {
                         node_keys.push((ck, cbx, cby, cbz));
                     }
                 }
-                let Some(insts) = rt.instances_for_batch(ctx, &node_keys, warm_up_mode || !self.detach_scatter) else {
+                let found = rt.instances_for_batch(ctx, &node_keys, warm_up_mode || !self.detach_scatter);
+                let Some(insts) = found.into_iter().collect::<Option<Vec<Vec<GpuNodeInstance>>>>() else {
                     for &(pid, stamp, k, bx, by, bz) in chosen.iter().rev() {
                         rt.snow_queue.push((pid, stamp, k, [bx, by, bz], 0.0));
                     }
