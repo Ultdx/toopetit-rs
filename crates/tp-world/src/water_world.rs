@@ -297,6 +297,7 @@ impl VoxelWorld {
             W::SetSource { wx, wz, depth_cells } => self.water.set_source(wx, wz, depth_cells, &mut g),
             W::SetFlow { wx, wz, rate_l_per_s, drain } => self.water.set_flow(wx, wz, rate_l_per_s, drain, &mut g),
             W::StopSource { wx, wz } => self.water.stop_source(wx, wz),
+            W::Hold(columns) => columns.into_iter().for_each(|(x, z, level)| self.water.source_level(x, z, level, &mut g)),
             _ => return CommandOutcome::Refused("Not a water command of the world's".into()),
         }
         CommandOutcome::Ok
@@ -494,6 +495,7 @@ impl VoxelWorld {
     /// ground read again beside `ground` traces (existing tiles only) and `edits` boxes (tiles woken/made, caves probed); caves
     /// beside wetted and arrived columns; rain; water flow and pockets; rock boxes written to loaded columns (`set_rock`).
     pub fn step_water(&mut self, dt: f64) {
+        self.open_rivers();
         if self.water_input.off.is_some() {
             return self.step_water_off(dt);
         }
@@ -756,8 +758,7 @@ impl VoxelWorld {
             }
         }
         // (a river standing in its bed)
-        let l = self.water_input.standing.as_ref()?.level_at(x, z)?;
-        surface_at(&self.terrain, x, z).is_none_or(|s| s < l).then_some(l)
+        self.standing_level(x, z)
     }
 
     /// The basins and pockets to draw (`ShallowWater.takeBasins`; `all`: everything again): new ones whole, then their levels when

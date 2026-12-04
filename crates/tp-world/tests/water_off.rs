@@ -80,6 +80,21 @@ fn lakes_on_their_thread_rise_as_in_the_step() {
             w.start_water_thread(1);
         }
         let mut levels = Vec::new();
+        // (as the app hands them over: all at first, then what changed; each lake's columns under its level as they are drawn)
+        let mut tiles: std::collections::HashMap<(usize, (i32, i32)), Vec<f64>> = Default::default();
+        let mut at: std::collections::HashMap<usize, f64> = Default::default();
+        let mut page = |msgs: Vec<tp_physics::BasinMessage>| {
+            let n = msgs.len();
+            for m in msgs {
+                at.insert(m.id, m.level);
+                for t in &m.tiles {
+                    let ground = (0..256).filter(|&i| t.mask[i >> 5] & (1 << (i & 31)) != 0).map(|i| t.ground[i] as f64).collect();
+                    tiles.insert((m.id, t.key), ground);
+                }
+            }
+            (n, tiles.iter().map(|((id, _), g)| g.iter().filter(|&&g| g < at[id]).count()).sum::<usize>())
+        };
+        page(w.take_basin_draws(true));
         for _ in 0..20 * 60 {
             w.tick += 1;
             w.step_water(FIXED_DT);
@@ -88,12 +103,13 @@ fn lakes_on_their_thread_rise_as_in_the_step() {
         for p in loaded.description.water.as_ref().unwrap().lakes.iter().flatten() {
             levels.push(w.water_level_at(p.point[0], p.point[p.point.len() - 1], None).expect("a lake"));
         }
-        let drawn = w.take_basin_draws(false).len();
-        (levels, drawn)
+        (levels, page(w.take_basin_draws(false)))
     };
-    let ((a, _), (b, drawn)) = (run(false), run(true));
+    let ((a, (_, wet)), (b, (drawn, on_thread))) = (run(false), run(true));
     println!("in the step {a:.3?}, on the thread {b:.3?}");
+    println!("columns of lake drawn: {wet} in the step, {on_thread} on the thread");
     assert!(drawn > 0, "their levels come to be drawn");
+    assert!(wet > 1000 && (wet as i64 - on_thread as i64).abs() < wet as i64 / 50, "the lakes drawn: {wet} columns against {on_thread}");
     assert!(a.iter().zip(&b).all(|(x, y)| (x - y).abs() < 0.005), "{a:?} against {b:?}");
 }
 

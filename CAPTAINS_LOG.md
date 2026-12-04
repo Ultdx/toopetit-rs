@@ -3218,3 +3218,20 @@ fronds, in voxels (the oracle's too). A tree felled by a blast may keep its crow
 
 **Verification.** `cargo check --workspace --all-targets` 0 warnings, the five crates' `wasm32` check; the tests named above and the oracle's
 goldens of the scattered, felled and unstamped objects, the columns and the craters; `blast_drawn.rs` (no relief back over a crater).
+
+### Session 36, Suite (branch `claude/water-0cbc14`) — 04/12/2026 : Flying over the Water as It Is Played
+
+**Asked:** fly over a sea scene, `test-river` and `test-landscape` in the real renderer, fix what looks wrong in the water; let the standing
+rivers drain where a bank is dug, if it is small. Every view of `test-river`, `test-sea`, `test-lakes` and `test-landscape` drawn with the
+played water (`tp-bench gpu --water-play=2`), a spring in `dunes` and `test-forest` (`--spring=L/s`, new).
+
+- **`test-lakes`' lakes were not drawn in play** (Session 36's own): the thread sent their tiles before the ground under them had come, a wall.
+  The world's copy sends them whole now, the thread their levels. `water_off.rs` counts the columns of lake drawn: 4,445 as in the step.
+- **A river from close by looked like a grey road** (20 cm of clear water over gravel): some body and sky from close by too, its ripples livelier.
+- **A cascade was white bars with bare rock between**: each flat top of water, 16 cm wide, half in a face of 70 degrees. On
+  the face of a fall the played water's sheet follows the slope, white (`ShallowWater::cascades`; the oracle's instances without).
+- **A standing river runs out through a bank dug open** (`open_rivers`): its columns beside a dig kept at its level without end, as its
+  water comes from upstream; 0.63 m in a trench dug 1.1 m past its edge. The river itself does not lower. A spring whose tile waited for
+  its ground on the thread fell asleep for good: woken when the ground comes. No water felt over the hollows its line crosses (none was drawn).
+
+`docs/reports/2026-12-04-water-flight.jpg` (the fall, the first lake, a river seen from close by, before and after).
