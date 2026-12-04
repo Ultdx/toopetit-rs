@@ -67,6 +67,11 @@ pub fn run(args: &[String]) -> ExitCode {
     let fly_speed: f64 = flag_value(args, "speed").and_then(|s| s.parse().ok()).unwrap_or(12.0);
     // (`--luma=r`: the image read back every frame, its frames darker than the one before by that ratio printed with the root
     // window's moves: the shadows that flash while moving)
+    // (`--latency=n`: the frames paced as a window's, the GPU up to n frames behind; else each frame waits for it)
+    let latency: usize = flag_value(args, "latency").and_then(|s| s.parse().ok()).unwrap_or(0);
+    // (`--sharp`: after how many frames the rays ask for no finer leaf, 12 at most; `--census`: what fills the atlas at the end)
+    let sharp = crate::has_flag(args, "sharp");
+    let census = crate::has_flag(args, "census");
     let luma: Option<f64> = flag_value(args, "luma").and_then(|s| s.parse().ok());
     let snaps: Vec<u32> = flag_value(args, "snaps")
         .map(|s| s.split(',').filter_map(|x| x.trim().parse().ok()).collect())
@@ -472,6 +477,8 @@ pub fn run(args: &[String]) -> ExitCode {
         let fly_horiz_len = (fly_fwd[0] * fly_fwd[0] + fly_fwd[2] * fly_fwd[2]).sqrt().max(1e-6);
         let fly_m = fly_speed / 60.0;
         let fly_step = [fly_fwd[0] / fly_horiz_len * fly_m, 0.0, fly_fwd[2] / fly_horiz_len * fly_m];
+        let mut in_flight = std::collections::VecDeque::new();
+        let (mut sharp_done, mut calm, mut coarse_sum) = (false, 0u32, 0usize);
         let mut luma_before: Option<(f64, Vec<f64>)> = None;
         let mut corner_before = None;
         let snap_step = (frames / 4).max(1);
@@ -555,8 +562,22 @@ pub fn run(args: &[String]) -> ExitCode {
             let t_frame = Instant::now();
             let frame_time = world.as_ref().map_or(clock_s as f32 + f as f32 * 0.016, |w| w.time_s as f32);
             let rendered = renderer.render_frame(&ctx, &cam, &target.view, width, height, frame_time);
-            if !unbounded {
+            if latency > 0 {
+                in_flight.push_back(ctx.queue.submit(std::iter::empty()));
+                if in_flight.len() > latency {
+                    let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: in_flight.pop_front(), timeout: None });
+                }
+            } else if !unbounded {
                 let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            }
+            if sharp && !sharp_done {
+                let n = renderer.tree_lod.asked_coarse;
+                coarse_sum += n;
+                calm = if n <= 12 { calm + 1 } else { 0 };
+                if calm >= 8 && f >= 20 {
+                    println!("  sharp after {} frames, {:.2} s ({:.0} leaves too coarse a frame on average)", f - 7, t_run.elapsed().as_secs_f64(), coarse_sum as f64 / (f + 1) as f64);
+                    sharp_done = true;
+                }
             }
             match rendered {
                 Ok(stats) => {
@@ -724,6 +745,19 @@ pub fn run(args: &[String]) -> ExitCode {
                 renderer.tree_lod.snow_depth(),
                 renderer.tree_lod.snow_queue_len()
             );
+        }
+        if census {
+            let reach = renderer.reach_now();
+            let rows = renderer.tree_lod.census(cam.eye, cam.forward(), 0.75, reach + 2.0);
+            println!("  Terrain rows by level (within the fine reach + 2 m, before the eye, out of view):");
+            for (k, r) in rows.iter().enumerate() {
+                println!("    {:>6} cm: {:>7} {:>7} {:>7}", 1u32 << k, r[0], r[1], r[2]);
+            }
+            let sum = |i: usize| rows.iter().map(|r| r[i]).sum::<usize>();
+            println!("    total    : {:>7} {:>7} {:>7} of {} rows", sum(0), sum(1), sum(2), renderer.atlas.used_rows());
+        }
+        if sharp && !sharp_done {
+            println!("  sharp: not within {frames} frames ({} leaves too coarse now, {:.0} a frame on average)", renderer.tree_lod.asked_coarse, coarse_sum as f64 / frames as f64);
         }
         let drained_timings = renderer.drain_timings(&ctx);
         let wall_ms = t_run.elapsed().as_secs_f64() * 1000.0 / (frames as f64);
