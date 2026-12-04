@@ -2300,3 +2300,23 @@ under the lock, other sessions at work (CPU 34–65 %): `crash`, `load` and `col
 → 1.070 / 1.040 ms, p99 3.58 / 3.22 → 3.44 / 3.32; `collapse` p50 1.57 / 1.56 → 1.39 / 1.31, p99 3.93 / 3.61 → 4.22 / 3.44, longest 9.1 / 8.0
 → 9.6 / 8.5. The tower keeps 6 661 cells against 6 686: 25 cells, not traced; what changed there is where its rubble's grains are laid.
 
+**B7, an object broken over the steps (`fractures.rs`, `fracture_plan.rs`, new; `world.rs`, `fracture.rs`, `islands.rs`):** a blast no
+longer breaks an object in its own call. What it reaches is queued with the oracle's plan (`blast_plan`: the matter's reach, core and piece
+sizes; `whole_plan` for a body hit hard), read `BLAST_WORK` 12 000 units a step, then written **with** its pieces in one step: 4 bodies at
+most for a blast (12 else), within the world's 16 fragments, those at rest frozen to make room (`settle_piece`, resting on what holds them);
+the pieces of 4 096 cells and more past them fly; the rest is lumps thrown over the steps as grains, the crumbs dust. An object is broken
+only within the blast's radius (the port took 1.45 times it). A lattice's wave goes through the same queue, and the object is solved again
+once it is written. A body breaks at its matter's own speed (`fracture.speed`; 4.5 m/s for any, and nothing came of it). `takeOff`'s feet.
+The scene's `fracturePieces`, `fractureBodies`, `fractureChunks`, `blastPieces`, `blastBodies`, `blastSplit`, `fragmentBudget` are read.
+**Goldens live:** the feet and the world's five plans: no fracture golden is ignored any more. `tests/fractures_world.rs`: a wall blasted,
+every cell of it counted afterwards (what stands, pieces, laid grains, dust).
+**A bug found (`detached_islands`):** a search that stopped at an anchor or at its 8 192 cells left its cells marked; a corner they enclosed
+was then taken for an island and dropped, from a whole block too (test `a_corner_enclosed_by_a_stopped_search_is_not_an_island`: two).
+Meeting another search's cells now means held; the search is also five times faster (86 → 16 ms on the same loaded machine).
+**Departures:** a blast's fracture is read by count (the oracle: while its step has room, 6 ms at least). An object written while it is
+read is not read again (three times at most there): the bricks written are merged with what left. `shave_volume` only after a wave, as the
+oracle's `residue` (a blast shaved 1 400 cells of a wall, gone uncounted).
+**Left:** `releaseSoon` breaking a heavy object where it stands (`voxel-world.ts:6741`), `relaunch` of a settled piece, smashes and the
+flying pieces' own steps (fracture 9, B11), masonry units (the generator's, not reachable from an object), `shatter` (glass), the lattice's
+delay and its solve spread over the ticks (B8). `regional_generate` is visible to the crate (one word in `regional.rs`).
+
