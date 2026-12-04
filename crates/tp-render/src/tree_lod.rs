@@ -27,9 +27,8 @@ use crate::terrain_gen::{
 
 /// Hashed readback table size for nodes requested finer by view rays (`TREE_ASKED` in WGSL).
 pub const TREE_ASKED_WORDS: usize = 16_384;
-/// The atlas's rows the generator leaves for edits (a blast's crater writes about 1,300 nodes): asked without rows, a dig in a full
-/// atlas was drawn at its ancestors' cells, 16 to 64 cm.
-const EDIT_ROWS: usize = 4096;
+/// The atlas's rows the generator leaves for the nodes waiting for one (`planner.ts`: 256).
+const EDIT_ROWS: usize = 256;
 /// How long a parent whose scattered objects are being built is left before it is asked again.
 const DEFER_MS: u128 = 100;
 /// The bytes of near variants sent to the generator in a frame at most: a forest's at once froze the frame that entered it.
@@ -1386,8 +1385,6 @@ impl RenderTreeLod {
             return;
         }
         self.pressed_at = Some(now);
-        // (edited nodes left without a row at the last upload: the atlas is full, whatever its count says)
-        let free_room = if self.edited_first.is_empty() { free_room } else { 0.0 };
         // (the rows behind the eye first: the whole image was drawn up to twice as coarse while half of the atlas held what is not seen)
         if free_room < 0.25 {
             self.unseen = (self.unseen + 0.1).min(1.0);
