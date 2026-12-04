@@ -126,6 +126,92 @@ fn align_words_4(words: usize) -> usize {
     words.div_ceil(4) * 4
 }
 
+/// A variant's near part as the generator reads it, its offsets counted from its own start (`begin_near` adds the place it is given):
+/// made off the frame. A tree's took 12 to 19 ms to build and copy in the frame that first needed it.
+pub struct NearWords {
+    words: Vec<u32>,
+    /// The words of its grid of bricks, at the start.
+    grid: usize,
+    desc: [u32; 12],
+}
+
+impl NearWords {
+    pub fn bytes(&self) -> usize {
+        self.words.len() * 4
+    }
+}
+
+/// A variant being sent to the generator (`pump_near`): its place, the words sent of it.
+struct NearSending {
+    slot: u32,
+    at: usize,
+    sent: usize,
+    near: NearWords,
+}
+
+/// Build a variant's near part: its 1 cm volume and normals, its levels 2 and 3 (`terrain-gen.ts:pageIn`).
+pub fn near_words(
+    volume: &SparseVolume,
+    normals: Option<&FxHashMap<u32, [u8; 1024]>>,
+    occupied: Option<&VariantGrid>,
+    reduced_near: &FxHashMap<u32, &VariantCells>,
+) -> NearWords {
+    let need = GpuTerrainGen::near_words_needed(volume, reduced_near);
+    let nx = ((volume.dims.x + 15) >> 4) as usize;
+    let ny = ((volume.dims.y + 15) >> 4) as usize;
+    let nz = ((volume.dims.z + 15) >> 4) as usize;
+    let grid = nx * ny * nz;
+    let mut words = vec![0u32; need];
+    let mut o = grid;
+    for (&bk, &m) in &volume.uniform {
+        let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
+        words[idx] = 0x8000_0000 | (m as u32);
+    }
+    for (&bk, b) in &volume.bricks {
+        let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
+        words[idx] = o as u32;
+        let cell_dst: &mut [u8] = bytemuck::cast_slice_mut(&mut words[o..o + 1024]);
+        cell_dst.copy_from_slice(&*b.cells);
+        if let Some(nbytes) = normals.and_then(|m| m.get(&bk.0)) {
+            let norm_dst: &mut [u8] = bytemuck::cast_slice_mut(&mut words[o + 1024..o + VARIANT_BRICK_WORDS]);
+            norm_dst.copy_from_slice(nbytes);
+        }
+        o += VARIANT_BRICK_WORDS;
+    }
+    // (Phase 42.6: the outer bricks of the base design left empty by a `fine` shrunk-crown design marked uniform air, so that `touches`
+    // agrees across coarse and fine levels)
+    if let Some(occ) = occupied.filter(|occ| occ.n == [nx, ny, nz]) {
+        for (i, &flag) in occ.a.iter().enumerate() {
+            if flag != 0 && words[i] == 0 {
+                words[i] = 0x8000_0000;
+            }
+        }
+    }
+    let mut desc = [0u32; 12];
+    desc[0] = volume.dims.x as u32;
+    desc[1] = volume.dims.y as u32;
+    desc[2] = volume.dims.z as u32;
+    for k in [2u32, 3u32] {
+        let Some(r) = reduced_near.get(&k) else { continue };
+        let start = o;
+        let cell_words = r.cells.len().div_ceil(4);
+        let cell_dst: &mut [u8] = bytemuck::cast_slice_mut(&mut words[o..o + cell_words]);
+        cell_dst[..r.cells.len()].copy_from_slice(&r.cells);
+        o += cell_words;
+        if let Some(ref ch) = r.chance {
+            let ch_dst: &mut [u8] = bytemuck::cast_slice_mut(&mut words[o..o + cell_words]);
+            ch_dst[..ch.len()].copy_from_slice(ch);
+            o += cell_words;
+        }
+        let at_d = 4 + 4 * (k - 2) as usize;
+        desc[at_d] = r.dims[0] as u32;
+        desc[at_d + 1] = r.dims[1] as u32;
+        desc[at_d + 2] = r.dims[2] as u32;
+        desc[at_d + 3] = start as u32 | if r.chance.is_some() { 0x8000_0000 } else { 0 };
+    }
+    NearWords { words, grid, desc }
+}
+
 /// Batches of nodes in flight at most: a window's frame waits for the GPU two frames behind, so one batch at a time came back every
 /// third frame (the oracle keeps its requests going, `TreeLod.pump`).
 pub const GEN_IN_FLIGHT: usize = 3;
@@ -170,6 +256,8 @@ pub struct GpuTerrainGen {
     free_ranges: Vec<(usize, usize)>,
     far_descs: FxHashMap<u32, [u32; 4]>,
     near_allocs: FxHashMap<u32, (usize, usize)>,
+    /// The near variants being sent, the oldest first (`begin_near`, `pump_near`).
+    near_sending: Vec<NearSending>,
 
     // Non-blocking async GPU node generation: the batches in flight, the oldest first, and their readback buffers to use again.
     pending_async: VecDeque<PendingAsyncBatch>,
@@ -705,6 +793,7 @@ impl GpuTerrainGen {
             free_ranges: Vec::new(),
             far_descs: FxHashMap::default(),
             near_allocs: FxHashMap::default(),
+            near_sending: Vec::new(),
             pending_async: VecDeque::new(),
             read_spare: Vec::new(),
             bind_layout,
@@ -926,6 +1015,7 @@ impl GpuTerrainGen {
         self.free_ranges.clear();
         self.far_descs.clear();
         self.near_allocs.clear();
+        self.near_sending.clear();
     }
 
     /// Maximum byte size allowed for `statics_buf` on this GPU adapter.
@@ -939,7 +1029,8 @@ impl GpuTerrainGen {
         self.near_allocs
             .values()
             .map(|&(a, b)| (b - a) * 4)
-            .sum()
+            .sum::<usize>()
+            + self.near_sending.iter().map(|s| s.near.words.len() * 4).sum::<usize>()
     }
 
     #[inline]
@@ -1007,6 +1098,7 @@ impl GpuTerrainGen {
         self.free_ranges.push((alloc_start, cap_words));
         self.far_descs.clear();
         self.near_allocs.clear();
+        self.near_sending.clear();
     }
 
     fn alloc_statics_words(
@@ -1184,9 +1276,8 @@ impl GpuTerrainGen {
         true
     }
 
-    /// Incrementally page in ONE variant's near data (`k = 0..=1` full 1 cm `SparseVolume` + brick
-    /// normals + `k = 2..=3` reduced grids) into the persistent `statics_buf` (`terrain-gen.ts:pageIn`).
-    /// Returns `false` if free space is insufficient (caller should evict an unpinned LRU slot).
+    /// Page in ONE variant's near data at once (`k = 0..=1` full 1 cm `SparseVolume` + brick normals + `k = 2..=3` reduced grids,
+    /// `terrain-gen.ts:pageIn`): the warm-up's. Returns `false` if free space is insufficient (caller should evict an unpinned LRU slot).
     #[allow(clippy::too_many_arguments)]
     pub fn page_in_near(
         &mut self,
@@ -1201,102 +1292,72 @@ impl GpuTerrainGen {
         if self.near_allocs.contains_key(&slot) {
             return true;
         }
-        if !self.paged_initialized || (slot as usize) >= self.paged_max_slots {
+        let words = near_words(volume, normals, occupied, reduced_near);
+        if self.begin_near(ctx, slot, words, allow_grow).is_err() {
             return false;
         }
-        let need = Self::near_words_needed(volume, reduced_near);
-        let Some(grid) = self.alloc_statics_words(ctx, need, allow_grow) else {
-            return false;
-        };
-
-        let nx = ((volume.dims.x + 15) >> 4) as usize;
-        let ny = ((volume.dims.y + 15) >> 4) as usize;
-        let nz = ((volume.dims.z + 15) >> 4) as usize;
-        let mut words = vec![0u32; need];
-        let mut o = grid + nx * ny * nz;
-
-        for (&bk, &m) in &volume.uniform {
-            let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
-            words[idx] = 0x8000_0000 | (m as u32);
-        }
-        for (&bk, b) in &volume.bricks {
-            let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
-            words[idx] = o as u32;
-            let dst_word = o - grid;
-            let cell_dst: &mut [u8] =
-                bytemuck::cast_slice_mut(&mut words[dst_word..dst_word + 1024]);
-            cell_dst.copy_from_slice(&*b.cells);
-            if let Some(norm_map) = normals {
-                if let Some(nbytes) = norm_map.get(&bk.0) {
-                    let norm_dst: &mut [u8] = bytemuck::cast_slice_mut(
-                        &mut words[dst_word + 1024..dst_word + VARIANT_BRICK_WORDS],
-                    );
-                    norm_dst.copy_from_slice(nbytes);
-                }
-            }
-            o += VARIANT_BRICK_WORDS;
-        }
-        // Phase 42.6: mark outer bricks of the base design left empty by a `fine` shrunk-crown
-        // design as uniform air so `touches` matches across coarse and fine levels.
-        if let Some(occ) = occupied {
-            if occ.n == [nx, ny, nz] {
-                for (i, &flag) in occ.a.iter().enumerate() {
-                    if flag != 0 && words[i] == 0 {
-                        words[i] = 0x8000_0000;
-                    }
-                }
-            }
-        }
-
-        let mut desc = [0u32; 12];
-        desc[0] = volume.dims.x as u32;
-        desc[1] = volume.dims.y as u32;
-        desc[2] = volume.dims.z as u32;
-        desc[3] = grid as u32;
-
-        for k in [2u32, 3u32] {
-            let Some(r) = reduced_near.get(&k) else {
-                continue;
-            };
-            let w_abs = o;
-            let rel = o - grid;
-            let cell_words = r.cells.len().div_ceil(4);
-            let cell_dst: &mut [u8] =
-                bytemuck::cast_slice_mut(&mut words[rel..rel + cell_words]);
-            cell_dst[..r.cells.len()].copy_from_slice(&r.cells);
-            o += cell_words;
-            if let Some(ref ch) = r.chance {
-                let ch_words = r.cells.len().div_ceil(4);
-                let ch_rel = o - grid;
-                let ch_dst: &mut [u8] =
-                    bytemuck::cast_slice_mut(&mut words[ch_rel..ch_rel + ch_words]);
-                ch_dst[..ch.len()].copy_from_slice(ch);
-                o += ch_words;
-            }
-            let at_d = 4 + 4 * (k - 2) as usize;
-            desc[at_d] = r.dims[0] as u32;
-            desc[at_d + 1] = r.dims[1] as u32;
-            desc[at_d + 2] = r.dims[2] as u32;
-            desc[at_d + 3] = if r.chance.is_some() {
-                (w_abs as u32) | 0x8000_0000
-            } else {
-                w_abs as u32
-            };
-        }
-
-        let desc_at = self.permutations.len();
-        ctx.queue.write_buffer(
-            &self.statics_buf,
-            (grid * 4) as u64,
-            bytemuck::cast_slice(&words),
-        );
-        ctx.queue.write_buffer(
-            &self.statics_buf,
-            ((desc_at + 40 * slot as usize) * 4) as u64,
-            bytemuck::cast_slice(&desc),
-        );
-        self.near_allocs.insert(slot, (grid, grid + need));
+        self.pump_near(ctx, usize::MAX);
         true
+    }
+
+    /// Whether a variant's near data is being sent (`begin_near`).
+    pub fn is_near_sending(&self, slot: u32) -> bool {
+        self.near_sending.iter().any(|s| s.slot == slot)
+    }
+
+    /// A variant's near data given its place and sent from here on by `pump_near`, a few megabytes a frame; given back when no room is
+    /// found (`allow_grow` false) or the variant is past the table.
+    pub fn begin_near(&mut self, ctx: &GpuContext, slot: u32, mut near: NearWords, allow_grow: bool) -> Result<(), NearWords> {
+        if !self.paged_initialized || (slot as usize) >= self.paged_max_slots || self.near_allocs.contains_key(&slot) {
+            return Err(near);
+        }
+        let need = near.words.len();
+        let Some(at) = self.alloc_statics_words(ctx, need, allow_grow) else {
+            return Err(near);
+        };
+        // (its offsets from its own start, now from the buffer's: the bricks of its grid, its two reduced levels)
+        let base = at as u32;
+        for w in &mut near.words[..near.grid] {
+            if *w != 0 && *w & 0x8000_0000 == 0 {
+                *w += base;
+            }
+        }
+        near.desc[3] = base;
+        for k in [2usize, 3] {
+            let d = 4 + 4 * (k - 2) + 3;
+            if near.desc[d - 3] != 0 {
+                let w = near.desc[d];
+                near.desc[d] = (w & 0x8000_0000) | ((w & 0x7fff_ffff) + base);
+            }
+        }
+        self.near_sending.push(NearSending { slot, at, sent: 0, near });
+        Ok(())
+    }
+
+    /// The variants begun sent for `bytes` at most: the generator reads one only once it is whole.
+    pub fn pump_near(&mut self, ctx: &GpuContext, bytes: usize) {
+        let mut left = bytes / 4;
+        while left > 0 && !self.near_sending.is_empty() {
+            let s = &mut self.near_sending[0];
+            let n = (s.near.words.len() - s.sent).min(left);
+            ctx.queue.write_buffer(
+                &self.statics_buf,
+                ((s.at + s.sent) * 4) as u64,
+                bytemuck::cast_slice(&s.near.words[s.sent..s.sent + n]),
+            );
+            s.sent += n;
+            left -= n;
+            if s.sent == s.near.words.len() {
+                let s = self.near_sending.remove(0);
+                let desc_at = self.permutations.len();
+                ctx.queue.write_buffer(
+                    &self.statics_buf,
+                    ((desc_at + 40 * s.slot as usize) * 4) as u64,
+                    bytemuck::cast_slice(&s.near.desc),
+                );
+                self.near_allocs.insert(s.slot, (s.at, s.at + s.near.words.len()));
+            }
+        }
     }
 
     /// Release one variant's near allocation back into `statics_buf` free-list and restore its

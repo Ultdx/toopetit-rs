@@ -22,7 +22,7 @@ use crate::context::GpuContext;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::terrain_gen::{
-    GpuNodeCarve, GpuNodeInstance, GpuTerrainGen, NODE_NORMAL_BYTES,
+    GpuNodeCarve, GpuNodeInstance, GpuTerrainGen, NODE_NORMAL_BYTES, NearWords, near_words,
 };
 
 /// Hashed readback table size for nodes requested finer by view rays (`TREE_ASKED` in WGSL).
@@ -32,9 +32,8 @@ pub const TREE_ASKED_WORDS: usize = 16_384;
 const EDIT_ROWS: usize = 4096;
 /// How long a parent whose scattered objects are being built is left before it is asked again.
 const DEFER_MS: u128 = 100;
-/// The bytes of near variants sent to the generator in a frame at most (one variant whatever its size): copying a forest's at once
-/// froze the frame that entered it.
-const PAGE_MOST: usize = 8 * 1024 * 1024;
+/// The bytes of near variants sent to the generator in a frame at most: a forest's at once froze the frame that entered it.
+const PAGE_MOST: usize = 4 * 1024 * 1024;
 /// How many times coarser the nodes out of the view are drawn at most, the atlas short of rows (`RenderTreeLod::unseen`), and how far
 /// the eye's surroundings stay as they are (voxels): what a turn of the head shows at once.
 const UNSEEN_COARSER: f64 = 4.0;
@@ -126,7 +125,9 @@ struct CachedGpuVariant {
     rule_index: usize,
     seed: i32,
     volume: Option<Arc<SparseVolume>>,
-    normals: Option<FxHashMap<u32, [u8; NORMAL_BYTES]>>,
+    normals: Option<Arc<FxHashMap<u32, [u8; NORMAL_BYTES]>>>,
+    /// Its near part ready to be sent to the generator, made on its thread (taken when it is).
+    near: Option<NearWords>,
     occupied: Option<VariantGrid>,
     full_dims: Option<[i32; 3]>,
     reduced_near: FxHashMap<u32, VariantCells>,
@@ -204,10 +205,10 @@ pub struct TerrainRuntime {
     variant_slots: FxHashMap<(usize, i32), u32>,
     variants_cache: Vec<CachedGpuVariant>,
     variant_clock: u64,
-    /// A smooth variant's brick normals computed on a thread of their own (`prepare_near_cpu`), by slot: 60 ms the frame that
-    /// first paged it waited for.
+    /// A variant's brick normals (a smooth one's) and near part made on a thread of their own (`near_ready`), by slot: 60 ms, then 12 to
+    /// 19, which the frame that first paged it waited for.
     #[allow(clippy::type_complexity)]
-    normals_jobs: FxHashMap<u32, Arc<std::sync::Mutex<Option<FxHashMap<u32, [u8; NORMAL_BYTES]>>>>>,
+    normals_jobs: FxHashMap<u32, Arc<std::sync::Mutex<Option<(Option<Arc<FxHashMap<u32, [u8; NORMAL_BYTES]>>>, NearWords)>>>>,
     /// Absolute root coordinates held by each root slot (`None` = unpopulated).
     pub(crate) slot_coords: Vec<Option<[i32; 3]>>,
     /// Map from node id to `(level, bx, by, bz)` in terrain brick coordinates.
@@ -387,6 +388,7 @@ impl TerrainRuntime {
             seed,
             volume: None,
             normals: None,
+            near: None,
             occupied: grid,
             full_dims,
             reduced_near: FxHashMap::default(),
@@ -396,85 +398,109 @@ impl TerrainRuntime {
         slot
     }
 
-    /// Populate CPU-side near volume (`k=0..1`, using `fine` design when defined), cached smooth
-    /// brick normals, and `k=2..3` reduced cells ONCE per variant so re-paging never recomputes them.
-    /// A near variant's CPU data (its fine volume, reduced cells, brick normals): true once ready. `wait`: computed here; else
-    /// the normals on a thread of their own, false until they are.
-    fn prepare_near_cpu(&mut self, slot: u32, wait: bool) -> bool {
-        let idx = slot as usize;
-        if self.variants_cache[idx].near_cpu_ready {
-            return true;
-        }
-        let rule_index = self.variants_cache[idx].rule_index;
-        let seed = self.variants_cache[idx].seed;
-        let smooth_rule = self
-            .spec
-            .scatter
-            .as_deref()
-            .and_then(|s| s.get(rule_index))
-            .is_some_and(|r| r.smooth.unwrap_or(false));
+    /// Are a variant's nodes of 1 and 2 cm stamped with its own normals?
+    fn smooth_rule(&self, rule_index: usize) -> bool {
+        self.spec.scatter.as_deref().and_then(|s| s.get(rule_index)).is_some_and(|r| r.smooth.unwrap_or(false))
+    }
 
-        let mut reduced_near = FxHashMap::default();
+    /// The near design of a variant and its levels 2 and 3 (the job's own, made already).
+    fn near_parts(&mut self, slot: u32) -> Option<(Arc<SparseVolume>, FxHashMap<u32, VariantCells>)> {
+        let (rule, seed) = (self.variants_cache[slot as usize].rule_index, self.variants_cache[slot as usize].seed);
+        let volume = self.job.variant_volume(rule, seed, true).ok()?;
+        let mut reduced = FxHashMap::default();
         for k in [2u32, 3u32] {
-            if let Ok(vc) = self.job.variant_cells(rule_index, seed, 1u32 << k) {
-                reduced_near.insert(k, vc);
+            if let Ok(vc) = self.job.variant_cells(rule, seed, 1u32 << k) {
+                reduced.insert(k, vc);
             }
         }
-        if let Ok(fine_vol) = self.job.variant_volume(rule_index, seed, true) {
-            let nrm_map = if !smooth_rule {
-                None
-            } else if wait || cfg!(target_arch = "wasm32") {
-                Some(compute_volume_brick_normals(&fine_vol))
-            } else if let Some(job) = self.normals_jobs.get(&slot) {
-                let reply = job.lock().map(|mut r| r.take()).unwrap_or_else(|mut e| e.get_mut().take());
-                match reply {
-                    Some(n) => {
-                        self.normals_jobs.remove(&slot);
-                        Some(n)
-                    }
-                    None if Arc::strong_count(job) > 1 => return false,
-                    None => {
-                        self.normals_jobs.remove(&slot);
-                        return false;
-                    }
-                }
-            } else {
-                let job = Arc::new(std::sync::Mutex::new(None));
-                let (reply, vol) = (Arc::clone(&job), Arc::clone(&fine_vol));
-                #[cfg(not(target_arch = "wasm32"))]
-                tp_scene::background::background().spawn(move || {
-                    let n = compute_volume_brick_normals(&vol);
-                    if let Ok(mut r) = reply.lock() {
-                        *r = Some(n);
-                    }
-                });
-                self.normals_jobs.insert(slot, job);
-                return false;
-            };
-            let entry = &mut self.variants_cache[idx];
-            entry.full_dims = Some([fine_vol.dims.x, fine_vol.dims.y, fine_vol.dims.z]);
-            entry.normals = nrm_map;
-            entry.volume = Some(fine_vol);
-            entry.reduced_near = reduced_near;
-            entry.near_cpu_ready = true;
+        Some((volume, reduced))
+    }
+
+    /// A near variant's CPU data (its fine volume, reduced cells, brick normals) made here: the warm-up's.
+    fn prepare_near_cpu(&mut self, slot: u32) {
+        let idx = slot as usize;
+        if self.variants_cache[idx].near_cpu_ready {
+            return;
         }
-        true
+        let smooth = self.smooth_rule(self.variants_cache[idx].rule_index);
+        let Some((volume, reduced)) = self.near_parts(slot) else { return };
+        let entry = &mut self.variants_cache[idx];
+        if entry.normals.is_none() && smooth {
+            entry.normals = Some(Arc::new(compute_volume_brick_normals(&volume)));
+        }
+        entry.full_dims = Some([volume.dims.x, volume.dims.y, volume.dims.z]);
+        entry.volume = Some(volume);
+        entry.reduced_near = reduced;
+        entry.near_cpu_ready = true;
+    }
+
+    /// Is a variant's near part ready to be sent? Made on a thread of its own once asked; false until it is.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn near_ready(&mut self, slot: u32) -> bool {
+        let idx = slot as usize;
+        if self.variants_cache[idx].near.is_some() {
+            return true;
+        }
+        if let Some(job) = self.normals_jobs.get(&slot) {
+            let reply = job.lock().map(|mut r| r.take()).unwrap_or_else(|mut e| e.get_mut().take());
+            match reply {
+                Some((normals, near)) => {
+                    self.normals_jobs.remove(&slot);
+                    let entry = &mut self.variants_cache[idx];
+                    entry.normals = normals;
+                    entry.near = Some(near);
+                    return true;
+                }
+                None if Arc::strong_count(job) > 1 => return false,
+                // (its thread gone without a reply: begun again)
+                None => {
+                    self.normals_jobs.remove(&slot);
+                }
+            }
+        }
+        let smooth = self.smooth_rule(self.variants_cache[idx].rule_index);
+        let Some((volume, reduced)) = self.near_parts(slot) else { return false };
+        let entry = &self.variants_cache[idx];
+        let (known, occupied) = (entry.normals.clone(), entry.occupied.clone());
+        let job = Arc::new(std::sync::Mutex::new(None));
+        let reply = Arc::clone(&job);
+        tp_scene::background::background().spawn(move || {
+            let normals = known.or_else(|| smooth.then(|| Arc::new(compute_volume_brick_normals(&volume))));
+            let refs: FxHashMap<u32, &VariantCells> = reduced.iter().map(|(&k, v)| (k, v)).collect();
+            let near = near_words(&volume, normals.as_deref(), occupied.as_ref(), &refs);
+            if let Ok(mut r) = reply.lock() {
+                *r = Some((normals, near));
+            }
+        });
+        self.normals_jobs.insert(slot, job);
+        false
     }
 
     /// Incrementally page in every near (`k <= 3`) variant needed by the current dispatch batch,
     /// pinning all `batch_pins` so NO variant in the batch is ever evicted mid-batch!
     /// Unpinned LRU variants are evicted first when over budget; if all resident variants are
     /// pinned, `statics_buf` grows GPU-to-GPU up to the adapter binding cap.
-    /// Returns the variants not there yet (`wait` false): their normals computed on their thread, or `PAGE_MOST` bytes paged already
-    /// this time.
+    /// Returns the variants not there yet (`wait` false): their near part made on a thread of its own, then sent a few megabytes a frame
+    /// (`pump_near`).
     fn page_in_batch_near(&mut self, ctx: &GpuContext, batch_pins: &FxHashSet<u32>, wait: bool) -> FxHashSet<u32> {
         let mut late: FxHashSet<u32> = FxHashSet::default();
         if batch_pins.is_empty() {
             return late;
         }
         for &slot in batch_pins {
-            if !self.gpu_gen.is_near_paged(slot) && !self.prepare_near_cpu(slot, wait) {
+            if self.gpu_gen.is_near_paged(slot) {
+                continue;
+            }
+            if wait || cfg!(target_arch = "wasm32") {
+                self.prepare_near_cpu(slot);
+                continue;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
                 late.insert(slot);
+                if !self.gpu_gen.is_near_sending(slot) {
+                    self.near_ready(slot);
+                }
             }
         }
         self.variant_clock = self.variant_clock.wrapping_add(1);
@@ -492,27 +518,23 @@ impl TerrainRuntime {
         let mut to_page: Vec<u32> = batch_pins
             .iter()
             .copied()
-            .filter(|slot| !self.gpu_gen.is_near_paged(*slot) && !late.contains(slot))
+            .filter(|slot| !self.gpu_gen.is_near_paged(*slot))
+            .filter(|slot| !late.contains(slot) || (!self.gpu_gen.is_near_sending(*slot) && self.variants_cache[*slot as usize].near.is_some()))
             .collect();
         to_page.sort_unstable();
 
-        let mut paged = 0usize;
         for slot in to_page {
-            if !wait && paged >= PAGE_MOST {
-                late.insert(slot);
-                continue;
-            }
             let idx = slot as usize;
-            let Some(vol) = self.variants_cache[idx].volume.as_deref() else {
-                continue;
+            let live = late.contains(&slot);
+            let need_bytes = match (&self.variants_cache[idx].near, self.variants_cache[idx].volume.as_deref()) {
+                (Some(near), _) if live => near.bytes(),
+                (_, Some(vol)) => {
+                    let reduced_refs: FxHashMap<u32, &VariantCells> =
+                        self.variants_cache[idx].reduced_near.iter().map(|(&k, v)| (k, v)).collect();
+                    GpuTerrainGen::near_words_needed(vol, &reduced_refs) * 4
+                }
+                _ => continue,
             };
-            let reduced_refs: FxHashMap<u32, &VariantCells> = self.variants_cache[idx]
-                .reduced_near
-                .iter()
-                .map(|(&k, v)| (k, v))
-                .collect();
-            let need_bytes = GpuTerrainGen::near_words_needed(vol, &reduced_refs) * 4;
-            paged += need_bytes;
 
             // Evict least-recently-used unpinned slots while over soft budget.
             while self.gpu_gen.paged_near_bytes() + need_bytes > soft_budget {
@@ -535,22 +557,30 @@ impl TerrainRuntime {
             // Try to page in; if fragmentation/room prevents fit, evict remaining unpinned LRU
             // slots one by one before falling back to GPU-to-GPU buffer growth.
             loop {
+                let allow_grow = self.gpu_gen.paged_near_bytes() + need_bytes <= soft_budget;
+                if live {
+                    let Some(near) = self.variants_cache[idx].near.take() else { break };
+                    match self.gpu_gen.begin_near(ctx, slot, near, allow_grow) {
+                        Ok(()) => break,
+                        Err(near) => self.variants_cache[idx].near = Some(near),
+                    }
+                }
                 let c = &self.variants_cache[idx];
-                let Some(vol) = c.volume.as_deref() else {
-                    break;
-                };
                 let reduced_refs: FxHashMap<u32, &VariantCells> =
                     c.reduced_near.iter().map(|(&k, v)| (k, v)).collect();
-                let allow_grow = self.gpu_gen.paged_near_bytes() + need_bytes <= soft_budget;
-                if self.gpu_gen.page_in_near(
-                    ctx,
-                    slot,
-                    vol,
-                    c.normals.as_ref(),
-                    c.occupied.as_ref(),
-                    &reduced_refs,
-                    allow_grow,
-                ) {
+                let paged = match c.volume.as_deref().filter(|_| !live) {
+                    Some(vol) => self.gpu_gen.page_in_near(
+                        ctx,
+                        slot,
+                        vol,
+                        c.normals.as_deref(),
+                        c.occupied.as_ref(),
+                        &reduced_refs,
+                        allow_grow,
+                    ),
+                    None => false,
+                };
+                if paged {
                     break;
                 }
                 let victim = self
@@ -568,6 +598,12 @@ impl TerrainRuntime {
                 } else {
                     // All resident near variants are pinned by this single batch: allow growth up
                     // to the hardware binding limit so no tree in the batch stamps empty air.
+                    if live {
+                        if let Some(near) = self.variants_cache[idx].near.take() {
+                            let _ = self.gpu_gen.begin_near(ctx, slot, near, true);
+                        }
+                        break;
+                    }
                     let c = &self.variants_cache[idx];
                     if let Some(vol) = c.volume.as_deref() {
                         let reduced_refs: FxHashMap<u32, &VariantCells> =
@@ -576,7 +612,7 @@ impl TerrainRuntime {
                             ctx,
                             slot,
                             vol,
-                            c.normals.as_ref(),
+                            c.normals.as_deref(),
                             c.occupied.as_ref(),
                             &reduced_refs,
                             true,
@@ -1648,6 +1684,9 @@ impl RenderTreeLod {
             self.trace.busy_frames += 1;
         }
         let t_part = Instant::now();
+        if let Some(rt) = self.terrain.as_mut().filter(|_| !warm_up_mode) {
+            rt.gpu_gen.pump_near(ctx, PAGE_MOST);
+        }
         let mut generated = self.harvest_pending_gen(&ctx.device)?;
         self.step_parts = StepParts { harvest: t_part.elapsed().as_secs_f64() * 1000.0, ..StepParts::default() };
         let t_part = Instant::now();
