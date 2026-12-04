@@ -288,6 +288,9 @@ pub struct ShallowWater {
     cursor: usize,
     /// The deepest water updated at the last step (cells): the substeps of the next (`shallow.ts:deepest`).
     deepest: f64,
+    /// The least depth the bed's friction reads (m; the port's, 0: the oracle's): Manning's drag grows as 1 / depth^(7/3), and a front
+    /// a few centimetres deep crept down its bed.
+    pub least_radius_m: f64,
 }
 
 impl ShallowWater {
@@ -314,6 +317,61 @@ impl ShallowWater {
             stats: WaterStats::default(),
             cursor: 0,
             deepest: 1.0,
+            least_radius_m: 0.0,
+        }
+    }
+
+    /// A copy to read and draw while the water itself is stepped by another thread (`water-link.ts:mirror`): its tiles as they are, its
+    /// basins, its sea; never stepped. Kept true by [`Self::mirror_tile`] and [`Self::mirror_basin`].
+    pub fn mirror(&self) -> Self {
+        let mut m = Self::new(self.config);
+        m.sea_level_cells = self.sea_level_cells;
+        m.sea_map = self.sea_map.clone();
+        m.sea_mapped = self.sea_mapped;
+        m.origin = self.origin;
+        m.basins = self.basins.clone();
+        m.pockets_on = self.pockets_on;
+        m.soaks = self.soaks;
+        m.stats = self.stats;
+        m.least_radius_m = self.least_radius_m;
+        for k in self.tile_order.to_vec() {
+            if let Some(t) = self.tiles.get(&k).filter(|t| !t.waiting) {
+                m.tiles.insert(k, t.clone());
+                m.tile_order.insert(k);
+            }
+        }
+        m
+    }
+
+    /// A tile of the copy as the other thread last sent it.
+    pub fn mirror_tile(&mut self, s: &crate::water_thread::WaterTileSnapshot) {
+        let cell = self.config.cell;
+        let t = match self.tiles.entry((s.tx, s.tz)) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                self.tile_order.insert((s.tx, s.tz));
+                e.insert(Box::new(WaterTile::new(s.tx, s.tz, false)))
+            }
+        };
+        for i in 0..256 {
+            t.ground[i] = s.ground_m[i] as f64 / cell;
+            t.depth[i] = s.depth_m[i] as f64 / cell;
+        }
+        t.basin = s.basin;
+        t.flowing = s.flowing;
+    }
+
+    /// A basin of the copy: its level, the columns of the tiles sent (a new one made).
+    pub fn mirror_basin(&mut self, b: &crate::basins::BasinMessage) {
+        while self.basins.len() <= b.id {
+            let id = self.basins.len();
+            self.basins.push(Basin::new(id, [0, 0]));
+        }
+        let basin = &mut self.basins[b.id];
+        basin.level = b.level;
+        basin.hollow = b.hollow;
+        for t in &b.tiles {
+            *basin.region.get_or_insert_with(t.key, || [0; 8]) = t.mask;
         }
     }
 
@@ -903,6 +961,7 @@ impl ShallowWater {
         let keep = tp_math::js_exp(-self.config.damping * h);
         let (cell, still, film) = (self.config.cell, self.config.still, self.config.film);
         let mk = h * 9.81 * self.config.manning * self.config.manning * cell;
+        let least = self.least_radius_m;
         let (bingham, cool) = (self.config.bingham, self.config.cool);
         let sea_level = self.sea_level_cells.unwrap_or(0.0);
         let mut moved = vec![0.0f64; updated];
@@ -1010,7 +1069,14 @@ impl ShallowWater {
                     let level = t.ground[i] + d;
                     // (Manning, implicit: q / (1 + h g n² |v| / R^(4/3)), R the depth in metres)
                     let dm = d * cell;
-                    let rough = if mk > 0.0 && d > 0.0 { mk / (d * dm * dm.cbrt()) } else { 0.0 };
+                    let rough = if dm < least {
+                        // (a thin sheet rubbed as one of the least depth: its speed for its slope the same, however thin)
+                        mk / (d * least * least.cbrt())
+                    } else if mk > 0.0 && d > 0.0 {
+                        mk / (d * dm * dm.cbrt())
+                    } else {
+                        0.0
+                    };
                     // (a Bingham fluid: its dead band by its depth and its age, at most 4 cells)
                     let band = if bingham > 0.0 {
                         let age = t.age.as_ref().map_or(1.0, |a| (a[i] / cool).min(6.0).exp());

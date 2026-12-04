@@ -286,6 +286,10 @@ pub fn run(args: &[String]) -> ExitCode {
             if renderer.water.far {
                 w.stand_rivers(&loaded);
             }
+            // (`--water-play=n`: the water as `tp-app` plays it, n steps a world step)
+            if let Some(n) = flag_value(args, "water-play").and_then(|s| s.parse().ok()) {
+                w.play_water(&loaded, n);
+            }
             if !w.particle_water.particles.is_empty() {
                 if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&ctx) {
                     w.set_water_gpu(Some(Box::new(gpu_water)));
@@ -330,6 +334,8 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                 }
                 w.step(FIXED_DT);
+                // (the water on its own thread keeps up with a simulation run faster than the clock)
+                w.settle_water_thread();
             }
             if !w.particle_water.particles.is_empty() {
                 w.settle_particle_water();

@@ -675,6 +675,7 @@ impl VoxelWorld {
                 self.water_feet.remove(&k);
             }
         }
+        self.take_thread_draws(lava, most, &mut out);
         out
     }
 
@@ -3033,16 +3034,7 @@ impl VoxelWorld {
         // (lying snow as matter on loaded terrain columns: `stepSnow`, phase 32.4)
         self.step_snow();
 
-        // (each changed tile drawn again with its neighbours: their corners and sides read across the tile's edge)
-        for (layer, set) in [(&mut self.water, &mut self.water_drawn), (&mut self.lava, &mut self.lava_drawn)] {
-            for (tx, tz) in layer.changed.drain() {
-                for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
-                    if layer.tiles.contains_key(&(tx + dx, tz + dz)) {
-                        set.insert((tx + dx, tz + dz));
-                    }
-                }
-            }
-        }
+        self.note_water_draws();
 
         // 12. The game's rules after the step (`RulesRunner.step`: their commands applied now, their events with the next state).
         self.rules_step();
@@ -3064,8 +3056,8 @@ impl VoxelWorld {
             grain_count: self.granular.grains.len(),
             flying_chunks: self.flying_chunks.len(),
             burning_bricks: self.fire.len(),
-            water_active_tiles: self.water.active.len(),
-            water_total_tiles: self.water.tiles.len(),
+            water_active_tiles: self.water_counts().0,
+            water_total_tiles: self.water_counts().1,
             dust_clouds: self.dust_clouds.len(),
             last_blast_ms: self.stats.last_blast_ms,
             islands_ms: self.stats.islands_ms,
@@ -3168,6 +3160,7 @@ impl VoxelWorld {
                     ground_m: gm,
                     depth_m: dm,
                     flowing: t.flowing,
+                    basin: t.basin,
                 })
             })
             .collect();

@@ -45,6 +45,8 @@ pub mod terrain_islands;
 pub mod terrain_stream;
 pub mod transactions;
 pub mod vehicles_world;
+mod water_off;
+pub use water_off::WATER_SPEED;
 pub mod water_particles_world;
 pub mod water_world;
 pub mod weather;
