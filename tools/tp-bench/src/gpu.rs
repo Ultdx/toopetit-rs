@@ -209,7 +209,7 @@ pub fn run(args: &[String]) -> ExitCode {
         renderer.options.post.reconstruct_scale = sc.clamp(0.5, 1.0);
     }
     // (`--detail=s`, `--reach=m`: the tree's LOD scale and fine reach; `--budget`: the application's frame budget, `tp-app`'s
-    // quality (`--budget=app`: also its resolution 100 %, LOD 0.5, 12 m), its state printed every second of frames)
+    // quality (`--budget=app`: also its resolution 100 %, LOD 0.5, 3 m), its state printed every second of frames)
     if let Some(s) = flag_value(args, "detail").and_then(|s| s.parse().ok()) {
         renderer.options.detail_scale = s;
     }
@@ -235,7 +235,7 @@ pub fn run(args: &[String]) -> ExitCode {
             renderer.options.post.reconstruct = true;
             renderer.options.post.reconstruct_scale = 1.0;
             renderer.options.detail_scale = 0.5;
-            renderer.options.detail_reach_m = 12.0;
+            renderer.options.detail_reach_m = 3.0;
         }
     }
 
