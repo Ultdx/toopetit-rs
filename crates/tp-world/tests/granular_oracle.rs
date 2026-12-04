@@ -2,12 +2,12 @@
 //! `tools/oracle/dump_granular_terrain.mjs` (`tests/data/granular/`), run without physics: a flat relief (sand, or grass), a box dug
 //! cell by cell, then the sand alone step after step to rest. Cases: the oracle's own sand pit (`granular.test.mjs`), the same pit around
 //! a steel post (static matter the sand slides against, never into), a grass roof 1.4 m wide over a cavity (wider than its `span`: it
-//! comes down at once, `collapse`). Compared here: the columns as generated (the same bricks) and after the dig, then at rest: the
-//! port's world has no relaxation (the granular port plan, `granular.md`, step 7: the world's spaces), so what is compared at rest is
-//! what the dig left.
+//! comes down at once, `collapse`). Compared: the columns as generated (the same bricks) and after the dig; after each step the queues,
+//! the grains in flight, what moved, was laid and lost; at the checkpoints every column's bricks.
 
 use std::collections::BTreeMap;
 
+use glam::IVec3;
 use serde_json::Value;
 use tp_scene::{MemoryAssetSource, load_scene};
 use tp_world::VoxelWorld;
@@ -49,7 +49,6 @@ fn key_of(v: &Value) -> (i32, i32) {
 }
 
 #[test]
-#[ignore = "until granular step 7 (the world's spaces): no relaxation in the world, the pit stays as dug (the start compared for real)"]
 fn terrain_relaxations_as_the_oracles() {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/granular/granular-terrain-golden.json");
     if !p.is_file() {
@@ -80,6 +79,11 @@ fn terrain_relaxations_as_the_oracles() {
             }
             start.insert(key, bricks);
         }
+        for c in case["order"].as_array().unwrap() {
+            w.granular.relaxation.track(None, key_of(c));
+        }
+        w.refresh_statics();
+        w.kill_y = -2.0;
         // (the dig, cell by cell, each column written noted: Invariant #12)
         let mut edited = 0u64;
         for b in case["edits"].as_array().unwrap() {
@@ -93,6 +97,7 @@ fn terrain_relaxations_as_the_oracles() {
                         if col.volume.get(x & 63, ly, z & 63) != 0 {
                             col.volume_mut().set(x & 63, ly, z & 63, 0);
                             w.terrain.mark_written(key);
+                            w.granular.relaxation.edit(None, IVec3::new(x, y, z));
                             edited += 1;
                         }
                     }
@@ -102,9 +107,9 @@ fn terrain_relaxations_as_the_oracles() {
         if edited != case["edited"].as_u64().unwrap() {
             problems.push(format!("{name}: {edited} cells dug against {}", case["edited"]));
         }
-        // (the oracle's bricks at a checkpoint: those as generated, changed since; step 0 is after the dig, the last at rest)
         let states = case["states"].as_array().unwrap();
-        for (k, label) in [(0, "after the dig"), (states.len() - 1, "at rest")] {
+        // (the oracle's bricks at a checkpoint: those as generated, changed since; step 0 is after the dig)
+        let mut differ = |w: &VoxelWorld, k: usize| {
             let mut want = start.clone();
             for c in states[k]["changed"].as_array().unwrap() {
                 let (key, brick, sig) = (key_of(&c[0]), c[1].as_u64().unwrap() as u32, c[2].as_str().unwrap());
@@ -115,17 +120,39 @@ fn terrain_relaxations_as_the_oracles() {
                     m.insert(brick, sig.to_string());
                 }
             }
-            let mut n = 0;
+            let mut same = true;
             for (key, bricks) in &want {
                 let d = bricks_differ(&w.terrain.columns[key].volume, bricks);
-                n += d.len();
                 if let Some(first) = d.first() {
-                    problems.push(format!("{name}: {label}, column {key:?}: {} bricks differ ({first})", d.len()));
+                    problems.push(format!("{name}: at step {}, column {key:?}: {} bricks differ ({first})", states[k]["step"], d.len()));
+                    same = false;
                 }
             }
-            if n == 0 && k > 0 && states.len() > 1 {
-                // (nothing moved in the port: the oracle's rest is its dig only when nothing moved in it either)
-                assert_eq!(states[k]["stats"]["moved"].as_u64(), Some(0), "{name}");
+            !same
+        };
+        if differ(&w, 0) {
+            continue;
+        }
+        let mut state = 1;
+        for (i, line) in case["series"].as_array().unwrap().iter().enumerate() {
+            w.step_granular(true);
+            w.tick += 1;
+            let g = &w.granular;
+            let [urgent, active] = g.relaxation.queued_count();
+            let waiting = g.grains.iter().filter(|g| g.due.is_some()).count();
+            let got = [urgent as u64, active as u64, g.grains.len() as u64, g.relaxation.stats.moved, g.flown.deposited, g.flown.lost, waiting as u64];
+            let want = [0, 1, 2, 3, 4, 5, 7].map(|k| line[k].as_u64().unwrap());
+            if got != want {
+                println!("{name}: after step {} {got:?} against {want:?}", i + 1);
+            }
+            let mut stop = got != want;
+            while state < states.len() && states[state]["step"].as_u64() == Some(i as u64 + 1) {
+                stop |= differ(&w, state);
+                state += 1;
+            }
+            if stop {
+                problems.push(format!("{name}: after step {} {got:?} against {want:?}", i + 1));
+                break;
             }
         }
         // (the static objects: the post the sand never enters)

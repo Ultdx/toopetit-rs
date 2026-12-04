@@ -4,9 +4,11 @@
 
 use std::collections::HashMap;
 
-use glam::DVec3;
+use glam::{DVec3, IVec3};
 use serde_json::Value;
-use tp_world::loose::{Ground, deposit_on};
+use tp_physics::granular::{Grain, Granular};
+use tp_physics::{GrainWorld, Space};
+use tp_voxel::Palette;
 
 fn floor_at(x: i64, z: i64) -> i64 {
     if (20..40).contains(&x) && (0..30).contains(&z) {
@@ -35,24 +37,38 @@ struct Grid {
     spawned: Vec<(DVec3, Vec<u8>, u8)>,
 }
 
-impl Ground for Grid {
+impl GrainWorld for Grid {
+    fn get(&mut self, _: Space, _: i32, _: i32, _: i32) -> u8 {
+        0
+    }
+    fn matter(&mut self, _: Space, _: i32, _: i32, _: i32) -> u8 {
+        0
+    }
+    fn set(&mut self, _: Space, _: i32, _: i32, _: i32, _: u8) -> bool {
+        false
+    }
+    fn world(&self, _: Space, x: f64, y: f64, z: f64) -> DVec3 {
+        DVec3::new(x, y, z)
+    }
+
     fn solid(&mut self, p: DVec3) -> bool {
         let (i, j, k) = (vox(p.x), vox(p.y), vox(p.z));
         j < floor_at(i, k) || self.laid.contains_key(&(i, j, k))
     }
 
-    fn place(&mut self, p: DVec3, m: u8) -> bool {
+    fn place(&mut self, p: DVec3, m: u8) -> Option<(Space, IVec3)> {
         if self.solid(p) {
-            return false;
+            return None;
         }
         let (i, j, k) = (vox(p.x), vox(p.y), vox(p.z));
         self.laid.insert((i, j, k), m);
         self.placed.push([i, j, k, m as i64]);
-        true
+        Some((None, IVec3::new(i as i32, j as i32, k as i32)))
     }
 
-    fn spawn(&mut self, p: DVec3, ms: Vec<u8>, fell: u8) {
-        self.spawned.push((p, ms, fell));
+    fn spawned(&mut self, g: &Grain) -> bool {
+        self.spawned.push((g.p0, g.cells(), g.fell));
+        false
     }
 }
 
@@ -60,13 +76,15 @@ impl Ground for Grid {
 fn landed_grains_are_laid_as_the_oracles() {
     let golden: Value = serde_json::from_str(include_str!("data/loose-deposit.json")).unwrap();
     let mut grid = Grid::default();
+    let mut granular = Granular::new(&Palette::new());
     let (mut cells, mut falls) = (0, 0);
     for (k, g) in golden["grains"].as_array().unwrap().iter().enumerate() {
         let p = DVec3::new(g["p"][0].as_f64().unwrap(), g["p"][1].as_f64().unwrap(), g["p"][2].as_f64().unwrap());
         let ms: Vec<u8> = g["ms"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap() as u8).collect();
         grid.placed.clear();
         grid.spawned.clear();
-        deposit_on(&mut grid, p, &ms, g["fell"].as_u64().unwrap() as u8);
+        let grain = Grain { pos: p, material: ms[0], count: ms.len() as u32, matters: ms, fell: g["fell"].as_u64().unwrap() as u8, ..Grain::default() };
+        granular.deposit(&mut grid, &grain, usize::MAX, 0, &[]);
         let want: Vec<[i64; 4]> = g["placed"]
             .as_array()
             .unwrap()

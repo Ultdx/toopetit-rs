@@ -230,6 +230,21 @@ impl StaticMatter {
         }
     }
 
+    /// The objects whose box reaches over a box of x and z (m), in their order.
+    pub fn objects_over(&self, lo: [f64; 2], hi: [f64; 2]) -> Vec<&StaticObjectEntry> {
+        let cell = |v: f64| (v / GRID).floor() as i32;
+        let mut found = self.large.clone();
+        for cz in cell(lo[1])..=cell(hi[1]) {
+            for cx in cell(lo[0])..=cell(hi[0]) {
+                found.extend(self.cells.get(&cell_key(cx, cz)).into_iter().flatten());
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        let over = |o: &&StaticObjectEntry| o.lo.x <= hi[0] && o.hi.x >= lo[0] && o.lo.z <= hi[1] && o.hi.z >= lo[1];
+        found.into_iter().map(|i| &self.objects[i]).filter(over).collect()
+    }
+
     /// Create a thread-local query cursor bound to this immutable snapshot.
     #[inline]
     pub fn cursor(&self) -> StaticCursor<'_> {

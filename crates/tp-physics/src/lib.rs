@@ -14,6 +14,7 @@ pub mod floating_origin;
 pub mod fracture;
 pub mod fracture_job;
 pub mod granular;
+pub mod granular_flight;
 pub mod granular_relax;
 pub mod granular_throw;
 pub mod held_off;
@@ -54,9 +55,9 @@ pub use fracture_job::{
     nearest_seed, piece_of, plan_box, seed_reach, sub_seeds,
 };
 pub use granular::{
-    DEPOSIT_CELLS, DebrisField, DustParticle, Grain, GrainDeposit, Granular, GranularTable,
+    DEPOSIT_CELLS, DebrisField, DustParticle, Grain, Granular, GranularTable,
     MAX_CLUMP, MAX_DEBRIS, MAX_DROP, MAX_GRAINS, POUR_DROP, RELAX_CHECKS, REPOSE_BASE,
-    SEGMENT_FLOATS, ballistic,
+    SEGMENT_FLOATS,
 };
 pub use granular_relax::{Calm, GrainWorld, RelaxStats, Relaxation, Space};
 pub use granular_throw::{GrainBlast, GrainParent, Thrown, piece_side};

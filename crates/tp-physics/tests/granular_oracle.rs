@@ -1,8 +1,7 @@
 //! The granular matter as the oracle's (`granular.ts`), golden `tools/oracle/dump_granular.mjs` (`tests/data/granular/`), run with
 //! neither physics nor terrain: its tables and `pieceSide`; single checks (`Granular.check` once, on a steel landscape inside a static
 //! object, its `ObjectSpace`); relaxations of matter written or dug in a static object, step after step, the grains dropped where they
-//! start (the relaxation alone) or flown and laid again; `scatter`, `clods` and `rubble`. What is still ignored names its step of the
-//! granular port plan (`docs/plans/physics-port.md`); the tests that name a fault of the port's own code are `fault_*`.
+//! start (the relaxation alone) or flown and laid again; `scatter`, `clods` and `rubble`.
 
 use std::path::Path;
 
@@ -205,6 +204,15 @@ impl GrainWorld for Bed {
         self.spawns.push(g.clone());
         self.flight
     }
+    fn solid(&mut self, p: DVec3) -> bool {
+        let c = (p * 100.0).floor().as_ivec3();
+        self.vol.get(c.x, c.y, c.z) != 0
+    }
+    fn place(&mut self, p: DVec3, m: u8) -> Option<(Space, IVec3)> {
+        let cell = (p * 100.0).floor().as_ivec3();
+        let held = self.solid(DVec3::new(p.x, p.y - 0.01, p.z));
+        (held && self.set(here(), cell.x, cell.y, cell.z, m)).then_some((here(), cell))
+    }
 }
 
 /// The single checks (`Granular.check` once, at `pass`) of the granular matters, or of the cohesive ones: what each returns, the cells it
@@ -337,6 +345,7 @@ fn relaxation(c: &Value, palette: &Palette, problems: &mut Vec<String>) {
     for (i, line) in c["series"].as_array().unwrap().iter().enumerate() {
         let (tick, step) = (i as u64, i as u64 + 1);
         g.outside(&mut bed);
+        g.fly(&mut bed, tick, -1.0);
         if g.gather(&mut bed, tick) {
             let cells: Vec<u8> = g.relaxation.queued().flat_map(|(_, c)| c.to_array()).flat_map(i32::to_le_bytes).collect();
             let want = passes.next().unwrap();
@@ -348,8 +357,9 @@ fn relaxation(c: &Value, palette: &Palette, problems: &mut Vec<String>) {
         }
         g.end_step();
         let [urgent, active] = g.relaxation.queued_count();
-        let got = [urgent as u64, active as u64, g.grains.len() as u64, g.relaxation.stats.moved];
-        let want = [0, 1, 2, 3].map(|k| line[k].as_u64().unwrap());
+        let waiting = g.grains.iter().filter(|x| x.due.is_some()).count() as u64;
+        let got = [urgent as u64, active as u64, g.grains.len() as u64, g.relaxation.stats.moved, g.flown.deposited, g.flown.lost, waiting];
+        let want = [0, 1, 2, 3, 4, 5, 7].map(|k| line[k].as_u64().unwrap());
         if got != want || bed.spawns.len() as u64 != line[6].as_u64().unwrap() {
             problems.push(format!("{name}: after step {step} {got:?}, {} spawned, against {line}", bed.spawns.len()));
             return;
@@ -375,27 +385,18 @@ fn relaxation(c: &Value, palette: &Palette, problems: &mut Vec<String>) {
     }
 }
 
-/// The relaxation with its grains flown and laid again in the object (`fly`, `march` with no terrain, `deposit`, `place`): no port
-/// path for it (the port's grains cast one static ray a step and are laid by `deposit_into_volume`), granular step 6. Checked: the golden's
-/// own conservation (every cell thrown laid again, none lost) and its shape.
+/// The same, the grains flown and laid again in the object.
 #[test]
-#[ignore = "until granular step 6 (flight and deposit): no `plan`/`march`/`deposit` on an object space in the port, the golden checked for shape only"]
 fn relaxations_with_flight_as_the_oracles() {
     let Some(golden) = golden() else { return };
+    let palette = Palette::new();
+    let mut problems = Vec::new();
     for c in golden["relaxations"].as_array().unwrap() {
-        if !c["flight"].as_bool().unwrap() {
-            continue;
+        if c["flight"].as_bool().unwrap() {
+            relaxation(c, &palette, &mut problems);
         }
-        let name = c["name"].as_str().unwrap();
-        let states = c["states"].as_array().unwrap();
-        let last = &states[states.len() - 1];
-        assert!(c["rest"].is_u64(), "{name}: rests");
-        assert_eq!(last["grains"].as_u64(), Some(0), "{name}: nothing in flight at rest");
-        assert_eq!(last["stats"]["lost"].as_u64(), Some(0), "{name}: nothing lost");
-        assert_eq!(last["counts"], states[0]["counts"], "{name}: every cell laid again");
-        let series = c["series"].as_array().unwrap();
-        assert_eq!(series.len() as u64, c["rest"].as_u64().unwrap(), "{name}: a line a step");
     }
+    assert!(problems.is_empty(), "{problems:#?}");
 }
 
 /// `scatter`, `clods`, `rubble` (their `launch`, `throwGrain`): the grains they throw (place, velocity, matter, cells, matters, piece) and
@@ -453,11 +454,9 @@ fn scatter_clods_rubble_as_the_oracles() {
     assert!(kinds.iter().all(|&k| k >= 10), "{kinds:?}");
 }
 
-/// A grain spawned when `MAX_GRAINS` are in flight: the oracle's lands at once straight below (`spawn`: `deposit`); the port's
-/// `spawn_cells` returns, its cells already taken out of their volume by the caller (`relax_volume`, `deposit`'s fall), gone.
+/// A grain thrown when `MAX_GRAINS` are in flight: its cells are out of their volume already, it flies all the same.
 #[test]
-#[ignore = "until granular step 6 (flight and deposit): fault, `spawn_cells` at the grain cap drops its cells"]
-fn fault_a_grain_spawned_at_the_cap_keeps_its_cells() {
+fn a_grain_spawned_at_the_cap_keeps_its_cells() {
     let palette = Palette::new();
     let sand = palette.material_index("sand").unwrap();
     let mut g = Granular::new(&palette);
@@ -467,60 +466,4 @@ fn fault_a_grain_spawned_at_the_cap_keeps_its_cells() {
     g.spawn_cells(DVec3::new(0.5, 1.0, 0.5), DVec3::ZERO, 0, sand, 5, 0, vec![sand; 5], 0);
     let cells: u64 = g.grains.iter().map(|x| x.count as u64).sum();
     assert_eq!(cells, MAX_GRAINS as u64 + 5, "the 5 cells of the last grain are nowhere");
-}
-
-/// A heap laid in a static object (`deposit_into_volume`, the world's for a grain landing on one): the oracle's heap follows the
-/// ground (`deposit`: each of its 5 x 5 columns walked down to matter, 8 cells at most); the port's lays its rings at the landing
-/// level and above, over a void as well.
-#[test]
-#[ignore = "until granular step 6 (flight and deposit): fault, `deposit_into_volume` lays cells over nothing"]
-fn fault_deposit_into_volume_lays_nothing_in_the_air() {
-    let palette = Palette::new();
-    let (gravel, steel) = (palette.material_index("gravel").unwrap(), palette.material_index("steel").unwrap());
-    // (a step: steel up to y = 10 for x < 32, up to y = 0 beyond; a grain of 20 cells lands at the step's edge)
-    let mut vol = SparseVolume::new(IVec3::new(64, 32, 64));
-    for x in 0..64 {
-        for z in 0..64 {
-            for y in 0..=(if x < 32 { 10 } else { 0 }) {
-                vol.set(x, y, z, steel);
-            }
-        }
-    }
-    let placed = Granular::deposit_into_volume(&mut vol, IVec3::new(31, 11, 32), gravel, 20);
-    let mut floating = Vec::new();
-    for x in 0..64 {
-        for z in 0..64 {
-            for y in 1..32 {
-                if vol.get(x, y, z) == gravel && vol.get(x, y - 1, z) == 0 {
-                    floating.push(IVec3::new(x, y, z));
-                }
-            }
-        }
-    }
-    assert_eq!(placed, 20);
-    assert!(floating.is_empty(), "{} of {placed} cells laid over nothing: {floating:?}", floating.len());
-}
-
-/// A grain landing in a narrow shaft of a static object: `deposit_into_volume` lays what its rings find room for and says so, but
-/// the world (world.rs: `laid.laid += dep.count` after it, its return ignored, `dep.matters` not passed) counts the whole grain laid
-/// and lays a mixed grain as its first cell's matter. The oracle's `deposit` stacks what its heap does not hold as a new heap above,
-/// or lets it fall on (`deposit`, `spawn`), never lost unless counted (`stats.lost`).
-#[test]
-#[ignore = "until granular step 6 (flight and deposit): fault, the world counts a heap laid in an object whole whatever it laid"]
-fn fault_deposit_into_volume_lays_the_whole_grain() {
-    let palette = Palette::new();
-    let (gravel, steel) = (palette.material_index("gravel").unwrap(), palette.material_index("steel").unwrap());
-    // (steel everywhere but a shaft of 1 x 24 x 1 cells; a grain of 20 lands at its bottom)
-    let mut vol = SparseVolume::new(IVec3::new(32, 32, 32));
-    for x in 0..32 {
-        for z in 0..32 {
-            for y in 0..32 {
-                if !(x == 16 && z == 16 && y >= 8) {
-                    vol.set(x, y, z, steel);
-                }
-            }
-        }
-    }
-    let placed = Granular::deposit_into_volume(&mut vol, IVec3::new(16, 8, 16), gravel, 20);
-    assert_eq!(placed, 20, "{placed} of 20 cells laid; the world counts 20");
 }

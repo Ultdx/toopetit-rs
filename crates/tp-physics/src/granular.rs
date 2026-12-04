@@ -1,13 +1,13 @@
 //! Granular matter: its tables by palette entry, its grains in flight, and the visual debris particles (`granular.ts`,
 //! `debris-field.ts`). The relaxation is `granular_relax.rs`, what leaves an object as grains `granular_throw.rs`.
 
-use glam::{DVec3, IVec3, Vec3};
-use tp_voxel::{Palette, SparseVolume};
+use glam::{DVec3, Vec3};
+use tp_math::{js_cbrt, js_round, js_tan};
+use tp_voxel::Palette;
 
-use crate::static_matter::{ObjectId, StaticCursor, StaticMatter};
+use crate::granular_flight::{FlightEvent, FlightStats};
 use crate::granular_relax::Relaxation;
 use crate::granular_throw::{GrainBlast, thrown_velocity};
-use tp_math::js_tan;
 
 /// Horizontal baseline for repose-angle slope check (voxels).
 pub const REPOSE_BASE: i32 = 8;
@@ -27,8 +27,6 @@ pub const DEPOSIT_CELLS: usize = 1000;
 pub const MAX_DEBRIS: usize = 768;
 /// Floats per GPU-packed debris/grain segment (`p0.xyz, t0, v0.xyz, rest, die, mat, size, 0`).
 pub const SEGMENT_FLOATS: usize = 12;
-
-const GRAVITY: f64 = 9.81;
 
 /// Per-palette-entry granular & crumble lookup table.
 #[derive(Debug, Clone)]
@@ -53,9 +51,10 @@ pub struct GranularTable {
     pub moves: [bool; 256],
 }
 
-impl GranularTable {
-    pub fn from_palette(palette: &Palette) -> Self {
-        let mut t = Self {
+impl Default for GranularTable {
+    /// Matter that neither slides nor crumbles.
+    fn default() -> Self {
+        Self {
             repose: [0.0; 256],
             overhang: [0; 256],
             span: [0; 256],
@@ -65,7 +64,13 @@ impl GranularTable {
             kept: std::array::from_fn(|i| i as u8),
             soft: [false; 256],
             moves: [false; 256],
-        };
+        }
+    }
+}
+
+impl GranularTable {
+    pub fn from_palette(palette: &Palette) -> Self {
+        let mut t = Self::default();
         for i in 0..palette.len().min(256) {
             let Some(m) = palette.material(i as u8) else { continue };
             if let Some(ref g) = m.granular {
@@ -107,7 +112,7 @@ impl GranularTable {
 }
 
 /// A falling ballistic grain or cohesive lump.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Grain {
     pub id: u32,
     pub p0: DVec3,
@@ -124,43 +129,36 @@ pub struct Grain {
     pub matters: Vec<u8>,
     /// How many times it fell on from a deposit that could not hold it (`fell`, 6 at most).
     pub fell: u8,
+    /// Its flight, planned once: the step it ends at, and what it meets there (`None`: the plan's horizon).
+    pub ends: Option<i64>,
+    pub hit: Option<FlightEvent>,
+    /// The step it was due for a plan, the points of that step already spent.
+    pub due: Option<i64>,
 }
 
-/// Deposit event produced when a falling grain impacts static or dynamic matter.
-#[derive(Debug, Clone)]
-pub struct GrainDeposit {
-    pub world_pos: DVec3,
-    pub material: u8,
-    pub count: u32,
-    pub piece: u8,
-    /// Static or dynamic object hit (if any; `None` means terrain).
-    pub target_object: Option<ObjectId>,
-    /// Each cell's matter (`ms`; empty: all `material`) and its falls so far.
-    pub matters: Vec<u8>,
-    pub fell: u8,
+impl Grain {
+    /// The matter of each of its cells.
+    pub fn cells(&self) -> Vec<u8> {
+        if self.matters.is_empty() { vec![self.material; self.count as usize] } else { self.matters.clone() }
+    }
+
+    /// At rest where it is, waiting for its deposit (drawn as a segment that does not move).
+    pub(crate) fn rest(&mut self, tick: i64) {
+        self.resting = true;
+        (self.vel, self.v0, self.p0, self.t0) = (DVec3::ZERO, DVec3::ZERO, self.pos, tick as u64);
+    }
 }
 
-/// Ballistic position and velocity `t` seconds after launch.
-#[inline]
-pub fn ballistic(p0: DVec3, v0: DVec3, t: f64) -> (DVec3, DVec3) {
-    (
-        DVec3::new(
-            p0.x + v0.x * t,
-            p0.y + v0.y * t - 0.5 * GRAVITY * t * t,
-            p0.z + v0.z * t,
-        ),
-        DVec3::new(v0.x, v0.y - GRAVITY * t, v0.z),
-    )
-}
-
-/// Granular relaxation & ballistic grain manager.
+/// The granular matter of a world: its relaxation and its grains in flight.
+#[derive(Default)]
 pub struct Granular {
     pub table: GranularTable,
     pub grains: Vec<Grain>,
     /// The cells to check, where they may move, the edits not collected yet (`granular_relax.rs`).
     pub relaxation: Relaxation,
+    /// What the grains did since the start.
+    pub flown: FlightStats,
     next_id: u32,
-    pub stats_deposited: u64,
 }
 
 impl Granular {
@@ -169,8 +167,8 @@ impl Granular {
             table: GranularTable::from_palette(palette),
             grains: Vec::new(),
             relaxation: Relaxation::default(),
+            flown: FlightStats::default(),
             next_id: 1,
-            stats_deposited: 0,
         }
     }
 
@@ -213,12 +211,10 @@ impl Granular {
         self.spawn_cells(p, v, tick, m, n, piece, ms, 0);
     }
 
-    /// A grain of `count` cells (their matters `matters`, or all `material`), fallen `fell` times already.
+    /// A grain of `count` cells (their matters `matters`, or all `material`), fallen `fell` times already. Its cells are out of their
+    /// volume: it flies even when `MAX_GRAINS` do (`spawn`, which reads the world, lays it at once).
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_cells(&mut self, pos: DVec3, vel: DVec3, tick: u64, material: u8, count: u32, piece: u8, matters: Vec<u8>, fell: u8) {
-        if self.grains.len() >= MAX_GRAINS {
-            return;
-        }
         let id = self.grain_id();
         self.grains.push(Grain {
             id,
@@ -233,6 +229,7 @@ impl Granular {
             resting: false,
             matters,
             fell,
+            ..Grain::default()
         });
     }
 
@@ -241,7 +238,9 @@ impl Granular {
     /// else the cube of its cells). They live until they land.
     pub fn pack_segments(&self, out: &mut Vec<f32>) {
         for g in &self.grains {
-            let size = if g.piece > 0 { g.piece as f32 } else { (g.count.max(1) as f32).cbrt().max(1.0) };
+            // (`segment`: the edge of the cube of its cells, at most its piece's, 3 for a clump)
+            let edge = js_round(js_cbrt(f64::from(g.count))).min(if g.piece > 0 { f64::from(g.piece) } else { 3.0 });
+            let size = edge.max(1.0) as f32;
             let (p, v, t0) = if g.resting { (g.pos, DVec3::ZERO, g.t0) } else { (g.p0, g.v0, g.t0) };
             out.extend_from_slice(&[
                 p.x as f32,
@@ -260,142 +259,6 @@ impl Granular {
         }
     }
 
-    /// Advance all ballistic falling grains against [`StaticMatter`], returning deposit events
-    /// (up to [`DEPOSIT_CELLS`] voxels deposited per step so large craters spread smoothly).
-    pub fn step_grains(
-        &mut self,
-        dt: f64,
-        tick: u64,
-        kill_y: f64,
-        statics: &StaticMatter,
-    ) -> Vec<GrainDeposit> {
-        let mut deposits = Vec::new();
-        if self.grains.is_empty() {
-            return deposits;
-        }
-        let mut deposited_cells = 0usize;
-        let mut cur: StaticCursor<'_> = statics.cursor();
-        let mut keep = Vec::with_capacity(self.grains.len());
-
-        for mut g in self.grains.drain(..) {
-            if g.resting {
-                if deposited_cells < DEPOSIT_CELLS {
-                    deposited_cells += g.count as usize;
-                    self.stats_deposited += g.count as u64;
-                    deposits.push(GrainDeposit {
-                        world_pos: g.pos,
-                        material: g.material,
-                        count: g.count,
-                        piece: g.piece,
-                        target_object: None,
-                        matters: std::mem::take(&mut g.matters),
-                        fell: g.fell,
-                    });
-                } else {
-                    keep.push(g);
-                }
-                continue;
-            }
-
-            let next_t = ((tick + 1).saturating_sub(g.t0) as f64) * dt;
-            let (next_p, next_v) = ballistic(g.p0, g.v0, next_t);
-            if next_p.y < kill_y {
-                continue;
-            }
-            let seg = next_p - g.pos;
-            let len = seg.length();
-            if len > 1e-6 {
-                let dir = seg / len;
-                let lo = g.pos.min(next_p) - DVec3::splat(0.05);
-                let hi = g.pos.max(next_p) + DVec3::splat(0.05);
-                cur.prepare(lo, hi, true, |_| false, false);
-                if let Some(hit) = cur.ray(g.pos, dir, len, true) {
-                    let land_p = g.pos + dir * (hit.t - 0.005).max(0.0);
-                    // (`granular.ts:fly`: a grain lands falling, on what is not a roof; else it bounces off, a fifth of its speed
-                    // along the ground turned back, and of its rise too under a roof, and flies on from there)
-                    let t_hit = (tick.saturating_sub(g.t0) as f64 + (hit.t / len).clamp(0.0, 1.0)) * dt;
-                    let (_, v_hit) = ballistic(g.p0, g.v0, t_hit);
-                    let roof = hit.normal.y < -0.5;
-                    // (met where it already is, in matter that piled around it: it lands, its deposit rises out of it)
-                    if (v_hit.y > 0.0 || roof) && hit.t > 0.005 {
-                        g.p0 = land_p;
-                        g.v0 = DVec3::new(-0.2 * v_hit.x, if roof { -0.2 * v_hit.y } else { v_hit.y }, -0.2 * v_hit.z);
-                        g.t0 = tick + 1;
-                        g.pos = land_p;
-                        g.vel = g.v0;
-                        keep.push(g);
-                        continue;
-                    }
-                    if deposited_cells < DEPOSIT_CELLS {
-                        deposited_cells += g.count as usize;
-                        self.stats_deposited += g.count as u64;
-                        deposits.push(GrainDeposit {
-                            world_pos: land_p,
-                            material: g.material,
-                            count: g.count,
-                            piece: g.piece,
-                            // (a terrain column's hit names its column: the terrain's)
-                            target_object: if hit.is_column { None } else { hit.object },
-                            matters: std::mem::take(&mut g.matters),
-                            fell: g.fell,
-                        });
-                    } else {
-                        g.pos = land_p;
-                        g.vel = DVec3::ZERO;
-                        g.resting = true;
-                        keep.push(g);
-                    }
-                    continue;
-                }
-            }
-            g.pos = next_p;
-            g.vel = next_v;
-            keep.push(g);
-        }
-        self.grains = keep;
-        deposits
-    }
-
-    /// Deposit `count` voxels of `material` into `vol` around local voxel `origin`, searching
-    /// lowest and nearest empty cells first (`HEAP`). Returns number of voxels placed.
-    pub fn deposit_into_volume(
-        vol: &mut SparseVolume,
-        origin: IVec3,
-        material: u8,
-        count: u32,
-    ) -> u32 {
-        let mut placed = 0u32;
-        let dims = vol.dims;
-        for dy in 0..8 {
-            for r in 0..=3i32 {
-                for dz in -r..=r {
-                    for dx in -r..=r {
-                        if dx.abs() != r && dz.abs() != r {
-                            continue;
-                        }
-                        let p = origin + IVec3::new(dx, dy, dz);
-                        if p.x < 0
-                            || p.y < 0
-                            || p.z < 0
-                            || p.x >= dims.x
-                            || p.y >= dims.y
-                            || p.z >= dims.z
-                        {
-                            continue;
-                        }
-                        if vol.get(p.x, p.y, p.z) == 0 {
-                            vol.set(p.x, p.y, p.z, material);
-                            placed += 1;
-                            if placed >= count {
-                                return placed;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        placed
-    }
 }
 
 /// Visual-only ballistic spall/dust particle (`debris-field.ts`).
@@ -505,51 +368,5 @@ impl DebrisField {
             ]);
         }
         out
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-    use glam::DQuat;
-    use slotmap::SlotMap;
-    use tp_voxel::BrickKey;
-    use crate::static_matter::StaticObjectEntry;
-
-    #[test]
-    fn ballistic_grain_hits_static_voxel_floor_and_deposits() {
-        let palette = Palette::new();
-        let sand = palette.material_index("sand").unwrap();
-        let mut ids: SlotMap<ObjectId, ()> = SlotMap::with_key();
-        let floor_id = ids.insert(());
-        let mut floor_vol = SparseVolume::new(IVec3::new(64, 16, 64));
-        for bz in 0..4u32 {
-            for bx in 0..4u32 {
-                floor_vol.set_uniform(BrickKey::new(bx, 0, bz), 1);
-            }
-        }
-        let mut statics = StaticMatter::new(&palette);
-        statics.set_objects(vec![StaticObjectEntry {
-            id: floor_id,
-            position: DVec3::new(0.0, -0.16, 0.0),
-            inv_rotation: DQuat::IDENTITY,
-            lo: DVec3::new(0.0, -0.16, 0.0),
-            hi: DVec3::new(0.64, 0.0, 0.64),
-            dims: [64, 16, 64],
-            revision: 1,
-            volume: Arc::new(floor_vol),
-        }]);
-
-        let mut granular = Granular::new(&palette);
-        granular.spawn_grain(DVec3::new(0.32, 0.40, 0.32), DVec3::ZERO, 0, sand, 5, 0);
-        let mut landed = Vec::new();
-        for tick in 0..60u64 {
-            landed.extend(granular.step_grains(1.0 / 60.0, tick, -10.0, &statics));
-        }
-        assert_eq!(landed.len(), 1);
-        assert_eq!(landed[0].count, 5);
-        assert_eq!(landed[0].target_object, Some(floor_id));
-        assert!(landed[0].world_pos.y >= -0.02 && landed[0].world_pos.y <= 0.05);
     }
 }

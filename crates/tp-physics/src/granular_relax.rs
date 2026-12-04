@@ -58,6 +58,36 @@ pub trait GrainWorld {
     fn spawned(&mut self, _g: &Grain) -> bool {
         true
     }
+    /// Whether static matter holds a world point (`solidXYZ`; unknown: solid).
+    fn solid(&mut self, p: DVec3) -> bool;
+    /// One cell of matter `m` laid at a world point, in what holds it from below (`place`); `None` where it cannot be.
+    fn place(&mut self, p: DVec3, m: u8) -> Option<(Space, IVec3)>;
+    /// Whether what a grain landed on at `p` is not ready for it yet: it waits there at rest (`reading`).
+    fn waits(&mut self, _p: DVec3) -> bool {
+        false
+    }
+    /// Around a deposit at `p`: what is kept of the matter's tops there is out of date (`forgetTops`).
+    fn laid_at(&mut self, _p: DVec3) {}
+    /// The terrain's brick holding a point: its corners when it is empty; `None` without terrain (`emptyBrick`).
+    fn empty_brick(&mut self, _p: DVec3) -> Option<Option<[DVec3; 2]>> {
+        None
+    }
+    /// The highest top of the static matter over a box of x and z (`pathTop`); NaN without terrain, or where it is not loaded.
+    fn top(&mut self, _lo: [f64; 2], _hi: [f64; 2]) -> f64 {
+        f64::NAN
+    }
+    /// The boxes of the movable rigid bodies a grain may come to rest on (`movable`: fragments are transient).
+    fn movable(&mut self) -> Vec<[DVec3; 2]> {
+        Vec::new()
+    }
+    /// The dynamic body whose matter is at a point, and whether it is a transient fragment (`voxelBody`).
+    fn body(&mut self, _p: DVec3) -> Option<(ObjectId, bool)> {
+        None
+    }
+    /// The cells `ms` laid on a body around a point (`onBody`): how many.
+    fn on_body(&mut self, _body: ObjectId, _p: DVec3, _ms: &[u8]) -> usize {
+        0
+    }
 }
 
 /// A set of cells as a JS `Set`: taken in the order they were added; a cell taken out, then added again, comes last.
@@ -181,14 +211,26 @@ impl Relaxation {
         self.queued_count() != [0, 0] || self.edits.iter().any(|e| !e.cells.is_empty())
     }
 
-    /// A cell written: what lies around it is checked at the next pass. `column`: the terrain's, (0, 0) in an object.
-    pub fn edit(&mut self, s: Space, c: IVec3) {
-        let column = if s.is_none() { (c.x >> 6, c.z >> 6) } else { (0, 0) };
+    /// The edits not collected yet and the zones forgotten: nothing will relax.
+    pub fn forget(&mut self) {
+        self.edits.clear();
+        self.edited.clear();
+        self.zones.clear();
+    }
+
+    /// The list of the cells written in a column of the terrain, or in an object (`column` (0, 0)). The lists are collected in the order
+    /// they were made, kept until nothing is left to settle.
+    pub fn track(&mut self, s: Space, column: (i32, i32)) -> usize {
         let edits = &mut self.edits;
-        let i = *self.edited.entry((s, column)).or_insert_with(|| {
+        *self.edited.entry((s, column)).or_insert_with(|| {
             edits.push(Edits { space: s, column, cells: Vec::new(), mark: 0 });
             edits.len() - 1
-        });
+        })
+    }
+
+    /// A cell written: what lies around it is checked at the next pass.
+    pub fn edit(&mut self, s: Space, c: IVec3) {
+        let i = self.track(s, if s.is_none() { (c.x >> 6, c.z >> 6) } else { (0, 0) });
         self.edits[i].cells.push(c);
     }
 
@@ -276,19 +318,15 @@ impl Granular {
         let r = &mut self.relaxation;
         if self.grains.is_empty() && r.queues.iter().all(|q| q.is_empty()) {
             r.zones.clear();
+            r.edits.retain(|e| !e.cells.is_empty());
+            r.edited = r.edits.iter().enumerate().map(|(i, e)| ((e.space, e.column), i)).collect();
         }
     }
 
     /// The end of a step: what is edited from here on comes from outside.
     pub fn end_step(&mut self) {
-        let r = &mut self.relaxation;
-        r.edits.retain_mut(|e| {
+        for e in &mut self.relaxation.edits {
             e.mark = e.cells.len();
-            !e.cells.is_empty()
-        });
-        r.edited.clear();
-        for (i, e) in r.edits.iter().enumerate() {
-            r.edited.insert((e.space, e.column), i);
         }
     }
 
@@ -699,29 +737,6 @@ impl Granular {
         }
     }
 
-    /// A grain of the cells `ms` leaves `p` (`spawn`).
-    #[allow(clippy::too_many_arguments)]
-    pub fn spawn<W: GrainWorld + ?Sized>(&mut self, w: &mut W, p: DVec3, v: DVec3, ms: Vec<u8>, piece: u8, fell: u8, tick: u64) {
-        let (m, n) = (ms[0], ms.len() as u32);
-        let mut g = Grain {
-            id: 0,
-            p0: p,
-            v0: v,
-            t0: tick,
-            pos: p,
-            vel: v,
-            material: m,
-            count: n,
-            piece,
-            resting: false,
-            matters: if ms.iter().all(|&c| c == m) { Vec::new() } else { ms },
-            fell,
-        };
-        if w.spawned(&g) {
-            g.id = self.grain_id();
-            self.grains.push(g);
-        }
-    }
 }
 
 /// The blocks a crumbling region breaks into, in the order their first cell comes (a JS `Map`).

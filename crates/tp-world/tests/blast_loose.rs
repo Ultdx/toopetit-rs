@@ -39,7 +39,7 @@ fn a_grenades_crater_throws_its_loose_matter_and_lays_it_again() {
     assert!(r.grains_released > 0 && r.loose_cells >= 27 * r.grains_released as u64 - 27 * 40, "lumps of 27 cells and more");
     let mut steps = 0;
     let mut ms = Vec::new();
-    while (!w.granular.grains.is_empty() || !w.deposits_waiting.is_empty()) && steps < 1200 {
+    while !w.granular.grains.is_empty() && steps < 1200 {
         w.step(FIXED_DT);
         ms.push(w.stats.step_ms);
         steps += 1;
