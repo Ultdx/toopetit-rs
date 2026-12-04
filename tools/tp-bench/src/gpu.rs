@@ -166,6 +166,8 @@ pub fn run(args: &[String]) -> ExitCode {
             "tufts" => o.tufts = false,
             "foliage" => o.foliage = false,
             "water" => o.water = false,
+            // (the port's far water: the sea to the horizon, the rivers bright far away and standing in their beds)
+            "far_water" => renderer.water.far = false,
             "clouds" => o.clouds = false,
             "taa" => o.post.reconstruct = false,
             other => eprintln!("unknown --off option: {other}"),
@@ -281,6 +283,13 @@ pub fn run(args: &[String]) -> ExitCode {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
             w.focus = glam::DVec3::from_array(cam.eye);
+            if renderer.water.far {
+                w.stand_rivers(&loaded);
+            }
+            // (`--water-play=n`: the water as `tp-app` plays it, n steps a world step)
+            if let Some(n) = flag_value(args, "water-play").and_then(|s| s.parse().ok()) {
+                w.play_water(&loaded, n);
+            }
             if !w.particle_water.particles.is_empty() {
                 if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&ctx) {
                     w.set_water_gpu(Some(Box::new(gpu_water)));
@@ -325,6 +334,8 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                 }
                 w.step(FIXED_DT);
+                // (the water on its own thread keeps up with a simulation run faster than the clock)
+                w.settle_water_thread();
             }
             if !w.particle_water.particles.is_empty() {
                 w.settle_particle_water();
@@ -385,7 +396,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 sim_s,
                 t_sim.elapsed().as_secs_f64() * 1000.0,
                 w.water.tiles.len(),
-                w.water.active.len(),
+                w.water_counts().0,
                 w.water.stats.amount_cells * w.water.config.cell.powi(3),
                 w.lava.tiles.len()
             );
@@ -458,6 +469,7 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut max_frame_cpu_ms = 0.0f64;
         let mut cpu_step_sum = 0.0f64;
         let mut cpu_sync_sum = 0.0f64;
+        let mut world_times: Vec<f64> = Vec::new();
         let mut cpu_enc_sum = 0.0f64;
         let mut cpu_sub_sum = 0.0f64;
         let mut total_gen_nodes = 0usize;
@@ -539,6 +551,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
             }
             let world_ms = t_world.elapsed().as_secs_f64() * 1000.0;
+            if f >= 2 {
+                world_times.push(world_ms);
+            }
             let t_frame = Instant::now();
             let frame_time = world.as_ref().map_or(clock_s as f32 + f as f32 * 0.016, |w| w.time_s as f32);
             let rendered = renderer.render_frame(&ctx, &cam, &target.view, width, height, frame_time);
@@ -705,6 +720,18 @@ pub fn run(args: &[String]) -> ExitCode {
             stats.timings = drained_timings;
         }
 
+        // (the world's step and what it hands to the renderer, each frame)
+        if world.is_some() && !world_times.is_empty() {
+            world_times.sort_by(f64::total_cmp);
+            let n = world_times.len();
+            println!(
+                "  World/frame: {:.3} ms (median {:.3}, p99 {:.3}, worst {:.3})",
+                world_times.iter().sum::<f64>() / n as f64,
+                world_times[n / 2],
+                world_times[(n * 99 / 100).min(n - 1)],
+                world_times[n - 1]
+            );
+        }
         let png_path = out_dir.join(format!("{scene_id}{suffix}.png"));
         if let Err(e) = target.save_png(&ctx, &png_path) {
             eprintln!("  FAILED to save PNG {}: {e}", png_path.display());
@@ -887,6 +914,8 @@ pub fn sync_water(
             shore: &m.shore,
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+        let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
+        renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
     }
     // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)
     let basins = world.take_basin_draws(first);
@@ -949,7 +978,7 @@ pub fn sync_water(
             .collect();
         let water = &world.water;
         let level_at = |x: f64, z: f64| match &water.sea_map {
-            Some(m) if m.near(x, z) => Some(m.level),
+            Some(m) if water.sea_near(x, z) => Some(m.level),
             _ => water.surface_m_at(x, z),
         };
         falls = renderer.water.set_wakes(&ctx.queue, &bodies, &level_at, now);
@@ -967,7 +996,7 @@ pub fn sync_water(
         let level = |x: f64, z: f64, y: f64| {
             let mut l: Option<f64> = None;
             if let Some(m) = &water.sea_map {
-                if m.near(x, z) {
+                if water.sea_near(x, z) {
                     let s = m.level + world.sea_wave_at(x, z, world.time_s);
                     if s > y {
                         l = Some(s);

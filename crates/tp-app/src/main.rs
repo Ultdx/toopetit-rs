@@ -85,7 +85,7 @@ impl CliConfig {
 /// The share of a blast's crater thrown as loose matter (the oracle's grenades' and thrown charges' `loose`).
 const BLAST_LOOSE: f64 = 0.1;
 /// What a spring of the Spring tool gives at first (L/s).
-const SPRING_RATE: f64 = 100.0;
+const SPRING_RATE: f64 = 200.0;
 /// The models the Actor tool asks for, in order, with their clip at rest: Erika (test-mixamo's, her FBX in the scenes' `models/local`,
 /// never committed), then test-models' humanoid; the first the scene's actors know.
 const ACTOR_TOOL_MODELS: &[(&str, &str)] = &[("erika", "rest"), ("human", "idle")];
@@ -127,8 +127,9 @@ struct ActiveApp {
     blast_seed: u32,
     /// The Actor tool's actors so far (their ids).
     actor_seq: u32,
-    /// What the Spring tool's next spring gives (L/s).
+    /// What the Spring tool's next spring gives (L/s); the water's steps a world step.
     spring_rate: f64,
+    water_speed: usize,
     /// The bullets in flight (16 at most), the button held (`firing`) and the time toward the next shot.
     bullets: Vec<Bullet>,
     firing: bool,
@@ -235,6 +236,7 @@ impl ActiveApp {
         );
         // (a blast throws a tenth of its crater as loose matter, laid again where it lands: the oracle's grenades and thrown charges)
         world.blast_loose = BLAST_LOOSE;
+        world.play_water(&loaded, tp_world::WATER_SPEED);
         // (its columns made out of the step, as the oracle's page starts its generation workers)
         world.terrain.start_pool(0);
         let mut splashes = splashes_of(&world);
@@ -279,6 +281,7 @@ impl ActiveApp {
             blast_seed: 1,
             actor_seq: 0,
             spring_rate: SPRING_RATE,
+            water_speed: tp_world::WATER_SPEED,
             bullets: Vec::new(),
             firing: false,
             fire_acc: 0.0,
@@ -325,6 +328,7 @@ impl ActiveApp {
                         }
                     }
                     self.world.blast_loose = BLAST_LOOSE;
+                    self.world.play_water(&loaded, self.water_speed);
                     self.world.terrain.start_pool(0);
                     self.splashes = splashes_of(&self.world);
                     let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
@@ -508,7 +512,7 @@ impl ActiveApp {
                         wz: hit.point.z,
                         volume_m3: 0.6,
                     });
-                    self.set_toast(format!("Water poured ({} active tiles)", self.world.water.active.len()));
+                    self.set_toast(format!("Water poured ({} active tiles)", self.world.water_counts().0));
                 }
             }
             SandboxTool::Spring => match self.world.spring_tool(eye, fwd, self.spring_rate) {
@@ -751,7 +755,7 @@ impl ActiveApp {
             .and_then(|(m, until)| if Instant::now() < *until { Some(m.as_str()) } else { None });
         let raw_input = self.egui_state.take_egui_input(&self.window);
         let mut actions = ui::UiActions::default();
-        let mut springs = ui::SpringPanel { rate: self.spring_rate, count: self.world.user_springs().len() };
+        let mut springs = ui::SpringPanel { rate: self.spring_rate, count: self.world.user_springs().len(), speed: self.water_speed };
         let full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
             actions = ui::draw_overlay(
                 ctx,
@@ -775,6 +779,10 @@ impl ActiveApp {
             );
         });
         self.spring_rate = springs.rate;
+        if springs.speed != self.water_speed {
+            self.water_speed = springs.speed;
+            self.world.start_water_thread(self.water_speed);
+        }
         self.egui_state
             .handle_platform_output(&self.window, full_output.platform_output);
 
@@ -1077,6 +1085,8 @@ fn sync_water(
             shore: &m.shore,
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+        let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
+        renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
     }
     // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)
     let basins = world.take_basin_draws(first);
@@ -1148,7 +1158,7 @@ fn sync_water(
             .collect();
         let water = &world.water;
         let level_at = |x: f64, z: f64| match &water.sea_map {
-            Some(m) if m.near(x, z) => Some(m.level),
+            Some(m) if water.sea_near(x, z) => Some(m.level),
             _ => water.surface_m_at(x, z),
         };
         falls = renderer.water.set_wakes(&ctx.queue, &bodies, &level_at, now);
@@ -1167,7 +1177,7 @@ fn sync_water(
         let level = |x: f64, z: f64, y: f64| {
             let mut l: Option<f64> = None;
             if let Some(m) = &water.sea_map {
-                if m.near(x, z) {
+                if water.sea_near(x, z) {
                     let s = m.level + world.sea_wave_at(x, z, world.time_s);
                     if s > y {
                         l = Some(s);

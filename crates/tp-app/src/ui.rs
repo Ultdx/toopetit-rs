@@ -44,11 +44,12 @@ impl SandboxTool {
     }
 }
 
-/// The Spring tool's settings: what a spring gives (L/s), and how many run.
+/// The water's settings: what a spring of the Spring tool gives (L/s), how many run, the water's steps a world step.
 #[derive(Debug, Clone, Copy)]
 pub struct SpringPanel {
     pub rate: f64,
     pub count: usize,
+    pub speed: usize,
 }
 
 /// Actions requested from the F3 overlay back to the main application loop.
@@ -207,6 +208,7 @@ pub fn draw_overlay(
                             .text("Time Scale")
                             .suffix("x"),
                     );
+                    ui.add(egui::Slider::new(&mut springs.speed, 1..=4).text("Water Speed").suffix("x"));
                     ui.horizontal_wrapped(|ui| {
                         ui.label("LMB:");
                         for tool in SandboxTool::ALL {
