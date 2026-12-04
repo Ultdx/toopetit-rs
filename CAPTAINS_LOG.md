@@ -2966,6 +2966,23 @@ refused (since Session 32: before it, edited columns never left). The renderer's
 
 ---
 
+### Session 30, Suite 5 (branch `claude/big-city-a45ec1`) — 04/12/2026 : Blocks Drawn Over Craters That Were Not There (Item 6, Part 2)
+
+**Reproduced with the real renderer, the frame as the game makes it** (`crates/tp-render/tests/blast_drawn.rs`: 16 blasts of the game's tool on
+the rocks and plants of `test-river`): **71 817 voxels of the intact relief drawn over the craters in 32 bricks** from 10 m, 90 693 in 44 bricks
+from 3 m; the largest a slab of grass of 48 × 16 × 64 cm, flat on brick borders, with nothing of it in the world.
+- **Cause, not the atlas:** a scattered object that a blast changes is taken out of the terrain's tree, the bricks under it made again
+  (`pump_unstamps`). The blast's crater still waited in the queue of edits, the store alone was read: the generator's relief, without the
+  crater, took its place in the queue, for good. The oracle's generator carves its craters itself; the port's does not.
+- **Fixed:** the edit still waiting is read first. **0 voxels** in both sequences. Where the column has left, an object's cell already open
+  stays open.
+- **Why the earlier tests missed it:** they compared what the world sends with its columns, without the scattered objects' bricks.
+
+**Verification Gate** (on `next` `a9eae5a`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, `blast_drawn` **2 passed** (the
+same run without the fix counted the bricks above).
+
+---
+
 ### Session 36 (branch `claude/water-0cbc14`) — 04/12/2026 : The Water of Yohan's Play Test (Items 8, 9 and 10)
 
 **Asked:** items 10 (a Spring tool in `tp-app`), 8 parts 2 and 3 (the sea to the horizon, distant rivers visible) and 9 (water that
@@ -3043,6 +3060,35 @@ both its falls from the start; `dunes` and `test-landscape` load and draw. The t
 
 **Left:** the standing rivers are not stepped (digging their bank does not drain them); a spring's water runs on the terrain, never on an
 object's floor (the oracle's columns); the played sea past its map has no shore distance, so its waves do not turn toward the coast there.
+
+---
+
+### Session 29, slicing (branch `claude/physics-slice`) — 04/12/2026 : Cutting a Moving Object, Slicing along a Plane
+
+**Asked (by the coordinating session, for Yohan's inspection game: slicing objects to find what is hidden in them):** steps 1 and 6 of
+`docs/plans/object-voxel-size.md`: a moving body that is cut splits, a clean slice with no matter lost, a tool to try it.
+
+**A moving object cut (`cut_body.rs`, new):** its cells taken were gone and nothing else happened: it stayed one body, with its old boxes and
+mass. They are now looked at once a step, as the oracle's `splitDisconnected` does for a body: with one side left open, every closed part
+leaves; with all closed, the largest stays. What leaves is sand as grains, soil as clods, 64 cells or fewer as rubble, else a body with the
+motion it had there (the spin's share included). **`rebuild_body`** makes a body's boxes, contact points and mass again and keeps its motion,
+its joints and what holds it: after a cut, a slice, matter added, and a crash's dent (a dented car kept its old boxes). A grab follows the
+piece it holds. Digs, blades, bullets, fire and fractures all feed it. **Golden** `dump_cut_body.mjs`: 12 cases, cell for cell.
+**A clean slice (`tp_physics::slice`, new; `Command::Slice`; the oracle has none):** each cell goes to the side its centre is on; the largest
+piece stays the object, the others are bodies named `name#id` (the renderer finds an object by its name: every piece cut off was
+`name_piece`). Parts the plane does not touch, and crumbs under 27 cells, stay with the largest piece of their side. A static object becomes
+bodies; a building, a vehicle, an actor's part, a soft or bearing object is refused. All in cells, metres converted once per function, for the
+finer voxels to come. Tests `slice.rs` (any plane: no cell lost, none twice, each on its side), `cut_body_world.rs` (sliced again and again:
+same cells, same mass; both halves of a resting object held).
+**`tp-app`:** the Slice tool, key 9, T turns the cut (a line on the screen shows it).
+**Undo (Z):** a slice is undone whole: its pieces go, its object stands where and as it stood; redo slices it again. It is refused, with a
+message, once one of the pieces has lost or gained matter. **An undo takes back only the cells its edit changed**, and leaves those changed
+since: it put back whole bricks, so the matter of a piece cut off since came twice (the oracle refuses such an undo; here what can come back
+does). A moving body's boxes and mass follow an undo. Tests `a_slice_undone_is_whole_again`, `an_undo_never_doubles_matter`.
+**Left:** a piece's boxes are 32 at most, coarser than its cut face on a slanted plane; small parts of a cut still become rubble laid as 1 cm
+cells.
+
+---
 
 ### Session 31, suite 3 (branch `claude/actors-1639f0`) — 04/12/2026 : Limp Actors Fall Asleep; the Actor Tool in Any Scene; Contacts After an Origin Shift
 

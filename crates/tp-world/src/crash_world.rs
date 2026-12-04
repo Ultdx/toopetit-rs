@@ -225,6 +225,9 @@ impl VoxelWorld {
             self.dents.queue.pop_front();
         }
         if writes.is_empty() {
+            if done {
+                self.rebuild_body(oid);
+            }
             return;
         }
         let keys: Vec<BrickKey> = writes.iter().map(|w| w.0).collect();
@@ -238,6 +241,10 @@ impl VoxelWorld {
         }
         if o.mode == Mode::Static {
             self.static_objects_dirty = true;
+        }
+        // (its boxes and its mass as it is now, once)
+        if done {
+            self.rebuild_body(oid);
         }
     }
 }

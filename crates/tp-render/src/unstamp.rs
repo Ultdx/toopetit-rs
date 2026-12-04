@@ -88,7 +88,9 @@ impl RenderTreeLod {
                 };
                 // (the generator skips what `unstamped` holds: the relief and the other objects only)
                 let Ok(g) = rt.job.generate_node(0, b[0], b[1], b[2], true) else { continue };
-                let content = match self.edits.get(0, b) {
+                // (an edit still waiting is the latest: read from the store alone, the crater of the blast that changed the object was not
+                // there yet, and the relief came back whole over it for good, in blocks of 16 cm)
+                let content = match self.edit_queue.cells(b).or_else(|| self.edits.get(0, b).map(|c| Box::new(*c))) {
                     None => g.content,
                     Some(stored) => {
                         let without: Box<[u8; BRICK_CELLS]> = match g.content {
@@ -96,7 +98,7 @@ impl RenderTreeLod {
                             NodeContent::Uniform(m) => Box::new([m; BRICK_CELLS]),
                             NodeContent::Detailed(c) => c,
                         };
-                        let mut cells = Box::new(*stored);
+                        let mut cells = stored;
                         let (inst, v) = (&u.inst, &*u.volume);
                         let o = [b[0] * 16, b[1] * 16, b[2] * 16];
                         let lo = |a: usize| 0.max(inst.lo[a].floor() as i32 - 1 - o[a]);
@@ -106,7 +108,7 @@ impl RenderTreeLod {
                                 for x in lo(0)..hi(0) {
                                     if instance_cell(v, inst, o[0] + x, o[1] + y, o[2] + z) != 0 {
                                         let i = (x + 16 * y + 256 * z) as usize;
-                                        cells[i] = truth(o[0] + x, o[1] + y, o[2] + z).unwrap_or(without[i]);
+                                        cells[i] = truth(o[0] + x, o[1] + y, o[2] + z).unwrap_or(if cells[i] == 0 { 0 } else { without[i] });
                                     }
                                 }
                             }

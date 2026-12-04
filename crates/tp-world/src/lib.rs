@@ -19,6 +19,7 @@ mod column_copy;
 mod column_pool;
 pub mod commands;
 pub mod crater_carve;
+pub mod cut_body;
 pub mod cut_resting;
 mod fire_world;
 pub mod crash_world;
@@ -75,6 +76,7 @@ pub use terrain_stream::{
     COL_BLOCK, COL_SIDE, COL_SIZE_M, ColSquare, CraterRecord, DEEPEN_ASKED, DEEPEN_MS, GrownColumn,
     MAX_COLUMN, SHALLOW_FAR, SHALLOW_NEAR, TerrainColumn, TerrainGenConfig, TerrainStream,
 };
+pub use cut_body::SliceReport;
 pub use transactions::{
     BrickDelta, BrickState, MAX_LOG_BYTES, MAX_TRANSACTIONS, TargetVolume, TransactionEntry,
     TransactionLog,

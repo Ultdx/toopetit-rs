@@ -108,6 +108,11 @@ impl EditQueue {
     pub fn is_empty(&self) -> bool {
         self.latest.is_empty()
     }
+
+    /// The cells level-0 brick `b` takes once its waiting edit is applied.
+    pub fn cells(&self, b: [i32; 3]) -> Option<Box<[u8; BRICK_CELLS]>> {
+        self.latest.get(&b).map(|c| cells_from(c.clone()))
+    }
 }
 
 fn cells_from(content: NodeContent) -> Cells {

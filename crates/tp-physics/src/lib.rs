@@ -32,6 +32,7 @@ pub mod ordered;
 pub mod pockets;
 pub mod rapier_world;
 pub mod shallow;
+pub mod slice;
 pub mod soft;
 pub mod static_matter;
 pub mod structure;
