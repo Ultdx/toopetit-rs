@@ -3,10 +3,10 @@
 //!
 //! Controls:
 //! - Right Mouse Button (hold) + Move: Look around
-//! - Left Mouse Button: Apply active sandbox tool (Dig / Explode / Shoot / Fire / Water / Actor)
+//! - Left Mouse Button: Apply active sandbox tool (Dig / Explode / Shoot / Fire / Water / Actor / Spring)
 //! - WASD / Arrow Keys + Space/E (up) + C/Q (down): Fly camera (Shift = 4x boost, Ctrl = 0.25x slow)
 //! - Mouse Wheel: Adjust fly speed
-//! - 1..7: Select sandbox tool | P: Pause/Resume simulation | Z/Y: Undo/Redo
+//! - 1..8: Select sandbox tool | P: Pause/Resume simulation | Z/Y: Undo/Redo
 //! - F3: Toggle the telemetry, physics and visual control panel
 //! - F5: Reload current scene JSON from disk | R: Reset camera
 
@@ -85,6 +85,8 @@ impl CliConfig {
 
 /// The share of a blast's crater thrown as loose matter (the oracle's grenades' and thrown charges' `loose`).
 const BLAST_LOOSE: f64 = 0.1;
+/// What a spring of the Spring tool gives at first (L/s).
+const SPRING_RATE: f64 = 200.0;
 
 /// The gun's power (the oracle's `#muzzle`, 4 by default) and the hole's radius setting (`#radius`, 4 cm by default).
 const MUZZLE: f64 = 4.0;
@@ -124,6 +126,9 @@ struct ActiveApp {
     /// The Actor tool's actors so far (their ids).
     actor_seq: u32,
     actor_models: actor_tool::ActorToolModels,
+    /// What the Spring tool's next spring gives (L/s); the water's steps a world step.
+    spring_rate: f64,
+    water_speed: usize,
     /// The bullets in flight (16 at most), the button held (`firing`) and the time toward the next shot.
     bullets: Vec<Bullet>,
     firing: bool,
@@ -230,6 +235,7 @@ impl ActiveApp {
         );
         // (a blast throws a tenth of its crater as loose matter, laid again where it lands: the oracle's grenades and thrown charges)
         world.blast_loose = BLAST_LOOSE;
+        world.play_water(&loaded, tp_world::WATER_SPEED);
         // (its columns made out of the step, as the oracle's page starts its generation workers)
         world.terrain.start_pool(0);
         let mut splashes = splashes_of(&world);
@@ -274,6 +280,8 @@ impl ActiveApp {
             blast_seed: 1,
             actor_seq: 0,
             actor_models: Default::default(),
+            spring_rate: SPRING_RATE,
+            water_speed: tp_world::WATER_SPEED,
             bullets: Vec::new(),
             firing: false,
             fire_acc: 0.0,
@@ -320,6 +328,7 @@ impl ActiveApp {
                         }
                     }
                     self.world.blast_loose = BLAST_LOOSE;
+                    self.world.play_water(&loaded, self.water_speed);
                     self.world.terrain.start_pool(0);
                     self.splashes = splashes_of(&self.world);
                     let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
@@ -475,8 +484,8 @@ impl ActiveApp {
                         seed: self.blast_seed,
                     }) {
                         self.set_toast(format!(
-                            "Blast: {} bodies, {} chunks ({:.1} ms)",
-                            rep.spawned_bodies, rep.spawned_flying_chunks, self.world.stats.last_blast_ms
+                            "Blast: {} objects breaking ({:.1} ms)",
+                            rep.fractured_objects, self.world.stats.last_blast_ms
                         ));
                     }
                 }
@@ -503,9 +512,16 @@ impl ActiveApp {
                         wz: hit.point.z,
                         volume_m3: 0.6,
                     });
-                    self.set_toast(format!("Water poured ({} active tiles)", self.world.water.active.len()));
+                    self.set_toast(format!("Water poured ({} active tiles)", self.world.water_counts().0));
                 }
             }
+            SandboxTool::Spring => match self.world.spring_tool(eye, fwd, self.spring_rate) {
+                Ok(p) => {
+                    let n = self.world.user_springs().len();
+                    self.set_toast(format!("Spring at ({:.1}, {:.1}): {:.0} L/s, {n} running", p.x, p.z, self.spring_rate));
+                }
+                Err(why) => self.set_toast(why),
+            },
             SandboxTool::SpawnActor => {
                 let u = actor_tool::Use { eye, fwd, yaw: self.camera.yaw, scene: self.current_scene.clone() };
                 // (a model actor under the ray goes limp: no model to have)
@@ -757,6 +773,7 @@ impl ActiveApp {
             .and_then(|(m, until)| if Instant::now() < *until { Some(m.as_str()) } else { None });
         let raw_input = self.egui_state.take_egui_input(&self.window);
         let mut actions = ui::UiActions::default();
+        let mut springs = ui::SpringPanel { rate: self.spring_rate, count: self.world.user_springs().len(), speed: self.water_speed };
         let full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
             actions = ui::draw_overlay(
                 ctx,
@@ -776,8 +793,14 @@ impl ActiveApp {
                 &self.available_scenes,
                 &mut self.renderer.options,
                 toast_str,
+                &mut springs,
             );
         });
+        self.spring_rate = springs.rate;
+        if springs.speed != self.water_speed {
+            self.water_speed = springs.speed;
+            self.world.start_water_thread(self.water_speed);
+        }
         self.egui_state
             .handle_platform_output(&self.window, full_output.platform_output);
 
@@ -842,6 +865,10 @@ impl ActiveApp {
         }
         if actions.reset_camera {
             self.camera = self.default_camera;
+        }
+        if actions.stop_springs {
+            let n = self.world.stop_user_springs();
+            self.set_toast(format!("{n} springs stopped"));
         }
         if actions.undo {
             match self.world.apply_command(Command::Undo { mode: UndoMode::Live }) {
@@ -957,6 +984,7 @@ impl ApplicationHandler for AppRunner {
                                 | KeyCode::Digit5
                                 | KeyCode::Digit6
                                 | KeyCode::Digit7
+                                | KeyCode::Digit8
                         )
                     {
                         let idx = match code {
@@ -966,7 +994,8 @@ impl ApplicationHandler for AppRunner {
                             KeyCode::Digit4 => 3,
                             KeyCode::Digit5 => 4,
                             KeyCode::Digit6 => 5,
-                            _ => 6,
+                            KeyCode::Digit7 => 6,
+                            _ => 7,
                         };
                         app.active_tool = SandboxTool::ALL[idx];
                         app.set_toast(format!("Tool: {}", app.active_tool.label()));
@@ -1074,6 +1103,8 @@ fn sync_water(
             shore: &m.shore,
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+        let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
+        renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
     }
     // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)
     let basins = world.take_basin_draws(first);
@@ -1145,7 +1176,7 @@ fn sync_water(
             .collect();
         let water = &world.water;
         let level_at = |x: f64, z: f64| match &water.sea_map {
-            Some(m) if m.near(x, z) => Some(m.level),
+            Some(m) if water.sea_near(x, z) => Some(m.level),
             _ => water.surface_m_at(x, z),
         };
         falls = renderer.water.set_wakes(&ctx.queue, &bodies, &level_at, now);
@@ -1164,7 +1195,7 @@ fn sync_water(
         let level = |x: f64, z: f64, y: f64| {
             let mut l: Option<f64> = None;
             if let Some(m) = &water.sea_map {
-                if m.near(x, z) {
+                if water.sea_near(x, z) {
                     let s = m.level + world.sea_wave_at(x, z, world.time_s);
                     if s > y {
                         l = Some(s);

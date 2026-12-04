@@ -324,71 +324,74 @@ pub struct FlyingChunk {
     pub feet_local: Vec<DVec3>,
     pub cells: usize,
     pub slides: u32,
+    /// It flies through what is left of its parent (`through`: a wave's, an object's broken where it stands).
+    pub through: bool,
     pub bounced: bool,
     pub settled: bool,
 }
 
 impl FlyingChunk {
-    /// Precompute the 26 extremal hull points (`FEET_DIRS`) of `vol` for fast ground/wall probing.
+    /// The middle of a piece's box and the points of its matter farthest along [`FEET_DIRS`] (`takeOff`): what may touch first.
     pub fn compute_feet(vol: &SparseVolume) -> (DVec3, Vec<DVec3>) {
-        let mut best_dot = [f64::NEG_INFINITY; 26];
-        let mut best_pt = [DVec3::ZERO; 26];
-        let mut sum = DVec3::ZERO;
-        let mut count = 0usize;
-
-        let mut visit = |x: i32, y: i32, z: i32| {
-            let p = DVec3::new((x as f64 + 0.5) * 0.01, (y as f64 + 0.5) * 0.01, (z as f64 + 0.5) * 0.01);
-            sum += p;
-            count += 1;
-            for (k, d) in FEET_DIRS.iter().enumerate() {
-                let dot = p.x * d[0] + p.y * d[1] + p.z * d[2];
-                if dot > best_dot[k] {
-                    best_dot[k] = dot;
-                    best_pt[k] = p;
+        let d = vol.dims;
+        let centre = DVec3::new(f64::from(d.x) * 0.005, f64::from(d.y) * 0.005, f64::from(d.z) * 0.005);
+        // (the uniform bricks first: of two cells as far, the first read is kept)
+        let mut keys: Vec<BrickKey> = vol.uniform.iter().filter(|e| *e.1 != 0).map(|e| *e.0).collect();
+        keys.sort_unstable();
+        let uniform = keys.len();
+        keys.extend(vol.bricks.keys().copied());
+        keys[uniform..].sort_unstable();
+        let corner = |k: BrickKey| [k.bx() as i32 * 16, k.by() as i32 * 16, k.bz() as i32 * 16].map(f64::from);
+        let mut feet = vec![DVec3::ZERO; FEET_DIRS.len()];
+        let mut order: Vec<(f64, BrickKey)> = Vec::with_capacity(keys.len());
+        for (foot, dir) in feet.iter_mut().zip(&FEET_DIRS) {
+            // (each brick's farthest cell centre along it at most: read from the farthest while one may hold a cell farther than found)
+            order.clear();
+            order.extend(keys.iter().map(|&k| {
+                let b = corner(k);
+                let end = |a: usize| (b[a] + if dir[a] > 0.0 { 15.5 } else { 0.5 }) * dir[a];
+                (end(0) + end(1) + end(2), k)
+            }));
+            order.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let mut best = f64::NEG_INFINITY;
+            for &(bound, k) in &order {
+                if !(bound > best) {
+                    break;
                 }
-            }
-        };
-
-        for (&bk, &u) in &vol.uniform {
-            if u == 0 {
-                continue;
-            }
-            let bx = (bk.bx() as i32) * 16;
-            let by = (bk.by() as i32) * 16;
-            let bz = (bk.bz() as i32) * 16;
-            for dz in [0, 15] {
-                for dy in [0, 15] {
-                    for dx in [0, 15] {
-                        visit(bx + dx, by + dy, bz + dz);
+                let b = corner(k);
+                let Some(brick) = vol.bricks.get(&k) else {
+                    best = bound;
+                    let at = |a: usize| b[a] + if dir[a] > 0.0 { 15.5 } else if dir[a] < 0.0 { 0.5 } else { 8.0 };
+                    *foot = DVec3::new(at(0), at(1), at(2));
+                    continue;
+                };
+                let base = (b[0] + 0.5) * dir[0] + (b[1] + 0.5) * dir[1] + (b[2] + 0.5) * dir[2];
+                // (by sub-blocks of 4³, then their cells: the first of the farthest, in that order)
+                for sub in 0..64i32 {
+                    let s = [(sub & 3) * 4, ((sub >> 2) & 3) * 4, (sub >> 4) * 4];
+                    let far = |a: usize| f64::from(s[a] + if dir[a] > 0.0 { 3 } else { 0 }) * dir[a];
+                    if base + far(0) + far(1) + far(2) <= best {
+                        continue;
                     }
-                }
-            }
-        }
-        for (&bk, b) in &vol.bricks {
-            let bx = (bk.bx() as i32) * 16;
-            let by = (bk.by() as i32) * 16;
-            let bz = (bk.bz() as i32) * 16;
-            for lz in 0..16 {
-                for ly in 0..16 {
-                    for lx in 0..16 {
-                        if b.cells[lx + 16 * ly + 256 * lz] != 0 {
-                            visit(bx + lx as i32, by + ly as i32, bz + lz as i32);
+                    for z in s[2]..s[2] + 4 {
+                        for y in s[1]..s[1] + 4 {
+                            for x in s[0]..s[0] + 4 {
+                                if brick.cells[(x + 16 * y + 256 * z) as usize] == 0 {
+                                    continue;
+                                }
+                                let score = base + f64::from(x) * dir[0] + f64::from(y) * dir[1] + f64::from(z) * dir[2];
+                                if score > best {
+                                    best = score;
+                                    *foot = DVec3::new(b[0] + f64::from(x) + 0.5, b[1] + f64::from(y) + 0.5, b[2] + f64::from(z) + 0.5);
+                                }
+                            }
                         }
                     }
                 }
             }
+            *foot *= 0.01;
         }
-        let center = if count > 0 { sum / (count as f64) } else { DVec3::ZERO };
-        let mut feet = Vec::new();
-        for k in 0..26 {
-            if best_dot[k].is_finite() {
-                let pt = best_pt[k];
-                if !feet.iter().any(|&ex: &DVec3| (ex - pt).length_squared() < 1e-4) {
-                    feet.push(pt);
-                }
-            }
-        }
-        (center, feet)
+        (centre, feet)
     }
 }
 
@@ -410,7 +413,7 @@ fn step_single_chunk(
     let v0 = DVec3::new(ch.velocity.x, ch.velocity.y - 9.81 * dt, ch.velocity.z);
     let n = ((v0.length() * dt) / CHUNK_STEP).ceil().max(1.0) as usize;
     let h = dt / n as f64;
-    let skip_parent = tick.saturating_sub(ch.born_tick) < CHUNK_FREE_TICKS;
+    let skip_parent = ch.through || tick.saturating_sub(ch.born_tick) < CHUNK_FREE_TICKS;
     let c = ch.center_local;
 
     // The static matter around its whole way this step (its moves down, off a side and the looks under it within the margin).

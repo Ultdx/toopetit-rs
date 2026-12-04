@@ -6,7 +6,118 @@ use std::time::Instant;
 
 use tp_physics::{ShallowConfig, ShallowWater, WaterCommand, WaterThread};
 
-pub fn run(_args: &[String]) -> ExitCode {
+/// `tp-bench water --front[=seconds] [--radius=m] [--speed=n] [--least=m] [--manning=n] [--lay=m] [--thread]`: a river's front followed from its spring on a scene
+/// (`--scene=`, `test-river` by default), the world's own water stepped alone: how far down the bed it is (m along the river, water
+/// over 2 cm), what was poured and kept, the awake tiles and the step's time.
+fn front(args: &[String]) -> ExitCode {
+    let num = |k: &str, d: f64| crate::flag_value(args, k).and_then(|s| s.parse().ok()).unwrap_or(d);
+    let dir = std::path::Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scene = crate::flag_value(args, "scene").unwrap_or("test-river");
+    let loaded = match tp_scene::load_scene(scene, &tp_scene::FsAssetSource::new(dir)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("no scene '{scene}': {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let rivers: Vec<tp_scene::RiverParams> = loaded
+        .description
+        .terrain
+        .as_ref()
+        .and_then(|t| serde_json::to_value(&t.generator.params).ok())
+        .and_then(|p| serde_json::from_value(p.get("rivers")?.clone()).ok())
+        .unwrap_or_default();
+    let mut w = tp_world::VoxelWorld::from_loaded_scene(&loaded);
+    w.water.least_radius_m = num("least", 0.0);
+    w.water.config.manning = num("manning", w.water.config.manning);
+    let lay = num("lay", 0.0);
+    if lay > 0.0 {
+        let t = Instant::now();
+        let n = w.fill_rivers(&loaded, lay);
+        println!("  {n} rivers filled to {lay} m in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
+    }
+    // (what the bed was filled with: kept, never poured)
+    let laid = w.water.stats.amount_cells;
+    let speed = num("speed", 1.0) as usize;
+    let seconds = num("front", 90.0);
+    // (the water on its own thread: the world's side of each step timed, the thread waited for apart)
+    let thread = crate::has_flag(args, "thread");
+    if thread {
+        w.start_water_thread(speed);
+    }
+    let o = w.water.origin;
+    // (the first river's bed, a point every 25 cm)
+    let mut path: Vec<(f64, f64, f64)> = Vec::new();
+    let mut along = 0.0;
+    for p in rivers.first().map_or(&[][..], |r| &r.points[..]).windows(2) {
+        let (a, b) = ([o.x + p[0][0] * 0.01, o.z + p[0][1] * 0.01], [o.x + p[1][0] * 0.01, o.z + p[1][1] * 0.01]);
+        let l = tp_math::hypot2(b[0] - a[0], b[1] - a[1]);
+        for k in 0..(l / 0.25).ceil() as usize {
+            let t = k as f64 * 0.25 / l;
+            path.push((along + t * l, a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])));
+        }
+        along += l;
+    }
+    println!("=== The river's front: {scene}, {along:.0} m of bed, {speed} steps a tick, least depth for the drag {} m ===", w.water.least_radius_m);
+    let (mut spent, mut peak, mut draw, mut drawn, mut waited) = (0.0f64, 0.0f64, 0.0f64, 0usize, 0.0f64);
+    let every = (seconds / 10.0).max(1.0);
+    for s in 0..10 {
+        let mut part = 0.0;
+        let ticks = (every * 60.0) as usize;
+        for _ in 0..ticks {
+            w.tick += 1;
+            let t = Instant::now();
+            for _ in 0..if thread { 1 } else { speed } {
+                w.step_water(1.0 / 60.0);
+            }
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            part += ms;
+            peak = peak.max(ms);
+            if thread {
+                let t = Instant::now();
+                w.settle_water_thread();
+                waited += t.elapsed().as_secs_f64() * 1e3;
+            }
+            // (what the page draws again, as `tp-app` takes it at each frame)
+            let t = Instant::now();
+            w.note_water_draws();
+            drawn += w.take_water_draws(false, 384).len();
+            draw += t.elapsed().as_secs_f64() * 1e3;
+        }
+        spent += part;
+        let wet = path.iter().filter(|p| w.water.depth_m_at(p.1, p.2) > 0.02).fold(0.0f64, |m, p| m.max(p.0));
+        let c3 = w.water.config.cell.powi(3);
+        let st = w.water.stats;
+        println!(
+            "  {:>5.0} s: front {wet:6.1} m | poured {:7.2} m3, kept {:7.2}, soaked {:6.2}, sea {:6.2} | {:>4} tiles, {:>4} awake | {:.3} ms a tick",
+            (s + 1) as f64 * every,
+            st.poured_cells * c3,
+            st.amount_cells * c3,
+            st.soaked_cells * c3,
+            st.sea_cells * c3,
+            w.water.tiles.len(),
+            w.water_counts().0,
+            part / ticks as f64
+        );
+        // (what was poured is what is kept, soaked, gone to the sea, sent away or drained)
+        let gap = st.poured_cells - st.drained_cells - st.soaked_cells - st.sea_cells - st.away_cells - (st.amount_cells - laid);
+        if gap.abs() > 1e-6 * st.poured_cells.max(1.0) {
+            println!("  NOT CONSERVED: {gap:.6} cells of {:.0}", st.poured_cells);
+            return ExitCode::FAILURE;
+        }
+    }
+    let n = every * 600.0;
+    println!("  {spent:.0} ms in all, the longest tick {peak:.2} ms; drawn again: {:.1} tiles, {:.3} ms a tick", drawn as f64 / n, draw / n);
+    if thread {
+        println!("  its thread: {:.3} ms a tick", waited / n);
+    }
+    ExitCode::SUCCESS
+}
+
+pub fn run(args: &[String]) -> ExitCode {
+    if crate::has_flag(args, "front") || crate::flag_value(args, "front").is_some() {
+        return front(args);
+    }
     // 1. Exact volume conservation in a flat basin.
     let mut basin = ShallowWater::new(ShallowConfig::default());
     let mut flat = |_x: i32, _z: i32| 0.0;

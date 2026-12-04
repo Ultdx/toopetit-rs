@@ -143,7 +143,7 @@ blades, lightning, the wakes and hulls, outlines and painting)
   lattice solved (~~read from its design and calibrated~~ **Session 30**, `dump_regional_lattice.mjs`; its solve over ticks with the
   physics port's B8), ~~persistence by 64³ block~~ (**Session 30**, a memory store; a disk store with the port's saves), ~~player
   constructions~~ (**Session 30**), ~~the renderer's regional trees giving back what they sampled~~, ~~an edited node's design sampled on
-  the render thread~~ (`askDesigns`, **Session 30**); one focus point (the oracle: each of them).
+  the render thread~~ (`askDesigns`, **Session 30**); ~~one focus point~~ (each of them, **Session 30**).
 - **Model actors**: ~~`actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face)~~, ~~fades
   between clips~~, ~~the far actors posed one step in four~~, ~~a model actor's ragdoll and cuts~~, ~~tools and rays do not hit
   their parts~~: **the oracle's since Session 19** (`model_actors.rs`, `actor_parts.rs`, `actor_physics.rs`; goldens
@@ -173,7 +173,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
   at matching sim time the port matches). ~~Left: `WaterThread` does not yet run `lava`/`basins`/`pockets` off-thread (its
   `WaterFrameSnapshot` carries `frozen` as an array for when it does).~~ **Off-thread `WaterThread` (`spawn_mapped`, `WaterLink`) now
   runs water, Bingham lava with `frozen` rock boxes, basins and undercut pockets over lock-free `GroundMap` and `AirMap` since
-  Session 33** (`ground_map.rs`, `air_map.rs`, `water_thread.rs`; `VoxelWorld` stays synchronous by default for deterministic steps).
+  Session 33** (`ground_map.rs`, `air_map.rs`, `water_thread.rs`; `VoxelWorld` stays synchronous by default for deterministic steps). **`tp-app` runs it
+  since Session 36** (`play_water`), with the sea to the horizon and rivers standing in their beds.
 - **The world's weather**: ~~still a preset model~~ **`weather.ts` since Session 18**: its events by `weather/v1`, `tp-app`'s
   presets as the oracle's panel sends them (a storm douses a fire), the rain into the water once a second, a ground strike the
   oracle's explosion there; golden `dump_weather.mjs`, to the bit. ~~**Lying snow as matter** (`stepSnow`, `snowBricks`,
@@ -2315,6 +2316,36 @@ under the lock, other sessions at work (CPU 34–65 %): `crash`, `load` and `col
 → 1.070 / 1.040 ms, p99 3.58 / 3.22 → 3.44 / 3.32; `collapse` p50 1.57 / 1.56 → 1.39 / 1.31, p99 3.93 / 3.61 → 4.22 / 3.44, longest 9.1 / 8.0
 → 9.6 / 8.5. The tower keeps 6 661 cells against 6 686: 25 cells, not traced; what changed there is where its rubble's grains are laid.
 
+**B7, an object broken over the steps (`fractures.rs`, `fracture_plan.rs`, new; `world.rs`, `fracture.rs`, `islands.rs`):** a blast no
+longer breaks an object in its own call. What it reaches is queued with the oracle's plan (`blast_plan`: the matter's reach, core and piece
+sizes; `whole_plan` for a body hit hard), read whole on its own thread and taken at a step set by its size (2 steps, one more per 1 000
+bricks: the same on every machine), then written **with** its pieces in one step: 4 bodies at
+most for a blast (12 else), within the world's 16 fragments, those at rest frozen to make room (`settle_piece`, resting on what holds them);
+the pieces of 4 096 cells and more past them fly; the rest is lumps thrown over the steps as grains, the crumbs dust. An object is broken
+only within the blast's radius (the port took 1.45 times it). A lattice's wave goes through the same queue, and the object is solved again
+once it is written. A body breaks at its matter's own speed (`fracture.speed`; 4.5 m/s for any, and nothing came of it). `takeOff`'s feet.
+The scene's `fracturePieces`, `fractureBodies`, `fractureChunks`, `blastPieces`, `blastBodies`, `blastSplit`, `fragmentBudget` are read.
+**Goldens live:** the feet and the world's five plans: no fracture golden is ignored any more. `tests/fractures_world.rs`: a wall blasted,
+every cell of it counted afterwards (what stands, pieces, laid grains, dust).
+**A bug found (`detached_islands`):** a search that stopped at an anchor or at its 8 192 cells left its cells marked; a corner they enclosed
+was then taken for an island and dropped, from a whole block too (test `a_corner_enclosed_by_a_stopped_search_is_not_an_island`: two).
+Meeting another search's cells now means held; the search is also five times faster (86 → 16 ms on the same loaded machine).
+**Regional objects (the big city's buildings):** the same queue, their bricks generated before they are read, no bodies made of them, their
+islands left to `regional.rs`; the volume is never copied (its bricks are shared). Golden `world`: a blast on building 10 takes the oracle's
+4 409 196 cells; first read 85 steps after the blast, 9 now.
+**Departures:** a blast's fracture is read by count (the oracle: while its step has room, 6 ms at least). An object written while it is
+read is not read again (three times at most there): the bricks written are merged with what left. `shave_volume` only after a wave, as the
+oracle's `residue` (a blast shaved 1 400 cells of a wall, gone uncounted).
+**Left:** `releaseSoon` breaking a heavy object where it stands (`voxel-world.ts:6741`), `relaunch` of a settled piece, smashes and the
+flying pieces' own steps (fracture 9, B11), masonry units (the generator's, not reachable from an object), `shatter` (glass), the lattice's
+delay and its solve spread over the ticks (B8). `regional_generate` is visible to the crate (one word in `regional.rs`).
+**Verification of B7 (04/12):** the full suite on `dc73982`: 94 suites, 294 passed, 1 failed (the `world` golden, then planned with the wrong
+matter: fixed since), 5 ignored. Gates against `main` `f81dfe4`, A-B-A-B under the lock, the machine quiet: `crash`, `load`, `collapse`,
+`water` PASS on every run, `city-blast` ran. `collapse`'s blast call 29.0 / 29.3 → **3.9 / 3.5 ms**; `city-blast`'s 77 → **2.6 ms**.
+**Known point, the steps after a blast are slower** (`collapse`): p50 1.32 / 1.40 → 2.66 / 2.61 ms, the longest 8.0 / 7.9 → 16.2 / 15.7 ms, and
+22.6 ms on one run since the thread (the gate: 25). More of the tower breaks now (6 661 cells left → 74). The cause is not traced; first
+suspect, not checked: some 300 lumps of up to 4 096 cells laid as grains 1 000 cells a step.
+
 ---
 
 ### Session 31 (branch `claude/actors-1639f0`) — 02/12/2026 : The Model Actors' Leftovers — the Audit
@@ -2897,3 +2928,118 @@ water, lava (`frozen`), basins and pockets via shared `GroundMap` and `AirMap` (
   steady GPU 3.49 ms / 286.4 FPS), vase view (`--eye=1.63,1.59,0.98 --yaw=-0.25 --pitch=-0.5`: sim 4.0 s in 565 ms, steady GPU 3.30 ms /
   303.1 FPS), top-down vase view (`--eye=1.38,1.55,0.12 --yaw=0.0 --pitch=-1.35`: steady GPU 5.41 ms / 184.8 FPS). Visually inspected:
   translucent blue water cleanly fills the inside of the porcelain vase while the vase rests stably on the workbench.
+
+### Session 30, Suite 4 (branch `claude/big-city-a45ec1`) — 04/12/2026 : Blocks Left in the Air After Blasts (Yohan's Play Test, Item 6)
+
+**Reproduced first** (`blast_floating.rs`: 20 to 100 blasts of the game's tool on `test-river`, the bricks sent to the renderer against the
+physics columns): from 3 m, the same to the cell. From 8 to 12 m, **15 506 to 200 897 cells drawn but not there**, up to 2 951 of a brick's
+4 096, flat on brick and column borders.
+- **Cause:** a column that left lost its edits (since Session 32 edited columns leave; `TerrainField.stored` was not ported). It came again as
+  generated for the physics, the renderer still drawing what it had been sent; the next blast met air there, changed nothing and sent nothing.
+  **Ported:** `TerrainStream::stored`, `restore_edits`. **Now 0 cells of difference** in every sequence.
+- **Beyond the oracle:** a column whose crater goes under its usual base comes again as deep (`StoredColumn::base`). The oracle's does not: the
+  physics has a floor in the middle of a pit drawn whole.
+- **The three leads of the play test's list:** `note_written` lost nothing in these runs (a shared column's bricks are now noted all the same,
+  tested); "0 bodies, 0 chunks" is what any blast of plain ground says (its matter flies as particles); **`ISLAND_MOST` was real**: a slab
+  over 262 144 cells cut off all around stayed up. The search is now the oracle's `terrainIslands`, by bricks and parts of bricks, without a
+  limit (golden `dump_terrain_islands.mjs`, 24 cases, the same cells in the same order); a 600 000-cell slab falls (40 to 60 ms, once).
+- **What is left in the air** is thrown grains lying on bushes, trees and grass (checked one by one), but for a few far away.
+- **Regional objects** keep their bricks around every focus point (`regionalFocus(points)`).
+
+**Measured** (A-B-A-B under the bench lock, CPU 0 to 8 %; A the old search's file in the same tree), the search after each blast, ms:
+
+| | 20 blasts from 3 m: p50 / p90 / max | 100 blasts from 8 m |
+| --- | --- | --- |
+| A, old | 9.78 / 13.02 / 17.53, 9.21 / 12.48 / 14.22 | 7.74 / 14.38 / 32.72, 7.99 / 14.91 / 30.50 |
+| B, new | 10.02 / 15.10 / 18.89, 10.13 / 15.53 / 18.47 | 6.51 / 13.30 / 20.15, 6.53 / 12.43 / 19.45 |
+
+`load` full p99 2.70, 3.10 ms on `653c277` (`main` and the focus points), 2.93, 2.89 ms here; `stream` p50 0.62, 0.64 against 0.61, 0.72 ms:
+no difference beyond the runs' own.
+
+**Left:** the search is still in the step (10 ms a blast; the oracle's is on a worker). A strict undo of an edit in a column that left since is
+refused (since Session 32: before it, edited columns never left). The renderer's side of item 6 (a full atlas) is Session 34's.
+
+**Verification Gate** (`db19b16`, on `main` `f81dfe4`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, the wasm check **PASS**,
+`cargo test --workspace --release` without the tests that drive the GPU (`pbf_gpu_`) **295 passed, 0 failed, 7 ignored** (95 suites),
+`tp-bench load`, `collapse`, `crash`, `water`, `gen-parity`, `city-blast`, `column` **PASS**, `gpu --scenes=test-river` **PASS**; on `653c277`,
+`gpu --scenes=test-castle,big-city` **PASS** (the gate owed on `0f62660`).
+
+---
+
+### Session 36 (branch `claude/water-0cbc14`) — 04/12/2026 : The Water of Yohan's Play Test (Items 8, 9 and 10)
+
+**Asked:** items 10 (a Spring tool in `tp-app`), 8 parts 2 and 3 (the sea to the horizon, distant rivers visible) and 9 (water that
+spreads briskly without costing frames) of the play test on `main` f81dfe4, a merge request each.
+
+**1. The Spring tool (key 8; `tp-world/src/springs.rs`):** a spring where the camera looks, at the panel's L/s (200 by default), running
+until "Stop springs" (the scene's own springs never stopped). Its flow rises through a disc of 25 cm: in one column of water 8 cm wide,
+400 L/s stood up as a spike of 35 cm. Refused with its reason where nothing would be seen: no terrain (the water runs on it), a floor
+or a roof of an object. **A dry scene has water from its first water command on**, as in the oracle (`hasWater`: its layer made): the
+port kept `has_water` as at the load, so nothing floated in water poured there, and its fires did not know of it. Test `spring_tool.rs`
+(`dunes`: 60 L/s for 10 s is 0.600 m³ poured, kept and soaked to 1e-6; a block of wood floats in the pit a spring filled, 1.2 m over its
+floor; stopped; `lab`, without a terrain: refused).
+
+**2. The sea to the horizon, far rivers (`sea.wgsl:seaFar`, `water.wgsl`, `tp-world/src/standing_rivers.rs`).** Reproduced before touching
+anything: from 300 m over `test-landscape`'s sea, a hard line 819 m away (the oracle's eight rings: its own sea ends there too); from 100 m
+over `test-river`, a river grey as its gravel; `test-landscape`'s three rivers, kilometres of dry beds (its `water` gives them none).
+- The sea: past its rings, the four flat sides of a square ring from 740 m to past the fog's end (4 more instances; only where the fog
+  ends past 800 m). The depth buffer (near 5 cm, `Depth32Float`) has steps of 1.2e-6 d² m, 30 m at 5 km: those sides are drawn over it and
+  cut by the image's own distances (a half float: 4 m at 5 km), which terrain-lod's far terrain needs too (its branch merged with this one: both drawn right).
+- Far rivers: past 40 to 160 m, a river's water keeps 60 cm over its bed whatever the terrain's coarse bricks say (they came up through
+  40 cm of it), the sky in it (the shore's fade took it away), and stands a little nearer in depth than those bricks.
+- Standing rivers: a scene with a sea, rivers in its relief and no water given to them (no spring, lake, filled river or lava) has a
+  surface 50 cm over their beds, drawn by segment as the relief digs them (`river_place`) and felt by bodies (`water_level_at`); never
+  stepped. `test-landscape` only: 64 segments, 61 with their water in their bed, 3 over a hollow (not drawn there). Asked for by `tp-app` and
+  the GPU bench (`stand_rivers`); the goldens' world without.
+- The sea past its map (512 m around its point) is felt as it is drawn by the played water (`ShallowWater::sea_past`): at the `coast` view,
+  2.6 km from the point, nothing floated in it. The oracle's, no sea there, kept for the goldens.
+- `--off=far_water` in `tp-bench gpu`: the look before. Tests `far_sea.rs` (red 113 at 1.5 km and 151 at 3 km from 300 m up, where the fog's 214 showed), `standing_rivers.rs`.
+
+`docs/reports/2026-12-04-far-water.jpg` (before, after; drawn with terrain-lod's 10 km view merged: without this sea it shows the seabed
+bare past 819 m). `test-sea` is unchanged (its fog ends at 800 m).
+
+**3. Brisk water, off the frame (`tp-world/src/water_off.rs`, `water_thread.rs`, `shallow.rs`).** Measured first, and the suspected cause was
+not it: `test-river`'s front is 54 m down its 102 m of bed after 60 s, and the drag of its thin front floored at 5 cm leaves it there to the
+metre (the floor matters on gentle ground: 10 to 15 % further on a slope of 3 %). What holds it is the bed's friction (Manning 0.15, the
+oracle's) and the spring's flow. What each friction does (front after 60 s; how much the depth moves over 10 s once it runs):
+
+| Manning | 0.15 | 0.10 | 0.07 | 0.05 | 0.035 |
+| --- | --- | --- | --- | --- | --- |
+| front (m) | 54 | 62 | 72 | 79 | 88 |
+| surges, mean (cm) | 0.0 | 0.1 | 0.1 | 23 | 33 |
+
+Under 0.07 the river breaks into the surges the oracle's 0.15 is there against; at 0.08 it runs smooth, but a cubic metre thrown in goes down
+it as surges for 45 s; **at 0.11 they fade in a few**. So the played water (`VoxelWorld::play_water`: `tp-app`, `tp-bench gpu --water-play=n`)
+is friction 0.11 (a scene's own `manning` kept), the 5 cm floor, **two steps a world step** (the panel's Water Speed, 1 to 4), and a river
+its scene's spring feeds filled at the load to 20 cm (`fill_rivers`, the oracle's own `layRiver`: 14 ms), then run 20 s ahead on its thread
+in 1.7 s of play: filled all at once, it speeds up into surges that take that long to fade. Each is an option of the port's: the world's own
+step is the oracle's, every golden to the bit (`flow`, `basins`, `pockets`, `shallow_dig`, `water_rest`, `water_world`, `water_thread`).
+
+**Its own thread:** the water's layers handed over whole after the load (`WaterLink::adopt`), the world keeping a copy to read and draw
+from (`ShallowWater::mirror`), which is what the app's many readers of `world.water` needed. The step was not the cost, the drawing was: 62 tiles
+packed again at every step. The thread packs them, and sends a tile only when a column of it moved by 3 mm since (the oracle's rule of its
+session 42, missing here): a river running smooth sends nothing. A thread behind by three steps slows the water, never the frame.
+Session 33's link had never run a world: its copy forgot a basin's tiles at its first change of level; a lake's outlet, searched on the
+thread before the ground between the lakes had come, met walls (the fed lake of `test-lakes` 3 cm too high after 20 s: found at the hand-over
+now); an arrived column was looked at once for caves, before its air had come, and no cave flooded (looked at again until it has what it
+asked for). `water_off.rs`, against the world's own step: volume conserved at 1 and 3 steps a step, a pit dug beside the river fills, lakes
+within 2 mm, `test-sea`'s cave the oracle's 1,721 cells and levels, `test-lava`'s lava 10.54 m³ against 10.57; `spring_tool.rs` on it too.
+
+Quiet machine, A-B-A-B (CPU 4 to 8 %, GPU 6 to 8 %, 35 °C; A: the oracle's water in the step, B: played, its thread; `test-river`, its bed dry at first):
+
+| | A | B | A | B |
+| --- | --- | --- | --- | --- |
+| `tp-bench water --front=60`: the water's share of a world step (ms) | 0.28 + 0.92 drawn | **0.014 + 0.001** | 0.28 + 0.90 | **0.014 + 0.001** |
+| the front after 30 s / 60 s (m; the mouth: 102) | 30.7 / 53.8 | **60.0 / 101.7** | 30.7 / 53.8 | **60.0 / 101.7** |
+| `gpu test-river`: the world's share of a frame (ms) | 2.19 | **0.060** | 2.19 | **0.059** |
+| ... the whole frame, wall (ms) | 7.30 | **5.32** | 7.25 | **5.20** |
+| `gpu test-river`: the water's pass (ms GPU) | 0.088 | 0.171 | 0.088 | 0.171 |
+| `gpu test-sea`, flown along its beach (water at rest): the world's share of a frame (ms) | 0.199 | 0.211 | 0.209 | 0.201 |
+| `gpu test-landscape`, 300 m over the sea: the water's pass, far sea off / on | 0.161 | 0.250 | 0.161 | 0.257 |
+
+(Its thread takes 1.25 ms a world step, a tenth of a core.) `load` A-B-A-B
+against `main`: the same (full load p99 2.74 / 2.91 / 2.56 / 2.64 ms), PASS. `water` PASS. In `tp-app` (`--shot`): `test-river` runs full over
+both its falls from the start; `dunes` and `test-landscape` load and draw. The tools were not clicked in its window.
+
+**Left:** the standing rivers are not stepped (digging their bank does not drain them); a spring's water runs on the terrain, never on an
+object's floor (the oracle's columns); the played sea past its map has no shore distance, so its waves do not turn toward the coast there.
