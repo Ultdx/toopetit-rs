@@ -41,7 +41,7 @@ pub fn run(args: &[String]) -> ExitCode {
 
 /// One setting of the physics changed alone, to see what keeps a limp actor moving: `--no-self` (none of an actor's parts touches another),
 /// `--iterations=n`, `--pgs=n`, `--stabilization=n`, `--no-recycle`, `--no-cluster`, `--warm-joints`, `--bias-friction`, `--prediction=m`,
-/// `--hold` (a resting point kept on its surface, `VoxelContacts::hold_resting`), `--allowed=m`; `--extra=n` (the limp parts' bodies alone solved n times more, [`extra`]).
+/// `--no-keep` (the contacts' proxies written again at each step, `VoxelContacts::keep_proxies`), `--allowed=m`; `--extra=n` (the limp parts' bodies alone solved n times more, [`extra`]).
 fn settings(args: &[String], w: &mut VoxelWorld) {
     let num = |name: &str| flag_value(args, name).and_then(|v| v.parse::<f64>().ok());
     let p = &mut w.physics.params;
@@ -60,7 +60,7 @@ fn settings(args: &[String], w: &mut VoxelWorld) {
     if let Some(x) = num("allowed") {
         p.normalized_allowed_linear_error = x as f32;
     }
-    w.physics.contacts.hold_resting |= crate::has_flag(args, "hold");
+    w.physics.contacts.keep_proxies &= !crate::has_flag(args, "no-keep");
     let p = &mut w.physics.params;
     p.contact_recycling &= !crate::has_flag(args, "no-recycle");
     p.contact_clustering &= !crate::has_flag(args, "no-cluster");
@@ -266,8 +266,8 @@ fn plate(args: &[String]) -> ExitCode {
             for &o in list {
                 let Some((s, false, p)) = part_state(&w, o) else { continue };
                 let x = &w.objects[o];
-                let a = x.body.and_then(|h| w.physics.bodies.get(h)).map_or(0.0, |b| b.angvel().length() as f64);
-                println!("    awake {} {}: {s:.3} m/s, {a:.2} rad/s, y {:.3}", ids[k], x.name, p.y);
+                let (a, still) = x.body.and_then(|h| w.physics.bodies.get(h)).map_or((0.0, 0.0), |b| (b.angvel().length() as f64, b.activation().time_since_can_sleep));
+                println!("    awake {} {}: {s:.3} m/s, {a:.2} rad/s, y {:.3}, {still:.2} s at rest for Rapier (0.5 to sleep)", ids[k], x.name, p.y);
             }
         }
     }

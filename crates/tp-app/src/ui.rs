@@ -16,10 +16,11 @@ pub enum SandboxTool {
     Water,
     SpawnActor,
     Spring,
+    Slice,
 }
 
 impl SandboxTool {
-    pub const ALL: [SandboxTool; 8] = [
+    pub const ALL: [SandboxTool; 9] = [
         SandboxTool::Inspect,
         SandboxTool::Dig,
         SandboxTool::Explode,
@@ -28,6 +29,7 @@ impl SandboxTool {
         SandboxTool::Water,
         SandboxTool::SpawnActor,
         SandboxTool::Spring,
+        SandboxTool::Slice,
     ];
 
     pub fn label(self) -> &'static str {
@@ -40,15 +42,17 @@ impl SandboxTool {
             SandboxTool::Water => "Water (6)",
             SandboxTool::SpawnActor => "Actor (7)",
             SandboxTool::Spring => "Spring (8)",
+            SandboxTool::Slice => "Slice (9, T turns)",
         }
     }
 }
 
-/// The Spring tool's settings: what a spring gives (L/s), and how many run.
+/// The water's settings: what a spring of the Spring tool gives (L/s), how many run, the water's steps a world step.
 #[derive(Debug, Clone, Copy)]
 pub struct SpringPanel {
     pub rate: f64,
     pub count: usize,
+    pub speed: usize,
 }
 
 /// Actions requested from the F3 overlay back to the main application loop.
@@ -61,6 +65,15 @@ pub struct UiActions {
     pub redo: bool,
     pub weather_preset: Option<WeatherPreset>,
     pub stop_springs: bool,
+}
+
+/// The Slice tool's cut over the image: a line through the middle of the screen, `angle` radians from upright.
+pub fn draw_slice_line(ctx: &egui::Context, angle: f64) {
+    let c = ctx.content_rect().center();
+    let half = egui::vec2(angle.sin() as f32, angle.cos() as f32) * 70.0;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("tp-slice")));
+    painter.line_segment([c - half, c + half], egui::Stroke::new(3.0, egui::Color32::from_black_alpha(150)));
+    painter.line_segment([c - half, c + half], egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 196, 64)));
 }
 
 /// Draw the compact F3 telemetry HUD, visual feature controls, and live physics simulation panel.
@@ -200,6 +213,7 @@ pub fn draw_overlay(
                             .text("Time Scale")
                             .suffix("x"),
                     );
+                    ui.add(egui::Slider::new(&mut springs.speed, 1..=4).text("Water Speed").suffix("x"));
                     ui.horizontal_wrapped(|ui| {
                         ui.label("LMB:");
                         for tool in SandboxTool::ALL {

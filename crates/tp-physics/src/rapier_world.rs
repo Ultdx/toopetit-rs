@@ -431,6 +431,23 @@ impl PhysicsEngine {
         handles
     }
 
+    /// The boxes of `object` on a body made again from `shapes`, its mass with them: its motion kept (its velocity is its centre of mass's,
+    /// which moved), its joints and what holds it too.
+    pub fn replace_voxel_shapes(&mut self, body: RigidBodyHandle, object: ObjectId, shapes: &[Shape], felled: bool) {
+        let Some(rb) = self.bodies.get(body) else { return };
+        let (was, v, w) = (rb.center_of_mass(), rb.linvel(), rb.angvel());
+        let old: Vec<ColliderHandle> = rb.colliders().iter().copied().filter(|c| self.collider_objects.get(c) == Some(&object)).collect();
+        for c in old {
+            self.collider_objects.remove(&c);
+            self.colliders.remove(c, &mut self.islands, &mut self.bodies, &mut self.soft_bodies, true);
+        }
+        self.attach_voxel_shapes(body, object, shapes, DVec3::ZERO, DQuat::IDENTITY, felled, true);
+        if let Some(rb) = self.bodies.get_mut(body) {
+            rb.recompute_mass_properties_from_colliders(&self.colliders);
+            rb.set_linvel(v + w.cross(rb.center_of_mass() - was), true);
+        }
+    }
+
     /// Remove a rigid body and all its attached colliders/joints cleanly.
     pub fn remove_body(&mut self, handle: RigidBodyHandle) {
         if let Some(rb) = self.bodies.get(handle) {

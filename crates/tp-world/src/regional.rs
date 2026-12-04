@@ -164,7 +164,7 @@ impl VoxelWorld {
     /// Bricks `keys` of regional object `oid` generated (those not known yet), never an edit. The static matter's hold on the
     /// object's volume is let go first: the volume is written in place, never copied whole. The caller has the static matter read
     /// again before anything reads it (`refresh_statics`: the step's own after `step_regional`, else at its end).
-    fn regional_generate(&mut self, oid: ObjectId, keys: &[BrickKey]) {
+    pub(crate) fn regional_generate(&mut self, oid: ObjectId, keys: &[BrickKey]) {
         if keys.is_empty() {
             return;
         }
