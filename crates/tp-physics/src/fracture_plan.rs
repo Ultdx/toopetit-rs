@@ -26,11 +26,13 @@ pub struct FractureSettings {
     pub chunks: usize,
     /// The pieces each of a blast's seeds within half its reach is split in.
     pub blast_split: usize,
+    /// The blasts' fractures waiting in one regional object at most (two in any other).
+    pub regional: usize,
 }
 
 impl Default for FractureSettings {
     fn default() -> Self {
-        Self { pieces: 48, blast_pieces: 16, bodies: 12, blast_bodies: 4, budget: 16, chunks: 36, blast_split: 3 }
+        Self { pieces: 48, blast_pieces: 16, bodies: 12, blast_bodies: 4, budget: 16, chunks: 36, blast_split: 3, regional: 4 }
     }
 }
 

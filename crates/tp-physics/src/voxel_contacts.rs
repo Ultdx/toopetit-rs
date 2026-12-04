@@ -305,6 +305,9 @@ pub struct VoxelContacts {
     pub last: FxHashMap<RigidBodyHandle, LastBodyContacts>,
     pub breaks: Vec<BrittleBreakEvent>,
     pub stats: VoxelContactStats,
+    /// A point in contact at the last step, now just over its surface and moving away from it, looked for along its outward side too, not
+    /// only along its motion (off: the oracle's, whose resting bodies sink a millimetre and never leave their surface).
+    pub hold_resting: bool,
 }
 
 impl Default for VoxelContacts {
@@ -328,6 +331,7 @@ impl VoxelContacts {
             last: FxHashMap::default(),
             breaks: Vec::new(),
             stats: VoxelContactStats::default(),
+            hold_resting: false,
         }
     }
 
@@ -379,6 +383,7 @@ impl VoxelContacts {
         let born_map = &self.born;
         let kept_map = &self.kept;
         let pools_map = &self.pools;
+        let hold_resting = self.hold_resting;
 
         let eval = |task: &ContactBodyTask| -> Option<ContactBodyResult> {
             let shape = points_cache.get(&task.body)?;
@@ -395,6 +400,7 @@ impl VoxelContacts {
                 born_map.get(&task.body),
                 kept_map.get(&task.body),
                 pools_map.contains_key(&task.body),
+                hold_resting,
             ))
         };
 
@@ -582,6 +588,7 @@ fn eval_body_contacts(
     born_set: Option<&FxHashSet<ObjectId>>,
     kept: Option<&KeptPose>,
     has_pool: bool,
+    hold_resting: bool,
 ) -> ContactBodyResult {
     let mut cur = statics.cursor();
     let n = shape.local.len();
@@ -793,13 +800,14 @@ fn eval_body_contacts(
                             }
                             let ray_len = (if moving { along_cap } else { 0.0 })
                                 + if kept_pt { 2.0 * MARGIN } else { MARGIN };
-                            let Some(hit) = cur.ray(wp, dir, ray_len, true) else {
+                            let mut found = cur.ray(wp, dir, ray_len, true).map(|h| (-h.normal.dot(dir), h)).filter(|(cos, _)| *cos > 0.05);
+                            // (a point that was in contact, drifting off its surface: along its outward side, toward what held it)
+                            if found.is_none() && kept_pt && hold_resting {
+                                found = cur.ray(wp, out_w, 2.0 * MARGIN, true).map(|h| (-h.normal.dot(out_w), h)).filter(|(cos, _)| *cos > 0.05);
+                            }
+                            let Some((cos, hit)) = found else {
                                 continue;
                             };
-                            let cos = -hit.normal.dot(dir);
-                            if cos <= 0.05 {
-                                continue;
-                            }
                             (-hit.t * cos, hit.normal, hit.object, hit.is_column, hit.matter)
                         };
 

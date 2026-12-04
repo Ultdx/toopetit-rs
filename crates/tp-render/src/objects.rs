@@ -13,11 +13,12 @@ use tp_math::{DQuat, DVec3, IVec3};
 use tp_scene::BuiltObject;
 use tp_voxel::{
     BRICK_CELLS, BrickKey, BrickTree, NORMAL_BYTES, NodeCellsRef, NodeContent, Palette,
-    SparseVolume, VoxelGenerator, brick_normals, reduce_children, thin_at,
+    SparseVolume, VoxelGenerator, brick_normals, decode_brick_rle, encode_brick_vec, reduce_children, thin_at,
 };
 
 use crate::regional_trees::{
-    ASKED, RegionalEntry, SamplerPool, content_of, octant_holds, reduce, sample, with_design, with_octants,
+    ASKED, EVICT_KNOWN, RegionalEntry, SamplerPool, content_of, octant_holds, reduce, sample, uniform_of_cells, with_design,
+    with_octants,
 };
 
 pub const MAX_OBJECTS: usize = 2048;
@@ -137,7 +138,8 @@ impl ObjectTreeEntry {
         let mut volume = SparseVolume::new(IVec3::from_array(dims));
         let mut levels: Vec<ObjectLevel> = (0..r_level).map(|_| ObjectLevel::new()).collect();
         regional.known[r_level as usize].insert(BrickKey::new(0, 0, 0));
-        let (content, mixed) = content_of(root)?;
+        // (nothing in its design, a player's construction: an empty root, its matter drawn from its edited bricks as they come)
+        let (content, mixed) = content_of(root).unwrap_or((NodeContent::Empty, false));
         place_content(&mut volume, &mut levels, r_level, BrickKey::new(0, 0, 0), content, mixed);
         let smooth_mode = match smooth {
             Some(false) => -1,
@@ -480,6 +482,21 @@ impl ObjectTreeEntry {
     }
 
     fn assign_node(&mut self, store: &mut BrickTree, id: usize, k: u8, key: BrickKey, palette: &Palette) {
+        // (a regional brick given back while its node is still drawn (kept by the selection past the bricks' reach, a neighbour of an
+        // edit drawn again): sampled again, or brought back edited, before it is read; never drawn as air)
+        if k == 0 && self.regional.is_some() {
+            self.regional_content(0, key);
+        }
+        // (a regional brick given back edited, and those around it its normals read: brought back first)
+        if k == 0 && self.regional.as_deref().is_some_and(|r| !r.stored.is_empty()) {
+            let [x, y, z] = key.coords();
+            for n in 0..27u32 {
+                let (nx, ny, nz) = ((x + n % 3).wrapping_sub(1), (y + (n / 3) % 3).wrapping_sub(1), (z + n / 9).wrapping_sub(1));
+                if nx < 1024 && ny < 1024 && nz < 1024 {
+                    self.regional_restore(BrickKey::new(nx, ny, nz));
+                }
+            }
+        }
         let kind = self.content_kind(k, key).unwrap_or(0);
         store.kind[id] = kind;
         if kind >= 0 {
@@ -526,6 +543,7 @@ impl ObjectTreeEntry {
             }
         }
         self.last_eye = Some(eye_local);
+        self.regional_evict(eye_local, detail, reach_voxels);
 
         let merge = 0.6;
         let mut stack: Vec<(usize, u8, u32, u32, u32)> = vec![(self.root, self.r_level, 0, 0, 0)];
@@ -702,13 +720,19 @@ impl ObjectTreeEntry {
         let mut list: Vec<(u8, BrickKey)> = Vec::new();
         let mut waiting = false;
         let mut computed: Vec<BrickKey> = Vec::new();
+        r.remote = pool.is_some();
         for &[ox, oy, oz] in OCT.iter() {
             let ck = BrickKey::new(2 * bx + ox, 2 * by + oy, 2 * bz + oz);
             if r.known[(k - 1) as usize].contains(&ck) {
                 continue;
             }
             if r.edited[(k - 1) as usize].contains(&ck) {
-                computed.push(ck);
+                // (its design asked first: the node waits for it as for a child)
+                if k > 1 && !r.design_ready(k - 1, ck) {
+                    waiting = true;
+                } else {
+                    computed.push(ck);
+                }
             } else if r.asked.contains(&(k - 1, ck)) {
                 waiting = true;
             } else {
@@ -737,6 +761,9 @@ impl ObjectTreeEntry {
                 }
             }
         }
+        if let Some(pool) = pool {
+            r.ask_designs(dims, pool);
+        }
         // (waiting: a pass again when replies come, `receive`)
         if waiting {
             return false;
@@ -756,6 +783,11 @@ impl ObjectTreeEntry {
         r.short = true;
         for (k, key, node) in nodes {
             r.asked.remove(&(k, key));
+            // (the design of an edited node, `askDesigns`: kept for it, its edits made at the next frame)
+            if r.design_asked.remove(&(k, key)) {
+                r.design[k as usize].entry(key).or_insert_with(|| content_of(node).map_or(NodeContent::Empty, |(c, _)| c));
+                continue;
+            }
             if r.has(k, key) {
                 continue;
             }
@@ -769,6 +801,9 @@ impl ObjectTreeEntry {
 
     /// Node `(k, key)` of a regional object here (`content`): sampled on this thread when not known, an edited one computed.
     fn regional_content(&mut self, k: u8, key: BrickKey) -> Option<NodeContent> {
+        if k == 0 {
+            self.regional_restore(key);
+        }
         let dims = IVec3::from_array(self.dims);
         let r = self.regional.as_deref_mut().unwrap();
         if !r.has(k, key) {
@@ -781,6 +816,47 @@ impl ObjectTreeEntry {
             self.compute_regional(k, key);
         }
         self.content_here(k, key)
+    }
+
+    /// A regional tree's level-0 bricks given back (`ObjectTrees.update`, `RegionalVolume.evict`): when it knows more than
+    /// [`EVICT_KNOWN`], those beyond [`evict_reach`] of the eye (`eye`, in its voxels) dropped, sampled again when wanted, the edited
+    /// ones kept compressed; the tree's nodes keep their own cells.
+    fn regional_evict(&mut self, eye: [f64; 3], detail: f64, reach_voxels: f64) {
+        let Some(r) = self.regional.as_deref_mut() else { return };
+        if detail <= 0.0 || r.known[0].len() <= EVICT_KNOWN {
+            return;
+        }
+        let reach = evict_reach(detail, reach_voxels);
+        let far: Vec<BrickKey> = r.known[0]
+            .iter()
+            .copied()
+            .filter(|k| {
+                let lo = [k.bx() as f64 * 16.0, k.by() as f64 * 16.0, k.bz() as f64 * 16.0];
+                box_distance(eye, lo, [lo[0] + 16.0, lo[1] + 16.0, lo[2] + 16.0]) >= reach
+            })
+            .collect();
+        for key in far {
+            if r.edited[0].contains(&key) {
+                r.stored.insert(key, encode_brick_vec(&self.volume.brick_data(key)));
+            }
+            let c = self.volume.counts.remove(&key).unwrap_or(0) as u64;
+            self.volume.solid_count = self.volume.solid_count.saturating_sub(c);
+            self.volume.bricks.remove(&key);
+            self.volume.uniform.remove(&key);
+            r.known[0].remove(&key);
+            self.level0_normals.remove(&key);
+            r.evicted += 1;
+        }
+    }
+
+    /// Level-0 brick `key` of a regional tree, given back edited, brought back from its runs (`RegionalVolume.ensure`).
+    fn regional_restore(&mut self, key: BrickKey) {
+        let Some(r) = self.regional.as_deref_mut() else { return };
+        let Some(rle) = r.stored.remove(&key) else { return };
+        let mut cells = Box::new([0u8; BRICK_CELLS]);
+        decode_brick_rle(&rle, &mut cells);
+        r.known[0].insert(key);
+        place_content(&mut self.volume, &mut self.levels, 0, key, uniform_of_cells(cells), false);
     }
 
     /// Level-0 bricks `keys` of a regional object edited (or holding deltas): their ancestors reduced from their children, never sampled
@@ -813,6 +889,10 @@ impl ObjectTreeEntry {
     /// children still hold matter (`withDesign`), its children neither known nor edited taken from its design (their octants kept).
     /// Returns whether its content or exactness changed.
     fn compute_regional(&mut self, k: u8, key: BrickKey) -> bool {
+        // (its design not here yet: as it was, until it comes)
+        if !self.regional.as_deref_mut().unwrap().design_ready(k, key) {
+            return false;
+        }
         let dims = IVec3::from_array(self.dims);
         let pre = self.regional.as_deref().unwrap().design[k as usize].get(&key).cloned();
         let [px, py, pz] = key.coords();
@@ -821,7 +901,12 @@ impl ObjectTreeEntry {
         for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
             let ck = BrickKey::new(2 * px + ox, 2 * py + oy, 2 * pz + oz);
             if let Some(pre) = &pre {
-                if !self.regional.as_deref().unwrap().has(k - 1, ck) {
+                // (nor one edited whose own design is still asked for: its octant as this node's design shows it until then; the oracle
+                // reads it as nothing, the octant gone meanwhile)
+                let r = self.regional.as_deref_mut().unwrap();
+                let here = r.known[(k - 1) as usize].contains(&ck)
+                    || (r.edited[(k - 1) as usize].contains(&ck) && (k == 1 || r.design_ready(k - 1, ck)));
+                if !here {
                     kept |= 1 << o;
                     exact = false;
                     if octant_holds(pre, o) {
@@ -1018,7 +1103,13 @@ impl ObjectTreeEntry {
     /// The world's edited bricks of a regional object (`bricks`: level 0, as they are) drawn (`ObjectTrees.edit`): their ancestors
     /// computed again level by level (stopping where nothing changes), the normals around them forgotten, the nodes showing them
     /// assigned again.
-    pub fn edit_regional(&mut self, bricks: Vec<(BrickKey, NodeContent)>, store: &mut BrickTree, palette: &Palette) {
+    pub fn edit_regional(
+        &mut self,
+        bricks: Vec<(BrickKey, NodeContent)>,
+        store: &mut BrickTree,
+        palette: &Palette,
+        pool: Option<&SamplerPool>,
+    ) {
         if self.regional.is_none() || bricks.is_empty() {
             return;
         }
@@ -1031,10 +1122,48 @@ impl ObjectTreeEntry {
             let r = self.regional.as_deref_mut().unwrap();
             r.known[0].insert(key);
             r.edited[0].insert(key);
+            r.stored.remove(&key);
             place_content(&mut self.volume, &mut self.levels, 0, key, c, false);
         }
         self.mark_edited(&keys);
-        let mut changed: FxHashSet<BrickKey> = keys.into_iter().collect();
+        self.regional.as_deref_mut().unwrap().redo.extend(keys);
+        self.redo_regional(store, palette, pool);
+    }
+
+    /// The edited bricks waiting drawn (`ObjectTrees.edit`): each as soon as the designs of the edited nodes on its path are here, the
+    /// others asked of the samplers, the tree showing what it showed until they come (`redo`); all of them at once without samplers.
+    fn redo_regional(&mut self, store: &mut BrickTree, palette: &Palette, pool: Option<&SamplerPool>) {
+        let (dims, levels) = (IVec3::from_array(self.dims), self.r_level);
+        let r = self.regional.as_deref_mut().unwrap();
+        r.remote = pool.is_some();
+        // (a node's answer once a call: its bricks share it)
+        let mut seen: FxHashMap<(u8, BrickKey), bool> = FxHashMap::default();
+        let mut changed: FxHashSet<BrickKey> = FxHashSet::default();
+        for key in std::mem::take(&mut r.redo) {
+            let [mut x, mut y, mut z] = key.coords();
+            let mut ready = true;
+            for k in 1..=levels {
+                (x, y, z) = (x >> 1, y >> 1, z >> 1);
+                let p = BrickKey::new(x, y, z);
+                let here = match seen.get(&(k, p)) {
+                    Some(&h) => h,
+                    None => {
+                        let h = !r.edited[k as usize].contains(&p) || r.design_ready(k, p);
+                        seen.insert((k, p), h);
+                        h
+                    }
+                };
+                ready &= here;
+            }
+            if ready {
+                changed.insert(key);
+            } else {
+                r.redo.insert(key);
+            }
+        }
+        if let Some(pool) = pool {
+            r.ask_designs(dims, pool);
+        }
         for k in 0..=self.r_level {
             if changed.is_empty() {
                 break;
@@ -1162,6 +1291,16 @@ fn detect_emissive_light(
 }
 
 #[inline]
+/// How far from the eye (voxels) a regional tree keeps its level-0 bricks: where its selection may want a level-1 node's children
+/// (`2 / detail` from the node, less the renderer's detail reach `reach_voxels`), and two bricks more (a node's farthest child is 16√3
+/// past it). The oracle's is `2 / detail + 16` (`ObjectTrees.update`, "twice the reach of level 0"), without its selection's detail
+/// reach (3 m) nor that child. With it here, past 4 096 bricks known, the bricks a pass gave back there were asked again by the next
+/// and given back again before they were drawn (a selection waiting on its samplers for ever); the oracle's own selection would seem to
+/// do the same (not checked in it).
+pub(crate) fn evict_reach(detail: f64, reach_voxels: f64) -> f64 {
+    2.0 / detail + reach_voxels.max(0.0) + 32.0
+}
+
 fn box_distance(p: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> f64 {
     let dx = (lo[0] - p[0]).max(0.0).max(p[0] - hi[0]);
     let dy = (lo[1] - p[1]).max(0.0).max(p[1] - hi[1]);
@@ -1293,10 +1432,39 @@ impl SceneObjectsGpu {
         for mut entry in made.into_iter().flatten() {
             entry.install(store, palette);
             if let Some(bricks) = entry.regional.as_deref_mut().map(|r| std::mem::take(&mut r.overrides)) {
-                entry.edit_regional(bricks, store, palette);
+                entry.edit_regional(bricks, store, palette, None);
             }
             self.entries.push(entry);
         }
+    }
+
+    /// A regional object made at run time (a player's construction, `create-structure/v1`): its tree's root sampled from `generator`,
+    /// nothing else, its matter drawn from its edited bricks as they come ([`Self::edit_regional`]). False when `id` is drawn already
+    /// or there is no room for it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_regional(
+        &mut self,
+        id: String,
+        generator: Arc<dyn VoxelGenerator + Send + Sync>,
+        dims: [i32; 3],
+        position: [f64; 3],
+        rotation: [f64; 4],
+        store: &mut BrickTree,
+        palette: &Palette,
+    ) -> bool {
+        if self.entries.len() >= MAX_OBJECTS - 1 || self.entries.iter().any(|e| e.id == id) {
+            return false;
+        }
+        if self.pool.is_none() {
+            self.pool = SamplerPool::new();
+        }
+        let serial = self.serial;
+        self.serial += 1;
+        let q = DQuat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]).normalize();
+        let Some(mut entry) = ObjectTreeEntry::prepare_regional(id, generator, dims, position, q, None, serial) else { return false };
+        entry.install(store, palette);
+        self.entries.push(entry);
+        true
     }
 
     /// The world's edited bricks of regional object `id` drawn as they are (`bricks`: level 0, their content; `dims`: the object's
@@ -1317,7 +1485,7 @@ impl SceneObjectsGpu {
             e.occupied_hi = [dims[0] as f32 * 0.01, dims[1] as f32 * 0.01, dims[2] as f32 * 0.01];
             e.slots_dirty = true;
         }
-        e.edit_regional(bricks, store, palette);
+        e.edit_regional(bricks, store, palette, self.pool.as_ref());
         true
     }
 
@@ -1459,6 +1627,11 @@ impl SceneObjectsGpu {
         }
         let pool = self.pool.as_ref();
         for (i, e) in self.entries.iter_mut().enumerate() {
+            // (the edits whose designs came back drawn, their sun shadows made again)
+            if e.regional.as_deref().is_some_and(|r| !r.redo.is_empty() && r.short) {
+                e.redo_regional(store, palette, pool);
+                e.regional.as_deref_mut().unwrap().grew = true;
+            }
             let q = DQuat::from_xyzw(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
             let local_eye = (q.inverse() * (eye_v - DVec3::from_array(e.position))) * 100.0;
             e.select(store, local_eye.to_array(), detail, detail_reach_voxels, palette, pool);
@@ -1891,6 +2064,272 @@ mod brick_edit_tests {
 mod regional_tests {
     use super::*;
 
+    /// A rocket's hole in a building of `big-city` first edited from afar: the designs its nodes lack are asked of the samplers
+    /// (`askDesigns`), the tree shows what it showed until they come, then the hole; no octant of a node outside it is ever lost.
+    #[test]
+    fn an_edit_waits_for_its_designs_and_loses_nothing_meanwhile() {
+        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        if !scenes.is_dir() {
+            eprintln!("the oracle's scenes not found: skipped");
+            return;
+        }
+        let loaded = tp_scene::load_scene("big-city", &tp_scene::FsAssetSource::new(scenes)).unwrap();
+        let b = tp_scene::build_scene_objects(&loaded).unwrap().into_iter().find(|o| o.id == "building-10").unwrap();
+        let (g, dims, palette) = (b.generator.clone(), IVec3::from_array(b.dims), loaded.palette.clone());
+        let pool = SamplerPool::new().unwrap();
+        let hit = [776.0f64, 568.0, 8.0];
+        const R: f64 = 200.0;
+        for (i, (name, ez)) in [("8 m away", -800.0), ("60 m away", -6000.0), ("200 m away", -20000.0)].into_iter().enumerate() {
+            let eye = [776.0, 400.0, ez];
+            let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+            let (pos, q) = (b.position, b.rotation);
+            let mut e = ObjectTreeEntry::prepare_regional("b".into(), g.clone(), b.dims, pos, q, b.smooth, 1 + i as u64).unwrap();
+            e.install(&mut store, &palette);
+            let settle = |e: &mut ObjectTreeEntry, store: &mut BrickTree| {
+                let t = std::time::Instant::now();
+                loop {
+                    for reply in pool.replies() {
+                        if e.regional.as_deref().unwrap().serial == reply.serial {
+                            e.receive(reply.nodes);
+                        }
+                    }
+                    e.redo_regional(store, &palette, Some(&pool));
+                    e.select(store, eye, 0.002, 300.0, &palette, Some(&pool));
+                    let r = e.regional.as_deref().unwrap();
+                    if r.inflight == 0 && !r.short && r.redo.is_empty() {
+                        return;
+                    }
+                    assert!(t.elapsed().as_secs() < 60, "{name}: {} requests in flight, {} edits waiting", r.inflight, r.redo.len());
+                    std::thread::yield_now();
+                }
+            };
+            settle(&mut e, &mut store);
+            let mut edits = Vec::new();
+            for z in 0..14u32 {
+                for y in 22..50u32 {
+                    for x in 34..64u32 {
+                        let key = BrickKey::new(x, y, z);
+                        let tp_voxel::RegionalBrick::Cells(mut c) = tp_voxel::regional_brick(g.as_ref(), dims, key, true) else { continue };
+                        let mut n = 0;
+                        for (i, m) in c.iter_mut().enumerate() {
+                            let p = [x as usize * 16 + (i & 15), y as usize * 16 + ((i >> 4) & 15), z as usize * 16 + (i >> 8)];
+                            if *m != 0 && (0..3).map(|a| (p[a] as f64 - hit[a]).powi(2)).sum::<f64>() < R * R {
+                                *m = 0;
+                                n += 1;
+                            }
+                        }
+                        if n > 0 {
+                            edits.push((key, uniform_of_cells(c)));
+                        }
+                    }
+                }
+            }
+            // (a twin edited at once, without samplers: the octants of the edited nodes it ends with)
+            let mut ts = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+            let mut twin = ObjectTreeEntry::prepare_regional("t".into(), g.clone(), b.dims, pos, q, b.smooth, 100).unwrap();
+            twin.install(&mut ts, &palette);
+            twin.edit_regional(edits.clone(), &mut ts, &palette, None);
+            // (the octants its design fills and the twin ends with, held all along by the edited nodes drawn)
+            let lost = |e: &ObjectTreeEntry| {
+                let r = e.regional.as_deref().unwrap();
+                let mut lost = Vec::new();
+                for k in 1..=e.r_level {
+                    for &key in r.edited[k as usize].iter().filter(|key| r.known[k as usize].contains(key)) {
+                        let Some((d, _)) = content_of(sample(g.as_ref(), dims, k, key)) else { continue };
+                        let have = e.content_here(k, key).unwrap_or(NodeContent::Empty);
+                        let end = twin.content_here(k, key).unwrap_or(NodeContent::Empty);
+                        lost.extend((0..8).filter(|&o| octant_holds(&d, o) && octant_holds(&end, o) && !octant_holds(&have, o)).map(|o| (k, key.coords(), o)));
+                    }
+                }
+                lost
+            };
+            let (n, t) = (edits.len(), std::time::Instant::now());
+            e.edit_regional(edits, &mut store, &palette, Some(&pool));
+            let (first, waiting) = (t.elapsed().as_secs_f64() * 1e3, e.regional.as_deref().unwrap().redo.len());
+            assert!(lost(&e).is_empty(), "{name}: octants lost at once: {:?}", lost(&e).len());
+            let (mut worst, mut frames, t) = (0.0f64, 0, std::time::Instant::now());
+            while !e.regional.as_deref().unwrap().redo.is_empty() {
+                assert!(t.elapsed().as_secs() < 60, "{name}: the edit never drawn");
+                let f = std::time::Instant::now();
+                for reply in pool.replies() {
+                    e.receive(reply.nodes);
+                }
+                e.redo_regional(&mut store, &palette, Some(&pool));
+                worst = worst.max(f.elapsed().as_secs_f64() * 1e3);
+                frames += 1;
+                assert!(lost(&e).is_empty(), "{name}: octants lost while it waits: {:?}", lost(&e).len());
+                std::thread::yield_now();
+            }
+            eprintln!("{name}: {n} bricks edited, {waiting} waiting; the edit {first:.1} ms, {frames} looks of {worst:.1} ms at most");
+            settle(&mut e, &mut store);
+            assert!(lost(&e).is_empty(), "{name}: octants lost: {:?}", lost(&e).len());
+            let r = e.regional.as_deref().unwrap();
+            assert!(r.design_asked.is_empty() && r.design_want.is_empty());
+            assert_eq!(r.edited[0].len(), n, "every brick edited");
+        }
+    }
+
+    /// A player's construction (no design) edited before its tree exists, its bricks given back compressed and drawn from them: the same
+    /// tree, cell for cell, as an ordinary volume of the same cells (the oracle's `structures.test.mjs`, "a structure edited before its
+    /// tree exists").
+    #[test]
+    fn a_construction_draws_as_an_ordinary_volume_of_its_cells() {
+        let dims = [1024, 512, 1024];
+        let empty: Arc<dyn VoxelGenerator + Send + Sync> = Arc::new(tp_voxel::EmptyGenerator);
+        let mut reg = tp_voxel::RegionalVolume::new(IVec3::from_array(dims), empty.clone(), std::iter::empty());
+        let mut full = SparseVolume::new(IVec3::from_array(dims));
+        for z in 90..110 {
+            for y in 0..120 {
+                for x in 200..400 {
+                    reg.set(x, y, z, 19);
+                    full.set(x, y, z, 19);
+                }
+            }
+        }
+        for z in 100..300 {
+            for y in 0..6 {
+                for x in 100..500 {
+                    reg.set(x, y, z, 3);
+                    full.set(x, y, z, 3);
+                }
+            }
+        }
+        // (compressed and read back, as after the focus left it)
+        reg.evict(|_| false);
+        let mut keys: Vec<BrickKey> = reg.regional.edited.iter().copied().collect();
+        keys.sort_unstable();
+        let bricks: Vec<(BrickKey, NodeContent)> = keys
+            .iter()
+            .map(|&k| {
+                let mut cells = Box::new([0u8; BRICK_CELLS]);
+                decode_brick_rle(&reg.regional.stored[&k], &mut cells);
+                (k, uniform_of_cells(cells))
+            })
+            .collect();
+        let palette = Palette::new();
+        let eye = [700.0, 400.0, 900.0];
+        let mut sa = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut a = ObjectTreeEntry::prepare_regional("s".into(), empty, dims, [0.0; 3], DQuat::IDENTITY, None, 1).unwrap();
+        a.install(&mut sa, &palette);
+        a.edit_regional(bricks, &mut sa, &palette, None);
+        a.select(&mut sa, eye, 0.0025, 0.0, &palette, None);
+        let mut sb = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut b = ObjectTreeEntry::from_volume("s".into(), full, [0.0; 3], DQuat::IDENTITY, None, &mut sb, &palette).unwrap();
+        b.select(&mut sb, eye, 0.0025, 0.0, &palette, None);
+        assert_eq!(a.r_level, b.r_level);
+        let cell = |t: &BrickTree, mut id: usize, mut k: u8, x: i32, y: i32, z: i32| -> i32 {
+            loop {
+                if t.child[id] != 0 && k > 0 {
+                    let o = ((x >> (k + 3)) & 1) + 2 * ((y >> (k + 3)) & 1) + 4 * ((z >> (k + 3)) & 1);
+                    id = t.child[id] as usize + o as usize;
+                    k -= 1;
+                } else if t.kind[id] >= 0 {
+                    return t.kind[id];
+                } else {
+                    return t.bricks[&id][(((x >> k) & 15) + 16 * ((y >> k) & 15) + 256 * ((z >> k) & 15)) as usize] as i32;
+                }
+            }
+        };
+        let mut wrong = 0;
+        for z in (0..400).step_by(5) {
+            for y in (0..200).step_by(4) {
+                for x in (0..600).step_by(5) {
+                    if cell(&sa, a.root, a.r_level, x, y, z) != cell(&sb, b.root, b.r_level, x, y, z) {
+                        wrong += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(wrong, 0, "cells drawn otherwise than the ordinary volume's");
+        eprintln!("nodes: construction {}, ordinary {}", sa.count, sb.count);
+        assert!(sa.count > 64 && sb.count > 64, "both trees refined near the eye: {} and {} nodes", sa.count, sb.count);
+    }
+
+    /// A regional tree gives back the level-0 bricks it sampled far from the eye (`ObjectTrees.update`: past 4 096 known, beyond
+    /// `2 / detail + 16` voxels), its edited ones compressed: sampled again, or brought back as edited, when the eye comes back.
+    #[test]
+    fn a_regional_tree_gives_back_what_it_sampled_far_from_the_eye() {
+        // (mixed matter everywhere under 128: every node has children)
+        let g: Arc<dyn VoxelGenerator + Send + Sync> =
+            Arc::new(tp_voxel::FnGenerator(|x: i32, y: i32, z: i32| if y < 128 && (x / 3 + y / 5 + z / 7) % 2 == 0 { 3 } else { 0 }));
+        let dims = [1024, 128, 1024];
+        let palette = Palette::new();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut e = ObjectTreeEntry::prepare_regional("r".into(), g.clone(), dims, [0.0; 3], DQuat::IDENTITY, None, 1).unwrap();
+        e.install(&mut store, &palette);
+        let (a, b, detail) = ([100.0, 140.0, 100.0], [900.0, 140.0, 900.0], 0.005);
+        e.select(&mut store, a, detail, 0.0, &palette, None);
+        let r = e.regional.as_deref().unwrap();
+        let near_a = r.known[0].len();
+        assert!(near_a > EVICT_KNOWN, "{near_a} bricks sampled near the eye");
+        assert_eq!(r.evicted, 0, "nothing given back while it knew fewer");
+        // (a brick near the first eye edited by the world)
+        let key = *r.known[0].iter().find(|&&k| e.volume.has_brick(k)).unwrap();
+        e.edit_regional(vec![(key, NodeContent::Uniform(9))], &mut store, &palette, None);
+        // The eye far away: what the first pass sampled is given back, the edited brick kept compressed.
+        e.select(&mut store, b, detail, 0.0, &palette, None);
+        let r = e.regional.as_deref().unwrap();
+        assert!(r.evicted as usize >= near_a, "{} given back of {near_a}", r.evicted);
+        assert!(!r.known[0].contains(&key) && r.stored.contains_key(&key) && r.edited[0].contains(&key));
+        assert!(!e.volume.has_brick(key), "its cells out of the tree's volume");
+        let reach = evict_reach(detail, 0.0);
+        for k in r.known[0].iter() {
+            let lo = [k.bx() as f64 * 16.0, k.by() as f64 * 16.0, k.bz() as f64 * 16.0];
+            assert!(box_distance(b, lo, [lo[0] + 16.0, lo[1] + 16.0, lo[2] + 16.0]) < reach, "{:?} kept far from the eye", k.coords());
+        }
+        // Back near the first eye: the edited brick as the world wrote it, the others sampled again as the sampler gives them.
+        e.select(&mut store, a, detail, 0.0, &palette, None);
+        let r = e.regional.as_deref().unwrap();
+        assert!(r.known[0].contains(&key) && !r.stored.contains_key(&key));
+        assert_eq!(e.content_here(0, key), Some(NodeContent::Uniform(9)), "the edited brick brought back");
+        let d = IVec3::from_array(dims);
+        let mut checked = 0;
+        for &k in r.known[0].iter().filter(|&&k| k != key).take(64) {
+            let want = crate::regional_trees::content_of(sample(g.as_ref(), d, 0, k)).map(|(c, _)| c);
+            assert_eq!(e.content_here(0, k).filter(|c| !matches!(c, NodeContent::Empty)), want.filter(|c| !matches!(c, NodeContent::Empty)));
+            checked += 1;
+        }
+        assert!(checked > 0);
+        // (the node showing the edited brick: its cells the world's)
+        let id = e.find(&store, 0, key).expect("the edited brick drawn again");
+        assert_eq!(store.kind[id], 9);
+    }
+
+    /// A level-0 node still drawn after its brick was given back (the selection keeps a node's children past the bricks' reach) and
+    /// drawn again beside an edit: sampled again, never drawn as air.
+    #[test]
+    fn a_brick_given_back_but_still_drawn_stays_drawn_beside_an_edit() {
+        let g: Arc<dyn VoxelGenerator + Send + Sync> =
+            Arc::new(tp_voxel::FnGenerator(|x: i32, y: i32, z: i32| if y < 128 && (x / 3 + y / 5 + z / 7) % 2 == 0 { 3 } else { 0 }));
+        let dims = [1024, 128, 1024];
+        let palette = Palette::new();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut e = ObjectTreeEntry::prepare_regional("r".into(), g.clone(), dims, [0.0; 3], DQuat::IDENTITY, None, 1).unwrap();
+        e.install(&mut store, &palette);
+        let detail = 0.005;
+        e.select(&mut store, [100.0, 140.0, 100.0], detail, 0.0, &palette, None);
+        assert!(e.regional.as_deref().unwrap().known[0].len() > EVICT_KNOWN);
+        // (the eye 5 m along x: the first region's bricks past the reach given back, their nodes still kept)
+        e.select(&mut store, [600.0, 140.0, 100.0], detail, 0.0, &palette, None);
+        let r = e.regional.as_deref().unwrap();
+        assert!(r.evicted > 0);
+        let drawn: Vec<(BrickKey, usize)> = (0..64u32)
+            .flat_map(|x| (0..8u32).flat_map(move |y| (0..64u32).map(move |z| BrickKey::new(x, y, z))))
+            .filter(|k| !r.known[0].contains(k) && !r.edited[0].contains(k))
+            .filter_map(|k| e.find(&store, 0, k).map(|id| (k, id)))
+            .filter(|&(_, id)| store.kind[id] < 0)
+            .collect();
+        assert!(!drawn.is_empty(), "nodes drawn whose bricks were given back");
+        let (key, id) = drawn[drawn.len() / 2];
+        let before = store.bricks[&id].clone();
+        // (its neighbour edited: the nodes around it drawn again)
+        let n = BrickKey::new(key.bx() + 1, key.by(), key.bz());
+        e.edit_regional(vec![(n, NodeContent::Uniform(9))], &mut store, &palette, None);
+        let id = e.find(&store, 0, key).expect("still drawn");
+        assert!(store.kind[id] < 0, "drawn again as air");
+        assert_eq!(store.bricks[&id], before, "drawn again as the sampler gives it");
+    }
+
     /// A keep of `test-castle` drawn as a regional object: its root sampled at load and nothing else, its nodes asked of the samplers
     /// as an eye comes near (each node placed the sampler's, `sample_node`: the oracle's to the cell, `regional_oracle.rs`), level-0
     /// bricks among them; a brick of it emptied by the world reduced up through its ancestors, the nodes showing them changed.
@@ -1946,7 +2385,7 @@ mod regional_tests {
         let key = *r.known[0].iter().find(|&&k| e.volume.has_brick(k)).unwrap();
         let parent = BrickKey::new(key.bx() >> 1, key.by() >> 1, key.bz() >> 1);
         let before = e.content_here(1, parent);
-        e.edit_regional(vec![(key, NodeContent::Empty)], &mut store, &palette);
+        e.edit_regional(vec![(key, NodeContent::Empty)], &mut store, &palette, None);
         let r = e.regional.as_deref().unwrap();
         assert!(r.edited[0].contains(&key) && r.edited[1].contains(&parent) && r.known[1].contains(&parent));
         assert_eq!(e.content_here(0, key), None, "the brick emptied");

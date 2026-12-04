@@ -65,6 +65,15 @@ pub fn run(args: &[String]) -> ExitCode {
     );
     world.enable_structure(tower_id);
     world.refresh_statics();
+    // (`--knock-spin=x`, `--speed-most=x`, `--spin-most=x`: the blast's spin bound and the speed caps, `inf` for none, each compared alone)
+    let set = |name: &str, v: &mut f64| {
+        if let Some(x) = flag_value(args, name).and_then(|s| s.parse().ok()) {
+            *v = x;
+        }
+    };
+    set("knock-spin", &mut world.physics.knock_spin);
+    set("speed-most", &mut world.physics.speed_most);
+    set("spin-most", &mut world.physics.spin_most);
 
     // Warm up 10 ticks.
     for _ in 0..10 {
@@ -81,6 +90,7 @@ pub fn run(args: &[String]) -> ExitCode {
     let mut blast_ms = Vec::new();
     let mut peak_breakdown = (0usize, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
 
+    let mut awake = 0usize;
     let wall_t0 = Instant::now();
     for t in 0..steps {
         for &(bt, pos) in &blast_points {
@@ -111,6 +121,7 @@ pub fn run(args: &[String]) -> ExitCode {
             );
         }
         step_ms.push(dt_s);
+        awake += world.physics.stats.awake_bodies;
     }
     let made = world.fractures.stats;
     let (total_bodies, total_chunks) = (made.bodies, made.chunks);
@@ -130,6 +141,7 @@ pub fn run(args: &[String]) -> ExitCode {
         .unwrap_or(0);
 
     println!("=== tp-bench collapse ({steps} steps, 3 sapping blasts) ===");
+    println!("  awake bodies a step: {:.2}; tamed {}", awake as f64 / steps as f64, world.physics.stats.too_fast);
     println!(
         "  tower voxels: {} -> {} (removed/collapsed: {})",
         initial_voxels,

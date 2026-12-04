@@ -80,6 +80,9 @@ pub fn run(args: &[String]) -> ExitCode {
         })
         .unwrap_or_default();
     let actor_at: f64 = flag_value(args, "actor-at").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    // (`--actor-tool`: `tp-app`'s Actor tool used once at `--actor-at` where the camera looks, `VoxelWorld::actor_tool`: Erika when the
+    // scene has her, else test-models' humanoid when it has it, else the procedural humanoid's ragdoll)
+    let actor_tool = crate::has_flag(args, "actor-tool");
     // (a dig or a blast of this radius where the camera looks, after the simulated seconds, then a second of the world: what
     // it leaves in the terrain, drawn by its render tree)
     let dig_r: Option<f64> = flag_value(args, "dig").and_then(|s| s.parse().ok());
@@ -273,10 +276,16 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut splashes = Splashes::new(0);
         // (where the dig, blast or fire was: the water there printed after the frames)
         let mut edit_at: Option<glam::DVec3> = None;
-        let mut world = (sim_s > 0.0 || dig_r.is_some() || blast_r.is_some() || fire_r.is_some() || dig_walk.is_some() || snow_cm.is_some()).then(|| {
+        let has_fluids = loaded.description.fluids.as_ref().is_some_and(|f| !f.is_empty());
+        let mut world = (sim_s > 0.0 || has_fluids || dig_r.is_some() || blast_r.is_some() || fire_r.is_some() || dig_walk.is_some() || snow_cm.is_some()).then(|| {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
             w.focus = glam::DVec3::from_array(cam.eye);
+            if !w.particle_water.particles.is_empty() {
+                if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&ctx) {
+                    w.set_water_gpu(Some(Box::new(gpu_water)));
+                }
+            }
             if let Some(depth) = snow_cm {
                 let cmd: tp_world::WeatherCommand =
                     serde_json::from_value(serde_json::json!({ "clear": true, "event": { "at": 0.0, "fade": 0.0, "lying": depth } }))
@@ -309,8 +318,16 @@ pub fn run(args: &[String]) -> ExitCode {
                         }
                         println!("  actor at {actor_at:.2} s: {c} -> {:?}", w.apply_command(tp_world::Command::ModelActor(c.clone())));
                     }
+                    if actor_tool {
+                        let (eye, fwd) = (glam::DVec3::from_array(cam.eye), glam::DVec3::from_array(cam.forward()));
+                        let r = w.actor_tool(eye, fwd, "panel-actor-1", &[("erika", "rest"), ("human", "idle")], cam.yaw);
+                        println!("  actor tool at {actor_at:.2} s: {r:?}");
+                    }
                 }
                 w.step(FIXED_DT);
+            }
+            if !w.particle_water.particles.is_empty() {
+                w.settle_particle_water();
             }
             if dig_r.is_some() || blast_r.is_some() || fire_r.is_some() {
                 let eye = glam::DVec3::from_array(cam.eye);
@@ -998,5 +1015,10 @@ pub fn sync_water(
                 renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
             }
         }
+    }
+    let rev = world.particle_water.revision;
+    if !world.particle_water.particles.is_empty() || rev != 0 || first {
+        let clusters = world.particle_water_volumes();
+        renderer.sync_fluid_clusters(rev, clusters);
     }
 }

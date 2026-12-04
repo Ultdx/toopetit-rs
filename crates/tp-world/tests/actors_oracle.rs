@@ -790,3 +790,291 @@ fn actor_aimed_commands_as_the_oracles() {
     wst.same("limpPose", w.pose_seen(fore, Some(45.0)).is_none(), g["limpPose"].is_null(), "limpPose");
     wst.report("aimed commands");
 }
+
+// ---- rules.json (`tools/oracle/dump_actor_rules.mjs`): the queries' animated parts, carried actors, the rules' hits
+
+fn actors_filter(v: Option<&Value>) -> tp_world::ActorsFilter {
+    match v {
+        Some(Value::Bool(true)) => tp_world::ActorsFilter::All,
+        Some(Value::Array(a)) => tp_world::ActorsFilter::Only(a.iter().map(|x| x.as_str().unwrap().to_string()).collect()),
+        _ => tp_world::ActorsFilter::None,
+    }
+}
+fn query_filter(v: &Value) -> tp_world::QueryFilter {
+    let strings = |k: &str| v.get(k).and_then(Value::as_array).map_or(Vec::new(), |a| a.iter().map(|x| x.as_str().unwrap().to_string()).collect());
+    tp_world::QueryFilter {
+        terrain: v.get("terrain").and_then(Value::as_bool),
+        statics: v.get("statics").and_then(Value::as_bool),
+        bodies: v.get("bodies").and_then(Value::as_bool),
+        matters: strings("matters"),
+        ignore: strings("ignore"),
+        relief: v.get("relief").and_then(Value::as_bool).unwrap_or(false),
+        actors: actors_filter(v.get("actors")),
+        ignore_actors: actors_filter(v.get("ignoreActors")),
+    }
+}
+
+/// Rays toward the actors' parts (animated, and a limp actor's) with each filter of phase 38, and free boxes about them, against the
+/// oracle's: a hit's numbers within 1e-9, its object, matter, actor, part the same, its point in the part within 1e-9.
+#[test]
+fn queries_meet_the_actors_parts_as_the_oracles() {
+    let Some(s) = scene() else { return };
+    let mut w = world(&s);
+    let g = &golden("rules.json")["queries"];
+    for _ in 0..g["steps"].as_u64().unwrap() {
+        w.step(FIXED_DT);
+    }
+    w.apply_command(Command::ModelActor(serde_json::json!({ "type": "actor/v1", "id": "runner", "ragdoll": true })));
+    let q = tp_world::WorldQueries::new(&w);
+    let mut wst = Worst::default();
+    let (mut met, mut parts) = (0, 0);
+    for (i, e) in g["list"].as_array().unwrap().iter().enumerate() {
+        let a = &e["args"];
+        let at = format!("query {i} {} {}", e["kind"], a[a.as_array().unwrap().len() - 1]);
+        match e["kind"].as_str().unwrap() {
+            "ray" => {
+                let r = q.ray(v3(&a[0]), v3(&a[1]), a[2].as_f64().unwrap(), &query_filter(&a[3]));
+                match (r, &e["answer"]) {
+                    (Ok(None), Value::Null) => {}
+                    (Ok(Some(h)), o @ Value::Object(_)) => {
+                        met += 1;
+                        wst.num("t", h.t, &o["t"], &at);
+                        wst.nums("point", &h.point.to_array(), &o["point"], &at);
+                        wst.nums("normal", &h.normal.to_array(), &o["normal"], &at);
+                        wst.same("object", h.object.as_deref(), o["object"].as_str(), &at);
+                        wst.same("matter", h.matter as u64, o["matter"].as_u64().unwrap(), &at);
+                        wst.same("actor", h.actor.as_deref(), o.get("actor").and_then(Value::as_str), &at);
+                        wst.same("part", h.part.as_deref(), o.get("part").and_then(Value::as_str), &at);
+                        match (h.local, o.get("local")) {
+                            (Some(l), Some(gl)) => {
+                                parts += 1;
+                                wst.nums("local", &l.to_array(), gl, &at);
+                            }
+                            (None, None) => {}
+                            (l, gl) => wst.fail(format!("{at} local: port {l:?} oracle {gl:?}")),
+                        }
+                    }
+                    (r, o) => wst.fail(format!("{at}: port {r:?} oracle {o}")),
+                }
+            }
+            "boxFree" => {
+                let r = q.box_free(v3(&a[0]), v3(&a[1]), &query_filter(&a[2]));
+                wst.same("free", r.ok(), e["answer"].as_bool(), &at);
+            }
+            k => panic!("{k}"),
+        }
+    }
+    eprintln!("{met} rays met something, {parts} of them an actor's part");
+    assert!(parts > 50);
+    wst.report("queries with actors");
+}
+
+/// Actors carried by two players' walking characters (`player`): their roots on the characters' feet a step behind, turned to their
+/// way or to a heading, let go, one gone limp (carried no more); who may bind an actor; an animated actor's `touching` (its legs when
+/// its carrier is on the ground). The port's players are the physics' characters, `""` the first, then by their number.
+#[test]
+fn carried_actors_as_the_oracles() {
+    let Some(s) = scene() else { return };
+    let mut w = world(&s);
+    let g = &golden("rules.json")["carried"];
+    let mut feet = [[0.4f64, 0.0, -0.6], [-1.2, 0.0, 0.8]];
+    for f in feet {
+        let c = tp_physics::Character::spawn(&mut w.physics.bodies, &mut w.physics.colliders, &w.physics.origin, DVec3::from_array(f), 0.22, 1.7, 0.35, 1.1, false);
+        w.physics.characters.push(c);
+    }
+    let answers = g["answers"].as_array().unwrap();
+    let frames = g["frames"].as_array().unwrap();
+    let (mut ai, mut fi) = (0, 0);
+    let mut wst = Worst::default();
+    for i in 1..=120u64 {
+        // (the characters walk before the step, as the oracle's dump moves them)
+        if i < 60 {
+            feet[0][0] += 0.02;
+            feet[0][2] += 0.01;
+        } else {
+            feet[0][0] -= 0.005;
+            feet[0][2] += 0.03;
+        }
+        feet[1][0] += 0.03;
+        feet[1][2] -= if i < 50 { 0.0 } else { 0.02 };
+        for (k, c) in w.physics.characters.iter_mut().enumerate() {
+            c.state.position = DVec3::from_array(feet[k]);
+            c.state.grounded = k == 0 || i % 20 < 10;
+        }
+        w.step(FIXED_DT);
+        while ai < answers.len() && answers[ai]["after"].as_u64() == Some(i) {
+            let e = &answers[ai];
+            w.model_actors.command_player = e.get("by").and_then(Value::as_str).map(str::to_string);
+            let r = w.apply_command(Command::ModelActor(e["command"].clone()));
+            w.model_actors.command_player = None;
+            let at = format!("answer {ai} {}", e["command"]);
+            wst.same("refused", matches!(r, CommandOutcome::Refused(_)), e.get("refused").is_some(), &at);
+            if let Some(c) = e.get("carrier") {
+                let id = e["command"]["id"].as_str().unwrap();
+                let a = w.model_actors.list.iter().find(|a| a.id == id).unwrap();
+                wst.same("carrier", a.carrier.as_deref(), c.as_str(), &at);
+            }
+            ai += 1;
+        }
+        if fi < frames.len() && frames[fi]["step"].as_u64() == Some(i) {
+            for ga in frames[fi]["actors"].as_array().unwrap() {
+                let id = ga["id"].as_str().unwrap();
+                let at = format!("step {i} {id}");
+                let a = w.model_actors.list.iter().find(|a| a.id == id).unwrap();
+                wst.nums("root", &a.p, &ga["p"], &at);
+                wst.num("yaw", a.yaw, &ga["yaw"], &at);
+                wst.same("carrier", a.carrier.as_deref(), ga["carrier"].as_str(), &at);
+                wst.same("ragdoll", a.ragdoll, ga["ragdoll"].as_bool().unwrap(), &at);
+                // (a limp actor's parts touch by their bodies: the oracle's dump has none, the port's lie on the floor)
+                if !a.ragdoll {
+                    let t: Vec<String> = ga["touching"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
+                    wst.same("touching", w.model_actors.touching(id, &w.objects, &w.physics), t, &at);
+                }
+            }
+            fi += 1;
+        }
+    }
+    assert_eq!((ai, fi), (answers.len(), frames.len()));
+    wst.report("carried actors");
+}
+
+/// The rules' `ctx.hits()` at each step against the oracle's `RulesRunner`: the hits of the commands given between the steps (a push, a
+/// push with `hit: false`, a shot, a blast, a limp actor pushed), read once at the next step; the rules' own push gone before they read.
+#[test]
+fn rules_read_the_hits_as_the_oracles() {
+    use std::sync::{Arc, Mutex};
+    struct Seen(Arc<Mutex<Vec<(u64, Vec<ActorHit>)>>>, Option<tp_physics::ObjectId>);
+    impl tp_world::StepRules for Seen {
+        fn on_step(&mut self, ctx: &mut tp_world::StepContext<'_>) {
+            self.0.lock().unwrap().push((ctx.tick(), ctx.hits().to_vec()));
+            if ctx.tick() == 25 {
+                let head = self.1.unwrap();
+                let o = &ctx.world().objects[head];
+                let pt = o.position + o.rotation * (glam::DVec3::new(o.volume.dims.x as f64, o.volume.dims.y as f64, o.volume.dims.z as f64) * 0.005);
+                ctx.command(Command::Push { object: head, impulse: DVec3::new(0.5, 0.0, 0.0), point: Some(pt) });
+            }
+        }
+    }
+    let Some(s) = scene() else { return };
+    let mut w = world(&s);
+    let g = &golden("rules.json")["hits"];
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let walker_head = find_part_oid(&w, "walker/head");
+    w.set_rules(Box::new(Seen(Arc::clone(&seen), Some(walker_head))));
+    let given = g["given"].as_array().unwrap();
+    for i in 1..=40u64 {
+        w.step(FIXED_DT);
+        for e in given.iter().filter(|e| e["after"].as_u64() == Some(i)) {
+            let object = find_part_oid(&w, e["object"].as_str().unwrap());
+            let point = v3(&e["point"]);
+            match e["kind"].as_str().unwrap() {
+                "push" => {
+                    w.apply_command(Command::Push { object, impulse: DVec3::new(1.0, 0.0, 0.0), point: Some(point) });
+                    w.apply_command(Command::PushSilent { object, impulse: DVec3::new(1.0, 0.0, 0.0), point: Some(point) });
+                }
+                "shoot" => {
+                    let r = w.bullet_hit_at(point, DVec3::NEG_Z, 0.05, 3.4, 0.5, Some(object), Some(v3(&e["local"])), None);
+                    assert_eq!(r.cells_changed, e["cells"].as_u64().unwrap());
+                }
+                "explode" => {
+                    w.explode_at(point, 0.3, 300.0, false, 1, None);
+                }
+                "limp push" => {
+                    w.apply_command(Command::ModelActor(serde_json::json!({ "type": "actor/v1", "id": "immobile", "ragdoll": true })));
+                    w.apply_command(Command::Push { object, impulse: DVec3::new(2.0, 0.0, 0.0), point: Some(point) });
+                }
+                k => panic!("{k}"),
+            }
+        }
+    }
+    let mut wst = Worst::default();
+    let port: Vec<(u64, Vec<ActorHit>)> = seen.lock().unwrap().iter().filter(|(t, h)| !h.is_empty() || *t == 26).cloned().collect();
+    let oracle = g["seen"].as_array().unwrap();
+    wst.same("steps with hits", port.iter().map(|x| x.0).collect::<Vec<_>>(), oracle.iter().map(|x| x["tick"].as_u64().unwrap()).collect::<Vec<_>>(), "rules");
+    for ((t, h), o) in port.iter().zip(oracle) {
+        check_hits(&mut wst, h, &o["hits"], &format!("rules at {t}"));
+    }
+    wst.report("rules' hits");
+}
+
+/// `vehicle/v1`'s `seat` against the oracle's (`Vehicles.seat`, `Actors.ride`, `seatAt`): a cart with three seats added to test-models,
+/// seats taken, refused, exchanged and left by actors and by a player that is no actor; each answer (its seat, where it is, the exit the
+/// queries find, the other of an exchange), the riders after, each actor's seat, root and heading at once and two steps later. The cart
+/// held where it is put (its body fixed, its pose not read back from it), as the oracle's world without physics leaves it.
+#[test]
+fn seats_taken_and_left_as_the_oracles() {
+    let Some(mut s) = scene() else { return };
+    let g = &golden("rules.json")["seats"];
+    s.description.objects.push(serde_json::from_value(g["cart"].clone()).unwrap());
+    let mut w = world(&s);
+    let cart = w.objects.iter().find(|(_, o)| o.name == "cart").map(|(id, _)| id).unwrap();
+    // (its body fixed and its object no longer read back from it: its pose the one put, to the bit)
+    let body = w.objects[cart].body.take().unwrap();
+    w.physics.bodies[body].set_body_type(rapier3d::prelude::RigidBodyType::Fixed, true);
+    assert_eq!(w.vehicles.len(), 1, "the cart is a vehicle");
+    for _ in 0..10 {
+        w.step(FIXED_DT);
+    }
+    let mut wst = Worst::default();
+    let opt3 = |v: &Value| v.as_array().map(|_| v3(v));
+    let same3 = |wst: &mut Worst, kind: &str, p: Option<DVec3>, o: &Value, at: &str| match (p, opt3(o)) {
+        (Some(p), Some(_)) => wst.nums(kind, &p.to_array(), o, at),
+        (None, None) => {}
+        (p, _) => wst.fail(format!("{at} {kind}: port {p:?} oracle {o}")),
+    };
+    let actors = |wst: &mut Worst, w: &VoxelWorld, g: &Value, at: &str| {
+        for ga in g.as_array().unwrap() {
+            let id = ga["id"].as_str().unwrap();
+            let a = w.model_actors.list.iter().find(|a| a.id == id).unwrap();
+            let at = format!("{at} {id}");
+            let riding = a.riding.as_ref().map(|(v, s)| vec![v.clone(), s.clone()]);
+            let want = ga["riding"].as_array().map(|r| r.iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>());
+            wst.same("riding", riding, want, &at);
+            wst.nums("root", &a.p, &ga["p"], &at);
+            wst.num("yaw", a.yaw, &ga["yaw"], &at);
+        }
+    };
+    for (k, e) in g["list"].as_array().unwrap().iter().enumerate() {
+        let c = &e["command"]["seat"];
+        let size = &c["size"];
+        let r = tp_world::SeatRequest {
+            vehicle: "cart".into(),
+            seat: c["id"].as_str().map(str::to_string),
+            who: c["who"].as_str().unwrap().to_string(),
+            swap: c["swap"].as_bool().unwrap_or(false),
+            radius: size["radius"].as_f64(),
+            height: size["height"].as_f64(),
+        };
+        let at = format!("seat {k} {c}");
+        match (w.apply_command(Command::VehicleSeat(r)), e.get("ok")) {
+            (CommandOutcome::Seated(a), Some(o)) => {
+                wst.same("seat", a.seat.as_deref(), o["seat"].as_str(), &at);
+                wst.same("taken", a.taken, o["taken"].as_bool().unwrap(), &at);
+                same3(&mut wst, "at", a.at, &o["at"], &at);
+                same3(&mut wst, "exit", a.exit, &o["exit"], &at);
+                match (&a.swapped, o.get("swapped")) {
+                    (Some(sw), Some(os)) => {
+                        wst.same("swapped.who", sw.who.as_str(), os["who"].as_str().unwrap(), &at);
+                        wst.same("swapped.seat", sw.seat.as_deref(), os["seat"].as_str(), &at);
+                        same3(&mut wst, "swapped.at", sw.at, &os["at"], &at);
+                        same3(&mut wst, "swapped.exit", sw.exit, &os["exit"], &at);
+                    }
+                    (None, None) => {}
+                    (sw, os) => wst.fail(format!("{at} swapped: port {sw:?} oracle {os:?}")),
+                }
+            }
+            (CommandOutcome::Refused(_), None) => assert!(e.get("refused").is_some()),
+            (r, o) => wst.fail(format!("{at}: port {r:?} oracle {o:?}")),
+        }
+        let riders: Vec<Vec<String>> = w.vehicles[0].riders.iter().map(|(s, r)| vec![s.clone(), r.clone()]).collect();
+        let want: Vec<Vec<String>> = serde_json::from_value(e["riders"].clone()).unwrap();
+        wst.same("riders", riders, want, &at);
+        actors(&mut wst, &w, &e["after"], &format!("{at} after"));
+        w.step(FIXED_DT);
+        w.step(FIXED_DT);
+        actors(&mut wst, &w, &e["stepped"], &format!("{at} stepped"));
+    }
+    let unknown = tp_world::SeatRequest { vehicle: "wagon".into(), seat: Some("driver".into()), who: "walker".into(), ..Default::default() };
+    assert!(matches!(w.apply_command(Command::VehicleSeat(unknown)), CommandOutcome::Refused(_)) && g["unknown"].get("refused").is_some());
+    wst.report("seats");
+}

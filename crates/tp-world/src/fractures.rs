@@ -105,6 +105,7 @@ pub(crate) fn fracture_settings_of(w: &tp_scene::WorldSettings) -> FractureSetti
         budget: or(w.fragment_budget, d.budget),
         chunks: or(w.fracture_chunks, d.chunks),
         blast_split: or(w.blast_split, d.blast_split),
+        regional: or(w.regional_fractures, d.regional),
     }
 }
 
@@ -200,15 +201,16 @@ impl VoxelWorld {
     /// none.
     pub(crate) fn matter_near(&self, oid: ObjectId, local: DVec3, reach: f64, breaking: bool) -> u8 {
         let Some(o) = self.objects.get(oid) else { return 0 };
+        let counts = |m: u8| !breaking || self.palette.material(m).is_some_and(|mat| mat.fracture.is_some());
+        if let Some(part) = o.regional.as_deref() {
+            return crate::regional::matter_near(&part.regional, &o.volume, local, reach, &counts, breaking);
+        }
         let c = (local * 100.0).floor().as_ivec3();
-        let cell = |q: IVec3| match o.regional.as_deref() {
-            Some(part) => part.regional.peek(&o.volume, q.x, q.y, q.z),
-            None => o.volume.get(q.x, q.y, q.z),
-        };
         for s in 0..=js_round(reach * 100.0) as i32 {
             for way in [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z].iter().take(if s > 0 { 6 } else { 1 }) {
-                let m = cell(c + *way * s);
-                if m != 0 && (!breaking || self.palette.material(m).is_some_and(|mat| mat.fracture.is_some())) {
+                let q = c + *way * s;
+                let m = o.volume.get(q.x, q.y, q.z);
+                if m != 0 && counts(m) {
                     return m;
                 }
             }
@@ -216,15 +218,35 @@ impl VoxelWorld {
         0
     }
 
+    /// The matter an object breaks as, struck at `local` (m, in it): its main one; a regional object's where it is struck (its main one is
+    /// that of the bricks generated so far, never kept).
+    fn breaking_matter(&mut self, oid: ObjectId, local: DVec3, reach: f64) -> u8 {
+        if self.objects.get(oid).is_none_or(|o| o.regional.is_none()) {
+            return self.main_matter_of(oid);
+        }
+        let near = self.matter_near(oid, local, reach, true);
+        if near != 0 {
+            return near;
+        }
+        self.main_matters.remove(&oid);
+        let main = self.main_matter_of(oid);
+        self.main_matters.remove(&oid);
+        main
+    }
+
     /// An object a blast at `center` reaches broken into blocks (`explode`): what its matter's `fracture` gives for `radius` m, the crater's
     /// core with it. False when it does not break.
     pub(crate) fn blast_breaks_object(&mut self, oid: ObjectId, center: DVec3, radius: f64, force: f64) -> bool {
-        let main = self.main_matter_of(oid);
         let Some(o) = self.objects.get(oid) else { return false };
         let local = o.rotation.conjugate() * (center - o.position);
+        if o.regional.is_some() && !self.regional_breaks(oid, local, radius) {
+            return false;
+        }
+        let matter = self.breaking_matter(oid, local, radius);
         let spec = |w: &Self, m: u8| w.palette.material(m).and_then(|m| m.fracture.clone());
-        let near = self.matter_near(oid, local, radius, o.regional.is_some());
-        let Some(f) = spec(self, if o.regional.is_some() && near != 0 { near } else { main }) else { return false };
+        let Some(f) = spec(self, matter) else { return false };
+        let regional = self.objects.get(oid).is_some_and(|o| o.regional.is_some());
+        let near = if regional { matter } else { self.matter_near(oid, local, radius, false) };
         let core = radius * spec(self, near).as_ref().unwrap_or(&f).core;
         self.break_by_blast(oid, BlastReach { center, force: force * 0.25, reach: radius * f.reach, core, mask: None })
     }
@@ -237,14 +259,14 @@ impl VoxelWorld {
             return false;
         }
         let mine = self.fractures.queue.iter().filter(|f| f.body == oid).count();
-        if mine >= if wave { 1 } else { PER_OBJECT } {
+        let regional = self.objects.get(oid).is_some_and(|o| o.regional.is_some());
+        if mine >= if wave { 1 } else if regional { self.fractures.settings.regional } else { PER_OBJECT } {
             return false;
         }
-        let main = self.main_matter_of(oid);
         let Some(o) = self.objects.get(oid) else { return false };
         let local = o.rotation.conjugate() * (blast.center - o.position);
-        let matter = if o.regional.is_some() { self.matter_near(oid, local, blast.reach.max(0.5), true) } else { main };
-        let Some(spec) = self.palette.material(if matter != 0 { matter } else { main }).and_then(|m| m.fracture.clone()) else { return false };
+        let matter = self.breaking_matter(oid, local, blast.reach.max(0.5));
+        let Some(spec) = self.palette.material(matter).and_then(|m| m.fracture.clone()) else { return false };
         let plan = blast_plan(&spec, &self.fractures.settings, local, blast.reach, blast.core, blast.mask, self.tick, self.seed as u32);
         let job = FractureJob::new(plan, &densities(&self.palette));
         self.fractures.queue.push(Fracture { body: oid, job, read: None, blast: Some((blast.center, blast.force)) });
@@ -299,7 +321,8 @@ impl VoxelWorld {
         let mut f = self.fractures.queue.remove(k);
         if !f.job.done {
             if f.read.is_none() {
-                self.read_regional(&f);
+                // (a regional object's bricks it may read, generated first)
+                self.regional_prefetch(body, &f.job.plan);
                 f.read = self.objects.get(body).map(|o| Arc::clone(&o.volume));
             }
             if let Some(v) = &f.read {
@@ -309,20 +332,6 @@ impl VoxelWorld {
             return;
         }
         self.break_up(f);
-    }
-
-    /// A regional object's bricks a fracture reads generated before it does.
-    fn read_regional(&mut self, f: &Fracture) {
-        let Some(o) = self.objects.get_mut(f.body) else { return };
-        let Some(part) = o.regional.as_deref_mut() else { return };
-        let d = o.volume.dims;
-        let b = f.job.plan_box().unwrap_or([0.0, 0.0, 0.0, f64::from(d.x), f64::from(d.y), f64::from(d.z)]);
-        let lo = DVec3::new(b[0], b[1], b[2]).floor().as_ivec3().max(IVec3::ZERO);
-        let hi = DVec3::new(b[3], b[4], b[5]).ceil().as_ivec3().min(d);
-        let mut keys = Vec::new();
-        part.regional.wanted_in(&o.volume, lo, hi, &mut keys);
-        self.regional_generate(f.body, &keys);
-        self.refresh_statics();
     }
 
     /// A fracture read: its object written, its pieces put in the world.
@@ -433,6 +442,8 @@ impl VoxelWorld {
 
     /// A fracture's writes made in its object, what stood on it or held by it looked at again.
     fn write_fracture(&mut self, f: &Fracture) {
+        // (a regional object's bricks given back since they were read, generated again: merged with what left as they are)
+        self.regional_prefetch(f.body, &f.job.plan);
         let Some(o) = self.objects.get_mut(f.body) else { return };
         let same = f.read.as_ref().is_some_and(|r| Arc::ptr_eq(r, &o.volume));
         let (position, rotation, is_static) = (o.position, o.rotation, o.mode == Mode::Static);
@@ -458,9 +469,10 @@ impl VoxelWorld {
         let c = position + rotation * (plan.point * VOXEL_SIZE_M);
         let (lo, hi) = if reach.is_finite() { (c - reach, c + reach) } else { self.objects[f.body].world_aabb() };
         self.support_regions.push(SupportRegion { support: RestsOn::Object(f.body), lo, hi });
-        // (a resting object's to its own pass, `cut_resting.rs`: what no longer stands on its support falls, however large)
+        // (a resting object's to its own pass, `cut_resting.rs`: what no longer stands on its support falls, however large; a regional one's
+        // to its bounded search, `regional.rs`)
         match self.objects.get_mut(f.body) {
-            Some(o) if Self::cut_resting(o) => o.removed.extend(seeds),
+            Some(o) if Self::cut_resting(o) || o.regional.is_some() => o.removed.extend(seeds),
             _ => self.evaluate_damaged_structures(&[(f.body, seeds)]),
         }
     }

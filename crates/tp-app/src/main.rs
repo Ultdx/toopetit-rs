@@ -84,6 +84,9 @@ impl CliConfig {
 
 /// The share of a blast's crater thrown as loose matter (the oracle's grenades' and thrown charges' `loose`).
 const BLAST_LOOSE: f64 = 0.1;
+/// The models the Actor tool asks for, in order, with their clip at rest: Erika (test-mixamo's, her FBX in the scenes' `models/local`,
+/// never committed), then test-models' humanoid; the first the scene's actors know.
+const ACTOR_TOOL_MODELS: &[(&str, &str)] = &[("erika", "rest"), ("human", "idle")];
 
 /// The gun's power (the oracle's `#muzzle`, 4 by default) and the hole's radius setting (`#radius`, 4 cm by default).
 const MUZZLE: f64 = 4.0;
@@ -212,6 +215,11 @@ impl ActiveApp {
         let t_world = Instant::now();
 
         let mut world = VoxelWorld::from_loaded_scene(&loaded);
+        if !world.particle_water.particles.is_empty() {
+            if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&ctx) {
+                world.set_water_gpu(Some(Box::new(gpu_water)));
+            }
+        }
         // (the load's parts on the console: the scene and renderer, the warm-up, the world)
         println!(
             "tp-app: scene '{}' loaded in {:.2} s (renderer {:.2} s, warm-up {:.2} s, world {:.2} s)",
@@ -306,6 +314,11 @@ impl ActiveApp {
                     self.default_camera = cam;
                     // (the world before freed on a thread of its own: `ville`'s takes seconds)
                     tp_render::drop_later(std::mem::replace(&mut self.world, VoxelWorld::from_loaded_scene(&loaded)));
+                    if !self.world.particle_water.particles.is_empty() {
+                        if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&self.ctx) {
+                            self.world.set_water_gpu(Some(Box::new(gpu_water)));
+                        }
+                    }
                     self.world.blast_loose = BLAST_LOOSE;
                     self.world.terrain.start_pool(0);
                     self.splashes = splashes_of(&self.world);
@@ -381,8 +394,19 @@ impl ActiveApp {
                 .get(&oid)
                 .map(|(_, rev)| *rev != obj.revision)
                 .unwrap_or(true);
-            // (a regional object: its tree sampled from its document, fed its edited bricks below, never the world's volume)
-            if obj.regional.is_some() {
+            // (a regional object: its tree sampled from its document, fed its edited bricks below, never the world's volume; one made
+            // at run time, a player's construction, given its tree first)
+            if let Some(part) = obj.regional.as_deref() {
+                if !self.synced_revisions.contains_key(&oid) && !self.renderer.is_regional_object(&obj.name) {
+                    let d = obj.volume.dims;
+                    self.renderer.add_regional_object(
+                        obj.name.clone(),
+                        part.regional.generator.clone(),
+                        [d.x, d.y, d.z],
+                        pos,
+                        rot,
+                    );
+                }
                 self.synced_revisions.insert(oid, (obj.name.clone(), obj.revision));
                 continue;
             }
@@ -483,58 +507,23 @@ impl ActiveApp {
                 }
             }
             SandboxTool::SpawnActor => {
-                // (a scene's model actor under the ray: limp, shoved along it, `actor/v1`)
-                if let Some(hit) = self.world.raycast(eye, fwd, 80.0) {
-                    if let tp_world::WorldHitTarget::ActorPart(o) = hit.target {
-                        if let Some(&(ai, _)) = self.world.model_actors.part_of.get(&o) {
-                            let id = self.world.model_actors.list[ai].id.clone();
-                            let push = fwd.normalize_or_zero() * 120.0 + DVec3::new(0.0, 40.0, 0.0);
-                            self.world.apply_command(Command::ModelActor(serde_json::json!({
-                                "type": "actor/v1", "id": id, "ragdoll": true, "impulse": [push.x, push.y, push.z]
-                            })));
-                            self.set_toast(format!("{id}: limp"));
-                            return;
-                        }
+                // (a scene's model actor under the ray: limp, shoved along it; else a voxel character as the oracle's games add one,
+                // `actor-spawn/v1`: Erika when the scene has her (her files in models/local, never committed), else test-models'
+                // humanoid when it has it, facing the camera; a scene that declares neither refuses it: the humanoid ragdoll then.
+                // `VoxelWorld::actor_tool`, `tp-bench gpu --actor-tool`'s too)
+                let id = format!("panel-actor-{}", self.actor_seq + 1);
+                match self.world.actor_tool(eye, fwd, &id, ACTOR_TOOL_MODELS, self.camera.yaw) {
+                    tp_world::ActorToolOutcome::Limp(id) => self.set_toast(format!("{id}: limp")),
+                    tp_world::ActorToolOutcome::Spawned(what) => {
+                        self.actor_seq += 1;
+                        self.set_toast(what);
+                    }
+                    tp_world::ActorToolOutcome::Fallback { humanoid, refused } => {
+                        self.actor_seq += 1;
+                        self.set_toast(format!("Spawned active ragdoll #{humanoid} ({refused})"));
                     }
                 }
-                let spawn_pos = self
-                    .world
-                    .raycast(eye, fwd, 80.0)
-                    .map(|h| h.point + DVec3::new(0.0, 0.04, 0.0))
-                    .unwrap_or_else(|| self.world.find_spawn(eye.x + fwd.x * 4.0, eye.z + fwd.z * 4.0, 0.04));
-                // (a voxel character as the oracle's games add one, `actor-spawn/v1`: Erika when her files are here (models/local,
-                // never committed), else test-models' humanoid, facing the camera; the world does not take `actor-spawn/v1` yet (an
-                // actor of that id made, or not): until it does, the humanoid ragdoll below)
-                let (model, clip) = self.actor_model();
-                self.actor_seq += 1;
-                let id = format!("panel-actor-{}", self.actor_seq);
-                let yaw_deg = (self.camera.yaw.to_degrees() + 180.0).rem_euclid(360.0);
-                self.world.apply_command(Command::ModelActor(serde_json::json!({
-                    "type": "actor-spawn/v1", "id": id, "model": model, "clip": clip,
-                    "position": [spawn_pos.x, spawn_pos.y, spawn_pos.z], "yaw": yaw_deg
-                })));
-                if self.world.model_actors.list.iter().any(|a| a.id == id) {
-                    self.set_toast(format!("{id}: {model}"));
-                    return;
-                }
-                let aid = self.world.spawn_humanoid(spawn_pos, self.camera.yaw);
-                self.world.apply_command(Command::ActorRagdoll {
-                    actor_id: aid,
-                    active: true,
-                    impulse: Some(DVec3::new(0.0, 0.5, 0.0)),
-                });
-                self.set_toast(format!("Spawned active ragdoll #{aid} ({model}: actor-spawn/v1 not ported yet)"));
             }
-        }
-    }
-
-    /// The model the Actor tool asks for (`actor-spawn/v1`) and its clip at rest: Erika (`test-mixamo`'s `erika`, her FBX in the
-    /// scenes' `models/local/`, git-ignored) when her files are there, else `test-models`' humanoid.
-    fn actor_model(&self) -> (&'static str, &'static str) {
-        if self.scenes_dir.join("models").join("local").join("erika-archer.fbx").is_file() {
-            ("erika", "rest")
-        } else {
-            ("human", "idle")
         }
     }
 
@@ -1189,4 +1178,9 @@ fn sync_water(
     let mut particles = world.particle_segments();
     particles.extend_from_slice(&splashes.list);
     renderer.set_particles(ctx, &particles);
+    let rev = world.particle_water.revision;
+    if !world.particle_water.particles.is_empty() || rev != 0 || first {
+        let clusters = world.particle_water_volumes();
+        renderer.sync_fluid_clusters(rev, clusters);
+    }
 }

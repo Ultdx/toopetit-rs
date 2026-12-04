@@ -98,6 +98,32 @@ impl VoxelWorld {
         if stamps.is_empty() {
             return 0;
         }
+        // Grow loaded columns upward if any stamp or its raised rim approaches a column's top
+        // (`terrain.ts:fitUp`: never loads unloaded columns, no-op when >= 16 cm headroom remains).
+        for s in stamps {
+            let reach = s.length.max(s.width) * 0.5 + 0.1;
+            let mut x0 = s.at.x - reach;
+            let mut x1 = s.at.x + reach;
+            let mut z0 = s.at.z - reach;
+            let mut z1 = s.at.z + reach;
+            let mut max_y = s.at.y;
+            if let Some(from) = s.from {
+                x0 = x0.min(from.x - reach);
+                x1 = x1.max(from.x + reach);
+                z0 = z0.min(from.z - reach);
+                z1 = z1.max(from.z + reach);
+                max_y = max_y.max(from.y);
+            }
+            if let Some((surf_y, _)) = self.terrain.column_surface(s.at.x, s.at.z) {
+                max_y = max_y.max(surf_y);
+            }
+            self.terrain.fit_up(
+                DVec3::new(x0, 0.0, z0),
+                DVec3::new(x1, 0.0, z1),
+                max_y + 0.18,
+                self.tick,
+            );
+        }
         let out = {
             let ground = TerrainGround::of(&self.terrain);
             let missed = stamps.iter().filter(|s| !self.terrain.columns.contains_key(&self.terrain.col_coords(s.at.x, s.at.z))).count();

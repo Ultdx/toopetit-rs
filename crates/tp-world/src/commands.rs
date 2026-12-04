@@ -79,6 +79,19 @@ pub enum CommandOutcome {
     Refused(String),
     /// `place/v1`'s answer: the object made, or why not.
     Placed(crate::place::PlaceReport),
+    /// How many things a command did (`velocity/v1`: the bodies whose velocities it set).
+    Count(u32),
+    /// `vehicle/v1`'s `seat`: the seat taken or left.
+    Seated(crate::actor_seats::SeatAnswer),
+}
+
+/// One body of `velocity/v1`: its object, its linear velocity (m/s, its centre of mass's) and angular velocity (rad/s) in the world's
+/// frame; one left out kept.
+#[derive(Debug, Clone, Copy)]
+pub struct VelocityBody {
+    pub object: ObjectId,
+    pub linear: Option<DVec3>,
+    pub angular: Option<DVec3>,
 }
 
 /// Strongly-typed command dispatched to [`crate::VoxelWorld::apply_command`].
@@ -115,14 +128,19 @@ pub enum Command {
         ignite: bool,
         seed: u32,
     },
+    /// `modify-volume/v1`: `targets` (the objects' ids) edits those objects only, never the terrain, up to 64 M cells when they are all
+    /// regional (8 M otherwise); none: whatever the shape overlaps.
     ModifyVolume {
         shape: ModifyShape,
         op: ModifyOp,
         material: u8,
         only_materials: Option<Vec<u8>>,
         undo: UndoMode,
+        targets: Option<Vec<ObjectId>>,
     },
-    CreateStructure {
+    /// A block of `dims_cm` voxels of one matter, of any mode, made at once (the port's, for tests and tools: not the oracle's
+    /// `create-structure/v1`); undone by taking it away.
+    AddBlock {
         name: String,
         origin: DVec3,
         rotation: DQuat,
@@ -130,6 +148,17 @@ pub enum Command {
         material: u8,
         mode: Mode,
         undo: UndoMode,
+    },
+    /// `create-structure/v1` (`VoxelWorld::create_structure`): an empty regional static object for a player's construction, 16 to
+    /// 16 384 voxels a side, its corner at `position`; named `id` (else `structure-<n>`), labelled `name`; `material` its nominal
+    /// matter. Its matter comes by `modify-volume/v1` with its id in `targets`. Never undone.
+    CreateStructure {
+        id: Option<String>,
+        name: Option<String>,
+        position: DVec3,
+        rotation: DQuat,
+        dims: [i32; 3],
+        material: u8,
     },
     Undo {
         mode: UndoMode,
@@ -167,6 +196,15 @@ pub enum Command {
         linear: DVec3,
         angular: Option<DVec3>,
     },
+    /// `velocity/v1`: velocities given to bodies as they are before the next step (64 at most; static, kinematic and mounted objects
+    /// skipped), applied where a push is, before the step's speed caps; with `contacts`, the bodies held off the static matter together at
+    /// the next step (`tp_physics::hold_off`: `HoldOptions::default()` is `contacts: true`). Answers how many bodies it set.
+    Velocity {
+        bodies: Vec<VelocityBody>,
+        contacts: Option<tp_physics::HoldOptions>,
+    },
+    /// `vehicle/v1`'s `seat` (`actor_seats.rs`): a seat taken or left, an actor of the world carried by it or set down.
+    VehicleSeat(crate::actor_seats::SeatRequest),
     SetTimeScale {
         scale: f64,
     },

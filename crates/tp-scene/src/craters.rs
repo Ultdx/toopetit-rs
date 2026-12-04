@@ -4,7 +4,7 @@
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use tp_math::{hypot2, hypot3};
-use tp_voxel::{BRICK_CELLS, Palette};
+use tp_voxel::{BRICK_CELLS, BrickKey, Palette};
 
 use crate::error::SceneError;
 
@@ -12,6 +12,8 @@ const CELL: i32 = 400;
 pub const MAX_CRATER: f64 = 10_000.0;
 pub const CRATER_HEAD: usize = 32;
 pub const MAX_SHAPED: f64 = 800.0;
+/// Wall bricks per request to a generation worker (`CARVE_BATCH`, 1 MB of cells).
+pub const CARVE_BATCH: usize = 256;
 
 pub const F_U: usize = 0;
 pub const F_V: usize = 3;
@@ -751,4 +753,130 @@ impl Craters {
         }
         Ok(())
     }
+}
+
+/// Half the largest doubled offset crater `c` may remove, in voxels (`reachOf`, phase 39.9).
+pub fn reach_of(c: &Crater, palette: &Palette) -> f64 {
+    let mut one = Craters::new(i32::MIN / 2);
+    one.add(c.clone(), palette);
+    one.outer[0].sqrt() * 0.5
+}
+
+/// Checksum of a brick's cells (`voxel-world.ts:brickSum`): negative `-1 - uniform` for uniform/empty bricks,
+/// non-negative `u32` (as `i64`) for detailed bricks so uniform and detailed never collide.
+pub fn brick_sum(cells: Option<&[u8; BRICK_CELLS]>, uniform: u8) -> i64 {
+    let Some(b) = cells else {
+        return -1 - uniform as i64;
+    };
+    let mut h = 0u32;
+    for (i, chunk) in b.chunks_exact(4).enumerate() {
+        let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        h = h.wrapping_add(w.wrapping_mul((i + 1) as u32));
+    }
+    h as i64
+}
+
+/// A crater's wall bricks of one terrain column carved on a worker thread (`craters.ts:CarveTask`).
+#[derive(Debug, Clone)]
+pub struct CarveTask {
+    pub crater: Crater,
+    pub floor_y: i32,
+    pub base: [i32; 3],
+    pub keys: Vec<BrickKey>,
+    pub cells: Vec<u8>,
+}
+
+/// Worker-thread brick carve output (`craters.ts:CarveResult`).
+#[derive(Debug, Clone)]
+pub struct CarveResult {
+    pub cells: Vec<u8>,
+    pub n: Vec<i32>,
+    pub mass: Vec<f64>,
+    pub solid: Vec<i32>,
+    /// Removed cells sampled 1 in 8 (`x, y, z, matter` in column-local voxel coords).
+    pub listed: Vec<i32>,
+    /// Removed cells adjacent to remaining matter inside their brick (`x, y, z`).
+    pub seeds: Vec<i32>,
+    /// Removed cells on a brick face with no adjacent solid inside their brick (cell index `0..4096`).
+    pub faces: Vec<i32>,
+    /// Offsets into `listed`, `seeds`, and `faces` (`3 * (m + 1)` entries).
+    pub at: Vec<i32>,
+}
+
+/// Carve a batch of wall bricks for one crater (`craters.ts:carveBricks`).
+pub fn carve_bricks(mut task: CarveTask, palette: &Palette) -> CarveResult {
+    let m = task.keys.len();
+    let mut density = [0.0f64; 256];
+    for (i, mat) in palette.materials().iter().enumerate().take(256) {
+        density[i] = mat.density;
+    }
+    let mut one = Craters::new(task.floor_y);
+    one.add(task.crater, palette);
+    let mut n = vec![0i32; m];
+    let mut mass = vec![0.0f64; m];
+    let mut solid = vec![0i32; m];
+    let mut listed = Vec::new();
+    let mut seeds = Vec::new();
+    let mut faces = Vec::new();
+    let mut at = vec![0i32; 3 * (m + 1)];
+    let mut before = [0u8; BRICK_CELLS];
+    let list = [0usize];
+
+    for i in 0..m {
+        at[3 * i] = listed.len() as i32;
+        at[3 * i + 1] = seeds.len() as i32;
+        at[3 * i + 2] = faces.len() as i32;
+        let [bx, by, bz] = task.keys[i].coords();
+        let x0 = (bx as i32) * 16;
+        let y0 = (by as i32) * 16;
+        let z0 = (bz as i32) * 16;
+        let slice = &mut task.cells[i * BRICK_CELLS..(i + 1) * BRICK_CELLS];
+        let cells: &mut [u8; BRICK_CELLS] = slice.try_into().expect("brick slice");
+        before.copy_from_slice(cells);
+        let k = one.carve(
+            cells,
+            [task.base[0] + x0, task.base[1] + y0, task.base[2] + z0],
+            1,
+            &list,
+            [0, 16, 0, 16, 0, 16],
+        );
+        let mut s0 = 0i32;
+        let mut ms = 0.0f64;
+        let mut c = 0usize;
+        for j in 0..BRICK_CELLS {
+            let was = before[j];
+            if was != 0 {
+                s0 += 1;
+            }
+            if k == 0 || cells[j] == was {
+                continue;
+            }
+            ms -= density[was as usize];
+            let x = (j & 15) as i32;
+            let y = ((j >> 4) & 15) as i32;
+            let z = (j >> 8) as i32;
+            if (c & 7) == 0 {
+                listed.extend_from_slice(&[x0 + x, y0 + y, z0 + z, was as i32]);
+            }
+            c += 1;
+            if (x > 0 && cells[j - 1] != 0)
+                || (x < 15 && cells[j + 1] != 0)
+                || (y > 0 && cells[j - 16] != 0)
+                || (y < 15 && cells[j + 16] != 0)
+                || (z > 0 && cells[j - 256] != 0)
+                || (z < 15 && cells[j + 256] != 0)
+            {
+                seeds.extend_from_slice(&[x0 + x, y0 + y, z0 + z]);
+            } else if x == 0 || x == 15 || y == 0 || y == 15 || z == 0 || z == 15 {
+                faces.push(j as i32);
+            }
+        }
+        n[i] = k as i32;
+        mass[i] = ms;
+        solid[i] = s0 - k as i32;
+    }
+    at[3 * m] = listed.len() as i32;
+    at[3 * m + 1] = seeds.len() as i32;
+    at[3 * m + 2] = faces.len() as i32;
+    CarveResult { cells: task.cells, n, mass, solid, listed, seeds, faces, at }
 }

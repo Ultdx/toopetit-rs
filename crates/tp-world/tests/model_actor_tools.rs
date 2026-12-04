@@ -65,6 +65,9 @@ fn a_ragdoll_falls_on_the_floor_and_stands_up() {
     // (each part's lowest corner: the floor holds them, the joints hold them together)
     let lowest = parts.iter().map(|o| o.world_aabb().0.y).fold(f64::INFINITY, f64::min);
     let hips = parts[0].position;
+    // (the hips' centre, where `stand` looks for its place, `standUp`: the part's position is its corner, up to 25 cm from it as it lies)
+    let d = parts[0].volume.dims;
+    let centre = hips + parts[0].rotation * (DVec3::new(d.x as f64, d.y as f64, d.z as f64) * 0.005);
     let spread = parts.iter().map(|o| (o.position - hips).length()).fold(0.0, f64::max);
     eprintln!("after 4 s limp: {built} joints built, its lowest at {lowest:.3} m, its parts within {spread:.2} m of its hips at {hips:?}");
     assert!(parts.iter().all(|o| o.mode == Mode::Rigid && o.body.is_some()));
@@ -76,7 +79,9 @@ fn a_ragdoll_falls_on_the_floor_and_stands_up() {
     act(&mut w, json!({ "id": "walker", "stand": { "clip": "idle" } }));
     let a = actor(&w, "walker");
     assert!(!a.ragdoll && a.limp.iter().all(|&l| !l));
-    assert!((a.p[0] - hips.x).abs() < 0.3 && (a.p[2] - hips.z).abs() < 0.3, "where its hips were");
+    let off = [a.p[0] - centre.x, a.p[2] - centre.z];
+    eprintln!("stands {:.3} m from its hips' centre, {:.3} m from their corner", off[0].hypot(off[1]), (a.p[0] - hips.x).hypot(a.p[2] - hips.z));
+    assert!(off[0].abs() < 0.3 && off[1].abs() < 0.3, "where its hips were: {off:?}");
     assert!(a.p[1].abs() < 0.05, "its feet on the floor: {}", a.p[1]);
     assert_eq!(w.model_actors.joints.iter().filter(|j| j.id.starts_with("walker:")).count(), 0);
     for _ in 0..60 {
@@ -223,7 +228,7 @@ fn a_walking_actors_capsule_resizes_in_place_and_waits_for_overhead_room() {
     // Place a static concrete ceiling right over its crouched head at y = feet.y + 1.30 m.
     let mat = w.palette.material_index("concrete").unwrap();
     let ceil_origin = DVec3::new(feet.x - 0.5, feet.y + 1.30, feet.z - 0.5);
-    let ceil_id = match w.apply_command(Command::CreateStructure {
+    let ceil_id = match w.apply_command(Command::AddBlock {
         name: "low-ceiling".into(),
         origin: ceil_origin,
         rotation: glam::DQuat::IDENTITY,
@@ -298,4 +303,128 @@ fn step_rules_observe_actor_hits_and_runtime_spawn_remove() {
     assert_eq!(log[1][0].part, "head");
     assert_eq!(log[1][0].kind, HitKind::Push);
     assert!(log[2].is_empty(), "step_hits cleared after each rules step");
+}
+
+/// How many cells of an actor's parts are inside the static matter above the floor (the floor's top at 0).
+fn cells_in_walls(w: &VoxelWorld, id: &str) -> usize {
+    let mut cur = w.static_matter.cursor();
+    let mut n = 0;
+    for &o in &actor(w, id).parts {
+        let x = &w.objects[o];
+        let (lo, hi) = x.world_aabb();
+        cur.prepare(lo, hi, false, |_| false, false);
+        x.volume.each(|i, j, k, _| {
+            let p = x.position + x.rotation * (DVec3::new(i as f64 + 0.5, j as f64 + 0.5, k as f64 + 0.5) * 0.01);
+            if p.y > 0.03 && cur.at(p.x, p.y, p.z) != 0 {
+                n += 1;
+            }
+        });
+        cur.wide();
+    }
+    n
+}
+
+/// `velocity/v1` (the oracle's `velocity-command.test.mjs`, and `held-off.test.mjs` and `wall-press-bench.mjs` in the engine): a list of 64
+/// at most, static matter and animated parts skipped, how many set; a limp actor's parts written 2 m/s toward the statue at every step,
+/// held off it with `contacts` (its deepest contact within a centimetre, no cell in it).
+#[test]
+fn velocities_written_into_a_wall_are_held_off_with_contacts() {
+    if world().is_none() { return }
+    let run = |contacts: Option<tp_physics::HoldOptions>| {
+        let mut w = world().unwrap();
+        act(&mut w, json!({ "id": "immobile", "ragdoll": true }));
+        for _ in 0..120 {
+            w.step(FIXED_DT);
+        }
+        let statue = w.objects.values().find(|o| o.name == "statue").unwrap().world_aabb();
+        let parts = actor(&w, "immobile").parts.clone();
+        let (mut most, mut sum) = (0, 0);
+        for _ in 0..150 {
+            let bodies = parts
+                .iter()
+                .map(|&o| {
+                    let c = w.objects[o].world_aabb();
+                    let to = ((statue.0 + statue.1) * 0.5 - (c.0 + c.1) * 0.5) * DVec3::new(1.0, 0.0, 1.0);
+                    tp_world::VelocityBody { object: o, linear: Some(to.normalize() * 2.0), angular: None }
+                })
+                .collect();
+            let r = w.apply_command(Command::Velocity { bodies, contacts });
+            assert!(matches!(r, tp_world::CommandOutcome::Count(11)), "{r:?}");
+            w.step(FIXED_DT);
+            let n = cells_in_walls(&w, "immobile");
+            sum += n;
+            // (the deepest contact with the statue: its proxies' depths, m)
+            let sid = w.objects.iter().find(|(_, o)| o.name == "statue").map(|(id, _)| id);
+            for &o in &parts {
+                let Some(l) = w.objects[o].body.and_then(|h| w.physics.contacts.last.get(&h)) else { continue };
+                for c in l.samples.iter().filter(|c| c.object == sid) {
+                    most = most.max((c.depth * 1e4) as usize);
+                }
+            }
+        }
+        let hips = w.objects[parts[0]].world_aabb();
+        assert!(hips.1.x > statue.0.x && hips.0.z < statue.0.z + 0.3, "pressed against the statue: {hips:?}");
+        (most, sum, w.physics.stats.hold_stats)
+    };
+    let (free, free_sum, _) = run(None);
+    let (held, held_sum, stats) = run(Some(tp_physics::HoldOptions::default()));
+    eprintln!(
+        "written 2 m/s toward the statue for 150 steps: deepest contact {:.1} mm and {free_sum} cells in it without contacts, {:.1} mm and {held_sum} with ({stats:?})",
+        free as f64 / 10.0,
+        held as f64 / 10.0
+    );
+    // (the port's proxies hold this push without the option too: the oracle's 3 cm needs its 2D drive's forearm along a wall)
+    assert!(stats.bounded > 0 && stats.shared > 0, "{stats:?}");
+    assert!(held <= 100 && held_sum == 0, "held off: deepest {held} (0.1 mm), {held_sum} cells in");
+
+    // (a list of 65: refused; the static floor and an animated part: skipped)
+    let mut w = world().unwrap();
+    let floor = w.objects.iter().find(|(_, o)| o.mode == Mode::Static).map(|(id, _)| id).unwrap();
+    let head = w.objects.iter().find(|(_, o)| o.name == "walker/head").map(|(id, _)| id).unwrap();
+    let one = |object| tp_world::VelocityBody { object, linear: Some(DVec3::X), angular: None };
+    assert!(matches!(w.apply_command(Command::Velocity { bodies: vec![one(head); 65], contacts: None }), tp_world::CommandOutcome::Refused(_)));
+    assert!(matches!(w.apply_command(Command::Velocity { bodies: vec![one(floor), one(head)], contacts: None }), tp_world::CommandOutcome::Count(0)));
+    let bad = tp_world::VelocityBody { object: head, linear: Some(DVec3::new(f64::NAN, 0.0, 0.0)), angular: None };
+    assert!(matches!(w.apply_command(Command::Velocity { bodies: vec![bad], contacts: None }), tp_world::CommandOutcome::Refused(_)));
+}
+
+/// `touching` (`ctx.touching`) and `tone.ground`: a limp actor lying on the floor touches it by its parts, still once asleep; an animated
+/// actor on its walking body touches it by its legs; a lying actor's tone with `ground` holds its drive on the parts resting.
+#[test]
+fn a_lying_ragdoll_touches_the_floor_and_its_tone_holds_on_the_ground() {
+    let Some(mut w) = world() else { return };
+    for _ in 0..10 {
+        w.step(FIXED_DT);
+    }
+    let legs = w.model_actors.touching("walker", &w.objects, &w.physics);
+    assert_eq!(legs, ["upLegL", "upLegR", "legL", "legR"], "walking on its body");
+    assert!(w.model_actors.touching("immobile", &w.objects, &w.physics).is_empty(), "no walking body: none");
+    act(&mut w, json!({ "id": "runner", "ragdoll": true }));
+    for _ in 0..240 {
+        w.step(FIXED_DT);
+    }
+    let parts = actor(&w, "runner").parts.clone();
+    let asleep = parts.iter().all(|&o| w.objects[o].body.and_then(|h| w.physics.bodies.get(h)).is_some_and(|b| b.is_sleeping()));
+    let lying = w.model_actors.touching("runner", &w.objects, &w.physics);
+    eprintln!("lying after 4 s (asleep: {asleep}): {lying:?}");
+    assert!(lying.len() >= 3, "{lying:?}");
+    // (asleep, it still touches: its contacts' count kept while its body sleeps, `enabled`)
+    for &o in &parts {
+        if let Some(rb) = w.objects[o].body.and_then(|h| w.physics.bodies.get_mut(h)) {
+            rb.sleep();
+        }
+    }
+    w.step(FIXED_DT);
+    let still = w.model_actors.touching("runner", &w.objects, &w.physics);
+    assert_eq!(still, lying, "asleep, the same parts touch");
+    // (its tone with `ground`, a target on its knees: the drive holds the sides resting on the floor)
+    act(&mut w, json!({ "id": "runner", "tone": { "stiffness": 40, "damping": 4, "ground": true, "bones": { "legL": { "angles": [-60, 0, 0] }, "legR": { "angles": [-60, 0, 0] } } } }));
+    assert_eq!(w.model_actors.grounded().len(), 11);
+    let mut held = 0;
+    for _ in 0..30 {
+        w.step(FIXED_DT);
+        held = held.max(w.physics.stats.drive_stats.held);
+    }
+    eprintln!("drive with ground: {:?}", w.physics.stats.drive_stats);
+    assert!(held > 0, "a side held by the ground at some step");
 }

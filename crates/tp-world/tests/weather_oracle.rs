@@ -270,8 +270,14 @@ fn far_strikes_leave_no_crater_where_no_column_is_loaded() {
     assert!(w.weather_strikes >= 20, "{} strikes in 10 s", w.weather_strikes);
     assert!(made > 0 && made < w.weather_strikes, "{made} blasts of {} strikes", w.weather_strikes);
     assert_eq!(w.terrain.craters.len() as u64, made, "a crater for each blast, none where no column is loaded");
+    // (the focus streams a ±6.4 m square of columns, `TerrainField.square`, so loaded-column strikes
+    // stay within 6.4 + 0.5 < 8.0 m along both axes while far strikes up to 12 m away leave nothing)
     for c in &w.terrain.craters {
-        assert!(c.center.x.hypot(c.center.z) < 8.0, "a crater at {:?}, away from the loaded columns", c.center);
+        assert!(
+            c.center.x.abs().max(c.center.z.abs()) < 8.0,
+            "a crater at {:?}, away from the loaded columns",
+            c.center
+        );
     }
 }
 

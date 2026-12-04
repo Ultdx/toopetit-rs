@@ -19,6 +19,8 @@ use tp_voxel::{
 
 /// `ASKED`: requests of an object's nodes in flight at most (8 nodes each).
 pub const ASKED: usize = 48;
+/// The level-0 bricks a regional tree knows past which it gives back those far from the eye (`ObjectTrees.update`: `rv.known.size > 4096`).
+pub const EVICT_KNOWN: usize = 4096;
 
 /// A list of nodes `(k, key)` of one object to sample, the nearest first (`priority`: its distance, voxels).
 struct Job {
@@ -173,7 +175,21 @@ pub struct RegionalEntry {
     pub grew: bool,
     /// Its document's overrides, as the level-0 bricks they make, drawn as edited ones once its root is made.
     pub overrides: Vec<(BrickKey, NodeContent)>,
+    /// Edited level-0 bricks given back (far from the eye), as their runs (`RegionalVolume.stored`).
+    pub stored: FxHashMap<BrickKey, Vec<u8>>,
+    /// Level-0 bricks given back since it was made (a count, for the benches).
+    pub evicted: u64,
+    /// Whether samplers answer for it (`rv.remote`): the designs its edits lack are then asked of them, never sampled on the render thread.
+    pub remote: bool,
+    /// The designs asked and not here yet, those to ask at the next [`RegionalEntry::ask_designs`], and the edited bricks waiting for the
+    /// designs of their path (`designAsked`, `designWant`, `redo`).
+    pub design_asked: FxHashSet<(u8, BrickKey)>,
+    pub design_want: Vec<(u8, BrickKey)>,
+    pub redo: FxHashSet<BrickKey>,
 }
+
+/// Designs asked a request (each request a job of the samplers: several, shared by their threads).
+const DESIGNS: usize = 16;
 
 impl RegionalEntry {
     pub fn new(generator: Arc<dyn VoxelGenerator + Send + Sync>, serial: u64, r_level: u8) -> Self {
@@ -190,6 +206,32 @@ impl RegionalEntry {
             received: 0,
             grew: false,
             overrides: Vec::new(),
+            stored: FxHashMap::default(),
+            evicted: 0,
+            remote: false,
+            design_asked: FxHashSet::default(),
+            design_want: Vec::new(),
+            redo: FxHashSet::default(),
+        }
+    }
+
+    /// Whether the design of edited node `(k, key)` is here (`designReady`): else asked of the samplers at the next
+    /// [`Self::ask_designs`], the node as it was until then. Always without samplers (sampled where it is needed).
+    pub fn design_ready(&mut self, k: u8, key: BrickKey) -> bool {
+        if !self.remote || self.design[k as usize].contains_key(&key) {
+            return true;
+        }
+        if self.design_asked.insert((k, key)) {
+            self.design_want.push((k, key));
+        }
+        false
+    }
+
+    /// The designs wanted asked of the samplers, before the trees' nodes (an edit is a hole the player waits for).
+    pub fn ask_designs(&mut self, dims: IVec3, pool: &SamplerPool) {
+        for list in std::mem::take(&mut self.design_want).chunks(DESIGNS) {
+            self.inflight += 1;
+            pool.ask(self.serial, &self.generator, dims, list.to_vec(), -1.0);
         }
     }
 

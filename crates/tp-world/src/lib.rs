@@ -7,12 +7,16 @@
 //! Zero `wgpu`/`winit`/`egui`/`std::fs` dependencies; 100% `wasm32-unknown-unknown` compatible.
 
 pub mod actor_parts;
+pub use actor_parts::ActorToolOutcome;
 pub mod actor_physics;
+pub mod actor_seats;
+pub use actor_seats::{SeatAnswer, SeatRequest, SeatSwapped};
 pub mod actors;
 mod column_copy;
 #[cfg(not(target_arch = "wasm32"))]
 mod column_pool;
 pub mod commands;
+pub mod crater_carve;
 pub mod cut_resting;
 mod fire_world;
 pub mod crash_world;
@@ -28,6 +32,8 @@ pub mod models;
 pub mod object;
 pub mod queries;
 pub mod regional;
+pub mod regional_lattice;
+pub mod storage;
 mod rigid_joints;
 pub mod place;
 pub mod rules;
@@ -38,6 +44,7 @@ pub mod terrain_islands;
 pub mod terrain_stream;
 pub mod transactions;
 pub mod vehicles_world;
+pub mod water_particles_world;
 pub mod water_world;
 pub mod weather;
 pub mod world;
@@ -45,7 +52,7 @@ pub mod world;
 pub use actors::{ACTOR_FAR_DIST_M, Actor, ActorMode, ActorPartBinding, Actors, GLUED_PART_DIST_M};
 pub use model_actors::{ActorChanges, ActorHit, HitKind};
 pub use commands::{
-    Command, CommandOutcome, ExplodeReport, ModifyOp, ModifyReport, ModifyShape, UndoMode,
+    Command, CommandOutcome, ExplodeReport, ModifyOp, ModifyReport, ModifyShape, UndoMode, VelocityBody,
 };
 pub use models::{
     ModelJointKind, ModelPart, VoxelModel, evaluate_walk_poses, procedural_humanoid,
@@ -53,13 +60,14 @@ pub use models::{
 pub use object::{Mode, ObjectAnchor, ObjectLight, ScatterMark, VoxelObject};
 pub use queries::{WorldHitTarget, WorldRayHit, find_spawn, raycast_world};
 pub use regional::RegionalPart;
+pub use storage::{ChunkRecord, ChunkStore, MemoryStore, load_regional_volume, regional_key, save_regional_volume};
 pub use rules::{RenderObjectPose, RenderSnapshot};
 pub use step_rules::{
     ACTION_STEPS, ACTIONS_MOST, ActorView, AnswerId, NoRules, PlayerView, RulesState, StepAction, StepContext, StepRules,
 };
 pub use terrain_stream::{
-    COL_BLOCK, COL_SIDE, COL_SIZE_M, CraterRecord, GrownColumn, MAX_COLUMN, TerrainColumn, TerrainGenConfig,
-    TerrainStream,
+    COL_BLOCK, COL_SIDE, COL_SIZE_M, ColSquare, CraterRecord, DEEPEN_ASKED, DEEPEN_MS, GrownColumn,
+    MAX_COLUMN, SHALLOW_FAR, SHALLOW_NEAR, TerrainColumn, TerrainGenConfig, TerrainStream,
 };
 pub use transactions::{
     BrickDelta, BrickState, MAX_LOG_BYTES, MAX_TRANSACTIONS, TargetVolume, TransactionEntry,
@@ -68,6 +76,6 @@ pub use transactions::{
 pub use vehicles_world::{Imprinted, VehiclesState};
 pub use weather::{PRESET_FADE, WeatherCommand, WeatherPreset};
 pub use world::{FIXED_DT, SceneJet, StepPace, VoxelWorld, WorldStats};
-pub use world_queries::{Pending, Query, QueryFilter, QueryHit, SPAWN_DEFAULTS, SpawnOptions, WorldQueries};
+pub use world_queries::{ActorsFilter, Pending, Query, QueryFilter, QueryHit, SPAWN_DEFAULTS, SpawnOptions, WorldQueries};
 pub use place::{PlaceLight, PlaceReport, PlaceRequest};
 pub use session::{Session, SessionError, SessionOptions};

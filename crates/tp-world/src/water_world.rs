@@ -230,10 +230,41 @@ impl Ground for WorldGround<'_> {
     }
 }
 
+/// [`tp_physics::AirMapSource`] over loaded terrain columns for off-thread [`tp_physics::AirMap`]
+/// population and refresh (`voxel-world.ts:terrainAir`).
+pub struct WorldAirSource<'a> {
+    terrain: &'a TerrainStream,
+    origin: DVec3,
+    cell: f64,
+}
+
+impl tp_physics::AirMapSource for WorldAirSource<'_> {
+    #[inline]
+    fn air(&mut self, x: i32, y: i32, z: i32) -> Option<bool> {
+        let o = self.origin;
+        let c = self.cell;
+        terrain_air(
+            self.terrain,
+            o.x + (x as f64 + 0.5) * c,
+            o.y + (y as f64 + 0.5) * c,
+            o.z + (z as f64 + 0.5) * c,
+        )
+    }
+}
+
 impl VoxelWorld {
     /// The water's ground (its infiltration and sea's columns with it).
     pub fn water_ground(&self) -> WorldGround<'_> {
         layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref(), &self.water)
+    }
+
+    /// The water pockets' air source over loaded terrain columns (`AirMapSource`).
+    pub fn water_air(&self) -> WorldAirSource<'_> {
+        WorldAirSource {
+            terrain: &self.terrain,
+            origin: self.water.origin,
+            cell: self.water.config.cell,
+        }
     }
 
     /// Whether the world has water to tell of its edits (`hasWater`).

@@ -1,19 +1,19 @@
 //! Columns generated out of the step (the oracle's generation workers, `ChunkPool`, and their `feed`/`arrive`): long-lived
 //! threads, each its own terrain job made once with the reliefs' shared parts (`ReliefParts`: its first relief costs what the
 //! next ones do), fed column requests by the stream nearest first and a few per thread at a time (`ChunkPool`'s 4 columns
-//! waiting per worker), the columns taken as they arrive (`TerrainStream::take_arrivals`). A request carries the craters
-//! made so far; those made after it are carved at its arrival (`carveColumn`). Native only: wasm32 has no threads here, its
-//! columns are made in the step as before.
+//! waiting per worker), the columns taken as they arrive (`TerrainStream::take_arrivals`). Also serves shallow-column
+//! deepening (`Ask::Deepen`, `ChunkJob.deeper`), wall-brick crater carving (`Ask::Carve`, `carveBricks`), and lying-snow
+//! surface updates (`Ask::SnowBricks`). Native only: wasm32 runs synchronously in the step.
 
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use glam::DVec3;
 use rustc_hash::FxHashSet;
-use tp_scene::{ReliefParts, TerrainChunkJob};
+use tp_scene::{CarveResult, CarveTask, Crater, DeeperColumn, ReliefParts, TerrainChunkJob, carve_bricks};
 use tp_voxel::{BRICK_CELLS, BrickKey, Palette};
 
 use crate::column_copy::ColumnCopy;
@@ -27,18 +27,37 @@ enum Ask {
     Column {
         cx: i32,
         cz: i32,
+        shallow: bool,
         craters: Arc<[CraterRecord]>,
+        oracle_craters: Arc<[Crater]>,
         /// Its copy when it left (decoded here instead of generated).
         copy: Option<Arc<ColumnCopy>>,
+        copy_back: bool,
         snow_depth: f64,
         snow_floor: f64,
         snow_was: f64,
+    },
+    Deepen {
+        cx: i32,
+        cz: i32,
+        y_base: i32,
+        height: i32,
+        oracle_craters: Arc<[Crater]>,
+        snow_depth: f64,
+        snow_floor: f64,
+        snow_was: f64,
+    },
+    Carve {
+        job_id: u64,
+        batch_id: u64,
+        task: CarveTask,
     },
     SnowBricks {
         cx: i32,
         cz: i32,
         y_base: i32,
         height: i32,
+        oracle_craters: Arc<[Crater]>,
         snow_depth: f64,
         snow_floor: f64,
         snow_was: f64,
@@ -52,6 +71,24 @@ pub(crate) struct Made {
     pub cz: i32,
     pub column: Option<TerrainColumn>,
     pub craters: usize,
+    pub oracle_craters: usize,
+}
+
+/// A `deepen` reply from the pool (`ChunkPool.deepen`, session 47).
+/// `result`: `Ok(Some(d))` = gained lower layers, `Ok(None)` = already deep enough, `Err(())` = worker panicked.
+pub(crate) struct Deepened {
+    pub cx: i32,
+    pub cz: i32,
+    pub y_base: i32,
+    pub height: i32,
+    pub result: Result<Option<DeeperColumn>, ()>,
+}
+
+/// A `carve` reply from the pool (`ChunkPool.carve`, phase 14).
+pub(crate) struct Carved {
+    pub job_id: u64,
+    pub batch_id: u64,
+    pub result: Option<CarveResult>,
 }
 
 /// A `snow_bricks` reply from the pool (`ChunkPool.snowBricks`, phase 32.4).
@@ -63,16 +100,34 @@ pub(crate) struct SnowMade {
     pub bricks: Option<Vec<(BrickKey, Box<[u8; BRICK_CELLS]>)>>,
 }
 
-/// The threads that make the terrain's columns.
+fn sync_worker_craters(job: &mut TerrainChunkJob, list: &[Crater], palette: &Palette) {
+    if job.craters.len() > list.len() {
+        let floor_y = job.craters.floor_y;
+        job.craters = tp_scene::Craters::new(floor_y);
+    }
+    if job.craters.len() < list.len() {
+        for c in &list[job.craters.len()..] {
+            job.craters.add(c.clone(), palette);
+        }
+    }
+}
+
+/// The threads that make, deepen, and carve the terrain's columns.
 pub struct ColumnPool {
     asks: Option<Sender<Ask>>,
     made: Receiver<Made>,
+    deepened: Receiver<Deepened>,
+    carved: Receiver<Carved>,
     snow_made: Receiver<SnowMade>,
     threads: Vec<JoinHandle<()>>,
     /// The columns asked and not taken yet.
     pub(crate) waiting: FxHashSet<(i32, i32)>,
-    /// The craters as last sent, kept while the list does not change (a copy per request otherwise).
+    /// The shallow columns currently being deepened by workers.
+    pub(crate) deepening: FxHashSet<(i32, i32)>,
+    /// The legacy craters as last sent, kept while the list does not change.
     craters: Arc<[CraterRecord]>,
+    /// The oracle terrain craters as last sent, kept while the list does not change.
+    oracle_craters: Arc<[Crater]>,
     /// The columns its threads made, the nanoseconds they took, and those whose making panicked.
     work: Arc<[AtomicU64; 3]>,
     /// Set as it is dropped: its threads leave the requests still queued.
@@ -95,6 +150,8 @@ impl ColumnPool {
         };
         let (ask_tx, ask_rx) = mpsc::channel::<Ask>();
         let (made_tx, made_rx) = mpsc::channel::<Made>();
+        let (deepen_tx, deepen_rx) = mpsc::channel::<Deepened>();
+        let (carve_tx, carve_rx) = mpsc::channel::<Carved>();
         let (snow_tx, snow_rx) = mpsc::channel::<SnowMade>();
         let ask_rx = Arc::new(Mutex::new(ask_rx));
         let work: Arc<[AtomicU64; 3]> = Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]);
@@ -103,6 +160,8 @@ impl ColumnPool {
             .map(|i| {
                 let asks = Arc::clone(&ask_rx);
                 let made = made_tx.clone();
+                let deepened = deepen_tx.clone();
+                let carved = carve_tx.clone();
                 let snow_made = snow_tx.clone();
                 let cfg = cfg.clone();
                 let palette = Arc::clone(palette);
@@ -132,20 +191,43 @@ impl ColumnPool {
                                 return;
                             }
                             match ask {
-                                Ask::Column { cx, cz, craters, copy, snow_depth, snow_floor, snow_was } => {
+                                Ask::Column {
+                                    cx,
+                                    cz,
+                                    shallow,
+                                    craters,
+                                    oracle_craters,
+                                    copy,
+                                    copy_back,
+                                    snow_depth,
+                                    snow_floor,
+                                    snow_was,
+                                } => {
                                     job.snow_was = job.snow_was.max(snow_was);
                                     job.set_snow(snow_depth, snow_floor);
+                                    sync_worker_craters(&mut job, &oracle_craters, &palette);
                                     let t = std::time::Instant::now();
                                     // (a panic in the generator: the column comes back empty-handed and is asked again later, its
                                     // job made anew; never a column waited for forever)
                                     let column = catch_unwind(AssertUnwindSafe(|| match &copy {
-                                        Some(c) => TerrainStream::column_from_copy(c, origin, cx, cz, &craters, 0),
+                                        Some(c) => TerrainStream::column_from_copy(
+                                            c,
+                                            origin,
+                                            &palette,
+                                            cx,
+                                            cz,
+                                            &craters,
+                                            &job.craters,
+                                            copy_back,
+                                            0,
+                                        ),
                                         None => TerrainStream::build_column_with_job(
                                             Some(&mut job),
                                             origin,
                                             &palette,
                                             cx,
                                             cz,
+                                            shallow,
                                             &craters,
                                             0,
                                         ),
@@ -158,14 +240,69 @@ impl ColumnPool {
                                         work[2].fetch_add(1, Ordering::Relaxed);
                                         job = new_job();
                                     }
-                                    let m = Made { cx, cz, column, craters: craters.len() };
+                                    let m = Made {
+                                        cx,
+                                        cz,
+                                        column,
+                                        craters: craters.len(),
+                                        oracle_craters: oracle_craters.len(),
+                                    };
                                     if made.send(m).is_err() {
                                         return;
                                     }
                                 }
-                                Ask::SnowBricks { cx, cz, y_base, height, snow_depth, snow_floor, snow_was } => {
+                                Ask::Deepen {
+                                    cx,
+                                    cz,
+                                    y_base,
+                                    height,
+                                    oracle_craters,
+                                    snow_depth,
+                                    snow_floor,
+                                    snow_was,
+                                } => {
                                     job.snow_was = job.snow_was.max(snow_was);
                                     job.set_snow(snow_depth, snow_floor);
+                                    sync_worker_craters(&mut job, &oracle_craters, &palette);
+                                    let res = catch_unwind(AssertUnwindSafe(|| {
+                                        job.deeper(cx, cz, y_base, height).map_err(|_| ())
+                                    }));
+                                    let result = match res {
+                                        Ok(Ok(v)) => Ok(v),
+                                        _ => {
+                                            job = new_job();
+                                            Err(())
+                                        }
+                                    };
+                                    if deepened
+                                        .send(Deepened { cx, cz, y_base, height, result })
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                }
+                                Ask::Carve { job_id, batch_id, task } => {
+                                    let result = catch_unwind(AssertUnwindSafe(|| {
+                                        carve_bricks(task, &palette)
+                                    }))
+                                    .ok();
+                                    if carved.send(Carved { job_id, batch_id, result }).is_err() {
+                                        return;
+                                    }
+                                }
+                                Ask::SnowBricks {
+                                    cx,
+                                    cz,
+                                    y_base,
+                                    height,
+                                    oracle_craters,
+                                    snow_depth,
+                                    snow_floor,
+                                    snow_was,
+                                } => {
+                                    job.snow_was = job.snow_was.max(snow_was);
+                                    job.set_snow(snow_depth, snow_floor);
+                                    sync_worker_craters(&mut job, &oracle_craters, &palette);
                                     let bricks = catch_unwind(AssertUnwindSafe(|| {
                                         job.snow_bricks(cx, cz, y_base, height).ok()
                                     }))
@@ -187,10 +324,14 @@ impl ColumnPool {
         Self {
             asks: Some(ask_tx),
             made: made_rx,
+            deepened: deepen_rx,
+            carved: carve_rx,
             snow_made: snow_rx,
             threads,
             waiting: FxHashSet::default(),
+            deepening: FxHashSet::default(),
             craters: Arc::from([]),
+            oracle_craters: Arc::from([]),
             work,
             stop,
         }
@@ -217,14 +358,26 @@ impl ColumnPool {
         (self.size() * WAITING_PER_THREAD).saturating_sub(self.waiting.len())
     }
 
+    fn sync_shared_craters(&mut self, craters: &[CraterRecord], oracle_craters: &[Crater]) {
+        if self.craters.len() != craters.len() {
+            self.craters = Arc::from(craters);
+        }
+        if self.oracle_craters.len() != oracle_craters.len() {
+            self.oracle_craters = Arc::from(oracle_craters);
+        }
+    }
+
     /// Ask for a column, with the craters made so far (and its copy, if it left) and current snow state.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn ask(
         &mut self,
         cx: i32,
         cz: i32,
+        shallow: bool,
         craters: &[CraterRecord],
+        oracle_craters: &[Crater],
         copy: Option<Arc<ColumnCopy>>,
+        copy_back: bool,
         snow_depth: f64,
         snow_floor: f64,
         snow_was: f64,
@@ -232,20 +385,106 @@ impl ColumnPool {
         if !self.waiting.insert((cx, cz)) {
             return;
         }
-        if self.craters.len() != craters.len() {
-            self.craters = Arc::from(craters);
-        }
+        self.sync_shared_craters(craters, oracle_craters);
         if let Some(tx) = &self.asks {
             let _ = tx.send(Ask::Column {
                 cx,
                 cz,
+                shallow,
                 craters: Arc::clone(&self.craters),
+                oracle_craters: Arc::clone(&self.oracle_craters),
                 copy,
+                copy_back,
                 snow_depth,
                 snow_floor,
                 snow_was,
             });
         }
+    }
+
+    /// Ask a worker thread to deepen a shallow column (`ChunkPool.deepen`, session 47).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ask_deepen(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        y_base: i32,
+        height: i32,
+        oracle_craters: &[Crater],
+        snow_depth: f64,
+        snow_floor: f64,
+        snow_was: f64,
+    ) -> bool {
+        if !self.deepening.insert((cx, cz)) {
+            return false;
+        }
+        if self.oracle_craters.len() != oracle_craters.len() {
+            self.oracle_craters = Arc::from(oracle_craters);
+        }
+        if let Some(tx) = &self.asks {
+            if tx
+                .send(Ask::Deepen {
+                    cx,
+                    cz,
+                    y_base,
+                    height,
+                    oracle_craters: Arc::clone(&self.oracle_craters),
+                    snow_depth,
+                    snow_floor,
+                    snow_was,
+                })
+                .is_ok()
+            {
+                return true;
+            }
+        }
+        self.deepening.remove(&(cx, cz));
+        false
+    }
+
+    /// Harvest one completed `deepen` reply if available.
+    pub(crate) fn take_deepened(&mut self) -> Option<Deepened> {
+        match self.deepened.try_recv() {
+            Ok(d) => {
+                self.deepening.remove(&(d.cx, d.cz));
+                Some(d)
+            }
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.deepening.clear();
+                None
+            }
+        }
+    }
+
+    /// Wait for the next completed `deepen` reply (`None` when none in flight).
+    pub(crate) fn wait_deepened(&mut self) -> Option<Deepened> {
+        if self.deepening.is_empty() {
+            return None;
+        }
+        let Ok(d) = self.deepened.recv() else {
+            self.deepening.clear();
+            return None;
+        };
+        self.deepening.remove(&(d.cx, d.cz));
+        Some(d)
+    }
+
+    /// Dispatch a wall-brick crater carve batch (`CARVE_BATCH`) to a worker thread (`ChunkPool.carve`).
+    pub(crate) fn ask_carve(&mut self, job_id: u64, batch_id: u64, task: CarveTask) -> bool {
+        self.asks
+            .as_ref()
+            .is_some_and(|tx| tx.send(Ask::Carve { job_id, batch_id, task }).is_ok())
+    }
+
+    /// Harvest one completed wall-brick crater carve batch without blocking.
+    pub(crate) fn take_carved(&mut self) -> Option<Carved> {
+        self.carved.try_recv().ok()
+    }
+
+    /// Block until one wall-brick crater carve batch arrives.
+    pub(crate) fn wait_carved(&mut self) -> Option<Carved> {
+        self.carved.recv().ok()
     }
 
     /// Ask a worker thread for `snow_bricks(cx, cz, y_base, height)` at the current snow state (`chunk-pool.ts:160`).
@@ -256,12 +495,26 @@ impl ColumnPool {
         cz: i32,
         y_base: i32,
         height: i32,
+        oracle_craters: &[Crater],
         snow_depth: f64,
         snow_floor: f64,
         snow_was: f64,
     ) -> bool {
+        if self.oracle_craters.len() != oracle_craters.len() {
+            self.oracle_craters = Arc::from(oracle_craters);
+        }
         if let Some(tx) = &self.asks {
-            tx.send(Ask::SnowBricks { cx, cz, y_base, height, snow_depth, snow_floor, snow_was }).is_ok()
+            tx.send(Ask::SnowBricks {
+                cx,
+                cz,
+                y_base,
+                height,
+                oracle_craters: Arc::clone(&self.oracle_craters),
+                snow_depth,
+                snow_floor,
+                snow_was,
+            })
+            .is_ok()
         } else {
             false
         }

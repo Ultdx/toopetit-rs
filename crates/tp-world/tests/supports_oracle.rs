@@ -81,6 +81,7 @@ fn a_dig_under_a_resting_object_drops_it_in_the_step() {
         material: 0,
         only_materials: None,
         undo: UndoMode::None,
+        targets: None,
     });
     assert_eq!(w.objects[a].mode, Mode::Static, "nothing falls before the step");
     w.step(FIXED_DT);
