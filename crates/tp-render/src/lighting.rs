@@ -222,8 +222,9 @@ pub struct LightGridGpu {
     bounce_at: usize,
 
     pub at: usize,
+    /// The window's base of its last passes, in absolute cells (the tree's window added): its texels hold the same absolute cells
+    /// wherever the tree's window is, kept when it moves.
     pub last_base: Option<[i32; 3]>,
-    pub last_corner: Option<[i32; 3]>,
     pub bounce_lo: Option<[i32; 3]>,
     pub settle_frames: u32,
     emit_lit: Vec<[u32; 3]>,
@@ -379,7 +380,6 @@ impl LightGridGpu {
             bounce_at: 0,
             at: 0,
             last_base: None,
-            last_corner: None,
             bounce_lo: None,
             settle_frames: 0,
             emit_lit: Vec::new(),
@@ -388,7 +388,6 @@ impl LightGridGpu {
 
     pub fn reset(&mut self) {
         self.last_base = None;
-        self.last_corner = None;
         self.bounce_lo = None;
         self.settle_frames = 0;
         self.emit_lit.clear();
@@ -1790,8 +1789,10 @@ impl LightingSystem {
                 corner[1].rem_euclid(dims[1]),
                 corner[2].rem_euclid(dims[2]),
             ];
-            let same_corner = g.last_corner == Some(corner);
-            let moved_window = !same_corner || g.last_base != Some(base);
+            // (the last passes' window, counted from the tree's window now: its light goes on when the eye crosses into another root
+            // cell. The oracle starts the grids again from dark there, `planner.ts`: every shadow and crown darker for a second)
+            let last = g.last_base.map(|b| [b[0] - corner[0], b[1] - corner[1], b[2] - corner[2]]);
+            let moved_window = last != Some(base);
             // Reset settling only if a newly refined/edited terrain node actually overlaps this
             // grid's world-space AABB (distant horizon refinement 200 m away leaves the fine grid calm).
             let mut box_overlaps = false;
@@ -1828,12 +1829,10 @@ impl LightingSystem {
                 params.sky_grid_info = [dims[0] as f32, dims[1] as f32, dims[2] as f32, 0.6]; // gridAo = 0.6
                 params.sky_grid_wrap = [wrap[0] as f32, wrap[1] as f32, wrap[2] as f32, torch_decay];
             } else {
-                let active_base = if !same_corner {
-                    base
-                } else if g.settle_frames >= GRID_SETTLE_FRAMES
+                let active_base = if g.settle_frames >= GRID_SETTLE_FRAMES
                     || (coarse_step > 1 && g.settle_frames >= 4 && !frame.is_multiple_of(coarse_step))
                 {
-                    g.last_base.unwrap_or(base)
+                    last.unwrap_or(base)
                 } else {
                     base
                 };
@@ -1845,7 +1844,7 @@ impl LightingSystem {
             let should_run = if g.settle_frames >= GRID_SETTLE_FRAMES {
                 false
             } else if k == 1 {
-                !same_corner || g.last_base.is_none() || g.settle_frames < 4 || frame.is_multiple_of(coarse_step)
+                last.is_none() || g.settle_frames < 4 || frame.is_multiple_of(coarse_step)
             } else {
                 true
             };
@@ -1853,12 +1852,8 @@ impl LightingSystem {
                 continue;
             }
 
-            let prev = match (g.last_base, g.last_corner) {
-                (Some(lb), Some(lc)) if lc == corner => [lb[0], lb[1], lb[2], 1],
-                _ => [0, 0, 0, 0],
-            };
-            g.last_base = Some(base);
-            g.last_corner = Some(corner);
+            let prev = last.map_or([0; 4], |b| [b[0], b[1], b[2], 1]);
+            g.last_base = Some([base[0] + corner[0], base[1] + corner[1], base[2] + corner[2]]);
             g.settle_frames = g.settle_frames.saturating_add(1);
 
             // Clear previous torch emit voxels and write current torches only if torches exist or existed.
@@ -1933,11 +1928,10 @@ impl LightingSystem {
                 if bounce_on {
                     let half = [g.dims[0] >> 1, g.dims[1] >> 1, g.dims[2] >> 1];
                     let blo = [base[0] >> 1, base[1] >> 1, base[2] >> 1];
-                    let bprev = match g.bounce_lo {
-                        Some(p) => [p[0], p[1], p[2], 1],
-                        None => [0, 0, 0, 0],
-                    };
-                    g.bounce_lo = Some(blo);
+                    // (in absolute cells too, the tree's window a whole number of them)
+                    let at = [corner[0] >> 1, corner[1] >> 1, corner[2] >> 1];
+                    let bprev = g.bounce_lo.map_or([0; 4], |p| [p[0] - at[0], p[1] - at[1], p[2] - at[2], 1]);
+                    g.bounce_lo = Some([blo[0] + at[0], blo[1] + at[1], blo[2] + at[2]]);
                     let keep = 0.85f32;
                     let bu = BouncePassUniform {
                         lo: [blo[0], blo[1], blo[2], 0],

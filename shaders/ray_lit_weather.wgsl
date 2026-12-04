@@ -981,7 +981,7 @@ fn gridBounce(p: vec3f, n: vec3f) -> vec3f {
   let q = (vec3f(P.treeEye.xyz) + P.treeEyeFrac.xyz + (p + n * 0.12 - P.eye.xyz) * 100.0) / 16.0; let rel = q - P.skyGridLo.xyz; let dims = P.skyGridInfo.xyz;
   let edge = clamp((min(min(rel.x, rel.y), min(rel.z, min(min(dims.x - rel.x, dims.y - rel.y), dims.z - rel.z))) - 2.0) / 6.0, 0.0, 1.0);
   if (edge <= 0.0) { return vec3f(0.0); }
-  return textureSampleLevel(skyBounce, skySampler, q / dims, 0.0).rgb * (edge * P.extras.z * clamp(0.5 - 0.5 * n.y, 0.0, 1.0));
+  return textureSampleLevel(skyBounce, skySampler, (q + P.skyGridWrap.xyz) / dims, 0.0).rgb * (edge * P.extras.z * clamp(0.5 - 0.5 * n.y, 0.0, 1.0));
 }
 // The contact occlusion of a terrain hit (phase 26.6, treeAo; P.extras.w its strength): read at levels 0 and 1 only, faded out over the
 // distances where the rays stop at level 1 (none at level 2: the grid of seams of worldAo came from nodes of different levels).
