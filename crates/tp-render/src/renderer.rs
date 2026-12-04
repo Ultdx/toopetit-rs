@@ -309,10 +309,34 @@ pub struct RenderStats {
     pub cpu_encode_ms: f64,
     pub cpu_submit_ms: f64,
     pub timings: FrameTimings,
-    /// The frame budget's share of the resolution (1: as set) and the LOD scale and fine reach drawn.
-    pub budget_resolution: f32,
+    /// The LOD scale and fine reach drawn, and the reach before the atlas's pressure pulls it in.
     pub detail_scale: f64,
     pub detail_reach_m: f64,
+    pub detail_reach_free_m: f64,
+}
+
+impl RenderStats {
+    /// The share of the window's resolution traced, on a side.
+    pub fn resolution_share(&self) -> f32 {
+        if self.width == 0 || self.trace_width == 0 { 1.0 } else { self.trace_width as f32 / self.width as f32 }
+    }
+
+    /// The quality drawn, as the F3 panel says it: what is traced and refined now, never the sliders.
+    pub fn quality_line(&self) -> String {
+        let mut line = format!(
+            "resolution {:.0}% | LOD scale {:.2} | fine reach {:.1} m",
+            self.resolution_share() * 100.0,
+            self.detail_scale,
+            self.detail_reach_m
+        );
+        if self.detail_reach_m < self.detail_reach_free_m - 0.05 {
+            line += &format!(" (of {:.1}: the atlas is full)", self.detail_reach_free_m);
+        }
+        if self.atlas_pressure > 1.0 {
+            line += &format!(" | far cells x{:.1}", self.atlas_pressure);
+        }
+        line
+    }
 }
 
 /// Cached scene environment parameters extracted from `SceneDescription::environment`.
@@ -400,7 +424,7 @@ pub struct VoxelRenderer {
     pub options: RenderOptions,
     /// The frame budget's state (`resolutionScale`, the detail's steps) and the GPU time of the last frames measured.
     pub budget: crate::budget::BudgetState,
-    last_gpu_ms: f64,
+    last_load: crate::budget::FrameLoad,
     last_frame_at: Option<std::time::Instant>,
 
     palette: Palette,
@@ -588,7 +612,7 @@ impl VoxelRenderer {
             light_caches,
             light_idx: 0,
             budget: crate::budget::BudgetState::default(),
-            last_gpu_ms: f64::NAN,
+            last_load: crate::budget::FrameLoad::gpu(f64::NAN),
             last_frame_at: None,
             object_tiles_buf,
             object_tiles_cpu: vec![1e30; 64],
@@ -1299,9 +1323,10 @@ impl VoxelRenderer {
         let reconstructed = taa_on && self.options.view_mode < 3 && self.options.post.reconstruct;
         // (the frame budget, `VoxelRenderer.budget`: the GPU time of the last frames; the resolution follows it only where the TAA
         // rebuilds the image at the canvas's size, the tree's detail in every mode)
-        self.budget.frame(&self.options.budget, self.frame, self.last_gpu_ms, reconstructed);
+        let best = self.options.post.reconstruct_scale;
+        self.budget.frame(&self.options.budget, self.frame, self.last_load, best, reconstructed);
         let scale = if reconstructed {
-            (self.options.post.reconstruct_scale * self.budget.resolution).clamp(0.5, 1.0)
+            self.budget.resolution(&self.options.budget, best).clamp(0.5, 1.0)
         } else {
             1.0
         };
@@ -2129,10 +2154,11 @@ impl VoxelRenderer {
         let cpu_submit_ms = t_cpu3.elapsed().as_secs_f64() * 1000.0;
         // (without timestamp queries, the time between frames: the budget then follows the frame rate itself)
         let now = std::time::Instant::now();
-        self.last_gpu_ms = if timings.total_gpu_ms > 0.0 {
-            timings.total_gpu_ms
-        } else {
-            self.last_frame_at.map_or(f64::NAN, |t| (now - t).as_secs_f64() * 1000.0)
+        let frame_ms = self.last_frame_at.map_or(f64::NAN, |t| (now - t).as_secs_f64() * 1000.0);
+        self.last_load = crate::budget::FrameLoad {
+            gpu_ms: if timings.total_gpu_ms > 0.0 { timings.total_gpu_ms } else { frame_ms },
+            frame_ms,
+            tree_ms: cpu_step_ms + cpu_sync_ms,
         };
         self.last_frame_at = Some(now);
 
@@ -2164,9 +2190,9 @@ impl VoxelRenderer {
             cpu_encode_ms,
             cpu_submit_ms,
             timings,
-            budget_resolution: self.budget.resolution,
             detail_scale: self.detail_scale_now(),
             detail_reach_m: self.reach_now(),
+            detail_reach_free_m: self.budget.effective_reach_m(&self.options.budget, self.options.detail_reach_m),
         })
     }
 }
@@ -2670,6 +2696,71 @@ mod tests {
         let trace = renderer.tree_lod.take_trace();
         assert_eq!(empty, 0, "slots without their root after the eye moved");
         assert!(trace.batches > 0, "the tree refines after its new roots: {trace:?}");
+    }
+
+    /// The F3 panel's line says what is drawn: the pixels traced of the window's, the reach as the full atlas pulls it in.
+    #[test]
+    fn the_quality_line_says_what_is_drawn() {
+        let mut s = RenderStats {
+            width: 1280,
+            height: 720,
+            trace_width: 1024,
+            trace_height: 576,
+            detail_scale: 0.5,
+            detail_reach_m: 10.0,
+            detail_reach_free_m: 16.0,
+            atlas_pressure: 1.6,
+            ..Default::default()
+        };
+        assert_eq!(s.quality_line(), "resolution 80% | LOD scale 0.50 | fine reach 10.0 m (of 16.0: the atlas is full) | far cells x1.6");
+        (s.detail_reach_m, s.atlas_pressure) = (16.0, 0.4);
+        assert_eq!(s.quality_line(), "resolution 80% | LOD scale 0.50 | fine reach 16.0 m");
+    }
+
+    /// The eye crossing into another root cell under the trees: the shade as bright as a step before. The light grids started again
+    /// from dark there, every crown's shade darker for a second (Yohan, 04/12: the shadows that flash darker while moving).
+    #[test]
+    fn the_shade_keeps_its_light_when_the_root_window_moves() {
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects	est-voxel-engine\scenes");
+        if !oracle_scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let target = OffscreenTarget::new(&ctx.device, 320, 180);
+        let mut renderer =
+            VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format)
+                .expect("create VoxelRenderer");
+        renderer.options.post.aa_mode = AaMode::None;
+        renderer.options.post.auto_exposure = false;
+        renderer.options.time_of_day = Some(10.5);
+        let source = FsAssetSource::new(&oracle_scenes);
+        let loaded = load_scene("test-forest", &source).expect("load scene");
+        let mut cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        let (edge, ground) = {
+            let rt = renderer.tree_lod.terrain.as_ref().unwrap();
+            let root = rt.root_size_voxels() as f64 / 100.0;
+            let edge = rt.origin[0] + ((cam.eye[0] - rt.origin[0]) / root).ceil() * root;
+            (edge, rt.surface_at(edge, cam.eye[2]).unwrap())
+        };
+        cam.eye = [edge - 0.02, ground + 1.7, cam.eye[2]];
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 8).expect("warm_up");
+        let mut f = 0;
+        let mut frames = |renderer: &mut VoxelRenderer, cam: &Camera, n: usize| -> f64 {
+            for _ in 0..n {
+                // (the clock held: the fronds and the clouds still)
+                renderer.render_frame(&ctx, cam, &target.view, target.width, target.height, 1.0).expect("render_frame");
+                let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+                f += 1;
+            }
+            let rgba = target.read_rgba8(&ctx).expect("read_rgba8");
+            rgba.chunks_exact(4).map(|p| p[0] as f64 + p[1] as f64 + p[2] as f64).sum::<f64>() / rgba.len() as f64
+        };
+        let settled = frames(&mut renderer, &cam, 120);
+        let corner = renderer.tree_lod.terrain.as_ref().unwrap().corner;
+        cam.eye[0] += 0.04;
+        let crossed = frames(&mut renderer, &cam, 1);
+        assert_ne!(renderer.tree_lod.terrain.as_ref().unwrap().corner, corner, "the window moved");
+        assert!(crossed > settled * 0.985, "darker when the root window moves: {settled:.2} -> {crossed:.2} (frame {f})");
     }
 
     /// Lying snow depth changes on the render tree (`TreeLod.setSnow` + `snowStep`, phase 32.4):
