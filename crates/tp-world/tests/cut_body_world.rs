@@ -3,6 +3,7 @@
 
 use glam::{DQuat, DVec3, IVec3};
 use tp_physics::ObjectId;
+use tp_scene::{FsAssetSource, load_scene};
 use tp_voxel::{Palette, SparseVolume};
 use tp_world::supports::RestsOn;
 use tp_world::{Command, CommandOutcome, FIXED_DT, Mode, ModifyOp, ModifyShape, UndoMode, VoxelWorld};
@@ -43,7 +44,11 @@ fn cells(w: &VoxelWorld, ids: &[ObjectId]) -> u64 {
 }
 
 fn sliced(w: &mut VoxelWorld, id: ObjectId, point: DVec3, normal: DVec3) -> Vec<ObjectId> {
-    match w.apply_command(Command::Slice { object: id, point, normal, apart_mps: 0.2 }) {
+    sliced_at(w, id, point, normal, 0.2)
+}
+
+fn sliced_at(w: &mut VoxelWorld, id: ObjectId, point: DVec3, normal: DVec3, apart_mps: f64) -> Vec<ObjectId> {
+    match w.apply_command(Command::Slice { object: id, point, normal, apart_mps }) {
         CommandOutcome::Sliced(r) => r.pieces,
         other => panic!("{other:?}"),
     }
@@ -258,4 +263,31 @@ fn an_undo_never_doubles_matter() {
     assert!(all_cells(&w) < count);
     assert!(matches!(undo(&mut w), CommandOutcome::Undone(_)));
     assert_eq!((blocks(&w), all_cells(&w)), (2, count));
+}
+
+/// The lab's table, its legs free on the floor: the vase on it sliced, all come to rest, it stood on nothing (`PhysicsEngine::hold_dozing`).
+#[test]
+fn a_table_stays_up_once_all_on_it_rests() {
+    let dir = "C:/Development/Projects/test-voxel-engine/scenes";
+    if !std::path::Path::new(dir).is_dir() {
+        return;
+    }
+    let mut w = VoxelWorld::from_loaded_scene(&load_scene("lab", &FsAssetSource::new(dir)).unwrap());
+    steps(&mut w, 294);
+    let find = |n: &str| w.objects.iter().find(|(_, o)| o.name == n).map(|(id, _)| id).unwrap();
+    let (vase, table) = (find("vase"), find("table"));
+    let (lo, hi) = w.objects[vase].world_aabb();
+    // (where this one fell, as the Slice tool cuts: along a line lying down on the screen, from 1.2 m)
+    let fwd = DVec3::new(-0.35, -0.35, -1.1).normalize();
+    let right = fwd.cross(DVec3::Y).normalize();
+    let (sin, cos) = std::f64::consts::FRAC_PI_2.sin_cos();
+    let pieces = sliced_at(&mut w, vase, (lo + hi) * 0.5 - fwd * 0.12, right * cos + right.cross(fwd) * sin, 0.4);
+    assert_eq!(pieces.len(), 2);
+    let stands = w.objects[table].position.y;
+    for i in 0..420 {
+        steps(&mut w, 1);
+        let y = w.objects[table].position.y;
+        assert!((y - stands).abs() < 0.01, "the table at {y:.3} m, {stands:.3} before, {i} steps after");
+    }
+    assert_eq!(w.physics.stats.awake_bodies, 0, "all at rest");
 }
