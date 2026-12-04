@@ -404,6 +404,17 @@ impl VoxelContacts {
         let carrier = *self
             .carrier
             .get_or_insert_with(|| bodies.insert(RigidBodyBuilder::fixed().build()));
+        // (the floating origin shifted, and every body with it, this one too: back at the origin, its proxies where they were)
+        let shift = bodies[carrier].translation();
+        if shift != Vector::ZERO {
+            bodies[carrier].set_translation(Vector::ZERO, false);
+            for &h in self.pools.values().flatten() {
+                let Some(col) = colliders.get_mut(h) else { continue };
+                if let Some(p) = col.position_wrt_parent().copied() {
+                    col.set_position_wrt_parent(Pose::from_parts(p.translation + shift, p.rotation));
+                }
+            }
+        }
 
         // Immutable references for parallel evaluation.
         let points_cache = &self.points_cache;
