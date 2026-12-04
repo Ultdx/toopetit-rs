@@ -974,12 +974,16 @@ impl ApplicationHandler for AppRunner {
                         app.sim_running = !app.sim_running;
                         app.set_toast(if app.sim_running { "Simulation resumed" } else { "Simulation paused" });
                     } else if pressed && code == KeyCode::KeyZ && !resp.consumed {
-                        if let CommandOutcome::Undone(id) = app.world.apply_command(Command::Undo { mode: UndoMode::Live }) {
-                            app.set_toast(format!("Undid transaction #{id}"));
+                        match app.world.apply_command(Command::Undo { mode: UndoMode::Live }) {
+                            CommandOutcome::Undone(id) => app.set_toast(format!("Undid transaction #{id}")),
+                            CommandOutcome::Refused(why) => app.set_toast(why),
+                            _ => {}
                         }
                     } else if pressed && code == KeyCode::KeyY && !resp.consumed {
-                        if let CommandOutcome::Redone(id) = app.world.apply_command(Command::Redo) {
-                            app.set_toast(format!("Redid transaction #{id}"));
+                        match app.world.apply_command(Command::Redo) {
+                            CommandOutcome::Redone(id) => app.set_toast(format!("Redid transaction #{id}")),
+                            CommandOutcome::Refused(why) => app.set_toast(why),
+                            _ => {}
                         }
                     } else if pressed
                         && !resp.consumed

@@ -3064,6 +3064,10 @@ bodies; a building, a vehicle, an actor's part, a soft or bearing object is refu
 finer voxels to come. Tests `slice.rs` (any plane: no cell lost, none twice, each on its side), `cut_body_world.rs` (sliced again and again:
 same cells, same mass; both halves of a resting object held).
 **`tp-app`:** the Slice tool, key 9, T turns the cut (a line on the screen shows it).
-**Left:** undo after a slice brings the bricks back and leaves the pieces; a piece's boxes are 32 at most, coarser than its cut face on a
-slanted plane; small parts of a cut still become rubble laid as 1 cm cells.
+**Undo (Z):** a slice is undone whole: its pieces go, its object stands where and as it stood; redo slices it again. It is refused, with a
+message, once one of the pieces has lost or gained matter. **An undo takes back only the cells its edit changed**, and leaves those changed
+since: it put back whole bricks, so the matter of a piece cut off since came twice (the oracle refuses such an undo; here what can come back
+does). A moving body's boxes and mass follow an undo. Tests `a_slice_undone_is_whole_again`, `an_undo_never_doubles_matter`.
+**Left:** a piece's boxes are 32 at most, coarser than its cut face on a slanted plane; small parts of a cut still become rubble laid as 1 cm
+cells.
 
