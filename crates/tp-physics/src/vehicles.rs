@@ -323,7 +323,8 @@ pub struct Vehicle {
     pub pilot: Option<Pilot>,
     /// Its velocity before the step (after its own impulses: what the step changed).
     pub before: Option<DVec3>,
-    pub last_crash_tick: u64,
+    /// The step of its last crash (the oracle's `crashed`, −∞ at first: it may crash from its first step).
+    pub last_crash_tick: Option<u64>,
     pub wrecked: bool,
     pub riders: Vec<(String, String)>,
     pub parts: Vec<MountedPart>,
@@ -702,7 +703,7 @@ impl Vehicle {
             plough: 0.0,
             pilot: None,
             before: None,
-            last_crash_tick: 0,
+            last_crash_tick: None,
             wrecked: false,
             riders: Vec::new(),
             parts: Vec::new(),
@@ -1214,7 +1215,7 @@ pub fn detect_vehicle_crashes(vehicles: &mut [Vehicle], dt: f64, tick: u64, orig
     let mut events = Vec::new();
     for v in vehicles.iter_mut() {
         let Some(before) = v.before else { continue };
-        if tick.saturating_sub(v.last_crash_tick) < CRASH_EVERY {
+        if v.last_crash_tick.is_some_and(|last| tick.saturating_sub(last) < CRASH_EVERY) {
             continue;
         }
         let Some(rb) = bodies.get(v.body) else { continue };
@@ -1223,7 +1224,7 @@ pub fn detect_vehicle_crashes(vehicles: &mut [Vehicle], dt: f64, tick: u64, orig
         let dv = after - before - DVec3::new(0.0, -9.81 * dt, 0.0);
         let speed = dv.length();
         if speed >= CRASH_SPEED {
-            v.last_crash_tick = tick;
+            v.last_crash_tick = Some(tick);
             let pos = origin.rapier_to_world(rb.center_of_mass());
             let normal = dv / speed;
             events.push(CrashEvent { vehicle_id: v.id, point: pos - normal * 0.5, normal, speed, mass: rb.mass() as f64, other: None });

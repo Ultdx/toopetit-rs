@@ -1,7 +1,7 @@
 //! A vehicle crash's deformation against the oracle's (phase 31: `dent.ts`, `plastic.ts`, `tear.ts`, `plough.ts`, `berm.ts`), golden
 //! `tools/oracle/dump_crash.mjs` (`tests/data/crash/crash-golden.json`). No physics: bodies and a ground built by recipe (the same in
 //! the script and here), each job stepped to its end by a count budget. Every test waits for the step of the crash port plan that makes
-//! its function (`#[ignore]`); where the port has an analogue today (`campbell_crush_depth`, `break_reach`, `crush_volume_plastic`,
+//! its function (`#[ignore]`); where the port has an analogue today (`campbell_crush_depth`, `break_reach`,
 //! `tear_volume`) it is compared for real, elsewhere the golden's shape and invariants are checked and the missing function named.
 //!   cargo test --release -p tp-physics --test crash_oracle -- --ignored --test-threads=1
 
@@ -9,7 +9,7 @@ use glam::{DVec3, IVec3};
 use serde_json::Value;
 use tp_physics::{
     CAMPBELL_STIFFNESS, CrushJob, DentJob, DentSize, ObjectFrame, Obstacle, PlasticNet, break_reach, crash_marks, crash_restitution,
-    crush_volume_plastic, dent_size, plane_at, tear_volume,
+    dent_size, plane_at, tear_volume,
 };
 use tp_voxel::{BrickKey, Palette, SparseVolume};
 
@@ -498,32 +498,7 @@ fn crushes_as_the_oracles() {
     report(&problems);
 }
 
-#[test]
-#[ignore = "until crash step 5: world.rs dents into the body (the oracle's push, -moving / |moving|) at the contact, not out of it"]
-fn a_head_on_crash_dents_the_front_as_world_rs_asks() {
-    let g = golden();
-    let m = mats(&g);
-    let palette = Palette::new();
-    // (a car going +z into a wall at 15 m/s, as `world.rs` and `vehicles.rs:detect_vehicle_crashes` give it: `normal` = dv / |dv| = -z,
-    // the dent's point the centre of mass - normal 0.5 m, its direction `-normal` (+z), its reach 0.65 m; the body the golden's `box`,
-    // its centre at (0.64, 0.32, 0.8), its front face at z = 1.6 m. The oracle's push for it: -moving / |moving| = -z)
-    let energy = 0.5 * 1300.0 * 15.0 * 15.0;
-    let normal = DVec3::NEG_Z;
-    let centre = DVec3::new(0.64, 0.32, 0.8);
-    let mut as_world = body("box", &m);
-    let res = crush_volume_plastic(&mut as_world, centre - normal * 0.5, -normal, 0.65, energy, &palette);
-    let mut as_oracle = body("box", &m);
-    let oracle_push = crush_volume_plastic(&mut as_oracle, centre - normal * 0.5, normal, 0.65, energy, &palette);
-    let face = |v: &SparseVolume| probe(v, DVec3::NEG_Z).iter().find(|l| l[0] == 64 && l[1] == 32).unwrap()[2];
-    assert!(
-        res.voxels_moved > 0 && face(&as_world) > 0,
-        "world.rs's push moves {} cells, the front at (64, 32) {} cells in; the oracle's push (-z) from the same point moves {}, the front {} in",
-        res.voxels_moved,
-        face(&as_world),
-        oracle_push.voxels_moved,
-        face(&as_oracle)
-    );
-}
+// (crash step 5, the dents of a crash in the world: `tp-world/tests/crash_world.rs`, Session 29)
 
 // ---- step 6: TearJob
 

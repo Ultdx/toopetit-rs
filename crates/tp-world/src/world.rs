@@ -14,8 +14,7 @@ use tp_physics::{
     FlyingChunk, FracturePlan, GrabState, Granular, GranularTable, ImprintTable, Machines,
     ObjectId, PhysicsEngine, PhysicsStepStats, ShallowConfig, ShallowWater, SoftBody,
     StaticMatter, StructureNet, StructureSettings, TransformPose, Vehicle, VehicleSpec,
-    crush_volume_plastic, detached_islands, detect_vehicle_crashes, execute_fracture,
-    plough_furrow_in_volume, shave_volume, step_flying_chunks,
+    detached_islands, detect_vehicle_crashes, execute_fracture, shave_volume, step_flying_chunks,
 };
 use tp_scene::{LoadedScene, ObjectMode, build_scene_objects};
 use tp_voxel::{Palette, SparseVolume, VOXEL as VOXEL_SIZE_M, chunk_shapes};
@@ -218,6 +217,8 @@ pub struct VoxelWorld {
     pub(crate) terrain_taken: Vec<IVec3>,
     /// The structural settings (`VoxelWorld.structure`: the oracle's, a scene's `world.structure` over them).
     pub structure_settings: StructureSettings,
+    /// The dents and crushes queued, the vehicles' plastic networks (`crash_world.rs`).
+    pub dents: crate::crash_world::Dents,
     /// Each object's main matter once known (`mainMatterOf`, `fracture_world.rs`).
     pub(crate) main_matters: rustc_hash::FxHashMap<ObjectId, u8>,
     /// Grains landed where no column is loaded, waiting for theirs (`DEPOSIT_COLUMNS` made a step).
@@ -315,6 +316,7 @@ impl VoxelWorld {
             support_regions: Vec::new(),
             terrain_taken: Vec::new(),
             main_matters: Default::default(),
+            dents: Default::default(),
             structure_settings: StructureSettings::default(),
             deposits_waiting: Vec::new(),
             scatter_of: FxHashMap::default(),
@@ -2628,38 +2630,13 @@ impl VoxelWorld {
                 &self.physics.bodies,
             );
             for ev in crashes {
-                let energy_j = 0.5 * ev.mass * ev.speed * ev.speed;
-                if let Some(obj) = self.objects.get_mut(ev.vehicle_id) {
-                    let local_hit = obj.rotation.conjugate() * (ev.point - obj.position);
-                    let local_dir = obj.rotation.conjugate() * (-ev.normal);
-                    let _ = crush_volume_plastic(
-                        obj.volume_mut(),
-                        local_hit,
-                        local_dir,
-                        0.65,
-                        energy_j,
-                        &self.palette,
-                    );
-                }
-                let (cx, cz) = self.terrain.col_coords(ev.point.x, ev.point.z);
-                let col = self.terrain.ensure_column(cx, cz, self.tick);
-                let origin = col.world_origin();
-                let res = plough_furrow_in_volume(
-                    col.volume_mut(),
-                    origin,
-                    ev.point,
-                    ev.point - ev.normal * 0.9,
-                    0.9,
-                    0.30,
-                    0.4,
-                    &self.palette,
-                );
-                if res.cells_carved > 0 {
-                    self.terrain.mark_written((cx, cz));
-                    self.note_water_ground(ev.point, 0.9);
-                }
+                // (what it hit and where from its chassis' contacts, dented there: `crash_world.rs`. The port ploughed a furrow at every
+                // crash; the oracle digs a crater at a crash into the ground (crash step 9), nothing at one into an object)
+                self.crash_into(&ev);
             }
         }
+        // (the first dent queued stepped: `crash_world.rs`)
+        self.step_dents();
 
         // 10. Ballistic flying fracture chunks, granular sand, debris streaks, and soft bodies.
         if !self.flying_chunks.is_empty() {

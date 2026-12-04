@@ -2233,3 +2233,16 @@ from impacts (`applyImpulse`), grabs, `settle`'s calm sleep, `resizeSoft`, `upda
 `water` PASS on both; `collapse` with the counts of B1 + B2 above (6 686 cells left, 19 bodies, 133 chunks), PASS on one run and **WARN on
 the other (longest tick 55.8 ms)**, with the CPU at 79–93 % from other sessions' suites (`main` in the same minutes: longest ticks 20.3 and
 11.7 ms). B1 + B2 gave 7.0 to 7.5 ms on a quiet machine; the tip itself has not been timed on one.
+
+**B5, a crash dents what it strikes (`crash_world.rs`, new; `world.rs`):** what a crashed chassis hit, and where, read from its contacts
+after the rigid step (`blow`: per object touched, the contacts' points weighted by their impulses; a static object's proxy names it);
+then `dent`, as the oracle's: the blow's energy less its rebound's, its push against the motion relative to what it hit, a vehicle
+crushed by its plastic network against that object's shape (`CrushJob`), an object of bending metal dented back (`DentJob`). The dents
+are queued, one job a step, 32 000 cells of work a step (a count). Plan bugs crash B2 (the push went out of the body), B3 (the dent
+centred 0.5 m ahead of the centre of mass) and B5 (a furrow ploughed at every crash) fixed. A car into a wall at 16 m/s: its front 30 cm
+in, its back untouched, no matter lost (`tests/crash_world.rs`; the same file: the queue's dent is the job's, cell for cell).
+**Also fixed:** no vehicle could crash in a world's first 20 steps (`last_crash_tick` began at 0; the oracle's `crashed` at −∞).
+**Left:** a crash into the **ground** now marks nothing (the oracle's crater and the hull's corners are crash 9 and 10; the port's furrow
+was not the oracle's and is gone from the world); the dented body keeps its old colliders; `goOn` (the car follows its crush), the tear,
+the broken glass, the wreck; a crash's velocity change is still measured over one step, not three.
+
