@@ -848,6 +848,8 @@ pub struct RenderTreeLod {
     pub edit_queue: crate::terrain_edits::EditQueue,
     pub(crate) gpu_normal_ids: FxHashSet<usize>,
     pub edit_stats: (u64, f64, u64, f64),
+    /// The leaves the last readback's rays wanted finer: the image is as sharp as asked near 0 (the oracle's `imageNette`: 12).
+    pub asked_coarse: usize,
     /// What the selection did, summed since the last `take_trace` (a bench's diagnostic of the refinement).
     pub trace: LodTrace,
 }
@@ -958,6 +960,7 @@ impl RenderTreeLod {
             edit_queue: Default::default(),
             gpu_normal_ids: FxHashSet::default(),
             edit_stats: (0, 0.0, 0, 0.0),
+            asked_coarse: 0,
             trace: LodTrace::default(),
         }
     }
@@ -1062,11 +1065,38 @@ impl RenderTreeLod {
         best
     }
 
+    /// The terrain's rows in the atlas (a bench's diagnostic): by level, those within `near_m` of `eye`, those before it in the
+    /// view's cone (`half` radians around `forward`) and those out of it.
+    pub fn census(&self, eye: [f64; 3], forward: [f64; 3], half: f64, near_m: f64) -> Vec<[usize; 3]> {
+        let mut out = Vec::new();
+        let Some(rt) = self.terrain.as_ref() else { return out };
+        for id in self.tree_rows.keys() {
+            let Some(&(k, bx, by, bz)) = rt.node_coords.get(id) else { continue };
+            let side = 0.16 * (1u64 << k) as f64;
+            let c = [bx, by, bz].map(|b| (b as f64 + 0.5) * side);
+            let d = [0, 1, 2].map(|a| rt.origin[a] + c[a] - eye[a]);
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            let dot = (d[0] * forward[0] + d[1] * forward[1] + d[2] * forward[2]) / l.max(1e-6);
+            if out.len() <= k as usize {
+                out.resize(k as usize + 1, [0; 3]);
+            }
+            let at = if l < near_m { 0 } else if dot > half.cos() || l < side { 1 } else { 2 };
+            out[k as usize][at] += 1;
+        }
+        out
+    }
+
     /// Record node IDs that GPU view rays wanted finer (2.0 s wall-clock TTL, matching `tree-lod.ts:503`).
     pub fn record_asked(&mut self, ids: &[u32], _frame: u32) {
         self.trace.readbacks += 1;
         if let Some(ref mut rt) = self.terrain {
             let now = Instant::now();
+            let store = &self.store;
+            self.asked_coarse = ids
+                .iter()
+                .map(|&id| id as usize)
+                .filter(|id| rt.node_coords.get(id).is_some_and(|c| c.0 > 0) && store.child[*id] == 0 && store.open[*id] != 0)
+                .count();
             for &id in ids {
                 if id != 0 {
                     self.trace.asked_ids += 1;

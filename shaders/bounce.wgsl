@@ -9,6 +9,8 @@ fn bmod(a: vec3i, n: vec3i) -> vec3i {
   let r = a - (a / n) * n;
   return select(r, r + n, r < vec3i(0));
 }
+// The texel of cell h: toroidal in absolute cells, as the fine grid's (h + half its wrap), the light kept when the tree's window moves.
+fn bounceTexel(h: vec3i) -> vec3i { return bmod(h + (B.fineWrap.xyz >> vec3u(1u)), B.dims.xyz); }
 fn seedAt(t: vec3i) -> u32 { let d = B.dims.xyz; return seeds[t.x + d.x * (t.y + d.y * t.z)]; }
 var<workgroup> bk: array<u32, 1000>;
 var<workgroup> bv: array<u32, 1000>;
@@ -31,7 +33,7 @@ fn bounceOut(i: i32) -> vec3f {
     let h = cb + vec3i(i % 10, (i / 10) % 10, i / 100) - vec3i(1);
     var kind = 0u; var v = 0u;
     if (all(h >= lo) && all(h < lo + dims)) {
-      let f = 2 * h; let t = bmod(h, dims);
+      let f = 2 * h; let t = bounceTexel(h);
       let covered = all(f >= B.fine.xyz) && all(f + vec3i(1) < B.fine.xyz + B.fineDims.xyz);
       let a = select(1.0, textureSampleLevel(fine, fineSampler, (vec3f(bmod(f + B.fineWrap.xyz, B.fineDims.xyz)) + 1.0) / vec3f(B.fineDims.xyz), 0.0).a, covered);
       kind = select(2u, 1u, covered && (a < 0.5 || seedAt(t) != 0u));
@@ -41,7 +43,7 @@ fn bounceOut(i: i32) -> vec3f {
   }
   workgroupBarrier();
   let l0 = vec3i(lid) + vec3i(1); let i0 = l0.x + 10 * (l0.y + 10 * l0.z); let i1 = i0 + 400;
-  let t0 = bmod(cb + vec3i(lid), dims); let t1 = bmod(cb + vec3i(lid) + vec3i(0, 0, 4), dims);
+  let t0 = bounceTexel(cb + vec3i(lid)); let t1 = bounceTexel(cb + vec3i(lid) + vec3i(0, 0, 4));
   let s0 = unpack4x8unorm(seedAt(t0)).rgb * B.keep.z; let s1 = unpack4x8unorm(seedAt(t1)).rgb * B.keep.z;
   for (var r = 0; r < i32(B.keep.y); r++) {
     let n0 = bounceRound(i0, s0); let n1 = bounceRound(i1, s1);

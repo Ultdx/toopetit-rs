@@ -10,6 +10,7 @@
 //! - F3: Toggle the telemetry, physics and visual control panel
 //! - F5: Reload current scene JSON from disk | R: Reset camera
 
+mod actor_tool;
 mod camera;
 mod ui;
 
@@ -86,9 +87,6 @@ impl CliConfig {
 const BLAST_LOOSE: f64 = 0.1;
 /// What a spring of the Spring tool gives at first (L/s).
 const SPRING_RATE: f64 = 200.0;
-/// The models the Actor tool asks for, in order, with their clip at rest: Erika (test-mixamo's, her FBX in the scenes' `models/local`,
-/// never committed), then test-models' humanoid; the first the scene's actors know.
-const ACTOR_TOOL_MODELS: &[(&str, &str)] = &[("erika", "rest"), ("human", "idle")];
 
 /// The gun's power (the oracle's `#muzzle`, 4 by default) and the hole's radius setting (`#radius`, 4 cm by default).
 const MUZZLE: f64 = 4.0;
@@ -129,6 +127,7 @@ struct ActiveApp {
     blast_seed: u32,
     /// The Actor tool's actors so far (their ids).
     actor_seq: u32,
+    actor_models: actor_tool::ActorToolModels,
     /// What the Spring tool's next spring gives (L/s); the water's steps a world step.
     spring_rate: f64,
     water_speed: usize,
@@ -283,6 +282,7 @@ impl ActiveApp {
             current_weather: WeatherPreset::Clear,
             blast_seed: 1,
             actor_seq: 0,
+            actor_models: Default::default(),
             spring_rate: SPRING_RATE,
             water_speed: tp_world::WATER_SPEED,
             bullets: Vec::new(),
@@ -544,22 +544,36 @@ impl ActiveApp {
                 }
             }
             SandboxTool::SpawnActor => {
-                // (a scene's model actor under the ray: limp, shoved along it; else a voxel character as the oracle's games add one,
-                // `actor-spawn/v1`: Erika when the scene has her (her files in models/local, never committed), else test-models'
-                // humanoid when it has it, facing the camera; a scene that declares neither refuses it: the humanoid ragdoll then.
-                // `VoxelWorld::actor_tool`, `tp-bench gpu --actor-tool`'s too)
-                let id = format!("panel-actor-{}", self.actor_seq + 1);
-                match self.world.actor_tool(eye, fwd, &id, ACTOR_TOOL_MODELS, self.camera.yaw) {
-                    tp_world::ActorToolOutcome::Limp(id) => self.set_toast(format!("{id}: limp")),
-                    tp_world::ActorToolOutcome::Spawned(what) => {
-                        self.actor_seq += 1;
-                        self.set_toast(what);
-                    }
-                    tp_world::ActorToolOutcome::Fallback { humanoid, refused } => {
-                        self.actor_seq += 1;
-                        self.set_toast(format!("Spawned active ragdoll #{humanoid} ({refused})"));
-                    }
-                }
+                let u = actor_tool::Use { eye, fwd, yaw: self.camera.yaw, scene: self.current_scene.clone() };
+                // (a model actor under the ray goes limp: no model to have)
+                let limp = matches!(self.world.raycast(eye, fwd, 80.0).map(|h| h.target), Some(tp_world::WorldHitTarget::ActorPart(_)));
+                self.use_actor_tool(u, limp);
+            }
+        }
+    }
+
+    /// The Actor tool: a model actor under the ray limp, shoved along it; else a voxel character as the oracle's games add one
+    /// (`actor-spawn/v1`), facing the camera: Erika when her files are there (models/local, never committed), else test-models' humanoid,
+    /// read and added to the scene when it does not declare them ([`actor_tool`]); with neither, the procedural humanoid's ragdoll.
+    /// (`VoxelWorld::actor_tool`, `tp-bench gpu --actor-tool`'s too)
+    fn use_actor_tool(&mut self, u: actor_tool::Use, limp: bool) {
+        if !limp {
+            match self.actor_models.ready(&mut self.world, &self.scenes_dir, &u) {
+                actor_tool::Ready::Now(true) => self.renderer.extend_palette(&self.ctx, &self.world.palette),
+                actor_tool::Ready::Now(false) => {}
+                actor_tool::Ready::Reading => return self.set_toast("Reading the character's model..."),
+            }
+        }
+        let id = format!("panel-actor-{}", self.actor_seq + 1);
+        match self.world.actor_tool(u.eye, u.fwd, &id, u.yaw) {
+            tp_world::ActorToolOutcome::Limp(id) => self.set_toast(format!("{id}: limp")),
+            tp_world::ActorToolOutcome::Spawned(what) => {
+                self.actor_seq += 1;
+                self.set_toast(what);
+            }
+            tp_world::ActorToolOutcome::Fallback { humanoid, refused } => {
+                self.actor_seq += 1;
+                self.set_toast(format!("Spawned active ragdoll #{humanoid} ({refused})"));
             }
         }
     }
@@ -685,6 +699,10 @@ impl ActiveApp {
         self.fps_ema = self.fps_ema * 0.92 + inst_fps * 0.08;
 
         self.poll_hot_reload();
+        // (a character asked for in the scene still there, its model read)
+        if let Some(u) = self.actor_models.poll().filter(|u| u.scene == self.current_scene) {
+            self.use_actor_tool(u, false);
+        }
         self.fly.step(&mut self.camera, dt_s);
 
         // Step the live simulation at fixed 60 Hz with smooth time scaling.

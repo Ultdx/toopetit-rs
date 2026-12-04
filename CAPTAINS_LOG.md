@@ -75,7 +75,8 @@ date: strike an item when it lands, with its session.
   frame) and a vehicle's blast (the fracture on one thread: **174 → 51 ms**), terrain left floating (**the islands ported**), the
   renderer's `replace` carves (**fixed**), the Shoot tool (**the oracle's bullets**), the Actor tool (`actor-spawn/v1` asked for, Erika
   or the humanoid: ~~waiting for the world's port~~ **a voxel character since Session 31 where the scene declares the model**
-  (test-models: the humanoid; test-mixamo: Erika); **elsewhere still the old procedural ragdoll**), the panel's titles. **Open:** the fir's pads under its fronds (the oracle's own
+  (test-models: the humanoid; test-mixamo: Erika); ~~elsewhere still the old procedural ragdoll~~ **in any scene since Session 31, suite 3**),
+  the panel's titles. **Open:** the fir's pads under its fronds (the oracle's own
   look: Yohan's call), his full atlas not reproduced at a standing eye (the reach now pulled in under its pressure), the generator's
   cap while turning (512 nodes a frame on main and here).
 
@@ -154,9 +155,8 @@ blades, lightning, the wakes and hulls, outlines and painting)
   `model_actor_tools.rs`). ~~Left: seats and `swap`, `player`~~ **the oracle's since Session 31** (`dump_actor_rules.mjs`: seats,
   carried actors, the rules' hits, the queries' parts; `velocity/v1` with `contacts`, `tone.ground`, `touching`); ~~the physics after
   the limp moment~~ **compared by behaviour in Session 31** (`tp-bench limp` against `ragdoll-bench.mjs` and `ragdoll-ground-bench.mjs`:
-  Rapier 0.36's, see there). Left: **the limp actors do not all fall asleep** (Session 31: 5/20 asleep after 8 s on the plate against the
-  oracle's 17/20, Erika on demo-load's slope never; one cause found and its fix written, off by default: `VoxelContacts::hold_resting`,
-  see Session 31, suite 2), a player's walking character for `player` (nothing steps `physics.characters`), the
+  Rapier 0.36's, see there). ~~The limp actors do not all fall asleep~~ **they do since Session 31, suite 3** (195 of 200 after 10 s, 48 before; Erika on demo-load's slope
+  after 5 s). Left: a player's walking character for `player` (nothing steps `physics.characters`), the
   oracle's `wall-press-bench.mjs` (its 2D drive). The game's walkers stand until it moves them.
 - **Floating bodies float since Session 10** (`float_points`, `water_level_at`, the oracle's waves). ~~Left: the water of pockets
   under the rock and the oracle's basins in `water_level_at`~~: **both since Session 16** (a body in a flooded cave or a basin lake
@@ -3093,3 +3093,74 @@ come to rest. Test `a_table_stays_up_once_all_on_it_rests` (fails without it).
 **Left:** a piece's boxes are 32 at most, coarser than its cut face on a slanted plane; small parts of a cut still become rubble laid as 1 cm
 cells.
 
+---
+
+### Session 31, suite 3 (branch `claude/actors-1639f0`) — 04/12/2026 : Limp Actors Fall Asleep; the Actor Tool in Any Scene; Contacts After an Origin Shift
+
+**Why limp actors did not fall asleep.** Every reset of a part's time at rest was logged in a scratch copy of Rapier 0.36: about 95 % came from
+its **static contacts' proxies**. Any change of a proxy (its pose written, even the same one; enabled; disabled) counts as a change of the world
+and starts the time at rest of the body on it again (`handle_user_changes_on_colliders`), and Rapier puts bodies to sleep by whole islands: one
+part's contact flickering kept its ragdoll awake, and the pile it touched.
+
+**The fix (`VoxelContacts::keep_proxies`, an actor's parts alone, every other body as before):** a part under 0.2 m/s keeps the proxies it has until
+its farthest point has moved 5 mm, or the matter under it changed; a new contact without one gets its own. A departure from the oracle, whose
+Rapier 0.17 does not need it (`tp-bench limp --no-keep` turns it off).
+
+| Asleep after 10 s on the plate | as it was | kept |
+| --- | --- | --- |
+| 1, 4, 7, 9, 13, 16, 20 ragdolls (70) | 22 | **68** |
+| 2, 3, 5, 6, 8, 10, 11, 12, 14, 17, 18, 24 ragdolls (130) | 26 | **127** |
+| Erika on demo-load's slope | never | **from 5 s** |
+
+Their steps take about half the time once asleep (20 ragdolls, mean over 10 s: 4.85 to 2.2 ms; the machine was busy: CPU 57 to 77 %, so read it as a
+trend). Left: 5 of the 200 were still awake, in two of the nineteen piles; one part of the 17 still moved at 3 m/s.
+
+**Removed: `hold_resting`** (suite 2, off by default). With the proxies kept it made things worse (113 of 130 instead of 127), cost 7 to 17 %, and
+in one run, alone, it left an actor under the floor (11 parts). **Tried and dropped:** leaving it to Rapier to put a calm actor to sleep whole (its time at rest
+counted as done, instead of `sleep()` on each part): the same results to the digit.
+
+**The Actor tool in any scene** (reported by Yohan): Erika when her FBX is there, else test-models' humanoid, in scenes that declare neither. The model
+is read alone (`tp_scene::models::read_scene_model`), on a thread in `tp-app` (Erika: 0.8 s; "Reading the character's model..." meanwhile), kept for the
+next scenes; its entries are added after the scene's (`VoxelWorld::add_model`, `VoxelRenderer::extend_palette`). Nothing is read nor made until the tool is
+used. Checked: in dunes her parts hold the same matter, cell for cell by entry, as in test-models (`model_actor_tools.rs`); `tp-bench gpu --scenes=dunes
+--sim=3 --actor-tool --actor-at=1` shows her standing on the sand (37 entries, then 62). **Not tried in `tp-app`'s window.**
+
+**A bug found on the way: after the floating origin shifts, things fell through the ground.** Over 512 m from it, the origin moves and every body with it,
+the contacts' shared fixed body too; contacts were then placed as if it had not. In `main` since Phase 3. Fixed (`voxel_contacts.rs`, a commit of its own):
+it goes back to the origin, its proxies where they were. New test `origin_shift.rs`: a steel cube dropped after the shift lands at 2.160 m; without the fix
+it fell to -0.197 m.
+
+**A test made steadier:** `velocities_written_into_a_wall_are_held_off_with_contacts` took one way the actor may lie before it is pushed; over 100 ways the
+deepest contact goes from 0.6 to 24 mm (mean 5.9 mm before, 6.9 with the proxies kept: the starting poses differ, the push is identical to the digit). It takes
+the median of five now.
+
+**Verification (04/12/2026):** before `next` was merged, `cargo test --workspace --release` **293 passed, 0 failed, 7 ignored** (94 suites); after merging it
+(`cf43fc1`), `cargo check --workspace --all-targets` 0 warnings, the `wasm32` check clean, and the 29 tests of the actors and of the origin shift pass (the full
+suite runs on `next`). Gates under the bench lock, `main` f81dfe4 against this branch before that merge, A-B-A-B (CPU 66, 40, 31, 14 %, RTX 2070 5 to 10 %):
+- `load` (full): p50 1.95 / 1.29 / 1.28 / 1.34 ms, p99 11.7 / 3.3 / 3.4 / 3.5 ms, PASS on all four (the first `main` run on a busy machine).
+- `collapse`: p50 1.91 / 1.56 / 1.51 / 1.51 ms, PASS but for the first `main` run (busy machine, WARN).
+- `crash`: PASS on all four.
+
+### Session 34 (branch `night-1-flash-budget`) — 04/12/2026 : Yohan's Play Test, Items 1 (the Dark Flash) and 3
+
+**1. The shade that flashes darker while moving.** The light grids (`plan_light_grids`) started again from dark whenever the terrain's
+root window moved, every 82 m: crowns and the shade darker for the few frames the light took to spread. The oracle does the same
+(`planner.ts`: "none when the tree's window moved"), so this departs from it: a cell keeps its light, the grids' window now counted in absolute
+cells; the sun's bounce, whose grid was not, is too (`bounce.wgsl`, `sky_grid.wgsl` and the `gridBounce` line of 19 shaders).
+Measured by the bench (`tp-bench gpu --luma`, `test-forest`, 12 m/s, one run each): as the window moved, `main`'s mean luminance fell from
+134.45 to 129.42 in one frame (204 of 576 tiles darker), and with the fix no fall was reported there. A test renders the shade just before
+and after such a move (`the_shade_keeps_its_light_when_the_root_window_moves`); **not checked: that it fails without the fix**. In `test-river`
+the bench's flight ended inside a hillside, so it says nothing there.
+
+**3. "Adapt to frame rate" and the resolution shown.**
+- **What the F3 panel says:** the resolution, the LOD scale and the fine reach as drawn: the traced pixels over the window's, the reach as
+  the full atlas pulls it in ("of 16.0: the atlas is full"). It showed the budget's share alone, 100 % while the player's slider said 80 %.
+- **The resolution** now goes down by steps from the "best" set to the "least" set (80 % to 66.7 %: before, the two multiplied, 53 %).
+- **Frames the CPU holds** lighten the tree's detail where its own time is at least a fifth of the frame's; a step that does not lower that
+  time is taken back. (Session 14's rule on the time between frames alone was reverted: it drove the detail to its coarsest for nothing.)
+- The resolution follows the GPU's time only. Four unit tests. **Not run in `tp-app`'s window, nor its effect on the frame rate measured.**
+
+**Bench tools added:** `tp-bench gpu --luma=ratio`, `--speed`, `--latency=n` (frames paced as a window's), `--sharp`, `--census`.
+
+**Verification** (on `next` at the merge, branch tip): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `tp-render`'s
+budget, quality line, shade, tree and light-grid tests pass (8 passed, on `442dbd0`, before the merge of `next`).

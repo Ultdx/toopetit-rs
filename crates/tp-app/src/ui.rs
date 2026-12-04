@@ -157,14 +157,7 @@ pub fn draw_overlay(
                 "FPS: {:5.1} | CPU: {:5.2} ms | GPU: {:5.2} ms | {res_str}",
                 fps, cpu_ms, stats.timings.total_gpu_ms
             ));
-            if options.budget.enabled {
-                ui.label(format!(
-                    "Budget: resolution {:.0}% | LOD scale {:.2} | fine reach {:.1} m",
-                    stats.budget_resolution * 100.0,
-                    stats.detail_scale,
-                    stats.detail_reach_m
-                ));
-            }
+            ui.label(format!("Drawn: {}", stats.quality_line()));
             ui.label(format!(
                 "Eye: ({:.2}, {:.2}, {:.2}) m | Speed: {:.1} m/s",
                 camera.eye[0], camera.eye[1], camera.eye[2], fly_speed
@@ -321,15 +314,7 @@ pub fn draw_overlay(
                     ui.add(egui::Slider::new(&mut b.coarsest_detail_scale, 0.5..=2.5).text("LOD Scale (coarsest)"));
                     ui.add(egui::Slider::new(&mut options.detail_reach_m, 0.0..=16.0).text("Fine Reach (m, farthest)"));
                     ui.add(egui::Slider::new(&mut b.least_reach_m, 0.0..=16.0).text("Fine Reach (m, least)"));
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Drawn: resolution {:.0}% | LOD scale {:.2} | fine reach {:.1} m",
-                            stats.budget_resolution * 100.0 * if options.post.aa_mode == AaMode::Taa { options.post.reconstruct_scale } else { 1.0 },
-                            stats.detail_scale,
-                            stats.detail_reach_m
-                        ))
-                        .small(),
-                    );
+                    ui.label(egui::RichText::new(format!("Drawn: {}", stats.quality_line())).small());
                 });
 
             ui.separator();
