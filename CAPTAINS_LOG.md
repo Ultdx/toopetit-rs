@@ -143,7 +143,7 @@ blades, lightning, the wakes and hulls, outlines and painting)
   lattice solved (~~read from its design and calibrated~~ **Session 30**, `dump_regional_lattice.mjs`; its solve over ticks with the
   physics port's B8), ~~persistence by 64³ block~~ (**Session 30**, a memory store; a disk store with the port's saves), ~~player
   constructions~~ (**Session 30**), ~~the renderer's regional trees giving back what they sampled~~, ~~an edited node's design sampled on
-  the render thread~~ (`askDesigns`, **Session 30**); one focus point (the oracle: each of them).
+  the render thread~~ (`askDesigns`, **Session 30**); ~~one focus point~~ (each of them, **Session 30**).
 - **Model actors**: ~~`actor/v1` (move, heading, jump, pose, aim, tone, follow, upright, sever, stand, then and face)~~, ~~fades
   between clips~~, ~~the far actors posed one step in four~~, ~~a model actor's ragdoll and cuts~~, ~~tools and rays do not hit
   their parts~~: **the oracle's since Session 19** (`model_actors.rs`, `actor_parts.rs`, `actor_physics.rs`; goldens
@@ -2897,3 +2897,38 @@ water, lava (`frozen`), basins and pockets via shared `GroundMap` and `AirMap` (
   steady GPU 3.49 ms / 286.4 FPS), vase view (`--eye=1.63,1.59,0.98 --yaw=-0.25 --pitch=-0.5`: sim 4.0 s in 565 ms, steady GPU 3.30 ms /
   303.1 FPS), top-down vase view (`--eye=1.38,1.55,0.12 --yaw=0.0 --pitch=-1.35`: steady GPU 5.41 ms / 184.8 FPS). Visually inspected:
   translucent blue water cleanly fills the inside of the porcelain vase while the vase rests stably on the workbench.
+
+### Session 30, Suite 4 (branch `claude/big-city-a45ec1`) — 04/12/2026 : Blocks Left in the Air After Blasts (Yohan's Play Test, Item 6)
+
+**Reproduced first** (`blast_floating.rs`: 20 to 100 blasts of the game's tool on `test-river`, the bricks sent to the renderer against the
+physics columns): from 3 m, the same to the cell. From 8 to 12 m, **15 506 to 200 897 cells drawn but not there**, up to 2 951 of a brick's
+4 096, flat on brick and column borders.
+- **Cause:** a column that left lost its edits (since Session 32 edited columns leave; `TerrainField.stored` was not ported). It came again as
+  generated for the physics, the renderer still drawing what it had been sent; the next blast met air there, changed nothing and sent nothing.
+  **Ported:** `TerrainStream::stored`, `restore_edits`. **Now 0 cells of difference** in every sequence.
+- **Beyond the oracle:** a column whose crater goes under its usual base comes again as deep (`StoredColumn::base`). The oracle's does not: the
+  physics has a floor in the middle of a pit drawn whole.
+- **The three leads of the play test's list:** `note_written` lost nothing in these runs (a shared column's bricks are now noted all the same,
+  tested); "0 bodies, 0 chunks" is what any blast of plain ground says (its matter flies as particles); **`ISLAND_MOST` was real**: a slab
+  over 262 144 cells cut off all around stayed up. The search is now the oracle's `terrainIslands`, by bricks and parts of bricks, without a
+  limit (golden `dump_terrain_islands.mjs`, 24 cases, the same cells in the same order); a 600 000-cell slab falls (40 to 60 ms, once).
+- **What is left in the air** is thrown grains lying on bushes, trees and grass (checked one by one), but for a few far away.
+- **Regional objects** keep their bricks around every focus point (`regionalFocus(points)`).
+
+**Measured** (A-B-A-B under the bench lock, CPU 0 to 8 %; A the old search's file in the same tree), the search after each blast, ms:
+
+| | 20 blasts from 3 m: p50 / p90 / max | 100 blasts from 8 m |
+| --- | --- | --- |
+| A, old | 9.78 / 13.02 / 17.53, 9.21 / 12.48 / 14.22 | 7.74 / 14.38 / 32.72, 7.99 / 14.91 / 30.50 |
+| B, new | 10.02 / 15.10 / 18.89, 10.13 / 15.53 / 18.47 | 6.51 / 13.30 / 20.15, 6.53 / 12.43 / 19.45 |
+
+`load` full p99 2.70, 3.10 ms on `653c277` (`main` and the focus points), 2.93, 2.89 ms here; `stream` p50 0.62, 0.64 against 0.61, 0.72 ms:
+no difference beyond the runs' own.
+
+**Left:** the search is still in the step (10 ms a blast; the oracle's is on a worker). A strict undo of an edit in a column that left since is
+refused (since Session 32: before it, edited columns never left). The renderer's side of item 6 (a full atlas) is Session 34's.
+
+**Verification Gate** (`db19b16`, on `main` `f81dfe4`): `cargo check --workspace --all-targets` **PASS (0 warnings)**, the wasm check **PASS**,
+`cargo test --workspace --release` without the tests that drive the GPU (`pbf_gpu_`) **295 passed, 0 failed, 7 ignored** (95 suites),
+`tp-bench load`, `collapse`, `crash`, `water`, `gen-parity`, `city-blast`, `column` **PASS**, `gpu --scenes=test-river` **PASS**; on `653c277`,
+`gpu --scenes=test-castle,big-city` **PASS** (the gate owed on `0f62660`).
