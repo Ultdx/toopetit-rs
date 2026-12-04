@@ -47,6 +47,29 @@ impl BrickState {
         }
     }
 
+    fn cells(&self) -> Box<[u8; BRICK_CELLS]> {
+        match self {
+            Self::Empty => Box::new([0; BRICK_CELLS]),
+            Self::Uniform(m) => Box::new([*m; BRICK_CELLS]),
+            Self::Dense(cells, _) => cells.clone(),
+        }
+    }
+
+    /// The edit that left `edited` where this was taken back: the cells it changed, those changed again since left as they are (a piece
+    /// that went away with them, sand that ran in: their matter never comes twice).
+    pub fn put_back(&self, edited: &Self, vol: &mut SparseVolume, key: BrickKey) {
+        let (mut now, then, old) = (Self::capture(vol, key).cells(), edited.cells(), self.cells());
+        if now == then {
+            return self.restore(vol, key);
+        }
+        for i in 0..BRICK_CELLS {
+            if old[i] != then[i] && now[i] == then[i] {
+                now[i] = old[i];
+            }
+        }
+        vol.replace_brick_cells(key, now, None);
+    }
+
     pub fn approx_bytes(&self) -> usize {
         match self {
             Self::Empty | Self::Uniform(_) => 16,
@@ -79,6 +102,8 @@ pub struct TransactionEntry {
     pub label: String,
     pub deltas: Vec<BrickDelta>,
     pub created_object: Option<ObjectId>,
+    /// A slice's: what it parted.
+    pub slice: Option<Box<crate::cut_body::SliceUndo>>,
     pub bytes: usize,
 }
 

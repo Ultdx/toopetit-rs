@@ -1419,6 +1419,7 @@ impl VoxelWorld {
                         label: format!("create-structure:{name}"),
                         deltas: Vec::new(),
                         created_object: Some(oid),
+                        slice: None,
                         bytes: 0,
                     });
                 }
@@ -1806,6 +1807,7 @@ impl VoxelWorld {
                 label: "modify-volume".into(),
                 deltas,
                 created_object: None,
+                slice: None,
                 bytes: 0,
             });
         }
@@ -1834,6 +1836,12 @@ impl VoxelWorld {
             }
         }
         let id = entry.id;
+        // (a slice whose pieces changed stays; the edits before it can still be undone)
+        if let Some(s) = &entry.slice {
+            if !self.unslice(s) {
+                return CommandOutcome::Refused("The slice can't be undone: one of its pieces has changed".into());
+            }
+        }
         if let Some(created) = entry.created_object {
             self.remove_object(created);
         }
@@ -1841,7 +1849,7 @@ impl VoxelWorld {
             match d.target {
                 TargetVolume::Object(oid) => {
                     if let Some(obj) = self.objects.get_mut(oid) {
-                        d.before.restore(obj.volume_mut(), d.key);
+                        d.before.put_back(&d.after, obj.volume_mut(), d.key);
                         if obj.mode == Mode::Static {
                             self.static_objects_dirty = true;
                         }
@@ -1849,7 +1857,7 @@ impl VoxelWorld {
                 }
                 TargetVolume::Column(cx, cz) => {
                     if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
-                        d.before.restore(col.volume_mut(), d.key);
+                        d.before.put_back(&d.after, col.volume_mut(), d.key);
                         let [bx, by, bz] = d.key.coords();
                         let at = col.world_origin() + DVec3::new(bx as f64 + 0.5, by as f64 + 0.5, bz as f64 + 0.5) * 0.16;
                         self.terrain.mark_written((cx, cz));
@@ -1857,6 +1865,10 @@ impl VoxelWorld {
                     }
                 }
             }
+        }
+        match &entry.slice {
+            Some(s) => self.stand_again(s),
+            None => self.rebuild_edited(&entry),
         }
         self.transactions.push_redo(entry);
         CommandOutcome::Undone(id)
@@ -1867,11 +1879,20 @@ impl VoxelWorld {
             return CommandOutcome::Refused("Nothing to redo".into());
         };
         let id = entry.id;
+        if let Some(s) = &entry.slice {
+            return match self.slice_again(s) {
+                Ok(again) => {
+                    self.transactions.push_undo_restored(TransactionEntry { id, bytes: entry.bytes, ..again });
+                    CommandOutcome::Redone(id)
+                }
+                Err(why) => CommandOutcome::Refused(why.into()),
+            };
+        }
         for d in &entry.deltas {
             match d.target {
                 TargetVolume::Object(oid) => {
                     if let Some(obj) = self.objects.get_mut(oid) {
-                        d.after.restore(obj.volume_mut(), d.key);
+                        d.after.put_back(&d.before, obj.volume_mut(), d.key);
                         if obj.mode == Mode::Static {
                             self.static_objects_dirty = true;
                         }
@@ -1879,7 +1900,7 @@ impl VoxelWorld {
                 }
                 TargetVolume::Column(cx, cz) => {
                     if let Some(col) = self.terrain.columns.get_mut(&(cx, cz)) {
-                        d.after.restore(col.volume_mut(), d.key);
+                        d.after.put_back(&d.before, col.volume_mut(), d.key);
                         let [bx, by, bz] = d.key.coords();
                         let at = col.world_origin() + DVec3::new(bx as f64 + 0.5, by as f64 + 0.5, bz as f64 + 0.5) * 0.16;
                         self.terrain.mark_written((cx, cz));
@@ -1888,6 +1909,7 @@ impl VoxelWorld {
                 }
             }
         }
+        self.rebuild_edited(&entry);
         self.transactions.push_undo_restored(entry);
         CommandOutcome::Redone(id)
     }

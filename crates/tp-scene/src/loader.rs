@@ -436,6 +436,11 @@ pub fn apply_scene_palette(
             "scene palette may contain at most 200 entries",
         ));
     }
+    apply_paints(items, palette)
+}
+
+/// Painted entries defined in `palette`, in their order (a scene's, or a model's added to a running world).
+pub fn apply_paints(items: &[ScenePaletteItem], palette: &mut Palette) -> Result<(), SceneError> {
     for item in items {
         let entry = match item {
             ScenePaletteItem::Inline(e) => e,

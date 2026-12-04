@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use glam::{DVec3, IVec3};
+use glam::{DQuat, DVec3, IVec3};
 use slotmap::Key;
 use tp_physics::granular_throw::{Entry, GrainBlast, GrainParent, clods, scatter};
 use tp_physics::parts::{PartSearch, part_cells};
@@ -21,7 +21,8 @@ use tp_voxel::{BRICK_CELLS, BrickKey, IslandReader, SparseVolume, VOXEL, detache
 
 use crate::cut_resting::{HEAVY_CELLS, cell_box, cells_volume, piece_volume};
 use crate::object::{Mode, VoxelObject};
-use crate::supports::{RestsOn, SupportRegion};
+use crate::supports::{Footing, RestsOn, SupportRegion};
+use crate::transactions::{BrickDelta, BrickState, TargetVolume, TransactionEntry};
 use crate::world::VoxelWorld;
 
 /// A static object that rests on nothing is sliced up to this many cells: larger, it is a building or the ground itself.
@@ -34,6 +35,22 @@ const SLICE_BOXES: usize = 32;
 pub struct SliceReport {
     /// The object itself, then the pieces that left it.
     pub pieces: Vec<ObjectId>,
+}
+
+/// What undoes a slice: how its object stood and the pieces it made.
+#[derive(Clone)]
+pub struct SliceUndo {
+    object: ObjectId,
+    /// The object and its pieces with the cells each has: whole while it has as many.
+    parts: Vec<(ObjectId, u64)>,
+    mode: Mode,
+    position: DVec3,
+    rotation: DQuat,
+    rests_on: Option<RestsOn>,
+    footprint: Option<Footing>,
+    /// The plane in the object's cells, the sides' speed (m/s).
+    plane: (DVec3, DVec3),
+    apart: f64,
 }
 
 /// A volume read by an island search.
@@ -240,8 +257,69 @@ impl VoxelWorld {
     }
 
     /// An object parted along the plane through `point` (world, m) across `normal`, the sides leaving each other at `apart` m/s: no matter
-    /// lost, each piece a body. Refused for what cannot move, or when the plane parts nothing.
+    /// lost, each piece a body. Refused for what cannot move, or when the plane parts nothing. Undone by `Command::Undo`.
     pub fn slice_object(&mut self, oid: ObjectId, point: DVec3, normal: DVec3, apart: f64) -> Result<SliceReport, &'static str> {
+        let (report, entry) = self.slice_entry(oid, point, normal, apart)?;
+        let id = self.transactions.allocate_id();
+        self.transactions.push(TransactionEntry { id, ..entry });
+        Ok(report)
+    }
+
+    /// An undone slice made again.
+    pub(crate) fn slice_again(&mut self, s: &SliceUndo) -> Result<TransactionEntry, &'static str> {
+        let o = self.objects.get(s.object).ok_or("no such object")?;
+        let (point, normal) = (o.position + o.rotation * (s.plane.0 * VOXEL), o.rotation * s.plane.1);
+        Ok(self.slice_entry(s.object, point, normal, s.apart)?.1)
+    }
+
+    /// The pieces of a slice taken away, its object about to have their matter again; false (nothing done) when one of them has lost or gained
+    /// matter since.
+    pub(crate) fn unslice(&mut self, s: &SliceUndo) -> bool {
+        if s.parts.iter().any(|&(id, n)| self.objects.get(id).is_none_or(|o| o.volume.solid_count != n)) {
+            return false;
+        }
+        for &(id, _) in s.parts.iter().filter(|p| p.0 != s.object) {
+            self.remove_object(id);
+        }
+        true
+    }
+
+    /// A slice's object, whole again, where it stood.
+    pub(crate) fn stand_again(&mut self, s: &SliceUndo) {
+        let Some(o) = self.objects.get_mut(s.object) else { return };
+        (o.position, o.rotation, o.velocity, o.angular_velocity) = (s.position, s.rotation, DVec3::ZERO, DVec3::ZERO);
+        o.removed.clear();
+        let Some(body) = o.body else { return };
+        if s.mode == Mode::Static {
+            (o.mode, o.body, o.rests_on, o.footprint) = (Mode::Static, None, s.rests_on, s.footprint.clone());
+            self.physics.remove_body(body);
+            self.physics.filter_meta.remove(&s.object);
+            self.static_objects_dirty = true;
+            return;
+        }
+        let at = self.physics.origin.world_to_rapier(s.position);
+        if let Some(rb) = self.physics.bodies.get_mut(body) {
+            let q = s.rotation.as_quat();
+            rb.set_position(rapier3d::prelude::Pose::from_parts(at, rapier3d::prelude::Rotation::from_xyzw(q.x, q.y, q.z, q.w)), true);
+            rb.set_linvel(rapier3d::prelude::Vector::ZERO, true);
+            rb.set_angvel(rapier3d::prelude::Vector::ZERO, true);
+        }
+        self.rebuild_body(s.object);
+    }
+
+    /// The moving objects an undo or a redo wrote: their bodies as their matter is now.
+    pub(crate) fn rebuild_edited(&mut self, entry: &TransactionEntry) {
+        let mut ids: Vec<ObjectId> = entry.deltas.iter().filter_map(|d| if let TargetVolume::Object(id) = d.target { Some(id) } else { None }).collect();
+        ids.dedup();
+        for id in ids {
+            if self.objects.get(id).is_some_and(|o| self.cut_body(id, o)) {
+                self.rebuild_body(id);
+            }
+        }
+    }
+
+    /// [`Self::slice_object`], and what undoes it.
+    fn slice_entry(&mut self, oid: ObjectId, point: DVec3, normal: DVec3, apart: f64) -> Result<(SliceReport, TransactionEntry), &'static str> {
         let Some(o) = self.objects.get(oid) else { return Err("no such object") };
         if o.regional.is_some() || o.structure.is_some() || o.soft.is_some() || o.vehicle_id.is_some() || self.model_actors.part_of.contains_key(&oid) {
             return Err("this object cannot be sliced");
@@ -257,6 +335,17 @@ impl VoxelWorld {
         let (at, across) = (back * (point - o.position) / VOXEL, back * normal);
         let away = normal.normalize_or_zero() * (apart * 0.5);
         let Some(cut) = slice(&o.volume, at, across) else { return Err("the plane parts nothing") };
+        let mut undo = SliceUndo {
+            object: oid,
+            parts: Vec::new(),
+            mode: o.mode,
+            position: o.position,
+            rotation: o.rotation,
+            rests_on: o.rests_on,
+            footprint: o.footprint.clone(),
+            plane: (at, across),
+            apart,
+        };
         let was_static = o.mode == Mode::Static;
         if was_static {
             // (what rested on it is looked at again; a scattered one leaves its column)
@@ -267,11 +356,14 @@ impl VoxelWorld {
         }
         let o = &mut self.objects[oid];
         let v = o.volume_mut();
+        let mut deltas = Vec::with_capacity(cut.writes.len());
         for (key, cells) in cut.writes {
+            let before = BrickState::capture(v, key);
             match cells {
                 Some(c) => v.replace_brick_cells(key, c, None),
                 None => v.replace_brick_uniform(key, 0),
             }
+            deltas.push(BrickDelta { target: TargetVolume::Object(oid), key, before, after: BrickState::capture(v, key), expected_revision_after: 0 });
         }
         if was_static {
             (o.rests_on, o.footprint) = (None, None);
@@ -284,6 +376,9 @@ impl VoxelWorld {
             let push = if cut.front { away } else { -away };
             rb.set_linvel(rb.linvel() + rapier3d::prelude::Vector::new(push.x as f32, push.y as f32, push.z as f32), true);
         }
-        Ok(report)
+        undo.parts = report.pieces.iter().filter_map(|&id| Some((id, self.objects.get(id)?.volume.solid_count))).collect();
+        let revision = self.objects.get(oid).map_or(0, |o| o.revision);
+        deltas.iter_mut().for_each(|d| d.expected_revision_after = revision);
+        Ok((report, TransactionEntry { id: 0, label: "slice".into(), deltas, created_object: None, slice: Some(Box::new(undo)), bytes: 0 }))
     }
 }

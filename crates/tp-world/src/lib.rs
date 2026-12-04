@@ -6,6 +6,8 @@
 //! weather, transactional edits with undo/redo, and deterministic `StepRules` hooks.
 //! Zero `wgpu`/`winit`/`egui`/`std::fs` dependencies; 100% `wasm32-unknown-unknown` compatible.
 
+pub mod actor_models;
+pub use actor_models::ACTOR_TOOL_MODELS;
 pub mod actor_parts;
 pub use actor_parts::ActorToolOutcome;
 pub mod actor_physics;

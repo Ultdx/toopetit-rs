@@ -170,3 +170,92 @@ fn what_cannot_move_is_not_sliced() {
     let miss = Command::Slice { object: id, point: DVec3::new(5.0, ground, 0.0), normal: DVec3::X, apart_mps: 0.0 };
     assert!(matches!(w.apply_command(miss), CommandOutcome::Refused(_)), "a plane that misses it");
 }
+
+/// The cells of the block and of every piece of it.
+fn all_cells(w: &VoxelWorld) -> u64 {
+    w.objects.values().filter(|o| o.name.starts_with("block")).map(|o| o.volume.solid_count).sum()
+}
+
+fn blocks(w: &VoxelWorld) -> usize {
+    w.objects.values().filter(|o| o.name.starts_with("block")).count()
+}
+
+fn undo(w: &mut VoxelWorld) -> CommandOutcome {
+    w.apply_command(Command::Undo { mode: UndoMode::Live })
+}
+
+#[test]
+fn a_slice_undone_is_whole_again() {
+    for mode in [Mode::Rigid, Mode::Static] {
+        let (mut w, id, ground) = world([60, 30, 40], "wood", mode, 0.0);
+        if mode == Mode::Static {
+            w.objects.get_mut(id).unwrap().rests_on = Some(RestsOn::Terrain);
+        }
+        steps(&mut w, 30);
+        let (count, at) = (all_cells(&w), w.objects[id].position);
+        let middle = DVec3::new(0.02, ground + 0.15, 0.0);
+        let pieces = sliced(&mut w, id, middle, DVec3::new(1.0, 1.0, 0.1));
+        // (one of them sliced again, both slices undone one after the other)
+        steps(&mut w, 60);
+        let (lo, hi) = w.objects[pieces[1]].world_aabb();
+        sliced(&mut w, pieces[1], (lo + hi) * 0.5, DVec3::Z);
+        steps(&mut w, 30);
+        assert_eq!((blocks(&w), all_cells(&w)), (3, count));
+        assert!(matches!(undo(&mut w), CommandOutcome::Undone(_)));
+        assert_eq!((blocks(&w), all_cells(&w)), (2, count));
+        steps(&mut w, 30);
+        assert!(matches!(undo(&mut w), CommandOutcome::Undone(_)));
+        assert_eq!((blocks(&w), all_cells(&w)), (1, count), "{mode:?}");
+        let o = &w.objects[id];
+        assert!(o.mode == mode && o.position == at && o.body.is_some() == (mode == Mode::Rigid), "{mode:?} as it was");
+        steps(&mut w, 60);
+        assert!((w.objects[id].position - at).length() < 0.02, "it stays where it stood: {:?}, {at:?}", w.objects[id].position);
+        // (made again, and undone again)
+        assert!(matches!(w.apply_command(Command::Redo), CommandOutcome::Redone(_)));
+        assert_eq!((blocks(&w), all_cells(&w)), (2, count));
+        steps(&mut w, 30);
+        assert!(matches!(undo(&mut w), CommandOutcome::Undone(_)));
+        assert_eq!((blocks(&w), all_cells(&w)), (1, count));
+    }
+}
+
+#[test]
+fn an_undo_never_doubles_matter() {
+    let (mut w, id, ground) = world([60, 30, 40], "wood", Mode::Rigid, 0.0);
+    steps(&mut w, 10);
+    let count = all_cells(&w);
+    let dig = |w: &mut VoxelWorld, center: DVec3, id, undo| {
+        let shape = ModifyShape::Sphere { center: center.to_array(), radius_m: 0.06 };
+        match w.apply_command(Command::ModifyVolume { shape, op: ModifyOp::Remove, material: 0, only_materials: None, undo, targets: Some(vec![id]) }) {
+            CommandOutcome::Modify(r) => r.cells_changed,
+            other => panic!("{other:?}"),
+        }
+    };
+    // (a hole, the slice through its brick, a piece dug for good: the slice stays, the hole is filled, nothing twice)
+    let middle = DVec3::new(0.02, ground + 0.15, 0.0);
+    let hole = dig(&mut w, DVec3::new(0.02, ground + 0.3, 0.0), id, UndoMode::Live);
+    steps(&mut w, 2);
+    let pieces = sliced(&mut w, id, middle, DVec3::X);
+    let (lo, hi) = w.objects[pieces[1]].world_aabb();
+    let dug = dig(&mut w, (lo + hi) * 0.5, pieces[1], UndoMode::None);
+    assert!(hole > 100 && dug > 100);
+    steps(&mut w, 2);
+    assert!(matches!(undo(&mut w), CommandOutcome::Refused(_)), "a piece has changed");
+    assert_eq!((blocks(&w), all_cells(&w)), (2, count - hole - dug));
+    assert!(matches!(undo(&mut w), CommandOutcome::Undone(_)), "the hole before it");
+    assert_eq!((blocks(&w), all_cells(&w)), (2, count - dug));
+
+    // (a plank sawn through: its undo fills the saw's way only, the half that left keeps its matter)
+    let (mut w, id, _) = world([100, 6, 20], "wood", Mode::Rigid, 0.0);
+    steps(&mut w, 1);
+    let count = all_cells(&w);
+    let o = &w.objects[id];
+    let middle = o.position + o.rotation * DVec3::new(0.5, 0.03, 0.1);
+    let saw = ModifyShape::Blade { center: middle.to_array(), normal: (o.rotation * DVec3::X).to_array(), half_width_m: 0.5, half_thickness_m: 0.01 };
+    w.apply_command(Command::ModifyVolume { shape: saw, op: ModifyOp::Remove, material: 0, only_materials: None, undo: UndoMode::Live, targets: Some(vec![id]) });
+    steps(&mut w, 2);
+    assert_eq!(blocks(&w), 2);
+    assert!(all_cells(&w) < count);
+    assert!(matches!(undo(&mut w), CommandOutcome::Undone(_)));
+    assert_eq!((blocks(&w), all_cells(&w)), (2, count));
+}

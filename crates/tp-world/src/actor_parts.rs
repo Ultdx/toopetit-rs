@@ -231,10 +231,10 @@ pub enum ActorToolOutcome {
 impl VoxelWorld {
     /// The Actor tool (`tp-app`'s tool 7, `tp-bench gpu --actor-tool`; the port's own, the oracle's page has none): a model actor's part
     /// under the ray made limp, shoved along it (`actor/v1`); else a voxel character `id` spawned where the ray meets the world
-    /// (`actor-spawn/v1`: the first of `models` (model, clip) the scene's actors know, facing back along the ray). The actors know their
-    /// scene's models only: in a scene that declares none of them, the procedural humanoid's active ragdoll stands there instead (turned
-    /// by `camera_yaw`, radians).
-    pub fn actor_tool(&mut self, eye: DVec3, fwd: DVec3, id: &str, models: &[(&str, &str)], camera_yaw: f64) -> ActorToolOutcome {
+    /// (`actor-spawn/v1`: the first of [`crate::ACTOR_TOOL_MODELS`] the world's actors know, facing back along the ray). A scene's own
+    /// models are known from its load, others once added (`add_model`: the tools add the first they can read); with none of them, the
+    /// procedural humanoid's active ragdoll stands there instead (turned by `camera_yaw`, radians).
+    pub fn actor_tool(&mut self, eye: DVec3, fwd: DVec3, id: &str, camera_yaw: f64) -> ActorToolOutcome {
         let hit = self.raycast(eye, fwd, 80.0);
         if let Some(crate::queries::WorldHitTarget::ActorPart(o)) = hit.as_ref().map(|h| &h.target) {
             if let Some(&(ai, _)) = self.model_actors.part_of.get(o) {
@@ -249,8 +249,8 @@ impl VoxelWorld {
         let at = hit.map(|h| h.point + DVec3::new(0.0, 0.04, 0.0)).unwrap_or_else(|| self.find_spawn(eye.x + fwd.x * 4.0, eye.z + fwd.z * 4.0, 0.04));
         // (facing back along the ray: an actor's heading y turns its front to (sin y, cos y))
         let yaw_deg = ((-fwd.x).atan2(-fwd.z).to_degrees() + 360.0) % 360.0;
-        let known = models.iter().find(|(m, _)| self.model_actors.model_data.get(*m).is_some_and(|d| d.skeleton.is_some()));
-        let (model, clip) = known.copied().unwrap_or(models.first().copied().unwrap_or(("human", "idle")));
+        let known = crate::ACTOR_TOOL_MODELS.iter().find(|(m, ..)| self.model_actors.model_data.get(*m).is_some_and(|d| d.skeleton.is_some()));
+        let &(model, clip, _) = known.unwrap_or(&crate::ACTOR_TOOL_MODELS[1]);
         let spawn = serde_json::json!({
             "type": "actor-spawn/v1", "id": id, "model": model, "clip": clip, "position": [at.x, at.y, at.z], "yaw": yaw_deg
         });
