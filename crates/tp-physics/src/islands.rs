@@ -162,77 +162,51 @@ where
     F: Fn(i32, i32, i32) -> bool,
 {
     let dims = vol.dims;
-    let mut visited: FxHashSet<(i32, i32, i32)> = FxHashSet::default();
+    // (each cell met, and by which search: a search that stops at an anchor or at its limit leaves its cells behind, what touches them
+    // is held too)
+    let mut met: FxHashMap<IVec3, u32> = FxHashMap::default();
     let mut result = IslandResult::default();
-    let mut seeds: Vec<IVec3> = Vec::new();
-
-    for &r in removed {
-        for f in FACES {
-            let p = IVec3::new(r.x + f[0], r.y + f[1], r.z + f[2]);
-            if p.x >= 0
-                && p.y >= 0
-                && p.z >= 0
-                && p.x < dims.x
-                && p.y < dims.y
-                && p.z < dims.z
-                && vol.get(p.x, p.y, p.z) != 0
-            {
-                seeds.push(p);
-            }
-        }
-    }
-
+    let around = |c: IVec3| {
+        let next = FACES.iter().map(move |f| c + IVec3::new(f[0], f[1], f[2]));
+        next.filter(move |p| p.cmpge(IVec3::ZERO).all() && p.cmplt(dims).all() && vol.get(p.x, p.y, p.z) != 0)
+    };
     let mut queue: VecDeque<IVec3> = VecDeque::new();
-    for seed in seeds {
-        if visited.contains(&(seed.x, seed.y, seed.z)) {
+    let seeds = removed.iter().flat_map(|&r| around(r));
+    for (seed, id) in seeds.zip(0u32..) {
+        if met.contains_key(&seed) {
             continue;
         }
-        let m0 = vol.get(seed.x, seed.y, seed.z);
-        if m0 == 0 {
-            continue;
-        }
-
         queue.clear();
         queue.push_back(seed);
-        visited.insert((seed.x, seed.y, seed.z));
-
+        met.insert(seed, id);
         let mut comp: Vec<VoxelCell> = Vec::new();
-        let mut anchored = false;
-        let mut hit_cap = false;
-
-        while let Some(c) = queue.pop_front() {
-            let m = vol.get(c.x, c.y, c.z);
-            if m == 0 {
-                continue;
-            }
+        let mut held = false;
+        'search: while let Some(c) = queue.pop_front() {
             if is_anchored(c.x, c.y, c.z) {
-                anchored = true;
+                held = true;
                 break;
             }
-            comp.push(VoxelCell { x: c.x, y: c.y, z: c.z, m });
+            comp.push(VoxelCell { x: c.x, y: c.y, z: c.z, m: vol.get(c.x, c.y, c.z) });
             if comp.len() >= max_cells_per_island {
-                hit_cap = true;
                 result.incomplete = true;
+                held = true;
                 break;
             }
-            for f in FACES {
-                let nx = c.x + f[0];
-                let ny = c.y + f[1];
-                let nz = c.z + f[2];
-                if nx < 0 || ny < 0 || nz < 0 || nx >= dims.x || ny >= dims.y || nz >= dims.z {
-                    continue;
-                }
-                if visited.contains(&(nx, ny, nz)) {
-                    continue;
-                }
-                if vol.get(nx, ny, nz) != 0 {
-                    visited.insert((nx, ny, nz));
-                    queue.push_back(IVec3::new(nx, ny, nz));
+            for n in around(c) {
+                match met.get(&n) {
+                    Some(&by) if by == id => {}
+                    Some(_) => {
+                        held = true;
+                        break 'search;
+                    }
+                    None => {
+                        met.insert(n, id);
+                        queue.push_back(n);
+                    }
                 }
             }
         }
-
-        if !anchored && !hit_cap && !comp.is_empty() {
+        if !held {
             result.islands.push(comp);
         }
     }
@@ -548,5 +522,26 @@ mod tests {
         // Cube corner (9, 9, 9) still intact.
         assert_eq!(vol.get(9, 9, 9), 1);
         let _ = Brick::new_zeroed();
+    }
+
+    /// A search that stops at its limit leaves its cells behind: a seed in a corner they enclose is joined to them, not an island.
+    #[test]
+    fn a_corner_enclosed_by_a_stopped_search_is_not_an_island() {
+        let mut vol = SparseVolume::new(IVec3::new(64, 64, 64));
+        for bz in 0..4u32 {
+            for by in 0..4u32 {
+                for bx in 0..4u32 {
+                    vol.set_uniform(tp_voxel::BrickKey::new(bx, by, bz), 1);
+                }
+            }
+        }
+        // (a line of cells taken out of its top: seeds all along it, the block whole under them)
+        let removed: Vec<IVec3> = (0..64).flat_map(|x| (0..64).map(move |z| IVec3::new(x, 63, z))).collect();
+        for c in &removed {
+            vol.set(c.x, c.y, c.z, 0);
+        }
+        let found = detached_islands(&vol, &removed, |_, y, _| y <= 0, 1000);
+        let sizes: Vec<usize> = found.islands.iter().map(Vec::len).collect();
+        assert!(sizes.is_empty(), "islands of a whole block: {sizes:?}");
     }
 }
