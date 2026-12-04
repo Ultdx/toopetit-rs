@@ -115,9 +115,15 @@ fn a_car_into_a_wall_is_crushed_at_its_front() {
     let (_, oid) = w.spawn_vehicle("car", car_spec(), car(steel), DVec3::new(-0.8, 0.35, 0.0), DQuat::IDENTITY).unwrap();
     let before = car(steel);
     w.apply_command(Command::SetVelocity { object: oid, linear: DVec3::new(0.0, 0.0, 16.0), angular: None });
+    // (the steps that crush it against the others)
+    let (mut crushing, mut others) = (0.0f64, 0.0f64);
     for _ in 0..240 {
+        let busy = !w.dents.queue.is_empty();
         w.step(FIXED_DT);
+        let longest = if busy || !w.dents.queue.is_empty() { &mut crushing } else { &mut others };
+        *longest = longest.max(w.stats.step_ms);
     }
+    eprintln!("longest step: {crushing:.2} ms while crushing, {others:.2} ms else");
     let after = &w.objects[oid].volume;
     assert!(w.dents.crushes >= 1, "no crush");
     assert!(w.dents.queue.is_empty(), "the crush never ends");

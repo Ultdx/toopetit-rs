@@ -2244,5 +2244,23 @@ in, its back untouched, no matter lost (`tests/crash_world.rs`; the same file: t
 **Also fixed:** no vehicle could crash in a world's first 20 steps (`last_crash_tick` began at 0; the oracle's `crashed` at −∞).
 **Left:** a crash into the **ground** now marks nothing (the oracle's crater and the hull's corners are crash 9 and 10; the port's furrow
 was not the oracle's and is gone from the world); the dented body keeps its old colliders; `goOn` (the car follows its crush), the tear,
-the broken glass, the wreck; a crash's velocity change is still measured over one step, not three.
+the broken glass, the wreck; a crash's velocity change is still measured over one step, not three. An obstacle that is not bending
+metal is left whole by the car (the oracle carves or breaks it), and the contact's point is read by the same lines in `soft_world.rs` and
+`crash_world.rs`.
 
+**Verification (04/12, on `4eb372e`):** `cargo check --workspace --all-targets` 0 warnings, the wasm check PASS, `cargo test --workspace
+--release --no-fail-fast` **78 suites, 231 passed, 0 failed, 17 ignored**. Gates against B4 (`f01f27e`), A-B-A-B under the lock, CPU 3–17 %
+(one `collapse` run of B5 at 77 %): `crash`, `load` and `collapse` PASS on all twelve runs, counts the same.
+
+| Run | `load` full: p50 / p99 / max ms | `collapse`: p50 / p99 / max ms |
+| --- | --- | --- |
+| B4 | 0.842 / 2.774 / 3.336 | 1.637 / 7.662 / 10.936 |
+| B5 | 0.868 / 2.640 / 2.923 | 1.434 / 2.989 / 9.171 |
+| B4 | 0.846 / 2.534 / 3.040 | 1.215 / 3.006 / 9.142 |
+| B5 | 0.853 / 2.399 / 3.107 | 1.261 / 2.689 / 8.382 |
+
+A car of a million cells crushed against a wall: 1.0 to 1.2 ms in its longest step, 0.5 to 0.8 in the others (`tests/crash_world.rs`).
+
+**`main` timed on a quiet machine (owed since the merge of `f01f27e`):** `collapse`, 028ffe9 against f01f27e, A-B-A-B, CPU 5–8 %, PASS four
+times. Longest tick 8.2 / 6.8 ms before, **7.4 / 7.3 after**; p50 1.12 / 1.07 and 1.13 / 1.14; the longest blast 27.2 / 27.0 and
+**31.1 / 32.7 ms** (B2's lattice, as measured then). The 55.8 ms tick of the loaded run was the load's.
