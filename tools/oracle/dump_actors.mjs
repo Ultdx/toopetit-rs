@@ -589,8 +589,8 @@ const CUTS = [
     const names = w.actors.list[0].data.parts.map((p) => p.name);
     const arm = names.find((n) => /forearm/i.test(n) && /left/i.test(n)) ?? names[names.length - 1];
     const SCHEDULE = {
-      10: [{ id: 'rest', aim: { yaw: 35, pitch: 20 } }, { id: 'struck', clip: 'course', fade: 0.3 }],
-      40: [{ id: 'in-place', clip: 'rest', then: 'struck', fade: 0.25 }, { id: 'runner-woman', heading: 200 }],
+      10: [{ id: 'rest', aim: { yaw: 35, pitch: 20 } }, { id: 'struck', clip: 'run', fade: 0.3 }],
+      40: [{ id: 'in-place', clip: 'idle', then: 'attack', fade: 0.25 }, { id: 'runner-woman', heading: 200 }],
       70: [{ id: 'rest', sever: arm }],
       90: [{ id: 'in-place', ragdoll: true, impulse: [30, 20, 0] }],
     };
