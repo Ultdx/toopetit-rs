@@ -3426,7 +3426,8 @@ after 17 s at 72 %, the pressure at 0, 90 to 94 frames a second then. Fast play 
 ### Session 30, Suite 6 (branch `claude/big-city-a45ec1`) — 05/12/2026 : The Freezes After a Blast or a Shot on a Regional Building
 
 Found by Session 31's rough play (`tp-bench play`): a step of 1.4 to 2.8 s in `test-castle` after a shot, nine steps of 0.2 to 0.5 s in a row
-in `big-city` after a blast. Two causes, neither the one first suspected (the island search: it made no brick at all).
+in `big-city` after a blast. Two causes, neither the one first suspected (the island search; a
+search resumable over the steps was written for it, and dropped: the bricks were the footing's).
 - **`big-city`: the same bricks given back and made again at each step**, up to 22 206 of them. When the focus moves, a building's bricks away
   from it are given back, those around flying pieces too, then made again for them; and a piece asked for the whole box of its next third of a
   second. The focus now keeps what moving things are by, and a body or a flying chunk asks for what it can touch in the next three steps.
@@ -3447,7 +3448,11 @@ in `big-city` after a blast. Two causes, neither the one first suspected (the is
 (The runs are not the same twice with the water's and columns' threads on: the two worst steps as reported, and no step of
 `test-castle`, seed 2, or `big-city`, seeds 1 to 5, spends 100 ms in `stream` any more.)
 
-**Left:** a rocket of 1.5 m in a building (`tp-bench city-blast`) has some twenty steps of 40 to 76 ms, its fracture's.
+**Left (what a step makes is less, not capped: contacts need their bricks in the step):**
+- A large piece's first look at a building may still make thousands of bricks at once: 6 795 in a step (53 ms on two threads) in one run.
+- The footing of a keep of laid stones takes about 0.5 s on one thread (wasm), 58 ms on sixteen, once per building.
+- A rocket of 1.5 m in a building (`tp-bench city-blast`, 13 509 bricks made): steps of 76 ms at most, 44 ms at the 95th percentile on all
+  threads; not split between its bricks and its fracture.
 
 **Verification Gate:** `cargo check --workspace --all-targets` **PASS (0 warnings)**, the wasm check clean, the regional and supports tests
 **PASS** (`regional_*`, `supports_oracle`, and before the last change `felling_oracle`, `constructions`, `cut_body_world`, `structure_world`,
