@@ -15,7 +15,10 @@ fn world(id: &str) -> Option<VoxelWorld> {
         return None;
     }
     let loaded = load_scene(id, &FsAssetSource::new(scenes_dir)).unwrap();
-    Some(VoxelWorld::from_loaded_scene(&loaded))
+    let mut w = VoxelWorld::from_loaded_scene(&loaded);
+    // (the grains' flight and their laying alone, as the oracle's goldens: the flow off, `granular_flow.rs` has it)
+    w.granular_flow = false;
+    Some(w)
 }
 
 fn blast(w: &mut VoxelWorld, x: f64, z: f64) -> tp_world::commands::ExplodeReport {

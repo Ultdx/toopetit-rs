@@ -44,7 +44,11 @@ const BATCH_RIVERS: usize = 128;
 const HEAD_OFF: usize = 88 + MAX_RIVER_SEGMENTS * RIVER_STRIDE + RULE_WORDS * MAX_SURFACE_RULES + 8 * MAX_ZONES;
 const OV_OFF: usize = HEAD_OFF + 8 + 8 + 4 * MAX_CURVES + 2 * MAX_CURVES * CURVE_POINTS;
 const FAR_OFF: usize = OV_OFF + 12;
-const RELIEF_BASE_WORDS: usize = OV_OFF + 60;
+/// The far canopy (`canopy`, `canopyRule`: Session 39), after the scatter's bands.
+const CANOPY_OFF: usize = FAR_OFF + 48;
+/// Its rules at most (three `vec4f` each).
+pub const CANOPY_RULES: usize = 16;
+const RELIEF_BASE_WORDS: usize = CANOPY_OFF + 4 + 12 * CANOPY_RULES;
 const RELIEF_INC_WORDS: usize =
     RELIEF_BASE_WORDS + 4 + 4 * MAX_INCLUSIONS + 8 * MAX_INCLUSIONS + 8 + 8 * MAX_INCLUSIONS;
 
@@ -816,6 +820,37 @@ impl GpuTerrainGen {
             let v = band.unwrap_or([1.0, 0.0, 0.0, 0.0]);
             for j in 0..4 {
                 self.params[FAR_OFF + 4 * k + j] = v[j].to_bits();
+            }
+        }
+    }
+
+    /// The far canopy (the port's own, Session 39): from level `from` on, the crowned rules drawn as their forest (`canopyAt` in
+    /// `terrain_gen.wgsl`), those whose crowns cover the most ground first, `CANOPY_RULES` at most. None: the oracle's nodes, which
+    /// draw no scattered object past the stamping.
+    pub fn set_canopy(&mut self, rules: &[tp_scene::scatter::CanopyRule], from: u8) {
+        let mut by_cover: Vec<&tp_scene::scatter::CanopyRule> = rules.iter().collect();
+        by_cover.sort_by(|a, b| b.cover.total_cmp(&a.cover));
+        by_cover.truncate(CANOPY_RULES);
+        self.params[CANOPY_OFF] = by_cover.len() as u32;
+        self.params[CANOPY_OFF + 1] = from as u32;
+        for (j, c) in by_cover.iter().enumerate() {
+            let zone = c.zone.map_or(-1.0, |(k, out)| k as f32 + if out { 256.0 } else { 0.0 });
+            let v = [
+                c.cover as f32,
+                c.base[0] as f32,
+                c.base[1] as f32,
+                c.sink as f32,
+                c.crown[0] as f32,
+                c.crown[1] as f32,
+                zone,
+                c.entry as f32,
+                c.width as f32,
+                c.max_dim as f32,
+                0.0,
+                0.0,
+            ];
+            for (w, x) in v.iter().enumerate() {
+                self.params[CANOPY_OFF + 4 + 12 * j + w] = x.to_bits();
             }
         }
     }
@@ -2115,6 +2150,8 @@ mod tests {
             assert_eq!(off("cv"), HEAD_OFF + 8);
             assert_eq!(off("ov"), OV_OFF);
             assert_eq!(off("far"), FAR_OFF);
+            assert_eq!(off("canopy"), CANOPY_OFF);
+            assert_eq!(off("canopyRule"), CANOPY_OFF + 4);
             if has_inc {
                 assert_eq!(off("inc"), RELIEF_BASE_WORDS);
             }

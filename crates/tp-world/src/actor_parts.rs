@@ -272,7 +272,13 @@ impl VoxelWorld {
     /// goes where energy (1 − d / r) > 0.35 hardness, within r (1 − 0.35 hardness / energy) of the centre, cell centres compared. The
     /// cells taken (listed for its island search).
     pub fn damage_part(&mut self, oid: ObjectId, local: DVec3, radius: f64, energy: f64) -> usize {
-        let Some(o) = self.objects.get(oid) else { return 0 };
+        let cells = self.damage_cells(oid, local, radius, energy);
+        self.take_cells(oid, &cells)
+    }
+
+    /// The cells [`Self::damage_part`] takes, not taken yet.
+    pub(crate) fn damage_cells(&self, oid: ObjectId, local: DVec3, radius: f64, energy: f64) -> Vec<IVec3> {
+        let Some(o) = self.objects.get(oid) else { return Vec::new() };
         let reach2: Vec<f64> = (0..=255u8)
             .map(|m| {
                 let h = self.palette.material(m).map_or(0.0, |x| x.hardness);
@@ -303,7 +309,7 @@ impl VoxelWorld {
                 }
             }
         }
-        self.take_cells(oid, &cells)
+        cells
     }
 
     /// Where the page saw kinematic object `oid` at fractional step `tick` (`VoxelWorld.poseSeen`):

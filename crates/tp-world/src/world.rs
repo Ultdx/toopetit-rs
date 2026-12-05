@@ -35,6 +35,52 @@ use crate::transactions::{
     BrickDelta, TargetVolume, TransactionEntry, TransactionLog, apply_shape_to_volume,
 };
 
+/// The dust clouds a step raised, those near each other one (`dust` of the renderer merges a cloud into a young one near it, a little;
+/// a building's collapse raised a cloud a piece and a wave, tens of them over the same few metres, a wall of white): within 0.75 of the
+/// larger's width, the larger a fifth of the other's wider, thicker by a third of the other's, `DUST_STEP_THICK` at most, its colour
+/// their mean by thickness.
+pub fn coalesce_dust(events: Vec<DustCloudEvent>) -> Vec<DustCloudEvent> {
+    const DUST_STEP_THICK: f32 = 0.6;
+    let mut out: Vec<DustCloudEvent> = Vec::with_capacity(events.len());
+    for e in events {
+        let near = out.iter_mut().find(|c| (c.position - e.position).length() <= 0.75 * c.radius.max(e.radius));
+        match near {
+            Some(c) => {
+                let (a, b) = (c.opacity, e.opacity);
+                for k in 0..3 {
+                    c.color[k] = (c.color[k] * a + e.color[k] * b) / (a + b).max(1e-6);
+                }
+                if e.radius > c.radius {
+                    c.position = e.position;
+                }
+                c.radius = (c.radius.max(e.radius) + 0.2 * c.radius.min(e.radius)).min(c.radius.max(e.radius).max(6.0));
+                c.opacity = (a.max(b) + a.min(b) / 3.0).min(DUST_STEP_THICK.max(a));
+            }
+            None => out.push(e),
+        }
+    }
+    out
+}
+
+/// A matter the granular flow moves, as the panel shows it ([`VoxelWorld::granular_matters`]).
+#[derive(Debug, Clone)]
+pub struct GranularMatter {
+    pub entry: u8,
+    pub name: String,
+    pub enabled: bool,
+    /// Its angle of repose now (degrees) and its palette's; `None` for cohesive matter that only crumbles.
+    pub repose_deg: Option<f64>,
+    pub base_repose_deg: Option<f64>,
+    /// It crumbles (soil, grass): by its overhangs, spans and needles.
+    pub cohesive: bool,
+}
+
+/// Whether a felled body's airy boxes (its crown's foliage) are left out of its contact points, as its colliders leave them out
+/// (`attach_voxel_shapes`): a felled one with matter that holds it up; a bush, foliage alone, lies on its boxes.
+pub(crate) fn airy_crown(felled: bool, shapes: &[tp_voxel::Shape]) -> bool {
+    felled && shapes.iter().any(|s| !tp_physics::voxel_contacts::airy_box(s.mass, s.min, s.max))
+}
+
 /// A piece this small (cells) is rubble (`RUBBLE_VOXELS`): a falling grain laid as matter, not an object.
 pub const RUBBLE_VOXELS: usize = 64;
 /// Columns made a step at most for grains landing where none is loaded (the others wait where they landed).
@@ -116,6 +162,10 @@ pub struct WorldStats {
     pub water_total_tiles: usize,
     pub dust_clouds: usize,
     pub last_blast_ms: f64,
+    /// The grains' step (ms): their flight, their deposits and the flow (`step_granular`).
+    pub granular_ms: f64,
+    /// Its parts (ms): the edits from outside taken in, the flight and deposits, the edits collected, the flow's pass.
+    pub granular_parts: [f64; 4],
     /// The last search for the terrain's islands (`terrain_islands`, ms) and the islands it detached.
     pub islands_ms: f64,
     pub islands: u64,
@@ -164,6 +214,10 @@ pub struct VoxelWorld {
     /// The vehicles' and prints' own state: the tyres' grips, the ground probe, the prints' counts (`vehicles_world.rs`).
     pub vehicles_state: crate::vehicles_world::VehiclesState,
     pub flying_chunks: Vec<FlyingChunk>,
+    /// The chunks at rest (each with its feet), and where the round that looks at them again is (`settledList`, `settledNext`).
+    pub(crate) settled_round: (Vec<(ObjectId, Vec<DVec3>)>, usize),
+    /// The chunks the round let fall, from where they lay.
+    pub(crate) fell_from: FxHashMap<ObjectId, DVec3>,
     pub dust_clouds: Vec<DustCloudEvent>,
     /// Dust clouds and steam puffs of the steps before, with the step that raised them, until the page takes them.
     dust_queue: Vec<(DustCloudEvent, u64)>,
@@ -188,6 +242,12 @@ pub struct VoxelWorld {
     /// Springs that dry after their `seconds` (`water-thread.ts:spring`): lava or water, column, time they stop.
     pub(crate) springs: Vec<(bool, f64, f64, f64)>,
     pub(crate) static_objects_dirty: bool,
+    /// Every contact's friction the oracle's 0.65 ([`Self::set_oracle_friction`]), else each matter's.
+    pub(crate) oracle_friction: bool,
+    /// Granular matter flows (`Granular.relax`): what a dig or a blast leaves too steep slides and crumbles (granular 7, invariant 8).
+    /// Off until a game or the panel (F3, Granular Matter) turns it on: in `dunes`, digs and blasts for a minute, the step's median went
+    /// from 2.5 to 9.5 ms with it, and the sand flowed into the place of trees lying there.
+    pub granular_flow: bool,
     /// The scene's water sources with a jet (`description.water.sources`).
     pub water_jets: Vec<SceneJet>,
     /// The feet of the water's waterfalls by tile (x, y, z, the fall's height each), as its instances were last packed.
@@ -251,13 +311,15 @@ impl VoxelWorld {
         let mut terrain = TerrainStream::new(None, Arc::clone(&palette));
         terrain.flat_ground = true;
 
-        Self {
+        let mut world = Self {
             palette: Arc::clone(&palette),
             density_lut,
             objects: SlotMap::with_key(),
             terrain,
             static_matter,
             physics: PhysicsEngine::new(DVec3::ZERO),
+            oracle_friction: false,
+            granular_flow: false,
             granular,
             blast_loose: 0.0,
             regional_islands: crate::regional::REGIONAL_ISLANDS,
@@ -282,6 +344,8 @@ impl VoxelWorld {
             vehicle_ids: Vec::new(),
             vehicles_state: crate::vehicles_world::VehiclesState::new(&palette),
             flying_chunks: Vec::new(),
+            settled_round: (Vec::new(), 0),
+            fell_from: FxHashMap::default(),
             dust_clouds: Vec::new(),
             dust_queue: Vec::new(),
             steam_queue: Vec::new(),
@@ -322,6 +386,83 @@ impl VoxelWorld {
             next_vehicle_id: 1,
             placed_seq: 0,
             default_humanoid,
+        };
+        world.physics.set_frictions(&palette, false);
+        world
+    }
+
+    /// The oracle's one friction (0.65) for every contact with the static matter, or each matter's own (the default): what compares
+    /// bodies' motions with the oracle's goldens asks for the oracle's.
+    pub fn set_oracle_friction(&mut self, oracle: bool) {
+        self.oracle_friction = oracle;
+        let palette = Arc::clone(&self.palette);
+        self.physics.set_frictions(&palette, oracle);
+    }
+
+    /// Matter added in the terrain over `shape` (a dig's matter laid, a build) wakes the flow there: its cells beside the shape's edge (the
+    /// taken ones are the islands', `terrain_islands`). Read before it is written, the cells are those of the shape: a pile laid by hand
+    /// slides as a dug slope does.
+    pub(crate) fn wake_flow_over(&mut self, shape: &ModifyShape) {
+        if !self.granular_flow {
+            return;
+        }
+        let (lo, hi) = crate::transactions::shape_world_aabb(shape);
+        let o = self.terrain.origin;
+        let cell = |p: DVec3| ((p - o) / tp_voxel::VOXEL).floor().as_ivec3();
+        let (a, b) = (cell(lo), cell(hi));
+        if (b - a).as_dvec3().element_product() > 8e6 {
+            return;
+        }
+        let inside = |c: IVec3| crate::transactions::shape_contains(shape, o + (c.as_dvec3() + DVec3::splat(0.5)) * tp_voxel::VOXEL);
+        let sides = [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z];
+        for z in a.z..=b.z {
+            for y in a.y..=b.y {
+                for x in a.x..=b.x {
+                    let c = IVec3::new(x, y, z);
+                    if inside(c) && sides.iter().any(|d| !inside(c + *d)) {
+                        self.granular.relaxation.edit(None, c);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The palette's matters that flow or crumble, as the granular table has them now: the panel's rows (`ui_granular.rs`).
+    pub fn granular_matters(&self) -> Vec<GranularMatter> {
+        let t = &self.granular.table;
+        (1..self.palette.len().min(256))
+            .filter_map(|i| {
+                let m = i as u8;
+                let mat = self.palette.material(m)?;
+                (mat.matter == m && t.slides_or_crumbles(m)).then(|| GranularMatter {
+                    entry: m,
+                    name: mat.name.clone(),
+                    enabled: !t.off[i],
+                    // (as the rule holds them: none steeper than `REPOSE_MOST`, gravel's 40° and snow's 38° rest at 36.9°)
+                    repose_deg: t.repose_deg(m).map(|d| d.min(tp_physics::granular::REPOSE_MOST)),
+                    base_repose_deg: (t.base_repose[i] > 0.0)
+                        .then(|| f64::from(t.base_repose[i]).atan().to_degrees().min(tp_physics::granular::REPOSE_MOST)),
+                    cohesive: t.overhang[i] > 0,
+                })
+            })
+            .collect()
+    }
+
+    /// A matter (`entry`, and every entry of that matter: its paints) moved by the granular flow or not.
+    pub fn set_granular_enabled(&mut self, entry: u8, on: bool) {
+        for i in 0..self.palette.len().min(256) {
+            if self.palette.matter_of(i as u8) == entry {
+                self.granular.table.set_enabled(i as u8, on);
+            }
+        }
+    }
+
+    /// A matter's angle of repose (degrees; `entry` and its paints), for granular matter: its slopes settle to it.
+    pub fn set_repose_deg(&mut self, entry: u8, degrees: f64) {
+        for i in 0..self.palette.len().min(256) {
+            if self.palette.matter_of(i as u8) == entry {
+                self.granular.table.set_repose_deg(i as u8, degrees);
+            }
         }
     }
 
@@ -673,7 +814,7 @@ impl VoxelWorld {
         self.add_object_with_density_scale(name, mode, volume, position, rotation, 1.0)
     }
 
-    fn add_object_with_density_scale(
+    pub(crate) fn add_object_with_density_scale(
         &mut self,
         name: impl Into<String>,
         mode: Mode,
@@ -755,6 +896,14 @@ impl VoxelWorld {
         self.attach_body_of(oid, linvel, angvel, is_piece, 12)
     }
 
+    /// A body's boxes given the friction of its object's main matter (none with the oracle's friction).
+    pub(crate) fn set_matter_friction(&mut self, oid: ObjectId, body: RigidBodyHandle) {
+        if !self.oracle_friction {
+            let m = self.main_matter_of(oid);
+            self.physics.set_body_friction(body, tp_physics::friction_of(&self.palette, m) as f32);
+        }
+    }
+
     /// The boxes of an object's body, `boxes` at most (a felled one's: `cut_resting::felled_shapes`), with the mass of its matter. `hint`: the
     /// first size tried (`chunk_shapes`; 0: by halves, fewer tries for a large object).
     pub(crate) fn body_shapes(&self, oid: ObjectId, boxes: usize, hint: i32) -> Vec<tp_voxel::Shape> {
@@ -764,10 +913,11 @@ impl VoxelWorld {
         // (a felled object: its boxes per chunk under the oracle's bound for a body cut free, `budgetOf`; its foliage's then whole
         // boxes, sensors that hold nothing up, `airyBox`)
         // (one of a large box, a tree's, sliced or made again: the same, its whole box read for its few boxes took 100 to 500 ms, at each hit;
-        // a vehicle's boxes stay its own)
+        // any piece of one: a cabin's hollow roof cut free fell through the walls it lay on, its 12 boxes filling its hollow. A vehicle's
+        // boxes stay its own)
         let sliced = boxes == crate::cut_body::SLICE_BOXES;
         let hint = if sliced { 0 } else { hint };
-        if o.felled || (hint == 0 && o.vehicle_id.is_none() && o.volume.dims.as_dvec3().element_product() > 2e6) {
+        if o.felled || (o.vehicle_id.is_none() && o.volume.dims.as_dvec3().element_product() > 2e6) {
             crate::cut_resting::felled_shapes(o.volume.as_ref(), &mass_fn)
         } else {
             chunk_shapes(o.volume.as_ref(), IVec3::ZERO, o.volume.dims, boxes, &mass_fn, hint).shapes
@@ -809,11 +959,12 @@ impl VoxelWorld {
         self.physics.contacts.ensure_points(
             handle,
             rev,
-            &[(&shapes, DVec3::ZERO, DQuat::IDENTITY, [dims.x, dims.y, dims.z], false)],
+            &[(&shapes, DVec3::ZERO, DQuat::IDENTITY, [dims.x, dims.y, dims.z], airy_crown(felled, &shapes))],
             false,
             is_piece,
             true,
         );
+        self.set_matter_friction(oid, handle);
         if let Some(obj) = self.objects.get_mut(oid) {
             obj.body = Some(handle);
             obj.mode = Mode::Rigid;
@@ -898,6 +1049,7 @@ impl VoxelWorld {
         let cells = volume.solid_count as usize;
         let oid = self.add_object("", Mode::Debris, volume, position, rotation);
         self.objects[oid].name = crate::object::piece_name(of, oid);
+        self.objects[oid].chunk = true;
         self.flying_chunks.push(FlyingChunk {
             object: oid,
             parent,
@@ -950,7 +1102,7 @@ impl VoxelWorld {
     pub fn sea_wave_at(&self, x: f64, z: f64, t: f64) -> f64 {
         let shore = self.water.sea_map.as_ref().map_or(f64::INFINITY, |m| m.distance(x, z));
         let w = self.scene_weather.sea_at_point(x, z, t);
-        tp_physics::sea_wave(x, z, t, shore, Some([w.c, w.s, w.gain]))
+        tp_physics::sea_wave_varied(x, z, t, shore, Some([w.c, w.s, w.gain]), self.water.varied_swell)
     }
 
     /// A body's buoyancy (`VoxelWorld.floatPoints`, phase 18): its columns of matter, sampled (256 at most), each closed from its
@@ -1293,18 +1445,11 @@ impl VoxelWorld {
                     None => (ModifyOp::Remove, 0, Some(crate::model_actors::HitKind::Dig)),
                 };
                 self.note_water_edit(center, radius_m + 0.1);
-                CommandOutcome::Modify(self.apply_modify_volume(
-                    ModifyShape::Sphere {
-                        center: center.to_array(),
-                        radius_m,
-                    },
-                    op,
-                    mat,
-                    None,
-                    UndoMode::Live,
-                    hit_kind,
-                    None,
-                ))
+                let shape = ModifyShape::Sphere { center: center.to_array(), radius_m };
+                if op == ModifyOp::Add {
+                    self.wake_flow_over(&shape);
+                }
+                CommandOutcome::Modify(self.apply_modify_volume(shape, op, mat, None, UndoMode::Live, hit_kind, None))
             }
             Command::Shoot {
                 origin,
@@ -1637,6 +1782,10 @@ impl VoxelWorld {
                 target,
                 max_force,
             } => {
+                // (a piece frozen where it lay, `damp_rubble`: a body again to be held)
+                if self.objects.get(object).is_some_and(|o| o.mode == Mode::Static && o.body.is_none() && (o.freed.is_some() || o.broken_of.is_some())) {
+                    self.release_resting(object);
+                }
                 if let Some(body) = self.objects.get(object).and_then(|o| o.body) {
                     self.physics.grabs.insert(
                         String::new(),
@@ -2322,13 +2471,26 @@ impl VoxelWorld {
         // (an object of matter that breaks into blocks: what the blast reaches broken over the next steps, the crater's core with it,
         // `fractures.rs`; any other, its crater carved now)
         let mut dusted = false;
+        let mut object_free: Option<DVec3> = None;
         for oid in candidates {
             if !self.blast_breaks_object(oid, center, radius_m, force) {
                 // (a regional object's bricks there generated before they are carved)
                 if self.objects.get(oid).is_some_and(|o| o.regional.is_some()) {
                     self.regional_ensure_box(center - DVec3::splat(radius_m + 0.1), center + DVec3::splat(radius_m + 0.1), i64::MAX);
                 }
-                report.object_cells_removed += self.blast_crater(oid, center, radius_m, force * 0.2) as u64;
+                // (its matter flies as the terrain's does: a car, a tree, a cabin threw nothing)
+                let mut sample = crate::terrain_stream::CellSample::new(BLAST_PARTICLES, seed as i32 ^ (self.tick as i32).wrapping_add(slotmap::Key::data(&oid).as_ffi() as i32));
+                let n = self.blast_crater(oid, center, radius_m, force * 0.2, &mut sample) as u64;
+                if n > 0 {
+                    let free = *object_free.get_or_insert_with(|| self.free_direction(center, radius_m));
+                    self.blast_particles(&sample, n, center, force, Some(free), 1.0, BLAST_PARTICLES, (2.5, 2.0), seed);
+                }
+                report.object_cells_removed += n;
+                // (a chunk at rest flies again, thrown away: `relaunch(body, center, force × 0.25, near)`)
+                if let Some((lo, hi)) = self.objects.get(oid).filter(|o| o.chunk).map(|o| o.world_aabb()) {
+                    let near = (1.0 - (center.clamp(lo, hi) - center).length() / radius_m).max(0.0);
+                    self.blast_chunk(oid, center, force * 0.25, near);
+                }
                 continue;
             }
             report.fractured_objects += 1;
@@ -2513,7 +2675,8 @@ impl VoxelWorld {
         // (the dust and steam of the step before, kept with it until the page takes them: `take_effects`; a frame may follow
         // several steps or none)
         let raised = self.tick - 1;
-        self.dust_queue.extend(self.dust_clouds.drain(..).map(|e| (e, raised)));
+        let dust = coalesce_dust(std::mem::take(&mut self.dust_clouds));
+        self.dust_queue.extend(dust.into_iter().map(|e| (e, raised)));
         let steam = self.fire.take_steam();
         self.steam_queue.extend(steam.chunks_exact(3).map(|p| (Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), raised)));
         if self.dust_queue.len() > 256 {
@@ -2744,6 +2907,7 @@ impl VoxelWorld {
         // (a felled tree once tilted past `FELLED_LYING`: its spin damped, or its crown first on the ground and its trunk going on over
         // it, it ended standing on its head)
         self.damp_felled();
+        self.damp_rubble();
         // (the soft lattices before the rigid step, on their carriers and the contacts of the last one: `soft_world.rs`)
         self.step_soft_lattices(dt);
         // (velocity/v1's `contacts`: the groups held off at this step)
@@ -2817,43 +2981,31 @@ impl VoxelWorld {
                 kill_y,
                 &self.static_matter,
             );
-            self.dust_clouds.extend(dust);
+            // (each the colour of its chunk's matter, `raiseDust(…, o.material)`)
+            for (idx, mut ev) in dust {
+                let m = self.main_matter_of(self.flying_chunks[idx].object);
+                if let Some(l) = self.palette.look(self.palette.look_of(m)) {
+                    ev.color = [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32];
+                }
+                self.dust_clouds.push(ev);
+            }
             for ch in &self.flying_chunks {
                 if let Some(obj) = self.objects.get_mut(ch.object) {
                     obj.position = ch.position;
                     obj.rotation = ch.rotation;
                 }
             }
-            let mut settled_static_count = self
-                .objects
-                .values()
-                .filter(|o| o.mode == Mode::Static && o.fragment)
-                .count();
-            for &idx in &settled_idxs {
-                let oid = self.flying_chunks[idx].object;
-                // Fallen out of the world (`voxel-world.ts:6650`): remove the fragment instead of leaving it below `kill_y`.
-                if self.flying_chunks[idx].position.y < kill_y {
-                    self.remove_object(oid);
-                    self.stats.fallen += 1;
-                    continue;
-                }
-                let cells = self.flying_chunks[idx].cells;
-                if let Some(obj) = self.objects.get_mut(oid) {
-                    obj.fragment = true;
-                    // Only promote large settled collapse slabs into `StaticMatter` (capped at 16)
-                    // so small rubble never crowds a single 4 m spatial grid cell.
-                    if cells >= 8192 && settled_static_count < 16 {
-                        obj.mode = Mode::Static;
-                        self.static_objects_dirty = true;
-                        settled_static_count += 1;
-                    }
-                }
-            }
+            self.settle_chunks(&settled_idxs);
             self.flying_chunks.retain(|c| !c.settled);
         }
+        // (a few of the chunks at rest looked at again: one with nothing under it any more falls again)
+        self.round_settled();
 
-        // (the grains in flight, those landed laid: `grain_world.rs`. Nothing relaxes in the world yet: granular 7)
-        self.step_granular(false);
+        // (the grains in flight, those landed laid, and what the edits woke settling: sand slides to its angle of repose, soil and grass
+        // crumble, `grain_world.rs`; off with `granular_flow`)
+        let t_granular = Instant::now();
+        self.step_granular(self.granular_flow);
+        self.stats.granular_ms = t_granular.elapsed().as_secs_f64() * 1000.0;
         self.debris.step(self.tick as u32);
         self.step_particle_water(dt);
 
@@ -2891,6 +3043,8 @@ impl VoxelWorld {
             water_total_tiles: self.water_counts().1,
             dust_clouds: self.dust_clouds.len(),
             last_blast_ms: self.stats.last_blast_ms,
+            granular_ms: self.stats.granular_ms,
+            granular_parts: self.stats.granular_parts,
             islands_ms: self.stats.islands_ms,
             islands: self.stats.islands,
             total_blasts: self.stats.total_blasts,
@@ -2936,7 +3090,7 @@ impl VoxelWorld {
         let now = self.tick;
         let at = |t: u64| t as f64 * FIXED_DT;
         let mut dust: Vec<(DustCloudEvent, f64)> = self.dust_queue.drain(..).map(|(e, t)| (e, at(t))).collect();
-        dust.extend(self.dust_clouds.drain(..).map(|e| (e, at(now))));
+        dust.extend(coalesce_dust(std::mem::take(&mut self.dust_clouds)).into_iter().map(|e| (e, at(now))));
         let mut steam: Vec<(Vec3, f64)> = self.steam_queue.drain(..).map(|(p, t)| (p, at(t))).collect();
         let left = self.fire.take_steam();
         steam.extend(left.chunks_exact(3).map(|p| (Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), at(now))));

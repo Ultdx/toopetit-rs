@@ -8,6 +8,10 @@ use crate::params::GpuParams;
 /// The share of the sun the clouds' shadow takes under an overcast sky (`planner.ts:OVERCAST`).
 pub const OVERCAST: f64 = 0.95;
 
+/// What the flashes add to the sky's light for each unit of their strength (`planner.ts:lightningFrame`; the clouds' shaders
+/// take the same colour away, `flashSky`).
+pub const FLASH_SKY: [f64; 3] = [0.9, 0.95, 1.2];
+
 /// The renderer's weather options (`planner.ts` defaults).
 #[derive(Debug, Clone, Copy)]
 pub struct WeatherOptions {
@@ -27,6 +31,11 @@ pub struct WeatherOptions {
     pub curtain: f64,
     /// How much the flashes light the world through the sky's light (`options.lightningLight`).
     pub lightning_light: f64,
+    /// The flashes' light kept out of the temporal histories (not the oracle's, session 44): the clouds and their curtains marched
+    /// without it and lit by it as they are laid over the image (`clouds_2.wgsl`), the bolts' pixels taken by the TAA as they are
+    /// (a negative distance, as a grain's). `false`: the oracle's, the light marched into the clouds' history (`history` 0.9, half
+    /// of them a frame), a flash of 0.45 s lit them over a second and left trails in squares, and the TAA blended the bolts in.
+    pub flash_apart: bool,
 }
 
 impl Default for WeatherOptions {
@@ -47,6 +56,7 @@ impl Default for WeatherOptions {
             snow_flakes: 30000.0,
             curtain: 0.005,
             lightning_light: 2.0,
+            flash_apart: true,
         }
     }
 }
@@ -144,7 +154,7 @@ pub fn weather_frame(
     p.sea_wind = [sea.c as f32, sea.s as f32, sea.gain as f32, 0.0];
     let snow_depth = w.snow_depth(t);
     p.snow_cover = v4([snow_depth, o.snow_hides, 10.0 / o.puddle_size.max(0.1), o.puddles]);
-    p.rainbow[0] = 0.0;
+    p.rainbow = [0.0, 0.0, if o.flash_apart { 1.0 } else { 0.0 }, 0.0];
     p.wind_phase = v4(w.gust_phases(t));
     // (the wind where the eye is, a front's when it is under it)
     let b0 = w.state_at(eye[0], eye[2], t);
@@ -297,12 +307,14 @@ fn lightning_frame(w: &Weather, st: &mut WeatherFrameState, p: &mut GpuParams, e
     p.flash_color = [1.1, 1.15, 1.45, 3500.0];
     let gain = o.lightning_light;
     if seen > 0.0 && gain > 0.0 {
-        p.sky_light[0] += (0.9 * seen * gain) as f32;
-        p.sky_light[1] += (0.95 * seen * gain) as f32;
-        p.sky_light[2] += (1.2 * seen * gain) as f32;
+        p.sky_light[0] += (FLASH_SKY[0] * seen * gain) as f32;
+        p.sky_light[1] += (FLASH_SKY[1] * seen * gain) as f32;
+        p.sky_light[2] += (FLASH_SKY[2] * seen * gain) as f32;
         for i in 0..3 {
             p.sky[i] += (0.25 * seen * gain) as f32;
         }
+        // (how much: the clouds take it away from the sky's light they are marched with, and add it as they are laid, `flash_apart`)
+        p.rainbow[1] = (seen * gain) as f32;
     }
     let count = (2 * BOLT_SEGMENTS).min(list.len() / BOLT_FLOATS);
     st.bolts.clear();

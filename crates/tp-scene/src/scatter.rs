@@ -33,6 +33,72 @@ pub use tp_math::{instance_threshold as scatter_instance_threshold, segment_to_s
 pub const CHUNK_SIZE: i32 = 64;
 pub const CHUNK_METRES: f64 = CHUNK_SIZE as f64 * VOXEL;
 pub const STAMP_MOST: u32 = 10;
+
+/// The most regions a cache holds (whole, or of the coarse levels' rules).
+const REGIONS_MOST: usize = 32_768;
+
+/// A cache of regions over its size kept to half of it, the nearest to region (cx, cz): before (Session 39), cleared whole, every region
+/// the batches still read was placed again.
+fn trim_regions<K: Copy + Eq + std::hash::Hash>(map: &mut FxHashMap<K, CachedRegion>, at: impl Fn(&K) -> (i32, i32), cx: i32, cz: i32) {
+    let mut far: Vec<(i64, K)> = map
+        .keys()
+        .map(|k| {
+            let (x, z) = at(k);
+            let (dx, dz) = ((x - cx) as i64, (z - cz) as i64);
+            (dx * dx + dz * dz, *k)
+        })
+        .collect();
+    let keep = REGIONS_MOST / 2;
+    if far.len() <= keep {
+        return;
+    }
+    far.select_nth_unstable_by_key(keep, |e| e.0);
+    for (_, k) in &far[keep..] {
+        map.remove(k);
+    }
+}
+
+/// The key of the coarse regions that a level of least dimension `min_dim` reads: the least dimension of the rules it reads (those whose
+/// largest reaches it), the same for every level that reads the same rules (Session 39: levels 4 to 7 kept a copy each of the same
+/// trees' regions, and the cache of 32 768 was cleared every few batches in a wide view).
+fn lod_key(max_dims: &[i32], min_dim: i32) -> i32 {
+    max_dims.iter().copied().filter(|&d| d >= min_dim).min().unwrap_or(min_dim)
+}
+
+/// What one design of a rule of trees shows ([`TerrainChunkJob::tree_traits`]).
+#[derive(Clone, Debug)]
+pub struct TreeTraits {
+    /// Its crown's palette entry.
+    pub crown: u8,
+    /// A conifer's: needles in its fronds.
+    pub needles: bool,
+    /// Its crown seen from above: the ground it covers (m²), its mean bottom and top, its widest (voxels).
+    pub profile: [f64; 4],
+    /// Its box (voxels).
+    pub dims: [i32; 3],
+}
+
+/// A rule of trees as the far canopy draws it ([`TerrainChunkJob::canopy_rules`]).
+#[derive(Clone, Debug)]
+pub struct CanopyRule {
+    pub rule_index: usize,
+    /// Its crowns over a square metre of ground: its density (the scene's scale in) times its crown's footprint (m²).
+    pub cover: f64,
+    /// Its lowest and highest base, voxels over the terrain's origin (its `above` and `below`).
+    pub base: [f64; 2],
+    /// How deep its instances sink (voxels).
+    pub sink: f64,
+    /// Its crown's mean bottom and top over its base (voxels).
+    pub crown: [f64; 2],
+    /// Its crown's widest (voxels).
+    pub width: f64,
+    /// The zone it grows in (`false`) or keeps out of (`true`).
+    pub zone: Option<(usize, bool)>,
+    /// Its crown's palette entry.
+    pub entry: u8,
+    /// Its largest dimension (voxels).
+    pub max_dim: i32,
+}
 pub const MAX_COLUMN: i32 = 16384 - CHUNK_SIZE;
 pub const SCATTER_THIN: u32 = 7;
 pub const SCATTER_COVER: u32 = 3;
@@ -775,6 +841,10 @@ pub struct TerrainChunkJob {
     scatter_reach: Option<f64>,
     /// What the variants' builds read, copied once (`variant_inputs`).
     variant_inputs: Option<Arc<VariantInputs>>,
+    /// Each rule's trees as the far canopy and the default fronds read them (`tree_traits`), made once.
+    tree_traits: Option<Arc<Vec<Option<TreeTraits>>>>,
+    /// The times the regions' caches were cleared for holding too many (a bench's trace).
+    pub region_clears: u64,
     /// The variants being built on a thread of their own (`warm_variants_detached`): their keys, and the reply.
     #[cfg(not(target_arch = "wasm32"))]
     variant_job: Option<Arc<std::sync::Mutex<Option<Vec<((usize, i32), VariantCacheEntry)>>>>>,
@@ -837,6 +907,8 @@ impl TerrainChunkJob {
             point_columns: None,
             scatter_reach: None,
             variant_inputs: None,
+            tree_traits: None,
+            region_clears: 0,
             #[cfg(not(target_arch = "wasm32"))]
             variant_job: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1795,8 +1867,9 @@ impl TerrainChunkJob {
             return entry.items.clone();
         }
         let list = self.place_region(rx, rz, None);
-        if self.regions.len() > 32_768 {
-            self.regions.clear();
+        if self.regions.len() > REGIONS_MOST {
+            trim_regions(&mut self.regions, |k| *k, rx, rz);
+            self.region_clears += 1;
         }
         self.regions.insert((rx, rz), CachedRegion::from_items(list.clone()));
         list
@@ -1870,6 +1943,165 @@ impl TerrainChunkJob {
             *b &= c.is_some();
         }
         crowns
+    }
+
+    /// What the far canopy and the default fronds read of each rule's trees (`None`: not a tree with a crown), from one design of each
+    /// (its generator alone, no voxels), made once on the background threads.
+    pub fn tree_traits(&mut self) -> Arc<Vec<Option<TreeTraits>>> {
+        if let Some(t) = &self.tree_traits {
+            return Arc::clone(t);
+        }
+        let rules = self.spec.scatter.clone().unwrap_or_default();
+        let one = |r: usize| -> Option<TreeTraits> {
+            let (built, dims) = self.build_rule_generator(&rules[r], self.seed, false).ok()?;
+            Some(TreeTraits { crown: built.crown()?, needles: built.needles()?, profile: built.crown_profile()?, dims })
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let all: Vec<Option<TreeTraits>> = {
+            use rayon::prelude::*;
+            crate::background::background().install(|| (0..rules.len()).into_par_iter().map(one).collect())
+        };
+        #[cfg(target_arch = "wasm32")]
+        let all: Vec<Option<TreeTraits>> = (0..rules.len()).map(one).collect();
+        let all = Arc::new(all);
+        self.tree_traits = Some(Arc::clone(&all));
+        all
+    }
+
+    /// The rules whose crowns the far canopy draws (the port's own, Session 39: nodes coarser than the stamping read no instance, and a
+    /// forest seen to 14 km is millions of trees). A rule of trees placed by density gives the chance its crowns cover a column: its density
+    /// times its crown's footprint, by its zone's weight there; its bases bounded as its instances' are, its crown's mean bottom and top
+    /// over them.
+    pub fn canopy_rules(&mut self) -> Vec<CanopyRule> {
+        let traits = self.tree_traits();
+        let Some(ref rules) = self.spec.scatter else {
+            return Vec::new();
+        };
+        let scale = self.spec.scatter_scale.unwrap_or(1.0);
+        let zones = self.probe.as_ref().map(|p| p.zones());
+        let mut out = Vec::new();
+        for (r, rule) in rules.iter().enumerate() {
+            let Some(t) = traits.get(r).and_then(Option::as_ref) else {
+                continue;
+            };
+            // (placed by points or around another rule's: not a forest's density)
+            if rule.points.as_ref().is_some_and(|p| !p.is_empty()) || rule.around.is_some() || !(rule.density * scale > 0.0) {
+                continue;
+            }
+            let zone = match (rule.zone.as_deref(), rule.outside.as_deref()) {
+                (Some(z), _) => match zones.and_then(|m| m.index_of(z)) {
+                    Some(k) => Some((k, false)),
+                    // (no such zone: its weight 0 everywhere, none placed)
+                    None => continue,
+                },
+                (None, Some(z)) => zones.and_then(|m| m.index_of(z)).map(|k| (k, true)),
+                (None, None) => None,
+            };
+            let [area, bottom, top, width] = t.profile;
+            // (a cluster keeps about half the share over its threshold)
+            let kept = rule.cluster.as_ref().map_or(1.0, |c| 0.5 * (1.0 - c.threshold.unwrap_or(0.4)).clamp(0.0, 1.0));
+            // (the ground its crowns cover as the stamping of level 7 draws them, where the canopy takes over: its cells of 1.28 m crowned
+            // where a crown is in part, its footprint grown by its border, 4 × 0.9 × 1.28 m × its radius; measured on `mountains`' valley,
+            // 15.4 % of the columns crowned at levels 5 and 6, 23.6 % at level 7, its footprint alone giving 12.4 %; with 0.75, the GPU's
+            // level 8 crowned 21.1 % against level 7's 22.8 %, the image 2.5 % lighter past the seam)
+            let seen = area + 4.0 * 0.9 * 1.28 * (area / std::f64::consts::PI).sqrt();
+            let c = CanopyRule {
+                rule_index: r,
+                cover: rule.density * scale * seen * kept,
+                base: [rule.above.map_or(-1e7, |a| (a * 100.0).floor()), rule.below.map_or(1e7, |b| (b * 100.0).ceil())],
+                sink: (rule.sink.unwrap_or(0.0) * 100.0).ceil(),
+                crown: [bottom.max(0.0), top.min(t.dims[1] as f64)],
+                width,
+                zone,
+                entry: t.crown,
+                max_dim: t.dims[0].max(t.dims[1]).max(t.dims[2]),
+            };
+            if c.cover > 0.0 && c.crown[0] < c.crown[1] {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The fronds of a scene that gives no look of its own (`environment.foliage`): one shape a kind of crown, needles for a conifer's
+    /// and leaves for the others, in its crown's colour, as `test-forest`'s are made from its palette (a leaf's 0.92 of it, its tip 1.3; a
+    /// needle's 0.9, its tip 1.4); `None` without a tree. The port's own (Session 39): the oracle draws fronds only where a scene asks.
+    pub fn default_foliage(&mut self) -> Option<crate::fronds::FoliageLook> {
+        use crate::fronds::{FROND_SHAPES, FoliageLook, FrondShape, LeafKind};
+        let traits = self.tree_traits();
+        let rules = self.spec.scatter.as_ref()?;
+        let mut shapes: Vec<FrondShape> = Vec::new();
+        let mut kinds: Vec<(bool, [f64; 3])> = Vec::new();
+        let mut map = rustc_hash::FxHashMap::default();
+        for (r, rule) in rules.iter().enumerate() {
+            let Some(t) = traits.get(r).and_then(Option::as_ref) else {
+                continue;
+            };
+            let look = self.palette.look(self.palette.look_of(t.crown)).map_or([0.18, 0.32, 0.1], |l| l.color);
+            // (the same kind and colour: the same shape; past the shapes' count, the nearest of the same kind)
+            let near = |c: &[f64; 3]| (0..3).map(|a| (c[a] - look[a]).powi(2)).sum::<f64>();
+            let at = match kinds.iter().position(|(n, c)| *n == t.needles && near(c) < 1e-6) {
+                Some(i) => i,
+                None if shapes.len() < FROND_SHAPES => {
+                    let (k, tip, twig) = if t.needles { (0.9, 1.4, [0.12, 0.1, 0.06]) } else { (0.92, 1.3, [0.18, 0.13, 0.08]) };
+                    let id = format!("{}-{}", if t.needles { "needles" } else { "leaves" }, shapes.len() + 1);
+                    let shape = if t.needles {
+                        FrondShape {
+                            id,
+                            twigs: Some(6),
+                            fan: Some(0.6),
+                            droop: Some(0.25),
+                            leaves: Some(30),
+                            length: Some(0.11),
+                            width: Some(0.09),
+                            angle: Some(55.0),
+                            leaf: Some(LeafKind::Needle),
+                            color: look.map(|v| (v * k).clamp(0.0, 1.0)),
+                            tip: Some(look.map(|v| (v * tip).clamp(0.0, 1.0))),
+                            twig: Some(twig),
+                            size: Some(1.5),
+                            planes: Some(2),
+                            count: Some(3),
+                            translucency: Some(0.25),
+                            stiffness: Some(0.6),
+                        }
+                    } else {
+                        FrondShape {
+                            id,
+                            twigs: Some(4),
+                            fan: Some(0.7),
+                            droop: Some(0.3),
+                            leaves: Some(5),
+                            length: Some(0.16),
+                            width: Some(0.5),
+                            angle: Some(45.0),
+                            leaf: Some(LeafKind::Leaf),
+                            color: look.map(|v| (v * k).clamp(0.0, 1.0)),
+                            tip: Some(look.map(|v| (v * tip).clamp(0.0, 1.0))),
+                            twig: Some(twig),
+                            size: Some(1.6),
+                            planes: Some(2),
+                            count: Some(3),
+                            translucency: Some(0.5),
+                            stiffness: Some(0.45),
+                        }
+                    };
+                    shapes.push(shape);
+                    kinds.push((t.needles, look));
+                    shapes.len() - 1
+                }
+                None => {
+                    let same = |i: &usize| kinds[*i].0 == t.needles;
+                    (0..kinds.len()).filter(same).min_by(|a, b| near(&kinds[*a].1).total_cmp(&near(&kinds[*b].1))).unwrap_or(0)
+                }
+            };
+            let id = rule.id.clone().unwrap_or_else(|| r.to_string());
+            map.insert(id, shapes[at].id.clone());
+        }
+        if shapes.is_empty() {
+            return None;
+        }
+        Some(FoliageLook { shapes, rules: map, range: None, fade: None, sway: None, breeze: None, ao: None })
     }
 
     /// Has the rule a design of its own for the nodes of 1 and 2 cm?
@@ -2135,7 +2367,8 @@ impl TerrainChunkJob {
             return 0;
         };
         // (the regions held for the coarse levels leave out the rules under half a cell: `instances_for_batch`)
-        let coarse: Vec<i32> = (4..=STAMP_MOST).map(|k| (1i32 << k) / 2).filter(|&d| d <= least).collect();
+        let mut coarse: Vec<i32> = (4..=STAMP_MOST).map(|k| (1i32 << k) / 2).filter(|&d| d <= least).map(|d| lod_key(&dims, d)).collect();
+        coarse.dedup();
         let span = (CHUNK_SIZE * 16) as f64;
         let at = |v: f64| (v / span).floor() as i32;
         let (mut placed, mut missing) = (0, 0);
@@ -3410,7 +3643,9 @@ impl TerrainChunkJob {
         let mut missing_lod: Vec<(i32, i32, i32, Vec<bool>)> = Vec::new();
         let mut seen_lod = FxHashSet::default();
 
-        for &(lo, hi, min_dim) in queries {
+        for &(lo, hi, asked_dim) in queries {
+            // (the levels that read the same rules share their regions: keyed by the least of those rules' dimensions)
+            let min_dim = lod_key(&max_dims, asked_dim);
             let mut mask = vec![false; n_rules];
             let mut reach = 0.0f64;
             let mut any = false;
@@ -3493,18 +3728,37 @@ impl TerrainChunkJob {
     /// The regions placed kept where the queries read them.
     pub fn take_regions(&mut self, placed: PlacedRegions) {
         let PlacedRegions { full: built_full, lod: built_lod } = placed;
-        if self.regions.len() + built_full.len() > 32_768 {
-            self.regions.clear();
+        // (trimmed around the regions arriving, which the batches asking for them read)
+        let centre = |keys: &mut dyn Iterator<Item = (i32, i32)>| {
+            let (mut n, mut x, mut z) = (0i64, 0i64, 0i64);
+            for (a, b) in keys {
+                n += 1;
+                x += a as i64;
+                z += b as i64;
+            }
+            ((x / n.max(1)) as i32, (z / n.max(1)) as i32)
+        };
+        if self.regions.len() + built_full.len() > REGIONS_MOST {
+            let (cx, cz) = centre(&mut built_full.iter().map(|(k, _)| *k));
+            trim_regions(&mut self.regions, |k| *k, cx, cz);
+            self.region_clears += 1;
         }
         for (k, v) in built_full {
             self.regions.insert(k, CachedRegion::from_items(v));
         }
-        if self.lod_regions.len() + built_lod.len() > 32_768 {
-            self.lod_regions.clear();
+        if self.lod_regions.len() + built_lod.len() > REGIONS_MOST {
+            let (cx, cz) = centre(&mut built_lod.iter().map(|(k, _)| (k.0, k.1)));
+            trim_regions(&mut self.lod_regions, |k| (k.0, k.1), cx, cz);
+            self.region_clears += 1;
         }
         for (k, v) in built_lod {
             self.lod_regions.insert(k, CachedRegion::from_items(v));
         }
+    }
+
+    /// The regions held, whole and of the coarse levels' rules.
+    pub fn regions_held(&self) -> (usize, usize) {
+        (self.regions.len(), self.lod_regions.len())
     }
 
     /// Coarse-aware scatter query: skips rules whose largest dimension is well below `min_dim`,
@@ -3525,6 +3779,7 @@ impl TerrainChunkJob {
         }
         let n_rules = rules.len();
         let max_dims = self.rule_max_dims();
+        let min_dim = lod_key(&max_dims, min_dim);
         let mut mask = vec![false; n_rules];
         let mut reach = 0.0f64;
         for i in 0..n_rules {
@@ -3551,14 +3806,16 @@ impl TerrainChunkJob {
                 }
                 if all_rules {
                     let built = self.place_region(rx, rz, None);
-                    if self.regions.len() > 32_768 {
-                        self.regions.clear();
+                    if self.regions.len() > REGIONS_MOST {
+                        trim_regions(&mut self.regions, |k| *k, rx, rz);
+                        self.region_clears += 1;
                     }
                     self.regions.insert((rx, rz), CachedRegion::from_items(built));
                 } else if !self.lod_regions.contains_key(&(rx, rz, min_dim)) {
                     let built = self.place_region(rx, rz, Some(&mask));
-                    if self.lod_regions.len() > 32_768 {
-                        self.lod_regions.clear();
+                    if self.lod_regions.len() > REGIONS_MOST {
+                        trim_regions(&mut self.lod_regions, |k| (k.0, k.1), rx, rz);
+                        self.region_clears += 1;
                     }
                     self.lod_regions.insert((rx, rz, min_dim), CachedRegion::from_items(built));
                 }
@@ -3612,8 +3869,9 @@ impl TerrainChunkJob {
             for rx in rx0..=rx1 {
                 if !self.regions.contains_key(&(rx, rz)) {
                     let built = self.place_region(rx, rz, None);
-                    if self.regions.len() > 32_768 {
-                        self.regions.clear();
+                    if self.regions.len() > REGIONS_MOST {
+                        trim_regions(&mut self.regions, |k| *k, rx, rz);
+                        self.region_clears += 1;
                     }
                     self.regions.insert((rx, rz), CachedRegion::from_items(built));
                 }

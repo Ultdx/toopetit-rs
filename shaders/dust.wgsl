@@ -130,8 +130,9 @@ fn open(p: vec3f) -> f32 {
   // (lit: the sky its grids see there, the sun as much; a little of both in the shade)
   let sky = open(p);
   let light = P.skyLight.xyz * (0.08 + 0.92 * sky) + P.sunColor.xyz * max(P.sunDir.y, 0.0) * 0.55 * sky;
-  // (dust of the matter, lighter: its finest part; thick at first, thinning out; faded close to the eye)
-  let dust = mix(col.rgb, vec3f(0.72, 0.69, 0.63), 0.55);
+  // (dust of the matter, lighter: its finest part; thick at first, thinning out; faded close to the eye. A third of the way to the pale
+  // one, the oracle's half and more made every collapse's dust white)
+  let dust = mix(col.rgb, vec3f(0.72, 0.69, 0.63), 0.3);
   let share = b.y * U.info.y * smoothstep(0.0, 0.05, life) * pow(1.0 - life, 1.6) * smoothstep(0.4, 2.0, z) * (0.7 + 0.6 * s2.z);
   o.color = vec4f(dust * light * share, share);
   return o;

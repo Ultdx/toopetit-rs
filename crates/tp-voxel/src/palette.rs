@@ -191,6 +191,9 @@ pub struct MaterialDraft {
     pub damping_ratio: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restitution: Option<f64>,
+    /// Its friction against what it touches (Coulomb's, the two's mean); else [`crate::materials::default_friction`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friction: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viscosity: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -536,6 +539,7 @@ impl Palette {
                 shape_compliance: None,
                 damping_ratio: None,
                 restitution: None,
+                friction: None,
                 viscosity: None,
                 smooth: None,
                 bends: None,
@@ -581,6 +585,7 @@ impl Palette {
         if spec.shape_compliance.is_some() { m.shape_compliance = spec.shape_compliance; }
         if spec.damping_ratio.is_some() { m.damping_ratio = spec.damping_ratio; }
         if spec.restitution.is_some() { m.restitution = spec.restitution; }
+        if spec.friction.is_some() { m.friction = spec.friction; }
         if spec.viscosity.is_some() { m.viscosity = spec.viscosity; }
         if spec.smooth.is_some() { m.smooth = spec.smooth; }
         if spec.bends.is_some() { m.bends = spec.bends; }

@@ -378,6 +378,9 @@ pub struct Material {
     pub damping_ratio: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restitution: Option<f64>,
+    /// Its friction against what it touches (Coulomb's, the two's mean: Rapier's `Average`); else [`default_friction`] of its matter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friction: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viscosity: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -493,6 +496,7 @@ impl Material {
             shape_compliance: None,
             damping_ratio: None,
             restitution: None,
+            friction: None,
             viscosity: None,
             smooth: None,
             bends: None,
@@ -668,6 +672,27 @@ pub fn validate_layers(layers: &[LookLayer]) -> Result<(), String> {
 
 /// Construct the 37 built-in materials (`0..37`) and their corresponding built-in looks.
 /// Indices are frozen to maintain exact compatibility with `voxel-scene/1` scenes and saves.
+/// The oracle's one friction for every contact (`setFriction(.65)`).
+pub const ORACLE_FRICTION: f64 = 0.65;
+
+/// A matter's friction by its id where its material gives none: what grips (grass, soil, foliage, rubber) more than the oracle's 0.65,
+/// what slides (snow, metals, glass, water) less; any other matter the oracle's.
+pub fn default_friction(id: &str) -> f64 {
+    match id {
+        "rubber" => 1.0,
+        "grass" | "soil" | "foliage" | "stem" | "petal" | "cactus" | "moss" => 0.9,
+        "gravel" | "ash" | "cloth" => 0.8,
+        "sand" | "concrete" | "brick" | "stone" | "limestone" | "terracotta" => 0.75,
+        "wood" => 0.65,
+        "plastic" | "pcb" => 0.5,
+        "steel" | "copper" | "aluminium" | "porcelain" => 0.45,
+        "glass" | "mirror" => 0.4,
+        "snow" => 0.3,
+        "water" => 0.1,
+        _ => ORACLE_FRICTION,
+    }
+}
+
 pub fn builtin_materials_and_looks() -> (Vec<Material>, Vec<Look>) {
     let mut mats = Vec::with_capacity(BUILT_IN);
 

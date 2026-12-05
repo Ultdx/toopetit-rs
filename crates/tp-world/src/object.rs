@@ -84,7 +84,19 @@ pub struct VoxelObject {
     pub streamed: bool,
     pub fragment: bool,
     pub felled: bool,
+    /// The step it was cut free at (`freed`): a resting object released, a slice's pieces; damped as rubble once it lies on static
+    /// matter ([`crate::VoxelWorld::damp_rubble`]).
+    pub freed: Option<u64>,
+    /// The body its rubble damping was set on (`damped`): set again on a body made again.
+    pub damped: Option<RigidBodyHandle>,
+    /// Where and since when it has rested as rubble (`restAt`, `damp_rubble`): frozen where it lies after a while.
+    pub rest_at: Option<(DVec3, DQuat, u64)>,
     pub broken_of: Option<ObjectId>,
+    /// A flying chunk's object (`ballistic`): no body; at rest it is static matter on what holds it, and flies again when that goes
+    /// (`fractures.rs`, `settle_chunks`).
+    pub chunk: bool,
+    /// A chunk of ground that falls and is laid in the terrain where it comes to rest (`fractures.rs`, `deposit_chunk`), no object then.
+    pub deposit: bool,
     pub actor_id: Option<u32>,
     pub vehicle_id: Option<u32>,
     pub is_machine: bool,
@@ -136,7 +148,12 @@ impl VoxelObject {
             streamed: false,
             fragment: false,
             felled: false,
+            freed: None,
+            damped: None,
+            rest_at: None,
             broken_of: None,
+            chunk: false,
+            deposit: false,
             actor_id: None,
             vehicle_id: None,
             is_machine: false,
