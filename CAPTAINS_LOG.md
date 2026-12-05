@@ -3109,6 +3109,7 @@ Brick by brick pieces and the terrain's islands are always bodies, as there. Tes
 three times, from the whole of its bounding box; they are now made once, block by block on all threads as a felled tree's, and the cut reads
 its bricks on all threads. Dev profile, a busy PC: every object up to 3 million cells in 5 to 67 ms, most under 35. Larger ones are refused
 (`SLICE_MOST`), and what rests on nothing (the walls and the floor of `lab`, met behind what one aims at; they came down). Undone in 4 ms at most.
+Each hit on a piece made its body again the slow way: 85 to 521 ms on a sliced tree, 7 to 39 ms now.
 **Left:** a piece's boxes are 32 at most, coarser than its cut face on a slanted plane; small parts of a cut still become rubble laid as 1 cm
 cells.
 

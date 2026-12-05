@@ -763,10 +763,11 @@ impl VoxelWorld {
         let mass_fn = |m: u8| palette.material(palette.matter_of(m)).map_or(0.0, |mat| mat.density) * 1e-6 * scale;
         // (a felled object: its boxes per chunk under the oracle's bound for a body cut free, `budgetOf`; its foliage's then whole
         // boxes, sensors that hold nothing up, `airyBox`)
-        // (a sliced one of a large box, a tree's: the same, its whole box read for its few boxes took 100 ms and more)
+        // (one of a large box, a tree's, sliced or made again: the same, its whole box read for its few boxes took 100 to 500 ms, at each hit;
+        // a vehicle's boxes stay its own)
         let sliced = boxes == crate::cut_body::SLICE_BOXES;
         let hint = if sliced { 0 } else { hint };
-        if o.felled || (sliced && o.volume.dims.as_dvec3().element_product() > 2e6) {
+        if o.felled || (hint == 0 && o.vehicle_id.is_none() && o.volume.dims.as_dvec3().element_product() > 2e6) {
             crate::cut_resting::felled_shapes(o.volume.as_ref(), &mass_fn)
         } else {
             chunk_shapes(o.volume.as_ref(), IVec3::ZERO, o.volume.dims, boxes, &mass_fn, hint).shapes
