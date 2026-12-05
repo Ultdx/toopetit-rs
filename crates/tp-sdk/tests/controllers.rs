@@ -1,0 +1,133 @@
+//! The game SDK's controllers on a world of the oracle's models and vehicles (skipped without the oracle's scenes): a character walked
+//! by the player's controls, its jump, its stop; a vehicle of another scene spawned in a bare world, driven, got into and out of with a
+//! character, removed; the folder's vehicles found.
+
+use std::path::Path;
+
+use glam::DVec3;
+use tp_scene::FsAssetSource;
+use tp_scene::models::read_scene_model;
+use tp_scene::vehicles::{read_scene_vehicle, scene_vehicles};
+use tp_sdk::game::character::{CharacterController, character_state};
+use tp_sdk::game::characters::{characters, spawn_character};
+use tp_sdk::game::input::Controls;
+use tp_sdk::game::vehicle::{Pilot, VehicleKind, nearest_vehicle, vehicles};
+use tp_voxel::Palette;
+use tp_world::{FIXED_DT, VoxelWorld};
+
+const SCENES: &str = "C:/Development/Projects/test-voxel-engine/scenes";
+
+/// A flat ground (`new_empty`), its columns 20 m around the origin loaded.
+fn world() -> VoxelWorld {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    for cz in -32..32 {
+        for cx in -32..32 {
+            w.terrain.ensure_column(cx, cz, 0);
+        }
+    }
+    w.refresh_statics();
+    w
+}
+
+fn oracle() -> Option<FsAssetSource> {
+    Path::new(SCENES).is_dir().then(|| FsAssetSource::new(SCENES)).or_else(|| {
+        eprintln!("the oracle's scenes not found: skipped");
+        None
+    })
+}
+
+/// The humanoid of `test-models` standing at the origin, as `id`.
+fn with_humanoid(w: &mut VoxelWorld, source: &FsAssetSource, id: &str) {
+    let m = read_scene_model("test-models", "human", source).unwrap().expect("test-models' humanoid");
+    w.add_model(&m).unwrap();
+    spawn_character(w, id, "human", None, DVec3::new(0.0, 0.05, 0.0), 0.0).unwrap();
+}
+
+fn step(w: &mut VoxelWorld, ctl: &mut CharacterController, c: &Controls, n: usize) {
+    for _ in 0..n {
+        ctl.before_step(w, c).unwrap();
+        w.step(FIXED_DT);
+        ctl.after_step(w);
+    }
+}
+
+#[test]
+fn a_character_runs_where_the_view_looks_jumps_and_stops() {
+    let Some(source) = oracle() else { return };
+    let mut w = world();
+    with_humanoid(&mut w, &source, "hero");
+    let mut ctl = CharacterController::new("hero");
+    step(&mut w, &mut ctl, &Controls::default(), 30);
+    let start = character_state(&w, "hero").unwrap().feet;
+    // (forward with the view turned to +x: yaw π/2)
+    let run = Controls { forward: 1.0, yaw: std::f64::consts::FRAC_PI_2, ..Default::default() };
+    step(&mut w, &mut ctl, &run, 60);
+    let ran = character_state(&w, "hero").unwrap();
+    let moved = ran.feet - start;
+    assert!(moved.x > 2.5 && moved.z.abs() < 0.5, "a second's run along +x at 4.2 m/s: {moved}");
+    assert!((ran.heading - 90.0).abs() < 20.0, "turned along its way: {}", ran.heading);
+    // (a jump: its feet rise, then land)
+    let jump = Controls { jump: true, ..run };
+    let before = ran.feet.y;
+    let mut top = before;
+    for k in 0..40 {
+        step(&mut w, &mut ctl, if k < 2 { &jump } else { &run }, 1);
+        top = top.max(character_state(&w, "hero").unwrap().feet.y);
+    }
+    assert!(top > before + 0.3, "jumped: {before} to {top}");
+    // (let go: it stops where it is)
+    step(&mut w, &mut ctl, &Controls::default(), 30);
+    let still = character_state(&w, "hero").unwrap().feet;
+    step(&mut w, &mut ctl, &Controls::default(), 30);
+    let after = character_state(&w, "hero").unwrap().feet;
+    assert!((after - still).length() < 0.05, "stopped: {still} then {after}");
+    // (the camera's feet between two steps)
+    let (a, b) = (ctl.feet(0.0).unwrap(), ctl.feet(1.0).unwrap());
+    assert!((b - after).length() < 1e-9 && (a - b).length() < 0.2);
+}
+
+#[test]
+fn a_vehicle_of_another_scene_is_spawned_driven_and_left() {
+    let Some(source) = oracle() else { return };
+    let found = scene_vehicles(&source);
+    for kind in ["wheels", "tracks", "plane"] {
+        assert!(found.iter().any(|e| e.kind == kind), "a vehicle on {kind} in the folder: {found:?}");
+    }
+    let mut w = world();
+    with_humanoid(&mut w, &source, "driver");
+    let kit = read_scene_vehicle("test-vehicles", "car", &source, (*w.palette).clone()).unwrap().expect("test-vehicles' car");
+    assert_eq!(kit.objects[0].id, "car");
+    assert!(kit.objects.len() >= 5, "the car and its wheels: {}", kit.objects.len());
+    // (its front to +x, beside the driver)
+    let added = w.add_vehicle(&kit, "my-car", DVec3::new(4.0, 0.0, 0.0), 90.0).unwrap();
+    let list = vehicles(&w);
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].name.as_str(), list[0].kind, list[0].object), ("my-car", VehicleKind::Wheels, added.object));
+    assert!(w.add_vehicle(&kit, "my-car", DVec3::ZERO, 0.0).is_err(), "one name, one vehicle");
+    for _ in 0..60 {
+        w.step(FIXED_DT);
+    }
+    let parked = w.objects[added.object].position;
+    // (the driver gets in: the car has no seat, the driver leaves the world until it gets out)
+    let near = nearest_vehicle(&w, DVec3::new(0.0, 1.0, 0.0), 6.0).expect("the car near the driver");
+    let mut pilot = Pilot::enter(&mut w, near, Some("driver")).unwrap();
+    assert!(characters(&w).is_empty(), "in the car");
+    let go = Controls { forward: 1.0, ..Default::default() };
+    for _ in 0..180 {
+        pilot.before_step(&mut w, &go, FIXED_DT).unwrap();
+        w.step(FIXED_DT);
+    }
+    let drove = w.objects[added.object].position - parked;
+    assert!(drove.x > 2.0 && drove.z.abs() < 1.5, "three seconds of throttle along +x: {drove}");
+    let view = pilot.view(&w).unwrap();
+    assert!(view.speed > 1.0, "{view:?}");
+    let out = pilot.leave(&mut w).expect("a place beside the car");
+    let back = character_state(&w, "driver").expect("the driver back out");
+    assert!((back.feet - out).length() < 0.5, "{} at {out}", back.feet);
+    let car = w.objects[added.object].world_aabb();
+    assert!(out.distance(DVec3::new((car.0.x + car.1.x) * 0.5, out.y, (car.0.z + car.1.z) * 0.5)) < 4.0, "beside it: {out}");
+    // (taken away with its wheels)
+    let n = w.objects.len();
+    assert!(w.remove_vehicle("my-car"));
+    assert!(vehicles(&w).is_empty() && w.objects.len() <= n - 5);
+}
