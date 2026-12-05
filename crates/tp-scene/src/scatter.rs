@@ -798,6 +798,24 @@ pub struct PlacedRegions {
 }
 
 impl PlacedRegions {
+    /// How many regions it holds.
+    pub fn len(&self) -> usize {
+        self.full.len() + self.lod.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.full.is_empty() && self.lod.is_empty()
+    }
+
+    /// At most `n` of its regions taken out of it, to be given to a job apart.
+    pub fn take_part(&mut self, n: usize) -> PlacedRegions {
+        let full_n = n.min(self.full.len());
+        let full = self.full.split_off(self.full.len() - full_n);
+        let lod_n = (n - full_n).min(self.lod.len());
+        let lod = self.lod.split_off(self.lod.len() - lod_n);
+        PlacedRegions { full, lod }
+    }
+
     /// The regions placed: (rx, rz, least dimension), -1 for a whole one.
     pub fn keys(&self) -> impl Iterator<Item = (i32, i32, i32)> + '_ {
         self.full.iter().map(|(k, _)| (k.0, k.1, -1)).chain(self.lod.iter().map(|(k, _)| *k))

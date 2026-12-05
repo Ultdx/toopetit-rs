@@ -7,7 +7,11 @@
 //! (Session 39) Its regions are placed on threads of their own, not the background pool, where a turn's batches of regions waited behind
 //! the trees' variants (100 to 400 ms each); the asks that came while it placed are placed together.
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+
+/// The most regions given to the job a call (`take`): a batch of thousands taken at once cost the frame 8 to 22 ms (Session 39).
+const TAKE_MOST: usize = 2048;
 
 use rustc_hash::FxHashSet;
 use tp_scene::TerrainChunkJob;
@@ -20,6 +24,9 @@ pub struct RegionThread {
     asked: FxHashSet<(i32, i32, i32)>,
     /// Whether some came back since the last `arrived`.
     came: bool,
+    /// What came back and is not given to the job yet, and whether the thread is gone.
+    held: VecDeque<PlacedRegions>,
+    gone: bool,
 }
 
 impl RegionThread {
@@ -57,24 +64,40 @@ impl RegionThread {
                 }
             })
             .ok()?;
-        Some(Self { to, from, asked: FxHashSet::default(), came: false })
+        Some(Self { to, from, asked: FxHashSet::default(), came: false, held: VecDeque::new(), gone: false })
     }
 
-    /// What it placed given to `job`. False when the thread is gone: the regions are then placed by the one who asks.
+    /// What it placed given to `job`, `TAKE_MOST` regions a call at most, the rest at the next. False when the thread is gone: the regions
+    /// are then placed by the one who asks.
     pub fn take(&mut self, job: &mut TerrainChunkJob) -> bool {
         loop {
             match self.from.try_recv() {
-                Ok(placed) => {
-                    for k in placed.keys() {
-                        self.asked.remove(&k);
-                    }
-                    job.take_regions(placed);
-                    self.came = true;
+                Ok(placed) => self.held.push_back(placed),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.gone = true;
+                    break;
                 }
-                Err(TryRecvError::Empty) => return true,
-                Err(TryRecvError::Disconnected) => return false,
             }
         }
+        let mut room = TAKE_MOST;
+        while room > 0 {
+            let Some(front) = self.held.front_mut() else { break };
+            let part = front.take_part(room);
+            if front.is_empty() {
+                self.held.pop_front();
+            }
+            if part.is_empty() {
+                continue;
+            }
+            room -= part.len();
+            for k in part.keys() {
+                self.asked.remove(&k);
+            }
+            job.take_regions(part);
+            self.came = true;
+        }
+        !(self.gone && self.held.is_empty())
     }
 
     /// Whether regions came back since the last call (`take`).
