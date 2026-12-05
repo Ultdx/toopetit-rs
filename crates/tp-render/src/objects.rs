@@ -2808,10 +2808,9 @@ mod regional_tests {
                 rows.push((ms, e.id.clone(), nodes, detailed.len(), normals));
             }
             rows.sort_by(|a, b| b.0.total_cmp(&a.0));
-            eprintln!(
-                "{name}{}: volumes {volumes:.0} ms, pyramids {pyramids:.0} ms, normals first {normals_first:.0} ms (all threads); first                  selection {all:.0} ms on one thread",
-                if first { " (normals made first)" } else { "" }
-            );
+            let made_first = if first { " (normals made first)" } else { "" };
+            eprintln!("{name}{made_first}: volumes {volumes:.0} ms, pyramids {pyramids:.0} ms, normals first {normals_first:.0} ms (all threads)");
+            eprintln!("    first selection {all:.0} ms on one thread");
             for (ms, id, nodes, detailed, normals) in rows.iter().take(8) {
                 eprintln!("    {id}: {ms:.0} ms, {nodes} nodes, {detailed} detailed; their normals {normals:.0} ms on one thread");
             }

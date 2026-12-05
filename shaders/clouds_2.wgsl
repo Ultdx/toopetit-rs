@@ -88,6 +88,24 @@ fn cloudFront(p: vec2f) -> f32 {
 @group(0) @binding(4) var veil: texture_2d<f32>;
 struct Cloud { size: vec4f, camera: vec4f };
 @group(0) @binding(5) var<uniform> C: Cloud;
+// (the flashes kept apart, P.rainbow.z 1: what this frame's flash makes of the clouds, clouds_1.wgsl's flashOut; the veil above is then the
+// curtains already lit by it)
+@group(0) @binding(6) var flashed: texture_2d<f32>;
+// The light this frame's flashes add to the clouds (kept apart, session 44): the sky's light they add, by what each texel gives back of it, and
+// the flash's glow at the layer's distance by its share (the march's exp(-L / r) around the flash, at the mean of its distances).
+fn flashLight(f: vec4f, pos: vec2f) -> vec3f {
+  let k = P.rainbow.y * FLASH_SKY;
+  var c = mix(vec3f(dot(k, vec3f(0.3, 0.6, 0.1))), k, 0.15) * f.z;
+  if (P.flash.w > 0.0 && f.x > 1e-4) {
+    let uv = pos / P.resolution;
+    let s2 = (vec2f(uv.x, 1.0 - uv.y) * 2.0 - 1.0) * vec2f(P.resolution.x / P.resolution.y, 1.0);
+    let rd = normalize(P.forward.xyz + P.fov * (s2.x * P.right.xyz + s2.y * P.up.xyz));
+    let p = P.eye.xyz + rd * (f.y / f.x * 1000.0);
+    c += P.flashColor.xyz * (P.flash.w * f.x * exp(-length(p - P.flash.xyz) / P.flashColor.w));
+  }
+  return c;
+}
+const FLASH_SKY = vec3f(0.9, 0.95, 1.2);
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0); }
 // A rainbow (phase 32): around the point opposite the sun, violet at 40.5°, red at 42.5°, the second one at 50 to 53.5° fainter and reversed, the sky
 // a little darker between them; light added, as strong as P.rainbow.x says (weather.ts: asked, or when the sun shines through rain).
@@ -121,6 +139,10 @@ fn bow(pos: vec2f) -> vec3f {
   }
   // (five reads: what is left of the rays' jitter at the clouds' edges, seen on a dark sky)
   let o = C.camera.z / vec2f(textureDimensions(cloud));
-  let c = (textureSampleLevel(cloud, lin, uv, 0.0) * 2.0 + textureSampleLevel(cloud, lin, uv + o, 0.0) + textureSampleLevel(cloud, lin, uv - o, 0.0) + textureSampleLevel(cloud, lin, uv + vec2f(o.x, -o.y), 0.0) + textureSampleLevel(cloud, lin, uv + vec2f(-o.x, o.y), 0.0)) / 6.0;
+  var c = (textureSampleLevel(cloud, lin, uv, 0.0) * 2.0 + textureSampleLevel(cloud, lin, uv + o, 0.0) + textureSampleLevel(cloud, lin, uv - o, 0.0) + textureSampleLevel(cloud, lin, uv + vec2f(o.x, -o.y), 0.0) + textureSampleLevel(cloud, lin, uv + vec2f(-o.x, o.y), 0.0)) / 6.0;
+  if (P.rainbow.z > 0.5 && (P.rainbow.y > 0.0 || P.flash.w > 0.0)) {
+    let f = (textureSampleLevel(flashed, lin, uv, 0.0) * 2.0 + textureSampleLevel(flashed, lin, uv + o, 0.0) + textureSampleLevel(flashed, lin, uv - o, 0.0) + textureSampleLevel(flashed, lin, uv + vec2f(o.x, -o.y), 0.0) + textureSampleLevel(flashed, lin, uv + vec2f(-o.x, o.y), 0.0)) / 6.0;
+    c = vec4f(c.rgb + flashLight(f, pos.xy), c.a);
+  }
   return vec4f(v.rgb + v.a * c.rgb + arc, v.a * min(c.a, 1.0));
 }

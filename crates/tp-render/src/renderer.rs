@@ -1724,9 +1724,14 @@ impl VoxelRenderer {
         }
         // The weather of the frame (phase 32): the shaders' numbers, and overcast the sky turned grey and darker.
         if let Some(ref mut w) = self.weather {
-            // (a bolt down to the ground's height under it, the generated relief's)
+            // (a bolt down to the ground's height under it, the generated relief's; with the flashes apart, down to the sea's surface over
+            // it, not the seabed: a bolt's pixels have no history in the TAA, and the sea drawn over its part under the surface kept that)
             let terrain = self.tree_lod.terrain.as_ref();
-            let ground = |x: f64, z: f64| terrain.and_then(|t| t.surface_at(x, z)).unwrap_or(0.0);
+            let sea = self.water.sea_level().filter(|_| self.options.weather.flash_apart);
+            let ground = |x: f64, z: f64| {
+                let g = terrain.and_then(|t| t.surface_at(x, z)).unwrap_or(0.0);
+                sea.map_or(g, |s| g.max(s))
+            };
             self.weather_now = weather_frame(
                 w,
                 &mut self.weather_state,
@@ -2105,6 +2110,7 @@ impl VoxelRenderer {
         if clouds_drawn {
             let mut settings = self.options.cloud;
             settings.sea = self.water.sea_level().map(|l| l as f32);
+            settings.apart = self.options.weather.flash_apart;
             self.clouds.frame(device, queue, &mut encoder, &self.scene_tex, &self.depth_tex, &self.param_buf, &settings, &mut self.timer);
             // (the bolts of the frame's lightning over the clouds: `clouds.ts:bolts`)
             if !self.weather_state.bolts.is_empty() {
