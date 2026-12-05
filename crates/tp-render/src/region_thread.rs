@@ -18,6 +18,8 @@ pub struct RegionThread {
     from: Receiver<PlacedRegions>,
     /// The regions asked of it and not back yet (the third: their least dimension, -1 whole).
     asked: FxHashSet<(i32, i32, i32)>,
+    /// Whether some came back since the last `arrived`.
+    came: bool,
 }
 
 impl RegionThread {
@@ -55,7 +57,7 @@ impl RegionThread {
                 }
             })
             .ok()?;
-        Some(Self { to, from, asked: FxHashSet::default() })
+        Some(Self { to, from, asked: FxHashSet::default(), came: false })
     }
 
     /// What it placed given to `job`. False when the thread is gone: the regions are then placed by the one who asks.
@@ -70,11 +72,17 @@ impl RegionThread {
                         self.asked.remove(k);
                     }
                     job.take_regions(placed);
+                    self.came = true;
                 }
                 Err(TryRecvError::Empty) => return true,
                 Err(TryRecvError::Disconnected) => return false,
             }
         }
+    }
+
+    /// Whether regions came back since the last call (`take`).
+    pub fn arrived(&mut self) -> bool {
+        std::mem::take(&mut self.came)
     }
 
     /// Ask it for those regions, but the ones it is placing already.

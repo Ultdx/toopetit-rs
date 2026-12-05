@@ -693,6 +693,19 @@ impl TerrainRuntime {
         Some(out)
     }
 
+    /// Whether the regions' thread gave some back, taken into the job (false without the thread).
+    pub(crate) fn regions_arrived(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(t) = self.region_thread.as_mut() {
+            if !t.take(&mut self.job) {
+                self.region_thread = None;
+                return false;
+            }
+            return t.arrived();
+        }
+        false
+    }
+
     /// The regions those queries read asked of their thread, what it placed taken: true when some are still missing. (False without the
     /// thread: placed by the caller.)
     pub(crate) fn ask_regions(&mut self, queries: &[([f64; 3], [f64; 3], i32)]) -> bool {
@@ -2173,6 +2186,11 @@ impl RenderTreeLod {
         let snow_waiting = !warm_up_mode && !rt.snow_queue.is_empty();
         if leaf_budget >= 8 && max_parents >= 1 && (warm_up_mode || rt.gpu_gen.can_submit()) {
             // (what the rays of the last readback want finer first, the best first; then the walk's, seen or not)
+            // (Session 39: a parent left for its regions asked again as soon as some come back, not 100 ms later: nearly every new parent of
+            // a turn waited once for its regions, 3 000 to 13 000 children a second)
+            if rt.regions_arrived() {
+                self.deferred.clear();
+            }
             self.deferred.retain(|_, t| now.duration_since(*t).as_millis() < DEFER_MS);
             let deferred = &self.deferred;
             let wanted = |store: &BrickTree, in_flight: &FxHashSet<usize>, id: usize, stamp: u32| {
@@ -3183,7 +3201,7 @@ mod tests {
     /// much of the ground (no forest ending in a line where the stamping stops), and none without the option (the oracle's).
     #[test]
     fn the_far_canopy_covers_the_ground_as_the_stamped_trees_do() {
-        let scenes = std::path::PathBuf::from(r"C:\Development\Projects	est-voxel-engine\scenes");
+        let scenes = std::path::PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
         if !scenes.is_dir() {
             return;
         }

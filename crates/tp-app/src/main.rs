@@ -228,13 +228,13 @@ impl ActiveApp {
         // (the forests past 2 km, where no tree is stamped, drawn as their canopy)
         renderer.options.far_canopy = true;
         // (fronds for every scene with trees, made from them where the scene gives none; drawn to 75 m, fewer and larger from 25 m, filling
-        // the voxel crowns they are drawn over past 18 m, where the crowns become whole to the view: measured among test-forest's trees,
-        // 1080p, the view pass as with the crowns' air to 21 m, 1.5 ms less than with it to 56 m)
+        // the voxel crowns they are drawn over past 14 m, where these become whole to the view: measured among test-forest's trees, 1080p,
+        // the view pass 5.30 to 5.49 ms, against 5.96 to 6.07 with the crowns' air to 21 m, 7.5 with it to 56 m, 5.05 the oracle's)
         renderer.options.default_fronds = true;
         renderer.options.frond_range = Some([75.0, 0.8]);
         renderer.options.frond_thin = Some([25.0, 55.0]);
         renderer.options.frond_fill = Some([2.0, 1.67]);
-        renderer.options.crown_air = Some([14.0, 18.0]);
+        renderer.options.crown_air = Some([10.0, 14.0]);
         // (a turn shows the coarse ground and its forests at once: the nodes no ray asked for refined to four times coarser than the view
         // wants, the children of those asked for asked as they arrive)
         renderer.tree_lod.coarse_ahead = 4.0;
