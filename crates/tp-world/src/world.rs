@@ -62,6 +62,11 @@ pub fn coalesce_dust(events: Vec<DustCloudEvent>) -> Vec<DustCloudEvent> {
     out
 }
 
+/// The flow's budget a pass in a world (cells checked, edited cells collected): the oracle's 6 000 checks and every edit cost 40 ms
+/// steps in `dunes`' play; what is left waits for the next pass (30 a second).
+pub const FLOW_CHECKS: usize = 600;
+pub const FLOW_COLLECTS: usize = 10_000;
+
 /// A matter the granular flow moves, as the panel shows it ([`VoxelWorld::granular_matters`]).
 #[derive(Debug, Clone)]
 pub struct GranularMatter {
@@ -238,6 +243,8 @@ pub struct VoxelWorld {
     /// Water and lava tiles whose drawn instances must be packed again (changed, or beside one that changed:
     /// a column's corners and sides read its neighbours). Kept across substeps until the renderer takes them.
     pub water_drawn: FxHashSet<(i32, i32)>,
+    /// The water's current drawn when it is played (`play_water` gives it to `ShallowWater::draw_flow`; `tp_render::WaterPassGpu::flow`).
+    pub show_flow: bool,
     pub lava_drawn: FxHashSet<(i32, i32)>,
     /// Springs that dry after their `seconds` (`water-thread.ts:spring`): lava or water, column, time they stop.
     pub(crate) springs: Vec<(bool, f64, f64, f64)>,
@@ -245,8 +252,9 @@ pub struct VoxelWorld {
     /// Every contact's friction the oracle's 0.65 ([`Self::set_oracle_friction`]), else each matter's.
     pub(crate) oracle_friction: bool,
     /// Granular matter flows (`Granular.relax`): what a dig or a blast leaves too steep slides and crumbles (granular 7, invariant 8).
-    /// Off until a game or the panel (F3, Granular Matter) turns it on: in `dunes`, digs and blasts for a minute, the step's median went
-    /// from 2.5 to 9.5 ms with it, and the sand flowed into the place of trees lying there.
+    /// Off until a game or the panel (F3, Granular Matter) turns it on. Its work a pass is a world's (`FLOW_CHECKS`, `FLOW_COLLECTS`): in
+    /// `dunes`, digs and blasts for a minute (`tp-bench play`), 12 s off, 20 s on (51 s at the oracle's budget), p99 9.5 -> 17 ms: the
+    /// falls it makes fly as grains, 2 000 of them in the air at a time.
     pub granular_flow: bool,
     /// The scene's water sources with a jet (`description.water.sources`).
     pub water_jets: Vec<SceneJet>,
@@ -360,6 +368,7 @@ impl VoxelWorld {
             focus_points: Vec::new(),
             stats: WorldStats::default(),
             water_drawn: FxHashSet::default(),
+            show_flow: true,
             lava_drawn: FxHashSet::default(),
             springs: Vec::new(),
             static_objects_dirty: true,
@@ -388,6 +397,8 @@ impl VoxelWorld {
             default_humanoid,
         };
         world.physics.set_frictions(&palette, false);
+        // (the flow's work a pass: less than the oracle's, spread over more passes; what compares with its goldens sets `None`)
+        world.granular.relaxation.budget = Some((FLOW_CHECKS, FLOW_COLLECTS));
         world
     }
 
@@ -785,7 +796,7 @@ impl VoxelWorld {
             set.remove(&k);
             if layer.tiles.contains_key(&k) {
                 let mut feet = Vec::new();
-                out.push((k, Box::from(&layer.build_tile_instances_with_feet(k.0, k.1, &mut feet)[..])));
+                out.push((k, layer.build_tile_instances_with_feet(k.0, k.1, &mut feet)));
                 // (the water's waterfalls' feet by tile, as its instances were made: their spray, `WaterSurface.feet`)
                 if !lava {
                     if feet.is_empty() {

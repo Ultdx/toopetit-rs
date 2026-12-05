@@ -81,7 +81,7 @@ fn cloudFront(p: vec2f) -> f32 {
   if (P.frontShape.y > 0.0) { w *= 1.0 - smoothstep(P.frontShape.y - P.frontShape.z, P.frontShape.y, abs(dot(vec2f(-P.front.y, P.front.x), p) - P.frontShape.x)); }
   return w;
 }
-struct View { viewProjection: mat4x4f, now: vec4f, mask: vec4f, shore: vec4f, waves: array<vec4f, 3>, drift: array<vec4f, 6>, farSea: vec4f, swell: vec4f };
+struct View { viewProjection: mat4x4f, now: vec4f, mask: vec4f, shore: vec4f, waves: array<vec4f, 3>, drift: array<vec4f, 6>, farSea: vec4f, swell: vec4f, current: vec4f };
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<uniform> V: View;
 @group(0) @binding(2) var sceneCopy: texture_2d<f32>;
@@ -371,11 +371,37 @@ fn sunGlint(n: vec3f, view: vec3f, rough: f32) -> f32 {
   return D * G * F / (4.0 * nv);
 }
 fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut {
-  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0);
+  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0, 0.0);
+}
+// The current drawn (the port's): streaks of gradient noise along the flow (m/s), 9 a metre across, 3 + 5 × its speed times longer along it,
+// carried with it; -1 to 1 about
+// 0 (rms 0.3). The noise in the flow's own frame, its origin each 2 m tile's centre, the four tiles around p mixed: from one origin, the frame
+// turned a little with the flow made the noise far from it swirl. Two copies carried 1.6 s each, as the ripples.
+fn currentStreaks(p: vec2f, flow: vec2f) -> f32 {
+  let s = length(flow);
+  let dir = flow / max(s, 1e-4); let side = vec2f(-dir.y, dir.x);
+  let long = 3.0 + 5.0 * min(s, 3.0);
+  let t = fract(V.now.x / 60.0 / 1.6 + vec2f(0.0, 0.5)); let wt = 1.0 - abs(2.0 * t - 1.0);
+  let g = p * 0.5 - 0.5; let c0 = floor(g); let fw = g - c0;
+  var sum = 0.0; var norm = 0.0;
+  for (var j = 0; j < 4; j++) {
+    let ij = vec2f(f32(j & 1), f32(j >> 1));
+    let w = mix(1.0 - fw.x, fw.x, ij.x) * mix(1.0 - fw.y, fw.y, ij.y);
+    let centre = (c0 + ij + 0.5) * 2.0;
+    let seed = vec2f(whash(c0 + ij), whash(c0 + ij + 7.31)) * 97.0;
+    for (var k = 0; k < 2; k++) {
+      let q = p - centre - flow * t[k] * 1.6;
+      let l = vec2f(dot(q, side) * 9.0, dot(q, dir) * 9.0 / long);
+      sum += w * wt[k] * snoise(l + seed + f32(k) * vec2f(41.3, 17.9)).x;
+      norm += w * w * wt[k] * wt[k];
+    }
+  }
+  return sum / sqrt(max(norm, 1e-4));
 }
 // The water's colour at world, its surface's normal `surface` (the sea's waves' or a column's), `crest` its height on a wave (< 0: a river's or a lake's
-// water), `flow` its run (m/s), `rough` the slope variance of the waves too fine for the pixel.
-fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32) -> WaterOut {
+// water), `flow` its run (m/s), `rough` the slope variance of the waves too fine for the pixel, `current` 1 to draw its current (the columns' and
+// the standing rivers', `V.current.x`).
+fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32, current: f32) -> WaterOut {
   var o: WaterOut;
   let d = distance(world, P.eye.xyz);
   let now = V.now.x / 60.0;
@@ -460,8 +486,19 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   var foam = 0.0;
   let depth = thick * max(abs(view.y), 0.05);
   let fast = smoothstep(2.0, 3.5, length(flow));
+  // (the current: faint streaks from 5 cm/s, brighter past 2.5 m/s, never as white as foam (at 1.6 and 3.5 to 1, short white dashes like rain);
+  // gone as its streaks come under the pixel)
+  var streak = 0.0;
+  let speed = length(flow);
+  if (current > 0.0 && speed > 0.05 && d < 80.0) {
+    let seen = 1.0 - smoothstep(0.04, 0.11, waterFoot(d, view));
+    if (seen > 0.0) {
+      streak = smoothstep(0.3, 0.75, currentStreaks(world.xz, flow)) * smoothstep(0.05, 0.4, speed) * (0.25 + 0.35 * smoothstep(0.5, 2.5, speed)) * seen;
+    }
+  }
   // (crest < 0: a river's water, no lapping: it covered a shallow river)
   let laps = depth < 0.225 && here.w < 60000.0 && crest >= 0.0;
+  foam = streak;
   if (d < 160.0 && (laps || (crest > 0.85 && d < 60.0) || wk.z > 0.0 || fast > 0.0)) {
     let foamN = foamNoise(world.xz);
     if (laps) {
@@ -472,7 +509,7 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
       let lap = 0.5 + 0.5 * sin(depth * 18.0 + V.drift[5].z + foamN * 3.0 + along.x * 3.5);
       let reach = 0.18 * (0.75 + 0.5 * snoise(world.xz * 0.23 - V.drift[4].zw).x);
       let stretch = smoothstep(-0.35, 0.25, along.x + 0.15);
-      foam = (1.0 - smoothstep(0.0, reach, depth)) * smoothstep(0.45, 0.8, lap * 0.6 + foamN * 0.6) * stretch;
+      foam += (1.0 - smoothstep(0.0, reach, depth)) * smoothstep(0.45, 0.8, lap * 0.6 + foamN * 0.6) * stretch;
     }
     foam += smoothstep(0.85, 1.15, crest) * smoothstep(0.55, 0.8, foamN) * (1.0 - smoothstep(25.0, 60.0, d));
     foam += clamp(wk.z, 0.0, 1.0) * smoothstep(0.25, 0.65, foamN + 0.2);
@@ -484,16 +521,24 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
     }
     foam = clamp(foam, 0.0, 0.9) * (1.0 - smoothstep(60.0, 160.0, d));
   }
+  foam = min(foam, 0.9);
   let white = (P.skyLight.xyz * 0.8 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.7 * sun) * 0.9;
   let water = mix(under, mirrored * 0.9, max(f * shore, far * 0.28)) + glint;
   o.color = vec4f(curtained(atmosphere(mix(water, white, foam), -view, d), pix, world), 1.0);
   o.light = vec4f(0.0);
   return o;
 }
-struct Water { @builtin(position) position: vec4f, @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) fall: f32, @location(3) foot: f32, @location(4) depth: f32 };
+struct Water { @builtin(position) position: vec4f, @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) fall: f32, @location(3) foot: f32, @location(4) depth: f32, @location(5) current: vec2f };
 @vertex fn vs(@builtin(vertex_index) v: u32, @location(0) a0: vec4f, @location(1) a1: vec4f, @location(2) a2: vec4f) -> Water {
+  return column(v, a0, a1, a2, vec4f(0.0), vec4f(0.0));
+}
+// The columns with their current drawn (`WaterPassGpu::flow`): their corners' velocities, a3: x0 z0, x1 z0, a4: x0 z1, x1 z1 (half floats).
+@vertex fn vs_flow(@builtin(vertex_index) v: u32, @location(0) a0: vec4f, @location(1) a1: vec4f, @location(2) a2: vec4f, @location(3) a3: vec4f, @location(4) a4: vec4f) -> Water {
+  return column(v, a0, a1, a2, a3, a4);
+}
+fn column(v: u32, a0: vec4f, a1: vec4f, a2: vec4f, a3: vec4f, a4: vec4f) -> Water {
   var o: Water;
-  o.position = vec4f(0.0, 0.0, 0.0, 1.0); o.world = vec3f(0.0); o.normal = vec3f(0.0, 1.0, 0.0); o.fall = 0.0;
+  o.position = vec4f(0.0, 0.0, 0.0, 1.0); o.world = vec3f(0.0); o.normal = vec3f(0.0, 1.0, 0.0); o.fall = 0.0; o.current = vec2f(0.0);
   // (at the foot of a waterfall: its depth + 100)
   // (on its face, the port's: its depth + 200)
   let step = a1.z > 150.0;
@@ -508,6 +553,8 @@ struct Water { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
   if (face == 0u) {
     // (corners x0 z0, x1 z0, x0 z1, x1 z1: a0.z, a0.w, a1.x, a1.y)
     p = vec3f(x + u * c, mix(mix(a0.z, a0.w, u), mix(a1.x, a1.y, u), t), z + t * c);
+    // (its velocity at the corners, a3: x0 z0, x1 z0, a4: x0 z1, x1 z1, the physics' (`ShallowWater::column_velocity`'s means))
+    o.current = mix(mix(a3.xy, a3.zw, u), mix(a4.xy, a4.zw, u), t);
     n = normalize(vec3f(-(a0.w - a0.z + a1.y - a1.x) * 0.5, c, -(a1.x - a0.z + a1.y - a0.w) * 0.5));
     // (a sheet down a rock face: falling water too)
     o.fall = select(0.0, 1.0, n.y < 0.75);
@@ -517,9 +564,11 @@ struct Water { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
   } else {
     // (sides +x, -x, +z, -z: along the edge (u), from its bottom to the edge (t))
     var top0 = a0.z; var top1 = a0.w; var b = a2.z; var e0 = vec3f(x, 0.0, z); var e1 = vec3f(x + c, 0.0, z); n = vec3f(0.0, 0.0, -1.0);
-    if (face == 1u) { top0 = a0.w; top1 = a1.y; b = a1.w; e0 = vec3f(x + c, 0.0, z); e1 = vec3f(x + c, 0.0, z + c); n = vec3f(1.0, 0.0, 0.0); }
-    else if (face == 2u) { top0 = a0.z; top1 = a1.x; b = a2.x; e0 = vec3f(x, 0.0, z); e1 = vec3f(x, 0.0, z + c); n = vec3f(-1.0, 0.0, 0.0); }
-    else if (face == 3u) { top0 = a1.x; top1 = a1.y; b = a2.y; e0 = vec3f(x, 0.0, z + c); e1 = vec3f(x + c, 0.0, z + c); n = vec3f(0.0, 0.0, 1.0); }
+    var v0 = a3.xy; var v1 = a3.zw;
+    if (face == 1u) { top0 = a0.w; top1 = a1.y; b = a1.w; e0 = vec3f(x + c, 0.0, z); e1 = vec3f(x + c, 0.0, z + c); n = vec3f(1.0, 0.0, 0.0); v0 = a3.zw; v1 = a4.zw; }
+    else if (face == 2u) { top0 = a0.z; top1 = a1.x; b = a2.x; e0 = vec3f(x, 0.0, z); e1 = vec3f(x, 0.0, z + c); n = vec3f(-1.0, 0.0, 0.0); v0 = a3.xy; v1 = a4.xy; }
+    else if (face == 3u) { top0 = a1.x; top1 = a1.y; b = a2.y; e0 = vec3f(x, 0.0, z + c); e1 = vec3f(x + c, 0.0, z + c); n = vec3f(0.0, 0.0, 1.0); v0 = a4.xy; v1 = a4.zw; }
+    o.current = mix(v0, v1, u);
     if (b >= max(top0, top1) - 0.002) { return o; }
     p = mix(e0, e1, u);
     // (its bottom never over its top at either end: a top corner under the bottom twisted the side into two triangles, phase 30h.2)
@@ -545,8 +594,12 @@ struct Water { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
   let tilt = length(nn.xz);
   var flow = vec2f(0.0);
   if (nn.y > 0.3 && tilt > 1e-4) { flow = nn.xz / tilt * min(pow(max(i.depth, 0.02), 0.6667) * sqrt(tilt / nn.y) / V.swell.y, 4.0); }
+  // (its current drawn, V.current.x: the physics' own velocities, a dug channel's or a spring's as they run, not a guess from the slope; on
+  // its top only, its falls' sides keep their streaks)
+  let current = select(0.0, V.current.x, nn.y > 0.5);
+  if (V.current.x > 0.0) { flow = i.current; }
   // (at the foot of a waterfall: foam, as on a high crest)
-  var o = waterShade(i.world, nn, i.position.xy, select(-1.0, 1.15, i.foot > 0.5), flow, 0.0);
+  var o = waterShade(i.world, nn, i.position.xy, select(-1.0, 1.15, i.foot > 0.5), flow, 0.0, current);
   // A waterfall (a side over 15 cm): white streaks falling over the water seen through it.
   if (i.fall > 0.15) {
     // (along its face, the port's: across the side's normal; x + z was flat on a fall facing the diagonal. Gradient noise, its streaks
@@ -599,5 +652,5 @@ struct River { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
   // (its run, the port's: downstream at Manning's speed for 60 cm of water, 0.3 to 3 m/s)
   let slope = abs(i.b.z - i.a.z) / max(length(ab), 1e-3);
   let flow = ab / max(length(ab), 1e-3) * select(-1.0, 1.0, i.b.z <= i.a.z) * clamp(0.71 * sqrt(slope) / V.swell.y, 0.3, 3.0);
-  return waterShade(i.world, normalize(vec3f(-ab.x * fall, 1.0, -ab.y * fall)), i.position.xy, -1.0, flow, 0.0);
+  return waterShade(i.world, normalize(vec3f(-ab.x * fall, 1.0, -ab.y * fall)), i.position.xy, -1.0, flow, 0.0, V.current.x);
 }

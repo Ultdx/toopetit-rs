@@ -525,9 +525,13 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
 // The terrain's tree first (the objects then only look nearer than its hit), then the objects through
 // their BVH (leaves: object slots), each its own tree (12.9). Two calls of treeTrace: through the
 // objects' call, the terrain's values were per pixel instead of uniform (its walk 10 to 20 % slower).
+// (Session 39) The pipeline of the tiles no object's box reaches is made with OBJECTS false: the objects' walk compiled out of it. Its code
+// alone, never run there, held registers enough to make the terrain's march 9 to 11 % slower.
+override OBJECTS: bool = true;
 fn trace(ro: vec3f, rd: vec3f, skip: i32, skipMat: i32, maxT: f32, t0: f32) -> Hit {
   var hit: Hit; hit.t = maxT; hit.material = 0; hit.id = -1; hit.n = vec3f(0.0, 1.0, 0.0); hit.local = vec3f(0.0); hit.cell = 0.01; hit.voxel = vec3i(0); hit.info = 0;
   if (P.treeCorner.w > 0.0 && skip != TREE_ID) { treeTrace(terrainView(), ro, rd, &hit, t0 * 100.0, 0.0, skipMat, false); }
+  if (!OBJECTS) { return hit; }
   var node = select(0, P.treeSize, hit.t <= tileNear);
   for (var visit = 0; visit < 4096; visit++) {
     var id = -1;
@@ -1025,4 +1029,30 @@ var<private> tileNear: f32;
   tileNear = objectTiles[(px.x >> 3u) + (px.y >> 3u) * ((size.x + 7u) >> 3u)];
   let v = viewOf(vec4f(vec2f(px.xy) + 0.5, 0.0, 1.0));
   textureStore(hitA, px.xy, v.a); textureStore(hitB, px.xy, v.b); textureStore(hitDepth, px.xy, vec4f(v.depth, 0.0, 0.0, 1.0));
+}
+// (Session 39) The tiles by list (objectTiles after its distances: the count of those without objects, then their indices, then the
+// others'), one workgroup each, a dispatch a list: `viewTilesTerrain` in a pipeline with OBJECTS false, `viewTilesObjects` with it true.
+fn tileOf(wg: vec3u, second: bool) -> i32 {
+  let size = vec2u(P.resolution);
+  let tiles = ((size.x + 7u) >> 3u) * ((size.y + 7u) >> 3u);
+  let first = u32(objectTiles[tiles]);
+  let k = wg.x + wg.y * 65535u;
+  if (k >= select(first, tiles - first, second)) { return -1; }
+  return i32(objectTiles[tiles + 1u + select(0u, first, second) + k]);
+}
+fn viewTileAt(tile: i32, l: vec3u) {
+  if (tile < 0) { return; }
+  let size = vec2u(P.resolution);
+  let across = (size.x + 7u) >> 3u;
+  let px = vec3u(vec2u(u32(tile) % across, u32(tile) / across) * 8u + l.xy, 0u);
+  if (px.x >= size.x || px.y >= size.y) { return; }
+  tileNear = objectTiles[(px.x >> 3u) + (px.y >> 3u) * ((size.x + 7u) >> 3u)];
+  let v = viewOf(vec4f(vec2f(px.xy) + 0.5, 0.0, 1.0));
+  textureStore(hitA, px.xy, v.a); textureStore(hitB, px.xy, v.b); textureStore(hitDepth, px.xy, vec4f(v.depth, 0.0, 0.0, 1.0));
+}
+@compute @workgroup_size(8, 8) fn viewTilesTerrain(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  viewTileAt(tileOf(wg, false), l);
+}
+@compute @workgroup_size(8, 8) fn viewTilesObjects(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) l: vec3u) {
+  viewTileAt(tileOf(wg, true), l);
 }

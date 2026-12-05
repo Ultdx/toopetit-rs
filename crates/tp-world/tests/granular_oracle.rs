@@ -63,6 +63,8 @@ fn terrain_relaxations_as_the_oracles() {
         source.insert_text("granular-case.json", serde_json::to_string(&case["scene"]).unwrap());
         let loaded = load_scene("granular-case", &source).unwrap();
         let mut w = VoxelWorld::from_loaded_scene(&loaded);
+        // (the oracle's budget a pass: its goldens)
+        w.granular.relaxation.budget = None;
         // (the oracle's columns, made; as generated, the same bricks)
         let mut start: BTreeMap<(i32, i32), BTreeMap<u32, String>> = BTreeMap::new();
         for c in case["start"].as_array().unwrap() {
