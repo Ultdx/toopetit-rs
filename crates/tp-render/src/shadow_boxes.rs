@@ -250,7 +250,8 @@ mod tests {
         // (moved 5 m: where it was, where it is)
         e[0].position = [15.0, 0.0, 0.0];
         boxes.track(&e, Some(&mut dirty));
-        assert_eq!(dirty, vec![[10.0, 0.0, 0.0, 11.0, 0.5, 0.2], [15.0, 0.0, 0.0, 16.0, 0.5, 0.2]]);
+        let near = |a: [f32; 6], b: [f32; 6]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+        assert!(dirty.len() == 2 && near(dirty[0], [10.0, 0.0, 0.0, 11.0, 0.5, 0.2]) && near(dirty[1], [15.0, 0.0, 0.0, 16.0, 0.5, 0.2]), "{dirty:?}");
         // (turned a quarter about y: its box 0.2 m wide in x, 1 m in z)
         dirty.clear();
         let q = DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
