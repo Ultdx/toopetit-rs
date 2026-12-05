@@ -351,9 +351,11 @@ fn curtainLit(v: vec4f, at: f32, rd: vec3f) -> vec4f {
   // (the flashes kept apart: their light out of what is marched, flashOut beside it)
   let apart = P.rainbow.z > 0.5;
   skyLit = P.skyLight.xyz - select(vec3f(0.0), FLASH_SKY * P.rainbow.y, apart);
+  var lastFlash = vec4f(0.0);
+  if (known && apart) { lastFlash = max(textureSampleLevel(flashLast, edge, q0, 0.0), vec4f(0.0)); }
   // The curtains, over everything up to what the texel shows.
   var veil = vec4f(0.0, 0.0, 0.0, 1.0); var veilFar = 0.0;
-  if (rest) { veil = textureSampleLevel(curtainLast, edge, q0, 0.0); if (apart) { veilFar = textureSampleLevel(flashLast, edge, q0, 0.0).w; } }
+  if (rest) { veil = textureSampleLevel(curtainLast, edge, q0, 0.0); veilFar = lastFlash.w; }
   else if (max(P.precipSky.x, P.precipSky.y) + max(P.frontTo.z, P.frontTo.w) * P.front.w > 0.0 && P.precipSky.z > 0.0) {
     let centre = textureLoad(sceneDepth, min((lo + hi) / 2, full), 0);
     let z = P.depthFar * P.depthNear / (P.depthFar - centre * (P.depthFar - P.depthNear));
@@ -366,7 +368,7 @@ fn curtainLit(v: vec4f, at: f32, rd: vec3f) -> vec4f {
     veilFar = veilAt;
     if (known) {
       veil = mix(veil, textureSampleLevel(curtainLast, edge, q0, 0.0), C.camera.x);
-      if (apart) { veilFar = mix(veilFar, textureSampleLevel(flashLast, edge, q0, 0.0).w, C.camera.x); }
+      veilFar = mix(veilFar, lastFlash.w, C.camera.x);
     }
   }
   textureStore(curtainOut, h, veil);
@@ -377,12 +379,11 @@ fn curtainLit(v: vec4f, at: f32, rd: vec3f) -> vec4f {
     if (apart) { textureStore(flashOut, h, vec4f(0.0, 0.0, 0.0, veilFar)); }
     return;
   }
-  var past = vec4f(0.0); var usable = known; var pastFlash = vec3f(0.0);
+  var past = vec4f(0.0); var usable = known;
   if (known) { past = max(historyAt(last, q0), vec4f(0.0)); usable = worst < 1.15; }
-  if (known && apart) { pastFlash = max(textureSampleLevel(flashLast, edge, q0, 0.0).xyz, vec3f(0.0)); }
   if (rest && usable) {
     textureStore(cloudOut, h, past);
-    if (apart) { textureStore(flashOut, h, vec4f(pastFlash, veilFar)); }
+    if (apart) { textureStore(flashOut, h, vec4f(lastFlash.xyz, veilFar)); }
     return;
   }
   var sum = vec3f(0.0); var T = 1.0; var high = vec4f(0.0, 0.0, 0.0, 1.0);
@@ -507,7 +508,7 @@ fn curtainLit(v: vec4f, at: f32, rd: vec3f) -> vec4f {
   // (the high layer's light given back too, behind what is left of the view through the low one)
   glow.z += T * (1.0 - high.a) * 1.2;
   // The last frames through the camera.
-  if (usable) { out = mix(out, past, C.camera.x); glow = mix(glow, pastFlash, C.camera.x); }
+  if (usable) { out = mix(out, past, C.camera.x); glow = mix(glow, lastFlash.xyz, C.camera.x); }
   textureStore(cloudOut, h, out);
   if (apart) { textureStore(flashOut, h, vec4f(glow, veilFar)); }
 }
