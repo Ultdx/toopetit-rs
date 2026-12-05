@@ -2345,6 +2345,12 @@ matter: fixed since), 5 ignored. Gates against `main` `f81dfe4`, A-B-A-B under t
 **Known point, the steps after a blast are slower** (`collapse`): p50 1.32 / 1.40 → 2.66 / 2.61 ms, the longest 8.0 / 7.9 → 16.2 / 15.7 ms, and
 22.6 ms on one run since the thread (the gate: 25). More of the tower breaks now (6 661 cells left → 74). The cause is not traced; first
 suspect, not checked: some 300 lumps of up to 4 096 cells laid as grains 1 000 cells a step.
+**Its cause (05/12):** the median is Rapier's, 1.44 of 1.67 ms: the tower's rubble really falls now. The slow steps are the six where an object
+breaks, up to 15.8 ms: the search of what still holds (6.6), four bodies (5.4), the flying pieces (2.2). Nothing waits for the reading.
+**Tried, not kept** (`claude/physics-steps`, `26aa6d1`): the pieces made on the fracture's thread, the search a step later. A-B-A-B under the
+lock, CPU 3 to 28 %: `collapse` longest 16.7 / 16.3 → 18.1 / 18.6 ms, p50 1.74 / 1.71 → 2.04 / 2.03, p99 8.6 / 8.3 → 7.5 / 8.5; `city-blast`
+longest 81.8 / 80.0 → 76.2 / 70.2. Not checked: the bench's steps follow one another at once, so a step may wait for the thread, which
+a game's 16 ms between steps would spare it. To be measured paced before it is tried again.
 
 ---
 
