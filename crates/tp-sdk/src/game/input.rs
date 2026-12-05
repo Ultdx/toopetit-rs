@@ -17,6 +17,8 @@ pub struct Controls {
     pub sprint: bool,
     /// Ctrl: a character walks, a plane's throttle goes down.
     pub slow: bool,
+    /// C: a character crouches (its walking capsule 1.1 m high, at a walk).
+    pub crouch: bool,
     /// The view's heading (0 looks along −z, π/2 along +x) and pitch (0 level, up positive).
     pub yaw: f64,
     pub pitch: f64,

@@ -83,14 +83,17 @@ pub fn vehicle_controls(kind: VehicleKind, c: &Controls, throttle: f64) -> Vehic
     }
 }
 
-/// What a chase camera follows: the vehicle's centre (world m), its heading (radians, a view's: its forward), its speed along it (m/s),
-/// how far behind the camera stands (m: its size and 3 m).
+/// What a chase camera follows and a HUD shows: the vehicle's centre (world m), its heading (radians, a view's: its forward), its speed
+/// along it (m/s), how far behind the camera stands (m: its size and 3 m); its first wheel's turns a minute at that speed (none without
+/// wheels: a boat; the engine has no gearbox), the share of its matter lost since the driver got in (0 to 1).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PilotView {
     pub target: DVec3,
     pub heading: f64,
     pub speed: f64,
     pub distance: f64,
+    pub wheel_rpm: Option<f64>,
+    pub damage: f64,
 }
 
 /// The view of a vehicle's object.
@@ -99,11 +102,15 @@ pub fn pilot_view(world: &VoxelWorld, object: ObjectId) -> Option<PilotView> {
     let d = o.volume.dims;
     let size = DVec3::new(d.x as f64, d.y as f64, d.z as f64) * 0.01;
     let f = o.rotation * DVec3::Z;
+    let speed = o.velocity.dot(f);
+    let radius = world.vehicles.iter().find(|v| v.id == object).and_then(|v| v.spec.wheels.first()).map(|w| w.radius).filter(|r| *r > 0.0);
     Some(PilotView {
         target: o.position + o.rotation * (size * 0.5),
         heading: f.x.atan2(-f.z),
-        speed: o.velocity.dot(f),
+        speed,
         distance: size.max_element() * 1.1 + 3.0,
+        wheel_rpm: radius.map(|r| speed.abs() / (std::f64::consts::TAU * r) * 60.0),
+        damage: 0.0,
     })
 }
 
@@ -121,6 +128,8 @@ pub struct Pilot {
     /// A plane's throttle (0 to 1), kept between presses.
     pub throttle: f64,
     rider: Option<Rider>,
+    /// The vehicle's cells when the driver got in.
+    cells: u64,
     /// The controls last sent, and the time since (s).
     sent: Option<VehicleCommand>,
     since: f64,
@@ -134,7 +143,8 @@ impl Pilot {
             None => None,
             Some(who) => Some(Self::take_rider(world, &vehicle, who)?),
         };
-        Ok(Pilot { vehicle, throttle: 0.0, rider, sent: None, since: 0.0 })
+        let cells = world.objects.get(vehicle.object).map_or(0, |o| o.volume.solid_count);
+        Ok(Pilot { vehicle, throttle: 0.0, rider, cells, sent: None, since: 0.0 })
     }
 
     fn take_rider(world: &mut VoxelWorld, vehicle: &VehicleInfo, who: &str) -> Result<Rider, String> {
@@ -195,9 +205,14 @@ impl Pilot {
         }
     }
 
-    /// What its chase camera follows.
+    /// What its chase camera follows and its HUD shows (its damage since the driver got in).
     pub fn view(&self, world: &VoxelWorld) -> Option<PilotView> {
-        pilot_view(world, self.vehicle.object)
+        let mut v = pilot_view(world, self.vehicle.object)?;
+        let now = world.objects.get(self.vehicle.object).map_or(0, |o| o.volume.solid_count);
+        if self.cells > 0 {
+            v.damage = (1.0 - now as f64 / self.cells as f64).clamp(0.0, 1.0);
+        }
+        Some(v)
     }
 
     /// Out of the vehicle: its controls released, its brakes held (a car left on a slope rolled away); the character back beside it (its

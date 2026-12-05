@@ -2,7 +2,7 @@
 //! game's hooks called around each step ([`Game`]), the world drawn as it is ([`crate::WorldSync`]), its events handed to the game, the
 //! camera where the game puts it, the game's interface drawn over the image.
 //!
-//! Input: the motion keys (WASD or the arrows), Space, Shift and Ctrl are held as the game SDK's [`Controls`]; the mouse looks around
+//! Input: the motion keys (WASD or the arrows), Space, Shift, Ctrl and C are held as the game SDK's [`Controls`]; the mouse looks around
 //! while the cursor is captured (a click in the image captures it, Escape lets it go) or while the right button is held. Every other key
 //! and the buttons go to the game.
 
@@ -169,6 +169,7 @@ struct Held {
     jump: bool,
     sprint: bool,
     slow: bool,
+    crouch: bool,
 }
 
 impl Held {
@@ -181,6 +182,7 @@ impl Held {
             KeyCode::Space => self.jump = pressed,
             KeyCode::ShiftLeft | KeyCode::ShiftRight => self.sprint = pressed,
             KeyCode::ControlLeft | KeyCode::ControlRight => self.slow = pressed,
+            KeyCode::KeyC => self.crouch = pressed,
             _ => {}
         }
     }
@@ -192,6 +194,7 @@ impl Held {
             jump: self.jump,
             sprint: self.sprint,
             slow: self.slow,
+            crouch: self.crouch,
             yaw: camera.yaw,
             pitch: camera.pitch,
         }

@@ -14,10 +14,11 @@ use tp_scene::FsAssetSource;
 use tp_scene::vehicles::{VehicleEntry, VehicleKit, read_scene_vehicle, scene_vehicles};
 use tp_sdk::game::camera::{CameraRig, ViewMode};
 use tp_sdk::game::character::{CharacterController, character_state};
+use tp_sdk::game::held::{HeldTool, hold_torch};
 use tp_sdk::game::characters::{CharacterInfo, characters, remove_character, set_limp, spawn_character};
 use tp_sdk::game::input::Controls;
 use tp_sdk::game::torches::{TorchLook, clear_torches, place_torch};
-use tp_sdk::game::vehicle::{Pilot, VehicleInfo, nearest_vehicle, vehicles};
+use tp_sdk::game::vehicle::{Pilot, PilotView, VehicleInfo, nearest_vehicle, vehicles};
 use tp_world::{ACTOR_TOOL_MODELS, FIXED_DT};
 
 use crate::ActiveApp;
@@ -40,6 +41,8 @@ pub enum Ask {
     Drive(String),
     Leave,
     RemoveVehicle(String),
+    /// A torch in the held character's hand, or put away.
+    HandTorch,
 }
 
 /// The player's hold: nothing (the editor's free camera), a character, or a vehicle (and the character that got in, taken back out).
@@ -70,6 +73,8 @@ pub struct ActorsPanel {
     vehicle_seq: u32,
     pub control: Control,
     pub rig: CameraRig,
+    /// A torch in a character's hand (`held.rs`), posed after each step.
+    pub hand_torch: Option<HeldTool>,
     pub asked: Vec<Ask>,
 }
 
@@ -80,6 +85,7 @@ impl ActorsPanel {
         (self.characters, self.vehicles) = (Vec::new(), Vec::new());
         self.kit_reading = None;
         self.control = Control::Free;
+        self.hand_torch = None;
     }
 
     /// Whether the camera is the SDK's (a character or a vehicle held), not the editor's free one.
@@ -137,6 +143,10 @@ pub fn section(ui: &mut egui::Ui, p: &mut ActorsPanel) {
                     if ui.button("Let Go (F)").clicked() {
                         p.asked.push(Ask::Release);
                     }
+                    let lit = p.hand_torch.as_ref().is_some_and(|t| t.actor == c.id);
+                    if ui.button(if lit { "Put Torch Away" } else { "Torch in Hand" }).clicked() {
+                        p.asked.push(Ask::HandTorch);
+                    }
                 } else if ui.add_enabled(!c.limp, egui::Button::new("Control")).clicked() {
                     p.asked.push(Ask::Possess(c.id.clone()));
                 }
@@ -191,18 +201,22 @@ pub fn section(ui: &mut egui::Ui, p: &mut ActorsPanel) {
 }
 
 /// Over the image while a character or a vehicle is held: what it is, its speed, the keys.
-pub fn hud(ctx: &egui::Context, p: &ActorsPanel, speed: Option<f64>) {
+pub fn hud(ctx: &egui::Context, p: &ActorsPanel, view: Option<PilotView>) {
     let line = match &p.control {
         Control::Free => return,
-        Control::Character(c) => format!("{}: WASD, Space jumps, Shift sprints, Ctrl walks, right button looks | F lets go | E gets in", c.actor),
+        Control::Character(c) => {
+            format!("{}: WASD, Space jumps, Shift sprints, Ctrl walks, C crouches, right button looks | F lets go | E gets in", c.actor)
+        }
         Control::Vehicle { pilot, .. } => {
-            let kmh = speed.unwrap_or(0.0) * 3.6;
+            let kmh = view.map_or(0.0, |v| v.speed) * 3.6;
+            let rpm = view.and_then(|v| v.wheel_rpm).map_or(String::new(), |r| format!(" | wheels {r:.0} rpm"));
+            let damage = view.map_or(0.0, |v| v.damage) * 100.0;
             let throttle = if pilot.vehicle.kind == tp_sdk::game::vehicle::VehicleKind::Plane {
                 format!(" | throttle {:.0} % (Shift, Ctrl)", pilot.throttle * 100.0)
             } else {
                 String::new()
             };
-            format!("{}: {kmh:.0} km/h{throttle} | WASD drives, Space brakes | E gets out", pilot.vehicle.name)
+            format!("{}: {kmh:.0} km/h{rpm}{throttle} | damage {damage:.0} % | WASD drives, Space brakes | E gets out", pilot.vehicle.name)
         }
     };
     egui::Area::new(egui::Id::new("tp-actors-hud")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -16.0]).show(ctx, |ui| {
@@ -237,6 +251,8 @@ impl ActiveApp {
             jump: f.up,
             sprint: f.boost,
             slow: f.slow,
+            // (the free camera's down keys, C and Q)
+            crouch: f.down,
             yaw: self.camera.yaw,
             pitch: self.camera.pitch,
         }
@@ -260,6 +276,14 @@ impl ActiveApp {
     pub(crate) fn after_world_step(&mut self) {
         if let Control::Character(ctl) = &mut self.actors_ui.control {
             ctl.after_step(&self.world);
+        }
+        // (a torch in a hand follows it; put away with its character)
+        if let Some(t) = self.actors_ui.hand_torch.take() {
+            if t.after_step(&mut self.world) {
+                self.actors_ui.hand_torch = Some(t);
+            } else {
+                t.put_away(&mut self.world);
+            }
         }
     }
 
@@ -288,9 +312,9 @@ impl ActiveApp {
         (self.camera.eye, self.camera.yaw, self.camera.pitch) = (view.eye.to_array(), view.yaw, view.pitch);
     }
 
-    /// The held vehicle's speed (m/s), for the HUD.
-    pub(crate) fn held_speed(&self) -> Option<f64> {
-        self.actors_ui.driven().and_then(|p| p.view(&self.world)).map(|v| v.speed)
+    /// The held vehicle's speed, wheels and damage, for the HUD.
+    pub(crate) fn held_view(&self) -> Option<PilotView> {
+        self.actors_ui.driven().and_then(|p| p.view(&self.world))
     }
 
     /// `F`: the held character let go, or the one nearest the camera taken.
@@ -329,7 +353,7 @@ impl ActiveApp {
     }
 
     /// `--play`'s actions of the section: `character` (Spawn Character), `vehicle` (Spawn Vehicle, the catalogue's first: waits for it),
-    /// `f` and `e` (the keys), `w` (the forward key held, or let go).
+    /// `f` and `e` (the keys), `w` (the forward key held, or let go), `hand` (Torch in Hand).
     pub(crate) fn play_actors(&mut self, action: &str) {
         match action {
             "character" => self.actors_ui.asked.push(Ask::SpawnCharacter),
@@ -344,6 +368,7 @@ impl ActiveApp {
             "f" => self.toggle_character(),
             "e" => self.toggle_vehicle(),
             "w" => self.fly.forward = !self.fly.forward,
+            "hand" => self.actors_ui.asked.push(Ask::HandTorch),
             _ => {}
         }
     }
@@ -374,6 +399,17 @@ impl ActiveApp {
                 }
             }
             Ask::Release => self.let_go(),
+            Ask::HandTorch => match self.actors_ui.hand_torch.take() {
+                Some(t) => t.put_away(&mut self.world),
+                None => {
+                    let Some(who) = self.actors_ui.held_character().map(str::to_string) else { return };
+                    match hold_torch(&mut self.world, &who, &self.actors_ui.torch) {
+                        Ok(t) => self.actors_ui.hand_torch = Some(t),
+                        Err(why) => self.set_toast(why),
+                    }
+                    self.sync_world_to_renderer();
+                }
+            },
             Ask::Limp(id, limp) => {
                 if limp && self.actors_ui.held_character() == Some(id.as_str()) && self.actors_ui.driven().is_none() {
                     self.let_go();

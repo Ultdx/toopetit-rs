@@ -3,7 +3,9 @@
 //! - a scene, its player a character of the scene's models (Erika in the demo's scene), else the humanoid of the Actor tool, walked in
 //!   the third or first person (V); without one, a free camera;
 //! - its vehicles got into and out of (E) and driven;
-//! - the tools of a hotbar (1 to 8: dig, build, blast, shoot, slice, fire, water, torch) used with the left button; undo (Z), redo (Y);
+//! - the tools of a hotbar (1 to 8: dig, build, blast, shoot, slice, fire, water, torch) used with the left button: Build lays 20 cm
+//!   blocks into a construction of the player's own; undo (Z), redo (Y);
+//! - a torch carried in the hand (T), a loose body grabbed (G) and thrown (the left button), crouching (C);
 //! - the weather ([ and ]), its lightning's thunder told on the HUD.
 //!
 //! `exploration-demo [--scene=<id>] [--scenes-dir=<folder>] [--shot=<png> [--shot-after=<s>]]`: the demo's own scene when the oracle's
@@ -18,7 +20,11 @@ use tp_scene::models::read_scene_model;
 use tp_sdk::game::camera::{CameraRig, ViewMode};
 use tp_sdk::game::character::{CharacterController, character_state};
 use tp_sdk::game::characters::spawn_character;
+use tp_sdk::game::construction::Construction;
 use tp_sdk::game::events::GameEvent;
+use tp_sdk::game::grab::{Grab, grab};
+use tp_sdk::game::held::{HeldTool, hold_torch};
+use tp_sdk::game::torches::TorchLook;
 use tp_sdk::game::input::View;
 use tp_sdk::game::tools::{Aim, Hotbar, Tool, ToolOutcome, redo, undo, use_tool};
 use tp_sdk::game::vehicle::{Pilot, nearest_vehicle};
@@ -40,7 +46,15 @@ struct Demo {
     thunder: Vec<(f64, f64)>,
     /// The free camera's place when there is no character.
     free: Option<View>,
+    /// The torch in the hand, the body held, the player's construction.
+    torch: Option<HeldTool>,
+    held: Option<Grab>,
+    construction: Option<Construction>,
 }
+
+/// A block of the Build tool (m), and the speed a body is thrown at (m/s).
+const BLOCK: f64 = 0.2;
+const THROW: f64 = 8.0;
 
 impl Demo {
     /// The character's model: the first of the scene's own the Actor tool knows (Erika), else the Actor tool's read from the folder.
@@ -60,18 +74,39 @@ impl Demo {
         None
     }
 
-    /// The tool held used along the view (from the eye: 8 m for what is built or put down, 60 m for blasts and shots).
+    /// The aim along the view, `reach` m (a character's leaves from over its shoulder: past its own head).
+    fn aim(&self, cx: &GameContext, reach: f64) -> Aim {
+        let (from, dir) = (cx.view.eye, cx.view.forward());
+        let from = from + dir * if self.player.is_some() && self.rig.mode == ViewMode::ThirdPerson { self.rig.distance } else { 0.0 };
+        Aim { from, dir, reach }
+    }
+
+    /// The tool held used along the view (8 m for what is built or put down, 60 m for blasts and shots).
     fn use_held(&mut self, cx: &mut GameContext) {
         let Some(tool) = self.hotbar.tool().cloned() else { return };
         let reach = match tool {
             Tool::Explode { .. } | Tool::Shoot { .. } => 60.0,
             _ => 8.0,
         };
-        let (from, dir) = (cx.view.eye, cx.view.forward());
-        // (a character's aim leaves from over its shoulder: past its own head)
-        let from = from + dir * if self.player.is_some() && self.rig.mode == ViewMode::ThirdPerson { self.rig.distance } else { 0.0 };
+        let aim = self.aim(cx, reach);
+        // (Build: a block into the player's construction, made where the first one goes)
+        if let Tool::Build { material, .. } = &tool {
+            if self.construction.as_ref().is_none_or(|k| cx.world.reach(aim.from, aim.dir, aim.reach).is_some_and(|h| !k.holds(h.point))) {
+                let Some(h) = cx.world.reach(aim.from, aim.dir, aim.reach) else { return };
+                match Construction::new(cx.world, None, h.point, material) {
+                    Ok(k) => self.construction = Some(k),
+                    Err(why) => return cx.toast(why),
+                }
+            }
+            if let Some(k) = &self.construction {
+                if let Err(why) = k.place_block(cx.world, &aim, BLOCK, material) {
+                    cx.toast(why);
+                }
+            }
+            return;
+        }
         self.seed = self.seed.wrapping_add(1);
-        match use_tool(cx.world, &tool, &Aim { from, dir, reach }, self.seed) {
+        match use_tool(cx.world, &tool, &aim, self.seed) {
             ToolOutcome::Blast(e) => cx.event(e),
             ToolOutcome::Refused(why) => cx.toast(why),
             ToolOutcome::Sliced(n) => cx.toast(format!("Sliced into {n} pieces")),
@@ -128,6 +163,10 @@ impl Game for Demo {
 
     fn fixed_update(&mut self, cx: &mut GameContext) {
         let c = cx.controls;
+        if let Some(g) = &self.held {
+            let aim = self.aim(cx, 0.0);
+            g.hold(cx.world, &aim);
+        }
         let result = match (&mut self.pilot, &mut self.player) {
             (Some(p), _) => p.before_step(cx.world, &c, tp_world::FIXED_DT),
             (None, Some(ch)) => ch.before_step(cx.world, &c),
@@ -142,6 +181,14 @@ impl Game for Demo {
     fn after_step(&mut self, cx: &mut GameContext) {
         if let (None, Some(ch)) = (&self.pilot, &mut self.player) {
             ch.after_step(cx.world);
+        }
+        // (the torch in the hand follows it; put away with its character)
+        if let Some(t) = self.torch.take() {
+            if t.after_step(cx.world) {
+                self.torch = Some(t);
+            } else {
+                t.put_away(cx.world);
+            }
         }
     }
 
@@ -193,6 +240,24 @@ impl Game for Demo {
         }
         match key {
             KeyCode::KeyE => self.toggle_vehicle(cx),
+            KeyCode::KeyT => match self.torch.take() {
+                Some(t) => t.put_away(cx.world),
+                None if self.pilot.is_none() && self.player.is_some() => match hold_torch(cx.world, PLAYER, &TorchLook::default()) {
+                    Ok(t) => self.torch = Some(t),
+                    Err(why) => cx.toast(why),
+                },
+                None => {}
+            },
+            KeyCode::KeyG => match self.held.take() {
+                Some(g) => g.release(cx.world, cx.view.forward(), 0.0),
+                None => {
+                    let aim = self.aim(cx, 6.0);
+                    match grab(cx.world, &aim) {
+                        Ok(g) => self.held = Some(g),
+                        Err(why) => cx.toast(why),
+                    }
+                }
+            },
             KeyCode::KeyV => {
                 self.rig.mode = if self.rig.mode == ViewMode::ThirdPerson { ViewMode::FirstPerson } else { ViewMode::ThirdPerson };
             }
@@ -219,7 +284,10 @@ impl Game for Demo {
 
     fn on_button(&mut self, cx: &mut GameContext, button: MouseButton, pressed: bool) {
         if pressed && button == MouseButton::Left && self.pilot.is_none() {
-            self.use_held(cx);
+            match self.held.take() {
+                Some(g) => g.release(cx.world, cx.view.forward(), THROW),
+                None => self.use_held(cx),
+            }
         }
     }
 
@@ -241,8 +309,13 @@ impl Game for Demo {
         // (what is held, the weather, the thunder coming)
         let mut lines = vec![format!("Weather: {}", PRESETS[self.weather].name())];
         if let Some(p) = &self.pilot {
-            let kmh = p.view(cx.world).map_or(0.0, |v| v.speed * 3.6);
-            lines.push(format!("{}: {kmh:.0} km/h (WASD, Space brakes, E gets out)", p.vehicle.name));
+            if let Some(v) = p.view(cx.world) {
+                let rpm = v.wheel_rpm.map_or(String::new(), |r| format!(", wheels {r:.0} rpm"));
+                lines.push(format!("{}: {:.0} km/h{rpm}, damage {:.0} % (WASD, Space brakes, V the view, E gets out)", p.vehicle.name, v.speed * 3.6, v.damage * 100.0));
+            }
+        }
+        if self.held.is_some() {
+            lines.push("Holding a body: the left button throws it, G lets it go".into());
         }
         if let Some(&(left, d)) = self.thunder.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
             lines.push(format!("Thunder in {left:.1} s ({:.1} km away)", d / 1000.0));

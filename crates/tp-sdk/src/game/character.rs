@@ -17,12 +17,13 @@ pub struct ClipRoles {
     pub walk: Vec<String>,
     pub run: Vec<String>,
     pub jump: Vec<String>,
+    pub crouch: Vec<String>,
 }
 
 impl Default for ClipRoles {
     fn default() -> Self {
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect();
-        Self { idle: names(&["idle", "rest"]), walk: names(&["walk"]), run: names(&["run"]), jump: names(&["jump"]) }
+        Self { idle: names(&["idle", "rest"]), walk: names(&["walk"]), run: names(&["run"]), jump: names(&["jump"]), crouch: names(&["crouch"]) }
     }
 }
 
@@ -47,7 +48,12 @@ pub enum Gait {
     Walk,
     Run,
     Air,
+    /// Crouched, still or moving (its walking capsule lowered).
+    Crouch,
 }
+
+/// A crouching character's walking capsule (m): its height and radius.
+pub const CROUCH_CAPSULE: [f64; 2] = [1.1, 0.22];
 
 /// A character as it is now: its feet (its root, world m), heading (degrees: its front toward (sin, cos)), its clip, whether it is on
 /// the ground, limp, or riding a seat.
@@ -59,6 +65,8 @@ pub struct CharacterState {
     pub grounded: bool,
     pub limp: bool,
     pub riding: bool,
+    /// The height of its walking capsule (m: 1.7 standing).
+    pub height: f64,
 }
 
 /// The state of a character of `world` (`None`: no such actor).
@@ -71,6 +79,7 @@ pub fn character_state(world: &VoxelWorld, id: &str) -> Option<CharacterState> {
         grounded: a.body.as_ref().is_none_or(|b| b.state.grounded),
         limp: a.ragdoll,
         riding: a.riding.is_some(),
+        height: a.capsule.map_or(1.7, |c| c[0]),
     })
 }
 
@@ -85,6 +94,7 @@ pub struct CharacterController {
     moving: Option<[f64; 2]>,
     pace: f64,
     jump_held: bool,
+    crouched: bool,
     /// Its feet after the step before the last, and after the last.
     feet: Option<[DVec3; 2]>,
 }
@@ -99,6 +109,7 @@ impl CharacterController {
             moving: None,
             pace: 0.0,
             jump_held: false,
+            crouched: false,
             feet: None,
         }
     }
@@ -115,7 +126,7 @@ impl CharacterController {
         }
         let m = c.ground_motion();
         let moving = (m[0] * m[0] + m[1] * m[1] > 1e-4).then_some(m);
-        let pace = if c.slow {
+        let pace = if c.slow || c.crouch {
             self.paces.walk
         } else if c.sprint {
             self.paces.sprint
@@ -124,12 +135,19 @@ impl CharacterController {
         };
         let gait = match (state.grounded, moving) {
             (false, _) => Gait::Air,
+            (true, _) if c.crouch => Gait::Crouch,
             (true, Some(_)) if pace <= self.paces.walk => Gait::Walk,
             (true, Some(_)) => Gait::Run,
             (true, None) => Gait::Idle,
         };
         let mut cmd = json!({ "type": "actor/v1", "id": self.actor });
         let mut any = false;
+        // (crouched: its capsule lowered; up again where there is room overhead, the engine's walker tries each step)
+        if c.crouch != self.crouched {
+            cmd["capsule"] = if c.crouch { json!({ "height": CROUCH_CAPSULE[0], "radius": CROUCH_CAPSULE[1] }) } else { Value::Null };
+            self.crouched = c.crouch;
+            any = true;
+        }
         if moving != self.moving || (moving.is_some() && pace != self.pace) {
             cmd["move"] = moving.map_or(Value::Null, |m| json!(m));
             cmd["pace"] = json!(pace);
@@ -196,6 +214,7 @@ impl CharacterController {
             Gait::Walk => vec![&r.walk, &r.run],
             Gait::Run => vec![&r.run, &r.walk],
             Gait::Air => vec![&r.jump],
+            Gait::Crouch => vec![&r.crouch, &r.walk],
         };
         let name = tries.into_iter().flatten().find(|n| clips.iter().any(|c| &c.name == *n))?;
         let natural = a.data.skeleton.as_ref().and_then(|s| s.clips.iter().find(|c| &c.name == name)).and_then(|c| c.pace);

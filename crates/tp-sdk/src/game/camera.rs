@@ -45,7 +45,10 @@ impl CameraRig {
         match self.mode {
             ViewMode::FirstPerson => {
                 self.held = None;
-                View { eye: feet + DVec3::Y * self.eye_height + ahead * self.eye_ahead, yaw, pitch }
+                // (its eyes 10 cm under the top of its walking capsule when it crouches)
+                let capsule = world.model_actors.list.iter().find(|a| a.id == character).and_then(|a| a.capsule);
+                let eyes = capsule.map_or(self.eye_height, |c| (c[0] - 0.1).min(self.eye_height));
+                View { eye: feet + DVec3::Y * eyes + ahead * self.eye_ahead, yaw, pitch }
             }
             ViewMode::ThirdPerson => {
                 let head = feet + DVec3::Y * self.height + right * self.shoulder;
@@ -55,10 +58,19 @@ impl CameraRig {
         }
     }
 
-    /// Vehicle `object`'s chase view: `distance` m back from `target` (its centre) along the player's view. The vehicle and its mounted
-    /// parts never pull the camera in (the view starts inside it).
+    /// Vehicle `object`'s view: in the third person its chase view, `distance` m back from `target` (its centre) along the player's view
+    /// (the vehicle and its mounted parts never pull the camera in: the view starts inside it); in the first person over its front, 35 cm
+    /// above its roof, a fifth of its length ahead of its centre, turned with it.
     #[allow(clippy::too_many_arguments)]
     pub fn chase(&mut self, world: &VoxelWorld, object: ObjectId, target: DVec3, distance: f64, yaw: f64, pitch: f64, dt: f64) -> View {
+        if self.mode == ViewMode::FirstPerson {
+            if let Some(o) = world.objects.get(object) {
+                self.held = None;
+                let d = o.volume.dims;
+                let over = DVec3::new(0.0, d.y as f64 * 0.005 + 0.35, d.z as f64 * 0.002);
+                return View { eye: target + o.rotation * over, yaw, pitch };
+            }
+        }
         let mut own = vec![object];
         own.extend(world.vehicles.iter().filter(|v| v.id == object).flat_map(|v| v.parts.iter().map(|p| p.object)));
         self.around(world, target + DVec3::Y * 0.6, distance, yaw, pitch, dt, &own)

@@ -38,6 +38,7 @@ pub mod regional;
 pub mod regional_lattice;
 pub mod storage;
 mod rigid_joints;
+pub mod held;
 pub mod place;
 pub mod rules;
 pub mod session;
