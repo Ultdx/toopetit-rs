@@ -4024,6 +4024,8 @@ The march +0.035 ms (6 %: two more images written and one read a texel), the rai
 
 ---
 
+---
+
 ### Session 43, Part 2 (branch `water-c4`) — 05/12/2026 : Item C4, the Swell's Beats and the Shorter Waves' Lattice; the Water Pass Cheaper
 
 **A correction to part 1:** the lines meeting at one point on the horizon (`test-landscape` from 20 m, yaw 0.6) are not at the sun's point: that view
