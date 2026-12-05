@@ -13,6 +13,7 @@
 
 mod actor_tool;
 mod camera;
+mod cinema;
 mod measure;
 mod ui;
 mod ui_actors;
@@ -51,6 +52,8 @@ struct CliConfig {
     shot: Option<(PathBuf, f64)>,
     /// `--shot-ui`: the shot with the panels drawn over it, as the window shows them (without it, the image alone).
     shot_ui: bool,
+    /// `--cinema`: started in Cinema Mode (no HUD at all, `cinema.rs`).
+    cinema: bool,
     measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`, `torch`,
     /// `crowns`: the F3 panel's "Fine Crowns" changed, the Actors & Vehicles section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`,
@@ -87,6 +90,7 @@ impl CliConfig {
         let after = flag("shot-after").and_then(|s| s.parse().ok()).unwrap_or(6.0);
         let shot = flag("shot").map(|p| (PathBuf::from(p), after));
         let shot_ui = args.iter().any(|a| a == "--shot-ui");
+        let cinema = args.iter().any(|a| a == "--cinema");
         let play = flag("play").unwrap_or_default().split(',').filter_map(|a| a.split_once(':').and_then(|(s, a)| Some((s.parse().ok()?, a.to_string())))).collect();
         let eye = flag("eye").and_then(|e| e.split(',').filter_map(|v| v.parse().ok()).collect::<Vec<f64>>().try_into().ok());
         Self {
@@ -95,6 +99,7 @@ impl CliConfig {
             shaders_dir,
             shot,
             shot_ui,
+            cinema,
             measure: measure::MeasureArgs::parse(&flag),
             play,
             eye,
@@ -178,6 +183,8 @@ struct ActiveApp {
     fly: FlyController,
 
     show_overlay: bool,
+    /// Cinema Mode (`F1`, `--cinema`): no HUD at all, the quality held (`cinema.rs`).
+    cinema: cinema::Cinema,
     last_frame: Instant,
     fps_ema: f64,
     cpu_ms_ema: f64,
@@ -345,6 +352,7 @@ impl ActiveApp {
             default_camera: camera,
             fly: FlyController::new(),
             show_overlay: true,
+            cinema: cinema::Cinema::new(cfg.cinema),
             last_frame: Instant::now(),
             fps_ema: 60.0,
             cpu_ms_ema: 0.0,
@@ -716,6 +724,11 @@ impl ActiveApp {
         }
     }
 
+    /// `F1`: Cinema Mode on or off (no HUD at all; the tools still work, silently).
+    fn toggle_cinema(&mut self) {
+        self.cinema.on = !self.cinema.on;
+    }
+
     fn render(&mut self) {
         let now = Instant::now();
         self.play_next(now);
@@ -806,48 +819,66 @@ impl ActiveApp {
         let cpu_ms = t_cpu.elapsed().as_secs_f64() * 1000.0;
         self.cpu_ms_ema = self.cpu_ms_ema * 0.9 + cpu_ms * 0.1;
 
-        let toast_str = self
-            .toast
-            .as_ref()
-            .and_then(|(m, until)| if Instant::now() < *until { Some(m.as_str()) } else { None });
-        let raw_input = self.egui_state.take_egui_input(&self.window);
+        // (Cinema Mode, `cinema.rs`: no HUD at all, the frame budget paused while it lasts)
+        self.cinema.hold_quality(&mut self.renderer.options.budget);
+        let hidden = self.cinema.hud_hidden();
         let mut actions = ui::UiActions::default();
-        let held_view = self.held_view();
         let mut springs = ui::SpringPanel { rate: self.spring_rate, count: self.world.user_springs().len(), speed: self.water_speed };
         let mut granular = ui_granular::GranularPanel::of(&self.world);
-        let full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
-            actions = ui::draw_overlay(
-                ctx,
-                self.show_overlay,
-                &self.ctx.caps,
-                &self.last_stats,
-                &self.world.stats,
-                &mut self.sim_running,
-                &mut self.time_scale,
-                &mut self.active_tool,
-                // (the weather in play, not the last button: a slider moves it away from every preset)
-                WeatherPreset::in_play(&self.world.scene_weather, self.world.weather_time()),
-                self.fps_ema,
-                self.cpu_ms_ema,
-                &self.camera,
-                self.fly.speed_mps,
-                &self.current_scene,
-                &self.available_scenes,
-                &mut self.renderer.options,
-                toast_str,
-                &mut springs,
-                &mut |ui: &mut egui::Ui| {
-                    ui_actors::section(ui, &mut self.actors_ui);
-                    ui_granular::section(ui, &mut granular);
-                    ui_weather::toggle(ui);
-                },
-            );
-            if self.active_tool == SandboxTool::Slice {
-                ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
-            }
-            ui_weather::draw(ctx, self.show_overlay, &mut self.world, &mut self.renderer, &self.camera);
-            ui_actors::hud(ctx, &self.actors_ui, held_view);
-        });
+        // (egui run with the HUD, and once more as it goes: an empty frame, so that nothing it knew of the panels, the pointer over one
+        // or a field holding the keys, outlives them; then not at all, its input dropped)
+        let mut drawn = None;
+        if self.cinema.egui_runs() {
+            let toast_str = self
+                .toast
+                .as_ref()
+                .and_then(|(m, until)| if Instant::now() < *until { Some(m.as_str()) } else { None });
+            let raw_input = self.egui_state.take_egui_input(&self.window);
+            let held_view = self.held_view();
+            let full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
+                if hidden {
+                    return;
+                }
+                actions = ui::draw_overlay(
+                    ctx,
+                    self.show_overlay,
+                    &self.ctx.caps,
+                    &self.last_stats,
+                    &self.world.stats,
+                    &mut self.sim_running,
+                    &mut self.time_scale,
+                    &mut self.active_tool,
+                    // (the weather in play, not the last button: a slider moves it away from every preset)
+                    WeatherPreset::in_play(&self.world.scene_weather, self.world.weather_time()),
+                    self.fps_ema,
+                    self.cpu_ms_ema,
+                    &self.camera,
+                    self.fly.speed_mps,
+                    &self.current_scene,
+                    &self.available_scenes,
+                    &mut self.renderer.options,
+                    toast_str,
+                    &mut springs,
+                    &mut |ui: &mut egui::Ui| {
+                        ui_actors::section(ui, &mut self.actors_ui);
+                        ui_granular::section(ui, &mut granular);
+                        ui_weather::toggle(ui);
+                        cinema::section(ui, &mut self.cinema);
+                    },
+                );
+                if self.active_tool == SandboxTool::Slice {
+                    ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
+                }
+                ui_weather::draw(ctx, self.show_overlay, &mut self.world, &mut self.renderer, &self.camera);
+                ui_actors::hud(ctx, &self.actors_ui, held_view);
+            });
+            self.egui_state.handle_platform_output(&self.window, full_output.platform_output);
+            let clipped = self.egui_ctx.tessellate(full_output.shapes, self.window.scale_factor() as f32);
+            drawn = Some((clipped, full_output.textures_delta));
+        } else {
+            drop(self.egui_state.take_egui_input(&self.window));
+        }
+        self.cinema.egui_ran();
         granular.apply(&mut self.world);
         self.spring_rate = springs.rate;
         self.apply_actors_panel();
@@ -855,80 +886,48 @@ impl ActiveApp {
             self.water_speed = springs.speed;
             self.world.start_water_thread(self.water_speed);
         }
-        self.egui_state
-            .handle_platform_output(&self.window, full_output.platform_output);
 
-        let clipped = self
-            .egui_ctx
-            .tessellate(full_output.shapes, self.window.scale_factor() as f32);
-        let screen_desc = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [self.surface_config.width, self.surface_config.height],
-            pixels_per_point: self.window.scale_factor() as f32,
-        };
-
-        let mut enc = self
-            .ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("tp-egui"),
-            });
-        for (id, delta) in &full_output.textures_delta.set {
-            self.egui_renderer
-                .update_texture(&self.ctx.device, &self.ctx.queue, *id, delta);
+        // (the panels drawn over the image, and over `--shot-ui`'s shot; no pass when nothing is drawn: Cinema Mode)
+        if let Some((clipped, textures)) = &drawn {
+            let screen_desc = egui_wgpu::ScreenDescriptor {
+                size_in_pixels: [self.surface_config.width, self.surface_config.height],
+                pixels_per_point: self.window.scale_factor() as f32,
+            };
+            let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("tp-egui") });
+            for (id, delta) in &textures.set {
+                self.egui_renderer.update_texture(&self.ctx.device, &self.ctx.queue, *id, delta);
+            }
+            if !clipped.is_empty() {
+                self.egui_renderer.update_buffers(&self.ctx.device, &self.ctx.queue, &mut enc, clipped, &screen_desc);
+                let targets = std::iter::once(&view).chain(shot.as_ref().map(|(target, _)| &target.view));
+                for (i, target) in targets.enumerate() {
+                    let mut rpass = enc
+                        .begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some(if i == 0 { "tp-egui-pass" } else { "tp-egui-shot" }),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: target,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        })
+                        .forget_lifetime();
+                    self.egui_renderer.render(&mut rpass, clipped, &screen_desc);
+                }
+            }
+            self.ctx.queue.submit(Some(enc.finish()));
         }
-        self.egui_renderer.update_buffers(
-            &self.ctx.device,
-            &self.ctx.queue,
-            &mut enc,
-            &clipped,
-            &screen_desc,
-        );
-        {
-            let mut rpass = enc
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("tp-egui-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                })
-                .forget_lifetime();
-            self.egui_renderer.render(&mut rpass, &clipped, &screen_desc);
-        }
-        // (`--shot-ui`: the same panels over the shot)
-        if let Some((target, _)) = &shot {
-            let mut rpass = enc
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("tp-egui-shot"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &target.view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                })
-                .forget_lifetime();
-            self.egui_renderer.render(&mut rpass, &clipped, &screen_desc);
-        }
-        self.ctx.queue.submit(Some(enc.finish()));
         if let Some((target, path)) = shot {
             self.save_shot(&target, &path);
         }
-        for id in &full_output.textures_delta.free {
-            self.egui_renderer.free_texture(id);
+        if let Some((_, textures)) = &drawn {
+            for id in &textures.free {
+                self.egui_renderer.free_texture(id);
+            }
         }
 
         output.present();
@@ -963,6 +962,12 @@ impl ActiveApp {
                 CommandOutcome::Redone(id) => self.set_toast(format!("Redid transaction #{id}")),
                 CommandOutcome::Refused(msg) => self.set_toast(msg),
                 _ => {}
+            }
+        }
+        for ask in std::mem::take(&mut self.cinema.asked) {
+            match ask {
+                cinema::Ask::Toggle => self.toggle_cinema(),
+                cinema::Ask::Fullscreen => cinema::toggle_fullscreen(&self.window),
             }
         }
         if let Some(preset) = actions.weather_preset {
@@ -1004,7 +1009,9 @@ impl ApplicationHandler for AppRunner {
         let Some(app) = self.state.as_mut() else {
             return;
         };
-        let resp = app.egui_state.on_window_event(&app.window, &event);
+        let mut resp = app.egui_state.on_window_event(&app.window, &event);
+        // (Cinema Mode: no panel to take a click or a key)
+        resp.consumed &= !app.cinema.hud_hidden();
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(sz) => app.resize(sz),
@@ -1039,6 +1046,10 @@ impl ApplicationHandler for AppRunner {
                 if let PhysicalKey::Code(code) = key_ev.physical_key {
                     if pressed && code == KeyCode::F3 {
                         app.show_overlay = !app.show_overlay;
+                    } else if pressed && code == KeyCode::F1 {
+                        app.toggle_cinema();
+                    } else if pressed && code == KeyCode::F11 {
+                        cinema::toggle_fullscreen(&app.window);
                     } else if pressed && code == KeyCode::F5 {
                         let id = app.current_scene.clone();
                         app.switch_scene(&id);
@@ -1096,7 +1107,12 @@ impl ApplicationHandler for AppRunner {
                         app.active_tool = SandboxTool::ALL[idx];
                         app.set_toast(format!("Tool: {}", app.active_tool.label()));
                     } else if pressed && code == KeyCode::Escape {
-                        event_loop.exit();
+                        // (out of Cinema Mode first: Escape quits from the HUD only)
+                        if app.cinema.on {
+                            app.toggle_cinema();
+                        } else {
+                            event_loop.exit();
+                        }
                     } else if !resp.consumed || !pressed {
                         app.fly.on_key(code, pressed);
                     }
