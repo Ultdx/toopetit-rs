@@ -149,7 +149,6 @@ struct ActiveApp {
     active_tool: SandboxTool,
     /// The Slice tool's cut, turned about the line of sight (eighths of a turn from upright).
     slice_turn: u32,
-    current_weather: WeatherPreset,
     blast_seed: u32,
     /// The Actor tool's actors so far (their ids).
     actor_seq: u32,
@@ -325,7 +324,6 @@ impl ActiveApp {
             time_scale: 1.0,
             active_tool: SandboxTool::Inspect,
             slice_turn: 0,
-            current_weather: WeatherPreset::Clear,
             blast_seed: 1,
             actor_seq: 0,
             actor_models: Default::default(),
@@ -386,7 +384,6 @@ impl ActiveApp {
                     self.world.terrain.start_pool(0);
                     let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
                     self.sync = tp_game::WorldSync::new(&self.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
-                    self.current_weather = WeatherPreset::Clear;
                     let _ = self.renderer.warm_up(
                         &self.ctx,
                         &self.camera,
@@ -828,7 +825,8 @@ impl ActiveApp {
                 &mut self.sim_running,
                 &mut self.time_scale,
                 &mut self.active_tool,
-                self.current_weather,
+                // (the weather in play, not the last button: a slider moves it away from every preset)
+                WeatherPreset::in_play(&self.world.scene_weather, self.world.weather_time()),
                 self.fps_ema,
                 self.cpu_ms_ema,
                 &self.camera,
@@ -968,7 +966,6 @@ impl ActiveApp {
             }
         }
         if let Some(preset) = actions.weather_preset {
-            self.current_weather = preset;
             // (`weather/v1`, as the oracle's panel: the preset's fields over 4 s, the events before forgotten)
             match self.world.apply_command(Command::Weather(preset.command_at([self.camera.eye[0], self.camera.eye[2]], true))) {
                 CommandOutcome::Refused(msg) => self.set_toast(msg),
