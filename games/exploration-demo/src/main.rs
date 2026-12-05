@@ -153,11 +153,11 @@ impl Game for Demo {
         let (yaw, pitch) = (cx.controls.yaw, cx.controls.pitch);
         if let Some(p) = &self.pilot {
             let v = p.view(cx.world)?;
-            return Some(self.rig.chase(cx.world, v.target, v.distance, yaw, pitch, dt));
+            return Some(self.rig.chase(cx.world, p.vehicle.object, v.target, v.distance, yaw, pitch, dt));
         }
         if let Some(ch) = &self.player {
             let feet = ch.feet(cx.alpha).or_else(|| character_state(cx.world, PLAYER).map(|s| s.feet))?;
-            return Some(self.rig.view(cx.world, feet, yaw, pitch, dt));
+            return Some(self.rig.view(cx.world, PLAYER, feet, yaw, pitch, dt));
         }
         // (no character: a free camera, flown by the motion keys)
         let c = cx.controls;

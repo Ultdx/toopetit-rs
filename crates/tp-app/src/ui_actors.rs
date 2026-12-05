@@ -271,7 +271,7 @@ impl ActiveApp {
             Control::Free => return,
             Control::Character(ctl) => {
                 let Some(feet) = ctl.feet(alpha).or_else(|| character_state(&self.world, &ctl.actor).map(|s| s.feet)) else { return };
-                self.actors_ui.rig.view(&self.world, feet, yaw, pitch, dt)
+                self.actors_ui.rig.view(&self.world, &ctl.actor, feet, yaw, pitch, dt)
             }
             Control::Vehicle { pilot, .. } => {
                 let Some(v) = pilot.view(&self.world) else { return };
@@ -281,7 +281,7 @@ impl ActiveApp {
                     let d = (v.heading - yaw + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
                     yaw + d * (dt * 2.0).min(1.0)
                 };
-                self.actors_ui.rig.chase(&self.world, v.target, v.distance, yaw, pitch, dt)
+                self.actors_ui.rig.chase(&self.world, pilot.vehicle.object, v.target, v.distance, yaw, pitch, dt)
             }
         };
         (self.camera.eye, self.camera.yaw, self.camera.pitch) = (view.eye.to_array(), view.yaw, view.pitch);

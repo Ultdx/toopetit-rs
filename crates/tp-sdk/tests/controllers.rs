@@ -8,6 +8,7 @@ use glam::DVec3;
 use tp_scene::FsAssetSource;
 use tp_scene::models::read_scene_model;
 use tp_scene::vehicles::{read_scene_vehicle, scene_vehicles};
+use tp_sdk::game::camera::CameraRig;
 use tp_sdk::game::character::{CharacterController, character_state};
 use tp_sdk::game::characters::{characters, spawn_character};
 use tp_sdk::game::input::Controls;
@@ -84,6 +85,15 @@ fn a_character_runs_where_the_view_looks_jumps_and_stops() {
     // (the camera's feet between two steps)
     let (a, b) = (ctl.feet(0.0).unwrap(), ctl.feet(1.0).unwrap());
     assert!((b - after).length() < 1e-9 && (a - b).length() < 0.2);
+    // (the third person: its full 2.8 m behind the head on open ground, whichever way the view turns: the character's own parts never
+    // pull it in)
+    let mut rig = CameraRig::default();
+    for k in 0..8 {
+        let yaw = k as f64 * std::f64::consts::FRAC_PI_4;
+        let v = rig.view(&w, "hero", after, yaw, -0.2, 1.0);
+        let head = after + DVec3::Y * rig.height + DVec3::new(yaw.cos(), 0.0, yaw.sin()) * rig.shoulder;
+        assert!((v.eye.distance(head) - rig.distance).abs() < 1e-6, "turned {yaw}: {} m back", v.eye.distance(head));
+    }
 }
 
 #[test]
@@ -121,6 +131,10 @@ fn a_vehicle_of_another_scene_is_spawned_driven_and_left() {
     assert!(drove.x > 2.0 && drove.z.abs() < 1.5, "three seconds of throttle along +x: {drove}");
     let view = pilot.view(&w).unwrap();
     assert!(view.speed > 1.0, "{view:?}");
+    // (the chase view its full distance back: the ray goes through the car and its wheels)
+    let mut rig = CameraRig::default();
+    let chase = rig.chase(&w, pilot.vehicle.object, view.target, view.distance, view.heading, -0.3, 1.0);
+    assert!((chase.eye.distance(view.target + DVec3::Y * 0.6) - view.distance).abs() < 1e-6, "{chase:?} for {view:?}");
     let out = pilot.leave(&mut w).expect("a place beside the car");
     let back = character_state(&w, "driver").expect("the driver back out");
     assert!((back.feet - out).length() < 0.5, "{} at {out}", back.feet);
