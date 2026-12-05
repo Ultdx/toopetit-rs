@@ -39,7 +39,7 @@ const REGIONS_MOST: usize = 32_768;
 
 /// A cache of regions over its size kept to half of it, the nearest to region (cx, cz): before (Session 39), cleared whole, every region
 /// the batches still read was placed again.
-fn trim_regions<K: Copy + Eq + std::hash::Hash>(map: &mut FxHashMap<K, CachedRegion>, at: impl Fn(&K) -> (i32, i32), cx: i32, cz: i32) {
+fn trim_regions<K: Copy + Eq + std::hash::Hash>(map: &mut FxHashMap<K, Box<CachedRegion>>, at: impl Fn(&K) -> (i32, i32), cx: i32, cz: i32) {
     let mut far: Vec<(i64, K)> = map
         .keys()
         .map(|k| {
@@ -53,7 +53,7 @@ fn trim_regions<K: Copy + Eq + std::hash::Hash>(map: &mut FxHashMap<K, CachedReg
         return;
     }
     far.select_nth_unstable_by_key(keep, |e| e.0);
-    let gone: Vec<CachedRegion> = far[keep..].iter().filter_map(|(_, k)| map.remove(k)).collect();
+    let gone: Vec<Box<CachedRegion>> = far[keep..].iter().filter_map(|(_, k)| map.remove(k)).collect();
     // (dropped on the background threads: 16 000 regions and their instances' names freed in the frame took 25 to 60 ms of it)
     #[cfg(not(target_arch = "wasm32"))]
     crate::background::background().spawn(move || drop(gone));
@@ -641,7 +641,8 @@ struct CachedRegion {
 }
 
 impl CachedRegion {
-    fn from_items(items: Vec<RegionInstance>) -> Self {
+    /// Boxed (Session 39): held inline (its grid, 1 KB) in the caches, a cache that grew moved all of them, up to 35 MB in a frame.
+    fn from_items(items: Vec<RegionInstance>) -> Box<Self> {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         for s in &items {
@@ -652,7 +653,7 @@ impl CachedRegion {
         }
         let mut grid_off = [0u32; REGION_GRID_CELLS + 1];
         if items.is_empty() {
-            return Self {
+            return Box::new(Self {
                 lo,
                 hi,
                 inv_x: 0.0,
@@ -660,7 +661,7 @@ impl CachedRegion {
                 items,
                 grid_off,
                 grid_idx: Vec::new(),
-            };
+            });
         }
         let side_f = REGION_GRID_SIDE as f64;
         let max_cell = (REGION_GRID_SIDE - 1) as f64;
@@ -708,7 +709,7 @@ impl CachedRegion {
             }
         }
 
-        Self {
+        Box::new(Self {
             lo,
             hi,
             inv_x,
@@ -716,7 +717,7 @@ impl CachedRegion {
             items,
             grid_off,
             grid_idx,
-        }
+        })
     }
 
     #[inline]
@@ -793,8 +794,8 @@ impl RegionAsks {
 #[derive(Default)]
 pub struct PlacedRegions {
     // (their search grids made where they were placed, Session 39: made in the frame that took a large batch, 47 ms)
-    full: Vec<((i32, i32), CachedRegion)>,
-    lod: Vec<((i32, i32, i32), CachedRegion)>,
+    full: Vec<((i32, i32), Box<CachedRegion>)>,
+    lod: Vec<((i32, i32, i32), Box<CachedRegion>)>,
 }
 
 impl PlacedRegions {
@@ -861,8 +862,8 @@ pub struct TerrainChunkJob {
     params: Option<Arc<TerrainParams>>,
     variants: FxHashMap<(usize, i32), VariantCacheEntry>,
     anchors: FxHashMap<(usize, i32), Option<Vec<f32>>>,
-    regions: FxHashMap<(i32, i32), CachedRegion>,
-    lod_regions: FxHashMap<(i32, i32, i32), CachedRegion>,
+    regions: FxHashMap<(i32, i32), Box<CachedRegion>>,
+    lod_regions: FxHashMap<(i32, i32, i32), Box<CachedRegion>>,
     rule_max_dims_cache: Option<Vec<i32>>,
     parents: FxHashMap<(usize, i32, i32), Vec<ScatterInstance>>,
     clearings: Option<ClearingCache>,
