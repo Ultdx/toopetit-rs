@@ -11,16 +11,19 @@ use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
 
-/// Floats per water/lava column instance (`shallow.ts:WATER_FLOATS`).
-pub const WATER_FLOATS: usize = 12;
+/// Floats per water/lava column instance (`shallow.ts:WATER_FLOATS`'s 12, then the water's velocity at the four corners, half floats): the
+/// physics' own.
+pub const WATER_FLOATS: usize = tp_physics::WATER_FLOATS;
+/// Floats per standing river segment (`tp_world::StandingRivers::segments`).
+pub const RIVER_FLOATS: usize = 12;
 /// Floats of one tile's instances.
 pub const TILE_FLOATS: usize = 256 * WATER_FLOATS;
 /// The sea's rings of `64 × 64` quads around the eye (`renderer.ts:SEA_RINGS`): 819 m; from there to the horizon, the four sides of
 /// `sea.wgsl:seaFar` (the port's), when the fog ends further.
 const SEA_RINGS: u32 = 8;
 const SEA_FAR_M: f32 = 800.0;
-/// `struct View` of the water shaders: a matrix, `now`, `mask`, `shore`, 3 + 6 `vec4f`; the sea's: `farSea`, `swell`.
-const VIEW_FLOATS: usize = 72;
+/// `struct View` of the water shaders: a matrix, `now`, `mask`, `shore`, 3 + 6 `vec4f`; the sea's: `farSea`, `swell`; the columns': `current`.
+const VIEW_FLOATS: usize = 76;
 /// `struct Wakes`: count, 64 rings, 24 hull rows, 3 600 foot words (`renderer.ts:4806`).
 const WAKES_BYTES: u64 = 16 + 16 * 64 + 16 * 24 + 16 * 3600;
 /// The rings drawn at once (`WAKES`), the hulls cut out of the water (`HULLS`), a hull's footprint's cells a side (`HULL_SIDE`).
@@ -135,6 +138,8 @@ pub struct WaterPassGpu {
     /// The lakes as basins and the caves' water (`WaterSurface.basins`), drawn after the sea.
     pub basins: crate::basins::BasinPage,
     water_pipe: wgpu::RenderPipeline,
+    /// The same with its current drawn (`vs_flow`: the corners' velocities read): the other's vertices read none of it.
+    flow_pipe: wgpu::RenderPipeline,
     lava_pipe: wgpu::RenderPipeline,
     sea_pipe: wgpu::RenderPipeline,
     under_pipe: wgpu::RenderPipeline,
@@ -168,6 +173,9 @@ pub struct WaterPassGpu {
     pub varied_swell: bool,
     /// The water's Manning coefficient (the world's, `ShallowConfig::manning`): how fast the rivers drawn run (`water.wgsl`).
     pub manning: f32,
+    /// The water's current drawn (the port's, `water.wgsl`): streaks along the columns' own velocities, longer and brighter where it runs
+    /// fast, its ripples carried by it; still water calm. Off: the columns' ripples carried down their slope at Manning's speed, as before.
+    pub flow: bool,
 }
 
 impl WaterPassGpu {
@@ -229,6 +237,18 @@ impl WaterPassGpu {
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 2 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float16x4, offset: 48, shader_location: 3 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float16x4, offset: 56, shader_location: 4 },
+            ],
+        }];
+        // (a standing river's segment: 12 floats)
+        let rivers = [wgpu::VertexBufferLayout {
+            array_stride: (RIVER_FLOATS * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &[
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 2 },
             ],
         }];
         // (written opaque: it reads the image behind it; the image's alpha, the distance the TAA reads, kept)
@@ -242,7 +262,8 @@ impl WaterPassGpu {
         let le = wgpu::CompareFunction::LessEqual;
         let always = wgpu::CompareFunction::Always;
         let water_pipe = build(device, shaders, "water", ["vs", "fs"], &layout, &instances, depth(false, le))?;
-        let river_pipe = build(device, shaders, "water", ["vs_river", "fs_river"], &layout, &instances, depth(false, always))?;
+        let flow_pipe = build(device, shaders, "water", ["vs_flow", "fs"], &layout, &instances, depth(false, le))?;
+        let river_pipe = build(device, shaders, "water", ["vs_river", "fs_river"], &layout, &rivers, depth(false, always))?;
         let lava_pipe = build(device, shaders, "lava", ["vs", "fs"], &layout, &instances, depth(true, le))?;
         let sea_pipe = build(device, shaders, "sea", ["vs", "fs"], &sea_layout, &[], depth(false, le))?;
         let under_pipe = build(device, shaders, "under", ["vs", "fs"], &layout, &[], depth(false, always))?;
@@ -289,6 +310,7 @@ impl WaterPassGpu {
             basin_pipe,
             basins: Default::default(),
             water_pipe,
+            flow_pipe,
             lava_pipe,
             sea_pipe,
             under_pipe,
@@ -312,6 +334,7 @@ impl WaterPassGpu {
             far: true,
             varied_swell: false,
             manning: 0.035,
+            flow: false,
         })
     }
 
@@ -517,11 +540,11 @@ impl WaterPassGpu {
 
     /// The standing rivers (none: an empty list): a segment each, in world metres: x, z, its water's level and half its width, the other
     /// end's x, z, level and 0, then the directions of the segments before and after it (`tp_world::StandingRivers::segments`).
-    pub fn set_rivers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, segments: &[[f32; WATER_FLOATS]]) {
+    pub fn set_rivers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, segments: &[[f32; RIVER_FLOATS]]) {
         self.rivers = (!segments.is_empty()).then(|| {
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("tp-rivers"),
-                size: (segments.len() * WATER_FLOATS * 4) as u64,
+                size: (segments.len() * RIVER_FLOATS * 4) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -629,6 +652,7 @@ impl WaterPassGpu {
         }
         data[68] = if self.varied_swell { 1.0 } else { 0.0 };
         data[69] = self.manning.max(0.01);
+        data[72] = if self.flow { 1.0 } else { 0.0 };
         queue.write_buffer(&self.view_buf, 0, bytemuck::cast_slice(&data));
         // (the basins' tiles written when new or changed, their levels every frame)
         self.basins.upload(device, queue);
@@ -736,7 +760,7 @@ impl WaterPassGpu {
             wp.draw(0..6, 0..self.basins.slots);
         }
         if let (Some(buf), true) = (self.water.buf.as_ref(), self.water.count > 0) {
-            wp.set_pipeline(&self.water_pipe);
+            wp.set_pipeline(if self.flow { &self.flow_pipe } else { &self.water_pipe });
             wp.set_bind_group(0, &group, &[]);
             wp.set_vertex_buffer(0, buf.slice(..));
             wp.draw(0..30, 0..self.water.count * 256);
