@@ -12,6 +12,7 @@ tp-physics = { path = "../tp-physics" }
 tp-world = { path = "../tp-world" }
 tp-render = { path = "../tp-render" }
 tp-game = { path = "../tp-game" }
+tp-sdk = { path = "../tp-sdk" }
 egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true

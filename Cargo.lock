@@ -2946,6 +2946,7 @@ dependencies = [
  "tp-physics",
  "tp-render",
  "tp-scene",
+ "tp-sdk",
  "tp-voxel",
  "tp-world",
  "wgpu",
@@ -3069,8 +3070,10 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tp-math",
+ "tp-physics",
  "tp-scene",
  "tp-voxel",
+ "tp-world",
 ]
 
 [[package]]

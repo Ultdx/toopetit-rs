@@ -75,6 +75,8 @@ pub struct ObjectTreeEntry {
     pub position: [f64; 3],
     pub rotation: [f64; 4], // xyzw
     pub smooth_mode: i32,   // 1 all, 0 per-material, -1 none
+    /// The light of its glowing cells, found when it was built: its position in the object's own metres, from its corner
+    /// ([`SceneObjectsGpu::lights_now`] puts it where the object is).
     pub light: Option<ScenePointLight>,
     pub r_level: u8,
     levels: Vec<ObjectLevel>, // index 0 = level 1 .. index R-1 = level R
@@ -189,6 +191,14 @@ impl ObjectTreeEntry {
         store.open[root] = 0;
         self.root = root;
         self.assign_node(store, root, self.r_level, BrickKey::new(0, 0, 0), palette);
+    }
+
+    /// The light of its glowing cells where it is now (none when nothing in it glows).
+    pub fn light_now(&self) -> Option<ScenePointLight> {
+        let l = self.light.as_ref()?;
+        let [x, y, z, w] = self.rotation;
+        let at = DVec3::from_array(self.position) + DQuat::from_xyzw(x, y, z, w) * DVec3::from_array(l.position);
+        Some(ScenePointLight { position: at.to_array(), ..l.clone() })
     }
 
     pub fn from_volume(
@@ -348,7 +358,7 @@ impl ObjectTreeEntry {
 
         // Light from emissive material cells.
         let rot = [q.x, q.y, q.z, q.w];
-        let light = detect_emissive_light(&vol, pos, q, palette);
+        let light = detect_emissive_light(&vol, palette);
 
         Some(Self {
             id,
@@ -1308,12 +1318,8 @@ fn brick_edits(old: &SparseVolume, new: &SparseVolume) -> Vec<(BrickKey, Option<
     edits
 }
 
-fn detect_emissive_light(
-    vol: &SparseVolume,
-    pos: [f64; 3],
-    rot: DQuat,
-    palette: &Palette,
-) -> Option<ScenePointLight> {
+/// The light of a volume's glowing cells (their mean place, in the object's own metres from its corner, and mean colour), if any.
+fn detect_emissive_light(vol: &SparseVolume, palette: &Palette) -> Option<ScenePointLight> {
     let mut sum_pos = DVec3::ZERO;
     let mut sum_col = [0.0f64; 3];
     let mut count = 0u64;
@@ -1363,10 +1369,9 @@ fn detect_emissive_light(
         return None;
     }
     let local_m = (sum_pos / count as f64) * 0.01;
-    let wp = DVec3::from_array(pos) + rot * local_m;
     let radius = (2.0 + 2.0 * ((count as f64) / 1000.0).cbrt()).min(16.0) as f32;
     Some(ScenePointLight {
-        position: wp.to_array(),
+        position: local_m.to_array(),
         color: [
             (sum_col[0] / count as f64) as f32,
             (sum_col[1] / count as f64) as f32,
@@ -1823,12 +1828,9 @@ impl SceneObjectsGpu {
         }
     }
 
-    /// Collect point lights from all scene objects.
-    pub fn collect_lights(&self) -> Vec<ScenePointLight> {
-        self.entries
-            .iter()
-            .filter_map(|e| e.light.clone())
-            .collect()
+    /// The objects' lights where the objects are now (each with its object's id): a light of glowing cells moves with them.
+    pub fn lights_now(&self) -> impl Iterator<Item = (&str, ScenePointLight)> + '_ {
+        self.entries.iter().filter_map(|e| Some((e.id.as_str(), e.light_now()?)))
     }
 
     /// Update LOD selections, entry slots, object metadata texels 0..9, and flat BVH for `eye`.
@@ -2272,6 +2274,37 @@ mod brick_edit_tests {
     /// An object edited by the bricks that changed (`update_volume`: `brick_edits`, `edit_bricks`) holds the pyramid of the same
     /// object built whole from its final volume (`from_volume`), level for level: cells taken, cells added in a new brick, a
     /// uniform brick emptied, a uniform brick filled.
+    /// The light of an object's glowing cells goes with the object: found where they are when it is built, then wherever its pose puts it.
+    #[test]
+    fn a_glowing_objects_light_moves_with_it() {
+        // (a lamp's matter: the built-in light's glow, with a light's intensity as a scene's palette gives it)
+        let mut palette = Palette::new();
+        let draft = tp_voxel::MaterialDraft { id: "lamp".into(), base: Some("light".into()), intensity: Some(1.0), ..Default::default() };
+        let light = palette.define_material(draft).unwrap();
+        let wood = palette.material_index("wood").unwrap();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        // (a torch: a stick of wood, 4 x 5 x 4 cells of light on it, 22 to 27 cm up)
+        let mut v = SparseVolume::new(IVec3::new(4, 27, 4));
+        for y in 0..22 {
+            v.set(1, y, 1, wood);
+        }
+        for (x, y, z) in (0..4).flat_map(|x| (22..27).flat_map(move |y| (0..4).map(move |z| (x, y, z)))) {
+            v.set(x, y, z, light);
+        }
+        let mut e = ObjectTreeEntry::from_volume("torch".into(), v, [10.0, 2.0, -3.0], DQuat::IDENTITY, None, &mut store, &palette).unwrap();
+        let l = e.light_now().expect("a glowing object's light");
+        let at = DVec3::from_array(l.position);
+        assert!((at.x - 10.02).abs() < 0.011 && (at.z + 2.98).abs() < 0.011 && at.y > 2.22 && at.y < 2.27, "{at}");
+        // (moved and laid on its side: its flame 24 cm along its fall from where its foot is)
+        let q = DQuat::from_rotation_z(-std::f64::consts::FRAC_PI_2);
+        e.position = [20.0, 0.0, 5.0];
+        e.rotation = [q.x, q.y, q.z, q.w];
+        let moved = DVec3::from_array(e.light_now().unwrap().position);
+        let want = DVec3::new(20.0, 0.0, 5.0) + q * (at - DVec3::new(10.0, 2.0, -3.0));
+        assert!((moved - want).length() < 1e-9, "{moved} for {want}");
+        assert!(moved.x > 20.2 && moved.y.abs() < 0.03, "{moved}");
+    }
+
     #[test]
     fn an_object_edited_by_its_bricks_is_the_object_built_from_its_volume() {
         let palette = Palette::new();
