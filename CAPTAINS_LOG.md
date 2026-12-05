@@ -3105,6 +3105,11 @@ come to rest. Test `a_table_stays_up_once_all_on_it_rests` (fails without it).
 was solid and not drawn. Each piece has its own now (`piece_name`). And they were bodies without a limit: past the scene's `fragmentBudget`
 (16), one at rest is frozen for the new one, else it falls as rubble (`fragment_room`; the oracle recycles a fragment or drops the piece).
 Brick by brick pieces and the terrain's islands are always bodies, as there. Test `pieces_past_the_worlds_budget_are_rubble`.
+**A slice never freezes the game (05/12):** a tree of 2.4 million cells took 790 ms, `test-castle`'s keep 5.8 s. The boxes of its pieces were made
+three times, from the whole of its bounding box; they are now made once, block by block on all threads as a felled tree's, and the cut reads
+its bricks on all threads. Dev profile, a busy PC: every object up to 3 million cells in 5 to 67 ms, most under 35. Larger ones are refused
+(`SLICE_MOST`), and what rests on nothing (the walls and the floor of `lab`, met behind what one aims at; they came down). Undone in 4 ms at most.
+Each hit on a piece made its body again the slow way: 85 to 521 ms on a sliced tree, 7 to 39 ms now.
 **Left:** a piece's boxes are 32 at most, coarser than its cut face on a slanted plane; small parts of a cut still become rubble laid as 1 cm
 cells.
 

@@ -106,6 +106,26 @@ pub fn volume_parts(v: &SparseVolume, key: BrickKey, memo: &mut PartsMemo) -> Op
     p
 }
 
+/// `f` of each of `items` on every thread (one on the web), in their order.
+pub(crate) fn on_threads<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        items.par_iter().with_min_len(8).map(f).collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    items.iter().map(f).collect()
+}
+
+/// The parts of every brick of `v`, read on every thread.
+pub(crate) fn read_parts(v: &SparseVolume) -> PartsMemo {
+    let bricks: Vec<_> = v.bricks.iter().collect();
+    let parts = on_threads(&bricks, |(_, b)| Arc::new(brick_parts(&b.cells)));
+    let mut memo: PartsMemo = bricks.iter().zip(parts).map(|((k, _), p)| (k.0, Some(p))).collect();
+    memo.extend(v.uniform.iter().filter(|e| *e.1 != 0).map(|e| (e.0.0, Some(full_parts()))));
+    memo
+}
+
 /// A node: a brick's key times 65 536 plus a part's label.
 #[inline]
 pub fn node_of(key: BrickKey, label: u16) -> u64 {

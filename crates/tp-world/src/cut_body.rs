@@ -24,10 +24,10 @@ use crate::supports::{Footing, RestsOn, SupportRegion};
 use crate::transactions::{BrickDelta, BrickState, TargetVolume, TransactionEntry};
 use crate::world::VoxelWorld;
 
-/// A static object that rests on nothing is sliced up to this many cells: larger, it is a building or the ground itself.
-const FIXED_MOST: u64 = 2_000_000;
+/// Nothing larger is sliced (cells): the cut and the bodies it makes would be felt, and it is a building or the ground.
+const SLICE_MOST: u64 = 3_000_000;
 /// The boxes of a sliced piece at most: closer to its matter than a body's twelve, its cut face lies along another's.
-const SLICE_BOXES: usize = 32;
+pub(crate) const SLICE_BOXES: usize = 32;
 
 /// What a slice made.
 #[derive(Debug, Clone, Default)]
@@ -206,7 +206,12 @@ impl VoxelWorld {
             }
             made.push((id, p.lo));
         }
-        self.rebuild_body_in(oid, if debris { 12 } else { SLICE_BOXES });
+        // (a static one's made now)
+        if self.objects[oid].body.is_none() {
+            self.attach_body_of(oid, DVec3::ZERO, DVec3::ZERO, false, SLICE_BOXES);
+        } else {
+            self.rebuild_body_in(oid, if debris { 12 } else { SLICE_BOXES });
+        }
         // (they leave one another before they collide)
         if !made.is_empty() {
             for id in made.iter().map(|m| m.0).chain([oid]) {
@@ -340,9 +345,13 @@ impl VoxelWorld {
         }
         match o.mode {
             Mode::Rigid => {}
-            Mode::Static if o.rests_on.is_some() || o.volume.solid_count <= FIXED_MOST => {}
-            Mode::Static => return Err("it is fixed"),
+            // (a room's walls and floor, met behind what one aims at)
+            Mode::Static if o.rests_on.is_none() => return Err("it is fixed"),
+            Mode::Static => {}
             _ => return Err("this object cannot be sliced"),
+        }
+        if o.volume.solid_count > SLICE_MOST {
+            return Err("it is too large");
         }
         // (in its cells)
         let back = o.rotation.conjugate();
@@ -381,7 +390,6 @@ impl VoxelWorld {
         }
         if was_static {
             (o.rests_on, o.footprint) = (None, None);
-            self.attach_body_of(oid, DVec3::ZERO, DVec3::ZERO, false, SLICE_BOXES);
         }
         let pieces = cut.pieces.into_iter().map(|p| Piece { lo: p.piece.lo, push: if p.front { away } else { -away }, volume: piece_volume(p.piece) }).collect();
         let mut report = SliceReport { pieces: vec![oid] };
