@@ -33,6 +33,9 @@ const EDIT_ROWS: usize = 256;
 const DEFER_MS: u128 = 100;
 /// The bytes of near variants sent to the generator in a frame at most: a forest's at once froze the frame that entered it.
 const PAGE_MOST: usize = 4 * 1024 * 1024;
+/// The coarsest level whose nodes stamp the scattered objects (cells of 1.28 m): past it the scatter's regions to place would be millions
+/// for a view of 14 km, and the trees are drawn as their canopy instead (`RenderOptions::far_canopy`).
+pub const STAMPED_MOST: u8 = 7;
 /// How many times coarser the nodes out of the view are drawn at most, the atlas short of rows (`RenderTreeLod::unseen`), and how far
 /// the eye's surroundings stay as they are (voxels): what a turn of the head shows at once.
 const UNSEEN_COARSER: f64 = 4.0;
@@ -183,6 +186,9 @@ fn compute_volume_brick_normals(vol: &SparseVolume) -> FxHashMap<u32, [u8; NORMA
 pub struct TerrainRuntime {
     /// The last batch's scatter instances by part (ms): regions placed, instances found, variants built, near pages loaded.
     pub inst_parts: [f64; 4],
+    /// The nodes a batch left for later since the last trace: their scatter regions not placed yet, their variants still built, their
+    /// near parts not paged in.
+    pub(crate) waits: [u64; 3],
     /// The `replace` placements' ranges of each level's 64 × 64 cells (`ChunkJob.treeCarves`' cache): 4,096 at most.
     carve_cache: FxHashMap<(u8, i32, i32), Option<tp_scene::scatter::CarveRanges>>,
     pub spec: TerrainSpec,
@@ -264,7 +270,7 @@ impl TerrainRuntime {
         // (the objects placed with `replace`: the terrain under their hulls cleared, its nodes there unknown and carved on the GPU)
         job.carves = carves;
         let _ = job.warm_probe();
-        let (far_bands, max_scatter_tall, max_scatter_sink) = job.scatter_far_bands(7);
+        let (far_bands, max_scatter_tall, max_scatter_sink) = job.scatter_far_bands(STAMPED_MOST);
         gpu_gen.set_far_bands(&far_bands);
         let mut far_bands_tall = [0.0f64; 12];
         for (k, band) in far_bands.iter().enumerate() {
@@ -277,6 +283,7 @@ impl TerrainRuntime {
             #[cfg(not(target_arch = "wasm32"))]
             region_thread: crate::region_thread::RegionThread::start(&job),
             inst_parts: [0.0; 4],
+            waits: [0; 3],
             carve_cache: FxHashMap::default(),
             spec,
             origin,
@@ -686,6 +693,19 @@ impl TerrainRuntime {
         Some(out)
     }
 
+    /// Whether the regions' thread gave some back, taken into the job (false without the thread).
+    pub(crate) fn regions_arrived(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(t) = self.region_thread.as_mut() {
+            if !t.take(&mut self.job) {
+                self.region_thread = None;
+                return false;
+            }
+            return t.arrived();
+        }
+        false
+    }
+
     /// The regions those queries read asked of their thread, what it placed taken: true when some are still missing. (False without the
     /// thread: placed by the caller.)
     pub(crate) fn ask_regions(&mut self, queries: &[([f64; 3], [f64; 3], i32)]) -> bool {
@@ -721,7 +741,7 @@ impl TerrainRuntime {
         let mut region_queries: Vec<([f64; 3], [f64; 3], i32)> = Vec::new();
 
         for (idx, &(k, bx, by, bz)) in nodes.iter().enumerate() {
-            if k > 7 {
+            if k > STAMPED_MOST {
                 continue;
             }
             let size = (16i64 << k) as f64;
@@ -813,6 +833,7 @@ impl TerrainRuntime {
 
         // Pass 3: exact occupied-brick filtering (k <= 3) + stable slot registration + batch pinning.
         let mut out: Vec<Option<Vec<GpuNodeInstance>>> = vec![Some(Vec::new()); nodes.len()];
+        self.waits[0] += late_nodes.len() as u64;
         for idx in late_nodes {
             out[idx] = None;
         }
@@ -821,6 +842,7 @@ impl TerrainRuntime {
             if building {
                 let keys: Vec<(usize, i32, bool)> = hits.iter().map(|i| (i.rule_index, i.seed, k <= 3)).collect();
                 if !self.job.warm_variants_detached(&keys) {
+                    self.waits[1] += 1;
                     out[idx] = None;
                     continue;
                 }
@@ -856,6 +878,7 @@ impl TerrainRuntime {
         if !late.is_empty() {
             for (o, node) in out.iter_mut().zip(nodes) {
                 if node.0 <= 3 && o.as_ref().is_some_and(|l| l.iter().any(|i| late.contains(&i.slot))) {
+                    self.waits[2] += 1;
                     *o = None;
                 }
             }
@@ -943,6 +966,13 @@ pub struct RenderTreeLod {
     /// The walk's time a frame (ms, the oracle's `step(ms = 3)`): walked whole every frame, a forest's tree of a million nodes took
     /// 30 ms of every frame on its own.
     pub walk_ms: f64,
+    /// Past the near bubble, the nodes no ray asked for refined anyway while this many times coarser than the view wants, whichever way
+    /// the eye looks: a turn then shows them, and their forests, at once, the rays asking for the last levels (the port's own, Session 39;
+    /// 0: the oracle's, only what the rays ask).
+    pub coarse_ahead: f64,
+    /// The children of a node the rays asked for, still too coarse where they stand, asked for in their turn as they arrive, as the rays
+    /// would a readback later (the port's own, Session 39): a turn refines a level every batch, not every readback.
+    pub follow_asks: bool,
     /// The last frame's step by part (`StepParts`).
     pub step_parts: StepParts,
     /// The scatter's variants and normals built on threads of their own (false: in the frame that needs them, as before; a bench's
@@ -1007,6 +1037,13 @@ pub struct LodTrace {
     pub parents_sent: u64,
     pub busy_frames: u64,
     pub root_batches: u64,
+    /// The parents asked again later, their children's objects not ready; those children by cause: regions, variants, near parts.
+    pub deferred: u64,
+    pub waits: [u64; 3],
+    /// The children asked for as they arrived (`follow_asks`).
+    pub followed: u64,
+    /// The scatter's regions held (whole, of the coarse levels) and the times their caches were cleared, in all.
+    pub regions: (usize, usize, u64),
 }
 
 /// The last frame's step of the terrain's tree, by part (ms): the batch harvested, the roots, the walk, the next batch's instances
@@ -1081,6 +1118,8 @@ impl RenderTreeLod {
             want_queue: Vec::new(),
             want_next: 0,
             walk_ms: 3.0,
+            coarse_ahead: 0.0,
+            follow_asks: false,
             step_parts: StepParts::default(),
             detach_scatter: true,
             rows_room: usize::MAX,
@@ -1113,6 +1152,11 @@ impl RenderTreeLod {
 
     /// The refinement's counters since the last call, and zero them.
     pub fn take_trace(&mut self) -> LodTrace {
+        if let Some(rt) = self.terrain.as_mut() {
+            self.trace.waits = std::mem::take(&mut rt.waits);
+            let (whole, coarse) = rt.job.regions_held();
+            self.trace.regions = (whole, coarse, rt.job.region_clears);
+        }
         std::mem::take(&mut self.trace)
     }
 
@@ -1677,6 +1721,37 @@ impl RenderTreeLod {
                         arrivals.push((cid, ck, [cbx, cby, cbz]));
                     }
                     integrated += 8;
+                    // (asked by the rays: its children still too coarse asked for as well, at its own asking's time)
+                    if self.follow_asks && ck > 0 {
+                        if let Some(&t_ask) = rt.ray_asked.get(&pid) {
+                            let (eye, detail, reach) = self.sight;
+                            let cell = (1u64 << ck) as f64;
+                            let size = 16.0 * cell;
+                            for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                                let cid = first + o;
+                                // (a uniform, sure or buried one never: what the rays see of it asks)
+                                if self.store.open[cid] != 1 || self.store.kind[cid] != 0 {
+                                    continue;
+                                }
+                                let b = [2 * bx + ox, 2 * by + oy, 2 * bz + oz];
+                                let d = (0..3)
+                                    .map(|a| (b[a] as f64 * size - eye[a]).max(eye[a] - (b[a] + 1) as f64 * size).max(0.0).powi(2))
+                                    .sum::<f64>()
+                                    .sqrt()
+                                    .max(1e-3);
+                                if cell / (d - reach).max(1e-3) > detail {
+                                    rt.ray_asked.insert(cid, t_ask);
+                                    let key = want_key(cell / d, d, detail, false, false);
+                                    self.asked_queue.push((key, cid, self.store.stamp[cid], ck, b[0], b[1], b[2]));
+                                    self.trace.followed += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                // (the queue the best last, as `record_asked` leaves it)
+                if self.follow_asks {
+                    self.asked_queue.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
                 }
             }
             PendingTerrainGen::SnowRefresh { parents, inst_empty } => {
@@ -2055,8 +2130,12 @@ impl RenderTreeLod {
                     continue;
                 }
             } else if (seen_only || is_far) && !asked_recently {
-                self.trace.skipped_unasked += 1;
-                continue;
+                // (far, unasked: refined while `coarse_ahead` times coarser than wanted, a uniform or buried node never)
+                let ahead = self.coarse_ahead;
+                if seen_only || !(ahead > 1.0 && r2 > split2 * ahead * ahead) {
+                    self.trace.skipped_unasked += 1;
+                    continue;
+                }
             }
             self.trace.wants += 1;
             if asked_recently {
@@ -2107,6 +2186,11 @@ impl RenderTreeLod {
         let snow_waiting = !warm_up_mode && !rt.snow_queue.is_empty();
         if leaf_budget >= 8 && max_parents >= 1 && (warm_up_mode || rt.gpu_gen.can_submit()) {
             // (what the rays of the last readback want finer first, the best first; then the walk's, seen or not)
+            // (Session 39: a parent left for its regions asked again as soon as some come back, not 100 ms later: nearly every new parent of
+            // a turn waited once for its regions, 3 000 to 13 000 children a second)
+            if rt.regions_arrived() {
+                self.deferred.clear();
+            }
             self.deferred.retain(|_, t| now.duration_since(*t).as_millis() < DEFER_MS);
             let deferred = &self.deferred;
             let wanted = |store: &BrickTree, in_flight: &FxHashSet<usize>, id: usize, stamp: u32| {
@@ -2155,6 +2239,7 @@ impl RenderTreeLod {
             for (p, w) in wants.iter().enumerate() {
                 let eight: Option<Vec<Vec<GpuNodeInstance>>> = found.by_ref().take(8).collect::<Vec<_>>().into_iter().collect();
                 let Some(eight) = eight else {
+                    self.trace.deferred += 1;
                     self.deferred.insert(w.1, now);
                     continue;
                 };
@@ -3111,6 +3196,65 @@ fn create_storage_buf(
 mod tests {
     use super::*;
     use crate::terrain_gen::GpuGeneratedNodes;
+
+    /// The far canopy (Session 39): past level 7, a forest's nodes hold its crowns as the nodes of level 7 hold its stamped trees, on as
+    /// much of the ground (no forest ending in a line where the stamping stops), and none without the option (the oracle's).
+    #[test]
+    fn the_far_canopy_covers_the_ground_as_the_stamped_trees_do() {
+        let scenes = std::path::PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        if !scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let loaded = tp_scene::load_scene("mountains", &tp_scene::FsAssetSource::new(&scenes)).expect("load scene");
+        // (the share of a level's columns over the valley whose crowns' entry stands in their air)
+        let share = |canopy: bool, k: u8| -> f64 {
+            let target = crate::OffscreenTarget::new(&ctx.device, 64, 64);
+            let mut r = crate::VoxelRenderer::new(&ctx, crate::ShaderLibrary::default_dir(), target.format).expect("renderer");
+            r.options.far_canopy = canopy;
+            r.load_scene(&ctx, &loaded).expect("load");
+            let rt = r.tree_lod.terrain.as_mut().unwrap();
+            let crown = rt.job.tree_traits().iter().flatten().next().expect("a tree").crown;
+            let size = 16i32 << k;
+            // (a square of 160 m of the valley, its nodes from under the lowest ground to over the highest crown)
+            let (x0, z0) = ([-384.0, -400.0][0] - rt.origin[0], -400.0 - rt.origin[2]);
+            let at = |v: f64| (v * 100.0 / size as f64).floor() as i32;
+            let (bx0, bz0, n) = (at(x0), at(z0), (16_000 / size).max(1));
+            let (mut cols, mut crowned) = (0usize, 0usize);
+            for bz in bz0..bz0 + n {
+                for bx in bx0..bx0 + n {
+                    let mid = [(bx as f64 + 0.5) * size as f64 * 0.01 + rt.origin[0], (bz as f64 + 0.5) * size as f64 * 0.01 + rt.origin[2]];
+                    let Some(h) = rt.surface_at(mid[0], mid[1]) else { continue };
+                    let by = (((h - rt.origin[1]) * 100.0) / size as f64).floor() as i32;
+                    let keys: Vec<(u8, i32, i32, i32)> = (by - 1..=by + 2).map(|y| (k, bx, y, bz)).collect();
+                    let insts = rt.instances_for_batch(&ctx, &keys, true);
+                    let lists: Vec<Vec<GpuNodeInstance>> = insts.into_iter().map(Option::unwrap_or_default).collect();
+                    let refs: Vec<&[GpuNodeInstance]> = lists.iter().map(Vec::as_slice).collect();
+                    let coords: Vec<[i32; 4]> = keys.iter().map(|&(k, x, y, z)| [k as i32, x, y, z]).collect();
+                    let out = rt.gpu_gen.generate_nodes(&ctx, &coords, Some(&refs), None, true, None).expect("generate");
+                    let mut column = vec![false; 256];
+                    for i in 0..keys.len() {
+                        let cells = generated_cells(&out, i);
+                        for (c, m) in cells.iter().enumerate() {
+                            if *m == crown {
+                                column[(c & 15) + 16 * (c >> 8)] = true;
+                            }
+                        }
+                    }
+                    cols += 256;
+                    crowned += column.iter().filter(|&&c| c).count();
+                }
+            }
+            crowned as f64 / cols.max(1) as f64
+        };
+        let stamped = share(true, 7);
+        let canopy = share(true, 8);
+        let none = share(false, 8);
+        eprintln!("crowned columns: level 7 stamped {stamped:.3}, level 8 canopy {canopy:.3}, level 8 without {none:.3}");
+        assert!(stamped > 0.05, "a forest at level 7: {stamped}");
+        assert_eq!(none, 0.0, "nothing past the stamping without the canopy");
+        assert!(canopy > stamped * 0.5 && canopy < stamped * 2.0, "level 7 {stamped}, level 8 {canopy}");
+    }
 
     #[test]
     fn apply_generated_node_preserves_uniform_solid_matter() {
