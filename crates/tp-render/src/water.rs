@@ -800,6 +800,9 @@ fn water_clock(data: &mut [f32; VIEW_FLOATS], t: f64) {
     }
     data[at + 22] = turn(t * 1.7) as f32;
     data[at + 23] = 0.0;
+    // (`V.swell.zw`: how far the sea's finer fields have travelled with its waves, 2 and 1 m/s; tp_physics::sea_wave_varied the same)
+    data[70] = far_wrap(2.0 * t) as f32;
+    data[71] = far_wrap(t) as f32;
 }
 
 fn build(
