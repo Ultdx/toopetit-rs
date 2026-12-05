@@ -54,6 +54,14 @@ struct CliConfig {
     shot_ui: bool,
     /// `--cinema`: started in Cinema Mode (no HUD at all, `cinema.rs`).
     cinema: bool,
+    /// `--record-dir=<path>`: a PNG sequence recorded there `--record-after=<s>` seconds (0 by default) after the scene's load, then
+    /// the app closes: `--record-seconds=<s>` long (3 by default; a rail's own time with `--rail`), `--record-fps=<n>` frames a
+    /// second (60 by default). `--rail=<file>`: a rail read (`tp-app-rail/1`), played while recording.
+    record_dir: Option<String>,
+    record_after: f64,
+    record_seconds: f64,
+    record_fps: u32,
+    rail: Option<String>,
     measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`, `torch`,
     /// `crowns`: the F3 panel's "Fine Crowns" changed, the Actors & Vehicles section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`,
@@ -91,6 +99,11 @@ impl CliConfig {
         let shot = flag("shot").map(|p| (PathBuf::from(p), after));
         let shot_ui = args.iter().any(|a| a == "--shot-ui");
         let cinema = args.iter().any(|a| a == "--cinema");
+        let record_dir = flag("record-dir");
+        let record_after = flag("record-after").and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        let record_seconds = flag("record-seconds").and_then(|s| s.parse().ok()).unwrap_or(3.0);
+        let record_fps = flag("record-fps").and_then(|s| s.parse().ok()).unwrap_or(60);
+        let rail = flag("rail");
         let play = flag("play").unwrap_or_default().split(',').filter_map(|a| a.split_once(':').and_then(|(s, a)| Some((s.parse().ok()?, a.to_string())))).collect();
         let eye = flag("eye").and_then(|e| e.split(',').filter_map(|v| v.parse().ok()).collect::<Vec<f64>>().try_into().ok());
         Self {
@@ -100,6 +113,11 @@ impl CliConfig {
             shot,
             shot_ui,
             cinema,
+            record_dir,
+            record_after,
+            record_seconds,
+            record_fps,
+            rail,
             measure: measure::MeasureArgs::parse(&flag),
             play,
             eye,
@@ -185,6 +203,8 @@ struct ActiveApp {
     show_overlay: bool,
     /// Cinema Mode (`F1`, `--cinema`): no HUD at all, the quality held (`cinema.rs`).
     cinema: cinema::Cinema,
+    /// `--record-dir`: when its recording starts.
+    record_at: Option<Instant>,
     last_frame: Instant,
     fps_ema: f64,
     cpu_ms_ema: f64,
@@ -353,6 +373,7 @@ impl ActiveApp {
             fly: FlyController::new(),
             show_overlay: true,
             cinema: cinema::Cinema::new(cfg.cinema, &cfg.scene_id),
+            record_at: cfg.record_dir.as_ref().map(|_| Instant::now() + Duration::from_secs_f64(cfg.record_after)),
             last_frame: Instant::now(),
             fps_ema: 60.0,
             cpu_ms_ema: 0.0,
@@ -365,6 +386,20 @@ impl ActiveApp {
             played: (!cfg.play.is_empty()).then(|| ("start".to_string(), 0.0, 0)),
             done: false,
         })
+    }
+
+    /// `--record-dir`, `--record-seconds`, `--record-fps`, `--rail`: Cinema Mode's settings from the command line.
+    fn command_line_cinema(&mut self, cfg: &CliConfig) {
+        let c = &mut self.cinema;
+        (c.record_fps, c.record_seconds) = (cfg.record_fps.clamp(1, 240), cfg.record_seconds.max(0.05));
+        c.record_dir = cfg.record_dir.clone().unwrap_or_default();
+        if let Some(path) = &cfg.rail {
+            c.rail_path = path.clone();
+            match c.load_rail() {
+                Ok(what) => println!("tp-app: {what} from {path}"),
+                Err(e) => eprintln!("tp-app: the rail not read: {e}"),
+            }
+        }
     }
 
     fn set_toast(&mut self, msg: impl Into<String>) {
@@ -728,7 +763,9 @@ impl ActiveApp {
 
     /// `F1`: Cinema Mode on or off (no HUD at all; the tools still work, silently); a rail playing stopped, the HUD back.
     fn toggle_cinema(&mut self) {
-        if self.cinema.playing.is_some() {
+        if self.cinema.recording.is_some() {
+            // (no HUD while recording: Esc or F2 stops it)
+        } else if self.cinema.playing.is_some() {
             self.cinema.stop();
             self.fly.reset();
             self.cinema.on = false;
@@ -739,7 +776,9 @@ impl ActiveApp {
 
     /// `F2`: the rail played from its start in Cinema Mode, or stopped (the HUD as it was).
     fn play_rail(&mut self) {
-        if self.cinema.playing.is_some() {
+        if self.cinema.recording.is_some() {
+            self.finish_recording(true);
+        } else if self.cinema.playing.is_some() {
             self.cinema.stop();
             self.fly.reset();
             self.set_toast("Rail stopped");
@@ -759,6 +798,7 @@ impl ActiveApp {
             cinema::Ask::Toggle => return self.toggle_cinema(),
             cinema::Ask::Fullscreen => return cinema::toggle_fullscreen(&self.window),
             cinema::Ask::PlayRail => return self.play_rail(),
+            cinema::Ask::Record => return self.start_recording(false),
             cinema::Ask::SetStart => {
                 rail.start = Some(here);
                 "Rail: start set".to_string()
@@ -781,10 +821,105 @@ impl ActiveApp {
         self.set_toast(toast);
     }
 
+    /// "Record PNGs" (`--record-dir`): a PNG sequence of the rail's whole time (one pass) or of `record_seconds`, at `record_fps`, in
+    /// Cinema Mode with the quality held; into `record_dir` or `captures/<scene>-<time>`.
+    fn start_recording(&mut self, exit_after: bool) {
+        if self.cinema.recording.is_some() {
+            return;
+        }
+        let c = &self.cinema;
+        let dir = if c.record_dir.trim().is_empty() {
+            PathBuf::from("captures").join(format!("{}-{}", self.current_scene, cinema::stamp()))
+        } else {
+            PathBuf::from(c.record_dir.trim())
+        };
+        let seconds = if c.rail.ready() { c.rail.total_s() } else { c.record_seconds };
+        let frames = (seconds * f64::from(c.record_fps)).round().max(1.0) as u32;
+        let (w, h) = (self.surface_config.width, self.surface_config.height);
+        let target = tp_render::OffscreenTarget::with_format(&self.ctx.device, w, h, self.surface_config.format);
+        match cinema::Recording::new(dir, c.record_fps, frames, 1.0 / FIXED_DT * self.time_scale, target, c.on) {
+            Ok(mut rec) => {
+                rec.exit_after = exit_after;
+                println!("tp-app: recording {frames} frames at {} fps ({seconds:.2} s, {w}x{h}) into {}", rec.fps, rec.dir.display());
+                self.cinema.on = true;
+                if self.cinema.rail.ready() {
+                    let _ = self.cinema.play();
+                }
+                self.cinema.recording = Some(rec);
+                self.fly.reset();
+            }
+            Err(e) => {
+                eprintln!("tp-app: not recording: {e}");
+                self.set_toast(format!("Not recording: {e}"));
+                self.done |= exit_after;
+            }
+        }
+    }
+
+    /// A frame of the recording: drawn offscreen at the recording's size (no surface, no HUD), its pixels to the PNG pool; the window's
+    /// title says how far it is.
+    fn record_frame(&mut self) {
+        let elapsed_s = self.world.time_s as f32;
+        let shaken = tp_game::shake_camera(&self.camera, &mut self.shakes);
+        let Some(rec) = self.cinema.recording.as_mut() else { return };
+        let (w, h) = (rec.target.width, rec.target.height);
+        if let Ok(stats) = self.renderer.render_frame(&self.ctx, &shaken, &rec.target.view, w, h, elapsed_s) {
+            self.last_stats = stats;
+        }
+        match rec.target.read_rgba8(&self.ctx) {
+            Ok(pixels) => rec.push(pixels),
+            Err(e) => {
+                eprintln!("tp-app: frame {} not read: {e}", rec.frame + 1);
+                rec.frame += 1;
+            }
+        }
+        self.window.set_title(&format!("toopetit-rs — {} — recording frame {} of {}", self.current_scene, rec.frame, rec.frames));
+        if rec.done() {
+            self.finish_recording(false);
+        }
+    }
+
+    /// The recording ended (all its frames, or Esc, F2, the window closed): the frames sent written, the `ffmpeg` command printed,
+    /// the rail stopped, the HUD as it was.
+    fn finish_recording(&mut self, cancelled: bool) {
+        let Some(mut rec) = self.cinema.recording.take() else { return };
+        let (written, error) = rec.finish();
+        self.cinema.stop();
+        self.cinema.on = rec.hidden_before;
+        self.fly.reset();
+        self.window.set_title(&format!("toopetit-rs — {}", self.current_scene));
+        let what = format!(
+            "{written} of {} frames written to {} in {:.1} s{}",
+            rec.frames,
+            rec.dir.display(),
+            rec.started.elapsed().as_secs_f64(),
+            if cancelled { " (stopped)" } else { "" }
+        );
+        println!("tp-app: {what}");
+        if let Some(e) = error {
+            eprintln!("tp-app: a frame not written: {e}");
+        }
+        if written > 0 {
+            println!("{}", rec.ffmpeg());
+        }
+        self.set_toast(what);
+        if rec.exit_after {
+            self.done = true;
+        }
+    }
+
     fn render(&mut self) {
         let now = Instant::now();
         self.play_next(now);
-        let dt_s = (now - self.last_frame).as_secs_f64().clamp(1e-4, 0.1);
+        if self.record_at.is_some_and(|at| now >= at) {
+            self.record_at = None;
+            self.start_recording(true);
+        }
+        // (recording: exactly a frame's time, whatever the frame took)
+        let dt_s = match &self.cinema.recording {
+            Some(rec) => rec.dt(),
+            None => (now - self.last_frame).as_secs_f64().clamp(1e-4, 0.1),
+        };
         self.last_frame = now;
         let inst_fps = 1.0 / dt_s;
         self.fps_ema = self.fps_ema * 0.92 + inst_fps * 0.08;
@@ -806,7 +941,10 @@ impl ActiveApp {
         self.world.focus = DVec3::from_array(self.camera.eye);
         self.world.pace.target_scale = self.time_scale;
         if self.sim_running {
-            let substeps = self.world.pace.advance(dt_s);
+            let substeps = match &self.cinema.recording {
+                Some(rec) => rec.steps_now() as usize,
+                None => self.world.pace.advance(dt_s),
+            };
             for _ in 0..substeps {
                 self.before_world_step();
                 let _snap = self.world.step(FIXED_DT);
@@ -834,6 +972,15 @@ impl ActiveApp {
         self.step_bullets(dt_s);
         // (the terrain's bricks dug, built, blasted or pressed, the scattered objects taken out of its tree: `WorldSync::terrain`)
         self.sync.terrain(&mut self.world, &mut self.renderer);
+
+        // (recording: the frame offscreen only, no surface to lose a frame to; F and E still answered)
+        if self.cinema.recording.is_some() {
+            self.cinema.hold_quality(&mut self.renderer.options.budget);
+            drop(self.egui_state.take_egui_input(&self.window));
+            self.record_frame();
+            self.apply_actors_panel();
+            return;
+        }
 
         let output = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
@@ -1060,7 +1207,10 @@ impl ApplicationHandler for AppRunner {
             .with_inner_size(PhysicalSize::new(w, h));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         match ActiveApp::new(window, &self.cfg) {
-            Ok(app) => self.state = Some(app),
+            Ok(mut app) => {
+                app.command_line_cinema(&self.cfg);
+                self.state = Some(app);
+            }
             Err(e) => {
                 eprintln!("FATAL: {e}");
                 event_loop.exit();
@@ -1076,7 +1226,11 @@ impl ApplicationHandler for AppRunner {
         // (Cinema Mode: no panel to take a click or a key)
         resp.consumed &= !app.cinema.hud_hidden();
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                // (a recording's frames written first)
+                app.finish_recording(true);
+                event_loop.exit();
+            }
             WindowEvent::Resized(sz) => app.resize(sz),
             WindowEvent::RedrawRequested => {
                 app.render();
@@ -1177,8 +1331,8 @@ impl ApplicationHandler for AppRunner {
                         app.active_tool = SandboxTool::ALL[idx];
                         app.set_toast(format!("Tool: {}", app.active_tool.label()));
                     } else if pressed && code == KeyCode::Escape {
-                        // (a rail stopped, then out of Cinema Mode: Escape quits from the HUD only)
-                        if app.cinema.playing.is_some() {
+                        // (a recording or a rail stopped, then out of Cinema Mode: Escape quits from the HUD only)
+                        if app.cinema.recording.is_some() || app.cinema.playing.is_some() {
                             app.play_rail();
                         } else if app.cinema.on {
                             app.toggle_cinema();

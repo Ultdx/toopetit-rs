@@ -18,6 +18,7 @@ egui-wgpu.workspace = true
 egui-winit.workspace = true
 glam.workspace = true
 serde.workspace = true
+png = "0.17"
 serde_json.workspace = true
 wgpu.workspace = true
 winit.workspace = true

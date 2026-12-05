@@ -1,8 +1,16 @@
 //! Cinema Mode (session 45, Yohan's): the image with no HUD at all (`F1`, `--cinema`), the window fullscreen (`F11`), the quality held
 //! at its finest while it lasts (the frame budget paused); the tools still work, silently. A camera rail (`[` its start, `]` its end,
-//! "Add Keyframe" for a curve) played by `F2` in Cinema Mode, saved and read as JSON; the free camera damped ("Smooth Camera").
+//! "Add Keyframe" for a curve) played by `F2` in Cinema Mode, saved and read as JSON; the free camera damped ("Smooth Camera"). A PNG
+//! sequence recorded frame by frame at a fixed rate ("Record PNGs", `--record-dir`): the world, the rail and the camera moved by exactly
+//! a frame's time, the image drawn offscreen, the files written by a small pool.
 
 use std::f64::consts::{PI, TAU};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tp_render::{Camera, FrameBudget};
@@ -324,7 +332,6 @@ pub struct Playback {
 }
 
 /// Cinema Mode's state, kept by the app.
-#[derive(Debug)]
 pub struct Cinema {
     /// No HUD at all: no panel, toast, hint bar, slice line or weather window, and no egui pass.
     pub on: bool,
@@ -344,6 +351,11 @@ pub struct Cinema {
     /// The damping (1/s): how fast the speed follows the keys, the view the mouse.
     pub move_smooth: f64,
     pub look_smooth: f64,
+    /// The PNG sequence's frame rate, its length without a rail (s), its folder (empty: `captures/<scene>-<time>`).
+    pub record_fps: u32,
+    pub record_seconds: f64,
+    pub record_dir: String,
+    pub recording: Option<Recording>,
     /// Asked from the panel, done by the app after the frame.
     pub asked: Vec<Ask>,
 }
@@ -362,6 +374,10 @@ impl Default for Cinema {
             auto_smooth: true,
             move_smooth: 8.0,
             look_smooth: 10.0,
+            record_fps: 60,
+            record_seconds: 3.0,
+            record_dir: String::new(),
+            recording: None,
             asked: Vec::new(),
         }
     }
@@ -379,6 +395,7 @@ pub enum Ask {
     PlayRail,
     SaveRail,
     LoadRail,
+    Record,
 }
 
 impl Cinema {
@@ -402,9 +419,9 @@ impl Cinema {
         self.egui_cleared = self.hud_hidden();
     }
 
-    /// The frame budget paused while Cinema Mode lasts with "Lock Quality in Cinema", given back after.
+    /// The frame budget paused while Cinema Mode lasts with "Lock Quality in Cinema", and always while recording; given back after.
     pub fn hold_quality(&mut self, budget: &mut FrameBudget) {
-        if self.on && self.lock_quality {
+        if (self.on && self.lock_quality) || self.recording.is_some() {
             self.quality.lock(budget);
         } else {
             self.quality.release(budget);
@@ -469,6 +486,200 @@ impl Cinema {
         self.rail = rail_of_json(&text)?;
         Ok(format!("Rail read: {} keyframes", self.rail.keys().len()))
     }
+}
+
+/// A frame for the pool: where, its size, its pixels (a BGRA target's swapped to RGBA there).
+struct Job {
+    path: PathBuf,
+    width: u32,
+    height: u32,
+    bgra: bool,
+    pixels: Vec<u8>,
+}
+
+/// PNGs encoded and written on a few threads behind a bounded queue: the frames held in memory bounded, the GPU not waiting on the
+/// encoder. Every frame sent is written before `finish` (or a drop) returns.
+pub struct PngPool {
+    tx: Option<SyncSender<Job>>,
+    workers: Vec<JoinHandle<()>>,
+    written: Arc<AtomicU32>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl PngPool {
+    pub fn new(threads: usize, queue: usize) -> Self {
+        let (tx, rx) = sync_channel::<Job>(queue);
+        let rx = Arc::new(Mutex::new(rx));
+        let written = Arc::new(AtomicU32::new(0));
+        let error = Arc::new(Mutex::new(None));
+        let workers = (0..threads.max(1))
+            .map(|i| {
+                let (rx, written, error) = (Arc::clone(&rx), Arc::clone(&written), Arc::clone(&error));
+                std::thread::Builder::new()
+                    .name(format!("tp-png-{i}"))
+                    .spawn(move || {
+                        loop {
+                            let job = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
+                            let Ok(job) = job else { break };
+                            match write_png(job) {
+                                Ok(()) => {
+                                    written.fetch_add(1, Ordering::Relaxed);
+                                }
+                                Err(e) => {
+                                    error.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert(e);
+                                }
+                            }
+                        }
+                    })
+                    .expect("a PNG thread")
+            })
+            .collect();
+        Self { tx: Some(tx), workers, written, error }
+    }
+
+    /// The frame queued (waits while the queue is full).
+    fn send(&self, job: Job) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(job);
+        }
+    }
+
+    /// Every frame sent written, the threads ended: how many were, and the first error.
+    pub fn finish(&mut self) -> (u32, Option<String>) {
+        drop(self.tx.take());
+        for w in self.workers.drain(..) {
+            let _ = w.join();
+        }
+        (self.written.load(Ordering::Relaxed), self.error.lock().unwrap_or_else(|p| p.into_inner()).take())
+    }
+}
+
+impl Drop for PngPool {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+fn write_png(mut job: Job) -> Result<(), String> {
+    if job.bgra {
+        for p in job.pixels.chunks_exact_mut(4) {
+            p.swap(0, 2);
+        }
+    }
+    let file = std::fs::File::create(&job.path).map_err(|e| format!("{}: {e}", job.path.display()))?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), job.width, job.height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    let mut w = enc.write_header().map_err(|e| e.to_string())?;
+    w.write_image_data(&job.pixels).map_err(|e| e.to_string())?;
+    w.finish().map_err(|e| e.to_string())
+}
+
+/// The world's steps (60 a second, `FIXED_DT`) in frame `frame` of a recording at `rate` steps a frame: shared out so that the first
+/// `n` frames hold `floor(n rate)` of them (24 frames a second: 2, 3, 2, 3...).
+pub fn steps_in_frame(frame: u32, rate: f64) -> u32 {
+    ((f64::from(frame) + 1.0) * rate).floor() as u32 - (f64::from(frame) * rate).floor() as u32
+}
+
+/// A PNG sequence being recorded.
+pub struct Recording {
+    pub dir: PathBuf,
+    pub fps: u32,
+    pub frames: u32,
+    /// The next frame (from 0).
+    pub frame: u32,
+    /// The world's steps a frame.
+    rate: f64,
+    pub target: tp_render::OffscreenTarget,
+    pool: PngPool,
+    pub hidden_before: bool,
+    /// Started by `--record-dir`: the app closes after it.
+    pub exit_after: bool,
+    pub started: Instant,
+}
+
+impl Recording {
+    /// `frames` frames at `fps` into `dir` (made), drawn into `target`; the world stepped `steps_a_second` times a simulated second.
+    pub fn new(dir: PathBuf, fps: u32, frames: u32, steps_a_second: f64, target: tp_render::OffscreenTarget, hidden_before: bool) -> Result<Self, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let fps = fps.max(1);
+        Ok(Self {
+            dir,
+            fps,
+            frames: frames.max(1),
+            frame: 0,
+            rate: steps_a_second / f64::from(fps),
+            target,
+            pool: PngPool::new(3, 6),
+            hidden_before,
+            exit_after: false,
+            started: Instant::now(),
+        })
+    }
+
+    /// A frame's time (s).
+    pub fn dt(&self) -> f64 {
+        1.0 / f64::from(self.fps)
+    }
+
+    /// The world's steps in this frame.
+    pub fn steps_now(&self) -> u32 {
+        steps_in_frame(self.frame, self.rate)
+    }
+
+    /// This frame's pixels to the pool (`frame_0001.png` first).
+    pub fn push(&mut self, pixels: Vec<u8>) {
+        let bgra = matches!(self.target.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let path = self.dir.join(format!("frame_{:0w$}.png", self.frame + 1, w = self.digits()));
+        self.pool.send(Job { path, width: self.target.width, height: self.target.height, bgra, pixels });
+        self.frame += 1;
+    }
+
+    pub fn done(&self) -> bool {
+        self.frame >= self.frames
+    }
+
+    /// Every frame sent written: how many, and the first error.
+    pub fn finish(&mut self) -> (u32, Option<String>) {
+        self.pool.finish()
+    }
+
+    fn digits(&self) -> usize {
+        self.frames.to_string().len().max(4)
+    }
+
+    /// The command that makes a video of it (`yuv420p` wants an even size: an odd one padded).
+    pub fn ffmpeg(&self) -> String {
+        let pad = if self.target.width % 2 == 1 || self.target.height % 2 == 1 { " -vf \"pad=ceil(iw/2)*2:ceil(ih/2)*2\"" } else { "" };
+        let dir = self.dir.display();
+        format!(
+            "ffmpeg -framerate {} -start_number 1 -i \"{dir}/frame_%0{}d.png\" -c:v libx264 -crf 16 -pix_fmt yuv420p{pad} \"{dir}.mp4\"",
+            self.fps,
+            self.digits()
+        )
+    }
+}
+
+/// The year, month and day `days` days after 1 January 1970 (Howard Hinnant's `civil_from_days`).
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// Now as `20261205-203015` (UTC): a recording's default folder.
+pub fn stamp() -> String {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
+    let (y, m, d) = civil(secs.div_euclid(86_400));
+    let s = secs.rem_euclid(86_400);
+    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", s / 3600, s % 3600 / 60, s % 60)
 }
 
 /// Where a scene's rail is saved by default.
@@ -553,6 +764,24 @@ pub fn section(ui: &mut egui::Ui, c: &mut Cinema, camera: &Camera) {
             ui.add(egui::Slider::new(&mut c.move_smooth, 1.0..=30.0).text("Move damping (1/s)"));
             ui.add(egui::Slider::new(&mut c.look_smooth, 1.0..=30.0).text("Look damping (1/s)"));
         });
+        ui.separator();
+        ui.horizontal(|ui| {
+            if ui.button("Record PNGs").clicked() {
+                c.asked.push(Ask::Record);
+            }
+            ui.label("FPS:");
+            ui.selectable_value(&mut c.record_fps, 30, "30");
+            ui.selectable_value(&mut c.record_fps, 60, "60");
+        });
+        ui.add_enabled(!c.rail.ready(), egui::Slider::new(&mut c.record_seconds, 0.5..=30.0).text("Seconds (no rail)"));
+        ui.horizontal(|ui| {
+            ui.label("Output folder:");
+            ui.add(egui::TextEdit::singleline(&mut c.record_dir).hint_text("captures/<scene>-<time>").desired_width(180.0));
+        });
+        ui.label(
+            egui::RichText::new("The rail's time with a rail, else the seconds; the world stepped exactly a frame's time each frame. Esc or F2 stops it.")
+                .small(),
+        );
         ui.horizontal(|ui| {
             let arg = Keyframe::of(camera).eye_arg();
             ui.monospace(&arg);
@@ -711,6 +940,46 @@ mod tests {
         }
         c.stop();
         assert!(!c.on);
+    }
+
+    /// A recording's world steps: exactly a frame's time each frame, 60 a second however they fall.
+    #[test]
+    fn a_recording_steps_the_world_a_frames_time_each_frame() {
+        assert!((0..180).all(|f| steps_in_frame(f, 1.0) == 1), "60 fps: a step a frame");
+        assert!((0..5).all(|f| steps_in_frame(f, 6.0) == 6), "10 fps: six");
+        let at_24: Vec<u32> = (0..24).map(|f| steps_in_frame(f, 60.0 / 24.0)).collect();
+        assert_eq!(at_24.iter().sum::<u32>(), 60, "{at_24:?}");
+        assert!(at_24.iter().all(|&s| s == 2 || s == 3), "{at_24:?}");
+        let half: u32 = (0..60).map(|f| steps_in_frame(f, 0.5)).sum();
+        assert_eq!(half, 30, "the time scale at a half");
+    }
+
+    /// The default folder's time: the calendar right.
+    #[test]
+    fn the_calendar_is_right() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(19_723), (2024, 1, 1));
+        assert_eq!(civil(20_427), (2025, 12, 5));
+        assert_eq!(civil(19_782), (2024, 2, 29));
+        assert_eq!(stamp().len(), 15);
+    }
+
+    /// The pool writes every frame sent before `finish` returns, BGRA swapped to RGBA.
+    #[test]
+    fn the_pool_writes_every_frame() {
+        let dir = std::env::temp_dir().join(format!("tp-app-pool-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut pool = PngPool::new(3, 2);
+        for i in 0..12u8 {
+            pool.send(Job { path: dir.join(format!("f{i}.png")), width: 2, height: 1, bgra: true, pixels: vec![10, 20, 30 + i, 255, 1, 2, 3, 255] });
+        }
+        assert_eq!(pool.finish(), (12, None));
+        let d = png::Decoder::new(std::fs::File::open(dir.join("f5.png")).unwrap());
+        let mut r = d.read_info().unwrap();
+        let mut buf = vec![0; r.output_buffer_size()];
+        r.next_frame(&mut buf).unwrap();
+        assert_eq!(&buf[..8], &[35, 20, 10, 255, 3, 2, 1, 255]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A rail saved and read back is the same rail.
