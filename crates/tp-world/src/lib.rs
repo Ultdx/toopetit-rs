@@ -84,8 +84,8 @@ pub use transactions::{
     TransactionLog,
 };
 pub use vehicles_world::{Imprinted, VehiclesState};
-pub use weather::{PRESET_FADE, WeatherCommand, WeatherPreset};
-pub use world::{FIXED_DT, SceneJet, StepPace, VoxelWorld, WorldStats};
+pub use weather::{HeavyStorm, PRESET_FADE, STORM_HEAVY, WeatherCommand, WeatherPreset};
+pub use world::{FIXED_DT, GranularMatter, SceneJet, StepPace, VoxelWorld, WorldStats};
 pub use world_queries::{ActorsFilter, Pending, Query, QueryFilter, QueryHit, SPAWN_DEFAULTS, SpawnOptions, WorldQueries};
 pub use place::{PlaceLight, PlaceReport, PlaceRequest};
 pub use vehicle_kits::{AddedVehicle, VehicleRefused};

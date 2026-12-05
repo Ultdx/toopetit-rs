@@ -131,17 +131,19 @@ fn project(p: vec3f) -> vec3f {
   // (faded toward the box's sides, so that no wrap is seen, and close to the eye)
   // (and none about to pass the eye's plane: one end of its streak behind it, a line across the whole image)
   let share = (1.0 - smoothstep(R * 0.7, R, d)) * smoothstep(1.2, 3.5, d) * smoothstep(0.6, 1.6, dot(rel, P.forward.xyz)) * open(p) * smoothstep(0.0, 0.6, t) * (1.0 - smoothstep(999.4, 1000.0, t));
-  o.alpha = share * U.kind.y;
+  // (U.box.w: how much of a downpour the rain is drawn as, session 44, not the oracle's: brighter, longer and wider streaks)
+  let heavy = U.box.w;
+  o.alpha = share * U.kind.y * (1.0 + 0.6 * heavy);
   o.dist = d;
   if (share <= 0.0) { o.position = vec4f(2.0, 2.0, 2.0, 1.0); o.uv = vec2f(0.0); return o; }
   // (a streak of its way in 1/30 s for rain; a square for snow)
-  let dir = select(vel * 0.033, vec3f(0.0, 0.018, 0.0), snow);
+  let dir = select(vel * (0.033 * (1.0 + 0.8 * heavy)), vec3f(0.0, 0.018, 0.0), snow);
   let a = project(p); let b = project(p + dir);
   var scr = (b.xy - a.xy) * P.resolution; let len = max(length(scr), 1e-3);
   let side = vec2f(-scr.y, scr.x) / len;
   let wide = select(0.008, 0.012, snow) * P.resolution.y / (2.0 * P.fov * max(dot(rel, P.forward.xyz), 0.1));
   let at = mix(a, b, c.y);
-  o.position = vec4f(at.xy + side * c.x * clamp(wide, 0.8, 3.0) * 2.0 / P.resolution, at.z, 1.0);
+  o.position = vec4f(at.xy + side * c.x * clamp(wide * (1.0 + 0.4 * heavy), 0.8, 3.0 + heavy) * 2.0 / P.resolution, at.z, 1.0);
   o.uv = c;
   return o;
 }

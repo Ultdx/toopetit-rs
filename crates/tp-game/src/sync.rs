@@ -188,6 +188,8 @@ fn sync_water(
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
         let far = world.water.sea_far.as_ref().map(|m| ([m.x0, m.z0, m.cell], m.nx as u32, &m.mask[..]));
         renderer.water.set_far_sea(&ctx.device, &ctx.queue, far);
+        renderer.water.varied_swell = world.water.varied_swell;
+        renderer.water.manning = world.water.config.manning as f32;
         let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
         renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
     }

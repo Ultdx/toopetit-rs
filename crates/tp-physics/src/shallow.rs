@@ -301,6 +301,8 @@ pub struct ShallowWater {
     /// The steps of a fall marked in the instances (`WATER_STEP`), to be drawn as falling water (the port's; the oracle's, rock between
     /// its curtains).
     pub cascades: bool,
+    /// The sea's swell changing slowly over it ([`crate::sea_wave_varied`]; the port's, false: the oracle's waves the same everywhere).
+    pub varied_swell: bool,
 }
 
 impl ShallowWater {
@@ -330,6 +332,7 @@ impl ShallowWater {
             least_radius_m: 0.0,
             sea_far: None,
             cascades: false,
+            varied_swell: false,
         }
     }
 
@@ -349,6 +352,7 @@ impl ShallowWater {
         m.least_radius_m = self.least_radius_m;
         m.sea_far = self.sea_far.clone();
         m.cascades = self.cascades;
+        m.varied_swell = self.varied_swell;
         for k in self.tile_order.to_vec() {
             if let Some(t) = self.tiles.get(&k).filter(|t| !t.waiting) {
                 m.tiles.insert(k, t.clone());

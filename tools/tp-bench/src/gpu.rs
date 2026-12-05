@@ -100,6 +100,9 @@ pub fn run(args: &[String]) -> ExitCode {
     // it leaves in the terrain, drawn by its render tree)
     let dig_r: Option<f64> = flag_value(args, "dig").and_then(|s| s.parse().ok());
     let blast_r: Option<f64> = flag_value(args, "blast").and_then(|s| s.parse().ok());
+    // (`--slice=n`: what the camera looks at sliced n times as the Slice tool slices it, the plane turned 45° more each time; the
+    // largest piece where the ray meets none)
+    let slices: usize = flag_value(args, "slice").and_then(|s| s.parse().ok()).unwrap_or(0);
     // (a fire of this radius lit where the camera looks, after the simulated seconds: its flames and smoke)
     let fire_r: Option<f64> = flag_value(args, "fire").and_then(|s| s.parse().ok());
     // (`--snow=cm`: lying snow as matter over the terrain, phase 32.4)
@@ -165,6 +168,10 @@ pub fn run(args: &[String]) -> ExitCode {
     // left coarse; `--unbounded` as before)
     let unbounded = args.iter().any(|a| a == "--unbounded");
     renderer.options.light_debug = light_debug;
+    // (`--hours=<0..24>`: the time of day, `tp-app`'s slider; 10.5 by default: a low sun over the water, its glitter to the horizon)
+    if let Some(h) = flag_value(args, "hours").and_then(|s| s.parse::<f32>().ok()) {
+        renderer.options.time_of_day = Some(h);
+    }
     // (`--near-crowns=1|0`: the trees up close in branches and fronds alone, or with their voxel crowns)
     if let Some(v) = flag_value(args, "near-crowns") {
         renderer.options.near_crowns = v != "0";
@@ -334,7 +341,7 @@ pub fn run(args: &[String]) -> ExitCode {
         // (where the dig, blast or fire was: the water there printed after the frames)
         let mut edit_at: Option<glam::DVec3> = None;
         let has_fluids = loaded.description.fluids.as_ref().is_some_and(|f| !f.is_empty());
-        let mut world = (sim_s > 0.0 || has_fluids || dig_r.is_some() || blast_r.is_some() || fire_r.is_some() || dig_walk.is_some() || snow_cm.is_some()).then(|| {
+        let mut world = (sim_s > 0.0 || has_fluids || dig_r.is_some() || blast_r.is_some() || fire_r.is_some() || dig_walk.is_some() || snow_cm.is_some() || slices > 0).then(|| {
             let t_sim = Instant::now();
             let mut w = VoxelWorld::from_loaded_scene(&loaded);
             w.focus = glam::DVec3::from_array(cam.eye);
@@ -504,6 +511,50 @@ pub fn run(args: &[String]) -> ExitCode {
                     cam.yaw = d.x.atan2(-d.z);
                     cam.pitch = d.y.asin();
                     println!("  Aimed at {id}: its box {lo:.2} .. {hi:.2}, yaw {:.6} pitch {:.6}", cam.yaw, cam.pitch);
+                }
+            }
+            // (`--slice=n`, after it: the nearest tree, the camera turned to its middle, sliced n times as the Slice tool does, the plane
+            // through the line of sight turned 45° more each time; the largest piece once the ray meets none)
+            if slices > 0 {
+                let eye = glam::DVec3::from_array(cam.eye);
+                let tree = w
+                    .objects
+                    .iter()
+                    .filter(|(_, o)| o.scatter.is_some() && o.volume.dims.y > 300)
+                    .min_by(|a, b| (a.1.world_aabb().0 - eye).length().total_cmp(&(b.1.world_aabb().0 - eye).length()))
+                    .map(|(id, o)| (id, o.world_aabb()));
+                if let Some((tree, (lo, hi))) = tree {
+                    let d = ((lo + hi) * 0.5 - eye).normalize();
+                    cam.yaw = d.x.atan2(-d.z);
+                    cam.pitch = d.y.asin();
+                    println!("  Slicing the tree {:?}: its box {lo:.2} .. {hi:.2}, {:.1} m away", tree, ((lo + hi) * 0.5 - eye).length());
+                    let (fwd, right) = (glam::DVec3::from_array(cam.forward()), glam::DVec3::from_array(cam.right()));
+                    let mut pieces: Vec<tp_physics::ObjectId> = vec![tree];
+                    for k in 0..slices {
+                        let hit = w.raycast(eye, fwd, 80.0);
+                        let aimed = match hit.as_ref().map(|h| h.target.clone()) {
+                            Some(tp_world::WorldHitTarget::StaticObject(o) | tp_world::WorldHitTarget::DynamicBody(o)) if pieces.contains(&o) => Some(o),
+                            _ => pieces.iter().copied().filter(|p| w.objects.get(*p).is_some()).max_by_key(|p| w.objects[*p].volume.solid_count),
+                        };
+                        let Some(object) = aimed else { break };
+                        let (a, b) = w.objects[object].world_aabb();
+                        let point = hit.filter(|h| matches!(h.target, tp_world::WorldHitTarget::StaticObject(o) | tp_world::WorldHitTarget::DynamicBody(o) if o == object)).map_or((a + b) * 0.5, |h| h.point);
+                        let (sin, cos) = (k as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
+                        let normal = right * cos + right.cross(fwd) * sin;
+                        let t = Instant::now();
+                        let out = w.apply_command(tp_world::Command::Slice { object, point, normal, apart_mps: 0.4 });
+                        println!("  Slice {k}: {out:?} in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+                        if let tp_world::CommandOutcome::Sliced(r) = out {
+                            for p in r.pieces {
+                                if !pieces.contains(&p) {
+                                    pieces.push(p);
+                                }
+                            }
+                        }
+                        for _ in 0..30 {
+                            w.step(FIXED_DT);
+                        }
+                    }
                 }
             }
             // (`--aim-tree`: the camera turned to the foot of the nearest scattered object: digs, blasts and shots reach a tree)
@@ -1020,8 +1071,8 @@ pub fn sync_regional(renderer: &mut VoxelRenderer, world: &mut VoxelWorld) {
 pub fn sync_scattered(renderer: &mut VoxelRenderer, world: &VoxelWorld, synced: &mut rustc_hash::FxHashMap<tp_physics::ObjectId, u64>) {
     for (oid, obj) in &world.objects {
         let Some(s) = obj.scatter else {
-            // (a piece cut off: a stump left standing, a part that falls)
-            if obj.fragment {
+            // (a piece cut off: a stump left standing, a part that falls; a slice's piece, any body)
+            if obj.fragment || obj.mode == tp_world::Mode::Rigid {
                 let (pos, rot) = (obj.position.to_array(), [obj.rotation.x, obj.rotation.y, obj.rotation.z, obj.rotation.w]);
                 if synced.get(&oid) != Some(&obj.revision) {
                     renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
@@ -1106,6 +1157,8 @@ pub fn sync_water(
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
         let far = world.water.sea_far.as_ref().map(|m| ([m.x0, m.z0, m.cell], m.nx as u32, &m.mask[..]));
         renderer.water.set_far_sea(&ctx.device, &ctx.queue, far);
+        renderer.water.varied_swell = world.water.varied_swell;
+        renderer.water.manning = world.water.config.manning as f32;
         let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
         renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
     }
