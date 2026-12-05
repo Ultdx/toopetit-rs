@@ -60,7 +60,7 @@ pub use fracture::{
     CHUNK_BOUNCE, CHUNK_CELLS, CHUNK_FREE_TICKS, CHUNK_SLIDES, CHUNK_STEP, CORE_KEY,
     DustCloudEvent, EDGE_CELL, EDGE_NOISE, FEET_DIRS, FlyingChunk, FractureMask, FractureOutput,
     FracturePiece, FracturePlan, SMASH_CELLS, SMASH_LEAST, SMASH_MOST, SPLIT_KEY, core_parts,
-    densities, execute_fracture, fracture_seeds, step_flying_chunks,
+    chunk_holder, densities, execute_fracture, fracture_seeds, step_flying_chunks,
 };
 pub use fracture_job::{
     BrickBefore, CELL_BRICK, FractureJob, FractureWrite, MasonryUnit, WHOLE_BRICK, cell_reach, draw_hash, edge_factor,
@@ -93,8 +93,8 @@ pub use kinematics::{
 pub use rapier_world::{
     BodyImpact, BodyKind, CALM_DRIFT, CALM_TIME, CALM_TURN, CCD_CHASSIS, CCD_STEP,
     CollisionFilterMeta, DEFAULT_KNOCK_SPIN, DEFAULT_SPEED_MOST, DEFAULT_SPIN_MOST, GrabState, HALF_MARGIN_DEG,
-    HALF_SLACK_DEG, HalfTurnJoint, HoldGroup, JOLT_STEPS, PhysicsEngine, PhysicsStepStats, RUBBLE_KICK,
-    VoxelPhysicsHooks,
+    HALF_SLACK_DEG, HalfTurnJoint, HoldGroup, JOLT_STEPS, PhysicsEngine, PhysicsStepStats, REST_DRIFT, REST_TURN, RUBBLE_KICK,
+    VoxelPhysicsHooks, friction_of,
 };
 pub use waves::{sea_wave, sea_wave_varied, swell_fields, wave_phases};
 pub use water_particles::{

@@ -6,6 +6,7 @@ use serde_json::Value;
 use tp_physics::{ObjectId, StructureSettings};
 
 use crate::object::Mode;
+use crate::terrain_stream::CellSample;
 use crate::world::VoxelWorld;
 
 /// A piece of an earlier fracture under this many cells is pushed by a blast, not broken again (`HEAVY_CELLS`; `legacy` 'rebrise').
@@ -72,8 +73,9 @@ impl VoxelWorld {
     }
 
     /// The crater a blast at `center` of `radius_m` carves in an object it does not break (`damageJob(local, r, energy)`, as at once:
-    /// matter m goes within r (1 − 0.35 hardness / energy) of the centre), when the object's box is within the radius; the cells taken.
-    pub(crate) fn blast_crater(&mut self, oid: ObjectId, center: DVec3, radius_m: f64, energy: f64) -> usize {
+    /// matter m goes within r (1 − 0.35 hardness / energy) of the centre), when the object's box is within the radius; the cells taken,
+    /// offered to `sample` (world point and matter) for the blast's particles (`blastParticles(body, removed, …)`).
+    pub(crate) fn blast_crater(&mut self, oid: ObjectId, center: DVec3, radius_m: f64, energy: f64, sample: &mut CellSample) -> usize {
         let Some(o) = self.objects.get(oid) else { return 0 };
         if matches!(o.mode, Mode::Fluid | Mode::Debris) {
             return 0;
@@ -83,7 +85,13 @@ impl VoxelWorld {
             return 0;
         }
         let local = o.rotation.conjugate() * (center - o.position);
-        self.damage_part(oid, local, radius_m, energy)
+        let cells = self.damage_cells(oid, local, radius_m, energy);
+        let o = &self.objects[oid];
+        sample.offer(cells.len(), |i| {
+            let c = cells[i];
+            (o.position + o.rotation * ((c.as_dvec3() + DVec3::splat(0.5)) * tp_voxel::VOXEL), o.volume.get(c.x, c.y, c.z))
+        });
+        self.take_cells(oid, &cells)
     }
 }
 

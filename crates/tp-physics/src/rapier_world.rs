@@ -32,6 +32,10 @@ pub const CALM_TURN: f64 = 3e-4;
 const DOZE_STEPS: u8 = 8;
 /// Rest watchdog calm window before putting a body to sleep (seconds).
 pub const CALM_TIME: f64 = 1.5;
+/// Rubble at rest (the world's `damp_rubble`): within these of where its rest began (`REST_DRIFT` m, `REST_TURN` as `1 - |q·q0|`, phase
+/// 33.4: pieces pressed against each other trembled at 5 to 40 cm/s where they lay and never slept).
+pub const REST_DRIFT: f64 = 0.03;
+pub const REST_TURN: f64 = 1e-3;
 /// Ball joint half-turn guard opening margin (degrees from 180°).
 pub const HALF_MARGIN_DEG: f64 = 3.0;
 /// Ball joint half-turn guard closing slack (degrees beyond limits).
@@ -232,6 +236,13 @@ pub struct PhysicsStepStats {
     pub contact_stats: VoxelContactStats,
     pub drive_stats: DriveStats,
     pub hold_stats: HoldStats,
+}
+
+/// The friction of palette entry `m`: its material's own, else its matter's, else by its matter's id ([`tp_voxel::default_friction`]).
+pub fn friction_of(palette: &Palette, m: u8) -> f64 {
+    let Some(mat) = palette.material(m) else { return tp_voxel::ORACLE_FRICTION };
+    let matter = palette.material(mat.matter).unwrap_or(mat);
+    mat.friction.or(matter.friction).unwrap_or_else(|| tp_voxel::default_friction(&matter.id))
 }
 
 /// Core in-process `rapier3d` simulation wrapper with floating origin and voxel-contact solver.
@@ -499,6 +510,35 @@ impl PhysicsEngine {
     pub fn set_angular_damping(&mut self, handle: RigidBodyHandle, damping: f32) {
         if let Some(rb) = self.bodies.get_mut(handle) {
             rb.set_angular_damping(damping);
+        }
+    }
+
+    /// The friction of each entry of `palette` (its material's, else its matter's [`tp_voxel::default_friction`]) for the contacts
+    /// with the static matter; with `oracle`, the oracle's one 0.65 for all.
+    pub fn set_frictions(&mut self, palette: &Palette, oracle: bool) {
+        let mut table = [tp_voxel::ORACLE_FRICTION as f32; 256];
+        if !oracle {
+            for (m, f) in table.iter_mut().enumerate().take(palette.len().min(256)) {
+                *f = friction_of(palette, m as u8) as f32;
+            }
+        }
+        self.contacts.friction = table;
+    }
+
+    /// The friction of a body's boxes (its matter's), its sensors aside.
+    pub fn set_body_friction(&mut self, handle: RigidBodyHandle, friction: f32) {
+        let Some(rb) = self.bodies.get(handle) else { return };
+        for &c in rb.colliders() {
+            if let Some(col) = self.colliders.get_mut(c).filter(|c| !c.is_sensor() && c.friction() != friction) {
+                col.set_friction(friction);
+            }
+        }
+    }
+
+    /// A body's linear damping (1/s), its velocity untouched (`setLinearDamping`).
+    pub fn set_linear_damping(&mut self, handle: RigidBodyHandle, damping: f32) {
+        if let Some(rb) = self.bodies.get_mut(handle) {
+            rb.set_linear_damping(damping);
         }
     }
 

@@ -12,7 +12,7 @@ use rustc_hash::FxHashMap;
 use tp_voxel::{BRICK, Brick, BrickKey, Palette, SparseVolume};
 
 use crate::fracture_job::{FractureJob, draw_hash};
-use crate::static_matter::{ObjectId, StaticCursor, StaticMatter};
+use crate::static_matter::{ObjectId, StaticCursor, StaticMatter, StaticRayHit};
 
 /// Key offset for second-level subdivided Voronoi pieces (`SPLIT_KEY + 64 * seed + sub_idx`).
 pub const SPLIT_KEY: i32 = 4096;
@@ -29,6 +29,8 @@ pub const CHUNK_FREE_TICKS: u64 = 15;
 pub const CHUNK_STEP: f64 = 0.04;
 pub const CHUNK_BOUNCE: f64 = 3.0;
 pub const CHUNK_SLIDES: u32 = 600;
+/// A chunk raises dust where it lands from this many cells (`voxel-world.ts`, session 86).
+pub const LANDING_DUST_CELLS: usize = 20_000;
 /// The speed a chunk tips off an edge or a side at (m/s, `CHUNK_TIP`).
 pub const CHUNK_TIP: f64 = 0.8;
 pub const SMASH_LEAST: usize = 24576;
@@ -466,12 +468,12 @@ fn step_single_chunk(
                 ch.velocity = v;
                 continue;
             }
-            // (down along what it grazes, its sideways speed lost)
+            // (down along what it grazes, its sideways speed lost; not counted among its slides, it goes down: counted, as the oracle's,
+            // a piece sliding down a tall wall spent them all in a second or two and froze in the air beside it)
             let down = centre + DVec3::new(0.0, v.y * h, 0.0) - rot * c;
             if touches(&mut cur, down, rot).is_none() {
                 ch.position = down;
                 ch.rotation = rot;
-                ch.slides += 1;
                 v = DVec3::new(-v.x * 0.15, v.y, -v.z * 0.15);
                 ch.velocity = v;
                 continue;
@@ -532,12 +534,15 @@ fn step_single_chunk(
         if free > 0.0 {
             ch.position = from + (to - from) * free;
         }
-        let speed = v.length();
-        let dust_out = (speed > 3.0).then(|| DustCloudEvent {
-            position: Vec3::new(touch.x as f32, touch.y as f32, touch.z as f32),
-            radius: ((ch.cells as f32).cbrt() * 0.03).clamp(0.4, 3.0),
-            color: [0.62, 0.58, 0.52],
-            opacity: (speed as f32 * 0.08).clamp(0.2, 0.85),
+        // (its dust where it lands, as wide as it is, session 86: light, a puff of what it shook loose, from a large piece only; a cloud a
+        // piece, the fall of a building was a white wall. Its colour its matter's: the world's, `settle_chunks`)
+        let n = ch.cells as f32;
+        let foot = ch.position + ch.rotation * DVec3::new(c.x, 0.0, c.z);
+        let dust_out = (ch.cells > LANDING_DUST_CELLS).then(|| DustCloudEvent {
+            position: Vec3::new(foot.x as f32, foot.y as f32, foot.z as f32),
+            radius: (n.cbrt() * 0.01).clamp(0.3, 2.0),
+            color: [0.6, 0.58, 0.54],
+            opacity: (n / 5e5).clamp(0.08, 0.3),
         });
         ch.velocity = DVec3::ZERO;
         ch.angular_velocity = DVec3::ZERO;
@@ -581,15 +586,44 @@ fn holder_below(cur: &mut StaticCursor<'_>, feet: &[DVec3], position: DVec3, rot
     if long { under(cx - q, cz) && under(cx + q, cz) } else { under(cx, cz - q) && under(cx, cz + q) }
 }
 
+/// What holds a chunk at rest from under it (`holderBelow`, as [`holder_below`] looks): the static matter met going down under the middle
+/// of its box, from that middle to 15 cm under its bottom, else under both points a quarter of its length either side (a beam across a
+/// gap; the first's). `None`: nothing, it falls again. Its own object (`own`) is not looked at.
+pub fn chunk_holder(statics: &StaticMatter, own: ObjectId, feet: &[DVec3], position: DVec3, rotation: DQuat) -> Option<StaticRayHit> {
+    let mut lo = DVec3::splat(f64::INFINITY);
+    let mut hi = DVec3::splat(f64::NEG_INFINITY);
+    for &f in feet {
+        let wp = position + rotation * f;
+        lo = lo.min(wp);
+        hi = hi.max(wp);
+    }
+    if !lo.is_finite() {
+        return None;
+    }
+    let (top, low) = ((lo.y + hi.y) / 2.0, lo.y - 0.15);
+    let (cx, cz) = ((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0);
+    let mut cur = statics.cursor();
+    cur.prepare(DVec3::new(lo.x, low, lo.z) - DVec3::splat(0.05), hi + DVec3::splat(0.05), true, |oid| oid == own, true);
+    let mut under = |x: f64, z: f64| cur.ray(DVec3::new(x, top, z), DVec3::NEG_Y, top - low, false);
+    if let Some(h) = under(cx, cz) {
+        return Some(h);
+    }
+    let long = hi.x - lo.x > hi.z - lo.z;
+    let q = if long { hi.x - lo.x } else { hi.z - lo.z } / 4.0;
+    let (a, b) = if long { ((cx - q, cz), (cx + q, cz)) } else { ((cx, cz - q), (cx, cz + q)) };
+    let first = under(a.0, a.1)?;
+    under(b.0, b.1).map(|_| first)
+}
+
 /// Advance flying chunks ballistically against [`StaticMatter`] (`rayon`-parallel on native),
-/// returning settled chunk indices, hard-impact smash candidates (`>= SMASH_LEAST`), and dust events.
+/// returning settled chunk indices, hard-impact smash candidates (`>= SMASH_LEAST`), and dust events (each with its chunk's index).
 pub fn step_flying_chunks(
     chunks: &mut [FlyingChunk],
     dt: f64,
     tick: u64,
     kill_y: f64,
     statics: &StaticMatter,
-) -> (Vec<usize>, Vec<(usize, DVec3, f64)>, Vec<DustCloudEvent>) {
+) -> (Vec<usize>, Vec<(usize, DVec3, f64)>, Vec<(usize, DustCloudEvent)>) {
     #[cfg(not(target_arch = "wasm32"))]
     let results: Vec<(usize, bool, Option<(usize, DVec3, f64)>, Option<DustCloudEvent>)> = {
         use rayon::prelude::*;
@@ -634,7 +668,7 @@ pub fn step_flying_chunks(
             smashes.push(s);
         }
         if let Some(d) = du {
-            dust.push(d);
+            dust.push((idx, d));
         }
     }
     (settled, smashes, dust)

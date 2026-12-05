@@ -95,7 +95,8 @@ fn a_resting_static_object_becomes_pieces_that_can_be_held() {
     assert_eq!((pieces.len(), cells(&w, &pieces)), (2, count));
     steps(&mut w, 60);
     for &p in &pieces {
-        assert_eq!(w.objects[p].mode, Mode::Rigid);
+        // (a body, or at rest frozen where it stands: held, a body again)
+        assert!(matches!(w.objects[p].mode, Mode::Rigid | Mode::Static), "{:?}", w.objects[p].mode);
         let (lo, hi) = w.objects[p].world_aabb();
         assert!((lo.y - ground).abs() < 0.02 && hi.y < ground + 0.35, "it stands: {lo:?} {hi:?}");
     }

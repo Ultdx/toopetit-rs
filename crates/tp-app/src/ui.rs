@@ -103,7 +103,7 @@ pub fn draw_overlay(
     options: &mut RenderOptions,
     toast: Option<&str>,
     springs: &mut SpringPanel,
-    // (the panels of their own modules, drawn after Physics & Sandbox: `ui_actors.rs`)
+    // (the panels of their own modules, drawn after Physics & Sandbox: `ui_actors.rs`, `ui_granular.rs`)
     sections: &mut dyn FnMut(&mut egui::Ui),
 ) -> UiActions {
     let mut actions = UiActions::default();

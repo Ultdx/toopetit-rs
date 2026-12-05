@@ -131,6 +131,10 @@ pub struct FractureStats {
     pub dust: u64,
     /// Fragments at rest frozen to make room.
     pub frozen: u64,
+    /// Chunks at rest that fell again, nothing under them any more (`fellAgain`).
+    pub fell_again: u64,
+    /// Cells of ground laid in the terrain where their chunk came to rest.
+    pub deposited: u64,
 }
 
 /// The scene's `world.fracture…`, `world.blast…` over the oracle's.
@@ -485,11 +489,15 @@ impl VoxelWorld {
             let p = f.plan.point * VOXEL_SIZE_M;
             let reach = if f.plan.reach.is_finite() { f.plan.reach * VOXEL_SIZE_M } else { 1.0 };
             let at = blast.map_or(parent.position + parent.rotation * p, |b| b.0);
-            let strength = (job.cells as f64 / 4e5).clamp(0.2, 0.7);
+            // (thinner and narrower than the oracle's 0.2 to 0.7, 0.5 to 6 m: a collapse breaks in tens of waves, each its cloud)
+            let strength = (job.cells as f64 / 4e5).clamp(0.15, 0.45);
+            // (the colour of its matter, `mainMatterOf(o)`: a pale one for all, a brick wall raised white dust)
+            let m = self.main_matter_of(oid);
+            let color = self.palette.look(self.palette.look_of(m)).map_or([0.65, 0.61, 0.55], |l| [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32]);
             self.dust_clouds.push(DustCloudEvent {
                 position: Vec3::new(at.x as f32, at.y as f32, at.z as f32),
-                radius: reach.clamp(0.5, 6.0) as f32,
-                color: [0.65, 0.61, 0.55],
+                radius: reach.clamp(0.5, 4.0) as f32,
+                color,
                 opacity: strength as f32,
             });
         }
@@ -616,7 +624,7 @@ impl VoxelWorld {
 
     /// A piece asleep on static matter becomes static matter where it lies (`settlePiece`): it leaves the solver, and falls again once what
     /// it rests on goes. False when nothing holds it.
-    fn settle_piece(&mut self, id: ObjectId) -> bool {
+    pub(crate) fn settle_piece(&mut self, id: ObjectId) -> bool {
         let Some(o) = self.objects.get(id) else { return false };
         let (_, feet) = tp_physics::FlyingChunk::compute_feet(&o.volume);
         let mut points: Vec<DVec3> = feet.iter().map(|f| o.position + o.rotation * *f).collect();
@@ -731,5 +739,140 @@ impl VoxelWorld {
             let energy = 0.5 * o.mass * i.delta_v * i.delta_v;
             self.break_whole(i.object, local, energy);
         }
+    }
+}
+
+/// The chunks at rest looked at again each step (`SETTLED_ROUND`): one with nothing under it any more falls again.
+const SETTLED_ROUND: usize = 4;
+
+impl VoxelWorld {
+    /// The flying chunks of `settled` (their indices) at rest: static matter where they lie (`stepFlying`: `settled`, `restsOn`), on what
+    /// holds them from under them, looked at again by [`Self::round_settled`]; one under the world's floor gone. Static, a dig, a blast,
+    /// a slice and a ray meet them: as debris (the port's, to keep the static matter's grid light), they were met by nothing, and nothing
+    /// lay on them. What they lie on going, they fly again (`supports.rs`).
+    pub(crate) fn settle_chunks(&mut self, settled: &[usize]) {
+        for &idx in settled {
+            let ch = &self.flying_chunks[idx];
+            let oid = ch.object;
+            // Fallen out of the world (`voxel-world.ts:6650`): removed instead of left under `kill_y`.
+            if ch.position.y < self.kill_y {
+                self.remove_object(oid);
+                self.stats.fallen += 1;
+                continue;
+            }
+            // (a chunk of ground laid in the terrain where it comes to rest)
+            if self.objects.get(oid).is_some_and(|o| o.deposit) {
+                self.deposit_chunk(oid);
+                continue;
+            }
+            let holder = tp_physics::chunk_holder(&self.static_matter, oid, &ch.feet_local, ch.position, ch.rotation);
+            let rests = holder.map(|h| match h.object.filter(|_| !h.is_column) {
+                Some(on) => RestsOn::Object(on),
+                None => RestsOn::Terrain,
+            });
+            let (feet, at) = (ch.feet_local.clone(), ch.position);
+            let Some(o) = self.objects.get_mut(oid) else { continue };
+            (o.fragment, o.mode, o.rests_on, o.footprint) = (true, Mode::Static, rests, None);
+            (o.velocity, o.angular_velocity) = (DVec3::ZERO, DVec3::ZERO);
+            self.static_objects_dirty = true;
+            // (one the round let fall that comes to rest where it was, wedged: not looked at again, it fell and froze for good)
+            if self.fell_from.remove(&oid).is_some_and(|p| p.distance(at) < 0.02) {
+                continue;
+            }
+            self.settled_round.0.push((oid, feet));
+        }
+    }
+
+    /// A chunk of ground at rest laid in the terrain cell by cell where it lies (its cells over the air of the terrain, the others lost:
+    /// the place it froze at is free), its columns grown upwards for it; the object gone. Detached soil, grass and sand lay on the ground
+    /// as bodies for good.
+    pub(crate) fn deposit_chunk(&mut self, oid: ObjectId) {
+        let Some(o) = self.objects.get(oid) else { return };
+        let (position, rotation, volume) = (o.position, o.rotation, Arc::clone(&o.volume));
+        let (lo, hi) = o.world_aabb();
+        let mut host = WorldGrains::new(self);
+        crate::cut_resting::for_each_cell(&volume, |x, y, z, m| {
+            let p = position + rotation * ((DVec3::new(f64::from(x), f64::from(y), f64::from(z)) + DVec3::splat(0.5)) * VOXEL_SIZE_M);
+            let v = host.terrain_voxel(p);
+            if tp_physics::granular_relax::GrainWorld::get(&mut host, None, v.x, v.y, v.z) == 0 {
+                host.lay_in_terrain(v, p, m);
+            }
+        });
+        let grown = std::mem::take(&mut host.grown);
+        drop(host);
+        for c in grown {
+            self.transactions.shift_column(c.key.0, c.key.1, c.layers_below, c.revision_before, c.revision_after);
+        }
+        self.remove_object(oid);
+        self.note_water_edit((lo + hi) * 0.5, ((hi - lo) * 0.5).max_element() + 0.1);
+        self.fractures.stats.deposited += volume.solid_count;
+    }
+
+    /// A few chunks at rest looked at again (`roundSettled`, `SETTLED_ROUND` a step): one with nothing under it falls again. What took its
+    /// support did not always say so (a piece frozen against a facade, the facade blown away later): they hung in the air for good.
+    pub(crate) fn round_settled(&mut self) {
+        for _ in 0..SETTLED_ROUND {
+            let (list, next) = &mut self.settled_round;
+            if list.is_empty() {
+                break;
+            }
+            if *next >= list.len() {
+                *next = 0;
+            }
+            let at = *next;
+            let oid = list[at].0;
+            let Some(o) = self.objects.get(oid).filter(|o| o.chunk && o.mode == Mode::Static) else {
+                list.swap_remove(at);
+                continue;
+            };
+            *next += 1;
+            let feet = &self.settled_round.0[at].1;
+            if tp_physics::chunk_holder(&self.static_matter, oid, feet, o.position, o.rotation).is_none() {
+                self.fell_from.insert(oid, o.position);
+                self.relaunch_chunk(oid, DVec3::ZERO, DVec3::ZERO);
+                self.fractures.stats.fell_again += 1;
+            }
+        }
+    }
+
+    /// A chunk at rest flying again (`relaunch`): out of the static matter, from where it lies at `velocity` turning at `spin`, what
+    /// rested on it looked at again.
+    pub(crate) fn relaunch_chunk(&mut self, oid: ObjectId, velocity: DVec3, spin: DVec3) {
+        let tick = self.tick;
+        let Some(o) = self.objects.get_mut(oid) else { return };
+        let (lo, hi) = o.world_aabb();
+        (o.mode, o.rests_on, o.footprint) = (Mode::Debris, None, None);
+        let (center_local, feet_local) = tp_physics::FlyingChunk::compute_feet(&o.volume);
+        self.flying_chunks.push(tp_physics::FlyingChunk {
+            object: oid,
+            parent: None,
+            born_tick: tick,
+            position: o.position,
+            rotation: o.rotation,
+            velocity,
+            angular_velocity: spin,
+            center_local,
+            feet_local,
+            cells: o.volume.solid_count as usize,
+            slides: 0,
+            through: false,
+            bounced: false,
+            settled: false,
+        });
+        self.static_objects_dirty = true;
+        self.support_regions.push(SupportRegion { support: RestsOn::Object(oid), lo, hi });
+    }
+
+    /// A chunk at rest a blast reaches (`relaunch(body, center, force × 0.25, near)`): thrown away from the blast with the speed a
+    /// fracture gives its pieces, more near its centre (`near` 1 there), turning.
+    pub(crate) fn blast_chunk(&mut self, oid: ObjectId, center: DVec3, force: f64, near: f64) {
+        let Some(o) = self.objects.get(oid).filter(|o| o.chunk && o.mode == Mode::Static && o.volume.solid_count > 0) else { return };
+        let (lo, hi) = o.world_aabb();
+        let c = (lo + hi) * 0.5;
+        let d = (c - center + DVec3::new(0.0, 0.3, 0.0)).normalize_or_zero();
+        let speed = (force.max(0.0).sqrt() * 0.8).min(8.0) * (0.4 + 0.6 * near);
+        let mut r = Mulberry32::new((self.tick as i32).wrapping_mul(17) ^ slotmap::Key::data(&oid).as_ffi() as i32);
+        let spin = DVec3::new(r.next_f64() - 0.5, r.next_f64() - 0.5, r.next_f64() - 0.5) * 6.0;
+        self.relaunch_chunk(oid, d * speed, spin);
     }
 }

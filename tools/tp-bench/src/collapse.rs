@@ -92,6 +92,12 @@ pub fn run(args: &[String]) -> ExitCode {
 
     let mut awake = 0usize;
     let wall_t0 = Instant::now();
+    // (the steps' sums: contacts, Rapier, the grains, all: what the rest of a step costs)
+    let mut parts = [0.0f64; 4];
+    // (`TP_ORACLE_FRICTION`: every contact the oracle's 0.65)
+    if std::env::var("TP_ORACLE_FRICTION").is_ok() {
+        world.set_oracle_friction(true);
+    }
     for t in 0..steps {
         for &(bt, pos) in &blast_points {
             if t == bt {
@@ -122,6 +128,10 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         step_ms.push(dt_s);
         awake += world.physics.stats.awake_bodies;
+        parts[0] += world.stats.physics.contacts_ms;
+        parts[1] += world.stats.physics.rapier_ms;
+        parts[2] += world.stats.granular_ms;
+        parts[3] += dt_s;
     }
     let made = world.fractures.stats;
     let (total_bodies, total_chunks) = (made.bodies, made.chunks);
@@ -170,6 +180,18 @@ pub fn run(args: &[String]) -> ExitCode {
         && p99 <= 12.0
         && max_ms <= 25.0;
     println!("  gate (p99 <= 12 ms, max <= 25 ms): {}", if pass { "PASS" } else { "WARN" });
+    let statics = world.objects.values().filter(|o| o.mode == Mode::Static && o.fragment).count();
+    println!(
+        "  steps' sums: contacts {:.0} ms, rapier {:.0}, grains {:.0}, the rest {:.0} of {:.0}; at the end {} flying, {statics} pieces at rest as static matter, {} fell again, {} frozen",
+        parts[0],
+        parts[1],
+        parts[2],
+        parts[3] - parts[0] - parts[1] - parts[2],
+        parts[3],
+        world.flying_chunks.len(),
+        made.fell_again,
+        made.frozen
+    );
     if remaining_voxels < initial_voxels && (total_bodies + total_chunks) > 0 {
         ExitCode::SUCCESS
     } else {

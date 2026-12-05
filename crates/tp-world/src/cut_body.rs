@@ -139,7 +139,7 @@ impl VoxelWorld {
 
     /// Cells cut off that leave as grains: sand in clumps, soil and grass in clods, a small piece of anything as one grain with its cells.
     /// The others returned.
-    fn throw_loose(&mut self, parent: &GrainParent, cells: Vec<[i32; 4]>) -> Vec<Entry> {
+    pub(crate) fn throw_loose(&mut self, parent: &GrainParent, cells: Vec<[i32; 4]>) -> Vec<Entry> {
         let entries: Vec<Entry> = cells.into_iter().map(|c| (IVec3::new(c[0], c[1], c[2]), c[3] as u8)).collect();
         let (blast, mut out) = (GrainBlast::default(), Vec::new());
         let flying = self.granular.grains.len();
@@ -187,16 +187,21 @@ impl VoxelWorld {
             let o = &self.objects[oid];
             let (position, rotation, scale) = (o.position + o.rotation * (p.lo.as_dvec3() * VOXEL), o.rotation, o.density_scale);
             let (friction, restitution, linear, angular) = (o.friction, o.restitution, o.linear_damping, o.angular_damping);
-            let (base, palette) = (o.name.clone(), Arc::clone(&self.palette));
+            let (base, palette, felled, freed) = (o.name.clone(), Arc::clone(&self.palette), o.felled, o.freed);
             let id = self.objects.insert_with_key(|id| {
                 let mut n = VoxelObject::new(id, piece_name(&base, id), Mode::Rigid, p.volume);
                 (n.position, n.rotation, n.density_scale) = (position, rotation, scale);
                 (n.friction, n.restitution, n.linear_damping, n.angular_damping) = (friction, restitution, linear, angular);
+                // (a piece of a felled tree is one: its crown's airy boxes hold nothing up, its spin damped once it lies)
+                (n.felled, n.freed) = (felled, freed);
                 n.mass = n.estimate_mass(&palette) * scale;
                 n.fragment = debris;
                 n
             });
             self.attach_body_of(id, was.velocity, was.spin, debris, if debris { 12 } else { SLICE_BOXES });
+            if felled {
+                self.felling.push(id);
+            }
             // (the velocity it had there, turning with the object it was part of)
             if let (Some(m), Some(h)) = (motion(self, id), self.objects[id].body) {
                 let v = was.velocity + was.spin.cross(m.at - was.at) + p.push;
@@ -259,7 +264,8 @@ impl VoxelWorld {
         let (revision, felled, dims) = (o.revision, o.felled, o.volume.dims);
         let shapes = self.body_shapes(oid, boxes, 0);
         self.physics.replace_voxel_shapes(body, oid, &shapes, felled);
-        let members = [(&shapes[..], DVec3::ZERO, glam::DQuat::IDENTITY, dims.to_array(), false)];
+        self.set_matter_friction(oid, body);
+        let members = [(&shapes[..], DVec3::ZERO, glam::DQuat::IDENTITY, dims.to_array(), crate::world::airy_crown(felled, &shapes))];
         self.physics.contacts.ensure_points(body, revision, &members, false, false, true);
         // (a vehicle weighs what its scene says)
         if self.objects[oid].vehicle_id.is_some() {
@@ -308,6 +314,13 @@ impl VoxelWorld {
         let Some(o) = self.objects.get_mut(s.object) else { return };
         (o.position, o.rotation, o.velocity, o.angular_velocity) = (s.position, s.rotation, DVec3::ZERO, DVec3::ZERO);
         o.removed.clear();
+        // (frozen where it lay since, `damp_rubble`: a body again where it stood)
+        if o.body.is_none() && s.mode == Mode::Rigid {
+            (o.mode, o.rests_on, o.footprint, o.rest_at) = (Mode::Rigid, None, None, None);
+            self.static_objects_dirty = true;
+            self.attach_body_of(s.object, DVec3::ZERO, DVec3::ZERO, false, SLICE_BOXES);
+            return;
+        }
         let Some(body) = o.body else { return };
         if s.mode == Mode::Static {
             (o.mode, o.body, o.rests_on, o.footprint) = (Mode::Static, None, s.rests_on, s.footprint.clone());
@@ -388,6 +401,9 @@ impl VoxelWorld {
             }
             deltas.push(BrickDelta { target: TargetVolume::Object(oid), key, before, after: BrickState::capture(v, key), expected_revision_after: 0 });
         }
+        // (cut free: damped as rubble once it lies, `damp_rubble`. Not felled: with their crowns' airy boxes left out, as a felled tree's, a
+        // tree's halves lay on their trunks and rolled three times as far)
+        o.freed = Some(self.tick);
         if was_static {
             (o.rests_on, o.footprint) = (None, None);
         }
