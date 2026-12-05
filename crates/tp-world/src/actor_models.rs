@@ -39,6 +39,8 @@ impl VoxelWorld {
         }
         self.static_matter.refresh_palette(&self.palette);
         self.granular.refresh_palette(&self.palette);
+        let palette = Arc::clone(&self.palette);
+        self.physics.set_frictions(&palette, self.oracle_friction);
         self.imprint_table = ImprintTable::from_palette(&self.palette);
         self.vehicles_state.grips = GripTable::from_palette(&self.palette);
         self.terrain.palette = Arc::clone(&self.palette);

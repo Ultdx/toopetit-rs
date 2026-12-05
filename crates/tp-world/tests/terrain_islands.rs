@@ -123,23 +123,47 @@ fn a_craters_island_search_is_cheap() {
     assert!(w.stats.islands_ms < 60.0, "{:.1} ms", w.stats.islands_ms);
 }
 
-/// An island of soil falls as a body and comes to rest on the floor of its cut, not through its own column (a fragment ignores its
-/// parent for its first ticks: a terrain island has none to ignore).
+/// An island of soil falls as clods, never as a body (`granular.clods`; the port made it one, which lay on the ground for good), and
+/// they are laid in its cut: on its floor, none through it, none lost under the world.
 #[test]
-fn a_block_of_soil_cut_free_falls_as_a_body_and_rests_on_the_cut() {
+fn a_block_of_soil_cut_free_falls_as_clods_laid_in_its_cut() {
     let Some(mut w) = world("test-river") else { return };
-    let fallen = w.stats.fallen;
-    let (lo, _hi) = cut_block(&mut w, -0.87, 0.55, 4);
+    let (fallen, grains) = (w.stats.fallen, w.granular.grains.len());
+    let (lo, hi) = cut_block(&mut w, -0.87, 0.55, 4);
+    // (the ground's cells around the cut, the block's included)
+    let o = w.terrain.origin;
+    let (a, b) = (((lo - DVec3::splat(0.4) - o) * 100.0).floor().as_ivec3(), ((hi + DVec3::splat(0.4) - o) * 100.0).floor().as_ivec3());
+    let cells = |w: &VoxelWorld| {
+        let mut n = 0u64;
+        for z in a.z..b.z {
+            for y in a.y..b.y {
+                for x in a.x..b.x {
+                    n += u64::from(w.terrain.terrain_cell(x, y, z).is_some_and(|m| m != 0));
+                }
+            }
+        }
+        n
+    };
+    let before = cells(&w);
     w.step(FIXED_DT);
-    let body = w.objects.values().find(|o| o.name.starts_with("terrain_island_")).map(|o| o.id).expect("an island body");
-    let start = w.objects[body].world_aabb().0.y;
-    for _ in 0..180 {
+    // (no body of ground: what falls as one is the other matter in it, a stone)
+    let table = &w.granular.table;
+    for o in w.objects.values().filter(|o| o.name.starts_with("terrain_island_")) {
+        let d = o.volume.dims;
+        let loose = (0..d.z).flat_map(|z| (0..d.y).flat_map(move |y| (0..d.x).map(move |x| (x, y, z))))
+            .map(|(x, y, z)| o.volume.get(x, y, z))
+            .filter(|&m| m != 0 && (table.soft[m as usize] || table.is_granular(m)))
+            .count();
+        assert_eq!(loose, 0, "{} falls as a body with {loose} cells of soil, grass or sand", o.name);
+    }
+    let thrown = w.granular.grains.len() - grains;
+    assert!(thrown > 50, "it fell as clods: {thrown} grains");
+    for _ in 0..240 {
         w.step(FIXED_DT);
     }
-    let o = w.objects.get(body).expect("still there");
-    let (blo, _) = o.world_aabb();
-    let floor = lo.y - 0.05;
-    println!("the island's bottom: {start:.3} -> {:.3} m (the cut's floor {floor:.3}), fallen {} -> {}", blo.y, fallen, w.stats.fallen);
+    let (after, body): (u64, u64) = (cells(&w), w.objects.values().filter(|o| o.name.starts_with("terrain_island_")).map(|o| o.volume.solid_count).sum());
+    println!("{thrown} clods, {} still flying; the ground's cells around the cut {before} -> {after}, {body} in a body", w.granular.grains.len() - grains);
     assert_eq!(w.stats.fallen, fallen, "nothing fell under the world");
-    assert!(blo.y > floor - 0.06, "it went through the cut's floor: {:.3} < {:.3}", blo.y, floor);
+    assert!(w.granular.grains.len() <= grains + thrown / 10, "the clods are laid: {} still flying", w.granular.grains.len() - grains);
+    assert!(after + body >= before * 97 / 100, "laid where they fell: {before} cells around the cut, {after} after and {body} in a body");
 }

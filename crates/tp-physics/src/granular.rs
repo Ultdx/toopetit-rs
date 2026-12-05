@@ -47,8 +47,12 @@ pub struct GranularTable {
     pub kept: [u8; 256],
     /// Soft cohesive matter (soil/grass) that crumbles as clods rather than rigid bodies.
     pub soft: [bool; 256],
-    /// True if relaxation moves this material (granular or crumbly).
+    /// True if relaxation moves this material (granular or crumbly, and not switched off: [`Self::set_enabled`]).
     pub moves: [bool; 256],
+    /// The palette's own angle of repose (`tan θ`), before a game sets another ([`Self::set_repose_deg`]).
+    pub base_repose: [f32; 256],
+    /// Switched off by a game ([`Self::set_enabled`]): the relaxation neither slides nor crumbles it; its grains and clods are the same.
+    pub off: [bool; 256],
 }
 
 impl Default for GranularTable {
@@ -64,6 +68,8 @@ impl Default for GranularTable {
             kept: std::array::from_fn(|i| i as u8),
             soft: [false; 256],
             moves: [false; 256],
+            base_repose: [0.0; 256],
+            off: [false; 256],
         }
     }
 }
@@ -96,7 +102,37 @@ impl GranularTable {
             };
             t.moves[i] = t.repose[i] > 0.0 || t.overhang[i] > 0;
         }
+        t.base_repose = t.repose;
         t
+    }
+
+    /// Whether the relaxation moves entry `m` at all: it slides (granular) or crumbles (cohesive), and is not switched off.
+    pub fn slides_or_crumbles(&self, m: u8) -> bool {
+        self.base_repose[m as usize] > 0.0 || self.overhang[m as usize] > 0
+    }
+
+    /// Entry `m` moved by the relaxation or not (a game's switch, per matter): off, it keeps the slope and the ledge it is left with.
+    pub fn set_enabled(&mut self, m: u8, on: bool) {
+        let i = m as usize;
+        self.off[i] = !on;
+        self.moves[i] = on && (self.repose[i] > 0.0 || self.overhang[i] > 0);
+    }
+
+    /// Entry `m`'s angle of repose (degrees, 1 to 89), its palette's untouched (`base_repose`); for granular matter only. Its slopes
+    /// rest at the drop over the 8-voxel base this angle gives, counted from the grain's own level (invariant 8).
+    pub fn set_repose_deg(&mut self, m: u8, degrees: f64) {
+        let i = m as usize;
+        if self.base_repose[i] <= 0.0 {
+            return;
+        }
+        self.repose[i] = js_tan(degrees.clamp(1.0, 89.0).to_radians()) as f32;
+        self.moves[i] = !self.off[i];
+    }
+
+    /// Entry `m`'s angle of repose (degrees) as it is now, its palette's if none was set; `None` for matter that does not slide.
+    pub fn repose_deg(&self, m: u8) -> Option<f64> {
+        let t = self.repose[m as usize];
+        (t > 0.0).then(|| f64::from(t).atan().to_degrees())
     }
 
     #[inline]

@@ -164,6 +164,14 @@ impl VoxelWorld {
                 }
             }
         }
+        // (a part that lies on the rest of it, on matter of no part that may fall, a few cells over it: held by it too)
+        let loose: FxHashSet<u64> = found.closed.iter().filter(|n| !n.iter().any(|x| anchored.contains(x))).flatten().copied().collect();
+        let cut: FxHashSet<IVec3> = removed.iter().copied().collect();
+        for nodes in &found.closed {
+            if !nodes.iter().any(|n| anchored.contains(n)) && lies_on_rest(v, nodes, &loose, &cut, &mut memo) {
+                anchored.insert(nodes[0]);
+            }
+        }
         let by_bricks = self.falls_whole(v);
         let holds = |nodes: &[u64]| nodes.iter().any(|n| anchored.contains(n));
         let mut falling: Vec<Vec<[i32; 4]>> = Vec::new();
@@ -484,10 +492,16 @@ impl VoxelWorld {
     /// A resting object cut free (`release`, then `tip`): a body, no longer resting (it leaves its column if it was scattered there),
     /// felled, tipping about its hinge.
     pub(crate) fn release_cut(&mut self, oid: ObjectId, hinge: &[IVec3], bottom: &[(i32, i32)]) {
+        // (a flying chunk at rest, dug from under: it flies again, no body)
+        if self.objects.get(oid).is_some_and(|o| o.chunk) {
+            self.relaunch_chunk(oid, DVec3::ZERO, DVec3::ZERO);
+            return;
+        }
         self.release_scattered(oid);
         let palette = std::sync::Arc::clone(&self.palette);
         let tick = self.tick;
         let Some(o) = self.objects.get_mut(oid) else { return };
+        o.freed = Some(tick);
         if o.rests_on.is_some() {
             o.felled = true;
             self.felling.push(oid);
@@ -505,6 +519,81 @@ impl VoxelWorld {
             }
         }
     }
+}
+
+/// How far under a part (cells) the matter it lies on may be: a roof 3 cm over its walls lies on them.
+const LIE_GAP: i32 = 5;
+/// The cells of a part read at most to find what it lies on.
+const LIE_CELLS: usize = 1 << 20;
+
+/// Whether part `nodes` of `v` lies on its other matter, of none of the parts that may fall (`loose`): one of its cells with matter of
+/// another part at most `LIE_GAP` cells under it, over air that was there before the cut (`cut`: a part sawn off falls). A roof laid on its walls without touching them (the cabin of `mountains`, 3 cm over
+/// its walls' tops at the nearest: two parts from the start) is held by them; dropped whole, as the oracle's search drops it, a body of
+/// a few boxes over a hollow, it fell through the walls at the first blast near them. Its lowest bricks first: the first such cell ends it.
+fn lies_on_rest(v: &SparseVolume, nodes: &[u64], loose: &FxHashSet<u64>, cut: &FxHashSet<IVec3>, memo: &mut PartsMemo) -> bool {
+    let own: FxHashSet<u64> = nodes.iter().copied().collect();
+    let standing = |n: u64| !own.contains(&n) && !loose.contains(&n);
+    let mut order: Vec<u64> = nodes.to_vec();
+    order.sort_by_key(|&n| (BrickKey((n / 65536) as u32).coords()[1], n));
+    // (the cells read, counted: a building's part is millions of them; past `LIE_CELLS`, it does not lie on anything)
+    let mut read = 0usize;
+    for n in order {
+        let (key, label) = (BrickKey((n / 65536) as u32), (n % 65536) as u16);
+        let Some(parts) = volume_parts(v, key, memo) else { continue };
+        let [cx, cy, cz] = key.coords();
+        // (what may hold it there: a standing part of its own brick, or of the brick under it; else nothing to read in this brick)
+        let beside = (1..=parts.n as u16).any(|l| l != label && standing(node_of(key, l)));
+        let under_key = (cy > 0).then(|| BrickKey::new(cx, cy - 1, cz));
+        let under = under_key.and_then(|k| volume_parts(v, k, memo).map(|p| (k, p)));
+        let below = under.as_ref().is_some_and(|(k, p)| (1..=p.n as u16).any(|l| standing(node_of(*k, l))));
+        if !beside && !below {
+            continue;
+        }
+        // (with only the brick under it to lie on, its lowest rows alone)
+        let rows = if beside { 16 } else { LIE_GAP as usize };
+        let [bx, by, bz] = [cx, cy, cz].map(|c| c as i32 * 16);
+        for z in 0..16usize {
+            for y in 0..rows {
+                for x in 0..16usize {
+                    let i = x + 16 * y + 256 * z;
+                    if parts.labels[i] != label {
+                        continue;
+                    }
+                    read += 1;
+                    if read > LIE_CELLS {
+                        return false;
+                    }
+                    let (gx, gy, gz) = (bx + x as i32, by + y as i32, bz + z as i32);
+                    for yy in (gy - LIE_GAP..gy).rev() {
+                        if yy < 0 {
+                            break;
+                        }
+                        let (k, p): (BrickKey, &tp_physics::parts::BrickParts) = if yy >= by {
+                            (key, &parts)
+                        } else if let Some((k, p)) = &under {
+                            (*k, p)
+                        } else {
+                            break;
+                        };
+                        let l = p.labels[((gx & 15) + 16 * (yy & 15) + 256 * (gz & 15)) as usize];
+                        if l == 0 {
+                            // (air the cut made: a part sawn off lies over its gap, it falls)
+                            if cut.contains(&IVec3::new(gx, yy, gz)) {
+                                break;
+                            }
+                            continue;
+                        }
+                        let under_node = node_of(k, l);
+                        if standing(under_node) {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// A body cut free's boxes per chunk of 64³ (`budgetOf` of a freed body, `bounded`): `max(its box budget, 8)` a chunk at most, and
@@ -584,7 +673,7 @@ pub fn tip(o: &VoxelObject, hinge: &[IVec3], bottom: &[(i32, i32)], tick: u64) -
 }
 
 /// Every cell with matter of `v`, brick by brick.
-fn for_each_cell(v: &SparseVolume, mut f: impl FnMut(i32, i32, i32, u8)) {
+pub(crate) fn for_each_cell(v: &SparseVolume, mut f: impl FnMut(i32, i32, i32, u8)) {
     for (k, b) in &v.bricks {
         let [bx, by, bz] = k.coords().map(|c| c as i32 * 16);
         for i in 0..tp_voxel::BRICK_CELLS {
@@ -641,6 +730,20 @@ pub(crate) fn piece_volume(piece: tp_physics::parts::PartPiece) -> SparseVolume 
 pub const FELLED_LYING: f64 = 0.7;
 pub const FELLED_DAMPING: f32 = 4.0;
 
+/// Rubble comes to rest (`RUBBLE_DAMPING`, the scene's `settle.damping`, linear and angular, 1/s): a large piece (over `RUBBLE_LEAST`
+/// cells, `settle.maxVoxels`) of a fracture, or cut free, damped while it touches static matter, from `RUBBLE_AFTER` steps after it was
+/// made. Pressed against each other or rocking on a slope, pieces kept moving at 0.1 m/s for as long as they were looked at.
+pub const RUBBLE_DAMPING: (f32, f32) = (1.0, 2.0);
+pub const RUBBLE_AFTER: u64 = 30;
+pub const RUBBLE_LEAST: u64 = 4000;
+/// Rubble at rest this many steps is frozen where it lies; still moving this long after it was made (steps, `settle.latest` 6 s), slower
+/// than `REST_SLOW` (m/s), too.
+pub const REST_STEPS: u64 = 60;
+pub const RUBBLE_LATE: u64 = 360;
+pub const REST_SLOW: f64 = 0.7;
+/// How long a felled object may take to fall (steps): past it, one still standing is damped as rubble.
+pub const FELLED_FALL: u64 = 240;
+
 impl VoxelWorld {
     /// The felled objects tilted past `FELLED_LYING`: their spin damped, and no longer looked at (`felling` of the physics' step).
     pub(crate) fn damp_felled(&mut self) {
@@ -657,6 +760,65 @@ impl VoxelWorld {
             if 1.0 - 2.0 * (q.x * q.x + q.z * q.z) < FELLED_LYING {
                 self.physics.set_angular_damping(b, FELLED_DAMPING);
                 self.felling.remove(i);
+            }
+        }
+    }
+
+    /// Rubble's damping on or off as it touches static matter or leaves it (`physics-world.ts`, phase 33.4): a piece of a fracture, an
+    /// object cut free; the oracle leaves felled ones out, here one lying is damped too (the halves of a sliced tree rocked on their crowns
+    /// for good), never one still falling.
+    pub(crate) fn damp_rubble(&mut self) {
+        let tick = self.tick;
+        let mut settle: Vec<ObjectId> = Vec::new();
+        for (id, o) in self.objects.iter_mut() {
+            // (a fracture's large piece, as the oracle's; anything cut free, small or not: crumbs of a sliced crown rolled for 30 s)
+            let freed = o.freed.filter(|_| !o.fragment);
+            if o.mode != Mode::Rigid || !(freed.is_some() || (o.broken_of.is_some() && o.volume.solid_count > RUBBLE_LEAST)) {
+                continue;
+            }
+            let Some(h) = o.body else { continue };
+            // (a felled one while it may still be falling; standing after that, it trembled on its foot for good)
+            if o.felled && self.felling.contains(&id) && freed.is_none_or(|at| tick < at + FELLED_FALL) {
+                continue;
+            }
+            let born = self.physics.filter_meta.get(&id).map_or(0, |m| m.born_tick);
+            let on = self.physics.contacts.enabled_count.get(&h).is_some_and(|&n| n > 0) && tick.saturating_sub(born) > RUBBLE_AFTER;
+            // (at rest on static matter, within `REST_DRIFT` and `REST_TURN` of where its rest began for `REST_STEPS`, or still moving
+            // `RUBBLE_LATE` after it was made or cut free, slowly: frozen where it lies when matter holds it from under it, as the
+            // oracle's (`settlePiece`, phase 33.4, session 86). Pieces of a tree crept down a slope at 4 cm/s and never slept)
+            // (never one a hand holds)
+            // (the step it was made or cut free known: a piece with neither is not looked at)
+            let made = self.physics.filter_meta.get(&id).map(|m| m.born_tick);
+            if on && (freed.is_some() || made.is_some()) && !self.physics.grabs.values().any(|g| g.body == h) {
+                let since = freed.unwrap_or(born).max(made.unwrap_or(0));
+                if let Some((p, q, v, _, _)) = self.physics.body_pose(h) {
+                    let a = o.rest_at.get_or_insert((p, q, tick));
+                    if a.0.distance(p) > tp_physics::REST_DRIFT || 1.0 - a.1.dot(q).abs() > tp_physics::REST_TURN {
+                        *a = (p, q, tick);
+                    }
+                    if tick - a.2 >= REST_STEPS || (tick.saturating_sub(since) >= RUBBLE_LATE && v.length() < REST_SLOW) {
+                        settle.push(id);
+                    }
+                }
+            } else {
+                o.rest_at = None;
+            }
+            // (by its body: one made again has none)
+            if on == (o.damped == Some(h)) {
+                continue;
+            }
+            o.damped = on.then_some(h);
+            let spin = if o.felled { FELLED_DAMPING } else { o.angular_damping };
+            let (linear, angular) = if on { (RUBBLE_DAMPING.0, RUBBLE_DAMPING.1.max(spin)) } else { (o.linear_damping, spin) };
+            self.physics.set_linear_damping(h, linear);
+            self.physics.set_angular_damping(h, angular);
+        }
+        for id in settle {
+            // (none held from under it: it goes on)
+            if !self.settle_piece(id) {
+                if let Some(o) = self.objects.get_mut(id) {
+                    o.rest_at = None;
+                }
             }
         }
     }

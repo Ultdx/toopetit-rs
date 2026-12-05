@@ -517,6 +517,12 @@ impl crate::world::VoxelWorld {
             return;
         }
         let taken = std::mem::take(&mut self.terrain_taken);
+        // (the cells taken wake the granular matter around them: `o.edited`, the oracle's list of every cell written in static matter)
+        if self.granular_flow {
+            for &c in &taken {
+                self.granular.relaxation.edit(None, c);
+            }
+        }
         let t0 = web_time::Instant::now();
         let side = crate::terrain_stream::COL_SIDE;
         let (mut lo, mut hi) = (IVec3::splat(i32::MAX), IVec3::splat(i32::MIN));
@@ -535,10 +541,11 @@ impl crate::world::VoxelWorld {
         self.stats.islands_ms = t0.elapsed().as_secs_f64() * 1000.0;
     }
 
-    /// An island of the terrain taken out of its columns and dropped (`detachClosed`, `flushFragments`): its granular cells as
-    /// grains (`granular.scatter`: clumps of `MAX_CLUMP` at most), the rest as rubble when small (`RUBBLE_VOXELS`), else a body; what the
-    /// grains have no room for falls with the body (lost, it left the air where it was). Written and moved brick by brick.
-    /// Not ported: soil's and grass's clods (a body here), decor's particles, the fragment budget.
+    /// An island of the terrain taken out of its columns and dropped (`detachClosed`, `flushFragments`): its sand as grains
+    /// (`granular.scatter`), its soil and grass as clods (`granular.clods`), a small piece of anything as one grain (`RUBBLE_VOXELS`),
+    /// the rest a body; the sand, soil and grass the grains have no room for one chunk, laid in the terrain where it comes to rest (the
+    /// port's: a body of ground lay on the ground for good). Written and moved brick by brick. Not ported: decor's particles, the
+    /// fragment budget.
     fn detach_terrain(&mut self, index: usize, island: Island) {
         use glam::DVec3;
         let origin = self.terrain.origin;
@@ -570,15 +577,18 @@ impl crate::world::VoxelWorld {
         }
         let Some(parent) = parent else { return };
 
+        // (its cells; whole bricks kept as they are when they fall whole as a body: neither grains nor clods)
+        let table = &self.granular.table;
+        let loose_of: [bool; 256] = std::array::from_fn(|m| table.is_granular(m as u8) || table.soft[m]);
+        let loose = |m: u8| loose_of[m as usize];
         let (mut lo, mut hi) = (IVec3::splat(i32::MAX), IVec3::splat(i32::MIN));
-        let (mut grains, mut rest): (Vec<(IVec3, u8)>, Vec<(IVec3, u8)>) = (Vec::new(), Vec::new());
-        let most = tp_physics::MAX_GRAINS.saturating_sub(self.granular.grains.len()) * tp_physics::MAX_CLUMP as usize;
+        let mut cells: Vec<[i32; 4]> = Vec::new();
         let mut whole: Vec<(IVec3, u8)> = Vec::new();
         for (at, content) in island.bricks {
             let o = at * 16;
             if let NodeContent::Uniform(m) = content {
                 (lo, hi) = (lo.min(o), hi.max(o + 16));
-                if !self.granular.table.is_granular(m) || grains.len() + BRICK_CELLS > most {
+                if !loose(m) {
                     whole.push((at, m));
                     continue;
                 }
@@ -594,8 +604,7 @@ impl crate::world::VoxelWorld {
                 }
                 let p = o + IVec3::new(i & 15, (i >> 4) & 15, i >> 8);
                 (lo, hi) = (lo.min(p), hi.max(p + 1));
-                let grain = self.granular.table.is_granular(m) && grains.len() < most;
-                if grain { &mut grains } else { &mut rest }.push((p, m));
+                cells.push([p.x, p.y, p.z, i32::from(m)]);
             }
         }
         // (the water reads its ground there again; what rests on it is checked)
@@ -604,33 +613,27 @@ impl crate::world::VoxelWorld {
         self.support_regions
             .push(crate::supports::SupportRegion { support: crate::supports::RestsOn::Terrain, lo: wlo, hi: whi });
 
-        let tick = self.tick;
-        for clump in grains.chunks(tp_physics::MAX_CLUMP as usize) {
-            let mid = clump.iter().map(|&(p, _)| p.as_dvec3() + DVec3::splat(0.5)).sum::<DVec3>() / clump.len() as f64;
-            let ms: Vec<u8> = clump.iter().map(|&(_, m)| m).collect();
-            self.granular.spawn_cells(origin + mid * tp_voxel::VOXEL, DVec3::ZERO, tick, ms[0], ms.len() as u32, 0, ms, 0);
+        // (sand as grains, soil and grass as clods, a small piece of anything as one grain: `throw_loose`, as a cut object's; soil and grass
+        // never a body, `granular.clods`)
+        let frame = tp_physics::ObjectFrame { position: origin, rotation: [0.0, 0.0, 0.0, 1.0] };
+        let left = self.throw_loose(&tp_physics::granular_throw::GrainParent { frame, velocity: DVec3::ZERO }, cells);
+        // (loose matter the grains had no room for: one chunk that flies and is laid in the terrain where it comes to rest, no body)
+        let (soft, rest): (Vec<(IVec3, u8)>, Vec<(IVec3, u8)>) = left.into_iter().partition(|e| loose(e.1));
+        if !soft.is_empty() {
+            let (mut a, mut b) = (IVec3::splat(i32::MAX), IVec3::splat(i32::MIN));
+            for &(p, _) in &soft {
+                (a, b) = (a.min(p), b.max(p));
+            }
+            let mut vol = SparseVolume::new(b - a + IVec3::ONE);
+            for &(p, m) in &soft {
+                let q = p - a;
+                vol.set(q.x, q.y, q.z, m);
+            }
+            let name = format!("terrain_island_{}_{index}", self.tick);
+            let id = self.spawn_flying_chunk(&name, vol, world_of(a), glam::DQuat::IDENTITY, DVec3::ZERO, DVec3::ZERO, None, false);
+            self.objects[id].deposit = true;
         }
         if rest.is_empty() && whole.is_empty() {
-            return;
-        }
-        if whole.is_empty() && rest.len() <= crate::world::RUBBLE_VOXELS {
-            // (a grain a matter, laid where it lands)
-            let mut by: Vec<(u8, DVec3, u32)> = Vec::new();
-            for &(p, m) in &rest {
-                let at = p.as_dvec3() + DVec3::splat(0.5);
-                match by.iter_mut().find(|b| b.0 == m) {
-                    Some(b) => {
-                        b.1 += at;
-                        b.2 += 1;
-                    }
-                    None => by.push((m, at, 1)),
-                }
-            }
-            for (m, sum, n) in by {
-                if self.granular.grains.len() + 1 < tp_physics::MAX_GRAINS {
-                    self.granular.spawn_grain(origin + sum / n as f64 * tp_voxel::VOXEL, DVec3::ZERO, tick, m, n, 0);
-                }
-            }
             return;
         }
         let (mut rlo, mut rhi) = (IVec3::splat(i32::MAX), IVec3::splat(i32::MIN));
@@ -656,6 +659,7 @@ impl crate::world::VoxelWorld {
             let q = p - rlo;
             vol.set(q.x, q.y, q.z, m);
         }
+        let tick = self.tick;
         let name = format!("terrain_island_{tick}_{index}");
         self.add_fragment(parent, name, vol, world_of(rlo), glam::DQuat::IDENTITY, DVec3::ZERO, DVec3::ZERO);
     }

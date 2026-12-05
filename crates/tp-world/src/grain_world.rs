@@ -107,7 +107,7 @@ impl<'a> WorldGrains<'a> {
         self.w.terrain.job_ro.is_some() || self.w.terrain.flat_ground
     }
 
-    fn terrain_voxel(&self, p: DVec3) -> IVec3 {
+    pub(crate) fn terrain_voxel(&self, p: DVec3) -> IVec3 {
         ((p - self.w.terrain.origin) * 100.0).floor().as_ivec3()
     }
 
@@ -219,7 +219,7 @@ impl<'a> WorldGrains<'a> {
     }
 
     /// One cell laid in the terrain, its column made or grown upwards for it.
-    fn lay_in_terrain(&mut self, v: IVec3, p: DVec3, m: u8) -> bool {
+    pub(crate) fn lay_in_terrain(&mut self, v: IVec3, p: DVec3, m: u8) -> bool {
         let key = (v.x >> 6, v.z >> 6);
         let tick = self.w.tick;
         let t = &mut self.w.terrain;

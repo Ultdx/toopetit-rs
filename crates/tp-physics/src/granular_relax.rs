@@ -463,6 +463,10 @@ impl Granular {
     /// it rests within the same check.
     pub fn check<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, tick: u64) -> bool {
         let m = w.get(s, x, y, z);
+        // (switched off by the game: it stays as it is)
+        if self.table.off[m as usize] {
+            return false;
+        }
         let tan = f64::from(self.table.repose[m as usize]);
         if !(tan > 0.0) {
             // (past a settling deadline, only what has nothing under it or stands thin moves: slopes and ledges stay)
