@@ -4,6 +4,7 @@
 //! panic (of any thread), a pose that is no number, a step or a tool over 100 ms, the memory, bodies sunk in the static matter or fallen
 //! out of the world. The renderer and the particle water (the GPU's) are not there.
 //!   tp-bench play [--scenes=lab,dunes] [--minutes=3] [--seed=1] [--slow=100] [--actions] [--only=slice,grab] [--threads=0] [--until=step]
+//!     [--no-keep] (an actor's slow parts' contacts written at each step, `VoxelContacts::keep_proxies` off)
 //! With the water's and the columns' threads as the app has them, a run is not the same twice: `--threads=0` leaves them out.
 
 use std::collections::{HashMap, VecDeque};
@@ -127,9 +128,10 @@ fn grounds(w: &VoxelWorld) -> (DVec3, f64) {
     (DVec3::new(c.x, w.focus.y, c.z), (0.4 * (hi.x - lo.x).min(hi.z - lo.z)).clamp(2.0, 40.0))
 }
 
-fn world_of(loaded: &LoadedScene, threads: bool) -> VoxelWorld {
+fn world_of(loaded: &LoadedScene, threads: bool, args: &[String]) -> VoxelWorld {
     let mut w = VoxelWorld::from_loaded_scene(loaded);
     w.blast_loose = 0.1;
+    w.physics.contacts.keep_proxies &= !has_flag(args, "no-keep");
     if threads {
         w.play_water(loaded, tp_world::WATER_SPEED);
         w.terrain.start_pool(1);
@@ -139,7 +141,7 @@ fn world_of(loaded: &LoadedScene, threads: bool) -> VoxelWorld {
 
 impl<'a> Player<'a> {
     fn new(loaded: &'a LoadedScene, models: &'a HashMap<&'static str, Option<AddedModel>>, args: &'a [String], seed: u32) -> Self {
-        let w = world_of(loaded, !threads_off(args));
+        let w = world_of(loaded, !threads_off(args), args);
         let (home, range) = grounds(&w);
         let start = w.focus;
         Self {
@@ -580,7 +582,7 @@ impl<'a> Player<'a> {
     /// F5: the scene loaded again.
     fn reload(&mut self) {
         let t = Instant::now();
-        let w = world_of(self.loaded, !threads_off(self.args));
+        let w = world_of(self.loaded, !threads_off(self.args), self.args);
         tp_render::drop_later(std::mem::replace(&mut self.w, w));
         self.seen.clear();
         self.under.clear();
