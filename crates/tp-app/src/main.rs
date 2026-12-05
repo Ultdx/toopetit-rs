@@ -50,7 +50,7 @@ struct CliConfig {
     measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`, `torch`,
     /// `crowns`: the F3 panel's "Fine Crowns" changed, the Actors & Vehicles section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`,
-    /// `w`), `end`: nothing), the longest frame of each stretch between two printed.
+    /// `w`, `hand`), `end`: nothing), the longest frame of each stretch between two printed.
     play: Vec<(f64, String)>,
     /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
     eye: Option<[f64; 5]>,

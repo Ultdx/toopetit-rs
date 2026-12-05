@@ -353,7 +353,7 @@ impl ActiveApp {
     }
 
     /// `--play`'s actions of the section: `character` (Spawn Character), `vehicle` (Spawn Vehicle, the catalogue's first: waits for it),
-    /// `f` and `e` (the keys), `w` (the forward key held, or let go).
+    /// `f` and `e` (the keys), `w` (the forward key held, or let go), `hand` (Torch in Hand).
     pub(crate) fn play_actors(&mut self, action: &str) {
         match action {
             "character" => self.actors_ui.asked.push(Ask::SpawnCharacter),
@@ -368,6 +368,7 @@ impl ActiveApp {
             "f" => self.toggle_character(),
             "e" => self.toggle_vehicle(),
             "w" => self.fly.forward = !self.fly.forward,
+            "hand" => self.actors_ui.asked.push(Ask::HandTorch),
             _ => {}
         }
     }
