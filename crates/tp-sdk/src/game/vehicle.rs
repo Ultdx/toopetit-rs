@@ -1,14 +1,15 @@
 //! Driving the world's vehicles (the oracle demo's `pilot.ts`): the player's controls turned into `vehicle/v1` commands for a vehicle's
 //! kind (on wheels or tracks: throttle, brake, steering; a plane: its throttle held and raised by Shift, lowered by Ctrl, its nose and
 //! roll by the motion keys; a boat, a plane without wheels: throttle and rudder), sent when they change and every quarter of a second;
-//! the vehicle nearest a point; the chase view's target, heading and speed. A character that gets in rides a seat when the vehicle has
-//! one, else leaves the world until it gets out again, beside the vehicle.
+//! the vehicle nearest a point; the chase view's target, heading and speed. A character that gets in rides a free seat (every vehicle
+//! has one: the world gives a seatless one its `driver`), else, all taken, leaves the world until it gets out again, beside the vehicle.
 
 use glam::DVec3;
 use serde_json::{Value, json};
 use tp_physics::{ObjectId, VehicleCommand};
 use tp_world::{Command, CommandOutcome, SPAWN_DEFAULTS, SeatRequest, VoxelWorld, WorldQueries};
 
+use super::character::CharacterController;
 use super::input::Controls;
 
 /// How a vehicle is driven.
@@ -148,6 +149,12 @@ impl Pilot {
     }
 
     fn take_rider(world: &mut VoxelWorld, vehicle: &VehicleInfo, who: &str) -> Result<Rider, String> {
+        let a = world.model_actors.list.iter().find(|a| a.id == who).ok_or_else(|| format!("{who}: gone"))?;
+        if a.ragdoll {
+            return Err(format!("{who}: limp"));
+        }
+        // (its walk stopped, at rest: it rides as it stands)
+        CharacterController::new(who).release(world);
         let seats: Vec<String> = world
             .vehicles
             .iter()
@@ -163,9 +170,6 @@ impl Pilot {
             }
         }
         let a = world.model_actors.list.iter().find(|a| a.id == who).ok_or_else(|| format!("{who}: gone"))?;
-        if a.ragdoll {
-            return Err(format!("{who}: limp"));
-        }
         let mut spec = a.made.clone();
         if let Some(o) = spec.as_object_mut() {
             (o.remove("path"), o.remove("from"));

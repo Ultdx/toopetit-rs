@@ -5,6 +5,9 @@
 //! (`poseParts`); the characters' footfalls pressed after it (`physics-world.ts`: `footfalls`, `pressLater`).
 //!
 //! The port presses at once (the oracle without its pool of generation workers: `pressLater` presses in the step).
+//!
+//! A vehicle whose spec has no seat gets one, `driver` ([`default_seat`]), so a driver rides it in the world (the oracle's scenes give
+//! their vehicles none; its demo's own cars have theirs).
 
 use glam::{DQuat, DVec3, IVec3};
 use rapier3d::prelude::{MassProperties, RigidBodyHandle};
@@ -18,6 +21,20 @@ use tp_scene::LoadedScene;
 
 use crate::terrain_stream::{COL_SIDE, TerrainStream};
 use crate::world::VoxelWorld;
+
+/// How deep a default seat is under the top of its vehicle's matter (m): a person's hips, the rest of it out.
+const SEAT_DEPTH: f64 = 0.95;
+
+/// The seat of a vehicle that has none (`driver`, m from its corner): over the middle of its box, sunk [`SEAT_DEPTH`] under the top of
+/// its matter there, so its rider stands out of the roof, the hatch or the cockpit from the hips up, facing its front. Its exit is the
+/// world's (a metre out of its side).
+pub fn default_seat(volume: &tp_voxel::SparseVolume) -> tp_physics::SeatSpec {
+    let d = volume.dims;
+    let (x, z) = (d.x / 2, d.z / 2);
+    let top = (0..d.y).rev().find(|&y| volume.get(x, y, z) != 0).map_or(d.y, |y| y + 1);
+    let y = (top as f64 * 0.01 - SEAT_DEPTH).max(0.0);
+    tp_physics::SeatSpec { id: "driver".into(), at: [x as f64 * 0.01, y, z as f64 * 0.01], exit: None }
+}
 
 /// The terrain as the stamps and the wheels read it: its loaded columns, its relief as generated where none is.
 pub(crate) struct TerrainGround<'a> {
@@ -174,8 +191,12 @@ impl VoxelWorld {
         }
     }
 
-    /// A vehicle on object `oid`'s body: weighed, its parts mounted (`ids`: the scene's objects by id), registered.
-    pub(crate) fn make_vehicle(&mut self, oid: ObjectId, body: RigidBodyHandle, spec: VehicleSpec, ids: &FxHashMap<String, ObjectId>) -> u32 {
+    /// A vehicle on object `oid`'s body: weighed, its parts mounted (`ids`: the scene's objects by id), a seat given when it has none,
+    /// registered.
+    pub(crate) fn make_vehicle(&mut self, oid: ObjectId, body: RigidBodyHandle, mut spec: VehicleSpec, ids: &FxHashMap<String, ObjectId>) -> u32 {
+        if spec.seats.is_empty() {
+            spec.seats.push(default_seat(&self.objects[oid].volume));
+        }
         // (its matter scaled to its mass: a solid steel body of a car's size weighs 47 tonnes)
         if let Some(mass) = spec.mass {
             let had = self.objects[oid].mass;

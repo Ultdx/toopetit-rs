@@ -118,10 +118,18 @@ fn a_vehicle_of_another_scene_is_spawned_driven_and_left() {
         w.step(FIXED_DT);
     }
     let parked = w.objects[added.object].position;
-    // (the driver gets in: the car has no seat, the driver leaves the world until it gets out)
+    // (the driver gets in: the scene's car has no seat of its own, the world gave it one; the driver rides it, in the world)
     let near = nearest_vehicle(&w, DVec3::new(0.0, 1.0, 0.0), 6.0).expect("the car near the driver");
     let mut pilot = Pilot::enter(&mut w, near, Some("driver")).unwrap();
-    assert!(characters(&w).is_empty(), "in the car");
+    w.step(FIXED_DT);
+    let over_the_car = |w: &tp_world::VoxelWorld| {
+        let s = character_state(w, "driver").expect("the driver in the world");
+        let (lo, hi) = w.objects[added.object].world_aabb();
+        assert!(s.riding && s.feet.x > lo.x && s.feet.x < hi.x && s.feet.z > lo.z && s.feet.z < hi.z, "riding over the car: {s:?} in {lo}..{hi}");
+        assert!(s.feet.y > lo.y && s.feet.y < hi.y, "its hips in the car, the rest out: {} in {}..{}", s.feet.y, lo.y, hi.y);
+    };
+    over_the_car(&w);
+    assert!(characters(&w).iter().any(|c| c.id == "driver" && c.riding), "listed, riding");
     let go = Controls { forward: 1.0, ..Default::default() };
     for _ in 0..180 {
         pilot.before_step(&mut w, &go, FIXED_DT).unwrap();
@@ -129,9 +137,10 @@ fn a_vehicle_of_another_scene_is_spawned_driven_and_left() {
     }
     let drove = w.objects[added.object].position - parked;
     assert!(drove.x > 2.0 && drove.z.abs() < 1.5, "three seconds of throttle along +x: {drove}");
+    over_the_car(&w);
     let view = pilot.view(&w).unwrap();
     assert!(view.speed > 1.0, "{view:?}");
-    // (the chase view its full distance back: the ray goes through the car and its wheels)
+    // (the chase view its full distance back: the ray goes through the car, its wheels and its driver)
     let mut rig = CameraRig::default();
     let chase = rig.chase(&w, pilot.vehicle.object, view.target, view.distance, view.heading, -0.3, 1.0);
     assert!((chase.eye.distance(view.target + DVec3::Y * 0.6) - view.distance).abs() < 1e-6, "{chase:?} for {view:?}");
