@@ -691,7 +691,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                     if slow_ms.is_some_and(|s| frame_cpu_ms + world_ms > s) {
                         println!(
-                            "  slow f{f:>5}: world {world_ms:7.1} ms [stream {:.1}, of it scattered {:.1}, statics {:.1}] | frame {frame_cpu_ms:7.1} ms (tree step {:.1} [harvest {:.1}, roots {:.1}, walk {:.1}, instances {:.1} = regions {:.1} + hits {:.1} + variants {:.1} + pages {:.1}, submit {:.1}] / sync {:.1} [objects {:.1}, nodes {:.1}, flush {:.1}, splat {:.1}] / enc {:.1} / sub {:.1}) | GPU {:.1} ms | nodes {} (+{}) | atlas {} bricks, {} layers",
+                            "  slow f{f:>5}: world {world_ms:7.1} ms [stream {:.1}, of it scattered {:.1}, statics {:.1}] | frame {frame_cpu_ms:7.1} ms (tree step {:.1} [harvest {:.1}, roots {:.1}, walk {:.1}, sort {:.1}, prelude {:.1}, instances {:.1} = regions {:.1} + hits {:.1} + variants {:.1} + pages {:.1}, submit {:.1}] / sync {:.1} [objects {:.1}, nodes {:.1}, flush {:.1}, splat {:.1}] / enc {:.1} / sub {:.1}) | GPU {:.1} ms | nodes {} (+{}) | atlas {} bricks, {} layers",
                             world.as_ref().map_or(0.0, |w| w.stats.stream_ms),
                             world.as_ref().map_or(0.0, |w| w.stats.scatter_ms),
                             world.as_ref().map_or(0.0, |w| w.stats.statics_ms),
@@ -699,6 +699,8 @@ pub fn run(args: &[String]) -> ExitCode {
                             renderer.tree_lod.step_parts.harvest,
                             renderer.tree_lod.step_parts.roots,
                             renderer.tree_lod.step_parts.walk,
+                            renderer.tree_lod.step_parts.sort,
+                            renderer.tree_lod.step_parts.prelude,
                             renderer.tree_lod.step_parts.instances,
                             renderer.tree_lod.terrain.as_ref().map_or(0.0, |t| t.inst_parts[0]),
                             renderer.tree_lod.terrain.as_ref().map_or(0.0, |t| t.inst_parts[1]),

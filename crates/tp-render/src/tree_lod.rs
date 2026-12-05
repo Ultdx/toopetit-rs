@@ -1126,6 +1126,9 @@ pub struct StepParts {
     pub walk: f64,
     pub instances: f64,
     pub submit: f64,
+    /// The walk's end (its wants sorted) and what comes before the batch's instances (the regions arrived, the queues read).
+    pub sort: f64,
+    pub prelude: f64,
     /// The frame's uploads by part (ms, set by the renderer): the objects' trees, the nodes' rows, the atlas's flush, the splat.
     pub objects: f64,
     pub nodes: f64,
@@ -2272,6 +2275,7 @@ impl RenderTreeLod {
             walk.wants.push((key, id, stamp, k, bx, by, bz, urgent));
         }
         self.step_parts.walk = t_part.elapsed().as_secs_f64() * 1000.0;
+        let t_part = Instant::now();
         if walk.stack.is_empty() {
             // (its end: the wants the best first, sent from here as the generator frees up)
             let mut wants = std::mem::take(&mut walk.wants);
@@ -2281,6 +2285,8 @@ impl RenderTreeLod {
         } else {
             self.walk = Some(walk);
         }
+        self.step_parts.sort = t_part.elapsed().as_secs_f64() * 1000.0;
+        let t_prelude = Instant::now();
 
         // 4. Generate highest-priority leaves in one GPU batch (sync in warm_up, async live).
         // (no more parents than the atlas's room holds their 8 children past `EDIT_ROWS` rows and the nodes waiting for one: asked without
@@ -2334,6 +2340,7 @@ impl RenderTreeLod {
                     node_keys.push((k - 1, 2 * bx + ox, 2 * by + oy, 2 * bz + oz));
                 }
             }
+            self.step_parts.prelude = t_prelude.elapsed().as_secs_f64() * 1000.0;
             let t_inst = Instant::now();
             let found = rt.instances_for_batch(ctx, &node_keys, warm_up_mode || !self.detach_scatter);
             self.step_parts.instances = t_inst.elapsed().as_secs_f64() * 1000.0;
