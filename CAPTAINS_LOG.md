@@ -3360,7 +3360,7 @@ on the CPU with its forest (7.3 s, 3.4 of it level 10), its own scattered object
 - **The scattered objects standing in a far brick** are made off the frame; the edit waits for them.
 
 The same view, the same car: 22 bricks applied, 0.6 ms in a frame at most, no parent made on the CPU. In `tp-app`'s own window, from the scene's camera:
-no frame over 81 ms in the first 12 s.
+no frame over 82 ms in the first 12 s.
 
 `far_edits.rs`: a block 300 m away leaves the same cells as the CPU's way (`EditQueue::parents_here`) in levels 1 to 6; 3 cells of 4,096 differ at level 7 and
 179 at level 8, where the generator stamps fewer objects.
