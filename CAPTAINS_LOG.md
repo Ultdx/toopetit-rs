@@ -2345,6 +2345,12 @@ matter: fixed since), 5 ignored. Gates against `main` `f81dfe4`, A-B-A-B under t
 **Known point, the steps after a blast are slower** (`collapse`): p50 1.32 / 1.40 → 2.66 / 2.61 ms, the longest 8.0 / 7.9 → 16.2 / 15.7 ms, and
 22.6 ms on one run since the thread (the gate: 25). More of the tower breaks now (6 661 cells left → 74). The cause is not traced; first
 suspect, not checked: some 300 lumps of up to 4 096 cells laid as grains 1 000 cells a step.
+**Its cause (05/12):** the median is Rapier's, 1.44 of 1.67 ms: the tower's rubble really falls now. The slow steps are the six where an object
+breaks, up to 15.8 ms: the search of what still holds (6.6), four bodies (5.4), the flying pieces (2.2). Nothing waits for the reading.
+**Tried, not kept** (`claude/physics-steps`, `26aa6d1`): the pieces made on the fracture's thread, the search a step later. A-B-A-B under the
+lock, CPU 3 to 28 %: `collapse` longest 16.7 / 16.3 → 18.1 / 18.6 ms, p50 1.74 / 1.71 → 2.04 / 2.03, p99 8.6 / 8.3 → 7.5 / 8.5; `city-blast`
+longest 81.8 / 80.0 → 76.2 / 70.2. Not checked: the bench's steps follow one another at once, so a step may wait for the thread, which
+a game's 16 ms between steps would spare it. To be measured paced before it is tried again.
 
 ---
 
@@ -3230,7 +3236,13 @@ Cost on the RTX 2070, 1920 × 1080, main, off and on in turn, twice (other sessi
 felling the birch beside the eye, one frame of 93 to 116 ms, then 54 to 58 ms (3 runs) with its boxes and its mass made on every thread (`felled_shapes`,
 `estimate_mass`, the oracle's felling still to the bit), then 45 ms (3 runs) with the dig above, against 2.2 s on main; "Fine Crowns" off and on again, 2.7 to 3.2 s each (the scene loaded again).
 
-**Not checked.** The walking figures of the step's volumes (to measure on `next`). A branch cut off a tree falls without
+**The forest's freezes, on foot** (`tp-bench gpu --scenes=test-forest --fly --walk --speed=8 --pace=60`, 60 s into new ground, release, 1280 × 720; `f81dfe4`
+built with the walking bench added, `638e4a4`, never to be merged). Main, 5 runs (one at the app's detail): 22 to 43 frames over 33 ms after the first 15, **16 or 17 over 100 ms, the longest 1.0 to 1.2 s**,
+nearly all of it `scattered` in the world's step. `next`, 2 runs: **none over 33 ms**; at `tp-app`'s detail (0.5, 3 m), one of 34 ms. Flown at 80 m over
+the ground, main: 18 and 19 frames over 33 ms, 17 over 100 ms; next: none. Without a renderer to share the volumes, trees near the walker were not yet objects
+in 169 of 446 looks of the first 10 s, then never (no step over 12 ms, unoptimized).
+
+**Not checked.** A branch cut off a tree falls without
 fronds, in voxels (the oracle's too). A tree felled by a blast may keep its crown's old place for the frames its own tree takes to be made.
 
 **Verification.** `cargo check --workspace --all-targets` 0 warnings, the five crates' `wasm32` check; the tests named above and the oracle's
