@@ -768,7 +768,7 @@ impl ActiveApp {
             .and_then(|(m, until)| if Instant::now() < *until { Some(m.as_str()) } else { None });
         let raw_input = self.egui_state.take_egui_input(&self.window);
         let mut actions = ui::UiActions::default();
-        let held_speed = self.held_speed();
+        let held_view = self.held_view();
         let mut springs = ui::SpringPanel { rate: self.spring_rate, count: self.world.user_springs().len(), speed: self.water_speed };
         let full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
             actions = ui::draw_overlay(
@@ -795,7 +795,7 @@ impl ActiveApp {
             if self.active_tool == SandboxTool::Slice {
                 ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
             }
-            ui_actors::hud(ctx, &self.actors_ui, held_speed);
+            ui_actors::hud(ctx, &self.actors_ui, held_view);
         });
         self.spring_rate = springs.rate;
         self.apply_actors_panel();
