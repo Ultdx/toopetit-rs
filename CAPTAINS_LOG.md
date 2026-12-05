@@ -3420,3 +3420,36 @@ after 17 s at 72 %, the pressure at 0, 90 to 94 frames a second then. Fast play 
 
 **Verification**: `cargo check --workspace --all-targets` 0 warnings, the wasm check clean. `far_edits`, `blast_drawn`, `edited_plants`, `full_atlas_edits` and
 `tp-render`'s 27 unit tests pass.
+
+---
+
+### Session 30, Suite 6 (branch `claude/big-city-a45ec1`) — 05/12/2026 : The Freezes After a Blast or a Shot on a Regional Building
+
+Found by Session 31's rough play (`tp-bench play`): a step of 1.4 to 2.8 s in `test-castle` after a shot, nine steps of 0.2 to 0.5 s in a row
+in `big-city` after a blast. Two causes, neither the one first suspected (the island search: it made no brick at all).
+- **`big-city`: the same bricks given back and made again at each step**, up to 22 206 of them. When the focus moves, a building's bricks away
+  from it are given back, those around flying pieces too, then made again for them; and a piece asked for the whole box of its next third of a
+  second. The focus now keeps what moving things are by, and a body or a flying chunk asks for what it can touch in the next three steps.
+  The grains ask for nothing: they read the buildings' design since B6. Most made in a step after it: 1 326 in the same run. **Departs from the
+  oracle**, whose workers are asked for that third of a second ahead of time; here the step makes what it asks for.
+- **`test-castle`: a keep's footing.** The first piece cut off a building is looked at against what it stands on: five bricks made under each of
+  its columns, 2 760 bricks of laid stones. Now each column is read up to the first brick that holds its cells, on all threads, none kept; one
+  column in `S` a side, the oracle's rule (`footStride` of the whole footprint). Once per building, and only where it rests on something: those
+  of `big-city` do not.
+- **On all threads, sixteen were no faster than one** for a keep of laid stones (653 ms against 466): its caches behind their locks (invariant 13).
+  Each thread has the generator's caches of its own now, as at load (`VoxelGenerator::for_another_thread`): **58 ms**.
+
+| `tp-bench play`, two threads, the steps over 100 ms | before | after |
+| --- | --- | --- |
+| `test-castle`, seed 2, step 4944 (the shot) | 1 650 ms | under 100 ms |
+| `big-city`, seed 1, steps 620 to 628 (the blast) | 223 to 474 ms | none, 73 ms at most |
+
+(The runs are not the same twice with the water's and columns' threads on: the two worst steps as reported, and no step of
+`test-castle`, seed 2, or `big-city`, seeds 1 to 5, spends 100 ms in `stream` any more.)
+
+**Left:** a rocket of 1.5 m in a building (`tp-bench city-blast`) has some twenty steps of 40 to 76 ms, its fracture's.
+
+**Verification Gate:** `cargo check --workspace --all-targets` **PASS (0 warnings)**, the wasm check clean, the regional and supports tests
+**PASS** (`regional_*`, `supports_oracle`, and before the last change `felling_oracle`, `constructions`, `cut_body_world`, `structure_world`,
+`rough_play`). New: `the_bricks_around_a_body_stay_while_the_focus_moves` (280 bricks made; 790 without the fix),
+`regional_buildings_stand_at_their_first_check`. Not checked in `tp-app`.
