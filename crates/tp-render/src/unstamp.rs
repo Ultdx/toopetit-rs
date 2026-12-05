@@ -36,7 +36,7 @@ pub(crate) type Refresh = (usize, u32, u8, [i32; 3], f64);
 pub(crate) struct Unstamping {
     inst: RegionInstance,
     volume: Arc<SparseVolume>,
-    /// The generator's batches taken in when it began: the one in flight then may still hold it.
+    /// The batches sent when it began: those still in flight may hold it.
     since: u64,
     /// The edited nodes its matter reaches, the finest first, still to make again; `None` until the tree is walked.
     edited: Option<VecDeque<(u8, [i32; 3])>>,
@@ -66,7 +66,7 @@ impl RenderTreeLod {
         let q = o.rotation;
         let inst = rt.job.instance_of(&o.id, o.rule, o.seed, o.column, o.position, DQuat::from_xyzw(q[0], q[1], q[2], q[3]), o.dims);
         let Ok(volume) = rt.job.variant_volume(o.rule, o.seed, false) else { return true };
-        rt.unstamping.push(Unstamping { inst, volume, since: self.harvested, edited: None, made: FxHashSet::default() });
+        rt.unstamping.push(Unstamping { inst, volume, since: self.batches_sent, edited: None, made: FxHashSet::default() });
         true
     }
 
@@ -93,7 +93,7 @@ impl RenderTreeLod {
             // crater's that cut it, applied: the nodes over them would keep it as they are reduced)
             if u.edited.is_none() {
                 let (lo, hi) = bricks_of(&u.inst);
-                if self.generating() && self.harvested == u.since || self.edit_queue.waits_within(lo, hi) {
+                if self.batches_done < u.since || self.edit_queue.waits_within(lo, hi) {
                     return true;
                 }
                 u.edited = Some(self.leave_nodes(&u.inst));

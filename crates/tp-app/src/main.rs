@@ -197,13 +197,14 @@ impl ActiveApp {
         let mut renderer = VoxelRenderer::new(&ctx, cfg.shaders_dir.clone(), format)
             .map_err(|e| format!("VoxelRenderer::new failed: {e}"))?;
         // (the application's quality, as the oracle's game sets its renderer: the frame budget on, the image traced at the window's
-        // size and lowered only by the budget; the tree's detail at its finest LOD 0.75 and 10 m of fine reach (Yohan's middle
-        // ground: looking around test-river they hold 272k of the atlas's 393k rows, 0.5 and 12 m held 365k, the oracle's game's 1
-        // and 3 m 142k), coarsened by the budget down to 1 and 3 m: all of it settings of the F3 panel)
+        // size and lowered only by the budget; the tree's detail at its finest LOD 0.5 and 3 m of fine reach: 1 cm
+        // cells out to 23 m, as with LOD 0.75 and 10 m before, the distance half again finer; roaming test-river and test-forest after
+        // 25 s they hold 185,000 to 233,000 of the atlas's 393,000 rows, its pressure at 0), coarsened by the budget down to LOD 1: all of it
+        // settings of the F3 panel)
         renderer.options.budget = tp_render::FrameBudget::app();
         renderer.options.post.reconstruct_scale = 1.0;
-        renderer.options.detail_scale = 0.75;
-        renderer.options.detail_reach_m = 10.0;
+        renderer.options.detail_scale = 0.5;
+        renderer.options.detail_reach_m = 3.0;
         // (the trees up close in branches and fronds, Yohan's wish: the F3 panel's "Fine Crowns" goes back to the oracle's)
         renderer.options.near_crowns = true;
 

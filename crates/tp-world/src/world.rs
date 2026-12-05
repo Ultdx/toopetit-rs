@@ -100,6 +100,8 @@ pub struct WorldStats {
     pub time_s: f64,
     pub step_ms: f64,
     pub stream_ms: f64,
+    /// The part of `stream_ms` that made the scattered objects of the columns that arrived.
+    pub scatter_ms: f64,
     /// The part of `stream_ms` that refreshed the static matter's view of the columns.
     pub statics_ms: f64,
     pub physics: PhysicsStepStats,
@@ -2554,7 +2556,9 @@ impl VoxelWorld {
             }
         }
         self.queue_water_columns();
+        let t_scatter = Instant::now();
         self.integrate_columns(false);
+        self.stats.scatter_ms = t_scatter.elapsed().as_secs_f64() * 1000.0;
         // (the regional objects' edits noted, their bricks given back away from the focus, made around the bodies awake)
         self.step_regional();
         let t_statics = Instant::now();
@@ -2858,6 +2862,7 @@ impl VoxelWorld {
             time_s: self.time_s,
             step_ms,
             stream_ms: self.stats.stream_ms,
+            scatter_ms: self.stats.scatter_ms,
             statics_ms: self.stats.statics_ms,
             physics: self.physics.stats,
             object_count: self.objects.len(),
