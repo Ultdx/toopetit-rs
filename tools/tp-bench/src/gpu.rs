@@ -187,6 +187,8 @@ pub fn run(args: &[String]) -> ExitCode {
             "far_water" => renderer.water.far = false,
             "clouds" => o.clouds = false,
             "taa" => o.post.reconstruct = false,
+            // (the bodies near the eye kept in the sun's maps, no ray of their own: B1's O.1 off)
+            "sun_bodies" => o.sun_bodies = false,
             other => eprintln!("unknown --off option: {other}"),
         }
     }
