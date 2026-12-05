@@ -150,6 +150,8 @@ struct Running {
     held: Held,
     captured: bool,
     looking: bool,
+    /// A hook ran outside the steps (a key, a button): what it changed is drawn at the next frame.
+    touched: bool,
     last: Instant,
     shot: Option<(PathBuf, Instant)>,
     egui_ctx: egui::Context,
@@ -285,6 +287,7 @@ impl Running {
             held: Held::default(),
             captured: false,
             looking: false,
+            touched: false,
             last: Instant::now(),
             shot,
             egui_ctx,
@@ -326,9 +329,6 @@ impl Running {
             self.call(1.0, |g, cx| g.after_step(cx));
         }
         let aspect = self.config.width as f64 / self.config.height.max(1) as f64;
-        if steps > 0 {
-            self.sync.objects(&mut self.world, &mut self.renderer);
-        }
         self.sync.water(&self.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
         // (the world's events and the game's own, then the camera where the game puts it)
         let mut events = std::mem::take(&mut self.asks.events);
@@ -343,8 +343,10 @@ impl Running {
         if std::mem::take(&mut self.asks.palette_grew) {
             self.renderer.extend_palette(&self.ctx, &self.world.palette);
         }
-        // (what the hooks changed outside the steps, a torch put down while paused: drawn now)
-        self.sync.objects(&mut self.world, &mut self.renderer);
+        // (the objects drawn as they are once a frame the world stepped, or a hook ran outside the steps: a torch put down while paused)
+        if steps > 0 || std::mem::take(&mut self.touched) {
+            self.sync.objects(&mut self.world, &mut self.renderer);
+        }
         self.sync.terrain(&mut self.world, &mut self.renderer);
         let mut shakes = std::mem::take(&mut self.asks.shakes);
         let shaken = crate::shake_camera(&self.camera, &mut shakes);
@@ -486,6 +488,7 @@ impl ApplicationHandler for Host {
                 }
                 let alpha = (r.world.pace.accumulator / FIXED_DT).clamp(0.0, 1.0);
                 r.call(alpha, |g, cx| g.on_button(cx, button, pressed));
+                r.touched = true;
             }
             WindowEvent::KeyboardInput { event: key, .. } => {
                 let PhysicalKey::Code(code) = key.physical_key else { return };
@@ -500,6 +503,7 @@ impl ApplicationHandler for Host {
                 if !key.repeat {
                     let alpha = (r.world.pace.accumulator / FIXED_DT).clamp(0.0, 1.0);
                     r.call(alpha, |g, cx| g.on_key(cx, code, pressed));
+                    r.touched = true;
                 }
             }
             WindowEvent::Focused(false) => {
