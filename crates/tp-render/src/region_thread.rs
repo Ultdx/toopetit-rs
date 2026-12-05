@@ -65,11 +65,8 @@ impl RegionThread {
         loop {
             match self.from.try_recv() {
                 Ok(placed) => {
-                    for (k, _) in &placed.full {
-                        self.asked.remove(&(k.0, k.1, -1));
-                    }
-                    for (k, _) in &placed.lod {
-                        self.asked.remove(k);
+                    for k in placed.keys() {
+                        self.asked.remove(&k);
                     }
                     job.take_regions(placed);
                     self.came = true;

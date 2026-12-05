@@ -744,7 +744,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     if trace_lod && (f + 1) % 60 == 0 {
                         let t = renderer.tree_lod.take_trace();
                         println!(
-                            "  lod f{:>5} {:>5.1} s | nodes {:>7} (+{:>5} made) | asks read {:>3}, ids {:>6} (known {:>6}) | coarse leaves {:>7}, left unasked {:>7}, wanted {:>6} (asked {:>5}) | batches {:>3}, parents {:>5}, busy frames {:>2}, root batches {:>2} | deferred {:>4} (regions {:>4}, variants {:>4}, near {:>3}), followed {:>5} | regions held {:>6} + {:>6}, cleared {:>3} | P {:.2}",
+                            "  lod f{:>5} {:>5.1} s | nodes {:>7} (+{:>5} made) | asks read {:>3}, ids {:>6} (known {:>6}) | coarse leaves {:>7}, left unasked {:>7}, wanted {:>6} (asked {:>5}) | batches {:>3}, parents {:>5}, busy frames {:>2}, root batches {:>2} | deferred {:>4} (regions {:>4}, variants {:>4}, near {:>3}), followed {:>5} | regions held {:>6} + {:>6}, cleared {:>3} | harvest ms a frame: paging {:.2}, read {:.2}, taken {:.2} (longest {:.1}, {:.1}, {:.1}) | P {:.2}",
                             f + 1,
                             t_run.elapsed().as_secs_f64(),
                             stats.tree_nodes,
@@ -768,6 +768,12 @@ pub fn run(args: &[String]) -> ExitCode {
                             t.regions.0,
                             t.regions.1,
                             t.regions.2,
+                            t.harvest[0] / t.frames.max(1) as f64,
+                            t.harvest[1] / t.frames.max(1) as f64,
+                            t.harvest[2] / t.frames.max(1) as f64,
+                            t.harvest_most[0],
+                            t.harvest_most[1],
+                            t.harvest_most[2],
                             stats.atlas_pressure
                         );
                         gen_since = 0;

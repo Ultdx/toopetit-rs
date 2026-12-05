@@ -114,6 +114,38 @@ pub fn want_key(apparent: f64, d: f64, detail: f64, behind: bool, unseen: bool) 
     if behind { key * 0.25 } else { key }
 }
 
+/// What a batch reads of a scattered instance (`instances_for_batch`): its numbers alone, copied, never its `id`.
+#[derive(Clone, Copy)]
+struct Hit {
+    rule_index: usize,
+    seed: i32,
+    p: [f64; 3],
+    cos: f64,
+    sin: f64,
+    lo: [f64; 3],
+    hi: [f64; 3],
+    col_x: i32,
+    col_z: i32,
+    index: i32,
+}
+
+impl Hit {
+    fn of(s: &RegionInstance) -> Self {
+        Self {
+            rule_index: s.rule_index,
+            seed: s.seed,
+            p: s.p,
+            cos: s.cos,
+            sin: s.sin,
+            lo: s.lo,
+            hi: s.hi,
+            col_x: s.col_x,
+            col_z: s.col_z,
+            index: s.index,
+        }
+    }
+}
+
 /// Per-brick GPU compute job (`row`, `level`, `origin_x/y/z` in tree voxels, `node_id`).
 #[derive(Clone, Copy, Debug)]
 pub struct BrickGpuJob {
@@ -820,21 +852,34 @@ impl TerrainRuntime {
         let t0 = Instant::now();
 
         // Pass 2: collect AABB candidates from warmed regions and build missing variants in parallel.
-        let mut raw_hits: Vec<(usize, u8, [f64; 3], [f64; 3], Vec<RegionInstance>)> =
+        // (Session 39: the nodes of 8 cm and coarser keep their instances' numbers alone, read in place; cloned whole, a `String` each,
+        // they took 6 to 8 ms of a frame generating 1 024 nodes. Those of 1 to 4 cm keep them whole for their exact test.)
+        #[allow(clippy::type_complexity)]
+        let mut raw_hits: Vec<(usize, u8, [f64; 3], [f64; 3], Vec<Hit>, Vec<RegionInstance>)> =
             Vec::with_capacity(active_nodes.len());
         let mut warm_keys: Vec<(usize, i32, bool)> = Vec::new();
+        let mut warm_seen: FxHashSet<(usize, i32, bool)> = FxHashSet::default();
         for (idx, k, lo, hi, min_dim) in active_nodes {
             if placing && !self.job.regions_missing(&[(lo, hi, min_dim)]).is_empty() {
                 late_nodes.push(idx);
                 continue;
             }
-            let hits = self.job.instances_in_lod(lo, hi, min_dim, false);
+            let (hits, whole) = if k <= 3 {
+                let whole = self.job.instances_in_lod(lo, hi, min_dim, false);
+                (whole.iter().map(Hit::of).collect::<Vec<_>>(), whole)
+            } else {
+                let mut hits = Vec::new();
+                self.job.instances_in_lod_each(lo, hi, min_dim, |s| hits.push(Hit::of(s)));
+                (hits, Vec::new())
+            };
             if !hits.is_empty() {
                 let need_near = k <= 3;
-                for inst in &hits {
-                    warm_keys.push((inst.rule_index, inst.seed, need_near));
+                for h in &hits {
+                    if warm_seen.insert((h.rule_index, h.seed, need_near)) {
+                        warm_keys.push((h.rule_index, h.seed, need_near));
+                    }
                 }
-                raw_hits.push((idx, k, lo, hi, hits));
+                raw_hits.push((idx, k, lo, hi, hits, whole));
             }
         }
 
@@ -858,7 +903,7 @@ impl TerrainRuntime {
             out[idx] = None;
         }
         let mut batch_pins: FxHashSet<u32> = FxHashSet::default();
-        for (idx, k, lo, hi, hits) in raw_hits {
+        for (idx, k, lo, hi, hits, whole) in raw_hits {
             if building {
                 let keys: Vec<(usize, i32, bool)> = hits.iter().map(|i| (i.rule_index, i.seed, k <= 3)).collect();
                 if !self.job.warm_variants_detached(&keys) {
@@ -870,8 +915,8 @@ impl TerrainRuntime {
             let exact_touch = k <= 3;
             let need_near = k <= 3;
             let mut node_insts = Vec::with_capacity(hits.len());
-            for inst in hits {
-                if exact_touch && !self.job.instance_touches(&inst, lo, hi) {
+            for (i, inst) in hits.into_iter().enumerate() {
+                if exact_touch && !self.job.instance_touches(&whole[i], lo, hi) {
                     continue;
                 }
                 let slot = self.ensure_far_slot(ctx, inst.rule_index, inst.seed);
@@ -1066,6 +1111,10 @@ pub struct LodTrace {
     pub followed: u64,
     /// The scatter's regions held (whole, of the coarse levels) and the times their caches were cleared, in all.
     pub regions: (usize, usize, u64),
+    /// The harvest's time by part, summed (ms): the near parts paged in, the batch read back, its nodes taken into the tree; and the
+    /// longest frame of it.
+    pub harvest: [f64; 3],
+    pub harvest_most: [f64; 3],
 }
 
 /// The last frame's step of the terrain's tree, by part (ms): the batch harvested, the roots, the walk, the next batch's instances
@@ -1643,9 +1692,14 @@ impl RenderTreeLod {
             self.pending_gen.clear();
             return Ok(0);
         };
+        let t_read = Instant::now();
         let Some(res) = rt.gpu_gen.try_harvest_nodes(device) else {
             return Ok(0);
         };
+        let read = t_read.elapsed().as_secs_f64() * 1000.0;
+        self.trace.harvest[1] += read;
+        self.trace.harvest_most[1] = self.trace.harvest_most[1].max(read);
+        let t_apply = Instant::now();
         let Some(pending) = self.pending_gen.pop_front() else {
             return Ok(0);
         };
@@ -1819,6 +1873,9 @@ impl RenderTreeLod {
         if !made.is_empty() {
             self.parents_arrived(made);
         }
+        let taken = t_apply.elapsed().as_secs_f64() * 1000.0;
+        self.trace.harvest[2] += taken;
+        self.trace.harvest_most[2] = self.trace.harvest_most[2].max(taken);
         Ok(integrated)
     }
 
@@ -1847,8 +1904,11 @@ impl RenderTreeLod {
         if let Some(rt) = self.terrain.as_mut().filter(|_| !warm_up_mode) {
             rt.gpu_gen.pump_near(ctx, PAGE_MOST);
         }
+        let pumped = t_part.elapsed().as_secs_f64() * 1000.0;
         let mut generated = self.harvest_pending_gen(&ctx.device)?;
         self.step_parts = StepParts { harvest: t_part.elapsed().as_secs_f64() * 1000.0, ..StepParts::default() };
+        self.trace.harvest[0] += pumped;
+        self.trace.harvest_most[0] = self.trace.harvest_most[0].max(pumped);
         let t_part = Instant::now();
         if warm_up_mode && !self.pending_gen.is_empty() {
             if let Some(ref mut rt) = self.terrain {
