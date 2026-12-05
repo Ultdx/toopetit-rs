@@ -36,6 +36,33 @@ fn a_channels_water_runs_downstream_and_carries_its_inflow() {
     let mean = trace.iter().map(|v| v[0]).sum::<f64>() / trace.len() as f64;
     println!("carried {:.3} L/s of 2; at (48, 2) {mean:.3} m/s down the channel, its largest change a step {jumps:.4} m/s", carried * 1000.0);
     assert!((carried * 1000.0 - 2.0).abs() < 0.5, "the inflow carried: {} L/s", carried * 1000.0);
+
+    // (drawn: the corner x 48, z 2 of the column there packs what the 4 × 4 columns around it carry over their depth)
+    w.draw_flow = true;
+    let inst = w.build_tile_instances(3, 0);
+    let o = (2 * 16) * tp_physics::WATER_FLOATS;
+    let bits = inst[o + 12].to_bits();
+    let packed = [half(bits as u16), half((bits >> 16) as u16)];
+    let (mut sx, mut sz, mut sd) = (0.0, 0.0, 0.0);
+    for z in 0..4 {
+        for x in 46..50 {
+            if let Some(v) = w.column_velocity(x, z) {
+                let d = w.tiles[&(x.div_euclid(16), 0)].depth[(x.rem_euclid(16) + 16 * z) as usize];
+                (sx, sz, sd) = (sx + v[0] * d, sz + v[1] * d, sd + d);
+            }
+        }
+    }
+    let want = [sx / sd, sz / sd];
+    println!("corner (48, 2): packed {packed:?}, from column_velocity {want:?}");
+    assert!((packed[0] as f64 - want[0]).abs() < 2e-3 * want[0].abs().max(0.1) && (packed[1] as f64 - want[1]).abs() < 2e-3, "packed as computed");
+}
+
+/// A half float's value (normal ones and nought).
+fn half(h: u16) -> f32 {
+    let e = (h >> 10) & 0x1f;
+    let m = (h & 0x3ff) as f32 / 1024.0;
+    let v = if e == 0 { 0.0 } else { (1.0 + m) * 2f32.powi(e as i32 - 15) };
+    if h & 0x8000 != 0 { -v } else { v }
 }
 
 #[test]

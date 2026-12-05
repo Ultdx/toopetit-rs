@@ -214,10 +214,13 @@ fn seen_changes(sw: &mut ShallowWater, lava: bool, sent: &mut FxHashMap<(i32, i3
         let was = sent.entry(k).or_insert_with(|| Box::new([f32::NAN; 768]));
         // (never sent: NaN, sent)
         let mut send = (0..256).any(|i| !((at(i) - was[i]).abs() <= seen));
-        let flow = sw.draw_flow.then(|| sw.tile_velocities(k.0, k.1));
+        // (its velocities looked at every 8 steps, the tiles in turn, or when its level sends it: each step, the water's thread took a
+        // third longer)
+        let due = (sw.stats.steps as i64 + 3 * k.0 as i64 + 5 * k.1 as i64).rem_euclid(8) == 0;
+        let flow = (sw.draw_flow && (send || due)).then(|| sw.tile_velocities(k.0, k.1));
         if let Some(f) = flow.as_ref().filter(|_| !send) {
-            // (by 5 cm/s and a fifth of the speed: a fast current's fluxes ripple from step to step)
-            let same = |a: f32, b: f32| (a - b).abs() <= 0.05 + 0.2 * a.abs().max(b.abs()) || (a.is_nan() && b.is_nan());
+            // (by 10 cm/s and 30 % of the speed: a fast current's fluxes ripple from step to step, and a streak a third off is not seen)
+            let same = |a: f32, b: f32| (a - b).abs() <= 0.1 + 0.3 * a.abs().max(b.abs()) || (a.is_nan() && b.is_nan());
             send = (0..256).any(|i| !same(f[i][0], was[256 + i]) || !same(f[i][1], was[512 + i]));
         }
         if send {

@@ -1461,34 +1461,59 @@ impl ShallowWater {
         let (x0, z0) = (tx * TILE_SIDE, tz * TILE_SIDE);
         let mut ring = [[0.0f64; 3]; 20 * 20];
         if self.draw_flow {
+            // (the 3 × 3 tiles around it looked up once, their columns read by index: by `column_velocity`, six lookups a column of the 400,
+            // and the water's thread took 40 % longer a step)
+            let near: [Option<&WaterTile>; 9] = std::array::from_fn(|k| self.tiles.get(&(tx + k as i32 % 3 - 1, tz + k as i32 / 3 - 1)).map(|t| &**t));
+            let col = |lx: i32, lz: i32| -> Option<(&WaterTile, usize)> {
+                let (a, b) = (lx.div_euclid(TILE_SIDE), lz.div_euclid(TILE_SIDE));
+                let t2 = near[((a + 1) + 3 * (b + 1)) as usize]?;
+                Some((t2, (lx.rem_euclid(TILE_SIDE) + 16 * lz.rem_euclid(TILE_SIDE)) as usize))
+            };
+            let out = |lx: i32, lz: i32, k: usize| col(lx, lz).map_or(0.0, |(t2, i2)| t2.flux[i2][k]);
             for lz in -2..18 {
                 for lx in -2..18 {
-                    if let (Some(v), Some((t2, i2))) = (self.column_velocity(x0 + lx, z0 + lz), self.col_tile_idx(x0 + lx, z0 + lz)) {
-                        let d = t2.depth[i2];
-                        ring[((lx + 2) + 20 * (lz + 2)) as usize] = [v[0] * d, v[1] * d, d];
+                    let Some((t2, i2)) = col(lx, lz) else { continue };
+                    let d = t2.depth[i2];
+                    if d <= 0.0 || t2.basin[i2] != 0 {
+                        continue;
                     }
+                    // (as `column_velocity`: in cells³ a second; over the depth below)
+                    let f = t2.flux[i2];
+                    let qx = 0.5 * ((f[0] - out(lx + 1, lz, 1)) + (out(lx - 1, lz, 0) - f[1]));
+                    let qz = 0.5 * ((f[2] - out(lx, lz + 1, 3)) + (out(lx, lz - 1, 2) - f[3]));
+                    let dd = d.max(0.01 / c);
+                    ring[((lx + 2) + 20 * (lz + 2)) as usize] = [qx / dd * c * d, qz / dd * c * d, d];
                 }
             }
         }
-        let corner_flow = |lx: i32, lz: i32| -> u32 {
-            if !self.draw_flow {
-                return 0;
-            }
-            let (mut sx, mut sz, mut sd) = (0.0, 0.0, 0.0);
-            for b in lz - 2..lz + 2 {
-                for a in lx - 2..lx + 2 {
-                    let r = ring[((a + 2) + 20 * (b + 2)) as usize];
-                    (sx, sz, sd) = (sx + r[0], sz + r[1], sd + r[2]);
+        // (the 17 × 17 corners once, each 4 × 4 sum from the ring's summed areas: by column, four corners of sixteen sums each)
+        let mut corners = [0u32; 17 * 17];
+        if self.draw_flow {
+            let mut sat = [[0.0f64; 3]; 21 * 21];
+            for b in 0..20 {
+                for a in 0..20 {
+                    let r = ring[a + 20 * b];
+                    for ch in 0..3 {
+                        sat[(a + 1) + 21 * (b + 1)][ch] = r[ch] + sat[a + 21 * (b + 1)][ch] + sat[(a + 1) + 21 * b][ch] - sat[a + 21 * b][ch];
+                    }
                 }
             }
-            if sd <= 0.0 {
-                return 0;
+            for cz in 0..17usize {
+                for cx in 0..17usize {
+                    // (corner (cx, cz): the ring's columns cx to cx + 3 and cz to cz + 3, the tile's cx - 2 to cx + 1)
+                    let box_sum = |ch: usize| sat[(cx + 4) + 21 * (cz + 4)][ch] - sat[cx + 21 * (cz + 4)][ch] - sat[(cx + 4) + 21 * cz][ch] + sat[cx + 21 * cz][ch];
+                    let sd = box_sum(2);
+                    if sd <= 1e-12 {
+                        continue;
+                    }
+                    let (vx, vz) = (box_sum(0) / sd, box_sum(1) / sd);
+                    // (at most 8 m/s: a film's over a drop)
+                    let k = (8.0 / vx.hypot(vz).max(1e-9)).min(1.0);
+                    corners[cx + 17 * cz] = half_bits((vx * k) as f32) as u32 | (half_bits((vz * k) as f32) as u32) << 16;
+                }
             }
-            let (vx, vz) = (sx / sd, sz / sd);
-            // (at most 8 m/s: a film's over a drop)
-            let k = (8.0 / vx.hypot(vz).max(1e-9)).min(1.0);
-            half_bits((vx * k) as f32) as u32 | (half_bits((vz * k) as f32) as u32) << 16
-        };
+        }
+        let corner_flow = |lx: i32, lz: i32| -> u32 { corners[(lx + 17 * lz) as usize] };
         // (a basin's or the sea's column: its level over its ground, NaN under it)
         let basin_level = |t2: &WaterTile, i2: usize| -> f64 {
             let l = match t2.basin[i2] {
