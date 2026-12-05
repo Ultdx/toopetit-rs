@@ -59,6 +59,7 @@ impl VoxelWorld {
         self.water.least_radius_m = WATER_LEAST;
         self.water.sea_far = self.far_sea(loaded);
         self.water.cascades = true;
+        self.water.varied_swell = true;
         if loaded.description.water.as_ref().is_none_or(|w| w.manning.is_none()) {
             self.water.config.manning = WATER_MANNING;
         }

@@ -3625,3 +3625,292 @@ the rounded soap, where the place is taken: no torch (a torch needs a flat floor
 **Not done (E1's list):** swimming (the engine has none), an inventory beyond the hotbar, audio (no `tp-audio` yet), a turret's controls.
 **Erika's clips** in the oracle's `test-mixamo` are now `run`, `idle` and `attack` (oracle `d1e2e44`, at Yohan's word: `course` was French):
 the Actor tool's Erika stands in `idle`, the actors dump's schedule and Erika's local golden follow (`erikas_actors_as_the_oracles` passes).
+
+### Session 39 (branch `trees-c`) — 05/12/2026 : Track C, the Trees: Forests to the Horizon, the Turn, the Fronds, a View of 14 km
+
+**Reproduced first, on `main` `56d1e7b`** (`play\tp-bench.exe` and its own shaders): `mountains` at Yohan's eye (-384.28, 216.40, -557.13),
+the app's quality (`--budget=app --near-crowns=1 --warm-ms=4000`), paced at 60 frames/s, warmed up looking away, then turned 180° to the
+valley.
+- **The wall:** with a view of 14 km the forest ends in a line about 2 km out, the valley beyond it bare.
+- **The pop-in:** no tree at frames 1, 10 and 30 (0.5 s), the first at frame 60 (1 s), the forest whole at frame 120; the generator busy
+  every frame of the three seconds (2 300 to 3 000 parents a second) and still refining.
+
+**C1, the far forests.** The lead was right: `instances_for_batch` gives no object to a node coarser than level 7 (cells of 1.28 m). It
+cannot simply be lifted: the scatter's regions are squares of 10.24 m, about 6 million for a view of 14 km, and `mountains` alone has 0.03
+trees a square metre under 100 m. **The far canopy** (the port's own; the oracle draws nothing there): past level 7 the terrain's GPU
+generator draws each rule of trees as its forest (`canopyAt`, `canopyCell` in `terrain_gen.wgsl` and its inclusions twin):
+- a rule covers a column with the chance its crowns cover the ground there, 1 − e^−(density × cover × zone weight), between its bases'
+  bounds (`above`, `below`, the sink), never on the pyramid nor in a river's bed; a rule smaller than half a cell left out, as the stamping
+  leaves it; its columns grouped in blocks about a crown wide, each block's tree 0.8 to 1 of its height, its crown's mean bottom to top;
+- the crowns' figures from one design of each rule, its spheres alone, no voxels (`TreeGenerator::crown_profile`,
+  `TerrainChunkJob::tree_traits`, once, on the background threads);
+- **the cover as level 7 draws it,** where the canopy takes over: measured on `mountains`' valley, 15.4 % of the columns crowned at levels
+  5 and 6, 23.6 % at level 7 (a cell of 1.28 m crowned where a crown is in part); the footprint alone gave 12.4 %, a canopy visibly paler
+  and sparser than the trees it continues. The footprint is now grown by its border at that level (4 × 0.75 × 1.28 m × its radius): 23.5 %;
+- the generator's `RAW` heights reused for the columns' crowns once the node's structure is decided: no more workgroup memory;
+- `RenderOptions::far_canopy`: on in `tp-app` (F3: "Far Forests"), off elsewhere; `tp-bench gpu --canopy=1`.
+Seen at 14 km from Yohan's eye: the forest goes on past where main's ends, to the mountains' feet; still a little paler than the stamped
+band, its seam faint. Tests `far_canopy.rs` (639 trees placed over 2 × 160 × 160 columns of the valley, 629 expected from the canopy's
+rule; the default fronds) and `the_far_canopy_covers_the_ground_as_the_stamped_trees_do` (GPU).
+
+**C1, the turn.** The tree's trace counts now why a batch leaves a node for later. The nodes waited for their scatter **regions**: 3 300
+to 13 300 children a second, against 0 to 51 for the variants; the regions' cache was never cleared in these runs. Nearly every new parent
+of a turn waited once, and asked again 100 ms later.
+- **Coarse ahead** (`RenderTreeLod::coarse_ahead`, `tp-app`: 4): the nodes no ray asked for are refined while four times coarser than the
+  view wants, whichever way the eye looks. A turn shows the coarse ground and its canopy from its first frame (main: nothing until 0.5 s).
+- **Follow** (`follow_asks`, on in `tp-app`): the children of a node the rays asked for, still too coarse, asked for as they arrive (1 050
+  in the turn's first second), a level a batch rather than a readback.
+- A parent left for its regions is asked again as soon as regions come back, not 100 ms later: in one run the waits fell from 8 300 to
+  6 200 in the turn's second second, not in its third (12 100 against 11 000); a small gain, kept.
+- The regions are placed on a pool of their own (2 to 4 threads), not the background pool where the trees' variants (100 to 400 ms each)
+  held them; asks that came while it placed are placed together. The coarse levels' regions are shared by the levels that read the same
+  rules (levels 4 to 7 kept a copy each). A full cache keeps its nearest half instead of being cleared. The pool alone moved neither the
+  waits nor the frames: it is kept for what the variants held, not measured apart.
+
+**C2, the fronds.**
+- **Any scene with trees has fronds** (`TerrainChunkJob::default_foliage`, `RenderOptions::default_fronds`, on in `tp-app`): a scene that
+  gives no `environment.foliage` gets one shape a kind of crown, needles for a conifer's (its leader) and leaves for the others, in its
+  crown's colour as `test-forest`'s are made from its palette (a leaf 0.92 of it, its tip 1.3; a needle 0.9, its tip 1.4). Never by the
+  scene's name; a scene's own look is kept.
+- **The volume, checked:** a broadleaf's voxel crown is a main sphere and its satellites, about 1.3 times its anchor's radius; its fronds
+  reach 0.9 to 1.15 of it. Seen alone among `test-forest`'s trees, the voxel crowns are larger, smoother pads. The fronds now spread 2 radii
+  around their anchor (the oracle's 1.1) and are 1.67 times as many (`frond_fill`).
+- **The hand-over:** measured among `test-forest`'s trees (1080p, the app's detail, A-B-A-B, the view pass in ms):
+
+| | view | fronds | GPU |
+| --- | --- | --- | --- |
+| the oracle's crowns and fronds | 5.05 to 5.12 | 0.06 | 9.5 to 9.7 |
+| near crowns as on `main` (air to 21 m, fronds to 30 m) | 5.96 to 6.07 | 0.14 | 10.7 |
+| air to 56 m, fronds to 75 m | 7.50 to 7.63 | 0.31 | 12.5 |
+| air to 18 m, fronds to 75 m over the crowns | 5.86 to 5.95 | 0.37 | 10.8 |
+| **air to 10 m, fronds to 75 m over the crowns** | **5.30 to 5.49** | **0.35** | **10.25** |
+
+  Pushing the crowns' air out costs the view's rays: they go through every crown within it. Kept instead: the voxel crowns whole to the view
+  from 10 to 14 m (`crown_air`), the fronds drawn over them to 75 m, fewer and larger from 25 to 55 m (`frond_range`, `frond_thin`). Up
+  close the trees are still wood and fronds alone; further, the fronds cover the crown they fill, and shrink away only past 60 m. The near
+  crowns' cost on the view pass falls from +0.9-1.0 ms to +0.25-0.45 over the oracle's (the perf track's item); the GPU frame 0.5 ms less
+  than with `main`'s near crowns. Air to 10 and to 18 m look alike there.
+
+**C3, the view.** `tp-app` draws every scene with terrain to 14 km (`RenderOptions::outdoor_view_m`); `--view-km=km` asks another view of
+any scene with one, `--view-km=0` keeps the scene's own; F3's slider shows what the next load draws. A scene without terrain (`fortress`,
+`test-patterns`) keeps its own. At each scene's camera, the app's quality, 60 frames/s paced (GPU ms, its own view then 14 km):
+`mountains` 6.91 / 7.05, `test-river` 5.95 / 6.04, `test-forest` 6.69 / 7.02, `test-sea` 5.70 / 6.28, `dunes` 8.61 / 9.13,
+`test-landscape` 6.18 / 6.33; loads unchanged, none dropping a frame. Not done: the far sun map (`sunMapWorld`) for scenes that set
+none, terrain-lod's sun maps.
+
+**Found on the way:** `the_shade_keeps_its_light_when_the_root_window_moves` (terrain-lod's) never ran: a tab in its scenes' path made it
+return at once. Told; fixed on `b-shadows`. The same slip in a test of this session was caught by its 0.00 s.
+
+**Verification** (tip merged with `origin/main` `a17553a`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean;
+`far_canopy.rs` 3 passed (one a measure, ignored by default), `foliage_held.rs` passed; `relief_uniform_offsets_match_wgsl_naga_reflection`
+and `the_far_canopy_covers_the_ground_as_the_stamped_trees_do` passed (level 7 stamped 22.8 % of the columns crowned, level 8's canopy
+21.1 %, none without the option); `tp-bench shaders` 58/58; `gen-parity` PASS. The gates' `gpu` (test-forest, test-river, lab, big-city,
+the renderer's defaults, every option above off), `main` `56d1e7b` (`play`) then this tip, twice (GPU ms): test-forest 6.54, 7.22 / 5.51,
+6.07; test-river 5.13, 5.10 / 4.99, 5.04; lab 3.38, 3.36 / 3.37, 3.45; big-city 17.72, 17.75 / 16.90, 17.54. Not tried by hand in
+`tp-app`'s window.
+
+**Left:** the canopy a little paler than the stamped band; the far sun map for scenes that set none; the regions' waits in a turn (the
+generator stays busy every frame); the tree's step while bricks stream (perf's item 1: the harvest copies about 7.5 KB a node).
+
+---
+
+### Session 43 (branch `water-c4`) — 05/12/2026 : Item C4, the Water Without Its Repeating Patterns (Part 1)
+
+**What repeated, reproduced first** (`tp-bench gpu --sim=1 --water-play=1`, 1600×900, `test-landscape`, `test-sea`, `test-river`, `test-lakes`, the play
+build at `56d1e7b` against this branch):
+- **Rings of arcs around the eye short of the horizon** (`test-landscape` from 60 m). Each wave was faded by one footprint, `d·θ/√sin`, while along the
+  view a pixel covers `d·θ/sin`: a wave running toward the eye was kept where the pixel was already longer than it, and aliased into arcs.
+- **Crossing bands and moiré** from the coast: the same cause, plus the twelve plane waves summed into one grid of crossing crests to the horizon.
+- **Rows of dark blobs** on the shore and stripes on the rivers: the value noise's lattice (ripples, foam), one phase all along the shore (the laps).
+
+**What changed (the shared water block, spliced the same into `sea`, `water`, `basin`, `lava` and `under.wgsl`; a test keeps the five copies equal):**
+- **Each wave faded by the footprint along its own direction:** across the view `d·2·fov/res·0.7`, along it that over `|view.y|`, a wave by
+  `√(a² + (b² − a²)(k̂·r̂)²)`; what it loses goes into a slope variance (`seaWave`'s fourth value) that the light takes as roughness.
+- **The swell varies slowly over the sea** (`swellFields`, three sine-of-sine fields of about 400 m, 150 m for the shorter waves): each wave's
+  height × (1 + 0.45 G), its phase + 1.6 G. The physics does the same (`tp_physics::sea_wave_varied`, `ShallowWater::varied_swell`): on in play
+  (`play_water`), off in the goldens, which stay bit for bit. Measured: the mean height −0.0001 m, rms 0.102 m, the highest crest 0.452 m against 0.375.
+- **Gradient noise** (simplex, its derivative analytic) for the ripples (3 octaves × 2 layers turned 36.87° each), the foam and the laps;
+  the laps' phase and reach change along the shore, with gaps between stretches.
+- **Light:** GGX for the sun (base roughness 0.01², the sun disc's half vector, plus the unseen waves' and ripples' variance; 4 times GGX's energy,
+  as the port's glint had: the sun's colour is the ground's share of it). The Fresnel and the mirrored sky take the unseen slopes too: a facet turned
+  toward the eye is seen more, so the Fresnel is at a steeper angle (1.25 σ) and the sky higher (2.5 σ); without it the far sea mirrored the horizon's haze
+  at almost 1 and its horizon was gone. Absorption on the way down to the bed too (`down`): sand turns turquoise, then deep blue.
+- **Sky:** the mirrored sky is `skyColor`'s (horizon glow, stars, moon) without the sun's disc. The reflection's march starts at a jittered step,
+  only with the TAA on (the weather session: water pixels keep their history).
+- **Rivers carried by their flow** (flow-mapped ripples, two copies restarting every 1.6 s): a column runs down its normal's slope at Manning's
+  speed with the world's `n` (`V.swell.y`), a standing river downstream; rapids foam over 2 m/s.
+- **The crest past 20–60 m is the grid's again**, as the port's (the pixel's kept the waves running toward the eye). It did not take away the lines
+  meeting at the sun's point on the horizon: no visible change there.
+
+**`far_sea.rs` made steady:** the terrain settles before the looks (30 frames with nothing generated and the same node count): its 600 m check moved
+with what had loaded. Three runs under the bench lock: settled after 30 frames, 53071 nodes, the same reds each time (600 m: 56 with the far sea, 57 without;
+1500 m: 99 against 214; 3000 m: 129 against 214).
+
+**Timing, the water pass A-B-A-B** (A the play build at `56d1e7b`, B this branch's water shaders with its exe at `8c5569b`, before the merges of `main`; `tp-bench gpu`, 1600×900, 300 frames, the GPU pass's mean, CPU 9 %,
+RTX 2070 idle before; the two runs of each side within 0.01 ms):
+
+| View | A: water, frame | B: water, frame |
+| --- | --- | --- |
+| `test-landscape`, the sea from 60 m | 0.55 ms, 3.49 ms | 0.65 ms, 3.60 ms |
+| `test-landscape`, the coast | 0.30 ms, 7.03 ms | 0.36 ms, 7.08 ms |
+| `test-sea`, the shore | 0.39 ms, 5.86 ms | 0.56 ms, 6.01 ms |
+| `test-river` | 0.26 ms, 5.54 ms | 0.45 ms, 5.76 ms |
+| `test-lakes` | 0.05 ms, 4.50 ms | 0.06 ms, 4.55 ms |
+
+The gradient noise costs more than the value noise (six of them for the ripples, three for the foam, two for the laps); a river's ripples twice
+(the flow's two copies): +19 % on the open sea, +20 % on the coast, +44 % on the shore, +75 % on the river, 0.05 to 0.2 ms a frame. Not
+made cheaper in this part.
+
+**Left (part 2):** the repeating patterns are fewer, not gone: the shorter waves still cross into a fine diamond lattice at mid range, and long crests
+running toward the sun still meet at its point on the horizon (the port's had both); short-crested waves would take them away, the physics with them.
+The cost above. The waterfalls' streaks (value noise). Not seen: a low sun's glitter far away (`test-landscape`'s sun is fixed at 60°), and the storm's
+and the clouds' reflections (the storm view's eye was on land).
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean; `water_shaders`, `varied_swell`,
+`waves_oracle`, `shallow_dig_oracle`, `water_thread_oracle`, `water_off`, `water_world_oracle`, `water_rest_oracle`, `standing_rivers`, `water_dig`,
+`water_caves` pass. Captures of the views above looked at, A against B: the rings of arcs gone and the moiré much fewer, the far sea blue to a sharp
+horizon (its sheen in patches of a few hundred metres, with the swell's height), the sun's glitter in sparkles (1053 pixels over 240 of 255 in the
+glint's view, the port's blobs 6610); fewer whitecaps where the glint views look (a calm patch of the varied swell, its four tallest waves at 0.55 to
+0.9 of their height); `test-lakes` as before. The rivers' run checked in the code, not in the image: a column's
+flow down its normal's slope, a standing river's toward its lower end, the ripples' copies moved along it (two captures 0.1 s apart: the still bed
+under the water outweighed the ripples' shift). `far_sea` again on the merged tip, twice: the same reds.
+
+---
+
+### Session 39, Suite (branch `trees-c`) — 05/12/2026 : The Canopy's Seam, the Next Level's Regions
+
+**The canopy's tone at its seam, measured:** from Yohan's eye at 14 km, the image's rows compared with `main`'s, where the ground past the
+wall is bare: the canopy darkened the far grass by 4 to 8 %, yet the image still brightened 4 % across the seam (8 % on `main`), the canopy
+about 2.5 % lighter than the stamped band would be there; the GPU test gave level 8 21.1 % of its columns crowned against level 7's 22.8 %.
+The canopy's border factor 0.75 → 0.9: level 8 now 22.8 %, level 7 22.8 %.
+
+**The next level's regions asked ahead** (`RenderTreeLod::prefetch_regions`, on in `tp-app`; `tp-bench gpu --prefetch`): as the children
+of a node arrive, those still too coarse where they stand have the regions their own children will read asked of their thread at once.
+The turn of `mountains` at 14 km, the app's settings, A-B-A-B (the children left for their regions in the 1st, 2nd and 3rd seconds):
+without 3 967 / 7 984 / 11 920 (twice the same), with 3 781 / 6 967 / 10 794 and 3 332 / 7 114 / 10 779; the nodes made by 3 s, 135 434
+against 137 986 and 137 874. A small gain, kept; the generator stays busy every frame.
+
+### Session 37 (branch `claude/physics-round2`) — 05/12/2026 : Yohan's Play Test, Track A (A1 to A6)
+
+Each lead of the task list was checked against the code and the symptom reproduced first, in a test of the world (`test-sea`'s trees,
+`test-city`'s building-a, `mountains`' cabin, `test-river`'s ground), `main` (`56d1e7b`) beside the branch.
+
+**A1, sliced trees that slide and roll, 20 FPS after five slices.**
+- *Reproduced:* a tree of `test-sea` sliced five times (`tmp` test, the same 13 pieces on both sides: sliced at once, no column thread):
+  on `main` they were awake 197 piece-seconds over 30 s and went on creeping down the slope, 10.9 m of paths from 5 to 30 s; two of them
+  trembled at 0.1 m/s and 0.1 to 0.4 rad/s for the whole run. The physics' step stayed at 2.2 to 2.8 ms (dev build): it is not the 20 FPS.
+- *Leads:* the 0.65 friction everywhere is the oracle's (`setFriction(.65)`), not a slip of the port. What the port lacked is phase 33.4:
+  rubble damped once it touches static matter (`RUBBLE_DAMPING` 1 and 2 per s, `RUBBLE_AFTER` 30 steps) and frozen where it lies once at
+  rest (`REST_DRIFT` 3 cm and `REST_TURN` 1e-3 for 60 steps, or still moving slowly, under `REST_SLOW` 0.7 m/s, `settle.latest` 6 s after
+  it was made: `settlePiece`, when matter holds it from under it). The contact points of a felled body also kept its crown's airy boxes
+  (`attach_body_of` passed `false`), though its colliders leave them out.
+- *Fix:* `VoxelObject::freed` (the step it was cut free: a release, a felling, a slice) and `damp_rubble`: the oracle's damping and rest
+  for a fracture's large pieces and anything cut free, of any size (crumbs of a crown rolled for 30 s), a felled one past `FELLED_FALL`
+  (4 s) too, never one still falling nor one a hand holds; frozen with `settle_piece`. A frozen piece grabbed is a body again; a slice
+  undone after its object froze gives it its body back. Friction by matter (`Material::friction`, else `default_friction` of its matter:
+  grass, soil, foliage 0.9, sand and stone 0.75, wood 0.65, metals 0.45, snow 0.3, water 0.1), read at each contact from the matter it
+  touches (`VoxelContacts::friction`) and from a body's main matter (`set_matter_friction`); `VoxelWorld::set_oracle_friction` gives the
+  oracle's 0.65 back for what compares motions with its goldens. A felled body's contact points leave its airy boxes out (`airy_crown`).
+- *Tried and dropped:* felling a slice's pieces (their crowns as sensors, as a felled tree's): the halves lay on their trunks and rolled,
+  29.7 m of paths; damping alone (no freeze): 259 piece-seconds, the pieces woke one another; a rest watchdog lenient for rubble, and
+  one sleep 6 s late: the freeze comes first.
+- *Measured (dev build, the same 13 pieces):* awake 197 -> 131 piece-seconds, paths from 5 to 30 s 10.9 -> 7.7 m, every piece at rest
+  (frozen or asleep) by 30 s.
+- *Frame time after five slices:* `tp-bench gpu --slice=5` ...
+
+**A2, no ejecta from vehicles, trees and houses; `mountains`' cabin falling through its own walls.**
+- *Ejecta, lead right:* only the terrain's crater threw particles; an object's crater (`blast_crater`, `damage_part`) threw none, where the
+  oracle throws them for every body (`blastParticles(body, removed, …)`). Now its cells are offered to a sample and thrown the same way:
+  240 particles a blast on the cabin (0 on `main`).
+- *The cabin, lead wrong:* its footprint holds (2 459 of 2 464 cells, `placement: replace` and `lowest` are fine). The cabin's roof was
+  never joined to its walls: scaled 5 times, the roof's eaves stand outside the walls' tops, 3 cm over them at the nearest; two parts of one
+  object from the start (8.6 and 3.8 million cells). A blast at the roof's middle searched the roof alone and found nothing; one at its
+  edge searched both, found the roof closed and unanchored, and dropped it as a body (as the oracle's search does). A body of 12 boxes,
+  then 33 chunk by chunk, over a hollow: its contact points, 15 cm apart and more, straddled the 15 cm walls, and it fell 1.3 m into the
+  house.
+- *Fix:* a part of a resting object that lies on its standing matter, at most `LIE_GAP` (5) cells over it, is held as an anchored one is
+  (`lies_on_rest`: brick by brick, cells read only where a standing part is in or under the brick, `LIE_CELLS` at most); the roof stays,
+  a static piece on its walls. The body of any large object (over 2·10⁶ cells of box, not a vehicle) is made chunk by chunk
+  (`felled_shapes`), the hint aside.
+
+**A3, pieces frozen in the air beside walls.**
+- *Reproduced:* chunks at rest on a floor that is then taken away stay in the air on `main` (12 of them, 1.2 to 1.3 m up:
+  `settled_chunks.rs`). A chunk at rest was debris (or static from 8 192 cells, 16 at most, resting on nothing): nothing ever looked at it
+  again. The lead on `holder_below` was wrong (its probes are under the middle of the box only, as the oracle's); the slides one was right:
+  sliding down along a wall counted among the 600, and a chunk sliding down a tall wall could freeze where it was.
+- *Fix:* a chunk at rest is static matter on what holds it from under it (`settle_chunks`, `chunk_holder`), the oracle's; four a step are
+  looked at again (`round_settled`, `roundSettled`): one with nothing under it falls again (`relaunch_chunk`), one the round let fall that
+  comes to rest where it was is left; one whose support goes, or that is dug from under, flies again instead of becoming a body. Sliding
+  down no longer counts among the slides.
+
+**A4, too much white smoke; collapse rubble that can't be dug or blasted.**
+- *Rubble:* the same cause as A3. Static now, a ray, a dig, a slice and a blast meet it; a blast throws it again (`blast_chunk`,
+  `relaunch(body, center, force × 0.25, near)`). `test-city`'s building-a blasted four times at its base: 81 pieces of debris (1.16 million
+  cells nothing could reach) and 20 static on `main`; 99 static and 1 still flying on the branch, none in the air.
+- *Smoke:* each chunk raised its own cloud as it landed (3 m, opacity 0.85, a pale grey): the oracle's rule before its session 86 ("a cloud
+  a piece, the fall of a building was a white wall"). Ported its later one: only a chunk of more than 20 000 cells raises dust, 0.3 to 2 m,
+  0.08 to 0.3, in its own matter's colour. A fracture wave's cloud is its matter's colour too (it was a pale grey), 4 m and 0.45 at most
+  (the oracle's 6 and 0.7); the clouds a step raises near each other are one (`coalesce_dust`); the renderer takes a cloud into a young one
+  from farther (0.9 of its width) and thickens it less (`DUST_THICK` 0.75), clouds live 7 s (9), and the dust is a third of the way to the
+  pale tint (the oracle's 0.55). Building-a's run: the sum of r² × opacity of the clouds raised from 32 to 20, the widest from 5 m to 4 m.
+
+**A5, detached ground as bodies.**
+- *Lead right:* sand became grains, soil and grass a body (`detach_terrain`: "not ported: soil's and grass's clods"). Now an island goes
+  out as a cut object's matter does (`throw_loose`): sand as grains, soil and grass as clods (`granular.clods`, never a body), a small piece
+  of anything as one grain; what the grains have no room for, when it is sand, soil or grass, flies as one chunk that is laid in the terrain
+  where it comes to rest (`deposit_chunk`, the port's); other matter (a stone in it) falls as a body as before. `test-river`'s block of
+  30 × 20 × 30 cm: 1 920 clods, all laid within 4 s, the ground's cells around the cut kept to the cell (514 802 before, 514 352 laid and a
+  stone of 450 as a body). The chunk laid where it rests is not tested: a test that spent the grains' budget first still saw 238 clods made,
+  something frees room in the step before the island search (not looked into).
+
+**Checks (`c3b770d`):** `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `tp-physics`'s tests and 28 of
+`tp-world`'s files (dev profile: the slices, fractures, blasts, felling, supports, actors, machines, vehicles, crashes, structures,
+grains, islands, regional ones) **PASS**. New: `settled_chunks.rs` (chunks at rest fall again once what holds them goes; 12 left in the
+air on `main`), `flying_chunks.rs` (chunks thrown at a wall rest on the floor: passes on `main` too, kept as a guard of the slides),
+`a_block_of_soil_cut_free_falls_as_clods_laid_in_its_cut` (was: as a body). `cut_body_world`'s resting slice: its pieces may be frozen
+where they stand (held, a body again).
+
+**Gates (A-B-A-B under the bench lock, release, `main` + the bench's `--slice` against `c3b770d`; CPU 2 to 26 %):**
+
+| | `main` | `c3b770d` |
+| --- | --- | --- |
+| `collapse`, step p50 / p95 / p99 / longest (ms) | 1.77 / 2.76 / 8.30 / 19.4; 1.86 / 2.87 / 8.06 / 16.1 | 2.53 / 3.41 / 8.38 / 17.4; 2.73 / 4.03 / 8.98 / 17.9 |
+| `city-blast`, step p50 / p95 / longest (ms) | 1.19 / 43.8 / 76.5; 1.15 / 49.5 / 77.7 | 1.33 / 42.2 / 74.3; 1.24 / 46.2 / 85.3 |
+| `crash`, total (ms) | 247.5; 225.8 | 221.3; 226.9 |
+| `gpu --slice=5` on `test-sea` (3 slices cut), steady GPU / world a frame (ms) | 3.93 / 2.35; 3.95 / 3.13 | 3.93 / 3.27; 4.92 / 4.63 (CPU 13 then 45 %) |
+
+`collapse`'s gate passes on both. Its median is 0.8 ms dearer: the rubble is static matter now (87 pieces at rest against 16), the
+bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, the rest the same), 13.9 bodies awake a step against
+12.5; the price of rubble that holds what falls on it and that a dig, a blast and a ray meet (the oracle's). A tree's five slices in
+`tp-bench gpu`: the GPU's frame the same, 3.9 ms; the 20 FPS Yohan saw is not in the bench (three of the five planes cut, a tree of
+`test-sea` at 4.5 m).
+
+**A6, the granular flow on, its panel.**
+- *Lead right, and more:* `step_granular(false)` kept the oracle's relaxation off, and nothing told it of the world's edits (the oracle
+  lists every cell written in static matter, `o.edited`). Now the cells a dig or a blast takes wake it (`terrain_taken`, the island
+  search's list), the surface of what was taken only: inside, all air, a blast's 300 000 cells marked their neighbours by the million
+  (`dunes`, ten digs and two blasts: steps of 1.3 s at the 95th percentile and up to 6.8 s, dev build). Matter added by the Dig tool wakes
+  it over the shape's edge (`wake_flow_over`). `VoxelWorld::granular_flow`, on.
+- *The reads:* in `dunes` 240 million reads of the world for 1.6 million checks, more than half of them air under a static object, each a
+  search of the objects over the column. Kept as read in a cache of 16 384 cells (`WorldGrains::air`, cleared when a grain writes in an
+  object; the static objects stand still in the step): the same checks to the cell, the flow's pass 28 s -> 12.4 s over the run.
+- *Per matter:* `GranularTable::set_enabled`, `set_repose_deg` (`VoxelWorld::set_granular_enabled`, `set_repose_deg`, `granular_matters`):
+  a matter switched off keeps its slopes and ledges, its grains and clods unchanged; the angle between `REPOSE_LEAST` (5°) and
+  `REPOSE_MOST` (37°): the rule's shorter bounds (2 over 1, 3 over 2, 4 over 4) hold nothing steeper than 36.9°, gravel's 40° and snow's
+  38° already rest there. The panel (`ui_granular.rs`): a section of the telemetry (F3) through `draw_overlay`'s `sections`, as actors'.
+- *Tests:* `granular_flow.rs`: a ball of sand of 30 cm becomes a cone of 29.9° within 3 s; at 15°, 12.7°; switched off, a ball.
+- *A pile beside a palm's trunk did not spread:* the trunk is matter, as it should be.
+- *Measured (dev, `dunes`, ten digs and two blasts):* steps p95 1.3 s -> 90 ms, the longest 6.8 s -> 0.5 s with the surface feed and the
+  cache; the flow still fills the grains' 6 000 for seconds there (the oracle's 6 000 checks a pass, every other step).
+- *Release gate, `tp-bench play --scenes=dunes --minutes=1 --seed=1 --only=dig,explode --threads=0`, A-B-A-B (CPU 5 to 9 %):* `main` 3 600
+  steps in 12 and 11 s, p50 2.5 / 2.4 ms, p99 9.1 / 9.0, longest 65 / 65; the flow on, 54 and 51 s, p50 9.7 / 9.2, p99 47.9 / 43.3,
+  longest 87 / 74, none over 100 ms. And two trees lying there "sunk in the terrain": the flow reads the terrain and the static objects,
+  not the bodies, and slid sand into their place. So `granular_flow` is off by default for now, the panel turns it on.
+- *Bodies:* the air of a column under a dynamic body's box is read through the bodies too (`body_over`, the same cache), so the flow
+  lays no sand in a body's matter: `the_flow_lays_no_sand_in_a_bodys_place` (4 357 cells of sand in the block without it, none with it).
+  Left: the flow's cost a step.
+- *Tests with the flow off:* the grains' flight and laying (`blast_loose`, `grains_world`, the soil's clods): with the flow on, the crater's
+  sand and the cut's soil go on moving past what they check.
+
+**Left:** a dust test in the image; the slide cap's other paths (tips, sides) still freeze a chunk wedged
+between two walls after 600 (the round lets it fall again once, then leaves it).
