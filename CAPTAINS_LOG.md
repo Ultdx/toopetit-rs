@@ -3333,6 +3333,10 @@ machine idle (CPU 2 %), two runs each, the last 10 s of 30 (on `aa5a896`, before
 `view` and `rays` take about 1 ms more each on the ground. The process holds up to 0.3 GB more, the GPU the same. The terrain refines for about 25 s,
 with frames of 20 to 58 ms among them. Seen from the air and on foot: no hole nor seam, the sea meets the far coasts.
 
+**Again on `next` `0544d9a`, with the finer detail (LOD 0.5) and Session 34's load fixes** (10 km, one run each, the last 10 s of 30): 94 frames a second on the summit, 95
+on the coast (the frame budget draws them at 85 to 100 % of the resolution), 160 in the air. The load from the air: 5.4 s (20 to 23 before). No frozen
+frame: the longest 141 ms, in the first second.
+
 **Two faults of the load, taken by Session 34 (terrain-lod):**
 - **A frozen frame a second or so after it: 6.9 s at 10 km, 3.8 s at 1 km** (`main` has it). `flush_terrain_edits` → `reduce_levels` → `cells_of` generates on the
   CPU the parents that are not resident, up to the root's level, for the prints of a car's wheels far from the eye. The same view without the world: no
