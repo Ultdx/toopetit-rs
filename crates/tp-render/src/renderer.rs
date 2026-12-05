@@ -2032,9 +2032,11 @@ impl VoxelRenderer {
             let pipes = if self.options.smooth_surface { &self.view_tile_smooth_pipe } else { &self.view_tile_pipe };
             cp.set_bind_group(0, &ray_group_main, &[]);
             cp.set_bind_group(1, &view_bg1, &[]);
-            if self.options.view_tile_lists {
+            // (by list where a quarter of the tiles at least has no object: in big-city, nearly every tile has one, and the lists cost the
+            // pass 0.1 ms there)
+            let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
+            if self.options.view_tile_lists && 4 * self.view_tiles_alone >= tiles {
                 // (a workgroup a tile of each list, 65 535 a row)
-                let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
                 for (pipe, n) in [(&pipes.terrain, self.view_tiles_alone), (&pipes.objects, tiles - self.view_tiles_alone)] {
                     if n > 0 {
                         cp.set_pipeline(pipe);
