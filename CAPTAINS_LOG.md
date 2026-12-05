@@ -3399,13 +3399,19 @@ The same view, the same car: 22 bricks applied, 0.6 ms in a frame at most, no pa
 no frame over 82 ms in the first 12 s.
 
 `far_edits.rs`: a block 300 m away leaves the same cells as the CPU's way (`EditQueue::parents_here`) in levels 1 to 6; 3 cells of 4,096 differ at level 7 and
-179 at level 8, where the generator stamps fewer objects.
+179 at level 8, where the generator stamps fewer objects. **It found a fault of the first version** (`0544d9a`, on `next` until the branch `night-5-far-test`): parents of several
+levels back in one batch were all read first, and a coarse one was written back over what a finer one had just reduced into it: up to 2,176 cells of
+32,768 empty at level 3, holes in a far block. Each level is now read when those under it are up the tree (`parents_arrived`).
 
 **The load from the air: 9.1 to 5.1 s** (`tp-bench` at 1080p, LOD 0.5 and 3 m, eye -2600, 420, -900, an idle machine). The 10 km view did not cost it: 8.9 s at 10 km,
 8.6 s at 1 km. Most of it made the models of a hundred kinds of trees, a few a round. **`tp-app`'s warm-up now stops after 4 s** (`RenderOptions::warm_ms`; no limit
 elsewhere), and the rest refines in play: the far trees come in over about 5 s, the image 15 s after the load is the same. `tp-app` itself:
 loaded in 4.8 to 7.5 s (four loads from the air), 3.8 to 4.4 s of it the warm-up. From the scenes' own cameras the limit is never reached (warm-up of
-3.6 s in `test-landscape`, 2.6 s in `test-forest`). **The 20 to 23 s Session 36 saw was not reproduced**; `tp-app` without the limit was never timed here.
+3.6 s in `test-landscape`, 2.6 s in `test-forest`). **Session 36's 20 to 23 s is 5.4 s now**, by its own command (it looked west, which was
+not tried here); `tp-app` without the limit was never timed here.
+
+**The atlas does not fill standing still** (`tp-app`, 1080p, its defaults, 60 s): `test-landscape` stops refining after 14 s at 63 % of the rows, `test-forest`
+after 17 s at 72 %, the pressure at 0, 90 to 94 frames a second then. Fast play with an atlas nearly full: not measured.
 
 **Seen, not fixed:**
 - A step of 92 ms as that scene begins, 88 of it `scattered` (the world's side).
@@ -3413,4 +3419,4 @@ loaded in 4.8 to 7.5 s (four loads from the air), 3.8 to 4.4 s of it the warm-up
 - A few dark cells on far skylines 35 s after the load (Session 36; eye 4900, 420, 3000, yaw 2.9).
 
 **Verification**: `cargo check --workspace --all-targets` 0 warnings, the wasm check clean. `far_edits`, `blast_drawn`, `edited_plants`, `full_atlas_edits` and
-`tp-render`'s 27 unit tests pass; all but `far_edits` ran before the last merge of `next`. `far_edits` was not run against the code before the fix.
+`tp-render`'s 27 unit tests pass.
