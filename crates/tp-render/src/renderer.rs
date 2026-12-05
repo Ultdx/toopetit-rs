@@ -182,6 +182,8 @@ pub struct RenderOptions {
     pub detail_scale: f64,
     pub detail_reach_m: f64,
     pub max_gen_nodes_per_frame: usize,
+    /// The bodies near the eye out of the sun's maps, their shadows traced at each frame (the oracle's `sunBodies`, `shadow_boxes.rs`).
+    pub sun_bodies: bool,
     /// How long `warm_up` goes on refining (ms), its round under way finished: what is left refines as the scene is played.
     pub warm_ms: f64,
     /// The terrain's edits applied in a frame at most (ms, `renderer.editMs`).
@@ -272,6 +274,7 @@ impl Default for RenderOptions {
             detail_scale: 1.0,
             detail_reach_m: 3.0,
             max_gen_nodes_per_frame: 512,
+            sun_bodies: true,
             warm_ms: f64::INFINITY,
             edit_ms: 4.0,
             object_ms: 4.0,
@@ -440,6 +443,8 @@ pub struct VoxelRenderer {
     pub atlas: BrickAtlas,
     pub tree_lod: RenderTreeLod,
     pub objects: SceneObjectsGpu,
+    /// The objects as the sun's maps last saw them: their moves, edits and departures traced again there.
+    shadow_boxes: crate::shadow_boxes::ShadowBoxes,
     pub lighting: LightingSystem,
     pub surfaces: SurfaceTilesGpu,
     pub tufts: TuftsPassGpu,
@@ -628,6 +633,7 @@ impl VoxelRenderer {
             atlas,
             tree_lod,
             objects,
+            shadow_boxes: Default::default(),
             lighting,
             surfaces,
             tufts,
@@ -948,6 +954,7 @@ impl VoxelRenderer {
         mark("objects cleared");
         self.objects
             .load_built(built, &mut self.tree_lod.store, &self.palette, Some(&scene.volumes));
+        self.shadow_boxes = Default::default();
         self.object_lights.clear();
 
         // In closed indoor scenes with emissive ceiling panels (like `lab`), ensure bright room
@@ -983,6 +990,7 @@ impl VoxelRenderer {
         );
         mark("first selection of the objects");
         self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
+        self.shadow_boxes.track(&self.objects.entries, None);
         self.tree_lod
             .sync_nodes(device, queue, &mut self.atlas, 0, true);
         self.atlas.flush(device, queue);
@@ -1102,6 +1110,7 @@ impl VoxelRenderer {
             self.foliage.warm_up(rt, camera.eye);
         }
         self.ensure_targets(device, width, height, width, height);
+        self.shadow_boxes.track(&self.objects.entries, None);
         self.lighting.mark_sun_dirty();
         Ok(())
     }
@@ -1176,6 +1185,8 @@ impl VoxelRenderer {
     }
 
     pub fn sync_object_pose(&mut self, id: &str, position: [f64; 3], rotation: [f64; 4]) -> bool {
+        // (drawn by its pose: a body, whose shadow may be traced at each frame near the eye)
+        self.shadow_boxes.body(id);
         self.objects.sync_pose(id, position, rotation)
     }
 
@@ -1221,9 +1232,6 @@ impl VoxelRenderer {
             &mut self.tree_lod.store,
             &self.palette,
         );
-        if changed {
-            self.lighting.mark_sun_dirty();
-        }
         changed
     }
 
@@ -1231,7 +1239,6 @@ impl VoxelRenderer {
     /// volume of the same size (`ObjectTrees::update_volume`), else built whole (`upsert_object_volume`).
     pub fn update_object_volume(&mut self, id: &str, vol: &SparseVolume, position: [f64; 3], rotation: [f64; 4]) -> bool {
         if self.objects.update_volume(id, vol, position, rotation, &mut self.tree_lod.store, &self.palette) {
-            self.lighting.mark_sun_dirty();
             return true;
         }
         self.upsert_object_volume(id.to_string(), vol.clone(), position, rotation, None)
@@ -1286,11 +1293,7 @@ impl VoxelRenderer {
 
     /// Remove a destroyed/removed simulation object from the rendered scene.
     pub fn remove_object(&mut self, id: &str) -> bool {
-        let changed = self.objects.remove_by_id(id, &mut self.tree_lod.store);
-        if changed {
-            self.lighting.mark_sun_dirty();
-        }
-        changed
+        self.objects.remove_by_id(id, &mut self.tree_lod.store)
     }
 
     /// Synchronize 64-voxel-aligned particle-water iso-surface clusters (`__fluid_<key>`) with
@@ -1333,8 +1336,6 @@ impl VoxelRenderer {
                     rot,
                     Some(true),
                 );
-            } else {
-                self.lighting.mark_sun_dirty();
             }
         }
         self.fluid_cluster_ids = next_ids;
@@ -1592,6 +1593,10 @@ impl VoxelRenderer {
         if self.frame >= 4 {
             (self.objects.build_ms, self.objects.build_bricks) = (self.options.object_ms, OBJECT_BRICKS);
         }
+        // (the bodies near the eye out of the sun's maps, marked in the objects' table: its pass leaves them out)
+        self.shadow_boxes.out_of_maps = self.options.sun_bodies;
+        self.shadow_boxes.choose(&self.objects.entries, camera.eye);
+        self.objects.unmapped.clone_from(&self.shadow_boxes.unmapped);
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
@@ -1609,6 +1614,8 @@ impl VoxelRenderer {
         self.tree_lod.step_parts.objects = t_part.elapsed().as_secs_f64() * 1000.0;
         let t_part = std::time::Instant::now();
         self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
+        // (the objects moved, edited, come or gone since the last frame: their old and new boxes traced again in the sun's maps)
+        self.shadow_boxes.track(&self.objects.entries, Some(&mut self.tree_lod.sun_dirty_boxes));
         self.tree_lod.sync_nodes(
             device,
             queue,
@@ -1722,6 +1729,7 @@ impl VoxelRenderer {
         // Sun, sky, horizon, lighting & atmosphere.
         let sun_scale = if self.env.indoor { 0.0 } else { 1.0 };
         p.sun_dir = [sky.light[0], sky.light[1], sky.light[2], 240.0];
+        self.shadow_boxes.params(p, camera.eye, self.frame);
         p.sun_color = [
             sky.light_color[0] * sun_scale,
             sky.light_color[1] * sun_scale,
@@ -3000,7 +3008,7 @@ mod tests {
     /// from dark there, every crown's shade darker for a second (Yohan, 04/12: the shadows that flash darker while moving).
     #[test]
     fn the_shade_keeps_its_light_when_the_root_window_moves() {
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects	est-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
         if !oracle_scenes.is_dir() {
             return;
         }

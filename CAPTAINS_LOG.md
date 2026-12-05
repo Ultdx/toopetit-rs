@@ -3712,6 +3712,40 @@ the renderer's defaults, every option above off), `main` `56d1e7b` (`play`) then
 **Left:** the canopy a little paler than the stamped band; the far sun map for scenes that set none; the regions' waits in a turn (the
 generator stays busy every frame); the tree's step while bricks stream (perf's item 1: the harvest copies about 7.5 KB a node).
 
+### Session 38 (branch `b-shadows`) — 05/12/2026 : Track B1, Stale Shadows of Moved, Sliced and Removed Objects
+
+**Reproduced** (`moved_shadows.rs`, `test-river`): a block of 3 m in front of the eye, then moved 400 m away; on `main`, 556 of the 1,718 pixels it
+and its shadow darkened stay dark. **Two causes:** an object moved by its pose (a vehicle, a sliced rock's pieces, an actor) marked nothing in
+the sun's maps; an edited, added or removed one asked for whole new maps (`mark_sun_dirty`), which every later edit started over, so that steady
+edits kept the old maps for good.
+
+**The objects' shadows follow them** (`shadow_boxes.rs`, the oracle's `trackShadows`): at each frame, an object whose box, turn, volume or tree
+changed has its old and its new boxes traced again in the maps (and the light grids, which read the same boxes); one first drawn its new box, one
+gone or hidden again its old one. The objects' changes no longer ask for whole maps. A regional building keeps marking only the nodes it samples.
+
+**The bodies near the eye out of the maps** (the oracle's O.1, `sunBodies`, on by default as there; `RenderOptions::sun_bodies`): the eight nearest
+objects drawn by their poses within 24 m (an actor by the box of its parts), not wider than 8 m seen from the sun, are listed in `P.movers` and
+`P.sunBoxes`; the maps' pass leaves them out (a quarter in their texel 9.w, `bodyRays` -1 in `sun_map*.wgsl`) and a point they can shadow traces its
+own ray against them (`bodyShade`): the shadow sharp and where the body is at each frame, nothing traced again as it moves. A body going out of
+the maps or coming back has its box traced again.
+
+**After:** 186 of 4,219 pixels still dark once the block moved (the light grids now darken around it too: more pixels marked), 117 of 4,880 for a
+body (`a_bodys_shadow_is_traced_where_it_is`).
+
+**Cost** (`tp-bench gpu`, 1920×1080, A `main` `56d1e7b`'s play build, B this branch, GPU ms): `fortress` (nothing moves), A-B-A-B: 6.87, 6.92,
+6.83, 6.84, no difference. `test-vehicles` (`--sim=0.1`, its vehicles driving), C = B with `--off=sun_bodies`, A-B-C twice: A 7.08, 7.01; B 7.35,
+7.57; C 7.25, 7.18. That is +0.4 ms (6 %): about 0.25 ms for the bodies' own rays and 0.15 ms for the moved boxes traced again in the maps. The
+41 ms CPU frame of B's first runs is the load's frames 2 to 7, and `main` has it too (34.3 and 29.4 ms here).
+
+**Checks:** `tp-render`'s lib tests (28, with `shadow_boxes`' own) and `moved_shadows.rs` (2) pass. The shade test had a TAB in its scenes' path
+(`\t` in a plain string) and never found them; with the path fixed, it runs and passes. `cargo check --workspace` gives no warning, and the
+`wasm32` check of the core crates is clean. Not tried in `tp-app`'s window: the sliced rock in `mountains`.
+
+**The test made steady** (the coordinator's full suite: `a_bodys_shadow_is_traced_where_it_is` failed, 753 of 1,978 pixels still dark, and the
+counts moved from run to run as the scene loaded on a busy PC): one renderer, the time still, and before each look, frames until the image
+holds still (fewer than one pixel in 200 moving by more than 3 levels over 30 frames, twice in a row). Three runs during the full suite:
+1,320 to 1,345 pixels darkened, 30 still dark once moved, both tests; on `main` `9accd1d`, 527 of 1,343 and 1,345 still dark (both fail).
+
 ---
 
 ### Session 43 (branch `water-c4`) — 05/12/2026 : Item C4, the Water Without Its Repeating Patterns (Part 1)
