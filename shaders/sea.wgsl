@@ -81,7 +81,7 @@ fn cloudFront(p: vec2f) -> f32 {
   if (P.frontShape.y > 0.0) { w *= 1.0 - smoothstep(P.frontShape.y - P.frontShape.z, P.frontShape.y, abs(dot(vec2f(-P.front.y, P.front.x), p) - P.frontShape.x)); }
   return w;
 }
-struct View { viewProjection: mat4x4f, now: vec4f, mask: vec4f, shore: vec4f, waves: array<vec4f, 3>, drift: array<vec4f, 6> };
+struct View { viewProjection: mat4x4f, now: vec4f, mask: vec4f, shore: vec4f, waves: array<vec4f, 3>, drift: array<vec4f, 6>, farSea: vec4f };
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<uniform> V: View;
 @group(0) @binding(2) var sceneCopy: texture_2d<f32>;
@@ -486,11 +486,21 @@ fn shoreAt(p: vec2f) -> vec3f {
 }
 // (where the sea is, physics/sea.ts: V.mask = corner x, z, cell (m), 1 with a map; read between its cells, dropped under one half;
 // beyond the map, the terrain's depth decides)
+@group(0) @binding(5) var seaFarMask: texture_2d<f32>;
 fn seaHere(p: vec2f) -> bool {
   if (V.mask.w <= 0.0) { return true; }
   let n = vec2i(textureDimensions(seaMask));
   let q = (p - V.mask.xy) / V.mask.z - 0.5;
   let c = vec2i(floor(q)); let f = q - floor(q);
+  // (beyond the map, the port's: where the sea is as far as it is seen (V.farSea: its corner x, z, cell, 1), read between its cells)
+  if (V.farSea.w > 0.0 && (any(c < vec2i(0)) || any(c >= n - 1))) {
+    let m = vec2i(textureDimensions(seaFarMask));
+    let r = (p - V.farSea.xy) / V.farSea.z - 0.5;
+    let i = vec2i(floor(r)); let g = r - floor(r);
+    let w0 = mix(textureLoad(seaFarMask, clamp(i, vec2i(0), m - 1), 0).r, textureLoad(seaFarMask, clamp(i + vec2i(1, 0), vec2i(0), m - 1), 0).r, g.x);
+    let w1 = mix(textureLoad(seaFarMask, clamp(i + vec2i(0, 1), vec2i(0), m - 1), 0).r, textureLoad(seaFarMask, clamp(i + vec2i(1, 1), vec2i(0), m - 1), 0).r, g.x);
+    return mix(w0, w1, g.y) >= 0.5;
+  }
   // (beyond the map, its nearest edge cell: the open sea goes on to the horizon where it reaches the edge, and an inland basin across
   // the edge stays dry; taken for sea everywhere beyond, as the oracle does, such a basin was filled past the edge only, cut along it)
   let a = textureLoad(seaMask, clamp(c, vec2i(0), n - 1), 0).r;

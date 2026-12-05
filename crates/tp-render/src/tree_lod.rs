@@ -688,7 +688,7 @@ impl TerrainRuntime {
 
     /// The regions those queries read asked of their thread, what it placed taken: true when some are still missing. (False without the
     /// thread: placed by the caller.)
-    fn ask_regions(&mut self, queries: &[([f64; 3], [f64; 3], i32)]) -> bool {
+    pub(crate) fn ask_regions(&mut self, queries: &[([f64; 3], [f64; 3], i32)]) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(t) = self.region_thread.as_mut() {
             if t.take(&mut self.job) {
@@ -889,6 +889,8 @@ enum PendingTerrainGen {
         parents: Vec<(usize, u32, u8, i32, i32, i32)>,
         inst_empty: Vec<bool>,
     },
+    /// The parents of edits far from the eye, which are in no node of the tree (`terrain_edits.rs`).
+    EditParents(Vec<(u8, [i32; 3])>),
 }
 
 /// Shared `BrickTree` manager + GPU node/mask/root buffers for terrain and objects.
@@ -912,6 +914,8 @@ pub struct RenderTreeLod {
     pub(crate) batches_done: u64,
     /// The parents whose scattered objects were still being built, and when: asked again `DEFER_MS` later.
     deferred: FxHashMap<usize, Instant>,
+    /// When the last parents asked for edits were not ready (their objects still being built).
+    edit_parents_at: Option<Instant>,
     /// The leaves the last readback's rays wanted finer, the best last (as `want_queue`'s entries): sent before the walk's, whose
     /// queue is as old as the walk, a dozen frames in a forest.
     asked_queue: Vec<(f64, usize, u32, u8, i32, i32, i32)>,
@@ -1066,6 +1070,7 @@ impl RenderTreeLod {
             batches_sent: 0,
             batches_done: 0,
             deferred: FxHashMap::default(),
+            edit_parents_at: None,
             asked_queue: Vec::new(),
             sight: ([0.0; 3], 1.0, 0.0),
             pressure: 0.0,
@@ -1588,6 +1593,9 @@ impl RenderTreeLod {
                 if let Some((_, parents)) = refreshed {
                     rt.refresh_queue.extend(parents);
                 }
+                if let PendingTerrainGen::EditParents(parents) = pending {
+                    self.edit_queue.ask_parents_again(parents);
+                }
                 return Err(e);
             }
         };
@@ -1595,8 +1603,12 @@ impl RenderTreeLod {
         let mut integrated = 0usize;
         // (the nodes arrived, which take their stored edits once all are in: `override`)
         let mut arrivals: Vec<(usize, u8, [i32; 3])> = Vec::new();
+        let mut made: Vec<(u8, [i32; 3], Box<[u8; BRICK_CELLS]>)> = Vec::new();
 
         match pending {
+            PendingTerrainGen::EditParents(parents) => {
+                made.extend(parents.into_iter().enumerate().map(|(i, (k, b))| (k, b, generated_cells(&out, i))));
+            }
             PendingTerrainGen::Roots { entries, corner } => {
                 // (the window may have moved meanwhile: the roots still in it are kept)
                 let (now, slots) = (rt.corner.unwrap_or(corner), rt.slots);
@@ -1683,6 +1695,9 @@ impl RenderTreeLod {
         for (id, k, b) in arrivals {
             self.arrived_edited(id, k, b);
         }
+        if !made.is_empty() {
+            self.parents_arrived(made);
+        }
         Ok(integrated)
     }
 
@@ -1718,7 +1733,11 @@ impl RenderTreeLod {
             if let Some(ref mut rt) = self.terrain {
                 rt.gpu_gen.cancel_pending_async(&ctx.device);
             }
-            self.pending_gen.clear();
+            for p in self.pending_gen.drain(..) {
+                if let PendingTerrainGen::EditParents(parents) = p {
+                    self.edit_queue.ask_parents_again(parents);
+                }
+            }
             self.in_flight.clear();
             self.batches_done = self.batches_sent;
             if let Some(rt) = self.terrain.as_mut() {
@@ -1730,6 +1749,7 @@ impl RenderTreeLod {
 
         if !warm_up_mode {
             self.submit_refresh(ctx)?;
+            self.submit_edit_parents(ctx)?;
         }
 
         let detail = self.effective_detail(base_detail);
@@ -2747,6 +2767,19 @@ impl RenderTreeLod {
     }
 }
 
+/// The cells of node `idx` of a batch.
+fn generated_cells(out: &crate::terrain_gen::GpuGeneratedNodes, idx: usize) -> Box<[u8; BRICK_CELLS]> {
+    let (st, slot) = (out.structure[idx], out.slot[idx]);
+    if slot < 0 {
+        // (uncertain, yet of one matter: the summary says which, see `apply_generated_node`)
+        return Box::new([if st >= 0 { st as u8 } else { (out.summary[idx * 3 + 2] & 255) as u8 }; BRICK_CELLS]);
+    }
+    let s = slot as usize * BRICK_CELLS;
+    let mut cells = Box::new([0u8; BRICK_CELLS]);
+    cells.copy_from_slice(&out.cells[s..s + BRICK_CELLS]);
+    cells
+}
+
 fn apply_generated_node(
     store: &mut BrickTree,
     pending_normals: &mut FxHashMap<usize, Vec<u8>>,
@@ -2872,6 +2905,54 @@ impl RenderTreeLod {
             inst_empty: insts.iter().map(Vec::is_empty).collect(),
         });
         rt.refresh_sent.push_back((self.batches_sent, sent));
+        Ok(())
+    }
+
+    /// The parents that edits far from the eye wait for, sent to the generator, one batch at a time.
+    fn submit_edit_parents(&mut self, ctx: &GpuContext) -> Result<(), RenderError> {
+        let Some(rt) = self.terrain.as_mut() else { return Ok(()) };
+        if !rt.gpu_gen.can_submit()
+            || self.pending_gen.iter().any(|p| matches!(p, PendingTerrainGen::EditParents(_)))
+            || self.edit_parents_at.is_some_and(|t| t.elapsed().as_millis() < DEFER_MS)
+        {
+            return Ok(());
+        }
+        self.edit_parents_at = None;
+        let asked = self.edit_queue.next_parents();
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<(u8, i32, i32, i32)> = asked.iter().map(|&(k, b)| (k, b[0], b[1], b[2])).collect();
+        // (those whose trees or regions are still being made: asked again a moment later)
+        let found = rt.instances_for_batch(ctx, &keys, !self.detach_scatter);
+        let mut sent: Vec<(u8, [i32; 3])> = Vec::with_capacity(asked.len());
+        let mut insts: Vec<Vec<GpuNodeInstance>> = Vec::with_capacity(asked.len());
+        let mut late: Vec<(u8, [i32; 3])> = Vec::new();
+        for (p, list) in asked.into_iter().zip(found) {
+            match list {
+                Some(l) => {
+                    insts.push(l);
+                    sent.push(p);
+                }
+                None => late.push(p),
+            }
+        }
+        if !late.is_empty() {
+            self.edit_parents_at = Some(Instant::now());
+            self.edit_queue.ask_parents_again(late);
+        }
+        if sent.is_empty() {
+            return Ok(());
+        }
+        let keys: Vec<(u8, i32, i32, i32)> = sent.iter().map(|&(k, b)| (k, b[0], b[1], b[2])).collect();
+        let coords: Vec<[i32; 4]> = keys.iter().map(|&(k, x, y, z)| [k as i32, x, y, z]).collect();
+        let inst_refs: Vec<&[GpuNodeInstance]> = insts.iter().map(Vec::as_slice).collect();
+        let carves = rt.node_carves(&keys);
+        let carve_refs = carve_refs(&carves);
+        rt.gpu_gen.submit_nodes(ctx, &coords, Some(&inst_refs), carve_refs.as_deref(), rt.outside, None)?;
+        self.trace.batches += 1;
+        self.batches_sent += 1;
+        self.pending_gen.push_back(PendingTerrainGen::EditParents(sent));
         Ok(())
     }
 

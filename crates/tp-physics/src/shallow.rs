@@ -295,9 +295,9 @@ pub struct ShallowWater {
     /// The least depth the bed's friction reads (m; the port's, 0: the oracle's): Manning's drag grows as 1 / depth^(7/3), and a front
     /// a few centimetres deep crept down its bed.
     pub least_radius_m: f64,
-    /// The sea beyond its map as its nearest edge says, as it is drawn (the port's, false: the oracle's, no sea there: `test-landscape`'s
+    /// Where the sea is beyond its map, as far as it is seen ([`SeaMap::far`]; the port's, none: the oracle's, no sea there: `test-landscape`'s
     /// coast, 2.6 km from its sea's point, had its sea drawn and nothing floated in it).
-    pub sea_past: bool,
+    pub sea_far: Option<std::sync::Arc<SeaMap>>,
     /// The steps of a fall marked in the instances (`WATER_STEP`), to be drawn as falling water (the port's; the oracle's, rock between
     /// its curtains).
     pub cascades: bool,
@@ -328,7 +328,7 @@ impl ShallowWater {
             cursor: 0,
             deepest: 1.0,
             least_radius_m: 0.0,
-            sea_past: false,
+            sea_far: None,
             cascades: false,
         }
     }
@@ -347,7 +347,7 @@ impl ShallowWater {
         m.soaks = self.soaks;
         m.stats = self.stats;
         m.least_radius_m = self.least_radius_m;
-        m.sea_past = self.sea_past;
+        m.sea_far = self.sea_far.clone();
         m.cascades = self.cascades;
         for k in self.tile_order.to_vec() {
             if let Some(t) = self.tiles.get(&k).filter(|t| !t.waiting) {
@@ -390,9 +390,9 @@ impl ShallowWater {
         }
     }
 
-    /// Whether world `(x, z)` is near the reached sea ([`SeaMap::near`]; past the map, with `sea_past`).
+    /// Whether world `(x, z)` is near the reached sea ([`SeaMap::near`]; past the map, the far one's).
     pub fn sea_near(&self, x: f64, z: f64) -> bool {
-        self.sea_map.as_ref().is_some_and(|m| m.near(x, z) || (self.sea_past && m.past(x, z)))
+        self.sea_map.as_ref().is_some_and(|m| m.near(x, z) || (!m.holds(x, z) && self.sea_far.as_ref().is_some_and(|f| f.near(x, z))))
     }
 
     /// The column of a world point (cells from the origin).
@@ -1863,11 +1863,74 @@ impl SeaMap {
             && self.mask[u as usize + self.nx * w as usize] == 255
     }
 
-    /// Whether `(x, z)` is off the map beside a reached cell of its edge: the open sea going on.
-    pub fn past(&self, x: f64, z: f64) -> bool {
-        let (u, w) = (((x - self.x0) / self.cell).floor(), ((z - self.z0) / self.cell).floor());
-        let (a, b) = (u.clamp(0.0, (self.nx - 1) as f64), w.clamp(0.0, (self.nz - 1) as f64));
-        (a != u || b != w) && self.mask[a as usize + self.nx * b as usize] == 255
+    /// Whether the map holds `(x, z)`.
+    pub fn holds(&self, x: f64, z: f64) -> bool {
+        let (u, w) = ((x - self.x0) / self.cell, (z - self.z0) / self.cell);
+        u >= 0.0 && w >= 0.0 && u < self.nx as f64 && w < self.nz as f64
+    }
+
+    /// The sea far away (the port's): the cells under the level reached from `seed` in the square of `side` m from `(x0, z0)`, `cell` m a
+    /// side, grown by one; no distances to the shore. Past this map, its nearest edge's cell said where the sea was: an island across that
+    /// edge left the sea dry behind it as far as it is seen. A hollow the sea does not reach keeps it when that rule gave it to half of it.
+    pub fn far<H>(&self, mut height_at: H, seed: [f64; 2], [x0, z0]: [f64; 2], side: f64, cell: f64) -> Self
+    where
+        H: FnMut(f64, f64) -> Option<f64>,
+    {
+        let n = (side / cell).ceil().max(1.0) as usize;
+        let centre = |i: usize| (x0 + ((i % n) as f64 + 0.5) * cell, z0 + ((i / n) as f64 + 0.5) * cell);
+        let edge = |v: f64, o: f64, n: usize| (((v - o) / self.cell).max(0.0) as usize).min(n - 1);
+        let edge_says = |i: usize| {
+            let (x, z) = centre(i);
+            self.mask[edge(x, self.x0, self.nx) + self.nx * edge(z, self.z0, self.nz)] == 255
+        };
+        // (1: the sea, 2: land)
+        let mut reached = vec![0u8; n * n];
+        // (a cell not seen yet: under the level, it is the sea's)
+        let mut see = |reached: &mut [u8], i: usize| {
+            let (x, z) = centre(i);
+            let under = height_at(x, z).is_none_or(|h| h < self.level);
+            reached[i] = if under { 1 } else { 2 };
+            under
+        };
+        // (the cells under the level from `start`)
+        let mut flood = |reached: &mut [u8], start: usize| {
+            let mut cells = Vec::new();
+            if see(reached, start) {
+                cells.push(start);
+            }
+            let mut next = 0;
+            while next < cells.len() {
+                let i = cells[next];
+                next += 1;
+                let (x, z) = (i % n, i / n);
+                for j in [(x > 0).then(|| i - 1), (x + 1 < n).then(|| i + 1), (z > 0).then(|| i - n), (z + 1 < n).then(|| i + n)].into_iter().flatten() {
+                    if reached[j] == 0 && see(reached, j) {
+                        cells.push(j);
+                    }
+                }
+            }
+            cells
+        };
+        let at = |v: f64, o: f64| (((v - o) / cell).max(0.0) as usize).min(n - 1);
+        flood(&mut reached, at(seed[0], x0) + n * at(seed[1], z0));
+        // (a hollow of some size: one cell in four each way looked at)
+        for i in (0..n * n).filter(|i| (i % n) % 4 == 2 && (i / n) % 4 == 2) {
+            if reached[i] != 0 || !edge_says(i) {
+                continue;
+            }
+            let cells = flood(&mut reached, i);
+            if 2 * cells.iter().filter(|&&c| edge_says(c)).count() < cells.len() {
+                cells.iter().for_each(|&c| reached[c] = 2);
+            }
+        }
+        let mut mask = vec![0u8; n * n];
+        for i in (0..n * n).filter(|&i| reached[i] == 1) {
+            let (x, z) = (i % n, i / n);
+            for w in z.saturating_sub(1)..=(z + 1).min(n - 1) {
+                mask[w * n + x.saturating_sub(1)..=w * n + (x + 1).min(n - 1)].fill(255);
+            }
+        }
+        Self { level: self.level, cell, x0, z0, nx: n, nz: n, reached, mask, shore: Vec::new() }
     }
 
     /// Distance (m) to the shore at `(x, z)`, bilinear between cell centres (`sea.ts:distance`; beyond the grid: infinity).

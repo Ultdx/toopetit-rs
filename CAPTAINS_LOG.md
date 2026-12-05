@@ -2345,6 +2345,12 @@ matter: fixed since), 5 ignored. Gates against `main` `f81dfe4`, A-B-A-B under t
 **Known point, the steps after a blast are slower** (`collapse`): p50 1.32 / 1.40 → 2.66 / 2.61 ms, the longest 8.0 / 7.9 → 16.2 / 15.7 ms, and
 22.6 ms on one run since the thread (the gate: 25). More of the tower breaks now (6 661 cells left → 74). The cause is not traced; first
 suspect, not checked: some 300 lumps of up to 4 096 cells laid as grains 1 000 cells a step.
+**Its cause (05/12):** the median is Rapier's, 1.44 of 1.67 ms: the tower's rubble really falls now. The slow steps are the six where an object
+breaks, up to 15.8 ms: the search of what still holds (6.6), four bodies (5.4), the flying pieces (2.2). Nothing waits for the reading.
+**Tried, not kept** (`claude/physics-steps`, `26aa6d1`): the pieces made on the fracture's thread, the search a step later. A-B-A-B under the
+lock, CPU 3 to 28 %: `collapse` longest 16.7 / 16.3 → 18.1 / 18.6 ms, p50 1.74 / 1.71 → 2.04 / 2.03, p99 8.6 / 8.3 → 7.5 / 8.5; `city-blast`
+longest 81.8 / 80.0 → 76.2 / 70.2. Not checked: the bench's steps follow one another at once, so a step may wait for the thread, which
+a game's 16 ms between steps would spare it. To be measured paced before it is tried again.
 
 ---
 
@@ -3105,6 +3111,11 @@ come to rest. Test `a_table_stays_up_once_all_on_it_rests` (fails without it).
 was solid and not drawn. Each piece has its own now (`piece_name`). And they were bodies without a limit: past the scene's `fragmentBudget`
 (16), one at rest is frozen for the new one, else it falls as rubble (`fragment_room`; the oracle recycles a fragment or drops the piece).
 Brick by brick pieces and the terrain's islands are always bodies, as there. Test `pieces_past_the_worlds_budget_are_rubble`.
+**A slice never freezes the game (05/12):** a tree of 2.4 million cells took 790 ms, `test-castle`'s keep 5.8 s. The boxes of its pieces were made
+three times, from the whole of its bounding box; they are now made once, block by block on all threads as a felled tree's, and the cut reads
+its bricks on all threads. Dev profile, a busy PC: every object up to 3 million cells in 5 to 67 ms, most under 35. Larger ones are refused
+(`SLICE_MOST`), and what rests on nothing (the walls and the floor of `lab`, met behind what one aims at; they came down). Undone in 4 ms at most.
+Each hit on a piece made its body again the slow way: 85 to 521 ms on a sliced tree, 7 to 39 ms now.
 **Left:** a piece's boxes are 32 at most, coarser than its cut face on a slanted plane; small parts of a cut still become rubble laid as 1 cm
 cells.
 
@@ -3225,7 +3236,13 @@ Cost on the RTX 2070, 1920 × 1080, main, off and on in turn, twice (other sessi
 felling the birch beside the eye, one frame of 93 to 116 ms, then 54 to 58 ms (3 runs) with its boxes and its mass made on every thread (`felled_shapes`,
 `estimate_mass`, the oracle's felling still to the bit), then 45 ms (3 runs) with the dig above, against 2.2 s on main; "Fine Crowns" off and on again, 2.7 to 3.2 s each (the scene loaded again).
 
-**Not checked.** The walking figures of the step's volumes (to measure on `next`). A branch cut off a tree falls without
+**The forest's freezes, on foot** (`tp-bench gpu --scenes=test-forest --fly --walk --speed=8 --pace=60`, 60 s into new ground, release, 1280 × 720; `f81dfe4`
+built with the walking bench added, `638e4a4`, never to be merged). Main, 5 runs (one at the app's detail): 22 to 43 frames over 33 ms after the first 15, **16 or 17 over 100 ms, the longest 1.0 to 1.2 s**,
+nearly all of it `scattered` in the world's step. `next`, 2 runs: **none over 33 ms**; at `tp-app`'s detail (0.5, 3 m), one of 34 ms. Flown at 80 m over
+the ground, main: 18 and 19 frames over 33 ms, 17 over 100 ms; next: none. Without a renderer to share the volumes, trees near the walker were not yet objects
+in 169 of 446 looks of the first 10 s, then never (no step over 12 ms, unoptimized).
+
+**Not checked.** A branch cut off a tree falls without
 fronds, in voxels (the oracle's too). A tree felled by a blast may keep its crown's old place for the frames its own tree takes to be made.
 
 **Verification.** `cargo check --workspace --all-targets` 0 warnings, the five crates' `wasm32` check; the tests named above and the oracle's
@@ -3301,3 +3318,95 @@ wrong: a full atlas does not draw wrong blocks. The reserve I had added for edit
 
 **Verification**: `cargo check --workspace --all-targets` 0 warnings, the wasm check clean (on `next` `aa5a896`). **No test of this branch has run**:
 the coordinator runs the suite on `next`.
+
+### Session 36, Suite 2 (branch `claude/water-0cbc14`) — 05/12/2026 : The 10 km View Measured, the Sea Past Its Map
+
+**`test-landscape`'s 10 km view holds 60 frames a second: it can stay the scene's default.** `tp-app --measure=30 --window=1920x1080`, default quality, the
+machine idle (CPU 2 %), two runs each, the last 10 s of 30 (on `aa5a896`, before the detail of Session 34's suite 3: LOD 0.5):
+
+| View | 1 km: frames/s, GPU | 10 km: frames/s, GPU | 10 km: slowest 1 % |
+| --- | --- | --- | --- |
+| On foot, a summit | 104–108, 9.0 ms | 83–87, 10.8 ms | 24–26 ms |
+| On foot, the coast | 99–109, 8.8 ms | 83, 10.4 ms | 26–27 ms |
+| In the air, 420 m | 311–330, 2.8 ms | 161–173, 5.7 ms | 8 ms |
+
+`view` and `rays` take about 1 ms more each on the ground. The process holds up to 0.3 GB more, the GPU the same. The terrain refines for about 25 s,
+with frames of 20 to 58 ms among them. Seen from the air and on foot: no hole nor seam, the sea meets the far coasts.
+
+**Two faults of the load, taken by Session 34 (terrain-lod):**
+- **A frozen frame a second or so after it: 6.9 s at 10 km, 3.8 s at 1 km** (`main` has it). `flush_terrain_edits` → `reduce_levels` → `cells_of` generates on the
+  CPU the parents that are not resident, up to the root's level, for the prints of a car's wheels far from the eye. The same view without the world: no
+  frozen frame; beside the car: none.
+- **The load from the air takes 20 to 23 s**, 7 at 1 km, nearly all `warm_up`.
+
+**The sea past its map is where it is** (`SeaMap::far`, `ShallowWater::sea_far`, `V.farSea`): past the fine map (1 km around the sea's point) the drawing and the
+physics read that map's nearest edge cell, and an island across that edge left a strip of bare seabed behind it as far as it is seen, a bright line across
+the sea. Now a second flood from the same point, 16 m a cell, over the whole terrain (0.35 s of `test-landscape`'s load, the rivers' filling with it). A hollow under the
+sea's level that the sea does not reach keeps its water where the old rule gave it to half of it (`test-landscape`'s bay, 1 km², 17 m deep). The played
+water's only: the goldens' sea has none.
+
+**`tp-app --measure=<s>`** times the window's own frames for that long, then closes; `--window=1920x1080` and `--view-km=` with it.
+
+**Verification** (on `next` `afd94d0`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `water_off`, `standing_rivers`, `water_caves`,
+`water_world_oracle`, `water_rest_oracle`, `basins_oracle`, `shallow_dig_oracle` and `water_thread_oracle` pass. Captures of `test-landscape`, `test-rules` and
+`test-sea` looked at.
+
+---
+
+### Session 31, suite 4 (branch `claude/actors-1639f0`) — 05/12/2026 : Rough Play
+
+**`tp-bench play`** plays a scene without a window, from a seed: a player walks, flies and uses every tool of `tp-app` where the camera looks, through the
+world's functions its buttons call (and a grab, which no button does yet), the scene loaded again halfway. It watches for a panic (of any thread), a pose
+that is no number, a step or a tool over 100 ms, the memory, bodies sunk in the static matter or out of the world; it stops a world past 3000 bodies or
+10 minutes. Not there: the renderer, the particle water (the GPU's). The water's and the columns' threads make runs differ (`--threads=0` leaves them out).
+
+**Played:** lab, test-river, dunes, demo-load, test-landscape, test-city, big-city, test-castle, 3 simulated minutes each, three times over the night (seeds
+1, 3, 4; the last on `next` 0b1cc22): **no panic, no pose that is no number**.
+
+**Found and fixed** (tests: `rough_play.rs`):
+- **A hang in dunes:** a piece of 64 cells or fewer cut off while the grains are full (6000) became a body; a tree shot apart made one of each cell (5.4 GB,
+  Rapier for good). Dropped now (`drop_cells`, and the same in `world.rs` and `actor_parts.rs`); the larger pieces' budget is physics' (1c9868d). The test makes
+  35 objects without the fix, none with it.
+- **A cut bush fell through the ground:** felled, all its boxes are airy, so all were sensors. They hold it up when it has no solid box (the oracle's rule for a
+  tree's crown kept). A departure from the oracle.
+
+**Found, the owners':** slices of large objects (5.8 s in test-castle, physics: fixed, 520617a and 0b1cc22); regional bricks made in the step after a blast
+(`step_regional` → `regional_generate`, big-city, told).
+
+**Timed alone** (bench lock, CPU 10 and 17 %; the app's threads): p50 1 to 5 ms, p99 under 24 ms; longest step but for slices 0.02 s in test-river, 0.11 s in
+demo-load, 0.12 s in dunes (a dig in a piece cut free, before 0b1cc22), 0.48 s in big-city (one blast). The seconds seen in other runs were a low-priority run
+starved by builds.
+
+**Left, not fixed:**
+- demo-load's five planes fall from the sky when it loads: no game's rules fly them.
+- Small pieces (under some 200 cells), and now and then an actor's part (1 or 2 in 18 simulated minutes, the same with `keep_proxies` off), sink into the ground and fall out of the
+  world: every point of theirs deeper than 5 cm has no contact.
+- The memory grows with what is visited and edited and levels off (demo-load 1.0 to 1.4 GB); never run for an hour.
+
+### Session 34, Suite 4 (branch `night-4-far-load`) — 05/12/2026 : `test-landscape`'s Load, the Two Faults Found by Session 36
+
+**The frozen frame (7.4 s) is gone.** One brick, pressed by a wheel 4 km away: its parents of levels 4 to 10 were in no node of the tree there, and each was made
+on the CPU with its forest (7.3 s, 3.4 of it level 10), its own scattered objects another 59 ms. Now, as the oracle's `deferParents`:
+- **The generator makes a far edit's missing parents**, one batch at a time, and the edited children are reduced into them when they arrive, then on up
+  the levels (`parents_arrived`). Within 64 m of the eye, levels 1 to 3 are still made at once: a crater is whole in its frame.
+- **The scattered objects standing in a far brick** are made off the frame; the edit waits for them.
+
+The same view, the same car: 22 bricks applied, 0.6 ms in a frame at most, no parent made on the CPU. In `tp-app`'s own window, from the scene's camera:
+no frame over 82 ms in the first 12 s.
+
+`far_edits.rs`: a block 300 m away leaves the same cells as the CPU's way (`EditQueue::parents_here`) in levels 1 to 6; 3 cells of 4,096 differ at level 7 and
+179 at level 8, where the generator stamps fewer objects.
+
+**The load from the air: 9.1 to 5.1 s** (`tp-bench` at 1080p, LOD 0.5 and 3 m, eye -2600, 420, -900, an idle machine). The 10 km view did not cost it: 8.9 s at 10 km,
+8.6 s at 1 km. Most of it made the models of a hundred kinds of trees, a few a round. **`tp-app`'s warm-up now stops after 4 s** (`RenderOptions::warm_ms`; no limit
+elsewhere), and the rest refines in play: the far trees come in over about 5 s, the image 15 s after the load is the same. `tp-app` itself:
+loaded in 4.8 to 7.5 s (four loads from the air), 3.8 to 4.4 s of it the warm-up. From the scenes' own cameras the limit is never reached (warm-up of
+3.6 s in `test-landscape`, 2.6 s in `test-forest`). **The 20 to 23 s Session 36 saw was not reproduced**; `tp-app` without the limit was never timed here.
+
+**Seen, not fixed:**
+- A step of 92 ms as that scene begins, 88 of it `scattered` (the world's side).
+- `warm_up` does not give stored edits back to the nodes it makes: in play no edit exists before it.
+- A few dark cells on far skylines 35 s after the load (Session 36; eye 4900, 420, 3000, yaw 2.9).
+
+**Verification**: `cargo check --workspace --all-targets` 0 warnings, the wasm check clean. `far_edits`, `blast_drawn`, `edited_plants`, `full_atlas_edits` and
+`tp-render`'s 27 unit tests pass; all but `far_edits` ran before the last merge of `next`. `far_edits` was not run against the code before the fix.

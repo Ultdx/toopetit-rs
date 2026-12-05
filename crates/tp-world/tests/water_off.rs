@@ -166,3 +166,31 @@ fn lava_on_the_waters_thread_flows_as_in_the_step() {
     assert!(a > 0.0 && (a - b).abs() < 0.03 * a, "{a} against {b}");
     assert!(da > 0 && db > 0, "drawn");
 }
+
+#[test]
+fn the_played_sea_is_where_it_is_seen_however_far() {
+    for id in ["test-landscape", "test-sea", "test-lakes", "test-rules"] {
+        let Some(loaded) = scene(id) else { return };
+        let mut w = VoxelWorld::from_loaded_scene(&loaded);
+        let t = std::time::Instant::now();
+        w.play_water(&loaded, 1);
+        let m = w.water.sea_far.clone().expect("a sea as far as it is seen");
+        let seas = m.reached.iter().filter(|&&r| r == 1).count();
+        println!("{id}: {} x {} cells of {} m, {seas} of them the sea, {:.0} ms with the rivers", m.nx, m.nz, m.cell, t.elapsed().as_secs_f64() * 1000.0);
+        let near = w.water.sea_map.clone().unwrap();
+        // (the two maps agree on the fine one's edge)
+        let (mut same, mut all) = (0, 0);
+        for k in 0..near.nx {
+            let (x, z) = (near.x0 + (k as f64 + 0.5) * near.cell, near.z0 + 0.5 * near.cell);
+            (same, all) = (same + (near.near(x, z) == m.near(x, z)) as usize, all + 1);
+        }
+        assert!(same as f64 > 0.95 * all as f64, "{id}: {same} of {all} cells of the edge agree");
+        if id == "test-landscape" {
+            // (behind an island across the fine map's edge, the coast 2.6 km away, the top of the island itself)
+            assert!(w.water.sea_near(-6090.0, 1900.0), "the sea behind an island");
+            assert!(w.water.sea_near(-2450.0, 60.0), "the landlocked bay keeps its water");
+            let inland = w.terrain.job_ro.as_ref().and_then(|j| j.height_at_world(-3000.0, -700.0)).unwrap();
+            assert!(inland > 5.0 && !w.water.sea_near(-3000.0, -700.0), "no sea inland");
+        }
+    }
+}

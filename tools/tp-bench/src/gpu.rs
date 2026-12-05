@@ -214,6 +214,10 @@ pub fn run(args: &[String]) -> ExitCode {
     if let Some(km) = flag_value(args, "distance").and_then(|s| s.parse::<f32>().ok()) {
         renderer.options.view_distance_m = Some(km * 1000.0);
     }
+    // (`--warm-ms=ms`: how long the warm-up refines, as `tp-app`'s 4000; else until it is done)
+    if let Some(ms) = flag_value(args, "warm-ms").and_then(|s| s.parse().ok()) {
+        renderer.options.warm_ms = ms;
+    }
     if let Some(s) = flag_value(args, "detail").and_then(|s| s.parse().ok()) {
         renderer.options.detail_scale = s;
     }
@@ -1053,6 +1057,8 @@ pub fn sync_water(
             shore: &m.shore,
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+        let far = world.water.sea_far.as_ref().map(|m| ([m.x0, m.z0, m.cell], m.nx as u32, &m.mask[..]));
+        renderer.water.set_far_sea(&ctx.device, &ctx.queue, far);
         let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
         renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
     }
