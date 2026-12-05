@@ -49,6 +49,8 @@ pub(crate) struct WorldGrains<'a> {
     /// The terrain's columns the dynamic bodies' boxes reach over: the air there is read through them too (a body's matter is not
     /// air the flow may slide or lay sand in; it slid sand into the place of trees lying in `dunes`).
     body_columns: Option<FxHashSet<(i32, i32)>>,
+    /// The column asked last whether a static object or a body stands over it, and the answers: a check's reads stay in a column or two.
+    over_last: Option<((i32, i32), bool, bool)>,
 }
 
 /// Cells of the air under static objects kept as read ([`WorldGrains`]).
@@ -140,6 +142,7 @@ impl<'a> WorldGrains<'a> {
             grown: Vec::new(),
             air: Vec::new(),
             body_columns: None,
+            over_last: None,
         }
     }
 
@@ -204,6 +207,18 @@ impl<'a> WorldGrains<'a> {
     fn column_matter(&self, x: i32, y: i32, z: i32) -> u8 {
         let c = self.w.terrain.columns.get(&(x >> 6, z >> 6));
         c.map_or(0, |c| c.volume.get(x & 63, y - c.y_min_cm, z & 63))
+    }
+
+    /// Whether a static object and a dynamic body stand over a column of the terrain, the last column's answers kept.
+    fn over(&mut self, cx: i32, cz: i32) -> (bool, bool) {
+        if let Some((k, a, b)) = self.over_last {
+            if k == (cx, cz) {
+                return (a, b);
+            }
+        }
+        let answer = (self.built_over(cx, cz), self.body_over(cx, cz));
+        self.over_last = Some(((cx, cz), answer.0, answer.1));
+        answer
     }
 
     /// Whether a dynamic body's box reaches over a column of the terrain.
@@ -313,7 +328,7 @@ impl GrainWorld for WorldGrains<'_> {
             if m != 0 {
                 return m;
             }
-            let (statics, bodies) = (self.built_over(x >> 6, z >> 6), self.body_over(x >> 6, z >> 6));
+            let (statics, bodies) = self.over(x >> 6, z >> 6);
             if !statics && !bodies {
                 return 0;
             }
@@ -340,7 +355,7 @@ impl GrainWorld for WorldGrains<'_> {
     fn drop_run(&mut self, s: Space, x: i32, y: i32, z: i32, most: i32) -> i32 {
         // (a column of the terrain with nothing over it: read brick by brick, an empty brick passed at once; else cell by cell)
         let (cx, cz) = (x >> 6, z >> 6);
-        if s.is_some() || self.built_over(cx, cz) || self.body_over(cx, cz) {
+        if s.is_some() || self.over(cx, cz) != (false, false) {
             let mut d = 1;
             while d < most && self.get(s, x, y - d, z) == 0 {
                 d += 1;
@@ -539,6 +554,7 @@ impl GrainWorld for WorldGrains<'_> {
             (b.1, b.2) = (lo, hi);
         }
         self.body_columns = None;
+        self.over_last = None;
         self.air.clear();
         laid
     }

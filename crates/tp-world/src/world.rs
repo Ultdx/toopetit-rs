@@ -64,8 +64,8 @@ pub fn coalesce_dust(events: Vec<DustCloudEvent>) -> Vec<DustCloudEvent> {
 
 /// The flow's budget a pass in a world (cells checked, edited cells collected): the oracle's 6 000 checks and every edit cost 40 ms
 /// steps in `dunes`' play; what is left waits for the next pass (30 a second).
-pub const FLOW_CHECKS: usize = 1000;
-pub const FLOW_COLLECTS: usize = 20_000;
+pub const FLOW_CHECKS: usize = 600;
+pub const FLOW_COLLECTS: usize = 10_000;
 
 /// A matter the granular flow moves, as the panel shows it ([`VoxelWorld::granular_matters`]).
 #[derive(Debug, Clone)]
