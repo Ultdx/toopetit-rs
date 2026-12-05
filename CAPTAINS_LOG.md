@@ -3236,7 +3236,13 @@ Cost on the RTX 2070, 1920 × 1080, main, off and on in turn, twice (other sessi
 felling the birch beside the eye, one frame of 93 to 116 ms, then 54 to 58 ms (3 runs) with its boxes and its mass made on every thread (`felled_shapes`,
 `estimate_mass`, the oracle's felling still to the bit), then 45 ms (3 runs) with the dig above, against 2.2 s on main; "Fine Crowns" off and on again, 2.7 to 3.2 s each (the scene loaded again).
 
-**Not checked.** The walking figures of the step's volumes (to measure on `next`). A branch cut off a tree falls without
+**The forest's freezes, on foot** (`tp-bench gpu --scenes=test-forest --fly --walk --speed=8 --pace=60`, 60 s into new ground, release, 1280 × 720; `f81dfe4`
+built with the walking bench added, `638e4a4`, never to be merged). Main, 5 runs (one at the app's detail): 22 to 43 frames over 33 ms after the first 15, **16 or 17 over 100 ms, the longest 1.0 to 1.2 s**,
+nearly all of it `scattered` in the world's step. `next`, 2 runs: **none over 33 ms**; at `tp-app`'s detail (0.5, 3 m), one of 34 ms. Flown at 80 m over
+the ground, main: 18 and 19 frames over 33 ms, 17 over 100 ms; next: none. Without a renderer to share the volumes, trees near the walker were not yet objects
+in 169 of 446 looks of the first 10 s, then never (no step over 12 ms, unoptimized).
+
+**Not checked.** A branch cut off a tree falls without
 fronds, in voxels (the oracle's too). A tree felled by a blast may keep its crown's old place for the frames its own tree takes to be made.
 
 **Verification.** `cargo check --workspace --all-targets` 0 warnings, the five crates' `wasm32` check; the tests named above and the oracle's
