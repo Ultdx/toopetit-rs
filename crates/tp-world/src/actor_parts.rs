@@ -9,7 +9,7 @@ use glam::{DVec3, IVec3};
 use rapier3d::prelude::Vector;
 use rustc_hash::FxHashSet;
 use tp_physics::{CollisionFilterMeta, ObjectId};
-use tp_voxel::SparseVolume;
+use tp_voxel::{BrickKey, SparseVolume};
 
 use crate::commands::{Command, CommandOutcome, ModifyReport};
 use crate::model_actors::{ActorHit, HitKind, PartPiece, Pose, oracle_mass, to_local_pose, transformed_bounds};
@@ -50,34 +50,82 @@ pub fn pieces_beside(v: &SparseVolume, seeds: &[IVec3]) -> Vec<Vec<[i32; 4]>> {
     out
 }
 
+/// The cells of `v` in box `[lo, hi)` (inside it) whose matter m has its centre within `reach2[m]` (squared, cells) of `c`, in z, y, x
+/// order ([`VoxelWorld::damage_cells`]): a brick looked up once for a row's run of cells in it, air skipped by the run, the box's
+/// slices of z on all threads when it is large (a blast of 1.5 m in a regional building's wall: 27 million cells, 80 to 100 ms one by
+/// one).
+fn sphere_cells(v: &SparseVolume, c: DVec3, lo: [i32; 3], hi: [i32; 3], reach2: &[f64]) -> Vec<IVec3> {
+    let slice = |z: i32, out: &mut Vec<IVec3>| {
+        let dz = z as f64 + 0.5 - c.z;
+        for y in lo[1]..hi[1] {
+            let dy = y as f64 + 0.5 - c.y;
+            let mut x = lo[0];
+            while x < hi[0] {
+                let end = ((x | 15) + 1).min(hi[0]);
+                let key = BrickKey::from_voxel(x, y, z);
+                let (brick, u) = (v.bricks.get(&key), v.uniform_at(key));
+                if brick.is_some() || u != 0 {
+                    let row = 16 * (y & 15) as usize + 256 * (z & 15) as usize;
+                    for x in x..end {
+                        let m = brick.map_or(u, |b| b.cells[row + (x & 15) as usize]);
+                        if m == 0 {
+                            continue;
+                        }
+                        let dx = x as f64 + 0.5 - c.x;
+                        if dx * dx + dy * dy + dz * dz < reach2[m as usize] {
+                            out.push(IVec3::new(x, y, z));
+                        }
+                    }
+                }
+                x = end;
+            }
+        }
+    };
+    let n = (0..3).map(|a| (hi[a] - lo[a]).max(0) as i64).product::<i64>();
+    // (rayon on the native targets only: the core crates build for wasm32)
+    #[cfg(not(target_arch = "wasm32"))]
+    if n > 1 << 18 {
+        use rayon::prelude::*;
+        let slices: Vec<Vec<IVec3>> = (lo[2]..hi[2])
+            .into_par_iter()
+            .map(|z| {
+                let mut out = Vec::new();
+                slice(z, &mut out);
+                out
+            })
+            .collect();
+        return slices.concat();
+    }
+    let _ = n;
+    let mut out = Vec::new();
+    for z in lo[2]..hi[2] {
+        slice(z, &mut out);
+    }
+    out
+}
+
 impl VoxelWorld {
     /// Cells taken from object `oid` (`setVoxel(…, 0)` each, in the order given): its volume, its mass as the oracle's changes it cell by
     /// cell, the cells listed for its island search. The number taken.
     pub fn take_cells(&mut self, oid: ObjectId, cells: &[IVec3]) -> usize {
         let palette = std::sync::Arc::clone(&self.palette);
         let Some(o) = self.objects.get_mut(oid) else { return 0 };
-        let mut n = 0;
-        let mut taken = Vec::new();
-        for c in cells {
-            let was = o.volume.get(c.x, c.y, c.z);
-            if was == 0 {
-                continue;
-            }
-            taken.push((*c, was));
-        }
+        // (all read before any is written, then written, each a brick looked up once for a run of cells in it: a blast's crater in a
+        // regional building takes millions, 40 to 150 ms one by one)
+        let mut held = Vec::new();
+        o.volume.read_cells(cells, &mut held);
+        let taken: Vec<(IVec3, u8)> = cells.iter().zip(&held).filter(|&(_, &m)| m != 0).map(|(&c, &m)| (c, m)).collect();
         if taken.is_empty() {
             return 0;
         }
-        let v = o.volume_mut();
-        for &(c, _) in &taken {
-            v.set(c.x, c.y, c.z, 0);
-            n += 1;
-        }
+        let n = taken.len();
+        let at: Vec<IVec3> = taken.iter().map(|t| t.0).collect();
+        o.volume_mut().clear_cells(&at);
         for &(_, was) in &taken {
             let rho = palette.material(was).map_or(0.0, |m| m.density);
             o.mass += (0.0 - rho) * 1e-6 * 1.0;
         }
-        o.removed.extend(taken.iter().map(|t| t.0));
+        o.removed.extend(at);
         if o.mode == Mode::Static {
             self.static_objects_dirty = true;
         }
@@ -292,24 +340,7 @@ impl VoxelWorld {
         let d = o.volume.dims;
         let lo = [(c.x - r).floor().max(0.0) as i32, (c.y - r).floor().max(0.0) as i32, (c.z - r).floor().max(0.0) as i32];
         let hi = [((c.x + r).ceil() as i32).min(d.x), ((c.y + r).ceil() as i32).min(d.y), ((c.z + r).ceil() as i32).min(d.z)];
-        let mut cells = Vec::new();
-        for z in lo[2]..hi[2] {
-            let dz = z as f64 + 0.5 - c.z;
-            for y in lo[1]..hi[1] {
-                let dy = y as f64 + 0.5 - c.y;
-                for x in lo[0]..hi[0] {
-                    let m = o.volume.get(x, y, z);
-                    if m == 0 {
-                        continue;
-                    }
-                    let dx = x as f64 + 0.5 - c.x;
-                    if dx * dx + dy * dy + dz * dz < reach2[m as usize] {
-                        cells.push(IVec3::new(x, y, z));
-                    }
-                }
-            }
-        }
-        cells
+        sphere_cells(&o.volume, c, lo, hi, &reach2)
     }
 
     /// Where the page saw kinematic object `oid` at fractional step `tick` (`VoxelWorld.poseSeen`):
@@ -523,6 +554,75 @@ impl VoxelWorld {
                 CommandOutcome::Explode(self.explode_at(center, radius_m, force, ignite, seed, Some(tick)))
             }
             other => self.apply_command(other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod sphere_cells_tests {
+    use glam::{DVec3, IVec3};
+    use tp_voxel::{BrickKey, SparseVolume};
+
+    use super::sphere_cells;
+
+    /// The cells as `damage_cells` listed them before (each read with `get`), in the same order.
+    fn one_by_one(v: &SparseVolume, c: DVec3, lo: [i32; 3], hi: [i32; 3], reach2: &[f64]) -> Vec<IVec3> {
+        let mut cells = Vec::new();
+        for z in lo[2]..hi[2] {
+            let dz = z as f64 + 0.5 - c.z;
+            for y in lo[1]..hi[1] {
+                let dy = y as f64 + 0.5 - c.y;
+                for x in lo[0]..hi[0] {
+                    let m = v.get(x, y, z);
+                    if m == 0 {
+                        continue;
+                    }
+                    let dx = x as f64 + 0.5 - c.x;
+                    if dx * dx + dy * dy + dz * dz < reach2[m as usize] {
+                        cells.push(IVec3::new(x, y, z));
+                    }
+                }
+            }
+        }
+        cells
+    }
+
+    /// A blast's cells by runs of bricks (on all threads past 2^18 cells) are those read one by one, in the same order: uniform, detailed
+    /// and clipped bricks, matters of different reach, a sphere cut by the volume's sides.
+    #[test]
+    fn a_craters_cells_by_runs_of_bricks_are_those_read_one_by_one() {
+        let mut v = SparseVolume::new(IVec3::new(150, 90, 170));
+        for bz in 0..11u32 {
+            for by in 0..6u32 {
+                for bx in 0..10u32 {
+                    let key = BrickKey::new(bx, by, bz);
+                    match (bx * 3 + by * 5 + bz) % 4 {
+                        0 => v.set_uniform(key, 1 + (bx % 3) as u8),
+                        1 => {
+                            for i in 0..4096i32 {
+                                let (x, y, z) = (bx as i32 * 16 + i % 16, by as i32 * 16 + (i / 16) % 16, bz as i32 * 16 + i / 256);
+                                if (x * 7 + y * 13 + z * 3) % 4 != 0 {
+                                    v.set(x, y, z, 1 + ((x + 2 * y + z) % 3) as u8);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let reach2: Vec<f64> = (0..256).map(|m| match m {
+            1 => 60.0f64.powi(2),
+            2 => 45.0f64.powi(2),
+            3 => -1.0,
+            _ => 70.0f64.powi(2),
+        }).collect();
+        for (c, r) in [(DVec3::new(75.3, 40.7, 88.1), 70.0), (DVec3::new(10.5, 85.2, 160.9), 60.0), (DVec3::new(30.0, 20.0, 30.0), 8.0)] {
+            let lo = [(c.x - r).floor().max(0.0) as i32, (c.y - r).floor().max(0.0) as i32, (c.z - r).floor().max(0.0) as i32];
+            let hi = [((c.x + r).ceil() as i32).min(150), ((c.y + r).ceil() as i32).min(90), ((c.z + r).ceil() as i32).min(170)];
+            let fast = sphere_cells(&v, c, lo, hi, &reach2);
+            assert!(fast.len() > 100, "{} cells", fast.len());
+            assert_eq!(fast, one_by_one(&v, c, lo, hi, &reach2));
         }
     }
 }
