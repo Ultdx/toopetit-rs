@@ -389,6 +389,9 @@ impl PhysicsEngine {
         } else {
             ActiveHooks::empty()
         };
+        // (a felled tree lies on its trunk: the airy boxes of its crown hold nothing up, sensors as the oracle's; a bush, nothing but foliage,
+        // would have nothing to lie on and fall through the ground: its boxes hold it)
+        let felled = felled && shapes.iter().any(|s| !airy_box(s.mass, s.min, s.max));
         for s in shapes {
             let local_mid = DVec3::new(
                 (s.min[0] + s.max[0]) as f64 * 0.005,

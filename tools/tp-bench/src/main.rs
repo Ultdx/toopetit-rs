@@ -12,6 +12,7 @@
 //!   tp-bench load       [--load=half|full|both] [--steps=240]
 //!   tp-bench limp       [--n=20] [--seconds=8] | --scene=demo-load [--actor=runner-woman] [--at=x,y,z] [--seconds=20]
 //!   tp-bench stream     [--scene=dunes] [--at=x,z] [--speed=15] [--seconds=20] [--pool=0|n|off] [--free]
+//!   tp-bench play       [--scenes=lab,dunes] [--minutes=3] [--seed=1] [--actions] [--only=slice,grab] [--threads=0]
 //!   tp-bench city-blast [--four] [--radius=1.5] [--steps=120] [--scenes-dir=…]
 
 mod load;
@@ -22,6 +23,7 @@ mod crash;
 mod gen_parity;
 mod gpu;
 mod limp;
+mod play;
 mod ragdoll;
 mod shaders;
 mod stream;
@@ -54,6 +56,7 @@ fn main() -> ExitCode {
         "stream" => stream::run(rest),
         "load" => load::run(rest),
         "limp" => limp::run(rest),
+        "play" => play::run(rest),
         "city-blast" => city_blast::run(rest),
         other => {
             eprintln!("Unknown subcommand: {other}");

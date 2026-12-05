@@ -2426,7 +2426,14 @@ impl VoxelWorld {
                         }
                         // (a small piece is rubble, `RUBBLE_VOXELS`: one grain falling and laid as matter where it lands, never an
                         // object of its own: a crown burnt away left thousands)
-                        if cells.len() <= RUBBLE_VOXELS && self.granular.grains.len() + 4 < tp_physics::MAX_GRAINS {
+                        if cells.len() <= RUBBLE_VOXELS && self.granular.grains.len() + 4 >= tp_physics::MAX_GRAINS {
+                            // (no room for its grains: gone)
+                            for c in &cells {
+                                vol.set(c.x, c.y, c.z, 0);
+                            }
+                            continue;
+                        }
+                        if cells.len() <= RUBBLE_VOXELS {
                             // (a grain per matter of it: the oracle's keeps each cell's)
                             let mut by: Vec<(u8, DVec3, u32)> = Vec::new();
                             for c in &cells {
