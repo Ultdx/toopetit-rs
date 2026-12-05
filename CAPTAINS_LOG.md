@@ -4495,3 +4495,14 @@ shorter while bricks stream.
 **Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `cargo test -p tp-render --tests` (the GPU
 tests included: `a_flush_writes_what_was_staged`, `full_atlas_edits`, `far_edits`, `blast_drawn`, `edited_plants`, `far_sea`,
 `lightning_history`) all pass, on `5d09720` and on the branch merged with `1194a0b`. Not checked in `tp-app`'s window.
+
+---
+
+**Session 39, Suite 3, the night after (no piece):** two more cuts of the view pass measured and dropped, the tiles by list in:
+- the objects' smooth normal compiled out of the terrain's pipeline too, and the dither's 16-entry array replaced by its bits (the same
+  values): A-B-A-B (ms) `mountains` 3.81, 3.80 / 3.77, 3.80; `big-city` 5.78, 5.74 / 5.83, 5.75; `test-forest` 3.53, 3.51 / 3.52, 3.50;
+  `test-river` 2.79, 2.81 / 2.77, 2.81: nothing, reverted (the driver's compiler had dropped them already);
+- the smooth surface's own cost, `--smooth=0` against the scenes' 1 (A-B-A-B): `test-forest` 3.51, 3.49 / 3.36, 3.35; `test-landscape`
+  3.00, 3.00 / 2.89, 2.91: 0.1 to 0.15 ms, left as it is.
+What is left of the pass is the march itself; without a GPU profiler (Nsight Graphics would give its stalls and registers) a further cut
+is a guess per bench window.
