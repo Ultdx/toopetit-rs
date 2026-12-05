@@ -279,29 +279,32 @@ impl RenderTreeLod {
 
     /// Parents asked of the generator arrived (`parentArrived`), with the cells it made: their edited children's octants reduced into
     /// them (read from the store now: the latest), then on up the levels where that changed them.
-    pub(crate) fn parents_arrived(&mut self, made: Vec<(u8, [i32; 3], Cells)>) {
+    pub(crate) fn parents_arrived(&mut self, mut made: Vec<(u8, [i32; 3], Cells)>) {
         let start = Instant::now();
-        let mut levels: Vec<Vec<([i32; 3], Cells)>> = Vec::new();
-        for (k, b, made) in made {
-            let Some(octants) = self.edit_queue.parents.remove(&(k, b)) else { continue };
-            // (stored or resident since it was asked: those cells)
-            let before = if self.edits.has(k, b) || self.node_at(k, b) > 0 { self.cells_of(k, b) } else { made };
-            let mut cells = before.clone();
-            for o in 0..8usize {
-                let child = [2 * b[0] + (o & 1) as i32, 2 * b[1] + ((o >> 1) & 1) as i32, 2 * b[2] + (o >> 2) as i32];
-                if let (true, Some(c)) = (octants & (1 << o) != 0, self.edits.get(k - 1, child)) {
-                    reduce_octant(&mut cells, o, NodeCellsRef::Detailed(c), ThinMode::Off);
+        // (the finest first, each level read only once those under it are up the tree: read all at once, a coarse parent was written back
+        // over what a finer one of its batch had just reduced into it, and a far block showed holes)
+        made.sort_by_key(|m| m.0);
+        let mut made = made.into_iter().peekable();
+        while let Some(k) = made.peek().map(|m| m.0) {
+            let mut level: Vec<([i32; 3], Cells)> = Vec::new();
+            while let Some((_, b, made)) = made.next_if(|m| m.0 == k) {
+                let Some(octants) = self.edit_queue.parents.remove(&(k, b)) else { continue };
+                // (stored or resident since it was asked: those cells)
+                let before = if self.edits.has(k, b) || self.node_at(k, b) > 0 { self.cells_of(k, b) } else { made };
+                let mut cells = before.clone();
+                for o in 0..8usize {
+                    let child = [2 * b[0] + (o & 1) as i32, 2 * b[1] + ((o >> 1) & 1) as i32, 2 * b[2] + (o >> 2) as i32];
+                    if let (true, Some(c)) = (octants & (1 << o) != 0, self.edits.get(k - 1, child)) {
+                        reduce_octant(&mut cells, o, NodeCellsRef::Detailed(c), ThinMode::Off);
+                    }
+                }
+                if changed_octants(&cells, &before, octants) {
+                    level.push((b, cells));
                 }
             }
-            if changed_octants(&cells, &before, octants) {
-                if levels.len() <= k as usize {
-                    levels.resize_with(k as usize + 1, Vec::new);
-                }
-                levels[k as usize].push((b, cells));
+            if !level.is_empty() {
+                self.reduce_levels(k, level);
             }
-        }
-        for (k, level) in levels.into_iter().enumerate().filter(|(_, l)| !l.is_empty()) {
-            self.reduce_levels(k as u8, level);
         }
         self.edit_stats.1 += start.elapsed().as_secs_f64() * 1000.0;
     }
