@@ -18,11 +18,14 @@ pub struct CloudSettings {
     pub soft: f32,
     pub split: u32,
     pub sea: Option<f32>,
+    /// The flashes' light kept out of the histories (`WeatherOptions::flash_apart`, set by the renderer each frame): the curtains the
+    /// image and the water lay are then those lit by this frame's flash (`veil_lit`), the clouds lit as they are laid (`flashes`).
+    pub apart: bool,
 }
 
 impl Default for CloudSettings {
     fn default() -> Self {
-        Self { scale: 0.5, steps: 56.0, light_steps: 3.0, history: 0.9, sharp: 3.0, soft: 0.6, split: 2, sea: None }
+        Self { scale: 0.5, steps: 56.0, light_steps: 3.0, history: 0.9, sharp: 3.0, soft: 0.6, split: 2, sea: None, apart: true }
     }
 }
 
@@ -45,6 +48,12 @@ pub struct CloudPassGpu {
     uniform: wgpu::Buffer,
     frames: Vec<wgpu::Texture>,
     veils: Vec<wgpu::Texture>,
+    /// What the flashes make of the clouds and curtains, this frame's and the last (`clouds_1.wgsl`: `flashOut`), with the flashes apart.
+    flashes: Vec<wgpu::Texture>,
+    /// The curtains lit by this frame's flashes, with the flashes apart: those the image and the water lay.
+    veil_lit: Vec<wgpu::Texture>,
+    /// Whether this frame's curtains to lay are `veil_lit`.
+    apart_now: bool,
     at: usize,
     parity: u32,
     baked: bool,
@@ -161,11 +170,22 @@ impl CloudPassGpu {
                 storage(8, D::D2, F::Rgba16Float),
                 texture(9, c, D::D2, float),
                 sampler(10, c),
+                storage(11, D::D2, F::Rgba16Float),
+                texture(12, c, D::D2, float),
+                storage(13, D::D2, F::Rgba16Float),
             ],
         });
         let apply_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("cloud-apply"),
-            entries: &[uniform(0, f), texture(1, f, D::D2, depth), texture(2, f, D::D2, float), sampler(3, f), texture(4, f, D::D2, float), uniform(5, f)],
+            entries: &[
+                uniform(0, f),
+                texture(1, f, D::D2, depth),
+                texture(2, f, D::D2, float),
+                sampler(3, f),
+                texture(4, f, D::D2, float),
+                uniform(5, f),
+                texture(6, f, D::D2, float),
+            ],
         });
         let bake_map = compute(device, shaders, "clouds", "bakeMap", &bake_layout)?;
         let bake_billow = compute(device, shaders, "clouds", "bakeBillow", &bake_layout)?;
@@ -222,6 +242,9 @@ impl CloudPassGpu {
             uniform: uniform_buf,
             frames: Vec::new(),
             veils: Vec::new(),
+            flashes: Vec::new(),
+            veil_lit: Vec::new(),
+            apart_now: false,
             at: 0,
             parity: 0,
             baked: false,
@@ -229,8 +252,11 @@ impl CloudPassGpu {
         })
     }
 
-    /// The curtains texture of this frame, if the clouds were drawn.
+    /// The curtains texture of this frame, if the clouds were drawn (lit by this frame's flashes).
     pub fn veil(&self) -> Option<&wgpu::Texture> {
+        if self.apart_now {
+            return self.veil_now.and_then(|_| self.veil_lit.first());
+        }
         self.veil_now.and_then(|i| self.veils.get(i))
     }
 
@@ -314,6 +340,8 @@ impl CloudPassGpu {
             };
             self.frames = vec![mk("clouds"), mk("clouds")];
             self.veils = vec![mk("curtains"), mk("curtains")];
+            self.flashes = vec![mk("clouds-flashed"), mk("clouds-flashed")];
+            self.veil_lit = vec![mk("curtains-lit")];
             fresh = true;
         }
         self.parity = 1 - self.parity;
@@ -334,10 +362,12 @@ impl CloudPassGpu {
         queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&u));
         let (now, last) = (self.at, 1 - self.at);
         self.veil_now = Some(now);
+        self.apart_now = o.apart;
         self.at = 1 - self.at;
         let v = |t: &wgpu::Texture| t.create_view(&Default::default());
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
         let (out_v, last_v, veil_v, veil_last_v) = (v(&self.frames[now]), v(&self.frames[last]), v(&self.veils[now]), v(&self.veils[last]));
+        let (flash_v, flash_last_v, lit_v) = (v(&self.flashes[now]), v(&self.flashes[last]), v(&self.veil_lit[0]));
         let (map_v, billow_v) = (v(&self.map), v(&self.billow));
         let march_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cloud-march"),
@@ -354,6 +384,9 @@ impl CloudPassGpu {
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&veil_v) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&veil_last_v) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::Sampler(&self.clamped) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&flash_v) },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&flash_last_v) },
+                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&lit_v) },
             ],
         });
         {
@@ -371,8 +404,9 @@ impl CloudPassGpu {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&out_v) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.clamped) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&veil_v) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(if o.apart { &lit_v } else { &veil_v }) },
                 wgpu::BindGroupEntry { binding: 5, resource: self.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&flash_v) },
             ],
         });
         let scene_view = scene.create_view(&Default::default());
