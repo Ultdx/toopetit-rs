@@ -101,8 +101,8 @@ fn a_moved_objects_old_shadow_is_lit_again() {
     assert!(left * 20 < marked, "{left} of {marked} pixels still dark after the block moved 400 m away");
 }
 
-// (settled, on a loaded PC as on an idle one: 1,320 to 1,345 pixels darkened, 30 still dark once moved; on `main`, 556 of 1,718 before
-// the test settled)
+// (settled, on a loaded PC as on an idle one, three runs: 1,320 to 1,345 pixels darkened, 30 still dark once moved; on `main` `9accd1d`,
+// 527 of 1,343 and 1,345)
 
 /// A body near the eye is out of the sun's maps, its shadow traced at each frame (O.1): there, and gone once it moved away.
 #[test]
