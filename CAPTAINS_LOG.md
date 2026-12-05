@@ -3905,12 +3905,42 @@ bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, 
 - *Release gate, `tp-bench play --scenes=dunes --minutes=1 --seed=1 --only=dig,explode --threads=0`, A-B-A-B (CPU 5 to 9 %):* `main` 3 600
   steps in 12 and 11 s, p50 2.5 / 2.4 ms, p99 9.1 / 9.0, longest 65 / 65; the flow on, 54 and 51 s, p50 9.7 / 9.2, p99 47.9 / 43.3,
   longest 87 / 74, none over 100 ms. And two trees lying there "sunk in the terrain": the flow reads the terrain and the static objects,
-  not the bodies, and slid sand into their place. So `granular_flow` is off by default for now, the panel turns it on.
+  not the bodies, and slid sand into their place (and, found later, felled crowns rest in the ground with the flow off too: below). So
+  `granular_flow` is off by default for now, the panel turns it on.
 - *Bodies:* the air of a column under a dynamic body's box is read through the bodies too (`body_over`, the same cache), so the flow
   lays no sand in a body's matter: `the_flow_lays_no_sand_in_a_bodys_place` (4 357 cells of sand in the block without it, none with it).
   Left: the flow's cost a step.
 - *Tests with the flow off:* the grains' flight and laying (`blast_loose`, `grains_world`, the soil's clods): with the flow on, the crater's
   sand and the cut's soil go on moving past what they check.
+- *The flow's cost a step (evening).* A world's budget a pass (`Relaxation::budget`: `FLOW_CHECKS` 600 checked, `FLOW_COLLECTS` 10 000
+  edited cells collected, the rest waiting for the next pass; `None`, the oracle's, for its goldens: `granular_oracle` passes), a column's
+  drop read brick by brick where nothing stands over it (`GrainWorld::drop_run`), the last column's "over" answers kept. The zones stay
+  while edits wait for a later pass only under a game's budget: kept under the oracle's too, its own writes of a pass were checked again
+  and `tp-physics`' `granular_oracle` (sand pillar, cliff, pit, undercuts) parted from its goldens at the third step.
+  - *Release gate, `tp-bench play --scenes=dunes --minutes=1 --seed=1 --only=dig,explode --threads=0`, the flow off on the same binary as
+    A (it gives `main`'s 12 s):* off 12 / 13 s, p99 9.3 / 10.3 ms; 600 checks 18 to 22 s over five runs, p99 15 to 22 ms; 1 000, 21 s,
+    p99 18; 150, 18 s, p99 17.4; 0 checks (collected only), 16 s; the oracle's 6 000, 51 to 54 s, p99 43 to 48.
+  - *Where it goes (`tp-bench play` now prints the steps' parts), at 600:* the grains 7.2 s of the run against 0.4 off: the flight 3.8, the
+    collect 1.6, the pass 1.7; stream, contacts, Rapier and the rest within noise of off. The budget is always full (540 000 checks in the
+    half minute after the reload, 600 a pass): the bench digs or blasts every second. The falls go first (nothing under them) and each
+    flies as a grain: 101 000 spawned, 916 000 cells laid in the half minute, about 2 000 grains alive a step, most waiting for the plans'
+    6 000 points a step or the deposits' 1 000 cells. At 150 checks the falls still fly (the flight 2.6 s): the budget alone does not
+    bring it near `main`.
+  - *What each budget leaves to see (dev, counted):* a ball of sand of 30 cm settles in 2.0 s at the oracle's 6 000, 8.0 s at 600,
+    16.5 s at 300, 33.5 s at 150 (32° in each); `dunes`' ten digs and two blasts drain 0.9 s after the last at the oracle's, 27 s at 600,
+    66 s at 300, not within 120 s at 150.
+  - *Discarded:* the pass every step at half the budget (the same 20 s; p99 14.8 against 16.2); a clump with nothing under it moved
+    straight down onto matter 24 cells under it at most instead of flying (16 600 of 97 000 falls; 20 to 23 s, no gain); the air under
+    objects forgotten by eras instead of cleared and the bodies indexed by column (never measured alone: reverted); a column's lookup kept
+    (3 %, reverted earlier).
+  - *So the flow stays off by default* (the panel turns it on, at 600 a pass). Near `main` with the flow on means the falls it makes not
+    flying as the oracle's grains (moved as cells, or laid without the heap's 5 x 5 search), a departure from the oracle: the
+    coordinator's and Yohan's call.
+  - *Not the flow:* the trees "sunk in the terrain" in that bench are there with the flow off too (two in `dunes`, past the bench's
+    reload). A felled tree's crown is airy (the oracle's `airyBox`: a sensor in its colliders and out of its contact points), so it rests
+    in the ground: one fell crown first into a crater, 52 of 64 of its cells in the terrain, and never slept (0.01 to 0.13 m/s for 160
+    steps), its rest never begun (`damp_rubble`'s `rest_at` empty each step). Left, with the bench's watch (`TP_WATCH=name`,
+    `TP_WATCH_FROM=step`) to find why.
 
 **Left:** a dust test in the image; the slide cap's other paths (tips, sides) still freeze a chunk wedged
 between two walls after 600 (the round lets it fall again once, then leaves it).

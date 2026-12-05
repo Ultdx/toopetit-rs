@@ -332,7 +332,10 @@ impl Granular {
     pub fn settle<W: GrainWorld + ?Sized>(&mut self, w: &mut W, tick: u64) {
         self.relax(w, tick);
         let r = &mut self.relaxation;
-        if self.grains.is_empty() && r.queues.iter().all(|q| q.is_empty()) && r.edits.iter().all(|e| e.cells.is_empty()) {
+        // (a game's budget leaves edits to collect at the next pass: the zones kept for them; the oracle's clears them, its own writes
+        // of the pass then read outside any zone)
+        let pending = r.budget.is_some() && r.edits.iter().any(|e| !e.cells.is_empty());
+        if self.grains.is_empty() && r.queues.iter().all(|q| q.is_empty()) && !pending {
             r.zones.clear();
             r.edits.retain(|e| !e.cells.is_empty());
             r.edited = r.edits.iter().enumerate().map(|(i, e)| ((e.space, e.column), i)).collect();
