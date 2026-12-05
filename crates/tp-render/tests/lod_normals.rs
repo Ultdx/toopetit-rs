@@ -33,40 +33,56 @@ fn steps_at(r: &mut VoxelRenderer, ctx: &GpuContext, target: &OffscreenTarget, z
     let (x0, x1) = (W * 2 / 5, W * 3 / 5);
     let px = |img: &[u8], x: u32, y: u32| {
         let i = ((y * W + x) * 4) as usize;
-        [img[i], img[i + 1], img[i + 2]]
+        [img[i] as f64, img[i + 1] as f64, img[i + 2] as f64]
     };
-    // (each row: its level's colour where most of the band has one, and the band's mean light)
-    let rows: Vec<(Option<[u8; 3]>, f64)> = (0..H)
+    // (each row over the band, on the face only (its stone: red over blue; the sky is bluer): the level's colour as a chromaticity, its
+    // shading divided out, and the face's mean light)
+    let rows: Vec<Option<([f64; 3], f64)>> = (0..H)
         .map(|y| {
-            let mut count: Vec<([u8; 3], u32)> = Vec::new();
-            let mut light = 0.0;
+            let (mut chroma, mut light, mut n) = ([0.0; 3], 0.0, 0);
             for x in x0..x1 {
-                let c = px(&lod, x, y);
-                match count.iter_mut().find(|(k, _)| *k == c) {
-                    Some((_, n)) => *n += 1,
-                    None => count.push((c, 1)),
-                }
                 let l = px(&lit, x, y);
-                light += (0.2126 * l[0] as f64 + 0.7152 * l[1] as f64 + 0.0722 * l[2] as f64) / 255.0;
+                if l[0] < l[2] {
+                    continue;
+                }
+                let c = px(&lod, x, y);
+                let sum = (c[0] + c[1] + c[2]).max(1.0);
+                for a in 0..3 {
+                    chroma[a] += c[a] / sum;
+                }
+                light += (0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]) / 255.0;
+                n += 1;
             }
-            let (c, n) = count.into_iter().max_by_key(|e| e.1).unwrap();
-            ((n * 10 >= (x1 - x0) * 8).then_some(c), light / (x1 - x0) as f64)
+            (n * 10 >= (x1 - x0) * 9).then(|| (chroma.map(|v| v / n as f64), light / n as f64))
         })
         .collect();
+    // (where the level changes: the chromaticity of the 10 rows above against the 10 below, 4 rows away on each side (the boundary runs
+    // along the steps, jagged over a few rows), the most of it within 12 rows)
+    let mean = |r: std::ops::Range<u32>| -> Option<([f64; 3], f64)> {
+        let (mut c, mut l) = ([0.0; 3], 0.0);
+        for k in r.clone() {
+            let (rc, rl) = rows[k as usize]?;
+            for a in 0..3 {
+                c[a] += rc[a];
+            }
+            l += rl;
+        }
+        let n = r.len() as f64;
+        Some((c.map(|v| v / n), l / n))
+    };
+    let jump = |y: u32| -> Option<(f64, f64, f64)> {
+        let (cu, lu) = mean(y - 14..y - 4)?;
+        let (cd, ld) = mean(y + 4..y + 14)?;
+        let dc = (0..3).map(|a| (cu[a] - cd[a]).abs()).sum::<f64>();
+        Some((dc, 0.5 * (lu + ld), (lu - ld).abs()))
+    };
     let mut steps = Vec::new();
-    for y in 10..H - 10 {
-        let (a, b) = (rows[y as usize - 1].0, rows[y as usize].0);
-        if a.is_none() || b.is_none() || a == b {
-            continue;
+    for y in 14..H - 14 {
+        let Some((dc, light, step)) = jump(y) else { continue };
+        let best = (y.saturating_sub(12).max(14)..(y + 12).min(H - 14)).all(|k| jump(k).is_none_or(|j| j.0 <= dc));
+        if dc > 0.06 && best {
+            steps.push((y, light, step));
         }
-        // (a boundary between two levels, each held over the 8 rows on its side)
-        let side = |r: std::ops::Range<u32>, c| r.clone().all(|k| rows[k as usize].0 == c);
-        if !side(y - 9..y - 1, a) || !side(y + 1..y + 9, b) {
-            continue;
-        }
-        let mean = |r: std::ops::Range<u32>| r.clone().map(|k| rows[k as usize].1).sum::<f64>() / r.len() as f64;
-        let (up, down) = (mean(y - 9..y - 1), mean(y + 1..y + 9));
-        steps.push((y, 0.5 * (up + down), (up - down).abs()));
     }
     steps
 }
