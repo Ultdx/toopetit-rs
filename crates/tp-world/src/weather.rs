@@ -9,7 +9,7 @@
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
-use tp_scene::weather::{MAX_EVENTS, Strike, WeatherEvent, event_problem, preset_event};
+use tp_scene::weather::{MAX_EVENTS, Strike, WeatherEvent, WeatherLightning, event_problem, preset_event};
 use tp_voxel::{BRICK_CELLS, BrickKey, VOXEL as VOXEL_SIZE_M};
 
 use crate::commands::CommandOutcome;
@@ -50,6 +50,7 @@ pub enum WeatherPreset {
     Cloudy,
     Overcast,
     Rain,
+    Downpour,
     Storm,
     Snow,
     Blizzard,
@@ -63,6 +64,7 @@ impl WeatherPreset {
             Self::Cloudy => "cloudy",
             Self::Overcast => "overcast",
             Self::Rain => "rain",
+            Self::Downpour => "downpour",
             Self::Storm => "storm",
             Self::Snow => "snow",
             Self::Blizzard => "blizzard",
@@ -74,7 +76,70 @@ impl WeatherPreset {
     pub fn command(self) -> WeatherCommand {
         WeatherCommand { event: Some(preset_event(self.name(), PRESET_FADE)), drop_fronts: false, clear: true }
     }
+
+    /// The weathers in the order a panel lists them.
+    pub const ALL: [Self; 8] =
+        [Self::Clear, Self::Cloudy, Self::Overcast, Self::Rain, Self::Downpour, Self::Storm, Self::Snow, Self::Blizzard];
+
+    /// Its name as a panel shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clear => "Clear",
+            Self::Cloudy => "Cloudy",
+            Self::Overcast => "Overcast",
+            Self::Rain => "Rain",
+            Self::Downpour => "Downpour",
+            Self::Storm => "Storm",
+            Self::Snow => "Snow",
+            Self::Blizzard => "Blizzard",
+        }
+    }
+
+    /// As `tp-app` sends it (not the oracle's when `heavy_storm`, session 44): [`Self::command`], but the storm a downpour with its
+    /// lightning around `centre` (x, z: where the eye is), as [`STORM_HEAVY`] says. The oracle's storm rains as a shower (0.75) and
+    /// flashes only where an event or the scene asks: in play it looked like rain under a dark sky. The goldens send [`Self::command`].
+    pub fn command_at(self, centre: [f64; 2], heavy_storm: bool) -> WeatherCommand {
+        let mut c = self.command();
+        if heavy_storm
+            && self == Self::Storm
+            && let Some(e) = c.event.as_mut()
+        {
+            let h = STORM_HEAVY;
+            e.fields.rain = Some(h.rain);
+            e.fields.wind = Some(h.wind);
+            e.fields.gust = Some(h.gust);
+            e.fields.storm = Some(h.storm);
+            e.lightning = Some(WeatherLightning {
+                rate: Some(h.lightning),
+                ground: Some(h.ground),
+                radius: Some(0.0),
+                reach: Some(h.reach),
+                centre: Some(serde_json::json!([centre[0], centre[1]])),
+                ..Default::default()
+            });
+        }
+        c
+    }
 }
+
+/// The storm `tp-app` sends by name (`WeatherPreset::command_at`): a downpour (60 mm/h) in a gusting wind, a flash every 2.5 s within
+/// `reach` m of the eye, a third of them bolts to the ground. Their `radius` is 0: drawn and heard, they neither blast nor light fires
+/// (a front's strikes do, from the weather panel).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeavyStorm {
+    pub rain: f64,
+    pub wind: f64,
+    pub gust: f64,
+    pub storm: f64,
+    /// Flashes a second.
+    pub lightning: f64,
+    /// The share of them that reach the ground.
+    pub ground: f64,
+    /// How far from the eye they fall (m).
+    pub reach: f64,
+}
+
+pub const STORM_HEAVY: HeavyStorm = HeavyStorm { rain: 1.0, wind: 16.0, gust: 0.8, storm: 0.95, lightning: 0.4, ground: 0.35, reach: 6000.0 };
 
 impl VoxelWorld {
     /// The weather's time: the simulated seconds of the step (`tick / 60`), never a sum of steps.
@@ -323,5 +388,42 @@ impl VoxelWorld {
         self.snow_stepper.columns_updated += 1;
         self.snow_stepper.bricks_updated += n as u64;
         n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tp_scene::weather::{Weather, preset_event};
+
+    /// The storm `tp-app` sends (session 44): a downpour with lightning around the eye, its bolts neither blasting nor lighting fires; the
+    /// other weathers, and the storm without `heavy_storm`, the oracle's preset as `command` sends it (the goldens').
+    #[test]
+    fn the_apps_storm_is_a_downpour_with_lightning_around_the_eye() {
+        let centre = [1200.0, -300.0];
+        for p in WeatherPreset::ALL {
+            assert_eq!(p.command_at(centre, false), p.command(), "{}", p.name());
+            if p != WeatherPreset::Storm {
+                assert_eq!(p.command_at(centre, true), p.command(), "{}", p.name());
+            }
+            assert!(p == WeatherPreset::Clear || preset_event(p.name(), 4.0).fields != Default::default(), "{} is a preset", p.name());
+        }
+        let c = WeatherPreset::Storm.command_at(centre, true);
+        assert!(c.clear && !c.drop_fronts);
+        let e = c.event.clone().unwrap();
+        assert_eq!(e.fields.rain, Some(STORM_HEAVY.rain));
+        assert!(e.fields.rain > preset_event("storm", 4.0).fields.rain, "heavier than the oracle's storm");
+        let l = e.lightning.as_ref().unwrap();
+        assert_eq!(l.radius, Some(0.0), "drawn, never blasting");
+        assert!(event_problem(&e).is_none(), "{:?}", event_problem(&e));
+        // (its flashes: about one every 2.5 s, all within its reach of the eye, a third or so to the ground)
+        let mut w = Weather::from_value(None, 7);
+        w.add(e);
+        let mut s = Vec::new();
+        w.strikes(10.0, 310.0, &mut s);
+        assert!((80..=160).contains(&s.len()), "{} flashes in 300 s", s.len());
+        assert!(s.iter().all(|s| (s.x - centre[0]).hypot(s.z - centre[1]) <= STORM_HEAVY.reach + 1e-6));
+        let ground = s.iter().filter(|s| s.ground).count();
+        assert!(ground * 5 > s.len() && ground * 2 < s.len(), "{ground} of {} to the ground", s.len());
     }
 }

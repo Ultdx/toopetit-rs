@@ -19,3 +19,16 @@ fn the_water_shaders_share_one_block() {
         assert!(block(name) == sea, "{name}.wgsl's water block differs from sea.wgsl's: copy it over");
     }
 }
+
+/// Each water shader parses and validates (naga, as the renderer does before it hands one to wgpu): a capture with a broken one stops at
+/// its first frame, after the scene's load.
+#[test]
+fn the_water_shaders_validate() {
+    for name in ["sea", "water", "basin", "lava", "under"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders").join(format!("{name}.wgsl"));
+        let code = std::fs::read_to_string(&path).unwrap();
+        if let Err(e) = tp_render::shaders::ShaderLibrary::validate_wgsl(name, &code) {
+            panic!("{name}.wgsl: {e}");
+        }
+    }
+}

@@ -17,6 +17,7 @@ mod measure;
 mod ui;
 mod ui_actors;
 mod ui_granular;
+mod ui_weather;
 
 use std::env;
 use std::path::PathBuf;
@@ -51,8 +52,8 @@ struct CliConfig {
     measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`, `torch`,
     /// `crowns`: the F3 panel's "Fine Crowns" changed, `scene=<id>`: that scene loaded as the scene list loads it, the Actors & Vehicles
-    /// section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`, `w`, `hand`), `end`: nothing), the longest frame of each stretch between
-    /// two printed.
+    /// section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`, `w`, `hand`), a weather by name (`storm`, `downpour`, …), `end`:
+    /// nothing), the longest frame of each stretch between two printed.
     play: Vec<(f64, String)>,
     /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
     eye: Option<[f64; 5]>,
@@ -688,7 +689,14 @@ impl ActiveApp {
             }
             // (another scene loaded, as the scene list loads it)
             a if a.starts_with("scene=") => self.switch_scene(&a["scene=".len()..]),
-            other => self.play_actors(other),
+            // (`storm`, `downpour`, `clear`…: the weather chosen by name, as the F3 panel's buttons send it; else the Actors & Vehicles section's)
+            other => {
+                if let Some(p) = WeatherPreset::ALL.into_iter().find(|p| p.name() == other) {
+                    self.world.apply_command(Command::Weather(p.command_at([self.camera.eye[0], self.camera.eye[2]], true)));
+                } else {
+                    self.play_actors(other);
+                }
+            }
         }
         if matches!(action.as_str(), "dig" | "explode" | "torch") {
             self.fire_active_tool();
@@ -826,11 +834,13 @@ impl ActiveApp {
                 &mut |ui: &mut egui::Ui| {
                     ui_actors::section(ui, &mut self.actors_ui);
                     ui_granular::section(ui, &mut granular);
+                    ui_weather::toggle(ui);
                 },
             );
             if self.active_tool == SandboxTool::Slice {
                 ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
             }
+            ui_weather::draw(ctx, self.show_overlay, &mut self.world, &mut self.renderer, &self.camera);
             ui_actors::hud(ctx, &self.actors_ui, held_view);
         });
         granular.apply(&mut self.world);
@@ -931,7 +941,7 @@ impl ActiveApp {
         if let Some(preset) = actions.weather_preset {
             self.current_weather = preset;
             // (`weather/v1`, as the oracle's panel: the preset's fields over 4 s, the events before forgotten)
-            match self.world.apply_command(Command::Weather(preset.command())) {
+            match self.world.apply_command(Command::Weather(preset.command_at([self.camera.eye[0], self.camera.eye[2]], true))) {
                 CommandOutcome::Refused(msg) => self.set_toast(msg),
                 _ => self.set_toast(format!("Weather: {}", preset.name())),
             }
