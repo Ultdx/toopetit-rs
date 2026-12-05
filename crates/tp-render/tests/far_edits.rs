@@ -103,11 +103,16 @@ fn a_far_edit_on_the_ground_is_the_cpus() {
     let ctx = GpuContext::new_headless().expect("headless wgpu context");
     let target = OffscreenTarget::new(&ctx.device, 320, 180);
     let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
-    let made = block_on_ground(&mut r, &ctx, &target, &scene, false);
     let cpu = block_on_ground(&mut r, &ctx, &target, &scene, true);
-    // (level 7 and coarser: the CPU also stamps objects the generator leaves out there)
-    for (k, (a, b)) in made.iter().zip(&cpu).take(6).enumerate() {
-        let (n, m) = (a.len(), b.len());
-        assert!(n > 0 && a == b, "level {}: {n} bricks, the CPU's {m}, not the same cells", k + 1);
+    // (several times: which parents come back together changes from one to the next)
+    for run in 0..6 {
+        let made = block_on_ground(&mut r, &ctx, &target, &scene, false);
+        // (level 7 and coarser: the CPU also stamps objects the generator leaves out there)
+        for (k, (a, b)) in made.iter().zip(&cpu).take(6).enumerate() {
+            assert!(!a.is_empty() && a.iter().map(|e| e.0).eq(b.iter().map(|e| e.0)), "run {run}, level {}: not the same bricks", k + 1);
+            let cells = a.iter().zip(b).flat_map(|((at, x), (_, y))| (0..x.len()).filter(|&i| x[i] != y[i]).map(|i| (*at, [i & 15, (i >> 4) & 15, i >> 8], x[i], y[i])));
+            let differ: Vec<_> = cells.collect();
+            assert!(differ.is_empty(), "run {run}, level {}: {} cells are not the CPU's (brick, cell, matter, the CPU's): {:?}", k + 1, differ.len(), &differ[..differ.len().min(6)]);
+        }
     }
 }
