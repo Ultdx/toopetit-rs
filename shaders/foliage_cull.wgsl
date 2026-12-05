@@ -121,7 +121,7 @@ fn volGrid(t: texture_3d<f32>, p: vec3f, lo: vec4f, info: vec4f, wrap: vec4f) ->
 // (a vector of the variant turned by its instance's rotation: a scattered tree's yaw, an object's pose)
 fn turn(v: vec3f, q: vec4f) -> vec3f { let t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
 @compute @workgroup_size(64) fn cull(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let H0 = F.head[0]; let H1 = F.head[1];
+  let H0 = F.head[0]; let H1 = F.head[1]; let H2 = F.head[2];
   let k = wg.x + wg.y * 65535u;
   if (k >= u32(H1.w)) { return; }
   let I0 = insts[3u * k]; let rot = insts[3u * k + 1u]; let I2 = insts[3u * k + 2u];
@@ -146,6 +146,13 @@ fn turn(v: vec3f, q: vec4f) -> vec3f { let t = 2.0 * cross(q.xyz, v); return v +
       let p = I0.xyz + turn(lc, rot) * 0.01;
       let m0 = p - P.eye.xyz; let d = length(m0);
       var size = A0.w * 0.01 * S0.x * (0.8 + 0.4 * r.w) * (1.0 - smoothstep(fadeAt, R, d));
+      // (far, fewer and larger (the port's own, Session 39): from H2.y to H2.z metres, an anchor's fronds after its first left out one by
+      // one, those kept grown to cover as much)
+      if (H2.z > H2.y && per > 1u) {
+        let thin = clamp((d - H2.y) / (H2.z - H2.y), 0.0, 1.0);
+        if (f > 0u && hash4(key, i32(a) * 53 + i32(f) * 199, 37u).x < thin) { continue; }
+        size *= sqrt(f32(per) / (1.0 + f32(per - 1u) * (1.0 - thin)));
+      }
       // (beyond the range, too small, fewer in the degraded mode, out of the view)
       if (d > R || size < 0.01 || r2.x >= H0.y) { continue; }
       let z0 = dot(m0, P.forward.xyz);

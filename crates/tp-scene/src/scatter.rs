@@ -33,6 +33,41 @@ pub use tp_math::{instance_threshold as scatter_instance_threshold, segment_to_s
 pub const CHUNK_SIZE: i32 = 64;
 pub const CHUNK_METRES: f64 = CHUNK_SIZE as f64 * VOXEL;
 pub const STAMP_MOST: u32 = 10;
+
+/// What one design of a rule of trees shows ([`TerrainChunkJob::tree_traits`]).
+#[derive(Clone, Debug)]
+pub struct TreeTraits {
+    /// Its crown's palette entry.
+    pub crown: u8,
+    /// A conifer's: needles in its fronds.
+    pub needles: bool,
+    /// Its crown seen from above: the ground it covers (m²), its mean bottom and top, its widest (voxels).
+    pub profile: [f64; 4],
+    /// Its box (voxels).
+    pub dims: [i32; 3],
+}
+
+/// A rule of trees as the far canopy draws it ([`TerrainChunkJob::canopy_rules`]).
+#[derive(Clone, Debug)]
+pub struct CanopyRule {
+    pub rule_index: usize,
+    /// Its crowns over a square metre of ground: its density (the scene's scale in) times its crown's footprint (m²).
+    pub cover: f64,
+    /// Its lowest and highest base, voxels over the terrain's origin (its `above` and `below`).
+    pub base: [f64; 2],
+    /// How deep its instances sink (voxels).
+    pub sink: f64,
+    /// Its crown's mean bottom and top over its base (voxels).
+    pub crown: [f64; 2],
+    /// Its crown's widest (voxels).
+    pub width: f64,
+    /// The zone it grows in (`false`) or keeps out of (`true`).
+    pub zone: Option<(usize, bool)>,
+    /// Its crown's palette entry.
+    pub entry: u8,
+    /// Its largest dimension (voxels).
+    pub max_dim: i32,
+}
 pub const MAX_COLUMN: i32 = 16384 - CHUNK_SIZE;
 pub const SCATTER_THIN: u32 = 7;
 pub const SCATTER_COVER: u32 = 3;
@@ -775,6 +810,8 @@ pub struct TerrainChunkJob {
     scatter_reach: Option<f64>,
     /// What the variants' builds read, copied once (`variant_inputs`).
     variant_inputs: Option<Arc<VariantInputs>>,
+    /// Each rule's trees as the far canopy and the default fronds read them (`tree_traits`), made once.
+    tree_traits: Option<Arc<Vec<Option<TreeTraits>>>>,
     /// The variants being built on a thread of their own (`warm_variants_detached`): their keys, and the reply.
     #[cfg(not(target_arch = "wasm32"))]
     variant_job: Option<Arc<std::sync::Mutex<Option<Vec<((usize, i32), VariantCacheEntry)>>>>>,
@@ -837,6 +874,7 @@ impl TerrainChunkJob {
             point_columns: None,
             scatter_reach: None,
             variant_inputs: None,
+            tree_traits: None,
             #[cfg(not(target_arch = "wasm32"))]
             variant_job: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1870,6 +1908,160 @@ impl TerrainChunkJob {
             *b &= c.is_some();
         }
         crowns
+    }
+
+    /// What the far canopy and the default fronds read of each rule's trees (`None`: not a tree with a crown), from one design of each
+    /// (its generator alone, no voxels), made once on the background threads.
+    pub fn tree_traits(&mut self) -> Arc<Vec<Option<TreeTraits>>> {
+        if let Some(t) = &self.tree_traits {
+            return Arc::clone(t);
+        }
+        let rules = self.spec.scatter.clone().unwrap_or_default();
+        let one = |r: usize| -> Option<TreeTraits> {
+            let (built, dims) = self.build_rule_generator(&rules[r], self.seed, false).ok()?;
+            Some(TreeTraits { crown: built.crown()?, needles: built.needles()?, profile: built.crown_profile()?, dims })
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let all: Vec<Option<TreeTraits>> = {
+            use rayon::prelude::*;
+            crate::background::background().install(|| (0..rules.len()).into_par_iter().map(one).collect())
+        };
+        #[cfg(target_arch = "wasm32")]
+        let all: Vec<Option<TreeTraits>> = (0..rules.len()).map(one).collect();
+        let all = Arc::new(all);
+        self.tree_traits = Some(Arc::clone(&all));
+        all
+    }
+
+    /// The rules whose crowns the far canopy draws (the port's own, Session 39: nodes coarser than the stamping read no instance, and a
+    /// forest seen to 14 km is millions of trees). A rule of trees placed by density gives the chance its crowns cover a column: its density
+    /// times its crown's footprint, by its zone's weight there; its bases bounded as its instances' are, its crown's mean bottom and top
+    /// over them.
+    pub fn canopy_rules(&mut self) -> Vec<CanopyRule> {
+        let traits = self.tree_traits();
+        let Some(ref rules) = self.spec.scatter else {
+            return Vec::new();
+        };
+        let scale = self.spec.scatter_scale.unwrap_or(1.0);
+        let zones = self.probe.as_ref().map(|p| p.zones());
+        let mut out = Vec::new();
+        for (r, rule) in rules.iter().enumerate() {
+            let Some(t) = traits.get(r).and_then(Option::as_ref) else {
+                continue;
+            };
+            // (placed by points or around another rule's: not a forest's density)
+            if rule.points.as_ref().is_some_and(|p| !p.is_empty()) || rule.around.is_some() || !(rule.density * scale > 0.0) {
+                continue;
+            }
+            let zone = match (rule.zone.as_deref(), rule.outside.as_deref()) {
+                (Some(z), _) => match zones.and_then(|m| m.index_of(z)) {
+                    Some(k) => Some((k, false)),
+                    // (no such zone: its weight 0 everywhere, none placed)
+                    None => continue,
+                },
+                (None, Some(z)) => zones.and_then(|m| m.index_of(z)).map(|k| (k, true)),
+                (None, None) => None,
+            };
+            let [area, bottom, top, width] = t.profile;
+            // (a cluster keeps about half the share over its threshold)
+            let kept = rule.cluster.as_ref().map_or(1.0, |c| 0.5 * (1.0 - c.threshold.unwrap_or(0.4)).clamp(0.0, 1.0));
+            let c = CanopyRule {
+                rule_index: r,
+                cover: rule.density * scale * area * kept,
+                base: [rule.above.map_or(-1e7, |a| (a * 100.0).floor()), rule.below.map_or(1e7, |b| (b * 100.0).ceil())],
+                sink: (rule.sink.unwrap_or(0.0) * 100.0).ceil(),
+                crown: [bottom.max(0.0), top.min(t.dims[1] as f64)],
+                width,
+                zone,
+                entry: t.crown,
+                max_dim: t.dims[0].max(t.dims[1]).max(t.dims[2]),
+            };
+            if c.cover > 0.0 && c.crown[0] < c.crown[1] {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The fronds of a scene that gives no look of its own (`environment.foliage`): one shape a kind of crown, needles for a conifer's
+    /// and leaves for the others, in its crown's colour, as `test-forest`'s are made from its palette (a leaf's 0.92 of it, its tip 1.3; a
+    /// needle's 0.9, its tip 1.4); `None` without a tree. The port's own (Session 39): the oracle draws fronds only where a scene asks.
+    pub fn default_foliage(&mut self) -> Option<crate::fronds::FoliageLook> {
+        use crate::fronds::{FROND_SHAPES, FoliageLook, FrondShape, LeafKind};
+        let traits = self.tree_traits();
+        let rules = self.spec.scatter.as_ref()?;
+        let mut shapes: Vec<FrondShape> = Vec::new();
+        let mut kinds: Vec<(bool, [f64; 3])> = Vec::new();
+        let mut map = rustc_hash::FxHashMap::default();
+        for (r, rule) in rules.iter().enumerate() {
+            let Some(t) = traits.get(r).and_then(Option::as_ref) else {
+                continue;
+            };
+            let look = self.palette.look(self.palette.look_of(t.crown)).map_or([0.18, 0.32, 0.1], |l| l.color);
+            // (the same kind and colour: the same shape; past the shapes' count, the nearest of the same kind)
+            let near = |c: &[f64; 3]| (0..3).map(|a| (c[a] - look[a]).powi(2)).sum::<f64>();
+            let at = match kinds.iter().position(|(n, c)| *n == t.needles && near(c) < 1e-6) {
+                Some(i) => i,
+                None if shapes.len() < FROND_SHAPES => {
+                    let (k, tip, twig) = if t.needles { (0.9, 1.4, [0.12, 0.1, 0.06]) } else { (0.92, 1.3, [0.18, 0.13, 0.08]) };
+                    let id = format!("{}-{}", if t.needles { "needles" } else { "leaves" }, shapes.len() + 1);
+                    let shape = if t.needles {
+                        FrondShape {
+                            id,
+                            twigs: Some(6),
+                            fan: Some(0.6),
+                            droop: Some(0.25),
+                            leaves: Some(30),
+                            length: Some(0.11),
+                            width: Some(0.09),
+                            angle: Some(55.0),
+                            leaf: Some(LeafKind::Needle),
+                            color: look.map(|v| (v * k).clamp(0.0, 1.0)),
+                            tip: Some(look.map(|v| (v * tip).clamp(0.0, 1.0))),
+                            twig: Some(twig),
+                            size: Some(1.5),
+                            planes: Some(2),
+                            count: Some(3),
+                            translucency: Some(0.25),
+                            stiffness: Some(0.6),
+                        }
+                    } else {
+                        FrondShape {
+                            id,
+                            twigs: Some(4),
+                            fan: Some(0.7),
+                            droop: Some(0.3),
+                            leaves: Some(5),
+                            length: Some(0.16),
+                            width: Some(0.5),
+                            angle: Some(45.0),
+                            leaf: Some(LeafKind::Leaf),
+                            color: look.map(|v| (v * k).clamp(0.0, 1.0)),
+                            tip: Some(look.map(|v| (v * tip).clamp(0.0, 1.0))),
+                            twig: Some(twig),
+                            size: Some(1.6),
+                            planes: Some(2),
+                            count: Some(3),
+                            translucency: Some(0.5),
+                            stiffness: Some(0.45),
+                        }
+                    };
+                    shapes.push(shape);
+                    kinds.push((t.needles, look));
+                    shapes.len() - 1
+                }
+                None => {
+                    let same = |i: &usize| kinds[*i].0 == t.needles;
+                    (0..kinds.len()).filter(same).min_by(|a, b| near(&kinds[*a].1).total_cmp(&near(&kinds[*b].1))).unwrap_or(0)
+                }
+            };
+            let id = rule.id.clone().unwrap_or_else(|| r.to_string());
+            map.insert(id, shapes[at].id.clone());
+        }
+        if shapes.is_empty() {
+            return None;
+        }
+        Some(FoliageLook { shapes, rules: map, range: None, fade: None, sway: None, breeze: None, ao: None })
     }
 
     /// Has the rule a design of its own for the nodes of 1 and 2 cm?

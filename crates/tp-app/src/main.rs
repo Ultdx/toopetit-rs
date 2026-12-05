@@ -225,7 +225,13 @@ impl ActiveApp {
         renderer.options.warm_ms = 4000.0;
         // (the trees up close in branches and fronds, Yohan's wish: the F3 panel's "Fine Crowns" goes back to the oracle's)
         renderer.options.near_crowns = true;
-        renderer.options.view_distance_m = cfg.measure.view_km.map(|km| (km * 1000.0) as f32);
+        // (the forests past 2 km, where no tree is stamped, drawn as their canopy)
+        renderer.options.far_canopy = true;
+        // (fronds for every scene with trees, made from them where the scene gives none)
+        renderer.options.default_fronds = true;
+        // (14 km for any scene with terrain, Yohan's wish; `--view-km=km` for every scene with a view, `--view-km=0` the scene's own)
+        renderer.options.view_distance_m = cfg.measure.view_km.filter(|&km| km > 0.0).map(|km| (km * 1000.0) as f32);
+        renderer.options.outdoor_view_m = cfg.measure.view_km.is_none().then_some(14_000.0);
 
         let source = FsAssetSource::new(&cfg.scenes_dir);
         let available_scenes = list_scenes(&source)

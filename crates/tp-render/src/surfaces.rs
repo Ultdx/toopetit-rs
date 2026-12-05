@@ -1030,6 +1030,14 @@ pub struct FoliagePassGpu {
     cached_max_records: u32,
     insts_dirty: bool,
     active: bool,
+    /// Where a look gives none, how far the fronds are drawn (m) and from which share of that they shrink, in place of the oracle's
+    /// 30 m and 0.7; and where its fronds thin out, fewer and larger (m, from and to; none: the oracle's, every frond to the end). Set
+    /// before `configure` (the port's own, Session 39).
+    pub range_default: Option<[f64; 2]>,
+    pub thin: Option<[f64; 2]>,
+    /// Where the voxel crowns take over from the view's rays (m: air to the first, in fewer and fewer blocks to the second), in place of
+    /// from where the fronds shrink to halfway to their end.
+    pub crown_air: Option<[f64; 2]>,
 }
 
 impl FoliagePassGpu {
@@ -1139,6 +1147,9 @@ impl FoliagePassGpu {
             rule_to_shape: Vec::new(),
             per_anchor: Vec::new(),
             range_m: FOLIAGE_DEFAULTS.range,
+            range_default: None,
+            thin: None,
+            crown_air: None,
             vertices: 24,
             variant_anchors: FxHashMap::default(),
             waiting: Vec::new(),
@@ -1191,10 +1202,14 @@ impl FoliagePassGpu {
             .map(|s| Some(s.as_str()))
             .collect();
         let mut tables = foliage_tables(look, &rule_opts);
-        let range = look.range.unwrap_or(FOLIAGE_DEFAULTS.range);
-        let fade = look.fade.unwrap_or(FOLIAGE_DEFAULTS.fade);
+        let [range0, fade0] = self.range_default.unwrap_or([FOLIAGE_DEFAULTS.range, FOLIAGE_DEFAULTS.fade]);
+        let range = look.range.unwrap_or(range0);
+        let fade = look.fade.unwrap_or(fade0);
         tables.table[2] = range as f32;
         tables.table[3] = (range * fade) as f32;
+        let [t0, t1] = self.thin.unwrap_or([0.0, 0.0]);
+        tables.table[9] = t0 as f32;
+        tables.table[10] = t1 as f32;
         tables.table[4] = look.sway.unwrap_or(FOLIAGE_DEFAULTS.sway) as f32;
         tables.table[5] = look.breeze.unwrap_or(FOLIAGE_DEFAULTS.breeze) as f32;
         tables.table[6] = look.ao.unwrap_or(FOLIAGE_DEFAULTS.ao) as f32;
@@ -1319,6 +1334,9 @@ impl FoliagePassGpu {
 
     /// Where the voxel crowns take over from the fronds (m): from where these begin to shrink to halfway to their end.
     pub fn crown_range(&self) -> (f64, f64) {
+        if let Some([from, to]) = self.crown_air {
+            return (from, to);
+        }
         let (end, fade) = (self.table_f32[2] as f64, self.table_f32[3] as f64);
         (fade, 0.5 * (fade + end))
     }

@@ -317,9 +317,11 @@ pub fn draw_overlay(
                     ui.add(egui::Slider::new(&mut options.detail_reach_m, 0.0..=16.0).text("Fine Reach (m, farthest)"));
                     ui.add(egui::Slider::new(&mut b.least_reach_m, 0.0..=16.0).text("Fine Reach (m, least)"));
                     // (the terrain's window of roots is made at the load: the distance asked applies when the scene is loaded again)
-                    let mut km = options.view_distance_m.map_or(0.0, |m| m as f64 / 1000.0);
+                    // (shown: what the next load draws, 14 km outdoors by default; 0 the scene's own)
+                    let mut km = options.view_distance_m.or(options.outdoor_view_m).map_or(0.0, |m| m as f64 / 1000.0);
                     if ui.add(egui::Slider::new(&mut km, 0.0..=14.0).step_by(0.5).text("View (km, 0: the scene's), at Reload")).changed() {
                         options.view_distance_m = (km > 0.0).then_some((km * 1000.0) as f32);
+                        options.outdoor_view_m = None;
                     }
                     ui.label(egui::RichText::new(format!("Drawn: {}", stats.quality_line())).small());
                 });
@@ -340,6 +342,10 @@ pub fn draw_overlay(
                         actions.reload_in_place |= ui
                             .checkbox(&mut options.near_crowns, "Fine Crowns")
                             .on_hover_text("Up close, trees in branches and fronds alone, without their voxel crowns (the scene is loaded again)")
+                            .changed();
+                        actions.reload_in_place |= ui
+                            .checkbox(&mut options.far_canopy, "Far Forests")
+                            .on_hover_text("Past 2 km, the trees drawn as their forest's canopy (the scene is loaded again)")
                             .changed();
                     });
                     ui.horizontal(|ui| {

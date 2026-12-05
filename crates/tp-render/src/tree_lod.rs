@@ -35,6 +35,9 @@ const DEFER_MS: u128 = 100;
 const PAGE_MOST: usize = 4 * 1024 * 1024;
 /// How many times coarser the nodes out of the view are drawn at most, the atlas short of rows (`RenderTreeLod::unseen`), and how far
 /// the eye's surroundings stay as they are (voxels): what a turn of the head shows at once.
+/// The coarsest level whose nodes stamp the scattered objects (cells of 1.28 m): past it the scatter's regions to place would be millions
+/// for a view of 14 km, and the trees are drawn as their canopy instead (`RenderOptions::far_canopy`).
+pub const STAMPED_MOST: u8 = 7;
 const UNSEEN_COARSER: f64 = 4.0;
 const UNSEEN_FROM: f64 = 400.0;
 /// Default angular threshold factor (`TREE_DETAIL = 2.0` pixels at 890p, 48 deg vertical FOV).
@@ -183,6 +186,9 @@ fn compute_volume_brick_normals(vol: &SparseVolume) -> FxHashMap<u32, [u8; NORMA
 pub struct TerrainRuntime {
     /// The last batch's scatter instances by part (ms): regions placed, instances found, variants built, near pages loaded.
     pub inst_parts: [f64; 4],
+    /// The nodes a batch left for later since the last trace: their scatter regions not placed yet, their variants still built, their
+    /// near parts not paged in.
+    pub(crate) waits: [u64; 3],
     /// The `replace` placements' ranges of each level's 64 × 64 cells (`ChunkJob.treeCarves`' cache): 4,096 at most.
     carve_cache: FxHashMap<(u8, i32, i32), Option<tp_scene::scatter::CarveRanges>>,
     pub spec: TerrainSpec,
@@ -264,7 +270,7 @@ impl TerrainRuntime {
         // (the objects placed with `replace`: the terrain under their hulls cleared, its nodes there unknown and carved on the GPU)
         job.carves = carves;
         let _ = job.warm_probe();
-        let (far_bands, max_scatter_tall, max_scatter_sink) = job.scatter_far_bands(7);
+        let (far_bands, max_scatter_tall, max_scatter_sink) = job.scatter_far_bands(STAMPED_MOST);
         gpu_gen.set_far_bands(&far_bands);
         let mut far_bands_tall = [0.0f64; 12];
         for (k, band) in far_bands.iter().enumerate() {
@@ -277,6 +283,7 @@ impl TerrainRuntime {
             #[cfg(not(target_arch = "wasm32"))]
             region_thread: crate::region_thread::RegionThread::start(&job),
             inst_parts: [0.0; 4],
+            waits: [0; 3],
             carve_cache: FxHashMap::default(),
             spec,
             origin,
@@ -721,7 +728,7 @@ impl TerrainRuntime {
         let mut region_queries: Vec<([f64; 3], [f64; 3], i32)> = Vec::new();
 
         for (idx, &(k, bx, by, bz)) in nodes.iter().enumerate() {
-            if k > 7 {
+            if k > STAMPED_MOST {
                 continue;
             }
             let size = (16i64 << k) as f64;
@@ -813,6 +820,7 @@ impl TerrainRuntime {
 
         // Pass 3: exact occupied-brick filtering (k <= 3) + stable slot registration + batch pinning.
         let mut out: Vec<Option<Vec<GpuNodeInstance>>> = vec![Some(Vec::new()); nodes.len()];
+        self.waits[0] += late_nodes.len() as u64;
         for idx in late_nodes {
             out[idx] = None;
         }
@@ -821,6 +829,7 @@ impl TerrainRuntime {
             if building {
                 let keys: Vec<(usize, i32, bool)> = hits.iter().map(|i| (i.rule_index, i.seed, k <= 3)).collect();
                 if !self.job.warm_variants_detached(&keys) {
+                    self.waits[1] += 1;
                     out[idx] = None;
                     continue;
                 }
@@ -856,6 +865,7 @@ impl TerrainRuntime {
         if !late.is_empty() {
             for (o, node) in out.iter_mut().zip(nodes) {
                 if node.0 <= 3 && o.as_ref().is_some_and(|l| l.iter().any(|i| late.contains(&i.slot))) {
+                    self.waits[2] += 1;
                     *o = None;
                 }
             }
@@ -943,6 +953,10 @@ pub struct RenderTreeLod {
     /// The walk's time a frame (ms, the oracle's `step(ms = 3)`): walked whole every frame, a forest's tree of a million nodes took
     /// 30 ms of every frame on its own.
     pub walk_ms: f64,
+    /// Past the near bubble, the nodes no ray asked for refined anyway while this many times coarser than the view wants, whichever way
+    /// the eye looks: a turn then shows them, and their forests, at once, the rays asking for the last levels (the port's own, Session 39;
+    /// 0: the oracle's, only what the rays ask).
+    pub coarse_ahead: f64,
     /// The last frame's step by part (`StepParts`).
     pub step_parts: StepParts,
     /// The scatter's variants and normals built on threads of their own (false: in the frame that needs them, as before; a bench's
@@ -1007,6 +1021,9 @@ pub struct LodTrace {
     pub parents_sent: u64,
     pub busy_frames: u64,
     pub root_batches: u64,
+    /// The parents asked again later, their children's objects not ready; those children by cause: regions, variants, near parts.
+    pub deferred: u64,
+    pub waits: [u64; 3],
 }
 
 /// The last frame's step of the terrain's tree, by part (ms): the batch harvested, the roots, the walk, the next batch's instances
@@ -1081,6 +1098,7 @@ impl RenderTreeLod {
             want_queue: Vec::new(),
             want_next: 0,
             walk_ms: 3.0,
+            coarse_ahead: 0.0,
             step_parts: StepParts::default(),
             detach_scatter: true,
             rows_room: usize::MAX,
@@ -1113,6 +1131,9 @@ impl RenderTreeLod {
 
     /// The refinement's counters since the last call, and zero them.
     pub fn take_trace(&mut self) -> LodTrace {
+        if let Some(rt) = self.terrain.as_mut() {
+            self.trace.waits = std::mem::take(&mut rt.waits);
+        }
         std::mem::take(&mut self.trace)
     }
 
@@ -2055,8 +2076,12 @@ impl RenderTreeLod {
                     continue;
                 }
             } else if (seen_only || is_far) && !asked_recently {
-                self.trace.skipped_unasked += 1;
-                continue;
+                // (far, unasked: refined while `coarse_ahead` times coarser than wanted, a uniform or buried node never)
+                let ahead = self.coarse_ahead;
+                if seen_only || !(ahead > 1.0 && r2 > split2 * ahead * ahead) {
+                    self.trace.skipped_unasked += 1;
+                    continue;
+                }
             }
             self.trace.wants += 1;
             if asked_recently {
@@ -2155,6 +2180,7 @@ impl RenderTreeLod {
             for (p, w) in wants.iter().enumerate() {
                 let eight: Option<Vec<Vec<GpuNodeInstance>>> = found.by_ref().take(8).collect::<Vec<_>>().into_iter().collect();
                 let Some(eight) = eight else {
+                    self.trace.deferred += 1;
                     self.deferred.insert(w.1, now);
                     continue;
                 };

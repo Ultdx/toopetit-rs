@@ -54,6 +54,11 @@ struct Relief {
   // 10, of the rules each leaves out (41.2, ChunkJob.scatterDrops, scatterBand); 11, of every rule for the nodes coarser than the
   // stamping, ChunkJob.farBand)
   far: array<vec4f, 12>,
+  // (the far canopy, the port's own (Session 39): its rules' count, the first level it draws; per rule three vec4: its crowns a square
+  // metre, its lowest and highest base (voxels over the origin), its sink; its crown's mean bottom and top over its base, its zone (-1
+  // none, its index, 256 more: kept out of it), its crown's entry; its crown's widest, its largest dimension (voxels))
+  canopy: vec4i,
+  canopyRule: array<vec4f, 48>,
 };
 @group(0) @binding(0) var<uniform> R: Relief;
 // The batch: nodes (k, bx, by, bz), then per node its info (first instance, instances, carve, flags; first of its craters in
@@ -238,6 +243,45 @@ fn zoneWeight(k: i32, wx: f32, wz: f32) -> i32 {
   let aa = zoneAt(b.y, a.z, a.w, gx, gz) * (c - fx) + zoneAt(b.y, a.z, a.w, gx + 1, gz) * fx;
   let bb = zoneAt(b.y, a.z, a.w, gx, gz + 1) * (c - fx) + zoneAt(b.y, a.z, a.w, gx + 1, gz + 1) * fx;
   return (aa * (c - fz) + bb * fz) / (c * c);
+}
+// (the far canopy, the port's own (Session 39): from level R.canopy.y on, the scatter's crowned rules drawn as their forest, which the
+// nodes coarser than the stamping never read. A rule covers a column with the chance its crowns cover the ground there, 1 - e^-(its
+// crowns a square metre by its zone's weight), its columns grouped in blocks about a crown wide; between its bases' bounds; a rule
+// smaller than half a cell left out, as the stamping leaves it. Its rule's index + 1 and how tall the block's tree is (0.8 to 1),
+// in one number: the index its whole part, 0 for none.)
+fn canopyAt(k: i32, gx: i32, gz: i32, hv: f32) -> f32 {
+  let s = f32(1 << u32(k));
+  let wx = (f32(gx) + 0.5) * s - 0.5; let wz = (f32(gz) + 0.5) * s - 0.5;
+  for (var j = 0; j < min(R.canopy.x, 16); j++) {
+    let a = R.canopyRule[3 * j]; let b = R.canopyRule[3 * j + 1]; let c = R.canopyRule[3 * j + 2];
+    if (c.y < 0.5 * s) { continue; }
+    let base = hv - a.w;
+    if (base < a.y || base > a.z) { continue; }
+    var p = 1.0;
+    if (b.z >= 0.0) {
+      let w = f32(zoneWeight(i32(b.z) & 255, wx, wz)) / 255.0;
+      p = select(w, 1.0 - w, b.z >= 256.0);
+    }
+    let g = max(1, i32(round(c.x / s)));
+    let bx = ruleCell(gx, g); let bz = ruleCell(gz, g);
+    let u = f32(ruleHash(bx, bz, k * 131 + j * 7919 + 17) >> 8u) / 16777216.0;
+    if (u >= 1.0 - exp(-a.x * p)) { continue; }
+    let v = f32(ruleHash(bx, bz, k * 131 + j * 7919 + 18) >> 8u) / 16777216.0;
+    return f32(j + 1) + 0.999 * v;
+  }
+  return 0.0;
+}
+// (whether the canopy's column `v` (canopyAt) over relief `hv` fills cell `ay` of level k (its cells of `s` voxels): over half the crown's
+// height in it, or half the cell. Its crown's entry, 0 for none)
+fn canopyCell(v: f32, hv: f32, ay: i32, s: f32) -> u32 {
+  if (v < 1.0) { return 0u; }
+  let j = i32(floor(v)) - 1; let sc = 0.8 + 0.2 * fract(v);
+  let a = R.canopyRule[3 * j]; let b = R.canopyRule[3 * j + 1];
+  let lo = hv - a.w + b.x * sc; let hi = hv - a.w + b.y * sc;
+  let c0 = f32(ay) * s;
+  let over = min(c0 + s, hi) - max(c0, lo);
+  if (over <= 0.5 * min(s, hi - lo)) { return 0u; }
+  return u32(b.w);
 }
 // (39.8) procedural.ts's overhangs: one octave of their noise (overhangLattice), the octaves (overhangNoise), whether a cell d cells under
 // its column's top cell is carved (overhangCarves); in integers, the same as there.
@@ -1106,6 +1150,18 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   let st = workgroupUniformLoad(&decided);
   out[u32(ni) * 1732u] = bitcast<u32>(st);
   if (st >= 0) { return; }
+  // (the far canopy's columns, the node's and its apron's, where the relief's own were read: RAW is free once the structure is decided;
+  // none on the pyramid nor in a river's bed)
+  let canopied = R.canopy.x > 0 && nd.x >= R.canopy.y;
+  if (canopied) {
+    for (var i = li; i < 324u; i += 256u) {
+      let gx = nd.y * 16 + i32(i % 18u) - 1; let gz = nd.w * 16 + i32(i / 18u) - 1;
+      var v = 0.0;
+      if (BU[i] == 0u && (R.riverN == 0 || riverMatter((f32(gx) + 0.5) * s - 0.5, (f32(gz) + 0.5) * s - 0.5) <= 0)) { v = canopyAt(nd.x, gx, gz, H[i] * s); }
+      RAW[i] = v;
+    }
+    workgroupBarrier();
+  }
   let x = i32(l.x); let z = i32(l.y); let ci = x + 1 + 18 * (z + 1);
   let h = H[ci];
   // Surface of the column: its rules (phase 39.8), else altitude strata, bare rock where it is steep; its soil and its under too (2b):
@@ -1202,6 +1258,18 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
       atomicOr(&packed[i >> 2u], u32(R.snowMatter) << ((i & 3u) * 8u));
     }
   }
+  // The far canopy (the port's own, Session 39): its column's crown in the cells the relief leaves empty, its octants' normals taken from
+  // their neighbourhoods as an object's.
+  if (canopied && RAW[ci] >= 1.0) {
+    for (var y = 0; y < 16; y++) {
+      let m = canopyCell(RAW[ci], h * s, nd.z * 16 + y, s);
+      if (m == 0u) { continue; }
+      let i = u32(x + 16 * y + 256 * z); let sh = (i & 3u) * 8u;
+      if (((atomicLoad(&packed[i >> 2u]) >> sh) & 255u) != 0u) { continue; }
+      atomicOr(&packed[i >> 2u], m << sh);
+      atomicOr(&stampedOctants, 1u << u32((x >> 3u) + 2 * (y >> 3u) + 4 * (z >> 3u)));
+    }
+  }
   // Scattered objects stamped (12.3), in order, the last one wins: every cell of the column in an
   // instance's box reads the variant at its centre (inverse yaw), its 1 cm volume under 4 cm (bricks),
   // its cells reduced by majority above (the generator's stampNode).
@@ -1277,7 +1345,8 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     // (a crater's cells removed as their matter decides: at the largest reach, a stone wall's apron was empty a cell or two
     // too far and every node border on it looked exposed, a grid of lines)
     let solid = reliefSolid(u32(ni), nd, si, ax, ay, az) && !(cn > 0u && craterAt(cf, cn, (vec3i(nd.y, nd.z, nd.w) * 16 + vec3i(ax, ay, az)) * si, si, apronMatter(ax, ay, az, nd, s)));
-    if (solid || (atomicLoad(&stampedOctants) != 0u && stampedAt(info.x, info.y, nd, si, ax, ay, az))) { atomicOr(&apron[i >> 5u], 1u << (i & 31u)); }
+    let crowned = canopied && canopyCell(RAW[u32(ax + 1 + 18 * (az + 1))], H[u32(ax + 1 + 18 * (az + 1))] * s, nd.z * 16 + ay, s) != 0u;
+    if (solid || crowned || (atomicLoad(&stampedOctants) != 0u && stampedAt(info.x, info.y, nd, si, ax, ay, az))) { atomicOr(&apron[i >> 5u], 1u << (i & 31u)); }
   }
   workgroupBarrier();
   // Normals, one per block of 2³ cells (the generator's): exposed cells only; on the relief the
