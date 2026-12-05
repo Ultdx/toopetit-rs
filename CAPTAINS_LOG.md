@@ -4137,3 +4137,48 @@ against A. Now each side's sources are touched before its build, and the exe is 
 **Verification:** on the merged tip (1c8ed32), `cargo check --workspace --all-targets` 0 warnings and the wasm check (with `tp-sdk`) clean;
 `tp-render`'s `objects::` tests 10 passed (with the new one), `tp-scene`'s `regional_oracle` passed; the loads above, A-B-A-B under the
 bench lock, the shots of A and B alike (the same regional nodes at 6 s: `test-castle` 11,968, `fortress` 70,344).
+
+### Session 41, Suite (branch `claude/track-e`) — 05/12/2026 : The Dig and Explode Tools' Size
+
+**Yohan's item: a size for the Dig and Explode tools.** Their radius was fixed (`tp-app`: 0.28 m and 0.65 m, written twice for the blast).
+- **The game SDK** (`tp_sdk::game::tools`): each size has limits (`Size`: least, most, default). Those are `DIG_RADIUS` (0.05 to 0.75 m) and
+  `BLAST_RADIUS` (0.1 to 1.5 m), and the defaults stay today's.
+  - `Tool::size`, `Tool::set_size` (held within the limits) and `Hotbar::scale_size` (the held tool's size times a factor);
+  - `use_tool` holds a size set past the limits within them, so a game can't freeze its frames by mistake;
+  - only the radius the world's `dig/v1` and blast already take is passed (the blast's force stays 1600).
+- **`tp-app`'s F3 panel:** a "Dig Radius" or "Blast Radius" slider under the tool picker while that tool is held. The slider is logarithmic,
+  like the spring's rate. The dig's toast now gives its time.
+- **The exploration demo:** `-` and `=` shrink or grow the held tool's size (×0.8, ×1.25), and the hotbar shows it.
+- **`--play`:** `dig=0.6` and `explode=2.5` set the size before using the tool. Main's `scene=<id>` goes through the same `name=value`
+  reading.
+
+**The limits, measured** (`tp-app` release, the longest frame of the 4 s after one action, the scene loaded fresh for each; the 4 s before it
+6 to 17 ms; CPU 3 to 11 %, GPU 0 to 8 % before and after; the blasts in `caves` twice):
+
+| Blast radius | `caves`: the world's blast | `caves`: longest frame | `fortress`: longest frame |
+| --- | --- | --- | --- |
+| 0.65 m (default) | 3.3 ms | 27 ms | 45 ms |
+| 1.0 m | 13 ms | 29 / 33 ms | 61 ms |
+| **1.5 m (most)** | 47 / 52 ms | 85 / 100 ms | 92 ms |
+| 2.0 m | 153 / 160 / 180 ms | 222 / 224 / 260 ms | 146 ms |
+| 2.5 m | 293 / 318 ms | 378 / 409 ms | 218 ms |
+| 3.0 m | 466 / 473 ms | 582 / 588 ms | 332 ms |
+| 4.0 m | 1.1 s | 1.3 s | 0.8 s |
+| 6 and 8 m | 2.7 s, more than 4 s | | more than 4 s |
+
+| Dig radius (`caves`, flat ground, looking down) | Cells | The dig | Longest frame |
+| --- | --- | --- | --- |
+| 0.5 m | 257 000 | 12 ms | 29 ms |
+| **0.75 m (most)** | 862 000 | 43 ms | 98 ms |
+| 1.0 m | 2.04 M | 92 ms | 175 ms |
+| 1.25 m | 3.99 M | 178 ms | 299 ms |
+| 1.5 m | 6.90 M | 304 ms | 512 ms |
+
+The most of each keeps the frame after it near 100 ms: a hitch, not the quarter of a second a 2 m blast or a 1 m dig holds the image. A
+dig's frame is about twice the dig: the edited bricks' upload follows it. The cost goes with the cells taken, so a dig in an inside corner
+(more than half a ball) costs more. A larger crater within 100 ms would need the blast's carve made cheaper (`world.rs`, physics-port's).
+Pictures: `notes\tool-size-blast-1.5.png` (`caves`, the crater met the chasm's edge) and `notes\tool-size-dig-0.75.png`.
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean. The SDK's `tools` tests pass,
+including the new `a_digs_and_a_blasts_size_is_set_within_its_limits` (the limits, the hotbar, a 1 mm dig dug as 5 cm, a 0.1 mm blast as
+10 cm). **Not seen:** the slider itself in a shot; its value reaches the tools as `--play`'s sizes do.
