@@ -1,7 +1,13 @@
 //! `tp-game`: what a native game and `tp-app`'s editor share around a running [`tp_world::VoxelWorld`] and its
-//! [`tp_render::VoxelRenderer`]: the world drawn as it is ([`sync`]). A game's own code uses the game SDK ([`tp_sdk::game`]); this crate
-//! holds what needs the renderer, the window and the GPU.
+//! [`tp_render::VoxelRenderer`]: the world drawn as it is ([`sync`]), and the game host ([`host`]): a window, the world stepped at
+//! 60 Hz around a [`Game`]'s hooks. A game's own code uses the game SDK ([`tp_sdk::game`]); this crate holds what needs the renderer,
+//! the window and the GPU.
 
+pub mod host;
 pub mod sync;
 
+pub use host::{Game, GameContext, HostOptions, run};
 pub use sync::{WorldSync, shake_camera};
+/// The host's key and button types, for a game's hooks.
+pub use winit::event::MouseButton;
+pub use winit::keyboard::KeyCode;

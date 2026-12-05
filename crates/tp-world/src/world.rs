@@ -673,7 +673,7 @@ impl VoxelWorld {
         self.add_object_with_density_scale(name, mode, volume, position, rotation, 1.0)
     }
 
-    fn add_object_with_density_scale(
+    pub(crate) fn add_object_with_density_scale(
         &mut self,
         name: impl Into<String>,
         mode: Mode,
