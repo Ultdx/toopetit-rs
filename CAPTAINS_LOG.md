@@ -3914,3 +3914,61 @@ bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, 
 
 **Left:** a dust test in the image; the slide cap's other paths (tips, sides) still freeze a chunk wedged
 between two walls after 600 (the round lets it fall again once, then leaves it).
+
+---
+
+### Session 43, Part 2 (branch `water-c4`) — 05/12/2026 : Item C4, the Swell's Beats and the Shorter Waves' Lattice; the Water Pass Cheaper
+
+**A correction to part 1:** the lines meeting at one point on the horizon (`test-landscape` from 20 m, yaw 0.6) are not at the sun's point: that view
+looks 98° away from the sun (`tp-bench`'s yaw: forward = (sin, −cos); `glintA`, yaw 2.30, faces it). Captured with the swell's four waves alone,
+then the eight others alone (part 1's shaders, the others' heights times 0): **the lines are the four swell waves' beats** (two waves of nearly the
+same length and direction add into straight bands, and with four of them the bands of every pair meet where their direction vanishes), and the
+**fine diamond lattice is the eight shorter waves crossing**. Faded by the footprint along their crests as well (a wave seen end on), they hardly changed.
+
+**Each wave wanders on its own** (`sea.wgsl:seaWave`, `tp_physics::sea_wave_varied`, on in play, off in the goldens: unvaried, the oracle's to the bit):
+the swell fields again, finer (about 70 m for the swell's four, `p × 6`; 20 m for the others, `p × 19`), and each wave's phase moved by its own mix of
+their three values (the golden angle apart: no two waves wander together), 1.3 rad for the swell, 1.5 for the others, its height times
+`1 + 0.3` (swell) or `max(1 + 0.6 ·, 0)` (others) of another mix. The beats bend and break; the shorter waves come and go in patches of about
+20 m, their crossings no longer one lattice (at 1 rad and 0.35 they still were, a few hundred metres out). The coarse fields alone in the unseen
+slopes' variance: the fine ones are finer than the pixel where their waves are gone. `varied_swell`: mean −0.0004 m, rms 0.105 m, highest 0.467 m
+(the oracle's 0.375). Kept: a wave seen end on fades once the footprint along its crests passes 6 (swell) or 4 of its lengths.
+
+**The water pass cheaper:**
+- **The foam's noises only where foam can be** (within 160 m; on the shore's last 22.5 cm, the laps' reach at most; a crest over 0.85 within 60 m; a
+  wake; a river's rapids): the same foam (`test-sea`: no pixel moved more than 24 of 255, those from the end-on fade), five gradient noises less a pixel
+  everywhere else.
+- **A river's two ripple copies one noise layer an octave** (√2 of it: the same slopes): the two copies mixed are no lattice either.
+- **A faded wave's sine, cosine and exponential skipped.**
+
+**The waterfalls' streaks** along their own face (across the side's normal; `x + z` was flat on a fall facing the diagonal), gradient noise wavering:
+the value noise's lattice made panels, a cardboard fall.
+
+**`tp-bench --hours=<0..24>`** (the time of day, `tp-app`'s slider; 10.5 by default). Seen for the first time: a low sun's glitter (17.5 h, from 20 and
+60 m toward it) is a column under the sun narrowing to the horizon, no hard dot far away; a storm over the water (`test-sea` with
+`weather-storm-approach`'s weather, its front taken out, a scratch copy): dark grey deep water mirroring the storm, the rain over it, whitecaps in the
+shallows. The rivers' ripples, three captures 3 frames apart (the change 60→63 against 63→66): moving down the image in both stretches, downstream,
+a weak correlation (peaks 0.08 and 0.05).
+
+**Timing, the water pass A-B-A-B on the merged tip's exe** (A part 1's water shaders, B part 2's, the same `tp-bench` build; 1600×900, 300 frames, the
+pass's mean over the two runs, which agree within 0.02 ms; CPU 12 % before):
+
+| View | Part 1 | Part 2 | The play build (`56d1e7b`, its own exe) |
+| --- | --- | --- | --- |
+| `test-landscape`, the sea from 60 m | 0.651 ms | 0.570 ms (−12 %) | 0.55 ms |
+| `test-landscape`, the coast | 0.356 ms | 0.317 ms (−11 %) | 0.30 ms |
+| `test-sea`, the shore | 0.605 ms | 0.584 ms (−3 %) | 0.39 ms |
+| `test-river` | 0.447 ms | 0.364 ms (−19 %) | 0.26 ms |
+| `test-lakes` | 0.058 ms | 0.060 ms | 0.05 ms |
+
+Of the gain, the foam's and the river's alone (part 1 + those two, timed on the branch's previous exe): the sea 0.651 → 0.506, the coast 0.36 → 0.29,
+the shore 0.556 → 0.455, the river 0.447 → 0.345; the waves' wander and the end-on fade cost back 0.02 to 0.08 ms (the shore the most: its short
+waves are all seen).
+
+**Left:** a fine crossing of the shorter waves can still be seen a few hundred metres out, broken in patches; more directions would take it away, at
+a cost. The river's pass is still above the play build's (0.36 ms against 0.26: its ripples' gradient noise and the falls'
+streaks), and the shore's (0.58 against 0.39 on its own exe). A storm's reflections again once the weather session's C6 lands.
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean; `water_shaders` (the five shaders the same
+block, and now each validated by naga), `varied_swell`, `waves_oracle`, `shallow_dig_oracle`, `water_thread_oracle`, `water_off`, `water_world_oracle`,
+`water_rest_oracle`, `standing_rivers`, `water_dig`, `water_caves` pass; `far_sea` twice on the merged tip under the bench lock: the terrain settled after
+30 frames, the same reds both times (600 m: 56 against 57).
