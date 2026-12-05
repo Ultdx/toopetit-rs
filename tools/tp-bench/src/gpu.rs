@@ -210,6 +210,8 @@ pub fn run(args: &[String]) -> ExitCode {
             "water" => o.water = false,
             // (the port's far water: the sea to the horizon, the rivers bright far away and standing in their beds)
             "far_water" => renderer.water.far = false,
+            // (the water's current drawn: the world's, after `--water-play` makes it)
+            "water_flow" => {}
             "clouds" => o.clouds = false,
             "taa" => o.post.reconstruct = false,
             other => eprintln!("unknown --off option: {other}"),
@@ -350,6 +352,10 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             // (`--water-play=n`: the water as `tp-app` plays it, n steps a world step)
             if let Some(n) = flag_value(args, "water-play").and_then(|s| s.parse().ok()) {
+                // (`--off=water_flow`: its current not drawn, nor its velocities packed and sent)
+                if flag_value(args, "off").is_some_and(|o| o.split(',').any(|n| n == "water_flow")) {
+                    w.show_flow = false;
+                }
                 w.play_water(&loaded, n);
             }
             if !w.particle_water.particles.is_empty() {
@@ -1150,6 +1156,7 @@ pub fn sync_water(
         renderer.water.set_far_sea(&ctx.device, &ctx.queue, far);
         renderer.water.varied_swell = world.water.varied_swell;
         renderer.water.manning = world.water.config.manning as f32;
+        renderer.water.flow = world.water.draw_flow;
         let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
         renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
     }

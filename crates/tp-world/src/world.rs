@@ -238,6 +238,8 @@ pub struct VoxelWorld {
     /// Water and lava tiles whose drawn instances must be packed again (changed, or beside one that changed:
     /// a column's corners and sides read its neighbours). Kept across substeps until the renderer takes them.
     pub water_drawn: FxHashSet<(i32, i32)>,
+    /// The water's current drawn when it is played (`play_water` gives it to `ShallowWater::draw_flow`; `tp_render::WaterPassGpu::flow`).
+    pub show_flow: bool,
     pub lava_drawn: FxHashSet<(i32, i32)>,
     /// Springs that dry after their `seconds` (`water-thread.ts:spring`): lava or water, column, time they stop.
     pub(crate) springs: Vec<(bool, f64, f64, f64)>,
@@ -360,6 +362,7 @@ impl VoxelWorld {
             focus_points: Vec::new(),
             stats: WorldStats::default(),
             water_drawn: FxHashSet::default(),
+            show_flow: true,
             lava_drawn: FxHashSet::default(),
             springs: Vec::new(),
             static_objects_dirty: true,

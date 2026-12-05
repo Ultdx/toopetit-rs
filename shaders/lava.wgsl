@@ -371,11 +371,36 @@ fn sunGlint(n: vec3f, view: vec3f, rough: f32) -> f32 {
   return D * G * F / (4.0 * nv);
 }
 fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut {
-  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0);
+  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0, 0.0);
+}
+// The current drawn (the port's): streaks of gradient noise along the flow (m/s), longer where it runs faster, carried with it; 0 to 1 about
+// 0 (rms 0.3). The noise in the flow's own frame, its origin each 2 m tile's centre, the four tiles around p mixed: from one origin, the frame
+// turned a little with the flow made the noise far from it swirl. Two copies carried 1.6 s each, as the ripples.
+fn currentStreaks(p: vec2f, flow: vec2f) -> f32 {
+  let s = length(flow);
+  let dir = flow / max(s, 1e-4); let side = vec2f(-dir.y, dir.x);
+  let long = 1.5 + 2.0 * min(s, 3.0);
+  let t = fract(V.now.x / 60.0 / 1.6 + vec2f(0.0, 0.5)); let wt = 1.0 - abs(2.0 * t - 1.0);
+  let g = p * 0.5 - 0.5; let c0 = floor(g); let fw = g - c0;
+  var sum = 0.0; var norm = 0.0;
+  for (var j = 0; j < 4; j++) {
+    let ij = vec2f(f32(j & 1), f32(j >> 1));
+    let w = mix(1.0 - fw.x, fw.x, ij.x) * mix(1.0 - fw.y, fw.y, ij.y);
+    let centre = (c0 + ij + 0.5) * 2.0;
+    let seed = vec2f(whash(c0 + ij), whash(c0 + ij + 7.31)) * 97.0;
+    for (var k = 0; k < 2; k++) {
+      let q = p - centre - flow * t[k] * 1.6;
+      let l = vec2f(dot(q, side) * 7.0, dot(q, dir) * 7.0 / long);
+      sum += w * wt[k] * snoise(l + seed + f32(k) * vec2f(41.3, 17.9)).x;
+      norm += w * w * wt[k] * wt[k];
+    }
+  }
+  return sum / sqrt(max(norm, 1e-4));
 }
 // The water's colour at world, its surface's normal `surface` (the sea's waves' or a column's), `crest` its height on a wave (< 0: a river's or a lake's
-// water), `flow` its run (m/s), `rough` the slope variance of the waves too fine for the pixel.
-fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32) -> WaterOut {
+// water), `flow` its run (m/s), `rough` the slope variance of the waves too fine for the pixel, `current` 1 to draw its current (the columns' and
+// the standing rivers', `V.current.x`).
+fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32, current: f32) -> WaterOut {
   var o: WaterOut;
   let d = distance(world, P.eye.xyz);
   let now = V.now.x / 60.0;
@@ -460,8 +485,18 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   var foam = 0.0;
   let depth = thick * max(abs(view.y), 0.05);
   let fast = smoothstep(2.0, 3.5, length(flow));
+  // (the current: faint streaks from 5 cm/s, bright past 2.5 m/s; gone as its streaks come under the pixel, 7 a metre across)
+  var streak = 0.0;
+  let speed = length(flow);
+  if (current > 0.0 && speed > 0.05 && d < 80.0) {
+    let seen = 1.0 - smoothstep(0.05, 0.14, waterFoot(d, view));
+    if (seen > 0.0) {
+      streak = smoothstep(0.35, 0.8, currentStreaks(world.xz, flow)) * smoothstep(0.05, 0.4, speed) * (0.35 + 0.45 * smoothstep(0.5, 2.5, speed)) * seen;
+    }
+  }
   // (crest < 0: a river's water, no lapping: it covered a shallow river)
   let laps = depth < 0.225 && here.w < 60000.0 && crest >= 0.0;
+  foam = streak;
   if (d < 160.0 && (laps || (crest > 0.85 && d < 60.0) || wk.z > 0.0 || fast > 0.0)) {
     let foamN = foamNoise(world.xz);
     if (laps) {
@@ -472,7 +507,7 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
       let lap = 0.5 + 0.5 * sin(depth * 18.0 + V.drift[5].z + foamN * 3.0 + along.x * 3.5);
       let reach = 0.18 * (0.75 + 0.5 * snoise(world.xz * 0.23 - V.drift[4].zw).x);
       let stretch = smoothstep(-0.35, 0.25, along.x + 0.15);
-      foam = (1.0 - smoothstep(0.0, reach, depth)) * smoothstep(0.45, 0.8, lap * 0.6 + foamN * 0.6) * stretch;
+      foam += (1.0 - smoothstep(0.0, reach, depth)) * smoothstep(0.45, 0.8, lap * 0.6 + foamN * 0.6) * stretch;
     }
     foam += smoothstep(0.85, 1.15, crest) * smoothstep(0.55, 0.8, foamN) * (1.0 - smoothstep(25.0, 60.0, d));
     foam += clamp(wk.z, 0.0, 1.0) * smoothstep(0.25, 0.65, foamN + 0.2);
@@ -484,6 +519,7 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
     }
     foam = clamp(foam, 0.0, 0.9) * (1.0 - smoothstep(60.0, 160.0, d));
   }
+  foam = min(foam, 0.9);
   let white = (P.skyLight.xyz * 0.8 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.7 * sun) * 0.9;
   let water = mix(under, mirrored * 0.9, max(f * shore, far * 0.28)) + glint;
   o.color = vec4f(curtained(atmosphere(mix(water, white, foam), -view, d), pix, world), 1.0);

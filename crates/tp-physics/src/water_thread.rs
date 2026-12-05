@@ -201,19 +201,25 @@ fn pack_tile_snapshots(sw: &mut ShallowWater, full: bool) -> Vec<WaterTileSnapsh
     snaps
 }
 
-/// The tiles that visibly changed since they were last sent (`sent`: their levels then, m), and the instances of these and of those beside
-/// them (their corners and sides read across a tile's edge).
-fn seen_changes(sw: &mut ShallowWater, lava: bool, sent: &mut FxHashMap<(i32, i32), Box<[f32; 256]>>, draws: &mut Vec<WaterTileDraw>) -> Vec<WaterTileSnapshot> {
+/// The tiles that visibly changed since they were last sent (`sent`: their levels then, m, and their columns' velocities, m/s), and the
+/// instances of these and of those beside them (their corners and sides read across a tile's edge). A velocity changed by more than 5 cm/s
+/// sends its tile too (the port's: its current drawn; at a steady level, a current that started or stopped kept what was last sent).
+fn seen_changes(sw: &mut ShallowWater, lava: bool, sent: &mut FxHashMap<(i32, i32), Box<[f32; 768]>>, draws: &mut Vec<WaterTileDraw>) -> Vec<WaterTileSnapshot> {
     let (cell, seen) = (sw.config.cell, sw.seen_m as f32);
     let mut moved: OrderedSet<(i32, i32)> = OrderedSet::default();
-    for k in sw.changed.drain() {
+    let changed: Vec<(i32, i32)> = sw.changed.drain().collect();
+    for k in changed {
         let Some(t) = sw.tiles.get(&k).filter(|t| !t.waiting) else { continue };
         let at = |i: usize| ((t.ground[i] + t.depth[i]) * cell) as f32;
-        let was = sent.entry(k).or_insert_with(|| Box::new([f32::NAN; 256]));
+        let flow = if sw.draw_flow { sw.tile_velocities(k.0, k.1) } else { [[f32::NAN; 2]; 256] };
+        let was = sent.entry(k).or_insert_with(|| Box::new([f32::NAN; 768]));
+        let same = |a: f32, b: f32| (a - b).abs() <= 0.05 || (a.is_nan() && b.is_nan());
         // (never sent: NaN, sent)
-        if (0..256).any(|i| !((at(i) - was[i]).abs() <= seen)) {
+        if (0..256).any(|i| !((at(i) - was[i]).abs() <= seen) || !same(flow[i][0], was[256 + i]) || !same(flow[i][1], was[512 + i])) {
             for i in 0..256 {
                 was[i] = at(i);
+                was[256 + i] = flow[i][0];
+                was[512 + i] = flow[i][1];
             }
             moved.insert(k);
         }
@@ -258,8 +264,8 @@ pub struct WaterRunner {
     lava_tiles: Vec<(i32, i32)>,
     pending_air: OrderedSet<(i32, i32, i32)>,
     revision: u64,
-    /// The levels of the water's and the lava's tiles as last sent ([`WaterStepInput::draws`]).
-    sent: [FxHashMap<(i32, i32), Box<[f32; 256]>>; 2],
+    /// The levels of the water's and the lava's tiles as last sent, and their columns' velocities ([`WaterStepInput::draws`]).
+    sent: [FxHashMap<(i32, i32), Box<[f32; 768]>>; 2],
     /// The caves' cells, pockets and water as last sent, the steps taken.
     pockets_sent: (usize, usize, f64),
     taken: u64,
