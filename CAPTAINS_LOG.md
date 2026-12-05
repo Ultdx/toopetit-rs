@@ -4506,3 +4506,10 @@ tests included: `a_flush_writes_what_was_staged`, `full_atlas_edits`, `far_edits
   3.00, 3.00 / 2.89, 2.91: 0.1 to 0.15 ms, left as it is.
 What is left of the pass is the march itself; without a GPU profiler (Nsight Graphics would give its stalls and registers) a further cut
 is a guess per bench window.
+
+---
+
+**Seen in motion** (Cinema Mode, `tp-app --scene=test-river --cinema --record-dir= --record-after=10 --record-seconds=3 --record-fps=30`, the
+scene's camera below the second fall): the streaks' changes 0.1 s apart move down the river, toward the eye, in 9 windows of 9 over the 3 s
+(3 to 5 px left and 5 to 9 down each 0.1 s). A contact sheet and the sequence as a GIF: `toopetit-rs-wt
+otes\water-current-test-river*`.
