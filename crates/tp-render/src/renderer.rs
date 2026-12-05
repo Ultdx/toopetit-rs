@@ -2820,7 +2820,7 @@ mod tests {
     /// from dark there, every crown's shade darker for a second (Yohan, 04/12: the shadows that flash darker while moving).
     #[test]
     fn the_shade_keeps_its_light_when_the_root_window_moves() {
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects	est-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
         if !oracle_scenes.is_dir() {
             return;
         }
