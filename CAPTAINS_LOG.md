@@ -3359,14 +3359,22 @@ on the CPU with its forest (7.3 s, 3.4 of it level 10), its own scattered object
   the levels (`parents_arrived`). Within 64 m of the eye, levels 1 to 3 are still made at once: a crater is whole in its frame.
 - **The scattered objects standing in a far brick** are made off the frame; the edit waits for them.
 
-The same view, the same car: 22 bricks applied, 0.6 ms in a frame at most, no parent made on the CPU. Test: `far_edits.rs`.
+The same view, the same car: 22 bricks applied, 0.6 ms in a frame at most, no parent made on the CPU. In `tp-app`'s own window, from the scene's camera:
+no frame over 81 ms in the first 12 s.
 
-**The load from the air: 9.1 to 5.1 s** (`tp-bench`, `tp-app`'s settings, eye -2600, 420, -900, an idle machine). The 10 km view did not cost it: 8.9 s at 10 km,
+`far_edits.rs`: a block 300 m away leaves the same cells as the CPU's way (`EditQueue::parents_here`) in levels 1 to 6; 3 cells of 4,096 differ at level 7 and
+179 at level 8, where the generator stamps fewer objects.
+
+**The load from the air: 9.1 to 5.1 s** (`tp-bench` at 1080p, LOD 0.5 and 3 m, eye -2600, 420, -900, an idle machine). The 10 km view did not cost it: 8.9 s at 10 km,
 8.6 s at 1 km. Most of it made the models of a hundred kinds of trees, a few a round. **`tp-app`'s warm-up now stops after 4 s** (`RenderOptions::warm_ms`; no limit
 elsewhere), and the rest refines in play: the far trees come in over about 5 s, the image 15 s after the load is the same. `tp-app` itself:
-loaded in 4.8 to 7.5 s (four loads), 3.8 to 4.4 s of it the warm-up. **The 20 to 23 s Session 36 saw was not reproduced.**
+loaded in 4.8 to 7.5 s (four loads from the air), 3.8 to 4.4 s of it the warm-up. From the scenes' own cameras the limit is never reached (warm-up of
+3.6 s in `test-landscape`, 2.6 s in `test-forest`). **The 20 to 23 s Session 36 saw was not reproduced**; `tp-app` without the limit was never timed here.
 
 **Seen, not fixed:**
 - A step of 92 ms as that scene begins, 88 of it `scattered` (the world's side).
 - `warm_up` does not give stored edits back to the nodes it makes: in play no edit exists before it.
 - A few dark cells on far skylines 35 s after the load (Session 36; eye 4900, 420, 3000, yaw 2.9).
+
+**Verification**: `cargo check --workspace --all-targets` 0 warnings, the wasm check clean. `far_edits`, `blast_drawn`, `edited_plants`, `full_atlas_edits` and
+`tp-render`'s 27 unit tests pass; all but `far_edits` ran before the last merge of `next`. `far_edits` was not run against the code before the fix.

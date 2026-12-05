@@ -84,7 +84,6 @@ fn block_on_ground(r: &mut VoxelRenderer, ctx: &GpuContext, target: &OffscreenTa
         frames += 1;
         assert!(frames < 4000, "the edit still waits for its parents");
     }
-    println!("here {here}: {frames} frames, {} parents on the CPU", r.tree_lod.edit_stats.2);
     (1..=8)
         .map(|k| {
             let mut l: Vec<([i32; 3], Vec<u8>)> = r.tree_lod.edits.level(k).map(|b| (*b, r.tree_lod.edits.get(k, *b).unwrap().to_vec())).collect();
@@ -106,18 +105,9 @@ fn a_far_edit_on_the_ground_is_the_cpus() {
     let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
     let made = block_on_ground(&mut r, &ctx, &target, &scene, false);
     let cpu = block_on_ground(&mut r, &ctx, &target, &scene, true);
-    let (mut cells, mut other) = (0usize, 0usize);
-    for (k, (a, b)) in made.iter().zip(&cpu).enumerate() {
-        let (ka, kb): (Vec<_>, Vec<_>) = (a.iter().map(|e| e.0).collect(), b.iter().map(|e| e.0).collect());
-        let both = a.iter().filter_map(|e| b.iter().find(|f| f.0 == e.0).map(|f| (&e.1, &f.1)));
-        let (mut n, mut off) = (0usize, 0usize);
-        for (x, y) in both {
-            n += x.len();
-            off += x.iter().zip(y).filter(|(p, q)| p != q).count();
-        }
-        println!("level {}: {} bricks, the CPU's {}, the same ones {} | cells {n}, differing {off}", k + 1, ka.len(), kb.len(), ka == kb);
-        cells += n;
-        other += off;
+    // (level 7 and coarser: the CPU also stamps objects the generator leaves out there)
+    for (k, (a, b)) in made.iter().zip(&cpu).take(6).enumerate() {
+        let (n, m) = (a.len(), b.len());
+        assert!(n > 0 && a == b, "level {}: {n} bricks, the CPU's {m}, not the same cells", k + 1);
     }
-    assert!(cells > 0 && other * 100 < cells, "{other} cells of {cells} are not the CPU's");
 }
