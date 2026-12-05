@@ -182,6 +182,8 @@ pub struct RenderOptions {
     pub detail_scale: f64,
     pub detail_reach_m: f64,
     pub max_gen_nodes_per_frame: usize,
+    /// The bodies near the eye out of the sun's maps, their shadows traced at each frame (the oracle's `sunBodies`, `shadow_boxes.rs`).
+    pub sun_bodies: bool,
     /// How long `warm_up` goes on refining (ms), its round under way finished: what is left refines as the scene is played.
     pub warm_ms: f64,
     /// The terrain's edits applied in a frame at most (ms, `renderer.editMs`).
@@ -250,6 +252,7 @@ impl Default for RenderOptions {
             detail_scale: 1.0,
             detail_reach_m: 3.0,
             max_gen_nodes_per_frame: 512,
+            sun_bodies: true,
             warm_ms: f64::INFINITY,
             edit_ms: 4.0,
             object_ms: 4.0,
@@ -1070,6 +1073,8 @@ impl VoxelRenderer {
     }
 
     pub fn sync_object_pose(&mut self, id: &str, position: [f64; 3], rotation: [f64; 4]) -> bool {
+        // (drawn by its pose: a body, whose shadow may be traced at each frame near the eye)
+        self.shadow_boxes.body(id);
         self.objects.sync_pose(id, position, rotation)
     }
 
@@ -1452,6 +1457,10 @@ impl VoxelRenderer {
         if self.frame >= 4 {
             (self.objects.build_ms, self.objects.build_bricks) = (self.options.object_ms, OBJECT_BRICKS);
         }
+        // (the bodies near the eye out of the sun's maps, marked in the objects' table: its pass leaves them out)
+        self.shadow_boxes.out_of_maps = self.options.sun_bodies;
+        self.shadow_boxes.choose(&self.objects.entries, camera.eye);
+        self.objects.unmapped.clone_from(&self.shadow_boxes.unmapped);
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
@@ -1578,6 +1587,7 @@ impl VoxelRenderer {
         // Sun, sky, horizon, lighting & atmosphere.
         let sun_scale = if self.env.indoor { 0.0 } else { 1.0 };
         p.sun_dir = [sky.light[0], sky.light[1], sky.light[2], 240.0];
+        self.shadow_boxes.params(p, camera.eye, self.frame);
         p.sun_color = [
             sky.light_color[0] * sun_scale,
             sky.light_color[1] * sun_scale,

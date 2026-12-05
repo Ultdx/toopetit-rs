@@ -1003,7 +1003,7 @@ struct SunMaps { maps: array<vec4f, 16>, count: vec4u, fine: array<vec4f, 4>, wo
   if (k < 2u && px.x >= i32(u.w)) { let f = S.fine[2u * k]; centre = f.xyz; texel = f.w; size = S.fine[2u * k + 1u].x; at = px - vec2i(i32(u.w), 0); }
   if (k >= 2u && px.x >= i32(u.w)) { let f = S.world[2u * k - 4u]; let g = S.world[2u * k - 3u]; centre = f.xyz; texel = f.w; size = g.x; reach = g.y; at = px - vec2i(i32(u.w), 0); }
   let uv = (vec2f(at) + 0.5 - size * 0.5) * texel;
-  treeAsks = false; treeDither = -1.0; rayDetail = 0.0; rayGrow = 1.0; rayBias = 0.0; objT0 = 0.0;
+  treeAsks = false; treeDither = -1.0; rayDetail = 0.0; rayGrow = 1.0; rayBias = 0.0; objT0 = 0.0; bodyRays = -1;
   let h = trace(centre + u.xyz * uv.x + v.xyz * uv.y, -l.xyz, -1, select(-1, -2, P.looksOn.w > 0.0), reach, 0.0);
   let t = select(reach, h.t, h.id >= 0);
   let out = vec4f(t, 0.0, 0.0, 1.0);

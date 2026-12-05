@@ -999,7 +999,7 @@ struct SunMaps { maps: array<vec4f, 16>, count: vec4u };
   let o = S.maps[4u * k]; let u = S.maps[4u * k + 1u]; let v = S.maps[4u * k + 2u]; let l = S.maps[4u * k + 3u];
   let px = vec2i(i32((tile & 1023u) * 8u + li.x), i32(((tile >> 10u) & 1023u) * 8u + li.y));
   let uv = (vec2f(px) + 0.5 - u.w * 0.5) * o.w;
-  treeAsks = false; treeDither = 0.5; rayDetail = 0.0; rayGrow = 1.0; rayBias = 0.0; objT0 = 0.0;
+  treeAsks = false; treeDither = 0.5; rayDetail = 0.0; rayGrow = 1.0; rayBias = 0.0; objT0 = 0.0; bodyRays = -1;
   let h = trace(o.xyz + u.xyz * uv.x + v.xyz * uv.y, -l.xyz, -1, select(-1, -2, P.looksOn.w > 0.0), l.w, 0.0);
   let t = select(l.w, h.t, h.id >= 0);
   let out = vec4f(t, 0.0, 0.0, 1.0);

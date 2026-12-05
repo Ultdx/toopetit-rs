@@ -1453,6 +1453,8 @@ pub struct SceneObjectsGpu {
     /// World boxes (m) of the regional objects whose trees grew since they were taken: their sun shadows made again there
     /// (`TreeLod::sun_dirty_boxes`, as the terrain's nodes arriving).
     pub sun_boxes: Vec<[f32; 6]>,
+    /// The bodies out of the sun's maps (`shadow_boxes.rs`): a fraction in their texel 9.w, the maps' pass leaves them out.
+    pub unmapped: FxHashSet<String>,
 }
 
 impl SceneObjectsGpu {
@@ -1509,6 +1511,7 @@ impl SceneObjectsGpu {
             pool: None,
             serial: 1,
             sun_boxes: Vec::new(),
+            unmapped: FxHashSet::default(),
             leaving: FxHashMap::default(),
             crowns: Vec::new(),
             left: Vec::new(),
@@ -2024,6 +2027,9 @@ impl SceneObjectsGpu {
             // Texels 8..9: motion delta (static = 0)
             for k in 32..40 {
                 self.meta[b + k] = 0.0;
+            }
+            if self.unmapped.contains(&e.id) {
+                self.meta[b + 39] = 0.25;
             }
         }
 
