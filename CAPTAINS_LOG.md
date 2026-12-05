@@ -3711,3 +3711,16 @@ the renderer's defaults, every option above off), `main` `56d1e7b` (`play`) then
 
 **Left:** the canopy a little paler than the stamped band; the far sun map for scenes that set none; the regions' waits in a turn (the
 generator stays busy every frame); the tree's step while bricks stream (perf's item 1: the harvest copies about 7.5 KB a node).
+
+### Session 39, Suite (branch `trees-c`) — 05/12/2026 : The Canopy's Seam, the Next Level's Regions
+
+**The canopy's tone at its seam, measured:** from Yohan's eye at 14 km, the image's rows compared with `main`'s, where the ground past the
+wall is bare: the canopy darkened the far grass by 4 to 8 %, yet the image still brightened 4 % across the seam (8 % on `main`), the canopy
+about 2.5 % lighter than the stamped band would be there; the GPU test gave level 8 21.1 % of its columns crowned against level 7's 22.8 %.
+The canopy's border factor 0.75 → 0.9: level 8 now 22.8 %, level 7 22.8 %.
+
+**The next level's regions asked ahead** (`RenderTreeLod::prefetch_regions`, on in `tp-app`; `tp-bench gpu --prefetch`): as the children
+of a node arrive, those still too coarse where they stand have the regions their own children will read asked of their thread at once.
+The turn of `mountains` at 14 km, the app's settings, A-B-A-B (the children left for their regions in the 1st, 2nd and 3rd seconds):
+without 3 967 / 7 984 / 11 920 (twice the same), with 3 781 / 6 967 / 10 794 and 3 332 / 7 114 / 10 779; the nodes made by 3 s, 135 434
+against 137 986 and 137 874. A small gain, kept; the generator stays busy every frame.
