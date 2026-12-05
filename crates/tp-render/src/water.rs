@@ -19,8 +19,8 @@ pub const TILE_FLOATS: usize = 256 * WATER_FLOATS;
 /// `sea.wgsl:seaFar` (the port's), when the fog ends further.
 const SEA_RINGS: u32 = 8;
 const SEA_FAR_M: f32 = 800.0;
-/// `struct View` of the water shaders: a matrix, `now`, `mask`, `shore`, 3 + 6 `vec4f`.
-const VIEW_FLOATS: usize = 64;
+/// `struct View` of the water shaders: a matrix, `now`, `mask`, `shore`, 3 + 6 `vec4f`; the sea's: `farSea`.
+const VIEW_FLOATS: usize = 68;
 /// `struct Wakes`: count, 64 rings, 24 hull rows, 3 600 foot words (`renderer.ts:4806`).
 const WAKES_BYTES: u64 = 16 + 16 * 64 + 16 * 24 + 16 * 3600;
 /// The rings drawn at once (`WAKES`), the hulls cut out of the water (`HULLS`), a hull's footprint's cells a side (`HULL_SIDE`).
@@ -147,6 +147,9 @@ pub struct WaterPassGpu {
     sea: Option<[f64; 4]>,
     /// The sea's mask on the CPU (`nx`, `nz`, cells): whether the eye may be over the sea.
     sea_cpu: (u32, u32, Vec<u8>),
+    /// The sea past its map (`set_far_sea`): its corner x, z and cell (m), its cells a side, its mask.
+    far_cpu: Option<([f64; 3], u32, Vec<u8>)>,
+    far_mask: Option<wgpu::Texture>,
     water: InstanceLayer,
     lava: InstanceLayer,
     /// The eye's depth under the water (m), 0 over it (`renderer.ts:underwater`).
@@ -199,6 +202,7 @@ impl WaterPassGpu {
         let mut sea_entries = head.to_vec();
         sea_entries.push(texture(3, true, wgpu::ShaderStages::FRAGMENT));
         sea_entries.push(texture(4, false, vf));
+        sea_entries.push(texture(5, true, wgpu::ShaderStages::FRAGMENT));
         let sea_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("tp-sea-layout"), entries: &sea_entries });
         // (the basins: their columns' bits and grounds read by the fragment, their levels by the vertex)
         let storage = |binding: u32, visibility: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
@@ -291,6 +295,8 @@ impl WaterPassGpu {
             sea_shore: None,
             sea: None,
             sea_cpu: (0, 0, Vec::new()),
+            far_cpu: None,
+            far_mask: None,
             water: InstanceLayer::new("tp-water-instances"),
             lava: InstanceLayer::new("tp-lava-instances"),
             under: 0.0,
@@ -311,6 +317,8 @@ impl WaterPassGpu {
         self.sea = None;
         self.sea_mask = None;
         self.sea_shore = None;
+        self.far_cpu = None;
+        self.far_mask = None;
         self.under = 0.0;
         self.eye_surface = None;
         self.wakes = WakeState { bytes: vec![0; 2 * HULL_SIDE * HULL_SIDE * HULLS], dirty: true, ..Default::default() };
@@ -451,6 +459,26 @@ impl WaterPassGpu {
         self.sea_cpu = (m.nx, m.nz, m.mask.to_vec());
     }
 
+    /// Where the sea is past its map (`tp_physics::SeaMap::far`: its corner x, z and cell, m; its cells a side; 255 where it is).
+    pub fn set_far_sea(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, far: Option<([f64; 3], u32, &[u8])>) {
+        self.far_cpu = far.map(|(at, n, mask)| (at, n, mask.to_vec()));
+        self.far_mask = far.map(|(_, n, mask)| {
+            let size = wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 };
+            let t = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("tp-sea-far"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(t.as_image_copy(), mask, wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n), rows_per_image: Some(n) }, size);
+            t
+        });
+    }
+
     /// Whether world point `(x, z)` may be the sea's (`sea.ts:near`: its cell or one beside it reached; beyond the map, its nearest
     /// edge cell's, as the sea is drawn).
     pub fn eye_over_sea(&self, x: f64, z: f64) -> bool {
@@ -461,7 +489,11 @@ impl WaterPassGpu {
         if nx == 0 || nz == 0 {
             return false;
         }
-        // (beyond the map, its nearest edge cell, as the sea is drawn: `seaHere`)
+        // (beyond the map: the far one's, else its nearest edge cell, as the sea is drawn: `seaHere`)
+        if let Some(([fx, fz, c], n, far)) = self.far_cpu.as_ref().filter(|_| x < x0 || z < z0 || x >= x0 + nx as f64 * cell || z >= z0 + nz as f64 * cell) {
+            let at = |v: f64, o: f64| ((v - o) / c).floor().clamp(0.0, (n - 1) as f64) as usize;
+            return far[at(x, *fx) + *n as usize * at(z, *fz)] == 255;
+        }
         let u = ((x - x0) / cell).floor().clamp(0.0, (nx - 1) as f64);
         let w = ((z - z0) / cell).floor().clamp(0.0, (nz - 1) as f64);
         mask[u as usize + nx as usize * w as usize] == 255
@@ -585,6 +617,9 @@ impl WaterPassGpu {
         water_clock(&mut data, time_s);
         // (`V.drift[5].w`: the rivers kept bright far away)
         data[63] = if self.far { 1.0 } else { 0.0 };
+        if let Some(([x, z, c], ..)) = self.far_cpu.as_ref().filter(|_| self.far) {
+            data[64..68].copy_from_slice(&[*x as f32, *z as f32, *c as f32, 1.0]);
+        }
         queue.write_buffer(&self.view_buf, 0, bytemuck::cast_slice(&data));
         // (the basins' tiles written when new or changed, their levels every frame)
         self.basins.upload(device, queue);
@@ -609,13 +644,14 @@ impl WaterPassGpu {
         };
         let group = head(Vec::new(), &self.layout);
         let sea_views = self.sea.and(self.sea_mask.as_ref().zip(self.sea_shore.as_ref())).map(|(m, s)| {
-            (m.create_view(&Default::default()), s.create_view(&Default::default()))
+            (m.create_view(&Default::default()), s.create_view(&Default::default()), self.far_mask.as_ref().unwrap_or(m).create_view(&Default::default()))
         });
-        let sea_group = sea_views.as_ref().map(|(m, s)| {
+        let sea_group = sea_views.as_ref().map(|(m, s, far)| {
             head(
                 vec![
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(m) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(s) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(far) },
                 ],
                 &self.sea_layout,
             )

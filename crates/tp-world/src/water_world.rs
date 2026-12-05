@@ -97,9 +97,9 @@ pub struct WorldGround<'a> {
     soak: Option<&'a SoakRule>,
     cell: f64,
     origin: DVec3,
-    /// The sea map and level (m): `seaAt`; the sea past the map (`ShallowWater::sea_past`).
+    /// The sea map and level (m): `seaAt`; the sea past the map (`ShallowWater::sea_far`).
     sea: Option<(Arc<SeaMap>, f64)>,
-    sea_past: bool,
+    sea_far: Option<Arc<SeaMap>>,
 }
 
 /// The ground of `layer` over `terrain` (its infiltration when `soak` is given: the water's, never the lava's).
@@ -111,7 +111,7 @@ pub fn layer_ground<'a>(terrain: &'a TerrainStream, palette: &'a Palette, soak: 
         cell: layer.config.cell,
         origin: layer.origin,
         sea: layer.sea_map.clone().filter(|_| layer.sea_mapped).zip(layer.sea_level_cells.map(|l| layer.origin.y + l * layer.config.cell)),
-        sea_past: layer.sea_past,
+        sea_far: layer.sea_far.clone(),
     }
 }
 
@@ -231,7 +231,7 @@ impl Ground for WorldGround<'_> {
         let (map, level) = self.sea.as_ref()?;
         let o = self.origin;
         let (wx, wz) = (o.x + (x as f64 + 0.5) * self.cell, o.z + (z as f64 + 0.5) * self.cell);
-        if !map.near(wx, wz) && !(self.sea_past && map.past(wx, wz)) {
+        if !map.near(wx, wz) && (map.holds(wx, wz) || !self.sea_far.as_ref().is_some_and(|f| f.near(wx, wz))) {
             return Some(false);
         }
         let h = self.terrain.job_ro.as_ref().and_then(|j| j.height_at_world(wx, wz));
