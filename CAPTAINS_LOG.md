@@ -4551,3 +4551,35 @@ flown (fails); this branch: 3 % (passes, under 7 %).
 
 **Left:** the face's mid-distance darkening itself (risers seen edge on); a view-dependent prefilter would be needed for a coarse level to show
 what the fine ones would.
+
+---
+
+### Session 38, B3 (branch `b3-stipple`) — 06/12/2026 : The Fortress' Shadows Without the TAA, Not a Stipple
+
+**Reproduced** (`fortress`, `tp-bench gpu --aa=none`, `--style=pixel`, 1280×720, `main`'s play build): without the TAA the walls' shadows on the
+court and their shaded faces are a stipple of lit and dark pixels, a checkerboard in the 16-bit style, and the keep's rooms crawl: 3.6 % of the
+pixels move from one frame to the next over the court, 23 % in the keep, a still view. The task's leads (the sun maps' taps turned per pixel,
+the fine and near maps met by the noise, the maps' fade) were not it: **the fortress has no terrain, so no sun maps nor light grids**
+(`plan_sun_maps` plans none without terrain); its sun and sky are traced per pixel (a probe: the maps cover no pixel, the sun is traced
+everywhere). The sun's ray was turned within the sun's disc by the pixel's noise (soft edges, averaged by the TAA); its sharp ray without the
+TAA waited on `P.grids.y` (the oracle's `sunRays` reach), which nothing sets here. The sky's one ray per pixel in a cone of 60° made the
+shadows' insides a stipple (a shadow's light is all sky). And the noise moved at every frame with or without the TAA (`P.jitter.z`).
+
+**Fix** (`ray_phase42.wgsl`, `ray_phase42_toon.wgsl`, without the TAA only, `P.jitter.w` 2; with it nothing changes):
+- the noise the same at every frame (nothing averages it): a still view holds still;
+- every traced sun ray along the sun's direction: sharp edges, no dots (the oracle's own intent for its near rays);
+- the sky's ray along its cone's axis (the normal bent up): the sky seen or not changes with the surface, not the pixel;
+- the sun maps' taps unturned (rot 0.5) and the maps' fade without its dissolve (the new map at once), for the scenes that have maps.
+
+**After** (the same views, `B`): moving pixels 3.6 % → 0 over the court, 23 % → 0 in the keep, 3.3 % → 0 in the 16-bit style; lone pixels
+(standing out by more than 24 levels from both neighbours along x or y) 3.2 % → 0.2 % over the court, 13 % → 0 in the keep. The shadows are
+whole shapes, the merlons' outlines sharp; the 16-bit style's are flat. Ambient occlusion without the TAA is coarser (one direction per
+surface): the simplest option that has no stipple, tonight's rule.
+
+**Test** (`still_shadows.rs`, `fortress`, 640×360, no TAA, 240 frames then three): pixels moving by more than 12 levels from one frame to the
+next under 0.1 %, lone pixels under 1 %. `main` `20884dd`: 8,344 and 8,391 moving, 7,563 lone of 230,400 (fails); this branch: 0 and 0, 1,083.
+
+**Cost** (`tp-bench gpu --aa=none`, 1920×1080, A-B-A-B, GPU ms): fortress 10.34, 8.38, 10.41, 8.31 (−2.0 ms: the sun's and sky's rays of a
+surface go one way); test-forest 12.66, 12.64, 12.63, 12.64 (none). With the TAA the shaders take the same paths as before.
+
+**Left:** with the TAA, the traced sun's soft edges and the sky's rays are still noise averaged by the history, which shows when the eye moves.
