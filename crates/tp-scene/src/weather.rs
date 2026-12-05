@@ -655,7 +655,28 @@ impl Weather {
         self.fill(t, x, z, true)
     }
 
+    /// Where the weather is going at time t (not the oracle's, session 44: what a panel lights): the state once the fades of the
+    /// events begun by then are over, fronts apart; an event's `until` passed, it is gone, and the events still to come are left out.
+    pub fn heading(&self, t: f64) -> WeatherState {
+        self.fill_by(&self.events, t, 0.0, 0.0, false, |e| {
+            let begun = e.at.unwrap_or(0.0) <= t;
+            let ended = e.until.is_some_and(|u| t > u);
+            if begun && !ended { 1.0 } else { 0.0 }
+        })
+    }
+
+    /// The state the scene's own weather (its doc, without its events) takes under `e` once its fade is over, fronts apart: what a
+    /// preset sent by `weather/v1` (the events before forgotten) leads to (session 44).
+    pub fn settled_under(&self, e: &WeatherEvent) -> WeatherState {
+        self.fill_by(std::slice::from_ref(e), 0.0, 0.0, 0.0, false, |_| 1.0)
+    }
+
     fn fill(&self, t: f64, x: f64, z: f64, local: bool) -> WeatherState {
+        self.fill_by(&self.events, t, x, z, local, |e| share(e, t))
+    }
+
+    /// The state over `events`, each by its `share`.
+    fn fill_by(&self, events: &[WeatherEvent], t: f64, x: f64, z: f64, local: bool, share: impl Fn(&WeatherEvent) -> f64) -> WeatherState {
         let d = &self.base;
         let mut s = WeatherState {
             clouds: d.clouds.unwrap_or(0.0),
@@ -670,11 +691,11 @@ impl Weather {
             sea: d.sea.unwrap_or(-1.0),
         };
         let mut cirrus = d.cirrus.unwrap_or(-1.0);
-        for e in &self.events {
+        for e in events {
             if e.front.is_some() && !local {
                 continue;
             }
-            let mut w = share(e, t);
+            let mut w = share(e);
             if w > 0.0 && e.front.is_some() {
                 w *= front_share(e, x, z, t, s.wind_dir);
             }
