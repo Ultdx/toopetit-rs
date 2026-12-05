@@ -57,7 +57,7 @@ impl VoxelWorld {
     pub fn play_water(&mut self, loaded: &tp_scene::LoadedScene, steps: usize) {
         self.stand_rivers(loaded);
         self.water.least_radius_m = WATER_LEAST;
-        self.water.sea_past = true;
+        self.water.sea_far = self.far_sea(loaded);
         self.water.cascades = true;
         if loaded.description.water.as_ref().is_none_or(|w| w.manning.is_none()) {
             self.water.config.manning = WATER_MANNING;
@@ -67,6 +67,26 @@ impl VoxelWorld {
         if let Some(off) = self.water_input.off.as_mut().filter(|_| filled > 0) {
             off.ahead = RUN_AHEAD;
         }
+    }
+
+    /// Where the scene's sea is as far as it is seen: over its whole terrain and 500 m around it (the sea goes on past a world's end), over
+    /// 5 km at least.
+    fn far_sea(&self, loaded: &tp_scene::LoadedScene) -> Option<std::sync::Arc<tp_physics::SeaMap>> {
+        let map = self.water.sea_map.as_ref().filter(|_| self.water.sea_mapped)?;
+        let job = self.terrain.job_ro.as_ref()?;
+        let seed = loaded.description.water.as_ref()?.sea.as_ref()?.point?;
+        let o = self.terrain.origin;
+        let (mut min, mut side) = ([seed[0] - 2500.0, seed[1] - 2500.0], 5000.0f64);
+        if let Some(e) = loaded.description.terrain.as_ref()?.extent.as_ref() {
+            let wide = (e.max[0] - e.min[0]).max(e.max[1] - e.min[1]) as f64 * COL_SIZE_M + 1000.0;
+            if wide > side {
+                min = [o.x + e.min[0] as f64 * COL_SIZE_M - 500.0, o.z + e.min[1] as f64 * COL_SIZE_M - 500.0];
+                side = wide;
+            }
+        }
+        // (a million cells at most)
+        let cell = (side / 1000.0).max(16.0);
+        Some(std::sync::Arc::new(tp_physics::SeaMap::far(|x, z| job.height_at_world(x, z), map.level, seed, min, side, cell)))
     }
 
     /// Step the water on a thread of its own from now on, `steps` of its steps a world step.
