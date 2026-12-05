@@ -30,8 +30,18 @@ impl VoxelWorld {
         }
         let mut palette: Palette = (*self.palette).clone();
         apply_paints(&m.palette, &mut palette)?;
+        self.take_palette(palette);
+        self.model_actors.model_data.insert(m.id.clone(), Arc::clone(&m.data));
+        if let Some(r) = m.ragdoll.as_ref() {
+            self.model_actors.model_ragdolls.insert(m.id.clone(), r.clone());
+        }
+        Ok(true)
+    }
+
+    /// A palette grown by entries the world takes at run time (a model's, a vehicle's): it and each table that reads it made again, as
+    /// `new_empty` makes them. The renderer then takes [`VoxelWorld::palette`].
+    pub(crate) fn take_palette(&mut self, palette: Palette) {
         self.palette = Arc::new(palette);
-        // (each table made again as `new_empty` makes it)
         for (k, d) in self.density_lut.iter_mut().enumerate().skip(1) {
             if let Some(mat) = u8::try_from(k).ok().and_then(|k| self.palette.material(k)) {
                 *d = mat.density;
@@ -42,10 +52,5 @@ impl VoxelWorld {
         self.imprint_table = ImprintTable::from_palette(&self.palette);
         self.vehicles_state.grips = GripTable::from_palette(&self.palette);
         self.terrain.palette = Arc::clone(&self.palette);
-        self.model_actors.model_data.insert(m.id.clone(), Arc::clone(&m.data));
-        if let Some(r) = m.ragdoll.as_ref() {
-            self.model_actors.model_ragdolls.insert(m.id.clone(), r.clone());
-        }
-        Ok(true)
     }
 }
