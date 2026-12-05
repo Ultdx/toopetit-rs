@@ -3739,13 +3739,14 @@ build at `56d1e7b` against this branch):
   only with the TAA on (the weather session: water pixels keep their history).
 - **Rivers carried by their flow** (flow-mapped ripples, two copies restarting every 1.6 s): a column runs down its normal's slope at Manning's
   speed with the world's `n` (`V.swell.y`), a standing river downstream; rapids foam over 2 m/s.
-- **The crest past 20–60 m is the grid's** (as before): the pixel's kept a wave running toward the eye, its crests' green light against a low sun.
+- **The crest past 20–60 m is the grid's again**, as the port's (the pixel's kept the waves running toward the eye). It did not take away the lines
+  meeting at the sun's point on the horizon: no visible change there.
 
 **`far_sea.rs` made steady:** the terrain settles before the looks (30 frames with nothing generated and the same node count): its 600 m check moved
 with what had loaded. Three runs under the bench lock: settled after 30 frames, 53071 nodes, the same reds each time (600 m: 56 with the far sea, 57 without;
 1500 m: 99 against 214; 3000 m: 129 against 214).
 
-**Timing, the water pass A-B-A-B** (A the play build at `56d1e7b`, B this branch; `tp-bench gpu`, 1600×900, 300 frames, the GPU pass's mean, CPU 9 %,
+**Timing, the water pass A-B-A-B** (A the play build at `56d1e7b`, B this branch's water shaders with its exe at `8c5569b`, before the merges of `main`; `tp-bench gpu`, 1600×900, 300 frames, the GPU pass's mean, CPU 9 %,
 RTX 2070 idle before; the two runs of each side within 0.01 ms):
 
 | View | A: water, frame | B: water, frame |
@@ -3757,13 +3758,19 @@ RTX 2070 idle before; the two runs of each side within 0.01 ms):
 | `test-lakes` | 0.05 ms, 4.50 ms | 0.06 ms, 4.55 ms |
 
 The gradient noise costs more than the value noise (six of them for the ripples, three for the foam, two for the laps); a river's ripples twice
-(the flow's two copies). Not made cheaper in this part.
+(the flow's two copies): +19 % on the open sea, +20 % on the coast, +44 % on the shore, +75 % on the river, 0.05 to 0.2 ms a frame. Not
+made cheaper in this part.
 
-**Left (part 2):** the shorter waves still cross into a fine diamond lattice at mid range, and long crests running toward the sun still meet at its
-point on the horizon (the port's had both, fainter in its moiré); short-crested waves would take them away, the physics with them. The waterfalls'
-streaks (value noise). A low sun's glitter far away not seen: `test-landscape`'s sun is fixed at 60°.
+**Left (part 2):** the repeating patterns are fewer, not gone: the shorter waves still cross into a fine diamond lattice at mid range, and long crests
+running toward the sun still meet at its point on the horizon (the port's had both); short-crested waves would take them away, the physics with them.
+The cost above. The waterfalls' streaks (value noise). Not seen: a low sun's glitter far away (`test-landscape`'s sun is fixed at 60°), and the storm's
+and the clouds' reflections (the storm view's eye was on land).
 
 **Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean; `water_shaders`, `varied_swell`,
 `waves_oracle`, `shallow_dig_oracle`, `water_thread_oracle`, `water_off`, `water_world_oracle`, `water_rest_oracle`, `standing_rivers`, `water_dig`,
-`water_caves` pass. Captures of the views above looked at, A against B: no ring of arcs nor moiré left, the far sea blue to a sharp horizon, the
-sun's glitter in sparkles (1053 pixels over 240 of 255 in the glint's view, the port's blobs 6610), the rivers' ripples running downstream.
+`water_caves` pass. Captures of the views above looked at, A against B: the rings of arcs gone and the moiré much fewer, the far sea blue to a sharp
+horizon (its sheen in patches of a few hundred metres, with the swell's height), the sun's glitter in sparkles (1053 pixels over 240 of 255 in the
+glint's view, the port's blobs 6610); fewer whitecaps where the glint views look (a calm patch of the varied swell, its four tallest waves at 0.55 to
+0.9 of their height); `test-lakes` as before. The rivers' run checked in the code, not in the image: a column's
+flow down its normal's slope, a standing river's toward its lower end, the ripples' copies moved along it (two captures 0.1 s apart: the still bed
+under the water outweighed the ripples' shift). `far_sea` again on the merged tip, twice: the same reds.
