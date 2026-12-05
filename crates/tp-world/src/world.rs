@@ -788,7 +788,7 @@ impl VoxelWorld {
             set.remove(&k);
             if layer.tiles.contains_key(&k) {
                 let mut feet = Vec::new();
-                out.push((k, Box::from(&layer.build_tile_instances_with_feet(k.0, k.1, &mut feet)[..])));
+                out.push((k, layer.build_tile_instances_with_feet(k.0, k.1, &mut feet)));
                 // (the water's waterfalls' feet by tile, as its instances were made: their spray, `WaterSurface.feet`)
                 if !lava {
                     if feet.is_empty() {

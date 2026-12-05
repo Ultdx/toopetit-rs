@@ -11,9 +11,10 @@ use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
 
-/// Floats per water/lava column instance (`shallow.ts:WATER_FLOATS`'s 12, then the water's velocity at the four corners, half floats): the
-/// physics' own.
+/// Floats per water/lava column instance (`shallow.ts:WATER_FLOATS`), the physics' own; with the water's current drawn, `FLOW_FLOATS`: then its
+/// velocity at the four corners, half floats.
 pub const WATER_FLOATS: usize = tp_physics::WATER_FLOATS;
+pub const FLOW_FLOATS: usize = tp_physics::FLOW_FLOATS;
 /// Floats per standing river segment (`tp_world::StandingRivers::segments`).
 pub const RIVER_FLOATS: usize = 12;
 /// Floats of one tile's instances.
@@ -77,17 +78,19 @@ pub struct SeaMapData<'a> {
     pub shore: &'a [f32],
 }
 
-/// The instances of one layer (water or lava): a slot of 256 instances per tile, in one vertex buffer.
+/// The instances of one layer (water or lava): a slot of 256 instances per tile, in one vertex buffer, `floats` each (12, or 16 with the
+/// water's current: as its tiles come).
 struct InstanceLayer {
     label: &'static str,
     buf: Option<wgpu::Buffer>,
     slots: FxHashMap<(i32, i32), u32>,
     count: u32,
+    floats: usize,
 }
 
 impl InstanceLayer {
     fn new(label: &'static str) -> Self {
-        Self { label, buf: None, slots: FxHashMap::default(), count: 0 }
+        Self { label, buf: None, slots: FxHashMap::default(), count: 0, floats: WATER_FLOATS }
     }
 
     fn clear(&mut self) {
@@ -98,13 +101,19 @@ impl InstanceLayer {
 
     /// Write tiles' instances, each into its slot (a new tile: the next slot; the buffer grown: the old contents copied).
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, tiles: &[((i32, i32), Box<[f32]>)]) {
+        // (tiles of another size: the layer begins again with theirs; the water's current turned on once, at `play_water`, which sends them all)
+        if let Some(floats) = tiles.first().map(|(_, d)| d.len() / 256).filter(|&f| f != self.floats && (f == WATER_FLOATS || f == FLOW_FLOATS)) {
+            self.clear();
+            self.floats = floats;
+        }
+        let tile_floats = 256 * self.floats;
         for (key, _) in tiles {
             if !self.slots.contains_key(key) {
                 self.slots.insert(*key, self.count);
                 self.count += 1;
             }
         }
-        let need = self.count as u64 * (TILE_FLOATS * 4) as u64;
+        let need = self.count as u64 * (tile_floats * 4) as u64;
         let have = self.buf.as_ref().map_or(0, |b| b.size());
         if need > have {
             let size = (need * 2).max(1 << 20);
@@ -124,7 +133,9 @@ impl InstanceLayer {
         let buf = self.buf.as_ref().unwrap();
         for (key, data) in tiles {
             let slot = self.slots[key] as u64;
-            queue.write_buffer(buf, slot * (TILE_FLOATS * 4) as u64, bytemuck::cast_slice(&data[..TILE_FLOATS.min(data.len())]));
+            if data.len() == tile_floats {
+                queue.write_buffer(buf, slot * (tile_floats * 4) as u64, bytemuck::cast_slice(&data[..]));
+            }
         }
     }
 }
@@ -237,6 +248,16 @@ impl WaterPassGpu {
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 2 },
+            ],
+        }];
+        // (with the water's current: 16 floats, its corners' velocities after them)
+        let flow_instances = [wgpu::VertexBufferLayout {
+            array_stride: (FLOW_FLOATS * 4) as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &[
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 2 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float16x4, offset: 48, shader_location: 3 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float16x4, offset: 56, shader_location: 4 },
             ],
@@ -262,7 +283,7 @@ impl WaterPassGpu {
         let le = wgpu::CompareFunction::LessEqual;
         let always = wgpu::CompareFunction::Always;
         let water_pipe = build(device, shaders, "water", ["vs", "fs"], &layout, &instances, depth(false, le))?;
-        let flow_pipe = build(device, shaders, "water", ["vs_flow", "fs"], &layout, &instances, depth(false, le))?;
+        let flow_pipe = build(device, shaders, "water", ["vs_flow", "fs"], &layout, &flow_instances, depth(false, le))?;
         let river_pipe = build(device, shaders, "water", ["vs_river", "fs_river"], &layout, &rivers, depth(false, always))?;
         let lava_pipe = build(device, shaders, "lava", ["vs", "fs"], &layout, &instances, depth(true, le))?;
         let sea_pipe = build(device, shaders, "sea", ["vs", "fs"], &sea_layout, &[], depth(false, le))?;
@@ -652,7 +673,8 @@ impl WaterPassGpu {
         }
         data[68] = if self.varied_swell { 1.0 } else { 0.0 };
         data[69] = self.manning.max(0.01);
-        data[72] = if self.flow { 1.0 } else { 0.0 };
+        // (its current drawn as the water's tiles have it: 16 floats a column)
+        data[72] = if self.flow && self.water.floats == FLOW_FLOATS { 1.0 } else { 0.0 };
         queue.write_buffer(&self.view_buf, 0, bytemuck::cast_slice(&data));
         // (the basins' tiles written when new or changed, their levels every frame)
         self.basins.upload(device, queue);
@@ -760,7 +782,7 @@ impl WaterPassGpu {
             wp.draw(0..6, 0..self.basins.slots);
         }
         if let (Some(buf), true) = (self.water.buf.as_ref(), self.water.count > 0) {
-            wp.set_pipeline(if self.flow { &self.flow_pipe } else { &self.water_pipe });
+            wp.set_pipeline(if self.water.floats == FLOW_FLOATS { &self.flow_pipe } else { &self.water_pipe });
             wp.set_bind_group(0, &group, &[]);
             wp.set_vertex_buffer(0, buf.slice(..));
             wp.draw(0..30, 0..self.water.count * 256);

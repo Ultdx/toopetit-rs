@@ -255,7 +255,7 @@ fn seen_changes(sw: &mut ShallowWater, lava: bool, sent: &mut FxHashMap<(i32, i3
     for &k in drawn.iter() {
         if sw.tiles.get(&k).is_some_and(|t| !t.waiting) {
             let mut feet = Vec::new();
-            let instances = Box::from(&sw.build_tile_instances_with_feet(k.0, k.1, &mut feet)[..]);
+            let instances = sw.build_tile_instances_with_feet(k.0, k.1, &mut feet);
             draws.push(WaterTileDraw { key: k, lava, instances, feet });
         }
     }
