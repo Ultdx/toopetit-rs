@@ -348,14 +348,15 @@ fn skyInImage(rv: vec3f, sky: vec3f) -> vec3f {
 fn waterFoot(d: f32, view: vec3f) -> f32 {
   return d * 2.0 * P.fov / P.resolution.y / sqrt(max(abs(view.y), 0.1));
 }
-// The sun mirrored by the water (the port's): GGX's microfacets, their roughness α² the calm water's (0.025²) plus what the pixel's ripples
-// and waves too fine for it make (rough), plus the sun's own disc (0.03 rad), Smith's shadowing, Schlick's Fresnel. pow(n·h, 300) was one width
+// The sun mirrored by the water (the port's): GGX's microfacets, their roughness α² the calm water's (0.01²) plus what the pixel's ripples
+// and waves too fine for it make (rough), plus the sun's own disc (0.03 rad: its half vector 0.015), Smith's shadowing, Schlick's Fresnel.
+// (0.025² and the whole disc's 0.03² spread it over 4 times the angle it covers: a dull grey where the sun's path glitters) pow(n·h, 300) was one width
 // near and far: a hard dot shimmering pixel to pixel far away, where the sea's waves are gone to a flat mirror.
 fn sunGlint(n: vec3f, view: vec3f, rough: f32) -> f32 {
   let l = P.sunDir.xyz;
   let nl = dot(n, l); let nv = max(dot(n, view), 1e-3);
   if (nl <= 0.0) { return 0.0; }
-  let a2 = clamp(0.000625 + 0.0009 + rough, 0.0, 0.6);
+  let a2 = clamp(0.0001 + 0.000225 + rough, 0.0, 0.6);
   let h = normalize(view + l); let nh = max(dot(n, h), 0.0);
   let dd = nh * nh * (a2 - 1.0) + 1.0;
   let D = a2 / (3.14159265 * dd * dd);
@@ -383,7 +384,14 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   let nv = dot(view, surface);
   let n0 = select(surface, normalize(surface + view * (0.05 - nv)), V.now.w <= 0.0 && nv < 0.05);
   let n = normalize(n0 + vec3f(-r.x, 0.0, -r.y));
-  let f = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, view), 0.0, 1.0), 5.0);
+  // (the waves too fine for the pixel, their slopes' variance `lost`: of their facets, those turned toward the eye are seen more than those
+  // turned away, so the mirror's Fresnel is theirs, at a steeper angle than the flat mean's (1.25 σ of the slope along the view), and the sky
+  // they mirror is higher up (twice that). The port's: a grazing sea far away mirrored the horizon's haze at almost 1, as pale as the sky
+  // over it, and its horizon was gone)
+  let lost = rough + rp.z * lively * lively;
+  let tilt = 1.25 * sqrt(lost * 0.5);
+  let nvF = clamp(dot(n, view), 0.0, 1.0);
+  let f = 0.02 + 0.98 * pow(1.0 - min(sqrt(nvF * nvF + tilt * tilt), 1.0), 5.0);
   let size = vec2i(textureDimensions(sceneCopy));
   let here = textureLoad(sceneCopy, clamp(vec2i(pix), vec2i(0), size - 1), 0);
   // Seen from under the water: what is over the surface through its window (refracted; beyond 48.6° the surface is a mirror of the
@@ -427,15 +435,18 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   // (the sun through a thin crest seen against it: green light)
   under += vec3f(0.02, 0.12, 0.1) * P.sunColor.xyz * sun * pow(max(0.0, dot(-view, P.sunDir.xyz) * 0.5 + 0.5), 4.0) * clamp(crest, 0.0, 1.0);
   let rv = reflect(-view, n);
-  let sky = mirrorSky(rv);
+  let rs = normalize(vec3f(rv.x, select(rv.y, sqrt(rv.y * rv.y + 4.0 * tilt * tilt), rv.y > 0.0), rv.z));
+  let sky = mirrorSky(rs);
   // (the scene reflected where the walk in the image met it, the sky elsewhere)
   let seen = waterReflection(world, rv, d, pixelNoise(pix));
-  let mirrored = mix(skyInImage(rv, sky), seen.xyz, seen.w) + flashMirror(world, rv);
+  let mirrored = mix(skyInImage(rs, sky), seen.xyz, seen.w) + flashMirror(world, rv);
   // (a shore: the reflection and the glint fade where the water is thin, over a band widening with the distance; at a grazing
   // angle far away, the coarse terrain's steps through the surface made a checkerboard of sky and sand)
   let thick = max(0.0, abs(here.w) - d);
   let shore = max(smoothstep(0.0, 0.02 + d * 0.003, thick * max(abs(view.y), 0.02)), far);
-  let glint = P.sunColor.xyz * sunGlint(n, view, rough + rp.z * lively * lively) * sunNow.y * shore;
+  // (4 times GGX's: the sun's colour is the light the ground takes from it, about a quarter of its real share against the sky's; the port's
+  // pow(·, 300) × 4 had 4 times GGX's energy over its lobe too. Without it, the glitter of the ripples was a dull grey)
+  let glint = P.sunColor.xyz * 4.0 * sunGlint(n, view, lost) * sunNow.y * shore;
   // Foam: lapping on the shore (where the water is under ~30 cm, in bands coming in with the waves), whitecaps on the highest
   // crests, the wakes', a river's where it runs fast down a slope; broken by noise, gone far away (it would shimmer).
   let foamN = foamNoise(world.xz);
@@ -732,8 +743,10 @@ fn seaFar(v: u32, side: u32) -> Sea {
   var crest = i.crest;
   if (across < 3.5) {
     w = seaWave(i.world.xz, vec4f(across, across / max(abs(view.y), 0.025), toward), shoreAt(i.world.xz));
-    // (the crest's height from the pixel's waves, the port's: the grid's were fewer than the image's, and its whitecaps came and went with them)
-    crest = w.x / 0.2466;
+    // (the crest's height from the pixel's waves near by, the port's: the grid's were fewer than the image's, and its whitecaps came and went
+    // with them. The grid's farther: a wave running toward the eye is kept by the pixel's narrow footprint across it, and its crests' green
+    // light against a low sun drew lines meeting at the sun's point on the horizon)
+    crest = mix(w.x / 0.2466, i.crest, smoothstep(20.0, 60.0, d));
   }
   // (never under 0: waterColor takes a negative crest for a river's turbid water, and every trough of the swell was drawn as one,
   // dark bands moving with the waves)
