@@ -1131,6 +1131,8 @@ pub struct StepParts {
     /// The walk's end (its wants sorted) and what comes before the batch's instances (the regions arrived, the queues read).
     pub sort: f64,
     pub prelude: f64,
+    /// Of the prelude, the regions taken from their thread.
+    pub prelude_regions: f64,
     /// The frame's uploads by part (ms, set by the renderer): the objects' trees, the nodes' rows, the atlas's flush, the splat.
     pub objects: f64,
     pub nodes: f64,
@@ -2302,9 +2304,11 @@ impl RenderTreeLod {
             // (what the rays of the last readback want finer first, the best first; then the walk's, seen or not)
             // (Session 39: a parent left for its regions asked again as soon as some come back, not 100 ms later: nearly every new parent of
             // a turn waited once for its regions, 3 000 to 13 000 children a second)
+            let t_regions = Instant::now();
             if rt.regions_arrived() {
                 self.deferred.clear();
             }
+            self.step_parts.prelude_regions = t_regions.elapsed().as_secs_f64() * 1000.0;
             self.deferred.retain(|_, t| now.duration_since(*t).as_millis() < DEFER_MS);
             let deferred = &self.deferred;
             let wanted = |store: &BrickTree, in_flight: &FxHashSet<usize>, id: usize, stamp: u32| {
