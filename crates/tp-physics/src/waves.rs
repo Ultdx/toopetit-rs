@@ -65,6 +65,38 @@ pub fn swell_fields(x: f64, z: f64) -> [f64; 3] {
     ]
 }
 
+/// Each wave's own mix of the fine fields for its phase (`sea.wgsl:seaWave`'s, to 4 decimals: the golden angle apart), so no two waves
+/// wander together: the swell's beats were lines meeting at one point on the horizon, the shorter waves' crossings a lattice.
+const WANDER: [[f64; 3]; 12] = [
+    [0.8798, 0.0000, 0.4754],
+    [-0.5520, 0.5057, 0.6629],
+    [0.0816, -0.9295, -0.3597],
+    [0.4405, 0.5745, -0.6898],
+    [-0.9619, -0.1702, 0.2138],
+    [0.5993, -0.3812, 0.7040],
+    [-0.2593, 0.9647, -0.0455],
+    [-0.3261, -0.6278, -0.7068],
+    [0.9316, 0.3402, -0.1281],
+    [-0.6613, 0.2730, 0.6987],
+    [0.4060, -0.8676, 0.2872],
+    [0.2198, 0.7008, -0.6787],
+];
+/// And for its height.
+const ENVELOPE: [[f64; 3]; 12] = [
+    [0.3840, 0.5980, -0.7035],
+    [-0.9654, -0.2551, 0.0540],
+    [0.6263, -0.3287, 0.7069],
+    [-0.3366, 0.9340, 0.1199],
+    [-0.2755, -0.6596, -0.6993],
+    [0.8712, 0.4032, -0.2801],
+    [-0.6987, 0.2224, 0.6800],
+    [0.4532, -0.7898, 0.4133],
+    [0.1669, 0.7442, -0.6467],
+    [-0.7029, -0.4897, -0.5159],
+    [0.7957, -0.1065, 0.5962],
+    [-0.5174, 0.6192, 0.5907],
+];
+
 /// Height of the sea's surface over its level at (x, z) at time `t` (s) (`waves.ts:seaWave`); `shore`: the distance to the shore
 /// there (m, infinity: far or unknown); `wind`: the weather's (`Weather::sea_at_point`: the open sea's waves turned from
 /// `SEA_WIND` by (c, s), their height times gain).
@@ -82,10 +114,18 @@ pub fn sea_wave_varied(x0: f64, z0: f64, t: f64, shore: f64, wind: Option<[f64; 
     let near = 1.0 - smooth(SHORE_NEAR, SHORE_FAR, shore);
     let calm = smooth(0.0, SHORE_CALM, shore);
     let mut h = 0.0;
-    let (long, short) = if varied { (swell_fields(x0, z0), swell_fields(x0 * 2.7, z0 * 2.7)) } else { ([0.0; 3], [0.0; 3]) };
+    // (the same fields finer, about 70 m for the swell's four and 20 m for the others: each wave's phase wanders by its own mix of them and
+    // its height by another)
+    let (long, short, mid, fine) = if varied {
+        let f = swell_fields;
+        (f(x0, z0), f(x0 * 2.7, z0 * 2.7), f(x0 * 6.0 + 137.0, z0 * 6.0 + 59.0), f(x0 * 19.0 - 311.0, z0 * 19.0 + 173.0))
+    } else {
+        ([0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3])
+    };
     for (i, q) in terms().iter().enumerate() {
-        let g = if i < SHORE_WAVES { long } else { short };
-        let (gain, shift) = (1.0 + 0.45 * g[i % 3], 1.6 * g[(i + 1) % 3]);
+        let (g, m, a, b) = if i < SHORE_WAVES { (long, mid, 1.3, 0.3) } else { (short, fine, 1.5, 0.6) };
+        let dot = |v: [f64; 3]| m[0] * v[0] + m[1] * v[1] + m[2] * v[2];
+        let (gain, shift) = ((1.0 + 0.45 * g[i % 3]) * (1.0 + b * dot(ENVELOPE[i])).max(0.0), 1.6 * g[(i + 1) % 3] + a * dot(WANDER[i]));
         let mut e = (tp_math::js_sin(q.dx * x + q.dz * z - q.w * t + q.phase + shift) - 1.0).exp() - MEAN;
         if i < SHORE_WAVES && near > 0.0 {
             e = e * (1.0 - near) + ((tp_math::js_sin(q.k * shore + q.w * t + q.phase + shift) - 1.0).exp() - MEAN) * near;
