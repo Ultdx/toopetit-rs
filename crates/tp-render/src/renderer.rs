@@ -229,6 +229,9 @@ pub struct RenderOptions {
     /// first, whole from the second; none: from where the fronds shrink to halfway to their end). Read when a scene is loaded.
     pub frond_range: Option<[f64; 2]>,
     pub frond_thin: Option<[f64; 2]>,
+    /// How wide an anchor's fronds spread (of its sphere's radius) and how many more there are (none: the oracle's 1.1 and the shape's
+    /// count): fronds that fill the crown the voxels draw.
+    pub frond_fill: Option<[f64; 2]>,
     pub crown_air: Option<[f64; 2]>,
     /// The water passes (phase 18: sea, shallow water, lava, under the water).
     pub water: bool,
@@ -299,6 +302,7 @@ impl Default for RenderOptions {
             default_fronds: false,
             frond_range: None,
             frond_thin: None,
+            frond_fill: None,
             crown_air: None,
             water: true,
             clouds: true,
@@ -861,8 +865,8 @@ impl VoxelRenderer {
                     .collect()
             })
             .unwrap_or_default();
-        (self.foliage.range_default, self.foliage.thin, self.foliage.crown_air) =
-            (self.options.frond_range, self.options.frond_thin, self.options.crown_air);
+        (self.foliage.range_default, self.foliage.thin, self.foliage.fill, self.foliage.crown_air) =
+            (self.options.frond_range, self.options.frond_thin, self.options.frond_fill, self.options.crown_air);
         self.foliage
             .configure(device, queue, foliage_look.as_ref(), &scatter_ids);
 

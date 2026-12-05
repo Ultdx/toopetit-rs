@@ -3,6 +3,9 @@
 //!
 //! The thread keeps its own job of the same terrain, as the column threads do (the same draws place the same objects); what it placed is
 //! handed to the renderer's job, where the batches and the fronds read it.
+//!
+//! (Session 39) Its regions are placed on threads of their own, not the background pool, where a turn's batches of regions waited behind
+//! the trees' variants (100 to 400 ms each); the asks that came while it placed are placed together.
 
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
@@ -27,14 +30,25 @@ impl RegionThread {
         let (reply, from) = channel::<PlacedRegions>();
         let (spec, seed, prefabs, palette) = (job.spec.clone(), job.seed, job.prefabs.clone(), job.palette.clone());
         let (exclusions, parts) = (job.exclusions.clone(), job.relief_parts());
+        // (a quarter of the machine's threads, two to four)
+        let n = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads((n / 4).clamp(2, 4))
+            .thread_name(|i| format!("tp-regions-{i}"))
+            .build()
+            .ok()?;
         std::thread::Builder::new()
             .name("tp-regions".into())
             .spawn(move || {
                 let mut job = TerrainChunkJob::new(spec, seed, prefabs, palette);
                 job.set_relief_parts(parts);
                 job.exclusions = exclusions;
-                while let Ok(asks) = asks.recv() {
-                    let placed = tp_scene::background::background().install(|| job.place_regions(&asks));
+                while let Ok(mut all) = asks.recv() {
+                    while let Ok(more) = asks.try_recv() {
+                        all.full.extend(more.full);
+                        all.lod.extend(more.lod);
+                    }
+                    let placed = pool.install(|| job.place_regions(&all));
                     if reply.send(placed).is_err() {
                         break;
                     }

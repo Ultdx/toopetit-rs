@@ -121,13 +121,14 @@ fn volGrid(t: texture_3d<f32>, p: vec3f, lo: vec4f, info: vec4f, wrap: vec4f) ->
 // (a vector of the variant turned by its instance's rotation: a scattered tree's yaw, an object's pose)
 fn turn(v: vec3f, q: vec4f) -> vec3f { let t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
 @compute @workgroup_size(64) fn cull(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
-  let H0 = F.head[0]; let H1 = F.head[1]; let H2 = F.head[2];
+  let H0 = F.head[0]; let H1 = F.head[1]; let H2 = F.head[2]; let H3 = F.head[3];
   let k = wg.x + wg.y * 65535u;
   if (k >= u32(H1.w)) { return; }
   let I0 = insts[3u * k]; let rot = insts[3u * k + 1u]; let I2 = insts[3u * k + 2u];
   let shape = i32(I2.y);
   let S0 = F.shapes[shape * 2]; let S1 = F.shapes[shape * 2 + 1];
-  let base = u32(I0.w); let count = u32(I2.x); let per = u32(S0.z); let maskAt = i32(I2.z);
+  // (an anchor's fronds: its shape's count, H3.x times more where a crown's volume is matched (Session 39))
+  let base = u32(I0.w); let count = u32(I2.x); let per = u32(round(S0.z * max(H3.x, 1.0))); let maskAt = i32(I2.z);
   let R = H0.z; let fadeAt = H0.w;
   let aspect = P.resolution.x / P.resolution.y;
   // (its seed: of its column and index, the same once it is an object that moves; whether it moves, its lowest bit)
@@ -142,7 +143,8 @@ fn turn(v: vec3f, q: vec4f) -> vec3f { let t = 2.0 * cross(q.xyz, v); return v +
       let r = hash4(key, i32(a) * 131 + i32(f) * 977, 11u);
       let r2 = hash4(key, i32(a) * 71 + i32(f) * 311, 23u);
       // (its spot: the first frond at the anchor, the others in its sphere)
-      let lc = A0.xyz + (r.xyz - 0.5) * A0.w * select(1.1, 0.3, f == 0u);
+      // (H2.w: how wide the others spread, the oracle's 1.1 of its sphere's radius; wider, they fill its satellite clusters as the voxels do)
+      let lc = A0.xyz + (r.xyz - 0.5) * A0.w * select(select(1.1, H2.w, H2.w > 0.0), 0.3, f == 0u);
       let p = I0.xyz + turn(lc, rot) * 0.01;
       let m0 = p - P.eye.xyz; let d = length(m0);
       var size = A0.w * 0.01 * S0.x * (0.8 + 0.4 * r.w) * (1.0 - smoothstep(fadeAt, R, d));

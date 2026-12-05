@@ -957,6 +957,9 @@ pub struct RenderTreeLod {
     /// the eye looks: a turn then shows them, and their forests, at once, the rays asking for the last levels (the port's own, Session 39;
     /// 0: the oracle's, only what the rays ask).
     pub coarse_ahead: f64,
+    /// The children of a node the rays asked for, still too coarse where they stand, asked for in their turn as they arrive, as the rays
+    /// would a readback later (the port's own, Session 39): a turn refines a level every batch, not every readback.
+    pub follow_asks: bool,
     /// The last frame's step by part (`StepParts`).
     pub step_parts: StepParts,
     /// The scatter's variants and normals built on threads of their own (false: in the frame that needs them, as before; a bench's
@@ -1024,6 +1027,10 @@ pub struct LodTrace {
     /// The parents asked again later, their children's objects not ready; those children by cause: regions, variants, near parts.
     pub deferred: u64,
     pub waits: [u64; 3],
+    /// The children asked for as they arrived (`follow_asks`).
+    pub followed: u64,
+    /// The scatter's regions held (whole, of the coarse levels) and the times their caches were cleared, in all.
+    pub regions: (usize, usize, u64),
 }
 
 /// The last frame's step of the terrain's tree, by part (ms): the batch harvested, the roots, the walk, the next batch's instances
@@ -1099,6 +1106,7 @@ impl RenderTreeLod {
             want_next: 0,
             walk_ms: 3.0,
             coarse_ahead: 0.0,
+            follow_asks: false,
             step_parts: StepParts::default(),
             detach_scatter: true,
             rows_room: usize::MAX,
@@ -1133,6 +1141,8 @@ impl RenderTreeLod {
     pub fn take_trace(&mut self) -> LodTrace {
         if let Some(rt) = self.terrain.as_mut() {
             self.trace.waits = std::mem::take(&mut rt.waits);
+            let (whole, coarse) = rt.job.regions_held();
+            self.trace.regions = (whole, coarse, rt.job.region_clears);
         }
         std::mem::take(&mut self.trace)
     }
@@ -1698,6 +1708,37 @@ impl RenderTreeLod {
                         arrivals.push((cid, ck, [cbx, cby, cbz]));
                     }
                     integrated += 8;
+                    // (asked by the rays: its children still too coarse asked for as well, at its own asking's time)
+                    if self.follow_asks && ck > 0 {
+                        if let Some(&t_ask) = rt.ray_asked.get(&pid) {
+                            let (eye, detail, reach) = self.sight;
+                            let cell = (1u64 << ck) as f64;
+                            let size = 16.0 * cell;
+                            for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                                let cid = first + o;
+                                // (a uniform, sure or buried one never: what the rays see of it asks)
+                                if self.store.open[cid] != 1 || self.store.kind[cid] != 0 {
+                                    continue;
+                                }
+                                let b = [2 * bx + ox, 2 * by + oy, 2 * bz + oz];
+                                let d = (0..3)
+                                    .map(|a| (b[a] as f64 * size - eye[a]).max(eye[a] - (b[a] + 1) as f64 * size).max(0.0).powi(2))
+                                    .sum::<f64>()
+                                    .sqrt()
+                                    .max(1e-3);
+                                if cell / (d - reach).max(1e-3) > detail {
+                                    rt.ray_asked.insert(cid, t_ask);
+                                    let key = want_key(cell / d, d, detail, false, false);
+                                    self.asked_queue.push((key, cid, self.store.stamp[cid], ck, b[0], b[1], b[2]));
+                                    self.trace.followed += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                // (the queue the best last, as `record_asked` leaves it)
+                if self.follow_asks {
+                    self.asked_queue.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
                 }
             }
             PendingTerrainGen::SnowRefresh { parents, inst_empty } => {

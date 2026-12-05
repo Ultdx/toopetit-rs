@@ -34,6 +34,37 @@ pub const CHUNK_SIZE: i32 = 64;
 pub const CHUNK_METRES: f64 = CHUNK_SIZE as f64 * VOXEL;
 pub const STAMP_MOST: u32 = 10;
 
+/// The most regions a cache holds (whole, or of the coarse levels' rules).
+const REGIONS_MOST: usize = 32_768;
+
+/// A cache of regions over its size kept to half of it, the nearest to region (cx, cz): before (Session 39), cleared whole, every region
+/// the batches still read was placed again.
+fn trim_regions<K: Copy + Eq + std::hash::Hash>(map: &mut FxHashMap<K, CachedRegion>, at: impl Fn(&K) -> (i32, i32), cx: i32, cz: i32) {
+    let mut far: Vec<(i64, K)> = map
+        .keys()
+        .map(|k| {
+            let (x, z) = at(k);
+            let (dx, dz) = ((x - cx) as i64, (z - cz) as i64);
+            (dx * dx + dz * dz, *k)
+        })
+        .collect();
+    let keep = REGIONS_MOST / 2;
+    if far.len() <= keep {
+        return;
+    }
+    far.select_nth_unstable_by_key(keep, |e| e.0);
+    for (_, k) in &far[keep..] {
+        map.remove(k);
+    }
+}
+
+/// The key of the coarse regions that a level of least dimension `min_dim` reads: the least dimension of the rules it reads (those whose
+/// largest reaches it), the same for every level that reads the same rules (Session 39: levels 4 to 7 kept a copy each of the same
+/// trees' regions, and the cache of 32 768 was cleared every few batches in a wide view).
+fn lod_key(max_dims: &[i32], min_dim: i32) -> i32 {
+    max_dims.iter().copied().filter(|&d| d >= min_dim).min().unwrap_or(min_dim)
+}
+
 /// What one design of a rule of trees shows ([`TerrainChunkJob::tree_traits`]).
 #[derive(Clone, Debug)]
 pub struct TreeTraits {
@@ -812,6 +843,8 @@ pub struct TerrainChunkJob {
     variant_inputs: Option<Arc<VariantInputs>>,
     /// Each rule's trees as the far canopy and the default fronds read them (`tree_traits`), made once.
     tree_traits: Option<Arc<Vec<Option<TreeTraits>>>>,
+    /// The times the regions' caches were cleared for holding too many (a bench's trace).
+    pub region_clears: u64,
     /// The variants being built on a thread of their own (`warm_variants_detached`): their keys, and the reply.
     #[cfg(not(target_arch = "wasm32"))]
     variant_job: Option<Arc<std::sync::Mutex<Option<Vec<((usize, i32), VariantCacheEntry)>>>>>,
@@ -875,6 +908,7 @@ impl TerrainChunkJob {
             scatter_reach: None,
             variant_inputs: None,
             tree_traits: None,
+            region_clears: 0,
             #[cfg(not(target_arch = "wasm32"))]
             variant_job: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1833,8 +1867,9 @@ impl TerrainChunkJob {
             return entry.items.clone();
         }
         let list = self.place_region(rx, rz, None);
-        if self.regions.len() > 32_768 {
-            self.regions.clear();
+        if self.regions.len() > REGIONS_MOST {
+            trim_regions(&mut self.regions, |k| *k, rx, rz);
+            self.region_clears += 1;
         }
         self.regions.insert((rx, rz), CachedRegion::from_items(list.clone()));
         list
@@ -2327,7 +2362,8 @@ impl TerrainChunkJob {
             return 0;
         };
         // (the regions held for the coarse levels leave out the rules under half a cell: `instances_for_batch`)
-        let coarse: Vec<i32> = (4..=STAMP_MOST).map(|k| (1i32 << k) / 2).filter(|&d| d <= least).collect();
+        let mut coarse: Vec<i32> = (4..=STAMP_MOST).map(|k| (1i32 << k) / 2).filter(|&d| d <= least).map(|d| lod_key(&dims, d)).collect();
+        coarse.dedup();
         let span = (CHUNK_SIZE * 16) as f64;
         let at = |v: f64| (v / span).floor() as i32;
         let (mut placed, mut missing) = (0, 0);
@@ -3602,7 +3638,9 @@ impl TerrainChunkJob {
         let mut missing_lod: Vec<(i32, i32, i32, Vec<bool>)> = Vec::new();
         let mut seen_lod = FxHashSet::default();
 
-        for &(lo, hi, min_dim) in queries {
+        for &(lo, hi, asked_dim) in queries {
+            // (the levels that read the same rules share their regions: keyed by the least of those rules' dimensions)
+            let min_dim = lod_key(&max_dims, asked_dim);
             let mut mask = vec![false; n_rules];
             let mut reach = 0.0f64;
             let mut any = false;
@@ -3685,18 +3723,37 @@ impl TerrainChunkJob {
     /// The regions placed kept where the queries read them.
     pub fn take_regions(&mut self, placed: PlacedRegions) {
         let PlacedRegions { full: built_full, lod: built_lod } = placed;
-        if self.regions.len() + built_full.len() > 32_768 {
-            self.regions.clear();
+        // (trimmed around the regions arriving, which the batches asking for them read)
+        let centre = |keys: &mut dyn Iterator<Item = (i32, i32)>| {
+            let (mut n, mut x, mut z) = (0i64, 0i64, 0i64);
+            for (a, b) in keys {
+                n += 1;
+                x += a as i64;
+                z += b as i64;
+            }
+            ((x / n.max(1)) as i32, (z / n.max(1)) as i32)
+        };
+        if self.regions.len() + built_full.len() > REGIONS_MOST {
+            let (cx, cz) = centre(&mut built_full.iter().map(|(k, _)| *k));
+            trim_regions(&mut self.regions, |k| *k, cx, cz);
+            self.region_clears += 1;
         }
         for (k, v) in built_full {
             self.regions.insert(k, CachedRegion::from_items(v));
         }
-        if self.lod_regions.len() + built_lod.len() > 32_768 {
-            self.lod_regions.clear();
+        if self.lod_regions.len() + built_lod.len() > REGIONS_MOST {
+            let (cx, cz) = centre(&mut built_lod.iter().map(|(k, _)| (k.0, k.1)));
+            trim_regions(&mut self.lod_regions, |k| (k.0, k.1), cx, cz);
+            self.region_clears += 1;
         }
         for (k, v) in built_lod {
             self.lod_regions.insert(k, CachedRegion::from_items(v));
         }
+    }
+
+    /// The regions held, whole and of the coarse levels' rules.
+    pub fn regions_held(&self) -> (usize, usize) {
+        (self.regions.len(), self.lod_regions.len())
     }
 
     /// Coarse-aware scatter query: skips rules whose largest dimension is well below `min_dim`,
@@ -3717,6 +3774,7 @@ impl TerrainChunkJob {
         }
         let n_rules = rules.len();
         let max_dims = self.rule_max_dims();
+        let min_dim = lod_key(&max_dims, min_dim);
         let mut mask = vec![false; n_rules];
         let mut reach = 0.0f64;
         for i in 0..n_rules {
@@ -3743,14 +3801,16 @@ impl TerrainChunkJob {
                 }
                 if all_rules {
                     let built = self.place_region(rx, rz, None);
-                    if self.regions.len() > 32_768 {
-                        self.regions.clear();
+                    if self.regions.len() > REGIONS_MOST {
+                        trim_regions(&mut self.regions, |k| *k, rx, rz);
+                        self.region_clears += 1;
                     }
                     self.regions.insert((rx, rz), CachedRegion::from_items(built));
                 } else if !self.lod_regions.contains_key(&(rx, rz, min_dim)) {
                     let built = self.place_region(rx, rz, Some(&mask));
-                    if self.lod_regions.len() > 32_768 {
-                        self.lod_regions.clear();
+                    if self.lod_regions.len() > REGIONS_MOST {
+                        trim_regions(&mut self.lod_regions, |k| (k.0, k.1), rx, rz);
+                        self.region_clears += 1;
                     }
                     self.lod_regions.insert((rx, rz, min_dim), CachedRegion::from_items(built));
                 }
@@ -3804,8 +3864,9 @@ impl TerrainChunkJob {
             for rx in rx0..=rx1 {
                 if !self.regions.contains_key(&(rx, rz)) {
                     let built = self.place_region(rx, rz, None);
-                    if self.regions.len() > 32_768 {
-                        self.regions.clear();
+                    if self.regions.len() > REGIONS_MOST {
+                        trim_regions(&mut self.regions, |k| *k, rx, rz);
+                        self.region_clears += 1;
                     }
                     self.regions.insert((rx, rz), CachedRegion::from_items(built));
                 }

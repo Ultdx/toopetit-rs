@@ -186,6 +186,7 @@ pub fn run(args: &[String]) -> ExitCode {
     renderer.options.frond_range = pair("frond-range");
     renderer.options.frond_thin = pair("frond-thin");
     renderer.options.crown_air = pair("crown-air");
+    renderer.options.frond_fill = pair("frond-fill");
     // (passes turned off one by one, to find which one draws a defect: --off=contact_ao,sun_map,light_grid,...)
     for name in flag_value(args, "off").unwrap_or("").split(',').filter(|n| !n.is_empty()) {
         let o = &mut renderer.options;
@@ -249,6 +250,10 @@ pub fn run(args: &[String]) -> ExitCode {
     // (`--coarse-ahead=n`: the nodes no ray asked for refined while n times coarser than wanted, every way the eye may turn)
     if let Some(n) = flag_value(args, "coarse-ahead").and_then(|s| s.parse().ok()) {
         renderer.tree_lod.coarse_ahead = n;
+    }
+    // (`--follow`: the children of the nodes the rays asked for, still too coarse, asked for as they arrive)
+    if crate::has_flag(args, "follow") {
+        renderer.tree_lod.follow_asks = true;
     }
     // (`--gen=n`: the tree's nodes generated a frame at most, 512 by default)
     if let Some(n) = flag_value(args, "gen").and_then(|s| s.parse().ok()) {
@@ -735,7 +740,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     if trace_lod && (f + 1) % 60 == 0 {
                         let t = renderer.tree_lod.take_trace();
                         println!(
-                            "  lod f{:>5} {:>5.1} s | nodes {:>7} (+{:>5} made) | asks read {:>3}, ids {:>6} (known {:>6}) | coarse leaves {:>7}, left unasked {:>7}, wanted {:>6} (asked {:>5}) | batches {:>3}, parents {:>5}, busy frames {:>2}, root batches {:>2} | deferred {:>4} (regions {:>4}, variants {:>4}, near {:>3}) | P {:.2}",
+                            "  lod f{:>5} {:>5.1} s | nodes {:>7} (+{:>5} made) | asks read {:>3}, ids {:>6} (known {:>6}) | coarse leaves {:>7}, left unasked {:>7}, wanted {:>6} (asked {:>5}) | batches {:>3}, parents {:>5}, busy frames {:>2}, root batches {:>2} | deferred {:>4} (regions {:>4}, variants {:>4}, near {:>3}), followed {:>5} | regions held {:>6} + {:>6}, cleared {:>3} | P {:.2}",
                             f + 1,
                             t_run.elapsed().as_secs_f64(),
                             stats.tree_nodes,
@@ -755,6 +760,10 @@ pub fn run(args: &[String]) -> ExitCode {
                             t.waits[0],
                             t.waits[1],
                             t.waits[2],
+                            t.followed,
+                            t.regions.0,
+                            t.regions.1,
+                            t.regions.2,
                             stats.atlas_pressure
                         );
                         gen_since = 0;

@@ -53,6 +53,7 @@ fn the_canopy_covers_the_ground_as_the_trees_placed_there() {
     }
     assert!(expected > 200.0, "{expected} trees expected: not a forest");
     let ratio = placed as f64 / expected;
+    eprintln!("canopy: {c:?}; {placed} trees placed, {expected:.0} expected");
     assert!((0.85..1.15).contains(&ratio), "{placed} trees placed, {expected:.0} expected");
 }
 

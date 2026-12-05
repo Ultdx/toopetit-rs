@@ -1035,6 +1035,9 @@ pub struct FoliagePassGpu {
     /// before `configure` (the port's own, Session 39).
     pub range_default: Option<[f64; 2]>,
     pub thin: Option<[f64; 2]>,
+    /// How wide an anchor's fronds spread (of its sphere's radius) and how many more of them (a factor of its shape's count), to fill the
+    /// crown the voxels draw (none: the oracle's 1.1 and its count).
+    pub fill: Option<[f64; 2]>,
     /// Where the voxel crowns take over from the view's rays (m: air to the first, in fewer and fewer blocks to the second), in place of
     /// from where the fronds shrink to halfway to their end.
     pub crown_air: Option<[f64; 2]>,
@@ -1149,6 +1152,7 @@ impl FoliagePassGpu {
             range_m: FOLIAGE_DEFAULTS.range,
             range_default: None,
             thin: None,
+            fill: None,
             crown_air: None,
             vertices: 24,
             variant_anchors: FxHashMap::default(),
@@ -1210,6 +1214,9 @@ impl FoliagePassGpu {
         let [t0, t1] = self.thin.unwrap_or([0.0, 0.0]);
         tables.table[9] = t0 as f32;
         tables.table[10] = t1 as f32;
+        let [spread, more] = self.fill.unwrap_or([0.0, 1.0]);
+        tables.table[11] = spread as f32;
+        tables.table[12] = more as f32;
         tables.table[4] = look.sway.unwrap_or(FOLIAGE_DEFAULTS.sway) as f32;
         tables.table[5] = look.breeze.unwrap_or(FOLIAGE_DEFAULTS.breeze) as f32;
         tables.table[6] = look.ao.unwrap_or(FOLIAGE_DEFAULTS.ao) as f32;
@@ -1223,7 +1230,7 @@ impl FoliagePassGpu {
         self.table_f32 = tables.table;
         self.vertices = 8 * max_planes;
         self.range_m = range;
-        self.per_anchor = look.shapes.iter().map(|s| s.count.unwrap_or(2)).collect();
+        self.per_anchor = look.shapes.iter().map(|s| (s.count.unwrap_or(2) as f64 * more.max(1.0)).round() as u32).collect();
         self.rule_to_shape = tables.rule_shape;
 
         let n_shapes = look.shapes.len().max(1) as u32;
