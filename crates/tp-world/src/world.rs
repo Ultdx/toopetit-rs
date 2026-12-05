@@ -1102,7 +1102,7 @@ impl VoxelWorld {
     pub fn sea_wave_at(&self, x: f64, z: f64, t: f64) -> f64 {
         let shore = self.water.sea_map.as_ref().map_or(f64::INFINITY, |m| m.distance(x, z));
         let w = self.scene_weather.sea_at_point(x, z, t);
-        tp_physics::sea_wave(x, z, t, shore, Some([w.c, w.s, w.gain]))
+        tp_physics::sea_wave_varied(x, z, t, shore, Some([w.c, w.s, w.gain]), self.water.varied_swell)
     }
 
     /// A body's buoyancy (`VoxelWorld.floatPoints`, phase 18): its columns of matter, sampled (256 at most), each closed from its

@@ -3712,6 +3712,84 @@ the renderer's defaults, every option above off), `main` `56d1e7b` (`play`) then
 **Left:** the canopy a little paler than the stamped band; the far sun map for scenes that set none; the regions' waits in a turn (the
 generator stays busy every frame); the tree's step while bricks stream (perf's item 1: the harvest copies about 7.5 KB a node).
 
+---
+
+### Session 43 (branch `water-c4`) — 05/12/2026 : Item C4, the Water Without Its Repeating Patterns (Part 1)
+
+**What repeated, reproduced first** (`tp-bench gpu --sim=1 --water-play=1`, 1600×900, `test-landscape`, `test-sea`, `test-river`, `test-lakes`, the play
+build at `56d1e7b` against this branch):
+- **Rings of arcs around the eye short of the horizon** (`test-landscape` from 60 m). Each wave was faded by one footprint, `d·θ/√sin`, while along the
+  view a pixel covers `d·θ/sin`: a wave running toward the eye was kept where the pixel was already longer than it, and aliased into arcs.
+- **Crossing bands and moiré** from the coast: the same cause, plus the twelve plane waves summed into one grid of crossing crests to the horizon.
+- **Rows of dark blobs** on the shore and stripes on the rivers: the value noise's lattice (ripples, foam), one phase all along the shore (the laps).
+
+**What changed (the shared water block, spliced the same into `sea`, `water`, `basin`, `lava` and `under.wgsl`; a test keeps the five copies equal):**
+- **Each wave faded by the footprint along its own direction:** across the view `d·2·fov/res·0.7`, along it that over `|view.y|`, a wave by
+  `√(a² + (b² − a²)(k̂·r̂)²)`; what it loses goes into a slope variance (`seaWave`'s fourth value) that the light takes as roughness.
+- **The swell varies slowly over the sea** (`swellFields`, three sine-of-sine fields of about 400 m, 150 m for the shorter waves): each wave's
+  height × (1 + 0.45 G), its phase + 1.6 G. The physics does the same (`tp_physics::sea_wave_varied`, `ShallowWater::varied_swell`): on in play
+  (`play_water`), off in the goldens, which stay bit for bit. Measured: the mean height −0.0001 m, rms 0.102 m, the highest crest 0.452 m against 0.375.
+- **Gradient noise** (simplex, its derivative analytic) for the ripples (3 octaves × 2 layers turned 36.87° each), the foam and the laps;
+  the laps' phase and reach change along the shore, with gaps between stretches.
+- **Light:** GGX for the sun (base roughness 0.01², the sun disc's half vector, plus the unseen waves' and ripples' variance; 4 times GGX's energy,
+  as the port's glint had: the sun's colour is the ground's share of it). The Fresnel and the mirrored sky take the unseen slopes too: a facet turned
+  toward the eye is seen more, so the Fresnel is at a steeper angle (1.25 σ) and the sky higher (2.5 σ); without it the far sea mirrored the horizon's haze
+  at almost 1 and its horizon was gone. Absorption on the way down to the bed too (`down`): sand turns turquoise, then deep blue.
+- **Sky:** the mirrored sky is `skyColor`'s (horizon glow, stars, moon) without the sun's disc. The reflection's march starts at a jittered step,
+  only with the TAA on (the weather session: water pixels keep their history).
+- **Rivers carried by their flow** (flow-mapped ripples, two copies restarting every 1.6 s): a column runs down its normal's slope at Manning's
+  speed with the world's `n` (`V.swell.y`), a standing river downstream; rapids foam over 2 m/s.
+- **The crest past 20–60 m is the grid's again**, as the port's (the pixel's kept the waves running toward the eye). It did not take away the lines
+  meeting at the sun's point on the horizon: no visible change there.
+
+**`far_sea.rs` made steady:** the terrain settles before the looks (30 frames with nothing generated and the same node count): its 600 m check moved
+with what had loaded. Three runs under the bench lock: settled after 30 frames, 53071 nodes, the same reds each time (600 m: 56 with the far sea, 57 without;
+1500 m: 99 against 214; 3000 m: 129 against 214).
+
+**Timing, the water pass A-B-A-B** (A the play build at `56d1e7b`, B this branch's water shaders with its exe at `8c5569b`, before the merges of `main`; `tp-bench gpu`, 1600×900, 300 frames, the GPU pass's mean, CPU 9 %,
+RTX 2070 idle before; the two runs of each side within 0.01 ms):
+
+| View | A: water, frame | B: water, frame |
+| --- | --- | --- |
+| `test-landscape`, the sea from 60 m | 0.55 ms, 3.49 ms | 0.65 ms, 3.60 ms |
+| `test-landscape`, the coast | 0.30 ms, 7.03 ms | 0.36 ms, 7.08 ms |
+| `test-sea`, the shore | 0.39 ms, 5.86 ms | 0.56 ms, 6.01 ms |
+| `test-river` | 0.26 ms, 5.54 ms | 0.45 ms, 5.76 ms |
+| `test-lakes` | 0.05 ms, 4.50 ms | 0.06 ms, 4.55 ms |
+
+The gradient noise costs more than the value noise (six of them for the ripples, three for the foam, two for the laps); a river's ripples twice
+(the flow's two copies): +19 % on the open sea, +20 % on the coast, +44 % on the shore, +75 % on the river, 0.05 to 0.2 ms a frame. Not
+made cheaper in this part.
+
+**Left (part 2):** the repeating patterns are fewer, not gone: the shorter waves still cross into a fine diamond lattice at mid range, and long crests
+running toward the sun still meet at its point on the horizon (the port's had both); short-crested waves would take them away, the physics with them.
+The cost above. The waterfalls' streaks (value noise). Not seen: a low sun's glitter far away (`test-landscape`'s sun is fixed at 60°), and the storm's
+and the clouds' reflections (the storm view's eye was on land).
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean; `water_shaders`, `varied_swell`,
+`waves_oracle`, `shallow_dig_oracle`, `water_thread_oracle`, `water_off`, `water_world_oracle`, `water_rest_oracle`, `standing_rivers`, `water_dig`,
+`water_caves` pass. Captures of the views above looked at, A against B: the rings of arcs gone and the moiré much fewer, the far sea blue to a sharp
+horizon (its sheen in patches of a few hundred metres, with the swell's height), the sun's glitter in sparkles (1053 pixels over 240 of 255 in the
+glint's view, the port's blobs 6610); fewer whitecaps where the glint views look (a calm patch of the varied swell, its four tallest waves at 0.55 to
+0.9 of their height); `test-lakes` as before. The rivers' run checked in the code, not in the image: a column's
+flow down its normal's slope, a standing river's toward its lower end, the ripples' copies moved along it (two captures 0.1 s apart: the still bed
+under the water outweighed the ripples' shift). `far_sea` again on the merged tip, twice: the same reds.
+
+---
+
+### Session 39, Suite (branch `trees-c`) — 05/12/2026 : The Canopy's Seam, the Next Level's Regions
+
+**The canopy's tone at its seam, measured:** from Yohan's eye at 14 km, the image's rows compared with `main`'s, where the ground past the
+wall is bare: the canopy darkened the far grass by 4 to 8 %, yet the image still brightened 4 % across the seam (8 % on `main`), the canopy
+about 2.5 % lighter than the stamped band would be there; the GPU test gave level 8 21.1 % of its columns crowned against level 7's 22.8 %.
+The canopy's border factor 0.75 → 0.9: level 8 now 22.8 %, level 7 22.8 %.
+
+**The next level's regions asked ahead** (`RenderTreeLod::prefetch_regions`, on in `tp-app`; `tp-bench gpu --prefetch`): as the children
+of a node arrive, those still too coarse where they stand have the regions their own children will read asked of their thread at once.
+The turn of `mountains` at 14 km, the app's settings, A-B-A-B (the children left for their regions in the 1st, 2nd and 3rd seconds):
+without 3 967 / 7 984 / 11 920 (twice the same), with 3 781 / 6 967 / 10 794 and 3 332 / 7 114 / 10 779; the nodes made by 3 s, 135 434
+against 137 986 and 137 874. A small gain, kept; the generator stays busy every frame.
+
 ### Session 37 (branch `claude/physics-round2`) — 05/12/2026 : Yohan's Play Test, Track A (A1 to A6)
 
 Each lead of the task list was checked against the code and the symptom reproduced first, in a test of the world (`test-sea`'s trees,

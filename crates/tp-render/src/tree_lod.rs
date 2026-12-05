@@ -693,6 +693,26 @@ impl TerrainRuntime {
         Some(out)
     }
 
+    /// The scatter regions the children of these nodes will read asked of their thread now, before a batch asks for them (Session 39:
+    /// a node too coarse where it stands will be refined; nearly every new parent of a turn waited once for its regions). Nodes coarser than
+    /// the stamping read none.
+    pub(crate) fn prefetch_regions(&mut self, nodes: &[(u8, i32, i32, i32)]) {
+        let mut queries: Vec<([f64; 3], [f64; 3], i32)> = Vec::new();
+        for &(k, bx, by, bz) in nodes {
+            if k == 0 || k - 1 > STAMPED_MOST {
+                continue;
+            }
+            let size = (16i64 << k) as f64;
+            let lo = [bx as f64 * size, by as f64 * size, bz as f64 * size];
+            let hi = [lo[0] + size, lo[1] + size, lo[2] + size];
+            let ck = k - 1;
+            queries.push((lo, hi, if ck <= 3 { 0 } else { (1i32 << ck) / 2 }));
+        }
+        if !queries.is_empty() {
+            let _ = self.ask_regions(&queries);
+        }
+    }
+
     /// Whether the regions' thread gave some back, taken into the job (false without the thread).
     pub(crate) fn regions_arrived(&mut self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
@@ -973,6 +993,8 @@ pub struct RenderTreeLod {
     /// The children of a node the rays asked for, still too coarse where they stand, asked for in their turn as they arrive, as the rays
     /// would a readback later (the port's own, Session 39): a turn refines a level every batch, not every readback.
     pub follow_asks: bool,
+    /// The regions the children of a node too coarse where it stands will read, asked of their thread as it arrives (Session 39).
+    pub prefetch_regions: bool,
     /// The last frame's step by part (`StepParts`).
     pub step_parts: StepParts,
     /// The scatter's variants and normals built on threads of their own (false: in the frame that needs them, as before; a bench's
@@ -1120,6 +1142,7 @@ impl RenderTreeLod {
             walk_ms: 3.0,
             coarse_ahead: 0.0,
             follow_asks: false,
+            prefetch_regions: false,
             step_parts: StepParts::default(),
             detach_scatter: true,
             rows_room: usize::MAX,
@@ -1682,6 +1705,7 @@ impl RenderTreeLod {
                 }
             }
             PendingTerrainGen::Children { parents, inst_empty } => {
+                let mut prefetch: Vec<(u8, i32, i32, i32)> = Vec::new();
                 for (p_idx, (pid, p_stamp, k, bx, by, bz)) in parents.into_iter().enumerate() {
                     self.in_flight.remove(&pid);
                     if pid >= self.store.stamp.len()
@@ -1721,6 +1745,27 @@ impl RenderTreeLod {
                         arrivals.push((cid, ck, [cbx, cby, cbz]));
                     }
                     integrated += 8;
+                    // (its children still too coarse where they stand: the regions their own children will read asked for now)
+                    if self.prefetch_regions && ck > 0 && ck <= STAMPED_MOST + 1 {
+                        let (eye, detail, reach) = self.sight;
+                        let cell = (1u64 << ck) as f64;
+                        let size = 16.0 * cell;
+                        for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                            let cid = first + o;
+                            if self.store.open[cid] != 1 || self.store.kind[cid] != 0 {
+                                continue;
+                            }
+                            let b = [2 * bx + ox, 2 * by + oy, 2 * bz + oz];
+                            let d = (0..3)
+                                .map(|a| (b[a] as f64 * size - eye[a]).max(eye[a] - (b[a] + 1) as f64 * size).max(0.0).powi(2))
+                                .sum::<f64>()
+                                .sqrt()
+                                .max(1e-3);
+                            if cell / (d - reach).max(1e-3) > detail {
+                                prefetch.push((ck, b[0], b[1], b[2]));
+                            }
+                        }
+                    }
                     // (asked by the rays: its children still too coarse asked for as well, at its own asking's time)
                     if self.follow_asks && ck > 0 {
                         if let Some(&t_ask) = rt.ray_asked.get(&pid) {
@@ -1753,6 +1798,7 @@ impl RenderTreeLod {
                 if self.follow_asks {
                     self.asked_queue.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
                 }
+                rt.prefetch_regions(&prefetch);
             }
             PendingTerrainGen::SnowRefresh { parents, inst_empty } => {
                 integrated += apply_snow_refresh(
