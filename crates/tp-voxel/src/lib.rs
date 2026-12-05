@@ -33,7 +33,8 @@ pub use materials::{
     FlawLeanSpec, FlawPitsSpec, FlawSettings, FlawStainsSpec, FlawWornSpec, FractureSpec,
     GranularSpec, HeightRamp, ImprintSpec, LAYER_MOST, LAYER_OCTAVES, LayerBasis, LayerMask,
     LayerNoise, LayerRefRamp, LayerScale, Look, LookLayer, LookSurface, MAX_ENTRIES, MAX_LOOKS,
-    Material, Ramp, ScalarOrRange, builtin_materials_and_looks, validate_layers, validate_surface,
+    Material, ORACLE_FRICTION, Ramp, ScalarOrRange, builtin_materials_and_looks, default_friction, validate_layers,
+    validate_surface,
 };
 pub use normals::{
     BrickBefore, NORMAL_BYTES, SURFACE_NORMAL_BYTES, brick_normals, changed_blocks, decode_normal,

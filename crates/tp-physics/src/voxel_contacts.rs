@@ -254,7 +254,8 @@ pub struct ContactBodyResult {
     pub body: RigidBodyHandle,
     pub reused: bool,
     pub sig: Option<u64>,
-    pub proxies: Vec<(DVec3, DVec3, Option<ObjectId>)>,
+    /// Each contact's surface point, its normal, the static object it is on (none: the terrain) and that matter.
+    pub proxies: Vec<(DVec3, DVec3, Option<ObjectId>, u8)>,
     pub samples: Vec<ContactSample>,
     pub held_indices: FxHashSet<usize>,
     pub inside_objects: FxHashSet<ObjectId>,
@@ -300,6 +301,8 @@ pub struct VoxelContacts {
     pub points_cache: FxHashMap<RigidBodyHandle, BodyPoints>,
     pools: FxHashMap<RigidBodyHandle, Vec<ColliderHandle>>,
     pub enabled_count: FxHashMap<RigidBodyHandle, usize>,
+    /// The friction of each palette entry's proxies ([`crate::PhysicsEngine::set_frictions`]): the oracle's 0.65 until set.
+    pub friction: [f32; 256],
     /// Maps each proxy `ColliderHandle` -> its owning dynamic `RigidBodyHandle`.
     pub proxy_owners: FxHashMap<ColliderHandle, RigidBodyHandle>,
     /// Maps each proxy `ColliderHandle` -> the static `ObjectId` it represents (if any).
@@ -350,6 +353,7 @@ impl VoxelContacts {
             points_cache: FxHashMap::default(),
             pools: FxHashMap::default(),
             enabled_count: FxHashMap::default(),
+            friction: [tp_voxel::ORACLE_FRICTION as f32; 256],
             proxy_owners: FxHashMap::default(),
             proxy_targets: FxHashMap::default(),
             held: FxHashMap::default(),
@@ -498,7 +502,7 @@ impl VoxelContacts {
             let poses: Vec<Pose> = res
                 .proxies
                 .iter()
-                .map(|&(surf_world, normal, _)| {
+                .map(|&(surf_world, normal, _, _)| {
                     let center_world = surf_world - normal * (PROXY_THICK as f64);
                     Pose::from_parts(origin.world_to_rapier(center_world), quat_from_normal(normal))
                 })
@@ -532,8 +536,14 @@ impl VoxelContacts {
             }
             for (target, &(idx, stays)) in slots.iter().enumerate() {
                 let (pose, target_obj) = (poses[target], res.proxies[target].2);
+                // (the friction of the matter it stands for: grass grips, snow slides)
+                let friction = self.friction[res.proxies[target].3 as usize];
                 let handle = if stays {
-                    pool[idx]
+                    let h = pool[idx];
+                    if let Some(col) = colliders.get_mut(h).filter(|c| c.friction() != friction) {
+                        col.set_friction(friction);
+                    }
+                    h
                 } else if idx < pool.len() {
                     let h = pool[idx];
                     if let Some(col) = colliders.get_mut(h) {
@@ -541,12 +551,15 @@ impl VoxelContacts {
                             col.set_enabled(true);
                         }
                         col.set_position_wrt_parent(pose);
+                        if col.friction() != friction {
+                            col.set_friction(friction);
+                        }
                     }
                     h
                 } else {
                     let col = ColliderBuilder::cuboid(PROXY_HALF, PROXY_THICK, PROXY_HALF)
                         .position(pose)
-                        .friction(0.65)
+                        .friction(friction)
                         .restitution(0.0)
                         .active_hooks(ActiveHooks::FILTER_CONTACT_PAIRS)
                         .build();
@@ -731,7 +744,7 @@ fn eval_body_contacts(
         }
     }
 
-    let mut proxies: Vec<(DVec3, DVec3, Option<ObjectId>)> = Vec::new();
+    let mut proxies: Vec<(DVec3, DVec3, Option<ObjectId>, u8)> = Vec::new();
     let mut samples: Vec<ContactSample> = Vec::new();
     let mut held_now: FxHashSet<usize> = FxHashSet::default();
     let mut inside_objects: FxHashSet<ObjectId> = FxHashSet::default();
@@ -980,7 +993,7 @@ fn eval_body_contacts(
                         }
                         plane.push((surf, normal));
                     }
-                    proxies.push((surf, normal, object));
+                    proxies.push((surf, normal, object, matter));
                     if proxies.len() >= max_c {
                         break 'passes;
                     }

@@ -162,6 +162,10 @@ pub struct Calm {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RelaxStats {
     pub moved: u64,
+    /// Cells checked (`check`), and of them slid and crumbled.
+    pub checks: u64,
+    pub slid: u64,
+    pub crumbled: u64,
     /// Cells of roofs come down as one block.
     pub collapsed: u64,
 }
@@ -408,6 +412,7 @@ impl Granular {
                     budget -= 1;
                     let Some(k) = self.relaxation.queues[q][0].1.pop() else { break };
                     let c = cell(k);
+                    self.relaxation.stats.checks += 1;
                     if self.check(w, s, c.x, c.y, c.z, tick) {
                         self.relaxation.stats.moved += 1;
                     }
@@ -463,12 +468,18 @@ impl Granular {
     /// it rests within the same check.
     pub fn check<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, tick: u64) -> bool {
         let m = w.get(s, x, y, z);
+        // (switched off by the game: it stays as it is)
+        if self.table.off[m as usize] {
+            return false;
+        }
         let tan = f64::from(self.table.repose[m as usize]);
         if !(tan > 0.0) {
             // (past a settling deadline, only what has nothing under it or stands thin moves: slopes and ledges stay)
-            return self.table.overhang[m as usize] > 0
+            let crumbled = self.table.overhang[m as usize] > 0
                 && (sides(w, s, x, y, z) < 2 || !self.calmed(w, s, x, y, z, tick))
                 && self.crumble(w, s, x, y, z, m, tick);
+            self.relaxation.stats.crumbled += u64::from(crumbled);
+            return crumbled;
         }
         if w.get(s, x, y - 1, z) == 0 {
             // (the grains above it fall with it, as one)
@@ -495,6 +506,7 @@ impl Granular {
             return false;
         }
         let Some(first) = self.slide(w, s, x, y, z, tan) else { return false };
+        self.relaxation.stats.slid += 1;
         self.write(w, s, x, y, z, 0);
         let (mut tx, mut ty, mut tz) = (x, y, z);
         let mut best = Some(first);
