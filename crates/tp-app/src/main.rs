@@ -642,8 +642,8 @@ impl ActiveApp {
         if !due {
             return;
         }
-        let e = self.camera.eye;
-        println!("play: after {last}: the longest frame {worst:.1} ms, {slow} over 33 ms (eye {:.2}, {:.2}, {:.2})", e[0], e[1], e[2]);
+        let (e, toast) = (self.camera.eye, self.toast.as_ref().map_or("", |(t, _)| t.as_str()));
+        println!("play: after {last}: the longest frame {worst:.1} ms, {slow} over 33 ms (eye {:.2}, {:.2}, {:.2}) {toast}", e[0], e[1], e[2]);
         let Some((_, action)) = self.play.pop_front() else {
             self.played = None;
             return;
