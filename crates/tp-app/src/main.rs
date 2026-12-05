@@ -6,7 +6,7 @@
 //! - Left Mouse Button: Apply active sandbox tool (Dig / Explode / Shoot / Fire / Water / Actor / Spring)
 //! - WASD / Arrow Keys + Space/E (up) + C/Q (down): Fly camera (Shift = 4x boost, Ctrl = 0.25x slow)
 //! - Mouse Wheel: Adjust fly speed
-//! - 1..8: Select sandbox tool | P: Pause/Resume simulation | Z/Y: Undo/Redo
+//! - 1..9, 0: Select sandbox tool (0: Torch) | P: Pause/Resume simulation | Z/Y: Undo/Redo
 //! - F3: Toggle the telemetry, physics and visual control panel
 //! - F5: Reload current scene JSON from disk | R: Reset camera
 
@@ -14,6 +14,7 @@ mod actor_tool;
 mod camera;
 mod measure;
 mod ui;
+mod ui_actors;
 
 use std::env;
 use std::path::PathBuf;
@@ -46,7 +47,7 @@ struct CliConfig {
     /// `--shot=<png>`: the frame saved there `--shot-after=<s>` seconds (6 by default) after the scene's load, then the app closes.
     shot: Option<(PathBuf, f64)>,
     measure: measure::MeasureArgs,
-    /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`,
+    /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`, `torch`,
     /// `crowns`: the F3 panel's "Fine Crowns" changed, `end`: nothing), the longest frame of each stretch between two printed.
     play: Vec<(f64, String)>,
     /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
@@ -142,6 +143,8 @@ struct ActiveApp {
     /// The Actor tool's actors so far (their ids).
     actor_seq: u32,
     actor_models: actor_tool::ActorToolModels,
+    /// The F3 panel's Actors & Vehicles section (`ui_actors.rs`).
+    actors_ui: ui_actors::ActorsPanel,
     /// What the Spring tool's next spring gives (L/s); the water's steps a world step.
     spring_rate: f64,
     water_speed: usize,
@@ -298,6 +301,7 @@ impl ActiveApp {
             blast_seed: 1,
             actor_seq: 0,
             actor_models: Default::default(),
+            actors_ui: Default::default(),
             spring_rate: SPRING_RATE,
             water_speed: tp_world::WATER_SPEED,
             bullets: Vec::new(),
@@ -348,6 +352,7 @@ impl ActiveApp {
                         }
                     }
                     self.world.blast_loose = BLAST_LOOSE;
+                    self.actors_ui.torches.clear();
                     self.world.play_water(&loaded, self.water_speed);
                     self.world.terrain.start_pool(0);
                     let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
@@ -482,6 +487,7 @@ impl ActiveApp {
                 let limp = matches!(self.world.raycast(eye, fwd, 80.0).map(|h| h.target), Some(tp_world::WorldHitTarget::ActorPart(_)));
                 self.use_actor_tool(u, limp);
             }
+            SandboxTool::Torch => self.use_torch_tool(),
         }
     }
 
@@ -642,13 +648,14 @@ impl ActiveApp {
         match action.as_str() {
             "dig" => self.active_tool = SandboxTool::Dig,
             "explode" => self.active_tool = SandboxTool::Explode,
+            "torch" => self.active_tool = SandboxTool::Torch,
             "crowns" => {
                 self.renderer.options.near_crowns = !self.renderer.options.near_crowns;
                 self.reload_in_place();
             }
             _ => {}
         }
-        if matches!(action.as_str(), "dig" | "explode") {
+        if matches!(action.as_str(), "dig" | "explode" | "torch") {
             self.fire_active_tool();
         }
         self.played = Some((action, 0.0, 0));
@@ -773,12 +780,14 @@ impl ActiveApp {
                 &mut self.renderer.options,
                 toast_str,
                 &mut springs,
+                &mut |ui| ui_actors::section(ui, &mut self.actors_ui),
             );
             if self.active_tool == SandboxTool::Slice {
                 ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
             }
         });
         self.spring_rate = springs.rate;
+        self.apply_actors_panel();
         if springs.speed != self.water_speed {
             self.water_speed = springs.speed;
             self.world.start_water_thread(self.water_speed);
@@ -972,7 +981,8 @@ impl ApplicationHandler for AppRunner {
                         && !resp.consumed
                         && matches!(
                             code,
-                            KeyCode::Digit1
+                            KeyCode::Digit0
+                                | KeyCode::Digit1
                                 | KeyCode::Digit2
                                 | KeyCode::Digit3
                                 | KeyCode::Digit4
@@ -992,7 +1002,8 @@ impl ApplicationHandler for AppRunner {
                             KeyCode::Digit6 => 5,
                             KeyCode::Digit7 => 6,
                             KeyCode::Digit8 => 7,
-                            _ => 8,
+                            KeyCode::Digit9 => 8,
+                            _ => 9,
                         };
                         app.active_tool = SandboxTool::ALL[idx];
                         app.set_toast(format!("Tool: {}", app.active_tool.label()));

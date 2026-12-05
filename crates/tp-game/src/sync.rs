@@ -1,5 +1,5 @@
-//! The world drawn as it is ([`WorldSync`], `tp-app`'s and every game's): its objects moved, edited, made and taken away, the
-//! regional objects' edited bricks; the water, the weather, the effects and the particles; the terrain's edits and the
+//! The world drawn as it is ([`WorldSync`], `tp-app`'s and every game's): its objects moved, edited, made and taken away, their
+//! lights, the regional objects' edited bricks; the water, the weather, the effects and the particles; the terrain's edits and the
 //! scattered objects taken out of its tree. And the camera shaken by blasts ([`shake_camera`]).
 
 use std::collections::HashMap;
@@ -27,8 +27,8 @@ impl WorldSync {
         Self { revisions, splashes }
     }
 
-    /// Moved, edited, made or taken away objects (after the steps of a frame, or a tool's change): their trees, the regional objects'
-    /// edited bricks.
+    /// Moved, edited, made or taken away objects (after the steps of a frame, or a tool's change): their trees, their lights, the regional
+    /// objects' edited bricks.
     pub fn objects(&mut self, world: &mut VoxelWorld, renderer: &mut VoxelRenderer) {
         // 1. Remove deleted objects from renderer.
         let stale: Vec<(ObjectId, String)> =
@@ -84,7 +84,13 @@ impl WorldSync {
             }
         }
 
-        // 3. The regional objects' edited bricks drawn as they are (`take_regional_edits`).
+        // 3. The lights the objects carry (a torch's), where they are now.
+        let lights = world.objects.values().flat_map(|o| {
+            o.world_lights().map(|(p, c, r)| (o.name.clone(), tp_render::ScenePointLight { position: p.to_array(), color: c.to_array(), radius: r }))
+        });
+        renderer.set_object_lights(lights);
+
+        // 4. The regional objects' edited bricks drawn as they are (`take_regional_edits`).
         for (oid, keys) in world.take_regional_edits() {
             let bricks = world.brick_contents(oid, &keys);
             let (name, d) = (world.objects[oid].name.clone(), world.objects[oid].volume.dims);
