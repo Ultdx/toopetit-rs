@@ -96,7 +96,7 @@ pub use rapier_world::{
     HALF_SLACK_DEG, HalfTurnJoint, HoldGroup, JOLT_STEPS, PhysicsEngine, PhysicsStepStats, RUBBLE_KICK,
     VoxelPhysicsHooks,
 };
-pub use waves::{sea_wave, wave_phases};
+pub use waves::{sea_wave, sea_wave_varied, swell_fields, wave_phases};
 pub use water_particles::{
     ClusterVolume, FluidBox, ParticleWater, WATER_CELL_M, WATER_CLUSTER_VOXELS, WATER_DEFAULT_RHO0,
     WATER_LOAD_SMOOTHING, WATER_STEP_DT, WaterGpuBackend, WaterLoad, WaterParticle, WaterStepArgs,

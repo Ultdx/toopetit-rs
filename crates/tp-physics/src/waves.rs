@@ -54,10 +54,26 @@ fn smooth(a: f64, b: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The swell's slow change over the sea at world (x, z) (the port's, [`sea_wave_varied`]; `sea.wgsl:swellFields`, the same): three fields
+/// between -1 and 1 over about 400 m. The four longest waves' heights are times 1 + 0.45 of one and their phases moved by 1.6 of the next;
+/// the others' the same at (x, z) × 2.7, over 150 m. Twelve plane waves summed made one grid of crossing crests as far as the sea was seen.
+pub fn swell_fields(x: f64, z: f64) -> [f64; 3] {
+    [
+        (0.0123 * x + 0.0071 * z + 1.3 + 0.9 * (-0.0047 * x + 0.0101 * z + 0.4).sin()).sin(),
+        (-0.0062 * x + 0.0137 * z + 4.1 + 0.8 * (0.0089 * x + 0.0043 * z + 2.2).sin()).sin(),
+        (0.0097 * x - 0.0083 * z + 2.7 + 0.7 * (0.0031 * x + 0.0067 * z + 5.1).sin()).sin(),
+    ]
+}
+
 /// Height of the sea's surface over its level at (x, z) at time `t` (s) (`waves.ts:seaWave`); `shore`: the distance to the shore
 /// there (m, infinity: far or unknown); `wind`: the weather's (`Weather::sea_at_point`: the open sea's waves turned from
 /// `SEA_WIND` by (c, s), their height times gain).
 pub fn sea_wave(x0: f64, z0: f64, t: f64, shore: f64, wind: Option<[f64; 3]>) -> f64 {
+    sea_wave_varied(x0, z0, t, shore, wind, false)
+}
+
+/// [`sea_wave`], its swell changing over the sea when `varied` ([`swell_fields`]; the port's: the oracle's waves are the same everywhere).
+pub fn sea_wave_varied(x0: f64, z0: f64, t: f64, shore: f64, wind: Option<[f64; 3]>, varied: bool) -> f64 {
     let (x, z) = match wind {
         Some([c, s, _]) => (x0 * c + z0 * s, z0 * c - x0 * s),
         None => (x0, z0),
@@ -66,12 +82,15 @@ pub fn sea_wave(x0: f64, z0: f64, t: f64, shore: f64, wind: Option<[f64; 3]>) ->
     let near = 1.0 - smooth(SHORE_NEAR, SHORE_FAR, shore);
     let calm = smooth(0.0, SHORE_CALM, shore);
     let mut h = 0.0;
+    let (long, short) = if varied { (swell_fields(x0, z0), swell_fields(x0 * 2.7, z0 * 2.7)) } else { ([0.0; 3], [0.0; 3]) };
     for (i, q) in terms().iter().enumerate() {
-        let mut e = (tp_math::js_sin(q.dx * x + q.dz * z - q.w * t + q.phase) - 1.0).exp() - MEAN;
+        let g = if i < SHORE_WAVES { long } else { short };
+        let (gain, shift) = (1.0 + 0.45 * g[i % 3], 1.6 * g[(i + 1) % 3]);
+        let mut e = (tp_math::js_sin(q.dx * x + q.dz * z - q.w * t + q.phase + shift) - 1.0).exp() - MEAN;
         if i < SHORE_WAVES && near > 0.0 {
-            e = e * (1.0 - near) + ((tp_math::js_sin(q.k * shore + q.w * t + q.phase) - 1.0).exp() - MEAN) * near;
+            e = e * (1.0 - near) + ((tp_math::js_sin(q.k * shore + q.w * t + q.phase + shift) - 1.0).exp() - MEAN) * near;
         }
-        h += q.amp * scale * e;
+        h += q.amp * scale * e * gain;
     }
     match wind {
         Some([_, _, gain]) => h * calm * gain,

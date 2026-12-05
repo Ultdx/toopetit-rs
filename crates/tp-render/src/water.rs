@@ -19,8 +19,8 @@ pub const TILE_FLOATS: usize = 256 * WATER_FLOATS;
 /// `sea.wgsl:seaFar` (the port's), when the fog ends further.
 const SEA_RINGS: u32 = 8;
 const SEA_FAR_M: f32 = 800.0;
-/// `struct View` of the water shaders: a matrix, `now`, `mask`, `shore`, 3 + 6 `vec4f`; the sea's: `farSea`.
-const VIEW_FLOATS: usize = 68;
+/// `struct View` of the water shaders: a matrix, `now`, `mask`, `shore`, 3 + 6 `vec4f`; the sea's: `farSea`, `swell`.
+const VIEW_FLOATS: usize = 72;
 /// `struct Wakes`: count, 64 rings, 24 hull rows, 3 600 foot words (`renderer.ts:4806`).
 const WAKES_BYTES: u64 = 16 + 16 * 64 + 16 * 24 + 16 * 3600;
 /// The rings drawn at once (`WAKES`), the hulls cut out of the water (`HULLS`), a hull's footprint's cells a side (`HULL_SIDE`).
@@ -163,6 +163,9 @@ pub struct WaterPassGpu {
     rivers: Option<(wgpu::Buffer, u32)>,
     /// The port's far water: the sea to the horizon, the rivers kept bright far away (the oracle's look without).
     pub far: bool,
+    /// The swell changing slowly over the sea (the port's, `sea.wgsl:swellFields`): as the physics' waves are
+    /// (`ShallowWater::varied_swell`), so what floats rides the waves drawn.
+    pub varied_swell: bool,
 }
 
 impl WaterPassGpu {
@@ -305,6 +308,7 @@ impl WaterPassGpu {
             river_pipe,
             rivers: None,
             far: true,
+            varied_swell: false,
         })
     }
 
@@ -620,6 +624,7 @@ impl WaterPassGpu {
         if let Some(([x, z, c], ..)) = self.far_cpu.as_ref().filter(|_| self.far) {
             data[64..68].copy_from_slice(&[*x as f32, *z as f32, *c as f32, 1.0]);
         }
+        data[68] = if self.varied_swell { 1.0 } else { 0.0 };
         queue.write_buffer(&self.view_buf, 0, bytemuck::cast_slice(&data));
         // (the basins' tiles written when new or changed, their levels every frame)
         self.basins.upload(device, queue);
