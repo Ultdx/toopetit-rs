@@ -71,13 +71,8 @@ impl CameraRig {
                 return View { eye: target + o.rotation * over, yaw, pitch };
             }
         }
-        let mut own = vec![object];
-        own.extend(world.vehicles.iter().filter(|v| v.id == object).flat_map(|v| v.parts.iter().map(|p| p.object)));
-        // (and those who ride it)
-        if let Some(name) = world.objects.get(object).map(|o| o.name.as_str()) {
-            let riders = world.model_actors.list.iter().filter(|a| a.riding.as_ref().is_some_and(|(v, _)| v == name));
-            own.extend(riders.flat_map(|a| a.parts.iter().copied()));
-        }
+        // (the ray goes through the vehicle, its parts and those who ride it)
+        let own = super::vehicle::with_riders(world, object);
         self.around(world, target + DVec3::Y * 0.6, distance, yaw, pitch, dt, &own)
     }
 

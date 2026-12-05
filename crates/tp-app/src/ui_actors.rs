@@ -16,9 +16,12 @@ use tp_sdk::game::camera::{CameraRig, ViewMode};
 use tp_sdk::game::character::{CharacterController, character_state};
 use tp_sdk::game::held::{HeldTool, hold_torch};
 use tp_sdk::game::characters::{CharacterInfo, characters, remove_character, set_limp, spawn_character};
+use tp_sdk::game::events::GameEvent;
 use tp_sdk::game::input::Controls;
+use tp_sdk::game::tools::Aim;
 use tp_sdk::game::torches::{TorchLook, clear_torches, place_torch};
-use tp_sdk::game::vehicle::{Pilot, PilotView, VehicleInfo, nearest_vehicle, vehicles};
+use tp_sdk::game::turret::Turret;
+use tp_sdk::game::vehicle::{Pilot, PilotView, VehicleInfo, VehicleKind, nearest_vehicle, vehicles};
 use tp_world::{ACTOR_TOOL_MODELS, FIXED_DT};
 
 use crate::ActiveApp;
@@ -75,6 +78,9 @@ pub struct ActorsPanel {
     pub rig: CameraRig,
     /// A torch in a character's hand (`held.rs`), posed after each step.
     pub hand_torch: Option<HeldTool>,
+    /// The gun of the tank driven (made at its first shot), and the seconds before it fires again, for the HUD.
+    pub gun: Option<Turret>,
+    pub gun_left: Option<f64>,
     pub asked: Vec<Ask>,
 }
 
@@ -86,6 +92,7 @@ impl ActorsPanel {
         self.kit_reading = None;
         self.control = Control::Free;
         self.hand_torch = None;
+        (self.gun, self.gun_left) = (None, None);
     }
 
     /// Whether the camera is the SDK's (a character or a vehicle held), not the editor's free one.
@@ -211,12 +218,15 @@ pub fn hud(ctx: &egui::Context, p: &ActorsPanel, view: Option<PilotView>) {
             let kmh = view.map_or(0.0, |v| v.speed) * 3.6;
             let rpm = view.and_then(|v| v.wheel_rpm).map_or(String::new(), |r| format!(" | wheels {r:.0} rpm"));
             let damage = view.map_or(0.0, |v| v.damage) * 100.0;
-            let throttle = if pilot.vehicle.kind == tp_sdk::game::vehicle::VehicleKind::Plane {
-                format!(" | throttle {:.0} % (Shift, Ctrl)", pilot.throttle * 100.0)
-            } else {
-                String::new()
+            let extra = match pilot.vehicle.kind {
+                VehicleKind::Plane => format!(" | throttle {:.0} % (Shift, Ctrl)", pilot.throttle * 100.0),
+                VehicleKind::Tracks => match p.gun_left.filter(|&t| t > 0.0) {
+                    Some(t) => format!(" | the gun reloads ({t:.1} s)"),
+                    None => " | the left button fires the gun".into(),
+                },
+                _ => String::new(),
             };
-            format!("{}: {kmh:.0} km/h{rpm}{throttle} | damage {damage:.0} % | WASD drives, Space brakes | E gets out", pilot.vehicle.name)
+            format!("{}: {kmh:.0} km/h{rpm}{extra} | damage {damage:.0} % | WASD drives, Space brakes | E gets out", pilot.vehicle.name)
         }
     };
     egui::Area::new(egui::Id::new("tp-actors-hud")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -16.0]).show(ctx, |ui| {
@@ -227,6 +237,30 @@ pub fn hud(ctx: &egui::Context, p: &ActorsPanel, view: Option<PilotView>) {
 }
 
 impl ActiveApp {
+    /// The left button while driving a tank: its gun fired where the camera looks (a blast there, seen and felt as the Explode tool's);
+    /// `false` when not driving one (the button is the tool's).
+    pub(crate) fn fire_gun(&mut self) -> bool {
+        let Some(pilot) = self.actors_ui.driven().filter(|p| p.vehicle.kind == VehicleKind::Tracks) else { return false };
+        let object = pilot.vehicle.object;
+        if self.actors_ui.gun.as_ref().is_none_or(|g| g.vehicle != object) {
+            self.actors_ui.gun = Turret::on(&self.world, object);
+        }
+        let Some(gun) = self.actors_ui.gun.as_mut() else { return false };
+        let aim = Aim { from: DVec3::from_array(self.camera.eye), dir: DVec3::from_array(self.camera.forward()), reach: gun.range };
+        self.blast_seed = self.blast_seed.wrapping_add(1);
+        let force = gun.force;
+        match gun.fire(&mut self.world, &aim, self.blast_seed) {
+            Ok(shot) => {
+                if let GameEvent::Blast { point, radius, cells, .. } = shot.blast {
+                    self.blast_seen(point, radius, force);
+                    self.set_toast(format!("Shell: {cells} cells blown away, {:.0} m off", shot.from.distance(shot.to)));
+                }
+            }
+            Err(why) => self.set_toast(why),
+        }
+        true
+    }
+
     /// The Torch tool: a torch where the aim meets a floor or a wall, drawn and lit at once (paused too).
     pub(crate) fn use_torch_tool(&mut self) {
         let (eye, fwd) = (DVec3::from_array(self.camera.eye), DVec3::from_array(self.camera.forward()));
@@ -357,8 +391,12 @@ impl ActiveApp {
     pub(crate) fn play_actors(&mut self, action: &str) {
         match action {
             "character" => self.actors_ui.asked.push(Ask::SpawnCharacter),
-            "vehicle" => match self.actors_ui.catalog.as_deref() {
-                Some([_, ..]) => self.actors_ui.asked.push(Ask::SpawnVehicle(self.actors_ui.chosen)),
+            // (`vehicle=<n>`: the catalogue's n-th, else the one chosen in the section)
+            a if a.split('=').next() == Some("vehicle") => match self.actors_ui.catalog.as_deref() {
+                Some([_, ..]) => {
+                    let k = a.split_once('=').and_then(|(_, n)| n.parse().ok()).unwrap_or(self.actors_ui.chosen);
+                    self.actors_ui.asked.push(Ask::SpawnVehicle(k));
+                }
                 Some([]) => println!("play: no vehicle in the folder's scenes"),
                 None => {
                     // (asked again a little later, once the catalogue is read)
@@ -369,6 +407,9 @@ impl ActiveApp {
             "e" => self.toggle_vehicle(),
             "w" => self.fly.forward = !self.fly.forward,
             "hand" => self.actors_ui.asked.push(Ask::HandTorch),
+            "gun" => {
+                self.fire_gun();
+            }
             _ => {}
         }
     }
@@ -384,6 +425,7 @@ impl ActiveApp {
             self.answer(ask);
         }
         self.poll_vehicles();
+        self.actors_ui.gun_left = self.actors_ui.gun.as_ref().map(|g| g.reloading(&self.world));
         self.actors_ui.characters = characters(&self.world);
         self.actors_ui.vehicles = vehicles(&self.world);
     }

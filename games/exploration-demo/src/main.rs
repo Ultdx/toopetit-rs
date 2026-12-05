@@ -2,7 +2,7 @@
 //! (`tp_sdk::game`) alone:
 //! - a scene, its player a character of the scene's models (Erika in the demo's scene), else the humanoid of the Actor tool, walked in
 //!   the third or first person (V); without one, a free camera;
-//! - its vehicles got into and out of (E) and driven;
+//! - its vehicles got into (E: its driver rides on its seat) and out of, and driven; a tank's gun fired with the left button;
 //! - the tools of a hotbar (1 to 8: dig, build, blast, shoot, slice, fire, water, torch) used with the left button: Build lays 20 cm
 //!   blocks into a construction of the player's own; the dig's and the blast's size (- and =); undo (Z), redo (Y);
 //! - a torch carried in the hand (T), a loose body grabbed (G) and thrown (the left button), crouching (C);
@@ -27,7 +27,8 @@ use tp_sdk::game::held::{HeldTool, hold_torch};
 use tp_sdk::game::torches::TorchLook;
 use tp_sdk::game::input::View;
 use tp_sdk::game::tools::{Aim, Hotbar, Tool, ToolOutcome, redo, undo, use_tool};
-use tp_sdk::game::vehicle::{Pilot, nearest_vehicle};
+use tp_sdk::game::turret::Turret;
+use tp_sdk::game::vehicle::{Pilot, VehicleKind, nearest_vehicle};
 use tp_sdk::game::weather::{PRESETS, set_weather};
 use tp_world::ACTOR_TOOL_MODELS;
 
@@ -50,6 +51,8 @@ struct Demo {
     torch: Option<HeldTool>,
     held: Option<Grab>,
     construction: Option<Construction>,
+    /// The gun of the tank driven (made at its first shot).
+    gun: Option<Turret>,
 }
 
 /// A block of the Build tool (m), and the speed a body is thrown at (m/s).
@@ -111,6 +114,21 @@ impl Demo {
             ToolOutcome::Refused(why) => cx.toast(why),
             ToolOutcome::Sliced(n) => cx.toast(format!("Sliced into {n} pieces")),
             _ => {}
+        }
+    }
+
+    /// The left button while driving a tank: its gun fired where the view looks.
+    fn fire_gun(&mut self, cx: &mut GameContext) {
+        let Some(p) = self.pilot.as_ref().filter(|p| p.vehicle.kind == VehicleKind::Tracks) else { return };
+        if self.gun.as_ref().is_none_or(|g| g.vehicle != p.vehicle.object) {
+            self.gun = Turret::on(cx.world, p.vehicle.object);
+        }
+        let Some(gun) = self.gun.as_mut() else { return };
+        let aim = Aim { from: cx.view.eye, dir: cx.view.forward(), reach: gun.range };
+        self.seed = self.seed.wrapping_add(1);
+        match gun.fire(cx.world, &aim, self.seed) {
+            Ok(shot) => cx.event(shot.blast),
+            Err(why) => cx.toast(why),
         }
     }
 
@@ -289,11 +307,15 @@ impl Game for Demo {
     }
 
     fn on_button(&mut self, cx: &mut GameContext, button: MouseButton, pressed: bool) {
-        if pressed && button == MouseButton::Left && self.pilot.is_none() {
-            match self.held.take() {
-                Some(g) => g.release(cx.world, cx.view.forward(), THROW),
-                None => self.use_held(cx),
-            }
+        if !pressed || button != MouseButton::Left {
+            return;
+        }
+        if self.pilot.is_some() {
+            return self.fire_gun(cx);
+        }
+        match self.held.take() {
+            Some(g) => g.release(cx.world, cx.view.forward(), THROW),
+            None => self.use_held(cx),
         }
     }
 
@@ -318,7 +340,12 @@ impl Game for Demo {
         if let Some(p) = &self.pilot {
             if let Some(v) = p.view(cx.world) {
                 let rpm = v.wheel_rpm.map_or(String::new(), |r| format!(", wheels {r:.0} rpm"));
-                lines.push(format!("{}: {:.0} km/h{rpm}, damage {:.0} % (WASD, Space brakes, V the view, E gets out)", p.vehicle.name, v.speed * 3.6, v.damage * 100.0));
+                let gun = match self.gun.as_ref().filter(|g| g.vehicle == p.vehicle.object).map(|g| g.reloading(cx.world)) {
+                    _ if p.vehicle.kind != VehicleKind::Tracks => String::new(),
+                    Some(t) if t > 0.0 => format!(", the gun reloads ({t:.1} s)"),
+                    _ => ", the left button fires the gun".into(),
+                };
+                lines.push(format!("{}: {:.0} km/h{rpm}, damage {:.0} %{gun} (WASD, Space brakes, V the view, E gets out)", p.vehicle.name, v.speed * 3.6, v.damage * 100.0));
             }
         }
         if self.held.is_some() {

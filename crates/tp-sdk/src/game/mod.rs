@@ -7,7 +7,8 @@
 //! - [`character`]: a character the player walks (`actor/v1`), its clips by what it does;
 //! - [`characters`]: the world's characters spawned, listed, made limp, removed;
 //! - [`camera`]: the first and third person and the chase views;
-//! - [`vehicle`]: the world's vehicles driven (`vehicle/v1`), got into and out of;
+//! - [`vehicle`]: the world's vehicles driven (`vehicle/v1`), got into and out of, ridden on a seat;
+//! - [`turret`]: a vehicle's gun, fired where the view looks, reloaded;
 //! - [`tools`]: dig, build, blast, shoot, slice, fire, water, torches along an aim; undo, redo; a hotbar;
 //! - [`construction`]: blocks built into a construction of the player's own (`create-structure/v1`) and taken away;
 //! - [`grab`]: a body taken, held before the eye, let go or thrown;
@@ -26,5 +27,6 @@ pub mod held;
 pub mod input;
 pub mod tools;
 pub mod torches;
+pub mod turret;
 pub mod vehicle;
 pub mod weather;

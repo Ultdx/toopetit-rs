@@ -50,6 +50,18 @@ pub fn vehicles(world: &VoxelWorld) -> Vec<VehicleInfo> {
         .collect()
 }
 
+/// The objects of the vehicle on object `object`: its own, its mounted parts' and those of the characters who ride it (what a chase view
+/// or its gun sees through).
+pub fn with_riders(world: &VoxelWorld, object: ObjectId) -> Vec<ObjectId> {
+    let mut own = vec![object];
+    own.extend(world.vehicles.iter().filter(|v| v.id == object).flat_map(|v| v.parts.iter().map(|p| p.object)));
+    if let Some(name) = world.objects.get(object).map(|o| o.name.as_str()) {
+        let riders = world.model_actors.list.iter().filter(|a| a.riding.as_ref().is_some_and(|(v, _)| v == name));
+        own.extend(riders.flat_map(|a| a.parts.iter().copied()));
+    }
+    own
+}
+
 /// The vehicle whose box comes within `reach` m of `point`, the nearest.
 pub fn nearest_vehicle(world: &VoxelWorld, point: DVec3, reach: f64) -> Option<VehicleInfo> {
     let mut best: Option<(f64, VehicleInfo)> = None;

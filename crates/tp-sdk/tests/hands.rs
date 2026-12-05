@@ -1,6 +1,6 @@
 //! The game SDK's hands: a torch carried, a body grabbed and thrown, blocks built into a construction and taken away; a character
-//! crouching; a vehicle's telemetry and cockpit view. On a bare world; the character and the car of the oracle's scenes (skipped
-//! without them).
+//! crouching; a vehicle's telemetry and cockpit view; a tank's gun. On a bare world; the character, the car and the tank of the oracle's
+//! scenes (skipped without them).
 
 use std::path::Path;
 
@@ -12,11 +12,13 @@ use tp_sdk::game::camera::{CameraRig, ViewMode};
 use tp_sdk::game::character::{CROUCH_CAPSULE, CharacterController, character_state};
 use tp_sdk::game::characters::{remove_character, spawn_character};
 use tp_sdk::game::construction::Construction;
+use tp_sdk::game::events::GameEvent;
 use tp_sdk::game::grab::grab;
 use tp_sdk::game::held::hold_torch;
 use tp_sdk::game::input::Controls;
 use tp_sdk::game::tools::Aim;
 use tp_sdk::game::torches::TorchLook;
+use tp_sdk::game::turret::Turret;
 use tp_sdk::game::vehicle::{Pilot, vehicles};
 use tp_voxel::Palette;
 use tp_world::{Command, CommandOutcome, FIXED_DT, Mode, UndoMode, VoxelWorld};
@@ -162,4 +164,29 @@ fn a_character_carries_a_torch_crouches_and_drives_with_its_telemetry() {
     let cockpit = rig.chase(&w, added.object, v.target, v.distance, v.heading, 0.0, 1.0);
     let (lo, hi) = w.objects[added.object].world_aabb();
     assert!(cockpit.eye.y > hi.y - 0.2 && cockpit.eye.x > lo.x && cockpit.eye.x < hi.x, "over the car: {} in {lo}..{hi}", cockpit.eye);
+}
+
+#[test]
+fn a_tanks_gun_fires_past_it_and_reloads() {
+    let Some(source) = oracle() else { return };
+    let mut w = world();
+    let kit = read_scene_vehicle("test-vehicles", "tank", &source, (*w.palette).clone()).unwrap().expect("test-vehicles' tank");
+    let added = w.add_vehicle(&kit, "tank", DVec3::new(0.0, 0.0, -2.0), 0.0).unwrap();
+    steps(&mut w, 30);
+    let mut gun = Turret::on(&w, added.object).unwrap();
+    let (lo, hi) = w.objects[added.object].world_aabb();
+    let muzzle = gun.muzzle_now(&w).unwrap();
+    assert!(muzzle.x > lo.x && muzzle.x < hi.x && muzzle.z > lo.z && muzzle.z < hi.z && muzzle.y > lo.y + 1.0, "its muzzle on it: {muzzle}");
+    // (from behind and over it, through it, to the ground 6 m past its front: the shell lands there, not on the tank)
+    let x = (lo.x + hi.x) * 0.5;
+    let from = DVec3::new(x, hi.y + 1.5, lo.z - 3.0);
+    let aim = Aim { from, dir: (DVec3::new(x, 0.0, hi.z + 6.0) - from).normalize(), reach: 100.0 };
+    let shot = gun.fire(&mut w, &aim, 1).expect("fired");
+    assert!(shot.to.z > hi.z, "past the tank: {} beyond {}", shot.to, hi.z);
+    let GameEvent::Blast { cells, radius, .. } = shot.blast else { panic!("{:?}", shot.blast) };
+    assert!(cells > 1000 && radius == gun.radius, "a crater: {cells} cells");
+    assert!(gun.fire(&mut w, &aim, 2).is_err() && gun.reloading(&w) > 1.0, "reloading");
+    steps(&mut w, 95);
+    assert_eq!(gun.reloading(&w), 0.0);
+    assert!(gun.fire(&mut w, &aim, 3).is_ok(), "fired again");
 }

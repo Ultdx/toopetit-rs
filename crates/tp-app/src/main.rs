@@ -56,7 +56,7 @@ struct CliConfig {
     measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`,
     /// either with its radius in m: `dig=0.6`, `torch`, `crowns`: the F3 panel's "Fine Crowns" changed, `scene=<id>`: that scene loaded as
-    /// the scene list loads it, the Actors & Vehicles section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`, `w`, `hand`), a weather
+    /// the scene list loads it, the Actors & Vehicles section's (`ui_actors.rs`: `character`, `vehicle` or `vehicle=<n>`, `f`, `e`, `w`, `hand`, `gun`), a weather
     /// by name (`storm`, `downpour`, …), `weather-panel`: the Weather & Atmosphere panel opened, `end`: nothing), the longest frame of each
     /// stretch between two printed.
     play: Vec<(f64, String)>,
@@ -422,8 +422,11 @@ impl ActiveApp {
         self.sync.objects(&mut self.world, &mut self.renderer);
     }
 
-    /// Execute the active sandbox tool along the center camera ray.
+    /// Execute the active sandbox tool along the center camera ray (driving a tank: its gun, `ui_actors.rs`).
     fn fire_active_tool(&mut self) {
+        if self.fire_gun() {
+            return;
+        }
         let eye = DVec3::from_array(self.camera.eye);
         let fwd = DVec3::from_array(self.camera.forward());
         match self.active_tool {
@@ -448,17 +451,8 @@ impl ActiveApp {
             SandboxTool::Explode => {
                 if let Some(hit) = self.world.reach(eye, fwd, 120.0) {
                     self.blast_seed = self.blast_seed.wrapping_add(1);
-                    // (its shock wave through the image and the camera shaken, as the oracle's app: `app.ts`, tool `explode`; its
-                    // force on the oracle's scale of 100)
                     let (r, force) = (BLAST_RADIUS.clamp(self.tool_sizes.blast_m), 1600.0f64);
-                    let push = 0.03 * (force / 100.0).min(1.5);
-                    self.renderer.shockwave(hit.point.to_array(), 3.0 + r * 4.0, push, self.world.time_s);
-                    let d = (hit.point - eye).length();
-                    let reach = 3.0 + 6.0 * r;
-                    let amp = 0.06 * (force / 100.0).min(1.5) * (r / 0.4).min(1.0) / (1.0 + (d / reach) * (d / reach));
-                    if amp > 0.002 {
-                        self.shakes.push((Instant::now(), amp));
-                    }
+                    self.blast_seen(hit.point, r, force);
                     if let CommandOutcome::Explode(rep) = self.world.apply_command(Command::Explode {
                         center: hit.point,
                         radius_m: r,
@@ -530,6 +524,19 @@ impl ActiveApp {
                 self.use_actor_tool(u, limp);
             }
             SandboxTool::Torch => self.use_torch_tool(),
+        }
+    }
+
+    /// A blast of radius `r` m and force `force` at `point` seen and felt: its shock wave through the image and the camera shaken, as the
+    /// oracle's app (`app.ts`, tool `explode`; its force on the oracle's scale of 100).
+    pub(crate) fn blast_seen(&mut self, point: DVec3, r: f64, force: f64) {
+        let push = 0.03 * (force / 100.0).min(1.5);
+        self.renderer.shockwave(point.to_array(), 3.0 + r * 4.0, push, self.world.time_s);
+        let d = (point - DVec3::from_array(self.camera.eye)).length();
+        let reach = 3.0 + 6.0 * r;
+        let amp = 0.06 * (force / 100.0).min(1.5) * (r / 0.4).min(1.0) / (1.0 + (d / reach) * (d / reach));
+        if amp > 0.002 {
+            self.shakes.push((Instant::now(), amp));
         }
     }
 
@@ -713,7 +720,8 @@ impl ActiveApp {
                 if let Some(p) = WeatherPreset::ALL.into_iter().find(|p| p.name() == other) {
                     self.world.apply_command(Command::Weather(p.command_at([self.camera.eye[0], self.camera.eye[2]], true)));
                 } else {
-                    self.play_actors(other);
+                    // (with its value: `vehicle=1`)
+                    self.play_actors(if value.is_some() { &action } else { other });
                 }
             }
         }
