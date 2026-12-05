@@ -3458,3 +3458,85 @@ search resumable over the steps was written for it, and dropped: the bricks were
 **PASS** (`regional_*`, `supports_oracle`, and before the last change `felling_oracle`, `constructions`, `cut_body_world`, `structure_world`,
 `rough_play`). New: `the_bricks_around_a_body_stay_while_the_focus_moves` (280 bricks made; 790 without the fix),
 `regional_buildings_stand_at_their_first_check`. Not checked in `tp-app`.
+
+### Session 41 (branch `claude/track-e`) — 05/12/2026 : Track E, the Game SDK, Torches, Characters and Vehicles in the Editor
+
+**Torches (E2, first part).** The renderer's point lights were gathered once, when the scene loaded (`renderer.rs`: `collect_lights` in
+`load_scene`): a torch put down at run time, or a glowing object that moved, lit nothing new.
+- **Each frame** they are now: the lights the world's objects carry (`VoxelObject::lights`, a placed torch's), handed over with the objects'
+  poses (`set_object_lights`); then every other object's glow, kept in the object's own metres and placed where the object is now
+  (`ObjectTreeEntry::light_now`); then a closed scene's room light (`lab`). An object with its own light is not lit again by its glowing cells
+  (the oracle's `o.light ?? emissiveLight(o)`).
+- **The 16 direct lights are the nearest to the eye**, as the oracle's planner takes them; before, the first 16 in load order.
+- **The light grids get a held copy of the list**, replaced only when a light moves 8 cm (half a fine cell) or changes its radius: the grids
+  start again whenever their lights change (`lighting.rs` hashes their exact positions), and a light on a body still settling would have kept
+  them running at every frame.
+- **The built-in `light` matter glows but gives no light** (its look has no intensity): only a scene's palette entry with an intensity makes a
+  point light of its cells. The torch's flame is that matter, and the torch's light is the object's own: no light counted twice.
+
+**The Torch tool (key `0`).** The game SDK's torches (`tp_sdk::game::torches`, the demo's torch: a 2 × 22 × 2 cm stick of wood under a
+4 × 5 × 4 cm flame of `light`), put down by `place/v1` where the aim meets a floor; on a wall, held out from it with its flame at the point,
+resting on what holds the wall; refused under a ceiling. The F3 panel's new **Actors & Vehicles** section sets its light's reach (1 to 12 m)
+and warmth (a white light to the demo's flame), and clears them. A torch put down while the simulation is paused is drawn at once.
+
+**The game SDK (E1).** `tp-sdk` now depends on `tp-world` (nothing depended on `tp-sdk`: no cycle) and gains `game`, wasm-clean, plain values
+in and commands out:
+- `input`: the player's `Controls` (axes, held buttons, the view's heading and pitch) and a `View`;
+- `character`: a model actor walked by the controls (`actor/v1`: its motion, pace, jump), its clip chosen by what it does from the names its
+  model has (`ClipRoles`: idle, walk, run, jump, each falling back on the other gait), its feet kept for a camera drawn between two steps;
+- `characters`: spawned, listed, made limp and stood up, removed;
+- `camera`: the first person (22 cm before the eyes, out of the character's own head) and the third (the demo's 2.8 m back, 1.42 m up, 0.42 m
+  right), pulled in before what stands between, eased back out; the vehicles' chase view;
+- `vehicle`: the world's vehicles driven by kind (`vehicle/v1`, the demo's `pilot.ts`: a plane's throttle held, a boat a plane without
+  wheels), the nearest one, got into (a seat when it has one, else the character leaves the world, its spawn kept) and out of (beside it, its
+  brakes held);
+- `tools`: dig, build, blast, shoot, slice, fire, water, torches along an aim, undo and redo, a hotbar;
+- `events`: what happened, typed: the weather's lightning between two frames with its thunder's delay (343 m/s), the actors' hits, the step
+  rules' events, the tools' blasts;
+- `weather`: a named weather set in, a game's own event, the weather at a point.
+
+**A vehicle of any scene in any other.** `tp_scene::read_scene_vehicle` reads a scene's vehicle and the objects placed relative to it, built
+as their scene builds them, on the palette of the world that will take it (its scene's entries after the world's): its volumes' bytes are
+then the world's own. `VoxelWorld::add_vehicle` makes it where asked (standing on its lowest point, turned to a heading) and mounts its parts
+as a scene's vehicle is (`make_vehicle`); refused, to be read again, when the world's palette changed meanwhile. `remove_vehicle` takes it
+away with its parts. `scene_vehicles` lists the folder's (a car, a tank, a plane in the oracle's scenes).
+
+**Actors & Vehicles in `tp-app` (E2, second part)**, on the SDK's controllers: Spawn Character (Erika when her files are there, else the
+humanoid), Control / Let Go (`F`), Ragdoll / Stand, Remove; Spawn Vehicle from the folder's catalogue, Drive / Get Out (`E`), Remove; first or
+third person. The editor gives the controls before each step and places the camera where the SDK's rig says; a HUD line tells what is held.
+`F` takes the character nearest the camera wherever it is; `E` a vehicle within 30 m of the free camera, or 3.5 m of a held character's
+feet. `E` no longer flies up (Space does).
+
+**`tp-game` and the exploration demo (E1).** tp-app's sync of the world into the renderer moves, unchanged, into a new crate, `tp-game`
+(`WorldSync`): the game host uses the same code. The host (`tp_game::run`, `Game`, `GameContext`): a window, the renderer at tp-app's quality,
+a scene, the world stepped at 60 Hz with the game's hooks around each step, its events, its camera, its interface. `games/exploration-demo`,
+on the host and the SDK alone: the demo's own scene, Erika walked in the third or first person (`V`), the vehicles (`E`), eight tools on the
+left button, undo and redo, the weather (`[`, `]`), the thunder on the HUD.
+
+**Measured.** The torches, A-B-A-B under the bench lock (`tp-bench gpu`, 1280 × 720, 16 frames after the warm-up; A: `play\tp-bench.exe`
+at `56d1e7b`, B: `c3dde85`; 0 `rustc`, the GPU idle before each run):
+
+| scene | GPU ms, A1 / A2 | GPU ms, B1 / B2 | renderer sync (CPU ms), A1 / A2 | B1 / B2 |
+| --- | --- | --- | --- | --- |
+| `lab` | 4.61 / 4.52 | 4.54 / 4.26 | 0.34 / 0.36 | 0.44 / 0.42 |
+| `fortress` | 3.53 / 3.54 | 3.64 / 4.24 | 5.97 / 6.41 | 6.38 / 6.61 |
+| `big-city` | 18.13 / 17.54 | 17.64 / 17.36 | 16.93 / 11.36 | 7.20 / 11.16 |
+
+Nothing measurable on the GPU; the lights made each frame cost a tenth of a millisecond at most on the CPU. `caves` with `--play=3:torch`:
+the torch in the chasm lights its walls at once (`notes\torches-caves-main.png`, `torches-caves-after.png`). In `lab` the aim fell on
+the rounded soap, where the place is taken: no torch (a torch needs a flat floor or a wall).
+
+**The panel and the demo seen** (`--play`, release builds, under the bench lock):
+- `tp-app --scene=test-vehicles --play=2:character,3.5:f,4:w,6.5:w`: Erika spawned ahead of the camera, held, run for 2.5 s, seen from over
+  her shoulder. The longest frame 68.8 ms when she is read and spawned, then 24 ms at most.
+- `--play=2:vehicle,5:e,5.5:w`: the catalogue's car spawned (the longest frame 93.7 ms: its scene read and built on a thread, then added),
+  `E` got into the vehicle nearest the camera (the scene's tank), driven 3 s: the chase view behind it, its tracks printed.
+- `exploration-demo`: the demo's scene, Erika from behind in the third person.
+- **Found by the first shots:** the chase and third-person views cast their ray back from inside what they follow, met it and pulled the
+  camera 30 cm into it (a black image, a close wall). The ray now goes through the followed character's parts and the vehicle with its
+  mounted parts; tested.
+
+**Not done (E1's list):** crouching and swimming (the engine has neither), a held tool on the hand's anchor, a vehicle's cockpit view and its
+gear, RPM and damage, grab and throw, building into `create-structure/v1`, an inventory beyond the hotbar, audio (no `tp-audio` yet).
+**Erika's clips** in the oracle's `test-mixamo` are now `run`, `idle` and `attack` (oracle `d1e2e44`, at Yohan's word: `course` was French):
+the Actor tool's Erika stands in `idle`, the actors dump's schedule and Erika's local golden follow (`erikas_actors_as_the_oracles` passes).
