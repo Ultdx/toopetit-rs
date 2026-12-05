@@ -81,7 +81,7 @@ fn cloudFront(p: vec2f) -> f32 {
   if (P.frontShape.y > 0.0) { w *= 1.0 - smoothstep(P.frontShape.y - P.frontShape.z, P.frontShape.y, abs(dot(vec2f(-P.front.y, P.front.x), p) - P.frontShape.x)); }
   return w;
 }
-struct View { viewProjection: mat4x4f, now: vec4f, mask: vec4f, shore: vec4f, waves: array<vec4f, 3>, drift: array<vec4f, 6> };
+struct View { viewProjection: mat4x4f, now: vec4f, mask: vec4f, shore: vec4f, waves: array<vec4f, 3>, drift: array<vec4f, 6>, farSea: vec4f, swell: vec4f };
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<uniform> V: View;
 @group(0) @binding(2) var sceneCopy: texture_2d<f32>;
@@ -269,9 +269,11 @@ fn seenAt(q: vec3f, size: vec2f) -> vec2f {
   let uv = vec2f(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
   return select(vec2f(-1.0), uv * size, c.w > 0.0 && all(uv >= vec2f(0.0)) && all(uv < vec2f(1.0)));
 }
-// (a pixel's own number from 0 to 1, different each frame: interleaved gradient noise, its frames 5.588 pixels apart)
+// (a pixel's own number from 0 to 1, different each frame (P.jitter.z: the frame, of 64): interleaved gradient noise, its frames 5.588 pixels
+// apart; 0.5 without the image's smoothing over frames (P.jitter.w 2), which would leave it as noise)
 fn pixelNoise(pix: vec2f) -> f32 {
-  let q = pix + 5.588238 * (V.now.x % 64.0);
+  if (P.jitter.w > 1.5) { return 0.5; }
+  let q = pix + 5.588238 * P.jitter.z;
   return fract(52.9829189 * fract(dot(q, vec2f(0.06711056, 0.00583715))));
 }
 // Reflection of the scene in the water (phase 26.3, P.extras.y): the reflected ray from the surface walked in the image copy (screen
@@ -284,7 +286,7 @@ fn pixelNoise(pix: vec2f) -> f32 {
 fn waterReflection(world: vec3f, rv: vec3f, d: f32, jitter: f32) -> vec4f {
   if (P.extras.y <= 0.0 || rv.y <= 0.0) { return vec4f(0.0); }
   let size = vec2f(textureDimensions(sceneCopy));
-  var s = (0.1 + d * 0.01) * (0.6 + 0.8 * jitter); var prev = 0.0;
+  var s = (0.1 + d * 0.01) * (0.75 + 0.5 * jitter); var prev = 0.0;
   for (var i = 0; i < 16; i++) {
     let px = seenAt(world + rv * s, size);
     if (px.x < 0.0) { break; }
@@ -413,10 +415,11 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   let far = river * V.drift[5].w * mix(0.5 * smoothstep(0.01, 0.12, over), 1.0, smoothstep(12.0, 90.0, d));
   let sigma = vec3f(0.42, 0.12, 0.09) + river * vec3f(1.3, 1.1, 1.2);
   // (the port's: the bed is lit through the water over it too, its depth, before it is seen through the water's path to the eye: sand turns
-  // turquoise and fades to the deep blue as the water deepens; seen through the path alone, a shallow bed kept its own colour)
+  // turquoise and fades to the deep blue as the water deepens; seen through the path alone, a shallow bed kept its own colour. Clear water's
+  // absorption only on the way down: a river's silt is in its path already)
   let path = max(far * 0.6 / max(view.y, 0.15), abs(behind.w) - d);
   let T = exp(-path * sigma);
-  let down = exp(-min(path * max(abs(view.y), 0.05), 30.0) * sigma);
+  let down = exp(-min(path * max(abs(view.y), 0.05), 30.0) * vec3f(0.42, 0.12, 0.09));
   let sunNow = waterSun(world);
   let sun = sunNow.x;
   let lit = P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4 * sun;
@@ -510,11 +513,12 @@ struct Water { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
   // (a column's side or top seen from its back, the eye out of the water: never seen through the water, phase 30h.3; drawn as seen
   // from under the water, dark triangles at a river's mouth)
   if (V.now.w <= 0.0 && dot(P.eye.xyz - i.world, i.normal) < 0.0) { discard; }
-  // (its run, the port's: down its surface's slope at Manning's speed, depth^(2/3) √slope / 0.035, at most 4 m/s; a column's side none)
+  // (its run, the port's: down its surface's slope at Manning's speed, depth^(2/3) √slope / n (V.swell.y: the world's n), at most 4 m/s; a
+  // column's side none)
   let nn = normalize(i.normal);
   let tilt = length(nn.xz);
   var flow = vec2f(0.0);
-  if (nn.y > 0.3 && tilt > 1e-4) { flow = nn.xz / tilt * min(pow(max(i.depth, 0.02), 0.6667) * sqrt(tilt / nn.y) / 0.035, 4.0); }
+  if (nn.y > 0.3 && tilt > 1e-4) { flow = nn.xz / tilt * min(pow(max(i.depth, 0.02), 0.6667) * sqrt(tilt / nn.y) / V.swell.y, 4.0); }
   // (at the foot of a waterfall: foam, as on a high crest)
   var o = waterShade(i.world, nn, i.position.xy, select(-1.0, 1.15, i.foot > 0.5), flow, 0.0);
   // A waterfall (a side over 15 cm): white streaks falling over the water seen through it.
@@ -564,6 +568,6 @@ struct River { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
   let fall = (i.b.z - i.a.z) / max(dot(ab, ab), 1e-6);
   // (its run, the port's: downstream at Manning's speed for 60 cm of water, 0.3 to 3 m/s)
   let slope = abs(i.b.z - i.a.z) / max(length(ab), 1e-3);
-  let flow = ab / max(length(ab), 1e-3) * select(-1.0, 1.0, i.b.z <= i.a.z) * clamp(0.71 * sqrt(slope) / 0.035, 0.3, 3.0);
+  let flow = ab / max(length(ab), 1e-3) * select(-1.0, 1.0, i.b.z <= i.a.z) * clamp(0.71 * sqrt(slope) / V.swell.y, 0.3, 3.0);
   return waterShade(i.world, normalize(vec3f(-ab.x * fall, 1.0, -ab.y * fall)), i.position.xy, -1.0, flow, 0.0);
 }

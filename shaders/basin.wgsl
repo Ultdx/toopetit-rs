@@ -269,9 +269,11 @@ fn seenAt(q: vec3f, size: vec2f) -> vec2f {
   let uv = vec2f(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
   return select(vec2f(-1.0), uv * size, c.w > 0.0 && all(uv >= vec2f(0.0)) && all(uv < vec2f(1.0)));
 }
-// (a pixel's own number from 0 to 1, different each frame: interleaved gradient noise, its frames 5.588 pixels apart)
+// (a pixel's own number from 0 to 1, different each frame (P.jitter.z: the frame, of 64): interleaved gradient noise, its frames 5.588 pixels
+// apart; 0.5 without the image's smoothing over frames (P.jitter.w 2), which would leave it as noise)
 fn pixelNoise(pix: vec2f) -> f32 {
-  let q = pix + 5.588238 * (V.now.x % 64.0);
+  if (P.jitter.w > 1.5) { return 0.5; }
+  let q = pix + 5.588238 * P.jitter.z;
   return fract(52.9829189 * fract(dot(q, vec2f(0.06711056, 0.00583715))));
 }
 // Reflection of the scene in the water (phase 26.3, P.extras.y): the reflected ray from the surface walked in the image copy (screen
@@ -284,7 +286,7 @@ fn pixelNoise(pix: vec2f) -> f32 {
 fn waterReflection(world: vec3f, rv: vec3f, d: f32, jitter: f32) -> vec4f {
   if (P.extras.y <= 0.0 || rv.y <= 0.0) { return vec4f(0.0); }
   let size = vec2f(textureDimensions(sceneCopy));
-  var s = (0.1 + d * 0.01) * (0.6 + 0.8 * jitter); var prev = 0.0;
+  var s = (0.1 + d * 0.01) * (0.75 + 0.5 * jitter); var prev = 0.0;
   for (var i = 0; i < 16; i++) {
     let px = seenAt(world + rv * s, size);
     if (px.x < 0.0) { break; }
@@ -413,10 +415,11 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   let far = river * V.drift[5].w * mix(0.5 * smoothstep(0.01, 0.12, over), 1.0, smoothstep(12.0, 90.0, d));
   let sigma = vec3f(0.42, 0.12, 0.09) + river * vec3f(1.3, 1.1, 1.2);
   // (the port's: the bed is lit through the water over it too, its depth, before it is seen through the water's path to the eye: sand turns
-  // turquoise and fades to the deep blue as the water deepens; seen through the path alone, a shallow bed kept its own colour)
+  // turquoise and fades to the deep blue as the water deepens; seen through the path alone, a shallow bed kept its own colour. Clear water's
+  // absorption only on the way down: a river's silt is in its path already)
   let path = max(far * 0.6 / max(view.y, 0.15), abs(behind.w) - d);
   let T = exp(-path * sigma);
-  let down = exp(-min(path * max(abs(view.y), 0.05), 30.0) * sigma);
+  let down = exp(-min(path * max(abs(view.y), 0.05), 30.0) * vec3f(0.42, 0.12, 0.09));
   let sunNow = waterSun(world);
   let sun = sunNow.x;
   let lit = P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4 * sun;

@@ -166,6 +166,8 @@ pub struct WaterPassGpu {
     /// The swell changing slowly over the sea (the port's, `sea.wgsl:swellFields`): as the physics' waves are
     /// (`ShallowWater::varied_swell`), so what floats rides the waves drawn.
     pub varied_swell: bool,
+    /// The water's Manning coefficient (the world's, `ShallowConfig::manning`): how fast the rivers drawn run (`water.wgsl`).
+    pub manning: f32,
 }
 
 impl WaterPassGpu {
@@ -309,6 +311,7 @@ impl WaterPassGpu {
             rivers: None,
             far: true,
             varied_swell: false,
+            manning: 0.035,
         })
     }
 
@@ -625,6 +628,7 @@ impl WaterPassGpu {
             data[64..68].copy_from_slice(&[*x as f32, *z as f32, *c as f32, 1.0]);
         }
         data[68] = if self.varied_swell { 1.0 } else { 0.0 };
+        data[69] = self.manning.max(0.01);
         queue.write_buffer(&self.view_buf, 0, bytemuck::cast_slice(&data));
         // (the basins' tiles written when new or changed, their levels every frame)
         self.basins.upload(device, queue);
@@ -780,12 +784,14 @@ fn water_clock(data: &mut [f32; VIEW_FLOATS], t: f64) {
     let w = [sea_wind.cos(), sea_wind.sin()];
     let c = [-w[1], w[0]];
     let mut f = 1.7f64;
+    // (the ripples' drifts wrap at 1e5, the port's: their gradient noise has no period, and at 1e4 their finest octave jumped every 45 min)
+    let far_wrap = |v: f64| v - 1e5 * (v / 1e5).floor();
     for o in 0..3 {
         let run = t * (9.81 / (2.0 * PI * f)).sqrt() * f;
-        data[at + 4 * o] = wrap(-w[0] * run) as f32;
-        data[at + 4 * o + 1] = wrap(-w[1] * run) as f32;
-        data[at + 4 * o + 2] = wrap(c[0] * run * 0.8) as f32;
-        data[at + 4 * o + 3] = wrap(c[1] * run * 0.8) as f32;
+        data[at + 4 * o] = far_wrap(-w[0] * run) as f32;
+        data[at + 4 * o + 1] = far_wrap(-w[1] * run) as f32;
+        data[at + 4 * o + 2] = far_wrap(c[0] * run * 0.8) as f32;
+        data[at + 4 * o + 3] = far_wrap(c[1] * run * 0.8) as f32;
         f *= 2.3;
     }
     let d = [t * 0.21, t * 0.13, -t * 0.37, t * 0.29, t * 3.5, t * 6.0, t * 0.04, t * 0.025, -t * 0.07, t * 0.05];
