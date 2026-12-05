@@ -12,6 +12,7 @@
 
 mod actor_tool;
 mod camera;
+mod measure;
 mod ui;
 
 use std::collections::HashMap;
@@ -47,6 +48,7 @@ struct CliConfig {
     shaders_dir: PathBuf,
     /// `--shot=<png>`: the frame saved there `--shot-after=<s>` seconds (6 by default) after the scene's load, then the app closes.
     shot: Option<(PathBuf, f64)>,
+    measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`,
     /// `crowns`: the F3 panel's "Fine Crowns" changed, `end`: nothing), the longest frame of each stretch between two printed.
     play: Vec<(f64, String)>,
@@ -86,6 +88,7 @@ impl CliConfig {
             scenes_dir,
             shaders_dir,
             shot,
+            measure: measure::MeasureArgs::parse(&flag),
             play,
             eye,
         }
@@ -128,6 +131,7 @@ struct ActiveApp {
     time_scale: f64,
     /// `--shot`: where and when the frame is saved; `done` once it is (the app then closes).
     shot: Option<(PathBuf, Instant)>,
+    measure: Option<measure::Measure>,
     /// `--play`: the actions left, the last one done, and the frames since: the longest (ms), those over 33 ms.
     play: std::collections::VecDeque<(Instant, String)>,
     played: Option<(String, f64, u32)>,
@@ -221,6 +225,7 @@ impl ActiveApp {
         renderer.options.warm_ms = 4000.0;
         // (the trees up close in branches and fronds, Yohan's wish: the F3 panel's "Fine Crowns" goes back to the oracle's)
         renderer.options.near_crowns = true;
+        renderer.options.view_distance_m = cfg.measure.view_km.map(|km| (km * 1000.0) as f32);
 
         let source = FsAssetSource::new(&cfg.scenes_dir);
         let available_scenes = list_scenes(&source)
@@ -327,6 +332,7 @@ impl ActiveApp {
             last_stats: RenderStats::default(),
             toast: None,
             shot: cfg.shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + Duration::from_secs_f64(*s))),
+            measure: cfg.measure.seconds.map(measure::Measure::new),
             play: cfg.play.iter().map(|(s, a)| (Instant::now() + Duration::from_secs_f64(*s), a.clone())).collect(),
             played: (!cfg.play.is_empty()).then(|| ("start".to_string(), 0.0, 0)),
             done: false,
@@ -942,6 +948,9 @@ impl ActiveApp {
         }
 
         output.present();
+        if self.measure.as_mut().is_some_and(|m| m.frame(&self.last_stats)) {
+            self.done = true;
+        }
 
         if let Some(next) = actions.load_scene {
             self.switch_scene(&next);
@@ -993,9 +1002,11 @@ impl ApplicationHandler for AppRunner {
         if self.state.is_some() {
             return;
         }
+        let (w, h) = self.cfg.measure.window.unwrap_or((1280, 720));
         let attrs = Window::default_attributes()
             .with_title(format!("toopetit-rs — {}", self.cfg.scene_id))
-            .with_inner_size(PhysicalSize::new(1280u32, 720u32));
+            .with_decorations(self.cfg.measure.window.is_none())
+            .with_inner_size(PhysicalSize::new(w, h));
         let window = Arc::new(event_loop.create_window(attrs).expect("create window"));
         match ActiveApp::new(window, &self.cfg) {
             Ok(app) => self.state = Some(app),
@@ -1199,6 +1210,8 @@ fn sync_water(
             shore: &m.shore,
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+        let far = world.water.sea_far.as_ref().map(|m| ([m.x0, m.z0, m.cell], m.nx as u32, &m.mask[..]));
+        renderer.water.set_far_sea(&ctx.device, &ctx.queue, far);
         let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
         renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
     }
