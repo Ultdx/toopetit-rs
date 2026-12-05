@@ -219,6 +219,22 @@ pub struct RenderOptions {
     /// Near the eye, a tree drawn in fronds shows its wood and its fronds alone, its voxel crown from where they fade (a departure from
     /// the oracle, which draws both). Read when a scene is loaded.
     pub near_crowns: bool,
+    /// Past the last level whose nodes stamp the scattered objects (7: cells of 1.28 m, about 2 km at the app's detail), the trees' rules
+    /// drawn as their forest's canopy by the terrain's generator (the port's own; the oracle draws nothing there). Read when a scene is
+    /// loaded.
+    pub far_canopy: bool,
+    /// A scene with trees and no fronds of its own (`environment.foliage`) gets its trees' default ones, from their kind and their crowns'
+    /// colours (`TerrainChunkJob::default_foliage`; the port's own). Read when a scene is loaded.
+    pub default_fronds: bool,
+    /// Where a scene's fronds give none: how far they are drawn (m) and the share of that from which they shrink (the oracle's 30 m and
+    /// 0.7); where they thin out, fewer and larger (m, from and to); where the voxel crowns take over from the view's rays (m, air to the
+    /// first, whole from the second; none: from where the fronds shrink to halfway to their end). Read when a scene is loaded.
+    pub frond_range: Option<[f64; 2]>,
+    pub frond_thin: Option<[f64; 2]>,
+    /// How wide an anchor's fronds spread (of its sphere's radius) and how many more there are (none: the oracle's 1.1 and the shape's
+    /// count): fronds that fill the crown the voxels draw.
+    pub frond_fill: Option<[f64; 2]>,
+    pub crown_air: Option<[f64; 2]>,
     /// The water passes (phase 18: sea, shallow water, lava, under the water).
     pub water: bool,
     /// The weather's clouds (phase 32.2) and rain and snow in flight (32.3), and their settings.
@@ -244,6 +260,9 @@ pub struct RenderOptions {
     /// How far the terrain is drawn (m), in place of the scene's `viewDistance`, from the next load on (`None`: the scene's). Its root window
     /// follows (`far_view::root_window`): what a PC does not keep up with, shorter.
     pub view_distance_m: Option<f32>,
+    /// How far a scene with terrain is drawn (m) when `view_distance_m` asks nothing (`None`: the scene's `viewDistance`). `tp-app`: 14 km,
+    /// Yohan's wish; the benches and goldens keep the scene's.
+    pub outdoor_view_m: Option<f32>,
 }
 
 impl Default for RenderOptions {
@@ -282,6 +301,12 @@ impl Default for RenderOptions {
             style: tp_scene::style::neutral_style(),
             foliage: true,
             near_crowns: false,
+            far_canopy: false,
+            default_fronds: false,
+            frond_range: None,
+            frond_thin: None,
+            frond_fill: None,
+            crown_air: None,
             water: true,
             clouds: true,
             cloud: CloudSettings::default(),
@@ -301,6 +326,7 @@ impl Default for RenderOptions {
             post: PostSettings::default(),
             budget: crate::budget::FrameBudget::default(),
             view_distance_m: None,
+            outdoor_view_m: None,
         }
     }
 }
@@ -828,7 +854,8 @@ impl VoxelRenderer {
             }
         }
         // (the player's own view distance: the fog and the depth's end with it)
-        if let Some(v) = self.options.view_distance_m.filter(|_| env.view_distance > 0.0) {
+        let asked = self.options.view_distance_m.or(self.options.outdoor_view_m.filter(|_| env.has_terrain));
+        if let Some(v) = asked.filter(|_| env.view_distance > 0.0) {
             env.far_distance *= v / env.view_distance;
             env.view_distance = v;
         }
@@ -856,6 +883,8 @@ impl VoxelRenderer {
                     .collect()
             })
             .unwrap_or_default();
+        (self.foliage.range_default, self.foliage.thin, self.foliage.fill, self.foliage.crown_air) =
+            (self.options.frond_range, self.options.frond_thin, self.options.frond_fill, self.options.crown_air);
         self.foliage
             .configure(device, queue, foliage_look.as_ref(), &scatter_ids);
 
@@ -892,9 +921,20 @@ impl VoxelRenderer {
         self.crowns = Vec::new();
         if let Some(rt) = self.tree_lod.terrain.as_mut() {
             rt.job.volumes = scene.volumes.clone();
+            // (a scene with trees and no fronds of its own: their default ones)
+            if self.options.default_fronds && foliage_look.is_none() {
+                if let Some(look) = rt.job.default_foliage() {
+                    self.foliage.configure(device, queue, Some(&look), &scatter_ids);
+                }
+            }
             // (the trees drawn in fronds near the eye: no crown in their finest nodes)
             if self.options.near_crowns {
                 self.crowns = rt.job.set_bare(self.foliage.fronded());
+            }
+            // (the far forests, where no scattered object is stamped)
+            if self.options.far_canopy {
+                let rules = rt.job.canopy_rules();
+                rt.gpu_gen.set_canopy(&rules, crate::tree_lod::STAMPED_MOST + 1);
             }
         }
         self.flag_crowns(queue);
