@@ -3350,3 +3350,35 @@ water's only: the goldens' sea has none.
 **Verification** (on `next` `afd94d0`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `water_off`, `standing_rivers`, `water_caves`,
 `water_world_oracle`, `water_rest_oracle`, `basins_oracle`, `shallow_dig_oracle` and `water_thread_oracle` pass. Captures of `test-landscape`, `test-rules` and
 `test-sea` looked at.
+
+---
+
+### Session 31, suite 4 (branch `claude/actors-1639f0`) — 05/12/2026 : Rough Play
+
+**`tp-bench play`** plays a scene without a window, from a seed: a player walks, flies and uses every tool of `tp-app` where the camera looks, through the
+world's functions its buttons call (and a grab, which no button does yet), the scene loaded again halfway. It watches for a panic (of any thread), a pose
+that is no number, a step or a tool over 100 ms, the memory, bodies sunk in the static matter or out of the world; it stops a world past 3000 bodies or
+10 minutes. Not there: the renderer, the particle water (the GPU's). The water's and the columns' threads make runs differ (`--threads=0` leaves them out).
+
+**Played:** lab, test-river, dunes, demo-load, test-landscape, test-city, big-city, test-castle, 3 simulated minutes each, three times over the night (seeds
+1, 3, 4; the last on `next` 0b1cc22): **no panic, no pose that is no number**.
+
+**Found and fixed** (tests: `rough_play.rs`):
+- **A hang in dunes:** a piece of 64 cells or fewer cut off while the grains are full (6000) became a body; a tree shot apart made one of each cell (5.4 GB,
+  Rapier for good). Dropped now (`drop_cells`, and the same in `world.rs` and `actor_parts.rs`); the larger pieces' budget is physics' (1c9868d). The test makes
+  35 objects without the fix, none with it.
+- **A cut bush fell through the ground:** felled, all its boxes are airy, so all were sensors. They hold it up when it has no solid box (the oracle's rule for a
+  tree's crown kept). A departure from the oracle.
+
+**Found, the owners':** slices of large objects (5.8 s in test-castle, physics: fixed, 520617a and 0b1cc22); regional bricks made in the step after a blast
+(`step_regional` → `regional_generate`, big-city, told).
+
+**Timed alone** (bench lock, CPU 10 and 17 %; the app's threads): p50 1 to 5 ms, p99 under 24 ms; longest step but for slices 0.02 s in test-river, 0.11 s in
+demo-load, 0.12 s in dunes (a dig in a piece cut free, before 0b1cc22), 0.48 s in big-city (one blast). The seconds seen in other runs were a low-priority run
+starved by builds.
+
+**Left, not fixed:**
+- demo-load's five planes fall from the sky when it loads: no game's rules fly them.
+- Small pieces (under some 200 cells), and now and then an actor's part (1 or 2 in 18 simulated minutes, the same with `keep_proxies` off), sink into the ground and fall out of the
+  world: every point of theirs deeper than 5 cm has no contact.
+- The memory grows with what is visited and edited and levels off (demo-load 1.0 to 1.4 GB); never run for an hour.
