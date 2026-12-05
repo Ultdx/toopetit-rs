@@ -174,6 +174,13 @@ fn what_cannot_move_is_not_sliced() {
     let (mut w, id, ground) = world([40, 20, 20], "wood", Mode::Rigid, 0.0);
     let miss = Command::Slice { object: id, point: DVec3::new(5.0, ground, 0.0), normal: DVec3::X, apart_mps: 0.0 };
     assert!(matches!(w.apply_command(miss), CommandOutcome::Refused(_)), "a plane that misses it");
+    // (a room's wall, resting on nothing: met behind what one aims at; what is too large to be cut at once)
+    for (dims, mode, rests) in [([40, 20, 20], Mode::Static, None), ([320, 100, 100], Mode::Rigid, None), ([320, 100, 100], Mode::Static, Some(RestsOn::Terrain))] {
+        let (mut w, id, ground) = world(dims, "wood", mode, 0.0);
+        w.objects.get_mut(id).unwrap().rests_on = rests;
+        let cut = Command::Slice { object: id, point: DVec3::new(0.0, ground + 0.1, 0.0), normal: DVec3::X, apart_mps: 0.0 };
+        assert!(matches!(w.apply_command(cut), CommandOutcome::Refused(_)), "{dims:?} {mode:?}");
+    }
 }
 
 /// The cells of the block and of every piece of it.

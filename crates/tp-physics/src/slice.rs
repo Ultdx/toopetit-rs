@@ -5,7 +5,7 @@ use glam::{DVec3, IVec3};
 use rustc_hash::FxHashSet;
 use tp_voxel::{BRICK_CELLS, BrickKey, SparseVolume};
 
-use crate::parts::{PartPiece, PartsMemo, all_parts, node_of, part_count, part_piece, volume_parts};
+use crate::parts::{PartPiece, all_parts, node_of, on_threads, part_count, part_piece, read_parts, volume_parts};
 
 /// A piece of fewer cells than this stays with the largest one of its side: no crumb becomes an object.
 pub const SLICE_CRUMB: usize = 27;
@@ -53,18 +53,17 @@ pub fn slice(v: &SparseVolume, point: DVec3, normal: DVec3) -> Option<Sliced> {
     keys.sort_unstable();
     // (the farthest a brick's cell centres lie from its middle along the normal; a cell one step from the plane may be parted there)
     let reach = 7.5 * (n.x.abs() + n.y.abs() + n.z.abs());
-    for key in keys {
+    // (each brick's cells on the two sides, and those of them the plane parts; read on every thread)
+    type Parted = ([Option<Box<[u8; BRICK_CELLS]>>; 2], [Vec<IVec3>; 2]);
+    let parted = on_threads(&keys, |&key| -> Parted {
         let corner = IVec3::from_array(key.coords().map(|c| c as i32 * 16));
         let middle = side(corner.as_dvec3() + 8.0);
         let half = usize::from(middle > 0.0);
         let cells = cells_of(v, key);
+        let mut out: Parted = Default::default();
         if middle.abs() > reach + 1.0 {
-            if cells[0] != 0 && cells.iter().all(|&m| m == cells[0]) {
-                halves[half].replace_brick_uniform(key, cells[0]);
-            } else {
-                halves[half].replace_brick_cells(key, cells, None);
-            }
-            continue;
+            out.0[half] = Some(cells);
+            return out;
         }
         let mut parted = [Box::new([0u8; BRICK_CELLS]), Box::new([0u8; BRICK_CELLS])];
         let mut any = [false; 2];
@@ -79,20 +78,27 @@ pub fn slice(v: &SparseVolume, point: DVec3, normal: DVec3) -> Option<Sliced> {
             }
             let across = |q: IVec3| usize::from(side(q.as_dvec3() + 0.5) >= 0.0) != front && v.get(q.x, q.y, q.z) != 0;
             if AROUND.iter().any(|a| across(c + *a)) {
-                touched[front].insert(c);
+                out.1[front].push(c);
             }
         }
         for (f, cells) in parted.into_iter().enumerate() {
-            if any[f] {
-                halves[f].replace_brick_cells(key, cells, None);
+            out.0[f] = any[f].then_some(cells);
+        }
+        out
+    });
+    for (key, (cells, cut)) in keys.iter().zip(parted) {
+        for (f, (cells, cut)) in cells.into_iter().zip(cut).enumerate() {
+            if let Some(c) = cells {
+                halves[f].replace_brick_cells(*key, c, None);
             }
+            touched[f].extend(cut);
         }
     }
     if touched[0].is_empty() {
         return None;
     }
     // 2. The connected parts of each side; those the plane does not touch, and the crumbs, with the largest one it does.
-    let mut memos = [PartsMemo::default(), PartsMemo::default()];
+    let mut memos = [read_parts(&halves[0]), read_parts(&halves[1])];
     let mut found: Vec<(usize, usize, Vec<u64>)> = Vec::new();
     for f in 0..2 {
         let (half, memo) = (&halves[f], &mut memos[f]);
@@ -126,27 +132,22 @@ pub fn slice(v: &SparseVolume, point: DVec3, normal: DVec3) -> Option<Sliced> {
     for node in nodes {
         stays.entry(BrickKey((node / 65_536) as u32)).or_default().push((node % 65_536) as u16);
     }
-    let mut writes = Vec::new();
     let mut all: Vec<BrickKey> = v.bricks.keys().copied().chain(v.uniform.iter().filter(|e| *e.1 != 0).map(|e| *e.0)).collect();
     all.sort_unstable();
-    for key in all {
-        let Some(labels) = stays.get(&key) else {
-            writes.push((key, None));
-            continue;
-        };
-        let parts = volume_parts(&halves[side_kept], key, &mut memos[side_kept])?;
-        let was = cells_of(v, key);
-        let half = cells_of(&halves[side_kept], key);
+    let (half, memo) = (&halves[side_kept], &memos[side_kept]);
+    // (what each brick is now, `None` as it was)
+    let written = on_threads(&all, |&key| -> Option<Option<Box<[u8; BRICK_CELLS]>>> {
+        let (Some(labels), Some(Some(parts))) = (stays.get(&key), memo.get(&key.0)) else { return Some(None) };
+        let (was, half) = (cells_of(v, key), cells_of(half, key));
         let mut now = Box::new([0u8; BRICK_CELLS]);
         for i in 0..BRICK_CELLS {
             if half[i] != 0 && labels.contains(&parts.labels[i]) {
                 now[i] = half[i];
             }
         }
-        if now[..] != was[..] {
-            writes.push((key, Some(now)));
-        }
-    }
+        (now[..] != was[..]).then_some(Some(now))
+    });
+    let writes = all.into_iter().zip(written).filter_map(|(key, w)| Some((key, w?))).collect();
     let pieces = found.into_iter().map(|(_, f, nodes)| SlicePiece { piece: part_piece(&halves[f], &nodes, &mut memos[f]), front: f == 1 }).collect();
     Some(Sliced { writes, front: side_kept == 1, pieces })
 }
