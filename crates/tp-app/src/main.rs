@@ -64,9 +64,9 @@ struct CliConfig {
     rail: Option<String>,
     measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`, `torch`,
-    /// `crowns`: the F3 panel's "Fine Crowns" changed, the Actors & Vehicles section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`,
-    /// `w`, `hand`), a weather by name (`storm`, `downpour`, …), `weather-panel`: the Weather & Atmosphere panel opened, `end`: nothing),
-    /// the longest frame of each stretch between two printed.
+    /// `crowns`: the F3 panel's "Fine Crowns" changed, `scene=<id>`: that scene loaded as the scene list loads it, the Actors & Vehicles
+    /// section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`, `w`, `hand`), a weather by name (`storm`, `downpour`, …),
+    /// `weather-panel`: the Weather & Atmosphere panel opened, `end`: nothing), the longest frame of each stretch between two printed.
     play: Vec<(f64, String)>,
     /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
     eye: Option<[f64; 5]>,
@@ -408,9 +408,11 @@ impl ActiveApp {
 
     fn switch_scene(&mut self, scene_id: &str) {
         let source = FsAssetSource::new(&self.scenes_dir);
+        let t_load = Instant::now();
         match load_scene(scene_id, &source) {
             Ok(loaded) => match self.renderer.load_scene(&self.ctx, &loaded) {
                 Ok(cam) => {
+                    let t_world = Instant::now();
                     self.current_scene = scene_id.to_string();
                     self.cinema.rail_path = cinema::rail_path(scene_id);
                     self.fly.reset();
@@ -429,12 +431,21 @@ impl ActiveApp {
                     self.world.terrain.start_pool(0);
                     let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
                     self.sync = tp_game::WorldSync::new(&self.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
+                    let t_warm = Instant::now();
                     let _ = self.renderer.warm_up(
                         &self.ctx,
                         &self.camera,
                         self.surface_config.width,
                         self.surface_config.height,
                         32,
+                    );
+                    // (the switch's parts on the console, as the first load's)
+                    println!(
+                        "tp-app: scene '{scene_id}' loaded in {:.2} s (renderer {:.2} s, world {:.2} s, warm-up {:.2} s)",
+                        t_load.elapsed().as_secs_f64(),
+                        (t_world - t_load).as_secs_f64(),
+                        (t_warm - t_world).as_secs_f64(),
+                        t_warm.elapsed().as_secs_f64()
                     );
                     self.set_toast(format!("Loaded scene '{scene_id}'"));
                 }
@@ -726,6 +737,8 @@ impl ActiveApp {
                 self.reload_in_place();
             }
             "weather-panel" => ui_weather::open(&self.egui_ctx),
+            // (another scene loaded, as the scene list loads it)
+            a if a.starts_with("scene=") => self.switch_scene(&a["scene=".len()..]),
             // (`storm`, `downpour`, `clear`…: the weather chosen by name, as the F3 panel's buttons send it; else the Actors & Vehicles section's)
             other => {
                 if let Some(p) = WeatherPreset::ALL.into_iter().find(|p| p.name() == other) {

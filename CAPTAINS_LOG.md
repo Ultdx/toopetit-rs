@@ -4089,3 +4089,51 @@ weather session's C6 lands.
 block, and now each validated by naga), `varied_swell`, `waves_oracle`, `shallow_dig_oracle`, `water_thread_oracle`, `water_off`, `water_world_oracle`,
 `water_rest_oracle`, `standing_rivers`, `water_dig`, `water_caves` pass; `far_sea` twice on the merged tip under the bench lock: the terrain settled after
 30 frames, the same reds both times (600 m: 56 against 57).
+
+---
+
+### Session 42, Suite 2 (branch `claude/b2-regional`) — 05/12/2026 : B2 Part 2, the Loads of `test-castle` and `fortress`
+
+**Reproduced** (`tp-app` release from launch, `TP_LOAD_TRACE=1`, a shot after 6 s; under the bench lock, both build slots free; A = `main`
+5975033, B = this branch merged with it at 1c8ed32; the CPU load not read, `wmic` is gone from this PC): `test-castle` drew its first frame
+after **7.54 and 7.57 s**: the ordinary objects' volumes (`load_built`) 2.11 to 2.23 s, the first upload 2.78 to 2.88 s, the warm-up 2.15
+to 2.20 s. `fortress` took 1.07 s, `big-city` 5.78 s (its warm-up 5.0 s).
+
+**Causes and fixes:**
+1. **The first upload was the first selection's brick normals, made one by one on the render thread** (`where_the_first_selection_goes`:
+   3.5 s on one thread, 2.6 s of it the paved tower's 25,375 detailed bricks). `make_wanted_normals` now walks the nodes the selection
+   will make, by the same test, and makes their normals on all threads first (`load_scene`, `warm_up`); the selection finds them made
+   (`the_normals_made_first_are_those_the_selection_makes`: the same set, and the selection makes none). The normals 293 and 285 ms, the
+   selection 75 and 82 ms, the upload 336 and 352 ms: **0.70 and 0.72 s, from 2.78 and 2.88 s**.
+2. **The laid stone read its brick's depth lattice through a locked map three times a cell** (`tile_cell` → `sample_depth`, `grain`, `dir`
+   → `CompiledGeometry::lattice_of`): `GeometryDepth` keeps the last brick's lattice. The volumes 1.78 and 2.01 s against 2.11 to 2.34 s at
+   `main` (six runs, four of them an A-against-A): about 0.2 s, near the noise. The `regional_oracle` goldens are unchanged.
+
+**`test-castle` 4.91 and 5.15 s, from 7.54 and 7.57** (−2.5 s; from the scene list after `fortress`, 5.24 s). What is left: its volumes
+(about 2 s) and the warm-up (2 s, 32 rounds of the terrain at 2,048 nodes each, the 14 km view's).
+
+**`fortress` has no load to fix:** 1.05 s (A 1.07; 1.20 s from the scene list). What Yohan sees as long comes after the first frame. That
+frame shows 11,368 of the 70,344 regional nodes its view wants. The rest arrive over the next seconds, at 48 requests of 8 nodes in flight
+an object (`ASKED`), received once a round or a frame. That rate is the next piece.
+
+**The leads checked:** CSG bounding-box pruning and the `SamplerPool` in sampling: not where `test-castle` goes (its time is in ordinary
+objects), and `fortress`'s regional objects are built in 1 ms. `warm_up`'s 20 ms sleeps come only while regional requests are in flight:
+`fortress`'s 32 rounds take 32 ms each.
+
+**perf's warm-up race, not seen:** every warm-up of these runs ends at `tp-app`'s cap of 32 rounds, never at its quiet test. At the 32nd,
+`test-castle`'s and `big-city`'s terrain is still making its 2,048 nodes a round, and `fortress` still has 48 requests in flight. A
+second quiet round would change nothing in these scenes, so it was not made. The objects' walk asks for the next level in the same update
+as the replies arrive (`receive` sets `short`), so no update goes by without requests between two levels.
+
+**Also:** with `TP_LOAD_TRACE`, each warm-up round prints its parts (terrain, objects, upload, requests in flight) and its end (rounds,
+tree nodes, regional nodes sampled). `tp-app` prints each scene's load split into renderer, world and warm-up. `--play=<s>:scene=<id>` loads
+a scene as the list does. Two `#[ignore]` profiles: `where_the_first_selection_goes` (`tp-render`) and `where_a_scenes_load_goes`
+(`tp-world`).
+
+**A bench lesson:** an A built from a second worktree into this worktree's target dir left the next B build nothing to compile but
+`tp-bench`. Cargo's dep-info paths are package-relative and judged by time, so B's older sources counted as built, and a first A-B ran A
+against A. Now each side's sources are touched before its build, and the exe is checked for a line only B prints.
+
+**Verification:** on the merged tip (1c8ed32), `cargo check --workspace --all-targets` 0 warnings and the wasm check (with `tp-sdk`) clean;
+`tp-render`'s `objects::` tests 10 passed (with the new one), `tp-scene`'s `regional_oracle` passed; the loads above, A-B-A-B under the
+bench lock, the shots of A and B alike (the same regional nodes at 6 s: `test-castle` 11,968, `fortress` 70,344).
