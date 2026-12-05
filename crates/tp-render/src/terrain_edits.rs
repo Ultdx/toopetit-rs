@@ -113,6 +113,8 @@ pub struct EditQueue {
     sorted: bool,
     /// The eye of the last frame (metres).
     pub eye: [f64; 3],
+    /// Every parent made on the CPU at once (`deferParents` false: comparisons).
+    pub parents_here: bool,
     /// The parents the generator makes (`waitingParents`): their octants to reduce again; and those still to ask of it.
     parents: FxHashMap<(u8, [i32; 3]), u8>,
     asks: VecDeque<(u8, [i32; 3])>,
@@ -352,7 +354,8 @@ impl RenderTreeLod {
                         *octants |= 1 << o;
                         continue;
                     }
-                    if !self.edits.has(k + 1, p) && self.node_at(k + 1, p) == 0 && !(k < HERE_LEVEL && self.away(k + 1, p) < HERE_M) {
+                    let here = self.edit_queue.parents_here || k < HERE_LEVEL && self.away(k + 1, p) < HERE_M;
+                    if !here && !self.edits.has(k + 1, p) && self.node_at(k + 1, p) == 0 {
                         self.edit_queue.parents.insert((k + 1, p), 1 << o);
                         self.edit_queue.asks.push_back((k + 1, p));
                         continue;
