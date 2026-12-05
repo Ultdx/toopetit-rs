@@ -25,6 +25,19 @@ fn the_sea_goes_on_past_its_rings() {
     let cam = Camera { eye: [-5800.0, 300.0, 0.0], yaw: -std::f64::consts::FRAC_PI_2, pitch: -0.2, ..cam };
     let map = SeaMapData { level: 0.0, x0: -7092.0, z0: -512.0, cell: 256.0, nx: 4, nz: 4, mask: &[255; 16], shore: &[500.0; 16] };
     r.water.set_sea(&ctx.device, &ctx.queue, Some(map));
+    // (the terrain settled first: no node made and as many of them for 30 frames; what was drawn 600 m away changed between the two looks as
+    // it loaded, faster or slower as the machine was busy, and the sea within its rings looked brighter with the far sea than without)
+    r.warm_up(&ctx, &cam, w, h, 32).unwrap();
+    let (mut last, mut still) = (0usize, 0);
+    for k in 0..900 {
+        let s = r.render_frame(&ctx, &cam, &target.view, w, h, 1.0).unwrap();
+        still = if s.generated_nodes == 0 && s.tree_nodes == last { still + 1 } else { 0 };
+        last = s.tree_nodes;
+        if still >= 30 {
+            println!("the terrain settled after {k} frames, {last} nodes");
+            break;
+        }
+    }
     // (the row of the image that sees the sea `d` m away, its brightness and how blue it is)
     let row = |d: f64| {
         let down = (300.0f64 / d).atan() + cam.pitch;
