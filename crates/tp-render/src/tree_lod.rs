@@ -39,6 +39,8 @@ pub const STAMPED_MOST: u8 = 7;
 /// How many times coarser the nodes out of the view are drawn at most, the atlas short of rows (`RenderTreeLod::unseen`), and how far
 /// the eye's surroundings stay as they are (voxels): what a turn of the head shows at once.
 const UNSEEN_COARSER: f64 = 4.0;
+/// The ask and want queues' entries read a frame at most, past the warm-up.
+const WANT_SCAN: usize = 4096;
 const UNSEEN_FROM: f64 = 400.0;
 /// Default angular threshold factor (`TREE_DETAIL = 2.0` pixels at 890p, 48 deg vertical FOV).
 pub const DEFAULT_DETAIL_RAD: f64 = 0.002003; // 2 * tan(24 deg) / 890 * 2.0
@@ -2313,8 +2315,12 @@ impl RenderTreeLod {
                     && !in_flight.contains(&id)
                     && !deferred.contains_key(&id)
             };
-            while !warm_up_mode && wants.len() < max_parents {
+            // (WANT_SCAN entries read a frame at most, the rest at the next: a queue the asks had mostly served took 22 to 29 ms to read
+            // through in one frame, Session 39)
+            let mut scanned = 0usize;
+            while !warm_up_mode && wants.len() < max_parents && scanned < WANT_SCAN {
                 let Some((key, id, stamp, k, bx, by, bz)) = self.asked_queue.pop() else { break };
+                scanned += 1;
                 if wanted(&self.store, &self.in_flight, id, stamp) {
                     wants.push((key, id, k, bx, by, bz));
                 }
@@ -2322,7 +2328,8 @@ impl RenderTreeLod {
             let sent: FxHashSet<usize> = wants.iter().map(|w| w.1).collect();
             // (the queue's next still wanting children: not freed, split or closed since the walk saw them;
             //  when snow refresh is queued, only urgent/asked leaves preempt progressive snow updates)
-            while self.want_next < self.want_queue.len() && wants.len() < max_parents {
+            while self.want_next < self.want_queue.len() && wants.len() < max_parents && (warm_up_mode || scanned < WANT_SCAN) {
+                scanned += 1;
                 let (key, id, stamp, k, bx, by, bz, urgent) = self.want_queue[self.want_next];
                 if snow_waiting && !urgent {
                     break;
