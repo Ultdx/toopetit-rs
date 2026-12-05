@@ -73,9 +73,13 @@ fn a_block_cut_off_a_regional_wall_falls() {
     let held = cell(&w, keep, c);
     assert_ne!(held, 0, "the block's middle holds matter before the step");
     let before = w.objects.len();
+    let made = w.objects[keep].regional.as_deref().unwrap().generated;
     w.step(FIXED_DT);
     let part = w.objects[keep].regional.as_deref().unwrap();
-    eprintln!("islands: {:?}, objects {before} -> {}, grains {}", part.islands, w.objects.len(), w.granular.grains.len());
+    let made = part.generated - made;
+    eprintln!("islands: {:?}, objects {before} -> {}, grains {}, {made} bricks made", part.islands, w.objects.len(), w.granular.grains.len());
+    // (its footing, what the block is looked at against, read in its design: 2 760 bricks made for it, a step of 1.6 s)
+    assert!(made < 200, "{made} bricks made to see the block fall");
     assert_eq!(part.islands[0], 1, "one search");
     assert_eq!(part.islands[1] + part.islands[2], 0, "neither limited nor skipped");
     assert!(part.islands[3] >= 1, "the block cut off");

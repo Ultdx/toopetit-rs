@@ -7,7 +7,7 @@
 use glam::{DQuat, DVec3, IVec3};
 use slotmap::Key;
 use tp_physics::ObjectId;
-use tp_voxel::BrickKey;
+use tp_voxel::{BrickKey, SparseVolume};
 
 use crate::object::Mode;
 use crate::world::VoxelWorld;
@@ -42,7 +42,7 @@ pub struct Footing {
 const FOOT_CELLS: usize = 4096;
 
 /// `footStride`: 1 up to `FOOT_CELLS` columns, then the power of two (16 at most) that brings them under it.
-fn foot_stride(n: usize) -> i32 {
+pub(crate) fn foot_stride(n: usize) -> i32 {
     if n <= FOOT_CELLS {
         1
     } else {
@@ -61,6 +61,65 @@ fn to_world(p: DVec3, q: DQuat, l: DVec3) -> DVec3 {
         p.y + (l.y + qw * ty + qz * tx - qx * tz),
         p.z + (l.z + qw * tz + qx * ty - qy * tx),
     )
+}
+
+/// The lowest cells `[x, y, z]` of an object's columns, one in `S` a side, in the five layers of bricks from its lowest one.
+fn lowest_cells(v: &SparseVolume) -> Vec<[i32; 3]> {
+    let dims = v.dims;
+    let mut low = u32::MAX;
+    for k in v.bricks.keys().chain(v.uniform.keys()) {
+        low = low.min(k.coords()[1]);
+    }
+    // (the brick columns with matter in its five lowest layers, each column of voxels scanned up through them)
+    let mut columns: Vec<(u32, u32)> = Vec::new();
+    let mut seen = rustc_hash::FxHashSet::default();
+    for k in v.bricks.keys().chain(v.uniform.keys()) {
+        let [bx, by, bz] = k.coords();
+        if by <= low.saturating_add(4) && seen.insert((bx, bz)) {
+            columns.push((bx, bz));
+        }
+    }
+    let s = foot_stride(columns.len() * 256);
+    let mut out = Vec::new();
+    for &(bx, bz) in &columns {
+        let mut layers: Vec<(u32, Option<Box<[u8; 4096]>>, u8)> = Vec::new();
+        let mut by = low;
+        while by <= low + 4 && (by as i32) * 16 < dims.y {
+            let key = BrickKey::new(bx, by, bz);
+            let u = v.uniform_at(key);
+            layers.push((by, v.bricks.contains_key(&key).then(|| v.brick_data(key)), u));
+            by += 1;
+        }
+        let mut z = (bz as i32) * 16;
+        while z < dims.z.min((bz as i32) * 16 + 16) {
+            let mut x = (bx as i32) * 16;
+            while x < dims.x.min((bx as i32) * 16 + 16) {
+                let mut y = -1;
+                for (lby, cells_of, u) in &layers {
+                    if y >= 0 {
+                        break;
+                    }
+                    if *u != 0 {
+                        y = (*lby as i32) * 16;
+                    } else if let Some(b) = cells_of {
+                        let i0 = ((x & 15) + 256 * (z & 15)) as usize;
+                        for k in 0..16 {
+                            if b[i0 + 16 * k] != 0 {
+                                y = (*lby as i32) * 16 + k as i32;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if y >= 0 {
+                    out.push([x, y, z]);
+                }
+                x += s;
+            }
+            z += s;
+        }
+    }
+    out
 }
 
 impl VoxelWorld {
@@ -97,69 +156,15 @@ impl VoxelWorld {
         let Some(rests) = o.rests_on else { return true };
         let dims = o.volume.dims;
         if o.footprint.as_ref().is_none_or(|f| f.key != dims) {
-            // (a regional object: its footing generated first, `regional.rs`)
-            if o.regional.is_some() {
-                self.regional_footing(oid);
-            }
+            // (a regional object's read in its design, `regional.rs`)
+            let bottoms = if o.regional.is_some() { self.regional_bottoms(oid) } else { lowest_cells(&o.volume) };
             let o = &self.objects[oid];
-            let v = &o.volume;
-            let (p, q) = (o.position, o.rotation);
-            let mut low = u32::MAX;
-            for k in v.bricks.keys().chain(v.uniform.keys()) {
-                low = low.min(k.coords()[1]);
-            }
-            // (the brick columns with matter in its five lowest layers, each column of voxels scanned up through them)
-            let mut columns: Vec<(u32, u32)> = Vec::new();
-            let mut seen = rustc_hash::FxHashSet::default();
-            for k in v.bricks.keys().chain(v.uniform.keys()) {
-                let [bx, by, bz] = k.coords();
-                if by <= low.saturating_add(4) && seen.insert((bx, bz)) {
-                    columns.push((bx, bz));
-                }
-            }
-            let s = foot_stride(columns.len() * 256);
-            let mut cells = Vec::new();
-            let mut at = Vec::new();
-            for &(bx, bz) in &columns {
-                let mut layers: Vec<(u32, Option<Box<[u8; 4096]>>, u8)> = Vec::new();
-                let mut by = low;
-                while by <= low + 4 && (by as i32) * 16 < dims.y {
-                    let key = BrickKey::new(bx, by, bz);
-                    let u = v.uniform_at(key);
-                    layers.push((by, v.bricks.contains_key(&key).then(|| v.brick_data(key)), u));
-                    by += 1;
-                }
-                let mut z = (bz as i32) * 16;
-                while z < dims.z.min((bz as i32) * 16 + 16) {
-                    let mut x = (bx as i32) * 16;
-                    while x < dims.x.min((bx as i32) * 16 + 16) {
-                        let mut y = -1;
-                        for (lby, cells_of, u) in &layers {
-                            if y >= 0 {
-                                break;
-                            }
-                            if *u != 0 {
-                                y = (*lby as i32) * 16;
-                            } else if let Some(b) = cells_of {
-                                let i0 = ((x & 15) + 256 * (z & 15)) as usize;
-                                for k in 0..16 {
-                                    if b[i0 + 16 * k] != 0 {
-                                        y = (*lby as i32) * 16 + k as i32;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        if y >= 0 {
-                            let l = DVec3::new((x as f64 + 0.5) * 0.01, (y as f64 - 0.5) * 0.01, (z as f64 + 0.5) * 0.01);
-                            cells.push(to_world(p, q, l));
-                            at.push((x + dims.x * z, y));
-                        }
-                        x += s;
-                    }
-                    z += s;
-                }
-            }
+            let cell = |&[x, y, z]: &[i32; 3]| {
+                let l = DVec3::new((x as f64 + 0.5) * 0.01, (y as f64 - 0.5) * 0.01, (z as f64 + 0.5) * 0.01);
+                to_world(o.position, o.rotation, l)
+            };
+            let cells: Vec<DVec3> = bottoms.iter().map(cell).collect();
+            let at = bottoms.iter().map(|b| (b[0] + dims.x * b[2], b[1])).collect();
             let held: Vec<bool> = cells.iter().map(|&c| self.support_under(rests, c)).collect();
             let count = held.iter().filter(|h| **h).count();
             let f = Footing { cells, held, at, count, key: dims };

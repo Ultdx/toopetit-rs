@@ -3,12 +3,12 @@
 //! (its bricks, uniform bricks and count see what was generated); its [`Regional`] says what the rest is (its document, its edited
 //! bricks kept compressed). Generating a brick is never an edit: neither the object's revision nor its volume's `dirty` moves.
 //!
-//! What reads such an object's cells has them generated first: the bricks around and ahead of the bodies awake (`regionalAhead`, every
-//! step here: the contacts read the volume as it is), the box of a command that writes it (a dig, a blast, a fire, `modify-volume`),
-//! its footing at its first support check; picking reads its design without generating (`peek`, the classification skipping empty
-//! bricks). Its physics chunks are those within the stream's radius of the focus (`regionalFocus`); when they change, what was
-//! generated outside them is given back (`evict`: generated bricks dropped, edited ones compressed). Edited bricks are the truth from
-//! their first write (`note_written`), drawn by the renderer as they are ([`VoxelWorld::take_regional_edits`]).
+//! What reads such an object's cells has them generated first: the bricks around the bodies awake (`regionalAhead`, every step here: the
+//! contacts read the volume as it is), the box of a command that writes it (a dig, a blast, a fire, `modify-volume`); picking, the grains
+//! and its footing at its first support check read its design without generating (`peek`, the classification skipping empty bricks). Its
+//! physics chunks are those within the stream's radius of the focus (`regionalFocus`); when they change, what was generated outside them
+//! is given back (`evict`: generated bricks dropped, edited ones compressed). Edited bricks are the truth from their first write
+//! (`note_written`), drawn by the renderer as they are ([`VoxelWorld::take_regional_edits`]).
 
 use std::sync::Arc;
 
@@ -16,7 +16,8 @@ use glam::{DQuat, DVec3, IVec3};
 use rustc_hash::FxHashSet;
 use tp_physics::ObjectId;
 use tp_voxel::{
-    BrickKey, ChunkKey, EmptyGenerator, Regional, RegionalReader, SparseVolume, VoxelGenerator, detached_islands_limited,
+    Brick, BrickKey, ChunkKey, EmptyGenerator, Regional, RegionalBrick, RegionalReader, SparseVolume, VoxelGenerator,
+    detached_islands_limited,
 };
 
 use crate::commands::{Command, ModifyShape};
@@ -25,8 +26,15 @@ use crate::queries::{WorldHitTarget, WorldRayHit};
 use crate::supports::SupportRegion;
 use crate::world::VoxelWorld;
 
-/// `AHEAD_S`: how far ahead (s) of a body awake its bricks are generated.
+/// `AHEAD_S`: how far ahead (s) of a kinematic object (an actor's parts, which look where they go) its bricks are generated.
 pub const AHEAD_S: f64 = 0.33;
+/// How far ahead (s: three steps) of a body awake or a flying chunk: what they can touch before the next look. They are generated in the
+/// step that asks (the oracle asks its workers for the whole third of a second: here 19 pieces flying by a tower had 20 000 bricks made
+/// in a step).
+pub const REACH_S: f64 = 0.05;
+/// How far around (m) a body awake, and a flying chunk (it looks 25 cm around its way, and under itself), is read.
+const AROUND: f64 = 0.2;
+const AROUND_FLYING: f64 = 0.3;
 /// `AHEAD_BRICKS`: a body's box (in an object's bricks) past which nothing is generated ahead of it.
 pub const AHEAD_BRICKS: i64 = 32_768;
 /// The stream's physics radius without a scene's (`terrain.physicsRadius ?? 6`, m).
@@ -207,8 +215,14 @@ impl VoxelWorld {
     /// Every regional object's bricks that world box `[lo, hi]` covers and that may hold matter, generated (a writer's box, a body's).
     /// Nothing past `most` bricks of an object's box (`AHEAD_BRICKS`).
     pub(crate) fn regional_ensure_box(&mut self, lo: DVec3, hi: DVec3, most: i64) {
-        let regionals = self.regional_boxes();
-        self.regional_ensure_box_in(&regionals, lo, hi, most);
+        for (oid, olo, ohi) in self.regional_boxes() {
+            if (0..3).any(|a| lo[a] > ohi[a] || hi[a] < olo[a]) {
+                continue;
+            }
+            let mut keys = Vec::new();
+            self.regional_wanted(oid, lo, hi, most, &mut keys);
+            self.regional_generate(oid, &keys);
+        }
     }
 
     /// The regional objects and their world boxes.
@@ -223,29 +237,20 @@ impl VoxelWorld {
             .collect()
     }
 
-    /// [`regional_ensure_box`](Self::regional_ensure_box) over `regionals` ([`regional_boxes`](Self::regional_boxes)).
-    fn regional_ensure_box_in(&mut self, regionals: &[(ObjectId, DVec3, DVec3)], lo: DVec3, hi: DVec3, most: i64) {
-        for &(oid, olo, ohi) in regionals {
-            if (0..3).any(|a| lo[a] > ohi[a] || hi[a] < olo[a]) {
-                continue;
-            }
-            let Some(o) = self.objects.get(oid) else { continue };
-            let Some((l, h)) = bricks_of_box(o, lo, hi) else { continue };
-            let n = ((h - l + 15) / 16).as_i64vec3();
-            if n.x * n.y * n.z > most {
-                continue;
-            }
-            let mut keys = Vec::new();
-            let o = &mut self.objects[oid];
-            let part = o.regional.as_deref_mut().unwrap();
-            part.regional.wanted_in(&o.volume, l, h, &mut keys);
-            self.regional_generate(oid, &keys);
+    /// The bricks of regional object `oid` that world box `[lo, hi]` covers, not known yet and that may hold matter (none past `most`
+    /// bricks of its box).
+    fn regional_wanted(&mut self, oid: ObjectId, lo: DVec3, hi: DVec3, most: i64, keys: &mut Vec<BrickKey>) {
+        let Some(o) = self.objects.get_mut(oid) else { return };
+        let Some((l, h)) = bricks_of_box(o, lo, hi) else { return };
+        let n = ((h - l + 15) / 16).as_i64vec3();
+        if n.x * n.y * n.z <= most {
+            o.regional.as_deref_mut().unwrap().regional.wanted_in(&o.volume, l, h, keys);
         }
     }
 
     /// What a regional object's step needs before the static matter is read (`regionalFocus`, `regionalAhead`): the bricks written
-    /// since noted as edited, its physics chunks around the focus (what left them given back), the bricks around and ahead of every
-    /// body awake generated.
+    /// since noted as edited, its physics chunks around the focus (what left them given back), the bricks around every body awake
+    /// generated.
     pub(crate) fn step_regional(&mut self) {
         let ids = self.regional_ids();
         if ids.is_empty() {
@@ -253,8 +258,10 @@ impl VoxelWorld {
         }
         self.regional_note_edits(&ids);
         self.split_regional(&ids);
-        self.regional_focus(&ids);
-        self.regional_ahead();
+        let regionals = self.regional_boxes();
+        let readers = self.regional_readers(&regionals);
+        self.regional_focus(&ids, &readers);
+        self.regional_ahead(&regionals, &readers);
     }
 
     /// The bricks of the regional objects written since the last look (their volumes' `dirty`): edited, the truth from now on, to be
@@ -369,8 +376,10 @@ impl VoxelWorld {
     }
 
     /// `regionalFocus`: each regional object's physics chunks within its radius of any focus point (the focus alone when none is given);
-    /// when they change, its bricks outside them given back (generated ones dropped, edited ones compressed).
-    fn regional_focus(&mut self, ids: &[ObjectId]) {
+    /// when they change, its bricks outside them given back (generated ones dropped, edited ones compressed), except those around
+    /// `readers` ([`regional_readers`](Self::regional_readers): given back and made again at each step, 20 000 of them, by pieces flying by
+    /// a tower while the focus moved).
+    fn regional_focus(&mut self, ids: &[ObjectId], readers: &[(DVec3, DVec3)]) {
         let points = if self.focus_points.is_empty() { vec![self.focus] } else { self.focus_points.clone() };
         for &oid in ids {
             let o = &self.objects[oid];
@@ -394,6 +403,18 @@ impl VoxelWorld {
             if next == part.active {
                 continue;
             }
+            let mut keep = next.clone();
+            for &(lo, hi) in readers {
+                let Some((l, h)) = bricks_of_box(o, lo, hi) else { continue };
+                let (l, h) = (l / 64, (h - 1) / 64);
+                for z in l.z..=h.z {
+                    for y in l.y..=h.y {
+                        for x in l.x..=h.x {
+                            keep.insert(ChunkKey::new(x as u32, y as u32, z as u32));
+                        }
+                    }
+                }
+            }
             let evict = !part.regional.known.is_empty();
             if evict && !self.static_matter.objects.is_empty() {
                 self.static_matter.set_objects(Vec::new());
@@ -403,20 +424,22 @@ impl VoxelWorld {
             let part = o.regional.as_deref_mut().unwrap();
             if evict {
                 let v = Arc::make_mut(&mut o.volume);
-                part.regional.evict(v, |key| next.contains(&key.chunk_key()));
+                part.regional.evict(v, |key| keep.contains(&key.chunk_key()));
             }
             part.active = next;
         }
     }
 
-    /// `regionalAhead`: the bricks of the regional objects around every body awake, where it is and `AHEAD_S` ahead (20 cm around),
-    /// generated before its contacts read them; and around what else reads the static matter as it moves: the kinematic objects (an
-    /// actor's parts, their feet's rays), the flying chunks, the grains in flight.
-    fn regional_ahead(&mut self) {
+    /// The world boxes of what reads the regional objects as it moves (`regionalAhead`), those near `regionals` only: the bodies awake and
+    /// the flying chunks, where they are and will be within [`REACH_S`]; the kinematic objects (an actor's parts, their feet's rays) within
+    /// [`AHEAD_S`]. The grains read the objects through their design (`peek`), what they land on generated as they are laid.
+    fn regional_readers(&self, regionals: &[(ObjectId, DVec3, DVec3)]) -> Vec<(DVec3, DVec3)> {
         let mut boxes: Vec<(DVec3, DVec3)> = Vec::new();
-        let swept = |lo: DVec3, hi: DVec3, v: DVec3| {
-            let ahead = v * AHEAD_S;
-            (lo.min(lo + ahead) - DVec3::splat(0.2), hi.max(hi + ahead) + DVec3::splat(0.2))
+        let mut swept = |lo: DVec3, hi: DVec3, ahead: DVec3, around: f64| {
+            let (lo, hi) = (lo.min(lo + ahead) - DVec3::splat(around), hi.max(hi + ahead) + DVec3::splat(around));
+            if regionals.iter().any(|&(_, a, b)| lo.cmple(b).all() && hi.cmpge(a).all()) {
+                boxes.push((lo, hi));
+            }
         };
         for (_, o) in &self.objects {
             if o.regional.is_some() || o.mode == Mode::Static {
@@ -424,28 +447,35 @@ impl VoxelWorld {
             }
             let (lo, hi) = o.world_aabb();
             if o.mode == Mode::Kinematic {
-                boxes.push(swept(lo, hi, o.velocity));
+                swept(lo, hi, o.velocity * AHEAD_S, AROUND);
                 continue;
             }
             let Some(h) = o.body else { continue };
             let Some((_, _, v, _, sleeping)) = self.physics.body_pose(h) else { continue };
-            if sleeping {
-                continue;
+            if !sleeping {
+                swept(lo, hi, v * REACH_S, AROUND);
             }
-            boxes.push(swept(lo, hi, v));
         }
         for c in &self.flying_chunks {
             if let Some(o) = self.objects.get(c.object) {
                 let (lo, hi) = o.world_aabb();
-                boxes.push(swept(lo, hi, c.velocity));
+                swept(lo, hi, c.velocity * REACH_S, AROUND_FLYING);
             }
         }
-        for g in self.granular.grains.iter().filter(|g| !g.resting) {
-            boxes.push(swept(g.pos, g.pos, g.vel));
-        }
-        let regionals = self.regional_boxes();
-        for (lo, hi) in boxes {
-            self.regional_ensure_box_in(&regionals, lo, hi, AHEAD_BRICKS);
+        boxes
+    }
+
+    /// `regionalAhead`: the bricks of the regional objects in `readers`' boxes ([`regional_readers`](Self::regional_readers)) generated
+    /// before they are read, all of an object's at once.
+    fn regional_ahead(&mut self, regionals: &[(ObjectId, DVec3, DVec3)], readers: &[(DVec3, DVec3)]) {
+        for &(oid, ..) in regionals {
+            let mut keys = Vec::new();
+            for &(lo, hi) in readers {
+                self.regional_wanted(oid, lo, hi, AHEAD_BRICKS, &mut keys);
+            }
+            keys.sort_unstable();
+            keys.dedup();
+            self.regional_generate(oid, &keys);
         }
     }
 
@@ -521,32 +551,54 @@ impl VoxelWorld {
         breaks(m)
     }
 
-    /// The footing of regional object `oid` generated before its first support check (`supported`: `o.regional`'s whole columns in
-    /// the oracle): in each of its columns of bricks, the lowest brick its design may hold matter in and the four over it.
-    pub fn regional_footing(&mut self, oid: ObjectId) {
-        let Some(o) = self.objects.get_mut(oid) else { return };
-        let d = o.volume.dims;
-        let Some(part) = o.regional.as_deref_mut() else { return };
-        let n = IVec3::new((d.x + 15) / 16, (d.y + 15) / 16, (d.z + 15) / 16);
-        let mut keys = Vec::new();
-        for bz in 0..n.z {
-            for bx in 0..n.x {
-                for by in 0..n.y {
-                    let key = BrickKey::new(bx as u32, by as u32, bz as u32);
-                    if part.regional.may_hold(&o.volume, key) {
-                        for k in by..(by + 5).min(n.y) {
-                            keys.push(BrickKey::new(bx as u32, k as u32, bz as u32));
-                        }
-                        break;
-                    }
+    /// The lowest cells `[x, y, z]` of regional object `oid`'s columns, one in `S` a side, what it stands by at its first support check
+    /// (`supported`): in its five lowest layers of bricks, a column's read up to the first that holds them, on all threads, none kept (the
+    /// five of every column were generated: 2 760 bricks of laid stones for a keep, 1.6 s in the step of its first cut).
+    pub(crate) fn regional_bottoms(&self, oid: ObjectId) -> Vec<[i32; 3]> {
+        let Some(o) = self.objects.get(oid) else { return Vec::new() };
+        let Some(part) = o.regional.as_deref() else { return Vec::new() };
+        let (v, reg, d) = (&*o.volume, &part.regional, o.volume.dims);
+        let n = (d + 15) / 16;
+        let written = v.bricks.keys().chain(v.uniform.keys()).chain(reg.stored.keys()).chain(reg.pending.keys());
+        let written = written.map(|k| k.coords()[1] as i32).min().unwrap_or(n.y);
+        let holds = |by: i32| {
+            by >= written || reg.generator.classify(IVec3::new(0, by * 16, 0), IVec3::new(d.x, d.y.min(by * 16 + 16), d.z)) != 0
+        };
+        let Some(low) = (0..n.y).find(|&by| holds(by)) else { return Vec::new() };
+        let s = crate::supports::foot_stride((d.x * d.z) as usize) as usize;
+        let column = |(bx, bz): (i32, i32)| {
+            let xs = || (bx * 16..d.x.min(bx * 16 + 16)).step_by(s);
+            let mut left: Vec<(i32, i32)> = (bz * 16..d.z.min(bz * 16 + 16)).step_by(s).flat_map(|z| xs().map(move |x| (x, z))).collect();
+            let mut out = Vec::new();
+            for by in low..n.y.min(low + 5) {
+                if left.is_empty() {
+                    break;
                 }
+                let key = BrickKey::new(bx as u32, by as u32, bz as u32);
+                let made = reg.wants(key).then(|| tp_voxel::regional_brick(reg.generator.as_ref(), d, key, false));
+                let at = |x: i32, y: i32, z: i32| match &made {
+                    None => reg.peek(v, x, y, z),
+                    Some(RegionalBrick::Empty) => 0,
+                    Some(RegionalBrick::Uniform(m)) => *m,
+                    Some(RegionalBrick::Cells(c)) => c[Brick::index((x & 15) as usize, (y & 15) as usize, (z & 15) as usize)],
+                };
+                left.retain(|&(x, z)| {
+                    let y = (by * 16..d.y.min(by * 16 + 16)).find(|&y| at(x, y, z) != 0);
+                    out.extend(y.map(|y| [x, y, z]));
+                    y.is_none()
+                });
             }
+            out
+        };
+        let columns: Vec<(i32, i32)> = (0..n.z).flat_map(|bz| (0..n.x).map(move |bx| (bx, bz))).collect();
+        // (rayon on the native targets only: the core crates build for wasm32)
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            columns.into_par_iter().flat_map_iter(column).collect()
         }
-        self.regional_generate(oid, &keys);
-        // (the static matter read again now: the support check runs after the step's refresh, before its physics)
-        if self.static_objects_dirty {
-            self.refresh_statics();
-        }
+        #[cfg(target_arch = "wasm32")]
+        columns.into_iter().flat_map(column).collect()
     }
 
     /// The bricks of regional object `oid` a heap laid at world point `p` can reach (`deposit_into_volume`: its cell, 16 voxels

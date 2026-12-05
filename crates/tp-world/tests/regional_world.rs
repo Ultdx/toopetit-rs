@@ -114,6 +114,63 @@ fn a_regional_keep_is_generated_where_it_is_read() {
     assert_eq!(part.regional.peek(&o.volume, q.x as i32, q.y as i32, q.z as i32), 0, "the hole kept");
 }
 
+/// Every regional building stands at its first support check, read without keeping a brick of it.
+#[test]
+fn regional_buildings_stand_at_their_first_check() {
+    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    if !scenes.is_dir() {
+        return;
+    }
+    for name in ["test-castle", "big-city"] {
+        let mut w = VoxelWorld::from_loaded_scene(&load_scene(name, &FsAssetSource::new(scenes)).unwrap());
+        w.step(FIXED_DT);
+        for id in w.regional_ids() {
+            let before = w.objects[id].regional.as_deref().unwrap().generated;
+            let t = Instant::now();
+            let stands = w.supported(id, None);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            let o = &w.objects[id];
+            let (held, cells) = o.footprint.as_ref().map_or((0, 0), |f| (f.count, f.cells.len()));
+            let made = o.regional.as_deref().unwrap().generated - before;
+            eprintln!("{name} {}: on {:?}, stands {stands} by {held} of {cells} cells, {ms:.1} ms", o.name, o.rests_on);
+            assert!(stands && made == 0, "{name} {}: {made} bricks made", o.name);
+        }
+    }
+}
+
+/// A body flying by one side of a keep, the focus moving along the other: the bricks around the body are made once, not given back and
+/// made again at each step (20 000 a step by a tower of `big-city`).
+#[test]
+fn the_bricks_around_a_body_stay_while_the_focus_moves() {
+    let Some(mut w) = castle() else { return };
+    let keep = w.objects.iter().find(|(_, o)| o.name == "keep-masonry").map(|(id, _)| id).unwrap();
+    let (lo, hi) = w.objects[keep].world_aabb();
+    let radius = w.objects[keep].regional.as_deref().unwrap().radius;
+    let stone = w.palette.material_index("stone").unwrap_or(1);
+    let plank = SparseVolume::from_generator(IVec3::new(100, 20, 100), &tp_voxel::FnGenerator(move |_, _, _| stone), None);
+    w.focus = DVec3::new(hi.x + radius - 1.5, lo.y + 2.0, lo.z - 3.0);
+    let body = w.add_object("plank", Mode::Rigid, plank, DVec3::new(lo.x - 1.05, lo.y + 2.0, (lo.z + hi.z) * 0.5), DQuat::IDENTITY);
+    w.step(FIXED_DT);
+    // (up along the wall's face)
+    let h = w.objects[body].body.unwrap();
+    w.physics.bodies.get_mut(h).unwrap().set_linvel(rapier3d::prelude::Vector::new(0.0, 6.0, 0.0), true);
+    let (mut seen, mut moves) = (std::collections::HashSet::new(), 0);
+    let mut active = Default::default();
+    for _ in 0..20 {
+        let part = w.objects[keep].regional.as_deref().unwrap();
+        seen.extend(part.regional.known.iter().copied());
+        moves += usize::from(part.active != active);
+        active = part.active.clone();
+        w.focus.z += 0.3;
+        w.step(FIXED_DT);
+    }
+    let part = w.objects[keep].regional.as_deref().unwrap();
+    seen.extend(part.regional.known.iter().copied());
+    eprintln!("{} bricks made around the plank, {} different ones; the focus' chunks changed {moves} times", part.generated, seen.len());
+    assert!(seen.len() > 50 && moves > 5, "the plank is by the wall, the focus moves along the other");
+    assert_eq!(part.generated as usize, seen.len(), "each brick made once");
+}
+
 /// A grain dropped on a keep far from the focus and from any body: the keep's bricks around it are generated as it falls (grains in
 /// flight read the static matter too), it lands on the keep's top and is laid into it (the keep grown upward to take its heap, as
 /// the oracle's `extend`), nothing written into a brick not generated.
