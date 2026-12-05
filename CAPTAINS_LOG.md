@@ -3732,6 +3732,15 @@ the maps or coming back has its box traced again.
 **After:** 186 of 4,219 pixels still dark once the block moved (the light grids now darken around it too: more pixels marked), 117 of 4,880 for a
 body (`a_bodys_shadow_is_traced_where_it_is`).
 
+**Cost** (`tp-bench gpu`, 1920×1080, A `main` `56d1e7b`'s play build, B this branch, GPU ms): `fortress` (nothing moves), A-B-A-B: 6.87, 6.92,
+6.83, 6.84, no difference. `test-vehicles` (`--sim=0.1`, its vehicles driving), C = B with `--off=sun_bodies`, A-B-C twice: A 7.08, 7.01; B 7.35,
+7.57; C 7.25, 7.18. That is +0.4 ms (6 %): about 0.25 ms for the bodies' own rays and 0.15 ms for the moved boxes traced again in the maps. The
+41 ms CPU frame of B's first runs is the load's frames 2 to 7, and `main` has it too (34.3 and 29.4 ms here).
+
+**Checks:** `tp-render`'s lib tests (28, with `shadow_boxes`' own) and `moved_shadows.rs` (2) pass. The shade test had a TAB in its scenes' path
+(`\t` in a plain string) and never found them; with the path fixed, it runs and passes. `cargo check --workspace` gives no warning, and the
+`wasm32` check of the core crates is clean. Not tried in `tp-app`'s window: the sliced rock in `mountains`.
+
 ---
 
 ### Session 43 (branch `water-c4`) — 05/12/2026 : Item C4, the Water Without Its Repeating Patterns (Part 1)
