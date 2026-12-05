@@ -321,6 +321,10 @@ impl VoxelGenerator for BuiltGenerator {
         }
     }
 
+    fn for_another_thread(&self) -> Option<Box<dyn VoxelGenerator + Send + Sync>> {
+        self.fresh().map(|g| Box::new(g) as _)
+    }
+
     fn within(&self, lo: IVec3, hi: IVec3) -> Option<Box<dyn tp_voxel::GeneratorView + '_>> {
         match self {
             BuiltGenerator::Geometry(g) => g.within(lo, hi),

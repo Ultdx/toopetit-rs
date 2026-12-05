@@ -60,6 +60,11 @@ pub trait VoxelGenerator {
         None
     }
 
+    /// The same generator with caches of its own, for another thread (invariant 13); `None` when it has none to share.
+    fn for_another_thread(&self) -> Option<Box<dyn VoxelGenerator + Send + Sync>> {
+        None
+    }
+
     /// Fill `cells` (zero-initialized `16³` brick) for `[lo, hi)` and return solid voxel count.
     fn fill(&self, lo: IVec3, hi: IVec3, cells: &mut [u8; BRICK_CELLS]) -> u32 {
         let mut n = 0u32;

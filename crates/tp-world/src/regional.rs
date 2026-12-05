@@ -189,15 +189,17 @@ impl VoxelWorld {
             keys.iter().copied().filter(|&k| !part.regional.is_known(k)).partition(|&k| part.regional.wants(k));
         if alone.len() > 8 {
             let (g, dims) = (part.regional.generator.as_ref(), v.dims);
-            let make = |&k: &BrickKey| (k, tp_voxel::regional_brick(g, dims, k, false));
+            let make = |g: &dyn VoxelGenerator, k: BrickKey| (k, tp_voxel::regional_brick(g, dims, k, false));
             // (rayon on the native targets only: the core crates build for wasm32)
             #[cfg(not(target_arch = "wasm32"))]
             let made: Vec<(BrickKey, tp_voxel::RegionalBrick)> = {
                 use rayon::prelude::*;
-                alone.par_iter().map(make).collect()
+                // (each thread with the generator's caches of its own: behind their locks, sixteen were no faster than one)
+                let own = || g.for_another_thread();
+                alone.par_iter().with_min_len(4).map_init(own, |own, &k| make(own.as_deref().map_or(g, |o| o), k)).collect()
             };
             #[cfg(target_arch = "wasm32")]
-            let made: Vec<(BrickKey, tp_voxel::RegionalBrick)> = alone.iter().map(make).collect();
+            let made: Vec<(BrickKey, tp_voxel::RegionalBrick)> = alone.iter().map(|&k| make(g, k)).collect();
             for (k, rb) in made {
                 part.regional.adopt(v, k, rb);
             }
@@ -566,7 +568,7 @@ impl VoxelWorld {
         };
         let Some(low) = (0..n.y).find(|&by| holds(by)) else { return Vec::new() };
         let s = crate::supports::foot_stride((d.x * d.z) as usize) as usize;
-        let column = |(bx, bz): (i32, i32)| {
+        let column = |g: &dyn VoxelGenerator, (bx, bz): (i32, i32)| {
             let xs = || (bx * 16..d.x.min(bx * 16 + 16)).step_by(s);
             let mut left: Vec<(i32, i32)> = (bz * 16..d.z.min(bz * 16 + 16)).step_by(s).flat_map(|z| xs().map(move |x| (x, z))).collect();
             let mut out = Vec::new();
@@ -575,7 +577,7 @@ impl VoxelWorld {
                     break;
                 }
                 let key = BrickKey::new(bx as u32, by as u32, bz as u32);
-                let made = reg.wants(key).then(|| tp_voxel::regional_brick(reg.generator.as_ref(), d, key, false));
+                let made = reg.wants(key).then(|| tp_voxel::regional_brick(g, d, key, false));
                 let at = |x: i32, y: i32, z: i32| match &made {
                     None => reg.peek(v, x, y, z),
                     Some(RegionalBrick::Empty) => 0,
@@ -595,10 +597,16 @@ impl VoxelWorld {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use rayon::prelude::*;
-            columns.into_par_iter().flat_map_iter(column).collect()
+            let own = || reg.generator.for_another_thread();
+            let made: Vec<Vec<[i32; 3]>> = columns
+                .into_par_iter()
+                .with_min_len(4)
+                .map_init(own, |own, c| column(own.as_deref().map_or(reg.generator.as_ref(), |o| o), c))
+                .collect();
+            made.concat()
         }
         #[cfg(target_arch = "wasm32")]
-        columns.into_iter().flat_map(column).collect()
+        columns.into_iter().flat_map(|c| column(reg.generator.as_ref(), c)).collect()
     }
 
     /// The bricks of regional object `oid` a heap laid at world point `p` can reach (`deposit_into_volume`: its cell, 16 voxels
