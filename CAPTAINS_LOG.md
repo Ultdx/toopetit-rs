@@ -3905,12 +3905,42 @@ bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, 
 - *Release gate, `tp-bench play --scenes=dunes --minutes=1 --seed=1 --only=dig,explode --threads=0`, A-B-A-B (CPU 5 to 9 %):* `main` 3 600
   steps in 12 and 11 s, p50 2.5 / 2.4 ms, p99 9.1 / 9.0, longest 65 / 65; the flow on, 54 and 51 s, p50 9.7 / 9.2, p99 47.9 / 43.3,
   longest 87 / 74, none over 100 ms. And two trees lying there "sunk in the terrain": the flow reads the terrain and the static objects,
-  not the bodies, and slid sand into their place. So `granular_flow` is off by default for now, the panel turns it on.
+  not the bodies, and slid sand into their place (and, found later, felled crowns rest in the ground with the flow off too: below). So
+  `granular_flow` is off by default for now, the panel turns it on.
 - *Bodies:* the air of a column under a dynamic body's box is read through the bodies too (`body_over`, the same cache), so the flow
   lays no sand in a body's matter: `the_flow_lays_no_sand_in_a_bodys_place` (4 357 cells of sand in the block without it, none with it).
   Left: the flow's cost a step.
 - *Tests with the flow off:* the grains' flight and laying (`blast_loose`, `grains_world`, the soil's clods): with the flow on, the crater's
   sand and the cut's soil go on moving past what they check.
+- *The flow's cost a step (evening).* A world's budget a pass (`Relaxation::budget`: `FLOW_CHECKS` 600 checked, `FLOW_COLLECTS` 10 000
+  edited cells collected, the rest waiting for the next pass; `None`, the oracle's, for its goldens: `granular_oracle` passes), a column's
+  drop read brick by brick where nothing stands over it (`GrainWorld::drop_run`), the last column's "over" answers kept. The zones stay
+  while edits wait for a later pass only under a game's budget: kept under the oracle's too, its own writes of a pass were checked again
+  and `tp-physics`' `granular_oracle` (sand pillar, cliff, pit, undercuts) parted from its goldens at the third step.
+  - *Release gate, `tp-bench play --scenes=dunes --minutes=1 --seed=1 --only=dig,explode --threads=0`, the flow off on the same binary as
+    A (it gives `main`'s 12 s):* off 12 / 13 s, p99 9.3 / 10.3 ms; 600 checks 18 to 22 s over five runs, p99 15 to 22 ms; 1 000, 21 s,
+    p99 18; 150, 18 s, p99 17.4; 0 checks (collected only), 16 s; the oracle's 6 000, 51 to 54 s, p99 43 to 48.
+  - *Where it goes (`tp-bench play` now prints the steps' parts), at 600:* the grains 7.2 s of the run against 0.4 off: the flight 3.8, the
+    collect 1.6, the pass 1.7; stream, contacts, Rapier and the rest within noise of off. The budget is always full (540 000 checks in the
+    half minute after the reload, 600 a pass): the bench digs or blasts every second. The falls go first (nothing under them) and each
+    flies as a grain: 101 000 spawned, 916 000 cells laid in the half minute, about 2 000 grains alive a step, most waiting for the plans'
+    6 000 points a step or the deposits' 1 000 cells. At 150 checks the falls still fly (the flight 2.6 s): the budget alone does not
+    bring it near `main`.
+  - *What each budget leaves to see (dev, counted):* a ball of sand of 30 cm settles in 2.0 s at the oracle's 6 000, 8.0 s at 600,
+    16.5 s at 300, 33.5 s at 150 (32° in each); `dunes`' ten digs and two blasts drain 0.9 s after the last at the oracle's, 27 s at 600,
+    66 s at 300, not within 120 s at 150.
+  - *Discarded:* the pass every step at half the budget (the same 20 s; p99 14.8 against 16.2); a clump with nothing under it moved
+    straight down onto matter 24 cells under it at most instead of flying (16 600 of 97 000 falls; 20 to 23 s, no gain); the air under
+    objects forgotten by eras instead of cleared and the bodies indexed by column (never measured alone: reverted); a column's lookup kept
+    (3 %, reverted earlier).
+  - *So the flow stays off by default* (the panel turns it on, at 600 a pass). Near `main` with the flow on means the falls it makes not
+    flying as the oracle's grains (moved as cells, or laid without the heap's 5 x 5 search), a departure from the oracle: the
+    coordinator's and Yohan's call.
+  - *Not the flow:* the trees "sunk in the terrain" in that bench are there with the flow off too (two in `dunes`, past the bench's
+    reload). A felled tree's crown is airy (the oracle's `airyBox`: a sensor in its colliders and out of its contact points), so it rests
+    in the ground: one fell crown first into a crater, 52 of 64 of its cells in the terrain, and never slept (0.01 to 0.13 m/s for 160
+    steps), its rest never begun (`damp_rubble`'s `rest_at` empty each step). Left, with the bench's watch (`TP_WATCH=name`,
+    `TP_WATCH_FROM=step`) to find why.
 
 **Left:** a dust test in the image; the slide cap's other paths (tips, sides) still freeze a chunk wedged
 between two walls after 600 (the round lets it fall again once, then leaves it).
@@ -4138,6 +4168,106 @@ against A. Now each side's sources are touched before its build, and the exe is 
 `tp-render`'s `objects::` tests 10 passed (with the new one), `tp-scene`'s `regional_oracle` passed; the loads above, A-B-A-B under the
 bench lock, the shots of A and B alike (the same regional nodes at 6 s: `test-castle` 11,968, `fortress` 70,344).
 
+### Session 39, Suite 2 (branch `trees-c`) — 05/12/2026 : The Turn's Refinement, Twice the Nodes a Frame Without the Spikes
+
+**What caps a turn's refinement:** the generator takes one batch a frame of `max_gen_nodes_per_frame` nodes (512: 64 parents); the turn
+of `mountains` at 14 km made 2 300 to 3 300 parents a second, near that cap ("busy" in the trace means only that a batch was pending). At
+1 024 a frame, `tp-bench gpu --gen=1024`: 47 900 nodes in the first second against 26 500, 191 000 by 3 s against 138 000, but the tree's
+step 9.4 to 10.1 ms against 5.2 to 5.4, frames up to 44 to 98 ms. The frames over 22 ms, by part (`--slow`), then four causes:
+- **the instances' clones** (6 to 8.5 ms a frame): a batch cloned each scattered instance it met, a `String` its name. The nodes of 8 cm
+  and coarser now read them in place (`instances_in_lod_each`), their numbers alone; those of 1 to 4 cm keep them whole for their test;
+- **the regions' grids made in the frame** (47 ms once): now made on the regions' threads, with the regions;
+- **the cache's trim** (16 000 regions freed in a frame): their drop moved to the background threads;
+- **the cache's growth** (22 to 25 ms, once a turn, timed apart before it was found): each region held its grid inline (1 KB); a map that
+  grew moved every one of them. Boxed. Also: 2 048 regions given to the job a call at most, the ask and want queues read 4 096 entries a
+  frame at most (neither was the spike; both bound a frame).
+The turn, the app's settings, twice each (nodes made by 1 s / by 3 s; the tree's step; the frame's longest at 60 frames/s paced):
+
+| nodes a frame | by 1 s | by 3 s | step | longest |
+| --- | --- | --- | --- | --- |
+| 512 | 26 500 | 137 800 to 137 900 | 4.7 to 5.0 ms | 14.3 to 14.9 ms |
+| 768 | 37 300 to 37 400 | 163 000 to 163 100 | 6.3 ms | 17.0 to 17.1 ms |
+| 1 024 | 49 100 | 190 600 to 191 600 | 7.6 to 7.7 ms | 20.4 to 21.7 ms |
+
+`tp-app` takes 768. The harvest (perf's item 1): its readback and its nodes' copies measured at 0.4 to 1.3 ms a frame each in a turn, its
+paging 0; left as it is. The trace prints the harvest by part, the walk's end and the batch's prelude apart.
+
+**Verification** (tip merged with `origin/main` `5975033`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean;
+`far_canopy.rs` and `foliage_held.rs` passed; `a_cut_tree_is_drawn_once` and the canopy's GPU test passed (levels 7 and 8 22.8 %);
+`tp-bench shaders` 58/58, `gen-parity` PASS. The gates' `gpu`, `main` `56d1e7b` (`play`) then this tip, twice (GPU ms): test-forest
+7.82, 6.87 / 6.51, 6.28; test-river 6.19, 5.71 / 5.52, 5.13; lab 4.13, 5.46 / 3.50, 5.19; big-city 17.53, 18.29 / 16.17, 19.20.
+
+---
+
+### Session 45 (branch `claude/weather-41166e`) — 05/12/2026 : Cinema Mode, a Camera Rail and a PNG Sequence for `tp-app`
+
+**Asked (Yohan's, `task-cinema-2026-12-05.md`, after weather's C5 and C6):** 3-second showcase clips with no HUD at all, live for OBS and as
+lossless PNG sequences: `F1` / `--cinema`, `F11`, a damped camera, a camera rail played by `F2`, a deterministic recording, an F3 section.
+All of it in `tp-app` (`cinema.rs`, the damping in `camera.rs`, the wiring in `main.rs`); no engine crate touched.
+
+**Before it, F3's weather row and the shots with the panels** (merged with C6's tail): `WeatherPreset::in_play` lights the weather in
+play, not the last button clicked (`Weather::heading`: where the events begun are going, fronts apart; none once a slider moved it off
+every preset); `tp-app --shot-ui` draws the panels over the shot, `--play=<s>:weather-panel` opens the weather window.
+
+**Piece 1, no HUD (`F1`, `--cinema`; `F11` borderless fullscreen):**
+- No F3 window, toast, hint bar, slice line, weather window nor actors' line: egui runs **one empty frame** as the HUD goes (what it knew of
+  the panels forgotten: the pointer over one, a field holding the keys), **then not at all**, its input dropped, **no egui pass** (none
+  either when a frame draws nothing). Its `consumed` is ignored while hidden: the tools, `F`, `E`, `P`, `Z`, `Y` work, silently.
+- **The frame budget paused** while it lasts ("Lock Quality in Cinema", on): `QualityLock` keeps the budget's flag once (a second lock does
+  not keep the paused one) and gives it back.
+- **Escape** stops a recording or a rail, then leaves Cinema Mode; it quits from the HUD only.
+
+**Piece 2, the rail and the damped camera:**
+- `[` its start, `]` its end, "Add Keyframe" a keyframe between (before the end). Two keyframes: the eye eased in a straight line, the yaw
+  **by the shortest arc** (170° to -170° through 180°). Three or more: a **centripetal Catmull-Rom** curve through them (Barry and Goldman;
+  the ends extended past themselves, so it starts and ends on its keyframes), the yaw unwrapped key to key, the yaw and pitch along
+  Catmull-Rom curves; the way shared out by each stretch's length plus 4 m a radian of turn, so a turn in place takes its share of the time.
+  The end keyframes exactly at 0 and 1.
+- Linear, Smoothstep (default) or Cubic In-Out; duration 0.5 to 30 s (3), lead-in and lead-out (held at the ends), loop.
+- **`F2` plays it in Cinema Mode**, the HUD as it was after (stopped by `F2`, `F1` or Escape); applied after anything else placed the camera.
+- **Saved and read as JSON** (`tp-app-rail/1`: the scene, the keyframes in order, the timing; `rails/<scene>.json` by default, `--rail=`).
+- **`FlyController` damped** ("Smooth Camera", or in Cinema Mode with "Auto-smooth", on): the speed toward the keys' as `1 - exp(-k t)`
+  (k 8/s), the eye moved by its **exact integral** over the frame; the mouse's turn **kept apart as what is left to give** (k 10/s), not
+  as an absolute target, so that a reset, a scene switch, a rail or the held character's rig is never undone by it. The same glide at 10
+  frames a second as at 144 (to 1e-9 m). Off while a character, a vehicle or a rail holds the camera (actors told: their controls and
+  rig read the camera as before).
+
+**Piece 3, the PNG sequence ("Record PNGs", `--record-dir`):**
+- **Exactly a frame's time each frame:** the world's 60 steps a simulated second shared out frame by frame (`steps_in_frame`: at 60 fps
+  one, at 10 six, at 24 2, 3, 2, 3...; the time scale kept), the rail and the camera moved by `1/fps`.
+- **Drawn offscreen** at the window's size, no surface (none to lose a frame to), no HUD; the pixels read back to a **pool of 3 threads
+  behind a queue of 6** (BGRA swapped there, fast PNG): the memory bounded. The window's title counts the frames.
+- **One pass of the rail's time** with a rail (looped or not), else `record_seconds`; Cinema Mode and the quality held while it lasts.
+- Escape, `F2` or closing the window stops it **with every frame sent written**; then the `ffmpeg` command is printed (`-start_number
+  1`, an odd size padded for `yuv420p`). `--record-dir`, `--record-after`, `--record-seconds`, `--record-fps`, `--rail`; `frame_0001.png`
+  first; `captures/<scene>-<UTC time>` by default. `captures/` and `rails/` are ignored by git.
+
+**Tests** (`tp-app`, 13): the quality lock's round trip (twice locked), egui's empty frame, the yaw across ±π, the easings (monotone,
+exact ends), the curve through five keyframes (its ends exact, each keyframe met, no jump, the last turn the short way), the rail's
+leads and play (25 frames of 0.125 s for 3 s, looped on and on), a rail read back as saved, the world's steps a frame, the calendar, the
+pool (12 frames written, BGRA swapped), the damping at 10, 60 and 144 frames a second, undamped as before, a reset.
+
+**Verification:**
+- `cargo check --workspace --all-targets` and the wasm check: no warning (`main` `1194a0b` merged); `cargo test -p tp-app`: 13 passed.
+- **The smoke test**, `tp-app --scene=test-forest-core --record-dir=<tmp> --record-seconds=0.5 --record-fps=10 --cinema`: 5 PNGs
+  (`frame_0001` to `frame_0005`, 1280x720, 1.49 MB each) in 0.1 s, the command printed, exit 0. Frame 5's mean colour against a `--shot` of
+  the scene: 132 / 150 / 112 and 131 / 149 / 110 (the channels in their order).
+- **No HUD**, `tp-app --scene=test-weather --cinema --shot-ui --play=1:dig`: the hole dug, no panel, no toast; without `--cinema`, the F3
+  panel and "Dug 46039 voxels" over the same view.
+- **A rail recorded**, three keyframes (`--rail`, 2 s, Smoothstep, 30 fps, `--record-after=2`): 60 of 60 frames in 1.3 s; the change
+  between frames rises and falls with the easing (1.9 to 6.5 to 0.9 grey levels), no jump.
+
+**Not done / not checked:**
+- The keys and the panel's buttons were not driven (`F1`, `F2`, `F11`, `[`, `]`, Record PNGs): their paths are the command line's
+  (`--cinema`, `--rail`, `--record-dir`) and the same methods. Not seen in play by Yohan.
+- `[` and `]` are keys by their place (winit's `BracketLeft`, `BracketRight`): on a French keyboard, the `^` and `$` keys.
+- While recording, the window is not drawn (its title counts the frames): no surface, so none to lose a frame to.
+- The world's steps are exact; what streams in on other threads (the terrain's columns, the regional objects) is not: two recordings of a
+  rail right after a load may differ in what has arrived (`--record-after` to let it settle).
+- `cargo test --workspace --release` is the coordinator's.
+
+---
+
 ---
 
 ### Session 43, Part 3 (branch `water-flow`) — 05/12/2026 : The Water's Current Drawn
@@ -4188,3 +4318,50 @@ tiles once, 3.02), every changed tile's velocities each step (→ every 8, 2.72)
 `varied_swell`, `waves_oracle`, `shallow_dig_oracle`, `water_thread_oracle`, `flow_oracle`, `water_off`, `water_world_oracle`, `water_rest_oracle`,
 `standing_rivers`, `water_dig`, `water_caves`, `spring_tool` and `tp-game`'s pass. **Storm reflections with weather's C6** (`test-sea` under `weather-storm-approach`'s
 weather, a scratch copy): the deep water mirrors the dark storm, no bright patch; no lightning flash fell in a still.
+
+---
+
+### Session 41, Suite (branch `claude/track-e`) — 05/12/2026 : The Dig and Explode Tools' Size
+
+**Yohan's item: a size for the Dig and Explode tools.** Their radius was fixed (`tp-app`: 0.28 m and 0.65 m, written twice for the blast).
+- **The game SDK** (`tp_sdk::game::tools`): each size has limits (`Size`: least, most, default). Those are `DIG_RADIUS` (0.05 to 0.75 m) and
+  `BLAST_RADIUS` (0.1 to 1.5 m), and the defaults stay today's.
+  - `Tool::size`, `Tool::set_size` (held within the limits) and `Hotbar::scale_size` (the held tool's size times a factor);
+  - `use_tool` holds a size set past the limits within them, so a game can't freeze its frames by mistake;
+  - only the radius the world's `dig/v1` and blast already take is passed (the blast's force stays 1600).
+- **`tp-app`'s F3 panel:** a "Dig Radius" or "Blast Radius" slider under the tool picker while that tool is held. The slider is logarithmic,
+  like the spring's rate. The dig's toast now gives its time.
+- **The exploration demo:** `-` and `=` shrink or grow the held tool's size (×0.8, ×1.25), and the hotbar shows it.
+- **`--play`:** `dig=0.6` and `explode=2.5` set the size before using the tool. Main's `scene=<id>` goes through the same `name=value`
+  reading.
+
+**The limits, measured** (`tp-app` release, the longest frame of the 4 s after one action, the scene loaded fresh for each; the 4 s before it
+6 to 17 ms; CPU 3 to 11 %, GPU 0 to 8 % before and after; the blasts in `caves` twice):
+
+| Blast radius | `caves`: the world's blast | `caves`: longest frame | `fortress`: longest frame |
+| --- | --- | --- | --- |
+| 0.65 m (default) | 3.3 ms | 27 ms | 45 ms |
+| 1.0 m | 13 ms | 29 / 33 ms | 61 ms |
+| **1.5 m (most)** | 47 / 52 ms | 85 / 100 ms | 92 ms |
+| 2.0 m | 153 / 160 / 180 ms | 222 / 224 / 260 ms | 146 ms |
+| 2.5 m | 293 / 318 ms | 378 / 409 ms | 218 ms |
+| 3.0 m | 466 / 473 ms | 582 / 588 ms | 332 ms |
+| 4.0 m | 1.1 s | 1.3 s | 0.8 s |
+| 6 and 8 m | 2.7 s, more than 4 s | | more than 4 s |
+
+| Dig radius (`caves`, flat ground, looking down) | Cells | The dig | Longest frame |
+| --- | --- | --- | --- |
+| 0.5 m | 257 000 | 12 ms | 29 ms |
+| **0.75 m (most)** | 862 000 | 43 ms | 98 ms |
+| 1.0 m | 2.04 M | 92 ms | 175 ms |
+| 1.25 m | 3.99 M | 178 ms | 299 ms |
+| 1.5 m | 6.90 M | 304 ms | 512 ms |
+
+The most of each keeps the frame after it near 100 ms: a hitch, not the quarter of a second a 2 m blast or a 1 m dig holds the image. A
+dig's frame is about twice the dig: the edited bricks' upload follows it. The cost goes with the cells taken, so a dig in an inside corner
+(more than half a ball) costs more. A larger crater within 100 ms would need the blast's carve made cheaper (`world.rs`, physics-port's).
+Pictures: `notes\tool-size-blast-1.5.png` (`caves`, the crater met the chasm's edge) and `notes\tool-size-dig-0.75.png`.
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean. The SDK's `tools` tests pass,
+including the new `a_digs_and_a_blasts_size_is_set_within_its_limits` (the limits, the hotbar, a 1 mm dig dug as 5 cm, a 0.1 mm blast as
+10 cm). **Not seen:** the slider itself in a shot; its value reaches the tools as `--play`'s sizes do.

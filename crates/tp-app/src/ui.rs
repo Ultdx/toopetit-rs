@@ -2,6 +2,7 @@
 //! (100% English).
 
 use tp_render::{AaMode, Camera, GpuCapabilities, RenderOptions, RenderStats, TonemapMode};
+use tp_sdk::game::tools::{BLAST_RADIUS, DIG_RADIUS};
 use tp_world::{WeatherPreset, WorldStats};
 
 /// Interactive sandbox tool triggered with Left Mouse Button in `tp-app`.
@@ -59,6 +60,19 @@ pub struct SpringPanel {
     pub speed: usize,
 }
 
+/// The Dig and Explode tools' sizes (their radius, m), within the game SDK's limits (`DIG_RADIUS`, `BLAST_RADIUS`).
+#[derive(Debug, Clone, Copy)]
+pub struct ToolSizes {
+    pub dig_m: f64,
+    pub blast_m: f64,
+}
+
+impl Default for ToolSizes {
+    fn default() -> Self {
+        Self { dig_m: DIG_RADIUS.default, blast_m: BLAST_RADIUS.default }
+    }
+}
+
 /// Actions requested from the F3 overlay back to the main application loop.
 #[derive(Debug, Default)]
 pub struct UiActions {
@@ -104,6 +118,7 @@ pub fn draw_overlay(
     options: &mut RenderOptions,
     toast: Option<&str>,
     springs: &mut SpringPanel,
+    sizes: &mut ToolSizes,
     // (the panels of their own modules, drawn after Physics & Sandbox: `ui_actors.rs`, `ui_granular.rs`)
     sections: &mut dyn FnMut(&mut egui::Ui),
 ) -> UiActions {
@@ -229,6 +244,15 @@ pub fn draw_overlay(
                             ui.selectable_value(active_tool, tool, tool.label());
                         }
                     });
+                    match *active_tool {
+                        SandboxTool::Dig => {
+                            ui.add(egui::Slider::new(&mut sizes.dig_m, DIG_RADIUS.range()).logarithmic(true).fixed_decimals(2).text("Dig Radius").suffix(" m"));
+                        }
+                        SandboxTool::Explode => {
+                            ui.add(egui::Slider::new(&mut sizes.blast_m, BLAST_RADIUS.range()).logarithmic(true).fixed_decimals(2).text("Blast Radius").suffix(" m"));
+                        }
+                        _ => {}
+                    }
                     if *active_tool == SandboxTool::Spring || springs.count > 0 {
                         ui.horizontal(|ui| {
                             ui.add(egui::Slider::new(&mut springs.rate, 5.0..=1000.0).logarithmic(true).text("Spring").suffix(" L/s"));

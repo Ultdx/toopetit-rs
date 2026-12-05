@@ -39,7 +39,7 @@ const REGIONS_MOST: usize = 32_768;
 
 /// A cache of regions over its size kept to half of it, the nearest to region (cx, cz): before (Session 39), cleared whole, every region
 /// the batches still read was placed again.
-fn trim_regions<K: Copy + Eq + std::hash::Hash>(map: &mut FxHashMap<K, CachedRegion>, at: impl Fn(&K) -> (i32, i32), cx: i32, cz: i32) {
+fn trim_regions<K: Copy + Eq + std::hash::Hash>(map: &mut FxHashMap<K, Box<CachedRegion>>, at: impl Fn(&K) -> (i32, i32), cx: i32, cz: i32) {
     let mut far: Vec<(i64, K)> = map
         .keys()
         .map(|k| {
@@ -53,9 +53,12 @@ fn trim_regions<K: Copy + Eq + std::hash::Hash>(map: &mut FxHashMap<K, CachedReg
         return;
     }
     far.select_nth_unstable_by_key(keep, |e| e.0);
-    for (_, k) in &far[keep..] {
-        map.remove(k);
-    }
+    let gone: Vec<Box<CachedRegion>> = far[keep..].iter().filter_map(|(_, k)| map.remove(k)).collect();
+    // (dropped on the background threads: 16 000 regions and their instances' names freed in the frame took 25 to 60 ms of it)
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::background::background().spawn(move || drop(gone));
+    #[cfg(target_arch = "wasm32")]
+    drop(gone);
 }
 
 /// The key of the coarse regions that a level of least dimension `min_dim` reads: the least dimension of the rules it reads (those whose
@@ -638,7 +641,8 @@ struct CachedRegion {
 }
 
 impl CachedRegion {
-    fn from_items(items: Vec<RegionInstance>) -> Self {
+    /// Boxed (Session 39): held inline (its grid, 1 KB) in the caches, a cache that grew moved all of them, up to 35 MB in a frame.
+    fn from_items(items: Vec<RegionInstance>) -> Box<Self> {
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         for s in &items {
@@ -649,7 +653,7 @@ impl CachedRegion {
         }
         let mut grid_off = [0u32; REGION_GRID_CELLS + 1];
         if items.is_empty() {
-            return Self {
+            return Box::new(Self {
                 lo,
                 hi,
                 inv_x: 0.0,
@@ -657,7 +661,7 @@ impl CachedRegion {
                 items,
                 grid_off,
                 grid_idx: Vec::new(),
-            };
+            });
         }
         let side_f = REGION_GRID_SIDE as f64;
         let max_cell = (REGION_GRID_SIDE - 1) as f64;
@@ -705,7 +709,7 @@ impl CachedRegion {
             }
         }
 
-        Self {
+        Box::new(Self {
             lo,
             hi,
             inv_x,
@@ -713,7 +717,7 @@ impl CachedRegion {
             items,
             grid_off,
             grid_idx,
-        }
+        })
     }
 
     #[inline]
@@ -789,8 +793,34 @@ impl RegionAsks {
 /// Regions placed (`TerrainChunkJob::place_regions`): their objects.
 #[derive(Default)]
 pub struct PlacedRegions {
-    pub full: Vec<((i32, i32), Vec<RegionInstance>)>,
-    pub lod: Vec<((i32, i32, i32), Vec<RegionInstance>)>,
+    // (their search grids made where they were placed, Session 39: made in the frame that took a large batch, 47 ms)
+    full: Vec<((i32, i32), Box<CachedRegion>)>,
+    lod: Vec<((i32, i32, i32), Box<CachedRegion>)>,
+}
+
+impl PlacedRegions {
+    /// How many regions it holds.
+    pub fn len(&self) -> usize {
+        self.full.len() + self.lod.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.full.is_empty() && self.lod.is_empty()
+    }
+
+    /// At most `n` of its regions taken out of it, to be given to a job apart.
+    pub fn take_part(&mut self, n: usize) -> PlacedRegions {
+        let full_n = n.min(self.full.len());
+        let full = self.full.split_off(self.full.len() - full_n);
+        let lod_n = (n - full_n).min(self.lod.len());
+        let lod = self.lod.split_off(self.lod.len() - lod_n);
+        PlacedRegions { full, lod }
+    }
+
+    /// The regions placed: (rx, rz, least dimension), -1 for a whole one.
+    pub fn keys(&self) -> impl Iterator<Item = (i32, i32, i32)> + '_ {
+        self.full.iter().map(|(k, _)| (k.0, k.1, -1)).chain(self.lod.iter().map(|(k, _)| *k))
+    }
 }
 
 /// Deterministic chunk & brick-tree generator job (`ChunkJob` parity).
@@ -832,8 +862,8 @@ pub struct TerrainChunkJob {
     params: Option<Arc<TerrainParams>>,
     variants: FxHashMap<(usize, i32), VariantCacheEntry>,
     anchors: FxHashMap<(usize, i32), Option<Vec<f32>>>,
-    regions: FxHashMap<(i32, i32), CachedRegion>,
-    lod_regions: FxHashMap<(i32, i32, i32), CachedRegion>,
+    regions: FxHashMap<(i32, i32), Box<CachedRegion>>,
+    lod_regions: FxHashMap<(i32, i32, i32), Box<CachedRegion>>,
     rule_max_dims_cache: Option<Vec<i32>>,
     parents: FxHashMap<(usize, i32, i32), Vec<ScatterInstance>>,
     clearings: Option<ClearingCache>,
@@ -3702,11 +3732,11 @@ impl TerrainChunkJob {
             use rayon::prelude::*;
             let bf = missing_full
                 .par_iter()
-                .map(|&(rx, rz)| ((rx, rz), self.place_region_ro(rx, rz, None)))
+                .map(|&(rx, rz)| ((rx, rz), CachedRegion::from_items(self.place_region_ro(rx, rz, None))))
                 .collect();
             let bl = missing_lod
                 .par_iter()
-                .map(|(rx, rz, md, mask)| ((*rx, *rz, *md), self.place_region_ro(*rx, *rz, Some(mask))))
+                .map(|(rx, rz, md, mask)| ((*rx, *rz, *md), CachedRegion::from_items(self.place_region_ro(*rx, *rz, Some(mask)))))
                 .collect();
             (bf, bl)
         };
@@ -3714,11 +3744,11 @@ impl TerrainChunkJob {
         let (built_full, built_lod): (Vec<_>, Vec<_>) = (
             missing_full
                 .iter()
-                .map(|&(rx, rz)| ((rx, rz), self.place_region_ro(rx, rz, None)))
+                .map(|&(rx, rz)| ((rx, rz), CachedRegion::from_items(self.place_region_ro(rx, rz, None))))
                 .collect(),
             missing_lod
                 .iter()
-                .map(|(rx, rz, md, mask)| ((*rx, *rz, *md), self.place_region_ro(*rx, *rz, Some(mask))))
+                .map(|(rx, rz, md, mask)| ((*rx, *rz, *md), CachedRegion::from_items(self.place_region_ro(*rx, *rz, Some(mask)))))
                 .collect(),
         );
 
@@ -3744,7 +3774,7 @@ impl TerrainChunkJob {
             self.region_clears += 1;
         }
         for (k, v) in built_full {
-            self.regions.insert(k, CachedRegion::from_items(v));
+            self.regions.insert(k, v);
         }
         if self.lod_regions.len() + built_lod.len() > REGIONS_MOST {
             let (cx, cz) = centre(&mut built_lod.iter().map(|(k, _)| (k.0, k.1)));
@@ -3752,7 +3782,7 @@ impl TerrainChunkJob {
             self.region_clears += 1;
         }
         for (k, v) in built_lod {
-            self.lod_regions.insert(k, CachedRegion::from_items(v));
+            self.lod_regions.insert(k, v);
         }
     }
 
@@ -3761,9 +3791,7 @@ impl TerrainChunkJob {
         (self.regions.len(), self.lod_regions.len())
     }
 
-    /// Coarse-aware scatter query: skips rules whose largest dimension is well below `min_dim`,
-    /// borrows cached regions zero-copy with AABB early-out, and skips fine 1 cm `variant_grid`
-    /// checks at coarse LODs.
+    /// The instances that `instances_in_lod_each` gives, cloned; `exact_touch`: those with an occupied brick in the box alone.
     pub fn instances_in_lod(
         &mut self,
         lo: [f64; 3],
@@ -3771,11 +3799,30 @@ impl TerrainChunkJob {
         min_dim: i32,
         exact_touch: bool,
     ) -> Vec<RegionInstance> {
+        let mut candidates = Vec::new();
+        self.instances_in_lod_each(lo, hi, min_dim, |s| candidates.push(s.clone()));
+        if exact_touch && !candidates.is_empty() {
+            candidates.retain(|s| self.instance_touches(s, lo, hi));
+        }
+        candidates
+    }
+
+    /// Coarse-aware scatter query: skips rules whose largest dimension is well below `min_dim`,
+    /// borrows cached regions zero-copy with AABB early-out, and skips fine 1 cm `variant_grid`
+    /// checks at coarse LODs; each instance given to `f`, never cloned (Session 39: the clones, a `String` each, took 6 to 8 ms of a frame
+    /// generating 1 024 nodes).
+    pub fn instances_in_lod_each(
+        &mut self,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        min_dim: i32,
+        mut f: impl FnMut(&RegionInstance),
+    ) {
         let Some(ref rules) = self.spec.scatter else {
-            return Vec::new();
+            return;
         };
         if rules.is_empty() {
-            return Vec::new();
+            return;
         }
         let n_rules = rules.len();
         let max_dims = self.rule_max_dims();
@@ -3789,7 +3836,7 @@ impl TerrainChunkJob {
             }
         }
         if !mask.iter().any(|&keep| keep) {
-            return Vec::new();
+            return;
         }
         let span = (CHUNK_SIZE * 16) as f64;
         let rz0 = ((lo[2] - reach) / span).floor() as i32;
@@ -3824,7 +3871,6 @@ impl TerrainChunkJob {
 
         // Zero-copy spatially indexed read over cached regions (16x16 XZ buckets -> ~15 items
         // tested per fine brick instead of scanning 5,000+ region instances).
-        let mut candidates = Vec::new();
         for rz in rz0..=rz1 {
             for rx in rx0..=rx1 {
                 let (entry, filter_mask) = if let Some(full) = self.regions.get(&(rx, rz)) {
@@ -3844,17 +3890,13 @@ impl TerrainChunkJob {
                         && s.hi[1] > lo[1]
                         && s.lo[2] < hi[2]
                         && s.hi[2] > lo[2]
-                        && !self.unstamped.contains(&s.id)
+                        && (self.unstamped.is_empty() || !self.unstamped.contains(&s.id))
                     {
-                        candidates.push(s.clone());
+                        f(s);
                     }
                 });
             }
         }
-        if exact_touch && !candidates.is_empty() {
-            candidates.retain(|s| self.instance_touches(s, lo, hi));
-        }
-        candidates
     }
 
     pub fn instances_in(&mut self, lo: [f64; 3], hi: [f64; 3]) -> Vec<RegionInstance> {

@@ -748,7 +748,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     }
                     if slow_ms.is_some_and(|s| frame_cpu_ms + world_ms > s) {
                         println!(
-                            "  slow f{f:>5}: world {world_ms:7.1} ms [stream {:.1}, of it scattered {:.1}, statics {:.1}] | frame {frame_cpu_ms:7.1} ms (tree step {:.1} [harvest {:.1}, roots {:.1}, walk {:.1}, instances {:.1} = regions {:.1} + hits {:.1} + variants {:.1} + pages {:.1}, submit {:.1}] / sync {:.1} [objects {:.1}, nodes {:.1}, flush {:.1}, splat {:.1}] / enc {:.1} / sub {:.1}) | GPU {:.1} ms | nodes {} (+{}) | atlas {} bricks, {} layers",
+                            "  slow f{f:>5}: world {world_ms:7.1} ms [stream {:.1}, of it scattered {:.1}, statics {:.1}] | frame {frame_cpu_ms:7.1} ms (tree step {:.1} [harvest {:.1}, roots {:.1}, walk {:.1}, sort {:.1}, prelude {:.1} (regions {:.1}), instances {:.1} = regions {:.1} + hits {:.1} + variants {:.1} + pages {:.1}, submit {:.1}] / sync {:.1} [objects {:.1}, nodes {:.1}, flush {:.1}, splat {:.1}] / enc {:.1} / sub {:.1}) | GPU {:.1} ms | nodes {} (+{}) | atlas {} bricks, {} layers",
                             world.as_ref().map_or(0.0, |w| w.stats.stream_ms),
                             world.as_ref().map_or(0.0, |w| w.stats.scatter_ms),
                             world.as_ref().map_or(0.0, |w| w.stats.statics_ms),
@@ -756,6 +756,9 @@ pub fn run(args: &[String]) -> ExitCode {
                             renderer.tree_lod.step_parts.harvest,
                             renderer.tree_lod.step_parts.roots,
                             renderer.tree_lod.step_parts.walk,
+                            renderer.tree_lod.step_parts.sort,
+                            renderer.tree_lod.step_parts.prelude,
+                            renderer.tree_lod.step_parts.prelude_regions,
                             renderer.tree_lod.step_parts.instances,
                             renderer.tree_lod.terrain.as_ref().map_or(0.0, |t| t.inst_parts[0]),
                             renderer.tree_lod.terrain.as_ref().map_or(0.0, |t| t.inst_parts[1]),
@@ -801,7 +804,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     if trace_lod && (f + 1) % 60 == 0 {
                         let t = renderer.tree_lod.take_trace();
                         println!(
-                            "  lod f{:>5} {:>5.1} s | nodes {:>7} (+{:>5} made) | asks read {:>3}, ids {:>6} (known {:>6}) | coarse leaves {:>7}, left unasked {:>7}, wanted {:>6} (asked {:>5}) | batches {:>3}, parents {:>5}, busy frames {:>2}, root batches {:>2} | deferred {:>4} (regions {:>4}, variants {:>4}, near {:>3}), followed {:>5} | regions held {:>6} + {:>6}, cleared {:>3} | P {:.2}",
+                            "  lod f{:>5} {:>5.1} s | nodes {:>7} (+{:>5} made) | asks read {:>3}, ids {:>6} (known {:>6}) | coarse leaves {:>7}, left unasked {:>7}, wanted {:>6} (asked {:>5}) | batches {:>3}, parents {:>5}, busy frames {:>2}, root batches {:>2} | deferred {:>4} (regions {:>4}, variants {:>4}, near {:>3}), followed {:>5} | regions held {:>6} + {:>6}, cleared {:>3} | harvest ms a frame: paging {:.2}, read {:.2}, taken {:.2} (longest {:.1}, {:.1}, {:.1}) | P {:.2}",
                             f + 1,
                             t_run.elapsed().as_secs_f64(),
                             stats.tree_nodes,
@@ -825,6 +828,12 @@ pub fn run(args: &[String]) -> ExitCode {
                             t.regions.0,
                             t.regions.1,
                             t.regions.2,
+                            t.harvest[0] / t.frames.max(1) as f64,
+                            t.harvest[1] / t.frames.max(1) as f64,
+                            t.harvest[2] / t.frames.max(1) as f64,
+                            t.harvest_most[0],
+                            t.harvest_most[1],
+                            t.harvest_most[2],
                             stats.atlas_pressure
                         );
                         gen_since = 0;

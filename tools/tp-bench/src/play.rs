@@ -101,6 +101,9 @@ struct Player<'a> {
     slow_ms: f64,
     slow: Vec<(f64, u64, String)>,
     steps_ms: Vec<f32>,
+    /// The steps' parts summed (ms): the stream (its static matter's view), the contacts, Rapier, the grains (outside, flight, collect,
+    /// the flow's pass), the rest of the step; and what the renderer takes, outside it.
+    sums: [f64; 10],
     last: VecDeque<String>,
     problems: Vec<String>,
     /// The bodies looked at before: in the static matter then or not.
@@ -132,6 +135,18 @@ fn world_of(loaded: &LoadedScene, threads: bool, args: &[String]) -> VoxelWorld 
     let mut w = VoxelWorld::from_loaded_scene(loaded);
     w.blast_loose = 0.1;
     w.physics.contacts.keep_proxies &= !has_flag(args, "no-keep");
+    // (the granular flow's budget a pass, checks and collected cells, or the flow off: `TP_FLOW=600,10000`, `TP_FLOW=off`)
+    match std::env::var("TP_FLOW").ok().as_deref() {
+        Some("off") => w.granular_flow = false,
+        Some(b) => {
+            let n: Vec<usize> = b.split(',').filter_map(|v| v.parse().ok()).collect();
+            if let [checks, collects] = n[..] {
+                w.granular.relaxation.budget = Some((checks, collects));
+            }
+        }
+        None => {}
+    }
+    w.granular.timed = true;
     if threads {
         w.play_water(loaded, tp_world::WATER_SPEED);
         w.terrain.start_pool(1);
@@ -170,6 +185,7 @@ impl<'a> Player<'a> {
             slow_ms: flag_value(args, "slow").and_then(|s| s.parse().ok()).unwrap_or(100.0),
             slow: Vec::new(),
             steps_ms: Vec::new(),
+            sums: [0.0; 10],
             last: VecDeque::new(),
             problems: Vec::new(),
             seen: HashMap::new(),
@@ -539,6 +555,63 @@ impl<'a> Player<'a> {
         }
     }
 
+    /// The objects whose names hold `TP_WATCH`, from step `TP_WATCH_FROM` on: their state each step, and the share of 64 of their cells
+    /// (the same each step) the static matter holds.
+    fn watch(&mut self) {
+        let Ok(name) = std::env::var("TP_WATCH") else { return };
+        let from: u64 = std::env::var("TP_WATCH_FROM").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        if self.step < from {
+            return;
+        }
+        let mut cur = self.w.static_matter.cursor();
+        for (oid, o) in self.w.objects.iter().filter(|(_, o)| o.name.contains(name.as_str())) {
+            let (lo, hi) = o.world_aabb();
+            let rb = o.body.and_then(|h| self.w.physics.bodies.get(h));
+            let mut rng = Mulberry32::from_u32(7);
+            let d = o.volume.dims;
+            let (mut cells, mut within) = (0, 0);
+            if lo.is_finite() && hi.is_finite() {
+                cur.prepare(lo, hi, true, |_| false, false);
+                for _ in 0..4000 {
+                    let mut k = |n: i32| (rng.next_f64() * f64::from(n)) as i32;
+                    let c = IVec3::new(k(d.x), k(d.y), k(d.z));
+                    if o.volume.get(c.x, c.y, c.z) == 0 {
+                        continue;
+                    }
+                    let p = o.position + o.rotation * ((c.as_dvec3() + 0.5) * 0.01);
+                    cells += 1;
+                    within += usize::from(cur.at(p.x, p.y, p.z) != 0);
+                    if cells == 64 {
+                        break;
+                    }
+                }
+                cur.wide();
+            }
+            let enabled = o.body.and_then(|h| self.w.physics.contacts.enabled_count.get(&h).copied());
+            let born = self.w.physics.filter_meta.get(&oid).map(|m| m.born_tick);
+            println!(
+                "    watch {} (tick {}) {:?} {}: {:?} body {} asleep {} at {:.3} turned {:.3} speed {:.2}, box {:.2}..{:.2}, {} cells, {within}/{cells} in static matter, freed {:?} rest {:?}; felled {}, damped {}, contacts on {enabled:?}, born {born:?}",
+                self.step,
+                self.w.tick,
+                oid,
+                o.name,
+                o.mode,
+                rb.is_some(),
+                rb.is_some_and(|b| b.is_sleeping()),
+                o.position,
+                o.rotation,
+                o.velocity.length(),
+                lo,
+                hi,
+                o.volume.solid_count,
+                o.freed,
+                o.rest_at.map(|r| r.2),
+                o.felled,
+                o.damped.is_some()
+            );
+        }
+    }
+
     fn frame(&mut self) {
         self.walk();
         if let Some((tool, every, until)) = self.held {
@@ -563,11 +636,21 @@ impl<'a> Player<'a> {
         if self.step >= self.paused {
             let t = Instant::now();
             self.w.step(FIXED_DT);
-            self.steps_ms.push(t.elapsed().as_secs_f32() * 1000.0);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            self.steps_ms.push(ms as f32);
+            let st = &self.w.stats;
+            let g = st.granular_parts;
+            let parts = [st.stream_ms, st.statics_ms, st.physics.contacts_ms, st.physics.rapier_ms, g[0], g[1], g[2], g[3]];
+            for (sum, part) in self.sums.iter_mut().zip(parts) {
+                *sum += part;
+            }
+            self.sums[8] += ms - st.stream_ms - st.physics.contacts_ms - st.physics.rapier_ms - st.granular_ms;
             self.timed(t, "step");
         }
+        self.watch();
         let t = Instant::now();
         self.drawn();
+        self.sums[9] += t.elapsed().as_secs_f64() * 1000.0;
         self.timed(t, "what the renderer takes");
         if self.step % 5 == 0 {
             self.look();
@@ -670,6 +753,8 @@ pub fn run(args: &[String]) -> ExitCode {
                 }
                 if p.step == steps / 2 && !p.reloaded {
                     p.reload();
+                    // (the parts summed from here, as the world's counters: since the reload)
+                    p.sums = [0.0; 10];
                 }
                 p.frame();
                 if p.step % 1800 == 0 {
@@ -695,6 +780,35 @@ pub fn run(args: &[String]) -> ExitCode {
             p.problems.len()
         );
         println!("  {line}");
+        let [stream, statics, contacts, rapier, outside, flight, collect, pass, rest, drawn] = p.sums.map(|v| v / 1000.0);
+        let (st, g) = (&p.w.granular.relaxation.stats, &p.w.granular);
+        println!(
+            "    the steps' parts since the reload (s): stream {stream:.1} (static view {statics:.1}), contacts {contacts:.1}, Rapier {rapier:.1}, grains {:.1}              (outside {outside:.1}, flight {flight:.1}, collect {collect:.1}, flow {pass:.1}), the rest {rest:.1}; what the renderer takes {drawn:.1}",
+            outside + flight + collect + pass,
+        );
+        println!(
+            "    since the reload: {} checks, {} moved, {} slid, {} crumbled; {} grains spawned, {} points marched ({:.1} s), {} deposits              ({:.1} s), {} cells laid",
+            st.checks,
+            st.moved,
+            st.slid,
+            st.crumbled,
+            g.flown.spawned,
+            g.flown.marched,
+            g.flight_ms[0] / 1e3,
+            g.flown.deposits,
+            g.flight_ms[1] / 1e3,
+            g.flown.deposited
+        );
+        println!(
+            "    the grains' steps since the reload: waiting {} ({:.1} s), in flight {} ({:.1} s), at their flight's end {} ({:.1} s); the bodies listed {:.1} s",
+            g.flight_steps[0],
+            g.flight_ms[2] / 1e3,
+            g.flight_steps[1],
+            g.flight_ms[3] / 1e3,
+            g.flight_steps[2],
+            g.flight_ms[4] / 1e3,
+            g.flight_ms[5] / 1e3
+        );
         p.slow.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (ms, step, what) in p.slow.iter().take(12) {
             println!("    {ms:>6.0} ms at step {step}: {what}");
