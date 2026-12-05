@@ -3741,6 +3741,11 @@ body (`a_bodys_shadow_is_traced_where_it_is`).
 (`\t` in a plain string) and never found them; with the path fixed, it runs and passes. `cargo check --workspace` gives no warning, and the
 `wasm32` check of the core crates is clean. Not tried in `tp-app`'s window: the sliced rock in `mountains`.
 
+**The test made steady** (the coordinator's full suite: `a_bodys_shadow_is_traced_where_it_is` failed, 753 of 1,978 pixels still dark, and the
+counts moved from run to run as the scene loaded on a busy PC): one renderer, the time still, and before each look, frames until the image
+holds still (fewer than one pixel in 200 moving by more than 3 levels over 30 frames, twice in a row). Three runs during the full suite:
+1,320 to 1,345 pixels darkened, 30 still dark once moved, both tests; on `main` `9accd1d`, 527 of 1,343 and 1,345 still dark (both fail).
+
 ---
 
 ### Session 43 (branch `water-c4`) — 05/12/2026 : Item C4, the Water Without Its Repeating Patterns (Part 1)
