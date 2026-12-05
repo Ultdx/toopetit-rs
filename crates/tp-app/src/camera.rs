@@ -34,7 +34,7 @@ impl FlyController {
             KeyCode::KeyS | KeyCode::ArrowDown => self.back = pressed,
             KeyCode::KeyA | KeyCode::ArrowLeft => self.left = pressed,
             KeyCode::KeyD | KeyCode::ArrowRight => self.right = pressed,
-            KeyCode::Space | KeyCode::KeyE => self.up = pressed,
+            KeyCode::Space => self.up = pressed,
             KeyCode::KeyC | KeyCode::KeyQ => self.down = pressed,
             KeyCode::ShiftLeft | KeyCode::ShiftRight => self.boost = pressed,
             KeyCode::ControlLeft | KeyCode::ControlRight => self.slow = pressed,

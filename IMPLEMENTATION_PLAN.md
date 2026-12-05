@@ -124,13 +124,16 @@ C:\Development\Projects\toopetit-rs\
 │   │                               # GpuNodePool, PassTimer, WGSL hot-reload, headless offscreen bench target
 │   ├── tp-audio/                   # Spatial 3D audio (kira), cave reverb, ambient weather/water/fire/impact mixer
 │   ├── tp-net/                     # Binary codec, QUIC transport (quinn), AOI interest, Replica, Prediction, ServerHost, SQLite store
+│   ├── tp-game/                    # The world drawn as it is (WorldSync, shared with tp-app) and the game host (window, 60 Hz steps)
 │   ├── tp-app/                     # winit window/input loop, egui integration, FPS camera, F3 telemetry overlay, file hot-reload
-│   └── tp-sdk/                     # Procedural object builder API, exact bounds, attachment anchors, design validator/report
+│   └── tp-sdk/                     # Procedural object builder API, exact bounds, attachment anchors, design validator/report;
+│                                   # the game SDK (`game`: controls, characters, vehicles, camera rig, tools, events, weather)
 ├── tools/
 │   ├── tp-bake/                    # Offline .glb/.fbx -> compact native baked voxel model CLI
 │   ├── tp-server/                  # Standalone headless dedicated multiplayer server binary
 │   └── tp-bench/                   # Automated CPU, gen-parity & headless GPU benchmark/validation CLI
 └── games/
+    ├── exploration-demo/           # The starter game on the game SDK alone (Session 41)
     └── toopetitcraft/              # Native Rust rewrite of examples/demo-game-toopetitcraft (binary + shared StepRules lib)
 ```
 

@@ -4,7 +4,8 @@
 //! Controls:
 //! - Right Mouse Button (hold) + Move: Look around
 //! - Left Mouse Button: Apply active sandbox tool (Dig / Explode / Shoot / Fire / Water / Actor / Spring)
-//! - WASD / Arrow Keys + Space/E (up) + C/Q (down): Fly camera (Shift = 4x boost, Ctrl = 0.25x slow)
+//! - WASD / Arrow Keys + Space (up) + C/Q (down): Fly camera (Shift = 4x boost, Ctrl = 0.25x slow)
+//! - F: take or let go of the nearest character | E: get in or out of the nearest vehicle (F3: Actors & Vehicles)
 //! - Mouse Wheel: Adjust fly speed
 //! - 1..9, 0: Select sandbox tool (0: Torch) | P: Pause/Resume simulation | Z/Y: Undo/Redo
 //! - F3: Toggle the telemetry, physics and visual control panel
@@ -48,7 +49,8 @@ struct CliConfig {
     shot: Option<(PathBuf, f64)>,
     measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`, `torch`,
-    /// `crowns`: the F3 panel's "Fine Crowns" changed, `end`: nothing), the longest frame of each stretch between two printed.
+    /// `crowns`: the F3 panel's "Fine Crowns" changed, the Actors & Vehicles section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`,
+    /// `w`, `hand`), `end`: nothing), the longest frame of each stretch between two printed.
     play: Vec<(f64, String)>,
     /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
     eye: Option<[f64; 5]>,
@@ -352,7 +354,7 @@ impl ActiveApp {
                         }
                     }
                     self.world.blast_loose = BLAST_LOOSE;
-                    self.actors_ui.torches.clear();
+                    self.actors_ui.reset();
                     self.world.play_water(&loaded, self.water_speed);
                     self.world.terrain.start_pool(0);
                     let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
@@ -640,7 +642,8 @@ impl ActiveApp {
         if !due {
             return;
         }
-        println!("play: after {last}: the longest frame {worst:.1} ms, {slow} over 33 ms");
+        let (e, toast) = (self.camera.eye, self.toast.as_ref().map_or("", |(t, _)| t.as_str()));
+        println!("play: after {last}: the longest frame {worst:.1} ms, {slow} over 33 ms (eye {:.2}, {:.2}, {:.2}) {toast}", e[0], e[1], e[2]);
         let Some((_, action)) = self.play.pop_front() else {
             self.played = None;
             return;
@@ -653,7 +656,7 @@ impl ActiveApp {
                 self.renderer.options.near_crowns = !self.renderer.options.near_crowns;
                 self.reload_in_place();
             }
-            _ => {}
+            other => self.play_actors(other),
         }
         if matches!(action.as_str(), "dig" | "explode" | "torch") {
             self.fire_active_tool();
@@ -681,7 +684,9 @@ impl ActiveApp {
         if let Some(u) = self.actor_models.poll().filter(|u| u.scene == self.current_scene) {
             self.use_actor_tool(u, false);
         }
-        self.fly.step(&mut self.camera, dt_s);
+        if !self.actors_ui.holds_camera() {
+            self.fly.step(&mut self.camera, dt_s);
+        }
 
         // Step the live simulation at fixed 60 Hz with smooth time scaling.
         self.world.focus = DVec3::from_array(self.camera.eye);
@@ -689,7 +694,9 @@ impl ActiveApp {
         if self.sim_running {
             let substeps = self.world.pace.advance(dt_s);
             for _ in 0..substeps {
+                self.before_world_step();
                 let _snap = self.world.step(FIXED_DT);
+                self.after_world_step();
             }
             if substeps > 0 {
                 self.sync_world_to_renderer();
@@ -698,6 +705,8 @@ impl ActiveApp {
             let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
             self.sync.water(&self.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
         }
+        // (a character or a vehicle held: the camera where the game SDK's rig puts it)
+        self.place_held_camera(dt_s);
         // (the bullets in flight, their hits carved before the terrain's edits are taken)
         self.step_bullets(dt_s);
         // (the terrain's bricks dug, built, blasted or pressed, the scattered objects taken out of its tree: `WorldSync::terrain`)
@@ -759,6 +768,7 @@ impl ActiveApp {
             .and_then(|(m, until)| if Instant::now() < *until { Some(m.as_str()) } else { None });
         let raw_input = self.egui_state.take_egui_input(&self.window);
         let mut actions = ui::UiActions::default();
+        let held_view = self.held_view();
         let mut springs = ui::SpringPanel { rate: self.spring_rate, count: self.world.user_springs().len(), speed: self.water_speed };
         let full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
             actions = ui::draw_overlay(
@@ -785,6 +795,7 @@ impl ActiveApp {
             if self.active_tool == SandboxTool::Slice {
                 ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
             }
+            ui_actors::hud(ctx, &self.actors_ui, held_view);
         });
         self.spring_rate = springs.rate;
         self.apply_actors_panel();
@@ -962,6 +973,10 @@ impl ApplicationHandler for AppRunner {
                         app.camera = app.default_camera;
                     } else if pressed && code == KeyCode::KeyT && !resp.consumed && app.active_tool == SandboxTool::Slice {
                         app.slice_turn = (app.slice_turn + 1) % 4;
+                    } else if pressed && code == KeyCode::KeyF && !resp.consumed {
+                        app.toggle_character();
+                    } else if pressed && code == KeyCode::KeyE && !resp.consumed {
+                        app.toggle_vehicle();
                     } else if pressed && code == KeyCode::KeyP && !resp.consumed {
                         app.sim_running = !app.sim_running;
                         app.set_toast(if app.sim_running { "Simulation resumed" } else { "Simulation paused" });
