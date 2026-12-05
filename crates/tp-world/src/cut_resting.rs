@@ -796,7 +796,8 @@ impl VoxelWorld {
                     if a.0.distance(p) > tp_physics::REST_DRIFT || 1.0 - a.1.dot(q).abs() > tp_physics::REST_TURN {
                         *a = (p, q, tick);
                     }
-                    if tick - a.2 >= REST_STEPS || (tick.saturating_sub(since) >= RUBBLE_LATE && v.length() < REST_SLOW) {
+                    let tried = o.rest_tried.is_some_and(|t| tick < t + REST_STEPS);
+                    if !tried && (tick - a.2 >= REST_STEPS || (tick.saturating_sub(since) >= RUBBLE_LATE && v.length() < REST_SLOW)) {
                         settle.push(id);
                     }
                 }
@@ -814,10 +815,11 @@ impl VoxelWorld {
             self.physics.set_angular_damping(h, angular);
         }
         for id in settle {
-            // (none held from under it: it goes on)
+            // (none held from under it: it goes on, looked at again `REST_STEPS` later; each try reads its whole volume, a tree's a
+            // million cells at every step)
             if !self.settle_piece(id) {
                 if let Some(o) = self.objects.get_mut(id) {
-                    o.rest_at = None;
+                    (o.rest_at, o.rest_tried) = (None, Some(tick));
                 }
             }
         }

@@ -633,10 +633,28 @@ impl VoxelWorld {
         let mut cur = self.static_matter.cursor();
         cur.prepare(lo - DVec3::splat(0.1), hi, true, |_| false, false);
         let held = points.iter().take(4).find_map(|p| cur.ray(*p + DVec3::new(0.0, 0.005, 0.0), DVec3::NEG_Y, 0.04, false));
-        let Some(hit) = held else { return false };
-        let rests = match hit.object.filter(|_| !hit.is_column) {
-            Some(on) => RestsOn::Object(on),
-            None => RestsOn::Terrain,
+        let rests = match held {
+            Some(hit) => match hit.object.filter(|_| !hit.is_column) {
+                Some(on) => RestsOn::Object(on),
+                None => RestsOn::Terrain,
+            },
+            // (its lowest points sunk in what holds it, a felled crown in the ground: what most of its contacts touch, as the oracle's
+            // `restSupport`)
+            None => {
+                let samples = o.body.and_then(|h| self.physics.contacts.last.get(&h)).map(|l| l.samples.as_slice()).unwrap_or_default();
+                let mut count: Vec<(Option<ObjectId>, usize)> = Vec::new();
+                for s in samples {
+                    match count.iter_mut().find(|c| c.0 == s.object) {
+                        Some(c) => c.1 += 1,
+                        None => count.push((s.object, 1)),
+                    }
+                }
+                match count.iter().max_by_key(|c| c.1) {
+                    Some((Some(on), _)) if self.objects.get(*on).is_some_and(|x| x.mode == Mode::Static) => RestsOn::Object(*on),
+                    Some((None, _)) => RestsOn::Terrain,
+                    _ => return false,
+                }
+            }
         };
         let Some(o) = self.objects.get_mut(id) else { return false };
         o.rests_on = Some(rests);
