@@ -3480,6 +3480,152 @@ node was still drawn whole, solid, inside the crater.
 **Verification Gate:** `cargo check --workspace --all-targets` **PASS (0 warnings)**, the wasm check clean; `tp-render`'s regional tests
 **7 passed** (the new one fails without the fix). Not checked in `tp-app`.
 
+---
+
+### Session 40 (branch `claude/perf-4f43b9`) — 05/12/2026 : Track D, the Baseline of `56d1e7b` and the Atlas's Uploads
+
+**The baseline** of `main` `56d1e7b` (the binaries in `toopetit-rs-wt\play`), for the other tracks' "A" side, is in
+`C:\Development\Projects\toopetit-rs-wt\notes\baseline-2026-12-05.md`: the GPU passes of `test-forest`, `mountains`, `test-river`, `fortress`,
+`test-sea`, `dunes` and `big-city` at 720p and at 1080p with the app's detail, `tp-app --measure=30` in each, the forest walk, blasts on regional
+buildings, `column`, `ragdoll`, `load`, `collapse`, with the CPU's load beside each (other sessions compiled through most of it: the GPU numbers
+hold, the CPU's are an upper bound; a quiet rerun of the CPU benches is to come). Its ranked hotspots went to their owners: the blasts into a
+regional building's pieces (219 to 449 ms a blast, steps of 20 to 80 ms after), `rays` through regional buildings (22 ms at 1080p in `big-city`:
+not the sun maps, contact AO or light grids), `view` (5.8 to 7.4 ms in the app), the tree's CPU while bricks stream, the light grids scrolling
+(3 ms a frame of a walk), Rapier in piles. **Not worth doing:** `StaticMatter`'s grid rebuilt whole (0.01 to 0.02 ms a step, 1.3 ms at most with
+300 objects).
+
+**`BrickAtlas::flush`: one upload a flush.** `queue.write_texture` and `write_buffer` create and map a staging buffer of their own at every call
+(wgpu-core 29). The flush made four or five a brick (cells, subblocks, normals, surface, cover rows), 2.3 to 2.5 ms of a quiet walk's frame and up
+to 7 ms of a loaded one. The staged bytes are gathered in one buffer (sent again each 32 MB) and copied out by one encoder submitted at once,
+contiguous units and rows in one copy. New GPU test `a_flush_writes_what_was_staged` (it fails with the surface's bytes taken one off).
+
+**`PostPipeline`: its bind groups and views kept** (`PostCache`): the view depth's, the TAA's (one per history read), the bloom's views and
+mip-only groups, and the exposure, first downsample and final pass's for the image they read (the last two). About 15 groups and 12 views a
+frame before.
+
+A-B-A-B (`tp-bench gpu`, release, 1280 × 720, the bench lock held; A: `main`'s binary, B1: the atlas, B2: the atlas and the post chain):
+
+| Run | A | B1 | B2 | CPU during |
+| --- | --- | --- | --- | --- |
+| Forest walk, 20 s at 8 m/s, paced (`--fly --walk --pace=60`), `flush` ms a frame | 2.49 / 2.27 | 1.07 / 1.03 | 1.01 / 1.01 | 14 to 26 % |
+| the same, renderer sync | 4.61 / 4.15 | 3.08 / 2.95 | 2.90 / 2.90 | |
+| the same, frame (CPU and the wait for the GPU), mean / p90 | 21.2, 20.1 / 24.2, 23.1 | 17.3, 16.9 / 20.2, 19.6 | 16.8, 16.8 / 19.5, 19.5 | |
+| `test-river` standing, 600 frames, encode ms | | 0.333 / 0.327 / 0.320 | 0.283 / 0.279 / 0.285 | 7 to 23 % |
+| the same, frame | | 9.05 / 8.99 / 8.95 | 8.81 / 8.83 / 8.84 | |
+| 7 scenes, 16 frames after the warm-up, renderer sync (forest, mountains, river, sea, dunes) | 2.5–2.9, 1.9–2.0, 2.2–2.3, 2.5–2.6, 2.5–3.0 | | 1.2, 0.7, 0.9–1.2, 0.8–0.9, 1.2 | 17 to 40 % |
+| 7 scenes, load and warm-up s (mountains, dunes, river) | 2.0–2.1, 2.2–2.3, 0.9–1.0 | | 1.6–1.7, 1.8, 0.7–0.8 | |
+
+The GPU's passes are the same within their noise (a frame's copies of the uploads were never in the pass timers: part of the walk's 3.4 ms).
+Images of `test-river` with TAA and painted: identical to `main`'s; `lab` differs at edge pixels as two runs of `main` do.
+
+**`big-city`'s warm-up now ends at 1.6 to 1.8 s instead of 3.0, coarser** (86,000 to 93,000 tree nodes instead of 146,000 to 150,000), the rest
+refining in the first frames. `warm_up` stops at the first round with no generation and no regional request in flight, and the next level's
+requests are sent only at the next update: faster rounds meet that moment sooner. The race is `main`'s; told to big-city, whose `warm_up`'s wait
+it is.
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `cargo test -p tp-render --tests` (GPU tests
+included: `blast_drawn`, `full_atlas_edits`, `far_edits`, `edited_plants`, `far_sea`, and the lib's) all pass. Not checked in `tp-app`'s window.
+
+---
+
+### Session 41 (branch `claude/track-e`) — 05/12/2026 : Track E, the Game SDK, Torches, Characters and Vehicles in the Editor
+
+**Torches (E2, first part).** The renderer's point lights were gathered once, when the scene loaded (`renderer.rs`: `collect_lights` in
+`load_scene`): a torch put down at run time, or a glowing object that moved, lit nothing new.
+- **Each frame** they are now: the lights the world's objects carry (`VoxelObject::lights`, a placed torch's), handed over with the objects'
+  poses (`set_object_lights`); then every other object's glow, kept in the object's own metres and placed where the object is now
+  (`ObjectTreeEntry::light_now`); then a closed scene's room light (`lab`). An object with its own light is not lit again by its glowing cells
+  (the oracle's `o.light ?? emissiveLight(o)`).
+- **The 16 direct lights are the nearest to the eye**, as the oracle's planner takes them; before, the first 16 in load order.
+- **The light grids get a held copy of the list**, replaced only when a light moves 8 cm (half a fine cell) or changes its radius: the grids
+  start again whenever their lights change (`lighting.rs` hashes their exact positions), and a light on a body still settling would have kept
+  them running at every frame.
+- **The built-in `light` matter glows but gives no light** (its look has no intensity): only a scene's palette entry with an intensity makes a
+  point light of its cells. The torch's flame is that matter, and the torch's light is the object's own: no light counted twice.
+
+**The Torch tool (key `0`).** The game SDK's torches (`tp_sdk::game::torches`, the demo's torch: a 2 × 22 × 2 cm stick of wood under a
+4 × 5 × 4 cm flame of `light`), put down by `place/v1` where the aim meets a floor; on a wall, held out from it with its flame at the point,
+resting on what holds the wall; refused under a ceiling. The F3 panel's new **Actors & Vehicles** section sets its light's reach (1 to 12 m)
+and warmth (a white light to the demo's flame), and clears them. A torch put down while the simulation is paused is drawn at once.
+
+**The game SDK (E1).** `tp-sdk` now depends on `tp-world` (nothing depended on `tp-sdk`: no cycle) and gains `game`, wasm-clean, plain values
+in and commands out:
+- `input`: the player's `Controls` (axes, held buttons, the view's heading and pitch) and a `View`;
+- `character`: a model actor walked by the controls (`actor/v1`: its motion, pace, jump), its clip chosen by what it does from the names its
+  model has (`ClipRoles`: idle, walk, run, jump, each falling back on the other gait), its feet kept for a camera drawn between two steps;
+- `characters`: spawned, listed, made limp and stood up, removed;
+- `camera`: the first person (22 cm before the eyes, out of the character's own head) and the third (the demo's 2.8 m back, 1.42 m up, 0.42 m
+  right), pulled in before what stands between, eased back out; the vehicles' chase view;
+- `vehicle`: the world's vehicles driven by kind (`vehicle/v1`, the demo's `pilot.ts`: a plane's throttle held, a boat a plane without
+  wheels), the nearest one, got into (a seat when it has one, else the character leaves the world, its spawn kept) and out of (beside it, its
+  brakes held);
+- `tools`: dig, build, blast, shoot, slice, fire, water, torches along an aim, undo and redo, a hotbar;
+- `events`: what happened, typed: the weather's lightning between two frames with its thunder's delay (343 m/s), the actors' hits, the step
+  rules' events, the tools' blasts;
+- `weather`: a named weather set in, a game's own event, the weather at a point.
+
+**A vehicle of any scene in any other.** `tp_scene::read_scene_vehicle` reads a scene's vehicle and the objects placed relative to it, built
+as their scene builds them, on the palette of the world that will take it (its scene's entries after the world's): its volumes' bytes are
+then the world's own. `VoxelWorld::add_vehicle` makes it where asked (standing on its lowest point, turned to a heading) and mounts its parts
+as a scene's vehicle is (`make_vehicle`); refused, to be read again, when the world's palette changed meanwhile. `remove_vehicle` takes it
+away with its parts. `scene_vehicles` lists the folder's (a car, a tank, a plane in the oracle's scenes).
+
+**Actors & Vehicles in `tp-app` (E2, second part)**, on the SDK's controllers: Spawn Character (Erika when her files are there, else the
+humanoid), Control / Let Go (`F`), Ragdoll / Stand, Remove; Spawn Vehicle from the folder's catalogue, Drive / Get Out (`E`), Remove; first or
+third person. The editor gives the controls before each step and places the camera where the SDK's rig says; a HUD line tells what is held.
+`F` takes the character nearest the camera wherever it is; `E` a vehicle within 30 m of the free camera, or 3.5 m of a held character's
+feet. `E` no longer flies up (Space does).
+
+**`tp-game` and the exploration demo (E1).** tp-app's sync of the world into the renderer moves, unchanged, into a new crate, `tp-game`
+(`WorldSync`): the game host uses the same code. The host (`tp_game::run`, `Game`, `GameContext`): a window, the renderer at tp-app's quality,
+a scene, the world stepped at 60 Hz with the game's hooks around each step, its events, its camera, its interface. `games/exploration-demo`,
+on the host and the SDK alone: the demo's own scene, Erika walked in the third or first person (`V`), the vehicles (`E`), eight tools on the
+left button, undo and redo, the weather (`[`, `]`), the thunder on the HUD.
+
+**Measured.** The torches, A-B-A-B under the bench lock (`tp-bench gpu`, 1280 × 720, 16 frames after the warm-up; A: `play\tp-bench.exe`
+at `56d1e7b`, B: `c3dde85`; 0 `rustc`, the GPU idle before each run):
+
+| scene | GPU ms, A1 / A2 | GPU ms, B1 / B2 | renderer sync (CPU ms), A1 / A2 | B1 / B2 |
+| --- | --- | --- | --- | --- |
+| `lab` | 4.61 / 4.52 | 4.54 / 4.26 | 0.34 / 0.36 | 0.44 / 0.42 |
+| `fortress` | 3.53 / 3.54 | 3.64 / 4.24 | 5.97 / 6.41 | 6.38 / 6.61 |
+| `big-city` | 18.13 / 17.54 | 17.64 / 17.36 | 16.93 / 11.36 | 7.20 / 11.16 |
+
+Nothing measurable on the GPU; the lights made each frame cost a tenth of a millisecond at most on the CPU. `caves` with `--play=3:torch`:
+the torch in the chasm lights its walls at once (`notes\torches-caves-main.png`, `torches-caves-after.png`). In `lab` the aim fell on
+the rounded soap, where the place is taken: no torch (a torch needs a flat floor or a wall).
+
+**The panel and the demo seen** (`--play`, release builds, under the bench lock):
+- `tp-app --scene=test-vehicles --play=2:character,3.5:f,4:w,6.5:w`: Erika spawned ahead of the camera, held, run for 2.5 s, seen from over
+  her shoulder. The longest frame 68.8 ms when she is read and spawned, then 24 ms at most.
+- `--play=2:vehicle,5:e,5.5:w`: the catalogue's car spawned (the longest frame 93.7 ms: its scene read and built on a thread, then added),
+  `E` got into the vehicle nearest the camera (the scene's tank), driven 3 s: the chase view behind it, its tracks printed.
+- `exploration-demo`: the demo's scene, Erika from behind in the third person.
+- **Found by the first shots:** the chase and third-person views cast their ray back from inside what they follow, met it and pulled the
+  camera 30 cm into it (a black image, a close wall). The ray now goes through the followed character's parts and the vehicle with its
+  mounted parts; tested.
+
+**What was left of E1, then** (`772b7f0`, `481a95d`):
+- **A tool in the hand** (`held`): an object without a body (`VoxelWorld::add_held_object`: it touches nothing), posed after each step at the
+  character's right hand, upright and turned with it. A held torch lights where it is carried. (The oracle's page draws its held tools apart
+  from its simulation; here they are objects of the world, without physics.)
+- **Grab and throw** (`grab`): a loose body taken by the point the aim meets (`GrabStart`), held along the aim, let go or thrown (its mass
+  times 8 m/s along the view).
+- **Building blocks** (`construction`): 20 cm blocks on the grid of a construction of the player's own (`create-structure/v1`, made where the
+  first block goes, 25.6 m a side), against the face the aim meets; taken away the same way (`modify-volume/v1` aimed at it alone).
+- **Crouching**: C lowers the walking capsule to 1.1 m (`actor/v1` `capsule`; up again where there is room overhead), at a walk; the first
+  person's eyes with it. No model has a crouching clip: the character stands while its capsule is low.
+- **A vehicle's telemetry**: its first wheel's turns a minute at its speed, the share of its matter lost since the driver got in; a view over
+  its front in the first person. The engine has no gearbox: no gear nor engine RPM.
+- In the demo: T, G, the Build slot, C, V; in `tp-app`: Torch in Hand for the held character, C crouches, the HUD's wheels and damage.
+- Tested (`hands.rs`): a crate grabbed, held up a metre, thrown at 8 m/s; two blocks built and the top one taken away, none outside the
+  construction; a torch carried a second's run and put away with its character; crouched and up again; a car's wheels turning, damaged by a
+  blast, the cockpit over it.
+
+**Not done (E1's list):** swimming (the engine has none), an inventory beyond the hotbar, audio (no `tp-audio` yet), a turret's controls.
+**Erika's clips** in the oracle's `test-mixamo` are now `run`, `idle` and `attack` (oracle `d1e2e44`, at Yohan's word: `course` was French):
+the Actor tool's Erika stands in `idle`, the actors dump's schedule and Erika's local golden follow (`erikas_actors_as_the_oracles` passes).
+
 ### Session 39 (branch `trees-c`) — 05/12/2026 : Track C, the Trees: Forests to the Horizon, the Turn, the Fronds, a View of 14 km
 
 **Reproduced first, on `main` `56d1e7b`** (`play\tp-bench.exe` and its own shaders): `mountains` at Yohan's eye (-384.28, 216.40, -557.13),

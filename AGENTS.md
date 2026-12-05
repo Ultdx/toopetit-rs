@@ -13,7 +13,8 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
 
 ## Architecture & Dependency Rules
 - **Language:** Everything in this repository — code, comments, identifiers, CLI flags, UI, docs, and `CAPTAINS_LOG.md` — is written in **English** only. That includes every parameter and every name a scene may ask for (style and weather presets, palettes, options), with no French alias: where the oracle still names one in French, rename it in the oracle too (its style, palette, weather and precipitation presets were, on 30/11, then its scenes' content ids: objects, actors, palette entries, prefabs, rules, zones, views, models).
-- **Strict crate DAG:** Games (`games/*`) depend on engine crates; core crates (`tp-math`, `tp-voxel`, `tp-scene`, `tp-physics`, `tp-world`) **never** depend on `wgpu`, `winit`, or `egui`.
+- **Strict crate DAG:** Games (`games/*`) depend on engine crates; core crates (`tp-math`, `tp-voxel`, `tp-scene`, `tp-physics`, `tp-world`, `tp-sdk`) **never** depend on `wgpu`, `winit`, or `egui`.
+- **Game SDK:** a game's code is `tp_sdk::game` (controls, characters, vehicles, camera rig, tools, events, weather: plain values in, `Command`s out) over the host `tp_game::run` (window, 60 Hz steps, `WorldSync`). `tp-app`'s editor uses the same controllers and the same `WorldSync`: never a second copy.
 - **No heavyweight ECS** in the engine core: use spatial structs, `slotmap` / generational integer handles, contiguous brick slabs, and `rayon`.
 - **Single volumetric format:** `16³` voxel bricks (`VOXEL = 0.01 m`, `BRICK = 16`, `CHUNK = 64`), uniform bricks with zero cell storage, `2³` octahedral normals (`1024 B/brick`), `4³` occupancy masks (`u64`), continuous per-pixel LOD brick tree.
 - **Zero-mirror threading:** Simulation owns copy-on-write brick slabs (`Arc` + atomic revision); renderer reads versioned slabs directly into GPU staging rings.
@@ -35,6 +36,7 @@ cargo run --release -p tp-bench -- shaders
 cargo run --release -p tp-bench -- column
 cargo run --release -p tp-bench -- ragdoll --count=16,32
 cargo run --release -p tp-bake -- model.fbx --id=name [--clips=…] [--mask=…]   # a model baked off line (voxel-model/1)
+cargo run --release -p exploration-demo -- [--scene=demo] [--scenes-dir=…]        # the starter game, on the game SDK alone
 ```
 
 ## Critical Invariants (Do Not Break)

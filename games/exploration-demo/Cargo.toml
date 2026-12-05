@@ -1,0 +1,14 @@
+[package]
+name = "exploration-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The exploration demo: a scene, a character, vehicles, tools, torches and weather, on the game SDK alone"
+
+[dependencies]
+tp-game = { path = "../../crates/tp-game" }
+tp-scene = { path = "../../crates/tp-scene" }
+tp-sdk = { path = "../../crates/tp-sdk" }
+tp-world = { path = "../../crates/tp-world" }
+egui.workspace = true
+glam.workspace = true
