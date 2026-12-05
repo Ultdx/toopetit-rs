@@ -144,6 +144,12 @@ fn a_vehicle_of_another_scene_is_spawned_driven_and_left() {
     let mut rig = CameraRig::default();
     let chase = rig.chase(&w, pilot.vehicle.object, view.target, view.distance, view.heading, -0.3, 1.0);
     assert!((chase.eye.distance(view.target + DVec3::Y * 0.6) - view.distance).abs() < 1e-6, "{chase:?} for {view:?}");
+    // (looking up, the view backs down into the ground: pulled in over it, though its ray starts inside the car)
+    let ground = w.raycast(DVec3::new(0.0, 5.0, 0.0), DVec3::NEG_Y, 30.0).expect("the ground").point.y;
+    let mut rig = CameraRig::default();
+    let low = rig.chase(&w, pilot.vehicle.object, view.target, view.distance, view.heading, 0.5, 1.0);
+    let back = low.eye.distance(view.target + DVec3::Y * 0.6);
+    assert!(low.eye.y > ground && back > 0.5 && back < view.distance - 1.0, "over the ground ({ground}): {low:?} for {view:?}");
     let out = pilot.leave(&mut w).expect("a place beside the car");
     let back = character_state(&w, "driver").expect("the driver back out");
     assert!((back.feet - out).length() < 0.5, "{} at {out}", back.feet);

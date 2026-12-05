@@ -7,6 +7,7 @@ use glam::DVec3;
 use tp_physics::ObjectId;
 use tp_world::{Command, CommandOutcome, VoxelWorld, WorldHitTarget, WorldRayHit};
 
+use super::camera::leaves;
 use super::events::GameEvent;
 use super::tools::Aim;
 use super::vehicle::with_riders;
@@ -107,21 +108,4 @@ fn past(world: &mut VoxelWorld, from: DVec3, dir: DVec3, reach: f64, own: &[Obje
         t += h.distance_m + 0.02;
     }
     None
-}
-
-/// Where a ray from `from` along `dir` leaves the box `lo`..`hi` (m along it), when it goes through it ahead (`None`: it misses it, or
-/// the box is behind).
-fn leaves(lo: DVec3, hi: DVec3, from: DVec3, dir: DVec3) -> Option<f64> {
-    let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
-    for a in 0..3 {
-        if dir[a].abs() < 1e-12 {
-            if from[a] < lo[a] || from[a] > hi[a] {
-                return None;
-            }
-            continue;
-        }
-        let (t0, t1) = ((lo[a] - from[a]) / dir[a], (hi[a] - from[a]) / dir[a]);
-        (near, far) = (near.max(t0.min(t1)), far.min(t0.max(t1)));
-    }
-    (near <= far && far > 0.0).then_some(far)
 }

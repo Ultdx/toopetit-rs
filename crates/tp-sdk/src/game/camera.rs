@@ -77,7 +77,8 @@ impl CameraRig {
     }
 
     /// The eye `distance` m back from `from` along the view, nearer when something other than `own` stands between (20 cm before it,
-    /// 30 cm at least): the ray goes on through what is followed.
+    /// 30 cm at least): the ray goes on through what is followed, from where it leaves the box of what it met (a ray cast from inside a
+    /// body meets it at once: stepping 2 cm at a time, a chase view never got out of its vehicle, and backed into the ground).
     #[allow(clippy::too_many_arguments)]
     fn around(&mut self, world: &VoxelWorld, from: DVec3, distance: f64, yaw: f64, pitch: f64, dt: f64, own: &[ObjectId]) -> View {
         let view = View { eye: from, yaw, pitch };
@@ -87,14 +88,18 @@ impl CameraRig {
         for _ in 0..16 {
             let Some(h) = world.raycast(from + back * t, back, distance - t) else { break };
             let mine = match h.target {
-                WorldHitTarget::ActorPart(o) | WorldHitTarget::DynamicBody(o) | WorldHitTarget::StaticObject(o) => own.contains(&o),
-                WorldHitTarget::Terrain { .. } => false,
+                WorldHitTarget::ActorPart(o) | WorldHitTarget::DynamicBody(o) | WorldHitTarget::StaticObject(o) => own.contains(&o).then_some(o),
+                WorldHitTarget::Terrain { .. } => None,
             };
-            if !mine {
+            let Some(o) = mine else {
                 room = (t + h.distance_m - 0.2).max(0.3);
                 break;
-            }
-            t += h.distance_m + 0.02;
+            };
+            let out = world.objects.get(o).and_then(|o| {
+                let (lo, hi) = o.world_aabb();
+                leaves(lo, hi, from, back)
+            });
+            t = (t + h.distance_m + 0.02).max(out.map_or(0.0, |out| out + 0.01));
             if t >= distance {
                 break;
             }
@@ -106,4 +111,21 @@ impl CameraRig {
         self.held = Some(held);
         View { eye: from + back * held, yaw, pitch }
     }
+}
+
+/// Where a ray from `from` along `dir` leaves the box `lo`..`hi` (m along it), when it goes through it ahead (`None`: it misses it, or
+/// the box is behind).
+pub(super) fn leaves(lo: DVec3, hi: DVec3, from: DVec3, dir: DVec3) -> Option<f64> {
+    let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
+    for a in 0..3 {
+        if dir[a].abs() < 1e-12 {
+            if from[a] < lo[a] || from[a] > hi[a] {
+                return None;
+            }
+            continue;
+        }
+        let (t0, t1) = ((lo[a] - from[a]) / dir[a], (hi[a] - from[a]) / dir[a]);
+        (near, far) = (near.max(t0.min(t1)), far.min(t0.max(t1)));
+    }
+    (near <= far && far > 0.0).then_some(far)
 }
