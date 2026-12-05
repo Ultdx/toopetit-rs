@@ -33,11 +33,11 @@ const EDIT_ROWS: usize = 256;
 const DEFER_MS: u128 = 100;
 /// The bytes of near variants sent to the generator in a frame at most: a forest's at once froze the frame that entered it.
 const PAGE_MOST: usize = 4 * 1024 * 1024;
-/// How many times coarser the nodes out of the view are drawn at most, the atlas short of rows (`RenderTreeLod::unseen`), and how far
-/// the eye's surroundings stay as they are (voxels): what a turn of the head shows at once.
 /// The coarsest level whose nodes stamp the scattered objects (cells of 1.28 m): past it the scatter's regions to place would be millions
 /// for a view of 14 km, and the trees are drawn as their canopy instead (`RenderOptions::far_canopy`).
 pub const STAMPED_MOST: u8 = 7;
+/// How many times coarser the nodes out of the view are drawn at most, the atlas short of rows (`RenderTreeLod::unseen`), and how far
+/// the eye's surroundings stay as they are (voxels): what a turn of the head shows at once.
 const UNSEEN_COARSER: f64 = 4.0;
 const UNSEEN_FROM: f64 = 400.0;
 /// Default angular threshold factor (`TREE_DETAIL = 2.0` pixels at 890p, 48 deg vertical FOV).
@@ -3178,6 +3178,65 @@ fn create_storage_buf(
 mod tests {
     use super::*;
     use crate::terrain_gen::GpuGeneratedNodes;
+
+    /// The far canopy (Session 39): past level 7, a forest's nodes hold its crowns as the nodes of level 7 hold its stamped trees, on as
+    /// much of the ground (no forest ending in a line where the stamping stops), and none without the option (the oracle's).
+    #[test]
+    fn the_far_canopy_covers_the_ground_as_the_stamped_trees_do() {
+        let scenes = std::path::PathBuf::from(r"C:\Development\Projects	est-voxel-engine\scenes");
+        if !scenes.is_dir() {
+            return;
+        }
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let loaded = tp_scene::load_scene("mountains", &tp_scene::FsAssetSource::new(&scenes)).expect("load scene");
+        // (the share of a level's columns over the valley whose crowns' entry stands in their air)
+        let share = |canopy: bool, k: u8| -> f64 {
+            let target = crate::OffscreenTarget::new(&ctx.device, 64, 64);
+            let mut r = crate::VoxelRenderer::new(&ctx, crate::ShaderLibrary::default_dir(), target.format).expect("renderer");
+            r.options.far_canopy = canopy;
+            r.load_scene(&ctx, &loaded).expect("load");
+            let rt = r.tree_lod.terrain.as_mut().unwrap();
+            let crown = rt.job.tree_traits().iter().flatten().next().expect("a tree").crown;
+            let size = 16i32 << k;
+            // (a square of 160 m of the valley, its nodes from under the lowest ground to over the highest crown)
+            let (x0, z0) = ([-384.0, -400.0][0] - rt.origin[0], -400.0 - rt.origin[2]);
+            let at = |v: f64| (v * 100.0 / size as f64).floor() as i32;
+            let (bx0, bz0, n) = (at(x0), at(z0), (16_000 / size).max(1));
+            let (mut cols, mut crowned) = (0usize, 0usize);
+            for bz in bz0..bz0 + n {
+                for bx in bx0..bx0 + n {
+                    let mid = [(bx as f64 + 0.5) * size as f64 * 0.01 + rt.origin[0], (bz as f64 + 0.5) * size as f64 * 0.01 + rt.origin[2]];
+                    let Some(h) = rt.surface_at(mid[0], mid[1]) else { continue };
+                    let by = (((h - rt.origin[1]) * 100.0) / size as f64).floor() as i32;
+                    let keys: Vec<(u8, i32, i32, i32)> = (by - 1..=by + 2).map(|y| (k, bx, y, bz)).collect();
+                    let insts = rt.instances_for_batch(&ctx, &keys, true);
+                    let lists: Vec<Vec<GpuNodeInstance>> = insts.into_iter().map(Option::unwrap_or_default).collect();
+                    let refs: Vec<&[GpuNodeInstance]> = lists.iter().map(Vec::as_slice).collect();
+                    let coords: Vec<[i32; 4]> = keys.iter().map(|&(k, x, y, z)| [k as i32, x, y, z]).collect();
+                    let out = rt.gpu_gen.generate_nodes(&ctx, &coords, Some(&refs), None, true, None).expect("generate");
+                    let mut column = vec![false; 256];
+                    for i in 0..keys.len() {
+                        let cells = generated_cells(&out, i);
+                        for (c, m) in cells.iter().enumerate() {
+                            if *m == crown {
+                                column[(c & 15) + 16 * (c >> 8)] = true;
+                            }
+                        }
+                    }
+                    cols += 256;
+                    crowned += column.iter().filter(|&&c| c).count();
+                }
+            }
+            crowned as f64 / cols.max(1) as f64
+        };
+        let stamped = share(true, 7);
+        let canopy = share(true, 8);
+        let none = share(false, 8);
+        eprintln!("crowned columns: level 7 stamped {stamped:.3}, level 8 canopy {canopy:.3}, level 8 without {none:.3}");
+        assert!(stamped > 0.05, "a forest at level 7: {stamped}");
+        assert_eq!(none, 0.0, "nothing past the stamping without the canopy");
+        assert!(canopy > stamped * 0.5 && canopy < stamped * 2.0, "level 7 {stamped}, level 8 {canopy}");
+    }
 
     #[test]
     fn apply_generated_node_preserves_uniform_solid_matter() {

@@ -2000,9 +2000,13 @@ impl TerrainChunkJob {
             let [area, bottom, top, width] = t.profile;
             // (a cluster keeps about half the share over its threshold)
             let kept = rule.cluster.as_ref().map_or(1.0, |c| 0.5 * (1.0 - c.threshold.unwrap_or(0.4)).clamp(0.0, 1.0));
+            // (the ground its crowns cover as the stamping of level 7 draws them, where the canopy takes over: its cells of 1.28 m crowned
+            // where a crown is in part, its footprint grown by its border, 4 × 0.75 × 1.28 m × its radius; measured on `mountains`' valley,
+            // 15.4 % of the columns crowned at levels 5 and 6, 23.6 % at level 7, its footprint alone giving 12.4 %)
+            let seen = area + 4.0 * 0.75 * 1.28 * (area / std::f64::consts::PI).sqrt();
             let c = CanopyRule {
                 rule_index: r,
-                cover: rule.density * scale * area * kept,
+                cover: rule.density * scale * seen * kept,
                 base: [rule.above.map_or(-1e7, |a| (a * 100.0).floor()), rule.below.map_or(1e7, |b| (b * 100.0).ceil())],
                 sink: (rule.sink.unwrap_or(0.0) * 100.0).ceil(),
                 crown: [bottom.max(0.0), top.min(t.dims[1] as f64)],

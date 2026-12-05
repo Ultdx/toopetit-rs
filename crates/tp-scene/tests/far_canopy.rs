@@ -29,7 +29,7 @@ fn the_canopy_covers_the_ground_as_the_trees_placed_there() {
     // (one rule a tree: the rocks, grass, flowers and bushes have no crown of the tree generator's, or are no tree)
     assert!(rules.iter().all(|c| scatter[c.rule_index].id.as_deref() != Some("rock")), "{rules:?}");
     let area = c.cover / scatter[tree].density;
-    assert!((3.0..80.0).contains(&area), "a crown over {area} m²");
+    assert!((3.0..120.0).contains(&area), "a crown over {area} m² as the stamping draws it");
     assert!(c.crown[0] > 0.0 && c.crown[0] < c.crown[1] && c.crown[1] <= c.max_dim as f64, "{c:?}");
     assert_eq!(c.base[1], 10_000.0, "below 100 m");
 
@@ -83,4 +83,44 @@ fn a_scene_without_fronds_of_its_own_gets_its_trees_default_ones() {
     assert_eq!(kind("e-pine-01"), Some(tp_scene::fronds::LeafKind::Needle));
     assert_eq!(kind("e-oak-01"), Some(tp_scene::fronds::LeafKind::Leaf));
     assert_eq!(kind("e-silver-birch-01"), Some(tp_scene::fronds::LeafKind::Leaf));
+}
+
+/// (a measure, not a check: the share of level 7's columns whose crowns the stamping draws, against the canopy's chance there)
+#[test]
+#[ignore]
+fn the_stamped_crowns_cover_measured() {
+    let Some((mut job, spec, _)) = job_of("mountains") else { return };
+    let rules = job.canopy_rules();
+    let c = rules[0].clone();
+    let crown = c.entry;
+    for k in [5u32, 6, 7] {
+        let size = 16i32 << k;
+        let (mut cols, mut crowned) = (0usize, 0usize);
+        for (x0, z0) in [(-384.0, -400.0), (-200.0, -300.0)] {
+            let at = |v: f64, o: f64| (((v - o) * 100.0) / size as f64).floor() as i32;
+            let (bx0, bz0) = (at(x0, spec.origin[0]), at(z0, spec.origin[2]));
+            let n = (10_000 / size).max(1);
+            for bz in bz0..bz0 + n {
+                for bx in bx0..bx0 + n {
+                    let mid = [spec.origin[0] + (bx as f64 + 0.5) * size as f64 * 0.01, spec.origin[2] + (bz as f64 + 0.5) * size as f64 * 0.01];
+                    let Some(h) = job.pristine_height(mid[0], mid[1]) else { continue };
+                    let by = (((h - spec.origin[1]) * 100.0) / size as f64).floor() as i32;
+                    let mut column = [false; 256];
+                    for y in by - 1..=by + 2 {
+                        let node = job.generate_node(k, bx, y, bz, true).unwrap();
+                        if let tp_voxel::NodeContent::Detailed(cells) = node.content {
+                            for (i, m) in cells.iter().enumerate() {
+                                if *m == crown {
+                                    column[(i & 15) + 16 * (i >> 8)] = true;
+                                }
+                            }
+                        }
+                    }
+                    cols += 256;
+                    crowned += column.iter().filter(|&&c| c).count();
+                }
+            }
+        }
+        eprintln!("level {k}: {:.3} of the columns crowned; the canopy's chance {:.3} ({c:?})", crowned as f64 / cols as f64, 1.0 - (-c.cover).exp());
+    }
 }
