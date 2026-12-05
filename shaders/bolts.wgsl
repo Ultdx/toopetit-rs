@@ -33,7 +33,10 @@ fn project(p: vec3f) -> vec4f {
   o.across = side;
   return o;
 }
+// (alpha, its smallest kept, session 44: -60000, a pixel without history, as a grain's: the TAA blended a bolt of 0.45 s in at a tenth a frame, a
+// dim streak growing until it was gone, reprojected at the sky's distance. Its size, the sky's: the water's mirror still takes it as the sky's,
+// skyInImage. P.rainbow.z 0, the oracle's: the image's distance kept)
 @fragment fn fs(i: Bolt) -> @location(0) vec4f {
   let k = 1.0 - i.across * i.across;
-  return vec4f(vec3f(30.0, 32.0, 42.0) * k * k * max(P.flash.w, 0.15), 1.0);
+  return vec4f(vec3f(30.0, 32.0, 42.0) * k * k * max(P.flash.w, 0.15), select(65504.0, -60000.0, P.rainbow.z > 0.5));
 }

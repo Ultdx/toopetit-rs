@@ -125,6 +125,8 @@ pub struct GpuParams {
     pub wet: [f32; 4],
     pub precip_sky: [f32; 4],
     pub snow_cover: [f32; 4],
+    /// x: the rainbow's strength; y: the flashes' strength in the sky's light (`weather_frame::FLASH_SKY` times it); z: 1 when the
+    /// flashes are kept out of the temporal histories (`WeatherOptions::flash_apart`).
     pub rainbow: [f32; 4],
     pub front_shape: [f32; 4],
     pub front_extra: [f32; 4],
