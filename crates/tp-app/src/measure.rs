@@ -1,18 +1,15 @@
 //! `--measure=<s>`: the window's own frames timed for that long after the load, a line a second, then what the last third took, then the
-//! app closes; `--window=1920x1080` (no frame around it), `--eye=x,y,z --yaw=r --pitch=r` and `--view-km=km` set what is measured. What a player
-//! gets: the world stepped, the interface drawn, the frames presented (`tp-bench gpu` waits for the GPU at every frame).
+//! app closes; `--window=1920x1080` (no frame around it), `--view-km=km` and `--eye` set what is measured. What a player gets: the world
+//! stepped, the interface drawn, the frames presented (`tp-bench gpu` waits for the GPU at every frame).
 
 use std::time::Instant;
 
-use tp_render::{Camera, RenderStats};
+use tp_render::RenderStats;
 
 #[derive(Default, Clone)]
 pub struct MeasureArgs {
     pub seconds: Option<f64>,
     pub window: Option<(u32, u32)>,
-    pub eye: Option<[f64; 3]>,
-    pub yaw: Option<f64>,
-    pub pitch: Option<f64>,
     pub view_km: Option<f64>,
 }
 
@@ -25,19 +22,8 @@ impl MeasureArgs {
                 let (w, h) = s.split_once('x')?;
                 Some((w.parse().ok()?, h.parse().ok()?))
             }),
-            eye: flag("eye").and_then(|s| s.split(',').map(|v| v.parse().ok()).collect::<Option<Vec<f64>>>()?.try_into().ok()),
-            yaw: num("yaw"),
-            pitch: num("pitch"),
             view_km: num("view-km"),
         }
-    }
-
-    /// The scene's camera, where it was asked to be.
-    pub fn place(&self, mut c: Camera) -> Camera {
-        c.eye = self.eye.unwrap_or(c.eye);
-        c.yaw = self.yaw.unwrap_or(c.yaw);
-        c.pitch = self.pitch.unwrap_or(c.pitch);
-        c
     }
 }
 

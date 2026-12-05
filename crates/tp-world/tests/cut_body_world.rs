@@ -174,6 +174,13 @@ fn what_cannot_move_is_not_sliced() {
     let (mut w, id, ground) = world([40, 20, 20], "wood", Mode::Rigid, 0.0);
     let miss = Command::Slice { object: id, point: DVec3::new(5.0, ground, 0.0), normal: DVec3::X, apart_mps: 0.0 };
     assert!(matches!(w.apply_command(miss), CommandOutcome::Refused(_)), "a plane that misses it");
+    // (a room's wall, resting on nothing: met behind what one aims at; what is too large to be cut at once)
+    for (dims, mode, rests) in [([40, 20, 20], Mode::Static, None), ([320, 100, 100], Mode::Rigid, None), ([320, 100, 100], Mode::Static, Some(RestsOn::Terrain))] {
+        let (mut w, id, ground) = world(dims, "wood", mode, 0.0);
+        w.objects.get_mut(id).unwrap().rests_on = rests;
+        let cut = Command::Slice { object: id, point: DVec3::new(0.0, ground + 0.1, 0.0), normal: DVec3::X, apart_mps: 0.0 };
+        assert!(matches!(w.apply_command(cut), CommandOutcome::Refused(_)), "{dims:?} {mode:?}");
+    }
 }
 
 /// The cells of the block and of every piece of it.
@@ -290,4 +297,48 @@ fn a_table_stays_up_once_all_on_it_rests() {
         assert!((y - stands).abs() < 0.01, "the table at {y:.3} m, {stands:.3} before, {i} steps after");
     }
     assert_eq!(w.physics.stats.awake_bodies, 0, "all at rest");
+}
+
+/// Thirty teeth sawn off a comb at once, moving or standing: as many bodies as the world bears, the others rubble, each piece its own name,
+/// nothing lost.
+#[test]
+fn pieces_past_the_worlds_budget_are_rubble() {
+    for mode in [Mode::Rigid, Mode::Static] {
+        let (mut w, id, _) = world([300, 10, 10], "wood", mode, 0.0);
+        let wood = w.objects[id].volume.get(0, 0, 0);
+        let mut comb = SparseVolume::new(IVec3::new(300, 22, 10));
+        for z in 0..10 {
+            for x in 0..300 {
+                for y in (0..22).filter(|&y| y < 10 || x % 10 < 4) {
+                    comb.set(x, y, z, wood);
+                }
+            }
+        }
+        let o = &w.objects[id];
+        let (at, turn) = (o.position, o.rotation);
+        w.remove_object(id);
+        let id = w.add_object("block", mode, comb, at, turn);
+        if mode == Mode::Static {
+            w.objects.get_mut(id).unwrap().rests_on = Some(RestsOn::Terrain);
+        }
+        w.refresh_statics();
+        steps(&mut w, 2);
+        let count = all_cells(&w);
+        let o = &w.objects[id];
+        let (a, b) = (o.position + o.rotation * DVec3::new(-0.01, 0.1, -0.01), o.position + o.rotation * DVec3::new(3.01, 0.12, 0.11));
+        let saw = ModifyShape::Box { min: a.min(b).to_array(), max: a.max(b).to_array() };
+        let op = Command::ModifyVolume { shape: saw, op: ModifyOp::Remove, material: 0, only_materials: None, undo: UndoMode::None, targets: Some(vec![id]) };
+        let CommandOutcome::Modify(r) = w.apply_command(op) else { panic!() };
+        steps(&mut w, 3);
+        let bodies = w.objects.values().filter(|o| o.fragment && o.body.is_some()).count();
+        let flying: u64 = w.granular.grains.iter().map(|g| u64::from(g.count)).sum();
+        println!("{mode:?}: {bodies} bodies, {} grains of {flying} cells, {} removed", w.granular.grains.len(), r.cells_changed);
+        assert_eq!(bodies, w.fractures.settings.budget, "{mode:?}");
+        assert_eq!(all_cells(&w) + flying + r.cells_changed, count, "{mode:?}: nothing lost");
+        let mut names: Vec<_> = w.objects.values().map(|o| o.name.clone()).collect();
+        let all = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), all, "{mode:?}: each its own name");
+    }
 }

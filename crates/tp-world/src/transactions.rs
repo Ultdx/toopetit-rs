@@ -248,22 +248,8 @@ pub fn shape_contains(shape: &ModifyShape, p: DVec3) -> bool {
     }
 }
 
-/// Apply a [`ModifyShape`] + [`ModifyOp`] to a single volume positioned at `(origin, rotation)`.
-/// Records before/after brick deltas when `deltas` is `Some`. Returns number of voxels changed.
-#[allow(clippy::too_many_arguments)]
-pub fn apply_shape_to_volume(
-    target: TargetVolume,
-    vol: &mut SparseVolume,
-    origin: DVec3,
-    rotation: glam::DQuat,
-    shape: &ModifyShape,
-    op: ModifyOp,
-    material: u8,
-    only_materials: Option<&[u8]>,
-    mut deltas: Option<&mut Vec<BrickDelta>>,
-    revision_after: u64,
-    mut removed: Option<&mut Vec<glam::IVec3>>,
-) -> u64 {
+/// The voxels `[lo, hi]` (both in) of a volume of dimensions `dims` at `origin`, turned by `rotation`, the box of `shape` can meet.
+fn voxels_under(dims: glam::IVec3, origin: DVec3, rotation: glam::DQuat, shape: &ModifyShape) -> Option<([i32; 3], [i32; 3])> {
     let (wlo, whi) = shape_world_aabb(shape);
     let inv_rot = rotation.conjugate();
 
@@ -288,12 +274,78 @@ pub fn apply_shape_to_volume(
     let vx0 = (llo.x / VOXEL_SIZE_M).floor().max(0.0) as i32;
     let vy0 = (llo.y / VOXEL_SIZE_M).floor().max(0.0) as i32;
     let vz0 = (llo.z / VOXEL_SIZE_M).floor().max(0.0) as i32;
-    let vx1 = ((lhi.x / VOXEL_SIZE_M).ceil() as i32).min(vol.dims.x - 1);
-    let vy1 = ((lhi.y / VOXEL_SIZE_M).ceil() as i32).min(vol.dims.y - 1);
-    let vz1 = ((lhi.z / VOXEL_SIZE_M).ceil() as i32).min(vol.dims.z - 1);
-    if vx0 > vx1 || vy0 > vy1 || vz0 > vz1 {
-        return 0;
+    let vx1 = ((lhi.x / VOXEL_SIZE_M).ceil() as i32).min(dims.x - 1);
+    let vy1 = ((lhi.y / VOXEL_SIZE_M).ceil() as i32).min(dims.y - 1);
+    let vz1 = ((lhi.z / VOXEL_SIZE_M).ceil() as i32).min(dims.z - 1);
+    (vx0 <= vx1 && vy0 <= vy1 && vz0 <= vz1).then_some(([vx0, vy0, vz0], [vx1, vy1, vz1]))
+}
+
+/// What a cell of matter `cur` becomes.
+fn modified(op: ModifyOp, cur: u8, material: u8) -> u8 {
+    match op {
+        ModifyOp::Remove => 0,
+        ModifyOp::Add if cur == 0 => material,
+        ModifyOp::Replace if cur != 0 => material,
+        _ => cur,
     }
+}
+
+/// Would [`apply_shape_to_volume`] change a cell? Read alone: asked before an object's volume is written, which copies it when it is shared
+/// and marks the object changed (a dig beside a tree copied every tree whose box it met, and took them out of the terrain's tree).
+pub fn shape_changes_volume(
+    vol: &SparseVolume,
+    origin: DVec3,
+    rotation: glam::DQuat,
+    shape: &ModifyShape,
+    op: ModifyOp,
+    material: u8,
+    only_materials: Option<&[u8]>,
+) -> bool {
+    let Some((lo, hi)) = voxels_under(vol.dims, origin, rotation, shape) else { return false };
+    let hit = |x: i32, y: i32, z: i32, cur: u8| {
+        modified(op, cur, material) != cur
+            && only_materials.is_none_or(|f| f.contains(&cur))
+            && shape_contains(shape, origin + rotation * (DVec3::new(x as f64 + 0.5, y as f64 + 0.5, z as f64 + 0.5) * VOXEL_SIZE_M))
+    };
+    for by in lo[1] >> 4..=hi[1] >> 4 {
+        for bz in lo[2] >> 4..=hi[2] >> 4 {
+            for bx in lo[0] >> 4..=hi[0] >> 4 {
+                let key = BrickKey::new(bx as u32, by as u32, bz as u32);
+                if op != ModifyOp::Add && !vol.has_brick(key) {
+                    continue;
+                }
+                for y in lo[1].max(by << 4)..=hi[1].min((by << 4) + 15) {
+                    for z in lo[2].max(bz << 4)..=hi[2].min((bz << 4) + 15) {
+                        for x in lo[0].max(bx << 4)..=hi[0].min((bx << 4) + 15) {
+                            if hit(x, y, z, vol.get(x, y, z)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Apply a [`ModifyShape`] + [`ModifyOp`] to a single volume positioned at `(origin, rotation)`.
+/// Records before/after brick deltas when `deltas` is `Some`. Returns number of voxels changed.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_shape_to_volume(
+    target: TargetVolume,
+    vol: &mut SparseVolume,
+    origin: DVec3,
+    rotation: glam::DQuat,
+    shape: &ModifyShape,
+    op: ModifyOp,
+    material: u8,
+    only_materials: Option<&[u8]>,
+    mut deltas: Option<&mut Vec<BrickDelta>>,
+    revision_after: u64,
+    mut removed: Option<&mut Vec<glam::IVec3>>,
+) -> u64 {
+    let Some(([vx0, vy0, vz0], [vx1, vy1, vz1])) = voxels_under(vol.dims, origin, rotation, shape) else { return 0 };
 
     let bx0 = vx0 >> 4;
     let by0 = vy0 >> 4;
@@ -340,23 +392,7 @@ pub fn apply_shape_to_volume(
                                     continue;
                                 }
                             }
-                            let next = match op {
-                                ModifyOp::Remove => 0,
-                                ModifyOp::Add => {
-                                    if cur == 0 {
-                                        material
-                                    } else {
-                                        cur
-                                    }
-                                }
-                                ModifyOp::Replace => {
-                                    if cur != 0 {
-                                        material
-                                    } else {
-                                        0
-                                    }
-                                }
-                            };
+                            let next = modified(op, cur, material);
                             if next != cur {
                                 vol.set(gx, gy, gz, next);
                                 brick_changed += 1;

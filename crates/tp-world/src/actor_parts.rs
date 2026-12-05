@@ -148,7 +148,11 @@ impl VoxelWorld {
         }
         let o = &self.objects[oid];
         let to_world = |o: &VoxelObject, l: [f64; 3]| o.position + o.rotation * DVec3::from_array(l);
-        if cells.len() <= RUBBLE_VOXELS && self.granular.grains.len() + 4 < tp_physics::MAX_GRAINS {
+        if cells.len() <= RUBBLE_VOXELS {
+            // (no room for its grains: gone, never a body)
+            if self.granular.grains.len() + 4 >= tp_physics::MAX_GRAINS {
+                return;
+            }
             let mut by: Vec<(u8, DVec3, u32)> = Vec::new();
             for c in &cells {
                 let at = DVec3::new(c[0] as f64 + 0.5, c[1] as f64 + 0.5, c[2] as f64 + 0.5);

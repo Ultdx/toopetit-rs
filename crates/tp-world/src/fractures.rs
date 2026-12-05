@@ -20,7 +20,7 @@ use tp_physics::{
 use tp_voxel::{BrickKey, SparseVolume, VOXEL as VOXEL_SIZE_M};
 
 use crate::grain_world::WorldGrains;
-use crate::object::{Mode, VoxelObject};
+use crate::object::{Mode, VoxelObject, piece_name};
 use crate::supports::{RestsOn, SupportRegion};
 use crate::world::VoxelWorld;
 
@@ -154,6 +154,9 @@ pub struct Fractures {
     pub settings: FractureSettings,
     pub queue: Vec<Fracture>,
     lumps: VecDeque<Lumps>,
+    /// The bodies of fragments as counted at a step, and the step no more could be made ([`VoxelWorld::fragment_room`]).
+    counted: (u64, usize),
+    full: u64,
     pub stats: FractureStats,
 }
 
@@ -335,6 +338,24 @@ impl VoxelWorld {
         true
     }
 
+    /// Whether one more cut-off piece may be a body: the world has fewer than its budget, or one at rest far from `at` is frozen for it
+    /// (`flushFragments`, `recycleFragments`). Counted once a step.
+    pub(crate) fn fragment_room(&mut self, at: DVec3) -> bool {
+        if self.fractures.counted.0 != self.tick {
+            self.fractures.counted = (self.tick, self.fragment_bodies());
+        }
+        if self.fractures.counted.1 >= self.fractures.settings.budget {
+            // (none to freeze: nor for the others of this step)
+            if self.fractures.full == self.tick || self.freeze_resting(1, at) == 0 {
+                self.fractures.full = self.tick;
+                return false;
+            }
+            return true;
+        }
+        self.fractures.counted.1 += 1;
+        true
+    }
+
     /// The fragments that are bodies.
     fn fragment_bodies(&self) -> usize {
         self.objects.values().filter(|o| o.fragment && o.body.is_some()).count()
@@ -440,12 +461,11 @@ impl VoxelWorld {
                 turn = noise * 8.0;
             }
             made += 1;
-            let label = format!("{name}_piece_{}", self.fractures.stats.bodies + self.fractures.stats.chunks);
             if body {
                 bodies -= 1;
                 self.fractures.stats.bodies += 1;
                 let mass = p.density_sum * 1e-6 * density_scale;
-                self.spawn_piece(label, volume, position, parent.rotation, velocity, turn, oid, group, Some(mass));
+                self.spawn_piece(&name, volume, position, parent.rotation, velocity, turn, oid, group, Some(mass));
             } else {
                 flyers -= 1;
                 self.fractures.stats.chunks += 1;
@@ -454,7 +474,7 @@ impl VoxelWorld {
                     let a = DVec3::new(rng.next_f64() - 0.5, rng.next_f64() - 0.5, rng.next_f64() - 0.5);
                     turn = a * (CHUNK_TUMBLE * (1.0 + rng.next_f64()) / a.length().max(1e-9));
                 }
-                self.spawn_flying_chunk(label, volume, position, parent.rotation, velocity, turn, Some(oid), wave || whole);
+                self.spawn_flying_chunk(&name, volume, position, parent.rotation, velocity, turn, Some(oid), wave || whole);
             }
         }
         if !lumps.is_empty() {
@@ -542,7 +562,7 @@ impl VoxelWorld {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_piece(
         &mut self,
-        name: String,
+        of: &str,
         volume: SparseVolume,
         position: DVec3,
         rotation: DQuat,
@@ -554,7 +574,7 @@ impl VoxelWorld {
     ) -> ObjectId {
         let palette = Arc::clone(&self.palette);
         let id = self.objects.insert_with_key(|id| {
-            let mut o = VoxelObject::new(id, name, Mode::Rigid, volume);
+            let mut o = VoxelObject::new(id, piece_name(of, id), Mode::Rigid, volume);
             o.position = position;
             o.rotation = rotation;
             o.mass = mass.unwrap_or_else(|| o.estimate_mass(&palette)).max(0.25);

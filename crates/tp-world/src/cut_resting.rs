@@ -22,7 +22,7 @@ use tp_physics::parts::{PartSearch, PartsMemo, node_of, part_cells, part_count, 
 use tp_physics::{CollisionFilterMeta, ObjectId};
 use tp_voxel::{BrickKey, SparseVolume};
 
-use crate::object::{Mode, VoxelObject};
+use crate::object::{Mode, VoxelObject, piece_name};
 use crate::supports::{RestsOn, SupportRegion};
 use crate::world::{RUBBLE_VOXELS, VoxelWorld};
 
@@ -333,12 +333,12 @@ impl VoxelWorld {
             (o.rests_on, o.rotation)
         };
         let name = self.objects[oid].name.clone();
-        for (i, piece) in pieces.into_iter().enumerate() {
+        for piece in pieces {
             let at = to_world(&self.objects[oid], piece.lo.as_dvec3() * 0.01);
             let vol = piece_volume(piece);
             let palette = std::sync::Arc::clone(&self.palette);
             self.objects.insert_with_key(|id| {
-                let mut p = VoxelObject::new(id, format!("{name}_stands_{i}"), Mode::Static, vol);
+                let mut p = VoxelObject::new(id, piece_name(&name, id), Mode::Static, vol);
                 p.position = at;
                 p.rotation = rot;
                 p.fragment = true;
@@ -347,11 +347,11 @@ impl VoxelWorld {
                 p
             });
         }
-        for (i, piece) in loose.into_iter().enumerate() {
+        for piece in loose {
             let at = to_world(&self.objects[oid], piece.lo.as_dvec3() * 0.01);
             let vol = piece_volume(piece);
             let (vel, ang) = (self.objects[oid].velocity, self.objects[oid].angular_velocity);
-            self.add_fragment(oid, format!("{name}_falls_{i}"), vol, at, rot, vel, ang);
+            self.add_fragment(oid, &name, vol, at, rot, vel, ang);
         }
     }
 
@@ -378,7 +378,7 @@ impl VoxelWorld {
         let vol = cells_volume(cells, lo, hi);
         let palette = std::sync::Arc::clone(&self.palette);
         self.objects.insert_with_key(|id| {
-            let mut p = VoxelObject::new(id, format!("{name}_stands"), Mode::Static, vol);
+            let mut p = VoxelObject::new(id, piece_name(&name, id), Mode::Static, vol);
             p.position = at;
             p.rotation = rot;
             p.fragment = true;
@@ -389,7 +389,8 @@ impl VoxelWorld {
     }
 
     /// Cells cut off that fall (`parts` of the pass, then `flushFragments`): out of the object, then a grain per matter when it is
-    /// rubble (`RUBBLE_VOXELS`), nothing more for decor (its particles), else a body with its parent's velocity (`makeFragment`).
+    /// rubble (`RUBBLE_VOXELS`; nothing while the grains are full), nothing more for decor (its particles), else a body with its parent's
+    /// velocity (`makeFragment`).
     pub(crate) fn drop_cells(&mut self, oid: ObjectId, cells: Vec<[i32; 4]>, regions: &mut Vec<SupportRegion>) {
         if cells.is_empty() {
             return;
@@ -412,7 +413,11 @@ impl VoxelWorld {
         if decor {
             return;
         }
-        if cells.len() <= RUBBLE_VOXELS && self.granular.grains.len() + 4 < tp_physics::MAX_GRAINS {
+        if cells.len() <= RUBBLE_VOXELS {
+            // (no room for its grains: gone, never a body: a crown shot to pieces made one of every cell, thousands a step)
+            if self.granular.grains.len() + 4 >= tp_physics::MAX_GRAINS {
+                return;
+            }
             let mut by: Vec<(u8, DVec3, u32)> = Vec::new();
             for c in &cells {
                 let at = DVec3::new(c[0] as f64 + 0.5, c[1] as f64 + 0.5, c[2] as f64 + 0.5);
@@ -430,16 +435,25 @@ impl VoxelWorld {
             return;
         }
         let at = to_world(o, lo.as_dvec3() * 0.01);
+        // (the world has its bodies: it falls as rubble, `flushFragments`)
+        if !self.fragment_room(at) {
+            let o = &self.objects[oid];
+            let frame = tp_physics::ObjectFrame { position: o.position, rotation: [o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w] };
+            let parent = tp_physics::granular_throw::GrainParent { frame, velocity: vel };
+            let cells: Vec<_> = cells.iter().map(|c| (IVec3::new(c[0], c[1], c[2]), c[3] as u8)).collect();
+            self.crumble(&parent, &cells);
+            return;
+        }
         let vol = cells_volume(&cells, lo, hi);
-        self.add_fragment(oid, format!("{name}_piece"), vol, at, rot, vel, ang);
+        self.add_fragment(oid, &name, vol, at, rot, vel, ang);
     }
 
     /// A body cut off object `parent` (`makeFragment`'s, joined to the world): a fragment ignoring its parent while they separate.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn add_fragment(&mut self, parent: ObjectId, name: String, vol: SparseVolume, at: DVec3, rot: DQuat, vel: DVec3, ang: DVec3) {
+    pub(crate) fn add_fragment(&mut self, parent: ObjectId, name: impl AsRef<str>, vol: SparseVolume, at: DVec3, rot: DQuat, vel: DVec3, ang: DVec3) {
         let palette = std::sync::Arc::clone(&self.palette);
         let id = self.objects.insert_with_key(|id| {
-            let mut p = VoxelObject::new(id, name, Mode::Rigid, vol);
+            let mut p = VoxelObject::new(id, piece_name(name.as_ref(), id), Mode::Rigid, vol);
             p.position = at;
             p.rotation = rot;
             p.velocity = vel;
@@ -495,7 +509,7 @@ impl VoxelWorld {
 
 /// A body cut free's boxes per chunk of 64³ (`budgetOf` of a freed body, `bounded`): `max(its box budget, 8)` a chunk at most, and
 /// `PIECE_BOXES` (256) over all its chunks, merged across them (`mergeShapes`).
-pub(crate) fn felled_shapes(v: &SparseVolume, mass_of: &dyn Fn(u8) -> f64) -> Vec<tp_voxel::Shape> {
+pub(crate) fn felled_shapes(v: &SparseVolume, mass_of: &(dyn Fn(u8) -> f64 + Sync)) -> Vec<tp_voxel::Shape> {
     const PIECE_BOXES: usize = 256;
     let mut chunks: Vec<IVec3> = Vec::new();
     let mut seen: FxHashSet<(u32, u32, u32)> = FxHashSet::default();
@@ -507,13 +521,20 @@ pub(crate) fn felled_shapes(v: &SparseVolume, mass_of: &dyn Fn(u8) -> f64) -> Ve
     }
     chunks.sort_by_key(|c| (c.y, c.z, c.x));
     let budget = 8usize.min(PIECE_BOXES / chunks.len().max(1)).max(1);
-    let mut shapes = Vec::new();
-    for c in chunks {
-        let lo = c * 64;
+    let of = |c: &IVec3| {
+        let lo = *c * 64;
         let hi = (lo + IVec3::splat(64)).min(v.dims);
-        shapes.extend(tp_voxel::chunk_shapes(v, lo, hi, budget, mass_of, 1).shapes);
-    }
-    tp_voxel::merge_shapes(&shapes)
+        tp_voxel::chunk_shapes(v, lo, hi, budget, mass_of, 1).shapes
+    };
+    // (a chunk at a time on every thread, in their order: a tree's took half the frame that felled it)
+    #[cfg(not(target_arch = "wasm32"))]
+    let parts: Vec<Vec<tp_voxel::Shape>> = {
+        use rayon::prelude::*;
+        chunks.par_iter().map(of).collect()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let parts: Vec<Vec<tp_voxel::Shape>> = chunks.iter().map(of).collect();
+    tp_voxel::merge_shapes(&parts.concat())
 }
 
 /// A resting object cut free starts tipping about the matter removed last (its hinge) toward its foot's centre (`tip`): the angular

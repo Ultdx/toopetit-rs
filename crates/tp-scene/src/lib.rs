@@ -1,6 +1,8 @@
 //! OS-agnostic scene format, loader, validator, procedural generators, and terrain scatter
 //! for `toopetit-rs` (`wasm32`-ready).
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod background;
 pub mod asset;
 pub mod craters;
 pub mod curves;

@@ -5,6 +5,7 @@
 //! scatter-variant binary layouts with `tp-scene` so CPU and GPU terrain generation stay bit-exact
 //! (verified by `tp-bench gen-parity` at 0, 7, and 14 km).
 
+use std::collections::VecDeque;
 use std::sync::mpsc;
 use std::time::Instant;
 
@@ -125,8 +126,99 @@ fn align_words_4(words: usize) -> usize {
     words.div_ceil(4) * 4
 }
 
+/// A variant's near part as the generator reads it, its offsets counted from its own start (`begin_near` adds the place it is given):
+/// made off the frame. A tree's took 12 to 19 ms to build and copy in the frame that first needed it.
+pub struct NearWords {
+    words: Vec<u32>,
+    /// The words of its grid of bricks, at the start.
+    grid: usize,
+    desc: [u32; 12],
+}
+
+impl NearWords {
+    pub fn bytes(&self) -> usize {
+        self.words.len() * 4
+    }
+}
+
+/// A variant being sent to the generator (`pump_near`): its place, the words sent of it.
+struct NearSending {
+    slot: u32,
+    at: usize,
+    sent: usize,
+    near: NearWords,
+}
+
+/// Build a variant's near part: its 1 cm volume and normals, its levels 2 and 3 (`terrain-gen.ts:pageIn`).
+pub fn near_words(
+    volume: &SparseVolume,
+    normals: Option<&FxHashMap<u32, [u8; 1024]>>,
+    occupied: Option<&VariantGrid>,
+    reduced_near: &FxHashMap<u32, &VariantCells>,
+) -> NearWords {
+    let need = GpuTerrainGen::near_words_needed(volume, reduced_near);
+    let nx = ((volume.dims.x + 15) >> 4) as usize;
+    let ny = ((volume.dims.y + 15) >> 4) as usize;
+    let nz = ((volume.dims.z + 15) >> 4) as usize;
+    let grid = nx * ny * nz;
+    let mut words = vec![0u32; need];
+    let mut o = grid;
+    for (&bk, &m) in &volume.uniform {
+        let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
+        words[idx] = 0x8000_0000 | (m as u32);
+    }
+    for (&bk, b) in &volume.bricks {
+        let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
+        words[idx] = o as u32;
+        let cell_dst: &mut [u8] = bytemuck::cast_slice_mut(&mut words[o..o + 1024]);
+        cell_dst.copy_from_slice(&*b.cells);
+        if let Some(nbytes) = normals.and_then(|m| m.get(&bk.0)) {
+            let norm_dst: &mut [u8] = bytemuck::cast_slice_mut(&mut words[o + 1024..o + VARIANT_BRICK_WORDS]);
+            norm_dst.copy_from_slice(nbytes);
+        }
+        o += VARIANT_BRICK_WORDS;
+    }
+    // (Phase 42.6: the outer bricks of the base design left empty by a `fine` shrunk-crown design marked uniform air, so that `touches`
+    // agrees across coarse and fine levels)
+    if let Some(occ) = occupied.filter(|occ| occ.n == [nx, ny, nz]) {
+        for (i, &flag) in occ.a.iter().enumerate() {
+            if flag != 0 && words[i] == 0 {
+                words[i] = 0x8000_0000;
+            }
+        }
+    }
+    let mut desc = [0u32; 12];
+    desc[0] = volume.dims.x as u32;
+    desc[1] = volume.dims.y as u32;
+    desc[2] = volume.dims.z as u32;
+    for k in [2u32, 3u32] {
+        let Some(r) = reduced_near.get(&k) else { continue };
+        let start = o;
+        let cell_words = r.cells.len().div_ceil(4);
+        let cell_dst: &mut [u8] = bytemuck::cast_slice_mut(&mut words[o..o + cell_words]);
+        cell_dst[..r.cells.len()].copy_from_slice(&r.cells);
+        o += cell_words;
+        if let Some(ref ch) = r.chance {
+            let ch_dst: &mut [u8] = bytemuck::cast_slice_mut(&mut words[o..o + cell_words]);
+            ch_dst[..ch.len()].copy_from_slice(ch);
+            o += cell_words;
+        }
+        let at_d = 4 + 4 * (k - 2) as usize;
+        desc[at_d] = r.dims[0] as u32;
+        desc[at_d + 1] = r.dims[1] as u32;
+        desc[at_d + 2] = r.dims[2] as u32;
+        desc[at_d + 3] = start as u32 | if r.chance.is_some() { 0x8000_0000 } else { 0 };
+    }
+    NearWords { words, grid, desc }
+}
+
+/// Batches of nodes in flight at most: a window's frame waits for the GPU two frames behind, so one batch at a time came back every
+/// third frame (the oracle keeps its requests going, `TreeLod.pump`).
+pub const GEN_IN_FLIGHT: usize = 3;
+
 struct PendingAsyncBatch {
     count: usize,
+    read_buf: wgpu::Buffer,
     copy_bytes: u64,
     started: Instant,
     rx: mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
@@ -164,9 +256,12 @@ pub struct GpuTerrainGen {
     free_ranges: Vec<(usize, usize)>,
     far_descs: FxHashMap<u32, [u32; 4]>,
     near_allocs: FxHashMap<u32, (usize, usize)>,
+    /// The near variants being sent, the oldest first (`begin_near`, `pump_near`).
+    near_sending: Vec<NearSending>,
 
-    // Non-blocking async GPU node generation readback slot.
-    pending_async: Option<PendingAsyncBatch>,
+    // Non-blocking async GPU node generation: the batches in flight, the oldest first, and their readback buffers to use again.
+    pending_async: VecDeque<PendingAsyncBatch>,
+    read_spare: Vec<wgpu::Buffer>,
 
     bind_layout: wgpu::BindGroupLayout,
     main_pipeline: wgpu::ComputePipeline,
@@ -698,7 +793,9 @@ impl GpuTerrainGen {
             free_ranges: Vec::new(),
             far_descs: FxHashMap::default(),
             near_allocs: FxHashMap::default(),
-            pending_async: None,
+            near_sending: Vec::new(),
+            pending_async: VecDeque::new(),
+            read_spare: Vec::new(),
             bind_layout,
             main_pipeline,
             corners_pipeline,
@@ -918,6 +1015,7 @@ impl GpuTerrainGen {
         self.free_ranges.clear();
         self.far_descs.clear();
         self.near_allocs.clear();
+        self.near_sending.clear();
     }
 
     /// Maximum byte size allowed for `statics_buf` on this GPU adapter.
@@ -931,7 +1029,8 @@ impl GpuTerrainGen {
         self.near_allocs
             .values()
             .map(|&(a, b)| (b - a) * 4)
-            .sum()
+            .sum::<usize>()
+            + self.near_sending.iter().map(|s| s.near.words.len() * 4).sum::<usize>()
     }
 
     #[inline]
@@ -939,9 +1038,10 @@ impl GpuTerrainGen {
         self.near_allocs.contains_key(&slot)
     }
 
+    /// Whether another batch can be sent now (`GEN_IN_FLIGHT`).
     #[inline]
-    pub fn has_pending_async(&self) -> bool {
-        self.pending_async.is_some()
+    pub fn can_submit(&self) -> bool {
+        self.pending_async.len() < GEN_IN_FLIGHT
     }
 
     /// Exact number of `u32` words needed to page in a variant's near data (`k = 0..=3`).
@@ -998,6 +1098,7 @@ impl GpuTerrainGen {
         self.free_ranges.push((alloc_start, cap_words));
         self.far_descs.clear();
         self.near_allocs.clear();
+        self.near_sending.clear();
     }
 
     fn alloc_statics_words(
@@ -1175,9 +1276,8 @@ impl GpuTerrainGen {
         true
     }
 
-    /// Incrementally page in ONE variant's near data (`k = 0..=1` full 1 cm `SparseVolume` + brick
-    /// normals + `k = 2..=3` reduced grids) into the persistent `statics_buf` (`terrain-gen.ts:pageIn`).
-    /// Returns `false` if free space is insufficient (caller should evict an unpinned LRU slot).
+    /// Page in ONE variant's near data at once (`k = 0..=1` full 1 cm `SparseVolume` + brick normals + `k = 2..=3` reduced grids,
+    /// `terrain-gen.ts:pageIn`): the warm-up's. Returns `false` if free space is insufficient (caller should evict an unpinned LRU slot).
     #[allow(clippy::too_many_arguments)]
     pub fn page_in_near(
         &mut self,
@@ -1192,102 +1292,72 @@ impl GpuTerrainGen {
         if self.near_allocs.contains_key(&slot) {
             return true;
         }
-        if !self.paged_initialized || (slot as usize) >= self.paged_max_slots {
+        let words = near_words(volume, normals, occupied, reduced_near);
+        if self.begin_near(ctx, slot, words, allow_grow).is_err() {
             return false;
         }
-        let need = Self::near_words_needed(volume, reduced_near);
-        let Some(grid) = self.alloc_statics_words(ctx, need, allow_grow) else {
-            return false;
-        };
-
-        let nx = ((volume.dims.x + 15) >> 4) as usize;
-        let ny = ((volume.dims.y + 15) >> 4) as usize;
-        let nz = ((volume.dims.z + 15) >> 4) as usize;
-        let mut words = vec![0u32; need];
-        let mut o = grid + nx * ny * nz;
-
-        for (&bk, &m) in &volume.uniform {
-            let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
-            words[idx] = 0x8000_0000 | (m as u32);
-        }
-        for (&bk, b) in &volume.bricks {
-            let idx = bk.bx() as usize + nx * (bk.by() as usize + ny * bk.bz() as usize);
-            words[idx] = o as u32;
-            let dst_word = o - grid;
-            let cell_dst: &mut [u8] =
-                bytemuck::cast_slice_mut(&mut words[dst_word..dst_word + 1024]);
-            cell_dst.copy_from_slice(&*b.cells);
-            if let Some(norm_map) = normals {
-                if let Some(nbytes) = norm_map.get(&bk.0) {
-                    let norm_dst: &mut [u8] = bytemuck::cast_slice_mut(
-                        &mut words[dst_word + 1024..dst_word + VARIANT_BRICK_WORDS],
-                    );
-                    norm_dst.copy_from_slice(nbytes);
-                }
-            }
-            o += VARIANT_BRICK_WORDS;
-        }
-        // Phase 42.6: mark outer bricks of the base design left empty by a `fine` shrunk-crown
-        // design as uniform air so `touches` matches across coarse and fine levels.
-        if let Some(occ) = occupied {
-            if occ.n == [nx, ny, nz] {
-                for (i, &flag) in occ.a.iter().enumerate() {
-                    if flag != 0 && words[i] == 0 {
-                        words[i] = 0x8000_0000;
-                    }
-                }
-            }
-        }
-
-        let mut desc = [0u32; 12];
-        desc[0] = volume.dims.x as u32;
-        desc[1] = volume.dims.y as u32;
-        desc[2] = volume.dims.z as u32;
-        desc[3] = grid as u32;
-
-        for k in [2u32, 3u32] {
-            let Some(r) = reduced_near.get(&k) else {
-                continue;
-            };
-            let w_abs = o;
-            let rel = o - grid;
-            let cell_words = r.cells.len().div_ceil(4);
-            let cell_dst: &mut [u8] =
-                bytemuck::cast_slice_mut(&mut words[rel..rel + cell_words]);
-            cell_dst[..r.cells.len()].copy_from_slice(&r.cells);
-            o += cell_words;
-            if let Some(ref ch) = r.chance {
-                let ch_words = r.cells.len().div_ceil(4);
-                let ch_rel = o - grid;
-                let ch_dst: &mut [u8] =
-                    bytemuck::cast_slice_mut(&mut words[ch_rel..ch_rel + ch_words]);
-                ch_dst[..ch.len()].copy_from_slice(ch);
-                o += ch_words;
-            }
-            let at_d = 4 + 4 * (k - 2) as usize;
-            desc[at_d] = r.dims[0] as u32;
-            desc[at_d + 1] = r.dims[1] as u32;
-            desc[at_d + 2] = r.dims[2] as u32;
-            desc[at_d + 3] = if r.chance.is_some() {
-                (w_abs as u32) | 0x8000_0000
-            } else {
-                w_abs as u32
-            };
-        }
-
-        let desc_at = self.permutations.len();
-        ctx.queue.write_buffer(
-            &self.statics_buf,
-            (grid * 4) as u64,
-            bytemuck::cast_slice(&words),
-        );
-        ctx.queue.write_buffer(
-            &self.statics_buf,
-            ((desc_at + 40 * slot as usize) * 4) as u64,
-            bytemuck::cast_slice(&desc),
-        );
-        self.near_allocs.insert(slot, (grid, grid + need));
+        self.pump_near(ctx, usize::MAX);
         true
+    }
+
+    /// Whether a variant's near data is being sent (`begin_near`).
+    pub fn is_near_sending(&self, slot: u32) -> bool {
+        self.near_sending.iter().any(|s| s.slot == slot)
+    }
+
+    /// A variant's near data given its place and sent from here on by `pump_near`, a few megabytes a frame; given back when no room is
+    /// found (`allow_grow` false) or the variant is past the table.
+    pub fn begin_near(&mut self, ctx: &GpuContext, slot: u32, mut near: NearWords, allow_grow: bool) -> Result<(), NearWords> {
+        if !self.paged_initialized || (slot as usize) >= self.paged_max_slots || self.near_allocs.contains_key(&slot) {
+            return Err(near);
+        }
+        let need = near.words.len();
+        let Some(at) = self.alloc_statics_words(ctx, need, allow_grow) else {
+            return Err(near);
+        };
+        // (its offsets from its own start, now from the buffer's: the bricks of its grid, its two reduced levels)
+        let base = at as u32;
+        for w in &mut near.words[..near.grid] {
+            if *w != 0 && *w & 0x8000_0000 == 0 {
+                *w += base;
+            }
+        }
+        near.desc[3] = base;
+        for k in [2usize, 3] {
+            let d = 4 + 4 * (k - 2) + 3;
+            if near.desc[d - 3] != 0 {
+                let w = near.desc[d];
+                near.desc[d] = (w & 0x8000_0000) | ((w & 0x7fff_ffff) + base);
+            }
+        }
+        self.near_sending.push(NearSending { slot, at, sent: 0, near });
+        Ok(())
+    }
+
+    /// The variants begun sent for `bytes` at most: the generator reads one only once it is whole.
+    pub fn pump_near(&mut self, ctx: &GpuContext, bytes: usize) {
+        let mut left = bytes / 4;
+        while left > 0 && !self.near_sending.is_empty() {
+            let s = &mut self.near_sending[0];
+            let n = (s.near.words.len() - s.sent).min(left);
+            ctx.queue.write_buffer(
+                &self.statics_buf,
+                ((s.at + s.sent) * 4) as u64,
+                bytemuck::cast_slice(&s.near.words[s.sent..s.sent + n]),
+            );
+            s.sent += n;
+            left -= n;
+            if s.sent == s.near.words.len() {
+                let s = self.near_sending.remove(0);
+                let desc_at = self.permutations.len();
+                ctx.queue.write_buffer(
+                    &self.statics_buf,
+                    ((desc_at + 40 * s.slot as usize) * 4) as u64,
+                    bytemuck::cast_slice(&s.near.desc),
+                );
+                self.near_allocs.insert(s.slot, (s.at, s.at + s.near.words.len()));
+            }
+        }
     }
 
     /// Release one variant's near allocation back into `statics_buf` free-list and restore its
@@ -1519,8 +1589,8 @@ impl GpuTerrainGen {
         craters: Option<(&[Option<GpuNodeCraters>], &Craters)>,
     ) -> Result<(), RenderError> {
         debug_assert!(
-            self.pending_async.is_none(),
-            "submit_nodes called while previous async batch is still pending"
+            self.can_submit(),
+            "submit_nodes called with GEN_IN_FLIGHT batches pending"
         );
         let m = nodes.len();
         if m == 0 {
@@ -1565,7 +1635,17 @@ impl GpuTerrainGen {
 
         let out_buf = self.out_buf.as_ref().unwrap();
         let corners_buf = self.corners_buf.as_ref().unwrap();
-        let read_buf = self.read_buf.as_ref().unwrap();
+        let copy_bytes = (m * REC_BYTES) as u64;
+        // (its own readback buffer, given back once read; the others are shared: each submission reads what was written before it)
+        let read_buf = match self.read_spare.iter().position(|b| b.size() >= copy_bytes) {
+            Some(i) => self.read_spare.swap_remove(i),
+            None => ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("terrain-gen-readback-async"),
+                size: (m.max(256).next_power_of_two() * REC_BYTES) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        };
 
         let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("terrain-gen-bg-async"),
@@ -1620,8 +1700,7 @@ impl GpuTerrainGen {
             cp.set_pipeline(&self.main_pipeline);
             cp.dispatch_workgroups(gx, gy, 1);
         }
-        let copy_bytes = (m * REC_BYTES) as u64;
-        enc.copy_buffer_to_buffer(out_buf, 0, read_buf, 0, copy_bytes);
+        enc.copy_buffer_to_buffer(out_buf, 0, &read_buf, 0, copy_bytes);
         ctx.queue.submit(Some(enc.finish()));
 
         let (tx, rx) = mpsc::channel();
@@ -1630,8 +1709,9 @@ impl GpuTerrainGen {
             .map_async(wgpu::MapMode::Read, move |res| {
                 let _ = tx.send(res);
             });
-        self.pending_async = Some(PendingAsyncBatch {
+        self.pending_async.push_back(PendingAsyncBatch {
             count: m,
+            read_buf,
             copy_bytes,
             started: t0,
             rx,
@@ -1639,23 +1719,23 @@ impl GpuTerrainGen {
         Ok(())
     }
 
-    /// Non-blocking poll of any in-flight [`Self::submit_nodes`] batch. Returns `None` while the
-    /// GPU is still executing, or `Some(Ok(out))` as soon as the mapped readback is ready.
+    /// Non-blocking poll of the oldest in-flight [`Self::submit_nodes`] batch. Returns `None` while the
+    /// GPU is still executing, or `Some(Ok(out))` as soon as its mapped readback is ready.
     pub fn try_harvest_nodes(
         &mut self,
         device: &wgpu::Device,
     ) -> Option<Result<GpuGeneratedNodes, RenderError>> {
-        if self.pending_async.is_none() {
+        if self.pending_async.is_empty() {
             return None;
         }
         let _ = device.poll(wgpu::PollType::Poll);
-        let ready = match self.pending_async.as_ref().unwrap().rx.try_recv() {
+        let ready = match self.pending_async.front()?.rx.try_recv() {
             Ok(res) => Some(res),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => Some(Err(wgpu::BufferAsyncError)),
         }?;
-        let pending = self.pending_async.take().unwrap();
-        let read_buf = self.read_buf.as_ref().unwrap();
+        let pending = self.pending_async.pop_front()?;
+        let read_buf = pending.read_buf;
         if let Err(e) = ready {
             read_buf.unmap();
             return Some(Err(RenderError::BufferMap(format!("{e:?}"))));
@@ -1703,6 +1783,7 @@ impl GpuTerrainGen {
         }
         drop(mapped);
         read_buf.unmap();
+        self.read_spare.push(read_buf);
 
         Some(Ok(GpuGeneratedNodes {
             structure,
@@ -1718,12 +1799,12 @@ impl GpuTerrainGen {
 
     /// Block until any pending async batch finishes (used before scene reset or sync warm-up).
     pub fn cancel_pending_async(&mut self, device: &wgpu::Device) {
-        if self.pending_async.is_some() {
+        if !self.pending_async.is_empty() {
             let _ = device.poll(wgpu::PollType::Wait {
                 submission_index: None,
                 timeout: None,
             });
-            let _ = self.try_harvest_nodes(device);
+            while !self.pending_async.is_empty() && self.try_harvest_nodes(device).is_some() {}
         }
     }
 

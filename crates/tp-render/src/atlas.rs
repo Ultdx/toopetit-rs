@@ -245,6 +245,8 @@ pub struct BrickAtlas {
     pub light_bake_buf: wgpu::Buffer,
 
     layers: u32,
+    /// The layers it may grow to (`MAX_ATLAS_LAYERS`; fewer in a test of a full atlas).
+    pub most_layers: u32,
     max_data_bytes: u64,
     free_rows: Vec<u32>,
     row_unit: Vec<i32>,
@@ -312,6 +314,7 @@ impl BrickAtlas {
             tree_ao_tex,
             light_bake_buf,
             layers,
+            most_layers: MAX_ATLAS_LAYERS,
             max_data_bytes,
             free_rows,
             row_unit: vec![-1; total_rows],
@@ -356,7 +359,7 @@ impl BrickAtlas {
     /// Drives `RenderTreeLod::press` hysteresis tightening before the atlas can ever saturate.
     /// The rows free and those the atlas can still grow.
     pub fn rows_room(&self) -> usize {
-        ((ATLAS_HEIGHT * MAX_ATLAS_LAYERS) as usize).saturating_sub(self.used_rows())
+        ((ATLAS_HEIGHT * self.most_layers) as usize).saturating_sub(self.used_rows())
     }
 
     pub fn free_room_share(&self) -> f64 {
@@ -365,7 +368,7 @@ impl BrickAtlas {
         // pressure was at its most from half full on, every cell drawn twice as large, and the atlas filled to its end all the same)
         // (and the bricks' data, of all the device lets it grow to: the oracle grows it to `maxStorageBufferBindingSize`; a soft
         // 512 MB of the 768 the device gave pressed the tree at seven eighths of its rows)
-        let most_rows = (ATLAS_HEIGHT * MAX_ATLAS_LAYERS) as usize;
+        let most_rows = (ATLAS_HEIGHT * self.most_layers) as usize;
         let soft_bytes = self.max_data_bytes as usize;
         let row_room = most_rows.saturating_sub(self.used_rows()) as f64 / most_rows as f64;
         let used_bytes = self.units.used_units() * UNIT_BYTES;
@@ -399,7 +402,7 @@ impl BrickAtlas {
 
     /// Allocate a brick row, growing atlas layers automatically if needed.
     pub fn alloc_row(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<u32> {
-        if self.free_rows.is_empty() && self.layers < MAX_ATLAS_LAYERS {
+        if self.free_rows.is_empty() && self.layers < self.most_layers {
             self.grow_layers(device, queue);
         }
         self.free_rows.pop()
@@ -667,7 +670,7 @@ impl BrickAtlas {
     fn grow_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.flush(device, queue);
         let old_layers = self.layers;
-        let add_layers = (old_layers.min(16)).min(MAX_ATLAS_LAYERS - old_layers);
+        let add_layers = (old_layers.min(16)).min(self.most_layers.saturating_sub(old_layers));
         if add_layers == 0 {
             return;
         }

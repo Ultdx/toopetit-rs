@@ -3101,6 +3101,15 @@ puts its bodies to sleep by hand. Rapier keeps an island awake while it has lost
 their weight, without the contacts a sleeping body does not get. `PhysicsEngine::hold_dozing` puts back what it moved so, asleep again, or
 awake when something in the island is. Any pile could fall so, not only a sliced one. 60 runs: none falls; 40 slices followed for 20 s: all
 come to rest. Test `a_table_stays_up_once_all_on_it_rests` (fails without it).
+**Pieces cut off, two faults:** they shared names (`oak_piece`, `wall_isl_0`), and what is drawn is found by its name: of two such pieces one
+was solid and not drawn. Each piece has its own now (`piece_name`). And they were bodies without a limit: past the scene's `fragmentBudget`
+(16), one at rest is frozen for the new one, else it falls as rubble (`fragment_room`; the oracle recycles a fragment or drops the piece).
+Brick by brick pieces and the terrain's islands are always bodies, as there. Test `pieces_past_the_worlds_budget_are_rubble`.
+**A slice never freezes the game (05/12):** a tree of 2.4 million cells took 790 ms, `test-castle`'s keep 5.8 s. The boxes of its pieces were made
+three times, from the whole of its bounding box; they are now made once, block by block on all threads as a felled tree's, and the cut reads
+its bricks on all threads. Dev profile, a busy PC: every object up to 3 million cells in 5 to 67 ms, most under 35. Larger ones are refused
+(`SLICE_MOST`), and what rests on nothing (the walls and the floor of `lab`, met behind what one aims at; they came down). Undone in 4 ms at most.
+Each hit on a piece made its body again the slow way: 85 to 521 ms on a sliced tree, 7 to 39 ms now.
 **Left:** a piece's boxes are 32 at most, coarser than its cut face on a slanted plane; small parts of a cut still become rubble laid as 1 cm
 cells.
 
@@ -3189,6 +3198,9 @@ voxels to within one, at the same yaw (test `stamped_pose.rs`, the renderer's re
   birch felled 2 m away), release build. It is now made on a thread and added 384 bricks a frame; the terrain's tree shows the object until its own
   is whole for the eye (the oracle's `unstampWhole`), one that falls is drawn as soon as its tree is made. Test `a_cut_tree_is_drawn_once`:
   a birch drawn as an object 3 frames after the cut, out of the terrain's tree 3 frames later, nothing missing in between.
+- **Trees nobody cut changed too.** A dig asked for the writable volume of every object whose box it met (a tree's is 5 to 9 m wide): copied whole, marked
+  as changed, so taken out of the terrain's tree and drawn again as an object. Eight digs of 6 cm in the bare ground changed three trees. A dig now reads first
+  whether it changes a cell (`shape_changes_volume`; test `a_dig_beside_the_trees_leaves_them_as_they_are`).
 - **It lost its fronds** (`foliageObjects` not ported): they follow its object's pose, those whose wood or cluster is gone left out.
 - **A far tree could not be cut:** the world's ray meets the loaded columns alone, about 4 m around. `VoxelWorld::reach` (the tools of
   `tp-app`) finds the first tree or ground beyond them by the generator, loads its columns, then casts again: ~20 ms a use. Test `far_tree.rs`.
@@ -3214,8 +3226,11 @@ Seen at eye height in `test-forest` (the hillside, the undergrowth, a trunk, a t
 Cost on the RTX 2070, 1920 × 1080, main, off and on in turn, twice (other sessions compiling on the CPU): the view pass 4.4 to 5.0 ms on main near trees,
 +0.1 to 0.2 ms off, +1.0 to 1.4 ms more on; far trees only, no difference. One run of main gave 14 ms, and one off 5.6 ms: left out as spikes.
 
-**Not checked.** The app's window; the release build's worst frame after a cut (an earlier version of this branch: 89 ms against 2.2 s; the bricks
-added a frame are bounded since); the walking figures of the step's volumes (to measure on `next`). A branch cut off a tree falls without
+**In `tp-app`, release** (`--play=6:dig,12:end`: the player's actions at given times, the longest frame between two printed; nobody at the keyboard):
+felling the birch beside the eye, one frame of 93 to 116 ms, then 54 to 58 ms (3 runs) with its boxes and its mass made on every thread (`felled_shapes`,
+`estimate_mass`, the oracle's felling still to the bit), then 45 ms (3 runs) with the dig above, against 2.2 s on main; "Fine Crowns" off and on again, 2.7 to 3.2 s each (the scene loaded again).
+
+**Not checked.** The walking figures of the step's volumes (to measure on `next`). A branch cut off a tree falls without
 fronds, in voxels (the oracle's too). A tree felled by a blast may keep its crown's old place for the frames its own tree takes to be made.
 
 **Verification.** `cargo check --workspace --all-targets` 0 warnings, the five crates' `wasm32` check; the tests named above and the oracle's
@@ -3262,3 +3277,32 @@ horizon, its sea between them.
 
 **Verification** (on `next` `1e4b30f`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; the root window's unit test run
 alone. No GPU test of this piece has run.
+
+### Session 34, Suite 3 (branch `night-2-tree`) — 05/12/2026 : Yohan's Play Test, Items 1 (the Freezes, the Drawing Side) and 4-5
+
+**The freezes in the forest have two causes, both measured on foot in `test-forest` on this machine (8 m/s, 60 frames a second, the app's column
+threads):**
+- **The world's step** (75 to 835 ms, nearly all of it `scattered`): it built the 1 cm volume of each tree it met. Session 35 (trees) moved that off the
+  step; **not measured here after the merge.**
+- **The drawing side** (this piece): beyond those stalls, `main`'s tree had seven frames of 23 to 32 ms, this one none over 21 ms (one run each).
+  What held them: one batch of nodes in flight at a time; a batch that waited for a tree still being built held the whole queue; the near model of a
+  tree (its normals, its copy to the generator) made in the frame, 12 to 19 ms. Now: three batches in flight; each node waits for its own trees
+  alone (`instances_for_batch` gives one answer a node, a parent whose children wait is asked again 100 ms later); the scatter's regions placed on a
+  thread (`region_thread.rs`), the variants on their own pool (`tp_scene::background`: on rayon's global pool they sat in front of the physics' step),
+  the near models made off the frame and sent 4 MB a frame. What the rays of the last readback asked for is sent first, before the walk's queue.
+
+**Atlas (items 4 and 5):**
+- The rows of nodes behind the eye are given back first, drawn up to 4 times coarser (`RenderTreeLod::unseen`, from 25 % of free rows), before the whole view coarsens.
+  **Not measured with a full atlas: none was reproduced** (at most 59 % full after 25 s of roaming on foot).
+- **`tp-app`'s detail: LOD 0.5 and 3 m of fine reach** (was 0.75 and 10 m). Near detail the same (1 cm cells out to 23 m), the distance half again finer.
+  Roaming `test-river` and `test-forest` 25 s: 185,000 to 233,000 of the atlas's 393,000 rows, the pressure at 0.
+- **What it costs:** in `test-river`, roaming unpaced at LOD 0.5 and 3 m, a frame of 8.9 ms against 6.3 for `main`'s tree (GPU 4.9 against
+  4.6; one run each): the tree now fills in what it left coarse, twice the bricks. The frame budget can lighten it.
+
+**Item 6 part 2 (the full atlas)**: big-city's run of `full_atlas_edits.rs` (40 blasts, the atlas capped at 65,536 rows) found 0 of 384,768 voxels
+wrong: a full atlas does not draw wrong blocks. The reserve I had added for edits is gone.
+
+**Left:** longer play with the atlas full; forests beyond 2 km (item 8, see Suite 2).
+
+**Verification**: `cargo check --workspace --all-targets` 0 warnings, the wasm check clean (on `next` `aa5a896`). **No test of this branch has run**:
+the coordinator runs the suite on `next`.
