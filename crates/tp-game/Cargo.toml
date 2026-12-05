@@ -1,0 +1,11 @@
+[package]
+name = "tp-game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tp-physics = { path = "../tp-physics" }
+tp-world = { path = "../tp-world" }
+tp-render = { path = "../tp-render" }
+web-time.workspace = true

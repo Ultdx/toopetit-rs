@@ -13,3 +13,5 @@ thiserror = { workspace = true }
 tp-math = { path = "../tp-math" }
 tp-voxel = { path = "../tp-voxel" }
 tp-scene = { path = "../tp-scene" }
+tp-physics = { path = "../tp-physics" }
+tp-world = { path = "../tp-world" }
