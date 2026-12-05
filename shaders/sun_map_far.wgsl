@@ -146,6 +146,8 @@ var<private> treeAsks: bool;
 var<private> rayDetail: f32 = 1.0;
 var<private> anyHit = false;
 var<private> rayBias: f32 = 0.0;
+// (O.1: -1, the sun's maps' rays: the bodies out of them left out)
+var<private> bodyRays: i32 = 0;
 var<private> objT0: f32 = 0.0;
 
 // Lighting rays: their cells grow rayGrow times faster along them than the view's (fine at the surface they
@@ -542,6 +544,8 @@ fn trace(ro: vec3f, rd: vec3f, skip: i32, skipMat: i32, maxT: f32, t0: f32) -> H
     }
     // (a ray to the sun: what it met is all it wants to know)
     if (id < 0 || (anyHit && hit.id >= 0)) { break; }
+    // (O.1: a body out of the sun's maps has a fraction in its texel 9.w; this ray wants only them, or none of them)
+    if (bodyRays != 0 && (fract(obj(9, id).w) > 0.1) != (bodyRays > 0)) { continue; }
     var view: TreeView;
     let slots = obj(0, id); let rotation = obj(2, id); let eye = obj(4, id); let lo = obj(5, id); let hi = obj(6, id); let f = obj(7, id);
     view.base = vec3i(eye.xyz); view.frac = f.xyz; view.root = i32(eye.w); view.R = i32(lo.w); view.rot = vec4f(-rotation.xyz, rotation.w);
@@ -1003,7 +1007,7 @@ struct SunMaps { maps: array<vec4f, 16>, count: vec4u, fine: array<vec4f, 4>, wo
   if (k < 2u && px.x >= i32(u.w)) { let f = S.fine[2u * k]; centre = f.xyz; texel = f.w; size = S.fine[2u * k + 1u].x; at = px - vec2i(i32(u.w), 0); }
   if (k >= 2u && px.x >= i32(u.w)) { let f = S.world[2u * k - 4u]; let g = S.world[2u * k - 3u]; centre = f.xyz; texel = f.w; size = g.x; reach = g.y; at = px - vec2i(i32(u.w), 0); }
   let uv = (vec2f(at) + 0.5 - size * 0.5) * texel;
-  treeAsks = false; treeDither = -1.0; rayDetail = 0.0; rayGrow = 1.0; rayBias = 0.0; objT0 = 0.0;
+  treeAsks = false; treeDither = -1.0; rayDetail = 0.0; rayGrow = 1.0; rayBias = 0.0; objT0 = 0.0; bodyRays = -1;
   let h = trace(centre + u.xyz * uv.x + v.xyz * uv.y, -l.xyz, -1, select(-1, -2, P.looksOn.w > 0.0), reach, 0.0);
   let t = select(reach, h.t, h.id >= 0);
   let out = vec4f(t, 0.0, 0.0, 1.0);

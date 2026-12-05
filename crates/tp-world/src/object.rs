@@ -91,6 +91,8 @@ pub struct VoxelObject {
     pub damped: Option<RigidBodyHandle>,
     /// Where and since when it has rested as rubble (`restAt`, `damp_rubble`): frozen where it lies after a while.
     pub rest_at: Option<(DVec3, DQuat, u64)>,
+    /// The step it was last found at rest with nothing to freeze it on: tried again `REST_STEPS` later (`restSteps = steps - 60`).
+    pub rest_tried: Option<u64>,
     pub broken_of: Option<ObjectId>,
     /// A flying chunk's object (`ballistic`): no body; at rest it is static matter on what holds it, and flies again when that goes
     /// (`fractures.rs`, `settle_chunks`).
@@ -151,6 +153,7 @@ impl VoxelObject {
             freed: None,
             damped: None,
             rest_at: None,
+            rest_tried: None,
             broken_of: None,
             chunk: false,
             deposit: false,

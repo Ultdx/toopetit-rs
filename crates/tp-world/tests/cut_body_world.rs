@@ -343,3 +343,44 @@ fn pieces_past_the_worlds_budget_are_rubble() {
         assert_eq!(names.len(), all, "{mode:?}: each its own name");
     }
 }
+
+/// A piece cut free lying upside down comes to rest and freezes where it lies, as one standing does: its footprint is the side that faces
+/// the ground (a tree felled crown first lay with its foot in the air, read for its support, and trembled there for good).
+#[test]
+fn a_piece_lying_upside_down_freezes_where_it_rests() {
+    for turned in [false, true] {
+        let mut w = VoxelWorld::new_empty(Palette::new());
+        w.terrain.active_radius_cols = 8;
+        w.terrain.preload_around(DVec3::ZERO, 0, 400);
+        let wood = w.palette.material_index("wood").unwrap();
+        let (dx, dy, dz) = (40, 20, 40);
+        let mut v = SparseVolume::new(IVec3::new(dx, dy, dz));
+        for z in 0..dz {
+            for y in 0..dy {
+                for x in 0..dx {
+                    v.set(x, y, z, wood);
+                }
+            }
+        }
+        let ground = w.terrain.ground_height_m(0.0, 0.0);
+        // (turned half a turn about x: its cells go down and back from its corner)
+        let (rot, corner) = if turned {
+            (DQuat::from_rotation_x(std::f64::consts::PI), DVec3::new(-0.2, ground + 0.201, 0.2))
+        } else {
+            (DQuat::IDENTITY, DVec3::new(-0.2, ground + 0.001, -0.2))
+        };
+        let id = w.add_object("piece", Mode::Rigid, v, corner, rot);
+        w.objects[id].freed = Some(0);
+        let mut frozen = None;
+        for s in 0..900 {
+            w.step(FIXED_DT);
+            if w.objects[id].mode == Mode::Static {
+                frozen = Some(s);
+                break;
+            }
+        }
+        let o = &w.objects[id];
+        println!("turned {turned}: frozen at step {frozen:?}, at {:.3}", o.position);
+        assert!(frozen.is_some(), "turned {turned}: never frozen, {:?} at {:.3}", o.mode, o.position);
+    }
+}

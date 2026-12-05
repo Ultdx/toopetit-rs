@@ -4,7 +4,7 @@
 //!   the third or first person (V); without one, a free camera;
 //! - its vehicles got into and out of (E) and driven;
 //! - the tools of a hotbar (1 to 8: dig, build, blast, shoot, slice, fire, water, torch) used with the left button: Build lays 20 cm
-//!   blocks into a construction of the player's own; undo (Z), redo (Y);
+//!   blocks into a construction of the player's own; the dig's and the blast's size (- and =); undo (Z), redo (Y);
 //! - a torch carried in the hand (T), a loose body grabbed (G) and thrown (the left button), crouching (C);
 //! - the weather ([ and ]), its lightning's thunder told on the HUD.
 //!
@@ -270,6 +270,12 @@ impl Game for Demo {
                     Err(why) => cx.toast(why),
                 }
             }
+            KeyCode::Minus | KeyCode::Equal => {
+                let name = self.hotbar.tool().map_or("", Tool::name);
+                if let Some(r) = self.hotbar.scale_size(if key == KeyCode::Equal { 1.25 } else { 0.8 }) {
+                    cx.toast(format!("{name}: {r:.2} m"));
+                }
+            }
             KeyCode::KeyZ => match undo(cx.world) {
                 Ok(id) => cx.toast(format!("Undid #{id}")),
                 Err(why) => cx.toast(why),
@@ -296,7 +302,8 @@ impl Game for Demo {
         egui::Area::new(egui::Id::new("demo-hotbar")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -12.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 for (k, t) in self.hotbar.slots.iter().enumerate() {
-                    let text = egui::RichText::new(format!("{} {}", k + 1, t.name())).strong();
+                    let size = t.size().map_or(String::new(), |r| format!(" {r:.2} m"));
+                    let text = egui::RichText::new(format!("{} {}{size}", k + 1, t.name())).strong();
                     let frame = egui::Frame::popup(ui.style()).fill(if k == self.hotbar.held {
                         egui::Color32::from_rgb(200, 140, 40)
                     } else {

@@ -38,6 +38,15 @@ pub trait GrainWorld {
     fn get(&mut self, s: Space, x: i32, y: i32, z: i32) -> u8;
     /// Matter of the space itself at a cell.
     fn matter(&mut self, s: Space, x: i32, y: i32, z: i32) -> u8;
+    /// The cells read empty by [`Self::get`] from (x, y − 1, z) down, counted from 1, `most` at most (`drop`'s run): what `get` gives
+    /// cell by cell; a world may read a column brick by brick.
+    fn drop_run(&mut self, s: Space, x: i32, y: i32, z: i32, most: i32) -> i32 {
+        let mut d = 1;
+        while d < most && self.get(s, x, y - d, z) == 0 {
+            d += 1;
+        }
+        d
+    }
     /// A cell written; false where it cannot be, or holds `m` already.
     fn set(&mut self, s: Space, x: i32, y: i32, z: i32, m: u8) -> bool;
     /// The world point of a cell's centre (`x` may lie between cells).
@@ -186,6 +195,9 @@ pub struct Relaxation {
     /// The steps since the start: a pass every other one, the first direction a grain looks in turned by it.
     pub pass: u64,
     pub stats: RelaxStats,
+    /// A game's budget a pass, counted (Invariant #8, never timed): the cells checked and the edited cells collected (`None`: the
+    /// oracle's, `RELAX_CHECKS` checked and every edit collected). What is left waits for the next pass.
+    pub budget: Option<(usize, usize)>,
 }
 
 const URGENT: usize = 0;
@@ -320,7 +332,10 @@ impl Granular {
     pub fn settle<W: GrainWorld + ?Sized>(&mut self, w: &mut W, tick: u64) {
         self.relax(w, tick);
         let r = &mut self.relaxation;
-        if self.grains.is_empty() && r.queues.iter().all(|q| q.is_empty()) {
+        // (a game's budget leaves edits to collect at the next pass: the zones kept for them; the oracle's clears them, its own writes
+        // of the pass then read outside any zone)
+        let pending = r.budget.is_some() && r.edits.iter().any(|e| !e.cells.is_empty());
+        if self.grains.is_empty() && r.queues.iter().all(|q| q.is_empty()) && !pending {
             r.zones.clear();
             r.edits.retain(|e| !e.cells.is_empty());
             r.edited = r.edits.iter().enumerate().map(|(i, e)| ((e.space, e.column), i)).collect();
@@ -336,10 +351,16 @@ impl Granular {
 
     /// Every cell written wakes those that may now move (`collect`): itself, the cells below and above it, those beside all three.
     fn collect<W: GrainWorld + ?Sized>(&mut self, w: &mut W) {
+        let mut room = self.relaxation.budget.map_or(usize::MAX, |b| b.1);
         for i in 0..self.relaxation.edits.len() {
             let s = self.relaxation.edits[i].space;
             let mut cells = std::mem::take(&mut self.relaxation.edits[i].cells);
             self.relaxation.edits[i].mark = 0;
+            // (past the pass's budget, its last cells wait for the next pass)
+            if cells.len() > room {
+                self.relaxation.edits[i].cells = cells.split_off(room);
+            }
+            room -= cells.len();
             if w.holds(s) {
                 for (k, c) in cells.iter().enumerate() {
                     for y in c.y - 1..=c.y + 1 {
@@ -355,7 +376,9 @@ impl Granular {
                 self.flush_marks(w, s);
             }
             cells.clear();
-            self.relaxation.edits[i].cells = cells;
+            if self.relaxation.edits[i].cells.is_empty() {
+                self.relaxation.edits[i].cells = cells;
+            }
         }
     }
 
@@ -402,7 +425,7 @@ impl Granular {
 
     /// At most `RELAX_CHECKS` cells checked (`relax`): those with nothing under them first.
     fn relax<W: GrainWorld + ?Sized>(&mut self, w: &mut W, tick: u64) {
-        let mut budget = RELAX_CHECKS;
+        let mut budget = self.relaxation.budget.map_or(RELAX_CHECKS, |b| b.0);
         for q in [URGENT, ACTIVE] {
             while let Some(s) = self.relaxation.queues[q].first().map(|e| e.0) {
                 while !self.relaxation.queues[q][0].1.at.is_empty() {
@@ -788,9 +811,5 @@ fn drop_at<W: GrainWorld + ?Sized>(w: &mut W, s: Space, x: i32, y: i32, z: i32) 
     if w.get(s, x, y, z) != 0 {
         return -1;
     }
-    let mut d = 1;
-    while d < MAX_DROP && w.get(s, x, y - d, z) == 0 {
-        d += 1;
-    }
-    d
+    w.drop_run(s, x, y, z, MAX_DROP)
 }
