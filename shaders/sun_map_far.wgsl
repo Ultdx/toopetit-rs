@@ -146,6 +146,8 @@ var<private> treeAsks: bool;
 var<private> rayDetail: f32 = 1.0;
 var<private> anyHit = false;
 var<private> rayBias: f32 = 0.0;
+// (O.1: -1, the sun's maps' rays: the bodies out of them left out)
+var<private> bodyRays: i32 = 0;
 var<private> objT0: f32 = 0.0;
 
 // Lighting rays: their cells grow rayGrow times faster along them than the view's (fine at the surface they
@@ -542,6 +544,8 @@ fn trace(ro: vec3f, rd: vec3f, skip: i32, skipMat: i32, maxT: f32, t0: f32) -> H
     }
     // (a ray to the sun: what it met is all it wants to know)
     if (id < 0 || (anyHit && hit.id >= 0)) { break; }
+    // (O.1: a body out of the sun's maps has a fraction in its texel 9.w; this ray wants only them, or none of them)
+    if (bodyRays != 0 && (fract(obj(9, id).w) > 0.1) != (bodyRays > 0)) { continue; }
     var view: TreeView;
     let slots = obj(0, id); let rotation = obj(2, id); let eye = obj(4, id); let lo = obj(5, id); let hi = obj(6, id); let f = obj(7, id);
     view.base = vec3i(eye.xyz); view.frac = f.xyz; view.root = i32(eye.w); view.R = i32(lo.w); view.rot = vec4f(-rotation.xyz, rotation.w);
