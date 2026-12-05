@@ -93,7 +93,8 @@ pub fn draw_overlay(
     sim_running: &mut bool,
     time_scale: &mut f64,
     active_tool: &mut SandboxTool,
-    current_weather: WeatherPreset,
+    // (the weather in play, `WeatherPreset::in_play`: none lit when it is no preset's)
+    current_weather: Option<WeatherPreset>,
     fps: f64,
     cpu_ms: f64,
     camera: &Camera,
@@ -245,7 +246,7 @@ pub fn draw_overlay(
                             (WeatherPreset::Snow, "Snow"),
                             (WeatherPreset::Blizzard, "Blizzard"),
                         ] {
-                            if ui.selectable_label(current_weather == preset, name).clicked() {
+                            if ui.selectable_label(current_weather == Some(preset), name).clicked() {
                                 actions.weather_preset = Some(preset);
                             }
                         }

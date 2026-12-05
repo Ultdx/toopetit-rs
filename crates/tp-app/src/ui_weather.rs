@@ -209,6 +209,14 @@ pub fn toggle(ui: &mut egui::Ui) {
     }
 }
 
+/// Opens the panel (`tp-app --play=<s>:weather-panel`).
+pub fn open(ctx: &egui::Context) {
+    let id = egui::Id::new(ID);
+    let mut p = ctx.data_mut(|d| d.get_temp::<Panel>(id)).unwrap_or_default();
+    p.open = true;
+    ctx.data_mut(|d| d.insert_temp(id, p));
+}
+
 /// The panel, when the F3 panel is `visible` and it is open.
 pub fn draw(ctx: &egui::Context, visible: bool, world: &mut VoxelWorld, renderer: &mut VoxelRenderer, camera: &Camera) {
     let id = egui::Id::new(ID);
