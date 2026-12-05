@@ -4166,3 +4166,30 @@ paging 0; left as it is. The trace prints the harvest by part, the walk's end an
 `far_canopy.rs` and `foliage_held.rs` passed; `a_cut_tree_is_drawn_once` and the canopy's GPU test passed (levels 7 and 8 22.8 %);
 `tp-bench shaders` 58/58, `gen-parity` PASS. The gates' `gpu`, `main` `56d1e7b` (`play`) then this tip, twice (GPU ms): test-forest
 7.82, 6.87 / 6.51, 6.28; test-river 6.19, 5.71 / 5.52, 5.13; lab 4.13, 5.46 / 3.50, 5.19; big-city 17.53, 18.29 / 16.17, 19.20.
+
+### Session 39, Suite 3 (branch `trees-c`) — 05/12/2026 : The View Pass, perf's #3
+
+**Profiled first** (no GPU profiler on this PC: no Nsight, RenderDoc nor PIX). The view pass's steps counted by kind in a build of
+debugging shaders, never committed (`STEP_KINDS` on, the counts written where the rays' pass's views 6 and 20+ read them), 1080p, the
+app's detail: `mountains` 21.6 steps a pixel (median 15, p99 103), `big-city` 27.4. Of them, empty space crossed one sub-block at a time:
+a node's clear sub-block 42 % (`big-city` 24 %), a brick's empty 4³ 22 % (26 %), an empty 2³ 15 % (20 %); one cell 12 % (15 %), a hit 4.5 %
+(9 %). (`test-forest`'s images went through another ray shader: not read.)
+
+**Tried and reverted, the steps walked in registers:** once a node's or a brick's 64-bit mask is read, the ray crossing its empty
+sub-blocks in one step (a DDA over the 4³ mask). Fewer steps, no faster: the view pass, A-B-A-B (ms), `mountains` 3.87, 3.91 / 3.89, 3.91;
+`test-forest` 4.45, 4.02 / 3.96, 3.94; `test-river` 3.08, 3.08 / 3.16, 3.16; `big-city` 5.81, 5.84 / 7.61, 7.63. The pass is not bound by its
+steps.
+
+**Found: the objects' walk costs the terrain's march where it never runs.** The view pass with the objects' walk taken out (an experiment,
+objects not drawn): `mountains` 3.99, 3.97 → 3.61, 3.60; `test-forest` 3.94, 4.01 → 3.49, 3.58; `test-river` 3.02, 3.19 → 2.83, 2.86: 9 to
+11 %, nearly all of it on pixels whose tile no object's box reaches (the walk is skipped there): the registers its inlined code holds.
+
+**Kept, the tiles by list:** the CPU's per-tile nearest object (`compute_object_tiles`, already made each frame) sorts the tiles into two
+lists after the distances in the same buffer (no binding more); a pipeline with `override OBJECTS = false` (the objects' walk compiled out)
+draws the tiles no object's box reaches, the whole one the others (`viewTilesTerrain`, `viewTilesObjects`; `RenderOptions::view_tile_lists`,
+on; `tp-bench gpu --view-lists=0` the single pipeline). Where under a quarter of the tiles have no object, the single pipeline. The view pass,
+A-B-A-B (ms; the single pipeline, then the lists): `test-forest` 4.08, 4.14 / 3.63, 3.63; `test-river` 3.00, 3.02 / 2.83, 2.80; `mountains`
+3.92, 4.04 / 3.76, 3.99; `big-city` 5.90, 5.87 / 6.02, 5.97 (before the quarter's rule). The images differ from the single pipeline's on
+scattered pixels at the edges of thin far branches (the specialized pipeline's floating point), as two runs of the same differ elsewhere.
+With the quarter's rule, A-B-A-B: `big-city` 5.74, 5.80 / 5.72, 5.71 (even); `test-forest` 3.90, 3.92 / 3.49, 3.47 (−11 %), its GPU frame 8.02,
+8.06 / 7.63, 7.59. `tp-bench shaders` 58/58 with the override.
