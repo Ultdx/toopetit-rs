@@ -4137,3 +4137,70 @@ against A. Now each side's sources are touched before its build, and the exe is 
 **Verification:** on the merged tip (1c8ed32), `cargo check --workspace --all-targets` 0 warnings and the wasm check (with `tp-sdk`) clean;
 `tp-render`'s `objects::` tests 10 passed (with the new one), `tp-scene`'s `regional_oracle` passed; the loads above, A-B-A-B under the
 bench lock, the shots of A and B alike (the same regional nodes at 6 s: `test-castle` 11,968, `fortress` 70,344).
+
+### Session 45 (branch `claude/weather-41166e`) — 05/12/2026 : Cinema Mode, a Camera Rail and a PNG Sequence for `tp-app`
+
+**Asked (Yohan's, `task-cinema-2026-12-05.md`, after weather's C5 and C6):** 3-second showcase clips with no HUD at all, live for OBS and as
+lossless PNG sequences: `F1` / `--cinema`, `F11`, a damped camera, a camera rail played by `F2`, a deterministic recording, an F3 section.
+All of it in `tp-app` (`cinema.rs`, the damping in `camera.rs`, the wiring in `main.rs`); no engine crate touched.
+
+**Before it, F3's weather row and the shots with the panels** (merged with C6's tail): `WeatherPreset::in_play` lights the weather in
+play, not the last button clicked (`Weather::heading`: where the events begun are going, fronts apart; none once a slider moved it off
+every preset); `tp-app --shot-ui` draws the panels over the shot, `--play=<s>:weather-panel` opens the weather window.
+
+**Piece 1, no HUD (`F1`, `--cinema`; `F11` borderless fullscreen):**
+- No F3 window, toast, hint bar, slice line, weather window nor actors' line: egui runs **one empty frame** as the HUD goes (what it knew of
+  the panels forgotten: the pointer over one, a field holding the keys), **then not at all**, its input dropped, **no egui pass** (none
+  either when a frame draws nothing). Its `consumed` is ignored while hidden: the tools, `F`, `E`, `P`, `Z`, `Y` work, silently.
+- **The frame budget paused** while it lasts ("Lock Quality in Cinema", on): `QualityLock` keeps the budget's flag once (a second lock does
+  not keep the paused one) and gives it back.
+- **Escape** stops a recording or a rail, then leaves Cinema Mode; it quits from the HUD only.
+
+**Piece 2, the rail and the damped camera:**
+- `[` its start, `]` its end, "Add Keyframe" a keyframe between (before the end). Two keyframes: the eye eased in a straight line, the yaw
+  **by the shortest arc** (170° to -170° through 180°). Three or more: a **centripetal Catmull-Rom** curve through them (Barry and Goldman;
+  the ends extended past themselves, so it starts and ends on its keyframes), the yaw unwrapped key to key, the yaw and pitch along
+  Catmull-Rom curves; the way shared out by each stretch's length plus 4 m a radian of turn, so a turn in place takes its share of the time.
+  The end keyframes exactly at 0 and 1.
+- Linear, Smoothstep (default) or Cubic In-Out; duration 0.5 to 30 s (3), lead-in and lead-out (held at the ends), loop.
+- **`F2` plays it in Cinema Mode**, the HUD as it was after (stopped by `F2`, `F1` or Escape); applied after anything else placed the camera.
+- **Saved and read as JSON** (`tp-app-rail/1`: the scene, the keyframes in order, the timing; `rails/<scene>.json` by default, `--rail=`).
+- **`FlyController` damped** ("Smooth Camera", or in Cinema Mode with "Auto-smooth", on): the speed toward the keys' as `1 - exp(-k t)`
+  (k 8/s), the eye moved by its **exact integral** over the frame; the mouse's turn **kept apart as what is left to give** (k 10/s), not
+  as an absolute target, so that a reset, a scene switch, a rail or the held character's rig is never undone by it. The same glide at 10
+  frames a second as at 144 (to 1e-9 m). Off while a character, a vehicle or a rail holds the camera (actors told: their controls and
+  rig read the camera as before).
+
+**Piece 3, the PNG sequence ("Record PNGs", `--record-dir`):**
+- **Exactly a frame's time each frame:** the world's 60 steps a simulated second shared out frame by frame (`steps_in_frame`: at 60 fps
+  one, at 10 six, at 24 2, 3, 2, 3...; the time scale kept), the rail and the camera moved by `1/fps`.
+- **Drawn offscreen** at the window's size, no surface (none to lose a frame to), no HUD; the pixels read back to a **pool of 3 threads
+  behind a queue of 6** (BGRA swapped there, fast PNG): the memory bounded. The window's title counts the frames.
+- **One pass of the rail's time** with a rail (looped or not), else `record_seconds`; Cinema Mode and the quality held while it lasts.
+- Escape, `F2` or closing the window stops it **with every frame sent written**; then the `ffmpeg` command is printed (`-start_number
+  1`, an odd size padded for `yuv420p`). `--record-dir`, `--record-after`, `--record-seconds`, `--record-fps`, `--rail`; `frame_0001.png`
+  first; `captures/<scene>-<UTC time>` by default. `captures/` and `rails/` are ignored by git.
+
+**Tests** (`tp-app`, 13): the quality lock's round trip (twice locked), egui's empty frame, the yaw across ±π, the easings (monotone,
+exact ends), the curve through five keyframes (its ends exact, each keyframe met, no jump, the last turn the short way), the rail's
+leads and play (25 frames of 0.125 s for 3 s, looped on and on), a rail read back as saved, the world's steps a frame, the calendar, the
+pool (12 frames written, BGRA swapped), the damping at 10, 60 and 144 frames a second, undamped as before, a reset.
+
+**Verification:**
+- `cargo check --workspace --all-targets` and the wasm check: no warning (`main` `1194a0b` merged); `cargo test -p tp-app`: 13 passed.
+- **The smoke test**, `tp-app --scene=test-forest-core --record-dir=<tmp> --record-seconds=0.5 --record-fps=10 --cinema`: 5 PNGs
+  (`frame_0001` to `frame_0005`, 1280x720, 1.49 MB each) in 0.1 s, the command printed, exit 0. Frame 5's mean colour against a `--shot` of
+  the scene: 132 / 150 / 112 and 131 / 149 / 110 (the channels in their order).
+- **No HUD**, `tp-app --scene=test-weather --cinema --shot-ui --play=1:dig`: the hole dug, no panel, no toast; without `--cinema`, the F3
+  panel and "Dug 46039 voxels" over the same view.
+- **A rail recorded**, three keyframes (`--rail`, 2 s, Smoothstep, 30 fps, `--record-after=2`): 60 of 60 frames in 1.3 s; the change
+  between frames rises and falls with the easing (1.9 to 6.5 to 0.9 grey levels), no jump.
+
+**Not done / not checked:**
+- The keys and the panel's buttons were not driven (`F1`, `F2`, `F11`, `[`, `]`, Record PNGs): their paths are the command line's
+  (`--cinema`, `--rail`, `--record-dir`) and the same methods. Not seen in play by Yohan.
+- `[` and `]` are keys by their place (winit's `BracketLeft`, `BracketRight`): on a French keyboard, the `^` and `$` keys.
+- While recording, the window is not drawn (its title counts the frames): no surface, so none to lose a frame to.
+- The world's steps are exact; what streams in on other threads (the terrain's columns, the regional objects) is not: two recordings of a
+  rail right after a load may differ in what has arrived (`--record-after` to let it settle).
+- `cargo test --workspace --release` is the coordinator's.
