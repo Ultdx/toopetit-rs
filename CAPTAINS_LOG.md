@@ -4386,3 +4386,8 @@ pipeline's layout 12 floats, the current's 16 (`vs_flow`). The coordinator's ask
 
 **Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `flow_velocity`, `water_thread_oracle`, `flow_oracle`,
 `shallow_dig_oracle`, `water_off`, `water_world_oracle`, `standing_rivers`, `spring_tool`, `water_caves`, `water_shaders` pass on `main` `688ae75`.
+
+**Seen in motion** (Cinema Mode, `tp-app --scene=test-river --cinema --record-dir= --record-after=10 --record-seconds=3 --record-fps=30`, the
+scene's camera below the second fall): the streaks' changes 0.1 s apart move down the river, toward the eye, in 9 windows of 9 over the 3 s
+(3 to 5 px left and 5 to 9 down each 0.1 s). A contact sheet and the sequence as a GIF: `toopetit-rs-wt
+otes\water-current-test-river*`.
