@@ -4137,3 +4137,54 @@ against A. Now each side's sources are touched before its build, and the exe is 
 **Verification:** on the merged tip (1c8ed32), `cargo check --workspace --all-targets` 0 warnings and the wasm check (with `tp-sdk`) clean;
 `tp-render`'s `objects::` tests 10 passed (with the new one), `tp-scene`'s `regional_oracle` passed; the loads above, A-B-A-B under the
 bench lock, the shots of A and B alike (the same regional nodes at 6 s: `test-castle` 11,968, `fortress` 70,344).
+
+---
+
+### Session 43, Part 3 (branch `water-flow`) — 05/12/2026 : The Water's Current Drawn
+
+**Yohan's item:** the water's flow shown in the shader, its direction and its speed, from the played water's own velocities.
+
+**The velocity** (`ShallowWater::column_velocity`, `tile_velocities`): through each face of a column, its own outflow less its neighbour's back
+through it, the two faces' mean, over the column's depth (a film's taken as 1 cm), times the cell: m/s. `flow_velocity.rs`: a channel 4 columns wide
+falling 1 in 12, fed 2 L/s at its top, carries 2.000 L/s through its middle at 0.40 m/s downstream, unchanged from step to step once steady; a
+pond left alone reads 0 m/s.
+
+**To the GPU** (when `ShallowWater::draw_flow`, which `play_water` takes from `VoxelWorld::show_flow`, on unless `tp-bench --off=water_flow`): a
+column's instance carries its velocity at its four corners as eight half floats (`tp_physics::half_bits`), `WATER_FLOATS` 12 → 16 (nought there when
+off), `tp-render`'s now the physics' own, the standing rivers keeping 12 (`RIVER_FLOATS`). Each corner is what the 4 × 4 columns around it carry over
+their depth: by the 2 × 2 around it, the fluxes' ripple from cell to cell turned the streaks every which way. The water's thread sends a tile again
+when a velocity moved by 10 cm/s and 30 % of the speed (looked at every 8 steps, the tiles in turn, or when its level sends it): at a steady
+level, a current that started or stopped kept what was last sent. The water goldens do not move: the stepped state is untouched.
+
+**Drawn** (`WaterPassGpu::flow`, `V.current.x`): `vs_flow` reads the corners (the plain `vs` reads none of them); the columns' ripples carried by their
+own velocity (before: down their slope at Manning's speed), and streaks of gradient noise along it (`currentStreaks`, in the shared block): in the
+flow's own frame, 9 a metre across and 3 + 5 × the speed times longer along it, carried with it in two copies of 1.6 s; the frame's origin each 2 m
+tile's centre, the four tiles around a pixel mixed (from one origin, the frame turned a little with the flow made the noise far from it swirl). Faint
+from 5 cm/s, brighter past 2.5 m/s, never as white as foam; none on still water; gone past 80 m or as they come under the pixel. The standing
+rivers' the same from their segments' run; a fall's sides keep their own streaks. Seen (`test-river`, its spring, the first fall, below the second,
+`test-lakes`): long thin streaks fanning out of the spring and running downstream; below the fall, along the river (at 1.6 and 3.5 to 1, short bright
+dashes like rain); the lakes unchanged to the pixel. The streaks' way between frames: down the river below the fall (a correlation peak of 0.11);
+the upper reach too weak to tell.
+
+**Its cost.** The water pass (`tp-bench gpu`, 1600×900, 300 frames, two runs each, CPU 37 % at the start: the GPU's numbers held across rounds):
+
+| View | Part 2 | Current built, off | Current drawn |
+| --- | --- | --- | --- |
+| `test-river`, the second fall | 0.365 ms | 0.378 ms | 0.415 ms |
+| its spring | 0.249 ms | 0.251 ms | 0.297 ms |
+| its mouth | 0.683 ms | 0.680 ms | 0.705 ms |
+| the first fall | 0.324 ms | 0.337 ms | 0.395 ms |
+| `test-lakes` | 0.060 ms | 0.060 ms | 0.060 ms |
+
+The world (`water_flow_cost.rs`, ignored: `test-river` played on its thread, the step and the thread's settled each tick, the last 20 s of 30, A-B-A-B
+in one build, CPU 7 %): 2.21 to 2.25 ms a tick without the current, 2.48 to 2.49 with it, 10.0 tiles sent a tick against 12.0 (9.8 MB/s against
+11.8; part 2's 12-float instances, 7.4). At first, 3.28 to 3.30 ms: the velocities around each tile drawn read by six lookups a column (→ its 3 × 3
+tiles once, 3.02), every changed tile's velocities each step (→ every 8, 2.72), the corners' sixteen sums each (→ summed areas, 2.49).
+
+**Left:** the streaks' motion is seen in stills only; a dug channel not captured (`tp-bench` digs where the eye looks, no channel); the instances are
+16 floats when the current is off too (+33 % of what is sent).
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean; `flow_velocity` (3), `water_shaders`,
+`varied_swell`, `waves_oracle`, `shallow_dig_oracle`, `water_thread_oracle`, `flow_oracle`, `water_off`, `water_world_oracle`, `water_rest_oracle`,
+`standing_rivers`, `water_dig`, `water_caves`, `spring_tool` and `tp-game`'s pass. **Storm reflections with weather's C6** (`test-sea` under `weather-storm-approach`'s
+weather, a scratch copy): the deep water mirrors the dark storm, no bright patch; no lightning flash fell in a still.
