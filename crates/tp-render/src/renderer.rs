@@ -410,6 +410,8 @@ pub struct VoxelRenderer {
     pub atlas: BrickAtlas,
     pub tree_lod: RenderTreeLod,
     pub objects: SceneObjectsGpu,
+    /// The objects as the sun's maps last saw them: their moves, edits and departures traced again there.
+    shadow_boxes: crate::shadow_boxes::ShadowBoxes,
     pub lighting: LightingSystem,
     pub surfaces: SurfaceTilesGpu,
     pub tufts: TuftsPassGpu,
@@ -587,6 +589,7 @@ impl VoxelRenderer {
             atlas,
             tree_lod,
             objects,
+            shadow_boxes: Default::default(),
             lighting,
             surfaces,
             tufts,
@@ -889,6 +892,7 @@ impl VoxelRenderer {
         mark("objects cleared");
         self.objects
             .load_built(built, &mut self.tree_lod.store, &self.palette, Some(&scene.volumes));
+        self.shadow_boxes = Default::default();
         self.point_lights = self.objects.collect_lights();
 
         // In closed indoor scenes with emissive ceiling panels (like `lab`), ensure bright room
@@ -921,6 +925,7 @@ impl VoxelRenderer {
             queue,
         );
         self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
+        self.shadow_boxes.track(&self.objects.entries, None);
         self.tree_lod
             .sync_nodes(device, queue, &mut self.atlas, 0, true);
         self.atlas.flush(device, queue);
@@ -1014,6 +1019,7 @@ impl VoxelRenderer {
             self.foliage.warm_up(rt, camera.eye);
         }
         self.ensure_targets(device, width, height, width, height);
+        self.shadow_boxes.track(&self.objects.entries, None);
         self.lighting.mark_sun_dirty();
         Ok(())
     }
@@ -1085,9 +1091,6 @@ impl VoxelRenderer {
             &mut self.tree_lod.store,
             &self.palette,
         );
-        if changed {
-            self.lighting.mark_sun_dirty();
-        }
         changed
     }
 
@@ -1095,7 +1098,6 @@ impl VoxelRenderer {
     /// volume of the same size (`ObjectTrees::update_volume`), else built whole (`upsert_object_volume`).
     pub fn update_object_volume(&mut self, id: &str, vol: &SparseVolume, position: [f64; 3], rotation: [f64; 4]) -> bool {
         if self.objects.update_volume(id, vol, position, rotation, &mut self.tree_lod.store, &self.palette) {
-            self.lighting.mark_sun_dirty();
             return true;
         }
         self.upsert_object_volume(id.to_string(), vol.clone(), position, rotation, None)
@@ -1150,11 +1152,7 @@ impl VoxelRenderer {
 
     /// Remove a destroyed/removed simulation object from the rendered scene.
     pub fn remove_object(&mut self, id: &str) -> bool {
-        let changed = self.objects.remove_by_id(id, &mut self.tree_lod.store);
-        if changed {
-            self.lighting.mark_sun_dirty();
-        }
-        changed
+        self.objects.remove_by_id(id, &mut self.tree_lod.store)
     }
 
     /// Synchronize 64-voxel-aligned particle-water iso-surface clusters (`__fluid_<key>`) with
@@ -1197,8 +1195,6 @@ impl VoxelRenderer {
                     rot,
                     Some(true),
                 );
-            } else {
-                self.lighting.mark_sun_dirty();
             }
         }
         self.fluid_cluster_ids = next_ids;
@@ -1473,6 +1469,8 @@ impl VoxelRenderer {
         self.tree_lod.step_parts.objects = t_part.elapsed().as_secs_f64() * 1000.0;
         let t_part = std::time::Instant::now();
         self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
+        // (the objects moved, edited, come or gone since the last frame: their old and new boxes traced again in the sun's maps)
+        self.shadow_boxes.track(&self.objects.entries, Some(&mut self.tree_lod.sun_dirty_boxes));
         self.tree_lod.sync_nodes(
             device,
             queue,
