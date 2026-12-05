@@ -237,23 +237,20 @@ impl UnitAllocator {
 
 /// The atlas's free rows, one bit each (set: free), handed out in address order from the last one taken (next fit): the bricks a
 /// frame adds sit side by side and go up in a few copies ([`BrickAtlas::flush`]). Taken from a stack, they were the rows freed in
-/// the frames before, scattered over the atlas: a walk's 300 new bricks a frame came in 250 runs after 1,000 frames, a thousand
-/// copies (0.6 ms of `finish` a frame), more the longer it went.
+/// the frames before, scattered over the atlas: a walk's 300 new bricks a frame came in 170 runs (250 after 1,000 frames), 700
+/// copies; in address order, 85 runs and 420 copies, the flush a third shorter. Near a full atlas the free rows are single holes
+/// again, and the runs as short (passing over the holes of fewer than 8 rows made them no longer).
 struct RowAllocator {
     free: Vec<u64>,
     count: usize,
     rows: usize,
     /// Where the next search starts: the row after the last one taken.
     cursor: usize,
-    /// A hole of fewer free rows than this is passed over while a longer one is left (`0`: none is).
-    min_run: usize,
-    /// No hole of `min_run` rows was left at the last search (they are not looked for again until a row given back makes one).
-    short_only: bool,
 }
 
 impl RowAllocator {
-    fn new(rows: usize, min_run: usize) -> Self {
-        let mut a = Self { free: Vec::new(), count: 0, rows: 0, cursor: 0, min_run, short_only: false };
+    fn new(rows: usize) -> Self {
+        let mut a = Self { free: Vec::new(), count: 0, rows: 0, cursor: 0 };
         a.grow(rows);
         a.cursor = 0;
         a
@@ -268,7 +265,6 @@ impl RowAllocator {
         self.count += rows.saturating_sub(self.rows);
         self.cursor = self.rows;
         self.rows = rows;
-        self.short_only = false;
     }
 
     /// All rows free again, taken from the first.
@@ -301,42 +297,16 @@ impl RowAllocator {
         }
     }
 
-    /// The free rows from `r` on, counted up to `most`.
-    fn run_from(&self, r: usize, most: usize) -> usize {
-        (0..most).take_while(|&k| self.is_free(r + k)).count()
-    }
-
-    fn take_at(&mut self, r: usize) -> u32 {
-        self.free[r >> 6] &= !(1 << (r & 63));
-        self.count -= 1;
-        self.cursor = r + 1;
-        r as u32
-    }
-
     fn take(&mut self) -> Option<u32> {
         if self.count == 0 {
             return None;
         }
         let start = if self.cursor < self.rows { self.cursor } else { 0 };
-        // (the run of the last row taken goes on while it can)
-        if self.is_free(start) || self.min_run <= 1 || self.short_only {
-            let r = self.next_free(start, self.rows).or_else(|| self.next_free(0, start))?;
-            return Some(self.take_at(r));
-        }
-        let mut first = None;
-        for (from, to) in [(start, self.rows), (0, start)] {
-            let mut r = from;
-            while let Some(f) = self.next_free(r, to) {
-                first.get_or_insert(f);
-                let run = self.run_from(f, self.min_run);
-                if run >= self.min_run {
-                    return Some(self.take_at(f));
-                }
-                r = f + run;
-            }
-        }
-        self.short_only = true;
-        first.map(|f| self.take_at(f))
+        let r = self.next_free(start, self.rows).or_else(|| self.next_free(0, start))?;
+        self.free[r >> 6] &= !(1 << (r & 63));
+        self.count -= 1;
+        self.cursor = r + 1;
+        Some(r as u32)
     }
 
     /// `row` free again (a row given back twice counted once).
@@ -347,17 +317,8 @@ impl RowAllocator {
         }
         self.free[r >> 6] |= 1 << (r & 63);
         self.count += 1;
-        if self.short_only {
-            let before = (1..self.min_run).take_while(|&k| k <= r && self.is_free(r - k)).count();
-            if before + self.run_from(r, self.min_run) >= self.min_run {
-                self.short_only = false;
-            }
-        }
     }
 }
-
-/// The shortest hole of free rows a brick is put in while a longer one is left ([`RowAllocator::min_run`]).
-const ROW_MIN_RUN: usize = 0;
 
 /// GPU brick atlas + companion normal/surface/AO 2D texture arrays.
 pub struct BrickAtlas {
@@ -533,7 +494,7 @@ impl BrickAtlas {
             layers,
             most_layers: MAX_ATLAS_LAYERS,
             max_data_bytes,
-            rows: RowAllocator::new(total_rows, ROW_MIN_RUN),
+            rows: RowAllocator::new(total_rows),
             row_unit: vec![-1; total_rows],
             row_size: vec![0; total_rows],
             units: UnitAllocator::new(init_units),
@@ -995,15 +956,15 @@ mod tests {
     use crate::GpuContext;
 
     /// Every row handed out once until none is left, never one still in use, the free count exact; in address order from the
-    /// first row, after the last row taken; grown and cleared; and with holes too short passed over while longer ones are left.
+    /// first row, after the last row taken; grown and cleared.
     #[test]
     fn rows_are_handed_out_once() {
-        for min_run in [0, 1, 8] {
-            let mut a = RowAllocator::new(300, min_run);
+        {
+            let mut a = RowAllocator::new(300);
             let mut live = vec![false; 300];
             for want in 0..300u32 {
                 let r = a.take().unwrap();
-                assert_eq!(r, want, "first rows in order (min_run {min_run})");
+                assert_eq!(r, want, "first rows in order");
                 live[r as usize] = true;
             }
             assert_eq!((a.take(), a.count), (None, 0));
@@ -1026,7 +987,7 @@ mod tests {
                 }
                 for _ in 0..(h % 25) {
                     let Some(r) = a.take() else { break };
-                    assert!(!live[r as usize], "row {r} handed out while in use (min_run {min_run})");
+                    assert!(!live[r as usize], "row {r} handed out while in use");
                     live[r as usize] = true;
                 }
                 assert_eq!(a.count, live.iter().filter(|l| !**l).count());
@@ -1046,24 +1007,19 @@ mod tests {
             assert_eq!((a.count, a.take(), a.take()), (400, Some(0), Some(1)));
         }
 
-        // (holes of 2 and 9 rows past the cursor: the run of 9 taken first with a minimum of 8, the first hole without)
-        for (min_run, want) in [(0, 10), (8, 20)] {
-            let mut a = RowAllocator::new(64, min_run);
-            for _ in 0..64 {
-                a.take();
-            }
-            for r in [10, 11, 20, 21, 22, 23, 24, 25, 26, 27, 28] {
-                a.give(r);
-            }
-            assert_eq!(a.take(), Some(want), "min_run {min_run}");
-            assert_eq!(a.take(), Some(want + 1), "the run goes on");
-            if min_run == 8 {
-                // (7 of the run left, too short now: the rest found once no run of 8 is left, the short holes too)
-                let mut got: Vec<u32> = std::iter::from_fn(|| a.take()).collect();
-                got.sort_unstable();
-                assert_eq!(got, vec![10, 11, 22, 23, 24, 25, 26, 27, 28]);
-            }
+        // (holes given back behind the cursor, which wrapped: taken in address order, the cursor going on from the last one)
+        let mut a = RowAllocator::new(64);
+        for _ in 0..64 {
+            a.take();
         }
+        for r in [40, 41, 10, 11, 20, 21, 22] {
+            a.give(r);
+        }
+        let got: Vec<u32> = std::iter::from_fn(|| a.take()).collect();
+        assert_eq!(got, vec![10, 11, 20, 21, 22, 40, 41]);
+        a.give(15);
+        a.give(50);
+        assert_eq!((a.take(), a.take()), (Some(50), Some(15)), "after 41: 50 first, then 15 once wrapped");
     }
 
     /// The cells of a test brick: `kinds` materials (1, 2, 4 or more: the three formats), placed by `seed`.
