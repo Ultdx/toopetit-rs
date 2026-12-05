@@ -166,6 +166,11 @@ impl VoxelObject {
         Arc::make_mut(&mut self.volume)
     }
 
+    /// Its lights where it is now (a placed torch's): their place (world m), colour (times their intensity) and radius (m).
+    pub fn world_lights(&self) -> impl Iterator<Item = (DVec3, Vec3, f32)> + '_ {
+        self.lights.iter().map(|l| (self.position + self.rotation * l.local_pos.as_dvec3(), l.color * l.intensity, l.radius))
+    }
+
     /// World-space AABB `(min, max)` in metres.
     pub fn world_aabb(&self) -> (DVec3, DVec3) {
         let sz = DVec3::new(

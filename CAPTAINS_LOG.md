@@ -3459,6 +3459,27 @@ search resumable over the steps was written for it, and dropped: the bricks were
 `rough_play`). New: `the_bricks_around_a_body_stay_while_the_focus_moves` (280 bricks made; 790 without the fix),
 `regional_buildings_stand_at_their_first_check`. Not checked in `tp-app`.
 
+---
+
+### Session 42 (branch `claude/b2-regional`) — 05/12/2026 : B2, the Coarse Cube in a Blasted Fortress Wall
+
+**Reproduced** (`objects.rs`, `a_blasted_wall_keeps_no_coarse_node_in_its_hole_while_the_eye_stands_still`): a blast of 65 cm at the middle
+of the nearest node of `fortress` drawn as one matter (64 cm, level 2, 4.3 m from a still eye). The edit drawn and every reply placed, that
+node was still drawn whole, solid, inside the crater.
+- **Cause, neither lead:** a node drawn whole has no children of its own (`is_exact`), so the nodes under it were never sampled. A blast that
+  empties one of them reduces it to nothing, and `compute_regional` reported "unchanged", since nothing of it was there before. Its parent
+  was then never reduced again, and the node drawn kept its old content. The oracle's `compute` does the same (`return before !== undefined`).
+- **Fixed:** such a node, emptied, counts as changed when its design held matter. **Departs from the oracle**, whose regional trees keep
+  the cube too. Its goldens compare samples and reductions, not this return.
+- **The leads checked:** the selection with a still eye (`select_until`, `last_eye`) gives the same tree as a fresh look after the edit (the
+  test compares them: equal, before and after the fix); `with_octants` keeps only the octants of children neither known nor edited, which
+  this blast's are not. A blast of the game (65 cm, force 1 600) through the world, from 4, 15 and 40 m, frame by frame: no node drawn where
+  the world has no matter, before the fix as after (`the_games_blast_in_a_fortress_wall_leaves_no_node_where_the_world_has_no_matter`):
+  its fracture's edits never empty a whole node there.
+
+**Verification Gate:** `cargo check --workspace --all-targets` **PASS (0 warnings)**, the wasm check clean; `tp-render`'s regional tests
+**7 passed** (the new one fails without the fix). Not checked in `tp-app`.
+
 ### Session 38 (branch `b-shadows`) — 05/12/2026 : Track B1, Stale Shadows of Moved, Sliced and Removed Objects
 
 **Reproduced** (`moved_shadows.rs`, `test-river`): a block of 3 m in front of the eye, then moved 400 m away; on `main`, 556 of the 1,718 pixels it
@@ -3478,4 +3499,3 @@ the maps or coming back has its box traced again.
 
 **After:** 186 of 4,219 pixels still dark once the block moved (the light grids now darken around it too: more pixels marked), 117 of 4,880 for a
 body (`a_bodys_shadow_is_traced_where_it_is`).
-

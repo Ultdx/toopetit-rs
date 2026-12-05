@@ -488,7 +488,16 @@ pub struct VoxelRenderer {
     rt_h: u32,
 
     env: SceneEnvironment,
+    /// This frame's lights ([`Self::refresh_point_lights`]), in an order that stays from frame to frame.
     point_lights: Vec<ScenePointLight>,
+    /// The lights the world's objects carry, where they are now, each with its object's id ([`Self::set_object_lights`]).
+    object_lights: Vec<(String, ScenePointLight)>,
+    /// A closed scene's room light, when none of its objects glows (`lab`).
+    room_light: Option<ScenePointLight>,
+    /// The lights the light grids are given: the list held while each of its lights is within 8 cm (half a fine cell) of where it was
+    /// held, at the same radius. The grids start again whenever their lights change: a light carried, or on a body still settling,
+    /// would keep them running at every frame.
+    grid_lights: Vec<ScenePointLight>,
     /// Short lights (`planner.ts:flash`): a blast's, a ground strike's within 400 m; where, colour, radius (m), start and length
     /// (s, the effects' time), 8 at most.
     flashes: Vec<([f64; 3], [f32; 3], f32, f64, f64)>,
@@ -649,6 +658,9 @@ impl VoxelRenderer {
             rt_h: 64,
             env: SceneEnvironment::default(),
             point_lights: Vec::new(),
+            object_lights: Vec::new(),
+            room_light: None,
+            grid_lights: Vec::new(),
             flashes: Vec::new(),
             scene_id: String::new(),
             frame: 0,
@@ -896,17 +908,16 @@ impl VoxelRenderer {
         self.objects
             .load_built(built, &mut self.tree_lod.store, &self.palette, Some(&scene.volumes));
         self.shadow_boxes = Default::default();
-        self.point_lights = self.objects.collect_lights();
+        self.object_lights.clear();
 
         // In closed indoor scenes with emissive ceiling panels (like `lab`), ensure bright room
         // point lights illuminate the scene even when ceiling voxels are spread across one object.
-        if self.env.indoor && self.point_lights.is_empty() {
-            self.point_lights.push(ScenePointLight {
-                position: [0.0, 2.85, 0.0],
-                color: [2.2, 2.1, 1.95],
-                radius: 7.5,
-            });
-        }
+        self.room_light = (self.env.indoor && self.objects.lights_now().next().is_none()).then(|| ScenePointLight {
+            position: [0.0, 2.85, 0.0],
+            color: [2.2, 2.1, 1.95],
+            radius: 7.5,
+        });
+        self.refresh_point_lights();
 
         mark("objects built");
         // 5. Reset lighting cascades, grids, and temporal history.
@@ -1076,6 +1087,30 @@ impl VoxelRenderer {
         // (drawn by its pose: a body, whose shadow may be traced at each frame near the eye)
         self.shadow_boxes.body(id);
         self.objects.sync_pose(id, position, rotation)
+    }
+
+    /// The lights the world's objects carry (a placed torch's), where they are now, each with its object's id: an object with one is
+    /// lit by it and not by its glowing cells (the oracle's `o.light ?? emissiveLight(o)`). The list given replaces the last.
+    pub fn set_object_lights(&mut self, lights: impl IntoIterator<Item = (String, ScenePointLight)>) {
+        self.object_lights.clear();
+        self.object_lights.extend(lights);
+    }
+
+    /// This frame's lights (`point_lights`): the world's objects' own, every other object's glow where it is now, the room's light.
+    /// In the same order from frame to frame: the light grids start again when their list changes.
+    fn refresh_point_lights(&mut self) {
+        self.point_lights.clear();
+        self.point_lights.extend(self.object_lights.iter().map(|(_, l)| l.clone()));
+        let own: rustc_hash::FxHashSet<&str> = self.object_lights.iter().map(|(id, _)| id.as_str()).collect();
+        self.point_lights.extend(self.objects.lights_now().filter(|(id, _)| !own.contains(id)).map(|(_, l)| l));
+        self.point_lights.extend(self.room_light.clone());
+        let held = self.grid_lights.len() == self.point_lights.len()
+            && self.grid_lights.iter().zip(&self.point_lights).all(|(g, l)| {
+                g.radius == l.radius && DVec3::from_array(g.position).distance_squared(DVec3::from_array(l.position)) < 0.08 * 0.08
+            });
+        if !held {
+            self.grid_lights.clone_from(&self.point_lights);
+        }
     }
 
     /// Insert or update a live simulation object's voxel volume and mark shadows dirty.
@@ -1528,6 +1563,8 @@ impl VoxelRenderer {
             self.options.daylight,
         );
 
+        // (the objects' lights where they are now, `planner.ts`: a torch put down or carried lights at once)
+        self.refresh_point_lights();
         let p = &mut self.params;
         p.eye = [camera.eye[0] as f32, camera.eye[1] as f32, camera.eye[2] as f32, 0.0];
         p.forward = [fwd[0] as f32, fwd[1] as f32, fwd[2] as f32, 0.0];
@@ -1567,7 +1604,7 @@ impl VoxelRenderer {
         }
 
         // Point lights (16 at most): the flashes first, fading (their radius to 0.6 of it, their colour as the square of what is
-        // left of them), then the objects' lights.
+        // left of them), then the objects' lights nearest the eye, where the objects are now ([`Self::refresh_point_lights`]).
         let now = time_s as f64;
         self.flashes.retain(|f| now < f.3 + f.4);
         let mut n_lights = 0;
@@ -1577,7 +1614,11 @@ impl VoxelRenderer {
             p.light_color[n_lights] = [f.1[0] * k * k, f.1[1] * k * k, f.1[2] * k * k, 0.0];
             n_lights += 1;
         }
-        for l in self.point_lights.iter().take(16 - n_lights) {
+        let eye = DVec3::from_array(camera.eye);
+        let mut nearest: Vec<(f64, &ScenePointLight)> =
+            self.point_lights.iter().map(|l| (DVec3::from_array(l.position).distance_squared(eye), l)).collect();
+        nearest.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, l) in nearest.into_iter().take(16 - n_lights) {
             p.light_pos[n_lights] = [l.position[0] as f32, l.position[1] as f32, l.position[2] as f32, l.radius];
             p.light_color[n_lights] = [l.color[0], l.color[1], l.color[2], 0.0];
             n_lights += 1;
@@ -1702,7 +1743,7 @@ impl VoxelRenderer {
             &mut self.params,
             &self.tree_lod,
             camera.eye,
-            &self.point_lights,
+            &self.grid_lights,
             self.frame,
             self.options.light_grid && !self.env.indoor,
             self.options.grid_bounce,
