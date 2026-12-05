@@ -14,7 +14,7 @@ use crate::world::VoxelWorld;
 
 /// The models the Actor tool asks for, in order, each with its clip at rest and the scene that declares it: Erika (her FBX in the
 /// scenes' `models/local`, never committed), then test-models' humanoid.
-pub const ACTOR_TOOL_MODELS: &[(&str, &str, &str)] = &[("erika", "rest", "test-mixamo"), ("human", "idle", "test-models")];
+pub const ACTOR_TOOL_MODELS: &[(&str, &str, &str)] = &[("erika", "idle", "test-mixamo"), ("human", "idle", "test-models")];
 
 impl VoxelWorld {
     /// Whether the world's actors know model `id` (its scene's, or one added).

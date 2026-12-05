@@ -7,6 +7,7 @@
 pub mod anchors;
 pub mod bounds;
 pub mod frames;
+pub mod game;
 pub mod report;
 pub mod source;
 pub mod units;

@@ -6,7 +6,7 @@
 //! - Left Mouse Button: Apply active sandbox tool (Dig / Explode / Shoot / Fire / Water / Actor / Spring)
 //! - WASD / Arrow Keys + Space/E (up) + C/Q (down): Fly camera (Shift = 4x boost, Ctrl = 0.25x slow)
 //! - Mouse Wheel: Adjust fly speed
-//! - 1..8: Select sandbox tool | P: Pause/Resume simulation | Z/Y: Undo/Redo
+//! - 1..9, 0: Select sandbox tool (0: Torch) | P: Pause/Resume simulation | Z/Y: Undo/Redo
 //! - F3: Toggle the telemetry, physics and visual control panel
 //! - F5: Reload current scene JSON from disk | R: Reset camera
 
@@ -14,18 +14,16 @@ mod actor_tool;
 mod camera;
 mod measure;
 mod ui;
+mod ui_actors;
 
-use std::collections::HashMap;
 use std::env;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use glam::DVec3;
-use tp_physics::ObjectId;
-use tp_render::splashes::{Jet, SplashWorld, Splashes};
 use tp_render::{
-    Camera, GpuContext, HotReloader, ReloadEvent, RenderStats, SeaMapData, ShaderLibrary,
+    Camera, GpuContext, HotReloader, ReloadEvent, RenderStats, ShaderLibrary,
     VoxelRenderer,
 };
 use tp_scene::{FsAssetSource, list_scenes, load_scene};
@@ -50,8 +48,8 @@ struct CliConfig {
     shot: Option<(PathBuf, f64)>,
     measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`,
-    /// `crowns`: the F3 panel's "Fine Crowns" changed, `scene=<id>`: that scene loaded as the scene list loads it, `end`: nothing), the
-    /// longest frame of each stretch between two printed.
+    /// `torch`, `crowns`: the F3 panel's "Fine Crowns" changed, `scene=<id>`: that scene loaded as the scene list loads it, `end`: nothing),
+    /// the longest frame of each stretch between two printed.
     play: Vec<(f64, String)>,
     /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
     eye: Option<[f64; 5]>,
@@ -127,7 +125,8 @@ struct ActiveApp {
     ctx: GpuContext,
     renderer: VoxelRenderer,
     world: VoxelWorld,
-    synced_revisions: HashMap<ObjectId, (String, u64)>,
+    /// What the renderer was last given of the world (`tp_game::WorldSync`): its objects, its water, its drops.
+    sync: tp_game::WorldSync,
     sim_running: bool,
     time_scale: f64,
     /// `--shot`: where and when the frame is saved; `done` once it is (the app then closes).
@@ -145,6 +144,8 @@ struct ActiveApp {
     /// The Actor tool's actors so far (their ids).
     actor_seq: u32,
     actor_models: actor_tool::ActorToolModels,
+    /// The F3 panel's Actors & Vehicles section (`ui_actors.rs`).
+    actors_ui: ui_actors::ActorsPanel,
     /// What the Spring tool's next spring gives (L/s); the water's steps a world step.
     spring_rate: f64,
     water_speed: usize,
@@ -154,8 +155,6 @@ struct ActiveApp {
     fire_acc: f64,
     /// The camera shaken by blasts near it (`app.ts:shakes`): when each began, its amplitude (m).
     shakes: Vec<(Instant, f64)>,
-    /// The page's own drops (`renderer.ts:splash`): bodies falling into the water, the rain on the ground, the waterfalls, the jets.
-    splashes: Splashes,
 
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
@@ -266,14 +265,8 @@ impl ActiveApp {
         world.play_water(&loaded, tp_world::WATER_SPEED);
         // (its columns made out of the step, as the oracle's page starts its generation workers)
         world.terrain.start_pool(0);
-        let mut splashes = splashes_of(&world);
         let aspect = surface_config.width as f64 / surface_config.height.max(1) as f64;
-        sync_water(&ctx, &mut renderer, &mut world, &mut splashes, &camera, aspect, true);
-        let synced_revisions: HashMap<ObjectId, (String, u64)> = world
-            .objects
-            .iter()
-            .map(|(id, o)| (id, (o.name.clone(), o.revision)))
-            .collect();
+        let sync = tp_game::WorldSync::new(&ctx, &mut renderer, &mut world, &camera, aspect);
 
         let egui_ctx = egui::Context::default();
         let egui_state = egui_winit::State::new(
@@ -300,7 +293,7 @@ impl ActiveApp {
             ctx,
             renderer,
             world,
-            synced_revisions,
+            sync,
             sim_running: true,
             time_scale: 1.0,
             active_tool: SandboxTool::Inspect,
@@ -309,13 +302,13 @@ impl ActiveApp {
             blast_seed: 1,
             actor_seq: 0,
             actor_models: Default::default(),
+            actors_ui: Default::default(),
             spring_rate: SPRING_RATE,
             water_speed: tp_world::WATER_SPEED,
             bullets: Vec::new(),
             firing: false,
             fire_acc: 0.0,
             shakes: Vec::new(),
-            splashes,
             egui_ctx,
             egui_state,
             egui_renderer,
@@ -362,17 +355,11 @@ impl ActiveApp {
                         }
                     }
                     self.world.blast_loose = BLAST_LOOSE;
+                    self.actors_ui.torches.clear();
                     self.world.play_water(&loaded, self.water_speed);
                     self.world.terrain.start_pool(0);
-                    self.splashes = splashes_of(&self.world);
                     let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
-                    sync_water(&self.ctx, &mut self.renderer, &mut self.world, &mut self.splashes, &self.camera, aspect, true);
-                    self.synced_revisions = self
-                        .world
-                        .objects
-                        .iter()
-                        .map(|(id, o)| (id, (o.name.clone(), o.revision)))
-                        .collect();
+                    self.sync = tp_game::WorldSync::new(&self.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
                     self.current_weather = WeatherPreset::Clear;
                     let t_warm = Instant::now();
                     let _ = self.renderer.warm_up(
@@ -398,89 +385,10 @@ impl ActiveApp {
         }
     }
 
-    /// Sync moved, edited, spawned, or removed simulation objects into `VoxelRenderer`.
+    /// Moved, edited, made or taken away objects drawn as they are, their lights, the regional objects' edited bricks
+    /// (`tp_game::WorldSync::objects`).
     fn sync_world_to_renderer(&mut self) {
-        // 1. Remove deleted objects from renderer.
-        let mut stale: Vec<(ObjectId, String)> = Vec::new();
-        for (&oid, (name, _)) in &self.synced_revisions {
-            if !self.world.objects.contains_key(oid) {
-                stale.push((oid, name.clone()));
-            }
-        }
-        for (oid, name) in stale {
-            self.renderer.remove_object(&name);
-            self.synced_revisions.remove(&oid);
-        }
-
-        // 2. Sync poses and dirty/new volumes (not an intact scattered object: the terrain's render tree stamps it).
-        for (oid, obj) in &self.world.objects {
-            if let Some(s) = obj.scatter {
-                if s.intact(obj) {
-                    continue;
-                }
-                // (from its first change on drawn as an object, out of the terrain's tree: `VoxelRenderer::draw_scattered`)
-                let ((p, q), d) = (s.stamped_at, obj.volume.dims);
-                let o = tp_render::Stamped {
-                    id: obj.name.clone(),
-                    rule: s.rule,
-                    seed: s.seed,
-                    column: s.column,
-                    position: p.to_array(),
-                    rotation: [q.x, q.y, q.z, q.w],
-                    dims: [d.x, d.y, d.z],
-                };
-                let changed = self.synced_revisions.get(&oid).is_none_or(|(_, rev)| *rev != obj.revision);
-                let r = obj.rotation;
-                let moving = !matches!(obj.mode, tp_world::Mode::Static);
-                self.renderer.draw_scattered(&o, &obj.volume, obj.position.to_array(), [r.x, r.y, r.z, r.w], changed, moving);
-                self.synced_revisions.insert(oid, (obj.name.clone(), obj.revision));
-                continue;
-            }
-            let pos = obj.position.to_array();
-            let rot = [
-                obj.rotation.x,
-                obj.rotation.y,
-                obj.rotation.z,
-                obj.rotation.w,
-            ];
-            let needs_upload = self
-                .synced_revisions
-                .get(&oid)
-                .map(|(_, rev)| *rev != obj.revision)
-                .unwrap_or(true);
-            // (a regional object: its tree sampled from its document, fed its edited bricks below, never the world's volume; one made
-            // at run time, a player's construction, given its tree first)
-            if let Some(part) = obj.regional.as_deref() {
-                if !self.synced_revisions.contains_key(&oid) && !self.renderer.is_regional_object(&obj.name) {
-                    let d = obj.volume.dims;
-                    self.renderer.add_regional_object(
-                        obj.name.clone(),
-                        part.regional.generator.clone(),
-                        [d.x, d.y, d.z],
-                        pos,
-                        rot,
-                    );
-                }
-                self.synced_revisions.insert(oid, (obj.name.clone(), obj.revision));
-                continue;
-            }
-            if needs_upload {
-                // (by the bricks that changed when it is drawn already: grains laid on a bush rebuilt it whole at every step)
-                self.renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
-                self.synced_revisions.insert(oid, (obj.name.clone(), obj.revision));
-            } else if !matches!(obj.mode, tp_world::Mode::Static) {
-                self.renderer.sync_object_pose(&obj.name, pos, rot);
-            }
-        }
-    }
-
-    /// The regional objects' edited bricks drawn as they are (`take_regional_edits`).
-    fn sync_regional_edits(&mut self) {
-        for (oid, keys) in self.world.take_regional_edits() {
-            let bricks = self.world.brick_contents(oid, &keys);
-            let (name, d) = (self.world.objects[oid].name.clone(), self.world.objects[oid].volume.dims);
-            self.renderer.edit_regional_object(&name, bricks, d.to_array());
-        }
+        self.sync.objects(&mut self.world, &mut self.renderer);
     }
 
     /// Execute the active sandbox tool along the center camera ray.
@@ -591,6 +499,7 @@ impl ActiveApp {
                 let limp = matches!(self.world.raycast(eye, fwd, 80.0).map(|h| h.target), Some(tp_world::WorldHitTarget::ActorPart(_)));
                 self.use_actor_tool(u, limp);
             }
+            SandboxTool::Torch => self.use_torch_tool(),
         }
     }
 
@@ -751,6 +660,7 @@ impl ActiveApp {
         match action.as_str() {
             "dig" => self.active_tool = SandboxTool::Dig,
             "explode" => self.active_tool = SandboxTool::Explode,
+            "torch" => self.active_tool = SandboxTool::Torch,
             "crowns" => {
                 self.renderer.options.near_crowns = !self.renderer.options.near_crowns;
                 self.reload_in_place();
@@ -759,7 +669,7 @@ impl ActiveApp {
             a if a.starts_with("scene=") => self.switch_scene(&a["scene=".len()..]),
             _ => {}
         }
-        if matches!(action.as_str(), "dig" | "explode") {
+        if matches!(action.as_str(), "dig" | "explode" | "torch") {
             self.fire_active_tool();
         }
         self.played = Some((action, 0.0, 0));
@@ -797,28 +707,15 @@ impl ActiveApp {
             }
             if substeps > 0 {
                 self.sync_world_to_renderer();
-                self.sync_regional_edits();
             }
             // (the water's and lava's changed tiles, a bounded number a frame: a river changes hundreds at every step)
             let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
-            sync_water(&self.ctx, &mut self.renderer, &mut self.world, &mut self.splashes, &self.camera, aspect, false);
+            self.sync.water(&self.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
         }
         // (the bullets in flight, their hits carved before the terrain's edits are taken)
         self.step_bullets(dt_s);
-        // (the terrain's bricks dug, built, blasted or pressed: its render tree draws them, the columns are never drawn)
-        let edits = self.world.take_terrain_edits();
-        if !edits.is_empty() {
-            // (the grass blades over what was dug or blasted: the loaded columns' tops, as the oracle's page reads its own)
-            for (k, g) in self.world.ground_over(&edits, tp_render::blades::GRASS_CELL) {
-                self.renderer.blades.set_ground(k.0, k.1, g);
-            }
-            self.renderer.tree_lod.queue_terrain_edits(edits);
-        }
-        // (the scattered objects taken out of the terrain's tree: their bricks made again without them, a few ms a frame)
-        if self.renderer.tree_lod.unstamps_waiting() > 0 {
-            let terrain = &self.world.terrain;
-            self.renderer.tree_lod.pump_unstamps(3.0, &|x, y, z| terrain.terrain_cell(x, y, z));
-        }
+        // (the terrain's bricks dug, built, blasted or pressed, the scattered objects taken out of its tree: `WorldSync::terrain`)
+        self.sync.terrain(&mut self.world, &mut self.renderer);
 
         let output = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
@@ -837,7 +734,7 @@ impl ActiveApp {
         // (the simulation's clock, as the oracle's effects: the weather, the water and the grass stop with the simulation)
         let elapsed_s = self.world.time_s as f32;
         // (the camera drawn, shaken by blasts nearby; picking, the tools and the world's focus read it unshaken: `app.ts:camera`)
-        let shaken = shake_camera(&self.camera, &mut self.shakes);
+        let shaken = tp_game::shake_camera(&self.camera, &mut self.shakes);
         if let Ok(stats) = self.renderer.render_frame(
             &self.ctx,
             &shaken,
@@ -897,12 +794,14 @@ impl ActiveApp {
                 &mut self.renderer.options,
                 toast_str,
                 &mut springs,
+                &mut |ui| ui_actors::section(ui, &mut self.actors_ui),
             );
             if self.active_tool == SandboxTool::Slice {
                 ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
             }
         });
         self.spring_rate = springs.rate;
+        self.apply_actors_panel();
         if springs.speed != self.water_speed {
             self.water_speed = springs.speed;
             self.world.start_water_thread(self.water_speed);
@@ -1096,7 +995,8 @@ impl ApplicationHandler for AppRunner {
                         && !resp.consumed
                         && matches!(
                             code,
-                            KeyCode::Digit1
+                            KeyCode::Digit0
+                                | KeyCode::Digit1
                                 | KeyCode::Digit2
                                 | KeyCode::Digit3
                                 | KeyCode::Digit4
@@ -1116,7 +1016,8 @@ impl ApplicationHandler for AppRunner {
                             KeyCode::Digit6 => 5,
                             KeyCode::Digit7 => 6,
                             KeyCode::Digit8 => 7,
-                            _ => 8,
+                            KeyCode::Digit9 => 8,
+                            _ => 9,
                         };
                         app.active_tool = SandboxTool::ALL[idx];
                         app.set_toast(format!("Tool: {}", app.active_tool.label()));
@@ -1153,206 +1054,4 @@ fn main() {
     event_loop.set_control_flow(ControlFlow::Poll);
     let mut runner = AppRunner { cfg, state: None };
     event_loop.run_app(&mut runner).expect("run event loop");
-}
-
-/// Hand the world's water to the renderer: the sea's map (`first`, a scene loaded), then the water and lava tiles
-/// changed since the last call (`first`: all of them; else at most 384 a layer, the rest at the next frame).
-/// `app.ts:shakeOffset`: each shake a few tenths of a second (450 ms), fading as the square of its age, the eye moved along three
-/// sines and turned (`SHAKE_TURN` 0.35 rad a metre: a translation alone barely shows at 10 m).
-fn shake_camera(camera: &Camera, shakes: &mut Vec<(Instant, f64)>) -> Camera {
-    let mut c = camera.clone();
-    if shakes.is_empty() {
-        return c;
-    }
-    let now = Instant::now();
-    shakes.retain(|(t, _)| now.duration_since(*t).as_secs_f64() < 0.45);
-    let mut out = [0.0f64; 5];
-    for (k, &(t, amp)) in shakes.iter().enumerate() {
-        let s = now.duration_since(t).as_secs_f64();
-        let a = amp * (1.0 - s / 0.45).powi(2);
-        // (the oracle's phases from its start in ms: here from its rank)
-        let t0 = k as f64 * 997.0;
-        out[0] += a * (s * 61.0 + t0).sin();
-        out[1] += a * (s * 47.0 + t0 * 1.3).sin();
-        out[2] += a * (s * 53.0 + t0 * 0.7).sin();
-        out[3] += a * 0.35 * (s * 43.0 + t0 * 0.4).sin();
-        out[4] += a * 0.35 * (s * 57.0 + t0 * 0.9).sin();
-    }
-    c.eye = [c.eye[0] + out[0], c.eye[1] + out[1], c.eye[2] + out[2]];
-    c.yaw += out[3];
-    c.pitch += out[4];
-    c
-}
-
-/// The drops of a world, white as the oracle's (its `snow` entry).
-fn splashes_of(world: &VoxelWorld) -> Splashes {
-    Splashes::new(world.palette.material_index("snow").unwrap_or(0))
-}
-
-fn sync_water(
-    ctx: &GpuContext,
-    renderer: &mut VoxelRenderer,
-    world: &mut VoxelWorld,
-    splashes: &mut Splashes,
-    camera: &Camera,
-    aspect: f64,
-    first: bool,
-) {
-    // (the authority's weather events, when they changed: the same sky, rain and bolts as the world's)
-    renderer.sync_weather(&world.scene_weather);
-    let mut falls = Vec::new();
-    // (the burning bricks, state; the dust and steam raised since the last frame, events aged from their step)
-    let (dust, steam) = world.take_effects();
-    let now = world.time_s;
-    let fx = &mut renderer.effects.state;
-    for (e, t) in dust {
-        fx.dust([e.position.x, e.position.y, e.position.z], e.radius, e.opacity, e.color, t, now);
-    }
-    for (p, t) in steam {
-        fx.steam([p.x, p.y, p.z], t);
-    }
-    fx.fires = world.fire_records();
-    if first {
-        let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
-            level: m.level,
-            x0: m.x0,
-            z0: m.z0,
-            cell: m.cell,
-            nx: m.nx as u32,
-            nz: m.nz as u32,
-            mask: &m.mask,
-            shore: &m.shore,
-        });
-        renderer.water.set_sea(&ctx.device, &ctx.queue, map);
-        let far = world.water.sea_far.as_ref().map(|m| ([m.x0, m.z0, m.cell], m.nx as u32, &m.mask[..]));
-        renderer.water.set_far_sea(&ctx.device, &ctx.queue, far);
-        let rivers = world.standing_rivers().map_or_else(Vec::new, |r| r.segments());
-        renderer.water.set_rivers(&ctx.device, &ctx.queue, &rivers);
-    }
-    // (the lakes as basins and the caves' water: before the tiles, whose corners read their levels)
-    let basins = world.take_basin_draws(first);
-    if !basins.is_empty() {
-        let draws: Vec<tp_render::basins::BasinDraw> = basins
-            .into_iter()
-            .map(|b| tp_render::basins::BasinDraw {
-                id: b.id,
-                level: b.level,
-                hollow: b.hollow,
-                tiles: b.tiles.into_iter().map(|t| tp_render::basins::BasinDrawTile { key: t.key, mask: t.mask, ground: t.ground, roof: t.roof }).collect(),
-            })
-            .collect();
-        let o = world.water.origin;
-        renderer.water.basins.apply(&draws, world.water.config.cell, [o.x, o.y, o.z]);
-    }
-    for lava in [false, true] {
-        loop {
-            let tiles = world.take_water_draws(lava, if first { 4096 } else { 384 });
-            if tiles.is_empty() {
-                break;
-            }
-            if !lava {
-                let o = world.water.origin;
-                let surfaces: Vec<tp_render::basins::WaterTileSurface> = tiles
-                    .iter()
-                    .filter_map(|(k, _)| {
-                        let t = world.water.tiles.get(k)?;
-                        let mut g = Box::new([0.0f32; 256]);
-                        let mut d = Box::new([0.0f32; 256]);
-                        for i in 0..256 {
-                            g[i] = t.ground[i] as f32;
-                            d[i] = t.depth[i] as f32;
-                        }
-                        Some(tp_render::basins::WaterTileSurface { key: *k, ground: g, depth: d, basin: Box::new(t.basin) })
-                    })
-                    .collect();
-                renderer.water.basins.apply_tiles(&surfaces, world.water.config.cell, [o.x, o.y, o.z], world.water.sea_level_cells);
-            }
-            renderer.water.upload_tiles(&ctx.device, &ctx.queue, lava, &tiles);
-            if !first {
-                break;
-            }
-        }
-    }
-    let eye = camera.eye;
-    renderer.water.set_eye_surface(
-        tp_world::water_world::surface_at(&world.terrain, eye[0], eye[2]),
-        world.sea_wave_at(eye[0], eye[2], world.time_s),
-    );
-    // (the rigid bodies in the solver for the wakes and the hulls cut out of the water: `renderer.ts:wakes`)
-    if renderer.water.active() {
-        let bodies: Vec<tp_render::water::WakeBody<'_>> = world
-            .objects
-            .iter()
-            .filter(|(_, o)| o.mode == tp_world::Mode::Rigid && o.body.is_some() && o.volume.solid_count > 0)
-            .map(|(_, o)| {
-                let (lo, hi) = o.world_aabb();
-                tp_render::water::WakeBody {
-                    key: o.key(),
-                    lo: lo.to_array(),
-                    hi: hi.to_array(),
-                    position: o.position.to_array(),
-                    rotation: o.rotation.to_array(),
-                    volume: &o.volume,
-                    revision: o.revision,
-                }
-            })
-            .collect();
-        let water = &world.water;
-        let level_at = |x: f64, z: f64| match &water.sea_map {
-            Some(m) if water.sea_near(x, z) => Some(m.level),
-            _ => water.surface_m_at(x, z),
-        };
-        falls = renderer.water.set_wakes(&ctx.queue, &bodies, &level_at, now);
-    }
-    // (the page's drops, `renderer.ts:flushParticles`: falling in, the rain landing, the waterfalls' feet, the jets; in the shown
-    // time's ticks, as the particles)
-    let ticks = world.time_s * 60.0;
-    for f in falls {
-        splashes.splash([f[0], f[1], f[2]], f[1], f[3] as usize, f[4], f[5], ticks, 2.0);
-    }
-    {
-        let terrain = &world.terrain;
-        let water = &world.water;
-        let basins_ref = &renderer.water.basins;
-        let ground = |x: f64, z: f64| tp_world::water_world::surface_at(terrain, x, z);
-        let level = |x: f64, z: f64, y: f64| {
-            let mut l: Option<f64> = None;
-            if let Some(m) = &water.sea_map {
-                if water.sea_near(x, z) {
-                    let s = m.level + world.sea_wave_at(x, z, world.time_s);
-                    if s > y {
-                        l = Some(s);
-                    }
-                }
-            }
-            if let Some(s) = basins_ref.level_over_world(x, y, z) {
-                if s > l.unwrap_or(y) {
-                    l = Some(s);
-                }
-            }
-            l
-        };
-        let rain = world.scene_weather.state_at(eye[0], eye[2], world.time_s).rain;
-        let sky = SplashWorld { ground: &ground, water: &level, rain };
-        let (sy, cy) = camera.yaw.sin_cos();
-        let cp = camera.pitch.cos();
-        let forward = [sy * cp, camera.pitch.sin(), -cy * cp];
-        let fov = (camera.fov_deg as f64 * std::f64::consts::PI / 360.0).tan();
-        let feet: Vec<f32> = world.water_feet.values().flatten().copied().collect();
-        let jets: Vec<Jet> = world
-            .jets()
-            .into_iter()
-            .map(|j| Jet { point: [j.point[0], j.point[1], j.point[2]], rate: j.rate, direction: j.direction, speed: j.speed, spread: j.spread })
-            .collect();
-        splashes.flush(&sky, eye, forward, fov, aspect, &feet, water.config.cell, &jets, ticks);
-    }
-    // (the debris and grains in flight, state: the renderer draws them at the shown time until the next upload; the drops after them)
-    let mut particles = world.particle_segments();
-    particles.extend_from_slice(&splashes.list);
-    renderer.set_particles(ctx, &particles);
-    let rev = world.particle_water.revision;
-    if !world.particle_water.particles.is_empty() || rev != 0 || first {
-        let clusters = world.particle_water_volumes();
-        renderer.sync_fluid_clusters(rev, clusters);
-    }
 }
