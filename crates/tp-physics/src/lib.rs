@@ -111,7 +111,7 @@ pub use basins::{BASIN_LIMIT, Basin, BasinMessage, BasinTileMessage, Outlet, POC
 pub use pockets::{Pocket, PocketWorld, Pockets};
 pub use shallow::{
     CALM, FILM, FLOWING, LAVA_SET, SEA_WIND, STILL, SeaMap, ShallowConfig, ShallowWater, TILE_SIDE,
-    Ground, SEA, TileGround, WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot,
+    Ground, SEA, TileGround, WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot, half_bits,
     WaterStats, WaterThread, WaterTile, WaterTileSnapshot, set_lava,
 };
 pub use water_thread::{WaterLink, WaterMirror, WaterRunner, WaterStepInput, WaterThreadInit};

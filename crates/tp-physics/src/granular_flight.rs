@@ -6,6 +6,7 @@
 
 use glam::{DVec3, IVec3};
 use tp_math::hypot3;
+use web_time::Instant;
 
 use crate::granular::{DEPOSIT_CELLS, Grain, Granular, MAX_GRAINS};
 use crate::granular_relax::GrainWorld;
@@ -33,6 +34,10 @@ pub struct FlightEvent {
 pub struct FlightStats {
     pub deposited: u64,
     pub lost: u64,
+    /// Grains spawned, points marched planning flights, landings laid (`deposit`'s calls).
+    pub spawned: u64,
+    pub marched: u64,
+    pub deposits: u64,
 }
 
 /// Place and speed on a ballistic segment, `t` seconds after its start (`ballistic`).
@@ -177,13 +182,24 @@ impl Granular {
         if self.grains.is_empty() {
             return;
         }
+        let t = self.timed.then(Instant::now);
         let mut b = Budget { room: DEPOSIT_CELLS as i64, plans: MARCHES, bodies: w.movable() };
+        if let Some(t) = t {
+            self.flight_ms[5] += t.elapsed().as_secs_f64() * 1e3;
+        }
         // (in place and in their order: those a deposit throws on come at the end of the list, flown this step too)
         let (mut kept, mut r) = (0, 0);
         while r < self.grains.len() {
             let mut g = std::mem::take(&mut self.grains[r]);
             r += 1;
-            if self.fly_one(w, &mut g, tick as i64, kill_y, &mut b) {
+            let path = if g.resting { 0 } else if g.ends.is_some_and(|e| (tick as i64) + 1 < e) { 1 } else { 2 };
+            let t = self.timed.then(Instant::now);
+            let still = self.fly_one(w, &mut g, tick as i64, kill_y, &mut b);
+            if let Some(t) = t {
+                self.flight_ms[2 + path] += t.elapsed().as_secs_f64() * 1e3;
+                self.flight_steps[path] += 1;
+            }
+            if still {
                 self.grains[kept] = g;
                 kept += 1;
             }
@@ -206,8 +222,13 @@ impl Granular {
                     return true;
                 }
                 let mut marched = Marched::default();
+                let t = self.timed.then(Instant::now);
                 // (from the step it waited for a plan: its chords since then marched too)
                 g.hit = marched.plan(w, p0, v0, t0, g.due.take().unwrap_or(tick), tick + HORIZON, kill_y);
+                if let Some(t) = t {
+                    self.flight_ms[0] += t.elapsed().as_secs_f64() * 1e3;
+                }
+                self.flown.marched += marched.0 as u64;
                 b.plans -= marched.0;
                 g.hit.map_or(tick + HORIZON, |h| h.tick)
             }
@@ -294,7 +315,11 @@ impl Granular {
             return false;
         }
         g.resting = false;
+        let t = self.timed.then(Instant::now);
         let left = self.deposit(w, g, b.room.max(LEAST_LAID) as usize, tick, &b.bodies);
+        if let Some(t) = t {
+            self.flight_ms[1] += t.elapsed().as_secs_f64() * 1e3;
+        }
         b.room -= i64::from(g.count) - left as i64;
         w.laid_at(g.pos);
         if left == 0 {
@@ -313,6 +338,7 @@ impl Granular {
     /// over the 5 × 5 columns around the landing cell, each cell to the lowest of them; a piece over its own footprint. What its heap does
     /// not hold falls on beside a void, or from the nearest free place around; else it is a new heap on top, three times, then lost.
     pub fn deposit<W: GrainWorld + ?Sized>(&mut self, w: &mut W, g: &Grain, most: usize, tick: i64, bodies: &[[DVec3; 2]]) -> usize {
+        self.flown.deposits += 1;
         self.deposit_at(w, g, 0, most, tick, bodies)
     }
 
@@ -460,6 +486,7 @@ impl Granular {
         if !w.spawned(&g) {
             return;
         }
+        self.flown.spawned += 1;
         if self.grains.len() >= MAX_GRAINS {
             for _ in 0..400 {
                 if w.solid(DVec3::new(g.pos.x, g.pos.y - 0.01, g.pos.z)) {

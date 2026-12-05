@@ -199,6 +199,12 @@ pub struct Granular {
     pub relaxation: Relaxation,
     /// What the grains did since the start.
     pub flown: FlightStats,
+    /// With `timed` (a bench's breakdown, never a rule's): time spent planning flights and laying what landed (ms, since the start), and
+    /// the grains' steps by their path: waiting where they landed, in flight, at their flight's end (its plan and deposit within), and
+    /// the movable bodies listed; with the grain-steps of each path in `flight_steps`.
+    pub flight_ms: [f64; 6],
+    pub flight_steps: [u64; 3],
+    pub timed: bool,
     next_id: u32,
 }
 
@@ -209,6 +215,9 @@ impl Granular {
             grains: Vec::new(),
             relaxation: Relaxation::default(),
             flown: FlightStats::default(),
+            flight_ms: [0.0; 6],
+            flight_steps: [0; 3],
+            timed: false,
             next_id: 1,
         }
     }
