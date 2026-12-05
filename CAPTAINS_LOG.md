@@ -3712,6 +3712,40 @@ the renderer's defaults, every option above off), `main` `56d1e7b` (`play`) then
 **Left:** the canopy a little paler than the stamped band; the far sun map for scenes that set none; the regions' waits in a turn (the
 generator stays busy every frame); the tree's step while bricks stream (perf's item 1: the harvest copies about 7.5 KB a node).
 
+### Session 38 (branch `b-shadows`) — 05/12/2026 : Track B1, Stale Shadows of Moved, Sliced and Removed Objects
+
+**Reproduced** (`moved_shadows.rs`, `test-river`): a block of 3 m in front of the eye, then moved 400 m away; on `main`, 556 of the 1,718 pixels it
+and its shadow darkened stay dark. **Two causes:** an object moved by its pose (a vehicle, a sliced rock's pieces, an actor) marked nothing in
+the sun's maps; an edited, added or removed one asked for whole new maps (`mark_sun_dirty`), which every later edit started over, so that steady
+edits kept the old maps for good.
+
+**The objects' shadows follow them** (`shadow_boxes.rs`, the oracle's `trackShadows`): at each frame, an object whose box, turn, volume or tree
+changed has its old and its new boxes traced again in the maps (and the light grids, which read the same boxes); one first drawn its new box, one
+gone or hidden again its old one. The objects' changes no longer ask for whole maps. A regional building keeps marking only the nodes it samples.
+
+**The bodies near the eye out of the maps** (the oracle's O.1, `sunBodies`, on by default as there; `RenderOptions::sun_bodies`): the eight nearest
+objects drawn by their poses within 24 m (an actor by the box of its parts), not wider than 8 m seen from the sun, are listed in `P.movers` and
+`P.sunBoxes`; the maps' pass leaves them out (a quarter in their texel 9.w, `bodyRays` -1 in `sun_map*.wgsl`) and a point they can shadow traces its
+own ray against them (`bodyShade`): the shadow sharp and where the body is at each frame, nothing traced again as it moves. A body going out of
+the maps or coming back has its box traced again.
+
+**After:** 186 of 4,219 pixels still dark once the block moved (the light grids now darken around it too: more pixels marked), 117 of 4,880 for a
+body (`a_bodys_shadow_is_traced_where_it_is`).
+
+**Cost** (`tp-bench gpu`, 1920×1080, A `main` `56d1e7b`'s play build, B this branch, GPU ms): `fortress` (nothing moves), A-B-A-B: 6.87, 6.92,
+6.83, 6.84, no difference. `test-vehicles` (`--sim=0.1`, its vehicles driving), C = B with `--off=sun_bodies`, A-B-C twice: A 7.08, 7.01; B 7.35,
+7.57; C 7.25, 7.18. That is +0.4 ms (6 %): about 0.25 ms for the bodies' own rays and 0.15 ms for the moved boxes traced again in the maps. The
+41 ms CPU frame of B's first runs is the load's frames 2 to 7, and `main` has it too (34.3 and 29.4 ms here).
+
+**Checks:** `tp-render`'s lib tests (28, with `shadow_boxes`' own) and `moved_shadows.rs` (2) pass. The shade test had a TAB in its scenes' path
+(`\t` in a plain string) and never found them; with the path fixed, it runs and passes. `cargo check --workspace` gives no warning, and the
+`wasm32` check of the core crates is clean. Not tried in `tp-app`'s window: the sliced rock in `mountains`.
+
+**The test made steady** (the coordinator's full suite: `a_bodys_shadow_is_traced_where_it_is` failed, 753 of 1,978 pixels still dark, and the
+counts moved from run to run as the scene loaded on a busy PC): one renderer, the time still, and before each look, frames until the image
+holds still (fewer than one pixel in 200 moving by more than 3 levels over 30 frames, twice in a row). Three runs during the full suite:
+1,320 to 1,345 pixels darkened, 30 still dark once moved, both tests; on `main` `9accd1d`, 527 of 1,343 and 1,345 still dark (both fail).
+
 ---
 
 ### Session 43 (branch `water-c4`) — 05/12/2026 : Item C4, the Water Without Its Repeating Patterns (Part 1)
@@ -3905,12 +3939,42 @@ bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, 
 - *Release gate, `tp-bench play --scenes=dunes --minutes=1 --seed=1 --only=dig,explode --threads=0`, A-B-A-B (CPU 5 to 9 %):* `main` 3 600
   steps in 12 and 11 s, p50 2.5 / 2.4 ms, p99 9.1 / 9.0, longest 65 / 65; the flow on, 54 and 51 s, p50 9.7 / 9.2, p99 47.9 / 43.3,
   longest 87 / 74, none over 100 ms. And two trees lying there "sunk in the terrain": the flow reads the terrain and the static objects,
-  not the bodies, and slid sand into their place. So `granular_flow` is off by default for now, the panel turns it on.
+  not the bodies, and slid sand into their place (and, found later, felled crowns rest in the ground with the flow off too: below). So
+  `granular_flow` is off by default for now, the panel turns it on.
 - *Bodies:* the air of a column under a dynamic body's box is read through the bodies too (`body_over`, the same cache), so the flow
   lays no sand in a body's matter: `the_flow_lays_no_sand_in_a_bodys_place` (4 357 cells of sand in the block without it, none with it).
   Left: the flow's cost a step.
 - *Tests with the flow off:* the grains' flight and laying (`blast_loose`, `grains_world`, the soil's clods): with the flow on, the crater's
   sand and the cut's soil go on moving past what they check.
+- *The flow's cost a step (evening).* A world's budget a pass (`Relaxation::budget`: `FLOW_CHECKS` 600 checked, `FLOW_COLLECTS` 10 000
+  edited cells collected, the rest waiting for the next pass; `None`, the oracle's, for its goldens: `granular_oracle` passes), a column's
+  drop read brick by brick where nothing stands over it (`GrainWorld::drop_run`), the last column's "over" answers kept. The zones stay
+  while edits wait for a later pass only under a game's budget: kept under the oracle's too, its own writes of a pass were checked again
+  and `tp-physics`' `granular_oracle` (sand pillar, cliff, pit, undercuts) parted from its goldens at the third step.
+  - *Release gate, `tp-bench play --scenes=dunes --minutes=1 --seed=1 --only=dig,explode --threads=0`, the flow off on the same binary as
+    A (it gives `main`'s 12 s):* off 12 / 13 s, p99 9.3 / 10.3 ms; 600 checks 18 to 22 s over five runs, p99 15 to 22 ms; 1 000, 21 s,
+    p99 18; 150, 18 s, p99 17.4; 0 checks (collected only), 16 s; the oracle's 6 000, 51 to 54 s, p99 43 to 48.
+  - *Where it goes (`tp-bench play` now prints the steps' parts), at 600:* the grains 7.2 s of the run against 0.4 off: the flight 3.8, the
+    collect 1.6, the pass 1.7; stream, contacts, Rapier and the rest within noise of off. The budget is always full (540 000 checks in the
+    half minute after the reload, 600 a pass): the bench digs or blasts every second. The falls go first (nothing under them) and each
+    flies as a grain: 101 000 spawned, 916 000 cells laid in the half minute, about 2 000 grains alive a step, most waiting for the plans'
+    6 000 points a step or the deposits' 1 000 cells. At 150 checks the falls still fly (the flight 2.6 s): the budget alone does not
+    bring it near `main`.
+  - *What each budget leaves to see (dev, counted):* a ball of sand of 30 cm settles in 2.0 s at the oracle's 6 000, 8.0 s at 600,
+    16.5 s at 300, 33.5 s at 150 (32° in each); `dunes`' ten digs and two blasts drain 0.9 s after the last at the oracle's, 27 s at 600,
+    66 s at 300, not within 120 s at 150.
+  - *Discarded:* the pass every step at half the budget (the same 20 s; p99 14.8 against 16.2); a clump with nothing under it moved
+    straight down onto matter 24 cells under it at most instead of flying (16 600 of 97 000 falls; 20 to 23 s, no gain); the air under
+    objects forgotten by eras instead of cleared and the bodies indexed by column (never measured alone: reverted); a column's lookup kept
+    (3 %, reverted earlier).
+  - *So the flow stays off by default* (the panel turns it on, at 600 a pass). Near `main` with the flow on means the falls it makes not
+    flying as the oracle's grains (moved as cells, or laid without the heap's 5 x 5 search), a departure from the oracle: the
+    coordinator's and Yohan's call.
+  - *Not the flow:* the trees "sunk in the terrain" in that bench are there with the flow off too (two in `dunes`, past the bench's
+    reload). A felled tree's crown is airy (the oracle's `airyBox`: a sensor in its colliders and out of its contact points), so it rests
+    in the ground: one fell crown first into a crater, 52 of 64 of its cells in the terrain, and never slept (0.01 to 0.13 m/s for 160
+    steps), its rest never begun (`damp_rubble`'s `rest_at` empty each step). Left, with the bench's watch (`TP_WATCH=name`,
+    `TP_WATCH_FROM=step`) to find why.
 
 **Left:** a dust test in the image; the slide cap's other paths (tips, sides) still freeze a chunk wedged
 between two walls after 600 (the round lets it fall again once, then leaves it).
@@ -4137,3 +4201,315 @@ against A. Now each side's sources are touched before its build, and the exe is 
 **Verification:** on the merged tip (1c8ed32), `cargo check --workspace --all-targets` 0 warnings and the wasm check (with `tp-sdk`) clean;
 `tp-render`'s `objects::` tests 10 passed (with the new one), `tp-scene`'s `regional_oracle` passed; the loads above, A-B-A-B under the
 bench lock, the shots of A and B alike (the same regional nodes at 6 s: `test-castle` 11,968, `fortress` 70,344).
+
+### Session 39, Suite 2 (branch `trees-c`) — 05/12/2026 : The Turn's Refinement, Twice the Nodes a Frame Without the Spikes
+
+**What caps a turn's refinement:** the generator takes one batch a frame of `max_gen_nodes_per_frame` nodes (512: 64 parents); the turn
+of `mountains` at 14 km made 2 300 to 3 300 parents a second, near that cap ("busy" in the trace means only that a batch was pending). At
+1 024 a frame, `tp-bench gpu --gen=1024`: 47 900 nodes in the first second against 26 500, 191 000 by 3 s against 138 000, but the tree's
+step 9.4 to 10.1 ms against 5.2 to 5.4, frames up to 44 to 98 ms. The frames over 22 ms, by part (`--slow`), then four causes:
+- **the instances' clones** (6 to 8.5 ms a frame): a batch cloned each scattered instance it met, a `String` its name. The nodes of 8 cm
+  and coarser now read them in place (`instances_in_lod_each`), their numbers alone; those of 1 to 4 cm keep them whole for their test;
+- **the regions' grids made in the frame** (47 ms once): now made on the regions' threads, with the regions;
+- **the cache's trim** (16 000 regions freed in a frame): their drop moved to the background threads;
+- **the cache's growth** (22 to 25 ms, once a turn, timed apart before it was found): each region held its grid inline (1 KB); a map that
+  grew moved every one of them. Boxed. Also: 2 048 regions given to the job a call at most, the ask and want queues read 4 096 entries a
+  frame at most (neither was the spike; both bound a frame).
+The turn, the app's settings, twice each (nodes made by 1 s / by 3 s; the tree's step; the frame's longest at 60 frames/s paced):
+
+| nodes a frame | by 1 s | by 3 s | step | longest |
+| --- | --- | --- | --- | --- |
+| 512 | 26 500 | 137 800 to 137 900 | 4.7 to 5.0 ms | 14.3 to 14.9 ms |
+| 768 | 37 300 to 37 400 | 163 000 to 163 100 | 6.3 ms | 17.0 to 17.1 ms |
+| 1 024 | 49 100 | 190 600 to 191 600 | 7.6 to 7.7 ms | 20.4 to 21.7 ms |
+
+`tp-app` takes 768. The harvest (perf's item 1): its readback and its nodes' copies measured at 0.4 to 1.3 ms a frame each in a turn, its
+paging 0; left as it is. The trace prints the harvest by part, the walk's end and the batch's prelude apart.
+
+**Verification** (tip merged with `origin/main` `5975033`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean;
+`far_canopy.rs` and `foliage_held.rs` passed; `a_cut_tree_is_drawn_once` and the canopy's GPU test passed (levels 7 and 8 22.8 %);
+`tp-bench shaders` 58/58, `gen-parity` PASS. The gates' `gpu`, `main` `56d1e7b` (`play`) then this tip, twice (GPU ms): test-forest
+7.82, 6.87 / 6.51, 6.28; test-river 6.19, 5.71 / 5.52, 5.13; lab 4.13, 5.46 / 3.50, 5.19; big-city 17.53, 18.29 / 16.17, 19.20.
+
+---
+
+### Session 45 (branch `claude/weather-41166e`) — 05/12/2026 : Cinema Mode, a Camera Rail and a PNG Sequence for `tp-app`
+
+**Asked (Yohan's, `task-cinema-2026-12-05.md`, after weather's C5 and C6):** 3-second showcase clips with no HUD at all, live for OBS and as
+lossless PNG sequences: `F1` / `--cinema`, `F11`, a damped camera, a camera rail played by `F2`, a deterministic recording, an F3 section.
+All of it in `tp-app` (`cinema.rs`, the damping in `camera.rs`, the wiring in `main.rs`); no engine crate touched.
+
+**Before it, F3's weather row and the shots with the panels** (merged with C6's tail): `WeatherPreset::in_play` lights the weather in
+play, not the last button clicked (`Weather::heading`: where the events begun are going, fronts apart; none once a slider moved it off
+every preset); `tp-app --shot-ui` draws the panels over the shot, `--play=<s>:weather-panel` opens the weather window.
+
+**Piece 1, no HUD (`F1`, `--cinema`; `F11` borderless fullscreen):**
+- No F3 window, toast, hint bar, slice line, weather window nor actors' line: egui runs **one empty frame** as the HUD goes (what it knew of
+  the panels forgotten: the pointer over one, a field holding the keys), **then not at all**, its input dropped, **no egui pass** (none
+  either when a frame draws nothing). Its `consumed` is ignored while hidden: the tools, `F`, `E`, `P`, `Z`, `Y` work, silently.
+- **The frame budget paused** while it lasts ("Lock Quality in Cinema", on): `QualityLock` keeps the budget's flag once (a second lock does
+  not keep the paused one) and gives it back.
+- **Escape** stops a recording or a rail, then leaves Cinema Mode; it quits from the HUD only.
+
+**Piece 2, the rail and the damped camera:**
+- `[` its start, `]` its end, "Add Keyframe" a keyframe between (before the end). Two keyframes: the eye eased in a straight line, the yaw
+  **by the shortest arc** (170° to -170° through 180°). Three or more: a **centripetal Catmull-Rom** curve through them (Barry and Goldman;
+  the ends extended past themselves, so it starts and ends on its keyframes), the yaw unwrapped key to key, the yaw and pitch along
+  Catmull-Rom curves; the way shared out by each stretch's length plus 4 m a radian of turn, so a turn in place takes its share of the time.
+  The end keyframes exactly at 0 and 1.
+- Linear, Smoothstep (default) or Cubic In-Out; duration 0.5 to 30 s (3), lead-in and lead-out (held at the ends), loop.
+- **`F2` plays it in Cinema Mode**, the HUD as it was after (stopped by `F2`, `F1` or Escape); applied after anything else placed the camera.
+- **Saved and read as JSON** (`tp-app-rail/1`: the scene, the keyframes in order, the timing; `rails/<scene>.json` by default, `--rail=`).
+- **`FlyController` damped** ("Smooth Camera", or in Cinema Mode with "Auto-smooth", on): the speed toward the keys' as `1 - exp(-k t)`
+  (k 8/s), the eye moved by its **exact integral** over the frame; the mouse's turn **kept apart as what is left to give** (k 10/s), not
+  as an absolute target, so that a reset, a scene switch, a rail or the held character's rig is never undone by it. The same glide at 10
+  frames a second as at 144 (to 1e-9 m). Off while a character, a vehicle or a rail holds the camera (actors told: their controls and
+  rig read the camera as before).
+
+**Piece 3, the PNG sequence ("Record PNGs", `--record-dir`):**
+- **Exactly a frame's time each frame:** the world's 60 steps a simulated second shared out frame by frame (`steps_in_frame`: at 60 fps
+  one, at 10 six, at 24 2, 3, 2, 3...; the time scale kept), the rail and the camera moved by `1/fps`.
+- **Drawn offscreen** at the window's size, no surface (none to lose a frame to), no HUD; the pixels read back to a **pool of 3 threads
+  behind a queue of 6** (BGRA swapped there, fast PNG): the memory bounded. The window's title counts the frames.
+- **One pass of the rail's time** with a rail (looped or not), else `record_seconds`; Cinema Mode and the quality held while it lasts.
+- Escape, `F2` or closing the window stops it **with every frame sent written**; then the `ffmpeg` command is printed (`-start_number
+  1`, an odd size padded for `yuv420p`). `--record-dir`, `--record-after`, `--record-seconds`, `--record-fps`, `--rail`; `frame_0001.png`
+  first; `captures/<scene>-<UTC time>` by default. `captures/` and `rails/` are ignored by git.
+
+**Tests** (`tp-app`, 13): the quality lock's round trip (twice locked), egui's empty frame, the yaw across ±π, the easings (monotone,
+exact ends), the curve through five keyframes (its ends exact, each keyframe met, no jump, the last turn the short way), the rail's
+leads and play (25 frames of 0.125 s for 3 s, looped on and on), a rail read back as saved, the world's steps a frame, the calendar, the
+pool (12 frames written, BGRA swapped), the damping at 10, 60 and 144 frames a second, undamped as before, a reset.
+
+**Verification:**
+- `cargo check --workspace --all-targets` and the wasm check: no warning (`main` `1194a0b` merged); `cargo test -p tp-app`: 13 passed.
+- **The smoke test**, `tp-app --scene=test-forest-core --record-dir=<tmp> --record-seconds=0.5 --record-fps=10 --cinema`: 5 PNGs
+  (`frame_0001` to `frame_0005`, 1280x720, 1.49 MB each) in 0.1 s, the command printed, exit 0. Frame 5's mean colour against a `--shot` of
+  the scene: 132 / 150 / 112 and 131 / 149 / 110 (the channels in their order).
+- **No HUD**, `tp-app --scene=test-weather --cinema --shot-ui --play=1:dig`: the hole dug, no panel, no toast; without `--cinema`, the F3
+  panel and "Dug 46039 voxels" over the same view.
+- **A rail recorded**, three keyframes (`--rail`, 2 s, Smoothstep, 30 fps, `--record-after=2`): 60 of 60 frames in 1.3 s; the change
+  between frames rises and falls with the easing (1.9 to 6.5 to 0.9 grey levels), no jump.
+
+**Not done / not checked:**
+- The keys and the panel's buttons were not driven (`F1`, `F2`, `F11`, `[`, `]`, Record PNGs): their paths are the command line's
+  (`--cinema`, `--rail`, `--record-dir`) and the same methods. Not seen in play by Yohan.
+- `[` and `]` are keys by their place (winit's `BracketLeft`, `BracketRight`): on a French keyboard, the `^` and `$` keys.
+- While recording, the window is not drawn (its title counts the frames): no surface, so none to lose a frame to.
+- The world's steps are exact; what streams in on other threads (the terrain's columns, the regional objects) is not: two recordings of a
+  rail right after a load may differ in what has arrived (`--record-after` to let it settle).
+- `cargo test --workspace --release` is the coordinator's.
+
+---
+
+---
+
+### Session 43, Part 3 (branch `water-flow`) — 05/12/2026 : The Water's Current Drawn
+
+**Yohan's item:** the water's flow shown in the shader, its direction and its speed, from the played water's own velocities.
+
+**The velocity** (`ShallowWater::column_velocity`, `tile_velocities`): through each face of a column, its own outflow less its neighbour's back
+through it, the two faces' mean, over the column's depth (a film's taken as 1 cm), times the cell: m/s. `flow_velocity.rs`: a channel 4 columns wide
+falling 1 in 12, fed 2 L/s at its top, carries 2.000 L/s through its middle at 0.40 m/s downstream, unchanged from step to step once steady; a
+pond left alone reads 0 m/s.
+
+**To the GPU** (when `ShallowWater::draw_flow`, which `play_water` takes from `VoxelWorld::show_flow`, on unless `tp-bench --off=water_flow`): a
+column's instance carries its velocity at its four corners as eight half floats (`tp_physics::half_bits`), `WATER_FLOATS` 12 → 16 (nought there when
+off), `tp-render`'s now the physics' own, the standing rivers keeping 12 (`RIVER_FLOATS`). Each corner is what the 4 × 4 columns around it carry over
+their depth: by the 2 × 2 around it, the fluxes' ripple from cell to cell turned the streaks every which way. The water's thread sends a tile again
+when a velocity moved by 10 cm/s and 30 % of the speed (looked at every 8 steps, the tiles in turn, or when its level sends it): at a steady
+level, a current that started or stopped kept what was last sent. The water goldens do not move: the stepped state is untouched.
+
+**Drawn** (`WaterPassGpu::flow`, `V.current.x`): `vs_flow` reads the corners (the plain `vs` reads none of them); the columns' ripples carried by their
+own velocity (before: down their slope at Manning's speed), and streaks of gradient noise along it (`currentStreaks`, in the shared block): in the
+flow's own frame, 9 a metre across and 3 + 5 × the speed times longer along it, carried with it in two copies of 1.6 s; the frame's origin each 2 m
+tile's centre, the four tiles around a pixel mixed (from one origin, the frame turned a little with the flow made the noise far from it swirl). Faint
+from 5 cm/s, brighter past 2.5 m/s, never as white as foam; none on still water; gone past 80 m or as they come under the pixel. The standing
+rivers' the same from their segments' run; a fall's sides keep their own streaks. Seen (`test-river`, its spring, the first fall, below the second,
+`test-lakes`): long thin streaks fanning out of the spring and running downstream; below the fall, along the river (at 1.6 and 3.5 to 1, short bright
+dashes like rain); the lakes unchanged to the pixel. The streaks' way between frames: down the river below the fall (a correlation peak of 0.11);
+the upper reach too weak to tell.
+
+**Its cost.** The water pass (`tp-bench gpu`, 1600×900, 300 frames, two runs each, CPU 37 % at the start: the GPU's numbers held across rounds):
+
+| View | Part 2 | Current built, off | Current drawn |
+| --- | --- | --- | --- |
+| `test-river`, the second fall | 0.365 ms | 0.378 ms | 0.415 ms |
+| its spring | 0.249 ms | 0.251 ms | 0.297 ms |
+| its mouth | 0.683 ms | 0.680 ms | 0.705 ms |
+| the first fall | 0.324 ms | 0.337 ms | 0.395 ms |
+| `test-lakes` | 0.060 ms | 0.060 ms | 0.060 ms |
+
+The world (`water_flow_cost.rs`, ignored: `test-river` played on its thread, the step and the thread's settled each tick, the last 20 s of 30, A-B-A-B
+in one build, CPU 7 %): 2.21 to 2.25 ms a tick without the current, 2.48 to 2.49 with it, 10.0 tiles sent a tick against 12.0 (9.8 MB/s against
+11.8; part 2's 12-float instances, 7.4). At first, 3.28 to 3.30 ms: the velocities around each tile drawn read by six lookups a column (→ its 3 × 3
+tiles once, 3.02), every changed tile's velocities each step (→ every 8, 2.72), the corners' sixteen sums each (→ summed areas, 2.49).
+
+**Left:** the streaks' motion is seen in stills only; a dug channel not captured (`tp-bench` digs where the eye looks, no channel); the instances are
+16 floats when the current is off too (+33 % of what is sent).
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean; `flow_velocity` (3), `water_shaders`,
+`varied_swell`, `waves_oracle`, `shallow_dig_oracle`, `water_thread_oracle`, `flow_oracle`, `water_off`, `water_world_oracle`, `water_rest_oracle`,
+`standing_rivers`, `water_dig`, `water_caves`, `spring_tool` and `tp-game`'s pass. **Storm reflections with weather's C6** (`test-sea` under `weather-storm-approach`'s
+weather, a scratch copy): the deep water mirrors the dark storm, no bright patch; no lightning flash fell in a still.
+
+---
+
+### Session 41, Suite (branch `claude/track-e`) — 05/12/2026 : The Dig and Explode Tools' Size
+
+**Yohan's item: a size for the Dig and Explode tools.** Their radius was fixed (`tp-app`: 0.28 m and 0.65 m, written twice for the blast).
+- **The game SDK** (`tp_sdk::game::tools`): each size has limits (`Size`: least, most, default). Those are `DIG_RADIUS` (0.05 to 0.75 m) and
+  `BLAST_RADIUS` (0.1 to 1.5 m), and the defaults stay today's.
+  - `Tool::size`, `Tool::set_size` (held within the limits) and `Hotbar::scale_size` (the held tool's size times a factor);
+  - `use_tool` holds a size set past the limits within them, so a game can't freeze its frames by mistake;
+  - only the radius the world's `dig/v1` and blast already take is passed (the blast's force stays 1600).
+- **`tp-app`'s F3 panel:** a "Dig Radius" or "Blast Radius" slider under the tool picker while that tool is held. The slider is logarithmic,
+  like the spring's rate. The dig's toast now gives its time.
+- **The exploration demo:** `-` and `=` shrink or grow the held tool's size (×0.8, ×1.25), and the hotbar shows it.
+- **`--play`:** `dig=0.6` and `explode=2.5` set the size before using the tool. Main's `scene=<id>` goes through the same `name=value`
+  reading.
+
+**The limits, measured** (`tp-app` release, the longest frame of the 4 s after one action, the scene loaded fresh for each; the 4 s before it
+6 to 17 ms; CPU 3 to 11 %, GPU 0 to 8 % before and after; the blasts in `caves` twice):
+
+| Blast radius | `caves`: the world's blast | `caves`: longest frame | `fortress`: longest frame |
+| --- | --- | --- | --- |
+| 0.65 m (default) | 3.3 ms | 27 ms | 45 ms |
+| 1.0 m | 13 ms | 29 / 33 ms | 61 ms |
+| **1.5 m (most)** | 47 / 52 ms | 85 / 100 ms | 92 ms |
+| 2.0 m | 153 / 160 / 180 ms | 222 / 224 / 260 ms | 146 ms |
+| 2.5 m | 293 / 318 ms | 378 / 409 ms | 218 ms |
+| 3.0 m | 466 / 473 ms | 582 / 588 ms | 332 ms |
+| 4.0 m | 1.1 s | 1.3 s | 0.8 s |
+| 6 and 8 m | 2.7 s, more than 4 s | | more than 4 s |
+
+| Dig radius (`caves`, flat ground, looking down) | Cells | The dig | Longest frame |
+| --- | --- | --- | --- |
+| 0.5 m | 257 000 | 12 ms | 29 ms |
+| **0.75 m (most)** | 862 000 | 43 ms | 98 ms |
+| 1.0 m | 2.04 M | 92 ms | 175 ms |
+| 1.25 m | 3.99 M | 178 ms | 299 ms |
+| 1.5 m | 6.90 M | 304 ms | 512 ms |
+
+The most of each keeps the frame after it near 100 ms: a hitch, not the quarter of a second a 2 m blast or a 1 m dig holds the image. A
+dig's frame is about twice the dig: the edited bricks' upload follows it. The cost goes with the cells taken, so a dig in an inside corner
+(more than half a ball) costs more. A larger crater within 100 ms would need the blast's carve made cheaper (`world.rs`, physics-port's).
+Pictures: `notes\tool-size-blast-1.5.png` (`caves`, the crater met the chasm's edge) and `notes\tool-size-dig-0.75.png`.
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean. The SDK's `tools` tests pass,
+including the new `a_digs_and_a_blasts_size_is_set_within_its_limits` (the limits, the hotbar, a 1 mm dig dug as 5 cm, a 0.1 mm blast as
+10 cm). **Not seen:** the slider itself in a shot; its value reaches the tools as `--play`'s sizes do.
+
+### Session 39, Suite 3 (branch `trees-c`) — 05/12/2026 : The View Pass, perf's #3
+
+**Profiled first** (no GPU profiler on this PC: no Nsight, RenderDoc nor PIX). The view pass's steps counted by kind in a build of
+debugging shaders, never committed (`STEP_KINDS` on, the counts written where the rays' pass's views 6 and 20+ read them), 1080p, the
+app's detail: `mountains` 21.6 steps a pixel (median 15, p99 103), `big-city` 27.4. Of them, empty space crossed one sub-block at a time:
+a node's clear sub-block 42 % (`big-city` 24 %), a brick's empty 4³ 22 % (26 %), an empty 2³ 15 % (20 %); one cell 12 % (15 %), a hit 4.5 %
+(9 %). (`test-forest`'s images went through another ray shader: not read.)
+
+**Tried and reverted, the steps walked in registers:** once a node's or a brick's 64-bit mask is read, the ray crossing its empty
+sub-blocks in one step (a DDA over the 4³ mask). Fewer steps, no faster: the view pass, A-B-A-B (ms), `mountains` 3.87, 3.91 / 3.89, 3.91;
+`test-forest` 4.45, 4.02 / 3.96, 3.94; `test-river` 3.08, 3.08 / 3.16, 3.16; `big-city` 5.81, 5.84 / 7.61, 7.63. The pass is not bound by its
+steps.
+
+**Found: the objects' walk costs the terrain's march where it never runs.** The view pass with the objects' walk taken out (an experiment,
+objects not drawn): `mountains` 3.99, 3.97 → 3.61, 3.60; `test-forest` 3.94, 4.01 → 3.49, 3.58; `test-river` 3.02, 3.19 → 2.83, 2.86: 9 to
+11 %, nearly all of it on pixels whose tile no object's box reaches (the walk is skipped there): the registers its inlined code holds.
+
+**Kept, the tiles by list:** the CPU's per-tile nearest object (`compute_object_tiles`, already made each frame) sorts the tiles into two
+lists after the distances in the same buffer (no binding more); a pipeline with `override OBJECTS = false` (the objects' walk compiled out)
+draws the tiles no object's box reaches, the whole one the others (`viewTilesTerrain`, `viewTilesObjects`; `RenderOptions::view_tile_lists`,
+on; `tp-bench gpu --view-lists=0` the single pipeline). Where under a quarter of the tiles have no object, the single pipeline. The view pass,
+A-B-A-B (ms; the single pipeline, then the lists): `test-forest` 4.08, 4.14 / 3.63, 3.63; `test-river` 3.00, 3.02 / 2.83, 2.80; `mountains`
+3.92, 4.04 / 3.76, 3.99; `big-city` 5.90, 5.87 / 6.02, 5.97 (before the quarter's rule). The images differ from the single pipeline's on
+scattered pixels at the edges of thin far branches (the specialized pipeline's floating point), as two runs of the same differ elsewhere.
+With the quarter's rule, A-B-A-B: `big-city` 5.74, 5.80 / 5.72, 5.71 (even); `test-forest` 3.90, 3.92 / 3.49, 3.47 (−11 %), its GPU frame 8.02,
+8.06 / 7.63, 7.59. `tp-bench shaders` 58/58 with the override.
+
+---
+
+---
+
+### Session 43, Part 3 Suite (branch `water-flow`) — 05/12/2026 : The Water's Instances 12 Floats When Its Current Is Not Drawn
+
+**A column sends 12 floats when its current is not drawn, 16 when it is** (`FLOW_FLOATS`): `build_tile_instances` returns its own size; each of
+the renderer's instance layers takes its tiles' size and begins again when it changes (once, at `play_water`, which sends them all); the plain
+pipeline's layout 12 floats, the current's 16 (`vs_flow`). The coordinator's ask: part 3 sent 16 even with the current off (+33 %).
+
+**Measured** (`tp-bench gpu`, `test-river`, 300 frames, two rounds, CPU 2 %; `water_flow_cost.rs`, CPU 3 %):
+
+| | The current off, 12 floats | The current drawn | Part 3's build, off (16 floats) |
+| --- | --- | --- | --- |
+| The water pass: the second fall, the spring, the first fall | 0.376, 0.250, 0.338 ms | 0.407, 0.296, 0.388 ms | 0.381, 0.250, 0.336 ms |
+| The world and its thread a tick | 1.45 ms | 1.66 ms | |
+| What the thread sends | 7.38 MB/s (part 2's) | 11.78 MB/s | 9.84 MB/s |
+
+(The machine idle tonight: part 3's 2.23 and 2.49 ms a tick were measured with other sessions' work on it.)
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `flow_velocity`, `water_thread_oracle`, `flow_oracle`,
+`shallow_dig_oracle`, `water_off`, `water_world_oracle`, `standing_rivers`, `spring_tool`, `water_caves`, `water_shaders` pass on `main` `688ae75`.
+
+---
+
+---
+
+### Session 40, Part 2 (branch `claude/perf-4f43b9`) — 05/12/2026 : The Atlas's Rows in Address Order
+
+**What was left of the walk's flush** (1.0 ms a frame after Part 1's single upload), traced: gathering the bytes 0.1 ms, `write_buffer`
+0.1 ms, and `finish` 0.6 ms, where wgpu-core records the copies one by one (about 0.75 µs each: validation, state tracking, one
+`vkCmdCopyBufferToImage` with one region; it has no copy of many regions). The walk's 300 new bricks a frame went up in 700 copies: their rows
+came from a stack of the rows freed in the frames before, scattered over the atlas, 170 runs of consecutive rows a frame (three texture copies
+each: normals, surface, cover), worse the longer the walk went (15 runs in the first 200 frames, 250 after 1,000).
+
+**`BrickAtlas`'s rows are handed out in address order from the last one taken** (`RowAllocator`: a bit a row, a cursor, next fit), not from a
+stack: a frame's bricks sit side by side. Allocation order changed (trees' `sync_nodes` is the only caller of `alloc_row`); the rows freed
+are taken again only once the cursor comes back round. New test `rows_are_handed_out_once` (each row once, never a live one, the count
+exact with rows given back twice, grown, cleared, the cursor wrapping).
+
+Copies a frame of the walk (traced build, one visit each, 1,200 frames): stack 701 (row runs 167, subblock copies 31), address order 422
+(85, 1). Near a full atlas the free rows are single holes again and the gain shrinks: at frames 1,000 to 1,200 (160,000 of 163,840 rows
+used) 215 runs against 240. **Discarded:** passing over holes of fewer than 8 free rows while longer ones are left: 454 copies, no shorter.
+The cells' copies (167 a frame, their units from `UnitAllocator`'s stacks) are the same in both; left for later.
+
+A-B-A-B (`tp-bench gpu --scenes=test-forest --fly --walk --speed=8 --pace=60 --frames=1200 --slow=0`, release, 1280 × 720, the bench lock
+held, shaders frozen with each A):
+
+| Run | A | B | CPU during |
+| --- | --- | --- | --- |
+| A `45c025f`: `flush` ms a frame, mean / p50 (A1, A2 against B1, B2) | 1.10 / 1.20, 1.00 / 1.00 | 0.73 / 0.60, 0.67 / 0.60 | 17 to 23 % |
+| the same, frames 1,000 to 1,200 (atlas 98 % full) | 1.44, 1.40 | 1.14, 1.08 | |
+| the same, renderer sync, mean | 3.29, 3.00 | 2.90, 2.71 | |
+| the same, frame (CPU and the wait for the GPU), mean | 18.18, 17.00 | 17.82, 17.14 | |
+| A `1194a0b`, B the branch merged with it: `flush` mean / p50 | 1.04 / 1.10, 0.95 / 1.00 | 0.60 / 0.50, 0.61 / 0.50 | 22 to 39 % |
+| the same, frames 1,000 to 1,200 | 1.48, 1.33 | 0.95, 0.96 | |
+| the same, renderer sync, mean | 3.11, 2.83 | 2.46, 2.45 | |
+| the same, frame mean | 17.60, 16.63 | 16.25, 16.34 | |
+| `big-city`, 300 frames: `flush` mean, frame mean | 0.14, 19.30 | 0.14, 19.47 | 21 to 22 % |
+
+The frame time moves with its noise (the two A runs drift by as much as the gain); the GPU's passes are the same. The second B2 had a
+stretch (frames 160 to 200) where the tree's step took 7.4 ms against 4.9 to 5.9 in the seven other runs, its 4 frames over 33 ms among
+them: one run's load, not the atlas (the tree's step does not touch it). Nothing Yohan will see; the CPU's sync a frame is 0.4 to 0.6 ms
+shorter while bricks stream.
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `cargo test -p tp-render --tests` (the GPU
+tests included: `a_flush_writes_what_was_staged`, `full_atlas_edits`, `far_edits`, `blast_drawn`, `edited_plants`, `far_sea`,
+`lightning_history`) all pass, on `5d09720` and on the branch merged with `1194a0b`. Not checked in `tp-app`'s window.
+
+---
+
+**Session 39, Suite 3, the night after (no piece):** two more cuts of the view pass measured and dropped, the tiles by list in:
+- the objects' smooth normal compiled out of the terrain's pipeline too, and the dither's 16-entry array replaced by its bits (the same
+  values): A-B-A-B (ms) `mountains` 3.81, 3.80 / 3.77, 3.80; `big-city` 5.78, 5.74 / 5.83, 5.75; `test-forest` 3.53, 3.51 / 3.52, 3.50;
+  `test-river` 2.79, 2.81 / 2.77, 2.81: nothing, reverted (the driver's compiler had dropped them already);
+- the smooth surface's own cost, `--smooth=0` against the scenes' 1 (A-B-A-B): `test-forest` 3.51, 3.49 / 3.36, 3.35; `test-landscape`
+  3.00, 3.00 / 2.89, 2.91: 0.1 to 0.15 ms, left as it is.
+What is left of the pass is the march itself; without a GPU profiler (Nsight Graphics would give its stalls and registers) a further cut
+is a guess per bench window.
+
+---
+
+**Seen in motion** (Cinema Mode, `tp-app --scene=test-river --cinema --record-dir= --record-after=10 --record-seconds=3 --record-fps=30`, the
+scene's camera below the second fall): the streaks' changes 0.1 s apart move down the river, toward the eye, in 9 windows of 9 over the 3 s
+(3 to 5 px left and 5 to 9 down each 0.1 s). A contact sheet and the sequence as a GIF: `toopetit-rs-wt
+otes\water-current-test-river*`.

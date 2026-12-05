@@ -90,8 +90,27 @@ pub const FLOWING: f64 = 0.05;
 pub const STILL: f64 = 0.02;
 /// Tile side length in columns (`16×16` columns per tile).
 pub const TILE_SIDE: i32 = 16;
-/// Floats per water/lava column instance matching `water.wgsl` / `lava.wgsl` (`a0, a1, a2`).
+/// Floats per water/lava column instance matching `water.wgsl` / `lava.wgsl` (`a0, a1, a2`; `shallow.ts:WATER_FLOATS`).
 pub const WATER_FLOATS: usize = 12;
+/// Those of a column whose current is drawn ([`ShallowWater::draw_flow`]): then its velocity at its four corners as eight half floats
+/// (`water.wgsl:vs_flow`'s `a3, a4`: x, z of corner x0 z0, x1 z0, x0 z1, x1 z1). The current not drawn, a column sends 12 (a third less).
+pub const FLOW_FLOATS: usize = 16;
+
+/// An `f32`'s nearest half float's bits (flushed to 0 under 6e-5, infinite over 65 504): the water's velocities packed for the GPU.
+pub fn half_bits(v: f32) -> u16 {
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let e = ((b >> 23) & 0xff) as i32 - 112;
+    if e <= 0 {
+        return sign;
+    }
+    let m = ((b & 0x7f_ffff) + 0x1000) >> 13;
+    let (e, m) = if m == 0x400 { (e + 1, 0) } else { (e, m) };
+    if e >= 31 {
+        return sign | 0x7c00;
+    }
+    sign | ((e as u16) << 10) | m as u16
+}
 /// Depth offset added by `build_tile_instances` for columns at the foot of a waterfall (`water.wgsl:356`).
 pub const WATER_FOOT: f32 = 100.0;
 /// Added, with [`ShallowWater::cascades`], to the depth of a column on the face of a fall: water comes down on it and on from it.
@@ -303,6 +322,10 @@ pub struct ShallowWater {
     pub cascades: bool,
     /// The sea's swell changing slowly over it ([`crate::sea_wave_varied`]; the port's, false: the oracle's waves the same everywhere).
     pub varied_swell: bool,
+    /// Its current drawn (the port's, `VoxelWorld::show_flow` in play): its columns' velocities packed at their corners
+    /// ([`Self::build_tile_instances`]) and a tile sent again by the water's thread when they change. Off: nought there, and only a visible
+    /// level sends a tile, as before.
+    pub draw_flow: bool,
 }
 
 impl ShallowWater {
@@ -333,6 +356,7 @@ impl ShallowWater {
             sea_far: None,
             cascades: false,
             varied_swell: false,
+            draw_flow: false,
         }
     }
 
@@ -353,6 +377,7 @@ impl ShallowWater {
         m.sea_far = self.sea_far.clone();
         m.cascades = self.cascades;
         m.varied_swell = self.varied_swell;
+        m.draw_flow = self.draw_flow;
         for k in self.tile_order.to_vec() {
             if let Some(t) = self.tiles.get(&k).filter(|t| !t.waiting) {
                 m.tiles.insert(k, t.clone());
@@ -1354,6 +1379,56 @@ impl ShallowWater {
         }
     }
 
+    /// The water's velocity at column (x, z) (m/s along world x and z; the port's, for its current drawn): through each face, the column's own
+    /// outflow less its neighbour's back through it, the two faces' mean, over the column's depth (a film's taken as 1 cm). None where it is
+    /// dry, or a basin's or the sea's column.
+    pub fn column_velocity(&self, x: i32, z: i32) -> Option<[f64; 2]> {
+        let (t, i) = self.col_tile_idx(x, z)?;
+        let d = t.depth[i];
+        if d <= 0.0 || t.basin[i] != 0 {
+            return None;
+        }
+        let out = |u: i32, w: i32, k: usize| self.col_tile_idx(u, w).map_or(0.0, |(t2, i2)| t2.flux[i2][k]);
+        let f = t.flux[i];
+        let qx = 0.5 * ((f[0] - out(x + 1, z, 1)) + (out(x - 1, z, 0) - f[1]));
+        let qz = 0.5 * ((f[2] - out(x, z + 1, 3)) + (out(x, z - 1, 2) - f[3]));
+        // (cells³ a second through a face one cell wide and the depth high: cells a second, times the cell: metres)
+        let c = self.config.cell;
+        let dd = d.max(0.01 / c);
+        Some([qx / dd * c, qz / dd * c])
+    }
+
+    /// [`Self::column_velocity`] of a tile's 256 columns at once (m/s; NaN where none): its neighbours read in the tile itself but at its
+    /// edges. The water's thread asks it of every changed tile each step, so a current that changes at a steady level is drawn again.
+    pub fn tile_velocities(&self, tx: i32, tz: i32) -> [[f32; 2]; 256] {
+        let mut v = [[f32::NAN; 2]; 256];
+        let Some(t) = self.tiles.get(&(tx, tz)) else {
+            return v;
+        };
+        let c = self.config.cell;
+        let (x0, z0) = (tx * TILE_SIDE, tz * TILE_SIDE);
+        let out = |lx: i32, lz: i32, k: usize| -> f64 {
+            if (0..TILE_SIDE).contains(&lx) && (0..TILE_SIDE).contains(&lz) {
+                t.flux[(lx + 16 * lz) as usize][k]
+            } else {
+                self.col_tile_idx(x0 + lx, z0 + lz).map_or(0.0, |(t2, i2)| t2.flux[i2][k])
+            }
+        };
+        for i in 0..256 {
+            let d = t.depth[i];
+            if d <= 0.0 || t.basin[i] != 0 {
+                continue;
+            }
+            let (lx, lz) = ((i % 16) as i32, (i / 16) as i32);
+            let f = t.flux[i];
+            let qx = 0.5 * ((f[0] - out(lx + 1, lz, 1)) + (out(lx - 1, lz, 0) - f[1]));
+            let qz = 0.5 * ((f[2] - out(lx, lz + 1, 3)) + (out(lx, lz - 1, 2) - f[3]));
+            let dd = d.max(0.01 / c);
+            v[i] = [(qx / dd * c) as f32, (qz / dd * c) as f32];
+        }
+        v
+    }
+
     #[inline]
     fn col_tile_idx(&self, x: i32, z: i32) -> Option<(&WaterTile, usize)> {
         let tx = x.div_euclid(TILE_SIDE);
@@ -1363,18 +1438,19 @@ impl ShallowWater {
         Some((t, idx))
     }
 
-    /// Pack the `256 × 12` float instance buffer for tile `(tx, tz)` matching `water.wgsl` and
+    /// Pack the `256 × 12` float instance buffer for tile `(tx, tz)` (`256 × 16` when its current is drawn) matching `water.wgsl` and
     /// `lava.wgsl` (`shallow.ts:instances` parity): smooth surface corner averaging, waterfall
     /// curtain sides down drops, and waterfall foot foam markers (`WATER_FOOT = 100.0`).
-    pub fn build_tile_instances(&self, tx: i32, tz: i32) -> [f32; 256 * WATER_FLOATS] {
+    pub fn build_tile_instances(&self, tx: i32, tz: i32) -> Box<[f32]> {
         self.build_tile_instances_with_feet(tx, tz, &mut Vec::new())
     }
 
     /// [`Self::build_tile_instances`], and the feet of its waterfalls (`WaterSurface.feet`, for their spray): x, the water there,
     /// z (m), the fall's height (m) each. A basin's and the sea's columns are drawn by their passes, their levels joined at the
     /// corners of the columns beside them (`basinLevel`).
-    pub fn build_tile_instances_with_feet(&self, tx: i32, tz: i32, feet: &mut Vec<f32>) -> [f32; 256 * WATER_FLOATS] {
-        let mut out = [0.0f32; 256 * WATER_FLOATS];
+    pub fn build_tile_instances_with_feet(&self, tx: i32, tz: i32, feet: &mut Vec<f32>) -> Box<[f32]> {
+        let floats = if self.draw_flow { FLOW_FLOATS } else { WATER_FLOATS };
+        let mut out = vec![0.0f32; 256 * floats].into_boxed_slice();
         let Some(t) = self.tiles.get(&(tx, tz)) else {
             return out;
         };
@@ -1382,6 +1458,65 @@ impl ShallowWater {
         let (ox, oy, oz) = (self.origin.x, self.origin.y, self.origin.z);
         let fall = FALL_M / c;
         let sea = self.sea_level_cells.unwrap_or(f64::NAN);
+        // (the water's velocity at each corner, the port's: what the 4 × 4 columns around it carry over their depth, the tile's and two rings
+        // of its neighbours'; constant over a column, its current broke at every edge, and over 2 × 2 its streaks turned every which way with
+        // the fluxes' ripple from cell to cell)
+        let (x0, z0) = (tx * TILE_SIDE, tz * TILE_SIDE);
+        let mut ring = [[0.0f64; 3]; 20 * 20];
+        if self.draw_flow {
+            // (the 3 × 3 tiles around it looked up once, their columns read by index: by `column_velocity`, six lookups a column of the 400,
+            // and the water's thread took 40 % longer a step)
+            let near: [Option<&WaterTile>; 9] = std::array::from_fn(|k| self.tiles.get(&(tx + k as i32 % 3 - 1, tz + k as i32 / 3 - 1)).map(|t| &**t));
+            let col = |lx: i32, lz: i32| -> Option<(&WaterTile, usize)> {
+                let (a, b) = (lx.div_euclid(TILE_SIDE), lz.div_euclid(TILE_SIDE));
+                let t2 = near[((a + 1) + 3 * (b + 1)) as usize]?;
+                Some((t2, (lx.rem_euclid(TILE_SIDE) + 16 * lz.rem_euclid(TILE_SIDE)) as usize))
+            };
+            let out = |lx: i32, lz: i32, k: usize| col(lx, lz).map_or(0.0, |(t2, i2)| t2.flux[i2][k]);
+            for lz in -2..18 {
+                for lx in -2..18 {
+                    let Some((t2, i2)) = col(lx, lz) else { continue };
+                    let d = t2.depth[i2];
+                    if d <= 0.0 || t2.basin[i2] != 0 {
+                        continue;
+                    }
+                    // (as `column_velocity`: in cells³ a second; over the depth below)
+                    let f = t2.flux[i2];
+                    let qx = 0.5 * ((f[0] - out(lx + 1, lz, 1)) + (out(lx - 1, lz, 0) - f[1]));
+                    let qz = 0.5 * ((f[2] - out(lx, lz + 1, 3)) + (out(lx, lz - 1, 2) - f[3]));
+                    let dd = d.max(0.01 / c);
+                    ring[((lx + 2) + 20 * (lz + 2)) as usize] = [qx / dd * c * d, qz / dd * c * d, d];
+                }
+            }
+        }
+        // (the 17 × 17 corners once, each 4 × 4 sum from the ring's summed areas: by column, four corners of sixteen sums each)
+        let mut corners = [0u32; 17 * 17];
+        if self.draw_flow {
+            let mut sat = [[0.0f64; 3]; 21 * 21];
+            for b in 0..20 {
+                for a in 0..20 {
+                    let r = ring[a + 20 * b];
+                    for ch in 0..3 {
+                        sat[(a + 1) + 21 * (b + 1)][ch] = r[ch] + sat[a + 21 * (b + 1)][ch] + sat[(a + 1) + 21 * b][ch] - sat[a + 21 * b][ch];
+                    }
+                }
+            }
+            for cz in 0..17usize {
+                for cx in 0..17usize {
+                    // (corner (cx, cz): the ring's columns cx to cx + 3 and cz to cz + 3, the tile's cx - 2 to cx + 1)
+                    let box_sum = |ch: usize| sat[(cx + 4) + 21 * (cz + 4)][ch] - sat[cx + 21 * (cz + 4)][ch] - sat[(cx + 4) + 21 * cz][ch] + sat[cx + 21 * cz][ch];
+                    let sd = box_sum(2);
+                    if sd <= 1e-12 {
+                        continue;
+                    }
+                    let (vx, vz) = (box_sum(0) / sd, box_sum(1) / sd);
+                    // (at most 8 m/s: a film's over a drop)
+                    let k = (8.0 / vx.hypot(vz).max(1e-9)).min(1.0);
+                    corners[cx + 17 * cz] = half_bits((vx * k) as f32) as u32 | (half_bits((vz * k) as f32) as u32) << 16;
+                }
+            }
+        }
+        let corner_flow = |lx: i32, lz: i32| -> u32 { corners[(lx + 17 * lz) as usize] };
         // (a basin's or the sea's column: its level over its ground, NaN under it)
         let basin_level = |t2: &WaterTile, i2: usize| -> f64 {
             let l = match t2.basin[i2] {
@@ -1524,7 +1659,7 @@ impl ShallowWater {
                 feet.extend_from_slice(&[(ox + (x as f64 + 0.5) * c) as f32, (oy + own * c) as f32, (oz + (z as f64 + 0.5) * c) as f32, drop as f32]);
             }
 
-            let o = i * WATER_FLOATS;
+            let o = i * floats;
             out[o] = (ox + x as f64 * c) as f32;
             out[o + 1] = (oz + z as f64 * c) as f32;
             for (k, (u, w)) in [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].into_iter().enumerate() {
@@ -1536,6 +1671,12 @@ impl ShallowWater {
             out[o + 9] = side(x, z + 1);
             out[o + 10] = side(x, z - 1);
             out[o + 11] = c as f32;
+            if self.draw_flow {
+                let (lx, lz) = (x - x0, z - z0);
+                for (k, (a, b)) in [(lx, lz), (lx + 1, lz), (lx, lz + 1), (lx + 1, lz + 1)].into_iter().enumerate() {
+                    out[o + 12 + k] = f32::from_bits(corner_flow(a, b));
+                }
+            }
         }
         out
     }

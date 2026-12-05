@@ -26,6 +26,7 @@ pub mod post;
 pub mod precip;
 pub mod renderer;
 pub mod shaders;
+pub mod shadow_boxes;
 pub mod basins;
 pub mod splashes;
 pub mod styles;
