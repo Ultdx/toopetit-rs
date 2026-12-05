@@ -1,9 +1,9 @@
-//! The game SDK's tools, weather and events on a bare world: dig, build, blast and torch along an aim, undo; a named weather set in;
-//! a storm's lightning told with its thunder's delay.
+//! The game SDK's tools, weather and events on a bare world: dig, build, blast and torch along an aim, undo; a dig's and a blast's size
+//! within its limits; a named weather set in; a storm's lightning told with its thunder's delay.
 
 use glam::DVec3;
 use tp_sdk::game::events::{EventPump, GameEvent, SOUND_SPEED};
-use tp_sdk::game::tools::{Aim, Hotbar, Tool, ToolOutcome, undo, use_tool};
+use tp_sdk::game::tools::{Aim, BLAST_RADIUS, DIG_RADIUS, Hotbar, Tool, ToolOutcome, undo, use_tool};
 use tp_sdk::game::torches::TorchLook;
 use tp_sdk::game::weather::{add_weather, set_weather, weather_at};
 use tp_voxel::Palette;
@@ -53,6 +53,35 @@ fn the_tools_dig_build_blast_and_put_torches_down_along_an_aim() {
     let mut bar = Hotbar::default();
     assert!(bar.hold(2) && bar.tool().map(Tool::name) == Some("Explode"));
     assert!(!bar.hold(20));
+}
+
+#[test]
+fn a_digs_and_a_blasts_size_is_set_within_its_limits() {
+    let mut dig = Tool::Dig { radius: 0.3 };
+    assert_eq!(dig.set_size(100.0), Some(DIG_RADIUS.most));
+    assert_eq!(dig.set_size(0.0), Some(DIG_RADIUS.least));
+    assert_eq!(dig.size(), Some(DIG_RADIUS.least));
+    assert_eq!(Tool::Slice.set_size(1.0), None, "a tool without a size");
+    assert_eq!(Tool::Build { material: "stone".into(), radius: 0.25 }.size(), None, "a size the player does not set");
+    let mut bar = Hotbar::default();
+    assert_eq!(bar.tool().and_then(Tool::size), Some(DIG_RADIUS.default));
+    assert_eq!(bar.scale_size(2.0), Some(DIG_RADIUS.default * 2.0));
+    assert!(bar.hold(2) && bar.tool().and_then(Tool::size) == Some(BLAST_RADIUS.default));
+    assert_eq!(bar.scale_size(1e3), Some(BLAST_RADIUS.most));
+    assert!(bar.hold(4) && bar.scale_size(2.0).is_none(), "the slice has none");
+    // (a size set past the limits in the tool's own value is held within them when used: a 1 mm dig digs a 5 cm ball, a blast of
+    // 0.1 mm is a blast of 10 cm)
+    let mut w = world();
+    let down = Aim { from: DVec3::new(0.3, 2.0, 0.3), dir: DVec3::NEG_Y, reach: 10.0 };
+    match use_tool(&mut w, &Tool::Dig { radius: 0.001 }, &down, 1) {
+        ToolOutcome::Changed(n) => assert!(n > 100, "a half ball of 5 cm: {n} cells"),
+        o => panic!("{o:?}"),
+    }
+    let aside = Aim { from: DVec3::new(-1.0, 2.0, -1.0), ..down };
+    match use_tool(&mut w, &Tool::Explode { radius: 1e-4, force: 1200.0 }, &aside, 2) {
+        ToolOutcome::Blast(GameEvent::Blast { radius, .. }) => assert_eq!(radius, BLAST_RADIUS.least),
+        o => panic!("{o:?}"),
+    }
 }
 
 #[test]

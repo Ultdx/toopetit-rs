@@ -182,6 +182,8 @@ pub struct RenderOptions {
     pub detail_scale: f64,
     pub detail_reach_m: f64,
     pub max_gen_nodes_per_frame: usize,
+    /// The bodies near the eye out of the sun's maps, their shadows traced at each frame (the oracle's `sunBodies`, `shadow_boxes.rs`).
+    pub sun_bodies: bool,
     /// How long `warm_up` goes on refining (ms), its round under way finished: what is left refines as the scene is played.
     pub warm_ms: f64,
     /// The terrain's edits applied in a frame at most (ms, `renderer.editMs`).
@@ -251,6 +253,9 @@ pub struct RenderOptions {
     pub view_mode: i32,
     pub light_debug: i32,
     pub sync_timings: bool,
+    /// The view's tiles in two dispatches: those no object's box reaches by a pipeline without the objects' walk (9 to 11 % of the pass on
+    /// terrain alone), the others by the whole one (Session 39; false: every tile by the whole one, as before).
+    pub view_tile_lists: bool,
     pub post: PostSettings,
     /// The frame budget (the oracle's `frameBudget`, `minScale`): the resolution and the tree's detail follow the frame rate.
     /// `detail_scale` and `detail_reach_m` are then the finest it draws.
@@ -269,6 +274,7 @@ impl Default for RenderOptions {
             detail_scale: 1.0,
             detail_reach_m: 3.0,
             max_gen_nodes_per_frame: 512,
+            sun_bodies: true,
             warm_ms: f64::INFINITY,
             edit_ms: 4.0,
             object_ms: 4.0,
@@ -320,6 +326,7 @@ impl Default for RenderOptions {
             view_mode: 0,
             light_debug: 0,
             sync_timings: false,
+            view_tile_lists: true,
             post: PostSettings::default(),
             budget: crate::budget::FrameBudget::default(),
             view_distance_m: None,
@@ -436,6 +443,8 @@ pub struct VoxelRenderer {
     pub atlas: BrickAtlas,
     pub tree_lod: RenderTreeLod,
     pub objects: SceneObjectsGpu,
+    /// The objects as the sun's maps last saw them: their moves, edits and departures traced again there.
+    shadow_boxes: crate::shadow_boxes::ShadowBoxes,
     pub lighting: LightingSystem,
     pub surfaces: SurfaceTilesGpu,
     pub tufts: TuftsPassGpu,
@@ -491,8 +500,8 @@ pub struct VoxelRenderer {
     /// the shadow's tint).
     ray_toon_pipe: wgpu::RenderPipeline,
     toon_buf: wgpu::Buffer,
-    view_tile_pipe: wgpu::ComputePipeline,
-    view_tile_smooth_pipe: wgpu::ComputePipeline,
+    view_tile_pipe: ViewPipes,
+    view_tile_smooth_pipe: ViewPipes,
     ray_pipe: wgpu::RenderPipeline,
 
     view_a: wgpu::Texture,
@@ -505,6 +514,8 @@ pub struct VoxelRenderer {
     light_idx: usize,
     object_tiles_buf: wgpu::Buffer,
     object_tiles_cpu: Vec<f32>,
+    /// The tiles no object's box reaches this frame (the first of `object_tiles_cpu`'s lists).
+    view_tiles_alone: usize,
     rt_w: u32,
     rt_h: u32,
 
@@ -622,6 +633,7 @@ impl VoxelRenderer {
             atlas,
             tree_lod,
             objects,
+            shadow_boxes: Default::default(),
             lighting,
             surfaces,
             tufts,
@@ -674,6 +686,7 @@ impl VoxelRenderer {
             last_frame_at: None,
             object_tiles_buf,
             object_tiles_cpu: vec![1e30; 64],
+            view_tiles_alone: 0,
             rt_w: 64,
             rt_h: 64,
             env: SceneEnvironment::default(),
@@ -941,6 +954,7 @@ impl VoxelRenderer {
         mark("objects cleared");
         self.objects
             .load_built(built, &mut self.tree_lod.store, &self.palette, Some(&scene.volumes));
+        self.shadow_boxes = Default::default();
         self.object_lights.clear();
 
         // In closed indoor scenes with emissive ceiling panels (like `lab`), ensure bright room
@@ -976,6 +990,7 @@ impl VoxelRenderer {
         );
         mark("first selection of the objects");
         self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
+        self.shadow_boxes.track(&self.objects.entries, None);
         self.tree_lod
             .sync_nodes(device, queue, &mut self.atlas, 0, true);
         self.atlas.flush(device, queue);
@@ -1095,6 +1110,7 @@ impl VoxelRenderer {
             self.foliage.warm_up(rt, camera.eye);
         }
         self.ensure_targets(device, width, height, width, height);
+        self.shadow_boxes.track(&self.objects.entries, None);
         self.lighting.mark_sun_dirty();
         Ok(())
     }
@@ -1169,6 +1185,8 @@ impl VoxelRenderer {
     }
 
     pub fn sync_object_pose(&mut self, id: &str, position: [f64; 3], rotation: [f64; 4]) -> bool {
+        // (drawn by its pose: a body, whose shadow may be traced at each frame near the eye)
+        self.shadow_boxes.body(id);
         self.objects.sync_pose(id, position, rotation)
     }
 
@@ -1214,9 +1232,6 @@ impl VoxelRenderer {
             &mut self.tree_lod.store,
             &self.palette,
         );
-        if changed {
-            self.lighting.mark_sun_dirty();
-        }
         changed
     }
 
@@ -1224,7 +1239,6 @@ impl VoxelRenderer {
     /// volume of the same size (`ObjectTrees::update_volume`), else built whole (`upsert_object_volume`).
     pub fn update_object_volume(&mut self, id: &str, vol: &SparseVolume, position: [f64; 3], rotation: [f64; 4]) -> bool {
         if self.objects.update_volume(id, vol, position, rotation, &mut self.tree_lod.store, &self.palette) {
-            self.lighting.mark_sun_dirty();
             return true;
         }
         self.upsert_object_volume(id.to_string(), vol.clone(), position, rotation, None)
@@ -1279,11 +1293,7 @@ impl VoxelRenderer {
 
     /// Remove a destroyed/removed simulation object from the rendered scene.
     pub fn remove_object(&mut self, id: &str) -> bool {
-        let changed = self.objects.remove_by_id(id, &mut self.tree_lod.store);
-        if changed {
-            self.lighting.mark_sun_dirty();
-        }
-        changed
+        self.objects.remove_by_id(id, &mut self.tree_lod.store)
     }
 
     /// Synchronize 64-voxel-aligned particle-water iso-surface clusters (`__fluid_<key>`) with
@@ -1326,8 +1336,6 @@ impl VoxelRenderer {
                     rot,
                     Some(true),
                 );
-            } else {
-                self.lighting.mark_sun_dirty();
             }
         }
         self.fluid_cluster_ids = next_ids;
@@ -1452,7 +1460,7 @@ impl VoxelRenderer {
             self.light_caches = lc;
             self.object_tiles_buf = otb;
             let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
-            self.object_tiles_cpu.resize(tiles.max(1), 1e30);
+            self.object_tiles_cpu.resize(2 * tiles.max(1) + 1, 1e30);
             self.rt_w = tw;
             self.rt_h = th;
         }
@@ -1585,6 +1593,10 @@ impl VoxelRenderer {
         if self.frame >= 4 {
             (self.objects.build_ms, self.objects.build_bricks) = (self.options.object_ms, OBJECT_BRICKS);
         }
+        // (the bodies near the eye out of the sun's maps, marked in the objects' table: its pass leaves them out)
+        self.shadow_boxes.out_of_maps = self.options.sun_bodies;
+        self.shadow_boxes.choose(&self.objects.entries, camera.eye);
+        self.objects.unmapped.clone_from(&self.shadow_boxes.unmapped);
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
@@ -1602,6 +1614,8 @@ impl VoxelRenderer {
         self.tree_lod.step_parts.objects = t_part.elapsed().as_secs_f64() * 1000.0;
         let t_part = std::time::Instant::now();
         self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
+        // (the objects moved, edited, come or gone since the last frame: their old and new boxes traced again in the sun's maps)
+        self.shadow_boxes.track(&self.objects.entries, Some(&mut self.tree_lod.sun_dirty_boxes));
         self.tree_lod.sync_nodes(
             device,
             queue,
@@ -1715,6 +1729,7 @@ impl VoxelRenderer {
         // Sun, sky, horizon, lighting & atmosphere.
         let sun_scale = if self.env.indoor { 0.0 } else { 1.0 };
         p.sun_dir = [sky.light[0], sky.light[1], sky.light[2], 240.0];
+        self.shadow_boxes.params(p, camera.eye, self.frame);
         p.sun_color = [
             sky.light_color[0] * sun_scale,
             sky.light_color[1] * sun_scale,
@@ -1864,6 +1879,8 @@ impl VoxelRenderer {
         );
 
         // Compute per-8×8-tile nearest object distance for `view_tile_compute*.wgsl` at traced size.
+        let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
+        self.object_tiles_cpu.resize(2 * tiles + 1, 1e30);
         self.objects.compute_object_tiles(
             camera.eye,
             fwd,
@@ -1873,8 +1890,23 @@ impl VoxelRenderer {
             [jitter[0] as f64, jitter[1] as f64],
             tw,
             th,
-            &mut self.object_tiles_cpu,
+            &mut self.object_tiles_cpu[..tiles],
         );
+        // (the tiles by list: those no object's box reaches first, their count before them)
+        let (near, lists) = self.object_tiles_cpu.split_at_mut(tiles);
+        let alone = near.iter().filter(|&&d| d >= 1e29).count();
+        lists[0] = alone as f32;
+        let (mut a, mut b) = (1, 1 + alone);
+        for (i, &d) in near.iter().enumerate() {
+            if d >= 1e29 {
+                lists[a] = i as f32;
+                a += 1;
+            } else {
+                lists[b] = i as f32;
+                b += 1;
+            }
+        }
+        self.view_tiles_alone = alone;
         queue.write_buffer(
             &self.object_tiles_buf,
             0,
@@ -2005,14 +2037,24 @@ impl VoxelRenderer {
                 label: Some("view"),
                 timestamp_writes: ts,
             });
-            cp.set_pipeline(if self.options.smooth_surface {
-                &self.view_tile_smooth_pipe
-            } else {
-                &self.view_tile_pipe
-            });
+            let pipes = if self.options.smooth_surface { &self.view_tile_smooth_pipe } else { &self.view_tile_pipe };
             cp.set_bind_group(0, &ray_group_main, &[]);
             cp.set_bind_group(1, &view_bg1, &[]);
-            cp.dispatch_workgroups(tw.div_ceil(8), th.div_ceil(8), 1);
+            // (by list where a quarter of the tiles at least has no object: in big-city, nearly every tile has one, and the lists cost the
+            // pass 0.1 ms there)
+            let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
+            if self.options.view_tile_lists && 4 * self.view_tiles_alone >= tiles {
+                // (a workgroup a tile of each list, 65 535 a row)
+                for (pipe, n) in [(&pipes.terrain, self.view_tiles_alone), (&pipes.objects, tiles - self.view_tiles_alone)] {
+                    if n > 0 {
+                        cp.set_pipeline(pipe);
+                        cp.dispatch_workgroups((n as u32).min(65_535), (n as u32).div_ceil(65_535), 1);
+                    }
+                }
+            } else {
+                cp.set_pipeline(&pipes.whole);
+                cp.dispatch_workgroups(tw.div_ceil(8), th.div_ceil(8), 1);
+            }
         }
 
         let depth_view = self.depth_tex.create_view(&Default::default());
@@ -2588,27 +2630,38 @@ fn create_ray_view_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+/// The view's pipelines of a shader: every tile by one (`viewTile`), or the tiles by list (`viewTilesTerrain`, made without the objects'
+/// walk, and `viewTilesObjects`).
+struct ViewPipes {
+    whole: wgpu::ComputePipeline,
+    terrain: wgpu::ComputePipeline,
+    objects: wgpu::ComputePipeline,
+}
+
 fn build_view_tile_pipe(
     device: &wgpu::Device,
     shaders: &mut ShaderLibrary,
     shader_name: &str,
     ray_layout: &wgpu::BindGroupLayout,
     view_tile_layout: &wgpu::BindGroupLayout,
-) -> Result<wgpu::ComputePipeline, RenderError> {
+) -> Result<ViewPipes, RenderError> {
     let module = shaders.load(device, shader_name)?;
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("tp-view-tile-pl"),
         bind_group_layouts: &[Some(ray_layout), Some(view_tile_layout)],
         immediate_size: 0,
     });
-    Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some(shader_name),
-        layout: Some(&pl),
-        module,
-        entry_point: Some("viewTile"),
-        compilation_options: Default::default(),
-        cache: None,
-    }))
+    let make = |entry: &str, objects: f64| {
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(shader_name),
+            layout: Some(&pl),
+            module,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &[("OBJECTS", objects)], ..Default::default() },
+            cache: None,
+        })
+    };
+    Ok(ViewPipes { whole: make("viewTile", 1.0), terrain: make("viewTilesTerrain", 0.0), objects: make("viewTilesObjects", 1.0) })
 }
 
 fn build_ray_pipe(
@@ -2742,7 +2795,8 @@ fn create_frame_targets(
     let tiles = (w.div_ceil(8) * h.div_ceil(8)).max(1) as u64;
     let object_tiles_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("tp-object-tiles"),
-        size: (tiles * 4).max(16),
+        // (the tiles' distances, then the count of those without objects and the tiles by list)
+        size: ((2 * tiles + 1) * 4).max(16),
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -2954,7 +3008,7 @@ mod tests {
     /// from dark there, every crown's shade darker for a second (Yohan, 04/12: the shadows that flash darker while moving).
     #[test]
     fn the_shade_keeps_its_light_when_the_root_window_moves() {
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects	est-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
         if !oracle_scenes.is_dir() {
             return;
         }
