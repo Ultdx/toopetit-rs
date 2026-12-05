@@ -241,6 +241,9 @@ impl ActiveApp {
         renderer.tree_lod.coarse_ahead = 4.0;
         renderer.tree_lod.follow_asks = true;
         renderer.tree_lod.prefetch_regions = true;
+        // (768 nodes generated a frame at most, not 512: a turn in mountains makes 41 % more in its first second, no frame over 17 ms at
+        // 60 frames/s; 1 024 makes 85 % more, a frame of 20 to 22 ms a turn)
+        renderer.options.max_gen_nodes_per_frame = 768;
         // (14 km for any scene with terrain, Yohan's wish; `--view-km=km` for every scene with a view, `--view-km=0` the scene's own)
         renderer.options.view_distance_m = cfg.measure.view_km.filter(|&km| km > 0.0).map(|km| (km * 1000.0) as f32);
         renderer.options.outdoor_view_m = cfg.measure.view_km.is_none().then_some(14_000.0);

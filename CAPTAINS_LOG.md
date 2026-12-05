@@ -3724,3 +3724,27 @@ of a node arrive, those still too coarse where they stand have the regions their
 The turn of `mountains` at 14 km, the app's settings, A-B-A-B (the children left for their regions in the 1st, 2nd and 3rd seconds):
 without 3 967 / 7 984 / 11 920 (twice the same), with 3 781 / 6 967 / 10 794 and 3 332 / 7 114 / 10 779; the nodes made by 3 s, 135 434
 against 137 986 and 137 874. A small gain, kept; the generator stays busy every frame.
+
+### Session 39, Suite 2 (branch `trees-c`) — 05/12/2026 : The Turn's Refinement, Twice the Nodes a Frame Without the Spikes
+
+**What caps a turn's refinement:** the generator takes one batch a frame of `max_gen_nodes_per_frame` nodes (512: 64 parents); the turn
+of `mountains` at 14 km made 2 300 to 3 300 parents a second, near that cap ("busy" in the trace means only that a batch was pending). At
+1 024 a frame, `tp-bench gpu --gen=1024`: 47 900 nodes in the first second against 26 500, 191 000 by 3 s against 138 000, but the tree's
+step 9.4 to 10.1 ms against 5.2 to 5.4, frames up to 44 to 98 ms. The frames over 22 ms, by part (`--slow`), then four causes:
+- **the instances' clones** (6 to 8.5 ms a frame): a batch cloned each scattered instance it met, a `String` its name. The nodes of 8 cm
+  and coarser now read them in place (`instances_in_lod_each`), their numbers alone; those of 1 to 4 cm keep them whole for their test;
+- **the regions' grids made in the frame** (47 ms once): now made on the regions' threads, with the regions;
+- **the cache's trim** (16 000 regions freed in a frame): their drop moved to the background threads;
+- **the cache's growth** (22 to 25 ms, once a turn, timed apart before it was found): each region held its grid inline (1 KB); a map that
+  grew moved every one of them. Boxed. Also: 2 048 regions given to the job a call at most, the ask and want queues read 4 096 entries a
+  frame at most (neither was the spike; both bound a frame).
+The turn, the app's settings, twice each (nodes made by 1 s / by 3 s; the tree's step; the frame's longest at 60 frames/s paced):
+
+| nodes a frame | by 1 s | by 3 s | step | longest |
+| --- | --- | --- | --- | --- |
+| 512 | 26 500 | 137 800 to 137 900 | 4.7 to 5.0 ms | 14.3 to 14.9 ms |
+| 768 | 37 300 to 37 400 | 163 000 to 163 100 | 6.3 ms | 17.0 to 17.1 ms |
+| 1 024 | 49 100 | 190 600 to 191 600 | 7.6 to 7.7 ms | 20.4 to 21.7 ms |
+
+`tp-app` takes 768. The harvest (perf's item 1): its readback and its nodes' copies measured at 0.4 to 1.3 ms a frame each in a turn, its
+paging 0; left as it is. The trace prints the harvest by part, the walk's end and the batch's prelude apart.
