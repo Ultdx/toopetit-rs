@@ -3350,3 +3350,23 @@ water's only: the goldens' sea has none.
 **Verification** (on `next` `afd94d0`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `water_off`, `standing_rivers`, `water_caves`,
 `water_world_oracle`, `water_rest_oracle`, `basins_oracle`, `shallow_dig_oracle` and `water_thread_oracle` pass. Captures of `test-landscape`, `test-rules` and
 `test-sea` looked at.
+
+### Session 34, Suite 4 (branch `night-4-far-load`) — 05/12/2026 : `test-landscape`'s Load, the Two Faults Found by Session 36
+
+**The frozen frame (7.4 s) is gone.** One brick, pressed by a wheel 4 km away: its parents of levels 4 to 10 were in no node of the tree there, and each was made
+on the CPU with its forest (7.3 s, 3.4 of it level 10), its own scattered objects another 59 ms. Now, as the oracle's `deferParents`:
+- **The generator makes a far edit's missing parents**, one batch at a time, and the edited children are reduced into them when they arrive, then on up
+  the levels (`parents_arrived`). Within 64 m of the eye, levels 1 to 3 are still made at once: a crater is whole in its frame.
+- **The scattered objects standing in a far brick** are made off the frame; the edit waits for them.
+
+The same view, the same car: 22 bricks applied, 0.6 ms in a frame at most, no parent made on the CPU. Test: `far_edits.rs`.
+
+**The load from the air: 9.1 to 5.1 s** (`tp-bench`, `tp-app`'s settings, eye -2600, 420, -900, an idle machine). The 10 km view did not cost it: 8.9 s at 10 km,
+8.6 s at 1 km. Most of it made the models of a hundred kinds of trees, a few a round. **`tp-app`'s warm-up now stops after 4 s** (`RenderOptions::warm_ms`; no limit
+elsewhere), and the rest refines in play: the far trees come in over about 5 s, the image 15 s after the load is the same. `tp-app` itself:
+loaded in 4.8 to 7.5 s (four loads), 3.8 to 4.4 s of it the warm-up. **The 20 to 23 s Session 36 saw was not reproduced.**
+
+**Seen, not fixed:**
+- A step of 92 ms as that scene begins, 88 of it `scattered` (the world's side).
+- `warm_up` does not give stored edits back to the nodes it makes: in play no edit exists before it.
+- A few dark cells on far skylines 35 s after the load (Session 36; eye 4900, 420, 3000, yaw 2.9).
