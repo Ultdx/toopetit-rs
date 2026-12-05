@@ -920,6 +920,7 @@ impl VoxelRenderer {
             device,
             queue,
         );
+        mark("first selection of the objects");
         self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
         self.tree_lod
             .sync_nodes(device, queue, &mut self.atlas, 0, true);
@@ -965,7 +966,10 @@ impl VoxelRenderer {
         );
 
         let start = std::time::Instant::now();
+        // (`TP_LOAD_TRACE`: each round's parts on stderr, ms)
+        let trace = std::env::var_os("TP_LOAD_TRACE").is_some();
         for r in 0..rounds {
+            let t0 = std::time::Instant::now();
             self.tree_lod.press(self.atlas.free_room_share());
             self.tree_lod.rows_room = self.atlas.rows_room();
             let n_gen = self.tree_lod.step_terrain(
@@ -978,6 +982,7 @@ impl VoxelRenderer {
                 self.frame,
                 Some(warm_frustum),
             )?;
+            let t1 = std::time::Instant::now();
             let eff_detail = self.tree_lod.effective_detail(detail);
             self.objects.update(
                 &mut self.tree_lod.store,
@@ -988,7 +993,8 @@ impl VoxelRenderer {
                 device,
                 queue,
             );
-        self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
+            let t2 = std::time::Instant::now();
+            self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
             self.tree_lod
                 .sync_nodes(device, queue, &mut self.atlas, self.frame, true);
             self.atlas.flush(device, queue);
@@ -1002,6 +1008,15 @@ impl VoxelRenderer {
             );
             // (and the regional objects' nodes asked of their samplers back: their trees wait for them)
             let busy = self.objects.regional_busy();
+            if trace {
+                let ms = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f64() * 1e3;
+                eprintln!(
+                    "    warm_up round {r}: terrain {:.1} ms ({n_gen} nodes), objects {:.1} ms, upload {:.1} ms; {busy} regional nodes asked",
+                    ms(t0, t1),
+                    ms(t1, t2),
+                    ms(t2, std::time::Instant::now())
+                );
+            }
             if r > 0 && n_gen == 0 && busy == 0 || start.elapsed().as_secs_f64() * 1000.0 > self.options.warm_ms {
                 break;
             }

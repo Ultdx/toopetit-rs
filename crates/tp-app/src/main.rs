@@ -50,7 +50,8 @@ struct CliConfig {
     shot: Option<(PathBuf, f64)>,
     measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`,
-    /// `crowns`: the F3 panel's "Fine Crowns" changed, `end`: nothing), the longest frame of each stretch between two printed.
+    /// `crowns`: the F3 panel's "Fine Crowns" changed, `scene=<id>`: that scene loaded as the scene list loads it, `end`: nothing), the
+    /// longest frame of each stretch between two printed.
     play: Vec<(f64, String)>,
     /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
     eye: Option<[f64; 5]>,
@@ -345,9 +346,11 @@ impl ActiveApp {
 
     fn switch_scene(&mut self, scene_id: &str) {
         let source = FsAssetSource::new(&self.scenes_dir);
+        let t_load = Instant::now();
         match load_scene(scene_id, &source) {
             Ok(loaded) => match self.renderer.load_scene(&self.ctx, &loaded) {
                 Ok(cam) => {
+                    let t_world = Instant::now();
                     self.current_scene = scene_id.to_string();
                     self.camera = cam;
                     self.default_camera = cam;
@@ -371,12 +374,21 @@ impl ActiveApp {
                         .map(|(id, o)| (id, (o.name.clone(), o.revision)))
                         .collect();
                     self.current_weather = WeatherPreset::Clear;
+                    let t_warm = Instant::now();
                     let _ = self.renderer.warm_up(
                         &self.ctx,
                         &self.camera,
                         self.surface_config.width,
                         self.surface_config.height,
                         32,
+                    );
+                    // (the switch's parts on the console, as the first load's)
+                    println!(
+                        "tp-app: scene '{scene_id}' loaded in {:.2} s (renderer {:.2} s, world {:.2} s, warm-up {:.2} s)",
+                        t_load.elapsed().as_secs_f64(),
+                        (t_world - t_load).as_secs_f64(),
+                        (t_warm - t_world).as_secs_f64(),
+                        t_warm.elapsed().as_secs_f64()
                     );
                     self.set_toast(format!("Loaded scene '{scene_id}'"));
                 }
@@ -743,6 +755,8 @@ impl ActiveApp {
                 self.renderer.options.near_crowns = !self.renderer.options.near_crowns;
                 self.reload_in_place();
             }
+            // (another scene loaded, as the scene list loads it)
+            a if a.starts_with("scene=") => self.switch_scene(&a["scene=".len()..]),
             _ => {}
         }
         if matches!(action.as_str(), "dig" | "explode") {

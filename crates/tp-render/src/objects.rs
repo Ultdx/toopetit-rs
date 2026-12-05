@@ -2617,6 +2617,67 @@ mod regional_tests {
         }
     }
 
+    /// Where the first selection of a scene's ordinary objects goes (B2: `test-castle`'s first upload, 2.9 s in `tp-app`): each object's
+    /// first `select` from the scene's camera at `tp-app`'s detail (half the default angle, 3 m of fine reach), its detailed nodes, and
+    /// what their normals cost on one thread. `cargo test --release -p tp-render --lib where_the_first_selection_goes -- --ignored
+    /// --nocapture`, the scene in `TP_REGIONAL_SCENE` (default `test-castle`).
+    #[test]
+    #[ignore]
+    fn where_the_first_selection_goes() {
+        use rayon::prelude::*;
+        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        let name = std::env::var("TP_REGIONAL_SCENE").unwrap_or_else(|_| "test-castle".into());
+        let loaded = tp_scene::load_scene(&name, &tp_scene::FsAssetSource::new(scenes)).unwrap();
+        let palette = loaded.palette.clone();
+        let cam = crate::renderer::Camera::from_scene(&loaded, None);
+        let mut built: Vec<_> = tp_scene::build_scene_objects(&loaded).unwrap().into_iter().filter(|o| !o.regional).collect();
+        let t = std::time::Instant::now();
+        tp_scene::materialize_all(&mut built, None);
+        let volumes = t.elapsed().as_secs_f64() * 1e3;
+        let t = std::time::Instant::now();
+        let made: Vec<ObjectTreeEntry> =
+            built.into_par_iter().enumerate().filter_map(|(i, o)| ObjectTreeEntry::prepare_built(o, 1 + i as u64, &palette)).collect();
+        let pyramids = t.elapsed().as_secs_f64() * 1e3;
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let (detail, reach) = (crate::tree_lod::DEFAULT_DETAIL_RAD * 0.5, 300.0);
+        let (mut all, mut rows) = (0.0, Vec::new());
+        for mut e in made {
+            e.install(&mut store, &palette);
+            let q = DQuat::from_xyzw(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
+            let eye = (q.inverse() * (DVec3::from_array(cam.eye) - DVec3::from_array(e.position)) * 100.0).to_array();
+            let t = std::time::Instant::now();
+            e.select(&mut store, eye, detail, reach, &palette, None);
+            let ms = t.elapsed().as_secs_f64() * 1e3;
+            all += ms;
+            // (its detailed nodes, and their normals made again on one thread)
+            let (mut nodes, mut detailed, mut stack) = (0usize, Vec::new(), vec![(e.root, e.r_level, BrickKey::new(0, 0, 0))]);
+            while let Some((id, k, key)) = stack.pop() {
+                nodes += 1;
+                if store.kind[id] < 0 {
+                    detailed.push((k, key));
+                }
+                let c = store.child[id];
+                if c > 0 {
+                    let [x, y, z] = key.coords();
+                    for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                        stack.push((c as usize + o, k - 1, BrickKey::new(2 * x + ox, 2 * y + oy, 2 * z + oz)));
+                    }
+                }
+            }
+            let t = std::time::Instant::now();
+            for &(k, key) in &detailed {
+                std::hint::black_box(e.brick_normals_of(k, key, &palette));
+            }
+            let normals = t.elapsed().as_secs_f64() * 1e3;
+            rows.push((ms, e.id.clone(), nodes, detailed.len(), normals));
+        }
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        eprintln!("{name}: volumes {volumes:.0} ms, pyramids {pyramids:.0} ms (all threads); first selection {all:.0} ms on one thread");
+        for (ms, id, nodes, detailed, normals) in rows.iter().take(10) {
+            eprintln!("    {id}: {ms:.0} ms, {nodes} nodes, {detailed} detailed; their normals {normals:.0} ms");
+        }
+    }
+
     /// The game's blast (`tp-app`'s tool: 65 cm, force 1 600) in a wall of `fortress`, from 4, 15 and 40 m, the eye standing still: the
     /// world breaks the wall over its steps, each step's edits drawn at a frame as `tp-app` draws them. No node is left drawn with matter
     /// where the world has none.
