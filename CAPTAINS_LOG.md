@@ -3479,3 +3479,89 @@ node was still drawn whole, solid, inside the crater.
 
 **Verification Gate:** `cargo check --workspace --all-targets` **PASS (0 warnings)**, the wasm check clean; `tp-render`'s regional tests
 **7 passed** (the new one fails without the fix). Not checked in `tp-app`.
+
+### Session 39 (branch `trees-c`) — 05/12/2026 : Track C, the Trees: Forests to the Horizon, the Turn, the Fronds, a View of 14 km
+
+**Reproduced first, on `main` `56d1e7b`** (`play\tp-bench.exe` and its own shaders): `mountains` at Yohan's eye (-384.28, 216.40, -557.13),
+the app's quality (`--budget=app --near-crowns=1 --warm-ms=4000`), paced at 60 frames/s, warmed up looking away, then turned 180° to the
+valley.
+- **The wall:** with a view of 14 km the forest ends in a line about 2 km out, the valley beyond it bare.
+- **The pop-in:** no tree at frames 1, 10 and 30 (0.5 s), the first at frame 60 (1 s), the forest whole at frame 120; the generator busy
+  every frame of the three seconds (2 300 to 3 000 parents a second) and still refining.
+
+**C1, the far forests.** The lead was right: `instances_for_batch` gives no object to a node coarser than level 7 (cells of 1.28 m). It
+cannot simply be lifted: the scatter's regions are squares of 10.24 m, about 6 million for a view of 14 km, and `mountains` alone has 0.03
+trees a square metre under 100 m. **The far canopy** (the port's own; the oracle draws nothing there): past level 7 the terrain's GPU
+generator draws each rule of trees as its forest (`canopyAt`, `canopyCell` in `terrain_gen.wgsl` and its inclusions twin):
+- a rule covers a column with the chance its crowns cover the ground there, 1 − e^−(density × cover × zone weight), between its bases'
+  bounds (`above`, `below`, the sink), never on the pyramid nor in a river's bed; a rule smaller than half a cell left out, as the stamping
+  leaves it; its columns grouped in blocks about a crown wide, each block's tree 0.8 to 1 of its height, its crown's mean bottom to top;
+- the crowns' figures from one design of each rule, its spheres alone, no voxels (`TreeGenerator::crown_profile`,
+  `TerrainChunkJob::tree_traits`, once, on the background threads);
+- **the cover as level 7 draws it,** where the canopy takes over: measured on `mountains`' valley, 15.4 % of the columns crowned at levels
+  5 and 6, 23.6 % at level 7 (a cell of 1.28 m crowned where a crown is in part); the footprint alone gave 12.4 %, a canopy visibly paler
+  and sparser than the trees it continues. The footprint is now grown by its border at that level (4 × 0.75 × 1.28 m × its radius): 23.5 %;
+- the generator's `RAW` heights reused for the columns' crowns once the node's structure is decided: no more workgroup memory;
+- `RenderOptions::far_canopy`: on in `tp-app` (F3: "Far Forests"), off elsewhere; `tp-bench gpu --canopy=1`.
+Seen at 14 km from Yohan's eye: the forest goes on past where main's ends, to the mountains' feet; still a little paler than the stamped
+band, its seam faint. Tests `far_canopy.rs` (639 trees placed over 2 × 160 × 160 columns of the valley, 629 expected from the canopy's
+rule; the default fronds) and `the_far_canopy_covers_the_ground_as_the_stamped_trees_do` (GPU).
+
+**C1, the turn.** The tree's trace counts now why a batch leaves a node for later. The nodes waited for their scatter **regions**: 3 300
+to 13 300 children a second, against 0 to 51 for the variants; the regions' cache was never cleared in these runs. Nearly every new parent
+of a turn waited once, and asked again 100 ms later.
+- **Coarse ahead** (`RenderTreeLod::coarse_ahead`, `tp-app`: 4): the nodes no ray asked for are refined while four times coarser than the
+  view wants, whichever way the eye looks. A turn shows the coarse ground and its canopy from its first frame (main: nothing until 0.5 s).
+- **Follow** (`follow_asks`, on in `tp-app`): the children of a node the rays asked for, still too coarse, asked for as they arrive (1 050
+  in the turn's first second), a level a batch rather than a readback.
+- A parent left for its regions is asked again as soon as regions come back, not 100 ms later: in one run the waits fell from 8 300 to
+  6 200 in the turn's second second, not in its third (12 100 against 11 000); a small gain, kept.
+- The regions are placed on a pool of their own (2 to 4 threads), not the background pool where the trees' variants (100 to 400 ms each)
+  held them; asks that came while it placed are placed together. The coarse levels' regions are shared by the levels that read the same
+  rules (levels 4 to 7 kept a copy each). A full cache keeps its nearest half instead of being cleared. The pool alone moved neither the
+  waits nor the frames: it is kept for what the variants held, not measured apart.
+
+**C2, the fronds.**
+- **Any scene with trees has fronds** (`TerrainChunkJob::default_foliage`, `RenderOptions::default_fronds`, on in `tp-app`): a scene that
+  gives no `environment.foliage` gets one shape a kind of crown, needles for a conifer's (its leader) and leaves for the others, in its
+  crown's colour as `test-forest`'s are made from its palette (a leaf 0.92 of it, its tip 1.3; a needle 0.9, its tip 1.4). Never by the
+  scene's name; a scene's own look is kept.
+- **The volume, checked:** a broadleaf's voxel crown is a main sphere and its satellites, about 1.3 times its anchor's radius; its fronds
+  reach 0.9 to 1.15 of it. Seen alone among `test-forest`'s trees, the voxel crowns are larger, smoother pads. The fronds now spread 2 radii
+  around their anchor (the oracle's 1.1) and are 1.67 times as many (`frond_fill`).
+- **The hand-over:** measured among `test-forest`'s trees (1080p, the app's detail, A-B-A-B, the view pass in ms):
+
+| | view | fronds | GPU |
+| --- | --- | --- | --- |
+| the oracle's crowns and fronds | 5.05 to 5.12 | 0.06 | 9.5 to 9.7 |
+| near crowns as on `main` (air to 21 m, fronds to 30 m) | 5.96 to 6.07 | 0.14 | 10.7 |
+| air to 56 m, fronds to 75 m | 7.50 to 7.63 | 0.31 | 12.5 |
+| air to 18 m, fronds to 75 m over the crowns | 5.86 to 5.95 | 0.37 | 10.8 |
+| **air to 10 m, fronds to 75 m over the crowns** | **5.30 to 5.49** | **0.35** | **10.25** |
+
+  Pushing the crowns' air out costs the view's rays: they go through every crown within it. Kept instead: the voxel crowns whole to the view
+  from 10 to 14 m (`crown_air`), the fronds drawn over them to 75 m, fewer and larger from 25 to 55 m (`frond_range`, `frond_thin`). Up
+  close the trees are still wood and fronds alone; further, the fronds cover the crown they fill, and shrink away only past 60 m. The near
+  crowns' cost on the view pass falls from +0.9-1.0 ms to +0.25-0.45 over the oracle's (the perf track's item); the GPU frame 0.5 ms less
+  than with `main`'s near crowns. Air to 10 and to 18 m look alike there.
+
+**C3, the view.** `tp-app` draws every scene with terrain to 14 km (`RenderOptions::outdoor_view_m`); `--view-km=km` asks another view of
+any scene with one, `--view-km=0` keeps the scene's own; F3's slider shows what the next load draws. A scene without terrain (`fortress`,
+`test-patterns`) keeps its own. At each scene's camera, the app's quality, 60 frames/s paced (GPU ms, its own view then 14 km):
+`mountains` 6.91 / 7.05, `test-river` 5.95 / 6.04, `test-forest` 6.69 / 7.02, `test-sea` 5.70 / 6.28, `dunes` 8.61 / 9.13,
+`test-landscape` 6.18 / 6.33; loads unchanged, none dropping a frame. Not done: the far sun map (`sunMapWorld`) for scenes that set
+none, terrain-lod's sun maps.
+
+**Found on the way:** `the_shade_keeps_its_light_when_the_root_window_moves` (terrain-lod's) never ran: a tab in its scenes' path made it
+return at once. Told; fixed on `b-shadows`. The same slip in a test of this session was caught by its 0.00 s.
+
+**Verification** (tip merged with `origin/main` `a17553a`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean;
+`far_canopy.rs` 3 passed (one a measure, ignored by default), `foliage_held.rs` passed; `relief_uniform_offsets_match_wgsl_naga_reflection`
+and `the_far_canopy_covers_the_ground_as_the_stamped_trees_do` passed (level 7 stamped 22.8 % of the columns crowned, level 8's canopy
+21.1 %, none without the option); `tp-bench shaders` 58/58; `gen-parity` PASS. The gates' `gpu` (test-forest, test-river, lab, big-city,
+the renderer's defaults, every option above off), `main` `56d1e7b` (`play`) then this tip, twice (GPU ms): test-forest 6.54, 7.22 / 5.51,
+6.07; test-river 5.13, 5.10 / 4.99, 5.04; lab 3.38, 3.36 / 3.37, 3.45; big-city 17.72, 17.75 / 16.90, 17.54. Not tried by hand in
+`tp-app`'s window.
+
+**Left:** the canopy a little paler than the stamped band; the far sun map for scenes that set none; the regions' waits in a turn (the
+generator stays busy every frame); the tree's step while bricks stream (perf's item 1: the harvest copies about 7.5 KB a node).
