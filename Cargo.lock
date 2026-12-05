@@ -2941,6 +2941,7 @@ dependencies = [
  "egui-winit",
  "glam 0.34.3",
  "serde_json",
+ "tp-game",
  "tp-math",
  "tp-physics",
  "tp-render",
@@ -2978,6 +2979,16 @@ dependencies = [
  "tp-voxel",
  "tp-world",
  "wgpu",
+]
+
+[[package]]
+name = "tp-game"
+version = "0.1.0"
+dependencies = [
+ "tp-physics",
+ "tp-render",
+ "tp-world",
+ "web-time",
 ]
 
 [[package]]
