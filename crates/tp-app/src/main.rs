@@ -51,7 +51,8 @@ struct CliConfig {
     shot: Option<(PathBuf, f64)>,
     measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`,
-    /// `crowns`: the F3 panel's "Fine Crowns" changed, `end`: nothing), the longest frame of each stretch between two printed.
+    /// `crowns`: the F3 panel's "Fine Crowns" changed, a weather by name (`storm`, `downpour`, …), `end`: nothing), the longest frame of each
+    /// stretch between two printed.
     play: Vec<(f64, String)>,
     /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
     eye: Option<[f64; 5]>,
@@ -744,7 +745,12 @@ impl ActiveApp {
                 self.renderer.options.near_crowns = !self.renderer.options.near_crowns;
                 self.reload_in_place();
             }
-            _ => {}
+            // (`storm`, `downpour`, `clear`…: the weather chosen by name, as the F3 panel's buttons send it)
+            name => {
+                if let Some(p) = WeatherPreset::ALL.into_iter().find(|p| p.name() == name) {
+                    self.world.apply_command(Command::Weather(p.command_at([self.camera.eye[0], self.camera.eye[2]], true)));
+                }
+            }
         }
         if matches!(action.as_str(), "dig" | "explode") {
             self.fire_active_tool();
