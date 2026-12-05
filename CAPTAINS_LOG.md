@@ -4113,3 +4113,8 @@ The turn, the app's settings, twice each (nodes made by 1 s / by 3 s; the tree's
 
 `tp-app` takes 768. The harvest (perf's item 1): its readback and its nodes' copies measured at 0.4 to 1.3 ms a frame each in a turn, its
 paging 0; left as it is. The trace prints the harvest by part, the walk's end and the batch's prelude apart.
+
+**Verification** (tip merged with `origin/main` `5975033`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean;
+`far_canopy.rs` and `foliage_held.rs` passed; `a_cut_tree_is_drawn_once` and the canopy's GPU test passed (levels 7 and 8 22.8 %);
+`tp-bench shaders` 58/58, `gen-parity` PASS. The gates' `gpu`, `main` `56d1e7b` (`play`) then this tip, twice (GPU ms): test-forest
+7.82, 6.87 / 6.51, 6.28; test-river 6.19, 5.71 / 5.52, 5.13; lab 4.13, 5.46 / 3.50, 5.19; big-city 17.53, 18.29 / 16.17, 19.20.
