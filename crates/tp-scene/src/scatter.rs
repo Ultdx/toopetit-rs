@@ -53,9 +53,12 @@ fn trim_regions<K: Copy + Eq + std::hash::Hash>(map: &mut FxHashMap<K, CachedReg
         return;
     }
     far.select_nth_unstable_by_key(keep, |e| e.0);
-    for (_, k) in &far[keep..] {
-        map.remove(k);
-    }
+    let gone: Vec<CachedRegion> = far[keep..].iter().filter_map(|(_, k)| map.remove(k)).collect();
+    // (dropped on the background threads: 16 000 regions and their instances' names freed in the frame took 25 to 60 ms of it)
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::background::background().spawn(move || drop(gone));
+    #[cfg(target_arch = "wasm32")]
+    drop(gone);
 }
 
 /// The key of the coarse regions that a level of least dimension `min_dim` reads: the least dimension of the rules it reads (those whose
