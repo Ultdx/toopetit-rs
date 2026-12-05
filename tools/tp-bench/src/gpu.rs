@@ -168,6 +168,10 @@ pub fn run(args: &[String]) -> ExitCode {
     // left coarse; `--unbounded` as before)
     let unbounded = args.iter().any(|a| a == "--unbounded");
     renderer.options.light_debug = light_debug;
+    // (`--hours=<0..24>`: the time of day, `tp-app`'s slider; 10.5 by default: a low sun over the water, its glitter to the horizon)
+    if let Some(h) = flag_value(args, "hours").and_then(|s| s.parse::<f32>().ok()) {
+        renderer.options.time_of_day = Some(h);
+    }
     // (`--near-crowns=1|0`: the trees up close in branches and fronds alone, or with their voxel crowns)
     if let Some(v) = flag_value(args, "near-crowns") {
         renderer.options.near_crowns = v != "0";

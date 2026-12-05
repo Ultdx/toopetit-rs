@@ -9,7 +9,7 @@
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
-use tp_scene::weather::{MAX_EVENTS, Strike, WeatherEvent, event_problem, preset_event};
+use tp_scene::weather::{MAX_EVENTS, Strike, Weather, WeatherEvent, WeatherLightning, WeatherState, event_problem, preset_event};
 use tp_voxel::{BRICK_CELLS, BrickKey, VOXEL as VOXEL_SIZE_M};
 
 use crate::commands::CommandOutcome;
@@ -50,6 +50,7 @@ pub enum WeatherPreset {
     Cloudy,
     Overcast,
     Rain,
+    Downpour,
     Storm,
     Snow,
     Blizzard,
@@ -63,6 +64,7 @@ impl WeatherPreset {
             Self::Cloudy => "cloudy",
             Self::Overcast => "overcast",
             Self::Rain => "rain",
+            Self::Downpour => "downpour",
             Self::Storm => "storm",
             Self::Snow => "snow",
             Self::Blizzard => "blizzard",
@@ -74,7 +76,99 @@ impl WeatherPreset {
     pub fn command(self) -> WeatherCommand {
         WeatherCommand { event: Some(preset_event(self.name(), PRESET_FADE)), drop_fronts: false, clear: true }
     }
+
+    /// The weathers in the order a panel lists them.
+    pub const ALL: [Self; 8] =
+        [Self::Clear, Self::Cloudy, Self::Overcast, Self::Rain, Self::Downpour, Self::Storm, Self::Snow, Self::Blizzard];
+
+    /// Its name as a panel shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Clear => "Clear",
+            Self::Cloudy => "Cloudy",
+            Self::Overcast => "Overcast",
+            Self::Rain => "Rain",
+            Self::Downpour => "Downpour",
+            Self::Storm => "Storm",
+            Self::Snow => "Snow",
+            Self::Blizzard => "Blizzard",
+        }
+    }
+
+    /// As `tp-app` sends it (not the oracle's when `heavy_storm`, session 44): [`Self::command`], but the storm a downpour with its
+    /// lightning around `centre` (x, z: where the eye is), as [`STORM_HEAVY`] says. The oracle's storm rains as a shower (0.75) and
+    /// flashes only where an event or the scene asks: in play it looked like rain under a dark sky. The goldens send [`Self::command`].
+    pub fn command_at(self, centre: [f64; 2], heavy_storm: bool) -> WeatherCommand {
+        let mut c = self.command();
+        if heavy_storm
+            && self == Self::Storm
+            && let Some(e) = c.event.as_mut()
+        {
+            let h = STORM_HEAVY;
+            e.fields.rain = Some(h.rain);
+            e.fields.wind = Some(h.wind);
+            e.fields.gust = Some(h.gust);
+            e.fields.storm = Some(h.storm);
+            e.lightning = Some(WeatherLightning {
+                rate: Some(h.lightning),
+                ground: Some(h.ground),
+                radius: Some(0.0),
+                reach: Some(h.reach),
+                centre: Some(serde_json::json!([centre[0], centre[1]])),
+                ..Default::default()
+            });
+        }
+        c
+    }
+    /// The weather in play as a panel lights it (session 44): the preset whose fields, over the scene's own weather, give where the
+    /// weather is going ([`Weather::heading`]: the fades of the events begun over, fronts apart), the storm the oracle's or the app's;
+    /// none when a slider or the scene's own events took it away from all of them. A preset just chosen lights at once, its fade
+    /// not over; Clear (the scene's own weather) last, a preset the scene's weather already is lit rather than it.
+    pub fn in_play(w: &Weather, t: f64) -> Option<Self> {
+        let now = w.heading(t);
+        let mut order = Self::ALL;
+        order.rotate_left(1);
+        order.into_iter().find(|p| {
+            let heavy = p.command_at([0.0, 0.0], true).event;
+            [p.command().event, heavy].into_iter().flatten().any(|e| same_weather(&now, &w.settled_under(&e)))
+        })
+    }
 }
+
+/// Two states of the weather the same but for a slider's rounding (fronts apart; the wind's direction within a degree).
+fn same_weather(a: &WeatherState, b: &WeatherState) -> bool {
+    let close = |x: f64, y: f64| (x - y).abs() <= 0.01 * (1.0 + y.abs());
+    let turn = (a.wind_dir - b.wind_dir).rem_euclid(std::f64::consts::TAU);
+    close(a.clouds, b.clouds)
+        && close(a.cirrus, b.cirrus)
+        && close(a.wind, b.wind)
+        && close(a.gust, b.gust)
+        && close(a.storm, b.storm)
+        && close(a.rain, b.rain)
+        && close(a.snow, b.snow)
+        && close(a.rainbow, b.rainbow)
+        && close(a.sea, b.sea)
+        && turn.min(std::f64::consts::TAU - turn) <= 1f64.to_radians()
+}
+
+/// The storm `tp-app` sends by name (`WeatherPreset::command_at`): a downpour (60 mm/h) in a gusting wind, a flash every 2.5 s within
+/// `reach` m of the eye, a third of them bolts to the ground. Their `radius` is 0: drawn and heard, they neither blast nor light fires
+/// (a front's strikes do, from the weather panel).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeavyStorm {
+    pub rain: f64,
+    pub wind: f64,
+    pub gust: f64,
+    pub storm: f64,
+    /// Flashes a second.
+    pub lightning: f64,
+    /// The share of them that reach the ground.
+    pub ground: f64,
+    /// How far from the eye they fall (m).
+    pub reach: f64,
+}
+
+pub const STORM_HEAVY: HeavyStorm = HeavyStorm { rain: 1.0, wind: 16.0, gust: 0.8, storm: 0.95, lightning: 0.4, ground: 0.35, reach: 6000.0 };
 
 impl VoxelWorld {
     /// The weather's time: the simulated seconds of the step (`tick / 60`), never a sum of steps.
@@ -323,5 +417,82 @@ impl VoxelWorld {
         self.snow_stepper.columns_updated += 1;
         self.snow_stepper.bricks_updated += n as u64;
         n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tp_scene::weather::{Weather, WeatherFields, preset_event};
+
+    /// The storm `tp-app` sends (session 44): a downpour with lightning around the eye, its bolts neither blasting nor lighting fires; the
+    /// other weathers, and the storm without `heavy_storm`, the oracle's preset as `command` sends it (the goldens').
+    #[test]
+    fn the_apps_storm_is_a_downpour_with_lightning_around_the_eye() {
+        let centre = [1200.0, -300.0];
+        for p in WeatherPreset::ALL {
+            assert_eq!(p.command_at(centre, false), p.command(), "{}", p.name());
+            if p != WeatherPreset::Storm {
+                assert_eq!(p.command_at(centre, true), p.command(), "{}", p.name());
+            }
+            assert!(p == WeatherPreset::Clear || preset_event(p.name(), 4.0).fields != Default::default(), "{} is a preset", p.name());
+        }
+        let c = WeatherPreset::Storm.command_at(centre, true);
+        assert!(c.clear && !c.drop_fronts);
+        let e = c.event.clone().unwrap();
+        assert_eq!(e.fields.rain, Some(STORM_HEAVY.rain));
+        assert!(e.fields.rain > preset_event("storm", 4.0).fields.rain, "heavier than the oracle's storm");
+        let l = e.lightning.as_ref().unwrap();
+        assert_eq!(l.radius, Some(0.0), "drawn, never blasting");
+        assert!(event_problem(&e).is_none(), "{:?}", event_problem(&e));
+        // (its flashes: about one every 2.5 s, all within its reach of the eye, a third or so to the ground)
+        let mut w = Weather::from_value(None, 7);
+        w.add(e);
+        let mut s = Vec::new();
+        w.strikes(10.0, 310.0, &mut s);
+        assert!((80..=160).contains(&s.len()), "{} flashes in 300 s", s.len());
+        assert!(s.iter().all(|s| (s.x - centre[0]).hypot(s.z - centre[1]) <= STORM_HEAVY.reach + 1e-6));
+        let ground = s.iter().filter(|s| s.ground).count();
+        assert!(ground * 5 > s.len() && ground * 2 < s.len(), "{ground} of {} to the ground", s.len());
+    }
+    /// F3's weather row lights the weather in play (session 44): the preset chosen at once, the oracle's storm or the app's, none once a
+    /// slider moved it or under a scene's own storm (not a front's), the preset again when the slider is back.
+    #[test]
+    fn the_weather_in_play_is_the_preset_it_goes_to() {
+        let mut w = Weather::from_value(Some(&serde_json::json!({"clouds": 0.25, "cirrus": 0.3, "wind": 5})), 3);
+        assert_eq!(WeatherPreset::in_play(&w, 0.0), Some(WeatherPreset::Clear), "the scene's own weather, no event");
+        let send = |w: &mut Weather, c: WeatherCommand, at: f64| {
+            if c.clear {
+                w.set_events(Vec::new());
+            }
+            let mut e = c.event.unwrap();
+            e.at = Some(at);
+            w.add(e);
+        };
+        for p in WeatherPreset::ALL {
+            for heavy in [false, true] {
+                send(&mut w, p.command_at([0.0, 0.0], heavy), 10.0);
+                assert_eq!(WeatherPreset::in_play(&w, 9.0), Some(WeatherPreset::Clear), "{} not begun: the scene's own", p.name());
+                assert_eq!(WeatherPreset::in_play(&w, 10.5), Some(p), "{} heavy {heavy}, its fade not over", p.name());
+                assert_eq!(WeatherPreset::in_play(&w, 100.0), Some(p), "{} heavy {heavy}", p.name());
+            }
+        }
+        // (a slider: the rain moved off the downpour's, then back)
+        send(&mut w, WeatherPreset::Downpour.command(), 0.0);
+        let slider = |at: f64, fields: WeatherFields| WeatherEvent { at: Some(at), fade: Some(4.0), fields, ..Default::default() };
+        let rain = |at: f64, v: f64| slider(at, WeatherFields { rain: Some(v), ..Default::default() });
+        w.add(rain(20.0, 0.8));
+        assert_eq!(WeatherPreset::in_play(&w, 21.0), None);
+        w.add(rain(30.0, 1.0));
+        assert_eq!(WeatherPreset::in_play(&w, 31.0), Some(WeatherPreset::Downpour));
+        // (the wind turned by a slider)
+        w.add(slider(40.0, WeatherFields { wind_dir: Some(2.0), ..Default::default() }));
+        assert_eq!(WeatherPreset::in_play(&w, 41.0), None);
+        // (a scene's own storm over the whole sky, no preset's; test-weather's is a front, apart as the fronts are: Clear until it
+        // is overhead)
+        let own = serde_json::json!({"clouds": 0.25, "cirrus": 0.3, "wind": 5, "events": [
+            {"at": 0, "fade": 120, "clouds": 1, "storm": 0.95, "rain": 0.9, "wind": 14, "gust": 0.7}]});
+        let w = Weather::from_value(Some(&own), 3);
+        assert_eq!(WeatherPreset::in_play(&w, 1.0), None);
     }
 }

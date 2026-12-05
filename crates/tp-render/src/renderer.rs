@@ -962,6 +962,9 @@ impl VoxelRenderer {
 
         // Initial upload of object trees + root terrain nodes around the spawn camera.
         let (detail_scale, reach_cm) = (self.detail_scale_now(), self.reach_now() * 100.0);
+        // (the normals of the bricks it selects made on all threads first: one by one in the selection, `test-castle`'s took 2.9 s)
+        self.objects.make_wanted_normals(camera.eye, DEFAULT_DETAIL_RAD * detail_scale, reach_cm, &self.palette);
+        mark("objects' normals");
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
@@ -971,6 +974,7 @@ impl VoxelRenderer {
             device,
             queue,
         );
+        mark("first selection of the objects");
         self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
         self.tree_lod
             .sync_nodes(device, queue, &mut self.atlas, 0, true);
@@ -1016,7 +1020,13 @@ impl VoxelRenderer {
         );
 
         let start = std::time::Instant::now();
+        // (`TP_LOAD_TRACE`: each round's parts on stderr, ms)
+        let trace = std::env::var_os("TP_LOAD_TRACE").is_some();
+        let mut rounds_done = 0;
+        // (the normals of the objects' bricks it selects made on all threads first, as the load's)
+        self.objects.make_wanted_normals(camera.eye, self.tree_lod.effective_detail(detail), reach_cm, &self.palette);
         for r in 0..rounds {
+            let t0 = std::time::Instant::now();
             self.tree_lod.press(self.atlas.free_room_share());
             self.tree_lod.rows_room = self.atlas.rows_room();
             let n_gen = self.tree_lod.step_terrain(
@@ -1029,6 +1039,7 @@ impl VoxelRenderer {
                 self.frame,
                 Some(warm_frustum),
             )?;
+            let t1 = std::time::Instant::now();
             let eff_detail = self.tree_lod.effective_detail(detail);
             self.objects.update(
                 &mut self.tree_lod.store,
@@ -1039,7 +1050,8 @@ impl VoxelRenderer {
                 device,
                 queue,
             );
-        self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
+            let t2 = std::time::Instant::now();
+            self.tree_lod.sun_dirty_boxes.append(&mut self.objects.sun_boxes);
             self.tree_lod
                 .sync_nodes(device, queue, &mut self.atlas, self.frame, true);
             self.atlas.flush(device, queue);
@@ -1053,6 +1065,16 @@ impl VoxelRenderer {
             );
             // (and the regional objects' nodes asked of their samplers back: their trees wait for them)
             let busy = self.objects.regional_busy();
+            if trace {
+                let ms = |a: std::time::Instant, b: std::time::Instant| (b - a).as_secs_f64() * 1e3;
+                eprintln!(
+                    "    warm_up round {r}: terrain {:.1} ms ({n_gen} nodes), objects {:.1} ms, upload {:.1} ms; {busy} regional nodes asked",
+                    ms(t0, t1),
+                    ms(t1, t2),
+                    ms(t2, std::time::Instant::now())
+                );
+            }
+            rounds_done = r + 1;
             if r > 0 && n_gen == 0 && busy == 0 || start.elapsed().as_secs_f64() * 1000.0 > self.options.warm_ms {
                 break;
             }
@@ -1060,6 +1082,14 @@ impl VoxelRenderer {
             if busy > 0 {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
+        }
+        if trace {
+            eprintln!(
+                "    warm_up ended after {rounds_done} rounds, {:.0} ms: {} tree nodes, {} regional nodes sampled",
+                start.elapsed().as_secs_f64() * 1e3,
+                self.tree_lod.store.count,
+                self.objects.regional_received()
+            );
         }
         if let (true, Some(rt)) = (self.options.foliage, self.tree_lod.terrain.as_mut()) {
             self.foliage.warm_up(rt, camera.eye);
@@ -1073,6 +1103,30 @@ impl VoxelRenderer {
     /// rebuilding its brick tree.
     /// A blast's shock wave at `p` (`planner.ts:shockwave`): its front growing to `radius` m in 0.7 s, pushing the image out by up to
     /// `strength` of its height near it; `now`: the effects' clock (s, the time given to `render_frame`). 8 at most.
+    /// The scene's fog and atmosphere as they are drawn (`weather_frame::Atmosphere`, a panel's).
+    pub fn atmosphere(&self) -> crate::weather_frame::Atmosphere {
+        let e = &self.env;
+        crate::weather_frame::Atmosphere {
+            view_distance: e.view_distance,
+            fog_start: e.fog_start_frac,
+            fog_density: e.fog_density,
+            fog_height: e.fog_height,
+            fog_falloff: e.fog_falloff,
+            fog_height_density: e.fog_height_density,
+            scatter: e.scatter,
+            scatter_g: e.scatter_g,
+        }
+    }
+
+    /// Change the fog and atmosphere live (the oracle's `setEnvironment` from `weather-panel.ts`); the terrain's reach stays the
+    /// load's (`options.view_distance_m`, at a reload).
+    pub fn set_atmosphere(&mut self, a: &crate::weather_frame::Atmosphere) {
+        let e = &mut self.env;
+        (e.view_distance, e.fog_start_frac, e.fog_density) = (a.view_distance, a.fog_start, a.fog_density);
+        (e.fog_height, e.fog_falloff, e.fog_height_density, e.scatter, e.scatter_g) =
+            (a.fog_height, a.fog_falloff, a.fog_height_density, a.scatter, a.scatter_g);
+    }
+
     /// The world's weather when its events changed (`weather/v1`; the page's `world.weather.setEvents(m.weather)`, by the weather's
     /// `revision`): the frame's weather is then the world's, its rain, snow and bolts those the world simulates (the same flashes
     /// from the same events, seed and time). A scene without weather has one once events arrive, none when they are cleared again.
@@ -2259,6 +2313,7 @@ impl VoxelRenderer {
                 self.weather_now.snow_flakes,
                 self.options.precip_radius,
                 self.weather_now.time,
+                self.weather_now.heavy,
                 &mut self.timer,
             );
         }

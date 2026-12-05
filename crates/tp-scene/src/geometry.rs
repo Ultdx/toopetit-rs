@@ -3138,11 +3138,33 @@ struct MasonryRule {
 
 struct GeometryDepth<'a> {
     geom: &'a CompiledGeometry,
+    /// The last brick's lattice: the cells of a brick read it without the geometry's lock (a laid cell read it up to three times
+    /// through it, `test-castle`'s paved tower 7.8 s on one thread, B2).
+    last: std::cell::RefCell<Option<((i32, i32, i32), Arc<[f64; 125]>)>>,
+}
+
+impl<'a> GeometryDepth<'a> {
+    fn new(geom: &'a CompiledGeometry) -> Self {
+        Self { geom, last: std::cell::RefCell::new(None) }
+    }
+
+    /// The lattice of the brick holding `(x, y, z)` (`CompiledGeometry::lattice_of`), the last one kept.
+    fn lattice(&self, x: i32, y: i32, z: i32) -> Arc<[f64; 125]> {
+        let key = (x >> 4, y >> 4, z >> 4);
+        if let Some((k, d)) = self.last.borrow().as_ref() {
+            if *k == key {
+                return Arc::clone(d);
+            }
+        }
+        let d = self.geom.lattice_of(x, y, z);
+        *self.last.borrow_mut() = Some((key, Arc::clone(&d)));
+        d
+    }
 }
 
 impl<'a> DepthField for GeometryDepth<'a> {
     fn sample_depth(&self, x: i32, y: i32, z: i32) -> (f64, usize, f64, f64, f64) {
-        let d = self.geom.lattice_of(x, y, z);
+        let d = self.lattice(x, y, z);
         let fx = (x & 15) as f64 + 0.5;
         let fy = (y & 15) as f64 + 0.5;
         let fz = (z & 15) as f64 + 0.5;
@@ -3175,7 +3197,7 @@ impl<'a> DepthField for GeometryDepth<'a> {
     }
 
     fn grain(&self, x: i32, y: i32, z: i32) -> usize {
-        let d = self.geom.lattice_of(x, y, z);
+        let d = self.lattice(x, y, z);
         let (mut ax, mut ay, mut az) = (0.0, 0.0, 0.0);
         for k in 0..5 {
             for j in 0..5 {
@@ -3195,7 +3217,7 @@ impl<'a> DepthField for GeometryDepth<'a> {
         if let Some(&v) = self.geom.directions.read().unwrap().get(&key) {
             return v;
         }
-        let d = self.geom.lattice_of(x, y, z);
+        let d = self.lattice(x, y, z);
         let dir = face_direction(&d);
         let mut map = self.geom.directions.write().unwrap();
         if map.len() > 8192 {
@@ -3493,7 +3515,7 @@ impl CompiledGeometry {
         }
         if let Some(ref tiling) = self.tiling {
             let depth_ref = if tiling.reads > 0.0 || tiling.faces {
-                Some(GeometryDepth { geom: self })
+                Some(GeometryDepth::new(self))
             } else {
                 None
             };
@@ -3774,7 +3796,7 @@ impl VoxelGenerator for CompiledGeometry {
             if let Some(ref tiling) = self.tiling {
                 if let Some(t) = tiling.rule_for(m) {
                     let depth_ref = if tiling.reads > 0.0 || tiling.faces {
-                        Some(GeometryDepth { geom: self })
+                        Some(GeometryDepth::new(self))
                     } else {
                         None
                     };
@@ -3913,7 +3935,7 @@ impl VoxelGenerator for CompiledGeometry {
         }
         let depth_ref = self.tiling.as_ref().and_then(|t| {
             if t.reads > 0.0 || t.faces {
-                Some(GeometryDepth { geom: self })
+                Some(GeometryDepth::new(self))
             } else {
                 None
             }

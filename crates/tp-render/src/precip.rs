@@ -109,6 +109,7 @@ impl PrecipPassGpu {
         snow: f32,
         radius: f32,
         time: f32,
+        heavy: f32,
         timer: &mut PassTimer,
     ) {
         if rain <= 0.0 && snow <= 0.0 {
@@ -122,7 +123,8 @@ impl PrecipPassGpu {
             if *count <= 0.0 {
                 continue;
             }
-            let u = [radius, radius * 1.4, time, 0.0, kind[0], kind[1], kind[2], kind[3]];
+            // (box.w: how much of a downpour the rain is drawn as, `WeatherFrame::heavy`)
+            let u = [radius, radius * 1.4, time, if k == 0 { heavy } else { 0.0 }, kind[0], kind[1], kind[2], kind[3]];
             queue.write_buffer(&self.uniforms[k], 0, bytemuck::cast_slice(&u));
             groups.push((
                 count.round() as u32,

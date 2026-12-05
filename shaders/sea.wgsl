@@ -203,26 +203,32 @@ fn snoise(p: vec2f) -> vec3f {
 // other across it (sliding alone, a pattern is seen to move as one sheet); octaves turned from each other. Each octave fades as its cells
 // come under 2 to 4 of the pixel's footprint (foot, m; phase 30h.5: by 20 to 80 m from the eye, the sea was a mirror past them); z: the
 // slope's variance it lost so (the sun's highlight widens by it: an octave faded is a rougher surface in the pixel, not a smoother one).
-fn ripple(p: vec2f, foot: f32) -> vec3f {
+fn ripple(p: vec2f, foot: f32, both: bool) -> vec3f {
   let turn = mat2x2f(0.8, 0.6, -0.6, 0.8);
   let s = 0.0047 * min(mix(P.seaWind.z, P.frontExtra.y, cloudFront(p)), 2.5);
   var g = vec2f(0.0); var lost = 0.0; var q = p; var f = 1.7; var m = mat2x2f(1.0, 0.0, 0.0, 1.0);
   for (var o = 0; o < 3; o++) {
     let fade = 1.0 - smoothstep(0.25, 0.5, foot * f);
-    if (fade > 0.0) { g += m * (snoise(q * f + V.drift[o].xy).yz + snoise(q * f * 1.37 + V.drift[o].zw + 17.0).yz) * s * fade; }
+    if (fade > 0.0) {
+      // (one layer alone, `both` false: √2 of it, the same slopes)
+      var dn = snoise(q * f + V.drift[o].xy).yz;
+      if (both) { dn += snoise(q * f * 1.37 + V.drift[o].zw + 17.0).yz; } else { dn *= 1.4142; }
+      g += m * dn * s * fade;
+    }
     lost += (1.0 - fade) * 8.8 * s * s;
     q = turn * q; m = m * transpose(turn); f *= 2.3;
   }
   return vec3f(g, lost);
 }
 // Ripples carried by a flow (m/s, the port's): two copies of them dragged along it, each restarting every 1.6 s as the other is
-// seen (a pattern dragged for good would stretch), so a river's surface runs downstream.
+// seen (a pattern dragged for good would stretch), so a river's surface runs downstream. One layer an octave in each copy: the two
+// copies mixed are no lattice either, and the river's ripples cost what the sea's do (both layers in both, its pass went 0.26 to 0.45 ms).
 fn flowRipple(p: vec2f, foot: f32, flow: vec2f) -> vec3f {
-  if (dot(flow, flow) < 0.0025) { return ripple(p, foot); }
+  if (dot(flow, flow) < 0.0025) { return ripple(p, foot, true); }
   let t = V.now.x / 60.0 / 1.6;
   let ph = fract(vec2f(t, t + 0.5));
   let w = 1.0 - abs(2.0 * ph - 1.0);
-  let a = ripple(p - flow * ph.x * 1.6, foot); let b = ripple(p - flow * ph.y * 1.6 + vec2f(37.1, 11.3), foot);
+  let a = ripple(p - flow * ph.x * 1.6, foot, false); let b = ripple(p - flow * ph.y * 1.6 + vec2f(37.1, 11.3), foot, false);
   // (two copies half each have the variance of 0.5 of one: kept at one's)
   return vec3f((a.xy * w.x + b.xy * w.y) / sqrt(w.x * w.x + w.y * w.y), a.z);
 }
@@ -449,26 +455,35 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   let glint = P.sunColor.xyz * 4.0 * sunGlint(n, view, lost) * sunNow.y * shore;
   // Foam: lapping on the shore (where the water is under ~30 cm, in bands coming in with the waves), whitecaps on the highest
   // crests, the wakes', a river's where it runs fast down a slope; broken by noise, gone far away (it would shimmer).
-  let foamN = foamNoise(world.xz);
+  // (its noises worked out only where foam can be: within 160 m, on the shore's last 22.5 cm, a crest high enough within 60 m, a wake, a
+  // river's rapids; the same foam, without five gradient noises a pixel over all the water else)
+  var foam = 0.0;
   let depth = thick * max(abs(view.y), 0.05);
-  // (a band at a constant phase: its depth goes down with time, toward the shore; « - now » took them out to sea, phase 30h.6. The port's: its
-  // phase and its reach changing along the shore, and gaps between its stretches; at one phase all along it, its bands were rows of stripes)
-  let along = snoise(world.xz * 0.09 + V.drift[4].zw);
-  let lap = 0.5 + 0.5 * sin(depth * 18.0 + V.drift[5].z + foamN * 3.0 + along.x * 3.5);
-  let reach = 0.18 * (0.75 + 0.5 * snoise(world.xz * 0.23 - V.drift[4].zw).x);
-  let stretch = smoothstep(-0.35, 0.25, along.x + 0.15);
-  // (crest < 0: a river's water, no lapping: it covered a shallow river)
-  var foam = (1.0 - smoothstep(0.0, reach, depth)) * smoothstep(0.45, 0.8, lap * 0.6 + foamN * 0.6) * stretch * select(0.0, 1.0, here.w < 60000.0 && crest >= 0.0);
-  foam += smoothstep(0.85, 1.15, crest) * smoothstep(0.55, 0.8, foamN) * (1.0 - smoothstep(25.0, 60.0, d));
-  foam += clamp(wk.z, 0.0, 1.0) * smoothstep(0.25, 0.65, foamN + 0.2);
-  // (a river's rapids, the port's: white where its water runs over 2 m/s, in streaks carried with it)
   let fast = smoothstep(2.0, 3.5, length(flow));
-  if (fast > 0.0) {
-    let t = fract(now / 1.6 + vec2f(0.0, 0.5)); let w = 1.0 - abs(2.0 * t - 1.0);
-    let streak = foamNoise(world.xz - flow * t.x * 1.6) * w.x + foamNoise(world.xz - flow * t.y * 1.6 + vec2f(13.7, 5.1)) * w.y;
-    foam += fast * smoothstep(0.5, 0.8, streak) * (1.0 - smoothstep(30.0, 90.0, d));
+  // (crest < 0: a river's water, no lapping: it covered a shallow river)
+  let laps = depth < 0.225 && here.w < 60000.0 && crest >= 0.0;
+  if (d < 160.0 && (laps || (crest > 0.85 && d < 60.0) || wk.z > 0.0 || fast > 0.0)) {
+    let foamN = foamNoise(world.xz);
+    if (laps) {
+      // (a band at a constant phase: its depth goes down with time, toward the shore; « - now » took them out to sea, phase 30h.6. The port's:
+      // its phase and its reach changing along the shore, and gaps between its stretches; at one phase all along it, its bands were rows of
+      // stripes. Its reach 0.18 × 0.75 to 1.25: none past 22.5 cm)
+      let along = snoise(world.xz * 0.09 + V.drift[4].zw);
+      let lap = 0.5 + 0.5 * sin(depth * 18.0 + V.drift[5].z + foamN * 3.0 + along.x * 3.5);
+      let reach = 0.18 * (0.75 + 0.5 * snoise(world.xz * 0.23 - V.drift[4].zw).x);
+      let stretch = smoothstep(-0.35, 0.25, along.x + 0.15);
+      foam = (1.0 - smoothstep(0.0, reach, depth)) * smoothstep(0.45, 0.8, lap * 0.6 + foamN * 0.6) * stretch;
+    }
+    foam += smoothstep(0.85, 1.15, crest) * smoothstep(0.55, 0.8, foamN) * (1.0 - smoothstep(25.0, 60.0, d));
+    foam += clamp(wk.z, 0.0, 1.0) * smoothstep(0.25, 0.65, foamN + 0.2);
+    // (a river's rapids, the port's: white where its water runs over 2 m/s, in streaks carried with it)
+    if (fast > 0.0) {
+      let t = fract(now / 1.6 + vec2f(0.0, 0.5)); let w = 1.0 - abs(2.0 * t - 1.0);
+      let streak = foamNoise(world.xz - flow * t.x * 1.6) * w.x + foamNoise(world.xz - flow * t.y * 1.6 + vec2f(13.7, 5.1)) * w.y;
+      foam += fast * smoothstep(0.5, 0.8, streak) * (1.0 - smoothstep(30.0, 90.0, d));
+    }
+    foam = clamp(foam, 0.0, 0.9) * (1.0 - smoothstep(60.0, 160.0, d));
   }
-  foam = clamp(foam, 0.0, 0.9) * (1.0 - smoothstep(60.0, 160.0, d));
   let white = (P.skyLight.xyz * 0.8 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.7 * sun) * 0.9;
   let water = mix(under, mirrored * 0.9, max(f * shore, far * 0.28)) + glint;
   o.color = vec4f(curtained(atmosphere(mix(water, white, foam), -view, d), pix, world), 1.0);
@@ -488,7 +503,8 @@ fn swellFields(p: vec2f) -> vec3f {
 // The sea's waves at p0: height, slope (x, z) and the slope's variance of the waves too fine for the pixel (w). foot: the pixel's footprint
 // across the view and along it (m) and the view's direction on the water (z, w); each wave faded by the footprint along its own direction
 // (the port's: by one footprint, the root of the two, a wave running toward the eye was seen through a pixel shorter than it is and came out as
-// rings around the eye short of the horizon).
+// rings around the eye short of the horizon). (A wave seen end on faded too by the footprint along its crests, a few of its lengths: no capture
+// changed by more than 17 of 255, and the pass cost 4 % more; not kept)
 fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   var h = vec3f(0.0);
   let wc = P.seaWind.x; let ws = P.seaWind.y;
@@ -499,147 +515,184 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   let near = 1.0 - smoothstep(30.0, 90.0, shore.x);
   let calm = smoothstep(0.0, 6.0, shore.x);
   var gl = vec3f(0.0); var gs = vec3f(0.0);
-  if (V.swell.x > 0.0) { gl = swellFields(p0); gs = swellFields(p0 * 2.7); }
+  var gm = vec3f(0.0); var gf = vec3f(0.0);
+  if (V.swell.x > 0.0) {
+    gl = swellFields(p0); gs = swellFields(p0 * 2.7);
+    // (the same fields finer, about 70 m for the swell's four, 20 m for the others: each wave's phase wanders by its own mix of them and its height
+    // with another, so no two waves stay in step: the swell's beats were straight lines meeting at one point on the horizon, the shorter waves'
+    // crossings a lattice (by 1 rad and 0.35 they still were, a few hundred metres out: 1.5 and 0.6); tp_physics::sea_wave_varied the same. The
+    // coarse fields alone in `lost`: the fine ones are finer than the pixel where their waves are gone)
+    // (carried with the waves at about their group's speed, 2 and 1 m/s down the wind, V.swell.zw: still, a wave died at the same spots
+    // as its crests ran through them)
+    let down = vec2f(P.seaWind.x, P.seaWind.y);
+    gm = swellFields((p0 - down * V.swell.z) * 6.0 + vec2f(137.0, 59.0));
+    if (foot.x < 1.19) { gf = swellFields((p0 - down * V.swell.w) * 19.0 + vec2f(-311.0, 173.0)); }
+  }
+  // (a wave faded out costs nothing: its sine, cosine and exponential worked out only where it is seen, most of the short waves gone far away)
   var lost = 0.0;
   {
     let c = 0.939641 * fr.x + 0.342162 * fr.y;
     let f = 1.0 - smoothstep(2.3333, 3.5000, sqrt(a2 + b2 * c * c));
-    let ph = 0.421710 * p.x + 0.153562 * p.y - V.waves[0][0] + 1.276995 + 1.6 * gl.y;
-    let e = exp(sin(ph) - 1.0) * 0.196170;
-    var w = vec3f(e - 0.091368, 0.421710 * cos(ph) * e, 0.153562 * cos(ph) * e);
-    if (near > 0.0) {
-      let sp = 0.448799 * shore.x + V.waves[0][0] + 1.276995 + 1.6 * gl.y;
-      let se = exp(sin(sp) - 1.0) * 0.196170;
-      w = mix(w, vec3f(se - 0.091368, 0.448799 * cos(sp) * se * shore.yz), near);
-    }
     let g = 1.0 + 0.45 * gl.x;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 8.343e-4;
+    if (f > 0.0) {
+      let ph = 0.421710 * p.x + 0.153562 * p.y - V.waves[0][0] + 1.276995 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.8798, 0.0000, 0.4754));
+      let e = exp(sin(ph) - 1.0) * 0.196170;
+      var w = vec3f(e - 0.091368, 0.421710 * cos(ph) * e, 0.153562 * cos(ph) * e);
+      if (near > 0.0) {
+        let sp = 0.448799 * shore.x + V.waves[0][0] + 1.276995 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.8798, 0.0000, 0.4754));
+        let se = exp(sin(sp) - 1.0) * 0.196170;
+        w = mix(w, vec3f(se - 0.091368, 0.448799 * cos(sp) * se * shore.yz), near);
+      }
+      h += f * g * (1.0 + 0.30 * dot(gm, vec3f(0.3840, 0.5980, -0.7035))) * w;
+    }
   }
   {
     let c = 0.817380 * fr.x + 0.576099 * fr.y;
     let f = 1.0 - smoothstep(1.7812, 2.6718, sqrt(a2 + b2 * c * c));
-    let ph = 0.480560 * p.x + 0.338704 * p.y - V.waves[0][1] + 3.399549 + 1.6 * gl.z;
-    let e = exp(sin(ph) - 1.0) * 0.155938;
-    var w = vec3f(e - 0.072630, 0.480560 * cos(ph) * e, 0.338704 * cos(ph) * e);
-    if (near > 0.0) {
-      let sp = 0.587927 * shore.x + V.waves[0][1] + 3.399549 + 1.6 * gl.z;
-      let se = exp(sin(sp) - 1.0) * 0.155938;
-      w = mix(w, vec3f(se - 0.072630, 0.587927 * cos(sp) * se * shore.yz), near);
-    }
     let g = 1.0 + 0.45 * gl.y;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 9.047e-4;
+    if (f > 0.0) {
+      let ph = 0.480560 * p.x + 0.338704 * p.y - V.waves[0][1] + 3.399549 + 1.6 * gl.z + 1.3 * dot(gm, vec3f(-0.5520, 0.5057, 0.6629));
+      let e = exp(sin(ph) - 1.0) * 0.155938;
+      var w = vec3f(e - 0.072630, 0.480560 * cos(ph) * e, 0.338704 * cos(ph) * e);
+      if (near > 0.0) {
+        let sp = 0.587927 * shore.x + V.waves[0][1] + 3.399549 + 1.6 * gl.z + 1.3 * dot(gm, vec3f(-0.5520, 0.5057, 0.6629));
+        let se = exp(sin(sp) - 1.0) * 0.155938;
+        w = mix(w, vec3f(se - 0.072630, 0.587927 * cos(sp) * se * shore.yz), near);
+      }
+      h += f * g * (1.0 + 0.30 * dot(gm, vec3f(-0.9654, -0.2551, 0.0540))) * w;
+    }
   }
   {
     let c = 0.951176 * fr.x + 0.308648 * fr.y;
     let f = 1.0 - smoothstep(1.3597, 2.0395, sqrt(a2 + b2 * c * c));
-    let ph = 0.732581 * p.x + 0.237716 * p.y - V.waves[0][2] + 5.415655 + 1.6 * gl.x;
-    let e = exp(sin(ph) - 1.0) * 0.123957;
-    var w = vec3f(e - 0.057734, 0.732581 * cos(ph) * e, 0.237716 * cos(ph) * e);
-    if (near > 0.0) {
-      let sp = 0.770184 * shore.x + V.waves[0][2] + 5.415655 + 1.6 * gl.x;
-      let se = exp(sin(sp) - 1.0) * 0.123957;
-      w = mix(w, vec3f(se - 0.057734, 0.770184 * cos(sp) * se * shore.yz), near);
-    }
     let g = 1.0 + 0.45 * gl.z;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 9.810e-4;
+    if (f > 0.0) {
+      let ph = 0.732581 * p.x + 0.237716 * p.y - V.waves[0][2] + 5.415655 + 1.6 * gl.x + 1.3 * dot(gm, vec3f(0.0816, -0.9295, -0.3597));
+      let e = exp(sin(ph) - 1.0) * 0.123957;
+      var w = vec3f(e - 0.057734, 0.732581 * cos(ph) * e, 0.237716 * cos(ph) * e);
+      if (near > 0.0) {
+        let sp = 0.770184 * shore.x + V.waves[0][2] + 5.415655 + 1.6 * gl.x + 1.3 * dot(gm, vec3f(0.0816, -0.9295, -0.3597));
+        let se = exp(sin(sp) - 1.0) * 0.123957;
+        w = mix(w, vec3f(se - 0.057734, 0.770184 * cos(sp) * se * shore.yz), near);
+      }
+      h += f * g * (1.0 + 0.30 * dot(gm, vec3f(0.6263, -0.3287, 0.7069))) * w;
+    }
   }
   {
     let c = 0.978009 * fr.x + 0.208563 * fr.y;
     let f = 1.0 - smoothstep(1.0379, 1.5569, sqrt(a2 + b2 * c * c));
-    let ph = 0.986753 * p.x + 0.210428 * p.y - V.waves[0][3] + 0.460402 + 1.6 * gl.y;
-    let e = exp(sin(ph) - 1.0) * 0.098535;
-    var w = vec3f(e - 0.045894, 0.986753 * cos(ph) * e, 0.210428 * cos(ph) * e);
-    if (near > 0.0) {
-      let sp = 1.008941 * shore.x + V.waves[0][3] + 0.460402 + 1.6 * gl.y;
-      let se = exp(sin(sp) - 1.0) * 0.098535;
-      w = mix(w, vec3f(se - 0.045894, 1.008941 * cos(sp) * se * shore.yz), near);
-    }
     let g = 1.0 + 0.45 * gl.x;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 1.064e-3;
+    if (f > 0.0) {
+      let ph = 0.986753 * p.x + 0.210428 * p.y - V.waves[0][3] + 0.460402 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.4405, 0.5745, -0.6898));
+      let e = exp(sin(ph) - 1.0) * 0.098535;
+      var w = vec3f(e - 0.045894, 0.986753 * cos(ph) * e, 0.210428 * cos(ph) * e);
+      if (near > 0.0) {
+        let sp = 1.008941 * shore.x + V.waves[0][3] + 0.460402 + 1.6 * gl.y + 1.3 * dot(gm, vec3f(0.4405, 0.5745, -0.6898));
+        let se = exp(sin(sp) - 1.0) * 0.098535;
+        w = mix(w, vec3f(se - 0.045894, 1.008941 * cos(sp) * se * shore.yz), near);
+      }
+      h += f * g * (1.0 + 0.30 * dot(gm, vec3f(-0.3366, 0.9340, 0.1199))) * w;
+    }
   }
   {
     let c = 0.938575 * fr.x + 0.345075 * fr.y;
     let f = 1.0 - smoothstep(0.7923, 1.1885, sqrt(a2 + b2 * c * c));
-    let ph = 1.240526 * p.x + 0.456090 * p.y - V.waves[1][0] + 4.650417 + 1.6 * gs.z;
-    let e = exp(sin(ph) - 1.0) * 0.078327;
-    var w = vec3f(e - 0.036482, 1.240526 * cos(ph) * e, 0.456090 * cos(ph) * e);
     let g = 1.0 + 0.45 * gs.y;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 1.154e-3;
+    if (f > 0.0) {
+      let ph = 1.240526 * p.x + 0.456090 * p.y - V.waves[1][0] + 4.650417 + 1.6 * gs.z + 1.5 * dot(gf, vec3f(-0.9619, -0.1702, 0.2138));
+      let e = exp(sin(ph) - 1.0) * 0.078327;
+      var w = vec3f(e - 0.036482, 1.240526 * cos(ph) * e, 0.456090 * cos(ph) * e);
+      h += f * g * max(1.0 + 0.6 * dot(gf, vec3f(-0.2755, -0.6596, -0.6993)), 0.0) * w;
+    }
   }
   {
     let c = 0.964054 * fr.x + 0.265708 * fr.y;
     let f = 1.0 - smoothstep(0.6048, 0.9072, sqrt(a2 + b2 * c * c));
-    let ph = 1.669204 * p.x + 0.460058 * p.y - V.waves[1][1] + 1.359533 + 1.6 * gs.x;
-    let e = exp(sin(ph) - 1.0) * 0.062263;
-    var w = vec3f(e - 0.029000, 1.669204 * cos(ph) * e, 0.460058 * cos(ph) * e);
     let g = 1.0 + 0.45 * gs.z;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 1.251e-3;
+    if (f > 0.0) {
+      let ph = 1.669204 * p.x + 0.460058 * p.y - V.waves[1][1] + 1.359533 + 1.6 * gs.x + 1.5 * dot(gf, vec3f(0.5993, -0.3812, 0.7040));
+      let e = exp(sin(ph) - 1.0) * 0.062263;
+      var w = vec3f(e - 0.029000, 1.669204 * cos(ph) * e, 0.460058 * cos(ph) * e);
+      h += f * g * max(1.0 + 0.6 * dot(gf, vec3f(0.8712, 0.4032, -0.2801)), 0.0) * w;
+    }
   }
   {
     let c = 0.855249 * fr.x + 0.518217 * fr.y;
     let f = 1.0 - smoothstep(0.4617, 0.6925, sqrt(a2 + b2 * c * c));
-    let ph = 1.939868 * p.x + 1.175415 * p.y - V.waves[1][2] + 3.789592 + 1.6 * gs.y;
-    let e = exp(sin(ph) - 1.0) * 0.049494;
-    var w = vec3f(e - 0.023052, 1.939868 * cos(ph) * e, 1.175415 * cos(ph) * e);
     let g = 1.0 + 0.45 * gs.x;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 1.356e-3;
+    if (f > 0.0) {
+      let ph = 1.939868 * p.x + 1.175415 * p.y - V.waves[1][2] + 3.789592 + 1.6 * gs.y + 1.5 * dot(gf, vec3f(-0.2593, 0.9647, -0.0455));
+      let e = exp(sin(ph) - 1.0) * 0.049494;
+      var w = vec3f(e - 0.023052, 1.939868 * cos(ph) * e, 1.175415 * cos(ph) * e);
+      h += f * g * max(1.0 + 0.6 * dot(gf, vec3f(-0.6987, 0.2224, 0.6800)), 0.0) * w;
+    }
   }
   {
     let c = 0.560259 * fr.x + 0.828317 * fr.y;
     let f = 1.0 - smoothstep(0.3524, 0.5287, sqrt(a2 + b2 * c * c));
-    let ph = 1.664715 * p.x + 2.461204 * p.y - V.waves[1][3] + 0.237942 + 1.6 * gs.z;
-    let e = exp(sin(ph) - 1.0) * 0.039343;
-    var w = vec3f(e - 0.018324, 1.664715 * cos(ph) * e, 2.461204 * cos(ph) * e);
     let g = 1.0 + 0.45 * gs.y;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 1.471e-3;
+    if (f > 0.0) {
+      let ph = 1.664715 * p.x + 2.461204 * p.y - V.waves[1][3] + 0.237942 + 1.6 * gs.z + 1.5 * dot(gf, vec3f(-0.3261, -0.6278, -0.7068));
+      let e = exp(sin(ph) - 1.0) * 0.039343;
+      var w = vec3f(e - 0.018324, 1.664715 * cos(ph) * e, 2.461204 * cos(ph) * e);
+      h += f * g * max(1.0 + 0.6 * dot(gf, vec3f(0.4532, -0.7898, 0.4133)), 0.0) * w;
+    }
   }
   {
     let c = 0.969027 * fr.x + 0.246957 * fr.y;
     let f = 1.0 - smoothstep(0.2690, 0.4036, sqrt(a2 + b2 * c * c));
-    let ph = 3.771880 * p.x + 0.961265 * p.y - V.waves[2][0] + 1.190461 + 1.6 * gs.x;
-    let e = exp(sin(ph) - 1.0) * 0.031274;
-    var w = vec3f(e - 0.014566, 3.771880 * cos(ph) * e, 0.961265 * cos(ph) * e);
     let g = 1.0 + 0.45 * gs.z;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 1.595e-3;
+    if (f > 0.0) {
+      let ph = 3.771880 * p.x + 0.961265 * p.y - V.waves[2][0] + 1.190461 + 1.6 * gs.x + 1.5 * dot(gf, vec3f(0.9316, 0.3402, -0.1281));
+      let e = exp(sin(ph) - 1.0) * 0.031274;
+      var w = vec3f(e - 0.014566, 3.771880 * cos(ph) * e, 0.961265 * cos(ph) * e);
+      h += f * g * max(1.0 + 0.6 * dot(gf, vec3f(0.1669, 0.7442, -0.6467)), 0.0) * w;
+    }
   }
   {
     let c = 0.999383 * fr.x + 0.035119 * fr.y;
     let f = 1.0 - smoothstep(0.2054, 0.3081, sqrt(a2 + b2 * c * c));
-    let ph = 5.095954 * p.x + 0.179073 * p.y - V.waves[2][1] + 4.061909 + 1.6 * gs.y;
-    let e = exp(sin(ph) - 1.0) * 0.024860;
-    var w = vec3f(e - 0.011579, 5.095954 * cos(ph) * e, 0.179073 * cos(ph) * e);
     let g = 1.0 + 0.45 * gs.x;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 1.730e-3;
+    if (f > 0.0) {
+      let ph = 5.095954 * p.x + 0.179073 * p.y - V.waves[2][1] + 4.061909 + 1.6 * gs.y + 1.5 * dot(gf, vec3f(-0.6613, 0.2730, 0.6987));
+      let e = exp(sin(ph) - 1.0) * 0.024860;
+      var w = vec3f(e - 0.011579, 5.095954 * cos(ph) * e, 0.179073 * cos(ph) * e);
+      h += f * g * max(1.0 + 0.6 * dot(gf, vec3f(-0.7029, -0.4897, -0.5159)), 0.0) * w;
+    }
   }
   {
     let c = 0.962801 * fr.x + -0.270212 * fr.y;
     let f = 1.0 - smoothstep(0.1568, 0.2352, sqrt(a2 + b2 * c * c));
-    let ph = 6.431337 * p.x + -1.804966 * p.y - V.waves[2][2] + 1.351451 + 1.6 * gs.z;
-    let e = exp(sin(ph) - 1.0) * 0.019762;
-    var w = vec3f(e - 0.009204, 6.431337 * cos(ph) * e, -1.804966 * cos(ph) * e);
     let g = 1.0 + 0.45 * gs.y;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 1.876e-3;
+    if (f > 0.0) {
+      let ph = 6.431337 * p.x + -1.804966 * p.y - V.waves[2][2] + 1.351451 + 1.6 * gs.z + 1.5 * dot(gf, vec3f(0.4060, -0.8676, 0.2872));
+      let e = exp(sin(ph) - 1.0) * 0.019762;
+      var w = vec3f(e - 0.009204, 6.431337 * cos(ph) * e, -1.804966 * cos(ph) * e);
+      h += f * g * max(1.0 + 0.6 * dot(gf, vec3f(0.7957, -0.1065, 0.5962)), 0.0) * w;
+    }
   }
   {
     let c = 0.549902 * fr.x + -0.835229 * fr.y;
     let f = 1.0 - smoothstep(0.1197, 0.1795, sqrt(a2 + b2 * c * c));
-    let ph = 4.811956 * p.x + -7.308725 * p.y - V.waves[2][3] + 4.167082 + 1.6 * gs.x;
-    let e = exp(sin(ph) - 1.0) * 0.015709;
-    var w = vec3f(e - 0.007317, 4.811956 * cos(ph) * e, -7.308725 * cos(ph) * e);
     let g = 1.0 + 0.45 * gs.z;
-    h += f * g * w;
     lost += (1.0 - f) * g * g * 2.034e-3;
+    if (f > 0.0) {
+      let ph = 4.811956 * p.x + -7.308725 * p.y - V.waves[2][3] + 4.167082 + 1.6 * gs.x + 1.5 * dot(gf, vec3f(0.2198, 0.7008, -0.6787));
+      let e = exp(sin(ph) - 1.0) * 0.015709;
+      var w = vec3f(e - 0.007317, 4.811956 * cos(ph) * e, -7.308725 * cos(ph) * e);
+      h += f * g * max(1.0 + 0.6 * dot(gf, vec3f(-0.5174, 0.6192, 0.5907)), 0.0) * w;
+    }
   }
   // (P.seaWind.z the sea's height, frontExtra.y under a front; a storm's swell comes with it)
   let k = calm * mix(P.seaWind.z, P.frontExtra.y, cloudFront(p0));
@@ -744,8 +797,8 @@ fn seaFar(v: u32, side: u32) -> Sea {
   if (across < 3.5) {
     w = seaWave(i.world.xz, vec4f(across, across / max(abs(view.y), 0.025), toward), shoreAt(i.world.xz));
     // (the crest's height from the pixel's waves near by, the port's: the grid's were fewer than the image's, and its whitecaps came and went
-    // with them. The grid's farther: a wave running toward the eye is kept by the pixel's narrow footprint across it, and its crests' green
-    // light against a low sun drew lines meeting at the sun's point on the horizon)
+    // with them. The grid's farther, as the port's was: a wave running across the view is kept far out by the pixel's narrow footprint across
+    // it, and its height there only lit its crests green)
     crest = mix(w.x / 0.2466, i.crest, smoothstep(20.0, 60.0, d));
   }
   // (never under 0: waterColor takes a negative crest for a river's turbid water, and every trough of the swell was drawn as one,

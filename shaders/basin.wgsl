@@ -203,26 +203,32 @@ fn snoise(p: vec2f) -> vec3f {
 // other across it (sliding alone, a pattern is seen to move as one sheet); octaves turned from each other. Each octave fades as its cells
 // come under 2 to 4 of the pixel's footprint (foot, m; phase 30h.5: by 20 to 80 m from the eye, the sea was a mirror past them); z: the
 // slope's variance it lost so (the sun's highlight widens by it: an octave faded is a rougher surface in the pixel, not a smoother one).
-fn ripple(p: vec2f, foot: f32) -> vec3f {
+fn ripple(p: vec2f, foot: f32, both: bool) -> vec3f {
   let turn = mat2x2f(0.8, 0.6, -0.6, 0.8);
   let s = 0.0047 * min(mix(P.seaWind.z, P.frontExtra.y, cloudFront(p)), 2.5);
   var g = vec2f(0.0); var lost = 0.0; var q = p; var f = 1.7; var m = mat2x2f(1.0, 0.0, 0.0, 1.0);
   for (var o = 0; o < 3; o++) {
     let fade = 1.0 - smoothstep(0.25, 0.5, foot * f);
-    if (fade > 0.0) { g += m * (snoise(q * f + V.drift[o].xy).yz + snoise(q * f * 1.37 + V.drift[o].zw + 17.0).yz) * s * fade; }
+    if (fade > 0.0) {
+      // (one layer alone, `both` false: √2 of it, the same slopes)
+      var dn = snoise(q * f + V.drift[o].xy).yz;
+      if (both) { dn += snoise(q * f * 1.37 + V.drift[o].zw + 17.0).yz; } else { dn *= 1.4142; }
+      g += m * dn * s * fade;
+    }
     lost += (1.0 - fade) * 8.8 * s * s;
     q = turn * q; m = m * transpose(turn); f *= 2.3;
   }
   return vec3f(g, lost);
 }
 // Ripples carried by a flow (m/s, the port's): two copies of them dragged along it, each restarting every 1.6 s as the other is
-// seen (a pattern dragged for good would stretch), so a river's surface runs downstream.
+// seen (a pattern dragged for good would stretch), so a river's surface runs downstream. One layer an octave in each copy: the two
+// copies mixed are no lattice either, and the river's ripples cost what the sea's do (both layers in both, its pass went 0.26 to 0.45 ms).
 fn flowRipple(p: vec2f, foot: f32, flow: vec2f) -> vec3f {
-  if (dot(flow, flow) < 0.0025) { return ripple(p, foot); }
+  if (dot(flow, flow) < 0.0025) { return ripple(p, foot, true); }
   let t = V.now.x / 60.0 / 1.6;
   let ph = fract(vec2f(t, t + 0.5));
   let w = 1.0 - abs(2.0 * ph - 1.0);
-  let a = ripple(p - flow * ph.x * 1.6, foot); let b = ripple(p - flow * ph.y * 1.6 + vec2f(37.1, 11.3), foot);
+  let a = ripple(p - flow * ph.x * 1.6, foot, false); let b = ripple(p - flow * ph.y * 1.6 + vec2f(37.1, 11.3), foot, false);
   // (two copies half each have the variance of 0.5 of one: kept at one's)
   return vec3f((a.xy * w.x + b.xy * w.y) / sqrt(w.x * w.x + w.y * w.y), a.z);
 }
@@ -449,26 +455,35 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   let glint = P.sunColor.xyz * 4.0 * sunGlint(n, view, lost) * sunNow.y * shore;
   // Foam: lapping on the shore (where the water is under ~30 cm, in bands coming in with the waves), whitecaps on the highest
   // crests, the wakes', a river's where it runs fast down a slope; broken by noise, gone far away (it would shimmer).
-  let foamN = foamNoise(world.xz);
+  // (its noises worked out only where foam can be: within 160 m, on the shore's last 22.5 cm, a crest high enough within 60 m, a wake, a
+  // river's rapids; the same foam, without five gradient noises a pixel over all the water else)
+  var foam = 0.0;
   let depth = thick * max(abs(view.y), 0.05);
-  // (a band at a constant phase: its depth goes down with time, toward the shore; « - now » took them out to sea, phase 30h.6. The port's: its
-  // phase and its reach changing along the shore, and gaps between its stretches; at one phase all along it, its bands were rows of stripes)
-  let along = snoise(world.xz * 0.09 + V.drift[4].zw);
-  let lap = 0.5 + 0.5 * sin(depth * 18.0 + V.drift[5].z + foamN * 3.0 + along.x * 3.5);
-  let reach = 0.18 * (0.75 + 0.5 * snoise(world.xz * 0.23 - V.drift[4].zw).x);
-  let stretch = smoothstep(-0.35, 0.25, along.x + 0.15);
-  // (crest < 0: a river's water, no lapping: it covered a shallow river)
-  var foam = (1.0 - smoothstep(0.0, reach, depth)) * smoothstep(0.45, 0.8, lap * 0.6 + foamN * 0.6) * stretch * select(0.0, 1.0, here.w < 60000.0 && crest >= 0.0);
-  foam += smoothstep(0.85, 1.15, crest) * smoothstep(0.55, 0.8, foamN) * (1.0 - smoothstep(25.0, 60.0, d));
-  foam += clamp(wk.z, 0.0, 1.0) * smoothstep(0.25, 0.65, foamN + 0.2);
-  // (a river's rapids, the port's: white where its water runs over 2 m/s, in streaks carried with it)
   let fast = smoothstep(2.0, 3.5, length(flow));
-  if (fast > 0.0) {
-    let t = fract(now / 1.6 + vec2f(0.0, 0.5)); let w = 1.0 - abs(2.0 * t - 1.0);
-    let streak = foamNoise(world.xz - flow * t.x * 1.6) * w.x + foamNoise(world.xz - flow * t.y * 1.6 + vec2f(13.7, 5.1)) * w.y;
-    foam += fast * smoothstep(0.5, 0.8, streak) * (1.0 - smoothstep(30.0, 90.0, d));
+  // (crest < 0: a river's water, no lapping: it covered a shallow river)
+  let laps = depth < 0.225 && here.w < 60000.0 && crest >= 0.0;
+  if (d < 160.0 && (laps || (crest > 0.85 && d < 60.0) || wk.z > 0.0 || fast > 0.0)) {
+    let foamN = foamNoise(world.xz);
+    if (laps) {
+      // (a band at a constant phase: its depth goes down with time, toward the shore; « - now » took them out to sea, phase 30h.6. The port's:
+      // its phase and its reach changing along the shore, and gaps between its stretches; at one phase all along it, its bands were rows of
+      // stripes. Its reach 0.18 × 0.75 to 1.25: none past 22.5 cm)
+      let along = snoise(world.xz * 0.09 + V.drift[4].zw);
+      let lap = 0.5 + 0.5 * sin(depth * 18.0 + V.drift[5].z + foamN * 3.0 + along.x * 3.5);
+      let reach = 0.18 * (0.75 + 0.5 * snoise(world.xz * 0.23 - V.drift[4].zw).x);
+      let stretch = smoothstep(-0.35, 0.25, along.x + 0.15);
+      foam = (1.0 - smoothstep(0.0, reach, depth)) * smoothstep(0.45, 0.8, lap * 0.6 + foamN * 0.6) * stretch;
+    }
+    foam += smoothstep(0.85, 1.15, crest) * smoothstep(0.55, 0.8, foamN) * (1.0 - smoothstep(25.0, 60.0, d));
+    foam += clamp(wk.z, 0.0, 1.0) * smoothstep(0.25, 0.65, foamN + 0.2);
+    // (a river's rapids, the port's: white where its water runs over 2 m/s, in streaks carried with it)
+    if (fast > 0.0) {
+      let t = fract(now / 1.6 + vec2f(0.0, 0.5)); let w = 1.0 - abs(2.0 * t - 1.0);
+      let streak = foamNoise(world.xz - flow * t.x * 1.6) * w.x + foamNoise(world.xz - flow * t.y * 1.6 + vec2f(13.7, 5.1)) * w.y;
+      foam += fast * smoothstep(0.5, 0.8, streak) * (1.0 - smoothstep(30.0, 90.0, d));
+    }
+    foam = clamp(foam, 0.0, 0.9) * (1.0 - smoothstep(60.0, 160.0, d));
   }
-  foam = clamp(foam, 0.0, 0.9) * (1.0 - smoothstep(60.0, 160.0, d));
   let white = (P.skyLight.xyz * 0.8 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.7 * sun) * 0.9;
   let water = mix(under, mirrored * 0.9, max(f * shore, far * 0.28)) + glint;
   o.color = vec4f(curtained(atmosphere(mix(water, white, foam), -view, d), pix, world), 1.0);
