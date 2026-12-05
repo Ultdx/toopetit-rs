@@ -4365,3 +4365,24 @@ Pictures: `notes\tool-size-blast-1.5.png` (`caves`, the crater met the chasm's e
 **Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean. The SDK's `tools` tests pass,
 including the new `a_digs_and_a_blasts_size_is_set_within_its_limits` (the limits, the hotbar, a 1 mm dig dug as 5 cm, a 0.1 mm blast as
 10 cm). **Not seen:** the slider itself in a shot; its value reaches the tools as `--play`'s sizes do.
+
+---
+
+### Session 43, Part 3 Suite (branch `water-flow`) — 05/12/2026 : The Water's Instances 12 Floats When Its Current Is Not Drawn
+
+**A column sends 12 floats when its current is not drawn, 16 when it is** (`FLOW_FLOATS`): `build_tile_instances` returns its own size; each of
+the renderer's instance layers takes its tiles' size and begins again when it changes (once, at `play_water`, which sends them all); the plain
+pipeline's layout 12 floats, the current's 16 (`vs_flow`). The coordinator's ask: part 3 sent 16 even with the current off (+33 %).
+
+**Measured** (`tp-bench gpu`, `test-river`, 300 frames, two rounds, CPU 2 %; `water_flow_cost.rs`, CPU 3 %):
+
+| | The current off, 12 floats | The current drawn | Part 3's build, off (16 floats) |
+| --- | --- | --- | --- |
+| The water pass: the second fall, the spring, the first fall | 0.376, 0.250, 0.338 ms | 0.407, 0.296, 0.388 ms | 0.381, 0.250, 0.336 ms |
+| The world and its thread a tick | 1.45 ms | 1.66 ms | |
+| What the thread sends | 7.38 MB/s (part 2's) | 11.78 MB/s | 9.84 MB/s |
+
+(The machine idle tonight: part 3's 2.23 and 2.49 ms a tick were measured with other sessions' work on it.)
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `flow_velocity`, `water_thread_oracle`, `flow_oracle`,
+`shallow_dig_oracle`, `water_off`, `water_world_oracle`, `standing_rivers`, `spring_tool`, `water_caves`, `water_shaders` pass on `main` `688ae75`.
