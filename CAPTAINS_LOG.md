@@ -4021,3 +4021,119 @@ The march +0.035 ms (6 %: two more images written and one read a texel), the rai
   times as long in a downpour, the more seen).
 - `bolts` is not in a steady window: its change (a blend state) not timed. A lake's water over a bolt still loses its history for that
   frame. A is `56d1e7b`, three merges behind B: the timings compare the passes, not the frames.
+
+---
+
+---
+
+### Session 43, Part 2 (branch `water-c4`) — 05/12/2026 : Item C4, the Swell's Beats and the Shorter Waves' Lattice; the Water Pass Cheaper
+
+**A correction to part 1:** the lines meeting at one point on the horizon (`test-landscape` from 20 m, yaw 0.6) are not at the sun's point: that view
+looks 98° away from the sun (`tp-bench`'s yaw: forward = (sin, −cos); `glintA`, yaw 2.30, faces it). Captured with the swell's four waves alone,
+then the eight others alone (part 1's shaders, the others' heights times 0): **the lines are the four swell waves' beats** (two waves of nearly the
+same length and direction add into straight bands, and with four of them the bands of every pair meet where their direction vanishes), and the
+**fine diamond lattice is the eight shorter waves crossing**. Faded by the footprint along their crests as well (a wave seen end on), they hardly changed.
+
+**Each wave wanders on its own** (`sea.wgsl:seaWave`, `tp_physics::sea_wave_varied`, on in play, off in the goldens: unvaried, the oracle's to the bit):
+the swell fields again, finer (about 70 m for the swell's four, `p × 6`; 20 m for the others, `p × 19`), and each wave's phase moved by its own mix of
+their three values (the golden angle apart: no two waves wander together), 1.3 rad for the swell, 1.5 for the others, its height times
+`1 + 0.3` (swell) or `max(1 + 0.6 ·, 0)` (others) of another mix. The beats bend and break; the shorter waves come and go in patches of about
+20 m, their crossings no longer one lattice (at 1 rad and 0.35 they still were, a few hundred metres out). The coarse fields alone in the unseen
+slopes' variance: the fine ones are finer than the pixel where their waves are gone. **The fine fields travel with the waves** at about their group's
+speed, 2 and 1 m/s down the wind (`V.swell.zw`, the distance wrapped at 1e5 m on both sides): still, a wave died at the same spots as its crests ran
+through them. `varied_swell`: mean −0.0005 m, rms 0.106 m, highest 0.488 m (the oracle's 0.375). `sea_wave_varied` costs about 0.71 µs a call
+against 0.48 (the dev profile, during a build); it is asked per point (bodies, the eye, splashes). The slopes stay each wave's `k cos(ph) e`: the
+wander's gradient (up to a third of `k` for waves 4 to 6) is not in them. **Tried and dropped:** a wave seen end on faded by the footprint along its
+crests (6 or 4 of its lengths): no capture moved by more than 17 of 255, and the pass cost 4 % more.
+
+**The water pass cheaper:**
+- **The foam's noises only where foam can be** (within 160 m; on the shore's last 22.5 cm, the laps' reach at most; a crest over 0.85 within 60 m; a
+  wake; a river's rapids): the same foam (`test-sea`, part 1 with and without the gate: at most 3 of 255 apart, as two runs of one shader are, 2), five
+  gradient noises less a pixel everywhere else.
+- **A river's two ripple copies one noise layer an octave** (√2 of it: the same slopes): the two copies mixed are no lattice either.
+- **A faded wave's sine, cosine and exponential skipped** (without it: the sea 0.606 ms, the coast 0.338, the shore 0.598, 4 to 6 % more).
+
+**The waterfalls' streaks** along their own face (across the side's normal; `x + z` was flat on a fall facing the diagonal), gradient noise wavering:
+the value noise's lattice made panels, a cardboard fall.
+
+**`tp-bench --hours=<0..24>`** (the time of day, `tp-app`'s slider; 10.5 by default). Seen for the first time: a low sun's glitter (17.5 h, from 20 and
+60 m toward it) is a column under the sun narrowing to the horizon, no hard dot far away; a storm over the water (`test-sea` with
+`weather-storm-approach`'s weather, its front taken out, a scratch copy): dark grey deep water mirroring the storm, the rain over it, whitecaps in the
+shallows. The rivers' ripples, three captures 3 frames apart (the change 60→63 against 63→66): moving down the image in both stretches, downstream,
+a weak correlation (peaks 0.08 and 0.05). The low sun and the glint again with the final shaders: the same column; the glitter in the waves'
+irregular shapes.
+
+**Timing, the water pass A-B-A-B on the merged tip's exe** (A part 1's water shaders, B part 2's, the same `tp-bench` build; 1600×900, 300 frames, the
+pass's mean over the two runs, which agree within 0.02 ms; CPU 12 % and 1 % before; part 2's sea, coast and shore timed on the final exe, its river and
+lakes on the one before, their shaders the same):
+
+| View | Part 1 | Part 2 | The play build (`56d1e7b`, its own exe) |
+| --- | --- | --- | --- |
+| `test-landscape`, the sea from 60 m | 0.651 ms | 0.543 ms (−17 %) | 0.55 ms |
+| `test-landscape`, the coast | 0.356 ms | 0.304 ms (−15 %) | 0.30 ms |
+| `test-sea`, the shore | 0.605 ms | 0.551 ms (−9 %) | 0.39 ms |
+| `test-river` | 0.447 ms | 0.364 ms (−19 %) | 0.26 ms |
+| `test-lakes` | 0.058 ms | 0.060 ms | 0.05 ms |
+
+Of the gain, the foam's and the river's alone (part 1 + those two, timed on the exe before the merges, a run started at CPU 48 %: both its rounds
+agree): the sea 0.651 → 0.506, the coast 0.36 → 0.29, the shore 0.556 → 0.455, the river 0.447 → 0.345; the wander and the skip together cost
+back 0.01 to 0.04 ms on the sea and the coast (the shore not comparable: part 1's took 0.556 ms on that exe, 0.605 on the final one).
+
+**Left:** the beat lines are mostly broken, not gone, and a fine crossing of the shorter waves can still be seen a few hundred metres out, in patches;
+more directions would take them away, at a cost. Not seen in motion: the wander's patches travel by construction (two stills 1 s apart show the
+waves moved, no more), and a far wave seen end on may shimmer now that its crests wander (the fade that would have hidden it dropped). The river's
+pass is still above the play build's (0.36 ms against 0.26), and the shore's (0.55 against 0.39 on its own exe). A storm's reflections again once the
+weather session's C6 lands.
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean; `water_shaders` (the five shaders the same
+block, and now each validated by naga), `varied_swell`, `waves_oracle`, `shallow_dig_oracle`, `water_thread_oracle`, `water_off`, `water_world_oracle`,
+`water_rest_oracle`, `standing_rivers`, `water_dig`, `water_caves` pass; `far_sea` twice on the merged tip under the bench lock: the terrain settled after
+30 frames, the same reds both times (600 m: 56 against 57).
+
+---
+
+### Session 42, Suite 2 (branch `claude/b2-regional`) — 05/12/2026 : B2 Part 2, the Loads of `test-castle` and `fortress`
+
+**Reproduced** (`tp-app` release from launch, `TP_LOAD_TRACE=1`, a shot after 6 s; under the bench lock, both build slots free; A = `main`
+5975033, B = this branch merged with it at 1c8ed32; the CPU load not read, `wmic` is gone from this PC): `test-castle` drew its first frame
+after **7.54 and 7.57 s**: the ordinary objects' volumes (`load_built`) 2.11 to 2.23 s, the first upload 2.78 to 2.88 s, the warm-up 2.15
+to 2.20 s. `fortress` took 1.07 s, `big-city` 5.78 s (its warm-up 5.0 s).
+
+**Causes and fixes:**
+1. **The first upload was the first selection's brick normals, made one by one on the render thread** (`where_the_first_selection_goes`:
+   3.5 s on one thread, 2.6 s of it the paved tower's 25,375 detailed bricks). `make_wanted_normals` now walks the nodes the selection
+   will make, by the same test, and makes their normals on all threads first (`load_scene`, `warm_up`); the selection finds them made
+   (`the_normals_made_first_are_those_the_selection_makes`: the same set, and the selection makes none). The normals 293 and 285 ms, the
+   selection 75 and 82 ms, the upload 336 and 352 ms: **0.70 and 0.72 s, from 2.78 and 2.88 s**.
+2. **The laid stone read its brick's depth lattice through a locked map three times a cell** (`tile_cell` → `sample_depth`, `grain`, `dir`
+   → `CompiledGeometry::lattice_of`): `GeometryDepth` keeps the last brick's lattice. The volumes 1.78 and 2.01 s against 2.11 to 2.34 s at
+   `main` (six runs, four of them an A-against-A): about 0.2 s, near the noise. The `regional_oracle` goldens are unchanged.
+
+**`test-castle` 4.91 and 5.15 s, from 7.54 and 7.57** (−2.5 s; from the scene list after `fortress`, 5.24 s). What is left: its volumes
+(about 2 s) and the warm-up (2 s, 32 rounds of the terrain at 2,048 nodes each, the 14 km view's).
+
+**`fortress` has no load to fix:** 1.05 s (A 1.07; 1.20 s from the scene list). What Yohan sees as long comes after the first frame. That
+frame shows 11,368 of the 70,344 regional nodes its view wants. The rest arrive over the next seconds, at 48 requests of 8 nodes in flight
+an object (`ASKED`), received once a round or a frame. That rate is the next piece.
+
+**The leads checked:** CSG bounding-box pruning and the `SamplerPool` in sampling: not where `test-castle` goes (its time is in ordinary
+objects), and `fortress`'s regional objects are built in 1 ms. `warm_up`'s 20 ms sleeps come only while regional requests are in flight:
+`fortress`'s 32 rounds take 32 ms each.
+
+**perf's warm-up race, not seen:** every warm-up of these runs ends at `tp-app`'s cap of 32 rounds, never at its quiet test. At the 32nd,
+`test-castle`'s and `big-city`'s terrain is still making its 2,048 nodes a round, and `fortress` still has 48 requests in flight. A
+second quiet round would change nothing in these scenes, so it was not made. The objects' walk asks for the next level in the same update
+as the replies arrive (`receive` sets `short`), so no update goes by without requests between two levels.
+
+**Also:** with `TP_LOAD_TRACE`, each warm-up round prints its parts (terrain, objects, upload, requests in flight) and its end (rounds,
+tree nodes, regional nodes sampled). `tp-app` prints each scene's load split into renderer, world and warm-up. `--play=<s>:scene=<id>` loads
+a scene as the list does. Two `#[ignore]` profiles: `where_the_first_selection_goes` (`tp-render`) and `where_a_scenes_load_goes`
+(`tp-world`).
+
+**A bench lesson:** an A built from a second worktree into this worktree's target dir left the next B build nothing to compile but
+`tp-bench`. Cargo's dep-info paths are package-relative and judged by time, so B's older sources counted as built, and a first A-B ran A
+against A. Now each side's sources are touched before its build, and the exe is checked for a line only B prints.
+
+**Verification:** on the merged tip (1c8ed32), `cargo check --workspace --all-targets` 0 warnings and the wasm check (with `tp-sdk`) clean;
+`tp-render`'s `objects::` tests 10 passed (with the new one), `tp-scene`'s `regional_oracle` passed; the loads above, A-B-A-B under the
+bench lock, the shots of A and B alike (the same regional nodes at 6 s: `test-castle` 11,968, `fortress` 70,344).
