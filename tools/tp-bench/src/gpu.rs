@@ -220,6 +220,8 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     }
     // (`--style=comic|painting|…`: an image style, a preset or a JSON object of its fields, over the scene's)
+    // (`--sun-world-default`: a world sheet for the far sun map from the view distance, for a scene that sets none, as `tp-app` does)
+    renderer.options.default_sun_world = crate::has_flag(args, "sun-world-default");
     let style_override = flag_value(args, "style").map(|s| {
         let choice: tp_scene::style::StyleChoice = serde_json::from_str(s).unwrap_or(tp_scene::style::StyleChoice::Preset(s.to_string()));
         tp_scene::style::resolve_style(Some(&choice))

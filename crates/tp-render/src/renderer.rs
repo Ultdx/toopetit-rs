@@ -266,6 +266,10 @@ pub struct RenderOptions {
     /// How far a scene with terrain is drawn (m) when `view_distance_m` asks nothing (`None`: the scene's `viewDistance`). `tp-app`: 14 km,
     /// Yohan's wish; the benches and goldens keep the scene's.
     pub outdoor_view_m: Option<f32>,
+    /// A world sheet for the far sun map (`sunMapWorld`) for a scene that sets none and is drawn farther than the far map reaches: `0.6 ×` its
+    /// view distance, from the far map's range to 6 km (`test-landscape`, the oracle's only scene that sets one: 6 km for 10). Its far
+    /// hills and canopy shadowed past 600 m. `tp-app`: on; the benches and goldens keep the scene's.
+    pub default_sun_world: bool,
 }
 
 impl Default for RenderOptions {
@@ -331,6 +335,7 @@ impl Default for RenderOptions {
             budget: crate::budget::FrameBudget::default(),
             view_distance_m: None,
             outdoor_view_m: None,
+            default_sun_world: false,
         }
     }
 }
@@ -384,6 +389,12 @@ impl RenderStats {
         }
         line
     }
+}
+
+/// The far sun map's world sheet (m around the eye) for a scene that sets none (`RenderOptions::default_sun_world`): `0.6 ×` its view
+/// distance, from the far map's range to 6 km (`test-landscape`: 6 km for 10), none when the far map reaches as far as the view.
+pub fn default_sun_world(view_distance: f32, far_range: f32) -> f32 {
+    if view_distance <= far_range { 0.0 } else { (0.6 * view_distance).clamp(far_range, 6000.0) }
 }
 
 /// Cached scene environment parameters extracted from `SceneDescription::environment`.
@@ -865,6 +876,11 @@ impl VoxelRenderer {
         if let Some(v) = asked.filter(|_| env.view_distance > 0.0) {
             env.far_distance *= v / env.view_distance;
             env.view_distance = v;
+        }
+        // (a scene without its own world sheet, drawn farther than the far map reaches: one from its view distance, as `test-landscape`'s)
+        let own_sheet = desc.environment.as_ref().is_some_and(|e| e.sun_map_world.is_some());
+        if self.options.default_sun_world && env.has_terrain && !own_sheet {
+            env.sun_map_world = default_sun_world(env.view_distance, self.options.sun_far_range);
         }
         self.env = env;
 
@@ -2806,6 +2822,16 @@ fn create_frame_targets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scene_without_a_world_sheet_gets_one_from_its_view_distance() {
+        // (tp-app's 14 km and test-landscape's 10 km: 6 km, test-landscape's own; a view of 1.2 km: 720 m; within the far map's 600 m: none)
+        assert_eq!(default_sun_world(14_000.0, 600.0), 6000.0);
+        assert_eq!(default_sun_world(10_000.0, 600.0), 6000.0);
+        assert!((default_sun_world(1200.0, 600.0) - 720.0).abs() < 1e-3);
+        assert_eq!(default_sun_world(900.0, 600.0), 600.0);
+        assert_eq!(default_sun_world(400.0, 600.0), 0.0);
+    }
     use crate::context::OffscreenTarget;
     use tp_scene::{FsAssetSource, load_scene};
 
