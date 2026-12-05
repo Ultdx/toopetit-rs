@@ -162,6 +162,10 @@ pub struct WorldStats {
     pub water_total_tiles: usize,
     pub dust_clouds: usize,
     pub last_blast_ms: f64,
+    /// The grains' step (ms): their flight, their deposits and the flow (`step_granular`).
+    pub granular_ms: f64,
+    /// Its parts (ms): the edits from outside taken in, the flight and deposits, the edits collected, the flow's pass.
+    pub granular_parts: [f64; 4],
     /// The last search for the terrain's islands (`terrain_islands`, ms) and the islands it detached.
     pub islands_ms: f64,
     pub islands: u64,
@@ -313,7 +317,7 @@ impl VoxelWorld {
             static_matter,
             physics: PhysicsEngine::new(DVec3::ZERO),
             oracle_friction: false,
-            granular_flow: false,
+            granular_flow: true,
             granular,
             blast_loose: 0.0,
             regional_islands: crate::regional::REGIONAL_ISLANDS,
@@ -393,6 +397,34 @@ impl VoxelWorld {
         self.physics.set_frictions(&palette, oracle);
     }
 
+    /// Matter added in the terrain over `shape` (a dig's matter laid, a build) wakes the flow there: its cells beside the shape's edge (the
+    /// taken ones are the islands', `terrain_islands`). Read before it is written, the cells are those of the shape: a pile laid by hand
+    /// slides as a dug slope does.
+    pub(crate) fn wake_flow_over(&mut self, shape: &ModifyShape) {
+        if !self.granular_flow {
+            return;
+        }
+        let (lo, hi) = crate::transactions::shape_world_aabb(shape);
+        let o = self.terrain.origin;
+        let cell = |p: DVec3| ((p - o) / tp_voxel::VOXEL).floor().as_ivec3();
+        let (a, b) = (cell(lo), cell(hi));
+        if (b - a).as_dvec3().element_product() > 8e6 {
+            return;
+        }
+        let inside = |c: IVec3| crate::transactions::shape_contains(shape, o + (c.as_dvec3() + DVec3::splat(0.5)) * tp_voxel::VOXEL);
+        let sides = [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z];
+        for z in a.z..=b.z {
+            for y in a.y..=b.y {
+                for x in a.x..=b.x {
+                    let c = IVec3::new(x, y, z);
+                    if inside(c) && sides.iter().any(|d| !inside(c + *d)) {
+                        self.granular.relaxation.edit(None, c);
+                    }
+                }
+            }
+        }
+    }
+
     /// The palette's matters that flow or crumble, as the granular table has them now: the panel's rows (`ui_granular.rs`).
     pub fn granular_matters(&self) -> Vec<GranularMatter> {
         let t = &self.granular.table;
@@ -404,8 +436,10 @@ impl VoxelWorld {
                     entry: m,
                     name: mat.name.clone(),
                     enabled: !t.off[i],
-                    repose_deg: t.repose_deg(m),
-                    base_repose_deg: (t.base_repose[i] > 0.0).then(|| f64::from(t.base_repose[i]).atan().to_degrees()),
+                    // (as the rule holds them: none steeper than `REPOSE_MOST`, gravel's 40° and snow's 38° rest at 36.9°)
+                    repose_deg: t.repose_deg(m).map(|d| d.min(tp_physics::granular::REPOSE_MOST)),
+                    base_repose_deg: (t.base_repose[i] > 0.0)
+                        .then(|| f64::from(t.base_repose[i]).atan().to_degrees().min(tp_physics::granular::REPOSE_MOST)),
                     cohesive: t.overhang[i] > 0,
                 })
             })
@@ -1409,18 +1443,11 @@ impl VoxelWorld {
                     None => (ModifyOp::Remove, 0, Some(crate::model_actors::HitKind::Dig)),
                 };
                 self.note_water_edit(center, radius_m + 0.1);
-                CommandOutcome::Modify(self.apply_modify_volume(
-                    ModifyShape::Sphere {
-                        center: center.to_array(),
-                        radius_m,
-                    },
-                    op,
-                    mat,
-                    None,
-                    UndoMode::Live,
-                    hit_kind,
-                    None,
-                ))
+                let shape = ModifyShape::Sphere { center: center.to_array(), radius_m };
+                if op == ModifyOp::Add {
+                    self.wake_flow_over(&shape);
+                }
+                CommandOutcome::Modify(self.apply_modify_volume(shape, op, mat, None, UndoMode::Live, hit_kind, None))
             }
             Command::Shoot {
                 origin,
@@ -2974,7 +3001,9 @@ impl VoxelWorld {
 
         // (the grains in flight, those landed laid, and what the edits woke settling: sand slides to its angle of repose, soil and grass
         // crumble, `grain_world.rs`; off with `granular_flow`)
+        let t_granular = Instant::now();
         self.step_granular(self.granular_flow);
+        self.stats.granular_ms = t_granular.elapsed().as_secs_f64() * 1000.0;
         self.debris.step(self.tick as u32);
         self.step_particle_water(dt);
 
@@ -3012,6 +3041,8 @@ impl VoxelWorld {
             water_total_tiles: self.water_counts().1,
             dust_clouds: self.dust_clouds.len(),
             last_blast_ms: self.stats.last_blast_ms,
+            granular_ms: self.stats.granular_ms,
+            granular_parts: self.stats.granular_parts,
             islands_ms: self.stats.islands_ms,
             islands: self.stats.islands,
             total_blasts: self.stats.total_blasts,

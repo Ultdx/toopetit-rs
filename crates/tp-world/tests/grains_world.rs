@@ -9,6 +9,8 @@ use tp_world::{FIXED_DT, Mode, VoxelWorld};
 /// A flat ground and a steel box of 48 × 16 × 48 cells on it.
 fn world(mode: Mode) -> (VoxelWorld, ObjectId, f64) {
     let mut w = VoxelWorld::new_empty(Palette::new());
+    // (the grains' flight and their laying alone: the flow off, `granular_flow.rs` has it)
+    w.granular_flow = false;
     w.terrain.active_radius_cols = 4;
     w.terrain.preload_around(DVec3::ZERO, 0, 64);
     let steel = w.palette.material_index("steel").unwrap();

@@ -128,6 +128,8 @@ fn a_craters_island_search_is_cheap() {
 #[test]
 fn a_block_of_soil_cut_free_falls_as_clods_laid_in_its_cut() {
     let Some(mut w) = world("test-river") else { return };
+    // (the clods alone: with the flow on, the cut's walls of soil crumble on into the hole)
+    w.granular_flow = false;
     let (fallen, grains) = (w.stats.fallen, w.granular.grains.len());
     let (lo, hi) = cut_block(&mut w, -0.87, 0.55, 4);
     // (the ground's cells around the cut, the block's included)

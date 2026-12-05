@@ -28,6 +28,10 @@ pub const MAX_DEBRIS: usize = 768;
 /// Floats per GPU-packed debris/grain segment (`p0.xyz, t0, v0.xyz, rest, die, mat, size, 0`).
 pub const SEGMENT_FLOATS: usize = 12;
 
+/// The angles of repose a game may set (degrees, [`GranularTable::set_repose_deg`]): the 8-voxel rule's flattest step and its steepest.
+pub const REPOSE_LEAST: f64 = 5.0;
+pub const REPOSE_MOST: f64 = 37.0;
+
 /// Per-palette-entry granular & crumble lookup table.
 #[derive(Debug, Clone)]
 pub struct GranularTable {
@@ -118,14 +122,15 @@ impl GranularTable {
         self.moves[i] = on && (self.repose[i] > 0.0 || self.overhang[i] > 0);
     }
 
-    /// Entry `m`'s angle of repose (degrees, 1 to 89), its palette's untouched (`base_repose`); for granular matter only. Its slopes
-    /// rest at the drop over the 8-voxel base this angle gives, counted from the grain's own level (invariant 8).
+    /// Entry `m`'s angle of repose (degrees, `REPOSE_LEAST` to `REPOSE_MOST`), its palette's untouched (`base_repose`); for granular
+    /// matter only. Its slopes rest at the drop over the 8-voxel base this angle gives, counted from the grain's own level (invariant 8);
+    /// the rule's shorter bounds (a drop of 2 over 1 cell, 3 over 2, 4 over 4) hold nothing steeper than 3 over 4, 36.9°.
     pub fn set_repose_deg(&mut self, m: u8, degrees: f64) {
         let i = m as usize;
         if self.base_repose[i] <= 0.0 {
             return;
         }
-        self.repose[i] = js_tan(degrees.clamp(1.0, 89.0).to_radians()) as f32;
+        self.repose[i] = js_tan(degrees.clamp(REPOSE_LEAST, REPOSE_MOST).to_radians()) as f32;
         self.moves[i] = !self.off[i];
     }
 

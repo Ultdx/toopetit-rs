@@ -99,6 +99,7 @@ pub fn draw_overlay(
     options: &mut RenderOptions,
     toast: Option<&str>,
     springs: &mut SpringPanel,
+    sections: &mut dyn FnMut(&mut egui::Ui),
 ) -> UiActions {
     let mut actions = UiActions::default();
 
@@ -268,6 +269,9 @@ pub fn draw_overlay(
                         world_stats.water_total_tiles,
                     ));
                 });
+
+            // (the panels of their own modules: `ui_granular.rs`, …)
+            sections(ui);
 
             ui.separator();
             egui::CollapsingHeader::new("GPU Pass Timings (ms)")

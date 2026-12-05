@@ -517,10 +517,16 @@ impl crate::world::VoxelWorld {
             return;
         }
         let taken = std::mem::take(&mut self.terrain_taken);
-        // (the cells taken wake the granular matter around them: `o.edited`, the oracle's list of every cell written in static matter)
+        // (the cells taken wake the granular matter around them, as the oracle's list of every cell written in static matter, `o.edited`:
+        // those of its surface only, beside matter left; inside, all air, a blast's 300 000 cells marked their neighbours by the million,
+        // seconds a step)
         if self.granular_flow {
+            let set: rustc_hash::FxHashSet<IVec3> = taken.iter().copied().collect();
+            let sides = [IVec3::X, IVec3::NEG_X, IVec3::Y, IVec3::NEG_Y, IVec3::Z, IVec3::NEG_Z];
             for &c in &taken {
-                self.granular.relaxation.edit(None, c);
+                if !sides.iter().all(|d| set.contains(&(c + *d))) {
+                    self.granular.relaxation.edit(None, c);
+                }
             }
         }
         let t0 = web_time::Instant::now();

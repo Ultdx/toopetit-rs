@@ -14,6 +14,7 @@ mod actor_tool;
 mod camera;
 mod measure;
 mod ui;
+mod ui_granular;
 
 use std::collections::HashMap;
 use std::env;
@@ -863,6 +864,7 @@ impl ActiveApp {
         let raw_input = self.egui_state.take_egui_input(&self.window);
         let mut actions = ui::UiActions::default();
         let mut springs = ui::SpringPanel { rate: self.spring_rate, count: self.world.user_springs().len(), speed: self.water_speed };
+        let mut granular = ui_granular::GranularPanel::of(&self.world);
         let full_output = self.egui_ctx.run_ui(raw_input, |ctx| {
             actions = ui::draw_overlay(
                 ctx,
@@ -883,11 +885,13 @@ impl ActiveApp {
                 &mut self.renderer.options,
                 toast_str,
                 &mut springs,
+                &mut |ui: &mut egui::Ui| ui_granular::section(ui, &mut granular),
             );
             if self.active_tool == SandboxTool::Slice {
                 ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
             }
         });
+        granular.apply(&mut self.world);
         self.spring_rate = springs.rate;
         if springs.speed != self.water_speed {
             self.water_speed = springs.speed;

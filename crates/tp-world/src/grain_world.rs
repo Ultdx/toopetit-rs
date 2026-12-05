@@ -42,6 +42,18 @@ pub(crate) struct WorldGrains<'a> {
     bodies: Option<Vec<(ObjectId, DVec3, DVec3, bool)>>,
     /// The columns grown upwards for a cell laid over their top (for the transactions).
     pub grown: Vec<GrownColumn>,
+    /// The air of the terrain under a static object as `object_at` read it (a cell and whether an object holds it), `AIR_CACHE` cells by
+    /// their hash: a slide's reads come back to the same cells, and each searched the objects over the column (`dunes`' pyramid: more
+    /// than half the flow's 240 million reads). The static objects stand still in the step: cleared only when a grain writes in one.
+    air: Vec<(IVec3, bool)>,
+}
+
+/// Cells of the air under static objects kept as read ([`WorldGrains`]).
+const AIR_CACHE: usize = 1 << 14;
+
+#[inline]
+fn air_slot(c: IVec3) -> usize {
+    ((c.x as u32).wrapping_mul(73_856_093) ^ (c.y as u32).wrapping_mul(19_349_663) ^ (c.z as u32).wrapping_mul(83_492_791)) as usize & (AIR_CACHE - 1)
 }
 
 impl VoxelWorld {
@@ -55,19 +67,34 @@ impl VoxelWorld {
         let was = g.flown;
         let (tick, kill_y) = (self.tick, self.kill_y);
         let mut host = WorldGrains::new(self);
+        let mut lap = {
+            let mut t = web_time::Instant::now();
+            move || {
+                let n = web_time::Instant::now();
+                let ms = (n - t).as_secs_f64() * 1000.0;
+                t = n;
+                ms
+            }
+        };
+        let mut parts = [0.0; 4];
         if relax {
             g.outside(&mut host);
         }
+        parts[0] = lap();
         g.fly(&mut host, tick, kill_y);
+        parts[1] = lap();
         if !relax {
             g.relaxation.forget();
         } else if g.gather(&mut host, tick) {
+            parts[2] = lap();
             g.settle(&mut host, tick);
+            parts[3] = lap();
         }
         g.end_step();
         for c in host.grown {
             self.transactions.shift_column(c.key.0, c.key.1, c.layers_below, c.revision_before, c.revision_after);
         }
+        self.stats.granular_parts = parts;
         self.loose_laid += g.flown.deposited - was.deposited;
         self.loose_lost += g.flown.lost - was.lost;
         self.granular = g;
@@ -100,7 +127,16 @@ fn write_object(o: &mut VoxelObject, c: IVec3, m: u8) {
 
 impl<'a> WorldGrains<'a> {
     pub fn new(w: &'a mut VoxelWorld) -> Self {
-        Self { w, near: FxHashMap::default(), over: FxHashMap::default(), tops: FxHashMap::default(), columns_made: 0, bodies: None, grown: Vec::new() }
+        Self {
+            w,
+            near: FxHashMap::default(),
+            over: FxHashMap::default(),
+            tops: FxHashMap::default(),
+            columns_made: 0,
+            bodies: None,
+            grown: Vec::new(),
+            air: Vec::new(),
+        }
     }
 
     fn has_terrain(&self) -> bool {
@@ -207,6 +243,7 @@ impl<'a> WorldGrains<'a> {
         let taller = o.volume.dims != dims;
         o.volume_mut().dims = dims;
         write_object(o, c, m);
+        self.air.clear();
         if taller {
             // (its box as it is now, for what is laid on it next)
             let (lo, hi) = o.world_aabb();
@@ -254,8 +291,15 @@ impl GrainWorld for WorldGrains<'_> {
             if m != 0 || !self.built_over(x >> 6, z >> 6) {
                 return m;
             }
-            let p = self.world(s, f64::from(x), f64::from(y), f64::from(z));
-            return if self.object_at(p, None).is_some() { 255 } else { 0 };
+            let (c, i) = (IVec3::new(x, y, z), air_slot(IVec3::new(x, y, z)));
+            if self.air.is_empty() {
+                self.air.resize(AIR_CACHE, (IVec3::MIN, false));
+            }
+            if self.air[i].0 != c {
+                let p = self.world(s, f64::from(x), f64::from(y), f64::from(z));
+                self.air[i] = (c, self.object_at(p, None).is_some());
+            }
+            return if self.air[i].1 { 255 } else { 0 };
         };
         let Some(o) = self.w.objects.get(id) else { return 255 };
         let d = o.volume.dims;
@@ -282,6 +326,7 @@ impl GrainWorld for WorldGrains<'_> {
         }
         write_object(o, IVec3::new(x, y, z), m);
         self.w.static_objects_dirty = true;
+        self.air.clear();
         true
     }
 
