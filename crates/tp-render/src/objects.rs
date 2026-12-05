@@ -470,6 +470,43 @@ impl ObjectTreeEntry {
         }
     }
 
+    /// The normals of the detailed nodes a selection from `eye_local` makes (`select_until`'s walk, its children wanted), those not kept
+    /// yet made on all threads: the selection then finds them kept. A scene's first selection assigned them one by one on the render
+    /// thread (`test-castle`'s 2.9 s, B2).
+    fn make_wanted_normals(&mut self, eye_local: [f64; 3], detail: f64, reach_voxels: f64, palette: &Palette) {
+        use rayon::prelude::*;
+        if self.smooth_mode < 0 || self.regional.is_some() {
+            return;
+        }
+        let mut wanted: Vec<(u8, BrickKey)> = Vec::new();
+        let mut stack = vec![(self.r_level, 0u32, 0u32, 0u32)];
+        while let Some((k, bx, by, bz)) = stack.pop() {
+            let key = BrickKey::new(bx, by, bz);
+            let kept = if k == 0 { &self.level0_normals } else { &self.levels[(k - 1) as usize].normals };
+            if self.content_kind(k, key) == Some(-1) && !kept.contains_key(&key) {
+                wanted.push((k, key));
+            }
+            if k == 0 {
+                continue;
+            }
+            let cell = (1u64 << k) as f64;
+            let size = 16.0 * cell;
+            let lo = [bx as f64 * size, by as f64 * size, bz as f64 * size];
+            let hi = [lo[0] + size, lo[1] + size, lo[2] + size];
+            let d = (box_distance(eye_local, lo, hi) - reach_voxels).max(0.0);
+            if self.is_exact(k, key) || !(detail <= 0.0 || cell > d * detail) {
+                continue;
+            }
+            for &[ox, oy, oz] in OCT.iter() {
+                stack.push((k - 1, 2 * bx + ox, 2 * by + oy, 2 * bz + oz));
+            }
+        }
+        let made: Vec<_> = wanted.into_par_iter().filter_map(|(k, key)| Some((k, key, self.brick_normals_of(k, key, palette)?))).collect();
+        for (k, key, n) in made {
+            self.normals_kept(k).insert(key, n);
+        }
+    }
+
     /// The normals of brick `(k, key)` from its cells and those around it (`Some(None)`: no smooth matter), `None` when it has no cells.
     #[allow(clippy::type_complexity)]
     fn brick_normals_of(&self, k: u8, key: BrickKey, palette: &Palette) -> Option<Option<Box<[u8; NORMAL_BYTES]>>> {
@@ -1835,6 +1872,18 @@ impl SceneObjectsGpu {
 
     /// Update LOD selections, entry slots, object metadata texels 0..9, and flat BVH for `eye`.
     #[allow(clippy::too_many_arguments)]
+    /// The normals the next selection from `eye` makes, made beforehand on all threads (the load's: the render thread then only places
+    /// them).
+    pub fn make_wanted_normals(&mut self, eye: [f64; 3], detail: f64, detail_reach_voxels: f64, palette: &Palette) {
+        use rayon::prelude::*;
+        let eye_v = DVec3::from_array(eye);
+        self.entries.par_iter_mut().for_each(|e| {
+            let q = DQuat::from_xyzw(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
+            let local_eye = (q.inverse() * (eye_v - DVec3::from_array(e.position))) * 100.0;
+            e.make_wanted_normals(local_eye.to_array(), detail, detail_reach_voxels, palette);
+        });
+    }
+
     pub fn update(
         &mut self,
         store: &mut BrickTree,
@@ -2346,6 +2395,45 @@ mod brick_edit_tests {
         }
         assert_eq!(a.volume.solid_count, b.volume.solid_count);
     }
+
+    /// The normals made first on all threads (`make_wanted_normals`, the load's) are those the selection from the same eye makes, no more,
+    /// no fewer, the same bytes: the selection then makes none.
+    #[test]
+    fn the_normals_made_first_are_those_the_selection_makes() {
+        let palette = Palette::new();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut v = SparseVolume::new(IVec3::new(300, 64, 200));
+        for z in 0..200 {
+            for x in 0..300 {
+                let h = 20 + (x * 7 + z * 3) % 13 + (x / 40) * 4;
+                for y in 0..h.min(64) {
+                    v.set(x, y, z, if y < 8 { 2 } else { 3 });
+                }
+            }
+        }
+        let kept = |e: &ObjectTreeEntry| {
+            let mut all: Vec<(u8, u32, Option<Vec<u8>>)> = e.level0_normals.iter().map(|(k, n)| (0, k.0, n.as_ref().map(|n| n.to_vec()))).collect();
+            for (i, l) in e.levels.iter().enumerate() {
+                all.extend(l.normals.iter().map(|(k, n)| (i as u8 + 1, k.0, n.as_ref().map(|n| n.to_vec()))));
+            }
+            all.sort_by_key(|a| (a.0, a.1));
+            all
+        };
+        for (eye, detail, reach) in [([50.0, 70.0, 40.0], 0.001, 300.0), ([-400.0, 30.0, 100.0], 0.002, 0.0), ([150.0, 200.0, 100.0], 0.0005, 100.0)] {
+            let mut a = ObjectTreeEntry::from_volume("a".into(), v.clone(), [0.0; 3], DQuat::IDENTITY, None, &mut store, &palette).unwrap();
+            let mut b = ObjectTreeEntry::from_volume("b".into(), v.clone(), [0.0; 3], DQuat::IDENTITY, None, &mut store, &palette).unwrap();
+            // (the root's normals made by its install: the selection's from there)
+            a.level0_normals.clear();
+            a.levels.iter_mut().for_each(|l| l.normals.clear());
+            a.make_wanted_normals(eye, detail, reach, &palette);
+            let first = kept(&a);
+            a.select(&mut store, eye, detail, reach, &palette, None);
+            b.select(&mut store, eye, detail, reach, &palette, None);
+            assert!(first.len() > 8, "{eye:?}: {} bricks' normals", first.len());
+            assert_eq!(kept(&a), first, "{eye:?}: the selection made normals not made first");
+            assert_eq!(first, kept(&b), "{eye:?}: the normals made first are not the selection's");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2646,6 +2734,85 @@ mod regional_tests {
                 if n > 0 {
                     eprintln!("    level {k}: {n} nodes, {ms:.1} ms on one thread ({:.3} ms each)", ms / n as f64);
                 }
+            }
+        }
+    }
+
+    /// Where the first selection of a scene's ordinary objects goes (B2: `test-castle`'s first upload, 2.9 s in `tp-app`): each object's
+    /// first `select` from the scene's camera at `tp-app`'s detail (half the default angle, 3 m of fine reach), its detailed nodes, and
+    /// what their normals cost on one thread. `cargo test --release -p tp-render --lib where_the_first_selection_goes -- --ignored
+    /// --nocapture`, the scene in `TP_REGIONAL_SCENE` (default `test-castle`).
+    #[test]
+    #[ignore]
+    fn where_the_first_selection_goes() {
+        use rayon::prelude::*;
+        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        let name = std::env::var("TP_REGIONAL_SCENE").unwrap_or_else(|_| "test-castle".into());
+        let loaded = tp_scene::load_scene(&name, &tp_scene::FsAssetSource::new(scenes)).unwrap();
+        let palette = loaded.palette.clone();
+        let cam = crate::renderer::Camera::from_scene(&loaded, None);
+        let cache = tp_scene::VolumeCache::default();
+        let (detail, reach) = (crate::tree_lod::DEFAULT_DETAIL_RAD * 0.5, 300.0);
+        // (twice: the selection as it was, then with the normals of its bricks made first on all threads)
+        for first in [false, true] {
+            let mut built: Vec<_> = tp_scene::build_scene_objects(&loaded).unwrap().into_iter().filter(|o| !o.regional).collect();
+            let t = std::time::Instant::now();
+            tp_scene::materialize_all(&mut built, Some(&cache));
+            let volumes = t.elapsed().as_secs_f64() * 1e3;
+            let t = std::time::Instant::now();
+            let mut made: Vec<ObjectTreeEntry> =
+                built.into_par_iter().enumerate().filter_map(|(i, o)| ObjectTreeEntry::prepare_built(o, 1 + i as u64, &palette)).collect();
+            let pyramids = t.elapsed().as_secs_f64() * 1e3;
+            let local = |e: &ObjectTreeEntry| {
+                let q = DQuat::from_xyzw(e.rotation[0], e.rotation[1], e.rotation[2], e.rotation[3]);
+                (q.inverse() * (DVec3::from_array(cam.eye) - DVec3::from_array(e.position)) * 100.0).to_array()
+            };
+            let t = std::time::Instant::now();
+            if first {
+                made.par_iter_mut().for_each(|e| e.make_wanted_normals(local(e), detail, reach, &palette));
+            }
+            let normals_first = t.elapsed().as_secs_f64() * 1e3;
+            let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+            let (mut all, mut rows) = (0.0, Vec::new());
+            for mut e in made {
+                e.install(&mut store, &palette);
+                let eye = local(&e);
+                let kept = |e: &ObjectTreeEntry| e.level0_normals.len() + e.levels.iter().map(|l| l.normals.len()).sum::<usize>();
+                let before = kept(&e);
+                let t = std::time::Instant::now();
+                e.select(&mut store, eye, detail, reach, &palette, None);
+                let ms = t.elapsed().as_secs_f64() * 1e3;
+                // (made first: none made by the selection)
+                assert!(!first || kept(&e) == before, "{}: {} bricks' normals made by the selection", e.id, kept(&e) - before);
+                all += ms;
+                // (its detailed nodes, and their normals made again on one thread)
+                let (mut nodes, mut detailed, mut stack) = (0usize, Vec::new(), vec![(e.root, e.r_level, BrickKey::new(0, 0, 0))]);
+                while let Some((id, k, key)) = stack.pop() {
+                    nodes += 1;
+                    if store.kind[id] < 0 {
+                        detailed.push((k, key));
+                    }
+                    let c = store.child[id];
+                    if c > 0 {
+                        let [x, y, z] = key.coords();
+                        for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                            stack.push((c as usize + o, k - 1, BrickKey::new(2 * x + ox, 2 * y + oy, 2 * z + oz)));
+                        }
+                    }
+                }
+                let t = std::time::Instant::now();
+                for &(k, key) in &detailed {
+                    std::hint::black_box(e.brick_normals_of(k, key, &palette));
+                }
+                let normals = t.elapsed().as_secs_f64() * 1e3;
+                rows.push((ms, e.id.clone(), nodes, detailed.len(), normals));
+            }
+            rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let made_first = if first { " (normals made first)" } else { "" };
+            eprintln!("{name}{made_first}: volumes {volumes:.0} ms, pyramids {pyramids:.0} ms, normals first {normals_first:.0} ms (all threads)");
+            eprintln!("    first selection {all:.0} ms on one thread");
+            for (ms, id, nodes, detailed, normals) in rows.iter().take(8) {
+                eprintln!("    {id}: {ms:.0} ms, {nodes} nodes, {detailed} detailed; their normals {normals:.0} ms on one thread");
             }
         }
     }

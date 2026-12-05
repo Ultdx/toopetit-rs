@@ -49,10 +49,13 @@ struct CliConfig {
     shaders_dir: PathBuf,
     /// `--shot=<png>`: the frame saved there `--shot-after=<s>` seconds (6 by default) after the scene's load, then the app closes.
     shot: Option<(PathBuf, f64)>,
+    /// `--shot-ui`: the shot with the panels drawn over it, as the window shows them (without it, the image alone).
+    shot_ui: bool,
     measure: measure::MeasureArgs,
     /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`, `torch`,
-    /// `crowns`: the F3 panel's "Fine Crowns" changed, the Actors & Vehicles section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`,
-    /// `w`, `hand`), a weather by name (`storm`, `downpour`, …), `end`: nothing), the longest frame of each stretch between two printed.
+    /// `crowns`: the F3 panel's "Fine Crowns" changed, `scene=<id>`: that scene loaded as the scene list loads it, the Actors & Vehicles
+    /// section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`, `w`, `hand`), a weather by name (`storm`, `downpour`, …),
+    /// `weather-panel`: the Weather & Atmosphere panel opened, `end`: nothing), the longest frame of each stretch between two printed.
     play: Vec<(f64, String)>,
     /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
     eye: Option<[f64; 5]>,
@@ -83,6 +86,7 @@ impl CliConfig {
             .unwrap_or_else(ShaderLibrary::default_dir);
         let after = flag("shot-after").and_then(|s| s.parse().ok()).unwrap_or(6.0);
         let shot = flag("shot").map(|p| (PathBuf::from(p), after));
+        let shot_ui = args.iter().any(|a| a == "--shot-ui");
         let play = flag("play").unwrap_or_default().split(',').filter_map(|a| a.split_once(':').and_then(|(s, a)| Some((s.parse().ok()?, a.to_string())))).collect();
         let eye = flag("eye").and_then(|e| e.split(',').filter_map(|v| v.parse().ok()).collect::<Vec<f64>>().try_into().ok());
         Self {
@@ -90,6 +94,7 @@ impl CliConfig {
             scenes_dir,
             shaders_dir,
             shot,
+            shot_ui,
             measure: measure::MeasureArgs::parse(&flag),
             play,
             eye,
@@ -134,6 +139,8 @@ struct ActiveApp {
     time_scale: f64,
     /// `--shot`: where and when the frame is saved; `done` once it is (the app then closes).
     shot: Option<(PathBuf, Instant)>,
+    /// `--shot-ui`: the panels drawn over the shot.
+    shot_ui: bool,
     measure: Option<measure::Measure>,
     /// `--play`: the actions left, the last one done, and the frames since: the longest (ms), those over 33 ms.
     play: std::collections::VecDeque<(Instant, String)>,
@@ -142,7 +149,6 @@ struct ActiveApp {
     active_tool: SandboxTool,
     /// The Slice tool's cut, turned about the line of sight (eighths of a turn from upright).
     slice_turn: u32,
-    current_weather: WeatherPreset,
     blast_seed: u32,
     /// The Actor tool's actors so far (their ids).
     actor_seq: u32,
@@ -321,7 +327,6 @@ impl ActiveApp {
             time_scale: 1.0,
             active_tool: SandboxTool::Inspect,
             slice_turn: 0,
-            current_weather: WeatherPreset::Clear,
             blast_seed: 1,
             actor_seq: 0,
             actor_models: Default::default(),
@@ -349,6 +354,7 @@ impl ActiveApp {
             last_stats: RenderStats::default(),
             toast: None,
             shot: cfg.shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + Duration::from_secs_f64(*s))),
+            shot_ui: cfg.shot_ui,
             measure: cfg.measure.seconds.map(measure::Measure::new),
             play: cfg.play.iter().map(|(s, a)| (Instant::now() + Duration::from_secs_f64(*s), a.clone())).collect(),
             played: (!cfg.play.is_empty()).then(|| ("start".to_string(), 0.0, 0)),
@@ -362,9 +368,11 @@ impl ActiveApp {
 
     fn switch_scene(&mut self, scene_id: &str) {
         let source = FsAssetSource::new(&self.scenes_dir);
+        let t_load = Instant::now();
         match load_scene(scene_id, &source) {
             Ok(loaded) => match self.renderer.load_scene(&self.ctx, &loaded) {
                 Ok(cam) => {
+                    let t_world = Instant::now();
                     self.current_scene = scene_id.to_string();
                     self.camera = cam;
                     self.default_camera = cam;
@@ -381,13 +389,21 @@ impl ActiveApp {
                     self.world.terrain.start_pool(0);
                     let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
                     self.sync = tp_game::WorldSync::new(&self.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
-                    self.current_weather = WeatherPreset::Clear;
+                    let t_warm = Instant::now();
                     let _ = self.renderer.warm_up(
                         &self.ctx,
                         &self.camera,
                         self.surface_config.width,
                         self.surface_config.height,
                         32,
+                    );
+                    // (the switch's parts on the console, as the first load's)
+                    println!(
+                        "tp-app: scene '{scene_id}' loaded in {:.2} s (renderer {:.2} s, world {:.2} s, warm-up {:.2} s)",
+                        t_load.elapsed().as_secs_f64(),
+                        (t_world - t_load).as_secs_f64(),
+                        (t_warm - t_world).as_secs_f64(),
+                        t_warm.elapsed().as_secs_f64()
                     );
                     self.set_toast(format!("Loaded scene '{scene_id}'"));
                 }
@@ -678,6 +694,9 @@ impl ActiveApp {
                 self.renderer.options.near_crowns = !self.renderer.options.near_crowns;
                 self.reload_in_place();
             }
+            "weather-panel" => ui_weather::open(&self.egui_ctx),
+            // (another scene loaded, as the scene list loads it)
+            a if a.starts_with("scene=") => self.switch_scene(&a["scene=".len()..]),
             // (`storm`, `downpour`, `clear`…: the weather chosen by name, as the F3 panel's buttons send it; else the Actors & Vehicles section's)
             other => {
                 if let Some(p) = WeatherPreset::ALL.into_iter().find(|p| p.name() == other) {
@@ -698,6 +717,19 @@ impl ActiveApp {
         let (id, seen_from) = (self.current_scene.clone(), self.camera);
         self.switch_scene(&id);
         self.camera = seen_from;
+    }
+
+    /// `--shot`'s frame saved (`target`), then the app closes.
+    fn save_shot(&self, target: &tp_render::OffscreenTarget, path: &std::path::Path) {
+        match target.save_png(&self.ctx, path) {
+            Ok(()) => println!(
+                "tp-app: frame saved to {} ({} regional nodes sampled, {} requests in flight)",
+                path.display(),
+                self.renderer.objects.regional_received(),
+                self.renderer.objects.regional_busy()
+            ),
+            Err(e) => eprintln!("tp-app: the frame not saved: {e}"),
+        }
     }
 
     fn render(&mut self) {
@@ -769,23 +801,22 @@ impl ActiveApp {
         ) {
             self.last_stats = stats;
         }
-        // (`--shot`: this frame drawn again offscreen and saved, as `tp-bench gpu` saves its)
+        // (`--shot`: this frame drawn again offscreen and saved, as `tp-bench gpu` saves its; with `--shot-ui`, once the panels are
+        // drawn over it, below)
+        let mut shot = None;
         if let Some((path, at)) = self.shot.clone() {
             if Instant::now() >= at {
                 let (w, h) = (self.surface_config.width, self.surface_config.height);
                 let target = tp_render::OffscreenTarget::with_format(&self.ctx.device, w, h, self.surface_config.format);
                 let _ = self.renderer.render_frame(&self.ctx, &shaken, &target.view, w, h, elapsed_s);
-                match target.save_png(&self.ctx, &path) {
-                    Ok(()) => println!(
-                        "tp-app: frame saved to {} ({} regional nodes sampled, {} requests in flight)",
-                        path.display(),
-                        self.renderer.objects.regional_received(),
-                        self.renderer.objects.regional_busy()
-                    ),
-                    Err(e) => eprintln!("tp-app: the frame not saved: {e}"),
-                }
+                shot = Some((target, path));
                 self.shot = None;
                 self.done = true;
+            }
+        }
+        if !self.shot_ui {
+            if let Some((target, path)) = shot.take() {
+                self.save_shot(&target, &path);
             }
         }
         let cpu_ms = t_cpu.elapsed().as_secs_f64() * 1000.0;
@@ -810,7 +841,8 @@ impl ActiveApp {
                 &mut self.sim_running,
                 &mut self.time_scale,
                 &mut self.active_tool,
-                self.current_weather,
+                // (the weather in play, not the last button: a slider moves it away from every preset)
+                WeatherPreset::in_play(&self.world.scene_weather, self.world.weather_time()),
                 self.fps_ema,
                 self.cpu_ms_ema,
                 &self.camera,
@@ -888,7 +920,29 @@ impl ActiveApp {
                 .forget_lifetime();
             self.egui_renderer.render(&mut rpass, &clipped, &screen_desc);
         }
+        // (`--shot-ui`: the same panels over the shot)
+        if let Some((target, _)) = &shot {
+            let mut rpass = enc
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("tp-egui-shot"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &target.view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            self.egui_renderer.render(&mut rpass, &clipped, &screen_desc);
+        }
         self.ctx.queue.submit(Some(enc.finish()));
+        if let Some((target, path)) = shot {
+            self.save_shot(&target, &path);
+        }
         for id in &full_output.textures_delta.free {
             self.egui_renderer.free_texture(id);
         }
@@ -928,7 +982,6 @@ impl ActiveApp {
             }
         }
         if let Some(preset) = actions.weather_preset {
-            self.current_weather = preset;
             // (`weather/v1`, as the oracle's panel: the preset's fields over 4 s, the events before forgotten)
             match self.world.apply_command(Command::Weather(preset.command_at([self.camera.eye[0], self.camera.eye[2]], true))) {
                 CommandOutcome::Refused(msg) => self.set_toast(msg),
