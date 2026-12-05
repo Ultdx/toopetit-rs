@@ -456,7 +456,7 @@ mod tests {
         assert!(ground * 5 > s.len() && ground * 2 < s.len(), "{ground} of {} to the ground", s.len());
     }
     /// F3's weather row lights the weather in play (session 44): the preset chosen at once, the oracle's storm or the app's, none once a
-    /// slider moved it or under the scene's own storm, the preset again when the slider is back.
+    /// slider moved it or under a scene's own storm (not a front's), the preset again when the slider is back.
     #[test]
     fn the_weather_in_play_is_the_preset_it_goes_to() {
         let mut w = Weather::from_value(Some(&serde_json::json!({"clouds": 0.25, "cirrus": 0.3, "wind": 5})), 3);
@@ -479,15 +479,17 @@ mod tests {
         }
         // (a slider: the rain moved off the downpour's, then back)
         send(&mut w, WeatherPreset::Downpour.command(), 0.0);
-        let rain = |v: f64| WeatherEvent { at: Some(20.0), fade: Some(4.0), fields: WeatherFields { rain: Some(v), ..Default::default() }, ..Default::default() };
-        w.add(rain(0.8));
+        let slider = |at: f64, fields: WeatherFields| WeatherEvent { at: Some(at), fade: Some(4.0), fields, ..Default::default() };
+        let rain = |at: f64, v: f64| slider(at, WeatherFields { rain: Some(v), ..Default::default() });
+        w.add(rain(20.0, 0.8));
         assert_eq!(WeatherPreset::in_play(&w, 21.0), None);
-        w.add(WeatherEvent { at: Some(30.0), ..rain(1.0) });
+        w.add(rain(30.0, 1.0));
         assert_eq!(WeatherPreset::in_play(&w, 31.0), Some(WeatherPreset::Downpour));
         // (the wind turned by a slider)
-        w.add(WeatherEvent { at: Some(40.0), fade: Some(4.0), fields: WeatherFields { wind_dir: Some(2.0), ..Default::default() }, ..Default::default() });
+        w.add(slider(40.0, WeatherFields { wind_dir: Some(2.0), ..Default::default() }));
         assert_eq!(WeatherPreset::in_play(&w, 41.0), None);
-        // (test-weather's own storm, no preset's)
+        // (a scene's own storm over the whole sky, no preset's; test-weather's is a front, apart as the fronts are: Clear until it
+        // is overhead)
         let own = serde_json::json!({"clouds": 0.25, "cirrus": 0.3, "wind": 5, "events": [
             {"at": 0, "fade": 120, "clouds": 1, "storm": 0.95, "rain": 0.9, "wind": 14, "gust": 0.7}]});
         let w = Weather::from_value(Some(&own), 3);
