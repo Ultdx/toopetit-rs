@@ -3557,7 +3557,23 @@ the rounded soap, where the place is taken: no torch (a torch needs a flat floor
   camera 30 cm into it (a black image, a close wall). The ray now goes through the followed character's parts and the vehicle with its
   mounted parts; tested.
 
-**Not done (E1's list):** crouching and swimming (the engine has neither), a held tool on the hand's anchor, a vehicle's cockpit view and its
-gear, RPM and damage, grab and throw, building into `create-structure/v1`, an inventory beyond the hotbar, audio (no `tp-audio` yet).
+**What was left of E1, then** (`772b7f0`, `481a95d`):
+- **A tool in the hand** (`held`): an object without a body (`VoxelWorld::add_held_object`: it touches nothing), posed after each step at the
+  character's right hand, upright and turned with it. A held torch lights where it is carried. (The oracle's page draws its held tools apart
+  from its simulation; here they are objects of the world, without physics.)
+- **Grab and throw** (`grab`): a loose body taken by the point the aim meets (`GrabStart`), held along the aim, let go or thrown (its mass
+  times 8 m/s along the view).
+- **Building blocks** (`construction`): 20 cm blocks on the grid of a construction of the player's own (`create-structure/v1`, made where the
+  first block goes, 25.6 m a side), against the face the aim meets; taken away the same way (`modify-volume/v1` aimed at it alone).
+- **Crouching**: C lowers the walking capsule to 1.1 m (`actor/v1` `capsule`; up again where there is room overhead), at a walk; the first
+  person's eyes with it. No model has a crouching clip: the character stands while its capsule is low.
+- **A vehicle's telemetry**: its first wheel's turns a minute at its speed, the share of its matter lost since the driver got in; a view over
+  its front in the first person. The engine has no gearbox: no gear nor engine RPM.
+- In the demo: T, G, the Build slot, C, V; in `tp-app`: Torch in Hand for the held character, C crouches, the HUD's wheels and damage.
+- Tested (`hands.rs`): a crate grabbed, held up a metre, thrown at 8 m/s; two blocks built and the top one taken away, none outside the
+  construction; a torch carried a second's run and put away with its character; crouched and up again; a car's wheels turning, damaged by a
+  blast, the cockpit over it.
+
+**Not done (E1's list):** swimming (the engine has none), an inventory beyond the hotbar, audio (no `tp-audio` yet), a turret's controls.
 **Erika's clips** in the oracle's `test-mixamo` are now `run`, `idle` and `attack` (oracle `d1e2e44`, at Yohan's word: `course` was French):
 the Actor tool's Erika stands in `idle`, the actors dump's schedule and Erika's local golden follow (`erikas_actors_as_the_oracles` passes).
