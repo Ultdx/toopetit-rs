@@ -337,6 +337,56 @@ impl GrainWorld for WorldGrains<'_> {
         if self.terrain_solid(p) || self.object_at(p, s).is_some() { 255 } else { 0 }
     }
 
+    fn drop_run(&mut self, s: Space, x: i32, y: i32, z: i32, most: i32) -> i32 {
+        // (a column of the terrain with nothing over it: read brick by brick, an empty brick passed at once; else cell by cell)
+        let (cx, cz) = (x >> 6, z >> 6);
+        if s.is_some() || self.built_over(cx, cz) || self.body_over(cx, cz) {
+            let mut d = 1;
+            while d < most && self.get(s, x, y - d, z) == 0 {
+                d += 1;
+            }
+            return d;
+        }
+        let Some(c) = self.w.terrain.columns.get(&(cx, cz)) else { return 1 };
+        let (v, lx, lz) = (&c.volume, x & 63, z & 63);
+        let mut d = 1;
+        loop {
+            if d >= most {
+                return most;
+            }
+            let ly = y - c.y_min_cm - d;
+            // (under the column's base: unknown, held)
+            if ly < 0 {
+                return d;
+            }
+            if ly >= v.dims.y {
+                d += 1;
+                continue;
+            }
+            let key = tp_voxel::BrickKey::from_voxel(lx, ly, lz);
+            if let Some(b) = v.bricks.get(&key) {
+                let mut yy = ly;
+                loop {
+                    if b.get((lx & 15) as usize, (yy & 15) as usize, (lz & 15) as usize) != 0 {
+                        return d;
+                    }
+                    d += 1;
+                    if d >= most {
+                        return most;
+                    }
+                    if yy & 15 == 0 {
+                        break;
+                    }
+                    yy -= 1;
+                }
+            } else if v.uniform_at(key) != 0 {
+                return d;
+            } else {
+                d += (ly & 15) + 1;
+            }
+        }
+    }
+
     fn matter(&mut self, s: Space, x: i32, y: i32, z: i32) -> u8 {
         match s {
             None => self.column_matter(x, y, z),

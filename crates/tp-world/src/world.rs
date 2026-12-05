@@ -62,6 +62,11 @@ pub fn coalesce_dust(events: Vec<DustCloudEvent>) -> Vec<DustCloudEvent> {
     out
 }
 
+/// The flow's budget a pass in a world (cells checked, edited cells collected): the oracle's 6 000 checks and every edit cost 40 ms
+/// steps in `dunes`' play; what is left waits for the next pass (30 a second).
+pub const FLOW_CHECKS: usize = 1000;
+pub const FLOW_COLLECTS: usize = 20_000;
+
 /// A matter the granular flow moves, as the panel shows it ([`VoxelWorld::granular_matters`]).
 #[derive(Debug, Clone)]
 pub struct GranularMatter {
@@ -245,8 +250,8 @@ pub struct VoxelWorld {
     /// Every contact's friction the oracle's 0.65 ([`Self::set_oracle_friction`]), else each matter's.
     pub(crate) oracle_friction: bool,
     /// Granular matter flows (`Granular.relax`): what a dig or a blast leaves too steep slides and crumbles (granular 7, invariant 8).
-    /// Off until a game or the panel (F3, Granular Matter) turns it on: in `dunes`, digs and blasts for a minute, the step's median went
-    /// from 2.5 to 9.5 ms with it, and the sand flowed into the place of trees lying there.
+    /// On; the panel (F3, Granular Matter) turns it off. Its work a pass is a world's (`FLOW_CHECKS`, `FLOW_COLLECTS`): at the oracle's,
+    /// in `dunes`, digs and blasts for a minute, the step's median went from 2.5 to 9.5 ms.
     pub granular_flow: bool,
     /// The scene's water sources with a jet (`description.water.sources`).
     pub water_jets: Vec<SceneJet>,
@@ -319,7 +324,7 @@ impl VoxelWorld {
             static_matter,
             physics: PhysicsEngine::new(DVec3::ZERO),
             oracle_friction: false,
-            granular_flow: false,
+            granular_flow: true,
             granular,
             blast_loose: 0.0,
             regional_islands: crate::regional::REGIONAL_ISLANDS,
@@ -388,6 +393,8 @@ impl VoxelWorld {
             default_humanoid,
         };
         world.physics.set_frictions(&palette, false);
+        // (the flow's work a pass: less than the oracle's, spread over more passes; what compares with its goldens sets `None`)
+        world.granular.relaxation.budget = Some((FLOW_CHECKS, FLOW_COLLECTS));
         world
     }
 
