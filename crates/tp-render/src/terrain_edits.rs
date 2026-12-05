@@ -8,8 +8,10 @@
 //! when it arrives (`override_edited`), so the generator never brings an edit back. Craters come the same way: the world
 //! carves them into its columns (it has no crater operation in the generator, unlike the oracle).
 //!
-//! A parent of an edit neither stored nor resident is generated on the CPU (the oracle's path without its GPU generator,
-//! `deferParents` false): near the eye, where edits happen, the ancestors are resident.
+//! A parent of an edit neither stored nor resident is made by the GPU generator with the others of its frame, and its edited children
+//! are reduced into it when it arrives, then on up the levels (`deferParents`, `parentArrived`): a wheel pressing the ground 4 km away
+//! froze a frame for 7 s, every level under the root made on the CPU with its forest. Near the eye, where most are resident, the
+//! finest are made on the CPU at once: a crater is whole in its frame.
 
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -23,6 +25,13 @@ use crate::tree_lod::RenderTreeLod;
 /// Bricks reduced together (their shared parents reduced once), then the time looked at (the oracle's groups of 64: 256 at a
 /// time overran the frame's 4 ms, 7.6 ms with a blast's parents generated here).
 const EDIT_BATCH: usize = 64;
+
+/// The parents made on the CPU in the edit's frame: up to this level, with the eye this near (metres).
+const HERE_LEVEL: u8 = 3;
+const HERE_M: f64 = 64.0;
+
+/// Parents asked of the generator at once.
+const PARENTS_ASKED: usize = 256;
 
 type Cells = Box<[u8; BRICK_CELLS]>;
 
@@ -104,6 +113,9 @@ pub struct EditQueue {
     sorted: bool,
     /// The eye of the last frame (metres).
     pub eye: [f64; 3],
+    /// The parents the generator makes (`waitingParents`): their octants to reduce again; and those still to ask of it.
+    parents: FxHashMap<(u8, [i32; 3]), u8>,
+    asks: VecDeque<(u8, [i32; 3])>,
 }
 
 impl EditQueue {
@@ -113,6 +125,22 @@ impl EditQueue {
 
     pub fn is_empty(&self) -> bool {
         self.latest.is_empty()
+    }
+
+    /// Is every edit in the tree up to the root: none waiting, nor a parent of one?
+    pub fn settled(&self) -> bool {
+        self.latest.is_empty() && self.parents.is_empty()
+    }
+
+    /// The next parents to ask of the generator.
+    pub(crate) fn next_parents(&mut self) -> Vec<(u8, [i32; 3])> {
+        let n = self.asks.len().min(PARENTS_ASKED);
+        self.asks.drain(..n).collect()
+    }
+
+    /// Parents whose objects are still being made, or lost with their batch: asked again.
+    pub(crate) fn ask_parents_again(&mut self, parents: impl IntoIterator<Item = (u8, [i32; 3])>) {
+        self.asks.extend(parents);
     }
 
     /// Is an edit waiting in the bricks from `lo` to `hi` (excluded)?
@@ -170,7 +198,7 @@ impl RenderTreeLod {
                 }
             }
             self.edit_stats.0 += batch.len() as u64;
-            self.reduce_levels(batch);
+            self.reduce_levels(0, batch);
             if start.elapsed().as_secs_f64() * 1000.0 > ms {
                 break;
             }
@@ -207,12 +235,52 @@ impl RenderTreeLod {
         }
     }
 
-    /// Bricks of level 0 stored and written where resident, then each parent's octant holding them reduced again, level
+    /// Is a parent of an edit, neither stored nor resident, made on the CPU at once?
+    fn made_here(&self, k: u8, b: [i32; 3]) -> bool {
+        let Some(rt) = self.terrain.as_ref() else { return true };
+        let size = (16u64 << k) as f64 * 0.01;
+        let away = (0..3).map(|a| {
+            let lo = rt.origin[a] + b[a] as f64 * size;
+            (lo - self.edit_queue.eye[a]).max(self.edit_queue.eye[a] - lo - size).max(0.0).powi(2)
+        });
+        k <= HERE_LEVEL && away.sum::<f64>() < HERE_M * HERE_M
+    }
+
+    /// Parents asked of the generator arrived (`parentArrived`), with the cells it made: their edited children's octants reduced into
+    /// them (read from the store now: the latest), then on up the levels where that changed them.
+    pub(crate) fn parents_arrived(&mut self, made: Vec<(u8, [i32; 3], Cells)>) {
+        let start = Instant::now();
+        let mut levels: Vec<Vec<([i32; 3], Cells)>> = Vec::new();
+        for (k, b, made) in made {
+            let Some(octants) = self.edit_queue.parents.remove(&(k, b)) else { continue };
+            // (stored or resident since it was asked: those cells)
+            let before = if self.edits.has(k, b) || self.node_at(k, b) > 0 { self.cells_of(k, b) } else { made };
+            let mut cells = before.clone();
+            for o in 0..8usize {
+                let child = [2 * b[0] + (o & 1) as i32, 2 * b[1] + ((o >> 1) & 1) as i32, 2 * b[2] + (o >> 2) as i32];
+                if let (true, Some(c)) = (octants & (1 << o) != 0, self.edits.get(k - 1, child)) {
+                    reduce_octant(&mut cells, o, NodeCellsRef::Detailed(c), ThinMode::Off);
+                }
+            }
+            if changed_octants(&cells, &before, octants) {
+                if levels.len() <= k as usize {
+                    levels.resize_with(k as usize + 1, Vec::new);
+                }
+                levels[k as usize].push((b, cells));
+            }
+        }
+        for (k, level) in levels.into_iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+            self.reduce_levels(k as u8, level);
+        }
+        self.edit_stats.1 += start.elapsed().as_secs_f64() * 1000.0;
+    }
+
+    /// Bricks of level `k0` stored and written where resident, then each parent's octant holding them reduced again, level
     /// by level up to the root (`reduceLevels`), stopping at the first parent whose cells did not change.
-    fn reduce_levels(&mut self, start: Vec<([i32; 3], Cells)>) {
+    fn reduce_levels(&mut self, k0: u8, start: Vec<([i32; 3], Cells)>) {
         let Some(root_level) = self.terrain.as_ref().map(|t| t.root_level) else { return };
         let mut level = start;
-        let mut k = 0u8;
+        let mut k = k0;
         loop {
             for (b, cells) in &level {
                 self.edits.set(k, *b, cells.clone());
@@ -250,6 +318,16 @@ impl RenderTreeLod {
                 let p = [b[0].div_euclid(2), b[1].div_euclid(2), b[2].div_euclid(2)];
                 let o = ((b[0] & 1) + 2 * (b[1] & 1) + 4 * (b[2] & 1)) as usize;
                 if !next.contains_key(&p) {
+                    let waiting = self.edit_queue.parents.get_mut(&(k + 1, p));
+                    if let Some(octants) = waiting {
+                        *octants |= 1 << o;
+                        continue;
+                    }
+                    if !self.edits.has(k + 1, p) && self.node_at(k + 1, p) == 0 && !self.made_here(k + 1, p) {
+                        self.edit_queue.parents.insert((k + 1, p), 1 << o);
+                        self.edit_queue.asks.push_back((k + 1, p));
+                        continue;
+                    }
                     let c = self.cells_of(k + 1, p);
                     next.insert(p, (c.clone(), c, 0));
                 }
