@@ -243,6 +243,7 @@ pub fn draw_overlay(
                                 actions.weather_preset = Some(preset);
                             }
                         }
+                        crate::ui_weather::toggle(ui);
                     });
                     ui.label(format!(
                         "Tick: {} | Step: {:.2} ms (Contacts: {:.2} | Rapier: {:.2})",

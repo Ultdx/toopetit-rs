@@ -36,6 +36,9 @@ pub struct WeatherOptions {
     /// (a negative distance, as a grain's). `false`: the oracle's, the light marched into the clouds' history (`history` 0.9, half
     /// of them a frame), a flash of 0.45 s lit them over a second and left trails in squares, and the TAA blended the bolts in.
     pub flash_apart: bool,
+    /// A downpour drawn as one (not the oracle's, session 44): from rain 0.55 up to 1, more drops (up to 2.5 times), longer, wider and
+    /// brighter streaks, denser curtains, by this share (0: the oracle's drops and curtains at any rain).
+    pub downpour: f64,
 }
 
 impl Default for WeatherOptions {
@@ -57,8 +60,27 @@ impl Default for WeatherOptions {
             curtain: 0.005,
             lightning_light: 2.0,
             flash_apart: true,
+            downpour: 1.0,
         }
     }
+}
+
+/// The scene's fog and atmosphere as a panel changes them live (`VoxelRenderer::atmosphere`, `set_atmosphere`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Atmosphere {
+    /// The distance fog's end (m; 0: none, an indoor scene's fog by its density).
+    pub view_distance: f32,
+    /// Where the distance fog starts, a share of `view_distance`.
+    pub fog_start: f32,
+    /// The indoor fog's density (1/m, without a view distance).
+    pub fog_density: f32,
+    /// The height fog: the height of its base (m), its falloff (1/m up), its density there (1/m).
+    pub fog_height: f32,
+    pub fog_falloff: f32,
+    pub fog_height_density: f32,
+    /// The fog's light toward the sun (Henyey-Greenstein): its share and its anisotropy.
+    pub scatter: f32,
+    pub scatter_g: f32,
 }
 
 /// What the frame's weather keeps from one frame to the next: the ground's wetness and the clouds' grid.
@@ -99,6 +121,8 @@ impl Default for WeatherFrameState {
 pub struct WeatherFrame {
     pub rain_drops: f32,
     pub snow_flakes: f32,
+    /// How much of a downpour the rain at the eye is drawn as (`WeatherOptions::downpour`, 0 to 1).
+    pub heavy: f32,
     pub time: f32,
     pub clouds: bool,
 }
@@ -257,16 +281,26 @@ pub fn weather_frame(
     ];
     p.front_rain[3] = rain as f32;
     let time = (t % 1000.0) as f32;
-    p.precip_sky = v4([base.rain, base.snow, o.curtain, t % 1000.0]);
+    // (a downpour's curtains denser, by the heaviest rain of the sky's and the eye's)
+    let heavy_sky = heavy_share(base.rain.max(rain), o.downpour);
+    p.precip_sky = v4([base.rain, base.snow, o.curtain * (1.0 + 0.8 * heavy_sky), t % 1000.0]);
     if c[3] > 0.0 {
         cloud_grid_frame(st, p, eye, look.size, drift, view_distance);
     }
+    let heavy = heavy_share(rain, o.downpour);
     WeatherFrame {
-        rain_drops: (rain.powf(1.3) * o.rain_drops) as f32,
+        rain_drops: (rain.powf(1.3) * o.rain_drops * (1.0 + 1.5 * heavy)) as f32,
         snow_flakes: (snow.powf(1.3) * o.snow_flakes) as f32,
+        heavy: heavy as f32,
         time,
         clouds: c[3] > 0.0,
     }
+}
+
+/// How much of a downpour rain of intensity `rain` is drawn as (`WeatherOptions::downpour`): none up to 0.55, all of it at 1.
+pub fn heavy_share(rain: f64, downpour: f64) -> f64 {
+    let k = ((rain - 0.55) / 0.45).clamp(0.0, 1.0);
+    k * k * (3.0 - 2.0 * k) * downpour.clamp(0.0, 1.0)
 }
 
 /// Lightning (`planner.ts:lightningFrame`, phase 32.5): the same flashes as the authority's, drawn from the seed and the time; the
@@ -352,5 +386,35 @@ fn cloud_grid_frame(st: &mut WeatherFrameState, p: &mut GpuParams, eye: [f64; 3]
             let i = y * n + x;
             p.cloud_grid[i] = [g[i] as f32, g[i + 1] as f32, g[i + n] as f32, g[i + n + 1] as f32];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A downpour drawn as one (session 44): nothing changes up to rain 0.55 nor with `downpour` 0 (the oracle's), all of it at 1.
+    #[test]
+    fn a_downpour_is_drawn_heavier_than_the_oracles_rain() {
+        assert_eq!(heavy_share(0.5, 1.0), 0.0);
+        assert_eq!(heavy_share(0.55, 1.0), 0.0);
+        assert_eq!(heavy_share(1.0, 1.0), 1.0);
+        assert_eq!(heavy_share(1.0, 0.0), 0.0);
+        let mid = heavy_share(0.8, 1.0);
+        assert!(mid > 0.3 && mid < 0.8, "{mid}");
+        // (the frame's drops: the oracle's at 0, 2.5 times as many in a downpour)
+        let mut w = Weather::from_value(None, 3);
+        w.add(serde_json::from_str(r#"{"at": 0, "fade": 0, "clouds": 1, "rain": 1}"#).unwrap());
+        let drops = |downpour: f64| {
+            let o = WeatherOptions { downpour, ..Default::default() };
+            let (mut st, mut p) = (WeatherFrameState::default(), GpuParams::default());
+            let f = weather_frame(&mut w.clone(), &mut st, &mut p, [0.0, 2.0, 0.0], 10.0, 1000.0, &o, &|_, _| 0.0);
+            (f.rain_drops, f.heavy, p.precip_sky[2])
+        };
+        let (oracle, heavy) = (drops(0.0), drops(1.0));
+        assert_eq!(oracle, (30000.0, 0.0, 0.005));
+        assert_eq!(heavy.0, 75000.0);
+        assert_eq!(heavy.1, 1.0);
+        assert!((heavy.2 - 0.009).abs() < 1e-6, "{}", heavy.2);
     }
 }

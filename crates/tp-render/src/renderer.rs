@@ -1022,6 +1022,30 @@ impl VoxelRenderer {
     /// rebuilding its brick tree.
     /// A blast's shock wave at `p` (`planner.ts:shockwave`): its front growing to `radius` m in 0.7 s, pushing the image out by up to
     /// `strength` of its height near it; `now`: the effects' clock (s, the time given to `render_frame`). 8 at most.
+    /// The scene's fog and atmosphere as they are drawn (`weather_frame::Atmosphere`, a panel's).
+    pub fn atmosphere(&self) -> crate::weather_frame::Atmosphere {
+        let e = &self.env;
+        crate::weather_frame::Atmosphere {
+            view_distance: e.view_distance,
+            fog_start: e.fog_start_frac,
+            fog_density: e.fog_density,
+            fog_height: e.fog_height,
+            fog_falloff: e.fog_falloff,
+            fog_height_density: e.fog_height_density,
+            scatter: e.scatter,
+            scatter_g: e.scatter_g,
+        }
+    }
+
+    /// Change the fog and atmosphere live (the oracle's `setEnvironment` from `weather-panel.ts`); the terrain's reach stays the
+    /// load's (`options.view_distance_m`, at a reload).
+    pub fn set_atmosphere(&mut self, a: &crate::weather_frame::Atmosphere) {
+        let e = &mut self.env;
+        (e.view_distance, e.fog_start_frac, e.fog_density) = (a.view_distance, a.fog_start, a.fog_density);
+        (e.fog_height, e.fog_falloff, e.fog_height_density, e.scatter, e.scatter_g) =
+            (a.fog_height, a.fog_falloff, a.fog_height_density, a.scatter, a.scatter_g);
+    }
+
     /// The world's weather when its events changed (`weather/v1`; the page's `world.weather.setEvents(m.weather)`, by the weather's
     /// `revision`): the frame's weather is then the world's, its rain, snow and bolts those the world simulates (the same flashes
     /// from the same events, seed and time). A scene without weather has one once events arrive, none when they are cleared again.
@@ -2173,6 +2197,7 @@ impl VoxelRenderer {
                 self.weather_now.snow_flakes,
                 self.options.precip_radius,
                 self.weather_now.time,
+                self.weather_now.heavy,
                 &mut self.timer,
             );
         }

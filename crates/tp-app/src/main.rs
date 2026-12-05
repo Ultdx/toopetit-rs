@@ -14,6 +14,7 @@ mod actor_tool;
 mod camera;
 mod measure;
 mod ui;
+mod ui_weather;
 
 use std::collections::HashMap;
 use std::env;
@@ -887,6 +888,7 @@ impl ActiveApp {
             if self.active_tool == SandboxTool::Slice {
                 ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
             }
+            ui_weather::draw(ctx, self.show_overlay, &mut self.world, &mut self.renderer, &self.camera);
         });
         self.spring_rate = springs.rate;
         if springs.speed != self.water_speed {
@@ -984,7 +986,7 @@ impl ActiveApp {
         if let Some(preset) = actions.weather_preset {
             self.current_weather = preset;
             // (`weather/v1`, as the oracle's panel: the preset's fields over 4 s, the events before forgotten)
-            match self.world.apply_command(Command::Weather(preset.command())) {
+            match self.world.apply_command(Command::Weather(preset.command_at([self.camera.eye[0], self.camera.eye[2]], true))) {
                 CommandOutcome::Refused(msg) => self.set_toast(msg),
                 _ => self.set_toast(format!("Weather: {}", preset.name())),
             }
