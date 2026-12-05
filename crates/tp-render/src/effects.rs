@@ -17,8 +17,10 @@ pub const DUST_MOST: usize = 64;
 /// Puffs a cloud (`options.dustPuffs`) and their share (`options.dustOpacity`).
 pub const DUST_PUFFS: u32 = 20;
 pub const DUST_OPACITY: f32 = 0.32;
-/// A cloud's life (s, `options.dustLife`), and how long a cloud stays young enough to take a new one near it (`dustMerge`).
-pub const DUST_LIFE: f64 = 9.0;
+/// The strength clouds merged into one reach at most.
+pub const DUST_THICK: f32 = 0.75;
+/// A cloud's life (s, `options.dustLife`: the oracle's 9), and how long a cloud stays young enough to take a new one near it (`dustMerge`).
+pub const DUST_LIFE: f64 = 7.0;
 pub const DUST_MERGE: f64 = 1.5;
 /// How long a puff of steam is drawn (s).
 pub const STEAM_LIFE: f64 = 3.0;
@@ -57,12 +59,14 @@ impl EffectsState {
             if now - c.start > DUST_MERGE {
                 continue;
             }
+            // (taken in from farther and thickened less than the oracle's, 0.6 of the width and 0.35 of the strength up to 1: the clouds
+            // of a collapse made an opaque wall)
             let d = ((c.p[0] - p[0]).powi(2) + (c.p[1] - p[1]).powi(2) + (c.p[2] - p[2]).powi(2)).sqrt();
-            if d > 0.6 * c.radius.max(radius) {
+            if d > 0.9 * c.radius.max(radius) {
                 continue;
             }
             c.radius = (c.radius.max(radius) + 0.2 * c.radius.min(radius)).min(c.radius.max(6.0));
-            c.strength = (c.strength + 0.35 * strength).min(1.0);
+            c.strength = (c.strength + 0.25 * strength).min(DUST_THICK.max(c.strength));
             return;
         }
         self.seed = (self.seed + 1) % 65536;
