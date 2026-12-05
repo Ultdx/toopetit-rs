@@ -115,10 +115,22 @@ pub fn sea_wave_varied(x0: f64, z0: f64, t: f64, shore: f64, wind: Option<[f64; 
     let calm = smooth(0.0, SHORE_CALM, shore);
     let mut h = 0.0;
     // (the same fields finer, about 70 m for the swell's four and 20 m for the others: each wave's phase wanders by its own mix of them and
-    // its height by another)
+    // its height by another; carried with the waves at about their group's speed, 2 and 1 m/s down the wind, the distance wrapped at 1e5 m as
+    // the GPU's `V.swell.zw`)
     let (long, short, mid, fine) = if varied {
         let f = swell_fields;
-        (f(x0, z0), f(x0 * 2.7, z0 * 2.7), f(x0 * 6.0 + 137.0, z0 * 6.0 + 59.0), f(x0 * 19.0 - 311.0, z0 * 19.0 + 173.0))
+        let (dx, dz) = match wind {
+            Some([c, s, _]) => (c, s),
+            None => (1.0, 0.0),
+        };
+        let wrap = |v: f64| v - 1e5 * (v / 1e5).floor();
+        let (m, n) = (wrap(2.0 * t), wrap(t));
+        (
+            f(x0, z0),
+            f(x0 * 2.7, z0 * 2.7),
+            f((x0 - dx * m) * 6.0 + 137.0, (z0 - dz * m) * 6.0 + 59.0),
+            f((x0 - dx * n) * 19.0 - 311.0, (z0 - dz * n) * 19.0 + 173.0),
+        )
     } else {
         ([0.0; 3], [0.0; 3], [0.0; 3], [0.0; 3])
     };

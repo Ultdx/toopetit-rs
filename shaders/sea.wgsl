@@ -503,9 +503,8 @@ fn swellFields(p: vec2f) -> vec3f {
 // The sea's waves at p0: height, slope (x, z) and the slope's variance of the waves too fine for the pixel (w). foot: the pixel's footprint
 // across the view and along it (m) and the view's direction on the water (z, w); each wave faded by the footprint along its own direction
 // (the port's: by one footprint, the root of the two, a wave running toward the eye was seen through a pixel shorter than it is and came out as
-// rings around the eye short of the horizon) A wave seen end on fades too, once the footprint along its crests passes a few of its lengths (6 for the
-// swell's four, 4 for the others): a sea's crests are that long, these twelve's endless, and a pixel ten metres long the way they run kept them,
-// lines meeting at their point on the horizon wherever the view looked across the wind.
+// rings around the eye short of the horizon). (A wave seen end on faded too by the footprint along its crests, a few of its lengths: no capture
+// changed by more than 17 of 255, and the pass cost 4 % more; not kept)
 fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   var h = vec3f(0.0);
   let wc = P.seaWind.x; let ws = P.seaWind.y;
@@ -520,17 +519,20 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   if (V.swell.x > 0.0) {
     gl = swellFields(p0); gs = swellFields(p0 * 2.7);
     // (the same fields finer, about 70 m for the swell's four, 20 m for the others: each wave's phase wanders by its own mix of them and its height
-    // with another (the shorter waves' by 1.5 and 0.6: at 1 and 0.35 they still crossed into a lattice at a few hundred metres), so no two waves stay in step: the swell's beats were lines meeting at one point on the horizon, the shorter waves'
-    // crossings a lattice; tp_physics::sea_wave_varied the same. The coarse fields alone in `lost`: the fine ones are finer than the pixel where
-    // their waves are gone)
-    gm = swellFields(p0 * 6.0 + vec2f(137.0, 59.0));
-    if (foot.x < 1.19) { gf = swellFields(p0 * 19.0 + vec2f(-311.0, 173.0)); }
+    // with another, so no two waves stay in step: the swell's beats were straight lines meeting at one point on the horizon, the shorter waves'
+    // crossings a lattice (by 1 rad and 0.35 they still were, a few hundred metres out: 1.5 and 0.6); tp_physics::sea_wave_varied the same. The
+    // coarse fields alone in `lost`: the fine ones are finer than the pixel where their waves are gone)
+    // (carried with the waves at about their group's speed, 2 and 1 m/s down the wind, V.swell.zw: still, a wave died at the same spots
+    // as its crests ran through them)
+    let down = vec2f(P.seaWind.x, P.seaWind.y);
+    gm = swellFields((p0 - down * V.swell.z) * 6.0 + vec2f(137.0, 59.0));
+    if (foot.x < 1.19) { gf = swellFields((p0 - down * V.swell.w) * 19.0 + vec2f(-311.0, 173.0)); }
   }
   // (a wave faded out costs nothing: its sine, cosine and exponential worked out only where it is seen, most of the short waves gone far away)
   var lost = 0.0;
   {
     let c = 0.939641 * fr.x + 0.342162 * fr.y;
-    let f = (1.0 - smoothstep(2.3333, 3.5000, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(13.9998, 21.0000, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(2.3333, 3.5000, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gl.x;
     lost += (1.0 - f) * g * g * 8.343e-4;
     if (f > 0.0) {
@@ -547,7 +549,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.817380 * fr.x + 0.576099 * fr.y;
-    let f = (1.0 - smoothstep(1.7812, 2.6718, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(10.6872, 16.0308, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(1.7812, 2.6718, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gl.y;
     lost += (1.0 - f) * g * g * 9.047e-4;
     if (f > 0.0) {
@@ -564,7 +566,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.951176 * fr.x + 0.308648 * fr.y;
-    let f = (1.0 - smoothstep(1.3597, 2.0395, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(8.1582, 12.2370, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(1.3597, 2.0395, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gl.z;
     lost += (1.0 - f) * g * g * 9.810e-4;
     if (f > 0.0) {
@@ -581,7 +583,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.978009 * fr.x + 0.208563 * fr.y;
-    let f = (1.0 - smoothstep(1.0379, 1.5569, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(6.2274, 9.3414, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(1.0379, 1.5569, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gl.x;
     lost += (1.0 - f) * g * g * 1.064e-3;
     if (f > 0.0) {
@@ -598,7 +600,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.938575 * fr.x + 0.345075 * fr.y;
-    let f = (1.0 - smoothstep(0.7923, 1.1885, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(3.1692, 4.7540, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(0.7923, 1.1885, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gs.y;
     lost += (1.0 - f) * g * g * 1.154e-3;
     if (f > 0.0) {
@@ -610,7 +612,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.964054 * fr.x + 0.265708 * fr.y;
-    let f = (1.0 - smoothstep(0.6048, 0.9072, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(2.4192, 3.6288, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(0.6048, 0.9072, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gs.z;
     lost += (1.0 - f) * g * g * 1.251e-3;
     if (f > 0.0) {
@@ -622,7 +624,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.855249 * fr.x + 0.518217 * fr.y;
-    let f = (1.0 - smoothstep(0.4617, 0.6925, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(1.8468, 2.7700, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(0.4617, 0.6925, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gs.x;
     lost += (1.0 - f) * g * g * 1.356e-3;
     if (f > 0.0) {
@@ -634,7 +636,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.560259 * fr.x + 0.828317 * fr.y;
-    let f = (1.0 - smoothstep(0.3524, 0.5287, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(1.4096, 2.1148, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(0.3524, 0.5287, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gs.y;
     lost += (1.0 - f) * g * g * 1.471e-3;
     if (f > 0.0) {
@@ -646,7 +648,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.969027 * fr.x + 0.246957 * fr.y;
-    let f = (1.0 - smoothstep(0.2690, 0.4036, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(1.0760, 1.6144, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(0.2690, 0.4036, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gs.z;
     lost += (1.0 - f) * g * g * 1.595e-3;
     if (f > 0.0) {
@@ -658,7 +660,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.999383 * fr.x + 0.035119 * fr.y;
-    let f = (1.0 - smoothstep(0.2054, 0.3081, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(0.8216, 1.2324, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(0.2054, 0.3081, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gs.x;
     lost += (1.0 - f) * g * g * 1.730e-3;
     if (f > 0.0) {
@@ -670,7 +672,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.962801 * fr.x + -0.270212 * fr.y;
-    let f = (1.0 - smoothstep(0.1568, 0.2352, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(0.6272, 0.9408, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(0.1568, 0.2352, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gs.y;
     lost += (1.0 - f) * g * g * 1.876e-3;
     if (f > 0.0) {
@@ -682,7 +684,7 @@ fn seaWave(p0: vec2f, foot: vec4f, shore0: vec3f) -> vec4f {
   }
   {
     let c = 0.549902 * fr.x + -0.835229 * fr.y;
-    let f = (1.0 - smoothstep(0.1197, 0.1795, sqrt(a2 + b2 * c * c))) * (1.0 - smoothstep(0.4788, 0.7180, sqrt(a2 + b2 * (1.0 - c * c))));
+    let f = 1.0 - smoothstep(0.1197, 0.1795, sqrt(a2 + b2 * c * c));
     let g = 1.0 + 0.45 * gs.z;
     lost += (1.0 - f) * g * g * 2.034e-3;
     if (f > 0.0) {
@@ -795,8 +797,8 @@ fn seaFar(v: u32, side: u32) -> Sea {
   if (across < 3.5) {
     w = seaWave(i.world.xz, vec4f(across, across / max(abs(view.y), 0.025), toward), shoreAt(i.world.xz));
     // (the crest's height from the pixel's waves near by, the port's: the grid's were fewer than the image's, and its whitecaps came and went
-    // with them. The grid's farther: a wave running toward the eye is kept by the pixel's narrow footprint across it, and its crests' green
-    // light against a low sun drew lines meeting at the sun's point on the horizon)
+    // with them. The grid's farther, as the port's was: a wave running across the view is kept far out by the pixel's narrow footprint across
+    // it, and its height there only lit its crests green)
     crest = mix(w.x / 0.2466, i.crest, smoothstep(20.0, 60.0, d));
   }
   // (never under 0: waterColor takes a negative crest for a river's turbid water, and every trough of the swell was drawn as one,
