@@ -41,6 +41,8 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+use tp_sdk::game::tools::{BLAST_RADIUS, DIG_RADIUS};
+
 use crate::camera::FlyController;
 use crate::ui::SandboxTool;
 
@@ -63,10 +65,11 @@ struct CliConfig {
     record_fps: u32,
     rail: Option<String>,
     measure: measure::MeasureArgs,
-    /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`, `torch`,
-    /// `crowns`: the F3 panel's "Fine Crowns" changed, `scene=<id>`: that scene loaded as the scene list loads it, the Actors & Vehicles
-    /// section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`, `w`, `hand`), a weather by name (`storm`, `downpour`, …),
-    /// `weather-panel`: the Weather & Atmosphere panel opened, `end`: nothing), the longest frame of each stretch between two printed.
+    /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`,
+    /// either with its radius in m: `dig=0.6`, `torch`, `crowns`: the F3 panel's "Fine Crowns" changed, `scene=<id>`: that scene loaded as
+    /// the scene list loads it, the Actors & Vehicles section's (`ui_actors.rs`: `character`, `vehicle`, `f`, `e`, `w`, `hand`), a weather
+    /// by name (`storm`, `downpour`, …), `weather-panel`: the Weather & Atmosphere panel opened, `end`: nothing), the longest frame of each
+    /// stretch between two printed.
     play: Vec<(f64, String)>,
     /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
     eye: Option<[f64; 5]>,
@@ -181,6 +184,8 @@ struct ActiveApp {
     /// What the Spring tool's next spring gives (L/s); the water's steps a world step.
     spring_rate: f64,
     water_speed: usize,
+    /// The Dig and Explode tools' sizes (the F3 panel's sliders).
+    tool_sizes: ui::ToolSizes,
     /// The bullets in flight (16 at most), the button held (`firing`) and the time toward the next shot.
     bullets: Vec<Bullet>,
     firing: bool,
@@ -360,6 +365,7 @@ impl ActiveApp {
             actors_ui: Default::default(),
             spring_rate: SPRING_RATE,
             water_speed: tp_world::WATER_SPEED,
+            tool_sizes: Default::default(),
             bullets: Vec::new(),
             firing: false,
             fire_acc: 0.0,
@@ -479,12 +485,11 @@ impl ActiveApp {
             }
             SandboxTool::Dig => {
                 if let Some(hit) = self.world.reach(eye, fwd, 80.0) {
-                    if let CommandOutcome::Modify(rep) = self.world.apply_command(Command::Dig {
-                        center: hit.point,
-                        radius_m: 0.28,
-                        material: None,
-                    }) {
-                        self.set_toast(format!("Dug {} voxels", rep.cells_changed));
+                    let t = Instant::now();
+                    let radius_m = DIG_RADIUS.clamp(self.tool_sizes.dig_m);
+                    if let CommandOutcome::Modify(rep) = self.world.apply_command(Command::Dig { center: hit.point, radius_m, material: None }) {
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        self.set_toast(format!("Dug {} voxels ({ms:.1} ms)", rep.cells_changed));
                     }
                 }
             }
@@ -493,7 +498,7 @@ impl ActiveApp {
                     self.blast_seed = self.blast_seed.wrapping_add(1);
                     // (its shock wave through the image and the camera shaken, as the oracle's app: `app.ts`, tool `explode`; its
                     // force on the oracle's scale of 100)
-                    let (r, force) = (0.65f64, 1600.0f64);
+                    let (r, force) = (BLAST_RADIUS.clamp(self.tool_sizes.blast_m), 1600.0f64);
                     let push = 0.03 * (force / 100.0).min(1.5);
                     self.renderer.shockwave(hit.point.to_array(), 3.0 + r * 4.0, push, self.world.time_s);
                     let d = (hit.point - eye).length();
@@ -504,8 +509,8 @@ impl ActiveApp {
                     }
                     if let CommandOutcome::Explode(rep) = self.world.apply_command(Command::Explode {
                         center: hit.point,
-                        radius_m: 0.65,
-                        force: 1600.0,
+                        radius_m: r,
+                        force,
                         ignite: false,
                         seed: self.blast_seed,
                     }) {
@@ -731,9 +736,18 @@ impl ActiveApp {
             self.played = None;
             return;
         };
-        match action.as_str() {
-            "dig" => self.active_tool = SandboxTool::Dig,
-            "explode" => self.active_tool = SandboxTool::Explode,
+        // (`dig=0.6`, `explode=2.5`: the tool's size set first, m; `scene=<id>`)
+        let (name, value) = action.split_once('=').map_or((action.as_str(), None), |(n, v)| (n, Some(v)));
+        let size = value.and_then(|r| r.parse::<f64>().ok());
+        match name {
+            "dig" => {
+                self.tool_sizes.dig_m = size.unwrap_or(self.tool_sizes.dig_m);
+                self.active_tool = SandboxTool::Dig;
+            }
+            "explode" => {
+                self.tool_sizes.blast_m = size.unwrap_or(self.tool_sizes.blast_m);
+                self.active_tool = SandboxTool::Explode;
+            }
             "torch" => self.active_tool = SandboxTool::Torch,
             "crowns" => {
                 self.renderer.options.near_crowns = !self.renderer.options.near_crowns;
@@ -741,7 +755,7 @@ impl ActiveApp {
             }
             "weather-panel" => ui_weather::open(&self.egui_ctx),
             // (another scene loaded, as the scene list loads it)
-            a if a.starts_with("scene=") => self.switch_scene(&a["scene=".len()..]),
+            "scene" => self.switch_scene(value.unwrap_or_default()),
             // (`storm`, `downpour`, `clear`…: the weather chosen by name, as the F3 panel's buttons send it; else the Actors & Vehicles section's)
             other => {
                 if let Some(p) = WeatherPreset::ALL.into_iter().find(|p| p.name() == other) {
@@ -751,7 +765,7 @@ impl ActiveApp {
                 }
             }
         }
-        if matches!(action.as_str(), "dig" | "explode" | "torch") {
+        if matches!(name, "dig" | "explode" | "torch") {
             self.fire_active_tool();
         }
         self.played = Some((action, 0.0, 0));
@@ -1087,6 +1101,7 @@ impl ActiveApp {
                     &mut self.renderer.options,
                     toast_str,
                     &mut springs,
+                    &mut self.tool_sizes,
                     &mut |ui: &mut egui::Ui| {
                         ui_actors::section(ui, &mut self.actors_ui);
                         ui_granular::section(ui, &mut granular);
