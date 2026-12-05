@@ -3306,3 +3306,35 @@ wrong: a full atlas does not draw wrong blocks. The reserve I had added for edit
 
 **Verification**: `cargo check --workspace --all-targets` 0 warnings, the wasm check clean (on `next` `aa5a896`). **No test of this branch has run**:
 the coordinator runs the suite on `next`.
+
+### Session 36, Suite 2 (branch `claude/water-0cbc14`) — 05/12/2026 : The 10 km View Measured, the Sea Past Its Map
+
+**`test-landscape`'s 10 km view holds 60 frames a second: it can stay the scene's default.** `tp-app --measure=30 --window=1920x1080`, default quality, the
+machine idle (CPU 2 %), two runs each, the last 10 s of 30 (on `aa5a896`, before the detail of Session 34's suite 3: LOD 0.5):
+
+| View | 1 km: frames/s, GPU | 10 km: frames/s, GPU | 10 km: slowest 1 % |
+| --- | --- | --- | --- |
+| On foot, a summit | 104–108, 9.0 ms | 83–87, 10.8 ms | 24–26 ms |
+| On foot, the coast | 99–109, 8.8 ms | 83, 10.4 ms | 26–27 ms |
+| In the air, 420 m | 311–330, 2.8 ms | 161–173, 5.7 ms | 8 ms |
+
+`view` and `rays` take about 1 ms more each on the ground. The process holds up to 0.3 GB more, the GPU the same. The terrain refines for about 25 s,
+with frames of 20 to 58 ms among them. Seen from the air and on foot: no hole nor seam, the sea meets the far coasts.
+
+**Two faults of the load, taken by Session 34 (terrain-lod):**
+- **A frozen frame a second or so after it: 6.9 s at 10 km, 3.8 s at 1 km** (`main` has it). `flush_terrain_edits` → `reduce_levels` → `cells_of` generates on the
+  CPU the parents that are not resident, up to the root's level, for the prints of a car's wheels far from the eye. The same view without the world: no
+  frozen frame; beside the car: none.
+- **The load from the air takes 20 to 23 s**, 7 at 1 km, nearly all `warm_up`.
+
+**The sea past its map is where it is** (`SeaMap::far`, `ShallowWater::sea_far`, `V.farSea`): past the fine map (1 km around the sea's point) the drawing and the
+physics read that map's nearest edge cell, and an island across that edge left a strip of bare seabed behind it as far as it is seen, a bright line across
+the sea. Now a second flood from the same point, 16 m a cell, over the whole terrain (0.35 s of `test-landscape`'s load, the rivers' filling with it). A hollow under the
+sea's level that the sea does not reach keeps its water where the old rule gave it to half of it (`test-landscape`'s bay, 1 km², 17 m deep). The played
+water's only: the goldens' sea has none.
+
+**`tp-app --measure=<s>`** times the window's own frames for that long, then closes; `--window=1920x1080` and `--view-km=` with it.
+
+**Verification** (on `next` `afd94d0`): `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `water_off`, `standing_rivers`, `water_caves`,
+`water_world_oracle`, `water_rest_oracle`, `basins_oracle`, `shallow_dig_oracle` and `water_thread_oracle` pass. Captures of `test-landscape`, `test-rules` and
+`test-sea` looked at.

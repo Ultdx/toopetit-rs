@@ -1869,31 +1869,58 @@ impl SeaMap {
         u >= 0.0 && w >= 0.0 && u < self.nx as f64 && w < self.nz as f64
     }
 
-    /// The sea far away (the port's): the cells under `level` reached from `seed` in the square of `side` m from `(x0, z0)`, `cell` m a
-    /// side, grown by one; no distances to the shore. The nearest edge's cell of the fine map said where the sea was beyond it: an island
-    /// across that edge left the sea dry behind it as far as it is seen.
-    pub fn far<H>(mut height_at: H, level: f64, seed: [f64; 2], [x0, z0]: [f64; 2], side: f64, cell: f64) -> Self
+    /// The sea far away (the port's): the cells under the level reached from `seed` in the square of `side` m from `(x0, z0)`, `cell` m a
+    /// side, grown by one; no distances to the shore. Past this map, its nearest edge's cell said where the sea was: an island across that
+    /// edge left the sea dry behind it as far as it is seen. A hollow the sea does not reach keeps it when that rule gave it to half of it.
+    pub fn far<H>(&self, mut height_at: H, seed: [f64; 2], [x0, z0]: [f64; 2], side: f64, cell: f64) -> Self
     where
         H: FnMut(f64, f64) -> Option<f64>,
     {
         let n = (side / cell).ceil().max(1.0) as usize;
-        // (1: reached, 2: land)
+        let centre = |i: usize| (x0 + ((i % n) as f64 + 0.5) * cell, z0 + ((i / n) as f64 + 0.5) * cell);
+        let edge = |v: f64, o: f64, n: usize| (((v - o) / self.cell).max(0.0) as usize).min(n - 1);
+        let edge_says = |i: usize| {
+            let (x, z) = centre(i);
+            self.mask[edge(x, self.x0, self.nx) + self.nx * edge(z, self.z0, self.nz)] == 255
+        };
+        // (1: the sea, 2: land)
         let mut reached = vec![0u8; n * n];
-        let mut under =
-            |i: usize| height_at(x0 + ((i % n) as f64 + 0.5) * cell, z0 + ((i / n) as f64 + 0.5) * cell).is_none_or(|h| h < level);
-        let at = |v: f64, o: f64| (((v - o) / cell).max(0.0) as usize).min(n - 1);
-        let start = at(seed[0], x0) + n * at(seed[1], z0);
-        let mut stack = vec![start];
-        reached[start] = 1;
-        while let Some(i) = stack.pop() {
-            let (x, z) = (i % n, i / n);
-            for j in [(x > 0).then(|| i - 1), (x + 1 < n).then(|| i + 1), (z > 0).then(|| i - n), (z + 1 < n).then(|| i + n)].into_iter().flatten() {
-                if reached[j] == 0 {
-                    reached[j] = if under(j) { 1 } else { 2 };
-                    if reached[j] == 1 {
-                        stack.push(j);
+        // (a cell not seen yet: under the level, it is the sea's)
+        let mut see = |reached: &mut [u8], i: usize| {
+            let (x, z) = centre(i);
+            let under = height_at(x, z).is_none_or(|h| h < self.level);
+            reached[i] = if under { 1 } else { 2 };
+            under
+        };
+        // (the cells under the level from `start`)
+        let mut flood = |reached: &mut [u8], start: usize| {
+            let mut cells = Vec::new();
+            if see(reached, start) {
+                cells.push(start);
+            }
+            let mut next = 0;
+            while next < cells.len() {
+                let i = cells[next];
+                next += 1;
+                let (x, z) = (i % n, i / n);
+                for j in [(x > 0).then(|| i - 1), (x + 1 < n).then(|| i + 1), (z > 0).then(|| i - n), (z + 1 < n).then(|| i + n)].into_iter().flatten() {
+                    if reached[j] == 0 && see(reached, j) {
+                        cells.push(j);
                     }
                 }
+            }
+            cells
+        };
+        let at = |v: f64, o: f64| (((v - o) / cell).max(0.0) as usize).min(n - 1);
+        flood(&mut reached, at(seed[0], x0) + n * at(seed[1], z0));
+        // (a hollow of some size: one cell in four each way looked at)
+        for i in (0..n * n).filter(|i| (i % n) % 4 == 2 && (i / n) % 4 == 2) {
+            if reached[i] != 0 || !edge_says(i) {
+                continue;
+            }
+            let cells = flood(&mut reached, i);
+            if 2 * cells.iter().filter(|&&c| edge_says(c)).count() < cells.len() {
+                cells.iter().for_each(|&c| reached[c] = 2);
             }
         }
         let mut mask = vec![0u8; n * n];
@@ -1903,7 +1930,7 @@ impl SeaMap {
                 mask[w * n + x.saturating_sub(1)..=w * n + (x + 1).min(n - 1)].fill(255);
             }
         }
-        Self { level, cell, x0, z0, nx: n, nz: n, reached, mask, shore: Vec::new() }
+        Self { level: self.level, cell, x0, z0, nx: n, nz: n, reached, mask, shore: Vec::new() }
     }
 
     /// Distance (m) to the shore at `(x, z)`, bilinear between cell centres (`sea.ts:distance`; beyond the grid: infinity).

@@ -86,7 +86,7 @@ impl VoxelWorld {
         }
         // (a million cells at most)
         let cell = (side / 1000.0).max(16.0);
-        Some(std::sync::Arc::new(tp_physics::SeaMap::far(|x, z| job.height_at_world(x, z), map.level, seed, min, side, cell)))
+        Some(std::sync::Arc::new(map.far(|x, z| job.height_at_world(x, z), seed, min, side, cell)))
     }
 
     /// Step the water on a thread of its own from now on, `steps` of its steps a world step.

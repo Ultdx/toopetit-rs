@@ -188,7 +188,9 @@ fn the_played_sea_is_where_it_is_seen_however_far() {
         if id == "test-landscape" {
             // (behind an island across the fine map's edge, the coast 2.6 km away, the top of the island itself)
             assert!(w.water.sea_near(-6090.0, 1900.0), "the sea behind an island");
-            assert!(!w.water.sea_near(0.0, 0.0), "no sea inland");
+            assert!(w.water.sea_near(-2450.0, 60.0), "the landlocked bay keeps its water");
+            let inland = w.terrain.job_ro.as_ref().and_then(|j| j.height_at_world(-3000.0, -700.0)).unwrap();
+            assert!(inland > 5.0 && !w.water.sea_near(-3000.0, -700.0), "no sea inland");
         }
     }
 }
