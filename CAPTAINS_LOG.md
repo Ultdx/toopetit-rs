@@ -3823,8 +3823,12 @@ bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, 
 - *Tests:* `granular_flow.rs`: a ball of sand of 30 cm becomes a cone of 29.9° within 3 s; at 15°, 12.7°; switched off, a ball.
 - *A pile beside a palm's trunk did not spread:* the trunk is matter, as it should be.
 - *Measured (dev, `dunes`, ten digs and two blasts):* steps p95 1.3 s -> 90 ms, the longest 6.8 s -> 0.5 s with the surface feed and the
-  cache; the flow still fills the grains' 6 000 for seconds there (the oracle's 6 000 checks a pass, every other step). The release gate
-  (`tp-bench play` on `dunes`, digs and blasts) is queued.
+  cache; the flow still fills the grains' 6 000 for seconds there (the oracle's 6 000 checks a pass, every other step).
+- *Release gate, `tp-bench play --scenes=dunes --minutes=1 --seed=1 --only=dig,explode --threads=0`, A-B-A-B (CPU 5 to 9 %):* `main` 3 600
+  steps in 12 and 11 s, p50 2.5 / 2.4 ms, p99 9.1 / 9.0, longest 65 / 65; the flow on, 54 and 51 s, p50 9.7 / 9.2, p99 47.9 / 43.3,
+  longest 87 / 74, none over 100 ms. And two trees lying there "sunk in the terrain": the flow reads the terrain and the static objects,
+  not the bodies, and slid sand into their place. So `granular_flow` is off by default for now, the panel turns it on; left: the flow's
+  cost a step, and bodies kept out of where it lays sand.
 - *Tests with the flow off:* the grains' flight and laying (`blast_loose`, `grains_world`, the soil's clods): with the flow on, the crater's
   sand and the cut's soil go on moving past what they check.
 

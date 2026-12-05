@@ -245,6 +245,8 @@ pub struct VoxelWorld {
     /// Every contact's friction the oracle's 0.65 ([`Self::set_oracle_friction`]), else each matter's.
     pub(crate) oracle_friction: bool,
     /// Granular matter flows (`Granular.relax`): what a dig or a blast leaves too steep slides and crumbles (granular 7, invariant 8).
+    /// Off until a game or the panel (F3, Granular Matter) turns it on: in `dunes`, digs and blasts for a minute, the step's median went
+    /// from 2.5 to 9.5 ms with it, and the sand flowed into the place of trees lying there.
     pub granular_flow: bool,
     /// The scene's water sources with a jet (`description.water.sources`).
     pub water_jets: Vec<SceneJet>,
@@ -317,7 +319,7 @@ impl VoxelWorld {
             static_matter,
             physics: PhysicsEngine::new(DVec3::ZERO),
             oracle_friction: false,
-            granular_flow: true,
+            granular_flow: false,
             granular,
             blast_loose: 0.0,
             regional_islands: crate::regional::REGIONAL_ISLANDS,
