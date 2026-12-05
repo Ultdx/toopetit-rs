@@ -2952,6 +2952,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "glam 0.34.3",
+ "serde",
  "serde_json",
  "tp-game",
  "tp-math",

@@ -352,7 +352,7 @@ impl ActiveApp {
             default_camera: camera,
             fly: FlyController::new(),
             show_overlay: true,
-            cinema: cinema::Cinema::new(cfg.cinema),
+            cinema: cinema::Cinema::new(cfg.cinema, &cfg.scene_id),
             last_frame: Instant::now(),
             fps_ema: 60.0,
             cpu_ms_ema: 0.0,
@@ -377,6 +377,8 @@ impl ActiveApp {
             Ok(loaded) => match self.renderer.load_scene(&self.ctx, &loaded) {
                 Ok(cam) => {
                     self.current_scene = scene_id.to_string();
+                    self.cinema.rail_path = cinema::rail_path(scene_id);
+                    self.fly.reset();
                     self.camera = cam;
                     self.default_camera = cam;
                     // (the world before freed on a thread of its own: `ville`'s takes seconds)
@@ -724,9 +726,59 @@ impl ActiveApp {
         }
     }
 
-    /// `F1`: Cinema Mode on or off (no HUD at all; the tools still work, silently).
+    /// `F1`: Cinema Mode on or off (no HUD at all; the tools still work, silently); a rail playing stopped, the HUD back.
     fn toggle_cinema(&mut self) {
-        self.cinema.on = !self.cinema.on;
+        if self.cinema.playing.is_some() {
+            self.cinema.stop();
+            self.fly.reset();
+            self.cinema.on = false;
+        } else {
+            self.cinema.on = !self.cinema.on;
+        }
+    }
+
+    /// `F2`: the rail played from its start in Cinema Mode, or stopped (the HUD as it was).
+    fn play_rail(&mut self) {
+        if self.cinema.playing.is_some() {
+            self.cinema.stop();
+            self.fly.reset();
+            self.set_toast("Rail stopped");
+        } else {
+            match self.cinema.play() {
+                Ok(()) => self.fly.reset(),
+                Err(why) => self.set_toast(why),
+            }
+        }
+    }
+
+    /// What the Cinema Mode section asked (and the keys `[`, `]`).
+    fn cinema_ask(&mut self, ask: cinema::Ask) {
+        let here = cinema::Keyframe::of(&self.camera);
+        let rail = &mut self.cinema.rail;
+        let toast = match ask {
+            cinema::Ask::Toggle => return self.toggle_cinema(),
+            cinema::Ask::Fullscreen => return cinema::toggle_fullscreen(&self.window),
+            cinema::Ask::PlayRail => return self.play_rail(),
+            cinema::Ask::SetStart => {
+                rail.start = Some(here);
+                "Rail: start set".to_string()
+            }
+            cinema::Ask::SetEnd => {
+                rail.end = Some(here);
+                "Rail: end set".to_string()
+            }
+            cinema::Ask::AddKeyframe => {
+                rail.between.push(here);
+                format!("Rail: keyframe {} added before the end", rail.between.len())
+            }
+            cinema::Ask::ClearRail => {
+                rail.clear();
+                "Rail cleared".to_string()
+            }
+            cinema::Ask::SaveRail => self.cinema.save_rail(&self.current_scene).unwrap_or_else(|e| e),
+            cinema::Ask::LoadRail => self.cinema.load_rail().unwrap_or_else(|e| e),
+        };
+        self.set_toast(toast);
     }
 
     fn render(&mut self) {
@@ -742,7 +794,11 @@ impl ActiveApp {
         if let Some(u) = self.actor_models.poll().filter(|u| u.scene == self.current_scene) {
             self.use_actor_tool(u, false);
         }
-        if !self.actors_ui.holds_camera() {
+        // (the free camera damped in Cinema Mode or with "Smooth Camera"; never while a character, a vehicle or a rail holds it)
+        let holds = self.actors_ui.holds_camera();
+        let (move_k, look_k) = if holds { (0.0, 0.0) } else { self.cinema.smoothing() };
+        self.fly.set_smoothing(move_k, look_k);
+        if !holds && self.cinema.playing.is_none() {
             self.fly.step(&mut self.camera, dt_s);
         }
 
@@ -765,6 +821,15 @@ impl ActiveApp {
         }
         // (a character or a vehicle held: the camera where the game SDK's rig puts it)
         self.place_held_camera(dt_s);
+        // (a rail playing: the camera on it, after anything else placed it)
+        if self.cinema.playing.is_some() {
+            if let Some(pose) = self.cinema.advance(dt_s) {
+                pose.put(&mut self.camera);
+            }
+            if self.cinema.playing.is_none() {
+                self.fly.reset();
+            }
+        }
         // (the bullets in flight, their hits carved before the terrain's edits are taken)
         self.step_bullets(dt_s);
         // (the terrain's bricks dug, built, blasted or pressed, the scattered objects taken out of its tree: `WorldSync::terrain`)
@@ -863,7 +928,7 @@ impl ActiveApp {
                         ui_actors::section(ui, &mut self.actors_ui);
                         ui_granular::section(ui, &mut granular);
                         ui_weather::toggle(ui);
-                        cinema::section(ui, &mut self.cinema);
+                        cinema::section(ui, &mut self.cinema, &self.camera);
                     },
                 );
                 if self.active_tool == SandboxTool::Slice {
@@ -945,6 +1010,7 @@ impl ActiveApp {
         }
         if actions.reset_camera {
             self.camera = self.default_camera;
+            self.fly.reset();
         }
         if actions.stop_springs {
             let n = self.world.stop_user_springs();
@@ -965,10 +1031,7 @@ impl ActiveApp {
             }
         }
         for ask in std::mem::take(&mut self.cinema.asked) {
-            match ask {
-                cinema::Ask::Toggle => self.toggle_cinema(),
-                cinema::Ask::Fullscreen => cinema::toggle_fullscreen(&self.window),
-            }
+            self.cinema_ask(ask);
         }
         if let Some(preset) = actions.weather_preset {
             // (`weather/v1`, as the oracle's panel: the preset's fields over 4 s, the events before forgotten)
@@ -1055,6 +1118,13 @@ impl ApplicationHandler for AppRunner {
                         app.switch_scene(&id);
                     } else if pressed && code == KeyCode::KeyR && !resp.consumed {
                         app.camera = app.default_camera;
+                        app.fly.reset();
+                    } else if pressed && code == KeyCode::F2 {
+                        app.play_rail();
+                    } else if pressed && code == KeyCode::BracketLeft && !resp.consumed {
+                        app.cinema_ask(cinema::Ask::SetStart);
+                    } else if pressed && code == KeyCode::BracketRight && !resp.consumed {
+                        app.cinema_ask(cinema::Ask::SetEnd);
                     } else if pressed && code == KeyCode::KeyT && !resp.consumed && app.active_tool == SandboxTool::Slice {
                         app.slice_turn = (app.slice_turn + 1) % 4;
                     } else if pressed && code == KeyCode::KeyF && !resp.consumed {
@@ -1107,8 +1177,10 @@ impl ApplicationHandler for AppRunner {
                         app.active_tool = SandboxTool::ALL[idx];
                         app.set_toast(format!("Tool: {}", app.active_tool.label()));
                     } else if pressed && code == KeyCode::Escape {
-                        // (out of Cinema Mode first: Escape quits from the HUD only)
-                        if app.cinema.on {
+                        // (a rail stopped, then out of Cinema Mode: Escape quits from the HUD only)
+                        if app.cinema.playing.is_some() {
+                            app.play_rail();
+                        } else if app.cinema.on {
                             app.toggle_cinema();
                         } else {
                             event_loop.exit();
