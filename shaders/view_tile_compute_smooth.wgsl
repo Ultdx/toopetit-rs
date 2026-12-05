@@ -1020,6 +1020,27 @@ fn cachedLight(p: vec3f, n: vec3f) -> vec4f {
   return select(borrow, vec4f(sum.xyz / max(sum.w, 1.0), reach), sum.w > 0.0);
 }
 
+// (B4) The terrain's stored normal across its levels of detail: blended from the hit's level k to its parent's (k + 1) over the distances
+// where the selection goes from one to the next, as a texture's mip levels are. Switched at once, a level that resolves a relief and the next
+// one that averages it differed: the risers of a pyramid's steps of 70 cm, seen edge on, fill most of its face at levels 3 and 4 (n.L 0.05)
+// and the slope's normal stands for them at level 5 (n.L 0.6), a ring of light swept across the face as the eye flew and the treads'
+// blocks flashed where it passed. The parent's block found by a walk from the root, once per pixel after the trace.
+fn lodNormal(h: Hit) -> vec3f {
+  let k = hitLevel(h);
+  if (h.id != TREE_ID || ((h.info >> 28u) & 1) == 0 || k >= P.treeGrid.w) { return h.n; }
+  // (over the far half of the band only, where the next level is near: the walk for half the pixels. The view pass at 1080p, A-B-A-B on
+  // `d658e65`: dunes +0.15 ms, test-forest 0, mountains +0.04)
+  let w = 2.0 * (log2(max((h.t * 100.0 * rayGrow + rayBias) * P.treeDetail * rayDetail, 1e-3)) - f32(k)) - 1.0;
+  if (w <= 0.0) { return h.n; }
+  let b = treeBrickAt(h.voxel, k + 1);
+  if (b <= 0) { return h.n; }
+  let q = ((h.voxel >> vec3u(u32(k + 1))) & vec3i(15)) >> vec3u(1u); let row = b - 1;
+  let en = textureLoad(treeNormals, vec2i(q.x + (q.y << 3u) + (q.z << 6u), row & ROW_MASK), row >> ROW_BITS, 0).xy;
+  if (en.x == 0u) { return h.n; }
+  let np = decodeNormal(en);
+  if (dot(np, h.n) <= -0.3) { return h.n; }
+  return normalize(mix(h.n, np, min(w, 1.0)));
+}
 struct ViewOut { a: vec4f, b: vec4i, depth: f32 };
 fn viewOf(position: vec4f) -> ViewOut {
   let at = position.xy + P.jitter.xy;
@@ -1041,6 +1062,7 @@ fn viewOf(position: vec4f) -> ViewOut {
   var h = trace(P.eye.xyz, rd, -1, -1, P.farDistance, t0);
   if (h.id >= 0 && h.id != TREE_ID && P.smoothOn > 0) { h.n = smoothNormal(h); }
   if (h.id >= 0 && ((h.info >> 30u) & 1) != 0) { h.n = surfaceNormal(h, P.eye.xyz, rd); }
+  if (h.id == TREE_ID) { h.n = lodNormal(h); }
   var out: ViewOut;
   out.a = vec4f(h.n, h.t);
   let who = h.id + 1;

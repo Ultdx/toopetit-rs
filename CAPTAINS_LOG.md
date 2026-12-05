@@ -3972,9 +3972,16 @@ bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, 
     coordinator's and Yohan's call.
   - *Not the flow:* the trees "sunk in the terrain" in that bench are there with the flow off too (two in `dunes`, past the bench's
     reload). A felled tree's crown is airy (the oracle's `airyBox`: a sensor in its colliders and out of its contact points), so it rests
-    in the ground: one fell crown first into a crater, 52 of 64 of its cells in the terrain, and never slept (0.01 to 0.13 m/s for 160
-    steps), its rest never begun (`damp_rubble`'s `rest_at` empty each step). Left, with the bench's watch (`TP_WATCH=name`,
-    `TP_WATCH_FROM=step`) to find why.
+    in the ground: one, cut free right after the reload, fell crown first and turned 140°, 52 of 64 of its cells in the terrain, and
+    trembled on 2 to 6 contacts (0.00 to 0.09 m/s) to the end. Watched (`TP_WATCH=name`, `TP_WATCH_FROM=step`): from 6 s on, the late
+    rule asked every step to freeze it, and `settle_piece` refused each time: its footprint (`supported`, `lowest_cells`) was its cells'
+    lowest in its own frame, its foot, in the air; each try read its million cells again.
+  - *Fixed:* the footprint of an object lying turned is taken along the axis of its cells that faces the world's down
+    (`outermost_cells`; one standing keeps `lowest_cells`, the same cells and points to the bit); `settle_piece` with no ray from its
+    lowest points finds its support in what most of its contacts touch (the oracle's `restSupport`); a piece found at rest with nothing
+    to freeze it on is tried again `REST_STEPS` later (the oracle's `restSteps = steps - 60`), not every step. Test:
+    `cut_body_world::a_piece_lying_upside_down_freezes_where_it_rests` (a block of wood half a turn over, frozen at step 90 as one
+    standing; never, 900 steps, before).
 
 **Left:** a dust test in the image; the slide cap's other paths (tips, sides) still freeze a chunk wedged
 between two walls after 600 (the round lets it fall again once, then leaves it).
@@ -4513,3 +4520,66 @@ is a guess per bench window.
 scene's camera below the second fall): the streaks' changes 0.1 s apart move down the river, toward the eye, in 9 windows of 9 over the 3 s
 (3 to 5 px left and 5 to 9 down each 0.1 s). A contact sheet and the sequence as a GIF: `toopetit-rs-wt
 otes\water-current-test-river*`.
+
+---
+
+### Session 38, B4 (branch `b4-lod`) — 06/12/2026 : The Pyramid's Rings of Light, a Level's Normal Blended Into the Next
+
+**Reproduced** (`dunes`, the play test's flight from (-25.49, 83.57, -31.26) toward the pyramid, `tp-bench gpu --fly --speed=10 --aa=none`): a
+curved dark band sweeps down the face as the eye flies, then a second one, blocks flashing inside them. Not the sun's maps, the light grids,
+the contact shadows nor the ambient occlusion (each turned off in turn, the bands stay; the sun and sky are 1 there). The bands follow the
+tree's levels (the LOD view): with a probe of the hit's normal, how it was found and its level, raw in view 3, the face (matter 22, no
+smoothing) is shaded by each 2³ block's stored normal at levels 3 to 5. Its steps of 70 cm are resolved at levels 3 and 4: seen nearly edge
+on from the eye's height, their risers' blocks fill 90 % of the face, normal about (0, 0.2, -1), n.L 0.05; at level 5 the blocks of 64 cm
+average them into the slope's normal, about (0, 0.7, -0.7), n.L 0.6. Each level boundary switched from one to the other at once: a ring of
+light, and the treads' blocks (normal (0, 1, 0)) flashing where it passed. The generator's normals are right at every level (the CPU's probe:
+the mean (0, 0.61, -0.79) from level 3 up); what changes is which blocks the eye sees.
+
+**Fix** (`view_tile_compute*.wgsl`, `lodNormal`, once per pixel after the trace): a terrain hit's stored normal is blended into its parent
+level's block normal over the far half of the distances where the selection keeps its level (`log2((t + bias) × detail) - k`), as a texture's
+mip levels are: at the boundary the nearer level shows the next one's normal, the switch has nothing left to show. The parent's brick is found by
+`treeBrickAt` (a walk from the root). The face now darkens gradually from far to near instead of in rings (risers seen edge on are dark: that
+part is right).
+
+**Test** (`lod_normals.rs`, `dunes`, 640×360, no TAA): from 67, 113 and 160 m along the flight, the rows where the level changes on the face
+(the LOD view's chromaticity over the image's middle fifth), and the face's light over 10 rows on each side. `main` `d658e65`: 10 % step at 160 m
+flown (fails); this branch: 3 % (passes, under 7 %).
+
+**Cost** (`tp-bench gpu` at `d658e65` + this branch, 1920×1080, `--detail=0.5 --reach=3 --near-crowns=1`, A-B-A-B, the view pass in ms): dunes 4.44,
+4.64, 4.46, 4.55 (+0.15); test-forest 5.26, 5.27, 5.26, 5.27 (0); mountains 5.31, 5.36, 5.37, 5.39 (+0.04). Dunes' whole frame 8.50, 8.68,
+8.53, 8.61 (+0.13 ms). Blending over the whole band (first try, on `56d1e7b`): dunes +0.11, test-forest +0.17, mountains +0.10.
+
+**Left:** the face's mid-distance darkening itself (risers seen edge on); a view-dependent prefilter would be needed for a coarse level to show
+what the fine ones would.
+
+---
+
+### Session 38, B3 (branch `b3-stipple`) — 06/12/2026 : The Fortress' Shadows Without the TAA, Not a Stipple
+
+**Reproduced** (`fortress`, `tp-bench gpu --aa=none`, `--style=pixel`, 1280×720, `main`'s play build): without the TAA the walls' shadows on the
+court and their shaded faces are a stipple of lit and dark pixels, a checkerboard in the 16-bit style, and the keep's rooms crawl: 3.6 % of the
+pixels move from one frame to the next over the court, 23 % in the keep, a still view. The task's leads (the sun maps' taps turned per pixel,
+the fine and near maps met by the noise, the maps' fade) were not it: **the fortress has no terrain, so no sun maps nor light grids**
+(`plan_sun_maps` plans none without terrain); its sun and sky are traced per pixel (a probe: the maps cover no pixel, the sun is traced
+everywhere). The sun's ray was turned within the sun's disc by the pixel's noise (soft edges, averaged by the TAA); its sharp ray without the
+TAA waited on `P.grids.y` (the oracle's `sunRays` reach), which nothing sets here. The sky's one ray per pixel in a cone of 60° made the
+shadows' insides a stipple (a shadow's light is all sky). And the noise moved at every frame with or without the TAA (`P.jitter.z`).
+
+**Fix** (`ray_phase42.wgsl`, `ray_phase42_toon.wgsl`, without the TAA only, `P.jitter.w` 2; with it nothing changes):
+- the noise the same at every frame (nothing averages it): a still view holds still;
+- every traced sun ray along the sun's direction: sharp edges, no dots (the oracle's own intent for its near rays);
+- the sky's ray along its cone's axis (the normal bent up): the sky seen or not changes with the surface, not the pixel;
+- the sun maps' taps unturned (rot 0.5) and the maps' fade without its dissolve (the new map at once), for the scenes that have maps.
+
+**After** (the same views, `B`): moving pixels 3.6 % → 0 over the court, 23 % → 0 in the keep, 3.3 % → 0 in the 16-bit style; lone pixels
+(standing out by more than 24 levels from both neighbours along x or y) 3.2 % → 0.2 % over the court, 13 % → 0 in the keep. The shadows are
+whole shapes, the merlons' outlines sharp; the 16-bit style's are flat. Ambient occlusion without the TAA is coarser (one direction per
+surface): the simplest option that has no stipple, tonight's rule.
+
+**Test** (`still_shadows.rs`, `fortress`, 640×360, no TAA, 240 frames then three): pixels moving by more than 12 levels from one frame to the
+next under 0.1 %, lone pixels under 1 %. `main` `20884dd`: 8,344 and 8,391 moving, 7,563 lone of 230,400 (fails); this branch: 0 and 0, 1,083.
+
+**Cost** (`tp-bench gpu --aa=none`, 1920×1080, A-B-A-B, GPU ms): fortress 10.34, 8.38, 10.41, 8.31 (−2.0 ms: the sun's and sky's rays of a
+surface go one way); test-forest 12.66, 12.64, 12.63, 12.64 (none). With the TAA the shaders take the same paths as before.
+
+**Left:** with the TAA, the traced sun's soft edges and the sky's rays are still noise averaged by the history, which shows when the eye moves.
