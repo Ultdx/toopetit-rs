@@ -39,7 +39,7 @@ fn the_currents_cost_to_the_world() {
             "run {run}, current {}: {:.3} ms a tick (world and thread), {per:.2} tiles sent a tick, {:.2} MB/s",
             if shown { "on " } else { "off" },
             ms / n as f64,
-            per * 60.0 * (256 * tp_physics::WATER_FLOATS * 4) as f64 / 1e6
+            per * 60.0 * (256 * if shown { tp_physics::FLOW_FLOATS } else { tp_physics::WATER_FLOATS } * 4) as f64 / 1e6
         );
     }
 }

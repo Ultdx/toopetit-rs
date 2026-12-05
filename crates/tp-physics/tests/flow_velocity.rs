@@ -40,7 +40,8 @@ fn a_channels_water_runs_downstream_and_carries_its_inflow() {
     // (drawn: the corner x 48, z 2 of the column there packs what the 4 × 4 columns around it carry over their depth)
     w.draw_flow = true;
     let inst = w.build_tile_instances(3, 0);
-    let o = (2 * 16) * tp_physics::WATER_FLOATS;
+    let o = (2 * 16) * tp_physics::FLOW_FLOATS;
+    assert_eq!(inst.len(), 256 * tp_physics::FLOW_FLOATS, "16 floats a column with its current");
     let bits = inst[o + 12].to_bits();
     let packed = [half(bits as u16), half((bits >> 16) as u16)];
     let (mut sx, mut sz, mut sd) = (0.0, 0.0, 0.0);

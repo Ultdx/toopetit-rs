@@ -90,9 +90,11 @@ pub const FLOWING: f64 = 0.05;
 pub const STILL: f64 = 0.02;
 /// Tile side length in columns (`16×16` columns per tile).
 pub const TILE_SIDE: i32 = 16;
-/// Floats per water/lava column instance matching `water.wgsl` / `lava.wgsl` (`a0, a1, a2`), then the water's velocity at its four corners as
-/// eight half floats (`a3, a4`: x, z of corner x0 z0, x1 z0, x0 z1, x1 z1; nought unless [`ShallowWater::draw_flow`]).
-pub const WATER_FLOATS: usize = 16;
+/// Floats per water/lava column instance matching `water.wgsl` / `lava.wgsl` (`a0, a1, a2`; `shallow.ts:WATER_FLOATS`).
+pub const WATER_FLOATS: usize = 12;
+/// Those of a column whose current is drawn ([`ShallowWater::draw_flow`]): then its velocity at its four corners as eight half floats
+/// (`water.wgsl:vs_flow`'s `a3, a4`: x, z of corner x0 z0, x1 z0, x0 z1, x1 z1). The current not drawn, a column sends 12 (a third less).
+pub const FLOW_FLOATS: usize = 16;
 
 /// An `f32`'s nearest half float's bits (flushed to 0 under 6e-5, infinite over 65 504): the water's velocities packed for the GPU.
 pub fn half_bits(v: f32) -> u16 {
@@ -1436,18 +1438,19 @@ impl ShallowWater {
         Some((t, idx))
     }
 
-    /// Pack the `256 × 16` float instance buffer for tile `(tx, tz)` matching `water.wgsl` and
+    /// Pack the `256 × 12` float instance buffer for tile `(tx, tz)` (`256 × 16` when its current is drawn) matching `water.wgsl` and
     /// `lava.wgsl` (`shallow.ts:instances` parity): smooth surface corner averaging, waterfall
     /// curtain sides down drops, and waterfall foot foam markers (`WATER_FOOT = 100.0`).
-    pub fn build_tile_instances(&self, tx: i32, tz: i32) -> [f32; 256 * WATER_FLOATS] {
+    pub fn build_tile_instances(&self, tx: i32, tz: i32) -> Box<[f32]> {
         self.build_tile_instances_with_feet(tx, tz, &mut Vec::new())
     }
 
     /// [`Self::build_tile_instances`], and the feet of its waterfalls (`WaterSurface.feet`, for their spray): x, the water there,
     /// z (m), the fall's height (m) each. A basin's and the sea's columns are drawn by their passes, their levels joined at the
     /// corners of the columns beside them (`basinLevel`).
-    pub fn build_tile_instances_with_feet(&self, tx: i32, tz: i32, feet: &mut Vec<f32>) -> [f32; 256 * WATER_FLOATS] {
-        let mut out = [0.0f32; 256 * WATER_FLOATS];
+    pub fn build_tile_instances_with_feet(&self, tx: i32, tz: i32, feet: &mut Vec<f32>) -> Box<[f32]> {
+        let floats = if self.draw_flow { FLOW_FLOATS } else { WATER_FLOATS };
+        let mut out = vec![0.0f32; 256 * floats].into_boxed_slice();
         let Some(t) = self.tiles.get(&(tx, tz)) else {
             return out;
         };
@@ -1656,7 +1659,7 @@ impl ShallowWater {
                 feet.extend_from_slice(&[(ox + (x as f64 + 0.5) * c) as f32, (oy + own * c) as f32, (oz + (z as f64 + 0.5) * c) as f32, drop as f32]);
             }
 
-            let o = i * WATER_FLOATS;
+            let o = i * floats;
             out[o] = (ox + x as f64 * c) as f32;
             out[o + 1] = (oz + z as f64 * c) as f32;
             for (k, (u, w)) in [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].into_iter().enumerate() {
@@ -1668,9 +1671,11 @@ impl ShallowWater {
             out[o + 9] = side(x, z + 1);
             out[o + 10] = side(x, z - 1);
             out[o + 11] = c as f32;
-            let (lx, lz) = (x - x0, z - z0);
-            for (k, (a, b)) in [(lx, lz), (lx + 1, lz), (lx, lz + 1), (lx + 1, lz + 1)].into_iter().enumerate() {
-                out[o + 12 + k] = f32::from_bits(corner_flow(a, b));
+            if self.draw_flow {
+                let (lx, lz) = (x - x0, z - z0);
+                for (k, (a, b)) in [(lx, lz), (lx + 1, lz), (lx, lz + 1), (lx + 1, lz + 1)].into_iter().enumerate() {
+                    out[o + 12 + k] = f32::from_bits(corner_flow(a, b));
+                }
             }
         }
         out
