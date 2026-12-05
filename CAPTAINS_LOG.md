@@ -3458,3 +3458,24 @@ search resumable over the steps was written for it, and dropped: the bricks were
 **PASS** (`regional_*`, `supports_oracle`, and before the last change `felling_oracle`, `constructions`, `cut_body_world`, `structure_world`,
 `rough_play`). New: `the_bricks_around_a_body_stay_while_the_focus_moves` (280 bricks made; 790 without the fix),
 `regional_buildings_stand_at_their_first_check`. Not checked in `tp-app`.
+
+### Session 38 (branch `b-shadows`) — 05/12/2026 : Track B1, Stale Shadows of Moved, Sliced and Removed Objects
+
+**Reproduced** (`moved_shadows.rs`, `test-river`): a block of 3 m in front of the eye, then moved 400 m away; on `main`, 556 of the 1,718 pixels it
+and its shadow darkened stay dark. **Two causes:** an object moved by its pose (a vehicle, a sliced rock's pieces, an actor) marked nothing in
+the sun's maps; an edited, added or removed one asked for whole new maps (`mark_sun_dirty`), which every later edit started over, so that steady
+edits kept the old maps for good.
+
+**The objects' shadows follow them** (`shadow_boxes.rs`, the oracle's `trackShadows`): at each frame, an object whose box, turn, volume or tree
+changed has its old and its new boxes traced again in the maps (and the light grids, which read the same boxes); one first drawn its new box, one
+gone or hidden again its old one. The objects' changes no longer ask for whole maps. A regional building keeps marking only the nodes it samples.
+
+**The bodies near the eye out of the maps** (the oracle's O.1, `sunBodies`, on by default as there; `RenderOptions::sun_bodies`): the eight nearest
+objects drawn by their poses within 24 m (an actor by the box of its parts), not wider than 8 m seen from the sun, are listed in `P.movers` and
+`P.sunBoxes`; the maps' pass leaves them out (a quarter in their texel 9.w, `bodyRays` -1 in `sun_map*.wgsl`) and a point they can shadow traces its
+own ray against them (`bodyShade`): the shadow sharp and where the body is at each frame, nothing traced again as it moves. A body going out of
+the maps or coming back has its box traced again.
+
+**After:** 186 of 4,219 pixels still dark once the block moved (the light grids now darken around it too: more pixels marked), 117 of 4,880 for a
+body (`a_bodys_shadow_is_traced_where_it_is`).
+
