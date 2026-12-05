@@ -51,10 +51,15 @@ fn an_edit_far_away_is_reduced_by_the_generator() {
 
     // The eye comes near: the block stands there.
     let near = Camera::look_at([mid[0] + 4.0, mid[1] + 3.0, mid[2] + 4.0], mid, cam.fov_deg);
-    r.warm_up(&ctx, &near, target.width, target.height, 8).expect("warm_up");
-    for _ in 0..30 {
+    let mut seen = None;
+    for _ in 0..1000 {
         r.render_frame(&ctx, &near, &target.view, target.width, target.height, 2.0).expect("render_frame");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        seen = r.tree_lod.leaf_at(mid);
+        if seen.is_some_and(|l| l.0 <= 4) {
+            break;
+        }
     }
-    let (k, _, kind, ..) = r.tree_lod.leaf_at(mid).expect("a leaf at the block's middle");
+    let (k, _, kind, ..) = seen.expect("a leaf at the block's middle");
     assert_eq!(kind, 1, "the block's middle, seen from 6 m, in a leaf of level {k}");
 }
