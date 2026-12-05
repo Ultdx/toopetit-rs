@@ -4137,3 +4137,47 @@ against A. Now each side's sources are touched before its build, and the exe is 
 **Verification:** on the merged tip (1c8ed32), `cargo check --workspace --all-targets` 0 warnings and the wasm check (with `tp-sdk`) clean;
 `tp-render`'s `objects::` tests 10 passed (with the new one), `tp-scene`'s `regional_oracle` passed; the loads above, A-B-A-B under the
 bench lock, the shots of A and B alike (the same regional nodes at 6 s: `test-castle` 11,968, `fortress` 70,344).
+
+---
+
+### Session 40, Part 2 (branch `claude/perf-4f43b9`) — 05/12/2026 : The Atlas's Rows in Address Order
+
+**What was left of the walk's flush** (1.0 ms a frame after Part 1's single upload), traced: gathering the bytes 0.1 ms, `write_buffer`
+0.1 ms, and `finish` 0.6 ms, where wgpu-core records the copies one by one (about 0.75 µs each: validation, state tracking, one
+`vkCmdCopyBufferToImage` with one region; it has no copy of many regions). The walk's 300 new bricks a frame went up in 700 copies: their rows
+came from a stack of the rows freed in the frames before, scattered over the atlas, 170 runs of consecutive rows a frame (three texture copies
+each: normals, surface, cover), worse the longer the walk went (15 runs in the first 200 frames, 250 after 1,000).
+
+**`BrickAtlas`'s rows are handed out in address order from the last one taken** (`RowAllocator`: a bit a row, a cursor, next fit), not from a
+stack: a frame's bricks sit side by side. Allocation order changed (trees' `sync_nodes` is the only caller of `alloc_row`); the rows freed
+are taken again only once the cursor comes back round. New test `rows_are_handed_out_once` (each row once, never a live one, the count
+exact with rows given back twice, grown, cleared, the cursor wrapping).
+
+Copies a frame of the walk (traced build, one visit each, 1,200 frames): stack 701 (row runs 167, subblock copies 31), address order 422
+(85, 1). Near a full atlas the free rows are single holes again and the gain shrinks: at frames 1,000 to 1,200 (160,000 of 163,840 rows
+used) 215 runs against 240. **Discarded:** passing over holes of fewer than 8 free rows while longer ones are left: 454 copies, no shorter.
+The cells' copies (167 a frame, their units from `UnitAllocator`'s stacks) are the same in both; left for later.
+
+A-B-A-B (`tp-bench gpu --scenes=test-forest --fly --walk --speed=8 --pace=60 --frames=1200 --slow=0`, release, 1280 × 720, the bench lock
+held, shaders frozen with each A):
+
+| Run | A | B | CPU during |
+| --- | --- | --- | --- |
+| A `45c025f`: `flush` ms a frame, mean / p50 (A1, A2 against B1, B2) | 1.10 / 1.20, 1.00 / 1.00 | 0.73 / 0.60, 0.67 / 0.60 | 17 to 23 % |
+| the same, frames 1,000 to 1,200 (atlas 98 % full) | 1.44, 1.40 | 1.14, 1.08 | |
+| the same, renderer sync, mean | 3.29, 3.00 | 2.90, 2.71 | |
+| the same, frame (CPU and the wait for the GPU), mean | 18.18, 17.00 | 17.82, 17.14 | |
+| A `1194a0b`, B the branch merged with it: `flush` mean / p50 | 1.04 / 1.10, 0.95 / 1.00 | 0.60 / 0.50, 0.61 / 0.50 | 22 to 39 % |
+| the same, frames 1,000 to 1,200 | 1.48, 1.33 | 0.95, 0.96 | |
+| the same, renderer sync, mean | 3.11, 2.83 | 2.46, 2.45 | |
+| the same, frame mean | 17.60, 16.63 | 16.25, 16.34 | |
+| `big-city`, 300 frames: `flush` mean, frame mean | 0.14, 19.30 | 0.14, 19.47 | 21 to 22 % |
+
+The frame time moves with its noise (the two A runs drift by as much as the gain); the GPU's passes are the same. The second B2 had a
+stretch (frames 160 to 200) where the tree's step took 7.4 ms against 4.9 to 5.9 in the seven other runs, its 4 frames over 33 ms among
+them: one run's load, not the atlas (the tree's step does not touch it). Nothing Yohan will see; the CPU's sync a frame is 0.4 to 0.6 ms
+shorter while bricks stream.
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `cargo test -p tp-render --tests` (the GPU
+tests included: `a_flush_writes_what_was_staged`, `full_atlas_edits`, `far_edits`, `blast_drawn`, `edited_plants`, `far_sea`,
+`lightning_history`) all pass, on `5d09720` and on the branch merged with `1194a0b`. Not checked in `tp-app`'s window.
