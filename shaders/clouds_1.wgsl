@@ -94,6 +94,20 @@ struct Cloud { size: vec4f, camera: vec4f, sea: vec4f };
 @group(0) @binding(9) var curtainLast: texture_2d<f32>;
 // (the last frames read clamped: through the repeating one the maps need, a read at an edge took the opposite edge's: the blue sky in dashes, lines as the camera turned)
 @group(0) @binding(10) var edge: sampler;
+// The flashes kept apart (session 44, P.rainbow.z 1; not the oracle's): the layers and curtains marched without the flashes' light, into their
+// histories, and with them what the light of a flash this frame makes of them (`clouds_2.wgsl` lays it): x the layer's share seen through the
+// far fog, y the same times its distance (km), z its light given back for a grey unit of the sky's light, w the curtains' share times their
+// distance (km); its history beside it. A flash of 0.45 s marched into a history of 0.9, half the texels a frame, lit the clouds over a second
+// and left squares behind it. The curtains lit by this frame's flash for the passes that lay them, here and over the water.
+@group(0) @binding(11) var flashOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(12) var flashLast: texture_2d<f32>;
+@group(0) @binding(13) var curtainLitOut: texture_storage_2d<rgba16float, write>;
+// (what the flashes add to the sky's light for each unit of P.rainbow.y, weather_frame::FLASH_SKY)
+const FLASH_SKY = vec3f(0.9, 0.95, 1.2);
+// The sky's light the clouds are marched with: without the flashes' when they are kept apart.
+var<private> skyLit: vec3f;
+// (the curtains' share times their distance, km, summed by curtains())
+var<private> veilAt: f32;
 // A history read by a Catmull-Rom of five reads, as the TAA's: read bilinearly at each frame of a turn, it blurred the clouds as long as the camera moved.
 // (`worst`: the highest alpha of its reads, 2 where one is a texel without sky: such a history is not taken, session 71; mixed in, up to ~57 %
 // of it was black, the shape of what stood there darker in the clouds)
@@ -251,7 +265,8 @@ fn curtains(rd: vec3f, limit: f32, jit: f32) -> vec4f {
   let tall = P.cloudTower.z * 0.3;
   for (var i = 0; i < n; i++) {
     let f0 = f32(i) / f32(n); let f1 = f32(i + 1) / f32(n); let a0 = f0 * f0; let a1 = f1 * f1; let ds = (a1 - a0) * span;
-    let p = P.eye.xyz + rd * (t0 + span * mix(a0, a1, jit));
+    let along = t0 + span * mix(a0, a1, jit);
+    let p = P.eye.xyz + rd * along;
     // (slanted by the wind: the place it left the clouds)
     let on = p.xz - P.wind.xy * ((base - p.y) / speed);
     // A front's rain: a wall behind its line, a clean edge, not a fade over its whole width.
@@ -290,11 +305,27 @@ fn curtains(rd: vec3f, limit: f32, jit: f32) -> vec4f {
     let share = snow / max(amount, 1e-3);
     // (and its sheets: darker high up, a little lighter toward the ground, its folds)
     let low = clamp(p.y / base, 0.0, 1.0);
-    var lit = (P.skyLight.xyz * 0.62 + P.sunColor.xyz * max(P.sunDir.y, 0.0) * 0.05 * P.daylight) * mix(1.0 - 0.72 * storm, 1.5, share) * mix(1.5, 0.7, low * low) * (1.0 + sheet) * mix(vec3f(1.0), P.frontTint.xyz, storm) * (1.0 - 1.4 * shaft) * mix(1.7, 0.8, cell);
-    if (P.flash.w > 0.0) { lit += P.flashColor.xyz * P.flash.w * 0.3 * exp(-length(p - P.flash.xyz) / P.flashColor.w); }
+    var lit = (skyLit * 0.62 + P.sunColor.xyz * max(P.sunDir.y, 0.0) * 0.05 * P.daylight) * mix(1.0 - 0.72 * storm, 1.5, share) * mix(1.5, 0.7, low * low) * (1.0 + sheet) * mix(vec3f(1.0), P.frontTint.xyz, storm) * (1.0 - 1.4 * shaft) * mix(1.7, 0.8, cell);
+    if (P.flash.w > 0.0 && P.rainbow.z < 0.5) { lit += P.flashColor.xyz * P.flash.w * 0.3 * exp(-length(p - P.flash.xyz) / P.flashColor.w); }
+    veilAt += T * a * along * 0.001;
     sum += T * a * lit; T *= 1.0 - a;
   }
   return vec4f(sum, T);
+}
+// The curtains v lit by this frame's flashes (kept apart): the sky's light they add, in the share of what the curtains show (their light is the
+// sky's and the sun's times their own colours: exact), and the flash's glow at their distance, `at` the share times it (km) along rd.
+fn curtainLit(v: vec4f, at: f32, rd: vec3f) -> vec4f {
+  var c = v.rgb;
+  if (P.rainbow.y > 0.0) {
+    let base = skyLit * 0.62 + P.sunColor.xyz * max(P.sunDir.y, 0.0) * 0.05 * P.daylight;
+    c += v.rgb * FLASH_SKY * (P.rainbow.y * 0.62) / max(base, vec3f(1e-4));
+  }
+  let seen = 1.0 - v.a;
+  if (P.flash.w > 0.0 && seen > 1e-4) {
+    let p = P.eye.xyz + rd * (at / seen * 1000.0);
+    c += P.flashColor.xyz * (P.flash.w * 0.3 * seen * exp(-length(p - P.flash.xyz) / P.flashColor.w));
+  }
+  return vec4f(c, v.a);
 }
 @compute @workgroup_size(8, 8) fn march(@builtin(global_invocation_id) id: vec3u) {
   let h = vec2i(id.xy); let size = C.size.xy;
@@ -317,9 +348,12 @@ fn curtains(rd: vec3f, limit: f32, jit: f32) -> vec4f {
   let known = z0 > 0.0 && C.camera.x > 0.0 && all(q0 >= margin) && all(q0 <= vec2f(1.0) - margin);
   // (by tiles of a workgroup: a pixel in two, the GPU's waves mix both and it costs nearly as much, 1.75 to 1.60 ms)
   let rest = known && C.camera.w >= 0.0 && f32(((h.x >> 3u) + (h.y >> 3u)) & 1) != C.camera.w;
+  // (the flashes kept apart: their light out of what is marched, flashOut beside it)
+  let apart = P.rainbow.z > 0.5;
+  skyLit = P.skyLight.xyz - select(vec3f(0.0), FLASH_SKY * P.rainbow.y, apart);
   // The curtains, over everything up to what the texel shows.
-  var veil = vec4f(0.0, 0.0, 0.0, 1.0);
-  if (rest) { veil = textureSampleLevel(curtainLast, edge, q0, 0.0); }
+  var veil = vec4f(0.0, 0.0, 0.0, 1.0); var veilFar = 0.0;
+  if (rest) { veil = textureSampleLevel(curtainLast, edge, q0, 0.0); if (apart) { veilFar = textureSampleLevel(flashLast, edge, q0, 0.0).w; } }
   else if (max(P.precipSky.x, P.precipSky.y) + max(P.frontTo.z, P.frontTo.w) * P.front.w > 0.0 && P.precipSky.z > 0.0) {
     let centre = textureLoad(sceneDepth, min((lo + hi) / 2, full), 0);
     let z = P.depthFar * P.depthNear / (P.depthFar - centre * (P.depthFar - P.depthNear));
@@ -327,23 +361,41 @@ fn curtains(rd: vec3f, limit: f32, jit: f32) -> vec4f {
     // (a ray that goes under the sea before what it meets sees the sea's surface there, drawn after this pass: its curtains end at it, C.sea (x its
     // level, y 1 with a sea), session 94; the floor under it, or the sky past the floor, gave the sea the curtains of hundreds of metres more)
     if (C.sea.y > 0.0 && rd.y < 0.0 && P.eye.y > C.sea.x) { limit = min(limit, (P.eye.y - C.sea.x) / -rd.y); }
+    veilAt = 0.0;
     veil = curtains(rd, limit, ign(vec2f(h) + 37.0 + P.jitter.z * 5.588238));
-    if (known) { veil = mix(veil, textureSampleLevel(curtainLast, edge, q0, 0.0), C.camera.x); }
+    veilFar = veilAt;
+    if (known) {
+      veil = mix(veil, textureSampleLevel(curtainLast, edge, q0, 0.0), C.camera.x);
+      if (apart) { veilFar = mix(veilFar, textureSampleLevel(flashLast, edge, q0, 0.0).w, C.camera.x); }
+    }
   }
   textureStore(curtainOut, h, veil);
+  if (apart) { textureStore(curtainLitOut, h, curtainLit(veil, veilFar, rd)); }
   // (no sky here: nothing known of the clouds, 2 in alpha. Read as « no cloud », a hill's edge going by left the clear sky behind it in the storm, a blue trail)
-  if (sky < 1.0) { textureStore(cloudOut, h, vec4f(0.0, 0.0, 0.0, 2.0)); return; }
-  var past = vec4f(0.0); var usable = known;
+  if (sky < 1.0) {
+    textureStore(cloudOut, h, vec4f(0.0, 0.0, 0.0, 2.0));
+    if (apart) { textureStore(flashOut, h, vec4f(0.0, 0.0, 0.0, veilFar)); }
+    return;
+  }
+  var past = vec4f(0.0); var usable = known; var pastFlash = vec3f(0.0);
   if (known) { past = max(historyAt(last, q0), vec4f(0.0)); usable = worst < 1.15; }
-  if (rest && usable) { textureStore(cloudOut, h, past); return; }
+  if (known && apart) { pastFlash = max(textureSampleLevel(flashLast, edge, q0, 0.0).xyz, vec3f(0.0)); }
+  if (rest && usable) {
+    textureStore(cloudOut, h, past);
+    if (apart) { textureStore(flashOut, h, vec4f(pastFlash, veilFar)); }
+    return;
+  }
   var sum = vec3f(0.0); var T = 1.0; var high = vec4f(0.0, 0.0, 0.0, 1.0);
+  // (the flashes kept apart: the layer's share seen through the far fog, the same times its distance (km), its light for a grey unit of the
+  // sky's: flashOut's x, y and z)
+  var glow = vec3f(0.0);
   // The high layer first, far behind: one read.
   if (P.clouds.y > 0.0 && rd.y > 0.0) {
     let den = rd.y + 0.08;
     let q = (P.eye.xz + rd.xz / den * (P.cirrus.x - P.eye.y)) * P.cirrus.y * vec2f(1.0, 0.3) + P.cloudDrift.zw;
     let e = cloudEdge(P.clouds.y); let m = textureSampleLevel(cloudMap, tile, q / 64.0, 0.0);
     let a = smoothstep(e, e + 0.3, m.r * 0.8 + m.b * 0.2) * 0.6 * smoothstep(0.01, 0.16, rd.y);
-    high = vec4f((P.skyLight.xyz * 1.2 + P.sunColor.xyz * 0.25) * a, 1.0 - a);
+    high = vec4f((skyLit * 1.2 + P.sunColor.xyz * 0.25) * a, 1.0 - a);
   }
   // Through the layer, up to the towers' top when a front holds.
   let top = P.cloudShape.x + select(P.cloudShape.y, max(P.cloudTower.x, P.cloudShape.y), P.front.w > 0.0 || P.clouds.z > 0.0);
@@ -359,7 +411,7 @@ fn curtains(rd: vec3f, limit: f32, jit: f32) -> vec4f {
     let mu = dot(rd, P.sunDir.xyz); let g = 0.55;
     let phase = mix(0.25, (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu, 1.5) * 0.25, 0.7);
     let sigma = P.cloudShape.w;
-    let flash = P.flash.w > 0.0;
+    let flash = P.flash.w > 0.0 && !apart;
     var inside = false; var miss = 0; var left = -1e9;
     for (var i = 0; i < n && t < span; i++) {
       let coarse = clamp(t * 0.05 + 150.0, 150.0, 3000.0);
@@ -405,16 +457,20 @@ fn curtains(rd: vec3f, limit: f32, jit: f32) -> vec4f {
         // (at night the moon only silvers them; the dense parts darker than the thin ones: the billows' relief, the sun's samples too coarse for it)
         let thick = clamp(d * 1.4, 0.0, 1.0);
         // (the sky's light nearly grey: all blue, what the sun does not reach in a cloud looked like the sky through a hole)
-        var lit = P.sunColor.xyz * sun * phase * mix(1.0, powder, 0.5) * mix(0.6, 1.4, relief) * 3.6 * mix(0.22, 1.0, P.daylight) + mix(vec3f(dot(P.skyLight.xyz, vec3f(0.3, 0.6, 0.1))), P.skyLight.xyz, 0.15) * mix(0.6, 1.2, up) * mix(1.0, 0.65, clamp(over, 0.0, 1.0));
+        // (unit: what the sky's light gives back here for a grey unit of it, through the same factors as lit, for flashOut)
+        var unit = mix(0.6, 1.2, up) * mix(1.0, 0.65, clamp(over, 0.0, 1.0));
+        var lit = P.sunColor.xyz * sun * phase * mix(1.0, powder, 0.5) * mix(0.6, 1.4, relief) * 3.6 * mix(0.22, 1.0, P.daylight) + mix(vec3f(dot(skyLit, vec3f(0.3, 0.6, 0.1))), skyLit, 0.15) * unit;
         // (night: dark, a flash stands out on them)
-        lit *= mix(1.2, 1.0, thick) * mix(0.42, 1.0, P.daylight);
+        let dim = mix(1.2, 1.0, thick) * mix(0.42, 1.0, P.daylight);
+        lit *= dim; unit *= dim;
         // (a storm: dark under it, where the light does not get in: low down and under cloud, its belly; grey at least low down. Higher, its towers are lit as any cloud: dark by the
         // height alone, all of the front was, another cloud next to the others; dark wherever cloud stands over the point, a tower's whole body was. The lobes there too: over its
         // towers, they were a golf ball's dimples)
         var belly = 0.0;
         let low = 1.0 - smoothstep(0.3, 1.6, (p.y - P.cloudShape.x) / P.cloudShape.y);
         if (storm > 0.0 && low > 0.0) { belly = storm * low * max(clamp(max(over, density(p + vec3f(0.0, 1200.0, 0.0), 1200.0, 0)) * 1.5, 0.0, 1.0), 0.45); }
-        lit *= (1.0 - belly * P.cirrus.w) * mix(1.0, mix(0.6, 1.5, relief) * (0.6 + 0.8 * lobes), belly);
+        let shade = (1.0 - belly * P.cirrus.w) * mix(1.0, mix(0.6, 1.5, relief) * (0.6 + 0.8 * lobes), belly);
+        lit *= shade; unit *= shade;
         // (the shelf by its own shape: its flank and top in the sky's light, its plates apart, dark under it; lit as the rest it was a black band, its form gone)
         if (storm > 0.0 && P.frontAt.w > 0.0 && p.y < P.cloudShape.x + P.cloudShape.y * 0.6) {
           let hm = textureSampleLevel(cloudMap, tile, (p.xz * P.cloudShape.z + P.cloudDrift.xy) / 64.0, 2.0);
@@ -422,16 +478,22 @@ fn curtains(rd: vec3f, limit: f32, jit: f32) -> vec4f {
           let sa = shelfAt(su, p.y - P.cloudShape.x);
           if (sa.x > 0.0) {
             let plate = 0.8 + 0.2 * cos(clamp(su / (1.4 * P.frontAt.w), 0.0, 1.0) * max(P.frontCell.w, 1.0) * 6.2831853);
-            lit = mix(lit, vec3f(dot(P.skyLight.xyz, vec3f(0.3, 0.6, 0.1))) * mix(0.14, 0.85, sa.y * sa.y) * plate * (0.7 + 0.6 * lobes) * mix(0.42, 1.0, P.daylight), min(sa.x * 1.5, 1.0));
+            let flank = mix(0.14, 0.85, sa.y * sa.y) * plate * (0.7 + 0.6 * lobes) * mix(0.42, 1.0, P.daylight);
+            lit = mix(lit, vec3f(dot(skyLit, vec3f(0.3, 0.6, 0.1))) * flank, min(sa.x * 1.5, 1.0));
+            unit = mix(unit, flank, min(sa.x * 1.5, 1.0));
           }
         }
         // (a storm's shade takes a colour; what the light reaches is white as any cloud)
-        lit *= mix(vec3f(1.0), P.frontTint.xyz, belly);
+        let tint = mix(vec3f(1.0), P.frontTint.xyz, belly);
+        lit *= tint; unit *= dot(tint, vec3f(0.3, 0.6, 0.1));
         // (a flash lights the clouds around it from inside)
         if (flash) { let L = length(p - P.flash.xyz); lit += P.flashColor.xyz * P.flash.w * exp(-L / P.flashColor.w); }
         // (far: toward the fog's colour)
-        lit = mix(lit, fogLight(rd), smoothstep(0.2, 1.0, t / P.cirrus.z) * 0.6 * (1.0 - 0.85 * belly));
+        let fog = smoothstep(0.2, 1.0, t / P.cirrus.z) * 0.6 * (1.0 - 0.85 * belly);
+        lit = mix(lit, fogLight(rd), fog);
         let a = 1.0 - exp(-d * sigma * ds);
+        let seen = T * a * (1.0 - fog);
+        glow += vec3f(seen, seen * t * 0.001, seen * unit);
         sum += T * a * lit; T *= 1.0 - a;
         if (T < 0.015) { break; }
       } else {
@@ -442,7 +504,10 @@ fn curtains(rd: vec3f, limit: f32, jit: f32) -> vec4f {
     }
   }
   var out = vec4f(sum + T * high.rgb, T * high.a);
+  // (the high layer's light given back too, behind what is left of the view through the low one)
+  glow.z += T * (1.0 - high.a) * 1.2;
   // The last frames through the camera.
-  if (usable) { out = mix(out, past, C.camera.x); }
+  if (usable) { out = mix(out, past, C.camera.x); glow = mix(glow, pastFlash, C.camera.x); }
   textureStore(cloudOut, h, out);
+  if (apart) { textureStore(flashOut, h, vec4f(glow, veilFar)); }
 }

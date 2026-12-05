@@ -2034,6 +2034,7 @@ impl VoxelRenderer {
         if clouds_drawn {
             let mut settings = self.options.cloud;
             settings.sea = self.water.sea_level().map(|l| l as f32);
+            settings.apart = self.options.weather.flash_apart;
             self.clouds.frame(device, queue, &mut encoder, &self.scene_tex, &self.depth_tex, &self.param_buf, &settings, &mut self.timer);
             // (the bolts of the frame's lightning over the clouds: `clouds.ts:bolts`)
             if !self.weather_state.bolts.is_empty() {
