@@ -3827,8 +3827,10 @@ bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, 
 - *Release gate, `tp-bench play --scenes=dunes --minutes=1 --seed=1 --only=dig,explode --threads=0`, A-B-A-B (CPU 5 to 9 %):* `main` 3 600
   steps in 12 and 11 s, p50 2.5 / 2.4 ms, p99 9.1 / 9.0, longest 65 / 65; the flow on, 54 and 51 s, p50 9.7 / 9.2, p99 47.9 / 43.3,
   longest 87 / 74, none over 100 ms. And two trees lying there "sunk in the terrain": the flow reads the terrain and the static objects,
-  not the bodies, and slid sand into their place. So `granular_flow` is off by default for now, the panel turns it on; left: the flow's
-  cost a step, and bodies kept out of where it lays sand.
+  not the bodies, and slid sand into their place. So `granular_flow` is off by default for now, the panel turns it on.
+- *Bodies:* the air of a column under a dynamic body's box is read through the bodies too (`body_over`, the same cache), so the flow
+  lays no sand in a body's matter: `the_flow_lays_no_sand_in_a_bodys_place` (4 357 cells of sand in the block without it, none with it).
+  Left: the flow's cost a step.
 - *Tests with the flow off:* the grains' flight and laying (`blast_loose`, `grains_world`, the soil's clods): with the flow on, the crater's
   sand and the cut's soil go on moving past what they check.
 

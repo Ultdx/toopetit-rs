@@ -54,3 +54,55 @@ fn a_flatter_angle_of_repose_leaves_a_flatter_pile_and_a_matter_switched_off_sta
     assert!(slope(&flat) < slope(&sand) - 5.0, "flatter at 15°: {:.1}° against {:.1}°", slope(&flat), slope(&sand));
     assert!(off[0] > 0.4 && off[3] < 0.05, "switched off, it keeps its shape: {off:.2?}");
 }
+
+/// The flow lays no sand where a body is: a wooden block resting beside the pile, the sand comes to rest against it, never in its box (it
+/// slid into the place of trees lying in `dunes`).
+#[test]
+fn the_flow_lays_no_sand_in_a_bodys_place() {
+    use glam::{DQuat, IVec3};
+    use tp_voxel::SparseVolume;
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 8;
+    w.terrain.preload_around(DVec3::ZERO, 0, 400);
+    w.granular_flow = true;
+    let (x, z) = (0.31, 0.27);
+    let g = w.terrain.ground_height_m(x, z);
+    let wood = w.palette.material_index("wood").unwrap();
+    let mut v = SparseVolume::new(IVec3::new(40, 20, 40));
+    for k in 0..40 * 20 * 40 {
+        v.set(k % 40, (k / 40) % 20, k / 800, wood);
+    }
+    // (its side 5 cm past the ball's rim: the sand comes to it by flowing)
+    let block = w.add_object("block", tp_world::Mode::Rigid, v, DVec3::new(x + 0.35, g + 0.001, z - 0.2), DQuat::IDENTITY);
+    for _ in 0..60 {
+        w.step(FIXED_DT);
+    }
+    assert!(w.objects[block].body.is_some(), "a body");
+    let sand = w.palette.material_index("sand").unwrap();
+    w.apply_command(Command::Dig { center: DVec3::new(x, g + 0.25, z), radius_m: 0.3, material: Some(sand) });
+    for _ in 0..180 {
+        w.step(FIXED_DT);
+    }
+    // (the sand cells of the terrain where the block's matter is)
+    let ob = &w.objects[block];
+    let (lo, hi) = ob.world_aabb();
+    let o = w.terrain.origin;
+    let (a, b) = (((lo - o) * 100.0).floor().as_ivec3(), ((hi - o) * 100.0).ceil().as_ivec3());
+    let mut inside = 0;
+    for cz in a.z..=b.z {
+        for cy in a.y..=b.y {
+            for cx in a.x..=b.x {
+                if w.terrain.terrain_cell(cx, cy, cz) != Some(sand) {
+                    continue;
+                }
+                let p = o + (IVec3::new(cx, cy, cz).as_dvec3() + DVec3::splat(0.5)) * 0.01;
+                let c = (ob.rotation.conjugate() * (p - ob.position) * 100.0).floor().as_ivec3();
+                inside += usize::from(ob.volume.get(c.x, c.y, c.z) != 0);
+            }
+        }
+    }
+    let beside = w.terrain.ground_height_m(lo.x - 0.03, (lo.z + hi.z) * 0.5) - g;
+    println!("the block {lo:.2} .. {hi:.2}; sand in its box {inside} cells, against it {beside:.2} m high");
+    assert_eq!(inside, 0, "sand laid in the block's place");
+    assert!(beside > 0.05, "the sand came to rest against it: {beside:.2} m");
+}

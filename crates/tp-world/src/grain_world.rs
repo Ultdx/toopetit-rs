@@ -5,7 +5,7 @@
 //! `DEPOSIT_COLUMNS` a step at most, the other grains waiting where they landed.
 
 use glam::{DVec3, IVec3};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use tp_physics::static_matter::to_local;
 use tp_physics::{GrainWorld, ObjectId, Space};
 use tp_voxel::BrickKey;
@@ -46,6 +46,9 @@ pub(crate) struct WorldGrains<'a> {
     /// their hash: a slide's reads come back to the same cells, and each searched the objects over the column (`dunes`' pyramid: more
     /// than half the flow's 240 million reads). The static objects stand still in the step: cleared only when a grain writes in one.
     air: Vec<(IVec3, bool)>,
+    /// The terrain's columns the dynamic bodies' boxes reach over: the air there is read through them too (a body's matter is not
+    /// air the flow may slide or lay sand in; it slid sand into the place of trees lying in `dunes`).
+    body_columns: Option<FxHashSet<(i32, i32)>>,
 }
 
 /// Cells of the air under static objects kept as read ([`WorldGrains`]).
@@ -136,6 +139,7 @@ impl<'a> WorldGrains<'a> {
             bodies: None,
             grown: Vec::new(),
             air: Vec::new(),
+            body_columns: None,
         }
     }
 
@@ -200,6 +204,24 @@ impl<'a> WorldGrains<'a> {
     fn column_matter(&self, x: i32, y: i32, z: i32) -> u8 {
         let c = self.w.terrain.columns.get(&(x >> 6, z >> 6));
         c.map_or(0, |c| c.volume.get(x & 63, y - c.y_min_cm, z & 63))
+    }
+
+    /// Whether a dynamic body's box reaches over a column of the terrain.
+    fn body_over(&mut self, cx: i32, cz: i32) -> bool {
+        if self.body_columns.is_none() {
+            let o = self.w.terrain.origin;
+            let col = |v: f64, o: f64| ((v - o) / COLUMN_M).floor() as i32;
+            let mut set = FxHashSet::default();
+            for &(_, lo, hi, _) in self.dynamic() {
+                for x in col(lo.x, o.x)..=col(hi.x, o.x) {
+                    for z in col(lo.z, o.z)..=col(hi.z, o.z) {
+                        set.insert((x, z));
+                    }
+                }
+            }
+            self.body_columns = Some(set);
+        }
+        self.body_columns.as_ref().is_some_and(|s| s.contains(&(cx, cz)))
     }
 
     /// Whether a static object stands over a column.
@@ -288,8 +310,12 @@ impl GrainWorld for WorldGrains<'_> {
                 return 255;
             }
             let m = c.volume.get(x & 63, y - c.y_min_cm, z & 63);
-            if m != 0 || !self.built_over(x >> 6, z >> 6) {
+            if m != 0 {
                 return m;
+            }
+            let (statics, bodies) = (self.built_over(x >> 6, z >> 6), self.body_over(x >> 6, z >> 6));
+            if !statics && !bodies {
+                return 0;
             }
             let (c, i) = (IVec3::new(x, y, z), air_slot(IVec3::new(x, y, z)));
             if self.air.is_empty() {
@@ -297,7 +323,8 @@ impl GrainWorld for WorldGrains<'_> {
             }
             if self.air[i].0 != c {
                 let p = self.world(s, f64::from(x), f64::from(y), f64::from(z));
-                self.air[i] = (c, self.object_at(p, None).is_some());
+                let held = (statics && self.object_at(p, None).is_some()) || (bodies && self.body(p).is_some());
+                self.air[i] = (c, held);
             }
             return if self.air[i].1 { 255 } else { 0 };
         };
@@ -456,11 +483,13 @@ impl GrainWorld for WorldGrains<'_> {
     fn on_body(&mut self, body: ObjectId, p: DVec3, ms: &[u8]) -> usize {
         let Some(o) = self.w.objects.get_mut(body) else { return 0 };
         let laid = lay_on_body(o, p, ms);
-        // (its box as it is now)
+        // (its box as it is now; its matter changed, the air read through it is read again)
         let (lo, hi) = o.world_aabb();
         for b in self.bodies.iter_mut().flatten().filter(|b| b.0 == body) {
             (b.1, b.2) = (lo, hi);
         }
+        self.body_columns = None;
+        self.air.clear();
         laid
     }
 }
