@@ -122,6 +122,88 @@ fn lowest_cells(v: &SparseVolume) -> Vec<[i32; 3]> {
     out
 }
 
+/// The cells of an object that face the world's down when it lies turned (`axis` of its cells, toward its negative end when `neg`): one a
+/// column across that axis, one in `S` a side, the outermost along it within the five layers of bricks from its outermost one; what
+/// [`lowest_cells`] is for an object standing (axis 1, `neg`). A tree felled crown first rests on its crown's side, its foot in the air:
+/// its foot's cells, read for its support, held nothing, and it was never frozen where it lay.
+fn outermost_cells(v: &SparseVolume, axis: usize, neg: bool) -> Vec<[i32; 3]> {
+    let (u, w) = match axis {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let dims = v.dims.to_array();
+    let keys: Vec<[u32; 3]> = v.bricks.keys().chain(v.uniform.iter().filter(|e| *e.1 != 0).map(|e| e.0)).map(|k| k.coords()).collect();
+    let Some(edge) = (if neg { keys.iter().map(|k| k[axis]).min() } else { keys.iter().map(|k| k[axis]).max() }) else { return Vec::new() };
+    // (the brick layers from the outermost one inward, five at most)
+    let layers: Vec<u32> = if neg { (edge..=edge + 4).collect() } else { (edge.saturating_sub(4)..=edge).rev().collect() };
+    let inside = |b: u32| layers.contains(&b);
+    let mut columns: Vec<(u32, u32)> = Vec::new();
+    let mut seen = rustc_hash::FxHashSet::default();
+    for k in &keys {
+        if inside(k[axis]) && seen.insert((k[u], k[w])) {
+            columns.push((k[u], k[w]));
+        }
+    }
+    let s = foot_stride(columns.len() * 256);
+    let key = |a: u32, bu: u32, bw: u32| {
+        let mut c = [0u32; 3];
+        (c[axis], c[u], c[w]) = (a, bu, bw);
+        BrickKey::new(c[0], c[1], c[2])
+    };
+    let mut out = Vec::new();
+    for &(bu, bw) in &columns {
+        let bricks: Vec<(u32, Option<Box<[u8; 4096]>>, u8)> = layers
+            .iter()
+            .filter(|&&b| (b as i32) * 16 < dims[axis])
+            .map(|&b| {
+                let k = key(b, bu, bw);
+                (b, v.bricks.contains_key(&k).then(|| v.brick_data(k)), v.uniform_at(k))
+            })
+            .collect();
+        let mut cw = (bw as i32) * 16;
+        while cw < dims[w].min((bw as i32) * 16 + 16) {
+            let mut cu = (bu as i32) * 16;
+            while cu < dims[u].min((bu as i32) * 16 + 16) {
+                let mut found = None;
+                for (b, cells, uniform) in &bricks {
+                    let base = (*b as i32) * 16;
+                    let last = (dims[axis] - 1 - base).min(15);
+                    if *uniform != 0 {
+                        found = Some(if neg { base } else { base + last });
+                    } else if let Some(cells) = cells {
+                        let at = |k: i32| {
+                            let mut c = [0i32; 3];
+                            (c[axis], c[u], c[w]) = (k, cu & 15, cw & 15);
+                            cells[(c[0] + 16 * c[1] + 256 * c[2]) as usize]
+                        };
+                        let k = if neg { (0..=last).find(|&k| at(k) != 0) } else { (0..=last).rev().find(|&k| at(k) != 0) };
+                        found = k.map(|k| base + k);
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                if let Some(a) = found {
+                    let mut c = [0i32; 3];
+                    (c[axis], c[u], c[w]) = (a, cu, cw);
+                    out.push(c);
+                }
+                cu += s;
+            }
+            cw += s;
+        }
+    }
+    out
+}
+
+/// The axis of an object's cells nearest the world's down, and whether down is toward its negative end (`(1, true)`: standing).
+fn down_axis(rotation: DQuat) -> (usize, bool) {
+    let d = rotation.conjugate() * DVec3::NEG_Y;
+    let a = (0..3).max_by(|&i, &j| d[i].abs().total_cmp(&d[j].abs())).unwrap_or(1);
+    (a, d[a] < 0.0)
+}
+
 impl VoxelWorld {
     /// Matter of `rests`' support just below world point `p` (`supportUnder`): a terrain column's cell there (no column loaded:
     /// unknown ground, held), a static object's cell there.
@@ -156,11 +238,21 @@ impl VoxelWorld {
         let Some(rests) = o.rests_on else { return true };
         let dims = o.volume.dims;
         if o.footprint.as_ref().is_none_or(|f| f.key != dims) {
-            // (a regional object's read in its design, `regional.rs`)
-            let bottoms = if o.regional.is_some() { self.regional_bottoms(oid) } else { lowest_cells(&o.volume) };
+            // (a regional object's read in its design, `regional.rs`; one lying turned, along the axis that faces down)
+            let (axis, neg) = if o.regional.is_some() { (1, true) } else { down_axis(o.rotation) };
+            let bottoms = if o.regional.is_some() {
+                self.regional_bottoms(oid)
+            } else if (axis, neg) == (1, true) {
+                lowest_cells(&o.volume)
+            } else {
+                outermost_cells(&o.volume, axis, neg)
+            };
             let o = &self.objects[oid];
+            // (half a cell past each, toward the ground)
+            let mut out = DVec3::ZERO;
+            out[axis] = if neg { -1.0 } else { 1.0 };
             let cell = |&[x, y, z]: &[i32; 3]| {
-                let l = DVec3::new((x as f64 + 0.5) * 0.01, (y as f64 - 0.5) * 0.01, (z as f64 + 0.5) * 0.01);
+                let l = (DVec3::new(x as f64, y as f64, z as f64) + DVec3::splat(0.5) + out) * 0.01;
                 to_world(o.position, o.rotation, l)
             };
             let cells: Vec<DVec3> = bottoms.iter().map(cell).collect();

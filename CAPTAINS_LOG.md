@@ -3972,9 +3972,16 @@ bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, 
     coordinator's and Yohan's call.
   - *Not the flow:* the trees "sunk in the terrain" in that bench are there with the flow off too (two in `dunes`, past the bench's
     reload). A felled tree's crown is airy (the oracle's `airyBox`: a sensor in its colliders and out of its contact points), so it rests
-    in the ground: one fell crown first into a crater, 52 of 64 of its cells in the terrain, and never slept (0.01 to 0.13 m/s for 160
-    steps), its rest never begun (`damp_rubble`'s `rest_at` empty each step). Left, with the bench's watch (`TP_WATCH=name`,
-    `TP_WATCH_FROM=step`) to find why.
+    in the ground: one, cut free right after the reload, fell crown first and turned 140°, 52 of 64 of its cells in the terrain, and
+    trembled on 2 to 6 contacts (0.00 to 0.09 m/s) to the end. Watched (`TP_WATCH=name`, `TP_WATCH_FROM=step`): from 6 s on, the late
+    rule asked every step to freeze it, and `settle_piece` refused each time: its footprint (`supported`, `lowest_cells`) was its cells'
+    lowest in its own frame, its foot, in the air; each try read its million cells again.
+  - *Fixed:* the footprint of an object lying turned is taken along the axis of its cells that faces the world's down
+    (`outermost_cells`; one standing keeps `lowest_cells`, the same cells and points to the bit); `settle_piece` with no ray from its
+    lowest points finds its support in what most of its contacts touch (the oracle's `restSupport`); a piece found at rest with nothing
+    to freeze it on is tried again `REST_STEPS` later (the oracle's `restSteps = steps - 60`), not every step. Test:
+    `cut_body_world::a_piece_lying_upside_down_freezes_where_it_rests` (a block of wood half a turn over, frozen at step 90 as one
+    standing; never, 900 steps, before).
 
 **Left:** a dust test in the image; the slide cap's other paths (tips, sides) still freeze a chunk wedged
 between two walls after 600 (the round lets it fall again once, then leaves it).
