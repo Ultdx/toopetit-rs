@@ -207,13 +207,25 @@ impl VoxelObject {
                 .unwrap_or(1000.0);
             mass += 4096.0 * cell_vol * dens;
         }
-        for brick in self.volume.bricks.values() {
+        // (the bricks' cells counted on every thread, their masses added in their order: a tree's took 9 ms of the frame that felled it)
+        let count = |brick: &tp_voxel::Brick| {
             let mut counts = [0u32; 256];
             for &m in brick.cells.iter() {
                 if m != 0 {
                     counts[m as usize] += 1;
                 }
             }
+            counts
+        };
+        let bricks: Vec<_> = self.volume.bricks.values().collect();
+        #[cfg(not(target_arch = "wasm32"))]
+        let counted: Vec<[u32; 256]> = {
+            use rayon::prelude::*;
+            bricks.par_iter().with_min_len(64).map(|b| count(b)).collect()
+        };
+        #[cfg(target_arch = "wasm32")]
+        let counted: Vec<[u32; 256]> = bricks.iter().map(|b| count(b)).collect();
+        for counts in &counted {
             for (m, &c) in counts.iter().enumerate() {
                 if c > 0 {
                     let dens = palette

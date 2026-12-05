@@ -3193,6 +3193,9 @@ voxels to within one, at the same yaw (test `stamped_pose.rs`, the renderer's re
   birch felled 2 m away), release build. It is now made on a thread and added 384 bricks a frame; the terrain's tree shows the object until its own
   is whole for the eye (the oracle's `unstampWhole`), one that falls is drawn as soon as its tree is made. Test `a_cut_tree_is_drawn_once`:
   a birch drawn as an object 3 frames after the cut, out of the terrain's tree 3 frames later, nothing missing in between.
+- **Trees nobody cut changed too.** A dig asked for the writable volume of every object whose box it met (a tree's is 5 to 9 m wide): copied whole, marked
+  as changed, so taken out of the terrain's tree and drawn again as an object. Eight digs of 6 cm in the bare ground changed three trees. A dig now reads first
+  whether it changes a cell (`shape_changes_volume`; test `a_dig_beside_the_trees_leaves_them_as_they_are`).
 - **It lost its fronds** (`foliageObjects` not ported): they follow its object's pose, those whose wood or cluster is gone left out.
 - **A far tree could not be cut:** the world's ray meets the loaded columns alone, about 4 m around. `VoxelWorld::reach` (the tools of
   `tp-app`) finds the first tree or ground beyond them by the generator, loads its columns, then casts again: ~20 ms a use. Test `far_tree.rs`.
@@ -3218,8 +3221,11 @@ Seen at eye height in `test-forest` (the hillside, the undergrowth, a trunk, a t
 Cost on the RTX 2070, 1920 × 1080, main, off and on in turn, twice (other sessions compiling on the CPU): the view pass 4.4 to 5.0 ms on main near trees,
 +0.1 to 0.2 ms off, +1.0 to 1.4 ms more on; far trees only, no difference. One run of main gave 14 ms, and one off 5.6 ms: left out as spikes.
 
-**Not checked.** The app's window; the release build's worst frame after a cut (an earlier version of this branch: 89 ms against 2.2 s; the bricks
-added a frame are bounded since); the walking figures of the step's volumes (to measure on `next`). A branch cut off a tree falls without
+**In `tp-app`, release** (`--play=6:dig,12:end`: the player's actions at given times, the longest frame between two printed; nobody at the keyboard):
+felling the birch beside the eye, one frame of 93 to 116 ms, then 54 to 58 ms (3 runs) with its boxes and its mass made on every thread (`felled_shapes`,
+`estimate_mass`, the oracle's felling still to the bit), then 45 ms (3 runs) with the dig above, against 2.2 s on main; "Fine Crowns" off and on again, 2.7 to 3.2 s each (the scene loaded again).
+
+**Not checked.** The walking figures of the step's volumes (to measure on `next`). A branch cut off a tree falls without
 fronds, in voxels (the oracle's too). A tree felled by a blast may keep its crown's old place for the frames its own tree takes to be made.
 
 **Verification.** `cargo check --workspace --all-targets` 0 warnings, the five crates' `wasm32` check; the tests named above and the oracle's

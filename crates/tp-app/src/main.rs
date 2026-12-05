@@ -47,6 +47,11 @@ struct CliConfig {
     shaders_dir: PathBuf,
     /// `--shot=<png>`: the frame saved there `--shot-after=<s>` seconds (6 by default) after the scene's load, then the app closes.
     shot: Option<(PathBuf, f64)>,
+    /// `--play=<s>:<action>,…`: at those seconds after the scene's load, what the player would do where the camera looks (`dig`, `explode`,
+    /// `crowns`: the F3 panel's "Fine Crowns" changed, `end`: nothing), the longest frame of each stretch between two printed.
+    play: Vec<(f64, String)>,
+    /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
+    eye: Option<[f64; 5]>,
 }
 
 impl CliConfig {
@@ -74,11 +79,15 @@ impl CliConfig {
             .unwrap_or_else(ShaderLibrary::default_dir);
         let after = flag("shot-after").and_then(|s| s.parse().ok()).unwrap_or(6.0);
         let shot = flag("shot").map(|p| (PathBuf::from(p), after));
+        let play = flag("play").unwrap_or_default().split(',').filter_map(|a| a.split_once(':').and_then(|(s, a)| Some((s.parse().ok()?, a.to_string())))).collect();
+        let eye = flag("eye").and_then(|e| e.split(',').filter_map(|v| v.parse().ok()).collect::<Vec<f64>>().try_into().ok());
         Self {
             scene_id,
             scenes_dir,
             shaders_dir,
             shot,
+            play,
+            eye,
         }
     }
 }
@@ -119,6 +128,9 @@ struct ActiveApp {
     time_scale: f64,
     /// `--shot`: where and when the frame is saved; `done` once it is (the app then closes).
     shot: Option<(PathBuf, Instant)>,
+    /// `--play`: the actions left, the last one done, and the frames since: the longest (ms), those over 33 ms.
+    play: std::collections::VecDeque<(Instant, String)>,
+    played: Option<(String, f64, u32)>,
     done: bool,
     active_tool: SandboxTool,
     /// The Slice tool's cut, turned about the line of sight (eighths of a turn from upright).
@@ -216,10 +228,13 @@ impl ActiveApp {
         let t_load = Instant::now();
         let loaded = load_scene(&cfg.scene_id, &source)
             .map_err(|e| format!("failed to load scene '{}': {e}", cfg.scene_id))?;
-        let camera = renderer
+        let mut camera = renderer
             .load_scene(&ctx, &loaded)
             .map_err(|e| format!("renderer.load_scene failed: {e}"))?;
         let t_warm = Instant::now();
+        if let Some([x, y, z, yaw, pitch]) = cfg.eye {
+            (camera.eye, camera.yaw, camera.pitch) = ([x, y, z], yaw, pitch);
+        }
         let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 32);
         let t_world = Instant::now();
 
@@ -310,6 +325,8 @@ impl ActiveApp {
             last_stats: RenderStats::default(),
             toast: None,
             shot: cfg.shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + Duration::from_secs_f64(*s))),
+            play: cfg.play.iter().map(|(s, a)| (Instant::now() + Duration::from_secs_f64(*s), a.clone())).collect(),
+            played: (!cfg.play.is_empty()).then(|| ("start".to_string(), 0.0, 0)),
             done: false,
         })
     }
@@ -696,8 +713,46 @@ impl ActiveApp {
         }
     }
 
+    /// `--play`: the frames timed, the actions due done.
+    fn play_next(&mut self, now: Instant) {
+        let Some((last, worst, slow)) = self.played.as_mut() else { return };
+        let ms = (now - self.last_frame).as_secs_f64() * 1e3;
+        *worst = worst.max(ms);
+        *slow += u32::from(ms > 33.0);
+        let due = self.play.front().is_some_and(|(at, _)| now >= *at);
+        if !due {
+            return;
+        }
+        println!("play: after {last}: the longest frame {worst:.1} ms, {slow} over 33 ms");
+        let Some((_, action)) = self.play.pop_front() else {
+            self.played = None;
+            return;
+        };
+        match action.as_str() {
+            "dig" => self.active_tool = SandboxTool::Dig,
+            "explode" => self.active_tool = SandboxTool::Explode,
+            "crowns" => {
+                self.renderer.options.near_crowns = !self.renderer.options.near_crowns;
+                self.reload_in_place();
+            }
+            _ => {}
+        }
+        if matches!(action.as_str(), "dig" | "explode") {
+            self.fire_active_tool();
+        }
+        self.played = Some((action, 0.0, 0));
+    }
+
+    /// The scene loaded again, seen from where the eye is (an option its trees are made with changed).
+    fn reload_in_place(&mut self) {
+        let (id, seen_from) = (self.current_scene.clone(), self.camera);
+        self.switch_scene(&id);
+        self.camera = seen_from;
+    }
+
     fn render(&mut self) {
         let now = Instant::now();
+        self.play_next(now);
         let dt_s = (now - self.last_frame).as_secs_f64().clamp(1e-4, 0.1);
         self.last_frame = now;
         let inst_fps = 1.0 / dt_s;
@@ -892,9 +947,7 @@ impl ActiveApp {
             let id = self.current_scene.clone();
             self.switch_scene(&id);
         } else if actions.reload_in_place {
-            let (id, seen_from) = (self.current_scene.clone(), self.camera);
-            self.switch_scene(&id);
-            self.camera = seen_from;
+            self.reload_in_place();
         }
         if actions.reset_camera {
             self.camera = self.default_camera;

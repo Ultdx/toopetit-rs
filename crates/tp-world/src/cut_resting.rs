@@ -509,7 +509,7 @@ impl VoxelWorld {
 
 /// A body cut free's boxes per chunk of 64³ (`budgetOf` of a freed body, `bounded`): `max(its box budget, 8)` a chunk at most, and
 /// `PIECE_BOXES` (256) over all its chunks, merged across them (`mergeShapes`).
-pub(crate) fn felled_shapes(v: &SparseVolume, mass_of: &dyn Fn(u8) -> f64) -> Vec<tp_voxel::Shape> {
+pub(crate) fn felled_shapes(v: &SparseVolume, mass_of: &(dyn Fn(u8) -> f64 + Sync)) -> Vec<tp_voxel::Shape> {
     const PIECE_BOXES: usize = 256;
     let mut chunks: Vec<IVec3> = Vec::new();
     let mut seen: FxHashSet<(u32, u32, u32)> = FxHashSet::default();
@@ -521,13 +521,20 @@ pub(crate) fn felled_shapes(v: &SparseVolume, mass_of: &dyn Fn(u8) -> f64) -> Ve
     }
     chunks.sort_by_key(|c| (c.y, c.z, c.x));
     let budget = 8usize.min(PIECE_BOXES / chunks.len().max(1)).max(1);
-    let mut shapes = Vec::new();
-    for c in chunks {
-        let lo = c * 64;
+    let of = |c: &IVec3| {
+        let lo = *c * 64;
         let hi = (lo + IVec3::splat(64)).min(v.dims);
-        shapes.extend(tp_voxel::chunk_shapes(v, lo, hi, budget, mass_of, 1).shapes);
-    }
-    tp_voxel::merge_shapes(&shapes)
+        tp_voxel::chunk_shapes(v, lo, hi, budget, mass_of, 1).shapes
+    };
+    // (a chunk at a time on every thread, in their order: a tree's took half the frame that felled it)
+    #[cfg(not(target_arch = "wasm32"))]
+    let parts: Vec<Vec<tp_voxel::Shape>> = {
+        use rayon::prelude::*;
+        chunks.par_iter().map(of).collect()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let parts: Vec<Vec<tp_voxel::Shape>> = chunks.iter().map(of).collect();
+    tp_voxel::merge_shapes(&parts.concat())
 }
 
 /// A resting object cut free starts tipping about the matter removed last (its hinge) toward its foot's centre (`tip`): the angular

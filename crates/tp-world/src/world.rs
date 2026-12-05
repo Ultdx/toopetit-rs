@@ -1707,6 +1707,10 @@ impl VoxelWorld {
             {
                 continue;
             }
+            // (nothing of it there: left as it is)
+            if !crate::transactions::shape_changes_volume(&self.objects[oid].volume, origin, rot, &shape, op, material, only_materials) {
+                continue;
+            }
             let body = self.cut_body(oid, &self.objects[oid]);
             let obj = self.objects.get_mut(oid).unwrap();
             let rev_after = obj.revision.wrapping_add(1);
