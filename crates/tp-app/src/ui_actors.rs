@@ -23,8 +23,9 @@ use tp_world::{ACTOR_TOOL_MODELS, FIXED_DT};
 use crate::ActiveApp;
 use crate::actor_tool;
 
-/// How near a character or a vehicle must be to be taken (m): from the camera, or from the character's feet.
-const NEAR_CAMERA: f64 = 8.0;
+/// How near a vehicle must be to be got into (m): from the editor's camera (the free camera flies to what it takes), or from the held
+/// character's feet (a few steps, as the demo's player). `F` takes the nearest character wherever it is.
+const NEAR_CAMERA: f64 = 30.0;
 const NEAR_FEET: f64 = 3.5;
 
 /// What the section asked for this frame.
@@ -292,7 +293,7 @@ impl ActiveApp {
         self.actors_ui.driven().and_then(|p| p.view(&self.world)).map(|v| v.speed)
     }
 
-    /// `F`: the held character let go, or the nearest one taken (from the camera).
+    /// `F`: the held character let go, or the one nearest the camera taken.
     pub(crate) fn toggle_character(&mut self) {
         match &self.actors_ui.control {
             Control::Character(_) => self.actors_ui.asked.push(Ask::Release),
@@ -303,11 +304,10 @@ impl ActiveApp {
                     .into_iter()
                     .filter(|c| !c.limp && !c.riding)
                     .map(|c| (c.feet.distance(eye), c.id))
-                    .filter(|(d, _)| *d < NEAR_CAMERA)
                     .min_by(|a, b| a.0.total_cmp(&b.0));
                 match near {
                     Some((_, id)) => self.actors_ui.asked.push(Ask::Possess(id)),
-                    None => self.set_toast("No character near: spawn one in the F3 panel (Actors & Vehicles)"),
+                    None => self.set_toast("No character to take: spawn one in the F3 panel (Actors & Vehicles)"),
                 }
             }
         }
