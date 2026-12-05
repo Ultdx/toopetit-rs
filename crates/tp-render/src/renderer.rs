@@ -251,6 +251,9 @@ pub struct RenderOptions {
     pub view_mode: i32,
     pub light_debug: i32,
     pub sync_timings: bool,
+    /// The view's tiles in two dispatches: those no object's box reaches by a pipeline without the objects' walk (9 to 11 % of the pass on
+    /// terrain alone), the others by the whole one (Session 39; false: every tile by the whole one, as before).
+    pub view_tile_lists: bool,
     pub post: PostSettings,
     /// The frame budget (the oracle's `frameBudget`, `minScale`): the resolution and the tree's detail follow the frame rate.
     /// `detail_scale` and `detail_reach_m` are then the finest it draws.
@@ -320,6 +323,7 @@ impl Default for RenderOptions {
             view_mode: 0,
             light_debug: 0,
             sync_timings: false,
+            view_tile_lists: true,
             post: PostSettings::default(),
             budget: crate::budget::FrameBudget::default(),
             view_distance_m: None,
@@ -491,8 +495,8 @@ pub struct VoxelRenderer {
     /// the shadow's tint).
     ray_toon_pipe: wgpu::RenderPipeline,
     toon_buf: wgpu::Buffer,
-    view_tile_pipe: wgpu::ComputePipeline,
-    view_tile_smooth_pipe: wgpu::ComputePipeline,
+    view_tile_pipe: ViewPipes,
+    view_tile_smooth_pipe: ViewPipes,
     ray_pipe: wgpu::RenderPipeline,
 
     view_a: wgpu::Texture,
@@ -505,6 +509,8 @@ pub struct VoxelRenderer {
     light_idx: usize,
     object_tiles_buf: wgpu::Buffer,
     object_tiles_cpu: Vec<f32>,
+    /// The tiles no object's box reaches this frame (the first of `object_tiles_cpu`'s lists).
+    view_tiles_alone: usize,
     rt_w: u32,
     rt_h: u32,
 
@@ -674,6 +680,7 @@ impl VoxelRenderer {
             last_frame_at: None,
             object_tiles_buf,
             object_tiles_cpu: vec![1e30; 64],
+            view_tiles_alone: 0,
             rt_w: 64,
             rt_h: 64,
             env: SceneEnvironment::default(),
@@ -1452,7 +1459,7 @@ impl VoxelRenderer {
             self.light_caches = lc;
             self.object_tiles_buf = otb;
             let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
-            self.object_tiles_cpu.resize(tiles.max(1), 1e30);
+            self.object_tiles_cpu.resize(2 * tiles.max(1) + 1, 1e30);
             self.rt_w = tw;
             self.rt_h = th;
         }
@@ -1864,6 +1871,8 @@ impl VoxelRenderer {
         );
 
         // Compute per-8×8-tile nearest object distance for `view_tile_compute*.wgsl` at traced size.
+        let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
+        self.object_tiles_cpu.resize(2 * tiles + 1, 1e30);
         self.objects.compute_object_tiles(
             camera.eye,
             fwd,
@@ -1873,8 +1882,23 @@ impl VoxelRenderer {
             [jitter[0] as f64, jitter[1] as f64],
             tw,
             th,
-            &mut self.object_tiles_cpu,
+            &mut self.object_tiles_cpu[..tiles],
         );
+        // (the tiles by list: those no object's box reaches first, their count before them)
+        let (near, lists) = self.object_tiles_cpu.split_at_mut(tiles);
+        let alone = near.iter().filter(|&&d| d >= 1e29).count();
+        lists[0] = alone as f32;
+        let (mut a, mut b) = (1, 1 + alone);
+        for (i, &d) in near.iter().enumerate() {
+            if d >= 1e29 {
+                lists[a] = i as f32;
+                a += 1;
+            } else {
+                lists[b] = i as f32;
+                b += 1;
+            }
+        }
+        self.view_tiles_alone = alone;
         queue.write_buffer(
             &self.object_tiles_buf,
             0,
@@ -2005,14 +2029,22 @@ impl VoxelRenderer {
                 label: Some("view"),
                 timestamp_writes: ts,
             });
-            cp.set_pipeline(if self.options.smooth_surface {
-                &self.view_tile_smooth_pipe
-            } else {
-                &self.view_tile_pipe
-            });
+            let pipes = if self.options.smooth_surface { &self.view_tile_smooth_pipe } else { &self.view_tile_pipe };
             cp.set_bind_group(0, &ray_group_main, &[]);
             cp.set_bind_group(1, &view_bg1, &[]);
-            cp.dispatch_workgroups(tw.div_ceil(8), th.div_ceil(8), 1);
+            if self.options.view_tile_lists {
+                // (a workgroup a tile of each list, 65 535 a row)
+                let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
+                for (pipe, n) in [(&pipes.terrain, self.view_tiles_alone), (&pipes.objects, tiles - self.view_tiles_alone)] {
+                    if n > 0 {
+                        cp.set_pipeline(pipe);
+                        cp.dispatch_workgroups((n as u32).min(65_535), (n as u32).div_ceil(65_535), 1);
+                    }
+                }
+            } else {
+                cp.set_pipeline(&pipes.whole);
+                cp.dispatch_workgroups(tw.div_ceil(8), th.div_ceil(8), 1);
+            }
         }
 
         let depth_view = self.depth_tex.create_view(&Default::default());
@@ -2588,27 +2620,38 @@ fn create_ray_view_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
+/// The view's pipelines of a shader: every tile by one (`viewTile`), or the tiles by list (`viewTilesTerrain`, made without the objects'
+/// walk, and `viewTilesObjects`).
+struct ViewPipes {
+    whole: wgpu::ComputePipeline,
+    terrain: wgpu::ComputePipeline,
+    objects: wgpu::ComputePipeline,
+}
+
 fn build_view_tile_pipe(
     device: &wgpu::Device,
     shaders: &mut ShaderLibrary,
     shader_name: &str,
     ray_layout: &wgpu::BindGroupLayout,
     view_tile_layout: &wgpu::BindGroupLayout,
-) -> Result<wgpu::ComputePipeline, RenderError> {
+) -> Result<ViewPipes, RenderError> {
     let module = shaders.load(device, shader_name)?;
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("tp-view-tile-pl"),
         bind_group_layouts: &[Some(ray_layout), Some(view_tile_layout)],
         immediate_size: 0,
     });
-    Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some(shader_name),
-        layout: Some(&pl),
-        module,
-        entry_point: Some("viewTile"),
-        compilation_options: Default::default(),
-        cache: None,
-    }))
+    let make = |entry: &str, objects: f64| {
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(shader_name),
+            layout: Some(&pl),
+            module,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &[("OBJECTS", objects)], ..Default::default() },
+            cache: None,
+        })
+    };
+    Ok(ViewPipes { whole: make("viewTile", 1.0), terrain: make("viewTilesTerrain", 0.0), objects: make("viewTilesObjects", 1.0) })
 }
 
 fn build_ray_pipe(
@@ -2742,7 +2785,8 @@ fn create_frame_targets(
     let tiles = (w.div_ceil(8) * h.div_ceil(8)).max(1) as u64;
     let object_tiles_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("tp-object-tiles"),
-        size: (tiles * 4).max(16),
+        // (the tiles' distances, then the count of those without objects and the tiles by list)
+        size: ((2 * tiles + 1) * 4).max(16),
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });

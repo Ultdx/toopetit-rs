@@ -266,6 +266,10 @@ pub fn run(args: &[String]) -> ExitCode {
     if crate::has_flag(args, "prefetch") {
         renderer.tree_lod.prefetch_regions = true;
     }
+    // (`--view-lists=0`: the view's tiles by one pipeline, the objects' walk compiled in for all, as before)
+    if let Some(v) = flag_value(args, "view-lists") {
+        renderer.options.view_tile_lists = v != "0";
+    }
     // (`--gen=n`: the tree's nodes generated a frame at most, 512 by default)
     if let Some(n) = flag_value(args, "gen").and_then(|s| s.parse().ok()) {
         renderer.options.max_gen_nodes_per_frame = n;
