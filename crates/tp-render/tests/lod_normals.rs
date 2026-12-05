@@ -26,10 +26,6 @@ fn steps_at(r: &mut VoxelRenderer, ctx: &GpuContext, target: &OffscreenTarget, z
     r.warm_up(ctx, &cam, W, H, 4).expect("warm_up");
     let lit = shot(r, ctx, target, &cam, 0, 90);
     let lod = shot(r, ctx, target, &cam, 3, 3);
-    if let Ok(d) = std::env::var("TP_LOD_DUMP") {
-        std::fs::write(format!("{d}/lit_{z}.rgba"), &lit).ok();
-        std::fs::write(format!("{d}/lod_{z}.rgba"), &lod).ok();
-    }
     let (x0, x1) = (W * 2 / 5, W * 3 / 5);
     let px = |img: &[u8], x: u32, y: u32| {
         let i = ((y * W + x) * 4) as usize;
@@ -99,16 +95,17 @@ fn the_pyramids_face_keeps_its_light_across_the_levels() {
     let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
     r.options.post.aa_mode = AaMode::None;
     let fov = r.load_scene(&ctx, &scene).expect("renderer load_scene").fov_deg;
-    // (the flight of the play test, from (-25.49, 83.57, -31.26) toward the pyramid: 67 and 160 m flown)
+    // (the flight of the play test, from (-25.49, 83.57, -31.26) toward the pyramid: 67, 113 and 160 m flown)
     let mut worst: f64 = 0.0;
     let mut seen = 0;
-    for z in [35.4, 128.7] {
+    for z in [35.4, 82.0, 128.7] {
         for (y, light, step) in steps_at(&mut r, &ctx, &target, z, fov) {
             eprintln!("from z = {z}: levels meet at row {y}, the face's light {light:.3}, a step of {step:.3} ({:.0} %)", 100.0 * step / light);
             worst = worst.max(step / light);
             seen += 1;
         }
     }
-    assert!(seen >= 2, "levels meeting on the face: {seen}");
-    assert!(worst < 0.08, "the face's light steps by {:.0} % where two levels meet", 100.0 * worst);
+    assert!(seen >= 1, "levels meeting on the face: {seen}");
+    // (`main` `d658e65`: 10 % at 160 m flown; blended, 3 %)
+    assert!(worst < 0.07, "the face's light steps by {:.0} % where two levels meet", 100.0 * worst);
 }

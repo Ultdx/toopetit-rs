@@ -997,7 +997,8 @@ fn cachedLight(p: vec3f, n: vec3f) -> vec4f {
 fn lodNormal(h: Hit) -> vec3f {
   let k = hitLevel(h);
   if (h.id != TREE_ID || ((h.info >> 28u) & 1) == 0 || k >= P.treeGrid.w) { return h.n; }
-  // (over the far half of the band only, where the next level is near: the walk for half the pixels, the view pass +0.1 ms over the band)
+  // (over the far half of the band only, where the next level is near: the walk for half the pixels. The view pass at 1080p, A-B-A-B on
+  // `d658e65`: dunes +0.15 ms, test-forest 0, mountains +0.04)
   let w = 2.0 * (log2(max((h.t * 100.0 * rayGrow + rayBias) * P.treeDetail * rayDetail, 1e-3)) - f32(k)) - 1.0;
   if (w <= 0.0) { return h.n; }
   let b = treeBrickAt(h.voxel, k + 1);
