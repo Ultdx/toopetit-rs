@@ -4584,6 +4584,8 @@ surface go one way); test-forest 12.66, 12.64, 12.63, 12.64 (none). With the TAA
 
 **Left:** with the TAA, the traced sun's soft edges and the sky's rays are still noise averaged by the history, which shows when the eye moves.
 
+---
+
 ### Session 38, Suite (branch `sun-world`) — 06/12/2026 : A Far Sun Map's World Sheet for the Scenes That Set None
 
 **Asked** (trees, through the coordinator): with `tp-app`'s 14 km view, a scene without its own `sunMapWorld` had no shadows past the far map's
