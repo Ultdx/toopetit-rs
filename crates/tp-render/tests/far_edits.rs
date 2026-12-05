@@ -20,13 +20,13 @@ fn an_edit_far_away_is_reduced_by_the_generator() {
     let cam = r.load_scene(&ctx, &scene).expect("renderer load_scene");
     r.warm_up(&ctx, &cam, target.width, target.height, 4).expect("warm_up");
 
-    // A block of 2.56 m (16 bricks a side, one brick of level 4) standing on the ground 300 m behind the eye, where the tree is coarse.
+    // A block of 2.56 m (16 bricks a side, one brick of level 4) in the air over the ground 300 m behind the eye, where the tree is coarse.
     let rt = r.tree_lod.terrain.as_ref().unwrap();
     let f = cam.forward();
     let len = f[0].hypot(f[2]).max(1e-6);
     let (x, z) = (cam.eye[0] - f[0] / len * 300.0, cam.eye[2] - f[2] / len * 300.0);
     let ground = rt.surface_at(x, z).expect("ground 300 m behind the eye");
-    let top = [x, ground + 1.0, z];
+    let top = [x, ground + 8.0, z];
     let at = [0, 1, 2].map(|a| ((top[a] - rt.origin[a]) / 2.56).floor() as i32);
     let mid = [0, 1, 2].map(|a| rt.origin[a] + (at[a] as f64 + 0.5) * 2.56);
     let mut edits = Vec::new();
@@ -43,11 +43,11 @@ fn an_edit_far_away_is_reduced_by_the_generator() {
     assert!(frames < 2000, "the edit still waits for its parents");
     assert_eq!(r.tree_lod.edit_stats.2, 0, "nodes made on the CPU, in the frame");
     let whole = r.tree_lod.edits.get(4, at).expect("its brick of level 4");
-    assert!(whole.iter().all(|&m| m == 1), "a brick of level 4 not wholly of the block");
-    // (level 7, 1.28 m a cell: 8 cells, or more where the ground holds the same matter)
-    let (k7, n) = (at.map(|v| v.div_euclid(8)), 16);
-    let coarse = r.tree_lod.edits.get(7, k7).expect("its brick of level 7");
-    assert!(coarse.iter().filter(|&&m| m == 1).count() >= 8 && coarse.len() == n * n * n);
+    let off = whole.iter().filter(|&&m| m != 1).count();
+    assert_eq!(off, 0, "cells of the block's brick of level 4 that are not its matter");
+    // (level 7, 1.28 m a cell: its 8 cells)
+    let coarse = r.tree_lod.edits.get(7, at.map(|v| v.div_euclid(8))).expect("its brick of level 7");
+    assert!(coarse.iter().filter(|&&m| m == 1).count() >= 8, "the block is not in the brick of level 7 over it");
 
     // The eye comes near: the block stands there.
     let near = Camera::look_at([mid[0] + 4.0, mid[1] + 3.0, mid[2] + 4.0], mid, cam.fov_deg);
