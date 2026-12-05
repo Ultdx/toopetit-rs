@@ -99,6 +99,8 @@ pub fn draw_overlay(
     options: &mut RenderOptions,
     toast: Option<&str>,
     springs: &mut SpringPanel,
+    // (the panels of their own modules, drawn after Physics & Sandbox: `ui_actors.rs`)
+    sections: &mut dyn FnMut(&mut egui::Ui),
 ) -> UiActions {
     let mut actions = UiActions::default();
 
@@ -243,7 +245,6 @@ pub fn draw_overlay(
                                 actions.weather_preset = Some(preset);
                             }
                         }
-                        crate::ui_weather::toggle(ui);
                     });
                     ui.label(format!(
                         "Tick: {} | Step: {:.2} ms (Contacts: {:.2} | Rapier: {:.2})",
@@ -269,6 +270,8 @@ pub fn draw_overlay(
                         world_stats.water_total_tiles,
                     ));
                 });
+
+            sections(ui);
 
             ui.separator();
             egui::CollapsingHeader::new("GPU Pass Timings (ms)")

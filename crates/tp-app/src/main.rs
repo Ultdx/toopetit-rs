@@ -890,6 +890,7 @@ impl ActiveApp {
                 &mut self.renderer.options,
                 toast_str,
                 &mut springs,
+                &mut |ui| ui_weather::toggle(ui),
             );
             if self.active_tool == SandboxTool::Slice {
                 ui::draw_slice_line(ctx, f64::from(self.slice_turn) * std::f64::consts::FRAC_PI_4);
