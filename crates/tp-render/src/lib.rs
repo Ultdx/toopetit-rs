@@ -66,7 +66,7 @@ pub use terrain_gen::{
 pub use timer::{FrameTimings, MAX_TIMED_PASSES, PassTimer, PassTiming};
 pub use clouds::{CloudPassGpu, CloudSettings};
 pub use precip::PrecipPassGpu;
-pub use weather_frame::{OVERCAST, WeatherFrame, WeatherFrameState, WeatherOptions, reset_weather_params, weather_frame};
+pub use weather_frame::{Atmosphere, OVERCAST, WeatherFrame, WeatherFrameState, WeatherOptions, reset_weather_params, weather_frame};
 pub use water::{SeaMapData, TILE_FLOATS, ViewCamera, WATER_FLOATS, WaterPassGpu};
 pub use water_pbf::WaterPbfGpu;
 pub use tree_lod::{

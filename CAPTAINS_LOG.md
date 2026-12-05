@@ -3915,6 +3915,113 @@ bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, 
 **Left:** a dust test in the image; the slide cap's other paths (tips, sides) still freeze a chunk wedged
 between two walls after 600 (the round lets it fall again once, then leaves it).
 
+### Session 44 (branch `claude/weather-41166e`) — 05/12/2026 : Lightning Without Trails, a Storm That Pours, the Weather Panel
+
+**Asked (C5, C6 of `tasks-2026-12-05.md`):** the lightning's ghosts on the clouds when it rains; a heavier storm; a Weather & Atmosphere panel.
+
+**C5, reproduced first** (`tp-bench gpu --scenes=weather-storm-approach --clock=339.5 --frames=130`, a still camera, a strike at frame 22, the
+image's mean luminance every frame by `--luma-csv`, whole image / top third; A `main` `56d1e7b`'s `play/tp-bench.exe`, B this branch; each with
+the TAA and with no anti-aliasing):
+
+| frame | A, TAA | A, none | B, TAA | B, none |
+| --- | --- | --- | --- | --- |
+| 21 (before) | 93.2 / 92.0 | 93.2 / 92.0 | 93.7 / 92.6 | 93.5 / 92.5 |
+| 22 (the flash) | 107.2 / 98.1 | 108.9 / 99.9 | 168.0 / 173.7 | 168.6 / 173.7 |
+| 28 (its second pulse) | 118.0 / 111.9 | 119.8 / 113.6 | 169.8 / 175.5 | 170.4 / 175.6 |
+| 33 | 118.0 / 118.7 | 117.7 / 119.1 | 120.6 / 121.5 | 119.4 / 120.9 |
+| 50 | 105.1 / 106.4 | 104.5 / 106.0 | 94.0 / 92.6 | 93.5 / 92.4 |
+| 78 | 96.3 / 95.5 | 95.9 / 95.3 | 93.8 / 92.6 | 93.5 / 92.4 |
+
+A's clouds take the flash at a sixth of its light, keep rising after it (the top third brightest 11 frames after the strike) and are not back
+two seconds later; in the snaps, the flash and its ghost are the history's checkerboard of 8×8 tiles. B's clouds light up at once, all of them,
+and are back to the sky's own as the flash goes out. With the TAA or without, the same within 2 %.
+
+**What the two leads were:**
+- **The bolt in the TAA:** not what was seen. A's images without any anti-aliasing trail as long as with the TAA; the bolt is a thin ribbon. Its
+  pixels kept the sky's +60000 in alpha all the same, and a moving sky is reprojected: they are now a grain's (below), so a bolt never ghosts.
+- **The flash in the clouds' history:** the trails and the checkerboard. `P.flash.w` lit the clouds and their curtains inside a history of 0.9
+  marched half a checkerboard a frame: a flash of 0.2 s came in at a tenth a frame and went out the same way, and its light stayed in the tiles
+  not marched that frame.
+
+**The fix (`WeatherOptions::flash_apart`, on by default; off: the oracle's, as its shaders still are):**
+- **The clouds and their curtains are marched without the flashes' light** (`clouds_1.wgsl`): the sky's light without what the flashes add to it
+  (`P.rainbow.y` times `FLASH_SKY`, `weather_frame.rs`), no glow from inside. Their history holds no flash.
+- **What a flash makes of them is kept beside it** (`flashOut`, with its own history, the same checkerboard, read once a texel): the layer's share
+  seen through the far fog, the same times its distance, what it gives back of a grey unit of the sky's light (the march's factors: height, cover
+  above, belly, shelf, tint, far fog), and the curtains' share times their distance. `clouds_2.wgsl` lays this frame's flash over them: the sky's
+  light by that response, the bolt's glow `exp(-L / 3500)` at the layer's mean distance. All of it is linear in the flash but the glow's
+  distance, taken at the mean of the distances the march saw: what was exact through the history is now approximate on the glow's shape only.
+- **The curtains lit by this frame's flash** are written for those who lay them (`curtainLitOut`): the image and the water (`clouds.veil()`), so
+  `water.wgsl` is untouched. Their sky's light is exact (the curtains' colour is the sky's light times their own: the ratio of the two).
+- **The bolts write alpha -60000** (a `Min` blend, the same whether two ribbons overlap or not): the TAA takes their pixels as a grain's, without
+  history; the sky's distance kept, the water's mirror still takes them as the sky (`skyInImage`). They stay drawn before the water. `taa.wgsl`
+  and the render order unchanged. The water keeps what is under it in alpha: a bolt behind the sea would have taken the sea's pixels out of the
+  TAA (and the water's jittered SSR, session 36, needs it), so **a bolt now ends at the sea's surface** (the ground's height or the sea's, the
+  higher). A lake's water over a bolt seen behind it still loses its history for that frame.
+
+**C6, the storm (departs from the oracle, behind options; the goldens unchanged):**
+- **The app's Storm pours** (`WeatherPreset::command_at(eye, heavy_storm)`, `tp-world`): rain 1.0, wind 16 m/s, gust 0.8, storm 0.95, and
+  lightning around the eye, 0.4 flashes a second within 6 km, 35 % to the ground (`STORM_HEAVY`). Its strikes' `radius` is 0: drawn and heard,
+  they neither blast nor light fires. F3's buttons, the panel's and `tp-app --play=1:storm` send it; `WeatherPreset::command()`, the oracle's
+  (rain 0.75), is what the goldens send. New preset **Downpour**.
+- **A downpour drawn as one** (`WeatherOptions::downpour`, 1; 0 the oracle's): from rain 0.55 to 1 (a smoothstep), up to 2.5 times the drops
+  (30 000 → 75 000 at rain 1), streaks 1.6 times as opaque, 1.8 times as long and 1.4 times as wide (`precip.wgsl`, `box.w`), and the
+  curtains **lighter**, 0.6 times at rain 1 (0.005 → 0.003 a metre), still thicker as the rain grows. Below rain 0.55, nothing changes.
+- **The grey wall, found on the way:** the first version made the curtains 1.8 times as dense, and `test-weather`'s own camera (the
+  summit, 48 m over the meadow) saw a uniform grey under Downpour and Storm. Shot apart (`--shaders-dir` copies): with the clouds' pass
+  laid over nothing, the meadow was there; with no streaks, still the grey. Its distances drawn in bands: all the ground that camera sees
+  is 150 to 500 m away, and the curtains (the oracle's `rain^2.2 x 0.005` a metre, 1 at rain 1) hid 78 % of it at 300 m with the oracle's
+  density, 93 % with the 1.8: the oracle's rain at 1 is already a wall from any height. At walking height (`--eye=0,16.5,0`) the first
+  150 m are seen anyway (the curtains are laid over the terrain from 30 m, fully from 150 m) and all three densities read as a downpour.
+  The streaks carry the downpour; the curtains now only fade what is far.
+
+**C6, the panel** (`tp-app/src/ui_weather.rs`, opened by "Weather & Atmosphere..." in F3, after Physics & Sandbox through actors' `sections`
+hook; modelled on the oracle's `weather-panel.ts`):
+- **A readout:** clouds, rain mm/h, snow cm/h, wind m/s, storm, lying snow.
+- **Presets:** Clear, Cloudy, Overcast, Rain, Downpour, Storm, Snow, Blizzard; "Heavy storm" (the app's Storm or the oracle's) and Fade s.
+- **Weather sliders** sending `Command::Weather` when let go: Clouds, Cirrus, Storm, Rain, Snow, Wind, Wind Dir, Gust, Sea Swell, Rain into Water,
+  Lying Snow; and the renderer's Rain Density, Curtains, Downpour, Lightning Light and Crisp Lightning (`flash_apart`).
+- **Storm front:** distance, Place Ahead of Camera, speed and direction; clouds, storm, rain, wind, lightning, ground strikes, whether they blast
+  and light fires; shelf, anvil, cells; "Bring Storm Front" (the oracle's `bringFront` event, its swell 3.5) and "Clear Fronts"; its distance and
+  ETA, live.
+- **Fog & atmosphere, live:** view distance, fog start and density, height fog base, falloff and density, scattering and its anisotropy, sun
+  hour, sun softness (`VoxelRenderer::atmosphere` / `set_atmosphere`).
+
+**Measured** (`tp-bench gpu --scenes=weather-storm-approach --frames=400 --width=1920 --height=1080`, A-B-A-B, the bench lock held, CPU 2 to 7 %,
+`nvidia-smi` 1 to 15 %, 1 776 to 1 787 MiB, 48 to 54 °C before each run):
+
+| GPU pass (ms, steady) | A | B | A | B |
+| --- | --- | --- | --- | --- |
+| `clouds` | 0.545 | 0.589 | 0.561 | 0.590 |
+| `clouds-apply` | 0.061 | 0.060 | 0.062 | 0.061 |
+| `precip` | 0.021 | 0.025 | 0.021 | 0.025 |
+| `taa` | 0.418 | 0.420 | 0.418 | 0.421 |
+| Steady GPU | 4.23 | 4.24 | 4.21 | 4.26 |
+
+The march +0.035 ms (6 %: two more images written and one read a texel), the rain +0.004 ms (2.3 times the drops at the scene's 0.9), the frame
++0.03 ms. `bolts` is drawn only on a flash: not in the steady window, its change a blend state. At 1280×720 (the repro's 130 frames): `clouds`
+0.255 → 0.266 ms, `taa` 0.193 → 0.190 ms.
+
+**Verification:**
+- `cargo check --workspace --all-targets` and the wasm check (`tp-math`, `tp-voxel`, `tp-scene`, `tp-physics`, `tp-world`, `tp-sdk`): no
+  warning, on `main` `8dd12a6` merged.
+- `cargo test -p tp-render`: the library (33, 1 ignored) and all of `tests/`, among them `lightning_history` (a GPU test: the clouds' light
+  before a strike, at its peak and 2 s after it, `flash_apart` on: 141.38, 229.05, 141.20) and the downpour's `a_downpour_is_drawn_heavier_than_the_oracles_rain` (drops 2.5 times, curtains 0.6 times, still thicker as
+  the rain grows). `tp-scene` and `tp-world` `weather_oracle` (2 and 6), `tp-world`'s
+  `the_apps_storm_is_a_downpour_with_lightning_around_the_eye`, `tp-app`'s.
+- `tp-app --scene=test-weather --play=1:downpour` (`storm`, `rain`) `--shot-after=10`, the scene's camera and `--eye=0,16.5,0,1.57,-0.05`:
+  at walking height the meadow green under the streaks, the hills fading, the storm darker; from the summit the meadow through the rain,
+  half hidden, the sky grey.
+
+**Not done / not checked:**
+- Not seen in play by Yohan; the panel was not opened in a shot (built, its commands the presets' own, tested in `tp-world`).
+- From the summit of `test-weather` the downpour is still mostly grey: an overcast sky over half the image, the meadow 150 to 500 m away
+  half hidden. The panel's Curtains and Downpour sliders change it live.
+- When a gust blows along the view, the streaks radiate from where the rain goes (the drops' way in perspective, the oracle's model; 1.8
+  times as long in a downpour, the more seen).
+- `bolts` is not in a steady window: its change (a blend state) not timed. A lake's water over a bolt still loses its history for that
+  frame. A is `56d1e7b`, three merges behind B: the timings compare the passes, not the frames.
+
 ---
 
 ### Session 43, Part 2 (branch `water-c4`) — 05/12/2026 : Item C4, the Swell's Beats and the Shorter Waves' Lattice; the Water Pass Cheaper
