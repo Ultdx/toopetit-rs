@@ -255,6 +255,10 @@ pub fn run(args: &[String]) -> ExitCode {
     if crate::has_flag(args, "follow") {
         renderer.tree_lod.follow_asks = true;
     }
+    // (`--prefetch`: the regions of the children of a node too coarse asked for as it arrives)
+    if crate::has_flag(args, "prefetch") {
+        renderer.tree_lod.prefetch_regions = true;
+    }
     // (`--gen=n`: the tree's nodes generated a frame at most, 512 by default)
     if let Some(n) = flag_value(args, "gen").and_then(|s| s.parse().ok()) {
         renderer.options.max_gen_nodes_per_frame = n;
