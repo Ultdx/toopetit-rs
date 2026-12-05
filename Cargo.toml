@@ -8,7 +8,9 @@ members = [
   "crates/tp-physics",
   "crates/tp-world",
   "crates/tp-render",
+  "crates/tp-game",
   "crates/tp-app",
+  "games/exploration-demo",
   "tools/tp-bake",
   "tools/tp-bench",
 ]

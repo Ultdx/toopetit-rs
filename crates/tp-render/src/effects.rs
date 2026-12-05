@@ -350,7 +350,8 @@ impl EffectsPassGpu {
 }
 
 /// Lightning's bolts (`clouds.ts:boltShader`, `bolts`): each segment of `weather.ts:boltPath` a ribbon facing the eye, at least a pixel and a
-/// half wide, added to the image behind what stands before it (the depth read only).
+/// half wide, added to the image behind what stands before it (the depth read only). Drawn before the water, which mirrors them; with the
+/// flashes apart (`WeatherOptions::flash_apart`) their pixels have no history in the TAA (alpha -60000).
 pub struct BoltsPassGpu {
     pipe: wgpu::RenderPipeline,
     buffer: wgpu::Buffer,
@@ -380,10 +381,14 @@ impl BoltsPassGpu {
             fragment: Some(wgpu::FragmentState {
                 module,
                 entry_point: Some("fs"),
+                // (added; the alpha the smaller of theirs and the image's: a pixel of a bolt without history, `bolts.wgsl`)
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::Rgba16Float,
-                    blend: Some(ADDED),
-                    write_mask: wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN | wgpu::ColorWrites::BLUE,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+                        alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Min },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
