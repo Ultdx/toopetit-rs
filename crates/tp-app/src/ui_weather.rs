@@ -24,10 +24,26 @@ enum Field {
     WindDir,
     Gust,
     Sea,
+    /// The share of the rain poured into the lakes and rivers (1: what falls; more: what runs off around them).
+    RainWater,
+    /// Snow lying on the ground (cm): real cells of snow over the relief.
+    Lying,
 }
 
 impl Field {
-    const ALL: [Self; 9] = [Self::Clouds, Self::Cirrus, Self::Storm, Self::Rain, Self::Snow, Self::Wind, Self::WindDir, Self::Gust, Self::Sea];
+    const ALL: [Self; 11] = [
+        Self::Clouds,
+        Self::Cirrus,
+        Self::Storm,
+        Self::Rain,
+        Self::Snow,
+        Self::Wind,
+        Self::WindDir,
+        Self::Gust,
+        Self::Sea,
+        Self::RainWater,
+        Self::Lying,
+    ];
 
     fn label(self) -> &'static str {
         match self {
@@ -40,6 +56,8 @@ impl Field {
             Self::WindDir => "Wind Dir",
             Self::Gust => "Gust",
             Self::Sea => "Sea Swell",
+            Self::RainWater => "Rain into Water",
+            Self::Lying => "Lying Snow",
         }
     }
 
@@ -49,6 +67,8 @@ impl Field {
             Self::Wind => 40.0,
             Self::WindDir => 360.0,
             Self::Sea => 6.0,
+            Self::RainWater => 50.0,
+            Self::Lying => 30.0,
             _ => 1.0,
         }
     }
@@ -61,12 +81,15 @@ impl Field {
             Self::Wind => format!("{v:.1} m/s"),
             Self::WindDir => format!("{v:.0}°"),
             Self::Sea => format!("x {v:.2}"),
+            Self::RainWater if v <= 0.0 => "none".into(),
+            Self::RainWater => format!("x {v:.0}"),
+            Self::Lying => format!("{v:.1} cm"),
             _ => format!("{:.0} %", v * 100.0),
         }
     }
 
     /// The engine's value at time `t`, as the slider shows it.
-    fn read(self, w: &tp_scene::weather::Weather, t: f64) -> f64 {
+    fn read(self, w: &mut tp_scene::weather::Weather, t: f64) -> f64 {
         let s = w.state(t);
         match self {
             Self::Clouds => s.clouds,
@@ -78,6 +101,9 @@ impl Field {
             Self::WindDir => s.wind_dir.to_degrees().rem_euclid(360.0),
             Self::Gust => s.gust,
             Self::Sea => w.sea(t).gain,
+            // (the doc's own, then the last event's that names it, `weather-panel.ts`)
+            Self::RainWater => w.events.iter().rev().find_map(|e| e.fields.rain_water).or(w.doc_rain_water).unwrap_or(0.0),
+            Self::Lying => w.snow_depth(t),
         }
         .max(0.0)
     }
@@ -95,6 +121,8 @@ impl Field {
             Self::WindDir => f.wind_dir = Some(v.to_radians()),
             Self::Gust => f.gust = Some(v),
             Self::Sea => f.sea = Some(v),
+            Self::RainWater => f.rain_water = Some(v),
+            Self::Lying => f.lying = Some(v),
         }
         f
     }
@@ -158,7 +186,7 @@ struct Panel {
     /// The presets' storm a downpour with lightning around the eye (`WeatherPreset::command_at`; off: the oracle's).
     heavy_storm: bool,
     /// The fields asked here (the engine's otherwise), until a preset is chosen.
-    asked: [Option<f64>; 9],
+    asked: [Option<f64>; 11],
     front: Front,
     /// The front placed (ahead of the camera, or by its sliders): brought from there.
     placed: bool,
@@ -167,7 +195,7 @@ struct Panel {
 
 impl Default for Panel {
     fn default() -> Self {
-        Self { open: false, fade: 4.0, heavy_storm: true, asked: [None; 9], front: Front::default(), placed: false, message: String::new() }
+        Self { open: false, fade: 4.0, heavy_storm: true, asked: [None; 11], front: Front::default(), placed: false, message: String::new() }
     }
 }
 
@@ -251,7 +279,7 @@ impl Panel {
                     if let Some(e) = c.event.as_mut() {
                         e.fade = Some(self.fade);
                     }
-                    self.asked = [None; 9];
+                    self.asked = [None; 11];
                     self.message = format!("Weather: {}", preset.label());
                     self.send(world, c.event, c.clear, c.drop_fronts);
                 }
@@ -263,7 +291,7 @@ impl Panel {
 
     fn fields(&mut self, ui: &mut egui::Ui, world: &mut VoxelWorld, renderer: &mut VoxelRenderer, t: f64) {
         for (k, f) in Field::ALL.into_iter().enumerate() {
-            let mut v = self.asked[k].unwrap_or_else(|| f.read(&world.scene_weather, t));
+            let mut v = self.asked[k].unwrap_or_else(|| f.read(&mut world.scene_weather, t));
             let r = ui.add(
                 egui::Slider::new(&mut v, 0.0..=f.top())
                     .text(f.label())
@@ -271,7 +299,9 @@ impl Panel {
             );
             if released(&r) {
                 self.asked[k] = Some(v);
-                let e = WeatherEvent { fade: Some(self.fade), fields: f.fields(v), ..Default::default() };
+                // (the snow lying and the rain into the water at once, as the oracle's panel sends them: no fade)
+                let fade = (!matches!(f, Field::RainWater | Field::Lying)).then_some(self.fade);
+                let e = WeatherEvent { fade, fields: f.fields(v), ..Default::default() };
                 self.send(world, Some(e), false, false);
             }
         }
