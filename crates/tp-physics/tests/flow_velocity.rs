@@ -63,3 +63,11 @@ fn a_still_ponds_water_does_not_move() {
     println!("a still pond's fastest column: {most:.5} m/s");
     assert!(most < 0.01, "still: {most} m/s");
 }
+
+#[test]
+fn half_floats_pack_the_velocities() {
+    use tp_physics::half_bits;
+    assert_eq!([half_bits(1.0), half_bits(0.5), half_bits(-2.0), half_bits(8.0), half_bits(0.0)], [0x3c00, 0x3800, 0xc000, 0x4800, 0]);
+    assert_eq!(half_bits(0.1), 0x2e66, "0.1 to the nearest half");
+    assert_eq!(half_bits(1e-6), 0, "flushed");
+}

@@ -211,15 +211,24 @@ fn seen_changes(sw: &mut ShallowWater, lava: bool, sent: &mut FxHashMap<(i32, i3
     for k in changed {
         let Some(t) = sw.tiles.get(&k).filter(|t| !t.waiting) else { continue };
         let at = |i: usize| ((t.ground[i] + t.depth[i]) * cell) as f32;
-        let flow = if sw.draw_flow { sw.tile_velocities(k.0, k.1) } else { [[f32::NAN; 2]; 256] };
         let was = sent.entry(k).or_insert_with(|| Box::new([f32::NAN; 768]));
-        let same = |a: f32, b: f32| (a - b).abs() <= 0.05 || (a.is_nan() && b.is_nan());
         // (never sent: NaN, sent)
-        if (0..256).any(|i| !((at(i) - was[i]).abs() <= seen) || !same(flow[i][0], was[256 + i]) || !same(flow[i][1], was[512 + i])) {
+        let mut send = (0..256).any(|i| !((at(i) - was[i]).abs() <= seen));
+        let flow = sw.draw_flow.then(|| sw.tile_velocities(k.0, k.1));
+        if let Some(f) = flow.as_ref().filter(|_| !send) {
+            // (by 5 cm/s and a fifth of the speed: a fast current's fluxes ripple from step to step)
+            let same = |a: f32, b: f32| (a - b).abs() <= 0.05 + 0.2 * a.abs().max(b.abs()) || (a.is_nan() && b.is_nan());
+            send = (0..256).any(|i| !same(f[i][0], was[256 + i]) || !same(f[i][1], was[512 + i]));
+        }
+        if send {
             for i in 0..256 {
                 was[i] = at(i);
-                was[256 + i] = flow[i][0];
-                was[512 + i] = flow[i][1];
+            }
+            if let Some(f) = flow {
+                for i in 0..256 {
+                    was[256 + i] = f[i][0];
+                    was[512 + i] = f[i][1];
+                }
             }
             moved.insert(k);
         }

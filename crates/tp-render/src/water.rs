@@ -11,7 +11,8 @@ use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
 
-/// Floats per water/lava column instance (`shallow.ts:WATER_FLOATS`'s 12, then the water's velocity at the four corners): the physics' own.
+/// Floats per water/lava column instance (`shallow.ts:WATER_FLOATS`'s 12, then the water's velocity at the four corners, half floats): the
+/// physics' own.
 pub const WATER_FLOATS: usize = tp_physics::WATER_FLOATS;
 /// Floats per standing river segment (`tp_world::StandingRivers::segments`).
 pub const RIVER_FLOATS: usize = 12;
@@ -137,6 +138,8 @@ pub struct WaterPassGpu {
     /// The lakes as basins and the caves' water (`WaterSurface.basins`), drawn after the sea.
     pub basins: crate::basins::BasinPage,
     water_pipe: wgpu::RenderPipeline,
+    /// The same with its current drawn (`vs_flow`: the corners' velocities read): the other's vertices read none of it.
+    flow_pipe: wgpu::RenderPipeline,
     lava_pipe: wgpu::RenderPipeline,
     sea_pipe: wgpu::RenderPipeline,
     under_pipe: wgpu::RenderPipeline,
@@ -234,8 +237,8 @@ impl WaterPassGpu {
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
                 wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 2 },
-                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 48, shader_location: 3 },
-                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 64, shader_location: 4 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float16x4, offset: 48, shader_location: 3 },
+                wgpu::VertexAttribute { format: wgpu::VertexFormat::Float16x4, offset: 56, shader_location: 4 },
             ],
         }];
         // (a standing river's segment: 12 floats)
@@ -259,6 +262,7 @@ impl WaterPassGpu {
         let le = wgpu::CompareFunction::LessEqual;
         let always = wgpu::CompareFunction::Always;
         let water_pipe = build(device, shaders, "water", ["vs", "fs"], &layout, &instances, depth(false, le))?;
+        let flow_pipe = build(device, shaders, "water", ["vs_flow", "fs"], &layout, &instances, depth(false, le))?;
         let river_pipe = build(device, shaders, "water", ["vs_river", "fs_river"], &layout, &rivers, depth(false, always))?;
         let lava_pipe = build(device, shaders, "lava", ["vs", "fs"], &layout, &instances, depth(true, le))?;
         let sea_pipe = build(device, shaders, "sea", ["vs", "fs"], &sea_layout, &[], depth(false, le))?;
@@ -306,6 +310,7 @@ impl WaterPassGpu {
             basin_pipe,
             basins: Default::default(),
             water_pipe,
+            flow_pipe,
             lava_pipe,
             sea_pipe,
             under_pipe,
@@ -755,7 +760,7 @@ impl WaterPassGpu {
             wp.draw(0..6, 0..self.basins.slots);
         }
         if let (Some(buf), true) = (self.water.buf.as_ref(), self.water.count > 0) {
-            wp.set_pipeline(&self.water_pipe);
+            wp.set_pipeline(if self.flow { &self.flow_pipe } else { &self.water_pipe });
             wp.set_bind_group(0, &group, &[]);
             wp.set_vertex_buffer(0, buf.slice(..));
             wp.draw(0..30, 0..self.water.count * 256);

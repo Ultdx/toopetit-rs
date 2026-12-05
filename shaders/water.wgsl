@@ -373,13 +373,14 @@ fn sunGlint(n: vec3f, view: vec3f, rough: f32) -> f32 {
 fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut {
   return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0, 0.0);
 }
-// The current drawn (the port's): streaks of gradient noise along the flow (m/s), longer where it runs faster, carried with it; 0 to 1 about
+// The current drawn (the port's): streaks of gradient noise along the flow (m/s), 9 a metre across, 3 + 5 × its speed times longer along it,
+// carried with it; -1 to 1 about
 // 0 (rms 0.3). The noise in the flow's own frame, its origin each 2 m tile's centre, the four tiles around p mixed: from one origin, the frame
 // turned a little with the flow made the noise far from it swirl. Two copies carried 1.6 s each, as the ripples.
 fn currentStreaks(p: vec2f, flow: vec2f) -> f32 {
   let s = length(flow);
   let dir = flow / max(s, 1e-4); let side = vec2f(-dir.y, dir.x);
-  let long = 1.5 + 2.0 * min(s, 3.0);
+  let long = 3.0 + 5.0 * min(s, 3.0);
   let t = fract(V.now.x / 60.0 / 1.6 + vec2f(0.0, 0.5)); let wt = 1.0 - abs(2.0 * t - 1.0);
   let g = p * 0.5 - 0.5; let c0 = floor(g); let fw = g - c0;
   var sum = 0.0; var norm = 0.0;
@@ -390,7 +391,7 @@ fn currentStreaks(p: vec2f, flow: vec2f) -> f32 {
     let seed = vec2f(whash(c0 + ij), whash(c0 + ij + 7.31)) * 97.0;
     for (var k = 0; k < 2; k++) {
       let q = p - centre - flow * t[k] * 1.6;
-      let l = vec2f(dot(q, side) * 7.0, dot(q, dir) * 7.0 / long);
+      let l = vec2f(dot(q, side) * 9.0, dot(q, dir) * 9.0 / long);
       sum += w * wt[k] * snoise(l + seed + f32(k) * vec2f(41.3, 17.9)).x;
       norm += w * w * wt[k] * wt[k];
     }
@@ -485,13 +486,14 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   var foam = 0.0;
   let depth = thick * max(abs(view.y), 0.05);
   let fast = smoothstep(2.0, 3.5, length(flow));
-  // (the current: faint streaks from 5 cm/s, bright past 2.5 m/s; gone as its streaks come under the pixel, 7 a metre across)
+  // (the current: faint streaks from 5 cm/s, brighter past 2.5 m/s, never as white as foam (at 1.6 and 3.5 to 1, short white dashes like rain);
+  // gone as its streaks come under the pixel)
   var streak = 0.0;
   let speed = length(flow);
   if (current > 0.0 && speed > 0.05 && d < 80.0) {
-    let seen = 1.0 - smoothstep(0.05, 0.14, waterFoot(d, view));
+    let seen = 1.0 - smoothstep(0.04, 0.11, waterFoot(d, view));
     if (seen > 0.0) {
-      streak = smoothstep(0.35, 0.8, currentStreaks(world.xz, flow)) * smoothstep(0.05, 0.4, speed) * (0.35 + 0.45 * smoothstep(0.5, 2.5, speed)) * seen;
+      streak = smoothstep(0.3, 0.75, currentStreaks(world.xz, flow)) * smoothstep(0.05, 0.4, speed) * (0.25 + 0.35 * smoothstep(0.5, 2.5, speed)) * seen;
     }
   }
   // (crest < 0: a river's water, no lapping: it covered a shallow river)
@@ -527,7 +529,14 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   return o;
 }
 struct Water { @builtin(position) position: vec4f, @location(0) world: vec3f, @location(1) normal: vec3f, @location(2) fall: f32, @location(3) foot: f32, @location(4) depth: f32, @location(5) current: vec2f };
-@vertex fn vs(@builtin(vertex_index) v: u32, @location(0) a0: vec4f, @location(1) a1: vec4f, @location(2) a2: vec4f, @location(3) a3: vec4f, @location(4) a4: vec4f) -> Water {
+@vertex fn vs(@builtin(vertex_index) v: u32, @location(0) a0: vec4f, @location(1) a1: vec4f, @location(2) a2: vec4f) -> Water {
+  return column(v, a0, a1, a2, vec4f(0.0), vec4f(0.0));
+}
+// The columns with their current drawn (`WaterPassGpu::flow`): their corners' velocities, a3: x0 z0, x1 z0, a4: x0 z1, x1 z1 (half floats).
+@vertex fn vs_flow(@builtin(vertex_index) v: u32, @location(0) a0: vec4f, @location(1) a1: vec4f, @location(2) a2: vec4f, @location(3) a3: vec4f, @location(4) a4: vec4f) -> Water {
+  return column(v, a0, a1, a2, a3, a4);
+}
+fn column(v: u32, a0: vec4f, a1: vec4f, a2: vec4f, a3: vec4f, a4: vec4f) -> Water {
   var o: Water;
   o.position = vec4f(0.0, 0.0, 0.0, 1.0); o.world = vec3f(0.0); o.normal = vec3f(0.0, 1.0, 0.0); o.fall = 0.0; o.current = vec2f(0.0);
   // (at the foot of a waterfall: its depth + 100)
