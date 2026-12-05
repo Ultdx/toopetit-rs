@@ -255,6 +255,22 @@ impl BuiltGenerator {
         }
     }
 
+    /// Whether a tree's crown is of needles (a conifer's).
+    pub fn needles(&self) -> Option<bool> {
+        match self {
+            BuiltGenerator::Tree(t) => Some(t.needles),
+            _ => None,
+        }
+    }
+
+    /// A tree's crown seen from above ([`TreeGenerator::crown_profile`]).
+    pub fn crown_profile(&self) -> Option<[f64; 4]> {
+        match self {
+            BuiltGenerator::Tree(t) => t.crown_profile(),
+            _ => None,
+        }
+    }
+
     pub fn distance(&self, x: f64, y: f64, z: f64) -> Option<f64> {
         match self {
             BuiltGenerator::Superellipsoid(g) => Some(g.distance(x, y, z)),
@@ -1370,6 +1386,8 @@ pub struct TreeGenerator {
     lump_scale: f64,
     noise: ValueNoise3,
     pub anchors: Option<Vec<f32>>,
+    /// A conifer's (its leader and whorls): needles in its fronds.
+    pub needles: bool,
 }
 
 #[derive(Clone)]
@@ -2216,7 +2234,64 @@ impl TreeGenerator {
             lump_scale,
             noise,
             anchors,
+            needles: p.leader.unwrap_or(false),
         })
+    }
+
+    /// Its crown seen from above, for the far canopy (the port's own, Session 39): the ground its spheres cover (m²), their mean bottom
+    /// and top over that ground and the widest of them across (voxels over and along its box). `None` without a crown.
+    pub fn crown_profile(&self) -> Option<[f64; 4]> {
+        if self.spheres.is_empty() {
+            return None;
+        }
+        // (columns of 8 voxels, each sphere over the columns of its square only)
+        const STEP: f64 = 8.0;
+        let (mut x0, mut x1, mut z0, mut z1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+        for sp in &self.spheres {
+            x0 = x0.min(sp.c[0] - sp.r);
+            x1 = x1.max(sp.c[0] + sp.r);
+            z0 = z0.min(sp.c[2] - sp.r);
+            z1 = z1.max(sp.c[2] + sp.r);
+        }
+        let nx = ((x1 - x0) / STEP).ceil().max(1.0) as usize;
+        let nz = ((z1 - z0) / STEP).ceil().max(1.0) as usize;
+        let mut lo = vec![f64::INFINITY; nx * nz];
+        let mut hi = vec![f64::NEG_INFINITY; nx * nz];
+        for sp in &self.spheres {
+            if sp.r <= 0.0 || sp.ry <= 0.0 {
+                continue;
+            }
+            let i0 = ((sp.c[0] - sp.r - x0) / STEP).floor().max(0.0) as usize;
+            let i1 = (((sp.c[0] + sp.r - x0) / STEP).ceil() as usize).min(nx);
+            let j0 = ((sp.c[2] - sp.r - z0) / STEP).floor().max(0.0) as usize;
+            let j1 = (((sp.c[2] + sp.r - z0) / STEP).ceil() as usize).min(nz);
+            for j in j0..j1 {
+                let dz = z0 + (j as f64 + 0.5) * STEP - sp.c[2];
+                for i in i0..i1 {
+                    let dx = x0 + (i as f64 + 0.5) * STEP - sp.c[0];
+                    let d = (dx * dx + dz * dz) / (sp.r * sp.r);
+                    if d < 1.0 {
+                        let h = sp.ry * (1.0 - d).sqrt();
+                        let at = i + nx * j;
+                        lo[at] = lo[at].min(sp.c[1] - h);
+                        hi[at] = hi[at].max(sp.c[1] + h);
+                    }
+                }
+            }
+        }
+        let (mut n, mut lo_sum, mut hi_sum) = (0usize, 0.0, 0.0);
+        for (l, h) in lo.iter().zip(&hi) {
+            if l < h {
+                n += 1;
+                lo_sum += l;
+                hi_sum += h;
+            }
+        }
+        if n == 0 {
+            return None;
+        }
+        let width = (x1 - x0).max(z1 - z0);
+        Some([n as f64 * STEP * STEP * 1e-4, lo_sum / n as f64, hi_sum / n as f64, width])
     }
 
     #[inline]
