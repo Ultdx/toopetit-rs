@@ -688,7 +688,7 @@ impl TerrainRuntime {
 
     /// The regions those queries read asked of their thread, what it placed taken: true when some are still missing. (False without the
     /// thread: placed by the caller.)
-    fn ask_regions(&mut self, queries: &[([f64; 3], [f64; 3], i32)]) -> bool {
+    pub(crate) fn ask_regions(&mut self, queries: &[([f64; 3], [f64; 3], i32)]) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(t) = self.region_thread.as_mut() {
             if t.take(&mut self.job) {

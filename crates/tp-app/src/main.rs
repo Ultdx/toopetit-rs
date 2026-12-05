@@ -217,6 +217,8 @@ impl ActiveApp {
         renderer.options.post.reconstruct_scale = 1.0;
         renderer.options.detail_scale = 0.5;
         renderer.options.detail_reach_m = 3.0;
+        // (a hundred kinds of trees seen from the air: their models went on being made for 7 s before the first image)
+        renderer.options.warm_ms = 4000.0;
         // (the trees up close in branches and fronds, Yohan's wish: the F3 panel's "Fine Crowns" goes back to the oracle's)
         renderer.options.near_crowns = true;
 

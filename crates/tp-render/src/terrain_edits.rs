@@ -187,15 +187,24 @@ impl RenderTreeLod {
             self.edit_queue.order.make_contiguous().sort_by(|a, b| d2(a).total_cmp(&d2(b)));
             self.edit_queue.sorted = true;
         }
+        // (those whose scattered objects are still being made: at a later frame)
+        let mut late: Vec<[i32; 3]> = Vec::new();
         while !self.edit_queue.order.is_empty() {
             let mut batch: Vec<([i32; 3], Cells)> = Vec::with_capacity(EDIT_BATCH);
-            while batch.len() < EDIT_BATCH {
+            while batch.len() < EDIT_BATCH && late.len() < EDIT_BATCH {
                 let Some(b) = self.edit_queue.order.pop_front() else { break };
+                if !self.stamps_ready(b) {
+                    late.push(b);
+                    continue;
+                }
                 if let Some(content) = self.edit_queue.latest.remove(&b) {
                     let mut cells = cells_from(content);
                     self.keep_stamped(b, &mut cells);
                     batch.push((b, cells));
                 }
+            }
+            if batch.is_empty() {
+                break;
             }
             self.edit_stats.0 += batch.len() as u64;
             self.reduce_levels(0, batch);
@@ -203,10 +212,41 @@ impl RenderTreeLod {
                 break;
             }
         }
+        self.edit_queue.order.extend(late);
         let spent = start.elapsed().as_secs_f64() * 1000.0;
         self.edit_stats.1 += spent;
         self.edit_stats.3 = self.edit_stats.3.max(spent);
         self.edit_queue.len()
+    }
+
+    /// Are the scattered objects `keep_stamped` reads in edited brick `b` there? Far from the eye, those missing are made off the frame
+    /// (a region placed and its trees built: 60 ms); near it they are at once.
+    fn stamps_ready(&mut self, b: [i32; 3]) -> bool {
+        if !self.detach_scatter || self.away(0, b) < HERE_M {
+            return true;
+        }
+        let Some(rt) = self.terrain.as_mut() else { return true };
+        let lo = b.map(|v| f64::from(v * 16));
+        let hi = lo.map(|v| v + 16.0);
+        if rt.spec.scatter.as_ref().is_none_or(|s| s.is_empty()) {
+            return true;
+        }
+        if rt.ask_regions(&[(lo, hi, 0)]) {
+            return false;
+        }
+        let keys: Vec<(usize, i32, bool)> = rt.job.instances_in(lo, hi).iter().map(|i| (i.rule_index, i.seed, false)).collect();
+        keys.is_empty() || rt.job.warm_variants_detached(&keys)
+    }
+
+    /// How far the eye is from brick `(k, b)` (metres).
+    fn away(&self, k: u8, b: [i32; 3]) -> f64 {
+        let Some(rt) = self.terrain.as_ref() else { return 0.0 };
+        let size = (16u64 << k) as f64 * 0.01;
+        let d2 = (0..3).map(|a| {
+            let lo = rt.origin[a] + b[a] as f64 * size;
+            (lo - self.edit_queue.eye[a]).max(self.edit_queue.eye[a] - lo - size).max(0.0).powi(2)
+        });
+        d2.sum::<f64>().sqrt()
     }
 
     /// The scattered objects still drawn with the terrain keep their matter in the air of an edited brick: the world's columns never held
@@ -233,17 +273,6 @@ impl RenderTreeLod {
                 }
             }
         }
-    }
-
-    /// Is a parent of an edit, neither stored nor resident, made on the CPU at once?
-    fn made_here(&self, k: u8, b: [i32; 3]) -> bool {
-        let Some(rt) = self.terrain.as_ref() else { return true };
-        let size = (16u64 << k) as f64 * 0.01;
-        let away = (0..3).map(|a| {
-            let lo = rt.origin[a] + b[a] as f64 * size;
-            (lo - self.edit_queue.eye[a]).max(self.edit_queue.eye[a] - lo - size).max(0.0).powi(2)
-        });
-        k <= HERE_LEVEL && away.sum::<f64>() < HERE_M * HERE_M
     }
 
     /// Parents asked of the generator arrived (`parentArrived`), with the cells it made: their edited children's octants reduced into
@@ -323,7 +352,7 @@ impl RenderTreeLod {
                         *octants |= 1 << o;
                         continue;
                     }
-                    if !self.edits.has(k + 1, p) && self.node_at(k + 1, p) == 0 && !self.made_here(k + 1, p) {
+                    if !self.edits.has(k + 1, p) && self.node_at(k + 1, p) == 0 && !(k < HERE_LEVEL && self.away(k + 1, p) < HERE_M) {
                         self.edit_queue.parents.insert((k + 1, p), 1 << o);
                         self.edit_queue.asks.push_back((k + 1, p));
                         continue;

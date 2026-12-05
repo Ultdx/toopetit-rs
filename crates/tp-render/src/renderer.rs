@@ -182,6 +182,8 @@ pub struct RenderOptions {
     pub detail_scale: f64,
     pub detail_reach_m: f64,
     pub max_gen_nodes_per_frame: usize,
+    /// How long `warm_up` goes on refining (ms), its round under way finished: what is left refines as the scene is played.
+    pub warm_ms: f64,
     /// The terrain's edits applied in a frame at most (ms, `renderer.editMs`).
     pub edit_ms: f64,
     /// What the objects' trees may take of a frame to add nodes (ms).
@@ -248,6 +250,7 @@ impl Default for RenderOptions {
             detail_scale: 1.0,
             detail_reach_m: 3.0,
             max_gen_nodes_per_frame: 512,
+            warm_ms: f64::INFINITY,
             edit_ms: 4.0,
             object_ms: 4.0,
             smooth_surface: false,
@@ -961,6 +964,7 @@ impl VoxelRenderer {
             width.max(1) as f64 / height.max(1) as f64,
         );
 
+        let start = std::time::Instant::now();
         for r in 0..rounds {
             self.tree_lod.press(self.atlas.free_room_share());
             self.tree_lod.rows_room = self.atlas.rows_room();
@@ -998,7 +1002,7 @@ impl VoxelRenderer {
             );
             // (and the regional objects' nodes asked of their samplers back: their trees wait for them)
             let busy = self.objects.regional_busy();
-            if r > 0 && n_gen == 0 && busy == 0 {
+            if r > 0 && n_gen == 0 && busy == 0 || start.elapsed().as_secs_f64() * 1000.0 > self.options.warm_ms {
                 break;
             }
             #[cfg(not(target_arch = "wasm32"))]
