@@ -37,7 +37,8 @@ pub struct WeatherOptions {
     /// of them a frame), a flash of 0.45 s lit them over a second and left trails in squares, and the TAA blended the bolts in.
     pub flash_apart: bool,
     /// A downpour drawn as one (not the oracle's, session 44): from rain 0.55 up to 1, more drops (up to 2.5 times), longer, wider and
-    /// brighter streaks, denser curtains, by this share (0: the oracle's drops and curtains at any rain).
+    /// brighter streaks, and lighter curtains (down to 0.6 times: the oracle's at rain 1 hid all ground past 200 m, a grey wall from
+    /// any height; the streaks carry the downpour), by this share (0: the oracle's drops and curtains at any rain).
     pub downpour: f64,
 }
 
@@ -281,9 +282,10 @@ pub fn weather_frame(
     ];
     p.front_rain[3] = rain as f32;
     let time = (t % 1000.0) as f32;
-    // (a downpour's curtains denser, by the heaviest rain of the sky's and the eye's)
+    // (a downpour's curtains lighter, by the heaviest rain of the sky's and the eye's: the oracle's grow as rain^2.2, at rain 1 the
+    // ground 300 m away was 78 % hidden, a grey wall seen from a hill; 0.6 times at rain 1, still growing with the rain all the way)
     let heavy_sky = heavy_share(base.rain.max(rain), o.downpour);
-    p.precip_sky = v4([base.rain, base.snow, o.curtain * (1.0 + 0.8 * heavy_sky), t % 1000.0]);
+    p.precip_sky = v4([base.rain, base.snow, o.curtain * (1.0 - 0.4 * heavy_sky), t % 1000.0]);
     if c[3] > 0.0 {
         cloud_grid_frame(st, p, eye, look.size, drift, view_distance);
     }
@@ -402,7 +404,7 @@ mod tests {
         assert_eq!(heavy_share(1.0, 0.0), 0.0);
         let mid = heavy_share(0.8, 1.0);
         assert!(mid > 0.3 && mid < 0.8, "{mid}");
-        // (the frame's drops: the oracle's at 0, 2.5 times as many in a downpour)
+        // (the frame's drops: the oracle's at 0, 2.5 times as many in a downpour; its curtains 0.6 times as dense)
         let mut w = Weather::from_value(None, 3);
         w.add(serde_json::from_str(r#"{"at": 0, "fade": 0, "clouds": 1, "rain": 1}"#).unwrap());
         let drops = |downpour: f64| {
@@ -415,6 +417,12 @@ mod tests {
         assert_eq!(oracle, (30000.0, 0.0, 0.005));
         assert_eq!(heavy.0, 75000.0);
         assert_eq!(heavy.1, 1.0);
-        assert!((heavy.2 - 0.009).abs() < 1e-6, "{}", heavy.2);
+        assert!((heavy.2 - 0.003).abs() < 1e-6, "{}", heavy.2);
+        // (the curtains still thicker as the rain grows, lighter as they are: rain^2.2 times the curtains' factor)
+        let sigma = |r: f64| r.powf(2.2) * (1.0 - 0.4 * heavy_share(r, 1.0));
+        for i in 0..45 {
+            let r = 0.55 + 0.01 * f64::from(i);
+            assert!(sigma(r + 0.01) > sigma(r), "rain {r}");
+        }
     }
 }
