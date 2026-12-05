@@ -1012,7 +1012,11 @@ impl ObjectTreeEntry {
             lvl.uniform.remove(&key);
             lvl.mixed.remove(&key);
             lvl.normals.remove(&key);
-            return before.is_some();
+            // (one never drawn of its own, under an ancestor drawn whole, emptied: changed all the same, that ancestor drew its design's
+            // matter there. The oracle's says unchanged, and the ancestor stays whole: a crisp cube of 32 or 64 cm in a blasted wall of
+            // `fortress`, Yohan 05/12)
+            let held = self.regional.as_deref().unwrap().design[k as usize].get(&key).is_some_and(|d| !matches!(d, NodeContent::Empty));
+            return before.is_some() || held;
         }
         let mut red = reduce(&kids, k);
         let r = self.regional.as_deref_mut().unwrap();
@@ -2418,6 +2422,324 @@ mod regional_tests {
             assert!(r.design_asked.is_empty() && r.design_want.is_empty());
             assert_eq!(r.edited[0].len(), n, "every brick edited");
         }
+    }
+
+    /// A blast in a wall of `fortress` seen from 4 m, the eye standing still (Yohan, 05/12: a crisp coarse cube stayed in the hole): no
+    /// node drawn with matter lies wholly inside the crater once the edit is drawn, frames going on as `tp-app`'s do.
+    #[test]
+    fn a_blasted_wall_keeps_no_coarse_node_in_its_hole_while_the_eye_stands_still() {
+        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        if !scenes.is_dir() {
+            eprintln!("the oracle's scenes not found: skipped");
+            return;
+        }
+        let loaded = tp_scene::load_scene("fortress", &tp_scene::FsAssetSource::new(scenes)).unwrap();
+        let f = tp_scene::build_scene_objects(&loaded).unwrap().into_iter().find(|o| o.id == "fortress").unwrap();
+        let (g, dims, palette) = (f.generator.clone(), IVec3::from_array(f.dims), loaded.palette.clone());
+        // (a wall: the first matter along +z through its middle, 2 m up; the blast 40 cm into it, 65 cm round, the eye 4 m out)
+        let (x, y) = (dims.x / 2, 200);
+        let z0 = (0..dims.z).find(|&z| g.at(x, y, z) != 0).expect("a wall");
+        let eye = [x as f64, y as f64, z0 as f64 - 400.0];
+        let (detail, reach) = (crate::tree_lod::DEFAULT_DETAIL_RAD, 300.0);
+        let pool = SamplerPool::new().unwrap();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut e = ObjectTreeEntry::prepare_built(f, 1, &palette).unwrap();
+        e.install(&mut store, &palette);
+        // (frames as `ObjectTrees::update` makes them: the replies placed, the edits whose designs came drawn, the selection)
+        let frames = |e: &mut ObjectTreeEntry, store: &mut BrickTree| {
+            let t = std::time::Instant::now();
+            loop {
+                for reply in pool.replies() {
+                    e.receive(reply.nodes);
+                }
+                if e.regional.as_deref().is_some_and(|r| !r.redo.is_empty() && r.short) {
+                    e.redo_regional(store, &palette, Some(&pool));
+                }
+                e.select_until(store, eye, detail, reach, &palette, Some(&pool), None, &mut usize::MAX.clone());
+                let r = e.regional.as_deref().unwrap();
+                if r.inflight == 0 && !r.short && r.redo.is_empty() {
+                    return;
+                }
+                assert!(t.elapsed().as_secs() < 60, "{} requests in flight, {} edits waiting", r.inflight, r.redo.len());
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        };
+        frames(&mut e, &mut store);
+        // (the blast at the middle of the nearest leaf drawn as one matter, of 64 cm or more: the wall's inside, drawn whole, never
+        // divided; 65 cm round)
+        let mut leaves = vec![(e.root, e.r_level, BrickKey::new(0, 0, 0))];
+        let mut best: Option<(f64, [f64; 3])> = None;
+        while let Some((id, k, key)) = leaves.pop() {
+            let size = (16u64 << k) as f64;
+            let lo = key.coords().map(|v| v as f64 * size);
+            if store.child[id] != 0 {
+                let [bx, by, bz] = key.coords();
+                leaves.extend(OCT.iter().enumerate().map(|(o, &[ox, oy, oz])| {
+                    (store.child[id] as usize + o, k - 1, BrickKey::new(2 * bx + ox, 2 * by + oy, 2 * bz + oz))
+                }));
+            } else if k >= 2 && store.kind[id] > 0 {
+                let mid = lo.map(|v| v + size * 0.5);
+                let d = (0..3).map(|a| (mid[a] - eye[a]).powi(2)).sum::<f64>().sqrt();
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, mid));
+                }
+            }
+        }
+        let (d, c) = best.expect("a leaf of one matter near the eye");
+        const R: f64 = 65.0;
+        // (the leaves drawn with matter wholly inside the sphere)
+        let inside = |e: &ObjectTreeEntry, store: &BrickTree| {
+            let mut out = Vec::new();
+            let mut stack = vec![(e.root, e.r_level, BrickKey::new(0, 0, 0))];
+            while let Some((id, k, key)) = stack.pop() {
+                let size = (16u64 << k) as f64;
+                let lo = key.coords().map(|v| v as f64 * size);
+                let far = (0..3).map(|a| (lo[a] - c[a]).abs().max((lo[a] + size - c[a]).abs()).powi(2)).sum::<f64>().sqrt();
+                let near = (0..3).map(|a| (c[a] - c[a].clamp(lo[a], lo[a] + size)).powi(2)).sum::<f64>().sqrt();
+                if near > R {
+                    continue;
+                }
+                let first = store.child[id];
+                if first == 0 {
+                    if far < R && store.kind[id] != 0 {
+                        out.push((k, key.coords(), store.kind[id]));
+                    }
+                    continue;
+                }
+                let [bx, by, bz] = key.coords();
+                for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                    stack.push((first as usize + o, k - 1, BrickKey::new(2 * bx + ox, 2 * by + oy, 2 * bz + oz)));
+                }
+            }
+            out
+        };
+        // (the blast: every level-0 brick it reaches, its cells within the sphere emptied)
+        let mut edits = Vec::new();
+        let (lo, hi) = (c.map(|v| ((v - R) / 16.0).floor() as u32), c.map(|v| ((v + R) / 16.0).floor() as u32));
+        for bz in lo[2]..=hi[2] {
+            for by in lo[1]..=hi[1] {
+                for bx in lo[0]..=hi[0] {
+                    let key = BrickKey::new(bx, by, bz);
+                    let tp_voxel::RegionalBrick::Cells(mut cells) = tp_voxel::regional_brick(g.as_ref(), dims, key, true) else { continue };
+                    let mut n = 0;
+                    for (i, m) in cells.iter_mut().enumerate() {
+                        let p = [bx as usize * 16 + (i & 15), by as usize * 16 + ((i >> 4) & 15), bz as usize * 16 + (i >> 8)];
+                        if *m != 0 && (0..3).map(|a| (p[a] as f64 + 0.5 - c[a]).powi(2)).sum::<f64>() < R * R {
+                            *m = 0;
+                            n += 1;
+                        }
+                    }
+                    if n > 0 {
+                        edits.push((key, uniform_of_cells(cells)));
+                    }
+                }
+            }
+        }
+        assert!(!edits.is_empty(), "the blast reaches the wall");
+        // (the nodes of the tree, by level)
+        let nodes = |e: &ObjectTreeEntry, store: &BrickTree| {
+            let mut n = vec![0usize; e.r_level as usize + 1];
+            let mut stack = vec![(e.root, e.r_level)];
+            while let Some((id, k)) = stack.pop() {
+                n[k as usize] += 1;
+                if store.child[id] != 0 {
+                    stack.extend((0..8).map(|o| (store.child[id] as usize + o, k - 1)));
+                }
+            }
+            n
+        };
+        e.edit_regional(edits, &mut store, &palette, Some(&pool));
+        frames(&mut e, &mut store);
+        let left = inside(&e, &store);
+        let still = nodes(&e, &store);
+        // (the same eye, looked at afresh: what the selection wants after the edit)
+        e.last_eye = None;
+        frames(&mut e, &mut store);
+        let fresh = nodes(&e, &store);
+        eprintln!("the blast {d:.0} cm from the eye, at {c:?}; nodes by level, the eye still {still:?}, afresh {fresh:?}; inside: {left:?}");
+        assert!(left.is_empty(), "{} nodes with matter inside the crater: {left:?}", left.len());
+        assert_eq!(still, fresh, "the tree the eye standing still keeps is the one it wants after the edit");
+    }
+
+    /// Where the load of a regional object's tree goes (`cargo test --release -p tp-render --lib where_a_regional_load_goes -- --ignored
+    /// --nocapture`, `TP_REGIONAL_SCENE`, default `fortress`): its tree settled from the scene's camera as `warm_up` asks it, then each
+    /// node it knows sampled again on one thread, by level.
+    #[test]
+    #[ignore]
+    fn where_a_regional_load_goes() {
+        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        let name = std::env::var("TP_REGIONAL_SCENE").unwrap_or_else(|_| "fortress".into());
+        let loaded = tp_scene::load_scene(&name, &tp_scene::FsAssetSource::new(scenes)).unwrap();
+        let palette = loaded.palette.clone();
+        let cam = crate::renderer::Camera::from_scene(&loaded, None);
+        let t = std::time::Instant::now();
+        let built: Vec<_> = tp_scene::build_scene_objects(&loaded).unwrap().into_iter().filter(|o| o.regional).collect();
+        eprintln!("{name}: {} regional objects built in {:.1} ms", built.len(), t.elapsed().as_secs_f64() * 1e3);
+        let pool = SamplerPool::new().unwrap();
+        for (i, f) in built.into_iter().enumerate() {
+            let (id, pos, q) = (f.id.clone(), DVec3::from_array(f.position), f.rotation);
+            let eye = (q.inverse() * (DVec3::from_array(cam.eye) - pos) * 100.0).to_array();
+            let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+            let t = std::time::Instant::now();
+            let mut e = ObjectTreeEntry::prepare_built(f, 1 + i as u64, &palette).unwrap();
+            e.install(&mut store, &palette);
+            let made = t.elapsed().as_secs_f64() * 1e3;
+            let (t, mut frames) = (std::time::Instant::now(), 0);
+            loop {
+                for reply in pool.replies() {
+                    e.receive(reply.nodes);
+                }
+                e.select(&mut store, eye, crate::tree_lod::DEFAULT_DETAIL_RAD, 300.0, &palette, Some(&pool));
+                frames += 1;
+                let r = e.regional.as_deref().unwrap();
+                if r.inflight == 0 && !r.short {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let settled = t.elapsed().as_secs_f64() * 1e3;
+            let r = e.regional.as_deref().unwrap();
+            let dims = IVec3::from_array(e.dims);
+            let mut by_level = Vec::new();
+            for k in 0..=e.r_level {
+                let t = std::time::Instant::now();
+                for &key in &r.known[k as usize] {
+                    std::hint::black_box(sample(r.generator.as_ref(), dims, k, key));
+                }
+                by_level.push((k, r.known[k as usize].len(), t.elapsed().as_secs_f64() * 1e3));
+            }
+            eprintln!("{id}: root {made:.1} ms; settled in {settled:.0} ms, {frames} frames, {} nodes received", r.received);
+            for (k, n, ms) in by_level {
+                if n > 0 {
+                    eprintln!("    level {k}: {n} nodes, {ms:.1} ms on one thread ({:.3} ms each)", ms / n as f64);
+                }
+            }
+        }
+    }
+
+    /// The game's blast (`tp-app`'s tool: 65 cm, force 1 600) in a wall of `fortress`, from 4, 15 and 40 m, the eye standing still: the
+    /// world breaks the wall over its steps, each step's edits drawn at a frame as `tp-app` draws them. No node is left drawn with matter
+    /// where the world has none.
+    #[test]
+    fn the_games_blast_in_a_fortress_wall_leaves_no_node_where_the_world_has_no_matter() {
+        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        if !scenes.is_dir() {
+            eprintln!("the oracle's scenes not found: skipped");
+            return;
+        }
+        let loaded = tp_scene::load_scene("fortress", &tp_scene::FsAssetSource::new(scenes)).unwrap();
+        let palette = loaded.palette.clone();
+        let (detail, reach) = (crate::tree_lod::DEFAULT_DETAIL_RAD, 300.0);
+        let pool = SamplerPool::new().unwrap();
+        let mut stale_all = Vec::new();
+        for (serial, back) in [(1u64, 4.0f64), (2, 15.0), (3, 40.0)] {
+            let f = tp_scene::build_scene_objects(&loaded).unwrap().into_iter().find(|o| o.id == "fortress").unwrap();
+            let (pos, q) = (DVec3::from_array(f.position), f.rotation);
+            let mut w = tp_world::VoxelWorld::from_loaded_scene(&loaded);
+            let oid = w.objects.iter().find(|(_, o)| o.name == "fortress").map(|(id, _)| id).unwrap();
+            // (a wall: what a ray from the scene's camera meets on the fortress)
+            let (lo, hi) = w.objects[oid].world_aabb();
+            let mid = (lo + hi) * 0.5;
+            let from = DVec3::new(mid.x, lo.y + 2.0, lo.z - back);
+            let hit = w.raycast(from, DVec3::Z, back + 60.0).expect("the fortress's wall");
+            let eye_w = hit.point - DVec3::Z * back;
+            let eye = (q.inverse() * (eye_w - pos) * 100.0).to_array();
+            w.focus = eye_w;
+            let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+            let mut e = ObjectTreeEntry::prepare_built(f, serial, &palette).unwrap();
+            e.install(&mut store, &palette);
+            let frame = |e: &mut ObjectTreeEntry, store: &mut BrickTree| {
+                for reply in pool.replies() {
+                    if e.regional.as_deref().unwrap().serial == reply.serial {
+                        e.receive(reply.nodes);
+                    }
+                }
+                if e.regional.as_deref().is_some_and(|r| !r.redo.is_empty() && r.short) {
+                    e.redo_regional(store, &palette, Some(&pool));
+                }
+                e.select_until(store, eye, detail, reach, &palette, Some(&pool), None, &mut usize::MAX.clone());
+            };
+            let settle = |e: &mut ObjectTreeEntry, store: &mut BrickTree| {
+                let t = std::time::Instant::now();
+                loop {
+                    frame(e, store);
+                    let r = e.regional.as_deref().unwrap();
+                    if r.inflight == 0 && !r.short && r.redo.is_empty() {
+                        return;
+                    }
+                    assert!(t.elapsed().as_secs() < 60, "{back} m: {} requests in flight, {} edits waiting", r.inflight, r.redo.len());
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            };
+            settle(&mut e, &mut store);
+            w.apply_command(tp_world::Command::Explode { center: hit.point, radius_m: 0.65, force: 1600.0, ignite: false, seed: 7 });
+            for _ in 0..180 {
+                w.step(tp_world::FIXED_DT);
+                for (id, keys) in w.take_regional_edits() {
+                    if id == oid {
+                        let bricks = w.brick_contents(oid, &keys);
+                        e.edit_regional(bricks, &mut store, &palette, Some(&pool));
+                    }
+                }
+                frame(&mut e, &mut store);
+            }
+            settle(&mut e, &mut store);
+            // (the leaves drawn with matter within 3 m of the blast whose box holds none in the world: each of its bricks known empty, or
+            // its design's classification empty)
+            let o = &w.objects[oid];
+            let part = o.regional.as_deref().unwrap();
+            let c = (q.inverse() * (hit.point - pos) * 100.0).to_array();
+            let mut reg = part.regional.clone();
+            let mut stack = vec![(e.root, e.r_level, BrickKey::new(0, 0, 0))];
+            let mut stale = Vec::new();
+            while let Some((id, k, key)) = stack.pop() {
+                let size = (16u64 << k) as f64;
+                let lo = key.coords().map(|v| v as f64 * size);
+                let near = (0..3).map(|a| (c[a] - c[a].clamp(lo[a], lo[a] + size)).powi(2)).sum::<f64>().sqrt();
+                if near > 300.0 {
+                    continue;
+                }
+                let first = store.child[id];
+                if first != 0 {
+                    let [bx, by, bz] = key.coords();
+                    for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                        stack.push((first as usize + o, k - 1, BrickKey::new(2 * bx + ox, 2 * by + oy, 2 * bz + oz)));
+                    }
+                    continue;
+                }
+                if store.kind[id] == 0 {
+                    continue;
+                }
+                let n = 1u32 << k;
+                let [bx, by, bz] = key.coords().map(|v| v * n);
+                let mut matter = false;
+                'b: for z in bz..bz + n {
+                    for y in by..by + n {
+                        for x in bx..bx + n {
+                            let b = BrickKey::new(x, y, z);
+                            if (x * 16) as i32 >= e.dims[0] || (y * 16) as i32 >= e.dims[1] || (z * 16) as i32 >= e.dims[2] {
+                                continue;
+                            }
+                            let holds = if reg.is_known(b) { o.volume.has_brick(b) } else { reg.may_hold(&o.volume, b) };
+                            if holds {
+                                matter = true;
+                                break 'b;
+                            }
+                        }
+                    }
+                }
+                if !matter {
+                    stale.push((k, key.coords(), store.kind[id]));
+                }
+            }
+            let r = e.regional.as_deref().unwrap();
+            eprintln!(
+                "{back} m: {} bricks edited; leaves with matter where the world has none: {stale:?}",
+                r.edited[0].len()
+            );
+            stale_all.extend(stale.into_iter().map(|s| (back, s)));
+        }
+        assert!(stale_all.is_empty(), "{} nodes with matter where the world has none: {stale_all:?}", stale_all.len());
     }
 
     /// A player's construction (no design) edited before its tree exists, its bricks given back compressed and drawn from them: the same
