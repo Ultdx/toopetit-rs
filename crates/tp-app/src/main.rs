@@ -130,6 +130,8 @@ impl CliConfig {
 
 /// The share of a blast's crater thrown as loose matter (the oracle's grenades' and thrown charges' `loose`).
 const BLAST_LOOSE: f64 = 0.1;
+/// The granular flow at start (F3, Granular Matter: on or off, kept across scenes): sand dug or blasted slides to its angle of repose.
+const GRANULAR_FLOW: bool = true;
 /// What a spring of the Spring tool gives at first (L/s).
 const SPRING_RATE: f64 = 200.0;
 
@@ -323,6 +325,7 @@ impl ActiveApp {
         );
         // (a blast throws a tenth of its crater as loose matter, laid again where it lands: the oracle's grenades and thrown charges)
         world.blast_loose = BLAST_LOOSE;
+        world.granular_flow = GRANULAR_FLOW;
         world.play_water(&loaded, tp_world::WATER_SPEED);
         // (its columns made out of the step, as the oracle's page starts its generation workers)
         world.terrain.start_pool(0);
@@ -427,8 +430,10 @@ impl ActiveApp {
                     self.fly.reset();
                     self.camera = cam;
                     self.default_camera = cam;
-                    // (the world before freed on a thread of its own: `ville`'s takes seconds)
+                    // (the world before freed on a thread of its own: `ville`'s takes seconds; the flow as the panel left it)
+                    let flow = self.world.granular_flow;
                     tp_render::drop_later(std::mem::replace(&mut self.world, VoxelWorld::from_loaded_scene(&loaded)));
+                    self.world.granular_flow = flow;
                     if !self.world.particle_water.particles.is_empty() {
                         if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&self.ctx) {
                             self.world.set_water_gpu(Some(Box::new(gpu_water)));

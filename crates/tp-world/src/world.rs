@@ -62,10 +62,11 @@ pub fn coalesce_dust(events: Vec<DustCloudEvent>) -> Vec<DustCloudEvent> {
     out
 }
 
-/// The flow's budget a pass in a world (cells checked, edited cells collected): the oracle's 6 000 checks and every edit cost 40 ms
-/// steps in `dunes`' play; what is left waits for the next pass (30 a second).
-pub const FLOW_CHECKS: usize = 600;
-pub const FLOW_COLLECTS: usize = 10_000;
+/// The flow's budget a pass in a world (cells checked, edited cells collected), a pass every step: 600 and 10 000 every other step
+/// spread over both (the oracle's 6 000 checks and every edit cost 40 ms steps in `dunes`' play); what is left waits for the next pass.
+/// A ball of sand of 30 cm settles in 8 s (2 s at the oracle's budget).
+pub const FLOW_CHECKS: usize = 300;
+pub const FLOW_COLLECTS: usize = 5_000;
 
 /// A matter the granular flow moves, as the panel shows it ([`VoxelWorld::granular_matters`]).
 #[derive(Debug, Clone)]
@@ -399,6 +400,9 @@ impl VoxelWorld {
         world.physics.set_frictions(&palette, false);
         // (the flow's work a pass: less than the oracle's, spread over more passes; what compares with its goldens sets `None`)
         world.granular.relaxation.budget = Some((FLOW_CHECKS, FLOW_COLLECTS));
+        // (and its falls moved as cells, not flown, a pass every step: what compares with the oracle's goldens sets them off)
+        world.granular.relaxation.cells_fall = true;
+        world.granular.relaxation.every_step = true;
         world
     }
 
