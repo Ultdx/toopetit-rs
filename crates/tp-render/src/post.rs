@@ -264,6 +264,58 @@ pub struct PostPipeline {
 
     out_w: u32,
     out_h: u32,
+
+    /// The groups and views of the chain kept from frame to frame.
+    cache: PostCache,
+}
+
+/// The post chain's bind groups and texture views kept from frame to frame, each made again only when what it binds changes: made
+/// at every frame they were about 15 groups and 12 views, CPU time of every frame (`encode`).
+#[derive(Default)]
+struct PostCache {
+    /// The view-depth pass's group, for that depth texture.
+    view_depth: Option<(wgpu::Texture, wgpu::BindGroup)>,
+    /// The TAA's group for each history it reads, and what else it binds.
+    taa: [Option<(TaaKey, wgpu::BindGroup)>; 2],
+    /// The histories' views (made with them: `ensure_size`).
+    history: Option<[wgpu::TextureView; 2]>,
+    /// The bloom's views and the groups that read only its mips (made with them).
+    bloom: Option<BloomCache>,
+    /// The groups that read the anti-aliased image (the exposure's, the bloom's first downsample, the final pass), for that image:
+    /// the last two (the TAA writes each history in turn).
+    hdr: Vec<(HdrKey, HdrGroups)>,
+}
+
+#[derive(PartialEq)]
+struct TaaKey {
+    scene: wgpu::Texture,
+    light: wgpu::Texture,
+    objects: wgpu::Texture,
+    params: wgpu::Buffer,
+}
+
+struct BloomCache {
+    mips: Vec<wgpu::TextureView>,
+    black: wgpu::TextureView,
+    /// Downsample `i` (from 1) reads mip `i - 1`; at `i - 1`.
+    down: Vec<wgpu::BindGroup>,
+    /// Upsample `i` (from 1) reads mip `i`; at `i - 1`.
+    up: Vec<wgpu::BindGroup>,
+}
+
+/// The anti-aliased image read (the history written, the SMAA's or FXAA's image, the scene), whether the bloom is drawn, the
+/// renderer's parameters.
+#[derive(PartialEq)]
+struct HdrKey {
+    image: wgpu::Texture,
+    bloom: bool,
+    params: wgpu::Buffer,
+}
+
+struct HdrGroups {
+    meter: wgpu::BindGroup,
+    bloom_down: Option<wgpu::BindGroup>,
+    post: wgpu::BindGroup,
 }
 
 impl PostPipeline {
@@ -429,6 +481,7 @@ impl PostPipeline {
             shock_now: 0.0,
             out_w: 1,
             out_h: 1,
+            cache: PostCache::default(),
         })
     }
 
@@ -466,6 +519,70 @@ impl PostPipeline {
             bh >>= 1;
         }
         self.prev_cam.valid = false;
+        // (the views and groups of the textures made again here)
+        self.cache = PostCache::default();
+    }
+
+    /// The groups that read the anti-aliased image: the exposure's, the bloom's first downsample, the final pass's.
+    fn hdr_groups(&self, device: &wgpu::Device, hdr_view: &wgpu::TextureView, bloom: bool, param_buf: &wgpu::Buffer) -> HdrGroups {
+        let cached = self.cache.bloom.as_ref().expect("the bloom's views made first");
+        let meter = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tp-meter-bg"),
+            layout: &self.meter_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(hdr_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: self.exposure_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: self.meter_buf.as_entire_binding() },
+            ],
+        });
+        let bloom_down = bloom.then(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("tp-bloom-down-bg"),
+                layout: &self.bloom_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(hdr_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) },
+                ],
+            })
+        });
+        let bloom_view = if bloom { &cached.mips[0] } else { &cached.black };
+        let post = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("tp-post-bg"),
+            layout: &self.post_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: param_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(hdr_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: self.post_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: self.exposure_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(bloom_view) },
+            ],
+        });
+        HdrGroups { meter, bloom_down, post }
+    }
+
+    /// The histories' views and the bloom's, made once for their textures.
+    fn cached_views(&mut self, device: &wgpu::Device) {
+        if self.cache.history.is_none() {
+            self.cache.history = Some(self.history.clone().map(|t| t.create_view(&Default::default())));
+        }
+        if self.cache.bloom.is_none() {
+            let mips: Vec<wgpu::TextureView> = self.bloom_mips.iter().map(|t| t.create_view(&Default::default())).collect();
+            let group = |view: &wgpu::TextureView, label: &str| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &self.bloom_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) },
+                    ],
+                })
+            };
+            let down = (1..mips.len()).map(|i| group(&mips[i - 1], "tp-bloom-down-bg")).collect();
+            let up = (1..mips.len()).map(|i| group(&mips[i], "tp-bloom-up-bg")).collect();
+            let black = self.bloom_black.create_view(&Default::default());
+            self.cache.bloom = Some(BloomCache { mips, black, down, up });
+        }
     }
 
     /// SMAA's and FXAA's textures at the size of the image they smooth (the rays' size: the oracle's `edgeAA`, its `edgeTextures`).
@@ -518,21 +635,25 @@ impl PostPipeline {
 
     /// Populate `Depth32Float` buffer from `hit_depth` (`R32Float`).
     pub fn encode_view_depth(
-        &self,
+        &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         hit_depth_tex: &wgpu::Texture,
         depth_view: &wgpu::TextureView,
         timer: &mut PassTimer,
     ) {
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("tp-view-depth-bg"),
-            layout: &self.view_depth_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&hit_depth_tex.create_view(&Default::default())),
-            }],
-        });
+        if self.cache.view_depth.as_ref().is_none_or(|(t, _)| t != hit_depth_tex) {
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("tp-view-depth-bg"),
+                layout: &self.view_depth_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&hit_depth_tex.create_view(&Default::default())),
+                }],
+            });
+            self.cache.view_depth = Some((hit_depth_tex.clone(), bg));
+        }
+        let bg = &self.cache.view_depth.as_ref().unwrap().1;
         let ts = timer.render_writes("view-depth");
         let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("view-depth"),
@@ -550,7 +671,7 @@ impl PostPipeline {
             multiview_mask: None,
         });
         rp.set_pipeline(&self.view_depth_pipe);
-        rp.set_bind_group(0, &bg, &[]);
+        rp.set_bind_group(0, bg, &[]);
         rp.draw(0..3, 0..1);
     }
 
@@ -585,8 +706,11 @@ impl PostPipeline {
         let de = [cur_eye[0] - self.prev_cam.eye[0], cur_eye[1] - self.prev_cam.eye[1], cur_eye[2] - self.prev_cam.eye[2]];
         let moved = self.prev_cam.valid && (de[0] * de[0] + de[1] * de[1] + de[2] * de[2]).sqrt() > 0.002;
 
-        // 1. Anti-aliasing pass -> produces `hdr_tex` to feed exposure, bloom, and post.
-        let hdr_view: wgpu::TextureView = match settings.aa_mode {
+        self.cached_views(device);
+
+        // 1. Anti-aliasing pass -> produces `hdr_tex` to feed exposure, bloom, and post (and which texture it is: the groups that
+        // read it are kept for it).
+        let (hdr_view, hdr_image): (wgpu::TextureView, Option<wgpu::Texture>) = match settings.aa_mode {
             AaMode::Taa => {
                 let read_idx = self.hist_idx;
                 let write_idx = 1 - self.hist_idx;
@@ -631,35 +755,43 @@ impl PostPipeline {
                 };
                 queue.write_buffer(&self.prev_buf, 0, bytemuck::bytes_of(&prev_u));
 
-                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("tp-taa-bg"),
-                    layout: &self.taa_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: param_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::TextureView(&scene_tex.create_view(&Default::default())),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(&self.history[read_idx].create_view(&Default::default())),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::Sampler(&self.lin_sampler),
-                        },
-                        wgpu::BindGroupEntry { binding: 4, resource: self.prev_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry {
-                            binding: 5,
-                            resource: wgpu::BindingResource::TextureView(&light_written_tex.create_view(&Default::default())),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 6,
-                            resource: wgpu::BindingResource::TextureView(&objects_tex.create_view(&Default::default())),
-                        },
-                    ],
-                });
-                let dst_view = self.history[write_idx].create_view(&Default::default());
+                let key = TaaKey {
+                    scene: scene_tex.clone(),
+                    light: light_written_tex.clone(),
+                    objects: objects_tex.clone(),
+                    params: param_buf.clone(),
+                };
+                if self.cache.taa[read_idx].as_ref().is_none_or(|(k, _)| *k != key) {
+                    let read_view = &self.cache.history.as_ref().unwrap()[read_idx];
+                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("tp-taa-bg"),
+                        layout: &self.taa_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: param_buf.as_entire_binding() },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(&scene_tex.create_view(&Default::default())),
+                            },
+                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(read_view) },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: wgpu::BindingResource::Sampler(&self.lin_sampler),
+                            },
+                            wgpu::BindGroupEntry { binding: 4, resource: self.prev_buf.as_entire_binding() },
+                            wgpu::BindGroupEntry {
+                                binding: 5,
+                                resource: wgpu::BindingResource::TextureView(&light_written_tex.create_view(&Default::default())),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 6,
+                                resource: wgpu::BindingResource::TextureView(&objects_tex.create_view(&Default::default())),
+                            },
+                        ],
+                    });
+                    self.cache.taa[read_idx] = Some((key, bg));
+                }
+                let bg = &self.cache.taa[read_idx].as_ref().unwrap().1;
+                let dst_view = self.cache.history.as_ref().unwrap()[write_idx].clone();
                 let ts = timer.render_writes("taa");
                 {
                     let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -685,11 +817,11 @@ impl PostPipeline {
                     } else {
                         &self.taa_pipe
                     });
-                    rp.set_bind_group(0, &bg, &[]);
+                    rp.set_bind_group(0, bg, &[]);
                     rp.draw(0..3, 0..1);
                 }
                 self.hist_idx = write_idx;
-                dst_view
+                (dst_view, Some(self.history[write_idx].clone()))
             }
             AaMode::Smaa => {
                 self.ensure_edge_size(device, scene_tex.width(), scene_tex.height());
@@ -717,7 +849,7 @@ impl PostPipeline {
                 draw_fullscreen(encoder, &self.edge_edges_pipe, &bg_e, &edges_view, "smaa-edges", false, timer);
                 draw_fullscreen(encoder, &self.edge_weights_pipe, &bg_w, &weights_view, "smaa-weights", false, timer);
                 draw_fullscreen(encoder, &self.edge_blend_pipe, &bg_b, &out_view, "smaa-blend", false, timer);
-                out_view
+                (out_view, Some(self.aa_out_tex.clone()))
             }
             AaMode::Fxaa => {
                 self.ensure_edge_size(device, scene_tex.width(), scene_tex.height());
@@ -734,15 +866,39 @@ impl PostPipeline {
                     ],
                 });
                 draw_fullscreen(encoder, &self.fxaa_pipe, &bg, &out_view, "fxaa", false, timer);
-                out_view
+                (out_view, Some(self.aa_out_tex.clone()))
             }
-            AaMode::None => scene_tex.create_view(&Default::default()),
+            AaMode::None => (scene_tex.create_view(&Default::default()), Some(scene_tex.clone())),
         };
         // (painting, phase 36.5: after the anti-aliasing, the history never painted; the exposure, the bloom and the final pass read
         // the painted image, which the final pass does not sharpen)
         let (src_w, src_h) = if settings.aa_mode == AaMode::Taa { (out_w, out_h) } else { (scene_tex.width(), scene_tex.height()) };
         let painted = paint.map(|(pass, style)| pass.encode(device, queue, encoder, &hdr_view, src_w, src_h, style, timer));
         let hdr_view = painted.clone().unwrap_or(hdr_view);
+        // (the groups that read the image kept for it; a painted image's made for this frame alone)
+        let bloom_active = settings.bloom && settings.bloom_share > 0.0 && !self.bloom_mips.is_empty();
+        let key = hdr_image.filter(|_| painted.is_none()).map(|image| HdrKey { image, bloom: bloom_active, params: param_buf.clone() });
+        let made;
+        let groups: &HdrGroups = match key {
+            Some(k) => {
+                let at = match self.cache.hdr.iter().position(|(c, _)| *c == k) {
+                    Some(at) => at,
+                    None => {
+                        let g = self.hdr_groups(device, &hdr_view, bloom_active, param_buf);
+                        if self.cache.hdr.len() >= 2 {
+                            self.cache.hdr.remove(0);
+                        }
+                        self.cache.hdr.push((k, g));
+                        self.cache.hdr.len() - 1
+                    }
+                };
+                &self.cache.hdr[at].1
+            }
+            None => {
+                made = self.hdr_groups(device, &hdr_view, bloom_active, param_buf);
+                &made
+            }
+        };
 
         // 2. Auto-exposure meter compute pass.
         let meter_u = MeterUniform {
@@ -754,15 +910,6 @@ impl PostPipeline {
             ],
         };
         queue.write_buffer(&self.meter_buf, 0, bytemuck::bytes_of(&meter_u));
-        let meter_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("tp-meter-bg"),
-            layout: &self.meter_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&hdr_view) },
-                wgpu::BindGroupEntry { binding: 1, resource: self.exposure_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: self.meter_buf.as_entire_binding() },
-            ],
-        });
         let ts_m = timer.compute_writes("exposure");
         {
             let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -770,40 +917,20 @@ impl PostPipeline {
                 timestamp_writes: ts_m,
             });
             cp.set_pipeline(&self.meter_pipe);
-            cp.set_bind_group(0, &meter_bg, &[]);
+            cp.set_bind_group(0, &groups.meter, &[]);
             cp.dispatch_workgroups(1, 1, 1);
         }
 
         // 3. Multi-level HDR bloom chain (downsample + additive upsample).
-        let bloom_active = settings.bloom && settings.bloom_share > 0.0 && !self.bloom_mips.is_empty();
         if bloom_active {
-            let mip_views: Vec<wgpu::TextureView> = self
-                .bloom_mips
-                .iter()
-                .map(|t| t.create_view(&Default::default()))
-                .collect();
-            for i in 0..mip_views.len() {
-                let src_view = if i == 0 { &hdr_view } else { &mip_views[i - 1] };
-                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("tp-bloom-down-bg"),
-                    layout: &self.bloom_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(src_view) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) },
-                    ],
-                });
-                draw_fullscreen(encoder, &self.bloom_down_pipe, &bg, &mip_views[i], "bloom", false, timer);
+            let bloom = self.cache.bloom.as_ref().unwrap();
+            let n = bloom.mips.len();
+            for i in 0..n {
+                let bg = if i == 0 { groups.bloom_down.as_ref().unwrap() } else { &bloom.down[i - 1] };
+                draw_fullscreen(encoder, &self.bloom_down_pipe, bg, &bloom.mips[i], "bloom", false, timer);
             }
-            for i in (1..mip_views.len()).rev() {
-                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("tp-bloom-up-bg"),
-                    layout: &self.bloom_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&mip_views[i]) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) },
-                    ],
-                });
-                draw_fullscreen(encoder, &self.bloom_up_pipe, &bg, &mip_views[i - 1], "bloom", true, timer);
+            for i in (1..n).rev() {
+                draw_fullscreen(encoder, &self.bloom_up_pipe, &bloom.up[i - 1], &bloom.mips[i - 1], "bloom", true, timer);
             }
         }
 
@@ -854,24 +981,7 @@ impl PostPipeline {
         }
         queue.write_buffer(&self.post_buf, 0, bytemuck::bytes_of(&post_u));
 
-        let bloom_view = if bloom_active {
-            self.bloom_mips[0].create_view(&Default::default())
-        } else {
-            self.bloom_black.create_view(&Default::default())
-        };
-        let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("tp-post-bg"),
-            layout: &self.post_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: param_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&hdr_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.lin_sampler) },
-                wgpu::BindGroupEntry { binding: 3, resource: self.post_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: self.exposure_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&bloom_view) },
-            ],
-        });
-        draw_fullscreen(encoder, if pixel.is_some() { &self.post_pixel_pipe } else { &self.post_pipe }, &post_bg, target_view, "post", false, timer);
+        draw_fullscreen(encoder, if pixel.is_some() { &self.post_pixel_pipe } else { &self.post_pipe }, &groups.post, target_view, "post", false, timer);
 
         // Save camera for next frame's reprojection.
         // Match `taa.wgsl:185`: `prev_cam.aspect` must use the traced image's aspect ratio so a

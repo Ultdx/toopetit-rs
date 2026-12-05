@@ -3479,3 +3479,49 @@ node was still drawn whole, solid, inside the crater.
 
 **Verification Gate:** `cargo check --workspace --all-targets` **PASS (0 warnings)**, the wasm check clean; `tp-render`'s regional tests
 **7 passed** (the new one fails without the fix). Not checked in `tp-app`.
+
+---
+
+### Session 40 (branch `claude/perf-4f43b9`) — 05/12/2026 : Track D, the Baseline of `56d1e7b` and the Atlas's Uploads
+
+**The baseline** of `main` `56d1e7b` (the binaries in `toopetit-rs-wt\play`), for the other tracks' "A" side, is in
+`C:\Development\Projects\toopetit-rs-wt\notes\baseline-2026-12-05.md`: the GPU passes of `test-forest`, `mountains`, `test-river`, `fortress`,
+`test-sea`, `dunes` and `big-city` at 720p and at 1080p with the app's detail, `tp-app --measure=30` in each, the forest walk, blasts on regional
+buildings, `column`, `ragdoll`, `load`, `collapse`, with the CPU's load beside each (other sessions compiled through most of it: the GPU numbers
+hold, the CPU's are an upper bound; a quiet rerun of the CPU benches is to come). Its ranked hotspots went to their owners: the blasts into a
+regional building's pieces (219 to 449 ms a blast, steps of 20 to 80 ms after), `rays` through regional buildings (22 ms at 1080p in `big-city`:
+not the sun maps, contact AO or light grids), `view` (5.8 to 7.4 ms in the app), the tree's CPU while bricks stream, the light grids scrolling
+(3 ms a frame of a walk), Rapier in piles. **Not worth doing:** `StaticMatter`'s grid rebuilt whole (0.01 to 0.02 ms a step, 1.3 ms at most with
+300 objects).
+
+**`BrickAtlas::flush`: one upload a flush.** `queue.write_texture` and `write_buffer` create and map a staging buffer of their own at every call
+(wgpu-core 29). The flush made four or five a brick (cells, subblocks, normals, surface, cover rows), 2.3 to 2.5 ms of a quiet walk's frame and up
+to 7 ms of a loaded one. The staged bytes are gathered in one buffer (sent again each 32 MB) and copied out by one encoder submitted at once,
+contiguous units and rows in one copy. New GPU test `a_flush_writes_what_was_staged` (it fails with the surface's bytes taken one off).
+
+**`PostPipeline`: its bind groups and views kept** (`PostCache`): the view depth's, the TAA's (one per history read), the bloom's views and
+mip-only groups, and the exposure, first downsample and final pass's for the image they read (the last two). About 15 groups and 12 views a
+frame before.
+
+A-B-A-B (`tp-bench gpu`, release, 1280 × 720, the bench lock held; A: `main`'s binary, B1: the atlas, B2: the atlas and the post chain):
+
+| Run | A | B1 | B2 | CPU during |
+| --- | --- | --- | --- | --- |
+| Forest walk, 20 s at 8 m/s, paced (`--fly --walk --pace=60`), `flush` ms a frame | 2.49 / 2.27 | 1.07 / 1.03 | 1.01 / 1.01 | 14 to 26 % |
+| the same, renderer sync | 4.61 / 4.15 | 3.08 / 2.95 | 2.90 / 2.90 | |
+| the same, frame (CPU and the wait for the GPU), mean / p90 | 21.2, 20.1 / 24.2, 23.1 | 17.3, 16.9 / 20.2, 19.6 | 16.8, 16.8 / 19.5, 19.5 | |
+| `test-river` standing, 600 frames, encode ms | | 0.333 / 0.327 / 0.320 | 0.283 / 0.279 / 0.285 | 7 to 23 % |
+| the same, frame | | 9.05 / 8.99 / 8.95 | 8.81 / 8.83 / 8.84 | |
+| 7 scenes, 16 frames after the warm-up, renderer sync (forest, mountains, river, sea, dunes) | 2.5–2.9, 1.9–2.0, 2.2–2.3, 2.5–2.6, 2.5–3.0 | | 1.2, 0.7, 0.9–1.2, 0.8–0.9, 1.2 | 17 to 40 % |
+| 7 scenes, load and warm-up s (mountains, dunes, river) | 2.0–2.1, 2.2–2.3, 0.9–1.0 | | 1.6–1.7, 1.8, 0.7–0.8 | |
+
+The GPU's passes are the same within their noise (a frame's copies of the uploads were never in the pass timers: part of the walk's 3.4 ms).
+Images of `test-river` with TAA and painted: identical to `main`'s; `lab` differs at edge pixels as two runs of `main` do.
+
+**`big-city`'s warm-up now ends at 1.6 to 1.8 s instead of 3.0, coarser** (86,000 to 93,000 tree nodes instead of 146,000 to 150,000), the rest
+refining in the first frames. `warm_up` stops at the first round with no generation and no regional request in flight, and the next level's
+requests are sent only at the next update: faster rounds meet that moment sooner. The race is `main`'s; told to big-city, whose `warm_up`'s wait
+it is.
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings, the wasm check clean; `cargo test -p tp-render --tests` (GPU tests
+included: `blast_drawn`, `full_atlas_edits`, `far_edits`, `edited_plants`, `far_sea`, and the lib's) all pass. Not checked in `tp-app`'s window.

@@ -259,8 +259,106 @@ pub struct BrickAtlas {
     dirty_normals: FxHashMap<u32, Option<Vec<u8>>>,
     dirty_cover: FxHashMap<u32, [u8; 256]>,
 
+    /// What [`Self::flush`] sends, gathered in one buffer and copied from there: `queue.write_texture` and `write_buffer` make a
+    /// staging buffer of their own at every call (wgpu-core 29: a buffer created and mapped), and a brick took four or five of
+    /// them (its cells, its normals, its surface, its cover), 2.5 to 7 ms a frame of a walk or of `big-city` for a few hundred bricks.
+    upload_buf: Option<wgpu::Buffer>,
+    upload_cpu: Vec<u8>,
+    /// The most one upload holds before it is sent ([`UPLOAD_MOST`]; less in a test).
+    upload_most: usize,
+
     /// Incremented whenever any GPU resource is reallocated (signals bind group rebuild).
     pub version: u64,
+}
+
+/// One copy out of the upload buffer ([`BrickAtlas::flush`]).
+enum UploadCopy {
+    /// Into the atlas's storage buffer at `dst` (bytes).
+    Cells { src: u64, dst: u64, size: u64 },
+    /// Rows of one of the atlas's textures (`z`: the array layer).
+    Rows { tex: AtlasTexture, src: u64, bytes_per_row: u32, width: u32, y: u32, z: u32, rows: u32 },
+}
+
+#[derive(Clone, Copy)]
+enum AtlasTexture {
+    Subblocks,
+    Normals,
+    Surface,
+    Cover,
+}
+
+/// The most one upload holds before it is sent and the buffer used again (bytes): a warm-up stages tens of thousands of bricks.
+const UPLOAD_MOST: usize = 32 << 20;
+/// The most bytes of cells one copy takes (a run of contiguous units is cut there).
+const RUN_MOST: usize = 8 << 20;
+
+/// The uploads of one [`BrickAtlas::flush`]: its bytes and the copies out of them, sent each time they fill [`UPLOAD_MOST`].
+struct UploadBatch {
+    bytes: Vec<u8>,
+    copies: Vec<UploadCopy>,
+}
+
+impl UploadBatch {
+    /// Room for `size` bytes (a multiple of 256), its offset in the upload: what was gathered sent first if it would not fit.
+    fn room(&mut self, atlas: &mut BrickAtlas, device: &wgpu::Device, queue: &wgpu::Queue, size: usize) -> usize {
+        let mut start = self.bytes.len().next_multiple_of(256);
+        if start + size > atlas.upload_most && !self.copies.is_empty() {
+            self.send(atlas, device, queue);
+            start = 0;
+        }
+        self.bytes.resize(start + size, 0);
+        start
+    }
+
+    /// The bytes written to the upload buffer, then copied where they go, in one submission of their own (before the frame's: a
+    /// pass of this frame reads them, as it read what `write_texture` sent).
+    fn send(&mut self, atlas: &mut BrickAtlas, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.copies.is_empty() {
+            self.bytes.clear();
+            return;
+        }
+        let need = self.bytes.len().next_multiple_of(256) as u64;
+        self.bytes.resize(need as usize, 0);
+        if atlas.upload_buf.as_ref().is_none_or(|b| b.size() < need) {
+            atlas.upload_buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("tp-atlas-upload"),
+                size: need.next_power_of_two().max(1 << 20),
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let upload = atlas.upload_buf.as_ref().unwrap();
+        queue.write_buffer(upload, 0, &self.bytes);
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("tp-atlas-flush") });
+        for c in self.copies.drain(..) {
+            match c {
+                UploadCopy::Cells { src, dst, size } => enc.copy_buffer_to_buffer(upload, src, &atlas.atlas_buf, dst, size),
+                UploadCopy::Rows { tex, src, bytes_per_row, width, y, z, rows } => {
+                    let texture = match tex {
+                        AtlasTexture::Subblocks => &atlas.subblocks_tex,
+                        AtlasTexture::Normals => &atlas.tree_normals_tex,
+                        AtlasTexture::Surface => &atlas.tree_surface_tex,
+                        AtlasTexture::Cover => &atlas.tree_ao_tex,
+                    };
+                    enc.copy_buffer_to_texture(
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: upload,
+                            layout: wgpu::TexelCopyBufferLayout { offset: src, bytes_per_row: Some(bytes_per_row), rows_per_image: Some(rows) },
+                        },
+                        wgpu::TexelCopyTextureInfo {
+                            texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d { x: 0, y, z },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        wgpu::Extent3d { width, height: rows, depth_or_array_layers: 1 },
+                    );
+                }
+            }
+        }
+        queue.submit(Some(enc.finish()));
+        self.bytes.clear();
+    }
 }
 
 impl BrickAtlas {
@@ -325,6 +423,9 @@ impl BrickAtlas {
             dirty_bricks: FxHashMap::default(),
             dirty_normals: FxHashMap::default(),
             dirty_cover: FxHashMap::default(),
+            upload_buf: None,
+            upload_cpu: Vec::new(),
+            upload_most: UPLOAD_MOST,
             version: 1,
         }
     }
@@ -501,18 +602,20 @@ impl BrickAtlas {
         }
     }
 
-    /// Upload all staged bricks, subblock masks, and normal/surface/AO rows to the GPU.
-    pub fn flush(&mut self, _device: &wgpu::Device, queue: &wgpu::Queue) {
-        // 1. Brick cell data into atlas storage buffer (coalesce contiguous units).
-        if !self.dirty_bricks.is_empty() {
-            let mut rows: Vec<u32> = self
-                .dirty_bricks
-                .keys()
-                .copied()
-                .filter(|&r| self.row_size[r as usize] > 0)
-                .collect();
-            rows.sort_unstable_by_key(|&r| self.row_unit[r as usize]);
+    /// Upload all staged bricks, subblock masks, and normal/surface/AO rows to the GPU: gathered in one upload (sent again each
+    /// time it fills 32 MB) and copied from there, contiguous rows and units in one copy.
+    pub fn flush(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.dirty_bricks.is_empty() && self.dirty_subblock_rows.is_empty() && self.dirty_normals.is_empty() {
+            return;
+        }
+        let dirty_bricks = std::mem::take(&mut self.dirty_bricks);
+        let dirty_normals = std::mem::take(&mut self.dirty_normals);
+        let mut batch = UploadBatch { bytes: std::mem::take(&mut self.upload_cpu), copies: Vec::new() };
 
+        // 1. Brick cell data into the atlas storage buffer (contiguous units in one copy).
+        if !dirty_bricks.is_empty() {
+            let mut rows: Vec<u32> = dirty_bricks.keys().copied().filter(|&r| self.row_size[r as usize] > 0).collect();
+            rows.sort_unstable_by_key(|&r| self.row_unit[r as usize]);
             let mut i = 0;
             while i < rows.len() {
                 let first_unit = self.row_unit[rows[i] as usize] as usize;
@@ -520,25 +623,21 @@ impl BrickAtlas {
                 let mut j = i;
                 while j + 1 < rows.len()
                     && self.row_unit[rows[j + 1] as usize] as usize == end_unit
+                    && (end_unit - first_unit) * UNIT_BYTES < RUN_MOST
                 {
                     j += 1;
                     end_unit += self.row_size[rows[j] as usize] as usize;
                 }
-                if i == j {
-                    let bytes = &self.dirty_bricks[&rows[i]];
-                    queue.write_buffer(&self.atlas_buf, (first_unit * UNIT_BYTES) as u64, bytes);
-                } else {
-                    let mut run = vec![0u8; (end_unit - first_unit) * UNIT_BYTES];
-                    for &r in &rows[i..=j] {
-                        let off = (self.row_unit[r as usize] as usize - first_unit) * UNIT_BYTES;
-                        let bytes = &self.dirty_bricks[&r];
-                        run[off..off + bytes.len()].copy_from_slice(bytes);
-                    }
-                    queue.write_buffer(&self.atlas_buf, (first_unit * UNIT_BYTES) as u64, &run);
+                let size = (end_unit - first_unit) * UNIT_BYTES;
+                let src = batch.room(self, device, queue, size);
+                for &r in &rows[i..=j] {
+                    let off = src + (self.row_unit[r as usize] as usize - first_unit) * UNIT_BYTES;
+                    let bytes = &dirty_bricks[&r];
+                    batch.bytes[off..off + bytes.len()].copy_from_slice(bytes);
                 }
+                batch.copies.push(UploadCopy::Cells { src: src as u64, dst: (first_unit * UNIT_BYTES) as u64, size: size as u64 });
                 i = j + 1;
             }
-            self.dirty_bricks.clear();
         }
 
         // 2. Subblock mask rows (`256` texels × `16` bytes = `4096` bytes/row).
@@ -546,125 +645,88 @@ impl BrickAtlas {
             let mut sb_rows: Vec<u32> = self.dirty_subblock_rows.drain().collect();
             sb_rows.sort_unstable();
             let stride = (SUBBLOCKS_WIDTH as usize) * 16;
-            let raw: &[u8] = bytemuck::cast_slice(&self.subblocks_cpu);
             let mut i = 0;
             while i < sb_rows.len() {
                 let start = sb_rows[i];
                 let mut j = i;
-                while j + 1 < sb_rows.len() && sb_rows[j + 1] == sb_rows[j] + 1 {
+                while j + 1 < sb_rows.len() && sb_rows[j + 1] == sb_rows[j] + 1 && (j + 1 - i) * stride < RUN_MOST {
                     j += 1;
                 }
                 let count = (j - i + 1) as u32;
-                let byte_start = (start as usize) * stride;
-                let byte_end = ((start + count) as usize) * stride;
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.subblocks_tex,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d { x: 0, y: start, z: 0 },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &raw[byte_start..byte_end],
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(stride as u32),
-                        rows_per_image: Some(count),
-                    },
-                    wgpu::Extent3d {
-                        width: SUBBLOCKS_WIDTH,
-                        height: count,
-                        depth_or_array_layers: 1,
-                    },
-                );
+                let size = count as usize * stride;
+                let src = batch.room(self, device, queue, size);
+                let raw: &[u8] = bytemuck::cast_slice(&self.subblocks_cpu);
+                let from = start as usize * stride;
+                batch.bytes[src..src + size].copy_from_slice(&raw[from..from + size]);
+                batch.copies.push(UploadCopy::Rows {
+                    tex: AtlasTexture::Subblocks,
+                    src: src as u64,
+                    bytes_per_row: stride as u32,
+                    width: SUBBLOCKS_WIDTH,
+                    y: start,
+                    z: 0,
+                    rows: count,
+                });
                 i = j + 1;
             }
         }
 
-        // 3. Normals (`Rg8Uint` 512×1 = 1024 B), smooth surface (`R8Uint` 512×1 = 512 B),
-        //    and AO/coverage (`R8Uint` 256×1 = 256 B).
-        if !self.dirty_normals.is_empty() {
-            let zero_1024 = [0u8; 1024];
-            let entries: Vec<(u32, Option<Vec<u8>>)> = self.dirty_normals.drain().collect();
-            for (row, data) in entries {
-                let origin = wgpu::Origin3d {
-                    x: 0,
-                    y: row & ROW_MASK,
-                    z: row >> ROW_BITS,
-                };
-                let nrm_bytes: &[u8] = match data.as_deref() {
-                    Some(d) if d.len() >= 1024 => &d[..1024],
-                    _ => &zero_1024,
-                };
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.tree_normals_tex,
-                        mip_level: 0,
-                        origin,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    nrm_bytes,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(1024),
-                        rows_per_image: Some(1),
-                    },
-                    wgpu::Extent3d {
-                        width: 512,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                );
-
-                let surf_bytes: &[u8] = match data.as_deref() {
-                    Some(d) if d.len() >= 1536 => &d[1024..1536],
-                    _ => &zero_1024[..512],
-                };
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.tree_surface_tex,
-                        mip_level: 0,
-                        origin,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    surf_bytes,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(512),
-                        rows_per_image: Some(1),
-                    },
-                    wgpu::Extent3d {
-                        width: 512,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                );
-
-                let ao_bytes: &[u8] = self
-                    .dirty_cover
-                    .get(&row)
-                    .map(|c| c.as_slice())
-                    .unwrap_or(&zero_1024[..256]);
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.tree_ao_tex,
-                        mip_level: 0,
-                        origin,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    ao_bytes,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(256),
-                        rows_per_image: Some(1),
-                    },
-                    wgpu::Extent3d {
-                        width: 256,
-                        height: 1,
-                        depth_or_array_layers: 1,
-                    },
-                );
+        // 3. Normals (`Rg8Uint` 512×1 = 1024 B), smooth surface (`R8Uint` 512×1 = 512 B), and AO/coverage (`R8Uint` 256×1 = 256 B)
+        //    of the staged rows, the rows that follow each other in a layer in one copy each.
+        if !dirty_normals.is_empty() {
+            let mut rows: Vec<u32> = dirty_normals.keys().copied().collect();
+            rows.sort_unstable();
+            let mut i = 0;
+            while i < rows.len() {
+                let mut j = i;
+                while j + 1 < rows.len() && rows[j + 1] == rows[j] + 1 && (rows[j + 1] & ROW_MASK) != 0 && j + 1 - i < 4096 {
+                    j += 1;
+                }
+                let run = &rows[i..=j];
+                let (y, z, n) = (run[0] & ROW_MASK, run[0] >> ROW_BITS, run.len());
+                for (tex, row_bytes, width) in [(AtlasTexture::Normals, 1024, 512), (AtlasTexture::Surface, 512, 512), (AtlasTexture::Cover, 256, 256)] {
+                    let src = batch.room(self, device, queue, n * row_bytes);
+                    for (k, r) in run.iter().enumerate() {
+                        let out = &mut batch.bytes[src + k * row_bytes..src + (k + 1) * row_bytes];
+                        let data = dirty_normals[r].as_deref();
+                        match tex {
+                            AtlasTexture::Normals => match data {
+                                Some(d) if d.len() >= 1024 => out.copy_from_slice(&d[..1024]),
+                                _ => out.fill(0),
+                            },
+                            AtlasTexture::Surface => match data {
+                                Some(d) if d.len() >= 1536 => out.copy_from_slice(&d[1024..1536]),
+                                _ => out.fill(0),
+                            },
+                            _ => match self.dirty_cover.get(r) {
+                                Some(c) => out.copy_from_slice(c),
+                                None => out.fill(0),
+                            },
+                        }
+                    }
+                    batch.copies.push(UploadCopy::Rows {
+                        tex,
+                        src: src as u64,
+                        bytes_per_row: row_bytes as u32,
+                        width,
+                        y,
+                        z,
+                        rows: n as u32,
+                    });
+                }
+                i = j + 1;
             }
         }
+
+        batch.send(self, device, queue);
+        // (a warm-up's upload kept no longer than it is needed; the maps kept with their room, as `clear` kept it)
+        if batch.bytes.capacity() <= 2 * UPLOAD_MOST {
+            self.upload_cpu = batch.bytes;
+        }
+        let (mut bricks, mut normals) = (dirty_bricks, dirty_normals);
+        bricks.clear();
+        normals.clear();
+        (self.dirty_bricks, self.dirty_normals) = (bricks, normals);
     }
 
     fn grow_layers(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
@@ -814,4 +876,112 @@ fn create_tex_2d_array(
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::GpuContext;
+
+    /// The cells of a test brick: `kinds` materials (1, 2, 4 or more: the three formats), placed by `seed`.
+    fn test_cells(seed: u32, kinds: u32) -> Box<[u8; BRICK_CELLS]> {
+        let mut cells = Box::new([0u8; BRICK_CELLS]);
+        let mut h = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+        for c in cells.iter_mut() {
+            h ^= h << 13;
+            h ^= h >> 17;
+            h ^= h << 5;
+            *c = (h % kinds) as u8 + if kinds > 1 { 0 } else { 3 };
+        }
+        cells
+    }
+
+    fn texture_rows(ctx: &GpuContext, tex: &wgpu::Texture, bytes_per_row: u32, layers: u32) -> Vec<u8> {
+        let size = (bytes_per_row * tex.height() * layers) as u64;
+        let staging = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("atlas-test-read"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bytes_per_row), rows_per_image: Some(tex.height()) },
+            },
+            wgpu::Extent3d { width: tex.width(), height: tex.height(), depth_or_array_layers: layers },
+        );
+        ctx.queue.submit(Some(enc.finish()));
+        ctx.map_and_read(&staging, size).expect("read back")
+    }
+
+    /// Staged rows read back as they were staged: contiguous rows, scattered ones, rows across a layer's end, a row staged twice, a
+    /// released row, with an upload far smaller than what is staged (sent several times in one flush) and over two flushes.
+    #[test]
+    fn a_flush_writes_what_was_staged() {
+        let Ok(ctx) = GpuContext::new_headless() else { return };
+        let (device, queue) = (&*ctx.device, &*ctx.queue);
+        let mut atlas = BrickAtlas::new(device);
+        atlas.upload_most = 16 << 10;
+        let mut rows: Vec<u32> = (0..40).collect();
+        rows.extend([100, 205, 777, 2045, 2046, 2047, 2048, 2049, 4095, 4096, 6000]);
+        // (row -> its cells, its normals and surface, its cover)
+        let mut expect: FxHashMap<u32, (Box<[u8; BRICK_CELLS]>, Option<Vec<u8>>, Option<[u8; 256]>)> = FxHashMap::default();
+        for round in 0..2u32 {
+            for (i, &row) in rows.iter().enumerate() {
+                // (the second flush: a third of the rows staged again)
+                if round == 1 && i % 3 != 0 {
+                    continue;
+                }
+                let seed = row * 7 + round * 1000;
+                let cells = test_cells(seed, [1, 2, 4, 9][(row as usize + round as usize) % 4]);
+                atlas.stage_brick(device, queue, row, &cells, None);
+                let normals = match row % 3 {
+                    0 => None,
+                    1 => Some((0..1024).map(|k| (k as u32 * 31 + seed) as u8).collect::<Vec<u8>>()),
+                    _ => Some((0..1536).map(|k| (k as u32 * 17 + seed) as u8).collect::<Vec<u8>>()),
+                };
+                let cover = (row % 2 == 0).then(|| std::array::from_fn(|k| (k as u32 + seed) as u8));
+                atlas.stage_normals(row, normals.as_deref(), cover.as_ref());
+                expect.insert(row, (cells, normals, cover));
+            }
+            if round == 0 {
+                // (staged twice before a flush: the second kept; staged then released: nothing of it sent)
+                let again = test_cells(99, 9);
+                atlas.stage_brick(device, queue, 5, &again, None);
+                expect.get_mut(&5).unwrap().0 = again;
+                atlas.stage_brick(device, queue, 9000, &test_cells(5, 9), None);
+                atlas.stage_normals(9000, Some(&[7u8; 1536]), Some(&[7u8; 256]));
+                atlas.release_row(9000);
+            }
+            atlas.flush(device, queue);
+
+            let layers = 5;
+            let nrm = texture_rows(&ctx, &atlas.tree_normals_tex, 1024, layers);
+            let surf = texture_rows(&ctx, &atlas.tree_surface_tex, 512, layers);
+            let cover = texture_rows(&ctx, &atlas.tree_ao_tex, 256, layers);
+            let sb = texture_rows(&ctx, &atlas.subblocks_tex, SUBBLOCKS_WIDTH * 16, 1);
+            let sb_cpu: &[u8] = bytemuck::cast_slice(&atlas.subblocks_cpu);
+            for (&row, (cells, normals, cov)) in &expect {
+                let r = row as usize;
+                let fmt = brick_format(cells);
+                let want: Vec<u8> = if fmt.size == 8 { cells.to_vec() } else { bytemuck::cast_slice(&pack_brick_words(cells, &fmt)).to_vec() };
+                let got = ctx.read_buffer_sync(&atlas.atlas_buf, (atlas.row_unit[r] as usize * UNIT_BYTES) as u64, want.len() as u64).unwrap();
+                assert!(got == want, "round {round}, row {row}: its cells");
+                assert_eq!(&sb[r * 16..r * 16 + 16], &sb_cpu[r * 16..r * 16 + 16], "round {round}, row {row}: its subblocks");
+                let n = normals.as_deref();
+                let want_n = n.filter(|d| d.len() >= 1024).map_or(vec![0; 1024], |d| d[..1024].to_vec());
+                let want_s = n.filter(|d| d.len() >= 1536).map_or(vec![0; 512], |d| d[1024..1536].to_vec());
+                let want_c = cov.map_or(vec![0; 256], |c| c.to_vec());
+                assert!(nrm[r * 1024..(r + 1) * 1024] == want_n[..], "round {round}, row {row}: its normals");
+                assert!(surf[r * 512..(r + 1) * 512] == want_s[..], "round {round}, row {row}: its surface");
+                assert!(cover[r * 256..(r + 1) * 256] == want_c[..], "round {round}, row {row}: its cover");
+            }
+            // (row 9000, released: its normals never sent)
+            assert!(nrm[9000 * 1024..9001 * 1024].iter().all(|&b| b == 0), "row 9000, released: its normals sent");
+            assert!(cover[9000 * 256..9001 * 256].iter().all(|&b| b == 0), "row 9000, released: its cover sent");
+        }
+    }
 }
