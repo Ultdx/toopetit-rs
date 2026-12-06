@@ -4601,3 +4601,34 @@ pixels darker by more than 10 levels); `test-forest` and `test-landscape` (its o
 
 **Cost** (1920×1080, 600 frames, `--distance=14`, A-B-A-B, GPU ms): mountains 8.17, 8.30, 8.17, 8.31 (+0.13), flying 4.97, 5.03, 4.94, 5.04 (+0.08);
 test-forest 8.54, 8.57, 8.44, 8.58 (+0.08), flying 6.12, 6.17, 6.16, 6.21 (+0.05). Its tiles drawn: the sun-map pass 0.09 ms both ways.
+
+---
+
+### Session 42, Suite 3 (branch `claude/b2-regional`) — 06/12/2026 : perf's Hotspot #1, a Blast Into a Regional Building
+
+**Reproduced** without the GPU (`tp-world/tests/regional_blast_profile.rs`, `#[ignore]`: perf's walk of 20 blasts of 1.5 m and force 1,600,
+a spiral around where the scene's camera looks, 6 steps apart): blast calls of 120 to 240 ms, as perf measured in `tp-bench` (160 to 346 ms
+on `main` after Track A). With timers (not kept): the gates and the break checks take under 1.2 ms. In most of these blasts the building
+already has its share of the fracture queue (`break_by_blast` false), so the blast carves its crater at once (`blast_crater`): **2 to 4.3
+million cells**, through walls. `damage_cells` took 79 to 102 ms (27 million cells of the blast's box, one hashed `get` each) and
+`take_cells` 37 to 147 ms (a `get` and a `set` each, every `set` six to eight hashed lookups).
+
+**Fixed (in physics-port's `actor_parts.rs`, small, the same results):**
+- `damage_cells` finds its cells by runs: each brick is looked up once for a row's run of up to 16 cells, air is skipped by the run, and a
+  box past 2^18 cells goes by slices of z on all threads, concatenated in z order. The cells and their order are as before
+  (`a_craters_cells_by_runs_of_bricks_are_those_read_one_by_one`, against the old loop).
+- `take_cells` reads all cells first, then writes them, both by runs: `SparseVolume::read_cells` and `SparseVolume::clear_cells` (new, in
+  `tp-voxel`). `clear_cells` leaves the volume as `set(…, 0)` one by one does: bricks and counts, the bricks' and the volume's revisions,
+  dirty bricks, written rows, and one directory bump per cell. The test `tp-voxel/tests/clear_cells.rs` checks uniform, detailed and
+  clipped bricks, repeated cells and cells outside.
+
+**Measured** (the repro A-B-A-B under the bench lock; A = the branch before, B = after; CPU load not read): `big-city`'s blast calls,
+median 108.8 / 116.2 → 29.5 / 30.1 ms, worst 210 / 216 → 75 / 101; `fortress`'s, median 153.5 / 153.3 → 44.6 / 46.2 ms, worst 238 / 240 →
+123 / 121. The steps are unchanged (`big-city` median 28 ms, `fortress` 8). What is left: the largest craters (4 million cells) at about
+28 ns a cell, and the step's own 30 to 90 ms in `big-city` (perf's "stream"), not looked at.
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings and the wasm check clean (before the merge of `main` 39b3e9b);
+`tp-voxel`'s tests (with the 2 new ones), `tp-world`'s lib tests (with the new one), and its blast, crater, fracture, actor and terrain
+tests: `actors_oracle`, `blast_floating`, `blast_fragments`, `blast_loose`, `constructions`, `craters_oracle`, `fracture_gates`,
+`fractures_world`, `knock_spin`, `model_actor_tools`, `regional_fracture_oracle`, `regional_matter_oracle`, `settled_chunks`,
+`terrain_edits`, `terrain_islands`, all passed.
