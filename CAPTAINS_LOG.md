@@ -4653,8 +4653,10 @@ theirs), so a driver who got in was taken out of the world (`actor-remove/v1`) u
 - **The chase camera backed into the ground behind a vehicle (a fix, seen in the shots below).** A ray cast from inside a body meets it
   at once (distance 0): stepping 2 cm at a time, its 16 casts never got out of the vehicle, so it never saw the ground or a wall behind
   and stayed at its full distance, in them (a black picture in caves). On a hit of its own, its ray now goes on from where it leaves
-  that object's box (`camera::leaves`, the turret's too). The SDK's test has it, looking up behind a car: the eye was 2.3 m under the
-  ground, it is now over it.
+  that object's box (`camera::leaves`, the turret's too); and the static matter is cast alone as well (`camera::static_hit`): `raycast`
+  keeps the nearest of it and the dynamic bodies, so a body the ray starts in hid the ground, and the jump to the box's exit would step
+  over the ground inside the box (a slope, a plane's wide box). The SDK's test has it, looking up behind a car: the eye was 2.3 m under
+  the ground, it is now over it.
 
 **A tank's gun (E1's turret inputs, the cheapest of what was left).** `tp_sdk::game::turret`, after the oracle demo's turret (`match.ts`:
 the gunner aims where the view looks, a press fires a rocket, a reload between):
@@ -4663,9 +4665,10 @@ the gunner aims where the view looks, a press fires a rocket, a reload between):
   every 1.5 s of the world's time; refused while it reloads (`reloading`), or with nothing within 200 m.
   - The aim's ray is cast from where it leaves the box of the vehicle and its riders: a ray cast from inside a body meets it at once,
     and stepping 2 cm at a time through an 8 m hull never got out.
-- **Refused when it would land on its own ground** ("Too close: aim past the vehicle", not fired): a view looking steeply down through the
-  tank meets the ground under it, where the first shot in `tp-app` landed (`tank-gun-under-itself.png`). A landing point within the
-  blast's radius of the vehicle's footprint is refused; raising the view fires.
+- **From the muzzle when the view looks down through the tank**: a chase view looks down at the tank, through it, at the ground under
+  it, where the first shot in `tp-app` landed (`tank-gun-under-itself.png`). When the view's landing point is within the blast's radius
+  of the vehicle's footprint, the shell leaves the muzzle along the view instead (the line from its barrel); it is refused only when
+  that too would land on its own ground ("Too close: aim past the vehicle", not fired), a view looking steeply down.
 - **The scenes' tanks have their gun in the hull**: it does not turn. The shell lands where the crosshair is; nothing flies (no tracer).
 - **In `tp-app` and the demo**, the left button while driving a tank fires its gun. The blast is seen and felt as the Explode tool's (its
   shock wave and the camera's shake, `blast_seen`, now shared by both), and the HUD says when the gun is ready.
@@ -4688,11 +4691,13 @@ the gunner aims where the view looks, a press fires a rocket, a reload between):
 The SDK's 16 tests pass:
 - `a_vehicle_of_another_scene_is_spawned_driven_and_left` now has the driver listed, riding over the car, carried 3 s with it, and out
   beside it; and the chase view, looking up behind the car, over the ground (it was 2.3 m under it);
-- the new `a_tanks_gun_fires_past_it_and_reloads`: looking down through the tank, refused; from behind and over it, through it, the
-  shell lands 6 m past its front, then the gun reloads.
+- the new `a_tanks_gun_fires_past_it_and_reloads`: looking steeply down through the tank, refused; from behind and over it, through
+  it, the shell lands 6 m past its front; the gun reloads; looking down through it as a chase view does (0.5 rad), the shell leaves
+  the muzzle and lands past its front.
 
-`tp-world`'s `actors_oracle` (with `seats_taken_and_left_as_the_oracles`) and `vehicles_world` pass (the oracle's cart keeps its three
-seats; a seat changes nothing in a vehicle's physics). No bench: nothing here is on a gate's path (a seat is a vehicle's spec, its
+`tp-world`'s lib tests, `actors_oracle` (with `seats_taken_and_left_as_the_oracles`), `vehicles_world`, `columns_oracle`, `crash_world`
+and `fracture_gates` (the tests that make vehicles) pass: the oracle's cart keeps its three seats, a seat changes nothing in a
+vehicle's physics. No bench: nothing here is on a gate's path (a seat is a vehicle's spec, its
 rider's parts have no body; the chase view casts a few rays a frame while a vehicle is driven).
 
 **Left:** the panel's spawning of a vehicle could look for flat room for its footprint (a plane in a ravine, a car on another's roof).
