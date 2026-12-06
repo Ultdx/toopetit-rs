@@ -4692,11 +4692,17 @@ the gunner aims where the view looks, a press fires a rocket, a reload between):
   shock wave and the camera's shake, `blast_seen`, now shared by both), and the HUD says when the gun is ready.
 - `--play` takes `gun`, and `vehicle=<n>` to spawn the catalogue's n-th vehicle (0 the car, 1 the tank, 2 the plane).
 
-**Seen in `tp-app`** (release, `--play`, pictures in `toopetit-rs-wt/notes/`):
-- `seat-car.png`, `seat-tank.png` (`test-vehicles`, the scene's own car and tank: a character spawned beside them, taken, E): the driver
-  stands out of the car's roof and the tank's turret from the hips up, facing forward; 2 s of driving, the same.
-- `seat-plane.png` (`test-vehicles`, the catalogue's plane): the driver in the cockpit, seen through its canopy.
-- `seat-car-caves.png` (`caves`, the catalogue's car, 2 s of driving, with the chase fix): the driver on the roof, the view clear.
+**Seen in `tp-app`** (release, `--play`, pictures in `toopetit-rs-wt/notes/`; the build each came from in brackets):
+- `seat-car.png`, `seat-tank.png` (`test-vehicles`, the scene's own car and tank: a character spawned beside them, taken, E; 964913e):
+  the driver stands out of the car's roof and the tank's turret from the hips up, facing forward; 2 s of driving, the same.
+- `seat-plane.png` (`test-vehicles`, the catalogue's plane; 964913e): the driver in the cockpit, seen through its canopy.
+- `seat-car-caves.png` (`caves`, the catalogue's car, 2 s of driving, with the chase fix; 9bd502a): the driver on the roof, the view
+  clear.
+- `tank-gun.png`, `tank-gun-shallow.png` (`test-vehicles`, the scene's tank, the left button's `gun` from the chase view; 5e94a46): at
+  0.49 rad down, "Shell: 883063 cells blown away, 4 m off" (from the muzzle), at 0.25 rad "5 m off" (where the view meets the ground),
+  past the tank's front both times, the tank whole; a press 0.5 s later "Reloading (1.0 s)", the next fires.
+- A `tp-app` built on `main` 823f7c8 overflowed its main thread's stack loading `test-vehicles` (not `caves`); `main` 0cd7eb6's 16 MB
+  stack, merged, loads it.
 - The first shots in `caves` were a green or black picture: the chase view backed into the hill behind (the fix above).
 - `seat-plane-caves.png` (`caves`, the catalogue's plane spawned from a view over open ground): the driver in its cockpit, the chase view
   clear. From the scene's own view, the plane is still black: that view's centre is on a ravine's edge, and the plane spawned there
@@ -4705,7 +4711,7 @@ the gunner aims where the view looks, a press fires a rocket, a reload between):
 - The `--play` scripts spawn a vehicle and then a character where the view's centre meets the ground: on `test-vehicles`, that was the
   scene's car's roof, so the catalogue's vehicles landed on it and fell over. The pictures kept are of runs that don't.
 
-**Verification** (on `main` 823f7c8 merged): `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean.
+**Verification** (on `main` 0cd7eb6 merged): `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean.
 The SDK's 16 tests pass:
 - `a_vehicle_of_another_scene_is_spawned_driven_and_left` now has the driver listed, riding over the car, carried 3 s with it, and out
   beside it; and the chase view, looking up behind the car, over the ground (it was 2.3 m under it);
@@ -4713,7 +4719,7 @@ The SDK's 16 tests pass:
   it, the shell lands 6 m past its front; the gun reloads; looking down through it as a chase view does (0.5 rad), the shell leaves
   the muzzle and lands past its front.
 
-`tp-world`'s lib tests, `actors_oracle` (with `seats_taken_and_left_as_the_oracles`), `vehicles_world`, `columns_oracle`, `crash_world`
+`exploration-demo`'s gun, keys and HUD are checked (`cargo check`), not run. `tp-world`'s lib tests, `actors_oracle` (with `seats_taken_and_left_as_the_oracles`), `vehicles_world`, `columns_oracle`, `crash_world`
 and `fracture_gates` (the tests that make vehicles) pass: the oracle's cart keeps its three seats, a seat changes nothing in a
 vehicle's physics. No bench: nothing here is on a gate's path (a seat is a vehicle's spec, its
 rider's parts have no body; the chase view casts a few rays a frame while a vehicle is driven).
