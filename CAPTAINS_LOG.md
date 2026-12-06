@@ -4698,3 +4698,11 @@ The largest frames of the release `tp-app` at 87b05f6, by the sizes passed to `_
 At a first load that is about 1,012 KB deep, against Windows' 1 MB. The app's state (renderer, world, panels) is built and moved by value
 on the main thread, so it should be boxed (`Box<VoxelRenderer>`, `Box<VoxelWorld>`, `Option<Box<ActiveApp>>`) rather than built on
 the stack. `drop_later`'s 147 KB frame on its own thread is the same `VoxelWorld` by value.
+
+**Checked while moving** (the deferral's normals run after each walk, outside the walk's 4 ms): perf's walks of 20 s (`tp-bench gpu --fly
+--walk --speed=8 --pace=60 --frames=1200 --sim=0.1 --slow=33`), A-B-A-B under the bench lock, both exes with an 8 MB stack.
+- `big-city`: frames over 33 ms, A 109 / 75 against B 125 / 55; over 50 ms, 12 / 7 against 10 / 7; worst 150 / 151 ms against 116 /
+  131. The objects' sync in the slow frames had a median of 5.6 / 3.8 ms against 5.3 / 5.3.
+- `test-forest`: 1 / 0 frames over 33 ms on both sides.
+
+The noise between runs is larger than any difference: no rise. Kept.
