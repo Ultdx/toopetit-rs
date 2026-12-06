@@ -174,6 +174,9 @@ struct ActiveApp {
     play: std::collections::VecDeque<(Instant, String)>,
     played: Option<(String, f64, u32)>,
     done: bool,
+    /// `TP_LOAD_TRACE`: when the last load ended, the regional nodes sampled and when that count last changed, until it rests for a
+    /// second with no request in flight (then printed).
+    regional_wait: Option<(Instant, u64, Instant)>,
     active_tool: SandboxTool,
     /// The Slice tool's cut, turned about the line of sight (eighths of a turn from upright).
     slice_turn: u32,
@@ -289,6 +292,8 @@ impl ActiveApp {
         // (14 km for any scene with terrain, Yohan's wish; `--view-km=km` for every scene with a view, `--view-km=0` the scene's own)
         renderer.options.view_distance_m = cfg.measure.view_km.filter(|&km| km > 0.0).map(|km| (km * 1000.0) as f32);
         renderer.options.outdoor_view_m = cfg.measure.view_km.is_none().then_some(14_000.0);
+        // (and a far sun map's world sheet for the scenes that set none: the far hills and canopy shadowed past 600 m)
+        renderer.options.default_sun_world = true;
 
         let source = FsAssetSource::new(&cfg.scenes_dir);
         let available_scenes = list_scenes(&source)
@@ -397,6 +402,7 @@ impl ActiveApp {
             play: cfg.play.iter().map(|(s, a)| (Instant::now() + Duration::from_secs_f64(*s), a.clone())).collect(),
             played: (!cfg.play.is_empty()).then(|| ("start".to_string(), 0.0, 0)),
             done: false,
+            regional_wait: std::env::var_os("TP_LOAD_TRACE").map(|_| (Instant::now(), 0, Instant::now())),
         })
     }
 
@@ -461,6 +467,7 @@ impl ActiveApp {
                         (t_warm - t_world).as_secs_f64(),
                         t_warm.elapsed().as_secs_f64()
                     );
+                    self.regional_wait = std::env::var_os("TP_LOAD_TRACE").map(|_| (Instant::now(), 0, Instant::now()));
                     self.set_toast(format!("Loaded scene '{scene_id}'"));
                 }
                 Err(e) => self.set_toast(format!("Renderer load error: {e}")),
@@ -1044,6 +1051,16 @@ impl ActiveApp {
             elapsed_s,
         ) {
             self.last_stats = stats;
+        }
+        // (`TP_LOAD_TRACE`: how long after the load the regional objects went on refining: until their last node came)
+        if let Some((loaded, n, at)) = self.regional_wait {
+            let (now_n, busy) = (self.renderer.objects.regional_received(), self.renderer.objects.regional_busy());
+            if now_n != n {
+                self.regional_wait = Some((loaded, now_n, Instant::now()));
+            } else if busy == 0 && at.elapsed().as_secs_f64() > 1.0 {
+                eprintln!("tp-app: regional nodes settled {:.2} s after the load ({now_n} sampled)", (at - loaded).as_secs_f64());
+                self.regional_wait = None;
+            }
         }
         // (`--shot`: this frame drawn again offscreen and saved, as `tp-bench gpu` saves its; with `--shot-ui`, once the panels are
         // drawn over it, below)

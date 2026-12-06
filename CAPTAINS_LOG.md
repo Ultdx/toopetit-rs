@@ -4538,3 +4538,115 @@ is a guess per bench window.
 scene's camera below the second fall): the streaks' changes 0.1 s apart move down the river, toward the eye, in 9 windows of 9 over the 3 s
 (3 to 5 px left and 5 to 9 down each 0.1 s). A contact sheet and the sequence as a GIF: `toopetit-rs-wt
 otes\water-current-test-river*`.
+
+---
+
+### Session 38, B4 (branch `b4-lod`) — 06/12/2026 : The Pyramid's Rings of Light, a Level's Normal Blended Into the Next
+
+**Reproduced** (`dunes`, the play test's flight from (-25.49, 83.57, -31.26) toward the pyramid, `tp-bench gpu --fly --speed=10 --aa=none`): a
+curved dark band sweeps down the face as the eye flies, then a second one, blocks flashing inside them. Not the sun's maps, the light grids,
+the contact shadows nor the ambient occlusion (each turned off in turn, the bands stay; the sun and sky are 1 there). The bands follow the
+tree's levels (the LOD view): with a probe of the hit's normal, how it was found and its level, raw in view 3, the face (matter 22, no
+smoothing) is shaded by each 2³ block's stored normal at levels 3 to 5. Its steps of 70 cm are resolved at levels 3 and 4: seen nearly edge
+on from the eye's height, their risers' blocks fill 90 % of the face, normal about (0, 0.2, -1), n.L 0.05; at level 5 the blocks of 64 cm
+average them into the slope's normal, about (0, 0.7, -0.7), n.L 0.6. Each level boundary switched from one to the other at once: a ring of
+light, and the treads' blocks (normal (0, 1, 0)) flashing where it passed. The generator's normals are right at every level (the CPU's probe:
+the mean (0, 0.61, -0.79) from level 3 up); what changes is which blocks the eye sees.
+
+**Fix** (`view_tile_compute*.wgsl`, `lodNormal`, once per pixel after the trace): a terrain hit's stored normal is blended into its parent
+level's block normal over the far half of the distances where the selection keeps its level (`log2((t + bias) × detail) - k`), as a texture's
+mip levels are: at the boundary the nearer level shows the next one's normal, the switch has nothing left to show. The parent's brick is found by
+`treeBrickAt` (a walk from the root). The face now darkens gradually from far to near instead of in rings (risers seen edge on are dark: that
+part is right).
+
+**Test** (`lod_normals.rs`, `dunes`, 640×360, no TAA): from 67, 113 and 160 m along the flight, the rows where the level changes on the face
+(the LOD view's chromaticity over the image's middle fifth), and the face's light over 10 rows on each side. `main` `d658e65`: 10 % step at 160 m
+flown (fails); this branch: 3 % (passes, under 7 %).
+
+**Cost** (`tp-bench gpu` at `d658e65` + this branch, 1920×1080, `--detail=0.5 --reach=3 --near-crowns=1`, A-B-A-B, the view pass in ms): dunes 4.44,
+4.64, 4.46, 4.55 (+0.15); test-forest 5.26, 5.27, 5.26, 5.27 (0); mountains 5.31, 5.36, 5.37, 5.39 (+0.04). Dunes' whole frame 8.50, 8.68,
+8.53, 8.61 (+0.13 ms). Blending over the whole band (first try, on `56d1e7b`): dunes +0.11, test-forest +0.17, mountains +0.10.
+
+**Left:** the face's mid-distance darkening itself (risers seen edge on); a view-dependent prefilter would be needed for a coarse level to show
+what the fine ones would.
+
+---
+
+### Session 38, B3 (branch `b3-stipple`) — 06/12/2026 : The Fortress' Shadows Without the TAA, Not a Stipple
+
+**Reproduced** (`fortress`, `tp-bench gpu --aa=none`, `--style=pixel`, 1280×720, `main`'s play build): without the TAA the walls' shadows on the
+court and their shaded faces are a stipple of lit and dark pixels, a checkerboard in the 16-bit style, and the keep's rooms crawl: 3.6 % of the
+pixels move from one frame to the next over the court, 23 % in the keep, a still view. The task's leads (the sun maps' taps turned per pixel,
+the fine and near maps met by the noise, the maps' fade) were not it: **the fortress has no terrain, so no sun maps nor light grids**
+(`plan_sun_maps` plans none without terrain); its sun and sky are traced per pixel (a probe: the maps cover no pixel, the sun is traced
+everywhere). The sun's ray was turned within the sun's disc by the pixel's noise (soft edges, averaged by the TAA); its sharp ray without the
+TAA waited on `P.grids.y` (the oracle's `sunRays` reach), which nothing sets here. The sky's one ray per pixel in a cone of 60° made the
+shadows' insides a stipple (a shadow's light is all sky). And the noise moved at every frame with or without the TAA (`P.jitter.z`).
+
+**Fix** (`ray_phase42.wgsl`, `ray_phase42_toon.wgsl`, without the TAA only, `P.jitter.w` 2; with it nothing changes):
+- the noise the same at every frame (nothing averages it): a still view holds still;
+- every traced sun ray along the sun's direction: sharp edges, no dots (the oracle's own intent for its near rays);
+- the sky's ray along its cone's axis (the normal bent up): the sky seen or not changes with the surface, not the pixel;
+- the sun maps' taps unturned (rot 0.5) and the maps' fade without its dissolve (the new map at once), for the scenes that have maps.
+
+**After** (the same views, `B`): moving pixels 3.6 % → 0 over the court, 23 % → 0 in the keep, 3.3 % → 0 in the 16-bit style; lone pixels
+(standing out by more than 24 levels from both neighbours along x or y) 3.2 % → 0.2 % over the court, 13 % → 0 in the keep. The shadows are
+whole shapes, the merlons' outlines sharp; the 16-bit style's are flat. Ambient occlusion without the TAA is coarser (one direction per
+surface): the simplest option that has no stipple, tonight's rule.
+
+**Test** (`still_shadows.rs`, `fortress`, 640×360, no TAA, 240 frames then three): pixels moving by more than 12 levels from one frame to the
+next under 0.1 %, lone pixels under 1 %. `main` `20884dd`: 8,344 and 8,391 moving, 7,563 lone of 230,400 (fails); this branch: 0 and 0, 1,083.
+
+**Cost** (`tp-bench gpu --aa=none`, 1920×1080, A-B-A-B, GPU ms): fortress 10.34, 8.38, 10.41, 8.31 (−2.0 ms: the sun's and sky's rays of a
+surface go one way); test-forest 12.66, 12.64, 12.63, 12.64 (none). With the TAA the shaders take the same paths as before.
+
+**Left:** with the TAA, the traced sun's soft edges and the sky's rays are still noise averaged by the history, which shows when the eye moves.
+
+---
+
+### Session 38, Suite (branch `sun-world`) — 06/12/2026 : A Far Sun Map's World Sheet for the Scenes That Set None
+
+**Asked** (trees, through the coordinator): with `tp-app`'s 14 km view, a scene without its own `sunMapWorld` had no shadows past the far map's
+600 m: its far hills and canopy unshadowed. The oracle sets one in `test-landscape` alone (6 km for a view of 10 km).
+
+**Done** (`RenderOptions::default_sun_world`, off by default, `tp-app` on; `tp-bench gpu --sun-world-default`): a scene with terrain that sets no
+world sheet gets one of `0.6 ×` its view distance, from the far map's range to 6 km (`default_sun_world`, `test-landscape`'s ratio and cap: 6 km
+at 14 km, 720 m at 1.2 km, none within 600 m). The benches and goldens keep the scene's, as with `outdoor_view_m`. Unit test:
+`a_scene_without_a_world_sheet_gets_one_from_its_view_distance`.
+
+**Seen** (`tp-bench gpu --distance=14`, 1280×720, 300 frames): at 17 h, `mountains`' valley lies in the shade of its far ridges (28.6 % of the
+pixels darker by more than 10 levels); `test-forest` and `test-landscape` (its own sheet) unchanged. At 10.5 h, no pixel changes in either.
+
+**Cost** (1920×1080, 600 frames, `--distance=14`, A-B-A-B, GPU ms): mountains 8.17, 8.30, 8.17, 8.31 (+0.13), flying 4.97, 5.03, 4.94, 5.04 (+0.08);
+test-forest 8.54, 8.57, 8.44, 8.58 (+0.08), flying 6.12, 6.17, 6.16, 6.21 (+0.05). Its tiles drawn: the sun-map pass 0.09 ms both ways.
+
+---
+
+### Session 42, Suite 3 (branch `claude/b2-regional`) — 06/12/2026 : perf's Hotspot #1, a Blast Into a Regional Building
+
+**Reproduced** without the GPU (`tp-world/tests/regional_blast_profile.rs`, `#[ignore]`: perf's walk of 20 blasts of 1.5 m and force 1,600,
+a spiral around where the scene's camera looks, 6 steps apart): blast calls of 120 to 240 ms, as perf measured in `tp-bench` (160 to 346 ms
+on `main` after Track A). With timers (not kept): the gates and the break checks take under 1.2 ms. In most of these blasts the building
+already has its share of the fracture queue (`break_by_blast` false), so the blast carves its crater at once (`blast_crater`): **2 to 4.3
+million cells**, through walls. `damage_cells` took 79 to 102 ms (27 million cells of the blast's box, one hashed `get` each) and
+`take_cells` 37 to 147 ms (a `get` and a `set` each, every `set` six to eight hashed lookups).
+
+**Fixed (in physics-port's `actor_parts.rs`, small, the same results):**
+- `damage_cells` finds its cells by runs: each brick is looked up once for a row's run of up to 16 cells, air is skipped by the run, and a
+  box past 2^18 cells goes by slices of z on all threads, concatenated in z order. The cells and their order are as before
+  (`a_craters_cells_by_runs_of_bricks_are_those_read_one_by_one`, against the old loop).
+- `take_cells` reads all cells first, then writes them, both by runs: `SparseVolume::read_cells` and `SparseVolume::clear_cells` (new, in
+  `tp-voxel`). `clear_cells` leaves the volume as `set(…, 0)` one by one does: bricks and counts, the bricks' and the volume's revisions,
+  dirty bricks, written rows, and one directory bump per cell. The test `tp-voxel/tests/clear_cells.rs` checks uniform, detailed and
+  clipped bricks, repeated cells and cells outside.
+
+**Measured** (the repro A-B-A-B under the bench lock; A = the branch before, B = after; CPU load not read): `big-city`'s blast calls,
+median 108.8 / 116.2 → 29.5 / 30.1 ms, worst 210 / 216 → 75 / 101; `fortress`'s, median 153.5 / 153.3 → 44.6 / 46.2 ms, worst 238 / 240 →
+123 / 121. The steps are unchanged (`big-city` median 28 ms, `fortress` 8). What is left: the largest craters (4 million cells) at about
+28 ns a cell, and the step's own 30 to 90 ms in `big-city` (perf's "stream"), not looked at.
+
+**Verification:** `cargo check --workspace --all-targets` 0 warnings and the wasm check clean (before the merge of `main` 39b3e9b);
+`tp-voxel`'s tests (with the 2 new ones), `tp-world`'s lib tests (with the new one), and its blast, crater, fracture, actor and terrain
+tests: `actors_oracle`, `blast_floating`, `blast_fragments`, `blast_loose`, `constructions`, `craters_oracle`, `fracture_gates`,
+`fractures_world`, `knock_spin`, `model_actor_tools`, `regional_fracture_oracle`, `regional_matter_oracle`, `settled_chunks`,
+`terrain_edits`, `terrain_islands`, all passed.

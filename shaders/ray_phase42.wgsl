@@ -1089,7 +1089,8 @@ fn sunNearFine(p: vec3f, n: vec3f, rot: f32) -> vec2f {
   // fade; without the TAA, a dissolve): the same search and the same taps, in that map, in its place beside the one read now.
   // (and a hash of the point's millimetre: the pixels of a body that moves all have the same noise, 0.5: a tool held in first
   // person went from one map to the other at once, 28 frames into a fade of 32, a jump of 2 to 6 levels)
-  if (F.o.w > 0.0 && fract(rot * 3.0 + 0.61 + hash3(floor(p * 1000.0))) < F.o.w) { O = F.o.xyz; U = F.u.xyz; V = F.v.xyz; L = F.l.xyz; fo = F.f.xy; fs = F.f.w; first = i32(F.f.z); }
+  // ((B3) without the TAA nothing averages the dissolve: the new map at once)
+  if (F.o.w > 0.0 && P.jitter.w < 1.5 && fract(rot * 3.0 + 0.61 + hash3(floor(p * 1000.0))) < F.o.w) { O = F.o.xyz; U = F.u.xyz; V = F.v.xyz; L = F.l.xyz; fo = F.f.xy; fs = F.f.w; first = i32(F.f.z); }
   let lean = 1.5 + 1.5 * (1.0 - clamp(dot(n, L), 0.0, 1.0));
   let dN = p + n * texelN * lean - O;
   let uvN = vec2f(dot(dN, U), dot(dN, V)) / texelN + sizeN * 0.5 - 0.5;
@@ -1348,8 +1349,9 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
   // before, so that the first cell crossed gives the face).
   var t0 = 0.0;
   
-  // Noise of the lighting rays (TAA: a new one every frame, averaged by the history).
-  let shift = P.jitter.z * 5.588238;
+  // Noise of the lighting rays (TAA: a new one every frame, averaged by the history). (B3) Without the TAA, P.jitter.w 2, the same at
+  // every frame: nothing averages it, a new one each frame made the fortress' rooms and the 16-bit style's shadows crawl.
+  let shift = select(0.0, P.jitter.z * 5.588238, P.jitter.w < 1.5);
   var noise = select(vec2f(0.5, 0.0), vec2f(ign(position.xy + shift), ign(position.xy + vec2f(47.0, 17.0) + shift)), P.jitter.w > 0.0);
   var sunVis = 1.0; var skyVis = 1.0; var lightVis = 1.0; var picked = -1;
   var cached = vec4f(-1.0); var reused = false; var baked = false; var bakedSun = -1.0; var skyKept = false; var nearAo = -1.0; var gridSky = -1.0;
@@ -1469,7 +1471,8 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
     // (a transparent or polished look too, at its second ray, phase 31: its sun and sky traced from a noise per pixel, half their sky rays
     // stopped by the roof, a checkerboard over a car's windows and all that is seen through them, averaged only by a history)
     let surface = (stage == 0 && kind == 0) || (stage == 1 && kind >= 3);
-    if (surface) { mapSun = sunMapVis(p0, hit.n, noise.x); }
+    // ((B3) without the TAA, the maps' taps unturned: their soft edges smooth, not a stipple; the fine map met at one line)
+    if (surface) { mapSun = sunMapVis(p0, hit.n, select(noise.x, 0.5, P.jitter.w > 1.5)); }
     if (surface && gridSky >= 0.0) {
       // (times the local occlusion: corners, the foot of rocks, hollows darker; near, the contact occlusion of the cells, phase 26.6)
       localAo *= gridOcclusion(p0, hit.n) * contactAo(hit);
@@ -1534,8 +1537,10 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
       if (next == 2 && mapSun >= 0.0 && bakedSun < 0.0 && !bodyRay) { sunVis = mapSun; next = 3; }
       if (next == 2) {
         if (!baked && bakedSun < 0.0 && P.sunDir.w > 0.0 && hit.t < P.lighting.w && dot(n, P.sunDir.xyz) > 0.0 && dot(P.sunColor.xyz, vec3f(1.0)) > 0.01) {
-          // (a sun of ~1.5°: soft edges once averaged; without a TAA to average them, sunRays: a sharp edge, no dots)
-          ro = lro; dir = around(P.sunDir.xyz, 1.0 - select(0.00035 * noise.x, 0.0, P.jitter.w > 1.5 && P.grids.y > 0.0), 6.2831853 * noise.y); maxT = P.sunDir.w; skipMat = select(-1, -2, P.looksOn.w > 0.0); rayDetail = P.lighting.z; rayBias = hitLod * mix(1.0, rayDetail, coarse) / rayDetail; rayGrow = sunGrow; t0 = lift * 0.5; if (bodyRay) { skip = TREE_ID; bodyRays = 1; } stage = 2; anyHit = true; issued = true; break;
+          // (a sun of ~1.5°: soft edges once averaged; without a TAA to average them: a sharp edge, no dots. (B3) Every traced sun ray,
+          // not only the near ones of sunRays (P.grids.y, never set here): a scene without the maps (no terrain: the fortress) drew each
+          // penumbra as a stipple of lit and dark pixels without the TAA, a checkerboard in the 16-bit style)
+          ro = lro; dir = around(P.sunDir.xyz, 1.0 - select(0.00035 * noise.x, 0.0, P.jitter.w > 1.5), 6.2831853 * noise.y); maxT = P.sunDir.w; skipMat = select(-1, -2, P.looksOn.w > 0.0); rayDetail = P.lighting.z; rayBias = hitLod * mix(1.0, rayDetail, coarse) / rayDetail; rayGrow = sunGrow; t0 = lift * 0.5; if (bodyRay) { skip = TREE_ID; bodyRays = 1; } stage = 2; anyHit = true; issued = true; break;
         }
         next = 3;
       }
@@ -1543,8 +1548,10 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
       if (next == 3 && worldSky >= 0.0) { next = 4; }
       if (next == 3) {
         if (!baked && P.skyLight.w > 0.0 && (sunVis < 1.0 || dot(n, P.sunDir.xyz) <= 0.05 || P.sunColor.w < 0.1) && dot(P.skyLight.xyz, vec3f(1.0)) > 0.03) {
-          // Toward the sky around the normal bent up (a cone of 60°, one direction per frame and pixel).
-          ro = lro; dir = around(normalize(n + vec3f(0.0, 1.0, 0.0) * 1.01), 1.0 - 0.5 * noise.x, 6.2831853 * noise.y); maxT = select(P.skyLight.w, P.bake.y, (i32(P.bake.w) & 4) != 0); skipMat = select(-1, -2, P.looksOn.w > 0.0); rayDetail = P.lighting.z * skyMul; rayBias = hitLod * mix(1.0, rayDetail, coarse) / rayDetail; rayGrow = max(1.0, P.image.z); t0 = select(lift * 0.5, max(-P.bake.y, 4.0 * hit.cell), nearAo >= 0.0); stage = 3; issued = true; break;
+          // Toward the sky around the normal bent up (a cone of 60°, one direction per frame and pixel). (B3) Without the TAA, along the
+          // cone's axis: one direction per pixel and no history to average them drew the shade under the fortress' walls as a stipple of
+          // lit and dark pixels (a shadow's light is all sky); along its axis, the sky seen or not changes with the surface, not the pixel.
+          ro = lro; dir = around(normalize(n + vec3f(0.0, 1.0, 0.0) * 1.01), 1.0 - 0.5 * select(noise.x, 0.0, P.jitter.w > 1.5), 6.2831853 * noise.y); maxT = select(P.skyLight.w, P.bake.y, (i32(P.bake.w) & 4) != 0); skipMat = select(-1, -2, P.looksOn.w > 0.0); rayDetail = P.lighting.z * skyMul; rayBias = hitLod * mix(1.0, rayDetail, coarse) / rayDetail; rayGrow = max(1.0, P.image.z); t0 = select(lift * 0.5, max(-P.bake.y, 4.0 * hit.cell), nearAo >= 0.0); stage = 3; issued = true; break;
         }
         next = 4;
       }
