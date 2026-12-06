@@ -65,6 +65,8 @@ fn terrain_relaxations_as_the_oracles() {
         let mut w = VoxelWorld::from_loaded_scene(&loaded);
         // (the oracle's budget a pass: its goldens)
         w.granular.relaxation.budget = None;
+        w.granular.relaxation.cells_fall = false;
+        w.granular.relaxation.every_step = false;
         // (the oracle's columns, made; as generated, the same bricks)
         let mut start: BTreeMap<(i32, i32), BTreeMap<u32, String>> = BTreeMap::new();
         for c in case["start"].as_array().unwrap() {

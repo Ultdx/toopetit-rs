@@ -62,10 +62,11 @@ pub fn coalesce_dust(events: Vec<DustCloudEvent>) -> Vec<DustCloudEvent> {
     out
 }
 
-/// The flow's budget a pass in a world (cells checked, edited cells collected): the oracle's 6 000 checks and every edit cost 40 ms
-/// steps in `dunes`' play; what is left waits for the next pass (30 a second).
-pub const FLOW_CHECKS: usize = 600;
-pub const FLOW_COLLECTS: usize = 10_000;
+/// The flow's budget a pass in a world (cells checked, edited cells collected), a pass every step: 600 and 10 000 every other step
+/// spread over both (the oracle's 6 000 checks and every edit cost 40 ms steps in `dunes`' play); what is left waits for the next pass.
+/// A ball of sand of 30 cm settles in 8 s (2 s at the oracle's budget).
+pub const FLOW_CHECKS: usize = 300;
+pub const FLOW_COLLECTS: usize = 5_000;
 
 /// A matter the granular flow moves, as the panel shows it ([`VoxelWorld::granular_matters`]).
 #[derive(Debug, Clone)]
@@ -252,9 +253,10 @@ pub struct VoxelWorld {
     /// Every contact's friction the oracle's 0.65 ([`Self::set_oracle_friction`]), else each matter's.
     pub(crate) oracle_friction: bool,
     /// Granular matter flows (`Granular.relax`): what a dig or a blast leaves too steep slides and crumbles (granular 7, invariant 8).
-    /// Off until a game or the panel (F3, Granular Matter) turns it on. Its work a pass is a world's (`FLOW_CHECKS`, `FLOW_COLLECTS`): in
-    /// `dunes`, digs and blasts for a minute (`tp-bench play`), 12 s off, 20 s on (51 s at the oracle's budget), p99 9.5 -> 17 ms: the
-    /// falls it makes fly as grains, 2 000 of them in the air at a time.
+    /// Off until a game or the panel (F3, Granular Matter) turns it on (`tp-app` starts with it on). A world's flow is a game's: its
+    /// work a pass `FLOW_CHECKS`, `FLOW_COLLECTS`, a pass every step, its falls moved as cells (`Relaxation::cells_fall`): in `dunes`,
+    /// digs and blasts for a minute (`tp-bench play`), 12 s on against 9 s off, p99 10.8 against 8.0 ms (51 s at the oracle's budget
+    /// with its falls flown as grains).
     pub granular_flow: bool,
     /// The scene's water sources with a jet (`description.water.sources`).
     pub water_jets: Vec<SceneJet>,
@@ -399,6 +401,9 @@ impl VoxelWorld {
         world.physics.set_frictions(&palette, false);
         // (the flow's work a pass: less than the oracle's, spread over more passes; what compares with its goldens sets `None`)
         world.granular.relaxation.budget = Some((FLOW_CHECKS, FLOW_COLLECTS));
+        // (and its falls moved as cells, not flown, a pass every step: what compares with the oracle's goldens sets them off)
+        world.granular.relaxation.cells_fall = true;
+        world.granular.relaxation.every_step = true;
         world
     }
 

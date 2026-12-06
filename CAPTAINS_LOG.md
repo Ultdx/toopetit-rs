@@ -3982,6 +3982,24 @@ bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, 
     to freeze it on is tried again `REST_STEPS` later (the oracle's `restSteps = steps - 60`), not every step. Test:
     `cut_body_world::a_piece_lying_upside_down_freezes_where_it_rests` (a block of wood half a turn over, frozen at step 90 as one
     standing; never, 900 steps, before).
+- *The flow on in play (night, (c), Yohan's "build the cheaper one").* A game's flow (`VoxelWorld::new_empty`; the oracle's goldens set
+  both off):
+  - *Its falls as cells* (`Relaxation::cells_fall`): a clump with nothing under it, or a grain poured off an edge, in the terrain, moves
+    straight down its column onto the matter under it (`FALL_MOST`, 256 cells) within its check, stacked there for the slide to
+    spread, instead of flying as the oracle's grain and being laid as a heap over 5 x 5 columns. Over a body, deeper, or in a static
+    object it flies as before. In the half minute after the bench's reload: 102 000 falls as cells, 701 grains flown (92 000 before).
+  - *A pass every step at half the budget* (`Relaxation::every_step`, `FLOW_CHECKS` 300, `FLOW_COLLECTS` 5 000): the same checks a
+    second as 600 every other step, the most a step takes halved.
+  - *Counted (dev):* a ball of sand of 30 cm still settles to 32° in 8 s (12 s at 400 every other step, 16 s at 300): the falls as cells
+    leave the checks it needs as they were (143 000); `dunes`' ten digs and two blasts drain 27 s after the last.
+  - *On at `tp-app`'s start* (`GRANULAR_FLOW`; F3 turns it off, the choice kept across scenes), and in `tp-bench play` as the app has
+    it (`TP_FLOW=off` to compare).
+  - *Release gate, dunes' digs and blasts, the flow off on the same binary (9 s: the felled trees no longer tremble):* falls as cells at
+    600 every other step 13 / 13 s, p99 12.8 / 13.0 ms (off 9 / 9, p99 7.8); flown 16 s, p99 14.7. *Every step at 300, as sent:* 12 / 12 s,
+    p50 2.7 / 2.7, p99 10.8 / 10.7, longest 63 / 66 ms, against off 9 / 9 s, p99 8.0 / 7.2 (CPU 3 to 7 %): the coordinator's mark (the
+    minute at 12 to 13 s, p99 under 12 ms) met, the flow on.
+  - *Seen once with the flow on* (600 every other step, not at 300 every step): a felled tree at rest with its crown in the sand
+    reported "sunk" (its crown airy as the oracle's, resting in the ground). Left.
 
 **Left:** a dust test in the image; the slide cap's other paths (tips, sides) still freeze a chunk wedged
 between two walls after 600 (the round lets it fall again once, then leaves it).

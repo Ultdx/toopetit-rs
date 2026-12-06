@@ -26,6 +26,8 @@ pub const COLLAPSE_DEPTH: i32 = 256;
 pub const RUBBLE_LIMIT: usize = 512;
 /// Reach of the relaxation around an edit from outside (`ZONE_MARGIN`, cells).
 pub const ZONE_MARGIN: i32 = 24;
+/// A game's falls as cells ([`Relaxation::cells_fall`]): onto matter this many cells under at most; deeper, they fly.
+pub const FALL_MOST: i32 = 256;
 
 const DIRS: [(i32, i32); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
 
@@ -177,6 +179,8 @@ pub struct RelaxStats {
     pub crumbled: u64,
     /// Cells of roofs come down as one block.
     pub collapsed: u64,
+    /// Clumps and grains moved straight down as cells instead of flying ([`Relaxation::cells_fall`]).
+    pub fell_as_cells: u64,
 }
 
 /// The relaxation's state: the cells to check, where they may move, the edits not collected yet.
@@ -198,6 +202,14 @@ pub struct Relaxation {
     /// A game's budget a pass, counted (Invariant #8, never timed): the cells checked and the edited cells collected (`None`: the
     /// oracle's, `RELAX_CHECKS` checked and every edit collected). What is left waits for the next pass.
     pub budget: Option<(usize, usize)>,
+    /// A game's: what the flow drops in the terrain (a clump with nothing under it, a grain poured off an edge) is moved straight down
+    /// its column onto the matter under it, `FALL_MOST` cells at most, in its check, its cells stacked there for the slide to spread;
+    /// over a body, deeper, or in an object it flies as the oracle's grains (off: the oracle's, every one flies, and what lands is laid
+    /// as a heap over 5 × 5 columns: at a game's budget, in `dunes`' digs and blasts, 2 000 grains in the air and half the flow's cost).
+    pub cells_fall: bool,
+    /// A game's: a pass every step instead of every other one, its budget a step's (the work of a pass spread over both: what a step
+    /// takes at most halved; the oracle's goldens, a pass every other step).
+    pub every_step: bool,
 }
 
 const URGENT: usize = 0;
@@ -319,7 +331,7 @@ impl Granular {
     pub fn gather<W: GrainWorld + ?Sized>(&mut self, w: &mut W, tick: u64) -> bool {
         let r = &mut self.relaxation;
         r.pass += 1;
-        if r.pass & 1 == 0 {
+        if r.pass & 1 == 0 && !r.every_step {
             return false;
         }
         // (a deadline is kept 10 s past its step: a later dig there settles again)
@@ -519,6 +531,10 @@ impl Granular {
             for k in 0..ms.len() as i32 {
                 self.write(w, s, x, y + k, z, 0);
             }
+            // (a game's: straight down onto what is under it)
+            if self.fall_as_cells(w, s, x, y, z, &ms) {
+                return true;
+            }
             let mut p = w.world(s, f64::from(x), f64::from(y), f64::from(z));
             p.y += (ms.len() - 1) as f64 * 0.005;
             self.spawn(w, p, DVec3::ZERO, ms, 0, 0, tick);
@@ -537,6 +553,9 @@ impl Granular {
             let Some((dx, dz, k, depth)) = best else { break };
             if k == 1 && depth > POUR_DROP {
                 // (over a deeper edge the grain pours off and falls)
+                if self.fall_as_cells(w, s, tx + dx, ty, tz + dz, &[m]) {
+                    return true;
+                }
                 let p = w.world(s, f64::from(tx + dx), f64::from(ty), f64::from(tz + dz));
                 self.spawn(w, p, DVec3::new(f64::from(dx) * 0.2, 0.0, f64::from(dz) * 0.2), vec![m], 0, 0, tick);
                 return true;
@@ -551,6 +570,33 @@ impl Granular {
         }
         self.write(w, s, x, y, z, m);
         false
+    }
+
+    /// A game's fall as cells ([`Relaxation::cells_fall`]): the cells `ms`, from (x, y, z) up, emptied there already, laid from the first
+    /// cell over the terrain's matter under (x, y, z) up; whether they were (none, they fly).
+    fn fall_as_cells<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, ms: &[u8]) -> bool {
+        if !self.relaxation.cells_fall || s.is_some() {
+            return false;
+        }
+        // (the cells under it read empty down to `d`: a body's matter, unknown ground and another object read as held, not landed on)
+        let d = w.drop_run(s, x, y, z, FALL_MOST + 1);
+        if d > FALL_MOST || matches!(w.get(s, x, y - d, z), 0 | 255) {
+            return false;
+        }
+        let base = y - d + 1;
+        let mut laid = 0;
+        for (k, &c) in ms.iter().enumerate() {
+            laid += usize::from(self.write(w, s, x, base + k as i32, z, c));
+        }
+        // (a cell that could not be written, past its column: the rest fly from where they were)
+        if laid < ms.len() {
+            for k in 0..laid as i32 {
+                self.write(w, s, x, base + k, z, 0);
+            }
+            return false;
+        }
+        self.relaxation.stats.fell_as_cells += 1;
+        true
     }
 
     /// A cohesive cell with nothing under it falls unless its layer holds it (`crumble`); a needle crumbles from the top down to a stub.
