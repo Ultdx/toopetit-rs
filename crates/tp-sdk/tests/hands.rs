@@ -178,7 +178,7 @@ fn a_tanks_gun_fires_past_it_and_reloads() {
     let muzzle = gun.muzzle_now(&w).unwrap();
     assert!(muzzle.x > lo.x && muzzle.x < hi.x && muzzle.z > lo.z && muzzle.z < hi.z && muzzle.y > lo.y + 1.0, "its muzzle on it: {muzzle}");
     let x = (lo.x + hi.x) * 0.5;
-    // (looking steeply down through it, the view meets the ground under it: refused, the gun not fired)
+    // (looking steeply down through it, the view meets the ground under it, and so would the muzzle's line: refused, the gun not fired)
     let from = DVec3::new(x, hi.y + 4.0, lo.z - 1.0);
     let down = Aim { from, dir: (DVec3::new(x, 0.0, (lo.z + hi.z) * 0.5) - from).normalize(), reach: 100.0 };
     let refused = gun.fire(&mut w, &down, 1).expect_err("under the tank");
@@ -193,5 +193,11 @@ fn a_tanks_gun_fires_past_it_and_reloads() {
     assert!(gun.fire(&mut w, &aim, 2).is_err() && gun.reloading(&w) > 1.0, "reloading");
     steps(&mut w, 95);
     assert_eq!(gun.reloading(&w), 0.0);
-    assert!(gun.fire(&mut w, &aim, 3).is_ok(), "fired again");
+    // (looking down through it less steeply, as a chase view does, at the ground under its middle: the shell leaves the muzzle along the
+    // view, and lands past its front)
+    let mid = DVec3::new(x, 0.0, (lo.z + hi.z) * 0.5);
+    let from = mid + DVec3::new(0.0, 5.5, -10.0);
+    let chase = Aim { from, dir: (mid - from).normalize(), reach: 100.0 };
+    let shot = gun.fire(&mut w, &chase, 3).expect("fired again, from its muzzle");
+    assert!(shot.to.z > hi.z && shot.to.distance(shot.from) < 8.0, "past its front, from the muzzle: {} beyond {}", shot.to, hi.z);
 }

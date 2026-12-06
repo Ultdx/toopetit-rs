@@ -5,9 +5,9 @@
 
 use glam::DVec3;
 use tp_physics::ObjectId;
-use tp_world::{Command, CommandOutcome, VoxelWorld, WorldHitTarget, WorldRayHit};
+use tp_world::{Command, CommandOutcome, VoxelWorld, WorldHitTarget};
 
-use super::camera::leaves;
+use super::camera::{leaves, static_hit};
 use super::events::GameEvent;
 use super::tools::Aim;
 use super::vehicle::with_riders;
@@ -61,8 +61,9 @@ impl Turret {
     }
 
     /// A shell toward what `aim` meets past the vehicle (the view: from the eye along its centre), a blast there; `seed` numbers its
-    /// crater. Refused while it reloads, when the vehicle is gone, when nothing is within reach, or when that is within the blast's
-    /// radius of the vehicle's own ground (a view looking down through it).
+    /// crater. When that is within the blast's radius of the vehicle's own ground (a view looking down through it), the shell leaves
+    /// the muzzle along the view. Refused while it reloads, when the vehicle is gone, when nothing is within reach, or when the shell
+    /// would land on the vehicle's own ground even so.
     pub fn fire(&mut self, world: &mut VoxelWorld, aim: &Aim, seed: u32) -> Result<Shot, String> {
         let left = self.reloading(world);
         if left > 0.0 {
@@ -72,13 +73,15 @@ impl Turret {
         let own = with_riders(world, self.vehicle);
         let boxes = own.iter().filter_map(|&o| world.objects.get(o)).map(|o| o.world_aabb());
         let (lo, hi) = boxes.fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
-        let hit = past(world, aim.from, aim.dir.normalize_or_zero(), aim.reach.min(self.range), &own, (lo, hi)).ok_or("Nothing within reach")?;
-        // (a view looking down through the vehicle meets the ground under it: the shell would blow up its own tracks)
-        let p = hit.point;
-        if (p.x - p.x.clamp(lo.x, hi.x)).hypot(p.z - p.z.clamp(lo.z, hi.z)) < self.radius {
-            return Err("Too close: aim past the vehicle".into());
+        let (dir, reach) = (aim.dir.normalize_or_zero(), aim.reach.min(self.range));
+        let near = |p: DVec3| (p.x - p.x.clamp(lo.x, hi.x)).hypot(p.z - p.z.clamp(lo.z, hi.z)) < self.radius;
+        let mut to = past(world, aim.from, dir, reach, &own, (lo, hi)).ok_or("Nothing within reach")?;
+        // (a view looking down through the vehicle meets the ground under it: the shell leaves the muzzle along the view instead, and
+        // is refused only when that too would land on the vehicle's own ground)
+        if near(to) {
+            to = past(world, from, dir, reach, &own, (lo, hi)).filter(|&p| !near(p)).ok_or("Too close: aim past the vehicle")?;
         }
-        let blast = Command::Explode { center: hit.point, radius_m: self.radius, force: self.force, ignite: false, seed };
+        let blast = Command::Explode { center: to, radius_m: self.radius, force: self.force, ignite: false, seed };
         let blast = match world.apply_command(blast) {
             CommandOutcome::Explode(r) => GameEvent::Blast {
                 point: r.center,
@@ -90,28 +93,35 @@ impl Turret {
             _ => return Err("No blast".into()),
         };
         self.fired_at = Some(world.time_s);
-        Ok(Shot { from, to: hit.point, blast })
+        Ok(Shot { from, to, blast })
     }
 }
 
-/// The first thing a ray meets past `own` (the vehicle and its riders, their box `lo`..`hi`): cast from where it leaves their box (a
-/// ray cast from inside a body meets it at once), then on through any of them it meets again.
-fn past(world: &mut VoxelWorld, from: DVec3, dir: DVec3, reach: f64, own: &[ObjectId], (lo, hi): (DVec3, DVec3)) -> Option<WorldRayHit> {
+/// Where a ray first meets something past `own` (the vehicle and its riders, their box `lo`..`hi`): cast from where it leaves their box
+/// (a ray cast from inside a body meets it at once), then on through any of them it meets again; and the static matter cast alone, so
+/// the ground inside their box is not stepped over.
+fn past(world: &mut VoxelWorld, from: DVec3, dir: DVec3, reach: f64, own: &[ObjectId], (lo, hi): (DVec3, DVec3)) -> Option<DVec3> {
     let mut t = leaves(lo, hi, from, dir).map_or(0.0, |t| t + 0.01);
+    let mut met = None;
     for _ in 0..16 {
         if t >= reach {
-            return None;
+            break;
         }
-        let mut h = world.reach(from + dir * t, dir, reach - t)?;
+        let Some(h) = world.reach(from + dir * t, dir, reach - t) else { break };
         let mine = match h.target {
             WorldHitTarget::ActorPart(o) | WorldHitTarget::DynamicBody(o) | WorldHitTarget::StaticObject(o) => own.contains(&o),
             WorldHitTarget::Terrain { .. } => false,
         };
         if !mine {
-            h.distance_m += t;
-            return Some(h);
+            met = Some(t + h.distance_m);
+            break;
         }
         t += h.distance_m + 0.02;
     }
-    None
+    let ground = static_hit(world, from, dir, met.unwrap_or(reach), own);
+    let at = match (met, ground) {
+        (Some(a), Some(b)) => a.min(b),
+        (a, b) => a.or(b)?,
+    };
+    Some(from + dir * at)
 }

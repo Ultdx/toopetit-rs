@@ -78,7 +78,8 @@ impl CameraRig {
 
     /// The eye `distance` m back from `from` along the view, nearer when something other than `own` stands between (20 cm before it,
     /// 30 cm at least): the ray goes on through what is followed, from where it leaves the box of what it met (a ray cast from inside a
-    /// body meets it at once: stepping 2 cm at a time, a chase view never got out of its vehicle, and backed into the ground).
+    /// body meets it at once: stepping 2 cm at a time, a chase view never got out of its vehicle, and backed into the ground); the
+    /// static matter is cast alone, so the ground inside that box is not stepped over.
     #[allow(clippy::too_many_arguments)]
     fn around(&mut self, world: &VoxelWorld, from: DVec3, distance: f64, yaw: f64, pitch: f64, dt: f64, own: &[ObjectId]) -> View {
         let view = View { eye: from, yaw, pitch };
@@ -104,6 +105,9 @@ impl CameraRig {
                 break;
             }
         }
+        if let Some(t) = static_hit(world, from, back, distance, own) {
+            room = room.min((t - 0.2).max(0.3));
+        }
         let held = match self.held {
             Some(h) if room > h => h + (room - h) * (dt * 4.0).min(1.0),
             _ => room,
@@ -111,6 +115,15 @@ impl CameraRig {
         self.held = Some(held);
         View { eye: from + back * held, yaw, pitch }
     }
+}
+
+/// How far a ray meets the static matter (the terrain, static objects but `own`): `raycast` keeps the nearest of it and the dynamic
+/// bodies, and a body the ray starts in is met at once, which hides it.
+pub(super) fn static_hit(world: &VoxelWorld, from: DVec3, dir: DVec3, reach: f64, own: &[ObjectId]) -> Option<f64> {
+    let end = from + dir * reach;
+    let mut cursor = world.static_matter.cursor();
+    cursor.prepare(from.min(end) - DVec3::splat(0.2), from.max(end) + DVec3::splat(0.2), true, |o| own.contains(&o), false);
+    cursor.ray(from, dir, reach, false).map(|h| h.t)
 }
 
 /// Where a ray from `from` along `dir` leaves the box `lo`..`hi` (m along it), when it goes through it ahead (`None`: it misses it, or
