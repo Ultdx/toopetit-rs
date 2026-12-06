@@ -4676,3 +4676,25 @@ runaway recursion. The tests don't see it: their threads have larger stacks. The
 
 **Verification:** on the merged tip (`main` 823f7c8 merged in), `cargo check --workspace --all-targets` 0 warnings and the wasm check clean;
 `tp-render`'s `objects::` tests 10 passed (with the stronger one).
+
+**The stack overflow, for the next round** (the coordinator's fix tonight: a `build.rs` giving `tp-app`, `tp-bench` and
+`exploration-demo` a 16 MB main stack on Windows, `claude/main-stack` 8c9033d; its bisection put the growth in terrain-lod's B1, 5c61f93).
+The largest frames of the release `tp-app` at 87b05f6, by the sizes passed to `__chkstk` (`dumpbin /DISASM`):
+
+| Frame | Size |
+|---|---|
+| winit's `run_on_demand` closure, with `tp_app::AppRunner` | 347,560 B (the good build, ece88b9, has no such frame) |
+| `tp_app::ActiveApp::new` | 343,112 B |
+| `ActiveApp::switch_scene` | 200,648 B |
+| `tp_render::drop_later`'s thread closure, with a `VoxelWorld` | 146,784 B |
+| `VoxelRenderer::new` | 144,072 B |
+| `tp_app::main` | 117,176 B |
+| `VoxelWorld::new_empty` | 106,064 B |
+| `build_scene_objects` | 61,368 B |
+| `CompiledGeometry::fresh` | 54,440 B |
+| `compile_geometry` | 50,040 B |
+| `VoxelRenderer::load_scene` | 40,280 B |
+
+At a first load that is about 1,012 KB deep, against Windows' 1 MB. The app's state (renderer, world, panels) is built and moved by value
+on the main thread, so it should be boxed (`Box<VoxelRenderer>`, `Box<VoxelWorld>`, `Option<Box<ActiveApp>>`) rather than built on
+the stack. `drop_later`'s 147 KB frame on its own thread is the same `VoxelWorld` by value.
