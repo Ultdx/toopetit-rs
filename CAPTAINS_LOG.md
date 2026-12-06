@@ -4632,3 +4632,70 @@ median 108.8 / 116.2 → 29.5 / 30.1 ms, worst 210 / 216 → 75 / 101; `fortress
 tests: `actors_oracle`, `blast_floating`, `blast_fragments`, `blast_loose`, `constructions`, `craters_oracle`, `fracture_gates`,
 `fractures_world`, `knock_spin`, `model_actor_tools`, `regional_fracture_oracle`, `regional_matter_oracle`, `settled_chunks`,
 `terrain_edits`, `terrain_islands`, all passed.
+
+
+### Session 41, Suite 2 (branch `claude/track-e`) — 06/12/2026 : A Driver's Seat in Every Vehicle, a Tank's Gun, the Chase View Out of the Ground
+
+**Seats (the coordinator's item for the night).** The scenes' car, tank and plane declare no seat (only the oracle demo's own cars have
+theirs), so a driver who got in was taken out of the world (`actor-remove/v1`) until it got out, and spawned again beside the vehicle.
+- **The world gives a seatless vehicle one** when it makes it (`make_vehicle`, for a scene's vehicles and the panel's kits alike):
+  `driver`, over the middle of its box, 0.95 m under the top of its matter there (`default_seat`). Its rider stands out of the roof, the
+  turret or the cockpit from the hips up, facing the front; its exit is the world's (a metre out of the side).
+  - The simplest choice for the night, written here as the night rules ask: one seat from the box alone. A seat inside a cabin would
+    need each vehicle's own (the oracle demo's cars declare three), and a seated clip, which no model of the scenes has.
+  - What a rider does on a seat was already the engine's (`ride`, the oracle's `Actors.ride`): its body taken away, its root carried by
+    the seat each step, its heading the vehicle's. Its parts have no body: the vehicle drives as before.
+- **The SDK's `Pilot::enter`** already took the first free seat. Now:
+  - the rider stops and rests first, so it doesn't play its run in place;
+  - a limp one is refused whether a seat is free or not;
+  - with every seat taken, the old way: out of the world until it gets out.
+- **The chase camera** sees through those who ride what it follows (`vehicle::with_riders`).
+- **The chase camera backed into the ground behind a vehicle (a fix, seen in the shots below).** A ray cast from inside a body meets it
+  at once (distance 0): stepping 2 cm at a time, its 16 casts never got out of the vehicle, so it never saw the ground or a wall behind
+  and stayed at its full distance, in them (a black picture in caves). On a hit of its own, its ray now goes on from where it leaves
+  that object's box (`camera::leaves`, the turret's too). The SDK's test has it, looking up behind a car: the eye was 2.3 m under the
+  ground, it is now over it.
+
+**A tank's gun (E1's turret inputs, the cheapest of what was left).** `tp_sdk::game::turret`, after the oracle demo's turret (`match.ts`:
+the gunner aims where the view looks, a press fires a rocket, a reload between):
+- `Turret::on(world, vehicle)`: its muzzle over the middle of the vehicle's front quarter, 10 cm over its matter there (the tank's barrel);
+- `fire(world, aim, seed)`: toward what the view's centre meets past the vehicle and its riders, a blast of 0.9 m there (force 1600), one
+  every 1.5 s of the world's time; refused while it reloads (`reloading`), or with nothing within 200 m.
+  - The aim's ray is cast from where it leaves the box of the vehicle and its riders: a ray cast from inside a body meets it at once,
+    and stepping 2 cm at a time through an 8 m hull never got out.
+- **Refused when it would land on its own ground** ("Too close: aim past the vehicle", not fired): a view looking steeply down through the
+  tank meets the ground under it, where the first shot in `tp-app` landed (`tank-gun-under-itself.png`). A landing point within the
+  blast's radius of the vehicle's footprint is refused; raising the view fires.
+- **The scenes' tanks have their gun in the hull**: it does not turn. The shell lands where the crosshair is; nothing flies (no tracer).
+- **In `tp-app` and the demo**, the left button while driving a tank fires its gun. The blast is seen and felt as the Explode tool's (its
+  shock wave and the camera's shake, `blast_seen`, now shared by both), and the HUD says when the gun is ready.
+- `--play` takes `gun`, and `vehicle=<n>` to spawn the catalogue's n-th vehicle (0 the car, 1 the tank, 2 the plane).
+
+**Seen in `tp-app`** (release, `--play`, pictures in `toopetit-rs-wt/notes/`):
+- `seat-car.png`, `seat-tank.png` (`test-vehicles`, the scene's own car and tank: a character spawned beside them, taken, E): the driver
+  stands out of the car's roof and the tank's turret from the hips up, facing forward; 2 s of driving, the same.
+- `seat-plane.png` (`test-vehicles`, the catalogue's plane): the driver in the cockpit, seen through its canopy.
+- `seat-car-caves.png` (`caves`, the catalogue's car, 2 s of driving, with the chase fix): the driver on the roof, the view clear.
+- The first shots in `caves` were a green or black picture: the chase view backed into the hill behind (the fix above).
+- `seat-plane-caves.png` (`caves`, the catalogue's plane spawned from a view over open ground): the driver in its cockpit, the chase view
+  clear. From the scene's own view, the plane is still black: that view's centre is on a ravine's edge, and the plane spawned there
+  nose first into the ravine (`plane-spawned-in-a-ravine.png`); from inside the ravine the chase view sees nothing. The panel places a
+  vehicle where the view meets the ground, without looking for room for it: left (below).
+- The `--play` scripts spawn a vehicle and then a character where the view's centre meets the ground: on `test-vehicles`, that was the
+  scene's car's roof, so the catalogue's vehicles landed on it and fell over. The pictures kept are of runs that don't.
+
+**Verification** (on `main` 823f7c8 merged): `cargo check --workspace --all-targets` 0 warnings, the wasm check (with `tp-sdk`) clean.
+The SDK's 16 tests pass:
+- `a_vehicle_of_another_scene_is_spawned_driven_and_left` now has the driver listed, riding over the car, carried 3 s with it, and out
+  beside it; and the chase view, looking up behind the car, over the ground (it was 2.3 m under it);
+- the new `a_tanks_gun_fires_past_it_and_reloads`: looking down through the tank, refused; from behind and over it, through it, the
+  shell lands 6 m past its front, then the gun reloads.
+
+`tp-world`'s `actors_oracle` (with `seats_taken_and_left_as_the_oracles`) and `vehicles_world` pass (the oracle's cart keeps its three
+seats; a seat changes nothing in a vehicle's physics). No bench: nothing here is on a gate's path (a seat is a vehicle's spec, its
+rider's parts have no body; the chase view casts a few rays a frame while a vehicle is driven).
+
+**Left:** the panel's spawning of a vehicle could look for flat room for its footprint (a plane in a ravine, a car on another's roof).
+
+**Left in E1:** swimming, an inventory beyond the hotbar, audio (the events are there, nothing plays them), a turret that turns (the
+scenes' tanks would need their turret as a part of their own).
