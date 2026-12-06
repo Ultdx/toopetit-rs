@@ -4632,3 +4632,47 @@ median 108.8 / 116.2 → 29.5 / 30.1 ms, worst 210 / 216 → 75 / 101; `fortress
 tests: `actors_oracle`, `blast_floating`, `blast_fragments`, `blast_loose`, `constructions`, `craters_oracle`, `fracture_gates`,
 `fractures_world`, `knock_spin`, `model_actor_tools`, `regional_fracture_oracle`, `regional_matter_oracle`, `settled_chunks`,
 `terrain_edits`, `terrain_islands`, all passed.
+
+---
+
+### Session 42, Suite 4 (branch `claude/b2-regional`) — 06/12/2026 : `fortress`'s Refinement After Its Load; a Stack Overflow Found in `tp-app`
+
+**What Yohan sees** (`TP_LOAD_TRACE`: `tp-app` now prints when a load's regional nodes stopped coming): `fortress` draws its first frame
+after 1.04 s, with 11,368 of its 70,344 regional nodes. The rest kept coming for **2.0 s**: blocky cones and roofs that refine after the
+scene appears. `big-city`'s nodes come for 5.0 s.
+
+**Where it goes:**
+- The samplers are not the limit. `where_a_regional_load_goes`, now at `tp-app`'s detail, finds 1.1 s of sampling on one thread for
+  fortress's 70,184 nodes, about 0.14 s on the 8 sampler threads.
+- Raising the requests in flight (`ASKED` 48 → 96, 192) only moved that work into the load (1.06 → 1.37, 1.75 s), and in `big-city` it
+  lengthened the load (6.1 → 8.3 s) with frames of 230 ms. Not kept.
+- What binds after the load is the render thread: the objects' walk makes each detailed brick's normals one by one (about 100 µs each)
+  within its 4 ms a frame, about 40 bricks a frame.
+
+**Fixed:** while a selection walks (`select_until`), a detailed brick whose normals aren't kept yet is noted. Its normals are made with the
+others it gave when the walk ends, on all threads, from its cells and those around it as the walk left them, then kept and given to its
+node. A brick given in a walk isn't freed in the same walk, so its node is still there. The test
+`the_normals_made_first_are_those_the_selection_makes` now also checks that each detailed node of both trees holds the normals kept for its
+brick.
+
+**Measured** (A-B-A-B under the bench lock; A = the branch at 87b05f6, B = with the change; both exes with an 8 MB main stack, see below):
+
+| | A | B |
+|---|---|---|
+| `fortress`: regional nodes settled after the load | 2.01 / 1.97 s | 0.95 / 0.93 s |
+| `fortress`: load | 1.04 / 1.03 s | 0.80 / 0.79 s |
+| `fortress`: longest frame, first second | 21.8 / 19.8 ms | 12.2 / 9.7 ms |
+| `big-city`: regional nodes settled after the load | 5.04 / 5.00 s | 5.08 / 5.07 s |
+
+`big-city` is unchanged (its load 5.25 / 5.30 → 5.20 / 5.14 s; its frames alike within the noise). `fortress`'s shots are alike (0.005 % of
+pixels). `big-city`'s differ by 0.79 %, but as much between two runs of A (its regional nodes at 10 s vary from 266,000 to 285,000 between
+runs), and 0.02 % between A's and B's first runs.
+
+**A stack overflow in `tp-app`, found on the way (not mine, told to the coordinator at 01:40):** built from `main` 39b3e9b,
+`tp-app` overflowed its main thread's stack while loading any scene (`fortress`, `test-forest`, `big-city`), after "load_scene
+environment". The same exe with an 8 MB stack reserve (`editbin /STACK`) loads them all normally, so it is growth past Windows' 1 MB, not a
+runaway recursion. The tests don't see it: their threads have larger stacks. The build of `main` 1194a0b loaded these scenes. I proposed an
+8 MB main stack for `tp-app` on MSVC (a `build.rs` with `/STACK`); the coordinator decides.
+
+**Verification:** on the merged tip (`main` 823f7c8 merged in), `cargo check --workspace --all-targets` 0 warnings and the wasm check clean;
+`tp-render`'s `objects::` tests 10 passed (with the stronger one).
