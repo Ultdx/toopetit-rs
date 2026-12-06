@@ -61,7 +61,8 @@ impl Turret {
     }
 
     /// A shell toward what `aim` meets past the vehicle (the view: from the eye along its centre), a blast there; `seed` numbers its
-    /// crater. Refused while it reloads, when the vehicle is gone or when nothing is within reach.
+    /// crater. Refused while it reloads, when the vehicle is gone, when nothing is within reach, or when that is within the blast's
+    /// radius of the vehicle's own ground (a view looking down through it).
     pub fn fire(&mut self, world: &mut VoxelWorld, aim: &Aim, seed: u32) -> Result<Shot, String> {
         let left = self.reloading(world);
         if left > 0.0 {
@@ -69,7 +70,14 @@ impl Turret {
         }
         let from = self.muzzle_now(world).ok_or("The vehicle is gone")?;
         let own = with_riders(world, self.vehicle);
-        let hit = past(world, aim.from, aim.dir.normalize_or_zero(), aim.reach.min(self.range), &own).ok_or("Nothing within reach")?;
+        let boxes = own.iter().filter_map(|&o| world.objects.get(o)).map(|o| o.world_aabb());
+        let (lo, hi) = boxes.fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+        let hit = past(world, aim.from, aim.dir.normalize_or_zero(), aim.reach.min(self.range), &own, (lo, hi)).ok_or("Nothing within reach")?;
+        // (a view looking down through the vehicle meets the ground under it: the shell would blow up its own tracks)
+        let p = hit.point;
+        if (p.x - p.x.clamp(lo.x, hi.x)).hypot(p.z - p.z.clamp(lo.z, hi.z)) < self.radius {
+            return Err("Too close: aim past the vehicle".into());
+        }
         let blast = Command::Explode { center: hit.point, radius_m: self.radius, force: self.force, ignite: false, seed };
         let blast = match world.apply_command(blast) {
             CommandOutcome::Explode(r) => GameEvent::Blast {
@@ -86,11 +94,9 @@ impl Turret {
     }
 }
 
-/// The first thing a ray meets past `own` (the vehicle and its riders): cast from where it leaves their box (a ray cast from inside a
-/// body meets it at once), then on through any of them it meets again.
-fn past(world: &mut VoxelWorld, from: DVec3, dir: DVec3, reach: f64, own: &[ObjectId]) -> Option<WorldRayHit> {
-    let boxes = own.iter().filter_map(|&o| world.objects.get(o)).map(|o| o.world_aabb());
-    let (lo, hi) = boxes.fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(lo, hi), (a, b)| (lo.min(a), hi.max(b)));
+/// The first thing a ray meets past `own` (the vehicle and its riders, their box `lo`..`hi`): cast from where it leaves their box (a
+/// ray cast from inside a body meets it at once), then on through any of them it meets again.
+fn past(world: &mut VoxelWorld, from: DVec3, dir: DVec3, reach: f64, own: &[ObjectId], (lo, hi): (DVec3, DVec3)) -> Option<WorldRayHit> {
     let mut t = leaves(lo, hi, from, dir).map_or(0.0, |t| t + 0.01);
     for _ in 0..16 {
         if t >= reach {

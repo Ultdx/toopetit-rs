@@ -177,8 +177,13 @@ fn a_tanks_gun_fires_past_it_and_reloads() {
     let (lo, hi) = w.objects[added.object].world_aabb();
     let muzzle = gun.muzzle_now(&w).unwrap();
     assert!(muzzle.x > lo.x && muzzle.x < hi.x && muzzle.z > lo.z && muzzle.z < hi.z && muzzle.y > lo.y + 1.0, "its muzzle on it: {muzzle}");
-    // (from behind and over it, through it, to the ground 6 m past its front: the shell lands there, not on the tank)
     let x = (lo.x + hi.x) * 0.5;
+    // (looking steeply down through it, the view meets the ground under it: refused, the gun not fired)
+    let from = DVec3::new(x, hi.y + 4.0, lo.z - 1.0);
+    let down = Aim { from, dir: (DVec3::new(x, 0.0, (lo.z + hi.z) * 0.5) - from).normalize(), reach: 100.0 };
+    let refused = gun.fire(&mut w, &down, 1).expect_err("under the tank");
+    assert!(refused.starts_with("Too close") && gun.reloading(&w) == 0.0, "{refused}");
+    // (from behind and over it, through it, to the ground 6 m past its front: the shell lands there, not on the tank)
     let from = DVec3::new(x, hi.y + 1.5, lo.z - 3.0);
     let aim = Aim { from, dir: (DVec3::new(x, 0.0, hi.z + 6.0) - from).normalize(), reach: 100.0 };
     let shot = gun.fire(&mut w, &aim, 1).expect("fired");
