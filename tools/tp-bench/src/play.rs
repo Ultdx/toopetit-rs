@@ -134,17 +134,25 @@ fn grounds(w: &VoxelWorld) -> (DVec3, f64) {
 fn world_of(loaded: &LoadedScene, threads: bool, args: &[String]) -> VoxelWorld {
     let mut w = VoxelWorld::from_loaded_scene(loaded);
     w.blast_loose = 0.1;
+    // (the granular flow on, as `tp-app` starts)
+    w.granular_flow = true;
     w.physics.contacts.keep_proxies &= !has_flag(args, "no-keep");
-    // (the granular flow's budget a pass, checks and collected cells, or the flow off: `TP_FLOW=600,10000`, `TP_FLOW=off`)
+    // (the granular flow as the world has it, off or on (`TP_FLOW=off`, `on`), or on at a budget a pass, checks and collected cells
+    // (`TP_FLOW=600,10000`); its falls flown as the oracle's grains with `TP_FLOW_FLY`)
     match std::env::var("TP_FLOW").ok().as_deref() {
         Some("off") => w.granular_flow = false,
+        Some("on") => w.granular_flow = true,
         Some(b) => {
             let n: Vec<usize> = b.split(',').filter_map(|v| v.parse().ok()).collect();
             if let [checks, collects] = n[..] {
                 w.granular.relaxation.budget = Some((checks, collects));
+                w.granular_flow = true;
             }
         }
         None => {}
+    }
+    if std::env::var("TP_FLOW_FLY").is_ok() {
+        w.granular.relaxation.cells_fall = false;
     }
     w.granular.timed = true;
     if threads {
@@ -787,11 +795,12 @@ pub fn run(args: &[String]) -> ExitCode {
             outside + flight + collect + pass,
         );
         println!(
-            "    since the reload: {} checks, {} moved, {} slid, {} crumbled; {} grains spawned, {} points marched ({:.1} s), {} deposits              ({:.1} s), {} cells laid",
+            "    since the reload: {} checks, {} moved, {} slid, {} crumbled, {} fell as cells; {} grains spawned, {} points marched ({:.1} s), {} deposits              ({:.1} s), {} cells laid",
             st.checks,
             st.moved,
             st.slid,
             st.crumbled,
+            st.fell_as_cells,
             g.flown.spawned,
             g.flown.marched,
             g.flight_ms[0] / 1e3,

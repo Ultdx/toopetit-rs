@@ -81,6 +81,9 @@ pub struct ObjectTreeEntry {
     pub r_level: u8,
     levels: Vec<ObjectLevel>, // index 0 = level 1 .. index R-1 = level R
     level0_normals: FxHashMap<BrickKey, Option<Box<[u8; NORMAL_BYTES]>>>,
+    /// While a selection walks (`select_until`): the nodes it gave detailed bricks whose normals are not made yet, made on all threads
+    /// when it ends (one by one, a regional building's refinement after its load went at 40 bricks in a frame's 4 ms).
+    deferred: Option<Vec<(usize, u8, BrickKey)>>,
     pub root: usize,
     pub rg: u8,
     pub grid: [i32; 3],
@@ -167,6 +170,7 @@ impl ObjectTreeEntry {
             r_level,
             levels,
             level0_normals: FxHashMap::default(),
+            deferred: None,
             root: 0,
             rg: 0,
             grid: [1, 1, 1],
@@ -371,6 +375,7 @@ impl ObjectTreeEntry {
             r_level,
             levels,
             level0_normals: FxHashMap::default(),
+            deferred: None,
             root: 0,
             rg: 0,
             grid: [1, 1, 1],
@@ -594,7 +599,11 @@ impl ObjectTreeEntry {
         } else {
             let cells = self.cells_shown(k, key).expect("a detailed brick has cells").into_owned();
             store.bricks.insert(id, cells);
-            if let Some(nrm) = self.compute_brick_normals(k, key, palette) {
+            // (a selection's walk: its normals made with the others it gives at its end, on all threads)
+            if self.deferred.is_some() && self.smooth_mode >= 0 && !self.normals_kept(k).contains_key(&key) {
+                store.normals.remove(&id);
+                self.deferred.as_mut().unwrap().push((id, k, key));
+            } else if let Some(nrm) = self.compute_brick_normals(k, key, palette) {
                 store.normals.insert(id, nrm);
             } else {
                 store.normals.remove(&id);
@@ -647,6 +656,7 @@ impl ObjectTreeEntry {
         }
         self.last_eye = Some(eye_local);
         self.regional_evict(eye_local, detail, reach_voxels);
+        self.deferred = Some(Vec::new());
 
         let merge = 0.6;
         // (the coarse nodes first: past the frame's time, the rest of it stays coarser until the next frame)
@@ -713,7 +723,29 @@ impl ObjectTreeEntry {
                 queue.push_back((first + o, k - 1, 2 * bx + ox, 2 * by + oy, 2 * bz + oz));
             }
         }
+        self.make_deferred_normals(store, palette);
         whole
+    }
+
+    /// The normals of the bricks the selection's walk gave ([`Self::deferred`]), on all threads, as each node's assignment would have
+    /// made them (its cells and those around it as the walk left them), kept and given to its node.
+    fn make_deferred_normals(&mut self, store: &mut BrickTree, palette: &Palette) {
+        let list = self.deferred.take().unwrap_or_default();
+        if list.is_empty() {
+            return;
+        }
+        use rayon::prelude::*;
+        let made: Vec<_> = list.into_par_iter().map(|(id, k, key)| (id, k, key, self.brick_normals_of(k, key, palette))).collect();
+        for (id, k, key, n) in made {
+            let Some(n) = n else { continue };
+            self.normals_kept(k).insert(key, n.clone());
+            if store.kind[id] < 0 && store.bricks.contains_key(&id) {
+                match n {
+                    Some(nrm) => store.normals.insert(id, nrm),
+                    None => store.normals.remove(&id),
+                };
+            }
+        }
     }
 
     /// Are all its nodes' bricks in the atlas (`staged`)?
@@ -2438,7 +2470,31 @@ mod brick_edit_tests {
             assert!(first.len() > 8, "{eye:?}: {} bricks' normals", first.len());
             assert_eq!(kept(&a), first, "{eye:?}: the selection made normals not made first");
             assert_eq!(first, kept(&b), "{eye:?}: the normals made first are not the selection's");
+            // (b's made at the end of its walk, on all threads: each node drawn with its own)
+            assert!(given(&a, &store) > 8 && given(&b, &store) > 8, "{eye:?}: too few detailed nodes");
         }
+    }
+
+    /// The detailed nodes of `e`'s tree in `store`, each checked to be given the normals kept for its brick.
+    fn given(e: &ObjectTreeEntry, store: &BrickTree) -> usize {
+        let mut n = 0;
+        let mut stack = vec![(e.root, e.r_level, 0u32, 0u32, 0u32)];
+        while let Some((id, k, bx, by, bz)) = stack.pop() {
+            let key = BrickKey::new(bx, by, bz);
+            if store.kind[id] < 0 {
+                let kept = if k == 0 { &e.level0_normals } else { &e.levels[(k - 1) as usize].normals };
+                let want = kept.get(&key).cloned().flatten().map(|n| n.to_vec());
+                assert_eq!(store.normals.get(&id).map(|n| n.to_vec()), want, "node {k} {:?}", key.coords());
+                n += 1;
+            }
+            let c = store.child[id];
+            if c > 0 {
+                for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                    stack.push((c as usize + o, k - 1, 2 * bx + ox, 2 * by + oy, 2 * bz + oz));
+                }
+            }
+        }
+        n
     }
 }
 

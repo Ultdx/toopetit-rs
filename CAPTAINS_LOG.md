@@ -3982,6 +3982,24 @@ bodies touch it (dev, the run's sums: contacts 89 -> 224 ms, Rapier 453 -> 640, 
     to freeze it on is tried again `REST_STEPS` later (the oracle's `restSteps = steps - 60`), not every step. Test:
     `cut_body_world::a_piece_lying_upside_down_freezes_where_it_rests` (a block of wood half a turn over, frozen at step 90 as one
     standing; never, 900 steps, before).
+- *The flow on in play (night, (c), Yohan's "build the cheaper one").* A game's flow (`VoxelWorld::new_empty`; the oracle's goldens set
+  both off):
+  - *Its falls as cells* (`Relaxation::cells_fall`): a clump with nothing under it, or a grain poured off an edge, in the terrain, moves
+    straight down its column onto the matter under it (`FALL_MOST`, 256 cells) within its check, stacked there for the slide to
+    spread, instead of flying as the oracle's grain and being laid as a heap over 5 x 5 columns. Over a body, deeper, or in a static
+    object it flies as before. In the half minute after the bench's reload: 102 000 falls as cells, 701 grains flown (92 000 before).
+  - *A pass every step at half the budget* (`Relaxation::every_step`, `FLOW_CHECKS` 300, `FLOW_COLLECTS` 5 000): the same checks a
+    second as 600 every other step, the most a step takes halved.
+  - *Counted (dev):* a ball of sand of 30 cm still settles to 32° in 8 s (12 s at 400 every other step, 16 s at 300): the falls as cells
+    leave the checks it needs as they were (143 000); `dunes`' ten digs and two blasts drain 27 s after the last.
+  - *On at `tp-app`'s start* (`GRANULAR_FLOW`; F3 turns it off, the choice kept across scenes), and in `tp-bench play` as the app has
+    it (`TP_FLOW=off` to compare).
+  - *Release gate, dunes' digs and blasts, the flow off on the same binary (9 s: the felled trees no longer tremble):* falls as cells at
+    600 every other step 13 / 13 s, p99 12.8 / 13.0 ms (off 9 / 9, p99 7.8); flown 16 s, p99 14.7. *Every step at 300, as sent:* 12 / 12 s,
+    p50 2.7 / 2.7, p99 10.8 / 10.7, longest 63 / 66 ms, against off 9 / 9 s, p99 8.0 / 7.2 (CPU 3 to 7 %): the coordinator's mark (the
+    minute at 12 to 13 s, p99 under 12 ms) met, the flow on.
+  - *Seen once with the flow on* (600 every other step, not at 300 every step): a felled tree at rest with its crown in the sand
+    reported "sunk" (its crown airy as the oracle's, resting in the ground). Left.
 
 **Left:** a dust test in the image; the slide cap's other paths (tips, sides) still freeze a chunk wedged
 between two walls after 600 (the round lets it fall again once, then leaves it).
@@ -4704,3 +4722,47 @@ rider's parts have no body; the chase view casts a few rays a frame while a vehi
 
 **Left in E1:** swimming, an inventory beyond the hotbar, audio (the events are there, nothing plays them), a turret that turns (the
 scenes' tanks would need their turret as a part of their own).
+
+---
+
+### Session 42, Suite 4 (branch `claude/b2-regional`) — 06/12/2026 : `fortress`'s Refinement After Its Load; a Stack Overflow Found in `tp-app`
+
+**What Yohan sees** (`TP_LOAD_TRACE`: `tp-app` now prints when a load's regional nodes stopped coming): `fortress` draws its first frame
+after 1.04 s, with 11,368 of its 70,344 regional nodes. The rest kept coming for **2.0 s**: blocky cones and roofs that refine after the
+scene appears. `big-city`'s nodes come for 5.0 s.
+
+**Where it goes:**
+- The samplers are not the limit. `where_a_regional_load_goes`, now at `tp-app`'s detail, finds 1.1 s of sampling on one thread for
+  fortress's 70,184 nodes, about 0.14 s on the 8 sampler threads.
+- Raising the requests in flight (`ASKED` 48 → 96, 192) only moved that work into the load (1.06 → 1.37, 1.75 s), and in `big-city` it
+  lengthened the load (6.1 → 8.3 s) with frames of 230 ms. Not kept.
+- What binds after the load is the render thread: the objects' walk makes each detailed brick's normals one by one (about 100 µs each)
+  within its 4 ms a frame, about 40 bricks a frame.
+
+**Fixed:** while a selection walks (`select_until`), a detailed brick whose normals aren't kept yet is noted. Its normals are made with the
+others it gave when the walk ends, on all threads, from its cells and those around it as the walk left them, then kept and given to its
+node. A brick given in a walk isn't freed in the same walk, so its node is still there. The test
+`the_normals_made_first_are_those_the_selection_makes` now also checks that each detailed node of both trees holds the normals kept for its
+brick.
+
+**Measured** (A-B-A-B under the bench lock; A = the branch at 87b05f6, B = with the change; both exes with an 8 MB main stack, see below):
+
+| | A | B |
+|---|---|---|
+| `fortress`: regional nodes settled after the load | 2.01 / 1.97 s | 0.95 / 0.93 s |
+| `fortress`: load | 1.04 / 1.03 s | 0.80 / 0.79 s |
+| `fortress`: longest frame, first second | 21.8 / 19.8 ms | 12.2 / 9.7 ms |
+| `big-city`: regional nodes settled after the load | 5.04 / 5.00 s | 5.08 / 5.07 s |
+
+`big-city` is unchanged (its load 5.25 / 5.30 → 5.20 / 5.14 s; its frames alike within the noise). `fortress`'s shots are alike (0.005 % of
+pixels). `big-city`'s differ by 0.79 %, but as much between two runs of A (its regional nodes at 10 s vary from 266,000 to 285,000 between
+runs), and 0.02 % between A's and B's first runs.
+
+**A stack overflow in `tp-app`, found on the way (not mine, told to the coordinator at 01:40):** built from `main` 39b3e9b,
+`tp-app` overflowed its main thread's stack while loading any scene (`fortress`, `test-forest`, `big-city`), after "load_scene
+environment". The same exe with an 8 MB stack reserve (`editbin /STACK`) loads them all normally, so it is growth past Windows' 1 MB, not a
+runaway recursion. The tests don't see it: their threads have larger stacks. The build of `main` 1194a0b loaded these scenes. I proposed an
+8 MB main stack for `tp-app` on MSVC (a `build.rs` with `/STACK`); the coordinator decides.
+
+**Verification:** on the merged tip (`main` 823f7c8 merged in), `cargo check --workspace --all-targets` 0 warnings and the wasm check clean;
+`tp-render`'s `objects::` tests 10 passed (with the stronger one).
