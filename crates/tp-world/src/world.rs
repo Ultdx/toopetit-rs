@@ -253,9 +253,10 @@ pub struct VoxelWorld {
     /// Every contact's friction the oracle's 0.65 ([`Self::set_oracle_friction`]), else each matter's.
     pub(crate) oracle_friction: bool,
     /// Granular matter flows (`Granular.relax`): what a dig or a blast leaves too steep slides and crumbles (granular 7, invariant 8).
-    /// Off until a game or the panel (F3, Granular Matter) turns it on. Its work a pass is a world's (`FLOW_CHECKS`, `FLOW_COLLECTS`): in
-    /// `dunes`, digs and blasts for a minute (`tp-bench play`), 12 s off, 20 s on (51 s at the oracle's budget), p99 9.5 -> 17 ms: the
-    /// falls it makes fly as grains, 2 000 of them in the air at a time.
+    /// Off until a game or the panel (F3, Granular Matter) turns it on (`tp-app` starts with it on). A world's flow is a game's: its
+    /// work a pass `FLOW_CHECKS`, `FLOW_COLLECTS`, a pass every step, its falls moved as cells (`Relaxation::cells_fall`): in `dunes`,
+    /// digs and blasts for a minute (`tp-bench play`), 12 s on against 9 s off, p99 10.8 against 8.0 ms (51 s at the oracle's budget
+    /// with its falls flown as grains).
     pub granular_flow: bool,
     /// The scene's water sources with a jet (`description.water.sources`).
     pub water_jets: Vec<SceneJet>,
