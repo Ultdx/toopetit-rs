@@ -290,6 +290,8 @@ impl ActiveApp {
         // (14 km for any scene with terrain, Yohan's wish; `--view-km=km` for every scene with a view, `--view-km=0` the scene's own)
         renderer.options.view_distance_m = cfg.measure.view_km.filter(|&km| km > 0.0).map(|km| (km * 1000.0) as f32);
         renderer.options.outdoor_view_m = cfg.measure.view_km.is_none().then_some(14_000.0);
+        // (and a far sun map's world sheet for the scenes that set none: the far hills and canopy shadowed past 600 m)
+        renderer.options.default_sun_world = true;
 
         let source = FsAssetSource::new(&cfg.scenes_dir);
         let available_scenes = list_scenes(&source)

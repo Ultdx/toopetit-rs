@@ -4586,6 +4586,24 @@ surface go one way); test-forest 12.66, 12.64, 12.63, 12.64 (none). With the TAA
 
 ---
 
+### Session 38, Suite (branch `sun-world`) — 06/12/2026 : A Far Sun Map's World Sheet for the Scenes That Set None
+
+**Asked** (trees, through the coordinator): with `tp-app`'s 14 km view, a scene without its own `sunMapWorld` had no shadows past the far map's
+600 m: its far hills and canopy unshadowed. The oracle sets one in `test-landscape` alone (6 km for a view of 10 km).
+
+**Done** (`RenderOptions::default_sun_world`, off by default, `tp-app` on; `tp-bench gpu --sun-world-default`): a scene with terrain that sets no
+world sheet gets one of `0.6 ×` its view distance, from the far map's range to 6 km (`default_sun_world`, `test-landscape`'s ratio and cap: 6 km
+at 14 km, 720 m at 1.2 km, none within 600 m). The benches and goldens keep the scene's, as with `outdoor_view_m`. Unit test:
+`a_scene_without_a_world_sheet_gets_one_from_its_view_distance`.
+
+**Seen** (`tp-bench gpu --distance=14`, 1280×720, 300 frames): at 17 h, `mountains`' valley lies in the shade of its far ridges (28.6 % of the
+pixels darker by more than 10 levels); `test-forest` and `test-landscape` (its own sheet) unchanged. At 10.5 h, no pixel changes in either.
+
+**Cost** (1920×1080, 600 frames, `--distance=14`, A-B-A-B, GPU ms): mountains 8.17, 8.30, 8.17, 8.31 (+0.13), flying 4.97, 5.03, 4.94, 5.04 (+0.08);
+test-forest 8.54, 8.57, 8.44, 8.58 (+0.08), flying 6.12, 6.17, 6.16, 6.21 (+0.05). Its tiles drawn: the sun-map pass 0.09 ms both ways.
+
+---
+
 ### Session 42, Suite 3 (branch `claude/b2-regional`) — 06/12/2026 : perf's Hotspot #1, a Blast Into a Regional Building
 
 **Reproduced** without the GPU (`tp-world/tests/regional_blast_profile.rs`, `#[ignore]`: perf's walk of 20 blasts of 1.5 m and force 1,600,
