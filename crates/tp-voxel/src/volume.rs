@@ -440,25 +440,7 @@ impl SparseVolume {
                 if u == matter {
                     return;
                 }
-                let clipped = self.clipped_brick_cells(key);
-                let mut brick = Brick::new_zeroed();
-                if self.is_full_brick(key) {
-                    brick.cells.fill(u);
-                } else {
-                    let [bx, by, bz] = key.coords();
-                    let nx = (self.dims.x - (bx as i32) * 16).clamp(0, 16) as usize;
-                    let ny = (self.dims.y - (by as i32) * 16).clamp(0, 16) as usize;
-                    let nz = (self.dims.z - (bz as i32) * 16).clamp(0, 16) as usize;
-                    for lz in 0..nz {
-                        for ly in 0..ny {
-                            let row = 16 * ly + 256 * lz;
-                            brick.cells[row..row + nx].fill(u);
-                        }
-                    }
-                }
-                self.uniform.remove(&key);
-                self.bricks.insert(key, brick);
-                self.counts.insert(key, clipped);
+                self.detail_uniform(key, u);
             } else {
                 if matter == 0 {
                     return;
@@ -493,6 +475,116 @@ impl SparseVolume {
         if let Some(ref d) = self.dir {
             d.bump(key);
         }
+    }
+
+    /// Uniform brick `key` of matter `u` made a detailed one of the same cells (its first edit).
+    fn detail_uniform(&mut self, key: BrickKey, u: u8) {
+        let clipped = self.clipped_brick_cells(key);
+        let mut brick = Brick::new_zeroed();
+        if self.is_full_brick(key) {
+            brick.cells.fill(u);
+        } else {
+            let [bx, by, bz] = key.coords();
+            let nx = (self.dims.x - (bx as i32) * 16).clamp(0, 16) as usize;
+            let ny = (self.dims.y - (by as i32) * 16).clamp(0, 16) as usize;
+            let nz = (self.dims.z - (bz as i32) * 16).clamp(0, 16) as usize;
+            for lz in 0..nz {
+                for ly in 0..ny {
+                    let row = 16 * ly + 256 * lz;
+                    brick.cells[row..row + nx].fill(u);
+                }
+            }
+        }
+        self.uniform.remove(&key);
+        self.bricks.insert(key, brick);
+        self.counts.insert(key, clipped);
+    }
+
+    /// The matter of each of `cells` (as [`Self::get`]), into `out`: a brick looked up once for a run of cells in it (a crater's
+    /// millions, `take_cells`).
+    pub fn read_cells(&self, cells: &[IVec3], out: &mut Vec<u8>) {
+        out.reserve(cells.len());
+        let mut at: Option<(BrickKey, Option<&Brick>, u8)> = None;
+        for c in cells {
+            if !self.inside(c.x, c.y, c.z) {
+                out.push(0);
+                continue;
+            }
+            let key = BrickKey::from_voxel(c.x, c.y, c.z);
+            let (brick, u) = match at {
+                Some((k, brick, u)) if k == key => (brick, u),
+                _ => {
+                    let held = (key, self.bricks.get(&key), self.uniform_at(key));
+                    at = Some(held);
+                    (held.1, held.2)
+                }
+            };
+            out.push(brick.map_or(u, |b| b.cells[Brick::index((c.x & 15) as usize, (c.y & 15) as usize, (c.z & 15) as usize)]));
+        }
+    }
+
+    /// `cells` set to air in the order given: the volume left as [`Self::set`]`(…, 0)` one by one leaves it (its bricks and counts, the
+    /// bricks' and its revisions, its dirty bricks, written rows and directory), a brick looked up once for a run of cells in it (a
+    /// crater's millions, `take_cells`). The cells that held matter.
+    pub fn clear_cells(&mut self, cells: &[IVec3]) -> usize {
+        let mut changed = 0;
+        let mut i = 0;
+        while i < cells.len() {
+            let c = cells[i];
+            if !self.inside(c.x, c.y, c.z) {
+                i += 1;
+                continue;
+            }
+            let key = BrickKey::from_voxel(c.x, c.y, c.z);
+            let mut j = i + 1;
+            while j < cells.len() && self.inside(cells[j].x, cells[j].y, cells[j].z) && BrickKey::from_voxel(cells[j].x, cells[j].y, cells[j].z) == key {
+                j += 1;
+            }
+            changed += self.clear_run(key, &cells[i..j]);
+            i = j;
+        }
+        changed
+    }
+
+    /// Cells `run`, all in brick `key` and inside, set to air (see [`Self::clear_cells`]).
+    fn clear_run(&mut self, key: BrickKey, run: &[IVec3]) -> usize {
+        if !self.bricks.contains_key(&key) {
+            let u = self.uniform_at(key);
+            if u == 0 {
+                return 0;
+            }
+            self.detail_uniform(key, u);
+        }
+        let before = self.brick_count(key);
+        let Some(b) = self.bricks.get_mut(&key) else { return 0 };
+        let mut k = 0u32;
+        for c in run {
+            let idx = Brick::index((c.x & 15) as usize, (c.y & 15) as usize, (c.z & 15) as usize);
+            if b.cells[idx] != 0 {
+                b.cells[idx] = 0;
+                k += 1;
+            }
+        }
+        if k == 0 {
+            return 0;
+        }
+        b.revision = b.revision.wrapping_add(k);
+        self.solid_count -= u64::from(k);
+        self.revision += u64::from(k);
+        self.dirty.insert(key);
+        self.record_write_y(key);
+        if before > k {
+            self.counts.insert(key, before - k);
+        } else {
+            self.bricks.remove(&key);
+            self.counts.remove(&key);
+        }
+        if let Some(ref d) = self.dir {
+            for _ in 0..k {
+                d.bump(key);
+            }
+        }
+        k as usize
     }
 
     /// Highest solid voxel `+ 1` of column `(x, z)`, or `0` when empty.

@@ -2689,13 +2689,16 @@ mod regional_tests {
     }
 
     /// Where the load of a regional object's tree goes (`cargo test --release -p tp-render --lib where_a_regional_load_goes -- --ignored
-    /// --nocapture`, `TP_REGIONAL_SCENE`, default `fortress`): its tree settled from the scene's camera as `warm_up` asks it, then each
+    /// --nocapture`, `TP_REGIONAL_SCENE`, default `fortress`): its tree settled from the scene's camera at `tp-app`'s detail, its requests
+    /// answered as fast as the samplers go (no frame's budget), then each
     /// node it knows sampled again on one thread, by level.
     #[test]
     #[ignore]
     fn where_a_regional_load_goes() {
         let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
         let name = std::env::var("TP_REGIONAL_SCENE").unwrap_or_else(|_| "fortress".into());
+        // (`tp-app`'s detail: half the default angle)
+        let detail = crate::tree_lod::DEFAULT_DETAIL_RAD * 0.5;
         let loaded = tp_scene::load_scene(&name, &tp_scene::FsAssetSource::new(scenes)).unwrap();
         let palette = loaded.palette.clone();
         let cam = crate::renderer::Camera::from_scene(&loaded, None);
@@ -2716,7 +2719,7 @@ mod regional_tests {
                 for reply in pool.replies() {
                     e.receive(reply.nodes);
                 }
-                e.select(&mut store, eye, crate::tree_lod::DEFAULT_DETAIL_RAD, 300.0, &palette, Some(&pool));
+                e.select(&mut store, eye, detail, 300.0, &palette, Some(&pool));
                 frames += 1;
                 let r = e.regional.as_deref().unwrap();
                 if r.inflight == 0 && !r.short {
