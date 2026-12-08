@@ -1,0 +1,769 @@
+{
+ "prefabs": {
+  "palm": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[880,940,760]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [880,940,760],
+    "child": {
+     "op": "union",
+     "material": "stipe",
+     "children": [
+      {
+       "op": "sweep",
+       "radius": 13,
+       "curve": {"op":"bezier","points":[[0,0,0],[20,300,0],[80,600,0],[140,820,0]]},
+       "transform": {"position":[380,0,380]}
+      },
+      {"op":"cone","radiusBottom":24,"radiusTop":13,"height":60,"transform":{"position":[380,0,380]}},
+      {
+       "op": "pathArray",
+       "count": 18,
+       "curve": {"op":"bezier","points":[[0,0,0],[20,300,0],[80,600,0],[140,820,0]]},
+       "material": "wood",
+       "child": {"op":"torus","radius":13,"tube":3},
+       "transform": {"position":[380,0,380]}
+      },
+      {
+       "op": "radialArray",
+       "count": 7,
+       "material": "foliage",
+       "child": {
+        "op": "union",
+        "children": [
+         {
+          "op": "sweep",
+          "radius": 1.6,
+          "material": "stem",
+          "curve": {"op":"bezier","points":[[0,0,0],[111,70,0],[219,35,0],[300,-140,0]]}
+         },
+         {
+          "op": "pathArray",
+          "count": 14,
+          "curve": {"op":"bezier","points":[[0,0,0],[111,70,0],[219,35,0],[300,-140,0]]},
+          "child": {"op":"ellipsoid","radii":[6,1.2,46]}
+         }
+        ]
+       },
+       "transform": {"position":[520,820,380]}
+      },
+      {
+       "op": "radialArray",
+       "count": 5,
+       "material": "foliage",
+       "child": {
+        "op": "union",
+        "children": [
+         {
+          "op": "sweep",
+          "radius": 1.6,
+          "material": "stem",
+          "curve": {"op":"bezier","points":[[0,0,0],[88.8,80,0],[175.2,40,0],[240,-60,0]]}
+         },
+         {
+          "op": "pathArray",
+          "count": 12,
+          "curve": {"op":"bezier","points":[[0,0,0],[88.8,80,0],[175.2,40,0],[240,-60,0]]},
+          "child": {"op":"ellipsoid","radii":[5.5,1.2,38]}
+         }
+        ]
+       },
+       "transform": {"position":[520,830,380],"rotation":[0,0.1736482,0,0.9848078]}
+      },
+      {"op":"sphere","radius":9,"material":"wood","transform":{"position":[510,800,392]}},
+      {"op":"sphere","radius":9,"material":"wood","transform":{"position":[528,798,370]}},
+      {"op":"sphere","radius":9,"material":"wood","transform":{"position":[515,806,365]}},
+      {"op":"sphere","radius":9,"material":"wood","transform":{"position":[532,803,392]}}
+     ]
+    }
+   }
+  },
+  "banana-tree": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[440,400,440]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [440,400,440],
+    "child": {
+     "op": "union",
+     "material": "stem",
+     "children": [
+      {"op":"cone","radiusBottom":13,"radiusTop":8,"height":210,"transform":{"position":[220,0,220]}},
+      {"op":"cylinder","radius":3,"height":90,"transform":{"position":[220,200,220]}},
+      {
+       "op": "radialArray",
+       "count": 7,
+       "child": {
+        "op": "union",
+        "children": [
+         {
+          "op": "sweep",
+          "radius": 1.4,
+          "material": "stem",
+          "curve": {"op":"bezier","points":[[0,0,0],[70.3,85,0],[138.7,42.5,0],[190,25,0]]}
+         },
+         {
+          "op": "pathArray",
+          "count": 26,
+          "curve": {"op":"bezier","points":[[0,0,0],[70.3,85,0],[138.7,42.5,0],[190,25,0]]},
+          "child": {"op":"ellipsoid","radii":[4.5,1,24]}
+         }
+        ]
+       },
+       "material": "foliage",
+       "transform": {"position":[220,198,220]}
+      },
+      {
+       "op": "sweep",
+       "radius": 2,
+       "curve": {"op":"bezier","points":[[0,0,0],[25,-5,0],[45,-35,0],[50,-70,0]]},
+       "transform": {"position":[228,195,220]}
+      },
+      {"op":"ellipsoid","radii":[3.2,8,3.2],"material":"paint-green","transform":{"position":[272,150,214]}},
+      {"op":"ellipsoid","radii":[3.2,8,3.2],"material":"paint-green","transform":{"position":[268,152,226]}},
+      {"op":"ellipsoid","radii":[3.2,8,3.2],"material":"paint-green","transform":{"position":[279,148,222]}},
+      {"op":"ellipsoid","radii":[3.2,8,3.2],"material":"paint-green","transform":{"position":[275,138,213]}},
+      {"op":"ellipsoid","radii":[3.2,8,3.2],"material":"paint-green","transform":{"position":[270,140,228]}},
+      {"op":"ellipsoid","radii":[3.2,8,3.2],"material":"paint-green","transform":{"position":[281,136,220]}},
+      {"op":"ellipsoid","radii":[6,11,6],"material":"petal","transform":{"position":[278,118,220]}}
+     ]
+    }
+   }
+  },
+  "bracken-treelike": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[520,440,520]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [520,440,520],
+    "child": {
+     "op": "union",
+     "material": "wood",
+     "children": [
+      {"op":"cylinder","radius":9,"height":300,"transform":{"position":[260,0,260]}},
+      {"op":"cone","radiusBottom":16,"radiusTop":9,"height":40,"transform":{"position":[260,0,260]}},
+      {
+       "op": "radialArray",
+       "count": 11,
+       "material": "foliage",
+       "child": {
+        "op": "union",
+        "children": [
+         {
+          "op": "sweep",
+          "radius": 1.1,
+          "material": "stem",
+          "curve": {"op":"bezier","points":[[0,0,0],[85.1,75,0],[167.9,37.5,0],[230,0,0]]}
+         },
+         {
+          "op": "pathArray",
+          "count": 24,
+          "curve": {"op":"bezier","points":[[0,0,0],[85.1,75,0],[167.9,37.5,0],[230,0,0]]},
+          "child": {"op":"ellipsoid","radii":[2.2,0.9,16]}
+         }
+        ]
+       },
+       "transform": {"position":[260,300,260]}
+      },
+      {
+       "op": "radialArray",
+       "count": 6,
+       "material": "foliage",
+       "child": {
+        "op": "union",
+        "children": [
+         {
+          "op": "sweep",
+          "radius": 1,
+          "material": "stem",
+          "curve": {"op":"bezier","points":[[0,0,0],[51.8,90,0],[102.2,45,0],[140,70,0]]}
+         },
+         {
+          "op": "pathArray",
+          "count": 16,
+          "curve": {"op":"bezier","points":[[0,0,0],[51.8,90,0],[102.2,45,0],[140,70,0]]},
+          "child": {"op":"ellipsoid","radii":[2,0.9,12]}
+         }
+        ]
+       },
+       "transform": {"position":[260,305,260],"rotation":[0,0.1305262,0,0.9914449]}
+      }
+     ]
+    }
+   }
+  },
+  "bamboo": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[260,720,260]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [260,720,260],
+    "child": {
+     "op": "union",
+     "material": "stem",
+     "children": [
+      {
+       "op": "union",
+       "transform": {"position":[130,0,130],"rotation":[0,0,0,1]},
+       "children": [
+        {"op":"cylinder","radius":4,"height":640},
+        {
+         "op": "repeat",
+         "count": [1,16,1],
+         "step": [0,36,0],
+         "child": {"op":"torus","radius":4.4,"tube":1,"transform":{"position":[0,30,0]}}
+        },
+        {"op":"ellipsoid","radii":[34,16,34],"material":"foliage","transform":{"position":[0,628,0]}},
+        {"op":"ellipsoid","radii":[24,11,24],"material":"foliage","transform":{"position":[14,580,6]}},
+        {"op":"ellipsoid","radii":[22,10,22],"material":"foliage","transform":{"position":[-12,530,-8]}}
+       ]
+      },
+      {
+       "op": "union",
+       "transform": {"position":[95,0,140],"rotation":[0.0348995,0,0,0.9993908]},
+       "children": [
+        {"op":"cylinder","radius":3.5,"height":560},
+        {
+         "op": "repeat",
+         "count": [1,14,1],
+         "step": [0,36,0],
+         "child": {"op":"torus","radius":3.9,"tube":1,"transform":{"position":[0,30,0]}}
+        },
+        {"op":"ellipsoid","radii":[34,16,34],"material":"foliage","transform":{"position":[0,548,0]}},
+        {"op":"ellipsoid","radii":[24,11,24],"material":"foliage","transform":{"position":[14,500,6]}},
+        {"op":"ellipsoid","radii":[22,10,22],"material":"foliage","transform":{"position":[-12,450,-8]}}
+       ]
+      },
+      {
+       "op": "union",
+       "transform": {"position":[160,0,110],"rotation":[0,0,-0.0261769,0.9996573]},
+       "children": [
+        {"op":"cylinder","radius":4,"height":600},
+        {
+         "op": "repeat",
+         "count": [1,15,1],
+         "step": [0,36,0],
+         "child": {"op":"torus","radius":4.4,"tube":1,"transform":{"position":[0,30,0]}}
+        },
+        {"op":"ellipsoid","radii":[34,16,34],"material":"foliage","transform":{"position":[0,588,0]}},
+        {"op":"ellipsoid","radii":[24,11,24],"material":"foliage","transform":{"position":[14,540,6]}},
+        {"op":"ellipsoid","radii":[22,10,22],"material":"foliage","transform":{"position":[-12,490,-8]}}
+       ]
+      },
+      {
+       "op": "union",
+       "transform": {"position":[120,0,90],"rotation":[0.0436194,0,0,0.9990482]},
+       "children": [
+        {"op":"cylinder","radius":3,"height":520},
+        {
+         "op": "repeat",
+         "count": [1,13,1],
+         "step": [0,36,0],
+         "child": {"op":"torus","radius":3.4,"tube":1,"transform":{"position":[0,30,0]}}
+        },
+        {"op":"ellipsoid","radii":[34,16,34],"material":"foliage","transform":{"position":[0,508,0]}},
+        {"op":"ellipsoid","radii":[24,11,24],"material":"foliage","transform":{"position":[14,460,6]}},
+        {"op":"ellipsoid","radii":[22,10,22],"material":"foliage","transform":{"position":[-12,410,-8]}}
+       ]
+      },
+      {
+       "op": "union",
+       "transform": {"position":[150,0,160],"rotation":[0,0,-0.0348995,0.9993908]},
+       "children": [
+        {"op":"cylinder","radius":4,"height":680},
+        {
+         "op": "repeat",
+         "count": [1,17,1],
+         "step": [0,36,0],
+         "child": {"op":"torus","radius":4.4,"tube":1,"transform":{"position":[0,30,0]}}
+        },
+        {"op":"ellipsoid","radii":[34,16,34],"material":"foliage","transform":{"position":[0,668,0]}},
+        {"op":"ellipsoid","radii":[24,11,24],"material":"foliage","transform":{"position":[14,620,6]}},
+        {"op":"ellipsoid","radii":[22,10,22],"material":"foliage","transform":{"position":[-12,570,-8]}}
+       ]
+      },
+      {
+       "op": "union",
+       "transform": {"position":[100,0,105],"rotation":[0.052336,0,0,0.9986295]},
+       "children": [
+        {"op":"cylinder","radius":3,"height":480},
+        {
+         "op": "repeat",
+         "count": [1,12,1],
+         "step": [0,36,0],
+         "child": {"op":"torus","radius":3.4,"tube":1,"transform":{"position":[0,30,0]}}
+        },
+        {"op":"ellipsoid","radii":[34,16,34],"material":"foliage","transform":{"position":[0,468,0]}},
+        {"op":"ellipsoid","radii":[24,11,24],"material":"foliage","transform":{"position":[14,420,6]}},
+        {"op":"ellipsoid","radii":[22,10,22],"material":"foliage","transform":{"position":[-12,370,-8]}}
+       ]
+      },
+      {
+       "op": "union",
+       "transform": {"position":[175,0,140],"rotation":[0,0,-0.052336,0.9986295]},
+       "children": [
+        {"op":"cylinder","radius":3.5,"height":540},
+        {
+         "op": "repeat",
+         "count": [1,13,1],
+         "step": [0,36,0],
+         "child": {"op":"torus","radius":3.9,"tube":1,"transform":{"position":[0,30,0]}}
+        },
+        {"op":"ellipsoid","radii":[34,16,34],"material":"foliage","transform":{"position":[0,528,0]}},
+        {"op":"ellipsoid","radii":[24,11,24],"material":"foliage","transform":{"position":[14,480,6]}},
+        {"op":"ellipsoid","radii":[22,10,22],"material":"foliage","transform":{"position":[-12,430,-8]}}
+       ]
+      },
+      {
+       "op": "union",
+       "transform": {"position":[135,0,175],"rotation":[0.0261769,0,0,0.9996573]},
+       "children": [
+        {"op":"cylinder","radius":3,"height":500},
+        {
+         "op": "repeat",
+         "count": [1,12,1],
+         "step": [0,36,0],
+         "child": {"op":"torus","radius":3.4,"tube":1,"transform":{"position":[0,30,0]}}
+        },
+        {"op":"ellipsoid","radii":[34,16,34],"material":"foliage","transform":{"position":[0,488,0]}},
+        {"op":"ellipsoid","radii":[24,11,24],"material":"foliage","transform":{"position":[14,440,6]}},
+        {"op":"ellipsoid","radii":[22,10,22],"material":"foliage","transform":{"position":[-12,390,-8]}}
+       ]
+      },
+      {
+       "op": "union",
+       "transform": {"position":[80,0,120],"rotation":[0,0,0.0610485,0.9981348]},
+       "children": [
+        {"op":"cylinder","radius":3,"height":450},
+        {
+         "op": "repeat",
+         "count": [1,11,1],
+         "step": [0,36,0],
+         "child": {"op":"torus","radius":3.4,"tube":1,"transform":{"position":[0,30,0]}}
+        },
+        {"op":"ellipsoid","radii":[34,16,34],"material":"foliage","transform":{"position":[0,438,0]}},
+        {"op":"ellipsoid","radii":[24,11,24],"material":"foliage","transform":{"position":[14,390,6]}},
+        {"op":"ellipsoid","radii":[22,10,22],"material":"foliage","transform":{"position":[-12,340,-8]}}
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "hibiscus": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[200,160,200]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [200,160,200],
+    "child": {
+     "op": "union",
+     "material": "foliage",
+     "children": [
+      {"op":"cylinder","radius":2,"height":40,"material":"wood","transform":{"position":[100,0,100]}},
+      {"op":"ellipsoid","radii":[70,50,70],"transform":{"position":[100,60,100]}},
+      {"op":"ellipsoid","radii":[45,38,45],"transform":{"position":[60,50,90]}},
+      {"op":"ellipsoid","radii":[45,40,45],"transform":{"position":[140,55,110]}},
+      {"op":"ellipsoid","radii":[45,35,45],"transform":{"position":[100,95,100]}},
+      {"op":"ellipsoid","radii":[7,4,7],"material":"petal","transform":{"position":[100,128,100]}},
+      {"op":"ellipsoid","radii":[7,4,7],"material":"petal","transform":{"position":[40,85,95]}},
+      {"op":"ellipsoid","radii":[7,4,7],"material":"petal","transform":{"position":[160,90,115]}},
+      {"op":"ellipsoid","radii":[7,4,7],"material":"petal","transform":{"position":[95,70,30]}},
+      {"op":"ellipsoid","radii":[7,4,7],"material":"petal","transform":{"position":[110,75,168]}},
+      {"op":"ellipsoid","radii":[7,4,7],"material":"petal","transform":{"position":[150,118,72]}},
+      {"op":"ellipsoid","radii":[7,4,7],"material":"petal","transform":{"position":[55,112,130]}},
+      {"op":"ellipsoid","radii":[7,4,7],"material":"petal","transform":{"position":[30,60,70]}},
+      {"op":"ellipsoid","radii":[7,4,7],"material":"petal","transform":{"position":[170,60,140]}},
+      {"op":"ellipsoid","radii":[7,4,7],"material":"petal","transform":{"position":[120,132,140]}}
+     ]
+    }
+   }
+  },
+  "fir": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[304,720,304]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [304,720,304],
+    "child": {
+     "op": "union",
+     "material": "needles",
+     "children": [
+      {"op":"cylinder","radius":7,"height":690,"material":"wood","transform":{"position":[152,0,152]}},
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":140,"radiusTop":0,"height":192,"transform":{"position":[152,88,152]}},
+       "subtract": [{"op":"cone","radiusBottom":130.2,"radiusTop":0,"height":178.5,"transform":{"position":[152,93,152]}}]
+      },
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":120,"radiusTop":0,"height":172,"transform":{"position":[152,216,152]}},
+       "subtract": [{"op":"cone","radiusBottom":110.4,"radiusTop":0,"height":158.3,"transform":{"position":[152,221,152]}}]
+      },
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":97.6,"radiusTop":0,"height":156,"transform":{"position":[152,328,152]}},
+       "subtract": [{"op":"cone","radiusBottom":88.6,"radiusTop":0,"height":141.6,"transform":{"position":[152,333,152]}}]
+      },
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":75.2,"radiusTop":0,"height":140,"transform":{"position":[152,432,152]}},
+       "subtract": [{"op":"cone","radiusBottom":66.8,"radiusTop":0,"height":124.4,"transform":{"position":[152,437,152]}}]
+      },
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":51.2,"radiusTop":0,"height":120,"transform":{"position":[152,528,152]}},
+       "subtract": [{"op":"cone","radiusBottom":43.6,"radiusTop":0,"height":102.3,"transform":{"position":[152,533,152]}}]
+      },
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":28.8,"radiusTop":0,"height":92,"transform":{"position":[152,616,152]}},
+       "subtract": [{"op":"cone","radiusBottom":22,"radiusTop":0,"height":70.3,"transform":{"position":[152,621,152]}}]
+      }
+     ]
+    }
+   }
+  },
+  "fir-snowy": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[304,720,304]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [304,720,304],
+    "child": {
+     "op": "union",
+     "material": "needles",
+     "children": [
+      {"op":"cylinder","radius":7,"height":690,"material":"wood","transform":{"position":[152,0,152]}},
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":140,"radiusTop":0,"height":192,"transform":{"position":[152,88,152]}},
+       "subtract": [{"op":"cone","radiusBottom":130.2,"radiusTop":0,"height":178.5,"transform":{"position":[152,93,152]}}]
+      },
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":120,"radiusTop":0,"height":172,"transform":{"position":[152,216,152]}},
+       "subtract": [{"op":"cone","radiusBottom":110.4,"radiusTop":0,"height":158.3,"transform":{"position":[152,221,152]}}]
+      },
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":97.6,"radiusTop":0,"height":156,"transform":{"position":[152,328,152]}},
+       "subtract": [{"op":"cone","radiusBottom":88.6,"radiusTop":0,"height":141.6,"transform":{"position":[152,333,152]}}]
+      },
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":75.2,"radiusTop":0,"height":140,"transform":{"position":[152,432,152]}},
+       "subtract": [{"op":"cone","radiusBottom":66.8,"radiusTop":0,"height":124.4,"transform":{"position":[152,437,152]}}]
+      },
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":51.2,"radiusTop":0,"height":120,"transform":{"position":[152,528,152]}},
+       "subtract": [{"op":"cone","radiusBottom":43.6,"radiusTop":0,"height":102.3,"transform":{"position":[152,533,152]}}]
+      },
+      {
+       "op": "difference",
+       "base": {"op":"cone","radiusBottom":28.8,"radiusTop":0,"height":92,"transform":{"position":[152,616,152]}},
+       "subtract": [{"op":"cone","radiusBottom":22,"radiusTop":0,"height":70.3,"transform":{"position":[152,621,152]}}]
+      },
+      {
+       "op": "difference",
+       "material": "snow",
+       "base": {"op":"cone","radiusBottom":98,"radiusTop":0,"height":134.4,"transform":{"position":[152,147.6,152]}},
+       "subtract": [{"op":"cone","radiusBottom":92.1,"radiusTop":0,"height":126.3,"transform":{"position":[152,150.6,152]}}]
+      },
+      {
+       "op": "difference",
+       "material": "snow",
+       "base": {"op":"cone","radiusBottom":84,"radiusTop":0,"height":120.4,"transform":{"position":[152,269.6,152]}},
+       "subtract": [{"op":"cone","radiusBottom":78.2,"radiusTop":0,"height":112.2,"transform":{"position":[152,272.6,152]}}]
+      },
+      {
+       "op": "difference",
+       "material": "snow",
+       "base": {"op":"cone","radiusBottom":68.3,"radiusTop":0,"height":109.2,"transform":{"position":[152,376.8,152]}},
+       "subtract": [{"op":"cone","radiusBottom":62.9,"radiusTop":0,"height":100.5,"transform":{"position":[152,379.8,152]}}]
+      },
+      {
+       "op": "difference",
+       "material": "snow",
+       "base": {"op":"cone","radiusBottom":52.6,"radiusTop":0,"height":98,"transform":{"position":[152,476,152]}},
+       "subtract": [{"op":"cone","radiusBottom":47.6,"radiusTop":0,"height":88.7,"transform":{"position":[152,479,152]}}]
+      },
+      {
+       "op": "difference",
+       "material": "snow",
+       "base": {"op":"cone","radiusBottom":35.8,"radiusTop":0,"height":84,"transform":{"position":[152,566,152]}},
+       "subtract": [{"op":"cone","radiusBottom":31.3,"radiusTop":0,"height":73.4,"transform":{"position":[152,569,152]}}]
+      },
+      {
+       "op": "difference",
+       "material": "snow",
+       "base": {"op":"cone","radiusBottom":20.2,"radiusTop":0,"height":64.4,"transform":{"position":[152,645.6,152]}},
+       "subtract": [{"op":"cone","radiusBottom":16.1,"radiusTop":0,"height":51.4,"transform":{"position":[152,648.6,152]}}]
+      }
+     ]
+    }
+   }
+  },
+  "big-rock-texture": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[170,125,155]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [170,125,155],
+    "child": {
+     "op": "paintByField",
+     "field": {
+      "op": "add",
+      "a": {"op":"gradient","from":[0,0,0],"to":[0,125,0],"values":[1,0]},
+      "b": {"op":"noise","seed":33,"scale":18,"amplitude":0.08}
+     },
+     "stops": [[0.38,"grass"]],
+     "child": {
+      "op": "paintByField",
+      "field": {"op":"noise","seed":31,"scale":24,"octaves":2,"amplitude":1},
+      "stops": [[-0.35,"concrete"],[0.05,"stone"],[0.4,"limestone"],[1.5,"stone"]],
+      "child": {
+       "op": "displace",
+       "material": "stone",
+       "field": {"op":"noise","seed":32,"scale":40,"octaves":2,"amplitude":9},
+       "child": {"op":"ellipsoid","radii":[68,42,60],"transform":{"position":[85,48,77]}}
+      }
+     }
+    }
+   }
+  },
+  "block-basalt": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[144,120,136]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [144,120,136],
+    "child": {
+     "op": "paintByField",
+     "field": {
+      "op": "add",
+      "a": {"op":"gradient","from":[0,0,0],"to":[0,120,0],"values":[0,5]},
+      "b": {"op":"noise","seed":41,"scale":30,"amplitude":0.4}
+     },
+     "stops": [[0.8,"concrete"],[1.5,"stone"],[2.3,"concrete"],[3.1,"stone"],[4,"concrete"],[6,"stone"]],
+     "child": {
+      "op": "polyhedron",
+      "material": "stone",
+      "planes": [
+       [0,-1,0,0],
+       [0,1,0,112],
+       [1,0,0,136],
+       [-1,0,0,-8],
+       [0,0,1,128],
+       [0,0,-1,-8],
+       [0.7071,0.7071,0,160],
+       [-0.7071,0.7071,0,48],
+       [0,0.6,0.8,152],
+       [0,0.6,-0.8,32],
+       [0.6,0,0.8,184],
+       [-0.6,0,-0.8,-32]
+      ]
+     }
+    }
+   }
+  },
+  "grass-tuft": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[24,34,24]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [24,34,24],
+    "child": {
+     "op": "union",
+     "material": "stem",
+     "children": [
+      {"op":"cylinder","radius":0.8,"height":26,"transform":{"position":[12,0,12]}},
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 24,
+       "transform": {"position":[10,0,12],"rotation":[0,0,0.156434,0.987688]}
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 22,
+       "transform": {"position":[14,0,12],"rotation":[0,0,-0.173648,0.984808]}
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 25,
+       "transform": {"position":[12,0,10],"rotation":[-0.139173,0,0,0.990268]}
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 23,
+       "transform": {"position":[12,0,14],"rotation":[0.190809,0,0,0.981627]}
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 20,
+       "transform": {"position":[11,0,11],"rotation":[0,0,0.258819,0.965926]}
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 21,
+       "transform": {"position":[13,0,13],"rotation":[0.258819,0,0,0.965926]}
+      }
+     ]
+    }
+   }
+  },
+  "flowers": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[26,46,26]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [26,46,26],
+    "child": {
+     "op": "union",
+     "material": "stem",
+     "children": [
+      {"op":"cylinder","radius":0.8,"height":38,"transform":{"position":[13,0,13]}},
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 30,
+       "transform": {"position":[9,0,12],"rotation":[0,0,0.104528,0.994522]}
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 34,
+       "transform": {"position":[16,0,15],"rotation":[-0.087156,0,0,0.996195]}
+      },
+      {"op":"ellipsoid","radii":[4,2,4],"transform":{"position":[13,39,13]},"material":"petal"},
+      {"op":"ellipsoid","radii":[3.5,2,3.5],"transform":{"position":[3,30,12]},"material":"petal"},
+      {"op":"ellipsoid","radii":[3.5,2,3.5],"transform":{"position":[16,34,9]},"material":"petal"},
+      {
+       "op": "ellipsoid",
+       "radii": [6,1.5,3],
+       "material": "foliage",
+       "transform": {"position":[9,8,13],"rotation":[0,0,0.21644,0.976296]}
+      },
+      {
+       "op": "ellipsoid",
+       "radii": [3,1.5,6],
+       "material": "foliage",
+       "transform": {"position":[15,10,17],"rotation":[-0.21644,0,0,0.976296]}
+      }
+     ]
+    }
+   }
+  },
+  "fern": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[90,40,90]},
+   "root": {
+    "op": "radialArray",
+    "count": 7,
+    "material": "foliage",
+    "transform": {"position":[45,2,45]},
+    "child": {
+     "op": "union",
+     "children": [
+      {
+       "op": "sweep",
+       "radius": 0.7,
+       "material": "stem",
+       "curve": {"op":"bezier","points":[[0,0,0],[10,18,0],[25,26,0],[36,16,0]]}
+      },
+      {
+       "op": "pathArray",
+       "count": 14,
+       "curve": {"op":"bezier","points":[[0,0,0],[10,18,0],[25,26,0],[36,16,0]]},
+       "child": {"op":"ellipsoid","radii":[1.4,0.6,6]}
+      }
+     ]
+    }
+   }
+  },
+  "mushroom": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[20,16,20]},
+   "root": {
+    "op": "union",
+    "children": [
+     {"op":"capsule","radius":2,"height":10,"material":"porcelain","transform":{"position":[10,0,10]}},
+     {
+      "op": "revolve",
+      "material": "cloth",
+      "transform": {"position":[10,7,10]},
+      "profile": {"op":"polygon","points":[[0,0],[9,0],[8,3],[5,6],[0,7]]}
+     }
+    ]
+   }
+  },
+  "bush": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[110,80,110]},
+   "root": {
+    "op": "union",
+    "material": "foliage",
+    "children": [
+     {"op":"cylinder","radius":2,"height":30,"transform":{"position":[55,0,55]},"material":"wood"},
+     {"op":"ellipsoid","radii":[30,22,28],"transform":{"position":[55,40,55]}},
+     {"op":"ellipsoid","radii":[24,18,22],"transform":{"position":[32,32,50]}},
+     {"op":"ellipsoid","radii":[22,20,24],"transform":{"position":[76,34,60]}},
+     {"op":"ellipsoid","radii":[20,16,20],"transform":{"position":[52,30,30]}},
+     {"op":"ellipsoid","radii":[22,18,20],"transform":{"position":[60,32,82]}},
+     {"op":"ellipsoid","radii":[16,14,16],"transform":{"position":[55,60,52]}}
+    ]
+   }
+  },
+  "mossy-boulder": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[124,92,124]},
+   "root": {
+    "op": "paintByNormal",
+    "material": "grass",
+    "direction": [0,1,0],
+    "angle": 40,
+    "depth": 3,
+    "child": {
+     "op": "displace",
+     "material": "stone",
+     "field": {"op":"noise","seed":7,"scale":30,"octaves":3,"amplitude":8},
+     "child": {"op":"ellipsoid","radii":[44,30,40],"transform":{"position":[62,44,62]}}
+    }
+   }
+  }
+ }
+}

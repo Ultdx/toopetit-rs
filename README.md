@@ -41,21 +41,25 @@ cargo test --workspace
 
 ### Scenes
 
-Scenes are `voxel-scene/1` JSON files (terrain, objects, materials, looks, weather). **They are not in this repository yet**: today they
-are the TypeScript engine's (its `scenes/` folder, and `examples/demo-game-toopetitcraft/scenes` for the demo game). Point the programs
-at a folder of scenes with `--scenes-dir=<folder>`.
+Scenes are `voxel-scene/1` JSON files (terrain, objects, materials, looks, weather), the same as the TypeScript engine's:
 
-Some scenes use characters from Mixamo, which cannot be redistributed: put your own download where the scene expects it. Without it,
-the exploration demo falls back to a generated humanoid.
+- [`scenes/`](scenes): the engine's scenes (`index.json` lists them), their prefabs, test models and the `test-landscape` world;
+- [`games/exploration-demo/scenes/`](games/exploration-demo/scenes): the exploration demo's (`demo`, `demo-load`, `world`).
+
+The programs find them on their own; `--scenes-dir=<folder>` points them elsewhere.
+
+Some scenes (`test-mixamo`, the demo's player) use characters and animations from Mixamo, which cannot be redistributed: put your own
+download in the scene folder's `models/local/` (ignored by git), under the names the scene gives. Without it, the scenes still load,
+without those characters.
 
 ### Programs
 
 ```bash
 # The editor and sandbox: fly around, dig, blow up, pour water, drive (F3 opens the panels)
-cargo run --release -p tp-app -- --scenes-dir=<folder> --scene=test-forest
+cargo run --release -p tp-app -- --scene=test-forest
 
 # The starter game, written on the game SDK alone
-cargo run --release -p exploration-demo -- --scenes-dir=<folder> --scene=demo
+cargo run --release -p exploration-demo -- --scene=demo
 
 # Benchmarks and checks (shaders, column, ragdoll, gpu, collapse, crash, water, load, stream, play...)
 cargo run --release -p tp-bench -- shaders
@@ -92,7 +96,7 @@ build for `wasm32-unknown-unknown`.
 ## Tests and the oracle
 
 `cargo test --workspace` compares the port against golden data dumped from the TypeScript engine (`crates/*/tests/data/`, written by
-`tools/oracle/`). Tests that read the TypeScript engine's scenes directly look for it at a fixed path on the author's machine and are
+`tools/oracle/`). Some tests and benchmarks still read the scenes from the TypeScript engine's folder on the author's machine and are
 skipped when it is not there, so a fresh checkout runs fewer of them.
 
 ## Documentation

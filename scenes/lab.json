@@ -1,0 +1,73 @@
+{
+  "format": "voxel-scene/1",
+  "name": "The laboratory",
+  "detail": "Procedural scene · seed 731",
+  "seed": 731,
+  "imports": ["prefabs/lab.json"],
+  "world": {
+    "killDepth": 2,
+    "fragmentBudget": 56,
+    "bounds": { "min": [-2.8, 0, -2.8], "max": [2.8, 3, 2.8] }
+  },
+  "environment": { "sky": [0.014, 0.025, 0.04], "fog": [0.02, 0.035, 0.05], "fogDensity": 0.008 },
+  "camera": { "target": [0.15, 0.85, 0], "distance": 2.6, "yaw": 0.28, "pitch": 0.32 },
+  "walk": { "eye": [0, 1.65, 2.4], "label": "Enter the room" },
+  "objects": [
+    { "id": "table", "name": "Workbench", "prefab": "workbench", "material": "wood", "position": [-1.1, 0.78, -0.5] },
+    { "id": "leg0", "name": "Workbench leg", "generator": { "type": "solid" }, "material": "wood", "dims": [7, 78, 7], "position": [-1.04, 0, -0.44] },
+    { "id": "leg1", "name": "Workbench leg", "generator": { "type": "solid" }, "material": "wood", "dims": [7, 78, 7], "position": [1.58, 0, -0.44] },
+    { "id": "leg2", "name": "Workbench leg", "generator": { "type": "solid" }, "material": "wood", "dims": [7, 78, 7], "position": [-1.04, 0, 0.28] },
+    { "id": "leg3", "name": "Workbench leg", "generator": { "type": "solid" }, "material": "wood", "dims": [7, 78, 7], "position": [1.58, 0, 0.28] },
+    { "id": "case", "name": "PC tower", "prefab": "pc-case", "material": "steel", "position": [-0.85, 0.83, -0.35], "densityScale": 0.07 },
+    { "id": "panel", "name": "Side panel", "prefab": "pc-panel", "material": "steel", "position": [-0.85, 0.83, 0.09], "densityScale": 0.08 },
+    { "id": "board", "name": "Motherboard", "prefab": "motherboard", "material": "pcb", "position": [-0.815, 0.93, -0.3] },
+    { "id": "gpu", "name": "Graphics card", "prefab": "graphics-card", "material": "pcb", "position": [-0.805, 1.07, -0.27], "densityScale": 0.45 },
+    { "id": "cpu", "name": "CPU cooler", "prefab": "cpu-cooler", "material": "aluminium", "position": [-0.72, 1.23, -0.26] },
+    { "id": "ram", "name": "RAM stick", "prefab": "ram-stick", "material": "pcb", "position": [-0.535, 1.03, -0.26] },
+    { "id": "psu", "name": "Power supply", "prefab": "power-supply", "material": "plastic", "position": [-0.81, 0.86, -0.28], "densityScale": 0.35 },
+    { "id": "cable", "name": "Copper cable bundle", "generator": { "type": "wire" }, "material": "copper", "dims": [5, 32, 6], "position": [-0.78, 0.96, -0.02] },
+    { "id": "rubber", "name": "Rubber block", "mode": "SOFT", "generator": { "type": "solid" }, "material": "rubber", "dims": [36, 32, 34], "position": [-0.22, 0.845, -0.16] },
+    { "id": "cushion", "name": "Cushion", "mode": "SOFT", "generator": { "type": "superellipsoid", "params": { "exponent": 4, "threshold": 0.93 } }, "material": "foam", "dims": [55, 19, 40], "position": [0.4, 0.845, -0.17] },
+    { "id": "chair", "name": "Wooden chair", "prefab": "chair", "material": "wood", "position": [-1.7, 0.01, 0.5] },
+    { "id": "vase", "name": "Porcelain vase", "generator": { "type": "vase", "params": { "radius": 12, "bulge": 2, "wall": 2, "bottom": 3 } }, "material": "porcelain", "dims": [30, 40, 30], "position": [1.23, 0.84, -0.15], "densityScale": 0.1 },
+    { "id": "mirror", "name": "Mirror", "prefab": "mirror", "material": "mirror", "position": [-1.4, 0.01, -1.6], "densityScale": 0.25 },
+    { "id": "pot", "name": "Terracotta pot", "generator": { "type": "pot", "params": { "fill": "soil" } }, "material": "terracotta", "dims": [36, 32, 36], "position": [1.95, 0.01, 0.45] },
+    { "id": "plant", "name": "Plant", "generator": { "type": "plant", "params": { "seed": 4217 } }, "material": "foliage", "dims": [60, 80, 60], "position": [1.83, 0.29, 0.33] },
+    { "id": "floor", "name": "Ground", "mode": "STATIC", "generator": { "type": "tiled-floor", "params": { "base": "concrete", "tile": "aluminium", "joint": "steel" } }, "material": "concrete", "dims": [600, 4, 600], "position": [-3, -0.04, -3] },
+    { "id": "wall-back", "name": "Back wall", "mode": "STATIC", "generator": { "type": "panelled-wall", "params": { "panel": "concrete", "frame": "steel" } }, "material": "concrete", "dims": [600, 310, 4], "position": [-3, 0, -3.04] },
+    { "id": "wall-front", "name": "Front wall", "mode": "STATIC", "generator": { "type": "panelled-wall", "params": { "panel": "concrete", "frame": "steel" } }, "material": "concrete", "dims": [600, 310, 4], "position": [-3, 0, 3] },
+    { "id": "wall-left", "name": "Left wall", "mode": "STATIC", "generator": { "type": "panelled-wall", "params": { "panel": "concrete", "frame": "steel" } }, "material": "concrete", "dims": [4, 310, 600], "position": [-3.04, 0, -3] },
+    { "id": "wall-right", "name": "Right wall", "mode": "STATIC", "generator": { "type": "panelled-wall", "params": { "panel": "concrete", "frame": "steel" } }, "material": "concrete", "dims": [4, 310, 600], "position": [3, 0, -3] },
+    { "id": "ceiling", "name": "Ceiling", "mode": "STATIC", "generator": { "type": "lit-ceiling", "params": { "base": "concrete", "light": "light" } }, "material": "concrete", "dims": [600, 4, 600], "position": [-3, 3.1, -3] }
+  ],
+  "attachments": [
+    { "a": "table", "b": "leg0", "strength": 12000, "supportA": [0.09, 0.015, 0.095], "supportB": [0.03, 0.765, 0.03] },
+    { "a": "table", "b": "leg1", "strength": 12000, "supportA": [2.71, 0.015, 0.095], "supportB": [0.03, 0.765, 0.03] },
+    { "a": "table", "b": "leg2", "strength": 12000, "supportA": [0.09, 0.015, 0.815], "supportB": [0.03, 0.765, 0.03] },
+    { "a": "table", "b": "leg3", "strength": 12000, "supportA": [2.71, 0.015, 0.815], "supportB": [0.03, 0.765, 0.03] },
+    { "a": "case", "b": "panel", "strength": 500, "supportA": [0.01, 0.25, 0.43], "supportB": [0.01, 0.25, 0.01] },
+    { "a": "case", "b": "board", "strength": 450, "supportA": [0.01, 0.25, 0.1], "supportB": [0.01, 0.15, 0.01] },
+    { "a": "case", "b": "gpu", "strength": 320, "supportA": [0.01, 0.24, 0.12], "supportB": [0.01, 0.01, 0.01] },
+    { "a": "case", "b": "cpu", "strength": 240, "supportA": [0.01, 0.45, 0.12], "supportB": [0.01, 0.01, 0.01] },
+    { "a": "case", "b": "ram", "strength": 120, "supportA": [0.36, 0.2, 0.1], "supportB": [0.01, 0.01, 0.01] },
+    { "a": "case", "b": "psu", "strength": 650, "supportA": [0.01, 0.06, 0.12], "supportB": [0.01, 0.01, 0.01] },
+    { "a": "case", "b": "cable", "strength": 65, "supportA": [0.01, 0.15, 0.3], "supportB": [0.02, 0.03, 0.03] },
+    { "a": "pot", "b": "plant", "strength": 180, "supportA": [0.18, 0.275, 0.18], "supportB": [0.305, 0.005, 0.305] }
+  ],
+  "fluids": [
+    { "type": "water", "object": "vase", "min": [0.055, 0.045, 0.055], "max": [0.25, 0.3, 0.25], "cylinder": { "center": [0.15, 0.15], "radius": 0.09 } }
+  ],
+  "views": [
+    { "id": "all", "label": "The laboratory", "detail": "Overview", "icon": "⌘", "target": [0.15, 0.85, 0], "distance": 2.6, "yaw": 0.28, "pitch": 0.32 },
+    { "id": "pc", "label": "Under the case", "detail": "Computer · rigid", "icon": "▥", "target": "case", "distance": 1.15, "yaw": 0.25, "pitch": 0.28 },
+    { "id": "rubber", "label": "At the edge", "detail": "Rubber · elastic", "icon": "▧", "accent": "orange", "target": "rubber", "distance": 1.15, "yaw": 0.25, "pitch": 0.28 },
+    { "id": "cushion", "label": "Shape memory", "detail": "Cushion · deformable", "icon": "▱", "accent": "violet", "target": "cushion", "distance": 1.15, "yaw": 0.25, "pitch": 0.28 },
+    { "id": "chair", "label": "Structure & breaking", "detail": "Chair · wood", "icon": "♧", "target": "chair", "distance": 1.8, "yaw": 0.25, "pitch": 0.28 },
+    { "id": "vase", "label": "Holding the motion", "detail": "Vase · water", "icon": "♜", "target": "vase", "distance": 1.15, "yaw": 0.25, "pitch": 0.5 },
+    { "id": "plant", "label": "Brittle roots", "detail": "Plant · terracotta", "icon": "✿", "target": "pot", "distance": 1.8, "yaw": 0.25, "pitch": 0.28 },
+    { "id": "mirror", "label": "On the other side", "detail": "Mirror · reflection", "icon": "▯", "target": "mirror", "distance": 2.4, "yaw": -0.15, "pitch": 0.28 }
+  ],
+  "actions": [
+    { "label": "Unscrew the case ↗", "command": { "type": "detach", "object": "panel", "impulse": [-0.7, 0.3, 2] }, "toast": "Panel fasteners released" }
+  ]
+}

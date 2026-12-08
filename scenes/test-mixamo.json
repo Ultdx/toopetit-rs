@@ -1,0 +1,39 @@
+{
+  "format": "voxel-scene/1",
+  "name": "Mixamo character",
+  "detail": "A character and three Mixamo animations in FBX, voxelised at 1 cm, the inside in dark red (phase 30.4). Files not versioned: scenes/models/local/erika-archer.fbx (the character), running.fbx (the run), Idle.fbx (the idle) and Standing Melee Attack Downward.fbx (a downward strike)",
+  "seed": 24,
+  "environment": { "sky": [0.5, 0.7, 0.95], "fog": [0.75, 0.8, 0.88] },
+  "camera": { "target": [0, 0.9, 0], "distance": 6, "yaw": 0.5, "pitch": 0.25 },
+  "models": [
+    {
+      "id": "erika",
+      "url": "models/local/erika-archer.fbx",
+      "matter": "plastic",
+      "colors": 24,
+      "interior": { "color": [0.42, 0.03, 0.02] },
+      "clips": [
+        { "name": "run", "url": "models/local/running.fbx", "inPlace": true },
+        { "name": "idle", "url": "models/local/Idle.fbx", "inPlace": true },
+        { "name": "attack", "url": "models/local/Standing Melee Attack Downward.fbx", "inPlace": true }
+      ]
+    }
+  ],
+  "objects": [
+    { "id": "ground", "mode": "STATIC", "generator": { "type": "solid" }, "material": "concrete", "dims": [1000, 20, 1000], "position": [-5, -0.2, -5] },
+    { "id": "pose", "model": "erika", "mode": "STATIC", "position": [2, 0, -3] }
+  ],
+  "actors": [
+    { "id": "runner-woman", "model": "erika", "position": [-4, 0, 4], "clip": "run", "path": [[-4, 4], [4, 4], [4, -4], [-4, -4]] },
+    { "id": "in-place", "model": "erika", "position": [-1.5, 0, -1.5], "yaw": 30, "clip": "run" },
+    { "id": "rest", "model": "erika", "position": [1.5, 0, 1.5], "yaw": 210, "clip": "idle" },
+    { "id": "struck", "model": "erika", "position": [-2, 0, 1.2], "yaw": 120, "clip": "attack" }
+  ],
+  "views": [
+    { "id": "ensemble", "label": "Overview", "detail": "The runner on her square, another running in place, the reference pose", "target": [0, 0.9, 0], "distance": 9, "yaw": 0.5, "pitch": 0.35 },
+    { "id": "in-place", "label": "In place", "detail": "The run without its travel, 1 cm a cell", "target": [-1.5, 1.0, -1.5], "distance": 2.6, "yaw": 0.9, "pitch": 0.1 },
+    { "id": "pose", "label": "Pose", "detail": "The whole model, static", "target": [2, 1.0, -3], "distance": 2.6, "yaw": 0.3, "pitch": 0.1 },
+    { "id": "rest", "label": "Idle", "detail": "The idle animation, 1 cm a cell", "target": [1.5, 1.0, 1.5], "distance": 2.6, "yaw": 3.6, "pitch": 0.1 },
+    { "id": "struck", "label": "Strike", "detail": "A downward strike, 1 cm a cell", "target": [-2, 1.0, 1.2], "distance": 2.8, "yaw": 2.0, "pitch": 0.15 }
+  ]
+}

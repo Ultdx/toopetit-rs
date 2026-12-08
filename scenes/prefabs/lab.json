@@ -1,0 +1,68 @@
+{
+  "prefabs": {
+    "workbench": {
+      "parts": [
+        { "size": [280, 5, 90], "material": "wood" },
+        { "at": [0, 4, 0], "size": [280, 1, 90], "hollow": 1, "open": ["-y", "+y"], "material": "aluminium" }
+      ]
+    },
+    "pc-case": {
+      "parts": [{ "size": [38, 58, 44], "hollow": 2, "open": ["+z"], "material": "steel" }]
+    },
+    "pc-panel": {
+      "parts": [
+        { "size": [38, 58, 2], "material": "steel" },
+        { "at": [8, 11, 0], "size": [1, 33, 2], "repeat": { "count": [6, 1, 1], "step": [4, 1, 1] }, "carve": true }
+      ]
+    },
+    "motherboard": {
+      "parts": [
+        { "size": [31, 43, 2], "material": "pcb" },
+        { "size": [1, 2, 2], "repeat": { "count": [5, 9, 1], "step": [7, 5, 1] }, "material": "copper" }
+      ]
+    },
+    "graphics-card": {
+      "size": [29, 5, 24],
+      "parts": [
+        { "size": [29, 5, 24], "material": "plastic" },
+        { "at": [0, 1, 5], "size": [2, 4, 15], "repeat": { "count": [8, 1, 1], "step": [4, 1, 1] }, "material": "aluminium" },
+        { "size": [29, 1, 24], "material": "pcb" }
+      ]
+    },
+    "cpu-cooler": {
+      "parts": [
+        { "size": [1, 12, 9], "repeat": { "count": [4, 1, 1], "step": [3, 1, 1] }, "material": "aluminium" },
+        { "size": [12, 12, 2], "material": "copper" }
+      ]
+    },
+    "ram-stick": {
+      "parts": [
+        { "size": [4, 29, 6], "material": "plastic" },
+        { "size": [4, 29, 2], "material": "copper" },
+        { "size": [1, 29, 6], "material": "pcb" }
+      ]
+    },
+    "power-supply": {
+      "parts": [
+        { "size": [30, 11, 29], "material": "plastic" },
+        { "at": [0, 0, 27], "size": [1, 1, 2], "repeat": { "count": [10, 4, 1], "step": [3, 3, 1] }, "carve": true }
+      ]
+    },
+    "chair": {
+      "size": [45, 85, 45],
+      "parts": [
+        { "at": [0, 43, 0], "size": [45, 5, 45], "material": "wood" },
+        { "size": [5, 43, 5], "repeat": { "count": [2, 1, 2], "step": [40, 1, 40] }, "material": "wood" },
+        { "at": [0, 48, 0], "size": [5, 37, 5], "repeat": { "count": [2, 1, 1], "step": [40, 1, 1] }, "material": "wood" },
+        { "at": [0, 76, 0], "size": [45, 9, 5], "material": "wood" },
+        { "at": [0, 61, 0], "size": [45, 4, 5], "material": "wood" }
+      ]
+    },
+    "mirror": {
+      "parts": [
+        { "size": [110, 155, 5], "material": "wood" },
+        { "at": [4, 4, 2], "size": [102, 147, 3], "material": "mirror" }
+      ]
+    }
+  }
+}

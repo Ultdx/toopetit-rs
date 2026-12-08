@@ -1,0 +1,699 @@
+{
+  "format": "voxel-scene/1",
+  "name": "The grounds (phase 39.8)",
+  "detail": "Phase 39.8: the terrain's rules as data, on the coast of test-sea. A forest (its trees and its undergrowth by zone, litter and moss, a deep soil, the stone beneath) and a desert (cacti and shrubs, ochre sand on its beds) as zones; the desert in 4 m mesas (a relief curve under its zone), their cliffs in strata of sandstone and limestone, the same beds beneath, overhangs under their lips; the shores by altitude: sand down under the sea, pebbles along part of the coast. Written by tests/regles-assets.mjs.",
+  "seed": 12,
+  "imports": [
+    "prefabs/plants.json"
+  ],
+  "palette": [
+    {
+      "id": "r-litter",
+      "matter": "soil",
+      "look": {
+        "id": "r-litter",
+        "color": [
+          0.29,
+          0.21,
+          0.13
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "fractal",
+            "scale": 0.25,
+            "octaves": 3,
+            "color": [
+              0.42,
+              0.3,
+              0.16
+            ],
+            "amount": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "r-moss",
+      "matter": "grass",
+      "look": {
+        "id": "r-moss",
+        "color": [
+          0.24,
+          0.36,
+          0.15
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "r-sand",
+      "matter": "sand",
+      "look": {
+        "id": "r-sand",
+        "color": [
+          0.86,
+          0.66,
+          0.42
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "r-sandstone",
+      "matter": "stone",
+      "look": {
+        "id": "r-sandstone",
+        "color": [
+          0.7,
+          0.42,
+          0.27
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "fractal",
+            "scale": 0.4,
+            "octaves": 3,
+            "color": [
+              0.58,
+              0.32,
+              0.2
+            ],
+            "amount": 0.35
+          }
+        ]
+      }
+    },
+    {
+      "id": "r-limestone",
+      "matter": "limestone",
+      "look": {
+        "id": "r-limestone",
+        "color": [
+          0.86,
+          0.8,
+          0.68
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "r-pebbles",
+      "matter": "gravel",
+      "look": {
+        "id": "r-pebbles",
+        "color": [
+          0.56,
+          0.54,
+          0.5
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "cells",
+            "scale": [
+              0.08,
+              1,
+              0.08
+            ],
+            "edge": 0.32,
+            "edgeShade": 0.25,
+            "color": [
+              0.7,
+              0.66,
+              0.6
+            ],
+            "amount": 0.6,
+            "bump": 0.8
+          }
+        ]
+      }
+    }
+  ],
+  "world": {
+    "killDepth": 1
+  },
+  "environment": {
+    "sky": [
+      0.16,
+      0.36,
+      0.78
+    ],
+    "fog": [
+      0.72,
+      0.76,
+      0.82
+    ],
+    "viewDistance": 800,
+    "fogStart": 0.7,
+    "fogHeight": 0,
+    "fogFalloff": 0.1,
+    "fogHeightDensity": 0.002,
+    "scatter": 0.02
+  },
+  "camera": {
+    "target": [
+      150,
+      14,
+      60
+    ],
+    "distance": 70,
+    "yaw": 0.8,
+    "pitch": 0.4,
+    "maxDistance": 800
+  },
+  "walk": {
+    "eye": [
+      60,
+      12,
+      -60
+    ],
+    "label": "Walk in the forest"
+  },
+  "player": {
+    "spawn": [
+      60,
+      12,
+      -60
+    ]
+  },
+  "water": {
+    "sea": {
+      "level": 0,
+      "point": [
+        -80,
+        0
+      ]
+    }
+  },
+  "terrain": {
+    "id": "terrain",
+    "name": "Grounds",
+    "material": "stone",
+    "smooth": true,
+    "origin": [
+      106.4,
+      -20,
+      222.4
+    ],
+    "height": 768,
+    "blocks": {
+      "depth": 128,
+      "headroom": 64
+    },
+    "tree": {
+      "rootLevel": 9,
+      "roots": [
+        26,
+        8,
+        26
+      ]
+    },
+    "stream": {
+      "radius": 6,
+      "margin": 1.5
+    },
+    "scatter": [
+      {
+        "id": "tree",
+        "name": "Tree",
+        "generator": {
+          "type": "tree",
+          "params": {
+            "depth": 3
+          }
+        },
+        "material": "wood",
+        "dims": [
+          360,
+          450,
+          360
+        ],
+        "density": 0.07,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 22.2,
+        "zone": "forest"
+      },
+      {
+        "id": "fern",
+        "name": "Fern",
+        "prefab": "fern",
+        "material": "foliage",
+        "density": 0.08,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "above": 22.2,
+        "zone": "forest"
+      },
+      {
+        "id": "mushroom",
+        "name": "Mushroom",
+        "prefab": "mushroom",
+        "material": "cloth",
+        "density": 0.05,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "above": 22.2,
+        "zone": "forest"
+      },
+      {
+        "id": "bush",
+        "name": "Bush",
+        "prefab": "bush",
+        "material": "foliage",
+        "density": 0.05,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "above": 22.2,
+        "zone": "forest"
+      },
+      {
+        "id": "cactus",
+        "name": "Cactus",
+        "prefab": "cactus",
+        "material": "cactus",
+        "density": 0.012,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 22.2,
+        "zone": "desert"
+      },
+      {
+        "id": "shrub",
+        "name": "Dry shrub",
+        "prefab": "dry-shrub",
+        "material": "wood",
+        "density": 0.04,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "above": 22.2,
+        "zone": "desert"
+      },
+      {
+        "id": "sandstone",
+        "name": "Sandstone",
+        "prefab": "sandstone",
+        "material": "sand",
+        "density": 0.004,
+        "variants": 3,
+        "placeMode": "lowest",
+        "sink": 0.1,
+        "physics": {
+          "boxBudget": 2
+        },
+        "above": 22.2,
+        "zone": "desert"
+      },
+      {
+        "id": "grass",
+        "name": "Grasses",
+        "prefab": "grass-tuft",
+        "material": "stem",
+        "density": 0.4,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "decor": true,
+        "above": 21.8,
+        "outside": "desert"
+      },
+      {
+        "id": "rock",
+        "name": "Rock",
+        "generator": {
+          "type": "superellipsoid",
+          "params": {
+            "exponent": 2.4,
+            "threshold": 0.88
+          }
+        },
+        "material": "stone",
+        "smooth": true,
+        "dims": [
+          65,
+          45,
+          60
+        ],
+        "density": 0.02,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "above": 22.2,
+        "outside": "desert"
+      },
+      {
+        "id": "boulder",
+        "name": "Mossy rock",
+        "prefab": "mossy-boulder",
+        "material": "stone",
+        "density": 0.004,
+        "variants": 3,
+        "placeMode": "lowest",
+        "sink": 0.12,
+        "physics": {
+          "boxBudget": 2
+        },
+        "above": 22.2,
+        "outside": "desert"
+      }
+    ],
+    "generator": {
+      "type": "terrain",
+      "params": {
+        "seed": 12,
+        "base": 700,
+        "amplitude": 150,
+        "wavelength": 4000,
+        "warp": 0,
+        "roughness": 4,
+        "octaves": 4,
+        "mountains": 5000,
+        "mountainScale": 25000,
+        "mountainOctaves": 4,
+        "surface": "grass",
+        "under": "stone",
+        "surfaceDepth": 12,
+        "soil": "soil",
+        "soilDepth": 40,
+        "steep": {
+          "slope": 1,
+          "surface": "stone"
+        },
+        "caves": {
+          "roof": 150,
+          "depth": 300
+        },
+        "zones": [
+          {
+            "id": "forest",
+            "polygon": [
+              [
+                -9640,
+                -33740
+              ],
+              [
+                -640,
+                -34240
+              ],
+              [
+                -240,
+                -23040
+              ],
+              [
+                -9240,
+                -22640
+              ]
+            ],
+            "transition": 400,
+            "cell": 50
+          },
+          {
+            "id": "desert",
+            "polygon": [
+              [
+                360,
+                -22240
+              ],
+              [
+                12560,
+                -23440
+              ],
+              [
+                13160,
+                -7040
+              ],
+              [
+                -40,
+                -7240
+              ]
+            ],
+            "transition": 500,
+            "cell": 50
+          },
+          {
+            "id": "cliffs",
+            "box": [
+              -640,
+              -24740,
+              13860,
+              -5740
+            ],
+            "cell": 25,
+            "slope": {
+              "above": 0.8,
+              "soft": 0.3
+            }
+          },
+          {
+            "id": "pebbles",
+            "path": [
+              [
+                -19440,
+                -16240
+              ],
+              [
+                -19240,
+                -11240
+              ],
+              [
+                -19040,
+                -7240
+              ]
+            ],
+            "width": 1600,
+            "transition": 300,
+            "cell": 40
+          }
+        ],
+        "rules": [
+          {
+            "zone": "pebbles",
+            "surface": "r-pebbles",
+            "soil": "gravel",
+            "soilDepth": 60,
+            "above": 1880,
+            "below": 2180
+          },
+          {
+            "surface": "sand",
+            "soil": "sand",
+            "soilDepth": 100,
+            "under": "limestone",
+            "above": 1880,
+            "below": 2140
+          },
+          {
+            "zone": "desert",
+            "surface": "r-sandstone",
+            "slopeAbove": 1,
+            "above": 0,
+            "below": 22,
+            "period": 50,
+            "irregular": 0.6,
+            "wave": {
+              "size": 900,
+              "amplitude": 10,
+              "seed": 4
+            }
+          },
+          {
+            "zone": "desert",
+            "surface": "r-limestone",
+            "slopeAbove": 1
+          },
+          {
+            "zone": "desert",
+            "under": "r-sandstone",
+            "cells": true,
+            "above": 0,
+            "below": 22,
+            "period": 50,
+            "irregular": 0.6,
+            "wave": {
+              "size": 900,
+              "amplitude": 10,
+              "seed": 4
+            }
+          },
+          {
+            "zone": "desert",
+            "under": "limestone",
+            "cells": true,
+            "above": -100000
+          },
+          {
+            "zone": "desert",
+            "surface": "r-sand",
+            "soil": "r-sand",
+            "soilDepth": 180
+          },
+          {
+            "zone": "forest",
+            "surface": "r-moss",
+            "noise": {
+              "size": 500,
+              "above": 0.62,
+              "dither": 0.25,
+              "seed": 7
+            }
+          },
+          {
+            "zone": "forest",
+            "surface": "r-litter",
+            "soil": "soil",
+            "soilDepth": 140,
+            "under": "stone"
+          }
+        ],
+        "curves": [
+          {
+            "points": [
+              [
+                0,
+                0
+              ],
+              [
+                370,
+                0
+              ],
+              [
+                400,
+                400
+              ]
+            ],
+            "period": 400,
+            "zone": "desert"
+          }
+        ],
+        "overhangs": {
+          "zone": "cliffs",
+          "depth": 160,
+          "size": [
+            300,
+            30
+          ],
+          "threshold": 0.6,
+          "seed": 4
+        }
+      }
+    }
+  },
+  "objects": [
+    {
+      "id": "block",
+      "name": "Mossy block",
+      "mode": "STATIC",
+      "prefab": "mossy-boulder",
+      "material": "stone",
+      "position": [
+        60,
+        12,
+        -55
+      ],
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.12,
+      "physics": {
+        "boxBudget": 2
+      }
+    }
+  ],
+  "views": [
+    {
+      "id": "desert",
+      "label": "The desert and its mesas",
+      "detail": "A relief curve under a zone, layered cliffs",
+      "target": [
+        150,
+        14,
+        60
+      ],
+      "distance": 70,
+      "yaw": 0.8,
+      "pitch": 0.4
+    },
+    {
+      "id": "forest",
+      "label": "The forest floor",
+      "detail": "Litter and moss by zone and by noise",
+      "target": [
+        55,
+        9,
+        -60
+      ],
+      "distance": 25,
+      "yaw": 3.9,
+      "pitch": 0.35
+    },
+    {
+      "id": "shore",
+      "label": "The sandy shore",
+      "detail": "The sand by altitude, down under the sea",
+      "target": [
+        -12,
+        0.6,
+        -30
+      ],
+      "distance": 16,
+      "yaw": 1.571,
+      "pitch": 0.3
+    },
+    {
+      "id": "pebbles",
+      "label": "The pebble beach",
+      "detail": "A zone along the coast",
+      "target": [
+        -84,
+        0.6,
+        100
+      ],
+      "distance": 16,
+      "yaw": 4.712,
+      "pitch": 0.35
+    },
+    {
+      "id": "cliff",
+      "label": "A mesa cliff",
+      "detail": "Strata of sandstone and limestone, overhangs under its lip",
+      "target": [
+        174.6,
+        13.6,
+        60
+      ],
+      "distance": 7,
+      "yaw": 4.4,
+      "pitch": 0.1
+    }
+  ]
+}

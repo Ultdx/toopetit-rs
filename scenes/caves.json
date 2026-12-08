@@ -1,0 +1,38 @@
+{
+  "format": "voxel-scene/1",
+  "name": "Hills and caves",
+  "detail": "Minecraft-like relief: hills, cavities and tunnels under the surface, mouths on the hillside",
+  "seed": 21,
+  "imports": ["prefabs/village.json"],
+  "world": {"killDepth": 2},
+  "environment": {"sky": [0.16, 0.38, 0.82], "fog": [0.72, 0.78, 0.88], "viewDistance": 600, "fogStart": 0.7},
+  "camera": {"target": [-16.3, 4, -16.3], "distance": 9, "yaw": 0.3, "pitch": 0.5, "maxDistance": 300},
+  "walk": {"eye": [-13.5, 6.5, -13.5], "label": "Walk to the chasm"},
+  "player": {"spawn": [-13.5, 6.5, -13.5]},
+  "terrain": {
+    "id": "terrain",
+    "name": "Hills",
+    "material": "stone",
+    "smooth": true,
+    "generator": {"type": "terrain", "params": {"seed": 21, "base": 600, "amplitude": 400, "wavelength": 3000, "direction": 0.3, "warp": 0, "roughness": 6, "octaves": 4, "mountains": 500, "mountainScale": 5000, "mountainOctaves": 4, "surface": "grass", "soil": "soil", "soilDepth": 45, "under": "stone", "surfaceDepth": 5, "steep": {"slope": 1.2, "surface": "stone"},
+      "caves": {"roof": 150, "depth": 500, "entrances": {"scale": 2400, "threshold": 0.6}}}},
+    "origin": [0, -6, 0],
+    "height": 768,
+    "blocks": {"depth": 128, "headroom": 64},
+    "tree": {"rootLevel": 9, "roots": [16, 8, 16]},
+    "physics": {"boxBudget": 16},
+    "stream": {"radius": 6, "margin": 1.5},
+    "scatter": [
+      {"id": "tree", "name": "Tree", "generator": {"type": "tree", "params": {"depth": 3}}, "material": "wood", "dims": [360, 450, 360], "density": 0.02, "placeMode": "centre", "sink": 0.04, "physics": {"boxBudget": 2}, "smooth": true},
+      {"id": "rock", "name": "Rock", "generator": {"type": "superellipsoid", "params": {"exponent": 2.4, "threshold": 0.88}}, "material": "stone", "smooth": true, "dims": [65, 45, 60], "density": 0.04, "placeMode": "centre", "sink": 0.04}
+    ]
+  },
+  "objects": [
+    {"id": "cabin", "name": "Hut", "mode": "STATIC", "prefab": "cabin", "material": "wood", "position": [5.0, 0, -6.0], "yaw": 30, "placeOn": "terrain", "placeMode": "lowest", "sink": 0.03, "placement": "replace", "physics": {"boxBudget": 6}, "scale": 5}
+  ],
+  "views": [
+    {"id": "sinkhole", "label": "The chasm", "detail": "Mouth of a cavity under the hills", "icon": "◒", "target": [-16.3, 4, -16.3], "distance": 9, "yaw": 0.3, "pitch": 0.5},
+    {"id": "far", "label": "Overview", "detail": "Cave mouths on the hillside", "icon": "➚", "target": [-16.3, 4, -16.3], "distance": 30, "yaw": 0.3, "pitch": 0.45},
+    {"id": "hills", "label": "The hills", "detail": "Grass, rock on the steep slopes", "icon": "⌂", "target": [0, 1, 0], "distance": 10, "yaw": 0.6, "pitch": 0.35}
+  ]
+}

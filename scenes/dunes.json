@@ -1,0 +1,72 @@
+{
+  "format": "voxel-scene/1",
+  "name": "The dunes",
+  "detail": "Transverse dunes 1.6 m high every 25 m · the Great Pyramid of Giza to scale · view to 600 m",
+  "seed": 77,
+  "imports": ["prefabs/village.json", "prefabs/furniture.json", "prefabs/plants.json"],
+  "world": {"killDepth": 1, "bounds": {"min": [-411, -1, -411], "max": [408, 160, 408]}},
+  "environment": {"sky": [0.16, 0.36, 0.78], "fog": [0.72, 0.76, 0.82], "viewDistance": 600, "fogStart": 0.7},
+  "camera": {"target": [0, 0.6, 0], "distance": 7, "yaw": 0.6, "pitch": 0.45, "maxDistance": 500},
+  "walk": {"eye": [0.2, 0.45, 1.3], "label": "Walk in the dunes"},
+  "terrain": {
+    "id": "terrain",
+    "name": "Dunes",
+    "material": "sand",
+    "generator": {"type": "terrain", "params": {"seed": 77, "base": 100, "amplitude": 160, "wavelength": 2500, "lee": 0.1, "phase": 0.8, "direction": 0.6, "warp": 1.5, "roughness": 6, "ripples": 1.5, "rippleLength": 12, "surface": "sand",
+      "pyramid": {"x": -2840, "z": 26160, "base": 23030, "height": 14660, "top": 13850, "step": 70, "y": 100, "material": "limestone", "seed": 2560}}},
+    "origin": [-1.6, -1.0, -1.6],
+    "height": 512,
+    "blocks": {"depth": 128, "headroom": 64},
+    "tree": {"rootLevel": 9, "roots": [16, 8, 16]},
+    "extent": {"min": [-640, -640], "max": [640, 640]},
+    "stream": {"radius": 6, "margin": 1.5},
+    "scatter": [
+      {"id": "tree", "name": "Tree", "generator": {"type": "tree", "params": {"depth": 3}}, "material": "wood", "dims": [360, 450, 360], "density": 0.035, "placeMode": "centre", "sink": 0.04, "below": 1.45, "physics": {"boxBudget": 2}, "smooth": true},
+      {"id": "rock", "name": "Rock", "generator": {"type": "superellipsoid", "params": {"exponent": 2.4, "threshold": 0.88}}, "material": "stone", "smooth": true, "dims": [65, 45, 60], "density": 0.08, "placeMode": "centre", "sink": 0.04, "below": 1.6},
+      {"id":"cactus","name":"Cactus","prefab":"cactus","material":"cactus","density":0.012,"variants":1,"placeMode":"centre","sink":0.02,"physics":{"boxBudget":2},"smooth":true,"below":1.6},
+      {"id":"shrub","name":"Dry shrub","prefab":"dry-shrub","material":"wood","density":0.05,"variants":1,"placeMode":"centre","sink":0.02,"physics":{"boxBudget":1},"below":1.6},
+      {"id":"sandstone","name":"Sandstone","prefab":"sandstone","material":"sand","density":0.003,"variants":3,"placeMode":"lowest","sink":0.1,"physics":{"boxBudget":2}}
+    ]
+  },
+  "objects": [
+    {"id": "cabin", "name": "Hut", "mode": "STATIC", "prefab": "cabin", "material": "wood", "position": [-7.5, 0, -6.5], "yaw": 20, "placeOn": "terrain", "placeMode": "lowest", "sink": 0.03, "placement": "replace", "physics": {"boxBudget": 6}, "scale": 5},
+    {"id":"cabin-bed-0","name":"Bed","mode":"STATIC","prefab":"bed","material":"wood","relativeTo":"cabin","position":[0.45,0.2,2.5],"physics":{"boxBudget":2}},
+    {"id":"cabin-rug-1","name":"Rug","mode":"STATIC","prefab":"rug","material":"wood","relativeTo":"cabin","position":[1.4,0.2,0.9],"physics":{"boxBudget":2}},
+    {"id":"cabin-table-2","name":"Table","mode":"STATIC","prefab":"table","material":"wood","relativeTo":"cabin-rug-1","position":[0.2,0.01,0.1],"physics":{"boxBudget":2}},
+    {"id":"cabin-chair-3","name":"Chair","mode":"STATIC","prefab":"chair","material":"wood","relativeTo":"cabin","position":[1.8,0.2,0.5],"physics":{"boxBudget":2}},
+    {"id":"cabin-chair-4","name":"Chair","mode":"STATIC","prefab":"chair","material":"wood","relativeTo":"cabin","position":[3.04,0.2,2.66],"physics":{"boxBudget":2},"yaw":180},
+    {"id":"cabin-bookcase-5","name":"Bookcase","mode":"STATIC","prefab":"bookcase","material":"wood","relativeTo":"cabin","position":[3.4,0.2,3.2],"physics":{"boxBudget":2}},
+    {"id":"cabin-stove-6","name":"Stove","mode":"STATIC","prefab":"stove","material":"wood","relativeTo":"cabin","position":[3.65,0.2,2.3],"physics":{"boxBudget":2}},
+    {"id":"cabin-crate-7","name":"Crate","mode":"STATIC","prefab":"crate","material":"wood","relativeTo":"cabin","position":[0.45,0.2,0.45],"physics":{"boxBudget":2}},
+    {"id":"cabin-crate-8","name":"Crate","mode":"STATIC","prefab":"crate","material":"wood","relativeTo":"cabin","position":[0.47,0.7,0.47],"physics":{"boxBudget":2},"yaw":12},
+    {"id":"cabin-crate-9","name":"Crate","mode":"STATIC","prefab":"crate","material":"wood","relativeTo":"cabin","position":[0.98,0.2,0.45],"physics":{"boxBudget":2},"yaw":-8},
+    {"id":"cabin-lantern-10","name":"Lantern","mode":"STATIC","prefab":"lantern","material":"wood","relativeTo":"cabin","position":[2.1,2.2,1.3],"physics":{"boxBudget":2}},
+    {"id":"cabin-potted-plant-11","name":"Potted plant","mode":"STATIC","prefab":"potted-plant","material":"wood","relativeTo":"cabin","position":[4,0.2,0.45],"physics":{"boxBudget":2},"smooth":true},
+    {"id":"cabin-turned-vase","name":"Vase","mode":"STATIC","prefab":"turned-vase","material":"porcelain","relativeTo":"cabin","position":[1.95,0.98,1.2],"smooth":true,"physics":{"boxBudget":2}},
+    {"id":"cabin-wall-clock","name":"Clock","mode":"STATIC","prefab":"wall-clock","material":"wood","relativeTo":"cabin","position":[2.1,1.6,3.5],"physics":{"boxBudget":2}},
+    {"id":"cabin-candelabra","name":"Candelabra","mode":"STATIC","prefab":"candelabra","material":"copper","relativeTo":"cabin","position":[2.3,0.98,1.15],"physics":{"boxBudget":2}},
+    {"id":"cabin-picture","name":"Painting","mode":"STATIC","prefab":"picture-frame","material":"wood","relativeTo":"cabin","position":[0.8,1.35,3.5],"physics":{"boxBudget":2}},
+    {"id": "fence", "name": "Fence", "mode": "STATIC", "prefab": "fence", "material": "wood", "position": [-3.6, 0, 0.6], "yaw": -10, "placeOn": "terrain", "placeMode": "lowest", "sink": 0.02, "scale": 3},
+    {"id": "temple-ruins", "name": "Ruins of a Doric temple", "mode": "STATIC", "prefab": "temple-ruins", "material": "stone", "smooth": true, "position": [6.4, 0, 4.7], "yaw": 18, "placeOn": "terrain", "placeMode": "lowest", "sink": 0.08, "placement": "replace", "physics": {"boxBudget": 12}},
+    {"id": "tree-1", "name": "Tree", "mode": "STATIC", "generator": {"type": "tree", "params": {"seed": 11}}, "material": "wood", "dims": [360, 450, 360], "position": [2.2, 0, -4.6], "placeOn": "terrain", "placeMode": "centre", "sink": 0.04, "physics": {"boxBudget": 2}, "smooth": true},
+    {"id": "tree-2", "name": "Tree", "mode": "STATIC", "generator": {"type": "tree", "params": {"seed": 23, "depth": 4}}, "material": "wood", "dims": [400, 510, 400], "position": [2.6, 0, 1.6], "placeOn": "terrain", "placeMode": "centre", "sink": 0.04, "physics": {"boxBudget": 2}, "smooth": true},
+    {"id": "tree-3", "name": "Tree", "mode": "STATIC", "generator": {"type": "tree", "params": {"seed": 5}}, "material": "wood", "dims": [320, 390, 320], "position": [-5.6, 0, 2.4], "placeOn": "terrain", "placeMode": "centre", "sink": 0.04, "physics": {"boxBudget": 2}, "smooth": true},
+    {"id": "barrel-1", "name": "Water barrel", "prefab": "barrel", "material": "wood", "position": [0.9, 0, 0.9], "placeOn": "terrain", "densityScale": 0.6, "smooth": true},
+    {"id": "barrel-2", "name": "Barrel", "prefab": "barrel", "material": "wood", "position": [1.25, 0, 0.45], "placeOn": "terrain", "densityScale": 0.6, "smooth": true},
+    {"id": "rock-1", "name": "Rock", "generator": {"type": "superellipsoid", "params": {"exponent": 2.5, "threshold": 0.9}}, "material": "stone", "smooth": true, "dims": [75, 55, 65], "position": [-0.6, 0, 2.2], "placeOn": "terrain", "placeMode": "centre", "sink": 0.04},
+    {"id": "rock-2", "name": "Rock", "generator": {"type": "superellipsoid", "params": {"exponent": 2.2, "threshold": 0.85}}, "material": "stone", "smooth": true, "dims": [55, 40, 50], "position": [0.4, 0, 3.0], "placeOn": "terrain", "placeMode": "centre", "sink": 0.03}
+  ],
+  "fluids": [
+    {"type": "water", "object": "barrel-1", "min": [0.04, 0.03, 0.04], "max": [0.2, 0.24, 0.2], "cylinder": {"center": [0.12, 0.12], "radius": 0.085}}
+  ],
+  "views": [
+    {"id": "all", "label": "The dunes", "detail": "Overview", "icon": "◭", "target": [0, 0.6, 0], "distance": 9, "yaw": 0.6, "pitch": 0.45},
+    {"id": "cabin", "label": "The hut", "detail": "Prefab · wood and terracotta", "icon": "⌂", "target": "cabin", "distance": 10, "yaw": 3.3, "pitch": 0.3},
+    {"id": "temple", "label": "The temple", "detail": "Prefab · ruins and Doric columns", "icon": "▥", "target": "temple-ruins", "distance": 7, "yaw": 3.3, "pitch": 0.22},
+    {"id": "pyramid", "label": "The pyramid", "detail": "Giza to scale · 230 m a side, 138 m high", "icon": "△", "target": [-30, 60, 260], "distance": 330, "yaw": 3.14, "pitch": 0.15},
+    {"id": "trees", "label": "The trees", "detail": "Generator · branching", "icon": "♣", "target": "tree-2", "distance": 9, "yaw": 0.9, "pitch": 0.2},
+    {"id": "barrels", "label": "The barrels", "detail": "Prefab · water", "icon": "◍", "accent": "orange", "target": "barrel-1", "distance": 2, "yaw": 0.4, "pitch": 0.45},
+    {"id": "rocks", "label": "The rocks", "detail": "Superellipsoids · stone", "icon": "◆", "target": "rock-1", "distance": 3, "yaw": 0.2, "pitch": 0.35},
+    {"id": "far", "label": "Further away", "detail": "Streaming · columns generated on demand", "icon": "➚", "target": [6, 0.2, 5], "distance": 4, "yaw": 2.4, "pitch": 0.35}
+  ]
+}

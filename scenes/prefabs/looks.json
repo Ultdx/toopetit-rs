@@ -1,0 +1,1067 @@
+{
+ "palette": [
+  {
+   "id": "m-stone",
+   "matter": "stone",
+   "look": {
+    "id": "m-stone",
+    "color": [
+     0.5,
+     0.48,
+     0.44
+    ],
+    "roughness": 0.92,
+    "layers": [
+     {
+      "noise": "fractal",
+      "scale": 0.3,
+      "octaves": 3,
+      "color": [
+       0.62,
+       0.48,
+       0.3
+      ],
+      "amount": 0.45
+     },
+     {
+      "noise": "ridged",
+      "scale": 0.05,
+      "octaves": 2,
+      "color": [
+       0.3,
+       0.29,
+       0.27
+      ],
+      "amount": 0.35,
+      "roughness": 0.05,
+      "bump": 0.25
+     }
+    ]
+   }
+  },
+  {
+   "id": "m-stone-lichen",
+   "matter": "stone",
+   "look": {
+    "id": "m-stone-lichen",
+    "color": [
+     0.47,
+     0.46,
+     0.44
+    ],
+    "roughness": 0.92,
+    "layers": [
+     {
+      "noise": "fractal",
+      "scale": 0.3,
+      "octaves": 3,
+      "color": [
+       0.62,
+       0.48,
+       0.3
+      ],
+      "amount": 0.45
+     },
+     {
+      "noise": "ridged",
+      "scale": 0.05,
+      "octaves": 2,
+      "color": [
+       0.3,
+       0.29,
+       0.27
+      ],
+      "amount": 0.35,
+      "roughness": 0.05,
+      "bump": 0.25
+     },
+     {
+      "noise": "fractal",
+      "scale": 0.12,
+      "octaves": 2,
+      "color": [
+       0.44,
+       0.5,
+       0.32
+      ],
+      "amount": 1.5,
+      "seed": 3,
+      "bump": 0.15,
+      "mask": {
+       "facing": {
+        "axis": [
+         0,
+         1,
+         0
+        ],
+        "from": 0.1,
+        "to": 0.7
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "m-paving",
+   "matter": "stone",
+   "look": {
+    "id": "m-paving",
+    "color": [
+     0.55,
+     0.52,
+     0.47
+    ],
+    "roughness": 0.92,
+    "layers": [
+     {
+      "noise": "cells",
+      "scale": [
+       0.45,
+       4,
+       0.45
+      ],
+      "edge": 0.06,
+      "edgeShade": 0.55,
+      "color": [
+       0.45,
+       0.42,
+       0.37
+      ],
+      "amount": 0.5,
+      "bump": 0.3
+     },
+     {
+      "noise": "ridged",
+      "scale": 0.05,
+      "octaves": 2,
+      "color": [
+       0.3,
+       0.29,
+       0.27
+      ],
+      "amount": 0.35,
+      "roughness": 0.05,
+      "bump": 0.25
+     }
+    ]
+   }
+  },
+  {
+   "id": "m-bark",
+   "matter": "wood",
+   "look": {
+    "id": "m-bark",
+    "color": [
+     0.33,
+     0.24,
+     0.17
+    ],
+    "roughness": 0.95,
+    "layers": [
+     {
+      "noise": "ridged",
+      "scale": [
+       0.05,
+       0.6,
+       0.05
+      ],
+      "octaves": 2,
+      "color": [
+       0.17,
+       0.12,
+       0.08
+      ],
+      "amount": 0.65,
+      "bump": 0.5
+     },
+     {
+      "noise": "fractal",
+      "scale": 0.12,
+      "octaves": 2,
+      "color": [
+       0.3,
+       0.4,
+       0.18
+      ],
+      "amount": 2,
+      "seed": 5,
+      "mask": {
+       "facing": {
+        "axis": [
+         0,
+         0,
+         -1
+        ],
+        "from": -0.2,
+        "to": 0.6
+       },
+       "height": {
+        "from": 1.2,
+        "to": 0.3
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "m-timber",
+   "matter": "wood",
+   "look": {
+    "id": "m-timber",
+    "color": [
+     0.55,
+     0.38,
+     0.22
+    ],
+    "roughness": 0.8,
+    "layers": [
+     {
+      "noise": "fractal",
+      "scale": [
+       0.6,
+       0.015,
+       0.015
+      ],
+      "octaves": 3,
+      "color": [
+       0.4,
+       0.26,
+       0.14
+      ],
+      "amount": 0.55,
+      "bump": 0.05
+     }
+    ]
+   }
+  },
+  {
+   "id": "m-render",
+   "matter": "concrete",
+   "look": {
+    "id": "m-render",
+    "color": [
+     0.78,
+     0.74,
+     0.66
+    ],
+    "roughness": 0.95,
+    "layers": [
+     {
+      "noise": "fractal",
+      "scale": 0.5,
+      "octaves": 2,
+      "color": [
+       0.66,
+       0.62,
+       0.55
+      ],
+      "amount": 0.35
+     },
+     {
+      "noise": "ridged",
+      "scale": 0.02,
+      "octaves": 2,
+      "color": [
+       0.6,
+       0.57,
+       0.5
+      ],
+      "amount": 0.3,
+      "bump": 0.1
+     }
+    ]
+   }
+  },
+  {
+   "id": "m-rust",
+   "matter": "steel",
+   "look": {
+    "id": "m-rust",
+    "color": [
+     0.55,
+     0.56,
+     0.58
+    ],
+    "roughness": 0.45,
+    "metallic": 1,
+    "layers": [
+     {
+      "noise": "fractal",
+      "scale": 0.15,
+      "octaves": 3,
+      "warp": 0.05,
+      "color": [
+       0.45,
+       0.22,
+       0.1
+      ],
+      "amount": 0.8,
+      "roughness": 0.4
+     },
+     {
+      "noise": "ridged",
+      "scale": 0.015,
+      "octaves": 2,
+      "color": [
+       0.3,
+       0.14,
+       0.06
+      ],
+      "amount": 0.5,
+      "bump": 0.08,
+      "seed": 2,
+      "mask": {
+       "layer": {
+        "index": 0,
+        "from": 0.55,
+        "to": 0.75
+       }
+      }
+     },
+     {
+      "noise": "fractal",
+      "scale": 0.08,
+      "octaves": 2,
+      "color": [
+       0.66,
+       0.62,
+       0.54
+      ],
+      "amount": 0.6,
+      "seed": 4,
+      "roughness": 0.3,
+      "mask": {
+       "facing": {
+        "axis": [
+         0,
+         1,
+         0
+        ],
+        "from": 0.6,
+        "to": 0.95
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "m-sand",
+   "matter": "sand",
+   "look": {
+    "id": "m-sand",
+    "color": [
+     0.76,
+     0.68,
+     0.5
+    ],
+    "roughness": 1,
+    "layers": [
+     {
+      "noise": "fractal",
+      "scale": 0.03,
+      "octaves": 2,
+      "color": [
+       0.62,
+       0.55,
+       0.4
+      ],
+      "amount": 0.4,
+      "bump": 0.2
+     }
+    ]
+   }
+  },
+  {
+   "id": "m-meadow",
+   "matter": "grass",
+   "look": {
+    "id": "m-meadow",
+    "color": [
+     0.26,
+     0.38,
+     0.14
+    ],
+    "roughness": 0.92,
+    "layers": [
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 2.5,
+      "octaves": 2,
+      "color": [
+       0.42,
+       0.4,
+       0.19
+      ],
+      "amount": 0.7,
+      "low": [
+       0.15,
+       0.27,
+       0.08
+      ],
+      "lowAmount": 0.5
+     },
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 0.22,
+      "octaves": 2,
+      "color": [
+       0.34,
+       0.46,
+       0.18
+      ],
+      "amount": 0.45,
+      "low": [
+       0.14,
+       0.22,
+       0.08
+      ],
+      "lowAmount": 0.3,
+      "bump": 0.5,
+      "crevice": 0.35,
+      "seed": 3
+     },
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 0.5,
+      "octaves": 1,
+      "color": [
+       0.33,
+       0.25,
+       0.15
+      ],
+      "amount": 1.6,
+      "seed": 5,
+      "mask": {
+       "layer": {
+        "index": 0,
+        "from": 0.62,
+        "to": 0.75
+       }
+      }
+     }
+    ],
+    "surface": {
+     "size": 4
+    }
+   }
+  },
+  {
+   "id": "m-humus",
+   "matter": "soil",
+   "look": {
+    "id": "m-humus",
+    "color": [
+     0.2,
+     0.15,
+     0.1
+    ],
+    "roughness": 0.92,
+    "layers": [
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 0.9,
+      "octaves": 2,
+      "color": [
+       0.36,
+       0.27,
+       0.16
+      ],
+      "amount": 0.45,
+      "low": [
+       0.1,
+       0.075,
+       0.05
+      ],
+      "lowAmount": 0.6
+     },
+     {
+      "noise": "cells",
+      "scale": 0.07,
+      "edge": 0.12,
+      "edgeShade": 0.45,
+      "edgeWarp": 0.25,
+      "edgeVary": 0.5,
+      "color": [
+       0.42,
+       0.27,
+       0.12
+      ],
+      "amount": 0.9,
+      "low": [
+       0.22,
+       0.15,
+       0.08
+      ],
+      "bump": 0.35,
+      "crevice": 0.6,
+      "seed": 2
+     }
+    ],
+    "surface": {
+     "size": 2
+    }
+   }
+  },
+  {
+   "id": "m-earth-beaten",
+   "matter": "soil",
+   "look": {
+    "id": "m-earth-beaten",
+    "color": [
+     0.45,
+     0.34,
+     0.22
+    ],
+    "roughness": 0.92,
+    "layers": [
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 1.2,
+      "octaves": 2,
+      "color": [
+       0.56,
+       0.44,
+       0.31
+      ],
+      "amount": 0.5,
+      "low": [
+       0.32,
+       0.23,
+       0.14
+      ],
+      "lowAmount": 0.5
+     },
+     {
+      "noise": "ridged",
+      "basis": "gradient",
+      "scale": 0.035,
+      "octaves": 2,
+      "color": [
+       0.58,
+       0.54,
+       0.48
+      ],
+      "amount": 0.6,
+      "low": [
+       0.36,
+       0.27,
+       0.17
+      ],
+      "lowAmount": 0.3,
+      "bump": 0.3,
+      "crevice": 0.4,
+      "seed": 4
+     }
+    ],
+    "surface": {
+     "size": 2
+    }
+   }
+  },
+  {
+   "id": "m-cobble-worn",
+   "matter": "stone",
+   "look": {
+    "id": "m-cobble-worn",
+    "color": [
+     0.5,
+     0.48,
+     0.44
+    ],
+    "roughness": 0.92,
+    "layers": [
+     {
+      "noise": "cells",
+      "scale": [
+       0.22,
+       1,
+       0.22
+      ],
+      "edge": 0.09,
+      "edgeShade": 0.6,
+      "edgeWarp": 0.12,
+      "edgeVary": 0.5,
+      "color": [
+       0.56,
+       0.54,
+       0.5
+      ],
+      "amount": 0.6,
+      "low": [
+       0.38,
+       0.36,
+       0.33
+      ],
+      "bump": 0.8,
+      "crevice": 0.7
+     },
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 0.05,
+      "octaves": 2,
+      "color": [
+       0.42,
+       0.4,
+       0.36
+      ],
+      "amount": 0.35,
+      "bump": 0.15,
+      "roughness": 0.04,
+      "seed": 3
+     },
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 0.15,
+      "octaves": 1,
+      "color": [
+       0.46,
+       0.49,
+       0.32
+      ],
+      "amount": 1.4,
+      "seed": 8,
+      "mask": {
+       "facing": {
+        "axis": [
+         0,
+         1,
+         0
+        ],
+        "from": 0.6,
+        "to": 0.9
+       },
+       "layer": {
+        "index": 0,
+        "from": 0.65,
+        "to": 0.8
+       }
+      }
+     }
+    ],
+    "surface": {
+     "size": 2
+    }
+   }
+  },
+  {
+   "id": "m-rock-mossy",
+   "matter": "stone",
+   "look": {
+    "id": "m-rock-mossy",
+    "color": [
+     0.45,
+     0.44,
+     0.42
+    ],
+    "roughness": 0.92,
+    "layers": [
+     {
+      "noise": "ridged",
+      "basis": "gradient",
+      "scale": 0.5,
+      "octaves": 3,
+      "color": [
+       0.56,
+       0.54,
+       0.5
+      ],
+      "amount": 0.5,
+      "low": [
+       0.3,
+       0.29,
+       0.28
+      ],
+      "bump": 1,
+      "crevice": 0.6
+     },
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 0.3,
+      "octaves": 2,
+      "color": [
+       0.25,
+       0.36,
+       0.12
+      ],
+      "amount": 2.5,
+      "bump": 0.3,
+      "seed": 4,
+      "mask": {
+       "facing": {
+        "axis": [
+         0,
+         1,
+         0
+        ],
+        "from": 0.2,
+        "to": 0.7
+       }
+      }
+     }
+    ],
+    "surface": {
+     "size": 2
+    }
+   }
+  },
+  {
+   "id": "m-bark-furrows",
+   "matter": "wood",
+   "look": {
+    "id": "m-bark-furrows",
+    "color": [
+     0.3,
+     0.24,
+     0.18
+    ],
+    "roughness": 0.95,
+    "layers": [
+     {
+      "noise": "ridged",
+      "basis": "gradient",
+      "scale": [
+       0.06,
+       0.5,
+       0.06
+      ],
+      "octaves": 2,
+      "color": [
+       0.42,
+       0.35,
+       0.27
+      ],
+      "amount": 0.6,
+      "low": [
+       0.12,
+       0.09,
+       0.07
+      ],
+      "lowAmount": 0.6,
+      "bump": 1.2,
+      "crevice": 0.8
+     },
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 0.12,
+      "octaves": 1,
+      "color": [
+       0.3,
+       0.4,
+       0.18
+      ],
+      "amount": 2,
+      "seed": 5,
+      "mask": {
+       "facing": {
+        "axis": [
+         0,
+         0,
+         -1
+        ],
+        "from": -0.2,
+        "to": 0.6
+       },
+       "height": {
+        "from": 1.2,
+        "to": 0.3
+       }
+      }
+     }
+    ],
+    "surface": {
+     "size": 1
+    }
+   }
+  },
+  {
+   "id": "m-bark-plates",
+   "matter": "wood",
+   "look": {
+    "id": "m-bark-plates",
+    "color": [
+     0.4,
+     0.22,
+     0.13
+    ],
+    "roughness": 0.95,
+    "layers": [
+     {
+      "noise": "cells",
+      "scale": [
+       0.1,
+       0.16,
+       0.1
+      ],
+      "edge": 0.14,
+      "edgeShade": 0.8,
+      "edgeWarp": 0.18,
+      "edgeVary": 0.6,
+      "color": [
+       0.55,
+       0.32,
+       0.18
+      ],
+      "amount": 0.7,
+      "low": [
+       0.3,
+       0.16,
+       0.1
+      ],
+      "bump": 0.9,
+      "crevice": 0.9
+     }
+    ],
+    "surface": {
+     "size": 1
+    }
+   }
+  },
+  {
+   "id": "m-bark-bands",
+   "matter": "wood",
+   "look": {
+    "id": "m-bark-bands",
+    "color": [
+     0.82,
+     0.8,
+     0.75
+    ],
+    "roughness": 0.95,
+    "layers": [
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 0.3,
+      "octaves": 2,
+      "color": [
+       0.6,
+       0.58,
+       0.54
+      ],
+      "amount": 0.4
+     },
+     {
+      "noise": "ridged",
+      "basis": "gradient",
+      "scale": [
+       0.25,
+       0.012,
+       0.25
+      ],
+      "octaves": 1,
+      "color": [
+       0.12,
+       0.1,
+       0.09
+      ],
+      "amount": 3,
+      "bump": 0.3,
+      "crevice": 0.5,
+      "seed": 2,
+      "mask": {
+       "layer": {
+        "index": 0,
+        "from": 0.45,
+        "to": 0.6
+       }
+      }
+     }
+    ],
+    "surface": {
+     "size": 1
+    }
+   }
+  },
+  {
+   "id": "m-bark-smooth",
+   "matter": "wood",
+   "look": {
+    "id": "m-bark-smooth",
+    "color": [
+     0.42,
+     0.4,
+     0.37
+    ],
+    "roughness": 0.95,
+    "layers": [
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": [
+       0.2,
+       0.6,
+       0.2
+      ],
+      "octaves": 2,
+      "color": [
+       0.55,
+       0.53,
+       0.5
+      ],
+      "amount": 0.35,
+      "low": [
+       0.3,
+       0.29,
+       0.27
+      ],
+      "lowAmount": 0.3
+     },
+     {
+      "noise": "ridged",
+      "basis": "gradient",
+      "scale": [
+       0.15,
+       0.01,
+       0.15
+      ],
+      "octaves": 1,
+      "color": [
+       0.26,
+       0.24,
+       0.22
+      ],
+      "amount": 1.2,
+      "bump": 0.15,
+      "crevice": 0.3,
+      "seed": 4,
+      "mask": {
+       "layer": {
+        "index": 0,
+        "from": 0.5,
+        "to": 0.65
+       }
+      }
+     }
+    ],
+    "surface": {
+     "size": 1
+    }
+   }
+  },
+  {
+   "id": "m-meadow-stylized",
+   "matter": "grass",
+   "look": {
+    "id": "m-meadow-stylized",
+    "color": [
+     0.3,
+     0.45,
+     0.13
+    ],
+    "roughness": 0.92,
+    "layers": [
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 4,
+      "octaves": 2,
+      "color": [
+       0.5,
+       0.56,
+       0.17
+      ],
+      "amount": 3,
+      "low": [
+       0.13,
+       0.3,
+       0.09
+      ],
+      "lowAmount": 3
+     },
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 1,
+      "octaves": 1,
+      "color": [
+       0.36,
+       0.52,
+       0.15
+      ],
+      "amount": 0.6,
+      "seed": 3
+     }
+    ],
+    "surface": {
+     "size": 8
+    }
+   }
+  },
+  {
+   "id": "m-rock-stylized",
+   "matter": "stone",
+   "look": {
+    "id": "m-rock-stylized",
+    "color": [
+     0.5,
+     0.5,
+     0.54
+    ],
+    "roughness": 0.92,
+    "layers": [
+     {
+      "noise": "cells",
+      "scale": 0.6,
+      "edge": 0.04,
+      "edgeShade": 0.9,
+      "edgeWarp": 0.08,
+      "color": [
+       0.62,
+       0.62,
+       0.65
+      ],
+      "amount": 1.5,
+      "low": [
+       0.36,
+       0.36,
+       0.41
+      ],
+      "lowAmount": 1.5,
+      "bump": 1.5,
+      "crevice": 0.7
+     },
+     {
+      "noise": "fractal",
+      "basis": "gradient",
+      "scale": 0.8,
+      "octaves": 1,
+      "color": [
+       0.3,
+       0.52,
+       0.15
+      ],
+      "amount": 4,
+      "seed": 2,
+      "mask": {
+       "facing": {
+        "axis": [
+         0,
+         1,
+         0
+        ],
+        "from": 0.5,
+        "to": 0.6
+       }
+      }
+     }
+    ],
+    "surface": {
+     "size": 2
+    }
+   }
+  }
+ ],
+ "prefabs": {}
+}

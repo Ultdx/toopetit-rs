@@ -1,0 +1,946 @@
+{
+ "format": "voxel-scene/1",
+ "name": "The patterns (phase 39)",
+ "detail": "Phase 39.2 to 39.4: the looks with pattern layers (their relief, their masks) of the engine's library (scenes/prefabs/looks.json), a shape each: stone, lichen stone, paving, bark, wood, render, rusted metal, sand; behind, the presets of phase 42.1 (meadow, humus, beaten earth, worn cobbles, mossy rock, furrowed, plated, banded and smooth bark, two stylized). Written by tests/motifs-assets.mjs.",
+ "seed": 39,
+ "imports": [
+  "prefabs/looks.json"
+ ],
+ "palette": [
+  "m-stone",
+  "m-stone-lichen",
+  "m-paving",
+  "m-bark",
+  "m-timber",
+  "m-render",
+  "m-rust",
+  "m-sand",
+  "m-meadow",
+  "m-humus",
+  "m-earth-beaten",
+  "m-cobble-worn",
+  "m-rock-mossy",
+  "m-bark-furrows",
+  "m-bark-plates",
+  "m-bark-bands",
+  "m-bark-smooth",
+  "m-meadow-stylized",
+  "m-rock-stylized"
+ ],
+ "environment": {
+  "sky": [
+   0.42,
+   0.6,
+   0.9
+  ],
+  "fog": [
+   0.8,
+   0.84,
+   0.9
+  ],
+  "viewDistance": 200,
+  "fogStart": 0.7
+ },
+ "camera": {
+  "target": [
+   0,
+   0.4,
+   0
+  ],
+  "distance": 6,
+  "yaw": 0,
+  "pitch": 0.3,
+  "maxDistance": 100
+ },
+ "world": {
+  "killDepth": 2
+ },
+ "prefabs": {
+  "ground": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     1000,
+     10,
+     500
+    ]
+   },
+   "root": {
+    "op": "box",
+    "size": [
+     1000,
+     10,
+     500
+    ]
+   }
+  },
+  "block": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     60,
+     60,
+     60
+    ]
+   },
+   "root": {
+    "op": "box",
+    "size": [
+     60,
+     60,
+     60
+    ]
+   }
+  },
+  "big-rock": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     70,
+     50,
+     70
+    ]
+   },
+   "root": {
+    "op": "roundedBox",
+    "size": [
+     70,
+     50,
+     70
+    ],
+    "radius": 12
+   }
+  },
+  "slab": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     160,
+     8,
+     160
+    ]
+   },
+   "root": {
+    "op": "box",
+    "size": [
+     160,
+     8,
+     160
+    ]
+   }
+  },
+  "trunk": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     40,
+     160,
+     40
+    ]
+   },
+   "root": {
+    "op": "cylinder",
+    "radius": 20,
+    "height": 160,
+    "transform": {
+     "position": [
+      20,
+      0,
+      20
+     ]
+    }
+   }
+  },
+  "plank": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     120,
+     4,
+     30
+    ]
+   },
+   "root": {
+    "op": "box",
+    "size": [
+     120,
+     4,
+     30
+    ]
+   }
+  },
+  "wall": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     120,
+     100,
+     16
+    ]
+   },
+   "root": {
+    "op": "box",
+    "size": [
+     120,
+     100,
+     16
+    ]
+   }
+  },
+  "vat": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     60,
+     80,
+     60
+    ]
+   },
+   "root": {
+    "op": "cylinder",
+    "radius": 30,
+    "height": 80,
+    "transform": {
+     "position": [
+      30,
+      0,
+      30
+     ]
+    }
+   }
+  },
+  "heap": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     80,
+     30,
+     80
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     80,
+     30,
+     80
+    ],
+    "child": {
+     "op": "ellipsoid",
+     "radii": [
+      40,
+      30,
+      40
+     ],
+     "transform": {
+      "position": [
+       40,
+       0,
+       40
+      ]
+     }
+    }
+   }
+  },
+  "meadow": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     110,
+     6,
+     110
+    ]
+   },
+   "root": {
+    "op": "box",
+    "size": [
+     110,
+     6,
+     110
+    ]
+   }
+  },
+  "humus": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     110,
+     6,
+     110
+    ]
+   },
+   "root": {
+    "op": "box",
+    "size": [
+     110,
+     6,
+     110
+    ]
+   }
+  },
+  "earth-beaten": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     110,
+     6,
+     110
+    ]
+   },
+   "root": {
+    "op": "box",
+    "size": [
+     110,
+     6,
+     110
+    ]
+   }
+  },
+  "cobble-worn": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     110,
+     6,
+     110
+    ]
+   },
+   "root": {
+    "op": "box",
+    "size": [
+     110,
+     6,
+     110
+    ]
+   }
+  },
+  "rock-mossy": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     90,
+     60,
+     90
+    ]
+   },
+   "root": {
+    "op": "roundedBox",
+    "size": [
+     90,
+     60,
+     90
+    ],
+    "radius": 18
+   }
+  },
+  "bark-furrows": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     50,
+     180,
+     50
+    ]
+   },
+   "root": {
+    "op": "cylinder",
+    "radius": 25,
+    "height": 180,
+    "transform": {
+     "position": [
+      25,
+      0,
+      25
+     ]
+    }
+   }
+  },
+  "bark-plates": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     50,
+     180,
+     50
+    ]
+   },
+   "root": {
+    "op": "cylinder",
+    "radius": 25,
+    "height": 180,
+    "transform": {
+     "position": [
+      25,
+      0,
+      25
+     ]
+    }
+   }
+  },
+  "bark-bands": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     50,
+     180,
+     50
+    ]
+   },
+   "root": {
+    "op": "cylinder",
+    "radius": 25,
+    "height": 180,
+    "transform": {
+     "position": [
+      25,
+      0,
+      25
+     ]
+    }
+   }
+  },
+  "bark-smooth": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     50,
+     180,
+     50
+    ]
+   },
+   "root": {
+    "op": "cylinder",
+    "radius": 25,
+    "height": 180,
+    "transform": {
+     "position": [
+      25,
+      0,
+      25
+     ]
+    }
+   }
+  },
+  "meadow-stylized": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     110,
+     6,
+     110
+    ]
+   },
+   "root": {
+    "op": "box",
+    "size": [
+     110,
+     6,
+     110
+    ]
+   }
+  },
+  "rock-stylized": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     90,
+     60,
+     90
+    ]
+   },
+   "root": {
+    "op": "roundedBox",
+    "size": [
+     90,
+     60,
+     90
+    ],
+    "radius": 18
+   }
+  }
+ },
+ "objects": [
+  {
+   "id": "ground",
+   "name": "Ground",
+   "mode": "STATIC",
+   "prefab": "ground",
+   "material": "stone",
+   "position": [
+    -5,
+    -0.1,
+    -2
+   ]
+  },
+  {
+   "id": "ground-east",
+   "name": "Ground",
+   "mode": "STATIC",
+   "prefab": "ground",
+   "material": "stone",
+   "position": [
+    5,
+    -0.1,
+    -2
+   ]
+  },
+  {
+   "id": "block",
+   "name": "m-stone",
+   "mode": "STATIC",
+   "prefab": "block",
+   "material": "m-stone",
+   "position": [
+    -4.5,
+    0,
+    -0.3
+   ],
+   "smooth": true
+  },
+  {
+   "id": "big-rock",
+   "name": "m-stone-lichen",
+   "mode": "STATIC",
+   "prefab": "big-rock",
+   "material": "m-stone-lichen",
+   "position": [
+    -3.35,
+    0,
+    -0.35
+   ],
+   "smooth": true
+  },
+  {
+   "id": "slab",
+   "name": "m-paving",
+   "mode": "STATIC",
+   "prefab": "slab",
+   "material": "m-paving",
+   "position": [
+    -2.6000000000000005,
+    0,
+    -0.8
+   ],
+   "smooth": true
+  },
+  {
+   "id": "trunk",
+   "name": "m-bark",
+   "mode": "STATIC",
+   "prefab": "trunk",
+   "material": "m-bark",
+   "position": [
+    -0.8000000000000005,
+    0,
+    -0.2
+   ],
+   "smooth": true
+  },
+  {
+   "id": "plank",
+   "name": "m-timber",
+   "mode": "STATIC",
+   "prefab": "plank",
+   "material": "m-timber",
+   "position": [
+    -3.3306690738754696e-16,
+    0,
+    -0.15
+   ],
+   "smooth": true
+  },
+  {
+   "id": "wall",
+   "name": "m-render",
+   "mode": "STATIC",
+   "prefab": "wall",
+   "material": "m-render",
+   "position": [
+    1.1999999999999997,
+    0,
+    -0.08
+   ],
+   "smooth": true
+  },
+  {
+   "id": "vat",
+   "name": "m-rust",
+   "mode": "STATIC",
+   "prefab": "vat",
+   "material": "m-rust",
+   "position": [
+    2.6999999999999993,
+    0,
+    -0.3
+   ],
+   "smooth": true
+  },
+  {
+   "id": "heap",
+   "name": "m-sand",
+   "mode": "STATIC",
+   "prefab": "heap",
+   "material": "m-sand",
+   "position": [
+    3.8000000000000003,
+    0,
+    -0.4
+   ],
+   "smooth": true
+  },
+  {
+   "id": "meadow",
+   "name": "m-meadow",
+   "mode": "STATIC",
+   "prefab": "meadow",
+   "material": "m-meadow",
+   "position": [
+    -4.75,
+    0,
+    0.95
+   ],
+   "smooth": true
+  },
+  {
+   "id": "humus",
+   "name": "m-humus",
+   "mode": "STATIC",
+   "prefab": "humus",
+   "material": "m-humus",
+   "position": [
+    -3.55,
+    0,
+    0.95
+   ],
+   "smooth": true
+  },
+  {
+   "id": "earth-beaten",
+   "name": "m-earth-beaten",
+   "mode": "STATIC",
+   "prefab": "earth-beaten",
+   "material": "m-earth-beaten",
+   "position": [
+    -2.3500000000000005,
+    0,
+    0.95
+   ],
+   "smooth": true
+  },
+  {
+   "id": "cobble-worn",
+   "name": "m-cobble-worn",
+   "mode": "STATIC",
+   "prefab": "cobble-worn",
+   "material": "m-cobble-worn",
+   "position": [
+    -1.1500000000000006,
+    0,
+    0.95
+   ],
+   "smooth": true
+  },
+  {
+   "id": "rock-mossy",
+   "name": "m-rock-mossy",
+   "mode": "STATIC",
+   "prefab": "rock-mossy",
+   "material": "m-rock-mossy",
+   "position": [
+    0.14999999999999963,
+    0,
+    1.05
+   ],
+   "smooth": true
+  },
+  {
+   "id": "bark-furrows",
+   "name": "m-bark-furrows",
+   "mode": "STATIC",
+   "prefab": "bark-furrows",
+   "material": "m-bark-furrows",
+   "position": [
+    1.5499999999999998,
+    0,
+    1.25
+   ],
+   "smooth": true
+  },
+  {
+   "id": "bark-plates",
+   "name": "m-bark-plates",
+   "mode": "STATIC",
+   "prefab": "bark-plates",
+   "material": "m-bark-plates",
+   "position": [
+    2.749999999999999,
+    0,
+    1.25
+   ],
+   "smooth": true
+  },
+  {
+   "id": "bark-bands",
+   "name": "m-bark-bands",
+   "mode": "STATIC",
+   "prefab": "bark-bands",
+   "material": "m-bark-bands",
+   "position": [
+    3.95,
+    0,
+    1.25
+   ],
+   "smooth": true
+  },
+  {
+   "id": "bark-smooth",
+   "name": "m-bark-smooth",
+   "mode": "STATIC",
+   "prefab": "bark-smooth",
+   "material": "m-bark-smooth",
+   "position": [
+    5.1499999999999995,
+    0,
+    1.25
+   ],
+   "smooth": true
+  },
+  {
+   "id": "meadow-stylized",
+   "name": "m-meadow-stylized",
+   "mode": "STATIC",
+   "prefab": "meadow-stylized",
+   "material": "m-meadow-stylized",
+   "position": [
+    6.049999999999999,
+    0,
+    0.95
+   ],
+   "smooth": true
+  },
+  {
+   "id": "rock-stylized",
+   "name": "m-rock-stylized",
+   "mode": "STATIC",
+   "prefab": "rock-stylized",
+   "material": "m-rock-stylized",
+   "position": [
+    7.35,
+    0,
+    1.05
+   ],
+   "smooth": true
+  }
+ ],
+ "views": [
+  {
+   "id": "overview",
+   "label": "The patterns",
+   "target": [
+    0,
+    0.4,
+    0
+   ],
+   "distance": 6,
+   "yaw": 0,
+   "pitch": 0.3
+  },
+  {
+   "id": "stones",
+   "label": "Stone and lichen",
+   "target": [
+    -3.4,
+    0.3,
+    0
+   ],
+   "distance": 1.6,
+   "yaw": 0,
+   "pitch": 0.25
+  },
+  {
+   "id": "timber",
+   "label": "Bark and wood",
+   "target": [
+    0.2,
+    0.5,
+    0
+   ],
+   "distance": 1.8,
+   "yaw": 0,
+   "pitch": 0.2
+  },
+  {
+   "id": "metal",
+   "label": "Render and metal",
+   "target": [
+    2.6,
+    0.5,
+    0
+   ],
+   "distance": 1.8,
+   "yaw": 0,
+   "pitch": 0.2
+  },
+  {
+   "id": "grounds",
+   "label": "Grounds (42.1)",
+   "target": [
+    -2.4,
+    0.1,
+    1.5
+   ],
+   "distance": 2.6,
+   "yaw": 0,
+   "pitch": 0.55
+  },
+  {
+   "id": "barks",
+   "label": "Rocks and barks (42.1)",
+   "target": [
+    2.4,
+    0.6,
+    1.5
+   ],
+   "distance": 3,
+   "yaw": 0,
+   "pitch": 0.2
+  },
+  {
+   "id": "stylized",
+   "label": "Stylized presets (42.1)",
+   "target": [
+    7.2,
+    0.3,
+    1.5
+   ],
+   "distance": 2.4,
+   "yaw": 0,
+   "pitch": 0.4
+  }
+ ]
+}

@@ -1,0 +1,43 @@
+{
+  "format": "voxel-scene/1",
+  "name": "The city",
+  "detail": "Phase 33: a 70 m street on flat concrete ground, three three-storey buildings (concrete pillars and slabs, brick walls, panes), a brick chimney, a wooden water tower, a steel footbridge, a slab on four pillars and a brick wall for the collapse benches (collapse-bench).",
+  "seed": 33,
+  "imports": ["prefabs/city.json"],
+  "palette": [
+    {"id": "cast-concrete", "matter": "concrete", "look": {"id": "cast-concrete", "color": [0.62, 0.61, 0.58], "roughness": 0.9}},
+    {"id": "mortar", "matter": "brick", "look": {"id": "mortar", "color": [0.76, 0.72, 0.64], "roughness": 0.95}},
+    {"id": "pane", "matter": "glass", "look": {"id": "pane", "color": [0.7, 0.8, 0.85], "opacity": 0.25, "tint": [0.6, 0.75, 0.8], "roughness": 0.05}}
+  ],
+  "world": {"killDepth": 1, "structure": {"strength": 0.17}, "bounds": {"min": [-258, -1, -258], "max": [255, 160, 255]}},
+  "environment": {"sky": [0.42, 0.6, 0.9], "fog": [0.8, 0.84, 0.9], "viewDistance": 400, "fogStart": 0.7},
+  "camera": {"target": [0, 4, 0], "distance": 48, "yaw": 0.6, "pitch": 0.45, "maxDistance": 300},
+  "walk": {"eye": [0, 1.7, -38], "label": "Walk in the street"},
+  "terrain": {
+    "id": "terrain",
+    "name": "City slab",
+    "material": "concrete",
+    "generator": {"type": "terrain", "params": {"seed": 33, "base": 100, "amplitude": 0, "wavelength": 16000, "direction": 0, "warp": 0, "roughness": 0, "octaves": 1, "surface": "concrete", "under": "soil", "surfaceDepth": 20, "strata": []}},
+    "origin": [-1.6, -1, -1.6],
+    "height": 1024,
+    "blocks": {"depth": 128, "headroom": 64},
+    "tree": {"rootLevel": 9, "roots": [16, 8, 16]},
+    "extent": {"min": [-400, -400], "max": [400, 400]},
+    "stream": {"radius": 6, "margin": 1.5}
+  },
+  "objects": [
+    {"id": "building-a", "name": "Building A", "mode": "STATIC", "prefab": "building-3", "position": [-15, 0, -30], "placeOn": "terrain", "placeMode": "lowest", "sink": 0.16, "smooth": false, "physics": {"boxBudget": 2}, "structure": true},
+    {"id": "building-b", "name": "Building B", "mode": "STATIC", "prefab": "building-3", "position": [-15, 0, -10], "placeOn": "terrain", "placeMode": "lowest", "sink": 0.16, "smooth": false, "physics": {"boxBudget": 2}, "structure": true},
+    {"id": "building-c", "name": "Building C", "mode": "STATIC", "prefab": "building-3", "position": [5.4, 0, -22], "placeOn": "terrain", "placeMode": "lowest", "sink": 0.16, "smooth": false, "physics": {"boxBudget": 2}, "structure": true},
+    {"id": "chimney", "name": "Brick chimney", "mode": "STATIC", "prefab": "chimney-brick", "position": [8, 0, 4], "placeOn": "terrain", "placeMode": "lowest", "sink": 0.16, "smooth": false, "physics": {"boxBudget": 2}, "structure": true},
+    {"id": "castle", "name": "Water tower", "mode": "STATIC", "prefab": "castle-water-timber", "position": [-12, 0, 8], "placeOn": "terrain", "placeMode": "lowest", "sink": 0.16},
+    {"id": "footbridge", "name": "Steel footbridge", "mode": "STATIC", "prefab": "footbridge-steel", "position": [-4.96, 0, 18], "placeOn": "terrain", "placeMode": "lowest", "sink": 0.16, "smooth": false},
+    {"id": "slab", "name": "Slab on four pillars", "mode": "STATIC", "prefab": "slab-4-pillars", "position": [6, 0, 26], "placeOn": "terrain", "placeMode": "lowest", "sink": 0.16, "smooth": false, "structure": true},
+    {"id": "wall", "name": "Brick wall", "mode": "STATIC", "prefab": "wall-brick", "position": [-10, 0, 30], "placeOn": "terrain", "placeMode": "lowest", "sink": 0.16, "smooth": false, "structure": true}
+  ],
+  "views": [
+    {"id": "street", "label": "The street", "target": [0, 3, -5], "distance": 40, "yaw": 0, "pitch": 0.08},
+    {"id": "foot", "label": "At the foot of a building", "target": [-10, 2.5, -25], "distance": 9, "yaw": 1.2, "pitch": 0.1},
+    {"id": "trials", "label": "The slab and the wall", "target": [0, 2, 28], "distance": 16, "yaw": 2.6, "pitch": 0.3}
+  ]
+}

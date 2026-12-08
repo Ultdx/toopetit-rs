@@ -1,0 +1,25 @@
+{
+  "format": "voxel-scene/1",
+  "name": "Models and characters",
+  "detail": "Phase 24: a statue of 100,000 triangles and characters of 20,000 triangles with 60 bones, imported from glTF and voxelised at 1 cm, animated by their skeleton",
+  "seed": 24,
+  "environment": { "sky": [0.5, 0.7, 0.95], "fog": [0.75, 0.8, 0.88] },
+  "camera": { "target": [0, 0.9, 0], "distance": 5, "yaw": 0.5, "pitch": 0.25 },
+  "models": [
+    { "id": "human", "url": "models/humanoid.glb", "matter": "plastic", "interior": { "color": [0.42, 0.03, 0.02] } },
+    { "id": "statue", "url": "models/statue.glb", "matter": "stone", "colors": 24 }
+  ],
+  "objects": [
+    { "id": "ground", "mode": "STATIC", "generator": { "type": "solid" }, "material": "concrete", "dims": [1000, 20, 1000], "position": [-5, -0.2, -5] },
+    { "id": "statue", "model": "statue", "mode": "STATIC", "position": [1.2, 0, -1.4] }
+  ],
+  "actors": [
+    { "id": "walker", "model": "human", "position": [-1.5, 0, 1], "clip": "walk", "path": [[-1.5, 1], [1.5, 1], [1.5, -1], [-1.5, -1]], "pace": 1.4 },
+    { "id": "runner", "model": "human", "position": [-2.5, 0, 2.5], "clip": "run", "path": [[-2.5, 2.5], [2.5, 2.5], [2.5, -2.5], [-2.5, -2.5]], "pace": 3.5 },
+    { "id": "immobile", "model": "human", "position": [0, 0, -2.5], "yaw": 30, "clip": "idle" }
+  ],
+  "views": [
+    { "id": "ensemble", "label": "Overview", "detail": "The statue and the characters", "target": [0, 0.9, 0], "distance": 6, "yaw": 0.5, "pitch": 0.3 },
+    { "id": "character", "label": "A character", "detail": "Still, 1 cm a cell", "target": [0, 1.0, -2.5], "distance": 2.2, "yaw": 0.4, "pitch": 0.1 }
+  ]
+}

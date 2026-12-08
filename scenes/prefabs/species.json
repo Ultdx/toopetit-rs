@@ -1,0 +1,3241 @@
+{
+ "detail": "Phase 41.6: a hundred tree species of the tree generator (eight crown families), their barks and foliages as palette entries (e-). Written by tests/species-assets.mjs.",
+ "palette": [
+  {
+   "id": "e-bark-brown",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-brown",
+    "color": [
+     0.3,
+     0.22,
+     0.15
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-bark-grey",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-grey",
+    "color": [
+     0.42,
+     0.4,
+     0.37
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-bark-light",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-light",
+    "color": [
+     0.78,
+     0.76,
+     0.7
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-bark-russet",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-russet",
+    "color": [
+     0.45,
+     0.27,
+     0.16
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-bark-dark",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-dark",
+    "color": [
+     0.18,
+     0.14,
+     0.11
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-bark-green",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-green",
+    "color": [
+     0.33,
+     0.34,
+     0.24
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-green",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-green",
+    "color": [
+     0.24,
+     0.42,
+     0.14
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-dark",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-dark",
+    "color": [
+     0.14,
+     0.3,
+     0.1
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-light",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-light",
+    "color": [
+     0.46,
+     0.58,
+     0.2
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-blue",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-blue",
+    "color": [
+     0.2,
+     0.36,
+     0.28
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-yellow",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-yellow",
+    "color": [
+     0.55,
+     0.56,
+     0.18
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-olive",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-olive",
+    "color": [
+     0.36,
+     0.4,
+     0.2
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-ginger",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-ginger",
+    "color": [
+     0.55,
+     0.3,
+     0.12
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-purple",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-purple",
+    "color": [
+     0.32,
+     0.14,
+     0.16
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-silver",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-silver",
+    "color": [
+     0.48,
+     0.55,
+     0.42
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-soft",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-soft",
+    "color": [
+     0.38,
+     0.6,
+     0.24
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-needles",
+   "matter": "foliage",
+   "look": {
+    "id": "e-needles",
+    "color": [
+     0.1,
+     0.24,
+     0.13
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-needles-blue",
+   "matter": "foliage",
+   "look": {
+    "id": "e-needles-blue",
+    "color": [
+     0.14,
+     0.26,
+     0.24
+    ],
+    "roughness": 0.92
+   }
+  }
+ ],
+ "prefabs": {
+  "e-round-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.4,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1,
+     "rise": 0.4,
+     "droop": 0,
+     "lengthRatio": 0.62,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.56,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    462,
+    576,
+    462
+   ]
+  },
+  "e-round-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.44,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.96,
+     "rise": 0.3,
+     "droop": 0,
+     "lengthRatio": 0.63,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.56,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    474,
+    718,
+    474
+   ]
+  },
+  "e-round-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.45,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.04,
+     "rise": 0.33,
+     "droop": 0,
+     "lengthRatio": 0.61,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.63,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    504,
+    614,
+    504
+   ]
+  },
+  "e-round-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.4,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.08,
+     "rise": 0.36,
+     "droop": 0,
+     "lengthRatio": 0.62,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.58,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    434,
+    700,
+    434
+   ]
+  },
+  "e-round-05": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.45,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.94,
+     "rise": 0.34,
+     "droop": 0,
+     "lengthRatio": 0.63,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.65,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    492,
+    632,
+    492
+   ]
+  },
+  "e-round-06": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.43,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.09,
+     "rise": 0.36,
+     "droop": 0,
+     "lengthRatio": 0.64,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.56,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    430,
+    700,
+    430
+   ]
+  },
+  "e-round-07": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.4,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.02,
+     "rise": 0.36,
+     "droop": 0,
+     "lengthRatio": 0.62,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.56,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    490,
+    674,
+    490
+   ]
+  },
+  "e-round-08": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.39,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.03,
+     "rise": 0.31,
+     "droop": 0,
+     "lengthRatio": 0.6,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.57,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    446,
+    602,
+    446
+   ]
+  },
+  "e-round-09": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.4,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.95,
+     "rise": 0.38,
+     "droop": 0,
+     "lengthRatio": 0.6,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.58,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    422,
+    596,
+    422
+   ]
+  },
+  "e-round-10": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.43,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.02,
+     "rise": 0.39,
+     "droop": 0,
+     "lengthRatio": 0.61,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.62,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    422,
+    568,
+    422
+   ]
+  },
+  "e-round-11": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.4,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.09,
+     "rise": 0.37,
+     "droop": 0,
+     "lengthRatio": 0.61,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.57,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    504,
+    584,
+    504
+   ]
+  },
+  "e-round-12": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.4,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.92,
+     "rise": 0.32,
+     "droop": 0,
+     "lengthRatio": 0.62,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.6,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    470,
+    606,
+    470
+   ]
+  },
+  "e-round-13": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.44,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1,
+     "rise": 0.37,
+     "droop": 0,
+     "lengthRatio": 0.62,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.58,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    450,
+    700,
+    450
+   ]
+  },
+  "e-spread-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.38,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.38,
+     "rise": 0.26,
+     "droop": 0,
+     "lengthRatio": 0.63,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.52,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    680,
+    782,
+    680
+   ]
+  },
+  "e-spread-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.43,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.38,
+     "rise": 0.3,
+     "droop": 0,
+     "lengthRatio": 0.66,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.5,
+     "taper": 0,
+     "trunk": "e-bark-dark",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    678,
+    774,
+    678
+   ]
+  },
+  "e-spread-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.44,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.27,
+     "rise": 0.27,
+     "droop": 0,
+     "lengthRatio": 0.65,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.52,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    712,
+    910,
+    712
+   ]
+  },
+  "e-spread-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.46,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.32,
+     "rise": 0.29,
+     "droop": 0,
+     "lengthRatio": 0.67,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.52,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-olive"
+    }
+   },
+   "size": [
+    652,
+    764,
+    652
+   ]
+  },
+  "e-spread-05": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.4,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.32,
+     "rise": 0.25,
+     "droop": 0,
+     "lengthRatio": 0.64,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.54,
+     "taper": 0,
+     "trunk": "e-bark-dark",
+     "foliage": "e-foliage-olive"
+    }
+   },
+   "size": [
+    646,
+    918,
+    646
+   ]
+  },
+  "e-spread-06": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.42,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.37,
+     "rise": 0.23,
+     "droop": 0,
+     "lengthRatio": 0.66,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.5,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-olive"
+    }
+   },
+   "size": [
+    658,
+    924,
+    658
+   ]
+  },
+  "e-spread-07": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.41,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.38,
+     "rise": 0.28,
+     "droop": 0,
+     "lengthRatio": 0.66,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.47,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    720,
+    862,
+    720
+   ]
+  },
+  "e-spread-08": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.42,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.29,
+     "rise": 0.2,
+     "droop": 0,
+     "lengthRatio": 0.63,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.46,
+     "taper": 0,
+     "trunk": "e-bark-dark",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    644,
+    826,
+    644
+   ]
+  },
+  "e-spread-09": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.43,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.28,
+     "rise": 0.21,
+     "droop": 0,
+     "lengthRatio": 0.67,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.48,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    680,
+    762,
+    680
+   ]
+  },
+  "e-spread-10": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.44,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.38,
+     "rise": 0.29,
+     "droop": 0,
+     "lengthRatio": 0.64,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.51,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-ginger"
+    }
+   },
+   "size": [
+    758,
+    922,
+    758
+   ]
+  },
+  "e-spread-11": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.42,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.33,
+     "rise": 0.22,
+     "droop": 0,
+     "lengthRatio": 0.66,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.49,
+     "taper": 0,
+     "trunk": "e-bark-dark",
+     "foliage": "e-foliage-ginger"
+    }
+   },
+   "size": [
+    642,
+    904,
+    642
+   ]
+  },
+  "e-spread-12": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.4,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.28,
+     "rise": 0.28,
+     "droop": 0,
+     "lengthRatio": 0.66,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.48,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-ginger"
+    }
+   },
+   "size": [
+    652,
+    876,
+    652
+   ]
+  },
+  "e-spread-13": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.39,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.31,
+     "rise": 0.19,
+     "droop": 0,
+     "lengthRatio": 0.65,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.54,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    710,
+    792,
+    710
+   ]
+  },
+  "e-column-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.33,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.46,
+     "rise": 0.75,
+     "droop": 0,
+     "lengthRatio": 0.65,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.89,
+     "taper": 0.14,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    298,
+    902,
+    298
+   ]
+  },
+  "e-column-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.27,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.45,
+     "rise": 0.89,
+     "droop": 0,
+     "lengthRatio": 0.61,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.99,
+     "taper": 0.12,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    308,
+    964,
+    308
+   ]
+  },
+  "e-column-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.3,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.41,
+     "rise": 0.8,
+     "droop": 0,
+     "lengthRatio": 0.63,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.95,
+     "taper": 0.13,
+     "trunk": "e-bark-green",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    296,
+    1036,
+    296
+   ]
+  },
+  "e-column-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.29,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.38,
+     "rise": 0.91,
+     "droop": 0,
+     "lengthRatio": 0.64,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 1.04,
+     "taper": 0.08,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    296,
+    1042,
+    296
+   ]
+  },
+  "e-column-05": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.32,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.44,
+     "rise": 0.8,
+     "droop": 0,
+     "lengthRatio": 0.62,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 1.03,
+     "taper": 0.19,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    268,
+    1022,
+    268
+   ]
+  },
+  "e-column-06": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.31,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.31,
+     "rise": 0.75,
+     "droop": 0,
+     "lengthRatio": 0.65,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 1.02,
+     "taper": 0.19,
+     "trunk": "e-bark-green",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    288,
+    1090,
+    288
+   ]
+  },
+  "e-column-07": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.27,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.34,
+     "rise": 0.73,
+     "droop": 0,
+     "lengthRatio": 0.65,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.94,
+     "taper": 0.16,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-yellow"
+    }
+   },
+   "size": [
+    308,
+    886,
+    308
+   ]
+  },
+  "e-column-08": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.29,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.38,
+     "rise": 0.95,
+     "droop": 0,
+     "lengthRatio": 0.65,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.92,
+     "taper": 0.05,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-yellow"
+    }
+   },
+   "size": [
+    268,
+    954,
+    268
+   ]
+  },
+  "e-column-09": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.34,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.43,
+     "rise": 0.89,
+     "droop": 0,
+     "lengthRatio": 0.63,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.86,
+     "taper": 0.18,
+     "trunk": "e-bark-green",
+     "foliage": "e-foliage-yellow"
+    }
+   },
+   "size": [
+    318,
+    902,
+    318
+   ]
+  },
+  "e-column-10": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.3,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.3,
+     "rise": 0.81,
+     "droop": 0,
+     "lengthRatio": 0.65,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.98,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    290,
+    1098,
+    290
+   ]
+  },
+  "e-column-11": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.31,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.41,
+     "rise": 0.89,
+     "droop": 0,
+     "lengthRatio": 0.66,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.88,
+     "taper": 0.02,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    310,
+    978,
+    310
+   ]
+  },
+  "e-column-12": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.26,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.49,
+     "rise": 0.91,
+     "droop": 0,
+     "lengthRatio": 0.65,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.9,
+     "taper": 0.06,
+     "trunk": "e-bark-green",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    276,
+    1146,
+    276
+   ]
+  },
+  "e-oval-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.55,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.79,
+     "rise": 0.47,
+     "droop": 0,
+     "lengthRatio": 0.6,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.64,
+     "taper": 0,
+     "trunk": "e-bark-light",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    302,
+    732,
+    302
+   ]
+  },
+  "e-oval-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.48,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.85,
+     "rise": 0.42,
+     "droop": 0,
+     "lengthRatio": 0.61,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.68,
+     "taper": 0.04,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    326,
+    698,
+    326
+   ]
+  },
+  "e-oval-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.57,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.88,
+     "rise": 0.44,
+     "droop": 0,
+     "lengthRatio": 0.63,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.67,
+     "taper": 0.09,
+     "trunk": "e-bark-light",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    360,
+    812,
+    360
+   ]
+  },
+  "e-oval-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.57,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.88,
+     "rise": 0.42,
+     "droop": 0,
+     "lengthRatio": 0.64,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.65,
+     "taper": 0.08,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    334,
+    776,
+    334
+   ]
+  },
+  "e-oval-05": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.51,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.85,
+     "rise": 0.43,
+     "droop": 0,
+     "lengthRatio": 0.61,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.64,
+     "taper": 0.05,
+     "trunk": "e-bark-light",
+     "foliage": "e-foliage-yellow"
+    }
+   },
+   "size": [
+    306,
+    684,
+    306
+   ]
+  },
+  "e-oval-06": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.52,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.74,
+     "rise": 0.4,
+     "droop": 0,
+     "lengthRatio": 0.63,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.6,
+     "taper": 0.08,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-yellow"
+    }
+   },
+   "size": [
+    362,
+    800,
+    362
+   ]
+  },
+  "e-oval-07": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.54,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.8,
+     "rise": 0.41,
+     "droop": 0,
+     "lengthRatio": 0.61,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.68,
+     "taper": 0.09,
+     "trunk": "e-bark-light",
+     "foliage": "e-foliage-silver"
+    }
+   },
+   "size": [
+    306,
+    810,
+    306
+   ]
+  },
+  "e-oval-08": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.53,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.79,
+     "rise": 0.46,
+     "droop": 0,
+     "lengthRatio": 0.63,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.65,
+     "taper": 0.03,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-silver"
+    }
+   },
+   "size": [
+    320,
+    758,
+    320
+   ]
+  },
+  "e-oval-09": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.56,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.76,
+     "rise": 0.49,
+     "droop": 0,
+     "lengthRatio": 0.62,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.68,
+     "taper": 0.03,
+     "trunk": "e-bark-light",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    324,
+    768,
+    324
+   ]
+  },
+  "e-oval-10": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.56,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.72,
+     "rise": 0.46,
+     "droop": 0,
+     "lengthRatio": 0.62,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.66,
+     "taper": 0.05,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    372,
+    774,
+    372
+   ]
+  },
+  "e-oval-11": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.54,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.76,
+     "rise": 0.45,
+     "droop": 0,
+     "lengthRatio": 0.62,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.67,
+     "taper": 0.1,
+     "trunk": "e-bark-light",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    356,
+    758,
+    356
+   ]
+  },
+  "e-oval-12": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.57,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.7,
+     "rise": 0.4,
+     "droop": 0,
+     "lengthRatio": 0.64,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.64,
+     "taper": 0.04,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    314,
+    814,
+    314
+   ]
+  },
+  "e-weeping-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.38,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.05,
+     "rise": 0.38,
+     "droop": 0.44,
+     "lengthRatio": 0.65,
+     "clusters": [
+      5,
+      6
+     ],
+     "flatness": 0.72,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-silver"
+    }
+   },
+   "size": [
+    678,
+    738,
+    678
+   ]
+  },
+  "e-weeping-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.4,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.17,
+     "rise": 0.36,
+     "droop": 0.49,
+     "lengthRatio": 0.62,
+     "clusters": [
+      5,
+      6
+     ],
+     "flatness": 0.68,
+     "taper": 0,
+     "trunk": "e-bark-green",
+     "foliage": "e-foliage-silver"
+    }
+   },
+   "size": [
+    636,
+    750,
+    636
+   ]
+  },
+  "e-weeping-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.39,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.14,
+     "rise": 0.32,
+     "droop": 0.3,
+     "lengthRatio": 0.66,
+     "clusters": [
+      5,
+      6
+     ],
+     "flatness": 0.79,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-silver"
+    }
+   },
+   "size": [
+    642,
+    724,
+    642
+   ]
+  },
+  "e-weeping-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.37,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.16,
+     "rise": 0.38,
+     "droop": 0.5,
+     "lengthRatio": 0.63,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.79,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    634,
+    808,
+    634
+   ]
+  },
+  "e-weeping-05": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.37,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.09,
+     "rise": 0.32,
+     "droop": 0.41,
+     "lengthRatio": 0.65,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.76,
+     "taper": 0,
+     "trunk": "e-bark-green",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    648,
+    802,
+    648
+   ]
+  },
+  "e-weeping-06": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.44,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.01,
+     "rise": 0.38,
+     "droop": 0.47,
+     "lengthRatio": 0.63,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.71,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-soft"
+    }
+   },
+   "size": [
+    652,
+    754,
+    652
+   ]
+  },
+  "e-weeping-07": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.43,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.09,
+     "rise": 0.32,
+     "droop": 0.47,
+     "lengthRatio": 0.66,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.66,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-blue"
+    }
+   },
+   "size": [
+    634,
+    738,
+    634
+   ]
+  },
+  "e-weeping-08": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.39,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.15,
+     "rise": 0.33,
+     "droop": 0.31,
+     "lengthRatio": 0.62,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.7,
+     "taper": 0,
+     "trunk": "e-bark-green",
+     "foliage": "e-foliage-blue"
+    }
+   },
+   "size": [
+    640,
+    772,
+    640
+   ]
+  },
+  "e-weeping-09": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.41,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.14,
+     "rise": 0.32,
+     "droop": 0.46,
+     "lengthRatio": 0.63,
+     "clusters": [
+      5,
+      6
+     ],
+     "flatness": 0.65,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-blue"
+    }
+   },
+   "size": [
+    688,
+    770,
+    688
+   ]
+  },
+  "e-weeping-10": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.41,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.19,
+     "rise": 0.32,
+     "droop": 0.5,
+     "lengthRatio": 0.66,
+     "clusters": [
+      5,
+      6
+     ],
+     "flatness": 0.77,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    708,
+    690,
+    708
+   ]
+  },
+  "e-weeping-11": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.39,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.03,
+     "rise": 0.4,
+     "droop": 0.44,
+     "lengthRatio": 0.64,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.66,
+     "taper": 0,
+     "trunk": "e-bark-green",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    686,
+    734,
+    686
+   ]
+  },
+  "e-weeping-12": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.41,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.17,
+     "rise": 0.38,
+     "droop": 0.47,
+     "lengthRatio": 0.63,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.66,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-light"
+    }
+   },
+   "size": [
+    688,
+    684,
+    688
+   ]
+  },
+  "e-conical-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.25,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.68,
+     "rise": 0.29,
+     "droop": 0.03,
+     "lengthRatio": 0.56,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.49,
+     "taper": 0.73,
+     "trunk": "e-bark-russet",
+     "foliage": "e-needles"
+    }
+   },
+   "size": [
+    390,
+    996,
+    390
+   ]
+  },
+  "e-conical-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.23,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.6,
+     "rise": 0.29,
+     "droop": 0.07,
+     "lengthRatio": 0.56,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.52,
+     "taper": 0.77,
+     "trunk": "e-bark-dark",
+     "foliage": "e-needles"
+    }
+   },
+   "size": [
+    450,
+    892,
+    450
+   ]
+  },
+  "e-conical-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.25,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.65,
+     "rise": 0.29,
+     "droop": 0.07,
+     "lengthRatio": 0.54,
+     "clusters": [
+      4,
+      4
+     ],
+     "flatness": 0.51,
+     "taper": 0.82,
+     "trunk": "e-bark-brown",
+     "foliage": "e-needles"
+    }
+   },
+   "size": [
+    382,
+    942,
+    382
+   ]
+  },
+  "e-conical-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.24,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.71,
+     "rise": 0.26,
+     "droop": 0.07,
+     "lengthRatio": 0.54,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.48,
+     "taper": 0.82,
+     "trunk": "e-bark-russet",
+     "foliage": "e-needles-blue"
+    }
+   },
+   "size": [
+    386,
+    900,
+    386
+   ]
+  },
+  "e-conical-05": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.22,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.66,
+     "rise": 0.27,
+     "droop": 0.04,
+     "lengthRatio": 0.56,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.49,
+     "taper": 0.84,
+     "trunk": "e-bark-dark",
+     "foliage": "e-needles-blue"
+    }
+   },
+   "size": [
+    382,
+    914,
+    382
+   ]
+  },
+  "e-conical-06": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.22,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.79,
+     "rise": 0.22,
+     "droop": 0.06,
+     "lengthRatio": 0.57,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.55,
+     "taper": 0.7,
+     "trunk": "e-bark-brown",
+     "foliage": "e-needles-blue"
+    }
+   },
+   "size": [
+    434,
+    988,
+    434
+   ]
+  },
+  "e-conical-07": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.27,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.65,
+     "rise": 0.21,
+     "droop": 0.09,
+     "lengthRatio": 0.58,
+     "clusters": [
+      4,
+      4
+     ],
+     "flatness": 0.52,
+     "taper": 0.72,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-blue"
+    }
+   },
+   "size": [
+    384,
+    818,
+    384
+   ]
+  },
+  "e-conical-08": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.24,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.77,
+     "rise": 0.25,
+     "droop": 0.09,
+     "lengthRatio": 0.52,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.48,
+     "taper": 0.75,
+     "trunk": "e-bark-dark",
+     "foliage": "e-foliage-blue"
+    }
+   },
+   "size": [
+    406,
+    876,
+    406
+   ]
+  },
+  "e-conical-09": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.26,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 0.75,
+     "rise": 0.22,
+     "droop": 0.09,
+     "lengthRatio": 0.56,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.53,
+     "taper": 0.66,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-blue"
+    }
+   },
+   "size": [
+    424,
+    998,
+    424
+   ]
+  },
+  "e-conical-10": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.25,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.72,
+     "rise": 0.27,
+     "droop": 0,
+     "lengthRatio": 0.52,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.47,
+     "taper": 0.71,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    396,
+    836,
+    396
+   ]
+  },
+  "e-conical-11": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.23,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.75,
+     "rise": 0.26,
+     "droop": 0.03,
+     "lengthRatio": 0.53,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.5,
+     "taper": 0.73,
+     "trunk": "e-bark-dark",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    416,
+    884,
+    416
+   ]
+  },
+  "e-conical-12": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.22,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.77,
+     "rise": 0.24,
+     "droop": 0.1,
+     "lengthRatio": 0.57,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.5,
+     "taper": 0.68,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    450,
+    914,
+    450
+   ]
+  },
+  "e-conical-13": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 4,
+     "trunkShare": 0.25,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 0.62,
+     "rise": 0.28,
+     "droop": 0.02,
+     "lengthRatio": 0.53,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.51,
+     "taper": 0.74,
+     "trunk": "e-bark-russet",
+     "foliage": "e-needles"
+    }
+   },
+   "size": [
+    444,
+    978,
+    444
+   ]
+  },
+  "e-shrub-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.32,
+     "branches": [
+      3,
+      4
+     ],
+     "spread": 1.32,
+     "rise": 0.33,
+     "droop": 0.07,
+     "lengthRatio": 0.61,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.65,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    320,
+    456,
+    320
+   ]
+  },
+  "e-shrub-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 2,
+     "trunkShare": 0.29,
+     "branches": [
+      3,
+      5
+     ],
+     "spread": 1.25,
+     "rise": 0.39,
+     "droop": 0.09,
+     "lengthRatio": 0.62,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.6,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    338,
+    376,
+    338
+   ]
+  },
+  "e-shrub-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.25,
+     "branches": [
+      3,
+      4
+     ],
+     "spread": 1.25,
+     "rise": 0.33,
+     "droop": 0.09,
+     "lengthRatio": 0.65,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.57,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-green"
+    }
+   },
+   "size": [
+    380,
+    390,
+    380
+   ]
+  },
+  "e-shrub-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 2,
+     "trunkShare": 0.25,
+     "branches": [
+      3,
+      5
+     ],
+     "spread": 1.28,
+     "rise": 0.38,
+     "droop": 0.01,
+     "lengthRatio": 0.63,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.66,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-olive"
+    }
+   },
+   "size": [
+    352,
+    420,
+    352
+   ]
+  },
+  "e-shrub-05": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 2,
+     "trunkShare": 0.28,
+     "branches": [
+      3,
+      4
+     ],
+     "spread": 1.25,
+     "rise": 0.32,
+     "droop": 0.06,
+     "lengthRatio": 0.61,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.67,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-olive"
+    }
+   },
+   "size": [
+    344,
+    400,
+    344
+   ]
+  },
+  "e-shrub-06": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 2,
+     "trunkShare": 0.3,
+     "branches": [
+      3,
+      4
+     ],
+     "spread": 1.23,
+     "rise": 0.39,
+     "droop": 0.09,
+     "lengthRatio": 0.63,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.67,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-olive"
+    }
+   },
+   "size": [
+    300,
+    420,
+    300
+   ]
+  },
+  "e-shrub-07": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 2,
+     "trunkShare": 0.28,
+     "branches": [
+      3,
+      5
+     ],
+     "spread": 1.25,
+     "rise": 0.33,
+     "droop": 0.03,
+     "lengthRatio": 0.61,
+     "clusters": [
+      4,
+      5
+     ],
+     "flatness": 0.67,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-ginger"
+    }
+   },
+   "size": [
+    340,
+    402,
+    340
+   ]
+  },
+  "e-shrub-08": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.27,
+     "branches": [
+      3,
+      5
+     ],
+     "spread": 1.35,
+     "rise": 0.33,
+     "droop": 0.02,
+     "lengthRatio": 0.6,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.63,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-ginger"
+    }
+   },
+   "size": [
+    332,
+    388,
+    332
+   ]
+  },
+  "e-shrub-09": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 2,
+     "trunkShare": 0.25,
+     "branches": [
+      3,
+      4
+     ],
+     "spread": 1.3,
+     "rise": 0.39,
+     "droop": 0.08,
+     "lengthRatio": 0.64,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.57,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-ginger"
+    }
+   },
+   "size": [
+    362,
+    368,
+    362
+   ]
+  },
+  "e-shrub-10": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.31,
+     "branches": [
+      3,
+      5
+     ],
+     "spread": 1.37,
+     "rise": 0.35,
+     "droop": 0.1,
+     "lengthRatio": 0.63,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.61,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-purple"
+    }
+   },
+   "size": [
+    330,
+    412,
+    330
+   ]
+  },
+  "e-shrub-11": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.27,
+     "branches": [
+      3,
+      4
+     ],
+     "spread": 1.39,
+     "rise": 0.33,
+     "droop": 0.09,
+     "lengthRatio": 0.63,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.59,
+     "taper": 0,
+     "trunk": "e-bark-grey",
+     "foliage": "e-foliage-purple"
+    }
+   },
+   "size": [
+    366,
+    406,
+    366
+   ]
+  },
+  "e-shrub-12": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.25,
+     "branches": [
+      3,
+      5
+     ],
+     "spread": 1.24,
+     "rise": 0.4,
+     "droop": 0.01,
+     "lengthRatio": 0.63,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.68,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-purple"
+    }
+   },
+   "size": [
+    306,
+    414,
+    306
+   ]
+  },
+  "e-parasol-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.58,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.42,
+     "rise": 0.05,
+     "droop": 0,
+     "lengthRatio": 0.67,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.44,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-olive"
+    }
+   },
+   "size": [
+    716,
+    778,
+    716
+   ]
+  },
+  "e-parasol-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.58,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.45,
+     "rise": 0.13,
+     "droop": 0,
+     "lengthRatio": 0.66,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.4,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-olive"
+    }
+   },
+   "size": [
+    712,
+    732,
+    712
+   ]
+  },
+  "e-parasol-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.58,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.48,
+     "rise": 0.06,
+     "droop": 0,
+     "lengthRatio": 0.64,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.39,
+     "taper": 0,
+     "trunk": "e-bark-dark",
+     "foliage": "e-foliage-olive"
+    }
+   },
+   "size": [
+    630,
+    694,
+    630
+   ]
+  },
+  "e-parasol-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.6,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.56,
+     "rise": 0.08,
+     "droop": 0,
+     "lengthRatio": 0.65,
+     "clusters": [
+      5,
+      6
+     ],
+     "flatness": 0.45,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    670,
+    762,
+    670
+   ]
+  },
+  "e-parasol-05": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.58,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.52,
+     "rise": 0.1,
+     "droop": 0,
+     "lengthRatio": 0.66,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.41,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    648,
+    696,
+    648
+   ]
+  },
+  "e-parasol-06": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.6,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.56,
+     "rise": 0.07,
+     "droop": 0,
+     "lengthRatio": 0.63,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.45,
+     "taper": 0,
+     "trunk": "e-bark-dark",
+     "foliage": "e-foliage-dark"
+    }
+   },
+   "size": [
+    638,
+    780,
+    638
+   ]
+  },
+  "e-parasol-07": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.58,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.48,
+     "rise": 0.04,
+     "droop": 0,
+     "lengthRatio": 0.63,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.38,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-needles"
+    }
+   },
+   "size": [
+    634,
+    650,
+    634
+   ]
+  },
+  "e-parasol-08": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.61,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.45,
+     "rise": 0.12,
+     "droop": 0,
+     "lengthRatio": 0.64,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.37,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-needles"
+    }
+   },
+   "size": [
+    642,
+    724,
+    642
+   ]
+  },
+  "e-parasol-09": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.61,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.41,
+     "rise": 0.14,
+     "droop": 0,
+     "lengthRatio": 0.64,
+     "clusters": [
+      5,
+      6
+     ],
+     "flatness": 0.37,
+     "taper": 0,
+     "trunk": "e-bark-dark",
+     "foliage": "e-needles"
+    }
+   },
+   "size": [
+    706,
+    656,
+    706
+   ]
+  },
+  "e-parasol-10": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.58,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.49,
+     "rise": 0.12,
+     "droop": 0,
+     "lengthRatio": 0.66,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.39,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-blue"
+    }
+   },
+   "size": [
+    706,
+    656,
+    706
+   ]
+  },
+  "e-parasol-11": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.59,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.41,
+     "rise": 0.1,
+     "droop": 0,
+     "lengthRatio": 0.68,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.45,
+     "taper": 0,
+     "trunk": "e-bark-brown",
+     "foliage": "e-foliage-blue"
+    }
+   },
+   "size": [
+    688,
+    786,
+    688
+   ]
+  },
+  "e-parasol-12": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.61,
+     "branches": [
+      2,
+      3
+     ],
+     "spread": 1.58,
+     "rise": 0.07,
+     "droop": 0,
+     "lengthRatio": 0.62,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.36,
+     "taper": 0,
+     "trunk": "e-bark-dark",
+     "foliage": "e-foliage-blue"
+    }
+   },
+   "size": [
+    638,
+    660,
+    638
+   ]
+  },
+  "e-parasol-13": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "depth": 3,
+     "trunkShare": 0.59,
+     "branches": [
+      2,
+      4
+     ],
+     "spread": 1.43,
+     "rise": 0.12,
+     "droop": 0,
+     "lengthRatio": 0.68,
+     "clusters": [
+      5,
+      6
+     ],
+     "flatness": 0.4,
+     "taper": 0,
+     "trunk": "e-bark-russet",
+     "foliage": "e-foliage-olive"
+    }
+   },
+   "size": [
+    638,
+    748,
+    638
+   ]
+  }
+ }
+}

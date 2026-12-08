@@ -1,0 +1,94 @@
+{
+  "prefabs": {
+    "cabin": {
+      "size": [98, 96, 78],
+      "parts": [
+        { "at": [4, 0, 4], "size": [90, 4, 70], "material": "stone" },
+        { "at": [4, 4, 4], "size": [90, 52, 70], "hollow": 3, "open": ["-y", "+y"], "material": "wood" },
+        { "at": [40, 4, 4], "size": [18, 34, 3], "carve": true },
+        { "at": [14, 22, 4], "size": [14, 12, 3], "repeat": { "count": [2, 1, 1], "step": [56, 1, 1] }, "carve": true },
+        { "at": [42, 22, 71], "size": [14, 12, 3], "carve": true },
+        { "at": [4, 22, 32], "size": [3, 12, 14], "repeat": { "count": [2, 1, 1], "step": [87, 1, 1] }, "carve": true },
+        { "at": [0, 56, 0], "shape": "wedge", "axis": "x", "size": [98, 32, 78], "hollow": 3, "open": ["-y"], "material": "terracotta" },
+        { "at": [70, 60, 46], "size": [10, 36, 10], "material": "stone" }
+      ]
+    },
+    "fence": {
+      "parts": [
+        { "size": [3, 30, 3], "repeat": { "count": [7, 1, 1], "step": [19, 1, 1] }, "material": "wood" },
+        { "at": [0, 8, 1], "size": [117, 3, 2], "material": "wood" },
+        { "at": [0, 21, 1], "size": [117, 3, 2], "material": "wood" }
+      ]
+    },
+    "barrel": {
+      "parts": [
+        { "shape": "cylinder", "size": [24, 32, 24], "hollow": 2, "open": ["+y"], "material": "wood" },
+        { "shape": "cylinder", "at": [0, 5, 0], "size": [24, 2, 24], "hollow": 1, "open": ["-y", "+y"], "repeat": { "count": [1, 2, 1], "step": [1, 20, 1] }, "material": "steel" }
+      ]
+    },
+    "temple-ruins": {
+      "size": [260, 165, 210],
+      "parts": [
+        { "at": [0, 0, 0], "size": [260, 4, 210], "material": "stone" },
+        { "at": [8, 4, 8], "size": [244, 4, 194], "material": "stone" },
+        { "at": [16, 8, 16], "size": [228, 4, 178], "material": "stone" },
+        { "at": [24, 12, 24], "size": [212, 5, 162], "material": "stone" },
+
+        { "shape": "cylinder", "at": [32, 17, 30], "size": [24, 5, 24], "repeat": { "count": [4, 1, 2], "step": [60, 1, 110] }, "material": "stone" },
+        { "shape": "cylinder", "at": [37, 22, 35], "size": [14, 95, 14], "repeat": { "count": [4, 1, 2], "step": [60, 1, 110] }, "material": "stone" },
+        { "shape": "cylinder", "at": [32, 117, 30], "size": [24, 5, 24], "repeat": { "count": [4, 1, 2], "step": [60, 1, 110] }, "material": "stone" },
+        { "at": [28, 122, 26], "size": [32, 5, 32], "repeat": { "count": [4, 1, 2], "step": [60, 1, 110] }, "material": "stone" },
+
+        { "at": [148, 16, 26], "size": [34, 115, 34], "carve": true },
+        { "at": [88, 16, 136], "size": [34, 115, 34], "carve": true },
+        { "shape": "cylinder", "at": [152, 17, 30], "size": [24, 5, 24], "material": "stone" },
+        { "shape": "cylinder", "at": [157, 22, 35], "size": [14, 40, 14], "material": "stone" },
+
+        { "at": [28, 127, 26], "size": [68, 12, 32], "material": "stone" },
+        { "at": [148, 127, 26], "size": [64, 12, 32], "material": "stone" },
+        { "at": [88, 127, 136], "size": [64, 10, 32], "material": "stone" },
+        { "at": [32, 139, 26], "size": [9, 7, 32], "repeat": { "count": [3, 1, 1], "step": [18, 1, 1] }, "material": "stone" },
+        { "at": [152, 139, 26], "size": [9, 7, 32], "repeat": { "count": [3, 1, 1], "step": [18, 1, 1] }, "material": "stone" },
+
+        { "at": [75, 17, 70], "size": [110, 20, 14], "material": "stone" },
+        { "at": [75, 17, 70], "size": [14, 25, 68], "material": "stone" },
+        { "at": [171, 17, 70], "size": [14, 16, 68], "material": "stone" },
+        { "at": [108, 17, 70], "size": [35, 20, 14], "carve": true },
+
+        { "shape": "cylinder", "axis": "x", "at": [80, 24, 105], "size": [65, 14, 14], "material": "stone" },
+        { "shape": "cylinder", "axis": "z", "at": [195, 24, 105], "size": [14, 14, 55], "material": "stone" },
+        { "shape": "cylinder", "at": [110, 17, 130], "size": [18, 14, 18], "material": "stone" },
+        { "at": [50, 17, 145], "size": [26, 11, 16], "material": "stone" },
+        { "at": [150, 17, 145], "size": [22, 9, 28], "material": "stone" }
+      ]
+    },
+    "great-pyramid-base": {
+      "size": [360, 60, 360],
+      "parts": [
+        { "at": [0, 0, 0], "size": [360, 30, 360], "hollow": 6, "material": "stone" },
+        { "at": [20, 30, 20], "size": [320, 30, 320], "hollow": 6, "material": "stone" }
+      ]
+    },
+    "great-pyramid-course-2": {
+      "size": [280, 60, 280],
+      "parts": [
+        { "at": [0, 0, 0], "size": [280, 30, 280], "hollow": 6, "material": "stone" },
+        { "at": [20, 30, 20], "size": [240, 30, 240], "hollow": 6, "material": "stone" }
+      ]
+    },
+    "great-pyramid-course-3": {
+      "size": [200, 60, 200],
+      "parts": [
+        { "at": [0, 0, 0], "size": [200, 30, 200], "hollow": 6, "material": "stone" },
+        { "at": [20, 30, 20], "size": [160, 30, 160], "hollow": 6, "material": "stone" }
+      ]
+    },
+    "great-pyramid-course-4": {
+      "size": [120, 60, 120],
+      "parts": [
+        { "at": [0, 0, 0], "size": [120, 30, 120], "hollow": 6, "material": "stone" },
+        { "at": [20, 30, 20], "size": [80, 30, 80], "hollow": 6, "material": "stone" }
+      ]
+    }
+  }
+}

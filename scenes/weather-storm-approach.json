@@ -1,0 +1,183 @@
+{
+ "format": "voxel-scene/1",
+ "name": "The approaching storm",
+ "detail": "Phase 32: five minutes: a storm front reaches the meadow in 3 minutes, its curtain of rain passes over the player; light, moderate then heavy rain, the wind rising, lightning now and then, the view closing in",
+ "seed": 32,
+ "imports": [
+  "prefabs/plants.json"
+ ],
+ "world": {
+  "killDepth": 1
+ },
+ "environment": {
+  "sky": [
+   0.2,
+   0.46,
+   0.86
+  ],
+  "fog": [
+   0.75,
+   0.82,
+   0.9
+  ],
+  "viewDistance": 1200,
+  "fogStart": 0.65,
+  "smooth": true,
+  "variation": 1,
+  "grass": true,
+  "weather": {
+   "clouds": 0.3,
+   "cirrus": 0.3,
+   "wind": 4,
+   "windDir": 0,
+   "events": [
+    {
+     "at": 0,
+     "fade": 0,
+     "clouds": 1,
+     "storm": 0.95,
+     "rain": 0.9,
+     "wind": 16,
+     "gust": 0.8,
+     "sea": 3,
+     "front": {
+      "dir": 0,
+      "speed": 50,
+      "start": -9000,
+      "ahead": 3500,
+      "behind": 60000,
+      "rim": 4000,
+      "shelf": 1800,
+      "wobble": 700,
+      "bend": 9000,
+      "ramp": 6000,
+      "edge": 0.25,
+      "gaps": 0.75
+     },
+     "lightning": {
+      "rate": 0.08,
+      "ground": 0.3,
+      "radius": 0,
+      "length": 16000,
+      "reach": 7000
+     }
+    }
+   ]
+  }
+ },
+ "camera": {
+  "target": [
+   0,
+   62,
+   0
+  ],
+  "distance": 8,
+  "yaw": 1.57,
+  "pitch": -0.1,
+  "maxDistance": 800
+ },
+ "walk": {
+  "eye": [
+   0,
+   62,
+   0
+  ],
+  "label": "Watch the storm come in"
+ },
+ "player": {
+  "spawn": [
+   0,
+   14.3,
+   0
+  ]
+ },
+ "views": [
+  {
+   "id": "peak",
+   "label": "The summit",
+   "target": [
+    0,
+    62,
+    0
+   ],
+   "distance": 8,
+   "yaw": 1.57,
+   "pitch": -0.1
+  }
+ ],
+ "objects": [
+  {
+   "id": "bollard",
+   "name": "Bollard",
+   "mode": "STATIC",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "stone",
+   "dims": [
+    20,
+    60,
+    20
+   ],
+   "placeOn": "terrain",
+   "position": [
+    3,
+    0,
+    3
+   ]
+  }
+ ],
+ "terrain": {
+  "id": "terrain",
+  "name": "Meadow",
+  "material": "stone",
+  "smooth": true,
+  "origin": [
+   0,
+   0,
+   0
+  ],
+  "height": 4096,
+  "generator": {
+   "type": "terrain",
+   "params": {
+    "seed": 32,
+    "base": 1200,
+    "amplitude": 150,
+    "wavelength": 4000,
+    "direction": 0.4,
+    "warp": 0,
+    "roughness": 3,
+    "octaves": 4,
+    "mountains": 12000,
+    "mountainScale": 60000,
+    "mountainOctaves": 5,
+    "undulation": 60,
+    "undulationScale": 900,
+    "mounds": 40,
+    "moundScale": 2600,
+    "surface": "grass",
+    "soil": "soil",
+    "soilDepth": 40,
+    "under": "stone",
+    "surfaceDepth": 20,
+    "steep": {
+     "slope": 1.2,
+     "surface": "stone"
+    }
+   }
+  },
+  "stream": {
+   "radius": 2,
+   "margin": 1
+  },
+  "tree": {
+   "rootLevel": 9,
+   "roots": [
+    20,
+    8,
+    20
+   ]
+  }
+ }
+}

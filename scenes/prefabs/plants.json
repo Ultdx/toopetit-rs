@@ -1,0 +1,1094 @@
+{
+ "prefabs": {
+  "bush": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     110,
+     80,
+     110
+    ]
+   },
+   "root": {
+    "op": "union",
+    "material": "foliage",
+    "children": [
+     {
+      "op": "cylinder",
+      "radius": 2,
+      "height": 30,
+      "transform": {
+       "position": [
+        55,
+        0,
+        55
+       ]
+      },
+      "material": "wood"
+     },
+     {
+      "op": "ellipsoid",
+      "radii": [
+       30,
+       22,
+       28
+      ],
+      "transform": {
+       "position": [
+        55,
+        40,
+        55
+       ]
+      }
+     },
+     {
+      "op": "ellipsoid",
+      "radii": [
+       24,
+       18,
+       22
+      ],
+      "transform": {
+       "position": [
+        32,
+        32,
+        50
+       ]
+      }
+     },
+     {
+      "op": "ellipsoid",
+      "radii": [
+       22,
+       20,
+       24
+      ],
+      "transform": {
+       "position": [
+        76,
+        34,
+        60
+       ]
+      }
+     },
+     {
+      "op": "ellipsoid",
+      "radii": [
+       20,
+       16,
+       20
+      ],
+      "transform": {
+       "position": [
+        52,
+        30,
+        30
+       ]
+      }
+     },
+     {
+      "op": "ellipsoid",
+      "radii": [
+       22,
+       18,
+       20
+      ],
+      "transform": {
+       "position": [
+        60,
+        32,
+        82
+       ]
+      }
+     },
+     {
+      "op": "ellipsoid",
+      "radii": [
+       16,
+       14,
+       16
+      ],
+      "transform": {
+       "position": [
+        55,
+        60,
+        52
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "grass-tuft": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     24,
+     34,
+     24
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     24,
+     34,
+     24
+    ],
+    "child": {
+     "op": "union",
+     "material": "stem",
+     "children": [
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 26,
+       "transform": {
+        "position": [
+         12,
+         0,
+         12
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 24,
+       "transform": {
+        "position": [
+         10,
+         0,
+         12
+        ],
+        "rotation": [
+         0,
+         0,
+         0.156434,
+         0.987688
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 22,
+       "transform": {
+        "position": [
+         14,
+         0,
+         12
+        ],
+        "rotation": [
+         0,
+         0,
+         -0.173648,
+         0.984808
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 25,
+       "transform": {
+        "position": [
+         12,
+         0,
+         10
+        ],
+        "rotation": [
+         -0.139173,
+         0,
+         0,
+         0.990268
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 23,
+       "transform": {
+        "position": [
+         12,
+         0,
+         14
+        ],
+        "rotation": [
+         0.190809,
+         0,
+         0,
+         0.981627
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 20,
+       "transform": {
+        "position": [
+         11,
+         0,
+         11
+        ],
+        "rotation": [
+         0,
+         0,
+         0.258819,
+         0.965926
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 21,
+       "transform": {
+        "position": [
+         13,
+         0,
+         13
+        ],
+        "rotation": [
+         0.258819,
+         0,
+         0,
+         0.965926
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  "flowers": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     26,
+     46,
+     26
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     26,
+     46,
+     26
+    ],
+    "child": {
+     "op": "union",
+     "material": "stem",
+     "children": [
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 38,
+       "transform": {
+        "position": [
+         13,
+         0,
+         13
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 30,
+       "transform": {
+        "position": [
+         9,
+         0,
+         12
+        ],
+        "rotation": [
+         0,
+         0,
+         0.104528,
+         0.994522
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 0.8,
+       "height": 34,
+       "transform": {
+        "position": [
+         16,
+         0,
+         15
+        ],
+        "rotation": [
+         -0.087156,
+         0,
+         0,
+         0.996195
+        ]
+       }
+      },
+      {
+       "op": "ellipsoid",
+       "radii": [
+        4,
+        2,
+        4
+       ],
+       "transform": {
+        "position": [
+         13,
+         39,
+         13
+        ]
+       },
+       "material": "petal"
+      },
+      {
+       "op": "ellipsoid",
+       "radii": [
+        3.5,
+        2,
+        3.5
+       ],
+       "transform": {
+        "position": [
+         3,
+         30,
+         12
+        ]
+       },
+       "material": "petal"
+      },
+      {
+       "op": "ellipsoid",
+       "radii": [
+        3.5,
+        2,
+        3.5
+       ],
+       "transform": {
+        "position": [
+         16,
+         34,
+         9
+        ]
+       },
+       "material": "petal"
+      },
+      {
+       "op": "ellipsoid",
+       "radii": [
+        6,
+        1.5,
+        3
+       ],
+       "material": "foliage",
+       "transform": {
+        "position": [
+         9,
+         8,
+         13
+        ],
+        "rotation": [
+         0,
+         0,
+         0.21644,
+         0.976296
+        ]
+       }
+      },
+      {
+       "op": "ellipsoid",
+       "radii": [
+        3,
+        1.5,
+        6
+       ],
+       "material": "foliage",
+       "transform": {
+        "position": [
+         15,
+         10,
+         17
+        ],
+        "rotation": [
+         -0.21644,
+         0,
+         0,
+         0.976296
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  "cactus": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     90,
+     175,
+     40
+    ]
+   },
+   "root": {
+    "op": "union",
+    "material": "cactus",
+    "children": [
+     {
+      "op": "cylinder",
+      "radius": 12,
+      "height": 160,
+      "transform": {
+       "position": [
+        45,
+        0,
+        20
+       ]
+      }
+     },
+     {
+      "op": "sphere",
+      "radius": 12,
+      "transform": {
+       "position": [
+        45,
+        160,
+        20
+       ]
+      }
+     },
+     {
+      "op": "cylinder",
+      "radius": 7,
+      "height": 22,
+      "transform": {
+       "position": [
+        33,
+        70,
+        20
+       ],
+       "rotation": [
+        0,
+        0,
+        0.707107,
+        0.707107
+       ]
+      }
+     },
+     {
+      "op": "cylinder",
+      "radius": 7,
+      "height": 50,
+      "transform": {
+       "position": [
+        17,
+        70,
+        20
+       ]
+      }
+     },
+     {
+      "op": "sphere",
+      "radius": 7,
+      "transform": {
+       "position": [
+        17,
+        120,
+        20
+       ]
+      }
+     },
+     {
+      "op": "cylinder",
+      "radius": 7,
+      "height": 22,
+      "transform": {
+       "position": [
+        57,
+        95,
+        20
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.707107,
+        0.707107
+       ]
+      }
+     },
+     {
+      "op": "cylinder",
+      "radius": 7,
+      "height": 40,
+      "transform": {
+       "position": [
+        73,
+        95,
+        20
+       ]
+      }
+     },
+     {
+      "op": "sphere",
+      "radius": 7,
+      "transform": {
+       "position": [
+        73,
+        135,
+        20
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "dry-shrub": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     70,
+     50,
+     70
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     70,
+     50,
+     70
+    ],
+    "child": {
+     "op": "union",
+     "material": "wood",
+     "children": [
+      {
+       "op": "cylinder",
+       "radius": 1.5,
+       "height": 40,
+       "transform": {
+        "position": [
+         35,
+         0,
+         35
+        ],
+        "rotation": [
+         0,
+         0,
+         0.21644,
+         0.976296
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 1.5,
+       "height": 42,
+       "transform": {
+        "position": [
+         35,
+         0,
+         35
+        ],
+        "rotation": [
+         0,
+         0,
+         -0.241922,
+         0.970296
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 1.5,
+       "height": 38,
+       "transform": {
+        "position": [
+         35,
+         0,
+         35
+        ],
+        "rotation": [
+         0.258819,
+         0,
+         0,
+         0.965926
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 1.5,
+       "height": 36,
+       "transform": {
+        "position": [
+         35,
+         0,
+         35
+        ],
+        "rotation": [
+         -0.224951,
+         0,
+         0,
+         0.97437
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 1.2,
+       "height": 30,
+       "transform": {
+        "position": [
+         35,
+         0,
+         35
+        ],
+        "rotation": [
+         0.2,
+         0,
+         0.2,
+         0.959166
+        ]
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 1.2,
+       "height": 32,
+       "transform": {
+        "position": [
+         35,
+         0,
+         35
+        ],
+        "rotation": [
+         -0.2,
+         0,
+         0.2,
+         0.959166
+        ]
+       }
+      },
+      {
+       "op": "ellipsoid",
+       "radii": [
+        10,
+        6,
+        10
+       ],
+       "transform": {
+        "position": [
+         20,
+         34,
+         35
+        ]
+       },
+       "material": "stem"
+      },
+      {
+       "op": "ellipsoid",
+       "radii": [
+        9,
+        6,
+        9
+       ],
+       "transform": {
+        "position": [
+         50,
+         36,
+         35
+        ]
+       },
+       "material": "stem"
+      },
+      {
+       "op": "ellipsoid",
+       "radii": [
+        9,
+        5,
+        9
+       ],
+       "transform": {
+        "position": [
+         35,
+         33,
+         52
+        ]
+       },
+       "material": "stem"
+      }
+     ]
+    }
+   }
+  },
+  "mushroom": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     20,
+     16,
+     20
+    ]
+   },
+   "root": {
+    "op": "union",
+    "children": [
+     {
+      "op": "capsule",
+      "radius": 2,
+      "height": 10,
+      "material": "porcelain",
+      "transform": {
+       "position": [
+        10,
+        0,
+        10
+       ]
+      }
+     },
+     {
+      "op": "revolve",
+      "material": "cloth",
+      "transform": {
+       "position": [
+        10,
+        7,
+        10
+       ]
+      },
+      "profile": {
+       "op": "polygon",
+       "points": [
+        [
+         0,
+         0
+        ],
+        [
+         9,
+         0
+        ],
+        [
+         8,
+         3
+        ],
+        [
+         5,
+         6
+        ],
+        [
+         0,
+         7
+        ]
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "fern": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     90,
+     40,
+     90
+    ]
+   },
+   "root": {
+    "op": "radialArray",
+    "count": 7,
+    "material": "foliage",
+    "transform": {
+     "position": [
+      45,
+      2,
+      45
+     ]
+    },
+    "child": {
+     "op": "union",
+     "children": [
+      {
+       "op": "sweep",
+       "radius": 0.7,
+       "material": "stem",
+       "curve": {
+        "op": "bezier",
+        "points": [
+         [
+          0,
+          0,
+          0
+         ],
+         [
+          10,
+          18,
+          0
+         ],
+         [
+          25,
+          26,
+          0
+         ],
+         [
+          36,
+          16,
+          0
+         ]
+        ]
+       }
+      },
+      {
+       "op": "pathArray",
+       "count": 14,
+       "curve": {
+        "op": "bezier",
+        "points": [
+         [
+          0,
+          0,
+          0
+         ],
+         [
+          10,
+          18,
+          0
+         ],
+         [
+          25,
+          26,
+          0
+         ],
+         [
+          36,
+          16,
+          0
+         ]
+        ]
+       },
+       "child": {
+        "op": "ellipsoid",
+        "radii": [
+         1.4,
+         0.6,
+         6
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  "mossy-boulder": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     124,
+     92,
+     124
+    ]
+   },
+   "root": {
+    "op": "paintByNormal",
+    "material": "grass",
+    "direction": [
+     0,
+     1,
+     0
+    ],
+    "angle": 40,
+    "depth": 3,
+    "child": {
+     "op": "displace",
+     "material": "stone",
+     "field": {
+      "op": "noise",
+      "seed": 7,
+      "scale": 30,
+      "octaves": 3,
+      "amplitude": 8
+     },
+     "child": {
+      "op": "ellipsoid",
+      "radii": [
+       44,
+       30,
+       40
+      ],
+      "transform": {
+       "position": [
+        62,
+        44,
+        62
+       ]
+      }
+     }
+    }
+   }
+  },
+  "sandstone": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     110,
+     80,
+     90
+    ]
+   },
+   "root": {
+    "op": "paintByField",
+    "field": {
+     "op": "add",
+     "a": {
+      "op": "gradient",
+      "from": [
+       0,
+       0,
+       0
+      ],
+      "to": [
+       0,
+       80,
+       0
+      ],
+      "values": [
+       0,
+       4
+      ]
+     },
+     "b": {
+      "op": "noise",
+      "seed": 12,
+      "scale": 25,
+      "amplitude": 0.35
+     }
+    },
+    "stops": [
+     [
+      0.5,
+      "limestone"
+     ],
+     [
+      1,
+      "sand"
+     ],
+     [
+      1.6,
+      "limestone"
+     ],
+     [
+      2.2,
+      "sand"
+     ],
+     [
+      2.9,
+      "limestone"
+     ]
+    ],
+    "child": {
+     "op": "displace",
+     "material": "sand",
+     "field": {
+      "op": "noise",
+      "seed": 13,
+      "scale": 18,
+      "octaves": 2,
+      "amplitude": 5
+     },
+     "child": {
+      "op": "roundedBox",
+      "size": [
+       80,
+       56,
+       60
+      ],
+      "radius": 12,
+      "transform": {
+       "position": [
+        15,
+        6,
+        15
+       ]
+      }
+     }
+    }
+   }
+  }
+ }
+}

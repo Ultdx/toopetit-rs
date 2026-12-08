@@ -1,0 +1,253 @@
+{
+ "format": "voxel-scene/1",
+ "name": "The materials",
+ "detail": "Phase 20: a cube of a million cells to recolour, spheres of each material, lamps",
+ "seed": 20,
+ "environment": {
+  "sky": [
+   0.14,
+   0.24,
+   0.42
+  ],
+  "fog": [
+   0.62,
+   0.66,
+   0.7
+  ],
+  "viewDistance": 300,
+  "fogStart": 0.6
+ },
+ "camera": {
+  "target": [
+   -0.5,
+   0.5,
+   -1.2
+  ],
+  "distance": 6,
+  "yaw": 0.2,
+  "pitch": 0.3,
+  "maxDistance": 200
+ },
+ "world": {
+  "killDepth": 2
+ },
+ "walk": {
+  "eye": [
+   0,
+   1.65,
+   3
+  ],
+  "label": "Walk among the materials"
+ },
+ "player": {
+  "spawn": [
+   0,
+   0.5,
+   3
+  ]
+ },
+ "views": [
+  {
+   "id": "overview",
+   "label": "The materials",
+   "detail": "The whole scene",
+   "icon": "◈",
+   "target": [
+    -0.5,
+    0.5,
+    -1.2
+   ],
+   "distance": 6,
+   "yaw": 0.2,
+   "pitch": 0.3
+  },
+  {
+   "id": "spheres",
+   "label": "The spheres",
+   "detail": "A sphere per material",
+   "icon": "●",
+   "target": [
+    0,
+    0.3,
+    0
+   ],
+   "distance": 2.6,
+   "yaw": 0,
+   "pitch": 0.25
+  },
+  {
+   "id": "cube",
+   "label": "The cube",
+   "detail": "A million cells",
+   "icon": "■",
+   "target": [
+    0,
+    0.5,
+    -2
+   ],
+   "distance": 2.8,
+   "yaw": 0.5,
+   "pitch": 0.3
+  },
+  {
+   "id": "lamps",
+   "label": "The lamps",
+   "detail": "Cells that give light",
+   "icon": "✦",
+   "target": [
+    1.8,
+    0.3,
+    1.2
+   ],
+   "distance": 2.2,
+   "yaw": 0.7,
+   "pitch": 0.35
+  }
+ ],
+ "terrain": {
+  "id": "terrain",
+  "name": "Workshop",
+  "material": "stone",
+  "generator": {
+   "type": "terrain",
+   "params": {
+    "seed": 20,
+    "base": 128,
+    "amplitude": 0,
+    "warp": 0,
+    "roughness": 0,
+    "octaves": 1,
+    "mountains": 0,
+    "surface": "stone",
+    "under": "stone",
+    "surfaceDepth": 8
+   }
+  },
+  "origin": [
+   -40,
+   -1.28,
+   -40
+  ],
+  "height": 512,
+  "blocks": {
+   "depth": 128,
+   "headroom": 64
+  },
+  "tree": {
+   "rootLevel": 8,
+   "roots": [
+    16,
+    6,
+    16
+   ]
+  },
+  "stream": {
+   "radius": 6,
+   "margin": 1.5
+  }
+ },
+ "palette": [
+  {
+   "id": "clear-glass",
+   "matter": "mirror",
+   "look": {
+    "id": "clear-glass",
+    "color": [
+     0.85,
+     0.92,
+     0.92
+    ],
+    "opacity": 0.15,
+    "tint": [
+     0.78,
+     0.92,
+     0.88
+    ],
+    "roughness": 0.05
+   }
+  },
+  {
+   "id": "lamp-warm",
+   "matter": "light",
+   "look": {
+    "id": "lamp-warm",
+    "color": [
+     1,
+     0.8,
+     0.5
+    ],
+    "emission": [
+     2.2,
+     1.5,
+     0.75
+    ],
+    "intensity": 1
+   }
+  },
+  {
+   "id": "gold-ore",
+   "matter": "copper",
+   "look": {
+    "id": "gold-ore",
+    "color": [
+     1,
+     0.76,
+     0.33
+    ],
+    "metallic": 1,
+    "roughness": 0.25
+   }
+  },
+  {
+   "id": "lacquer-red",
+   "matter": "paint-white",
+   "look": {
+    "id": "lacquer-red",
+    "color": [
+     0.62,
+     0.035,
+     0.03
+    ],
+    "roughness": 0.15
+   }
+  }
+ ],
+ "objects": [
+  {"id":"cube","name":"Wooden cube (1 M cells)","mode":"STATIC","generator":{"type":"solid"},"material":"wood","dims":[100,100,100],"position":[-0.5,0,-2.5]},
+  {"id":"plinth-0","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[-3.7,0,-0.2]},
+  {"id":"sphere-steel","name":"Sphere (steel)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"steel","dims":[36,36,36],"position":[-3.68,0.1,-0.18]},
+  {"id":"plinth-1","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[-3.15,0,-0.2]},
+  {"id":"sphere-copper","name":"Sphere (copper)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"copper","dims":[36,36,36],"position":[-3.13,0.1,-0.18]},
+  {"id":"plinth-2","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[-2.6,0,-0.2]},
+  {"id":"sphere-aluminium","name":"Sphere (aluminium)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"aluminium","dims":[36,36,36],"position":[-2.58,0.1,-0.18]},
+  {"id":"plinth-3","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[-2.05,0,-0.2]},
+  {"id":"sphere-porcelain","name":"Sphere (porcelain)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"porcelain","dims":[36,36,36],"position":[-2.03,0.1,-0.18]},
+  {"id":"plinth-4","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[-1.5,0,-0.2]},
+  {"id":"sphere-plastic","name":"Sphere (plastic)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"plastic","dims":[36,36,36],"position":[-1.48,0.1,-0.18]},
+  {"id":"plinth-5","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[-0.95,0,-0.2]},
+  {"id":"sphere-rubber","name":"Sphere (rubber)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"rubber","dims":[36,36,36],"position":[-0.93,0.1,-0.18]},
+  {"id":"plinth-6","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[-0.4,0,-0.2]},
+  {"id":"sphere-mirror","name":"Sphere (mirror)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"mirror","dims":[36,36,36],"position":[-0.38,0.1,-0.18]},
+  {"id":"plinth-7","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[0.15,0,-0.2]},
+  {"id":"sphere-concrete","name":"Sphere (concrete)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"concrete","dims":[36,36,36],"position":[0.17,0.1,-0.18]},
+  {"id":"plinth-8","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[0.7,0,-0.2]},
+  {"id":"sphere-stone","name":"Sphere (stone)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"stone","dims":[36,36,36],"position":[0.72,0.1,-0.18]},
+  {"id":"plinth-9","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[1.25,0,-0.2]},
+  {"id":"sphere-wood","name":"Sphere (wood)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"wood","dims":[36,36,36],"position":[1.27,0.1,-0.18]},
+  {"id":"plinth-10","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[1.8,0,-0.2]},
+  {"id":"sphere-terracotta","name":"Sphere (terracotta)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"terracotta","dims":[36,36,36],"position":[1.82,0.1,-0.18]},
+  {"id":"plinth-11","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[2.35,0,-0.2]},
+  {"id":"sphere-paint-white","name":"Sphere (paint-white)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"paint-white","dims":[36,36,36],"position":[2.37,0.1,-0.18]},
+  {"id":"plinth-12","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[2.9,0,-0.2]},
+  {"id":"sphere-paint-red","name":"Sphere (paint-red)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"paint-red","dims":[36,36,36],"position":[2.92,0.1,-0.18]},
+  {"id":"plinth-13","name":"Base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[40,10,40],"position":[3.45,0,-0.2]},
+  {"id":"sphere-paint-blue","name":"Sphere (paint-blue)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"paint-blue","dims":[36,36,36],"position":[3.47,0.1,-0.18]},
+  {"id":"lamp-0","name":"Lamp","mode":"STATIC","generator":{"type":"solid"},"material":"light","dims":[20,20,20],"position":[1.5,0,1]},
+  {"id":"lamp-1","name":"Lamp","mode":"STATIC","generator":{"type":"solid"},"material":"light","dims":[10,60,10],"position":[2.2,0,1.2]},
+  {"id":"wall","name":"Wall","mode":"STATIC","generator":{"type":"panelled-wall","params":{"panel":"concrete","frame":"steel"}},"material":"concrete","dims":[400,200,4],"position":[-4,0,-3.2]},
+  {"id":"pane","name":"Pane","mode":"STATIC","generator":{"type":"solid"},"material":"clear-glass","dims":[120,80,2],"position":[-1.6,0.1,0.45]},
+  {"id":"sphere-gold-ore","name":"Sphere (gold)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"gold-ore","dims":[36,36,36],"position":[-4.4,0.1,-0.18]},
+  {"id":"sphere-lacquer","name":"Sphere (lacquer)","mode":"STATIC","generator":{"type":"superellipsoid","params":{"exponent":2,"threshold":1}},"material":"lacquer-red","dims":[36,36,36],"position":[4.2,0.1,-0.18]},
+  {"id":"hanging-lantern","name":"Lantern","mode":"STATIC","generator":{"type":"solid"},"material":"lamp-warm","dims":[12,12,12],"position":[0.9,0.6,0.9]}
+ ]
+}

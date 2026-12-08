@@ -1,0 +1,422 @@
+{
+  "format": "voxel-scene/1",
+  "name": "The inclusions (phase 40)",
+  "detail": "Phase 40: inclusions of matter in the terrain's volume, as data only, under the hills and caves of \"caves\". Copper in clusters with its green gangue, cropping out on the walls of a terraced quarry; tin in veins around the chasm (a zone); gold in nuggets of two shades, deeper; gems in clusters of small crystals of three shades in the quarry; pebbles in the earth. Written by tests/inclusions-assets.mjs.",
+  "seed": 21,
+  "imports": [
+    "prefabs/inclusions.json"
+  ],
+  "palette": [
+    "i-copper",
+    "i-gangue",
+    "i-tin",
+    "i-gold-ore",
+    "i-gold-ore-pale",
+    "i-gem-light",
+    "i-gem",
+    "i-gem-dark",
+    "i-pebble"
+  ],
+  "world": {
+    "killDepth": 1
+  },
+  "environment": {
+    "sky": [
+      0.18,
+      0.38,
+      0.75
+    ],
+    "fog": [
+      0.7,
+      0.75,
+      0.82
+    ],
+    "viewDistance": 300,
+    "fogStart": 0.6
+  },
+  "camera": {
+    "target": [
+      -16.3,
+      4,
+      -16.3
+    ],
+    "distance": 9,
+    "yaw": 0.3,
+    "pitch": 0.5,
+    "maxDistance": 300
+  },
+  "walk": {
+    "eye": [
+      -13.5,
+      6.5,
+      -13.5
+    ],
+    "label": "Walk to the chasm"
+  },
+  "player": {
+    "spawn": [
+      -13.5,
+      6.5,
+      -13.5
+    ]
+  },
+  "terrain": {
+    "id": "terrain",
+    "name": "Hills with deposits",
+    "material": "stone",
+    "smooth": true,
+    "origin": [
+      0,
+      -6,
+      0
+    ],
+    "height": 768,
+    "blocks": {
+      "depth": 128,
+      "headroom": 64
+    },
+    "tree": {
+      "rootLevel": 9,
+      "roots": [
+        16,
+        8,
+        16
+      ]
+    },
+    "stream": {
+      "radius": 6,
+      "margin": 1.5
+    },
+    "scatter": [
+      {
+        "id": "tree",
+        "name": "Tree",
+        "generator": {
+          "type": "tree",
+          "params": {
+            "depth": 3
+          }
+        },
+        "material": "wood",
+        "dims": [
+          360,
+          450,
+          360
+        ],
+        "density": 0.02,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true
+      },
+      {
+        "id": "rock",
+        "name": "Rock",
+        "generator": {
+          "type": "superellipsoid",
+          "params": {
+            "exponent": 2.4,
+            "threshold": 0.88
+          }
+        },
+        "material": "stone",
+        "smooth": true,
+        "dims": [
+          65,
+          45,
+          60
+        ],
+        "density": 0.04,
+        "placeMode": "centre",
+        "sink": 0.04
+      }
+    ],
+    "generator": {
+      "type": "terrain",
+      "params": {
+        "seed": 21,
+        "base": 600,
+        "amplitude": 400,
+        "wavelength": 3000,
+        "direction": 0.3,
+        "warp": 0,
+        "roughness": 6,
+        "octaves": 4,
+        "mountains": 500,
+        "mountainScale": 5000,
+        "mountainOctaves": 4,
+        "surface": "grass",
+        "soil": "soil",
+        "soilDepth": 45,
+        "under": "stone",
+        "surfaceDepth": 5,
+        "steep": {
+          "slope": 1.2,
+          "surface": "stone"
+        },
+        "caves": {
+          "roof": 150,
+          "depth": 500,
+          "entrances": {
+            "scale": 2400,
+            "threshold": 0.6
+          }
+        },
+        "zones": [
+          {
+            "id": "chasm",
+            "box": [
+              -3130,
+              -3130,
+              -130,
+              -130
+            ],
+            "transition": 500,
+            "cell": 50
+          },
+          {
+            "id": "quarry",
+            "box": [
+              200,
+              200,
+              2600,
+              2600
+            ],
+            "transition": 400,
+            "cell": 50
+          }
+        ],
+        "curves": [
+          {
+            "points": [
+              [
+                0,
+                0
+              ],
+              [
+                250,
+                0
+              ],
+              [
+                300,
+                300
+              ]
+            ],
+            "period": 300,
+            "zone": "quarry"
+          }
+        ],
+        "rules": [
+          {
+            "zone": "quarry",
+            "surface": "stone",
+            "soil": "stone",
+            "slopeAbove": 0.8
+          }
+        ],
+        "inclusions": [
+          {
+            "matter": "i-copper",
+            "in": [
+              "stone"
+            ],
+            "spacing": 280,
+            "share": 0.4,
+            "shape": "blob",
+            "size": [
+              16,
+              30
+            ],
+            "parts": 5,
+            "spread": 28,
+            "rim": {
+              "matter": "i-gangue",
+              "width": 5
+            },
+            "altitude": [
+              200,
+              1400
+            ],
+            "outcrop": true,
+            "seed": 1
+          },
+          {
+            "matter": "i-tin",
+            "in": [
+              "stone"
+            ],
+            "spacing": 500,
+            "share": 0.45,
+            "shape": "vein",
+            "size": [
+              6,
+              10
+            ],
+            "parts": 8,
+            "length": 320,
+            "altitude": [
+              200,
+              1400
+            ],
+            "zone": "chasm",
+            "seed": 2
+          },
+          {
+            "matter": [
+              "i-gold-ore",
+              "i-gold-ore-pale"
+            ],
+            "in": [
+              "stone"
+            ],
+            "spacing": 360,
+            "share": 0.3,
+            "shape": "specks",
+            "size": [
+              2,
+              3
+            ],
+            "parts": 10,
+            "spread": 40,
+            "altitude": [
+              200,
+              900
+            ],
+            "seed": 3
+          },
+          {
+            "matter": [
+              "i-gem-light",
+              "i-gem",
+              "i-gem-dark"
+            ],
+            "in": [
+              "stone"
+            ],
+            "spacing": 140,
+            "share": 0.5,
+            "shape": "specks",
+            "size": [
+              2,
+              3
+            ],
+            "parts": 32,
+            "spread": 12,
+            "altitude": [
+              200,
+              1400
+            ],
+            "zone": "quarry",
+            "outcrop": true,
+            "most": 4,
+            "seed": 5
+          },
+          {
+            "matter": "i-pebble",
+            "in": [
+              "soil"
+            ],
+            "spacing": 36,
+            "share": 0.55,
+            "shape": "specks",
+            "size": [
+              2,
+              4
+            ],
+            "parts": 2,
+            "spread": 8,
+            "most": 4,
+            "seed": 4
+          }
+        ]
+      }
+    }
+  },
+  "objects": [
+    {
+      "id": "block",
+      "name": "Block",
+      "mode": "STATIC",
+      "generator": {
+        "type": "superellipsoid",
+        "params": {
+          "exponent": 2.4,
+          "threshold": 0.88
+        }
+      },
+      "material": "stone",
+      "smooth": true,
+      "dims": [
+        70,
+        50,
+        60
+      ],
+      "position": [
+        -12,
+        8,
+        -12
+      ],
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "physics": {
+        "boxBudget": 2
+      }
+    }
+  ],
+  "views": [
+    {
+      "id": "chasm",
+      "label": "The chasm",
+      "detail": "Its walls: copper and its gangue, tin in veins",
+      "target": [
+        -16.3,
+        4,
+        -16.3
+      ],
+      "distance": 9,
+      "yaw": 0.3,
+      "pitch": 0.5
+    },
+    {
+      "id": "hillside",
+      "label": "The hills",
+      "detail": "The pebbles in the earth, grass on top",
+      "target": [
+        0,
+        1,
+        0
+      ],
+      "distance": 10,
+      "yaw": 0.6,
+      "pitch": 0.35
+    },
+    {
+      "id": "ensemble",
+      "label": "Overview",
+      "detail": "The cave mouths on the hillside",
+      "target": [
+        -16.3,
+        4,
+        -16.3
+      ],
+      "distance": 30,
+      "yaw": 0.3,
+      "pitch": 0.45
+    },
+    {
+      "id": "quarry",
+      "label": "The quarry",
+      "detail": "A copper cluster and its gangue cropping out on a wall",
+      "target": [
+        9,
+        2.1,
+        12
+      ],
+      "distance": 5,
+      "yaw": 1.57,
+      "pitch": 0.25
+    }
+  ]
+}

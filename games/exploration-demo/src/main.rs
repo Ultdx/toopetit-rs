@@ -371,13 +371,14 @@ impl Game for Demo {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.iter().find_map(|a| a.strip_prefix(&format!("--{name}=")).map(str::to_string));
-    let oracle = Path::new("C:/Development/Projects/test-voxel-engine");
-    let demo_dir = oracle.join("examples/demo-game-toopetitcraft/scenes");
+    // The demo's own scenes (`games/exploration-demo/scenes`), else the engine's (`scenes/` at the workspace's root).
+    let demo_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenes");
+    let engine_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes");
     let (dir, scene) = match (flag("scenes-dir"), flag("scene")) {
         (Some(d), s) => (PathBuf::from(d), s.unwrap_or_else(|| "demo".into())),
-        (None, Some(s)) => (if demo_dir.join(format!("{s}.json")).is_file() { demo_dir } else { oracle.join("scenes") }, s),
+        (None, Some(s)) => (if demo_dir.join(format!("{s}.json")).is_file() { demo_dir } else { engine_dir }, s),
         (None, None) if demo_dir.join("demo.json").is_file() => (demo_dir, "demo".into()),
-        (None, None) => (oracle.join("scenes"), "test-landscape".into()),
+        (None, None) => (engine_dir, "test-landscape".into()),
     };
     let mut options = HostOptions::new(format!("toopetit-rs exploration demo: {scene}"), scene, dir);
     let after = flag("shot-after").and_then(|s| s.parse().ok()).unwrap_or(8.0);

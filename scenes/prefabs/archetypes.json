@@ -1,0 +1,1439 @@
+{
+ "detail": "Phase 42.5: the tree archetypes of the tree generator (conifers in whorls, pines, broadleaves with curved branches, bushes, stumps, fallen trunks), their barks and foliages as palette entries (e-, in plain colours: a scene can give its looks under the same names). Written by tests/archetypes-assets.mjs.",
+ "palette": [
+  {
+   "id": "e-bark-fir",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-fir",
+    "color": [
+     0.36,
+     0.33,
+     0.3
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-bark-spruce",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-spruce",
+    "color": [
+     0.34,
+     0.24,
+     0.17
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-bark-pine",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-pine",
+    "color": [
+     0.5,
+     0.3,
+     0.18
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-bark-oak",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-oak",
+    "color": [
+     0.26,
+     0.21,
+     0.16
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-bark-beech",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-beech",
+    "color": [
+     0.5,
+     0.49,
+     0.46
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-bark-silver-birch",
+   "matter": "wood",
+   "look": {
+    "id": "e-bark-silver-birch",
+    "color": [
+     0.8,
+     0.78,
+     0.74
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-timber-stump",
+   "matter": "wood",
+   "look": {
+    "id": "e-timber-stump",
+    "color": [
+     0.35,
+     0.27,
+     0.19
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-timber-moss",
+   "matter": "wood",
+   "look": {
+    "id": "e-timber-moss",
+    "color": [
+     0.3,
+     0.25,
+     0.18
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-needles-fir",
+   "matter": "foliage",
+   "look": {
+    "id": "e-needles-fir",
+    "color": [
+     0.08,
+     0.2,
+     0.1
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-needles-spruce",
+   "matter": "foliage",
+   "look": {
+    "id": "e-needles-spruce",
+    "color": [
+     0.1,
+     0.22,
+     0.17
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-needles-pine",
+   "matter": "foliage",
+   "look": {
+    "id": "e-needles-pine",
+    "color": [
+     0.17,
+     0.27,
+     0.12
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-oak",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-oak",
+    "color": [
+     0.18,
+     0.32,
+     0.1
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-beech",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-beech",
+    "color": [
+     0.3,
+     0.46,
+     0.14
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-silver-birch",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-silver-birch",
+    "color": [
+     0.4,
+     0.54,
+     0.2
+    ],
+    "roughness": 0.92
+   }
+  },
+  {
+   "id": "e-foliage-thicket",
+   "matter": "foliage",
+   "look": {
+    "id": "e-foliage-thicket",
+    "color": [
+     0.2,
+     0.36,
+     0.12
+    ],
+    "roughness": 0.92
+   }
+  }
+ ],
+ "prefabs": {
+  "e-fir-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-fir",
+     "foliage": "e-needles-fir",
+     "leader": true,
+     "trunkRadius": 13,
+     "whorls": [
+      12,
+      16
+     ],
+     "whorlFrom": 0.115,
+     "whorlBranches": [
+      5,
+      7
+     ],
+     "whorlLength": [
+      0.155,
+      0.028
+     ],
+     "whorlTilt": [
+      -0.186,
+      0.342
+     ],
+     "whorlCurve": 0.043,
+     "pads": [
+      3,
+      4
+     ],
+     "padFrom": 0.25,
+     "padSize": 0.291,
+     "flatness": 0.412,
+     "spire": 1.678,
+     "flare": 0.545,
+     "roots": [
+      4,
+      5
+     ]
+    }
+   },
+   "size": [
+    524,
+    1094,
+    524
+   ]
+  },
+  "e-fir-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-fir",
+     "foliage": "e-needles-fir",
+     "leader": true,
+     "trunkRadius": 14,
+     "whorls": [
+      12,
+      16
+     ],
+     "whorlFrom": 0.114,
+     "whorlBranches": [
+      5,
+      7
+     ],
+     "whorlLength": [
+      0.157,
+      0.025
+     ],
+     "whorlTilt": [
+      -0.193,
+      0.368
+     ],
+     "whorlCurve": 0.041,
+     "pads": [
+      3,
+      4
+     ],
+     "padFrom": 0.25,
+     "padSize": 0.318,
+     "flatness": 0.416,
+     "spire": 1.823,
+     "flare": 0.47,
+     "roots": [
+      4,
+      5
+     ]
+    }
+   },
+   "size": [
+    532,
+    978,
+    532
+   ]
+  },
+  "e-fir-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-fir",
+     "foliage": "e-needles-fir",
+     "leader": true,
+     "trunkRadius": 14,
+     "whorls": [
+      12,
+      16
+     ],
+     "whorlFrom": 0.135,
+     "whorlBranches": [
+      5,
+      7
+     ],
+     "whorlLength": [
+      0.151,
+      0.031
+     ],
+     "whorlTilt": [
+      -0.199,
+      0.361
+     ],
+     "whorlCurve": 0.056,
+     "pads": [
+      3,
+      4
+     ],
+     "padFrom": 0.25,
+     "padSize": 0.282,
+     "flatness": 0.403,
+     "spire": 1.676,
+     "flare": 0.593,
+     "roots": [
+      4,
+      5
+     ]
+    }
+   },
+   "size": [
+    524,
+    1138,
+    524
+   ]
+  },
+  "e-fir-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-fir",
+     "foliage": "e-needles-fir",
+     "leader": true,
+     "trunkRadius": 14,
+     "whorls": [
+      12,
+      16
+     ],
+     "whorlFrom": 0.107,
+     "whorlBranches": [
+      5,
+      7
+     ],
+     "whorlLength": [
+      0.147,
+      0.033
+     ],
+     "whorlTilt": [
+      -0.121,
+      0.353
+     ],
+     "whorlCurve": 0.056,
+     "pads": [
+      3,
+      4
+     ],
+     "padFrom": 0.25,
+     "padSize": 0.282,
+     "flatness": 0.413,
+     "spire": 1.923,
+     "flare": 0.414,
+     "roots": [
+      4,
+      5
+     ]
+    }
+   },
+   "size": [
+    532,
+    1058,
+    532
+   ]
+  },
+  "e-spruce-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-spruce",
+     "foliage": "e-needles-spruce",
+     "leader": true,
+     "trunkRadius": 17,
+     "whorls": [
+      14,
+      18
+     ],
+     "whorlFrom": 0.089,
+     "whorlBranches": [
+      5,
+      7
+     ],
+     "whorlLength": [
+      0.118,
+      0.021
+     ],
+     "whorlTilt": [
+      -0.314,
+      0.022
+     ],
+     "whorlCurve": -0.111,
+     "pads": [
+      4,
+      6
+     ],
+     "padFrom": 0.2,
+     "padSize": 0.243,
+     "flatness": 0.42,
+     "spire": 2,
+     "flare": 0.524,
+     "roots": [
+      4,
+      6
+     ]
+    }
+   },
+   "size": [
+    564,
+    1354,
+    564
+   ]
+  },
+  "e-spruce-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-spruce",
+     "foliage": "e-needles-spruce",
+     "leader": true,
+     "trunkRadius": 16,
+     "whorls": [
+      14,
+      18
+     ],
+     "whorlFrom": 0.097,
+     "whorlBranches": [
+      5,
+      7
+     ],
+     "whorlLength": [
+      0.113,
+      0.021
+     ],
+     "whorlTilt": [
+      -0.388,
+      0.098
+     ],
+     "whorlCurve": -0.085,
+     "pads": [
+      4,
+      6
+     ],
+     "padFrom": 0.2,
+     "padSize": 0.265,
+     "flatness": 0.42,
+     "spire": 2,
+     "flare": 0.671,
+     "roots": [
+      4,
+      6
+     ]
+    }
+   },
+   "size": [
+    578,
+    1366,
+    578
+   ]
+  },
+  "e-spruce-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-spruce",
+     "foliage": "e-needles-spruce",
+     "leader": true,
+     "trunkRadius": 15,
+     "whorls": [
+      14,
+      18
+     ],
+     "whorlFrom": 0.065,
+     "whorlBranches": [
+      5,
+      7
+     ],
+     "whorlLength": [
+      0.124,
+      0.024
+     ],
+     "whorlTilt": [
+      -0.303,
+      0.069
+     ],
+     "whorlCurve": -0.082,
+     "pads": [
+      4,
+      6
+     ],
+     "padFrom": 0.2,
+     "padSize": 0.266,
+     "flatness": 0.42,
+     "spire": 2,
+     "flare": 0.593,
+     "roots": [
+      4,
+      6
+     ]
+    }
+   },
+   "size": [
+    578,
+    1452,
+    578
+   ]
+  },
+  "e-spruce-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-spruce",
+     "foliage": "e-needles-spruce",
+     "leader": true,
+     "trunkRadius": 16,
+     "whorls": [
+      14,
+      18
+     ],
+     "whorlFrom": 0.088,
+     "whorlBranches": [
+      5,
+      7
+     ],
+     "whorlLength": [
+      0.123,
+      0.022
+     ],
+     "whorlTilt": [
+      -0.329,
+      0.034
+     ],
+     "whorlCurve": -0.128,
+     "pads": [
+      4,
+      6
+     ],
+     "padFrom": 0.2,
+     "padSize": 0.265,
+     "flatness": 0.42,
+     "spire": 2,
+     "flare": 0.597,
+     "roots": [
+      4,
+      6
+     ]
+    }
+   },
+   "size": [
+    568,
+    1382,
+    568
+   ]
+  },
+  "e-pine-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-pine",
+     "foliage": "e-needles-pine",
+     "leader": true,
+     "trunkShare": 0.92,
+     "trunkRadius": 17,
+     "wander": 0.012,
+     "whorlFrom": 0.601,
+     "whorls": [
+      4,
+      6
+     ],
+     "whorlBranches": [
+      3,
+      4
+     ],
+     "whorlLength": [
+      0.162,
+      0.109
+     ],
+     "whorlTilt": [
+      0.047,
+      0.339
+     ],
+     "whorlCurve": 0.202,
+     "asymmetry": 0.274,
+     "pads": [
+      2,
+      3
+     ],
+     "padFrom": 0.55,
+     "padSize": 0.338,
+     "flatness": 0.361,
+     "spire": 0.7,
+     "stubs": [
+      6,
+      10
+     ],
+     "flare": 0.4,
+     "roots": [
+      3,
+      4
+     ],
+     "bend": 0.08
+    }
+   },
+   "size": [
+    838,
+    1530,
+    838
+   ]
+  },
+  "e-pine-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-pine",
+     "foliage": "e-needles-pine",
+     "leader": true,
+     "trunkShare": 0.92,
+     "trunkRadius": 16,
+     "wander": 0.012,
+     "whorlFrom": 0.642,
+     "whorls": [
+      4,
+      6
+     ],
+     "whorlBranches": [
+      3,
+      4
+     ],
+     "whorlLength": [
+      0.164,
+      0.103
+     ],
+     "whorlTilt": [
+      0.041,
+      0.314
+     ],
+     "whorlCurve": 0.263,
+     "asymmetry": 0.285,
+     "pads": [
+      2,
+      3
+     ],
+     "padFrom": 0.55,
+     "padSize": 0.343,
+     "flatness": 0.392,
+     "spire": 0.7,
+     "stubs": [
+      6,
+      10
+     ],
+     "flare": 0.4,
+     "roots": [
+      3,
+      4
+     ],
+     "bend": 0.08
+    }
+   },
+   "size": [
+    836,
+    1656,
+    836
+   ]
+  },
+  "e-pine-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-pine",
+     "foliage": "e-needles-pine",
+     "leader": true,
+     "trunkShare": 0.92,
+     "trunkRadius": 17,
+     "wander": 0.016,
+     "whorlFrom": 0.627,
+     "whorls": [
+      4,
+      6
+     ],
+     "whorlBranches": [
+      3,
+      4
+     ],
+     "whorlLength": [
+      0.157,
+      0.107
+     ],
+     "whorlTilt": [
+      0.001,
+      0.311
+     ],
+     "whorlCurve": 0.258,
+     "asymmetry": 0.22,
+     "pads": [
+      2,
+      3
+     ],
+     "padFrom": 0.55,
+     "padSize": 0.375,
+     "flatness": 0.384,
+     "spire": 0.7,
+     "stubs": [
+      6,
+      10
+     ],
+     "flare": 0.4,
+     "roots": [
+      3,
+      4
+     ],
+     "bend": 0.08
+    }
+   },
+   "size": [
+    826,
+    1402,
+    826
+   ]
+  },
+  "e-pine-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-pine",
+     "foliage": "e-needles-pine",
+     "leader": true,
+     "trunkShare": 0.92,
+     "trunkRadius": 18,
+     "wander": 0.012,
+     "whorlFrom": 0.598,
+     "whorls": [
+      4,
+      6
+     ],
+     "whorlBranches": [
+      3,
+      4
+     ],
+     "whorlLength": [
+      0.158,
+      0.094
+     ],
+     "whorlTilt": [
+      0.026,
+      0.301
+     ],
+     "whorlCurve": 0.214,
+     "asymmetry": 0.28,
+     "pads": [
+      2,
+      3
+     ],
+     "padFrom": 0.55,
+     "padSize": 0.358,
+     "flatness": 0.371,
+     "spire": 0.7,
+     "stubs": [
+      6,
+      10
+     ],
+     "flare": 0.4,
+     "roots": [
+      3,
+      4
+     ],
+     "bend": 0.08
+    }
+   },
+   "size": [
+    844,
+    1540,
+    844
+   ]
+  },
+  "e-oak-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-oak",
+     "foliage": "e-foliage-oak",
+     "depth": 4,
+     "inner": 2,
+     "trunkShare": 0.294,
+     "spread": 0.993,
+     "rise": 0.622,
+     "lengthRatio": 0.684,
+     "crown": 74.5,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.714,
+     "bend": 0.257,
+     "wander": 0.023,
+     "flare": 0.671,
+     "roots": [
+      5,
+      7
+     ]
+    }
+   },
+   "size": [
+    870,
+    858,
+    870
+   ]
+  },
+  "e-oak-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-oak",
+     "foliage": "e-foliage-oak",
+     "depth": 4,
+     "inner": 2,
+     "trunkShare": 0.327,
+     "spread": 0.987,
+     "rise": 0.637,
+     "lengthRatio": 0.678,
+     "crown": 77.7,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.662,
+     "bend": 0.25,
+     "wander": 0.022,
+     "flare": 0.672,
+     "roots": [
+      5,
+      7
+     ]
+    }
+   },
+   "size": [
+    874,
+    896,
+    874
+   ]
+  },
+  "e-oak-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-oak",
+     "foliage": "e-foliage-oak",
+     "depth": 4,
+     "inner": 2,
+     "trunkShare": 0.29,
+     "spread": 0.913,
+     "rise": 0.603,
+     "lengthRatio": 0.664,
+     "crown": 78.1,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.739,
+     "bend": 0.218,
+     "wander": 0.022,
+     "flare": 0.658,
+     "roots": [
+      5,
+      7
+     ]
+    }
+   },
+   "size": [
+    880,
+    884,
+    880
+   ]
+  },
+  "e-oak-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-oak",
+     "foliage": "e-foliage-oak",
+     "depth": 4,
+     "inner": 2,
+     "trunkShare": 0.332,
+     "spread": 0.984,
+     "rise": 0.646,
+     "lengthRatio": 0.687,
+     "crown": 70.8,
+     "clusters": [
+      4,
+      6
+     ],
+     "flatness": 0.695,
+     "bend": 0.258,
+     "wander": 0.025,
+     "flare": 0.527,
+     "roots": [
+      5,
+      7
+     ]
+    }
+   },
+   "size": [
+    870,
+    832,
+    870
+   ]
+  },
+  "e-beech-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-beech",
+     "foliage": "e-foliage-beech",
+     "depth": 4,
+     "inner": 2,
+     "trunkShare": 0.301,
+     "spread": 0.8,
+     "rise": 0.697,
+     "lengthRatio": 0.641,
+     "crown": 64.2,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.65,
+     "bend": 0.122,
+     "flare": 0.385,
+     "roots": [
+      4,
+      6
+     ]
+    }
+   },
+   "size": [
+    726,
+    978,
+    726
+   ]
+  },
+  "e-beech-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-beech",
+     "foliage": "e-foliage-beech",
+     "depth": 4,
+     "inner": 2,
+     "trunkShare": 0.325,
+     "spread": 0.816,
+     "rise": 0.603,
+     "lengthRatio": 0.674,
+     "crown": 76.3,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.65,
+     "bend": 0.136,
+     "flare": 0.398,
+     "roots": [
+      4,
+      6
+     ]
+    }
+   },
+   "size": [
+    710,
+    1050,
+    710
+   ]
+  },
+  "e-beech-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-beech",
+     "foliage": "e-foliage-beech",
+     "depth": 4,
+     "inner": 2,
+     "trunkShare": 0.337,
+     "spread": 0.895,
+     "rise": 0.676,
+     "lengthRatio": 0.645,
+     "crown": 73.1,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.65,
+     "bend": 0.164,
+     "flare": 0.423,
+     "roots": [
+      4,
+      6
+     ]
+    }
+   },
+   "size": [
+    688,
+    1040,
+    688
+   ]
+  },
+  "e-beech-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-beech",
+     "foliage": "e-foliage-beech",
+     "depth": 4,
+     "inner": 2,
+     "trunkShare": 0.328,
+     "spread": 0.806,
+     "rise": 0.67,
+     "lengthRatio": 0.663,
+     "crown": 72.1,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.65,
+     "bend": 0.122,
+     "flare": 0.37,
+     "roots": [
+      4,
+      6
+     ]
+    }
+   },
+   "size": [
+    708,
+    986,
+    708
+   ]
+  },
+  "e-silver-birch-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-silver-birch",
+     "foliage": "e-foliage-silver-birch",
+     "depth": 4,
+     "inner": 1,
+     "trunkRadius": 10,
+     "trunkShare": 0.342,
+     "spread": 0.474,
+     "rise": 0.516,
+     "droop": 0.217,
+     "lengthRatio": 0.66,
+     "crown": 65.1,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.8,
+     "bend": 0.211,
+     "wander": 0.015
+    }
+   },
+   "size": [
+    512,
+    1106,
+    512
+   ]
+  },
+  "e-silver-birch-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-silver-birch",
+     "foliage": "e-foliage-silver-birch",
+     "depth": 4,
+     "inner": 1,
+     "trunkRadius": 8,
+     "trunkShare": 0.338,
+     "spread": 0.479,
+     "rise": 0.544,
+     "droop": 0.216,
+     "lengthRatio": 0.667,
+     "crown": 57,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.8,
+     "bend": 0.184,
+     "wander": 0.015
+    }
+   },
+   "size": [
+    516,
+    1008,
+    516
+   ]
+  },
+  "e-silver-birch-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-silver-birch",
+     "foliage": "e-foliage-silver-birch",
+     "depth": 4,
+     "inner": 1,
+     "trunkRadius": 10,
+     "trunkShare": 0.36,
+     "spread": 0.509,
+     "rise": 0.597,
+     "droop": 0.213,
+     "lengthRatio": 0.678,
+     "crown": 76,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.8,
+     "bend": 0.199,
+     "wander": 0.015
+    }
+   },
+   "size": [
+    486,
+    1180,
+    486
+   ]
+  },
+  "e-silver-birch-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-silver-birch",
+     "foliage": "e-foliage-silver-birch",
+     "depth": 4,
+     "inner": 1,
+     "trunkRadius": 10,
+     "trunkShare": 0.332,
+     "spread": 0.534,
+     "rise": 0.566,
+     "droop": 0.271,
+     "lengthRatio": 0.666,
+     "crown": 69.2,
+     "clusters": [
+      3,
+      4
+     ],
+     "flatness": 0.8,
+     "bend": 0.23,
+     "wander": 0.015
+    }
+   },
+   "size": [
+    522,
+    1168,
+    522
+   ]
+  },
+  "e-thicket-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-oak",
+     "foliage": "e-foliage-thicket",
+     "stems": [
+      4,
+      7
+     ],
+     "stemLean": 0.478,
+     "trunkShare": 0.166,
+     "depth": 2,
+     "spread": 1.034,
+     "rise": 0.5,
+     "crown": 47.9,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.847,
+     "bend": 0.25
+    }
+   },
+   "size": [
+    220,
+    160,
+    220
+   ]
+  },
+  "e-thicket-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-oak",
+     "foliage": "e-foliage-thicket",
+     "stems": [
+      4,
+      7
+     ],
+     "stemLean": 0.598,
+     "trunkShare": 0.174,
+     "depth": 2,
+     "spread": 1.071,
+     "rise": 0.5,
+     "crown": 33.9,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.755,
+     "bend": 0.25
+    }
+   },
+   "size": [
+    218,
+    128,
+    218
+   ]
+  },
+  "e-thicket-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-oak",
+     "foliage": "e-foliage-thicket",
+     "stems": [
+      4,
+      7
+     ],
+     "stemLean": 0.548,
+     "trunkShare": 0.128,
+     "depth": 2,
+     "spread": 1.198,
+     "rise": 0.5,
+     "crown": 32.8,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.776,
+     "bend": 0.25
+    }
+   },
+   "size": [
+    184,
+    120,
+    184
+   ]
+  },
+  "e-thicket-04": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-bark-oak",
+     "foliage": "e-foliage-thicket",
+     "stems": [
+      4,
+      7
+     ],
+     "stemLean": 0.509,
+     "trunkShare": 0.171,
+     "depth": 2,
+     "spread": 1.059,
+     "rise": 0.5,
+     "crown": 35.3,
+     "clusters": [
+      3,
+      5
+     ],
+     "flatness": 0.761,
+     "bend": 0.25
+    }
+   },
+   "size": [
+    200,
+    122,
+    200
+   ]
+  },
+  "e-stump-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-timber-stump",
+     "foliage": "e-foliage-thicket",
+     "depth": 0,
+     "bare": true,
+     "trunkShare": 0.9,
+     "trunkRadius": 18,
+     "cut": 0.762,
+     "flare": 0.706,
+     "flareHeight": 31.4,
+     "roots": [
+      4,
+      6
+     ],
+     "rootLength": 2.5
+    }
+   },
+   "size": [
+    128,
+    64,
+    128
+   ]
+  },
+  "e-stump-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-timber-stump",
+     "foliage": "e-foliage-thicket",
+     "depth": 0,
+     "bare": true,
+     "trunkShare": 0.9,
+     "trunkRadius": 19,
+     "cut": 0.704,
+     "flare": 0.71,
+     "flareHeight": 25.2,
+     "roots": [
+      4,
+      6
+     ],
+     "rootLength": 2.5
+    }
+   },
+   "size": [
+    118,
+    52,
+    118
+   ]
+  },
+  "e-stump-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-timber-stump",
+     "foliage": "e-foliage-thicket",
+     "depth": 0,
+     "bare": true,
+     "trunkShare": 0.9,
+     "trunkRadius": 21,
+     "cut": 0.765,
+     "flare": 0.726,
+     "flareHeight": 25,
+     "roots": [
+      4,
+      6
+     ],
+     "rootLength": 2.5
+    }
+   },
+   "size": [
+    110,
+    54,
+    110
+   ]
+  },
+  "e-trunk-01": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-timber-moss",
+     "foliage": "e-foliage-thicket",
+     "lie": true,
+     "depth": 0,
+     "trunkShare": 0.97,
+     "trunkRadius": 15,
+     "crown": 4,
+     "cut": 0.95,
+     "flare": 0.2
+    }
+   },
+   "size": [
+    372,
+    42,
+    46
+   ]
+  },
+  "e-trunk-02": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-timber-moss",
+     "foliage": "e-foliage-thicket",
+     "lie": true,
+     "depth": 0,
+     "trunkShare": 0.97,
+     "trunkRadius": 17,
+     "crown": 4,
+     "cut": 0.95,
+     "flare": 0.2
+    }
+   },
+   "size": [
+    336,
+    47,
+    51
+   ]
+  },
+  "e-trunk-03": {
+   "generator": {
+    "type": "tree",
+    "params": {
+     "trunk": "e-timber-moss",
+     "foliage": "e-foliage-thicket",
+     "lie": true,
+     "depth": 0,
+     "trunkShare": 0.97,
+     "trunkRadius": 18,
+     "crown": 4,
+     "cut": 0.95,
+     "flare": 0.2
+    }
+   },
+   "size": [
+    376,
+    50,
+    54
+   ]
+  }
+ }
+}

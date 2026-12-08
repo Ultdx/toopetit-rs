@@ -1,0 +1,15 @@
+{
+  "format": "voxel-scene/1",
+  "name": "Trench",
+  "detail": "Phase 37: a trench between two walls, the humanoid model of test-models, no actor: the game's rules add one (the runtime SDK's milestone)",
+  "seed": 37,
+  "environment": { "sky": [0.5, 0.7, 0.95], "fog": [0.75, 0.8, 0.88] },
+  "camera": { "target": [4, 0.9, 2.1], "distance": 7, "yaw": 0.6, "pitch": 0.35 },
+  "models": [{ "id": "human", "url": "models/humanoid.glb", "matter": "plastic", "interior": { "color": [0.42, 0.03, 0.02] } }],
+  "objects": [
+    { "id": "ground", "mode": "STATIC", "generator": { "type": "solid" }, "material": "soil", "dims": [1000, 32, 600], "position": [-2, -0.32, -2] },
+    { "id": "wall-north", "mode": "STATIC", "generator": { "type": "solid" }, "material": "soil", "dims": [1000, 160, 48], "position": [-2, 0, 1.02] },
+    { "id": "wall-south", "mode": "STATIC", "generator": { "type": "solid" }, "material": "soil", "dims": [1000, 160, 48], "position": [-2, 0, 2.7] }
+  ],
+  "views": [{ "id": "trench", "label": "Trench", "detail": "The bot walks in it", "target": [4, 0.9, 2.1], "distance": 6, "yaw": 0.6, "pitch": 0.4 }]
+}

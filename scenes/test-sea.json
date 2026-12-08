@@ -1,0 +1,402 @@
+{
+ "format": "voxel-scene/1",
+ "name": "The coast",
+ "detail": "Phase 18: a forest, its beach, then the sea getting deeper (opacity, waves, foam, wake), a rowboat; closed caves under the coast",
+ "seed": 12,
+ "imports": [
+  "prefabs/plants.json"
+ ],
+ "world": {
+  "killDepth": 1
+ },
+ "environment": {
+  "sky": [
+   0.16,
+   0.36,
+   0.78
+  ],
+  "fog": [
+   0.72,
+   0.76,
+   0.82
+  ],
+  "viewDistance": 800,
+  "fogStart": 0.7,
+  "fogHeight": 0,
+  "fogFalloff": 0.1,
+  "fogHeightDensity": 0.002,
+  "scatter": 0.02
+ },
+ "camera": {
+  "target": [
+   -3,
+   0.3,
+   0
+  ],
+  "distance": 14,
+  "yaw": 1.571,
+  "pitch": 0.3,
+  "maxDistance": 800
+ },
+ "walk": {
+  "eye": [
+   6,
+   2,
+   0
+  ],
+  "label": "Walk on the beach"
+ },
+ "player": {
+  "spawn": [
+   6,
+   2,
+   0
+  ]
+ },
+ "water": {
+  "sea": {
+   "level": 0,
+   "point": [
+    -80,
+    0
+   ]
+  }
+ },
+ "prefabs": {
+  "rowboat": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     140,
+     30,
+     60
+    ]
+   },
+   "root": {
+    "op": "difference",
+    "material": "wood",
+    "base": {
+     "op": "box",
+     "size": [
+      140,
+      30,
+      60
+     ],
+     "transform": {
+      "position": [
+       0,
+       0,
+       0
+      ]
+     }
+    },
+    "subtract": [
+     {
+      "op": "box",
+      "size": [
+       132,
+       28,
+       52
+      ],
+      "transform": {
+       "position": [
+        4,
+        3,
+        4
+       ]
+      }
+     }
+    ]
+   }
+  }
+ },
+ "terrain": {
+  "id": "terrain",
+  "name": "Coast",
+  "material": "stone",
+  "smooth": true,
+  "generator": {
+   "type": "terrain",
+   "params": {
+    "seed": 12,
+    "base": 700,
+    "amplitude": 150,
+    "wavelength": 4000,
+    "warp": 0,
+    "roughness": 4,
+    "octaves": 4,
+    "mountains": 5000,
+    "mountainScale": 25000,
+    "mountainOctaves": 4,
+    "surface": "grass",
+    "under": "stone",
+    "surfaceDepth": 12,
+    "strata": [
+     {
+      "upTo": 2160,
+      "surface": "sand"
+     },
+     {
+      "surface": "grass"
+     }
+    ],
+    "steep": {
+     "slope": 1,
+     "surface": "stone"
+    },
+    "caves": {
+     "roof": 150,
+     "depth": 300
+    }
+   }
+  },
+  "origin": [
+   106.4,
+   -20,
+   222.4
+  ],
+  "height": 768,
+  "blocks": {
+   "depth": 128,
+   "headroom": 64
+  },
+  "tree": {
+   "rootLevel": 9,
+   "roots": [
+    26,
+    8,
+    26
+   ]
+  },
+  "stream": {
+   "radius": 6,
+   "margin": 1.5
+  },
+  "scatter": [
+   {
+    "id": "tree",
+    "name": "Tree",
+    "generator": {
+     "type": "tree",
+     "params": {
+      "depth": 3
+     }
+    },
+    "material": "wood",
+    "dims": [
+     360,
+     450,
+     360
+    ],
+    "density": 0.07,
+    "placeMode": "centre",
+    "sink": 0.04,
+    "physics": {
+     "boxBudget": 2
+    },
+    "smooth": true,
+    "above": 22.2
+   },
+   {
+    "id": "rock",
+    "name": "Rock",
+    "generator": {
+     "type": "superellipsoid",
+     "params": {
+      "exponent": 2.4,
+      "threshold": 0.88
+     }
+    },
+    "material": "stone",
+    "smooth": true,
+    "dims": [
+     65,
+     45,
+     60
+    ],
+    "density": 0.02,
+    "placeMode": "centre",
+    "sink": 0.04,
+    "above": 22.2
+   },
+   {
+    "id": "grass",
+    "name": "Grasses",
+    "prefab": "grass-tuft",
+    "material": "stem",
+    "density": 0.5,
+    "variants": 1,
+    "placeMode": "centre",
+    "sink": 0.02,
+    "physics": {
+     "boxBudget": 1
+    },
+    "above": 21.8
+   },
+   {
+    "id": "flowers",
+    "name": "Flowers",
+    "prefab": "flowers",
+    "material": "stem",
+    "density": 0.1,
+    "variants": 1,
+    "placeMode": "centre",
+    "sink": 0.02,
+    "physics": {
+     "boxBudget": 1
+    },
+    "above": 21.8
+   },
+   {
+    "id": "mushroom",
+    "name": "Mushroom",
+    "prefab": "mushroom",
+    "material": "cloth",
+    "density": 0.04,
+    "variants": 1,
+    "placeMode": "centre",
+    "sink": 0.02,
+    "physics": {
+     "boxBudget": 1
+    },
+    "above": 22.2
+   },
+   {
+    "id": "fern",
+    "name": "Fern",
+    "prefab": "fern",
+    "material": "foliage",
+    "density": 0.06,
+    "variants": 1,
+    "placeMode": "centre",
+    "sink": 0.02,
+    "physics": {
+     "boxBudget": 1
+    },
+    "smooth": true,
+    "above": 22.2
+   },
+   {
+    "id": "boulder",
+    "name": "Mossy rock",
+    "prefab": "mossy-boulder",
+    "material": "stone",
+    "density": 0.004,
+    "variants": 3,
+    "placeMode": "lowest",
+    "sink": 0.12,
+    "physics": {
+     "boxBudget": 2
+    },
+    "above": 22.2
+   },
+   {
+    "id": "bush",
+    "name": "Bush",
+    "prefab": "bush",
+    "material": "foliage",
+    "density": 0.05,
+    "variants": 1,
+    "placeMode": "centre",
+    "sink": 0.02,
+    "physics": {
+     "boxBudget": 1
+    },
+    "smooth": true,
+    "above": 22.2
+   }
+  ]
+ },
+ "objects": [
+  {
+   "id": "rowboat",
+   "name": "Rowboat",
+   "mode": "RIGID",
+   "prefab": "rowboat",
+   "material": "wood",
+   "position": [
+    -14,
+    1.0,
+    0
+   ]
+  }
+ ],
+ "views": [
+  {
+   "id": "beach",
+   "label": "The beach",
+   "detail": "Sand, shore, the open sea",
+   "icon": "≈",
+   "target": [
+    -3,
+    0.3,
+    0
+   ],
+   "distance": 14,
+   "yaw": 1.571,
+   "pitch": 0.3
+  },
+  {
+   "id": "forest",
+   "label": "The coast",
+   "detail": "Forest, beach, shallow water",
+   "icon": "♣",
+   "target": [
+    6,
+    1.5,
+    0
+   ],
+   "distance": 25,
+   "yaw": 4.712,
+   "pitch": 0.25
+  },
+  {
+   "id": "rowboat",
+   "label": "The rowboat",
+   "detail": "Buoyancy, wake",
+   "icon": "⛵",
+   "target": [
+    -14,
+    0.3,
+    0
+   ],
+   "distance": 6,
+   "yaw": 1.2,
+   "pitch": 0.35
+  },
+  {
+   "id": "large",
+   "label": "The open sea",
+   "detail": "The sea getting deeper",
+   "icon": "◭",
+   "target": [
+    -40,
+    0,
+    0
+   ],
+   "distance": 50,
+   "yaw": 1.571,
+   "pitch": 0.45
+  },
+  {
+   "id": "distant",
+   "label": "In the distance",
+   "detail": "Horizon",
+   "icon": "◠",
+   "target": [
+    -60,
+    0,
+    0
+   ],
+   "distance": 80,
+   "yaw": 1.571,
+   "pitch": 0.12
+  }
+ ]
+}

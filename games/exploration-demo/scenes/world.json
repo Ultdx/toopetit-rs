@@ -1,0 +1,45 @@
+{
+  "format": "voxel-scene/1",
+  "name": "The world",
+  "detail": "Hills, caves and forests to explore, dig and build",
+  "seed": 21,
+  "world": {"killDepth": 2},
+  "environment": {"sky": [0.16, 0.38, 0.82], "fog": [0.72, 0.78, 0.88], "viewDistance": 400, "fogStart": 0.7},
+  "camera": {"target": [-9, 1, 3], "distance": 6, "yaw": 0.6, "pitch": 0.35, "maxDistance": 300},
+  "walk": {"eye": [-9, 4, 3], "label": "Play"},
+  "player": {"spawn": [-9, 4, 3]},
+  "terrain": {
+    "id": "terrain",
+    "name": "Hills",
+    "material": "stone",
+    "smooth": true,
+    "generator": {"type": "terrain", "params": {"seed": 21, "base": 600, "amplitude": 400, "wavelength": 3000, "direction": 0.3, "warp": 0, "roughness": 6, "octaves": 4, "mountains": 500, "mountainScale": 5000, "mountainOctaves": 4, "surface": "grass", "soil": "soil", "soilDepth": 45, "under": "stone", "surfaceDepth": 5, "steep": {"slope": 1.2, "surface": "stone"},
+      "caves": {"roof": 150, "depth": 500, "entrances": {"scale": 2400, "threshold": 0.6}}}},
+    "origin": [0, -6, 0],
+    "height": 768,
+    "blocks": {"depth": 128, "headroom": 64, "below": 4096},
+    "tree": {"rootLevel": 9, "roots": [16, 8, 16], "near": 40},
+    "physics": {"boxBudget": 16},
+    "stream": {"radius": 6, "margin": 1.5},
+    "scatter": [
+      {"id": "tree", "name": "Tree", "generator": {"type": "tree", "params": {"depth": 3}}, "material": "wood", "dims": [360, 450, 360], "density": 0.02, "placeMode": "centre", "sink": 0.04, "physics": {"boxBudget": 2}, "smooth": true},
+      {"id": "rock", "name": "Rock", "generator": {"type": "superellipsoid", "params": {"exponent": 2.4, "threshold": 0.88}}, "material": "stone", "smooth": true, "dims": [65, 45, 60], "density": 0.04, "placeMode": "centre", "sink": 0.04}
+    ]
+  },
+  "prefabs": {
+    "crate": {"parts": [
+      {"size": [60, 40, 40], "material": "wood"},
+      {"at": [2, 2, 2], "size": [56, 38, 36], "carve": true},
+      {"at": [0, 0, 0], "size": [60, 4, 40], "material": "wood"},
+      {"at": [0, 36, 0], "size": [60, 4, 40], "material": "wood"},
+      {"at": [0, 4, 0], "size": [4, 32, 40], "material": "steel"},
+      {"at": [56, 4, 0], "size": [4, 32, 40], "material": "steel"}
+    ]}
+  },
+  "objects": [
+    {"id": "camp", "name": "Camp crate", "mode": "STATIC", "prefab": "crate", "material": "wood", "position": [-7.4, 0, 1.6], "yaw": 20, "placeOn": "terrain", "placeMode": "lowest", "sink": 0.02}
+  ],
+  "views": [
+    {"id": "camp", "label": "The camp", "detail": "Starting point", "icon": "⌂", "target": [-9, 1, 3], "distance": 6, "yaw": 0.6, "pitch": 0.35}
+  ]
+}

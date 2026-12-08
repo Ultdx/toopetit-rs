@@ -1,0 +1,3583 @@
+{
+  "format": "voxel-scene/1",
+  "name": "The far landscape (phase 41.0)",
+  "detail": "Phase 41.0: a bounded 14 × 14 km world, made of what exists: a coarse heightmap under the relief's noises (the sea to the west, a plain, a one-kilometre massif, a second ridge, a valley), a river down to the sea, forests of three broadleaves and firs, scattered trees, undergrowth. The far landscape's zero state. Written by tests/paysage-assets.mjs.",
+  "seed": 41,
+  "imports": [
+    "prefabs/plants.json",
+    "prefabs/species.json"
+  ],
+  "palette": [
+    {
+      "id": "p-bark",
+      "matter": "wood",
+      "look": {
+        "id": "p-bark",
+        "color": [
+          0.3,
+          0.22,
+          0.15
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-bark-light",
+      "matter": "wood",
+      "look": {
+        "id": "p-bark-light",
+        "color": [
+          0.78,
+          0.76,
+          0.7
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-foliage",
+      "matter": "foliage",
+      "look": {
+        "id": "p-foliage",
+        "color": [
+          0.24,
+          0.42,
+          0.14
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-foliage-dark",
+      "matter": "foliage",
+      "look": {
+        "id": "p-foliage-dark",
+        "color": [
+          0.14,
+          0.3,
+          0.1
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-foliage-light",
+      "matter": "foliage",
+      "look": {
+        "id": "p-foliage-light",
+        "color": [
+          0.46,
+          0.58,
+          0.2
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-needles",
+      "matter": "foliage",
+      "look": {
+        "id": "p-needles",
+        "color": [
+          0.1,
+          0.24,
+          0.13
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-grass",
+      "matter": "grass",
+      "look": {
+        "id": "p-grass",
+        "color": [
+          0.3,
+          0.46,
+          0.17
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-bodywork",
+      "matter": "steel",
+      "look": {
+        "id": "p-bodywork",
+        "color": [
+          0.55,
+          0.06,
+          0.04
+        ],
+        "roughness": 0.3,
+        "metallic": 0.2
+      }
+    },
+    {
+      "id": "p-pane",
+      "matter": "plastic",
+      "look": {
+        "id": "p-pane",
+        "color": [
+          0.7,
+          0.8,
+          0.85
+        ],
+        "opacity": 0.25,
+        "tint": [
+          0.6,
+          0.75,
+          0.8
+        ],
+        "roughness": 0.05
+      }
+    },
+    {
+      "id": "p-tyre",
+      "matter": "rubber",
+      "look": {
+        "id": "p-tyre",
+        "color": [
+          0.035,
+          0.035,
+          0.04
+        ],
+        "roughness": 0.85
+      }
+    },
+    "e-bark-brown",
+    "e-bark-grey",
+    "e-bark-light",
+    "e-bark-russet",
+    "e-bark-dark",
+    "e-bark-green",
+    "e-foliage-green",
+    "e-foliage-dark",
+    "e-foliage-light",
+    "e-foliage-blue",
+    "e-foliage-yellow",
+    "e-foliage-olive",
+    "e-foliage-ginger",
+    "e-foliage-purple",
+    "e-foliage-silver",
+    "e-foliage-soft",
+    "e-needles",
+    "e-needles-blue"
+  ],
+  "prefabs": {
+    "p-fir": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          304,
+          720,
+          304
+        ]
+      },
+      "root": {
+        "op": "clip",
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          304,
+          720,
+          304
+        ],
+        "child": {
+          "op": "union",
+          "material": "p-needles",
+          "children": [
+            {
+              "op": "cylinder",
+              "radius": 7,
+              "height": 690,
+              "material": "p-bark",
+              "transform": {
+                "position": [
+                  152,
+                  0,
+                  152
+                ]
+              }
+            },
+            {
+              "op": "difference",
+              "base": {
+                "op": "cone",
+                "radiusBottom": 140,
+                "radiusTop": 0,
+                "height": 192,
+                "transform": {
+                  "position": [
+                    152,
+                    88,
+                    152
+                  ]
+                }
+              },
+              "subtract": [
+                {
+                  "op": "cone",
+                  "radiusBottom": 130.20000000000002,
+                  "radiusTop": 0,
+                  "height": 178.56,
+                  "transform": {
+                    "position": [
+                      152,
+                      93,
+                      152
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "op": "difference",
+              "base": {
+                "op": "cone",
+                "radiusBottom": 120,
+                "radiusTop": 0,
+                "height": 172,
+                "transform": {
+                  "position": [
+                    152,
+                    216,
+                    152
+                  ]
+                }
+              },
+              "subtract": [
+                {
+                  "op": "cone",
+                  "radiusBottom": 111.60000000000001,
+                  "radiusTop": 0,
+                  "height": 159.96,
+                  "transform": {
+                    "position": [
+                      152,
+                      221,
+                      152
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "op": "difference",
+              "base": {
+                "op": "cone",
+                "radiusBottom": 97.6,
+                "radiusTop": 0,
+                "height": 156,
+                "transform": {
+                  "position": [
+                    152,
+                    328,
+                    152
+                  ]
+                }
+              },
+              "subtract": [
+                {
+                  "op": "cone",
+                  "radiusBottom": 90.768,
+                  "radiusTop": 0,
+                  "height": 145.08,
+                  "transform": {
+                    "position": [
+                      152,
+                      333,
+                      152
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "op": "difference",
+              "base": {
+                "op": "cone",
+                "radiusBottom": 75.2,
+                "radiusTop": 0,
+                "height": 140,
+                "transform": {
+                  "position": [
+                    152,
+                    432,
+                    152
+                  ]
+                }
+              },
+              "subtract": [
+                {
+                  "op": "cone",
+                  "radiusBottom": 69.936,
+                  "radiusTop": 0,
+                  "height": 130.20000000000002,
+                  "transform": {
+                    "position": [
+                      152,
+                      437,
+                      152
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "op": "difference",
+              "base": {
+                "op": "cone",
+                "radiusBottom": 51.2,
+                "radiusTop": 0,
+                "height": 120,
+                "transform": {
+                  "position": [
+                    152,
+                    528,
+                    152
+                  ]
+                }
+              },
+              "subtract": [
+                {
+                  "op": "cone",
+                  "radiusBottom": 47.61600000000001,
+                  "radiusTop": 0,
+                  "height": 111.60000000000001,
+                  "transform": {
+                    "position": [
+                      152,
+                      533,
+                      152
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "op": "difference",
+              "base": {
+                "op": "cone",
+                "radiusBottom": 28.8,
+                "radiusTop": 0,
+                "height": 92,
+                "transform": {
+                  "position": [
+                    152,
+                    616,
+                    152
+                  ]
+                }
+              },
+              "subtract": [
+                {
+                  "op": "cone",
+                  "radiusBottom": 26.784000000000002,
+                  "radiusTop": 0,
+                  "height": 85.56,
+                  "transform": {
+                    "position": [
+                      152,
+                      621,
+                      152
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "car-body": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          180,
+          125,
+          430
+        ]
+      },
+      "root": {
+        "op": "union",
+        "material": "p-bodywork",
+        "children": [
+          {
+            "op": "difference",
+            "base": {
+              "op": "roundedBox",
+              "size": [
+                176,
+                60,
+                430
+              ],
+              "radius": 10,
+              "transform": {
+                "position": [
+                  2,
+                  6,
+                  0
+                ]
+              }
+            },
+            "subtract": [
+              {
+                "op": "cylinder",
+                "radius": 41,
+                "height": 46,
+                "transform": {
+                  "position": [
+                    -1,
+                    15,
+                    80
+                  ],
+                  "rotation": [
+                    0,
+                    0,
+                    -0.70710678,
+                    0.70710678
+                  ]
+                }
+              },
+              {
+                "op": "cylinder",
+                "radius": 41,
+                "height": 46,
+                "transform": {
+                  "position": [
+                    135,
+                    15,
+                    80
+                  ],
+                  "rotation": [
+                    0,
+                    0,
+                    -0.70710678,
+                    0.70710678
+                  ]
+                }
+              },
+              {
+                "op": "cylinder",
+                "radius": 41,
+                "height": 46,
+                "transform": {
+                  "position": [
+                    -1,
+                    15,
+                    350
+                  ],
+                  "rotation": [
+                    0,
+                    0,
+                    -0.70710678,
+                    0.70710678
+                  ]
+                }
+              },
+              {
+                "op": "cylinder",
+                "radius": 41,
+                "height": 46,
+                "transform": {
+                  "position": [
+                    135,
+                    15,
+                    350
+                  ],
+                  "rotation": [
+                    0,
+                    0,
+                    -0.70710678,
+                    0.70710678
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "op": "roundedBox",
+            "size": [
+              150,
+              50,
+              205
+            ],
+            "radius": 14,
+            "transform": {
+              "position": [
+                15,
+                62,
+                110
+              ]
+            },
+            "material": "p-pane"
+          },
+          {
+            "op": "roundedBox",
+            "size": [
+              152,
+              7,
+              190
+            ],
+            "radius": 3,
+            "transform": {
+              "position": [
+                14,
+                108,
+                116
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              178,
+              16,
+              8
+            ],
+            "transform": {
+              "position": [
+                1,
+                10,
+                422
+              ]
+            },
+            "material": "paint-black"
+          },
+          {
+            "op": "box",
+            "size": [
+              178,
+              16,
+              8
+            ],
+            "transform": {
+              "position": [
+                1,
+                10,
+                0
+              ]
+            },
+            "material": "paint-black"
+          },
+          {
+            "op": "box",
+            "size": [
+              26,
+              9,
+              3
+            ],
+            "transform": {
+              "position": [
+                14,
+                46,
+                427
+              ]
+            },
+            "material": "light"
+          },
+          {
+            "op": "box",
+            "size": [
+              26,
+              9,
+              3
+            ],
+            "transform": {
+              "position": [
+                140,
+                46,
+                427
+              ]
+            },
+            "material": "light"
+          }
+        ]
+      }
+    },
+    "car-wheel": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          22,
+          66,
+          66
+        ]
+      },
+      "root": {
+        "op": "union",
+        "children": [
+          {
+            "op": "difference",
+            "material": "p-tyre",
+            "transform": {
+              "position": [
+                0,
+                33,
+                33
+              ],
+              "rotation": [
+                0,
+                0,
+                -0.70710678,
+                0.70710678
+              ]
+            },
+            "base": {
+              "op": "cylinder",
+              "radius": 33,
+              "height": 22
+            },
+            "subtract": [
+              {
+                "op": "radialArray",
+                "count": 22,
+                "child": {
+                  "op": "box",
+                  "size": [
+                    5,
+                    22,
+                    3
+                  ],
+                  "transform": {
+                    "position": [
+                      29,
+                      0,
+                      -1.5
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "op": "cylinder",
+            "radius": 19,
+            "height": 22,
+            "transform": {
+              "position": [
+                0,
+                33,
+                33
+              ],
+              "rotation": [
+                0,
+                0,
+                -0.70710678,
+                0.70710678
+              ]
+            },
+            "material": "aluminium"
+          },
+          {
+            "op": "cylinder",
+            "radius": 7,
+            "height": 22,
+            "transform": {
+              "position": [
+                0,
+                33,
+                33
+              ],
+              "rotation": [
+                0,
+                0,
+                -0.70710678,
+                0.70710678
+              ]
+            },
+            "material": "paint-black"
+          }
+        ]
+      }
+    }
+  },
+  "world": {
+    "killDepth": 1
+  },
+  "environment": {
+    "sky": [
+      0.16,
+      0.38,
+      0.8
+    ],
+    "fog": [
+      0.72,
+      0.78,
+      0.86
+    ],
+    "viewDistance": 10000,
+    "fogStart": 0.5,
+    "fogHeight": 0,
+    "fogFalloff": 0.004,
+    "fogHeightDensity": 0.00008,
+    "scatter": 0.02,
+    "smooth": true,
+    "sunMapWorld": 6000
+  },
+  "camera": {
+    "target": [
+      -4032,
+      66.95,
+      -2800
+    ],
+    "distance": 8,
+    "yaw": 1.571,
+    "pitch": 0.2,
+    "maxDistance": 10000
+  },
+  "walk": {
+    "eye": [
+      -4032,
+      67.65,
+      -2800
+    ],
+    "label": "Walk at the forest edge"
+  },
+  "player": {
+    "spawn": [
+      -4032,
+      66.35000000000001,
+      -2800
+    ]
+  },
+  "water": {
+    "sea": {
+      "level": 0,
+      "point": [
+        -6580,
+        0
+      ]
+    }
+  },
+  "terrain": {
+    "id": "terrain",
+    "name": "Landscape",
+    "material": "stone",
+    "smooth": true,
+    "origin": [
+      -7000,
+      -300,
+      -7000
+    ],
+    "height": 768,
+    "extent": {
+      "min": [
+        0,
+        0
+      ],
+      "max": [
+        21875,
+        21875
+      ]
+    },
+    "blocks": {
+      "depth": 128,
+      "headroom": 64
+    },
+    "tree": {
+      "rootLevel": 9,
+      "roots": [
+        26,
+        16,
+        26
+      ]
+    },
+    "stream": {
+      "radius": 6,
+      "margin": 1.5
+    },
+    "scatter": [
+      {
+        "id": "beech",
+        "name": "Beech",
+        "generator": {
+          "type": "tree",
+          "params": {
+            "depth": 3,
+            "trunkShare": 0.42,
+            "trunk": "p-bark",
+            "foliage": "p-foliage"
+          }
+        },
+        "material": "wood",
+        "dims": [
+          460,
+          640,
+          460
+        ],
+        "density": 0.012,
+        "variants": 4,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 720,
+        "zone": "forest"
+      },
+      {
+        "id": "oak",
+        "name": "Oak",
+        "generator": {
+          "type": "tree",
+          "params": {
+            "depth": 4,
+            "trunkShare": 0.45,
+            "trunk": "p-bark",
+            "foliage": "p-foliage-dark"
+          }
+        },
+        "material": "wood",
+        "dims": [
+          700,
+          900,
+          700
+        ],
+        "density": 0.003,
+        "variants": 4,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 620,
+        "zone": "forest"
+      },
+      {
+        "id": "silver-birch",
+        "name": "Birch",
+        "generator": {
+          "type": "tree",
+          "params": {
+            "depth": 3,
+            "trunkShare": 0.55,
+            "trunk": "p-bark-light",
+            "foliage": "p-foliage-light"
+          }
+        },
+        "material": "wood",
+        "dims": [
+          320,
+          760,
+          320
+        ],
+        "density": 0.004,
+        "variants": 4,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "forest"
+      },
+      {
+        "id": "fir",
+        "name": "Fir",
+        "prefab": "p-fir",
+        "material": "wood",
+        "density": 0.016,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.06,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 660,
+        "below": 1060
+      },
+      {
+        "id": "deciduous",
+        "name": "Scattered tree",
+        "generator": {
+          "type": "tree",
+          "params": {
+            "depth": 3,
+            "trunkShare": 0.4,
+            "trunk": "p-bark",
+            "foliage": "p-foliage"
+          }
+        },
+        "material": "wood",
+        "dims": [
+          420,
+          560,
+          420
+        ],
+        "density": 0.0012,
+        "variants": 4,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 680,
+        "outside": "forest"
+      },
+      {
+        "id": "bracken",
+        "name": "Fern",
+        "prefab": "fern",
+        "material": "foliage",
+        "density": 0.03,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 720,
+        "zone": "forest"
+      },
+      {
+        "id": "thicket",
+        "name": "Bush",
+        "prefab": "bush",
+        "material": "foliage",
+        "density": 0.01,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 800
+      },
+      {
+        "id": "toadstool",
+        "name": "Mushroom",
+        "prefab": "mushroom",
+        "material": "cloth",
+        "density": 0.006,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "above": 303,
+        "below": 720,
+        "zone": "forest"
+      },
+      {
+        "id": "grasses",
+        "name": "Grasses",
+        "prefab": "grass-tuft",
+        "material": "stem",
+        "density": 0.05,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "decor": true,
+        "above": 302,
+        "below": 600,
+        "outside": "forest"
+      },
+      {
+        "id": "blossoms",
+        "name": "Flowers",
+        "prefab": "flowers",
+        "material": "stem",
+        "density": 0.01,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "decor": true,
+        "above": 302,
+        "below": 600,
+        "outside": "forest"
+      },
+      {
+        "id": "big-rock-mossy",
+        "name": "Mossy rock",
+        "prefab": "mossy-boulder",
+        "material": "stone",
+        "density": 0.002,
+        "variants": 3,
+        "placeMode": "lowest",
+        "sink": 0.12,
+        "physics": {
+          "boxBudget": 2
+        },
+        "above": 303,
+        "below": 900
+      },
+      {
+        "id": "big-rock",
+        "name": "Rock",
+        "generator": {
+          "type": "superellipsoid",
+          "params": {
+            "exponent": 2.4,
+            "threshold": 0.88
+          }
+        },
+        "material": "stone",
+        "smooth": true,
+        "dims": [
+          90,
+          60,
+          80
+        ],
+        "density": 0.006,
+        "placeMode": "centre",
+        "sink": 0.05,
+        "above": 600,
+        "below": 1500
+      },
+      {
+        "id": "e-round-01",
+        "name": "Round broadleaf 1",
+        "prefab": "e-round-01",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-02",
+        "name": "Round broadleaf 2",
+        "prefab": "e-round-02",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-03",
+        "name": "Round broadleaf 3",
+        "prefab": "e-round-03",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-04",
+        "name": "Round broadleaf 4",
+        "prefab": "e-round-04",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-05",
+        "name": "Round broadleaf 5",
+        "prefab": "e-round-05",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-06",
+        "name": "Round broadleaf 6",
+        "prefab": "e-round-06",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-07",
+        "name": "Round broadleaf 7",
+        "prefab": "e-round-07",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-08",
+        "name": "Round broadleaf 8",
+        "prefab": "e-round-08",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-09",
+        "name": "Round broadleaf 9",
+        "prefab": "e-round-09",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-10",
+        "name": "Round broadleaf 10",
+        "prefab": "e-round-10",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-11",
+        "name": "Round broadleaf 11",
+        "prefab": "e-round-11",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-12",
+        "name": "Round broadleaf 12",
+        "prefab": "e-round-12",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-round-13",
+        "name": "Round broadleaf 13",
+        "prefab": "e-round-13",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 720,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-spread-01",
+        "name": "Spreading broadleaf 1",
+        "prefab": "e-spread-01",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-02",
+        "name": "Spreading broadleaf 2",
+        "prefab": "e-spread-02",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-03",
+        "name": "Spreading broadleaf 3",
+        "prefab": "e-spread-03",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-04",
+        "name": "Spreading broadleaf 4",
+        "prefab": "e-spread-04",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-05",
+        "name": "Spreading broadleaf 5",
+        "prefab": "e-spread-05",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-06",
+        "name": "Spreading broadleaf 6",
+        "prefab": "e-spread-06",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-07",
+        "name": "Spreading broadleaf 7",
+        "prefab": "e-spread-07",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-08",
+        "name": "Spreading broadleaf 8",
+        "prefab": "e-spread-08",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-09",
+        "name": "Spreading broadleaf 9",
+        "prefab": "e-spread-09",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-10",
+        "name": "Spreading broadleaf 10",
+        "prefab": "e-spread-10",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-11",
+        "name": "Spreading broadleaf 11",
+        "prefab": "e-spread-11",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-12",
+        "name": "Spreading broadleaf 12",
+        "prefab": "e-spread-12",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-spread-13",
+        "name": "Spreading broadleaf 13",
+        "prefab": "e-spread-13",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 620,
+        "zone": "b-plain"
+      },
+      {
+        "id": "e-column-01",
+        "name": "Columnar broadleaf 1",
+        "prefab": "e-column-01",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-column-02",
+        "name": "Columnar broadleaf 2",
+        "prefab": "e-column-02",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-column-03",
+        "name": "Columnar broadleaf 3",
+        "prefab": "e-column-03",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-column-04",
+        "name": "Columnar broadleaf 4",
+        "prefab": "e-column-04",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-column-05",
+        "name": "Columnar broadleaf 5",
+        "prefab": "e-column-05",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-column-06",
+        "name": "Columnar broadleaf 6",
+        "prefab": "e-column-06",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-column-07",
+        "name": "Columnar broadleaf 7",
+        "prefab": "e-column-07",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-column-08",
+        "name": "Columnar broadleaf 8",
+        "prefab": "e-column-08",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-column-09",
+        "name": "Columnar broadleaf 9",
+        "prefab": "e-column-09",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-column-10",
+        "name": "Columnar broadleaf 10",
+        "prefab": "e-column-10",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-column-11",
+        "name": "Columnar broadleaf 11",
+        "prefab": "e-column-11",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-column-12",
+        "name": "Columnar broadleaf 12",
+        "prefab": "e-column-12",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 680,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-oval-01",
+        "name": "Oval broadleaf 1",
+        "prefab": "e-oval-01",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-oval-02",
+        "name": "Oval broadleaf 2",
+        "prefab": "e-oval-02",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-oval-03",
+        "name": "Oval broadleaf 3",
+        "prefab": "e-oval-03",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-oval-04",
+        "name": "Oval broadleaf 4",
+        "prefab": "e-oval-04",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-oval-05",
+        "name": "Oval broadleaf 5",
+        "prefab": "e-oval-05",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-oval-06",
+        "name": "Oval broadleaf 6",
+        "prefab": "e-oval-06",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-oval-07",
+        "name": "Oval broadleaf 7",
+        "prefab": "e-oval-07",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-oval-08",
+        "name": "Oval broadleaf 8",
+        "prefab": "e-oval-08",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-oval-09",
+        "name": "Oval broadleaf 9",
+        "prefab": "e-oval-09",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-oval-10",
+        "name": "Oval broadleaf 10",
+        "prefab": "e-oval-10",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-oval-11",
+        "name": "Oval broadleaf 11",
+        "prefab": "e-oval-11",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-oval-12",
+        "name": "Oval broadleaf 12",
+        "prefab": "e-oval-12",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 780,
+        "zone": "b-wet"
+      },
+      {
+        "id": "e-weeping-01",
+        "name": "Weeping broadleaf 1",
+        "prefab": "e-weeping-01",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-weeping-02",
+        "name": "Weeping broadleaf 2",
+        "prefab": "e-weeping-02",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-weeping-03",
+        "name": "Weeping broadleaf 3",
+        "prefab": "e-weeping-03",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-weeping-04",
+        "name": "Weeping broadleaf 4",
+        "prefab": "e-weeping-04",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-weeping-05",
+        "name": "Weeping broadleaf 5",
+        "prefab": "e-weeping-05",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-weeping-06",
+        "name": "Weeping broadleaf 6",
+        "prefab": "e-weeping-06",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-weeping-07",
+        "name": "Weeping broadleaf 7",
+        "prefab": "e-weeping-07",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-weeping-08",
+        "name": "Weeping broadleaf 8",
+        "prefab": "e-weeping-08",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-weeping-09",
+        "name": "Weeping broadleaf 9",
+        "prefab": "e-weeping-09",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-weeping-10",
+        "name": "Weeping broadleaf 10",
+        "prefab": "e-weeping-10",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-weeping-11",
+        "name": "Weeping broadleaf 11",
+        "prefab": "e-weeping-11",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-weeping-12",
+        "name": "Weeping broadleaf 12",
+        "prefab": "e-weeping-12",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 460,
+        "zone": "b-bank"
+      },
+      {
+        "id": "e-conical-01",
+        "name": "Conical tree 1",
+        "prefab": "e-conical-01",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-02",
+        "name": "Conical tree 2",
+        "prefab": "e-conical-02",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-03",
+        "name": "Conical tree 3",
+        "prefab": "e-conical-03",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-04",
+        "name": "Conical tree 4",
+        "prefab": "e-conical-04",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-05",
+        "name": "Conical tree 5",
+        "prefab": "e-conical-05",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-06",
+        "name": "Conical tree 6",
+        "prefab": "e-conical-06",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-07",
+        "name": "Conical tree 7",
+        "prefab": "e-conical-07",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-08",
+        "name": "Conical tree 8",
+        "prefab": "e-conical-08",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-09",
+        "name": "Conical tree 9",
+        "prefab": "e-conical-09",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-10",
+        "name": "Conical tree 10",
+        "prefab": "e-conical-10",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-11",
+        "name": "Conical tree 11",
+        "prefab": "e-conical-11",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-12",
+        "name": "Conical tree 12",
+        "prefab": "e-conical-12",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-conical-13",
+        "name": "Conical tree 13",
+        "prefab": "e-conical-13",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 580,
+        "below": 1060,
+        "zone": "b-altitude"
+      },
+      {
+        "id": "e-shrub-01",
+        "name": "Small tree 1",
+        "prefab": "e-shrub-01",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-shrub-02",
+        "name": "Small tree 2",
+        "prefab": "e-shrub-02",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-shrub-03",
+        "name": "Small tree 3",
+        "prefab": "e-shrub-03",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-shrub-04",
+        "name": "Small tree 4",
+        "prefab": "e-shrub-04",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-shrub-05",
+        "name": "Small tree 5",
+        "prefab": "e-shrub-05",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-shrub-06",
+        "name": "Small tree 6",
+        "prefab": "e-shrub-06",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-shrub-07",
+        "name": "Small tree 7",
+        "prefab": "e-shrub-07",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-shrub-08",
+        "name": "Small tree 8",
+        "prefab": "e-shrub-08",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-shrub-09",
+        "name": "Small tree 9",
+        "prefab": "e-shrub-09",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-shrub-10",
+        "name": "Small tree 10",
+        "prefab": "e-shrub-10",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-shrub-11",
+        "name": "Small tree 11",
+        "prefab": "e-shrub-11",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-shrub-12",
+        "name": "Small tree 12",
+        "prefab": "e-shrub-12",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 820,
+        "zone": "b-slope"
+      },
+      {
+        "id": "e-parasol-01",
+        "name": "Parasol tree 1",
+        "prefab": "e-parasol-01",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-02",
+        "name": "Parasol tree 2",
+        "prefab": "e-parasol-02",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-03",
+        "name": "Parasol tree 3",
+        "prefab": "e-parasol-03",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-04",
+        "name": "Parasol tree 4",
+        "prefab": "e-parasol-04",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-05",
+        "name": "Parasol tree 5",
+        "prefab": "e-parasol-05",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-06",
+        "name": "Parasol tree 6",
+        "prefab": "e-parasol-06",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-07",
+        "name": "Parasol tree 7",
+        "prefab": "e-parasol-07",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-08",
+        "name": "Parasol tree 8",
+        "prefab": "e-parasol-08",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-09",
+        "name": "Parasol tree 9",
+        "prefab": "e-parasol-09",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-10",
+        "name": "Parasol tree 10",
+        "prefab": "e-parasol-10",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-11",
+        "name": "Parasol tree 11",
+        "prefab": "e-parasol-11",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-12",
+        "name": "Parasol tree 12",
+        "prefab": "e-parasol-12",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      },
+      {
+        "id": "e-parasol-13",
+        "name": "Parasol tree 13",
+        "prefab": "e-parasol-13",
+        "material": "wood",
+        "density": 0.00003,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 520,
+        "zone": "b-dry"
+      }
+    ],
+    "generator": {
+      "type": "terrain",
+      "params": {
+        "seed": 41,
+        "base": 30600,
+        "amplitude": 0,
+        "wavelength": 30000,
+        "warp": 0,
+        "roughness": 4,
+        "octaves": 4,
+        "undulation": 40,
+        "undulationScale": 800,
+        "mounds": 150,
+        "moundScale": 2400,
+        "mountains": 22000,
+        "mountainScale": 220000,
+        "mountainOctaves": 6,
+        "surface": "p-grass",
+        "under": "stone",
+        "surfaceDepth": 12,
+        "soil": "soil",
+        "soilDepth": 60,
+        "strata": [
+          {
+            "upTo": 30250,
+            "surface": "sand"
+          },
+          {
+            "upTo": 82000,
+            "surface": "p-grass"
+          },
+          {
+            "upTo": 108000,
+            "surface": "stone"
+          },
+          {
+            "surface": "snow"
+          }
+        ],
+        "steep": {
+          "slope": 1,
+          "surface": "stone"
+        },
+        "heightmap": {
+          "origin": [
+            0,
+            0
+          ],
+          "step": 800,
+          "size": [
+            1751,
+            1751
+          ],
+          "file": "worlds/test-landscape/relief.bin",
+          "mode": "add"
+        },
+        "zones": [
+          {
+            "id": "forest",
+            "polygon": [
+              [
+                280000,
+                112000
+              ],
+              [
+                672000,
+                70000
+              ],
+              [
+                840000,
+                252000
+              ],
+              [
+                770000,
+                588000
+              ],
+              [
+                868000,
+                868000
+              ],
+              [
+                700000,
+                1330000
+              ],
+              [
+                420000,
+                1288000
+              ],
+              [
+                364000,
+                924000
+              ],
+              [
+                504000,
+                700000
+              ],
+              [
+                308000,
+                476000
+              ]
+            ],
+            "transition": 3000,
+            "cell": 1024
+          },
+          {
+            "id": "b-wet",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-wet.bin"
+            }
+          },
+          {
+            "id": "b-plain",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-plain.bin"
+            }
+          },
+          {
+            "id": "b-bank",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-bank.bin"
+            }
+          },
+          {
+            "id": "b-dry",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-dry.bin"
+            }
+          },
+          {
+            "id": "b-slope",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-slope.bin"
+            }
+          },
+          {
+            "id": "b-altitude",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-altitude.bin"
+            }
+          }
+        ],
+        "rivers": [
+          {
+            "points": [
+              [
+                830400,
+                624800,
+                59550
+              ],
+              [
+                828000,
+                666400,
+                53073
+              ],
+              [
+                825600,
+                674400,
+                52100
+              ],
+              [
+                841600,
+                682400,
+                50375
+              ],
+              [
+                861600,
+                689600,
+                49832
+              ],
+              [
+                884800,
+                691200,
+                49832
+              ],
+              [
+                846400,
+                688800,
+                49638
+              ],
+              [
+                843200,
+                695200,
+                49480
+              ],
+              [
+                862400,
+                715200,
+                49150
+              ],
+              [
+                839200,
+                701600,
+                49130
+              ],
+              [
+                807200,
+                685600,
+                49130
+              ],
+              [
+                797600,
+                697600,
+                49130
+              ],
+              [
+                809600,
+                709600,
+                49130
+              ],
+              [
+                797600,
+                723200,
+                49130
+              ],
+              [
+                820800,
+                710400,
+                49130
+              ],
+              [
+                804800,
+                737600,
+                49130
+              ],
+              [
+                818400,
+                739200,
+                49130
+              ],
+              [
+                829600,
+                732000,
+                49130
+              ],
+              [
+                846400,
+                738400,
+                49130
+              ],
+              [
+                860000,
+                740000,
+                49130
+              ],
+              [
+                865600,
+                727200,
+                49130
+              ],
+              [
+                891200,
+                724000,
+                49130
+              ],
+              [
+                873600,
+                705600,
+                49130
+              ],
+              [
+                871200,
+                700000,
+                49130
+              ],
+              [
+                888000,
+                688800,
+                49130
+              ],
+              [
+                909600,
+                684000,
+                49130
+              ],
+              [
+                896000,
+                694400,
+                49130
+              ],
+              [
+                897600,
+                709600,
+                49130
+              ],
+              [
+                896800,
+                721600,
+                49130
+              ],
+              [
+                913600,
+                708000,
+                49030
+              ],
+              [
+                903200,
+                732000,
+                48815
+              ],
+              [
+                925600,
+                736800,
+                48519
+              ],
+              [
+                933600,
+                746400,
+                48519
+              ],
+              [
+                930400,
+                764800,
+                48519
+              ],
+              [
+                927200,
+                728800,
+                48507
+              ],
+              [
+                950400,
+                700800,
+                48507
+              ],
+              [
+                940800,
+                705600,
+                48507
+              ],
+              [
+                929600,
+                725600,
+                48507
+              ],
+              [
+                959200,
+                720800,
+                48507
+              ],
+              [
+                964800,
+                704000,
+                48507
+              ],
+              [
+                980000,
+                711200,
+                48507
+              ],
+              [
+                987200,
+                724000,
+                48507
+              ],
+              [
+                972000,
+                744000,
+                48507
+              ],
+              [
+                969600,
+                751200,
+                48507
+              ]
+            ],
+            "width": 1519,
+            "bank": 0.35,
+            "bed": "gravel"
+          },
+          {
+            "points": [
+              [
+                1199200,
+                1035200,
+                48143
+              ],
+              [
+                1217600,
+                1076800,
+                46040
+              ],
+              [
+                1246400,
+                1094400,
+                43820
+              ],
+              [
+                1235200,
+                1108000,
+                43701
+              ],
+              [
+                1246400,
+                1137600,
+                42814
+              ],
+              [
+                1252000,
+                1163200,
+                42184
+              ],
+              [
+                1254400,
+                1180000,
+                42076
+              ],
+              [
+                1236000,
+                1205600,
+                42076
+              ],
+              [
+                1189600,
+                1221600,
+                41280
+              ],
+              [
+                1150400,
+                1250400,
+                38961
+              ],
+              [
+                1131200,
+                1262400,
+                38816
+              ],
+              [
+                1123200,
+                1306400,
+                38583
+              ],
+              [
+                1144800,
+                1344000,
+                38263
+              ],
+              [
+                1138400,
+                1387200,
+                37653
+              ],
+              [
+                1126400,
+                1400000,
+                36950
+              ]
+            ],
+            "width": 1833,
+            "bank": 0.35,
+            "bed": "gravel"
+          },
+          {
+            "points": [
+              [
+                1187200,
+                654400,
+                66791
+              ],
+              [
+                1192000,
+                702400,
+                54995
+              ],
+              [
+                1213600,
+                750400,
+                47729
+              ],
+              [
+                1233600,
+                796800,
+                43101
+              ],
+              [
+                1248000,
+                805600,
+                41655
+              ],
+              [
+                1242400,
+                814400,
+                41355
+              ],
+              [
+                1246400,
+                832000,
+                41252
+              ],
+              [
+                1272000,
+                840800,
+                40787
+              ]
+            ],
+            "width": 1336,
+            "bank": 0.35,
+            "bed": "gravel"
+          }
+        ]
+      }
+    }
+  },
+  "objects": [
+    {
+      "id": "car",
+      "name": "Car",
+      "mode": "RIGID",
+      "prefab": "car-body",
+      "position": [
+        -1397,
+        10.76,
+        280
+      ],
+      "physics": {
+        "boxBudget": 2
+      },
+      "smooth": true,
+      "vehicle": {
+        "type": "wheels",
+        "mass": 1300,
+        "engine": {
+          "force": 6500,
+          "speed": 38
+        },
+        "brake": 14000,
+        "steer": 32,
+        "grip": 1,
+        "suspension": {
+          "rest": 0.3,
+          "travel": 0.2,
+          "stiffness": 30,
+          "damping": 0.5
+        },
+        "wheels": [
+          {
+            "at": [
+              0.12,
+              0.37,
+              0.8
+            ],
+            "radius": 0.33,
+            "width": 0.22,
+            "steer": false,
+            "part": "car-wheel-0"
+          },
+          {
+            "at": [
+              1.68,
+              0.37,
+              0.8
+            ],
+            "radius": 0.33,
+            "width": 0.22,
+            "steer": false,
+            "part": "car-wheel-1"
+          },
+          {
+            "at": [
+              0.12,
+              0.37,
+              3.5
+            ],
+            "radius": 0.33,
+            "width": 0.22,
+            "steer": true,
+            "part": "car-wheel-2"
+          },
+          {
+            "at": [
+              1.68,
+              0.37,
+              3.5
+            ],
+            "radius": 0.33,
+            "width": 0.22,
+            "steer": true,
+            "part": "car-wheel-3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "car-wheel-0",
+      "name": "Wheel",
+      "mode": "KINEMATIC",
+      "prefab": "car-wheel",
+      "relativeTo": "car",
+      "position": [
+        0.009999999999999995,
+        -0.18000000000000002,
+        0.47000000000000003
+      ]
+    },
+    {
+      "id": "car-wheel-1",
+      "name": "Wheel",
+      "mode": "KINEMATIC",
+      "prefab": "car-wheel",
+      "relativeTo": "car",
+      "position": [
+        1.5699999999999998,
+        -0.18000000000000002,
+        0.47000000000000003
+      ]
+    },
+    {
+      "id": "car-wheel-2",
+      "name": "Wheel",
+      "mode": "KINEMATIC",
+      "prefab": "car-wheel",
+      "relativeTo": "car",
+      "position": [
+        0.009999999999999995,
+        -0.18000000000000002,
+        3.17
+      ]
+    },
+    {
+      "id": "car-wheel-3",
+      "name": "Wheel",
+      "mode": "KINEMATIC",
+      "prefab": "car-wheel",
+      "relativeTo": "car",
+      "position": [
+        1.5699999999999998,
+        -0.18000000000000002,
+        3.17
+      ]
+    },
+    {
+      "id": "block",
+      "name": "Mossy block",
+      "mode": "STATIC",
+      "prefab": "mossy-boulder",
+      "material": "stone",
+      "position": [
+        -4035,
+        66.95,
+        -2798
+      ],
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.12,
+      "physics": {
+        "boxBudget": 2
+      }
+    }
+  ],
+  "views": [
+    {
+      "id": "peak",
+      "label": "The massif's shoulder",
+      "detail": "The world below the eye: the firs, the forest from 1 to 6 km, the sea at 8 km",
+      "target": [
+        2870,
+        786.16,
+        -2800
+      ],
+      "distance": 8,
+      "yaw": 1.571,
+      "pitch": 0.08,
+      "pos": [
+        2870,
+        786.86,
+        -2800
+      ]
+    },
+    {
+      "id": "forest-edge",
+      "label": "A forest edge",
+      "detail": "The meadows at the edge of the forest zone, looking towards it",
+      "target": [
+        -4032,
+        66.95,
+        -2800
+      ],
+      "distance": 6,
+      "yaw": 4.712,
+      "pitch": 0.05,
+      "pos": [
+        -4032,
+        67.65,
+        -2800
+      ]
+    },
+    {
+      "id": "forest",
+      "label": "In the forest",
+      "detail": "The undergrowth, beeches, oaks, birches",
+      "target": [
+        -1400,
+        161.32,
+        -3500
+      ],
+      "distance": 6,
+      "yaw": 0.8,
+      "pitch": 0.05,
+      "pos": [
+        -1400,
+        162.02,
+        -3500
+      ]
+    },
+    {
+      "id": "vale",
+      "label": "The valley",
+      "detail": "5 km from the massif, looking towards it",
+      "target": [
+        -1400,
+        10.9,
+        280
+      ],
+      "distance": 10,
+      "yaw": 5.287,
+      "pitch": -0.02,
+      "pos": [
+        -1400,
+        11.6,
+        280
+      ]
+    },
+    {
+      "id": "edge",
+      "label": "The edge of the world",
+      "detail": "The east of the bounded world, looking towards its edge",
+      "target": [
+        6790,
+        179.65,
+        0
+      ],
+      "distance": 6,
+      "yaw": 4.712,
+      "pitch": 0.02,
+      "pos": [
+        6790,
+        180.35,
+        0
+      ]
+    },
+    {
+      "id": "coast",
+      "label": "The coast",
+      "detail": "The shore, the sea to the west",
+      "target": [
+        -3976,
+        21.55,
+        -1120
+      ],
+      "distance": 10,
+      "yaw": 1.571,
+      "pitch": 0.06,
+      "pos": [
+        -3976,
+        22.25,
+        -1120
+      ]
+    }
+  ]
+}

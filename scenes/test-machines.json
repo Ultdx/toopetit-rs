@@ -1,0 +1,696 @@
+{
+ "format": "voxel-scene/1",
+ "name": "The machines",
+ "detail": "Phase 19: rings, gimbal, doors, six-axis arms, piston, turntable",
+ "seed": 19,
+ "environment": {
+  "sky": [
+   0.14,
+   0.24,
+   0.42
+  ],
+  "fog": [
+   0.62,
+   0.66,
+   0.7
+  ],
+  "viewDistance": 300,
+  "fogStart": 0.6
+ },
+ "camera": {
+  "target": [
+   1.5,
+   0.8,
+   -0.5
+  ],
+  "distance": 11,
+  "yaw": 0.35,
+  "pitch": 0.35,
+  "maxDistance": 200
+ },
+ "world": {
+  "killDepth": 2
+ },
+ "walk": {
+  "eye": [
+   1.5,
+   1.65,
+   6.5
+  ],
+  "label": "Walk among the machines"
+ },
+ "player": {
+  "spawn": [
+   1.5,
+   0.5,
+   6.5
+  ]
+ },
+ "views": [
+  {
+   "id": "overview",
+   "label": "The machines",
+   "detail": "The whole scene",
+   "icon": "⚙",
+   "target": [
+    1.5,
+    0.8,
+    -0.5
+   ],
+   "distance": 11,
+   "yaw": 0.35,
+   "pitch": 0.35
+  },
+  {
+   "id": "rings",
+   "label": "The rings",
+   "detail": "96 rotating rings",
+   "icon": "◎",
+   "target": [
+    -3.5,
+    0.9,
+    -2.4
+   ],
+   "distance": 5,
+   "yaw": 0.5,
+   "pitch": 0.4
+  },
+  {
+   "id": "gimbal",
+   "label": "The gimbal",
+   "detail": "Four nested rings",
+   "icon": "⊕",
+   "target": [
+    -3.5,
+    1.6,
+    2.5
+   ],
+   "distance": 2.2,
+   "yaw": 0.4,
+   "pitch": 0.2
+  },
+  {
+   "id": "doors",
+   "label": "The doors",
+   "detail": "Hinges and stops, a motorized door",
+   "icon": "▯",
+   "target": [
+    2.5,
+    1.1,
+    -4.5
+   ],
+   "distance": 5,
+   "yaw": 0.2,
+   "pitch": 0.2
+  },
+  {
+   "id": "arm",
+   "label": "The arms",
+   "detail": "Six-axis arms: kinematic and jointed",
+   "icon": "⟋",
+   "target": [
+    6.5,
+    1,
+    -0.5
+   ],
+   "distance": 5,
+   "yaw": 0.1,
+   "pitch": 0.25
+  },
+  {
+   "id": "plateau",
+   "label": "The turntable",
+   "detail": "A turntable loaded with crates",
+   "icon": "◍",
+   "target": [
+    1.5,
+    0.2,
+    3
+   ],
+   "distance": 3.5,
+   "yaw": 0.6,
+   "pitch": 0.55
+  },
+  {
+   "id": "piston",
+   "label": "The piston",
+   "detail": "A crate lifted",
+   "icon": "⇕",
+   "target": [
+    -1,
+    0.4,
+    2.8
+   ],
+   "distance": 2.5,
+   "yaw": 0.8,
+   "pitch": 0.3
+  }
+ ],
+ "terrain": {
+  "id": "terrain",
+  "name": "Workshop",
+  "material": "stone",
+  "generator": {
+   "type": "terrain",
+   "params": {
+    "seed": 19,
+    "base": 128,
+    "amplitude": 0,
+    "warp": 0,
+    "roughness": 0,
+    "octaves": 1,
+    "mountains": 0,
+    "surface": "stone",
+    "under": "stone",
+    "surfaceDepth": 8
+   }
+  },
+  "origin": [
+   -40,
+   -1.28,
+   -40
+  ],
+  "height": 512,
+  "blocks": {
+   "depth": 128,
+   "headroom": 64
+  },
+  "tree": {
+   "rootLevel": 8,
+   "roots": [
+    16,
+    6,
+    16
+   ]
+  },
+  "stream": {
+   "radius": 6,
+   "margin": 1.5
+  }
+ },
+ "prefabs": {
+  "ring": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     34,
+     7,
+     34
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     34,
+     7,
+     34
+    ],
+    "child": {
+     "op": "union",
+     "children": [
+      {
+       "op": "torus",
+       "radius": 13,
+       "tube": 2.5,
+       "material": "copper"
+      },
+      {
+       "op": "radialArray",
+       "count": 3,
+       "child": {
+        "op": "box",
+        "size": [
+         12,
+         2,
+         2
+        ],
+        "material": "steel",
+        "transform": {
+         "position": [
+          1,
+          -1,
+          -1
+         ]
+        }
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 3,
+       "height": 2,
+       "material": "steel",
+       "transform": {
+        "position": [
+         0,
+         -1,
+         0
+        ]
+       }
+      }
+     ],
+     "transform": {
+      "position": [
+       17,
+       3.5,
+       17
+      ]
+     }
+    }
+   }
+  },
+  "gimbal-0": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     82,
+     6,
+     82
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     82,
+     6,
+     82
+    ],
+    "child": {
+     "op": "union",
+     "children": [
+      {
+       "op": "torus",
+       "radius": 38,
+       "tube": 2,
+       "material": "copper"
+      }
+     ],
+     "transform": {
+      "position": [
+       41,
+       3,
+       41
+      ]
+     }
+    }
+   }
+  },
+  "gimbal-1": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     68,
+     6,
+     68
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     68,
+     6,
+     68
+    ],
+    "child": {
+     "op": "union",
+     "children": [
+      {
+       "op": "torus",
+       "radius": 31,
+       "tube": 2,
+       "material": "copper"
+      }
+     ],
+     "transform": {
+      "position": [
+       34,
+       3,
+       34
+      ]
+     }
+    }
+   }
+  },
+  "gimbal-2": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     54,
+     6,
+     54
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     54,
+     6,
+     54
+    ],
+    "child": {
+     "op": "union",
+     "children": [
+      {
+       "op": "torus",
+       "radius": 24,
+       "tube": 2,
+       "material": "copper"
+      }
+     ],
+     "transform": {
+      "position": [
+       27,
+       3,
+       27
+      ]
+     }
+    }
+   }
+  },
+  "gimbal-3": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     40,
+     6,
+     40
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     40,
+     6,
+     40
+    ],
+    "child": {
+     "op": "union",
+     "children": [
+      {
+       "op": "torus",
+       "radius": 17,
+       "tube": 2,
+       "material": "copper"
+      },
+      {
+       "op": "radialArray",
+       "count": 4,
+       "child": {
+        "op": "box",
+        "size": [
+         16,
+         2,
+         2
+        ],
+        "material": "steel",
+        "transform": {
+         "position": [
+          1,
+          -1,
+          -1
+         ]
+        }
+       }
+      },
+      {
+       "op": "cylinder",
+       "radius": 3,
+       "height": 2,
+       "material": "steel",
+       "transform": {
+        "position": [
+         0,
+         -1,
+         0
+        ]
+       }
+      }
+     ],
+     "transform": {
+      "position": [
+       20,
+       3,
+       20
+      ]
+     }
+    }
+   }
+  },
+  "turntable": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     200,
+     9,
+     200
+    ]
+   },
+   "root": {
+    "op": "union",
+    "children": [
+     {
+      "op": "cylinder",
+      "radius": 100,
+      "height": 8,
+      "material": "steel",
+      "transform": {
+       "position": [
+        100,
+        0,
+        100
+       ]
+      }
+     },
+     {
+      "op": "box",
+      "size": [
+       94,
+       1,
+       6
+      ],
+      "material": "copper",
+      "transform": {
+       "position": [
+        104,
+        8,
+        97
+       ]
+      }
+     }
+    ]
+   }
+  }
+ },
+ "objects": [
+  {"id":"ring-0","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-6.17,0.715,-4.17],"motion":{"type":"rotate","axis":[0,1,0],"speed":30}},
+  {"id":"ring-1","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.72,0.895,-4.17],"motion":{"type":"rotate","axis":[1,0,0],"speed":-50}},
+  {"id":"ring-2","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.27,1.075,-4.17],"motion":{"type":"rotate","axis":[0,0,1],"speed":70}},
+  {"id":"ring-3","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.82,0.715,-4.17],"motion":{"type":"rotate","axis":[1,1,0],"speed":-90}},
+  {"id":"ring-4","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.37,0.895,-4.17],"motion":{"type":"rotate","axis":[0,1,1],"speed":110}},
+  {"id":"ring-5","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.92,1.075,-4.17],"motion":{"type":"rotate","axis":[0,1,0],"speed":-130}},
+  {"id":"ring-6","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.47,0.715,-4.17],"motion":{"type":"rotate","axis":[1,0,0],"speed":150}},
+  {"id":"ring-7","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.02,0.895,-4.17],"motion":{"type":"rotate","axis":[0,0,1],"speed":-30}},
+  {"id":"ring-8","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.57,1.075,-4.17],"motion":{"type":"rotate","axis":[1,1,0],"speed":50}},
+  {"id":"ring-9","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.12,0.715,-4.17],"motion":{"type":"rotate","axis":[0,1,1],"speed":-70}},
+  {"id":"ring-10","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.67,0.895,-4.17],"motion":{"type":"rotate","axis":[0,1,0],"speed":90}},
+  {"id":"ring-11","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.22,1.075,-4.17],"motion":{"type":"rotate","axis":[1,0,0],"speed":-110}},
+  {"id":"ring-12","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-6.17,0.895,-3.72],"motion":{"type":"rotate","axis":[0,0,1],"speed":130}},
+  {"id":"ring-13","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.72,1.075,-3.72],"motion":{"type":"rotate","axis":[1,1,0],"speed":-150}},
+  {"id":"ring-14","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.27,0.715,-3.72],"motion":{"type":"rotate","axis":[0,1,1],"speed":30}},
+  {"id":"ring-15","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.82,0.895,-3.72],"motion":{"type":"rotate","axis":[0,1,0],"speed":-50}},
+  {"id":"ring-16","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.37,1.075,-3.72],"motion":{"type":"rotate","axis":[1,0,0],"speed":70}},
+  {"id":"ring-17","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.92,0.715,-3.72],"motion":{"type":"rotate","axis":[0,0,1],"speed":-90}},
+  {"id":"ring-18","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.47,0.895,-3.72],"motion":{"type":"rotate","axis":[1,1,0],"speed":110}},
+  {"id":"ring-19","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.02,1.075,-3.72],"motion":{"type":"rotate","axis":[0,1,1],"speed":-130}},
+  {"id":"ring-20","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.57,0.715,-3.72],"motion":{"type":"rotate","axis":[0,1,0],"speed":150}},
+  {"id":"ring-21","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.12,0.895,-3.72],"motion":{"type":"rotate","axis":[1,0,0],"speed":-30}},
+  {"id":"ring-22","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.67,1.075,-3.72],"motion":{"type":"rotate","axis":[0,0,1],"speed":50}},
+  {"id":"ring-23","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.22,0.715,-3.72],"motion":{"type":"rotate","axis":[1,1,0],"speed":-70}},
+  {"id":"ring-24","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-6.17,1.075,-3.27],"motion":{"type":"rotate","axis":[0,1,1],"speed":90}},
+  {"id":"ring-25","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.72,0.715,-3.27],"motion":{"type":"rotate","axis":[0,1,0],"speed":-110}},
+  {"id":"ring-26","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.27,0.895,-3.27],"motion":{"type":"rotate","axis":[1,0,0],"speed":130}},
+  {"id":"ring-27","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.82,1.075,-3.27],"motion":{"type":"rotate","axis":[0,0,1],"speed":-150}},
+  {"id":"ring-28","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.37,0.715,-3.27],"motion":{"type":"rotate","axis":[1,1,0],"speed":30}},
+  {"id":"ring-29","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.92,0.895,-3.27],"motion":{"type":"rotate","axis":[0,1,1],"speed":-50}},
+  {"id":"ring-30","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.47,1.075,-3.27],"motion":{"type":"rotate","axis":[0,1,0],"speed":70}},
+  {"id":"ring-31","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.02,0.715,-3.27],"motion":{"type":"rotate","axis":[1,0,0],"speed":-90}},
+  {"id":"ring-32","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.57,0.895,-3.27],"motion":{"type":"rotate","axis":[0,0,1],"speed":110}},
+  {"id":"ring-33","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.12,1.075,-3.27],"motion":{"type":"rotate","axis":[1,1,0],"speed":-130}},
+  {"id":"ring-34","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.67,0.715,-3.27],"motion":{"type":"rotate","axis":[0,1,1],"speed":150}},
+  {"id":"ring-35","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.22,0.895,-3.27],"motion":{"type":"rotate","axis":[0,1,0],"speed":-30}},
+  {"id":"ring-36","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-6.17,0.715,-2.82],"motion":{"type":"rotate","axis":[1,0,0],"speed":50}},
+  {"id":"ring-37","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.72,0.895,-2.82],"motion":{"type":"rotate","axis":[0,0,1],"speed":-70}},
+  {"id":"ring-38","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.27,1.075,-2.82],"motion":{"type":"rotate","axis":[1,1,0],"speed":90}},
+  {"id":"ring-39","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.82,0.715,-2.82],"motion":{"type":"rotate","axis":[0,1,1],"speed":-110}},
+  {"id":"ring-40","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.37,0.895,-2.82],"motion":{"type":"rotate","axis":[0,1,0],"speed":130}},
+  {"id":"ring-41","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.92,1.075,-2.82],"motion":{"type":"rotate","axis":[1,0,0],"speed":-150}},
+  {"id":"ring-42","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.47,0.715,-2.82],"motion":{"type":"rotate","axis":[0,0,1],"speed":30}},
+  {"id":"ring-43","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.02,0.895,-2.82],"motion":{"type":"rotate","axis":[1,1,0],"speed":-50}},
+  {"id":"ring-44","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.57,1.075,-2.82],"motion":{"type":"rotate","axis":[0,1,1],"speed":70}},
+  {"id":"ring-45","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.12,0.715,-2.82],"motion":{"type":"rotate","axis":[0,1,0],"speed":-90}},
+  {"id":"ring-46","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.67,0.895,-2.82],"motion":{"type":"rotate","axis":[1,0,0],"speed":110}},
+  {"id":"ring-47","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.22,1.075,-2.82],"motion":{"type":"rotate","axis":[0,0,1],"speed":-130}},
+  {"id":"ring-48","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-6.17,0.895,-2.37],"motion":{"type":"rotate","axis":[1,1,0],"speed":150}},
+  {"id":"ring-49","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.72,1.075,-2.37],"motion":{"type":"rotate","axis":[0,1,1],"speed":-30}},
+  {"id":"ring-50","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.27,0.715,-2.37],"motion":{"type":"rotate","axis":[0,1,0],"speed":50}},
+  {"id":"ring-51","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.82,0.895,-2.37],"motion":{"type":"rotate","axis":[1,0,0],"speed":-70}},
+  {"id":"ring-52","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.37,1.075,-2.37],"motion":{"type":"rotate","axis":[0,0,1],"speed":90}},
+  {"id":"ring-53","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.92,0.715,-2.37],"motion":{"type":"rotate","axis":[1,1,0],"speed":-110}},
+  {"id":"ring-54","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.47,0.895,-2.37],"motion":{"type":"rotate","axis":[0,1,1],"speed":130}},
+  {"id":"ring-55","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.02,1.075,-2.37],"motion":{"type":"rotate","axis":[0,1,0],"speed":-150}},
+  {"id":"ring-56","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.57,0.715,-2.37],"motion":{"type":"rotate","axis":[1,0,0],"speed":30}},
+  {"id":"ring-57","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.12,0.895,-2.37],"motion":{"type":"rotate","axis":[0,0,1],"speed":-50}},
+  {"id":"ring-58","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.67,1.075,-2.37],"motion":{"type":"rotate","axis":[1,1,0],"speed":70}},
+  {"id":"ring-59","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.22,0.715,-2.37],"motion":{"type":"rotate","axis":[0,1,1],"speed":-90}},
+  {"id":"ring-60","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-6.17,1.075,-1.92],"motion":{"type":"rotate","axis":[0,1,0],"speed":110}},
+  {"id":"ring-61","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.72,0.715,-1.92],"motion":{"type":"rotate","axis":[1,0,0],"speed":-130}},
+  {"id":"ring-62","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.27,0.895,-1.92],"motion":{"type":"rotate","axis":[0,0,1],"speed":150}},
+  {"id":"ring-63","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.82,1.075,-1.92],"motion":{"type":"rotate","axis":[1,1,0],"speed":-30}},
+  {"id":"ring-64","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.37,0.715,-1.92],"motion":{"type":"rotate","axis":[0,1,1],"speed":50}},
+  {"id":"ring-65","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.92,0.895,-1.92],"motion":{"type":"rotate","axis":[0,1,0],"speed":-70}},
+  {"id":"ring-66","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.47,1.075,-1.92],"motion":{"type":"rotate","axis":[1,0,0],"speed":90}},
+  {"id":"ring-67","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.02,0.715,-1.92],"motion":{"type":"rotate","axis":[0,0,1],"speed":-110}},
+  {"id":"ring-68","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.57,0.895,-1.92],"motion":{"type":"rotate","axis":[1,1,0],"speed":130}},
+  {"id":"ring-69","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.12,1.075,-1.92],"motion":{"type":"rotate","axis":[0,1,1],"speed":-150}},
+  {"id":"ring-70","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.67,0.715,-1.92],"motion":{"type":"rotate","axis":[0,1,0],"speed":30}},
+  {"id":"ring-71","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.22,0.895,-1.92],"motion":{"type":"rotate","axis":[1,0,0],"speed":-50}},
+  {"id":"ring-72","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-6.17,0.715,-1.47],"motion":{"type":"rotate","axis":[0,0,1],"speed":70}},
+  {"id":"ring-73","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.72,0.895,-1.47],"motion":{"type":"rotate","axis":[1,1,0],"speed":-90}},
+  {"id":"ring-74","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.27,1.075,-1.47],"motion":{"type":"rotate","axis":[0,1,1],"speed":110}},
+  {"id":"ring-75","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.82,0.715,-1.47],"motion":{"type":"rotate","axis":[0,1,0],"speed":-130}},
+  {"id":"ring-76","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.37,0.895,-1.47],"motion":{"type":"rotate","axis":[1,0,0],"speed":150}},
+  {"id":"ring-77","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.92,1.075,-1.47],"motion":{"type":"rotate","axis":[0,0,1],"speed":-30}},
+  {"id":"ring-78","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.47,0.715,-1.47],"motion":{"type":"rotate","axis":[1,1,0],"speed":50}},
+  {"id":"ring-79","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.02,0.895,-1.47],"motion":{"type":"rotate","axis":[0,1,1],"speed":-70}},
+  {"id":"ring-80","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.57,1.075,-1.47],"motion":{"type":"rotate","axis":[0,1,0],"speed":90}},
+  {"id":"ring-81","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.12,0.715,-1.47],"motion":{"type":"rotate","axis":[1,0,0],"speed":-110}},
+  {"id":"ring-82","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.67,0.895,-1.47],"motion":{"type":"rotate","axis":[0,0,1],"speed":130}},
+  {"id":"ring-83","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.22,1.075,-1.47],"motion":{"type":"rotate","axis":[1,1,0],"speed":-150}},
+  {"id":"ring-84","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-6.17,0.895,-1.02],"motion":{"type":"rotate","axis":[0,1,1],"speed":30}},
+  {"id":"ring-85","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.72,1.075,-1.02],"motion":{"type":"rotate","axis":[0,1,0],"speed":-50}},
+  {"id":"ring-86","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-5.27,0.715,-1.02],"motion":{"type":"rotate","axis":[1,0,0],"speed":70}},
+  {"id":"ring-87","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.82,0.895,-1.02],"motion":{"type":"rotate","axis":[0,0,1],"speed":-90}},
+  {"id":"ring-88","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-4.37,1.075,-1.02],"motion":{"type":"rotate","axis":[1,1,0],"speed":110}},
+  {"id":"ring-89","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.92,0.715,-1.02],"motion":{"type":"rotate","axis":[0,1,1],"speed":-130}},
+  {"id":"ring-90","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.47,0.895,-1.02],"motion":{"type":"rotate","axis":[0,1,0],"speed":150}},
+  {"id":"ring-91","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-3.02,1.075,-1.02],"motion":{"type":"rotate","axis":[1,0,0],"speed":-30}},
+  {"id":"ring-92","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.57,0.715,-1.02],"motion":{"type":"rotate","axis":[0,0,1],"speed":50}},
+  {"id":"ring-93","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-2.12,0.895,-1.02],"motion":{"type":"rotate","axis":[1,1,0],"speed":-70}},
+  {"id":"ring-94","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.67,1.075,-1.02],"motion":{"type":"rotate","axis":[0,1,1],"speed":90}},
+  {"id":"ring-95","name":"Ring","mode":"KINEMATIC","prefab":"ring","material":"copper","position":[-1.22,0.715,-1.02],"motion":{"type":"rotate","axis":[0,1,0],"speed":-110}},
+  {"id":"gimbal-0","name":"Gimbal","mode":"KINEMATIC","prefab":"gimbal-0","material":"copper","position":[-3.91,2.01,2.47],"rotation":[0.7071067811865476,0,0,0.7071067811865476],"motion":{"type":"rotate","axis":[0,0,1],"speed":20}},
+  {"id":"gimbal-1","name":"Gimbal","mode":"KINEMATIC","prefab":"gimbal-1","material":"copper","position":[-3.84,1.94,2.47],"rotation":[0.7071067811865476,0,0,0.7071067811865476],"motion":{"type":"rotate","axis":[1,0,0],"speed":35,"parent":"gimbal-0"}},
+  {"id":"gimbal-2","name":"Gimbal","mode":"KINEMATIC","prefab":"gimbal-2","material":"copper","position":[-3.77,1.87,2.47],"rotation":[0.7071067811865476,0,0,0.7071067811865476],"motion":{"type":"rotate","axis":[0,0,1],"speed":50,"parent":"gimbal-1"}},
+  {"id":"gimbal-3","name":"Gimbal","mode":"KINEMATIC","prefab":"gimbal-3","material":"copper","position":[-3.7,1.8,2.47],"rotation":[0.7071067811865476,0,0,0.7071067811865476],"motion":{"type":"rotate","axis":[1,0,0],"speed":70,"parent":"gimbal-2"}},
+  {"id":"piston","name":"Piston","mode":"KINEMATIC","generator":{"type":"solid"},"material":"steel","dims":[40,20,40],"position":[-1.2,-0.2,2.6],"motion":{"type":"translate","axis":[0,1,0],"speed":0.2,"range":[0,0.4],"repeat":"pingpong"}},
+  {"id":"piston-crate","name":"Crate","generator":{"type":"solid"},"material":"wood","dims":[20,20,20],"position":[-1.1,0.001,2.7]},
+  {"id":"turntable","name":"Turntable","mode":"KINEMATIC","prefab":"turntable","material":"steel","position":[0.5,0,2],"motion":{"type":"rotate","axis":[0,1,0],"speed":30}},
+  {"id":"crate-0","name":"Crate","generator":{"type":"solid"},"material":"wood","dims":[20,20,20],"position":[1.824,0.081,3.324]},
+  {"id":"crate-1","name":"Crate","generator":{"type":"solid"},"material":"wood","dims":[20,20,20],"position":[0.976,0.081,3.324]},
+  {"id":"crate-2","name":"Crate","generator":{"type":"solid"},"material":"wood","dims":[20,20,20],"position":[0.976,0.081,2.476]},
+  {"id":"crate-3","name":"Crate","generator":{"type":"solid"},"material":"wood","dims":[20,20,20],"position":[1.824,0.081,2.476]},
+  {"id":"post-0a","name":"Upright","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[10,220,10],"position":[0.6,0,-4.55]},
+  {"id":"post-0b","name":"Upright","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[10,220,10],"position":[1.52,0,-4.55]},
+  {"id":"lintel-0","name":"Lintel","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[102,10,10],"position":[0.6,2.2,-4.55]},
+  {"id":"door-0","name":"Door","generator":{"type":"solid"},"material":"wood","dims":[80,200,4],"position":[0.71,0.02,-4.52]},
+  {"id":"post-1a","name":"Upright","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[10,220,10],"position":[1.9,0,-4.55]},
+  {"id":"post-1b","name":"Upright","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[10,220,10],"position":[2.82,0,-4.55]},
+  {"id":"lintel-1","name":"Lintel","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[102,10,10],"position":[1.9,2.2,-4.55]},
+  {"id":"door-1","name":"Door","generator":{"type":"solid"},"material":"wood","dims":[80,200,4],"position":[2.01,0.02,-4.52]},
+  {"id":"post-2a","name":"Upright","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[10,220,10],"position":[3.2,0,-4.55]},
+  {"id":"post-2b","name":"Upright","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[10,220,10],"position":[4.12,0,-4.55]},
+  {"id":"lintel-2","name":"Lintel","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[102,10,10],"position":[3.2,2.2,-4.55]},
+  {"id":"door-2","name":"Door","generator":{"type":"solid"},"material":"wood","dims":[80,200,4],"position":[3.31,0.02,-4.52]},
+  {"id":"arm-base","name":"Kinematic arm: base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[30,30,30],"position":[4.85,0,-0.65]},
+  {"id":"arm-1","name":"Kinematic arm: axis 1","mode":"KINEMATIC","generator":{"type":"solid"},"material":"steel","dims":[24,20,24],"position":[4.88,0.3,-0.62]},
+  {"id":"arm-2","name":"Kinematic arm: axis 2","mode":"KINEMATIC","generator":{"type":"solid"},"material":"steel","dims":[10,60,10],"position":[4.95,0.5,-0.55]},
+  {"id":"arm-3","name":"Kinematic arm: axis 3","mode":"KINEMATIC","generator":{"type":"solid"},"material":"steel","dims":[8,50,8],"position":[4.96,1.1,-0.54]},
+  {"id":"arm-4","name":"Kinematic arm: axis 4","mode":"KINEMATIC","generator":{"type":"solid"},"material":"steel","dims":[8,10,8],"position":[4.96,1.6,-0.54]},
+  {"id":"arm-5","name":"Kinematic arm: axis 5","mode":"KINEMATIC","generator":{"type":"solid"},"material":"steel","dims":[6,10,6],"position":[4.97,1.7,-0.53]},
+  {"id":"arm-6","name":"Kinematic arm: axis 6","mode":"KINEMATIC","generator":{"type":"solid"},"material":"steel","dims":[10,4,10],"position":[4.95,1.8,-0.55]},
+  {"id":"robot-base","name":"Jointed arm: base","mode":"STATIC","generator":{"type":"solid"},"material":"concrete","dims":[30,30,30],"position":[7.85,0,-0.65]},
+  {"id":"robot-1","name":"Jointed arm: axis 1","mode":"RIGID","generator":{"type":"solid"},"material":"aluminium","dims":[24,20,24],"position":[7.88,0.3,-0.62]},
+  {"id":"robot-2","name":"Jointed arm: axis 2","mode":"RIGID","generator":{"type":"solid"},"material":"aluminium","dims":[10,60,10],"position":[7.95,0.5,-0.55]},
+  {"id":"robot-3","name":"Jointed arm: axis 3","mode":"RIGID","generator":{"type":"solid"},"material":"aluminium","dims":[8,50,8],"position":[7.96,1.1,-0.54]},
+  {"id":"robot-4","name":"Jointed arm: axis 4","mode":"RIGID","generator":{"type":"solid"},"material":"aluminium","dims":[8,10,8],"position":[7.96,1.6,-0.54]},
+  {"id":"robot-5","name":"Jointed arm: axis 5","mode":"RIGID","generator":{"type":"solid"},"material":"aluminium","dims":[6,10,6],"position":[7.97,1.7,-0.53]},
+  {"id":"robot-6","name":"Jointed arm: axis 6","mode":"RIGID","generator":{"type":"solid"},"material":"aluminium","dims":[10,4,10],"position":[7.95,1.8,-0.55]}
+ ],
+ "joints": [
+  {"id":"hinge-0","type":"revolute","a":"post-0a","b":"door-0","pivot":[0.105,0.02,0.05],"axis":[0,1,0],"limits":[-95,95]},
+  {"id":"hinge-1","type":"revolute","a":"post-1a","b":"door-1","pivot":[0.105,0.02,0.05],"axis":[0,1,0],"limits":[0,100]},
+  {"id":"hinge-2","type":"revolute","a":"post-2a","b":"door-2","pivot":[0.105,0.02,0.05],"axis":[0,1,0],"limits":[-5,100],"motor":{"mode":"position","speed":60,"maxForce":400,"keys":[[0,0],[2,90],[4,90],[6,0],[8,0]]}},
+  {"id":"arm-j1","type":"revolute","a":"arm-base","b":"arm-1","pivot":[0.15,0.3,0.15],"axis":[0,1,0],"limits":[-170,170],"motor":{"mode":"position","keys":[[0,0],[4,90],[8,90],[12,-90],[16,-90],[20,0]],"speed":45}},
+  {"id":"arm-j2","type":"revolute","a":"arm-1","b":"arm-2","pivot":[0.12,0.2,0.12],"axis":[1,0,0],"limits":[-100,100],"motor":{"mode":"position","keys":[[0,0],[4,40],[8,60],[12,30],[16,-20],[20,0]],"speed":45}},
+  {"id":"arm-j3","type":"revolute","a":"arm-2","b":"arm-3","pivot":[0.05,0.6,0.05],"axis":[1,0,0],"limits":[-140,140],"motor":{"mode":"position","keys":[[0,0],[4,60],[8,30],[12,80],[16,-40],[20,0]],"speed":45}},
+  {"id":"arm-j4","type":"revolute","a":"arm-3","b":"arm-4","pivot":[0.04,0.5,0.04],"axis":[0,1,0],"limits":[-180,180],"motor":{"mode":"position","keys":[[0,0],[6,90],[12,-90],[20,0]],"speed":45}},
+  {"id":"arm-j5","type":"revolute","a":"arm-4","b":"arm-5","pivot":[0.04,0.1,0.04],"axis":[1,0,0],"limits":[-110,110],"motor":{"mode":"position","keys":[[0,0],[4,-30],[8,45],[12,-60],[16,20],[20,0]],"speed":45}},
+  {"id":"arm-j6","type":"revolute","a":"arm-5","b":"arm-6","pivot":[0.03,0.1,0.03],"axis":[0,1,0],"motor":{"mode":"velocity","target":60}},
+  {"id":"robot-j1","type":"revolute","a":"robot-base","b":"robot-1","pivot":[0.15,0.3,0.15],"axis":[0,1,0],"limits":[-170,170],"motor":{"mode":"position","keys":[[0,0],[4,90],[8,90],[12,-90],[16,-90],[20,0]],"speed":30,"maxForce":3000}},
+  {"id":"robot-j2","type":"revolute","a":"robot-1","b":"robot-2","pivot":[0.12,0.2,0.12],"axis":[1,0,0],"limits":[-100,100],"motor":{"mode":"position","keys":[[0,0],[4,40],[8,60],[12,30],[16,-20],[20,0]],"speed":30,"maxForce":3000}},
+  {"id":"robot-j3","type":"revolute","a":"robot-2","b":"robot-3","pivot":[0.05,0.6,0.05],"axis":[1,0,0],"limits":[-140,140],"motor":{"mode":"position","keys":[[0,0],[4,60],[8,30],[12,80],[16,-40],[20,0]],"speed":30,"maxForce":3000}},
+  {"id":"robot-j4","type":"revolute","a":"robot-3","b":"robot-4","pivot":[0.04,0.5,0.04],"axis":[0,1,0],"limits":[-180,180],"motor":{"mode":"position","keys":[[0,0],[6,90],[12,-90],[20,0]],"speed":30,"maxForce":3000}},
+  {"id":"robot-j5","type":"revolute","a":"robot-4","b":"robot-5","pivot":[0.04,0.1,0.04],"axis":[1,0,0],"limits":[-110,110],"motor":{"mode":"position","keys":[[0,0],[4,-30],[8,45],[12,-60],[16,20],[20,0]],"speed":30,"maxForce":3000}},
+  {"id":"robot-j6","type":"revolute","a":"robot-5","b":"robot-6","pivot":[0.03,0.1,0.03],"axis":[0,1,0],"motor":{"mode":"velocity","target":60,"maxForce":3000}}
+ ]
+}

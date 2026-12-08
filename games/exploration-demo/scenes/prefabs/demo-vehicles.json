@@ -1,0 +1,428 @@
+{
+ "prefabs": {
+  "car-body": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[180,125,430]},
+   "root": {
+    "op": "union",
+    "material": "bodywork",
+    "children": [
+     {"op":"difference","base":{"op":"shell","thickness":2,"child":{"op":"roundedBox","size":[176,60,430],"radius":10,"transform":{"position":[2,6,0]}}},"subtract":[{"op":"cylinder","radius":41,"height":46,"transform":{"position":[-1,15,80],"rotation":[0,0,-0.70710678,0.70710678]}},{"op":"cylinder","radius":41,"height":46,"transform":{"position":[135,15,80],"rotation":[0,0,-0.70710678,0.70710678]}},{"op":"cylinder","radius":41,"height":46,"transform":{"position":[-1,15,350],"rotation":[0,0,-0.70710678,0.70710678]}},{"op":"cylinder","radius":41,"height":46,"transform":{"position":[135,15,350],"rotation":[0,0,-0.70710678,0.70710678]}}]},
+     {"op":"clip","min":[0,6,0],"max":[180,125,430],"material":"paint-black","child":{"op":"difference","base":{"op":"cylinder","radius":43,"height":46,"transform":{"position":[2,15,80],"rotation":[0,0,-0.70710678,0.70710678]}},"subtract":[{"op":"cylinder","radius":41,"height":47,"transform":{"position":[-1,15,80],"rotation":[0,0,-0.70710678,0.70710678]}}]}},
+     {"op":"clip","min":[0,6,0],"max":[180,125,430],"material":"paint-black","child":{"op":"difference","base":{"op":"cylinder","radius":43,"height":46,"transform":{"position":[132,15,80],"rotation":[0,0,-0.70710678,0.70710678]}},"subtract":[{"op":"cylinder","radius":41,"height":47,"transform":{"position":[134,15,80],"rotation":[0,0,-0.70710678,0.70710678]}}]}},
+     {"op":"clip","min":[0,6,0],"max":[180,125,430],"material":"paint-black","child":{"op":"difference","base":{"op":"cylinder","radius":43,"height":46,"transform":{"position":[2,15,350],"rotation":[0,0,-0.70710678,0.70710678]}},"subtract":[{"op":"cylinder","radius":41,"height":47,"transform":{"position":[-1,15,350],"rotation":[0,0,-0.70710678,0.70710678]}}]}},
+     {"op":"clip","min":[0,6,0],"max":[180,125,430],"material":"paint-black","child":{"op":"difference","base":{"op":"cylinder","radius":43,"height":46,"transform":{"position":[132,15,350],"rotation":[0,0,-0.70710678,0.70710678]}},"subtract":[{"op":"cylinder","radius":41,"height":47,"transform":{"position":[134,15,350],"rotation":[0,0,-0.70710678,0.70710678]}}]}},
+     {"op":"box","size":[172,3,400],"transform":{"position":[4,8,15]}},
+     {"op":"shell","thickness":1,"child":{"op":"box","size":[8,10,400],"transform":{"position":[50,11,15]}}},
+     {"op":"shell","thickness":1,"child":{"op":"box","size":[8,10,400],"transform":{"position":[122,11,15]}}},
+     {"op":"box","size":[70,40,70],"transform":{"position":[53,14,335]}},
+     {"op":"box","size":[172,50,2],"transform":{"position":[4,10,300]}},
+     {"op":"box","size":[6,46,6],"transform":{"position":[17,64,112]}},
+     {"op":"box","size":[6,46,6],"transform":{"position":[157,64,112]}},
+     {"op":"box","size":[6,46,6],"transform":{"position":[17,64,307]}},
+     {"op":"box","size":[6,46,6],"transform":{"position":[157,64,307]}},
+     {"op":"shell","thickness":2,"material":"pane","child":{"op":"roundedBox","size":[150,50,205],"radius":14,"transform":{"position":[15,62,110]}}},
+     {"op":"box","size":[146,1,200],"transform":{"position":[17,66,112]},"material":"paint-black"},
+     {"op":"roundedBox","size":[152,7,190],"radius":3,"transform":{"position":[14,108,116]}},
+     {"op":"box","size":[178,16,8],"transform":{"position":[1,10,422]},"material":"paint-black"},
+     {"op":"box","size":[178,16,8],"transform":{"position":[1,10,0]},"material":"paint-black"},
+     {"op":"box","size":[26,9,3],"transform":{"position":[14,46,427]},"material":"light"},
+     {"op":"box","size":[26,9,3],"transform":{"position":[140,46,427]},"material":"light"}
+    ]
+   }
+  },
+  "car-wheel": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[22,66,66]},
+   "root": {
+    "op": "union",
+    "children": [
+     {
+      "op": "difference",
+      "material": "tyre",
+      "transform": {"position":[0,33,33],"rotation":[0,0,-0.70710678,0.70710678]},
+      "base": {"op":"cylinder","radius":33,"height":22},
+      "subtract": [{"op":"radialArray","count":22,"child":{"op":"box","size":[5,22,3],"transform":{"position":[29,0,-1.5]}}}]
+     },
+     {
+      "op": "cylinder",
+      "radius": 19,
+      "height": 22,
+      "transform": {"position":[0,33,33],"rotation":[0,0,-0.70710678,0.70710678]},
+      "material": "aluminium"
+     },
+     {
+      "op": "cylinder",
+      "radius": 7,
+      "height": 22,
+      "transform": {"position":[0,33,33],"rotation":[0,0,-0.70710678,0.70710678]},
+      "material": "paint-black"
+     }
+    ]
+   }
+  },
+  "plane-body": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[1000,300,760]},
+   "root": {
+    "op": "union",
+    "material": "aluminium",
+    "children": [
+     {"op":"shell","thickness":2,"child":{"op":"capsule","radius":55,"height":690,"transform":{"position":[500,140,40],"rotation":[0.70710678,0,0,0.70710678]}}},
+     {"op":"box","size":[84,2,560],"transform":{"position":[458,105,90]}},
+     {"op":"cylinder","radius":54,"height":2,"transform":{"position":[500,140,300],"rotation":[0.70710678,0,0,0.70710678]}},
+     {"op":"cylinder","radius":54,"height":2,"transform":{"position":[500,140,640],"rotation":[0.70710678,0,0,0.70710678]}},
+     {"op":"shell","thickness":2,"child":{"op":"roundedBox","size":[1000,12,150],"radius":5,"transform":{"position":[0,112,330]}}},
+     {"op":"box","size":[1000,8,3],"transform":{"position":[0,114,370]}},
+     {"op":"box","size":[1000,8,3],"transform":{"position":[0,114,430]}},
+     {"op":"shell","thickness":2,"material":"bodywork","child":{"op":"roundedBox","size":[200,13,152],"radius":5,"transform":{"position":[400,111,329]}}},
+     {"op":"roundedBox","size":[340,8,80],"radius":4,"transform":{"position":[330,150,48]}},
+     {"op":"roundedBox","size":[10,130,95],"radius":4,"transform":{"position":[495,165,40]},"material":"bodywork"},
+     {"op":"ellipsoid","radii":[36,20,100],"transform":{"position":[500,190,470]},"material":"paint-black"},
+     {"op":"shell","thickness":2,"material":"pane","child":{"op":"ellipsoid","radii":[42,36,110],"transform":{"position":[500,190,470]}}},
+     {"op":"cylinder","radius":52,"height":30,"transform":{"position":[500,140,700],"rotation":[0.70710678,0,0,0.70710678]},"material":"paint-black"},
+     {"op":"cone","radiusBottom":20,"radiusTop":4,"height":22,"material":"bodywork","transform":{"position":[500,140,730],"rotation":[0.70710678,0,0,0.70710678]}},
+     {"op":"box","size":[8,70,8],"transform":{"position":[326,46,336]}},
+     {"op":"box","size":[8,70,8],"transform":{"position":[666,46,336]}},
+     {"op":"box","size":[8,76,8],"transform":{"position":[496,40,646]}}
+    ]
+   }
+  },
+  "plane-propeller": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[190,190,8]},
+   "root": {
+    "op": "union",
+    "material": "paint-black",
+    "children": [
+     {"op":"box","size":[190,16,4],"transform":{"position":[0,87,2]}},
+     {"op":"box","size":[16,190,4],"transform":{"position":[87,0,2]}},
+     {
+      "op": "cylinder",
+      "radius": 14,
+      "height": 8,
+      "transform": {"position":[95,95,0],"rotation":[0.70710678,0,0,0.70710678]},
+      "material": "aluminium"
+     }
+    ]
+   }
+  },
+  "plane-wheel": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[25,66,66]},
+   "root": {
+    "op": "union",
+    "children": [
+     {
+      "op": "cylinder",
+      "radius": 33,
+      "height": 25,
+      "transform": {"position":[0,33,33],"rotation":[0,0,-0.70710678,0.70710678]},
+      "material": "tyre"
+     },
+     {
+      "op": "cylinder",
+      "radius": 18,
+      "height": 25,
+      "transform": {"position":[0,33,33],"rotation":[0,0,-0.70710678,0.70710678]},
+      "material": "aluminium"
+     }
+    ]
+   }
+  },
+  "plane-nose-wheel": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[18,50,50]},
+   "root": {
+    "op": "union",
+    "children": [
+     {
+      "op": "cylinder",
+      "radius": 25,
+      "height": 18,
+      "transform": {"position":[0,25,25],"rotation":[0,0,-0.70710678,0.70710678]},
+      "material": "tyre"
+     },
+     {
+      "op": "cylinder",
+      "radius": 13,
+      "height": 18,
+      "transform": {"position":[0,25,25],"rotation":[0,0,-0.70710678,0.70710678]},
+      "material": "aluminium"
+     }
+    ]
+   }
+  },
+  "boat": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[200,180,540]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [200,180,540],
+    "child": {
+     "op": "union",
+     "material": "hull",
+     "children": [
+      {
+       "op": "paint",
+       "material": "band-blue",
+       "region": {"op":"box","size":[210,8,600],"transform":{"position":[-5,92,0]}},
+       "child": {
+        "op": "difference",
+        "base": {
+         "op": "polyhedron",
+         "planes": [
+          [0,1,0,115],
+          [0,0,-1,-40],
+          [1,0,0,195],
+          [-1,0,0,-5],
+          [-0.2256,-0.9742,0,-51.79],
+          [0.2256,-0.9742,0,-6.67],
+          [-0.8944,0,0.4472,143.11],
+          [0.8944,0,0.4472,322],
+          [0,-0.8762,0.4819,166.48]
+         ]
+        },
+        "subtract": [
+         {
+          "op": "intersection",
+          "children": [
+           {
+            "op": "polyhedron",
+            "planes": [
+             [0,1,0,109],
+             [0,0,-1,-46],
+             [1,0,0,189],
+             [-1,0,0,-11],
+             [-0.2256,-0.9742,0,-57.79],
+             [0.2256,-0.9742,0,-12.67],
+             [-0.8944,0,0.4472,137.11],
+             [0.8944,0,0.4472,316],
+             [0,-0.8762,0.4819,160.48]
+            ]
+           },
+           {"op":"box","size":[210,200,600],"transform":{"position":[-5,44,0]}}
+          ]
+         }
+        ]
+       }
+      },
+      {
+       "op": "intersection",
+       "children": [
+        {
+         "op": "polyhedron",
+         "planes": [
+          [0,1,0,115],
+          [0,0,-1,-40],
+          [1,0,0,195],
+          [-1,0,0,-5],
+          [-0.2256,-0.9742,0,-51.79],
+          [0.2256,-0.9742,0,-6.67],
+          [-0.8944,0,0.4472,143.11],
+          [0.8944,0,0.4472,322],
+          [0,-0.8762,0.4819,166.48]
+         ]
+        },
+        {"op":"box","size":[210,10,160],"transform":{"position":[-5,105,380]}}
+       ]
+      },
+      {
+       "op": "box",
+       "size": [170,45,4],
+       "material": "pane",
+       "transform": {"position":[15,112,330],"rotation":[-0.2164396,0,0,0.976296]}
+      },
+      {"op":"box","size":[50,55,40],"material":"paint-white","transform":{"position":[120,44,270]}},
+      {
+       "op": "torus",
+       "radius": 14,
+       "tube": 2,
+       "material": "paint-black",
+       "transform": {"position":[145,104,286],"rotation":[0.5,0,0,0.8660254]}
+      },
+      {"op":"box","size":[150,20,45],"material":"cloth","transform":{"position":[25,60,180]}},
+      {"op":"box","size":[150,40,8],"material":"cloth","transform":{"position":[25,80,175]}},
+      {"op":"box","size":[40,70,30],"material":"paint-black","transform":{"position":[80,95,10]}},
+      {"op":"box","size":[14,88,14],"material":"steel","transform":{"position":[93,10,22]}},
+      {"op":"box","size":[30,3,20],"material":"steel","transform":{"position":[85,22,15]}},
+      {"op":"box","size":[4,12,10],"material":"steel","transform":{"position":[98,0,22]}}
+     ]
+    }
+   }
+  },
+  "sailboat": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[200,860,600]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [200,860,600],
+    "child": {
+     "op": "union",
+     "material": "hull",
+     "children": [
+      {
+       "op": "paint",
+       "material": "band-blue",
+       "region": {"op":"box","size":[210,8,600],"transform":{"position":[-5,187,0]}},
+       "child": {
+        "op": "difference",
+        "base": {
+         "op": "polyhedron",
+         "planes": [
+          [0,1,0,115],
+          [0,0,-1,-40],
+          [1,0,0,195],
+          [-1,0,0,-5],
+          [-0.2256,-0.9742,0,-51.79],
+          [0.2256,-0.9742,0,-6.67],
+          [-0.8944,0,0.4472,143.11],
+          [0.8944,0,0.4472,322],
+          [0,-0.8762,0.4819,166.48]
+         ],
+         "transform": {"position":[0,95,40]}
+        },
+        "subtract": [
+         {
+          "op": "intersection",
+          "children": [
+           {
+            "op": "polyhedron",
+            "planes": [
+             [0,1,0,109],
+             [0,0,-1,-46],
+             [1,0,0,189],
+             [-1,0,0,-11],
+             [-0.2256,-0.9742,0,-57.79],
+             [0.2256,-0.9742,0,-12.67],
+             [-0.8944,0,0.4472,137.11],
+             [0.8944,0,0.4472,316],
+             [0,-0.8762,0.4819,160.48]
+            ],
+            "transform": {"position":[0,95,40]}
+           },
+           {"op":"box","size":[210,200,600],"transform":{"position":[-5,139,0]}}
+          ]
+         }
+        ]
+       }
+      },
+      {
+       "op": "intersection",
+       "children": [
+        {
+         "op": "polyhedron",
+         "planes": [
+          [0,1,0,115],
+          [0,0,-1,-40],
+          [1,0,0,195],
+          [-1,0,0,-5],
+          [-0.2256,-0.9742,0,-51.79],
+          [0.2256,-0.9742,0,-6.67],
+          [-0.8944,0,0.4472,143.11],
+          [0.8944,0,0.4472,322],
+          [0,-0.8762,0.4819,166.48]
+         ],
+         "transform": {"position":[0,95,40]}
+        },
+        {"op":"box","size":[210,10,260],"transform":{"position":[-5,198,300]}}
+       ]
+      },
+      {
+       "op": "intersection",
+       "material": "steel",
+       "children": [
+        {
+         "op": "polyhedron",
+         "planes": [
+          [0,1,0,115],
+          [0,0,-1,-40],
+          [1,0,0,195],
+          [-1,0,0,-5],
+          [-0.2256,-0.9742,0,-51.79],
+          [0.2256,-0.9742,0,-6.67],
+          [-0.8944,0,0.4472,143.11],
+          [0.8944,0,0.4472,322],
+          [0,-0.8762,0.4819,166.48]
+         ],
+         "transform": {"position":[0,95,40]}
+        },
+        {"op":"box","size":[210,12,300],"transform":{"position":[-5,139,160]}}
+       ]
+      },
+      {
+       "op": "difference",
+       "material": "paint-white",
+       "base": {"op":"box","size":[110,42,150],"transform":{"position":[45,205,300]}},
+       "subtract": [{"op":"box","size":[102,38,142],"transform":{"position":[49,205,304]}}]
+      },
+      {"op":"box","size":[2,14,100],"material":"pane","transform":{"position":[44,222,320]}},
+      {"op":"box","size":[2,14,100],"material":"pane","transform":{"position":[154,222,320]}},
+      {"op":"cylinder","radius":5,"height":650,"transform":{"position":[100,200,380]}},
+      {
+       "op": "union",
+       "transform": {"position":[100,0,378],"rotation":[0,0.1305262,0,0.9914449]},
+       "children": [
+        {
+         "op": "cylinder",
+         "radius": 4,
+         "height": 253,
+         "transform": {"position":[0,262,-253],"rotation":[0.7071068,0,0,0.7071068]}
+        },
+        {
+         "op": "polyhedron",
+         "material": "sail",
+         "planes": [[1,0,0,1],[-1,0,0,1],[0,0,1,0],[0,0.39779,-0.91748,334.141],[0,-1,0,-268]]
+        }
+       ]
+      },
+      {
+       "op": "union",
+       "transform": {"position":[100,0,552],"rotation":[0,0.1045285,0,0.9945219]},
+       "children": [
+        {
+         "op": "polyhedron",
+         "material": "sail",
+         "planes": [[1,0,0,1],[-1,0,0,1],[0,0.29507,0.95547,63.736],[0,-0.10508,-0.99446,87.213],[0,-0.99228,-0.12403,-214.332]]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "propeller-boat": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {"min":[0,0,0],"max":[40,40,10]},
+   "root": {
+    "op": "clip",
+    "min": [0,0,0],
+    "max": [40,40,10],
+    "child": {
+     "op": "union",
+     "material": "copper",
+     "transform": {"position":[20,20,5],"rotation":[0.7071068,0,0,0.7071068]},
+     "children": [
+      {"op":"cylinder","radius":4,"height":8,"transform":{"position":[0,-4,0]}},
+      {
+       "op": "radialArray",
+       "count": 3,
+       "child": {"op":"ellipsoid","radii":[15,1.5,5],"transform":{"position":[11,0,0],"rotation":[0.2164396,0,0,0.976296]}}
+      }
+     ]
+    }
+   }
+  }
+ }
+}

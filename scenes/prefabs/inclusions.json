@@ -1,0 +1,228 @@
+{
+  "palette": [
+    {
+      "id": "i-copper",
+      "matter": "copper",
+      "look": {
+        "id": "i-copper",
+        "color": [
+          0.74,
+          0.43,
+          0.22
+        ],
+        "roughness": 0.42,
+        "metallic": 0.7,
+        "layers": [
+          {
+            "noise": "cells",
+            "scale": 0.05,
+            "edge": 0.18,
+            "edgeShade": 0.4,
+            "color": [
+              0.52,
+              0.27,
+              0.13
+            ],
+            "amount": 0.7,
+            "bump": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "id": "i-gangue",
+      "matter": "stone",
+      "look": {
+        "id": "i-gangue",
+        "color": [
+          0.18,
+          0.46,
+          0.34
+        ],
+        "roughness": 0.9,
+        "layers": [
+          {
+            "noise": "fractal",
+            "scale": 0.08,
+            "octaves": 3,
+            "color": [
+              0.1,
+              0.3,
+              0.22
+            ],
+            "amount": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "id": "i-tin",
+      "matter": "stone",
+      "look": {
+        "id": "i-tin",
+        "color": [
+          0.42,
+          0.45,
+          0.5
+        ],
+        "roughness": 0.35,
+        "metallic": 0.6,
+        "layers": [
+          {
+            "noise": "cells",
+            "scale": 0.03,
+            "edge": 0.2,
+            "edgeShade": 0.5,
+            "color": [
+              0.62,
+              0.66,
+              0.72
+            ],
+            "amount": 0.5,
+            "bump": 0.5
+          }
+        ]
+      }
+    },
+    {
+      "id": "i-gold-ore",
+      "matter": "stone",
+      "look": {
+        "id": "i-gold-ore",
+        "color": [
+          1,
+          0.76,
+          0.26
+        ],
+        "roughness": 0.25,
+        "metallic": 1
+      }
+    },
+    {
+      "id": "i-gold-ore-pale",
+      "matter": "stone",
+      "look": {
+        "id": "i-gold-ore-pale",
+        "color": [
+          0.95,
+          0.84,
+          0.5
+        ],
+        "roughness": 0.3,
+        "metallic": 1
+      }
+    },
+    {
+      "id": "i-gem-light",
+      "matter": "stone",
+      "look": {
+        "id": "i-gem-light",
+        "color": [
+          0.62,
+          0.95,
+          0.96
+        ],
+        "roughness": 0.15,
+        "layers": [
+          {
+            "noise": "cells",
+            "scale": 0.015,
+            "edge": 0.15,
+            "edgeShade": 0.3,
+            "color": [
+              0.85,
+              1,
+              1
+            ],
+            "amount": 0.5,
+            "bump": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "id": "i-gem",
+      "matter": "stone",
+      "look": {
+        "id": "i-gem",
+        "color": [
+          0.28,
+          0.78,
+          0.84
+        ],
+        "roughness": 0.15,
+        "layers": [
+          {
+            "noise": "cells",
+            "scale": 0.015,
+            "edge": 0.15,
+            "edgeShade": 0.3,
+            "color": [
+              0.45,
+              0.9,
+              0.95
+            ],
+            "amount": 0.5,
+            "bump": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "id": "i-gem-dark",
+      "matter": "stone",
+      "look": {
+        "id": "i-gem-dark",
+        "color": [
+          0.1,
+          0.45,
+          0.55
+        ],
+        "roughness": 0.2,
+        "layers": [
+          {
+            "noise": "cells",
+            "scale": 0.015,
+            "edge": 0.15,
+            "edgeShade": 0.3,
+            "color": [
+              0.2,
+              0.6,
+              0.7
+            ],
+            "amount": 0.5,
+            "bump": 0.6
+          }
+        ]
+      }
+    },
+    {
+      "id": "i-pebble",
+      "matter": "stone",
+      "look": {
+        "id": "i-pebble",
+        "color": [
+          0.58,
+          0.56,
+          0.52
+        ],
+        "roughness": 0.9,
+        "layers": [
+          {
+            "noise": "fractal",
+            "scale": 0.02,
+            "octaves": 2,
+            "color": [
+              0.45,
+              0.43,
+              0.4
+            ],
+            "amount": 0.5,
+            "bump": 0.3
+          }
+        ]
+      }
+    }
+  ],
+  "prefabs": {}
+}

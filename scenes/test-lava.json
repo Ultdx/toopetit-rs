@@ -1,0 +1,430 @@
+{
+ "format": "voxel-scene/1",
+ "name": "The lava",
+ "detail": "Phase 18: a lava flow (a viscous fluid on the same model as the water: it stops on gentle slopes) running down the river's valley for 90 s, its crust closing over",
+ "seed": 3,
+ "imports": [
+  "prefabs/plants.json"
+ ],
+ "world": {
+  "killDepth": 1
+ },
+ "environment": {
+  "sky": [
+   0.12,
+   0.2,
+   0.4
+  ],
+  "fog": [
+   0.45,
+   0.42,
+   0.42
+  ],
+  "viewDistance": 700,
+  "fogStart": 0.6
+ },
+ "camera": {
+  "target": [
+   -1.1,
+   15,
+   -35
+  ],
+  "distance": 10,
+  "yaw": 0.3,
+  "pitch": 0.25,
+  "maxDistance": 800
+ },
+ "walk": {
+  "eye": [
+   -5,
+   17,
+   -30
+  ],
+  "label": "Walk near the flow"
+ },
+ "player": {
+  "spawn": [
+   -5,
+   17,
+   -30
+  ]
+ },
+ "water": {
+  "lava": {
+   "cell": 0.16,
+   "damping": 6,
+   "yield": 0.03,
+   "sources": [
+    {
+     "point": [
+      -22.2,
+      -54
+     ],
+     "depth": 0.6,
+     "seconds": 90
+    }
+   ]
+  }
+ },
+ "terrain": {
+  "id": "terrain",
+  "name": "Valley",
+  "material": "stone",
+  "smooth": true,
+  "generator": {
+   "type": "terrain",
+   "params": {
+    "seed": 3,
+    "base": 500,
+    "amplitude": 250,
+    "wavelength": 3500,
+    "direction": 1.6,
+    "lee": 0.025,
+    "warp": 0,
+    "roughness": 4,
+    "octaves": 4,
+    "mountains": 4000,
+    "mountainScale": 30000,
+    "mountainOctaves": 3,
+    "surface": "stone",
+    "under": "stone",
+    "surfaceDepth": 12,
+    "strata": [
+     {
+      "upTo": 1100,
+      "surface": "sand"
+     },
+     {
+      "upTo": 2000,
+      "surface": "grass"
+     },
+     {
+      "surface": "stone"
+     }
+    ],
+    "steep": {
+     "slope": 1,
+     "surface": "stone"
+    },
+    "rivers": [
+     {
+      "points": [
+       [
+        -14840,
+        15160,
+        3431
+       ],
+       [
+        -14332,
+        15370,
+        3209
+       ],
+       [
+        -13824,
+        15581,
+        3016
+       ],
+       [
+        -13370,
+        15873,
+        2862
+       ],
+       [
+        -12975,
+        16240,
+        2746
+       ],
+       [
+        -12733,
+        16726,
+        2639
+       ],
+       [
+        -12618,
+        17053,
+        2560
+       ],
+       [
+        -12618,
+        17103,
+        2405
+       ],
+       [
+        -12599,
+        17150,
+        2292
+       ],
+       [
+        -12560,
+        17692,
+        2185
+       ],
+       [
+        -12484,
+        18219,
+        2111
+       ],
+       [
+        -12503,
+        18758,
+        2051
+       ],
+       [
+        -12522,
+        19281,
+        1998
+       ],
+       [
+        -12579,
+        19820,
+        1937
+       ],
+       [
+        -12579,
+        20355,
+        1861
+       ],
+       [
+        -12579,
+        20547,
+        1828
+       ],
+       [
+        -12579,
+        20597,
+        1699
+       ],
+       [
+        -12579,
+        20647,
+        1558
+       ],
+       [
+        -12618,
+        21182,
+        1460
+       ],
+       [
+        -12618,
+        21724,
+        1381
+       ],
+       [
+        -12560,
+        22263,
+        1321
+       ],
+       [
+        -12484,
+        22790,
+        1270
+       ],
+       [
+        -12503,
+        23328,
+        1220
+       ],
+       [
+        -12468,
+        23856,
+        1165
+       ],
+       [
+        -12429,
+        24049,
+        1142
+       ],
+       [
+        -12429,
+        24099,
+        1028
+       ],
+       [
+        -12429,
+        24149,
+        881
+       ]
+      ],
+      "width": 260,
+      "bank": 0.5,
+      "bed": "gravel"
+     }
+    ]
+   }
+  },
+  "origin": [
+   126.2,
+   -10,
+   -205.6
+  ],
+  "height": 768,
+  "blocks": {
+   "depth": 128,
+   "headroom": 64
+  },
+  "tree": {
+   "rootLevel": 9,
+   "roots": [
+    26,
+    8,
+    26
+   ]
+  },
+  "stream": {
+   "radius": 6,
+   "margin": 1.5
+  },
+  "scatter": [
+   {
+    "id": "rock",
+    "name": "Rock",
+    "generator": {
+     "type": "superellipsoid",
+     "params": {
+      "exponent": 2.4,
+      "threshold": 0.88
+     }
+    },
+    "material": "stone",
+    "smooth": true,
+    "dims": [
+     65,
+     45,
+     60
+    ],
+    "density": 0.02,
+    "placeMode": "centre",
+    "sink": 0.04,
+    "above": 11.5,
+    "below": 19.0
+   },
+   {
+    "id": "grass",
+    "name": "Grasses",
+    "prefab": "grass-tuft",
+    "material": "stem",
+    "density": 0.5,
+    "variants": 1,
+    "placeMode": "centre",
+    "sink": 0.02,
+    "physics": {
+     "boxBudget": 1
+    },
+    "above": 11.5,
+    "below": 19.0
+   },
+   {
+    "id": "boulder",
+    "name": "Mossy rock",
+    "prefab": "mossy-boulder",
+    "material": "stone",
+    "density": 0.004,
+    "variants": 3,
+    "placeMode": "lowest",
+    "sink": 0.12,
+    "physics": {
+     "boxBudget": 2
+    },
+    "above": 11.5,
+    "below": 19.0
+   },
+   {
+    "id": "bush",
+    "name": "Bush",
+    "prefab": "bush",
+    "material": "foliage",
+    "density": 0.05,
+    "variants": 1,
+    "placeMode": "centre",
+    "sink": 0.02,
+    "physics": {
+     "boxBudget": 1
+    },
+    "smooth": true,
+    "above": 11.5,
+    "below": 19.0
+   }
+  ]
+ },
+ "objects": [
+  {
+   "id": "bollard",
+   "name": "Bollard",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "stone",
+   "dims": [
+    20,
+    40,
+    20
+   ],
+   "position": [
+    6,
+    0,
+    8
+   ],
+   "mode": "STATIC",
+   "placeOn": "terrain",
+   "placeMode": "lowest"
+  }
+ ],
+ "views": [
+  {
+   "id": "flow",
+   "label": "The flow",
+   "detail": "The lava in the first waterfall",
+   "icon": "♨",
+   "target": [
+    -1.1,
+    15,
+    -35
+   ],
+   "distance": 10,
+   "yaw": 0.3,
+   "pitch": 0.25
+  },
+  {
+   "id": "source",
+   "label": "The vent",
+   "detail": "Where the lava comes out",
+   "icon": "◌",
+   "target": [
+    -22.2,
+    25,
+    -54
+   ],
+   "distance": 8,
+   "yaw": 0.8,
+   "pitch": 0.4
+  },
+  {
+   "id": "fall",
+   "label": "The waterfall",
+   "detail": "Its second waterfall",
+   "icon": "≋",
+   "target": [
+    0,
+    7.5,
+    0
+   ],
+   "distance": 9,
+   "yaw": 0.3,
+   "pitch": 0.2
+  },
+  {
+   "id": "vale",
+   "label": "The valley",
+   "detail": "The whole flow",
+   "icon": "◭",
+   "target": [
+    -5,
+    10,
+    -10
+   ],
+   "distance": 70,
+   "yaw": 0.6,
+   "pitch": 0.5
+  }
+ ]
+}

@@ -1,0 +1,5 @@
+[
+  {"id":"demo","name":"Demo","detail":"The engine's showcase: tropical island, sea, lake and waterfalls, snow, caves, lava, vehicles, characters"},
+  {"id":"demo-load","name":"Loaded demo","detail":"The engine's load bench (phase 29): the demo with 32 characters, 8 vehicles and 4 planes moving"},
+  {"id":"world","name":"The world","detail":"Hills, caves and forests to explore, dig and build"}
+]

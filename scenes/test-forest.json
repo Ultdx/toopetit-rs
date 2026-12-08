@@ -1,0 +1,2330 @@
+{
+  "format": "voxel-scene/1",
+  "name": "The wooded hillside (phase 42.0)",
+  "detail": "Phase 42.0: a wooded hillside of broadleaves and conifers (species of the engine's library) above a pond, a clearing, a path paved then of beaten earth down to the meadow, mossy rocks, ferns and grasses. The zero state of the grounds, the vegetation and the foliage. Written by tests/foret-assets.mjs.",
+  "seed": 42,
+  "imports": [
+    "prefabs/plants.json",
+    "prefabs/archetypes.json"
+  ],
+  "palette": [
+    {
+      "id": "f-cobble",
+      "matter": "stone",
+      "look": {
+        "id": "f-cobble",
+        "color": [
+          0.5,
+          0.48,
+          0.44
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "cells",
+            "scale": [
+              0.22,
+              1,
+              0.22
+            ],
+            "edge": 0.09,
+            "edgeShade": 0.6,
+            "edgeWarp": 0.12,
+            "edgeVary": 0.5,
+            "color": [
+              0.56,
+              0.54,
+              0.5
+            ],
+            "amount": 0.6,
+            "low": [
+              0.38,
+              0.36,
+              0.33
+            ],
+            "bump": 0.8,
+            "crevice": 0.7
+          },
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.05,
+            "octaves": 2,
+            "color": [
+              0.42,
+              0.4,
+              0.36
+            ],
+            "amount": 0.35,
+            "bump": 0.15,
+            "roughness": 0.04,
+            "seed": 3
+          },
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.15,
+            "octaves": 1,
+            "color": [
+              0.46,
+              0.49,
+              0.32
+            ],
+            "amount": 1.4,
+            "seed": 8,
+            "mask": {
+              "facing": {
+                "axis": [
+                  0,
+                  1,
+                  0
+                ],
+                "from": 0.6,
+                "to": 0.9
+              },
+              "layer": {
+                "index": 0,
+                "from": 0.65,
+                "to": 0.8
+              }
+            }
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    },
+    {
+      "id": "f-earth",
+      "matter": "soil",
+      "look": {
+        "id": "f-earth",
+        "color": [
+          0.45,
+          0.34,
+          0.22
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 1.2,
+            "octaves": 2,
+            "color": [
+              0.56,
+              0.44,
+              0.31
+            ],
+            "amount": 0.5,
+            "low": [
+              0.32,
+              0.23,
+              0.14
+            ],
+            "lowAmount": 0.5
+          },
+          {
+            "noise": "ridged",
+            "basis": "gradient",
+            "scale": 0.035,
+            "octaves": 2,
+            "color": [
+              0.58,
+              0.54,
+              0.48
+            ],
+            "amount": 0.6,
+            "low": [
+              0.36,
+              0.27,
+              0.17
+            ],
+            "lowAmount": 0.3,
+            "bump": 0.3,
+            "crevice": 0.4,
+            "seed": 4
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    },
+    {
+      "id": "f-humus",
+      "matter": "soil",
+      "look": {
+        "id": "f-humus",
+        "color": [
+          0.2,
+          0.15,
+          0.1
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.9,
+            "octaves": 2,
+            "color": [
+              0.36,
+              0.27,
+              0.16
+            ],
+            "amount": 0.45,
+            "low": [
+              0.1,
+              0.075,
+              0.05
+            ],
+            "lowAmount": 0.6
+          },
+          {
+            "noise": "cells",
+            "scale": 0.07,
+            "edge": 0.12,
+            "edgeShade": 0.45,
+            "edgeWarp": 0.25,
+            "edgeVary": 0.5,
+            "color": [
+              0.42,
+              0.27,
+              0.12
+            ],
+            "amount": 0.9,
+            "low": [
+              0.22,
+              0.15,
+              0.08
+            ],
+            "bump": 0.35,
+            "crevice": 0.6,
+            "seed": 2
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    },
+    {
+      "id": "f-grass",
+      "matter": "grass",
+      "look": {
+        "id": "f-grass",
+        "color": [
+          0.26,
+          0.38,
+          0.14
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 2.5,
+            "octaves": 2,
+            "color": [
+              0.42,
+              0.4,
+              0.19
+            ],
+            "amount": 0.7,
+            "low": [
+              0.15,
+              0.27,
+              0.08
+            ],
+            "lowAmount": 0.5
+          },
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.22,
+            "octaves": 2,
+            "color": [
+              0.34,
+              0.46,
+              0.18
+            ],
+            "amount": 0.45,
+            "low": [
+              0.14,
+              0.22,
+              0.08
+            ],
+            "lowAmount": 0.3,
+            "bump": 0.5,
+            "crevice": 0.35,
+            "seed": 3
+          },
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.5,
+            "octaves": 1,
+            "color": [
+              0.33,
+              0.25,
+              0.15
+            ],
+            "amount": 1.6,
+            "seed": 5,
+            "mask": {
+              "layer": {
+                "index": 0,
+                "from": 0.62,
+                "to": 0.75
+              }
+            }
+          }
+        ],
+        "surface": {
+          "size": 4
+        }
+      }
+    },
+    {
+      "id": "f-rock",
+      "matter": "stone",
+      "look": {
+        "id": "f-rock",
+        "color": [
+          0.45,
+          0.44,
+          0.42
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "ridged",
+            "basis": "gradient",
+            "scale": 0.5,
+            "octaves": 3,
+            "color": [
+              0.56,
+              0.54,
+              0.5
+            ],
+            "amount": 0.5,
+            "low": [
+              0.3,
+              0.29,
+              0.28
+            ],
+            "bump": 1,
+            "crevice": 0.6
+          },
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.3,
+            "octaves": 2,
+            "color": [
+              0.25,
+              0.36,
+              0.12
+            ],
+            "amount": 2.5,
+            "bump": 0.3,
+            "seed": 4,
+            "mask": {
+              "facing": {
+                "axis": [
+                  0,
+                  1,
+                  0
+                ],
+                "from": 0.2,
+                "to": 0.7
+              }
+            }
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    },
+    {
+      "id": "e-bark-beech",
+      "matter": "wood",
+      "look": {
+        "id": "e-bark-beech",
+        "color": [
+          0.5,
+          0.49,
+          0.46
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": [
+              0.2,
+              0.6,
+              0.2
+            ],
+            "octaves": 2,
+            "color": [
+              0.55,
+              0.53,
+              0.5
+            ],
+            "amount": 0.35,
+            "low": [
+              0.3,
+              0.29,
+              0.27
+            ],
+            "lowAmount": 0.3
+          },
+          {
+            "noise": "ridged",
+            "basis": "gradient",
+            "scale": [
+              0.15,
+              0.01,
+              0.15
+            ],
+            "octaves": 1,
+            "color": [
+              0.26,
+              0.24,
+              0.22
+            ],
+            "amount": 1.2,
+            "bump": 0.15,
+            "crevice": 0.3,
+            "seed": 4,
+            "mask": {
+              "layer": {
+                "index": 0,
+                "from": 0.5,
+                "to": 0.65
+              }
+            }
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    },
+    {
+      "id": "e-bark-fir",
+      "matter": "wood",
+      "look": {
+        "id": "e-bark-fir",
+        "color": [
+          0.36,
+          0.33,
+          0.3
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": [
+              0.2,
+              0.6,
+              0.2
+            ],
+            "octaves": 2,
+            "color": [
+              0.55,
+              0.53,
+              0.5
+            ],
+            "amount": 0.35,
+            "low": [
+              0.3,
+              0.29,
+              0.27
+            ],
+            "lowAmount": 0.3
+          },
+          {
+            "noise": "ridged",
+            "basis": "gradient",
+            "scale": [
+              0.15,
+              0.01,
+              0.15
+            ],
+            "octaves": 1,
+            "color": [
+              0.26,
+              0.24,
+              0.22
+            ],
+            "amount": 1.2,
+            "bump": 0.15,
+            "crevice": 0.3,
+            "seed": 4,
+            "mask": {
+              "layer": {
+                "index": 0,
+                "from": 0.5,
+                "to": 0.65
+              }
+            }
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    },
+    {
+      "id": "e-bark-oak",
+      "matter": "wood",
+      "look": {
+        "id": "e-bark-oak",
+        "color": [
+          0.3,
+          0.24,
+          0.18
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "ridged",
+            "basis": "gradient",
+            "scale": [
+              0.06,
+              0.5,
+              0.06
+            ],
+            "octaves": 2,
+            "color": [
+              0.42,
+              0.35,
+              0.27
+            ],
+            "amount": 0.6,
+            "low": [
+              0.12,
+              0.09,
+              0.07
+            ],
+            "lowAmount": 0.6,
+            "bump": 1.2,
+            "crevice": 0.8
+          },
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.12,
+            "octaves": 1,
+            "color": [
+              0.3,
+              0.4,
+              0.18
+            ],
+            "amount": 2,
+            "seed": 5,
+            "mask": {
+              "facing": {
+                "axis": [
+                  0,
+                  0,
+                  -1
+                ],
+                "from": -0.2,
+                "to": 0.6
+              },
+              "height": {
+                "from": 1.2,
+                "to": 0.3
+              }
+            }
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    },
+    {
+      "id": "e-bark-pine",
+      "matter": "wood",
+      "look": {
+        "id": "e-bark-pine",
+        "color": [
+          0.5,
+          0.3,
+          0.18
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "cells",
+            "scale": [
+              0.1,
+              0.16,
+              0.1
+            ],
+            "edge": 0.14,
+            "edgeShade": 0.8,
+            "edgeWarp": 0.18,
+            "edgeVary": 0.6,
+            "color": [
+              0.55,
+              0.32,
+              0.18
+            ],
+            "amount": 0.7,
+            "low": [
+              0.3,
+              0.16,
+              0.1
+            ],
+            "bump": 0.9,
+            "crevice": 0.9
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    },
+    {
+      "id": "e-bark-silver-birch",
+      "matter": "wood",
+      "look": {
+        "id": "e-bark-silver-birch",
+        "color": [
+          0.8,
+          0.78,
+          0.74
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.3,
+            "octaves": 2,
+            "color": [
+              0.6,
+              0.58,
+              0.54
+            ],
+            "amount": 0.4
+          },
+          {
+            "noise": "ridged",
+            "basis": "gradient",
+            "scale": [
+              0.25,
+              0.012,
+              0.25
+            ],
+            "octaves": 1,
+            "color": [
+              0.12,
+              0.1,
+              0.09
+            ],
+            "amount": 3,
+            "bump": 0.3,
+            "crevice": 0.5,
+            "seed": 2,
+            "mask": {
+              "layer": {
+                "index": 0,
+                "from": 0.45,
+                "to": 0.6
+              }
+            }
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    },
+    {
+      "id": "e-bark-spruce",
+      "matter": "wood",
+      "look": {
+        "id": "e-bark-spruce",
+        "color": [
+          0.34,
+          0.24,
+          0.17
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "cells",
+            "scale": [
+              0.1,
+              0.16,
+              0.1
+            ],
+            "edge": 0.14,
+            "edgeShade": 0.8,
+            "edgeWarp": 0.18,
+            "edgeVary": 0.6,
+            "color": [
+              0.55,
+              0.32,
+              0.18
+            ],
+            "amount": 0.7,
+            "low": [
+              0.3,
+              0.16,
+              0.1
+            ],
+            "bump": 0.9,
+            "crevice": 0.9
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    },
+    "e-foliage-beech",
+    "e-foliage-oak",
+    "e-foliage-silver-birch",
+    "e-foliage-thicket",
+    "e-needles-fir",
+    "e-needles-pine",
+    "e-needles-spruce",
+    {
+      "id": "e-timber-moss",
+      "matter": "wood",
+      "look": {
+        "id": "e-timber-moss",
+        "color": [
+          0.3,
+          0.25,
+          0.18
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "ridged",
+            "basis": "gradient",
+            "scale": [
+              0.06,
+              0.5,
+              0.06
+            ],
+            "octaves": 2,
+            "color": [
+              0.42,
+              0.35,
+              0.27
+            ],
+            "amount": 0.6,
+            "low": [
+              0.12,
+              0.09,
+              0.07
+            ],
+            "lowAmount": 0.6,
+            "bump": 1.2,
+            "crevice": 0.8
+          },
+          {
+            "noise": "fractal",
+            "scale": 0.15,
+            "octaves": 2,
+            "color": [
+              0.2,
+              0.32,
+              0.1
+            ],
+            "amount": 3,
+            "bump": 0.3,
+            "seed": 6,
+            "mask": {
+              "facing": {
+                "axis": [
+                  0,
+                  1,
+                  0
+                ],
+                "from": 0.1,
+                "to": 0.6
+              }
+            }
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    },
+    {
+      "id": "e-timber-stump",
+      "matter": "wood",
+      "look": {
+        "id": "e-timber-stump",
+        "color": [
+          0.35,
+          0.27,
+          0.19
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "ridged",
+            "basis": "gradient",
+            "scale": [
+              0.06,
+              0.5,
+              0.06
+            ],
+            "octaves": 2,
+            "color": [
+              0.42,
+              0.35,
+              0.27
+            ],
+            "amount": 0.6,
+            "low": [
+              0.12,
+              0.09,
+              0.07
+            ],
+            "lowAmount": 0.6,
+            "bump": 1.2,
+            "crevice": 0.8
+          },
+          {
+            "noise": "fractal",
+            "scale": 0.05,
+            "octaves": 2,
+            "color": [
+              0.62,
+              0.5,
+              0.34
+            ],
+            "amount": 3,
+            "seed": 7,
+            "mask": {
+              "facing": {
+                "axis": [
+                  0,
+                  1,
+                  0
+                ],
+                "from": 0.75,
+                "to": 0.95
+              }
+            }
+          }
+        ],
+        "surface": {
+          "size": 2
+        }
+      }
+    }
+  ],
+  "world": {
+    "killDepth": 1
+  },
+  "environment": {
+    "sky": [
+      0.16,
+      0.36,
+      0.78
+    ],
+    "fog": [
+      0.72,
+      0.76,
+      0.82
+    ],
+    "viewDistance": 900,
+    "fogStart": 0.6,
+    "fogHeight": 0,
+    "fogFalloff": 0.02,
+    "fogHeightDensity": 0.0005,
+    "scatter": 0.02,
+    "smooth": true,
+    "splat": {
+      "cell": 0.5,
+      "texels": 256,
+      "depth": 0.35,
+      "soft": 0.06,
+      "halos": [
+        {
+          "rule": "e-oak-01",
+          "surface": "f-humus",
+          "radius": 0.8
+        },
+        {
+          "rule": "e-beech-01",
+          "surface": "f-humus",
+          "radius": 0.8
+        },
+        {
+          "rule": "e-silver-birch-01",
+          "surface": "f-humus",
+          "radius": 0.8
+        },
+        {
+          "rule": "e-oak-02",
+          "surface": "f-humus",
+          "radius": 0.8
+        },
+        {
+          "rule": "e-fir-01",
+          "surface": "f-humus",
+          "radius": 1.2
+        },
+        {
+          "rule": "e-spruce-01",
+          "surface": "f-humus",
+          "radius": 1.2
+        },
+        {
+          "rule": "e-pine-01",
+          "surface": "f-humus",
+          "radius": 1.2
+        },
+        {
+          "rule": "thicket",
+          "surface": "f-humus",
+          "radius": 0.4
+        },
+        {
+          "rule": "big-rock-mossy",
+          "surface": "f-earth",
+          "radius": 0.7
+        }
+      ],
+      "curvature": 0.6,
+      "shore": {
+        "band": 0.6,
+        "darken": 0.35
+      }
+    },
+    "grass": {
+      "spacing": 0.2,
+      "species": [
+        {
+          "id": "short",
+          "height": [
+            0.16,
+            0.3
+          ],
+          "width": 0.45,
+          "blades": 18,
+          "spread": 0.55,
+          "curl": 0.35,
+          "thickness": 0.03,
+          "color": [
+            0.15,
+            0.26,
+            0.06
+          ],
+          "tip": [
+            0.42,
+            0.52,
+            0.18
+          ],
+          "translucency": 0.5,
+          "stiffness": 0.2
+        },
+        {
+          "id": "ears",
+          "height": [
+            0.4,
+            0.75
+          ],
+          "width": 0.45,
+          "planes": 3,
+          "blades": 9,
+          "spread": 0.35,
+          "curl": 0.5,
+          "thickness": 0.022,
+          "color": [
+            0.14,
+            0.2,
+            0.06
+          ],
+          "tip": [
+            0.44,
+            0.42,
+            0.17
+          ],
+          "heads": {
+            "shape": "ear",
+            "size": 0.1,
+            "color": [
+              0.46,
+              0.37,
+              0.15
+            ],
+            "share": 0.55
+          },
+          "translucency": 0.6,
+          "stiffness": 0.1
+        },
+        {
+          "id": "bracken",
+          "height": [
+            0.3,
+            0.55
+          ],
+          "width": 0.7,
+          "planes": 3,
+          "blades": 6,
+          "spread": 0.85,
+          "curl": 0.6,
+          "thickness": 0.016,
+          "leaflets": 8,
+          "color": [
+            0.045,
+            0.1,
+            0.022
+          ],
+          "tip": [
+            0.11,
+            0.2,
+            0.045
+          ],
+          "translucency": 0.45,
+          "stiffness": 0.5
+        },
+        {
+          "id": "blossoms-yellow",
+          "height": [
+            0.2,
+            0.36
+          ],
+          "width": 0.3,
+          "blades": 5,
+          "spread": 0.4,
+          "curl": 0.2,
+          "thickness": 0.018,
+          "color": [
+            0.1,
+            0.2,
+            0.05
+          ],
+          "heads": {
+            "shape": "disc",
+            "size": 0.07,
+            "color": [
+              0.85,
+              0.72,
+              0.15
+            ],
+            "share": 0.8
+          },
+          "translucency": 0.3,
+          "stiffness": 0.4
+        },
+        {
+          "id": "blossoms-roses",
+          "height": [
+            0.18,
+            0.32
+          ],
+          "width": 0.28,
+          "blades": 5,
+          "spread": 0.45,
+          "curl": 0.2,
+          "thickness": 0.018,
+          "color": [
+            0.1,
+            0.2,
+            0.05
+          ],
+          "heads": {
+            "shape": "disc",
+            "size": 0.065,
+            "color": [
+              0.8,
+              0.32,
+              0.45
+            ],
+            "share": 0.8
+          },
+          "translucency": 0.3,
+          "stiffness": 0.4
+        },
+        {
+          "id": "heather",
+          "height": [
+            0.15,
+            0.3
+          ],
+          "width": 0.35,
+          "blades": 14,
+          "spread": 0.7,
+          "curl": 0.25,
+          "thickness": 0.02,
+          "color": [
+            0.15,
+            0.12,
+            0.06
+          ],
+          "tip": [
+            0.24,
+            0.18,
+            0.1
+          ],
+          "heads": {
+            "shape": "dots",
+            "size": 0.025,
+            "color": [
+              0.45,
+              0.2,
+              0.4
+            ],
+            "share": 0.8
+          },
+          "translucency": 0.2,
+          "stiffness": 0.6
+        },
+        {
+          "id": "reed",
+          "height": [
+            0.6,
+            1.1
+          ],
+          "width": 0.4,
+          "planes": 3,
+          "blades": 7,
+          "spread": 0.2,
+          "curl": 0.25,
+          "thickness": 0.03,
+          "color": [
+            0.18,
+            0.22,
+            0.08
+          ],
+          "tip": [
+            0.45,
+            0.42,
+            0.22
+          ],
+          "heads": {
+            "shape": "ear",
+            "size": 0.1,
+            "color": [
+              0.25,
+              0.15,
+              0.08
+            ],
+            "share": 0.5
+          },
+          "translucency": 0.4,
+          "stiffness": 0.5
+        }
+      ],
+      "profiles": [
+        {
+          "on": [
+            "f-grass"
+          ],
+          "density": 1,
+          "mix": {
+            "short": 6,
+            "ears": 0.8,
+            "blossoms-yellow": 0.25,
+            "blossoms-roses": 0.18
+          },
+          "dry": {
+            "heather": 2
+          },
+          "wet": {
+            "reed": 5
+          }
+        },
+        {
+          "on": [
+            "f-humus"
+          ],
+          "density": 0.03,
+          "mix": {
+            "bracken": 1,
+            "short": 0.15
+          }
+        },
+        {
+          "on": [
+            "f-earth"
+          ],
+          "density": 0.05,
+          "mix": {
+            "short": 1
+          }
+        },
+        {
+          "on": [
+            "sand"
+          ],
+          "density": 0.15,
+          "mix": {
+            "short": 0.3
+          },
+          "wet": {
+            "reed": 4
+          }
+        }
+      ]
+    },
+    "foliage": {
+      "shapes": [
+        {
+          "id": "needles-fir",
+          "leaf": "needle",
+          "twigs": 6,
+          "fan": 0.6,
+          "droop": 0.25,
+          "leaves": 30,
+          "length": 0.11,
+          "width": 0.09,
+          "angle": 55,
+          "color": [
+            0.07200000000000001,
+            0.18000000000000002,
+            0.09000000000000001
+          ],
+          "tip": [
+            0.11199999999999999,
+            0.27999999999999997,
+            0.13999999999999999
+          ],
+          "twig": [
+            0.12,
+            0.1,
+            0.06
+          ],
+          "size": 1.5,
+          "planes": 2,
+          "count": 3,
+          "translucency": 0.25,
+          "stiffness": 0.6
+        },
+        {
+          "id": "needles-spruce",
+          "leaf": "needle",
+          "twigs": 6,
+          "fan": 0.45,
+          "droop": 0.5,
+          "leaves": 30,
+          "length": 0.11,
+          "width": 0.09,
+          "angle": 55,
+          "color": [
+            0.09000000000000001,
+            0.198,
+            0.15300000000000002
+          ],
+          "tip": [
+            0.13999999999999999,
+            0.308,
+            0.238
+          ],
+          "twig": [
+            0.12,
+            0.1,
+            0.06
+          ],
+          "size": 1.5,
+          "planes": 2,
+          "count": 3,
+          "translucency": 0.25,
+          "stiffness": 0.6
+        },
+        {
+          "id": "needles-pine",
+          "leaf": "needle",
+          "twigs": 5,
+          "fan": 0.7,
+          "droop": 0.25,
+          "leaves": 18,
+          "length": 0.17,
+          "width": 0.07,
+          "angle": 35,
+          "color": [
+            0.15300000000000002,
+            0.24300000000000002,
+            0.108
+          ],
+          "tip": [
+            0.238,
+            0.378,
+            0.16799999999999998
+          ],
+          "twig": [
+            0.12,
+            0.1,
+            0.06
+          ],
+          "size": 1.5,
+          "planes": 2,
+          "count": 3,
+          "translucency": 0.25,
+          "stiffness": 0.6
+        },
+        {
+          "id": "leaves-oak",
+          "leaf": "leaf",
+          "twigs": 4,
+          "fan": 0.7,
+          "droop": 0.3,
+          "leaves": 5,
+          "length": 0.16,
+          "width": 0.5,
+          "angle": 45,
+          "color": [
+            0.1656,
+            0.2944,
+            0.09200000000000001
+          ],
+          "tip": [
+            0.23399999999999999,
+            0.41600000000000004,
+            0.13
+          ],
+          "twig": [
+            0.18,
+            0.13,
+            0.08
+          ],
+          "size": 1.6,
+          "planes": 2,
+          "count": 3,
+          "translucency": 0.5,
+          "stiffness": 0.45
+        },
+        {
+          "id": "leaves-beech",
+          "leaf": "leaf",
+          "twigs": 4,
+          "fan": 0.7,
+          "droop": 0.3,
+          "leaves": 6,
+          "length": 0.13,
+          "width": 0.55,
+          "angle": 45,
+          "color": [
+            0.276,
+            0.4232,
+            0.12880000000000003
+          ],
+          "tip": [
+            0.39,
+            0.5980000000000001,
+            0.18200000000000002
+          ],
+          "twig": [
+            0.18,
+            0.13,
+            0.08
+          ],
+          "size": 1.6,
+          "planes": 2,
+          "count": 3,
+          "translucency": 0.5,
+          "stiffness": 0.45
+        },
+        {
+          "id": "leaves-silver-birch",
+          "leaf": "leaf",
+          "twigs": 4,
+          "fan": 0.7,
+          "droop": 0.5,
+          "leaves": 8,
+          "length": 0.09,
+          "width": 0.6,
+          "angle": 45,
+          "color": [
+            0.36800000000000005,
+            0.4968000000000001,
+            0.18400000000000002
+          ],
+          "tip": [
+            0.52,
+            0.7020000000000001,
+            0.26
+          ],
+          "twig": [
+            0.18,
+            0.13,
+            0.08
+          ],
+          "size": 1.6,
+          "planes": 2,
+          "count": 3,
+          "translucency": 0.5,
+          "stiffness": 0.45
+        },
+        {
+          "id": "leaves-thicket",
+          "leaf": "leaf",
+          "twigs": 4,
+          "fan": 0.7,
+          "droop": 0.3,
+          "leaves": 5,
+          "length": 0.12,
+          "width": 0.5,
+          "angle": 45,
+          "color": [
+            0.18400000000000002,
+            0.3312,
+            0.1104
+          ],
+          "tip": [
+            0.26,
+            0.46799999999999997,
+            0.156
+          ],
+          "twig": [
+            0.18,
+            0.13,
+            0.08
+          ],
+          "size": 1.4,
+          "planes": 2,
+          "count": 3,
+          "translucency": 0.5,
+          "stiffness": 0.45
+        }
+      ],
+      "rules": {
+        "e-fir-01": "needles-fir",
+        "e-spruce-01": "needles-spruce",
+        "e-pine-01": "needles-pine",
+        "e-oak-01": "leaves-oak",
+        "e-oak-02": "leaves-oak",
+        "e-beech-01": "leaves-beech",
+        "e-silver-birch-01": "leaves-silver-birch",
+        "thicket": "leaves-thicket"
+      }
+    }
+  },
+  "camera": {
+    "target": [
+      -170,
+      12.47,
+      -60
+    ],
+    "distance": 6,
+    "yaw": 3.946,
+    "pitch": 0.2,
+    "maxDistance": 900
+  },
+  "walk": {
+    "eye": [
+      -150,
+      10.79,
+      -140
+    ],
+    "label": "Walk on the path"
+  },
+  "player": {
+    "spawn": [
+      -150,
+      9.49,
+      -140
+    ]
+  },
+  "water": {
+    "sea": {
+      "level": 0,
+      "point": [
+        -352,
+        -352
+      ]
+    }
+  },
+  "terrain": {
+    "id": "terrain",
+    "name": "Hillside",
+    "material": "stone",
+    "smooth": true,
+    "origin": [
+      -400,
+      -40,
+      -400
+    ],
+    "height": 768,
+    "extent": {
+      "min": [
+        0,
+        0
+      ],
+      "max": [
+        1250,
+        1250
+      ]
+    },
+    "blocks": {
+      "depth": 128,
+      "headroom": 64
+    },
+    "tree": {
+      "rootLevel": 9,
+      "roots": [
+        26,
+        8,
+        26
+      ]
+    },
+    "stream": {
+      "radius": 6,
+      "margin": 1.5
+    },
+    "clearings": [
+      {
+        "box": [
+          140,
+          120,
+          210,
+          190
+        ]
+      }
+    ],
+    "scatter": [
+      {
+        "id": "e-oak-01",
+        "name": "Stocky broadleaf 1",
+        "prefab": "e-oak-01",
+        "material": "wood",
+        "density": 0.006,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 41,
+        "below": 72,
+        "zone": "f-timber"
+      },
+      {
+        "id": "e-beech-01",
+        "name": "Slender broadleaf 1",
+        "prefab": "e-beech-01",
+        "material": "wood",
+        "density": 0.006,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 41,
+        "below": 72,
+        "zone": "f-timber"
+      },
+      {
+        "id": "e-silver-birch-01",
+        "name": "Light, supple broadleaf 1",
+        "prefab": "e-silver-birch-01",
+        "material": "wood",
+        "density": 0.006,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 41,
+        "below": 72,
+        "zone": "f-timber"
+      },
+      {
+        "id": "e-oak-02",
+        "name": "Stocky broadleaf 2",
+        "prefab": "e-oak-02",
+        "material": "wood",
+        "density": 0.006,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 41,
+        "below": 72,
+        "zone": "f-timber"
+      },
+      {
+        "id": "e-fir-01",
+        "name": "Conifer in whorls 1",
+        "prefab": "e-fir-01",
+        "material": "wood",
+        "density": 0.01,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 62,
+        "zone": "f-timber"
+      },
+      {
+        "id": "e-spruce-01",
+        "name": "Conifer with drooping branches 1",
+        "prefab": "e-spruce-01",
+        "material": "wood",
+        "density": 0.01,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 62,
+        "zone": "f-timber"
+      },
+      {
+        "id": "e-pine-01",
+        "name": "High-boled pine 1",
+        "prefab": "e-pine-01",
+        "material": "wood",
+        "density": 0.01,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 62,
+        "zone": "f-timber"
+      },
+      {
+        "id": "bracken",
+        "name": "Fern",
+        "prefab": "fern",
+        "material": "foliage",
+        "density": 0.09,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "above": 41,
+        "zone": "f-timber",
+        "cluster": {
+          "scale": 8,
+          "threshold": 0.35
+        }
+      },
+      {
+        "id": "big-rock-mossy",
+        "name": "Mossy rock",
+        "prefab": "mossy-boulder",
+        "material": "f-rock",
+        "density": 0.004,
+        "variants": 3,
+        "placeMode": "lowest",
+        "sink": 0.12,
+        "physics": {
+          "boxBudget": 2
+        },
+        "above": 40.5
+      },
+      {
+        "id": "thicket",
+        "name": "Bush",
+        "prefab": "e-thicket-01",
+        "material": "foliage",
+        "density": 0.01,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "above": 41
+      },
+      {
+        "id": "grasses",
+        "name": "Grasses",
+        "prefab": "grass-tuft",
+        "material": "stem",
+        "density": 0.3,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "decor": true,
+        "above": 40.5,
+        "outside": "f-timber"
+      },
+      {
+        "id": "blossoms",
+        "name": "Flowers",
+        "prefab": "flowers",
+        "material": "stem",
+        "density": 0.05,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "decor": true,
+        "above": 40.5,
+        "outside": "f-timber"
+      },
+      {
+        "id": "stump",
+        "name": "Stump",
+        "prefab": "e-stump-01",
+        "material": "wood",
+        "density": 0.002,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.03,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "above": 41,
+        "zone": "f-timber"
+      },
+      {
+        "id": "trunk-layer",
+        "name": "Fallen trunk",
+        "prefab": "e-trunk-01",
+        "material": "wood",
+        "density": 0.0015,
+        "variants": 2,
+        "placeMode": "lowest",
+        "sink": 0.06,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 41,
+        "zone": "f-timber"
+      },
+      {
+        "id": "bracken-foot",
+        "name": "Fern at the foot of the oaks",
+        "prefab": "fern",
+        "material": "foliage",
+        "density": 2.5,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "around": {
+          "rule": "e-oak-01",
+          "radius": [
+            1,
+            3.5
+          ]
+        },
+        "slope": [
+          0,
+          30
+        ]
+      }
+    ],
+    "generator": {
+      "type": "terrain",
+      "params": {
+        "seed": 42,
+        "base": 0,
+        "amplitude": 0,
+        "wavelength": 3000,
+        "warp": 0,
+        "roughness": 4,
+        "octaves": 4,
+        "undulation": 30,
+        "undulationScale": 800,
+        "mounds": 120,
+        "moundScale": 2000,
+        "surface": "f-grass",
+        "under": "stone",
+        "surfaceDepth": 10,
+        "soil": "soil",
+        "soilDepth": 60,
+        "steep": {
+          "slope": 1.2,
+          "surface": "f-rock"
+        },
+        "heightmap": {
+          "origin": [
+            0,
+            0
+          ],
+          "step": 5000,
+          "size": [
+            17,
+            17
+          ],
+          "heights": [
+            4318,
+            4194,
+            4129,
+            4215,
+            4334,
+            4393,
+            4459,
+            4541,
+            4639,
+            4750,
+            4871,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            4194,
+            3881,
+            3718,
+            3933,
+            4238,
+            4429,
+            4538,
+            4639,
+            4750,
+            4871,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            4129,
+            3718,
+            3504,
+            3791,
+            4241,
+            4500,
+            4635,
+            4749,
+            4871,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            4215,
+            3933,
+            3791,
+            4039,
+            4391,
+            4611,
+            4747,
+            4871,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            4334,
+            4238,
+            4241,
+            4391,
+            4585,
+            4740,
+            4870,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            4393,
+            4429,
+            4500,
+            4611,
+            4740,
+            4869,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            4459,
+            4538,
+            4635,
+            4747,
+            4870,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            6916,
+            4541,
+            4639,
+            4749,
+            4871,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            6916,
+            7123,
+            4639,
+            4750,
+            4871,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            6916,
+            7123,
+            7335,
+            4750,
+            4871,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            6916,
+            7123,
+            7335,
+            7551,
+            4871,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            6916,
+            7123,
+            7335,
+            7551,
+            7771,
+            5003,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            6916,
+            7123,
+            7335,
+            7551,
+            7771,
+            7996,
+            5143,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            6916,
+            7123,
+            7335,
+            7551,
+            7771,
+            7996,
+            8225,
+            5292,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            6916,
+            7123,
+            7335,
+            7551,
+            7771,
+            7996,
+            8225,
+            8458,
+            5448,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            6916,
+            7123,
+            7335,
+            7551,
+            7771,
+            7996,
+            8225,
+            8458,
+            8694,
+            5611,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            6916,
+            7123,
+            7335,
+            7551,
+            7771,
+            7996,
+            8225,
+            8458,
+            8694,
+            8935,
+            5780,
+            5955,
+            6137,
+            6324,
+            6516,
+            6713,
+            6916,
+            7123,
+            7335,
+            7551,
+            7771,
+            7996,
+            8225,
+            8458,
+            8694,
+            8935,
+            9179
+          ]
+        },
+        "zones": [
+          {
+            "id": "f-timber",
+            "polygon": [
+              [
+                65000,
+                2000
+              ],
+              [
+                78000,
+                2000
+              ],
+              [
+                78000,
+                78000
+              ],
+              [
+                2000,
+                78000
+              ],
+              [
+                2000,
+                65000
+              ]
+            ],
+            "transition": 1500,
+            "cell": 400
+          },
+          {
+            "id": "f-cobble",
+            "path": [
+              [
+                10000,
+                13000
+              ],
+              [
+                15000,
+                18000
+              ],
+              [
+                20000,
+                21000
+              ],
+              [
+                25000,
+                26000
+              ]
+            ],
+            "width": 300,
+            "transition": 60,
+            "cell": 50
+          },
+          {
+            "id": "f-earth",
+            "path": [
+              [
+                25000,
+                26000
+              ],
+              [
+                30000,
+                29000
+              ],
+              [
+                35000,
+                34000
+              ],
+              [
+                40000,
+                37000
+              ]
+            ],
+            "width": 300,
+            "transition": 120,
+            "cell": 50
+          }
+        ],
+        "rules": [
+          {
+            "zone": "f-cobble",
+            "surface": "f-cobble",
+            "soil": "gravel",
+            "soilDepth": 30
+          },
+          {
+            "zone": "f-earth",
+            "surface": "f-earth",
+            "soil": "soil",
+            "soilDepth": 60
+          },
+          {
+            "zone": "f-timber",
+            "surface": "f-humus",
+            "soil": "soil",
+            "soilDepth": 80
+          },
+          {
+            "surface": "sand",
+            "above": 3700,
+            "below": 4020
+          }
+        ]
+      }
+    }
+  },
+  "objects": [
+    {
+      "id": "block",
+      "name": "Mossy block",
+      "mode": "STATIC",
+      "prefab": "mossy-boulder",
+      "material": "f-rock",
+      "position": [
+        -147,
+        10.09,
+        -142
+      ],
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.12,
+      "physics": {
+        "boxBudget": 2
+      }
+    }
+  ],
+  "views": [
+    {
+      "id": "ground",
+      "label": "The ground at 1.5 m",
+      "detail": "Where the path's cobbles meet the beaten earth, looking down",
+      "target": [
+        -150,
+        10.09,
+        -140
+      ],
+      "distance": 4,
+      "yaw": 4.172,
+      "pitch": 0.45,
+      "pos": [
+        -150,
+        10.79,
+        -140
+      ]
+    },
+    {
+      "id": "hillside",
+      "label": "The hills",
+      "detail": "The wooded hillside at 70 m, from the meadow",
+      "target": [
+        -170,
+        12.47,
+        -60
+      ],
+      "distance": 4,
+      "yaw": 3.946,
+      "pitch": 0.02,
+      "pos": [
+        -170,
+        13.17,
+        -60
+      ]
+    },
+    {
+      "id": "under-timber",
+      "label": "The undergrowth",
+      "detail": "Among the conifers, at the top of the hillside",
+      "target": [
+        250,
+        38.97,
+        250
+      ],
+      "distance": 4,
+      "yaw": 0.8,
+      "pitch": 0.05,
+      "pos": [
+        250,
+        39.67,
+        250
+      ]
+    },
+    {
+      "id": "bark",
+      "label": "A trunk",
+      "detail": "A trunk at 1.5 m, in the wood",
+      "target": [
+        56,
+        25.73,
+        121.78
+      ],
+      "distance": 4,
+      "yaw": 3.878,
+      "pitch": 0.1,
+      "pos": [
+        56,
+        26.43,
+        121.78
+      ]
+    },
+    {
+      "id": "forest-edge",
+      "label": "The forest edge at 150 m",
+      "detail": "The wood's edge seen from the meadow, at 160 m",
+      "target": [
+        -280,
+        9.65,
+        -80
+      ],
+      "distance": 4,
+      "yaw": 3.927,
+      "pitch": 0,
+      "pos": [
+        -280,
+        10.35,
+        -80
+      ]
+    },
+    {
+      "id": "fall",
+      "label": "A tree to fell",
+      "detail": "At the edge of the clearing, a broadleaf within an axe's reach",
+      "target": [
+        137.96,
+        30.91,
+        162.45
+      ],
+      "distance": 4,
+      "yaw": 1.897,
+      "pitch": 0.1,
+      "pos": [
+        137.96,
+        31.61,
+        162.45
+      ]
+    },
+    {
+      "id": "pond",
+      "label": "The pond's edge",
+      "detail": "The pond's shore at the foot of the path",
+      "target": [
+        -290,
+        -0.67,
+        -262
+      ],
+      "distance": 4,
+      "yaw": 0.711,
+      "pitch": 0.15,
+      "pos": [
+        -290,
+        0.03,
+        -262
+      ]
+    }
+  ]
+}

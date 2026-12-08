@@ -1,0 +1,77 @@
+{
+ "prefabs": {
+  "fortress": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": { "min": [0, 0, 0], "max": [512, 230, 512] },
+   "definitions": {
+    "merlons-x": { "op": "repeat", "count": [32, 1, 1], "step": [16, 0, 0], "child": { "op": "box", "size": [8, 8, 8] } },
+    "merlons-z": { "op": "repeat", "count": [1, 1, 32], "step": [0, 0, 16], "child": { "op": "box", "size": [8, 8, 8] } },
+    "tower": {
+     "op": "union",
+     "children": [
+      {
+       "op": "difference",
+       "base": { "op": "box", "size": [64, 150, 64] },
+       "subtract": [
+        { "op": "box", "size": [48, 140, 48], "transform": { "position": [8, 6, 8] } },
+        { "op": "repeat", "count": [1, 4, 1], "step": [0, 32, 0], "child": { "op": "box", "size": [4, 12, 70], "transform": { "position": [30, 30, -3] } } },
+        { "op": "repeat", "count": [1, 4, 1], "step": [0, 32, 0], "child": { "op": "box", "size": [70, 12, 4], "transform": { "position": [-3, 46, 30] } } }
+       ]
+      },
+      { "op": "repeat", "count": [4, 1, 1], "step": [16, 0, 0], "child": { "op": "box", "size": [8, 8, 8], "transform": { "position": [0, 150, 0] } } },
+      { "op": "repeat", "count": [4, 1, 1], "step": [16, 0, 0], "child": { "op": "box", "size": [8, 8, 8], "transform": { "position": [0, 150, 56] } } },
+      { "op": "cone", "radiusBottom": 32, "radiusTop": 0, "height": 60, "material": "terracotta", "transform": { "position": [32, 162, 32] } }
+     ]
+    }
+   },
+   "root": {
+    "op": "union",
+    "material": "stone",
+    "children": [
+     { "op": "box", "size": [512, 4, 512], "material": "limestone" },
+     {
+      "op": "difference",
+      "base": {
+       "op": "union",
+       "children": [
+        { "op": "box", "size": [512, 100, 8], "transform": { "position": [0, 4, 0] } },
+        { "op": "box", "size": [512, 100, 8], "transform": { "position": [0, 4, 504] } },
+        { "op": "box", "size": [8, 100, 512], "transform": { "position": [0, 4, 0] } },
+        { "op": "box", "size": [8, 100, 512], "transform": { "position": [504, 4, 0] } }
+       ]
+      },
+      "subtract": [
+       { "op": "box", "size": [48, 56, 16], "transform": { "position": [232, 4, 500] } },
+       { "op": "cylinder", "radius": 24, "height": 16, "transform": { "position": [256, 60, 500], "rotation": [0.7071068, 0, 0, 0.7071068] } }
+      ]
+     },
+     { "op": "instance", "ref": "merlons-x", "transform": { "position": [0, 104, 0] } },
+     { "op": "instance", "ref": "merlons-x", "transform": { "position": [0, 104, 504] } },
+     { "op": "instance", "ref": "merlons-z", "transform": { "position": [0, 104, 0] } },
+     { "op": "instance", "ref": "merlons-z", "transform": { "position": [504, 104, 0] } },
+     { "op": "instance", "ref": "tower", "transform": { "position": [0, 4, 0] } },
+     { "op": "instance", "ref": "tower", "transform": { "position": [448, 4, 0] } },
+     { "op": "instance", "ref": "tower", "transform": { "position": [0, 4, 448] } },
+     { "op": "instance", "ref": "tower", "transform": { "position": [448, 4, 448] } },
+     {
+      "op": "difference",
+      "base": { "op": "box", "size": [160, 160, 160], "transform": { "position": [176, 4, 176] } },
+      "subtract": [
+       { "op": "box", "size": [144, 150, 144], "transform": { "position": [184, 8, 184] } },
+       { "op": "box", "size": [24, 40, 16], "transform": { "position": [244, 8, 330] } },
+       { "op": "repeat", "count": [4, 3, 1], "step": [32, 48, 0], "child": { "op": "box", "size": [8, 16, 180], "transform": { "position": [204, 50, 166] } } }
+      ]
+     },
+     { "op": "repeat", "count": [1, 2, 1], "step": [0, 52, 0], "child": { "op": "box", "size": [144, 4, 144], "material": "wood", "transform": { "position": [184, 56, 184] } } },
+     { "op": "pyramid", "size": [176, 60, 176], "material": "terracotta", "transform": { "position": [168, 164, 168] } },
+     {
+      "op": "difference",
+      "base": { "op": "cylinder", "radius": 10, "height": 10, "transform": { "position": [110, 4, 300] } },
+      "subtract": [{ "op": "cylinder", "radius": 7, "height": 10, "transform": { "position": [110, 6, 300] } }]
+     }
+    ]
+   }
+  }
+ }
+}

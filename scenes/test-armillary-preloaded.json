@@ -1,0 +1,275 @@
+{
+ "format": "voxel-scene/1",
+ "name": "Armillary sphere rings (preloaded)",
+ "detail": "Phase 16 bench: the rings of the game's Sol demo",
+ "seed": 1,
+ "environment": {
+  "sky": [
+   0.016,
+   0.037,
+   0.065
+  ],
+  "fog": [
+   0.016,
+   0.037,
+   0.065
+  ],
+  "fogDensity": 0.003,
+  "farDistance": 90
+ },
+ "camera": {
+  "target": [
+   -1.3,
+   2.6,
+   -0.8
+  ],
+  "distance": 6,
+  "yaw": 0.6,
+  "pitch": 0.2
+ },
+ "views": [
+  {
+   "id": "all",
+   "label": "Rings",
+   "target": [
+    -1.3,
+    2.6,
+    -0.8
+   ],
+   "distance": 6,
+   "yaw": 0.6,
+   "pitch": 0.2
+  }
+ ],
+ "prefabs": {
+  "armillary-meridian": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     274,
+     8,
+     274
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     274,
+     8,
+     274
+    ],
+    "child": {
+     "op": "union",
+     "children": [
+      {
+       "op": "torus",
+       "radius": 129,
+       "tube": 4,
+       "material": "copper"
+      },
+      {
+       "op": "radialArray",
+       "child": {
+        "op": "box",
+        "size": [
+         4,
+         2,
+         9
+        ],
+        "material": "copper",
+        "transform": {
+         "position": [
+          127,
+          -1,
+          -4.5
+         ]
+        }
+       },
+       "count": 48
+      }
+     ],
+     "transform": {
+      "position": [
+       137,
+       4,
+       137
+      ]
+     }
+    }
+   }
+  },
+  "armillary-ecliptic": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     244,
+     6,
+     244
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     244,
+     6,
+     244
+    ],
+    "child": {
+     "op": "union",
+     "children": [
+      {
+       "op": "torus",
+       "radius": 115,
+       "tube": 3,
+       "material": "copper"
+      }
+     ],
+     "transform": {
+      "position": [
+       122,
+       3,
+       122
+      ]
+     }
+    }
+   }
+  },
+  "armillary-equator": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     296,
+     4,
+     296
+    ]
+   },
+   "root": {
+    "op": "clip",
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     296,
+     4,
+     296
+    ],
+    "child": {
+     "op": "union",
+     "children": [
+      {
+       "op": "torus",
+       "radius": 142,
+       "tube": 2,
+       "material": "copper"
+      }
+     ],
+     "transform": {
+      "position": [
+       148,
+       2,
+       148
+      ]
+     }
+    }
+   }
+  }
+ },
+ "objects": [
+  {
+   "id": "armillary-meridian",
+   "name": "armillary-meridian",
+   "prefab": "armillary-meridian",
+   "mode": "STATIC",
+   "material": "copper",
+   "position": [
+    -1.37,
+    3.7600000000000002,
+    -0.040000000000000084
+   ],
+   "rotation": [
+    0.7071067811865475,
+    0,
+    0,
+    0.7071067811865476
+   ],
+   "physics": {
+    "boxBudget": 1
+   },
+   "regional": false
+  },
+  {
+   "id": "armillary-ecliptic",
+   "name": "armillary-ecliptic",
+   "prefab": "armillary-ecliptic",
+   "mode": "STATIC",
+   "material": "copper",
+   "position": [
+    -1.22,
+    3.199648621162253,
+    -0.9131095828267615
+   ],
+   "rotation": [
+    0.36627252908604757,
+    0,
+    0,
+    0.9305076219123143
+   ],
+   "physics": {
+    "boxBudget": 1
+   },
+   "regional": false
+  },
+  {
+   "id": "armillary-equator",
+   "name": "armillary-equator",
+   "prefab": "armillary-equator",
+   "mode": "STATIC",
+   "material": "copper",
+   "position": [
+    -1.166100293737882,
+    1.4784024435396805,
+    -1.48
+   ],
+   "rotation": [
+    0,
+    0,
+    0.31930878585700095,
+    0.9476507264148157
+   ],
+   "physics": {
+    "boxBudget": 1
+   },
+   "regional": false
+  }
+ ]
+}

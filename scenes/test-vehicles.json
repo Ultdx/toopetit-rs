@@ -1,0 +1,1981 @@
+{
+ "format": "voxel-scene/1",
+ "name": "The vehicles",
+ "detail": "Phase 25: a snowy ridge (40 cm of snow), grassy slopes and a sandy floor; a car, a tank and a plane that leave their tracks there, footprints",
+ "seed": 25,
+ "palette": [
+  {
+   "id": "bodywork",
+   "matter": "steel",
+   "look": {
+    "id": "bodywork",
+    "color": [
+     0.55,
+     0.06,
+     0.04
+    ],
+    "roughness": 0.3,
+    "metallic": 0.2
+   }
+  },
+  {
+   "id": "pane",
+   "matter": "plastic",
+   "look": {
+    "id": "pane",
+    "color": [
+     0.7,
+     0.8,
+     0.85
+    ],
+    "opacity": 0.25,
+    "tint": [
+     0.6,
+     0.75,
+     0.8
+    ],
+    "roughness": 0.05
+   }
+  },
+  {
+   "id": "khaki",
+   "matter": "steel",
+   "look": {
+    "id": "khaki",
+    "color": [
+     0.2,
+     0.23,
+     0.11
+    ],
+    "roughness": 0.75
+   }
+  },
+  {
+   "id": "tread",
+   "matter": "steel",
+   "look": {
+    "id": "tread",
+    "color": [
+     0.08,
+     0.08,
+     0.07
+    ],
+    "roughness": 0.6,
+    "metallic": 0.4
+   }
+  },
+  {
+   "id": "tyre",
+   "matter": "rubber",
+   "look": {"id":"tyre","color":[0.035,0.035,0.04],"roughness":0.85}
+  }
+ ],
+ "prefabs": {
+  "car-body": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     180,
+     125,
+     430
+    ]
+   },
+   "root": {
+    "op": "union",
+    "material": "bodywork",
+    "children": [
+     {
+      "op": "difference",
+      "base": {
+       "op": "roundedBox",
+       "size": [
+        176,
+        60,
+        430
+       ],
+       "radius": 10,
+       "transform": {
+        "position": [
+         2,
+         6,
+         0
+        ]
+       }
+      },
+      "subtract": [
+       {
+        "op": "cylinder",
+        "radius": 41,
+        "height": 46,
+        "transform": {
+         "position": [
+          -1,
+          15,
+          80
+         ],
+         "rotation": [
+          0,
+          0,
+          -0.70710678,
+          0.70710678
+         ]
+        }
+       },
+       {
+        "op": "cylinder",
+        "radius": 41,
+        "height": 46,
+        "transform": {
+         "position": [
+          135,
+          15,
+          80
+         ],
+         "rotation": [
+          0,
+          0,
+          -0.70710678,
+          0.70710678
+         ]
+        }
+       },
+       {
+        "op": "cylinder",
+        "radius": 41,
+        "height": 46,
+        "transform": {
+         "position": [
+          -1,
+          15,
+          350
+         ],
+         "rotation": [
+          0,
+          0,
+          -0.70710678,
+          0.70710678
+         ]
+        }
+       },
+       {
+        "op": "cylinder",
+        "radius": 41,
+        "height": 46,
+        "transform": {
+         "position": [
+          135,
+          15,
+          350
+         ],
+         "rotation": [
+          0,
+          0,
+          -0.70710678,
+          0.70710678
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "op": "roundedBox",
+      "size": [
+       150,
+       50,
+       205
+      ],
+      "radius": 14,
+      "transform": {
+       "position": [
+        15,
+        62,
+        110
+       ]
+      },
+      "material": "pane"
+     },
+     {
+      "op": "roundedBox",
+      "size": [
+       152,
+       7,
+       190
+      ],
+      "radius": 3,
+      "transform": {
+       "position": [
+        14,
+        108,
+        116
+       ]
+      }
+     },
+     {
+      "op": "box",
+      "size": [
+       178,
+       16,
+       8
+      ],
+      "transform": {
+       "position": [
+        1,
+        10,
+        422
+       ]
+      },
+      "material": "paint-black"
+     },
+     {
+      "op": "box",
+      "size": [
+       178,
+       16,
+       8
+      ],
+      "transform": {
+       "position": [
+        1,
+        10,
+        0
+       ]
+      },
+      "material": "paint-black"
+     },
+     {
+      "op": "box",
+      "size": [
+       26,
+       9,
+       3
+      ],
+      "transform": {
+       "position": [
+        14,
+        46,
+        427
+       ]
+      },
+      "material": "light"
+     },
+     {
+      "op": "box",
+      "size": [
+       26,
+       9,
+       3
+      ],
+      "transform": {
+       "position": [
+        140,
+        46,
+        427
+       ]
+      },
+      "material": "light"
+     }
+    ]
+   }
+  },
+  "car-wheel": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     22,
+     66,
+     66
+    ]
+   },
+   "root": {
+    "op": "union",
+    "children": [
+     {
+      "op": "difference",
+      "material": "tyre",
+      "transform": {
+       "position": [
+        0,
+        33,
+        33
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "base": {
+       "op": "cylinder",
+       "radius": 33,
+       "height": 22
+      },
+      "subtract": [
+       {
+        "op": "radialArray",
+        "count": 22,
+        "child": {
+         "op": "box",
+         "size": [
+          5,
+          22,
+          3
+         ],
+         "transform": {
+          "position": [
+           29,
+           0,
+           -1.5
+          ]
+         }
+        }
+       }
+      ]
+     },
+     {
+      "op": "cylinder",
+      "radius": 19,
+      "height": 22,
+      "transform": {
+       "position": [
+        0,
+        33,
+        33
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "aluminium"
+     },
+     {
+      "op": "cylinder",
+      "radius": 7,
+      "height": 22,
+      "transform": {
+       "position": [
+        0,
+        33,
+        33
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "paint-black"
+     }
+    ]
+   }
+  },
+  "tank-hull": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     340,
+     210,
+     800
+    ]
+   },
+   "root": {
+    "op": "union",
+    "material": "khaki",
+    "children": [
+     {
+      "op": "roundedBox",
+      "size": [
+       236,
+       72,
+       600
+      ],
+      "radius": 10,
+      "transform": {
+       "position": [
+        52,
+        44,
+        40
+       ]
+      }
+     },
+     {
+      "op": "wedge",
+      "size": [
+       236,
+       50,
+       90
+      ],
+      "transform": {
+       "position": [
+        52,
+        66,
+        600
+       ]
+      }
+     },
+     {
+      "op": "roundedBox",
+      "size": [
+       340,
+       20,
+       620
+      ],
+      "radius": 4,
+      "transform": {
+       "position": [
+        0,
+        112,
+        30
+       ]
+      }
+     },
+     {
+      "op": "roundedBox",
+      "size": [
+       184,
+       66,
+       230
+      ],
+      "radius": 22,
+      "transform": {
+       "position": [
+        78,
+        130,
+        250
+       ]
+      }
+     },
+     {
+      "op": "cylinder",
+      "radius": 26,
+      "height": 18,
+      "transform": {
+       "position": [
+        124,
+        192,
+        300
+       ]
+      },
+      "material": "khaki"
+     },
+     {
+      "op": "box",
+      "size": [
+       64,
+       40,
+       24
+      ],
+      "transform": {
+       "position": [
+        138,
+        142,
+        476
+       ]
+      }
+     },
+     {
+      "op": "cylinder",
+      "radius": 10,
+      "height": 300,
+      "transform": {
+       "position": [
+        170,
+        162,
+        498
+       ],
+       "rotation": [
+        0.70710678,
+        0,
+        0,
+        0.70710678
+       ]
+      }
+     },
+     {
+      "op": "cylinder",
+      "radius": 13,
+      "height": 50,
+      "transform": {
+       "position": [
+        170,
+        162,
+        750
+       ],
+       "rotation": [
+        0.70710678,
+        0,
+        0,
+        0.70710678
+       ]
+      }
+     },
+     {
+      "op": "box",
+      "size": [
+       30,
+       14,
+       60
+      ],
+      "transform": {
+       "position": [
+        40,
+        126,
+        80
+       ]
+      },
+      "material": "paint-black"
+     }
+    ]
+   }
+  },
+  "tank-track": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     51,
+     92,
+     621
+    ]
+   },
+   "root": {
+    "op": "union",
+    "children": [
+     {
+      "op": "extrude",
+      "material": "tread",
+      "depth": 50,
+      "transform": {
+       "position": [
+        50,
+        0,
+        0
+       ],
+       "rotation": [
+        0,
+        -0.70710678,
+        0,
+        0.70710678
+       ]
+      },
+      "profile": {
+       "op": "polygon",
+       "points": [
+        [
+         575.0,
+         0.0
+        ],
+        [
+         588.91,
+         2.2
+        ],
+        [
+         601.45,
+         8.59
+        ],
+        [
+         611.41,
+         18.55
+        ],
+        [
+         617.8,
+         31.09
+        ],
+        [
+         620.0,
+         45.0
+        ],
+        [
+         617.8,
+         58.91
+        ],
+        [
+         611.41,
+         71.45
+        ],
+        [
+         601.45,
+         81.41
+        ],
+        [
+         588.91,
+         87.8
+        ],
+        [
+         575.0,
+         90.0
+        ],
+        [
+         45.0,
+         90.0
+        ],
+        [
+         31.09,
+         87.8
+        ],
+        [
+         18.55,
+         81.41
+        ],
+        [
+         8.59,
+         71.45
+        ],
+        [
+         2.2,
+         58.91
+        ],
+        [
+         0.0,
+         45.0
+        ],
+        [
+         2.2,
+         31.09
+        ],
+        [
+         8.59,
+         18.55
+        ],
+        [
+         18.55,
+         8.59
+        ],
+        [
+         31.09,
+         2.2
+        ],
+        [
+         45.0,
+         0.0
+        ]
+       ],
+       "holes": [
+        [
+         [
+          47.0,
+          8.0
+         ],
+         [
+          35.57,
+          9.81
+         ],
+         [
+          25.25,
+          15.07
+         ],
+         [
+          17.07,
+          23.25
+         ],
+         [
+          11.81,
+          33.57
+         ],
+         [
+          10.0,
+          45.0
+         ],
+         [
+          11.81,
+          56.43
+         ],
+         [
+          17.07,
+          66.75
+         ],
+         [
+          25.25,
+          74.93
+         ],
+         [
+          35.57,
+          80.19
+         ],
+         [
+          47.0,
+          82.0
+         ],
+         [
+          573.0,
+          82.0
+         ],
+         [
+          584.43,
+          80.19
+         ],
+         [
+          594.75,
+          74.93
+         ],
+         [
+          602.93,
+          66.75
+         ],
+         [
+          608.19,
+          56.43
+         ],
+         [
+          610.0,
+          45.0
+         ],
+         [
+          608.19,
+          33.57
+         ],
+         [
+          602.93,
+          23.25
+         ],
+         [
+          594.75,
+          15.07
+         ],
+         [
+          584.43,
+          9.81
+         ],
+         [
+          573.0,
+          8.0
+         ]
+        ]
+       ]
+      }
+     },
+     {
+      "op": "cylinder",
+      "radius": 36,
+      "height": 50,
+      "transform": {
+       "position": [
+        0,
+        40,
+        100
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "khaki"
+     },
+     {
+      "op": "cylinder",
+      "radius": 36,
+      "height": 50,
+      "transform": {
+       "position": [
+        0,
+        40,
+        190
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "khaki"
+     },
+     {
+      "op": "cylinder",
+      "radius": 36,
+      "height": 50,
+      "transform": {
+       "position": [
+        0,
+        40,
+        280
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "khaki"
+     },
+     {
+      "op": "cylinder",
+      "radius": 36,
+      "height": 50,
+      "transform": {
+       "position": [
+        0,
+        40,
+        370
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "khaki"
+     },
+     {
+      "op": "cylinder",
+      "radius": 36,
+      "height": 50,
+      "transform": {
+       "position": [
+        0,
+        40,
+        460
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "khaki"
+     },
+     {
+      "op": "cylinder",
+      "radius": 36,
+      "height": 50,
+      "transform": {
+       "position": [
+        0,
+        40,
+        550
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "khaki"
+     },
+     {
+      "op": "cylinder",
+      "radius": 30,
+      "height": 50,
+      "transform": {
+       "position": [
+        0,
+        52,
+        32
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "khaki"
+     },
+     {
+      "op": "cylinder",
+      "radius": 30,
+      "height": 50,
+      "transform": {
+       "position": [
+        0,
+        52,
+        588
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "khaki"
+     }
+    ]
+   }
+  },
+  "plane-body": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     1000,
+     300,
+     760
+    ]
+   },
+   "root": {
+    "op": "union",
+    "material": "aluminium",
+    "children": [
+     {
+      "op": "capsule",
+      "radius": 55,
+      "height": 690,
+      "transform": {
+       "position": [
+        500,
+        140,
+        40
+       ],
+       "rotation": [
+        0.70710678,
+        0,
+        0,
+        0.70710678
+       ]
+      }
+     },
+     {
+      "op": "roundedBox",
+      "size": [
+       1000,
+       12,
+       150
+      ],
+      "radius": 5,
+      "transform": {
+       "position": [
+        0,
+        112,
+        330
+       ]
+      }
+     },
+     {
+      "op": "roundedBox",
+      "size": [
+       200,
+       13,
+       152
+      ],
+      "radius": 5,
+      "transform": {
+       "position": [
+        400,
+        111,
+        329
+       ]
+      },
+      "material": "bodywork"
+     },
+     {
+      "op": "roundedBox",
+      "size": [
+       340,
+       8,
+       80
+      ],
+      "radius": 4,
+      "transform": {
+       "position": [
+        330,
+        150,
+        48
+       ]
+      }
+     },
+     {
+      "op": "roundedBox",
+      "size": [
+       10,
+       130,
+       95
+      ],
+      "radius": 4,
+      "transform": {
+       "position": [
+        495,
+        165,
+        40
+       ]
+      },
+      "material": "bodywork"
+     },
+     {
+      "op": "ellipsoid",
+      "radii": [
+       42,
+       36,
+       110
+      ],
+      "material": "pane",
+      "transform": {
+       "position": [
+        500,
+        190,
+        470
+       ]
+      }
+     },
+     {
+      "op": "cylinder",
+      "radius": 52,
+      "height": 30,
+      "transform": {
+       "position": [
+        500,
+        140,
+        700
+       ],
+       "rotation": [
+        0.70710678,
+        0,
+        0,
+        0.70710678
+       ]
+      },
+      "material": "paint-black"
+     },
+     {
+      "op": "cone",
+      "radiusBottom": 20,
+      "radiusTop": 4,
+      "height": 22,
+      "material": "bodywork",
+      "transform": {
+       "position": [
+        500,
+        140,
+        730
+       ],
+       "rotation": [
+        0.70710678,
+        0,
+        0,
+        0.70710678
+       ]
+      }
+     },
+     {
+      "op": "box",
+      "size": [
+       8,
+       70,
+       8
+      ],
+      "transform": {
+       "position": [
+        326,
+        46,
+        336
+       ]
+      }
+     },
+     {
+      "op": "box",
+      "size": [
+       8,
+       70,
+       8
+      ],
+      "transform": {
+       "position": [
+        666,
+        46,
+        336
+       ]
+      }
+     },
+     {
+      "op": "box",
+      "size": [
+       8,
+       76,
+       8
+      ],
+      "transform": {
+       "position": [
+        496,
+        40,
+        646
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "plane-propeller": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     190,
+     190,
+     8
+    ]
+   },
+   "root": {
+    "op": "union",
+    "material": "paint-black",
+    "children": [
+     {
+      "op": "box",
+      "size": [
+       190,
+       16,
+       4
+      ],
+      "transform": {
+       "position": [
+        0,
+        87,
+        2
+       ]
+      }
+     },
+     {
+      "op": "box",
+      "size": [
+       16,
+       190,
+       4
+      ],
+      "transform": {
+       "position": [
+        87,
+        0,
+        2
+       ]
+      }
+     },
+     {
+      "op": "cylinder",
+      "radius": 14,
+      "height": 8,
+      "transform": {
+       "position": [
+        95,
+        95,
+        0
+       ],
+       "rotation": [
+        0.70710678,
+        0,
+        0,
+        0.70710678
+       ]
+      },
+      "material": "aluminium"
+     }
+    ]
+   }
+  },
+  "plane-wheel": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     25,
+     66,
+     66
+    ]
+   },
+   "root": {
+    "op": "union",
+    "children": [
+     {
+      "op": "cylinder",
+      "radius": 33,
+      "height": 25,
+      "transform": {
+       "position": [
+        0,
+        33,
+        33
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "tyre"
+     },
+     {
+      "op": "cylinder",
+      "radius": 18,
+      "height": 25,
+      "transform": {
+       "position": [
+        0,
+        33,
+        33
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "aluminium"
+     }
+    ]
+   }
+  },
+  "plane-nose-wheel": {
+   "format": "voxel-object",
+   "version": 1,
+   "bounds": {
+    "min": [
+     0,
+     0,
+     0
+    ],
+    "max": [
+     18,
+     50,
+     50
+    ]
+   },
+   "root": {
+    "op": "union",
+    "children": [
+     {
+      "op": "cylinder",
+      "radius": 25,
+      "height": 18,
+      "transform": {
+       "position": [
+        0,
+        25,
+        25
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "tyre"
+     },
+     {
+      "op": "cylinder",
+      "radius": 13,
+      "height": 18,
+      "transform": {
+       "position": [
+        0,
+        25,
+        25
+       ],
+       "rotation": [
+        0,
+        0,
+        -0.70710678,
+        0.70710678
+       ]
+      },
+      "material": "aluminium"
+     }
+    ]
+   }
+  }
+ },
+ "world": {
+  "killDepth": 1,
+  "bounds": {
+   "min": [
+    -411,
+    -1,
+    -411
+   ],
+   "max": [
+    408,
+    160,
+    408
+   ]
+  }
+ },
+ "environment": {
+  "sky": [
+   0.42,
+   0.6,
+   0.9
+  ],
+  "fog": [
+   0.8,
+   0.84,
+   0.9
+  ],
+  "viewDistance": 600,
+  "fogStart": 0.7
+ },
+ "camera": {
+  "target": [
+   38,
+   6.6,
+   0
+  ],
+  "distance": 11,
+  "yaw": 0.9,
+  "pitch": 0.35,
+  "maxDistance": 500
+ },
+ "walk": {
+  "eye": [
+   40,
+   7,
+   2
+  ],
+  "label": "Walk in the snow"
+ },
+ "terrain": {
+  "id": "terrain",
+  "name": "Ridge and dell",
+  "material": "snow",
+  "generator": {
+   "type": "terrain",
+   "params": {
+    "seed": 25,
+    "base": 100,
+    "amplitude": 600,
+    "wavelength": 16000,
+    "direction": 0,
+    "warp": 0,
+    "roughness": 3,
+    "octaves": 4,
+    "surface": "snow",
+    "under": "soil",
+    "surfaceDepth": 40,
+    "strata": [
+     {
+      "upTo": 160,
+      "surface": "sand"
+     },
+     {
+      "upTo": 420,
+      "surface": "grass"
+     },
+     {
+      "surface": "snow"
+     }
+    ]
+   }
+  },
+  "origin": [
+   -1.6,
+   -1.0,
+   -1.6
+  ],
+  "height": 1024,
+  "blocks": {
+   "depth": 128,
+   "headroom": 64
+  },
+  "tree": {
+   "rootLevel": 9,
+   "roots": [
+    16,
+    8,
+    16
+   ]
+  },
+  "extent": {
+   "min": [
+    -640,
+    -640
+   ],
+   "max": [
+    640,
+    640
+   ]
+  },
+  "stream": {
+   "radius": 6,
+   "margin": 1.5
+  }
+ },
+ "objects": [
+  {
+   "id": "car",
+   "name": "Car",
+   "mode": "RIGID",
+   "prefab": "car-body",
+   "position": [
+    35.1,
+    6.18,
+    -2.0
+   ],
+   "physics": {
+    "boxBudget": 2
+   },
+   "smooth": true,
+   "vehicle": {
+    "type": "wheels",
+    "mass": 1300,
+    "engine": {
+     "force": 6500,
+     "speed": 38
+    },
+    "brake": 14000,
+    "steer": 32,
+    "grip": 1,
+    "suspension": {
+     "rest": 0.3,
+     "travel": 0.2,
+     "stiffness": 30,
+     "damping": 0.5
+    },
+    "wheels": [
+     {
+      "at": [
+       0.12,
+       0.37,
+       0.8
+      ],
+      "radius": 0.33,
+      "width": 0.22,
+      "steer": false,
+      "part": "car-wheel-0"
+     },
+     {
+      "at": [
+       1.68,
+       0.37,
+       0.8
+      ],
+      "radius": 0.33,
+      "width": 0.22,
+      "steer": false,
+      "part": "car-wheel-1"
+     },
+     {
+      "at": [
+       0.12,
+       0.37,
+       3.5
+      ],
+      "radius": 0.33,
+      "width": 0.22,
+      "steer": true,
+      "part": "car-wheel-2"
+     },
+     {
+      "at": [
+       1.68,
+       0.37,
+       3.5
+      ],
+      "radius": 0.33,
+      "width": 0.22,
+      "steer": true,
+      "part": "car-wheel-3"
+     }
+    ]
+   }
+  },
+  {
+   "id": "car-wheel-0",
+   "name": "Wheel",
+   "mode": "KINEMATIC",
+   "prefab": "car-wheel",
+   "relativeTo": "car",
+   "position": [
+    0.009999999999999995,
+    -0.18000000000000002,
+    0.47000000000000003
+   ]
+  },
+  {
+   "id": "car-wheel-1",
+   "name": "Wheel",
+   "mode": "KINEMATIC",
+   "prefab": "car-wheel",
+   "relativeTo": "car",
+   "position": [
+    1.5699999999999998,
+    -0.18000000000000002,
+    0.47000000000000003
+   ]
+  },
+  {
+   "id": "car-wheel-2",
+   "name": "Wheel",
+   "mode": "KINEMATIC",
+   "prefab": "car-wheel",
+   "relativeTo": "car",
+   "position": [
+    0.009999999999999995,
+    -0.18000000000000002,
+    3.17
+   ]
+  },
+  {
+   "id": "car-wheel-3",
+   "name": "Wheel",
+   "mode": "KINEMATIC",
+   "prefab": "car-wheel",
+   "relativeTo": "car",
+   "position": [
+    1.5699999999999998,
+    -0.18000000000000002,
+    3.17
+   ]
+  },
+  {
+   "id": "tank",
+   "name": "Tank",
+   "mode": "RIGID",
+   "prefab": "tank-hull",
+   "position": [
+    43.3,
+    6.0,
+    -9.0
+   ],
+   "physics": {
+    "boxBudget": 2
+   },
+   "vehicle": {
+    "type": "tracks",
+    "mass": 30000,
+    "engine": {
+     "force": 120000,
+     "speed": 12
+    },
+    "brake": 300000,
+    "grip": 1.4,
+    "sideGrip": 0.5,
+    "suspension": {
+     "rest": 0.25,
+     "travel": 0.2,
+     "stiffness": 25,
+     "damping": 0.5
+    },
+    "track": {
+     "length": 4.8,
+     "width": 0.5
+    },
+    "wheels": [
+     {
+      "at": [
+       0.25,
+       0.617,
+       1.0
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": 1
+     },
+     {
+      "at": [
+       0.25,
+       0.617,
+       1.9
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": 1
+     },
+     {
+      "at": [
+       0.25,
+       0.617,
+       2.8
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": 1
+     },
+     {
+      "at": [
+       0.25,
+       0.617,
+       3.7
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": 1
+     },
+     {
+      "at": [
+       0.25,
+       0.617,
+       4.6
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": 1
+     },
+     {
+      "at": [
+       0.25,
+       0.617,
+       5.5
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": 1
+     },
+     {
+      "at": [
+       3.15,
+       0.617,
+       1.0
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": -1
+     },
+     {
+      "at": [
+       3.15,
+       0.617,
+       1.9
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": -1
+     },
+     {
+      "at": [
+       3.15,
+       0.617,
+       2.8
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": -1
+     },
+     {
+      "at": [
+       3.15,
+       0.617,
+       3.7
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": -1
+     },
+     {
+      "at": [
+       3.15,
+       0.617,
+       4.6
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": -1
+     },
+     {
+      "at": [
+       3.15,
+       0.617,
+       5.5
+      ],
+      "radius": 0.4,
+      "width": 0.5,
+      "side": -1
+     }
+    ],
+    "parts": [
+     {
+      "id": "tank-track-right"
+     },
+     {
+      "id": "tank-track-left"
+     }
+    ]
+   }
+  },
+  {
+   "id": "tank-track-right",
+   "name": "Track",
+   "mode": "KINEMATIC",
+   "prefab": "tank-track",
+   "relativeTo": "tank",
+   "position": [
+    0,
+    0,
+    0.3
+   ]
+  },
+  {
+   "id": "tank-track-left",
+   "name": "Track",
+   "mode": "KINEMATIC",
+   "prefab": "tank-track",
+   "relativeTo": "tank",
+   "position": [
+    2.9,
+    0,
+    0.3
+   ]
+  },
+  {
+   "id": "airplane",
+   "name": "Airplane",
+   "mode": "RIGID",
+   "prefab": "plane-body",
+   "position": [
+    35.0,
+    6.0,
+    -330.0
+   ],
+   "physics": {
+    "boxBudget": 2
+   },
+   "vehicle": {
+    "type": "plane",
+    "mass": 900,
+    "thrust": 4500,
+    "brake": 6000,
+    "steer": 25,
+    "grip": 1,
+    "wing": {
+     "area": 15,
+     "span": 10,
+     "chord": 1.5,
+     "slope": 5,
+     "zero": 0.25,
+     "stall": 15,
+     "drag": 0.03,
+     "induced": 0.05
+    },
+    "suspension": {
+     "rest": 0.25,
+     "travel": 0.18,
+     "stiffness": 40,
+     "damping": 0.8
+    },
+    "wheels": [
+     {
+      "at": [
+       3.3,
+       0.498,
+       3.4
+      ],
+      "radius": 0.33,
+      "width": 0.25,
+      "drive": false,
+      "part": "airplane-wheel-left"
+     },
+     {
+      "at": [
+       6.7,
+       0.498,
+       3.4
+      ],
+      "radius": 0.33,
+      "width": 0.25,
+      "drive": false,
+      "part": "airplane-wheel-right"
+     },
+     {
+      "at": [
+       5.0,
+       0.418,
+       6.5
+      ],
+      "radius": 0.25,
+      "width": 0.18,
+      "drive": false,
+      "brake": false,
+      "steer": true,
+      "part": "airplane-wheel-front"
+     }
+    ],
+    "parts": [
+     {
+      "id": "airplane-propeller",
+      "spin": 120
+     }
+    ]
+   }
+  },
+  {
+   "id": "airplane-wheel-left",
+   "name": "Wheel",
+   "mode": "KINEMATIC",
+   "prefab": "plane-wheel",
+   "relativeTo": "airplane",
+   "position": [
+    3.175,
+    0.0,
+    3.07
+   ]
+  },
+  {
+   "id": "airplane-wheel-right",
+   "name": "Wheel",
+   "mode": "KINEMATIC",
+   "prefab": "plane-wheel",
+   "relativeTo": "airplane",
+   "position": [
+    6.575,
+    0.0,
+    3.07
+   ]
+  },
+  {
+   "id": "airplane-wheel-front",
+   "name": "Wheel",
+   "mode": "KINEMATIC",
+   "prefab": "plane-nose-wheel",
+   "relativeTo": "airplane",
+   "position": [
+    4.91,
+    0.0,
+    6.25
+   ]
+  },
+  {
+   "id": "airplane-propeller",
+   "name": "Propeller",
+   "mode": "KINEMATIC",
+   "prefab": "plane-propeller",
+   "relativeTo": "airplane",
+   "position": [
+    4.05,
+    0.45,
+    7.52
+   ]
+  },
+  {
+   "id": "bollard",
+   "name": "Bollard",
+   "mode": "STATIC",
+   "generator": {
+    "type": "solid"
+   },
+   "material": "stone",
+   "dims": [
+    20,
+    90,
+    20
+   ],
+   "position": [
+    37,
+    0,
+    -3
+   ],
+   "placeOn": "terrain",
+   "placeMode": "lowest",
+   "sink": 0.4
+  }
+ ],
+ "views": [
+  {
+   "id": "ridge",
+   "label": "The ridge",
+   "detail": "40 cm of snow, the vehicles",
+   "icon": "❄",
+   "target": [
+    38,
+    6.6,
+    0
+   ],
+   "distance": 11,
+   "yaw": 0.9,
+   "pitch": 0.35
+  },
+  {
+   "id": "car",
+   "label": "The car",
+   "detail": "1,300 kg, four wheels",
+   "icon": "🚗",
+   "target": "car",
+   "distance": 7,
+   "yaw": 0.8,
+   "pitch": 0.3
+  },
+  {
+   "id": "tank",
+   "label": "The tank",
+   "detail": "30 t, two tracks",
+   "icon": "▣",
+   "target": "tank",
+   "distance": 11,
+   "yaw": 0.8,
+   "pitch": 0.3
+  },
+  {
+   "id": "airplane",
+   "label": "The airplane",
+   "detail": "900 kg, 10 m wingspan",
+   "icon": "✈",
+   "target": "airplane",
+   "distance": 14,
+   "yaw": 0.6,
+   "pitch": 0.3
+  },
+  {
+   "id": "slopes",
+   "label": "The slopes",
+   "detail": "Grass on earth",
+   "icon": "♣",
+   "target": [
+    72,
+    3.5,
+    0
+   ],
+   "distance": 9,
+   "yaw": 1.2,
+   "pitch": 0.3
+  },
+  {
+   "id": "dell",
+   "label": "The dell",
+   "detail": "Sand",
+   "icon": "◭",
+   "target": [
+    110,
+    1.2,
+    0
+   ],
+   "distance": 9,
+   "yaw": 1.6,
+   "pitch": 0.3
+  }
+ ]
+}

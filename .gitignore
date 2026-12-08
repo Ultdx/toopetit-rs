@@ -12,6 +12,10 @@ crates/tp-scene/tests/data/local/
 # Goldens of the model actors derived from Mixamo files: local only
 crates/tp-world/tests/data/local/
 
+# Mixamo's characters and animations, which scenes may use (not redistributable): each developer's own download, local only
+/scenes/models/local/
+/games/exploration-demo/scenes/models/local/
+
 # tp-app's Cinema Mode: PNG sequences and camera rails, local only
 /captures/
 /rails/
