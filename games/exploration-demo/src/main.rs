@@ -1,15 +1,12 @@
-//! The exploration demo (the oracle's `demo-game-toopetitcraft`, its first steps), built on the game host (`tp-game`) and the game SDK
-//! (`tp_sdk::game`) alone:
-//! - a scene, its player a character of the scene's models (Erika in the demo's scene), else the humanoid of the Actor tool, walked in
-//!   the third or first person (V); without one, a free camera;
-//! - its vehicles got into (E: its driver rides on its seat) and out of, and driven; a tank's gun fired with the left button;
-//! - the tools of a hotbar (1 to 8: dig, build, blast, shoot, slice, fire, water, torch) used with the left button: Build lays 20 cm
-//!   blocks into a construction of the player's own; the dig's and the blast's size (- and =); undo (Z), redo (Y);
-//! - a torch carried in the hand (T), a loose body grabbed (G) and thrown (the left button), crouching (C);
-//! - the weather ([ and ]), its lightning's thunder told on the HUD.
+//! The exploration demo (modeled on `demo-game-toopetitcraft`), built on the game host (`tp-game`) and the game SDK (`tp_sdk::game`):
+//! - Erika (or the humanoid fallback) holding the active voxel tool in her right hand (Pickaxe, Axe, Shovel, Rifle, Grenade,
+//!   Flamethrower, Water Hose, 64 cm Torch, or Build Block), switching seamlessly between 3rd-person and 1st-person viewmodels (`V`);
+//! - 9-slot hotbar (`1..=9` or mouse wheel) + full **Inventory & Tools** panel (`I` / `Tab`) with block materials and tool sizes;
+//! - Full **Weather & Atmosphere** panel (`M`) with Clear/Rain/Storm/Snow/Blizzard presets, Sun Hour, live weather sliders, and
+//!   approaching Storm Front;
+//! - Vehicles entered/exited with `E` (smooth interpolated chase camera + tank gun on LMB), body grabbing (`G`), undo (`Z`) & redo (`Y`).
 //!
-//! `exploration-demo [--scene=<id>] [--scenes-dir=<folder>] [--shot=<png> [--shot-after=<s>]]`: the demo's own scene when the oracle's
-//! demo folder is there, else `test-landscape` of the oracle's scenes.
+//! `exploration-demo [--scene=<id>] [--scenes-dir=<folder>] [--shot=<png> [--shot-after=<s>]]`
 
 use std::path::{Path, PathBuf};
 
@@ -17,50 +14,121 @@ use glam::DVec3;
 use tp_game::{Game, GameContext, HostOptions, KeyCode, MouseButton, run};
 use tp_scene::FsAssetSource;
 use tp_scene::models::read_scene_model;
+use tp_scene::weather::{WeatherEvent, WeatherFields, WeatherFront, WeatherLightning, rain_rate, snow_rate};
 use tp_sdk::game::camera::{CameraRig, ViewMode};
 use tp_sdk::game::character::{CharacterController, character_state};
 use tp_sdk::game::characters::spawn_character;
 use tp_sdk::game::construction::Construction;
 use tp_sdk::game::events::GameEvent;
 use tp_sdk::game::grab::{Grab, grab};
-use tp_sdk::game::held::{HeldTool, hold_torch};
-use tp_sdk::game::torches::TorchLook;
+use tp_sdk::game::held::{HeldKind, HeldTool, hold_tool};
 use tp_sdk::game::input::View;
-use tp_sdk::game::tools::{Aim, Hotbar, Tool, ToolOutcome, redo, undo, use_tool};
+use tp_sdk::game::inventory::{HOTBAR_SLOTS, Inventory, ItemCategory};
+use tp_sdk::game::tools::{Aim, BLAST_RADIUS, DIG_RADIUS, Tool, ToolOutcome, redo, undo, use_tool};
 use tp_sdk::game::turret::Turret;
 use tp_sdk::game::vehicle::{Pilot, VehicleKind, nearest_vehicle};
 use tp_sdk::game::weather::{PRESETS, set_weather};
-use tp_world::ACTOR_TOOL_MODELS;
+use tp_world::{ACTOR_TOOL_MODELS, Command, WeatherCommand, WeatherPreset};
 
-/// The player's character's id.
+/// The player's character ID.
 const PLAYER: &str = "player";
+/// Speed a grabbed body is thrown at (m/s).
+const THROW: f64 = 8.0;
 
-#[derive(Default)]
+#[derive(Clone)]
+struct WeatherUiState {
+    open: bool,
+    preset_idx: usize,
+    heavy_storm: bool,
+    fade_s: f64,
+    sun_override: bool,
+    sun_hour: f32,
+    clouds: f64,
+    storm: f64,
+    rain: f64,
+    snow: f64,
+    wind: f64,
+    wind_dir_deg: f64,
+    sea_swell: f64,
+    lying_snow_cm: f64,
+    synced: bool,
+}
+
+impl Default for WeatherUiState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            preset_idx: 0,
+            heavy_storm: true,
+            fade_s: 4.0,
+            sun_override: false,
+            sun_hour: 11.5,
+            clouds: 0.25,
+            storm: 0.0,
+            rain: 0.0,
+            snow: 0.0,
+            wind: 4.0,
+            wind_dir_deg: 20.0,
+            sea_swell: 1.0,
+            lying_snow_cm: 0.0,
+            synced: false,
+        }
+    }
+}
+
 struct Demo {
     player: Option<CharacterController>,
     pilot: Option<Pilot>,
     rig: CameraRig,
-    hotbar: Hotbar,
-    weather: usize,
+    inventory: Inventory,
+    weather_ui: WeatherUiState,
+    inventory_open: bool,
     seed: u32,
-    /// The thunders coming (seconds left, how far the flash was).
+    /// Incoming thunders `(seconds_left, distance_m)`.
     thunder: Vec<(f64, f64)>,
-    /// The free camera's place when there is no character.
+    /// Free camera pose when no character is present.
     free: Option<View>,
-    /// The torch in the hand, the body held, the player's construction.
-    torch: Option<HeldTool>,
-    held: Option<Grab>,
+    /// Currently held voxel tool in the character's right hand (or 1st-person view).
+    held_item: Option<HeldTool>,
+    /// Signature of the currently spawned held voxel object so we only rebuild on slot/material/torch change.
+    held_sig: Option<(HeldKind, Option<String>, f64, f64)>,
+    /// Grabbed rigid body (`G`), player construction (`Build`), and tank turret.
+    grabbed: Option<Grab>,
     construction: Option<Construction>,
-    /// The gun of the tank driven (made at its first shot).
     gun: Option<Turret>,
+    /// Whether the left mouse button is currently held down (for continuous rifle/flamethrower/water spray).
+    firing_held: bool,
+    fire_cooldown: f64,
+    /// Latest camera view computed in `frame_update`, used to pose first-person held tools.
+    last_view: Option<View>,
 }
 
-/// A block of the Build tool (m), and the speed a body is thrown at (m/s).
-const BLOCK: f64 = 0.2;
-const THROW: f64 = 8.0;
+impl Default for Demo {
+    fn default() -> Self {
+        Self {
+            player: None,
+            pilot: None,
+            rig: CameraRig::default(),
+            inventory: Inventory::starting(),
+            weather_ui: WeatherUiState::default(),
+            inventory_open: false,
+            seed: 0,
+            thunder: Vec::new(),
+            free: None,
+            held_item: None,
+            held_sig: None,
+            grabbed: None,
+            construction: None,
+            gun: None,
+            firing_held: false,
+            fire_cooldown: 0.0,
+            last_view: None,
+        }
+    }
+}
 
 impl Demo {
-    /// The character's model: the first of the scene's own the Actor tool knows (Erika), else the Actor tool's read from the folder.
+    /// Choose the character model: first model already in the scene (Erika), else load from the scenes folder.
     /// Then the same read from the engine's scenes (`scenes/` at the workspace's root): `test-models`' humanoid without Mixamo's files.
     fn model(cx: &mut GameContext) -> Option<(&'static str, &'static str)> {
         if let Some(&(m, clip, _)) = ACTOR_TOOL_MODELS.iter().find(|(m, ..)| cx.world.knows_model(m)) {
@@ -81,23 +149,52 @@ impl Demo {
         None
     }
 
-    /// The aim along the view, `reach` m (a character's leaves from over its shoulder: past its own head).
+    /// Synchronize the 3D voxel tool carried in Erika's hand with the active hotbar slot.
+    fn sync_held_visual(&mut self, world: &mut tp_world::VoxelWorld) {
+        let should_hold = self.player.is_some() && self.pilot.is_none() && self.grabbed.is_none();
+        let wanted = if should_hold {
+            self.inventory.active_held().map(|(kind, mat)| {
+                let look = self.inventory.torch_look;
+                (kind, mat.map(str::to_string), look.radius_m, look.warmth)
+            })
+        } else {
+            None
+        };
+        if self.held_sig == wanted && self.held_item.as_ref().is_some_and(|h| world.objects.contains_key(h.object)) {
+            return;
+        }
+        if let Some(old) = self.held_item.take() {
+            old.put_away(world);
+        }
+        self.held_sig = wanted.clone();
+        if let Some((kind, mat, ..)) = wanted {
+            if let Ok(h) = hold_tool(world, PLAYER, kind, mat.as_deref(), &self.inventory.torch_look) {
+                self.held_item = Some(h);
+            }
+        }
+    }
+
+    /// Ray aim along the active view (`reach` m; third-person starts past the character's head).
     fn aim(&self, cx: &GameContext, reach: f64) -> Aim {
         let (from, dir) = (cx.view.eye, cx.view.forward());
         let from = from + dir * if self.player.is_some() && self.rig.mode == ViewMode::ThirdPerson { self.rig.distance } else { 0.0 };
         Aim { from, dir, reach }
     }
 
-    /// The tool held used along the view (8 m for what is built or put down, 60 m for blasts and shots).
+    /// Execute the active hotbar tool along the player's aim.
     fn use_held(&mut self, cx: &mut GameContext) {
-        let Some(tool) = self.hotbar.tool().cloned() else { return };
+        let Some(tool) = self.inventory.active_tool().cloned() else { return };
+        if let Some(h) = self.held_item.as_mut() {
+            h.trigger_swing();
+        }
         let reach = match tool {
-            Tool::Explode { .. } | Tool::Shoot { .. } => 60.0,
+            Tool::Explode { .. } | Tool::Shoot { .. } => 80.0,
+            Tool::Ignite { .. } | Tool::Water { .. } => 24.0,
             _ => 8.0,
         };
         let aim = self.aim(cx, reach);
-        // (Build: a block into the player's construction, made where the first one goes)
         if let Tool::Build { material, .. } = &tool {
+            let block_m = self.inventory.block_size_m;
             if self.construction.as_ref().is_none_or(|k| cx.world.reach(aim.from, aim.dir, aim.reach).is_some_and(|h| !k.holds(h.point))) {
                 let Some(h) = cx.world.reach(aim.from, aim.dir, aim.reach) else { return };
                 match Construction::new(cx.world, None, h.point, material) {
@@ -106,7 +203,7 @@ impl Demo {
                 }
             }
             if let Some(k) = &self.construction {
-                if let Err(why) = k.place_block(cx.world, &aim, BLOCK, material) {
+                if let Err(why) = k.place_block(cx.world, &aim, block_m, material) {
                     cx.toast(why);
                 }
             }
@@ -117,11 +214,12 @@ impl Demo {
             ToolOutcome::Blast(e) => cx.event(e),
             ToolOutcome::Refused(why) => cx.toast(why),
             ToolOutcome::Sliced(n) => cx.toast(format!("Sliced into {n} pieces")),
+            ToolOutcome::Torch(_) => cx.toast("Placed 64 cm torch"),
             _ => {}
         }
     }
 
-    /// The left button while driving a tank: its gun fired where the view looks.
+    /// Fire the driven tank's main cannon along the view.
     fn fire_gun(&mut self, cx: &mut GameContext) {
         let Some(p) = self.pilot.as_ref().filter(|p| p.vehicle.kind == VehicleKind::Tracks) else { return };
         if self.gun.as_ref().is_none_or(|g| g.vehicle != p.vehicle.object) {
@@ -136,7 +234,7 @@ impl Demo {
         }
     }
 
-    /// E: out of the vehicle (the character back beside it), or into the nearest one.
+    /// Enter or exit the nearest vehicle (`E`).
     fn toggle_vehicle(&mut self, cx: &mut GameContext) {
         if let Some(p) = self.pilot.take() {
             let name = p.vehicle.name.clone();
@@ -146,19 +244,342 @@ impl Demo {
             } else if let Some(at) = out {
                 self.free = Some(View { eye: at + DVec3::Y * 1.6, ..cx.view });
             }
-            return cx.toast(format!("Out of {name}"));
+            self.sync_held_visual(cx.world);
+            return cx.toast(format!("Exited {name}"));
         }
         let from = character_state(cx.world, PLAYER).map_or(cx.view.eye, |s| s.feet + DVec3::Y);
-        let Some(v) = nearest_vehicle(cx.world, from, if self.player.is_some() { 3.5 } else { 8.0 }) else {
-            return cx.toast("No vehicle near");
+        let Some(v) = nearest_vehicle(cx.world, from, if self.player.is_some() { 4.0 } else { 8.0 }) else {
+            return cx.toast("No vehicle nearby");
         };
         let rider = self.player.as_ref().map(|_| PLAYER);
         match Pilot::enter(cx.world, v, rider) {
             Ok(p) => {
-                cx.toast(format!("Driving {} (E gets out)", p.vehicle.name));
+                cx.toast(format!("Driving {} (E to exit)", p.vehicle.name));
                 self.pilot = Some(p);
+                self.sync_held_visual(cx.world);
             }
             Err(why) => cx.toast(why),
+        }
+    }
+
+    /// Apply a live weather preset (`Clear`, `Rain`, `Storm`, `Snow`, `Blizzard`).
+    fn apply_weather_preset(&mut self, cx: &mut GameContext, preset: WeatherPreset) {
+        let eye = cx.view.eye;
+        let mut cmd = preset.command_at([eye.x, eye.z], self.weather_ui.heavy_storm);
+        if let Some(ev) = cmd.event.as_mut() {
+            ev.fade = Some(self.weather_ui.fade_s);
+        }
+        cx.world.apply_command(Command::Weather(cmd));
+        self.weather_ui.synced = false;
+        if let Some(idx) = PRESETS.iter().position(|p| p.name().eq_ignore_ascii_case(preset.label())) {
+            self.weather_ui.preset_idx = idx;
+        }
+        cx.toast(format!("Weather: {}", preset.label()));
+    }
+
+    /// Send an approaching storm front 10 km ahead of the player's camera heading.
+    fn send_storm_front(&mut self, cx: &mut GameContext) {
+        let fwd = cx.view.forward();
+        let horiz = DVec3::new(fwd.x, 0.0, fwd.z).normalize_or(DVec3::NEG_Z);
+        let start = DVec3::new(cx.view.eye.x, 0.0, cx.view.eye.z) + horiz * 10_000.0;
+        let dir = (-horiz.z).atan2(-horiz.x);
+        let ev = WeatherEvent {
+            fade: Some(25.0),
+            fields: WeatherFields {
+                clouds: Some(1.0),
+                storm: Some(0.95),
+                rain: Some(0.90),
+                snow: Some(0.0),
+                wind: Some(18.0),
+                sea: Some(3.5),
+                gust: Some(0.7),
+                ..Default::default()
+            },
+            front: Some(WeatherFront {
+                dir: Some(dir),
+                speed: Some(18.0),
+                from: Some([start.x, start.z]),
+                ahead: Some(7_000.0),
+                behind: Some(10_000.0),
+                rim: Some(4_000.0),
+                shelf: Some(1_800.0),
+                drop: Some(550.0),
+                tiers: Some(3.0),
+                cells: Some(7_000.0),
+                gaps: Some(0.3),
+                anvil: Some(9_000.0),
+                length: Some(0.0),
+                wobble: Some(900.0),
+                bend: Some(7_000.0),
+                ..Default::default()
+            }),
+            lightning: Some(WeatherLightning {
+                rate: Some(1.0),
+                ground: Some(0.4),
+                radius: Some(1.2),
+                length: Some(24_000.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        cx.world.apply_command(Command::Weather(WeatherCommand {
+            event: Some(ev),
+            clear: false,
+            drop_fronts: true,
+        }));
+        cx.toast("Approaching storm front spawned 10 km ahead!");
+    }
+
+    fn send_weather_field(&self, world: &mut tp_world::VoxelWorld, fields: WeatherFields, fade: f64) {
+        let ev = WeatherEvent {
+            fade: Some(fade),
+            fields,
+            ..Default::default()
+        };
+        world.apply_command(Command::Weather(WeatherCommand {
+            event: Some(ev),
+            clear: false,
+            drop_fronts: false,
+        }));
+    }
+
+    fn any_panel_open(&self) -> bool {
+        self.inventory_open || self.weather_ui.open
+    }
+
+    fn draw_inventory_window(&mut self, ctx: &egui::Context, cx: &mut GameContext) {
+        let mut open = self.inventory_open;
+        egui::Window::new("Inventory & Tools (I)")
+            .open(&mut open)
+            .resizable(true)
+            .default_width(500.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, -24.0])
+            .show(ctx, |ui| {
+                ui.label(egui::RichText::new("Hotbar (click a slot to select, then pick any tool or block below)").small());
+                ui.horizontal_wrapped(|ui| {
+                    for i in 0..HOTBAR_SLOTS {
+                        let selected = i == self.inventory.selected;
+                        let label = match &self.inventory.hotbar[i] {
+                            Some(s) => format!("{}: {}", i + 1, s.name),
+                            None => format!("{}: —", i + 1),
+                        };
+                        let btn = egui::Button::new(label).fill(if selected {
+                            egui::Color32::from_rgb(198, 134, 34)
+                        } else {
+                            egui::Color32::from_gray(44)
+                        });
+                        if ui.add(btn).clicked() {
+                            self.inventory.select(i);
+                            self.sync_held_visual(cx.world);
+                        }
+                    }
+                });
+                ui.separator();
+
+                ui.label(egui::RichText::new("Tools & Weapons").strong());
+                ui.horizontal_wrapped(|ui| {
+                    for idx in 0..self.inventory.catalog.len() {
+                        let item = &self.inventory.catalog[idx];
+                        if !matches!(item.category, ItemCategory::Tool | ItemCategory::Weapon) {
+                            continue;
+                        }
+                        let [r, g, b] = item.swatch;
+                        let text = format!("[{}] {}", item.badge, item.name);
+                        let btn = egui::Button::new(text).stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(r, g, b)));
+                        if ui.add(btn).clicked() {
+                            let target = self.inventory.selected;
+                            self.inventory.equip_from_catalog(idx, target);
+                            self.sync_held_visual(cx.world);
+                        }
+                    }
+                });
+                ui.separator();
+
+                ui.label(egui::RichText::new("Building Blocks").strong());
+                ui.horizontal_wrapped(|ui| {
+                    for idx in 0..self.inventory.catalog.len() {
+                        let item = &self.inventory.catalog[idx];
+                        if item.category != ItemCategory::Block {
+                            continue;
+                        }
+                        let [r, g, b] = item.swatch;
+                        let fill = egui::Color32::from_rgb(r, g, b);
+                        let lum = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+                        let text_col = if lum > 140.0 { egui::Color32::BLACK } else { egui::Color32::WHITE };
+                        let label = item.name.trim_end_matches(" Block");
+                        let btn = egui::Button::new(egui::RichText::new(label).color(text_col).strong()).fill(fill);
+                        if ui.add(btn).clicked() {
+                            let target = self.inventory.selected;
+                            self.inventory.equip_from_catalog(idx, target);
+                            self.sync_held_visual(cx.world);
+                        }
+                    }
+                });
+                ui.separator();
+
+                ui.label(egui::RichText::new("Active Tool & Torch Settings").strong());
+                if let Some(slot) = self.inventory.active_mut() {
+                    match &mut slot.tool {
+                        Tool::Dig { radius } => {
+                            ui.add(egui::Slider::new(radius, DIG_RADIUS.range()).suffix(" m").text("Dig Radius"));
+                        }
+                        Tool::Explode { radius, .. } => {
+                            ui.add(egui::Slider::new(radius, BLAST_RADIUS.range()).suffix(" m").text("Blast Radius"));
+                        }
+                        Tool::Build { .. } => {
+                            ui.add(egui::Slider::new(&mut self.inventory.block_size_m, 0.10..=0.50).suffix(" m").text("Block Size"));
+                        }
+                        _ => {}
+                    }
+                }
+                let mut torch_changed = false;
+                torch_changed |= ui
+                    .add(egui::Slider::new(&mut self.inventory.torch_look.radius_m, 2.0..=14.0).suffix(" m").text("Torch Light"))
+                    .changed();
+                torch_changed |= ui
+                    .add(egui::Slider::new(&mut self.inventory.torch_look.warmth, 0.0..=1.0).text("Torch Warmth"))
+                    .changed();
+                if torch_changed {
+                    self.inventory.sync_torch_look();
+                    self.sync_held_visual(cx.world);
+                }
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Undo (Z)").clicked() {
+                        match undo(cx.world) {
+                            Ok(id) => cx.toast(format!("Undid #{id}")),
+                            Err(why) => cx.toast(why),
+                        }
+                    }
+                    if ui.button("Redo (Y)").clicked() {
+                        match redo(cx.world) {
+                            Ok(id) => cx.toast(format!("Redid #{id}")),
+                            Err(why) => cx.toast(why),
+                        }
+                    }
+                    if ui.button("Toggle 1st / 3rd Person (V)").clicked() {
+                        self.rig.mode = if self.rig.mode == ViewMode::ThirdPerson { ViewMode::FirstPerson } else { ViewMode::ThirdPerson };
+                    }
+                });
+            });
+        self.inventory_open = open;
+    }
+
+    fn draw_weather_window(&mut self, ctx: &egui::Context, cx: &mut GameContext) {
+        let t = cx.world.weather_time();
+        let eye = cx.view.eye;
+        if !self.weather_ui.synced {
+            let s = cx.world.scene_weather.state(t);
+            self.weather_ui.clouds = s.clouds.clamp(0.0, 1.0);
+            self.weather_ui.storm = s.storm.clamp(0.0, 1.0);
+            self.weather_ui.rain = s.rain.clamp(0.0, 1.0);
+            self.weather_ui.snow = s.snow.clamp(0.0, 1.0);
+            self.weather_ui.wind = s.wind.clamp(0.0, 40.0);
+            self.weather_ui.wind_dir_deg = s.wind_dir.to_degrees().rem_euclid(360.0);
+            self.weather_ui.sea_swell = cx.world.scene_weather.sea(t).gain.clamp(0.0, 6.0);
+            self.weather_ui.lying_snow_cm = cx.world.scene_weather.snow_depth(t).clamp(0.0, 30.0);
+            self.weather_ui.synced = true;
+        }
+        let local = cx.world.scene_weather.state_at(eye.x, eye.z, t);
+        let lying_now = cx.world.scene_weather.snow_depth(t);
+        let fires = cx.world.fire.len();
+
+        let mut open = self.weather_ui.open;
+        let mut chosen_preset: Option<WeatherPreset> = None;
+        let mut spawn_front = false;
+        let mut pending_fields: Vec<(WeatherFields, f64)> = Vec::new();
+        let mut sun_change: Option<Option<f32>> = None;
+
+        egui::Window::new("Weather & Atmosphere (M)")
+            .open(&mut open)
+            .resizable(true)
+            .default_width(380.0)
+            .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "Here: clouds {:.0}% | rain {:.1} mm/h | snow {:.1} cm/h | wind {:.0} m/s | lying snow {:.1} cm | fire {} bricks",
+                    local.clouds * 100.0,
+                    rain_rate(local.rain),
+                    snow_rate(local.snow),
+                    local.wind,
+                    lying_now,
+                    fires,
+                ));
+                ui.separator();
+
+                ui.label(egui::RichText::new("Presets").strong());
+                ui.horizontal_wrapped(|ui| {
+                    for preset in WeatherPreset::ALL {
+                        if ui.button(preset.label()).clicked() {
+                            chosen_preset = Some(preset);
+                        }
+                    }
+                });
+                ui.checkbox(&mut self.weather_ui.heavy_storm, "Heavy storm with lightning");
+                ui.add(egui::Slider::new(&mut self.weather_ui.fade_s, 0.0..=30.0).step_by(1.0).suffix(" s").text("Transition Fade"));
+                if ui.button("Bring Approaching Storm Front (10 km ahead)").clicked() {
+                    spawn_front = true;
+                }
+                ui.separator();
+
+                ui.label(egui::RichText::new("Time of Day").strong());
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut self.weather_ui.sun_override, "Sun Hour").changed() {
+                        sun_change = Some(self.weather_ui.sun_override.then_some(self.weather_ui.sun_hour));
+                    }
+                    if self.weather_ui.sun_override
+                        && ui.add(egui::Slider::new(&mut self.weather_ui.sun_hour, 0.0..=24.0).suffix(" h")).changed()
+                    {
+                        sun_change = Some(Some(self.weather_ui.sun_hour));
+                    }
+                });
+                ui.separator();
+
+                ui.label(egui::RichText::new("Live Controls (applied on release)").strong());
+                let fade = self.weather_ui.fade_s;
+                let released = |r: &egui::Response| r.drag_stopped() || (r.changed() && !r.dragged());
+                if released(&ui.add(egui::Slider::new(&mut self.weather_ui.clouds, 0.0..=1.0).text("Clouds"))) {
+                    pending_fields.push((WeatherFields { clouds: Some(self.weather_ui.clouds), ..Default::default() }, fade));
+                }
+                if released(&ui.add(egui::Slider::new(&mut self.weather_ui.storm, 0.0..=1.0).text("Storm"))) {
+                    pending_fields.push((WeatherFields { storm: Some(self.weather_ui.storm), ..Default::default() }, fade));
+                }
+                if released(&ui.add(egui::Slider::new(&mut self.weather_ui.rain, 0.0..=1.0).text("Rain"))) {
+                    pending_fields.push((WeatherFields { rain: Some(self.weather_ui.rain), ..Default::default() }, fade));
+                }
+                if released(&ui.add(egui::Slider::new(&mut self.weather_ui.snow, 0.0..=1.0).text("Snow"))) {
+                    pending_fields.push((WeatherFields { snow: Some(self.weather_ui.snow), ..Default::default() }, fade));
+                }
+                if released(&ui.add(egui::Slider::new(&mut self.weather_ui.wind, 0.0..=40.0).suffix(" m/s").text("Wind"))) {
+                    pending_fields.push((WeatherFields { wind: Some(self.weather_ui.wind), ..Default::default() }, fade));
+                }
+                if released(&ui.add(egui::Slider::new(&mut self.weather_ui.wind_dir_deg, 0.0..=360.0).suffix("°").text("Wind Dir"))) {
+                    pending_fields.push((
+                        WeatherFields { wind_dir: Some(self.weather_ui.wind_dir_deg.to_radians()), ..Default::default() },
+                        fade,
+                    ));
+                }
+                if released(&ui.add(egui::Slider::new(&mut self.weather_ui.sea_swell, 0.0..=6.0).text("Sea Swell"))) {
+                    pending_fields.push((WeatherFields { sea: Some(self.weather_ui.sea_swell), ..Default::default() }, fade));
+                }
+                if released(&ui.add(egui::Slider::new(&mut self.weather_ui.lying_snow_cm, 0.0..=30.0).suffix(" cm").text("Lying Snow"))) {
+                    pending_fields.push((WeatherFields { lying: Some(self.weather_ui.lying_snow_cm), ..Default::default() }, 0.0));
+                }
+            });
+
+        self.weather_ui.open = open;
+        if let Some(p) = chosen_preset {
+            self.apply_weather_preset(cx, p);
+        }
+        if spawn_front {
+            self.send_storm_front(cx);
+        }
+        for (fields, fade) in pending_fields {
+            self.send_weather_field(cx.world, fields, fade);
+        }
+        if let Some(h) = sun_change {
+            cx.set_sun_hour(h);
         }
     }
 }
@@ -173,19 +594,20 @@ impl Game for Demo {
                 match spawn_character(cx.world, PLAYER, model, Some(clip), feet, heading) {
                     Ok(()) => {
                         self.player = Some(CharacterController::new(PLAYER));
-                        cx.toast(format!("{model}: WASD, Space, Shift; E for vehicles; 1 to 8 and the left button for tools; V the view"));
+                        self.sync_held_visual(cx.world);
+                        cx.toast(format!("{model}: WASD/Space/Shift | 1-9 or Wheel tools | I Inventory | M Weather | V View | E Vehicle"));
                     }
-                    Err(why) => cx.toast(format!("No character ({why}): a free camera")),
+                    Err(why) => cx.toast(format!("No character ({why}): free camera")),
                 }
             }
-            None => cx.toast("No character's model: a free camera"),
+            None => cx.toast("No character model found: free camera"),
         }
         self.free = Some(cx.view);
     }
 
     fn fixed_update(&mut self, cx: &mut GameContext) {
         let c = cx.controls;
-        if let Some(g) = &self.held {
+        if let Some(g) = &self.grabbed {
             let aim = self.aim(cx, 0.0);
             g.hold(cx.world, &aim);
         }
@@ -201,15 +623,20 @@ impl Game for Demo {
     }
 
     fn after_step(&mut self, cx: &mut GameContext) {
-        if let (None, Some(ch)) = (&self.pilot, &mut self.player) {
+        if let Some(p) = self.pilot.as_mut() {
+            p.after_step(cx.world);
+        } else if let Some(ch) = self.player.as_mut() {
             ch.after_step(cx.world);
         }
-        // (the torch in the hand follows it; put away with its character)
-        if let Some(t) = self.torch.take() {
-            if t.after_step(cx.world) {
-                self.torch = Some(t);
-            } else {
-                t.put_away(cx.world);
+        // Keep third-person held tool snapped to Erika's hand after every physics step.
+        if self.rig.mode == ViewMode::ThirdPerson {
+            if let Some(h) = self.held_item.take() {
+                if h.after_step(cx.world) {
+                    self.held_item = Some(h);
+                } else {
+                    h.put_away(cx.world);
+                    self.held_sig = None;
+                }
             }
         }
     }
@@ -219,24 +646,54 @@ impl Game for Demo {
             *left -= dt;
             *left > 0.0
         });
+        if let Some(h) = self.held_item.as_mut() {
+            h.tick_gesture(dt);
+        }
+        if self.fire_cooldown > 0.0 {
+            self.fire_cooldown = (self.fire_cooldown - dt).max(0.0);
+        }
+        // Rapid fire / continuous spray while LMB is held for rifle, flamethrower, or water hose.
+        if self.firing_held && !self.any_panel_open() && self.pilot.is_none() && self.grabbed.is_none() && self.fire_cooldown <= 0.0 {
+            let rate = match self.inventory.active_tool() {
+                Some(Tool::Shoot { .. }) => Some(0.11),
+                Some(Tool::Ignite { .. } | Tool::Water { .. }) => Some(0.18),
+                _ => None,
+            };
+            if let Some(interval) = rate {
+                self.fire_cooldown = interval;
+                self.use_held(cx);
+            }
+        }
+
         let (yaw, pitch) = (cx.controls.yaw, cx.controls.pitch);
-        if let Some(p) = &self.pilot {
-            let v = p.view(cx.world)?;
-            return Some(self.rig.chase(cx.world, p.vehicle.object, v.target, v.distance, yaw, pitch, dt));
-        }
-        if let Some(ch) = &self.player {
+        let next_view = if let Some(p) = &self.pilot {
+            let v = p.view_at(cx.world, cx.alpha)?;
+            Some(self.rig.chase(cx.world, p.vehicle.object, v.target, v.distance, yaw, pitch, dt))
+        } else if let Some(ch) = &self.player {
             let feet = ch.feet(cx.alpha).or_else(|| character_state(cx.world, PLAYER).map(|s| s.feet))?;
-            return Some(self.rig.view(cx.world, PLAYER, feet, yaw, pitch, dt));
+            Some(self.rig.view(cx.world, PLAYER, feet, yaw, pitch, dt))
+        } else {
+            let c = cx.controls;
+            let free = self.free.get_or_insert(cx.view);
+            let speed = if c.sprint { 24.0 } else { 6.0 } * dt;
+            let v = View { eye: free.eye, yaw, pitch };
+            let right = DVec3::new(yaw.cos(), 0.0, yaw.sin());
+            free.eye += (v.forward() * c.forward + right * c.right + DVec3::Y * f64::from(u8::from(c.jump))) * speed;
+            (free.yaw, free.pitch) = (yaw, pitch);
+            Some(*free)
+        };
+        self.last_view = next_view;
+
+        // Pose held voxel tool cleanly in front of the camera when in First-Person mode.
+        if self.rig.mode == ViewMode::FirstPerson {
+            if let (Some(v), Some(h)) = (next_view, self.held_item.as_ref()) {
+                let fwd = v.forward();
+                let right = DVec3::new(v.yaw.cos(), 0.0, v.yaw.sin()).normalize_or(DVec3::X);
+                let up = right.cross(fwd).normalize_or(DVec3::Y);
+                let _ = h.pose_first_person(cx.world, v.eye, fwd, right, up, cx.world.time_s);
+            }
         }
-        // (no character: a free camera, flown by the motion keys)
-        let c = cx.controls;
-        let free = self.free.get_or_insert(cx.view);
-        let speed = if c.sprint { 24.0 } else { 6.0 } * dt;
-        let v = View { eye: free.eye, yaw, pitch };
-        let right = DVec3::new(yaw.cos(), 0.0, yaw.sin());
-        free.eye += (v.forward() * c.forward + right * c.right + DVec3::Y * f64::from(u8::from(c.jump))) * speed;
-        (free.yaw, free.pitch) = (yaw, pitch);
-        Some(*free)
+        next_view
     }
 
     fn on_event(&mut self, cx: &mut GameContext, event: &GameEvent) {
@@ -251,50 +708,100 @@ impl Game for Demo {
         }
     }
 
+    fn on_scroll(&mut self, cx: &mut GameContext, delta_y: f64) {
+        if self.any_panel_open() {
+            return;
+        }
+        let step = if delta_y > 0.0 { -1 } else { 1 };
+        self.inventory.scroll(step);
+        self.sync_held_visual(cx.world);
+        if let Some(s) = self.inventory.active() {
+            cx.toast(format!("{}: {}", self.inventory.selected + 1, s.name));
+        }
+    }
+
     fn on_key(&mut self, cx: &mut GameContext, key: KeyCode, pressed: bool) {
         if !pressed {
             return;
         }
-        let digits = [KeyCode::Digit1, KeyCode::Digit2, KeyCode::Digit3, KeyCode::Digit4, KeyCode::Digit5, KeyCode::Digit6, KeyCode::Digit7, KeyCode::Digit8];
+        let digits = [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit7,
+            KeyCode::Digit8,
+            KeyCode::Digit9,
+        ];
         if let Some(k) = digits.iter().position(|&d| d == key) {
-            self.hotbar.hold(k);
+            self.inventory.select(k);
+            self.sync_held_visual(cx.world);
             return;
         }
         match key {
+            KeyCode::KeyI | KeyCode::Tab => {
+                self.inventory_open = !self.inventory_open;
+                cx.set_cursor_captured(!self.any_panel_open());
+            }
+            KeyCode::KeyM => {
+                self.weather_ui.open = !self.weather_ui.open;
+                if self.weather_ui.open {
+                    self.weather_ui.synced = false;
+                }
+                cx.set_cursor_captured(!self.any_panel_open());
+            }
             KeyCode::KeyE => self.toggle_vehicle(cx),
-            KeyCode::KeyT => match self.torch.take() {
-                Some(t) => t.put_away(cx.world),
-                None if self.pilot.is_none() && self.player.is_some() => match hold_torch(cx.world, PLAYER, &TorchLook::default()) {
-                    Ok(t) => self.torch = Some(t),
-                    Err(why) => cx.toast(why),
-                },
-                None => {}
-            },
-            KeyCode::KeyG => match self.held.take() {
-                Some(g) => g.release(cx.world, cx.view.forward(), 0.0),
+            KeyCode::KeyT => {
+                // Quick-equip the Torch slot (8) if not already selected, else toggle back to Pickaxe (1).
+                let next = if self.inventory.active().is_some_and(|s| s.held == HeldKind::Torch) { 0 } else { 7 };
+                self.inventory.select(next);
+                self.sync_held_visual(cx.world);
+            }
+            KeyCode::KeyG => match self.grabbed.take() {
+                Some(g) => {
+                    g.release(cx.world, cx.view.forward(), 0.0);
+                    self.sync_held_visual(cx.world);
+                }
                 None => {
                     let aim = self.aim(cx, 6.0);
                     match grab(cx.world, &aim) {
-                        Ok(g) => self.held = Some(g),
+                        Ok(g) => {
+                            self.grabbed = Some(g);
+                            self.sync_held_visual(cx.world);
+                        }
                         Err(why) => cx.toast(why),
                     }
                 }
             },
             KeyCode::KeyV => {
                 self.rig.mode = if self.rig.mode == ViewMode::ThirdPerson { ViewMode::FirstPerson } else { ViewMode::ThirdPerson };
+                if self.rig.mode == ViewMode::ThirdPerson {
+                    if let Some(h) = self.held_item.as_ref() {
+                        let _ = h.after_step(cx.world);
+                    }
+                }
             }
             KeyCode::BracketLeft | KeyCode::BracketRight => {
                 let n = PRESETS.len();
-                self.weather = if key == KeyCode::BracketRight { (self.weather + 1) % n } else { (self.weather + n - 1) % n };
-                let preset = PRESETS[self.weather];
+                self.weather_ui.preset_idx = if key == KeyCode::BracketRight {
+                    (self.weather_ui.preset_idx + 1) % n
+                } else {
+                    (self.weather_ui.preset_idx + n - 1) % n
+                };
+                let preset = PRESETS[self.weather_ui.preset_idx];
                 match set_weather(cx.world, preset) {
-                    Ok(()) => cx.toast(format!("Weather: {}", preset.name())),
+                    Ok(()) => {
+                        self.weather_ui.synced = false;
+                        cx.toast(format!("Weather: {}", preset.name()));
+                    }
                     Err(why) => cx.toast(why),
                 }
             }
             KeyCode::Minus | KeyCode::Equal => {
-                let name = self.hotbar.tool().map_or("", Tool::name);
-                if let Some(r) = self.hotbar.scale_size(if key == KeyCode::Equal { 1.25 } else { 0.8 }) {
+                let name = self.inventory.active().map_or("", |s| s.name.as_str()).to_string();
+                if let Some(r) = self.inventory.scale_active_size(if key == KeyCode::Equal { 1.25 } else { 0.8 }) {
                     cx.toast(format!("{name}: {r:.2} m"));
                 }
             }
@@ -311,64 +818,174 @@ impl Game for Demo {
     }
 
     fn on_button(&mut self, cx: &mut GameContext, button: MouseButton, pressed: bool) {
-        if !pressed || button != MouseButton::Left {
+        if button == MouseButton::Left {
+            self.firing_held = pressed;
+            if !pressed {
+                return;
+            }
+        } else {
+            return;
+        }
+        if self.any_panel_open() {
             return;
         }
         if self.pilot.is_some() {
             return self.fire_gun(cx);
         }
-        match self.held.take() {
-            Some(g) => g.release(cx.world, cx.view.forward(), THROW),
-            None => self.use_held(cx),
+        match self.grabbed.take() {
+            Some(g) => {
+                g.release(cx.world, cx.view.forward(), THROW);
+                self.sync_held_visual(cx.world);
+            }
+            None => {
+                self.fire_cooldown = 0.14;
+                self.use_held(cx);
+            }
         }
     }
 
     fn ui(&mut self, ctx: &egui::Context, cx: &mut GameContext) {
-        // (the hotbar, the held tool lit)
-        egui::Area::new(egui::Id::new("demo-hotbar")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -12.0]).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for (k, t) in self.hotbar.slots.iter().enumerate() {
-                    let size = t.size().map_or(String::new(), |r| format!(" {r:.2} m"));
-                    let text = egui::RichText::new(format!("{} {}{size}", k + 1, t.name())).strong();
-                    let frame = egui::Frame::popup(ui.style()).fill(if k == self.hotbar.held {
-                        egui::Color32::from_rgb(200, 140, 40)
-                    } else {
-                        egui::Color32::from_black_alpha(160)
+        // 1. Top-left status & quick-menu buttons (Inventory / Weather / View).
+        egui::Area::new(egui::Id::new("demo-status"))
+            .anchor(egui::Align2::LEFT_TOP, [12.0, 12.0])
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(self.inventory_open, "Inventory (I)").clicked() {
+                            self.inventory_open = !self.inventory_open;
+                            cx.set_cursor_captured(!self.any_panel_open());
+                        }
+                        if ui.selectable_label(self.weather_ui.open, "Weather (M)").clicked() {
+                            self.weather_ui.open = !self.weather_ui.open;
+                            if self.weather_ui.open {
+                                self.weather_ui.synced = false;
+                            }
+                            cx.set_cursor_captured(!self.any_panel_open());
+                        }
+                        let view_lbl = if self.rig.mode == ViewMode::FirstPerson { "1st Person (V)" } else { "3rd Person (V)" };
+                        if ui.button(view_lbl).clicked() {
+                            self.rig.mode = if self.rig.mode == ViewMode::ThirdPerson {
+                                ViewMode::FirstPerson
+                            } else {
+                                ViewMode::ThirdPerson
+                            };
+                        }
                     });
-                    frame.show(ui, |ui| ui.label(text));
-                }
+                    let eye = cx.view.eye;
+                    let wstate = cx.world.scene_weather.state_at(eye.x, eye.z, cx.world.weather_time());
+                    let weather_summary = if wstate.snow > 0.05 {
+                        format!("Snow ({:.1} cm/h)", snow_rate(wstate.snow))
+                    } else if wstate.rain > 0.05 {
+                        format!("Rain ({:.1} mm/h)", rain_rate(wstate.rain))
+                    } else if wstate.storm > 0.25 {
+                        "Storm".into()
+                    } else if wstate.clouds > 0.6 {
+                        "Cloudy".into()
+                    } else {
+                        PRESETS[self.weather_ui.preset_idx].name().to_string()
+                    };
+                    ui.label(egui::RichText::new(format!("Weather: {weather_summary}  |  Esc: Cursor  |  Wheel/1-9: Tools  |  E: Vehicle")).small());
+
+                    if let Some(p) = &self.pilot {
+                        if let Some(v) = p.view_at(cx.world, cx.alpha) {
+                            let rpm = v.wheel_rpm.map_or(String::new(), |r| format!(", {r:.0} rpm"));
+                            let gun = match self.gun.as_ref().filter(|g| g.vehicle == p.vehicle.object).map(|g| g.reloading(cx.world)) {
+                                _ if p.vehicle.kind != VehicleKind::Tracks => String::new(),
+                                Some(t) if t > 0.0 => format!(" | Reloading {t:.1} s"),
+                                _ => " | LMB fires cannon".into(),
+                            };
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{}: {:.0} km/h{rpm} | Damage {:.0}%{gun}",
+                                    p.vehicle.name,
+                                    v.speed * 3.6,
+                                    v.damage * 100.0
+                                ))
+                                .strong(),
+                            );
+                        }
+                    }
+                    if self.grabbed.is_some() {
+                        ui.label(egui::RichText::new("Holding body: LMB throws, G drops").color(egui::Color32::from_rgb(240, 200, 90)));
+                    }
+                    if let Some(&(left, d)) = self.thunder.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
+                        ui.label(format!("Thunder in {left:.1} s ({:.1} km away)", d / 1000.0));
+                    }
+                });
             });
-        });
-        // (what is held, the weather, the thunder coming)
-        let mut lines = vec![format!("Weather: {}", PRESETS[self.weather].name())];
-        if let Some(p) = &self.pilot {
-            if let Some(v) = p.view(cx.world) {
-                let rpm = v.wheel_rpm.map_or(String::new(), |r| format!(", wheels {r:.0} rpm"));
-                let gun = match self.gun.as_ref().filter(|g| g.vehicle == p.vehicle.object).map(|g| g.reloading(cx.world)) {
-                    _ if p.vehicle.kind != VehicleKind::Tracks => String::new(),
-                    Some(t) if t > 0.0 => format!(", the gun reloads ({t:.1} s)"),
-                    _ => ", the left button fires the gun".into(),
-                };
-                lines.push(format!("{}: {:.0} km/h{rpm}, damage {:.0} %{gun} (WASD, Space brakes, V the view, E gets out)", p.vehicle.name, v.speed * 3.6, v.damage * 100.0));
-            }
+
+        // 2. Toggleable Inventory & Weather windows.
+        if self.inventory_open {
+            self.draw_inventory_window(ctx, cx);
         }
-        if self.held.is_some() {
-            lines.push("Holding a body: the left button throws it, G lets it go".into());
+        if self.weather_ui.open {
+            self.draw_weather_window(ctx, cx);
         }
-        if let Some(&(left, d)) = self.thunder.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
-            lines.push(format!("Thunder in {left:.1} s ({:.1} km away)", d / 1000.0));
-        }
-        egui::Area::new(egui::Id::new("demo-status")).anchor(egui::Align2::LEFT_TOP, [12.0, 12.0]).show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                for l in &lines {
-                    ui.label(l);
-                }
+
+        // 3. Bottom 9-slot hotbar with swatches, badges, names, and sizes.
+        egui::Area::new(egui::Id::new("demo-hotbar"))
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -14.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for i in 0..HOTBAR_SLOTS {
+                        let active = i == self.inventory.selected;
+                        let (fill, stroke) = if active {
+                            (
+                                egui::Color32::from_rgba_unmultiplied(196, 132, 32, 230),
+                                egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 224, 130)),
+                            )
+                        } else {
+                            (
+                                egui::Color32::from_rgba_unmultiplied(18, 22, 28, 195),
+                                egui::Stroke::new(1.0, egui::Color32::from_white_alpha(45)),
+                            )
+                        };
+                        let resp = egui::Frame::popup(ui.style())
+                            .fill(fill)
+                            .stroke(stroke)
+                            .inner_margin(egui::Margin::symmetric(8, 5))
+                            .show(ui, |ui| {
+                                ui.set_min_width(66.0);
+                                ui.vertical_centered(|ui| {
+                                    if let Some(slot) = &self.inventory.hotbar[i] {
+                                        let [r, g, b] = slot.swatch;
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(format!("{}", i + 1)).small().weak());
+                                            ui.label(
+                                                egui::RichText::new(&slot.badge)
+                                                    .small()
+                                                    .strong()
+                                                    .color(if active { egui::Color32::WHITE } else { egui::Color32::from_rgb(r, g, b) }),
+                                            );
+                                        });
+                                        ui.label(egui::RichText::new(&slot.name).small().strong().color(egui::Color32::WHITE));
+                                        let sub = slot.subtitle();
+                                        if !sub.is_empty() {
+                                            ui.label(egui::RichText::new(sub).size(10.0).color(egui::Color32::from_white_alpha(200)));
+                                        }
+                                    } else {
+                                        ui.label(egui::RichText::new(format!("{}", i + 1)).small().weak());
+                                        ui.label(egui::RichText::new("Empty").small().weak());
+                                    }
+                                });
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if resp.clicked() {
+                            self.inventory.select(i);
+                            self.sync_held_visual(cx.world);
+                        }
+                    }
+                });
             });
-        });
-        // (the aim)
-        let c = ctx.content_rect().center();
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("demo-aim")))
-            .circle_stroke(c, 3.0, egui::Stroke::new(1.5, egui::Color32::from_white_alpha(200)));
+
+        // 4. Center crosshair when playing without modal menu blocking.
+        if !self.any_panel_open() {
+            let c = ctx.content_rect().center();
+            let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("demo-aim")));
+            p.circle_stroke(c, 3.5, egui::Stroke::new(1.5, egui::Color32::from_white_alpha(210)));
+        }
     }
 }
 

@@ -9,11 +9,11 @@ use tp_world::{
     Command, CommandOutcome, Mode, PlaceLight, PlaceRequest, VoxelWorld, WorldHitTarget, WorldRayHit,
 };
 
-/// The stick's and flame's sizes (cm): a 2 × 22 × 2 stick of wood under a 4 × 5 × 4 flame of `light` (the demo's torch).
-const STICK: [i32; 3] = [2, 22, 2];
-const FLAME: [i32; 3] = [4, 5, 4];
+/// The stick's and flame's sizes (cm): a 4 × 54 × 4 wooden handle under an 8 × 10 × 8 flame of `light` (64 cm total height).
+const STICK: [i32; 3] = [4, 54, 4];
+const FLAME: [i32; 3] = [8, 10, 8];
 /// The torch's footprint across and its height (m).
-const WIDE: f64 = 0.04;
+const WIDE: f64 = 0.08;
 const TALL: f64 = (STICK[1] + FLAME[1]) as f64 * 0.01;
 /// How far a wall torch stands out from the wall (m): its half width and a centimetre.
 const OFF_WALL: f64 = WIDE * 0.5 + 0.01;
@@ -44,7 +44,7 @@ impl TorchLook {
 /// The torch's parts (cells of 1 cm): its stick, the flame on top.
 pub fn torch_prefab() -> PartsPrefab {
     let part = |at: [i32; 3], size: [i32; 3], material: &str| serde_json::json!({ "at": at, "size": size, "material": material });
-    let parts = [part([1, 0, 1], STICK, "wood"), part([0, STICK[1], 0], FLAME, "light")];
+    let parts = [part([2, 0, 2], STICK, "wood"), part([0, STICK[1], 0], FLAME, "light")];
     serde_json::from_value(serde_json::json!({ "parts": parts })).expect("the torch's parts are a parts prefab")
 }
 

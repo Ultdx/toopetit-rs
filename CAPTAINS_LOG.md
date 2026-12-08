@@ -4803,6 +4803,208 @@ the stack. `drop_later`'s 147 KB frame on its own thread is the same `VoxelWorld
 
 The noise between runs is larger than any difference: no rise. Kept.
 
+
+---
+
+### Session 43 — 06/12/2026 : Playtest Bugfix, Gameplay Polish, `big-city` GPU & `exploration-demo` Toolset
+
+**Scope:** Fixed all 19 manual playtest issues and the remaining morning-report items across terrain, rendering, physics, vehicles, fire/granular matter, water interaction, `exploration-demo`, performance, and Windows stack safety.
+
+**Key fixes implemented:**
+1. **Terrain seams, beach craters, snow on edits, grass tufts:**
+   - Cleared wrapped stale rows/columns on toroidal shifts in `crates/tp-scene/src/splat.rs` and `crates/tp-scene/src/tufts.rs` (`update_splat` budget `600 → 1200 µs`).
+   - Preserved `missedMat` on thin 1-cell terrain misses in `shaders/view_tile_compute_smooth.wgsl` (fixes moving V-lines and creeping soil patches in `test-forest`).
+   - Stabilized `shaders/tufts_cull.wgsl` against TAA jitter (`P.jitter.xy`), 5-tap cross depth check, and clamped ground-light denominator (fixes grass tuft blinking).
+   - Widened crater unburying (`±1 → ±2` bricks) in `crates/tp-render/src/terrain_edits.rs`, suppressed lone 3-walled water cells in `crates/tp-physics/src/shallow.rs`, and added live `SeaMap::flood_edit` / `VoxelWorld::flood_sea_edits` + `sea_revision` re-upload in `crates/tp-world/src/water_world.rs` & `crates/tp-game/src/sync.rs`.
+   - Added opt-in `snow_on_edits` (`merge_snow_edited`) in `crates/tp-world/src/terrain_stream.rs` (default `false` to preserve oracle goldens, `true` in `tp-app` & `tp-game`) so dug holes and edited terrain receive snow coverage cleanly.
+2. **Vegetation crowns, 14 km visibility & 10–14 km fog, water reflections, waterfalls, `fortress` TAA shadows:**
+   - Added configurable `fine_crown_distance_m = Some(50.0)` (fine crowns only up to 50 m, voxel crowns beyond 50 m, adjustable `10..=120 m` in Visual Layers & Lighting) and darkened far coarse tree crowns (`hitLevel >= 4`) in `shaders/ray_phase42.wgsl`.
+   - Set 14 km default view with fog starting at 10 km → 14 km (`outdoor_fog_start_frac = Some(10.0 / 14.0)`) and synced `tp-game` renderer defaults with `tp-app`.
+   - Rejected foreground occluders (`seen >= d * 0.98`) in `waterReflection` and added analytical `mirrorClouds` fallback in `skyInImage` across all 5 shared water shaders (`sea.wgsl`, `water.wgsl`, `basin.wgsl`, `lava.wgsl`, `under.wgsl`), fixing tree-ghosted cloud reflections; sealed waterfall curtains & terraced steps in `water.wgsl` and widened far-sea wave breakup in `sea.wgsl`.
+   - Stabilized un-mapped sun disc jitter under TAA (`fortress`) in `shaders/ray_phase42.wgsl`.
+3. **Vehicles, sliced rocks, Erika running jitter:**
+   - Ported oracle `hullContacts` (`hull_before`) with fast-descent landing catch + ground crash handling (`crates/tp-physics/src/vehicles.rs`, `crates/tp-world/src/vehicles_world.rs`, `crates/tp-world/src/crash_world.rs`), fixed `TerrainGround::surface_at` on `flat_ground`, raised flying `stream_pins` clearance to 26 m in forested terrain, extended `along_cap` to `1.2` for fast aircraft, and added `VoxelWorld::find_vehicle_spawn` flat-clearance search.
+   - Added exact 3D `cut_planes` half-space box clipping (`clip_box_by_planes`, `attach_voxel_shapes_clipped`, `replace_voxel_shapes_clipped`, `SLICE_BOXES = 64`), disabled 15-tick ghosting on sliced halves, and enabled `damp_rubble` on dynamic sibling contacts so sliced rocks collide accurately and settle without jitter.
+   - Added render-alpha pose interpolation (`WorldSync::before_step` / `objects_at`, `Pilot::after_step` / `view_at`) eliminating 60 Hz vs high-refresh running/driving jitter.
+4. **Explosion ejecta, fire extinguishing & perf, granular flow speed, 64 cm torches:**
+   - Broadened `LooseThrow` to all loose/granular/soft matter (`LOOSE_GRAINS = 400`, `MAX_BLAST_GRAINS = 1200`), added `from_object_sample` for blasted objects, and enabled `blast_loose = 0.1` + `granular_flow = true` in `tp-game`.
+   - Fixed water extinguishing (`water_above` tolerance, `Command::Douse` wired to both `tp-app` & `tp-sdk` water tools), skipped Rapier rebuild on `< 64`-cell fire nibbles, switched `flame_pipe` to RGB-only writes (fixing TAAU blinking on burning sliced wood/rocks), and spatially thinned dense wildfires (`256` flame / `128` smoke emitters).
+   - Accelerated granular flow (`FLOW_CHECKS: 300 → 750`, `FLOW_COLLECTS: 5_000 → 10_000`, batched `mark_written` once per column per tick) and resized torches to 64 cm (`STICK = [4, 54, 4]`, `FLAME = [8, 10, 8]`).
+5. **Water splashes, surface deformation & demo blast shockwave:**
+   - Added volume-conserving `ShallowWater::disturb(wx, wz, radius_m, strength)` + unit test, wired through `WaterStepInput::disturbances` and `VoxelWorld::disturb_water` (gated on `disturb_on` for oracle parity), plus `WaterPassGpu::add_wake`, vehicle spray drops, explosion water fountains/wakes, character wading/running/jumping splashes, and `renderer.shockwave` on `GameEvent::Blast`.
+6. **`exploration-demo` held voxel tools, Inventory UI & Weather UI:**
+   - Generalized `tp_sdk::game::held::HeldTool` (`HeldKind`: Pickaxe, Axe, Shovel, Rifle, Grenade, Torch, Flamethrower, WaterHose, Block) with procedural voxel prefabs, 3rd-person right-hand carry/swing poses, and 1st-person viewmodels (`V`).
+   - Added OS-agnostic `tp_sdk::game::inventory::Inventory` (9-slot hotbar + catalog), toggleable **Inventory & Tools** panel (`I`/`Tab`), and **Weather & Atmosphere** panel (`M`, presets, Sun Hour, live sliders, 10 km Storm Front) in `games/exploration-demo/src/main.rs`.
+7. **Windows stack boxing, vehicle/forest/city perf & AZERTY Cinema shortcuts:**
+   - Boxed `ActiveApp`, `Running`, `VoxelRenderer`, and `VoxelWorld` off the main thread stack; added layout-independent AZERTY Cinema rail keys (`F6` Start, `F7` End, `F8` Keyframe, `F2` Play/Stop).
+   - Skipped `terrain.fit_up` on non-imprinting surfaces & `note_water_ground` when `!holds_water()`; widened `FoliagePassGpu` re-gather threshold `1.0 → 3.0 m`.
+   - Fixed secondary ray `rayBias` (`hit.t * 100 - treeWrap.w`) for glass/water/mirror reflections, capped glass interior ray detail, skipped 26-neighbor `smoothNormal` behind glass, and enabled `lightCache` reuse on `kind == 3` glass in `shaders/ray_phase42.wgsl`.
+   - Tightened flying-chunk lookahead (`REACH_FLYING_S = 0.02`, `AROUND_FLYING = 0.16`) in `crates/tp-world/src/regional.rs`.
+
+**Measured A-B-A-B & Benchmark Results (Ryzen 7 5700X, RTX 2070 Vulkan, `1280×720`, `--release`):**
+
+| Benchmark | Before (A) | After (B) | Delta |
+| --- | --- | --- | --- |
+| `big-city` GPU steady (`rays`) | `16.19 ms` (`61.8 FPS`, `rays 10.97 ms`) | `11.71 / 11.59 ms` (`85.4 / 86.3 FPS`, `rays 7.70 / 8.25 ms`) | **-28.4% GPU (`+38% FPS`)** |
+| `city-blast` (`building-10`, 120 steps) | `p50 1.25 / p95 43.39 / p99 60.15 ms`, `1187 ms` total, `14,309` bricks | `p50 0.92 / p95 40.36 / p99 56.35 ms`, `1084 ms` total, `12,318` bricks | **-26% p50, -8.7% total, -14% bricks, 0 unknown writes** |
+| `test-forest` GPU steady | — | `5.37 ms` (`186.2 FPS`, `rays 0.84 ms`, `view 1.65 ms`, `tufts 0.19 ms`) | PASS |
+| `test-forest` fast-flight `stream` (`40 m/s`, 300 steps) | — | `mean 0.89 ms (p50 0.75, p95 1.28, max 10.1 ms)`, `0.0%` missing | PASS |
+| `column` (`dunes`, 200 cols) | — | `[PARITY OK]` 0 differing voxels; `0.50 ms/col` (1T), `0.07 ms/col` (16T) | PASS |
+| `ragdoll` (16 / 32 fighters parallel) | — | `p50 3.78 / p99 5.18 ms` (16); `p50 4.79 / p99 6.08 ms` (32) | PASS |
+| `collapse` / `crash` / `water` / `shaders` | — | `collapse p50 1.85 / p99 10.61 ms`; `crash 0.637 m`; `water basin 345 µs / river 56.8 µs`; `shaders 58/58 Naga + Vulkan` | ALL PASS |
+
+**Verification & Packaging:**
+- `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world -p tp-sdk`: clean (0 warnings).
+- `cargo test --workspace`: all crate tests pass (including `water_shaders`, `blast_loose`, `tp-sdk`, `tp-physics`, `tp-render`, and all 12 standard `actors_oracle` tests; note pre-existing uncommitted local-FBX `erikas_actors_as_the_oracles` fails with `erika step 10 struck clip: port 2 oracle 0`, unrelated to these changes).
+- Live release screenshots visually verified (`test-forest`, `test-river`, `fortress`, `exploration-demo`): clean terrain, 50 m fine-crown handoff, seamless foaming waterfalls, stable TAA shadows, and Erika holding the voxel pickaxe with live ground shadow.
+- Shipped fresh release `tp-app.exe`, `exploration-demo.exe`, `tp-bench.exe`, and synced `shaders/` to `C:\Development\Projects\toopetit-rs-wt\play\`, and pruned all 9 stale agent worktrees.
+
+**Session 43 Follow-Up (Playtest Polish — 4 Bug Fixes):**
+- **`test-lakes` / `test-river` missing bush & fern foliage:** Isolated fronded tree crowns onto dedicated renderer-only high-end palette alias slots (`254, 253, …`) in `crates/tp-scene/src/scatter.rs`, `crates/tp-render/src/objects.rs`, and `crates/tp-render/src/renderer.rs` so `entries[alias].w | 4` (`crownAir`) hides only fronded tree crowns within 50 m and never erases non-fronded bushes/ferns sharing `"foliage"`. Verified live in `test-lakes.png` and `test-river-v4.png`.
+- **Waterfall slats & bottom gap:** Replaced asymmetric `corner(..., true)` with symmetric `step_corner` (no double-counted `own`), skipped redundant vertical flaps between adjacent `step` cells, added thin-film waterfall continuity (`FALL_FILM_M = 0.0004` under `cascades`), included basin/sea levels in `wet` for plunge pools, and restricted outward normal offset in `shaders/water.wgsl` strictly to sheer vertical drops (`!step && o.fall > 0.25`) while sealing the `+0.045` step skirt top flush. Verified 100% seamless in `test-river-v4.png`.
+- **`test-river` 12 FPS after digging a river:** Fixed `crates/tp-render/src/terrain_edits.rs` unburying margin (`±2` only at fine levels `k <= 1`, `±1` at coarse levels `k >= 2`, stopping the 9× tree-node / 8× atlas explosion), weighted expensive cohesive `crumble`/`held` checks (`4` / `20` budget units vs `1` for granular sand) with `FLOW_CHECKS = 500`, `FLOW_COLLECTS = 4_000`, optimized `column_top` to 1 brick lookup per vertical brick, and implemented bulk `WorldAirSource::fill_box`. Measured on `test_river_dug_trench_profile` (`--release`, 15-crater river trench, 180 ticks): **avg step `21.53 → 2.89 ms` (7.4× faster), max `139.84 → 6.14 ms` (22.8× lower), granular `5.80 → 1.62 ms` (`relax 3.40 → 0.48 ms`), rest `0.75 → 0.17 ms`, wall `5.67 → 1.13 s`**.
+- **Sand tunnel collapse (`dunes`):** Extended `zones` upward above falling granular cavities in play mode (`cells_fall`), replaced vertical `1×1×27` stacking in `fall_as_cells` with a 5×5 lowest-column heap deposit, interleaved 30% `ACTIVE` slope relaxation alongside `URGENT` ceiling falls, and flushed `written_cols` + relaxation wakes in `deposit_chunk` (Invariant #12). Verified via new regression test `a_tunnel_dug_in_sand_collapses_cleanly_without_floating_roof_or_spikes` (`overhangs=0`, `max_spike=1 cm`, `static_view=None`) while `granular_oracle` and `water_world_oracle` pass bit-exact.
+
+---
+
+### Session 44 — 06/12/2026 : 45-Second Cinema Showcase Scenes, Deterministic Recorder & 1080p60 Master
+
+**Scope:** Authored the versioned 15-shot showcase storyboard, created 4 custom showcase scenes inside `toopetit-rs` (leaving the read-only oracle untouched), built a deterministic Cinema Mode recorder (`tools/tp-showcase`), visually tuned all 15 shots via 4-frame contact sheets, and recorded + assembled the silent 45.00 s 1080p60 H.264 showcase master ready for post-production sound.
+
+**Deliverables added:**
+1. **Versioned storyboard (`docs/showcase/STORYBOARD.md`):** Complete 15 × 3.0 s shot breakdown (Acts 1–4), locked Cinema Mode quality settings, audio/music-sync cue sheet for post-production, and reproducible CLI reshoot commands.
+2. **Custom showcase scenes (`scenes/showcase/`):**
+   - `forest-slice.json` (Shot 1): `test-forest-core` woodland clearing with a sliceable `907,736`-voxel foreground oak (`hero-tree`, `e-bark-oak`/`e-foliage-oak`, fine crowns).
+   - `alpine-boulder.json` (Shot 7): `mountains` valley with a hero superellipsoid boulder poised on an alpine outcrop facing the 480 m snowy summit so sliced halves tip and tumble cleanly with live shadows.
+   - `brick-house.json` (Shot 8): sunlit alpine clearing with a 70%-built running-bond terracotta cottage (`"masonry": {"only": "red-brick", "material": "mortar", "course": 8, "length": 22, "joint": 1}`), open doorway, window sills, timber lintels/rafters, wooden scaffolding, stacked brick pallets, and lumber stack for live 1 cm masonry placement.
+   - `showcase-coast.json` (Shots 3, 9, 14, 15): cave-free golden coastline copy of `test-sea` for clean beach blast, shoreline driving prints, approaching storm front, and storm lightning finale.
+3. **Deterministic Cinema Mode recorder (`tools/tp-showcase`, workspace member):**
+   - Uses `tp_game::WorldSync`, `VoxelRenderer`, `VoxelWorld`, and `tp_sdk::game` controllers (`CharacterController`, `Pilot`, `place_torch`) with a `LayeredAssetSource` (`scenes/showcase/` over oracle `scenes/`).
+   - Locked Cinema Mode quality: `1920×1080 @ 60 fps` (`1/60 s` fixed step), `FrameBudget.enabled = false`, `AgX`, `Bloom: ON`, `Volumetric: ON`, `TAA + TAAU` at `1.0` scale, `LOD 0.50`, `Fine Reach 9.0 m`, `Fine Crowns 50 m`, `14 km` outdoor view with `10–14 km` fog, `flash_apart = true`, `edit_ms = 250.0` (ensuring pre-shot terrain edits refine to 1 cm before Frame 0), and 64-frame sequential cloud pre-roll on storm shots (eliminating temporal cloud-tile seams).
+   - Pipes raw RGBA8 directly into `ffmpeg` (`libx264 -crf 15 -preset medium -pix_fmt yuv420p`) per clip (`target/showcase/clips/shot_01.mp4 .. shot_15.mp4`), renders a crisp `toopetit-rs` title card (`0:44.50–0:45.00`) right after a deterministic centered sea lightning bolt (`t = 251.00 s`, `align = 0.998`), and concatenates all 15 clips into `target/showcase/toopetit-rs-showcase-45s.mp4`.
+   - Discarded paths caught during visual preview rounds: (a) spawning vehicles/Erika before `WorldSync::new` skipped initial upload (fixed by constructing `WorldSync` before `setup_shot`); (b) stacking spheres or stepped boxes for Shot 2's foreground sand dune looked artificial (replaced with 3 deeply buried `r = 5.1–5.4 m` sand sphere caps forming a natural curved golden dune); (c) applying mortar before brick with `ModifyOp::Add` prevented brick fill since `Add` only writes air cells (reversed to brick-first, mortar-second); (d) querying `world.water.origin` on `test-lava` placed the camera underground (fixed to `world.lava.origin`).
+
+**Recorded Master & Verification:**
+- `target/showcase/toopetit-rs-showcase-45s.mp4`: `1920×1080`, `60 fps`, `2,700` frames, exact `45.000 s`, H.264 `yuv420p`, `105.4 MB` (`18.7 Mbps`), recorded end-to-end in `180.9 s` on RTX 2070 Vulkan.
+- Extracted 4×4 master verification montage (`target/showcase/master_verify_4x4.png`) directly from the encoded MP4 and visually confirmed all 15 shots + `toopetit-rs` title card.
+- `cargo check --workspace --all-targets`: 0 warnings; `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world -p tp-sdk`: clean; `cargo test --workspace -- --skip erikas_actors_as_the_oracles`: all tests pass (0 failures).
+
+---
+
+### Session 45 — 07/12/2026 : Three Engine Bug Fixes & Director's Cut 57.3 s 1080p60 Showcase Master
+
+**Scope:** Investigated and fixed 3 engine bugs surfaced by playtest/video review (fortress fragment GPU slot corruption/coarsening, storm cloud left-edge square artifact on scene switch, and hollow rowboat vertical jumping in storm swells), authored 3 new + 3 upgraded Director's Cut showcase scenes in `scenes/showcase/`, upgraded `tools/tp-showcase` and `docs/showcase/STORYBOARD.md` to resolve all 15 user feedback items, visually verified every shot via previews and final 1080p60 MP4 montage, and passed the full workspace + `wasm32` + shader verification gates.
+
+**Engine Bug Fixes (with regression tests):**
+1. **Fortress / Flying Fragment Coarsening & Brick Slot Corruption (`crates/tp-render/src/objects.rs`, `crates/tp-render/src/renderer.rs`):**
+   - Root cause: `SceneObjectsGpu::remove_by_id` used `swap_remove` without flagging the packed GPU `slots_buf` for re-upload while `meta[b+27]` shifted `slot_offsets[i]` on every frame. Once early crumbs/ejecta were removed (~60 frames post-blast), surviving stone chunks sampled wrong brick slot offsets (including coarse fortress wall bricks).
+   - Fix: Added `slots_layout_dirty: bool` to `SceneObjectsGpu` (raised in `clear`, `load_built`, `add_regional`, `upsert_volume`, `install_left`, `remove_by_id`; consumed via `std::mem::take` into `any_slots_dirty` in `update`), added `slots_had_hidden: bool` to `ObjectTreeEntry` so `compute_slots` refreshes when `store.hidden` clears, and scaled `self.objects.build_bricks` proportionally above `OBJECT_BRICKS (384)` when `self.options.object_ms > 4.0` (unchanged `384` at default `4.0 ms`; `usize::MAX` if `!is_finite()`).
+   - Regression test: `objects::regional_tests::remove_by_id_marks_slots_layout_dirty_and_repacks_slots` — PASS.
+2. **Storm Sky Left-Edge Square Artifact on Scene Switch (`crates/tp-render/src/clouds.rs`, `crates/tp-render/src/renderer.rs`):**
+   - Root cause: `VoxelRenderer::load_scene()` reset `self.post` history (`prev_cam.valid = false`) but did not reset `self.clouds`, leaving checkerboard cloud reprojection sampling stale previous-scene pixels on frame 0 after a same-resolution scene switch.
+   - Fix: Added `need_fresh: bool` (default `true`), `CloudPassGpu::reset(&mut self)`, and `prev_cam_valid: bool` parameter on `CloudPassGpu::frame(...)` forcing `fresh = true` (`history = 0.0`, `split = -1.0`) whenever `need_fresh || !prev_cam_valid`; called `self.clouds.reset()` in `VoxelRenderer::load_scene()`.
+3. **Rowboat Vertical Jumping on Storm Waves (`crates/tp-physics/src/rapier_world.rs`, `crates/tp-world/tests/buoyancy.rs`, `tools/tp-showcase/src/shots.rs`):**
+   - Root cause: A hollow rowboat hull plunged into steep storm swells (`sea: 3.2–3.6`) displaced up to `5.8×` its dry mass, generating `~5.8g` upward buoyancy plus explicit-Euler vertical drag sign-reversal impulses; compounded in `tp-showcase` Shots 14–15 by `clock_offset_s` desyncing visual waves from physics waves.
+   - Fix: Added hydrodynamic added-mass scaling for excess displacement (`m_water > mass`: `(mass + excess * mass / (mass + 2.2 * excess)) / m_water`, exact `1.0` in calm equilibrium) and quadratic vertical heave drag (`1000 * vol * (2.5 + 5.5 * |u.y|.min(3.5)) * dt`) clamped against single-step velocity reversal (`0.85 * mass * |v|`). Synced `world.time_s` directly before boat settling in `tp-showcase` (`clock_offset_s = 0.0`).
+   - Regression tests (`tp-world --test buoyancy`): `the_rowboat_floats_on_the_sea_as_in_the_oracle` PASS (`draft 12.7 cm` vs oracle `12.6 cm`, `freeboard 14.7 cm`, `heel 23.6°`, `mass 43.3 kg`); new `rowboat_rides_storm_swell_without_jumping_airborne` (`sea: 3.5`) PASS (`max hull-bottom gap 12.42 cm < 25 cm`; initial `1.2` added-mass factor gave `30.68 cm` and was tightened to `2.2`).
+
+**Director's Cut Showcase Scenes & Recorder (`scenes/showcase/`, `tools/tp-showcase/`, `docs/showcase/STORYBOARD.md`):**
+- Upgraded/created 6 scenes under `scenes/showcase/` (oracle untouched):
+  - `forest-slice.json`: straight thick foreground oak (`trunkRadius: 24, trunkShare: 0.42, bend: 0.04`) for close-up horizontal trunk cut with fixed mossy stump.
+  - `lava-forest.json` (new): lush green wooded canyon with oaks, bushes, ferns, flowers, wooden `timber-bridge`, `wood-stack`, `cabin`, and 4 hero bank trees igniting beside molten Bingham lava.
+  - `ore-cave.json` (new): dark charcoal-slate basalt `"cave-rock"` underground mine studded with boosted native Phase 40 inclusions (`i-copper` + green `i-gangue` malachite rim, `i-gold-ore`, `i-tin` veins, 3-shade `i-gem-*` crystals) pre-lit by torches for live progressive digging & torch placement.
+  - `alpine-boulder.json`: clipped mossy granite crag (`alpine-monolith`) facing 480 m snowy peaks for high-energy Voronoi explosion.
+  - `brick-house.json`: removed floating roof beams (100% grounded walls/lintels/rafters), switched `"masonry"` to real `2×3` hollow alveolar bricks (`kind: "hollow", course: 20, length: 44, depth: 22, wall: 2, joint: 1, channels: [2, 3]`) with macro close-up brick laying (exposing all 6 left-end alveoli) + wall breach explosion revealing inner chambers.
+  - `grand-landscape.json` (new): `14×14 km` cloudy multi-species forest (`p-grass` raised to `118000`, 19 tree scatter rules across ridges & valley) with an Explorer Ridge Camp (`camp-shelter`, `camp-firepit`, `camp-crates`, `4×` `10×10 m` buried clearing markers) for the sweeping 14 km dive into Erika digging with `HeldTool::Pickaxe` (Shot 12) and full afternoon-to-starry-night timelapse `15.6 h → 22.6 h` (Shot 13).
+- Upgraded `tools/tp-showcase` (`LayeredAssetSource` adding oracle `examples/demo-game-toopetitcraft/scenes` for Shot 10 `demo` snowy mountain run, `renderer.options.object_ms = 250.0`, per-shot duration & multi-camera pre-warm):
+  - Shot 2 (`dunes`): front-sliced exposed sand face + `6×` granular passes so the 32° golden avalanche cascades unmistakably under the full Great Pyramid.
+  - Shot 3 (`showcase-coast`): elevated orbit over 3 staggered waterline explosions carving overlapping craters flooded by surf.
+  - Shot 4 (`test-river`): live side channel dig + cliff lip breach + `900 L/s` spring diverting shallow water into a brand-new foaming waterfall.
+  - Shot 9 (`showcase-coast`): extended closed-loop golden-sand beach car run (`y = 0.42 m`) swooping low onto sweeping 1 cm chevron tire prints.
+  - Shot 10 (`demo`): snow-dusted Erika sprinting on `demo`'s snowy mountain ridge overlooking the turquoise alpine lake (replacing the indoor-car/snow-house shots).
+
+**Recorded Master & Verification:**
+- `target/showcase/toopetit-rs-showcase.mp4`: `1920×1080`, `60 fps`, `3,438` frames, exact `57.300 s`, H.264 `yuv420p` (`CRF 15`), `149.8 MB` (`20.92 Mbps`), recorded in `285.6 s` on RTX 2070 Vulkan (`0` failures). Visually audited via fresh 16-tile montage `target/showcase/master_verify_4x4.png` (`-fps_mode vfr`) + 1080p `shot_11_grid.png` and `shot_14_grid.png`.
+- `cargo check --workspace --all-targets`: clean (0 warnings).
+- `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world -p tp-sdk`: clean (0 warnings).
+- `cargo test --workspace -- --skip erikas_actors_as_the_oracles` (verified across every crate including `tp-render --lib` 38/38 + all `tp-render` GPU integration tests + `tp-world`/`tp-physics`/`tp-scene`/`tp-sdk`/`tp-voxel`/`tp-math`/`tp-app`): 0 failures (note: an initial parallel `tp-render --lib` run hit a transient Windows Vulkan driver `0xc0000008` during concurrent `VkDevice` teardown across threads; sequential and subsequent parallel runs both passed 38/38).
+- `cargo run --release -p tp-bench -- shaders`: `58/58` Naga + `58/58` native Vulkan shader modules passed (`0` failed).
+
+---
+
+### Session 46 — 07/12/2026 : Seven Engine Upgrades & Director's Cut v3 (63.1 s) 1080p60 Showcase Master
+
+**Scope:** Addressed all 11 user review items plus the night cloud/ocean ghosting screenshot by landing 7 targeted engine & shader improvements (`tp-render`, `tp-physics`, `tp-world`, `tp-scene`, `shaders/`), building 2 new + 4 upgraded Director's Cut v3 showcase scenes in `scenes/showcase/` (oracle untouched), visually auditing every modified shot across iterative preview rounds, recording and visually verifying the `63.10 s` 1080p60 master MP4, and passing all workspace, `wasm32`, and shader checks.
+
+**Engine & Shader Improvements:**
+1. **Cross-Scene Particle / Smoke Leak Fix (`crates/tp-render/src/particles.rs`, `crates/tp-render/src/renderer.rs`):**
+   - Root cause: `VoxelRenderer::load_scene()` did not reset `self.effects.state` (`clouds`, `fires`, `steam`), `self.particles`, or `self.bullets`, causing dust/smoke from one scene (e.g. Shot 8's brick house breach) to linger into the next scene (Shot 9's beach).
+   - Fix: Added `ParticlesGpu::clear(&mut self)` and reset `self.effects.state = EffectsState::default()`, `self.particles.clear()`, and `self.bullets.clear()` inside `VoxelRenderer::load_scene()`.
+2. **Night Cloud Temporal Lag, Night Luminance & Ocean Reflection Ghosting Fix (`crates/tp-render/src/clouds.rs`, `crates/tp-render/src/renderer.rs`, `shaders/clouds_1.wgsl`, `shaders/sea.wgsl`, `shaders/water.wgsl`, `shaders/basin.wgsl`, `shaders/lava.wgsl`, `shaders/under.wgsl`):**
+   - Root cause: `CloudPassGpu` blended `0.90` temporal history + half-tile checkerboard updates regardless of sun-angle / daylight transitions, so rapid sunset-to-night sweeps left warm beige sunset colors in night clouds; `clouds_1.wgsl` kept `0.42` minimum luminance at `daylight == 0`; and `sea.wgsl`'s `skyInImage` hard-switched at grazing angles between lagging `sceneCopy` clouds and darker `mirrorClouds` behind foreground trees, creating a bright beige ocean band and dark foreground-tree reflection ghosts.
+   - Fix: Tracked `[sun_dir.xyz, daylight]` in `CloudPassGpu` (`prev_light`, damping cloud temporal history and disabling half-tile skip when sun-angle/daylight shifts rapidly, while preserving lightning-flash history behavior tested by `lightning_history.rs`); lowered night cloud luminance (`mix(0.16, 1.0, P.daylight)`, direct moonlight `mix(0.10, 1.0, P.daylight)`); matched `mirrorClouds` night darkening across all 5 shared water shaders (`sea`, `water`, `basin`, `lava`, `under`) and smoothly blended `skyInImage` near grazing horizon angles (`smoothstep(0.015, 0.12, rv.y)`).
+3. **Brisk Flames, Rich Rising Smoke & Translucent Extinguishing Vapor (`shaders/flames.wgsl`, `crates/tp-render/src/effects.rs`):**
+   - Sped up flame lifecycle (`span 0.7 → 0.34 s`, `rise 0.55 → 0.95 m`, swirl `3.8`), increased charcoal rising fire smoke (`nf_smoke = nf.min(192)`, `per = 2.0`, `draw 0..nf_smoke * 2`, `rise 5.8 m`), and tuned billowing white water-extinguish steam (`per = 3.0`, `draw 0..ns * 3`, `size 0.16 + life * 0.56`, `shade 0.24`, also fixing an earlier `per` vs instance-count mismatch).
+4. **Realistic Exploded Fragment Physics (`crates/tp-physics/src/rapier_world.rs`, `crates/tp-world/src/world.rs`, `crates/tp-world/src/fractures.rs`):**
+   - Extended fragment-sibling/parent overlap grace from `15 → 30` ticks (`0.50 s`) so large heavy slabs clear cleanly before Rapier enables collision; doubled `attach_dynamic_body` box budget (`12 → 24`) on fractured pieces for tighter compound hull fit; added mass-scaled blast speed (`(25.0 / mass.max(5.0)).cbrt().clamp(0.38, 1.15)`), balanced radial/free-face impulse, and size-scaled angular spin (`(0.35 / radius_m).clamp(0.22, 1.0) * 5.5`), keeping `FractureSettings::default().blast_bodies == 4` for oracle test compatibility (`fractures_world` PASS).
+5. **Dig Matter Ejecta (`crates/tp-world/src/world.rs`):**
+   - `Command::Dig` (removal mode) now samples up to `22` solid voxels inside the carved sphere via `static_matter` before removal and spawns flying 3D lit voxel debris chips (`1.6..3.8 cm`) in the exact carved material colors whenever `report.cells_changed > 0`.
+6. **Blizzard / Heavy Snow Rendering (`crates/tp-render/src/weather_frame.rs`, `crates/tp-render/src/precip.rs`, `crates/tp-render/src/renderer.rs`, `shaders/precip.wgsl`):**
+   - Wired `heavy_snow` (`heavy_share(snow, o.downpour)`) through `WeatherFrame` into `PrecipPassGpu` (previously hardcoded `0.0`), boosting `snow_flakes` (`*(1.0 + 1.6 * heavy_snow)`) and wind-swept larger blizzard flakes in `precip.wgsl`.
+7. **Inner Trunk Wood Growth Rings (`crates/tp-scene/src/procedural.rs`):**
+   - Added opt-in `sapwood: Option<String>` and `heartwood: Option<String>` on `TreeParams`/`TreeGenerator` (default `None`, zero impact on existing oracle scenes/hashes) generating outer bark, pale sapwood, wavy concentric annual growth rings, warm heartwood, and central dark pith when sliced.
+
+**Director's Cut v3 Showcase Scenes & Choreography (`scenes/showcase/`, `tools/tp-showcase/`, `docs/showcase/STORYBOARD.md`):**
+- `forest-slice.json` (Shot 1): Upgraded `hero-tree` with `e-sapwood` / `e-heartwood` concentric annual rings; macro zoom straight onto the freshly sawed 1 cm trunk cross-section.
+- `dunes` (Shot 2): Replaced flickering granular avalanche with clean zero-flicker 1 cm sand dig + macro zoom (Great Pyramid behind), followed by sharp cut to the Great Pyramid carving 3 bites into its stepped limestone blocks with macro voxel zoom.
+- `showcase-coast` (Shot 3 & Shot 9): Expanded Shot 3 to 5 waterline blasts + tight 1 cm crater voxel zoom; Shot 9 verified crystal-clear golden beach with zero smoke and crisp tire prints.
+- `test-river` (Shot 4): Open-top real-time river branch carved directly off the flowing main river bank (`top + bed` dig per station), diverting live river water into a brand-new twin waterfall.
+- `forest-fire.json` (new, Shot 5 — replaces `lava-forest`): Woodland oak, timber pile, and thickets roaring with fast flames & rising dark smoke, then doused with poured shallow water into a glistening puddle & translucent white vapor.
+- `ore-cave.json` (Shot 6): Sealed upper skylight (`caves.roof = 260, threshold = 0.85`), removed floor inclusion clutter (`outcrop: false`, tasteful wall-only copper/malachite/gold/tin/crystal veins, `most: 4`), and started camera OUTSIDE on the sunlit hillside gliding cleanly into the pitch-black rock cave portal -> warm torches & deep mining.
+- `alpine-boulder.json` (Shot 7) & `fortress` (Shot 11): Enabled `blast_bodies = 12–14, budget = 24` with mass-scaled rigid-body fracture physics (zero erratic right-side shards).
+- `brick-house.json` (Shot 8): Added `white-paint` stucco palette entry; demonstrates macro `2×3` hollow brick laying -> live right-to-left white stucco painting (`ModifyOp::Replace` on `red-brick` only) -> realistic breach exposing white painted exterior + red hollow chambers.
+- `snow-mountains.json` (new, Shot 10): Replaced blocky cone firs with HD fine-crown needle spruces & firs (`prefabs/archetypes.json` + `test-forest-core` looks) and baked initial blizzard weather directly into `environment.weather` so snow settles evenly with zero raised square snow tiles while snow-dusted Erika sprints through swirling blizzard flakes.
+- `grand-landscape.json` (Shots 12 & 13): Upgraded `p-fir` to HD fine-crown needle conifers, added a sculpted moss-capped dark alpine granite/copper crag (`camp-ridge`), locked Erika onto her Mixamo `"attack"` downward pickaxe strike (`1.85×` speed) targeting `camp-ridge` strictly (`targets: Some(vec![ridge_oid])` + 24 granite/copper ejecta chips per strike so Erika and her pickaxe stay intact), and verified deep starry night timelapse with zero cloud lag or ocean reflection ghosting.
+- Discarded paths caught via previews: (a) initial Shot 5 steam (`per = 5, draw ns * 6, shade = 0.34`) created an opaque fog wall (toned down to `per = 3, draw ns * 3, shade = 0.24`); (b) rectangular box `camp-ridge` + uphill raycast probe placed Erika 4.9 m away and then un-targeted `Command::Dig` clipped Erika's arms/pickaxe (replaced with sculpted multi-ellipsoid dark granite/copper crag, open-air rock-face probe, and object-targeted `ModifyVolume` + explicit 3D debris ejecta); (c) `ore-cave` inclusion `most: 3` failed power-of-two validation (fixed to `4`); (d) tracking `sky_light.rgb` in `CloudPassGpu` damped lightning history when `flash_apart == false` (narrowed to `[sun_dir.xyz, daylight]`).
+
+**Recorded Master & Verification:**
+- `target/showcase/toopetit-rs-showcase.mp4`: `1920×1080`, `60 fps`, `3,786` frames, exact `63.100 s`, H.264 `yuv420p` (`CRF 15`), `196.3 MB` (`205,887,692 B`), recorded end-to-end in `295.5 s` on RTX 2070 Vulkan (`0` failures). Visually audited across all 15 shots via `target/showcase/master_verify_4x4.png`.
+- `cargo check --workspace --all-targets`: clean (`0` warnings).
+- `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world -p tp-sdk`: clean (`0` warnings).
+- `tp-bench shaders`: `58/58` Naga + `58/58` native Vulkan passed (`0` failed).
+- Full test suite (`tp-app`, `tp-math`, `tp-physics`, `tp-render -- --test-threads=1` including `38/38` lib + `lightning_history` + `water_shaders`, `tp-scene`, `tp-sdk`, `tp-voxel`, `tp-world -- --skip erikas_actors_as_the_oracles`): `0` failures.
+
+---
+
+### Session 47 — 08/12/2026 : Emissive Velocity-Streaked Sparks & Director's Cut v4 (65.3 s, 16-Shot) 1080p60 Master
+
+**Scope:** Added HDR emissive & velocity-streaked spark support to `shaders/particle.wgsl`, reordered and upgraded `tools/tp-showcase` + `docs/showcase/STORYBOARD.md` to 16 shots implementing all 7 user pacing and content notes, visually audited every changed/new shot across preview passes and 1080p hero renders, recorded the `65.30 s` 1080p60 master MP4, and verified build, shader, `wasm32`, and render tests.
+
+**Engine & Showcase Updates:**
+1. **HDR Emissive & Velocity-Streaked Particles (`shaders/particle.wgsl`, `scenes/showcase/grand-landscape.json`):**
+   - Added look emission (`P.looks[4 * l + 3].xyz * max(P.looks[4 * l + 1].w, 1.0)`) and velocity-aligned elongation (`1.0 + min(spd * 0.45, 4.2)`) for flying emissive debris particles (`any(glow > 0.0) && a1.w <= 0.5`), leaving all non-emissive debris/grains completely unchanged.
+   - Added `pickaxe-spark-hot` and `pickaxe-spark-amber` emissive looks to `grand-landscape.json`; Erika's Mixamo `"attack"` pickaxe strikes in Shots 13 & 14 now burst glowing HDR steel-on-granite spark streaks across both daylight and starry-night frames.
+2. **Director's Cut v4 16-Shot Sequence (`tools/tp-showcase/src/main.rs`, `tools/tp-showcase/src/shots.rs`, `docs/showcase/STORYBOARD.md`):**
+   - **Shot 1 (`4.8 s`, `showcase-coast`):** Moved the 5-blast beach orbit -> crater voxel close-up to the opening hook (Tree Cut moved to Shot 2).
+   - **Shot 3 (`4.8 s`, `dunes`):** Replaced sand+pyramid split with a Pyramid-only arc (`CamMotion::PyramidZoomDigOrbit`): full Great Pyramid silhouette from `165 m` -> cubic swoop onto stepped limestone blocks -> 3 overlapping digs -> tight `1.6–1.9 m` orbiting macro close-up of the `1 cm` carved stone cavity.
+   - **Shot 8 (`6.2 s`, `brick-house`):** Added a post-breach volume rim scanner (`f = 216`, scanning the `+X` white-painted front wall breach rim while filtering out wood door jambs) locking Phase 4's ultra-close macro zoom (`~0.55 m`) directly onto a half-shattered hollow brick still cemented in the standing wall (`cm=(604,158,30)`), exposing white stucco, mortar beds, `1 cm` terracotta ribs, and `2×3` alveoli.
+   - **Shot 11 (`1.0 s`, `fortress`):** Shortened rampart breach to `1.0 s` (`60` frames, blast at `f = 6`) hard-cutting right in the middle of the flying `1 cm` limestone explosion.
+   - **Shot 12 (`2.0 s`, `demo` — NEW):** Positioned `demo`'s voxel propeller `airplane` in real aerodynamic flight over the turquoise bay and snowy mountain range with closed-loop pitch/bank autopilot and a dynamic wingman-chase camera (`CamMotion::AirplaneFlyby`).
+   - **Shots 13–14 (`5.2 s` & `4.5 s`, `grand-landscape`):** Added 54 blooming HDR velocity-streaked pickaxe sparks per strike (`3` impact frames × `18` sparks) synced to `attack_speed = 2.05×` (`66f` period).
+   - **Shot 15 (`3.2 s`, `demo` — NEW, replaces storm-sky-only shot):** Positioned `demo`'s `sailboat` out in wide-open sparkling turquoise ocean water (`(-18, -1.35, 114)`) cruising under `Pilot` with a fast overhead traveling camera (`CamMotion::SailboatFastOverhead`) racing right above the white mainsail past the Spanish galleon, palm coastline, lighthouse, and snowy peaks.
+   - **Shot 16 (`4.6 s`, `showcase-coast`):** Extended the final `toopetit-rs — CENTIMETRIC RUST VOXEL ENGINE` title card hold from `0.50 s` to `2.15 s` right after the deterministic twin lightning strike (`2.10 s`).
+
+**Recorded Master & Verification:**
+- `target/showcase/toopetit-rs-showcase.mp4`: `1920×1080`, `60 fps`, `3,918` frames, exact `65.300 s`, H.264 `yuv420p` (`CRF 15`), `208.3 MB` (`218,406,492 B`), recorded end-to-end in `390.9 s` on RTX 2070 Vulkan (`0` failures). Visually verified via `target/showcase/master_verify_4x4.png` plus 1080p `shot_12_hero.png` & `shot_15_hero.png`.
+- `cargo check --workspace --all-targets`: clean (`0` warnings).
+- `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-physics -p tp-world -p tp-sdk`: clean (`0` warnings).
+- `tp-bench shaders`: `58/58` Naga + `58/58` native Vulkan passed (`0` failed).
+- `cargo test -p tp-render --lib -- --test-threads=1`: `38/38` passed (`0` failed).
+
+
+
+
+
 ### Public Release (`main`) — 08/12/2026 : Licenses, README, Third-Party Notices; the Scenes in the Repository, Read by the Tests
 
 **Why:** the repository goes public on GitHub. A clone must build, run and test without the TypeScript oracle at its path on this

@@ -49,6 +49,12 @@ pub const IMPRINT_EVERY: u64 = 3;
 pub const PRESS_STEP: f64 = 0.1;
 /// Where a wheel samples its rim over the ground (shares of its radius along its forward axis): it rests on the highest of them.
 pub const ARC: [f64; 5] = [-0.6, -0.3, 0.0, 0.3, 0.6];
+/// Chassis hull-to-ground contact solver parameters (matching `adapters/rapier/vehicles.ts`).
+pub const HULL_PASSES: usize = 4;
+pub const HULL_SLOP: f64 = 0.005;
+pub const HULL_HIT: f64 = 1.0;
+pub const HULL_REACH: f64 = 3.0;
+pub const HULL_STEEP: f64 = 0.8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -292,6 +298,8 @@ pub struct CrashEvent {
     pub speed: f64,
     pub mass: f64,
     pub other: Option<ObjectId>,
+    /// True when the impact was detected directly against terrain by [`Vehicle::hull_before`].
+    pub ground: bool,
 }
 
 /// A part of a vehicle posed on its chassis after each step: a wheel's (its index) or a carried one (its rest on the chassis: its
@@ -323,6 +331,10 @@ pub struct Vehicle {
     pub pilot: Option<Pilot>,
     /// Its velocity before the step (after its own impulses: what the step changed).
     pub before: Option<DVec3>,
+    /// Velocity change held by resting hull forces (excluded from crash dv detection).
+    pub held: Option<DVec3>,
+    /// Ground impact detected by [`Self::hull_before`] on this step.
+    pub hull_crash: Option<CrashEvent>,
     /// The step of its last crash (the oracle's `crashed`, −∞ at first: it may crash from its first step).
     pub last_crash_tick: Option<u64>,
     pub wrecked: bool,
@@ -703,6 +715,8 @@ impl Vehicle {
             plough: 0.0,
             pilot: None,
             before: None,
+            held: None,
+            hull_crash: None,
             last_crash_tick: None,
             wrecked: false,
             riders: Vec::new(),
@@ -1019,6 +1033,326 @@ impl Vehicle {
         true
     }
 
+    /// Chassis-to-terrain voxel contacts (`adapters/rapier/vehicles.ts:hull` & `hullContacts`).
+    ///
+    /// Vehicle chassis colliders skip terrain columns in Rapier and `VoxelContacts` so wheel
+    /// suspension drives cleanly over ruts; this solver tests every chassis cuboid's corners (and
+    /// long-edge bottom midpoints) against the terrain voxels, resolves penetration and friction
+    /// using the body's world inverse inertia tensor, catches high-speed landings/dives
+    /// predictively before embedding, and records ground [`CrashEvent`]s above [`CRASH_SPEED`].
+    pub fn hull_before<G: PrintGround>(
+        &mut self,
+        rb: &mut rapier3d::prelude::RigidBody,
+        origin: &FloatingOrigin,
+        colliders: &rapier3d::prelude::ColliderSet,
+        dt: f64,
+        tick: u64,
+        world: &mut WheelGround<'_, G>,
+    ) {
+        self.hull_crash = None;
+        self.held = None;
+        if !rb.is_dynamic() || rb.is_sleeping() || dt <= 0.0 {
+            return;
+        }
+        let Some(terrain) = world.terrain else { return };
+
+        let com = origin.rapier_to_world(rb.center_of_mass());
+        let lv = rb.linvel();
+        let av = rb.angvel();
+        let lin = DVec3::new(lv.x as f64, lv.y as f64, lv.z as f64);
+        let ang = DVec3::new(av.x as f64, av.y as f64, av.z as f64);
+
+        struct HullPoint {
+            p: DVec3,
+            depth: f64,
+            matter: u8,
+            n: Option<DVec3>,
+            predictive: bool,
+        }
+
+        let mut points: Vec<HullPoint> = Vec::new();
+        let mut max_depth = 0.0f64;
+
+        for &ch in rb.colliders() {
+            let Some(col) = colliders.get(ch) else { continue };
+            if col.is_sensor() {
+                continue;
+            }
+            let Some(cuboid) = col.shape().as_cuboid() else { continue };
+            let he = cuboid.half_extents;
+            let (hx, hy, hz) = (he.x as f64, he.y as f64, he.z as f64);
+            let pose = col.position();
+            let center = origin.rapier_to_world(pose.translation);
+            let r = pose.rotation;
+            let q = DQuat::from_xyzw(r.x as f64, r.y as f64, r.z as f64, r.w as f64);
+
+            // Fast reject when the box (plus 1 step of fall) is clearly far above pristine terrain.
+            let ey = (2.0 * (q.x * q.y + q.w * q.z)).abs() * hx
+                + (1.0 - 2.0 * (q.x * q.x + q.z * q.z)).abs() * hy
+                + (2.0 * (q.y * q.z - q.w * q.x)).abs() * hz;
+            let box_bottom = center.y - ey + lin.y.min(0.0) * dt;
+            if let Some(surf) = terrain.surface_at(center.x, center.z) {
+                if box_bottom > surf + 8.0 && terrain.column(((center.x - terrain.origin().x) * 100.0).floor() as i32 >> 6, ((center.z - terrain.origin().z) * 100.0).floor() as i32 >> 6).is_none() {
+                    continue;
+                }
+            }
+
+            // 8 box corners, plus bottom-face midpoints for wide/long boxes (wings, long chassis).
+            let mut local_pts = [DVec3::ZERO; 13];
+            let mut n_pts = 0usize;
+            for k in 0..8 {
+                local_pts[n_pts] = DVec3::new(
+                    if k & 1 != 0 { hx } else { -hx },
+                    if k & 2 != 0 { hy } else { -hy },
+                    if k & 4 != 0 { hz } else { -hz },
+                );
+                n_pts += 1;
+            }
+            if hx > 0.5 || hz > 0.5 {
+                local_pts[n_pts] = DVec3::new(0.0, -hy, 0.0);
+                n_pts += 1;
+                if hz > 0.5 {
+                    local_pts[n_pts] = DVec3::new(-hx, -hy, 0.0);
+                    local_pts[n_pts + 1] = DVec3::new(hx, -hy, 0.0);
+                    n_pts += 2;
+                }
+                if hx > 0.5 {
+                    local_pts[n_pts] = DVec3::new(0.0, -hy, -hz);
+                    local_pts[n_pts + 1] = DVec3::new(0.0, -hy, hz);
+                    n_pts += 2;
+                }
+            }
+
+            for &lp in &local_pts[..n_pts] {
+                let p = center + rotate(lp, q);
+                let u = lin + ang.cross(p - com);
+                let g0 = world.probe.height(terrain, p.x, p.y + 0.3, p.z, 0.6);
+                if let Some(mut g) = g0 {
+                    if p.y < g {
+                        let matter = world.probe.matter;
+                        if g >= p.y + 0.29 {
+                            if let Some(higher) = world.probe.height(terrain, p.x, p.y + HULL_REACH, p.z, HULL_REACH + 0.3) {
+                                g = higher;
+                            }
+                        }
+                        let depth = g - p.y;
+                        max_depth = max_depth.max(depth);
+                        let mut n = None;
+                        if depth > 0.1 {
+                            let reach = 1.2 + depth;
+                            let ha = world.probe.height(terrain, p.x - 0.15, g + 0.6, p.z, reach).unwrap_or(g);
+                            let hb = world.probe.height(terrain, p.x + 0.15, g + 0.6, p.z, reach).unwrap_or(g);
+                            let hc = world.probe.height(terrain, p.x, g + 0.6, p.z - 0.15, reach).unwrap_or(g);
+                            let hd = world.probe.height(terrain, p.x, g + 0.6, p.z + 0.15, reach).unwrap_or(g);
+                            let m = normalize(DVec3::new(ha - hb, 0.3, hc - hd));
+                            if m.y < HULL_STEEP {
+                                n = Some(m);
+                            }
+                        }
+                        points.push(HullPoint { p, depth, matter, n, predictive: false });
+                        continue;
+                    }
+                }
+                // Predictive catch for fast descents (springboard landings, plane dives) so the hull
+                // never clips visually into terrain for a step before being pushed back out.
+                if u.y < -2.0 {
+                    let next = p + u * dt;
+                    let drop = (-u.y * dt).max(0.05);
+                    if let Some(gn) = world.probe.height(terrain, next.x, p.y + 0.3, next.z, drop + 0.6) {
+                        if next.y < gn {
+                            let matter = world.probe.matter;
+                            let gap = (p.y - gn).max(0.0);
+                            let want_depth = (gn - next.y).min(0.08);
+                            points.push(HullPoint { p, depth: if gap < 0.02 { want_depth } else { 0.0 }, matter, n: None, predictive: true });
+                        }
+                    }
+                }
+            }
+        }
+
+        if points.is_empty() {
+            return;
+        }
+
+        let mass = (rb.mass() as f64).max(1e-6);
+        let im = 1.0 / mass;
+
+        // Detect high-speed ground crash before resolving velocities.
+        if self.last_crash_tick.is_none_or(|last| tick.saturating_sub(last) >= CRASH_EVERY) {
+            let mut best: Option<(f64, DVec3, DVec3)> = None;
+            for pt in &points {
+                let u = lin + ang.cross(pt.p - com);
+                let speed = if let Some(n) = pt.n { -u.dot(n) } else { -u.y };
+                if speed < CRASH_SPEED || best.is_some_and(|b| speed <= b.0) {
+                    continue;
+                }
+                let ha = world.probe.height(terrain, pt.p.x - 0.15, pt.p.y + 0.6, pt.p.z, 1.2).unwrap_or(pt.p.y);
+                let hb = world.probe.height(terrain, pt.p.x + 0.15, pt.p.y + 0.6, pt.p.z, 1.2).unwrap_or(pt.p.y);
+                let hc = world.probe.height(terrain, pt.p.x, pt.p.y + 0.6, pt.p.z - 0.15, 1.2).unwrap_or(pt.p.y);
+                let hd = world.probe.height(terrain, pt.p.x, pt.p.y + 0.6, pt.p.z + 0.15, 1.2).unwrap_or(pt.p.y);
+                let n = normalize(DVec3::new(ha - hb, 0.3, hc - hd));
+                let normal = if n.y >= 0.5 { n } else { DVec3::Y };
+                best = Some((speed, pt.p, normal));
+            }
+            if let Some((speed, point, normal)) = best {
+                self.last_crash_tick = Some(tick);
+                self.hull_crash = Some(CrashEvent { vehicle_id: self.id, point, normal, speed, mass, other: None, ground: true });
+            }
+        }
+
+        // World inverse inertia tensor (symmetric 3x3).
+        let s = rb.mass_properties().effective_world_inv_inertia;
+        let (a11, a12, a13) = (s.m11 as f64, s.m12 as f64, s.m13 as f64);
+        let (a22, a23, a33) = (s.m22 as f64, s.m23 as f64, s.m33 as f64);
+
+        let uf = rb.user_force();
+        let ut = rb.user_torque();
+        let (fx_u, fy_u, fz_u) = (uf.x as f64, uf.y as f64, uf.z as f64);
+        let (tx_u, ty_u, tz_u) = (ut.x as f64, ut.y as f64, ut.z as f64);
+
+        let vx0 = lin.x + fx_u * im * dt;
+        let vy0 = lin.y + (fy_u * im - 9.81) * dt;
+        let vz0 = lin.z + fz_u * im * dt;
+        let wx0 = ang.x + (a11 * tx_u + a12 * ty_u + a13 * tz_u) * dt;
+        let wy0 = ang.y + (a12 * tx_u + a22 * ty_u + a23 * tz_u) * dt;
+        let wz0 = ang.z + (a13 * tx_u + a23 * ty_u + a33 * tz_u) * dt;
+
+        let (mut vx, mut vy, mut vz) = (vx0, vy0, vz0);
+        let (mut wx, mut wy, mut wz) = (wx0, wy0, wz0);
+        let (mut lx, mut ly, mut lz) = (0.0f64, 0.0f64, 0.0f64);
+        let mut hit = max_depth > 0.05;
+
+        struct Cell {
+            rx: f64,
+            ry: f64,
+            rz: f64,
+            mx: f64,
+            my: f64,
+            mz: f64,
+            want: f64,
+            mu: f64,
+            up: f64,
+            fx: f64,
+            fz: f64,
+        }
+
+        let mut cells: Vec<Cell> = Vec::with_capacity(points.len());
+        for pt in &points {
+            let rx = pt.p.x - com.x;
+            let ry = pt.p.y - com.y;
+            let rz = pt.p.z - com.z;
+            let mx = 1.0 / (im + a22 * rz * rz - 2.0 * a23 * rz * ry + a33 * ry * ry).max(1e-12);
+            let my = 1.0 / (im + a11 * rz * rz - 2.0 * a13 * rz * rx + a33 * rx * rx).max(1e-12);
+            let mz = 1.0 / (im + a11 * ry * ry - 2.0 * a12 * ry * rx + a22 * rx * rx).max(1e-12);
+            let want = if pt.predictive {
+                0.0
+            } else {
+                (0.0f64.max(pt.depth.min(0.25) - HULL_SLOP) * 0.25) / dt
+            };
+            let mu = world.grips.of(pt.matter);
+            if lin.y + ang.z * rx - ang.x * rz < -HULL_HIT {
+                hit = true;
+            }
+            cells.push(Cell { rx, ry, rz, mx, my, mz, want, mu, up: 0.0, fx: 0.0, fz: 0.0 });
+        }
+
+        for _ in 0..HULL_PASSES {
+            for c in &mut cells {
+                let un = (c.up + c.my * (c.want - (vy + wz * c.rx - wx * c.rz))).max(0.0);
+                let dn = un - c.up;
+                let ax = -c.rz * dn;
+                let az = c.rx * dn;
+                vy += im * dn;
+                wx += a11 * ax + a13 * az;
+                wy += a12 * ax + a23 * az;
+                wz += a13 * ax + a33 * az;
+                c.up = un;
+
+                let limit = c.mu * un;
+                let mut fx = c.fx - c.mx * (vx + wy * c.rz - wz * c.ry);
+                let mut fz = c.fz - c.mz * (vz + wx * c.ry - wy * c.rx);
+                let f = hypot2(fx, fz);
+                if f > limit {
+                    let k = if f > 0.0 { limit / f } else { 0.0 };
+                    fx *= k;
+                    fz *= k;
+                }
+                let jx = fx - c.fx;
+                let jz = fz - c.fz;
+                let tx = c.ry * jz;
+                let ty = c.rz * jx - c.rx * jz;
+                let tz = -c.ry * jx;
+                c.fx = fx;
+                c.fz = fz;
+                vx += im * jx;
+                vz += im * jz;
+                wx += a11 * tx + a12 * ty + a13 * tz;
+                wy += a12 * tx + a22 * ty + a23 * tz;
+                wz += a13 * tx + a23 * ty + a33 * tz;
+                lx += ax + tx;
+                ly += ty;
+                lz += az + tz;
+            }
+        }
+
+        // Steep slopes: stop velocity into the slope along its surface normal.
+        for (pt, c) in points.iter().zip(&cells) {
+            let Some(n) = pt.n else { continue };
+            let un = (vx + wy * c.rz - wz * c.ry) * n.x
+                + (vy + wz * c.rx - wx * c.rz) * n.y
+                + (vz + wx * c.ry - wy * c.rx) * n.z;
+            let want = (0.0f64.max(pt.depth.min(0.25) - HULL_SLOP) * 0.25) / dt;
+            if un >= want {
+                continue;
+            }
+            let cx = c.ry * n.z - c.rz * n.y;
+            let cy = c.rz * n.x - c.rx * n.z;
+            let cz = c.rx * n.y - c.ry * n.x;
+            let ix = a11 * cx + a12 * cy + a13 * cz;
+            let iy = a12 * cx + a22 * cy + a23 * cz;
+            let iz = a13 * cx + a23 * cy + a33 * cz;
+            let denom = (im + cx * ix + cy * iy + cz * iz).max(1e-12);
+            let j = (want - un) / denom;
+            if -un > HULL_HIT {
+                hit = true;
+            }
+            vx += im * j * n.x;
+            vy += im * j * n.y;
+            vz += im * j * n.z;
+            wx += j * ix;
+            wy += j * iy;
+            wz += j * iz;
+            lx += j * cx;
+            ly += j * cy;
+            lz += j * cz;
+        }
+
+        let dv = DVec3::new(vx - vx0, vy - vy0, vz - vz0);
+        let dw = DVec3::new(wx - wx0, wy - wy0, wz - wz0);
+        if hit {
+            rb.set_linvel(v32(lin + dv), true);
+            rb.set_angvel(v32(ang + dw), true);
+            // If a heavy landing or dive already embedded, lift out promptly so the chassis never clips underground.
+            if max_depth > 0.03 {
+                let lift = (max_depth - 0.01).min(0.25) as f32;
+                let t = rb.translation();
+                rb.set_translation(Vector::new(t.x, t.y + lift, t.z), true);
+            }
+        } else {
+            let f_scale = mass / dt;
+            rb.add_force(v32(dv * f_scale), false);
+            rb.add_torque(v32(DVec3::new(lx / dt, ly / dt, lz / dt)), false);
+            self.held = Some(dv);
+        }
+        // Keep `before` aligned with the post-hull velocity so `detect_vehicle_crashes` sees non-hull impacts accurately.
+        let v_now = rb.linvel();
+        let mut before = DVec3::new(v_now.x as f64, v_now.y as f64, v_now.z as f64);
+        if let Some(h) = self.held {
+            before += h;
+        }
+        self.before = Some(before);
+    }
+
     /// After the step (the adapter's `after`): the ground to press under its wheels and its tracks every [`IMPRINT_EVERY`] steps (its
     /// `index` in the world's list staggers them), from the stamp each swept from. `rotation`, `velocity`: the object's after the
     /// step; `mass`: its own (scaled). Pushed into `stamps` with their owners.
@@ -1214,6 +1548,30 @@ impl ChassisBody for RapierChassis<'_> {
 pub fn detect_vehicle_crashes(vehicles: &mut [Vehicle], dt: f64, tick: u64, origin: &FloatingOrigin, bodies: &RigidBodySet) -> Vec<CrashEvent> {
     let mut events = Vec::new();
     for v in vehicles.iter_mut() {
+        if let Some(ev) = v.hull_crash.take() {
+            if ev.speed >= BEND_SPEED {
+                if let Some(rb) = bodies.get(v.body) {
+                    let r = rb.rotation();
+                    let inv_rot = DQuat::from_xyzw(r.x as f64, r.y as f64, r.z as f64, r.w as f64).conjugate();
+                    let push_local = inv_rot * ev.normal;
+                    let k = ((ev.speed - BEND_SPEED) / (WHEEL_LOSS - BEND_SPEED)).clamp(0.0, 1.0);
+                    for (wi, ws) in v.wheels.iter_mut().enumerate() {
+                        let at = DVec3::from_array(v.spec.wheels[wi].at);
+                        let (toe, camber) = wheel_bend(at, push_local, k);
+                        ws.toe += toe;
+                        ws.camber += camber;
+                        if ev.speed >= WHEEL_LOSS && at.dot(-push_local) > 0.2 {
+                            ws.lost = true;
+                        }
+                    }
+                    if ev.speed >= WHEEL_LOSS * 1.4 {
+                        v.wrecked = true;
+                    }
+                }
+            }
+            events.push(ev);
+            continue;
+        }
         let Some(before) = v.before else { continue };
         if v.last_crash_tick.is_some_and(|last| tick.saturating_sub(last) < CRASH_EVERY) {
             continue;
@@ -1227,7 +1585,7 @@ pub fn detect_vehicle_crashes(vehicles: &mut [Vehicle], dt: f64, tick: u64, orig
             v.last_crash_tick = Some(tick);
             let pos = origin.rapier_to_world(rb.center_of_mass());
             let normal = dv / speed;
-            events.push(CrashEvent { vehicle_id: v.id, point: pos - normal * 0.5, normal, speed, mass: rb.mass() as f64, other: None });
+            events.push(CrashEvent { vehicle_id: v.id, point: pos - normal * 0.5, normal, speed, mass: rb.mass() as f64, other: None, ground: false });
             // Bend or detach wheels on severe impacts.
             if speed >= BEND_SPEED {
                 let r = rb.rotation();

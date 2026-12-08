@@ -51,7 +51,13 @@ impl PrintGround for TerrainGround<'_> {
         Some(PrintColumn { volume: &c.volume, offset: IVec3::new(cx * COL_SIDE, c.y_min_cm, cz * COL_SIDE), floor: self.floor })
     }
     fn surface_at(&self, x: f64, z: f64) -> Option<f64> {
-        self.terrain.job_ro.as_ref()?.height_at_world(x, z)
+        if let Some(j) = self.terrain.job_ro.as_ref() {
+            j.height_at_world(x, z)
+        } else if self.terrain.flat_ground {
+            Some(self.terrain.origin.y)
+        } else {
+            None
+        }
     }
 }
 
@@ -117,7 +123,15 @@ impl VoxelWorld {
         }
         // Grow loaded columns upward if any stamp or its raised rim approaches a column's top
         // (`terrain.ts:fitUp`: never loads unloaded columns, no-op when >= 16 cm headroom remains).
+        // Skip `fit_up` when neither the stamp's target nor its swept start sits on an imprinting material.
         for s in stamps {
+            let surf_at = self.terrain.column_surface(s.at.x, s.at.z);
+            let surf_from = s.from.and_then(|f| self.terrain.column_surface(f.x, f.z));
+            let can_imprint = surf_at.is_some_and(|(_, m)| self.imprint_table.imprints(m))
+                || surf_from.is_some_and(|(_, m)| self.imprint_table.imprints(m));
+            if !can_imprint {
+                continue;
+            }
             let reach = s.length.max(s.width) * 0.5 + 0.1;
             let mut x0 = s.at.x - reach;
             let mut x1 = s.at.x + reach;
@@ -131,7 +145,10 @@ impl VoxelWorld {
                 z1 = z1.max(from.z + reach);
                 max_y = max_y.max(from.y);
             }
-            if let Some((surf_y, _)) = self.terrain.column_surface(s.at.x, s.at.z) {
+            if let Some((surf_y, _)) = surf_at {
+                max_y = max_y.max(surf_y);
+            }
+            if let Some((surf_y, _)) = surf_from {
                 max_y = max_y.max(surf_y);
             }
             self.terrain.fit_up(
@@ -161,7 +178,7 @@ impl VoxelWorld {
         for k in written {
             self.terrain.mark_written(k);
         }
-        if n > 0 {
+        if n > 0 && self.holds_water() {
             for &(p, r) in &out.boxes {
                 self.note_water_ground(p, r);
             }
@@ -265,13 +282,19 @@ impl VoxelWorld {
                 let sh = cursor.ray(hard, -up, reach, false).map(|h| h.t);
                 rays.push([hit, sh]);
             }
-            let Some(rb) = self.physics.bodies.get_mut(v.body) else { continue };
+            let physics = &mut self.physics;
+            let Some(rb) = physics.bodies.get_mut(v.body) else { continue };
             if !rb.is_dynamic() {
                 continue;
             }
-            let mut body = RapierChassis { rb, origin: &self.physics.origin };
             let mut world = WheelGround { terrain: has_terrain.then_some(&ground), probe: &mut probe, table: &self.imprint_table, grips: &self.vehicles_state.grips };
-            v.wheels_before(&mut body, position, rotation, dims, dt, &mut world, |i, _, _, _| rays.get(i).copied().unwrap_or([None, None]));
+            let ran = {
+                let mut body = RapierChassis { rb, origin: &physics.origin };
+                v.wheels_before(&mut body, position, rotation, dims, dt, &mut world, |i, _, _, _| rays.get(i).copied().unwrap_or([None, None]))
+            };
+            if ran {
+                v.hull_before(rb, &physics.origin, &physics.colliders, dt, self.tick, &mut world);
+            }
         }
         self.vehicles_state.probe = probe;
         chassis
@@ -286,11 +309,27 @@ impl VoxelWorld {
         let tick = self.tick;
         let mut stamps: Vec<Stamp> = Vec::new();
         let mut owners: Vec<(usize, StampOwner)> = Vec::new();
+        let mut water_waves: Vec<[f64; 4]> = Vec::new();
         for (index, v) in self.vehicles.iter_mut().enumerate() {
             let Some(o) = self.objects.get(v.id) else { continue };
             // (asleep: nothing pressed, its parts where they are)
             if self.physics.bodies.get(v.body).is_some_and(|rb| rb.is_sleeping()) {
                 continue;
+            }
+            if self.water_input.disturb_on && !self.water.tiles.is_empty() {
+                let (lo, hi) = o.world_aabb();
+                let mid = (lo + hi) * 0.5;
+                if let Some(lvl) = self.water.surface_m_at(mid.x, mid.z) {
+                    if lo.y < lvl + 0.12 && hi.y > lvl - 0.5 {
+                        let hspeed = (o.velocity.x * o.velocity.x + o.velocity.z * o.velocity.z).sqrt();
+                        let plunge = (-o.velocity.y).max(0.0);
+                        if hspeed > 0.6 || plunge > 0.9 {
+                            let span = ((hi.x - lo.x).max(hi.z - lo.z) * 0.55).clamp(0.7, 2.5);
+                            let strength = (0.18 * hspeed + 0.45 * plunge).clamp(0.25, 2.5);
+                            water_waves.push([mid.x, mid.z, span, strength]);
+                        }
+                    }
+                }
             }
             let mut mine = Vec::new();
             let from = stamps.len();
@@ -323,6 +362,9 @@ impl VoxelWorld {
                     part.rotation = pq;
                 }
             }
+        }
+        for [wx, wz, r, s] in water_waves {
+            self.disturb_water(wx, wz, r, s);
         }
         if stamps.is_empty() {
             return;

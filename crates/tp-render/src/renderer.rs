@@ -235,6 +235,9 @@ pub struct RenderOptions {
     /// count): fronds that fill the crown the voxels draw.
     pub frond_fill: Option<[f64; 2]>,
     pub crown_air: Option<[f64; 2]>,
+    /// Live fine-crown / voxel-crown switch distance (m) when `near_crowns` is enabled (`None`: scene/default `frond_range` + `crown_air`).
+    /// Within this distance only fine frond crowns render (no voxel crown); beyond it only voxel crowns render.
+    pub fine_crown_distance_m: Option<f32>,
     /// The water passes (phase 18: sea, shallow water, lava, under the water).
     pub water: bool,
     /// The weather's clouds (phase 32.2) and rain and snow in flight (32.3), and their settings.
@@ -266,6 +269,8 @@ pub struct RenderOptions {
     /// How far a scene with terrain is drawn (m) when `view_distance_m` asks nothing (`None`: the scene's `viewDistance`). `tp-app`: 14 km,
     /// Yohan's wish; the benches and goldens keep the scene's.
     pub outdoor_view_m: Option<f32>,
+    /// Default outdoor fog start share of `view_distance` when `outdoor_view_m` or `view_distance_m` is set (e.g. `10.0 / 14.0` for 10–14 km fog).
+    pub outdoor_fog_start_frac: Option<f32>,
     /// A world sheet for the far sun map (`sunMapWorld`) for a scene that sets none and is drawn farther than the far map reaches: `0.6 ×` its
     /// view distance, from the far map's range to 6 km (`test-landscape`, the oracle's only scene that sets one: 6 km for 10). Its far
     /// hills and canopy shadowed past 600 m. `tp-app`: on; the benches and goldens keep the scene's.
@@ -314,6 +319,7 @@ impl Default for RenderOptions {
             frond_thin: None,
             frond_fill: None,
             crown_air: None,
+            fine_crown_distance_m: None,
             water: true,
             clouds: true,
             cloud: CloudSettings::default(),
@@ -335,6 +341,7 @@ impl Default for RenderOptions {
             budget: crate::budget::FrameBudget::default(),
             view_distance_m: None,
             outdoor_view_m: None,
+            outdoor_fog_start_frac: None,
             default_sun_world: false,
         }
     }
@@ -460,8 +467,11 @@ pub struct VoxelRenderer {
     pub surfaces: SurfaceTilesGpu,
     pub tufts: TuftsPassGpu,
     pub foliage: FoliagePassGpu,
-    /// By scatter rule, the entry of its crown when fronds stand for it near the eye.
+    /// By scatter rule, the renderer-flagged entry of its crown when fronds stand for it near the eye.
     crowns: Vec<Option<u8>>,
+    /// Deduplicated `(orig_entry, alias_entry)` mappings for fronded tree crowns so bit 4 (`crownAir`)
+    /// never affects non-fronded bushes/ferns sharing the same material name (e.g. `foliage` in `test-lakes`).
+    crown_aliases: Vec<(u8, u8)>,
     /// Grains, debris and dust in flight (`setParticles`): traced light, then cubes over the rays' image.
     pub particles: ParticlePassGpu,
     /// Fire, steam and the dust of collapses and blasts (`flames.ts`, `dust.ts`), after the water.
@@ -650,6 +660,7 @@ impl VoxelRenderer {
             tufts,
             foliage,
             crowns: Vec::new(),
+            crown_aliases: Vec::new(),
             particles,
             effects,
             blades,
@@ -717,9 +728,9 @@ impl VoxelRenderer {
         self.palette = palette.clone();
         self.params.write_palette(&self.palette);
         queue.write_buffer(&self.param_buf, 0, bytemuck::bytes_of(&self.params));
-        self.flag_crowns(queue);
         queue.write_buffer(&self.layers_buf, 0, &pack_layer_tables(&self.palette).bytes);
         queue.write_buffer(&self.mixes_buf, 0, bytemuck::cast_slice(&pack_blend_groups(&self.palette, self.mixes_by_matter)));
+        self.flag_crowns(queue);
         if !self.surfaces.refresh_table(queue, &self.palette) {
             self.surfaces.bake_for_palette(device, queue, &self.palette, &self.param_buf, &self.layers_buf);
         }
@@ -876,6 +887,9 @@ impl VoxelRenderer {
         if let Some(v) = asked.filter(|_| env.view_distance > 0.0) {
             env.far_distance *= v / env.view_distance;
             env.view_distance = v;
+            if let Some(frac) = self.options.outdoor_fog_start_frac {
+                env.fog_start_frac = frac.clamp(0.0, 0.99);
+            }
         }
         // (a scene without its own world sheet, drawn farther than the far map reaches: one from its view distance, as `test-landscape`'s)
         let own_sheet = desc.environment.as_ref().is_some_and(|e| e.sun_map_world.is_some());
@@ -942,6 +956,8 @@ impl VoxelRenderer {
 
         // (the scattered objects' volumes: those the world reads, made once)
         self.crowns = Vec::new();
+        self.crown_aliases.clear();
+        let mut raw_crowns: Vec<Option<u8>> = Vec::new();
         if let Some(rt) = self.tree_lod.terrain.as_mut() {
             rt.job.volumes = scene.volumes.clone();
             // (a scene with trees and no fronds of its own: their default ones)
@@ -950,9 +966,38 @@ impl VoxelRenderer {
                     self.foliage.configure(device, queue, Some(&look), &scatter_ids);
                 }
             }
-            // (the trees drawn in fronds near the eye: no crown in their finest nodes)
+            // (the trees drawn in fronds near the eye: no crown in their finest nodes, and isolated alias slots
+            //  for coarse crown entries so non-fronded bushes/ferns sharing `foliage` are never hidden by `crownAir`)
             if self.options.near_crowns {
-                self.crowns = rt.job.set_bare(self.foliage.fronded());
+                raw_crowns = rt.job.set_bare(self.foliage.fronded());
+                let mut next_slot = 254u8;
+                let min_slot = self.palette.len().min(254) as u8;
+                let mut map: rustc_hash::FxHashMap<u8, u8> = rustc_hash::FxHashMap::default();
+                let mut rule_aliases: Vec<Option<(u8, u8)>> = Vec::with_capacity(raw_crowns.len());
+                for &c in &raw_crowns {
+                    match c {
+                        Some(orig) => {
+                            let alias = *map.entry(orig).or_insert_with(|| {
+                                if next_slot >= min_slot {
+                                    let slot = next_slot;
+                                    next_slot = next_slot.saturating_sub(1);
+                                    self.crown_aliases.push((orig, slot));
+                                    slot
+                                } else {
+                                    self.crown_aliases.push((orig, orig));
+                                    orig
+                                }
+                            });
+                            self.crowns.push(Some(alias));
+                            rule_aliases.push(Some((orig, alias)));
+                        }
+                        None => {
+                            self.crowns.push(None);
+                            rule_aliases.push(None);
+                        }
+                    }
+                }
+                rt.job.set_crown_aliases(rule_aliases);
             }
             // (the far forests, where no scattered object is stamped)
             if self.options.far_canopy {
@@ -961,7 +1006,8 @@ impl VoxelRenderer {
             }
         }
         self.flag_crowns(queue);
-        self.objects.crowns.clone_from(&self.crowns);
+        self.objects.crowns = raw_crowns;
+        self.objects.crown_aliases.clone_from(&self.crowns);
         self.tree_lod.set_crowns(device, &self.crowns);
 
         mark("terrain tree reset");
@@ -983,9 +1029,13 @@ impl VoxelRenderer {
         self.refresh_point_lights();
 
         mark("objects built");
-        // 5. Reset lighting cascades, grids, and temporal history.
+        // 5. Reset lighting cascades, grids, transient effects/particles, clouds, and temporal history.
+        self.effects.state = crate::effects::EffectsState::default();
+        self.particles.clear();
+        self.bullets.clear();
         self.lighting.invalidate_for_scene();
         self.post.reset_history(queue);
+        self.clouds.reset();
 
         mark("lighting and history reset");
         let camera = Camera::from_scene(scene, self.tree_lod.terrain.as_ref());
@@ -1016,14 +1066,25 @@ impl VoxelRenderer {
     }
 
     /// The crowns drawn in fronds near the eye marked in the palette's table (`entries[e].w`: 4), which is sent with the palette, not with
-    /// each frame.
+    /// each frame. Copies each crown alias entry from its original material entry and updates `mixes_buf` identically.
     fn flag_crowns(&mut self, queue: &wgpu::Queue) {
         if self.crowns.iter().all(Option::is_none) {
             return;
         }
-        for c in self.crowns.iter().flatten() {
-            let flags = &mut self.params.entries[*c as usize][3];
-            *flags = (*flags as u32 | 4) as f32;
+        if !self.crown_aliases.is_empty() {
+            let mut mixes = pack_blend_groups(&self.palette, self.mixes_by_matter);
+            for &(orig, alias) in &self.crown_aliases {
+                self.params.entries[alias as usize] = self.params.entries[orig as usize];
+                let flags = &mut self.params.entries[alias as usize][3];
+                *flags = (*flags as u32 | 4) as f32;
+                mixes[alias as usize] = mixes[orig as usize];
+            }
+            queue.write_buffer(&self.mixes_buf, 0, bytemuck::cast_slice(&mixes));
+        } else {
+            for c in self.crowns.iter().flatten() {
+                let flags = &mut self.params.entries[*c as usize][3];
+                *flags = (*flags as u32 | 4) as f32;
+            }
         }
         queue.write_buffer(&self.param_buf, 0, bytemuck::bytes_of(&self.params));
     }
@@ -1605,9 +1666,16 @@ impl VoxelRenderer {
         let t_cpu1 = std::time::Instant::now();
         let eff_detail = self.tree_lod.effective_detail(detail);
         let t_part = std::time::Instant::now();
-        // (a few ms a frame: `buildMs`)
+        // (a few ms a frame: `buildMs`; when raised above the default 4 ms budget, scale brick cap too)
         if self.frame >= 4 {
-            (self.objects.build_ms, self.objects.build_bricks) = (self.options.object_ms, OBJECT_BRICKS);
+            let bricks = if !self.options.object_ms.is_finite() {
+                usize::MAX
+            } else if self.options.object_ms <= 4.0 {
+                OBJECT_BRICKS
+            } else {
+                ((self.options.object_ms / 4.0) * OBJECT_BRICKS as f64).round() as usize
+            };
+            (self.objects.build_ms, self.objects.build_bricks) = (self.options.object_ms, bricks);
         }
         // (the bodies near the eye out of the sun's maps, marked in the objects' table: its pass leaves them out)
         self.shadow_boxes.out_of_maps = self.options.sun_bodies;
@@ -1813,6 +1881,11 @@ impl VoxelRenderer {
             }
             | 256;
         // (bit 9 = crowns: their voxels air to the view's rays up to a distance dithered between bits 16 to 23 and 24 to 30, m)
+        if self.options.near_crowns {
+            if let Some(dist_m) = self.options.fine_crown_distance_m {
+                self.foliage.set_switch_distance(dist_m as f64);
+            }
+        }
         if self.options.foliage && self.crowns.iter().any(Option::is_some) {
             let (from, to) = self.foliage.crown_range();
             p.tree_flags |= 512 | (from.clamp(0.0, 255.0) as i32) << 16 | (to.clamp(0.0, 127.0) as i32) << 24;
@@ -2233,7 +2306,18 @@ impl VoxelRenderer {
             let mut settings = self.options.cloud;
             settings.sea = self.water.sea_level().map(|l| l as f32);
             settings.apart = self.options.weather.flash_apart;
-            self.clouds.frame(device, queue, &mut encoder, &self.scene_tex, &self.depth_tex, &self.param_buf, &settings, &mut self.timer);
+            self.clouds.frame(
+                device,
+                queue,
+                &mut encoder,
+                &self.scene_tex,
+                &self.depth_tex,
+                &self.param_buf,
+                &settings,
+                self.post.prev_cam.valid,
+                [self.params.sun_dir[0], self.params.sun_dir[1], self.params.sun_dir[2], self.params.daylight],
+                &mut self.timer,
+            );
             // (the bolts of the frame's lightning over the clouds: `clouds.ts:bolts`)
             if !self.weather_state.bolts.is_empty() {
                 let scene_view = self.scene_tex.create_view(&Default::default());
@@ -2372,6 +2456,7 @@ impl VoxelRenderer {
                 self.options.precip_radius,
                 self.weather_now.time,
                 self.weather_now.heavy,
+                self.weather_now.heavy_snow,
                 &mut self.timer,
             );
         }

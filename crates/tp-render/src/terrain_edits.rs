@@ -324,12 +324,15 @@ impl RenderTreeLod {
                 }
             }
             // (their resident neighbours buried under the relief are not any more: seen from outside, a buried node has cells
-            // 4 times coarser, the walls of a crater showed blocks of 16 to 64 cm a few metres away)
+            // 4 times coarser, the walls and floor of a deep crater showed blocks of 16 to 64 cm a few metres away.
+            // Open a 2-brick margin ONLY at fine levels `k <= 1` so deep craters unbury rock right beneath the floor,
+            // while keeping `±1` at coarse levels `k >= 2` so digging trenches never unburies huge underground bedrock volumes!)
+            let pad = if k <= 1 { 2 } else { 1 };
             let mut seen: FxHashSet<[i32; 3]> = FxHashSet::default();
             for (b, _) in &level {
-                for dz in -1..=1 {
-                    for dy in -1..=1 {
-                        for dx in -1..=1 {
+                for dz in -pad..=pad {
+                    for dy in -pad..=pad {
+                        for dx in -pad..=pad {
                             let n = [b[0] + dx, b[1] + dy, b[2] + dz];
                             if !seen.insert(n) {
                                 continue;
@@ -482,14 +485,14 @@ impl RenderTreeLod {
         }
     }
 
-    /// Is a stored edit within one brick of `(k, b)` (`nearEdit`)?
+    /// Is a stored edit within two bricks of `(k, b)` (`nearEdit`, widened for deep blast craters)?
     pub fn near_edit(&self, k: u8, b: [i32; 3]) -> bool {
-        if !self.edits.near(k, b, 1) {
+        if !self.edits.near(k, b, 2) {
             return false;
         }
-        for dz in -1..=1 {
-            for dy in -1..=1 {
-                for dx in -1..=1 {
+        for dz in -2..=2 {
+            for dy in -2..=2 {
+                for dx in -2..=2 {
                     if self.edits.has(k, [b[0] + dx, b[1] + dy, b[2] + dz]) {
                         return true;
                     }

@@ -424,6 +424,10 @@ pub struct TerrainStream {
     pub snow: Arc<SharedSnow>,
     /// Deepest lying snow depth seen (`ChunkJob.snowWas`), so melting scans up to where snow reached.
     pub snow_was: f64,
+    /// When enabled (`tp-app`, `tp-game`), snow in edited columns settles onto the actual modified surface
+    /// (dug holes, craters, mounds) instead of writing snow at the stale pristine height.
+    /// Off by default so oracle snow goldens remain bit-exact.
+    pub snow_on_edits: bool,
     /// Last `want` and `pins` sets from `update_stream` (used by `take_arrivals`).
     last_want: FxHashSet<(i32, i32)>,
     last_pins: FxHashSet<(i32, i32)>,
@@ -527,6 +531,7 @@ impl TerrainStream {
             static_keys: FxHashSet::default(),
             snow,
             snow_was: 0.0,
+            snow_on_edits: false,
             last_want: FxHashSet::default(),
             last_pins: FxHashSet::default(),
             crater_job_seq: 1,
@@ -2773,9 +2778,15 @@ impl TerrainStream {
         bricks: &[(BrickKey, Box<[u8; BRICK_CELLS]>)],
     ) -> usize {
         let snow_matter = self.snow.matter();
+        let depth_cm = (self.snow.depth() + 0.5).floor() as i32;
+        let snow_floor = self.snow.floor();
+        let snow_on_edits = self.snow_on_edits;
         let Some(col) = self.columns.get_mut(&key) else {
             return 0;
         };
+        if snow_on_edits && !col.edited_bricks.is_empty() && snow_matter != 0 {
+            return self.merge_snow_edited(key, bricks, snow_matter, depth_cm, snow_floor);
+        }
         let mut updates: Vec<(BrickKey, Box<[u8; BRICK_CELLS]>, bool)> = Vec::new();
         for (bk, cells) in bricks {
             let was = col.volume.brick_data(*bk);
@@ -2812,6 +2823,192 @@ impl TerrainStream {
         col.revision = col.revision.wrapping_add(1);
         self.dirty_columns.insert(key);
         self.static_keys.insert(key);
+        count
+    }
+
+    /// Snow merge for interactive play when a column has edited bricks (dug holes, craters, mounds):
+    /// unedited `(bx, bz)` sub-columns use the fast pristine snow bricks; edited `(bx, bz)` sub-columns
+    /// strip stale/floating snow and lay snow onto the actual edited surface top (respecting `snow_floor`
+    /// and steep walls) so dug holes accumulate snow on their real floor rather than forming a floating roof.
+    fn merge_snow_edited(
+        &mut self,
+        key: (i32, i32),
+        bricks: &[(BrickKey, Box<[u8; BRICK_CELLS]>)],
+        snow_matter: u8,
+        depth_cm: i32,
+        snow_floor: f64,
+    ) -> usize {
+        let Some(col) = self.columns.get_mut(&key) else {
+            return 0;
+        };
+        let mut edited_xz = [[false; 4]; 4];
+        for bk in &col.edited_bricks {
+            let bx = bk.bx() as usize;
+            let bz = bk.bz() as usize;
+            if bx < 4 && bz < 4 {
+                edited_xz[bz][bx] = true;
+            }
+        }
+
+        // Collect oracle snow thickness per (lx, lz) from generated snow bricks so natural snow drift is preserved.
+        let mut gen_thick = [0i32; (COL_SIDE * COL_SIDE) as usize];
+        for (bk, cells) in bricks {
+            let bx = bk.bx() as usize;
+            let bz = bk.bz() as usize;
+            if bx >= 4 || bz >= 4 || !edited_xz[bz][bx] {
+                continue;
+            }
+            let x0 = bx * 16;
+            let z0 = bz * 16;
+            for lz in 0..16 {
+                for ly in 0..16 {
+                    let row = ly * 16 + lz * 256;
+                    for lx in 0..16 {
+                        if cells[row + lx] == snow_matter {
+                            gen_thick[(x0 + lx) + (COL_SIDE as usize) * (z0 + lz)] += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut updates: Vec<(BrickKey, Box<[u8; BRICK_CELLS]>, bool)> = Vec::new();
+        for (bk, cells) in bricks {
+            let bx = bk.bx() as usize;
+            let bz = bk.bz() as usize;
+            if bx < 4 && bz < 4 && edited_xz[bz][bx] {
+                continue;
+            }
+            let was = col.volume.brick_data(*bk);
+            let mut out: Option<Box<[u8; BRICK_CELLS]>> = None;
+            for i in 0..BRICK_CELLS {
+                let a = was[i];
+                let b = cells[i];
+                if a != b && (a == snow_matter || b == snow_matter) {
+                    out.get_or_insert_with(|| was.clone())[i] = b;
+                }
+            }
+            if let Some(new_cells) = out {
+                updates.push((*bk, new_cells, false));
+            }
+        }
+
+        let dims_y = col.volume.dims.y;
+        let ny_bricks = ((dims_y + 15) / 16).max(0) as u32;
+        let y_min_cm = col.y_min_cm;
+        let vol = Arc::make_mut(&mut col.volume);
+        let mut count = 0usize;
+
+        for (bk, new_cells, _) in updates {
+            vol.replace_brick_cells(bk, new_cells, None);
+            vol.dirty.remove(&bk);
+            count += 1;
+        }
+
+        // For each edited 16x16 XZ brick column, find the actual non-snow top surface and lay snow onto it.
+        let mut tops = [-1i32; (COL_SIDE * COL_SIDE) as usize];
+        for bz in 0..4usize {
+            for bx in 0..4usize {
+                if !edited_xz[bz][bx] {
+                    continue;
+                }
+                for lz in 0..16usize {
+                    let z = (bz * 16 + lz) as i32;
+                    for lx in 0..16usize {
+                        let x = (bx * 16 + lx) as i32;
+                        let mut top = -1i32;
+                        let mut y = dims_y - 1;
+                        while y >= 0 {
+                            let bk = BrickKey::new(bx as u32, (y / 16) as u32, bz as u32);
+                            if !vol.has_brick(bk) {
+                                y = (y / 16) * 16 - 1;
+                                continue;
+                            }
+                            let m = vol.get(x, y, z);
+                            if m != 0 && m != snow_matter {
+                                top = y + 1;
+                                break;
+                            }
+                            y -= 1;
+                        }
+                        tops[x as usize + (COL_SIDE as usize) * z as usize] = top;
+                    }
+                }
+            }
+        }
+
+        let mut modified_edited: FxHashSet<BrickKey> = FxHashSet::default();
+        for bz in 0..4usize {
+            for bx in 0..4usize {
+                if !edited_xz[bz][bx] {
+                    continue;
+                }
+                for lz in 0..16usize {
+                    let z = (bz * 16 + lz) as i32;
+                    for lx in 0..16usize {
+                        let x = (bx * 16 + lx) as i32;
+                        let idx = x as usize + (COL_SIDE as usize) * z as usize;
+                        let top = tops[idx];
+
+                        // Determine desired snow height on top of the actual edited surface.
+                        let want_hi = if depth_cm > 0 && top > 0 && (y_min_cm + top) as f64 >= snow_floor {
+                            // Skip near-vertical crater walls (slope > 2 voxels per cell).
+                            let steep = |nx: i32, nz: i32| -> bool {
+                                if nx < 0 || nx >= COL_SIDE || nz < 0 || nz >= COL_SIDE {
+                                    return false;
+                                }
+                                let nt = tops[nx as usize + (COL_SIDE as usize) * nz as usize];
+                                nt >= 0 && (nt - top).abs() > 2
+                            };
+                            if steep(x - 1, z) && steep(x + 1, z) || steep(x, z - 1) && steep(x, z + 1) {
+                                top
+                            } else {
+                                let t = if gen_thick[idx] > 0 { gen_thick[idx] } else { depth_cm };
+                                (top + t).min(dims_y)
+                            }
+                        } else {
+                            top.max(0)
+                        };
+
+                        // Strip stale/floating snow above/around the edited surface and place snow on [top, want_hi).
+                        for by in 0..ny_bricks {
+                            let bk = BrickKey::new(bx as u32, by, bz as u32);
+                            let y0 = (by * 16) as i32;
+                            let y1 = (y0 + 16).min(dims_y);
+                            let needs_snow = top > 0 && want_hi > top && y1 > top && y0 < want_hi;
+                            if !needs_snow && !vol.has_brick(bk) {
+                                continue;
+                            }
+                            for y in y0..y1 {
+                                let cur = vol.get(x, y, z);
+                                let want_snow_here = top > 0 && y >= top && y < want_hi;
+                                if want_snow_here {
+                                    if cur == 0 {
+                                        vol.set(x, y, z, snow_matter);
+                                        modified_edited.insert(bk);
+                                    }
+                                } else if cur == snow_matter {
+                                    vol.set(x, y, z, 0);
+                                    modified_edited.insert(bk);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for bk in &modified_edited {
+            vol.dirty.remove(bk);
+            col.written.insert(*bk);
+            col.edited_bricks.insert(*bk);
+            count += 1;
+        }
+        if count > 0 {
+            col.revision = col.revision.wrapping_add(1);
+            self.dirty_columns.insert(key);
+            self.static_keys.insert(key);
+        }
         count
     }
 

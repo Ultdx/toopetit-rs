@@ -231,15 +231,23 @@ fn lum(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
   var under = lookColor(entryLook(me));
   if (zf > 0.1) {
     let uvp = vec2f(dot(v0, P.right.xyz) / (P.fov * aspect * zf), dot(v0, P.up.xyz) / (P.fov * zf));
-    let px = clamp(vec2i((vec2f(uvp.x, -uvp.y) * 0.5 + 0.5) * P.resolution), vec2i(0), vec2i(P.resolution) - 1);
+    let res = vec2i(P.resolution);
+    // Account for TAA subpixel jitter (`P.jitter.xy`) and sample a small cross around the projected foot
+    // so subpixel jitter across a rock/grass edge never flips a tuft's visibility or lighting frame-to-frame.
+    let fp = (vec2f(uvp.x, -uvp.y) * 0.5 + 0.5) * P.resolution - P.jitter.xy;
+    let px = clamp(vec2i(fp), vec2i(0), res - 1);
     let seen = textureLoad(ground, px, 0);
-    // (the image sees farther than its foot through where its foot stands: no ground there, a crater or a dug hole the map does not know
-    // (the page has no column there, only the tree's edits): none)
-    // (its map's height a few cm over the ground at most: as far again along a grazing look)
-    if (abs(uvp.x) <= 1.0 && abs(uvp.y) <= 1.0 && seen.a > fd + 0.15 + 0.08 / max((P.eye.y - foot.y) / fd, 0.03)) { return; }
-    if (abs(uvp.x) <= 1.0 && abs(uvp.y) <= 1.0 && seen.a > fd - 0.6 - 0.04 * fd) {
-      if (S0.w > 0.5) { let so = SO[px.y * i32(P.resolution.x) + px.x]; if ((so.y & 1u) == 1u) { let q8 = vec3f(f32(so.x & 255u), f32((so.x >> 8u) & 255u), f32((so.x >> 16u) & 255u)) / 255.0; under = q8 * q8; } }
-      light = min(seen.rgb / max(under, vec3f(0.03)), vec3f(40.0));
+    let holeMargin = fd + 0.25 + 0.10 / max((P.eye.y - foot.y) / fd, 0.04);
+    if (abs(uvp.x) <= 1.0 && abs(uvp.y) <= 1.0 && seen.a > holeMargin) {
+      let s1 = textureLoad(ground, clamp(px + vec2i(1, 0), vec2i(0), res - 1), 0);
+      let s2 = textureLoad(ground, clamp(px + vec2i(-1, 0), vec2i(0), res - 1), 0);
+      let s3 = textureLoad(ground, clamp(px + vec2i(0, 1), vec2i(0), res - 1), 0);
+      let s4 = textureLoad(ground, clamp(px + vec2i(0, -1), vec2i(0), res - 1), 0);
+      if (min(min(s1.a, s2.a), min(s3.a, s4.a)) > holeMargin) { return; }
+    }
+    if (abs(uvp.x) <= 1.0 && abs(uvp.y) <= 1.0 && seen.a > fd - 0.6 - 0.04 * fd && seen.a <= holeMargin) {
+      if (S0.w > 0.5) { let so = SO[px.y * res.x + px.x]; if ((so.y & 1u) == 1u) { let q8 = vec3f(f32(so.x & 255u), f32((so.x >> 8u) & 255u), f32((so.x >> 16u) & 255u)) / 255.0; under = q8 * q8; } }
+      light = clamp(seen.rgb / max(under, vec3f(0.06)), vec3f(0.0), vec3f(8.0));
     }
   }
   // (the sun through its blades, seen against the light: as much as the ground's light says the sun reaches it)

@@ -179,6 +179,7 @@ pub fn use_tool(world: &mut VoxelWorld, tool: &Tool, aim: &Aim, seed: u32) -> To
             ToolOutcome::Lit
         }
         Tool::Water { litres } => {
+            world.apply_command(Command::Douse { center: hit.point, radius_m: 1.5 });
             world.apply_command(Command::WaterPour { wx: hit.point.x, wz: hit.point.z, volume_m3: litres / 1000.0 });
             ToolOutcome::Poured
         }

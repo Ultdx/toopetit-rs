@@ -858,7 +858,13 @@ fn eval_body_contacts(
                     } else {
                         None
                     };
-                    let along_cap = along.min(0.12);
+                    let along_cap = if task.skip_terrain && along > 0.35 {
+                        // Fast aircraft chassis (> 21 m/s) flying through forest trunks:
+                        // extend swept ray reach so thin trunks/walls cannot be tunneled in one step.
+                        along.min(1.2)
+                    } else {
+                        along.min(0.12)
+                    };
                     let deep_limit = DEEP.max(1.5 * along_cap);
 
                     let (depth, normal, object, is_column, matter) =
@@ -872,10 +878,10 @@ fn eval_body_contacts(
                                     inside_objects.insert(oid);
                                 }
                             }
-                            if c.depth > deep_limit {
+                            if !(task.skip_terrain && along > 0.35) && c.depth > deep_limit {
                                 continue;
                             }
-                            (c.depth, c.normal, c.object, c.is_column, c.matter)
+                            (c.depth.min(deep_limit), c.normal, c.object, c.is_column, c.matter)
                         } else {
                             let moving = along > 1e-5;
                             let dir = if moving {
@@ -884,7 +890,11 @@ fn eval_body_contacts(
                                 DVec3::NEG_Y
                             };
                             let kept_pt = was_held.is_some_and(|w| w.contains(&i));
-                            if !kept_pt && dir.dot(out_w) <= 0.05 {
+                            let fast_chassis = task.skip_terrain && along > 0.35;
+                            if !kept_pt && !fast_chassis && dir.dot(out_w) <= 0.05 {
+                                continue;
+                            }
+                            if fast_chassis && dir.dot(out_w) < -0.25 {
                                 continue;
                             }
                             let ray_len = (if moving { along_cap } else { 0.0 })

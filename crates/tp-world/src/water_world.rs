@@ -87,6 +87,15 @@ pub struct WaterInput {
     pub standing: Option<crate::standing_rivers::StandingRivers>,
     /// The water on its own thread (`water_off.rs`); none: stepped in the world's step.
     pub off: Option<Box<crate::water_off::WaterOff>>,
+    /// Monotonic revision bumped whenever coastal edits expand `water.sea_map`.
+    pub sea_revision: u64,
+    /// Whether blasts, vehicles, and characters physically deform shallow water (enabled in `play_water`;
+    /// off by default so oracle golden traces remain bit-exact).
+    pub disturb_on: bool,
+    /// Pending physical shallow-water wave impulses `[wx, wz, radius_m, strength]`.
+    pub disturbances: Vec<[f64; 4]>,
+    /// Recent explosions `[cx, cy, cz, radius_m]` drained by `sync_water` to spawn water splashes & wakes.
+    pub water_blasts: Vec<[f64; 4]>,
 }
 
 /// The ground, infiltration and sea's columns of a layer of `cell` m (`layerSource`; `groundOf`, `soakAt`, `seaAt`), in cells from
@@ -139,16 +148,27 @@ pub fn column_below(terrain: &TerrainStream, x: f64, z: f64, level: f64) -> bool
 /// The top of the loaded column's voxels at `(lx, lz)` (`SparseVolume.columnTop`): the height over its highest solid cell, 0 none.
 fn column_top(col: &TerrainColumn, lx: i32, lz: i32) -> i32 {
     let v = &col.volume;
+    let bx = (lx / 16) as u32;
+    let bz = (lz / 16) as u32;
+    let ix = (lx & 15) as usize;
+    let iz = (lz & 15) as usize;
     let mut y = v.dims.y - 1;
     while y >= 0 {
-        if !v.has_brick(BrickKey::new((lx / 16) as u32, (y / 16) as u32, (lz / 16) as u32)) {
-            y = (y / 16) * 16 - 1;
-            continue;
-        }
-        if v.get(lx, y, lz) != 0 {
+        let by = (y / 16) as u32;
+        let key = BrickKey::new(bx, by, bz);
+        let y_lo = (by as i32) * 16;
+        if let Some(b) = v.bricks.get(&key) {
+            let mut yy = y;
+            while yy >= y_lo {
+                if b.get(ix, (yy & 15) as usize, iz) != 0 {
+                    return yy + 1;
+                }
+                yy -= 1;
+            }
+        } else if v.uniform_at(key) != 0 {
             return y + 1;
         }
-        y -= 1;
+        y = y_lo - 1;
     }
     0
 }
@@ -264,6 +284,55 @@ impl tp_physics::AirMapSource for WorldAirSource<'_> {
             o.y + (y as f64 + 0.5) * c,
             o.z + (z as f64 + 0.5) * c,
         )
+    }
+
+    fn fill_box(&mut self, x0: i32, x1: i32, y0: i32, y1: i32, z0: i32, z1: i32, out: &mut [u8]) -> bool {
+        let o = self.origin;
+        let to = self.terrain.origin;
+        let c = self.cell;
+        let nx = (x1 - x0 + 1) as usize;
+        let nz = (z1 - z0 + 1) as usize;
+        // Resolve the loaded column and local (lx, lz) once per (x, z) column instead of per (x, y, z) cell.
+        let mut cols: Vec<Option<(&TerrainColumn, f64, i32, i32)>> = Vec::with_capacity(nx * nz);
+        for z in z0..=z1 {
+            let wz = o.z + (z as f64 + 0.5) * c;
+            let cz = ((wz - to.z) / COL_SIZE_M).floor() as i32;
+            let pz = to.z + cz as f64 * COL_SIZE_M;
+            let lz = (((wz - pz) * 100.0).floor() as i32).min(COL_SIDE - 1);
+            for x in x0..=x1 {
+                let wx = o.x + (x as f64 + 0.5) * c;
+                let cx = ((wx - to.x) / COL_SIZE_M).floor() as i32;
+                if let Some(col) = self.terrain.columns.get(&(cx, cz)) {
+                    let px = to.x + cx as f64 * COL_SIZE_M;
+                    let py = to.y + col.y_min_cm as f64 * 0.01;
+                    let lx = (((wx - px) * 100.0).floor() as i32).min(COL_SIDE - 1);
+                    cols.push(Some((col, py, lx, lz)));
+                } else {
+                    cols.push(None);
+                }
+            }
+        }
+        let mut idx = 0usize;
+        for y in y0..=y1 {
+            let wy = o.y + (y as f64 + 0.5) * c;
+            for entry in &cols {
+                out[idx] = match entry {
+                    None => 0,
+                    Some((col, py, lx, lz)) => {
+                        let ly = ((wy - *py) * 100.0).floor() as i64;
+                        if ly < 0 {
+                            1 // matter below column base
+                        } else if ly >= col.volume.dims.y as i64 || col.volume.get(*lx, ly as i32, *lz) == 0 {
+                            2 // air
+                        } else {
+                            1 // matter
+                        }
+                    }
+                };
+                idx += 1;
+            }
+        }
+        true
     }
 }
 
@@ -535,6 +604,9 @@ impl VoxelWorld {
             for &k in &self.terrain.left {
                 self.water_input.probed.remove(&k);
             }
+            if !edits.is_empty() {
+                self.flood_sea_edits(&edits);
+            }
             let terrain = &self.terrain;
             let water = &mut self.water;
             let mut g = layer_ground(terrain, &self.palette, self.water_input.soak.as_ref(), water);
@@ -591,12 +663,16 @@ impl VoxelWorld {
             }
             // (the rain on the water there is, once a second: phase 32.3, after the edits, before the flow)
             self.rain_on_water();
+            let disturbances = std::mem::take(&mut self.water_input.disturbances);
             let terrain = &self.terrain;
             let water = &mut self.water;
             let mut g = layer_ground(terrain, &self.palette, self.water_input.soak.as_ref(), water);
             let mut air = |x: i32, y: i32, z: i32| {
                 terrain_air(terrain, o.x + (x as f64 + 0.5) * cell, o.y + (y as f64 + 0.5) * cell, o.z + (z as f64 + 0.5) * cell)
             };
+            for [wx, wz, r, s] in disturbances {
+                water.disturb(wx, wz, r, s);
+            }
             water.step(dt, 512, &mut g);
             if water.pockets_on {
                 water.step_pockets(dt, &mut g, &mut air);
@@ -605,6 +681,32 @@ impl VoxelWorld {
         // (lava set as rock: written to loaded columns, steam raised, water ground refreshed; unloaded columns wait)
         if !self.water_input.frozen.is_empty() {
             self.set_rock();
+        }
+    }
+
+    /// Monotonic revision of `water.sea_map`, bumped when coastal edits expand the sea mask.
+    pub fn sea_map_revision(&self) -> u64 {
+        self.water_input.sea_revision
+    }
+
+    /// Locally expand `water.sea_map` when coastal edits carve terrain below sea level next to the sea.
+    pub(crate) fn flood_sea_edits(&mut self, edits: &[(DVec3, f64)]) {
+        if !self.water.sea_mapped {
+            return;
+        }
+        let Some(sea_arc) = self.water.sea_map.as_mut() else { return };
+        let mut changed = false;
+        let terrain = &self.terrain;
+        let map = Arc::make_mut(sea_arc);
+        for &(p, r) in edits {
+            let lo = p - DVec3::splat(r);
+            let hi = p + DVec3::splat(r);
+            if map.flood_edit(lo, hi, |x, z| surface_at(terrain, x, z)) {
+                changed = true;
+            }
+        }
+        if changed {
+            self.water_input.sea_revision = self.water_input.sea_revision.wrapping_add(1);
         }
     }
 
@@ -781,6 +883,27 @@ impl VoxelWorld {
             }
         }
         msgs
+    }
+
+    /// Whether live physical shallow-water wave deformation is enabled (`play_water`).
+    pub fn water_disturb_on(&self) -> bool {
+        self.water_input.disturb_on
+    }
+
+    /// Queue a physical shallow-water wave disturbance at `(wx, wz)` (radius in metres, positive strength).
+    pub fn disturb_water(&mut self, wx: f64, wz: f64, radius_m: f64, strength: f64) {
+        if !(radius_m > 0.05 && strength > 0.0) || !self.holds_water() {
+            return;
+        }
+        if self.water_input.disturbances.len() < 32 {
+            self.water_input.disturbances.push([wx, wz, radius_m, strength]);
+        }
+    }
+
+    /// Drain explosions recorded since the last render sync (`[cx, cy, cz, radius_m]`) so `sync_water`
+    /// can emit water splash columns and shockwave wake rings when an explosion hits or nears water.
+    pub fn take_water_blasts(&mut self) -> Vec<[f64; 4]> {
+        std::mem::take(&mut self.water_input.water_blasts)
     }
 }
 

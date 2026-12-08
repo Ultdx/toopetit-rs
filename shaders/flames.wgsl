@@ -102,20 +102,20 @@ fn hash(n: u32) -> vec3f {
   let q = vec3i(round(b.xyz * 12.5));
   let key = select(n, ((u32(q.x) * 73856093u) ^ (u32(q.y) * 19349663u) ^ (u32(q.z) * 83492791u)) + (n % per) * 7919u, f32(n / per) < U.info.w);
   let s = hash(key * 7u + u32(kind) * 31u);
-  // (its own life over a few loops: flames fast and low, smoke slow and high, steam between)
+  // (its own life over a few loops: brisk flames, buoyant rising smoke, billowing steam)
   // (session 70: a whole number of its loops in the 1 000 s its time wraps at, and its turn a whole number of turns: every flame and
   // puff jumped at once every 16.7 min)
-  let span = 1000.0 / round(1000.0 / (select(select(4.0, 2.2, kind > 1.5), 0.7, kind < 0.5) * (0.7 + 0.6 * s.x)));
+  let span = 1000.0 / round(1000.0 / (select(select(2.5, 1.75, kind > 1.5), 0.34, kind < 0.5) * (0.7 + 0.6 * s.x)));
   let life = fract(U.info.z / span + s.y);
   let wind = P.wind.xy;
-  let rise = select(select(5.0, 3.0, kind > 1.5), 0.55, kind < 0.5) * life * (0.6 + 0.8 * s.z);
-  let spread = select(select(0.25 + life * 1.1, 0.2 + life * 0.8, kind > 1.5), 0.12 * (1.0 - life), kind < 0.5);
-  let a = s.x * 40.0 + U.info.z * 1.5017;
-  let p = b.xyz + vec3f(cos(a) * spread + wind.x * life * span * select(0.3, 0.1, kind < 0.5), rise - 0.06, sin(a) * spread + wind.y * life * span * select(0.3, 0.1, kind < 0.5));
+  let rise = select(select(5.8, 3.6, kind > 1.5), 0.95, kind < 0.5) * life * (0.6 + 0.8 * s.z);
+  let spread = select(select(0.28 + life * 1.25, 0.24 + life * 0.95, kind > 1.5), 0.14 * (1.0 - life), kind < 0.5);
+  let a = s.x * 40.0 + U.info.z * select(1.85, 3.8, kind < 0.5);
+  let p = b.xyz + vec3f(cos(a) * spread + wind.x * life * span * select(0.32, 0.12, kind < 0.5), rise - 0.06, sin(a) * spread + wind.y * life * span * select(0.32, 0.12, kind < 0.5));
   let v = p - P.eye.xyz; let z = dot(v, P.forward.xyz);
   if (z < 0.2) { return o; }
   let aspect = P.resolution.x / P.resolution.y;
-  let size = select(select(0.35 + life * 1.5, 0.12 + life * 0.5, kind > 1.5), (0.09 + 0.08 * s.y) * sin(life * 3.14159), kind < 0.5);
+  let size = select(select(0.38 + life * 1.65, 0.16 + life * 0.56, kind > 1.5), (0.11 + 0.10 * s.y) * sin(life * 3.14159), kind < 0.5);
   let scr = vec2f(dot(v, P.right.xyz) / (P.fov * aspect), dot(v, P.up.xyz) / P.fov) + c * vec2f(size / (P.fov * aspect), size / P.fov);
   o.position = vec4f(scr / z, min(P.depthFar * (z - P.depthNear) / ((P.depthFar - P.depthNear) * z), 0.99999), 1.0);
   o.dist = length(v);
@@ -123,25 +123,26 @@ fn hash(n: u32) -> vec3f {
     // (fire: from white-yellow at its foot to red at its tip; as bright as its heat)
     let t = 1.0 - life;
     // (faded close to the eye: a flamethrower's own stream would hide all the view)
-    o.color = vec4f(mix(vec3f(0.9, 0.12, 0.005), vec3f(1.9, 0.75, 0.08), t * t) * (0.45 + 0.55 * b.w) * smoothstep(0.8, 3.0, z), 0.0);
+    o.color = vec4f(mix(vec3f(1.0, 0.14, 0.006), vec3f(2.2, 0.88, 0.10), t * t) * (0.50 + 0.60 * b.w) * smoothstep(0.8, 2.6, z), 0.0);
   } else if (kind < 1.5) {
-    // (smoke: dark, it fades as it goes up)
-    let l = P.skyLight.xyz * 0.35 + P.sunColor.xyz * max(P.sunDir.y, 0.0) * 0.05;
-    let shade = sin(life * 3.14159) * 0.16;
+    // (smoke: rich charcoal plumes rising briskly above active fire)
+    let l = P.skyLight.xyz * 0.20 + P.sunColor.xyz * max(P.sunDir.y, 0.0) * 0.03;
+    let shade = sin(life * 3.14159) * 0.30;
     o.color = vec4f(l * shade, shade);
   } else {
-    // (steam: white)
-    let l = P.skyLight.xyz * 1.1 + P.sunColor.xyz * max(P.sunDir.y, 0.0) * 0.4;
-    let shade = sin(life * 3.14159) * 0.28;
+    // (steam/vapor: soft billowing translucent white plumes when water extinguishes fire)
+    let l = P.skyLight.xyz * 1.15 + P.sunColor.xyz * max(P.sunDir.y, 0.0) * 0.45;
+    let shade = sin(life * 3.14159) * 0.24;
     o.color = vec4f(l * shade, shade);
   }
   return o;
 }
-// Flames: added; alpha, a negative distance. Smoke and steam: over the image by their share, its alpha kept (slow and soft: the TAA's history is welcome).
+// Flames: added onto RGB (scene depth alpha kept so objects behind flames never blink in TAAU).
 @fragment fn flame(i: Out) -> @location(0) vec4f {
   let k = max(0.0, 1.0 - dot(i.uv, i.uv)); let soft = k * k;
-  if (soft < 0.02) { discard; }
-  return vec4f(i.color.rgb * soft, -max(i.dist, 0.1));
+  let col = i.color.rgb * soft;
+  if (soft < 0.03 || dot(col, vec3f(1.0)) < 0.01) { discard; }
+  return vec4f(col, 0.0);
 }
 @fragment fn smoke(i: Out) -> @location(0) vec4f {
   let k = max(0.0, 1.0 - dot(i.uv, i.uv)); let soft = k * k;

@@ -161,10 +161,10 @@ const OVER: wgpu::BlendState = wgpu::BlendState {
     },
     alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
 };
-/// Added (flames), the alpha theirs (a negative distance: the TAA takes them as they are).
+/// Added (flames), preserving the scene's depth alpha so objects behind flames never blink in TAAU.
 const ADDED: wgpu::BlendState = wgpu::BlendState {
     color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
-    alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add },
+    alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
 };
 
 fn quads(
@@ -215,7 +215,7 @@ impl EffectsPassGpu {
     pub fn new(device: &wgpu::Device, shaders: &mut ShaderLibrary) -> Result<Self, RenderError> {
         let rgb = wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN | wgpu::ColorWrites::BLUE;
         let module = shaders.load(device, "flames")?;
-        let flame_pipe = quads(device, module, "flames", "flame", ADDED, wgpu::ColorWrites::ALL);
+        let flame_pipe = quads(device, module, "flames", "flame", ADDED, rgb);
         let smoke_pipe = quads(device, module, "smoke", "smoke", OVER, rgb);
         let module = shaders.load(device, "dust")?;
         let dust_pipe = quads(device, module, "dust", "fs", OVER, rgb);
@@ -257,10 +257,37 @@ impl EffectsPassGpu {
         now: f64,
         timer: &mut PassTimer,
     ) {
-        let fires = self.state.fires.clone();
+        // Spatially thin dense fires (> 192 burning bricks) on a 0.32 m grid and cap GPU instances
+        // to avoid catastrophic fullscreen smoke/flame overdraw while preserving crisp wildfire visuals.
+        let fires = {
+            let raw = &self.state.fires;
+            let raw_n = raw.len() / 4;
+            if raw_n <= 192 {
+                raw.clone()
+            } else {
+                const MAX_FIRE_EMITTERS: usize = 256;
+                let mut seen: rustc_hash::FxHashSet<(i32, i32, i32)> = rustc_hash::FxHashSet::default();
+                let mut thinned = Vec::with_capacity(MAX_FIRE_EMITTERS * 4);
+                let stride = (raw_n / MAX_FIRE_EMITTERS).max(1);
+                let cell = if raw_n > 800 { 0.48f32 } else { 0.32f32 };
+                let inv = 1.0 / cell;
+                for i in (0..raw_n).step_by(stride) {
+                    let b = &raw[i * 4..i * 4 + 4];
+                    let key = ((b[0] * inv).floor() as i32, (b[1] * inv).floor() as i32, (b[2] * inv).floor() as i32);
+                    if seen.insert(key) {
+                        thinned.extend_from_slice(b);
+                        if thinned.len() >= MAX_FIRE_EMITTERS * 4 {
+                            break;
+                        }
+                    }
+                }
+                thinned
+            }
+        };
         let steam = self.state.steam_frame(now);
         let dust = self.state.dust_frame(now);
         let (nf, ns, nd) = ((fires.len() / 4) as u32, (steam.len() / 4) as u32, (dust.len() / 12) as u32);
+        let nf_smoke = nf.min(192);
         if nf == 0 && ns == 0 && nd == 0 {
             return;
         }
@@ -276,9 +303,9 @@ impl EffectsPassGpu {
             self.dust.write(device, queue, "tp-dust", &dust);
         }
         // (kind, puffs a record, time, the records drawn from their place: all the world's)
-        queue.write_buffer(&self.uniforms[0], 0, bytemuck::cast_slice(&[0.0f32, 4.0, time, nf as f32]));
-        queue.write_buffer(&self.uniforms[1], 0, bytemuck::cast_slice(&[1.0f32, 1.0, time, nf as f32]));
-        queue.write_buffer(&self.uniforms[2], 0, bytemuck::cast_slice(&[2.0f32, 8.0, time, ns as f32]));
+        queue.write_buffer(&self.uniforms[0], 0, bytemuck::cast_slice(&[0.0f32, 3.0, time, nf as f32]));
+        queue.write_buffer(&self.uniforms[1], 0, bytemuck::cast_slice(&[1.0f32, 2.0, time, nf_smoke as f32]));
+        queue.write_buffer(&self.uniforms[2], 0, bytemuck::cast_slice(&[2.0f32, 3.0, time, ns as f32]));
         queue.write_buffer(&self.uniforms[3], 0, bytemuck::cast_slice(&[DUST_PUFFS as f32, DUST_OPACITY, 0.0, 0.0]));
 
         let group = |pipe: &wgpu::RenderPipeline, u: &wgpu::Buffer, records: &wgpu::Buffer| {
@@ -329,17 +356,17 @@ impl EffectsPassGpu {
         if let Some(bg) = &smoke_bg {
             rp.set_pipeline(&self.smoke_pipe);
             rp.set_bind_group(0, bg, &[]);
-            rp.draw(0..6, 0..nf);
+            rp.draw(0..6, 0..nf_smoke * 2);
         }
         if let Some(bg) = &steam_bg {
             rp.set_pipeline(&self.smoke_pipe);
             rp.set_bind_group(0, bg, &[]);
-            rp.draw(0..6, 0..ns * 8);
+            rp.draw(0..6, 0..ns * 3);
         }
         if let Some(bg) = &flame_bg {
             rp.set_pipeline(&self.flame_pipe);
             rp.set_bind_group(0, bg, &[]);
-            rp.draw(0..6, 0..nf * 4);
+            rp.draw(0..6, 0..nf * 3);
         }
         if let Some(bg) = &dust_bg {
             rp.set_pipeline(&self.dust_pipe);

@@ -124,6 +124,8 @@ pub struct WeatherFrame {
     pub snow_flakes: f32,
     /// How much of a downpour the rain at the eye is drawn as (`WeatherOptions::downpour`, 0 to 1).
     pub heavy: f32,
+    /// How much of a blizzard the snow at the eye is drawn as (`WeatherOptions::downpour`, 0 to 1).
+    pub heavy_snow: f32,
     pub time: f32,
     pub clouds: bool,
 }
@@ -290,10 +292,12 @@ pub fn weather_frame(
         cloud_grid_frame(st, p, eye, look.size, drift, view_distance);
     }
     let heavy = heavy_share(rain, o.downpour);
+    let heavy_snow = heavy_share(snow, o.downpour);
     WeatherFrame {
         rain_drops: (rain.powf(1.3) * o.rain_drops * (1.0 + 1.5 * heavy)) as f32,
-        snow_flakes: (snow.powf(1.3) * o.snow_flakes) as f32,
+        snow_flakes: (snow.powf(1.3) * o.snow_flakes * (1.0 + 1.6 * heavy_snow)) as f32,
         heavy: heavy as f32,
+        heavy_snow: heavy_snow as f32,
         time,
         clouds: c[3] > 0.0,
     }

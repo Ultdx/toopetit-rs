@@ -26,8 +26,8 @@ use crate::world::VoxelWorld;
 
 /// Nothing larger is sliced (cells): the cut and the bodies it makes would be felt, and it is a building or the ground.
 const SLICE_MOST: u64 = 3_000_000;
-/// The boxes of a sliced piece at most: closer to its matter than a body's twelve, its cut face lies along another's.
-pub(crate) const SLICE_BOXES: usize = 32;
+/// The boxes of a sliced piece at most: tighter voxel fit plus plane-clipped convex colliders along angled cut faces.
+pub(crate) const SLICE_BOXES: usize = 64;
 
 /// What a slice made.
 #[derive(Debug, Clone, Default)]
@@ -98,11 +98,12 @@ struct Motion {
     spin: DVec3,
 }
 
-/// A piece to put in the world: its matter, its corner in its parent's cells, and a velocity of its own.
+/// A piece to put in the world: its matter, its corner in its parent's cells, a velocity of its own, and optional cut planes in its local cells.
 struct Piece {
     volume: SparseVolume,
     lo: IVec3,
     push: DVec3,
+    cut_planes: Vec<(DVec3, DVec3)>,
 }
 
 impl VoxelWorld {
@@ -131,10 +132,16 @@ impl VoxelWorld {
             } else if left.len() > RUBBLE_VOXELS {
                 let cells: Vec<[i32; 4]> = left.iter().map(|(c, m)| [c.x, c.y, c.z, i32::from(*m)]).collect();
                 let (lo, hi) = cell_box(&cells);
-                pieces.push(Piece { volume: cells_volume(&cells, lo, hi), lo, push: DVec3::ZERO });
+                pieces.push(Piece { volume: cells_volume(&cells, lo, hi), lo, push: DVec3::ZERO, cut_planes: Vec::new() });
             }
         }
-        self.part_body(oid, pieces, true);
+        // Small surface nibbles (e.g. a few burnt voxels per fire tick) with no detached islands
+        // don't need a full Rapier collider rebuild every tick; preserve sliced box resolution too.
+        if pieces.is_empty() && removed.len() < 64 && self.objects[oid].volume.solid_count > 0 {
+            return;
+        }
+        let keep_sliced = !self.objects[oid].cut_planes.is_empty();
+        self.part_body(oid, pieces, !keep_sliced);
     }
 
     /// Cells cut off that leave as grains: sand in clumps, soil and grass in clods, a small piece of anything as one grain with its cells.
@@ -196,6 +203,7 @@ impl VoxelWorld {
                 (n.felled, n.freed) = (felled, freed);
                 n.mass = n.estimate_mass(&palette) * scale;
                 n.fragment = debris;
+                n.cut_planes = p.cut_planes;
                 n
             });
             self.attach_body_of(id, was.velocity, was.spin, debris, if debris { 12 } else { SLICE_BOXES });
@@ -217,8 +225,10 @@ impl VoxelWorld {
         } else {
             self.rebuild_body_in(oid, if debris { 12 } else { SLICE_BOXES });
         }
-        // (they leave one another before they collide)
-        if !made.is_empty() {
+        // Debris fragments ignore sibling overlap while separating; sliced pieces have exact
+        // plane-clipped colliders that are already disjoint across the cut face, so keeping
+        // collision active prevents an upper half from falling through the lower half.
+        if !made.is_empty() && debris {
             for id in made.iter().map(|m| m.0).chain([oid]) {
                 let meta = self.physics.filter_meta.entry(id).or_default();
                 (meta.object, meta.is_fragment, meta.born_tick, meta.spawn_group) = (Some(id), true, self.tick, group);
@@ -262,8 +272,9 @@ impl VoxelWorld {
             return;
         }
         let (revision, felled, dims) = (o.revision, o.felled, o.volume.dims);
+        let cut_planes_m: Vec<(DVec3, DVec3)> = o.cut_planes.iter().map(|&(p, n)| (p * VOXEL, n)).collect();
         let shapes = self.body_shapes(oid, boxes, 0);
-        self.physics.replace_voxel_shapes(body, oid, &shapes, felled);
+        self.physics.replace_voxel_shapes_clipped(body, oid, &shapes, felled, &cut_planes_m);
         self.set_matter_friction(oid, body);
         let members = [(&shapes[..], DVec3::ZERO, glam::DQuat::IDENTITY, dims.to_array(), crate::world::airy_crown(felled, &shapes))];
         self.physics.contacts.ensure_points(body, revision, &members, false, false, true);
@@ -314,6 +325,7 @@ impl VoxelWorld {
         let Some(o) = self.objects.get_mut(s.object) else { return };
         (o.position, o.rotation, o.velocity, o.angular_velocity) = (s.position, s.rotation, DVec3::ZERO, DVec3::ZERO);
         o.removed.clear();
+        o.cut_planes.pop();
         // (frozen where it lay since, `damp_rubble`: a body again where it stood)
         if o.body.is_none() && s.mode == Mode::Rigid {
             (o.mode, o.rests_on, o.footprint, o.rest_at) = (Mode::Rigid, None, None, None);
@@ -407,7 +419,39 @@ impl VoxelWorld {
         if was_static {
             (o.rests_on, o.footprint) = (None, None);
         }
-        let pieces = cut.pieces.into_iter().map(|p| Piece { lo: p.piece.lo, push: if p.front { away } else { -away }, volume: piece_volume(p.piece) }).collect();
+        // Record the exact slice half-space `(point_cells, outward_normal)` on both sides so
+        // Rapier colliders along angled cut faces are clipped flush with zero overhang.
+        let prev_planes = o.cut_planes.clone();
+        let unit_across = across.normalize_or_zero();
+        if unit_across.length_squared() > 0.5 {
+            // Kept side: `cut.front == true` means `(x - at) · across >= 0`, so outward normal is `-unit_across`.
+            let kept_out = if cut.front { -unit_across } else { unit_across };
+            o.cut_planes.push((at, kept_out));
+            if o.cut_planes.len() > 4 {
+                o.cut_planes.remove(0);
+            }
+        }
+        let pieces = cut
+            .pieces
+            .into_iter()
+            .map(|p| {
+                let lo_f = p.piece.lo.as_dvec3();
+                let mut planes: Vec<(DVec3, DVec3)> = prev_planes.iter().map(|&(pt, n)| (pt - lo_f, n)).collect();
+                if unit_across.length_squared() > 0.5 {
+                    let piece_out = if p.front { -unit_across } else { unit_across };
+                    planes.push((at - lo_f, piece_out));
+                    if planes.len() > 4 {
+                        planes.remove(0);
+                    }
+                }
+                Piece {
+                    lo: p.piece.lo,
+                    push: if p.front { away } else { -away },
+                    volume: piece_volume(p.piece),
+                    cut_planes: planes,
+                }
+            })
+            .collect();
         let mut report = SliceReport { pieces: vec![oid] };
         report.pieces.extend(self.part_body(oid, pieces, false));
         if let Some(rb) = self.objects.get(oid).and_then(|o| o.body).and_then(|h| self.physics.bodies.get_mut(h)) {

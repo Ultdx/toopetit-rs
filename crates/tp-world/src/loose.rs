@@ -7,8 +7,10 @@ use glam::DVec3;
 use tp_math::Mulberry32;
 use tp_physics::granular::{Granular, GranularTable, MAX_GRAINS};
 
-/// Grains a column's crater throws at most (`LOOSE_GRAINS`).
-pub const LOOSE_GRAINS: usize = 1200;
+/// Grains a column's crater throws at most (`LOOSE_GRAINS`, capped per column so multi-column blasts stay smooth).
+pub const LOOSE_GRAINS: usize = 400;
+/// Total grains a single explosion throws across all columns and objects (keeps 60 Hz during huge blasts).
+pub const MAX_BLAST_GRAINS: usize = 1200;
 /// Cells a column's crater throws at most (`LOOSE_CELLS`).
 pub const LOOSE_CELLS: usize = 160_000;
 
@@ -16,7 +18,7 @@ pub const LOOSE_CELLS: usize = 160_000;
 /// their own, each its `blastLoose`, parts 1), then thrown.
 pub struct LooseThrow {
     share: f64,
-    has_loose: [bool; 256],
+    throwable: [bool; 256],
     loose: [u8; 256],
     /// Grains already in flight before the blast (`granular.grains.length`).
     flying: usize,
@@ -28,7 +30,14 @@ pub struct LooseThrow {
 
 impl LooseThrow {
     pub fn new(share: f64, table: &GranularTable, flying: usize) -> Self {
-        Self { share, has_loose: table.has_loose, loose: table.loose, flying, throws: Vec::new(), thrown: 0 }
+        // Throw materials that break into loose matter (stone -> gravel, grass -> soil), granular
+        // materials (sand, gravel, snow), and soft cohesive ground (soil, grass) so craters on
+        // beaches, dunes, soil, snow, and rock all eject real matter that lands and builds up.
+        let mut throwable = [false; 256];
+        for i in 1..256 {
+            throwable[i] = table.has_loose[i] || table.repose[i] > 0.0 || table.soft[i];
+        }
+        Self { share, throwable, loose: table.loose, flying, throws: Vec::new(), thrown: 0 }
     }
 
     /// One column's removed cells (`count`, `cell(i)` its i-th: world centre and matter, in the order carved): `left` of them,
@@ -38,9 +47,14 @@ impl LooseThrow {
         if !(self.share > 0.0) || count == 0 {
             return;
         }
-        let room = (MAX_GRAINS as i64 - (self.flying + self.throws.len()) as i64 - 64).max(0) as usize * 27;
+        let blast_left = MAX_BLAST_GRAINS.saturating_sub(self.throws.len());
+        if blast_left == 0 {
+            return;
+        }
+        let room = ((MAX_GRAINS as i64 - (self.flying + self.throws.len()) as i64 - 64).max(0) as usize) * 27;
         let mut left = ((count as f64 * self.share.min(1.0)).round() as usize).min(room).min(LOOSE_CELLS);
-        let size = 27usize.max(left.div_ceil(LOOSE_GRAINS));
+        let grain_cap = LOOSE_GRAINS.min(blast_left).max(1);
+        let size = 27usize.max(left.div_ceil(grain_cap));
         let groups = left.div_ceil(size);
         let step = count as f64 / groups.max(1) as f64;
         let mut g = 0usize;
@@ -51,7 +65,7 @@ impl LooseThrow {
             let mut i = start;
             while i < end && ms.len() < left {
                 let (p, m) = cell(i);
-                if self.has_loose[m as usize] {
+                if self.throwable[m as usize] {
                     sum += p;
                     ms.push(self.loose[m as usize]);
                 }
@@ -63,6 +77,36 @@ impl LooseThrow {
                 self.throws.push((sum / ms.len() as f64, ms, g as u32));
             }
             g += 1;
+        }
+    }
+
+    /// Eject loose matter lumps from a blasted object's sampled removed cells (`sample_items`),
+    /// scaled by `removed` cells so exploded objects also deposit matter onto terrain and objects.
+    pub fn from_object_sample(&mut self, removed: u64, sample_items: &[(DVec3, u8)]) {
+        if !(self.share > 0.0) || removed == 0 || sample_items.is_empty() {
+            return;
+        }
+        let blast_left = MAX_BLAST_GRAINS.saturating_sub(self.throws.len()).min(80);
+        let room = (MAX_GRAINS as i64 - (self.flying + self.throws.len()) as i64 - 64).max(0) as usize;
+        let max_lumps = blast_left.min(room);
+        if max_lumps == 0 {
+            return;
+        }
+        let target_cells = ((removed as f64 * self.share.min(0.15)).round() as usize).min(max_lumps * 27);
+        let lumps = (target_cells / 27).clamp(1, max_lumps).min(sample_items.len());
+        let step = sample_items.len() as f64 / lumps as f64;
+        for g in 0..lumps {
+            let (p, m) = sample_items[((g as f64 * step) as usize).min(sample_items.len() - 1)];
+            if m == 0 {
+                continue;
+            }
+            let out_m = self.loose[m as usize];
+            if out_m == 0 {
+                continue;
+            }
+            let ms = vec![out_m; 27];
+            self.thrown += ms.len() as u64;
+            self.throws.push((p, ms, g as u32));
         }
     }
 

@@ -32,8 +32,8 @@ fn a_torch_stands_where_the_aim_meets_the_ground_and_carries_its_light() {
     let lights: Vec<_> = w.objects[oid].world_lights().collect();
     assert_eq!(lights.len(), 1, "one light");
     let (at, color, radius) = lights[0];
-    // (its flame 24.5 cm over the point: the stick 22 cm, half the flame's 5)
-    assert!((at - (hit.point + DVec3::new(0.0, 0.245, 0.0))).length() < 0.011, "the light at {at} over {}", hit.point);
+    // (its flame 59 cm over the point: the stick 54 cm, half the flame's 10)
+    assert!((at - (hit.point + DVec3::new(0.0, 0.59, 0.0))).length() < 0.011, "the light at {at} over {}", hit.point);
     assert_eq!(radius, 6.0);
     assert!(color.x > color.y && color.y > color.z, "a warm light: {color}");
     // (it stays where it was put, its light with it)
@@ -51,15 +51,15 @@ fn a_torch_stands_where_the_aim_meets_the_ground_and_carries_its_light() {
 fn a_torch_hangs_out_from_a_wall_and_none_goes_under_a_ceiling() {
     let mut w = world();
     let look = TorchLook::default();
-    let wall = w.raycast(DVec3::new(0.0, 0.5, 0.0), DVec3::X, 5.0).expect("the wall");
+    let wall = w.raycast(DVec3::new(0.0, 0.7, 0.0), DVec3::X, 5.0).expect("the wall");
     assert!(wall.normal.x < -0.9, "the wall's face: {}", wall.normal);
     let r = torch_request(&w, &wall, &look).expect("a wall torch");
     assert_eq!(r.object.as_deref(), Some("wall"), "it rests on the wall");
     // (off the wall by half its width and a centimetre, its flame at the point)
-    assert!((r.point.x - 0.97).abs() < 0.005 && (r.point.y - 0.28).abs() < 0.011, "{}", r.point);
+    assert!((r.point.x - 0.95).abs() < 0.005 && (r.point.y - 0.16).abs() < 0.011, "{}", r.point);
     let oid = place_torch(&mut w, &wall, &look).expect("a torch on the wall");
     let (at, ..) = w.objects[oid].world_lights().next().unwrap();
-    assert!((at.y - 0.525).abs() < 0.011 && at.x < 1.0, "its flame by the point: {at}");
+    assert!((at.y - 0.75).abs() < 0.011 && at.x < 1.0, "its flame by the point: {at}");
     let ceiling = w.raycast(DVec3::new(0.0, 1.5, 0.0), DVec3::Y, 5.0).expect("the slab");
     assert!(torch_request(&w, &ceiling, &look).is_none());
     assert!(place_torch(&mut w, &ceiling, &look).is_err());

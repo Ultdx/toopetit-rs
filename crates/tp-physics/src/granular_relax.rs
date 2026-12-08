@@ -436,23 +436,71 @@ impl Granular {
     }
 
     /// At most `RELAX_CHECKS` cells checked (`relax`): those with nothing under them first.
+    /// In play mode (`budget.is_some()`), interleaves a 30% share for `ACTIVE` slope relaxation alongside `URGENT`
+    /// ceiling falls (so fallen sand spreads smoothly while a tunnel collapses) and weights expensive cohesive
+    /// `crumble`/`held` checks so digging grass/soil trenches stays inside the 60 Hz step budget.
     fn relax<W: GrainWorld + ?Sized>(&mut self, w: &mut W, tick: u64) {
-        let mut budget = self.relaxation.budget.map_or(RELAX_CHECKS, |b| b.0);
-        for q in [URGENT, ACTIVE] {
-            while let Some(s) = self.relaxation.queues[q].first().map(|e| e.0) {
-                while !self.relaxation.queues[q][0].1.at.is_empty() {
-                    if budget == 0 {
-                        return;
+        let Some((total_budget, _)) = self.relaxation.budget else {
+            // Oracle mode: exact deterministic drain of URGENT then ACTIVE up to RELAX_CHECKS.
+            let mut budget = RELAX_CHECKS;
+            for q in [URGENT, ACTIVE] {
+                while let Some(s) = self.relaxation.queues[q].first().map(|e| e.0) {
+                    while !self.relaxation.queues[q][0].1.at.is_empty() {
+                        if budget == 0 {
+                            return;
+                        }
+                        budget -= 1;
+                        let Some(k) = self.relaxation.queues[q][0].1.pop() else { break };
+                        let c = cell(k);
+                        self.relaxation.stats.checks += 1;
+                        if self.check(w, s, c.x, c.y, c.z, tick) {
+                            self.relaxation.stats.moved += 1;
+                        }
                     }
-                    budget -= 1;
-                    let Some(k) = self.relaxation.queues[q][0].1.pop() else { break };
-                    let c = cell(k);
-                    self.relaxation.stats.checks += 1;
-                    if self.check(w, s, c.x, c.y, c.z, tick) {
-                        self.relaxation.stats.moved += 1;
-                    }
+                    self.relaxation.queues[q].remove(0);
                 }
-                self.relaxation.queues[q].remove(0);
+            }
+            return;
+        };
+
+        let run_queue = |me: &mut Self, w: &mut W, q: usize, mut share: usize| -> usize {
+            while share > 0 {
+                let Some(s) = me.relaxation.queues[q].first().map(|e| e.0) else { break };
+                while share > 0 && !me.relaxation.queues[q][0].1.at.is_empty() {
+                    let Some(k) = me.relaxation.queues[q][0].1.pop() else { break };
+                    let c = cell(k);
+                    let m = w.get(s, c.x, c.y, c.z);
+                    let cohesive = !me.table.is_granular(m) && me.table.overhang[m as usize] > 0;
+                    me.relaxation.stats.checks += 1;
+                    let moved = me.check(w, s, c.x, c.y, c.z, tick);
+                    if moved {
+                        me.relaxation.stats.moved += 1;
+                    }
+                    let cost = if cohesive { if moved { 20 } else { 4 } } else { 1 };
+                    share = share.saturating_sub(cost);
+                }
+                if me.relaxation.queues[q][0].1.at.is_empty() {
+                    me.relaxation.queues[q].remove(0);
+                }
+            }
+            share
+        };
+
+        let has_urgent = self.relaxation.queues[URGENT].iter().any(|e| !e.1.at.is_empty());
+        let has_active = self.relaxation.queues[ACTIVE].iter().any(|e| !e.1.at.is_empty());
+        let mut left = total_budget;
+        if has_urgent && has_active {
+            let urgent_share = (total_budget * 7) / 10;
+            let active_share = total_budget - urgent_share;
+            let u_rem = run_queue(self, w, URGENT, urgent_share);
+            let a_rem = run_queue(self, w, ACTIVE, active_share + u_rem);
+            if a_rem > 0 {
+                let _ = run_queue(self, w, URGENT, a_rem);
+            }
+        } else {
+            left = run_queue(self, w, URGENT, left);
+            if left > 0 {
+                let _ = run_queue(self, w, ACTIVE, left);
             }
         }
     }
@@ -531,6 +579,22 @@ impl Granular {
             for k in 0..ms.len() as i32 {
                 self.write(w, s, x, y + k, z, 0);
             }
+            // In play mode (`cells_fall`), sand directly above a cavity has zero structural support:
+            // extend `zones` upward above the falling clump so deep sand tunnels collapse all the way
+            // to the dune surface instead of freezing at a 16 cm brick ceiling boundary.
+            if self.relaxation.cells_fall {
+                let set = self.relaxation.zones.entry(s).or_default();
+                let (bx, bz) = (x >> 4, z >> 4);
+                let top_y = y + ms.len() as i32;
+                let (by0, by1) = (top_y >> 4, (top_y + 16) >> 4);
+                for by in by0..=by1 {
+                    set.insert(IVec3::new(bx, by, bz));
+                    set.insert(IVec3::new(bx + 1, by, bz));
+                    set.insert(IVec3::new(bx - 1, by, bz));
+                    set.insert(IVec3::new(bx, by, bz + 1));
+                    set.insert(IVec3::new(bx, by, bz - 1));
+                }
+            }
             // (a game's: straight down onto what is under it)
             if self.fall_as_cells(w, s, x, y, z, &ms) {
                 return true;
@@ -572,8 +636,9 @@ impl Granular {
         false
     }
 
-    /// A game's fall as cells ([`Relaxation::cells_fall`]): the cells `ms`, from (x, y, z) up, emptied there already, laid from the first
-    /// cell over the terrain's matter under (x, y, z) up; whether they were (none, they fly).
+    /// A game's fall as cells ([`Relaxation::cells_fall`]): the cells `ms`, from (x, y, z) up, emptied there already,
+    /// spread into a compact heap over the 5×5 footprint around the landing point `(x, base, z)` (matching ballistic
+    /// grain deposits instead of stacking 27-voxel vertical needles); returns `false` if they should fly instead.
     fn fall_as_cells<W: GrainWorld + ?Sized>(&mut self, w: &mut W, s: Space, x: i32, y: i32, z: i32, ms: &[u8]) -> bool {
         if !self.relaxation.cells_fall || s.is_some() {
             return false;
@@ -584,14 +649,93 @@ impl Granular {
             return false;
         }
         let base = y - d + 1;
-        let mut laid = 0;
-        for (k, &c) in ms.iter().enumerate() {
-            laid += usize::from(self.write(w, s, x, base + k as i32, z, c));
+        // Keep the landing brick and its horizontal neighbors in `zones` so fallen sand always relaxes into a smooth slope.
+        {
+            let set = self.relaxation.zones.entry(s).or_default();
+            let (bx, by, bz) = (x >> 4, base >> 4, z >> 4);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    set.insert(IVec3::new(bx + dx, by, bz + dz));
+                    set.insert(IVec3::new(bx + dx, by + 1, bz + dz));
+                }
+            }
         }
-        // (a cell that could not be written, past its column: the rest fly from where they were)
-        if laid < ms.len() {
-            for k in 0..laid as i32 {
-                self.write(w, s, x, base + k, z, 0);
+        if ms.len() <= 2 {
+            let mut laid = 0;
+            for (k, &c) in ms.iter().enumerate() {
+                laid += usize::from(self.write(w, s, x, base + k as i32, z, c));
+            }
+            if laid < ms.len() {
+                for k in 0..laid as i32 {
+                    self.write(w, s, x, base + k, z, 0);
+                }
+                return false;
+            }
+            self.relaxation.stats.fell_as_cells += 1;
+            return true;
+        }
+        // Compact 5×5 footprint ordered nearest-first (`dx*dx + dz*dz`).
+        const FOOT: [(i32, i32); 25] = [
+            (0, 0),
+            (1, 0), (-1, 0), (0, 1), (0, -1),
+            (1, 1), (1, -1), (-1, 1), (-1, -1),
+            (2, 0), (-2, 0), (0, 2), (0, -2),
+            (2, 1), (2, -1), (-2, 1), (-2, -1), (1, 2), (-1, 2), (1, -2), (-1, -2),
+            (2, 2), (2, -2), (-2, 2), (-2, -2),
+        ];
+        // Find each column's supported landing level near `base`.
+        let mut land = [i32::MAX; 25];
+        for (i, &(ox, oz)) in FOOT.iter().enumerate() {
+            let (px, pz) = (x + ox, z + oz);
+            let mut py = base + 3;
+            if w.get(s, px, py, pz) != 0 {
+                continue;
+            }
+            let mut found = None;
+            for _ in 0..10 {
+                let under = w.get(s, px, py - 1, pz);
+                if under != 0 {
+                    if under != 255 {
+                        found = Some(py);
+                    }
+                    break;
+                }
+                py -= 1;
+            }
+            if let Some(ly) = found {
+                land[i] = ly;
+            }
+        }
+        // Deposit each grain onto the lowest open column in the 5×5 heap (nearest tie-break), preventing spiky needles.
+        let mut placed: Vec<(i32, i32, i32)> = Vec::with_capacity(ms.len());
+        for &c in ms {
+            let mut best: Option<(usize, i32)> = None;
+            for i in 0..25 {
+                let ly = land[i];
+                if ly == i32::MAX {
+                    continue;
+                }
+                let (px, pz) = (x + FOOT[i].0, z + FOOT[i].1);
+                if w.get(s, px, ly, pz) != 0 {
+                    land[i] = i32::MAX;
+                    continue;
+                }
+                if best.is_none_or(|(_, by)| ly < by) {
+                    best = Some((i, ly));
+                }
+            }
+            let Some((bi, ly)) = best else { break };
+            let (px, pz) = (x + FOOT[bi].0, z + FOOT[bi].1);
+            if self.write(w, s, px, ly, pz, c) {
+                placed.push((px, ly, pz));
+                land[bi] = ly + 1;
+            } else {
+                land[bi] = i32::MAX;
+            }
+        }
+        if placed.len() < ms.len() {
+            for (px, py, pz) in placed {
+                self.write(w, s, px, py, pz, 0);
             }
             return false;
         }

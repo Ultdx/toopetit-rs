@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use glam::{DQuat, DVec3};
 use tp_physics::ObjectId;
 use tp_render::splashes::{Jet, SplashWorld, Splashes};
 use tp_render::{Camera, GpuContext, SeaMapData, VoxelRenderer};
@@ -14,29 +15,73 @@ use web_time::Instant;
 pub struct WorldSync {
     /// Each object drawn: its name and the revision of its volume drawn.
     revisions: HashMap<ObjectId, (String, u64)>,
+    /// Previous fixed-step poses of moving objects for sub-step render interpolation (`alpha`).
+    prev_poses: HashMap<ObjectId, (DVec3, DQuat)>,
     /// The page's own drops (`renderer.ts:splash`): bodies falling into the water, the rain on the ground, the waterfalls, the jets.
     pub splashes: Splashes,
+    /// Last uploaded `sea_map` revision (re-uploaded when coastal edits expand the sea mask).
+    sea_revision: u64,
+    /// Per-actor `(last_feet, last_time_s, last_splash_s)` for wading, running, and splashdown ripples/drops.
+    actor_water: HashMap<String, (DVec3, f64, f64)>,
 }
 
 impl WorldSync {
     /// A world just made from the scene the renderer just loaded: its water handed over whole, its objects as the scene drew them.
     pub fn new(ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut VoxelWorld, camera: &Camera, aspect: f64) -> Self {
         let mut splashes = Splashes::new(world.palette.material_index("snow").unwrap_or(0));
-        sync_water(ctx, renderer, world, &mut splashes, camera, aspect, true);
+        let mut actor_water = HashMap::new();
+        sync_water(ctx, renderer, world, &mut splashes, &mut actor_water, camera, aspect, true, true);
         let revisions = world.objects.iter().map(|(id, o)| (id, (o.name.clone(), o.revision))).collect();
-        Self { revisions, splashes }
+        let sea_revision = world.sea_map_revision();
+        Self { revisions, prev_poses: HashMap::new(), splashes, sea_revision, actor_water }
     }
 
-    /// Moved, edited, made or taken away objects (after the steps of a frame, or a tool's change): their trees, their lights, the regional
-    /// objects' edited bricks.
+    /// Snapshot non-static object poses right before the final physics step of a frame so
+    /// [`Self::objects_at`] can interpolate characters, held items, and vehicles smoothly at `alpha`.
+    pub fn before_step(&mut self, world: &VoxelWorld) {
+        self.prev_poses.clear();
+        for (oid, obj) in &world.objects {
+            if !matches!(obj.mode, tp_world::Mode::Static) {
+                self.prev_poses.insert(oid, (obj.position, obj.rotation));
+            }
+        }
+    }
+
+    /// Moved, edited, made or taken away objects at their exact current step pose (`alpha = 1.0`).
     pub fn objects(&mut self, world: &mut VoxelWorld, renderer: &mut VoxelRenderer) {
+        self.objects_at(world, renderer, 1.0);
+    }
+
+    /// Moved, edited, made or taken away objects interpolated at `alpha` (`0..=1`) between the
+    /// previous fixed step and the current step: their trees, their lights, the regional objects'
+    /// edited bricks.
+    pub fn objects_at(&mut self, world: &mut VoxelWorld, renderer: &mut VoxelRenderer, alpha: f64) {
+        let alpha = alpha.clamp(0.0, 1.0);
+
         // 1. Remove deleted objects from renderer.
         let stale: Vec<(ObjectId, String)> =
             self.revisions.iter().filter(|(oid, _)| !world.objects.contains_key(**oid)).map(|(&oid, (name, _))| (oid, name.clone())).collect();
         for (oid, name) in stale {
             renderer.remove_object(&name);
             self.revisions.remove(&oid);
+            self.prev_poses.remove(&oid);
         }
+
+        let prev_poses = &self.prev_poses;
+        let interp = |oid: ObjectId, cur_p: DVec3, cur_q: DQuat| -> (DVec3, DQuat) {
+            if alpha >= 0.999 {
+                return (cur_p, cur_q);
+            }
+            let Some(&(prev_p, prev_q)) = prev_poses.get(&oid) else {
+                return (cur_p, cur_q);
+            };
+            // Snap rather than smear across teleports (> 3 m in one 1/60 s step).
+            if prev_p.distance_squared(cur_p) > 9.0 {
+                return (cur_p, cur_q);
+            }
+            let target_q = if prev_q.dot(cur_q) < 0.0 { -cur_q } else { cur_q };
+            (prev_p.lerp(cur_p, alpha), prev_q.slerp(target_q, alpha))
+        };
 
         // 2. Sync poses and dirty/new volumes (not an intact scattered object: the terrain's render tree stamps it).
         for (oid, obj) in &world.objects {
@@ -56,14 +101,16 @@ impl WorldSync {
                     dims: [d.x, d.y, d.z],
                 };
                 let changed = self.revisions.get(&oid).is_none_or(|(_, rev)| *rev != obj.revision);
-                let r = obj.rotation;
                 let moving = !matches!(obj.mode, tp_world::Mode::Static);
-                renderer.draw_scattered(&o, &obj.volume, obj.position.to_array(), [r.x, r.y, r.z, r.w], changed, moving);
+                let (ip, iq) = if moving { interp(oid, obj.position, obj.rotation) } else { (obj.position, obj.rotation) };
+                renderer.draw_scattered(&o, &obj.volume, ip.to_array(), [iq.x, iq.y, iq.z, iq.w], changed, moving);
                 self.revisions.insert(oid, (obj.name.clone(), obj.revision));
                 continue;
             }
-            let pos = obj.position.to_array();
-            let rot = [obj.rotation.x, obj.rotation.y, obj.rotation.z, obj.rotation.w];
+            let moving = !matches!(obj.mode, tp_world::Mode::Static);
+            let (ip, iq) = if moving { interp(oid, obj.position, obj.rotation) } else { (obj.position, obj.rotation) };
+            let pos = ip.to_array();
+            let rot = [iq.x, iq.y, iq.z, iq.w];
             let needs_upload = self.revisions.get(&oid).is_none_or(|(_, rev)| *rev != obj.revision);
             // (a regional object: its tree sampled from its document, fed its edited bricks below, never the world's volume; one made
             // at run time, a player's construction, given its tree first)
@@ -79,14 +126,19 @@ impl WorldSync {
                 // (by the bricks that changed when it is drawn already: grains laid on a bush rebuilt it whole at every step)
                 renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
                 self.revisions.insert(oid, (obj.name.clone(), obj.revision));
-            } else if !matches!(obj.mode, tp_world::Mode::Static) {
+            } else if moving {
                 renderer.sync_object_pose(&obj.name, pos, rot);
             }
         }
 
-        // 3. The lights the objects carry (a torch's), where they are now.
-        let lights = world.objects.values().flat_map(|o| {
-            o.world_lights().map(|(p, c, r)| (o.name.clone(), tp_render::ScenePointLight { position: p.to_array(), color: c.to_array(), radius: r }))
+        // 3. The lights the objects carry (a torch's), interpolated along with moving carriers.
+        let lights = world.objects.iter().flat_map(|(oid, o)| {
+            let moving = !matches!(o.mode, tp_world::Mode::Static);
+            let (ip, iq) = if moving { interp(oid, o.position, o.rotation) } else { (o.position, o.rotation) };
+            o.lights.iter().map(move |l| {
+                let p = ip + iq * l.local_pos.as_dvec3();
+                (o.name.clone(), tp_render::ScenePointLight { position: p.to_array(), color: (l.color * l.intensity).to_array(), radius: l.radius })
+            })
         });
         renderer.set_object_lights(lights);
 
@@ -101,7 +153,11 @@ impl WorldSync {
     /// The water's and lava's changed tiles (a bounded number a frame: a river changes hundreds at every step), the weather, the effects,
     /// the particles and the drops; `aspect`: the image's width over its height.
     pub fn water(&mut self, ctx: &GpuContext, renderer: &mut VoxelRenderer, world: &mut VoxelWorld, camera: &Camera, aspect: f64) {
-        sync_water(ctx, renderer, world, &mut self.splashes, camera, aspect, false);
+        let sea_dirty = world.sea_map_revision() != self.sea_revision;
+        if sea_dirty {
+            self.sea_revision = world.sea_map_revision();
+        }
+        sync_water(ctx, renderer, world, &mut self.splashes, &mut self.actor_water, camera, aspect, false, sea_dirty);
     }
 
     /// The terrain's bricks dug, built, blasted or pressed (its render tree draws them, the columns are never drawn), the grass over
@@ -151,14 +207,17 @@ pub fn shake_camera(camera: &Camera, shakes: &mut Vec<(Instant, f64)>) -> Camera
 
 /// Hand the world's water to the renderer: the sea's map (`first`, a scene loaded), then the water and lava tiles
 /// changed since the last call (`first`: all of them; else at most 384 a layer, the rest at the next frame).
+#[allow(clippy::too_many_arguments)]
 fn sync_water(
     ctx: &GpuContext,
     renderer: &mut VoxelRenderer,
     world: &mut VoxelWorld,
     splashes: &mut Splashes,
+    actor_water: &mut HashMap<String, (DVec3, f64, f64)>,
     camera: &Camera,
     aspect: f64,
     first: bool,
+    sea_dirty: bool,
 ) {
     // (the authority's weather events, when they changed: the same sky, rain and bolts as the world's)
     renderer.sync_weather(&world.scene_weather);
@@ -174,7 +233,7 @@ fn sync_water(
         fx.steam([p.x, p.y, p.z], t);
     }
     fx.fires = world.fire_records();
-    if first {
+    if first || sea_dirty {
         let map = world.water.sea_map.as_ref().map(|m| SeaMapData {
             level: m.level,
             x0: m.x0,
@@ -186,6 +245,8 @@ fn sync_water(
             shore: &m.shore,
         });
         renderer.water.set_sea(&ctx.device, &ctx.queue, map);
+    }
+    if first {
         let far = world.water.sea_far.as_ref().map(|m| ([m.x0, m.z0, m.cell], m.nx as u32, &m.mask[..]));
         renderer.water.set_far_sea(&ctx.device, &ctx.queue, far);
         renderer.water.varied_swell = world.water.varied_swell;
@@ -243,8 +304,88 @@ fn sync_water(
         tp_world::water_world::surface_at(&world.terrain, eye[0], eye[2]),
         world.sea_wave_at(eye[0], eye[2], world.time_s),
     );
-    // (the rigid bodies in the solver for the wakes and the hulls cut out of the water: `renderer.ts:wakes`)
+    let ticks = world.time_s * 60.0;
+    // (explosions in/near water + characters wading, running, or jumping into water:
+    //  emit wake rings BEFORE `set_wakes` so they upload to GPU on this frame, plus spray droplets)
+    let water_blasts = world.take_water_blasts();
     if renderer.water.active() {
+        let surface_here = |w: &VoxelWorld, basins: &tp_render::basins::BasinPage, x: f64, y: f64, z: f64| -> Option<f64> {
+            let mut best: Option<f64> = None;
+            if let Some(m) = &w.water.sea_map {
+                if w.water.sea_near(x, z) {
+                    best = Some(m.level + w.sea_wave_at(x, z, w.time_s));
+                }
+            }
+            if let Some(s) = w.water.surface_m_at(x, z) {
+                best = Some(best.map_or(s, |b| b.max(s)));
+            }
+            if let Some(s) = basins.level_over_world(x, y, z) {
+                best = Some(best.map_or(s, |b| b.max(s)));
+            }
+            best
+        };
+        for [cx, cy, cz, radius] in water_blasts {
+            if let Some(lvl) = surface_here(world, &renderer.water.basins, cx, cy - radius, cz) {
+                if cy <= lvl + radius + 1.5 && cy >= lvl - radius - 3.5 {
+                    let drops = (95.0 * radius).clamp(60.0, 260.0) as usize;
+                    let up = (4.2 + 2.4 * radius).min(11.0);
+                    let out = (2.0 + 1.2 * radius).min(5.5);
+                    splashes.splash([cx, lvl + 0.04, cz], lvl, drops, up, out, ticks, 2.5);
+                    let strength = (0.14 + 0.06 * radius).min(0.30);
+                    renderer.water.add_wake(cx, cz, now, strength);
+                }
+            }
+        }
+        let mut live_actors: Vec<(String, DVec3)> = world
+            .model_actors
+            .list
+            .iter()
+            .filter(|a| !a.ragdoll && a.riding.is_none())
+            .map(|a| (a.id.clone(), DVec3::from_array(a.p)))
+            .collect();
+        actor_water.retain(|id, _| live_actors.iter().any(|(k, _)| k == id));
+        let mut actor_waves: Vec<[f64; 4]> = Vec::new();
+        for (id, feet) in live_actors.drain(..) {
+            let prev = actor_water.get(&id).copied();
+            let mut last_splash = prev.map_or(f64::NEG_INFINITY, |p| p.2);
+            if let Some((prev_feet, prev_t, _)) = prev {
+                if now > prev_t {
+                    let dt = (now - prev_t).max(1e-4);
+                    if let Some(lvl) = surface_here(world, &renderer.water.basins, feet.x, feet.y, feet.z) {
+                        if lvl > feet.y + 0.03 && feet.y > lvl - 1.85 {
+                            let hspeed = ((feet.x - prev_feet.x).hypot(feet.z - prev_feet.z)) / dt;
+                            let vy = (feet.y - prev_feet.y) / dt;
+                            let plunge = (prev_feet.y >= lvl - 0.06 && vy < -0.8) || (vy < -2.0 && now - last_splash >= 0.25);
+                            if plunge {
+                                let mag = (-vy).clamp(1.0, 8.0);
+                                let drops = (24.0 + 16.0 * mag).min(80.0) as usize;
+                                splashes.splash([feet.x, lvl + 0.03, feet.z], lvl, drops, (1.4 + 0.55 * mag).min(4.8), (0.9 + 0.35 * mag).min(3.0), ticks, 2.1);
+                                renderer.water.add_wake(feet.x, feet.z, now, (0.045 * mag).clamp(0.05, 0.16));
+                                if world.water_disturb_on() {
+                                    actor_waves.push([feet.x, feet.z, 0.75, (0.35 * mag).clamp(0.35, 1.4)]);
+                                }
+                                last_splash = now;
+                            } else if hspeed > 0.35 && now - last_splash >= 0.14 {
+                                let drops = (6.0 + 3.5 * hspeed).min(24.0) as usize;
+                                splashes.splash([feet.x, lvl + 0.02, feet.z], lvl, drops, (0.75 + 0.32 * hspeed).min(2.6), (0.5 + 0.26 * hspeed).min(1.8), ticks, 1.8);
+                                renderer.water.add_wake(feet.x, feet.z, now, (0.015 * hspeed).clamp(0.018, 0.065));
+                                if world.water_disturb_on() {
+                                    actor_waves.push([feet.x, feet.z, 0.5, (0.12 * hspeed).clamp(0.12, 0.55)]);
+                                }
+                                last_splash = now;
+                            }
+                        }
+                    }
+                }
+            }
+            if prev.is_none_or(|p| now != p.1) {
+                actor_water.insert(id, (feet, now, last_splash));
+            }
+        }
+        for [wx, wz, r, s] in actor_waves {
+            world.disturb_water(wx, wz, r, s);
+        }
+
         let bodies: Vec<tp_render::water::WakeBody<'_>> = world
             .objects
             .iter()
@@ -271,7 +412,6 @@ fn sync_water(
     }
     // (the page's drops, `renderer.ts:flushParticles`: falling in, the rain landing, the waterfalls' feet, the jets; in the shown
     // time's ticks, as the particles)
-    let ticks = world.time_s * 60.0;
     for f in falls {
         splashes.splash([f[0], f[1], f[2]], f[1], f[3] as usize, f[4], f[5], ticks, 2.0);
     }

@@ -94,7 +94,22 @@ fn grainAt(a0: vec4f, a1: vec4f, now: f32) -> vec3f {
 @vertex fn vs(@builtin(instance_index) k: u32, @location(0) corner: vec3f, @location(1) normal: vec3f, @location(2) a0: vec4f, @location(3) a1: vec4f, @location(4) a2: vec4f) -> Particle {
   let now = V.now.x; let left = (a2.x - now) / 60.0;
   let s = select(0.0, a2.z * 0.01 * clamp(left / 0.25, 0.0, 1.0), left > 0.0);
-  let w = grainAt(a0, a1, now) + corner * s;
+  let l = entryLook(i32(a2.y + 0.5));
+  let glow = P.looks[4 * l + 3].xyz;
+  let is_emissive = any(glow > vec3f(0.0));
+  var offset = corner * s;
+  if (is_emissive && a1.w <= 0.5 && s > 0.0) {
+    let tau = max(0.0, (now - a0.w) / 60.0);
+    let vel = a1.xyz + vec3f(0.0, -9.81, 0.0) * tau;
+    let spd = length(vel);
+    if (spd > 0.35) {
+      let dir = vel / spd;
+      let along = dot(offset, dir);
+      let streak = 1.0 + min(spd * 0.45, 4.2);
+      offset = offset + dir * along * (streak - 1.0);
+    }
+  }
+  let w = grainAt(a0, a1, now) + offset;
   let seen = textureLoad(shading, vec2i(i32(k % 256u), i32(k / 256u)), 0).xy;
   // (its sky over a cone, never under 15 %; and light bounced from the sunlit ground on every face: under a tree or
   // on their side away from the sun, grains were black next to grey ground)
@@ -108,7 +123,8 @@ fn grainAt(a0: vec4f, a1: vec4f, now: f32) -> vec3f {
     light += P.lightColor[i].xyz * a * a * (0.4 + 0.6 * max(0.0, dot(normal, L / max(d, 1e-4))));
   }
   var o: Particle;
-  o.tint = lookColor(entryLook(i32(a2.y + 0.5))) * light;
+  let emit = select(vec3f(0.0), glow * max(P.looks[4 * l + 1].w, 1.0), is_emissive);
+  o.tint = lookColor(l) * light + emit;
   o.dist = distance(w, P.eye.xyz);
   o.ray = w - P.eye.xyz;
   o.position = V.viewProjection * vec4f(w - P.eye.xyz, 1.0);

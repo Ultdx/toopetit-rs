@@ -441,7 +441,7 @@ impl Cinema {
     /// `F2`: the rail played from its start in Cinema Mode.
     pub fn play(&mut self) -> Result<(), &'static str> {
         if !self.rail.ready() {
-            return Err("Set the rail's start ([) and end (]) first");
+            return Err("Set the rail's start (F6 / [) and end (F7 / ]) first");
         }
         self.playing = Some(Playback { time: 0.0, hidden_before: self.on });
         self.on = true;
@@ -714,9 +714,9 @@ pub fn section(ui: &mut egui::Ui, c: &mut Cinema, camera: &Camera) {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             for (label, ask) in [
-                ("Set Start ([)", Ask::SetStart),
-                ("Set End (])", Ask::SetEnd),
-                ("Add Keyframe", Ask::AddKeyframe),
+                ("Set Start (F6 / [)", Ask::SetStart),
+                ("Set End (F7 / ])", Ask::SetEnd),
+                ("Add Keyframe (F8)", Ask::AddKeyframe),
                 ("Clear Rail", Ask::ClearRail),
                 ("Play Rail (F2)", Ask::PlayRail),
             ] {

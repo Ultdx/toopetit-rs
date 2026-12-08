@@ -146,6 +146,8 @@ pub struct Pilot {
     /// The controls last sent, and the time since (s).
     sent: Option<VehicleCommand>,
     since: f64,
+    /// Its chase target after the step before the last, and after the last (for sub-step chase interpolation).
+    targets: Option<[DVec3; 2]>,
 }
 
 impl Pilot {
@@ -157,7 +159,7 @@ impl Pilot {
             Some(who) => Some(Self::take_rider(world, &vehicle, who)?),
         };
         let cells = world.objects.get(vehicle.object).map_or(0, |o| o.volume.solid_count);
-        Ok(Pilot { vehicle, throttle: 0.0, rider, cells, sent: None, since: 0.0 })
+        Ok(Pilot { vehicle, throttle: 0.0, rider, cells, sent: None, since: 0.0, targets: None })
     }
 
     fn take_rider(world: &mut VoxelWorld, vehicle: &VehicleInfo, who: &str) -> Result<Rider, String> {
@@ -221,9 +223,29 @@ impl Pilot {
         }
     }
 
+    /// After a step: remember the vehicle's chase target for sub-step camera interpolation.
+    pub fn after_step(&mut self, world: &VoxelWorld) {
+        if let Some(v) = pilot_view(world, self.vehicle.object) {
+            self.targets = Some(match self.targets {
+                Some([_, last]) => [last, v.target],
+                None => [v.target, v.target],
+            });
+        }
+    }
+
     /// What its chase camera follows and its HUD shows (its damage since the driver got in).
     pub fn view(&self, world: &VoxelWorld) -> Option<PilotView> {
+        self.view_at(world, 1.0)
+    }
+
+    /// [`Self::view`] with its chase target interpolated at `alpha` (`0..=1`) between the last two steps.
+    pub fn view_at(&self, world: &VoxelWorld, alpha: f64) -> Option<PilotView> {
         let mut v = pilot_view(world, self.vehicle.object)?;
+        if let Some([a, b]) = self.targets {
+            if a.distance_squared(b) < 25.0 {
+                v.target = a.lerp(b, alpha.clamp(0.0, 1.0));
+            }
+        }
         let now = world.objects.get(self.vehicle.object).map_or(0, |o| o.volume.solid_count);
         if self.cells > 0 {
             v.damage = (1.0 - now as f64 / self.cells as f64).clamp(0.0, 1.0);

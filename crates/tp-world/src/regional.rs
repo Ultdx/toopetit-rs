@@ -28,13 +28,13 @@ use crate::world::VoxelWorld;
 
 /// `AHEAD_S`: how far ahead (s) of a kinematic object (an actor's parts, which look where they go) its bricks are generated.
 pub const AHEAD_S: f64 = 0.33;
-/// How far ahead (s: three steps) of a body awake or a flying chunk: what they can touch before the next look. They are generated in the
-/// step that asks (the oracle asks its workers for the whole third of a second: here 19 pieces flying by a tower had 20 000 bricks made
-/// in a step).
+/// How far ahead (s) of a body awake (3 steps) vs a ballistic flying chunk (1.2 steps: `step_flying_chunks` only
+/// advances `dt = 1/60 s` and probes `0.15 m` below itself) regional bricks are generated.
 pub const REACH_S: f64 = 0.05;
-/// How far around (m) a body awake, and a flying chunk (it looks 25 cm around its way, and under itself), is read.
+const REACH_FLYING_S: f64 = 0.02;
+/// How far around (m) a body awake (`AROUND`) vs a ballistic flying chunk (`AROUND_FLYING`) is read.
 const AROUND: f64 = 0.2;
-const AROUND_FLYING: f64 = 0.3;
+const AROUND_FLYING: f64 = 0.16;
 /// `AHEAD_BRICKS`: a body's box (in an object's bricks) past which nothing is generated ahead of it.
 pub const AHEAD_BRICKS: i64 = 32_768;
 /// The stream's physics radius without a scene's (`terrain.physicsRadius ?? 6`, m).
@@ -461,7 +461,7 @@ impl VoxelWorld {
         for c in &self.flying_chunks {
             if let Some(o) = self.objects.get(c.object) {
                 let (lo, hi) = o.world_aabb();
-                swept(lo, hi, c.velocity * REACH_S, AROUND_FLYING);
+                swept(lo, hi, c.velocity * REACH_FLYING_S, AROUND_FLYING);
             }
         }
         boxes

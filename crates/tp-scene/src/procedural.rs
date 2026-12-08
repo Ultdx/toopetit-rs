@@ -1265,6 +1265,12 @@ impl GradientNoise3 {
 pub struct TreeParams {
     #[serde(default)]
     pub trunk: Option<String>,
+    /// Optional inner pale sapwood material for sliced cross-sections (growth rings).
+    #[serde(default)]
+    pub sapwood: Option<String>,
+    /// Optional inner warm heartwood material for sliced cross-sections (growth rings).
+    #[serde(default)]
+    pub heartwood: Option<String>,
     #[serde(default)]
     pub foliage: Option<String>,
     #[serde(default)]
@@ -1375,6 +1381,8 @@ struct TreeBin {
 #[derive(Debug, Clone)]
 pub struct TreeGenerator {
     wood: u8,
+    sapwood: Option<u8>,
+    heartwood: Option<u8>,
     foliage: u8,
     cut_axis: usize,
     cut_y: Option<i32>,
@@ -1443,6 +1451,8 @@ impl TreeGenerator {
         };
         let [nx, ny, nz] = [dims[0] as f64, dims[1] as f64, dims[2] as f64];
         let wood = ctx.resolve_material(p.trunk.as_deref().unwrap_or("wood"))?;
+        let sapwood = p.sapwood.as_deref().map(|m| ctx.resolve_material(m)).transpose()?;
+        let heartwood = p.heartwood.as_deref().map(|m| ctx.resolve_material(m)).transpose()?;
         let foliage = ctx.resolve_material(p.foliage.as_deref().unwrap_or("foliage"))?;
         let tree_seed = p.seed.unwrap_or(ctx.seed);
         let mut rng = Mulberry32::new(tree_seed);
@@ -2223,6 +2233,8 @@ impl TreeGenerator {
 
         Ok(Self {
             wood,
+            sapwood,
+            heartwood,
             foliage,
             cut_axis: ca,
             cut_y,
@@ -2346,6 +2358,56 @@ impl TreeGenerator {
         let rz = q2 - ab2 * t;
         rx * rx + ry * ry + rz * rz <= r * r
     }
+
+    /// Resolve wood material inside a trunk/branch capsule: returns outer bark plus concentric
+    /// annual growth rings (sapwood, heartwood, central pith) when `sapwood`/`heartwood` are set.
+    #[inline]
+    fn wood_at(&self, c: TreeCapsule, x: i32, y: i32, z: i32) -> Option<u8> {
+        let ab0 = c.b[0] - c.a[0];
+        let ab1 = c.b[1] - c.a[1];
+        let ab2 = c.b[2] - c.a[2];
+        let mut len2 = ab0 * ab0 + ab1 * ab1 + ab2 * ab2;
+        if len2 == 0.0 {
+            len2 = 1.0;
+        }
+        let q0 = x as f64 + 0.5 - c.a[0];
+        let q1 = y as f64 + 0.5 - c.a[1];
+        let q2 = z as f64 + 0.5 - c.a[2];
+        let t = ((q0 * ab0 + q1 * ab1 + q2 * ab2) / len2).clamp(0.0, 1.0);
+        let r = c.r0 + (c.r1 - c.r0) * t;
+        let rx = q0 - ab0 * t;
+        let ry = q1 - ab1 * t;
+        let rz = q2 - ab2 * t;
+        let dist2 = rx * rx + ry * ry + rz * rz;
+        if dist2 > r * r {
+            return None;
+        }
+        if (self.sapwood.is_none() && self.heartwood.is_none()) || r < 5.0 {
+            return Some(self.wood);
+        }
+        let sap = self.sapwood.unwrap_or(self.wood);
+        let heart = self.heartwood.unwrap_or(sap);
+        let dist = dist2.sqrt();
+        let ang = rz.atan2(rx);
+        let bark = (r * 0.14).clamp(1.8, 2.8) + 0.35 * (ang * 12.0 + y as f64 * 0.06).sin();
+        if dist >= r - bark {
+            return Some(self.wood);
+        }
+        let wobble = 0.65 * (ang * 3.0 + y as f64 * 0.02).sin() + 0.35 * (ang * 5.0 - y as f64 * 0.015).cos();
+        let ring_r = (dist + wobble).max(0.0);
+        if ring_r < 2.2 {
+            return Some(self.wood);
+        }
+        let inner_r = (r - bark).max(3.0);
+        let phase = (ring_r / 2.6).fract();
+        if ring_r < inner_r * 0.56 {
+            // Warm heartwood core with darker annual ring lines
+            if phase < 0.28 { Some(self.wood) } else { Some(heart) }
+        } else {
+            // Pale sapwood outer rings with amber-brown growth rings
+            if phase < 0.30 { Some(heart) } else { Some(sap) }
+        }
+    }
 }
 
 impl VoxelGenerator for TreeGenerator {
@@ -2362,8 +2424,8 @@ impl VoxelGenerator for TreeGenerator {
             return 0;
         };
         for &ci in &e.capsules {
-            if Self::in_capsule(self.capsules[ci], x, y, z) {
-                return self.wood;
+            if let Some(m) = self.wood_at(self.capsules[ci], x, y, z) {
+                return m;
             }
         }
         for &si in &e.spheres {
@@ -2513,14 +2575,14 @@ impl VoxelGenerator for TreeGenerator {
             for z in z0..z1 {
                 for y in y0..y1 {
                     for x in x0..x1 {
-                        if Self::in_capsule(cap, x, y, z) {
+                        if let Some(m) = self.wood_at(cap, x, y, z) {
                             let idx = (x & 15) as usize
                                 + 16 * (y & 15) as usize
                                 + 256 * (z & 15) as usize;
                             if b[idx] == 0 {
                                 n += 1;
                             }
-                            b[idx] = self.wood;
+                            b[idx] = m;
                         }
                     }
                 }

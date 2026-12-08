@@ -460,9 +460,9 @@ fn curtainLit(v: vec4f, at: f32, rd: vec3f) -> vec4f {
         // (the sky's light nearly grey: all blue, what the sun does not reach in a cloud looked like the sky through a hole)
         // (unit: what the sky's light gives back here for a grey unit of it, through the same factors as lit, for flashOut)
         var unit = mix(0.6, 1.2, up) * mix(1.0, 0.65, clamp(over, 0.0, 1.0));
-        var lit = P.sunColor.xyz * sun * phase * mix(1.0, powder, 0.5) * mix(0.6, 1.4, relief) * 3.6 * mix(0.22, 1.0, P.daylight) + mix(vec3f(dot(skyLit, vec3f(0.3, 0.6, 0.1))), skyLit, 0.15) * unit;
-        // (night: dark, a flash stands out on them)
-        let dim = mix(1.2, 1.0, thick) * mix(0.42, 1.0, P.daylight);
+        var lit = P.sunColor.xyz * sun * phase * mix(1.0, powder, 0.5) * mix(0.6, 1.4, relief) * 3.6 * mix(0.10, 1.0, P.daylight) + mix(vec3f(dot(skyLit, vec3f(0.3, 0.6, 0.1))), skyLit, 0.20) * unit;
+        // (night: deeply moonlit dark clouds so night skies stay dark without glowing tan under auto-exposure)
+        let dim = mix(1.2, 1.0, thick) * mix(0.16, 1.0, P.daylight);
         lit *= dim; unit *= dim;
         // (a storm: dark under it, where the light does not get in: low down and under cloud, its belly; grey at least low down. Higher, its towers are lit as any cloud: dark by the
         // height alone, all of the front was, another cloud next to the others; dark wherever cloud stands over the point, a tower's whole body was. The lobes there too: over its
@@ -479,7 +479,7 @@ fn curtainLit(v: vec4f, at: f32, rd: vec3f) -> vec4f {
           let sa = shelfAt(su, p.y - P.cloudShape.x);
           if (sa.x > 0.0) {
             let plate = 0.8 + 0.2 * cos(clamp(su / (1.4 * P.frontAt.w), 0.0, 1.0) * max(P.frontCell.w, 1.0) * 6.2831853);
-            let flank = mix(0.14, 0.85, sa.y * sa.y) * plate * (0.7 + 0.6 * lobes) * mix(0.42, 1.0, P.daylight);
+            let flank = mix(0.14, 0.85, sa.y * sa.y) * plate * (0.7 + 0.6 * lobes) * mix(0.16, 1.0, P.daylight);
             lit = mix(lit, vec3f(dot(skyLit, vec3f(0.3, 0.6, 0.1))) * flank, min(sa.x * 1.5, 1.0));
             unit = mix(unit, flank, min(sa.x * 1.5, 1.0));
           }

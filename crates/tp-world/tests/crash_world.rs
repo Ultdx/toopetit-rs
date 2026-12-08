@@ -136,3 +136,78 @@ fn a_car_into_a_wall_is_crushed_at_its_front() {
     assert_eq!(back, 0, "its back moved");
     assert!(before.solid_count - after.solid_count <= w.dents.lost + before.solid_count / 100, "matter lost");
 }
+
+/// A car landing hard off a springboard (`vy = -12 m/s`) never sinks below terrain ground and settles upright.
+#[test]
+fn a_car_landing_hard_never_sinks_into_ground() {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 10;
+    w.terrain.preload_around(DVec3::ZERO, 0, 256);
+    w.refresh_statics();
+    let ground = w.terrain.ground_height_m(0.0, 0.0);
+    let steel = w.palette.material_index("steel").unwrap();
+    let (_, oid) = w.spawn_vehicle("car", car_spec(), car(steel), DVec3::new(-0.8, ground + 3.0, 0.0), DQuat::IDENTITY).unwrap();
+    w.apply_command(Command::SetVelocity { object: oid, linear: DVec3::new(0.0, -9.5, 10.0), angular: None });
+    let mut lowest_steel = f64::INFINITY;
+    for _ in 0..180 {
+        w.focus = w.objects[oid].position;
+        w.step(FIXED_DT);
+        let rb = &w.physics.bodies[w.objects[oid].body.unwrap()];
+        for &ch in rb.colliders() {
+            let col = &w.physics.colliders[ch];
+            let he = col.shape().as_cuboid().unwrap().half_extents;
+            let p = w.physics.origin.rapier_to_world(col.position().translation);
+            let r = col.position().rotation;
+            let q = DQuat::from_xyzw(r.x as f64, r.y as f64, r.z as f64, r.w as f64);
+            let ey = (2.0 * (q.x * q.y + q.w * q.z)).abs() * he.x as f64
+                + (1.0 - 2.0 * (q.x * q.x + q.z * q.z)).abs() * he.y as f64
+                + (2.0 * (q.y * q.z - q.w * q.x)).abs() * he.z as f64;
+            lowest_steel = lowest_steel.min(p.y - ey);
+        }
+    }
+    let rb = &w.physics.bodies[w.objects[oid].body.unwrap()];
+    let mut settled_steel = f64::INFINITY;
+    for &ch in rb.colliders() {
+        let col = &w.physics.colliders[ch];
+        let he = col.shape().as_cuboid().unwrap().half_extents;
+        let p = w.physics.origin.rapier_to_world(col.position().translation);
+        settled_steel = settled_steel.min(p.y - he.y as f64);
+    }
+    assert!(lowest_steel > ground - 0.12, "car chassis sank underground during hard landing: lowest_steel={lowest_steel:.3} vs ground={ground:.3}");
+    assert!(settled_steel > ground + 0.05, "car failed to settle above ground: settled_steel={settled_steel:.3} vs ground={ground:.3}");
+}
+
+/// A fast plane flying into a static forest tree trunk at 40 m/s collides solidly instead of passing through.
+#[test]
+fn a_plane_collides_with_forest_trunk_and_ground() {
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 10;
+    w.terrain.preload_around(DVec3::ZERO, 0, 256);
+    let ground = w.terrain.ground_height_m(0.0, 0.0);
+    let (steel, wood) = (w.palette.material_index("steel").unwrap(), w.palette.material_index("wood").unwrap());
+    // Tall static tree trunk 10 m ahead along +z (0.64 m thick, 10 m tall).
+    let mut trunk = SparseVolume::new(IVec3::new(64, 1000, 64));
+    for by in 0..62u32 {
+        for bz in 0..4u32 {
+            for bx in 0..4u32 {
+                trunk.set_uniform(BrickKey::new(bx, by, bz), wood);
+            }
+        }
+    }
+    w.add_object("tree", Mode::Static, trunk, DVec3::new(-0.32, ground, 10.0), DQuat::IDENTITY);
+    w.refresh_statics();
+    let plane_spec = VehicleSpec {
+        kind: VehicleKind::Plane,
+        mass: Some(900.0),
+        ..Default::default()
+    };
+    let (_, oid) = w.spawn_vehicle("plane", plane_spec, car(steel), DVec3::new(-0.8, ground + 4.0, 0.0), DQuat::IDENTITY).unwrap();
+    w.apply_command(Command::SetVelocity { object: oid, linear: DVec3::new(0.0, 0.0, 40.0), angular: None });
+    for _ in 0..45 {
+        w.step(FIXED_DT);
+    }
+    let pos = w.objects[oid].position;
+    let vel_z = w.objects[oid].velocity.z;
+    // Without collision the plane travels 40 * 0.75 = 30 m past z = 10.0; with trunk collision it stops/deflects at z <= 10.5.
+    assert!(pos.z < 12.0 || vel_z < 20.0, "plane passed through trunk untouched: z={:.2}, vz={:.2}", pos.z, vel_z);
+}

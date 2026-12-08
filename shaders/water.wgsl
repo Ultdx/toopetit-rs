@@ -297,7 +297,8 @@ fn waterReflection(world: vec3f, rv: vec3f, d: f32, jitter: f32) -> vec4f {
     let px = seenAt(world + rv * s, size);
     if (px.x < 0.0) { break; }
     let seen = abs(textureLoad(sceneCopy, vec2i(px), 0).w); let dq = distance(world + rv * s, P.eye.xyz);
-    if (seen < 60000.0 && dq > seen && dq - seen <= (s - prev) + seen * 0.02) {
+    // Reject foreground occluders strictly closer than the water surface point (`seen < d * 0.98`) so foreground trees never ghost into reflections.
+    if (seen < 60000.0 && seen >= d * 0.98 && dq > seen && dq - seen <= (s - prev) + seen * 0.02) {
       var a = prev; var b = s;
       for (var k = 0; k < 4; k++) {
         let m = (a + b) * 0.5; let pm = seenAt(world + rv * m, size);
@@ -338,16 +339,40 @@ fn mirrorSky(rd: vec3f) -> vec3f {
   }
   return c;
 }
-// The sky a reflected ray sees, read in the image copy where the image shows it (phase 32: clouds and bolts are drawn before the water; the flat sky mirrored
-// a storm blue, no bolt in it); over the image's top, its top row: a storm's dark goes on over it; the flat sky where the image shows anything else. No clouds, as before.
-fn skyInImage(rv: vec3f, sky: vec3f) -> vec3f {
+// Analytical cloud reflection fallback when foreground trees/hills occlude the sky in `sceneCopy`
+// (or when `rv` projects off-screen), preventing tree-shaped cloudless cutouts/ghosts on water.
+fn mirrorClouds(world: vec3f, rv: vec3f, sky: vec3f) -> vec3f {
+  if (P.clouds.w <= 0.0 || rv.y <= 0.005) { return sky; }
+  let hitY = max(P.cloudShape.x - world.y, 100.0);
+  let on = world.xz + rv.xz / max(rv.y, 0.05) * hitY;
+  let g = clamp((on - P.cloudGridAt.xy) / P.cloudGridAt.z, vec2f(0.0), vec2f(31.0 - 0.001));
+  let c0 = floor(g); let f = g - c0; let u = f * f * (3.0 - 2.0 * f);
+  let idx = i32(c0.x) + i32(c0.y) * 32;
+  let k = P.cloudGrid[idx];
+  let n = mix(mix(k.x, k.y, u.x), mix(k.z, k.w, u.x), u.y);
+  let fr = cloudFront(on);
+  let cover = mix(P.clouds.x, P.frontTo.x, fr);
+  let edge = cloudEdge(cover);
+  let cov = smoothstep(edge - 0.08, edge + 0.16, n) * smoothstep(0.01, 0.12, rv.y);
+  let storm = mix(P.clouds.z, P.frontTo.y, fr);
+  let dayDim = mix(0.16, 1.0, P.daylight);
+  let lit = (P.sunColor.xyz * max(P.sunDir.y, 0.08) * 0.85 * mix(0.10, 1.0, P.daylight) + P.skyLight.xyz * 0.65) * dayDim;
+  let cloudCol = mix(lit * 1.15, P.skyLight.xyz * 0.35 * dayDim + vec3f(0.05, 0.06, 0.08) * dayDim, clamp(storm * 0.85 + fr * 0.35, 0.0, 0.92));
+  return mix(sky, cloudCol, cov * P.clouds.w);
+}
+// The sky a reflected ray sees: read in `sceneCopy` where it shows unoccluded sky, else analytical `mirrorClouds`
+// so trees in front of the sky never punch cloudless holes/ghosts into cloud reflections.
+fn skyInImage(world: vec3f, rv: vec3f, sky: vec3f) -> vec3f {
   if (P.clouds.w <= 0.0 || P.extras.y <= 0.0 || rv.y <= 0.0) { return sky; }
+  let fallback = mirrorClouds(world, rv, sky);
   let c = V.viewProjection * vec4f(rv * 4000.0, 1.0);
-  if (c.w <= 0.0) { return sky; }
+  if (c.w <= 0.0) { return fallback; }
+  let uv = vec2f(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+  if (any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0))) { return fallback; }
   let size = textureDimensions(sceneCopy);
-  let at = vec2f(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * vec2f(size);
-  let s = textureLoad(sceneCopy, clamp(vec2i(at), vec2i(0), vec2i(size) - 1), 0);
-  return select(sky, s.xyz, abs(s.w) >= 60000.0);
+  let s = textureLoad(sceneCopy, clamp(vec2i(uv * vec2f(size)), vec2i(0), vec2i(size) - 1), 0);
+  let screenSky = select(fallback, s.xyz, abs(s.w) >= 60000.0);
+  return mix(fallback, screenSky, smoothstep(0.015, 0.12, rv.y));
 }
 // A pixel's footprint on the water at distance d seen along view (m): across the view, lengthened toward a grazing angle by the root
 // of its sine (along the view it grows by the sine itself: the swell would be gone at the horizon, phase 30h.5).
@@ -471,7 +496,7 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   let sky = mirrorSky(rs);
   // (the scene reflected where the walk in the image met it, the sky elsewhere)
   let seen = waterReflection(world, rv, d, pixelNoise(pix));
-  let mirrored = mix(skyInImage(rs, sky), seen.xyz, seen.w) + flashMirror(world, rv);
+  let mirrored = mix(skyInImage(world, rs, sky), seen.xyz, seen.w) + flashMirror(world, rv);
   // (a shore: the reflection and the glint fade where the water is thin, over a band widening with the distance; at a grazing
   // angle far away, the coarse terrain's steps through the surface made a checkerboard of sky and sand)
   let thick = max(0.0, abs(here.w) - d);
@@ -560,7 +585,7 @@ fn column(v: u32, a0: vec4f, a1: vec4f, a2: vec4f, a3: vec4f, a4: vec4f) -> Wate
     o.fall = select(0.0, 1.0, n.y < 0.75);
     // (the port's: the top of a column whose water falls from its side, the steps of a cascade: white as its curtains, not bare rock between)
     let low = min(min(a1.w, a2.x), min(a2.y, a2.z));
-    if (step || (V.drift[5].w > 0.0 && low < max(max(a0.z, a0.w), max(a1.x, a1.y)) - 0.24)) { o.fall = 1.0; }
+    if (step || (V.drift[5].w > 0.0 && low < max(max(a0.z, a0.w), max(a1.x, a1.y)) - 0.24)) { o.fall = 1.0; p.y += 0.04; }
   } else {
     // (sides +x, -x, +z, -z: along the edge (u), from its bottom to the edge (t))
     var top0 = a0.z; var top1 = a0.w; var b = a2.z; var e0 = vec3f(x, 0.0, z); var e1 = vec3f(x + c, 0.0, z); n = vec3f(0.0, 0.0, -1.0);
@@ -573,12 +598,19 @@ fn column(v: u32, a0: vec4f, a1: vec4f, a2: vec4f, a3: vec4f, a4: vec4f) -> Wate
     p = mix(e0, e1, u);
     // (its bottom never over its top at either end: a top corner under the bottom twisted the side into two triangles, phase 30h.2)
     let top = mix(top0, top1, u);
-    p.y = mix(min(b, top), top, t);
     o.fall = max(top0, top1) - b;
+    // Only push sheer vertical cliff curtains (`!step && o.fall > 0.25`) slightly proud of 1 cm rock faces;
+    // sloped cascade steps (`step == true`) lift face 0 by +0.04, so match their skirt top (+0.045) flush without outward shove.
+    let sheer = !step && o.fall > 0.25;
+    let topEdge = top + select(0.0, 0.045, step);
+    let bot = min(b, top) - select(0.0, 0.05, o.fall > 0.15);
+    p.y = mix(bot, topEdge, t);
+    if (sheer) { p += n * 0.04; }
   }
   // (far away, the port's: nearer in depth than they are, at the same pixel, by what the terrain's coarse bricks may rise over their bed)
   let e = p - P.eye.xyz; let d = max(length(e), 1e-3);
-  let over = V.drift[5].w * smoothstep(40.0, 160.0, d) * min(0.006 / max(abs(e.y) / d, 0.05), 0.12);
+  let farOver = V.drift[5].w * smoothstep(40.0, 160.0, d) * min(0.006 / max(abs(e.y) / d, 0.05), 0.12);
+  let over = max(farOver, select(0.0, 0.008, o.fall > 0.15));
   o.position = V.viewProjection * vec4f(e * (1.0 - over), 1.0);
   o.world = p; o.normal = n;
   return o;
@@ -613,7 +645,8 @@ fn column(v: u32, a0: vec4f, a1: vec4f, a2: vec4f, a3: vec4f, a4: vec4f) -> Wate
     // (through the fog and the curtains as the water under it, session 94: mixed in after them, the streaks of a far fall stood out of the fog)
     let d = distance(i.world, P.eye.xyz);
     let seen = curtained(atmosphere(white, (i.world - P.eye.xyz) / max(d, 1e-4), d), i.position.xy, i.world);
-    o.color = vec4f(mix(o.color.xyz, seen, 0.3 + 0.6 * smoothstep(0.3, 0.75, s)), 1.0);
+    let foamW = select(0.42 + 0.52 * smoothstep(0.25, 0.75, s), 0.58 + 0.36 * smoothstep(0.25, 0.75, s), abs(nn.y) > 0.5);
+    o.color = vec4f(mix(o.color.xyz, seen, foamW), 1.0);
   }
   return o;
 }

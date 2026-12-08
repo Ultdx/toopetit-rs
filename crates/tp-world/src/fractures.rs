@@ -458,17 +458,24 @@ impl VoxelWorld {
                 None if !body && self.structure_settings.spread > 0.0 => Some((middle, self.structure_settings.spread, DVec3::ZERO)),
                 None => None,
             };
+            let mass = (p.density_sum * 1e-6 * density_scale).max(0.25);
+            let radius_m = (half.length() * VOXEL_SIZE_M).max(0.08);
             let (mut velocity, mut turn) = (parent.velocity, spin);
             if let Some((c, force, free)) = push {
-                let dir = ((centre - c).normalize_or_zero() * 0.6 + free * 1.6 + noise * 0.4).normalize_or_zero();
-                velocity += dir * (force.max(0.0).sqrt() * 0.8).min(8.0);
-                turn = noise * 8.0;
+                // Mass-scaled outward radial impulse and size-scaled tumble spin so heavy boulder/wall
+                // fragments heave with realistic inertia rather than launching & spinning like light pebbles.
+                let radial = (centre - c).normalize_or_zero();
+                let dir = (radial * 1.05 + free * 0.85 + noise * 0.32).normalize_or_zero();
+                let base_speed = (force.max(0.0).sqrt() * 0.8).min(8.0);
+                let mass_scale = (25.0 / mass.max(5.0)).cbrt().clamp(0.38, 1.15);
+                velocity += dir * (base_speed * mass_scale);
+                let spin_scale = (0.35 / radius_m).clamp(0.22, 1.0);
+                turn = noise * (5.5 * spin_scale);
             }
             made += 1;
             if body {
                 bodies -= 1;
                 self.fractures.stats.bodies += 1;
-                let mass = p.density_sum * 1e-6 * density_scale;
                 self.spawn_piece(&name, volume, position, parent.rotation, velocity, turn, oid, group, Some(mass));
             } else {
                 flyers -= 1;
@@ -808,18 +815,29 @@ impl VoxelWorld {
         let Some(o) = self.objects.get(oid) else { return };
         let (position, rotation, volume) = (o.position, o.rotation, Arc::clone(&o.volume));
         let (lo, hi) = o.world_aabb();
+        let wake_flow = self.granular_flow;
+        let mut laid_cells: Vec<IVec3> = Vec::new();
         let mut host = WorldGrains::new(self);
         crate::cut_resting::for_each_cell(&volume, |x, y, z, m| {
             let p = position + rotation * ((DVec3::new(f64::from(x), f64::from(y), f64::from(z)) + DVec3::splat(0.5)) * VOXEL_SIZE_M);
             let v = host.terrain_voxel(p);
             if tp_physics::granular_relax::GrainWorld::get(&mut host, None, v.x, v.y, v.z) == 0 {
-                host.lay_in_terrain(v, p, m);
+                if host.lay_in_terrain(v, p, m) && wake_flow {
+                    laid_cells.push(v);
+                }
             }
         });
+        let written_cols = std::mem::take(&mut host.written_cols);
         let grown = std::mem::take(&mut host.grown);
         drop(host);
+        for key in written_cols {
+            self.terrain.mark_written(key);
+        }
         for c in grown {
             self.transactions.shift_column(c.key.0, c.key.1, c.layers_below, c.revision_before, c.revision_after);
+        }
+        for v in laid_cells {
+            self.granular.relaxation.edit(None, v);
         }
         self.remove_object(oid);
         self.note_water_edit((lo + hi) * 0.5, ((hi - lo) * 0.5).max_element() + 0.1);

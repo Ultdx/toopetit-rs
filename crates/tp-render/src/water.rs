@@ -375,6 +375,13 @@ impl WaterPassGpu {
         self.wakes = WakeState { bytes: vec![0; 2 * HULL_SIDE * HULL_SIDE * HULLS], dirty: true, ..Default::default() };
     }
 
+    /// Inject a transient wake ring (e.g. character footstep/plunge, explosion in water) before [`Self::set_wakes`].
+    pub fn add_wake(&mut self, x: f64, z: f64, now: f64, strength: f64) {
+        if strength > 0.0 && x.is_finite() && z.is_finite() && now.is_finite() {
+            self.wakes.list.extend_from_slice(&[x, z, now, strength.min(0.35)]);
+        }
+    }
+
     /// The wakes of the frame (`renderer.ts:wakes`, phase 18): a rigid body across the water's level (`level_at`: the sea's where
     /// the sea is, else the shallow water's) leaves a ring and foam where it is every 0.12 s while it moves (stronger when faster and
     /// larger), and one when it falls in; the last `WAKES` of them, 6 s at most, go to the water's shaders; its hull too (`HULLS` at
@@ -443,6 +450,13 @@ impl WaterPassGpu {
                     if fall || (now - made >= 0.12 && speed > 0.15) {
                         let strength = if fall { (0.03 * -vy * size).min(0.15) } else { (0.012 * speed * size.sqrt()).min(0.05) };
                         st.list.extend_from_slice(&[at[0], at[2], now, strength]);
+                        // Fast vehicles/hulls skimming water throw live foam spray alongside their wake rings.
+                        if !fall && speed > 1.8 && size >= 0.7 {
+                            let drops = (5.0 * speed * size.sqrt()).clamp(6.0, 36.0);
+                            let up = (0.7 + 0.35 * speed).min(3.5);
+                            let out = (0.6 + 0.25 * speed).min(2.6);
+                            falls.push([at[0], level + 0.03, at[2], drops, up, out]);
+                        }
                         made = now;
                     }
                     // (falling in: a burst of drops, by its speed and size)

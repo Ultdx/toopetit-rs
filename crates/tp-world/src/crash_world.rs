@@ -158,11 +158,65 @@ impl VoxelWorld {
         best.filter(|b| b.speed >= tp_physics::CRASH_SPEED)
     }
 
-    /// A vehicle's crash into an object (`crashes`): dented at the contact, against its motion relative to what it hit, by the blow's
-    /// energy less its rebound's, crushed against that object's face; an object of bending metal dented back. A crash into the ground
-    /// is left to its hull's corners and its crater (the plan's crash 9 and 10): nothing here.
+    /// A vehicle's crash into an object (`crashes`), or into the ground when `blow` finds no
+    /// object contact: dented at the impact point, and a ground impact also carves a modest crater
+    /// in the terrain (`CRASH_ENERGY`).
     pub(crate) fn crash_into(&mut self, ev: &CrashEvent) {
-        let Some(b) = self.blow(ev) else { return };
+        let Some(b) = self.blow(ev) else {
+            if !ev.ground {
+                return;
+            }
+            // Severe ground impact from `Vehicle::hull_before`: dent the chassis against the ground
+            // normal, and for extreme impacts (>= 16 m/s, e.g. a plane crash) also dig a shallow
+            // impact crater in the terrain columns only.
+            let e = crash_restitution(ev.speed);
+            let energy = 0.5 * ev.mass * ev.speed * ev.speed;
+            self.dent(ev.vehicle_id, ev.point, ev.normal, energy * (1.0 - e * e), None, None);
+            if ev.speed < 16.0 {
+                return;
+            }
+            let r = (0.30 + (energy * tp_physics::CRASH_ENERGY / 180_000.0).cbrt() * 0.35).clamp(0.30, 1.0);
+            let shape = crate::ModifyShape::Sphere { center: ev.point.to_array(), radius_m: r };
+            self.note_water_edit(ev.point, r + 0.1);
+            // Carve terrain columns directly via `targets: Some(&[])`? No, `apply_modify_volume` skips terrain when `targets.is_some()`.
+            // Instead carve terrain columns directly so vehicles and nearby objects are untouched.
+            let (wlo, whi) = crate::transactions::shape_world_aabb(&shape);
+            let fit = crate::terrain_stream::FitShape::Sphere { centre: ev.point, radius: r };
+            for g in self.terrain.fit(fit, false, self.tick) {
+                self.transactions.shift_column(g.key.0, g.key.1, g.layers_below, g.revision_before, g.revision_after);
+            }
+            let (cx0, cz0) = self.terrain.col_coords(wlo.x, wlo.z);
+            let (cx1, cz1) = self.terrain.col_coords(whi.x, whi.z);
+            for cz in cz0..=cz1 {
+                for cx in cx0..=cx1 {
+                    let col = self.terrain.ensure_column(cx, cz, self.tick);
+                    let origin = col.world_origin();
+                    let v = col.volume_mut();
+                    let d = v.dims;
+                    let lo_c = (((wlo - origin) * 100.0).floor().as_ivec3()).clamp(glam::IVec3::ZERO, d);
+                    let hi_c = (((whi - origin) * 100.0).ceil().as_ivec3()).clamp(glam::IVec3::ZERO, d);
+                    let r2 = r * r;
+                    let mut changed = 0u64;
+                    for z in lo_c.z..hi_c.z {
+                        let dz = origin.z + (z as f64 + 0.5) * 0.01 - ev.point.z;
+                        for y in lo_c.y..hi_c.y {
+                            let dy = origin.y + (y as f64 + 0.5) * 0.01 - ev.point.y;
+                            for x in lo_c.x..hi_c.x {
+                                let dx = origin.x + (x as f64 + 0.5) * 0.01 - ev.point.x;
+                                if dx * dx + dy * dy + dz * dz <= r2 && v.get(x, y, z) != 0 {
+                                    v.set(x, y, z, 0);
+                                    changed += 1;
+                                }
+                            }
+                        }
+                    }
+                    if changed > 0 {
+                        self.terrain.mark_written((cx, cz));
+                    }
+                }
+            }
+            return;
+        };
         let Some(before) = self.vehicles.iter().find(|v| v.id == ev.vehicle_id).and_then(|v| v.before) else { return };
         let Some(other) = self.objects.get(b.other) else { return };
         let moving = before - other.velocity;

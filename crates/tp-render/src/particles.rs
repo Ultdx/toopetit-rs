@@ -198,6 +198,11 @@ impl ParticlePassGpu {
         self.count
     }
 
+    /// Clear all uploaded particles when switching scenes so previous-scene debris never leaks.
+    pub fn clear(&mut self) {
+        self.count = 0;
+    }
+
     /// Their light traced, then their cubes drawn over the scene's image. `now_ticks`: the shown time in steps of 1/60 s,
     /// unwrapped (a particle's start and end are steps of the world).
     #[allow(clippy::too_many_arguments)]

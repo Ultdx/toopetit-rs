@@ -136,14 +136,14 @@ fn project(p: vec3f) -> vec3f {
   o.alpha = share * U.kind.y * (1.0 + 0.6 * heavy);
   o.dist = d;
   if (share <= 0.0) { o.position = vec4f(2.0, 2.0, 2.0, 1.0); o.uv = vec2f(0.0); return o; }
-  // (a streak of its way in 1/30 s for rain; a square for snow)
-  let dir = select(vel * (0.033 * (1.0 + 0.8 * heavy)), vec3f(0.0, 0.018, 0.0), snow);
+  // (a streak of its way in 1/30 s for rain; round flake or wind-swept blizzard streak for snow)
+  let dir = select(vel * (0.033 * (1.0 + 0.8 * heavy)), vec3f(0.0, 0.024 + 0.016 * heavy, 0.0) + vel * (0.010 * heavy), snow);
   let a = project(p); let b = project(p + dir);
   var scr = (b.xy - a.xy) * P.resolution; let len = max(length(scr), 1e-3);
   let side = vec2f(-scr.y, scr.x) / len;
-  let wide = select(0.008, 0.012, snow) * P.resolution.y / (2.0 * P.fov * max(dot(rel, P.forward.xyz), 0.1));
+  let wide = select(0.008, 0.016 + 0.012 * heavy, snow) * P.resolution.y / (2.0 * P.fov * max(dot(rel, P.forward.xyz), 0.1));
   let at = mix(a, b, c.y);
-  o.position = vec4f(at.xy + side * c.x * clamp(wide * (1.0 + 0.4 * heavy), 0.8, 3.0 + heavy) * 2.0 / P.resolution, at.z, 1.0);
+  o.position = vec4f(at.xy + side * c.x * clamp(wide * (1.0 + 0.4 * heavy), select(0.8, 1.35, snow), select(3.0 + heavy, 4.8 + 1.5 * heavy, snow)) * 2.0 / P.resolution, at.z, 1.0);
   o.uv = c;
   return o;
 }

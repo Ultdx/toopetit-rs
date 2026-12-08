@@ -118,6 +118,10 @@ pub struct VoxelObject {
     pub soft: Option<SoftBody>,
     /// A regional object's (`"regional": true`): its volume generated where it is read, its edited bricks the truth (`regional.rs`).
     pub regional: Option<Box<crate::regional::RegionalPart>>,
+    /// Slice planes applied to this object in local voxel coordinates: `(point_cells, outward_normal)`
+    /// where solid matter satisfies `(x - point) · outward_normal <= 0`. Used to clip Rapier colliders
+    /// flush to angled cut faces so sliced pieces never overhang or jitter against each other.
+    pub cut_planes: Vec<(DVec3, DVec3)>,
     pub lights: Vec<ObjectLight>,
     pub anchors: Vec<ObjectAnchor>,
 }
@@ -169,6 +173,7 @@ impl VoxelObject {
             structure: None,
             soft: None,
             regional: None,
+            cut_planes: Vec::new(),
             lights: Vec::new(),
             anchors: Vec::new(),
         }

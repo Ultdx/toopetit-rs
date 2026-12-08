@@ -787,6 +787,22 @@ impl TuftMap {
             self.centre_x = cx;
             self.centre_z = cz;
             self.at = 0;
+            // Clear stale wrapped texels outside the new window so tufts never briefly appear at wrapped heights.
+            let h = (self.n >> 1) as i32;
+            let x_lo = cx - h;
+            let x_hi = x_lo + self.n as i32;
+            let z_lo = cz - h;
+            let z_hi = z_lo + self.n as i32;
+            for t in 0..total {
+                if let Some((hx, hz)) = self.held[t] {
+                    if hx < x_lo || hx >= x_hi || hz < z_lo || hz >= z_hi {
+                        self.held[t] = None;
+                        self.data[2 * t] = TUFT_NONE;
+                        self.data[2 * t + 1] = -1.0;
+                        self.dirty = true;
+                    }
+                }
+            }
         }
         let mut done = 0usize;
         let mut take = |this: &mut Self, done: &mut usize, i: usize| {

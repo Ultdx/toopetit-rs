@@ -91,7 +91,7 @@ impl<'a> VoxelPhysicsHooks<'a> {
             if a.crush_other == Some(bid) || a.run_over == Some(bid) || a.left_of == Some(bid) {
                 return true;
             }
-            if a.is_fragment && self.tick.saturating_sub(a.born_tick) < 15 {
+            if a.is_fragment && self.tick.saturating_sub(a.born_tick) < 30 {
                 if a.parent_id == Some(bid)
                     || (b.is_fragment && a.spawn_group != 0 && a.spawn_group == b.spawn_group)
                 {
@@ -394,6 +394,24 @@ impl PhysicsEngine {
         felled: bool,
         use_filter_hooks: bool,
     ) -> Vec<ColliderHandle> {
+        self.attach_voxel_shapes_clipped(body, object, shapes, body_offset, body_rot, felled, use_filter_hooks, &[])
+    }
+
+    /// Attach voxel-derived `Shape` colliders, clipping any cuboid that straddles one of
+    /// `cut_planes_m` (`(point_m, outward_normal)` in the object's local frame) into a flush
+    /// convex polyhedron so angled slice faces never overhang into adjacent pieces.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach_voxel_shapes_clipped(
+        &mut self,
+        body: RigidBodyHandle,
+        object: ObjectId,
+        shapes: &[Shape],
+        body_offset: DVec3,
+        body_rot: DQuat,
+        felled: bool,
+        use_filter_hooks: bool,
+        cut_planes_m: &[(DVec3, DVec3)],
+    ) -> Vec<ColliderHandle> {
         let mut handles = Vec::with_capacity(shapes.len());
         let hooks = if use_filter_hooks {
             ActiveHooks::FILTER_CONTACT_PAIRS
@@ -404,15 +422,13 @@ impl PhysicsEngine {
         // would have nothing to lie on and fall through the ground: its boxes hold it)
         let felled = felled && shapes.iter().any(|s| !airy_box(s.mass, s.min, s.max));
         for s in shapes {
-            let local_mid = DVec3::new(
-                (s.min[0] + s.max[0]) as f64 * 0.005,
-                (s.min[1] + s.max[1]) as f64 * 0.005,
-                (s.min[2] + s.max[2]) as f64 * 0.005,
-            );
+            let min_m = DVec3::new(s.min[0] as f64 * 0.01, s.min[1] as f64 * 0.01, s.min[2] as f64 * 0.01);
+            let max_m = DVec3::new(s.max[0] as f64 * 0.01, s.max[1] as f64 * 0.01, s.max[2] as f64 * 0.01);
+            let local_mid = (min_m + max_m) * 0.5;
             let half = DVec3::new(
-                ((s.max[0] - s.min[0]) as f64 * 0.005).max(0.002),
-                ((s.max[1] - s.min[1]) as f64 * 0.005).max(0.002),
-                ((s.max[2] - s.min[2]) as f64 * 0.005).max(0.002),
+                ((max_m.x - min_m.x) * 0.5).max(0.002),
+                ((max_m.y - min_m.y) * 0.5).max(0.002),
+                ((max_m.z - min_m.z) * 0.5).max(0.002),
             );
             let at = body_offset + body_rot * local_mid;
             let com_rel = s.com - local_mid;
@@ -426,7 +442,14 @@ impl PhysicsEngine {
                 ),
                 Rotation::IDENTITY,
             );
-            let mut cb = ColliderBuilder::cuboid(half.x as f32, half.y as f32, half.z as f32)
+            let builder = if !cut_planes_m.is_empty() {
+                clip_box_by_planes(min_m, max_m, local_mid, cut_planes_m)
+                    .and_then(|pts| ColliderBuilder::convex_hull(&pts))
+                    .unwrap_or_else(|| ColliderBuilder::cuboid(half.x as f32, half.y as f32, half.z as f32))
+            } else {
+                ColliderBuilder::cuboid(half.x as f32, half.y as f32, half.z as f32)
+            };
+            let mut cb = builder
                 .position(Pose::from_parts(
                     Vector::new(at.x as f32, at.y as f32, at.z as f32),
                     Rotation::from_xyzw(
@@ -453,6 +476,18 @@ impl PhysicsEngine {
     /// The boxes of `object` on a body made again from `shapes`, its mass with them: its motion kept (its velocity is its centre of mass's,
     /// which moved), its joints and what holds it too.
     pub fn replace_voxel_shapes(&mut self, body: RigidBodyHandle, object: ObjectId, shapes: &[Shape], felled: bool) {
+        self.replace_voxel_shapes_clipped(body, object, shapes, felled, &[]);
+    }
+
+    /// [`Self::replace_voxel_shapes`] with optional local-frame cut planes (`(point_m, outward_normal)`).
+    pub fn replace_voxel_shapes_clipped(
+        &mut self,
+        body: RigidBodyHandle,
+        object: ObjectId,
+        shapes: &[Shape],
+        felled: bool,
+        cut_planes_m: &[(DVec3, DVec3)],
+    ) {
         let Some(rb) = self.bodies.get(body) else { return };
         let (was, v, w) = (rb.center_of_mass(), rb.linvel(), rb.angvel());
         let old: Vec<ColliderHandle> = rb.colliders().iter().copied().filter(|c| self.collider_objects.get(c) == Some(&object)).collect();
@@ -460,11 +495,24 @@ impl PhysicsEngine {
             self.collider_objects.remove(&c);
             self.colliders.remove(c, &mut self.islands, &mut self.bodies, &mut self.soft_bodies, true);
         }
-        self.attach_voxel_shapes(body, object, shapes, DVec3::ZERO, DQuat::IDENTITY, felled, true);
+        self.attach_voxel_shapes_clipped(body, object, shapes, DVec3::ZERO, DQuat::IDENTITY, felled, true, cut_planes_m);
         if let Some(rb) = self.bodies.get_mut(body) {
             rb.recompute_mass_properties_from_colliders(&self.colliders);
             rb.set_linvel(v + w.cross(rb.center_of_mass() - was), true);
         }
+    }
+
+    /// True when any collider on `body` currently has an active Rapier contact pair (dynamic or static proxy).
+    pub fn has_body_contact(&self, body: RigidBodyHandle) -> bool {
+        let Some(rb) = self.bodies.get(body) else { return false };
+        for &ch in rb.colliders() {
+            for pair in self.narrow_phase.contact_pairs_with(ch) {
+                if pair.has_any_active_contact() {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Remove a rigid body and all its attached colliders/joints cleanly.
@@ -624,6 +672,10 @@ impl PhysicsEngine {
     }
 
     /// Apply buoyancy and water-drag impulses summed over sampled submerged columns `(world_pos, volume_m3)`.
+    ///
+    /// Uses marine added-mass scaling for excess displacement (`rho * V > m`) and quadratic heave drag
+    /// clamped against single-step velocity reversal so light hollow hulls (like the rowboat) keep exact
+    /// calm-sea draft while riding steep storm swells smoothly without catapulting airborne.
     pub fn apply_buoyancy(&mut self, handle: RigidBodyHandle, samples: &[(DVec3, f64)], dt: f64) {
         let Some(rb) = self.bodies.get_mut(handle) else {
             return;
@@ -631,12 +683,31 @@ impl PhysicsEngine {
         if !rb.is_dynamic() || !rb.is_enabled() || samples.is_empty() {
             return;
         }
+        let mass = (rb.mass() as f64).max(1e-3);
         let com = self.origin.rapier_to_world(rb.center_of_mass());
         let lv = rb.linvel();
         let av = rb.angvel();
         let v = DVec3::new(lv.x as f64, lv.y as f64, lv.z as f64);
         let w = DVec3::new(av.x as f64, av.y as f64, av.z as f64);
-        let mut j_sum = DVec3::ZERO;
+
+        let total_vol: f64 = samples.iter().map(|&(_, vol)| vol.max(0.0)).sum();
+        if total_vol <= 0.0 {
+            return;
+        }
+        // Hydrodynamic added-mass scaling for excess displacement above static equilibrium (`m_water > mass`):
+        // - In calm equilibrium (`m_water <= mass`), scale == 1.0 (bit-faithful to calm-sea draft).
+        // - When deeply plunged or swamped by a tall wave crest (`m_water > mass`), added water inertia
+        //   smoothly limits excess upward buoyancy so the hull rises with the wave instead of launching airborne.
+        let m_water = 1000.0 * total_vol;
+        let buoy_scale = if m_water > mass {
+            let excess = m_water - mass;
+            (mass + excess * mass / (mass + 2.2 * excess)) / m_water
+        } else {
+            1.0
+        };
+
+        let mut j_buoy = DVec3::ZERO;
+        let mut j_drag = DVec3::ZERO;
         let mut t_sum = DVec3::ZERO;
         for &(pt, vol) in samples {
             if vol <= 0.0 {
@@ -644,12 +715,26 @@ impl PhysicsEngine {
             }
             let r = pt - com;
             let u = v + w.cross(r);
-            let drag = 1000.0 * vol * 2.0 * dt;
-            let buoy = 1000.0 * 9.81 * vol * dt;
-            let f = DVec3::new(-drag * u.x, buoy - drag * u.y, -drag * u.z);
-            j_sum += f;
-            t_sum += r.cross(f);
+            let drag_h = 1000.0 * vol * 2.0 * dt;
+            let drag_y = 1000.0 * vol * (2.5 + 5.5 * u.y.abs().min(3.5)) * dt;
+            let buoy = 1000.0 * 9.81 * vol * dt * buoy_scale;
+            let fb = DVec3::new(0.0, buoy, 0.0);
+            let fd = DVec3::new(-drag_h * u.x, -drag_y * u.y, -drag_h * u.z);
+            j_buoy += fb;
+            j_drag += fd;
+            t_sum += r.cross(fb + fd);
         }
+
+        // Prevent explicit-Euler drag overshoot from reversing linear velocity in a single step.
+        let clamp_drag = |d: f64, vel: f64| {
+            let max_d = 0.85 * mass * vel.abs();
+            d.clamp(-max_d, max_d)
+        };
+        j_drag.x = clamp_drag(j_drag.x, v.x);
+        j_drag.y = clamp_drag(j_drag.y, v.y);
+        j_drag.z = clamp_drag(j_drag.z, v.z);
+
+        let j_sum = j_buoy + j_drag;
         if j_sum.length_squared() > 1e-12 || t_sum.length_squared() > 1e-12 {
             rb.apply_impulse(
                 Vector::new(j_sum.x as f32, j_sum.y as f32, j_sum.z as f32),
@@ -1226,6 +1311,95 @@ impl PhysicsEngine {
             oid,
         ))
     }
+}
+
+/// Clip axis-aligned box `[min_m, max_m]` by half-spaces `(point_m, outward_normal)` where solid
+/// matter satisfies `(p - point_m) · outward_normal <= 0`. Returns `None` if all 8 box corners
+/// already lie inside every half-space (fast cuboid path), or `Some(verts)` relative to `local_mid`
+/// for `ColliderBuilder::convex_hull`.
+pub fn clip_box_by_planes(
+    min_m: DVec3,
+    max_m: DVec3,
+    local_mid: DVec3,
+    planes_m: &[(DVec3, DVec3)],
+) -> Option<Vec<Vector>> {
+    // Fast reject: if every box corner satisfies every cut plane, keep the plain cuboid.
+    let mut clipped = false;
+    'check: for &(pt, n) in planes_m {
+        let nl = n.length();
+        if nl < 1e-6 {
+            continue;
+        }
+        let u = n / nl;
+        let d = u.dot(pt);
+        for k in 0..8 {
+            let c = DVec3::new(
+                if k & 1 == 0 { min_m.x } else { max_m.x },
+                if k & 2 == 0 { min_m.y } else { max_m.y },
+                if k & 4 == 0 { min_m.z } else { max_m.z },
+            );
+            if u.dot(c) > d + 1e-5 {
+                clipped = true;
+                break 'check;
+            }
+        }
+    }
+    if !clipped {
+        return None;
+    }
+
+    let mut hs: Vec<(DVec3, f64)> = Vec::with_capacity(6 + planes_m.len());
+    hs.push((DVec3::NEG_X, -min_m.x));
+    hs.push((DVec3::X, max_m.x));
+    hs.push((DVec3::NEG_Y, -min_m.y));
+    hs.push((DVec3::Y, max_m.y));
+    hs.push((DVec3::NEG_Z, -min_m.z));
+    hs.push((DVec3::Z, max_m.z));
+    for &(pt, n) in planes_m {
+        let nl = n.length();
+        if nl >= 1e-6 {
+            let u = n / nl;
+            hs.push((u, u.dot(pt)));
+        }
+    }
+
+    let mut verts: Vec<DVec3> = Vec::with_capacity(16);
+    let m = hs.len();
+    for i in 0..m {
+        let (ni, di) = hs[i];
+        for j in (i + 1)..m {
+            let (nj, dj) = hs[j];
+            for k in (j + 1)..m {
+                let (nk, dk) = hs[k];
+                let c_jk = nj.cross(nk);
+                let det = ni.dot(c_jk);
+                if det.abs() < 1e-8 {
+                    continue;
+                }
+                let x = (c_jk * di + nk.cross(ni) * dj + ni.cross(nj) * dk) / det;
+                if !x.is_finite() {
+                    continue;
+                }
+                if hs.iter().all(|&(nm, dm)| nm.dot(x) <= dm + 1e-5) {
+                    if !verts.iter().any(|v| v.distance_squared(x) < 1e-8) {
+                        verts.push(x);
+                    }
+                }
+            }
+        }
+    }
+    if verts.len() < 4 {
+        return None;
+    }
+    Some(
+        verts
+            .into_iter()
+            .map(|v| {
+                let rel = v - local_mid;
+                Vector::new(rel.x as f32, rel.y as f32, rel.z as f32)
+            })
+            .collect(),
+    )
 }
 
 /// Rigid body kind for [`PhysicsEngine::insert_body`].

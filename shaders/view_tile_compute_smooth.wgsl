@@ -385,6 +385,9 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
   var node = -1; var level = R; var lo = vec3i(0);
   // Last node asked for by this ray (it crosses many cells of a node without children).
   var asked = -1;
+  // Material of a thin terrain surface cell skipped by its smooth plane (`missed`), kept if the
+  // immediately adjacent backing cell is hit (`after`) so 1-cell grass doesn't expose soil underneath.
+  var missedMat = 0;
   let ahead = step(vec3f(0.0), rd);
   // (the masks without the crowns, after the others)
   let nearMasks = i32(arrayLength(&treeMasks) >> 1u);
@@ -498,6 +501,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
     // off): a full cell met there is the surface with that normal (a crack between two planes, or a uniform node beyond the brick:
     // its side face was dark), and its own plane cannot be missed too.
     var hn = normal; var stored = 0; var tHit = t; var missed = false; var why = 0;
+    let cellMat = m;
     if (m > 0) {
       let after = dot(normal, normal) > 1.005;
       if (after) { hn = normal * 0.990099; stored = 1; if (SURFACE_VIEW) { why = 9; } }
@@ -531,6 +535,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
           }
         }
       }
+      if (m > 0 && after && !objects && missedMat > 0 && hn.y > 0.35) { m = missedMat; }
     }
 
     if (m > 0) {
@@ -549,7 +554,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
     let ts = (boundary - p) * inv;
     let dt = min(ts.x, min(ts.y, ts.z));
     if (ts.x <= ts.y && ts.x <= ts.z) { normal = vec3f(-sign(rd.x), 0.0, 0.0); } else if (ts.y <= ts.z) { normal = vec3f(0.0, -sign(rd.y), 0.0); } else { normal = vec3f(0.0, 0.0, -sign(rd.z)); }
-    if (missed) { normal = hn * 1.01; }
+    if (missed) { normal = hn * 1.01; missedMat = cellMat; } else { missedMat = 0; }
     t += max(dt, 0.0) + 1e-3 + t * 2e-6;
   }
 }

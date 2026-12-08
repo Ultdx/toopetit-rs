@@ -110,6 +110,7 @@ impl PrecipPassGpu {
         radius: f32,
         time: f32,
         heavy: f32,
+        heavy_snow: f32,
         timer: &mut PassTimer,
     ) {
         if rain <= 0.0 && snow <= 0.0 {
@@ -117,14 +118,14 @@ impl PrecipPassGpu {
         }
         let scene_view = scene.create_view(&Default::default());
         let (fine_v, coarse_v) = (fine.create_view(&Default::default()), coarse.create_view(&Default::default()));
-        let draws = [(rain, [0.0f32, 0.28, 0.75, 0.12]), (snow, [1.0, 0.8, 1.1, 0.5])];
+        let draws = [(rain, [0.0f32, 0.28, 0.75, 0.12]), (snow, [1.0, 0.92, 1.25, 0.6])];
         let mut groups = Vec::new();
         for (k, (count, kind)) in draws.iter().enumerate() {
             if *count <= 0.0 {
                 continue;
             }
-            // (box.w: how much of a downpour the rain is drawn as, `WeatherFrame::heavy`)
-            let u = [radius, radius * 1.4, time, if k == 0 { heavy } else { 0.0 }, kind[0], kind[1], kind[2], kind[3]];
+            // (box.w: how much of a downpour/blizzard precipitation is drawn as)
+            let u = [radius, radius * 1.4, time, if k == 0 { heavy } else { heavy_snow }, kind[0], kind[1], kind[2], kind[3]];
             queue.write_buffer(&self.uniforms[k], 0, bytemuck::cast_slice(&u));
             groups.push((
                 count.round() as u32,

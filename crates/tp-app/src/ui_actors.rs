@@ -306,10 +306,12 @@ impl ActiveApp {
         }
     }
 
-    /// After each world step: the held character's feet remembered.
+    /// After each world step: the held character's feet or driven vehicle's chase target remembered.
     pub(crate) fn after_world_step(&mut self) {
-        if let Control::Character(ctl) = &mut self.actors_ui.control {
-            ctl.after_step(&self.world);
+        match &mut self.actors_ui.control {
+            Control::Character(ctl) => ctl.after_step(&self.world),
+            Control::Vehicle { pilot, .. } => pilot.after_step(&self.world),
+            Control::Free => {}
         }
         // (a torch in a hand follows it; put away with its character)
         if let Some(t) = self.actors_ui.hand_torch.take() {
@@ -333,7 +335,7 @@ impl ActiveApp {
                 self.actors_ui.rig.view(&self.world, &ctl.actor, feet, yaw, pitch, dt)
             }
             Control::Vehicle { pilot, .. } => {
-                let Some(v) = pilot.view(&self.world) else { return };
+                let Some(v) = pilot.view_at(&self.world, alpha) else { return };
                 let yaw = if self.fly.looking {
                     yaw
                 } else {
@@ -610,9 +612,12 @@ impl ActiveApp {
         };
         let Some((entry, at, heading, _)) = self.actors_ui.kit_reading.take() else { return };
         let Some(kit) = kit else { return self.set_toast(format!("{} not read", entry.name)) };
+        let Some(place) = self.world.find_vehicle_spawn(at, heading, &kit) else {
+            return self.set_toast(format!("No clear flat ground nearby for {}", entry.name));
+        };
         self.actors_ui.vehicle_seq += 1;
         let name = format!("panel-{}-{}", entry.id, self.actors_ui.vehicle_seq);
-        match self.world.add_vehicle(&kit, &name, at + DVec3::Y * 0.05, heading) {
+        match self.world.add_vehicle(&kit, &name, place + DVec3::Y * 0.05, heading) {
             Ok(added) => {
                 if added.palette_grew {
                     self.renderer.extend_palette(&self.ctx, &self.world.palette);

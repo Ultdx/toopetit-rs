@@ -57,6 +57,12 @@ pub struct CloudPassGpu {
     at: usize,
     parity: u32,
     baked: bool,
+    /// Forces a clean full-pixel cloud march with zero temporal reprojection on the next frame
+    /// (set on creation and whenever switching scenes or resetting temporal history).
+    need_fresh: bool,
+    /// Previous frame's `[sky_light.rgb, daylight]` used to detect rapid lighting changes
+    /// (e.g. sunset/night timelapse) and damp temporal cloud history so clouds never lag behind sky lighting.
+    prev_light: Option<[f32; 4]>,
     /// The curtains this frame's march wrote: laid over the water by its pass.
     pub veil_now: Option<usize>,
 }
@@ -248,8 +254,18 @@ impl CloudPassGpu {
             at: 0,
             parity: 0,
             baked: false,
+            need_fresh: true,
+            prev_light: None,
             veil_now: None,
         })
+    }
+
+    /// Drop cloud temporal reprojection history on scene load or camera cut so the next frame
+    /// marches 100% of pixels cleanly without reprojecting the previous scene's sky.
+    pub fn reset(&mut self) {
+        self.need_fresh = true;
+        self.prev_light = None;
+        self.veil_now = None;
     }
 
     /// The curtains texture of this frame, if the clouds were drawn (lit by this frame's flashes).
@@ -271,6 +287,8 @@ impl CloudPassGpu {
         depth: &wgpu::Texture,
         params_buf: &wgpu::Buffer,
         o: &CloudSettings,
+        prev_cam_valid: bool,
+        light_sig: [f32; 4],
         timer: &mut PassTimer,
     ) {
         if !self.baked {
@@ -344,16 +362,38 @@ impl CloudPassGpu {
             self.veil_lit = vec![mk("curtains-lit")];
             fresh = true;
         }
+        if self.need_fresh || !prev_cam_valid {
+            fresh = true;
+            self.need_fresh = false;
+        }
+        // Damp temporal cloud history when sky lighting shifts rapidly (e.g. twilight timelapse or
+        // sun-hour scrubbing) so clouds never carry stale warm sunset colors into night skies.
+        let light_delta = self.prev_light.map_or(0.0f32, |prev| {
+            let mut m = 0.0f32;
+            for i in 0..4 {
+                m = m.max((light_sig[i] - prev[i]).abs());
+            }
+            m
+        });
+        self.prev_light = Some(light_sig);
+        let history = if fresh {
+            0.0
+        } else if light_delta > 0.0015 {
+            o.history.clamp(0.0, 0.97) * (1.0 - (light_delta * 45.0).min(0.88))
+        } else {
+            o.history.clamp(0.0, 0.97)
+        };
+        let split = if o.split == 2 && !fresh && light_delta <= 0.005 { self.parity as f32 } else { -1.0 };
         self.parity = 1 - self.parity;
         let u: [f32; 12] = [
             w as f32,
             h as f32,
             o.steps.round().max(1.0),
             o.light_steps.round().max(0.0),
-            if fresh { 0.0 } else { o.history.clamp(0.0, 0.97) },
+            history,
             o.sharp,
             o.soft,
-            if o.split == 2 && !fresh { self.parity as f32 } else { -1.0 },
+            split,
             o.sea.unwrap_or(0.0),
             if o.sea.is_some() { 1.0 } else { 0.0 },
             0.0,

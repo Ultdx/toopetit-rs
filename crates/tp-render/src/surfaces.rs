@@ -403,7 +403,7 @@ impl SurfaceTilesGpu {
         let cell = sm.cell;
         let shore = look.shore.clone();
         let deadline = Instant::now()
-            + Duration::from_micros(if budget_texels > 4096 { 25_000 } else { 600 });
+            + Duration::from_micros(if budget_texels > 4096 { 25_000 } else { 1_200 });
 
         sm.step(
             eye_m[0],
@@ -1348,6 +1348,24 @@ impl FoliagePassGpu {
         (fade, 0.5 * (fade + end))
     }
 
+    /// Live-update the fine-crown / voxel-crown handoff distance (m): fronds only inside `dist_m`,
+    /// voxel crowns only beyond `dist_m`, with no double-crown overlap.
+    pub fn set_switch_distance(&mut self, dist_m: f64) {
+        let d = dist_m.clamp(8.0, 125.0);
+        let fade = (d - 3.0).max(0.0);
+        let air_from = (d - 2.0).max(0.0);
+        if (self.range_m - d).abs() > 0.05
+            || self.crown_air != Some([air_from, d])
+            || (self.table_f32[2] - d as f32).abs() > 0.05
+        {
+            self.range_m = d;
+            self.table_f32[2] = d as f32;
+            self.table_f32[3] = fade as f32;
+            self.crown_air = Some([air_from, d]);
+            self.cached_eye = [f64::NAN, f64::NAN];
+        }
+    }
+
     /// The trees drawn as objects within reach of the eye, by id.
     pub fn felled_near(&self) -> &[String] {
         &self.felled_near
@@ -1473,7 +1491,9 @@ impl FoliagePassGpu {
         }
         let moved_xz = (eye_m[0] - self.cached_eye[0]).hypot(eye_m[2] - self.cached_eye[1]);
         self.cache_age = self.cache_age.saturating_add(1);
-        if !(moved_xz < 1.0) || self.cache_age > 30 || self.unstamped != rt.job.unstamped.len() || self.regions_missing > 0 {
+        // `gather` pulls trees out to `range_m + instance_reach` (~10+ m slack), so re-gathering every 3 m
+        // avoids redundant full tree scans & GPU instance uploads while flying or driving fast.
+        if !(moved_xz < 3.0) || self.cache_age > 30 || self.unstamped != rt.job.unstamped.len() || self.regions_missing > 0 {
             self.gather(rt, eye_m, 1);
         }
 

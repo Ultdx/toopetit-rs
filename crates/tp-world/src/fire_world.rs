@@ -33,11 +33,13 @@ fn object_of(r: FireRef) -> ObjectId {
     KeyData::from_ffi(r).into()
 }
 
-/// The world as the fire reads it; `written` notes that a step wrote bricks, `removed` the cells of the world's objects it
-/// burnt to air (their islands looked for after it, as the oracle's `writeBricks` does: a leg burnt through drops what it held).
+/// The world as the fire reads it; `written_static` notes that a step wrote a static world object's
+/// bricks (terrain columns mark themselves written directly without rebuilding the object BVH),
+/// `removed` the cells of the world's objects it burnt to air (their islands looked for after it,
+/// as the oracle's `writeBricks` does: a leg burnt through drops what it held).
 pub(crate) struct WorldFire<'a> {
     pub w: &'a mut VoxelWorld,
-    pub written: bool,
+    pub written_static: bool,
     pub removed: Vec<(ObjectId, Vec<IVec3>)>,
     /// The terrain's bricks it wrote (world boxes): what rests there is checked after it (`checkSupports`).
     pub ground: Vec<(DVec3, DVec3)>,
@@ -45,7 +47,7 @@ pub(crate) struct WorldFire<'a> {
 
 impl<'a> WorldFire<'a> {
     pub fn new(w: &'a mut VoxelWorld) -> Self {
-        Self { w, written: false, removed: Vec::new(), ground: Vec::new() }
+        Self { w, written_static: false, removed: Vec::new(), ground: Vec::new() }
     }
 }
 
@@ -129,7 +131,6 @@ impl FireWorld for WorldFire<'_> {
         if list.is_empty() {
             return;
         }
-        self.written = true;
         match column_of(o) {
             Some(k) => {
                 if let Some(col) = self.w.terrain.columns.get_mut(&k) {
@@ -149,6 +150,9 @@ impl FireWorld for WorldFire<'_> {
             None => {
                 let id = object_of(o);
                 if let Some(b) = self.w.objects.get_mut(id) {
+                    if b.mode == Mode::Static {
+                        self.written_static = true;
+                    }
                     let v = b.volume_mut();
                     let mut gone = Vec::new();
                     for (key, cells) in list {
@@ -182,7 +186,9 @@ impl FireWorld for WorldFire<'_> {
         if !self.w.has_water && self.w.sea_level.is_none() {
             return false;
         }
-        self.w.water_level_at(x, z, Some(y)).is_some_and(|l| l > y)
+        // A burning brick's `y` is its center (8 cm above its bottom face), so shallow water
+        // flowing across the bottom of the brick extinguishes it rather than steaming underneath.
+        self.w.water_level_at(x, z, Some(y)).is_some_and(|l| l > y - 0.12)
     }
 }
 

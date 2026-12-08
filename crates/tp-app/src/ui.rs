@@ -381,6 +381,21 @@ pub fn draw_overlay(
                             .on_hover_text("Past 2 km, the trees drawn as their forest's canopy (the scene is loaded again)")
                             .changed();
                     });
+                    if options.near_crowns && options.foliage {
+                        let mut dist = options.fine_crown_distance_m.unwrap_or(50.0);
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut dist, 10.0..=120.0)
+                                    .step_by(1.0)
+                                    .suffix(" m")
+                                    .text("Fine Crown Dist"),
+                            )
+                            .on_hover_text("Distance where trees switch from fine frond crowns alone to voxel crowns alone")
+                            .changed()
+                        {
+                            options.fine_crown_distance_m = Some(dist);
+                        }
+                    }
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut options.contact_shadows, "SSCS");
                         ui.checkbox(&mut options.sun_map, "Sun Maps");

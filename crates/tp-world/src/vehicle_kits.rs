@@ -91,6 +91,144 @@ impl VoxelWorld {
         Ok(AddedVehicle { id, object: oid, palette_grew: grew })
     }
 
+    /// Search concentric rings around `near` for a clear, reasonably flat surface that fits `kit`
+    /// oriented along `heading` (degrees) without clipping into trees, rocks, buildings, or cliffs.
+    /// Returns the world point for the vehicle's lowest point, or `None` if no suitable spot exists.
+    pub fn find_vehicle_spawn(&mut self, near: DVec3, heading: f64, kit: &VehicleKit) -> Option<DVec3> {
+        let chassis = kit.objects.first().filter(|b| b.id == kit.id)?;
+        let d = chassis.dims;
+        let mut base = DVec3::from_array(chassis.position) + chassis.rotation * DVec3::new(d[0] as f64, d[1] as f64, d[2] as f64) * 0.005;
+        base.y = kit.objects.iter().map(|b| lowest(b.position, b.rotation, b.dims)).fold(f64::INFINITY, f64::min);
+        let front = chassis.rotation * DVec3::Z;
+        let was = front.x.atan2(front.z);
+        let turn = DQuat::from_rotation_y(heading.to_radians() - was);
+
+        // Compute rotated local AABB of the entire kit relative to `base`.
+        let mut local_lo = DVec3::splat(f64::INFINITY);
+        let mut local_hi = DVec3::splat(f64::NEG_INFINITY);
+        for b in &kit.objects {
+            let sz = DVec3::new(b.dims[0] as f64, b.dims[1] as f64, b.dims[2] as f64) * 0.01;
+            let pos = DVec3::from_array(b.position);
+            for k in 0..8 {
+                let c = DVec3::new(
+                    if k & 1 == 0 { 0.0 } else { sz.x },
+                    if k & 2 == 0 { 0.0 } else { sz.y },
+                    if k & 4 == 0 { 0.0 } else { sz.z },
+                );
+                let p = turn * (pos + b.rotation * c - base);
+                local_lo = local_lo.min(p);
+                local_hi = local_hi.max(p);
+            }
+        }
+        if !local_lo.x.is_finite() {
+            return None;
+        }
+
+        let is_boat = serde_json::from_value::<VehicleSpec>(kit.spec.clone())
+            .is_ok_and(|s| s.kind == tp_physics::VehicleKind::Plane && s.wheels.is_empty());
+
+        let sample_ground = |w: &Self, x: f64, z: f64| -> Option<f64> {
+            if let Some((h, _)) = w.terrain.column_surface(x, z) {
+                return Some(h);
+            }
+            if let Some(h) = w.terrain.pristine_height_at(x, z) {
+                return Some(h);
+            }
+            // Fallback for indoor/floor-object scenes without terrain relief (e.g. `lab`).
+            let from = DVec3::new(x, near.y + 4.0, z);
+            let mut cur = w.static_matter.cursor();
+            cur.prepare(DVec3::new(x - 0.1, near.y - 8.0, z - 0.1), DVec3::new(x + 0.1, near.y + 4.1, z + 0.1), true, |_| false, false);
+            cur.ray(from, DVec3::NEG_Y, 12.0, false).map(|h| from.y - h.t)
+        };
+
+        let radii = [0.0f64, 2.0, 4.0, 6.5, 9.5, 13.0];
+        let origin = self.terrain.origin;
+        for &r in &radii {
+            let steps = if r == 0.0 { 1 } else { 12 };
+            for i in 0..steps {
+                let ang = heading.to_radians() + (i as f64) * (std::f64::consts::TAU / steps as f64);
+                let cx = near.x + r * ang.sin();
+                let cz = near.z + r * ang.cos();
+
+                let pts = [
+                    (cx, cz),
+                    (cx + local_lo.x, cz + local_lo.z),
+                    (cx + local_hi.x, cz + local_lo.z),
+                    (cx + local_lo.x, cz + local_hi.z),
+                    (cx + local_hi.x, cz + local_hi.z),
+                ];
+                let mut min_h = f64::INFINITY;
+                let mut max_h = f64::NEG_INFINITY;
+                let mut ok = true;
+                for (px, pz) in pts {
+                    let Some(h) = sample_ground(self, px, pz) else {
+                        ok = false;
+                        break;
+                    };
+                    min_h = min_h.min(h);
+                    max_h = max_h.max(h);
+                }
+                if !ok {
+                    continue;
+                }
+                if !is_boat && max_h - min_h > 0.65 {
+                    continue;
+                }
+                if !is_boat && self.sea_level.is_some_and(|sl| min_h < sl - 0.15) {
+                    continue;
+                }
+                let spawn_y = if is_boat {
+                    self.sea_level.map_or(max_h, |sl| sl.max(max_h))
+                } else {
+                    max_h
+                };
+
+                // Ensure clearance above the surface against all live world objects (vehicles, walls, rocks, loaded trees).
+                let box_lo = DVec3::new(cx + local_lo.x - 0.25, spawn_y + 0.28, cz + local_lo.z - 0.25);
+                let box_hi = DVec3::new(cx + local_hi.x + 0.25, spawn_y + local_hi.y + 0.25, cz + local_hi.z + 0.25);
+                let blocked_obj = self.objects.values().any(|o| {
+                    if o.volume.solid_count == 0 {
+                        return false;
+                    }
+                    let (olo, ohi) = o.world_aabb();
+                    // Ignore thin/low flat floor slabs below the clearance plane.
+                    if ohi.y <= spawn_y + 0.28 {
+                        return false;
+                    }
+                    olo.x <= box_hi.x && ohi.x >= box_lo.x
+                        && olo.y <= box_hi.y && ohi.y >= box_lo.y
+                        && olo.z <= box_hi.z && ohi.z >= box_lo.z
+                });
+                if blocked_obj {
+                    continue;
+                }
+
+                // Also check unloaded terrain scattered objects (forest trees/boulders) via the terrain generator.
+                let vlo = ((box_lo - origin) * 100.0).to_array();
+                let vhi = ((box_hi - origin) * 100.0).to_array();
+                let released = &self.released_scatter;
+                let blocked_scatter = self
+                    .terrain
+                    .with_job(|job| {
+                        job.warm_regions_lod(&[(vlo, vhi, 32)]);
+                        job.instances_in_lod(vlo, vhi, 32, false).into_iter().any(|s| {
+                            !released.contains(&s.id)
+                                && s.lo[0] <= vhi[0] && s.hi[0] >= vlo[0]
+                                && s.lo[1] <= vhi[1] && s.hi[1] >= vlo[1]
+                                && s.lo[2] <= vhi[2] && s.hi[2] >= vlo[2]
+                        })
+                    })
+                    .unwrap_or(false);
+                if blocked_scatter {
+                    continue;
+                }
+
+                return Some(DVec3::new(cx, spawn_y, cz));
+            }
+        }
+        None
+    }
+
     /// A vehicle and its mounted parts taken away (`name`: its chassis' object): whether there was one.
     pub fn remove_vehicle(&mut self, name: &str) -> bool {
         let Some(vi) = self.vehicles.iter().position(|v| self.objects.get(v.id).is_some_and(|o| o.name == name)) else { return false };

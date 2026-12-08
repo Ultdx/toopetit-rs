@@ -851,6 +851,9 @@ pub struct TerrainChunkJob {
     /// By rule: is its crown drawn in fronds near the eye? Its nodes of 1 and 2 cm then hold its wood alone (`set_bare`), in place of its
     /// `fine` design if it has one; a departure from the oracle, which mixes its fronds with its crowns. None by default.
     bare: Vec<bool>,
+    /// By rule: optional `(orig, alias)` palette byte remapping applied to coarse crown voxels (`k >= 2`) and far canopy so
+    /// renderer crown-hiding flags never erase non-fronded bushes/ferns sharing the same material name (`foliage`).
+    crown_alias: Vec<Option<(u8, u8)>>,
 
     probe: Option<TerrainGenerator>,
     reliefs: FxHashMap<(u32, i32, i32, bool), TerrainGenerator>,
@@ -921,6 +924,7 @@ impl TerrainChunkJob {
             unstamped: FxHashSet::default(),
             volumes: crate::loader::VolumeCache::default(),
             bare: Vec::new(),
+            crown_alias: Vec::new(),
             probe: None,
             reliefs: FxHashMap::default(),
             column_reliefs: FxHashMap::default(),
@@ -1975,6 +1979,14 @@ impl TerrainChunkJob {
         crowns
     }
 
+    /// Remap fronded rules' coarse crown voxels (`orig -> alias`) so renderer crown flags stay isolated from
+    /// non-fronded bushes/ferns that share the same material entry.
+    pub fn set_crown_aliases(&mut self, aliases: Vec<Option<(u8, u8)>>) {
+        self.crown_alias = aliases;
+        self.variant_inputs = None;
+        self.variants.clear();
+    }
+
     /// What the far canopy and the default fronds read of each rule's trees (`None`: not a tree with a crown), from one design of each
     /// (its generator alone, no voxels), made once on the background threads.
     pub fn tree_traits(&mut self) -> Arc<Vec<Option<TreeTraits>>> {
@@ -2043,7 +2055,7 @@ impl TerrainChunkJob {
                 crown: [bottom.max(0.0), top.min(t.dims[1] as f64)],
                 width,
                 zone,
-                entry: t.crown,
+                entry: self.crown_alias.get(r).copied().flatten().map_or(t.crown, |(_, alias)| alias),
                 max_dim: t.dims[0].max(t.dims[1]).max(t.dims[2]),
             };
             if c.cover > 0.0 && c.crown[0] < c.crown[1] {
@@ -2145,15 +2157,20 @@ impl TerrainChunkJob {
         if let Some(v) = &self.variant_inputs {
             return Arc::clone(v);
         }
+        let mut cov_mask = cover_entries(&self.palette);
+        for &(orig, alias) in self.crown_alias.iter().flatten() {
+            cov_mask[alias as usize] = cov_mask[orig as usize];
+        }
         let v = Arc::new(VariantInputs {
             spec: self.spec.clone(),
             prefabs: self.prefabs.clone(),
             palette: self.palette.clone(),
-            cov_mask: cover_entries(&self.palette),
+            cov_mask,
             cover_from: self.cover_from(),
             thin_max: self.spec.scatter_thin.unwrap_or(SCATTER_THIN),
             volumes: self.volumes.clone(),
             bare: self.bare.clone(),
+            crown_alias: self.crown_alias.clone(),
         });
         self.variant_inputs = Some(Arc::clone(&v));
         v
@@ -2558,6 +2575,13 @@ impl TerrainChunkJob {
                     }
                 }
             }
+            if let Some((orig, alias)) = self.crown_alias.get(rule_index).copied().flatten() {
+                for c in &mut cells {
+                    if *c == orig {
+                        *c = alias;
+                    }
+                }
+            }
             return Ok(VariantCells {
                 dims: d,
                 cells,
@@ -2574,7 +2598,10 @@ impl TerrainChunkJob {
         } else {
             ThinMode::Off
         };
-        let cov_mask = cover_entries(&self.palette);
+        let mut cov_mask = cover_entries(&self.palette);
+        for &(orig, alias) in self.crown_alias.iter().flatten() {
+            cov_mask[alias as usize] = cov_mask[orig as usize];
+        }
         let halved = halve_grid(
             &finer.cells,
             finer.dims,
@@ -4557,6 +4584,7 @@ pub struct VariantInputs {
     thin_max: u32,
     volumes: crate::loader::VolumeCache,
     bare: Vec<bool>,
+    crown_alias: Vec<Option<(u8, u8)>>,
 }
 
 /// A variant's name among the scene's volumes (`design`: its rule, its fine design's past the rules').
@@ -4576,6 +4604,13 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
         let grid = build_variant_grid(&vol);
         let mut levels = FxHashMap::default();
         let mut finer = build_level1_cells(&vol);
+        if let Some((orig, alias)) = inputs.crown_alias.get(rule_index).copied().flatten() {
+            for c in &mut finer.cells {
+                if *c == orig {
+                    *c = alias;
+                }
+            }
+        }
         let mut projections: FxHashMap<u32, Option<Projection>> = FxHashMap::default();
         for k in 2..=STAMP_MOST {
             let thin = if k <= THIN_LEVEL as u32 {

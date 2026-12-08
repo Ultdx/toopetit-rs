@@ -100,6 +100,8 @@ pub struct WaterStepInput {
     /// Only the tiles whose columns moved by more than `ShallowWater::seen_m` since they were sent, with their instances to draw
     /// (`shallow.ts:takeChanges`, session 42).
     pub draws: bool,
+    /// Physical surface wave impulses `[wx, wz, radius_m, strength]` applied before stepping.
+    pub disturbances: Vec<[f64; 4]>,
 }
 
 impl Default for WaterStepInput {
@@ -117,6 +119,7 @@ impl Default for WaterStepInput {
             full_snapshot: false,
             steps: 1,
             draws: false,
+            disturbances: Vec::new(),
         }
     }
 }
@@ -574,6 +577,9 @@ impl WaterRunner {
             }
             if input.rain_m_per_s > 0.0 {
                 self.water.rain_on(input.rain_m_per_s / wcell);
+            }
+            for &[wx, wz, r, s] in &input.disturbances {
+                self.water.disturb(wx, wz, r, s);
             }
             for _ in 0..input.steps.max(1) {
                 self.water.step(input.dt, input.max_water_tiles, &mut wg);

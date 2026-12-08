@@ -51,6 +51,8 @@ pub(crate) struct WorldGrains<'a> {
     body_columns: Option<FxHashSet<(i32, i32)>>,
     /// The column asked last whether a static object or a body stands over it, and the answers: a check's reads stay in a column or two.
     over_last: Option<((i32, i32), bool, bool)>,
+    /// Columns modified by grain writes during this step, flushed to `mark_written` once at step end (Invariant #12).
+    pub(crate) written_cols: FxHashSet<(i32, i32)>,
 }
 
 /// Cells of the air under static objects kept as read ([`WorldGrains`]).
@@ -96,7 +98,13 @@ impl VoxelWorld {
             parts[3] = lap();
         }
         g.end_step();
-        for c in host.grown {
+        let written_cols = std::mem::take(&mut host.written_cols);
+        let grown = std::mem::take(&mut host.grown);
+        drop(host);
+        for key in written_cols {
+            self.terrain.mark_written(key);
+        }
+        for c in grown {
             self.transactions.shift_column(c.key.0, c.key.1, c.layers_below, c.revision_before, c.revision_after);
         }
         self.stats.granular_parts = parts;
@@ -143,6 +151,7 @@ impl<'a> WorldGrains<'a> {
             air: Vec::new(),
             body_columns: None,
             over_last: None,
+            written_cols: FxHashSet::default(),
         }
     }
 
@@ -312,7 +321,7 @@ impl<'a> WorldGrains<'a> {
             return false;
         }
         c.volume_mut().set(x, y, z, m);
-        self.w.terrain.mark_written(key);
+        self.written_cols.insert(key);
         true
     }
 }

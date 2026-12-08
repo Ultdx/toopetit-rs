@@ -142,6 +142,27 @@ impl SplatMap {
             self.centre_x = cx;
             self.centre_z = cz;
             self.at = 0;
+            // Clear stale wrapped texels that now lie outside the new window so the shader
+            // never splats terrain materials from the opposite edge while incremental fill catches up.
+            let h = (self.n >> 1) as i32;
+            let x_lo = cx - h;
+            let x_hi = x_lo + self.n as i32;
+            let z_lo = cz - h;
+            let z_hi = z_lo + self.n as i32;
+            for t in 0..total {
+                if let Some((hx, hz)) = self.held[t] {
+                    if hx < x_lo || hx >= x_hi || hz < z_lo || hz >= z_hi {
+                        self.held[t] = None;
+                        let o = 4 * t;
+                        self.data[o] = 0;
+                        self.data[o + 1] = 0;
+                        self.data[o + 2] = 0;
+                        // 128 encodes zero curvature in the low byte, 0 wetness in the high byte.
+                        self.data[o + 3] = 128;
+                        self.dirty = true;
+                    }
+                }
+            }
         }
         let mut done = 0usize;
         for _ in 0..total {

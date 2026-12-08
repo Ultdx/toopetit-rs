@@ -782,14 +782,18 @@ impl VoxelWorld {
                 continue;
             }
             let born = self.physics.filter_meta.get(&id).map_or(0, |m| m.born_tick);
-            let on = self.physics.contacts.enabled_count.get(&h).is_some_and(|&n| n > 0) && tick.saturating_sub(born) > RUBBLE_AFTER;
+            let since_born = freed.unwrap_or(born).max(born);
+            let on_static = self.physics.contacts.enabled_count.get(&h).is_some_and(|&n| n > 0);
+            let on_any = on_static || (freed.is_some() && self.physics.has_body_contact(h));
+            let on = on_any && tick.saturating_sub(since_born) > RUBBLE_AFTER;
+            let on_ground = on_static && tick.saturating_sub(since_born) > RUBBLE_AFTER;
             // (at rest on static matter, within `REST_DRIFT` and `REST_TURN` of where its rest began for `REST_STEPS`, or still moving
             // `RUBBLE_LATE` after it was made or cut free, slowly: frozen where it lies when matter holds it from under it, as the
             // oracle's (`settlePiece`, phase 33.4, session 86). Pieces of a tree crept down a slope at 4 cm/s and never slept)
             // (never one a hand holds)
             // (the step it was made or cut free known: a piece with neither is not looked at)
             let made = self.physics.filter_meta.get(&id).map(|m| m.born_tick);
-            if on && (freed.is_some() || made.is_some()) && !self.physics.grabs.values().any(|g| g.body == h) {
+            if on_ground && (freed.is_some() || made.is_some()) && !self.physics.grabs.values().any(|g| g.body == h) {
                 let since = freed.unwrap_or(born).max(made.unwrap_or(0));
                 if let Some((p, q, v, _, _)) = self.physics.body_pose(h) {
                     let a = o.rest_at.get_or_insert((p, q, tick));

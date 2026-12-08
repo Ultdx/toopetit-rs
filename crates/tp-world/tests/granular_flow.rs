@@ -107,3 +107,87 @@ fn the_flow_lays_no_sand_in_a_bodys_place() {
     assert!(inside < 100, "sand laid in the block's place: {inside} cells");
     assert!(beside > 0.05, "the sand came to rest against it: {beside:.2} m");
 }
+
+/// Digging a tunnel beneath a tall sand pile (well past `ZONE_MARGIN = 24 cm`) must collapse all the way
+/// through the sand roof to the surface without leaving a flat floating ceiling or tall 1×1 stalagmite spikes.
+#[test]
+fn a_tunnel_dug_in_sand_collapses_cleanly_without_floating_roof_or_spikes() {
+    use glam::IVec3;
+    let mut w = VoxelWorld::new_empty(Palette::new());
+    w.terrain.active_radius_cols = 8;
+    w.terrain.preload_around(DVec3::ZERO, 0, 400);
+    w.granular_flow = true;
+    let sand = w.palette.material_index("sand").unwrap();
+    let g = w.terrain.ground_height_m(0.32, 0.32);
+    // Build a 1.6 m × 1.0 m × 1.6 m sand dune block directly on the terrain.
+    let lo = DVec3::new(-0.48, g, -0.48);
+    let hi = DVec3::new(1.12, g + 1.00, 1.12);
+    w.apply_command(Command::ModifyVolume {
+        shape: tp_world::ModifyShape::Box { min: lo.to_array(), max: hi.to_array() },
+        op: tp_world::ModifyOp::Add,
+        material: sand,
+        targets: None,
+        only_materials: None,
+        undo: tp_world::UndoMode::None,
+    });
+    // Let outer rim settle briefly, then carve a horizontal tunnel 25 cm above the floor (leaving ~55 cm of sand roof above!).
+    for _ in 0..30 {
+        w.step(FIXED_DT);
+    }
+    for step in 0..5 {
+        let z = -0.20 + step as f64 * 0.22;
+        w.apply_command(Command::Dig {
+            center: DVec3::new(0.32, g + 0.25, z),
+            radius_m: 0.22,
+            material: None,
+        });
+    }
+    for _ in 0..360 {
+        w.step(FIXED_DT);
+    }
+    // Check the tunnel core: zero overhanging sand roof cells (every solid sand cell must have solid matter beneath it).
+    let o = w.terrain.origin;
+    let base_y = ((g - o.y) * 100.0).round() as i32;
+    let cx0 = ((0.18 - o.x) * 100.0).round() as i32;
+    let cx1 = ((0.46 - o.x) * 100.0).round() as i32;
+    let cz0 = ((-0.10 - o.z) * 100.0).round() as i32;
+    let cz1 = ((0.60 - o.z) * 100.0).round() as i32;
+    let mut overhangs = 0usize;
+    let mut max_spike = 0i32;
+    let col_top = |vx: i32, vz: i32| -> i32 {
+        for vy in (base_y..base_y + 110).rev() {
+            if w.terrain.terrain_cell(vx, vy, vz).unwrap_or(0) != 0 {
+                return vy;
+            }
+        }
+        base_y
+    };
+    for vz in cz0..=cz1 {
+        for vx in cx0..=cx1 {
+            for vy in (base_y + 2)..(base_y + 105) {
+                if w.terrain.terrain_cell(vx, vy, vz) == Some(sand)
+                    && w.terrain.terrain_cell(vx, vy - 1, vz) == Some(0)
+                {
+                    overhangs += 1;
+                }
+            }
+            let h = col_top(vx, vz);
+            let nb_min = [
+                col_top(vx + 1, vz),
+                col_top(vx - 1, vz),
+                col_top(vx, vz + 1),
+                col_top(vx, vz - 1),
+            ]
+            .into_iter()
+            .min()
+            .unwrap_or(h);
+            max_spike = max_spike.max(h - nb_min);
+        }
+    }
+    w.refresh_statics();
+    println!("sand tunnel check: overhangs={overhangs}, max_spike={max_spike} cm, static_view={:?}", w.static_view_problem());
+    assert_eq!(overhangs, 0, "sand tunnel roof must collapse completely without floating overhangs");
+    assert!(max_spike <= 6, "fallen sand must spread smoothly without tall vertical spikes (max_spike={max_spike} cm)");
+    assert!(w.static_view_problem().is_none(), "static view must stay synced (Invariant #12)");
+    let _ = IVec3::ZERO;
+}

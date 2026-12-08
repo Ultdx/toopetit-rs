@@ -89,6 +89,9 @@ pub struct ObjectTreeEntry {
     pub grid: [i32; 3],
     pub slots: Vec<i32>,
     pub slots_dirty: bool,
+    /// Set when `compute_slots` stopped early at a parent node temporarily in `store.hidden` so
+    /// the next frame re-checks whether fine child rows have arrived.
+    slots_had_hidden: bool,
     pub occupied_lo: [f32; 3],
     pub occupied_hi: [f32; 3],
     last_eye: Option<[f64; 3]>,
@@ -96,6 +99,8 @@ pub struct ObjectTreeEntry {
     pub revision: u64,
     /// The entry of its crown, drawn in fronds near the eye: none of it in its bricks of 1 and 2 cm (`RenderOptions::near_crowns`).
     crown: Option<u8>,
+    /// Dedicated alias entry used at coarse levels (`k >= 2`) so renderer crown flags never affect non-fronded bushes/ferns.
+    crown_alias: Option<u8>,
     /// Not drawn yet: a scattered object whose own tree is not whole for the eye, the terrain's tree still showing it.
     pub(crate) hidden: bool,
     /// A regional object's (`regional_trees.rs`): its nodes sampled where wanted, no pyramid built up front.
@@ -176,11 +181,13 @@ impl ObjectTreeEntry {
             grid: [1, 1, 1],
             slots: Vec::new(),
             slots_dirty: true,
+            slots_had_hidden: false,
             occupied_lo: [0.0; 3],
             occupied_hi: [dims[0] as f32 * 0.01, dims[1] as f32 * 0.01, dims[2] as f32 * 0.01],
             last_eye: None,
             revision: 0,
             crown: None,
+            crown_alias: None,
             hidden: false,
             regional: Some(regional),
         })
@@ -381,11 +388,13 @@ impl ObjectTreeEntry {
             grid: [1, 1, 1],
             slots: Vec::new(),
             slots_dirty: true,
+            slots_had_hidden: false,
             occupied_lo,
             occupied_hi,
             last_eye: None,
             revision: 0,
             crown: None,
+            crown_alias: None,
             hidden: false,
             regional: None,
         })
@@ -556,15 +565,20 @@ impl ObjectTreeEntry {
         Some(Some(nrm))
     }
 
-    /// Entry `m` as level `k` draws it: a crown drawn in fronds is in none of the bricks of 1 and 2 cm.
+    /// Entry `m` as level `k` draws it: a crown drawn in fronds is in none of the bricks of 1 and 2 cm,
+    /// and uses its dedicated crown alias entry at coarse levels (`k >= 2`).
     fn shown(&self, k: u8, m: u8) -> u8 {
-        if k <= 1 && self.crown == Some(m) { 0 } else { m }
+        if self.crown == Some(m) {
+            if k <= 1 { 0 } else { self.crown_alias.unwrap_or(m) }
+        } else {
+            m
+        }
     }
 
     /// The cells of brick `(k, key)` as they are drawn.
     fn cells_shown(&self, k: u8, key: BrickKey) -> Option<Cow<'_, Box<[u8; BRICK_CELLS]>>> {
         let cells = if k == 0 { &self.volume.bricks.get(&key)?.cells } else { self.levels[(k - 1) as usize].bricks.get(&key)? };
-        if k > 1 || self.crown.is_none() {
+        if self.crown.is_none() || (k > 1 && self.crown_alias.is_none()) {
             return Some(Cow::Borrowed(cells));
         }
         let mut out = cells.clone();
@@ -784,12 +798,17 @@ impl ObjectTreeEntry {
             ((self.dims[2] + size - 1) / size).max(1),
         ];
         let mut out = vec![0i32; (g[0] * g[1] * g[2]) as usize];
+        let mut had_hidden = false;
         for z in 0..g[2] {
             for y in 0..g[1] {
                 for x in 0..g[0] {
                     let mut id = self.root;
                     let mut k = self.r_level;
-                    while k > rg && store.child[id] != 0 && !store.hidden.contains(&id) {
+                    while k > rg && store.child[id] != 0 {
+                        if store.hidden.contains(&id) {
+                            had_hidden = true;
+                            break;
+                        }
                         let s = (k - 1 - rg) as i32;
                         id = store.child[id] as usize
                             + (((x >> s) & 1) + 2 * ((y >> s) & 1) + 4 * ((z >> s) & 1)) as usize;
@@ -803,6 +822,7 @@ impl ObjectTreeEntry {
         self.grid = g;
         self.slots = out;
         self.slots_dirty = false;
+        self.slots_had_hidden = had_hidden;
     }
 }
 
@@ -1511,6 +1531,9 @@ pub struct SceneObjectsGpu {
     bvh_bounds: Vec<f64>,
     bvh_index: Vec<usize>,
     slot_data: Vec<i32>,
+    /// True whenever `entries` changes count or order (add/remove/swap_remove/replace/clear) so
+    /// packed `slots_buf` is re-uploaded in lockstep with `meta`'s `slot_offsets`.
+    slots_layout_dirty: bool,
     pub bvh_node_count: i32,
     pub version: u64,
     /// The regional objects' samplers (made with the first one), the tag of the next regional tree.
@@ -1519,8 +1542,10 @@ pub struct SceneObjectsGpu {
     /// The scattered objects at their first change, by id, their own trees not drawn yet (`leave`), and those just drawn, to be taken
     /// out of the terrain's tree.
     leaving: FxHashMap<String, Leaving>,
-    /// By scatter rule, the entry of its crown when fronds stand for it near the eye.
+    /// By scatter rule, the original entry of its crown when fronds stand for it near the eye.
     pub crowns: Vec<Option<u8>>,
+    /// By scatter rule, the renderer-only alias entry flagged for `crownAir` (prevents hiding non-fronded bushes sharing `foliage`).
+    pub crown_aliases: Vec<Option<u8>>,
     pub left: Vec<Stamped>,
     /// What the trees may take of a frame to add nodes (ms): a tree of 16,000 nodes near the eye, a wall turned to.
     pub build_ms: f64,
@@ -1584,6 +1609,7 @@ impl SceneObjectsGpu {
             bvh_bounds: Vec::new(),
             bvh_index: Vec::new(),
             slot_data: vec![0; slots_cap],
+            slots_layout_dirty: false,
             bvh_node_count: 0,
             version: 1,
             pool: None,
@@ -1592,6 +1618,7 @@ impl SceneObjectsGpu {
             unmapped: FxHashSet::default(),
             leaving: FxHashMap::default(),
             crowns: Vec::new(),
+            crown_aliases: Vec::new(),
             left: Vec::new(),
             build_ms: f64::INFINITY,
             build_bricks: usize::MAX,
@@ -1613,6 +1640,7 @@ impl SceneObjectsGpu {
         self.left.clear();
         self.bvh_node_count = 0;
         self.bvh_bounds.clear();
+        self.slots_layout_dirty = true;
     }
 
     /// Compile `built` scene objects into brick trees inside `store`.
@@ -1649,6 +1677,7 @@ impl SceneObjectsGpu {
             }
             self.entries.push(entry);
         }
+        self.slots_layout_dirty = true;
     }
 
     /// A regional object made at run time (a player's construction, `create-structure/v1`): its tree's root sampled from `generator`,
@@ -1677,6 +1706,7 @@ impl SceneObjectsGpu {
         let Some(mut entry) = ObjectTreeEntry::prepare_regional(id, generator, dims, position, q, None, serial) else { return false };
         entry.install(store, palette);
         self.entries.push(entry);
+        self.slots_layout_dirty = true;
         true
     }
 
@@ -1742,6 +1772,7 @@ impl SceneObjectsGpu {
         let entry_opt = ObjectTreeEntry::from_volume(id.clone(), vol, position, q, smooth, store, palette);
         if let Some(idx) = self.entries.iter().position(|e| e.id == id) {
             store.drop_root(self.entries[idx].root);
+            self.slots_layout_dirty = true;
             match entry_opt {
                 Some(entry) => {
                     self.entries[idx] = entry;
@@ -1755,6 +1786,7 @@ impl SceneObjectsGpu {
         } else if let Some(entry) = entry_opt {
             if self.entries.len() < MAX_OBJECTS - 1 {
                 self.entries.push(entry);
+                self.slots_layout_dirty = true;
                 true
             } else {
                 false
@@ -1806,12 +1838,14 @@ impl SceneObjectsGpu {
         let (eye, detail, reach) = self.seen;
         let q = DQuat::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]).normalize();
         let crown = self.crowns.get(o.rule).copied().flatten();
+        let crown_alias = self.crown_aliases.get(o.rule).copied().flatten();
         let build = move || {
             let local = (q.inverse() * (DVec3::from_array(eye) - DVec3::from_array(position))) * 100.0;
             let d = box_distance(local.to_array(), [0.0; 3], [vol.dims.x as f64, vol.dims.y as f64, vol.dims.z as f64]) - reach;
             let entry = ObjectTreeEntry::prepare(id, (*vol).clone(), position, q, None, &palette).map(|mut e| {
                 // (the levels the eye wants, and one finer)
                 e.crown = crown;
+                e.crown_alias = crown_alias;
                 let finest = (d.max(1.0) * detail).log2().floor() - 1.0;
                 e.make_normals(finest.clamp(0.0, e.r_level as f64) as u8, &palette);
                 e
@@ -1872,6 +1906,7 @@ impl SceneObjectsGpu {
                     e.hidden = !l.moving;
                     e.install(store, palette);
                     self.entries.push(e);
+                    self.slots_layout_dirty = true;
                     l.drawn = true;
                 }
                 // (emptied, or no room for it: out of the terrain's tree, as it is out of the world)
@@ -1894,6 +1929,7 @@ impl SceneObjectsGpu {
         }
         if let Some(idx) = self.entries.iter().position(|e| e.id == id) {
             store.drop_root(self.entries.swap_remove(idx).root);
+            self.slots_layout_dirty = true;
             true
         } else {
             false
@@ -1942,7 +1978,7 @@ impl SceneObjectsGpu {
         // 1. Update object LOD selection & entry slots.
         let mut total_slots = 0usize;
         let mut slot_offsets = vec![0usize; n];
-        let mut any_slots_dirty = false;
+        let mut any_slots_dirty = std::mem::take(&mut self.slots_layout_dirty);
         let eye_v = DVec3::from_array(eye);
 
         // (the regional nodes come back from the samplers, placed in their trees)
@@ -1981,7 +2017,7 @@ impl SceneObjectsGpu {
                 }
                 self.sun_boxes.push([lo.x as f32, lo.y as f32, lo.z as f32, hi.x as f32, hi.y as f32, hi.z as f32]);
             }
-            if e.slots_dirty || e.slots.is_empty() {
+            if e.slots_dirty || e.slots.is_empty() || e.slots_had_hidden {
                 e.compute_slots(store);
                 any_slots_dirty = true;
             }
@@ -3228,5 +3264,46 @@ mod regional_tests {
         assert!(r.edited[0].contains(&key) && r.edited[1].contains(&parent) && r.known[1].contains(&parent));
         assert_eq!(e.content_here(0, key), None, "the brick emptied");
         assert_ne!(e.content_here(1, parent), before, "its parent reduced without it");
+    }
+
+    /// Removing an object via `swap_remove` shifts packed `slot_offsets` for remaining objects;
+    /// `slots_layout_dirty` must be raised and `slot_data` repacked even when no surviving entry
+    /// has `slots_dirty == true`.
+    #[test]
+    fn remove_by_id_marks_slots_layout_dirty_and_repacks_slots() {
+        let Ok(ctx) = crate::GpuContext::new_headless() else {
+            return;
+        };
+        let palette = Palette::new();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut objs = SceneObjectsGpu::new(&ctx.device);
+
+        let make_box = |w: i32, h: i32, d: i32, m: u8| {
+            let mut v = SparseVolume::new(IVec3::new(w, h, d));
+            for z in 0..d {
+                for y in 0..h {
+                    for x in 0..w {
+                        v.set(x, y, z, m);
+                    }
+                }
+            }
+            v
+        };
+
+        assert!(objs.upsert_volume("a".into(), make_box(32, 32, 32, 1), [0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], None, &mut store, &palette));
+        assert!(objs.upsert_volume("b".into(), make_box(16, 16, 16, 2), [2.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], None, &mut store, &palette));
+        assert!(objs.upsert_volume("c".into(), make_box(48, 48, 48, 3), [4.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0], None, &mut store, &palette));
+        objs.update(&mut store, [0.0, 2.0, 6.0], 0.002, 300.0, &palette, &ctx.device, &ctx.queue);
+        assert!(!objs.slots_layout_dirty);
+        assert!(objs.entries.iter().all(|e| !e.slots_dirty));
+
+        let c_slots_before = objs.entries.iter().find(|e| e.id == "c").unwrap().slots.clone();
+        assert!(objs.remove_by_id("a", &mut store));
+        assert!(objs.slots_layout_dirty, "remove_by_id must flag slots_layout_dirty");
+        objs.update(&mut store, [0.0, 2.0, 6.0], 0.002, 300.0, &palette, &ctx.device, &ctx.queue);
+        assert!(!objs.slots_layout_dirty);
+        // After swap_remove(0), "c" moved to index 0 -> its slots must occupy `slot_data[0..len]`.
+        assert_eq!(objs.entries[0].id, "c");
+        assert_eq!(&objs.slot_data[..c_slots_before.len()], &c_slots_before[..]);
     }
 }

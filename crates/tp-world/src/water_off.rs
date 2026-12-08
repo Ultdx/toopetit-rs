@@ -44,6 +44,7 @@ pub struct WaterOff {
     columns: Vec<[f64; 6]>,
     pub(crate) air_of: Vec<(i32, i32)>,
     rain: f64,
+    disturbances: Vec<[f64; 4]>,
 }
 
 impl std::fmt::Debug for WaterOff {
@@ -61,6 +62,7 @@ impl VoxelWorld {
         self.water.cascades = true;
         self.water.varied_swell = true;
         self.water.draw_flow = self.show_flow;
+        self.water_input.disturb_on = true;
         if loaded.description.water.as_ref().is_none_or(|w| w.manning.is_none()) {
             self.water.config.manning = WATER_MANNING;
         }
@@ -125,6 +127,7 @@ impl VoxelWorld {
             columns: Vec::new(),
             air_of: Vec::new(),
             rain: 0.0,
+            disturbances: Vec::new(),
         }));
     }
 
@@ -200,8 +203,13 @@ impl VoxelWorld {
             self.water_input.off = Some(off);
             return;
         }
+        if !self.water_input.edits.is_empty() {
+            let pending = self.water_input.edits.clone();
+            self.flood_sea_edits(&pending);
+        }
         off.edits.append(&mut self.water_input.edits);
         off.ground.append(&mut self.water_input.ground);
+        off.disturbances.append(&mut self.water_input.disturbances);
         off.rain = off.rain.max(self.water_rain());
         if self.water.pockets_on && off.columns.len() < 4 {
             while off.columns.len() < 4 {
@@ -235,6 +243,7 @@ impl VoxelWorld {
                 rain_m_per_s: std::mem::take(&mut off.rain),
                 steps,
                 draws: true,
+                disturbances: std::mem::take(&mut off.disturbances),
                 ..Default::default()
             };
             off.link.post(input, &mut GroundSourceAdapter(&mut g), Some(&mut GroundSourceAdapter(&mut gl)), &mut air, FILLS);

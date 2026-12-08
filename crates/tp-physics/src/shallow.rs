@@ -119,6 +119,8 @@ pub const WATER_STEP: f32 = 200.0;
 pub const SEA_WIND: f64 = 0.3;
 
 const FILM_M: f64 = 0.004;
+/// Thinner film threshold on active waterfall faces (`cascades`) so fast-falling sheets never tear holes above the plunge pool.
+const FALL_FILM_M: f64 = 0.0004;
 const DRAWN_M: f64 = 0.02;
 const FALL_M: f64 = 0.24;
 const FOOT_M: f64 = 0.15;
@@ -812,6 +814,133 @@ impl ShallowWater {
         self.stats.poured_cells += cells;
         self.changed.insert((tx, tz));
         self.wake_col(x, z);
+    }
+
+    /// Physically deform shallow water at world `(wx, wz)` with a volume-conserving radial wave
+    /// (`radius_m` metres, dimensionless `strength > 0`): depresses the inner core, raises the
+    /// surrounding rim by the exact displaced volume, and injects radial outward flux into existing
+    /// non-sea/non-basin wet columns so explosions, vehicles, and wading characters create real waves.
+    pub fn disturb(&mut self, wx: f64, wz: f64, radius_m: f64, strength: f64) {
+        if !(radius_m > 0.05 && strength > 0.0) || self.tiles.is_empty() {
+            return;
+        }
+        let cell = self.config.cell;
+        let film = self.config.film;
+        let inner_r = radius_m * 0.55;
+        let (x0, z0) = self.world_to_col(wx - radius_m, wz - radius_m);
+        let (x1, z1) = self.world_to_col(wx + radius_m, wz + radius_m);
+        let (tx0, tz0) = (x0.div_euclid(TILE_SIDE), z0.div_euclid(TILE_SIDE));
+        let (tx1, tz1) = (x1.div_euclid(TILE_SIDE), z1.div_euclid(TILE_SIDE));
+        let strength_norm = (strength * 0.35).clamp(0.05, 1.0);
+
+        // Pass 1: gather candidate core (displaced) and rim (receiving) cells in existing tiles.
+        let mut core: Vec<((i32, i32), usize, f64, f64, f64, f64)> = Vec::new();
+        let mut rim: Vec<((i32, i32), usize, f64, f64, f64, f64)> = Vec::new();
+        let mut total_taken = 0.0f64;
+        let mut rim_weight_sum = 0.0f64;
+
+        for tz in tz0..=tz1 {
+            for tx in tx0..=tx1 {
+                let Some(t) = self.tiles.get(&(tx, tz)).filter(|t| !t.waiting) else {
+                    continue;
+                };
+                for lz in 0..TILE_SIDE {
+                    let gz = tz * TILE_SIDE + lz;
+                    if gz < z0 || gz > z1 {
+                        continue;
+                    }
+                    let dz = self.origin.z + (gz as f64 + 0.5) * cell - wz;
+                    for lx in 0..TILE_SIDE {
+                        let gx = tx * TILE_SIDE + lx;
+                        if gx < x0 || gx > x1 {
+                            continue;
+                        }
+                        let idx = (lx + 16 * lz) as usize;
+                        if t.basin[idx] != 0 || t.depth[idx] <= film {
+                            continue;
+                        }
+                        let dx = self.origin.x + (gx as f64 + 0.5) * cell - wx;
+                        let r = (dx * dx + dz * dz).sqrt();
+                        if r > radius_m {
+                            continue;
+                        }
+                        let (nx, nz) = if r > 1e-6 { (dx / r, dz / r) } else { (0.0, 0.0) };
+                        if r < inner_r {
+                            let fall = 1.0 - r / inner_r.max(1e-6);
+                            let take = (t.depth[idx] - film) * (0.55 * strength_norm * fall).clamp(0.0, 0.65);
+                            if take > 0.0 {
+                                total_taken += take;
+                                core.push(((tx, tz), idx, take, nx, nz, 1.0 - r / radius_m));
+                            }
+                        } else {
+                            let ring_span = (radius_m - inner_r).max(1e-6);
+                            let mid = inner_r + ring_span * 0.45;
+                            let w = (1.0 - ((r - mid) / (ring_span * 0.55)).abs()).clamp(0.15, 1.0);
+                            rim_weight_sum += w;
+                            rim.push(((tx, tz), idx, w, nx, nz, 1.0 - r / radius_m));
+                        }
+                    }
+                }
+            }
+        }
+
+        if core.is_empty() && rim.is_empty() {
+            return;
+        }
+        let mut touched: FxHashSet<(i32, i32)> = FxHashSet::default();
+        let flux_scale = (strength * 14.0).clamp(0.5, 40.0);
+
+        // Pass 2: apply exact volume-conserving depression/crest + outward radial flux impulse.
+        let conserve = total_taken > 0.0 && rim_weight_sum > 0.0;
+        for (key, idx, take, nx, nz, fall) in core {
+            let Some(t) = self.tiles.get_mut(&key) else { continue };
+            if conserve {
+                t.depth[idx] = (t.depth[idx] - take).max(film);
+            }
+            let push = (flux_scale * fall).min(t.depth[idx] * 24.0);
+            if nx > 0.0 {
+                t.flux[idx][0] += push * nx;
+            } else if nx < 0.0 {
+                t.flux[idx][1] += push * -nx;
+            }
+            if nz > 0.0 {
+                t.flux[idx][2] += push * nz;
+            } else if nz < 0.0 {
+                t.flux[idx][3] += push * -nz;
+            }
+            t.flowing = true;
+            touched.insert(key);
+        }
+        for (key, idx, w, nx, nz, fall) in rim {
+            let Some(t) = self.tiles.get_mut(&key) else { continue };
+            if conserve {
+                t.depth[idx] += total_taken * (w / rim_weight_sum);
+            }
+            let push = (flux_scale * 0.75 * fall).min(t.depth[idx] * 24.0);
+            if nx > 0.0 {
+                t.flux[idx][0] += push * nx;
+            } else if nx < 0.0 {
+                t.flux[idx][1] += push * -nx;
+            }
+            if nz > 0.0 {
+                t.flux[idx][2] += push * nz;
+            } else if nz < 0.0 {
+                t.flux[idx][3] += push * -nz;
+            }
+            t.flowing = true;
+            touched.insert(key);
+        }
+
+        for (tx, tz) in touched {
+            self.active.insert((tx, tz));
+            self.changed.insert((tx, tz));
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let nb = (tx + dx, tz + dz);
+                if self.tiles.contains_key(&nb) {
+                    self.active.insert(nb);
+                }
+            }
+        }
     }
 
     /// Set a continuous water source maintaining `depth_cells` above ground at `(wx, wz)`.
@@ -1525,8 +1654,13 @@ impl ShallowWater {
             };
             if (l - t2.ground[i2]) * c > 0.0 { l } else { f64::NAN }
         };
-        // (the level of any water to draw, down to a film; a basin's or the sea's column: its level)
-        let wet = |u: i32, w: i32| -> f64 {
+        let ground_of = |u: i32, w: i32| -> f64 {
+            self.col_tile_idx(u, w)
+                .map_or(f64::NAN, |(t2, i2)| t2.ground[i2])
+        };
+        // (the level of any water to draw, down to a film; a basin's or the sea's column: its level;
+        //  with `cascades`, thin fast-falling films on cliff faces are kept so waterfalls stay continuous to the pool)
+        let wet_strict = |u: i32, w: i32| -> f64 {
             let Some((t2, i2)) = self.col_tile_idx(u, w) else {
                 return f64::NAN;
             };
@@ -1539,9 +1673,38 @@ impl ShallowWater {
                 f64::NAN
             }
         };
-        let ground_of = |u: i32, w: i32| -> f64 {
-            self.col_tile_idx(u, w)
-                .map_or(f64::NAN, |(t2, i2)| t2.ground[i2])
+        let on_fall_face = |u: i32, w: i32, own: f64| -> bool {
+            for k in 0..4 {
+                let nu = u + SIDE_X[k];
+                let nw = w + SIDE_Z[k];
+                let l = wet_strict(nu, nw);
+                if !l.is_nan() && (l > own + fall || l < own - fall) {
+                    return true;
+                }
+                if l.is_nan() && ground_of(nu, nw) < own - fall {
+                    return true;
+                }
+            }
+            false
+        };
+        let wet = |u: i32, w: i32| -> f64 {
+            let Some((t2, i2)) = self.col_tile_idx(u, w) else {
+                return f64::NAN;
+            };
+            if t2.basin[i2] != 0 {
+                return basin_level(t2, i2);
+            }
+            let dm = t2.depth[i2] * c;
+            if dm > FILM_M {
+                return t2.ground[i2] + t2.depth[i2];
+            }
+            if self.cascades && dm > FALL_FILM_M {
+                let own = t2.ground[i2] + t2.depth[i2];
+                if on_fall_face(u, w, own) {
+                    return own;
+                }
+            }
+            f64::NAN
         };
         let corner = |x: i32, z: i32, own: f64, all: bool| -> f64 {
             let mut s = if all { own } else { 0.0 };
@@ -1556,6 +1719,47 @@ impl ShallowWater {
                 }
             }
             oy + (if n > 0 { s / (n as f64) } else { own }) * c + LIFT_M
+        };
+        // Symmetric shared-corner height for cascade steps: averages surrounding wet cells WITHOUT
+        // double-counting `own` so adjacent cascade rows meet watertightly without horizontal slats.
+        let step_corner = |x: i32, z: i32, own: f64| -> f64 {
+            let mut s = 0.0;
+            let mut n = 0u32;
+            for k in 0..4 {
+                let u = x - 1 + (k & 1);
+                let w = z - 1 + (k >> 1);
+                let l = wet(u, w);
+                if !l.is_nan() {
+                    s += l;
+                    n += 1;
+                }
+            }
+            oy + (if n > 0 { s / f64::from(n) } else { own }) * c + LIFT_M
+        };
+        let is_step_col = |u: i32, w: i32| -> bool {
+            if !self.cascades {
+                return false;
+            }
+            let l = wet(u, w);
+            if l.is_nan() {
+                return false;
+            }
+            let (mut d_up, mut d_dn) = (0.0f64, 0.0f64);
+            for k in 0..4 {
+                let nu = u + SIDE_X[k];
+                let nw = w + SIDE_Z[k];
+                let nl = wet(nu, nw);
+                if !nl.is_nan() {
+                    d_up = d_up.max((nl - l) * c);
+                    d_dn = d_dn.max((l - nl) * c);
+                } else {
+                    let g = ground_of(nu, nw);
+                    if !g.is_nan() {
+                        d_dn = d_dn.max((l - g) * c);
+                    }
+                }
+            }
+            d_up > FALL_M && d_dn > FALL_M
         };
         let drops_at = |x: i32, z: i32, under: f64| -> bool {
             for k in 0..4 {
@@ -1593,25 +1797,74 @@ impl ShallowWater {
         for i in 0..256 {
             let d = t.depth[i];
             // (a basin's or the sea's column: drawn by its pass)
-            if d * c <= FILM_M || t.basin[i] != 0 {
+            if t.basin[i] != 0 {
                 continue;
             }
             let own = t.ground[i] + d;
             let x = tx * TILE_SIDE + (i & 15) as i32;
             let z = tz * TILE_SIDE + (i >> 4) as i32;
-            let drops = drops_at(x, z, own - fall);
-            if d * c <= DRAWN_M && !drops && !thin_drawn(x, z, d) {
+            let fall_thin = self.cascades && d * c > FALL_FILM_M && on_fall_face(x, z, own);
+            if d * c <= FILM_M && !fall_thin {
                 continue;
+            }
+            let drops = drops_at(x, z, own - fall);
+            if d * c <= DRAWN_M && !drops && !fall_thin && !thin_drawn(x, z, d) {
+                continue;
+            }
+            // Suppress isolated lone thin water cells stuck on steep crater walls (dry walls strictly higher on >= 3 sides).
+            if d * c < 0.045 && !drops && !fall_thin {
+                let mut walled = 0u8;
+                for k in 0..4 {
+                    let u = x + SIDE_X[k];
+                    let w = z + SIDE_Z[k];
+                    if wet(u, w).is_nan() && ground_of(u, w) > own {
+                        walled += 1;
+                    }
+                }
+                if walled >= 3 {
+                    continue;
+                }
             }
             let own_ground = t.ground[i];
             let film = d * c <= DRAWN_M;
             let all = film && drops;
             let floor = oy + own_ground * c + LIFT_M;
 
+            let mut foot = false;
+            let mut drop = 0.0f64;
+            let mut lower = 0.0f64;
+            for k in 0..4 {
+                let u = x + SIDE_X[k];
+                let w = z + SIDE_Z[k];
+                let nb_l = wet(u, w);
+                if !nb_l.is_nan() {
+                    if nb_l > own + FOOT_M / c {
+                        foot = true;
+                        drop = drop.max((nb_l - own) * c);
+                    }
+                    lower = lower.max((own - nb_l) * c);
+                } else if let Some((t2, i2)) = self.col_tile_idx(u, w) {
+                    lower = lower.max((own - t2.ground[i2]) * c);
+                }
+            }
+            // (on the face of a fall: `drop` from over it, `lower` on from it. Its sheet follows the slope between its neighbours, a little over
+            // the rock: flat, a cell 16 cm wide was half in a face of 70 degrees, bare rock between white bars)
+            let step = self.cascades && drop > FALL_M && lower > FALL_M;
+            if lower > FOOT_M.max(0.75 * drop) {
+                foot = false;
+            }
+            if foot {
+                feet.extend_from_slice(&[(ox + (x as f64 + 0.5) * c) as f32, (oy + own * c) as f32, (oz + (z as f64 + 0.5) * c) as f32, drop as f32]);
+            }
+
             let side = |u: i32, w: i32| -> f32 {
                 let l = wet(u, w);
                 let g = ground_of(u, w);
                 if !l.is_nan() {
+                    // Adjacent cascade steps already share watertight `step_corner` edges on face 0; skip redundant vertical flaps between them.
+                    if step && is_step_col(u, w) {
+                        return f32::INFINITY;
+                    }
                     // (a film's curtain too, the port's: without, its sheet broke over each step's rock face)
                     if l < own - fall && (!film || self.cascades) {
                         (oy + l * c + LIFT_M) as f32
@@ -1628,42 +1881,11 @@ impl ShallowWater {
                 }
             };
 
-            let mut foot = false;
-            let mut drop = 0.0f64;
-            let mut lower = 0.0f64;
-            for k in 0..4 {
-                let u = x + SIDE_X[k];
-                let w = z + SIDE_Z[k];
-                let nb_l = self
-                    .col_tile_idx(u, w)
-                    .and_then(|(t2, i2)| {
-                        (t2.depth[i2] > 0.0 && t2.basin[i2] == 0).then_some(t2.ground[i2] + t2.depth[i2])
-                    });
-                if let Some(l) = nb_l {
-                    if l > own + FOOT_M / c {
-                        foot = true;
-                        drop = drop.max((l - own) * c);
-                    }
-                    lower = lower.max((own - l) * c);
-                } else if let Some((t2, i2)) = self.col_tile_idx(u, w) {
-                    lower = lower.max((own - t2.ground[i2]) * c);
-                }
-            }
-            // (on the face of a fall: `drop` from over it, `lower` on from it. Its sheet follows the slope between its neighbours, a little over
-            // the rock: flat, a cell 16 cm wide was half in a face of 70 degrees, bare rock between white bars)
-            let step = self.cascades && drop > FALL_M && lower > FALL_M;
-            if lower > FOOT_M.max(0.75 * drop) {
-                foot = false;
-            }
-            if foot {
-                feet.extend_from_slice(&[(ox + (x as f64 + 0.5) * c) as f32, (oy + own * c) as f32, (oz + (z as f64 + 0.5) * c) as f32, drop as f32]);
-            }
-
             let o = i * floats;
             out[o] = (ox + x as f64 * c) as f32;
             out[o + 1] = (oz + z as f64 * c) as f32;
             for (k, (u, w)) in [(x, z), (x + 1, z), (x, z + 1), (x + 1, z + 1)].into_iter().enumerate() {
-                out[o + 2 + k] = if step { corner(u, w, own, true) + STEP_LIFT_M } else { floor.max(corner(u, w, own, all)) } as f32;
+                out[o + 2 + k] = if step { step_corner(u, w, own) + STEP_LIFT_M } else { floor.max(corner(u, w, own, all)) } as f32;
             }
             out[o + 6] = (d * c + if step { WATER_STEP as f64 } else if foot { WATER_FOOT as f64 } else { 0.0 }) as f32;
             out[o + 7] = side(x + 1, z);
@@ -2014,6 +2236,80 @@ impl SeaMap {
         u >= 0.0 && w >= 0.0 && u < self.nx as f64 && w < self.nz as f64
     }
 
+    /// Locally expand the sea mask into newly lowered terrain inside `[lo, hi]` (e.g. a coastal blast crater)
+    /// whenever the lowered cells connect to existing ocean (`reached == 1`). Returns `true` if `mask` changed.
+    pub fn flood_edit<H>(&mut self, lo: DVec3, hi: DVec3, mut height_at: H) -> bool
+    where
+        H: FnMut(f64, f64) -> Option<f64>,
+    {
+        let pad = self.cell * 2.0;
+        let gx0 = (((lo.x - pad - self.x0) / self.cell).floor() as isize).max(0) as usize;
+        let gz0 = (((lo.z - pad - self.z0) / self.cell).floor() as isize).max(0) as usize;
+        let gx1 = (((hi.x + pad - self.x0) / self.cell).ceil() as isize).min(self.nx as isize - 1);
+        let gz1 = (((hi.z + pad - self.z0) / self.cell).ceil() as isize).min(self.nz as isize - 1);
+        if gx1 < gx0 as isize || gz1 < gz0 as isize {
+            return false;
+        }
+        let (gx1, gz1) = (gx1 as usize, gz1 as usize);
+        let nx = self.nx;
+        let mut queue = std::collections::VecDeque::new();
+        for gz in gz0..=gz1 {
+            for gx in gx0..=gx1 {
+                let i = gx + nx * gz;
+                if self.reached[i] == 1 {
+                    queue.push_back(i);
+                }
+            }
+        }
+        if queue.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let mut added = Vec::new();
+        while let Some(i) = queue.pop_front() {
+            let x = i % nx;
+            let z = i / nx;
+            let neighbors = [
+                (x > gx0).then(|| i - 1),
+                (x < gx1).then(|| i + 1),
+                (z > gz0).then(|| i - nx),
+                (z < gz1).then(|| i + nx),
+            ];
+            for j in neighbors.into_iter().flatten() {
+                if self.reached[j] == 1 {
+                    continue;
+                }
+                let u = j % nx;
+                let w = j / nx;
+                let wx = self.x0 + (u as f64 + 0.5) * self.cell;
+                let wz = self.z0 + (w as f64 + 0.5) * self.cell;
+                if height_at(wx, wz).is_some_and(|h| h < self.level) {
+                    self.reached[j] = 1;
+                    queue.push_back(j);
+                    added.push((u, w));
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            return false;
+        }
+        for (u, w) in added {
+            for dz in -1isize..=1 {
+                for dx in -1isize..=1 {
+                    let a = u as isize + dx;
+                    let b = w as isize + dz;
+                    if a >= 0 && b >= 0 && (a as usize) < self.nx && (b as usize) < self.nz {
+                        let idx = a as usize + nx * b as usize;
+                        self.mask[idx] = 255;
+                        self.shore[idx] = self.shore[idx].max(self.cell as f32 * 0.5);
+                    }
+                }
+            }
+        }
+        true
+    }
+
     /// The sea far away (the port's): the cells under the level reached from `seed` in the square of `side` m from `(x0, z0)`, `cell` m a
     /// side, grown by one; no distances to the shore. Past this map, its nearest edge's cell said where the sea was: an island across that
     /// edge left the sea dry behind it as far as it is seen. A hollow the sea does not reach keeps it when that rule gave it to half of it.
@@ -2152,5 +2448,34 @@ mod tests {
         }
         // After cooling for 20s+, Bingham yield arrests flow cleanly.
         assert!(lava.stats.tiles_updated > 0);
+    }
+
+    #[test]
+    fn disturb_creates_expanding_wave_and_conserves_volume() {
+        let mut sw = ShallowWater::new(ShallowConfig::default());
+        let mut basin = |x: i32, z: i32| if x.abs() <= 10 && z.abs() <= 10 { 0.0 } else { 10.0 };
+        for z in -10..=10 {
+            for x in -10..=10 {
+                sw.pour((x as f64 + 0.5) * 0.08, (z as f64 + 0.5) * 0.08, 0.08 * 0.08 * 0.32, &mut basin);
+            }
+        }
+        for _ in 0..60 {
+            sw.step(1.0 / 60.0, 64, &mut basin);
+        }
+        let vol_before: f64 = sw.tiles.values().flat_map(|t| t.depth.iter()).sum();
+        let center_before = sw.depth_m_at(0.04, 0.04);
+        let rim_before = sw.depth_m_at(0.45, 0.04);
+
+        sw.disturb(0.04, 0.04, 0.65, 2.5);
+        let vol_after: f64 = sw.tiles.values().flat_map(|t| t.depth.iter()).sum();
+        assert!((vol_after - vol_before).abs() < 1e-6, "volume must be conserved: before={vol_before}, after={vol_after}");
+        assert!(sw.depth_m_at(0.04, 0.04) < center_before - 0.02, "core depressed");
+        assert!(sw.depth_m_at(0.45, 0.04) > rim_before + 0.005, "rim crest raised");
+
+        for _ in 0..30 {
+            sw.step(1.0 / 60.0, 64, &mut basin);
+        }
+        let vol_settled: f64 = sw.tiles.values().flat_map(|t| t.depth.iter()).sum();
+        assert!((vol_settled - vol_before).abs() < 1e-4, "volume conserved after propagation");
     }
 }

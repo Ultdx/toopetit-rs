@@ -40,3 +40,40 @@ fn the_rowboat_floats_on_the_sea_as_in_the_oracle() {
     assert!(freeboard > 10.0, "least freeboard {freeboard:.1} cm (the oracle: 22.7)");
     assert!(heel < 45.0, "greatest heel {heel:.1}° (the oracle: 31.4)");
 }
+
+#[test]
+fn rowboat_rides_storm_swell_without_jumping_airborne() {
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+    if !dir.is_dir() {
+        eprintln!("the oracle's scenes not found: skipped");
+        return;
+    }
+    let mut w = VoxelWorld::from_loaded_scene(&load_scene("test-sea", &FsAssetSource::new(dir)).unwrap());
+    let storm: tp_world::WeatherCommand = serde_json::from_value(serde_json::json!({
+        "clear": true,
+        "event": { "at": 0.0, "fade": 0.0, "clouds": 0.95, "rain": 0.85, "wind": 14.0, "gust": 0.4, "sea": 3.5 }
+    }))
+    .unwrap();
+    w.apply_command(tp_world::Command::Weather(storm));
+    let id = w.objects.iter().find(|(_, o)| o.name == "rowboat").map(|(id, _)| id).unwrap();
+    let mut max_air_gap = 0.0f64;
+    for s in 0..900 {
+        w.step(FIXED_DT);
+        if s < 240 {
+            continue;
+        }
+        let o = &w.objects[id];
+        let (lo, hi) = o.world_aabb();
+        let level = w.water_level_at((lo.x + hi.x) / 2.0, (lo.z + hi.z) / 2.0, None).unwrap_or(0.0);
+        let gap = lo.y - level;
+        if gap > max_air_gap {
+            max_air_gap = gap;
+        }
+    }
+    eprintln!("storm swell max hull-bottom gap above local wave surface: {:.2} cm", max_air_gap * 100.0);
+    assert!(
+        max_air_gap < 0.25,
+        "rowboat jumped {:.1} cm airborne above storm swell",
+        max_air_gap * 100.0
+    );
+}

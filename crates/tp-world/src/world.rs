@@ -62,11 +62,10 @@ pub fn coalesce_dust(events: Vec<DustCloudEvent>) -> Vec<DustCloudEvent> {
     out
 }
 
-/// The flow's budget a pass in a world (cells checked, edited cells collected), a pass every step: 600 and 10 000 every other step
-/// spread over both (the oracle's 6 000 checks and every edit cost 40 ms steps in `dunes`' play); what is left waits for the next pass.
-/// A ball of sand of 30 cm settles in 8 s (2 s at the oracle's budget).
-pub const FLOW_CHECKS: usize = 300;
-pub const FLOW_COLLECTS: usize = 5_000;
+/// The flow's budget a pass in a world (cells checked, edited cells collected), a pass every step:
+/// brisk granular sand settling while keeping cohesive trench crumbling well inside the 60 Hz step budget.
+pub const FLOW_CHECKS: usize = 500;
+pub const FLOW_COLLECTS: usize = 4_000;
 
 /// A matter the granular flow moves, as the panel shows it ([`VoxelWorld::granular_matters`]).
 #[derive(Debug, Clone)]
@@ -909,7 +908,9 @@ impl VoxelWorld {
         angvel: DVec3,
         is_piece: bool,
     ) -> Option<RigidBodyHandle> {
-        self.attach_body_of(oid, linvel, angvel, is_piece, 12)
+        // Fit Voronoi/blast pieces with tighter compound boxes (24 vs 12) so curved rock/wall chunks
+        // do not overhang into siblings or ground and snap on contact.
+        self.attach_body_of(oid, linvel, angvel, is_piece, if is_piece { 24 } else { 12 })
     }
 
     /// A body's boxes given the friction of its object's main matter (none with the oracle's friction).
@@ -949,9 +950,10 @@ impl VoxelWorld {
         is_piece: bool,
         boxes: usize,
     ) -> Option<RigidBodyHandle> {
-        let (pos, rot, ld, ad, dims, rev, felled) = {
+        let (pos, rot, ld, ad, dims, rev, felled, cut_planes_m) = {
             let obj = self.objects.get(oid)?;
-            (obj.position, obj.rotation, obj.linear_damping, obj.angular_damping, obj.volume.dims, obj.revision, obj.felled)
+            let planes: Vec<(DVec3, DVec3)> = obj.cut_planes.iter().map(|&(p, n)| (p * VOXEL_SIZE_M, n)).collect();
+            (obj.position, obj.rotation, obj.linear_damping, obj.angular_damping, obj.volume.dims, obj.revision, obj.felled, planes)
         };
         if let Some(old) = self.objects.get_mut(oid).and_then(|o| o.body.take()) {
             self.physics.remove_body(old);
@@ -963,7 +965,7 @@ impl VoxelWorld {
         let handle = self
             .physics
             .insert_body(BodyKind::Dynamic, pos, rot, linvel, angvel, ld, ad);
-        self.physics.attach_voxel_shapes(
+        self.physics.attach_voxel_shapes_clipped(
             handle,
             oid,
             &shapes,
@@ -971,6 +973,7 @@ impl VoxelWorld {
             DQuat::IDENTITY,
             felled,
             true,
+            &cut_planes_m,
         );
         self.physics.contacts.ensure_points(
             handle,
@@ -1257,7 +1260,11 @@ impl VoxelWorld {
             }
         }
 
-        // 2. Vehicles: oriented footprint along longest horizontal axis + 1 s ahead (`voxel-world.ts:2440-2462`).
+        // 2. Vehicles: oriented footprint along longest horizontal axis + look-ahead (`voxel-world.ts:2440-2462`).
+        //    When terrain scatters forest trees, keep columns pinned up to canopy height (26 m) so low-flying
+        //    planes collide solidly with tree trunks, while capping look-ahead length at high flight speeds.
+        let has_scatter = t.gen_cfg.as_ref().is_some_and(|c| c.spec.scatter.as_ref().is_some_and(|s| !s.is_empty()));
+        let fly_clearance = if has_scatter { 26.0 } else { 6.0 };
         let mut vehicle_ids = FxHashSet::default();
         for v in &self.vehicles {
             vehicle_ids.insert(v.id);
@@ -1266,10 +1273,21 @@ impl VoxelWorld {
             }
             let Some(o) = self.objects.get(v.id) else { continue };
             let sleeping = self.physics.bodies.get(v.body).is_some_and(|rb| rb.is_sleeping());
-            let ahead = if sleeping { DVec3::ZERO } else { o.velocity };
+            let mut ahead = if sleeping { DVec3::ZERO } else { o.velocity };
             let (lo, hi) = o.world_aabb();
-            if lo.y - ahead.y.min(0.0) > self.relief_top(lo, hi, ahead) + 6.0 {
+            let top = self.relief_top(lo, hi, ahead);
+            if lo.y - ahead.y.min(0.0) > top + fly_clearance {
                 continue;
+            }
+            // Cap look-ahead distance when flying fast (especially in canopy band) to keep streaming fast
+            // while ensuring obstacles directly ahead of the aircraft are loaded before impact.
+            let is_plane = v.spec.kind == tp_physics::VehicleKind::Plane;
+            let max_ahead = if lo.y > top + 6.0 { 12.0 } else if is_plane { 16.0 } else { 30.0 };
+            let way0 = tp_math::hypot2(ahead.x, ahead.z);
+            if way0 > max_ahead {
+                let s = max_ahead / way0;
+                ahead.x *= s;
+                ahead.z *= s;
             }
             let h = DVec3::new(
                 o.volume.dims.x as f64 * 0.005,
@@ -1460,12 +1478,62 @@ impl VoxelWorld {
                     Some(m) => (ModifyOp::Add, m, None),
                     None => (ModifyOp::Remove, 0, Some(crate::model_actors::HitKind::Dig)),
                 };
+                // Sample a handful of solid voxels inside the dig sphere before removal so digging
+                // emits crisp flying matter ejecta chips in the exact dug material colors.
+                let mut ejecta_samples: Vec<(DVec3, u8)> = Vec::new();
+                if op == ModifyOp::Remove {
+                    let mut cur = self.static_matter.cursor();
+                    let r_pad = DVec3::splat(radius_m + 0.05);
+                    cur.prepare(center - r_pad, center + r_pad, true, |_| false, false);
+                    let mut rng = tp_math::Mulberry32::from_u32(
+                        (self.seed as u32)
+                            .wrapping_add((self.tick as u32).wrapping_mul(2654435761))
+                            .wrapping_add(((center.x * 100.0) as i32 as u32).wrapping_mul(73856093)),
+                    );
+                    for _ in 0..48 {
+                        let ox = (rng.next_f64() * 2.0 - 1.0) * radius_m;
+                        let oy = (rng.next_f64() * 2.0 - 1.0) * radius_m;
+                        let oz = (rng.next_f64() * 2.0 - 1.0) * radius_m;
+                        if ox * ox + oy * oy + oz * oz > radius_m * radius_m {
+                            continue;
+                        }
+                        let pt = center + DVec3::new(ox, oy, oz);
+                        let m = cur.at(pt.x, pt.y, pt.z);
+                        if m != 0 {
+                            ejecta_samples.push((pt, m));
+                            if ejecta_samples.len() >= 22 {
+                                break;
+                            }
+                        }
+                    }
+                }
                 self.note_water_edit(center, radius_m + 0.1);
                 let shape = ModifyShape::Sphere { center: center.to_array(), radius_m };
                 if op == ModifyOp::Add {
                     self.wake_flow_over(&shape);
                 }
-                CommandOutcome::Modify(self.apply_modify_volume(shape, op, mat, None, UndoMode::Live, hit_kind, None))
+                let report = self.apply_modify_volume(shape, op, mat, None, UndoMode::Live, hit_kind, None);
+                if !ejecta_samples.is_empty() && report.cells_changed > 0 {
+                    let mut rng = tp_math::Mulberry32::from_u32((self.tick as u32).wrapping_mul(1664525).wrapping_add(1013904223));
+                    let free = DVec3::new(0.0, 1.0, 0.0);
+                    for (pt, m) in ejecta_samples {
+                        let noise = DVec3::new(rng.next_f64() - 0.5, 0.4 + rng.next_f64() * 0.9, rng.next_f64() - 0.5);
+                        let sz = 1.6 + rng.next_f64() as f32 * 2.2;
+                        self.debris.spawn(
+                            &[(pt, m)],
+                            Some(center - DVec3::Y * (radius_m * 0.35)),
+                            18.0 + radius_m * 30.0,
+                            noise,
+                            Some(free),
+                            sz,
+                            1.35,
+                            self.tick as u32,
+                            DVec3::ZERO,
+                            false,
+                        );
+                    }
+                }
+                CommandOutcome::Modify(report)
             }
             Command::Shoot {
                 origin,
@@ -1836,7 +1904,7 @@ impl VoxelWorld {
         }
     }
 
-    fn apply_modify_volume(
+    pub(crate) fn apply_modify_volume(
         &mut self,
         shape: ModifyShape,
         op: ModifyOp,
@@ -2283,7 +2351,7 @@ impl VoxelWorld {
         let mut world = crate::fire_world::WorldFire::new(self);
         let tick = world.w.tick;
         fire.step(&mut world, &palette, tick);
-        let (written, removed, ground) = (world.written, std::mem::take(&mut world.removed), std::mem::take(&mut world.ground));
+        let (written_static, removed, ground) = (world.written_static, std::mem::take(&mut world.removed), std::mem::take(&mut world.ground));
         self.fire = fire;
         // (matter burnt away from a support: what rests on it is checked, `checkSupports`)
         for (lo, hi) in ground {
@@ -2295,7 +2363,7 @@ impl VoxelWorld {
                 self.support_regions.push(SupportRegion { support: RestsOn::Object(*id), lo, hi });
             }
         }
-        if written {
+        if written_static {
             self.static_objects_dirty = true;
         }
         // (what it burnt to air is an edit: the matter left beside it is where islands are looked for, in the world's step after it,
@@ -2500,6 +2568,16 @@ impl VoxelWorld {
                 if n > 0 {
                     let free = *object_free.get_or_insert_with(|| self.free_direction(center, radius_m));
                     self.blast_particles(&sample, n, center, force, Some(free), 1.0, BLAST_PARTICLES, (2.5, 2.0), seed);
+                    if self.blast_loose > 0.0 {
+                        let mut obj_loose = crate::loose::LooseThrow::new(self.blast_loose, &self.granular.table, self.granular.grains.len());
+                        obj_loose.from_object_sample(n, &sample.items);
+                        if !obj_loose.throws.is_empty() {
+                            report.loose_cells += obj_loose.thrown;
+                            report.grains_released += obj_loose.throws.len();
+                            let mut rng = tp_math::Mulberry32::new(seed.wrapping_add(self.tick as u32).wrapping_add(17) as i32);
+                            obj_loose.launch(&mut self.granular, center, force, Some(free), &mut rng, self.tick);
+                        }
+                    }
                 }
                 report.object_cells_removed += n;
                 // (a chunk at rest flies again, thrown away: `relaunch(body, center, force × 0.25, near)`)
@@ -2563,6 +2641,18 @@ impl VoxelWorld {
             self.physics.apply_impulse_spun(h, at, j, spin, mid, half);
         }
 
+
+        if self.water_input.water_blasts.len() < 32 {
+            self.water_input.water_blasts.push([center.x, center.y, center.z, radius_m]);
+        }
+        if self.water_input.disturb_on {
+            self.disturb_water(
+                center.x,
+                center.z,
+                (radius_m * 2.2).clamp(1.2, 5.5),
+                (radius_m * 1.5).clamp(1.2, 4.5),
+            );
+        }
 
         self.stats.last_blast_ms = t0.elapsed().as_secs_f64() * 1000.0;
         self.stats.total_blasts += 1;

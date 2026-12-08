@@ -25,6 +25,7 @@ pub mod events;
 pub mod grab;
 pub mod held;
 pub mod input;
+pub mod inventory;
 pub mod tools;
 pub mod torches;
 pub mod turret;

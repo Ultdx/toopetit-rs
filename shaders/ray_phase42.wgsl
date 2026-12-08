@@ -850,6 +850,10 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
   let glow = P.looks[4 * look + 3].xyz;
   if (look == 13 || (P.looksOn.z > 0.0 && any(glow > vec3f(0.0)))) { return glow * max(P.looks[4 * look + 1].w, 1.0); }
   var base = lookColor(look); let surfHas = surfOn && (surfIn.y & 1u) != 0u; if (surfHas) { base = surfAlbedo(); }
+  // Match far coarse voxel canopy albedo to near frond crowns' inner self-shadowing so distant forests blend cleanly.
+  if (h.id == TREE_ID && (u32(P.entries[h.material].w) & 4u) != 0u && hitLevel(h) >= 4) {
+    base *= mix(1.0, 0.86, smoothstep(3.0, 7.0, f32(hitLevel(h))));
+  }
   base *= 0.965 + 0.07 * hash3(floor(h.local / h.cell));
   var lyRough = 0.0; var lyBump = vec3f(0.0); var lyAo = 1.0;
   if (!surfHas) {
@@ -1374,7 +1378,7 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
     // (a leaf's cell the wind hides: the ray goes on behind it, a few times at most)
     leafAxis = -1;
     if (stage == 1 && leafTries < 8 && h.id == TREE_ID) { let gone = leafGone(h, ro, dir); if (gone.x >= 0.0) { t0 = gone.x; leafAxis = i32(gone.y); leafTries += 1; continue; } }
-    if (stage == 1 && h.id >= 0 && h.id != TREE_ID && P.smoothOn > 0) { h.n = smoothNormal(h); }
+    if (stage == 1 && kind != 3 && h.id >= 0 && h.id != TREE_ID && P.smoothOn > 0) { h.n = smoothNormal(h); }
     
     var next = 2;
     if (stage == 0) {
@@ -1383,16 +1387,25 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
       // (the light grids, P.skyGridLo.w > 0: their sky and torches near the surface, filtered)
       if (P.skyGridLo.w > 0.0 && h.id >= 0) { let g = gridLight(p0, h.n); gridSky = g.x; gridTorch = g.y; }
       if (h.id < 0 || (P.view >= 3 && P.view != 7)) { break; }
-      if (h.material == 11) { kind = 1; ro = p0 + h.n * 0.002; dir = reflect(dir, h.n); skip = h.id; maxT = 30.0; t0 = 0.0; stage = 1; treeAsks = false; crownFrom = 0.0; crownTo = 0.0; continue; }
-      if (h.material == 10) { kind = 2; fresnel = 0.08 + 0.32 * pow(1.0 - abs(dot(dir, h.n)), 4.0); ro = p0 + dir * 0.003; skip = h.id; skipMat = 10; maxT = 12.0; t0 = 0.0; stage = 1; treeAsks = false; crownFrom = 0.0; crownTo = 0.0; continue; }
+      if (h.material == 11) { kind = 1; ro = p0 + h.n * 0.002; dir = reflect(dir, h.n); skip = h.id; maxT = 30.0; t0 = 0.0; rayBias = max(0.0, hit.t * 100.0 - f32(P.treeWrap.w)); stage = 1; treeAsks = false; crownFrom = 0.0; crownTo = 0.0; continue; }
+      if (h.material == 10) { kind = 2; fresnel = 0.08 + 0.32 * pow(1.0 - abs(dot(dir, h.n)), 4.0); ro = p0 + dir * 0.003; skip = h.id; skipMat = 10; maxT = 12.0; t0 = 0.0; rayBias = max(0.0, hit.t * 100.0 - f32(P.treeWrap.w)); stage = 1; treeAsks = false; crownFrom = 0.0; crownTo = 0.0; continue; }
       // (a transparent look, phase 20.2, options.transparency: the view goes on through the cells of its entry, one layer, and
       // what it meets behind is seen through its tint)
       if (P.looksOn.y > 0.0) {
         let gl = lookAt(h.material, h.id); let gp = P.looks[4 * gl + 1];
-        if (gp.z < 0.999) { kind = 3; glass = gp.z; glassTint = P.looks[4 * gl + 2].xyz; fresnel = 0.04 + 0.96 * pow(1.0 - abs(dot(dir, h.n)), 5.0); ro = p0 + dir * 0.003; skipMat = h.material; maxT = P.farDistance; t0 = 0.0; stage = 1; treeAsks = false; continue; }
+        if (gp.z < 0.999) {
+          kind = 3; glass = gp.z; glassTint = P.looks[4 * gl + 2].xyz;
+          fresnel = 0.04 + 0.96 * pow(1.0 - abs(dot(dir, h.n)), 5.0);
+          ro = p0 + dir * 0.003; skipMat = h.material;
+          // Start behind-glass LOD from total optical distance (`hit.t * 100 + t`), not `t = 0`, so distant
+          // skyscraper windows don't descend to 1 cm bricks behind the pane.
+          maxT = min(P.farDistance, max(60.0, hit.t * 1.5));
+          rayBias = max(0.0, hit.t * 100.0 - f32(P.treeWrap.w));
+          rayDetail = 1.5; rayGrow = 1.5; t0 = 0.0; stage = 1; treeAsks = false; continue;
+        }
       }
       // (a polished look of an object, phase 26.3: roughness under P.extras.x; its reflected ray on the mirror's path, 30 m)
-      if (h.id != TREE_ID && P.looks[4 * lookAt(h.material, h.id) + 1].x < P.extras.x) { kind = 4; ro = p0 + h.n * 0.002; dir = reflect(dir, h.n); skip = h.id; maxT = 30.0; t0 = 0.0; stage = 1; treeAsks = false; crownFrom = 0.0; crownTo = 0.0; continue; }
+      if (h.id != TREE_ID && P.looks[4 * lookAt(h.material, h.id) + 1].x < P.extras.x) { kind = 4; ro = p0 + h.n * 0.002; dir = reflect(dir, h.n); skip = h.id; maxT = 30.0; t0 = 0.0; rayBias = max(0.0, hit.t * 100.0 - f32(P.treeWrap.w)); stage = 1; treeAsks = false; crownFrom = 0.0; crownTo = 0.0; continue; }
     } else if (stage == 1) {
       second = h; p2 = ro + dir * h.t;
     } else if (stage == 2) {
@@ -1491,7 +1504,7 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
     if (stage == 0 && kind == 0 && !moving && mapSun >= 0.0 && bodyShade(p0)) { bodyRay = true; }
     // (a block with the world's sky: its sun traced at every frame, not from the screen's cache (P.bake.w bit 8: from it), the
     // cache's borrowed and reprojected values were the white veil of caves)
-    if (stage < 2 && kind == 0 && !moving && !baked && gridSky < 0.0 && (worldSky < 0.0 || (i32(P.bake.w) & 8) != 0)) {
+    if (stage < 2 && (kind == 0 || kind == 3) && !moving && !baked && gridSky < 0.0 && (worldSky < 0.0 || (i32(P.bake.w) & 8) != 0)) {
       cached = cachedLight(p0, hit.n);
       // (the tiles' grid moves every frame: fixed tiles refreshed in turn showed as a slow wave of squares)
       let q = (vec2i(position.xy) + vec2i(i32(P.moverInfo.z), i32(P.moverInfo.w))) >> vec2u(5u); let rate = i32(P.prevEye.w);
@@ -1505,6 +1518,7 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
       // (nothing cached for its point, the cache on: uncovered by the motion, no TAA history either; 3 rounds, one
       // ray each left trails of black pixels behind a trunk passing in front of a shadow)
       if (stage == 0 && cached.w > -1.5 && cached.w < -0.75 && P.prevEye.w > 1.5) { rounds = 3; }
+      else if (stage == 0 && mapSun < 0.0 && cached.w < -0.75 && P.jitter.w < 1.5) { rounds = 2; }
       // (P.image.w: the sky traced again 4 times less often than the sun, at one of its turns in 4 by 2 × 2 groups of tiles:
       // it changes with the edits only, not with the sun; its own cached value meanwhile)
       skyKept = P.image.w > 0.0 && rate == 4 && cacheOwn.w >= 0.0 && ((q.x >> 1) & 1) + 2 * ((q.y >> 1) & 1) != ((P.treeFrame >> 2) & 3);
@@ -1540,7 +1554,9 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
           // (a sun of ~1.5°: soft edges once averaged; without a TAA to average them: a sharp edge, no dots. (B3) Every traced sun ray,
           // not only the near ones of sunRays (P.grids.y, never set here): a scene without the maps (no terrain: the fortress) drew each
           // penumbra as a stipple of lit and dark pixels without the TAA, a checkerboard in the 16-bit style)
-          ro = lro; dir = around(P.sunDir.xyz, 1.0 - select(0.00035 * noise.x, 0.0, P.jitter.w > 1.5), 6.2831853 * noise.y); maxT = P.sunDir.w; skipMat = select(-1, -2, P.looksOn.w > 0.0); rayDetail = P.lighting.z; rayBias = hitLod * mix(1.0, rayDetail, coarse) / rayDetail; rayGrow = sunGrow; t0 = lift * 0.5; if (bodyRay) { skip = TREE_ID; bodyRays = 1; } stage = 2; anyHit = true; issued = true; break;
+          // Tighter sun disc jitter when no sun map covers the surface (`mapSun < 0.0`, e.g. fortress) reduces TAA-on edge shimmer during motion.
+          let disc = select(0.00035, 0.00018, mapSun < 0.0);
+          ro = lro; dir = around(P.sunDir.xyz, 1.0 - select(disc * noise.x, 0.0, P.jitter.w > 1.5), 6.2831853 * noise.y); maxT = P.sunDir.w; skipMat = select(-1, -2, P.looksOn.w > 0.0); rayDetail = P.lighting.z; rayBias = hitLod * mix(1.0, rayDetail, coarse) / rayDetail; rayGrow = sunGrow; t0 = lift * 0.5; if (bodyRay) { skip = TREE_ID; bodyRays = 1; } stage = 2; anyHit = true; issued = true; break;
         }
         next = 3;
       }
@@ -1663,7 +1679,7 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
   // its stale lighting; the TAA takes its history through its motion, below, a grain as it is)
   let movingHit = hit.id >= 0 && hit.id != TREE_ID && obj(3, hit.id).w < 0.0;
   frame.color = vec4f(max(result, vec3f(0.0)), select(select(hit.t, -hit.t, movingHit), 65000.0, hit.id < 0));
-  frame.light = vec4f(kept, select(-1.0, hit.t, hit.id >= 0 && kind == 0 && (P.view < 3 || P.view == 7) && !movingHit && keep));
+  frame.light = vec4f(kept, select(-1.0, hit.t, hit.id >= 0 && (kind == 0 || kind == 3) && (P.view < 3 || P.view == 7) && !movingHit && keep));
   // (for the TAA, in the cache's target, unused for such a pixel: which object, its distance (a grain drawn over it has another), -2. Its
   // motion worked out here, for the moving pixels alone, cost the ray pass 0,2 to 0,5 ms everywhere, a branch flattened)
   if (movingHit && P.view < 3) { frame.light = vec4f(f32(hit.id & 255), f32(hit.id >> 8u), hit.t, -2.0); }

@@ -156,8 +156,8 @@ struct ActiveApp {
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
     ctx: GpuContext,
-    renderer: VoxelRenderer,
-    world: VoxelWorld,
+    renderer: Box<VoxelRenderer>,
+    world: Box<VoxelWorld>,
     /// What the renderer was last given of the world (`tp_game::WorldSync`): its objects, its water, its drops.
     sync: tp_game::WorldSync,
     sim_running: bool,
@@ -220,7 +220,7 @@ struct ActiveApp {
 }
 
 impl ActiveApp {
-    fn new(window: Arc<Window>, cfg: &CliConfig) -> Result<Self, String> {
+    fn new(window: Arc<Window>, cfg: &CliConfig) -> Result<Box<Self>, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
             .create_surface(Arc::clone(&window))
@@ -253,8 +253,10 @@ impl ActiveApp {
         };
         surface.configure(&ctx.device, &surface_config);
 
-        let mut renderer = VoxelRenderer::new(&ctx, cfg.shaders_dir.clone(), format)
-            .map_err(|e| format!("VoxelRenderer::new failed: {e}"))?;
+        let mut renderer = Box::new(
+            VoxelRenderer::new(&ctx, cfg.shaders_dir.clone(), format)
+                .map_err(|e| format!("VoxelRenderer::new failed: {e}"))?,
+        );
         // (the application's quality, as the oracle's game sets its renderer: the frame budget on, the image traced at the window's
         // size and lowered only by the budget; the tree's detail at its finest LOD 0.5 and 3 m of fine reach: 1 cm
         // cells out to 23 m, as with LOD 0.75 and 10 m before, the distance half again finer; roaming test-river and test-forest after
@@ -274,10 +276,11 @@ impl ActiveApp {
         // the voxel crowns they are drawn over past 14 m, where these become whole to the view: measured among test-forest's trees, 1080p,
         // the view pass 5.30 to 5.49 ms, against 5.96 to 6.07 with the crowns' air to 21 m, 7.5 with it to 56 m, 5.05 the oracle's)
         renderer.options.default_fronds = true;
-        renderer.options.frond_range = Some([75.0, 0.8]);
-        renderer.options.frond_thin = Some([25.0, 55.0]);
+        renderer.options.frond_range = Some([50.0, 0.94]);
+        renderer.options.frond_thin = Some([25.0, 48.0]);
         renderer.options.frond_fill = Some([2.0, 1.67]);
-        renderer.options.crown_air = Some([10.0, 14.0]);
+        renderer.options.crown_air = Some([48.0, 50.0]);
+        renderer.options.fine_crown_distance_m = Some(50.0);
         // (a turn shows the coarse ground and its forests at once: the nodes no ray asked for refined to four times coarser than the view
         // wants, the children of those asked for asked as they arrive)
         renderer.tree_lod.coarse_ahead = 4.0;
@@ -286,9 +289,10 @@ impl ActiveApp {
         // (768 nodes generated a frame at most, not 512: a turn in mountains makes 41 % more in its first second, no frame over 17 ms at
         // 60 frames/s; 1 024 makes 85 % more, a frame of 20 to 22 ms a turn)
         renderer.options.max_gen_nodes_per_frame = 768;
-        // (14 km for any scene with terrain, Yohan's wish; `--view-km=km` for every scene with a view, `--view-km=0` the scene's own)
+        // (14 km for any scene with terrain, fog from 10 km to 14 km; `--view-km=km` for every scene with a view, `--view-km=0` the scene's own)
         renderer.options.view_distance_m = cfg.measure.view_km.filter(|&km| km > 0.0).map(|km| (km * 1000.0) as f32);
         renderer.options.outdoor_view_m = cfg.measure.view_km.is_none().then_some(14_000.0);
+        renderer.options.outdoor_fog_start_frac = Some(10.0 / 14.0);
         // (and a far sun map's world sheet for the scenes that set none: the far hills and canopy shadowed past 600 m)
         renderer.options.default_sun_world = true;
 
@@ -310,7 +314,7 @@ impl ActiveApp {
         let _ = renderer.warm_up(&ctx, &camera, surface_config.width, surface_config.height, 32);
         let t_world = Instant::now();
 
-        let mut world = VoxelWorld::from_loaded_scene(&loaded);
+        let mut world = Box::new(VoxelWorld::from_loaded_scene(&loaded));
         if !world.particle_water.particles.is_empty() {
             if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&ctx) {
                 world.set_water_gpu(Some(Box::new(gpu_water)));
@@ -328,6 +332,7 @@ impl ActiveApp {
         // (a blast throws a tenth of its crater as loose matter, laid again where it lands: the oracle's grenades and thrown charges)
         world.blast_loose = BLAST_LOOSE;
         world.granular_flow = GRANULAR_FLOW;
+        world.terrain.snow_on_edits = true;
         world.play_water(&loaded, tp_world::WATER_SPEED);
         // (its columns made out of the step, as the oracle's page starts its generation workers)
         world.terrain.start_pool(0);
@@ -352,7 +357,7 @@ impl ActiveApp {
         let watch_dirs = [cfg.shaders_dir.as_path(), cfg.scenes_dir.as_path()];
         let reloader = HotReloader::new(&watch_dirs).ok();
 
-        Ok(Self {
+        Ok(Box::new(Self {
             window,
             surface,
             surface_config,
@@ -400,7 +405,7 @@ impl ActiveApp {
             played: (!cfg.play.is_empty()).then(|| ("start".to_string(), 0.0, 0)),
             done: false,
             regional_wait: std::env::var_os("TP_LOAD_TRACE").map(|_| (Instant::now(), 0, Instant::now())),
-        })
+        }))
     }
 
     /// `--record-dir`, `--record-seconds`, `--record-fps`, `--rail`: Cinema Mode's settings from the command line.
@@ -435,7 +440,7 @@ impl ActiveApp {
                     self.default_camera = cam;
                     // (the world before freed on a thread of its own: `ville`'s takes seconds; the flow as the panel left it)
                     let flow = self.world.granular_flow;
-                    tp_render::drop_later(std::mem::replace(&mut self.world, VoxelWorld::from_loaded_scene(&loaded)));
+                    tp_render::drop_later(std::mem::replace(&mut self.world, Box::new(VoxelWorld::from_loaded_scene(&loaded))));
                     self.world.granular_flow = flow;
                     if !self.world.particle_water.particles.is_empty() {
                         if let Some(gpu_water) = tp_render::WaterPbfGpu::new(&self.ctx) {
@@ -443,6 +448,7 @@ impl ActiveApp {
                         }
                     }
                     self.world.blast_loose = BLAST_LOOSE;
+                    self.world.terrain.snow_on_edits = true;
                     self.actors_ui.reset();
                     self.world.play_water(&loaded, self.water_speed);
                     self.world.terrain.start_pool(0);
@@ -541,12 +547,25 @@ impl ActiveApp {
             }
             SandboxTool::Water => {
                 if let Some(hit) = self.world.reach(eye, fwd, 80.0) {
+                    let fire_before = self.world.fire.len();
+                    self.world.apply_command(Command::Douse {
+                        center: hit.point,
+                        radius_m: 1.5,
+                    });
                     self.world.apply_command(Command::WaterPour {
                         wx: hit.point.x,
                         wz: hit.point.z,
                         volume_m3: 0.6,
                     });
-                    self.set_toast(format!("Water poured ({} active tiles)", self.world.water_counts().0));
+                    let doused = fire_before.saturating_sub(self.world.fire.len());
+                    if doused > 0 {
+                        self.set_toast(format!(
+                            "Water poured — extinguished {doused} fire bricks ({} active tiles)",
+                            self.world.water_counts().0
+                        ));
+                    } else {
+                        self.set_toast(format!("Water poured ({} active tiles)", self.world.water_counts().0));
+                    }
                 }
             }
             SandboxTool::Spring => match self.world.spring_tool(eye, fwd, self.spring_rate) {
@@ -992,14 +1011,20 @@ impl ActiveApp {
                 Some(rec) => rec.steps_now() as usize,
                 None => self.world.pace.advance(dt_s),
             };
-            for _ in 0..substeps {
+            for i in 0..substeps {
+                if i + 1 == substeps {
+                    self.sync.before_step(&self.world);
+                }
                 self.before_world_step();
                 let _snap = self.world.step(FIXED_DT);
                 self.after_world_step();
             }
-            if substeps > 0 {
-                self.sync_world_to_renderer();
-            }
+            let alpha = if self.cinema.recording.is_some() {
+                1.0
+            } else {
+                (self.world.pace.accumulator / FIXED_DT).clamp(0.0, 1.0)
+            };
+            self.sync.objects_at(&mut self.world, &mut self.renderer, alpha);
             // (the water's and lava's changed tiles, a bounded number a frame: a river changes hundreds at every step)
             let aspect = self.surface_config.width as f64 / self.surface_config.height.max(1) as f64;
             self.sync.water(&self.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
@@ -1250,7 +1275,7 @@ impl ActiveApp {
 
 struct AppRunner {
     cfg: CliConfig,
-    state: Option<ActiveApp>,
+    state: Option<Box<ActiveApp>>,
 }
 
 impl ApplicationHandler for AppRunner {
@@ -1333,10 +1358,12 @@ impl ApplicationHandler for AppRunner {
                         app.fly.reset();
                     } else if pressed && code == KeyCode::F2 {
                         app.play_rail();
-                    } else if pressed && code == KeyCode::BracketLeft && !resp.consumed {
+                    } else if pressed && matches!(code, KeyCode::BracketLeft | KeyCode::F6) && !resp.consumed {
                         app.cinema_ask(cinema::Ask::SetStart);
-                    } else if pressed && code == KeyCode::BracketRight && !resp.consumed {
+                    } else if pressed && matches!(code, KeyCode::BracketRight | KeyCode::F7) && !resp.consumed {
                         app.cinema_ask(cinema::Ask::SetEnd);
+                    } else if pressed && code == KeyCode::F8 && !resp.consumed {
+                        app.cinema_ask(cinema::Ask::AddKeyframe);
                     } else if pressed && code == KeyCode::KeyT && !resp.consumed && app.active_tool == SandboxTool::Slice {
                         app.slice_turn = (app.slice_turn + 1) % 4;
                     } else if pressed && code == KeyCode::KeyF && !resp.consumed {

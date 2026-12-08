@@ -67,6 +67,8 @@ pub trait Game: 'static {
     fn on_key(&mut self, _cx: &mut GameContext, _key: KeyCode, _pressed: bool) {}
     /// A mouse button pressed or let go in the image (not on the interface; the capturing click not given).
     fn on_button(&mut self, _cx: &mut GameContext, _button: MouseButton, _pressed: bool) {}
+    /// Mouse wheel scrolled (`delta_y > 0`: scroll up / previous slot, `< 0`: scroll down / next slot).
+    fn on_scroll(&mut self, _cx: &mut GameContext, _delta_y: f64) {}
     /// The game's interface over the image.
     fn ui(&mut self, _ctx: &egui::Context, _cx: &mut GameContext) {}
 }
@@ -81,6 +83,8 @@ pub struct GameContext<'a> {
     /// How far between the last two steps the image is drawn (0 to 1): what a camera following a body reads.
     pub alpha: f64,
     pub scenes_dir: &'a std::path::Path,
+    /// Whether the mouse cursor is currently captured for mouselook.
+    pub cursor_captured: bool,
     asks: &'a mut Asks,
 }
 
@@ -92,6 +96,8 @@ struct Asks {
     shakes: Vec<(Instant, f64)>,
     quit: bool,
     events: Vec<GameEvent>,
+    capture: Option<bool>,
+    sun_hour: Option<Option<f32>>,
 }
 
 impl GameContext<'_> {
@@ -111,6 +117,14 @@ impl GameContext<'_> {
     pub fn event(&mut self, e: GameEvent) {
         self.asks.events.push(e);
     }
+    /// Request capturing (`true`) or releasing (`false`) the mouse cursor (e.g. when opening/closing UI menus).
+    pub fn set_cursor_captured(&mut self, captured: bool) {
+        self.asks.capture = Some(captured);
+    }
+    /// Override time of day (`Some(0.0..=24.0)`) or restore scene default (`None`).
+    pub fn set_sun_hour(&mut self, hour: Option<f32>) {
+        self.asks.sun_hour = Some(hour);
+    }
     /// The game closes.
     pub fn quit(&mut self) {
         self.asks.quit = true;
@@ -129,7 +143,7 @@ pub fn run(options: HostOptions, game: impl Game) -> Result<(), String> {
 struct Host {
     options: HostOptions,
     game: Option<Box<dyn Game>>,
-    running: Option<Running>,
+    running: Option<Box<Running>>,
     failed: Option<String>,
 }
 
@@ -139,8 +153,8 @@ struct Running {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     ctx: GpuContext,
-    renderer: VoxelRenderer,
-    world: VoxelWorld,
+    renderer: Box<VoxelRenderer>,
+    world: Box<VoxelWorld>,
     sync: WorldSync,
     camera: Camera,
     scenes_dir: PathBuf,
@@ -206,7 +220,7 @@ fn view_of(c: &Camera) -> View {
 }
 
 impl Running {
-    fn new(window: Arc<Window>, options: &HostOptions, mut game: Box<dyn Game>) -> Result<Self, String> {
+    fn new(window: Arc<Window>, options: &HostOptions, mut game: Box<dyn Game>) -> Result<Box<Self>, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("surface: {e}"))?;
         let ctx = GpuContext::new_with_surface(instance, &surface).map_err(|e| format!("GPU: {e}"))?;
@@ -226,23 +240,41 @@ impl Running {
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&ctx.device, &config);
-        let mut renderer = VoxelRenderer::new(&ctx, options.shaders_dir.clone(), format).map_err(|e| format!("renderer: {e}"))?;
-        // (the quality `tp-app` plays at: the frame budget on, the finest tree detail it allows)
+        let mut renderer = Box::new(VoxelRenderer::new(&ctx, options.shaders_dir.clone(), format).map_err(|e| format!("renderer: {e}"))?);
+        // (the quality `tp-app` plays at: the frame budget on, fine crowns to 50 m, 14 km view with 10–14 km fog)
         renderer.options.budget = tp_render::FrameBudget::app();
         renderer.options.post.reconstruct_scale = 1.0;
         renderer.options.detail_scale = 0.5;
         renderer.options.detail_reach_m = 3.0;
         renderer.options.warm_ms = 4000.0;
+        renderer.options.near_crowns = true;
+        renderer.options.far_canopy = true;
+        renderer.options.default_fronds = true;
+        renderer.options.frond_range = Some([50.0, 0.94]);
+        renderer.options.frond_thin = Some([25.0, 48.0]);
+        renderer.options.frond_fill = Some([2.0, 1.67]);
+        renderer.options.crown_air = Some([48.0, 50.0]);
+        renderer.options.fine_crown_distance_m = Some(50.0);
+        renderer.options.outdoor_view_m = Some(14_000.0);
+        renderer.options.outdoor_fog_start_frac = Some(10.0 / 14.0);
+        renderer.options.default_sun_world = true;
+        renderer.options.max_gen_nodes_per_frame = 768;
+        renderer.tree_lod.coarse_ahead = 4.0;
+        renderer.tree_lod.follow_asks = true;
+        renderer.tree_lod.prefetch_regions = true;
         let source = FsAssetSource::new(&options.scenes_dir);
         let loaded = load_scene(&options.scene, &source).map_err(|e| format!("scene '{}': {e}", options.scene))?;
         let camera = renderer.load_scene(&ctx, &loaded).map_err(|e| format!("renderer: {e}"))?;
         let _ = renderer.warm_up(&ctx, &camera, config.width, config.height, 32);
-        let mut world = VoxelWorld::from_loaded_scene(&loaded);
+        let mut world = Box::new(VoxelWorld::from_loaded_scene(&loaded));
         if !world.particle_water.particles.is_empty() {
             if let Some(gpu) = tp_render::WaterPbfGpu::new(&ctx) {
                 world.set_water_gpu(Some(Box::new(gpu)));
             }
         }
+        world.terrain.snow_on_edits = true;
+        world.blast_loose = 0.1;
+        world.granular_flow = true;
         world.play_water(&loaded, tp_world::WATER_SPEED);
         world.terrain.start_pool(0);
         let aspect = config.width as f64 / config.height.max(1) as f64;
@@ -265,6 +297,7 @@ impl Running {
                 view: view_of(&camera),
                 alpha: 0.0,
                 scenes_dir: &options.scenes_dir,
+                cursor_captured: false,
                 asks: &mut asks,
             };
             game.init(&mut cx);
@@ -274,7 +307,7 @@ impl Running {
         }
         sync.objects(&mut world, &mut renderer);
         let shot = options.shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + std::time::Duration::from_secs_f64(*s)));
-        Ok(Self {
+        Ok(Box::new(Self {
             window,
             surface,
             config,
@@ -296,7 +329,7 @@ impl Running {
             egui_ctx,
             egui_state,
             egui_renderer,
-        })
+        }))
     }
 
     /// The game's hook `f` called with a context of this frame.
@@ -307,9 +340,17 @@ impl Running {
             view: view_of(&self.camera),
             alpha,
             scenes_dir: &self.scenes_dir,
+            cursor_captured: self.captured,
             asks: &mut self.asks,
         };
-        f(self.game.as_mut(), &mut cx)
+        let out = f(self.game.as_mut(), &mut cx);
+        if let Some(cap) = self.asks.capture.take() {
+            self.capture(cap);
+        }
+        if let Some(hour) = self.asks.sun_hour.take() {
+            self.renderer.options.time_of_day = hour;
+        }
+        out
     }
 
     fn capture(&mut self, on: bool) {
@@ -326,7 +367,10 @@ impl Running {
         self.last = now;
         self.world.focus = DVec3::from_array(self.camera.eye);
         let steps = self.world.pace.advance(dt);
-        for _ in 0..steps {
+        for i in 0..steps {
+            if i + 1 == steps {
+                self.sync.before_step(&self.world);
+            }
             self.call(0.0, |g, cx| g.fixed_update(cx));
             let _ = self.world.step(FIXED_DT);
             self.call(1.0, |g, cx| g.after_step(cx));
@@ -338,6 +382,9 @@ impl Running {
         events.extend(self.pump.take(&mut self.world, DVec3::from_array(self.camera.eye)));
         let alpha = (self.world.pace.accumulator / FIXED_DT).clamp(0.0, 1.0);
         for e in &events {
+            if let GameEvent::Blast { point, radius, .. } = e {
+                self.renderer.shockwave(point.to_array(), 3.0 + radius * 4.0, 0.045, self.world.time_s);
+            }
             self.call(alpha, |g, cx| g.on_event(cx, e));
         }
         if let Some(v) = self.call(alpha, |g, cx| g.frame_update(cx, dt)) {
@@ -346,10 +393,10 @@ impl Running {
         if std::mem::take(&mut self.asks.palette_grew) {
             self.renderer.extend_palette(&self.ctx, &self.world.palette);
         }
-        // (the objects drawn as they are once a frame the world stepped, or a hook ran outside the steps: a torch put down while paused)
-        if steps > 0 || std::mem::take(&mut self.touched) {
-            self.sync.objects(&mut self.world, &mut self.renderer);
-        }
+        // Always sync moving poses at sub-step `alpha` so animated characters, held tools, and
+        // vehicles glide smoothly in lockstep with `CameraRig` at high refresh rates.
+        let _ = std::mem::take(&mut self.touched);
+        self.sync.objects_at(&mut self.world, &mut self.renderer, alpha);
         self.sync.terrain(&mut self.world, &mut self.renderer);
         let mut shakes = std::mem::take(&mut self.asks.shakes);
         let shaken = crate::shake_camera(&self.camera, &mut shakes);
@@ -391,6 +438,7 @@ impl Running {
                 view: view_of(&self.camera),
                 alpha,
                 scenes_dir: &self.scenes_dir,
+                cursor_captured: self.captured,
                 asks: &mut asks,
             };
             let game = self.game.as_mut();
@@ -405,6 +453,12 @@ impl Running {
             })
         };
         self.asks = asks;
+        if let Some(cap) = self.asks.capture.take() {
+            self.capture(cap);
+        }
+        if let Some(hour) = self.asks.sun_hour.take() {
+            self.renderer.options.time_of_day = hour;
+        }
         self.egui_state.handle_platform_output(&self.window, full.platform_output);
         let clipped = self.egui_ctx.tessellate(full.shapes, self.window.scale_factor() as f32);
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: self.window.scale_factor() as f32 };
@@ -492,6 +546,20 @@ impl ApplicationHandler for Host {
                 let alpha = (r.world.pace.accumulator / FIXED_DT).clamp(0.0, 1.0);
                 r.call(alpha, |g, cx| g.on_button(cx, button, pressed));
                 r.touched = true;
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if resp.consumed && !r.captured {
+                    return;
+                }
+                let dy = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y as f64,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y / 32.0,
+                };
+                if dy.abs() > 0.01 {
+                    let alpha = (r.world.pace.accumulator / FIXED_DT).clamp(0.0, 1.0);
+                    r.call(alpha, |g, cx| g.on_scroll(cx, dy));
+                    r.touched = true;
+                }
             }
             WindowEvent::KeyboardInput { event: key, .. } => {
                 let PhysicalKey::Code(code) = key.physical_key else { return };
