@@ -276,7 +276,7 @@ fn an_undo_never_doubles_matter() {
 /// The lab's table, its legs free on the floor: the vase on it sliced, all come to rest, it stood on nothing (`PhysicsEngine::hold_dozing`).
 #[test]
 fn a_table_stays_up_once_all_on_it_rests() {
-    let dir = "C:/Development/Projects/test-voxel-engine/scenes";
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes");
     if !std::path::Path::new(dir).is_dir() {
         return;
     }

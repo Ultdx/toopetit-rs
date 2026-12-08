@@ -8,7 +8,7 @@ use tp_scene::{FsAssetSource, TerrainChunkJob, load_scene};
 
 #[test]
 fn the_fronds_trees_are_read_from_the_regions_held_and_their_anchors_made_apart() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

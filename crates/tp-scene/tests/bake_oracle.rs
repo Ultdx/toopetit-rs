@@ -55,7 +55,7 @@ fn without_ms(mut v: Value) -> Value {
 
 #[test]
 fn models_bake_as_the_oracles() {
-    let humanoid = Path::new("C:/Development/Projects/test-voxel-engine/scenes/models/humanoid.glb");
+    let humanoid = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes/models/humanoid.glb"));
     if !humanoid.is_file() {
         eprintln!("the oracle's humanoid.glb not found: skipped");
         return;

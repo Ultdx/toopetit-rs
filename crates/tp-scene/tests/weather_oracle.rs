@@ -12,7 +12,7 @@ fn close(a: f64, b: f64, what: &str) {
 
 #[test]
 fn weather_storm_approach_matches_the_oracle() {
-    let scene = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes\weather-storm-approach.json");
+    let scene = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes/weather-storm-approach.json"));
     let Ok(text) = std::fs::read_to_string(scene) else {
         eprintln!("oracle scene not found: skipped");
         return;

@@ -2506,7 +2506,7 @@ mod regional_tests {
     /// (`askDesigns`), the tree shows what it showed until they come, then the hole; no octant of a node outside it is ever lost.
     #[test]
     fn an_edit_waits_for_its_designs_and_loses_nothing_meanwhile() {
-        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        let scenes = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !scenes.is_dir() {
             eprintln!("the oracle's scenes not found: skipped");
             return;
@@ -2611,7 +2611,7 @@ mod regional_tests {
     /// node drawn with matter lies wholly inside the crater once the edit is drawn, frames going on as `tp-app`'s do.
     #[test]
     fn a_blasted_wall_keeps_no_coarse_node_in_its_hole_while_the_eye_stands_still() {
-        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        let scenes = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !scenes.is_dir() {
             eprintln!("the oracle's scenes not found: skipped");
             return;
@@ -2751,7 +2751,7 @@ mod regional_tests {
     #[test]
     #[ignore]
     fn where_a_regional_load_goes() {
-        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        let scenes = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         let name = std::env::var("TP_REGIONAL_SCENE").unwrap_or_else(|_| "fortress".into());
         // (`tp-app`'s detail: half the default angle)
         let detail = crate::tree_lod::DEFAULT_DETAIL_RAD * 0.5;
@@ -2811,7 +2811,7 @@ mod regional_tests {
     #[ignore]
     fn where_the_first_selection_goes() {
         use rayon::prelude::*;
-        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        let scenes = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         let name = std::env::var("TP_REGIONAL_SCENE").unwrap_or_else(|_| "test-castle".into());
         let loaded = tp_scene::load_scene(&name, &tp_scene::FsAssetSource::new(scenes)).unwrap();
         let palette = loaded.palette.clone();
@@ -2887,7 +2887,7 @@ mod regional_tests {
     /// where the world has none.
     #[test]
     fn the_games_blast_in_a_fortress_wall_leaves_no_node_where_the_world_has_no_matter() {
-        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        let scenes = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !scenes.is_dir() {
             eprintln!("the oracle's scenes not found: skipped");
             return;
@@ -3173,7 +3173,7 @@ mod regional_tests {
     /// bricks among them; a brick of it emptied by the world reduced up through its ancestors, the nodes showing them changed.
     #[test]
     fn a_regional_tree_samples_its_nodes_where_the_eye_wants_them() {
-        let scenes = std::path::Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+        let scenes = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !scenes.is_dir() {
             eprintln!("the oracle's scenes not found: skipped");
             return;

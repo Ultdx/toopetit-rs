@@ -3325,7 +3325,7 @@ mod tests {
     /// much of the ground (no forest ending in a line where the stamping stops), and none without the option (the oracle's).
     #[test]
     fn the_far_canopy_covers_the_ground_as_the_stamped_trees_do() {
-        let scenes = std::path::PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let scenes = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !scenes.is_dir() {
             return;
         }

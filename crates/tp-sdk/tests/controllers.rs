@@ -16,7 +16,7 @@ use tp_sdk::game::vehicle::{Pilot, VehicleKind, nearest_vehicle, vehicles};
 use tp_voxel::Palette;
 use tp_world::{FIXED_DT, VoxelWorld};
 
-const SCENES: &str = "C:/Development/Projects/test-voxel-engine/scenes";
+const SCENES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes");
 
 /// A flat ground (`new_empty`), its columns 20 m around the origin loaded.
 fn world() -> VoxelWorld {

@@ -25,7 +25,7 @@ fn scenes_dir(args: &[String]) -> PathBuf {
     if let Some(d) = flag_value(args, "scenes-dir") {
         return PathBuf::from(d);
     }
-    [PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes"), PathBuf::from("../test-voxel-engine/scenes")]
+    [PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"))]
         .into_iter()
         .find(|p| p.is_dir())
         .unwrap_or_else(|| PathBuf::from("scenes"))

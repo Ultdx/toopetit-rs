@@ -47,7 +47,7 @@ fn p3(v: &Value) -> [f64; 3] {
 
 #[test]
 fn an_actor_walks_falls_limp_and_comes_back_through_the_public_api() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

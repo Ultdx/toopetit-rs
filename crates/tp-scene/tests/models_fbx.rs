@@ -143,7 +143,7 @@ fn fbx_files_of_the_oracles_generator_are_its_model_data() {
 
 #[test]
 fn erika_from_mixamo_is_the_oracles_model_data() {
-    let scenes = "C:/Development/Projects/test-voxel-engine/examples/demo-game-toopetitcraft/scenes";
+    let scenes = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/exploration-demo/scenes");
     let golden = format!("{DATA}/local/erika.vox.json.gz");
     let spec_file = format!("{DATA}/local/erika-spec.json");
     if !Path::new(&golden).is_file() || !Path::new(&format!("{scenes}/models/local/erika-archer.fbx")).is_file() {

@@ -144,7 +144,7 @@ fn regional_objects_saved_and_read_back_by_block_as_the_oracles() {
         let g: Arc<dyn VoxelGenerator + Send + Sync> = match c["kind"].as_str().unwrap() {
             "structure" => Arc::new(EmptyGenerator),
             _ => {
-                let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+                let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
                 if !scenes.is_dir() {
                     eprintln!("the oracle's scenes not found: {name} skipped");
                     continue;

@@ -10,7 +10,7 @@ use tp_scene::{FsAssetSource, load_scene};
 use tp_world::{Command, FIXED_DT, Mode, VoxelWorld, WorldHitTarget};
 
 fn world() -> Option<VoxelWorld> {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return None;
@@ -437,7 +437,7 @@ fn a_lying_ragdoll_touches_the_floor_and_its_tone_holds_on_the_ground() {
 /// scene's, then it stands in the dunes as it does in its own scene, each part's cells of the same entries.
 #[test]
 fn the_actor_tool_stands_a_character_in_a_scene_without_one() {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     let Some(mut home) = world() else { return };
     let source = FsAssetSource::new(dir);
     let mut w = VoxelWorld::from_loaded_scene(&load_scene("dunes", &source).unwrap());

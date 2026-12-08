@@ -50,7 +50,7 @@ The programs find them on their own; `--scenes-dir=<folder>` points them elsewhe
 
 Some scenes (`test-mixamo`, the demo's player) use characters and animations from Mixamo, which cannot be redistributed: put your own
 download in the scene folder's `models/local/` (ignored by git), under the names the scene gives. Without it, the scenes still load,
-without those characters.
+without those characters, and the exploration demo's player is the engine's generated humanoid.
 
 ### Programs
 
@@ -96,8 +96,8 @@ build for `wasm32-unknown-unknown`.
 ## Tests and the oracle
 
 `cargo test --workspace` compares the port against golden data dumped from the TypeScript engine (`crates/*/tests/data/`, written by
-`tools/oracle/`). Some tests and benchmarks still read the scenes from the TypeScript engine's folder on the author's machine and are
-skipped when it is not there, so a fresh checkout runs fewer of them.
+`tools/oracle/`), on the scenes of this repository. The few tests that need Mixamo's files (`models/local/`) or another of the
+TypeScript engine's demo games are skipped when those files are not there.
 
 ## Documentation
 

@@ -40,7 +40,7 @@ fn bricks_of(o: &VoxelObject) -> Vec<(u32, String)> {
 
 #[test]
 fn place_puts_down_what_the_oracle_does() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

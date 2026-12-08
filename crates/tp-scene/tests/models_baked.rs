@@ -96,7 +96,7 @@ fn snowxels_baked_reindeer_reads_with_its_parts_and_skeleton() {
 /// golden), field by field (every part's brick runs, its palette and colours, its skeleton and clips' arrays).
 #[test]
 fn models_voxelised_from_their_glb_are_the_oracles_data() {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

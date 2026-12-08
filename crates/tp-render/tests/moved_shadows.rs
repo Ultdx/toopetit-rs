@@ -61,7 +61,7 @@ impl Shots {
 /// The pixels the block and its shadow darken, and those still dark once it moved away, as the game moves it (`body`) or not: one
 /// renderer, the scene settled without the block, with it, then once it moved 400 m away.
 fn moved(body: bool) -> Option<(usize, usize)> {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return None;

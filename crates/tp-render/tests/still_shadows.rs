@@ -16,7 +16,7 @@ fn light(rgba: &[u8]) -> Vec<f32> {
 
 #[test]
 fn without_the_taa_the_fortress_holds_still_and_its_shadows_are_clean() {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         return eprintln!("the oracle's scenes not found: skipped");
     }

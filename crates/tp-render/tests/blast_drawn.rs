@@ -42,7 +42,7 @@ fn frame(w: &mut VoxelWorld, r: &mut VoxelRenderer, ctx: &GpuContext, t: &Offscr
 
 /// `n` blasts of the game's tool shot from `back` metres at the scattered objects nearest a rock and at the ground between them.
 fn blasted(back: f64, n: u32) {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         return eprintln!("the oracle's scenes not found: skipped");
     }

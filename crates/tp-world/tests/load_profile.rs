@@ -11,7 +11,7 @@ use tp_world::VoxelWorld;
 #[test]
 #[ignore]
 fn where_a_scenes_load_goes() {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     let list = std::env::var("TP_SCENES").unwrap_or_else(|_| "fortress,test-castle".into());
     for name in list.split(',') {
         let t = Instant::now();

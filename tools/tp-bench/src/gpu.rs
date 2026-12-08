@@ -21,9 +21,8 @@ fn locate_scenes_dir(args: &[String]) -> PathBuf {
         return PathBuf::from(dir);
     }
     for cand in [
-        PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes"),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")),
         PathBuf::from("scenes"),
-        PathBuf::from("../test-voxel-engine/scenes"),
     ] {
         if cand.is_dir() {
             return cand;

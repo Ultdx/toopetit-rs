@@ -9,7 +9,7 @@ use tp_world::{Command, FIXED_DT, VoxelWorld};
 
 #[test]
 fn blasts_in_a_full_atlas_show_what_the_columns_hold() {
-    let scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         return;
     }

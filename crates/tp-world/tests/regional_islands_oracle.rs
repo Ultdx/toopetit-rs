@@ -141,7 +141,7 @@ fn check(name: &str, v: &mut impl Target, seeds: &[IVec3], c: &Value) -> Vec<Str
 fn bounded_island_searches_as_the_oracles() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/regional/islands-golden.json");
     let golden: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     let mut building: Option<(Arc<dyn VoxelGenerator + Send + Sync>, IVec3)> = None;
     let (mut wrong, mut checked) = (Vec::new(), 0);
     for c in golden["cases"].as_array().unwrap() {

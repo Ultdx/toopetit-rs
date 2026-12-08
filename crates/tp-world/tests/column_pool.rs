@@ -10,7 +10,7 @@ use tp_voxel::{BrickKey, SparseVolume};
 use tp_world::{CraterRecord, FIXED_DT, Mode, TerrainColumn, TerrainStream, VoxelWorld};
 
 fn world(id: &str) -> Option<VoxelWorld> {
-    let scenes_dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes_dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return None;

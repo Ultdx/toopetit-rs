@@ -12,7 +12,7 @@ use tp_voxel::{BRICK_CELLS, NodeContent};
 
 use crate::flag_value;
 
-const DEFAULT_SCENES_DIR: &str = r"C:\Development\Projects\test-voxel-engine\scenes";
+const DEFAULT_SCENES_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes");
 
 struct ParityReport {
     total_nodes: usize,

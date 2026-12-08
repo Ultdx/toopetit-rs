@@ -2840,7 +2840,7 @@ mod tests {
     /// and seeds); the events cleared, none again and the sky's numbers as without weather.
     #[test]
     fn the_renderer_draws_the_world_weathers_flashes() {
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !oracle_scenes.is_dir() {
             return;
         }
@@ -2882,7 +2882,7 @@ mod tests {
     /// frame with one across the view differs from it without.
     #[test]
     fn a_bullets_tracer_is_drawn() {
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !oracle_scenes.is_dir() {
             return;
         }
@@ -2912,7 +2912,7 @@ mod tests {
     /// `GpuNodePool.prepare`): inside the dunes' cabin, 60 cm over its floor, the tree's leaf is not the dune's sand.
     #[test]
     fn the_dunes_cabin_is_carved_out_of_the_terrains_tree() {
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !oracle_scenes.is_dir() {
             return;
         }
@@ -2936,7 +2936,7 @@ mod tests {
 
     #[test]
     fn headless_render_lab_and_dunes_produce_valid_images() {
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !oracle_scenes.is_dir() {
             return;
         }
@@ -2983,7 +2983,7 @@ mod tests {
     /// more (Yohan, 29/11: the terrain and the trees coarse until the eye came near, for seconds to minutes).
     #[test]
     fn the_terrain_tree_refines_after_the_eye_crosses_into_other_roots() {
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !oracle_scenes.is_dir() {
             return;
         }
@@ -3034,7 +3034,7 @@ mod tests {
     /// from dark there, every crown's shade darker for a second (Yohan, 04/12: the shadows that flash darker while moving).
     #[test]
     fn the_shade_keeps_its_light_when_the_root_window_moves() {
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !oracle_scenes.is_dir() {
             return;
         }
@@ -3081,7 +3081,7 @@ mod tests {
     /// at once), and the rendered ground turns snow-covered without dropping subtrees.
     #[test]
     fn the_terrain_tree_updates_lying_snow_progressively() {
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !oracle_scenes.is_dir() {
             return;
         }
@@ -3142,7 +3142,7 @@ mod tests {
     #[test]
     fn a_cut_tree_is_drawn_once() {
         use tp_scene::scatter::instance_cell;
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !oracle_scenes.is_dir() {
             return;
         }
@@ -3264,7 +3264,7 @@ mod tests {
 
     #[test]
     fn sky_grid_propagation_stays_aligned_with_columns() {
-        let oracle_scenes = PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let oracle_scenes = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !oracle_scenes.is_dir() {
             return;
         }

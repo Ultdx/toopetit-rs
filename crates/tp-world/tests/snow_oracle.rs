@@ -21,7 +21,7 @@ use tp_voxel::{BRICK_CELLS, BrickKey, NodeContent, SparseVolume};
 use tp_world::{Command, TerrainColumn, VoxelWorld, WeatherCommand};
 
 fn oracle_scenes_dir() -> Option<&'static Path> {
-    let p = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let p = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     p.is_dir().then_some(p)
 }
 

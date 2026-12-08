@@ -85,7 +85,7 @@ fn steps_at(r: &mut VoxelRenderer, ctx: &GpuContext, target: &OffscreenTarget, z
 
 #[test]
 fn the_pyramids_face_keeps_its_light_across_the_levels() {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         return eprintln!("the oracle's scenes not found: skipped");
     }

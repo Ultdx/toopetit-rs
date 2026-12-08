@@ -12,7 +12,7 @@ use tp_world::VoxelWorld;
 
 #[test]
 fn test_machines_poses_match_the_oracle_after_300_steps() {
-    let scenes_dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes_dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return;

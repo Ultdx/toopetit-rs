@@ -43,7 +43,7 @@ fn rules_of(r: &Value) -> StructureRules {
 
 #[test]
 fn regional_lattices_from_their_design_as_the_oracles() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;
@@ -101,7 +101,7 @@ fn regional_lattices_from_their_design_as_the_oracles() {
 /// threads, calibrated, its dug bricks read as they are, nothing generated for it) holds less matter there than its design intact.
 #[test]
 fn a_regional_buildings_lattice_reads_its_design_and_its_edits() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

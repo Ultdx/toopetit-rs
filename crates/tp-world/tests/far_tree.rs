@@ -8,7 +8,7 @@ use tp_world::{Command, VoxelWorld};
 
 #[test]
 fn a_tool_reaches_a_tree_beyond_the_loaded_columns() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;
@@ -50,7 +50,7 @@ fn a_tool_reaches_a_tree_beyond_the_loaded_columns() {
 /// changed, so drawn again as an object of its own.
 #[test]
 fn a_dig_beside_the_trees_leaves_them_as_they_are() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

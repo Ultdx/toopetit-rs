@@ -10,7 +10,7 @@ use tp_scene::{FsAssetSource, load_scene};
 use tp_world::{FIXED_DT, VoxelWorld};
 
 fn world() -> Option<VoxelWorld> {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return None;
@@ -92,7 +92,7 @@ fn scene_actors_walk_their_paths_on_bodies() {
 /// ground, its idle clip played, its parts posed about it.
 #[test]
 fn the_demos_actors_from_erikas_fbx_stand_and_play_their_clip() {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/examples/demo-game-toopetitcraft/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/exploration-demo/scenes"));
     if !dir.join("models/local/erika-archer.fbx").is_file() {
         eprintln!("Erika (Mixamo, local only) not found: skipped");
         return;

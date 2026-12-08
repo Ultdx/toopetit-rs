@@ -69,7 +69,7 @@ fn fnv_cells(list: &[[i32; 3]]) -> String {
 
 #[test]
 fn a_regional_blasts_fracture_as_the_oracles() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;
@@ -181,7 +181,7 @@ fn a_regional_blasts_fracture_as_the_oracles() {
 /// whether the focus stays or leaves before it is written.
 #[test]
 fn the_worlds_blast_in_a_regional_building_is_the_goldens() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

@@ -25,8 +25,8 @@ use crate::{flag_value, has_flag};
 
 const SCENES: &str = "lab,test-river,dunes,demo-load,test-landscape,test-city,big-city,test-castle";
 const DIRS: [&str; 2] = [
-    "C:/Development/Projects/test-voxel-engine/scenes",
-    "C:/Development/Projects/test-voxel-engine/examples/demo-game-toopetitcraft/scenes",
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"),
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/exploration-demo/scenes"),
 ];
 /// The tools and how often each is picked.
 const TOOLS: &[(&str, u32)] = &[

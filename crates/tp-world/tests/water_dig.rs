@@ -9,7 +9,7 @@ use tp_world::{Command, FIXED_DT, VoxelWorld};
 
 #[test]
 fn a_pit_dug_at_test_rivers_bank_fills_from_the_river() {
-    let scenes_dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes_dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return;

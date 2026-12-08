@@ -4802,3 +4802,27 @@ the stack. `drop_later`'s 147 KB frame on its own thread is the same `VoxelWorld
 - `test-forest`: 1 / 0 frames over 33 ms on both sides.
 
 The noise between runs is larger than any difference: no rise. Kept.
+
+### Public Release (`main`) — 08/12/2026 : Licenses, README, Third-Party Notices; the Scenes in the Repository, Read by the Tests
+
+**Why:** the repository goes public on GitHub. A clone must build, run and test without the TypeScript oracle at its path on this
+computer.
+
+**Done:**
+- `LICENSE-MIT` and `LICENSE-APACHE` (the oracle's), `README.md`, and `THIRD_PARTY.md`: fdlibm, FreeBSD's `s_cbrt.c`, V8's BSD-3,
+  Khronos PBR Neutral, the minimal AgX (MIT: its header read on the author's page, which the oracle had left to confirm), the
+  published algorithms, where the test data comes from (aa0ddd4).
+- The oracle's committed scenes copied as they are (the same blobs): `scenes/` (52 files, 29 MB) and the demo game's into
+  `games/exploration-demo/scenes/` (7). Mixamo's files stay in the git-ignored `models/local/` folders; on this computer they were
+  copied there, so Erika stays (d7848a1).
+- The tests (83 files, 116 paths), `tp-bench`'s defaults and `tp-app` read the repository's scenes
+  (`concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")`), no longer the oracle's absolute path: on a clone they no longer skip. Left
+  on the oracle: Snowxel's reindeer (`models_baked.rs`: a model of another demo game, not in the repository) and `tools/oracle/`.
+- `exploration-demo`'s character read `test-models` from the demo's own folder only, which has none: without Mixamo's files the
+  player had no model. It reads the engine's scenes too: the generated humanoid, seen holding its pickaxe.
+
+**Checked:** `cargo check --workspace --all-targets`; `cargo test --workspace --no-fail-fast` (the tree with the other sessions'
+uncommitted work): 421 passed, 1 failed, 12 ignored, 572 s. The failure, `erikas_actors_as_the_oracles` (Mixamo, this computer only:
+"step 10 struck clip: port 2 oracle 0"), fails the same from the oracle's folder: not this change. Its local golden was dumped on
+01/12, before the oracle renamed Erika's clips on 05/12 (d1e2e44): likely to dump again.
+Not measured: nothing here touches a hot path. CI's run of the newly enabled tests on macOS and Linux is not seen yet.

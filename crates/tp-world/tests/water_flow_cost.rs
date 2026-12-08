@@ -11,7 +11,7 @@ use tp_world::{FIXED_DT, VoxelWorld};
 #[test]
 #[ignore]
 fn the_currents_cost_to_the_world() {
-    let dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return;

@@ -11,7 +11,7 @@ use tp_voxel::Setup;
 
 #[test]
 fn a_games_setup_gives_the_oracles_palette() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

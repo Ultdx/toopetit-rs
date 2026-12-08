@@ -21,7 +21,7 @@ fn golden() -> Value {
 
 /// `lab` built by the port, or `None` without the oracle's scenes on this computer.
 fn lab() -> Option<VoxelWorld> {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return None;

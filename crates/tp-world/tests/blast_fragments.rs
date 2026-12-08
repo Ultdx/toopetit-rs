@@ -11,7 +11,7 @@ use tp_world::{Command, FIXED_DT, VoxelWorld};
 
 #[test]
 fn a_blasts_pieces_come_to_rest_in_the_room() {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

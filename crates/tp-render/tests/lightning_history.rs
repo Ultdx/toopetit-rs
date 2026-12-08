@@ -27,7 +27,7 @@ fn lumas(r: &mut VoxelRenderer, ctx: &GpuContext, target: &OffscreenTarget, cam:
 
 #[test]
 fn a_flash_leaves_no_trail_on_the_clouds() {
-    let dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return;

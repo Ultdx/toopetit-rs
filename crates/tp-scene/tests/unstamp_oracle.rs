@@ -28,7 +28,7 @@ fn sig(c: &NodeContent) -> String {
 
 #[test]
 fn a_scattered_object_taken_out_of_the_tree_as_in_the_oracle() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

@@ -145,7 +145,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn oracle_lab_fingerprint_matches_exact_aeb5e64f() {
-        let scenes_dir = std::path::Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let scenes_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !scenes_dir.exists() {
             return;
         }
@@ -159,7 +159,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn oracle_all_26_scenes_load_and_validate() {
-        let scenes_dir = std::path::Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let scenes_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !scenes_dir.exists() {
             return;
         }
@@ -176,7 +176,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn oracle_dunes_column_matches_reference() {
-        let scenes_dir = std::path::Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+        let scenes_dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         if !scenes_dir.exists() {
             return;
         }
@@ -199,7 +199,7 @@ mod tests {
     #[test]
     fn oracle_demo_and_monde_scenes_load_and_validate() {
         let demo_dir = std::path::Path::new(
-            r"C:\Development\Projects\test-voxel-engine\examples\demo-game-toopetitcraft\scenes",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/exploration-demo/scenes"),
         );
         if !demo_dir.exists() {
             return;

@@ -24,7 +24,7 @@ fn scenes_dir(args: &[String]) -> PathBuf {
     if let Some(dir) = flag_value(args, "scenes-dir") {
         return PathBuf::from(dir);
     }
-    PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes")
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"))
 }
 
 fn pct(sorted: &[f64], p: f64) -> f64 {

@@ -12,7 +12,7 @@ use tp_world::{Command, ModifyOp, ModifyShape, UndoMode, VoxelWorld, WorldHitTar
 const FIXED_DT: f64 = 1.0 / 60.0;
 
 fn castle() -> Option<(VoxelWorld, ObjectId)> {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return None;

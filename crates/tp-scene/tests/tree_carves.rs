@@ -9,7 +9,7 @@ use tp_voxel::NodeContent;
 
 #[test]
 fn the_cpu_trees_nodes_are_carved_by_the_dunes_cabin() {
-    let scenes_dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes_dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return;

@@ -10,7 +10,7 @@ use tp_world::VoxelWorld;
 
 #[test]
 fn test_citys_flagged_objects_and_only_those_bear_themselves() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

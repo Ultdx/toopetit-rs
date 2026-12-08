@@ -7,15 +7,12 @@ use tp_scene::{FsAssetSource, TerrainChunkJob, load_scene};
 
 #[test]
 fn column_extents_and_unders_match_the_oracle() {
-    let root = Path::new(r"C:\Development\Projects\test-voxel-engine");
-    if !root.is_dir() {
-        eprintln!("oracle not found: skipped");
-        return;
-    }
+    // The workspace's root: the engine's scenes in `scenes/`, the demo's (`world`) in `games/exploration-demo/scenes/`.
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
     let golden: serde_json::Value = serde_json::from_str(include_str!("data/column-extents.json")).unwrap();
     let mut compared = 0;
     for (id, rows) in golden.as_object().unwrap() {
-        let dir = if id == "world" { root.join(r"examples\demo-game-toopetitcraft\scenes") } else { root.join("scenes") };
+        let dir = if id == "world" { root.join("games/exploration-demo/scenes") } else { root.join("scenes") };
         let loaded = load_scene(id, &FsAssetSource::new(&dir)).unwrap();
         let d = &loaded.description;
         let spec = d.terrain.clone().unwrap();
@@ -36,7 +33,7 @@ fn column_extents_and_unders_match_the_oracle() {
 
 #[test]
 fn a_column_made_from_its_kept_relief_has_the_cells_of_one_made_whole() {
-    let root = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !root.is_dir() {
         eprintln!("oracle not found: skipped");
         return;

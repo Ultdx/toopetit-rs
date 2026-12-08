@@ -285,7 +285,7 @@ fn far_strikes_leave_no_crater_where_no_column_is_loaded() {
 /// loaded, are counted and leave nothing, the step unhurt.
 #[test]
 fn test_weather_strikes_far_away_leave_nothing() {
-    let scenes = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return;

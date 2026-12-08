@@ -19,16 +19,15 @@ use tp_world::{FIXED_DT, Mode, VoxelWorld};
 
 fn locate_scenes_dir() -> PathBuf {
     for cand in [
-        PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes"),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")),
         PathBuf::from("scenes"),
         PathBuf::from("../../scenes"),
-        PathBuf::from("../../../test-voxel-engine/scenes"),
     ] {
         if cand.is_dir() {
             return cand;
         }
     }
-    panic!("oracle scenes directory not found");
+    panic!("the repository's scenes directory not found");
 }
 
 fn default_step_args(positions: Vec<f32>, velocities: Vec<f32>, dt: f32, h: f32) -> WaterStepArgs {

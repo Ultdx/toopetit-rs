@@ -84,13 +84,8 @@ impl CliConfig {
         };
         let scene_id = flag("scene").unwrap_or_else(|| "test-forest".to_string());
         let scenes_dir = flag("scenes-dir").map(PathBuf::from).unwrap_or_else(|| {
-            // The repository's own scenes first (`scenes/`), from the working folder or from the workspace's root.
-            for cand in [
-                PathBuf::from("scenes"),
-                PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")),
-                PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes"),
-                PathBuf::from("../test-voxel-engine/scenes"),
-            ] {
+            // The repository's scenes (`scenes/`), from the working folder or from the workspace's root.
+            for cand in [PathBuf::from("scenes"), PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"))] {
                 if cand.is_dir() {
                     return cand;
                 }

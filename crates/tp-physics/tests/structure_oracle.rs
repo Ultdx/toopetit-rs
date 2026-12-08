@@ -533,7 +533,7 @@ fn rules_are_the_worlds() {
     let mut problems = Vec::new();
     // (the built-in entries, the oracle's first 37; with its scenes, `test-city`'s palette whole)
     let mut palettes = vec![("built-in", Palette::new(), 37usize)];
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if scenes.is_dir() {
         let loaded = tp_scene::load_scene("test-city", &tp_scene::FsAssetSource::new(scenes)).unwrap();
         let n = g["palette"].as_array().unwrap().len();
@@ -568,7 +568,7 @@ fn rules_are_the_worlds() {
 // (live since the plan, structure step 1: the port's `test-city` volumes are the bricks the golden reads, step 6's objects)
 fn test_city_volumes_are_the_goldens() {
     let Some(g) = golden() else { return };
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;
@@ -623,7 +623,7 @@ fn the_rules_the_world_makes_give_way_as_the_oracles() {
     let Some(g) = golden() else { return };
     let want_rules = rules_of(&g["rules"]);
     // (the world's: its settings, `test-city`'s strength over the oracle's defaults, the scene's palette)
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     let palette = if scenes.is_dir() {
         tp_scene::load_scene("test-city", &tp_scene::FsAssetSource::new(scenes)).unwrap().palette
     } else {

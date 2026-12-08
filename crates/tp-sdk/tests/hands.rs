@@ -23,7 +23,7 @@ use tp_sdk::game::vehicle::{Pilot, vehicles};
 use tp_voxel::Palette;
 use tp_world::{Command, CommandOutcome, FIXED_DT, Mode, UndoMode, VoxelWorld};
 
-const SCENES: &str = "C:/Development/Projects/test-voxel-engine/scenes";
+const SCENES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes");
 
 fn world() -> VoxelWorld {
     let mut w = VoxelWorld::new_empty(Palette::new());

@@ -11,7 +11,7 @@ use tp_world::{FIXED_DT, VoxelWorld};
 
 #[test]
 fn test_seas_caves_flood_as_the_oracles() {
-    let scenes_dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes_dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return;

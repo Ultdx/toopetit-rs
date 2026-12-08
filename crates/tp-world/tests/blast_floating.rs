@@ -10,7 +10,7 @@ use tp_voxel::{BrickKey, NodeContent, SparseVolume};
 use tp_world::{Command, FIXED_DT, VoxelWorld};
 
 fn river() -> Option<VoxelWorld> {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return None;

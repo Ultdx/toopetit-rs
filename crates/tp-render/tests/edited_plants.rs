@@ -11,7 +11,7 @@ use tp_world::{Command, VoxelWorld};
 
 #[test]
 fn a_dig_beside_plants_leaves_them_whole() {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         return eprintln!("the oracle's scenes not found: skipped");
     }

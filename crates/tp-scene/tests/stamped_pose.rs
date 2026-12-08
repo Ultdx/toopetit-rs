@@ -8,7 +8,7 @@ use tp_scene::{FsAssetSource, TerrainChunkJob, build_scene_objects, load_scene, 
 
 #[test]
 fn the_renderers_regions_hold_the_worlds_scattered_objects() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;
@@ -59,7 +59,7 @@ fn the_renderers_regions_hold_the_worlds_scattered_objects() {
 /// at its first change, its voxels must stand where those cells were.
 #[test]
 fn a_stamped_objects_voxels_stand_where_the_object_draws_them() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

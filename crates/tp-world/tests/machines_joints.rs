@@ -47,7 +47,7 @@ fn set_target(world: &mut VoxelWorld, id: &str, target: f64, drop_keys: bool) {
 
 #[test]
 fn test_machines_rigid_joints_hold_their_stops_follow_their_motors_and_rest() {
-    let scenes_dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes_dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return;

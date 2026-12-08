@@ -98,7 +98,7 @@ fn make_dunes_world(scenes_dir: &Path, water_spec: SceneWater, init_columns: Opt
 
 #[test]
 fn lava_setting_wet_cool_and_unloaded_matches_oracle() {
-    let scenes_dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes_dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return;
@@ -290,7 +290,7 @@ fn lava_setting_wet_cool_and_unloaded_matches_oracle() {
 
 #[test]
 fn deferred_setup_edits_vs_ground_and_reload_probe_match_oracle() {
-    let scenes_dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes_dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return;

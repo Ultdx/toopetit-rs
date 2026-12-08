@@ -11,7 +11,7 @@ use tp_physics::{ShallowConfig, ShallowWater, WaterCommand, WaterThread};
 /// over 2 cm), what was poured and kept, the awake tiles and the step's time.
 fn front(args: &[String]) -> ExitCode {
     let num = |k: &str, d: f64| crate::flag_value(args, k).and_then(|s| s.parse().ok()).unwrap_or(d);
-    let dir = std::path::Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     let scene = crate::flag_value(args, "scene").unwrap_or("test-river");
     let loaded = match tp_scene::load_scene(scene, &tp_scene::FsAssetSource::new(dir)) {
         Ok(l) => l,

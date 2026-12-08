@@ -9,7 +9,7 @@ use tp_voxel::NodeContent;
 
 #[test]
 fn an_edit_far_away_is_reduced_by_the_generator() {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         return eprintln!("the oracle's scenes not found: skipped");
     }
@@ -95,7 +95,7 @@ fn block_on_ground(r: &mut VoxelRenderer, ctx: &GpuContext, target: &OffscreenTa
 
 #[test]
 fn a_far_edit_on_the_ground_is_the_cpus() {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         return eprintln!("the oracle's scenes not found: skipped");
     }

@@ -22,8 +22,8 @@ use std::time::Instant;
 
 use crate::flag_value;
 
-const ORACLE_SCENES: &str = "C:/Development/Projects/test-voxel-engine/scenes";
-const DEMO_SCENES: &str = "C:/Development/Projects/test-voxel-engine/examples/demo-game-toopetitcraft/scenes";
+const ORACLE_SCENES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes");
+const DEMO_SCENES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/exploration-demo/scenes");
 
 /// A part's speed at its corner (the oracle's `o.velocity`: its body's velocity at the object's position), its body asleep or not.
 fn part_state(w: &VoxelWorld, o: tp_physics::ObjectId) -> Option<(f64, bool, DVec3)> {

@@ -12,7 +12,7 @@ use tp_world::{FIXED_DT, VoxelWorld};
 
 #[test]
 fn the_rowboat_floats_on_the_sea_as_in_the_oracle() {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

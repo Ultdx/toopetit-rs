@@ -43,7 +43,7 @@ fn same(a: &Value, b: &Value) -> bool {
 
 #[test]
 fn step_rules_run_as_the_oracles() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

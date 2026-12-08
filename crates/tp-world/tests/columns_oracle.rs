@@ -28,7 +28,7 @@ fn load_golden() -> Value {
 }
 
 fn oracle_world(id: &str) -> Option<VoxelWorld> {
-    let scenes = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return None;

@@ -61,17 +61,21 @@ const THROW: f64 = 8.0;
 
 impl Demo {
     /// The character's model: the first of the scene's own the Actor tool knows (Erika), else the Actor tool's read from the folder.
+    /// Then the same read from the engine's scenes (`scenes/` at the workspace's root): `test-models`' humanoid without Mixamo's files.
     fn model(cx: &mut GameContext) -> Option<(&'static str, &'static str)> {
         if let Some(&(m, clip, _)) = ACTOR_TOOL_MODELS.iter().find(|(m, ..)| cx.world.knows_model(m)) {
             return Some((m, clip));
         }
-        let source = FsAssetSource::new(cx.scenes_dir);
-        for &(m, clip, scene) in ACTOR_TOOL_MODELS {
-            if let Ok(Some(added)) = read_scene_model(scene, m, &source) {
-                if matches!(cx.world.add_model(&added), Ok(true)) {
-                    cx.palette_grew();
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes");
+        for dir in [cx.scenes_dir, engine.as_path()] {
+            let source = FsAssetSource::new(dir);
+            for &(m, clip, scene) in ACTOR_TOOL_MODELS {
+                if let Ok(Some(added)) = read_scene_model(scene, m, &source) {
+                    if matches!(cx.world.add_model(&added), Ok(true)) {
+                        cx.palette_grew();
+                    }
+                    return Some((m, clip));
                 }
-                return Some((m, clip));
             }
         }
         None

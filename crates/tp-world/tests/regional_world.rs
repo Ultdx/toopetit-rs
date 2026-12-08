@@ -13,7 +13,7 @@ use tp_world::{Command, Mode, VoxelWorld, WorldHitTarget};
 const FIXED_DT: f64 = 1.0 / 60.0;
 
 fn castle() -> Option<VoxelWorld> {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return None;
@@ -117,7 +117,7 @@ fn a_regional_keep_is_generated_where_it_is_read() {
 /// Every regional building stands at its first support check, read without keeping a brick of it.
 #[test]
 fn regional_buildings_stand_at_their_first_check() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         return;
     }

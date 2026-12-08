@@ -12,7 +12,7 @@ use tp_world::model_actors::{ActorHit, HitKind, ModelActor};
 use tp_world::{Command, CommandOutcome, FIXED_DT, Mode, VoxelWorld};
 
 fn scene() -> Option<LoadedScene> {
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return None;
@@ -449,7 +449,7 @@ fn rays_pick_an_actors_parts_as_the_oracles() {
 #[test]
 fn erikas_actors_as_the_oracles() {
     let local = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/local/actors-erika.json");
-    let dir = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !local.is_file() || !dir.join("models/local/erika-archer.fbx").is_file() {
         eprintln!("Erika (Mixamo, local only) not found: skipped");
         return;

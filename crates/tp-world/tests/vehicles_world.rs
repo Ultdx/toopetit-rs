@@ -10,7 +10,7 @@ use tp_world::{Command, FIXED_DT, VoxelWorld};
 
 #[test]
 fn the_scenes_vehicles_drive_and_leave_ruts() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;
@@ -75,7 +75,7 @@ fn the_scenes_vehicles_drive_and_leave_ruts() {
 /// presses only its parked vehicles' settling.
 #[test]
 fn a_walker_leaves_footprints_in_the_snow() {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return;

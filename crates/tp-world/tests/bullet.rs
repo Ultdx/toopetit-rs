@@ -8,7 +8,7 @@ use tp_scene::{FsAssetSource, load_scene};
 use tp_world::{Command, CommandOutcome, FIXED_DT, VoxelWorld};
 
 fn world(id: &str) -> Option<VoxelWorld> {
-    let scenes_dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let scenes_dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes_dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return None;

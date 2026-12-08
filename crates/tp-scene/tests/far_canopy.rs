@@ -6,7 +6,7 @@ use std::path::Path;
 use tp_scene::{FsAssetSource, TerrainChunkJob, load_scene};
 
 fn job_of(scene: &str) -> Option<(TerrainChunkJob, tp_scene::TerrainSpec, tp_voxel::Palette)> {
-    let scenes = Path::new("C:/Development/Projects/test-voxel-engine/scenes");
+    let scenes = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !scenes.is_dir() {
         eprintln!("the oracle's scenes not found: skipped");
         return None;

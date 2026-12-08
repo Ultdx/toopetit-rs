@@ -7,7 +7,7 @@ use tp_scene::{FsAssetSource, load_scene};
 
 #[test]
 fn the_sea_goes_on_past_its_rings() {
-    let dir = Path::new(r"C:\Development\Projects\test-voxel-engine\scenes");
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.is_dir() {
         eprintln!("oracle scenes not found: skipped");
         return;
