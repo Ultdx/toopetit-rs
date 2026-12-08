@@ -126,10 +126,11 @@ fn locate_base_scenes_dir(args: &[String]) -> PathBuf {
     if let Some(d) = flag_value(args, "scenes-dir") {
         return PathBuf::from(d);
     }
+    // The repository's scenes first (from the working folder or the workspace's root), the TypeScript engine's last.
     for cand in [
-        PathBuf::from(r"C:\Development\Projects\test-voxel-engine\scenes"),
-        PathBuf::from("../test-voxel-engine/scenes"),
         PathBuf::from("scenes"),
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")),
+        PathBuf::from("../test-voxel-engine/scenes"),
     ] {
         if cand.is_dir() {
             return cand;
@@ -467,10 +468,14 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // The exploration demo's scenes (`demo`): the repository's, or the TypeScript engine's demo game's.
     let demo_scenes_dir = cfg
         .scenes_dir
         .parent()
-        .map(|p| p.join("examples").join("demo-game-toopetitcraft").join("scenes"))
+        .map(|p| {
+            let here = p.join("games").join("exploration-demo").join("scenes");
+            if here.is_dir() { here } else { p.join("examples").join("demo-game-toopetitcraft").join("scenes") }
+        })
         .unwrap_or_default();
     let source = LayeredAssetSource::new([
         cfg.custom_dir.clone(),
