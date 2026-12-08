@@ -1,0 +1,111 @@
+# toopetit-rs
+
+**A native, cross-platform voxel engine for centimetre-scale worlds that can be taken apart, in Rust.**
+
+![big-city in tp-app](docs/reports/2026-12-01-regional-big-city-tp-app.webp)
+
+`toopetit-rs` draws worlds made of 1 cm voxels, from the grains of sand at your feet to hills kilometres away, and lets every part of
+them be dug, blown up, broken, burnt or built on. It is the native rewrite of **toopetit**, a TypeScript + WebGPU engine by the same
+author: same scene format, same algorithms, checked against it number for number, without the browser's ceilings (one address space,
+in-process Rapier, threads, `wgpu` on Vulkan, DX12 and Metal).
+
+> **Status: 0.1, in active development.** Scenes, APIs and file formats still change. It is tuned and measured on one reference machine
+> (Ryzen 7 5700X, RTX 2070, Windows). The development log is [`CAPTAINS_LOG.md`](CAPTAINS_LOG.md).
+
+## What it does
+
+- **One volumetric format.** Terrain and objects are trees of 16³ bricks of 1 cm voxels. The renderer casts one ray per pixel into them
+  and stops where a cell becomes smaller than its pixel: the level of detail is continuous, and caves, overhangs and buildings cost
+  what flat ground costs.
+- **Work only where the world changes.** Terrain is described by procedural generators plus the bricks that were edited; columns are
+  streamed and generated on the GPU or on worker threads, and an edit costs in proportion to what it changes.
+- **Destruction.** Digging, building, shooting and explosions; materials that fracture into pieces; buildings that collapse when their
+  supports go; sand, gravel and snow that slide to their angle of repose; vehicles that dent in a crash; ruts and footprints.
+- **Physics.** [Rapier](https://rapier.rs) for the bodies, with a floating origin so that 14 km away keeps 1 cm precision; static matter
+  read straight from its voxels; wheeled and tracked vehicles, planes and boats; ragdolls and animated characters from FBX models.
+- **Fluids and weather.** Shallow water for lakes, rivers and the sea, particle water, lava, fire that spreads; clouds, rain, snow,
+  lightning and wind.
+- **Rendering.** Sun shadow maps, sky and torch light grids (a closed cave stays dark), TAA / SMAA / FXAA, bloom, tone mapping,
+  height fog, reflections, and optional image styles.
+- **Games.** A game SDK (`tp_sdk::game`: controls, characters, vehicles, camera rig, tools, weather) over a host that runs the world at
+  60 Hz; the editor uses the same controllers.
+
+## Getting started
+
+You need stable Rust (the workspace uses edition 2024) and a GPU with Vulkan, DX12 or Metal.
+
+```bash
+cargo build --release
+cargo test --workspace
+```
+
+### Scenes
+
+Scenes are `voxel-scene/1` JSON files (terrain, objects, materials, looks, weather). **They are not in this repository yet**: today they
+are the TypeScript engine's (its `scenes/` folder, and `examples/demo-game-toopetitcraft/scenes` for the demo game). Point the programs
+at a folder of scenes with `--scenes-dir=<folder>`.
+
+Some scenes use characters from Mixamo, which cannot be redistributed: put your own download where the scene expects it. Without it,
+the exploration demo falls back to a generated humanoid.
+
+### Programs
+
+```bash
+# The editor and sandbox: fly around, dig, blow up, pour water, drive (F3 opens the panels)
+cargo run --release -p tp-app -- --scenes-dir=<folder> --scene=test-forest
+
+# The starter game, written on the game SDK alone
+cargo run --release -p exploration-demo -- --scenes-dir=<folder> --scene=demo
+
+# Benchmarks and checks (shaders, column, ragdoll, gpu, collapse, crash, water, load, stream, play...)
+cargo run --release -p tp-bench -- shaders
+cargo run --release -p tp-bench -- ragdoll --count=16,32
+
+# Bake a model off line (voxel-model/1)
+cargo run --release -p tp-bake -- model.fbx --id=name
+```
+
+`tp-app`'s controls: hold the right mouse button to look around, `WASD` / arrows with `Space` and `C` to fly (`Shift` faster), the left
+mouse button to apply the active tool (`1`..`9`, `0` for the torch), `E` to get in or out of a vehicle, `P` to pause, `Z` / `Y` to undo
+and redo, `F5` to reload the scene from disk, `F3` for the panels.
+
+## Workspace
+
+| Crate | What it holds |
+| --- | --- |
+| `tp-math` | Math, deterministic random numbers, hashes and noise, with JavaScript's `Math` reproduced to the bit where the oracle needs it |
+| `tp-voxel` | Bricks, brick slabs and trees, occupancy masks, octahedral normals |
+| `tp-scene` | The scene format, its loader and validator, procedural generators, scatter, models (FBX, glTF) |
+| `tp-sdk` | The geometry SDK and the game SDK (`tp_sdk::game`) |
+| `tp-physics` | Rapier with a floating origin, voxel contacts, granular matter, fractures, structures, crashes, vehicles, water |
+| `tp-world` | The simulated world: streamed terrain, objects, actors, water, fire, weather, game rules |
+| `tp-render` | The `wgpu` renderer and its WGSL shaders (`shaders/`, hot-reloaded) |
+| `tp-game` | The game host: a window and the world stepped at 60 Hz around a game |
+| `tp-app` | The editor and sandbox (`winit`, `wgpu`, `egui`) |
+| `games/exploration-demo` | The starter game |
+| `tools/tp-bench`, `tools/tp-bake` | Benchmarks and validation; the off-line model baker |
+| `tools/oracle` | Node scripts that dump the TypeScript engine's results as golden data |
+
+The core crates (`tp-math`, `tp-voxel`, `tp-scene`, `tp-sdk`, `tp-physics`, `tp-world`) never depend on `wgpu`, `winit` or `egui`, and
+build for `wasm32-unknown-unknown`.
+
+## Tests and the oracle
+
+`cargo test --workspace` compares the port against golden data dumped from the TypeScript engine (`crates/*/tests/data/`, written by
+`tools/oracle/`). Tests that read the TypeScript engine's scenes directly look for it at a fixed path on the author's machine and are
+skipped when it is not there, so a fresh checkout runs fewer of them.
+
+## Documentation
+
+- [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md): the roadmap, the architecture and the performance targets.
+- [`AGENTS.md`](AGENTS.md): the rules every change follows (crate dependencies, invariants, how performance is measured).
+- [`CAPTAINS_LOG.md`](CAPTAINS_LOG.md): the development log, with every measurement.
+- [`docs/plans/`](docs/plans) and [`docs/reports/`](docs/reports): plans and before/after pictures.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option. Code and data that
+came from elsewhere are listed in [`THIRD_PARTY.md`](THIRD_PARTY.md).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work by you, as defined in the
+Apache-2.0 license, shall be dual-licensed as above, without any additional terms or conditions.
