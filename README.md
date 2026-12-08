@@ -30,6 +30,14 @@ in-process Rapier, threads, `wgpu` on Vulkan, DX12 and Metal).
 - **Games.** A game SDK (`tp_sdk::game`: controls, characters, vehicles, camera rig, tools, weather) over a host that runs the world at
   60 Hz; the editor uses the same controllers.
 
+<p align="center">
+  <img src="docs/reports/2026-12-08-forest-craters.webp" width="49%" alt="Blast craters across test-forest's meadow, the wood behind">
+  <img src="docs/reports/2026-12-08-galleon-bay.webp" width="49%" alt="The exploration demo's Spanish galleon at anchor in its bay">
+</p>
+
+*Left: seven blasts across `test-forest`'s meadow, down to the rock, the wood behind. Right: the exploration demo's Spanish galleon at
+anchor in its bay.*
+
 ## Getting started
 
 You need stable Rust (the workspace uses edition 2024) and a GPU with Vulkan, DX12 or Metal.
