@@ -1,0 +1,1492 @@
+{
+  "format": "voxel-scene/1",
+  "name": "Hollow Alveolar Brick House (Showcase)",
+  "detail": "Custom showcase scene for Shot 8: grounded 2x3 hollow alveolar brick cottage with crisp whitewash paint for live voxel painting and a realistic wall breach explosion.",
+  "seed": 9,
+  "imports": [
+    "prefabs/village.json",
+    "prefabs/furniture.json",
+    "prefabs/plants.json"
+  ],
+  "world": {
+    "killDepth": 1
+  },
+  "environment": {
+    "sky": [
+      0.14,
+      0.34,
+      0.8
+    ],
+    "fog": [
+      0.7,
+      0.76,
+      0.86
+    ],
+    "viewDistance": 1000,
+    "fogStart": 0.7,
+    "fogHeight": 0,
+    "fogFalloff": 0.05,
+    "fogHeightDensity": 0.006,
+    "scatter": 0.02
+  },
+  "camera": {
+    "target": [
+      0.0,
+      1.8,
+      -4.5
+    ],
+    "distance": 10.5,
+    "yaw": 3.55,
+    "pitch": 0.22,
+    "maxDistance": 1500
+  },
+  "walk": {
+    "eye": [
+      -6.5,
+      2.2,
+      -10.5
+    ],
+    "label": "Walk to the brick house"
+  },
+  "player": {
+    "spawn": [
+      -6.5,
+      2.2,
+      -10.5
+    ]
+  },
+  "palette": [
+    {
+      "id": "red-brick",
+      "matter": "brick",
+      "look": {
+        "id": "red-brick",
+        "color": [
+          0.64,
+          0.24,
+          0.13
+        ],
+        "roughness": 0.86,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.35,
+            "octaves": 2,
+            "color": [
+              0.74,
+              0.31,
+              0.17
+            ],
+            "amount": 0.42,
+            "low": [
+              0.46,
+              0.16,
+              0.09
+            ],
+            "lowAmount": 0.42,
+            "bump": 0.25,
+            "seed": 11
+          }
+        ]
+      }
+    },
+    {
+      "id": "mortar",
+      "matter": "concrete",
+      "look": {
+        "id": "mortar",
+        "color": [
+          0.78,
+          0.76,
+          0.71
+        ],
+        "roughness": 0.94,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.8,
+            "octaves": 2,
+            "color": [
+              0.85,
+              0.83,
+              0.78
+            ],
+            "amount": 0.22,
+            "low": [
+              0.66,
+              0.64,
+              0.59
+            ],
+            "lowAmount": 0.22,
+            "seed": 19
+          }
+        ]
+      }
+    },
+    {
+      "id": "foundation",
+      "matter": "stone",
+      "look": {
+        "id": "foundation",
+        "color": [
+          0.54,
+          0.52,
+          0.48
+        ],
+        "roughness": 0.92,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.18,
+            "octaves": 2,
+            "color": [
+              0.62,
+              0.6,
+              0.56
+            ],
+            "amount": 0.35,
+            "low": [
+              0.43,
+              0.41,
+              0.38
+            ],
+            "lowAmount": 0.35,
+            "bump": 0.3,
+            "seed": 7
+          }
+        ]
+      }
+    },
+    {
+      "id": "timber-beam",
+      "matter": "wood",
+      "look": {
+        "id": "timber-beam",
+        "color": [
+          0.56,
+          0.37,
+          0.2
+        ],
+        "roughness": 0.84,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": [
+              0.08,
+              0.6,
+              0.6
+            ],
+            "octaves": 2,
+            "color": [
+              0.66,
+              0.45,
+              0.25
+            ],
+            "amount": 0.35,
+            "low": [
+              0.42,
+              0.26,
+              0.13
+            ],
+            "lowAmount": 0.35,
+            "seed": 23
+          }
+        ]
+      }
+    },
+    {
+      "id": "white-paint",
+      "matter": "brick",
+      "look": {
+        "id": "white-paint",
+        "color": [
+          0.94,
+          0.93,
+          0.9
+        ],
+        "roughness": 0.78,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.55,
+            "octaves": 2,
+            "color": [
+              0.98,
+              0.97,
+              0.95
+            ],
+            "amount": 0.14,
+            "low": [
+              0.85,
+              0.84,
+              0.8
+            ],
+            "lowAmount": 0.16,
+            "bump": 0.12,
+            "seed": 23
+          }
+        ]
+      }
+    }
+  ],
+  "prefabs": {
+    "brick-cottage-wip": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          640,
+          320,
+          480
+        ]
+      },
+      "masonry": {
+        "only": "red-brick",
+        "material": "mortar",
+        "kind": "hollow",
+        "course": 20,
+        "length": 44,
+        "depth": 22,
+        "wall": 2,
+        "joint": 1,
+        "channels": [
+          2,
+          3
+        ],
+        "offset": [
+          20,
+          28,
+          20
+        ]
+      },
+      "root": {
+        "op": "union",
+        "children": [
+          {
+            "op": "box",
+            "size": [
+              640,
+              28,
+              480
+            ],
+            "material": "foundation",
+            "transform": {
+              "position": [
+                0,
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              140,
+              14,
+              48
+            ],
+            "material": "foundation",
+            "transform": {
+              "position": [
+                250,
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "op": "difference",
+            "base": {
+              "op": "union",
+              "material": "red-brick",
+              "children": [
+                {
+                  "op": "box",
+                  "size": [
+                    600,
+                    140,
+                    22
+                  ],
+                  "transform": {
+                    "position": [
+                      20,
+                      28,
+                      20
+                    ]
+                  }
+                },
+                {
+                  "op": "box",
+                  "size": [
+                    244,
+                    100,
+                    22
+                  ],
+                  "transform": {
+                    "position": [
+                      20,
+                      168,
+                      20
+                    ]
+                  }
+                },
+                {
+                  "op": "box",
+                  "size": [
+                    244,
+                    60,
+                    22
+                  ],
+                  "transform": {
+                    "position": [
+                      376,
+                      168,
+                      20
+                    ]
+                  }
+                },
+                {
+                  "op": "box",
+                  "size": [
+                    154,
+                    40,
+                    22
+                  ],
+                  "transform": {
+                    "position": [
+                      466,
+                      228,
+                      20
+                    ]
+                  }
+                },
+                {
+                  "op": "box",
+                  "size": [
+                    600,
+                    240,
+                    22
+                  ],
+                  "transform": {
+                    "position": [
+                      20,
+                      28,
+                      438
+                    ]
+                  }
+                },
+                {
+                  "op": "box",
+                  "size": [
+                    22,
+                    240,
+                    440
+                  ],
+                  "transform": {
+                    "position": [
+                      20,
+                      28,
+                      20
+                    ]
+                  }
+                },
+                {
+                  "op": "box",
+                  "size": [
+                    22,
+                    240,
+                    440
+                  ],
+                  "transform": {
+                    "position": [
+                      598,
+                      28,
+                      20
+                    ]
+                  }
+                }
+              ]
+            },
+            "subtract": [
+              {
+                "op": "box",
+                "size": [
+                  112,
+                  208,
+                  36
+                ],
+                "transform": {
+                  "position": [
+                    264,
+                    28,
+                    12
+                  ]
+                }
+              },
+              {
+                "op": "box",
+                "size": [
+                  104,
+                  80,
+                  36
+                ],
+                "transform": {
+                  "position": [
+                    86,
+                    108,
+                    12
+                  ]
+                }
+              },
+              {
+                "op": "box",
+                "size": [
+                  104,
+                  80,
+                  36
+                ],
+                "transform": {
+                  "position": [
+                    448,
+                    108,
+                    12
+                  ]
+                }
+              },
+              {
+                "op": "box",
+                "size": [
+                  36,
+                  100,
+                  120
+                ],
+                "transform": {
+                  "position": [
+                    12,
+                    108,
+                    180
+                  ]
+                }
+              },
+              {
+                "op": "box",
+                "size": [
+                  36,
+                  100,
+                  120
+                ],
+                "transform": {
+                  "position": [
+                    592,
+                    108,
+                    180
+                  ]
+                }
+              },
+              {
+                "op": "box",
+                "size": [
+                  132,
+                  100,
+                  36
+                ],
+                "transform": {
+                  "position": [
+                    254,
+                    108,
+                    430
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "op": "box",
+            "size": [
+              124,
+              10,
+              28
+            ],
+            "material": "foundation",
+            "transform": {
+              "position": [
+                76,
+                98,
+                17
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              124,
+              10,
+              28
+            ],
+            "material": "foundation",
+            "transform": {
+              "position": [
+                438,
+                98,
+                17
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              28,
+              10,
+              136
+            ],
+            "material": "foundation",
+            "transform": {
+              "position": [
+                17,
+                98,
+                172
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              28,
+              10,
+              136
+            ],
+            "material": "foundation",
+            "transform": {
+              "position": [
+                595,
+                98,
+                172
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              136,
+              14,
+              26
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                70,
+                188,
+                18
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              136,
+              14,
+              26
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                432,
+                188,
+                18
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              26,
+              14,
+              148
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                18,
+                208,
+                166
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              26,
+              14,
+              148
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                596,
+                208,
+                166
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              14,
+              208,
+              16
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                264,
+                28,
+                23
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              14,
+              208,
+              16
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                362,
+                28,
+                23
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              136,
+              16,
+              26
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                242,
+                236,
+                18
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              16,
+              16,
+              444
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                23,
+                268,
+                18
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              16,
+              16,
+              444
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                601,
+                268,
+                18
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              604,
+              16,
+              16
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                18,
+                268,
+                441
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              220,
+              16,
+              16
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                20,
+                268,
+                23
+              ]
+            }
+          },
+          {
+            "op": "repeat",
+            "count": [
+              3,
+              1,
+              1
+            ],
+            "step": [
+              72,
+              0,
+              0
+            ],
+            "child": {
+              "op": "box",
+              "size": [
+                12,
+                16,
+                440
+              ],
+              "material": "timber-beam",
+              "transform": {
+                "position": [
+                  52,
+                  284,
+                  20
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "brick-pallet": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          140,
+          100,
+          110
+        ]
+      },
+      "masonry": {
+        "only": "red-brick",
+        "material": "mortar",
+        "kind": "hollow",
+        "course": 20,
+        "length": 44,
+        "depth": 22,
+        "wall": 2,
+        "joint": 1,
+        "channels": [
+          2,
+          3
+        ],
+        "offset": [
+          8,
+          12,
+          8
+        ]
+      },
+      "root": {
+        "op": "union",
+        "children": [
+          {
+            "op": "box",
+            "size": [
+              140,
+              12,
+              110
+            ],
+            "material": "timber-beam",
+            "transform": {
+              "position": [
+                0,
+                0,
+                0
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              132,
+              60,
+              88
+            ],
+            "material": "red-brick",
+            "transform": {
+              "position": [
+                4,
+                12,
+                8
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              88,
+              20,
+              44
+            ],
+            "material": "red-brick",
+            "transform": {
+              "position": [
+                4,
+                72,
+                8
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "timber-scaffold": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          240,
+          140,
+          92
+        ]
+      },
+      "root": {
+        "op": "union",
+        "material": "timber-beam",
+        "children": [
+          {
+            "op": "box",
+            "size": [
+              10,
+              132,
+              10
+            ],
+            "transform": {
+              "position": [
+                6,
+                0,
+                6
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              10,
+              132,
+              10
+            ],
+            "transform": {
+              "position": [
+                6,
+                0,
+                76
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              10,
+              132,
+              10
+            ],
+            "transform": {
+              "position": [
+                224,
+                0,
+                6
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              10,
+              132,
+              10
+            ],
+            "transform": {
+              "position": [
+                224,
+                0,
+                76
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              240,
+              8,
+              84
+            ],
+            "transform": {
+              "position": [
+                0,
+                116,
+                4
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              228,
+              8,
+              8
+            ],
+            "transform": {
+              "position": [
+                6,
+                56,
+                6
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              228,
+              8,
+              8
+            ],
+            "transform": {
+              "position": [
+                6,
+                56,
+                78
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "lumber-stack": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          260,
+          48,
+          80
+        ]
+      },
+      "root": {
+        "op": "union",
+        "material": "timber-beam",
+        "children": [
+          {
+            "op": "box",
+            "size": [
+              16,
+              10,
+              76
+            ],
+            "transform": {
+              "position": [
+                28,
+                0,
+                2
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              16,
+              10,
+              76
+            ],
+            "transform": {
+              "position": [
+                216,
+                0,
+                2
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              260,
+              10,
+              22
+            ],
+            "transform": {
+              "position": [
+                0,
+                10,
+                4
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              260,
+              10,
+              22
+            ],
+            "transform": {
+              "position": [
+                0,
+                10,
+                29
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              260,
+              10,
+              22
+            ],
+            "transform": {
+              "position": [
+                0,
+                10,
+                54
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              250,
+              10,
+              22
+            ],
+            "transform": {
+              "position": [
+                5,
+                22,
+                16
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              250,
+              10,
+              22
+            ],
+            "transform": {
+              "position": [
+                5,
+                22,
+                42
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              240,
+              10,
+              22
+            ],
+            "transform": {
+              "position": [
+                10,
+                34,
+                29
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "yard-clearing": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          1000,
+          12,
+          1000
+        ]
+      },
+      "root": {
+        "op": "box",
+        "size": [
+          1000,
+          8,
+          1000
+        ],
+        "material": "foundation",
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ]
+        }
+      }
+    }
+  },
+  "terrain": {
+    "id": "terrain",
+    "name": "Mountains",
+    "material": "stone",
+    "smooth": true,
+    "generator": {
+      "type": "terrain",
+      "params": {
+        "seed": 9,
+        "base": 1500,
+        "amplitude": 400,
+        "wavelength": 9000,
+        "direction": 0.4,
+        "warp": 0,
+        "roughness": 8,
+        "octaves": 4,
+        "mountains": 49000,
+        "mountainScale": 150000,
+        "mountainOctaves": 7,
+        "surface": "grass",
+        "under": "stone",
+        "surfaceDepth": 12,
+        "strata": [
+          {
+            "upTo": 12000,
+            "surface": "grass"
+          },
+          {
+            "upTo": 30000,
+            "surface": "stone"
+          },
+          {
+            "surface": "snow"
+          }
+        ],
+        "steep": {
+          "slope": 1,
+          "surface": "stone"
+        }
+      }
+    },
+    "origin": [
+      2380,
+      -16.25,
+      -2766
+    ],
+    "height": 768,
+    "blocks": {
+      "depth": 128,
+      "headroom": 64
+    },
+    "tree": {
+      "rootLevel": 9,
+      "roots": [
+        26,
+        8,
+        26
+      ]
+    },
+    "stream": {
+      "radius": 6,
+      "margin": 1.5
+    },
+    "scatter": [
+      {
+        "id": "tree",
+        "name": "Tree",
+        "generator": {
+          "type": "tree",
+          "params": {
+            "depth": 3
+          }
+        },
+        "material": "wood",
+        "dims": [
+          360,
+          450,
+          360
+        ],
+        "density": 0.025,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "below": 100,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true
+      },
+      {
+        "id": "rock",
+        "name": "Rock",
+        "generator": {
+          "type": "superellipsoid",
+          "params": {
+            "exponent": 2.4,
+            "threshold": 0.88
+          }
+        },
+        "material": "stone",
+        "smooth": true,
+        "dims": [
+          65,
+          45,
+          60
+        ],
+        "density": 0.04,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "below": 500
+      },
+      {
+        "id": "grass",
+        "name": "Grasses",
+        "prefab": "grass-tuft",
+        "material": "stem",
+        "density": 0.45,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "below": 120
+      },
+      {
+        "id": "flowers",
+        "name": "Flowers",
+        "prefab": "flowers",
+        "material": "stem",
+        "density": 0.12,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "below": 100
+      },
+      {
+        "id": "fern",
+        "name": "Fern",
+        "prefab": "fern",
+        "material": "foliage",
+        "density": 0.04,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "below": 100
+      },
+      {
+        "id": "boulder",
+        "name": "Mossy rock",
+        "prefab": "mossy-boulder",
+        "material": "stone",
+        "density": 0.004,
+        "variants": 3,
+        "placeMode": "lowest",
+        "sink": 0.12,
+        "physics": {
+          "boxBudget": 2
+        },
+        "below": 120
+      },
+      {
+        "id": "bush",
+        "name": "Bush",
+        "prefab": "bush",
+        "material": "foliage",
+        "density": 0.025,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "below": 110
+      }
+    ]
+  },
+  "objects": [
+    {
+      "id": "brick-house",
+      "name": "Hollow alveolar brick cottage",
+      "mode": "STATIC",
+      "prefab": "brick-cottage-wip",
+      "material": "red-brick",
+      "position": [
+        1.0,
+        0.0,
+        -5.0
+      ],
+      "yaw": 0,
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.12,
+      "placement": "replace",
+      "physics": {
+        "boxBudget": 8
+      }
+    },
+    {
+      "id": "scaffold-front",
+      "name": "Timber scaffold",
+      "mode": "STATIC",
+      "prefab": "timber-scaffold",
+      "material": "timber-beam",
+      "position": [
+        5.0,
+        0.0,
+        -6.5
+      ],
+      "yaw": 0,
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.05,
+      "physics": {
+        "boxBudget": 4
+      }
+    },
+    {
+      "id": "brick-pallet-1",
+      "name": "Hollow brick pallet",
+      "mode": "STATIC",
+      "prefab": "brick-pallet",
+      "material": "red-brick",
+      "position": [
+        -1.2,
+        0.0,
+        -6.8
+      ],
+      "yaw": 12,
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.04,
+      "physics": {
+        "boxBudget": 2
+      }
+    },
+    {
+      "id": "brick-pallet-2",
+      "name": "Hollow brick pallet",
+      "mode": "STATIC",
+      "prefab": "brick-pallet",
+      "material": "red-brick",
+      "position": [
+        -2.8,
+        0.0,
+        -6.2
+      ],
+      "yaw": -8,
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.04,
+      "physics": {
+        "boxBudget": 2
+      }
+    },
+    {
+      "id": "lumber-1",
+      "name": "Lumber stack",
+      "mode": "STATIC",
+      "prefab": "lumber-stack",
+      "material": "timber-beam",
+      "position": [
+        8.4,
+        0.0,
+        -4.6
+      ],
+      "yaw": 84,
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.04,
+      "physics": {
+        "boxBudget": 2
+      }
+    },
+    {
+      "id": "front-yard-clear",
+      "name": "Buried courtyard marker",
+      "mode": "STATIC",
+      "prefab": "yard-clearing",
+      "material": "foundation",
+      "position": [
+        -2.0,
+        0.0,
+        -14.0
+      ],
+      "yaw": 0,
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 1.4,
+      "physics": {
+        "boxBudget": 1
+      }
+    }
+  ],
+  "views": [
+    {
+      "id": "build",
+      "label": "Hollow alveolar brick house",
+      "detail": "Grounded hollow terracotta brick cottage with exposed 2x3 alveoli",
+      "icon": "⌂",
+      "target": [
+        4.2,
+        1.8,
+        -2.6
+      ],
+      "distance": 11.0,
+      "yaw": 3.45,
+      "pitch": 0.22
+    }
+  ]
+}

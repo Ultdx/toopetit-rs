@@ -1,0 +1,238 @@
+{
+  "format": "voxel-scene/1",
+  "name": "Alpine Rock Explosion (Showcase)",
+  "detail": "Custom showcase scene for Shot 7: sunlit alpine mountainside facing the 480 m snowy summit with a sculpted jagged granite crag poised to shatter into crisp 1 cm Voronoi chunks.",
+  "seed": 9,
+  "imports": [
+    "prefabs/village.json",
+    "prefabs/furniture.json",
+    "prefabs/plants.json"
+  ],
+  "world": {
+    "killDepth": 1
+  },
+  "environment": {
+    "sky": [0.14, 0.34, 0.8],
+    "fog": [0.7, 0.76, 0.86],
+    "viewDistance": 1000,
+    "fogStart": 0.7,
+    "fogHeight": 0,
+    "fogFalloff": 0.05,
+    "fogHeightDensity": 0.006,
+    "scatter": 0.02
+  },
+  "camera": {
+    "target": [-1.8, 1.8, 3.8],
+    "distance": 8.5,
+    "yaw": 3.35,
+    "pitch": 0.16,
+    "maxDistance": 1500
+  },
+  "walk": {
+    "eye": [0, 1, 0],
+    "label": "Walk in the valley"
+  },
+  "player": {
+    "spawn": [0, 1, 0]
+  },
+  "palette": [
+    {
+      "id": "alpine-granite",
+      "matter": "stone",
+      "look": {
+        "id": "alpine-granite",
+        "color": [0.47, 0.46, 0.45],
+        "roughness": 0.9,
+        "layers": [
+          {
+            "noise": "ridged",
+            "basis": "gradient",
+            "scale": 0.09,
+            "octaves": 3,
+            "color": [0.62, 0.61, 0.59],
+            "amount": 0.55,
+            "low": [0.31, 0.30, 0.29],
+            "lowAmount": 0.55,
+            "bump": 0.5,
+            "crevice": 0.5,
+            "seed": 13
+          },
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.45,
+            "octaves": 2,
+            "color": [0.56, 0.55, 0.53],
+            "amount": 0.35,
+            "low": [0.35, 0.34, 0.33],
+            "lowAmount": 0.35,
+            "bump": 0.25,
+            "seed": 29
+          }
+        ]
+      }
+    },
+    {
+      "id": "alpine-moss",
+      "matter": "grass",
+      "look": {
+        "id": "alpine-moss",
+        "color": [0.27, 0.39, 0.16],
+        "roughness": 0.94,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.5,
+            "octaves": 2,
+            "color": [0.38, 0.48, 0.21],
+            "amount": 0.45,
+            "low": [0.18, 0.27, 0.10],
+            "lowAmount": 0.45,
+            "seed": 5
+          }
+        ]
+      }
+    }
+  ],
+  "prefabs": {
+    "alpine-monolith": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [0, 0, 0],
+        "max": [240, 250, 200]
+      },
+      "root": {
+        "op": "clip",
+        "min": [0, 0, 0],
+        "max": [240, 250, 200],
+        "child": {
+          "op": "union",
+          "material": "alpine-granite",
+          "children": [
+            {
+              "op": "ellipsoid",
+              "radii": [108, 72, 88],
+              "transform": { "position": [118, 74, 100], "rotate": [0, 18, 6] }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [74, 96, 66],
+              "transform": { "position": [98, 134, 94], "rotate": [8, -22, -10] }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [64, 68, 58],
+              "transform": { "position": [162, 102, 114], "rotate": [-12, 28, 14] }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [54, 48, 52],
+              "transform": { "position": [68, 94, 128], "rotate": [14, 35, -8] }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [46, 22, 42],
+              "material": "alpine-moss",
+              "transform": { "position": [100, 220, 94], "rotate": [5, 10, -8] }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [42, 18, 36],
+              "material": "alpine-moss",
+              "transform": { "position": [162, 158, 114], "rotate": [-6, 15, 10] }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "terrain": {
+    "id": "terrain",
+    "name": "Mountains",
+    "material": "stone",
+    "smooth": true,
+    "generator": {
+      "type": "terrain",
+      "params": {
+        "seed": 9,
+        "base": 1500,
+        "amplitude": 400,
+        "wavelength": 9000,
+        "direction": 0.4,
+        "warp": 0,
+        "roughness": 8,
+        "octaves": 4,
+        "mountains": 49000,
+        "mountainScale": 150000,
+        "mountainOctaves": 7,
+        "surface": "grass",
+        "under": "stone",
+        "surfaceDepth": 12,
+        "strata": [
+          { "upTo": 12000, "surface": "grass" },
+          { "upTo": 30000, "surface": "stone" },
+          { "surface": "snow" }
+        ],
+        "steep": { "slope": 1, "surface": "stone" }
+      }
+    },
+    "origin": [2380, -16.25, -2766],
+    "height": 768,
+    "blocks": { "depth": 128, "headroom": 64 },
+    "tree": { "rootLevel": 9, "roots": [26, 8, 26] },
+    "stream": { "radius": 6, "margin": 1.5 },
+    "scatter": [
+      { "id": "tree", "name": "Tree", "generator": { "type": "tree", "params": { "depth": 3 } }, "material": "wood", "dims": [360, 450, 360], "density": 0.022, "placeMode": "centre", "sink": 0.04, "below": 100, "physics": { "boxBudget": 2 }, "smooth": true },
+      { "id": "rock", "name": "Rock", "generator": { "type": "superellipsoid", "params": { "exponent": 2.4, "threshold": 0.88 } }, "material": "stone", "smooth": true, "dims": [65, 45, 60], "density": 0.04, "placeMode": "centre", "sink": 0.04, "below": 500 },
+      { "id": "grass", "name": "Grasses", "prefab": "grass-tuft", "material": "stem", "density": 0.45, "variants": 1, "placeMode": "centre", "sink": 0.02, "physics": { "boxBudget": 1 }, "below": 120 },
+      { "id": "flowers", "name": "Flowers", "prefab": "flowers", "material": "stem", "density": 0.12, "variants": 1, "placeMode": "centre", "sink": 0.02, "physics": { "boxBudget": 1 }, "below": 100 },
+      { "id": "fern", "name": "Fern", "prefab": "fern", "material": "foliage", "density": 0.04, "variants": 1, "placeMode": "centre", "sink": 0.02, "physics": { "boxBudget": 1 }, "smooth": true, "below": 100 },
+      { "id": "bush", "name": "Bush", "prefab": "bush", "material": "foliage", "density": 0.025, "variants": 1, "placeMode": "centre", "sink": 0.02, "physics": { "boxBudget": 1 }, "smooth": true, "below": 110 }
+    ]
+  },
+  "objects": [
+    {
+      "id": "hero-boulder",
+      "name": "Hero alpine granite crag",
+      "mode": "STATIC",
+      "prefab": "alpine-monolith",
+      "material": "alpine-granite",
+      "smooth": true,
+      "position": [-2.2, 0.0, 3.8],
+      "yaw": 16,
+      "placeOn": "terrain",
+      "placeMode": "centre",
+      "sink": 0.22,
+      "physics": { "boxBudget": 6 }
+    },
+    {
+      "id": "cabin",
+      "name": "Hut",
+      "mode": "STATIC",
+      "prefab": "cabin",
+      "material": "wood",
+      "position": [6.5, 0, -6.5],
+      "yaw": 30,
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.03,
+      "placement": "replace",
+      "physics": { "boxBudget": 6 },
+      "scale": 5
+    }
+  ],
+  "views": [
+    {
+      "id": "boulder",
+      "label": "Alpine monolith",
+      "detail": "Foreground granite crag with 480 m snowy summit behind",
+      "icon": "◆",
+      "target": [-2.2, 1.8, 3.8],
+      "distance": 8.0,
+      "yaw": 3.3,
+      "pitch": 0.14
+    }
+  ]
+}

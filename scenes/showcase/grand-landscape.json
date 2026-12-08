@@ -1,0 +1,2912 @@
+{
+  "format": "voxel-scene/1",
+  "name": "Grand 14 km Diverse Landscape & Ridge Camp (Showcase)",
+  "detail": "Custom showcase copy of test-landscape with rich multi-species forest diversity across the ridges and an explorer camp base at the massif overlook for Shots 12 and 13.",
+  "seed": 41,
+  "imports": [
+    "prefabs/plants.json",
+    "prefabs/species.json"
+  ],
+  "palette": [
+    {
+      "id": "p-bark",
+      "matter": "wood",
+      "look": {
+        "id": "p-bark",
+        "color": [
+          0.3,
+          0.22,
+          0.15
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-bark-light",
+      "matter": "wood",
+      "look": {
+        "id": "p-bark-light",
+        "color": [
+          0.78,
+          0.76,
+          0.7
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-foliage",
+      "matter": "foliage",
+      "look": {
+        "id": "p-foliage",
+        "color": [
+          0.24,
+          0.42,
+          0.14
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-foliage-dark",
+      "matter": "foliage",
+      "look": {
+        "id": "p-foliage-dark",
+        "color": [
+          0.14,
+          0.3,
+          0.1
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-foliage-light",
+      "matter": "foliage",
+      "look": {
+        "id": "p-foliage-light",
+        "color": [
+          0.46,
+          0.58,
+          0.2
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-needles",
+      "matter": "foliage",
+      "look": {
+        "id": "p-needles",
+        "color": [
+          0.1,
+          0.24,
+          0.13
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-grass",
+      "matter": "grass",
+      "look": {
+        "id": "p-grass",
+        "color": [
+          0.3,
+          0.46,
+          0.17
+        ],
+        "roughness": 0.92
+      }
+    },
+    {
+      "id": "p-bodywork",
+      "matter": "steel",
+      "look": {
+        "id": "p-bodywork",
+        "color": [
+          0.55,
+          0.06,
+          0.04
+        ],
+        "roughness": 0.3,
+        "metallic": 0.2
+      }
+    },
+    {
+      "id": "p-pane",
+      "matter": "plastic",
+      "look": {
+        "id": "p-pane",
+        "color": [
+          0.7,
+          0.8,
+          0.85
+        ],
+        "opacity": 0.25,
+        "tint": [
+          0.6,
+          0.75,
+          0.8
+        ],
+        "roughness": 0.05
+      }
+    },
+    {
+      "id": "p-tyre",
+      "matter": "rubber",
+      "look": {
+        "id": "p-tyre",
+        "color": [
+          0.035,
+          0.035,
+          0.04
+        ],
+        "roughness": 0.85
+      }
+    },
+    "e-bark-brown",
+    "e-bark-grey",
+    "e-bark-light",
+    "e-bark-russet",
+    "e-bark-dark",
+    "e-bark-green",
+    "e-foliage-green",
+    "e-foliage-dark",
+    "e-foliage-light",
+    "e-foliage-blue",
+    "e-foliage-yellow",
+    "e-foliage-olive",
+    "e-foliage-ginger",
+    "e-foliage-purple",
+    "e-foliage-silver",
+    "e-foliage-soft",
+    "e-needles",
+    "e-needles-blue",
+    {
+      "matter": "wood",
+      "id": "camp-log",
+      "look": {
+        "color": [
+          0.42,
+          0.27,
+          0.14
+        ],
+        "id": "camp-log",
+        "roughness": 0.88
+      }
+    },
+    {
+      "matter": "wood",
+      "id": "camp-plank",
+      "look": {
+        "color": [
+          0.58,
+          0.39,
+          0.21
+        ],
+        "id": "camp-plank",
+        "roughness": 0.84
+      }
+    },
+    {
+      "matter": "cloth",
+      "id": "camp-canvas",
+      "look": {
+        "color": [
+          0.74,
+          0.65,
+          0.48
+        ],
+        "id": "camp-canvas",
+        "roughness": 0.94
+      }
+    },
+    {
+      "matter": "stone",
+      "id": "camp-ember",
+      "look": {
+        "intensity": 5.5,
+        "color": [
+          1,
+          0.38,
+          0.06
+        ],
+        "emission": [
+          1,
+          0.42,
+          0.08
+        ],
+        "id": "camp-ember",
+        "roughness": 0.65
+      }
+    },
+    {
+      "id": "ridge-granite",
+      "matter": "stone",
+      "look": {
+        "id": "ridge-granite",
+        "color": [
+          0.09,
+          0.095,
+          0.105
+        ],
+        "roughness": 0.93,
+        "layers": [
+          {
+            "noise": "ridged",
+            "basis": "gradient",
+            "scale": 0.14,
+            "octaves": 3,
+            "color": [
+              0.21,
+              0.21,
+              0.22
+            ],
+            "amount": 0.72,
+            "low": [
+              0.03,
+              0.032,
+              0.038
+            ],
+            "lowAmount": 0.72,
+            "bump": 0.85,
+            "crevice": 0.78,
+            "seed": 19
+          },
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.5,
+            "octaves": 2,
+            "color": [
+              0.16,
+              0.16,
+              0.165
+            ],
+            "amount": 0.4,
+            "low": [
+              0.045,
+              0.048,
+              0.055
+            ],
+            "lowAmount": 0.4,
+            "bump": 0.35,
+            "seed": 37
+          }
+        ]
+      }
+    },
+    {
+      "id": "ridge-moss",
+      "matter": "grass",
+      "look": {
+        "id": "ridge-moss",
+        "color": [
+          0.08,
+          0.17,
+          0.055
+        ],
+        "roughness": 0.94,
+        "layers": [
+          {
+            "noise": "fractal",
+            "basis": "gradient",
+            "scale": 0.45,
+            "octaves": 2,
+            "color": [
+              0.14,
+              0.26,
+              0.08
+            ],
+            "amount": 0.45,
+            "low": [
+              0.045,
+              0.1,
+              0.03
+            ],
+            "lowAmount": 0.45,
+            "seed": 11
+          }
+        ]
+      }
+    },
+    {
+      "id": "ridge-ore",
+      "matter": "copper",
+      "look": {
+        "id": "ridge-ore",
+        "color": [
+          0.85,
+          0.38,
+          0.1
+        ],
+        "roughness": 0.38,
+        "metallic": 0.65
+      }
+    },
+    {
+      "id": "pickaxe-spark-hot",
+      "matter": "light",
+      "look": {
+        "id": "pickaxe-spark-hot",
+        "color": [
+          1.0,
+          0.96,
+          0.78
+        ],
+        "emission": [
+          18.0,
+          14.0,
+          5.5
+        ],
+        "intensity": 3.5
+      }
+    },
+    {
+      "id": "pickaxe-spark-amber",
+      "matter": "light",
+      "look": {
+        "id": "pickaxe-spark-amber",
+        "color": [
+          1.0,
+          0.58,
+          0.14
+        ],
+        "emission": [
+          14.0,
+          5.0,
+          0.75
+        ],
+        "intensity": 3.0
+      }
+    }
+  ],
+  "prefabs": {
+    "p-fir": {
+      "generator": {
+        "type": "tree",
+        "params": {
+          "trunk": "p-bark",
+          "foliage": "p-needles",
+          "leader": true,
+          "trunkRadius": 16,
+          "whorls": [
+            13,
+            17
+          ],
+          "whorlFrom": 0.1,
+          "whorlBranches": [
+            5,
+            7
+          ],
+          "whorlLength": [
+            0.14,
+            0.024
+          ],
+          "whorlTilt": [
+            -0.26,
+            0.12
+          ],
+          "whorlCurve": -0.06,
+          "pads": [
+            4,
+            6
+          ],
+          "padFrom": 0.22,
+          "padSize": 0.26,
+          "flatness": 0.42,
+          "spire": 1.85,
+          "flare": 0.52,
+          "roots": [
+            4,
+            6
+          ],
+          "core": 0.55
+        }
+      },
+      "size": [
+        520,
+        1180,
+        520
+      ]
+    },
+    "car-body": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          180,
+          125,
+          430
+        ]
+      },
+      "root": {
+        "op": "union",
+        "material": "p-bodywork",
+        "children": [
+          {
+            "op": "difference",
+            "base": {
+              "op": "roundedBox",
+              "size": [
+                176,
+                60,
+                430
+              ],
+              "radius": 10,
+              "transform": {
+                "position": [
+                  2,
+                  6,
+                  0
+                ]
+              }
+            },
+            "subtract": [
+              {
+                "op": "cylinder",
+                "radius": 41,
+                "height": 46,
+                "transform": {
+                  "position": [
+                    -1,
+                    15,
+                    80
+                  ],
+                  "rotation": [
+                    0,
+                    0,
+                    -0.70710678,
+                    0.70710678
+                  ]
+                }
+              },
+              {
+                "op": "cylinder",
+                "radius": 41,
+                "height": 46,
+                "transform": {
+                  "position": [
+                    135,
+                    15,
+                    80
+                  ],
+                  "rotation": [
+                    0,
+                    0,
+                    -0.70710678,
+                    0.70710678
+                  ]
+                }
+              },
+              {
+                "op": "cylinder",
+                "radius": 41,
+                "height": 46,
+                "transform": {
+                  "position": [
+                    -1,
+                    15,
+                    350
+                  ],
+                  "rotation": [
+                    0,
+                    0,
+                    -0.70710678,
+                    0.70710678
+                  ]
+                }
+              },
+              {
+                "op": "cylinder",
+                "radius": 41,
+                "height": 46,
+                "transform": {
+                  "position": [
+                    135,
+                    15,
+                    350
+                  ],
+                  "rotation": [
+                    0,
+                    0,
+                    -0.70710678,
+                    0.70710678
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "op": "roundedBox",
+            "size": [
+              150,
+              50,
+              205
+            ],
+            "radius": 14,
+            "transform": {
+              "position": [
+                15,
+                62,
+                110
+              ]
+            },
+            "material": "p-pane"
+          },
+          {
+            "op": "roundedBox",
+            "size": [
+              152,
+              7,
+              190
+            ],
+            "radius": 3,
+            "transform": {
+              "position": [
+                14,
+                108,
+                116
+              ]
+            }
+          },
+          {
+            "op": "box",
+            "size": [
+              178,
+              16,
+              8
+            ],
+            "transform": {
+              "position": [
+                1,
+                10,
+                422
+              ]
+            },
+            "material": "paint-black"
+          },
+          {
+            "op": "box",
+            "size": [
+              178,
+              16,
+              8
+            ],
+            "transform": {
+              "position": [
+                1,
+                10,
+                0
+              ]
+            },
+            "material": "paint-black"
+          },
+          {
+            "op": "box",
+            "size": [
+              26,
+              9,
+              3
+            ],
+            "transform": {
+              "position": [
+                14,
+                46,
+                427
+              ]
+            },
+            "material": "light"
+          },
+          {
+            "op": "box",
+            "size": [
+              26,
+              9,
+              3
+            ],
+            "transform": {
+              "position": [
+                140,
+                46,
+                427
+              ]
+            },
+            "material": "light"
+          }
+        ]
+      }
+    },
+    "car-wheel": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          22,
+          66,
+          66
+        ]
+      },
+      "root": {
+        "op": "union",
+        "children": [
+          {
+            "op": "difference",
+            "material": "p-tyre",
+            "transform": {
+              "position": [
+                0,
+                33,
+                33
+              ],
+              "rotation": [
+                0,
+                0,
+                -0.70710678,
+                0.70710678
+              ]
+            },
+            "base": {
+              "op": "cylinder",
+              "radius": 33,
+              "height": 22
+            },
+            "subtract": [
+              {
+                "op": "radialArray",
+                "count": 22,
+                "child": {
+                  "op": "box",
+                  "size": [
+                    5,
+                    22,
+                    3
+                  ],
+                  "transform": {
+                    "position": [
+                      29,
+                      0,
+                      -1.5
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "op": "cylinder",
+            "radius": 19,
+            "height": 22,
+            "transform": {
+              "position": [
+                0,
+                33,
+                33
+              ],
+              "rotation": [
+                0,
+                0,
+                -0.70710678,
+                0.70710678
+              ]
+            },
+            "material": "aluminium"
+          },
+          {
+            "op": "cylinder",
+            "radius": 7,
+            "height": 22,
+            "transform": {
+              "position": [
+                0,
+                33,
+                33
+              ],
+              "rotation": [
+                0,
+                0,
+                -0.70710678,
+                0.70710678
+              ]
+            },
+            "material": "paint-black"
+          }
+        ]
+      }
+    },
+    "camp-shelter": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          340,
+          260,
+          280
+        ]
+      },
+      "root": {
+        "op": "union",
+        "children": [
+          {
+            "transform": {
+              "position": [
+                10,
+                0,
+                10
+              ]
+            },
+            "material": "camp-plank",
+            "op": "box",
+            "size": [
+              320,
+              14,
+              260
+            ]
+          },
+          {
+            "transform": {
+              "position": [
+                16,
+                14,
+                16
+              ]
+            },
+            "material": "camp-log",
+            "op": "box",
+            "size": [
+              16,
+              175,
+              16
+            ]
+          },
+          {
+            "transform": {
+              "position": [
+                308,
+                14,
+                16
+              ]
+            },
+            "material": "camp-log",
+            "op": "box",
+            "size": [
+              16,
+              175,
+              16
+            ]
+          },
+          {
+            "transform": {
+              "position": [
+                16,
+                14,
+                248
+              ]
+            },
+            "material": "camp-log",
+            "op": "box",
+            "size": [
+              16,
+              125,
+              16
+            ]
+          },
+          {
+            "transform": {
+              "position": [
+                308,
+                14,
+                248
+              ]
+            },
+            "material": "camp-log",
+            "op": "box",
+            "size": [
+              16,
+              125,
+              16
+            ]
+          },
+          {
+            "transform": {
+              "position": [
+                16,
+                14,
+                250
+              ]
+            },
+            "material": "camp-log",
+            "op": "box",
+            "size": [
+              308,
+              125,
+              12
+            ]
+          },
+          {
+            "transform": {
+              "position": [
+                16,
+                14,
+                18
+              ]
+            },
+            "material": "camp-plank",
+            "op": "box",
+            "size": [
+              12,
+              135,
+              244
+            ]
+          },
+          {
+            "transform": {
+              "position": [
+                2,
+                186,
+                16
+              ]
+            },
+            "material": "camp-log",
+            "op": "box",
+            "size": [
+              336,
+              14,
+              16
+            ]
+          },
+          {
+            "transform": {
+              "position": [
+                2,
+                136,
+                248
+              ]
+            },
+            "material": "camp-log",
+            "op": "box",
+            "size": [
+              336,
+              14,
+              16
+            ]
+          },
+          {
+            "transform": {
+              "rotate": [
+                11,
+                0,
+                0
+              ],
+              "position": [
+                1,
+                166,
+                4
+              ]
+            },
+            "material": "camp-canvas",
+            "op": "box",
+            "size": [
+              338,
+              12,
+              276
+            ]
+          },
+          {
+            "transform": {
+              "position": [
+                36,
+                14,
+                172
+              ]
+            },
+            "material": "camp-plank",
+            "op": "box",
+            "size": [
+              120,
+              44,
+              64
+            ]
+          }
+        ]
+      }
+    },
+    "camp-firepit": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          120,
+          46,
+          120
+        ]
+      },
+      "root": {
+        "op": "union",
+        "children": [
+          {
+            "subtract": [
+              {
+                "radius": 38,
+                "op": "cylinder",
+                "transform": {
+                  "position": [
+                    60,
+                    4,
+                    60
+                  ]
+                },
+                "height": 30
+              }
+            ],
+            "op": "difference",
+            "base": {
+              "radius": 56,
+              "material": "stone",
+              "op": "cylinder",
+              "transform": {
+                "position": [
+                  60,
+                  0,
+                  60
+                ]
+              },
+              "height": 22
+            }
+          },
+          {
+            "radius": 36,
+            "material": "camp-ember",
+            "op": "cylinder",
+            "transform": {
+              "position": [
+                60,
+                4,
+                60
+              ]
+            },
+            "height": 10
+          },
+          {
+            "transform": {
+              "rotate": [
+                0,
+                22,
+                14
+              ],
+              "position": [
+                26,
+                12,
+                54
+              ]
+            },
+            "material": "camp-log",
+            "op": "box",
+            "size": [
+              68,
+              10,
+              12
+            ]
+          },
+          {
+            "transform": {
+              "rotate": [
+                0,
+                -35,
+                -14
+              ],
+              "position": [
+                26,
+                12,
+                54
+              ]
+            },
+            "material": "camp-log",
+            "op": "box",
+            "size": [
+              68,
+              10,
+              12
+            ]
+          },
+          {
+            "transform": {
+              "rotate": [
+                12,
+                78,
+                10
+              ],
+              "position": [
+                32,
+                14,
+                54
+              ]
+            },
+            "material": "camp-log",
+            "op": "box",
+            "size": [
+              56,
+              10,
+              12
+            ]
+          }
+        ]
+      }
+    },
+    "camp-crates": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          160,
+          115,
+          120
+        ]
+      },
+      "root": {
+        "op": "union",
+        "children": [
+          {
+            "transform": {
+              "position": [
+                6,
+                0,
+                10
+              ]
+            },
+            "material": "camp-plank",
+            "op": "box",
+            "size": [
+              66,
+              62,
+              66
+            ]
+          },
+          {
+            "transform": {
+              "position": [
+                3,
+                52,
+                7
+              ]
+            },
+            "material": "camp-log",
+            "op": "box",
+            "size": [
+              72,
+              10,
+              72
+            ]
+          },
+          {
+            "transform": {
+              "rotate": [
+                0,
+                16,
+                0
+              ],
+              "position": [
+                82,
+                0,
+                24
+              ]
+            },
+            "material": "camp-plank",
+            "op": "box",
+            "size": [
+              58,
+              52,
+              58
+            ]
+          },
+          {
+            "transform": {
+              "rotate": [
+                0,
+                -12,
+                0
+              ],
+              "position": [
+                16,
+                62,
+                18
+              ]
+            },
+            "material": "camp-canvas",
+            "op": "box",
+            "size": [
+              48,
+              44,
+              48
+            ]
+          }
+        ]
+      }
+    },
+    "camp-clearing-marker": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          1000,
+          12,
+          1000
+        ]
+      },
+      "root": {
+        "transform": {
+          "position": [
+            0,
+            0,
+            0
+          ]
+        },
+        "material": "stone",
+        "op": "box",
+        "size": [
+          1000,
+          8,
+          1000
+        ]
+      }
+    },
+    "camp-ridge": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": {
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          380,
+          320,
+          300
+        ]
+      },
+      "root": {
+        "op": "clip",
+        "min": [
+          0,
+          0,
+          0
+        ],
+        "max": [
+          380,
+          320,
+          300
+        ],
+        "child": {
+          "op": "union",
+          "material": "ridge-granite",
+          "children": [
+            {
+              "op": "ellipsoid",
+              "radii": [
+                148,
+                108,
+                118
+              ],
+              "transform": {
+                "position": [
+                  190,
+                  96,
+                  150
+                ],
+                "rotate": [
+                  0,
+                  15,
+                  5
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                112,
+                138,
+                96
+              ],
+              "transform": {
+                "position": [
+                  148,
+                  168,
+                  138
+                ],
+                "rotate": [
+                  8,
+                  -22,
+                  -10
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                104,
+                120,
+                92
+              ],
+              "transform": {
+                "position": [
+                  248,
+                  152,
+                  166
+                ],
+                "rotate": [
+                  -10,
+                  26,
+                  12
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                92,
+                86,
+                84
+              ],
+              "transform": {
+                "position": [
+                  104,
+                  104,
+                  178
+                ],
+                "rotate": [
+                  14,
+                  34,
+                  -8
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                86,
+                94,
+                78
+              ],
+              "transform": {
+                "position": [
+                  278,
+                  108,
+                  126
+                ],
+                "rotate": [
+                  -12,
+                  -28,
+                  14
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                78,
+                115,
+                72
+              ],
+              "transform": {
+                "position": [
+                  195,
+                  212,
+                  155
+                ],
+                "rotate": [
+                  6,
+                  18,
+                  -14
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                76,
+                68,
+                74
+              ],
+              "transform": {
+                "position": [
+                  196,
+                  108,
+                  224
+                ],
+                "rotate": [
+                  -8,
+                  12,
+                  6
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                74,
+                24,
+                62
+              ],
+              "material": "ridge-moss",
+              "transform": {
+                "position": [
+                  148,
+                  286,
+                  138
+                ],
+                "rotate": [
+                  4,
+                  12,
+                  -8
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                64,
+                22,
+                54
+              ],
+              "material": "ridge-moss",
+              "transform": {
+                "position": [
+                  248,
+                  256,
+                  166
+                ],
+                "rotate": [
+                  -5,
+                  16,
+                  10
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                26,
+                16,
+                22
+              ],
+              "material": "ridge-ore",
+              "transform": {
+                "position": [
+                  216,
+                  124,
+                  264
+                ],
+                "rotate": [
+                  8,
+                  -15,
+                  12
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                22,
+                14,
+                20
+              ],
+              "material": "ridge-ore",
+              "transform": {
+                "position": [
+                  272,
+                  118,
+                  224
+                ],
+                "rotate": [
+                  -6,
+                  24,
+                  -10
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                20,
+                14,
+                18
+              ],
+              "material": "ridge-ore",
+              "transform": {
+                "position": [
+                  162,
+                  108,
+                  254
+                ],
+                "rotate": [
+                  10,
+                  18,
+                  6
+                ]
+              }
+            },
+            {
+              "op": "ellipsoid",
+              "radii": [
+                22,
+                16,
+                20
+              ],
+              "material": "ridge-ore",
+              "transform": {
+                "position": [
+                  316,
+                  116,
+                  156
+                ],
+                "rotate": [
+                  4,
+                  -20,
+                  8
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "world": {
+    "killDepth": 1
+  },
+  "environment": {
+    "sky": [
+      0.16,
+      0.38,
+      0.8
+    ],
+    "fog": [
+      0.72,
+      0.78,
+      0.86
+    ],
+    "viewDistance": 10000,
+    "fogStart": 0.5,
+    "fogHeight": 0,
+    "fogFalloff": 0.004,
+    "fogHeightDensity": 8e-05,
+    "scatter": 0.02,
+    "smooth": true,
+    "sunMapWorld": 6000
+  },
+  "camera": {
+    "target": [
+      -4032,
+      66.95,
+      -2800
+    ],
+    "distance": 8,
+    "yaw": 1.571,
+    "pitch": 0.2,
+    "maxDistance": 10000
+  },
+  "walk": {
+    "eye": [
+      -4032,
+      67.65,
+      -2800
+    ],
+    "label": "Walk at the forest edge"
+  },
+  "player": {
+    "spawn": [
+      -4032,
+      66.35000000000001,
+      -2800
+    ]
+  },
+  "water": {
+    "sea": {
+      "level": 0,
+      "point": [
+        -6580,
+        0
+      ]
+    }
+  },
+  "terrain": {
+    "id": "terrain",
+    "name": "Landscape",
+    "material": "stone",
+    "smooth": true,
+    "origin": [
+      -7000,
+      -300,
+      -7000
+    ],
+    "height": 768,
+    "extent": {
+      "min": [
+        0,
+        0
+      ],
+      "max": [
+        21875,
+        21875
+      ]
+    },
+    "blocks": {
+      "depth": 128,
+      "headroom": 64
+    },
+    "tree": {
+      "rootLevel": 9,
+      "roots": [
+        26,
+        16,
+        26
+      ]
+    },
+    "stream": {
+      "radius": 6,
+      "margin": 1.5
+    },
+    "scatter": [
+      {
+        "id": "beech",
+        "name": "Beech",
+        "generator": {
+          "type": "tree",
+          "params": {
+            "depth": 3,
+            "trunkShare": 0.42,
+            "trunk": "p-bark",
+            "foliage": "p-foliage"
+          }
+        },
+        "material": "wood",
+        "dims": [
+          460,
+          640,
+          460
+        ],
+        "density": 0.011,
+        "variants": 4,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 1160
+      },
+      {
+        "id": "oak",
+        "name": "Oak",
+        "generator": {
+          "type": "tree",
+          "params": {
+            "depth": 4,
+            "trunkShare": 0.45,
+            "trunk": "p-bark",
+            "foliage": "p-foliage-dark"
+          }
+        },
+        "material": "wood",
+        "dims": [
+          700,
+          900,
+          700
+        ],
+        "density": 0.0045,
+        "variants": 4,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 1150
+      },
+      {
+        "id": "silver-birch",
+        "name": "Birch",
+        "generator": {
+          "type": "tree",
+          "params": {
+            "depth": 3,
+            "trunkShare": 0.55,
+            "trunk": "p-bark-light",
+            "foliage": "p-foliage-light"
+          }
+        },
+        "material": "wood",
+        "dims": [
+          320,
+          760,
+          320
+        ],
+        "density": 0.0065,
+        "variants": 4,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 320,
+        "below": 1170
+      },
+      {
+        "id": "fir",
+        "name": "Fir",
+        "prefab": "p-fir",
+        "material": "wood",
+        "density": 0.012,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.06,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 420,
+        "below": 1220
+      },
+      {
+        "id": "deciduous",
+        "name": "Scattered tree",
+        "generator": {
+          "type": "tree",
+          "params": {
+            "depth": 3,
+            "trunkShare": 0.4,
+            "trunk": "p-bark",
+            "foliage": "p-foliage"
+          }
+        },
+        "material": "wood",
+        "dims": [
+          420,
+          560,
+          420
+        ],
+        "density": 0.003,
+        "variants": 4,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 306,
+        "below": 1140
+      },
+      {
+        "id": "bracken",
+        "name": "Fern",
+        "prefab": "fern",
+        "material": "foliage",
+        "density": 0.03,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 1220
+      },
+      {
+        "id": "thicket",
+        "name": "Bush",
+        "prefab": "bush",
+        "material": "foliage",
+        "density": 0.01,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "smooth": true,
+        "above": 303,
+        "below": 1220
+      },
+      {
+        "id": "grasses",
+        "name": "Grasses",
+        "prefab": "grass-tuft",
+        "material": "stem",
+        "density": 0.05,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "decor": true,
+        "above": 302,
+        "below": 1220
+      },
+      {
+        "id": "blossoms",
+        "name": "Flowers",
+        "prefab": "flowers",
+        "material": "stem",
+        "density": 0.01,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {
+          "boxBudget": 1
+        },
+        "decor": true,
+        "above": 302,
+        "below": 1220
+      },
+      {
+        "id": "big-rock-mossy",
+        "name": "Mossy rock",
+        "prefab": "mossy-boulder",
+        "material": "stone",
+        "density": 0.002,
+        "variants": 3,
+        "placeMode": "lowest",
+        "sink": 0.12,
+        "physics": {
+          "boxBudget": 2
+        },
+        "above": 303,
+        "below": 1220
+      },
+      {
+        "id": "big-rock",
+        "name": "Rock",
+        "generator": {
+          "type": "superellipsoid",
+          "params": {
+            "exponent": 2.4,
+            "threshold": 0.88
+          }
+        },
+        "material": "stone",
+        "smooth": true,
+        "dims": [
+          90,
+          60,
+          80
+        ],
+        "density": 0.006,
+        "placeMode": "centre",
+        "sink": 0.05,
+        "above": 600,
+        "below": 1220
+      },
+      {
+        "id": "e-round-01",
+        "name": "Round broadleaf 1",
+        "prefab": "e-round-01",
+        "material": "wood",
+        "density": 0.0018,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 1165
+      },
+      {
+        "id": "e-round-03",
+        "name": "Round broadleaf 3",
+        "prefab": "e-round-03",
+        "material": "wood",
+        "density": 0.0018,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 1165
+      },
+      {
+        "id": "e-round-06",
+        "name": "Round broadleaf 6",
+        "prefab": "e-round-06",
+        "material": "wood",
+        "density": 0.0018,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 1165
+      },
+      {
+        "id": "e-round-09",
+        "name": "Round broadleaf 9",
+        "prefab": "e-round-09",
+        "material": "wood",
+        "density": 0.0018,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 1165
+      },
+      {
+        "id": "e-spread-01",
+        "name": "Spreading broadleaf 1",
+        "prefab": "e-spread-01",
+        "material": "wood",
+        "density": 0.0018,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 1165
+      },
+      {
+        "id": "e-spread-04",
+        "name": "Spreading broadleaf 4",
+        "prefab": "e-spread-04",
+        "material": "wood",
+        "density": 0.0018,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 1165
+      },
+      {
+        "id": "e-spread-07",
+        "name": "Spreading broadleaf 7",
+        "prefab": "e-spread-07",
+        "material": "wood",
+        "density": 0.0018,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 1165
+      },
+      {
+        "id": "e-spread-10",
+        "name": "Spreading broadleaf 10",
+        "prefab": "e-spread-10",
+        "material": "wood",
+        "density": 0.0018,
+        "variants": 2,
+        "placeMode": "centre",
+        "sink": 0.04,
+        "physics": {
+          "boxBudget": 2
+        },
+        "smooth": true,
+        "above": 310,
+        "below": 1165
+      }
+    ],
+    "generator": {
+      "type": "terrain",
+      "params": {
+        "seed": 41,
+        "base": 30600,
+        "amplitude": 0,
+        "wavelength": 30000,
+        "warp": 0,
+        "roughness": 4,
+        "octaves": 4,
+        "undulation": 40,
+        "undulationScale": 800,
+        "mounds": 150,
+        "moundScale": 2400,
+        "mountains": 22000,
+        "mountainScale": 220000,
+        "mountainOctaves": 6,
+        "surface": "p-grass",
+        "under": "stone",
+        "surfaceDepth": 12,
+        "soil": "soil",
+        "soilDepth": 60,
+        "strata": [
+          {
+            "upTo": 30250,
+            "surface": "sand"
+          },
+          {
+            "upTo": 118000,
+            "surface": "p-grass"
+          },
+          {
+            "upTo": 108000,
+            "surface": "stone"
+          },
+          {
+            "surface": "snow"
+          }
+        ],
+        "steep": {
+          "slope": 1,
+          "surface": "stone"
+        },
+        "heightmap": {
+          "origin": [
+            0,
+            0
+          ],
+          "step": 800,
+          "size": [
+            1751,
+            1751
+          ],
+          "file": "worlds/test-landscape/relief.bin",
+          "mode": "add"
+        },
+        "zones": [
+          {
+            "id": "forest",
+            "polygon": [
+              [
+                280000,
+                112000
+              ],
+              [
+                672000,
+                70000
+              ],
+              [
+                840000,
+                252000
+              ],
+              [
+                770000,
+                588000
+              ],
+              [
+                868000,
+                868000
+              ],
+              [
+                700000,
+                1330000
+              ],
+              [
+                420000,
+                1288000
+              ],
+              [
+                364000,
+                924000
+              ],
+              [
+                504000,
+                700000
+              ],
+              [
+                308000,
+                476000
+              ]
+            ],
+            "transition": 3000,
+            "cell": 1024
+          },
+          {
+            "id": "b-wet",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-wet.bin"
+            }
+          },
+          {
+            "id": "b-plain",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-plain.bin"
+            }
+          },
+          {
+            "id": "b-bank",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-bank.bin"
+            }
+          },
+          {
+            "id": "b-dry",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-dry.bin"
+            }
+          },
+          {
+            "id": "b-slope",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-slope.bin"
+            }
+          },
+          {
+            "id": "b-altitude",
+            "cell": 1024,
+            "grid": {
+              "origin": [
+                0,
+                0
+              ],
+              "size": [
+                1368,
+                1368
+              ],
+              "file": "worlds/test-landscape/b-altitude.bin"
+            }
+          }
+        ],
+        "rivers": [
+          {
+            "points": [
+              [
+                830400,
+                624800,
+                59550
+              ],
+              [
+                828000,
+                666400,
+                53073
+              ],
+              [
+                825600,
+                674400,
+                52100
+              ],
+              [
+                841600,
+                682400,
+                50375
+              ],
+              [
+                861600,
+                689600,
+                49832
+              ],
+              [
+                884800,
+                691200,
+                49832
+              ],
+              [
+                846400,
+                688800,
+                49638
+              ],
+              [
+                843200,
+                695200,
+                49480
+              ],
+              [
+                862400,
+                715200,
+                49150
+              ],
+              [
+                839200,
+                701600,
+                49130
+              ],
+              [
+                807200,
+                685600,
+                49130
+              ],
+              [
+                797600,
+                697600,
+                49130
+              ],
+              [
+                809600,
+                709600,
+                49130
+              ],
+              [
+                797600,
+                723200,
+                49130
+              ],
+              [
+                820800,
+                710400,
+                49130
+              ],
+              [
+                804800,
+                737600,
+                49130
+              ],
+              [
+                818400,
+                739200,
+                49130
+              ],
+              [
+                829600,
+                732000,
+                49130
+              ],
+              [
+                846400,
+                738400,
+                49130
+              ],
+              [
+                860000,
+                740000,
+                49130
+              ],
+              [
+                865600,
+                727200,
+                49130
+              ],
+              [
+                891200,
+                724000,
+                49130
+              ],
+              [
+                873600,
+                705600,
+                49130
+              ],
+              [
+                871200,
+                700000,
+                49130
+              ],
+              [
+                888000,
+                688800,
+                49130
+              ],
+              [
+                909600,
+                684000,
+                49130
+              ],
+              [
+                896000,
+                694400,
+                49130
+              ],
+              [
+                897600,
+                709600,
+                49130
+              ],
+              [
+                896800,
+                721600,
+                49130
+              ],
+              [
+                913600,
+                708000,
+                49030
+              ],
+              [
+                903200,
+                732000,
+                48815
+              ],
+              [
+                925600,
+                736800,
+                48519
+              ],
+              [
+                933600,
+                746400,
+                48519
+              ],
+              [
+                930400,
+                764800,
+                48519
+              ],
+              [
+                927200,
+                728800,
+                48507
+              ],
+              [
+                950400,
+                700800,
+                48507
+              ],
+              [
+                940800,
+                705600,
+                48507
+              ],
+              [
+                929600,
+                725600,
+                48507
+              ],
+              [
+                959200,
+                720800,
+                48507
+              ],
+              [
+                964800,
+                704000,
+                48507
+              ],
+              [
+                980000,
+                711200,
+                48507
+              ],
+              [
+                987200,
+                724000,
+                48507
+              ],
+              [
+                972000,
+                744000,
+                48507
+              ],
+              [
+                969600,
+                751200,
+                48507
+              ]
+            ],
+            "width": 1519,
+            "bank": 0.35,
+            "bed": "gravel"
+          },
+          {
+            "points": [
+              [
+                1199200,
+                1035200,
+                48143
+              ],
+              [
+                1217600,
+                1076800,
+                46040
+              ],
+              [
+                1246400,
+                1094400,
+                43820
+              ],
+              [
+                1235200,
+                1108000,
+                43701
+              ],
+              [
+                1246400,
+                1137600,
+                42814
+              ],
+              [
+                1252000,
+                1163200,
+                42184
+              ],
+              [
+                1254400,
+                1180000,
+                42076
+              ],
+              [
+                1236000,
+                1205600,
+                42076
+              ],
+              [
+                1189600,
+                1221600,
+                41280
+              ],
+              [
+                1150400,
+                1250400,
+                38961
+              ],
+              [
+                1131200,
+                1262400,
+                38816
+              ],
+              [
+                1123200,
+                1306400,
+                38583
+              ],
+              [
+                1144800,
+                1344000,
+                38263
+              ],
+              [
+                1138400,
+                1387200,
+                37653
+              ],
+              [
+                1126400,
+                1400000,
+                36950
+              ]
+            ],
+            "width": 1833,
+            "bank": 0.35,
+            "bed": "gravel"
+          },
+          {
+            "points": [
+              [
+                1187200,
+                654400,
+                66791
+              ],
+              [
+                1192000,
+                702400,
+                54995
+              ],
+              [
+                1213600,
+                750400,
+                47729
+              ],
+              [
+                1233600,
+                796800,
+                43101
+              ],
+              [
+                1248000,
+                805600,
+                41655
+              ],
+              [
+                1242400,
+                814400,
+                41355
+              ],
+              [
+                1246400,
+                832000,
+                41252
+              ],
+              [
+                1272000,
+                840800,
+                40787
+              ]
+            ],
+            "width": 1336,
+            "bank": 0.35,
+            "bed": "gravel"
+          }
+        ]
+      }
+    }
+  },
+  "objects": [
+    {
+      "id": "car",
+      "name": "Car",
+      "mode": "RIGID",
+      "prefab": "car-body",
+      "position": [
+        -1397,
+        10.76,
+        280
+      ],
+      "physics": {
+        "boxBudget": 2
+      },
+      "smooth": true,
+      "vehicle": {
+        "type": "wheels",
+        "mass": 1300,
+        "engine": {
+          "force": 6500,
+          "speed": 38
+        },
+        "brake": 14000,
+        "steer": 32,
+        "grip": 1,
+        "suspension": {
+          "rest": 0.3,
+          "travel": 0.2,
+          "stiffness": 30,
+          "damping": 0.5
+        },
+        "wheels": [
+          {
+            "at": [
+              0.12,
+              0.37,
+              0.8
+            ],
+            "radius": 0.33,
+            "width": 0.22,
+            "steer": false,
+            "part": "car-wheel-0"
+          },
+          {
+            "at": [
+              1.68,
+              0.37,
+              0.8
+            ],
+            "radius": 0.33,
+            "width": 0.22,
+            "steer": false,
+            "part": "car-wheel-1"
+          },
+          {
+            "at": [
+              0.12,
+              0.37,
+              3.5
+            ],
+            "radius": 0.33,
+            "width": 0.22,
+            "steer": true,
+            "part": "car-wheel-2"
+          },
+          {
+            "at": [
+              1.68,
+              0.37,
+              3.5
+            ],
+            "radius": 0.33,
+            "width": 0.22,
+            "steer": true,
+            "part": "car-wheel-3"
+          }
+        ]
+      }
+    },
+    {
+      "id": "car-wheel-0",
+      "name": "Wheel",
+      "mode": "KINEMATIC",
+      "prefab": "car-wheel",
+      "relativeTo": "car",
+      "position": [
+        0.009999999999999995,
+        -0.18000000000000002,
+        0.47000000000000003
+      ]
+    },
+    {
+      "id": "car-wheel-1",
+      "name": "Wheel",
+      "mode": "KINEMATIC",
+      "prefab": "car-wheel",
+      "relativeTo": "car",
+      "position": [
+        1.5699999999999998,
+        -0.18000000000000002,
+        0.47000000000000003
+      ]
+    },
+    {
+      "id": "car-wheel-2",
+      "name": "Wheel",
+      "mode": "KINEMATIC",
+      "prefab": "car-wheel",
+      "relativeTo": "car",
+      "position": [
+        0.009999999999999995,
+        -0.18000000000000002,
+        3.17
+      ]
+    },
+    {
+      "id": "car-wheel-3",
+      "name": "Wheel",
+      "mode": "KINEMATIC",
+      "prefab": "car-wheel",
+      "relativeTo": "car",
+      "position": [
+        1.5699999999999998,
+        -0.18000000000000002,
+        3.17
+      ]
+    },
+    {
+      "id": "block",
+      "name": "Mossy block",
+      "mode": "STATIC",
+      "prefab": "mossy-boulder",
+      "material": "stone",
+      "position": [
+        -4035,
+        66.95,
+        -2798
+      ],
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.12,
+      "physics": {
+        "boxBudget": 2
+      }
+    },
+    {
+      "mode": "STATIC",
+      "id": "camp-shelter",
+      "placement": "replace",
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "yaw": -24,
+      "material": "camp-plank",
+      "name": "Explorer camp shelter",
+      "physics": {
+        "boxBudget": 6
+      },
+      "sink": 0.25,
+      "position": [
+        2871.2,
+        0,
+        -2804.6
+      ],
+      "prefab": "camp-shelter"
+    },
+    {
+      "mode": "STATIC",
+      "id": "camp-firepit",
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "yaw": 0,
+      "material": "stone",
+      "name": "Campfire ring",
+      "physics": {
+        "boxBudget": 2
+      },
+      "sink": 0.08,
+      "position": [
+        2868.5,
+        0,
+        -2800.6
+      ],
+      "prefab": "camp-firepit"
+    },
+    {
+      "mode": "STATIC",
+      "id": "camp-crates",
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "yaw": -42,
+      "material": "camp-plank",
+      "name": "Camp supply crates",
+      "physics": {
+        "boxBudget": 2
+      },
+      "sink": 0.08,
+      "position": [
+        2872.6,
+        0,
+        -2799.8
+      ],
+      "prefab": "camp-crates"
+    },
+    {
+      "mode": "STATIC",
+      "id": "camp-clearing-1",
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "yaw": 0,
+      "material": "stone",
+      "name": "Camp clearing",
+      "physics": {
+        "boxBudget": 1
+      },
+      "sink": 1.6,
+      "position": [
+        2860,
+        0,
+        -2807
+      ],
+      "prefab": "camp-clearing-marker"
+    },
+    {
+      "mode": "STATIC",
+      "id": "camp-clearing-2",
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "yaw": 0,
+      "material": "stone",
+      "name": "Camp clearing",
+      "physics": {
+        "boxBudget": 1
+      },
+      "sink": 1.6,
+      "position": [
+        2870,
+        0,
+        -2807
+      ],
+      "prefab": "camp-clearing-marker"
+    },
+    {
+      "mode": "STATIC",
+      "id": "camp-clearing-3",
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "yaw": 0,
+      "material": "stone",
+      "name": "Camp clearing",
+      "physics": {
+        "boxBudget": 1
+      },
+      "sink": 1.6,
+      "position": [
+        2860,
+        0,
+        -2797
+      ],
+      "prefab": "camp-clearing-marker"
+    },
+    {
+      "mode": "STATIC",
+      "id": "camp-clearing-4",
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "yaw": 0,
+      "material": "stone",
+      "name": "Camp clearing",
+      "physics": {
+        "boxBudget": 1
+      },
+      "sink": 1.6,
+      "position": [
+        2870,
+        0,
+        -2797
+      ],
+      "prefab": "camp-clearing-marker"
+    },
+    {
+      "id": "camp-ridge",
+      "name": "Camp rocky ridge outcrop",
+      "mode": "STATIC",
+      "prefab": "camp-ridge",
+      "material": "ridge-granite",
+      "position": [
+        2864.8,
+        0.0,
+        -2801.4
+      ],
+      "yaw": 18,
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.45,
+      "placement": "replace",
+      "physics": {
+        "boxBudget": 6
+      },
+      "smooth": true
+    }
+  ],
+  "views": [
+    {
+      "id": "peak",
+      "label": "The massif's shoulder",
+      "detail": "The world below the eye: the firs, the forest from 1 to 6 km, the sea at 8 km",
+      "target": [
+        2870,
+        786.16,
+        -2800
+      ],
+      "distance": 8,
+      "yaw": 1.571,
+      "pitch": 0.08,
+      "pos": [
+        2870,
+        786.86,
+        -2800
+      ]
+    },
+    {
+      "id": "forest-edge",
+      "label": "A forest edge",
+      "detail": "The meadows at the edge of the forest zone, looking towards it",
+      "target": [
+        -4032,
+        66.95,
+        -2800
+      ],
+      "distance": 6,
+      "yaw": 4.712,
+      "pitch": 0.05,
+      "pos": [
+        -4032,
+        67.65,
+        -2800
+      ]
+    },
+    {
+      "id": "forest",
+      "label": "In the forest",
+      "detail": "The undergrowth, beeches, oaks, birches",
+      "target": [
+        -1400,
+        161.32,
+        -3500
+      ],
+      "distance": 6,
+      "yaw": 0.8,
+      "pitch": 0.05,
+      "pos": [
+        -1400,
+        162.02,
+        -3500
+      ]
+    },
+    {
+      "id": "vale",
+      "label": "The valley",
+      "detail": "5 km from the massif, looking towards it",
+      "target": [
+        -1400,
+        10.9,
+        280
+      ],
+      "distance": 10,
+      "yaw": 5.287,
+      "pitch": -0.02,
+      "pos": [
+        -1400,
+        11.6,
+        280
+      ]
+    },
+    {
+      "id": "edge",
+      "label": "The edge of the world",
+      "detail": "The east of the bounded world, looking towards its edge",
+      "target": [
+        6790,
+        179.65,
+        0
+      ],
+      "distance": 6,
+      "yaw": 4.712,
+      "pitch": 0.02,
+      "pos": [
+        6790,
+        180.35,
+        0
+      ]
+    },
+    {
+      "id": "coast",
+      "label": "The coast",
+      "detail": "The shore, the sea to the west",
+      "target": [
+        -3976,
+        21.55,
+        -1120
+      ],
+      "distance": 10,
+      "yaw": 1.571,
+      "pitch": 0.06,
+      "pos": [
+        -3976,
+        22.25,
+        -1120
+      ]
+    }
+  ]
+}

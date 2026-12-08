@@ -1,0 +1,20 @@
+[package]
+name = "tp-showcase"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flate2.workspace = true
+glam.workspace = true
+rapier3d.workspace = true
+serde_json.workspace = true
+tp-game = { path = "../../crates/tp-game" }
+tp-math = { path = "../../crates/tp-math" }
+tp-physics = { path = "../../crates/tp-physics" }
+tp-render = { path = "../../crates/tp-render" }
+tp-scene = { path = "../../crates/tp-scene" }
+tp-sdk = { path = "../../crates/tp-sdk" }
+tp-voxel = { path = "../../crates/tp-voxel" }
+tp-world = { path = "../../crates/tp-world" }
+wgpu.workspace = true

@@ -1,0 +1,288 @@
+{
+  "format": "voxel-scene/1",
+  "name": "Molten Lava Forest Ravine (Showcase)",
+  "detail": "Custom showcase scene for Shot 5: lush green wooded gorge with dense trees, bushes, ferns, wildflowers, grass, wooden bridge, and timber hut actively catching fire and smoking as molten crusted Bingham lava creeps down the valley.",
+  "seed": 3,
+  "imports": [
+    "prefabs/plants.json",
+    "prefabs/village.json",
+    "prefabs/furniture.json"
+  ],
+  "world": {
+    "killDepth": 1
+  },
+  "environment": {
+    "sky": [0.12, 0.2, 0.4],
+    "fog": [0.45, 0.40, 0.38],
+    "viewDistance": 700,
+    "fogStart": 0.65
+  },
+  "camera": {
+    "target": [-1.1, 15, -35],
+    "distance": 10,
+    "yaw": 0.3,
+    "pitch": 0.25,
+    "maxDistance": 800
+  },
+  "walk": {
+    "eye": [-5, 17, -30],
+    "label": "Walk near the burning lava ravine"
+  },
+  "player": {
+    "spawn": [-5, 17, -30]
+  },
+  "prefabs": {
+    "timber-bridge": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": { "min": [0, 0, 0], "max": [360, 90, 120] },
+      "root": {
+        "op": "union",
+        "material": "wood",
+        "children": [
+          { "op": "box", "size": [360, 12, 16], "transform": { "position": [0, 26, 8] } },
+          { "op": "box", "size": [360, 12, 16], "transform": { "position": [0, 26, 96] } },
+          {
+            "op": "repeat",
+            "count": [15, 1, 1],
+            "step": [24, 0, 0],
+            "child": { "op": "box", "size": [18, 6, 116], "transform": { "position": [4, 38, 2] } }
+          },
+          { "op": "box", "size": [14, 72, 14], "transform": { "position": [10, 0, 8] } },
+          { "op": "box", "size": [14, 72, 14], "transform": { "position": [10, 0, 98] } },
+          { "op": "box", "size": [14, 72, 14], "transform": { "position": [336, 0, 8] } },
+          { "op": "box", "size": [14, 72, 14], "transform": { "position": [336, 0, 98] } },
+          { "op": "box", "size": [346, 8, 8], "transform": { "position": [8, 66, 11] } },
+          { "op": "box", "size": [346, 8, 8], "transform": { "position": [8, 66, 101] } }
+        ]
+      }
+    },
+    "wood-stack": {
+      "format": "voxel-object",
+      "version": 1,
+      "bounds": { "min": [0, 0, 0], "max": [180, 72, 110] },
+      "root": {
+        "op": "union",
+        "material": "wood",
+        "children": [
+          { "op": "box", "size": [172, 18, 22], "transform": { "position": [4, 0, 8] } },
+          { "op": "box", "size": [172, 18, 22], "transform": { "position": [4, 0, 42] } },
+          { "op": "box", "size": [172, 18, 22], "transform": { "position": [4, 0, 76] } },
+          { "op": "box", "size": [164, 18, 22], "transform": { "position": [8, 20, 24] } },
+          { "op": "box", "size": [164, 18, 22], "transform": { "position": [8, 20, 58] } },
+          { "op": "box", "size": [156, 18, 22], "transform": { "position": [12, 40, 40] } }
+        ]
+      }
+    }
+  },
+  "water": {
+    "lava": {
+      "cell": 0.16,
+      "damping": 5,
+      "yield": 0.022,
+      "sources": [
+        {
+          "point": [-18.5, -49.0],
+          "depth": 0.72,
+          "seconds": 120
+        }
+      ]
+    }
+  },
+  "terrain": {
+    "id": "terrain",
+    "name": "Wooded Lava Ravine",
+    "material": "stone",
+    "smooth": true,
+    "generator": {
+      "type": "terrain",
+      "params": {
+        "seed": 3,
+        "base": 500,
+        "amplitude": 250,
+        "wavelength": 3500,
+        "direction": 1.6,
+        "lee": 0.025,
+        "warp": 0,
+        "roughness": 4,
+        "octaves": 4,
+        "mountains": 4000,
+        "mountainScale": 30000,
+        "mountainOctaves": 3,
+        "surface": "grass",
+        "soil": "soil",
+        "soilDepth": 28,
+        "under": "stone",
+        "surfaceDepth": 14,
+        "strata": [
+          { "upTo": 1100, "surface": "sand" },
+          { "upTo": 3800, "surface": "grass" },
+          { "surface": "stone" }
+        ],
+        "steep": { "slope": 0.92, "surface": "stone" },
+        "rivers": [
+          {
+            "points": [
+              [-14840, 15160, 3431],
+              [-14332, 15370, 3209],
+              [-13824, 15581, 3016],
+              [-13370, 15873, 2862],
+              [-12975, 16240, 2746],
+              [-12733, 16726, 2639],
+              [-12618, 17053, 2560],
+              [-12618, 17103, 2405],
+              [-12599, 17150, 2292],
+              [-12560, 17692, 2185],
+              [-12484, 18219, 2111],
+              [-12503, 18758, 2051],
+              [-12522, 19281, 1998],
+              [-12579, 19820, 1937],
+              [-12579, 20355, 1861],
+              [-12579, 20547, 1828],
+              [-12579, 20597, 1699],
+              [-12579, 20647, 1558],
+              [-12618, 21182, 1460],
+              [-12618, 21724, 1381],
+              [-12560, 22263, 1321],
+              [-12484, 22790, 1270],
+              [-12503, 23328, 1220],
+              [-12468, 23856, 1165],
+              [-12429, 24049, 1142],
+              [-12429, 24099, 1028],
+              [-12429, 24149, 881]
+            ],
+            "width": 260,
+            "bank": 0.5,
+            "bed": "gravel"
+          }
+        ]
+      }
+    },
+    "origin": [126.2, -10, -205.6],
+    "height": 768,
+    "blocks": { "depth": 128, "headroom": 64 },
+    "tree": { "rootLevel": 9, "roots": [26, 8, 26] },
+    "stream": { "radius": 6, "margin": 1.5 },
+    "scatter": [
+      { "id": "tree-oak", "name": "Ravine Oak", "generator": { "type": "tree", "params": { "depth": 3, "trunkShare": 0.36, "spread": 0.9 } }, "material": "wood", "dims": [420, 520, 420], "density": 0.022, "variants": 4, "placeMode": "centre", "sink": 0.05, "physics": { "boxBudget": 2 }, "smooth": true, "above": 10.0, "below": 36.0 },
+      { "id": "tree-tall", "name": "Tall Wood", "generator": { "type": "tree", "params": { "depth": 3, "trunkShare": 0.48, "spread": 0.55 } }, "material": "wood", "dims": [320, 580, 320], "density": 0.015, "variants": 3, "placeMode": "centre", "sink": 0.05, "physics": { "boxBudget": 2 }, "smooth": true, "above": 10.0, "below": 36.0 },
+      { "id": "bush", "name": "Bush", "prefab": "bush", "material": "foliage", "density": 0.08, "variants": 1, "placeMode": "centre", "sink": 0.02, "physics": { "boxBudget": 1 }, "smooth": true, "above": 10.0, "below": 36.0 },
+      { "id": "fern", "name": "Fern", "prefab": "fern", "material": "foliage", "density": 0.14, "variants": 1, "placeMode": "centre", "sink": 0.02, "physics": { "boxBudget": 1 }, "smooth": true, "above": 10.0, "below": 36.0 },
+      { "id": "grass", "name": "Grasses", "prefab": "grass-tuft", "material": "stem", "density": 0.65, "variants": 1, "placeMode": "centre", "sink": 0.02, "physics": { "boxBudget": 1 }, "above": 10.0, "below": 36.0 },
+      { "id": "flowers", "name": "Flowers", "prefab": "flowers", "material": "stem", "density": 0.14, "variants": 1, "placeMode": "centre", "sink": 0.02, "physics": { "boxBudget": 1 }, "above": 10.0, "below": 36.0 },
+      { "id": "boulder", "name": "Mossy rock", "prefab": "mossy-boulder", "material": "stone", "density": 0.014, "variants": 3, "placeMode": "lowest", "sink": 0.12, "physics": { "boxBudget": 2 }, "above": 10.0, "below": 36.0 },
+      { "id": "rock", "name": "Rock", "generator": { "type": "superellipsoid", "params": { "exponent": 2.4, "threshold": 0.88 } }, "material": "stone", "smooth": true, "dims": [65, 45, 60], "density": 0.03, "placeMode": "centre", "sink": 0.04, "above": 10.0, "below": 36.0 }
+    ]
+  },
+  "objects": [
+    {
+      "id": "bank-tree-1",
+      "name": "Burning Bank Tree 1",
+      "mode": "STATIC",
+      "generator": { "type": "tree", "params": { "seed": 11, "depth": 3, "trunkShare": 0.36, "spread": 0.85 } },
+      "material": "wood",
+      "dims": [380, 480, 380],
+      "position": [-12.0, 0, -45.5],
+      "placeOn": "terrain",
+      "placeMode": "centre",
+      "sink": 0.08,
+      "smooth": true,
+      "physics": { "boxBudget": 2 }
+    },
+    {
+      "id": "bank-tree-2",
+      "name": "Burning Bank Tree 2",
+      "mode": "STATIC",
+      "generator": { "type": "tree", "params": { "seed": 23, "depth": 3, "trunkShare": 0.40, "spread": 0.78 } },
+      "material": "wood",
+      "dims": [360, 460, 360],
+      "position": [-6.5, 0, -44.2],
+      "placeOn": "terrain",
+      "placeMode": "centre",
+      "sink": 0.08,
+      "smooth": true,
+      "physics": { "boxBudget": 2 }
+    },
+    {
+      "id": "bank-tree-3",
+      "name": "Burning Bank Tree 3",
+      "mode": "STATIC",
+      "generator": { "type": "tree", "params": { "seed": 37, "depth": 3, "trunkShare": 0.34, "spread": 0.90 } },
+      "material": "wood",
+      "dims": [400, 500, 400],
+      "position": [-3.0, 0, -40.5],
+      "placeOn": "terrain",
+      "placeMode": "centre",
+      "sink": 0.08,
+      "smooth": true,
+      "physics": { "boxBudget": 2 }
+    },
+    {
+      "id": "bank-tree-4",
+      "name": "Burning Bank Tree 4",
+      "mode": "STATIC",
+      "generator": { "type": "tree", "params": { "seed": 51, "depth": 3, "trunkShare": 0.42, "spread": 0.72 } },
+      "material": "wood",
+      "dims": [350, 470, 350],
+      "position": [-10.5, 0, -51.0],
+      "placeOn": "terrain",
+      "placeMode": "centre",
+      "sink": 0.08,
+      "smooth": true,
+      "physics": { "boxBudget": 2 }
+    },
+    {
+      "id": "ravine-bridge",
+      "name": "Wooden Ravine Bridge",
+      "mode": "STATIC",
+      "prefab": "timber-bridge",
+      "material": "wood",
+      "position": [-7.8, 0, -45.2],
+      "yaw": 28,
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.14,
+      "physics": { "boxBudget": 4 }
+    },
+    {
+      "id": "ravine-logs",
+      "name": "Stacked Timber",
+      "mode": "STATIC",
+      "prefab": "wood-stack",
+      "material": "wood",
+      "position": [-4.8, 0, -46.8],
+      "yaw": -18,
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.05,
+      "physics": { "boxBudget": 2 }
+    },
+    {
+      "id": "ravine-cabin",
+      "name": "Timber Outpost Hut",
+      "mode": "STATIC",
+      "prefab": "cabin",
+      "material": "wood",
+      "position": [-2.2, 0, -50.5],
+      "yaw": 145,
+      "placeOn": "terrain",
+      "placeMode": "lowest",
+      "sink": 0.04,
+      "placement": "replace",
+      "physics": { "boxBudget": 6 },
+      "scale": 4
+    }
+  ],
+  "views": [
+    {
+      "id": "flow",
+      "label": "Burning Lava Ravine",
+      "detail": "Molten lava flowing through a burning forest gorge",
+      "icon": "♨",
+      "target": [-8.0, 17.5, -45.5],
+      "distance": 12,
+      "yaw": 0.4,
+      "pitch": 0.25
+    }
+  ]
+}

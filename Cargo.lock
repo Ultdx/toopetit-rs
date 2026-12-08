@@ -3099,6 +3099,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "tp-showcase"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "glam 0.34.3",
+ "rapier3d",
+ "serde_json",
+ "tp-game",
+ "tp-math",
+ "tp-physics",
+ "tp-render",
+ "tp-scene",
+ "tp-sdk",
+ "tp-voxel",
+ "tp-world",
+ "wgpu",
+]
+
+[[package]]
 name = "tp-voxel"
 version = "0.1.0"
 dependencies = [
