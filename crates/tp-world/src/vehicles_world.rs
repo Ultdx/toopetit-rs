@@ -402,6 +402,39 @@ impl VoxelWorld {
         }
     }
 
+    /// The player giving controls (`command_player`) at vehicle `vehicle_id`'s wheel: refused while another is seated at its first seat,
+    /// or drove it within the last second.
+    pub(crate) fn takes_wheel(&mut self, vehicle_id: u32) -> Result<(), String> {
+        let (who, tick) = (self.command_player.clone(), self.tick);
+        let seated = match self.vehicle_drivers.get(&vehicle_id) {
+            Some((other, last, seated)) if *other != who => {
+                if *seated || tick.saturating_sub(*last) < 60 {
+                    return Err("another player drives it".into());
+                }
+                false
+            }
+            Some((_, _, seated)) => *seated,
+            None => false,
+        };
+        self.vehicle_drivers.insert(vehicle_id, (who, tick, seated));
+        Ok(())
+    }
+
+    /// Player `who` gone (a server's): the vehicles it drove let go, their brakes held, its riders' seats freed (`riders`: whether an
+    /// actor is its own).
+    pub fn release_vehicles(&mut self, who: &str, riders: impl Fn(&str) -> bool) {
+        let driven: Vec<u32> = self.vehicle_drivers.iter().filter(|(_, d)| d.0 == who).map(|(&id, _)| id).collect();
+        for id in driven {
+            self.vehicle_drivers.remove(&id);
+            if let Some(i) = self.vehicle_ids.iter().position(|&v| v == id) {
+                self.vehicles[i].controls = tp_physics::VehicleControls { brake: 1.0, ..Default::default() };
+            }
+        }
+        for v in &mut self.vehicles {
+            v.riders.retain(|(_, w)| !riders(w));
+        }
+    }
+
     /// `vehicle/v1` for the vehicle of number `vehicle_id`: its controls, its autopilot.
     pub fn command_vehicle(&mut self, vehicle_id: u32, c: &VehicleCommand) -> Result<(), String> {
         let idx = self.vehicle_ids.iter().position(|&id| id == vehicle_id).ok_or_else(|| format!("Vehicle {vehicle_id} not found"))?;

@@ -9,6 +9,7 @@
 pub mod air_map;
 pub mod basins;
 pub mod crash;
+pub mod deform;
 pub mod dent;
 pub mod fire;
 pub mod floating_origin;
@@ -40,6 +41,7 @@ pub mod vehicles;
 pub mod voxel_contacts;
 pub mod walker;
 pub mod water_particles;
+pub mod water_pbf_cpu;
 pub mod water_thread;
 pub mod waves;
 
@@ -108,7 +110,7 @@ pub use ground_map::{
     GroundSourceAdapter, READER_WALL_CELLS,
 };
 pub use basins::{BASIN_LIMIT, Basin, BasinMessage, BasinTileMessage, Outlet, POCKET};
-pub use pockets::{Pocket, PocketWorld, Pockets};
+pub use pockets::{CaveWater, Pocket, PocketWorld, Pockets};
 pub use shallow::{
     CALM, FILM, FLOWING, LAVA_SET, SEA_WIND, STILL, SeaMap, ShallowConfig, ShallowWater, TILE_SIDE,
     FLOW_FLOATS, Ground, SEA, TileGround, WATER_FLOATS, WATER_FOOT, WaterCommand, WaterFrameSnapshot, half_bits,

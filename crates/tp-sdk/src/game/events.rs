@@ -49,6 +49,12 @@ impl EventPump {
     /// time and now, their distance from `listener` (the camera, the player).
     pub fn take(&mut self, world: &mut VoxelWorld, listener: DVec3) -> Vec<GameEvent> {
         let mut out = std::mem::take(&mut self.pending);
+        // (the others' blasts: a game's own come from its tools)
+        for (point, radius, whose) in world.take_blast_notices() {
+            if !whose.is_empty() {
+                out.push(GameEvent::Blast { point, radius, cells: 0, broken: 0 });
+            }
+        }
         out.extend(world.take_events().into_iter().map(GameEvent::Rule));
         out.extend(world.take_actor_hits().into_iter().map(GameEvent::ActorHit));
         let now = world.weather_time();

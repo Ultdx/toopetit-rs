@@ -121,6 +121,8 @@ pub struct SoftBody {
     /// The object's matter (its compliance and damping) and density scale.
     pub matter: u8,
     pub density_scale: f64,
+    /// The object's revision its masses and colliders were made from.
+    pub made_of: u64,
     live: Option<SoftTopology>,
 }
 
@@ -204,6 +206,7 @@ impl SoftBody {
             last_velocity: None,
             matter,
             density_scale,
+            made_of: 0,
             live: None,
         };
         s.update_mass(volume, density);

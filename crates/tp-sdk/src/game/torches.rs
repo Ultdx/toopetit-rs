@@ -69,6 +69,7 @@ pub fn torch_request(world: &VoxelWorld, hit: &WorldRayHit, look: &TorchLook) ->
     Some(PlaceRequest {
         point,
         prefab: torch_prefab(),
+        design: None,
         material: Some("wood".into()),
         light: Some(PlaceLight { offset, color: look.color(), radius: look.radius_m }),
         yaw: 0.0,

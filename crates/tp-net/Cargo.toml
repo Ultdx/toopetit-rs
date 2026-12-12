@@ -1,0 +1,38 @@
+[package]
+name = "tp-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Multiplayer: the binary protocol, the server's journal and replicas, a client's mirror world, and the transports"
+
+[features]
+default = ["quic", "sqlite"]
+# A world's save in a database of its own (SQLite, built with the crate)
+sqlite = ["dep:rusqlite"]
+# QUIC (quinn on a tokio runtime of its own): native servers and clients
+quic = ["dep:quinn", "dep:tokio", "dep:rustls", "dep:rcgen"]
+# Steam's P2P messages (steamworks): needs the Steam client running and an app id at run time
+steam = ["dep:steamworks"]
+
+[dependencies]
+flate2.workspace = true
+glam.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+web-time.workspace = true
+tp-physics = { path = "../tp-physics" }
+tp-scene = { path = "../tp-scene" }
+tp-voxel = { path = "../tp-voxel" }
+tp-world = { path = "../tp-world" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+quinn = { version = "0.11", optional = true, default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+tokio = { version = "1", optional = true, features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util"] }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["ring", "std"] }
+rcgen = { version = "0.13", optional = true }
+steamworks = { version = "0.13", optional = true }
+rusqlite = { version = "0.37", optional = true, features = ["bundled"] }
+
+[dev-dependencies]
+tp-sdk = { path = "../tp-sdk" }

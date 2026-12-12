@@ -206,6 +206,12 @@ impl Pilot {
         if !world.objects.contains_key(self.vehicle.object) {
             return Err(format!("{}: gone", self.vehicle.name));
         }
+        // (a client's: its server gave the seat to another)
+        if let Some(Rider::Seated(who)) = &self.rider {
+            if world.model_actors.index_of(who).is_some_and(|i| world.model_actors.list[i].riding.is_none()) {
+                return Err(format!("{}: out of the seat", self.vehicle.name));
+            }
+        }
         if self.vehicle.kind == VehicleKind::Plane {
             let up = f64::from(u8::from(c.sprint)) - f64::from(u8::from(c.slow));
             self.throttle = (self.throttle + up * dt * 0.6).clamp(0.0, 1.0);
@@ -241,7 +247,8 @@ impl Pilot {
     /// [`Self::view`] with its chase target interpolated at `alpha` (`0..=1`) between the last two steps.
     pub fn view_at(&self, world: &VoxelWorld, alpha: f64) -> Option<PilotView> {
         let mut v = pilot_view(world, self.vehicle.object)?;
-        if let Some([a, b]) = self.targets {
+        // (a client's vehicle is posed at the image's time already)
+        if let Some([a, b]) = self.targets.filter(|_| !world.is_mirror()) {
             if a.distance_squared(b) < 25.0 {
                 v.target = a.lerp(b, alpha.clamp(0.0, 1.0));
             }

@@ -121,6 +121,8 @@ pub enum ToolOutcome {
     Poured,
     Torch(ObjectId),
     Refused(String),
+    /// Sent to the server (a client's: what it did comes with the server's states).
+    Sent,
 }
 
 /// A tool used along an aim; `seed` numbers its blasts (each a different crater). A dig's and a blast's radius are held within their limits.
@@ -129,6 +131,7 @@ pub fn use_tool(world: &mut VoxelWorld, tool: &Tool, aim: &Aim, seed: u32) -> To
     let Some(hit) = world.reach(aim.from, dir, aim.reach) else { return ToolOutcome::Nothing };
     let refused = |o: CommandOutcome| match o {
         CommandOutcome::Refused(why) => ToolOutcome::Refused(why),
+        CommandOutcome::Sent => ToolOutcome::Sent,
         _ => ToolOutcome::Nothing,
     };
     match tool {
@@ -154,6 +157,8 @@ pub fn use_tool(world: &mut VoxelWorld, tool: &Tool, aim: &Aim, seed: u32) -> To
                     cells: r.terrain_cells_removed + r.object_cells_removed,
                     broken: r.fractured_objects,
                 }),
+                // (a client's: its flash and its shake at once, the crater with the server's state)
+                CommandOutcome::Sent => ToolOutcome::Blast(GameEvent::Blast { point: hit.point, radius: radius_m, cells: 0, broken: 0 }),
                 o => refused(o),
             }
         }
@@ -183,6 +188,13 @@ pub fn use_tool(world: &mut VoxelWorld, tool: &Tool, aim: &Aim, seed: u32) -> To
             world.apply_command(Command::WaterPour { wx: hit.point.x, wz: hit.point.z, volume_m3: litres / 1000.0 });
             ToolOutcome::Poured
         }
+        Tool::Torch(look) if world.is_mirror() => match super::torches::torch_request(world, &hit, look) {
+            Some(r) => {
+                world.apply_command(Command::Place(Box::new(r)));
+                ToolOutcome::Sent
+            }
+            None => ToolOutcome::Refused("Torches stand on floors or hang on walls".into()),
+        },
         Tool::Torch(look) => match place_torch(world, &hit, look) {
             Ok(oid) => ToolOutcome::Torch(oid),
             Err(why) => ToolOutcome::Refused(why),
@@ -202,6 +214,7 @@ fn object_of(hit: &WorldRayHit) -> Option<ObjectId> {
 pub fn undo(world: &mut VoxelWorld) -> Result<u64, String> {
     match world.apply_command(Command::Undo { mode: UndoMode::Live }) {
         CommandOutcome::Undone(id) => Ok(id),
+        CommandOutcome::Sent => Ok(0),
         CommandOutcome::Refused(why) => Err(why),
         _ => Err("Nothing to undo".into()),
     }
@@ -211,6 +224,7 @@ pub fn undo(world: &mut VoxelWorld) -> Result<u64, String> {
 pub fn redo(world: &mut VoxelWorld) -> Result<u64, String> {
     match world.apply_command(Command::Redo) {
         CommandOutcome::Redone(id) => Ok(id),
+        CommandOutcome::Sent => Ok(0),
         CommandOutcome::Refused(why) => Err(why),
         _ => Err("Nothing to redo".into()),
     }

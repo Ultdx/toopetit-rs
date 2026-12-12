@@ -38,6 +38,24 @@ impl VoxelWorld {
         Ok(true)
     }
 
+    /// Model `id` as another world has it (`data`, `ragdoll`: a server's), its entries in this world's palette already (`grow_palette`).
+    pub fn add_model_data(&mut self, id: &str, data: tp_scene::models::ModelData, ragdoll: Option<serde_json::Value>) -> Result<(), String> {
+        if let Some(e) = data.palette.iter().find(|e| self.palette.material_index(e.as_str()).is_err()) {
+            return Err(format!("model {id}: no palette entry {e}"));
+        }
+        self.model_actors.model_data.insert(id.to_string(), Arc::new(data));
+        if let Some(r) = ragdoll {
+            self.model_actors.model_ragdolls.insert(id.to_string(), r);
+        }
+        Ok(())
+    }
+
+    /// Model `id`'s data and ragdoll as this world has them.
+    pub fn model_of(&self, id: &str) -> Option<(Arc<tp_scene::models::ModelData>, Option<serde_json::Value>)> {
+        let data = self.model_actors.model_data.get(id)?;
+        Some((Arc::clone(data), self.model_actors.model_ragdolls.get(id).cloned()))
+    }
+
     /// A palette grown by entries the world takes at run time (a model's, a vehicle's): it and each table that reads it made again, as
     /// `new_empty` makes them. The renderer then takes [`VoxelWorld::palette`].
     pub(crate) fn take_palette(&mut self, palette: Palette) {

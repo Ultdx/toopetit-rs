@@ -426,6 +426,62 @@ impl ShallowWater {
         self.sea_map.as_ref().is_some_and(|m| m.near(x, z) || (!m.holds(x, z) && self.sea_far.as_ref().is_some_and(|f| f.near(x, z))))
     }
 
+    /// Tile `(tx, tz)`'s water as another world's is (`depth`: m over the ground per column): its columns of a basin or the sea left to
+    /// their level, its flow kept, woken with its neighbours. Whether a column changed by a centimetre.
+    pub fn set_tile_depth<G>(&mut self, tx: i32, tz: i32, depth: &[f32; 256], ground_fn: &mut G) -> bool
+    where
+        G: Ground + ?Sized,
+    {
+        let cell = self.config.cell;
+        let t = self.ensure_tile(tx, tz, ground_fn);
+        let (mut most, mut grew) = (0.0f64, 0.0f64);
+        for i in 0..256 {
+            let d = f64::from(depth[i]).max(0.0) / cell;
+            if t.basin[i] != 0 {
+                continue;
+            }
+            most = most.max((t.depth[i] - d).abs());
+            grew += d - t.depth[i];
+            // (dry there: its flow stops with it)
+            if d == 0.0 {
+                t.flux[i] = [0.0; 4];
+            } else if t.depth[i] == 0.0 {
+                if let Some(age) = t.age.as_mut() {
+                    age[i] = 0.0;
+                }
+            }
+            t.depth[i] = d;
+        }
+        self.stats.amount_cells += grew;
+        self.changed.insert((tx, tz));
+        self.wake_col(tx * TILE_SIDE + 8, tz * TILE_SIDE + 8);
+        most * cell > 0.01
+    }
+
+    /// Basin `id`'s level as another world's is (m): its volume made that of it.
+    pub fn set_basin_level(&mut self, id: usize, level_m: f64) {
+        let level = (level_m - self.origin.y) / self.config.cell;
+        let Some(b) = self.basins.get_mut(id) else { return };
+        b.volume = b.volume_at(level);
+        b.level = level;
+        b.sent = false;
+    }
+
+    /// Each tile's water summed up (a server's and its clients' compared): its mean depth (mm) and its wet columns (3 mm or more), the
+    /// columns of a basin or the sea left out.
+    pub fn tile_sum(t: &WaterTile, cell: f64) -> [u16; 2] {
+        let (mut sum, mut wet) = (0.0, 0u16);
+        for i in 0..256 {
+            if t.basin[i] != 0 {
+                continue;
+            }
+            let d = t.depth[i] * cell;
+            sum += d;
+            wet += u16::from(d >= 0.003);
+        }
+        [(sum / 256.0 * 1000.0).round().min(65535.0) as u16, wet]
+    }
+
     /// The column of a world point (cells from the origin).
     #[inline]
     pub fn world_to_col(&self, x: f64, z: f64) -> (i32, i32) {

@@ -168,6 +168,11 @@ pub enum WaterCommand {
     /// Columns (x, z, cells) kept at a level (cells) without end: a standing river beside what was dug.
     Hold(Vec<(i32, i32, f64)>),
     SetTileGround { tx: i32, tz: i32, ground_cells: [f64; 256] },
+    /// Tiles' water set (the water's or the lava's; each its tile and its columns' depths, m), basins' levels set (m): another world's, a
+    /// server's or a save's.
+    SetWater { lava: bool, tiles: Vec<(i32, i32, Box<[f32; 256]>)>, basins: Vec<(usize, f64)> },
+    /// Caves' water set: another world's, a server's or a save's.
+    SetCaves(Vec<crate::pockets::CaveWater>),
     /// Simple legacy step (water layer only, keeps backward compatibility with existing callers).
     Step { dt: f64, max_tiles: usize },
     /// Full world water+lava+basins+pockets step (`water-thread.ts:step`).
@@ -448,6 +453,31 @@ impl WaterRunner {
                 let tile = self.water.ensure_tile(tx, tz, &mut g);
                 tile.ground = ground_cells;
                 self.water.active.insert((tx, tz));
+                None
+            }
+            WaterCommand::SetWater { lava, tiles, basins } => {
+                if lava {
+                    if let (Some(l), Some(lg)) = (self.lava.as_mut(), self.lava_ground.as_mut()) {
+                        let mut g = GroundMapReaderGround::new(lg);
+                        for (tx, tz, d) in &tiles {
+                            l.set_tile_depth(*tx, *tz, d, &mut g);
+                        }
+                    }
+                    return None;
+                }
+                let origin_xz = [self.origin.x, self.origin.z];
+                let cell = self.water.config.cell;
+                let mut g = GroundMapReaderGround { reader: &mut self.water_ground, sea_map: self.sea_map.as_deref(), origin_xz, cell };
+                for (tx, tz, d) in &tiles {
+                    self.water.set_tile_depth(*tx, *tz, d, &mut g);
+                }
+                for (id, level) in basins {
+                    self.water.set_basin_level(id, level);
+                }
+                None
+            }
+            WaterCommand::SetCaves(list) => {
+                list.iter().for_each(|c| self.water.pockets.set(c));
                 None
             }
             WaterCommand::Step { dt, max_tiles } => Some(self.step_world(WaterStepInput {
@@ -739,6 +769,15 @@ impl WaterThread {
                             tile.ground = ground_cells;
                             sw.active.insert((tx, tz));
                         }
+                        WaterCommand::SetWater { lava, tiles, basins } => {
+                            for (tx, tz, d) in tiles.iter().filter(|_| !lava) {
+                                sw.set_tile_depth(*tx, *tz, d, &mut ground);
+                            }
+                            for (id, level) in basins {
+                                sw.set_basin_level(id, level);
+                            }
+                        }
+                        WaterCommand::SetCaves(list) => list.iter().for_each(|c| sw.pockets.set(c)),
                         WaterCommand::Step { dt, max_tiles } => {
                             sw.step(dt, max_tiles, &mut ground);
                             if !sw.changed.is_empty() {
@@ -953,6 +992,15 @@ impl WaterThread {
                         tile.ground = ground_cells;
                         sw.active.insert((tx, tz));
                     }
+                    WaterCommand::SetWater { lava, tiles, basins } => {
+                        for (tx, tz, d) in tiles.iter().filter(|_| !lava) {
+                            sw.set_tile_depth(*tx, *tz, d, &mut g);
+                        }
+                        for (id, level) in basins {
+                            sw.set_basin_level(id, level);
+                        }
+                    }
+                    WaterCommand::SetCaves(list) => list.iter().for_each(|c| sw.pockets.set(c)),
                     WaterCommand::Step { dt, max_tiles } => {
                         sw.step(dt, max_tiles, &mut g);
                         if !sw.changed.is_empty() {
@@ -1269,6 +1317,16 @@ impl WaterLink {
             _ => {}
         }
         self.thread.send(cmd);
+    }
+
+    /// Tiles' water (or lava) and basins' levels set ([`WaterCommand::SetWater`]), the tiles' ground given first (`src`: that layer's).
+    pub fn set_water<S: GroundMapSource + ?Sized>(&mut self, lava: bool, tiles: Vec<(i32, i32, Box<[f32; 256]>)>, basins: Vec<(usize, f64)>, src: &mut S) {
+        let ground = if lava { self.lava_ground.as_mut() } else { Some(&mut self.ground) };
+        let Some(ground) = ground else { return };
+        for (tx, tz, _) in &tiles {
+            ground.ask(*tx, *tz, src);
+        }
+        self.thread.send(WaterCommand::SetWater { lava, tiles, basins });
     }
 
     /// Queue a lava spring, pre-populating its tile in `lava_ground`.

@@ -64,3 +64,42 @@ pub fn remove_character(world: &mut VoxelWorld, id: &str) -> bool {
     world.apply_command(Command::ModelActor(json!({ "type": "actor-remove/v1", "id": id })));
     there && world.model_actors.index_of(id).is_none()
 }
+
+/// The model a game's character takes (`ACTOR_TOOL_MODELS`, in their order): the first the world knows, else the first read from
+/// `sources` (each tried in turn, a model's scene by its id) and added to the world. `Some((model, clip, grew))`, `grew` when the
+/// world's palette grew with it (the renderer takes it again). The same choice in the same order on a server and its clients: their
+/// palettes grow alike (`tp-net`).
+pub fn character_model(world: &mut VoxelWorld, sources: &[&dyn tp_scene::AssetSource]) -> Option<(&'static str, &'static str, bool)> {
+    if let Some(&(m, clip, _)) = tp_world::ACTOR_TOOL_MODELS.iter().find(|(m, ..)| world.knows_model(m)) {
+        return Some((m, clip, false));
+    }
+    for source in sources {
+        for &(m, clip, scene) in tp_world::ACTOR_TOOL_MODELS {
+            if let Ok(Some(added)) = tp_scene::models::read_scene_model(scene, m, *source) {
+                let grew = matches!(world.add_model(&added), Ok(true));
+                return Some((m, clip, grew));
+            }
+        }
+    }
+    None
+}
+
+/// The characters' models `ids` (a server's, `Welcome::models`) added to the world in their order, each read from the first of
+/// `sources` that has it (its scene by `ACTOR_TOOL_MODELS`): whether the palette grew. One no source has is left out (the client's
+/// palette then differs from its server's: `NetClient::problem` says so).
+pub fn add_models(world: &mut VoxelWorld, ids: &[String], sources: &[&dyn tp_scene::AssetSource]) -> bool {
+    let mut grew = false;
+    for m in ids {
+        let Some(&(_, _, scene)) = tp_world::ACTOR_TOOL_MODELS.iter().find(|(id, ..)| id == m) else { continue };
+        if world.knows_model(m) {
+            continue;
+        }
+        for source in sources {
+            if let Ok(Some(added)) = tp_scene::models::read_scene_model(scene, m, *source) {
+                grew |= matches!(world.add_model(&added), Ok(true));
+                break;
+            }
+        }
+    }
+    grew
+}

@@ -6,18 +6,21 @@
 //!   approaching Storm Front;
 //! - Vehicles entered/exited with `E` (smooth interpolated chase camera + tank gun on LMB), body grabbing (`G`), undo (`Z`) & redo (`Y`).
 //!
-//! `exploration-demo [--scene=<id>] [--scenes-dir=<folder>] [--shot=<png> [--shot-after=<s>]]`
+//! - Furniture and vehicles put down where aimed (the inventory panel's, then LMB; `P` lets go), the player back at its start (`R`), up
+//!   again by itself when knocked down;
+//! - With others: `--host[=addr]`, `--join=<host:port>`, `--steam-host`, `--steam-join=<id>`, `--name=`; the world kept with `--world=<name>`.
+//!
+//! `exploration-demo [--scene=<id>] [--scenes-dir=<folder>] [--world=<name>] [--shot=<png> [--shot-after=<s>]]`
 
 use std::path::{Path, PathBuf};
 
 use glam::DVec3;
-use tp_game::{Game, GameContext, HostOptions, KeyCode, MouseButton, run};
+use tp_game::{Game, GameContext, HostOptions, KeyCode, MouseButton, NetMode, run};
 use tp_scene::FsAssetSource;
-use tp_scene::models::read_scene_model;
 use tp_scene::weather::{WeatherEvent, WeatherFields, WeatherFront, WeatherLightning, rain_rate, snow_rate};
 use tp_sdk::game::camera::{CameraRig, ViewMode};
 use tp_sdk::game::character::{CharacterController, character_state};
-use tp_sdk::game::characters::spawn_character;
+use tp_sdk::game::characters::{character_model, remove_character, set_limp, spawn_character};
 use tp_sdk::game::construction::Construction;
 use tp_sdk::game::events::GameEvent;
 use tp_sdk::game::grab::{Grab, grab};
@@ -28,7 +31,7 @@ use tp_sdk::game::tools::{Aim, BLAST_RADIUS, DIG_RADIUS, Tool, ToolOutcome, redo
 use tp_sdk::game::turret::Turret;
 use tp_sdk::game::vehicle::{Pilot, VehicleKind, nearest_vehicle};
 use tp_sdk::game::weather::{PRESETS, set_weather};
-use tp_world::{ACTOR_TOOL_MODELS, Command, WeatherCommand, WeatherPreset};
+use tp_world::{Command, CommandOutcome, PlaceLight, PlaceRequest, WeatherCommand, WeatherPreset};
 
 /// The player's character ID.
 const PLAYER: &str = "player";
@@ -101,6 +104,40 @@ struct Demo {
     fire_cooldown: f64,
     /// Latest camera view computed in `frame_update`, used to pose first-person held tools.
     last_view: Option<View>,
+    /// With others: this player's swings so far (its public state carries them), and the others' tools in their characters' hands.
+    swings: u64,
+    others: std::collections::HashMap<u32, OtherTool>,
+    /// The players last seen (their nicknames: an arrival and a departure told).
+    seen: Option<Vec<(u32, String)>>,
+    /// Where the player starts (its feet, its heading), its character's model and clip; how long it has been limp, or gone (s).
+    home: (DVec3, f64),
+    model: Option<(&'static str, &'static str)>,
+    down: f64,
+    /// What may be put down, read when the panel first opens; what is in hand to be.
+    props: Option<Props>,
+    placing: Option<Placing>,
+    /// The weather's revision the panel shows.
+    weather_rev: u64,
+}
+
+/// The furniture (name, prefab) and the vehicles of every scene.
+struct Props {
+    furniture: Vec<(String, tp_scene::ObjectDocument)>,
+    vehicles: Vec<tp_scene::vehicles::VehicleEntry>,
+}
+
+/// What the next click puts down.
+#[derive(Clone)]
+enum Placing {
+    Prop(usize),
+    Vehicle(usize),
+}
+
+/// Another player's tool as this game draws it in its character's hand (from its public state).
+struct OtherTool {
+    sig: String,
+    held: Option<HeldTool>,
+    swings: u64,
 }
 
 impl Default for Demo {
@@ -123,6 +160,15 @@ impl Default for Demo {
             firing_held: false,
             fire_cooldown: 0.0,
             last_view: None,
+            swings: 0,
+            others: std::collections::HashMap::new(),
+            seen: None,
+            home: (DVec3::ZERO, 0.0),
+            model: None,
+            down: 0.0,
+            props: None,
+            placing: None,
+            weather_rev: 0,
         }
     }
 }
@@ -131,22 +177,142 @@ impl Demo {
     /// Choose the character model: first model already in the scene (Erika), else load from the scenes folder.
     /// Then the same read from the engine's scenes (`scenes/` at the workspace's root): `test-models`' humanoid without Mixamo's files.
     fn model(cx: &mut GameContext) -> Option<(&'static str, &'static str)> {
-        if let Some(&(m, clip, _)) = ACTOR_TOOL_MODELS.iter().find(|(m, ..)| cx.world.knows_model(m)) {
-            return Some((m, clip));
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes");
+        let (own, engine) = (FsAssetSource::new(cx.scenes_dir), FsAssetSource::new(&engine));
+        let (m, clip, grew) = character_model(cx.world, &[&own, &engine])?;
+        if grew {
+            cx.palette_grew();
+        }
+        Some((m, clip))
+    }
+
+    /// The furniture and the vehicles that may be put down (`prefabs/furniture.json`, the scenes' vehicles), read once.
+    fn read_props(&mut self, cx: &GameContext) {
+        if self.props.is_some() {
+            return;
         }
         let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes");
-        for dir in [cx.scenes_dir, engine.as_path()] {
-            let source = FsAssetSource::new(dir);
-            for &(m, clip, scene) in ACTOR_TOOL_MODELS {
-                if let Ok(Some(added)) = read_scene_model(scene, m, &source) {
-                    if matches!(cx.world.add_model(&added), Ok(true)) {
-                        cx.palette_grew();
-                    }
-                    return Some((m, clip));
+        let sources = [FsAssetSource::new(&engine), FsAssetSource::new(cx.scenes_dir)];
+        let text = tp_scene::AssetSource::read_text(&sources[0], "prefabs/furniture.json").unwrap_or_default();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let mut furniture: Vec<(String, tp_scene::ObjectDocument)> = value
+            .get("prefabs")
+            .unwrap_or(&value)
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), serde_json::from_value(v.clone()).ok()?)))
+            .collect();
+        furniture.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut vehicles: Vec<tp_scene::vehicles::VehicleEntry> = Vec::new();
+        for s in &sources {
+            for v in tp_scene::vehicles::scene_vehicles(s) {
+                if !vehicles.iter().any(|w| w.name == v.name) {
+                    vehicles.push(v);
                 }
             }
         }
-        None
+        self.props = Some(Props { furniture, vehicles });
+    }
+
+    /// What is in hand put down where the player aims (12 m at most): a piece of furniture on what is there, a vehicle where it fits.
+    fn put_down(&mut self, cx: &mut GameContext) {
+        let (Some(what), Some(props)) = (self.placing.clone(), self.props.as_ref()) else { return };
+        let aim = self.aim(cx, 12.0);
+        let Some(hit) = cx.world.reach(aim.from, aim.dir, aim.reach) else { return cx.toast("Nothing there to put it on") };
+        // (turned to the player)
+        let yaw = (-aim.dir.x).atan2(-aim.dir.z).to_degrees().rem_euclid(360.0);
+        let (name, out) = match what {
+            Placing::Prop(i) => {
+                let Some((name, prefab)) = props.furniture.get(i) else { return };
+                let on = match hit.target {
+                    tp_world::WorldHitTarget::StaticObject(o) => cx.world.objects.get(o).map(|o| o.name.clone()),
+                    _ => None,
+                };
+                let lit = name == "lantern" || name == "candelabra";
+                let request = PlaceRequest {
+                    point: hit.point,
+                    prefab: tp_scene::PartsPrefab { size: None, parts: Vec::new() },
+                    design: Some(Box::new(prefab.clone())),
+                    material: None,
+                    light: lit.then(|| PlaceLight { offset: [0.0, 0.25, 0.0], radius: 5.0, ..Default::default() }),
+                    yaw,
+                    name: None,
+                    object: on,
+                    dry_run: false,
+                    clear: true,
+                };
+                (name.clone(), cx.world.apply_command(Command::Place(Box::new(request))))
+            }
+            Placing::Vehicle(i) => {
+                let Some(v) = props.vehicles.get(i) else { return };
+                let add = Command::AddVehicle { scene: v.scene.clone(), vehicle: v.id.clone(), name: None, near: hit.point, heading: yaw };
+                (v.name.clone(), cx.world.apply_command(add))
+            }
+        };
+        match out {
+            CommandOutcome::Refused(why) => cx.toast(why),
+            CommandOutcome::Placed(r) if !r.ok => cx.toast(r.reason.unwrap_or_else(|| "Not there".into())),
+            _ => cx.toast(format!("{name} put down (LMB: another, P: done)")),
+        }
+    }
+
+    /// The player's character made (again) at its start, at a clear place apart from the others.
+    fn respawn(&mut self, cx: &mut GameContext, why: &str) {
+        let Some((model, clip)) = self.model else { return };
+        if let Some(p) = self.pilot.take() {
+            p.leave(cx.world);
+        }
+        if let Some(g) = self.grabbed.take() {
+            g.release(cx.world, cx.view.forward(), 0.0);
+        }
+        if let Some(t) = self.held_item.take() {
+            t.put_away(cx.world);
+        }
+        self.held_sig = None;
+        remove_character(cx.world, PLAYER);
+        let (near, yaw) = self.home;
+        let feet = cx.world.spawn_place(near, 1.0, 24.0).unwrap_or(near);
+        self.down = 0.0;
+        match spawn_character(cx.world, PLAYER, model, Some(clip), feet, yaw) {
+            Ok(()) => {
+                self.player = Some(CharacterController::new(PLAYER));
+                self.sync_held_visual(cx.world);
+                cx.toast(why);
+            }
+            Err(e) => {
+                self.player = None;
+                cx.toast(format!("No character ({e}): free camera"));
+            }
+        }
+    }
+
+    /// The player's character looked after: up again after three seconds down, made again when it fell out of the world or is no more.
+    fn look_after(&mut self, cx: &mut GameContext) {
+        if self.player.is_none() || self.pilot.is_some() {
+            self.down = 0.0;
+            return;
+        }
+        let dt = tp_world::FIXED_DT;
+        match character_state(cx.world, PLAYER) {
+            Some(s) if s.feet.y < cx.world.kill_y + 1.0 => self.respawn(cx, "Fallen out of the world: back at the start"),
+            Some(s) if s.limp => {
+                self.down += dt;
+                if self.down > 3.0 {
+                    self.down = 0.0;
+                    if let Err(why) = set_limp(cx.world, PLAYER, false, DVec3::ZERO) {
+                        cx.toast(why);
+                    }
+                }
+            }
+            Some(_) => self.down = 0.0,
+            None => {
+                self.down += dt;
+                if self.down > 1.0 {
+                    self.respawn(cx, "Back at the start");
+                }
+            }
+        }
     }
 
     /// Synchronize the 3D voxel tool carried in Erika's hand with the active hotbar slot.
@@ -174,6 +340,77 @@ impl Demo {
         }
     }
 
+    /// With others: this player's tool in hand and its swings as its public state; the others' tools made in their characters' hands
+    /// as their states say, posed there after each step, swung when they swing.
+    fn sync_others(&mut self, cx: &mut GameContext) {
+        if cx.players().is_empty() {
+            return;
+        }
+        // (who came, who left)
+        let now = cx.players().to_vec();
+        if let Some(before) = self.seen.replace(now.clone()) {
+            let me = cx.me();
+            let told = |l: &[(u32, String)], of: &[(u32, String)]| l.iter().find(|(h, _)| *h != me && !of.iter().any(|(k, _)| k == h)).map(|p| p.1.clone());
+            if let Some(n) = told(&now, &before) {
+                cx.toast(format!("{n} joined"));
+            } else if let Some(n) = told(&before, &now) {
+                cx.toast(format!("{n} left"));
+            }
+        }
+        let mine = match &self.held_sig {
+            Some((kind, mat, radius, warmth)) => serde_json::json!({ "tool": kind.name(), "mat": mat, "torch": [radius, warmth], "swings": self.swings }),
+            None => serde_json::json!({ "swings": self.swings }),
+        };
+        cx.set_public(mine);
+        let me = cx.me();
+        let others: Vec<u32> = cx.players().iter().map(|(h, _)| *h).filter(|h| *h != me).collect();
+        self.others.retain(|h, o| {
+            let keep = others.contains(h);
+            if !keep {
+                if let Some(t) = o.held.take() {
+                    t.put_away(cx.world);
+                }
+            }
+            keep
+        });
+        for h in others {
+            let actor = cx.actor_of(h, PLAYER);
+            let public = cx.public_of(h).cloned().unwrap_or_default();
+            let tool = public.get("tool").and_then(|t| t.as_str()).and_then(HeldKind::from_name);
+            let mat = public.get("mat").and_then(|m| m.as_str()).map(str::to_string);
+            let torch = public.get("torch").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()).unwrap_or_default();
+            let swings = public.get("swings").and_then(|s| s.as_u64()).unwrap_or(0);
+            let there = cx.world.model_actors.index_of(&actor).is_some();
+            let sig = if there { format!("{tool:?}/{mat:?}/{torch:?}") } else { String::new() };
+            let o = self.others.entry(h).or_insert(OtherTool { sig: String::new(), held: None, swings });
+            if o.sig != sig || o.held.as_ref().is_some_and(|t| !cx.world.objects.contains_key(t.object)) {
+                if let Some(t) = o.held.take() {
+                    t.put_away(cx.world);
+                }
+                o.sig = sig;
+                if let (Some(kind), true) = (tool, there) {
+                    let mut look = self.inventory.torch_look;
+                    if let [r, w] = torch[..] {
+                        (look.radius_m, look.warmth) = (r, w);
+                    }
+                    o.held = hold_tool(cx.world, &actor, kind, mat.as_deref(), &look).ok();
+                }
+            }
+            if let Some(t) = o.held.as_mut() {
+                if swings > o.swings {
+                    t.trigger_swing();
+                }
+                if !t.after_step(cx.world) {
+                    if let Some(t) = o.held.take() {
+                        t.put_away(cx.world);
+                    }
+                    o.sig.clear();
+                }
+            }
+            o.swings = swings;
+        }
+    }
+
     /// Ray aim along the active view (`reach` m; third-person starts past the character's head).
     fn aim(&self, cx: &GameContext, reach: f64) -> Aim {
         let (from, dir) = (cx.view.eye, cx.view.forward());
@@ -186,6 +423,7 @@ impl Demo {
         let Some(tool) = self.inventory.active_tool().cloned() else { return };
         if let Some(h) = self.held_item.as_mut() {
             h.trigger_swing();
+            self.swings += 1;
         }
         let reach = match tool {
             Tool::Explode { .. } | Tool::Shoot { .. } => 80.0,
@@ -348,6 +586,8 @@ impl Demo {
     }
 
     fn draw_inventory_window(&mut self, ctx: &egui::Context, cx: &mut GameContext) {
+        self.read_props(cx);
+        let mut chosen: Option<Placing> = None;
         let mut open = self.inventory_open;
         egui::Window::new("Inventory & Tools (I)")
             .open(&mut open)
@@ -417,6 +657,25 @@ impl Demo {
                 });
                 ui.separator();
 
+                if let Some(props) = &self.props {
+                    ui.label(egui::RichText::new("Put down (then LMB in the world)").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, (name, _)) in props.furniture.iter().enumerate() {
+                            if ui.button(name.replace('-', " ")).clicked() {
+                                chosen = Some(Placing::Prop(i));
+                            }
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, v) in props.vehicles.iter().enumerate() {
+                            if ui.button(format!("{} ({})", v.name, v.kind)).clicked() {
+                                chosen = Some(Placing::Vehicle(i));
+                            }
+                        }
+                    });
+                    ui.separator();
+                }
+
                 ui.label(egui::RichText::new("Active Tool & Torch Settings").strong());
                 if let Some(slot) = self.inventory.active_mut() {
                     match &mut slot.tool {
@@ -464,11 +723,26 @@ impl Demo {
                 });
             });
         self.inventory_open = open;
+        if chosen.is_some() {
+            self.placing = chosen;
+            self.inventory_open = false;
+            cx.set_cursor_captured(true);
+            cx.toast("LMB puts it down where you aim, P lets go");
+        }
     }
 
     fn draw_weather_window(&mut self, ctx: &egui::Context, cx: &mut GameContext) {
         let t = cx.world.weather_time();
         let eye = cx.view.eye;
+        // (changed by another player, or by its scene: the panel shows the world's)
+        if self.weather_rev != cx.world.scene_weather.revision {
+            self.weather_rev = cx.world.scene_weather.revision;
+            self.weather_ui.synced = false;
+        }
+        self.weather_ui.sun_override = cx.world.sun_hour.is_some();
+        if let Some(h) = cx.world.sun_hour {
+            self.weather_ui.sun_hour = h;
+        }
         if !self.weather_ui.synced {
             let s = cx.world.scene_weather.state(t);
             self.weather_ui.clouds = s.clouds.clamp(0.0, 1.0);
@@ -587,15 +861,34 @@ impl Demo {
 impl Game for Demo {
     fn init(&mut self, cx: &mut GameContext) {
         let ahead = DVec3::new(cx.view.forward().x, 0.0, cx.view.forward().z).normalize_or_zero() * 3.0;
-        let feet = cx.world.find_spawn(cx.view.eye.x + ahead.x, cx.view.eye.z + ahead.z, 0.04);
-        match Self::model(cx) {
+        // (each player of a game with others a metre and a half to the right of the one before: never born inside another)
+        let side = DVec3::new(-ahead.z, 0.0, ahead.x).normalize_or_zero() * 1.5 * f64::from(cx.me());
+        // (where its server, or its world's save, has it start; else ahead of the camera)
+        let start = cx.start().clone();
+        let (feet, heading) = start.at.unwrap_or_else(|| {
+            let feet = cx.world.find_spawn(cx.view.eye.x + ahead.x + side.x, cx.view.eye.z + ahead.z + side.z, 0.04);
+            (feet, ahead.x.atan2(ahead.z).to_degrees())
+        });
+        self.home = (feet, heading);
+        if let Some(k) = start.kept.as_object() {
+            let n = |k: Option<&serde_json::Value>| k.and_then(|v| v.as_f64());
+            self.inventory.select(n(k.get("slot")).unwrap_or(0.0) as usize);
+            self.inventory.block_size_m = n(k.get("block")).unwrap_or(self.inventory.block_size_m).clamp(0.10, 0.50);
+            if let Some(t) = k.get("torch").and_then(|t| t.as_array()) {
+                self.inventory.torch_look.radius_m = n(t.first()).unwrap_or(self.inventory.torch_look.radius_m).clamp(2.0, 14.0);
+                self.inventory.torch_look.warmth = n(t.get(1)).unwrap_or(self.inventory.torch_look.warmth).clamp(0.0, 1.0);
+                self.inventory.sync_torch_look();
+            }
+        }
+        self.model = Self::model(cx);
+        match self.model {
             Some((model, clip)) => {
-                let heading = ahead.x.atan2(ahead.z).to_degrees();
                 match spawn_character(cx.world, PLAYER, model, Some(clip), feet, heading) {
                     Ok(()) => {
                         self.player = Some(CharacterController::new(PLAYER));
                         self.sync_held_visual(cx.world);
-                        cx.toast(format!("{model}: WASD/Space/Shift | 1-9 or Wheel tools | I Inventory | M Weather | V View | E Vehicle"));
+                        let hello = if start.returning { "Welcome back! " } else { "" };
+                        cx.toast(format!("{hello}WASD/Space/Shift | 1-9 or Wheel tools | I Inventory | M Weather | V View | E Vehicle | R Start"));
                     }
                     Err(why) => cx.toast(format!("No character ({why}): free camera")),
                 }
@@ -617,9 +910,16 @@ impl Game for Demo {
             (None, None) => Ok(()),
         };
         if let Err(why) = result {
-            cx.toast(why);
-            (self.pilot, self.player) = (None, None);
+            // (out of its vehicle: on its feet again; its character gone: made again a moment later)
+            if self.pilot.take().is_some() && self.player.is_some() {
+                self.player = Some(CharacterController::new(PLAYER));
+                self.sync_held_visual(cx.world);
+            }
+            if self.down == 0.0 {
+                cx.toast(why);
+            }
         }
+        self.look_after(cx);
     }
 
     fn after_step(&mut self, cx: &mut GameContext) {
@@ -628,6 +928,10 @@ impl Game for Demo {
         } else if let Some(ch) = self.player.as_mut() {
             ch.after_step(cx.world);
         }
+        self.sync_others(cx);
+        // (what is kept with this player: given back when it returns)
+        let look = self.inventory.torch_look;
+        cx.keep(serde_json::json!({ "slot": self.inventory.selected, "block": self.inventory.block_size_m, "torch": [look.radius_m, look.warmth] }));
         // Keep third-person held tool snapped to Erika's hand after every physics step.
         if self.rig.mode == ViewMode::ThirdPerson {
             if let Some(h) = self.held_item.take() {
@@ -648,6 +952,11 @@ impl Game for Demo {
         });
         if let Some(h) = self.held_item.as_mut() {
             h.tick_gesture(dt);
+        }
+        for o in self.others.values_mut() {
+            if let Some(h) = o.held.as_mut() {
+                h.tick_gesture(dt);
+            }
         }
         if self.fire_cooldown > 0.0 {
             self.fire_cooldown = (self.fire_cooldown - dt).max(0.0);
@@ -737,10 +1046,21 @@ impl Game for Demo {
         ];
         if let Some(k) = digits.iter().position(|&d| d == key) {
             self.inventory.select(k);
+            self.placing = None;
             self.sync_held_visual(cx.world);
             return;
         }
         match key {
+            KeyCode::KeyR => {
+                if self.player.is_some() || self.model.is_some() {
+                    self.respawn(cx, "Back at the start");
+                }
+            }
+            KeyCode::KeyP => {
+                if self.placing.take().is_some() {
+                    cx.toast("Nothing in hand to put down");
+                }
+            }
             KeyCode::KeyI | KeyCode::Tab => {
                 self.inventory_open = !self.inventory_open;
                 cx.set_cursor_captured(!self.any_panel_open());
@@ -831,6 +1151,10 @@ impl Game for Demo {
         }
         if self.pilot.is_some() {
             return self.fire_gun(cx);
+        }
+        if self.placing.is_some() {
+            self.firing_held = false;
+            return self.put_down(cx);
         }
         match self.grabbed.take() {
             Some(g) => {
@@ -1002,6 +1326,33 @@ fn main() {
         (None, None) => (engine_dir, "test-landscape".into()),
     };
     let mut options = HostOptions::new(format!("toopetit-rs exploration demo: {scene}"), scene, dir);
+    // (with others: `--host[=0.0.0.0:7777]` and `--steam-host` serve this world, `--join=host:7777` and `--steam-join=<steam id>` play
+    // another's; `--name=` the nickname shown to the others)
+    let has = |name: &str| args.iter().any(|a| a == &format!("--{name}"));
+    let nickname = flag("name").unwrap_or_else(|| "player".into());
+    options.net = if let Some(address) = flag("join") {
+        NetMode::Join { address, nickname }
+    } else if let Some(id) = flag("steam-join") {
+        NetMode::Join { address: format!("steam:{id}"), nickname }
+    } else if has("host") || flag("host").is_some() || has("steam-host") {
+        NetMode::Host { bind: flag("host"), steam: has("steam-host"), nickname }
+    } else {
+        NetMode::Solo
+    };
+    options.name_tags = Some(PLAYER.into());
+    // (the world kept: `--world=<name>` in `--saves-dir=` (`saves`), alone or hosting, loaded when it is there)
+    if let Some(name) = flag("world") {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+            eprintln!("exploration-demo: --world={name}: letters, digits, '-' and '_' expected");
+            std::process::exit(1);
+        }
+        options.save = Some(flag("saves-dir").map_or_else(|| PathBuf::from("saves"), PathBuf::from).join(format!("{name}.tpw")));
+    }
+    if let Some(s) = flag("autosave").and_then(|s| s.parse().ok()) {
+        options.autosave_s = s;
+    }
+    // (a joining client reads the server's characters' models from the engine's scenes too, as `Demo::model` does)
+    options.asset_dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes")];
     let after = flag("shot-after").and_then(|s| s.parse().ok()).unwrap_or(8.0);
     options.shot = flag("shot").map(|p| (PathBuf::from(p), after));
     if let Err(e) = run(options, Demo::default()) {

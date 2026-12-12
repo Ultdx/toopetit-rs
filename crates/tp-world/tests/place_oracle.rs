@@ -72,6 +72,7 @@ fn place_puts_down_what_the_oracle_does() {
         let r = PlaceRequest {
             point: v3(&c["point"]),
             prefab: if c["prefab"] == "barrel" { barrel.clone() } else { big.clone() },
+            design: None,
             material: c.get("material").and_then(Value::as_str).map(str::to_string),
             light: c.get("light").map(|l| PlaceLight { offset: v3(&l["offset"]).to_array(), color: v3(&l["color"]).to_array(), radius: l["radius"].as_f64().unwrap() }),
             yaw: f("yaw").unwrap_or(0.0),

@@ -21,7 +21,7 @@ use tp_math::{js_cos, js_sin};
 use tp_physics::{ObjectId, StaticCursor, StaticMatter, StaticRayHit};
 use tp_scene::PartsPrefab;
 use tp_scene::models::gltf::{js_hypot, js_round};
-use tp_voxel::{BRICK_CELLS, VoxelGenerator};
+use tp_voxel::BRICK_CELLS;
 
 use crate::object::{Mode, VoxelObject};
 use crate::world::VoxelWorld;
@@ -460,6 +460,12 @@ impl<'w> WorldQueries<'w> {
         let shape = tp_scene::prefab::compile_prefab(prefab, |m| {
             palette.material_index(m).map_err(|e| tp_scene::SceneError::validation(format!("{e}")))
         })?;
+        Ok(self.matter_free(&shape, dims, point, yaw, f))
+    }
+
+    /// [`Self::shape_free`] for the matter `shape` makes in a box of `dims` voxels.
+    pub fn matter_free(&self, shape: &dyn tp_voxel::VoxelGenerator, dims: [i32; 3], point: DVec3, yaw: f64, f: &QueryFilter) -> Query<bool> {
+        let palette = &self.world.palette;
         let h = yaw * std::f64::consts::PI / 360.0;
         let (s, c) = (js_sin(h), js_cos(h));
         // (the yaw's rotation, as `place` turns an object: x' = cos θ x + sin θ z, z' = −sin θ x + cos θ z)
@@ -471,12 +477,12 @@ impl<'w> WorldQueries<'w> {
         let lo = DVec3::new(point.x - reach, point.y, point.z - reach);
         let hi = DVec3::new(point.x + reach, point.y + dims[1] as f64 * 0.01, point.z + reach);
         if !f.relief && self.pending(lo, hi) {
-            return Ok(Err(Pending));
+            return Err(Pending);
         }
         let mut cur = self.cursors();
         self.prepare(&mut cur, lo, hi, f);
         if cur.clear(lo, hi) {
-            return Ok(Ok(true));
+            return Ok(true);
         }
         let only = self.matter_set(f);
         let mut brick = [0u8; BRICK_CELLS];
@@ -520,7 +526,7 @@ impl<'w> WorldQueries<'w> {
                                 let m = cur.at(w.x, w.y, w.z);
                                 if m != 0 && only.as_ref().is_none_or(|s| s.contains(&palette.matter_of(m))) {
                                     cur.wide();
-                                    return Ok(Ok(false));
+                                    return Ok(false);
                                 }
                             }
                         }
@@ -529,7 +535,7 @@ impl<'w> WorldQueries<'w> {
                 }
             }
         }
-        Ok(Ok(true))
+        Ok(true)
     }
 
     /// Whether an upright capsule standing at `feet` (radius, height) is free: its box clear, else no matter met by upright rays along its

@@ -163,6 +163,8 @@ pub struct TerrainColumn {
     pub written: FxHashSet<BrickKey>,
     /// The bricks actually edited (digs, blasts, imprints, manual writes — never generated snow or unedited crater bricks; `o.editedBricks`).
     pub edited_bricks: FxHashSet<BrickKey>,
+    /// The bricks written since the network last took them (`take_net_edits`): the renderer's `written` is drained by its own.
+    pub net_written: FxHashSet<BrickKey>,
     /// Rounded snow depth (cm) this column holds (`o.snow`, phase 32.4); `None` when stale.
     pub snow: Option<i32>,
     /// `(y, m)`: under voxel height `y` from the terrain's origin it is all matter `m` as generated (`ChunkJob.under`): it grows
@@ -251,6 +253,7 @@ impl TerrainColumn {
         v.dirty.extend(self.volume.dirty.iter().map(shift));
         self.written = self.written.iter().map(shift).collect();
         self.edited_bricks = self.edited_bricks.iter().map(shift).collect();
+        self.net_written = self.net_written.iter().map(shift).collect();
         self.y_min_cm = base;
         self.volume = Arc::new(v);
         self.mass += gained_mass;
@@ -269,11 +272,13 @@ impl TerrainColumn {
                 for k in v.dirty.drain() {
                     self.written.insert(k);
                     self.edited_bricks.insert(k);
+                    self.net_written.insert(k);
                 }
             }
             None => {
                 self.written.extend(self.volume.dirty.iter().copied());
                 self.edited_bricks.extend(self.volume.dirty.iter().copied());
+                self.net_written.extend(self.volume.dirty.iter().copied());
                 self.noted = self.volume.revision;
             }
         }
@@ -435,6 +440,13 @@ pub struct TerrainStream {
     crater_job_seq: u64,
     /// Active spread blasts carving columns side-by-side (`voxel-world.ts:blasts`).
     pub active_blasts: VecDeque<ActiveBlast>,
+    /// A server's (`tp-net`): the edited bricks written are kept for the network (`take_net_edits`), those of a column that leaves too.
+    pub net_feed: bool,
+    /// The edited bricks of the columns that left before the network took them.
+    pub net_backlog: Vec<NetBrick>,
+    /// A mirror's (`tp-net`): a column made after a crater it holds has its bricks the crater touches drawn (`draw_craters_in`): its
+    /// renderer was never told of a crater carved where it had no column.
+    pub mirror_draws_craters: bool,
     /// Buffered worker carve replies routed by `(job_id, batch_id)`.
     #[cfg(not(target_arch = "wasm32"))]
     pending_carve_replies: VecDeque<crate::column_pool::Carved>,
@@ -510,6 +522,9 @@ impl TerrainStream {
             crater_field,
             dirty_columns: FxHashSet::default(),
             render_backlog: Vec::new(),
+            net_feed: false,
+            net_backlog: Vec::new(),
+            mirror_draws_craters: false,
             stored: FxHashMap::default(),
             pending_marks: FxHashSet::default(),
             directory: ColumnDirectory::new(16),
@@ -842,6 +857,7 @@ impl TerrainStream {
             last_touch_tick: tick,
             written: FxHashSet::default(),
             edited_bricks: FxHashSet::default(),
+            net_written: FxHashSet::default(),
             snow: Some(copy.snow),
             under: copy.under,
             copy: Some(Arc::clone(copy)),
@@ -890,6 +906,7 @@ impl TerrainStream {
             last_touch_tick: tick,
             written: FxHashSet::default(),
             edited_bricks: FxHashSet::default(),
+            net_written: FxHashSet::default(),
             snow,
             under,
             copy,
@@ -946,6 +963,7 @@ impl TerrainStream {
             last_touch_tick: tick,
             written: FxHashSet::default(),
             edited_bricks: FxHashSet::default(),
+            net_written: FxHashSet::default(),
             snow: Some(0),
             under: None,
             copy: None,
@@ -1341,6 +1359,9 @@ impl TerrainStream {
         self.generated_count += 1;
         self.static_keys.insert(key);
         self.restore_edits(key, tick);
+        if self.mirror_draws_craters {
+            self.draw_craters_in(key);
+        }
         // Shallow column reached from below by an existing crater -> deepen at once in place (`terrain.ts:3626-3631`).
         if self.columns.get(&key).is_some_and(|c| c.shallow && self.crater_touches_under_shallow(c)) {
             self.deepen_column(key, false);
@@ -1352,11 +1373,18 @@ impl TerrainStream {
     /// generated (dug deeper). Nothing to draw again: the renderer has them.
     fn restore_edits(&mut self, key: (i32, i32), tick: u64) {
         let Some(stored) = self.stored.remove(&key) else { return };
+        self.put_bricks(key, &stored.bricks, Some(stored.revision), stored.base, tick, false);
+    }
+
+    /// Bricks put in loaded column `key` (`restore_edits`, a mirror's [`Self::apply_remote_bricks`] with `draw`: the renderer told),
+    /// the column grown first where they go beyond it; `revision`: the one it left with.
+    fn put_bricks(&mut self, key: (i32, i32), bricks: &[StoredBrick], revision: Option<u64>, base: Option<i32>, tick: u64, draw: bool) {
         let Some(col) = self.columns.get(&key) else { return };
+        let stored_base = base;
         if self.gen_cfg.as_ref().is_some_and(|c| c.spec.blocks.is_some()) {
             let (base, top) = (col.y_min_cm, col.y_min_cm + col.volume.dims.y);
-            let layers = |f: fn(i32, i32) -> i32| stored.bricks.iter().map(|b| b.at[1].div_euclid(COL_BLOCK / 16)).reduce(f);
-            let mut lo = layers(i32::min).map_or(base, |b| base.min(b * COL_BLOCK)).min(stored.base.unwrap_or(base));
+            let layers = |f: fn(i32, i32) -> i32| bricks.iter().map(|b| b.at[1].div_euclid(COL_BLOCK / 16)).reduce(f);
+            let mut lo = layers(i32::min).map_or(base, |b| base.min(b * COL_BLOCK)).min(stored_base.unwrap_or(base));
             let mut hi = layers(i32::max).map_or(top, |b| top.max((b + 1) * COL_BLOCK));
             if hi - lo > MAX_COLUMN {
                 if lo < base {
@@ -1374,7 +1402,7 @@ impl TerrainStream {
         let (by0, ny) = (col.y_min_cm.div_euclid(16), (col.volume.dims.y + 15) / 16);
         let mut mass = 0.0;
         let v = Arc::make_mut(&mut col.volume);
-        for b in &stored.bricks {
+        for b in bricks {
             let y = b.at[1] - by0;
             if y < 0 || y >= ny {
                 continue;
@@ -1391,11 +1419,17 @@ impl TerrainStream {
             v.replace_brick_cells(k, cells, None);
             v.dirty.remove(&k);
             col.edited_bricks.insert(k);
+            if draw {
+                col.written.insert(k);
+            }
         }
         col.mass += mass * 1e-6;
         col.edited = true;
         // (never a revision it had before: a strict undo of what was written then is refused, its cells may have moved)
-        col.revision = col.revision.max(stored.revision).wrapping_add(1);
+        col.revision = col.revision.max(revision.unwrap_or(0)).wrapping_add(1);
+        if draw {
+            self.dirty_columns.insert(key);
+        }
         self.static_keys.insert(key);
     }
 
@@ -1963,6 +1997,9 @@ impl TerrainStream {
         };
         self.left.push(key);
         column_render_edits(&mut col, &mut self.render_backlog);
+        if self.net_feed {
+            column_net_edits(key, &mut col, &mut self.net_backlog);
+        }
         // (its edits kept: as generated when it came again, the ground dug or blasted there was whole for the physics, and the renderer,
         // which draws it dug, was never told of what the next blast took)
         if let Some(e) = col.edits(&self.crater_field) {
@@ -2555,6 +2592,7 @@ impl TerrainStream {
                     last_touch_tick: tick,
                     written: FxHashSet::default(),
                     edited_bricks: FxHashSet::default(),
+                    net_written: FxHashSet::default(),
                     snow: None,
                     under: None,
                     copy: None,
@@ -2704,6 +2742,7 @@ impl TerrainStream {
                     last_touch_tick: tick,
                     written: FxHashSet::default(),
                     edited_bricks: FxHashSet::default(),
+                    net_written: FxHashSet::default(),
                     snow: None,
                     under: None,
                     copy: None,
@@ -2818,6 +2857,7 @@ impl TerrainStream {
             vol.dirty.remove(&bk);
             if edited {
                 col.written.insert(bk);
+                col.net_written.insert(bk);
             }
         }
         col.revision = col.revision.wrapping_add(1);
@@ -3001,6 +3041,7 @@ impl TerrainStream {
         for bk in &modified_edited {
             vol.dirty.remove(bk);
             col.written.insert(*bk);
+            col.net_written.insert(*bk);
             col.edited_bricks.insert(*bk);
             count += 1;
         }
@@ -3089,6 +3130,108 @@ impl TerrainStream {
 }
 
 /// A column's bricks written since the renderer took them, appended to `out` (coordinates in the terrain's frame).
+/// A terrain brick as a server sends it (`tp-net`): its column, its place there (x and z of 0 to 3, its layer counted from the
+/// terrain's origin, as a [`StoredBrick`]'s) and its runs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetBrick {
+    pub column: (i32, i32),
+    pub at: [i32; 3],
+    pub runs: Vec<u8>,
+}
+
+/// The edited bricks of `col` written since the network last took them, in runs.
+fn column_net_edits(key: (i32, i32), col: &mut TerrainColumn, out: &mut Vec<NetBrick>) {
+    if !col.volume.dirty.is_empty() {
+        col.note_written();
+    }
+    if col.net_written.is_empty() {
+        return;
+    }
+    let by0 = col.y_min_cm.div_euclid(16);
+    let keys: Vec<BrickKey> = col.net_written.drain().collect();
+    for k in keys {
+        if !col.edited_bricks.contains(&k) {
+            continue;
+        }
+        let [x, y, z] = k.coords();
+        let runs = tp_voxel::encode_brick_vec(&col.volume.brick_data(k));
+        out.push(NetBrick { column: key, at: [x as i32, by0 + y as i32, z as i32], runs });
+    }
+}
+
+impl TerrainStream {
+    /// The edited bricks written since the last call (`tp-net`'s journal), those of the columns that left since first. Only with
+    /// [`Self::net_feed`].
+    pub fn take_net_edits(&mut self) -> Vec<NetBrick> {
+        let mut out = std::mem::take(&mut self.net_backlog);
+        if !self.net_feed {
+            return out;
+        }
+        for (&key, col) in self.columns.iter_mut() {
+            column_net_edits(key, col, &mut out);
+        }
+        out
+    }
+
+    /// A server's edited bricks of column `key` put in this mirror: written in it when it is loaded (drawn, read by the static matter,
+    /// its edits), else kept for when it comes ([`Self::stored`]) and drawn now.
+    pub fn apply_remote_bricks(&mut self, key: (i32, i32), bricks: Vec<StoredBrick>, tick: u64) {
+        if bricks.is_empty() {
+            return;
+        }
+        // (a server's, loading its save: its clients get them too)
+        if self.net_feed {
+            self.net_backlog.extend(bricks.iter().map(|b| NetBrick { column: key, at: b.at, runs: b.runs.clone() }));
+        }
+        if self.columns.contains_key(&key) {
+            self.put_bricks(key, &bricks, None, None, tick, true);
+            return;
+        }
+        for b in &bricks {
+            let mut cells = Box::new([0u8; BRICK_CELLS]);
+            tp_voxel::decode_brick_rle(&b.runs, &mut cells);
+            let content = if cells.iter().all(|&c| c == cells[0]) {
+                if cells[0] == 0 { NodeContent::Empty } else { NodeContent::Uniform(cells[0]) }
+            } else {
+                NodeContent::Detailed(cells)
+            };
+            self.render_backlog.push(([key.0 * 4 + b.at[0], b.at[1], key.1 * 4 + b.at[2]], content));
+        }
+        let stored = self.stored.entry(key).or_insert_with(|| StoredColumn { revision: 0, bricks: Vec::new(), base: None });
+        for b in bricks {
+            match stored.bricks.iter_mut().find(|s| s.at == b.at) {
+                Some(s) => s.runs = b.runs,
+                None => stored.bricks.push(b),
+            }
+        }
+    }
+
+    /// The bricks of column `key` the craters touch, marked written for the renderer (a mirror's column made after them).
+    fn draw_craters_in(&mut self, key: (i32, i32)) {
+        if self.crater_field.is_empty() {
+            return;
+        }
+        let Some(col) = self.columns.get_mut(&key) else { return };
+        let (x0, z0, y0) = ((col.cx * COL_SIDE) as f64, (col.cz * COL_SIDE) as f64, col.y_min_cm as f64);
+        let ny = (col.volume.dims.y + 15) / 16;
+        let top = y0 + (ny * 16) as f64;
+        if self.crater_field.touch([x0, y0, z0], [x0 + COL_SIDE as f64, top, z0 + COL_SIDE as f64], None, 0) == OUTSIDE {
+            return;
+        }
+        for by in 0..ny {
+            for bz in 0..4 {
+                for bx in 0..4 {
+                    let lo = [x0 + (bx * 16) as f64, y0 + (by * 16) as f64, z0 + (bz * 16) as f64];
+                    let hi = [lo[0] + 16.0, lo[1] + 16.0, lo[2] + 16.0];
+                    if self.crater_field.touch(lo, hi, None, 0) != OUTSIDE {
+                        col.written.insert(BrickKey::new(bx as u32, by as u32, bz as u32));
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn column_render_edits(col: &mut TerrainColumn, out: &mut Vec<([i32; 3], NodeContent)>) {
     if !col.volume.dirty.is_empty() {
         col.note_written();

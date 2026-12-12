@@ -681,6 +681,21 @@ impl ModelActor {
         }
         out
     }
+    /// Its parts' poses as its clips and root say now (`poses_now`): a mirror poses an animated actor's parts itself (`tp-net`).
+    pub fn animated_poses(&mut self, tick: u64) -> Vec<Pose> {
+        self.poses_now(tick)
+    }
+
+    /// Whether part `k`'s cells are no longer those it was made with.
+    pub fn part_changed(&self, k: usize, volume: &Arc<SparseVolume>) -> bool {
+        self.originals.get(k).is_none_or(|o| !Arc::ptr_eq(o, volume))
+    }
+
+    /// Its parts' poses faded from `poses` (7 numbers a part: where they lay), from step `tick`, over `blend` s (a mirror's actor up again).
+    pub(crate) fn fade_from(&mut self, poses: Vec<f64>, tick: u64, blend: f64) {
+        self.stand_from = Some((poses, tick, blend));
+    }
+
     /// Its poses now: its clip, the one it fades from, its root, heading and aim.
     fn poses_now(&mut self, tick: u64) -> Vec<Pose> {
         let from = if self.fade_left > 0.0 { self.from } else { -1 };
@@ -1641,138 +1656,7 @@ impl ModelActors {
     pub fn step(&mut self, dt: f64, tick: u64, focus: &[DVec3], w: &mut ActorWorld) {
         self.seen = None;
         for k in 0..self.list.len() {
-            if self.list[k].ragdoll {
-                self.check_joints(k, w.objects);
-                if self.list[k].follow >= 0 {
-                    self.follow_clip(k, dt, tick);
-                }
-                continue;
-            }
-            // (before its time moves on: the parts are where the last step placed them)
-            self.check_cuts(k, tick, w);
-            if self.list[k].ragdoll {
-                continue;
-            }
-            let bodies = self.bodies;
-            let a = &mut self.list[k];
-            if a.riding.is_some() {
-                // (riding a seat: its root where the seat is, its heading the vehicle's; its body away)
-                match a.riding.as_ref().and_then(|(v, s)| w.seats.get(&(v.clone(), s.clone()))) {
-                    Some(&(p, yaw)) => {
-                        a.p = p;
-                        a.yaw = yaw;
-                    }
-                    None => a.riding = None,
-                }
-                Self::drop_body(a, w.physics);
-            } else if let Some(c) = a.carrier.clone() {
-                // (carried by a player's walking character: its root on its feet, turned to its heading or its way; its own body away.
-                // The actors move before the characters take their step: its root is its carrier's feet of the step before)
-                Self::drop_body(a, w.physics);
-                if let Some(feet) = player_body(w.physics, &c).map(|b| b.state.position) {
-                    let (dx, dz) = (feet.x - a.p[0], feet.z - a.p[2]);
-                    a.p = feet.to_array();
-                    if !a.heading.is_nan() {
-                        a.turn_to(a.heading, dt);
-                    } else if dx * dx + dz * dz > 1e-6 {
-                        a.turn_to((dx.atan2(dz) / DEG + 360.0) % 360.0, dt);
-                    }
-                }
-            } else if let Some(m) = a.mv {
-                if bodies {
-                    Self::body_of(a, w.statics, w.physics);
-                }
-                let l = hypot2(m[0], m[1]);
-                let share = l.min(1.0);
-                let dir = if l > 1e-6 { [m[0] / l, m[1] / l] } else { [0.0, 0.0] };
-                let pace = a.move_pace;
-                a.walk([dir[0] * share, dir[1] * share], pace, dt);
-                if !a.heading.is_nan() {
-                    a.turn_to(a.heading, dt);
-                } else if l > 1e-6 {
-                    a.turn_along(dir, dt);
-                }
-            } else if a.path.as_ref().is_some_and(|p| !p.is_empty()) && a.pace.is_some_and(|x| x != 0.0 && !x.is_nan()) {
-                if bodies {
-                    Self::body_of(a, w.statics, w.physics);
-                }
-                let path = a.path.as_ref().unwrap();
-                let goal = path[a.leg % path.len()];
-                let from = a.body.as_ref().map_or(a.p, |b| b.state.position.to_array());
-                let d = [goal[0] - from[0], goal[1] - from[2]];
-                let l = hypot2(d[0], d[1]);
-                if l < 0.3 {
-                    a.leg = (a.leg + 1) % path.len();
-                }
-                let dir = if l > 1e-6 { [d[0] / l, d[1] / l] } else { [0.0, 0.0] };
-                let pace = a.pace.unwrap();
-                a.walk(dir, pace, dt);
-                if !a.heading.is_nan() {
-                    a.turn_to(a.heading, dt);
-                } else {
-                    a.turn_along(dir, dt);
-                }
-            } else if a.jump || a.airborne > 0 || a.jump_wait > 0 {
-                // (a jump where it stands, its body made if it had none; its root on its body's feet until it lands)
-                if bodies {
-                    Self::body_of(a, w.statics, w.physics);
-                }
-                if a.body.is_some() {
-                    a.walk([0.0, 0.0], 0.0, dt);
-                } else {
-                    a.jump = false;
-                }
-                if !a.heading.is_nan() {
-                    a.turn_to(a.heading, dt);
-                }
-            } else if !a.heading.is_nan() {
-                a.turn_to(a.heading, dt);
-            } else if !a.face.is_nan() {
-                let turn = ((a.face - a.yaw + 540.0) % 360.0) - 180.0;
-                let most = ACTOR_TURN * dt;
-                a.yaw = (a.yaw + (-most).max(most.min(turn)) + 360.0) % 360.0;
-                if turn.abs() <= most {
-                    a.face = f64::NAN;
-                }
-            }
-            // Retry a blocked capsule stand-up on an existing body even while standing still.
-            if bodies && a.body.is_some() {
-                Self::body_of(a, w.statics, w.physics);
-            }
-            // (its body's own step: the walker; its feet read at the next)
-            if let Some(b) = a.body.as_mut() {
-                let mut q = StaticWalkerQueries { cursor: w.statics.cursor() };
-                walk_step(&mut b.state, &mut q, dt);
-                b.sync_kinematic(&mut w.physics.bodies, &w.physics.origin);
-            }
-            a.time += dt * a.speed;
-            if a.fade_left > 0.0 {
-                a.fade_left = (a.fade_left - dt).max(0.0);
-                a.from_time += dt * a.speed;
-            }
-            // (a clip played once, near its end: the next one fades in as it finishes)
-            if a.then >= 0 {
-                let duration = a.skeleton.as_ref().map_or(0.0, |s| s.clips[a.clip].duration);
-                if a.time >= duration - a.then_fade * a.speed {
-                    a.from = a.clip as i32;
-                    a.from_time = a.time;
-                    a.clip = a.then as usize;
-                    a.time = 0.0;
-                    a.fade = a.then_fade;
-                    a.fade_left = a.then_fade;
-                    a.speed = 1.0;
-                    a.then = -1;
-                }
-            }
-            a.remember(tick);
-            // (far: posed in turns, one step in FAR_EVERY, the actors spread over them)
-            let far = !focus.is_empty() && focus.iter().all(|f| (f.x - a.p[0]).powi(2) + (f.z - a.p[2]).powi(2) > FAR * FAR);
-            if let Some(b) = a.body.as_mut() {
-                b.far = far;
-            }
-            if !far || (tick + k as u64) % FAR_EVERY == 0 {
-                a.poses = a.poses_now(tick);
-            }
+            self.step_actor(k, dt, tick, focus, w);
         }
         // (the drives placed: each animated part where its actor's poses say, its velocity since it last moved)
         for a in &mut self.list {
@@ -1805,6 +1689,155 @@ impl ModelActors {
                 }
             }
         }
+    }
+
+    /// Actor `k`'s step (`step`'s own for each actor): its cuts looked at, its walk or ride or carrier, its body's walker step, its
+    /// clips' time, its poses.
+    fn step_actor(&mut self, k: usize, dt: f64, tick: u64, focus: &[DVec3], w: &mut ActorWorld) {
+        if self.list[k].ragdoll {
+            self.check_joints(k, w.objects);
+            if self.list[k].follow >= 0 {
+                self.follow_clip(k, dt, tick);
+            }
+            return;
+        }
+        // (before its time moves on: the parts are where the last step placed them)
+        self.check_cuts(k, tick, w);
+        if self.list[k].ragdoll {
+            return;
+        }
+        let bodies = self.bodies;
+        let a = &mut self.list[k];
+        if a.riding.is_some() {
+            // (riding a seat: its root where the seat is, its heading the vehicle's; its body away)
+            match a.riding.as_ref().and_then(|(v, s)| w.seats.get(&(v.clone(), s.clone()))) {
+                Some(&(p, yaw)) => {
+                    a.p = p;
+                    a.yaw = yaw;
+                }
+                None => a.riding = None,
+            }
+            Self::drop_body(a, w.physics);
+        } else if let Some(c) = a.carrier.clone() {
+            // (carried by a player's walking character: its root on its feet, turned to its heading or its way; its own body away.
+            // The actors move before the characters take their step: its root is its carrier's feet of the step before)
+            Self::drop_body(a, w.physics);
+            if let Some(feet) = player_body(w.physics, &c).map(|b| b.state.position) {
+                let (dx, dz) = (feet.x - a.p[0], feet.z - a.p[2]);
+                a.p = feet.to_array();
+                if !a.heading.is_nan() {
+                    a.turn_to(a.heading, dt);
+                } else if dx * dx + dz * dz > 1e-6 {
+                    a.turn_to((dx.atan2(dz) / DEG + 360.0) % 360.0, dt);
+                }
+            }
+        } else if let Some(m) = a.mv {
+            if bodies {
+                Self::body_of(a, w.statics, w.physics);
+            }
+            let l = hypot2(m[0], m[1]);
+            let share = l.min(1.0);
+            let dir = if l > 1e-6 { [m[0] / l, m[1] / l] } else { [0.0, 0.0] };
+            let pace = a.move_pace;
+            a.walk([dir[0] * share, dir[1] * share], pace, dt);
+            if !a.heading.is_nan() {
+                a.turn_to(a.heading, dt);
+            } else if l > 1e-6 {
+                a.turn_along(dir, dt);
+            }
+        } else if a.path.as_ref().is_some_and(|p| !p.is_empty()) && a.pace.is_some_and(|x| x != 0.0 && !x.is_nan()) {
+            if bodies {
+                Self::body_of(a, w.statics, w.physics);
+            }
+            let path = a.path.as_ref().unwrap();
+            let goal = path[a.leg % path.len()];
+            let from = a.body.as_ref().map_or(a.p, |b| b.state.position.to_array());
+            let d = [goal[0] - from[0], goal[1] - from[2]];
+            let l = hypot2(d[0], d[1]);
+            if l < 0.3 {
+                a.leg = (a.leg + 1) % path.len();
+            }
+            let dir = if l > 1e-6 { [d[0] / l, d[1] / l] } else { [0.0, 0.0] };
+            let pace = a.pace.unwrap();
+            a.walk(dir, pace, dt);
+            if !a.heading.is_nan() {
+                a.turn_to(a.heading, dt);
+            } else {
+                a.turn_along(dir, dt);
+            }
+        } else if a.jump || a.airborne > 0 || a.jump_wait > 0 {
+            // (a jump where it stands, its body made if it had none; its root on its body's feet until it lands)
+            if bodies {
+                Self::body_of(a, w.statics, w.physics);
+            }
+            if a.body.is_some() {
+                a.walk([0.0, 0.0], 0.0, dt);
+            } else {
+                a.jump = false;
+            }
+            if !a.heading.is_nan() {
+                a.turn_to(a.heading, dt);
+            }
+        } else if !a.heading.is_nan() {
+            a.turn_to(a.heading, dt);
+        } else if !a.face.is_nan() {
+            let turn = ((a.face - a.yaw + 540.0) % 360.0) - 180.0;
+            let most = ACTOR_TURN * dt;
+            a.yaw = (a.yaw + (-most).max(most.min(turn)) + 360.0) % 360.0;
+            if turn.abs() <= most {
+                a.face = f64::NAN;
+            }
+        }
+        // Retry a blocked capsule stand-up on an existing body even while standing still.
+        if bodies && a.body.is_some() {
+            Self::body_of(a, w.statics, w.physics);
+        }
+        // (its body's own step: the walker; its feet read at the next)
+        if let Some(b) = a.body.as_mut() {
+            let mut q = StaticWalkerQueries { cursor: w.statics.cursor() };
+            walk_step(&mut b.state, &mut q, dt);
+            b.sync_kinematic(&mut w.physics.bodies, &w.physics.origin);
+        }
+        a.time += dt * a.speed;
+        if a.fade_left > 0.0 {
+            a.fade_left = (a.fade_left - dt).max(0.0);
+            a.from_time += dt * a.speed;
+        }
+        // (a clip played once, near its end: the next one fades in as it finishes)
+        if a.then >= 0 {
+            let duration = a.skeleton.as_ref().map_or(0.0, |s| s.clips[a.clip].duration);
+            if a.time >= duration - a.then_fade * a.speed {
+                a.from = a.clip as i32;
+                a.from_time = a.time;
+                a.clip = a.then as usize;
+                a.time = 0.0;
+                a.fade = a.then_fade;
+                a.fade_left = a.then_fade;
+                a.speed = 1.0;
+                a.then = -1;
+            }
+        }
+        a.remember(tick);
+        // (far: posed in turns, one step in FAR_EVERY, the actors spread over them)
+        let far = !focus.is_empty() && focus.iter().all(|f| (f.x - a.p[0]).powi(2) + (f.z - a.p[2]).powi(2) > FAR * FAR);
+        if let Some(b) = a.body.as_mut() {
+            b.far = far;
+        }
+        if !far || (tick + k as u64) % FAR_EVERY == 0 {
+            a.poses = a.poses_now(tick);
+        }
+    }
+
+    /// Only actor `id` stepped (its walk, its body's walker step, its clips, its poses), its parts placed where its poses say: a mirror's
+    /// own character, foreseen where the server will put it (`tp-net`). Whether it was stepped.
+    pub fn step_only(&mut self, id: &str, dt: f64, tick: u64, w: &mut ActorWorld) -> bool {
+        let Some(k) = self.index_of(id) else { return false };
+        if self.list[k].ragdoll {
+            return false;
+        }
+        self.seen = None;
+        self.step_actor(k, dt, tick, &[], w);
+        true
     }
 
     /// Its walking body, made with its capsule if it has none, resized in place when its capsule changed (`bodyOf`; taller only

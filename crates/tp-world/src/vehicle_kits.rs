@@ -11,6 +11,19 @@ use tp_scene::vehicles::VehicleKit;
 use crate::object::Mode;
 use crate::world::VoxelWorld;
 
+/// How a world reads a vehicle of another scene (the scene, its object's id, this world's palette): from its host's files.
+#[derive(Clone)]
+pub struct KitSource(pub std::sync::Arc<dyn Fn(&str, &str, &tp_voxel::Palette) -> Result<std::sync::Arc<VehicleKit>, String> + Send + Sync>);
+
+impl std::fmt::Debug for KitSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KitSource")
+    }
+}
+
+/// The vehicles a world holds at most by `Command::AddVehicle` (each a body with its wheels' rays and its ruts at every step).
+pub const VEHICLES_MOST: usize = 48;
+
 /// Why a vehicle was not added: the world's palette is no longer the one the kit was read on (read it again), or another reason.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VehicleRefused {
@@ -89,6 +102,49 @@ impl VoxelWorld {
         };
         let id = self.make_vehicle(oid, body, spec, &ids);
         Ok(AddedVehicle { id, object: oid, palette_grew: grew })
+    }
+
+    /// `Command::AddVehicle`: the vehicle read ([`VoxelWorld::vehicle_kits`]), put near `near` where it fits ([`Self::find_vehicle_spawn`]).
+    pub(crate) fn add_vehicle_near(&mut self, scene: &str, vehicle: &str, name: Option<String>, near: DVec3, heading: f64) -> crate::commands::CommandOutcome {
+        use crate::commands::CommandOutcome as Out;
+        if !near.is_finite() || !heading.is_finite() {
+            return Out::Refused("AddVehicle: a point and a heading expected".into());
+        }
+        if self.vehicles.len() >= VEHICLES_MOST {
+            return Out::Refused(format!("{VEHICLES_MOST} vehicles at most"));
+        }
+        let Some(source) = self.vehicle_kits.clone() else { return Out::Refused("This world reads no vehicle of another scene".into()) };
+        let kit = match (source.0)(scene, vehicle, &self.palette) {
+            Ok(k) => k,
+            Err(why) => return Out::Refused(why),
+        };
+        self.refresh_statics();
+        let Some(at) = self.find_vehicle_spawn(near, heading, &kit) else { return Out::Refused(format!("No clear place for {vehicle} here")) };
+        let name = name.unwrap_or_else(|| {
+            loop {
+                self.added_vehicles += 1;
+                let n = format!("{vehicle}-{}", self.added_vehicles);
+                if !self.objects.values().any(|o| o.name == n) {
+                    break n;
+                }
+            }
+        });
+        match self.add_vehicle(&kit, &name, at + DVec3::Y * 0.05, heading) {
+            Ok(v) => Out::Spawned(v.object),
+            Err(e) => Out::Refused(e.to_string()),
+        }
+    }
+
+    /// The palette grown by what another world's has beyond it (`PaletteState`: its server's, its save's): whether it grew; an error when
+    /// the two disagree on an entry both have.
+    pub fn grow_palette(&mut self, state: &tp_voxel::PaletteState) -> Result<bool, String> {
+        let mut p = (*self.palette).clone();
+        p.apply_state(state).map_err(|e| e.to_string())?;
+        let grew = p.len() > self.palette.len() || p.looks().len() > self.palette.looks().len();
+        if grew {
+            self.take_palette(p);
+        }
+        Ok(grew)
     }
 
     /// Search concentric rings around `near` for a clear, reasonably flat surface that fits `kit`

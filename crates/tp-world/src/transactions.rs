@@ -114,9 +114,32 @@ pub struct TransactionLog {
     pub redo_stack: Vec<TransactionEntry>,
     pub total_bytes: usize,
     next_id: u64,
+    /// Who the next entries are (`VoxelWorld::command_player`, set around each command: `""` the local player), and each entry's
+    /// author by its id: a player undoes and redoes its own edits only (`transactions.ts`'s author, phase 8.3).
+    pub author: String,
+    authors: rustc_hash::FxHashMap<u64, String>,
 }
 
 impl TransactionLog {
+    /// The author of entry `id` (`""`: the local player's, or none known).
+    pub fn author_of(&self, id: u64) -> &str {
+        self.authors.get(&id).map_or("", |s| s.as_str())
+    }
+
+    /// The last entry `author` made that can be undone, taken out of the log.
+    pub fn pop_undo_of(&mut self, author: &str) -> Option<TransactionEntry> {
+        let at = self.undo_stack.iter().rposition(|e| self.authors.get(&e.id).map_or("", |s| s.as_str()) == author)?;
+        let entry = self.undo_stack.remove(at)?;
+        self.total_bytes = self.total_bytes.saturating_sub(entry.bytes);
+        Some(entry)
+    }
+
+    /// The last entry `author` undid, taken out of the redo stack.
+    pub fn pop_redo_of(&mut self, author: &str) -> Option<TransactionEntry> {
+        let at = self.redo_stack.iter().rposition(|e| self.authors.get(&e.id).map_or("", |s| s.as_str()) == author)?;
+        Some(self.redo_stack.remove(at))
+    }
+
     /// Column `(cx, cz)` grew: its bricks moved up by `layers` (their deltas follow them), and a strict undo still holds where it
     /// held before the growth (its cells did not change).
     pub fn shift_column(&mut self, cx: i32, cz: i32, layers: u32, revision_before: u64, revision_after: u64) {
@@ -143,6 +166,8 @@ impl TransactionLog {
             redo_stack: Vec::new(),
             total_bytes: 0,
             next_id: 1,
+            author: String::new(),
+            authors: rustc_hash::FxHashMap::default(),
         }
     }
 
@@ -159,11 +184,21 @@ impl TransactionLog {
             .map(|d| d.before.approx_bytes() + d.after.approx_bytes() + 40)
             .sum::<usize>()
             + 128;
-        self.redo_stack.clear();
+        // (a new edit forgets what its author undid; the others' redo stays theirs)
+        if self.authors.is_empty() && self.author.is_empty() {
+            self.redo_stack.clear();
+        } else {
+            let (authors, me) = (&self.authors, self.author.as_str());
+            self.redo_stack.retain(|e| authors.get(&e.id).map_or("", |s| s.as_str()) != me);
+        }
+        if !self.author.is_empty() {
+            self.authors.insert(entry.id, self.author.clone());
+        }
         self.total_bytes += entry.bytes;
         self.undo_stack.push_back(entry);
         while self.undo_stack.len() > MAX_TRANSACTIONS || self.total_bytes > MAX_LOG_BYTES {
             if let Some(old) = self.undo_stack.pop_front() {
+                self.authors.remove(&old.id);
                 self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
             } else {
                 break;
