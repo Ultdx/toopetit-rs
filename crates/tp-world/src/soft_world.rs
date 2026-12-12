@@ -12,6 +12,7 @@ use tp_voxel::Shape;
 use crate::object::Mode;
 use crate::world::VoxelWorld;
 
+
 /// The node colliders' contacts as Rapier's narrow phase holds them after the last step (`contactPairsWith`, `contactPair`).
 struct RapierContacts<'a> {
     physics: &'a PhysicsEngine,
@@ -109,7 +110,9 @@ impl VoxelWorld {
         self.physics.contacts.ensure_points(body, o.revision, &[(&shapes, DVec3::ZERO, DQuat::IDENTITY, [dims.x, dims.y, dims.z], false)], false, false, true);
         if let Some(o) = self.objects.get_mut(oid) {
             o.body = Some(body);
+            let revision = o.revision;
             if let Some(s) = o.soft.as_mut() {
+                s.made_of = revision;
                 for (n, h) in s.nodes.iter_mut().zip(handles) {
                     n.collider = h;
                     n.placed = None;
@@ -119,15 +122,85 @@ impl VoxelWorld {
         }
     }
 
+    /// A soft object whose cells changed (`rebuildSoftColliders`): its masses read again, its carrier made again with its nodes' boxes, its
+    /// deformation and its velocities kept; gone when no cell is left.
+    fn remake_soft(&mut self, oid: ObjectId) {
+        let density = self.density_lut;
+        let Some(o) = self.objects.get_mut(oid) else { return };
+        if o.volume.solid_count == 0 {
+            self.remove_object(oid);
+            return;
+        }
+        let volume = std::sync::Arc::clone(&o.volume);
+        let Some(s) = o.soft.as_mut() else { return };
+        s.update_mass(&volume, &density);
+        if let Some(h) = o.body.take() {
+            if let Some((p, q, v, w, _)) = self.physics.body_pose(h) {
+                (o.position, o.rotation, o.velocity, o.angular_velocity) = (p, q, v, w);
+            }
+            self.physics.remove_body(h);
+        }
+        self.attach_soft_carrier(oid);
+        let body = self.objects.get(oid).and_then(|o| o.body);
+        for g in self.physics.grabs.values_mut().filter(|g| g.object == oid) {
+            if let Some(b) = body {
+                g.body = b;
+            }
+        }
+    }
+
+    /// An impulse on soft matter at `point` (world): it dents there besides moving (`applyImpulse`'s `dent`: a blow, not a grab).
+    pub(crate) fn kick_soft(&mut self, oid: ObjectId, point: DVec3, impulse: DVec3) {
+        let Some(o) = self.objects.get_mut(oid) else { return };
+        let inv = o.rotation.conjugate();
+        let (p, j) = (inv * (point - o.position), inv * impulse);
+        if let Some(s) = o.soft.as_mut() {
+            s.kick(p, j);
+            s.sleeping = false;
+        }
+    }
+
+    /// The soft objects and their revisions (what a command edits of them: [`Self::cut_softs`]).
+    pub(crate) fn soft_revisions(&self) -> Vec<(ObjectId, u64)> {
+        self.objects.iter().filter(|(_, o)| o.soft.is_some()).map(|(id, o)| (id, o.revision)).collect()
+    }
+
+    /// The links of the soft objects of `before` whose cells went in the ball of `radius` m at `center` cut where it crosses them (`cut`).
+    pub(crate) fn cut_softs(&mut self, before: &[(ObjectId, u64)], center: DVec3, radius: f64) {
+        for &(oid, revision) in before {
+            let Some(o) = self.objects.get_mut(oid).filter(|o| o.revision != revision) else { continue };
+            let local = o.rotation.conjugate() * (center - o.position);
+            if let Some(s) = o.soft.as_mut() {
+                s.cut(local, radius);
+            }
+        }
+    }
+
     /// The soft lattices stepped before the rigid step (`SoftBody.step` on each soft object with a carrier): their colliders moved,
     /// their carriers woken when grabbed.
     pub(crate) fn step_soft_lattices(&mut self, dt: f64) {
         let soft: Vec<ObjectId> = self.objects.iter().filter(|(_, o)| o.mode == Mode::Soft && o.soft.is_some() && o.body.is_some()).map(|(id, _)| id).collect();
         for oid in soft {
+            if self.objects.get(oid).is_some_and(|o| o.soft.as_ref().is_some_and(|s| s.made_of != o.revision)) {
+                self.remake_soft(oid);
+            }
             let Some(o) = self.objects.get_mut(oid) else { continue };
+            // (held: its node nearest the hand pulled where the hand goes; let go: free)
+            let held = self.physics.grabs.values().find(|g| g.object == oid).map(|g| o.rotation.conjugate() * (g.target_world - o.position));
+            if let Some(s) = o.soft.as_mut() {
+                match (held, s.grab.as_mut()) {
+                    (Some(to), Some(g)) => g.1 = to,
+                    (None, Some(_)) => s.grab = None,
+                    _ => {}
+                }
+            }
             let (Some(body), Some(s)) = (o.body, o.soft.as_mut()) else { continue };
             let Some((pos, rot, lv, _av, sleeping)) = self.physics.body_pose(body) else { continue };
             let carrier = SoftCarrier { velocity: lv, rotation: [rot.x, rot.y, rot.z, rot.w], translation: pos, sleeping };
+            // (its carrier put to sleep by the rest watchdog: its lattice's ringing stopped with it, `settle`)
+            if sleeping && !s.sleeping && held.is_none() {
+                s.nodes.iter_mut().for_each(|n| n.w = DVec3::ZERO);
+            }
             let mat = self.palette.material(s.matter);
             let compliance = mat.and_then(|m| m.shape_compliance).unwrap_or(1e-3);
             let zeta = mat.and_then(|m| m.damping_ratio).unwrap_or(0.3);

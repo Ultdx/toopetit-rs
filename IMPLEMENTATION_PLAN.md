@@ -321,8 +321,10 @@ Built in five verified sub-phases:
 - Multi-world `tokio` host (`tp-server`) running one OS sim thread per world + `rusqlite` WAL persistence + `tp-bench net` 32–64 bot load test.
 - **Status (11/12/2026, branch `multiplayer`):** done as `docs/architecture/networking.md` tells: the protocol and its coding, the
   server pumped over a borrowed world (`tp-server`, and `tp-game`'s `--host`: a listen server), the clients' mirror worlds (`--join`),
-  QUIC and Steam's P2P (`steam` feature) transports, `tp-bench net`. The client's own prediction, unreliable datagrams, one world per
-  thread of a multi-world host and the SQLite store are not done yet (each named in that file's "Not in v1").
+  QUIC and Steam's P2P (`steam` feature) transports, `tp-bench net`, the client's own prediction. **12/12/2026:** vehicles made while
+  the world runs and foreseen, soft bodies, water held to the server's, particle liquids without a GPU, players known again and
+  started at a clear place, worlds kept in SQLite (`--world=`). Not done: unreliable datagrams, several worlds in one server process,
+  Steam's lobbies (that file's "Not done").
 
 ---
 

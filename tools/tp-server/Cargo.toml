@@ -10,6 +10,7 @@ default = []
 steam = ["tp-net/steam"]
 
 [dependencies]
+ctrlc = "3"
 glam.workspace = true
 tp-net = { path = "../../crates/tp-net" }
 tp-scene = { path = "../../crates/tp-scene" }

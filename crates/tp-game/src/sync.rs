@@ -17,6 +17,8 @@ pub struct WorldSync {
     revisions: HashMap<ObjectId, (String, u64)>,
     /// Previous fixed-step poses of moving objects for sub-step render interpolation (`alpha`).
     prev_poses: HashMap<ObjectId, (DVec3, DQuat)>,
+    /// The soft objects, drawn as their lattices carry them.
+    softs: crate::soft::SoftDraws,
     /// The page's own drops (`renderer.ts:splash`): bodies falling into the water, the rain on the ground, the waterfalls, the jets.
     pub splashes: Splashes,
     /// Last uploaded `sea_map` revision (re-uploaded when coastal edits expand the sea mask).
@@ -33,7 +35,7 @@ impl WorldSync {
         sync_water(ctx, renderer, world, &mut splashes, &mut actor_water, camera, aspect, true, true);
         let revisions = world.objects.iter().map(|(id, o)| (id, (o.name.clone(), o.revision))).collect();
         let sea_revision = world.sea_map_revision();
-        Self { revisions, prev_poses: HashMap::new(), splashes, sea_revision, actor_water }
+        Self { revisions, prev_poses: HashMap::new(), softs: Default::default(), splashes, sea_revision, actor_water }
     }
 
     /// Snapshot non-static object poses right before the final physics step of a frame so
@@ -66,10 +68,13 @@ impl WorldSync {
             self.revisions.remove(&oid);
             self.prev_poses.remove(&oid);
         }
+        self.softs.retain(|oid| world.objects.contains_key(oid));
 
         let prev_poses = &self.prev_poses;
+        // (a client's bodies posed at the image's time, between two of their server's states: drawn there)
+        let at_frame = world.mirror.as_ref().map(|m| &m.at_frame);
         let interp = |oid: ObjectId, cur_p: DVec3, cur_q: DQuat| -> (DVec3, DQuat) {
-            if alpha >= 0.999 {
+            if alpha >= 0.999 || at_frame.is_some_and(|a| a.contains(&oid)) {
                 return (cur_p, cur_q);
             }
             let Some(&(prev_p, prev_q)) = prev_poses.get(&oid) else {
@@ -122,6 +127,12 @@ impl WorldSync {
                 self.revisions.insert(oid, (obj.name.clone(), obj.revision));
                 continue;
             }
+            // (soft matter: deformed as its lattice is, on a thread)
+            if obj.soft.is_some() {
+                let known = self.revisions.insert(oid, (obj.name.clone(), obj.revision)).is_some();
+                self.softs.sync(oid, obj, ip, iq, known, renderer);
+                continue;
+            }
             if needs_upload {
                 // (by the bricks that changed when it is drawn already: grains laid on a bush rebuilt it whole at every step)
                 renderer.update_object_volume(&obj.name, &obj.volume, pos, rot);
@@ -163,6 +174,20 @@ impl WorldSync {
     /// The terrain's bricks dug, built, blasted or pressed (its render tree draws them, the columns are never drawn), the grass over
     /// them; the scattered objects taken out of the terrain's tree, their bricks made again without them (a few ms a frame).
     pub fn terrain(&mut self, world: &mut VoxelWorld, renderer: &mut VoxelRenderer) {
+        // (the scattered objects that were no more when this world was joined or loaded: out of the terrain's tree)
+        for (id, m, dims) in world.take_gone_scatter() {
+            let (p, q) = m.stamped_at;
+            let o = tp_render::Stamped {
+                id,
+                rule: m.rule,
+                seed: m.seed,
+                column: m.column,
+                position: p.to_array(),
+                rotation: [q.x, q.y, q.z, q.w],
+                dims,
+            };
+            renderer.tree_lod.unstamp(&o);
+        }
         let edits = world.take_terrain_edits();
         if !edits.is_empty() {
             // (the grass blades over what was dug or blasted: the loaded columns' tops, as the oracle's page reads its own)
@@ -389,7 +414,7 @@ fn sync_water(
         let bodies: Vec<tp_render::water::WakeBody<'_>> = world
             .objects
             .iter()
-            .filter(|(_, o)| o.mode == tp_world::Mode::Rigid && o.body.is_some() && o.volume.solid_count > 0)
+            .filter(|(_, o)| o.mode == tp_world::Mode::Rigid && (o.body.is_some() || world.is_mirror()) && o.volume.solid_count > 0)
             .map(|(_, o)| {
                 let (lo, hi) = o.world_aabb();
                 tp_render::water::WakeBody {

@@ -59,7 +59,8 @@ pub struct QuicConnection {
 }
 
 impl QuicConnection {
-    fn start(conn: quinn::Connection, send: quinn::SendStream, mut recv: quinn::RecvStream) -> Self {
+    /// `most`: the largest frame taken from the other side (nothing is held for a longer one).
+    fn start(conn: quinn::Connection, send: quinn::SendStream, mut recv: quinn::RecvStream, most: usize) -> Self {
         let shared = Arc::new(Shared { inbox: Mutex::new(VecDeque::new()), buffered: AtomicUsize::new(0), closed: AtomicBool::new(false) });
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let rt = runtime();
@@ -88,7 +89,7 @@ impl QuicConnection {
                         break;
                     }
                     let n = u32::from_le_bytes(len) as usize;
-                    if n > FRAME_MOST {
+                    if n > most {
                         break;
                     }
                     let mut frame = vec![0u8; n];
@@ -115,7 +116,7 @@ impl QuicConnection {
             let connecting = endpoint.connect(addr, "toopetit").map_err(|e| format!("connect: {e}"))?;
             let conn = tokio::time::timeout(timeout, connecting).await.map_err(|_| format!("{address}: no answer"))?.map_err(|e| format!("{address}: {e}"))?;
             let (send, recv) = conn.open_bi().await.map_err(|e| format!("stream: {e}"))?;
-            Ok(Self::start(conn, send, recv))
+            Ok(Self::start(conn, send, recv, FRAME_MOST))
         })
     }
 }
@@ -171,7 +172,7 @@ impl QuicListener {
                         let Ok(conn) = incoming.await else { return };
                         // (the client's stream: opened by its first frame, its hello)
                         let Ok(Ok((send, recv))) = tokio::time::timeout(Duration::from_secs(10), conn.accept_bi()).await else { return };
-                        arrived.lock().unwrap().push_back(QuicConnection::start(conn, send, recv));
+                        arrived.lock().unwrap().push_back(QuicConnection::start(conn, send, recv, crate::protocol::CLIENT_FRAME_MOST));
                     });
                 }
             });
@@ -312,5 +313,21 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!conn.is_open(), "the server saw the close");
+    }
+
+    #[test]
+    fn a_server_takes_no_frame_over_a_clients_most() {
+        let mut server = QuicListener::bind("127.0.0.1:0").expect("bound");
+        let mut client = QuicConnection::connect(&server.local_addr().to_string(), Duration::from_secs(5)).expect("connected");
+        client.send(vec![0; crate::protocol::CLIENT_FRAME_MOST + 1]);
+        let start = std::time::Instant::now();
+        let mut conn = None;
+        while start.elapsed().as_secs() < 5 && conn.as_ref().is_none_or(|c: &Box<dyn Connection>| c.is_open()) {
+            conn = conn.or_else(|| server.accept());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut conn = conn.expect("a connection");
+        assert!(!conn.is_open(), "closed");
+        assert!(conn.recv().is_none(), "nothing of it kept");
     }
 }

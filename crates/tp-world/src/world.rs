@@ -231,6 +231,8 @@ pub struct VoxelWorld {
     /// The game's rules of each step (`step_rules.rs`, `set_rules`), and what their runner keeps between steps.
     pub(crate) rules: Box<dyn StepRules>,
     pub(crate) rules_state: RulesState,
+    /// What a loaded world's rules had kept, for the rules its game sets (`saved.rs`).
+    pub(crate) rules_saved: Option<serde_json::Value>,
     /// The scene's seed (`world.seed`: the rules' random numbers start from it).
     pub seed: i32,
     pub pace: StepPace,
@@ -280,6 +282,7 @@ pub struct VoxelWorld {
     /// (fell, `terrain.released`): never made again.
     pub scatter_of: FxHashMap<(i32, i32), Vec<ObjectId>>,
     pub released_scatter: FxHashSet<String>,
+    pub(crate) gone_scatter: Vec<(String, crate::object::ScatterMark, [i32; 3])>,
     pub(crate) scatter_ids: FxHashMap<String, ObjectId>,
     /// Under this height a body has fallen out of the world (2 m under the lowest static matter, kept with it).
     pub kill_y: f64,
@@ -313,6 +316,12 @@ pub struct VoxelWorld {
     pub(crate) net_more: Option<(Vec<Command>, Vec<(DVec3, f64, String)>)>,
     /// A server's copy of the dust clouds and steam puffs raised (`tp-net`: the renderer's `take_effects` drains the others).
     pub(crate) net_effects: Option<(Vec<(DustCloudEvent, u64)>, Vec<(Vec3, u64)>)>,
+    /// How a vehicle of another scene is read (`Command::AddVehicle`): its host's, from its own files (none: such a command is refused).
+    pub vehicle_kits: Option<crate::vehicle_kits::KitSource>,
+    pub(crate) added_vehicles: u64,
+    /// Who drives each vehicle (its number): the player, the step of its last control, whether seated at its first seat. Another player's
+    /// controls are refused while it is seated, or for a second after its last one.
+    pub vehicle_drivers: FxHashMap<u32, (String, u64, bool)>,
     /// The player whose command is being applied (`commandPlayer`, set by a server around `apply_command`; `""` the local player): its
     /// grab, the author of its transactions.
     pub command_player: String,
@@ -378,6 +387,7 @@ impl VoxelWorld {
             transactions: TransactionLog::new(),
             rules: Box::new(NoRules),
             rules_state: RulesState::new(731),
+            rules_saved: None,
             mirror: None,
             visual_objects: FxHashSet::default(),
             sun_hour: None,
@@ -385,6 +395,9 @@ impl VoxelWorld {
             net_more: None,
             net_effects: None,
             command_player: String::new(),
+            vehicle_drivers: FxHashMap::default(),
+            vehicle_kits: None,
+            added_vehicles: 0,
             seed: 731,
             pace: StepPace::default(),
             tick: 0,
@@ -408,6 +421,7 @@ impl VoxelWorld {
             structure_settings: StructureSettings::default(),
             scatter_of: FxHashMap::default(),
             released_scatter: FxHashSet::default(),
+            gone_scatter: Vec::new(),
             scatter_ids: FxHashMap::default(),
             kill_y: -500.0,
             scene_weather: tp_scene::weather::Weather::from_value(None, 0),
@@ -1075,6 +1089,18 @@ impl VoxelWorld {
         vid
     }
 
+    /// The vehicle `i` of the list given number `id` (a saved one's: its drivers', its clients').
+    pub(crate) fn renumber_vehicle(&mut self, i: usize, id: u32) {
+        if self.vehicle_ids[i] == id || self.vehicle_ids.contains(&id) {
+            return;
+        }
+        self.vehicle_ids[i] = id;
+        self.next_vehicle_id = self.next_vehicle_id.max(id + 1);
+        if let Some(o) = self.objects.get_mut(self.vehicles[i].id) {
+            o.vehicle_id = Some(id);
+        }
+    }
+
     /// Spawn a lightweight ballistic flying chunk (no Rapier body; settles as static rubble).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn_flying_chunk(
@@ -1115,6 +1141,9 @@ impl VoxelWorld {
     /// Remove an object and its physics/static registrations cleanly.
     pub fn remove_object(&mut self, oid: ObjectId) {
         self.visual_objects.remove(&oid);
+        if let Some(m) = self.mirror.as_mut() {
+            m.at_frame.remove(&oid);
+        }
         if let Some(obj) = self.objects.remove(oid) {
             if let Some(h) = obj.body {
                 self.physics.remove_body(h);
@@ -1490,6 +1519,45 @@ impl VoxelWorld {
         find_spawn(wx, wz, clearance_m, &self.terrain, &self.static_matter)
     }
 
+    /// A clear place for a character to stand near `near` (its feet): on the ground as it is now, dry, `apart` m at least from the
+    /// other actors, the nearest on rings 1.5 m apart up to `reach` m; its columns made if they are not there.
+    pub fn spawn_place(&mut self, near: DVec3, apart: f64, reach: f64) -> Option<DVec3> {
+        use crate::world_queries::{SPAWN_DEFAULTS, SpawnOptions, WorldQueries};
+        if !near.is_finite() {
+            return None;
+        }
+        let terrain = self.terrain.gen_cfg.is_some() || self.terrain.flat_ground;
+        let options = SpawnOptions { reach: 0.5, above: 4.0, below: 40.0, ..SPAWN_DEFAULTS };
+        let others: Vec<DVec3> = self.model_actors.list.iter().map(|a| DVec3::from_array(a.p)).collect();
+        let mut r = 0.0;
+        while r <= reach {
+            let n = if r == 0.0 { 1 } else { (std::f64::consts::TAU * r / 1.5).ceil() as usize };
+            for i in 0..n {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                let at = near + DVec3::new(r * a.sin(), 0.0, r * a.cos());
+                if terrain {
+                    let (lo, hi) = (self.terrain.col_coords(at.x - 1.0, at.z - 1.0), self.terrain.col_coords(at.x + 1.0, at.z + 1.0));
+                    for cz in lo.1..=hi.1 {
+                        for cx in lo.0..=hi.0 {
+                            self.terrain.ensure_column(cx, cz, self.tick);
+                        }
+                    }
+                    self.refresh_statics();
+                }
+                let Ok(Some(feet)) = WorldQueries::new(self).find_spawn(at, &options) else { continue };
+                if others.iter().any(|o| (o.x - feet.x).hypot(o.z - feet.z) < apart && (o.y - feet.y).abs() < 2.0) {
+                    continue;
+                }
+                if self.water_level_at(feet.x, feet.z, Some(feet.y)).is_some_and(|l| l > feet.y + 0.9) {
+                    continue;
+                }
+                return Some(feet);
+            }
+            r += 1.5;
+        }
+        None
+    }
+
     /// Execute a single typed [`Command`] immediately.
     pub fn apply_command(&mut self, mut cmd: Command) -> CommandOutcome {
         // (a mirror's game commands go to its server: the actors' commands are applied here too, the game reads its character at once)
@@ -1513,13 +1581,32 @@ impl VoxelWorld {
                         m.own_actors.insert(id);
                     }
                     Some("actor-remove/v1") => {
-                        m.own_actors.remove(&id);
+                        // (another's: its server says whether it goes)
+                        if !m.own_actors.remove(&id) {
+                            m.outbox.push((self.tick, cmd));
+                            return CommandOutcome::Sent;
+                        }
                         m.foresight.remove(&id);
                     }
                     _ => {}
                 }
             }
-            let local = matches!(&cmd, Command::ModelActor(_) | Command::CreateStructure { .. });
+            // (a seat taken or left here at once too: the game reads whether its character rides; the server's word on it counts from the
+            // step it applied this command on)
+            if let Command::VehicleSeat(_) = &cmd {
+                m.seated_at = Some(self.tick);
+            }
+            // (an actor's commands here too only for this game's own walking; gone limp, up again or hurt, whoever's it is: its server's
+            // word, its bodies are there)
+            let local = match &cmd {
+                Command::ModelActor(v) => {
+                    let whole = matches!(v.get("type").and_then(|t| t.as_str()), Some("actor-spawn/v1" | "actor-remove/v1"));
+                    let id = v.get("id").and_then(|i| i.as_str()).unwrap_or_default();
+                    let hurt = ["ragdoll", "stand", "revive", "sever", "limp"].iter().any(|k| v.get(k).is_some());
+                    whole || (!hurt && m.own_actors.contains(id))
+                }
+                c => matches!(c, Command::CreateStructure { .. } | Command::VehicleSeat(_)),
+            };
             m.outbox.push((self.tick, cmd.clone()));
             if !local {
                 return CommandOutcome::Sent;
@@ -1535,7 +1622,17 @@ impl VoxelWorld {
         }
         // (the bricks of the regional objects it writes, generated first; what it wrote in them edited at once, read as written)
         self.regional_before(&cmd);
+        // (a hole in soft matter: the links of its lattice it crosses cut)
+        let hole = match &cmd {
+            Command::Dig { center, radius_m, material: None } | Command::Explode { center, radius_m, .. } => Some((*center, *radius_m)),
+            Command::Bullet { point, radius_m, .. } => Some((*point, *radius_m)),
+            _ => None,
+        };
+        let softs = if hole.is_some() { self.soft_revisions() } else { Vec::new() };
         let out = self.run_command(cmd);
+        if let Some((center, radius)) = hole.filter(|_| !softs.is_empty()) {
+            self.cut_softs(&softs, center, radius);
+        }
         self.regional_after();
         out
     }
@@ -1839,18 +1936,21 @@ impl VoxelWorld {
                 self.water_command(WaterCommand::Pour { wx, wz, volume_m3 })
             }
             Command::WaterSource { wx, wz, depth_cells } => {
+                self.log_water(&Command::WaterSource { wx, wz, depth_cells });
                 if let Some((w, _)) = self.net_more.as_mut() {
                     w.push(Command::WaterSource { wx, wz, depth_cells });
                 }
                 self.water_command(WaterCommand::SetSource { wx, wz, depth_cells })
             }
             Command::WaterFlow { wx, wz, rate_l_per_s, drain } => {
+                self.log_water(&Command::WaterFlow { wx, wz, rate_l_per_s, drain });
                 if let Some((w, _)) = self.net_more.as_mut() {
                     w.push(Command::WaterFlow { wx, wz, rate_l_per_s, drain });
                 }
                 self.water_command(WaterCommand::SetFlow { wx, wz, rate_l_per_s, drain })
             }
             Command::WaterStop { wx, wz } => {
+                self.log_water(&Command::WaterStop { wx, wz });
                 if let Some((w, _)) = self.net_more.as_mut() {
                     w.push(Command::WaterStop { wx, wz });
                 }
@@ -1890,14 +1990,31 @@ impl VoxelWorld {
                     CommandOutcome::Refused("Object not found for set-pose".into())
                 }
             }
-            Command::Vehicle { vehicle_id, command } => match self.command_vehicle(vehicle_id, &command) {
-                Ok(()) => CommandOutcome::Ok,
-                Err(e) => CommandOutcome::Refused(e),
-            },
+            Command::AddVehicle { scene, vehicle, name, near, heading } => self.add_vehicle_near(&scene, &vehicle, name, near, heading),
+            Command::RemoveVehicle { name } => {
+                let Some(id) = self.vehicle_named(&name) else { return CommandOutcome::Refused(format!("Unknown vehicle: {name}")) };
+                match self.takes_wheel(id) {
+                    Ok(()) => {
+                        self.remove_vehicle(&name);
+                        self.vehicle_drivers.remove(&id);
+                        CommandOutcome::Ok
+                    }
+                    Err(why) => CommandOutcome::Refused(why),
+                }
+            }
+            Command::Vehicle { vehicle_id, command } => {
+                match self.takes_wheel(vehicle_id).and_then(|()| self.command_vehicle(vehicle_id, &command)) {
+                    Ok(()) => CommandOutcome::Ok,
+                    Err(e) => CommandOutcome::Refused(e),
+                }
+            }
             Command::VehicleDrive {
                 vehicle_id,
                 controls,
             } => {
+                if let Err(why) = self.takes_wheel(vehicle_id) {
+                    return CommandOutcome::Refused(why);
+                }
                 if let Some(idx) = self.vehicle_ids.iter().position(|&id| id == vehicle_id) {
                     self.vehicles[idx].controls = controls;
                     CommandOutcome::Ok
@@ -1972,6 +2089,13 @@ impl VoxelWorld {
                 // (a piece frozen where it lay, `damp_rubble`: a body again to be held)
                 if self.objects.get(object).is_some_and(|o| o.mode == Mode::Static && o.body.is_none() && (o.freed.is_some() || o.broken_of.is_some())) {
                     self.release_resting(object);
+                }
+                let player = self.command_player.clone();
+                if self.physics.grabs.iter().any(|(who, g)| *who != player && g.object == object) {
+                    return CommandOutcome::Refused("Another player holds it".into());
+                }
+                if let Some(s) = self.objects.get_mut(object).and_then(|o| o.soft.as_mut()) {
+                    s.begin_grab(local_point);
                 }
                 if let Some(body) = self.objects.get(object).and_then(|o| o.body) {
                     self.physics.grabs.insert(
@@ -2397,8 +2521,9 @@ impl VoxelWorld {
             report.columns_touched = report.columns_touched.max(rep.columns_touched);
         }
         self.blast_particles(&sample, report.cells_changed, point, energy * 4.0, Some(free), 1.0 / 6.0, 48, (0.8, 0.8), seed);
-        if let Some(h) = object.and_then(|o| self.objects.get(o)).and_then(|o| o.body) {
+        if let Some((oid, h)) = object.and_then(|o| Some((o, self.objects.get(o)?.body?))) {
             self.physics.apply_impulse_at_point(h, point, dir * impulse);
+            self.kick_soft(oid, point, dir * impulse);
         }
         report
     }
@@ -2720,7 +2845,7 @@ impl VoxelWorld {
         // (enough to move furniture); never on the pieces this blast made (they leave with their own speed). The whole force on any
         // body within three radii launched a 2 kg piece at 800 m/s, through the walls, and it never came down.
         let fresh: FxHashSet<ObjectId> = self.objects.keys().filter(|id| !before.contains(id)).collect();
-        let mut knocks: Vec<(RigidBodyHandle, DVec3, DVec3, DVec3, f64)> = Vec::new();
+        let mut knocks: Vec<(RigidBodyHandle, DVec3, DVec3, DVec3, f64, Option<ObjectId>)> = Vec::new();
         for (id, obj) in &self.objects {
             let Some(h) = obj.body else { continue };
             if fresh.contains(&id) {
@@ -2740,11 +2865,14 @@ impl VoxelWorld {
             // (its spin bounded, `knockSpin`: the push at its box's corner, far from a thin limb's axis)
             let d = obj.volume.dims;
             let half = DVec3::new(d.x as f64, d.y as f64, d.z as f64) * 0.005;
-            knocks.push((h, closest, dir * capped, obj.position + obj.rotation * half, half.length()));
+            knocks.push((h, closest, dir * capped, obj.position + obj.rotation * half, half.length(), obj.soft.is_some().then_some(id)));
         }
         let spin = self.physics.knock_spin;
-        for (h, at, j, mid, half) in knocks {
+        for (h, at, j, mid, half, soft) in knocks {
             self.physics.apply_impulse_spun(h, at, j, spin, mid, half);
+            if let Some(oid) = soft {
+                self.kick_soft(oid, at, j);
+            }
         }
 
 

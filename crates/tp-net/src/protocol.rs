@@ -5,8 +5,10 @@
 use crate::codec::{Read, Reader, Writer};
 
 /// Bumped by any change of the frames, the sections or their contents.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 pub const HEADER_BYTES: usize = 8;
+/// The largest frame a server takes from a client (bytes).
+pub const CLIENT_FRAME_MOST: usize = 1 << 20;
 
 /// Frame kinds (header byte 0).
 pub mod kind {
@@ -23,6 +25,12 @@ pub mod kind {
     /// commands, focus, actions, game messages (its tick: the step the client showed)
     pub const CLIENT: u8 = 17;
     pub const PING: u8 = 18;
+}
+
+/// A state's flags (header byte 1).
+pub mod flag {
+    /// nothing reliable is left waiting for this client: it has the world as it is
+    pub const CAUGHT_UP: u8 = 1;
 }
 
 /// Sections of the server's frames.
@@ -74,6 +82,27 @@ pub mod server_tag {
     pub const BLASTS: u8 = 23;
     /// sections deflated (a large piece: bricks, an object whole), read as if they were there
     pub const ZIP: u8 = 24;
+    /// the server's palette beyond the built-in entries, when it grew past the scene's (before any object that uses it)
+    pub const PALETTE: u8 = 25;
+    /// a vehicle the world made while it runs (`vehicles.rs`: its number, chassis, spec, parts; its objects sent before)
+    pub const VEHICLE: u8 = 26;
+    /// the vehicles' state besides their chassis' pose (controls, wheels, riders), when it changed
+    pub const VEHICLES: u8 = 27;
+    /// a characters' model the client asked for (its id, its ragdoll, its data as a scene holds it)
+    pub const MODEL: u8 = 28;
+    /// the soft objects' lattices (each node's displacement from its rest, in quarters of a millimetre), when they changed
+    pub const SOFT: u8 = 29;
+    /// the water's and the lava's tiles summed up and the basins' levels, when they changed (each second): a client whose own water
+    /// strays from them asks for the tiles
+    pub const WATER_SUMS: u8 = 30;
+    /// tiles of water or lava a client asked for: their columns' depths
+    pub const WATER_TILES: u8 = 31;
+    /// the liquid made of particles (a vase's, a barrel's) while it moves: each particle's place, mm
+    pub const FLUID: u8 = 32;
+    /// the scene's objects, its scattered objects and its actors that are no more (by name): a client makes them itself
+    pub const GONE: u8 = 33;
+    /// the caves' water, all of them when one changed (a cell of each, its level and volume, what feeds it)
+    pub const CAVES: u8 = 34;
     /// the game's messages (128 to 255)
     pub const GAME: u8 = 128;
 }
@@ -90,6 +119,12 @@ pub mod client_tag {
     pub const NEED: u8 = 4;
     /// the player's public state (the game's: the tool in hand, a gesture), when it changed
     pub const PUBLIC: u8 = 5;
+    /// characters' models the client's computer lacks: sent whole
+    pub const MODELS: u8 = 6;
+    /// tiles of water or lava where the client's own strayed from the server's
+    pub const WATER_ASK: u8 = 7;
+    /// what the player's game keeps with it (its inventory…), given back when it returns
+    pub const KEEP: u8 = 8;
     pub const GAME: u8 = 128;
 }
 
@@ -133,6 +168,8 @@ pub struct NetLimits {
     pub pose_near: f64,
     /// a client's frame at most (bytes)
     pub client_frame_most: usize,
+    /// a connection that has not said its hello by then (s) is closed
+    pub hello_s: f64,
     /// players in a world at most
     pub players_most: usize,
     /// steps between two states sent (2: 30 states a second)
@@ -147,6 +184,10 @@ pub struct NetLimits {
     pub reckon_angle: f64,
     /// the objects and edited columns a client is first sent: within this distance (m) of its points of interest
     pub interest_m: f64,
+    /// what shows from afar is sent farther: an object to `seen_per_m` times its size, a column by its edited bricks, once it is quiet; to
+    /// this distance (m) at most
+    pub seen_m: f64,
+    pub seen_per_m: f64,
     /// ms between two pings of a client
     pub ping_ms: f64,
 }
@@ -161,7 +202,8 @@ impl Default for NetLimits {
             queue_most: 64 << 20,
             poses_per_state: 512,
             pose_near: 24.0,
-            client_frame_most: 1 << 20,
+            client_frame_most: CLIENT_FRAME_MOST,
+            hello_s: 10.0,
             players_most: 64,
             publish_every: 2,
             bricks_every: 4,
@@ -170,6 +212,8 @@ impl Default for NetLimits {
             reckon_mm: 1.0,
             reckon_angle: 0.002,
             interest_m: 160.0,
+            seen_m: 900.0,
+            seen_per_m: 200.0,
             ping_ms: 2000.0,
         }
     }
@@ -183,6 +227,8 @@ pub struct Hello {
     pub nickname: String,
     /// the scene it means to play (its id): refused when it is not the server's
     pub scene: Option<String>,
+    /// what this player is known again by (a secret its computer keeps, random; empty: a guest)
+    pub token: String,
 }
 
 impl Hello {
@@ -193,12 +239,15 @@ impl Hello {
         if let Some(s) = &self.scene {
             w.text(s);
         }
+        w.text(&self.token);
     }
     pub fn read(r: &mut Reader) -> Read<Self> {
         let version = r.varint()? as u32;
         let nickname = r.text()?;
         let scene = if r.bool()? { Some(r.text()?) } else { None };
-        Ok(Self { version, nickname, scene })
+        // (an older client's ends there: refused by its version, not by its frame)
+        let token = if r.at_end() { String::new() } else { r.text()? };
+        Ok(Self { version, nickname, scene, token })
     }
 }
 
@@ -215,6 +264,11 @@ pub struct Welcome {
     /// The characters' models the server's game added to its world (`ACTOR_TOOL_MODELS`' ids, in their order): a client adds the
     /// same, in the same order, before its game starts (their palettes grow alike).
     pub models: Vec<String>,
+    /// Where the server has it start (its feet, m; its heading, degrees): a clear place apart from the others, or where it left.
+    pub spawn: Option<([f64; 3], f64)>,
+    /// Whether the server knew it, and what its game kept with it (`NetClient::keep`).
+    pub returning: bool,
+    pub kept: serde_json::Value,
 }
 
 impl Welcome {
@@ -230,6 +284,12 @@ impl Welcome {
         for m in &self.models {
             w.text(m);
         }
+        w.bool(self.spawn.is_some());
+        let (p, yaw) = self.spawn.unwrap_or_default();
+        p.iter().for_each(|v| w.f64(*v));
+        w.f64(yaw);
+        w.bool(self.returning);
+        w.json(&self.kept);
     }
     pub fn read(r: &mut Reader) -> Read<Self> {
         Ok(Self {
@@ -248,6 +308,13 @@ impl Welcome {
                 }
                 v
             },
+            spawn: {
+                let some = r.bool()?;
+                let s = ([r.f64()?, r.f64()?, r.f64()?], r.f64()?);
+                some.then_some(s)
+            },
+            returning: r.bool()?,
+            kept: r.json()?,
         })
     }
 }

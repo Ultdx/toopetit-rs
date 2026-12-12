@@ -35,6 +35,26 @@ pub struct MirrorLink {
     /// The corrections its foresight took so far (1 cm or more), and their lengths summed (m).
     pub corrections: u64,
     pub corrected_m: f64,
+    /// The step of the last command the server said it applied; the step its game last took or left a seat at, until the server has
+    /// applied it (what the server says of its riders before is of before).
+    pub acked: u64,
+    pub seated_at: Option<u64>,
+    /// The objects posed at the image's time, not at a step's (the bodies between two states, the vehicles' parts, their riders'): drawn
+    /// where they are, never between two steps.
+    pub at_frame: FxHashSet<ObjectId>,
+}
+
+impl MirrorLink {
+    /// Whether what the server says of the seats is of after this game's last seat taken or left.
+    pub fn seats_settled(&mut self) -> bool {
+        match self.seated_at {
+            Some(t) if self.acked < t => false,
+            _ => {
+                self.seated_at = None;
+                true
+            }
+        }
+    }
 }
 
 /// An own actor's roots as this mirror stepped them (its last steps), to compare with what the server says it had at one of them.
@@ -161,8 +181,51 @@ impl VoxelWorld {
         if let Some(o) = self.objects.get_mut(oid) {
             o.mass = o.estimate_mass(&palette);
         }
+        self.reread_lattice(oid);
         if static_ {
             self.static_objects_dirty = true;
+        }
+    }
+
+    /// The liquid of particles where the server has it (each particle's place, world m); drawn again when one moved by half a millimetre.
+    pub fn set_mirror_fluid(&mut self, at: impl ExactSizeIterator<Item = [f64; 3]>) {
+        let w = &mut self.particle_water;
+        let mut moved = w.particles.len() != at.len();
+        w.particles.resize(at.len(), tp_physics::WaterParticle::new([0.0; 3], [0.0; 3]));
+        for (p, q) in w.particles.iter_mut().zip(at) {
+            moved |= (0..3).any(|a| (p.p[a] - q[a]).abs() > 5e-4);
+            p.p = q;
+        }
+        if moved {
+            w.revision = w.revision.wrapping_add(1);
+        }
+    }
+
+    /// Soft object `oid`'s lattice's masses read again of its cells as they are now.
+    pub fn reread_lattice(&mut self, oid: ObjectId) {
+        let density = self.density_lut;
+        let Some(o) = self.objects.get_mut(oid) else { return };
+        let (volume, dims) = (Arc::clone(&o.volume), o.volume.dims.to_array());
+        match o.soft.as_mut() {
+            Some(s) if s.dims == dims => s.update_mass(&volume, &density),
+            Some(_) => o.soft = None,
+            None => {}
+        }
+    }
+
+    /// Soft object `oid`'s lattice as the server has it: each node's displacement from its rest (x, y, z each, m), its lattice made first
+    /// when the server made the object while the world ran.
+    pub fn set_mirror_lattice(&mut self, oid: ObjectId, off: &[f32]) {
+        let density = self.density_lut;
+        let Some(o) = self.objects.get_mut(oid) else { return };
+        let dims = o.volume.dims.to_array();
+        if o.soft.as_ref().is_none_or(|s| s.dims != dims) {
+            o.soft = Some(tp_physics::SoftBody::new(&o.volume, 0, o.density_scale, &density));
+        }
+        let Some(s) = o.soft.as_mut() else { return };
+        for (n, d) in s.nodes.iter_mut().zip(off.chunks_exact(3)) {
+            n.u = DVec3::new(f64::from(d[0]), f64::from(d[1]), f64::from(d[2]));
+            n.p = n.rest + n.u;
         }
     }
 
@@ -177,6 +240,27 @@ impl VoxelWorld {
         let _ = self.terrain.fit(sphere, false, self.tick);
         let idx = self.terrain.add_made_crater(made);
         let _ = self.terrain.carve_oracle_blast(idx, true, None, None, None);
+        self.note_water_edit(center, rg + 0.1);
+    }
+
+    /// Edited bricks of terrain column `key` the server sent, written in this mirror (`TerrainStream::apply_remote_bricks`); its water
+    /// beside them told (it flows in what was dug, around what was laid).
+    pub fn apply_remote_bricks(&mut self, key: (i32, i32), bricks: Vec<crate::terrain_stream::StoredBrick>) {
+        let o = self.terrain.origin;
+        let (mut lo, mut hi) = (glam::IVec3::MAX, glam::IVec3::MIN);
+        for b in &bricks {
+            let at = glam::IVec3::new(key.0 * 4 + b.at[0], b.at[1], key.1 * 4 + b.at[2]);
+            lo = lo.min(at);
+            hi = hi.max(at + 1);
+        }
+        self.terrain.apply_remote_bricks(key, bricks, self.tick);
+        if lo.x <= hi.x {
+            let (a, b) = (o + lo.as_dvec3() * 0.16, o + hi.as_dvec3() * 0.16);
+            let mid = (a + b) * 0.5;
+            if self.water_beside(mid.x, mid.z, 1.5) {
+                self.note_water_edit(mid, ((b - a) * 0.5).max_element() + 0.05);
+            }
+        }
     }
 
     /// The weather's events as the server has them (`weather/v1`'s): the same sky, wind, rain, snow and bolts at the same step.
@@ -214,6 +298,13 @@ pub struct ActorState {
     pub fade: f64,
     pub fade_left: f64,
     pub aim: Option<[f64; 2]>,
+    /// Its parts limp alone and those whose joint with their parent was cut, a bit each in its parts' order (the first 64).
+    pub limbs: [u64; 2],
+}
+
+/// The bits of the flags set of `l`.
+fn bits(l: &[bool]) -> u64 {
+    l.iter().take(64).enumerate().fold(0, |m, (i, &b)| m | (u64::from(b) << i))
 }
 
 impl VoxelWorld {
@@ -235,18 +326,42 @@ impl VoxelWorld {
             fade: a.fade,
             fade_left: a.fade_left,
             aim: a.aim,
+            limbs: [bits(&a.limp), bits(&a.cut)],
         })
     }
 
     /// Actor `id` of this mirror as the server has it: what the game reads of its character, what its parts are posed from. An own
     /// actor walking ([`Self::foresees`]) keeps its root, heading and clips: its foresight is corrected apart (`correct_own_actor`).
     pub fn set_mirror_actor(&mut self, id: &str, s: &ActorState) {
-        let own = self.foresees(id) && !s.ragdoll && s.riding.is_none();
+        let mine = self.foresees(id);
+        let own = mine && !s.ragdoll && s.riding.is_none();
+        let seats = !mine || self.mirror.as_mut().is_none_or(MirrorLink::seats_settled);
+        let tick = self.tick;
         let Some(a) = self.model_actors.list.iter_mut().find(|a| a.id == id) else { return };
-        let was_ragdoll = a.ragdoll;
+        let (was_ragdoll, was_limbs) = (a.ragdoll, bits(&a.limp));
         a.ragdoll = s.ragdoll;
-        a.riding.clone_from(&s.riding);
-        if own && !was_ragdoll {
+        for (k, (l, c)) in a.limp.iter_mut().zip(a.cut.iter_mut()).enumerate().take(64) {
+            *l = s.limbs[0] >> k & 1 == 1;
+            *c = s.limbs[1] >> k & 1 == 1;
+        }
+        // (up again, whole again: its parts faded from where they lay to its clip's poses)
+        if (was_ragdoll && !s.ragdoll) || was_limbs & !s.limbs[0] != 0 {
+            let mut poses = Vec::with_capacity(7 * a.parts.len());
+            for &p in &a.parts {
+                let (p, q) = self.objects.get(p).map_or((DVec3::ZERO, DQuat::IDENTITY), |o| (o.position, o.rotation));
+                poses.extend_from_slice(&p.to_array());
+                poses.extend_from_slice(&q.to_array());
+            }
+            a.fade_from(poses, tick, 0.4);
+        }
+        let was_riding = a.riding.is_some();
+        if seats {
+            a.riding.clone_from(&s.riding);
+        } else if own {
+            // (its seat taken or left here, the server's word on it on its way)
+            return;
+        }
+        if own && !was_ragdoll && !(was_riding && a.riding.is_none()) {
             return;
         }
         a.p = s.p;
@@ -348,19 +463,54 @@ impl VoxelWorld {
             }
         }
         for i in 0..self.model_actors.list.len() {
-            let a = &mut self.model_actors.list[i];
-            if a.ragdoll {
+            if self.model_actors.list[i].riding.is_none() {
+                self.pose_actor(i, tick);
+            }
+        }
+        self.mirror_riders();
+    }
+
+    /// Model actor `i`'s animated parts where its clips and root say at step `tick` (a limp one, a limp limb left to its poses).
+    fn pose_actor(&mut self, i: usize, tick: u64) {
+        let a = &mut self.model_actors.list[i];
+        if a.ragdoll {
+            return;
+        }
+        let poses = a.animated_poses(tick);
+        if a.riding.is_none() {
+            if let Some(m) = self.mirror.as_mut().filter(|m| !m.at_frame.is_empty()) {
+                for (k, p) in a.parts.iter().enumerate() {
+                    if !a.limp.get(k).copied().unwrap_or(false) {
+                        m.at_frame.remove(p);
+                    }
+                }
+            }
+        }
+        for (k, pose) in poses.into_iter().enumerate() {
+            if a.limp.get(k).copied().unwrap_or(false) {
                 continue;
             }
-            let poses = a.animated_poses(tick);
-            for (k, pose) in poses.into_iter().enumerate() {
-                if a.limp.get(k).copied().unwrap_or(false) {
-                    continue;
-                }
-                if let Some(o) = a.parts.get(k).and_then(|&p| self.objects.get_mut(p)) {
-                    o.position = DVec3::from_array(pose.0);
-                    o.rotation = DQuat::from_xyzw(pose.1[0], pose.1[1], pose.1[2], pose.1[3]);
-                }
+            if let Some(o) = a.parts.get(k).and_then(|&p| self.objects.get_mut(p)) {
+                o.position = DVec3::from_array(pose.0);
+                o.rotation = DQuat::from_xyzw(pose.1[0], pose.1[1], pose.1[2], pose.1[3]);
+            }
+        }
+    }
+
+    /// The actors that ride a vehicle, on their seats where their vehicle is drawn now (never where the server had them a state ago:
+    /// the driver slid behind its wheel), their parts posed there.
+    pub fn mirror_riders(&mut self) {
+        if !self.model_actors.list.iter().any(|a| a.riding.is_some()) {
+            return;
+        }
+        let (seats, tick) = (self.seat_places(), self.tick);
+        for i in 0..self.model_actors.list.len() {
+            let a = &mut self.model_actors.list[i];
+            let Some(&(p, yaw)) = a.riding.as_ref().and_then(|r| seats.get(r)) else { continue };
+            (a.p, a.yaw) = (p, yaw);
+            self.pose_actor(i, tick);
+            if let Some(m) = self.mirror.as_mut() {
+                m.at_frame.extend(self.model_actors.list[i].parts.iter().copied());
             }
         }
     }

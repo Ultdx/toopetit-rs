@@ -49,10 +49,29 @@ in millimetres from the client's origin. Kinds: server→client `state`, `welcom
 | Players (arrival, nickname, departure) | `players` | reliable | the game's list |
 | Each player's public state (the game's: its tool in hand, its swings) | `player-states` | reliable, on change | `GameContext::public_of` |
 | The client's last frame taken (its step, the server's step) | `ack` | latest value | its own character's foresight corrected |
+| The palette past the scene's (a model's, a vehicle's entries) | `palette` | reliable, before any object that uses it | `grow_palette`, the renderer takes it again |
+| A characters' model the client's computer lacks | `model` | reliable, asked (`client_tag::MODELS`) | added (`add_model_data`); Erika: 311 KB once |
+| A vehicle made while the world runs | `vehicle` (number, chassis, spec, parts) | reliable, after its objects | `add_mirror_vehicle`: ridden, driven, its seats and wheels known |
+| The vehicles' controls, wheels, riders | `vehicles` | latest value, when they change | wheels, parts and riders posed on the chassis (`pose_mirror_vehicles`) |
+| Soft objects' lattices | `soft` | latest value, 15 a second, when they change | between two states, drawn deformed (`tp_game::soft`) |
+| The water's and lava's tiles summed up, the lakes' levels | `water sums` | reliable, once a second, what changed | compared with the client's own water |
+| Tiles of water or lava that strayed there | `water tiles` | reliable, asked (`WATER_ASK`) | `set_water_tiles` |
+| The caves' water: a cell of each, its level, its volume | `caves` | reliable, all of them when one changed | one at another level (3 cm) brought to it; one not found there made (`set_cave_waters`) |
+| The liquid of particles (a vase's, a barrel's) | `fluid` | latest value, 10 a second, while it moves | between two states |
+| The scene's, the scattered objects and actors that are no more | `gone` | reliable | taken away, out of the terrain's tree too (`take_gone_scatter`) |
 | Large pieces (bricks, objects whole, regional) | `zip` | reliable | deflated when that saves a tenth; read as the sections inside |
 
-Water is simulated by each client for itself (visual only: the terrain it flows on is the server's, and its pours and sources
-are the server's commands). Grains and debris in flight travel once each (`particles`: a segment with its number, then its end), never
+Water is simulated by each client for itself, on the server's terrain and commands (those set before it came are sent at its
+arrival, `VoxelWorld::water_log`), and **held to the server's**: each tile's mean depth and wet columns are sent when they change,
+a client whose own tile strays from them at two looks in a row (1.2 cm and a tenth of the depth) asks for it. A trench dug from a
+river, a pool and a spring (`tests/water.rs`, tiles that differ by 2.5 cm or more, of 69 to 72 wet ones within 30 m): a client
+there from the start 0 either way; one that came after 14 to 19 left to itself, 12.7 cm at the worst, 0 to 3 held, 2.1 cm at
+the worst, for 3 KB. A mirror never writes the lava's rock (`set_rock`) nor any other cell: the snow that lies and the lava's rock are
+the same on the server, for a client there and for one who comes after (0 column differs).
+
+Water under the rock (`pockets.rs`) is compared by its **level**, never its volume: two worlds do not find the same cells in the same order.
+Left to itself, a client never finds a cave closed since it filled (nothing feeds it, its search starts from water), nor sometimes one
+dug before its eyes; told, both are there within 3 s, and after a load (`tests/water.rs`). Grains and debris in flight travel once each (`particles`: a segment with its number, then its end), never
 at every state. The terrain's changed bricks go every `bricks_every` states (4: a brick grains land on again and again sent once).
 
 ## Drawing what moves: interpolation, foresight
@@ -71,8 +90,27 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
   the millimetre, 0.07 mm apart after a stop; in real time (bots turning at every step, 40 to 100 ms each way) 6 to 60 corrections
   of 1 to 9 cm in 14 s of walking for most bots, up to 104 of 13 cm for one: put back over 100 ms, never a jump. The others see a
   player two steps (33 ms) later than it moves.
-- **The bodies the player drives or holds** (its vehicle and its parts, the body it grabbed) are drawn where the server has them now
-  (`now_tick`: plus half a round trip), carried on along their velocities.
+- **The vehicle the player drives** is foreseen (`vehicles::DriveForesight`, the oracle's `vehicle-foresight.ts`: stateless, nothing to
+  roll back): from its last pose heard to the step the controls given now take effect at (the lag last acknowledged), its velocity
+  turning with it and its speed growing as it did between the last poses, plus, on wheels, the turn its steering makes by a simple
+  model; never through static matter; the gap at each new pose eased out over 120 ms. Against the server's vehicle at that very step,
+  100 ms each way, a script of throttle, full lock both ways, brake and reverse (`tests/vehicles.rs`; median and p90 of the centre):
+
+  | | Car | Tank |
+  | --- | --- | --- |
+  | Its velocities carried on (what it was, and the oracle's base) | 18.6, 20.8 cm | 19.1, 25.0 cm |
+  | + its velocity turning with it | 7.4, 19.5 cm | 20.1, 26.3 cm |
+  | + its speed growing as it did | 3.8, 12.3 cm | **5.0, 12.2 cm** |
+  | + its steering's turn | **3.8, 9.5 cm** | 4.8, 12.1 cm (heading worse: not kept) |
+
+  Its wheels, parts and driver are posed on it where it is drawn (the driver never off its seat).
+- **The body the player holds** is drawn where the server has it now (`now_tick`: plus half a round trip), carried on along its
+  velocities. One player holds an object at a time, one drives a vehicle (`VoxelWorld::vehicle_drivers`: seated at its first seat, or
+  for a second after its last control).
+- What a client draws at the image's time (bodies, vehicles and what rides them: `MirrorLink::at_frame`) is never drawn between two steps
+  again by `WorldSync`; what it steps (walking characters) is.
+- **Limp**: an actor limp, or one of its limbs (cut, gone limp: `ActorState::limbs`), is posed by its parts' poses; up again, its parts
+  fade from where they lay. Limpness, standing up and cuts are the server's word (a mirror only sends them).
 - **What the others do**: their tool in hand and their swings travel as their public state (`GameContext::set_public`); each machine
   makes their tool in their character's hand itself (the exploration demo's `sync_others`), their nicknames over their heads
   (`HostOptions::name_tags`).
@@ -96,10 +134,55 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
 - A scattered object a client sees changed keeps its mark (`adopt_scattered`): its renderer takes it out of the terrain's tree, and
   its column made later takes it rather than a copy of its own (test: a tree cut by a client, one object on every client).
 - The characters' models: the welcome names those the server's game added (`Welcome::models`), a joining game adds them first
-  (`add_models`, `HostOptions::asset_dirs`); the palette's fingerprint travels with the environment and a client whose palette
-  differs says so (`NetClient::problem`, shown by `tp-game`: "the server's characters' model [\"erika\"] is not on this computer").
+  (`add_models`, `HostOptions::asset_dirs`) and is **sent those its computer lacks** (`models_ready`); the palette's fingerprint
+  travels with the environment and a client whose palette differs all the same says so (`NetClient::problem`).
+- What a connection may cost: a frame of 1 MB at most (`CLIENT_FRAME_MOST`, nothing set aside for a longer one), its hello within 10 s
+  (`hello_s`), 480 commands a second (`commands_per_second`); a frame that cannot be read closes it.
+- A player may not take away, walk or seat another's character (`server.rs:may`): its tools may knock it down, push it, cut it.
 - A game that adds models to its world (`character_model`) does it the same way on the server and its clients: their palettes grow
   alike. `NetServer::start` takes the world as the scene made it, before a listen server's own game adds anything.
+
+## Arrival, return, departure
+
+- **Where a player starts** is its server's choice (`Welcome::spawn`, `VoxelWorld::spawn_place`): near `ServerOptions::spawn`
+  (`scene_start`: the scene's `player.spawn`, else its walk's eye, else where its camera looks), on the ground as it is now, dry, 1.5 m
+  from the others at least. A game joining pumps until the world is there as it is (`NetClient::caught_up`, `models_ready`) before
+  it makes its character.
+- **Who it is**: a random secret its computer keeps (`%APPDATA%/toopetit/player-<nickname>.id`), or what Steam says; the server keeps a
+  hash of it, never itself. One who comes back starts where it left, with what its game kept (`GameContext::keep`, `Start::kept`). The same
+  identity twice at once: the second is a guest, unless the first has not been heard for 3 s (its connection was lost).
+- **One who leaves**, or whose connection is lost: what it held dropped, its vehicle braked and its seat freed, its character gone.
+- **What is no more**: a client makes the scene's and the scattered objects itself; those gone are told by name (`gone`).
+
+## A world kept (`save.rs`, `store.rs`)
+
+A save is the world's **difference from its scene**, as records by key (`WorldSaver`'s table), in one SQLite file a world
+(`<name>.tpw`, WAL, deflated, written by a thread of its own: `open_world`; `MemoryStore` for the tests). The world is made from its scene,
+given to `NetServer::start`, then loaded: what the save changes reaches the clients as any change. Only the records that changed are
+written again.
+
+| State of `VoxelWorld` | A mirror | One who comes after | A save |
+| --- | --- | --- | --- |
+| Terrain as generated, scattered and scene objects intact | makes them | makes them | makes them |
+| Craters; edited bricks | `craters`, `bricks` | all of them | `craters`, `col/…` |
+| Objects made or changed, fragments, placed, constructions | `objects`, `regional` | whole | `obj/…` (cells, pose, motion, sleep, supports, lights) |
+| Objects and actors gone | `end`, `gone` | `gone` | `gone`, `actors-gone` |
+| Vehicles (made, wheels, riders) | `vehicle`, `vehicles` | both | `vehicles` (riders with their players) |
+| Actors, limp ones, cut parts | `actors`, `poses` | spawned as they are | `actors`, `part/…`; players' characters with their players |
+| Soft lattices | `soft` | `soft` | in `obj/…` |
+| Machines | `poses` | `poses` | `machines` |
+| Water, lava, lakes, caves | its own, held to the server's | `water` log, tiles, `caves` | `water/…`, `water-log`, `basins`, `caves` |
+| Liquid of particles | `fluid` | `fluid` | `fluid` |
+| Fire | `fire` | `fire` | `fire` (lit again where it burnt) |
+| Weather, hour, time scale | `env` | `env` | `env` |
+| Grains and chunks in the air, dust, steam | `particles`, `effects` | those still flying | landed first when the world closes |
+| Rules | events | events | `StepRules::save`, `load` |
+| Players | `players`, `player-states` | both | `players` (place, what their game keeps) |
+| Undo journals | the server's | | not kept |
+
+Measured (`tests/save.rs`, `test-vehicles` with a crater, a trench, a wall, a vehicle added, a spring): the first save 363 records,
+960 KB before deflating, 5 to 8 ms of the simulation's thread; nothing changed 0.1 to 0.2 ms; a second later 27 records, 1 ms. The world
+made again: every column, object and vehicle where it was, for the server and for its clients, and still there two seconds on.
 
 ## Transports
 
@@ -107,7 +190,7 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
 - `quic` (feature, default on native): `quinn` on a `tokio` runtime of its own thread; one bidirectional stream of length-prefixed
   frames per connection; a self-signed certificate made at start (the client checks nothing: a game server, not a bank).
 - `steam` (feature): Steam's `ISteamNetworkingMessages` (`steamworks` crate), reliable messages to a `SteamId`, frames over 512 KB
-  cut in pieces. Needs the Steam client running and an app id (`steam_appid.txt`, 480 for development).
+  cut in pieces; what Steam still holds counts as buffered (a slow link's states wait, its latest values made again). Needs the Steam client running and an app id (`steam_appid.txt`, 480 for development).
 
 ## Hosts
 
@@ -119,8 +202,10 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
 
 ```text
 cargo run --release -p tp-server -- --scene=demo --bind=0.0.0.0:7777            # a dedicated server (QUIC, UDP 7777)
+cargo run --release -p tp-server -- --scene=demo --world=home                   # the same, its world kept in saves/home.tpw
 cargo run --release -p exploration-demo -- --join=host:7777 --name=alice         # a player joining it
 cargo run --release -p exploration-demo -- --host[=0.0.0.0:7777] --name=bob      # a player hosting the world it plays
+cargo run --release -p exploration-demo -- --world=home [--host]                 # a world kept, alone or hosting
 cargo run --release -p exploration-demo --features steam -- --steam-host         # hosting on Steam's P2P (prints its steam id)
 cargo run --release -p exploration-demo --features steam -- --steam-join=<id>    # joining a Steam host
 cargo run --release -p tp-bench -- net --bots=4 --walk --blasts=2 [--quic]       # the bench: bytes per client, the server's costs
@@ -136,22 +221,38 @@ cargo run --release -p tp-bench -- net --bots=4 --walk --blasts=2 [--quic]      
 | Large pieces deflated | 143–176 KB/s (239–337 without, A-B-A-B) | bricks deflated 65–93 + plain 52–58 KB/s |
 | Over QUIC, 40 ms each way, with the blasts | 131–190 KB/s | |
 | 4 bots walking, no blast, 40–100 ms each way | 25–26 KB/s | |
+| Since 12/12 (vehicles, soft bodies, water's sums): 4 bots walking, in memory | 24 KB/s | water's sums 0.7 KB/s |
+| 4 bots with the blasts, in memory | 148–165 KB/s | |
+| 8 bots with the blasts, in memory and over QUIC | 241–333 KB/s | |
 
 The server: a step 2–3.6 ms p50, its publish (journal and 4 replicas) 0.01–0.02 ms p50, 1.1–2 ms p95 (deflating). The others'
 delay measured in real time: 50–59 ms. Each bot's columns the same as the server's cell for cell at the end, blasts and all, in
 memory and over QUIC (`publish_now`: the bricks gathered sent before the comparison).
 
-## Not in v1
+## What is sent how far
 
-- Vehicles' foresight (a driven vehicle is drawn where the server has it now, carried on along its velocities, not stepped by the
-  client); soft bodies' lattices (their carriers' poses only); vehicles a client spawns while the world runs (the scene's work); an
-  actor's single limb gone limp or severed (the whole actor's limpness travels); Steam's back-pressure (`buffered` is 0 there).
-- Persistence of a server's world (`ServerStore`, SQLite): a world lives as long as its server.
-- Interest by tall edits seen from afar (`SEEN_PER_METRE`): a client is sent the edited columns within `interest_m` of its points.
-- Steam: the transport is built; on this computer Steam's client started with app 480, the relays were asked for and the listener
-  took its Steam id (`cargo test -p tp-net --features steam --lib steam -- --ignored`); a session with oneself carries nothing (Steam
-  has no loopback). A real P2P session needs two Steam accounts on two machines: not tried yet. Lobbies (finding a host without its
-  Steam id) are not made.
+A client is sent what is within `interest_m` (160 m) of where it looks; what shows from farther is sent farther (`seen_per_m` 200 times
+its size, to `seen_m` 900 m): a tree felled, a building, a ship; a column by how much of it is edited, whole, once it has been quiet for
+5 s. The columns a player leaves behind (past 208 m) stop being sent change by change, and are told the same way; back near them it is sent
+whole those that changed since, and only those. Soft lattices and particle liquids: 40 m; water: 140 m; the caves' water: all of it.
+Measured (`tests/mirror.rs`): a player 300 m off, or 1 200 m, while another digs and blows up the ground it left; back at once or once
+quiet, 0 of 400 columns differs.
+
+## Not done
+
+- A vehicle a player drives is foreseen, not stepped: at 100 ms each way its throttle shows a round trip later (its steering at once).
+- The undo journals are not kept with a world; what flies when a server is killed (not stopped) is lost with the last seconds
+  (`--autosave`, 30 s).
+- Steam: the transport is built; on this computer Steam's client started with app 480, the relays were asked for and the listener took
+  its Steam id (`cargo test -p tp-net --features steam --lib steam -- --ignored`); a session with oneself carries nothing (Steam has
+  no loopback). **A real P2P session needs two Steam accounts on two machines: not tried yet.** Lobbies and invitations (finding a host
+  without its Steam id) are not made.
+- Every frame is reliable and ordered, the latest values too: on a link that loses packets a lost one delays those behind it (QUIC's unreliable
+  datagrams would not). Not measured: no test here loses packets.
+- Steam's back-pressure (`buffered`, its pending bytes) is compiled, never run against a real peer.
+- A cave all water for good (the full body: `flooded`) is not brought down on a client when the server's, not of it there, drains later.
+- The hour is the same for all and kept, but nothing makes it turn: the engine has no day and night cycle, a game sets `sun_hour`.
+- One world a server process (`tp-server` run several times for several worlds, each on its port).
 
 ## Steam's P2P, step by step
 

@@ -10,6 +10,7 @@ steam = ["tp-net/steam"]
 [dependencies]
 tp-physics = { path = "../tp-physics" }
 tp-scene = { path = "../tp-scene" }
+tp-voxel = { path = "../tp-voxel" }
 tp-world = { path = "../tp-world" }
 tp-render = { path = "../tp-render" }
 tp-sdk = { path = "../tp-sdk" }
@@ -18,6 +19,7 @@ egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 glam.workspace = true
+rayon.workspace = true
 serde_json.workspace = true
 web-time.workspace = true
 wgpu.workspace = true

@@ -94,6 +94,8 @@ pub struct WaterInput {
     pub disturb_on: bool,
     /// Pending physical shallow-water wave impulses `[wx, wz, radius_m, strength]`.
     pub disturbances: Vec<[f64; 4]>,
+    /// The springs and flows players set (`VoxelWorld::log_water`), by column and kind.
+    pub log: Vec<((i32, i32, bool), crate::commands::Command)>,
     /// Recent explosions `[cx, cy, cz, radius_m]` drained by `sync_water` to spawn water splashes & wakes.
     pub water_blasts: Vec<[f64; 4]>,
 }
@@ -370,6 +372,100 @@ impl VoxelWorld {
             _ => return CommandOutcome::Refused("Not a water command of the world's".into()),
         }
         CommandOutcome::Ok
+    }
+
+    /// Tiles' water (or lava: `lava`) and basins' levels as another world's are: a server's, a save's (each tile's columns' depths, m).
+    pub fn set_water_tiles(&mut self, lava: bool, tiles: &[(i32, i32, Box<[f32; 256]>)], basins: &[(usize, f64)]) {
+        if tiles.is_empty() && basins.is_empty() {
+            return;
+        }
+        self.ensure_water_setup();
+        self.has_water |= !lava;
+        if self.set_water_off(lava, tiles, basins) {
+            return;
+        }
+        let soak = self.water_input.soak.as_ref().filter(|_| !lava);
+        let layer = if lava { &self.lava } else { &self.water };
+        let mut g = layer_ground(&self.terrain, &self.palette, soak, layer);
+        // (the ground read through the world's: the layer itself apart meanwhile)
+        let layer = if lava { &mut self.lava } else { &mut self.water };
+        for (tx, tz, d) in tiles {
+            layer.set_tile_depth(*tx, *tz, d, &mut g);
+        }
+        for (id, level) in basins {
+            layer.set_basin_level(*id, *level);
+        }
+    }
+
+    /// The caves' water as it is, for another world ([`Self::set_cave_waters`]).
+    pub fn cave_waters(&self) -> Vec<tp_physics::CaveWater> {
+        use tp_physics::AirMapSource;
+        let mut air = self.water_air();
+        self.water.pockets.waters(|x, y, z| air.air(x, y, z) != Some(false))
+    }
+
+    /// The caves' water as another world's is, a server's or a save's; one this world has no cave for is made there, unless rock is.
+    pub fn set_cave_waters(&mut self, caves: &[tp_physics::CaveWater]) {
+        use tp_physics::AirMapSource;
+        let mut air = self.water_air();
+        let list: Vec<tp_physics::CaveWater> =
+            caves.iter().filter(|c| air.air(c.cell[0], c.cell[1], c.cell[2]) != Some(false)).copied().collect();
+        if list.is_empty() {
+            return;
+        }
+        self.ensure_water_setup();
+        self.has_water = true;
+        if self.water_input.off.is_some() {
+            self.send_water(tp_physics::WaterCommand::SetCaves(list));
+        } else {
+            list.iter().for_each(|c| self.water.pockets.set(c));
+        }
+    }
+
+    /// A water command kept for who comes later (a server's late clients, a save): the last of each column's springs and flows; a pour
+    /// is in the water itself.
+    pub(crate) fn log_water(&mut self, c: &crate::commands::Command) {
+        use crate::commands::Command as C;
+        let (wx, wz, flow) = match c {
+            C::WaterSource { wx, wz, .. } => (*wx, *wz, false),
+            C::WaterFlow { wx, wz, .. } => (*wx, *wz, true),
+            C::WaterStop { wx, wz } => (*wx, *wz, true),
+            _ => return,
+        };
+        let (x, z) = self.water.world_to_col(wx, wz);
+        let stop = matches!(c, C::WaterStop { .. });
+        self.water_input.log.retain(|(k, _)| !(k.0 == x && k.1 == z && (stop || k.2 == flow)));
+        self.water_input.log.push(((x, z, flow), c.clone()));
+        // (the oldest forgotten past 4 096: a world whose players opened that many springs)
+        if self.water_input.log.len() > 4096 {
+            self.water_input.log.remove(0);
+        }
+    }
+
+    /// The springs, flows and stops players set since the world was made, the last of each column's.
+    pub fn water_log(&self) -> impl Iterator<Item = &crate::commands::Command> {
+        self.water_input.log.iter().map(|(_, c)| c)
+    }
+
+    /// Whether some water (a tile's, a basin's, the sea) is within `near` m of (x, z).
+    pub(crate) fn water_beside(&self, x: f64, z: f64, near: f64) -> bool {
+        let w = &self.water;
+        if w.tiles.is_empty() && w.basins.is_empty() && w.sea_map.is_none() {
+            return false;
+        }
+        let side = w.config.cell * 16.0;
+        let (a, b) = (w.world_to_col(x - near, z - near), w.world_to_col(x + near, z + near));
+        for tz in b.1.min(a.1).div_euclid(16)..=b.1.max(a.1).div_euclid(16) {
+            for tx in a.0.min(b.0).div_euclid(16)..=a.0.max(b.0).div_euclid(16) {
+                if w.tiles.get(&(tx, tz)).is_some_and(|t| t.depth.iter().zip(&t.basin).any(|(d, b)| *d > 0.0 || *b != 0)) {
+                    return true;
+                }
+                if w.basins.iter().any(|b| b.region.get(&(tx, tz)).is_some()) {
+                    return true;
+                }
+            }
+        }
+        w.sea_near(x, z) || w.sea_near(x + side, z) || w.sea_near(x - side, z) || w.sea_near(x, z + side) || w.sea_near(x, z - side)
     }
 
     /// Whether the world has water to tell of its edits (`hasWater`).
@@ -715,6 +811,10 @@ impl VoxelWorld {
     /// Boxes over unloaded columns wait in `water_input.frozen` (capped at 20,000 floats).
     pub(crate) fn set_rock(&mut self) {
         let list = std::mem::take(&mut self.water_input.frozen);
+        // (a mirror's: its server's rock comes with the terrain's bricks; its own would stay where the server has none)
+        if self.mirror.is_some() {
+            return;
+        }
         if self.terrain.job_ro.is_none() && !self.terrain.flat_ground {
             return;
         }

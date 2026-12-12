@@ -62,6 +62,12 @@ pub trait StepRules: Send {
     fn on_action(&mut self, _ctx: &mut StepContext<'_>, _action: &StepAction) {}
     /// After each step.
     fn on_step(&mut self, _ctx: &mut StepContext<'_>) {}
+    /// What the rules keep of a world that is saved (a score, a wave's number): null for nothing.
+    fn save(&self) -> Value {
+        Value::Null
+    }
+    /// What they had kept, given back before `on_start` in a world loaded.
+    fn load(&mut self, _saved: &Value) {}
 }
 
 /// No rules (a viewer, a bench).
@@ -205,6 +211,10 @@ impl VoxelWorld {
         let net = self.rules_state.net.take();
         self.rules_state = RulesState::new(self.seed);
         self.rules_state.net = net;
+        // (a world loaded before its game gave its rules)
+        if let Some(saved) = self.rules_saved.take() {
+            self.rules.load(&saved);
+        }
     }
 
     /// An action of the game for the rules (`SimulationClient.action`, a server's `ctx.action`), taken before the next step: its name,

@@ -3179,6 +3179,10 @@ impl TerrainStream {
         if bricks.is_empty() {
             return;
         }
+        // (a server's, loading its save: its clients get them too)
+        if self.net_feed {
+            self.net_backlog.extend(bricks.iter().map(|b| NetBrick { column: key, at: b.at, runs: b.runs.clone() }));
+        }
         if self.columns.contains_key(&key) {
             self.put_bricks(key, &bricks, None, None, tick, true);
             return;

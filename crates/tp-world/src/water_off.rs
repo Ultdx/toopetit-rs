@@ -165,6 +165,16 @@ impl VoxelWorld {
         true
     }
 
+    /// Tiles' water or lava set on its thread, basins' levels with them; false when it has none.
+    pub(crate) fn set_water_off(&mut self, lava: bool, tiles: &[(i32, i32, Box<[f32; 256]>)], basins: &[(usize, f64)]) -> bool {
+        let Some(mut off) = self.water_input.off.take() else { return false };
+        let layer = if lava { &self.lava } else { &self.water };
+        let mut g = layer_ground(&self.terrain, &self.palette, self.water_input.soak.as_ref().filter(|_| !lava), layer);
+        off.link.set_water(lava, tiles.to_vec(), basins.to_vec(), &mut GroundSourceAdapter(&mut g));
+        self.water_input.off = Some(off);
+        true
+    }
+
     /// What the thread sent since the last call: the copy kept true, the tiles to draw, the lava set to rock.
     fn take_water_thread(&mut self) {
         let Some(mut off) = self.water_input.off.take() else { return };

@@ -471,6 +471,18 @@ fn write_command_inner(w: &mut Writer, c: &Command, refs: &dyn Fn(ObjectId) -> O
             w.dvec3(*target);
         }
         Command::GrabRelease => w.u8(34),
+        Command::AddVehicle { scene, vehicle, name, near, heading } => {
+            w.u8(37);
+            w.text(scene);
+            w.text(vehicle);
+            write_opt_text(w, name);
+            w.dvec3(*near);
+            w.f64(*heading);
+        }
+        Command::RemoveVehicle { name } => {
+            w.u8(38);
+            w.text(name);
+        }
         Command::SunHour { hour } => {
             w.u8(36);
             w.bool(hour.is_some());
@@ -480,6 +492,10 @@ fn write_command_inner(w: &mut Writer, c: &Command, refs: &dyn Fn(ObjectId) -> O
             w.u8(35);
             w.dvec3(p.point);
             write_serde(w, &p.prefab);
+            w.bool(p.design.is_some());
+            if let Some(d) = &p.design {
+                write_serde(w, &**d);
+            }
             write_opt_text(w, &p.material);
             w.bool(p.light.is_some());
             if let Some(l) = p.light {
@@ -654,13 +670,20 @@ pub fn read_command(r: &mut Reader, names: &dyn WireNames) -> Read<Option<Comman
         35 => {
             let point = r.dvec3()?;
             let prefab = read_serde::<tp_scene::PartsPrefab>(r)?;
+            let design = if r.bool()? { Some(Box::new(read_serde::<tp_scene::ObjectDocument>(r)?)) } else { None };
             let material = read_opt_text(r)?;
             let light = if r.bool()? { Some(PlaceLight { offset: read_arr3(r)?, color: read_arr3(r)?, radius: r.f64()? }) } else { None };
             let yaw = r.f64()?;
             let name = read_opt_text(r)?.map(|n| names.made(&n));
             let object = read_opt_text(r)?.map(|n| names.named(&n));
-            Command::Place(Box::new(PlaceRequest { point, prefab, material, light, yaw, name, object, dry_run: r.bool()?, clear: r.bool()? }))
+            Command::Place(Box::new(PlaceRequest { point, prefab, design, material, light, yaw, name, object, dry_run: r.bool()?, clear: r.bool()? }))
         }
+        37 => {
+            let (scene, vehicle) = (r.text()?, r.text()?);
+            let name = read_opt_text(r)?.map(|n| names.made(&n));
+            Command::AddVehicle { scene, vehicle, name, near: r.dvec3()?, heading: r.f64()? }
+        }
+        38 => Command::RemoveVehicle { name: names.named(&r.text()?) },
         36 => {
             let (some, h) = (r.bool()?, r.f32()?);
             Command::SunHour { hour: some.then_some(h) }

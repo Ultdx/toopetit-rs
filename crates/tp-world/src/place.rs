@@ -4,6 +4,8 @@
 //! refused where its own cells meet matter (the queries' `shape_free`, its bottom centimetre left out); `dry_run`: the same checks,
 //! nothing placed. Refusals in English.
 
+use std::sync::Arc;
+
 use glam::{DQuat, DVec3, Vec3};
 use tp_math::{js_cos, js_sin};
 use tp_physics::static_matter::to_local;
@@ -45,6 +47,8 @@ pub struct PlaceReport {
 pub struct PlaceRequest {
     pub point: DVec3,
     pub prefab: PartsPrefab,
+    /// A design (`voxel-object`: a piece of furniture) put down instead of the prefab's parts.
+    pub design: Option<Box<tp_scene::ObjectDocument>>,
     pub material: Option<String>,
     pub light: Option<PlaceLight>,
     pub yaw: f64,
@@ -62,13 +66,22 @@ fn refused(reason: impl Into<String>) -> PlaceReport {
 impl VoxelWorld {
     /// `place/v1`: the prefab put down at `r.point`.
     pub fn place_object(&mut self, r: &PlaceRequest) -> PlaceReport {
-        if r.prefab.parts.is_empty() {
+        if r.prefab.parts.is_empty() && r.design.is_none() {
             return refused("Place: a prefab with parts expected");
         }
         if !r.point.is_finite() {
             return refused("Place: a point [x, y, z] expected");
         }
-        let Ok(dims) = tp_scene::prefab_size(&r.prefab) else { return refused("Place: a prefab with parts expected") };
+        let dims = match &r.design {
+            Some(d) => tp_scene::geometry_size(d, 1.0),
+            None => match tp_scene::prefab_size(&r.prefab) {
+                Ok(d) => d,
+                Err(_) => return refused("Place: a prefab with parts expected"),
+            },
+        };
+        if dims.iter().any(|&n| n < 1) {
+            return refused("Place: a prefab with parts expected");
+        }
         if dims.iter().any(|&n| n > 256) {
             return refused("Place: too large, 256 cells per axis at most");
         }
@@ -91,13 +104,35 @@ impl VoxelWorld {
                 RestsOn::Terrain
             }
         };
+        // (a design's matter: its own, `material` where it says none; its document checked as a scene's is)
+        let palette = Arc::clone(&self.palette);
+        let design = match &r.design {
+            None => None,
+            Some(d) => {
+                let m = palette.material_index(material).unwrap_or(1);
+                let root = serde_json::to_string(&d.root).map_or(usize::MAX, |s| s.len());
+                if root > 65_536 {
+                    return refused("Place: a design of 64 KB at most");
+                }
+                if let Err(e) = tp_scene::validate_geometry(d, "design", Some(&palette)) {
+                    return refused(format!("Place: {e}"));
+                }
+                match tp_scene::compile_geometry(d, &palette, m, 1.0, self.seed, true) {
+                    Ok(g) => Some(g),
+                    Err(e) => return refused(format!("Place: {e}")),
+                }
+            }
+        };
         let h = r.yaw * std::f64::consts::PI / 360.0;
         let rotation = DQuat::from_xyzw(0.0, js_sin(h), 0.0, js_cos(h));
         let half = to_local(rotation, DVec3::new(dims[0] as f64 * 0.005, 0.0, dims[2] as f64 * 0.005));
         let corner = r.point - half;
         if r.clear {
             self.refresh_statics();
-            let free = WorldQueries::new(self).shape_free(&r.prefab, r.point, r.yaw, &QueryFilter::default());
+            let free = match &design {
+                Some(g) => Ok(WorldQueries::new(self).matter_free(g, dims, r.point, r.yaw, &QueryFilter::default())),
+                None => WorldQueries::new(self).shape_free(&r.prefab, r.point, r.yaw, &QueryFilter::default()),
+            };
             match free {
                 Ok(Ok(true)) => {}
                 Ok(Ok(false)) => return refused("Place: the place is taken"),
@@ -108,13 +143,20 @@ impl VoxelWorld {
         if r.dry_run {
             return PlaceReport { id: None, object: None, cells: 0, ok: true, reason: None };
         }
-        let palette = &self.palette;
-        let Ok(shape) = tp_scene::compile_prefab(&r.prefab, |m| {
-            palette.material_index(m).map_err(|e| tp_scene::SceneError::validation(format!("{e}")))
-        }) else {
-            return refused("Place: a prefab with parts expected");
+        let volume = match &design {
+            Some(g) => SparseVolume::from_generator(glam::IVec3::from_array(dims), g, None),
+            None => {
+                let Ok(shape) = tp_scene::compile_prefab(&r.prefab, |m| {
+                    palette.material_index(m).map_err(|e| tp_scene::SceneError::validation(format!("{e}")))
+                }) else {
+                    return refused("Place: a prefab with parts expected");
+                };
+                SparseVolume::from_generator(glam::IVec3::from_array(dims), &shape, None)
+            }
         };
-        let volume = SparseVolume::from_generator(glam::IVec3::from_array(dims), &shape, None);
+        if volume.solid_count == 0 {
+            return refused("Place: nothing in it");
+        }
         let cells = volume.solid_count;
         self.placed_seq += 1;
         let id = format!("placed-{}", self.placed_seq);

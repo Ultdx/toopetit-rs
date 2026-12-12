@@ -16,6 +16,9 @@ crates/tp-world/tests/data/local/
 /scenes/models/local/
 /games/exploration-demo/scenes/models/local/
 
+# The worlds kept by tp-server and the games (`--world=`), local only
+/saves/
+
 # tp-app's Cinema Mode: PNG sequences and camera rails, local only
 /captures/
 /rails/

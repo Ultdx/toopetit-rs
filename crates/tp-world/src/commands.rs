@@ -294,6 +294,17 @@ pub enum Command {
     GrabRelease,
     /// `place/v1`: a parts prefab put down at a point (`place.rs`).
     Place(Box<crate::place::PlaceRequest>),
+    /// A vehicle of another scene (`scene`'s object `vehicle`) added near `near`, its front toward `heading` (degrees), where it fits; its
+    /// model read by the world's host ([`crate::VoxelWorld::vehicle_kits`]). Named `name` (else `<vehicle>-<n>`).
+    AddVehicle {
+        scene: String,
+        vehicle: String,
+        name: Option<String>,
+        near: DVec3,
+        heading: f64,
+    },
+    /// A vehicle and its parts taken away (`name`: its chassis' object); refused while another player drives it.
+    RemoveVehicle { name: String },
     /// The hour of the day the world is drawn at (0 to 24; `None`: the scene's), the same for every player (`day/v1`'s hour).
     SunHour { hour: Option<f32> },
 }

@@ -4,6 +4,7 @@
 //! the window and the GPU.
 
 pub mod host;
+pub mod soft;
 pub mod sync;
 
 pub use host::{Game, GameContext, HostOptions, NetMode, run};

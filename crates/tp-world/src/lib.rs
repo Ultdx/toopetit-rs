@@ -29,6 +29,8 @@ mod soft_world;
 mod grain_world;
 pub mod loose;
 pub mod mirror;
+pub mod mirror_vehicles;
+pub mod saved;
 mod scattered;
 pub mod supports;
 pub mod model_actors;

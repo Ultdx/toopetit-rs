@@ -31,7 +31,8 @@ in-process Rapier, threads, `wgpu` on Vulkan, DX12 and Metal).
   60 Hz; the editor uses the same controllers.
 - **Multiplayer.** One authoritative world, its players' worlds mirrors of it: what can be made again (terrain, craters, scattered
   objects) never travels, edits and moving bodies do, deflated and by priority; the others drawn 50 ms behind, the player's own
-  character foreseen. A dedicated server, or a player hosting its own world; QUIC, or Steam's P2P
+  character and vehicle foreseen. Vehicles, soft bodies, water, fire, weather, furniture put down, the same for all; worlds kept
+  from one day to the next. A dedicated server, or a player hosting its own world; QUIC, or Steam's P2P
   ([`docs/architecture/networking.md`](docs/architecture/networking.md)).
 
 <p align="center">
@@ -77,6 +78,9 @@ cargo run --release -p exploration-demo -- --scene=demo
 cargo run --release -p tp-server -- --scene=demo
 cargo run --release -p exploration-demo -- --join=127.0.0.1:7777 --name=alice
 cargo run --release -p exploration-demo -- --host --name=bob
+# A world kept in saves/home.tpw, loaded again the next time (alone, hosting, or on a server)
+cargo run --release -p tp-server -- --scene=demo --world=home
+cargo run --release -p exploration-demo -- --world=home --host
 
 # Benchmarks and checks (shaders, column, ragdoll, gpu, collapse, crash, water, load, stream, play...)
 cargo run --release -p tp-bench -- shaders
@@ -90,6 +94,10 @@ cargo run --release -p tp-bake -- model.fbx --id=name
 mouse button to apply the active tool (`1`..`9`, `0` for the torch), `E` to get in or out of a vehicle, `P` to pause, `Z` / `Y` to undo
 and redo, `F5` to reload the scene from disk, `F3` for the panels.
 
+The exploration demo's: `WASD`, `Space`, `Shift`; `1`..`9` or the wheel for the tool in hand, `I` for the inventory (tools, blocks,
+furniture and vehicles to put down), `M` for the weather and the hour, `E` to get in or out of a vehicle, `G` to hold a body, `V` for the
+view, `R` back to the start, `Z` / `Y` to undo and redo.
+
 ## Workspace
 
 | Crate | What it holds |
@@ -102,7 +110,7 @@ and redo, `F5` to reload the scene from disk, `F3` for the panels.
 | `tp-world` | The simulated world: streamed terrain, objects, actors, water, fire, weather, game rules |
 | `tp-render` | The `wgpu` renderer and its WGSL shaders (`shaders/`, hot-reloaded) |
 | `tp-game` | The game host: a window and the world stepped at 60 Hz around a game, alone, hosting or joining |
-| `tp-net` | Multiplayer: the protocol, the server over a world, the clients' mirror worlds, QUIC and Steam transports |
+| `tp-net` | Multiplayer: the protocol, the server over a world, the clients' mirror worlds, QUIC and Steam transports; worlds saved (SQLite) |
 | `tp-app` | The editor and sandbox (`winit`, `wgpu`, `egui`) |
 | `games/exploration-demo` | The starter game |
 | `tools/tp-bench`, `tools/tp-bake` | Benchmarks and validation; the off-line model baker |

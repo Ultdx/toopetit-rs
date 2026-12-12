@@ -276,7 +276,7 @@ fn a_tree_cut_by_a_client_is_one_object_everywhere_out_of_the_terrains_tree() {
 }
 
 #[test]
-fn a_client_adds_the_servers_models_first_or_says_its_palette_differs() {
+fn a_client_adds_the_servers_models_first_or_is_sent_those_it_lacks() {
     use tp_sdk::game::characters::{add_models, character_model};
     let id = "test-river";
     let Some(loaded) = scene(id) else { return };
@@ -292,8 +292,21 @@ fn a_client_adds_the_servers_models_first_or_says_its_palette_differs() {
     assert!(add_models(&mut g.clients[0].1, &models, &[&engine]), "its palette grew");
     g.step(10);
     assert_eq!(g.clients[0].0.problem, None, "the same palette as the server's");
-    assert!(g.clients[1].0.problem.is_some(), "a palette that differs is told: {:?}", g.clients[1].0.problem);
-    println!("{:?}", g.clients[1].0.problem);
+    // (the second's palette grown by the server's, the model asked of it: its character made of it)
+    assert_eq!(tp_net::protocol::palette_print(&g.clients[1].1.palette), tp_net::protocol::palette_print(&g.server_world.palette));
+    let ready = |g: &mut Game| {
+        let (c, w) = &mut g.clients[1];
+        c.models_ready(w)
+    };
+    assert!(!ready(&mut g), "{m}: not on its computer");
+    let before = g.clients[1].0.stats.bytes_in;
+    g.step(60);
+    assert!(ready(&mut g), "{m}: sent");
+    println!("{m}: {} KB sent", (g.clients[1].0.stats.bytes_in - before) / 1024);
+    tp_sdk::game::characters::spawn_character(&mut g.clients[1].1, "player", m, None, DVec3::new(0.0, 12.0, 0.0), 0.0).expect("made here");
+    g.step(60);
+    assert!(g.server_world.model_actors.index_of("player__2").is_some() && g.clients[0].1.model_actors.index_of("player__2").is_some());
+    assert_eq!(g.clients[1].0.problem, None);
 }
 
 #[test]

@@ -77,6 +77,18 @@ pub struct PocketColumns {
     pub roof: Box<[f32; 256]>,
 }
 
+/// A cave's water as another world has it (a server's, a save's): known by its lowest cell, its level there. Two worlds' searches do not
+/// find the same cells in the same order (nor, for a while, as many): the levels are compared, never the volumes.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CaveWater {
+    pub cell: [i32; 3],
+    /// Its level and its water (cells, cells³), the highest level of what feeds it (cells).
+    pub level: f64,
+    pub volume: f64,
+    pub source: f64,
+    pub by_sea: bool,
+}
+
 /// A pocket (`pockets.ts:Pocket`).
 #[derive(Debug, Clone)]
 pub struct Pocket {
@@ -86,6 +98,8 @@ pub struct Pocket {
     /// Its cells in the order they joined it.
     pub cells: Vec<u64>,
     cell_set: FxHashSet<u64>,
+    /// Its lowest cell (y, then z, then x).
+    lowest: (i32, i32, i32),
     /// The cells to search (x, y, z each), a stack; each once (`queued`).
     pub frontier: Vec<i32>,
     queued: FxHashSet<u64>,
@@ -105,6 +119,8 @@ pub struct Pocket {
     pub blocked: OrderedSet<u64>,
     /// Fed by the sea, as a cave of the sea floor.
     pub by_sea: bool,
+    /// Made from another world's ([`Pockets::set`]): it is not full while cells of it wait for their columns or their air.
+    given: bool,
     /// Per tile: its columns with cells, their lowest and highest cell.
     pub columns: OrderedMap<(i32, i32), PocketColumns>,
     pub changed_tiles: OrderedSet<(i32, i32)>,
@@ -128,6 +144,7 @@ impl Pocket {
             source,
             cells: Vec::new(),
             cell_set: FxHashSet::default(),
+            lowest: (i32::MAX, 0, 0),
             frontier: Vec::new(),
             queued: FxHashSet::default(),
             counts: FxHashMap::default(),
@@ -141,6 +158,7 @@ impl Pocket {
             mouths: OrderedMap::default(),
             blocked: OrderedSet::default(),
             by_sea: false,
+            given: false,
             columns: OrderedMap::default(),
             changed_tiles: OrderedSet::default(),
             sent: false,
@@ -160,6 +178,7 @@ impl Pocket {
             return;
         }
         self.cells.push(k);
+        self.lowest = self.lowest.min((y, z, x));
         shared.owners.insert(k, self.id);
         shared.columns_used.insert(column_key(x, z));
         *self.counts.entry(y).or_insert(0.0) += 1.0;
@@ -613,6 +632,45 @@ impl Pockets {
         }
     }
 
+    /// The caves' water as it is, for another world ([`Self::set`]); not the full body's, which each world makes itself of the sea. Each is
+    /// known by its lowest cell or, rock put there since (a pocket keeps the cells it found), by the lowest of the first still `hollow`.
+    pub fn waters(&self, mut hollow: impl FnMut(i32, i32, i32) -> bool) -> Vec<CaveWater> {
+        let mut out = Vec::new();
+        for p in self.list.iter().filter(|p| !p.flooded && !p.cells.is_empty()) {
+            let (y, z, x) = p.lowest;
+            let cell = if hollow(x, y, z) {
+                Some((y, z, x))
+            } else {
+                let found = p.cells.iter().map(|&k| cell_of(k)).filter(|&(x, y, z)| hollow(x, y, z));
+                found.take(1024).map(|(x, y, z)| (y, z, x)).min()
+            };
+            let Some((y, z, x)) = cell else { continue };
+            out.push(CaveWater { cell: [x, y, z], level: js_max(p.level, f64::from(p.lowest.0)), volume: p.volume, source: p.source, by_sea: p.by_sea });
+        }
+        out.sort_unstable_by_key(|c| c.cell);
+        out
+    }
+
+    /// The water of the cave at `c`'s cell as another world has it: its own cave there brought to that level, or one made anew there and
+    /// searched from it (a cave closed since, which nothing feeds any more, would never be found).
+    pub fn set(&mut self, c: &CaveWater) {
+        let [x, y, z] = c.cell;
+        match self.owner_id(x, y, z).and_then(|id| self.index_of(id)) {
+            Some(i) => {
+                let p = &mut self.list[i];
+                if !p.flooded {
+                    p.volume = p.volume_at(c.level);
+                    p.level = if p.volume > 0.0 { c.level } else { f64::NEG_INFINITY };
+                }
+            }
+            None if c.volume > 0.0 => {
+                self.restore(c.cell, c.volume, false, c.by_sea, c.source);
+                self.list.last_mut().expect("just made").given = true;
+            }
+            None => {}
+        }
+    }
+
     /// Columns arrived: the cells beside the ones not loaded searched again.
     pub fn retry(&mut self) {
         for p in self.list.iter_mut() {
@@ -677,7 +735,8 @@ impl Pockets {
                 p.fill(w, dt * 4.0, cell);
             }
             // (full and searched to its end, fed by the sea or small: one with the full body, all water for good)
-            if !p.flooded && p.frontier.is_empty() && p.volume >= p.capacity() && (p.by_sea || p.cells.len() <= 64) {
+            let searched = p.frontier.is_empty() && !(p.given && !p.blocked.is_empty());
+            if !p.flooded && searched && p.volume >= p.capacity() && (p.by_sea || p.cells.len() <= 64) {
                 match self.full {
                     None => {
                         p.flooded = true;

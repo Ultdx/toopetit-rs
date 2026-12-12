@@ -18,7 +18,9 @@ use crate::codec::{Reader, Writer, packed};
 use crate::poses::{BookPose, Reckoning, SentPose, pose_rate, write_pose};
 use crate::protocol::{Header, Hello, NetLimits, PROTOCOL_VERSION, Welcome, client_tag, clean_nickname, kind, server_tag, single};
 use crate::transport::{Connection, Listener};
+use crate::vehicles::{PartMade, VehicleMade, write_state};
 use crate::wire::{ObjRef, WireNames, is_owned, local_name, own_name, read_command, write_mode};
+use tp_world::mirror_vehicles::VehicleNet;
 
 /// The suffix of what the server's own player (a listen server's host) or its rules made while the world runs, as its clients see it:
 /// the host's character `player` is `player__0` to them, never their own `player`.
@@ -36,11 +38,25 @@ pub struct ServerOptions {
     pub host: Option<String>,
     /// Lines of what happens (arrivals, departures, refusals) printed.
     pub log: bool,
+    /// Where the players start (a point, the heading, degrees): each near it at a clear place (`None`: where the world looked at its start).
+    pub spawn: Option<(DVec3, f64)>,
 }
+
+/// A player as its server knows it again: its nickname, where it was last (its feet, its heading), what its game kept with it.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub nickname: String,
+    pub at: Option<([f64; 3], f64)>,
+    pub kept: Value,
+}
+
+/// The key of a listen server's own player among the profiles.
+pub const HOST_PROFILE: &str = "host";
 
 impl ServerOptions {
     pub fn new(scene: impl Into<String>) -> Self {
-        Self { scene: scene.into(), limits: NetLimits::default(), allow_time_scale: false, host: None, log: true }
+        Self { scene: scene.into(), limits: NetLimits::default(), allow_time_scale: false, host: None, log: true, spawn: None }
     }
 }
 
@@ -65,6 +81,8 @@ struct ObjRec {
     /// The client makes it itself (a scene's, a scattered one, an actor's part): named, never sent whole while intact.
     shared: bool,
     scatter: bool,
+    /// An actor's part: gone with its actor.
+    part: bool,
     initial_rev: u64,
     rev: u64,
     /// Its volume's version in the journal: 0 while the client's own is right; bumped at each change from then on.
@@ -102,6 +120,8 @@ struct Journal {
     craters: Vec<tp_scene::Crater>,
     /// The terrain's edited bricks as they are, by column: (place, runs).
     columns: FxHashMap<(i32, i32), FxHashMap<[i32; 3], Vec<u8>>>,
+    /// The step each of those columns last changed at, and the state (`states`) that told it.
+    column_at: FxHashMap<(i32, i32), (u64, u64)>,
     /// Whether large pieces are deflated (`NetLimits::compress`), whether the next state sends every brick gathered.
     compress: bool,
     flush: bool,
@@ -126,6 +146,10 @@ struct Journal {
     blasts: Vec<(DVec3, f64, String)>,
     env_ver: u64,
     env: Vec<u8>,
+    /// What every client makes itself and is no more, in the order it went: objects' names, actors' ids (true).
+    gone: Vec<(bool, String)>,
+    /// The scattered objects released looked at so far (`VoxelWorld::released_scatter`: a loaded save's have no record here).
+    released: FxHashSet<String>,
     events_all: Vec<Value>,
     events_sent: Vec<(String, Value)>,
     fire: Vec<f32>,
@@ -135,7 +159,36 @@ struct Journal {
     particle_ids: FxHashMap<u64, u32>,
     next_particle: u32,
     particles: Vec<u8>,
+    /// The scene's palette's fingerprint, and the palette as one piece once it grew past it (its version).
+    scene_print: u64,
+    palette: Vec<u8>,
+    palette_ver: u64,
+    /// The vehicles the scene made (every client makes them), this state's: their number, how one is made (none for the scene's or while
+    /// an object of its is unknown yet), their state, where they are; their turning parts' angles at the last state.
+    initial_vehicles: FxHashSet<u32>,
+    vehicles: Vec<(u32, Option<VehicleMade>, VehicleNet, DVec3)>,
+    turns: FxHashMap<u32, Vec<f64>>,
+    collected_at: u64,
+    /// The soft objects' lattices coded (by handle, where they are).
+    softs: Vec<(u32, DVec3, Vec<u8>)>,
+    /// The water summed up every second (`ShallowWater::tile_sum`, by lava and tile), its basins' levels (cm), how many times.
+    water_sums: FxHashMap<WaterKey, [u16; 2]>,
+    basin_levels: Vec<i64>,
+    caves: Vec<tp_physics::CaveWater>,
+    /// Their section, and how many times it was made again.
+    caves_piece: Vec<u8>,
+    caves_ver: u64,
+    sums_ver: u64,
+    summed_at: u64,
+    /// The liquid of particles coded, its revision there and at the start, the box it fills.
+    fluid: Vec<u8>,
+    fluid_rev: u64,
+    fluid_first: u64,
+    fluid_at: (DVec3, DVec3),
 }
+
+/// A tile of the water's layer or of the lava's (true).
+type WaterKey = (bool, i32, i32);
 
 fn brick_hash(v: &SparseVolume, k: BrickKey) -> u64 {
     let mut h = FxHasher::default();
@@ -232,6 +285,10 @@ impl Journal {
             self.time_scale = world.pace.time_scale;
             self.shared_names = world.objects.values().map(|o| o.name.clone()).collect();
             self.initial_actors = world.model_actors.list.iter().map(|a| a.id.clone()).collect();
+            self.initial_vehicles = world.vehicle_ids.iter().copied().collect();
+            self.scene_print = crate::protocol::palette_print(&world.palette);
+            (self.fluid_first, self.fluid_rev) = (world.particle_water.revision, world.particle_water.revision);
+            self.collected_at = world.tick;
             world.terrain.net_feed = true;
             world.enable_net_events();
             // (the edits the world had before the server: kept as the columns' own)
@@ -270,6 +327,7 @@ impl Journal {
                 continue;
             }
             col.insert(b.at, b.runs);
+            self.column_at.insert(b.column, (world.tick, self.states));
             self.pending.entry(b.column).or_default().insert(b.at);
         }
         if (self.states % bricks_every.max(1) == 0 || std::mem::take(&mut self.flush)) && !self.pending.is_empty() {
@@ -288,6 +346,7 @@ impl Journal {
 
         // (the objects: born, changed, moved, gone)
         let part_of = &world.model_actors.part_of;
+        let mounted: FxHashSet<ObjectId> = world.mounted_objects().collect();
         let mut seen: FxHashSet<ObjectId> = FxHashSet::default();
         for (oid, obj) in &world.objects {
             // (an object of the server's own view alone: its host's tool in hand, shown to the others by the players' states)
@@ -307,6 +366,7 @@ impl Journal {
                     name: obj.name.clone(),
                     shared,
                     scatter,
+                    part: part_of.contains_key(&oid),
                     initial_rev: obj.revision,
                     rev: obj.revision,
                     ver: 0,
@@ -394,7 +454,7 @@ impl Journal {
             let animated = part_of.get(&oid).is_some_and(|&(ai, k)| {
                 world.model_actors.list.get(ai).is_some_and(|a| !a.ragdoll && !a.limp.get(k).copied().unwrap_or(false))
             });
-            if !animated && (rec.posed || rec.whole() || part_of.contains_key(&oid)) {
+            if !animated && !mounted.contains(&oid) && (rec.posed || rec.whole() || part_of.contains_key(&oid)) {
                 let (mut position, mut rotation, mut velocity, mut angular, mut sleeping) =
                     (obj.position, obj.rotation, obj.velocity, obj.angular_velocity, false);
                 if let Some((p, q, v, a, s)) = obj.body.and_then(|h| world.physics.body_pose(h)) {
@@ -415,16 +475,68 @@ impl Journal {
             if let Some(rec) = self.records.remove(&oid) {
                 self.by_handle.remove(&rec.handle);
                 self.ended.push(rec.handle);
+                // (one every client makes itself, unless another took its name: a column's object come again, an actor made again)
+                let again = || if rec.scatter { world.scattered_named(&rec.name).is_some() } else { world.objects.values().any(|o| o.name == rec.name) };
+                let unloaded = rec.scatter && !world.released_scatter.contains(&rec.name) && rec.ver == 0;
+                if rec.shared && !rec.part && !unloaded && !again() {
+                    self.gone.push((false, rec.name));
+                }
             }
         }
+
+        // (the soft objects' lattices, every other state: 15 a second, their clients go from one to the next)
+        if self.states % 2 == 0 || self.softs.is_empty() {
+            self.softs.clear();
+            for (oid, o) in &world.objects {
+                let (Some(s), Some(rec)) = (o.soft.as_ref(), self.records.get(&oid)) else { continue };
+                let mut w = Writer::with_capacity(320);
+                write_lattice(&mut w, s);
+                self.softs.push((rec.handle, o.position, w.take()));
+            }
+        }
+
+        if world.released_scatter.len() != self.released.len() {
+            let fresh: Vec<String> = world.released_scatter.iter().filter(|n| !self.released.contains(*n)).cloned().collect();
+            for n in fresh {
+                // (one that fell and lies somewhere is sent whole; one that is no more, told gone)
+                if world.scattered_named(&n).is_none() && !world.objects.values().any(|o| o.name == n) && !self.gone.iter().any(|g| g.1 == n) {
+                    self.gone.push((false, n.clone()));
+                }
+                self.released.insert(n);
+            }
+        }
+
+        // (the vehicles: their wheels and parts posed by each client on their chassis)
+        let dt = (world.tick.saturating_sub(self.collected_at)) as f64 * tp_world::FIXED_DT;
+        self.collected_at = world.tick;
+        self.vehicles.clear();
+        for (i, (v, &id)) in world.vehicles.iter().zip(&world.vehicle_ids).enumerate() {
+            let Some(net) = world.vehicle_net(i, self.turns.entry(id).or_default(), dt) else { continue };
+            let Some(o) = world.objects.get(v.id) else { continue };
+            let handle = |o: ObjectId| self.records.get(&o).map(|r| r.handle);
+            let made = (!self.initial_vehicles.contains(&id)).then(|| {
+                let parts: Option<Vec<PartMade>> = v
+                    .parts
+                    .iter()
+                    .map(|p| Some(PartMade { object: handle(p.object)?, wheel: p.wheel, rest: p.rest, spin: p.spin, dims: p.dims }))
+                    .collect();
+                Some(VehicleMade { id, chassis: handle(v.id)?, spec: v.spec.clone(), parts: parts? })
+            });
+            self.vehicles.push((id, made.flatten(), net, o.position));
+        }
+        self.turns.retain(|id, _| world.vehicle_ids.contains(id));
 
         // (the actors: made, gone, their state)
         let ids: FxHashSet<&str> = world.model_actors.list.iter().map(|a| a.id.as_str()).collect();
         let mut gone_actors = Vec::new();
+        let (initial, gone_list) = (&self.initial_actors, &mut self.gone);
         self.actors.retain(|a| {
             let keep = ids.contains(a.id.as_str());
             if !keep {
                 gone_actors.push(a.handle);
+                if initial.contains(&a.id) {
+                    gone_list.push((true, a.id.clone()));
+                }
             }
             keep
         });
@@ -453,6 +565,12 @@ impl Journal {
         {
             self.palette_version = world.palette.version();
             let print = crate::protocol::palette_print(&world.palette);
+            if print != self.scene_print {
+                let mut w = Writer::with_capacity(4096);
+                w.section(server_tag::PALETTE, |w| w.bytes(&serde_json::to_vec(&world.palette.state()).unwrap_or_default()));
+                self.palette = pack(true, w.take());
+                self.palette_ver += 1;
+            }
             self.weather_rev = world.scene_weather.revision;
             self.time_scale = world.pace.time_scale;
             self.sun_hour = world.sun_hour;
@@ -467,6 +585,48 @@ impl Journal {
                 w.u32((print >> 32) as u32);
             });
             self.env = w.take();
+        }
+        // (the liquid of particles, ten times a second while it moves)
+        if world.particle_water.revision != self.fluid_rev && self.states % 3 == 0 {
+            self.fluid_rev = world.particle_water.revision;
+            let l = &world.particle_water.particles;
+            let (lo, hi) = l.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(a, b), p| (a.min(DVec3::from_array(p.p)), b.max(DVec3::from_array(p.p))));
+            self.fluid_at = (lo, hi);
+            let mut w = Writer::with_capacity(16 + l.len() * 5);
+            w.section(server_tag::FLUID, |w| {
+                w.varint(l.len() as u64);
+                for a in 0..3 {
+                    let mut was = 0i64;
+                    for p in l {
+                        let mm = (p.p[a] * 1000.0).round() as i64;
+                        w.svarint(mm - was);
+                        was = mm;
+                    }
+                }
+            });
+            self.fluid = pack(true, w.take());
+        }
+        // (the water summed up, once a second: what its clients compare theirs to)
+        if self.sums_ver == 0 || world.tick >= self.summed_at + 60 || world.tick < self.summed_at {
+            self.summed_at = world.tick;
+            self.sums_ver += 1;
+            self.water_sums.clear();
+            for (lava, layer) in [(false, &world.water), (true, &world.lava)] {
+                let cell = layer.config.cell;
+                self.water_sums.extend(layer.tiles.iter().filter(|(_, t)| !t.waiting).map(|(k, t)| ((lava, k.0, k.1), tp_physics::ShallowWater::tile_sum(t, cell))));
+            }
+            let (o, cell) = (world.water.origin.y, world.water.config.cell);
+            self.basin_levels = world.water.basins.iter().map(|b| ((o + b.level * cell) * 100.0).round() as i64).collect();
+            // (the caves': when one is new, gone, or a centimetre from where it was told)
+            let mut caves = world.cave_waters();
+            caves.truncate(CAVES_MOST);
+            let same = |a: &tp_physics::CaveWater, b: &tp_physics::CaveWater| a.cell == b.cell && (a.level - b.level).abs() * cell < 0.01;
+            if caves.len() != self.caves.len() || !caves.iter().zip(&self.caves).all(|(a, b)| same(a, b)) {
+                let mut w = Writer::with_capacity(16 + caves.len() * 24);
+                w.section(server_tag::CAVES, |w| write_caves(w, &caves));
+                (self.caves, self.caves_piece) = (caves, w.take());
+                self.caves_ver += 1;
+            }
         }
         let (water, blasts) = world.take_net_more();
         self.water.clear();
@@ -598,11 +758,21 @@ struct Slot {
     player: String,
     suffix: String,
     nickname: String,
+    /// What it is known again by (empty: a guest), what its game keeps with it, when it was last heard.
+    identity: String,
+    kept: Value,
+    heard: Instant,
+    /// When its connection came.
+    since: Instant,
+    /// How much of `Journal::gone` it was told.
+    gone_sent: usize,
     joined: bool,
     focus: Vec<DVec3>,
     known: FxHashMap<u32, u64>,
     need: FxHashSet<u32>,
     columns: FxHashSet<(i32, i32)>,
+    /// The columns it was sent whole from afar, or left behind, as of the state that last changed them (`column_at`).
+    far_columns: FxHashMap<(i32, i32), u64>,
     craters: usize,
     actors: FxHashSet<u32>,
     env_ver: u64,
@@ -630,6 +800,22 @@ struct Slot {
     publics_sent: FxHashMap<u32, u64>,
     /// What it was sent of each actor (its state's key, the state it was sent at).
     actor_sent: FxHashMap<u32, (ActorKey, u64)>,
+    /// The version of the palette it has (0: the scene's); the vehicles made while the world runs it was sent, each one's state as sent.
+    palette_ver: u64,
+    vehicles: FxHashSet<u32>,
+    vehicle_sent: FxHashMap<u32, Vec<u8>>,
+    /// The models it asked for and was sent.
+    models: FxHashSet<String>,
+    /// Each soft object's lattice as sent.
+    soft_sent: FxHashMap<u32, Vec<u8>>,
+    /// The water's springs and flows of before it came sent; its tiles' sums and basins' levels as sent; the tiles it asked for.
+    water_ver: u64,
+    caves_ver: u64,
+    water_sent: FxHashMap<WaterKey, [u16; 2]>,
+    basins_sent: Vec<i64>,
+    water_asked: Vec<WaterKey>,
+    /// The liquid's revision it was sent.
+    fluid_sent: u64,
 }
 
 /// What of an actor's state is sent again when it changes (its clip's time runs on the client).
@@ -643,6 +829,7 @@ struct ActorKey {
     fading: bool,
     flags: u8,
     aim: Option<[i32; 2]>,
+    limbs: [u64; 2],
 }
 
 fn actor_key(a: &tp_world::mirror::ActorState) -> ActorKey {
@@ -656,6 +843,7 @@ fn actor_key(a: &tp_world::mirror::ActorState) -> ActorKey {
         fading: a.fade_left > 0.0,
         flags,
         aim: a.aim.map(|x| [(x[0] * 10.0).round() as i32, (x[1] * 10.0).round() as i32]),
+        limbs: a.limbs,
     }
 }
 
@@ -727,6 +915,11 @@ pub struct NetServer {
     published_tick: u64,
     host_public: Value,
     host_public_ver: u64,
+    /// The players known, by identity; where they start.
+    profiles: std::collections::BTreeMap<String, Profile>,
+    spawn: Option<(DVec3, f64)>,
+    /// The models asked for, as they are sent.
+    model_pieces: FxHashMap<String, Vec<u8>>,
     pub stats: ServerStats,
 }
 
@@ -742,7 +935,22 @@ impl NetServer {
             published_tick: u64::MAX,
             host_public: Value::Null,
             host_public_ver: 0,
+            profiles: Default::default(),
+            spawn: None,
+            model_pieces: FxHashMap::default(),
             stats: ServerStats::default(),
+        }
+    }
+
+    /// The reliable bytes still waiting for the clients, all of them together.
+    pub fn waiting(&self) -> usize {
+        self.slots.iter().filter(|s| s.joined).map(|s| s.queued).sum()
+    }
+
+    /// Every client told `why` and its connection closed (a server that stops).
+    pub fn stop(&mut self, why: &str) {
+        for s in &mut self.slots {
+            s.conn.close(why);
         }
     }
 
@@ -782,6 +990,62 @@ impl NetServer {
     pub fn start(&mut self, world: &mut VoxelWorld) {
         if !self.journal.started {
             self.journal.collect(world, self.options.limits.bricks_every);
+            self.spawn = self.options.spawn.or(Some((world.focus, 0.0)));
+        }
+    }
+
+    /// The players known (their place, what their games keep), those playing as they are now: what a save keeps of them
+    /// ([`crate::WorldSaver::save`]). `host`: the server's own player's character.
+    pub fn players_saved(&mut self, world: &VoxelWorld, host: Option<&str>) -> Value {
+        for i in 0..self.slots.len() {
+            if self.slots[i].joined {
+                self.remember(i, world);
+            }
+        }
+        if let Some(p) = host.and_then(|id| standing(world, |a| a == id)) {
+            let e = self.profiles.entry(HOST_PROFILE.into()).or_default();
+            e.at = Some(p);
+            if let Some(n) = &self.options.host {
+                e.nickname.clone_from(n);
+            }
+        }
+        serde_json::json!({ "next": self.next_player, "profiles": self.profiles })
+    }
+
+    /// The players a save kept ([`Self::players_saved`]): known again when they come; none is given a number one of them had.
+    pub fn load_players(&mut self, v: &Value) {
+        self.next_player = self.next_player.max(v["next"].as_u64().unwrap_or(1) as u32);
+        if let Ok(p) = serde_json::from_value(v["profiles"].clone()) {
+            self.profiles = p;
+        }
+    }
+
+    /// The server's own player as a save kept it, what its game keeps with it from now on.
+    pub fn host_profile(&self) -> Option<&Profile> {
+        self.profiles.get(HOST_PROFILE)
+    }
+    pub fn keep_host(&mut self, kept: Value) {
+        self.profiles.entry(HOST_PROFILE.into()).or_default().kept = kept;
+    }
+
+    /// Whether actor `id` is a player's character (`host`: the server's own player's).
+    pub fn is_players(&self, id: &str, host: Option<&str>) -> bool {
+        host == Some(id) || self.slots.iter().any(|s| s.joined && belongs(id, &s.suffix))
+    }
+
+    /// Client `i`'s player kept in the profiles as it is now.
+    fn remember(&mut self, i: usize, world: &VoxelWorld) {
+        let s = &self.slots[i];
+        if s.identity.is_empty() {
+            return;
+        }
+        let p = self.profiles.entry(s.identity.clone()).or_default();
+        p.nickname.clone_from(&s.nickname);
+        if !s.kept.is_null() {
+            p.kept = s.kept.clone();
+        }
+        if let Some(at) = standing(world, |a| belongs(a, &s.suffix)) {
+            p.at = Some(at);
         }
     }
 
@@ -802,11 +1066,17 @@ impl NetServer {
                     player: format!("p{handle}"),
                     suffix: format!("__{handle}"),
                     nickname: String::new(),
+                    identity: String::new(),
+                    kept: Value::Null,
+                    heard: Instant::now(),
+                    since: Instant::now(),
+                    gone_sent: 0,
                     joined: false,
                     focus: Vec::new(),
                     known: FxHashMap::default(),
                     need: FxHashSet::default(),
                     columns: FxHashSet::default(),
+                    far_columns: FxHashMap::default(),
                     craters: 0,
                     actors: FxHashSet::default(),
                     env_ver: 0,
@@ -826,6 +1096,17 @@ impl NetServer {
                     lags: VecDeque::new(),
                     offset: None,
                     actor_sent: FxHashMap::default(),
+                    palette_ver: 0,
+                    vehicles: FxHashSet::default(),
+                    vehicle_sent: FxHashMap::default(),
+                    models: FxHashSet::default(),
+                    soft_sent: FxHashMap::default(),
+                    water_ver: 0,
+                    caves_ver: 0,
+                    water_sent: FxHashMap::default(),
+                    basins_sent: Vec::new(),
+                    water_asked: Vec::new(),
+                    fluid_sent: self.journal.fluid_first,
                     public: Value::Null,
                     public_ver: 0,
                     publics_sent: FxHashMap::default(),
@@ -837,9 +1118,14 @@ impl NetServer {
             self.read_slot(i, world);
             if self.slots[i].joined {
                 self.apply_due(i, world);
+            } else if self.slots[i].closing.is_none() && self.slots[i].since.elapsed().as_secs_f64() > self.options.limits.hello_s {
+                self.slots[i].closing = Some("no hello".into());
             }
             let s = &self.slots[i];
             if !s.conn.is_open() || s.closing.is_some() {
+                if self.slots[i].joined {
+                    self.remember(i, world);
+                }
                 let mut s = self.slots.remove(i);
                 if let Some(why) = &s.closing {
                     s.conn.close(why);
@@ -872,12 +1158,14 @@ impl NetServer {
             println!("tp-net: {} ({}) left", s.nickname, s.conn.remote());
         }
         self.players_ver += 1;
+        // (what it held dropped, the vehicle it drove braked, its seats freed, its characters gone)
         world.physics.grabs.remove(&s.player);
+        world.release_vehicles(&s.player, |who| belongs(who, &s.suffix));
         let mine: Vec<String> = world
             .model_actors
             .list
             .iter()
-            .filter(|a| a.id.ends_with(&s.suffix) || a.id.contains(&format!("{}/", s.suffix)))
+            .filter(|a| belongs(&a.id, &s.suffix))
             .map(|a| a.id.clone())
             .collect();
         for id in mine {
@@ -896,6 +1184,7 @@ impl NetServer {
         let mut frames = 0;
         while let Some(frame) = self.slots[i].conn.recv() {
             frames += 1;
+            self.slots[i].heard = now;
             if frame.len() > limits.client_frame_most {
                 self.slots[i].closing = Some("frame too big".into());
                 return;
@@ -959,6 +1248,52 @@ impl NetServer {
                                 s.public_ver += 1;
                             }
                         }
+                        client_tag::KEEP => {
+                            let v = sec.json()?;
+                            if v.to_string().len() <= 65_536 {
+                                self.slots[i].kept = v;
+                            }
+                        }
+                        client_tag::MODELS => {
+                            let n = sec.count(1)?.min(8);
+                            for _ in 0..n {
+                                let id = sec.text()?;
+                                let Some((data, ragdoll)) = world.model_of(&id) else { continue };
+                                let piece = match self.model_pieces.get(&id) {
+                                    Some(p) => p.clone(),
+                                    None => {
+                                        let mut w = Writer::with_capacity(1 << 20);
+                                        w.section(server_tag::MODEL, |w| {
+                                            w.text(&id);
+                                            w.json(&ragdoll.unwrap_or(Value::Null));
+                                            w.bytes(&serde_json::to_vec(&*data).unwrap_or_default());
+                                        });
+                                        let p = pack(true, w.take());
+                                        self.model_pieces.insert(id.clone(), p.clone());
+                                        p
+                                    }
+                                };
+                                let s = &mut self.slots[i];
+                                // (once each; its palette first, queued at the next state before: here at once)
+                                if s.models.insert(id) {
+                                    if s.palette_ver != self.journal.palette_ver {
+                                        s.palette_ver = self.journal.palette_ver;
+                                        s.enqueue(self.journal.palette.clone());
+                                    }
+                                    s.enqueue(piece);
+                                }
+                            }
+                        }
+                        client_tag::WATER_ASK => {
+                            let n = sec.count(3)?;
+                            for _ in 0..n.min(WATER_ASKED) {
+                                let k = (sec.bool()?, sec.svarint()? as i32, sec.svarint()? as i32);
+                                let s = &mut self.slots[i];
+                                if s.water_asked.len() < WATER_ASKED && !s.water_asked.contains(&k) {
+                                    s.water_asked.push(k);
+                                }
+                            }
+                        }
                         client_tag::NEED => {
                             let n = sec.count(1)?;
                             for _ in 0..n {
@@ -1004,7 +1339,32 @@ impl NetServer {
         }
         let handle = s.handle;
         let nickname = clean_nickname(&hello.nickname, &format!("player {handle}"));
+        // (who it is: the transport's word, else its secret, kept as a hash of it; one already playing is another instance of it, a
+        // guest then, unless it has not been heard for 3 s: its connection was lost, this is it coming back)
+        let mut identity = token_key(&s.conn.identity().unwrap_or(hello.token.clone())).unwrap_or_default();
+        if let Some(k) = (0..self.slots.len()).find(|&k| k != i && !identity.is_empty() && self.slots[k].joined && self.slots[k].identity == identity) {
+            if self.slots[k].heard.elapsed().as_secs_f64() > 3.0 || !self.slots[k].conn.is_open() {
+                self.remember(k, world);
+                self.slots[k].closing = Some("connected again from elsewhere".into());
+            } else {
+                identity.clear();
+            }
+        }
+        let profile = self.profiles.get(&identity).filter(|_| !identity.is_empty()).cloned();
+        // (where it starts: where it left, else near the start, at a clear place apart from the others)
+        let start = self.spawn;
+        let spawn = profile
+            .as_ref()
+            .and_then(|p| p.at)
+            .and_then(|(p, yaw)| Some((world.spawn_place(DVec3::from_array(p), 0.8, 4.0)?, yaw)))
+            .or_else(|| start.and_then(|(p, yaw)| Some((world.spawn_place(p, 1.5, 24.0)?, yaw))))
+            .map(|(p, yaw)| (p.to_array(), yaw));
+        self.slots[i].identity = identity;
+        let s = &self.slots[i];
         let welcome = Welcome {
+            spawn,
+            returning: profile.is_some(),
+            kept: profile.map(|p| p.kept).unwrap_or_default(),
             handle,
             player: s.player.clone(),
             nickname: nickname.clone(),
@@ -1018,6 +1378,9 @@ impl NetServer {
         let s = &mut self.slots[i];
         s.conn.send(f);
         s.nickname = nickname;
+        if let Some((p, _)) = spawn {
+            s.focus = vec![DVec3::from_array(p)];
+        }
         s.joined = true;
         self.players_ver += 1;
         if self.options.log {
@@ -1030,7 +1393,7 @@ impl NetServer {
         let n = r.count(2)?;
         for _ in 0..n {
             let request = r.varint()?;
-            let given = r.varint()?;
+            let given = r.varint()?.min(1 << 60);
             let bytes = r.bytes()?.to_vec();
             let s = &mut self.slots[i];
             if s.commands < 1.0 {
@@ -1092,6 +1455,11 @@ impl NetServer {
             };
             if matches!(cmd, Command::SetTimeScale { .. }) && !self.options.allow_time_scale {
                 s.replies.push((request, "the time scale is the server's".into()));
+                self.stats.refused += 1;
+                continue;
+            }
+            if let Err(why) = may(&cmd, &suffix, &self.journal) {
+                s.replies.push((request, why));
                 self.stats.refused += 1;
                 continue;
             }
@@ -1183,6 +1551,12 @@ impl NetServer {
         let suffix = s.suffix.clone();
         let points: Vec<DVec3> = if s.focus.is_empty() { vec![world.focus] } else { s.focus.clone() };
         let near = |p: DVec3| points.iter().any(|f| f.distance_squared(p) <= limits.interest_m * limits.interest_m);
+        // (a large one shows from farther: a tree, a building, a ship)
+        let sees = |p: DVec3, dims: [i32; 3]| {
+            let size = f64::from(dims[0].max(dims[1]).max(dims[2])) * tp_voxel::VOXEL;
+            let far = (size * limits.seen_per_m).clamp(limits.interest_m, limits.seen_m.max(limits.interest_m));
+            points.iter().any(|f| f.distance_squared(p) <= far * far)
+        };
 
         if s.craters < j.craters.len() {
             let mut w = Writer::with_capacity(64);
@@ -1199,6 +1573,10 @@ impl NetServer {
             s.craters = j.craters.len();
             s.enqueue(w.take());
         }
+        if s.palette_ver != j.palette_ver {
+            s.palette_ver = j.palette_ver;
+            s.enqueue(j.palette.clone());
+        }
         if s.env_ver != j.env_ver {
             s.env_ver = j.env_ver;
             s.enqueue(j.env.clone());
@@ -1214,6 +1592,18 @@ impl NetServer {
                 }
             });
             s.enqueue(w.take());
+        }
+        if s.gone_sent < j.gone.len() {
+            let mut w = Writer::with_capacity(64);
+            w.section(server_tag::GONE, |w| {
+                w.varint((j.gone.len() - s.gone_sent) as u64);
+                for (actor, name) in &j.gone[s.gone_sent..] {
+                    w.bool(*actor);
+                    w.text(name);
+                }
+            });
+            s.gone_sent = j.gone.len();
+            s.enqueue(pack(limits.compress, w.take()));
         }
         for h in &j.actors_ended {
             if s.actors.remove(h) {
@@ -1248,6 +1638,7 @@ impl NetServer {
         for h in &ended {
             s.sent.remove(h);
             s.acc.remove(h);
+            s.soft_sent.remove(h);
         }
         if !ended.is_empty() {
             let mut w = Writer::with_capacity(16);
@@ -1269,7 +1660,7 @@ impl NetServer {
             if rec.regional {
                 // (a regional object: whole once it has edits and comes near, then its changes)
                 match known {
-                    None if (rec.ver > 0 && near(obj.position)) || needed => {
+                    None if (rec.ver > 0 && sees(obj.position, obj.volume.dims.to_array())) || needed => {
                         s.enqueue(pack(limits.compress, regional_whole(rec, obj, &j.shown_object(rec, &suffix))));
                         s.known.insert(rec.handle, rec.ver);
                     }
@@ -1289,7 +1680,7 @@ impl NetServer {
                     if !needed && !(rec.whole() || rec.posed) {
                         continue;
                     }
-                    if !needed && !near(obj.position) {
+                    if !needed && !(near(obj.position) || (rec.whole() && sees(obj.position, rec.dims))) {
                         continue;
                     }
                     if rec.whole() || needed {
@@ -1325,6 +1716,20 @@ impl NetServer {
             s.enqueue(w.take());
         }
 
+        // (the vehicles made while the world runs, once their objects are known there)
+        for (id, made, ..) in &j.vehicles {
+            let Some(made) = made.as_ref().filter(|_| !s.vehicles.contains(id)) else { continue };
+            if s.known.contains_key(&made.chassis) && made.parts.iter().all(|p| s.known.contains_key(&p.object)) {
+                let mut w = Writer::with_capacity(1024);
+                w.section(server_tag::VEHICLE, |w| made.write(w));
+                s.enqueue(pack(limits.compress, w.take()));
+                s.vehicles.insert(*id);
+            }
+        }
+        if !s.vehicles.is_empty() {
+            s.vehicles.retain(|id| j.vehicles.iter().any(|v| v.0 == *id));
+        }
+
         // (the terrain's bricks: a column it lacks whole when it comes near, the changes of those it has)
         let origin = world.terrain.origin;
         let col_center = |k: (i32, i32)| {
@@ -1349,18 +1754,58 @@ impl NetServer {
             })
             .copied()
             .collect();
+        // (those it left behind: their changes no more sent one by one, told whole once they are quiet; those farther that show from there:
+        // a crater, a wall, by how much of them is edited, eight a look at most, twice a second)
+        if j.states % 15 == 0 {
+            let away = |k: &(i32, i32)| {
+                let c = col_center(*k);
+                points.iter().map(|f| (f.x - c.x).hypot(f.z - c.z)).fold(f64::INFINITY, f64::min)
+            };
+            let left: Vec<(i32, i32)> = s.columns.iter().filter(|k| away(k) > limits.interest_m + 48.0).copied().collect();
+            for k in left {
+                s.columns.remove(&k);
+                let as_of = if j.pending.contains_key(&k) { u64::MAX } else { j.column_at.get(&k).map_or(0, |a| a.1) };
+                s.far_columns.insert(k, as_of);
+            }
+            let mut far: Vec<(f64, (i32, i32))> = j
+                .columns
+                .iter()
+                .filter(|(k, _)| !s.columns.contains(*k) && !fresh.contains(*k))
+                .filter(|(k, _)| {
+                    let (at, state) = j.column_at.get(*k).copied().unwrap_or((0, 0));
+                    s.far_columns.get(*k) != Some(&state) && world.tick >= at + 300
+                })
+                .filter_map(|(k, bricks)| {
+                    let d = away(k);
+                    (d <= ((bricks.len() as f64).sqrt() * 60.0).min(limits.seen_m)).then_some((d, *k))
+                })
+                .collect();
+            far.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, key) in far.into_iter().take(8) {
+                let mut w = Writer::with_capacity(512);
+                let mut list: Vec<(&[i32; 3], &Vec<u8>)> = j.columns[&key].iter().collect();
+                list.sort_unstable_by_key(|(a, _)| (a[1], a[2], a[0]));
+                write_column(&mut w, key, list.into_iter().map(|(a, r)| (*a, r.as_slice())));
+                s.enqueue(pack(limits.compress, w.take()));
+                s.far_columns.insert(key, j.column_at.get(&key).map_or(0, |a| a.1));
+            }
+        }
         fresh.sort_unstable_by(|a, b| {
             let (ca, cb) = (col_center(*a), col_center(*b));
             ca.distance_squared(points[0]).total_cmp(&cb.distance_squared(points[0]))
         });
         for key in fresh {
+            s.columns.insert(key);
+            // (near again and nothing changed since it was told: it keeps the edits of the columns it unloads)
+            if s.far_columns.remove(&key).is_some_and(|had| had == j.column_at.get(&key).map_or(0, |a| a.1)) {
+                continue;
+            }
             let mut w = Writer::with_capacity(512);
             let bricks = &j.columns[&key];
             let mut list: Vec<(&[i32; 3], &Vec<u8>)> = bricks.iter().collect();
             list.sort_unstable_by_key(|(a, _)| (a[1], a[2], a[0]));
             write_column(&mut w, key, list.into_iter().map(|(a, r)| (*a, r.as_slice())));
             s.enqueue(pack(limits.compress, w.take()));
-            s.columns.insert(key);
         }
 
         // (the rules' events: to all, and those sent to this player)
@@ -1381,8 +1826,76 @@ impl NetServer {
         if !j.effects.is_empty() {
             s.enqueue(j.effects.clone());
         }
-        if !j.water.is_empty() {
+        if s.water_ver == 0 {
+            // (the springs and flows set before it came; what was poured is in the tiles, below)
+            let mut body = Writer::with_capacity(64);
+            let mut n = 0u64;
+            for c in world.water_log() {
+                n += u64::from(crate::wire::write_command(&mut body, c, &|_| None));
+            }
+            if n > 0 {
+                let mut w = Writer::with_capacity(16 + body.len());
+                w.section(server_tag::WATER, |w| {
+                    w.varint(n);
+                    w.raw(&body.buf);
+                });
+                s.enqueue(w.take());
+            }
+        } else if !j.water.is_empty() {
             s.enqueue(j.water.clone());
+        }
+        if s.water_ver != j.sums_ver {
+            s.water_ver = j.sums_ver;
+            let (o, cells) = (world.water.origin, [world.water.config.cell, world.lava.config.cell]);
+            let mut changed: Vec<(WaterKey, [u16; 2])> = j
+                .water_sums
+                .iter()
+                .filter(|(k, v)| s.water_sent.get(*k) != Some(*v))
+                .filter(|((lava, tx, tz), _)| {
+                    let side = cells[usize::from(*lava)] * 16.0;
+                    let (x, z) = (o.x + (f64::from(*tx) + 0.5) * side, o.z + (f64::from(*tz) + 0.5) * side);
+                    points.iter().any(|f| (f.x - x).powi(2) + (f.z - z).powi(2) <= WATER_M * WATER_M)
+                })
+                .map(|(k, v)| (*k, *v))
+                .collect();
+            if !changed.is_empty() || s.basins_sent != j.basin_levels {
+                changed.sort_unstable();
+                let mut w = Writer::with_capacity(16 + changed.len() * 6);
+                w.section(server_tag::WATER_SUMS, |w| {
+                    w.varint(changed.len() as u64);
+                    for ((lava, tx, tz), v) in &changed {
+                        w.bool(*lava);
+                        w.svarint(i64::from(*tx));
+                        w.svarint(i64::from(*tz));
+                        w.varint(u64::from(v[0]));
+                        w.varint(u64::from(v[1]));
+                    }
+                    w.varint(j.basin_levels.len() as u64);
+                    for l in &j.basin_levels {
+                        w.svarint(*l);
+                    }
+                });
+                s.water_sent.extend(changed);
+                s.basins_sent.clone_from(&j.basin_levels);
+                s.enqueue(pack(limits.compress, w.take()));
+            }
+        }
+        if s.caves_ver != j.caves_ver {
+            s.caves_ver = j.caves_ver;
+            s.enqueue(j.caves_piece.clone());
+        }
+        if !s.water_asked.is_empty() {
+            for lava in [false, true] {
+                let layer = if lava { &world.lava } else { &world.water };
+                let tiles: Vec<&tp_physics::WaterTile> =
+                    s.water_asked.iter().filter(|k| k.0 == lava).filter_map(|k| layer.tiles.get(&(k.1, k.2))).map(|t| &**t).collect();
+                if !tiles.is_empty() {
+                    let mut w = Writer::with_capacity(tiles.len() * 300);
+                    w.section(server_tag::WATER_TILES, |w| write_water_tiles(w, lava, &tiles, layer.config.cell));
+                    s.enqueue(pack(limits.compress, w.take()));
+                }
+            }
+            s.water_asked.clear();
         }
         let blasts: Vec<&(DVec3, f64, String)> = j.blasts.iter().filter(|(_, _, whose)| *whose != s.player).collect();
         if !blasts.is_empty() {
@@ -1516,7 +2029,8 @@ impl NetServer {
                     w.f32(a.fade as f32);
                     w.f32(a.fade_left as f32);
                     let k = actor_key(a);
-                    w.u8(k.flags | (u8::from(a.aim.is_some()) << 4));
+                    let limbs = a.limbs != [0; 2];
+                    w.u8(k.flags | (u8::from(a.aim.is_some()) << 4) | (u8::from(limbs) << 5));
                     if let Some((v, seat)) = &a.riding {
                         w.text(&j.shown(v, j.shared_names.contains(v.as_str()), &suffix));
                         w.text(seat);
@@ -1529,8 +2043,69 @@ impl NetServer {
                         w.f32(x[0] as f32);
                         w.f32(x[1] as f32);
                     }
+                    if limbs {
+                        w.varint(a.limbs[0]);
+                        w.varint(a.limbs[1]);
+                    }
                 }
             });
+        }
+        // (the liquid of particles near it)
+        if s.fluid_sent != j.fluid_rev && !j.fluid.is_empty() {
+            let (lo, hi) = j.fluid_at;
+            if points.iter().any(|f| f.clamp(lo.min(hi), hi.max(lo)).distance_squared(*f) <= SOFT_M * SOFT_M) {
+                s.fluid_sent = j.fluid_rev;
+                w.raw(&j.fluid);
+            }
+        }
+        // (the soft objects it knows, their lattices when they changed)
+        let softs: Vec<&(u32, DVec3, Vec<u8>)> = j
+            .softs
+            .iter()
+            .filter(|(h, at, body)| {
+                s.known.contains_key(h)
+                    && (points.is_empty() || points.iter().any(|f| f.distance_squared(*at) <= SOFT_M * SOFT_M))
+                    && match s.soft_sent.get(h) {
+                        Some(sent) => sent != body,
+                        // (at rest, as its client made it: nothing to say)
+                        None => body.as_slice() != [0],
+                    }
+            })
+            .collect();
+        if !softs.is_empty() {
+            w.section(server_tag::SOFT, |w| {
+                w.varint(softs.len() as u64);
+                for (h, _, body) in &softs {
+                    w.varint(u64::from(*h));
+                    w.raw(body);
+                }
+            });
+            for (h, _, body) in softs {
+                s.soft_sent.insert(*h, body.clone());
+            }
+        }
+        // (the vehicles it has: their state when it changed)
+        let mut changed: Vec<(u32, Vec<u8>)> = Vec::new();
+        for (id, made, net, at) in &j.vehicles {
+            let here = if made.is_some() { s.vehicles.contains(id) } else { j.initial_vehicles.contains(id) };
+            if !here || !(points.is_empty() || points.iter().any(|f| f.distance_squared(*at) <= limits.interest_m * limits.interest_m)) {
+                continue;
+            }
+            let mut body = Writer::with_capacity(48);
+            write_state(&mut body, net, |n| j.shown(n, j.initial_actors.contains(n), &s.suffix));
+            if s.vehicle_sent.get(id) != Some(&body.buf) {
+                changed.push((*id, body.take()));
+            }
+        }
+        if !changed.is_empty() {
+            w.section(server_tag::VEHICLES, |w| {
+                w.varint(changed.len() as u64);
+                for (id, body) in &changed {
+                    w.varint(u64::from(*id));
+                    w.raw(body);
+                }
+            });
+            s.vehicle_sent.extend(changed);
         }
         w.section(server_tag::FIRE, |w| {
             w.varint(j.fire.len() as u64);
@@ -1550,7 +2125,10 @@ impl NetServer {
             w.raw(&p);
             pieces += 1;
         }
-        let frame = w.take();
+        let mut frame = w.take();
+        if s.queue.is_empty() {
+            frame[1] |= crate::protocol::flag::CAUGHT_UP;
+        }
         s.tokens = (s.tokens - frame.len() as f64).max(-limits.bytes_per_client);
         self.stats.frames += 1;
         self.stats.bytes += frame.len() as u64;
@@ -1558,6 +2136,131 @@ impl NetServer {
         if !s.conn.send(frame) {
             s.closing = Some("connection closed".into());
         }
+    }
+}
+
+/// Where the walking character `whose` says stands (its feet, its heading); one that rides, its seat.
+fn standing(world: &VoxelWorld, whose: impl Fn(&str) -> bool) -> Option<([f64; 3], f64)> {
+    world.model_actors.list.iter().find(|a| whose(&a.id)).map(|a| (a.p, a.yaw)).filter(|(p, _)| p.iter().all(|v| v.is_finite()))
+}
+
+/// What a player's secret is kept as: 128 bits of its hash, never itself (a save read by another gives no one's place).
+fn token_key(token: &str) -> Option<String> {
+    use std::hash::DefaultHasher;
+    if token.len() < 16 || token.len() > 256 {
+        return None;
+    }
+    let half = |salt: &str| {
+        let mut h = DefaultHasher::new();
+        (salt, token).hash(&mut h);
+        h.finish()
+    };
+    Some(format!("t:{:016x}{:016x}", half("toopetit player a"), half("toopetit player b")))
+}
+
+/// How far (m) the water is kept as the server's, the tiles a client may ask for at a state at most.
+const WATER_M: f64 = 140.0;
+/// The caves' water told, at most.
+const CAVES_MOST: usize = 1024;
+
+fn write_caves(w: &mut Writer, caves: &[tp_physics::CaveWater]) {
+    w.varint(caves.len() as u64);
+    for c in caves {
+        c.cell.iter().for_each(|v| w.svarint(i64::from(*v)));
+        w.f32(c.level as f32);
+        w.f32(c.volume as f32);
+        w.f32(c.source as f32);
+        w.bool(c.by_sea);
+    }
+}
+
+/// The caves' water of a `caves` section.
+pub(crate) fn read_caves(r: &mut Reader) -> Result<Vec<tp_physics::CaveWater>, crate::codec::FrameError> {
+    let n = r.count(16)?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let cell = [r.svarint()? as i32, r.svarint()? as i32, r.svarint()? as i32];
+        let (level, volume, source) = (f64::from(r.f32()?), f64::from(r.f32()?), f64::from(r.f32()?));
+        out.push(tp_physics::CaveWater { cell, level, volume, source, by_sea: r.bool()? });
+    }
+    Ok(out)
+}
+const WATER_ASKED: usize = 64;
+
+/// Tiles of water (or lava) whole: each column's depth in mm, the difference to the one before.
+pub(crate) fn write_water_tiles(w: &mut Writer, lava: bool, tiles: &[&tp_physics::WaterTile], cell: f64) {
+    w.bool(lava);
+    w.varint(tiles.len() as u64);
+    for t in tiles {
+        w.svarint(i64::from(t.tx));
+        w.svarint(i64::from(t.tz));
+        let mut was = 0i64;
+        for d in &t.depth {
+            let mm = (d * cell * 1000.0).round() as i64;
+            w.svarint(mm - was);
+            was = mm;
+        }
+    }
+}
+
+/// Tiles written by [`write_water_tiles`].
+#[allow(clippy::type_complexity)]
+pub(crate) fn read_water_tiles(r: &mut Reader) -> crate::codec::Read<(bool, Vec<(i32, i32, Box<[f32; 256]>)>)> {
+    let lava = r.bool()?;
+    let n = r.count(258)?;
+    let mut tiles = Vec::with_capacity(n);
+    for _ in 0..n {
+        let (tx, tz) = (r.svarint()? as i32, r.svarint()? as i32);
+        let mut d = Box::new([0f32; 256]);
+        let mut mm = 0i64;
+        for v in d.iter_mut() {
+            mm += r.svarint()?;
+            *v = mm as f32 / 1000.0;
+        }
+        tiles.push((tx, tz, d));
+    }
+    Ok((lava, tiles))
+}
+
+/// How far (m) a soft object's deformation is sent: beyond, a few millimetres show nothing.
+const SOFT_M: f64 = 40.0;
+
+/// A soft object's lattice: 0 at rest (no node 1 mm off), else 1 and each node's displacement in quarters of a millimetre.
+fn write_lattice(w: &mut Writer, s: &tp_physics::SoftBody) {
+    if s.largest() < 0.001 {
+        return w.u8(0);
+    }
+    w.u8(1);
+    for n in &s.nodes {
+        let d = if n.mass > 0.0 { n.p - n.rest } else { DVec3::ZERO };
+        for v in d.to_array() {
+            w.svarint((v * 4000.0).round().clamp(-32767.0, 32767.0) as i64);
+        }
+    }
+}
+
+/// Whether `name` (an actor's, an object's) is the player's of `suffix`.
+fn belongs(name: &str, suffix: &str) -> bool {
+    local_name(name, suffix) != name
+}
+
+/// Whether the player of `suffix` may give `cmd`: not another player's character taken away, moved or seated (pushed, shot, knocked
+/// down or cut, yes: what its tools do).
+fn may(cmd: &Command, suffix: &str, j: &Journal) -> Result<(), String> {
+    let anothers = |id: &str| if is_owned(id) { !belongs(id, suffix) } else { !j.initial_actors.contains(id) };
+    let refused = |id: &str| Err(format!("{id} is another player's"));
+    match cmd {
+        Command::ModelActor(v) => {
+            let id = v.get("id").and_then(Value::as_str).unwrap_or_default();
+            if !anothers(id) {
+                return Ok(());
+            }
+            let hits = ["type", "id", "ragdoll", "impulse", "limp", "sever", "cut", "point"];
+            let only_hits = v.as_object().is_some_and(|o| o.keys().all(|k| hits.contains(&k.as_str())));
+            if v.get("type").and_then(Value::as_str) == Some("actor/v1") && only_hits { Ok(()) } else { refused(id) }
+        }
+        Command::VehicleSeat(r) if anothers(&r.who) => refused(&r.who),
+        _ => Ok(()),
     }
 }
 

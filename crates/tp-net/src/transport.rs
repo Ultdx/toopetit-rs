@@ -22,6 +22,10 @@ pub trait Connection: Send {
     fn close(&mut self, reason: &str);
     /// Where it comes from (an address, a Steam id), for the logs.
     fn remote(&self) -> String;
+    /// Who the transport itself says is there (Steam's: checked by it), by which a server knows a player again; none for an address.
+    fn identity(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Where a server's connections come from.

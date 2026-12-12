@@ -141,6 +141,17 @@ impl VoxelWorld {
             }
         };
         drop(queries);
+        // (who sits at its first seat drives it: the player whose command this is, none once it is free)
+        let first = self.vehicles[vi].spec.seats.first().map(|s| s.id.clone());
+        let at_wheel = |l: &[(String, String)]| l.iter().find(|(s, _)| Some(s) == first.as_ref()).map(|(_, w)| w.clone());
+        let (was, now) = (at_wheel(&self.vehicles[vi].riders), at_wheel(&riders));
+        if was != now {
+            let id = self.vehicle_ids[vi];
+            match now {
+                Some(_) => drop(self.vehicle_drivers.insert(id, (self.command_player.clone(), self.tick, true))),
+                None => drop(self.vehicle_drivers.remove(&id)),
+            }
+        }
         self.vehicles[vi].riders = riders;
         // (an actor carried by its seat, or set down at its exit; the other of an exchange too)
         let on = |s: &str| Some((r.vehicle.clone(), s.to_string()));

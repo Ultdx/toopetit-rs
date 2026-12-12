@@ -686,6 +686,16 @@ impl ModelActor {
         self.poses_now(tick)
     }
 
+    /// Whether part `k`'s cells are no longer those it was made with.
+    pub fn part_changed(&self, k: usize, volume: &Arc<SparseVolume>) -> bool {
+        self.originals.get(k).is_none_or(|o| !Arc::ptr_eq(o, volume))
+    }
+
+    /// Its parts' poses faded from `poses` (7 numbers a part: where they lay), from step `tick`, over `blend` s (a mirror's actor up again).
+    pub(crate) fn fade_from(&mut self, poses: Vec<f64>, tick: u64, blend: f64) {
+        self.stand_from = Some((poses, tick, blend));
+    }
+
     /// Its poses now: its clip, the one it fades from, its root, heading and aim.
     fn poses_now(&mut self, tick: u64) -> Vec<Pose> {
         let from = if self.fade_left > 0.0 { self.from } else { -1 };

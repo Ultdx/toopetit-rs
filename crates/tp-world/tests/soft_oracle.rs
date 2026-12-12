@@ -331,13 +331,31 @@ fn steps_are_the_oracles() {
 }
 
 /// Soft step 5 (the drawing): `forwardVoxelize` of the dropped block's surface cells with its lattice's f32 positions (dims, offset,
-/// count, each brick's FNV-1a 64, the source map's hash) and `displacement` at five points. Not in the port.
+/// count, each brick's FNV-1a 64, the source map's hash) and `displacement` at five points.
 #[test]
-#[ignore = "until soft step 5: displacement and forward_voxelize (the deformation drawn)"]
 fn the_drawn_deformation_is_the_oracles() {
+    use tp_physics::deform::{displacement, forward_voxelize, surface_cells};
     let g = golden();
+    let Some(w) = lab() else { return };
     let d = &g["deform"];
-    assert_eq!(d["count"], d["sources"]);
-    assert_eq!(d["samples"].as_array().unwrap().len(), 5);
-    panic!("the soft deformation is not drawn by the port");
+    let o = w.objects.values().find(|o| o.name == d["id"].as_str().unwrap()).unwrap();
+    let nodes: Vec<f32> = g["runs"][0]["positions"].as_array().unwrap().iter().map(|p| p.as_f64().unwrap() as f32).collect();
+    let size = o.volume.dims.as_dvec3() * 0.01;
+    for s in d["samples"].as_array().unwrap() {
+        assert_eq!(displacement(v3(&s["p"]), size, &nodes), v3(&s["d"]), "displacement at {}", s["p"]);
+    }
+    let cells = surface_cells(&o.volume);
+    assert_eq!(cells.len() as u64, d["surface"].as_u64().unwrap());
+    let out = forward_voxelize(o.volume.dims, &cells, &nodes).expect("within its bounds");
+    assert_eq!(serde_json::json!(out.volume.dims.to_array()), d["dims"]);
+    assert_eq!(out.offset, v3(&d["offset"]));
+    assert_eq!(out.volume.solid_count, d["count"].as_u64().unwrap());
+    let fnv = |xs: &mut dyn Iterator<Item = i64>| format!("{:x}", xs.fold(0xcbf2_9ce4_8422_2325u64, |h, x| (h ^ x as u64).wrapping_mul(0x0000_0100_0000_01b3)));
+    for b in d["bricks"].as_array().unwrap() {
+        let key = tp_voxel::BrickKey(b[0].as_u64().unwrap() as u32);
+        let cells = out.volume.brick_data(key);
+        assert_eq!(fnv(&mut cells.iter().map(|&c| i64::from(c))), b[1].as_str().unwrap(), "brick {key:?}");
+    }
+    assert_eq!(out.sources.len() as u64, d["sources"].as_u64().unwrap());
+    assert_eq!(fnv(&mut out.sources.iter().flat_map(|s| [s.0, s.1])), d["sourcesHash"].as_str().unwrap());
 }

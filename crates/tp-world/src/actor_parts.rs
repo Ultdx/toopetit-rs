@@ -484,6 +484,9 @@ impl VoxelWorld {
         if let Some(h) = self.objects.get(object).and_then(|o| o.body) {
             if let Some(pt) = point {
                 self.physics.apply_impulse_at_point(h, pt, impulse);
+                if note_hit {
+                    self.kick_soft(object, pt, impulse);
+                }
             } else if let Some(rb) = self.physics.bodies.get_mut(h) {
                 rb.apply_impulse(Vector::new(impulse.x as f32, impulse.y as f32, impulse.z as f32), true);
             }

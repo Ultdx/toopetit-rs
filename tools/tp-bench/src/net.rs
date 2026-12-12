@@ -4,7 +4,7 @@
 //! section; the server's step and its publish (journal and replicas); the bots' frames; whether each bot's columns are the server's.
 //!
 //! `tp-bench net [--scene=test-river] [--scenes-dir=…] [--bots=4] [--seconds=12] [--walk] [--blasts=0] [--spread=6] [--quic]
-//! [--bricks-every=4] [--no-zip] [--latency=ms]` (`--latency`: each way, on every bot's link)
+//! [--bricks-every=4] [--no-zip] [--seen=900] [--latency=ms]` (`--latency`: each way, on every bot's link; `--seen`: how far what is large is sent, m)
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -54,6 +54,16 @@ const SECTIONS: &[(u8, &str)] = &[
     (22, "water"),
     (23, "blasts"),
     (24, "deflated"),
+    (25, "palette"),
+    (26, "vehicle"),
+    (27, "vehicles"),
+    (28, "model"),
+    (29, "soft"),
+    (30, "water sums"),
+    (31, "water tiles"),
+    (32, "fluid"),
+    (33, "gone"),
+    (34, "caves"),
 ];
 
 struct BotReport {
@@ -71,6 +81,51 @@ struct BotReport {
 }
 
 /// Each loaded column's cells hashed (its bricks by their place in the terrain, empty ones left out).
+/// A column's bricks with matter: each one's hash and whether it is edited, by its place.
+#[derive(Default)]
+struct Bricks {
+    list: std::collections::BTreeMap<[i32; 3], (u64, bool)>,
+    /// The layers it spans: a column is as deep as the craters, and what flew over it, made it on each side.
+    span: (i32, i32),
+}
+
+fn column_bricks(w: &VoxelWorld, key: (i32, i32)) -> Bricks {
+    use std::hash::{Hash, Hasher};
+    let Some(c) = w.terrain.columns.get(&key) else { return Bricks::default() };
+    let by0 = c.y_min_cm.div_euclid(16);
+    let span = (by0, by0 + c.volume.dims.y.div_euclid(16));
+    let keys: std::collections::BTreeSet<u32> = c.volume.bricks.keys().chain(c.volume.uniform.keys()).map(|k| k.0).collect();
+    let list = keys
+        .into_iter()
+        .map(tp_voxel::BrickKey)
+        .filter_map(|k| {
+            let cells = c.volume.brick_data(k);
+            if cells.iter().all(|&m| m == 0) {
+                return None;
+            }
+            let mut h = rustc_hash::FxHasher::default();
+            cells[..].hash(&mut h);
+            let [x, y, z] = k.coords();
+            Some(([x as i32, by0 + y as i32, z as i32], (h.finish(), c.edited_bricks.contains(&k))))
+        })
+        .collect();
+    Bricks { list, span }
+}
+
+/// The bricks of a column that are not the server's, in the layers both span: where, whether each side has it as edited (`-`: not there).
+fn brick_differences(server: &Bricks, mine: &Bricks) -> Option<String> {
+    let (lo, hi) = (server.span.0.max(mine.span.0), server.span.1.min(mine.span.1));
+    let (server, mine) = (&server.list, &mine.list);
+    let keys: std::collections::BTreeSet<&[i32; 3]> = server.keys().chain(mine.keys()).filter(|k| k[1] >= lo && k[1] < hi).collect();
+    let says = |b: Option<&(u64, bool)>| b.map_or("-", |b| if b.1 { "edited" } else { "generated" });
+    let l: Vec<String> = keys
+        .into_iter()
+        .filter(|k| server.get(*k).map(|b| b.0) != mine.get(*k).map(|b| b.0))
+        .map(|k| format!("{k:?} server {} here {}", says(server.get(k)), says(mine.get(k))))
+        .collect();
+    (!l.is_empty()).then(|| format!("{} bricks: {}", l.len(), l.iter().take(4).cloned().collect::<Vec<_>>().join("; ")))
+}
+
 fn column_hashes(w: &VoxelWorld) -> rustc_hash::FxHashMap<(i32, i32), u64> {
     use std::hash::{Hash, Hasher};
     let mut out = rustc_hash::FxHashMap::default();
@@ -127,6 +182,9 @@ pub fn run(args: &[String]) -> ExitCode {
     if let Some(n) = flag_value(args, "bricks-every").and_then(|s| s.parse().ok()) {
         server.options.limits.bricks_every = n;
     }
+    if let Some(m) = flag_value(args, "seen").and_then(|s| s.parse().ok()) {
+        server.options.limits.seen_m = m;
+    }
     if has_flag(args, "no-zip") {
         server.options.limits.compress = false;
     }
@@ -145,7 +203,7 @@ pub fn run(args: &[String]) -> ExitCode {
     // (each bot: its connection made here, its world and its steps on a thread of its own)
     let stop = Arc::new(AtomicBool::new(false));
     let reports = Arc::new(Mutex::new(Vec::new()));
-    let truth: Arc<Mutex<Option<rustc_hash::FxHashMap<(i32, i32), u64>>>> = Arc::new(Mutex::new(None));
+    let truth: Arc<Mutex<Option<rustc_hash::FxHashMap<(i32, i32), (u64, Bricks)>>>> = Arc::new(Mutex::new(None));
     // (the bots stand still once the run is over: the world settles, nothing written any more)
     let quiet = Arc::new(AtomicBool::new(false));
     let mut threads = Vec::new();
@@ -162,7 +220,7 @@ pub fn run(args: &[String]) -> ExitCode {
         let angle = b as f64 / bots.max(1) as f64 * std::f64::consts::TAU;
         let home = centre + DVec3::new(angle.cos(), 0.0, angle.sin()) * spread;
         threads.push(std::thread::spawn(move || {
-            let mut client = NetClient::connect(conn, &ClientOptions { nickname: format!("bot{b}"), scene: Some(scene) });
+            let mut client = NetClient::connect(conn, &ClientOptions { nickname: format!("bot{b}"), scene: Some(scene), ..Default::default() });
             let t0 = Instant::now();
             while client.poll_welcome().expect("welcomed").is_none() {
                 assert!(t0.elapsed().as_secs() < 30, "no welcome");
@@ -211,9 +269,14 @@ pub fn run(args: &[String]) -> ExitCode {
             let (mut shared, mut differ) = (0, 0);
             if let Some(t) = truth.lock().unwrap().as_ref() {
                 for (k, h) in &mine {
-                    if let Some(s) = t.get(k) {
+                    if let Some((s, bricks)) = t.get(k) {
                         shared += 1;
-                        differ += usize::from(s != h);
+                        if let Some(what) = (s != h).then(|| brick_differences(bricks, &column_bricks(&w, *k))).flatten() {
+                            differ += 1;
+                            if differ <= 3 {
+                                println!("bot {b}: column {k:?} differs, {what}");
+                            }
+                        }
                     }
                 }
             }
@@ -266,9 +329,19 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         std::thread::sleep(Duration::from_millis(2));
     }
-    server.publish_now(&mut world);
+    // (what still waits for each, under its budget and a frame's size, sent to the last piece)
+    let last_states = Instant::now();
+    loop {
+        server.receive(&mut world);
+        server.publish_now(&mut world);
+        if server.waiting() == 0 || last_states.elapsed().as_secs_f64() > 10.0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    println!("server: its last states sent in {:.0} ms, {} bytes left", last_states.elapsed().as_secs_f64() * 1000.0, server.waiting());
     std::thread::sleep(Duration::from_millis(500));
-    *truth.lock().unwrap() = Some(column_hashes(&world));
+    *truth.lock().unwrap() = Some(column_hashes(&world).into_iter().map(|(k, h)| (k, (h, column_bricks(&world, k)))).collect());
     stop.store(true, Ordering::Release);
     for t in threads {
         let _ = t.join();

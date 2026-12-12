@@ -17,7 +17,8 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
 - **Multiplayer:** `tp-net` (`docs/architecture/networking.md`): one authoritative world, its clients' worlds mirrors of it
   (`VoxelWorld::make_mirror`: they never write matter, their game's commands go to the server). What can be made again (columns,
   craters, scattered and scene objects) is never sent; what the world adds must reach the network's feeds (`take_net_edits`,
-  `take_net_events`, object revisions), never only the renderer's drains.
+  `take_net_events`, object revisions), never only the renderer's drains. New state of `VoxelWorld` takes its line in that file's table:
+  how a mirror has it, one who comes after, a save (`tp_net::save`, `tp_world::saved`).
 - **Game SDK:** a game's code is `tp_sdk::game` (controls, characters, vehicles, camera rig, tools, events, weather: plain values in, `Command`s out) over the host `tp_game::run` (window, 60 Hz steps, `WorldSync`). `tp-app`'s editor uses the same controllers and the same `WorldSync`: never a second copy.
 - **No heavyweight ECS** in the engine core: use spatial structs, `slotmap` / generational integer handles, contiguous brick slabs, and `rayon`.
 - **Single volumetric format:** `16³` voxel bricks (`VOXEL = 0.01 m`, `BRICK = 16`, `CHUNK = 64`), uniform bricks with zero cell storage, `2³` octahedral normals (`1024 B/brick`), `4³` occupancy masks (`u64`), continuous per-pixel LOD brick tree.
@@ -41,7 +42,7 @@ cargo run --release -p tp-bench -- column
 cargo run --release -p tp-bench -- ragdoll --count=16,32
 cargo run --release -p tp-bake -- model.fbx --id=name [--clips=…] [--mask=…]   # a model baked off line (voxel-model/1)
 cargo run --release -p exploration-demo -- [--scene=demo] [--scenes-dir=…]        # the starter game, on the game SDK alone
-cargo run --release -p tp-server -- --scene=demo [--bind=0.0.0.0:7777]              # the dedicated multiplayer server (QUIC)
+cargo run --release -p tp-server -- --scene=demo [--bind=0.0.0.0:7777] [--world=name]  # the dedicated server (QUIC), its world kept in saves/
 cargo run --release -p exploration-demo -- --join=host:7777 | --host[=addr]         # play a server's world, or host your own
 cargo run --release -p tp-bench -- net --bots=4 --walk [--blasts=2] [--quic]        # multiplayer: bytes per client, server costs
 ```

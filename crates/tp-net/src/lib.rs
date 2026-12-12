@@ -8,8 +8,11 @@ pub mod play;
 pub mod codec;
 pub mod poses;
 pub mod protocol;
+pub mod save;
 pub mod server;
+pub mod store;
 pub mod transport;
+pub mod vehicles;
 pub mod wire;
 
 #[cfg(all(feature = "quic", not(target_arch = "wasm32")))]
@@ -18,7 +21,11 @@ pub mod quic;
 pub mod steam;
 
 pub use client::{ClientOptions, ClientStats, NetClient};
-pub use play::game_world;
+pub use play::{game_world, scene_start, vehicle_kits};
 pub use protocol::{NetLimits, PROTOCOL_VERSION, Welcome};
+pub use save::{Loaded, SaveStats, WorldSaver};
 pub use server::{NetServer, ServerOptions, ServerStats};
+pub use store::{MemoryStore, WorldStore};
+#[cfg(all(feature = "sqlite", not(target_arch = "wasm32")))]
+pub use store::open_world;
 pub use transport::{Connection, Delayed, Listener, MemoryConnection, MemoryHub, MemoryListener, memory_pair};

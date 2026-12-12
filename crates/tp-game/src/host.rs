@@ -45,8 +45,12 @@ pub struct HostOptions {
     /// With others: the id the game gives its player's character (`player`), the others' then `player__<their number>`: their
     /// nicknames drawn over their heads.
     pub name_tags: Option<String>,
-    /// Folders a joining client reads the server's characters' models from besides `scenes_dir` (the engine's scenes).
+    /// Folders a joining client reads the server's characters' models from besides `scenes_dir` (the engine's scenes); the vehicles
+    /// added while the world runs are read there too.
     pub asset_dirs: Vec<PathBuf>,
+    /// The file this world is kept in (alone or hosting): loaded when it is there, written every `autosave_s` and when the game closes.
+    pub save: Option<PathBuf>,
+    pub autosave_s: f64,
 }
 
 /// How a game plays with others.
@@ -81,6 +85,8 @@ impl HostOptions {
             net: NetMode::Solo,
             name_tags: None,
             asset_dirs: Vec::new(),
+            save: None,
+            autosave_s: 30.0,
         }
     }
 }
@@ -123,6 +129,17 @@ pub struct GameContext<'a> {
     players: &'a [(u32, String)],
     me: u32,
     publics: &'a HashMap<u32, serde_json::Value>,
+    start: &'a Start,
+}
+
+/// Where this player starts and what its game had kept with it.
+#[derive(Debug, Clone, Default)]
+pub struct Start {
+    /// Its feet and its heading (degrees): its server's choice, its save's place (`None`: the game's own choice).
+    pub at: Option<(DVec3, f64)>,
+    /// Whether it comes back, and what its game kept ([`GameContext::keep`]; null: nothing).
+    pub returning: bool,
+    pub kept: serde_json::Value,
 }
 
 /// What the hooks asked of the host this frame.
@@ -136,9 +153,18 @@ struct Asks {
     capture: Option<bool>,
     sun_hour: Option<Option<f32>>,
     public: Option<serde_json::Value>,
+    kept: Option<serde_json::Value>,
 }
 
 impl GameContext<'_> {
+    /// Where this player starts, and what its game had kept with it (a server's player, a saved world's).
+    pub fn start(&self) -> &Start {
+        self.start
+    }
+    /// What the game keeps with this player (its inventory…; 64 KB at most): given back in [`Self::start`] when it comes back.
+    pub fn keep(&mut self, v: serde_json::Value) {
+        self.asks.kept = Some(v);
+    }
     /// A line shown at the top of the image for a few seconds.
     pub fn toast(&mut self, message: impl Into<String>) {
         self.asks.toast = Some((message.into(), Instant::now() + std::time::Duration::from_secs(4)));
@@ -224,6 +250,13 @@ struct Running {
     players: Vec<(u32, String)>,
     me: u32,
     publics: HashMap<u32, serde_json::Value>,
+    start: Start,
+    /// The world's save, how often it is written, what this player's game keeps (alone: kept here).
+    saver: Option<tp_net::WorldSaver>,
+    autosave_s: f64,
+    kept: serde_json::Value,
+    /// The world's palette the renderer has (its version).
+    palette_version: u64,
     name_tags: Option<String>,
     held: Held,
     captured: bool,
@@ -346,29 +379,67 @@ impl Running {
             }
         }
         world.focus = DVec3::from_array(camera.eye);
+        let dirs: Vec<PathBuf> = std::iter::once(&options.scenes_dir).chain(&options.asset_dirs).cloned().collect();
+        let sources: Vec<Arc<dyn tp_scene::AssetSource>> = dirs.iter().map(|d| Arc::new(FsAssetSource::new(d)) as Arc<dyn tp_scene::AssetSource>).collect();
+        world.vehicle_kits = Some(tp_net::vehicle_kits(sources));
+        // (the world as its scene drew it: what a save or a server changes of it drawn as any change)
+        let aspect = config.width as f64 / config.height.max(1) as f64;
+        let mut sync = WorldSync::new(&ctx, &mut renderer, &mut world, &camera, aspect);
+        let base = tp_world::saved::Baseline::of(&world);
+        let mut start = Start::default();
+        let mut saver = None;
         match (&mut net, &options.net) {
             (Net::Join(client), _) => {
                 client.attach(&mut world);
                 // (the characters' models the server's game added, added here first in its order: the palettes grow alike)
                 let models = client.welcome.as_ref().map(|w| w.models.clone()).unwrap_or_default();
-                let dirs: Vec<FsAssetSource> =
-                    std::iter::once(&options.scenes_dir).chain(&options.asset_dirs).map(FsAssetSource::new).collect();
-                let sources: Vec<&dyn tp_scene::AssetSource> = dirs.iter().map(|d| d as &dyn tp_scene::AssetSource).collect();
-                let grew = tp_sdk::game::characters::add_models(&mut world, &models, &sources);
-                if grew {
-                    renderer.extend_palette(&ctx, &world.palette);
+                add_models(&mut world, &models, &dirs);
+                if let Some(w) = &client.welcome {
+                    start = Start { at: w.spawn.map(|(p, yaw)| (DVec3::from_array(p), yaw)), returning: w.returning, kept: w.kept.clone() };
                 }
+                if let Some((p, _)) = start.at {
+                    world.focus = p + DVec3::Y * 1.6;
+                    world.terrain.preload_around(p, 0, 64);
+                }
+                // (the world as it is there first: the models this computer lacks, what was changed; 20 s at most)
+                let t = Instant::now();
+                while t.elapsed().as_secs_f64() < 20.0 && client.is_open() && !(client.models_ready(&world) && client.caught_up) {
+                    client.pump(&mut world);
+                    std::thread::sleep(std::time::Duration::from_millis(4));
+                }
+                println!("the server's world here in {:.1} s ({} KB)", t.elapsed().as_secs_f64(), client.stats.bytes_in / 1024);
             }
             (_, NetMode::Host { bind, steam, nickname }) => {
-                let mut server = host(&scene, bind.as_deref(), *steam, nickname)?;
+                let mut server = host(&scene, bind.as_deref(), *steam, nickname, tp_net::scene_start(&loaded))?;
                 // (the world as the scene made it, before the game adds its own: what every client makes itself)
                 server.start(&mut world);
                 net = Net::Host(Box::new(server));
             }
             _ => {}
         }
-        let aspect = config.width as f64 / config.height.max(1) as f64;
-        let mut sync = WorldSync::new(&ctx, &mut renderer, &mut world, &camera, aspect);
+        if let (Some(path), false) = (&options.save, matches!(net, Net::Join(_))) {
+            let mut s = tp_net::WorldSaver::new(tp_net::open_world(path)?, scene.clone(), base);
+            let t = Instant::now();
+            match s.load(&mut world, &mut |w, ids| add_models(w, ids, &dirs)).map_err(|e| format!("{}: {e}", path.display()))? {
+                Some(l) => {
+                    println!("world loaded from {} in {:.2} s ({} records)", path.display(), t.elapsed().as_secs_f64(), l.records);
+                    l.problems.iter().for_each(|p| eprintln!("not put back: {p}"));
+                    let mine = l.players["profiles"][tp_net::server::HOST_PROFILE].clone();
+                    let p: tp_net::server::Profile = serde_json::from_value(mine).unwrap_or_default();
+                    start = Start { at: p.at.map(|(p, yaw)| (DVec3::from_array(p), yaw)), returning: p.at.is_some(), kept: p.kept };
+                    if let Net::Host(server) = &mut net {
+                        server.load_players(&l.players);
+                    }
+                }
+                None => println!("a new world, kept in {}", path.display()),
+            }
+            saver = Some(s);
+            if let Some((p, _)) = start.at {
+                world.focus = p + DVec3::Y * 1.6;
+                start.at = world.spawn_place(p, 0.5, 6.0).map(|q| (q, start.at.unwrap().1));
+            }
+        }
+        renderer.extend_palette(&ctx, &world.palette);
         let egui_ctx = egui::Context::default();
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
@@ -391,6 +462,7 @@ impl Running {
                 asks: &mut asks,
                 players: &[],
                 publics: &HashMap::new(),
+                start: &start,
                 me: match &net {
                     Net::Join(c) => c.welcome.as_ref().map_or(0, |w| w.handle),
                     _ => 0,
@@ -401,6 +473,7 @@ impl Running {
         if std::mem::take(&mut asks.palette_grew) {
             renderer.extend_palette(&ctx, &world.palette);
         }
+        let palette_version = world.palette.version();
         sync.objects(&mut world, &mut renderer);
         let shot = options.shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + std::time::Duration::from_secs_f64(*s)));
         Ok(Box::new(Self {
@@ -423,6 +496,11 @@ impl Running {
             net,
             players: Vec::new(),
             publics: HashMap::new(),
+            kept: start.kept.clone(),
+            start,
+            saver,
+            autosave_s: options.autosave_s.max(1.0),
+            palette_version,
             name_tags: options.name_tags.clone(),
             held: Held::default(),
             captured: false,
@@ -449,6 +527,7 @@ impl Running {
             players: &self.players,
             me: self.me,
             publics: &self.publics,
+            start: &self.start,
         };
         let out = f(self.game.as_mut(), &mut cx);
         if let Some(cap) = self.asks.capture.take() {
@@ -522,8 +601,18 @@ impl Running {
                 Net::Solo => {}
             }
         }
+        if let Some(v) = self.asks.kept.take() {
+            match &mut self.net {
+                Net::Host(server) => server.keep_host(v),
+                Net::Join(client) => client.keep(v),
+                Net::Solo => self.kept = v,
+            }
+        }
         if let Net::Join(client) = &mut self.net {
             client.flush(&mut self.world);
+        }
+        if self.saver.as_mut().is_some_and(|s| s.due(self.autosave_s)) {
+            self.save();
         }
         let aspect = self.config.width as f64 / self.config.height.max(1) as f64;
         self.sync.water(&self.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
@@ -540,7 +629,10 @@ impl Running {
         if let Some(v) = self.call(alpha, |g, cx| g.frame_update(cx, dt)) {
             (self.camera.eye, self.camera.yaw, self.camera.pitch) = (v.eye.to_array(), v.yaw, v.pitch);
         }
-        if std::mem::take(&mut self.asks.palette_grew) {
+        // (the palette grown: by the game's models, by a vehicle another player added, by its server's)
+        let version = self.world.palette.version();
+        if std::mem::take(&mut self.asks.palette_grew) || version != self.palette_version {
+            self.palette_version = version;
             self.renderer.extend_palette(&self.ctx, &self.world.palette);
         }
         // Always sync moving poses at sub-step `alpha` so animated characters, held tools, and
@@ -597,6 +689,7 @@ impl Running {
                 players: &self.players,
                 me: self.me,
                 publics: &self.publics,
+                start: &self.start,
             };
             let game = self.game.as_mut();
             egui_ctx.run_ui(raw, |ctx| {
@@ -667,6 +760,52 @@ impl Running {
 }
 
 impl Running {
+    /// The world written in its save, with this player's place (the character `name_tags` names) and what its game keeps.
+    fn save(&mut self) {
+        let Some(saver) = self.saver.as_mut() else { return };
+        let mine = self.name_tags.as_deref();
+        let players = match &mut self.net {
+            Net::Host(server) => server.players_saved(&self.world, mine),
+            _ => {
+                let a = mine.and_then(|id| self.world.model_actors.index_of(id)).map(|i| &self.world.model_actors.list[i]);
+                let p = tp_net::server::Profile { nickname: String::new(), at: a.map(|a| (a.p, a.yaw)), kept: self.kept.clone() };
+                serde_json::json!({ "next": 1, "profiles": { tp_net::server::HOST_PROFILE: p } })
+            }
+        };
+        let net = &self.net;
+        let theirs = |id: &str| match net {
+            Net::Host(server) => server.is_players(id, mine),
+            _ => mine == Some(id),
+        };
+        if let Err(e) = saver.save(&self.world, &players, &theirs) {
+            self.asks.toast = Some((format!("The world was not saved: {e}"), Instant::now() + std::time::Duration::from_secs(8)));
+        }
+    }
+
+    /// The game closing: its world saved once what is in the air has landed (5 s of the world at most), its link closed.
+    fn close(&mut self) {
+        if self.saver.is_some() {
+            for _ in 0..300 {
+                if self.world.is_quiet() {
+                    break;
+                }
+                let _ = self.world.step(FIXED_DT);
+            }
+            self.save();
+            if let Some(s) = self.saver.as_mut() {
+                match s.flush() {
+                    Ok(()) => println!("world saved ({} records written last)", s.stats.written),
+                    Err(e) => eprintln!("the world was not saved: {e}"),
+                }
+            }
+        }
+        match &mut self.net {
+            Net::Host(server) => server.stop("the host closed its game"),
+            Net::Join(client) => client.close(),
+            Net::Solo => {}
+        }
+    }
+
     /// The others' nicknames over their characters' heads as the camera `c` sees them (120 m at most, paler farther): their place on
     /// the image (pixels), the name, its opacity.
     fn name_tags_now(&self, c: &Camera) -> Vec<(f32, f32, String, f32)> {
@@ -722,13 +861,43 @@ impl Running {
     }
 }
 
+/// The characters' models named added to `world`, each read from the first of `dirs` that has it.
+fn add_models(world: &mut VoxelWorld, models: &[String], dirs: &[PathBuf]) {
+    let dirs: Vec<FsAssetSource> = dirs.iter().map(FsAssetSource::new).collect();
+    let sources: Vec<&dyn tp_scene::AssetSource> = dirs.iter().map(|d| d as &dyn tp_scene::AssetSource).collect();
+    tp_sdk::game::characters::add_models(world, models, &sources);
+}
+
+/// The secret this computer's player of that nickname is known again by on a server: random, kept in the user's own folder; made at the
+/// first game (empty, a guest, where it cannot be kept).
+fn player_token(nickname: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let home = |k: &str, rest: &str| std::env::var_os(k).map(|d| PathBuf::from(d).join(rest));
+    let dir = home("APPDATA", "toopetit").or_else(|| home("XDG_DATA_HOME", "toopetit")).or_else(|| home("HOME", ".local/share/toopetit"));
+    let Some(dir) = dir else { return String::new() };
+    let plain: String = nickname.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(24).collect();
+    let file = dir.join(format!("player-{plain}.id"));
+    if let Ok(t) = std::fs::read_to_string(&file) {
+        if t.trim().len() >= 32 {
+            return t.trim().to_string();
+        }
+    }
+    // (the system's own randomness: each `RandomState` takes fresh keys from it)
+    let token: String = (0..4).map(|_| format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())).collect();
+    match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&file, &token)) {
+        Ok(()) => token,
+        Err(_) => String::new(),
+    }
+}
+
 /// A server's welcome, waited for (10 s at most): QUIC at `address`, or Steam's P2P (`steam:<id>`).
 fn join(address: &str, nickname: &str) -> Result<tp_net::NetClient, String> {
     let conn: Box<dyn tp_net::Connection> = match address.strip_prefix("steam:") {
         Some(id) => steam_connect(id)?,
         None => Box::new(tp_net::quic::QuicConnection::connect(address, std::time::Duration::from_secs(10))?),
     };
-    let mut client = tp_net::NetClient::connect(conn, &tp_net::ClientOptions { nickname: nickname.to_string(), scene: None });
+    let token = player_token(nickname);
+    let mut client = tp_net::NetClient::connect(conn, &tp_net::ClientOptions { nickname: nickname.to_string(), scene: None, token });
     let start = Instant::now();
     loop {
         if client.poll_welcome()?.is_some() {
@@ -754,8 +923,9 @@ fn steam_connect(_id: &str) -> Result<Box<dyn tp_net::Connection>, String> {
 }
 
 /// The server of the world played here: QUIC on `bind` (`0.0.0.0:7777` by default), Steam's P2P with `steam`.
-fn host(scene: &str, bind: Option<&str>, steam: bool, nickname: &str) -> Result<tp_net::NetServer, String> {
+fn host(scene: &str, bind: Option<&str>, steam: bool, nickname: &str, spawn: (DVec3, f64)) -> Result<tp_net::NetServer, String> {
     let mut options = tp_net::ServerOptions::new(scene);
+    options.spawn = Some(spawn);
     options.host = Some(nickname.to_string());
     let mut server = tp_net::NetServer::new(options);
     let bind = bind.unwrap_or("0.0.0.0:7777");
@@ -797,13 +967,17 @@ impl ApplicationHandler for Host {
         let Some(r) = self.running.as_mut() else { return };
         let resp = r.egui_state.on_window_event(&r.window, &event);
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                r.close();
+                event_loop.exit();
+            }
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
                 (r.config.width, r.config.height) = (size.width, size.height);
                 r.surface.configure(&r.ctx.device, &r.config);
             }
             WindowEvent::RedrawRequested => {
                 if r.frame() {
+                    r.close();
                     event_loop.exit();
                 }
             }

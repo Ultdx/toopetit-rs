@@ -186,7 +186,10 @@ impl Connection for SteamConnection {
         self.hub.state.lock().unwrap().peers.get_mut(&self.peer)?.inbox.pop_front()
     }
     fn buffered(&self) -> usize {
-        0
+        // (what Steam holds and has not put on the wire yet: the server's next state waits past `buffered_most`)
+        let who = NetworkingIdentity::new_steam_id(SteamId::from_raw(self.peer));
+        let (_, _, now) = self.hub.client.networking_messages().get_session_connection_info(&who);
+        now.map_or(0, |i| i.pending_reliable().max(0) as usize)
     }
     fn is_open(&self) -> bool {
         self.hub.state.lock().unwrap().peers.get(&self.peer).is_some_and(|p| !p.closed)
@@ -200,6 +203,9 @@ impl Connection for SteamConnection {
     }
     fn remote(&self) -> String {
         format!("steam:{}", self.peer)
+    }
+    fn identity(&self) -> Option<String> {
+        Some(format!("steam:{}", self.peer))
     }
 }
 

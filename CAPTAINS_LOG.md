@@ -90,8 +90,9 @@ date: strike an item when it lands, with its session.
   (`startSession`: `tp-app` as a library), the networked side of `send` (kept for a server).
 - ~~**Multiplayer** (the oracle's phase 8): the server, the binary protocol, prediction, interest by client, its persistence
   (`tp-net`, `tp-server`).~~ **Since Session 48** (`docs/architecture/networking.md`): the protocol, the server, the mirrors, interest
-  by distance, QUIC and Steam's P2P. Left: the player's own prediction, the server's persistence.
-- **Saves and persistence**: a world serialized and restored, edits stored by 64³ block.
+  by distance, QUIC and Steam's P2P; **Session 49**: vehicles, soft bodies, water, arrivals, its persistence.
+- ~~**Saves and persistence**: a world serialized and restored, edits stored by 64³ block.~~ **Since Session 49** (`tp_net::save`,
+  `tp_world::saved`: the difference from the scene, as records in SQLite). Left: the undo journals.
 - **Audio**: planned only (the oracle has not coded it either).
 - ~~**`tp-bake`**: the port reads baked models, it cannot bake one~~: **since Session 26** (`tools/tp-bake`, `tp_scene::models::bake`;
   golden `dump_bake.mjs`: the oracle's own `bake-model.mjs` run on generated models, every flag), its `--setup` since Session 27 (a
@@ -5119,3 +5120,78 @@ not tried**. Nothing committed.
 **Left:** vehicles' own foresight (drawn where the server has them now); soft bodies' lattices; vehicles spawned while the world runs
 on a client; a single limb's limpness; the server's persistence (SQLite); Steam lobbies and its back-pressure; interest by tall edits
 seen from afar.
+
+### Session 49 (branch `multiplayer`) — 12/12/2026 : Multiplayer Made Whole — Vehicles, Soft Bodies, Water, Arrivals, Worlds Kept
+
+**Asked:** the vehicles and the soft bodies' deformation, the arrival of new players, the world saved, new objects put down, fragments
+and physics in general; then water, snow, fluids and particles, animations and what a character holds, the hour and every weather
+parameter. `docs/architecture/networking.md` holds the design; here, what was found and measured.
+
+**Method:** `VoxelWorld`'s state gone through field by field: how a mirror has it, one who comes after, a save. Each scenario of the
+tests is looked at by a client there from the start, by one that came after, and (`tests/save.rs`) by the clients of the world loaded.
+The harness gives frames a lag in steps (`Game::lag`).
+
+**Found missing or wrong, fixed:**
+- A client's water never heard of the craters and digs of the others (no `note_water_edit` on a mirror): a river stayed out of a trench.
+- A mirror wrote the lava's rock itself (`set_rock`), kept where the server had none.
+- What the scene makes and is no more (a vase broken, a tree burnt) was still there for one who came after: told by name now, and out
+  of the renderer's terrain tree (found by its id, its column loaded or not: `tests/gone_scatter.rs`).
+- A driver whose game was a client's left the world while driving (the seat's answer was the server's): seated here at once, the
+  server's word counted from the step it took the command. A driver who left let its car run on: braked, its seat freed.
+- Bodies drawn by a client between two steps again by `WorldSync` (their pose is the image's already): uneven above 60 images a second.
+- A hurt, limp or cut limb was posed by its actor's clips on a client.
+- The soft bodies were never drawn deformed, nor dented, held, or weighed again once dug (`deform.rs`: the oracle's `forwardVoxelize` to
+  the bit, the golden waiting since Session 29). The rest of a soft body is the engine's watchdog's: a second one of my own threw the
+  lab's table over, caught by `water_pbf_gpu`'s vase.
+- Particle liquids stood still without a GPU (a dedicated server): the solver on the CPU (`water_pbf_cpu.rs`), held to the GPU test's checks:
+  832 particles, the vase 4 mm off, asleep.
+- The bench's "columns differ" with 8 bots: its last states still queued (`NetServer::waiting`), and a column deeper on one side. Compared
+  over the layers both have: 10 runs of 8 bots, blasts, in memory and over QUIC, 0 column differs.
+
+**Measured:**
+- The vehicle driven, 100 ms each way, against the server's at the step its controls take effect (median, p90 of the centre): the car
+  18.6, 20.8 cm by its velocities alone (the oracle's base) to **3.8, 9.5**; the tank 19.1, 25.0 to **5.0, 12.2**. Tried and not kept:
+  the throttle's model (farther off than the push measured), the steering's on tracks (its heading worse).
+- The water of one who comes after a trench, a pool and a spring: 14 to 19 tiles of 69 off (12.7 cm at worst) left to itself, 0 to 3 of 72
+  held to the server's (2.1 cm), for 3 KB.
+- Snow (12 cm of blizzard), lava's rock: 0 column differs, early and late.
+- A save: 363 records, 960 KB, 5 to 8 ms the first time; 0.1 to 0.2 ms when nothing changed; about 1 ms a second later. Loading the
+  demo's: 0.05 s.
+- `tp-bench net`, the code as it ends: 4 bots walking 24 KB/s each (25 to 26 before the session; 21 to 22 in the middle of it); with two
+  grenades 148 to 165 (172 in the middle of it, 143 to 190 before); 8 bots and grenades 241 to 333, in memory and over QUIC (9 runs, 72 bots,
+  0 column differs), the others drawn 51 to 56 ms behind. The 2 KB/s between the middle and the end: not what is sent from afar (A-B-A-B,
+  `--seen=0`: 23.7 to 26.4 without, 23.7 to 23.9 with), nor the water's sums alone (0.7); the footprints' bricks go from 7.9 to 9.9 from
+  one run to the next. Not isolated further. The server's step 1 to 2 ms p50
+  (4 bots walking), its publish 0.02 to 0.04 ms p50.
+- Erika sent to a computer without Mixamo's files: 311 KB, once.
+
+**Seen from afar:** what is large goes past the 160 m of interest (objects by their size, edited columns whole once quiet, to 900 m), and
+the columns a player leaves behind are told again once quiet (`tests/mirror.rs`: a crater and a wall 400 m off).
+
+**A player who leaves and comes back** was tested by nothing, and a vehicle does it: 300 m and 1 200 m off while another digs and blows up the
+ground it left, back at once or once quiet, 0 of 400 columns differs. Only the columns changed since are sent again now (all were).
+
+**Caves:** their water (`pockets.rs`) was neither sent nor saved. One who came after saw a cave fill again for 2 to 6 s; one closed since never
+had any water there, and a client there from the start had missed one dug before it. Compared by volume at first: wrong, the worlds
+find 400, 514 and 599 cells of the same cave; by level. Named by its lowest cell: wrong once that cell is the plug's stone; by one
+still hollow. Restored from a save, it was declared full for good at its first cell, its air not there yet: it waits for it.
+The first two scenes of that test were wrong, not the code: no real mouth, then a gallery that fell in on a slope.
+
+**A server left open:** what comes from a client read again for what it could cost. A QUIC peer could have 64 MB set aside before it said who
+it was (1 MB now: `CLIENT_FRAME_MOST`); a connection that never said its hello stayed for good (closed after `hello_s`, 10 s); a command's
+step was not bounded. Tests in `play.rs` and `quic.rs`.
+
+**A test that measured too soon:** the snow's late client was compared while its columns were still coming from their threads: the last few,
+made at the depth of when they were asked for, are brought to today's within half a second. It failed 5 runs of 6 in release, not in the
+workspace's run. It waits for the columns now and takes no difference at all (it allowed 2 %): 0 of 400, 8 runs of 8.
+
+**Tests:** `cargo test --workspace` 467 passed, none failed, on the code as it ends. `wasm32` (the core crates, `tp-net` without its transports) and the `steam` feature
+build without a warning.
+
+**Games:** the demo starts where its server says, comes back where it left with its slot and torch, stands up by itself after 3 s down,
+`R` back to the start, furniture and vehicles put down from the inventory, who joins and leaves told, `--world=<name>` alone or hosting.
+`tp-server --world=<name>`, Ctrl-C saves.
+
+**Seen in two processes:** `tp-server --world` and the demo joining it (QUIC), the server stopped, started again from its file, joined
+again by the same player; the demo hosting a kept world, then playing it alone; a save of another scene refused. **Not tried:** Steam's
+P2P between two machines.
