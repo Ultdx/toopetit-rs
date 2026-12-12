@@ -1,0 +1,279 @@
+//! The protocol (`protocol.ts`): one transport message = one frame, an 8-byte header then sections `[tag u8][length varint][content]`;
+//! an unknown tag is skipped, tags 128 to 255 are the game's. The numbers of a server and its clients: one table of defaults
+//! ([`NetLimits`]), every one an option.
+
+use crate::codec::{Read, Reader, Writer};
+
+/// Bumped by any change of the frames, the sections or their contents.
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const HEADER_BYTES: usize = 8;
+
+/// Frame kinds (header byte 0).
+pub mod kind {
+    /// server → client: a state of the world (its tick: the server's step)
+    pub const STATE: u8 = 1;
+    /// the answer to hello: the player, the world, its step
+    pub const WELCOME: u8 = 3;
+    /// hello refused (version, a full world, a scene the client lacks): its reason, then the connection closes
+    pub const REFUSED: u8 = 4;
+    /// the answer to a ping
+    pub const PONG: u8 = 5;
+    /// client → server: the protocol's version, the player's profile, the scene it holds
+    pub const HELLO: u8 = 16;
+    /// commands, focus, actions, game messages (its tick: the step the client showed)
+    pub const CLIENT: u8 = 17;
+    pub const PING: u8 = 18;
+}
+
+/// Sections of the server's frames.
+pub mod server_tag {
+    /// craters added to the terrain's generator, in order (`Crater`'s numbers)
+    pub const CRATERS: u8 = 1;
+    /// a column's edited bricks (runs)
+    pub const BRICKS: u8 = 2;
+    /// an object the server made, whole: its handle, name, mode, pose, bricks
+    pub const OBJECT: u8 = 3;
+    /// handle → name of an object the client makes itself (a scene's, a scattered one, an actor's part)
+    pub const NAMES: u8 = 4;
+    /// an object's changed bricks
+    pub const OBJECT_BRICKS: u8 = 5;
+    /// the poses of bodies, quantized, chosen per client by priority (latest value)
+    pub const POSES: u8 = 6;
+    /// handles of objects gone
+    pub const END: u8 = 7;
+    /// an actor made (its handle, id and spec) or taken away
+    pub const ACTOR_SPAWN: u8 = 8;
+    pub const ACTOR_REMOVE: u8 = 9;
+    /// the actors' state (latest value): root, heading, clip, limpness, riding, ground
+    pub const ACTORS: u8 = 10;
+    /// the weather's events, the time scale
+    pub const ENV: u8 = 11;
+    /// the rules' events (to all, and to this player)
+    pub const EVENTS: u8 = 12;
+    /// the players of the world: arrivals and departures
+    pub const PLAYERS: u8 = 13;
+    /// the burning bricks (latest value)
+    pub const FIRE: u8 = 14;
+    /// the grains and debris in flight (latest value)
+    pub const PARTICLES: u8 = 15;
+    /// dust clouds and steam raised
+    pub const EFFECTS: u8 = 16;
+    /// answers to the client's commands that were refused
+    pub const REPLIES: u8 = 17;
+    /// a regional object's edited bricks, whole (a construction: how to make it first)
+    pub const REGIONAL: u8 = 18;
+    /// a regional object's edited bricks changed
+    pub const REGIONAL_BRICKS: u8 = 19;
+    /// the client's last frame taken (the step it showed) and the server's step it was taken before: its foresight corrected so
+    pub const ACK: u8 = 20;
+    /// the players' public states (the tool in hand, a gesture: the game's)
+    pub const PLAYER_STATES: u8 = 21;
+    /// the water's commands (each client flows its own water: the same pours, the same sources)
+    pub const WATER: u8 = 22;
+    /// the blasts the others set off (their flash and shake)
+    pub const BLASTS: u8 = 23;
+    /// sections deflated (a large piece: bricks, an object whole), read as if they were there
+    pub const ZIP: u8 = 24;
+    /// the game's messages (128 to 255)
+    pub const GAME: u8 = 128;
+}
+
+/// Sections of the client's frames.
+pub mod client_tag {
+    /// engine commands with their request numbers
+    pub const COMMANDS: u8 = 1;
+    /// the client's points of interest (its camera, its character)
+    pub const FOCUS: u8 = 2;
+    /// the game's actions for the rules (`StepAction`)
+    pub const ACTIONS: u8 = 3;
+    /// objects whose name the client could not bind: sent whole
+    pub const NEED: u8 = 4;
+    /// the player's public state (the game's: the tool in hand, a gesture), when it changed
+    pub const PUBLIC: u8 = 5;
+    pub const GAME: u8 = 128;
+}
+
+/// A frame's header: kind, flags, number (a frame counter, kept for an unreliable transport), tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Header {
+    pub kind: u8,
+    pub flags: u8,
+    pub number: u16,
+    pub tick: u32,
+}
+
+impl Header {
+    pub fn write(&self, w: &mut Writer) {
+        w.u8(self.kind);
+        w.u8(self.flags);
+        w.u16(self.number);
+        w.u32(self.tick);
+    }
+    pub fn read(r: &mut Reader) -> Read<Self> {
+        Ok(Self { kind: r.u8()?, flags: r.u8()?, number: r.u16()?, tick: r.u32()? })
+    }
+}
+
+/// The limits and rates of a server and its clients, one table (`NetLimits`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NetLimits {
+    /// bytes a second a client is sent at most (its reliable queue waits beyond; the latest values always go)
+    pub bytes_per_client: f64,
+    /// a frame's size at most, but a reliable piece which is never cut (bytes)
+    pub frame_most: usize,
+    /// commands a second a player may send (more are refused)
+    pub commands_per_second: f64,
+    /// bytes a connection may hold written and not gone before the next state waits (the latest values are made again)
+    pub buffered_most: usize,
+    /// bytes a client may have waiting in its reliable queue before it is dropped (too slow)
+    pub queue_most: usize,
+    /// poses a client is sent per state at most (beyond, by priority)
+    pub poses_per_state: usize,
+    /// a body nearer than this (m) is sent at every state; farther, less often
+    pub pose_near: f64,
+    /// a client's frame at most (bytes)
+    pub client_frame_most: usize,
+    /// players in a world at most
+    pub players_most: usize,
+    /// steps between two states sent (2: 30 states a second)
+    pub publish_every: u64,
+    /// states between two sends of the terrain's changed bricks (a brick written again and again, grains landing on it, sent once)
+    pub bricks_every: u64,
+    /// large reliable pieces (bricks, objects whole) deflated when that saves a tenth
+    pub compress: bool,
+    /// dead reckoning: steps a client carries a body along its velocities at most, and how far off (mm, rad) before it is sent
+    pub reckon_steps: u64,
+    pub reckon_mm: f64,
+    pub reckon_angle: f64,
+    /// the objects and edited columns a client is first sent: within this distance (m) of its points of interest
+    pub interest_m: f64,
+    /// ms between two pings of a client
+    pub ping_ms: f64,
+}
+
+impl Default for NetLimits {
+    fn default() -> Self {
+        Self {
+            bytes_per_client: 512_000.0,
+            frame_most: 16_384,
+            commands_per_second: 480.0,
+            buffered_most: 256 << 10,
+            queue_most: 64 << 20,
+            poses_per_state: 512,
+            pose_near: 24.0,
+            client_frame_most: 1 << 20,
+            players_most: 64,
+            publish_every: 2,
+            bricks_every: 4,
+            compress: true,
+            reckon_steps: 30,
+            reckon_mm: 1.0,
+            reckon_angle: 0.002,
+            interest_m: 160.0,
+            ping_ms: 2000.0,
+        }
+    }
+}
+
+/// What a client says first (`Hello`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Hello {
+    pub version: u32,
+    /// the nickname it asks for (cleaned by the server)
+    pub nickname: String,
+    /// the scene it means to play (its id): refused when it is not the server's
+    pub scene: Option<String>,
+}
+
+impl Hello {
+    pub fn write(&self, w: &mut Writer) {
+        w.varint(u64::from(self.version));
+        w.text(&self.nickname);
+        w.bool(self.scene.is_some());
+        if let Some(s) = &self.scene {
+            w.text(s);
+        }
+    }
+    pub fn read(r: &mut Reader) -> Read<Self> {
+        let version = r.varint()? as u32;
+        let nickname = r.text()?;
+        let scene = if r.bool()? { Some(r.text()?) } else { None };
+        Ok(Self { version, nickname, scene })
+    }
+}
+
+/// What the server answers (`Welcome`): the player's handle and id, the world's scene and seed and step.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Welcome {
+    pub handle: u32,
+    pub player: String,
+    pub nickname: String,
+    pub scene: String,
+    pub seed: i32,
+    pub tick: u64,
+    pub publish_every: u64,
+    /// The characters' models the server's game added to its world (`ACTOR_TOOL_MODELS`' ids, in their order): a client adds the
+    /// same, in the same order, before its game starts (their palettes grow alike).
+    pub models: Vec<String>,
+}
+
+impl Welcome {
+    pub fn write(&self, w: &mut Writer) {
+        w.varint(u64::from(self.handle));
+        w.text(&self.player);
+        w.text(&self.nickname);
+        w.text(&self.scene);
+        w.svarint(i64::from(self.seed));
+        w.varint(self.tick);
+        w.varint(self.publish_every);
+        w.varint(self.models.len() as u64);
+        for m in &self.models {
+            w.text(m);
+        }
+    }
+    pub fn read(r: &mut Reader) -> Read<Self> {
+        Ok(Self {
+            handle: r.varint()? as u32,
+            player: r.text()?,
+            nickname: r.text()?,
+            scene: r.text()?,
+            seed: r.svarint()? as i32,
+            tick: r.varint()?,
+            publish_every: r.varint()?.max(1),
+            models: {
+                let n = r.count(1)?;
+                let mut v = Vec::with_capacity(n);
+                for _ in 0..n {
+                    v.push(r.text()?);
+                }
+                v
+            },
+        })
+    }
+}
+
+/// A frame of one kind and a content written by `f` (welcome, refused, ping, pong…).
+pub fn single(kind: u8, tick: u64, f: impl FnOnce(&mut Writer)) -> Vec<u8> {
+    let mut w = Writer::with_capacity(64);
+    Header { kind, flags: 0, number: 0, tick: tick as u32 }.write(&mut w);
+    f(&mut w);
+    w.take()
+}
+
+/// A palette's fingerprint (its entries beyond the built-in ones: ids, matters, looks): equal on a server and its clients, or their
+/// cells read as other matters.
+pub fn palette_print(p: &tp_voxel::Palette) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = rustc_hash::FxHasher::default();
+    p.len().hash(&mut h);
+    for (i, id, matter, look, _) in p.state().entries {
+        (i, id, matter, look).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// A nickname as the server keeps it: control characters out, spaces trimmed, 24 characters at most; `fallback` when empty.
+pub fn clean_nickname(s: &str, fallback: &str) -> String {
+    let t: String = s.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(24).collect();
+    if t.is_empty() { fallback.to_string() } else { t }
+}

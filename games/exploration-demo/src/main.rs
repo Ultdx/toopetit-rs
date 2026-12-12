@@ -11,13 +11,12 @@
 use std::path::{Path, PathBuf};
 
 use glam::DVec3;
-use tp_game::{Game, GameContext, HostOptions, KeyCode, MouseButton, run};
+use tp_game::{Game, GameContext, HostOptions, KeyCode, MouseButton, NetMode, run};
 use tp_scene::FsAssetSource;
-use tp_scene::models::read_scene_model;
 use tp_scene::weather::{WeatherEvent, WeatherFields, WeatherFront, WeatherLightning, rain_rate, snow_rate};
 use tp_sdk::game::camera::{CameraRig, ViewMode};
 use tp_sdk::game::character::{CharacterController, character_state};
-use tp_sdk::game::characters::spawn_character;
+use tp_sdk::game::characters::{character_model, spawn_character};
 use tp_sdk::game::construction::Construction;
 use tp_sdk::game::events::GameEvent;
 use tp_sdk::game::grab::{Grab, grab};
@@ -28,7 +27,7 @@ use tp_sdk::game::tools::{Aim, BLAST_RADIUS, DIG_RADIUS, Tool, ToolOutcome, redo
 use tp_sdk::game::turret::Turret;
 use tp_sdk::game::vehicle::{Pilot, VehicleKind, nearest_vehicle};
 use tp_sdk::game::weather::{PRESETS, set_weather};
-use tp_world::{ACTOR_TOOL_MODELS, Command, WeatherCommand, WeatherPreset};
+use tp_world::{Command, WeatherCommand, WeatherPreset};
 
 /// The player's character ID.
 const PLAYER: &str = "player";
@@ -101,6 +100,16 @@ struct Demo {
     fire_cooldown: f64,
     /// Latest camera view computed in `frame_update`, used to pose first-person held tools.
     last_view: Option<View>,
+    /// With others: this player's swings so far (its public state carries them), and the others' tools in their characters' hands.
+    swings: u64,
+    others: std::collections::HashMap<u32, OtherTool>,
+}
+
+/// Another player's tool as this game draws it in its character's hand (from its public state).
+struct OtherTool {
+    sig: String,
+    held: Option<HeldTool>,
+    swings: u64,
 }
 
 impl Default for Demo {
@@ -123,6 +132,8 @@ impl Default for Demo {
             firing_held: false,
             fire_cooldown: 0.0,
             last_view: None,
+            swings: 0,
+            others: std::collections::HashMap::new(),
         }
     }
 }
@@ -131,22 +142,13 @@ impl Demo {
     /// Choose the character model: first model already in the scene (Erika), else load from the scenes folder.
     /// Then the same read from the engine's scenes (`scenes/` at the workspace's root): `test-models`' humanoid without Mixamo's files.
     fn model(cx: &mut GameContext) -> Option<(&'static str, &'static str)> {
-        if let Some(&(m, clip, _)) = ACTOR_TOOL_MODELS.iter().find(|(m, ..)| cx.world.knows_model(m)) {
-            return Some((m, clip));
-        }
         let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes");
-        for dir in [cx.scenes_dir, engine.as_path()] {
-            let source = FsAssetSource::new(dir);
-            for &(m, clip, scene) in ACTOR_TOOL_MODELS {
-                if let Ok(Some(added)) = read_scene_model(scene, m, &source) {
-                    if matches!(cx.world.add_model(&added), Ok(true)) {
-                        cx.palette_grew();
-                    }
-                    return Some((m, clip));
-                }
-            }
+        let (own, engine) = (FsAssetSource::new(cx.scenes_dir), FsAssetSource::new(&engine));
+        let (m, clip, grew) = character_model(cx.world, &[&own, &engine])?;
+        if grew {
+            cx.palette_grew();
         }
-        None
+        Some((m, clip))
     }
 
     /// Synchronize the 3D voxel tool carried in Erika's hand with the active hotbar slot.
@@ -174,6 +176,66 @@ impl Demo {
         }
     }
 
+    /// With others: this player's tool in hand and its swings as its public state; the others' tools made in their characters' hands
+    /// as their states say, posed there after each step, swung when they swing.
+    fn sync_others(&mut self, cx: &mut GameContext) {
+        if cx.players().is_empty() {
+            return;
+        }
+        let mine = match &self.held_sig {
+            Some((kind, mat, radius, warmth)) => serde_json::json!({ "tool": kind.name(), "mat": mat, "torch": [radius, warmth], "swings": self.swings }),
+            None => serde_json::json!({ "swings": self.swings }),
+        };
+        cx.set_public(mine);
+        let me = cx.me();
+        let others: Vec<u32> = cx.players().iter().map(|(h, _)| *h).filter(|h| *h != me).collect();
+        self.others.retain(|h, o| {
+            let keep = others.contains(h);
+            if !keep {
+                if let Some(t) = o.held.take() {
+                    t.put_away(cx.world);
+                }
+            }
+            keep
+        });
+        for h in others {
+            let actor = cx.actor_of(h, PLAYER);
+            let public = cx.public_of(h).cloned().unwrap_or_default();
+            let tool = public.get("tool").and_then(|t| t.as_str()).and_then(HeldKind::from_name);
+            let mat = public.get("mat").and_then(|m| m.as_str()).map(str::to_string);
+            let torch = public.get("torch").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()).unwrap_or_default();
+            let swings = public.get("swings").and_then(|s| s.as_u64()).unwrap_or(0);
+            let there = cx.world.model_actors.index_of(&actor).is_some();
+            let sig = if there { format!("{tool:?}/{mat:?}/{torch:?}") } else { String::new() };
+            let o = self.others.entry(h).or_insert(OtherTool { sig: String::new(), held: None, swings });
+            if o.sig != sig || o.held.as_ref().is_some_and(|t| !cx.world.objects.contains_key(t.object)) {
+                if let Some(t) = o.held.take() {
+                    t.put_away(cx.world);
+                }
+                o.sig = sig;
+                if let (Some(kind), true) = (tool, there) {
+                    let mut look = self.inventory.torch_look;
+                    if let [r, w] = torch[..] {
+                        (look.radius_m, look.warmth) = (r, w);
+                    }
+                    o.held = hold_tool(cx.world, &actor, kind, mat.as_deref(), &look).ok();
+                }
+            }
+            if let Some(t) = o.held.as_mut() {
+                if swings > o.swings {
+                    t.trigger_swing();
+                }
+                if !t.after_step(cx.world) {
+                    if let Some(t) = o.held.take() {
+                        t.put_away(cx.world);
+                    }
+                    o.sig.clear();
+                }
+            }
+            o.swings = swings;
+        }
+    }
+
     /// Ray aim along the active view (`reach` m; third-person starts past the character's head).
     fn aim(&self, cx: &GameContext, reach: f64) -> Aim {
         let (from, dir) = (cx.view.eye, cx.view.forward());
@@ -186,6 +248,7 @@ impl Demo {
         let Some(tool) = self.inventory.active_tool().cloned() else { return };
         if let Some(h) = self.held_item.as_mut() {
             h.trigger_swing();
+            self.swings += 1;
         }
         let reach = match tool {
             Tool::Explode { .. } | Tool::Shoot { .. } => 80.0,
@@ -587,7 +650,9 @@ impl Demo {
 impl Game for Demo {
     fn init(&mut self, cx: &mut GameContext) {
         let ahead = DVec3::new(cx.view.forward().x, 0.0, cx.view.forward().z).normalize_or_zero() * 3.0;
-        let feet = cx.world.find_spawn(cx.view.eye.x + ahead.x, cx.view.eye.z + ahead.z, 0.04);
+        // (each player of a game with others a metre and a half to the right of the one before: never born inside another)
+        let side = DVec3::new(-ahead.z, 0.0, ahead.x).normalize_or_zero() * 1.5 * f64::from(cx.me());
+        let feet = cx.world.find_spawn(cx.view.eye.x + ahead.x + side.x, cx.view.eye.z + ahead.z + side.z, 0.04);
         match Self::model(cx) {
             Some((model, clip)) => {
                 let heading = ahead.x.atan2(ahead.z).to_degrees();
@@ -628,6 +693,7 @@ impl Game for Demo {
         } else if let Some(ch) = self.player.as_mut() {
             ch.after_step(cx.world);
         }
+        self.sync_others(cx);
         // Keep third-person held tool snapped to Erika's hand after every physics step.
         if self.rig.mode == ViewMode::ThirdPerson {
             if let Some(h) = self.held_item.take() {
@@ -648,6 +714,11 @@ impl Game for Demo {
         });
         if let Some(h) = self.held_item.as_mut() {
             h.tick_gesture(dt);
+        }
+        for o in self.others.values_mut() {
+            if let Some(h) = o.held.as_mut() {
+                h.tick_gesture(dt);
+            }
         }
         if self.fire_cooldown > 0.0 {
             self.fire_cooldown = (self.fire_cooldown - dt).max(0.0);
@@ -1002,6 +1073,22 @@ fn main() {
         (None, None) => (engine_dir, "test-landscape".into()),
     };
     let mut options = HostOptions::new(format!("toopetit-rs exploration demo: {scene}"), scene, dir);
+    // (with others: `--host[=0.0.0.0:7777]` and `--steam-host` serve this world, `--join=host:7777` and `--steam-join=<steam id>` play
+    // another's; `--name=` the nickname shown to the others)
+    let has = |name: &str| args.iter().any(|a| a == &format!("--{name}"));
+    let nickname = flag("name").unwrap_or_else(|| "player".into());
+    options.net = if let Some(address) = flag("join") {
+        NetMode::Join { address, nickname }
+    } else if let Some(id) = flag("steam-join") {
+        NetMode::Join { address: format!("steam:{id}"), nickname }
+    } else if has("host") || flag("host").is_some() || has("steam-host") {
+        NetMode::Host { bind: flag("host"), steam: has("steam-host"), nickname }
+    } else {
+        NetMode::Solo
+    };
+    options.name_tags = Some(PLAYER.into());
+    // (a joining client reads the server's characters' models from the engine's scenes too, as `Demo::model` does)
+    options.asset_dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes")];
     let after = flag("shot-after").and_then(|s| s.parse().ok()).unwrap_or(8.0);
     options.shot = flag("shot").map(|p| (PathBuf::from(p), after));
     if let Err(e) = run(options, Demo::default()) {

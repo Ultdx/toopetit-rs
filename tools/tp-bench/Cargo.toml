@@ -17,5 +17,7 @@ tp-voxel = { path = "../../crates/tp-voxel" }
 tp-scene = { path = "../../crates/tp-scene" }
 tp-physics = { path = "../../crates/tp-physics" }
 tp-world = { path = "../../crates/tp-world" }
+tp-net = { path = "../../crates/tp-net" }
+tp-sdk = { path = "../../crates/tp-sdk" }
 tp-render = { path = "../../crates/tp-render" }
 wgpu.workspace = true

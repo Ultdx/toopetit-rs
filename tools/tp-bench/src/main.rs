@@ -14,6 +14,7 @@
 //!   tp-bench stream     [--scene=dunes] [--at=x,z] [--speed=15] [--seconds=20] [--pool=0|n|off] [--free]
 //!   tp-bench play       [--scenes=lab,dunes] [--minutes=3] [--seed=1] [--actions] [--only=slice,grab] [--threads=0]
 //!   tp-bench city-blast [--four] [--radius=1.5] [--steps=120] [--scenes-dir=…]
+//!   tp-bench net        [--scene=test-river] [--bots=4] [--seconds=12] [--walk] [--blasts=0] [--spread=6] [--quic]
 
 mod load;
 mod city_blast;
@@ -23,6 +24,7 @@ mod crash;
 mod gen_parity;
 mod gpu;
 mod limp;
+mod net;
 mod play;
 mod ragdoll;
 mod shaders;
@@ -37,7 +39,8 @@ fn main() -> ExitCode {
     if args.is_empty() {
         eprintln!(
             "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=world|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]\n  tp-bench gen-parity [--scenes=dunes,mountains,test-rules,test-inclusions,test-landscape]\n  tp-bench gpu [--scenes=lab,dunes,mountains,test-forest,test-landscape] [--width=1280] [--height=720] [--frames=16]\n  tp-bench collapse [--steps=300]\n  tp-bench crash\n  tp-bench water\n  tp-bench load [--load=half|full|both] [--steps=240]
-  tp-bench city-blast [--four] [--steps=120]"
+  tp-bench city-blast [--four] [--steps=120]
+  tp-bench net [--scene=test-river] [--bots=4] [--seconds=12] [--walk] [--blasts=0] [--quic]"
         );
         return ExitCode::FAILURE;
     }
@@ -58,6 +61,7 @@ fn main() -> ExitCode {
         "limp" => limp::run(rest),
         "play" => play::run(rest),
         "city-blast" => city_blast::run(rest),
+        "net" => net::run(rest),
         other => {
             eprintln!("Unknown subcommand: {other}");
             ExitCode::FAILURE

@@ -6,7 +6,7 @@
 pub mod host;
 pub mod sync;
 
-pub use host::{Game, GameContext, HostOptions, run};
+pub use host::{Game, GameContext, HostOptions, NetMode, run};
 pub use sync::{WorldSync, shake_camera};
 /// The host's key and button types, for a game's hooks.
 pub use winit::event::MouseButton;

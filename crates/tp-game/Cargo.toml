@@ -4,16 +4,21 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+steam = ["tp-net/steam"]
+
 [dependencies]
 tp-physics = { path = "../tp-physics" }
 tp-scene = { path = "../tp-scene" }
 tp-world = { path = "../tp-world" }
 tp-render = { path = "../tp-render" }
 tp-sdk = { path = "../tp-sdk" }
+tp-net = { path = "../tp-net" }
 egui.workspace = true
 egui-wgpu.workspace = true
 egui-winit.workspace = true
 glam.workspace = true
+serde_json.workspace = true
 web-time.workspace = true
 wgpu.workspace = true
 winit.workspace = true

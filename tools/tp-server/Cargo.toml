@@ -1,0 +1,18 @@
+[package]
+name = "tp-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The dedicated multiplayer server: a world of a scene, played by its clients over QUIC (and Steam's P2P with the `steam` feature)"
+
+[features]
+default = []
+steam = ["tp-net/steam"]
+
+[dependencies]
+glam.workspace = true
+tp-net = { path = "../../crates/tp-net" }
+tp-scene = { path = "../../crates/tp-scene" }
+tp-sdk = { path = "../../crates/tp-sdk" }
+tp-world = { path = "../../crates/tp-world" }
+web-time.workspace = true

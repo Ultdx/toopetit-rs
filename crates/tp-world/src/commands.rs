@@ -85,6 +85,8 @@ pub enum CommandOutcome {
     Count(u32),
     /// `vehicle/v1`'s `seat`: the seat taken or left.
     Seated(crate::actor_seats::SeatAnswer),
+    /// A mirror's (`tp-net`): sent to its server, which applies it; what it did comes with the server's states.
+    Sent,
 }
 
 /// One body of `velocity/v1`: its object, its linear velocity (m/s, its centre of mass's) and angular velocity (rad/s) in the world's
@@ -292,4 +294,6 @@ pub enum Command {
     GrabRelease,
     /// `place/v1`: a parts prefab put down at a point (`place.rs`).
     Place(Box<crate::place::PlaceRequest>),
+    /// The hour of the day the world is drawn at (0 to 24; `None`: the scene's), the same for every player (`day/v1`'s hour).
+    SunHour { hour: Option<f32> },
 }

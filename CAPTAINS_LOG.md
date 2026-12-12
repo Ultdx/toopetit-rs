@@ -88,8 +88,9 @@ date: strike an item when it lands, with its session.
   `dump_place.mjs`; a milestone by the public API). Left: ~~`actor-spawn/v1` and `actor-remove/v1`, the rules' `hits()`~~ (**Session 24**),
   ~~`touching()`, the queries' animated parts (`actors`, `ignoreActors`)~~ (**Session 31**: `rules.json` golden), a session in a window
   (`startSession`: `tp-app` as a library), the networked side of `send` (kept for a server).
-- **Multiplayer** (the oracle's phase 8): the server, the binary protocol, prediction, interest by client, its persistence
-  (`tp-net`, `tp-server`).
+- ~~**Multiplayer** (the oracle's phase 8): the server, the binary protocol, prediction, interest by client, its persistence
+  (`tp-net`, `tp-server`).~~ **Since Session 48** (`docs/architecture/networking.md`): the protocol, the server, the mirrors, interest
+  by distance, QUIC and Steam's P2P. Left: the player's own prediction, the server's persistence.
 - **Saves and persistence**: a world serialized and restored, edits stored by 64³ block.
 - **Audio**: planned only (the oracle has not coded it either).
 - ~~**`tp-bake`**: the port reads baked models, it cannot bake one~~: **since Session 26** (`tools/tp-bake`, `tp_scene::models::bake`;
@@ -5028,3 +5029,93 @@ uncommitted work): 421 passed, 1 failed, 12 ignored, 572 s. The failure, `erikas
 "step 10 struck clip: port 2 oracle 0"), fails the same from the oracle's folder: not this change. Its local golden was dumped on
 01/12, before the oracle renamed Erika's clips on 05/12 (d1e2e44): likely to dump again.
 Not measured: nothing here touches a hot path. CI's run of the newly enabled tests on macOS and Linux is not seen yet.
+
+### Session 48 (branch `multiplayer`) — 11/12/2026 : Multiplayer — `tp-net`, `tp-server`, Hosting and Joining, QUIC and Steam's P2P
+
+**Asked (Yohan):** the whole of multiplayer in `toopetit-rs`, autonomously, Steam's P2P if possible; then: every physical interaction,
+the characters' actions and the weather in sync, the network as lean as it can be, the best trade between refresh rate and
+interpolation, ready to play with others.
+
+**Design** (`docs/architecture/networking.md`: the oracle's phase 8, its "State" sections' fixes first). One authoritative world,
+never lockstep. A client's world is a **mirror** (`tp-world/src/mirror.rs`, `VoxelWorld::make_mirror`): the same scene and seed,
+drawn by the same `WorldSync`, read by the same game code; its `step` is `mirror_step` (its clock, its terrain streamed with the
+craters it was sent, its scattered objects, regional bricks, static matter, its own water and snow, its actors posed: nothing that
+writes matter or moves bodies); its game's commands go to the server (`MirrorLink::outbox`, answered `CommandOutcome::Sent`; actors'
+commands and a construction applied locally too). The server is a library pumped over a borrowed world (`NetServer::receive` before
+the steps, `publish` after them): `tools/tp-server` and `tp-game`'s `--host` (a listen server, Steam P2P's case) run the same code;
+`--join=addr` / `--steam-join=id` make the mirror. The exploration demo plays alone, hosts or joins without a line of its game changed
+for the network but its tools' public state and its others' tools.
+
+**What travels** (and what never does: columns, craters' cells, scattered and scene objects intact): craters as generator operations
+(the client carves its loaded columns, `apply_remote_crater`, and draws a crater's bricks in a column made later,
+`TerrainStream::draw_craters_in`); edited bricks by a feed of their own (`TerrainColumn::net_written`, `take_net_edits`; the renderer's
+`written` is drained by it), written on the client through `put_bricks` (`mark_written`'s path) or stored; objects the server made
+whole once then their changed bricks (hash diff); regional objects by their edited bricks (`load_bricks`; a construction another made
+is made first); poses (mm, smallest three, dead reckoning, priority by distance), but never an animated actor's parts (posed by each
+client from the actor's state, `ModelActor::animated_poses`); actors' states when they change; weather events, time scale and the
+hour (`Command::SunHour`); the water's commands; the rules' events; fire, dust and steam; grains and debris once each; the others'
+blasts (their flash and shake); each player's public state (its tool in hand, its swings). Ids a client makes are the player's on
+the server (`name__<handle>`: an actor's id takes `[A-Za-z0-9_-]` only), what the host makes shows as `__0`. Grabs and undo by player
+(`VoxelWorld::command_player`, `TransactionLog::author`). A mirror's rays meet its moving objects by their cells
+(`mirror_object_ray`): a client grabs, slices, shoots bodies it has no physics for.
+
+**Refresh rate and interpolation:** 30 states a second; the others drawn at the server's step less a state, twice the arrivals'
+spread and a step (50 ms on a steady link, adaptive, 250 ms at most), lerped and slerped, carried on along their velocities past the
+last state; the player's own character **foreseen** (its mirror steps it with the server's own walker step, `ModelActors::step_only`;
+the server applies each command at the client's step and acknowledges the last, `ack`; the difference at the acknowledged step put back over six steps): the same path
+as the server's to the millimetre while walking, 0.07 mm apart after a stop (test). Its vehicle and the body it holds drawn where the
+server has them now (`now_tick`).
+
+**Found on the way:**
+- The particles as a latest value (1.4 MB in 46 states) spent each client's budget: the reliable queue starved, the last bricks never
+  came (21 columns differed). Each segment now goes once with a number, then its end: 1 888 → 171 KB a run.
+- The mirror stepped as a world of its own (its sand slid, its columns differed): `step` is `mirror_step` on a mirror.
+- `player@1` refused (actor ids); the host's `player` taken by a client for its own (both `player` once suffixes were taken out:
+  the client's camera followed the host); an actor's spec without its `type`; a client's `SetPose` on its tool in hand found the
+  host's tool by its bare name. Each has a test (`tests/objects.rs`).
+- The foresight first recorded the walker's body (the root the server sends is read at its walk) and counted a correction twice
+  (the roots kept after it held only its part already put in): 7 cm off at a stop, then exact.
+- Two full games on this computer's 8 GB GPU take 6.7–7 GB: the host's `--shot` (an extra render target) once failed a water buffer
+  (`tp-water-instances` invalid): video memory, not the network. One machine a player.
+
+**Measured** (`tp-bench net`, `test-river`, 4 bots walking 6 m apart, 2 grenades, 14 s, in memory; A-B-A-B):
+
+| | Per client | Of which |
+| --- | --- | --- |
+| Bricks sent at each state (`--bricks-every=1`) | 507–510 KB/s (the budget: late) | bricks 413–416; 34–114 columns differ at the end |
+| Bricks every 4 states | 307–405 KB/s | bricks 208–311; 0–3 differ |
+| + parts posed by the clients, actors when they change | | poses 56 → 0.2–0.4; actors 5.4 |
+| + large pieces deflated (`--no-zip` / default) | 239, 337 / 176, 143 KB/s | |
+| Walking only (before the parts) / standing | 95 / 20 KB/s | poses 56, footprints' bricks 33 |
+
+The server's step 2.4–3.2 ms p50, its publish 0.02 ms p50, 0.7–1.2 ms p95 (deflating). Real processes: `tp-server` + the demo joining
+over QUIC (`--shot`: the scene, its character made on the server, 13 KB/s to one idle player); a host and a guest (`--host` / `--join`):
+each sees the other's character and its tool, the guest's character gone from the host when it left.
+
+**After review (the same day):** five things kept it from being ready to play, each fixed and tested.
+- The players' character model: `character_model` takes the first it finds, Erika in the git-ignored `models/local/`: a friend's
+  clone would pick the humanoid, palettes grown otherwise, spawns refused. The welcome names the server's models, a joining game adds
+  them first (`add_models`), the palette's fingerprint travels in `env` and a client that differs says so (test).
+- A tree cut and sent whole lost its scatter mark on the client: drawn as an object and still stamped in the terrain's tree, and its
+  column, made later, would have made its own. Its mark kept (`adopt_scattered`, test: one tree on the cutter and on a late client,
+  its cells and place the server's).
+- The foresight mapped acknowledgments by frames: each command now carries the client's step and the server applies it at the step
+  meant (its lag kept within 3 steps, 2 steps of room), reading its names then (a construction made by the command before it). Bots
+  turning at every step, 40–100 ms each way: 6–60 corrections of 1–9 cm in 14 s for most, 104 of 13 cm for one, put back over 100 ms.
+- The mirror's clock is the server's from its first state (it kept the welcome's, before the scene loaded: up to 2 s behind).
+- A client drives the scene's car (test: 13 m, the client's 12 cm from the server's).
+Also: the bench's bots stand still to settle and the server sends its gathered bricks before the comparison (`publish_now`): 0
+columns differ, blasts and all, in memory and over QUIC at 40 ms; the others' delay measured in real time: 50–59 ms; over QUIC with
+the blasts 131–190 KB/s a client, walking alone 25–26 KB/s.
+
+**Checked:** `cargo test --workspace --no-fail-fast` 439 passed, 0 failed, 12 ignored (as before); `tp-net`'s 7 + 11 tests (codec, poses, QUIC loopback, the mirror's
+cells after a blast, a dig and a late join with its renderer told of the crater, fragments, actors and foresight, a listen server's two
+`player`s, a construction seen by another, public states, the hour and blasts, a client's grab, a cut tree, the models and the
+palette, a client driving); `cargo check --target wasm32-unknown-unknown` of the core crates and `tp-net --no-default-features`;
+`cargo check` of `tp-net`, `tp-game`, the demo and `tp-server` with `steam`; Steam itself: the client started with app 480, the relays
+asked for, the listener took its id; a session with oneself carries nothing: **a real P2P session needs two accounts on two machines,
+not tried**. Nothing committed.
+
+**Left:** vehicles' own foresight (drawn where the server has them now); soft bodies' lattices; vehicles spawned while the world runs
+on a client; a single limb's limpness; the server's persistence (SQLite); Steam lobbies and its back-pressure; interest by tall edits
+seen from afar.

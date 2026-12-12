@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "The exploration demo: a scene, a character, vehicles, tools, torches and weather, on the game SDK alone"
 
+[features]
+# Steam's P2P (`--steam-host`, `--steam-join=<steam id>`): needs the Steam client at run time
+steam = ["tp-game/steam"]
+
 [dependencies]
 tp-game = { path = "../../crates/tp-game" }
 tp-scene = { path = "../../crates/tp-scene" }
@@ -12,3 +16,4 @@ tp-sdk = { path = "../../crates/tp-sdk" }
 tp-world = { path = "../../crates/tp-world" }
 egui.workspace = true
 glam.workspace = true
+serde_json.workspace = true

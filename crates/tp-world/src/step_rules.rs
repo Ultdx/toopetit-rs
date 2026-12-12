@@ -81,6 +81,8 @@ pub struct RulesState {
     pub(crate) next_answer: AnswerId,
     pub(crate) seed: u32,
     pub(crate) started: bool,
+    /// A server's copy of the events (`tp-net`: its clients get them, the host's own game takes the others).
+    pub(crate) net: Option<(Vec<Value>, Vec<(String, Value)>)>,
 }
 
 impl RulesState {
@@ -155,11 +157,17 @@ impl StepContext<'_> {
 
     /// An event for every page (and every client of a server), with the next state.
     pub fn emit(&mut self, event: Value) {
+        if let Some((all, _)) = self.state.net.as_mut() {
+            all.push(event.clone());
+        }
         self.state.events.push(event);
     }
 
     /// An event for one player only (its id; `""` the local player's own).
     pub fn send(&mut self, player: &str, event: Value) {
+        if let Some((_, sent)) = self.state.net.as_mut() {
+            sent.push((player.to_string(), event.clone()));
+        }
         self.state.sent.push((player.to_string(), event));
     }
 
@@ -194,7 +202,9 @@ impl VoxelWorld {
     /// The game's rules of each step (`initialize({ rules })`, `startServer({ stepRules })`): they start at the next step.
     pub fn set_rules(&mut self, rules: Box<dyn StepRules>) {
         self.rules = rules;
+        let net = self.rules_state.net.take();
         self.rules_state = RulesState::new(self.seed);
+        self.rules_state.net = net;
     }
 
     /// An action of the game for the rules (`SimulationClient.action`, a server's `ctx.action`), taken before the next step: its name,
@@ -207,6 +217,53 @@ impl VoxelWorld {
     /// The events the rules emitted since the last call (`take`).
     pub fn take_events(&mut self) -> Vec<Value> {
         std::mem::take(&mut self.rules_state.events)
+    }
+
+    /// The rules' events copied for a server's clients from now on ([`Self::take_net_events`]).
+    pub fn enable_net_events(&mut self) {
+        if self.rules_state.net.is_none() {
+            self.rules_state.net = Some((Vec::new(), Vec::new()));
+        }
+        if self.net_effects.is_none() {
+            self.net_effects = Some((Vec::new(), Vec::new()));
+        }
+        if self.net_more.is_none() {
+            self.net_more = Some((Vec::new(), Vec::new()));
+        }
+    }
+
+    /// The water's commands and the blasts since the last call, for a server's clients (each blast with whose it was).
+    pub fn take_net_more(&mut self) -> (Vec<Command>, Vec<(glam::DVec3, f64, String)>) {
+        match self.net_more.as_mut() {
+            Some((w, b)) => (std::mem::take(w), std::mem::take(b)),
+            None => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// The blasts set off since the last call (where, how large, whose).
+    pub fn take_blast_notices(&mut self) -> Vec<(glam::DVec3, f64, String)> {
+        std::mem::take(&mut self.blast_notices)
+    }
+
+    /// The dust clouds and steam puffs raised since the last call, for a server's clients (each with the step that raised it).
+    pub fn take_net_effects(&mut self) -> (Vec<(tp_physics::DustCloudEvent, u64)>, Vec<(glam::Vec3, u64)>) {
+        match self.net_effects.as_mut() {
+            Some((d, s)) => (std::mem::take(d), std::mem::take(s)),
+            None => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// The rules' events since the last call for a server's clients: those to all, those to one player.
+    pub fn take_net_events(&mut self) -> (Vec<Value>, Vec<(String, Value)>) {
+        match self.rules_state.net.as_mut() {
+            Some((all, sent)) => (std::mem::take(all), std::mem::take(sent)),
+            None => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// An event of the server's rules put in a mirror (its game takes it as its world's).
+    pub fn push_mirror_event(&mut self, event: Value) {
+        self.rules_state.events.push(event);
     }
 
     /// The events the rules sent to one player since the last call (`takeSent`), `[player, event]`.

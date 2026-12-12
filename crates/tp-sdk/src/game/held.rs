@@ -29,6 +29,40 @@ pub enum HeldKind {
     Block,
 }
 
+impl HeldKind {
+    pub const ALL: [HeldKind; 9] = [
+        HeldKind::Pickaxe,
+        HeldKind::Axe,
+        HeldKind::Shovel,
+        HeldKind::Rifle,
+        HeldKind::Grenade,
+        HeldKind::Torch,
+        HeldKind::Flamethrower,
+        HeldKind::WaterHose,
+        HeldKind::Block,
+    ];
+
+    /// Its name (a player's public state carries it: the others make the same tool in its hand).
+    pub fn name(self) -> &'static str {
+        match self {
+            HeldKind::Pickaxe => "pickaxe",
+            HeldKind::Axe => "axe",
+            HeldKind::Shovel => "shovel",
+            HeldKind::Rifle => "rifle",
+            HeldKind::Grenade => "grenade",
+            HeldKind::Torch => "torch",
+            HeldKind::Flamethrower => "flamethrower",
+            HeldKind::WaterHose => "water-hose",
+            HeldKind::Block => "block",
+        }
+    }
+
+    /// The kind of that name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.name() == name)
+    }
+}
+
 /// A tool held by a character (or shown in first-person view).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldTool {

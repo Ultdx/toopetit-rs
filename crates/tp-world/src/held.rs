@@ -19,6 +19,8 @@ impl VoxelWorld {
             }
         }
         self.physics.filter_meta.remove(&oid);
+        // (this world's view alone: never sent, its poses never sent)
+        self.visual_objects.insert(oid);
         oid
     }
 }

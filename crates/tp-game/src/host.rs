@@ -2,10 +2,15 @@
 //! game's hooks called around each step ([`Game`]), the world drawn as it is ([`crate::WorldSync`]), its events handed to the game, the
 //! camera where the game puts it, the game's interface drawn over the image.
 //!
+//! Multiplayer ([`NetMode`], `tp-net`): `Host` serves the world the host plays to clients (QUIC, Steam's P2P), its frames taken before
+//! the steps and its states published after them; `Join` plays a server's world: the scene the server names, made a mirror of it, the
+//! game's commands sent there. The game's code is the same either way.
+//!
 //! Input: the motion keys (WASD or the arrows), Space, Shift, Ctrl and C are held as the game SDK's [`Controls`]; the mouse looks around
 //! while the cursor is captured (a click in the image captures it, Escape lets it go) or while the right button is held. Every other key
 //! and the buttons go to the game.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -35,6 +40,32 @@ pub struct HostOptions {
     pub size: (u32, u32),
     /// `--shot`: the image saved there after so many seconds, then the game closes (a test's, a bench's).
     pub shot: Option<(PathBuf, f64)>,
+    /// Alone, hosting the world for others, or joining another's.
+    pub net: NetMode,
+    /// With others: the id the game gives its player's character (`player`), the others' then `player__<their number>`: their
+    /// nicknames drawn over their heads.
+    pub name_tags: Option<String>,
+    /// Folders a joining client reads the server's characters' models from besides `scenes_dir` (the engine's scenes).
+    pub asset_dirs: Vec<PathBuf>,
+}
+
+/// How a game plays with others.
+#[derive(Debug, Clone, Default)]
+pub enum NetMode {
+    /// Alone.
+    #[default]
+    Solo,
+    /// The world played here served to clients: on QUIC at `bind` (`0.0.0.0:7777`), and on Steam's P2P with `steam`.
+    Host { bind: Option<String>, steam: bool, nickname: String },
+    /// A server's world played here: `address` its QUIC address (`host:7777`) or `steam:<steam id>`.
+    Join { address: String, nickname: String },
+}
+
+/// The game's link to others, as the host keeps it.
+enum Net {
+    Solo,
+    Host(Box<tp_net::NetServer>),
+    Join(Box<tp_net::NetClient>),
 }
 
 impl HostOptions {
@@ -47,6 +78,9 @@ impl HostOptions {
             shaders_dir: ShaderLibrary::default_dir(),
             size: (1280, 720),
             shot: None,
+            net: NetMode::Solo,
+            name_tags: None,
+            asset_dirs: Vec::new(),
         }
     }
 }
@@ -86,6 +120,9 @@ pub struct GameContext<'a> {
     /// Whether the mouse cursor is currently captured for mouselook.
     pub cursor_captured: bool,
     asks: &'a mut Asks,
+    players: &'a [(u32, String)],
+    me: u32,
+    publics: &'a HashMap<u32, serde_json::Value>,
 }
 
 /// What the hooks asked of the host this frame.
@@ -98,6 +135,7 @@ struct Asks {
     events: Vec<GameEvent>,
     capture: Option<bool>,
     sun_hour: Option<Option<f32>>,
+    public: Option<serde_json::Value>,
 }
 
 impl GameContext<'_> {
@@ -128,6 +166,27 @@ impl GameContext<'_> {
     /// The game closes.
     pub fn quit(&mut self) {
         self.asks.quit = true;
+    }
+    /// The players of the game (their number and nickname: the host's 0), when it is played with others.
+    pub fn players(&self) -> &[(u32, String)] {
+        self.players
+    }
+    /// This player's number in the game (0: alone, or the host; a client's from 1).
+    pub fn me(&self) -> u32 {
+        self.me
+    }
+    /// This player's public state (the game's own: its tool in hand, a gesture…), shown to the others ([`Self::public_of`]).
+    pub fn set_public(&mut self, v: serde_json::Value) {
+        self.asks.public = Some(v);
+    }
+    /// Player `handle`'s public state, as it last set it (`None` for this player's own, or none set).
+    pub fn public_of(&self, handle: u32) -> Option<&serde_json::Value> {
+        self.publics.get(&handle)
+    }
+    /// The id of player `handle`'s actor in this world, the game naming its own `base` (`player`): its own `base`, another's
+    /// `base__<handle>` (the host's `base__0`).
+    pub fn actor_of(&self, handle: u32, base: &str) -> String {
+        if handle == self.me { base.to_string() } else { format!("{base}__{handle}") }
     }
 }
 
@@ -161,6 +220,11 @@ struct Running {
     game: Box<dyn Game>,
     pump: EventPump,
     asks: Asks,
+    net: Net,
+    players: Vec<(u32, String)>,
+    me: u32,
+    publics: HashMap<u32, serde_json::Value>,
+    name_tags: Option<String>,
     held: Held,
     captured: bool,
     looking: bool,
@@ -262,21 +326,47 @@ impl Running {
         renderer.tree_lod.coarse_ahead = 4.0;
         renderer.tree_lod.follow_asks = true;
         renderer.tree_lod.prefetch_regions = true;
+        // (joining: the server's welcome first, its scene the one played)
+        let mut net = Net::Solo;
+        let mut scene = options.scene.clone();
+        if let NetMode::Join { address, nickname } = &options.net {
+            let client = join(address, nickname)?;
+            scene = client.welcome.as_ref().map(|w| w.scene.clone()).unwrap_or(scene);
+            net = Net::Join(Box::new(client));
+        }
         let source = FsAssetSource::new(&options.scenes_dir);
-        let loaded = load_scene(&options.scene, &source).map_err(|e| format!("scene '{}': {e}", options.scene))?;
+        let loaded = load_scene(&scene, &source).map_err(|e| format!("scene '{scene}': {e}"))?;
         let camera = renderer.load_scene(&ctx, &loaded).map_err(|e| format!("renderer: {e}"))?;
         let _ = renderer.warm_up(&ctx, &camera, config.width, config.height, 32);
-        let mut world = Box::new(VoxelWorld::from_loaded_scene(&loaded));
+        // (the world as a server and its clients make theirs: `tp_net::game_world`)
+        let mut world = Box::new(tp_net::game_world(&loaded, 0));
         if !world.particle_water.particles.is_empty() {
             if let Some(gpu) = tp_render::WaterPbfGpu::new(&ctx) {
                 world.set_water_gpu(Some(Box::new(gpu)));
             }
         }
-        world.terrain.snow_on_edits = true;
-        world.blast_loose = 0.1;
-        world.granular_flow = true;
-        world.play_water(&loaded, tp_world::WATER_SPEED);
-        world.terrain.start_pool(0);
+        world.focus = DVec3::from_array(camera.eye);
+        match (&mut net, &options.net) {
+            (Net::Join(client), _) => {
+                client.attach(&mut world);
+                // (the characters' models the server's game added, added here first in its order: the palettes grow alike)
+                let models = client.welcome.as_ref().map(|w| w.models.clone()).unwrap_or_default();
+                let dirs: Vec<FsAssetSource> =
+                    std::iter::once(&options.scenes_dir).chain(&options.asset_dirs).map(FsAssetSource::new).collect();
+                let sources: Vec<&dyn tp_scene::AssetSource> = dirs.iter().map(|d| d as &dyn tp_scene::AssetSource).collect();
+                let grew = tp_sdk::game::characters::add_models(&mut world, &models, &sources);
+                if grew {
+                    renderer.extend_palette(&ctx, &world.palette);
+                }
+            }
+            (_, NetMode::Host { bind, steam, nickname }) => {
+                let mut server = host(&scene, bind.as_deref(), *steam, nickname)?;
+                // (the world as the scene made it, before the game adds its own: what every client makes itself)
+                server.start(&mut world);
+                net = Net::Host(Box::new(server));
+            }
+            _ => {}
+        }
         let aspect = config.width as f64 / config.height.max(1) as f64;
         let mut sync = WorldSync::new(&ctx, &mut renderer, &mut world, &camera, aspect);
         let egui_ctx = egui::Context::default();
@@ -299,6 +389,12 @@ impl Running {
                 scenes_dir: &options.scenes_dir,
                 cursor_captured: false,
                 asks: &mut asks,
+                players: &[],
+                publics: &HashMap::new(),
+                me: match &net {
+                    Net::Join(c) => c.welcome.as_ref().map_or(0, |w| w.handle),
+                    _ => 0,
+                },
             };
             game.init(&mut cx);
         }
@@ -320,6 +416,14 @@ impl Running {
             game,
             pump: EventPump::new(),
             asks,
+            me: match &net {
+                Net::Join(c) => c.welcome.as_ref().map_or(0, |w| w.handle),
+                _ => 0,
+            },
+            net,
+            players: Vec::new(),
+            publics: HashMap::new(),
+            name_tags: options.name_tags.clone(),
             held: Held::default(),
             captured: false,
             looking: false,
@@ -342,13 +446,17 @@ impl Running {
             scenes_dir: &self.scenes_dir,
             cursor_captured: self.captured,
             asks: &mut self.asks,
+            players: &self.players,
+            me: self.me,
+            publics: &self.publics,
         };
         let out = f(self.game.as_mut(), &mut cx);
         if let Some(cap) = self.asks.capture.take() {
             self.capture(cap);
         }
         if let Some(hour) = self.asks.sun_hour.take() {
-            self.renderer.options.time_of_day = hour;
+            // (the world's hour, the same for every player: sent to the server by a client)
+            self.world.apply_command(tp_world::Command::SunHour { hour });
         }
         out
     }
@@ -366,14 +474,56 @@ impl Running {
         let dt = (now - self.last).as_secs_f64().clamp(1e-4, 0.1);
         self.last = now;
         self.world.focus = DVec3::from_array(self.camera.eye);
+        // (the others: their frames before the steps, a state of the world after them)
+        match &mut self.net {
+            Net::Host(server) => {
+                server.receive(&mut self.world);
+                self.players = server.players();
+                self.publics = self.players.iter().filter_map(|(h, _)| server.public_of(*h).map(|v| (*h, v.clone()))).collect();
+                self.publics.remove(&0);
+            }
+            Net::Join(client) => {
+                client.pump(&mut self.world);
+                // (what the server refused, and what is wrong with this world, shown)
+                if let Some((_, why)) = client.replies.drain(..).last() {
+                    self.asks.toast = Some((format!("The server: {why}"), Instant::now() + std::time::Duration::from_secs(4)));
+                }
+                if let Some(p) = &client.problem {
+                    self.asks.toast = Some((format!("Multiplayer: {p}"), Instant::now() + std::time::Duration::from_secs(2)));
+                }
+                self.players.clone_from(&client.players);
+                self.publics = client.publics.iter().map(|(k, v)| (*k, v.clone())).collect();
+                if !client.is_open() && !self.asks.quit {
+                    self.asks.toast = Some(("The server closed the connection".into(), Instant::now() + std::time::Duration::from_secs(30)));
+                }
+            }
+            Net::Solo => {}
+        }
         let steps = self.world.pace.advance(dt);
         for i in 0..steps {
             if i + 1 == steps {
                 self.sync.before_step(&self.world);
             }
             self.call(0.0, |g, cx| g.fixed_update(cx));
+            if let Net::Host(server) = &mut self.net {
+                server.before_step(&mut self.world);
+            }
             let _ = self.world.step(FIXED_DT);
+            if let Net::Host(server) = &mut self.net {
+                server.publish(&mut self.world);
+            }
             self.call(1.0, |g, cx| g.after_step(cx));
+        }
+        // (this player's public state, then a client's commands of this frame sent at once)
+        if let Some(v) = self.asks.public.take() {
+            match &mut self.net {
+                Net::Host(server) => server.set_host_public(v),
+                Net::Join(client) => client.set_public(v),
+                Net::Solo => {}
+            }
+        }
+        if let Net::Join(client) = &mut self.net {
+            client.flush(&mut self.world);
         }
         let aspect = self.config.width as f64 / self.config.height.max(1) as f64;
         self.sync.water(&self.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
@@ -398,6 +548,7 @@ impl Running {
         let _ = std::mem::take(&mut self.touched);
         self.sync.objects_at(&mut self.world, &mut self.renderer, alpha);
         self.sync.terrain(&mut self.world, &mut self.renderer);
+        self.renderer.options.time_of_day = self.world.sun_hour;
         let mut shakes = std::mem::take(&mut self.asks.shakes);
         let shaken = crate::shake_camera(&self.camera, &mut shakes);
         self.asks.shakes = shakes;
@@ -431,6 +582,9 @@ impl Running {
         let raw = self.egui_state.take_egui_input(&self.window);
         let egui_ctx = self.egui_ctx.clone();
         let mut asks = std::mem::take(&mut self.asks);
+        let status = self.net_status();
+        let tags = self.name_tags_now(&shaken);
+        let ppp = self.window.scale_factor() as f32;
         let full = {
             let mut cx = GameContext {
                 world: &mut self.world,
@@ -440,10 +594,28 @@ impl Running {
                 scenes_dir: &self.scenes_dir,
                 cursor_captured: self.captured,
                 asks: &mut asks,
+                players: &self.players,
+                me: self.me,
+                publics: &self.publics,
             };
             let game = self.game.as_mut();
             egui_ctx.run_ui(raw, |ctx| {
                 game.ui(ctx, &mut cx);
+                // (the others' nicknames over their heads)
+                for (x, y, name, fade) in &tags {
+                    let p = egui::pos2(*x / ppp, *y / ppp);
+                    let color = egui::Color32::from_white_alpha((255.0 * fade) as u8);
+                    let painter = ctx.layer_painter(egui::LayerId::background());
+                    let galley = painter.layout_no_wrap(name.clone(), egui::FontId::proportional(15.0), color);
+                    let at = p - egui::vec2(galley.size().x / 2.0, galley.size().y);
+                    painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand(3.0), 4.0, egui::Color32::from_black_alpha((120.0 * fade) as u8));
+                    painter.galley(at, galley, color);
+                }
+                if let Some(line) = &status {
+                    egui::Area::new(egui::Id::new("tp-game-net")).anchor(egui::Align2::RIGHT_TOP, [-10.0, 8.0]).show(ctx, |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(egui::RichText::new(line.as_str()).small()));
+                    });
+                }
                 if let Some((msg, until)) = cx.asks.toast.as_ref().filter(|(_, until)| Instant::now() < *until) {
                     let _ = until;
                     egui::Area::new(egui::Id::new("tp-game-toast")).anchor(egui::Align2::CENTER_TOP, [0.0, 12.0]).show(ctx, |ui| {
@@ -457,7 +629,7 @@ impl Running {
             self.capture(cap);
         }
         if let Some(hour) = self.asks.sun_hour.take() {
-            self.renderer.options.time_of_day = hour;
+            self.world.apply_command(tp_world::Command::SunHour { hour });
         }
         self.egui_state.handle_platform_output(&self.window, full.platform_output);
         let clipped = self.egui_ctx.tessellate(full.shapes, self.window.scale_factor() as f32);
@@ -492,6 +664,109 @@ impl Running {
         output.present();
         done || self.asks.quit
     }
+}
+
+impl Running {
+    /// The others' nicknames over their characters' heads as the camera `c` sees them (120 m at most, paler farther): their place on
+    /// the image (pixels), the name, its opacity.
+    fn name_tags_now(&self, c: &Camera) -> Vec<(f32, f32, String, f32)> {
+        let Some(base) = &self.name_tags else { return Vec::new() };
+        if matches!(self.net, Net::Solo) {
+            return Vec::new();
+        }
+        let (w, h) = (self.config.width as f64, self.config.height as f64);
+        let (sy, cy) = c.yaw.sin_cos();
+        let cp = c.pitch.cos();
+        let forward = DVec3::new(sy * cp, c.pitch.sin(), -cy * cp);
+        let right = forward.cross(DVec3::Y).normalize_or_zero();
+        let up = right.cross(forward);
+        let tan = (c.fov_deg as f64 * std::f64::consts::PI / 360.0).tan();
+        let eye = DVec3::from_array(c.eye);
+        let mut out = Vec::new();
+        for (handle, name) in &self.players {
+            if *handle == self.me {
+                continue;
+            }
+            let id = format!("{base}__{handle}");
+            let Some(a) = self.world.model_actors.list.iter().find(|a| a.id == id) else { continue };
+            let height = a.capsule.map_or(1.7, |k| k[0]);
+            let d = DVec3::from_array(a.p) + DVec3::Y * (height + 0.35) - eye;
+            let z = d.dot(forward);
+            if z < 0.3 || z > 120.0 {
+                continue;
+            }
+            let (x, y) = (d.dot(right) / (z * tan * w / h), d.dot(up) / (z * tan));
+            if x.abs() > 1.1 || y.abs() > 1.1 {
+                continue;
+            }
+            let fade = (1.0 - (z - 40.0).max(0.0) / 80.0).clamp(0.25, 1.0) as f32;
+            out.push((((x + 1.0) * 0.5 * w) as f32, ((1.0 - y) * 0.5 * h) as f32, name.clone(), fade));
+        }
+        out
+    }
+
+    /// The line the host shows of the game's link (`None` alone): its role, its players, its ping and traffic.
+    fn net_status(&self) -> Option<String> {
+        let names = |p: &[(u32, String)]| p.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
+        match &self.net {
+            Net::Solo => None,
+            Net::Host(s) => Some(format!("hosting · {} players: {} · {:.0} KB sent", self.players.len(), names(&self.players), s.stats.bytes as f64 / 1024.0)),
+            Net::Join(c) => Some(format!(
+                "joined · ping {:.0} ms · {} players: {} · ↓ {:.0} KB",
+                c.stats.rtt_ms,
+                self.players.len(),
+                names(&self.players),
+                c.stats.bytes_in as f64 / 1024.0
+            )),
+        }
+    }
+}
+
+/// A server's welcome, waited for (10 s at most): QUIC at `address`, or Steam's P2P (`steam:<id>`).
+fn join(address: &str, nickname: &str) -> Result<tp_net::NetClient, String> {
+    let conn: Box<dyn tp_net::Connection> = match address.strip_prefix("steam:") {
+        Some(id) => steam_connect(id)?,
+        None => Box::new(tp_net::quic::QuicConnection::connect(address, std::time::Duration::from_secs(10))?),
+    };
+    let mut client = tp_net::NetClient::connect(conn, &tp_net::ClientOptions { nickname: nickname.to_string(), scene: None });
+    let start = Instant::now();
+    loop {
+        if client.poll_welcome()?.is_some() {
+            println!("joined {address}: scene '{}', player {}", client.welcome.as_ref().unwrap().scene, client.welcome.as_ref().unwrap().handle);
+            return Ok(client);
+        }
+        if start.elapsed().as_secs_f64() > 10.0 {
+            return Err(format!("{address}: no welcome in 10 s"));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[cfg(feature = "steam")]
+fn steam_connect(id: &str) -> Result<Box<dyn tp_net::Connection>, String> {
+    let id: u64 = id.parse().map_err(|_| format!("steam:{id}: a Steam id (a number) expected"))?;
+    Ok(Box::new(tp_net::steam::SteamConnection::connect(id)?))
+}
+
+#[cfg(not(feature = "steam"))]
+fn steam_connect(_id: &str) -> Result<Box<dyn tp_net::Connection>, String> {
+    Err("built without Steam (the `steam` feature)".into())
+}
+
+/// The server of the world played here: QUIC on `bind` (`0.0.0.0:7777` by default), Steam's P2P with `steam`.
+fn host(scene: &str, bind: Option<&str>, steam: bool, nickname: &str) -> Result<tp_net::NetServer, String> {
+    let mut options = tp_net::ServerOptions::new(scene);
+    options.host = Some(nickname.to_string());
+    let mut server = tp_net::NetServer::new(options);
+    let bind = bind.unwrap_or("0.0.0.0:7777");
+    server.listen(Box::new(tp_net::quic::QuicListener::bind(bind)?));
+    if steam {
+        #[cfg(feature = "steam")]
+        server.listen(Box::new(tp_net::steam::SteamListener::start(None)?));
+        #[cfg(not(feature = "steam"))]
+        return Err("built without Steam (the `steam` feature)".into());
+    }
+    Ok(server)
 }
 
 impl ApplicationHandler for Host {

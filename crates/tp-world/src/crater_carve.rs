@@ -317,6 +317,7 @@ fn write_crater_bricks(
                     vol.dirty.remove(&key);
                     col.mass += mass_delta * 1e-6;
                     col.written.insert(key);
+                    col.net_written.insert(key);
                     if !made.contains(&key) {
                         col.edited_bricks.insert(key);
                     }
@@ -328,6 +329,7 @@ fn write_crater_bricks(
                     vol.dirty.remove(&key);
                     col.mass += mass * 1e-6;
                     col.written.insert(key);
+                    col.net_written.insert(key);
                     if !made.contains(&key) {
                         col.edited_bricks.insert(key);
                     }
@@ -883,6 +885,7 @@ impl CraterJob {
                 }
                 col.mass += res.mass[i] * 1e-6;
                 col.written.insert(key);
+                col.net_written.insert(key);
                 if !run.made.contains(&key) {
                     col.edited_bricks.insert(key);
                 }

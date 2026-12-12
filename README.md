@@ -29,6 +29,10 @@ in-process Rapier, threads, `wgpu` on Vulkan, DX12 and Metal).
   height fog, reflections, and optional image styles.
 - **Games.** A game SDK (`tp_sdk::game`: controls, characters, vehicles, camera rig, tools, weather) over a host that runs the world at
   60 Hz; the editor uses the same controllers.
+- **Multiplayer.** One authoritative world, its players' worlds mirrors of it: what can be made again (terrain, craters, scattered
+  objects) never travels, edits and moving bodies do, deflated and by priority; the others drawn 50 ms behind, the player's own
+  character foreseen. A dedicated server, or a player hosting its own world; QUIC, or Steam's P2P
+  ([`docs/architecture/networking.md`](docs/architecture/networking.md)).
 
 <p align="center">
   <img src="docs/reports/2026-12-08-forest-craters.webp" width="49%" alt="Blast craters across test-forest's meadow, the wood behind">
@@ -69,6 +73,11 @@ cargo run --release -p tp-app -- --scene=test-forest
 # The starter game, written on the game SDK alone
 cargo run --release -p exploration-demo -- --scene=demo
 
+# Multiplayer: a dedicated server, players joining it or hosting their own world (QUIC on UDP 7777)
+cargo run --release -p tp-server -- --scene=demo
+cargo run --release -p exploration-demo -- --join=127.0.0.1:7777 --name=alice
+cargo run --release -p exploration-demo -- --host --name=bob
+
 # Benchmarks and checks (shaders, column, ragdoll, gpu, collapse, crash, water, load, stream, play...)
 cargo run --release -p tp-bench -- shaders
 cargo run --release -p tp-bench -- ragdoll --count=16,32
@@ -92,10 +101,12 @@ and redo, `F5` to reload the scene from disk, `F3` for the panels.
 | `tp-physics` | Rapier with a floating origin, voxel contacts, granular matter, fractures, structures, crashes, vehicles, water |
 | `tp-world` | The simulated world: streamed terrain, objects, actors, water, fire, weather, game rules |
 | `tp-render` | The `wgpu` renderer and its WGSL shaders (`shaders/`, hot-reloaded) |
-| `tp-game` | The game host: a window and the world stepped at 60 Hz around a game |
+| `tp-game` | The game host: a window and the world stepped at 60 Hz around a game, alone, hosting or joining |
+| `tp-net` | Multiplayer: the protocol, the server over a world, the clients' mirror worlds, QUIC and Steam transports |
 | `tp-app` | The editor and sandbox (`winit`, `wgpu`, `egui`) |
 | `games/exploration-demo` | The starter game |
 | `tools/tp-bench`, `tools/tp-bake` | Benchmarks and validation; the off-line model baker |
+| `tools/tp-server` | The dedicated multiplayer server |
 | `tools/oracle` | Node scripts that dump the TypeScript engine's results as golden data |
 
 The core crates (`tp-math`, `tp-voxel`, `tp-scene`, `tp-sdk`, `tp-physics`, `tp-world`) never depend on `wgpu`, `winit` or `egui`, and

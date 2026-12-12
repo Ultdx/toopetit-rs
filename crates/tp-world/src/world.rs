@@ -225,8 +225,8 @@ pub struct VoxelWorld {
     pub(crate) fell_from: FxHashMap<ObjectId, DVec3>,
     pub dust_clouds: Vec<DustCloudEvent>,
     /// Dust clouds and steam puffs of the steps before, with the step that raised them, until the page takes them.
-    dust_queue: Vec<(DustCloudEvent, u64)>,
-    steam_queue: Vec<(Vec3, u64)>,
+    pub(crate) dust_queue: Vec<(DustCloudEvent, u64)>,
+    pub(crate) steam_queue: Vec<(Vec3, u64)>,
     pub transactions: TransactionLog,
     /// The game's rules of each step (`step_rules.rs`, `set_rules`), and what their runner keeps between steps.
     pub(crate) rules: Box<dyn StepRules>,
@@ -299,6 +299,23 @@ pub struct VoxelWorld {
     /// The objects `place/v1` made (`placed-N`).
     pub(crate) placed_seq: u64,
     default_humanoid: Arc<VoxelModel>,
+    /// A client's world (`tp-net`): a mirror of a server's, its game's commands sent there rather than applied (`mirror.rs`).
+    pub mirror: Option<crate::mirror::MirrorLink>,
+    /// The objects made for this world's own view alone (a tool in a character's hand, `add_held_object`): never sent to the others
+    /// (`tp-net`), and on a mirror their commands applied here only.
+    pub visual_objects: FxHashSet<ObjectId>,
+    /// The hour of the day the world is drawn at (`Command::SunHour`; `None`: the scene's).
+    pub sun_hour: Option<f32>,
+    /// The blasts set off by a command, with whose (`command_player`; `""` the local player's, `"server"` a mirror's other players'):
+    /// a game shows the others' flash and shake (`EventPump`), 64 at most.
+    pub blast_notices: Vec<(DVec3, f64, String)>,
+    /// A server's copy of the water's commands and of the blasts (`tp-net`).
+    pub(crate) net_more: Option<(Vec<Command>, Vec<(DVec3, f64, String)>)>,
+    /// A server's copy of the dust clouds and steam puffs raised (`tp-net`: the renderer's `take_effects` drains the others).
+    pub(crate) net_effects: Option<(Vec<(DustCloudEvent, u64)>, Vec<(Vec3, u64)>)>,
+    /// The player whose command is being applied (`commandPlayer`, set by a server around `apply_command`; `""` the local player): its
+    /// grab, the author of its transactions.
+    pub command_player: String,
 }
 
 impl VoxelWorld {
@@ -361,6 +378,13 @@ impl VoxelWorld {
             transactions: TransactionLog::new(),
             rules: Box::new(NoRules),
             rules_state: RulesState::new(731),
+            mirror: None,
+            visual_objects: FxHashSet::default(),
+            sun_hour: None,
+            blast_notices: Vec::new(),
+            net_more: None,
+            net_effects: None,
+            command_player: String::new(),
             seed: 731,
             pace: StepPace::default(),
             tick: 0,
@@ -1090,6 +1114,7 @@ impl VoxelWorld {
 
     /// Remove an object and its physics/static registrations cleanly.
     pub fn remove_object(&mut self, oid: ObjectId) {
+        self.visual_objects.remove(&oid);
         if let Some(obj) = self.objects.remove(oid) {
             if let Some(h) = obj.body {
                 self.physics.remove_body(h);
@@ -1419,6 +1444,13 @@ impl VoxelWorld {
         // (a regional object read through its design where its bricks are not generated, `regional.rs`)
         let limit = hit.as_ref().map_or(max_dist_m, |h| h.distance_m);
         let hit = self.regional_ray(origin, d, limit).or(hit);
+        // (a mirror's moving objects: no bodies to cast against, their cells walked instead)
+        let hit = if self.mirror.is_some() && d != DVec3::ZERO {
+            let limit = hit.as_ref().map_or(max_dist_m, |h| h.distance_m);
+            self.mirror_object_ray(origin, d, limit).or(hit)
+        } else {
+            hit
+        };
         let reach = hit.as_ref().map_or(max_dist_m, |h| h.distance_m);
         if self.model_actors.list.is_empty() || d == DVec3::ZERO {
             return hit;
@@ -1459,7 +1491,48 @@ impl VoxelWorld {
     }
 
     /// Execute a single typed [`Command`] immediately.
-    pub fn apply_command(&mut self, cmd: Command) -> CommandOutcome {
+    pub fn apply_command(&mut self, mut cmd: Command) -> CommandOutcome {
+        // (a mirror's game commands go to its server: the actors' commands are applied here too, the game reads its character at once)
+        if let Some(m) = self.mirror.as_mut() {
+            // (a construction made here at once too, by an id of its own: the server's is the same, the player's)
+            if let Command::CreateStructure { id: id @ None, .. } = &mut cmd {
+                m.made += 1;
+                *id = Some(format!("structure-{}-{}", self.tick, m.made));
+            }
+            // (a command on an object of its own alone: applied here only)
+            if let Command::SetPose { object, .. } | Command::SetVelocity { object, .. } = &cmd {
+                if self.visual_objects.contains(object) {
+                    return self.apply_command_here(cmd);
+                }
+            }
+            // (the actors its game spawns are its own: stepped here, foreseen)
+            if let Command::ModelActor(v) = &cmd {
+                let id = v.get("id").and_then(|i| i.as_str()).unwrap_or_default().to_string();
+                match v.get("type").and_then(|t| t.as_str()) {
+                    Some("actor-spawn/v1") => {
+                        m.own_actors.insert(id);
+                    }
+                    Some("actor-remove/v1") => {
+                        m.own_actors.remove(&id);
+                        m.foresight.remove(&id);
+                    }
+                    _ => {}
+                }
+            }
+            let local = matches!(&cmd, Command::ModelActor(_) | Command::CreateStructure { .. });
+            m.outbox.push((self.tick, cmd.clone()));
+            if !local {
+                return CommandOutcome::Sent;
+            }
+        }
+        self.apply_command_here(cmd)
+    }
+
+    /// A command applied to this world whatever it is (a mirror's own: what its server sent).
+    pub fn apply_command_here(&mut self, cmd: Command) -> CommandOutcome {
+        if self.transactions.author != self.command_player {
+            self.transactions.author.clone_from(&self.command_player);
+        }
         // (the bricks of the regional objects it writes, generated first; what it wrote in them edited at once, read as written)
         self.regional_before(&cmd);
         let out = self.run_command(cmd);
@@ -1578,7 +1651,19 @@ impl VoxelWorld {
             } => {
                 // (the matter there changes: the water reads its ground again before its next step, `waterEdits`)
                 self.note_water_edit(center, radius_m + 0.1);
-                CommandOutcome::Explode(self.explode(center, radius_m, force, ignite, seed))
+                let r = self.explode(center, radius_m, force, ignite, seed);
+                let notice = (center, radius_m, self.command_player.clone());
+                if let Some((_, b)) = self.net_more.as_mut() {
+                    b.push(notice.clone());
+                }
+                if self.blast_notices.len() < 64 {
+                    self.blast_notices.push(notice);
+                }
+                CommandOutcome::Explode(r)
+            }
+            Command::SunHour { hour } => {
+                self.sun_hour = hour.filter(|h| h.is_finite()).map(|h| h.rem_euclid(24.0));
+                CommandOutcome::Ok
             }
             Command::ModifyVolume {
                 shape,
@@ -1747,12 +1832,30 @@ impl VoxelWorld {
                 self.pace.target_scale = scale.clamp(0.05, 2.0);
                 CommandOutcome::Ok
             }
-            Command::WaterPour { wx, wz, volume_m3 } => self.water_command(WaterCommand::Pour { wx, wz, volume_m3 }),
-            Command::WaterSource { wx, wz, depth_cells } => self.water_command(WaterCommand::SetSource { wx, wz, depth_cells }),
+            Command::WaterPour { wx, wz, volume_m3 } => {
+                if let Some((w, _)) = self.net_more.as_mut() {
+                    w.push(Command::WaterPour { wx, wz, volume_m3 });
+                }
+                self.water_command(WaterCommand::Pour { wx, wz, volume_m3 })
+            }
+            Command::WaterSource { wx, wz, depth_cells } => {
+                if let Some((w, _)) = self.net_more.as_mut() {
+                    w.push(Command::WaterSource { wx, wz, depth_cells });
+                }
+                self.water_command(WaterCommand::SetSource { wx, wz, depth_cells })
+            }
             Command::WaterFlow { wx, wz, rate_l_per_s, drain } => {
+                if let Some((w, _)) = self.net_more.as_mut() {
+                    w.push(Command::WaterFlow { wx, wz, rate_l_per_s, drain });
+                }
                 self.water_command(WaterCommand::SetFlow { wx, wz, rate_l_per_s, drain })
             }
-            Command::WaterStop { wx, wz } => self.water_command(WaterCommand::StopSource { wx, wz }),
+            Command::WaterStop { wx, wz } => {
+                if let Some((w, _)) = self.net_more.as_mut() {
+                    w.push(Command::WaterStop { wx, wz });
+                }
+                self.water_command(WaterCommand::StopSource { wx, wz })
+            }
             Command::SetMotor {
                 joint_id,
                 target,
@@ -1872,7 +1975,7 @@ impl VoxelWorld {
                 }
                 if let Some(body) = self.objects.get(object).and_then(|o| o.body) {
                     self.physics.grabs.insert(
-                        String::new(),
+                        self.command_player.clone(),
                         GrabState {
                             object,
                             body,
@@ -1887,13 +1990,14 @@ impl VoxelWorld {
                 }
             }
             Command::GrabMove { target } => {
-                if let Some(g) = self.physics.grabs.get_mut("") {
+                if let Some(g) = self.physics.grabs.get_mut(self.command_player.as_str()) {
                     g.target_world = target;
                 }
                 CommandOutcome::Ok
             }
             Command::GrabRelease => {
-                self.physics.grabs.remove("");
+                let player = self.command_player.clone();
+                self.physics.grabs.remove(&player);
                 CommandOutcome::Ok
             }
             Command::Place(r) => CommandOutcome::Placed(self.place_object(&r)),
@@ -2060,7 +2164,8 @@ impl VoxelWorld {
     }
 
     fn undo(&mut self, mode: UndoMode) -> CommandOutcome {
-        let Some(entry) = self.transactions.pop_undo() else {
+        let player = self.command_player.clone();
+        let Some(entry) = self.transactions.pop_undo_of(&player) else {
             return CommandOutcome::Refused("Nothing to undo".into());
         };
         if mode == UndoMode::Strict {
@@ -2120,7 +2225,8 @@ impl VoxelWorld {
     }
 
     fn redo(&mut self) -> CommandOutcome {
-        let Some(entry) = self.transactions.pop_redo() else {
+        let player = self.command_player.clone();
+        let Some(entry) = self.transactions.pop_redo_of(&player) else {
             return CommandOutcome::Refused("Nothing to redo".into());
         };
         let id = entry.id;
@@ -2775,6 +2881,11 @@ impl VoxelWorld {
 
     /// Execute one deterministic fixed simulation tick (`dt`, normally `1/60 s`).
     pub fn step(&mut self, dt: f64) -> RenderSnapshot {
+        // (a mirror of a server's world writes nothing of its own: `mirror.rs`)
+        if self.mirror.is_some() {
+            self.mirror_step(dt);
+            return self.build_render_snapshot();
+        }
         let t_step = Instant::now();
         self.tick += 1;
         self.time_s += dt;
@@ -2782,8 +2893,12 @@ impl VoxelWorld {
         // several steps or none)
         let raised = self.tick - 1;
         let dust = coalesce_dust(std::mem::take(&mut self.dust_clouds));
-        self.dust_queue.extend(dust.into_iter().map(|e| (e, raised)));
         let steam = self.fire.take_steam();
+        if let Some((d, s)) = self.net_effects.as_mut() {
+            d.extend(dust.iter().map(|e| (*e, raised)));
+            s.extend(steam.chunks_exact(3).map(|p| (Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), raised)));
+        }
+        self.dust_queue.extend(dust.into_iter().map(|e| (e, raised)));
         self.steam_queue.extend(steam.chunks_exact(3).map(|p| (Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32), raised)));
         if self.dust_queue.len() > 256 {
             let extra = self.dust_queue.len() - 256;
@@ -3205,6 +3320,9 @@ impl VoxelWorld {
 
     /// The burning bricks as the page draws their flames and smoke (`world.fires`): x, y, z, heat each.
     pub fn fire_records(&self) -> Vec<f32> {
+        if let Some(m) = &self.mirror {
+            return m.fires.clone();
+        }
         let mut out = Vec::new();
         for e in self.fire.emitters() {
             out.extend_from_slice(&[e.position.x, e.position.y, e.position.z, e.heat]);
@@ -3214,6 +3332,9 @@ impl VoxelWorld {
 
     /// What the page draws as particles (`setParticles`): the debris' segments, then the grains in flight, 12 floats each.
     pub fn particle_segments(&self) -> Vec<f32> {
+        if let Some(m) = &self.mirror {
+            return m.particles.clone();
+        }
         let mut out = self.debris.pack_segments();
         self.granular.pack_segments(&mut out);
         out

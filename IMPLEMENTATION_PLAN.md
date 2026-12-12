@@ -319,6 +319,10 @@ Built in five verified sub-phases:
 
 - Binary protocol preserving `toopetit`'s framing (`Hello`/`Welcome`, origin-relative quantized mm poses, dead reckoning, AOI priority, client prediction, client terrain regeneration with witness hash) over **QUIC (`quinn`)** (unreliable datagrams for poses/inputs + reliable streams for commands/edits/bulk).
 - Multi-world `tokio` host (`tp-server`) running one OS sim thread per world + `rusqlite` WAL persistence + `tp-bench net` 32–64 bot load test.
+- **Status (11/12/2026, branch `multiplayer`):** done as `docs/architecture/networking.md` tells: the protocol and its coding, the
+  server pumped over a borrowed world (`tp-server`, and `tp-game`'s `--host`: a listen server), the clients' mirror worlds (`--join`),
+  QUIC and Steam's P2P (`steam` feature) transports, `tp-bench net`. The client's own prediction, unreliable datagrams, one world per
+  thread of a multi-world host and the SQLite store are not done yet (each named in that file's "Not in v1").
 
 ---
 

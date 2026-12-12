@@ -28,6 +28,7 @@ pub mod fractures;
 mod soft_world;
 mod grain_world;
 pub mod loose;
+pub mod mirror;
 mod scattered;
 pub mod supports;
 pub mod model_actors;

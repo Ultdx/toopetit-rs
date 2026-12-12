@@ -10,10 +10,12 @@ members = [
   "crates/tp-render",
   "crates/tp-game",
   "crates/tp-app",
+  "crates/tp-net",
   "games/exploration-demo",
   "tools/tp-bake",
   "tools/tp-bench",
   "tools/tp-showcase",
+  "tools/tp-server",
 ]
 
 [workspace.package]
