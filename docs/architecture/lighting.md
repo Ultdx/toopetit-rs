@@ -1,0 +1,125 @@
+# Light: what a scene sets of its sun, its sky, its image and its water
+
+Four blocks of a scene, all optional: `environment.light`, `environment.tone`, `water.look`, `water.riverLook`, and `water.sea.foam`. **What is left out is the engine's**,
+the numbers its code had, and a scene without them draws the image it drew. A value out of its range, a name mistaken, a wrong kind of value
+**stops the load** with its name and its range. The example is `scenes/test-light.json`; the checks are `crates/tp-scene/tests/scene_light.rs`,
+`crates/tp-render/tests/scene_light.rs` and the tests of `crates/tp-render/src/water.rs`.
+
+```json
+"environment": {
+  "light": {
+    "sun": 1.4, "sky": 0.5, "bounce": 0.5, "golden": 30,
+    "morning": {"sunLight": [1.0, 0.62, 0.36], "fog": [0.93, 0.74, 0.60]},
+    "evening": {"sunLight": [1.0, 0.36, 0.12], "glow": [1.0, 0.30, 0.10]},
+    "course": {"turn": 150, "noon": 62, "sunrise": 6, "sunset": 19}
+  },
+  "tone": {"exposure": 1.05, "contrast": 1.08, "saturation": 1.05, "curve": "neutral"}
+},
+"water": {
+  "sea": {"level": 0, "point": [-60, 0], "foam": 0.7},
+  "look": {"absorption": [0.85, 0.07, 0.05], "color": [0.003, 0.17, 0.27]}
+}
+```
+
+## The light (`environment.light`)
+
+A light's number is the share of it a white face gives back: lit by 1 in all, a white face is as bright as the image goes at an exposure of 1.
+
+| Field | What it says | Default | From, to |
+| --- | --- | --- | --- |
+| `sun` | The sun's strength, in times the engine's, at any hour. The moon's stays | 1 | 0, 8 |
+| `sky` | The strength of the sky's light by day: what the shade gets. The night's stays | 1 | 0, 8 |
+| `bounce` | The strength of the sunlight thrown back by the ground: it lights the walls and the undersides near the eye (within 12 m) | 1 | 0, 4 |
+| `day.sunLight`, `day.skyLight` | The colours of the two, the sun high | `[0.66, 0.64, 0.60]`, `[0.38, 0.40, 0.44]` | 0, 8 |
+| `golden` | The sun's height (degrees) under which its light begins to turn to the morning's or the evening's | 23.6 | 2, 80 |
+| `morning`, `evening` | The colours with the sun on the horizon, before noon and after it, below | | |
+| `course` | The sun's way through the sky, below | | |
+
+| Of `morning` and `evening` | What it says | Default |
+| --- | --- | --- |
+| `sunLight`, `skyLight` | The colours of the two lights | `[0.95, 0.45, 0.20]`, `[0.30, 0.26, 0.30]` |
+| `glow` | What the sky adds around the sun | `[1, 0.42, 0.16]` |
+| `sky`, `fog` | The colours of the sky overhead and of the fog (the horizon's), in place of `environment.sky` and `fog` | those two, warmed |
+
+| Of `course` | What it says | Default | From, to |
+| --- | --- | --- | --- |
+| `turn` | The whole course turned about the vertical (degrees, from +X toward +Z) | 0 | -360, 360 |
+| `noon` | How high the sun stands at noon (degrees) | 70.7 | 5, 90 |
+| `sunrise`, `sunset` | The hours it comes up and goes down at; noon halfway between | 6, 18 | 0, 24; 2 to 22 h apart |
+
+**Where it comes up.** At `turn` 0 the sun leans toward +Z: it rises `90 - noon` degrees from +X toward +Z (19° by default), passes over +Z and sets as far from
+-X. To have it rise in a direction `a` (0: +X, 90: +Z): `turn = a - 90 + noon`. The moon turns with it.
+
+**Contrast comes from `sky`, not from `sun`.** A face in the shade gets `sky` alone: by default 0.40 against 0.66 + 0.40 in full sun, 28 of lightness (L*) between
+them on pale rock. Two other lights fill the shade: the ground's (`bounce`, most on a wall over a sunlit ground) and, from 20 m on, a tenth of the
+sky's in hollows. Lower `sky` first, then `bounce`, then raise `sun` so that the sunlit rock is as bright as it was: `sun × 0.64 + sky × 0.40 ≈ 1`.
+The bounced light is kept in 8 bits up to 1: a sun over 1.5 on white ground is bounced as 1.5.
+
+Measured on a limestone cove (lightness of the sun less the shade's; photographs of such coves: 34 to 38 on a slab, 45 to 49 on a wall):
+
+| | A slab | A wall |
+| --- | ---: | ---: |
+| The engine's | 26 | 23 |
+| `sun` 1.4, `sky` 0.5, `bounce` 0.5, `contrast` 1.08 | 39 | 34 |
+| `sun` 1.5, `sky` 0.35, `bounce` 0.35, `contrast` 1.15 | 45 | 39 |
+
+**What does not change with the strengths**: the sky's own colour (`environment.sky`), the fog's, the lamps, the fires, the moon, the night. The fog's `scatter` and the
+water's glitter are made of the sun's light and do.
+
+Weather goes on top: clouds grey and dim what the scene set. Without an hour (`SunHour` never given, `time_of_day: None`) the renderer draws its fixed
+sun, whose strengths and day colours are the scene's too; its direction is not.
+
+## The image (`environment.tone`)
+
+| Field | What it says | Default | From, to |
+| --- | --- | --- | --- |
+| `exposure` | The image's light times this, after the eye's adaptation | 1 | 0.05, 16 |
+| `adapt` | How many times brighter the eye makes a dark image at most; 1: never | the host's (3) | 1, 16 |
+| `curve` | `neutral`: colours kept up to 0.76, rolled off over it; `agx`: a film's, flatter: the bright rolled off early and paler (0.8 shown as 0.54), the shades a little lifted, to be given an `exposure` of 1.3 to 1.6; `shoulder`: each channel rolled off by itself over 0.8 | the host's (`neutral`) | |
+| `contrast` | The luminance's spread about a middle grey of 0.18, the hue kept: 1.1 takes 0.05 to 0.044 and 0.8 to 0.93 | 1 | 0.5, 2 |
+| `saturation` | The strength of the colours, 0: grey | 1 | 0, 2 |
+
+The order in the final pass: bloom, the eye's adaptation, `exposure`, `contrast`, `saturation`, `curve`, sRGB. The curve is also a setting of the player's (F3): the
+scene sets it as it loads, the player may change it after. With an image style in pixel art, all of it comes before its palette.
+
+## The water (`water.look`, `water.riverLook`)
+
+| Field | What it says | Default, clear | Default, rivers | From, to |
+| --- | --- | --- | --- | --- |
+| `absorption` | What a metre of it takes from the red, the green and the blue (1/m): `exp(-a d)` of them is left after `d` metres | `[0.42, 0.12, 0.09]` | `[1.72, 1.22, 1.29]` | 0, 20 |
+| `color` | The colour it gives back by itself, what it is where its bed is no longer seen | `[0.015, 0.075, 0.09]` | `[0.03, 0.07, 0.055]` | 0, 4 |
+
+`look` is the clear water's: the sea's and the lakes'; `riverLook` the running water's and the springs'. Each keeps the engine's when the other is
+set. Seen from under the surface and through a thin crest, the clear water's colour follows `look` in the same proportion.
+
+The bed's light crosses the water twice, down to it and back to the eye: the bed shows `exp(-a (depth + path))` of its colour, and the water's own colour
+takes the place of what is lost, lit by the sun and the sky (0.46 at noon). So:
+
+- **Turquoise over a pale bed**: take the red fast (0.8: 5 % left two metres down), the green and the blue little (0.05 to 0.08). The bed must be pale: a grey one gives a
+  grey-green.
+- **Deep blue**: a `color` two or three times the default's blue, its green a little over half of it, no red.
+- What is left of the red then is the sky, mirrored: 2 % of it seen from above, all of it at a grazing look.
+- A marsh: `riverLook` of `{"absorption": [2, 2.2, 4], "color": [0.06, 0.05, 0.02]}`.
+
+## The sea's surface
+
+- `water.sea.foam` (0, the default, to 1): **foam at the foot of the rocks that stand in the sea**, a metre or two of it, wider as a crest comes in, gone 120 m
+  away. Where the rock is, is read in the image (`sea.wgsl`, `surfAt`): the sea's map knows the shore by cells of 2 m, and a wall displaced in volume
+  is not where the map has it. It costs eight reads a pixel within 8 m of the shore, and nothing at 0. It comes along a beach too, over the waves' own lapping. What the image does not show has none: the foot of a wall hidden by its
+  brow, the water at the very edge of the image.
+- **The height of its waves** was already a scene's: `environment.weather: {"sea": 0.4}`, in times the engine's, for what is drawn, what floats and every client
+  alike. A cove wants 0.3 to 0.5: its white bands are the backs of the swell mirroring the pale horizon, and shrink with it.
+- **Left as it was**: the water knows the clouds' shadow, not a cliff's. The sun glitters, and foam is white, on water a cliff keeps in the shade, and a stronger
+  `sun` shows it more.
+
+## For code
+
+- `tp_scene::light`: the specs, their checks, and the same with nothing missing (`SceneLight::of`, `SceneTone::of`, `WaterLook::of`), every default a named
+  constant.
+- `VoxelRenderer::set_scene_look` gives them to the passes, for every scene `load_scene` loads (one that asks for nothing takes the engine's own back):
+  `LightingSystem::light`, `PostPipeline::tone`, `WaterPassGpu::look`. Each is public: an editor may change them live. The frame asks its sky of
+  `LightingSystem::sky_at`; the free function `sky_at` is the engine's own light.
+- **`Params` did not grow.** The light goes through the fields the sun and the sky had; the image's numbers through three free floats of the final pass's own uniform
+  (`Post.more`); the water's through the water passes' own (`View`, 144 bytes more, 448 in all). No new binding, no new storage buffer.
+- The five water shaders (`sea`, `water`, `basin`, `lava`, `under`) read one `View`: its members must stand at the same place in all five (tested).
+- **A mirror needs nothing**: a client loads the same scene. The hour is the world's (`SunHour`) and travels as before.

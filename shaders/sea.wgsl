@@ -81,7 +81,12 @@ fn cloudFront(p: vec2f) -> f32 {
   if (P.frontShape.y > 0.0) { w *= 1.0 - smoothstep(P.frontShape.y - P.frontShape.z, P.frontShape.y, abs(dot(vec2f(-P.front.y, P.front.x), p) - P.frontShape.x)); }
   return w;
 }
-struct View { viewProjection: mat4x4f, now: vec4f, mask: vec4f, shore: vec4f, waves: array<vec4f, 3>, drift: array<vec4f, 6>, farSea: vec4f, swell: vec4f };
+// (the water's passes' own uniform, one buffer for the five shaders: water.rs writes it. From `absorb` on, the colour of the scene's waters
+// (tp_scene::light::WaterLook): what the clear one takes a metre, its own colour; what a river's silt takes on top, what is taken of the
+// light on its way down to a river's bed, a river's colour; seen from under the surface, what is taken a metre of sight and a metre
+// down, the haze; the sun through a crest. absorb.w: the foam against the rocks that stand in the sea, 0 without)
+struct View { viewProjection: mat4x4f, now: vec4f, mask: vec4f, shore: vec4f, waves: array<vec4f, 3>, drift: array<vec4f, 6>, farSea: vec4f, swell: vec4f, current: vec4f,
+  absorb: vec4f, own: vec4f, silt: vec4f, riverDown: vec4f, riverOwn: vec4f, underAbsorb: vec4f, underDim: vec4f, underOwn: vec4f, crestOwn: vec4f };
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<uniform> V: View;
 @group(0) @binding(2) var sceneCopy: texture_2d<f32>;
@@ -256,10 +261,10 @@ fn wakes(p: vec2f) -> vec4f {
 // Seen through d m of water from an eye under it (V.now.w: the eye's depth): absorbed, red first, hazed by what the water scatters
 // (~25 m of sight), that light dimmer as the eye goes down.
 fn underWater(c: vec3f, d: f32) -> vec3f {
-  let T = exp(-d * vec3f(0.48, 0.18, 0.15));
+  let T = exp(-d * V.underAbsorb.xyz);
   let sun = waterSun(P.eye.xyz).x;
-  let lit = (P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4 * sun) * exp(-V.now.w * vec3f(0.21, 0.06, 0.045));
-  return c * T + vec3f(0.02, 0.09, 0.11) * lit * (vec3f(1.0) - T);
+  let lit = (P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4 * sun) * exp(-V.now.w * V.underDim.xyz);
+  return c * T + V.underOwn.xyz * lit * (vec3f(1.0) - T);
 }
 // Foam's texture, 0 to 1 about 0.5 (rms 0.17): gradient noise, its middle layer bent by a wider one so foam gathers in streaks and
 // patches; the value noise's lattice made rows of blobs.
@@ -396,7 +401,7 @@ fn sunGlint(n: vec3f, view: vec3f, rough: f32) -> f32 {
   return D * G * F / (4.0 * nv);
 }
 fn waterColor(world: vec3f, surface: vec3f, pix: vec2f, crest: f32) -> WaterOut {
-  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0, 0.0);
+  return waterShade(world, surface, pix, crest, vec2f(0.0), 0.0, 0.0, 0.0);
 }
 // The current drawn (the port's): streaks of gradient noise along the flow (m/s), 9 a metre across, 3 + 5 × its speed times longer along it,
 // carried with it; -1 to 1 about
@@ -425,8 +430,8 @@ fn currentStreaks(p: vec2f, flow: vec2f) -> f32 {
 }
 // The water's colour at world, its surface's normal `surface` (the sea's waves' or a column's), `crest` its height on a wave (< 0: a river's or a lake's
 // water), `flow` its run (m/s), `rough` the slope variance of the waves too fine for the pixel, `current` 1 to draw its current (the columns' and
-// the standing rivers', `V.current.x`).
-fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32, current: f32) -> WaterOut {
+// the standing rivers', `V.current.x`), `surf` how much foam a rock beside it throws back (the sea's, surfAt; 0 elsewhere).
+fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f, rough: f32, current: f32, surf: f32) -> WaterOut {
   var o: WaterOut;
   let d = distance(world, P.eye.xyz);
   let now = V.now.x / 60.0;
@@ -455,7 +460,7 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   // water, total reflection), then the water between the eye and the surface.
   if (V.now.w > 0.0 || dot(view, n0) < 0.0) {
     let t = refract(-view, -n, 1.33);
-    var over = vec3f(0.02, 0.09, 0.11) * (P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4);
+    var over = V.underOwn.xyz * (P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4);
     if (dot(t, t) > 1e-4) {
       let up = textureLoad(sceneCopy, clamp(vec2i(pix) + vec2i(r * 300.0), vec2i(0), size - 1), 0);
       let fu = 0.02 + 0.98 * pow(1.0 - clamp(dot(n, t), 0.0, 1.0), 5.0);
@@ -478,19 +483,19 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   // its sky away: a grey line like its gravel. V.drift[5].w 1: some water over the bed whatever its bricks say, and the sky in it)
   let over = max(0.0, abs(here.w) - d) * abs(view.y);
   let far = river * V.drift[5].w * mix(0.5 * smoothstep(0.01, 0.12, over), 1.0, smoothstep(12.0, 90.0, d));
-  let sigma = vec3f(0.42, 0.12, 0.09) + river * vec3f(1.3, 1.1, 1.2);
+  let sigma = V.absorb.xyz + river * V.silt.xyz;
   // (the port's: the bed is lit through the water over it too, its depth, before it is seen through the water's path to the eye: sand turns
   // turquoise and fades to the deep blue as the water deepens; seen through the path alone, a shallow bed kept its own colour. Clear water's
   // absorption only on the way down: a river's silt is in its path already)
   let path = max(far * 0.6 / max(view.y, 0.15), abs(behind.w) - d);
   let T = exp(-path * sigma);
-  let down = exp(-min(path * max(abs(view.y), 0.05), 30.0) * vec3f(0.42, 0.12, 0.09));
+  let down = exp(-min(path * max(abs(view.y), 0.05), 30.0) * select(V.absorb.xyz, V.riverDown.xyz, river > 0.5));
   let sunNow = waterSun(world);
   let sun = sunNow.x;
   let lit = P.skyLight.xyz * 0.6 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.4 * sun;
-  var under = behind.xyz * T * down + mix(vec3f(0.015, 0.075, 0.09), vec3f(0.03, 0.07, 0.055), river) * lit * (vec3f(1.0) - T);
+  var under = behind.xyz * T * down + mix(V.own.xyz, V.riverOwn.xyz, river) * lit * (vec3f(1.0) - T);
   // (the sun through a thin crest seen against it: green light)
-  under += vec3f(0.02, 0.12, 0.1) * P.sunColor.xyz * sun * pow(max(0.0, dot(-view, P.sunDir.xyz) * 0.5 + 0.5), 4.0) * clamp(crest, 0.0, 1.0);
+  under += V.crestOwn.xyz * P.sunColor.xyz * sun * pow(max(0.0, dot(-view, P.sunDir.xyz) * 0.5 + 0.5), 4.0) * clamp(crest, 0.0, 1.0);
   let rv = reflect(-view, n);
   let rs = normalize(vec3f(rv.x, select(rv.y, sqrt(rv.y * rv.y + 4.0 * tilt * tilt), rv.y > 0.0), rv.z));
   let sky = mirrorSky(rs);
@@ -524,7 +529,7 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   // (crest < 0: a river's water, no lapping: it covered a shallow river)
   let laps = depth < 0.225 && here.w < 60000.0 && crest >= 0.0;
   foam = streak;
-  if (d < 160.0 && (laps || (crest > 0.85 && d < 60.0) || wk.z > 0.0 || fast > 0.0)) {
+  if (d < 160.0 && (laps || (crest > 0.85 && d < 60.0) || wk.z > 0.0 || fast > 0.0 || surf > 0.0)) {
     let foamN = foamNoise(world.xz);
     if (laps) {
       // (a band at a constant phase: its depth goes down with time, toward the shore; « - now » took them out to sea, phase 30h.6. The port's:
@@ -538,6 +543,8 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
     }
     foam += smoothstep(0.85, 1.15, crest) * smoothstep(0.55, 0.8, foamN) * (1.0 - smoothstep(25.0, 60.0, d));
     foam += clamp(wk.z, 0.0, 1.0) * smoothstep(0.25, 0.65, foamN + 0.2);
+    // (against a rock: whole at its foot, then holes in it, then its last streaks)
+    if (surf > 0.0) { foam += 0.9 * smoothstep(0.95 - 1.2 * surf, 1.25 - 1.2 * surf, foamN + 0.25); }
     // (a river's rapids, the port's: white where its water runs over 2 m/s, in streaks carried with it)
     if (fast > 0.0) {
       let t = fract(now / 1.6 + vec2f(0.0, 0.5)); let w = 1.0 - abs(2.0 * t - 1.0);
@@ -844,6 +851,24 @@ fn seaFar(v: u32, side: u32) -> Sea {
   o.position = V.viewProjection * vec4f(o.world - P.eye.xyz, 1.0);
   return o;
 }
+// How close a rock that stands out of the sea is to the water at p, 1 against it, 0 from two metres off, further as a crest comes in (`crest`): eight
+// points around it, a hand over the water, looked for in the image: one hidden by something about as far as it is lies within a rock. The
+// sea's map says where the shore is by cells of 2 m, and a wall displaced in volume is not where the map has it: foam laid by the map alone
+// stood off the rock or ran into it. The points turned at each frame (pixelNoise), the image's smoothing over frames taking their steps.
+fn surfAt(p: vec3f, pix: vec2f, crest: f32) -> f32 {
+  let size = vec2f(textureDimensions(sceneCopy));
+  let reach = 2.2 + 1.0 * clamp(crest, -1.0, 1.0); let turn = pixelNoise(pix);
+  var near = 0.0;
+  for (var k = 0; k < 8; k++) {
+    let a = (f32(k) + turn) * 0.7853982; let r = reach * (0.08 + 0.92 * fract(f32(k) * 0.618034 + turn));
+    let q = vec3f(p.x + cos(a) * r, max(p.y, V.now.z) + 0.1, p.z + sin(a) * r);
+    let px = seenAt(q, size);
+    if (px.x < 0.0) { continue; }
+    let gap = distance(q, P.eye.xyz) - abs(textureLoad(sceneCopy, vec2i(px), 0).w);
+    if (gap > 0.0 && gap < 3.0) { near = max(near, 1.0 - r / reach); }
+  }
+  return near;
+}
 @fragment fn fs(i: Sea) -> WaterOut {
   if (!seaHere(i.world.xz) || inHull(i.world)) { discard; }
   // (the swell's normal at the pixel, its waves faded by the pixel's footprint, not the grid's: seen in the light up to the horizon
@@ -866,5 +891,11 @@ fn seaFar(v: u32, side: u32) -> Sea {
   }
   // (never under 0: waterColor takes a negative crest for a river's turbid water, and every trough of the swell was drawn as one,
   // dark bands moving with the waves)
-  return waterShade(i.world, normalize(vec3f(-w.y, 1.0, -w.z)), i.position.xy, max(crest, 0.0), vec2f(0.0), w.w, 0.0);
+  // (the foam of the rocks: where the sea's map has the shore near by, the scene asks for it and it would be seen)
+  var surf = 0.0;
+  if (V.absorb.w > 0.0 && d < 120.0 && i.far < 0.5) {
+    let shore = shoreAt(i.world.xz).x;
+    if (shore < 8.0) { surf = surfAt(i.world, i.position.xy, crest) * V.absorb.w * (1.0 - smoothstep(60.0, 120.0, d)); }
+  }
+  return waterShade(i.world, normalize(vec3f(-w.y, 1.0, -w.z)), i.position.xy, max(crest, 0.0), vec2f(0.0), w.w, 0.0, surf);
 }

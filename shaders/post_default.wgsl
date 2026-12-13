@@ -109,6 +109,12 @@ fn agx(c0: vec3f) -> vec3f {
   let inv = mat3x3f(1.19687900512017, -0.0528968517574562, -0.0529716355144438, -0.0980208811401368, 1.15190312990417, -0.0980434501171241, -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
   return pow(max(inv * y, vec3f(0.0)), vec3f(2.2));
 }
+// The scene's own contrast and colours (`environment.tone`; V.more.z, w: 1 and 1 without): its luminance spread about a middle grey of 0.18, each
+// colour's own hue kept, then its colours taken from grey or pushed away from it.
+fn graded(c: vec3f) -> vec3f {
+  let y = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+  return max(mix(vec3f(y), c, V.more.w), vec3f(0.0)) * pow(max(y, 1e-5) / 0.18, V.more.z - 1.0);
+}
 fn srgb(c0: vec3f) -> vec3f { let c = clamp(c0, vec3f(0.0), vec3f(1.0)); return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, 12.92 * c, c <= vec3f(0.0031308)); }
 // The hot air behind a front: a shimmer of the image (in image heights, x times the aspect).
 fn shimmer(uv0: vec2f, a: f32, h: vec4f, i: i32, f: f32) -> vec2f {
@@ -230,7 +236,9 @@ fn shock(uv0: vec2f, D: f32) -> vec3f {
   }
   // (look: tone mapping 0 shoulder, 1 neutral, 2 AgX; the bloom's share; 1 / its levels; the share of Neutral's toe)
   if (V.look.y > 0.0) { col = mix(col, textureSampleLevel(bloom, lin, uv, 0.0).rgb * V.look.z, V.look.y); }
-  let x = col * exposure[0];
+  // (more.y: the scene's own exposure, over the eye's)
+  var x = col * exposure[0] * V.more.y;
+  if (V.more.z != 1.0 || V.more.w != 1.0) { x = graded(x); }
   var o: vec3f;
   if (V.look.x > 1.5) { o = srgb(agx(x)); } else if (V.look.x > 0.5) { o = srgb(neutral(x)); } else { o = pow(shoulder(x), vec3f(0.4545)); }
   let v = uv - 0.5;

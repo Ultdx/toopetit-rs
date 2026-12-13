@@ -25,6 +25,7 @@ pub mod particles;
 pub mod post;
 pub mod precip;
 pub mod renderer;
+mod scene_look;
 pub mod shaders;
 pub mod shadow_boxes;
 pub mod basins;
@@ -49,7 +50,7 @@ pub use budget::{BudgetState, FrameBudget};
 pub use context::{GpuCapabilities, GpuContext, OffscreenTarget};
 pub use error::RenderError;
 pub use hot_reload::{HotReloader, ReloadEvent};
-pub use lighting::{LightingSystem, SkyState, sky_at};
+pub use lighting::{LightingSystem, SkyState, sky_at, sky_at_with};
 pub use objects::{MAX_OBJECTS, ObjectTreeEntry, SceneObjectsGpu, ScenePointLight, Stamped, TREE_ID};
 pub use params::{
     GPU_PARAMS_HEAD_BYTES, GPU_PARAMS_SIZE, GpuParams, LAYER_HEAD, LAYER_STRIDE, LAYER_TOTAL,

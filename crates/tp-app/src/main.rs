@@ -73,6 +73,8 @@ struct CliConfig {
     play: Vec<(f64, String)>,
     /// `--eye=x,y,z,yaw,pitch`: where the camera stands, instead of the scene's.
     eye: Option<[f64; 5]>,
+    /// `--hour=<0..24>`: the time of day at first, as the F3 panel's slider sets it (10.5).
+    hour: Option<f32>,
 }
 
 impl CliConfig {
@@ -106,6 +108,7 @@ impl CliConfig {
         let rail = flag("rail");
         let play = flag("play").unwrap_or_default().split(',').filter_map(|a| a.split_once(':').and_then(|(s, a)| Some((s.parse().ok()?, a.to_string())))).collect();
         let eye = flag("eye").and_then(|e| e.split(',').filter_map(|v| v.parse().ok()).collect::<Vec<f64>>().try_into().ok());
+        let hour = flag("hour").and_then(|h| h.parse().ok());
         Self {
             scene_id,
             scenes_dir,
@@ -121,6 +124,7 @@ impl CliConfig {
             measure: measure::MeasureArgs::parse(&flag),
             play,
             eye,
+            hour,
         }
     }
 }
@@ -295,6 +299,9 @@ impl ActiveApp {
         renderer.options.outdoor_fog_start_frac = Some(10.0 / 14.0);
         // (and a far sun map's world sheet for the scenes that set none: the far hills and canopy shadowed past 600 m)
         renderer.options.default_sun_world = true;
+        if cfg.hour.is_some() {
+            renderer.options.time_of_day = cfg.hour;
+        }
 
         let source = FsAssetSource::new(&cfg.scenes_dir);
         let available_scenes = list_scenes(&source)
