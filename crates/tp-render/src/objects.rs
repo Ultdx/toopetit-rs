@@ -1550,8 +1550,9 @@ pub struct SceneObjectsGpu {
     /// True whenever `entries` changes count or order (add/remove/swap_remove/replace/clear) so
     /// packed `slots_buf` is re-uploaded in lockstep with `meta`'s `slot_offsets`.
     slots_layout_dirty: bool,
-    /// The models' own palettes, at the head of `slots_buf` ([`Self::set_palette`]).
+    /// The models' own palettes, at the head of `slots_buf` ([`Self::set_palette`]), and whether they are written there.
     own: OwnTables,
+    own_written: bool,
     pub bvh_node_count: i32,
     pub version: u64,
     /// The regional objects' samplers (made with the first one), the tag of the next regional tree.
@@ -1635,6 +1636,7 @@ impl SceneObjectsGpu {
             slot_data: vec![0; slots_cap],
             slots_layout_dirty: false,
             own: OwnTables::default(),
+            own_written: false,
             bvh_node_count: 0,
             version: 1,
             pool: None,
@@ -1657,6 +1659,7 @@ impl SceneObjectsGpu {
     /// The scene's palette, or a running world's that grew: its models' own palettes written again (`first_tile`: `own_tables`').
     pub fn set_palette(&mut self, palette: &Palette, first_tile: usize) {
         self.own = own_tables(palette, first_tile);
+        self.own_written = false;
         self.slots_layout_dirty = true;
     }
 
@@ -2082,20 +2085,26 @@ impl SceneObjectsGpu {
                     mapped_at_creation: false,
                 });
                 self.version += 1;
+                self.own_written = false;
             }
             if self.slot_data.len() < total_slots {
                 self.slot_data.resize(total_slots, 0);
             }
-            self.slot_data[..self.own.words.len()].copy_from_slice(&self.own.words);
+            // (the palettes once: the slots after them change as the eye moves)
+            let slots = self.own.words.len();
+            if !self.own_written && slots > 0 {
+                queue.write_buffer(&self.slots_buf, 0, bytemuck::cast_slice(&self.own.words));
+            }
+            self.own_written = true;
             for (i, e) in self.entries.iter().enumerate() {
                 let off = slot_offsets[i];
                 self.slot_data[off..off + e.slots.len()].copy_from_slice(&e.slots);
             }
-            if total_slots > 0 {
+            if total_slots > slots {
                 queue.write_buffer(
                     &self.slots_buf,
-                    0,
-                    bytemuck::cast_slice(&self.slot_data[..total_slots]),
+                    (slots * 4) as u64,
+                    bytemuck::cast_slice(&self.slot_data[slots..total_slots]),
                 );
             }
         }
