@@ -9,8 +9,10 @@
 //! out of the scene, which builds without them.
 
 pub mod bake;
+pub mod cells;
 pub mod fbx;
 pub mod gltf;
+pub mod joints;
 pub mod jpeg;
 pub mod png;
 pub mod pose;
@@ -108,6 +110,9 @@ pub struct ModelData {
     /// Named points of its parts (a hat, a weapon's grip), in the part's cells.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchors: Option<Value>,
+    /// How its parts meet (`overlap`: both hold the cells around their joint, `joints.rs`), absent once done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joints: Option<JointsMode>,
     /// Its parts' bricks decoded (by part; the whole model last), made at their first read.
     #[serde(skip)]
     decoded: OnceLock<Vec<OnceLock<FxHashMap<u32, Box<[u8; BRICK_CELLS]>>>>>,
@@ -126,10 +131,33 @@ impl PartialEq for ModelData {
             && self.skeleton == o.skeleton
             && self.labels == o.labels
             && self.anchors == o.anchors
+            && self.joints == o.joints
     }
 }
 
+/// How a model's rigid parts meet (`joints`): each cell to one part, or those around a joint to both (`joints.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JointsMode {
+    Cut,
+    Overlap,
+}
+
 impl ModelData {
+    /// What was read of its bricks forgotten (its parts written again).
+    pub(crate) fn forget_bricks(&mut self) {
+        self.decoded = OnceLock::new();
+    }
+
+    /// Its options done once, at load: a scene's own (`spec`) over those of its file.
+    pub fn prepare(&mut self, spec: &SceneModelSpec) -> Result<(), SceneError> {
+        if spec.joints.or(self.joints) == Some(JointsMode::Overlap) {
+            joints::overlap(self);
+        }
+        self.joints = None;
+        Ok(())
+    }
+
     /// The bricks of a part (or of the whole model: `None`, every part's cells at their place in the model's box), decoded once,
     /// keyed in its own box.
     pub fn bricks(&self, part: Option<usize>) -> &FxHashMap<u32, Box<[u8; BRICK_CELLS]>> {
@@ -345,6 +373,9 @@ pub struct SceneModelSpec {
     pub min_cells: Option<f64>,
     #[serde(default)]
     pub interior: Option<InteriorSpec>,
+    /// How its parts meet at their joints (`"cut"`, `"overlap"`), else as its file says.
+    #[serde(default)]
+    pub joints: Option<JointsMode>,
     /// A mask of colour groups (`mask`, a bake's only: `bake.rs`).
     #[serde(skip)]
     pub mask: Option<voxelize::VoxelMask>,
@@ -685,6 +716,7 @@ pub fn model_data(
         labels: v.labels.clone(),
         stats: serde_json::json!({ "triangles": v.triangles, "cells": cells, "parts": parts.len(), "open": v.open, "colorError": to_fixed(v.color_error, 2) }),
         anchors: None,
+        joints: None,
         decoded: OnceLock::new(),
     })
 }
@@ -724,7 +756,7 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
         if !valid_model_id(&spec.id) || desc.model_data.contains_key(&spec.id) {
             return Err(SceneError::validation(format!("model: invalid or repeated id ({})", spec.id)));
         }
-        let (data, matter, interior_matter) = match &spec.baked {
+        let (mut data, matter, interior_matter) = match &spec.baked {
             Some(path) => {
                 if !valid_baked_path(path) {
                     return Err(SceneError::validation(format!("model {}: invalid .json or .json.gz path ({path})", spec.id)));
@@ -768,6 +800,7 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
                 look: SceneLookSpec::Inline(tp_voxel::LookDraft { color, ..Default::default() }),
             }));
         }
+        data.prepare(spec)?;
         desc.model_data.insert(spec.id.clone(), Arc::new(data));
     }
     desc.palette = (!entries.is_empty()).then_some(entries);
