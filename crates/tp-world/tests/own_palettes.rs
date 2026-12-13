@@ -168,6 +168,32 @@ fn the_pieces_of_a_model_keep_its_colours() {
 }
 
 #[test]
+fn what_flies_off_a_model_keeps_the_colour_it_had() {
+    let mut w = world(|_| {});
+    let id = named(&w, "statue");
+    let stone = w.palette.material_index("stone").unwrap();
+    let (lo, hi) = w.objects[id].world_aabb();
+    let from = (lo + hi) * 0.5 + DVec3::new(0.0, 0.0, 2.0);
+    let hit = w.raycast(from, DVec3::NEG_Z, 4.0).unwrap();
+    assert_eq!(hit.material, stone);
+    w.bullet_hit(hit.point, DVec3::NEG_Z, 0.12, 6.0, 5.0, Some(id));
+    let one = w.palette.own_of("statue").unwrap().entries.iter().filter_map(|e| match &e.look {
+        OwnLook::Own(l) => Some(l.color),
+        OwnLook::World(_) => None,
+    });
+    let colours: Vec<[f64; 3]> = one.collect();
+    w.step(FIXED_DT);
+    assert!(w.debris.particles.len() > 5);
+    for p in &w.debris.particles {
+        // (its matter the stone's, where it falls; its colour one of the statue's, to a 254th of its root)
+        assert_eq!(p.material, stone);
+        let t = p.tint - 2;
+        let c = [t % 255, t / 255 % 255, t / 65025 % 255].map(|v| f64::from(v) / 254.0);
+        assert!(colours.iter().any(|k| (0..3).all(|a| (k[a].sqrt() - c[a]).abs() < 0.003)), "{c:?}");
+    }
+}
+
+#[test]
 fn a_limb_cut_off_a_piece_shot_out_saved_and_made_again() {
     let mut w = world(|_| {});
     for _ in 0..5 {

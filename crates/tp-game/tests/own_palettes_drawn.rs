@@ -11,6 +11,8 @@ use tp_world::{Command, FIXED_DT, VoxelWorld};
 
 const W: u32 = 480;
 const H: u32 = 480;
+/// Where the images are taken from.
+const EYE: glam::DVec3 = glam::DVec3::new(0.9, 1.2, 2.4);
 const SCENES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes");
 
 /// The repository's scenes, and `as`: one of them changed.
@@ -45,7 +47,7 @@ fn image(ctx: &GpuContext, s: Value, steps: u32, skins: bool, act: impl FnOnce(&
     renderer.options.post.aa_mode = AaMode::None;
     renderer.options.skins.on = skins;
     renderer.load_scene(ctx, &loaded).expect("renderer load_scene");
-    let cam = Camera::look_at([0.9, 1.2, 2.4], [0.0, 0.85, 0.0], 45.0);
+    let cam = Camera::look_at(EYE.to_array(), [0.0, 0.85, 0.0], 45.0);
     let mut world = VoxelWorld::from_loaded_scene(&loaded);
     let mut sync = WorldSync::new(ctx, &mut renderer, &mut world, &cam, 1.0);
     act(&mut world);
@@ -83,10 +85,7 @@ fn each_outfit_is_what_it_is_with_its_colours_in_the_scenes_palette() {
     for outfit in ["crimson", "checked", "knight", "lantern", "ghost"] {
         // (beside: the scene's 200 entries, every model's palette; then alone, no palette of its own)
         let beside = alone(all.clone(), &format!("p-{outfit}"));
-        let mut shared = beside.clone();
-        let mut model = all["models"].as_array().unwrap().iter().find(|m| m["id"] == outfit).unwrap().clone();
-        shared["palette"] = model.as_object_mut().unwrap().remove("palette").unwrap();
-        shared["models"] = json!([model]);
+        let shared = shared(&beside, outfit);
         for skins in [true, false] {
             let (a, wa) = image(&ctx, beside.clone(), 12, skins, |_| {});
             let (b, wb) = image(&ctx, shared.clone(), 12, skins, |_| {});
@@ -106,33 +105,60 @@ fn each_outfit_is_what_it_is_with_its_colours_in_the_scenes_palette() {
     }
 }
 
+/// The same scene with the colours of `model` in its palette, no other model.
+fn shared(beside: &Value, model: &str) -> Value {
+    let mut s = beside.clone();
+    let mut m = s["models"].as_array().unwrap().iter().find(|m| m["id"] == model).unwrap().clone();
+    s["palette"] = m.as_object_mut().unwrap().remove("palette").unwrap_or(Value::Null);
+    s["models"] = json!([m]);
+    s
+}
+
 #[test]
-fn a_character_cut_and_shot_keeps_its_colours() {
+fn a_character_cut_and_a_statue_shot_keep_their_colours() {
     let ctx = GpuContext::new_headless().expect("headless wgpu context");
     let beside = alone(scene("test-palettes"), "p-crimson");
-    let mut shared = beside.clone();
-    let mut model = beside["models"].as_array().unwrap().iter().find(|m| m["id"] == "crimson").unwrap().clone();
-    shared["palette"] = model.as_object_mut().unwrap().remove("palette").unwrap();
-    shared["models"] = json!([model]);
+    // (an arm off, a hole in its chest)
     let hurt = |w: &mut VoxelWorld| {
-        // (an arm off, a hole in its chest)
         w.apply_command(Command::ModelActor(json!({ "type": "actor/v1", "id": "p-crimson", "sever": "foreArmL" })));
         let chest = w.objects.iter().find(|(_, o)| o.name == "p-crimson/spine1").map(|(id, _)| id).unwrap();
+        let before = w.objects[chest].volume.solid_count;
         let (lo, hi) = w.objects[chest].world_aabb();
-        let (from, to) = (glam::DVec3::new(0.9, 1.2, 2.4), (lo + hi) * 0.5);
-        let dir = (to - from).normalize();
-        let hit = w.raycast(from, dir, 5.0).unwrap();
+        let dir = ((lo + hi) * 0.5 - EYE).normalize();
+        let hit = w.raycast(EYE, dir, 5.0).unwrap();
         w.bullet_hit(hit.point, dir, 0.06, 4.0, 5.0, Some(chest));
+        assert!(w.objects[chest].volume.solid_count < before, "a hole");
     };
     for skins in [true, false] {
-        let (a, wa) = image(&ctx, beside.clone(), 8, skins, hurt);
-        let (b, _) = image(&ctx, shared.clone(), 8, skins, hurt);
+        let (whole, _) = image(&ctx, beside.clone(), 8, skins, |_| {});
+        let (a, _) = image(&ctx, beside.clone(), 8, skins, hurt);
+        let (b, _) = image(&ctx, shared(&beside, "crimson"), 8, skins, hurt);
         let how = if skins { "skin" } else { "parts" };
         keep(&format!("hurt-{how}-own"), &a);
         keep(&format!("hurt-{how}-scene"), &b);
-        let (off, far) = (differ(&a, &b, 8), differ(&a, &b, 24));
-        let tinted = wa.debris.particles.iter().filter(|p| p.tint > 1).count();
-        eprintln!("hurt, {how}: {off} pixels differ by more than 8 levels, {far} by more than 24; {tinted} specks of its colours");
-        assert!(tinted > 3 && far < 150, "{how}: {far} pixels, {tinted} specks");
+        let (off, seen) = (differ(&a, &b, 8), differ(&a, &whole, 24));
+        eprintln!("hurt, {how}: {off} pixels differ by more than 8 levels, {seen} from the one unhurt");
+        assert!(off < 60 && seen > 150, "{how}: {off} and {seen} pixels");
     }
+
+    // A statue shot: the specks in the air are its stone's colours, not the bare stone's.
+    let mut beside = beside;
+    beside["actors"] = json!([]);
+    beside["objects"].as_array_mut().unwrap().push(json!({ "id": "statue", "model": "statue", "mode": "STATIC", "position": [-0.5, 0, -0.5] }));
+    let shot = |w: &mut VoxelWorld| {
+        let it = w.objects.iter().find(|(_, o)| o.name == "statue").map(|(id, _)| id).unwrap();
+        let (lo, hi) = w.objects[it].world_aabb();
+        let dir = ((lo + hi) * 0.5 - EYE).normalize();
+        let hit = w.raycast(EYE, dir, 5.0).unwrap();
+        w.bullet_hit(hit.point, dir, 0.15, 6.0, 5.0, Some(it));
+    };
+    let (a, wa) = image(&ctx, beside.clone(), 8, true, shot);
+    let (b, wb) = image(&ctx, shared(&beside, "statue"), 8, true, shot);
+    keep("statue-own", &a);
+    keep("statue-scene", &b);
+    let tinted = wa.debris.particles.iter().filter(|p| p.tint > 1).count();
+    let off = differ(&a, &b, 8);
+    eprintln!("statue: {off} pixels differ by more than 8 levels; {tinted} specks of {} of its colours", wa.debris.particles.len());
+    assert!(tinted > 5 && wb.debris.particles.iter().all(|p| p.tint == 0));
+    assert!(off < 60, "{off} pixels");
 }
