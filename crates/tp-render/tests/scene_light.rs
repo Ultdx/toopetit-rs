@@ -172,3 +172,22 @@ fn a_scene_sets_the_course_of_its_sun() {
         assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-4), "{a:?} {b:?}");
     }
 }
+
+/// A scene loaded gives its light, its image and its waters to the renderer, and the next one takes the engine's own back.
+#[test]
+fn a_scene_loaded_sets_the_renderer() {
+    use tp_render::{GpuContext, OffscreenTarget, ShaderLibrary, VoxelRenderer};
+    use tp_scene::{FsAssetSource, load_scene};
+    let Ok(ctx) = GpuContext::new_headless() else { return eprintln!("no adapter: skipped") };
+    let target = OffscreenTarget::new(&ctx.device, 64, 36);
+    let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+    let source = FsAssetSource::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+    for (id, own) in [("test-light", true), ("lab", false)] {
+        let scene = load_scene(id, &source).expect("load scene");
+        r.load_scene(&ctx, &scene).expect("renderer load_scene");
+        assert_eq!(r.lighting.light != SceneLight::default(), own, "{id}'s light");
+        assert_eq!(r.lighting.light, SceneLight::of(&scene.description));
+        assert_eq!(r.post.tone != tp_scene::SceneTone::default(), own, "{id}'s image");
+        assert_eq!(r.water.look != tp_scene::WaterLook::default(), own, "{id}'s waters");
+    }
+}

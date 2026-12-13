@@ -5343,3 +5343,44 @@ took 1 ms of each and fell behind. Its normals were never read again: not kept. 
 
 **Also:** a card without memory left is told as such; the vase of `water_pbf_gpu` may drift by 1 cm (5 mm, under its own spread, failed one run in twenty).
 
+### Session 51, Lot B — 13/12/2026 : A Light, an Image and a Sea That a Scene Can Set
+
+**Asked:** the sun's and the sky's strength, the exposure and the curve, the sun's course and its colours, the sea's colour, as options of a scene; then, if
+they looked right, wet rock, foam against cliffs, a less regular open sea. All of it constants until now, and a game of limestone coves came out with pale shades and grey water.
+
+**Done:** `environment.light`, `environment.tone`, `water.look`, `water.riverLook`, `water.sea.foam` (`docs/architecture/lighting.md`, `tp_scene::light`). Example:
+`scenes/test-light.json`. `tp-app --hour=h`.
+
+**A scene without them is the one it was:** `sky_at` the same to the bit over 2,401 hours, two skies, the fixed sun (a test holds the old function); the water's
+uniform holds the numbers its shaders had (test). Headless images, main against this, the terrain left to settle (500 frames at 60 a second): 0.000 of 255 on average on
+`test-cliffs` (7 at most) and under the sea (1 at most), as main against itself. Shot after 60 frames they differ by 0.3 to 1.2, main against itself by 0.4: what is refined by then follows the clock.
+
+**Measured** (lightness L*, a patch split in its sun and its shade; the game's scene copied, its own map and flora):
+
+| | Before | `sun` 1.4, `sky` 0.5 | 1.5, 0.35 | The photos |
+| --- | ---: | ---: | ---: | ---: |
+| A slab, sun less shade | 26 | 39 | 45 | 34 to 38 |
+| A near wall | 23 | 34 | 39 | 45 to 49 |
+| Its shallow water, the red (of 255), three places | 63, 80, 103 | 7, 44, 42 | | 3 to 54 |
+
+On `test-light`, its wall in the shade 60 then 46, its rock in the sun 87 then 92; the cove's red 57 then 15, deep 28 then 5.
+
+**What fills the shade**, read in the shader and worked out (not told apart by an image): not the sky alone. The sunlight bounced by the ground (`grid_bounce`) gives a
+wall over a sunlit beach about 0.23 against the sky's 0.30, hence a `bounce` of its own.
+
+**Dropped:**
+- *Wet rock by a layer of the rock's look* (`mask.height`): its noise has holes where it crosses its middle (a net of pale veins), it fades to nothing 40 m away
+  as its period comes under the pixel, and it paints the whole sea bed. The band belongs in the rays' shader.
+- *Foam by the count of the points found in the rock*: a thread at its foot whatever its reach. By the nearest of them now. (The sea's map was not tried: it knows the
+  shore by cells of 2 m, and a wall displaced in volume is not where it has it.)
+- Waves less regular: their height was already a scene's (`environment.weather.sea`); at 0.45 the white bands are gone from a cove. The open sea's own
+  regularity is as it was.
+
+**`Params` did not grow** (39,392 bytes); the water passes' `View` by 144 (448), the final pass's uniform by none. Speed: not measured here, others were building.
+
+**Left:** walls at 34 to 39 for the photos' 45 to 49; the sun's glitter and the foam's white on water a cliff keeps in the shade (the water knows the clouds' shadow alone); wet
+rock over the waterline (tried in the rays' shader on a copy, it looks right); the open sea's bands at full wave height.
+
+**Tests:** `tp-scene` and `tp-world` 239, `tp-render` 63, none failed; 9 are this session's and two more in `water.rs`. `shaders` 58 of 58; the workspace without a warning; `wasm32`.
+
+(Made by an agent in a worktree of its own, read and merged here; the three lines of `renderer.rs` that call it were another's file then.)

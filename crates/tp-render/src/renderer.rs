@@ -26,7 +26,7 @@ use crate::atlas::BrickAtlas;
 use crate::context::GpuContext;
 use crate::error::RenderError;
 use crate::hot_reload::ReloadEvent;
-use crate::lighting::{LightingSystem, sky_at};
+use crate::lighting::LightingSystem;
 use crate::objects::{SceneObjectsGpu, ScenePointLight, Stamped};
 use crate::params::{
     GPU_PARAMS_HEAD_BYTES, GPU_PARAMS_SIZE, GpuParams, LAYER_WORDS, MIX_WORDS, pack_blend_groups,
@@ -897,6 +897,7 @@ impl VoxelRenderer {
             env.sun_map_world = default_sun_world(env.view_distance, self.options.sun_far_range);
         }
         self.env = env;
+        self.set_scene_look(desc);
 
         // (the scene's image style, applied when it changes: `setEnvironment`'s `sceneStyleKey`)
         let style = desc.environment.as_ref().and_then(|e| e.style.as_ref());
@@ -1741,7 +1742,7 @@ impl VoxelRenderer {
             [0.0, 0.0]
         };
 
-        let sky = sky_at(
+        let sky = self.lighting.sky_at(
             if self.env.indoor { None } else { self.options.time_of_day },
             self.env.sky,
             self.env.fog,
