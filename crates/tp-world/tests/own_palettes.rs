@@ -45,16 +45,21 @@ fn looks(w: &VoxelWorld, o: &VoxelObject) -> Vec<(IVec3, Look)> {
         let c = IVec3::new(x, y, z);
         out.push((c + at, o.look_at(&w.palette, c).unwrap().clone()));
     });
+    out.sort_by_key(|(c, _)| c.to_array());
     out
 }
 
-/// Every cell of `o` shows what the cell of `whole` at its place did.
+/// Every cell of `o` shows what the cell of `whole` at its place did (how many do); one that was not there, a grain fallen on it, its matter.
 fn painted_as(w: &VoxelWorld, o: &VoxelObject, whole: &rustc_hash::FxHashMap<IVec3, Look>) -> usize {
-    let cells = looks(w, o);
-    for (c, l) in &cells {
-        assert_eq!(Some(l), whole.get(c), "{} at {c}", o.name);
+    let at = o.volume.paint.as_ref().expect("painted").at;
+    let mut own = 0;
+    for (c, l) in &looks(w, o) {
+        let there = c - at;
+        let m = o.volume.get(there.x, there.y, there.z);
+        assert_eq!(Some(l), whole.get(c).or_else(|| w.palette.look(w.palette.look_of(m))), "{} at {c}", o.name);
+        own += usize::from(whole.contains_key(c));
     }
-    cells.len()
+    own
 }
 
 #[test]
@@ -105,7 +110,8 @@ fn a_ray_and_an_edit_tell_the_worlds_matters() {
     };
     sweep(&mut w, (37..237).collect());
     assert_eq!(cells(&w), before);
-    sweep(&mut w, vec![steel, cloth, w.palette.material_index("plastic").unwrap()]);
+    let plastic = w.palette.material_index("plastic").unwrap();
+    sweep(&mut w, vec![steel, cloth, plastic]);
     let after = cells(&w);
     assert!(after < before, "{before}, {after}");
 }

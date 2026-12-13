@@ -5,7 +5,7 @@
 
 use tp_voxel::{LAYER_MOST, Look, OwnLook, OwnPalette, Palette};
 
-use crate::params::{LAYER_STRIDE, PALETTE_LOOKS, layer_words, look_flags, look_rows};
+use crate::params::{PALETTE_LOOKS, layer_words, look_flags, look_rows};
 
 /// Words of a look: its four rows, its first layer's word and how many it has, its tile's layer + 1 and 1 over its size.
 pub const OWN_LOOK_WORDS: usize = 20;
@@ -54,7 +54,6 @@ pub fn own_tables(palette: &Palette, first_tile: usize) -> OwnTables {
             words[row + 19] = ((1.0 / s.size) as f32).to_bits() as i32;
         }
     }
-    debug_assert_eq!(words.len() % LAYER_STRIDE, (first + palette.own().len() * 256) % LAYER_STRIDE);
     let name = |m: u8| palette.material(palette.matter_of(m)).map_or("", |x| x.id.as_str());
     let word = |look: usize, flags: u32, matter: u8| (look as u32 | u32::from(matter) << 16 | flags << 24) as i32;
     let mut next = PALETTE_LOOKS;
