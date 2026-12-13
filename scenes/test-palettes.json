@@ -3,7 +3,7 @@
   "name": "More matters than a palette holds",
   "detail": "A scene that fills its own palette (200 entries, the panel of swatches) and eleven models of 17 to 24 colours each beside it: characters of one file in nine outfits, each with a palette of its own (docs/architecture/palette.md)",
   "seed": 41,
-  "environment": {"sky":[0.5,0.7,0.95],"fog":[0.75,0.8,0.88]},
+  "environment": {"sky":[0.5,0.7,0.95],"fog":[0.75,0.8,0.88],"viewDistance":200},
   "camera": {"target":[0,1,0.5],"distance":6,"yaw":0.35,"pitch":0.2},
   "palette": [
     {"id":"swatch-000","matter":"stone","look":{"id":"swatch-000","color":[0.137,0.027,0.027],"roughness":0.9}},
