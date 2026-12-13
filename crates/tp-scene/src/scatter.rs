@@ -859,6 +859,8 @@ pub struct TerrainChunkJob {
     probe: Option<TerrainGenerator>,
     /// What tells its relief from another scene's, in what their jobs share (`ledge_near`).
     relief_key: u64,
+    /// The sizes of the objects drawn so far, by rule and seed (`dims_of`; `None`: it cannot be made).
+    dims_kept: std::sync::RwLock<FxHashMap<(usize, i32), Option<[i32; 3]>>>,
     /// The rules `instances` goes through while it changes the rest of the job.
     rules_kept: Option<Arc<Vec<ScatterRule>>>,
     reliefs: FxHashMap<(u32, i32, i32, bool), TerrainGenerator>,
@@ -932,6 +934,7 @@ impl TerrainChunkJob {
             crown_alias: Vec::new(),
             probe: None,
             relief_key: 0,
+            dims_kept: Default::default(),
             rules_kept: None,
             reliefs: FxHashMap::default(),
             column_reliefs: FxHashMap::default(),
@@ -1427,6 +1430,25 @@ impl TerrainChunkJob {
         format!("{}:{name}:{cx}:{cz}:{i}", self.spec.id)
     }
 
+    /// [`Self::rule_dims`] of rule `r`, kept: asked for each place drawn, a prefab's is worked out from its nodes.
+    fn dims_of(&self, r: usize, rule: &ScatterRule, seed: i32) -> Option<[i32; 3]> {
+        if rule.dims.is_some() {
+            return rule.dims;
+        }
+        let key = (r, seed);
+        if let Some(d) = self.dims_kept.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
+            return *d;
+        }
+        let d = self.rule_dims(rule, seed).ok();
+        let mut kept = self.dims_kept.write().unwrap_or_else(|e| e.into_inner());
+        // (a rule without variants has a seed for each of its objects)
+        if kept.len() >= 4096 {
+            kept.clear();
+        }
+        kept.insert(key, d);
+        d
+    }
+
     fn rule_dims(&self, rule: &ScatterRule, seed: i32) -> Result<[i32; 3], SceneError> {
         if let Some(d) = rule.dims {
             return Ok(d);
@@ -1639,7 +1661,7 @@ impl TerrainChunkJob {
         } else {
             (pick & 0x7fff_ffff) as i32
         };
-        let Ok(dims) = self.rule_dims(rule, seed) else {
+        let Some(dims) = self.dims_of(r, rule, seed) else {
             return;
         };
         let clear_r = 1.5f64.min(0.0025 * dims[0].max(dims[2]) as f64);
@@ -1656,6 +1678,9 @@ impl TerrainChunkJob {
         // (where the relief is displaced, its top costs more to find than its slope and its matter)
         let first = self.ensure_probe().ok().is_some_and(|p| p.displaced_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()));
         if first {
+            if rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
+                return;
+            }
             if let Some(sl) = rule.slope {
                 if !self.slope_within(sl, x, z) {
                     return;
@@ -1725,7 +1750,7 @@ impl TerrainChunkJob {
                 }
             }
         }
-        if rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
+        if !first && rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
             return;
         }
         out.push(ScatterInstance {
@@ -3378,13 +3403,46 @@ impl TerrainChunkJob {
     }
 
     /// The height an object stands at over (x, z): the relief's, where it is displaced its highest matter's.
+    /// Where a plant stands at `(x, z)`: the relief's height, or what `stand_at` finds where it is displaced, looked for once by all the jobs
+    /// of a scene.
     fn standing_height_ro(&self, x: f64, z: f64) -> Option<f64> {
-        self.top_at_world(x, z)
+        /// The heights a shard keeps at most (16 of them: 20 MB in all).
+        const MOST: usize = 1 << 16;
+        let o = self.spec.origin;
+        let (wx, wz) = (((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor());
+        let probe = self.probe.as_ref()?;
+        if !probe.displaced_at(wx, wz) {
+            return self.height_at_world(x, z);
+        }
+        let (cx, cz) = self.chunk_of(x, z);
+        if !self.in_extent(cx, cz) {
+            return None;
+        }
+        let at = (wx as i32, wz as i32);
+        let shard = &self.spec.made.stands[((at.0 >> 4) ^ (at.1 >> 4).wrapping_mul(7)) as usize & 15];
+        let kept = || {
+            let mut k = shard.lock().unwrap_or_else(|e| e.into_inner());
+            if k.0 != self.relief_key {
+                *k = (self.relief_key, FxHashMap::default());
+            }
+            k
+        };
+        let found = kept().1.get(&at).copied();
+        let top = found.unwrap_or_else(|| {
+            let top = probe.stand_at(wx, wz).ceil() as i32;
+            let mut k = kept();
+            if k.1.len() >= MOST {
+                k.1.clear();
+            }
+            k.1.insert(at, top);
+            top
+        });
+        (top > 0).then(|| o[1] + top as f64 * VOXEL)
     }
 
     fn standing_height(&mut self, x: f64, z: f64) -> Option<f64> {
         self.ensure_probe().ok()?;
-        self.top_at_world(x, z)
+        self.standing_height_ro(x, z)
     }
 
     /// Whether the terrain's displacement reaches a box of voxel columns (from its origin).
@@ -3491,7 +3549,7 @@ impl TerrainChunkJob {
         } else {
             (pick & 0x7fff_ffff) as i32
         };
-        let Ok(dims) = self.rule_dims(rule, seed) else {
+        let Some(dims) = self.dims_of(r, rule, seed) else {
             return;
         };
         let clear_r = 1.5f64.min(0.0025 * dims[0].max(dims[2]) as f64);
@@ -3508,6 +3566,9 @@ impl TerrainChunkJob {
         // (where the relief is displaced, its top costs more to find than its slope and its matter)
         let first = self.probe.as_ref().is_some_and(|p| p.displaced_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()));
         if first {
+            if rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
+                return;
+            }
             if let Some(sl) = rule.slope {
                 if !self.slope_within_ro(sl, x, z) {
                     return;
@@ -3577,7 +3638,7 @@ impl TerrainChunkJob {
                 }
             }
         }
-        if rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
+        if !first && rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
             return;
         }
         out.push(ScatterInstance {
