@@ -19,6 +19,7 @@ use crate::format::{
 };
 use crate::fronds::validate_foliage;
 use crate::geometry::{ObjectDocument, validate_geometry};
+use crate::light::{validate_light, validate_sea, validate_tone, validate_water_look};
 use crate::procedural::{
     BuiltGenerator, GeneratorContext, create_generator, generator_default_size, is_known_generator,
     is_scalable_generator,
@@ -547,6 +548,22 @@ pub fn validate_scene(desc: &SceneDescription, palette: &Palette) -> Result<(), 
                 .unwrap_or_default();
             validate_foliage(foliage, &scatter_ids)
                 .map_err(|e| SceneError::validation(format!("environment.foliage: {e}")))?;
+        }
+        if let Some(ref light) = env.light {
+            validate_light(light).map_err(|e| SceneError::validation(format!("environment.light: {e}")))?;
+        }
+        if let Some(ref tone) = env.tone {
+            validate_tone(tone).map_err(|e| SceneError::validation(format!("environment.tone: {e}")))?;
+        }
+    }
+    if let Some(ref water) = desc.water {
+        if let Some(ref sea) = water.sea {
+            validate_sea(sea).map_err(|e| SceneError::validation(format!("water.sea: {e}")))?;
+        }
+        for (name, look) in [("look", &water.look), ("riverLook", &water.river_look)] {
+            if let Some(look) = look {
+                validate_water_look(look).map_err(|e| SceneError::validation(format!("water.{name}: {e}")))?;
+            }
         }
     }
 

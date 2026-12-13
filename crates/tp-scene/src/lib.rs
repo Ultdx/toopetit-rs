@@ -14,6 +14,7 @@ pub mod fronds;
 pub mod geometry;
 pub mod heightmap;
 pub mod inclusions;
+pub mod light;
 pub mod loader;
 pub mod models;
 pub mod prefab;
@@ -59,6 +60,7 @@ pub use inclusions::{
     CompiledInclusion, InclusionCache, InclusionShape, InclusionSpec, Inclusions, PART_WORDS,
     build_inclusions, inclusion_at, inclusions_touch, parts_in,
 };
+pub use light::{SceneLight, SceneTone, ToneCurve, WaterLook};
 pub use loader::{
     AnchorFrame, BuiltObject, LoadedScene, VolumeCache, WEATHER_PRESETS, apply_paints, apply_scene_palette,
     build_scene_objects, document_anchors, materialize_all, scatter_exclusions, terrain_carves, list_scenes, load_scene, load_scene_with, mate_pose,

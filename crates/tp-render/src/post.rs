@@ -10,6 +10,7 @@
 //!   tonemapping, exact sRGB encoding, and subtle vignette.
 
 use bytemuck::{Pod, Zeroable};
+use tp_scene::light::{SceneTone, ToneCurve};
 
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
@@ -43,6 +44,16 @@ pub enum TonemapMode {
     Shoulder = 0,
     Neutral = 1,
     AgX = 2,
+}
+
+impl From<ToneCurve> for TonemapMode {
+    fn from(c: ToneCurve) -> Self {
+        match c {
+            ToneCurve::Neutral => TonemapMode::Neutral,
+            ToneCurve::Agx => TonemapMode::AgX,
+            ToneCurve::Shoulder => TonemapMode::Shoulder,
+        }
+    }
 }
 
 impl TonemapMode {
@@ -258,6 +269,9 @@ pub struct PostPipeline {
     /// The final pass of the pixel art (`postShaderOf(POST_PIXEL)`): each block's traced pixel, quantized.
     post_pixel_pipe: wgpu::RenderPipeline,
     post_buf: wgpu::Buffer,
+    /// The image the scene asks for (`VoxelRenderer::set_scene_look`): its exposure, contrast and colours over the settings', how far the eye
+    /// adapts. Its curve is in the settings, where the player may change it.
+    pub tone: SceneTone,
     /// The blasts' shock waves drawn by the final pass, and the effects' clock (s) they are drawn at.
     pub shockwaves: Vec<Shockwave>,
     pub shock_now: f64,
@@ -477,6 +491,7 @@ impl PostPipeline {
             post_pipe,
             post_pixel_pipe,
             post_buf,
+            tone: SceneTone::default(),
             shockwaves: Vec::new(),
             shock_now: 0.0,
             out_w: 1,
@@ -903,7 +918,7 @@ impl PostPipeline {
         // 2. Auto-exposure meter compute pass.
         let meter_u = MeterUniform {
             info: [
-                if settings.auto_exposure { settings.max_exposure } else { 1.0 },
+                if settings.auto_exposure { self.tone.adapt.unwrap_or(settings.max_exposure) } else { 1.0 },
                 settings.exposure_key,
                 settings.exposure_rate,
                 settings.exposure_dark,
@@ -945,9 +960,10 @@ impl PostPipeline {
             ],
             more: [
                 if settings.aa_mode == AaMode::Taa && painted.is_none() { settings.sharpen } else { 0.0 },
-                0.0,
-                0.0,
-                0.0,
+                // (1, 1, 1 for a scene that asks for nothing: the shader then leaves the image alone)
+                self.tone.exposure,
+                self.tone.contrast,
+                self.tone.saturation,
             ],
             waves: [0.0, 2.0, 2.0, 0.5],
             ring: [[0.0; 4]; 8],

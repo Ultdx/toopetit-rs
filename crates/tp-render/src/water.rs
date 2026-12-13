@@ -6,6 +6,7 @@
 //! column, 256 columns a tile, packed by `tp-physics::ShallowWater::build_tile_instances`) and the sea's map.
 
 use rustc_hash::FxHashMap;
+use tp_scene::light::WaterLook;
 
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
@@ -23,8 +24,10 @@ pub const TILE_FLOATS: usize = 256 * WATER_FLOATS;
 /// `sea.wgsl:seaFar` (the port's), when the fog ends further.
 const SEA_RINGS: u32 = 8;
 const SEA_FAR_M: f32 = 800.0;
-/// `struct View` of the water shaders: a matrix, `now`, `mask`, `shore`, 3 + 6 `vec4f`; the sea's: `farSea`, `swell`; the columns': `current`.
-const VIEW_FLOATS: usize = 76;
+/// `struct View` of the water shaders: a matrix, `now`, `mask`, `shore`, 3 + 6 `vec4f`; the sea's: `farSea`, `swell`; the columns': `current`;
+/// the waters' colours, 9 `vec4f` from [`LOOK_AT`] on.
+const VIEW_FLOATS: usize = LOOK_AT + 36;
+const LOOK_AT: usize = 76;
 /// `struct Wakes`: count, 64 rings, 24 hull rows, 3 600 foot words (`renderer.ts:4806`).
 const WAKES_BYTES: u64 = 16 + 16 * 64 + 16 * 24 + 16 * 3600;
 /// The rings drawn at once (`WAKES`), the hulls cut out of the water (`HULLS`), a hull's footprint's cells a side (`HULL_SIDE`).
@@ -187,6 +190,8 @@ pub struct WaterPassGpu {
     /// The water's current drawn (the port's, `water.wgsl`): streaks along the columns' own velocities, longer and brighter where it runs
     /// fast, its ripples carried by it; still water calm. Off: the columns' ripples carried down their slope at Manning's speed, as before.
     pub flow: bool,
+    /// The colour of the scene's waters (`VoxelRenderer::set_scene_look`).
+    pub look: WaterLook,
 }
 
 impl WaterPassGpu {
@@ -356,6 +361,7 @@ impl WaterPassGpu {
             varied_swell: false,
             manning: 0.035,
             flow: false,
+            look: WaterLook::default(),
         })
     }
 
@@ -689,6 +695,7 @@ impl WaterPassGpu {
         data[69] = self.manning.max(0.01);
         // (its current drawn as the water's tiles have it: 16 floats a column)
         data[72] = if self.flow && self.water.floats == FLOW_FLOATS { 1.0 } else { 0.0 };
+        data[LOOK_AT..].copy_from_slice(&look_floats(&self.look));
         queue.write_buffer(&self.view_buf, 0, bytemuck::cast_slice(&data));
         // (the basins' tiles written when new or changed, their levels every frame)
         self.basins.upload(device, queue);
@@ -826,6 +833,24 @@ pub struct ViewCamera {
     pub far: f32,
 }
 
+/// The waters' colours as `struct View` holds them, from `absorb` to `crestOwn`.
+fn look_floats(l: &WaterLook) -> [f32; 36] {
+    let rows = [
+        l.absorption,
+        l.color,
+        l.silt,
+        l.river_down,
+        l.river_color,
+        l.under_absorption,
+        l.under_dimming,
+        l.under_color,
+        l.crest_color,
+    ];
+    let mut o: [f32; 36] = std::array::from_fn(|i| if i % 4 < 3 { rows[i / 4][i % 4] } else { 0.0 });
+    o[3] = l.foam;
+    o
+}
+
 /// Each of the sea's 12 waves' `ω t` modulo 2π (`waves.ts:wavePhases`), then the drifts of the water's value noise modulo
 /// its hash's period (`renderer.ts:waterClock`), computed in double.
 fn water_clock(data: &mut [f32; VIEW_FLOATS], t: f64) {
@@ -903,4 +928,46 @@ fn build(
         multiview_mask: None,
         cache: None,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The five water shaders read one buffer: a member at another place in one of them, and its lakes or its dives take the far sea's corner for
+    /// their colour.
+    #[test]
+    fn the_water_shaders_read_the_waters_colours_where_they_are_written() {
+        for name in ["sea", "water", "basin", "lava", "under"] {
+            let code = std::fs::read_to_string(ShaderLibrary::default_dir().join(format!("{name}.wgsl"))).unwrap();
+            let module = ShaderLibrary::validate_wgsl(name, &code).unwrap_or_else(|e| panic!("{name}.wgsl: {e}"));
+            let (_, ty) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("View")).expect("struct View");
+            let naga::TypeInner::Struct { ref members, span } = ty.inner else { panic!("View is a struct") };
+            assert_eq!(span as usize, VIEW_FLOATS * 4, "{name}.wgsl's View");
+            let at = |m: &str| members.iter().find(|x| x.name.as_deref() == Some(m)).unwrap_or_else(|| panic!("{name}.wgsl: {m}")).offset as usize / 4;
+            let rows = ["absorb", "own", "silt", "riverDown", "riverOwn", "underAbsorb", "underDim", "underOwn", "crestOwn"];
+            assert_eq!(rows.map(at), std::array::from_fn(|i| LOOK_AT + 4 * i), "{name}.wgsl");
+            assert_eq!((at("now"), at("farSea"), at("swell"), at("current")), (16, 64, 68, 72), "{name}.wgsl");
+        }
+    }
+
+    /// A scene that asks for nothing: the numbers the shaders had in their code.
+    #[test]
+    fn the_engines_own_waters_are_the_shaders_of_before() {
+        let want: [[f32; 3]; 9] = [
+            [0.42, 0.12, 0.09],
+            [0.015, 0.075, 0.09],
+            [1.3, 1.1, 1.2],
+            [0.42, 0.12, 0.09],
+            [0.03, 0.07, 0.055],
+            [0.48, 0.18, 0.15],
+            [0.21, 0.06, 0.045],
+            [0.02, 0.09, 0.11],
+            [0.02, 0.12, 0.1],
+        ];
+        let got = look_floats(&WaterLook::default());
+        for (k, row) in want.iter().enumerate() {
+            assert_eq!(got[4 * k..4 * k + 4], [row[0], row[1], row[2], 0.0]);
+        }
+    }
 }

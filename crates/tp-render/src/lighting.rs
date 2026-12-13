@@ -3,6 +3,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
+use tp_scene::light::{DAY_SKY, DAY_SUN, LowSun, SUNRISE, SUNSET, SceneLight, SunCourse};
 
 use crate::atlas::{BrickAtlas, ROW_BITS, ROW_MASK};
 use crate::error::RenderError;
@@ -58,15 +59,23 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     ]
 }
 
-/// Compute sun/moon/sky/fog colors for `hours` (`0..24`, or `None` for fixed default sun).
+/// Compute sun/moon/sky/fog colors for `hours` (`0..24`, or `None` for fixed default sun), in the engine's own light.
 pub fn sky_at(hours: Option<f32>, env_sky: [f32; 3], env_fog: [f32; 3], daylight: f32) -> SkyState {
+    sky_at_with(hours, env_sky, env_fog, daylight, &SceneLight::default())
+}
+
+/// [`sky_at`] in the light a scene asks for (`environment.light`): with the engine's own, the same to the bit.
+pub fn sky_at_with(hours: Option<f32>, env_sky: [f32; 3], env_fog: [f32; 3], daylight: f32, light: &SceneLight) -> SkyState {
     let fixed_sun = Vec3::new(-0.35, 1.0, 0.45).normalize();
     let Some(hours) = hours else {
         let d = 0.05 + 0.95 * daylight;
+        // (this sun's own two colours, but where the scene gives the day's)
+        let sun = if light.day_sun == DAY_SUN { [0.62; 3] } else { light.day_sun };
+        let sky = if light.day_sky == DAY_SKY { [0.40, 0.41, 0.43] } else { light.day_sky };
         return SkyState {
             light: fixed_sun.to_array(),
-            light_color: [0.62 * d, 0.62 * d, 0.62 * d],
-            sky_light: [0.40 * d, 0.41 * d, 0.43 * d],
+            light_color: sun.map(|v| v * d * light.sun),
+            sky_light: sky.map(|v| v * d * light.sky),
             sky: [env_sky[0] * d, env_sky[1] * d, env_sky[2] * d],
             fog: [env_fog[0] * d, env_fog[1] * d, env_fog[2] * d],
             horizon: [0.0, 0.0, 0.0],
@@ -79,28 +88,41 @@ pub fn sky_at(hours: Option<f32>, env_sky: [f32; 3], env_fog: [f32; 3], daylight
     };
 
     let h = hours.rem_euclid(24.0);
-    let a = ((h - 6.0) / 12.0) * std::f32::consts::PI;
-    let sun = Vec3::new(a.cos(), a.sin(), 0.35).normalize();
+    let a = sun_angle(h, &light.course);
+    // (the scene's course turned about the vertical, its moon with it)
+    let (ts, tc) = light.course.turn.sin_cos();
+    let turned = |v: Vec3| if light.course.turn == 0.0 { v } else { Vec3::new(v.x * tc - v.z * ts, v.y, v.x * ts + v.z * tc) };
+    let straight = Vec3::new(a.cos(), a.sin(), light.course.lean).normalize();
+    let sun = turned(straight);
     let e = sun.y;
     let day = smoothstep(-0.12, 0.18, e);
-    let warm = 1.0 - smoothstep(0.02, 0.40, e);
+    let warm = 1.0 - smoothstep(0.02, light.golden, e);
     let up = smoothstep(-0.03, 0.05, e);
     let night = 1.0 - smoothstep(-0.20, -0.02, e);
-    let moon = Vec3::new(-sun.x, (-sun.y).max(0.25), 0.2).normalize();
+    let moon = turned(Vec3::new(-straight.x, (-straight.y).max(0.25), 0.2).normalize());
+
+    // (the low sun's colours: the morning's before noon, the evening's after it, one into the other around noon, where a sun that never
+    // stands high has them too)
+    let late = smoothstep(-0.25, 0.25, -a.cos());
+    let (m, v) = (&light.morning, &light.evening);
+    let warm_sky = [env_sky[0] * 0.8 + 0.12, env_sky[1] * 0.75 + 0.03, env_sky[2] * 0.6];
+    let low_sky = |s: &LowSun| s.sky.map_or_else(|| mix3(env_sky, warm_sky, warm * 0.6), |c| mix3(env_sky, c, warm));
+    let low_fog = |s: &LowSun| s.fog.map_or_else(|| mix3(env_fog, [0.85, 0.55, 0.38], warm * 0.55), |c| mix3(env_fog, c, warm));
 
     let light_color = if e > -0.02 {
-        let base = mix3([0.66, 0.64, 0.60], [0.95, 0.45, 0.20], warm);
-        [base[0] * up, base[1] * up, base[2] * up]
+        let base = mix3(light.day_sun, mix3(m.sun_light, v.sun_light, late), warm);
+        [base[0] * up * light.sun, base[1] * up * light.sun, base[2] * up * light.sun]
     } else {
         [0.05 * night, 0.065 * night, 0.10 * night]
     };
 
     let night_sky = [0.008, 0.012, 0.03];
-    let warm_sky = [env_sky[0] * 0.8 + 0.12, env_sky[1] * 0.75 + 0.03, env_sky[2] * 0.6];
-    let sky = mix3(night_sky, mix3(env_sky, warm_sky, warm * 0.6), day);
-    let fog = mix3([0.01, 0.014, 0.028], mix3(env_fog, [0.85, 0.55, 0.38], warm * 0.55), day);
-    let sky_light = mix3([0.02, 0.025, 0.045], mix3([0.38, 0.40, 0.44], [0.30, 0.26, 0.30], warm), day);
-    let horizon = [1.0 * warm * day, 0.42 * warm * day, 0.16 * warm * day];
+    let sky = mix3(night_sky, mix3(low_sky(m), low_sky(v), late), day);
+    let fog = mix3([0.01, 0.014, 0.028], mix3(low_fog(m), low_fog(v), late), day);
+    let by_day = mix3(light.day_sky, mix3(m.sky_light, v.sky_light, late), warm);
+    let sky_light = mix3([0.02, 0.025, 0.045], by_day.map(|v| v * light.sky), day);
+    let glow = mix3(m.glow, v.glow, late);
+    let horizon = [glow[0] * warm * day, glow[1] * warm * day, glow[2] * warm * day];
 
     SkyState {
         light: if e > -0.02 { sun.to_array() } else { moon.to_array() },
@@ -115,6 +137,17 @@ pub fn sky_at(hours: Option<f32>, env_sky: [f32; 3], env_fog: [f32; 3], daylight
         elevation: e,
         day,
     }
+}
+
+/// How far the sun is on its way round at hour `h` (radians: 0 as it rises, π as it sets), its days and its nights each at one pace.
+fn sun_angle(h: f32, course: &SunCourse) -> f32 {
+    use std::f32::consts::PI;
+    if course.sunrise == SUNRISE && course.sunset == SUNSET {
+        return ((h - 6.0) / 12.0) * PI;
+    }
+    let long = course.sunset - course.sunrise;
+    let since = (h - course.sunrise).rem_euclid(24.0);
+    if since <= long { since / long * PI } else { PI + (since - long) / (24.0 - long) * PI }
 }
 
 #[repr(C)]
@@ -558,6 +591,8 @@ fn center_out_tile_order(n: u32) -> Vec<usize> {
 
 /// Complete lighting & auxiliary compute pass suite for `VoxelRenderer`.
 pub struct LightingSystem {
+    /// The light the scene asks for (`VoxelRenderer::set_scene_look`).
+    pub light: SceneLight,
     pub sky_sampler: wgpu::Sampler,
     pub fine_grid: LightGridGpu,
     pub coarse_grid: LightGridGpu,
@@ -985,6 +1020,7 @@ impl LightingSystem {
             build_volume_pipes(device, shaders, &vol_march_layout, &vol_apply_layout)?;
 
         Ok(Self {
+            light: SceneLight::default(),
             sky_sampler,
             fine_grid,
             coarse_grid,
@@ -1036,6 +1072,11 @@ impl LightingSystem {
             last_torch_sig: 0,
             version: 1,
         })
+    }
+
+    /// The sun, the sky and the fog at `hours` in the scene's light (`None`: the fixed sun).
+    pub fn sky_at(&self, hours: Option<f32>, env_sky: [f32; 3], env_fog: [f32; 3], daylight: f32) -> SkyState {
+        sky_at_with(hours, env_sky, env_fog, daylight, &self.light)
     }
 
     pub fn invalidate_for_scene(&mut self) {
@@ -1775,6 +1816,9 @@ impl LightingSystem {
         dirty_boxes: &[[f32; 6]],
     ) -> LightGridPlan {
         let mut plan = LightGridPlan::default();
+        // (the scene's share of the sunlight thrown back by the ground)
+        let bounce_gain = bounce_gain * self.light.bounce;
+        params.extras[2] *= self.light.bounce;
         if !light_grid_on || tree_lod.terrain.is_none() {
             params.sky_grid_lo = [0.0; 4];
             params.coarse_lo = [0.0; 4];

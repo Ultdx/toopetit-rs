@@ -12,6 +12,7 @@ use tp_voxel::LookSpec;
 
 use crate::fronds::FoliageLook;
 use crate::geometry::ObjectDocument;
+use crate::light::{LightSpec, ToneSpec, WaterLookSpec};
 use crate::prefab::PartsPrefab;
 use crate::splat::SplatLook;
 use crate::style::StyleChoice;
@@ -505,6 +506,11 @@ pub struct SceneWater {
     pub rivers: Option<Vec<WaterRiverSpec>>,
     #[serde(default)]
     pub lava: Option<LavaSpec>,
+    /// The colour of the clear water (the sea, the lakes), and of the rivers (`light.rs`).
+    #[serde(default)]
+    pub look: Option<WaterLookSpec>,
+    #[serde(default)]
+    pub river_look: Option<WaterLookSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -513,6 +519,9 @@ pub struct SeaSpec {
     pub level: f64,
     #[serde(default)]
     pub point: Option<[f64; 2]>,
+    /// The foam at the foot of the rocks that stand in it, 0 (default) to 1.
+    #[serde(default)]
+    pub foam: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -744,6 +753,12 @@ pub struct EnvironmentSpec {
     pub color_blend: Option<ColorBlendSpec>,
     #[serde(default)]
     pub sun_map_world: Option<f64>,
+    /// The strength and colours of the sun and of the sky, the sun's course (`light.rs`).
+    #[serde(default)]
+    pub light: Option<LightSpec>,
+    /// The image's exposure and curve.
+    #[serde(default)]
+    pub tone: Option<ToneSpec>,
     #[serde(flatten)]
     pub extra: FxHashMap<String, Value>,
 }
