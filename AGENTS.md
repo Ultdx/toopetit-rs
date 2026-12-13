@@ -25,6 +25,9 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
   cliff: what is asked at each step or of each body takes `top_most_at`, a bound (0.2 µs).
 - **Characters** (`docs/architecture/characters.md`): the world has their rigid parts alone. A skin that bends and the cloth are the renderer's
   (`tp_render::skins`, `cloth`): never in a query, a blow, the network or a save, never read back from the GPU.
+- **Matters** (`docs/architecture/palette.md`): a cell is a byte, always an entry of the world's palette. A model may have a palette of its own,
+  which the picture alone reads (`SparseVolume::paint`): a volume made of another's cells takes its paint (`paint_from`), and a shader
+  reads a look an object may have by `lookAt` and `lookPart`, never `P.looks` itself.
 - **No heavyweight ECS** in the engine core: use spatial structs, `slotmap` / generational integer handles, contiguous brick slabs, and `rayon`.
 - **Single volumetric format:** `16³` voxel bricks (`VOXEL = 0.01 m`, `BRICK = 16`, `CHUNK = 64`), uniform bricks with zero cell storage, `2³` octahedral normals (`1024 B/brick`), `4³` occupancy masks (`u64`), continuous per-pixel LOD brick tree.
 - **Zero-mirror threading:** Simulation owns copy-on-write brick slabs (`Arc` + atomic revision); renderer reads versioned slabs directly into GPU staging rings.

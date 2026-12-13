@@ -12,6 +12,8 @@ Without them a model is read, simulated and drawn as before. Lengths are in **ce
              { "part": "cape", "pin": "spine_03", "grid": [14, 18] } ] }
 ```
 
+(Its colours, and how many characters of how many colours a scene may have: `palette.md`, the key `palette` of a scene's model.)
+
 The same keys are read in a scene's model, in a baked file (`voxel-model/1`: a scene's own come first) and from `tp-bake`
 (`--joints=overlap --skin [--round=0..1] --cloth=JSON`).
 
