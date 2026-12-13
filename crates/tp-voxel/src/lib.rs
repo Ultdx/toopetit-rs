@@ -41,7 +41,7 @@ pub use normals::{
     BrickBefore, NORMAL_BYTES, SURFACE_NORMAL_BYTES, brick_normals, changed_blocks, decode_normal,
     encode_normal,
 };
-pub use paint::{OwnEntry, OwnLook, OwnPalette, Paint, PaintColours, painted};
+pub use paint::{ColourVolume, OwnEntry, OwnLook, OwnPalette, Paint, PaintColours, painted};
 pub use palette::{
     LookDraft, LookRef, LookSpec, MaterialDraft, MaterialRef, Palette, PaletteError, PaletteMark,
     PaletteState,

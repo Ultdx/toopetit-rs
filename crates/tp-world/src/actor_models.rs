@@ -38,7 +38,12 @@ impl VoxelWorld {
             apply_paints(&m.palette, &mut palette)?;
         }
         self.take_palette(palette);
-        self.model_actors.model_data.insert(m.id.clone(), Arc::clone(&m.data));
+        // (its data under its id: its own palette's)
+        let mut data = Arc::clone(&m.data);
+        if data.id != m.id {
+            Arc::make_mut(&mut data).id.clone_from(&m.id);
+        }
+        self.model_actors.model_data.insert(m.id.clone(), data);
         if let Some(r) = m.ragdoll.as_ref() {
             self.model_actors.model_ragdolls.insert(m.id.clone(), r.clone());
         }

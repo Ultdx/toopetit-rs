@@ -124,7 +124,10 @@ fn grainAt(a0: vec4f, a1: vec4f, now: f32) -> vec3f {
   }
   var o: Particle;
   let emit = select(vec3f(0.0), glow * max(P.looks[4 * l + 1].w, 1.0), is_emissive);
-  o.tint = lookColor(l) * light + emit;
+  // (a piece of a model whose palette is its own: the colour it had there, tp-world's tints.rs)
+  var albedo = lookColor(l); let t = u32(a2.w + 0.5);
+  if (t > 1u) { let c = vec3f(vec3u(t - 2u, (t - 2u) / 255u, (t - 2u) / 65025u) % vec3u(255u)) / 254.0; albedo = c * c; }
+  o.tint = albedo * light + emit;
   o.dist = distance(w, P.eye.xyz);
   o.ray = w - P.eye.xyz;
   o.position = V.viewProjection * vec4f(w - P.eye.xyz, 1.0);

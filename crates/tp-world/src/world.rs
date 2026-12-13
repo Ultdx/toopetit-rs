@@ -3501,6 +3501,7 @@ impl VoxelWorld {
     }
 
     fn build_render_snapshot(&mut self) -> RenderSnapshot {
+        self.tint_thrown();
         let object_poses = self
             .objects
             .values()

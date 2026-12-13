@@ -77,6 +77,35 @@ pub trait PaintColours: Send + Sync {
     fn colour(&self, at: IVec3) -> u8;
 }
 
+/// Colours in a volume of their own, cell for cell of what they paint: matter drawn elsewhere than where its model has it (a soft body deformed).
+pub struct ColourVolume {
+    pub palette: String,
+    pub colours: SparseVolume,
+}
+
+impl PaintColours for ColourVolume {
+    fn palette(&self) -> &str {
+        &self.palette
+    }
+
+    fn part(&self) -> Option<usize> {
+        None
+    }
+
+    fn colours(&self, lo: IVec3, out: &mut [u8; BRICK_CELLS]) {
+        if lo.min_element() >= 0 && (lo & 15) == IVec3::ZERO {
+            return *out = *self.colours.brick_data(BrickKey::from_voxel(lo.x, lo.y, lo.z));
+        }
+        for (i, c) in out.iter_mut().enumerate() {
+            *c = self.colour(lo + IVec3::new(i as i32 & 15, i as i32 >> 4 & 15, i as i32 >> 8));
+        }
+    }
+
+    fn colour(&self, at: IVec3) -> u8 {
+        self.colours.get(at.x, at.y, at.z)
+    }
+}
+
 /// The paint of a volume: the colours it was made with, and which of their cells its corner is.
 #[derive(Clone)]
 pub struct Paint {
@@ -189,4 +218,125 @@ pub fn painted(v: &SparseVolume, world: &Palette) -> Option<(usize, SparseVolume
         }
     }
     Some((rank, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::materials::BUILT_IN;
+    use crate::palette::{LookDraft, LookSpec, MaterialRef, PaletteError, PaletteState};
+
+    /// Colours by place: 1 or 2, by steps of three cells, none past x = 20.
+    struct Steps;
+    impl PaintColours for Steps {
+        fn palette(&self) -> &str {
+            "steps"
+        }
+        fn part(&self) -> Option<usize> {
+            None
+        }
+        fn colour(&self, c: IVec3) -> u8 {
+            if c.min_element() < 0 || c.x >= 20 { 0 } else { (c.x / 3 % 2) as u8 + 1 }
+        }
+        fn colours(&self, lo: IVec3, out: &mut [u8; BRICK_CELLS]) {
+            for (i, o) in out.iter_mut().enumerate() {
+                let i = i as i32;
+                *o = self.colour(lo + IVec3::new(i & 15, i >> 4 & 15, i >> 8));
+            }
+        }
+    }
+
+    fn red() -> LookDraft {
+        LookDraft { color: [0.9, 0.0, 0.0], opacity: Some(0.5), ..Default::default() }
+    }
+
+    /// A palette filled to its last entry but one, then an own one of two colours, on cloth and on entry 250.
+    fn full() -> (Palette, u8, u8) {
+        let mut p = Palette::new();
+        for k in p.len()..255 {
+            p.define_paint(MaterialRef::Id("stone"), LookSpec::Inline(LookDraft::color([0.001 * k as f64, 0.5, 0.5])), Some(&format!("s-{k}"))).unwrap();
+        }
+        let cloth = p.material_index("cloth").unwrap();
+        let first = p.own_entry("steps-c0", MaterialRef::Id("cloth"), LookSpec::Inline(red())).unwrap();
+        let second = OwnEntry { id: "steps-c1".into(), ..p.entry_as_own(250) };
+        p.put_own(OwnPalette { id: "steps".into(), entries: vec![first, second] }).unwrap();
+        (p, cloth, 250)
+    }
+
+    #[test]
+    fn an_own_palette_takes_nothing_of_the_worlds_and_answers_for_its_names() {
+        let (p, cloth, _) = full();
+        assert_eq!((p.len(), p.looks().len()), (255, 255));
+        // (its colours' names: the entry they are painted on, always one of the world's)
+        assert_eq!(p.material_index("steps-c0").unwrap(), cloth);
+        assert_eq!(p.material_index("steps:steps-c1").unwrap(), 250);
+        assert!(p.material_index("other:steps-c1").is_err());
+        assert_eq!(p.own_most(), 256 - BUILT_IN);
+        // (the state a server sends, a save keeps: without own palettes what it was)
+        let text = serde_json::to_string(&p.state()).unwrap();
+        let mut q = Palette::new();
+        q.apply_state(&serde_json::from_str::<PaletteState>(&text).unwrap()).unwrap();
+        assert_eq!(q.own(), p.own());
+        assert!(!serde_json::to_string(&Palette::new().state()).unwrap().contains("own"));
+        // (defined again as it is, known; otherwise, refused; too many, or on air, refused)
+        let mut q = p.clone();
+        assert_eq!(q.put_own(OwnPalette::clone(&p.own()[0])).unwrap(), 0);
+        let mut other = OwnPalette::clone(&p.own()[0]);
+        other.entries.pop();
+        assert_eq!(q.put_own(other.clone()), Err(PaletteError::OwnConflict("steps".into())));
+        other.id = "many".into();
+        other.entries = vec![other.entries[0].clone(); 256 - BUILT_IN + 1];
+        assert!(matches!(q.put_own(other), Err(PaletteError::OwnFull { .. })));
+        assert_eq!(q.own_entry("a", MaterialRef::Index(0), LookSpec::Inline(red())).map(|e| e.matter), Ok(0));
+        let air = q.own_entry("a", MaterialRef::Index(0), LookSpec::Inline(red())).unwrap();
+        assert_eq!(q.put_own(OwnPalette { id: "air".into(), entries: vec![air] }), Err(PaletteError::PaintOnAir));
+    }
+
+    #[test]
+    fn a_picture_has_the_colours_and_the_world_its_entries() {
+        let (p, cloth, other) = full();
+        let snow = p.material_index("snow").unwrap();
+        let mut v = SparseVolume::new(IVec3::new(40, 20, 16)).painted_as(Some(Arc::new(Paint { colours: Arc::new(Steps), at: IVec3::ZERO })));
+        for c in (0..40 * 20 * 16).map(|i| IVec3::new(i % 40, i / 40 % 20, i / 800)) {
+            v.set(c.x, c.y, c.z, if c.x / 3 % 2 == 0 { cloth } else { other });
+        }
+        // (laid on it since: no colour of the model's, and one whose index the colours take in a picture)
+        v.set(0, 0, 0, snow);
+        v.set(1, 0, 0, 254);
+        v.set(3, 0, 0, cloth);
+        let (rank, drawn) = painted(&v, &p).unwrap();
+        assert_eq!((rank, drawn.solid_count, drawn.paint.is_none()), (0, v.solid_count, true));
+        assert_eq!(drawn.get(2, 0, 0), 255, "the first colour");
+        assert_eq!(drawn.get(3, 1, 0), 254, "the second");
+        assert_eq!(drawn.get(0, 0, 0), snow);
+        assert_eq!(drawn.get(1, 0, 0), p.material_index("stone").unwrap(), "its matter's look: entry 254 is a colour's place here");
+        assert_eq!(drawn.get(3, 0, 0), cloth, "cloth laid where the model is of another matter");
+        assert_eq!(drawn.get(25, 0, 0), cloth, "past the model");
+        v.each(|x, y, z, _| {
+            let own = p.own()[0].of_cell(drawn.get(x, y, z));
+            let shown = p.look_at(&v, IVec3::new(x, y, z)).unwrap();
+            match own.map(|e| &e.look) {
+                Some(OwnLook::Own(l)) => assert_eq!(l, shown),
+                Some(OwnLook::World(l)) => assert_eq!(p.look(*l).unwrap(), shown),
+                None => assert!(x >= 20 || (y, z) == (0, 0)),
+            }
+        });
+        assert_eq!(p.look_at(&v, IVec3::new(2, 3, 3)).unwrap().color, [0.9, 0.0, 0.0]);
+
+        // A piece from cell (5, 7, 3) on: painted as it was there.
+        let lo = IVec3::new(5, 7, 3);
+        let mut piece = SparseVolume::new(IVec3::new(18, 9, 9)).painted_as(v.paint_from(lo));
+        piece.paint = piece.paint_from(IVec3::ZERO);
+        for c in (0..18 * 9 * 9).map(|i| IVec3::new(i % 18, i / 18 % 9, i / 162)) {
+            piece.set(c.x, c.y, c.z, v.get(c.x + 5, c.y + 7, c.z + 3));
+        }
+        let (_, drawn_piece) = painted(&piece, &p).unwrap();
+        piece.each(|x, y, z, _| assert_eq!(drawn_piece.get(x, y, z), drawn.get(x + 5, y + 7, z + 3)));
+
+        // Its dust: the colours painted on that matter; unpainted, or of no palette known, as it is.
+        assert_eq!(p.colour_of(v.paint.as_deref(), cloth), Some([0.9, 0.0, 0.0]));
+        assert_eq!(p.colour_of(None, cloth), p.look(p.look_of(cloth)).map(|l| l.color));
+        v.paint = None;
+        assert!(painted(&v, &p).is_none());
+    }
 }

@@ -9,7 +9,7 @@ use glam::{DQuat, DVec3, IVec3};
 use tp_physics::ObjectId;
 use tp_physics::deform::{DEFORM_LEAST, forward_voxelize, surface_cells};
 use tp_render::VoxelRenderer;
-use tp_voxel::SparseVolume;
+use tp_voxel::{ColourVolume, Paint, SparseVolume};
 use tp_world::VoxelObject;
 
 /// The room kept around a deformed volume (cells, a brick's side times this): its box stays the same from one deformation to the next, so
@@ -27,7 +27,36 @@ struct Drawn {
     nodes: Vec<f32>,
     job: Option<Receiver<Option<(u64, SparseVolume, DVec3)>>>,
     /// Its surface, and the revision it was read at.
-    surface: Option<(u64, Arc<Vec<(IVec3, u8)>>)>,
+    surface: Option<(u64, Arc<Surface>)>,
+}
+
+/// The cells of an object's surface; their colours too, of a model whose palette is its own (the palette's name with them).
+struct Surface {
+    cells: Vec<(IVec3, u8)>,
+    paint: Option<(String, Vec<(IVec3, u8)>)>,
+}
+
+impl Surface {
+    fn of(v: &SparseVolume) -> Self {
+        let cells = surface_cells(v);
+        let paint = v.paint.as_ref().map(|p| {
+            let colours = cells.iter().map(|&(c, _)| (c, p.colours.colour(c + p.at))).collect();
+            (p.colours.palette().to_string(), colours)
+        });
+        Self { cells, paint }
+    }
+
+    /// The volume they make where the lattice's nodes are, with their colours carried as they are, and where its corner is.
+    fn deformed(&self, dims: IVec3, nodes: &[f32]) -> Option<(SparseVolume, DVec3)> {
+        let r = forward_voxelize(dims, &self.cells, nodes)?;
+        let (mut volume, offset) = framed(dims, &r.volume, r.offset);
+        if let Some((palette, colours)) = &self.paint {
+            let c = forward_voxelize(dims, colours, nodes)?;
+            let colours = framed(dims, &c.volume, c.offset).0;
+            volume.paint = Some(Arc::new(Paint { colours: Arc::new(ColourVolume { palette: palette.clone(), colours }), at: IVec3::ZERO }));
+        }
+        Some((volume, offset))
+    }
 }
 
 /// The soft objects as drawn.
@@ -73,7 +102,7 @@ impl SoftDraws {
                 let surface = match &d.surface {
                     Some((r, cells)) if *r == o.revision => Arc::clone(cells),
                     _ => {
-                        let cells = Arc::new(surface_cells(&o.volume));
+                        let cells = Arc::new(Surface::of(&o.volume));
                         d.surface = Some((o.revision, Arc::clone(&cells)));
                         cells
                     }
@@ -81,10 +110,7 @@ impl SoftDraws {
                 let (reply, job) = channel();
                 let (dims, revision, of) = (o.volume.dims, o.revision, nodes.clone());
                 rayon::spawn(move || {
-                    let _ = reply.send(forward_voxelize(dims, &surface, &of).map(|r| {
-                        let (volume, offset) = framed(dims, &r.volume, r.offset);
-                        (revision, volume, offset)
-                    }));
+                    let _ = reply.send(surface.deformed(dims, &of).map(|(volume, offset)| (revision, volume, offset)));
                 });
                 (d.nodes, d.job) = (nodes, Some(job));
             }
@@ -122,5 +148,39 @@ mod tests {
         assert_eq!((f.dims, f.solid_count), (IVec3::splat(42), 2));
         assert_eq!(at, DVec3::splat(-0.16));
         assert_eq!((f.get(14, 16, 22), f.get(19, 19, 26)), (3, 7));
+    }
+
+    #[test]
+    fn a_painted_body_carries_its_colours_as_it_bends() {
+        let dims = IVec3::splat(20);
+        let mut v = SparseVolume::new(dims);
+        let mut colours = SparseVolume::new(dims);
+        for i in 0..8000 {
+            let c = IVec3::new(i % 20, i / 20 % 20, i / 400);
+            v.set(c.x, c.y, c.z, 9);
+            colours.set(c.x, c.y, c.z, if c.x < 10 { 1 } else { 2 });
+        }
+        v.paint = Some(Arc::new(Paint { colours: Arc::new(ColourVolume { palette: "jelly".into(), colours }), at: IVec3::ZERO }));
+        // (its lattice moved 5 cm along x, whole)
+        let g = tp_physics::soft::GRID;
+        let nodes: Vec<f32> = (0..g[0] * g[1] * g[2])
+            .flat_map(|i| {
+                let n = [i % g[0], i / g[0] % g[1], i / (g[0] * g[1])];
+                [0, 1, 2].map(|a| (n[a] as f32 + 0.5) / g[a] as f32 * 0.2 + if a == 0 { 0.05 } else { 0.0 })
+            })
+            .collect();
+        let (d, at) = Surface::of(&v).deformed(dims, &nodes).unwrap();
+        let corner = (at * 100.0).round().as_ivec3();
+        let p = d.paint.clone().unwrap();
+        let (mut one, mut two) = (0, 0);
+        d.each(|x, y, z, m| {
+            let c = p.colours.colour(IVec3::new(x, y, z));
+            assert_eq!(m, 9);
+            let x = x + corner.x - 5;
+            assert!(if x < 9 { c == 1 } else { x <= 11 || c == 2 }, "{x}: {c}");
+            one += u32::from(c == 1);
+            two += u32::from(c == 2);
+        });
+        assert!(one > 800 && two > 800, "{one}, {two}");
     }
 }

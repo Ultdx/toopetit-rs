@@ -90,7 +90,7 @@ pub struct SkeletonJson {
 }
 
 /// A model's data (`model.ts:ModelData`), as the oracle writes it into a scene and a baked file.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelData {
     /// The id its scene gives it: its own palette's, when it has one (`own.rs`).
     #[serde(skip)]
@@ -831,8 +831,8 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
 /// [`resolve_models`] for a scene whose palette starts from `base` (a game's setup's: what it leaves room for).
 pub fn resolve_models_on(desc: &mut SceneDescription, source: &dyn AssetSource, base: &tp_voxel::Palette) -> Result<(), SceneError> {
     let Some(models) = desc.models.as_ref() else { return Ok(()) };
-    if models.len() > 32 {
-        return Err(SceneError::validation("scene: models is a list of 32 at most"));
+    if models.len() > 256 {
+        return Err(SceneError::validation("scene: models is a list of 256 at most"));
     }
     let specs: Vec<SceneModelSpec> = models
         .iter()
