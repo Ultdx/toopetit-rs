@@ -507,9 +507,20 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
 
 /// A shore's band over a zone's nodes: each one's distance to the line between two nodes on either side of the level, as the two passes of
 /// a chamfer give it (within 4 %).
-fn shore_band(head: &GpuZoneHead, q: &ZoneShoreSpec, height: impl Fn(f64, f64) -> f64) -> Vec<u8> {
+/// `f` of each of `n` nodes of a zone's grid, in their order, on all threads: each reads the relief, millions of times for a landscape's.
+pub(crate) fn each_node<T: Send>(n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        (0..n).into_par_iter().with_min_len(512).map(|k| f(k)).collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    (0..n).map(f).collect()
+}
+
+fn shore_band(head: &GpuZoneHead, q: &ZoneShoreSpec, height: impl Fn(f64, f64) -> f64 + Sync) -> Vec<u8> {
     let (nx, nz, cell) = (head.nx as usize, head.nz as usize, head.cell as f64);
-    let h: Vec<f64> = (0..nx * nz).map(|k| height(head.x0 as f64 + (k % nx) as f64 * cell, head.z0 as f64 + (k / nx) as f64 * cell) - q.level).collect();
+    let h = each_node(nx * nz, |k| height(head.x0 as f64 + (k % nx) as f64 * cell, head.z0 as f64 + (k / nx) as f64 * cell) - q.level);
     let mut d = vec![f64::INFINITY; nx * nz];
     for k in 0..nx * nz {
         let (i, j) = (k % nx, k / nx);
@@ -590,8 +601,8 @@ pub fn make_slope_zones<F1, F2>(
     after_curves: F2,
     curve_read_zones: Option<&FxHashSet<usize>>,
 ) where
-    F1: Fn(f64, f64) -> f64,
-    F2: Fn(f64, f64) -> f64,
+    F1: Fn(f64, f64) -> f64 + Sync,
+    F2: Fn(f64, f64) -> f64 + Sync,
 {
     if maps.slopes_made {
         return;
@@ -633,36 +644,34 @@ pub fn make_slope_zones<F1, F2>(
                 let (x, z) = ((x0 + i as i32 * cell) as f64, (z0 + j as i32 * cell) as f64);
                 if x < bx0 || z < bz0 || x > bx1 || z > bz1 { 0 } else { entry.shape.as_ref().map_or(255, |s| s[i + nx * j]) }
             };
-            let mut share = vec![0.0f64; nx * nz];
-            for j in 0..nz {
-                for i in 0..nx {
-                    let x = (x0 + i as i32 * cell) as f64;
-                    let z = (z0 + j as i32 * cell) as f64;
-                    if within(i, j) == 0 {
-                        continue;
-                    }
-                    let sample = |sx: f64, sz: f64| {
-                        if use_before {
-                            before_curves(sx, sz)
-                        } else {
-                            after_curves(sx, sz)
-                        }
-                    };
-                    let slope = (sample(x + d, z) - sample(x - d, z))
-                        .abs()
-                        .max((sample(x, z + d) - sample(x, z - d)).abs())
-                        / (2.0 * d);
-                    let wa = match q.above {
-                        Some(a) => ((slope - a) / soft + 0.5).clamp(0.0, 1.0),
-                        None => 1.0,
-                    };
-                    let wb = match q.below {
-                        Some(b) => ((b - slope) / soft + 0.5).clamp(0.0, 1.0),
-                        None => 1.0,
-                    };
-                    share[i + nx * j] = wa * wb;
+            let mut share = each_node(nx * nz, |k| {
+                let (i, j) = (k % nx, k / nx);
+                let x = (x0 + i as i32 * cell) as f64;
+                let z = (z0 + j as i32 * cell) as f64;
+                if within(i, j) == 0 {
+                    return 0.0;
                 }
-            }
+                let sample = |sx: f64, sz: f64| {
+                    if use_before {
+                        before_curves(sx, sz)
+                    } else {
+                        after_curves(sx, sz)
+                    }
+                };
+                let slope = (sample(x + d, z) - sample(x - d, z))
+                    .abs()
+                    .max((sample(x, z + d) - sample(x, z - d)).abs())
+                    / (2.0 * d);
+                let wa = match q.above {
+                    Some(a) => ((slope - a) / soft + 0.5).clamp(0.0, 1.0),
+                    None => 1.0,
+                };
+                let wb = match q.below {
+                    Some(b) => ((b - slope) / soft + 0.5).clamp(0.0, 1.0),
+                    None => 1.0,
+                };
+                wa * wb
+            });
             if let Some(grow) = q.grow.filter(|&v| v > 0.0) {
                 share = grown(&share, nx, nz, grow / cell as f64);
             }

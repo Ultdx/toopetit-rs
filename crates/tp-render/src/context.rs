@@ -36,6 +36,25 @@ impl GpuCapabilities {
     pub const MAX_UNIFORM_PARAMS_BYTES: usize = 65_536;
 }
 
+/// Errors of the graphics card nobody caught stop the program, as `wgpu` has it; a card without memory left is told as such. Two games open on a
+/// card of 8 GB stopped on "Buffer with 'tp-water-instances' label is invalid": the buffer that could not be made, met later.
+fn tell_a_full_card(device: &Arc<wgpu::Device>) {
+    // (not kept by its own handler)
+    let held = Arc::downgrade(device);
+    device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+        let text = e.to_string();
+        let out = matches!(e, wgpu::Error::OutOfMemory { .. }) || text.contains("emory left") || text.contains("ut of memory");
+        let used = held.upgrade().and_then(|d| d.generate_allocator_report()).map_or(String::new(), |r| format!(" This program holds {} MB of it.", r.total_allocated_bytes >> 20));
+        if out {
+            panic!("The graphics card has no memory left.{used} Close the other programs that use it (another window of this game, a browser), or lower the view distance.\n{text}");
+        }
+        if text.contains("is invalid") {
+            panic!("The graphics card refused something it was given: most often a buffer or an image that could not be made, for want of memory.{used}\n{text}");
+        }
+        panic!("wgpu error: {text}");
+    }));
+}
+
 /// Core `wgpu` context shared by both headless (`tp-bench gpu` / `gen-parity`) and windowed (`tp-app`) paths.
 pub struct GpuContext {
     pub instance: wgpu::Instance,
@@ -127,6 +146,9 @@ impl GpuContext {
             })
             .await?;
 
+        let device = Arc::new(device);
+        tell_a_full_card(&device);
+
         let timestamp_period_ns = queue.get_timestamp_period();
         let dev_limits = device.limits();
         let caps = GpuCapabilities {
@@ -149,7 +171,7 @@ impl GpuContext {
         Ok(Self {
             instance,
             adapter,
-            device: Arc::new(device),
+            device,
             queue: Arc::new(queue),
             caps,
         })

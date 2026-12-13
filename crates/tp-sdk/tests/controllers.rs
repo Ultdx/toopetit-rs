@@ -160,3 +160,40 @@ fn a_vehicle_of_another_scene_is_spawned_driven_and_left() {
     assert!(w.remove_vehicle("my-car"));
     assert!(vehicles(&w).is_empty() && w.objects.len() <= n - 5);
 }
+
+/// Put in the air, or its keys let go while it falls, a character comes down to the ground, its feet told all the way.
+#[test]
+fn a_character_let_go_in_the_air_comes_down() {
+    let Some(source) = oracle() else { return };
+    let mut w = world();
+    with_humanoid(&mut w, &source, "hero");
+    let ground = w.raycast(DVec3::new(4.0, 5.0, 4.0), DVec3::NEG_Y, 30.0).expect("the ground").point.y;
+    let put = |w: &mut tp_world::VoxelWorld, y: f64| {
+        let command = serde_json::json!({ "type": "actor/v1", "id": "hero", "revive": { "position": [0.0, y, 0.0] } });
+        assert!(!matches!(w.apply_command(tp_world::Command::ModelActor(command)), tp_world::CommandOutcome::Refused(_)));
+    };
+    // (never asked to move)
+    put(&mut w, ground + 3.0);
+    let mut ctl = CharacterController::new("hero");
+    step(&mut w, &mut ctl, &Controls::default(), 12);
+    let falling = character_state(&w, "hero").unwrap();
+    assert!(!falling.grounded && falling.feet.y < ground + 2.95 && falling.feet.y > ground + 0.5, "on its way: {falling:?}");
+    step(&mut w, &mut ctl, &Controls::default(), 90);
+    let down = character_state(&w, "hero").unwrap();
+    assert!(down.grounded && (down.feet.y - ground).abs() < 0.03, "{down:?} for a ground at {ground}");
+    // (running, then let go half way down)
+    put(&mut w, ground + 3.0);
+    let mut ctl = CharacterController::new("hero");
+    step(&mut w, &mut ctl, &Controls { forward: 1.0, ..Default::default() }, 20);
+    let let_go = character_state(&w, "hero").unwrap().feet;
+    assert!(let_go.y > ground + 1.0, "{let_go}");
+    step(&mut w, &mut ctl, &Controls::default(), 90);
+    let down = character_state(&w, "hero").unwrap();
+    assert!(down.grounded && (down.feet.y - ground).abs() < 0.03, "{down:?} let go at {let_go}");
+    assert!((down.feet - let_go).with_y(0.0).length() < 0.2, "straight down: {let_go} to {}", down.feet);
+    // (put back up, in the same hands)
+    put(&mut w, ground + 3.0);
+    step(&mut w, &mut ctl, &Controls::default(), 90);
+    let down = character_state(&w, "hero").unwrap();
+    assert!(down.grounded && (down.feet.y - ground).abs() < 0.03, "{down:?} once made again");
+}

@@ -612,7 +612,7 @@ impl ObjectTreeEntry {
             store.normals.remove(&id);
         } else {
             let cells = self.cells_shown(k, key).expect("a detailed brick has cells").into_owned();
-            store.bricks.insert(id, cells);
+            store.bricks.insert(id, Arc::from(cells));
             // (a selection's walk: its normals made with the others it gives at its end, on all threads)
             if self.deferred.is_some() && self.smooth_mode >= 0 && !self.normals_kept(k).contains_key(&key) {
                 store.normals.remove(&id);

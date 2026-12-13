@@ -24,7 +24,7 @@ use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tp_math::IVec3;
-use tp_voxel::{BRICK_CELLS, VoxelGenerator, decode_brick_rle};
+use tp_voxel::{BRICK_CELLS, PackedCells, VoxelGenerator, decode_brick_rle};
 
 use crate::asset::AssetSource;
 use crate::error::SceneError;
@@ -110,7 +110,7 @@ pub struct ModelData {
     pub anchors: Option<Value>,
     /// Its parts' bricks decoded (by part; the whole model last), made at their first read.
     #[serde(skip)]
-    decoded: OnceLock<Vec<OnceLock<FxHashMap<u32, Box<[u8; BRICK_CELLS]>>>>>,
+    decoded: OnceLock<Vec<OnceLock<FxHashMap<u32, PackedCells>>>>,
 }
 
 impl PartialEq for ModelData {
@@ -131,8 +131,8 @@ impl PartialEq for ModelData {
 
 impl ModelData {
     /// The bricks of a part (or of the whole model: `None`, every part's cells at their place in the model's box), decoded once,
-    /// keyed in its own box.
-    pub fn bricks(&self, part: Option<usize>) -> &FxHashMap<u32, Box<[u8; BRICK_CELLS]>> {
+    /// keyed in its own box. Kept packed: read once or twice, they stay as long as the model.
+    pub fn bricks(&self, part: Option<usize>) -> &FxHashMap<u32, PackedCells> {
         let all = self.decoded.get_or_init(|| (0..=self.parts.len()).map(|_| OnceLock::new()).collect());
         let k = part.unwrap_or(self.parts.len());
         all[k].get_or_init(|| match part {
@@ -142,7 +142,7 @@ impl ModelData {
                 .map(|(key, runs)| {
                     let mut cells = Box::new([0u8; BRICK_CELLS]);
                     decode_brick_rle(&base64(runs), &mut cells);
-                    (*key, cells)
+                    (*key, PackedCells::of(&cells))
                 })
                 .collect(),
             None => {
@@ -161,7 +161,7 @@ impl ModelData {
                         }
                     }
                 }
-                m
+                m.into_iter().map(|(k, c)| (k, PackedCells::of(&c))).collect()
             }
         })
     }
@@ -305,6 +305,7 @@ impl VoxelGenerator for ModelGenerator {
 
     fn fill(&self, lo: IVec3, hi: IVec3, cells: &mut [u8; BRICK_CELLS]) -> u32 {
         let Some(b) = self.data.bricks(self.part).get(&brick_key(lo.x >> 4, lo.y >> 4, lo.z >> 4)) else { return 0 };
+        let b = b.cells();
         let mut n = 0;
         for z in lo.z..hi.z {
             for y in lo.y..hi.y {

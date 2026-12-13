@@ -89,3 +89,35 @@ fn plants_stand_on_ledges() {
 fn the_cliffs_load() {
     load_scene("test-cliffs", &FsAssetSource::new(scenes())).unwrap();
 }
+
+/// What it costs to stand plants on ledges (`--ignored --nocapture`).
+#[test]
+#[ignore]
+fn ledges_cost() {
+    let rules = |ledge: bool| {
+        let mut r = json!([0.012, 0.022, 0.05].iter().enumerate().map(|(k, d)| json!({ "id": format!("s{k}"), "generator": { "type": "model", "params": { "model": "statue" } }, "density": d, "variants": 1 })).collect::<Vec<_>>());
+        if ledge {
+            r.as_array_mut().unwrap().iter_mut().for_each(|r| r["ledge"] = json!({ "width": 0.6, "search": 1.5, "headroom": 1.2 }));
+        }
+        r
+    };
+    for ledge in [false, true] {
+        let (mut job, _) = cliffs_with(rules(ledge)).unwrap();
+        job.instances_in([0.0, 0.0, 0.0], [1.0, 12000.0, 1.0]);
+        for round in 0..2 {
+            let t = std::time::Instant::now();
+            let n = job.instances_in([700.0, 0.0, 0.0], [2700.0, 12000.0, 4000.0]).len();
+            let mut lods = 0;
+            for d in [40, 80, 160] {
+                lods += job.instances_in_lod([700.0, 0.0, 0.0], [2700.0, 12000.0, 4000.0], d, false).len();
+            }
+            println!("ledge {ledge}, round {round}: {n} and {lods} in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+            // (as the world beside its renderer: another job of the same scene)
+            let mut other = TerrainChunkJob::new(job.spec.clone(), job.seed, job.prefabs.clone(), job.palette.clone());
+            let t = std::time::Instant::now();
+            let m = other.instances_in([700.0, 0.0, 0.0], [2700.0, 12000.0, 4000.0]).len();
+            println!("  another job of the scene: {m} in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+            assert_eq!(n, m);
+        }
+    }
+}

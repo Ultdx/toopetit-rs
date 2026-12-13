@@ -26,16 +26,23 @@ impl<F: Fn(f64, f64) -> f64> WalkerQueries for Relief<F> {
 
 /// A walker's feet after `seconds` going `way` at 2.5 m/s, from (x, z); the steepest ground it climbs, in degrees.
 fn walks(relief: impl Fn(f64, f64) -> f64, from: [f64; 2], way: [f64; 2], seconds: f64, most: Option<f64>) -> DVec3 {
+    walks_up_to(relief, from, way, seconds, most).0
+}
+
+/// The same, and the highest it was.
+fn walks_up_to(relief: impl Fn(f64, f64) -> f64, from: [f64; 2], way: [f64; 2], seconds: f64, most: Option<f64>) -> (DVec3, f64) {
     let y = relief(from[0], from[1]);
     let mut w = WalkerState::new(DVec3::new(from[0], y + 0.02, from[1]), 0.22, 1.7, 0.35, 1.1);
     w.max_slope = most.map_or(f64::INFINITY, |d: f64| d.to_radians().tan());
     w.input.move_xz = way;
     w.input.speed = 2.5;
     let mut q = Relief(relief);
+    let mut top = f64::NEG_INFINITY;
     for _ in 0..(seconds * 60.0) as i32 {
         walk_step(&mut w, &mut q, 1.0 / 60.0);
+        top = top.max(w.position.y);
     }
-    w.position
+    (w.position, top)
 }
 
 const ASLANT: [f64; 2] = [0.6, 0.8];
@@ -47,11 +54,11 @@ fn it_does_not_climb_a_wall_it_walks_along() {
         let d = x - 1.0 + 0.08 * (z * 11.0).sin();
         (d * 1.9).max((d - 0.35) * 5.0).clamp(0.0, 8.0)
     };
-    let free = walks(wall, [0.0, 0.0], ASLANT, 8.0, None);
-    let held = walks(wall, [0.0, 0.0], ASLANT, 8.0, Some(50.0));
-    println!("8 s along a ravine: {:.2} m up without a limit, {:.2} m with 50°", free.y, held.y);
-    assert!(free.y > 1.0, "the walker the limit is for: {:.2} m", free.y);
-    assert!(held.y < 0.5, "{:.2} m up the wall", held.y);
+    let (_, free) = walks_up_to(wall, [0.0, 0.0], ASLANT, 8.0, None);
+    let (held, top) = walks_up_to(wall, [0.0, 0.0], ASLANT, 8.0, Some(50.0));
+    println!("8 s along a ravine: {free:.2} m up at most without a limit, {top:.2} m with 50°, {:.2} m along it", held.z);
+    assert!(free > 1.2, "the walker the limit is for: {free:.2} m");
+    assert!(top < 0.7, "{top:.2} m up the wall");
     assert!(held.z > 10.0, "it goes on along the wall: {:.2} m", held.z);
 }
 
@@ -90,4 +97,79 @@ fn it_stands_on_a_ledge() {
     let lip = |x: f64, _: f64| if x < 0.0 { -6.0 } else { 0.0 };
     let p = walks(lip, [0.05, 0.0], [0.0, 0.0], 4.0, Some(50.0));
     assert!((p.x - 0.05).abs() < 0.01 && p.y.abs() < 0.03, "at the lip: {p}");
+}
+
+#[test]
+fn it_falls_along_a_wall_to_its_foot() {
+    // (off a ledge 6 m up, against the wall across a cleft of 1.2 m: 79°, its knobs a hand deep; keys held, then let go)
+    let cleft = |x: f64, z: f64| {
+        if x < 0.0 {
+            6.0
+        } else if x < 1.2 {
+            0.0
+        } else {
+            ((x - 1.2) * 5.0 + 0.1 * ((z * 9.0).sin() * (x * 31.0).sin())).clamp(0.0, 12.0)
+        }
+    };
+    for k in 0..24 {
+        let a = -0.9 + 0.075 * k as f64;
+        let mut w = WalkerState::new(DVec3::new(-1.0, 6.02, 0.37 * k as f64), 0.22, 1.7, 0.35, 1.1);
+        w.max_slope = 50f64.to_radians().tan();
+        (w.input.move_xz, w.input.speed) = ([a.cos(), a.sin()], 6.0);
+        let mut q = Relief(cleft);
+        for i in 0..300 {
+            if i == 90 {
+                w.input.move_xz = [0.0, 0.0];
+            }
+            walk_step(&mut w, &mut q, 1.0 / 60.0);
+        }
+        assert!(w.grounded && w.position.y < 0.6, "way {a:.2}: left at {:.2}", w.position);
+    }
+}
+
+#[test]
+fn it_slips_off_a_lip_under_the_edge_of_its_feet() {
+    let at = |way: [f64; 2], seconds: f64| {
+        let mut w = WalkerState::new(DVec3::new(-0.1, 0.0, 0.0), 0.22, 1.7, 0.35, 1.1);
+        w.max_slope = 50f64.to_radians().tan();
+        (w.grounded, w.input.move_xz, w.input.speed) = (true, way, 2.5);
+        let mut q = Relief(|x: f64, _: f64| if x < 0.0 { -6.0 } else { 0.0 });
+        for _ in 0..(seconds * 60.0) as i32 {
+            walk_step(&mut w, &mut q, 1.0 / 60.0);
+        }
+        w.position
+    };
+    let p = at([0.0, 0.0], 3.0);
+    assert!(p.y < -5.9, "its middle over the drop: {p}");
+    let p = at([1.0, 0.0], 1.0);
+    assert!(p.y.abs() < 0.03 && p.x > 1.0, "going back on it: {p}");
+}
+
+/// A pit 34 cm wide, narrower than its body, 30 cm deep, between blocks: let down into it, it leaves.
+#[test]
+fn it_leaves_a_nook_no_wider_than_itself() {
+    struct Nook;
+    impl WalkerQueries for Nook {
+        fn area(&mut self, _: &WalkerState, _: f64) -> bool {
+            false
+        }
+        fn sweep_clear(&mut self, _: &WalkerState, _: usize, _: f64) -> bool {
+            false
+        }
+        fn ray(&mut self, o: DVec3, d: DVec3, length: f64, statics: bool) -> Option<f64> {
+            // (four posts round it, as high as it, 34 cm apart, ways of 12 cm between their corners; the ground flat)
+            let full = |p: DVec3| p.y < 0.0 || (p.y < 1.8 && p.x.abs().max(p.z.abs()) > 0.17 && p.x.abs().max(p.z.abs()) < 0.4 && (p.x.abs() - p.z.abs()).abs() > 0.06 && p.x.abs().min(p.z.abs()) > 0.06);
+            if !statics {
+                return None;
+            }
+            (0..=(length / 0.005) as i32).map(|k| k as f64 * 0.005).find(|t| full(o + d * *t))
+        }
+    }
+    let mut w = WalkerState::new(DVec3::new(0.0, 0.02, 0.0), 0.22, 1.7, 0.35, 1.1);
+    w.max_slope = 50f64.to_radians().tan();
+    (w.input.move_xz, w.input.speed) = ([1.0, 0.0], 4.2);
+    for _ in 0..240 {
+        walk_step(&mut w, &mut Nook, 1.0 / 60.0);
+    }
+    assert!(w.position.x > 1.0, "held at {:.2}", w.position);
 }

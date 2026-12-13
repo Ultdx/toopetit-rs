@@ -286,6 +286,33 @@ pub struct LedgeSpec {
     pub headroom: Option<f64>,
 }
 
+/// What was made of a terrain's spec once, shared by its copies, so by all the jobs of a scene: the renderer's, the world's, their threads'.
+#[derive(Clone, Default)]
+pub struct TerrainMade {
+    /// The zones and the height grid of its first relief, by what they were made of (`TerrainChunkJob`'s `relief_key`): seconds on
+    /// displaced cliffs, the world's made again after the renderer's.
+    pub(crate) parts: Arc<std::sync::Mutex<Option<(u64, crate::procedural::ReliefParts)>>>,
+    /// The ledges found so far for the places its rules draw, a millisecond or several each: by the relief and the ledge asked for, the
+    /// place and its draw; the foot and the yaw, or that there is none.
+    pub(crate) ledges: Arc<std::sync::Mutex<FxHashMap<LedgeKey, LedgeAt>>>,
+}
+
+pub(crate) type LedgeKey = (u64, u64, u64, u32);
+pub(crate) type LedgeAt = Option<([f64; 3], f64)>;
+
+impl std::fmt::Debug for TerrainMade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TerrainMade")
+    }
+}
+
+impl PartialEq for TerrainMade {
+    fn eq(&self, _: &Self) -> bool {
+        // (no part of what a terrain is)
+        true
+    }
+}
+
 /// The scene's models a terrain scatters (the `model` generator), by their ids: shared, never written in a scene.
 #[derive(Debug, Clone, Default)]
 pub struct ScatteredModels(pub Arc<FxHashMap<String, Arc<crate::models::ModelData>>>);
@@ -429,6 +456,8 @@ pub struct TerrainSpec {
     pub resolved_grids: ResolvedGrids,
     #[serde(skip)]
     pub models: ScatteredModels,
+    #[serde(skip)]
+    pub made: TerrainMade,
 }
 
 /// Structural attachment between two scene objects.

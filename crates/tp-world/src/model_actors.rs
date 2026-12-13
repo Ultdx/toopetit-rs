@@ -888,6 +888,10 @@ impl ModelActor {
         }
         out
     }
+    /// Whether its body goes on without being asked to: in the air, sliding down what is too steep, or just landed lower than its root.
+    fn falling(&self) -> bool {
+        self.body.as_ref().is_some_and(|b| !b.state.grounded || b.state.steep.is_some() || (b.state.position.y - self.p[1]).abs() > 0.05)
+    }
     /// Its body's walking input and root, or its root moved straight without one.
     fn walk(&mut self, dir: [f64; 2], pace: f64, dt: f64) {
         if self.body.is_some() {
@@ -1777,8 +1781,9 @@ impl ModelActors {
             } else {
                 a.turn_along(dir, dt);
             }
-        } else if a.jump || a.airborne > 0 || a.jump_wait > 0 {
-            // (a jump where it stands, its body made if it had none; its root on its body's feet until it lands)
+        } else if a.jump || a.airborne > 0 || a.jump_wait > 0 || a.falling() {
+            // (a jump where it stands, its body made if it had none; its root on its body's feet until it lands, as that of one left to fall
+            // or to slide)
             if bodies {
                 Self::body_of(a, w.statics, w.physics);
             }

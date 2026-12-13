@@ -3256,7 +3256,7 @@ mod tests {
                 if id == 0 || r.tree_lod.store.kind[id] == 0 {
                     continue;
                 }
-                let cells = r.tree_lod.store.bricks.get(&id).cloned();
+                let cells = r.tree_lod.store.cells(id).map(|c| Box::new(c.into_owned()));
                 let kind = r.tree_lod.store.kind[id];
                 let at = |i: usize| cells.as_ref().map_or(kind.max(0) as u8, |c| c[i]);
                 let mut mine = Vec::new();

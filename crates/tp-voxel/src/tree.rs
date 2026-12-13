@@ -1,7 +1,7 @@
 //! Continuous per-pixel LOD brick tree (`BrickTree`), majority/thin/coverage reductions,
 //! and conservative `4³` sub-block occupancy propagation, matching `brick-tree.ts`.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use tp_math::{DVec3, IVec3, cover_hash};
@@ -565,7 +565,7 @@ pub struct TreePart {
     pub level: Vec<i32>,
     pub open: Vec<i32>,
     pub roots: Vec<i32>,
-    pub bricks: Vec<(usize, Box<[u8; BRICK_CELLS]>)>,
+    pub bricks: Vec<(usize, Arc<[u8; BRICK_CELLS]>)>,
     pub normals: Vec<(usize, Box<[u8; NORMAL_BYTES]>)>,
 }
 
@@ -581,6 +581,111 @@ pub struct TreeStats {
     pub nodes: usize,
     pub bricks: usize,
     pub levels: FxHashMap<i32, LevelStats>,
+}
+
+/// A node's cells kept small: a byte for each of its 256 rows of 16 cells all alike, the other rows' cells on 1, 2 or 4 bits each for up to
+/// 2, 4 or 16 matters among them, a byte each beyond. A relief's node, 4 KB, takes some 600 bytes.
+#[derive(Debug, Clone)]
+pub struct PackedCells {
+    /// Its sub-blocks with matter ([`subblock_mask`]).
+    pub mask: [u32; 2],
+    /// The rows of several matters.
+    mixed: [u64; 4],
+    /// The bits of their cells.
+    bits: u8,
+    /// By row, its matter, or which of the rows of several matters it is; these matters (none on 8 bits); these rows.
+    bytes: Box<[u8]>,
+}
+
+const ROWS: usize = BRICK_CELLS / 16;
+
+impl PackedCells {
+    pub fn of(cells: &[u8; BRICK_CELLS]) -> Self {
+        let mut rows = [0u8; ROWS];
+        let mut mixed = [0u64; 4];
+        let mut n = 0usize;
+        // (the matters of the mixed rows, and each one's place among them)
+        let (mut at, mut list, mut matters) = ([u8::MAX; 256], [0u8; 16], 0usize);
+        for (r, row) in cells.as_chunks::<16>().0.iter().enumerate() {
+            if u128::from_ne_bytes(*row) == u128::from_ne_bytes([row[0]; 16]) {
+                rows[r] = row[0];
+                continue;
+            }
+            mixed[r >> 6] |= 1 << (r & 63);
+            rows[r] = n as u8;
+            n += 1;
+            for &m in row {
+                if matters <= 16 && at[m as usize] == u8::MAX {
+                    if matters < 16 {
+                        (at[m as usize], list[matters]) = (matters as u8, m);
+                    }
+                    matters += 1;
+                }
+            }
+        }
+        let bits = match matters {
+            0..=2 => 1,
+            3..=4 => 2,
+            5..=16 => 4,
+            _ => 8usize,
+        };
+        let named = if bits == 8 { 0 } else { 1 << bits };
+        let mut bytes = vec![0u8; ROWS + named + n * 2 * bits].into_boxed_slice();
+        bytes[..ROWS].copy_from_slice(&rows);
+        bytes[ROWS..ROWS + named].copy_from_slice(&list[..named]);
+        let mut out = bytes[ROWS + named..].chunks_exact_mut(2 * bits);
+        for (_, row) in cells.as_chunks::<16>().0.iter().enumerate().filter(|(r, _)| mixed[r >> 6] >> (r & 63) & 1 != 0) {
+            let out = out.next().expect("a place for each mixed row");
+            if bits == 8 {
+                out.copy_from_slice(row);
+            } else {
+                let packed = row.iter().enumerate().fold(0u64, |w, (i, &m)| w | u64::from(at[m as usize]) << (i * bits));
+                out.copy_from_slice(&packed.to_le_bytes()[..2 * bits]);
+            }
+        }
+        Self { mask: subblock_mask(cells), mixed, bits: bits as u8, bytes }
+    }
+
+    /// Its cells in their order, as those of an array.
+    pub fn iter(&self) -> impl Iterator<Item = &u8> {
+        (0..BRICK_CELLS).map(|i| &self[i])
+    }
+
+    /// Its cells as they were.
+    pub fn cells(&self) -> Box<[u8; BRICK_CELLS]> {
+        let mut out = Box::new([0u8; BRICK_CELLS]);
+        for (r, row) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+            if self.mixed[r >> 6] >> (r & 63) & 1 == 0 {
+                *row = [self.bytes[r]; 16];
+            } else {
+                row.iter_mut().enumerate().for_each(|(i, c)| *c = self[16 * r + i]);
+            }
+        }
+        out
+    }
+
+    /// The bytes it holds.
+    pub fn size(&self) -> usize {
+        self.bytes.len() + size_of::<Self>()
+    }
+}
+
+/// Its cell `i`.
+impl std::ops::Index<usize> for PackedCells {
+    type Output = u8;
+    fn index(&self, i: usize) -> &u8 {
+        let r = i >> 4;
+        if self.mixed[r >> 6] >> (r & 63) & 1 == 0 {
+            return &self.bytes[r];
+        }
+        let (bits, row, x) = (self.bits as usize, self.bytes[r] as usize, i & 15);
+        if bits == 8 {
+            return &self.bytes[ROWS + 16 * row + x];
+        }
+        let named = 1usize << bits;
+        let b = self.bytes[ROWS + named + row * 2 * bits + x * bits / 8];
+        &self.bytes[ROWS + (b as usize >> (x * bits & 7) & (named - 1))]
+    }
 }
 
 /// Continuous per-pixel LOD brick tree matching `brick-tree.ts:BrickTree`.
@@ -604,7 +709,9 @@ pub struct BrickTree {
     pub hidden: FxHashSet<usize>,
     pub freed: Option<Vec<usize>>,
     pub count: usize,
-    pub bricks: FxHashMap<usize, Box<[u8; BRICK_CELLS]>>,
+    pub bricks: FxHashMap<usize, Arc<[u8; BRICK_CELLS]>>,
+    /// The cells of nodes nothing writes any more, in place of `bricks` ([`Self::keep_packed`]).
+    pub packed: FxHashMap<usize, PackedCells>,
     pub normals: FxHashMap<usize, Box<[u8; NORMAL_BYTES]>>,
     pub cover: FxHashMap<usize, Box<[u8; 256]>>,
     pub known: FxHashMap<usize, KnownSummary>,
@@ -647,6 +754,7 @@ impl BrickTree {
             freed: None,
             count: 1,
             bricks: FxHashMap::default(),
+            packed: FxHashMap::default(),
             normals: FxHashMap::default(),
             cover: FxHashMap::default(),
             known: FxHashMap::default(),
@@ -793,7 +901,7 @@ impl BrickTree {
             NodeContent::Uniform(m) => self.kind[id] = m as i32,
             NodeContent::Detailed(cells) => {
                 self.kind[id] = -1;
-                self.bricks.insert(id, cells);
+                self.bricks.insert(id, Arc::from(cells));
                 if let Some(nrm) = generated.normals {
                     self.normals.insert(id, nrm);
                 }
@@ -940,13 +1048,42 @@ impl BrickTree {
         self.open[id] = open;
         self.child[id] = 0;
         if let Some(c) = cells {
-            self.bricks.insert(id, c);
+            self.bricks.insert(id, Arc::from(c));
         }
         if let Some(n) = normals {
             self.normals.insert(id, n);
         }
         self.dirty.insert(id);
         self.arrived.insert(id);
+    }
+
+    /// The cells of node `id` (`None`: uniform, or no such node).
+    pub fn cells(&self, id: usize) -> Option<std::borrow::Cow<'_, [u8; BRICK_CELLS]>> {
+        use std::borrow::Cow;
+        self.bricks.get(&id).map(|b| Cow::Borrowed(&**b)).or_else(|| self.packed.get(&id).map(|p| Cow::Owned(*p.cells())))
+    }
+
+    /// Cell `i` of node `id`, when it has cells of its own.
+    pub fn cell(&self, id: usize, i: usize) -> Option<u8> {
+        self.bricks.get(&id).map(|b| b[i]).or_else(|| self.packed.get(&id).map(|p| p[i]))
+    }
+
+    /// Node `id` takes `cells`, or none (uniform), in place of those it had.
+    pub fn put_cells(&mut self, id: usize, cells: Option<Box<[u8; BRICK_CELLS]>>) {
+        self.packed.remove(&id);
+        match cells {
+            Some(c) => self.bricks.insert(id, Arc::from(c)),
+            None => self.bricks.remove(&id),
+        };
+    }
+
+    /// Node `id` keeps `packed`, made of `of`, in place of its cells, when they are still those: what it held is returned.
+    pub fn keep_packed(&mut self, id: usize, of: &Arc<[u8; BRICK_CELLS]>, packed: PackedCells) -> Option<Arc<[u8; BRICK_CELLS]>> {
+        if !self.bricks.get(&id).is_some_and(|c| Arc::ptr_eq(c, of)) {
+            return None;
+        }
+        self.packed.insert(id, packed);
+        self.bricks.remove(&id)
     }
 
     /// Free the 8 children of `id` and their subtrees, leaving `id` showing its own cells.
@@ -966,7 +1103,7 @@ impl BrickTree {
     /// Free node `id`'s subtree and resources (does not return its own slot).
     pub fn release(&mut self, id: usize) {
         self.prune(id);
-        if self.bricks.remove(&id).is_some() {
+        if self.bricks.remove(&id).is_some() | self.packed.remove(&id).is_some() {
             self.released.push(id);
         }
         self.normals.remove(&id);
@@ -1004,7 +1141,7 @@ impl BrickTree {
         }
         TreeStats {
             nodes: self.count,
-            bricks: self.bricks.len(),
+            bricks: self.bricks.len() + self.packed.len(),
             levels,
         }
     }
@@ -1064,7 +1201,7 @@ impl BrickTree {
             let cx = (x.div_euclid(cell) & 15) as usize;
             let cy = (y.div_euclid(cell) & 15) as usize;
             let cz = (z.div_euclid(cell) & 15) as usize;
-            return self.bricks[&id][cx + 16 * cy + 256 * cz];
+            return self.cell(id, cx + 16 * cy + 256 * cz).expect("the cells of a node of matter");
         }
     }
 }
@@ -1125,6 +1262,8 @@ pub fn occupancy(
         if k < 0 {
             let [lo, hi] = if let Some(s) = t.known.get(&id).filter(|s| s.words.len() >= 2) {
                 [s.words[0], s.words[1]]
+            } else if let Some(p) = t.packed.get(&id) {
+                p.mask
             } else {
                 subblock_mask(&t.bricks[&id])
             };

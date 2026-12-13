@@ -54,7 +54,7 @@ pub use geometry::{
     CompiledGeometry, DocumentAnchor, DocumentBounds, ObjectDocument, VoxelOverride,
     compile_geometry, design_root, geometry_size, validate_geometry,
 };
-pub use heightmap::{HeightGrid, HeightmapMode, HeightmapSpec, build_height_grid, grid_at, grid_range};
+pub use heightmap::{HeightGrid, HeightmapMode, HeightmapSpec, build_height_grid, grid_at, grid_range, shared_height_grid};
 pub use inclusions::{
     CompiledInclusion, InclusionCache, InclusionShape, InclusionSpec, Inclusions, PART_WORDS,
     build_inclusions, inclusion_at, inclusions_touch, parts_in,

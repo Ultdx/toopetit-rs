@@ -5,6 +5,7 @@
 //! Phase 41.4 projected coverage reduction (`make_projection`, `project_cover`, `cover_scale`),
 //! Phase 42.6 fine-level designs (`fine`), and brick-tree node structure/stamping.
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::procedural::ReliefParts;
@@ -856,6 +857,8 @@ pub struct TerrainChunkJob {
     crown_alias: Vec<Option<(u8, u8)>>,
 
     probe: Option<TerrainGenerator>,
+    /// What tells its relief from another scene's, in what their jobs share (`ledge_near`).
+    relief_key: u64,
     reliefs: FxHashMap<(u32, i32, i32, bool), TerrainGenerator>,
     /// Each column's own relief at 1 cm (`ChunkJob.relief`), and the lowest block of a column's range that may hold a cave.
     column_reliefs: FxHashMap<(i32, i32), TerrainGenerator>,
@@ -926,6 +929,7 @@ impl TerrainChunkJob {
             bare: Vec::new(),
             crown_alias: Vec::new(),
             probe: None,
+            relief_key: 0,
             reliefs: FxHashMap::default(),
             column_reliefs: FxHashMap::default(),
             cave_floors: FxHashMap::default(),
@@ -1035,6 +1039,18 @@ impl TerrainChunkJob {
 
     fn ensure_probe(&mut self) -> Result<&TerrainGenerator, SceneError> {
         if self.probe.is_none() {
+            self.relief_key = {
+                let p = &self.spec.generator.params;
+                let mut h = rustc_hash::FxHasher::default();
+                (serde_json::to_string(p).unwrap_or_default(), self.seed, self.spec.origin.map(f64::to_bits)).hash(&mut h);
+                h.finish()
+            };
+            // (held while it makes them: another job waits for them rather than making its own)
+            let made = Arc::clone(&self.spec.made.parts);
+            let mut made = made.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, parts)) = made.as_ref().filter(|(k, _)| *k == self.relief_key) {
+                self.set_relief_parts(Some(parts.clone()));
+            }
             let tp = self.terrain_params()?;
             let mut ctx = GeneratorContext::simple(
                 self.seed,
@@ -1047,9 +1063,32 @@ impl TerrainChunkJob {
             ctx.parts = self.parts.clone();
             let tg = TerrainGenerator::new(&tp, [CHUNK_SIZE, self.spec.height, CHUNK_SIZE], &ctx)?;
             self.keep_parts(&tg);
+            *made = self.parts.as_ref().map(|p| (self.relief_key, p.for_another_thread()));
             self.probe = Some(tg);
         }
         Ok(self.probe.as_ref().unwrap())
+    }
+
+    /// The ledge nearest to a place drawn ([`find_ledge`]), looked for once by all the jobs of a scene.
+    fn ledge_near(&self, l: &LedgeSpec, pick: u32, x: f64, z: f64) -> Option<([f64; 3], f64)> {
+        /// Those kept, at most.
+        const MOST: usize = 1 << 18;
+        let probe = self.probe.as_ref()?;
+        let mut h = rustc_hash::FxHasher::default();
+        (self.relief_key, l.width.to_bits(), l.search.to_bits(), l.headroom.map(f64::to_bits)).hash(&mut h);
+        let key = (h.finish(), x.to_bits(), z.to_bits(), pick);
+        let found = || self.spec.made.ledges.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = found().get(&key) {
+            return *at;
+        }
+        // (its lock let go: two may look for the same one, and find it)
+        let at = find_ledge(probe, self.spec.origin, l, pick, x, z);
+        let mut all = found();
+        if all.len() >= MOST {
+            all.clear();
+        }
+        all.insert(key, at);
+        at
     }
 
     pub fn tree_relief(&mut self, k: u32, cx: i32, cz: i32) -> Result<TerrainGenerator, SceneError> {
@@ -1606,7 +1645,7 @@ impl TerrainChunkJob {
         }
         let (mut x, mut z, mut yaw, mut foot) = (x, z, yaw, None);
         if let Some(l) = &rule.ledge {
-            let Some((at, turned)) = self.ensure_probe().ok().and_then(|p| find_ledge(p, o, l, pick, x, z)) else {
+            let Some((at, turned)) = self.ensure_probe().is_ok().then(|| self.ledge_near(l, pick, x, z)).flatten() else {
                 return;
             };
             (x, z, yaw, foot) = (at[0], at[2], turned, Some(at[1]));
@@ -1896,8 +1935,7 @@ impl TerrainChunkJob {
                 };
                 let (mut at, mut yaw, mut foot) = ([p[0], p[1]], p.get(2).copied().unwrap_or(0.0), None);
                 if let Some(l) = &rule.ledge {
-                    let o = self.spec.origin;
-                    let Some((f, turned)) = self.ensure_probe().ok().and_then(|g| find_ledge(g, o, l, pick, p[0], p[1])) else {
+                    let Some((f, turned)) = self.ensure_probe().is_ok().then(|| self.ledge_near(l, pick, p[0], p[1])).flatten() else {
                         continue;
                     };
                     (at, yaw, foot) = ([f[0], f[2]], turned, Some(f[1]));
@@ -3457,7 +3495,7 @@ impl TerrainChunkJob {
         }
         let (mut x, mut z, mut yaw, mut foot) = (x, z, yaw, None);
         if let Some(l) = &rule.ledge {
-            let Some((at, turned)) = self.probe.as_ref().and_then(|p| find_ledge(p, o, l, pick, x, z)) else {
+            let Some((at, turned)) = self.ledge_near(l, pick, x, z) else {
                 return;
             };
             (x, z, yaw, foot) = (at[0], at[2], turned, Some(at[1]));
@@ -3738,7 +3776,7 @@ impl TerrainChunkJob {
                         };
                         let (mut at, mut yaw, mut foot) = ([p[0], p[1]], p.get(2).copied().unwrap_or(0.0), None);
                         if let Some(l) = &rule.ledge {
-                            let Some((f, turned)) = self.probe.as_ref().and_then(|g| find_ledge(g, o, l, pick, p[0], p[1])) else {
+                            let Some((f, turned)) = self.ledge_near(l, pick, p[0], p[1]) else {
                                 continue;
                             };
                             (at, yaw, foot) = ([f[0], f[2]], turned, Some(f[1]));
@@ -4195,7 +4233,8 @@ impl TerrainChunkJob {
         ctx.parts = self.parts.clone();
         let tg = TerrainGenerator::new(&tp, [CHUNK_SIZE, 16, CHUNK_SIZE], &ctx)?;
         self.keep_parts(&tg);
-        if self.column_reliefs.len() > 256 {
+        // (displaced, a relief holds 200 KB of its rock's table: those of a thread's columns under way, not of all it has made)
+        if self.column_reliefs.len() > if tg.is_displaced() { 32 } else { 256 } {
             self.column_reliefs.clear();
         }
         self.column_reliefs.insert((cx, cz), tg.clone());
@@ -4889,20 +4928,26 @@ fn find_ledge(probe: &TerrainGenerator, o: [f64; 3], l: &LedgeSpec, key: u32, x:
         let (px, pz) = (x + r * a.cos(), z + r * a.sin());
         let (wx, wz) = vx(px, pz);
         // (what is within its search of the place drawn, up and down as across)
-        'level: for y in probe.ledges_at(wx, wz, room, map - 2 * reach, map + 2 * reach) {
+        for y in probe.ledges_at(wx, wz, room, map - 2 * reach, map + 2 * reach) {
+            let about = |far: f64, j: i32| {
+                let (s, c) = (j as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
+                (vx(px + far * c, pz + far * s), c, s)
+            };
+            // (flat all about it: a side, then the opposite one, where most fail)
+            let flat = [0, 4, 2, 6, 1, 5, 3, 7].iter().all(|&j| {
+                let ((wx, wz), ..) = about(half, j);
+                !probe.ledges_at(wx, wz, room / 2, y - 12, y + 12).is_empty()
+            });
+            if !flat {
+                continue;
+            }
+            // (farther out: where it falls away)
             let mut out = [0.0, 0.0];
             for j in 0..8 {
-                let (s, c) = (j as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
-                let (wx, wz) = vx(px + half * c, pz + half * s);
-                if !probe.ledges_at(wx, wz, room / 2, y - 12, y + 12).is_empty() {
-                    // (farther out: where it falls away)
-                    let (wx, wz) = vx(px + (half + 0.6) * c, pz + (half + 0.6) * s);
-                    let fall = probe.ledges_at(wx, wz, 20, y - 150, y + 60).first().map_or(150, |&h| y - h);
-                    out[0] += fall as f64 * c;
-                    out[1] += fall as f64 * s;
-                } else {
-                    continue 'level;
-                }
+                let ((wx, wz), c, s) = about(half + 0.6, j);
+                let fall = probe.ledges_at(wx, wz, 20, y - 150, y + 60).first().map_or(150, |&h| y - h);
+                out[0] += fall as f64 * c;
+                out[1] += fall as f64 * s;
             }
             let yaw = if out == [0.0, 0.0] { turn.to_degrees() } else { (-out[1]).atan2(out[0]).to_degrees() };
             return Some(([px, o[1] + y as f64 * VOXEL, pz], yaw));

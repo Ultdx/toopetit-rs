@@ -5289,3 +5289,57 @@ Port d'Alon; 1 to 6 % over 75°. The game's map: 55°, 15 %.
 engine, its sources as they are; a world it saved on the engine before opens on this one.
 
 **Left:** a column under twice its cost on cliffs; the 0.35 s a teleport waits; Steam with two accounts; a browser's 16 KB of workgroup memory.
+
+
+### Session 51 — 13/12/2026 : What a Game of Cliffs Met Using Session 50
+
+**Asked:** the five faults found by the game that took the displaced relief (walkers hung on walls and caught in the rock, one left in the air,
+flakes about a needle, the cost of plants on ledges), then its memory and its frames.
+
+**Walkers** (`docs/architecture/terrain.md`, "Walking on it"). A bench (`tp-world/tests/falls.rs`): runs of 3 s over the game's cliffs in every
+direction, then let go.
+
+| 300 runs | Over nothing | Cannot leave |
+| --- | ---: | ---: |
+| Before | 27 | 2 |
+| A wall's face does not hold, held off it in the fall | 16 | 3 |
+| Drawn in when caught in a nook | 10 | 0 |
+| The lip of a ledge under the edge of its feet does not hold | 3 | 0 |
+
+The three stand across clefts. The walker rose to 0.68 m along the slope test's ravine, 0.61 now: that test read the height at its last step, a chance
+moment of a hop; it reads the highest. A character let go in the air follows its body down; one just put there gets its body.
+
+**Flakes about a needle.** 162 litres held to nothing round the game's, a piece of 74.
+
+| | Litres in the air | Moves kept on the cliffs' walls |
+| --- | ---: | ---: |
+| Before | 162 | 100 % |
+| Less where the rock is thin, looked across one way | 5.6 | not measured |
+| The same, and little by little about it | 0.1 | 14 % |
+| Less where little rock stands together | 5 | 99.0 % |
+
+The third was finished, its counts the best: **its picture had lost the fissures and the ledges of the whole cove** (seen by Yohan too). No count told
+it; the part of the moves kept does now. The fourth, drawn beside the first, shows the same cliffs.
+
+**Ledges.** 669 ms for a patch of cliffs' plants: flat all about before the drops are read (386), the column looked up by eight voxels, each read at its own
+place (211), the same 85 plants in the test. Shared between all who place them. Found beside: the zones of a displaced relief took 4.4 s on `test-cliffs`,
+made by the renderer then by the world: on all threads, once, 1.2 s, the same bytes.
+
+**Memory**, the game's walk of 40 s, read by an allocator that samples its callers (a copy of the game, its own `#[global_allocator]`):
+
+| Held by the engine after 60 s | Before | Now |
+| --- | ---: | ---: |
+| A copy of each node of the tree drawn (cells, normals, their reduction) | 1 032 MB | 193 |
+| Height maps, compiled by the renderer and by the world | 167 | 84 |
+| The models' cells, decoded for each part and for the whole | 276 | 23 |
+| Reliefs of the columns' threads, 256 each | 323 | 277 |
+| Scattered objects placed, by region and scale (nothing done: now the first) | 501 | 598 |
+| **All of the heap**, without the profile | **3.6 to 3.7 GB** | **1.9** |
+| **The process, its share of the card's memory counted** | **7.7 to 8.0 GB** | **5.9 to 6.4** |
+
+A node's cells are packed by rows (`PackedCells`: some 600 bytes for 4 096) on a background thread once the card has them; 4 bits a cell, packed in the frame,
+took 1 ms of each and fell behind. Its normals were never read again: not kept. Frames, A-B-A-B on an RTX 2070 at 1280 × 720: 39 to 49 a second before,
+45 to 47 now, 1 % over 60 to 120 ms: **no smoother**, left for the next.
+
+**Also:** a card without memory left is told as such; the vase of `water_pbf_gpu` may drift by 1 cm (5 mm, under its own spread, failed one run in twenty).
+

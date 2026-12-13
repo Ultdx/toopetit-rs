@@ -100,6 +100,10 @@ pub struct CharacterController {
     pace: f64,
     jump_held: bool,
     crouched: bool,
+    /// Whether it was asked to take its walking body, without which it stays where it was put, in the air or not; whether it had it at the
+    /// last step (made again elsewhere, it has it no more).
+    embodied: bool,
+    had_body: bool,
     /// Its feet after the step before the last, and after the last.
     feet: Option<[DVec3; 2]>,
 }
@@ -116,6 +120,8 @@ impl CharacterController {
             pace: 0.0,
             jump_held: false,
             crouched: false,
+            embodied: false,
+            had_body: false,
             feet: None,
         }
     }
@@ -127,7 +133,7 @@ impl CharacterController {
         let pressed = c.jump && !self.jump_held;
         self.jump_held = c.jump;
         if state.limp || state.riding {
-            (self.gait, self.moving) = (None, None);
+            (self.gait, self.moving, self.embodied) = (None, None, false);
             return Ok(());
         }
         let m = c.ground_motion();
@@ -148,7 +154,11 @@ impl CharacterController {
         };
         let mut cmd = json!({ "type": "actor/v1", "id": self.actor });
         let mut any = false;
-        let held = world.model_actors.list.iter().find(|a| a.id == self.actor).and_then(|a| a.max_slope);
+        let actor = world.model_actors.list.iter().find(|a| a.id == self.actor);
+        let held = actor.and_then(|a| a.max_slope);
+        let body = actor.is_some_and(|a| a.body.is_some());
+        self.embodied &= body || !self.had_body;
+        self.had_body = body;
         if held != self.max_slope {
             cmd["maxSlope"] = json!(self.max_slope);
             any = true;
@@ -159,8 +169,11 @@ impl CharacterController {
             self.crouched = c.crouch;
             any = true;
         }
-        if moving != self.moving || (moving.is_some() && pace != self.pace) {
-            cmd["move"] = moving.map_or(Value::Null, |m| json!(m));
+        if moving != self.moving || (moving.is_some() && pace != self.pace) || !self.embodied {
+            // (asked to go nowhere, it gets its body, and falls to the ground)
+            let none = if self.embodied { Value::Null } else { json!([0.0, 0.0]) };
+            cmd["move"] = moving.map_or(none, |m| json!(m));
+            self.embodied = true;
             cmd["pace"] = json!(pace);
             (self.moving, self.pace) = (moving, pace);
             any = true;

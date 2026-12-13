@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use tp_math::{js_cos, js_sin, rule_hash};
 
 use crate::error::SceneError;
-use crate::zones::{ZoneMaps, add_zone, zone_raw, zone_span, zone_weight};
+use crate::zones::{ZoneMaps, add_zone, each_node, zone_raw, zone_span, zone_weight};
 
 /// Rules at most in a terrain, and the frame they share (the GPU's uniform holds as many).
 pub const MAX_DISPLACEMENTS: usize = 8;
@@ -182,9 +182,100 @@ pub trait ReliefSource {
     fn span(&self, x: [i64; 2], z: [i64; 2]) -> [f64; 2];
 }
 
+/// The part of the rules' depths the rock bears, every [`Thickness::STEP`] voxels over a zone: a needle moved as far as it is thick, from all
+/// its sides, would be cut from its foot, its top left in the air. Only what stands alone: judged by how thin the rock is one way, the
+/// steps and spurs of a cliff were as thin, and lost their fissures.
+struct Thickness {
+    at: [i32; 2],
+    n: [usize; 2],
+    bears: Vec<f32>,
+}
+
+impl Thickness {
+    const STEP: i32 = 32;
+    /// How many times the rules' depths together the rock is wide to move as they say, and how many times them under a place it is measured.
+    const WHOLE: f32 = 6.0;
+    const UNDER: f32 = 2.0;
+
+    /// `depths`: the rules' together.
+    fn new(at: [i32; 2], size: [i32; 2], depths: f64, height: &(impl Fn(f64, f64) -> f64 + Sync)) -> Self {
+        let n = size.map(|v| (v / Self::STEP + 1) as usize);
+        let place = |k: usize, a: usize| (at[a] + [k % n[0], k / n[0]][a] as i32 * Self::STEP) as f64;
+        let heights = each_node(n[0] * n[1], |k| height(place(k, 0), place(k, 1)) as f32);
+        let depths = (depths as f32).max(1.0);
+        // (how much rock stands about a place at the level `under` below it, all that it holds to there: the places taken from the highest
+        // down, joined to those beside them)
+        let mut order: Vec<u32> = (0..heights.len() as u32).collect();
+        order.sort_unstable_by(|&a, &b| heights[b as usize].total_cmp(&heights[a as usize]).then(a.cmp(&b)));
+        let (mut of, mut area) = (vec![u32::MAX; heights.len()], vec![0u32; heights.len()]);
+        fn top(of: &mut [u32], mut k: u32) -> u32 {
+            while of[k as usize] != k {
+                of[k as usize] = of[of[k as usize] as usize];
+                k = of[k as usize];
+            }
+            k
+        }
+        let mut bears = vec![1.0f32; heights.len()];
+        let mut next = 0;
+        for &q in &order {
+            let level = heights[q as usize] - Self::UNDER * depths;
+            while next < order.len() && heights[order[next] as usize] >= level {
+                let k = order[next];
+                (of[k as usize], area[k as usize]) = (k, 1);
+                let (x, z) = ((k as usize % n[0]) as i64, (k as usize / n[0]) as i64);
+                for (i, j) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                    if (0..n[0] as i64).contains(&(x + i)) && (0..n[1] as i64).contains(&(z + j)) {
+                        let b = (x + i) as usize + n[0] * (z + j) as usize;
+                        if of[b] != u32::MAX {
+                            let (a, b) = (top(&mut of, k), top(&mut of, b as u32));
+                            if a != b {
+                                let (a, b) = if area[a as usize] >= area[b as usize] { (a, b) } else { (b, a) };
+                                of[b as usize] = a;
+                                area[a as usize] += area[b as usize];
+                            }
+                        }
+                    }
+                }
+                next += 1;
+            }
+            // (a disc of that much rock: how wide it is)
+            let wide = 2.0 * (area[top(&mut of, q) as usize] as f32 / std::f32::consts::PI).sqrt();
+            bears[q as usize] = (wide * Self::STEP as f32 / (Self::WHOLE * depths)).min(1.0);
+        }
+        // (growing again away from it little by little: the ground beside a needle, moved more than the needle, showed a part of it there
+        // too, apart from it)
+        let grow = Self::STEP as f32 / depths;
+        let reach = |b: &mut Vec<f32>, k: usize, from: [(i64, i64); 4]| {
+            let (x, z) = ((k % n[0]) as i64, (k / n[0]) as i64);
+            for (i, j) in from {
+                if (0..n[0] as i64).contains(&(x + i)) && (0..n[1] as i64).contains(&(z + j)) {
+                    let d = if i != 0 && j != 0 { 1.4142 } else { 1.0 };
+                    b[k] = b[k].min(b[(x + i) as usize + n[0] * (z + j) as usize] + d * grow);
+                }
+            }
+        };
+        for k in 0..bears.len() {
+            reach(&mut bears, k, [(-1, 0), (-1, -1), (0, -1), (1, -1)]);
+        }
+        for k in (0..bears.len()).rev() {
+            reach(&mut bears, k, [(1, 0), (1, 1), (0, 1), (-1, 1)]);
+        }
+        Self { at, n, bears }
+    }
+
+    /// The least of it within `r` voxels of a place on both axes.
+    fn about(&self, x: i32, z: i32, r: i32) -> f64 {
+        let span = |v: i32, a: usize| {
+            let end = |v: i32| v.div_euclid(Self::STEP).clamp(0, self.n[a] as i32 - 1) as usize;
+            end(v - r - self.at[a] + Self::STEP - 1)..=end(v + r - self.at[a])
+        };
+        span(z, 1).flat_map(|j| span(x, 0).map(move |i| (i, j))).map(|(i, j)| self.bears[i + self.n[0] * j]).fold(1.0f32, f32::min) as f64
+    }
+}
+
 /// The zones that hold which way the walls face, made once the relief is known (`height`, its curves and rivers counted): per family, how
-/// much the ground rises that way within `span`, 0 (all of it down) to 255 (all of it up).
-pub fn make_guides(spec: &DisplacementSpec, zones: &mut ZoneMaps, height: impl Fn(f64, f64) -> f64) -> Result<(), SceneError> {
+/// much the ground rises that way within `span`, 0 (all of it down) to 255 (all of it up); less where the rock is thin ([`Thickness`]).
+pub fn make_guides(spec: &DisplacementSpec, zones: &mut ZoneMaps, height: impl Fn(f64, f64) -> f64 + Sync) -> Result<(), SceneError> {
     let Some(zone) = zones.index_of(&spec.zone) else { return Ok(()) };
     let head = zones.heads[zone];
     let cell = head.cell.max(64);
@@ -196,8 +287,8 @@ pub fn make_guides(spec: &DisplacementSpec, zones: &mut ZoneMaps, height: impl F
     // (the same on every machine: its zones are made by a server and by each of its clients)
     let (sin, cos) = (js_sin(a), js_cos(a));
     let span = spec.span.unwrap_or(250) as f64;
-    let mut out = [vec![0u8; (nx * nz) as usize], vec![0u8; (nx * nz) as usize]];
-    for k in 0..(nx * nz) as usize {
+    let thick = Thickness::new([head.x0, head.z0], [nx * cell, nz * cell], spec.rules.iter().map(|r| r.depth as f64).sum(), &height);
+    let told = each_node((nx * nz) as usize, |k| {
         let (x, z) = ((head.x0 + (k as i32 % nx) * cell) as f64, (head.z0 + (k as i32 / nx) * cell) as f64);
         // (a disc of it: rings of eight at a half and the whole of the span)
         let mut g = [0.0f64; 2];
@@ -213,11 +304,11 @@ pub fn make_guides(spec: &DisplacementSpec, zones: &mut ZoneMaps, height: impl F
         let g = g.map(|v| v / (8.0 * span));
         let l = (g[0] * g[0] + g[1] * g[1]).sqrt();
         let way = [cos * g[0] + sin * g[1], cos * g[1] - sin * g[0]];
-        for f in 0..2 {
-            let v = (1.5 * way[f] / (l + 0.15)).clamp(-1.0, 1.0);
-            out[f][k] = (128.0 + 127.0 * v).round() as u8;
-        }
-    }
+        // (as far as this cell counts between its neighbours)
+        let bears = thick.about(x as i32, z as i32, cell);
+        way.map(|w| (128.0 + 127.0 * (bears * (1.5 * w / (l + 0.15)).clamp(-1.0, 1.0))).round() as u8)
+    });
+    let out = [0, 1].map(|f| told.iter().map(|v| v[f]).collect::<Vec<u8>>());
     for (f, g) in out.iter().enumerate() {
         add_zone(zones, &format!("{GUIDE}{f}"), head.x0, head.z0, nx, nz, cell, g)?;
     }
@@ -847,6 +938,15 @@ impl Displacements {
             }
             sum.map(|s| s >> 2)
         });
+        std::array::from_fn(|k| {
+            let [qx, qz] = self.read_at(x, z, w, [d[0][k], d[1][k]]);
+            r.under(qx, y + k as i32 * by, qz)
+        })
+    }
+
+    /// [`Self::solids`] to a voxel or two: each height read at its own place, not between those told about it. Some twice as fast.
+    pub fn solids_about<const N: usize, R: ReliefSource + ?Sized>(&self, r: &R, [x, z]: [i32; 2], w: &Weights, y: i32, by: i32) -> [bool; N] {
+        let d = [0, 1].map(|f| if w.share[f] == 0 { [0; N] } else { self.run(f, w.at[f], y + w.up, by, 1) });
         std::array::from_fn(|k| {
             let [qx, qz] = self.read_at(x, z, w, [d[0][k], d[1][k]]);
             r.under(qx, y + k as i32 * by, qz)

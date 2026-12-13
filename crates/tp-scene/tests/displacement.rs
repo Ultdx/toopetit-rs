@@ -228,6 +228,36 @@ fn nothing_floats() {
     assert!(largest < 1000 && sum * 20_000 < solid, "{sum} voxels, the largest piece {largest}");
 }
 
+/// A needle of rock narrower than the rules are deep stays in one piece, and has fissures of its own.
+#[test]
+fn a_needle_stays_whole() {
+    let s = load_scene("test-cliffs", &FsAssetSource::new(scenes())).unwrap();
+    let mut spec = s.description.terrain.clone().unwrap();
+    // (flat ground at 12 m, a needle on it, 4 m across at its foot, 13 m high)
+    let params = &mut spec.generator.params;
+    params.insert("curves".into(), serde_json::json!([]));
+    params.insert("rules".into(), serde_json::json!([]));
+    let needle = serde_json::json!({ "at": [500, 500], "width": 400, "height": 1300, "peaks": 2, "seed": 2200 });
+    params.insert("heightmap".into(), serde_json::json!({ "origin": [0, 0], "step": 16, "size": [64, 64], "heights": vec![4200.0; 64 * 64], "mode": "replace", "spires": [needle] }));
+    let patch = |with: bool| {
+        let mut spec = spec.clone();
+        if !with {
+            spec.generator.params.remove("displacement");
+        }
+        let mut job = TerrainChunkJob::new(spec, s.description.seed, s.description.prefabs.clone(), s.palette.clone());
+        job.warm_probe().unwrap();
+        let (cx, cz) = job.chunk_of(5.0, 5.0);
+        Patch::new(&mut job, cx - 3, cz - 3, 7)
+    };
+    let (a, b) = (patch(true), patch(false));
+    let (l, solid) = loose(&a);
+    let largest = l.iter().map(|l| l.0).max().unwrap_or(0);
+    let moved: u64 = a.cols.iter().zip(&b.cols).map(|(a, b)| a.1.solid_count.abs_diff(b.1.solid_count)).sum();
+    println!("{largest} voxels in the largest piece held to nothing, of {solid}; {moved} more or less than the map's, {} m up", (a.high() - 4200) as f64 * 0.01);
+    assert!(largest < 1000, "a piece of {largest} voxels in the air");
+    assert!(moved > 100_000, "the map's needle: {moved}");
+}
+
 /// What hangs in the air around a place of a scene (`--ignored --nocapture`, `SCENES=<dir> SCENE=<id> AT=<x,z> N=<patches a side>`).
 #[test]
 #[ignore]

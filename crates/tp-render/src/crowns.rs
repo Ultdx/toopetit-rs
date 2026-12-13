@@ -38,11 +38,11 @@ impl CrownMasks {
             0 => None,
             m if m > 0 => self.entries[m as usize].then_some([0, 0]),
             _ => {
-                let cells = store.bricks.get(&id)?;
+                let cells = store.cells(id)?;
                 if !cells.iter().any(|&m| self.entries[m as usize]) {
                     return None;
                 }
-                let mut left = cells.clone();
+                let mut left = cells.into_owned();
                 left.iter_mut().filter(|m| self.entries[**m as usize]).for_each(|m| *m = 0);
                 Some(subblock_mask(&left))
             }

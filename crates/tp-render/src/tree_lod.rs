@@ -13,7 +13,7 @@ use tp_math::IVec3;
 use tp_scene::scatter::{VariantCells, VariantGrid};
 use tp_scene::{Prefab, RegionInstance, TerrainChunkJob, TerrainSpec};
 use tp_voxel::{
-    BRICK_CELLS, BrickTree, KnownSummary, NORMAL_BYTES, Palette, SparseVolume, brick_normals,
+    BRICK_CELLS, BrickTree, KnownSummary, NORMAL_BYTES, PackedCells, Palette, SparseVolume, brick_normals,
     clear_around, occupancy,
 };
 
@@ -33,6 +33,9 @@ const EDIT_ROWS: usize = 256;
 const DEFER_MS: u128 = 100;
 /// The bytes of near variants sent to the generator in a frame at most: a forest's at once froze the frame that entered it.
 const PAGE_MOST: usize = 4 * 1024 * 1024;
+/// The nodes whose cells are packed at once, at most, on the background threads, and those that take them in a frame.
+const PACKED_AT_ONCE: usize = 4096;
+const PACKED_A_FRAME: usize = 1024;
 /// The coarsest level whose nodes stamp the scattered objects (cells of 1.28 m): past it the scatter's regions to place would be millions
 /// for a view of 14 km, and the trees are drawn as their canopy instead (`RenderOptions::far_canopy`).
 pub const STAMPED_MOST: u8 = 7;
@@ -170,6 +173,9 @@ struct CachedGpuVariant {
     near_cpu_ready: bool,
     last_used: u64,
 }
+
+/// A node, the cells it had and these packed.
+type PackedNode = (usize, Arc<[u8; BRICK_CELLS]>, PackedCells);
 
 fn compute_volume_brick_normals(vol: &SparseVolume) -> FxHashMap<u32, [u8; NORMAL_BYTES]> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -1025,6 +1031,14 @@ pub struct RenderTreeLod {
     /// The nodes edits wrote, in the order written: given their rows before the other modified nodes (the oracle's `modified`, a
     /// `Set` in insertion order, the edited ones first; the port drained a hash set, a dig's nodes waiting behind any others).
     pub(crate) edited_first: Vec<usize>,
+    /// The nodes whose cells the GPU has, not packed yet, the oldest first: kept as they were, 5 KB each, they were 1 GB of a wooded cliff's
+    /// memory, read again only by an edit beside them.
+    sent: VecDeque<usize>,
+    /// Those being packed, and packed (their cells, then those packed), to be taken by their nodes; the cells let go since, freed by the
+    /// next job.
+    packing: Option<Arc<std::sync::Mutex<Option<Vec<PackedNode>>>>>,
+    packed: Vec<PackedNode>,
+    let_go: Vec<Arc<[u8; BRICK_CELLS]>>,
     /// The walk of the tree under way (`tree-lod.ts:step`): resumed every frame for `walk_ms` at most, from the eye where it began;
     /// at its end its wants sorted into `want_queue`, which the generator's batches take from until the next walk ends.
     walk: Option<TreeWalk>,
@@ -1194,6 +1208,10 @@ impl RenderTreeLod {
             unseen: 0.0,
             pressed_at: None,
             edited_first: Vec::new(),
+            sent: VecDeque::new(),
+            packing: None,
+            packed: Vec::new(),
+            let_go: Vec::new(),
             walk: None,
             want_queue: Vec::new(),
             want_next: 0,
@@ -1268,6 +1286,8 @@ impl RenderTreeLod {
         self.unseen = 0.0;
         self.pressed_at = None;
         self.edited_first.clear();
+        self.sent.clear();
+        (self.packing, self.packed, self.let_go) = (None, Vec::new(), Vec::new());
         self.walk = None;
         self.want_queue.clear();
         self.want_next = 0;
@@ -1359,7 +1379,7 @@ impl RenderTreeLod {
             if k == 0 || child <= 0 {
                 let x = self.tree_table[id * 4];
                 let at = v.map(|c| ((c >> k) & 15) as usize);
-                let matter = if x < 0 { -x as u8 } else if x > 0 { self.store.bricks.get(&id)?[at[0] + 16 * at[1] + 256 * at[2]] } else { 0 };
+                let matter = if x < 0 { -x as u8 } else if x > 0 { self.store.cell(id, at[0] + 16 * at[1] + 256 * at[2])? } else { 0 };
                 return Some((k, matter));
             }
             let o = v.map(|c| ((c >> (k + 3)) & 1) as usize);
@@ -2599,6 +2619,9 @@ impl RenderTreeLod {
                         r
                     }
                 };
+                if let Some(p) = self.store.packed.remove(&id) {
+                    self.store.bricks.insert(id, Arc::from(p.cells()));
+                }
                 if let Some(brick) = self.store.bricks.get(&id) {
                     let known_entry = self.store.known.remove(&id);
                     let known_arg = known_entry
@@ -2616,6 +2639,7 @@ impl RenderTreeLod {
                         atlas.stage_normals(row, None, cover);
                     }
                     self.surface_rows.insert(row);
+                    self.sent.push_back(id);
 
                     // Queue GPU contact AO for terrain levels 0 and 1, and mark dirty box for sun shadow retracing.
                     if let Some(ref rt) = self.terrain {
@@ -2667,6 +2691,7 @@ impl RenderTreeLod {
             }
         }
         self.store.modified.extend(waiting);
+        self.pack_sent();
 
         // 3. Grow CPU & GPU node/mask tables if store capacity expanded.
         let cap = self.store.capacity();
@@ -3014,14 +3039,11 @@ fn apply_generated_node(
         let mut cells = Box::new([0u8; BRICK_CELLS]);
         cells.copy_from_slice(&out.cells[s * BRICK_CELLS..(s + 1) * BRICK_CELLS]);
         store.kind[id] = -1;
-        store.bricks.insert(id, cells);
+        store.put_cells(id, Some(cells));
 
         // Store 1536 bytes (1024 normals + 512 smooth surface) for atlas upload.
         let nrm_slice = &out.normals[s * NODE_NORMAL_BYTES..(s + 1) * NODE_NORMAL_BYTES];
         pending_normals.insert(id, nrm_slice.to_vec());
-        let mut n1024 = Box::new([0u8; NORMAL_BYTES]);
-        n1024.copy_from_slice(&nrm_slice[..NORMAL_BYTES]);
-        store.normals.insert(id, n1024);
 
         let sum_words = out.summary[idx * 3..idx * 3 + 3].to_vec();
         let packed_words = out.packed[s * 256..(s + 1) * 256].to_vec();
@@ -3043,7 +3065,7 @@ fn apply_generated_node(
             (out.summary[idx * 3 + 2] & 255) as i32
         };
         store.kind[id] = m;
-        store.bricks.remove(&id);
+        store.put_cells(id, None);
         store.normals.remove(&id);
         store.known.remove(&id);
         pending_normals.remove(&id);
@@ -3169,6 +3191,42 @@ impl RenderTreeLod {
         Ok(())
     }
 
+    /// The cells of the nodes the GPU has, packed by a background thread, taken by their nodes a few at a time.
+    fn pack_sent(&mut self) {
+        for _ in 0..PACKED_A_FRAME {
+            let Some((id, cells, packed)) = self.packed.pop() else { break };
+            // (written since, or another node's by now: as it is)
+            self.let_go.extend(self.store.keep_packed(id, &cells, packed));
+        }
+        if let Some(job) = &self.packing {
+            let done = job.lock().unwrap_or_else(|e| e.into_inner()).take();
+            match done {
+                Some(list) => (self.packing, self.packed) = (None, list),
+                None if Arc::strong_count(job) == 1 => self.packing = None,
+                None => {}
+            }
+        }
+        if self.packing.is_some() || !self.packed.is_empty() || self.sent.is_empty() {
+            return;
+        }
+        let n = self.sent.len().min(PACKED_AT_ONCE);
+        let store = &self.store;
+        let list: Vec<_> = self.sent.drain(..n).filter(|id| !store.modified.contains(id)).filter_map(|id| Some((id, Arc::clone(store.bricks.get(&id)?)))).collect();
+        let gone = std::mem::take(&mut self.let_go);
+        let reply = Arc::new(std::sync::Mutex::new(None));
+        let to = Arc::clone(&reply);
+        let pack = move || {
+            drop(gone);
+            let made: Vec<PackedNode> = list.into_iter().map(|(id, c)| { let p = PackedCells::of(&c); (id, c, p) }).collect();
+            *to.lock().unwrap_or_else(|e| e.into_inner()) = Some(made);
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        tp_scene::background::spawn(pack);
+        #[cfg(target_arch = "wasm32")]
+        pack();
+        self.packing = Some(reply);
+    }
+
     /// Terrain node `id` emptied for good, its subtree freed (nothing is left in it at any level).
     pub(crate) fn empty_node(&mut self, id: usize) {
         if self.store.child[id] > 0 {
@@ -3180,7 +3238,7 @@ impl RenderTreeLod {
             self.store.prune(id);
         }
         let s = &mut self.store;
-        s.bricks.remove(&id);
+        s.put_cells(id, None);
         s.normals.remove(&id);
         s.cover.remove(&id);
         s.known.remove(&id);

@@ -53,7 +53,13 @@ What holds:
 
 - **Where no rule acts the relief is the map's to the voxel**: a path, its zone in `outside`, is not touched.
 - **No block hangs in the air.** What is left are slivers, where a fissure's edge leans faster than the wall behind it: 1,031 voxels of 1.15 billion on
-  `test-cliffs`, the largest 113 (0.1 litre); 3,022 of 965 million on a game's calanque, the largest 314.
+  `test-cliffs`, the largest 113 (0.1 litre).
+- **What stands alone moves less** (`Thickness`, read when the guides are made). A needle of 3 m radius moved by 3 m from all its sides was cut from
+  its foot: 162 litres of rock in the air round a game's needle, one piece of 74. A place moves as the rules say where the rock that stands
+  about it, down to twice their depths together, is six times these depths wide; less under that, and more again little by little
+  around (the ground beside a needle read it from afar, and drew a part of it there). Judged by how thin the rock is one way, in place of how much
+  stands together, the steps and spurs of every cliff were thin too and lost their fissures. Now: 99.0 % of the moves kept on the
+  calanque's walls, 5 litres in the air round its needle in pieces of a third of a litre at most.
 - **Integers only** (1/16 of a voxel), the same on the CPU and the GPU; only the relief itself is read in floats. `gen-parity`: 20 cells of
   15.9 million differ on `test-cliffs`, 0.006 % under 10 cm of snow (0.08 % on the calanque).
 - In cells of a voxel the depth is told every second voxel and averaged between; in coarser ones at their middles, a rule left out where its
@@ -71,6 +77,10 @@ driver took minutes to compile it, and the scene never came.
 column against 1.0**: well over the twice that was asked. Six threads make up for it: a player running along the wall at 12 m/s never misses a
 column within 2 m. Played through, that game keeps 60 to 62 frames a second against 70 to 74 without displacement, 44 against 58 while it is
 teleported about (RTX 2070, 1280 × 720). Each teleport to the foot of a cliff freezes it for 0.35 to 0.5 s, its columns waited for, against 0.1 to 0.2.
+
+**What is made once.** The zones the displacement reads (its walls, the way they face, what stands alone) are made by the first relief of a scene, on
+all threads, and shared by all its jobs (`TerrainSpec::made`): 1.2 s on `test-cliffs`, where the renderer then the world each took 4.4 s. The
+compiled height map is shared the same way (`shared_height_grid`: 84 MB for 7 million nodes).
 
 **Asking for a height.** `top_at` searches its column: 120 µs on a cliff. `top_most_at` bounds it in 0.2 µs; use it for what is asked at each step or
 of each body.
@@ -104,7 +114,8 @@ zone, grown so that it holds the ledges within the cliff and its brink:
 - `generator: {"type": "model", "params": {"model": "<id>"}}`: a scene's model, at its own cells. A rule whose object cannot be made (an unknown
   model, a material) **stops the load**, its name and its reason told.
 - `ledge: {width, search, headroom}` (metres): the foot on a ledge that wide within `search` of the place drawn, `headroom` of open air over it
-  (1 m); the object's x axis turned to the drop.
+  (1 m); the object's x axis turned to the drop. Each place drawn costs a millisecond or several on a cliff, looked for once by all who place
+  the scene's plants (`TerrainMade::ledges`).
 - `slope` is in **degrees**, as it always was: `[0, 2.2]` grows on flat ground only.
 - `radialArray` and `pathArray` count as `repeat` does among an object's 4 096 nodes.
 
@@ -112,3 +123,19 @@ zone, grown so that it holds the ledges within the cliff and its brink:
 
 A character takes `maxSlope` (degrees; `actor-spawn/v1`, `actor/v1`, `CharacterController::max_slope`, 50 by default in the SDK): over it, it does
 not climb and slides down. Measured under the feet at 24 cm, on the matter itself; the same step on a server and in a client's foresight.
+
+## Walking on it
+
+A walker with a steepest slope (`WalkerState::max_slope`, a character's `maxSlope`, 50 degrees for a player's) stands on what holds it
+(`tp_physics::walker`, `tests/walker_slope.rs`; the bench is `tp-world/tests/falls.rs`):
+
+- **A wall's face does not.** With nothing under its middle nor on two sides of it, a place that goes on rising steeply beyond it is the wall
+  it falls along: it falls on, held off it. Before, it stayed at mid height.
+- **Nor the lip of a ledge under the edge of its feet alone**, deeper than a step under the rest: it slips off, unless it goes toward it.
+- A ray that starts within the rock tells nothing of the way, nor of the ground; a step up that puts its head in the rock is not taken.
+- **Caught in a nook no wider than itself** (three quarters of a second asked to move, held within 35 cm on every side), it draws itself in to a third of
+  its width until it is out.
+
+Of 300 runs over a game's calanque, each let go after 3 s: 27 ended over nothing and 2 could not leave; 3 and none now, the three across a cleft.
+A character without `maxSlope` walks as the oracle's. One let go in the air comes down, its feet told all the way (`ModelActor::falling`); the
+SDK's controller gives a character its body at once, so that one put in the air falls too.

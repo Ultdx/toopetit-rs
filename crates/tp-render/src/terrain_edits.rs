@@ -403,8 +403,8 @@ impl RenderTreeLod {
         if id > 0 {
             let kind = self.store.kind[id];
             if kind < 0 {
-                if let Some(c) = self.store.bricks.get(&id) {
-                    return c.clone();
+                if let Some(c) = self.store.cells(id) {
+                    return Box::new(c.into_owned());
                 }
             }
             return Box::new([kind.max(0) as u8; BRICK_CELLS]);
@@ -457,12 +457,12 @@ impl RenderTreeLod {
         match uniform_material_of(&cells) {
             Some(m) => {
                 s.kind[id] = m as i32;
-                s.bricks.remove(&id);
+                s.put_cells(id, None);
                 self.gpu_normal_ids.remove(&id);
             }
             None => {
                 s.kind[id] = -1;
-                s.bricks.insert(id, cells);
+                s.put_cells(id, Some(cells));
                 self.gpu_normal_ids.insert(id);
             }
         }

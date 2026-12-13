@@ -26,7 +26,7 @@ use crate::geometry::{CompiledGeometry, compile_geometry, geometry_size};
 use crate::displacement::{
     DisplacedBlock, DisplacedColumns, DisplacementSpec, Displacements, HeightField, HeightTile, LaneRuns, ReliefSource, TILE, build_displacements, make_guides,
 };
-use crate::heightmap::{HeightGrid, HeightmapSpec, build_height_grid, grid_at, grid_range};
+use crate::heightmap::{HeightGrid, HeightmapSpec, shared_height_grid, grid_at, grid_range};
 use crate::inclusions::{
     InclusionCache, InclusionSpec, Inclusions, PART_WORDS, build_inclusions, inclusion_at,
     inclusions_touch, parts_in,
@@ -5626,7 +5626,7 @@ impl TerrainGenerator {
         };
         let grid = match kept {
             Some(k) => k.grid.clone(),
-            None => build_height_grid(p.heightmap.as_ref())?.map(Arc::new),
+            None => shared_height_grid(p.heightmap.as_ref())?,
         };
         let replaced = grid.as_ref().is_some_and(|g| g.replace);
         let curves = build_relief_curves(p.curves.as_deref(), &zones)?;
@@ -6407,32 +6407,41 @@ impl TerrainGenerator {
         let full = |y: i32| rules.solid(&relief, [at[0], y, at[1]], &weights);
         let mut out = Vec::new();
         let [least, most] = rules.bounds(&relief, at, &weights);
-        // (down from over the span, four voxels at a time, then to the voxel; all air over what it may be drawn from, all matter under)
-        let mut open = 0;
-        let mut y = hi + headroom + 4;
-        while y >= lo - 4 {
-            let told: [bool; 16] = if (y - 60) as f64 > most { [false; 16] } else if (y as f64) < least { [true; 16] } else { rules.solids(&relief, at, &weights, y - 60, 4) };
+        // (down from over the span, eight voxels at a time, as thick as what it may be stood on is, then to the voxel; all air over what it may
+        // be drawn from, all matter under)
+        const BY: i32 = 8;
+        let mut y = hi + headroom + BY;
+        let mut roof = y + BY;
+        while y >= lo - BY {
+            let from = y - 15 * BY;
+            let told: [bool; 16] = if from as f64 > most { [false; 16] } else if (y as f64) < least { [true; 16] } else { rules.solids_about(&relief, at, &weights, from, BY) };
             for on in told.into_iter().rev() {
-                if y < lo - 4 {
+                if y < lo - BY {
                     break;
                 }
                 if on {
-                    let mut top = y;
-                    while open > 0 && top < y + 4 && full(top + 1) {
-                        top += 1;
+                    if roof - y - BY >= headroom - BY + 1 && y <= hi {
+                        let mut top = y;
+                        if full(y) {
+                            while top < y + BY && full(top + 1) {
+                                top += 1;
+                            }
+                        } else {
+                            while top > y - 4 && !full(top) {
+                                top -= 1;
+                            }
+                        }
+                        // (not on a flake: matter for 8 voxels under it)
+                        if (lo..=hi).contains(&(top + 1)) && full(top) && full(top - 3) && full(top - 7) {
+                            out.push(top + 1);
+                        }
                     }
-                    // (not on a flake: matter for 8 voxels under it)
-                    if open * 4 >= headroom && (lo..=hi).contains(&(top + 1)) && full(top - 3) && full(top - 7) {
-                        out.push(top + 1);
-                    }
-                    open = 0;
-                } else {
-                    open += 1;
+                    roof = y;
                 }
-                y -= 4;
+                y -= BY;
             }
             // (all matter from here down: nothing more to stand on)
-            if (y as f64) < least && open == 0 {
+            if (y as f64) < least && roof == y + BY {
                 break;
             }
         }
@@ -6446,6 +6455,11 @@ impl TerrainGenerator {
             Some((rules, w)) => rules.bounds(&DisplacedRelief::alone(sh), [wx as i32, wz as i32], &w)[1].ceil() + 1.0,
             None => self.height_at(wx, wz),
         }
+    }
+
+    /// Whether it has a displacement, wherever that reaches.
+    pub fn is_displaced(&self) -> bool {
+        self.shared.displacement.is_some()
     }
 
     /// Whether the displacement reaches a box of voxel columns.

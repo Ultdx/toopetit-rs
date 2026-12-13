@@ -57,7 +57,7 @@ pub use islands::{IslandReader, Islands, RegionalReader, detached_islands_limite
 pub use slab::{BrickSlabPool, ColumnDirectory, PoolStats, PooledBrick, SharedPooledBrick};
 pub use tree::{
     BrickTree, COVER_FULL, GeneratedNode, HalvedGrid, KnownSummary, LevelStats, NODE_INTS,
-    NodeCellsRef, NodeContent, NodeSource, THIN_LEVEL, THIN_SHELL, THIN_SINGLE, TREE_DETAIL,
+    NodeCellsRef, NodeContent, NodeSource, PackedCells, THIN_LEVEL, THIN_SHELL, THIN_SINGLE, TREE_DETAIL,
     ThinMode, TreePart, TreeStats, cover_at, halve_brick, halve_grid, halve_volume, keeps_thin,
     majority, occupancy, pack_cover, raise_occupancy, reduce_children, reduce_cover, reduce_octant, thin_around,
     thin_at, uniform_of,

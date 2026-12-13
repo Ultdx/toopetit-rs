@@ -2,7 +2,7 @@
 //! centered around the nearest node (for exact flat tops in `f32`), plus min/max and slope
 //! pyramids packed into a single `Vec<f32>` shared with GPU `terrain-gen`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 use serde::{Deserialize, Serialize};
 
@@ -171,6 +171,29 @@ fn stand_spire(data: &mut [f32], spec: &HeightmapSpec, s: &SpireSpec, k: u32) {
             *v = (*v as f64 + most) as f32;
         }
     }
+}
+
+/// [`build_height_grid`], the same one for all who ask for the same map of the same file (a world's, its renderer's, a mirror's in the same
+/// program): compiled, a map of 7 million nodes is 84 MB.
+pub fn shared_height_grid(spec: Option<&HeightmapSpec>) -> Result<Option<Arc<HeightGrid>>, SceneError> {
+    type Kept = (Weak<[f32]>, HeightmapSpec, Weak<HeightGrid>);
+    static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
+    let Some((s, raw)) = spec.and_then(|s| Some((s, s.raw_f32.as_ref()?))) else {
+        return Ok(build_height_grid(spec)?.map(Arc::new));
+    };
+    let same = |k: &HeightmapSpec| {
+        (k.origin, k.step, k.size, k.scale, k.mode, k.shape, k.roughness) == (s.origin, s.step, s.size, s.scale, s.mode, s.shape, s.roughness)
+            && format!("{:?}{:?}", k.outside, k.spires) == format!("{:?}{:?}", s.outside, s.spires)
+    };
+    // (held while it is made: the next one waits for it rather than making its own)
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    kept.retain(|(r, _, g)| r.strong_count() > 0 && g.strong_count() > 0);
+    if let Some(g) = kept.iter().find(|(r, k, _)| std::ptr::addr_eq(r.as_ptr(), Arc::as_ptr(raw)) && same(k)).and_then(|(_, _, g)| g.upgrade()) {
+        return Ok(Some(g));
+    }
+    let Some(grid) = build_height_grid(spec)?.map(Arc::new) else { return Ok(None) };
+    kept.push((Arc::downgrade(raw), HeightmapSpec { raw_f32: None, ..s.clone() }, Arc::downgrade(&grid)));
+    Ok(Some(grid))
 }
 
 /// Validate and compile a `HeightmapSpec` into a `HeightGrid`.
