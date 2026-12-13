@@ -545,7 +545,11 @@ fn trace(ro: vec3f, rd: vec3f, skip: i32, skipMat: i32, maxT: f32, t0: f32) -> H
     // (a ray to the sun: what it met is all it wants to know)
     if (id < 0 || (anyHit && hit.id >= 0)) { break; }
     // (O.1: a body out of the sun's maps has a fraction in its texel 9.w; this ray wants only them, or none of them)
-    if (bodyRays != 0 && (fract(obj(9, id).w) > 0.1) != (bodyRays > 0)) { continue; }
+    // (0.05 of it: a part of a character whose skin casts its shadow (P.grids.y: those there are, a bit each), no sun's ray meets it)
+    if (bodyRays != 0 || (anyHit && P.grids.y > 0.0)) {
+      let out = fract(obj(9, id).w);
+      if ((bodyRays != 0 && (out > 0.1) != (bodyRays > 0)) || (anyHit && out > 0.01 && out < 0.1)) { continue; }
+    }
     var view: TreeView;
     let slots = obj(0, id); let rotation = obj(2, id); let eye = obj(4, id); let lo = obj(5, id); let hi = obj(6, id); let f = obj(7, id);
     view.base = vec3i(eye.xyz); view.frac = f.xyz; view.root = i32(eye.w); view.R = i32(lo.w); view.rot = vec4f(-rotation.xyz, rotation.w);
@@ -1020,8 +1024,45 @@ fn bodyBehind(p: vec3f, m: vec4f) -> bool { let s = dot(p - m.xyz, P.sunDir.xyz)
 // the planner's axes), phase 30: the same on every frame, no noise.
 fn bodyShade(p: vec3f) -> bool {
   let d = p - P.eye.xyz; let q = vec2f(dot(d, P.sunBoxU.xyz), dot(d, P.sunBoxV.xyz));
-  for (var k = 0; k < i32(P.moverInfo.x); k++) { let b = P.sunBoxes[k]; if (all(q >= b.xy) && all(q <= b.zw) && bodyBehind(p, P.movers[k])) { return true; } }
+  for (var k = 0; k < i32(P.moverInfo.x); k++) { let b = P.sunBoxes[k]; if (all(q >= b.xy) && all(q <= b.zw) && bodyBehind(p, P.movers[k]) && ((u32(P.grids.y) >> u32(k)) & 1u) == 0u) { return true; } }
   return false;
+}
+// The shadow of the characters' skins at point p (normal n): each of those near the eye has a tile of torchMaps (no torch has its cube there while one is),
+// the rectangle of its body (P.sunBoxes) as the sun sees it, per texel the height of the first of its surface (skin_shadow.wgsl). As the sun's maps:
+// the blockers around, their mean distance the width of the edge, 8 taps of 4 texels over it.
+const SKIN_TILE: f32 = 320.0;
+fn skinTap(o: vec2i, uv: vec2f, z: f32) -> f32 {
+  let q = clamp(uv, vec2f(0.0), vec2f(SKIN_TILE - 1.001)); let i = o + vec2i(floor(q)); let f = fract(q);
+  let a = select(0.0, 1.0, z <= textureLoad(torchMaps, i, 0).r); let b = select(0.0, 1.0, z <= textureLoad(torchMaps, i + vec2i(1, 0), 0).r);
+  let c = select(0.0, 1.0, z <= textureLoad(torchMaps, i + vec2i(0, 1), 0).r); let e = select(0.0, 1.0, z <= textureLoad(torchMaps, i + vec2i(1, 1), 0).r);
+  return mix(mix(a, b, f.x), mix(c, e, f.x), f.y);
+}
+fn skinShade(p: vec3f, n: vec3f, rot: f32) -> f32 {
+  var vis = 1.0; let L = P.sunDir.xyz;
+  for (var k = 0; k < i32(P.moverInfo.x); k++) {
+    if (((u32(P.grids.y) >> u32(k)) & 1u) == 0u) { continue; }
+    let b = P.sunBoxes[k]; let m = P.movers[k]; let texel = (b.zw - b.xy) / SKIN_TILE; let wide = max(texel.x, texel.y);
+    // (moved out along its normal by more as the light grazes it: no shadow of a surface on itself)
+    let at = p + n * wide * (1.5 + 2.0 * (1.0 - clamp(dot(n, L), 0.0, 1.0)));
+    let d = at - P.eye.xyz; let q = vec2f(dot(d, P.sunBoxU.xyz), dot(d, P.sunBoxV.xyz));
+    if (any(q < b.xy) || any(q > b.zw) || !bodyBehind(p, m)) { continue; }
+    let uv0 = (q - b.xy) / texel; let uv = vec2f(uv0.x, SKIN_TILE - uv0.y) - 0.5;
+    let o = vec2i(k & 3, k >> 2u) * i32(SKIN_TILE);
+    let z = 0.5 - 0.5 * (dot(at - m.xyz, L) + wide) / m.w;
+    var sum = 0.0; var count = 0.0;
+    for (var j = 0; j < 7; j++) {
+      let s = uv + select(vogel(j - 1, 6, rot) * 5.0, vec2f(0.0), j == 0);
+      let v = textureLoad(torchMaps, o + vec2i(clamp(round(s), vec2f(0.0), vec2f(SKIN_TILE - 1.0))), 0).r;
+      if (v < z) { sum += z - v; count += 1.0; }
+    }
+    if (count == 0.0) { continue; }
+    // (the sun's size, 0.5 degree: its edge 9 mm wide a metre behind)
+    let r = clamp(sum / count * 2.0 * m.w * 0.009 / wide, 0.7, 5.0);
+    var lit = 0.0;
+    for (var j = 0; j < 8; j++) { lit += skinTap(o, uv + vogel(j, 8, rot + 0.37) * r, z); }
+    vis *= lit / 8.0;
+  }
+  return vis;
 }
 // A point of a Vogel disc (k of n, radius 1) turned by rot turns.
 fn vogel(k: i32, n: i32, rot: f32) -> vec2f { let r = sqrt((f32(k) + 0.5) / f32(n)); let a = f32(k) * 2.3999632 + rot * 6.2831853; return r * vec2f(cos(a), sin(a)); }
@@ -1543,9 +1584,12 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
     // (the hit's distance less the reach of the finest cells, P.treeWrap.w, as the view's cell was chosen)
     let hitLod = max(0.0, hit.t * 100.0 - f32(P.treeWrap.w));
     rayBias = hitLod * mix(1.0, P.lighting.z, coarse) / P.lighting.z; rayDetail = P.lighting.z; rayGrow = grow;
-    let lift = max(hit.cell, hitLod * 0.01 * P.treeDetail * mix(1.0, rayDetail, coarse));
+    // (a character's skin (its brick's mark, skin_draw.wgsl) bends over its rigid parts, which cast its shadows: a little under them at a joint, its
+    // rays leave from over them and pass the first centimetres; what is nearer shades it by the contact shadows)
+    let skin = hit.id != TREE_ID && hitBrick(hit) == 0xffffff;
+    let lift = max(hit.cell, hitLod * 0.01 * P.treeDetail * mix(1.0, rayDetail, coarse)) + select(0.0, 0.015, skin);
     let lro = p0 - rd * 0.002 + n * lift;
-    t0 = lift * 0.5; objT0 = t0;
+    t0 = lift * 0.5; objT0 = select(t0, 0.05, skin);
     var issued = false;
     loop {
       if (next == 2 && mapSun >= 0.0 && bakedSun < 0.0 && !bodyRay) { sunVis = mapSun; next = 3; }
@@ -1610,6 +1654,8 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
   // (the cascades chained once per pixel, out of the loop: called in sunMapVis, inside it, the ray pass took 1,1 ms more)
   if (bakedSun >= 0.0) { sunVis = bakedSun; } else if (mapSun >= 0.0) { let ms = sunWorld(p0, hit.n, mapSun * sunChain(p0)); sunVis = select(ms, min(ms, sunVis), bodyRay); }
   if (worldSky >= 0.0) { skyVis = select(worldSky, 1.0, sunVis >= 1.0 && dot(hit.n, P.sunDir.xyz) > 0.05 && P.sunColor.w >= 0.1); }
+  // (the characters' skins, once per pixel after the loop)
+  if (P.grids.y > 0.0 && hit.id >= 0 && sunVis > 0.0 && dot(hit.n, P.sunDir.xyz) > 0.0) { sunVis *= skinShade(p0, hit.n, noise.x); }
   // (the clouds' shadow, phase 32.2: once per pixel, after the loop, where the sun gets through)
   if (P.clouds.w > 0.0 && hit.id >= 0 && sunVis > 0.0 && P.fogEnd > 0.0) { sunVis *= cloudSun(p0).x; }
   // (phase 42.7: the contact shadows, once per pixel after the loop, the view's own hit only: not through a mirror, the water or a pane)

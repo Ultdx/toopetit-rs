@@ -20,6 +20,9 @@ pub struct Cut {
     /// The cells of each side that touch the other (indices in the model's box).
     pub of_child: Vec<u32>,
     pub of_parent: Vec<u32>,
+    /// The cells on either side that meet there without their parts being each other's parent (a thin vertebra passed over): what the joint carries
+    /// against what it does not, within its reach.
+    pub over: Vec<u32>,
     /// The radius of a disc of the cut's area, and how far from the pivot its rim is (cells).
     pub limb: f64,
     pub reach: f64,
@@ -38,6 +41,23 @@ pub fn cuts(d: &ModelData, g: &ModelGrid) -> Vec<Cut> {
     let n = d.parts.len();
     let pivots = pivots(d);
     let mut sides: Vec<(Vec<u32>, Vec<u32>)> = vec![Default::default(); n];
+    // (two cells that touch and whose parts are neither each other's parent: the first's, and the joints between the two)
+    let mut over: Vec<(u32, Vec<usize>)> = Vec::new();
+    let up = |p: usize| usize::try_from(d.parts[p].parent).ok();
+    let between = |a: usize, b: usize| -> Vec<usize> {
+        // (each one's line up to the root, what they share left out: the joints of the way from one to the other)
+        let line = |mut p: usize| {
+            let mut l = vec![p];
+            while let Some(q) = up(p).filter(|_| l.len() <= n) {
+                l.push(q);
+                p = q;
+            }
+            l
+        };
+        let (a, b) = (line(a), line(b));
+        a.iter().filter(|p| !b.contains(p)).chain(b.iter().filter(|p| !a.contains(p))).copied().collect()
+    };
+    let mut ways: FxHashMap<(usize, usize), Vec<usize>> = FxHashMap::default();
     for k in 0..g.part.len() {
         if g.part[k] == 0 {
             continue;
@@ -57,6 +77,11 @@ pub fn cuts(d: &ModelData, g: &ModelGrid) -> Vec<Cut> {
                 sides[me].0.push(k as u32);
             } else if d.parts[other].parent == me as i32 {
                 sides[other].1.push(k as u32);
+            } else {
+                let way = ways.entry((me, other)).or_insert_with(|| between(me, other));
+                if way.len() <= 3 {
+                    over.push((k as u32, way.clone()));
+                }
             }
         }
     }
@@ -84,7 +109,9 @@ pub fn cuts(d: &ModelData, g: &ModelGrid) -> Vec<Cut> {
         let limb = (of_child.len() as f64 / std::f64::consts::PI).sqrt();
         let reach = away[(away.len() * 95 / 100).min(away.len() - 1)];
         let within = within(g, pivot, reach);
-        out.push(Cut { child, parent: d.parts[child].parent as usize, pivot, of_child, of_parent, limb, reach, within });
+        let near = (1.3 * reach + 1.0).powi(2);
+        let over = over.iter().filter(|(k, way)| way.contains(&child) && d2(at(k), pivot) <= near).map(|o| o.0).collect();
+        out.push(Cut { child, parent: d.parts[child].parent as usize, pivot, of_child, of_parent, over, limb, reach, within });
     }
     out
 }

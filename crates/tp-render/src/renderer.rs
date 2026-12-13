@@ -38,6 +38,7 @@ use crate::blades::{BladeLook, BladesPassGpu};
 use crate::effects::{BoltsPassGpu, EffectsPassGpu};
 use crate::styles::{OutlinePassGpu, PaintPassGpu};
 use crate::particles::ParticlePassGpu;
+use crate::skins::{SkinCamera, SkinOptions, SkinsGpu};
 use crate::surfaces::{FoliagePassGpu, SurfaceTilesGpu, TuftsPassGpu};
 use crate::timer::{FrameTimings, PassTimer};
 use crate::tree_lod::{DEFAULT_DETAIL_RAD, RenderTreeLod, TerrainRuntime, WarmFrustum};
@@ -184,6 +185,8 @@ pub struct RenderOptions {
     pub max_gen_nodes_per_frame: usize,
     /// The bodies near the eye out of the sun's maps, their shadows traced at each frame (the oracle's `sunBodies`, `shadow_boxes.rs`).
     pub sun_bodies: bool,
+    /// The characters whose model has a skin drawn as one surface bent by their parts (`skins.rs`).
+    pub skins: SkinOptions,
     /// How long `warm_up` goes on refining (ms), its round under way finished: what is left refines as the scene is played.
     pub warm_ms: f64,
     /// The terrain's edits applied in a frame at most (ms, `renderer.editMs`).
@@ -284,6 +287,7 @@ impl Default for RenderOptions {
             detail_reach_m: 3.0,
             max_gen_nodes_per_frame: 512,
             sun_bodies: true,
+            skins: SkinOptions::default(),
             warm_ms: f64::INFINITY,
             edit_ms: 4.0,
             object_ms: 4.0,
@@ -463,6 +467,8 @@ pub struct VoxelRenderer {
     pub objects: SceneObjectsGpu,
     /// The objects as the sun's maps last saw them: their moves, edits and departures traced again there.
     shadow_boxes: crate::shadow_boxes::ShadowBoxes,
+    /// The characters drawn by a skin.
+    pub skins: SkinsGpu,
     pub lighting: LightingSystem,
     pub surfaces: SurfaceTilesGpu,
     pub tufts: TuftsPassGpu,
@@ -614,6 +620,7 @@ impl VoxelRenderer {
         let clouds = CloudPassGpu::new(device, &mut shaders)?;
         let precip = PrecipPassGpu::new(device, &mut shaders)?;
         let post = PostPipeline::new(device, &mut shaders, output_format)?;
+        let skins = SkinsGpu::new(device, &mut shaders)?;
 
         let params = GpuParams::default();
         let param_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -655,6 +662,7 @@ impl VoxelRenderer {
             tree_lod,
             objects,
             shadow_boxes: Default::default(),
+            skins,
             lighting,
             surfaces,
             tufts,
@@ -720,6 +728,18 @@ impl VoxelRenderer {
             scene_id: String::new(),
             frame: 0,
         })
+    }
+
+    /// An actor of a model with a skin, new or changed (`skins.rs`); its parts are objects the renderer has.
+    pub fn set_skin(&mut self, actor: crate::skins::SkinActor) {
+        self.skins.set(actor);
+    }
+
+    /// Objects the view's own rays do not meet, though all others do (a character's head around its own eye: its shadow stays, and what a mirror
+    /// shows): these names alone, those given before seen again.
+    pub fn hide_from_view(&mut self, names: impl IntoIterator<Item = String>) {
+        self.skins.kept_out.clear();
+        self.skins.kept_out.extend(names);
     }
 
     /// The palette of a running world that grew (`VoxelWorld::add_model`: entries added at its end): its looks and layers written again.
@@ -1017,6 +1037,7 @@ impl VoxelRenderer {
         self.objects
             .load_built(built, &mut self.tree_lod.store, &self.palette, Some(&scene.volumes));
         self.shadow_boxes = Default::default();
+        self.skins.clear();
         self.object_lights.clear();
 
         // In closed indoor scenes with emissive ceiling panels (like `lab`), ensure bright room
@@ -1476,6 +1497,7 @@ impl VoxelRenderer {
                 "tiles" | "tile_bake" | "tile_mip" => {
                     self.surfaces.reload_shader(device, &mut self.shaders, name)
                 }
+                "skin_pose" | "skin_draw" | "skin_shadow" => self.skins.reload(device, &mut self.shaders),
                 "view_depth" | "taa" | "edge_aa" | "meter" | "bloom" | "post_default" => {
                     self.post.reload_shader(device, &mut self.shaders, name)
                 }
@@ -1582,7 +1604,7 @@ impl VoxelRenderer {
                 wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&sun_near_tex.create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&self.lighting.coarse_grid.view_tex.create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&sun_far_tex.create_view(&Default::default())) },
-                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(&self.lighting.torch_maps.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(&self.skins.shadows().unwrap_or(&self.lighting.torch_maps).create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(&self.atlas.tree_surface_tex.create_view(&d2a)) },
                 wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(&self.lighting.fine_grid.bounce_view.create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&self.atlas.tree_ao_tex.create_view(&d2a)) },
@@ -1681,6 +1703,11 @@ impl VoxelRenderer {
         self.shadow_boxes.out_of_maps = self.options.sun_bodies;
         self.shadow_boxes.choose(&self.objects.entries, camera.eye);
         self.objects.unmapped.clone_from(&self.shadow_boxes.unmapped);
+        // (the characters near the eye by their skins: their parts out of the view's rays alone)
+        self.skins.choose(device, &self.palette, &self.objects.entries, camera.eye, fov, th, &self.options.skins);
+        self.objects.unseen.clone_from(&self.skins.unseen);
+        let (shadowed, skins_shading) = self.skins.shade(device, self.shadow_boxes.out());
+        self.objects.skin_shadowed = shadowed;
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
@@ -1853,7 +1880,7 @@ impl VoxelRenderer {
         p.image = [1.0, if self.env.indoor { 0.12 } else { 0.03 }, 1.0, 1.0];
         p.looks_on = [1.0, 1.0, 1.0, 0.0];
         p.atmosphere = [self.env.fog_height, self.env.fog_falloff, self.env.fog_height_density, self.env.haze];
-        p.scattering = [self.env.scatter, self.env.scatter_g, 0.0, 0.0];
+        p.scattering = [self.env.scatter, self.env.scatter_g, 0.0, self.objects.unseen_nodes as f32];
         p.extras = [
             0.25, // polished reflections cutoff roughness (`planner.ts:1436`)
             1.0,
@@ -1861,7 +1888,8 @@ impl VoxelRenderer {
             self.options.contact_ao,
         ];
         // `grids.x` = gridFade (40 cells = 6.4 m smooth fine->coarse light transition, `planner.ts:1436`).
-        p.grids = [40.0, 0.0, 0.0, 0.0];
+        // (and `grids.y` the characters whose skin casts their shadow, a bit each by their place among the bodies)
+        p.grids = [40.0, skins_shading as f32, 0.0, 0.0];
         p.wet = [0.0, 0.0, 0.0, self.env.variation];
 
         // Brick tree flags (`planner.ts:4649` exact bitmask):
@@ -2149,6 +2177,21 @@ impl VoxelRenderer {
         let depth_view = self.depth_tex.create_view(&Default::default());
         self.post
             .encode_view_depth(device, &mut encoder, &self.hit_depth, &depth_view, &mut self.timer);
+
+        // Pass 5b: the characters' skins over what the rays met, in the same images.
+        let skin_camera = SkinCamera {
+            eye: camera.eye,
+            forward: fwd,
+            right,
+            up,
+            tan_half_fov: fov,
+            width: tw,
+            height: th,
+            jitter: [jitter[0], jitter[1]],
+            near: self.params.depth_near,
+            far: self.params.depth_far,
+        };
+        self.skins.encode(device, queue, &mut encoder, &self.objects.entries, &skin_camera, &self.params, &self.view_a, &self.view_b, &depth_view, &mut self.timer);
 
         // Pass 6: Phase 42.2/42.3 surface tiles compute pass (`tiles.wgsl`).
         let use_tiles = self.options.surfaces && self.surfaces.is_active();
@@ -2852,12 +2895,12 @@ fn create_frame_targets(
     let view_a = mk(
         "tp-view-a",
         wgpu::TextureFormat::Rgba32Float,
-        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
     );
     let view_b = mk(
         "tp-view-b",
         wgpu::TextureFormat::Rgba32Sint,
-        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
     );
     let hit_depth = mk(
         "tp-hit-depth",

@@ -74,6 +74,8 @@ fn go(args: &[String]) -> Result<(), String> {
     let mut renderer = VoxelRenderer::new(&ctx, shaders, target.format).map_err(|e| text(&e))?;
     renderer.options.post.reconstruct = false;
     renderer.options.sync_timings = flag_value(args, "cost").is_some();
+    renderer.options.light_debug = num("light-debug", 0.0) as i32;
+    renderer.options.view_mode = num("view", 0.0) as i32;
     if let Some(h) = flag_value(args, "hours").and_then(|s| s.parse().ok()) {
         renderer.options.time_of_day = Some(h);
     }

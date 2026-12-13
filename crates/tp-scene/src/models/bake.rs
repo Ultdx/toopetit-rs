@@ -4,7 +4,8 @@
 //! palette's entries a game recolours together: by the parts they lie in, or by a mask over its texture), its clips made lighter. The
 //! tool (`tools/tp-bake`) reads and writes the files; everything here takes bytes and gives bytes (no file system: Invariant of the core
 //! crates). The oracle's flags, the same meaning: `--id`, `--out`, `--clips`, `--scale`, `--cell`, `--colors`, `--min-cells`, `--matter`,
-//! `--interior`, `--anchors`, `--groups`, `--mask`, `--compress`; `--setup` is a game's setup as data (`tp_voxel::Setup`, JSON: its matters,
+//! `--interior`, `--anchors`, `--groups`, `--mask`, `--compress`. The port's own: `--skin` (the mesh's weights kept, `skin.rs`), `--round` (its
+//! corners rounded), `--joints=overlap` (`joints.rs`). `--setup` is a game's setup as data (`tp_voxel::Setup`, JSON: its matters,
 //! looks and paints in their order), the palette the matters are checked against (the oracle's is the game's setup module).
 
 use std::io::Write;
@@ -15,7 +16,8 @@ use tp_math::js_cos;
 
 use super::gltf::{decode_image, js_hypot};
 use super::voxelize::VoxelMask;
-use super::{InteriorSpec, ModelData, SceneClipSpec, SceneModelSpec, f32_base64, f32s, model_data, read_baked, to_fixed};
+use super::skin::{SkinData, SkinOption};
+use super::{InteriorSpec, JointsMode, ModelData, SceneClipSpec, SceneModelSpec, f32_base64, f32s, model_data, read_baked, to_fixed};
 use crate::error::SceneError;
 
 /// A bake's arguments, as the oracle's script reads them from its command line.
@@ -60,7 +62,7 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 fn usage() -> SceneError {
     SceneError::validation(
         "usage: tp-bake <model.fbx|.glb> --id=name [--out=…] [--clips=name=file[:inPlace],…] [--anchors=name:part:x,y,z;…] \
-         [--groups=name:parts;…] [--mask=image.png:group=#rrggbb,…] [--compress=degrees,mm]",
+         [--groups=name:parts;…] [--mask=image.png:group=#rrggbb,…] [--compress=degrees,mm] [--skin] [--round=0..1] [--joints=overlap]",
     )
 }
 
@@ -112,6 +114,16 @@ pub fn parse_bake_args(args: &[String], palette: &tp_voxel::Palette) -> Result<B
         clips: (!clips.is_empty()).then_some(clips),
         interior,
         ..Default::default()
+    };
+    let round = flag(args, "round").map(js_number).filter(|r| r.is_finite());
+    if args.iter().any(|a| a == "--skin") || round.is_some() {
+        spec.skin = Some(SkinOption::With(SkinData { round, ..SkinData::plain() }));
+    }
+    spec.joints = match flag(args, "joints") {
+        None => None,
+        Some("overlap") => Some(JointsMode::Overlap),
+        Some("cut") => Some(JointsMode::Cut),
+        Some(j) => return Err(SceneError::validation(format!("--joints: cut or overlap expected ({j})"))),
     };
     // (its matters known: the built-in ones and the game's setup's)
     for m in [spec.matter.as_deref(), spec.interior.as_ref().and_then(|i| i.matter.as_deref())].into_iter().flatten() {
@@ -265,6 +277,11 @@ pub fn bake(a: &BakeArgs, read: &mut dyn FnMut(&str) -> Result<Vec<u8>, SceneErr
     }
     let url = spec.url.clone().unwrap_or_default();
     let mut model = model_data(&read(&url)?, &spec, read)?;
+    // (asked of the scene that reads it: its joints as they are cut, its skin's shares by bone)
+    model.joints = spec.joints.filter(|j| *j != JointsMode::Cut);
+    if let (Some(SkinOption::With(s)), Some(SkinOption::With(m))) = (&spec.skin, &mut model.skin) {
+        m.round = s.round;
+    }
     // Its anchors: a part by name, a point in metres in it (its cells written).
     let mut anchors = Map::new();
     for (name, part, at) in &a.anchors {

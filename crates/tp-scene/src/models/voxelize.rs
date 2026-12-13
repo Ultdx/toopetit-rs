@@ -17,6 +17,8 @@ pub struct VoxelizeOptions {
     /// A mask over the same texture coordinates (`mask`, phase 38): each cell's group its last sample's, the palette reduced group
     /// by group.
     pub mask: Option<VoxelMask>,
+    /// Each surface cell's joints and their weights kept (`VoxelModel::shares`: a skin that bends, `skin.rs`), not its strongest alone.
+    pub shares: bool,
 }
 
 /// A mask of colour groups (`VoxelizeOptions.mask`): its image (RGBA, row by row) and the colour that tells each group apart (sRGB
@@ -40,6 +42,8 @@ pub struct VoxelModel {
     pub palette: Vec<[f64; 3]>,
     /// Per cell: its joint's index in the skin + 1 (0: none), when the model is skinned.
     pub bones: Option<Vec<u8>>,
+    /// The joints of each cell its surface crosses and their weights (the mean of its samples', the four greatest), in the cells' order.
+    pub shares: Option<Vec<(u32, super::skin::Shares)>>,
     /// The interior's colour index + 1 in `cells` (its colour last in `palette`), 0 without one.
     pub interior: usize,
     /// With a mask: each palette entry's group, its index in the mask's labels (-1: none).
@@ -146,6 +150,7 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
     let skinned = model.meshes.iter().any(|m| m.joints.is_some() && m.weights.is_some());
     let mut bone = skinned.then(|| vec![0u8; n_cells]);
     let mut bone_weight = skinned.then(|| vec![0.0f32; n_cells]);
+    let mut all_weights: Option<rustc_hash::FxHashMap<u32, Vec<(u8, f64)>>> = (skinned && o.shares).then(Default::default);
     let inv = 1.0 / cell;
     let (ox, oy, oz) = (origin[0], origin[1], origin[2]);
     // (phase 38: each cell's group in the mask, + 1, its last sample's)
@@ -275,6 +280,15 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
                         if best >= 0 && bw > bw_all[k] as f64 {
                             bw_all[k] = bw as f32;
                             bone[k] = (best + 1) as u8;
+                        }
+                        if let Some(all) = all_weights.as_mut() {
+                            let cell = all.entry(k as u32).or_default();
+                            for s in 0..used {
+                                match cell.iter_mut().find(|c| c.0 as i32 == j12[s]) {
+                                    Some(c) => c.1 += w12[s] as f64,
+                                    None => cell.push((j12[s] as u8, w12[s] as f64)),
+                                }
+                            }
                         }
                     }
                 }
@@ -609,6 +623,12 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
         labels.push(-1);
     }
     let interior = if deep > 0 { palette.len() } else { 0 };
+    let shares = all_weights.map(|all| {
+        let mut list: Vec<(u32, super::skin::Shares)> =
+            all.into_iter().filter(|(k, _)| cells[*k as usize] != 0).filter_map(|(k, mut w)| Some((k, super::skin::Shares::of(&mut w)?))).collect();
+        list.sort_unstable_by_key(|l| l.0);
+        list
+    });
     Ok(VoxelModel {
         dims,
         origin,
@@ -616,6 +636,7 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
         cells,
         palette,
         bones: bone,
+        shares,
         interior,
         labels: group_of.is_some().then_some(labels),
         triangles,

@@ -23,6 +23,8 @@ pub struct WorldSync {
     pub splashes: Splashes,
     /// Last uploaded `sea_map` revision (re-uploaded when coastal edits expand the sea mask).
     sea_revision: u64,
+    /// The actors whose model has a skin, as the renderer was last told them: their parts' revisions, those cut from their parent.
+    skins: HashMap<String, (Vec<u64>, Vec<bool>)>,
     /// Per-actor `(last_feet, last_time_s, last_splash_s)` for wading, running, and splashdown ripples/drops.
     actor_water: HashMap<String, (DVec3, f64, f64)>,
 }
@@ -35,7 +37,9 @@ impl WorldSync {
         sync_water(ctx, renderer, world, &mut splashes, &mut actor_water, camera, aspect, true, true);
         let revisions = world.objects.iter().map(|(id, o)| (id, (o.name.clone(), o.revision))).collect();
         let sea_revision = world.sea_map_revision();
-        Self { revisions, prev_poses: HashMap::new(), softs: Default::default(), splashes, sea_revision, actor_water }
+        let mut me = Self { revisions, prev_poses: HashMap::new(), softs: Default::default(), splashes, sea_revision, skins: HashMap::new(), actor_water };
+        me.sync_skins(world, renderer);
+        me
     }
 
     /// Snapshot non-static object poses right before the final physics step of a frame so
@@ -158,6 +162,39 @@ impl WorldSync {
             let bricks = world.brick_contents(oid, &keys);
             let (name, d) = (world.objects[oid].name.clone(), world.objects[oid].volume.dims);
             renderer.edit_regional_object(&name, bricks, d.to_array());
+        }
+
+        // 5. The actors drawn by a skin.
+        self.sync_skins(world, renderer);
+    }
+
+    /// The actors drawn by a skin: told once, again when a part of theirs is hurt or cut off (their poses are their parts', above).
+    fn sync_skins(&mut self, world: &VoxelWorld, renderer: &mut VoxelRenderer) {
+        let actors = &world.model_actors;
+        if self.skins.is_empty() && !actors.list.iter().any(|a| a.data.skin.is_some()) {
+            return;
+        }
+        let before = self.skins.len();
+        self.skins.retain(|id, _| actors.index_of(id).is_some());
+        if self.skins.len() != before {
+            renderer.skins.retain(|id| actors.index_of(id).is_some());
+        }
+        for a in actors.list.iter().filter(|a| a.data.skin.is_some()) {
+            let objects: Option<Vec<_>> = a.parts.iter().map(|&o| world.objects.get(o)).collect();
+            let Some(objects) = objects else { continue };
+            let now: Vec<u64> = objects.iter().map(|o| o.revision).collect();
+            if self.skins.get(&a.id).is_some_and(|(r, cut)| *r == now && *cut == a.cut) {
+                continue;
+            }
+            let hurt = objects.iter().enumerate().any(|(k, o)| a.part_changed(k, &o.volume));
+            renderer.set_skin(tp_render::SkinActor {
+                id: a.id.clone(),
+                data: std::sync::Arc::clone(&a.data),
+                parts: objects.iter().map(|o| o.name.clone()).collect(),
+                hurt: hurt.then(|| objects.iter().map(|o| std::sync::Arc::clone(&o.volume)).collect()),
+                cut: a.cut.clone(),
+            });
+            self.skins.insert(a.id.clone(), (now, a.cut.clone()));
         }
     }
 

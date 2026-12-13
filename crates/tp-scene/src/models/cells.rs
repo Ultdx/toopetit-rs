@@ -53,7 +53,8 @@ pub fn each_cell(d: &ModelData, part: usize, mut f: impl FnMut([i32; 3], u8)) {
     }
 }
 
-/// A model's cells in its box: each one's colour (0: none) and its part + 1 (the first part that has it).
+/// A model's cells in its box: each one's colour (0: none) and its part + 1. A cell several parts hold (their joint overlapped, by `joints.rs` or by
+/// the game that made the model) is the one's whose own cells are the nearest through the matter: the joint's middle parts them.
 pub struct ModelGrid {
     pub bounds: GridBox,
     pub cells: Vec<u8>,
@@ -68,14 +69,40 @@ impl ModelGrid {
         }
         let bounds = GridBox { dims: d.dims };
         let mut g = Self { bounds, cells: vec![0; bounds.len()], part: vec![0; bounds.len()] };
+        // (the cells held by several: the parts that hold them, the first first)
+        let mut held: FxHashMap<u32, Vec<u8>> = FxHashMap::default();
         for p in 0..d.parts.len() {
             each_cell(d, p, |c, colour| {
-                if let Some(k) = bounds.at(c) {
-                    if g.part[k] == 0 {
-                        (g.cells[k], g.part[k]) = (colour, p as u8 + 1);
-                    }
+                let Some(k) = bounds.at(c) else { return };
+                if g.part[k] == 0 {
+                    (g.cells[k], g.part[k]) = (colour, p as u8 + 1);
+                } else {
+                    held.entry(k as u32).or_insert_with(|| vec![g.part[k]]).push(p as u8 + 1);
                 }
             });
+        }
+        if !held.is_empty() {
+            let mut left: Vec<u32> = held.keys().copied().collect();
+            left.sort_unstable();
+            // (a step from the cells told at each turn: those beside a part that holds them too)
+            while !left.is_empty() {
+                let told: Vec<(u32, u8)> = left
+                    .iter()
+                    .filter_map(|&k| {
+                        let of = &held[&k];
+                        let near = bounds.around(k as usize).filter(|&j| !held.contains_key(&(j as u32))).map(|j| g.part[j]);
+                        Some((k, near.filter(|p| of.contains(p)).min_by_key(|p| of.iter().position(|q| q == p))?))
+                    })
+                    .collect();
+                if told.is_empty() {
+                    break;
+                }
+                for &(k, p) in &told {
+                    g.part[k as usize] = p;
+                    held.remove(&k);
+                }
+                left.retain(|k| held.contains_key(k));
+            }
         }
         Some(g)
     }

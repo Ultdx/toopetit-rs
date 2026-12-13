@@ -27,6 +27,7 @@ pub mod precip;
 pub mod renderer;
 pub mod shaders;
 pub mod shadow_boxes;
+pub mod skins;
 pub mod basins;
 pub mod splashes;
 pub mod styles;
@@ -59,6 +60,7 @@ pub use params::{
 pub use post::{AaMode, BLOOM_LEVELS, PostPipeline, PostSettings, TonemapMode};
 pub use renderer::{Camera, RenderOptions, RenderStats, VoxelRenderer};
 pub use shaders::ShaderLibrary;
+pub use skins::{SkinActor, SkinOptions};
 pub use surfaces::{FoliagePassGpu, SURFACE_TILE_SIZE, SurfaceTilesGpu, TuftsPassGpu};
 pub use terrain_gen::{
     DEFAULT_BATCH_NODES, GpuGeneratedNodes, GpuNodeCarve, GpuNodeCraters, GpuNodeInstance,

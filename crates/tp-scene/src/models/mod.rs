@@ -17,6 +17,7 @@ pub mod jpeg;
 pub mod png;
 pub mod pose;
 pub mod skeleton;
+pub mod skin;
 pub mod voxelize;
 
 use std::io::Read;
@@ -113,6 +114,12 @@ pub struct ModelData {
     /// How its parts meet (`overlap`: both hold the cells around their joint, `joints.rs`), absent once done.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joints: Option<JointsMode>,
+    /// Its skin, bent over the joints of its parts when it is drawn (`skin.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<skin::SkinOption>,
+    /// Its skin read, at its load or the first time it is asked for.
+    #[serde(skip)]
+    skin_cells: OnceLock<Option<Arc<skin::SkinCells>>>,
     /// Its parts' bricks decoded (by part; the whole model last), made at their first read.
     #[serde(skip)]
     decoded: OnceLock<Vec<OnceLock<FxHashMap<u32, Box<[u8; BRICK_CELLS]>>>>>,
@@ -132,6 +139,7 @@ impl PartialEq for ModelData {
             && self.labels == o.labels
             && self.anchors == o.anchors
             && self.joints == o.joints
+            && self.skin == o.skin
     }
 }
 
@@ -151,11 +159,35 @@ impl ModelData {
 
     /// Its options done once, at load: a scene's own (`spec`) over those of its file.
     pub fn prepare(&mut self, spec: &SceneModelSpec) -> Result<(), SceneError> {
+        let skin = match &spec.skin {
+            Some(s) => s.over(self.skin.take()),
+            None => self.skin.take().and_then(skin::SkinOption::data),
+        };
+        // (its skin before its joints overlap: the cut between two parts is where they meet, the cells held by both no longer say)
+        if let Some(mut s) = skin {
+            if let Some(cells) = skin::read(self, &s).map_err(|e| SceneError::validation(format!("model {}: {e}", spec.id)))? {
+                if s.weights.is_none() {
+                    (s.weights, s.near) = (Some(skin::write(self, &cells)), false);
+                }
+                self.skin_cells = OnceLock::from(Some(Arc::new(cells)));
+                self.skin = Some(skin::SkinOption::With(s));
+            }
+        }
         if spec.joints.or(self.joints) == Some(JointsMode::Overlap) {
             joints::overlap(self);
         }
         self.joints = None;
         Ok(())
+    }
+
+    /// The shares its skin has in its file, if any (`skin::decode`).
+    pub fn clone_skin_weights(&self) -> Option<String> {
+        self.skin.clone()?.data()?.weights
+    }
+
+    /// Its skin's cells (`skin`), none for a model without one.
+    pub fn skin_cells(&self) -> Option<Arc<skin::SkinCells>> {
+        self.skin_cells.get_or_init(|| skin::read(self, &self.skin.clone()?.data()?).ok().flatten().map(Arc::new)).clone()
     }
 
     /// The bricks of a part (or of the whole model: `None`, every part's cells at their place in the model's box), decoded once,
@@ -376,6 +408,9 @@ pub struct SceneModelSpec {
     /// How its parts meet at their joints (`"cut"`, `"overlap"`), else as its file says.
     #[serde(default)]
     pub joints: Option<JointsMode>,
+    /// Its skin (`true`, `false`, `{ round, blend }`), else as its file says.
+    #[serde(default)]
+    pub skin: Option<skin::SkinOption>,
     /// A mask of colour groups (`mask`, a bake's only: `bake.rs`).
     #[serde(skip)]
     pub mask: Option<voxelize::VoxelMask>,
@@ -618,6 +653,7 @@ pub fn model_data(
             colors: spec.colors.unwrap_or(16.0) as usize,
             interior,
             mask: spec.mask.clone(),
+            shares: spec.skin.as_ref().is_some_and(|s| *s != skin::SkinOption::On(false)),
         },
     )?;
     let mut skeleton = skeleton::skeleton_of(&model);
@@ -717,6 +753,8 @@ pub fn model_data(
         stats: serde_json::json!({ "triangles": v.triangles, "cells": cells, "parts": parts.len(), "open": v.open, "colorError": to_fixed(v.color_error, 2) }),
         anchors: None,
         joints: None,
+        skin: v.shares.as_ref().map(|s| skin::SkinOption::With(skin::SkinData { weights: Some(skin::encode(s)), near: true, ..skin::SkinData::plain() })),
+        skin_cells: OnceLock::new(),
         decoded: OnceLock::new(),
     })
 }

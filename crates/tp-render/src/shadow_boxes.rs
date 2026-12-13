@@ -51,6 +51,8 @@ pub struct ShadowBoxes {
     pub unmapped: FxHashSet<String>,
     was_unmapped: FxHashSet<String>,
     sun: [f64; 3],
+    /// Bodies (by actor) drawn wider than their parts' box: how much more (m; a skirt, a cape: `skins.rs`).
+    pub wider: FxHashMap<String, f64>,
     /// Bodies out of the maps (O.1): off, every object in the maps (`RenderOptions::sun_bodies`).
     pub out_of_maps: bool,
 }
@@ -83,7 +85,10 @@ impl ShadowBoxes {
         let was: FxHashSet<&str> = self.was_unmapped.iter().map(|id| id.split_once('/').map_or(id.as_str(), |k| k.0)).collect();
         let mut list: Vec<Mover> = groups
             .into_iter()
-            .map(|(key, (lo, hi))| {
+            .map(|(key, (mut lo, mut hi))| {
+                if let Some(w) = self.wider.get(key) {
+                    (lo, hi) = (lo.map(|v| v - w), hi.map(|v| v + w));
+                }
                 let c = DVec3::from_array([0, 1, 2].map(|a| 0.5 * (lo[a] + hi[a])));
                 let d = c.distance(DVec3::from_array(eye));
                 let r = 0.5 * DVec3::from_array(hi).distance(DVec3::from_array(lo)) + 0.1;
@@ -105,6 +110,11 @@ impl ShadowBoxes {
             }
         }
         self.movers = list;
+    }
+
+    /// The bodies of the list out of the maps: their place in it and who they are.
+    pub fn out(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.movers.iter().enumerate().filter(|(_, m)| m.out).map(|(k, m)| (k, m.key.as_str()))
     }
 
     /// The list into the frame's parameters (`P.movers`, `P.sunBoxes`, `P.moverInfo`, the axes `P.sunBoxU`, `P.sunBoxV`), the sun's direction
