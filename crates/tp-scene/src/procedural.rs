@@ -8,6 +8,7 @@
 //!
 //! All compiled generators are `Send + Sync` with zero global mutable scratch buffers.
 
+use std::cell::RefCell;
 use std::f64::consts::PI;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -22,6 +23,9 @@ use tp_voxel::{BRICK_CELLS, MaterialRef, Palette, VoxelGenerator, encode_normal}
 use crate::error::SceneError;
 use crate::format::{GeneratorParams, Prefab, ResolvedGrids};
 use crate::geometry::{CompiledGeometry, compile_geometry, geometry_size};
+use crate::displacement::{
+    DisplacedBlock, DisplacedColumns, DisplacementSpec, Displacements, HeightField, HeightTile, LaneRuns, ReliefSource, TILE, build_displacements, make_guides,
+};
 use crate::heightmap::{HeightGrid, HeightmapSpec, build_height_grid, grid_at, grid_range};
 use crate::inclusions::{
     InclusionCache, InclusionSpec, Inclusions, PART_WORDS, build_inclusions, inclusion_at,
@@ -167,13 +171,18 @@ pub struct ReliefParts {
     pub rivers: Option<Arc<RiverSet>>,
     pub grid: Option<Arc<HeightGrid>>,
     pub cave: Option<Arc<CaveField>>,
+    /// The relief read every few voxels, for its displacement: kept within a thread, as the caves' lattice.
+    pub heights: Option<Arc<HeightTiles>>,
 }
+
+/// The relief's tiles read so far, by the size of their cells and their place.
+pub type HeightTiles = Mutex<(FxHashMap<(i32, i32, i32), Arc<HeightTile>>, LaneRuns)>;
 
 impl ReliefParts {
     /// The parts another thread may share: the immutable ones (its zones and height grid); it builds its rivers and caves
     /// once, at its first relief.
     pub fn for_another_thread(&self) -> Self {
-        Self { zones: Arc::clone(&self.zones), rivers: None, grid: self.grid.clone(), cave: None }
+        Self { zones: Arc::clone(&self.zones), rivers: None, grid: self.grid.clone(), cave: None, heights: None }
     }
 
     /// Fill in what it lacks from the parts of a relief made with it (the rivers and caves a thread built).
@@ -183,6 +192,9 @@ impl ReliefParts {
         }
         if self.cave.is_none() {
             self.cave = made.cave.clone();
+        }
+        if self.heights.is_none() {
+            self.heights = made.heights.clone();
         }
     }
 }
@@ -400,12 +412,18 @@ impl VoxelGenerator for BuiltGenerator {
     }
 }
 
-/// Resolve the default voxel dimensions of a generator spec if it defines one (prefabs).
+/// Resolve the default voxel dimensions of a generator spec if it defines one (prefabs, models).
 pub fn generator_default_size(
     kind: &str,
     params: &GeneratorParams,
     ctx: &GeneratorContext<'_>,
 ) -> Result<Option<[i32; 3]>, SceneError> {
+    if kind == "model" {
+        let id = params.get("model").and_then(Value::as_str).ok_or_else(|| SceneError::validation("model generator requires 'model'"))?;
+        let data = ctx.models.and_then(|m| m.get(id)).ok_or_else(|| SceneError::validation(format!("model generator: unknown model '{id}'")))?;
+        let part = params.get("part").and_then(Value::as_u64).map(|p| p as usize);
+        return crate::models::ModelGenerator::new(Arc::clone(data), part, |e| ctx.resolve_material(e)).map(|g| Some(g.dims()));
+    }
     if kind != "prefab" {
         return Ok(None);
     }
@@ -2991,6 +3009,9 @@ pub struct RuleNoiseSpec {
     pub dither: Option<f64>,
     #[serde(default)]
     pub seed: Option<i32>,
+    /// How far its patches are bent off its lattice's axes, 0 (default: their sides may show along them) to 1.
+    #[serde(default)]
+    pub warp: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3054,6 +3075,8 @@ pub struct SurfaceRule {
     pub threshold: i64,
     pub dither: i64,
     pub seed: i32,
+    /// How far its noise's place is moved at most (voxels), as two noises of half its size say.
+    pub warp: i32,
     pub zone: i32,
     pub wave_size: i32,
     pub wave_amplitude: f64,
@@ -3088,6 +3111,7 @@ impl SurfaceRule {
         w[8] = (self.dither as i32) as u32;
         w[9] = self.seed as u32;
         w[10] = self.zone as u32;
+        w[11] = self.warp as u32;
         w[12] = self.soil as u32;
         w[13] = self.under as u32;
         w[14] = (self.soil_depth as f32).to_bits();
@@ -3179,10 +3203,13 @@ where
             }
         }
         if let Some(ref n) = r.noise {
-            if !(2..=1024).contains(&n.size) {
+            if !(2..=RULE_SIZE_MOST).contains(&n.size) {
                 return Err(SceneError::validation(format!(
-                    "{w}.noise.size: integer from 2 to 1024 voxels"
+                    "{w}.noise.size: integer from 2 to {RULE_SIZE_MOST} voxels"
                 )));
+            }
+            if n.warp.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+                return Err(SceneError::validation(format!("{w}.noise.warp: expected value in 0..=1")));
             }
             if !(n.above.is_finite() && (0.0..=1.0).contains(&n.above)) {
                 return Err(SceneError::validation(format!(
@@ -3198,9 +3225,9 @@ where
             }
         }
         if let Some(ref v) = r.wave {
-            if !(2..=1024).contains(&v.size) {
+            if !(2..=RULE_SIZE_MOST).contains(&v.size) {
                 return Err(SceneError::validation(format!(
-                    "{w}.wave.size: integer from 2 to 1024 voxels"
+                    "{w}.wave.size: integer from 2 to {RULE_SIZE_MOST} voxels"
                 )));
             }
             if !(v.amplitude.is_finite() && v.amplitude >= 0.0) {
@@ -3244,7 +3271,8 @@ where
             }
         }
         let g = r.noise.as_ref().map_or(0, |n| n.size);
-        let range = 255.0 * (g as f64) * (g as f64);
+        let cell = (g >> lattice_shift(g)) as f64;
+        let range = 255.0 * cell * cell;
         let m = match &r.surface {
             Some(s) => material(s)?,
             None => 0,
@@ -3297,6 +3325,7 @@ where
                 .as_ref()
                 .map_or(0, |n| ((n.dither.unwrap_or(0.0) * range) / 256.0).round() as i64),
             seed: r.noise.as_ref().and_then(|n| n.seed).unwrap_or(0),
+            warp: r.noise.as_ref().map_or(0, |n| (n.warp.unwrap_or(0.0) * 0.5 * n.size as f64).round() as i32),
             zone,
             wave_size: r.wave.as_ref().map_or(0, |v| v.size),
             wave_amplitude: r.wave.as_ref().map_or(0.0, |v| (v.amplitude as f32) as f64),
@@ -3311,10 +3340,48 @@ where
     Ok(out)
 }
 
+/// The largest lattice of a rule's noise or wave (voxels).
+pub const RULE_SIZE_MOST: i32 = 16384;
+
+/// How many times a lattice is halved to be read in 32 bits: over 1 024 voxels, its places are read every 2, 4... voxels.
+#[inline]
+fn lattice_shift(g: i32) -> u32 {
+    let mut k = 0;
+    while (g >> k) > 1024 {
+        k += 1;
+    }
+    k
+}
+
+/// A rule's noise at a voxel column, 0 to 255 times its cell's area: its lattice's corners interpolated in integers, its place moved by
+/// its warp.
+fn rule_noise(r: &SurfaceRule, ix: i32, iz: i32) -> i64 {
+    let at = |x: i32, z: i32, g: i32, seed: i32| -> i64 {
+        let (cx, cz) = (x.div_euclid(g), z.div_euclid(g));
+        let (fx, fz, g64) = ((x - cx * g) as i64, (z - cz * g) as i64, g as i64);
+        let c = |di: i32, dj: i32| (rule_hash(cx + di, cz + dj, seed) & 255) as i64;
+        let a = c(0, 0) * (g64 - fx) + c(1, 0) * fx;
+        let b = c(0, 1) * (g64 - fx) + c(1, 1) * fx;
+        a * (g64 - fz) + b * fz
+    };
+    let k = lattice_shift(r.size);
+    let (mut x, mut z) = (ix, iz);
+    if r.warp != 0 {
+        let g = (r.size >> (k + 1)).max(1);
+        let area = (g * g) as i64;
+        let (px, pz) = (ix >> k, iz >> k);
+        x += ((at(px, pz, g, r.seed ^ 0x3c6e_f372) / area - 128) as i32 * r.warp) >> 7;
+        z += ((at(px, pz, g, r.seed ^ 0x5be0_cd19) / area - 128) as i32 * r.warp) >> 7;
+    }
+    at(x >> k, z >> k, r.size >> k, r.seed)
+}
+
 #[inline]
 pub fn wave_field(g: i32, s: i32, wx: f64, wz: f64) -> f64 {
-    let ix = wx.floor() as i32;
-    let iz = wz.floor() as i32;
+    let k = lattice_shift(g);
+    let g = g >> k;
+    let ix = wx.floor() as i32 >> k;
+    let iz = wz.floor() as i32 >> k;
     let cx = ix.div_euclid(g);
     let cz = iz.div_euclid(g);
     let fx = (ix - cx * g) as i64;
@@ -3405,18 +3472,9 @@ pub fn surface_rule_holds(
         return false;
     }
     if r.flags & 16 != 0 {
-        let g = r.size;
         let ix = wx.floor() as i32;
         let iz = wz.floor() as i32;
-        let cx = ix.div_euclid(g);
-        let cz = iz.div_euclid(g);
-        let fx = (ix - cx * g) as i64;
-        let fz = (iz - cz * g) as i64;
-        let g64 = g as i64;
-        let c = |di: i32, dj: i32| (rule_hash(cx + di, cz + dj, r.seed) & 255) as i64;
-        let a = c(0, 0) * (g64 - fx) + c(1, 0) * fx;
-        let b = c(0, 1) * (g64 - fx) + c(1, 1) * fx;
-        let v = a * (g64 - fz) + b * fz;
+        let v = rule_noise(r, ix, iz);
         let d = (rule_hash(ix, iz, r.seed ^ 0x5bd1_e995_u32 as i32) & 255) as i64 - 128;
         if !(v + d * r.dither >= r.threshold) {
             return false;
@@ -3450,18 +3508,7 @@ pub fn surface_rule_chance(
     }
     let mut p = 1.0;
     if r.flags & 16 != 0 {
-        let g = r.size;
-        let ix = wx.floor() as i32;
-        let iz = wz.floor() as i32;
-        let cx = ix.div_euclid(g);
-        let cz = iz.div_euclid(g);
-        let fx = (ix - cx * g) as i64;
-        let fz = (iz - cz * g) as i64;
-        let g64 = g as i64;
-        let c = |di: i32, dj: i32| (rule_hash(cx + di, cz + dj, r.seed) & 255) as i64;
-        let a = c(0, 0) * (g64 - fx) + c(1, 0) * fx;
-        let b = c(0, 1) * (g64 - fx) + c(1, 1) * fx;
-        let v = a * (g64 - fz) + b * fz;
+        let v = rule_noise(r, wx.floor() as i32, wz.floor() as i32);
         p *= if r.dither > 0 {
             (128.0 - ((r.threshold - v) as f64 / r.dither as f64).ceil()).clamp(0.0, 256.0) / 256.0
         } else if v >= r.threshold {
@@ -4687,6 +4734,9 @@ pub struct TerrainParams {
     pub curves: Option<Vec<CurveSpec>>,
     #[serde(default)]
     pub overhangs: Option<OverhangSpec>,
+    /// The relief's fissures, ledges and overhangs in volume (`crate::displacement`).
+    #[serde(default)]
+    pub displacement: Option<DisplacementSpec>,
     #[serde(default)]
     pub inclusions: Option<Vec<InclusionSpec>>,
     #[serde(default)]
@@ -4737,6 +4787,21 @@ struct CompiledSteep {
     slope: f64,
     surface: u8,
     snow: f64,
+}
+
+/// The noise of the relief's `roughness`, over a map that takes its place.
+#[inline]
+fn fine_noise(noise: &ValueNoise2, octaves: usize, rough: f64, wx: f64, wz: f64) -> f64 {
+    if rough == 0.0 {
+        return 0.0;
+    }
+    let (mut fbm, mut scale, mut weight) = (0.0, 1.0 / 48.0, 0.5);
+    for _ in 0..octaves {
+        fbm += noise.sample(wx * scale, wz * scale) * weight;
+        scale *= 2.0;
+        weight *= 0.5;
+    }
+    rough * fbm
 }
 
 /// Shared immutable relief state across vertical `with_offset` slices of one terrain block.
@@ -4796,6 +4861,10 @@ struct TerrainShared {
     over_here: bool,
     over_some: bool,
     over_w: Vec<u8>,
+    displacement: Option<Displacements>,
+    /// Its surface over this block's columns and their border, or none where it moves none of them.
+    displaced: Option<DisplacedColumns>,
+    height_tiles: Option<Arc<HeightTiles>>,
     inclusions: Option<Inclusions>,
     inc_here: bool,
     pyramid: Option<(PyramidParams, u8)>,
@@ -4830,7 +4899,8 @@ impl TerrainShared {
     #[inline]
     fn base_at(&self, wx: f64, wz: f64) -> f64 {
         if self.replaced {
-            return grid_at(self.grid.as_ref().unwrap(), wx, wz);
+            let grid = self.grid.as_ref().unwrap();
+            return grid_at(grid, wx, wz) + fine_noise(&self.noise, self.octaves, grid.rough, wx, wz);
         }
         let mut fbm = 0.0;
         let mut scale = 1.0 / 48.0;
@@ -5199,6 +5269,22 @@ impl TerrainShared {
         (u, run)
     }
 
+    /// The matter of a cell the displacement adds over the relief of column `k`: the rock under its layers.
+    #[inline]
+    fn added_at(&self, k: usize, ay: i32) -> u8 {
+        if self.cell_masks.is_some() {
+            self.cell_run(k, ay).0
+        } else {
+            self.unders.as_ref().map_or(self.under, |u| u[k])
+        }
+    }
+
+    /// The displaced surface of column `k` of the block, where the displacement reaches it.
+    #[inline]
+    fn edges(&self, k: usize) -> Option<&[i32]> {
+        self.displaced.as_ref()?.edges((k % self.nx) + 1 + self.w * ((k / self.nx) + 1))
+    }
+
     #[inline]
     fn matter_at(&self, k: usize, y: i32, h: f64, ay: i32) -> u8 {
         if self.built_here && self.built_at_col(k) {
@@ -5224,6 +5310,221 @@ impl TerrainShared {
     }
 }
 
+/// The relief as its displacement reads it: around a block of columns from its tiles, its heights kept by place (many cells are
+/// drawn to one column); alone for a query.
+struct DisplacedRelief<'a> {
+    shared: &'a TerrainShared,
+    field: Option<HeightField>,
+    heights: RefCell<Vec<(i64, f64)>>,
+}
+
+/// What has no height kept.
+const NO_HEIGHT: i64 = i64::MIN;
+
+impl<'a> DisplacedRelief<'a> {
+    fn alone(shared: &'a TerrainShared) -> Self {
+        Self { shared, field: None, heights: RefCell::new(vec![(NO_HEIGHT, 0.0); 16]) }
+    }
+
+    fn around(shared: &'a TerrainShared, rules: &Displacements, tiles: &HeightTiles, block: &DisplacedBlock<'_>) -> Self {
+        let &DisplacedBlock { w, d, s, x0, z0, .. } = block;
+        let g = 4 * s;
+        let side = TILE * g;
+        let (ex, ez) = ((x0 + w as i32) * s, (z0 + d as i32) * s);
+        let reach = rules.reach_over((x0 * s) as f64, ex as f64, (z0 * s) as f64, ez as f64).unwrap_or(0) + 2 * s + 2;
+        let t0 = [(x0 * s - reach).div_euclid(side), (z0 * s - reach).div_euclid(side)];
+        let n = [(ex + reach).div_euclid(side) - t0[0] + 1, (ez + reach).div_euclid(side) - t0[1] + 1];
+        let mut relief = Self { shared, field: None, heights: RefCell::new(vec![(NO_HEIGHT, 0.0); 1 << 12]) };
+        let fine = relief.fine(g as f64);
+        let mut kept = tiles.lock().unwrap();
+        let kept = &mut kept.0;
+        if kept.len() > 2048 {
+            kept.clear();
+        }
+        let coarse = shared.grid.as_ref().is_some_and(|m| g > m.step);
+        let tiles = (0..n[0] * n[1])
+            .map(|k| {
+                let (tx, tz) = (t0[0] + k % n[0], t0[1] + k / n[0]);
+                Arc::clone(kept.entry((g, tx, tz)).or_insert_with(|| {
+                    Arc::new(HeightTile::read(tx, tz, g, fine, |x, z| shared.relief_at(x, z).max(0.0), |x, z| {
+                        // (cells larger than the map's: what its own nodes say)
+                        coarse.then(|| relief.bounds(x, x + g as f64, z, z + g as f64))
+                    }))
+                }))
+            })
+            .collect();
+        relief.field = Some(HeightField { g, t0, n, tiles });
+        relief
+    }
+
+    /// How far the relief's finest waves may take it from the plane of a cell of `g` voxels, beyond what its nodes' bends tell.
+    fn fine(&self, g: f64) -> f64 {
+        let sh = self.shared;
+        let part = |length: f64| (1.5 * (g / length) * (g / length)).min(1.0);
+        let mut e = 0.0;
+        let rough = if sh.replaced { sh.grid.as_ref().map_or(0.0, |g| g.rough) } else { sh.roughness.abs() };
+        for o in 0..sh.octaves {
+            let k = (1u64 << o.min(40)) as f64;
+            e += rough * 0.5 / k * part(48.0 / k);
+        }
+        if sh.replaced {
+            return e * self.steepest();
+        }
+        if sh.ripples != 0.0 {
+            e += sh.ripples.abs() * part(sh.ripple_length);
+        }
+        if sh.undulation != 0.0 {
+            e += sh.undulation.abs() * (0.14 * part(sh.undulation_scale / 4.3) + 0.29 * part(sh.undulation_scale / 2.1) + 0.57 * part(sh.undulation_scale));
+        }
+        if sh.mounds != 0.0 {
+            e += sh.mounds.abs() * part(0.25 * sh.mound_scale);
+        }
+        if sh.mountains != 0.0 {
+            let (mut f, mut w) = (1.0 / sh.mountain_scale, 0.6);
+            for _ in 0..sh.mountain_octaves {
+                e += 2.2 * sh.mountains.abs() * w * part(1.0 / f);
+                f *= 2.1;
+                w *= 0.45;
+            }
+        }
+        e * self.steepest()
+    }
+
+    /// How much the relief's curves may stretch what goes through them.
+    fn steepest(&self) -> f64 {
+        self.shared.curves.iter().fold(1.0f64, |m, c| {
+            m * (1..c.xs.len()).fold(1.0f64, |m, i| m.max(((c.ys[i] - c.ys[i - 1]) / (c.xs[i] - c.xs[i - 1])) as f64))
+        })
+    }
+
+    /// Bounds over a box by its samples (9 by 9) and what the relief may do between them.
+    fn sampled(&self, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 2] {
+        const N: usize = 9;
+        let sh = self.shared;
+        let mut v = [[0.0f64; N]; N];
+        let (mut lo, mut hi, mut step) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64);
+        let at = |a: f64, b: f64, k: usize| a + (b - a) * k as f64 / (N - 1) as f64;
+        for j in 0..N {
+            for i in 0..N {
+                let h = sh.relief_at(at(x0, x1, i), at(z0, z1, j));
+                v[j][i] = h;
+                lo = lo.min(h);
+                hi = hi.max(h);
+                if i > 0 {
+                    step = step.max((h - v[j][i - 1]).abs());
+                }
+                if j > 0 {
+                    step = step.max((h - v[j - 1][i]).abs());
+                }
+            }
+        }
+        let pad = step + self.fine((x1 - x0).max(z1 - z0) / (N - 1) as f64) + 1.0;
+        [lo - pad, hi + pad]
+    }
+
+    /// Bounds over a box of voxel columns, from the map's own when it gives the relief alone.
+    fn bounds(&self, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 2] {
+        let sh = self.shared;
+        let [mut lo, mut hi] = match &sh.grid {
+            Some(grid) if sh.replaced => {
+                let g = grid_range(grid, x0, x1, z0, z1);
+                if sh.curves.is_empty() { [g[0], g[1]] } else { curves_bound(&sh.curves, &sh.zones, g[0], g[1], x0, x1, z0, z1) }
+            }
+            _ => return self.sampled(x0, x1, z0, z1).map(|v| v.max(0.0)),
+        };
+        if !sh.rivers.is_empty() {
+            let top = hi;
+            lo = lo.min(river_low(&sh.rivers.segs, x0, z0, x1, z1, top));
+            hi = hi.max(river_high(&sh.rivers.segs, x0, z0, x1, z1, top));
+        }
+        [lo.max(0.0), hi.max(0.0)]
+    }
+}
+
+impl ReliefSource for DisplacedRelief<'_> {
+    fn height(&self, x: i32, z: i32) -> f64 {
+        let key = ((x as i64) << 32) ^ (z as i64 & 0xffff_ffff);
+        let mut kept = self.heights.borrow_mut();
+        let slot = ((x as u32).wrapping_mul(0x9e37_79b1) ^ (z as u32).wrapping_mul(0x85eb_ca77)) as usize >> 12 & (kept.len() - 1);
+        if kept[slot].0 != key {
+            kept[slot] = (key, self.shared.relief_at(x as f64 / 16.0, z as f64 / 16.0).max(0.0));
+        }
+        kept[slot].1
+    }
+
+    #[inline]
+    fn under(&self, x: i32, y: i32, z: i32) -> bool {
+        if let Some((h, off)) = self.field.as_ref().and_then(|f| f.near(x, z)) {
+            if (y as f64) < h - off {
+                return true;
+            }
+            if y as f64 >= h + off {
+                return false;
+            }
+        }
+        (y as f64) < self.height(x, z)
+    }
+
+    fn span(&self, x: [i64; 2], z: [i64; 2]) -> [f64; 2] {
+        self.field.as_ref().and_then(|f| f.span(x, z)).unwrap_or_else(|| self.bounds(x[0] as f64, x[1] as f64, z[0] as f64, z[1] as f64))
+    }
+}
+
+/// The bricks of a tile of 16 by 16 columns that the displacement changed, up from its first.
+#[derive(Clone)]
+struct MovedRows {
+    /// The cells where the relief may be changed (lowest, highest), from the generator's base.
+    span: [i32; 2],
+    /// The first brick (its height in bricks), and whether each is all matter (1), all empty (0) or either (-1).
+    first: i32,
+    rows: Vec<i8>,
+}
+
+impl MovedRows {
+    /// Those of a tile's columns: the edges of each (none: the relief's own) and the relief's top there, from the terrain's; `oy`: the
+    /// generator's base. None when no column is displaced.
+    fn of<'a>(columns: impl Iterator<Item = (Option<&'a [i32]>, i32)> + Clone, oy: i32) -> Option<Self> {
+        let mut span = [i32::MAX, i32::MIN];
+        for (e, top) in columns.clone() {
+            if let Some(e) = e {
+                span = [span[0].min(e[0].min(top) - oy), span[1].max(e[e.len() - 1].max(top) - oy)];
+            }
+        }
+        if span[0] > span[1] {
+            return None;
+        }
+        let first = span[0] >> 4;
+        let n = ((span[1] >> 4) - first + 1) as usize;
+        // (how many columns are all matter over each brick, how many all empty: what changes from a brick to the next)
+        let (mut full, mut none) = (vec![0i32; n + 1], vec![0i32; n + 1]);
+        let mut all = 0;
+        for (e, top) in columns {
+            all += 1;
+            let own = [top];
+            let mut from = i32::MIN;
+            for (k, &end) in e.unwrap_or(&own).iter().chain([&i32::MAX]).enumerate() {
+                // (a run of matter, then one of air...: the whole bricks in it)
+                let a = if from == i32::MIN { 0 } else { (((from - oy + 15) >> 4) - first).clamp(0, n as i32) };
+                let b = if end == i32::MAX { n as i32 } else { (((end - oy) >> 4) - first).clamp(0, n as i32) };
+                if b > a {
+                    let of = if k & 1 == 0 { &mut full } else { &mut none };
+                    of[a as usize] += 1;
+                    of[b as usize] -= 1;
+                }
+                from = end;
+            }
+        }
+        let (mut f, mut e) = (0, 0);
+        let rows = (0..n)
+            .map(|k| {
+                (f, e) = (f + full[k], e + none[k]);
+                if f == all { 1 } else if e == all { 0 } else { -1 }
+            })
+            .collect();
+        Some(Self { span, first, rows })
+    }
+}
+
 /// Compiled thread-safe (`Send + Sync`) terrain generator for columns and brick-tree nodes.
 #[derive(Clone)]
 pub struct TerrainGenerator {
@@ -5243,6 +5544,8 @@ pub struct TerrainGenerator {
     built_b: Vec<u8>,
     over_lo_b: Option<Vec<f64>>,
     over_hi_b: Option<Vec<f64>>,
+    /// Per 16 by 16 tile, where the displacement changed the relief, none when it did not.
+    moved_b: Option<Vec<Option<MovedRows>>>,
     rel: Vec<f32>,
 }
 
@@ -5348,7 +5651,8 @@ impl TerrainGenerator {
 
         let base_at_fn = |wx: f64, wz: f64| -> f64 {
             if replaced {
-                return grid_at(grid.as_ref().unwrap(), wx, wz);
+                let grid = grid.as_ref().unwrap();
+                return grid_at(grid, wx, wz) + fine_noise(&noise, octaves, grid.rough, wx, wz);
             }
             let mut fbm = 0.0;
             let mut scale = 1.0 / 48.0;
@@ -5418,7 +5722,8 @@ impl TerrainGenerator {
             h
         };
 
-        if !zones.slopes_made {
+        // (the zones made of the relief, once for all of a terrain's columns)
+        if !zones.slopes_made || (kept.is_none() && p.displacement.is_some()) {
             let curve_zones: FxHashSet<usize> = curves
                 .iter()
                 .filter_map(|c| (c.zone >= 0).then_some(c.zone as usize))
@@ -5435,8 +5740,12 @@ impl TerrainGenerator {
                 h
             };
             make_slope_zones(Arc::make_mut(&mut zones), base_at_fn, after_fn, Some(&curve_zones));
+            if let Some(spec) = &p.displacement {
+                make_guides(spec, Arc::make_mut(&mut zones), after_fn)?;
+            }
         }
 
+        let displacement = build_displacements(p.displacement.as_ref(), &zones)?;
         let inclusions = build_inclusions(
             p.inclusions.as_deref(),
             |id| ctx.resolve_material(id),
@@ -5656,6 +5965,9 @@ impl TerrainGenerator {
             over_here,
             over_some,
             over_w,
+            displacement,
+            displaced: None,
+            height_tiles: None,
             inclusions,
             inc_here,
             pyramid,
@@ -5752,6 +6064,37 @@ impl TerrainGenerator {
         }
 
         // (`snow_shares` is computed lazily on first snow read so kept generators follow live depth/floor changes.)
+
+        if let Some(rules) = &shared.displacement {
+            let tiles = kept.and_then(|k| k.heights.clone()).unwrap_or_default();
+            let (made, low, high) = {
+                let block = DisplacedBlock {
+                    w,
+                    d: nz + 2,
+                    s,
+                    x0: ox.div_euclid(s) - 1,
+                    z0: oz.div_euclid(s) - 1,
+                    kept: shared.built.as_deref(),
+                };
+                let (mut low, mut high) = (shared.lowest, shared.highest);
+                let relief = DisplacedRelief::around(&shared, rules, &tiles, &block);
+                let made = DisplacedColumns::build(rules, &relief, &block, &mut tiles.lock().unwrap().1).inspect(|m| {
+                    for z in 0..nz {
+                        for x in 0..nx {
+                            if let Some(e) = m.edges(x + 1 + w * (z + 1)) {
+                                low = low.min(e[0] as f64);
+                                high = high.max(e[e.len() - 1] as f64);
+                            }
+                        }
+                    }
+                });
+                (made, low, high)
+            };
+            shared.height_tiles = Some(tiles);
+            shared.displaced = made;
+            shared.lowest = low;
+            shared.highest = high;
+        }
 
         let one_under: i32 = if shared
             .cell_masks
@@ -5909,6 +6252,17 @@ impl TerrainGenerator {
             }
         }
 
+        let moved_b = shared.displaced.as_ref().map(|m| {
+            (0..bx * bz)
+                .map(|t| {
+                    let (x0, z0) = (16 * (t % bx), 16 * (t / bx));
+                    let of = |x: usize, z: usize| x + 1 + w * (z + 1);
+                    let columns = (z0..(z0 + 16).min(nz)).flat_map(|z| (x0..(x0 + 16).min(nx)).map(move |x| of(x, z)));
+                    MovedRows::of(columns.map(|k| (m.edges(k), (shared.heights[k] as f64).ceil() as i32)), oy)
+                })
+                .collect()
+        });
+
         let mut rel = if shared.caving {
             vec![0.0f32; nx * nz]
         } else {
@@ -5939,6 +6293,7 @@ impl TerrainGenerator {
             built_b,
             over_lo_b,
             over_hi_b,
+            moved_b,
             rel,
         }
     }
@@ -5977,6 +6332,7 @@ impl TerrainGenerator {
             rivers: Some(Arc::clone(&self.shared.rivers)),
             grid: self.shared.grid.clone(),
             cave: self.shared.cave.clone(),
+            heights: self.shared.height_tiles.clone(),
         }
     }
 
@@ -6002,6 +6358,135 @@ impl TerrainGenerator {
 
     pub fn inclusions(&self) -> Option<&Inclusions> {
         self.shared.inclusions.as_ref()
+    }
+
+    pub fn displacement(&self) -> Option<&Displacements> {
+        self.shared.displacement.as_ref()
+    }
+
+    /// The highest matter at a voxel column, its displacement included (`height_at` is the map's height, which the displacement
+    /// starts from): the lower side of the first empty voxel over it.
+    pub fn top_at(&self, wx: f64, wz: f64) -> f64 {
+        let h = self.height_at(wx, wz);
+        let sh = &self.shared;
+        let Some(rules) = &sh.displacement else { return h };
+        let Some(weights) = rules.weights(wx as i32, wz as i32) else { return h };
+        let relief = DisplacedRelief::alone(sh);
+        let at = [wx as i32, wz as i32];
+        let [lo, hi] = rules.bounds(&relief, at, &weights);
+        // (down from the highest it may be, four voxels at a time, then to the voxel)
+        let (top, floor) = (hi.ceil() as i32 + 1, (lo.floor() as i32 - 4).max(0));
+        let mut y = top;
+        'down: while y > floor {
+            let full: [bool; 16] = rules.solids(&relief, at, &weights, y - 60, 4);
+            for k in (0..16).rev() {
+                if y <= floor || full[k] {
+                    break 'down;
+                }
+                y -= 4;
+            }
+        }
+        let full = |y: i32| rules.solid(&relief, [at[0], y, at[1]], &weights);
+        while y < top && full(y + 1) {
+            y += 1;
+        }
+        (y + 1).max(0) as f64
+    }
+
+    /// The heights a column may be stood on within `[lo, hi]`, the highest first: the lower side of each empty part of it at least
+    /// `headroom` voxels high, over matter at least 8 voxels thick.
+    pub fn ledges_at(&self, wx: f64, wz: f64, headroom: i32, lo: i32, hi: i32) -> Vec<i32> {
+        let h = self.height_at(wx, wz);
+        let sh = &self.shared;
+        let Some((rules, weights)) = sh.displacement.as_ref().and_then(|d| Some((d, d.weights(wx as i32, wz as i32)?))) else {
+            let top = h.ceil() as i32;
+            return if (lo..=hi).contains(&top) { vec![top] } else { Vec::new() };
+        };
+        let relief = DisplacedRelief::alone(sh);
+        let at = [wx as i32, wz as i32];
+        let full = |y: i32| rules.solid(&relief, [at[0], y, at[1]], &weights);
+        let mut out = Vec::new();
+        let [least, most] = rules.bounds(&relief, at, &weights);
+        // (down from over the span, four voxels at a time, then to the voxel; all air over what it may be drawn from, all matter under)
+        let mut open = 0;
+        let mut y = hi + headroom + 4;
+        while y >= lo - 4 {
+            let told: [bool; 16] = if (y - 60) as f64 > most { [false; 16] } else if (y as f64) < least { [true; 16] } else { rules.solids(&relief, at, &weights, y - 60, 4) };
+            for on in told.into_iter().rev() {
+                if y < lo - 4 {
+                    break;
+                }
+                if on {
+                    let mut top = y;
+                    while open > 0 && top < y + 4 && full(top + 1) {
+                        top += 1;
+                    }
+                    // (not on a flake: matter for 8 voxels under it)
+                    if open * 4 >= headroom && (lo..=hi).contains(&(top + 1)) && full(top - 3) && full(top - 7) {
+                        out.push(top + 1);
+                    }
+                    open = 0;
+                } else {
+                    open += 1;
+                }
+                y -= 4;
+            }
+            // (all matter from here down: nothing more to stand on)
+            if (y as f64) < least && open == 0 {
+                break;
+            }
+        }
+        out
+    }
+
+    /// A height no generated matter of a voxel column is over, for one look a step: its own where it is not displaced.
+    pub fn top_most_at(&self, wx: f64, wz: f64) -> f64 {
+        let sh = &self.shared;
+        match sh.displacement.as_ref().and_then(|r| Some((r, r.weights(wx as i32, wz as i32)?))) {
+            Some((rules, w)) => rules.bounds(&DisplacedRelief::alone(sh), [wx as i32, wz as i32], &w)[1].ceil() + 1.0,
+            None => self.height_at(wx, wz),
+        }
+    }
+
+    /// Whether the displacement reaches a box of voxel columns.
+    pub fn displaced_over(&self, x0: f64, x1: f64, z0: f64, z1: f64) -> bool {
+        self.shared.displacement.as_ref().is_some_and(|d| d.reach_over(x0, x1, z0, z1).is_some())
+    }
+
+    /// Whether the displacement may have moved the relief at a voxel column.
+    pub fn displaced_at(&self, wx: f64, wz: f64) -> bool {
+        self.shared.displacement.as_ref().is_some_and(|d| d.weights(wx as i32, wz as i32).is_some())
+    }
+
+    /// Whether a voxel of the relief is matter, its displacement counted, and the height down to which its column is surely empty when it
+    /// is not (a voxel lower at least): for a ray down it.
+    pub fn displaced_probe(&self, wx: f64, wy: f64, wz: f64) -> (bool, f64) {
+        let sh = &self.shared;
+        let Some(rules) = &sh.displacement else {
+            let h = self.height_at(wx, wz);
+            return (wy < h, h);
+        };
+        let at = [wx as i32, wz as i32];
+        let Some(w) = rules.weights(at[0], at[1]) else {
+            let h = self.height_at(wx, wz);
+            return (wy < h, h);
+        };
+        // (over all it may be drawn from, or under all of it: the same for a thousand steps of a ray)
+        let relief = DisplacedRelief::alone(sh);
+        let [lo, hi] = rules.bounds(&relief, at, &w);
+        let top = hi.ceil() + 1.0;
+        if wy > top {
+            return (false, top);
+        }
+        (wy < lo - 1.0 || rules.solid(&relief, [at[0], wy as i32, at[1]], &w), wy - 1.0)
+    }
+
+    /// Whether a voxel of the relief is matter, its displacement counted (caves and overhangs are not).
+    pub fn displaced_solid(&self, wx: f64, wy: f64, wz: f64) -> bool {
+        let sh = &self.shared;
+        let h = self.height_at(wx, wz);
+        let Some((rules, weights)) = sh.displacement.as_ref().and_then(|d| Some((d, d.weights(wx as i32, wz as i32)?))) else { return wy < h };
+        rules.solid(&DisplacedRelief::alone(sh), [wx as i32, wy as i32, wz as i32], &weights)
     }
 
     pub fn has_hollow(&self) -> bool {
@@ -6366,7 +6851,20 @@ impl TerrainGenerator {
         let idx = (x + 1 + w * (z + 1)) as usize;
         let h = sh.heights[idx] as f64 - self.y_base as f64;
         let sf = sh.s as f64;
-        if (y as f64) >= h {
+        if let Some(e) = sh.displaced.as_ref().and_then(|m| m.edges(idx)) {
+            let ay = y + self.y_base;
+            if e.iter().take_while(|&&at| at <= ay).count() & 1 != 0 {
+                let top = e[e.len() - 1];
+                return ay >= top
+                    && sh.lying.as_ref().is_some_and(|l| {
+                        let d = l.depth();
+                        d > 0.0 && (ay as f64) < top as f64 + (d * sh.snow_share(x, z)) / sf
+                    });
+            }
+            if (y as f64) >= h {
+                return true;
+            }
+        } else if (y as f64) >= h {
             return sh.lying.as_ref().is_some_and(|l| {
                 let d = l.depth();
                 d > 0.0 && (y as f64) < h + (d * sh.snow_share(x, z)) / sf
@@ -6439,11 +6937,17 @@ impl TerrainGenerator {
             v
         };
 
+        let displaced = sh.displaced.as_ref().and(sh.displacement.as_ref()).map(|rules| (rules, DisplacedRelief::alone(sh)));
+        let mut planes: Vec<Option<Option<Option<[f64; 3]>>>> = if displaced.is_some() { vec![None; 512] } else { Vec::new() };
+        const AROUND: [(i32, i32); 5] = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)];
         for z in 0..16i32 {
             for x in 0..16i32 {
                 let mut y0 = 0i32;
                 let mut y1 = 16i32;
-                if !sh.caving {
+                let moved = sh.displaced.as_ref().is_some_and(|m| {
+                    AROUND.iter().any(|&(dx, dz)| m.moved((lo.x + x + dx + 1 + w * (lo.z + z + dz + 1)) as usize))
+                });
+                if !sh.caving && !moved {
                     let h = h_at(x, z);
                     let mn = h
                         .min(h_at(x - 1, z))
@@ -6455,7 +6959,7 @@ impl TerrainGenerator {
                     if sh.over_some {
                         let o = sh.overhangs.as_ref().unwrap();
                         let sf = sh.s as f64;
-                        for (dx, dz) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        for (dx, dz) in AROUND {
                             let gx = lo.x + x + dx;
                             let gz = lo.z + z + dz;
                             if sh.over_w[(gx + 1 + w * (gz + 1)) as usize] > 0 {
@@ -6479,20 +6983,37 @@ impl TerrainGenerator {
                         continue;
                     }
                     let yy = (lo.y + y) as f64;
-                    let hollow_side = (sh.caving || sh.over_here)
-                        && ((ex && yy < h_at(x + 1, z))
+                    let hollow_side = (sh.caving || sh.over_here || moved)
+                        && ((moved && yy >= h_at(x, z))
+                            || (ex && yy < h_at(x + 1, z))
                             || (wx && yy < h_at(x - 1, z))
                             || (up && yy + 1.0 < h_at(x, z))
                             || (dn && yy - 1.0 < h_at(x, z))
                             || (nz && yy < h_at(x, z + 1))
                             || (sz && yy < h_at(x, z - 1)));
                     let (mut gx, mut gy, mut gz) = (0.0f64, 0.0f64, 0.0f64);
-                    if !hollow_side {
+                    // (the displaced surface's plane about its block of 2³ cells, where the rules act: read once)
+                    let plane = displaced.as_ref().filter(|_| moved).and_then(|(rules, relief)| {
+                        let block = [x >> 1, y >> 1, z >> 1];
+                        let corner = [sh.ox + (lo.x + 2 * block[0] + 1) * sh.s, (self.y_base + lo.y + 2 * block[1] + 1) * sh.s, sh.oz + (lo.z + 2 * block[2] + 1) * sh.s];
+                        *planes[(block[0] + 8 * block[1] + 64 * block[2]) as usize]
+                            .get_or_insert_with(|| rules.weights(corner[0], corner[2]).map(|_| rules.normal(relief, corner, sh.s)))
+                    });
+                    if !hollow_side && plane.is_none() {
                         gx = -(h_at(x + 1, z) - h_at(x - 1, z)) * 0.5;
                         gy = 1.0;
                         gz = -(h_at(x, z + 1) - h_at(x, z - 1)) * 0.5;
                     } else {
-                        for dz in -1..=1 {
+                        // (not for a cell open to a side that plane does not face: a fissure's far wall)
+                        let mut told = false;
+                        if let Some(Some(n)) = plane {
+                            let open = [(ex, wx), (up, dn), (nz, sz)].map(|(a, b)| a as i32 as f64 - b as i32 as f64);
+                            if open == [0.0; 3] || n[0] * open[0] + n[1] * open[1] + n[2] * open[2] > 0.0 {
+                                (gx, gy, gz) = (n[0], n[1], n[2]);
+                                told = true;
+                            }
+                        }
+                        for dz in if told { 2..=1 } else { -1..=1 } {
                             for dy in -1..=1 {
                                 for dx in -1..=1 {
                                     if (dx == 0 && dy == 0 && dz == 0)
@@ -6653,6 +7174,15 @@ impl TerrainGenerator {
             h_min = h_min.min(river_low(&sh.rivers.segs, gx0, gz0, gx1, gz1, top * sf) / sf);
             h_max = h_max.max(river_high(&sh.rivers.segs, gx0, gz0, gx1, gz1, top * sf) / sf);
         }
+        // (the relief it may be drawn from, its reach around, at every scale: a node is sure at every finer one)
+        if let Some(rules) = &sh.displacement {
+            if let Some(a) = rules.reach_over(over_x0, over_x1, over_z0, over_z1) {
+                let a = a as f64;
+                let [lo, hi] = DisplacedRelief::alone(sh).bounds(gx0 - a, gx1 + a, gz0 - a, gz1 + a);
+                h_min = h_min.min((lo - 1.0) / sf);
+                h_max = h_max.max((hi + 1.0) / sf);
+            }
+        }
         let pad = (if sh.raws.is_some() && sh.pyramid.is_none() {
             0.0
         } else {
@@ -6796,6 +7326,28 @@ impl TerrainGenerator {
         self.surely_with_span(lo, hi, outside, inclusions).0
     }
 
+    /// A brick where the displacement changed the relief: all empty, all of the rock under the relief's layers (where it is wholly over the
+    /// relief, or wholly under its layers), or either (-1). `i`: its tile.
+    fn classify_moved(&self, m: &MovedRows, i: usize, lo: IVec3, hi: IVec3) -> i32 {
+        let sh = &self.shared;
+        if hi.y - lo.y > 16 || lo.y & 15 != 0 || sh.caving || sh.over_some || sh.cell_masks.is_some() || sh.built_here {
+            return -1;
+        }
+        match m.rows.get(((lo.y >> 4) - m.first) as usize) {
+            Some(0) if sh.snow_top() <= 0.0 => 0,
+            Some(1) => {
+                let top = (hi.y - 1) as f64;
+                let (under, bottom) = if sh.layered {
+                    (self.under_b.as_ref().unwrap()[i] as i32, self.bot_lo.as_ref().unwrap()[i])
+                } else {
+                    (sh.under as i32, self.low[i] as f64 - sh.soil_depth)
+                };
+                if under > 0 && (lo.y as f64 >= self.high[i] as f64 || top < bottom) { under } else { -1 }
+            }
+            _ => -1,
+        }
+    }
+
     fn classify0(&self, lo: IVec3, hi: IVec3) -> i32 {
         let sh = &self.shared;
         let i = ((lo.x >> 4) as usize) + self.bx * ((lo.z >> 4) as usize);
@@ -6803,6 +7355,11 @@ impl TerrainGenerator {
         let lo_y = lo.y as f64;
         let hi_f = self.high[i] as f64;
         let lo_f = self.low[i] as f64;
+        if let Some(m) = self.moved_b.as_ref().and_then(|m| m[i].as_ref()) {
+            if hi.y >= m.span[0] && lo_y < m.span[1] as f64 + sh.snow_top() {
+                return self.classify_moved(m, i, lo, hi);
+            }
+        }
         if lo_y >= hi_f {
             return if lo_y < hi_f + sh.snow_top() { -1 } else { 0 };
         }
@@ -6937,7 +7494,19 @@ impl VoxelGenerator for TerrainGenerator {
         let k = x as usize + sh.nx * z as usize;
         let h = self.column[k] as f64;
         let yf = y as f64;
-        if yf >= h {
+        if let Some(e) = sh.edges(k) {
+            let ay = self.y_base + y;
+            if e.iter().take_while(|&&at| at <= ay).count() & 1 != 0 {
+                let top = e[e.len() - 1];
+                return match &sh.lying {
+                    Some(lying) if ay >= top && (ay as f64) < top as f64 + sh.snow_cells(k) => lying.matter(),
+                    _ => 0,
+                };
+            }
+            if yf >= h {
+                return sh.added_at(k, ay);
+            }
+        } else if yf >= h {
             return if let Some(ref lying) = sh.lying {
                 if yf < h + sh.snow_cells(k) {
                     lying.matter()
@@ -6958,7 +7527,7 @@ impl VoxelGenerator for TerrainGenerator {
             }
         }
         if let Some(ref lying) = sh.lying {
-            if y == h.ceil() as i32 - 1 {
+            if y == h.ceil() as i32 - 1 && sh.edges(k).is_none() {
                 let t = sh.snow_cells(k);
                 if t > 0.0 && (h + t).ceil() == h.ceil() {
                     return lying.matter();
@@ -7296,6 +7865,49 @@ impl VoxelGenerator for TerrainGenerator {
             z0 += CAVE_STEP;
         }
 
+        // The displacement: what it takes away of the relief, what it adds over it.
+        if sh.displaced.is_some() {
+            for z in lo.z..hi.z {
+                for x in lo.x..hi.x {
+                    let c = x as usize + sh.nx * z as usize;
+                    let Some(e) = sh.edges(c) else { continue };
+                    // (the relief's first empty cell)
+                    let h = (self.column[c] as f64).ceil().clamp(lo.y as f64, hi.y as f64) as i32;
+                    let at = |y: i32| (x & 15) as usize + 16 * (y & 15) as usize + 256 * (z & 15) as usize;
+                    let mut k = e.partition_point(|&at| at <= self.y_base + lo.y);
+                    let mut y = lo.y;
+                    while y < hi.y {
+                        let end = e.get(k).map_or(hi.y, |&at| (at - self.y_base).min(hi.y));
+                        if k & 1 != 0 {
+                            for y in y..end.min(h) {
+                                let b = &mut b[at(y)];
+                                n -= (*b != 0) as u32;
+                                *b = 0;
+                            }
+                        } else if sh.cell_masks.is_none() {
+                            let m = sh.added_at(c, 0);
+                            for y in y.max(h)..end {
+                                let b = &mut b[at(y)];
+                                n += (*b == 0) as u32;
+                                if *b == 0 {
+                                    *b = m;
+                                }
+                            }
+                        } else {
+                            for y in y.max(h)..end {
+                                if b[at(y)] == 0 {
+                                    b[at(y)] = sh.added_at(c, self.y_base + y);
+                                    n += 1;
+                                }
+                            }
+                        }
+                        y = end;
+                        k += 1;
+                    }
+                }
+            }
+        }
+
         if sh.inc_here {
             let incs = sh.inclusions.as_ref().unwrap();
             let mut cache = InclusionCache::new();
@@ -7367,7 +7979,10 @@ impl VoxelGenerator for TerrainGenerator {
                 for z in lo.z..hi.z {
                     for x in lo.x..hi.x {
                         let c = x as usize + sh.nx * z as usize;
-                        let h = self.column[c] as f64;
+                        let h = match sh.edges(c) {
+                            Some(e) => (e[e.len() - 1] - self.y_base) as f64,
+                            None => self.column[c] as f64,
+                        };
                         let t = (depth * sh.snow_share_at(c, floor, floor_bits)) / sf;
                         if t <= 0.0 {
                             continue;

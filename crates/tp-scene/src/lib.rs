@@ -6,6 +6,7 @@ pub mod background;
 pub mod asset;
 pub mod craters;
 pub mod curves;
+pub mod displacement;
 pub mod error;
 pub mod fields;
 pub mod format;

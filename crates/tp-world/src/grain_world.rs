@@ -206,7 +206,7 @@ impl<'a> WorldGrains<'a> {
         match t.columns.get(&(v.x >> 6, v.z >> 6)) {
             Some(c) => v.y < c.y_min_cm || c.volume.get(v.x & 63, v.y - c.y_min_cm, v.z & 63) != 0,
             None => match &t.job_ro {
-                Some(j) => j.height_at_world(p.x, p.z).is_some_and(|h| p.y < h),
+                Some(j) => j.holds_at_world(p),
                 None => t.flat_ground && p.y < t.origin.y,
             },
         }

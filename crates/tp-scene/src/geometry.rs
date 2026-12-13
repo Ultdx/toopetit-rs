@@ -998,7 +998,8 @@ pub fn validate_geometry(
                         )));
                     }
                 }
-                *count += n as usize;
+                // (its child is one, stood `count` times: a node, and one more every 64 copies)
+                *count += 1 + n as usize / 64;
                 if *count > MAX_NODES {
                     return Err(SceneError::geometry(format!("{path}: exceeds {MAX_NODES} nodes")));
                 }
@@ -1035,7 +1036,8 @@ pub fn validate_geometry(
                         )));
                     }
                 }
-                *count += n as usize;
+                // (its child is one, stood `count` times: a node, and one more every 64 copies)
+                *count += 1 + n as usize / 64;
                 if *count > MAX_NODES {
                     return Err(SceneError::geometry(format!("{path}: exceeds {MAX_NODES} nodes")));
                 }

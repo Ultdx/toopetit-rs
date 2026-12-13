@@ -37,6 +37,21 @@ pub struct ZoneSlopeSpec {
     pub soft: Option<f64>,
     #[serde(default)]
     pub span: Option<f64>,
+    /// How far the zone goes on past the ground that is this steep (voxels, 32 of its cells at most; default 0): the flats within a cliff
+    /// less than twice as wide are in it, and its brink.
+    #[serde(default)]
+    pub grow: Option<f64>,
+}
+
+/// A band along a shore: the voxel columns within `within` voxels of the line where the relief crosses `level` (voxels over the terrain's
+/// origin), on both sides, fading out over `soft` voxels more (default its zone's cell).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneShoreSpec {
+    pub level: f64,
+    pub within: f64,
+    #[serde(default)]
+    pub soft: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,8 +76,15 @@ pub struct ZoneSpec {
     pub dither: Option<f64>,
     #[serde(default)]
     pub grid: Option<ZoneGridSpec>,
+    /// Only where the relief is this steep, within its shape.
     #[serde(default)]
     pub slope: Option<ZoneSlopeSpec>,
+    /// Only near the line where the relief crosses a level (the sea's shore), within its shape.
+    #[serde(default)]
+    pub shore: Option<ZoneShoreSpec>,
+    /// Zones taken out of it (paths, landings): its weight times what each leaves.
+    #[serde(default)]
+    pub outside: Option<Vec<String>>,
 }
 
 // Custom serde rename for `box` field without breaking deny_unknown_fields:
@@ -88,6 +110,8 @@ const _: () = assert!(std::mem::size_of::<GpuZoneHead>() == 32);
 pub struct SlopeZoneEntry {
     pub index: usize,
     pub spec: ZoneSpec,
+    /// Its shape's own weight at each node, but for a box, whose nodes are in or out of it.
+    shape: Option<Vec<u8>>,
 }
 
 /// Compiled terrain zone grids and min/max pyramids (CPU + GPU shared layout).
@@ -233,11 +257,6 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
             )));
         }
         if let Some(ref q) = s.slope {
-            if s.box_.is_none() {
-                return Err(SceneError::validation(format!(
-                    "{w}.slope: requires a 'box' region"
-                )));
-            }
             if q.above.is_none() && q.below.is_none() {
                 return Err(SceneError::validation(format!(
                     "{w}.slope: 'above' or 'below' is required"
@@ -248,6 +267,7 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
                 ("below", q.below),
                 ("soft", q.soft),
                 ("span", q.span),
+                ("grow", q.grow),
             ] {
                 if let Some(v) = val {
                     if !v.is_finite() || v < 0.0 {
@@ -258,6 +278,18 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
                 }
             }
         }
+        if s.slope.as_ref().and_then(|q| q.grow).is_some_and(|v| v > 32.0 * s.cell.unwrap_or(50) as f64) {
+            return Err(SceneError::validation(format!("{w}.slope.grow: 32 of its cells at most")));
+        }
+        if let Some(ref q) = s.shore {
+            if s.slope.is_some() {
+                return Err(SceneError::validation(format!("{w}: 'slope' or 'shore', not both")));
+            }
+            if !(q.level.is_finite() && q.within >= 0.0 && q.within.is_finite() && q.soft.is_none_or(|v| v.is_finite() && v > 0.0)) {
+                return Err(SceneError::validation(format!("{w}.shore: a finite level, within 0 or more voxels, soft over 0")));
+            }
+        }
+        let by_relief = s.slope.is_some() || s.shore.is_some();
         if let Some(ref g) = s.grid {
             if g.size[0] < 2 || g.size[1] < 2 {
                 return Err(SceneError::validation(format!(
@@ -355,7 +387,7 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
                 }
                 (mx0, mx1, mz0, mz1)
             };
-            let pad = if s.slope.is_some() {
+            let pad = if by_relief && s.box_.is_some() {
                 0.0
             } else {
                 t_width * 0.5 + s.width.unwrap_or(0.0) * 0.5 + cell as f64
@@ -374,13 +406,7 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
             )));
         }
 
-        let g = if s.slope.is_some() {
-            slopes.push(SlopeZoneEntry {
-                index: k,
-                spec: s.clone(),
-            });
-            None
-        } else if let Some(ref grid) = s.grid {
+        let own = if let Some(ref grid) = s.grid {
             if let Some(ref raw) = grid.raw_bytes {
                 Some(raw.to_vec())
             } else {
@@ -391,6 +417,8 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
                         .collect(),
                 )
             }
+        } else if by_relief && s.box_.is_some() {
+            None
         } else {
             let mut buf = vec![0u8; nx * nz];
             for j in 0..nz {
@@ -401,6 +429,16 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
                 }
             }
             Some(buf)
+        };
+        let g = if by_relief {
+            slopes.push(SlopeZoneEntry {
+                index: k,
+                spec: s.clone(),
+                shape: own,
+            });
+            None
+        } else {
+            own
         };
 
         let mut pyr_size = 0usize;
@@ -437,13 +475,112 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
         }
     }
     let slopes_made = slopes.is_empty();
-    Ok(ZoneMaps {
+    let mut maps = ZoneMaps {
         ids,
         slopes,
         slopes_made,
         heads,
         bytes,
-    })
+    };
+    for (k, s) in list.iter().enumerate() {
+        for id in s.outside.iter().flatten() {
+            let w = format!("terrain.zones[{k}].outside");
+            match list.iter().position(|o| o.id == *id) {
+                None => return Err(SceneError::validation(format!("{w}: unknown zone '{id}'"))),
+                Some(o) if o == k || list[o].slope.is_some() || list[o].shore.is_some() || list[o].outside.is_some() => {
+                    return Err(SceneError::validation(format!("{w}: '{id}' must be a plain zone (no slope, no shore, no 'outside')")));
+                }
+                Some(_) => {}
+            }
+        }
+        // (a zone by its slope: once it is made)
+        if s.outside.is_some() && s.slope.is_none() && s.shore.is_none() {
+            let head = maps.heads[k];
+            let at = head.offset as usize;
+            let mut g = maps.bytes[at..at + (head.nx * head.nz) as usize].to_vec();
+            take_out(&maps, s, &head, &mut g);
+            write_grid(&mut maps.bytes, &head, &g);
+        }
+    }
+    Ok(maps)
+}
+
+/// A shore's band over a zone's nodes: each one's distance to the line between two nodes on either side of the level, as the two passes of
+/// a chamfer give it (within 4 %).
+fn shore_band(head: &GpuZoneHead, q: &ZoneShoreSpec, height: impl Fn(f64, f64) -> f64) -> Vec<u8> {
+    let (nx, nz, cell) = (head.nx as usize, head.nz as usize, head.cell as f64);
+    let h: Vec<f64> = (0..nx * nz).map(|k| height(head.x0 as f64 + (k % nx) as f64 * cell, head.z0 as f64 + (k / nx) as f64 * cell) - q.level).collect();
+    let mut d = vec![f64::INFINITY; nx * nz];
+    for k in 0..nx * nz {
+        let (i, j) = (k % nx, k / nx);
+        for (o, there) in [(k.wrapping_sub(1), i > 0), (k + 1, i + 1 < nx), (k.wrapping_sub(nx), j > 0), (k + nx, j + 1 < nz)] {
+            if there && (h[k] < 0.0) != (h[o] < 0.0) {
+                d[k] = d[k].min(cell * h[k].abs() / (h[k].abs() + h[o].abs()).max(1e-9));
+            }
+        }
+    }
+    let far = cell * std::f64::consts::SQRT_2;
+    for back in [false, true] {
+        for n in 0..nx * nz {
+            let k = if back { nx * nz - 1 - n } else { n };
+            let (i, j) = ((k % nx) as i32, (k / nx) as i32);
+            for (di, dj, step) in [(-1, 0, cell), (0, -1, cell), (-1, -1, far), (1, -1, far)] {
+                let (a, b) = if back { (i - di, j - dj) } else { (i + di, j + dj) };
+                if a >= 0 && b >= 0 && (a as usize) < nx && (b as usize) < nz {
+                    d[k] = d[k].min(d[a as usize + nx * b as usize] + step);
+                }
+            }
+        }
+    }
+    let soft = q.soft.unwrap_or(cell);
+    d.iter().map(|&d| (255.0 * (1.0 - (d - q.within) / soft).clamp(0.0, 1.0)).round() as u8).collect()
+}
+
+/// A zone of its own added to the maps: a grid of `nx` by `nz` nodes of `cell` voxels, its first at `(x0, z0)`.
+#[allow(clippy::too_many_arguments)]
+pub fn add_zone(maps: &mut ZoneMaps, id: &str, x0: i32, z0: i32, nx: i32, nz: i32, cell: i32, g: &[u8]) -> Result<(), SceneError> {
+    if maps.heads.len() >= MAX_ZONES {
+        return Err(SceneError::validation(format!("terrain.zones: at most {} with a displacement", MAX_ZONES - 2)));
+    }
+    let nodes = (nx * nz) as usize;
+    let mut pyramid = 0usize;
+    let (mut w, mut d) = (nx as usize, nz as usize);
+    while w > 1 || d > 1 {
+        (w, d) = ((w + 1) >> 1, (d + 1) >> 1);
+        pyramid += 2 * w * d;
+    }
+    let offset = maps.bytes.len();
+    let own = (nodes + 3) & !3;
+    let head = GpuZoneHead { x0, z0, nx, nz, cell, offset: offset as i32, dither_step: 0, pyramid_offset: (offset + own) as i32 };
+    maps.bytes.resize(offset + own + ((pyramid + 3) & !3), 0);
+    write_grid(&mut maps.bytes, &head, g);
+    maps.heads.push(head);
+    maps.ids.push(id.to_string());
+    Ok(())
+}
+
+/// The most of a grid's nodes within `reach` of each (its cell's side the unit).
+fn grown(v: &[f64], nx: usize, nz: usize, reach: f64) -> Vec<f64> {
+    let r = reach.floor() as i32;
+    let disc: Vec<(i32, i32)> = (-r..=r).flat_map(|j| (-r..=r).map(move |i| (i, j))).filter(|&(i, j)| ((i * i + j * j) as f64) <= reach * reach).collect();
+    (0..nx * nz)
+        .map(|k| {
+            let (i, j) = ((k % nx) as i32, (k / nx) as i32);
+            let near = disc.iter().map(|&(a, b)| (i + a, j + b)).filter(|&(a, b)| a >= 0 && b >= 0 && (a as usize) < nx && (b as usize) < nz);
+            near.map(|(a, b)| v[a as usize + nx * b as usize]).fold(0.0, f64::max)
+        })
+        .collect()
+}
+
+/// The zones a zone names in `outside` taken out of its nodes.
+fn take_out(maps: &ZoneMaps, s: &ZoneSpec, head: &GpuZoneHead, g: &mut [u8]) {
+    for o in s.outside.iter().flatten().filter_map(|id| maps.index_of(id)) {
+        for (k, v) in g.iter_mut().enumerate() {
+            let (i, j) = (k as i32 % head.nx, k as i32 / head.nx);
+            let t = zone_weight(maps, o, (head.x0 + i * head.cell) as f64, (head.z0 + j * head.cell) as f64) as i32;
+            *v = ((*v as i32 * (255 - t) + 127) / 255) as u8;
+        }
+    }
 }
 
 /// Populate slope-based zones in two passes: curve-referenced zones read `before_curves`, others read `after_curves`.
@@ -478,16 +615,30 @@ pub fn make_slope_zones<F1, F2>(
             let nx = head.nx as usize;
             let nz = head.nz as usize;
             let cell = head.cell;
+            if let Some(q) = &entry.spec.shore {
+                let height = |x: f64, z: f64| if use_before { before_curves(x, z) } else { after_curves(x, z) };
+                let mut g = shore_band(&head, q, height);
+                if let Some(shape) = &entry.shape {
+                    g.iter_mut().zip(shape).for_each(|(v, &s)| *v = ((*v as u32 * s as u32 + 127) / 255) as u8);
+                }
+                take_out(maps, &entry.spec, &head, &mut g);
+                write_grid(&mut maps.bytes, &head, &g);
+                continue;
+            }
             let q = entry.spec.slope.as_ref().unwrap();
             let d = q.span.unwrap_or(cell as f64);
             let soft = q.soft.unwrap_or(0.2).max(1e-9);
-            let [bx0, bz0, bx1, bz1] = entry.spec.box_.unwrap();
-            let mut g = vec![0u8; nx * nz];
+            let [bx0, bz0, bx1, bz1] = entry.spec.box_.unwrap_or([f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY]);
+            let within = |i: usize, j: usize| {
+                let (x, z) = ((x0 + i as i32 * cell) as f64, (z0 + j as i32 * cell) as f64);
+                if x < bx0 || z < bz0 || x > bx1 || z > bz1 { 0 } else { entry.shape.as_ref().map_or(255, |s| s[i + nx * j]) }
+            };
+            let mut share = vec![0.0f64; nx * nz];
             for j in 0..nz {
                 for i in 0..nx {
                     let x = (x0 + i as i32 * cell) as f64;
                     let z = (z0 + j as i32 * cell) as f64;
-                    if x < bx0 || z < bz0 || x > bx1 || z > bz1 {
+                    if within(i, j) == 0 {
                         continue;
                     }
                     let sample = |sx: f64, sz: f64| {
@@ -509,9 +660,14 @@ pub fn make_slope_zones<F1, F2>(
                         Some(b) => ((b - slope) / soft + 0.5).clamp(0.0, 1.0),
                         None => 1.0,
                     };
-                    g[i + nx * j] = (255.0 * wa * wb).round() as u8;
+                    share[i + nx * j] = wa * wb;
                 }
             }
+            if let Some(grow) = q.grow.filter(|&v| v > 0.0) {
+                share = grown(&share, nx, nz, grow / cell as f64);
+            }
+            let mut g: Vec<u8> = (0..nx * nz).map(|k| (within(k % nx, k / nx) as f64 * share[k]).round() as u8).collect();
+            take_out(maps, &entry.spec, &head, &mut g);
             write_grid(&mut maps.bytes, &head, &g);
         }
     }
@@ -614,6 +770,13 @@ fn zone_interp_raw(maps: &ZoneMaps, k: usize, wx: f64, wz: f64) -> (i64, i64, i3
         + zone_node(maps, at, nx, nz, gx + 1, gz + 1) * fx;
     let v = a * (c - fz) + b * fz;
     (v, c * c, ix, iz)
+}
+
+/// Zone `k` at a voxel column in integers: its corners' bytes interpolated (0 to 255 times the cell's area), and that area.
+#[inline]
+pub fn zone_raw(maps: &ZoneMaps, k: usize, x: i32, z: i32) -> (i32, i32) {
+    let (v, cc, _, _) = zone_interp_raw(maps, k, x as f64, z as f64);
+    (v as i32, cc as i32)
 }
 
 /// Smooth zone value in `[0, 1]` without dither.

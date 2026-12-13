@@ -37,7 +37,19 @@ pub struct WalkerState {
     pub vy: f64,
     pub grounded: bool,
     pub input: WalkerInput,
+    /// The steepest ground it walks up (its slope, 1 for 45°): steeper, it slides down, and neither steps nor jumps up from it. Infinite:
+    /// none is too steep (the oracle's walker climbs all that rises less than its step).
+    pub max_slope: f64,
+    /// The ground under it since its last step, when it is too steep: the way up (a unit vector).
+    pub steep: Option<[f64; 2]>,
 }
+
+/// How fast it slides down a ground too steep (m/s).
+const SLIDE: f64 = 2.5;
+/// How far under its feet the ground is read for its slope (m).
+const DEEP: f64 = 1.0;
+/// How far beyond a place it would step up to the ground is read, for what goes on rising (m).
+const BEYOND: f64 = 0.12;
 
 impl WalkerState {
     pub fn new(feet: DVec3, radius: f64, height: f64, step_height: f64, jump_height: f64) -> Self {
@@ -50,7 +62,19 @@ impl WalkerState {
             vy: 0.0,
             grounded: false,
             input: WalkerInput::default(),
+            max_slope: f64::INFINITY,
+            steep: None,
         }
+    }
+
+    /// What it moves by in a step: what it is asked, without what climbs a ground too steep, sliding down it.
+    fn motion(&self, dt: f64) -> [f64; 2] {
+        let mut d = self.input.move_xz.map(|m| m * self.input.speed * dt);
+        if let Some(up) = self.steep.filter(|_| self.grounded) {
+            let climbs = (d[0] * up[0] + d[1] * up[1]).max(0.0) + SLIDE * dt;
+            (d[0], d[1]) = (d[0] - up[0] * climbs, d[1] - up[1] * climbs);
+        }
+        d
     }
 }
 
@@ -72,8 +96,10 @@ pub trait WalkerQueries {
 #[inline]
 pub fn walker_area(w: &WalkerState, dt: f64) -> (DVec3, DVec3) {
     let p = w.position;
-    let m = w.radius + w.input.move_xz[0].abs().max(w.input.move_xz[1].abs()) * w.input.speed * dt + 0.1;
-    let lo = DVec3::new(p.x - m, p.y - 0.6 - (-w.vy * dt).max(0.0), p.z - m);
+    let d = w.motion(dt);
+    let m = w.radius + d[0].abs().max(d[1].abs()) + 0.1;
+    let under = if w.max_slope.is_finite() { DEEP + 0.1 } else { 0.6 };
+    let lo = DVec3::new(p.x - m, p.y - under - (-w.vy * dt).max(0.0), p.z - m);
     let hi = DVec3::new(p.x + m, p.y + w.height + 0.2 + (w.vy * dt).max(0.0), p.z + m);
     (lo, hi)
 }
@@ -97,7 +123,8 @@ pub fn sweep_box(w: &WalkerState, axis: usize, d: f64) -> (DVec3, DVec3) {
 /// Execute one pure raycast walking step (walls, step-up, 3×3 ground rays, gravity, ceiling).
 pub fn walk_step(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) {
     let relief_only = q.area(w, dt);
-    if w.input.jump && w.grounded {
+    let motion = w.motion(dt);
+    if w.input.jump && w.grounded && w.steep.is_none() {
         w.vy = w.jump_speed;
         w.grounded = false;
     }
@@ -105,7 +132,7 @@ pub fn walk_step(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) {
     let r = w.radius;
     // Horizontal movement axis by axis for smooth wall sliding.
     for axis in [0usize, 2usize] {
-        let d = w.input.move_xz[axis >> 1] * w.input.speed * dt;
+        let d = motion[axis >> 1];
         if d == 0.0 {
             continue;
         }
@@ -146,6 +173,8 @@ pub fn walk_step(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) {
     let top = w.step_height + 0.02;
     let reach = top + fall.max(0.0) + if w.grounded { 0.12 } else { 0.01 };
     let mut ground = f64::NEG_INFINITY;
+    let bounded = w.max_slope.is_finite();
+    let mut under = [f64::NEG_INFINITY; 9];
     for i in -1..=1 {
         for k in -1..=1 {
             let o = DVec3::new(
@@ -153,10 +182,19 @@ pub fn walk_step(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) {
                 w.position.y + top,
                 w.position.z + (k as f64) * 0.7 * r,
             );
-            if let Some(hit) = q.ray(o, DVec3::NEG_Y, reach, true) {
-                ground = ground.max(w.position.y + top - hit);
+            if let Some(hit) = q.ray(o, DVec3::NEG_Y, if bounded { reach.max(top + DEEP) } else { reach }, true) {
+                let h = w.position.y + top - hit;
+                if bounded {
+                    under[((i + 1) + 3 * (k + 1)) as usize] = h;
+                } else {
+                    ground = ground.max(h);
+                }
             }
         }
+    }
+    if bounded {
+        ground = footing(w, q, &under, top, w.position.y + top - reach);
+        w.steep = too_steep(w, &under);
     }
 
     if w.vy <= 0.0 && ground.is_finite() {
@@ -173,6 +211,60 @@ pub fn walk_step(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) {
         w.position.y += w.vy * dt;
         w.grounded = false;
     }
+}
+
+/// The ground its 3 by 3 rays give it: the highest, without the places higher than its feet where the ground goes on rising too steeply
+/// beyond them (a wall's foot, not a step: a step is flat past its edge); none lower than `least`.
+fn footing(w: &WalkerState, q: &mut impl WalkerQueries, under: &[f64; 9], top: f64, least: f64) -> f64 {
+    let mut order: Vec<usize> = (0..9).filter(|&c| under[c] >= least).collect();
+    order.sort_by(|&a, &b| under[b].total_cmp(&under[a]));
+    let reach = 0.7 * w.radius;
+    for &c in &order {
+        let h = under[c];
+        if h <= w.position.y + 0.02 {
+            return h;
+        }
+        let (i, k) = ((c % 3) as f64 - 1.0, (c / 3) as f64 - 1.0);
+        // (outward from it; under its middle, the way it goes)
+        let out = if c == 4 { w.input.move_xz } else { [i, k] };
+        let l = (out[0] * out[0] + out[1] * out[1]).sqrt();
+        if l < 1e-6 {
+            return h;
+        }
+        let o = DVec3::new(
+            w.position.x + i * reach + out[0] / l * BEYOND,
+            w.position.y + top,
+            w.position.z + k * reach + out[1] / l * BEYOND,
+        );
+        let beyond = q.ray(o, DVec3::NEG_Y, top + 0.1, true).map_or(f64::NEG_INFINITY, |t| o.y - t);
+        if beyond - h <= w.max_slope * BEYOND {
+            return h;
+        }
+    }
+    // (all of them on a wall's foot: the lowest, what it stands deepest on)
+    order.last().map_or(f64::NEG_INFINITY, |&c| under[c])
+}
+
+/// Whether the ground of its 3 by 3 rays is too steep to stand on: it rises on one side of its middle and falls on the other (a ledge by
+/// a wall is flat on one, the lip of a cliff on the other). The way up.
+fn too_steep(w: &WalkerState, under: &[f64; 9]) -> Option<[f64; 2]> {
+    let h = under.map(|h| h.max(w.position.y - DEEP));
+    let e = 0.7 * w.radius;
+    let side = |a: [usize; 3]| (h[a[0]] + h[a[1]] + h[a[2]]) / 3.0;
+    let g = [(side([2, 5, 8]) - side([0, 3, 6])) / (2.0 * e), (side([6, 7, 8]) - side([0, 1, 2])) / (2.0 * e)];
+    let l = (g[0] * g[0] + g[1] * g[1]).sqrt();
+    if l <= w.max_slope {
+        return None;
+    }
+    let up = [g[0] / l, g[1] / l];
+    // (the heights half a foot up and down that way, from the axes')
+    let (dx, dz) = (if up[0] > 0.0 { 1i32 } else { -1 }, if up[1] > 0.0 { 1i32 } else { -1 });
+    let at = |s: i32| {
+        let (a, b) = (h[(4 + s * dx) as usize] - h[4], h[(4 + 3 * s * dz) as usize] - h[4]);
+        a * up[0] * up[0] + b * up[1] * up[1]
+    };
+    let (rise, fall) = (at(1) / e, -at(-1) / e);
+    (rise > 0.6 * w.max_slope && fall > 0.6 * w.max_slope).then_some(up)
 }
 
 /// Jitter-compensated input scheduler for client-predicted walkers (`InputSchedule`).

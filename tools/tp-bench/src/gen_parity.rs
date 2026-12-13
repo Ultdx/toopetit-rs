@@ -27,7 +27,7 @@ struct ParityReport {
 pub fn run(args: &[String]) -> ExitCode {
     let scenes_dir = flag_value(args, "scenes-dir").unwrap_or(DEFAULT_SCENES_DIR);
     let scene_list = flag_value(args, "scenes")
-        .unwrap_or("dunes,mountains,test-rules,test-inclusions,test-sea,test-landscape");
+        .unwrap_or("dunes,mountains,test-rules,test-inclusions,test-sea,test-landscape,test-cliffs");
     let snow_depths: Vec<f64> = match flag_value(args, "snow") {
         Some(s) => s
             .split(',')
@@ -174,6 +174,15 @@ fn check_scene(
         ]
     };
 
+    // (a relief displaced in volume: over its cliffs, its nodes up and down)
+    let displaced = spec.generator.params.contains_key("displacement");
+    let sample_distances_m: Vec<(f64, f64)> = if displaced {
+        let o = loaded.description.camera.as_ref().map_or([0.0; 3], |c| c.target);
+        (0..12 * 12).map(|k| (o[0] - 30.0 + 5.3 * (k % 12) as f64, o[2] - 30.0 + 5.3 * (k / 12) as f64)).collect()
+    } else {
+        sample_distances_m
+    };
+
     let mut nodes: Vec<[i32; 4]> = Vec::new();
     for (wx, wz) in sample_distances_m {
         let h_m = cpu.pristine_height(wx, wz).unwrap_or(spec.origin[1] + 2.0);
@@ -192,6 +201,9 @@ fn check_scene(
             }
             // One node above surface (lying snow protruding above brick boundary & sure-empty sky bound)
             nodes.push([k, bx, by + 1, bz]);
+            if displaced {
+                nodes.extend([-4, -3, -2, 2, 3, 4].map(|d| [k, bx, by + d, bz]));
+            }
         }
     }
 

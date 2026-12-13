@@ -270,6 +270,30 @@ pub struct ScatterRule {
     pub cluster: Option<ClusterSpec>,
     #[serde(default)]
     pub around: Option<AroundSpec>,
+    /// Each one stood on a ledge near the place drawn for it, turned towards the drop.
+    #[serde(default)]
+    pub ledge: Option<LedgeSpec>,
+}
+
+/// Where a scatter rule's objects look for a ledge (metres): flat over `width` about their foot, within `search` of the place drawn, with
+/// `headroom` of open air over it (default 1). The object's own x axis is turned to the side the ground falls away.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LedgeSpec {
+    pub width: f64,
+    pub search: f64,
+    #[serde(default)]
+    pub headroom: Option<f64>,
+}
+
+/// The scene's models a terrain scatters (the `model` generator), by their ids: shared, never written in a scene.
+#[derive(Debug, Clone, Default)]
+pub struct ScatteredModels(pub Arc<FxHashMap<String, Arc<crate::models::ModelData>>>);
+
+impl PartialEq for ScatteredModels {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// Clearing where no scattered instances are placed (Phase 29).
@@ -403,6 +427,8 @@ pub struct TerrainSpec {
     pub scatter_memory: Option<f64>,
     #[serde(skip)]
     pub resolved_grids: ResolvedGrids,
+    #[serde(skip)]
+    pub models: ScatteredModels,
 }
 
 /// Structural attachment between two scene objects.

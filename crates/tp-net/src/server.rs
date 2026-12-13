@@ -1492,6 +1492,11 @@ impl NetServer {
 
     /// After the world's steps: a state published when one is due (every `publish_every` steps).
     pub fn publish(&mut self, world: &mut VoxelWorld) {
+        // (a dedicated server plays no game of its own: the rules' events kept for one would pile up)
+        if self.options.host.is_none() {
+            world.take_events();
+            world.take_sent();
+        }
         let every = self.options.limits.publish_every.max(1);
         if world.tick == self.published_tick || (world.tick % every != 0 && self.published_tick != u64::MAX) {
             return;

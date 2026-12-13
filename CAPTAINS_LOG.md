@@ -5195,3 +5195,97 @@ build without a warning.
 **Seen in two processes:** `tp-server --world` and the demo joining it (QUIC), the server stopped, started again from its file, joined
 again by the same player; the demo hosting a kept world, then playing it alone; a save of another scene refused. **Not tried:** Steam's
 P2P between two machines.
+
+
+### Session 50 — 12–13/12/2026 : A Relief in Volume, and What a Game of Cliffs Asked of the Engine
+
+**Asked:** fourteen points met while building a game in the calanques (a relief in volume first), solved in the engine and for any game.
+`docs/architecture/terrain.md` holds the design; here, what was found and measured. The game itself was not touched: its scene was copied.
+
+**Done, by point:**
+1. `displacement` (`tp_scene::displacement`, `dsp…` in `terrain_gen.wgsl`): fissures, ledges, overhangs out of a map of heights. Scene
+   `test-cliffs`. Needles of rock stood on a map: `heightmap.spires`.
+2. `heightmap.shape` (`smooth`, `linear`, `facets`); 3. `heightmap.outside` and `heightmap.roughness` in `replace` mode.
+4. The scene's models scattered (`generator: model`), a rule whose object cannot be made stops the load, `radialArray`/`pathArray` counted as
+   `repeat`; 5. `scatter[].ledge`. The pines missing from the slopes were no bug: `slope` is in degrees, the scene gave ratios.
+6. `rules[].noise.warp`, sizes to 16 384, zones `shore`, zones `slope` with any shape and `grow`, zones `outside`.
+7. A walker's `maxSlope`, the same on a server and in a client's foresight (a ravine climbed by 1.29 m without it, 0.42 m at 50°).
+8. `Pending` no longer answered for a column that is loaded, nor for one known as generated.
+9. A ray tells the matter of the body it meets (it said 1); `raycast_past`, `reach_past`.
+10. `held::hold_custom`: a game's own drawing, grip, hand or part, poses, gesture.
+11. The host: field of view, keys and mouse of the game's choice, Escape told to the game, its words (`Notice`, `NetLine`), `project`,
+    `--shot-ui`; sessions one after the other without the window closing (`play`, `on_refused`, `on_lost`, `start_failed`).
+12. `tp_sdk::game::aim`: from the view as drawn, checked from the character's eyes.
+13. `PlaceGroup` (all or none, one undo), `RemoveObject`, 1 024 cells an axis. Protocol 3.
+14. Events sent to one player reach the host's own game; Steam friends listed, invited, joined from their list (compiled, **never tried with
+    two accounts**).
+
+**Discarded: a 3D Voronoi relief** (blocks and beds in volume, each point read at its block's site). Finished, tested, the same on the GPU, 7 to
+11 ms a column. Yohan, on its images: far too angular and coarse, and blocks that fly. Counted on the real map, pieces of up to 100 litres held to
+nothing, where the test scene had shown 75 voxels. **In its place, two families of joints**, the rock moved by an amount that does not depend
+on the place into it: what stands out holds by construction. Its first images, in turn: too much of a grid, too regular. Hence the draws
+cubed, the fissures that open and close, `lean`, `blocks` without a fissure running through, `patchy`, bends in three octaves.
+
+**Found on the way:**
+- **The scene no longer loaded** (over three minutes; killed): the rules were inlined in three places of the shader, and the driver took that long to
+  compile it. One copy, called from the node's table alone: 18 s, against 13.6 for the scene without it. No test had seen it: `shaders`
+  checks the modules, not the pipelines, and `gen-parity` only took longer.
+- Every scattered plant looked for the top of the rock under it, voxel by voxel: told by sixteen heights at once now, after its slope.
+- The wall stayed coarse 45 s after arriving while a column cost 170 ms; fine within 8 s now.
+- A patch of stripes on a wall was one of the game's own objects, not the terrain.
+- The shader grown slowed the scenes without rules: `override DISPLACED`, their times back (A-B-A-B below, on the final code).
+- A dedicated server kept its rules' events for a game it does not have: drained.
+- The demo's hotbar drew one slot across the whole window: seen on the first `--shot-ui`.
+- `play.rs`'s knocked-down player failed without `scenes/models/local` (the fallback humanoid), on the code before this session too: the one test
+  that fails on a clean clone with CI's command, whose runs on `main` have been red. That model rolls on down the slope longer, and was
+  compared while it moved, a client seeing it a moment late. The test waits for it to rest now: 6 of 6, three times on a clean clone.
+- **The game could close by itself among blasted trees**, before this session too (`blast_drawn`, one run in some fifteen: `tp-background-1` over its
+  stack). A background thread waiting for its job's parallel loop began another job over it, then another: 11 deep, 1.4 MB of the 2 MB a thread
+  has. `tp_scene::background::spawn` leaves a job where it waits for a thread done with its own: one deep over 12 runs, as long as before (11 to
+  14 s on an idle GPU). Its test: 116 deep the old way, 1 now.
+- `water_pbf_gpu`'s vase fails about one run in twenty, as before this session: its particles do not move the same from run to run, the vase drifts by
+  1 to 6 mm for a limit of 5 (5 of 95 runs on the engine before, 5 of 100 on this one, medians 2.4 and 2.3 mm). Left as it is.
+
+**A column's cost** (one thread, the calanque copied, six rules and three needles, 400 columns; the same cells at each step):
+
+| Step | By the cliff's foot | By its top |
+| --- | ---: | ---: |
+| As first written | 171 ms | 109 ms |
+| A lane's depths told together, shared between columns | 59 | 52 |
+| Columns classified by groups of 16, 8, 4 | **13.7** | **9.0** |
+| Without displacement | 0.99 | 1.01 |
+
+**Asked: under twice the time of a column without it. Not reached on cliffs** (9 to 14 times); elsewhere a column costs what it did. Run along the
+wall for 10 s at 3, 6 and 12 m/s in real time, 6 threads: no column within 2 m ever missing.
+
+**The game's own scripted walk, played in its window** (1280 × 720): 72 frames a second on its rock of today, 27 on the new one. Two causes, neither
+seen by a test nor by a still image (6.3 ms of GPU against 6.0):
+
+| | A frame of a moving eye |
+| --- | ---: |
+| Without displacement | 12.1 ms |
+| As it was | 18.0 |
+| The table only for nodes the surface crosses | 17.9 |
+| A node's columns told once, the table at its lanes' size | **12.6** |
+
+and `stream_pins`, which looked for the top of the rock under each body at each step (24.6 ms a step beside a cliff): a bound is enough there
+(`top_most_at`). The walk now keeps 60 to 62 against 70 to 74, and 44 against 58 on its first leg, all teleports: each freezes it for 0.35 to 0.5 s (0.1
+to 0.2 before), its columns waited for. Of the 2.5 ms left a frame, 1.5 are the GPU's and 0.9 the game's sight rays through columns not
+loaded (third person).
+
+**What the still images hid:** on the recipe as first written for the game, its gallery and its cache were full of rock, up to 3 m. Found by asking the
+engine for the ground under each of its 106 objects, before and after.
+
+**The scenes without it**, `tp-bench gpu`, 150 frames, the engine before and after, A-B three times (a frame, then its GPU, ms): `dunes` 13.36 / 4.67 and
+13.31 / 4.68; `mountains` 11.02 / 5.48 and 10.98 / 5.50; `test-landscape` 11.43 / 4.24 and 11.32 / 4.25, its load 2.91 and 3.04 s.
+
+**Measured:** `gen-parity` on seven scenes at 0 and 10 cm of snow: PASS; `test-cliffs` 20 cells of 15.9 million, the calanque 26; the six others as before.
+`column`: bit for bit the oracle's, its times as before. Memory of the game's view: 3.6 GB against 3.2.
+
+**The real calanques** (IGN LiDAR HD, 0.5 m, tiles of 400 m): median slope of the land 33° at En-Vau, 29° Figuerolles, 27° Sormiou, 24° Sugiton, 17°
+Port d'Alon; 1 to 6 % over 75°. The game's map: 55°, 15 %.
+
+**Tests:** 506 pass in release, 14 ignored; 43 are this session's. The core crates and the SDK check on `wasm32`. The game's own 30 pass against this
+engine, its sources as they are; a world it saved on the engine before opens on this one.
+
+**Left:** a column under twice its cost on cliffs; the 0.35 s a teleport waits; Steam with two accounts; a browser's 16 KB of workgroup memory.

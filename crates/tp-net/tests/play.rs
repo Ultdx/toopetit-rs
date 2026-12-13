@@ -189,6 +189,15 @@ fn a_player_knocked_down_by_another_lies_and_stands_up_alike_for_all() {
     // (the second knocks the first down)
     set_limp(&mut g.clients[1].1, "player__1", true, DVec3::new(90.0, 60.0, 0.0)).unwrap();
     g.step(150);
+    // (come to rest, as long as its model takes to: a round one rolls on down the slope, and a client sees it where it was a moment before)
+    for _ in 0..60 {
+        let before = state(&g.server_world, "player__1").2;
+        g.step(15);
+        if state(&g.server_world, "player__1").2.distance(before) < 0.005 {
+            break;
+        }
+    }
+    g.step(15);
     let server = state(&g.server_world, "player__1");
     assert!(server.0, "down on the server");
     let mine = state(&g.clients[0].1, "player");
@@ -267,4 +276,90 @@ fn a_connection_that_says_nothing_or_nonsense_is_closed_and_the_others_play_on()
     assert_eq!(g.server.players().len(), 1, "the player joined plays on");
     assert!(g.clients[0].0.problem.is_none());
     silent.close("");
+}
+
+#[test]
+fn a_group_put_down_by_one_is_taken_out_by_another() {
+    let id = "test-vehicles";
+    let Some(loaded) = scene(id) else { return };
+    let mut g = Game::new(&loaded, id);
+    let car = g.server_world.objects.values().find(|o| o.name == "car").map(|o| o.position).unwrap();
+    g.server_world.focus = car;
+    for _ in 0..2 {
+        g.join(&loaded, id, car);
+    }
+    g.step(60);
+    let at = car + DVec3::new(-3.0, 0.0, 6.0);
+    let y = g.server_world.terrain.ground_height_m(at.x, at.z) + 0.02;
+    let plank = serde_json::json!({ "parts": [{ "at": [0, 0, 0], "size": [400, 6, 20], "material": "wood" }] });
+    let requests: Vec<PlaceRequest> = (0..5)
+        .map(|k| PlaceRequest {
+            point: DVec3::new(at.x, y + 0.2, at.z + 0.25 * k as f64),
+            prefab: serde_json::from_value(plank.clone()).unwrap(),
+            design: None,
+            material: None,
+            light: None,
+            yaw: 0.0,
+            name: Some(format!("plank-{k}")),
+            object: None,
+            dry_run: false,
+            clear: false,
+        })
+        .collect();
+    g.clients[0].1.apply_command(Command::PlaceGroup { requests, undo: tp_world::UndoMode::Live });
+    g.step(40);
+    let count = |w: &VoxelWorld| w.objects.values().filter(|o| o.label.as_deref().is_some_and(|l| l.starts_with("plank-"))).count();
+    assert_eq!((count(&g.server_world), count(&g.clients[0].1), count(&g.clients[1].1)), (5, 5, 5));
+    // (the second player takes one, the first undoes what is left of his)
+    let one = g.clients[1].1.objects.iter().find(|(_, o)| o.label.as_deref().is_some_and(|l| l.starts_with("plank-2"))).map(|(k, _)| k).unwrap();
+    g.clients[1].1.apply_command(Command::RemoveObject { object: one, undo: tp_world::UndoMode::Live });
+    g.step(40);
+    assert_eq!((count(&g.server_world), count(&g.clients[0].1), count(&g.clients[1].1)), (4, 4, 4));
+    g.clients[0].1.apply_command(Command::Undo { mode: tp_world::UndoMode::Live });
+    g.step(40);
+    assert_eq!((count(&g.server_world), count(&g.clients[0].1), count(&g.clients[1].1)), (0, 0, 0));
+}
+
+/// Rules that answer each player's question to that player alone, and tell everyone of it.
+struct Answers;
+
+impl tp_world::StepRules for Answers {
+    fn on_action(&mut self, ctx: &mut tp_world::StepContext<'_>, a: &tp_world::StepAction) {
+        ctx.send(&a.player, json!({ "answer": a.data }));
+        ctx.emit(json!({ "asked": a.data }));
+    }
+}
+
+#[test]
+fn a_rules_event_for_one_player_reaches_that_one_the_host_too() {
+    let id = "test-vehicles";
+    let Some(loaded) = scene(id) else { return };
+    let mut g = Game::new(&loaded, id);
+    g.server.options.host = Some("host".into());
+    g.server_world.set_rules(Box::new(Answers));
+    let at = g.server_world.focus;
+    for _ in 0..2 {
+        g.join(&loaded, id, at);
+    }
+    g.step(10);
+    let mut pumps: Vec<tp_sdk::game::events::EventPump> = (0..3).map(|_| Default::default()).collect();
+    let mut told = vec![Vec::new(); 3];
+    g.server_world.action("ask", json!("host"), "", None);
+    g.clients[0].1.action("ask", json!("first"), "", None);
+    for _ in 0..30 {
+        g.step(1);
+        for (k, p) in pumps.iter_mut().enumerate() {
+            let w = if k == 0 { &mut g.server_world } else { &mut g.clients[k - 1].1 };
+            told[k].extend(p.take(w, at).into_iter().filter_map(|e| match e {
+                tp_sdk::game::events::GameEvent::Rule(v) => Some(v.to_string()),
+                _ => None,
+            }));
+        }
+    }
+    for t in &mut told {
+        t.sort();
+    }
+    let all = [r#"{"asked":"first"}"#, r#"{"asked":"host"}"#].map(String::from);
+    let with = |own: &str| [&[format!(r#"{{"answer":"{own}"}}"#)][..], &all[..]].concat();
+    assert_eq!(told, [with("host"), with("first"), all.to_vec()]);
 }

@@ -5,7 +5,7 @@
 use crate::codec::{Read, Reader, Writer};
 
 /// Bumped by any change of the frames, the sections or their contents.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 pub const HEADER_BYTES: usize = 8;
 /// The largest frame a server takes from a client (bytes).
 pub const CLIENT_FRAME_MOST: usize = 1 << 20;

@@ -461,6 +461,6 @@ impl VoxelWorld {
         undo.parts = report.pieces.iter().filter_map(|&id| Some((id, self.objects.get(id)?.volume.solid_count))).collect();
         let revision = self.objects.get(oid).map_or(0, |o| o.revision);
         deltas.iter_mut().for_each(|d| d.expected_revision_after = revision);
-        Ok((report, TransactionEntry { id: 0, label: "slice".into(), deltas, created_object: None, slice: Some(Box::new(undo)), bytes: 0 }))
+        Ok((report, TransactionEntry { id: 0, label: "slice".into(), deltas, created_object: None, slice: Some(Box::new(undo)), objects: None, bytes: 0 }))
     }
 }

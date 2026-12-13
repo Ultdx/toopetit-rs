@@ -12,8 +12,10 @@ use tp_physics::static_matter::to_local;
 use tp_scene::PartsPrefab;
 use tp_voxel::SparseVolume;
 
-use crate::object::{Mode, ObjectLight};
+use crate::commands::UndoMode;
+use crate::object::{Mode, ObjectLight, VoxelObject};
 use crate::supports::RestsOn;
+use crate::transactions::{ObjectsEdit, TransactionEntry};
 use crate::world::VoxelWorld;
 use crate::world_queries::{Pending, QueryFilter, WorldQueries};
 
@@ -30,6 +32,11 @@ impl Default for PlaceLight {
         Self { offset: [0.0; 3], color: [1.6, 1.1, 0.55], radius: 3.0 }
     }
 }
+
+/// Cells on each axis of a placed object at most (a larger construction: `Command::CreateStructure`).
+pub const PLACE_MOST: i32 = 1024;
+/// Objects of a group put down at once at most.
+pub const GROUP_MOST: usize = 256;
 
 /// What a pose answers (`PlaceReport`): the object made (its name and id; none when refused or tried), its cells, whether it was (or
 /// would be) placed, and why not.
@@ -64,6 +71,84 @@ fn refused(reason: impl Into<String>) -> PlaceReport {
 }
 
 impl VoxelWorld {
+    /// Several objects put down at once, all of them or none (a footbridge of planks, a camp): each checked where it goes before any is,
+    /// one standing on another of the group by its point alone. The answers in the requests' order; undone by one `Undo` unless `undo` is
+    /// `None`.
+    pub fn place_group(&mut self, requests: &[PlaceRequest], undo: UndoMode) -> Vec<PlaceReport> {
+        if requests.is_empty() || requests.len() > GROUP_MOST {
+            return vec![refused(format!("Place: 1 to {GROUP_MOST} objects at once"))];
+        }
+        let tried: Vec<PlaceReport> = requests.iter().map(|r| self.place_object(&PlaceRequest { dry_run: true, ..r.clone() })).collect();
+        if tried.iter().any(|t| !t.ok) || requests.iter().any(|r| r.dry_run) {
+            return tried;
+        }
+        let made: Vec<PlaceReport> = requests.iter().map(|r| self.place_object(&PlaceRequest { clear: false, ..r.clone() })).collect();
+        let there: Vec<tp_physics::ObjectId> = made.iter().filter_map(|m| m.object).collect();
+        // (one of them empty after all: the others taken back)
+        if there.len() < made.len() {
+            there.into_iter().for_each(|o| self.remove_object(o));
+            return made.into_iter().map(|m| if m.ok { refused("Place: another of the group could not be placed") } else { m }).collect();
+        }
+        self.note_objects("place-group", ObjectsEdit { there, gone: Vec::new() }, undo);
+        made
+    }
+
+    /// An object taken out of the world whole: its cells, its envelope, its body, nothing of it left in a save. Not an actor's part nor a
+    /// vehicle's (`Command::RemoveVehicle`).
+    pub fn take_out(&mut self, object: tp_physics::ObjectId, undo: UndoMode) -> Result<(), String> {
+        let Some(o) = self.objects.get(object) else { return Err("Remove: no such object".into()) };
+        if self.model_actors.part_of.contains_key(&object) || o.actor_id.is_some() {
+            return Err("Remove: part of a character".into());
+        }
+        if o.vehicle_id.is_some() || o.is_machine {
+            return Err("Remove: part of a vehicle or a machine".into());
+        }
+        let gone = vec![self.kept(object)];
+        self.remove_object(object);
+        self.note_objects("remove-object", ObjectsEdit { there: Vec::new(), gone }, undo);
+        Ok(())
+    }
+
+    /// An object as it is kept out of the world: without its body.
+    fn kept(&self, object: tp_physics::ObjectId) -> VoxelObject {
+        let o = self.objects[object].clone();
+        VoxelObject { body: None, damped: None, rest_at: None, rest_tried: None, ..o }
+    }
+
+    fn note_objects(&mut self, label: &str, edit: ObjectsEdit, undo: UndoMode) {
+        if undo == UndoMode::None {
+            return;
+        }
+        // (what it keeps alive: the cells of the objects taken out)
+        let bytes = edit.gone.iter().map(|o| 4096 * o.volume.bricks.len() + 256).sum();
+        let id = self.transactions.allocate_id();
+        self.transactions.push(TransactionEntry { id, label: label.into(), deltas: Vec::new(), created_object: None, slice: None, objects: Some(Box::new(edit)), bytes });
+    }
+
+    /// An edit of whole objects the other way: those it left taken out, those it took out put back; what undoes that again.
+    pub(crate) fn turn_back(&mut self, edit: ObjectsEdit) -> ObjectsEdit {
+        let mut gone = Vec::new();
+        for id in edit.there {
+            if self.objects.contains_key(id) {
+                gone.push(self.kept(id));
+                self.remove_object(id);
+            }
+        }
+        let there = edit
+            .gone
+            .into_iter()
+            .map(|o| {
+                let id = self.add_object(o.name.clone(), o.mode, (*o.volume).clone(), o.position, o.rotation);
+                if let Some(n) = self.objects.get_mut(id) {
+                    (n.label, n.lights, n.anchors, n.rests_on, n.footprint) = (o.label, o.lights, o.anchors, o.rests_on, o.footprint);
+                    (n.fragment, n.chunk, n.scatter, n.cut_planes) = (o.fragment, o.chunk, o.scatter, o.cut_planes);
+                }
+                id
+            })
+            .collect();
+        ObjectsEdit { there, gone }
+    }
+
     /// `place/v1`: the prefab put down at `r.point`.
     pub fn place_object(&mut self, r: &PlaceRequest) -> PlaceReport {
         if r.prefab.parts.is_empty() && r.design.is_none() {
@@ -82,8 +167,8 @@ impl VoxelWorld {
         if dims.iter().any(|&n| n < 1) {
             return refused("Place: a prefab with parts expected");
         }
-        if dims.iter().any(|&n| n > 256) {
-            return refused("Place: too large, 256 cells per axis at most");
+        if dims.iter().any(|&n| n > PLACE_MOST) {
+            return refused(format!("Place: too large, {PLACE_MOST} cells per axis at most"));
         }
         let material = r.material.as_deref().unwrap_or("wood");
         if self.palette.material_index(material).is_err() {

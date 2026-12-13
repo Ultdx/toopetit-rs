@@ -1,0 +1,146 @@
+{
+  "format": "voxel-scene/1",
+  "name": "The sea cliffs",
+  "detail": "The relief displaced in volume: limestone beds and blocks on sea cliffs, overhangs, bushes on their ledges, shingle along the shore, a path and a plateau left as the map has them",
+  "seed": 5,
+  "imports": ["prefabs/plants.json"],
+  "palette": [
+    {
+      "id": "c-limestone",
+      "matter": "limestone",
+      "look": {
+        "id": "c-limestone",
+        "color": [0.86, 0.84, 0.78],
+        "roughness": 0.92,
+        "layers": [{"noise": "fractal", "scale": 0.5, "octaves": 3, "color": [0.7, 0.66, 0.58], "amount": 0.35}]
+      }
+    },
+    {"id": "c-scrub", "matter": "soil", "look": {"id": "c-scrub", "color": [0.42, 0.42, 0.25], "roughness": 0.92}},
+    {"id": "c-path", "matter": "soil", "look": {"id": "c-path", "color": [0.66, 0.56, 0.42], "roughness": 0.92}},
+    {"id": "c-shingle", "matter": "gravel", "look": {"id": "c-shingle", "color": [0.74, 0.72, 0.68], "roughness": 0.92}}
+  ],
+  "world": {"killDepth": 1},
+  "environment": {"sky": [0.16, 0.36, 0.78], "fog": [0.75, 0.79, 0.84], "viewDistance": 800, "fogStart": 0.6, "smooth": "all", "sun": [-0.55, 0.62, -0.45]},
+  "camera": {"target": [0, 12, 0], "distance": 60, "yaw": 0.8, "pitch": 0.3, "maxDistance": 800},
+  "player": {"spawn": [60, 30, 0]},
+  "water": {"sea": {"level": 0, "point": [-60, 0]}},
+  "terrain": {
+    "id": "terrain",
+    "name": "Cliffs",
+    "material": "c-limestone",
+    "smooth": true,
+    "origin": [0, -30, 0],
+    "height": 768,
+    "blocks": {"depth": 128, "headroom": 64},
+    "tree": {"rootLevel": 9, "roots": [26, 8, 26]},
+    "stream": {"radius": 6, "margin": 1.5},
+    "scatter": [
+      {
+        "id": "ledge-bush",
+        "name": "Bush",
+        "prefab": "bush",
+        "material": "foliage",
+        "density": 0.12,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {"boxBudget": 1},
+        "smooth": true,
+        "zone": "rocks",
+        "ledge": {"width": 0.5, "search": 1.5, "headroom": 0.6}
+      },
+      {
+        "id": "scrub",
+        "name": "Dry shrub",
+        "prefab": "dry-shrub",
+        "material": "wood",
+        "density": 0.12,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {"boxBudget": 1},
+        "slope": [0, 24],
+        "on": ["c-scrub"]
+      },
+      {
+        "id": "grass",
+        "name": "Grasses",
+        "prefab": "grass-tuft",
+        "material": "stem",
+        "density": 0.5,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {"boxBudget": 1},
+        "decor": true,
+        "slope": [0, 30],
+        "on": ["c-scrub"]
+      }
+    ],
+    "generator": {
+      "type": "terrain",
+      "params": {
+        "seed": 5,
+        "base": 1500,
+        "amplitude": 4200,
+        "wavelength": 22000,
+        "direction": 0,
+        "warp": 0,
+        "roughness": 5,
+        "octaves": 4,
+        "undulation": 600,
+        "undulationScale": 6000,
+        "curves": [{"points": [[0, 0], [2800, 2500], [3200, 3060], [3700, 4700], [4300, 4900], [4700, 6100], [6400, 6900]]}],
+        "surface": "c-scrub",
+        "under": "c-limestone",
+        "surfaceDepth": 8,
+        "steep": {"slope": 0.8, "surface": "c-limestone"},
+        "zones": [
+          {"id": "path", "path": [[-20000, 1500], [20000, 1500]], "width": 260, "transition": 100, "cell": 25},
+          {"id": "rocks", "box": [-30000, -30000, 30000, 30000], "cell": 50, "slope": {"above": 0.55, "soft": 0.5, "span": 60, "grow": 100}},
+          {"id": "shore", "box": [-30000, -30000, 30000, 30000], "cell": 50, "shore": {"level": 3000, "within": 260, "soft": 80}}
+        ],
+        "rules": [{"zone": "path", "surface": "c-path"}, {"zone": "shore", "slopeBelow": 0.8, "surface": "c-shingle", "soil": "c-shingle", "soilDepth": 40}],
+        "displacement": {
+          "zone": "rocks",
+          "outside": "path",
+          "turn": 25,
+          "dip": [0.1, 0.04],
+          "span": 250,
+          "bend": {"size": [220, 360], "by": [46, 34]},
+          "rules": [
+            {"shape": "ridged", "size": [700, 2600], "depth": 150, "octaves": 4, "seed": 4},
+            {
+              "shape": "columns",
+              "size": [240, 1100],
+              "depth": 70,
+              "tilt": 0.1,
+              "lean": 0.12,
+              "crack": [10, 120],
+              "wear": 16,
+              "irregular": 1,
+              "patchy": 0.3,
+              "seed": 2
+            },
+            {"shape": "strata", "size": [600, 480], "depth": 35, "crack": [4, 30], "wear": 8, "irregular": 1, "lean": 0.08, "patchy": 0.7, "seed": 1},
+            {
+              "shape": "blocks",
+              "size": [90, 170],
+              "depth": 26,
+              "tilt": 0.16,
+              "crack": [3, 26],
+              "wear": 7,
+              "irregular": 1,
+              "lean": -0.22,
+              "patchy": 0.5,
+              "seed": 3
+            },
+            {"shape": "blocks", "size": [26, 34], "depth": 6, "tilt": 0.2, "wear": 2, "irregular": 1, "lean": 0.3, "patchy": 0.6, "seed": 7},
+            {"shape": "fractal", "size": [64, 90], "depth": 9, "octaves": 4, "seed": 5}
+          ]
+        }
+      }
+    }
+  },
+  "objects": [{"id": "crate", "name": "Crate", "material": "wood", "dims": [60, 60, 60], "position": [63, 31, 3], "generator": {"type": "solid"}}]
+}

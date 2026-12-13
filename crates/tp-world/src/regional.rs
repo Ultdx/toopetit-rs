@@ -675,10 +675,10 @@ impl VoxelWorld {
 
     /// The nearest regional object's matter along a ray (world, `dir` normalized) within `max` m, read from its bricks where they are
     /// generated and from its design elsewhere (`peek`, never generating): its empty bricks skipped by their classification.
-    pub(crate) fn regional_ray(&self, origin: DVec3, dir: DVec3, max: f64) -> Option<WorldRayHit> {
+    pub(crate) fn regional_ray(&self, origin: DVec3, dir: DVec3, max: f64, skip: &dyn Fn(ObjectId) -> bool) -> Option<WorldRayHit> {
         let mut best: Option<WorldRayHit> = None;
         for (oid, o) in &self.objects {
-            let Some(part) = o.regional.as_deref() else { continue };
+            let Some(part) = o.regional.as_deref().filter(|_| !skip(oid)) else { continue };
             let limit = best.as_ref().map_or(max, |b| b.distance_m);
             if let Some((t, n, m)) = ray_object(o, part, origin, dir, limit) {
                 best = Some(WorldRayHit {

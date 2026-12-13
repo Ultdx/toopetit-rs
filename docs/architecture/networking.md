@@ -39,11 +39,12 @@ in millimetres from the client's origin. Kinds: server→client `state`, `welcom
 | Object bricks changed | `object-bricks` | reliable | replaced in the mirror's volume (revision bumped: drawn again) |
 | Poses of what moves (not an animated actor's parts) | `poses` | latest value, priority + dead reckoning | interpolated (below) |
 | Objects gone | `end` | reliable | removed |
-| Model actors (root, heading, clip and its time, fade, aim, limpness, riding, capsule) | `actors` | latest value, when it changed or once a second; spawn and removal reliable | spawned from their spec; their parts posed from their state (`animated_poses`), a limp one's by its poses |
+| The relief displaced in volume (`displacement`, Session 50) | never | — | made again, cell for cell (`tests/cliffs.rs`) |
+| Model actors (root, heading, clip and its time, fade, aim, limpness, riding, capsule; the steepest slope they walk, with their spec and their commands) | `actors` | latest value, when it changed or once a second; spawn and removal reliable | spawned from their spec; their parts posed from their state (`animated_poses`), a limp one's by its poses |
 | Weather events, time scale, the hour of the day (`SunHour`) | `env` | reliable, on change | `scene_weather.set_events`, `world.sun_hour` |
 | The water's commands (pour, source, flow) | `water` | reliable | applied to the client's own water |
 | Blasts the others set off | `blasts` | reliable | `blast_notices` → `GameEvent::Blast` (flash, shake) |
-| Rules' events, events sent to a player | `events` | reliable | `VoxelWorld::take_events` |
+| Rules' events, events sent to a player | `events` | reliable | `VoxelWorld::take_events`; the host's own (`StepContext::send` to `""`) by its `EventPump` |
 | Fire records | `fire` | latest value | drawn |
 | Dust clouds, steam puffs | `effects` | reliable | drawn at the step that raised them |
 | Players (arrival, nickname, departure) | `players` | reliable | the game's list |
@@ -245,8 +246,9 @@ quiet, 0 of 400 columns differs.
   (`--autosave`, 30 s).
 - Steam: the transport is built; on this computer Steam's client started with app 480, the relays were asked for and the listener took
   its Steam id (`cargo test -p tp-net --features steam --lib steam -- --ignored`); a session with oneself carries nothing (Steam has
-  no loopback). **A real P2P session needs two Steam accounts on two machines: not tried yet.** Lobbies and invitations (finding a host
-  without its Steam id) are not made.
+  no loopback). **A real P2P session needs two Steam accounts on two machines: not tried yet.** Friends listed, invited and joined from
+  Steam's list (`tp_net::steam`, `GameContext::steam_invite`, `Game::on_invited`, Session 50) are written and compiled, not tried either.
+  Lobbies are not made.
 - Every frame is reliable and ordered, the latest values too: on a link that loses packets a lost one delays those behind it (QUIC's unreliable
   datagrams would not). Not measured: no test here loses packets.
 - Steam's back-pressure (`buffered`, its pending bytes) is compiled, never run against a real peer.

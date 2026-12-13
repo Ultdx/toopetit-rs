@@ -1,0 +1,93 @@
+//! The steepest ground a walker walks up (`WalkerState::max_slope`): over reliefs given by a height at each place, as `walk_step` reads
+//! the world's (rays against what is under them).
+
+use glam::DVec3;
+use tp_physics::{WalkerQueries, WalkerState, walk_step};
+
+struct Relief<F: Fn(f64, f64) -> f64>(F);
+
+impl<F: Fn(f64, f64) -> f64> WalkerQueries for Relief<F> {
+    fn area(&mut self, _: &WalkerState, _: f64) -> bool {
+        false
+    }
+    fn sweep_clear(&mut self, _: &WalkerState, _: usize, _: f64) -> bool {
+        false
+    }
+    fn ray(&mut self, o: DVec3, d: DVec3, length: f64, statics: bool) -> Option<f64> {
+        if !statics {
+            return None;
+        }
+        (0..=(length / 0.005) as i32).map(|k| k as f64 * 0.005).find(|t| {
+            let p = o + d * *t;
+            p.y < (self.0)(p.x, p.z)
+        })
+    }
+}
+
+/// A walker's feet after `seconds` going `way` at 2.5 m/s, from (x, z); the steepest ground it climbs, in degrees.
+fn walks(relief: impl Fn(f64, f64) -> f64, from: [f64; 2], way: [f64; 2], seconds: f64, most: Option<f64>) -> DVec3 {
+    let y = relief(from[0], from[1]);
+    let mut w = WalkerState::new(DVec3::new(from[0], y + 0.02, from[1]), 0.22, 1.7, 0.35, 1.1);
+    w.max_slope = most.map_or(f64::INFINITY, |d: f64| d.to_radians().tan());
+    w.input.move_xz = way;
+    w.input.speed = 2.5;
+    let mut q = Relief(relief);
+    for _ in 0..(seconds * 60.0) as i32 {
+        walk_step(&mut w, &mut q, 1.0 / 60.0);
+    }
+    w.position
+}
+
+const ASLANT: [f64; 2] = [0.6, 0.8];
+
+#[test]
+fn it_does_not_climb_a_wall_it_walks_along() {
+    // (the side of a ravine, 62° at its foot then 79°, fluted)
+    let wall = |x: f64, z: f64| {
+        let d = x - 1.0 + 0.08 * (z * 11.0).sin();
+        (d * 1.9).max((d - 0.35) * 5.0).clamp(0.0, 8.0)
+    };
+    let free = walks(wall, [0.0, 0.0], ASLANT, 8.0, None);
+    let held = walks(wall, [0.0, 0.0], ASLANT, 8.0, Some(50.0));
+    println!("8 s along a ravine: {:.2} m up without a limit, {:.2} m with 50°", free.y, held.y);
+    assert!(free.y > 1.0, "the walker the limit is for: {:.2} m", free.y);
+    assert!(held.y < 0.5, "{:.2} m up the wall", held.y);
+    assert!(held.z > 10.0, "it goes on along the wall: {:.2} m", held.z);
+}
+
+#[test]
+fn steps_and_gentle_slopes_are_walked() {
+    let curb = |x: f64, _: f64| if x > 1.0 { 0.3 } else { 0.0 };
+    assert!((walks(curb, [0.0, 0.0], [1.0, 0.0], 2.0, Some(50.0)).y - 0.3).abs() < 0.01);
+    let stairs = |x: f64, _: f64| ((x / 0.28).floor() * 0.17).clamp(0.0, 3.4);
+    let up = walks(stairs, [-0.5, 0.0], [1.0, 0.0], 5.0, Some(50.0));
+    assert!((up.y - 3.4).abs() < 0.01, "stairs: {up}");
+    let hill = |x: f64, _: f64| x.max(0.0);
+    let up = walks(hill, [0.5, 0.0], [1.0, 0.0], 3.0, Some(50.0));
+    assert!(up.x > 7.0, "45°: {up}");
+    let across = walks(|x, z| 0.8 * x + 0.02 * (9.0 * z).sin(), [0.0, 0.0], ASLANT, 3.0, Some(50.0));
+    assert!(across.z > 5.0 && across.x > 4.0, "39° aslant: {across}");
+}
+
+#[test]
+fn it_slides_down_what_is_too_steep() {
+    let steep = |x: f64, _: f64| (x * 1.75).clamp(0.0, 9.0);
+    let still = walks(steep, [3.0, 0.0], [0.0, 0.0], 3.0, Some(50.0));
+    assert!(still.y < 1.0, "left on 60°: {still}");
+    let up = walks(steep, [3.0, 0.0], [1.0, 0.0], 3.0, Some(50.0));
+    assert!(up.y < 1.0, "climbing 60°: {up}");
+    assert!((walks(steep, [3.0, 0.0], [0.0, 0.0], 3.0, None).x - 3.0).abs() < 1e-9, "without a limit it stays");
+}
+
+#[test]
+fn it_stands_on_a_ledge() {
+    // (45 cm of ledge between a wall and a drop; then the lip of a cliff)
+    let ledge = |x: f64, _: f64| if x < 0.0 { -6.0 } else if x < 0.45 { 0.0 } else { 5.0 };
+    let p = walks(ledge, [0.2, 0.0], [0.0, 0.0], 4.0, Some(50.0));
+    assert!((p.x - 0.2).abs() < 0.01 && p.y.abs() < 0.03, "on the ledge: {p}");
+    let p = walks(ledge, [0.2, 0.0], [0.0, 1.0], 2.0, Some(50.0));
+    assert!(p.z > 4.5 && p.y.abs() < 0.03, "along the ledge: {p}");
+    let lip = |x: f64, _: f64| if x < 0.0 { -6.0 } else { 0.0 };
+    let p = walks(lip, [0.05, 0.0], [0.0, 0.0], 4.0, Some(50.0));
+    assert!((p.x - 0.05).abs() < 0.01 && p.y.abs() < 0.03, "at the lip: {p}");
+}

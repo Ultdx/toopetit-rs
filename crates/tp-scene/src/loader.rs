@@ -371,6 +371,9 @@ pub fn load_scene_with(id: &str, source: &dyn AssetSource, base: Palette) -> Res
 
     // Read the scene's models and write them into it: palette entries, objects, actors' parts.
     crate::models::resolve_models(&mut desc, source)?;
+    if let Some(t) = desc.terrain.as_mut().filter(|t| t.scatter.is_some()) {
+        t.models = crate::format::ScatteredModels(std::sync::Arc::new(desc.model_data.clone()));
+    }
 
     // Build an owned Palette and validate the scene against it.
     let mut palette = base;
@@ -980,7 +983,7 @@ pub fn validate_terrain(
             if let Prefab::Document(doc) = p {
                 if !doc.voxel_overrides.is_empty() {
                     return Err(SceneError::validation(format!(
-                        "{rw}: prefab '{pf}' with voxelOverrides cannot be scattered"
+                        "{rw}: prefab '{pf}' with voxelOverrides cannot be scattered (scatter a model: generator {{ type: 'model' }})"
                     )));
                 }
             }
@@ -990,7 +993,8 @@ pub fn validate_terrain(
                 return Err(SceneError::UnknownGenerator(g.kind.clone()));
             }
         }
-        if rule.prefab.is_none() {
+        let model = rule.generator.as_ref().is_some_and(|g| g.kind == "model");
+        if rule.prefab.is_none() && !(model && rule.dims.is_none()) {
             match rule.dims {
                 Some(d) if d.iter().all(|&n| (1..=1024).contains(&n)) => {}
                 _ => {
@@ -1057,6 +1061,13 @@ pub fn validate_terrain(
                 return Err(SceneError::validation(format!(
                     "{rw}: on must be a non-empty list of material/entry ids"
                 )));
+            }
+        }
+        crate::scatter::check_scatter_rule(rule, 0, palette, prefabs, &t.models)
+            .map_err(|e| SceneError::validation(format!("{rw}: {e}")))?;
+        if let Some(ref l) = rule.ledge {
+            if !(l.width > 0.0 && l.width <= 10.0 && l.search >= 0.0 && l.search <= 20.0 && l.headroom.is_none_or(|h| h > 0.0 && h <= 20.0)) {
+                return Err(SceneError::validation(format!("{rw}: ledge: width in (0, 10], search in 0..=20, headroom in (0, 20] metres")));
             }
         }
         if let Some(ref cl) = rule.cluster {

@@ -19,6 +19,8 @@ in-process Rapier, threads, `wgpu` on Vulkan, DX12 and Metal).
   what flat ground costs.
 - **Work only where the world changes.** Terrain is described by procedural generators plus the bricks that were edited; columns are
   streamed and generated on the GPU or on worker threads, and an edit costs in proportion to what it changes.
+- **Cliffs out of a height map.** A relief displaced in volume: fissures, ledges, overhangs and rock needles, the same on the GPU, the CPU and
+  every client ([`docs/architecture/terrain.md`](docs/architecture/terrain.md)).
 - **Destruction.** Digging, building, shooting and explosions; materials that fracture into pieces; buildings that collapse when their
   supports go; sand, gravel and snow that slide to their angle of repose; vehicles that dent in a crash; ruts and footprints.
 - **Physics.** [Rapier](https://rapier.rs) for the bodies, with a floating origin so that 14 km away keeps 1 cm precision; static matter

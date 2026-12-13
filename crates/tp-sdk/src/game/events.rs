@@ -17,7 +17,7 @@ pub enum GameEvent {
     Lightning { time: f64, point: DVec3, ground: bool, distance: f64, thunder_in: f64 },
     /// An actor's part hit (a shot, a blade, a blast): the engine's record.
     ActorHit(ActorHit),
-    /// What the game's step rules emitted (`StepContext::emit`).
+    /// What the game's step rules emitted (`StepContext::emit`), or sent to this player alone (`StepContext::send`).
     Rule(Value),
     /// A blast a tool set off: its centre, radius (m), the cells it took and the objects it broke.
     Blast { point: DVec3, radius: f64, cells: u64, broken: usize },
@@ -56,6 +56,8 @@ impl EventPump {
             }
         }
         out.extend(world.take_events().into_iter().map(GameEvent::Rule));
+        // (those for this player alone; the others' are the server's to send)
+        out.extend(world.take_sent().into_iter().filter(|(player, _)| player.is_empty()).map(|(_, e)| GameEvent::Rule(e)));
         out.extend(world.take_actor_hits().into_iter().map(GameEvent::ActorHit));
         let now = world.weather_time();
         let from = self.since.replace(now).unwrap_or(now);

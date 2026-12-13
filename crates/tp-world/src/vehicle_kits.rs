@@ -187,7 +187,7 @@ impl VoxelWorld {
             if let Some((h, _)) = w.terrain.column_surface(x, z) {
                 return Some(h);
             }
-            if let Some(h) = w.terrain.pristine_height_at(x, z) {
+            if let Some(h) = w.terrain.pristine_top_at(x, z) {
                 return Some(h);
             }
             // Fallback for indoor/floor-object scenes without terrain relief (e.g. `lab`).

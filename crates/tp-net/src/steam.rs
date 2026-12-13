@@ -3,6 +3,9 @@
 //! peer's connection; a frame over [`PIECE`] bytes goes in pieces (Steam sends 512 KB a message at most). Polled, as every transport:
 //! the hub runs Steam's callbacks when a connection or the listener is asked for what arrived.
 //!
+//! A friend is invited ([`friends`], [`invite`]), or joins a host from its friends' list (the host's rich presence says how): no lobby, the
+//! host's Steam id is all a client needs; [`invited`] gives it to the game that runs, the command line to the one Steam starts.
+//!
 //! At run time Steam's client must be running and logged in, and the game's app id known (`steam_appid.txt` in the working folder, or
 //! 480, Steam's own example's, for development); `steam_api64.dll` (`libsteam_api.so`, `libsteam_api.dylib`) next to the executable.
 
@@ -38,12 +41,81 @@ struct HubState {
     /// Peers whose first message came and that no connection holds yet (a server's arrivals).
     arrived: VecDeque<u64>,
     listening: bool,
+    /// The address a friend's invitation, accepted in Steam, leads to (the last one, until it is taken).
+    invited: Option<String>,
 }
 
 /// The process's Steam client and what it received, by peer.
 struct Hub {
     client: Client,
     state: Mutex<HubState>,
+    /// The invitations' callback, kept registered.
+    invitations: Mutex<Option<steamworks::CallbackHandle>>,
+}
+
+/// What an invitation carries, and what Steam adds to the command line of a game it starts for one: a command-line option of the
+/// engine's own games.
+const JOIN: &str = "--steam-join=";
+
+/// The address a connection string (an invitation's, a command line's argument) leads to: `--steam-join=<steam id>`, `steam:<steam id>`.
+pub fn address_of(connect: &str) -> Option<String> {
+    let id = connect.split_whitespace().find_map(|w| w.strip_prefix(JOIN).or_else(|| w.strip_prefix("steam:")))?;
+    id.parse::<u64>().ok().filter(|&id| id != 0).map(|id| format!("steam:{id}"))
+}
+
+/// A friend of this computer's Steam user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteamFriend {
+    pub id: u64,
+    pub name: String,
+    pub online: bool,
+    /// Playing this very game now.
+    pub playing: bool,
+}
+
+/// Steam started (`app`: the game's app id; `None`: `steam_appid.txt`, else 480): invitations heard from now on ([`invited`]).
+pub fn start(app: Option<u32>) -> Result<(), String> {
+    hub(app).map(|_| ())
+}
+
+/// This user's friends: those playing this game first, then those online, each by name.
+pub fn friends() -> Result<Vec<SteamFriend>, String> {
+    let hub = hub(None)?;
+    let app = hub.client.utils().app_id();
+    let mut out: Vec<SteamFriend> = hub
+        .client
+        .friends()
+        .get_friends(steamworks::FriendFlags::IMMEDIATE)
+        .into_iter()
+        .map(|f| SteamFriend {
+            id: f.id().raw(),
+            name: f.name(),
+            online: !matches!(f.state(), steamworks::FriendState::Offline | steamworks::FriendState::Invisible),
+            playing: f.game_played().is_some_and(|g| g.game.app_id() == app),
+        })
+        .collect();
+    out.sort_by(|a, b| (b.playing, b.online).cmp(&(a.playing, a.online)).then_with(|| a.name.cmp(&b.name)));
+    Ok(out)
+}
+
+/// Friend `id` invited to the game hosted here (a [`SteamListener`] started): Steam tells it, and starts the game, or calls [`invited`] in
+/// the one it runs, once it accepts.
+pub fn invite(id: u64) -> Result<(), String> {
+    let hub = hub(None)?;
+    if !hub.state.lock().unwrap().listening {
+        return Err("no game hosted on Steam here".into());
+    }
+    let me = hub.client.user().steam_id().raw();
+    hub.client.friends().get_friend(SteamId::from_raw(id)).invite_user_to_game(&format!("{JOIN}{me}"));
+    Ok(())
+}
+
+/// The address (`steam:<id>`) of the game a friend invited this user to, once accepted in Steam (or "Join game" chosen on a friend
+/// hosting); `None`: none since the last call. Runs Steam's callbacks. Steam started first ([`start`]).
+pub fn invited() -> Option<String> {
+    let hub = hub(None).ok()?;
+    hub.client.run_callbacks();
+    hub.state.lock().unwrap().invited.take()
 }
 
 fn hub(app: Option<u32>) -> Result<Arc<Hub>, String> {
@@ -55,7 +127,16 @@ fn hub(app: Option<u32>) -> Result<Arc<Hub>, String> {
         }
         .map_err(|e| format!("Steam: {e:?} (is the Steam client running and logged in?)"))?;
         client.networking_utils().init_relay_network_access();
-        let hub = Arc::new(Hub { client, state: Mutex::new(HubState::default()) });
+        let hub = Arc::new(Hub { client, state: Mutex::new(HubState::default()), invitations: Mutex::new(None) });
+        {
+            let weak = Arc::downgrade(&hub);
+            let heard = hub.client.register_callback(move |r: steamworks::GameRichPresenceJoinRequested| {
+                if let (Some(hub), Some(address)) = (weak.upgrade(), address_of(&r.connect)) {
+                    hub.state.lock().unwrap().invited = Some(address);
+                }
+            });
+            *hub.invitations.lock().unwrap() = Some(heard);
+        }
         {
             let weak = Arc::downgrade(&hub);
             hub.client.networking_messages().session_request_callback(move |request| {
@@ -228,12 +309,21 @@ impl SteamListener {
         hub.state.lock().unwrap().listening = true;
         let id = hub.client.user().steam_id().raw();
         println!("tp-net: Steam P2P: join with steam:{id}");
+        // ("Join game" on this user in its friends' lists)
+        hub.client.friends().set_rich_presence("connect", Some(&format!("{JOIN}{id}")));
         Ok(Self { hub, id })
     }
 
     /// Its Steam id.
     pub fn steam_id(&self) -> u64 {
         self.id
+    }
+}
+
+impl Drop for SteamListener {
+    fn drop(&mut self) {
+        self.hub.state.lock().unwrap().listening = false;
+        self.hub.client.friends().set_rich_presence("connect", None);
     }
 }
 
@@ -251,6 +341,13 @@ impl Listener for SteamListener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_invitation_leads_to_its_host() {
+        assert_eq!(address_of("--steam-join=76561197960287930").as_deref(), Some("steam:76561197960287930"));
+        assert_eq!(address_of("+x steam:42 y").as_deref(), Some("steam:42"));
+        assert_eq!((address_of("--steam-join=me"), address_of("steam:0"), address_of("")), (None, None, None));
+    }
 
     /// Run by hand (`cargo test -p tp-net --features steam --lib steam -- --ignored --nocapture`, Steam running, `steam_api64.dll`
     /// beside the test's executable): Steam's client reached, the relays asked for, a listener started; then a session with oneself,

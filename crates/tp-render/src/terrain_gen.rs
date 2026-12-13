@@ -12,6 +12,7 @@ use std::time::Instant;
 use rustc_hash::FxHashMap;
 use tp_math::{Mulberry32, instance_threshold};
 use tp_scene::craters::CRATER_HEAD;
+use tp_scene::displacement::{DISPLACE_WORDS, MAX_DISPLACEMENTS};
 use tp_scene::inclusions::{MAX_INCLUSIONS, PART_WORDS, InclusionCache, Inclusions, parts_in, touch_mask};
 use tp_scene::procedural::{
     MAX_RIVER_SEGMENTS, MAX_SURFACE_RULES, RIVER_STRIDE, RULE_WORDS, TerrainGenerator,
@@ -48,7 +49,17 @@ const FAR_OFF: usize = OV_OFF + 12;
 const CANOPY_OFF: usize = FAR_OFF + 48;
 /// Its rules at most (three `vec4f` each).
 pub const CANOPY_RULES: usize = 16;
-const RELIEF_BASE_WORDS: usize = CANOPY_OFF + 4 + 12 * CANOPY_RULES;
+/// The relief's displacement (`dsp`, `dspRule`), after the far canopy.
+const DSP_OFF: usize = CANOPY_OFF + 4 + 12 * CANOPY_RULES;
+/// The map's shape, border and fine noise (`hm3`, `hm4`), after it.
+const HM3_OFF: usize = DSP_OFF + 4 + DISPLACE_WORDS * MAX_DISPLACEMENTS;
+const RELIEF_BASE_WORDS: usize = HM3_OFF + 8;
+/// Words of the table a displaced node's cells share (44 lanes by 30 rows for each of the two families, two to a word).
+const DSP_TABLE: usize = 44 * 30;
+/// The columns of a displaced node and their border (19 by 19).
+const DSP_COLUMNS: usize = 361;
+/// Nodes in a batch at most with a displacement: its cells cost more.
+const DISPLACED_BATCH: usize = 1024;
 const RELIEF_INC_WORDS: usize =
     RELIEF_BASE_WORDS + 4 + 4 * MAX_INCLUSIONS + 8 * MAX_INCLUSIONS + 8 + 8 * MAX_INCLUSIONS;
 
@@ -482,6 +493,12 @@ impl GpuTerrainGen {
             set_i(&mut words, HEAD_OFF + 5, if g.replace { 2 } else { 1 });
             set_i(&mut words, HEAD_OFF + 6, g.pyramid as i32);
             set_i(&mut words, HEAD_OFF + 7, g.slopes as i32);
+            set_i(&mut words, HM3_OFF, g.shape as i32);
+            set_i(&mut words, HM3_OFF + 1, g.border.is_some() as i32);
+            let (to, fade) = g.border.unwrap_or((0.0, 1.0));
+            for (k, v) in [to, fade, g.rough].into_iter().enumerate() {
+                set_f(&mut words, HM3_OFF + 4 + k, v as f32);
+            }
             g.data.as_slice()
         });
 
@@ -518,6 +535,20 @@ impl GpuTerrainGen {
             ];
             for (k, &v) in ov_vals.iter().enumerate() {
                 set_i(&mut words, OV_OFF + k, v);
+            }
+        }
+
+        // The relief displaced in volume (its zones' weights read as on the CPU)
+        let displaced = compiled.displacement().is_some();
+        let batch_limit = if displaced { batch_limit.min(DISPLACED_BATCH) } else { batch_limit };
+        if let Some(rules) = compiled.displacement() {
+            let all = rules.words();
+            set_i(&mut words, DSP_OFF, all.len() as i32);
+            set_i(&mut words, DSP_OFF + 1, rules.reach());
+            for (j, d) in all.into_iter().enumerate() {
+                for (k, v) in d.into_iter().enumerate() {
+                    set_i(&mut words, DSP_OFF + 4 + DISPLACE_WORDS * j + k, v);
+                }
             }
         }
 
@@ -740,6 +771,9 @@ impl GpuTerrainGen {
             "terrain_gen"
         };
         let module = shaders.get_or_load(&ctx.device, shader_name)?;
+        // (the displacement's code left out of the shader where there is none: it slows every node)
+        let constants = [("DISPLACED", if displaced { 1.0 } else { 0.0 }), ("DSP_TAB", if displaced { DSP_TABLE as f64 } else { 1.0 }), ("DSP_COLS", if displaced { DSP_COLUMNS as f64 } else { 1.0 })];
+        let specialized = wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
         let main_pipeline = ctx
             .device
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -747,7 +781,7 @@ impl GpuTerrainGen {
                 layout: Some(&pipeline_layout),
                 module,
                 entry_point: Some("main"),
-                compilation_options: Default::default(),
+                compilation_options: specialized.clone(),
                 cache: None,
             });
         let corners_pipeline =
@@ -757,7 +791,7 @@ impl GpuTerrainGen {
                     layout: Some(&pipeline_layout),
                     module,
                     entry_point: Some("cornersMain"),
-                    compilation_options: Default::default(),
+                    compilation_options: specialized.clone(),
                     cache: None,
                 });
 
@@ -804,6 +838,12 @@ impl GpuTerrainGen {
             main_pipeline,
             corners_pipeline,
         })
+    }
+
+    /// The nodes a batch holds at most: what is sent beyond them is not made.
+    #[inline]
+    pub fn batch_most(&self) -> usize {
+        self.batch_limit
     }
 
     pub fn has_inclusions(&self) -> bool {
@@ -2152,6 +2192,9 @@ mod tests {
             assert_eq!(off("far"), FAR_OFF);
             assert_eq!(off("canopy"), CANOPY_OFF);
             assert_eq!(off("canopyRule"), CANOPY_OFF + 4);
+            assert_eq!(off("dsp"), DSP_OFF);
+            assert_eq!(off("dspRule"), DSP_OFF + 4);
+            assert_eq!(off("hm3"), HM3_OFF);
             if has_inc {
                 assert_eq!(off("inc"), RELIEF_BASE_WORDS);
             }

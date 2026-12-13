@@ -79,6 +79,8 @@ pub enum CommandOutcome {
     Refused(String),
     /// `place/v1`'s answer: the object made, or why not.
     Placed(crate::place::PlaceReport),
+    /// `PlaceGroup`'s: each object made, in order, or of each what is wrong with it (none of them placed).
+    PlacedGroup(Vec<crate::place::PlaceReport>),
     /// What a slice made.
     Sliced(crate::cut_body::SliceReport),
     /// How many things a command did (`velocity/v1`: the bodies whose velocities it set).
@@ -294,6 +296,16 @@ pub enum Command {
     GrabRelease,
     /// `place/v1`: a parts prefab put down at a point (`place.rs`).
     Place(Box<crate::place::PlaceRequest>),
+    /// Several of them at once ([`crate::VoxelWorld::place_group`]): all put down or none, undone together.
+    PlaceGroup {
+        requests: Vec<crate::place::PlaceRequest>,
+        undo: UndoMode,
+    },
+    /// An object taken out of the world, its envelope with it ([`crate::VoxelWorld::take_out`]); undone, it is put back.
+    RemoveObject {
+        object: ObjectId,
+        undo: UndoMode,
+    },
     /// A vehicle of another scene (`scene`'s object `vehicle`) added near `near`, its front toward `heading` (degrees), where it fits; its
     /// model read by the world's host ([`crate::VoxelWorld::vehicle_kits`]). Named `name` (else `<vehicle>-<n>`).
     AddVehicle {

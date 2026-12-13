@@ -65,7 +65,12 @@ fn place_puts_down_what_the_oracle_does() {
         Some(Prefab::Parts(p)) => p.clone(),
         _ => panic!("dunes' barrel"),
     };
-    let big: PartsPrefab = serde_json::from_value(golden["big"].clone()).unwrap();
+    // (the oracle refuses over 256 cells an axis, the port over `PLACE_MOST`: its too large prefab four times as large)
+    let mut big = golden["big"].clone();
+    for p in big["parts"].as_array_mut().unwrap() {
+        p["size"].as_array_mut().unwrap().iter_mut().for_each(|v| *v = (v.as_i64().unwrap() * 4).into());
+    }
+    let big: PartsPrefab = serde_json::from_value(big).unwrap();
     let mut problems = Vec::new();
     for (k, (c, want)) in golden["commands"].as_array().unwrap().iter().zip(golden["answers"].as_array().unwrap()).enumerate() {
         let f = |key: &str| c.get(key).and_then(Value::as_f64);

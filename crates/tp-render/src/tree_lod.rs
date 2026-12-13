@@ -521,7 +521,7 @@ impl TerrainRuntime {
         let (known, occupied) = (entry.normals.clone(), entry.occupied.clone());
         let job = Arc::new(std::sync::Mutex::new(None));
         let reply = Arc::clone(&job);
-        tp_scene::background::background().spawn(move || {
+        tp_scene::background::spawn(move || {
             let normals = known.or_else(|| smooth.then(|| Arc::new(compute_volume_brick_normals(&volume))));
             let refs: FxHashMap<u32, &VariantCells> = reduced.iter().map(|(&k, v)| (k, v)).collect();
             let near = near_words(&volume, normals.as_deref(), occupied.as_ref(), &refs);
@@ -827,8 +827,10 @@ impl TerrainRuntime {
                 }
                 (h_min, h_max, (h_max - h_min).max(size * 0.5))
             };
-            if lo[1] > h_max + self.max_scatter_tall + slope_margin
-                || hi[1] < h_min - self.max_scatter_sink - slope_margin
+            // (a displaced relief: its surface may be far from the map's, over and under)
+            let moved = self.job.displaced_over([lo[0], lo[2]], [hi[0], hi[2]]);
+            if !moved && (lo[1] > h_max + self.max_scatter_tall + slope_margin
+                || hi[1] < h_min - self.max_scatter_sink - slope_margin)
             {
                 continue;
             }
@@ -1605,7 +1607,9 @@ impl RenderTreeLod {
             ) {
                 let v = (h - rt.origin[1]) * 100.0;
                 let margin = size * 1.2 + most;
-                if (by + 1) as f64 * size < v - margin || by as f64 * size > v + margin {
+                let at = [bx as f64 * size, bz as f64 * size];
+                let off = (by + 1) as f64 * size < v - margin || by as f64 * size > v + margin;
+                if off && !rt.job.displaced_over(at, [at[0] + size, at[1] + size]) {
                     continue;
                 }
             }
@@ -2066,7 +2070,7 @@ impl RenderTreeLod {
                     offset += batch_n;
                 }
             } else {
-                let root_cap = max_gen_nodes.clamp(128, 1024);
+                let root_cap = max_gen_nodes.clamp(128, 1024).min(rt.gpu_gen.batch_most());
                 let asked: Vec<(usize, i32, i32, i32)> =
                     missing_roots.into_iter().take(root_cap).collect();
                 let node_keys: Vec<(u8, i32, i32, i32)> = asked.iter().map(|&(_, bx, by, bz)| (r_lvl, bx, by, bz)).collect();
@@ -2295,7 +2299,7 @@ impl RenderTreeLod {
         // 4. Generate highest-priority leaves in one GPU batch (sync in warm_up, async live).
         // (no more parents than the atlas's room holds their 8 children past `EDIT_ROWS` rows and the nodes waiting for one: asked without
         // rows, a full atlas's children waited for them, their parents drawn instead)
-        let leaf_budget = max_gen_nodes;
+        let leaf_budget = max_gen_nodes.min(rt.gpu_gen.batch_most());
         let room_parents = self.rows_room.saturating_sub(EDIT_ROWS + self.store.modified.len() + 8 * self.in_flight.len()) / 8;
         let max_parents = (leaf_budget / 8).max(1).min(room_parents);
         let mut wants: Vec<(f64, usize, u8, i32, i32, i32)> = Vec::new();

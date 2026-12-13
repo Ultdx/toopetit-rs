@@ -276,7 +276,7 @@ impl VoxelWorld {
         }
         t.column_surface(x, z)
             .map(|s| s.0)
-            .or_else(|| t.job_ro.as_ref().and_then(|j| j.height_at_world(x, z)))
+            .or_else(|| t.pristine_top_at(x, z))
             .or_else(|| t.flat_ground.then(|| t.ground_height_m(x, z)))
     }
 

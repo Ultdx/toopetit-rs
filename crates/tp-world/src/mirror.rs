@@ -547,14 +547,14 @@ impl VoxelWorld {
     /// A ray against a mirror's moving objects (they have no bodies here: the queries' own cast reads none), cell by cell through
     /// each one's volume along the ray (`castSolid`'s walk): the nearest within `max` m, as a body's hit. Actors' parts are left to
     /// their own pick, the view's own objects out.
-    pub(crate) fn mirror_object_ray(&self, origin: DVec3, d: DVec3, max: f64) -> Option<crate::queries::WorldRayHit> {
+    pub(crate) fn mirror_object_ray(&self, origin: DVec3, d: DVec3, max: f64, skip: &dyn Fn(ObjectId) -> bool) -> Option<crate::queries::WorldRayHit> {
         let mut best: Option<crate::queries::WorldRayHit> = None;
         let mut limit = max;
         for (oid, o) in &self.objects {
             if o.mode == Mode::Static || o.body.is_some() || o.volume.solid_count == 0 {
                 continue;
             }
-            if self.visual_objects.contains(&oid) || self.model_actors.part_of.contains_key(&oid) {
+            if self.visual_objects.contains(&oid) || self.model_actors.part_of.contains_key(&oid) || skip(oid) {
                 continue;
             }
             let inv = o.rotation.conjugate();

@@ -83,12 +83,17 @@ pub fn character_state(world: &VoxelWorld, id: &str) -> Option<CharacterState> {
     })
 }
 
+/// The steepest ground a player's character walks up by default (degrees).
+pub const MAX_SLOPE: f64 = 50.0;
+
 /// The player's hold on a character of the world.
 #[derive(Debug, Clone)]
 pub struct CharacterController {
     pub actor: String,
     pub roles: ClipRoles,
     pub paces: Paces,
+    /// The steepest ground it walks up (degrees); it slides down what is steeper. `None`: it climbs all that rises less than its step.
+    pub max_slope: Option<f64>,
     /// What was last given: its gait, its motion and pace, whether the jump button was held.
     gait: Option<Gait>,
     moving: Option<[f64; 2]>,
@@ -105,6 +110,7 @@ impl CharacterController {
             actor: actor.into(),
             roles: ClipRoles::default(),
             paces: Paces::default(),
+            max_slope: Some(MAX_SLOPE),
             gait: None,
             moving: None,
             pace: 0.0,
@@ -142,6 +148,11 @@ impl CharacterController {
         };
         let mut cmd = json!({ "type": "actor/v1", "id": self.actor });
         let mut any = false;
+        let held = world.model_actors.list.iter().find(|a| a.id == self.actor).and_then(|a| a.max_slope);
+        if held != self.max_slope {
+            cmd["maxSlope"] = json!(self.max_slope);
+            any = true;
+        }
         // (crouched: its capsule lowered; up again where there is room overhead, the engine's walker tries each step)
         if c.crouch != self.crouched {
             cmd["capsule"] = if c.crouch { json!({ "height": CROUCH_CAPSULE[0], "radius": CROUCH_CAPSULE[1] }) } else { Value::Null };

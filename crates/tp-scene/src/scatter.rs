@@ -22,7 +22,7 @@ use tp_voxel::{
 
 use crate::craters::{ACROSS, Craters, INSIDE, OUTSIDE};
 use crate::error::SceneError;
-use crate::format::{PlaceMode, Prefab, ScatterRule, TerrainSpec};
+use crate::format::{LedgeSpec, PlaceMode, Prefab, ScatterRule, ScatteredModels, TerrainSpec};
 use crate::procedural::{
     GeneratorContext, SharedSnow, TerrainGenerator, TerrainParams, create_generator,
     generator_default_size,
@@ -56,7 +56,7 @@ fn trim_regions<K: Copy + Eq + std::hash::Hash>(map: &mut FxHashMap<K, Box<Cache
     let gone: Vec<Box<CachedRegion>> = far[keep..].iter().filter_map(|(_, k)| map.remove(k)).collect();
     // (dropped on the background threads: 16 000 regions and their instances' names freed in the frame took 25 to 60 ms of it)
     #[cfg(not(target_arch = "wasm32"))]
-    crate::background::background().spawn(move || drop(gone));
+    crate::background::spawn(move || drop(gone));
     #[cfg(target_arch = "wasm32")]
     drop(gone);
 }
@@ -1128,6 +1128,67 @@ impl TerrainChunkJob {
         }
     }
 
+    /// The highest generated matter in world metres at `(x, z)`, its displacement counted (requires [`Self::warm_probe`]); where none
+    /// reaches, [`Self::height_at_world`].
+    pub fn top_at_world(&self, x: f64, z: f64) -> Option<f64> {
+        let o = self.spec.origin;
+        let (wx, wz) = (((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor());
+        let probe = self.probe.as_ref()?;
+        if !probe.displaced_at(wx, wz) {
+            return self.height_at_world(x, z);
+        }
+        let (cx, cz) = self.chunk_of(x, z);
+        let top = probe.top_at(wx, wz).ceil() as i32;
+        (self.in_extent(cx, cz) && top > 0).then(|| o[1] + top as f64 * VOXEL)
+    }
+
+    /// A world height no generated matter is over at `(x, z)`: [`Self::height_at_world`] where the relief is not displaced, else a bound of
+    /// it (0.2 us, where [`Self::top_at_world`] takes 120 on a cliff).
+    pub fn top_most_at_world(&self, x: f64, z: f64) -> Option<f64> {
+        let o = self.spec.origin;
+        let (wx, wz) = (((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor());
+        let probe = self.probe.as_ref()?;
+        if !probe.displaced_at(wx, wz) {
+            return self.height_at_world(x, z);
+        }
+        let (cx, cz) = self.chunk_of(x, z);
+        self.in_extent(cx, cz).then(|| o[1] + probe.top_most_at(wx, wz) * VOXEL)
+    }
+
+    /// What a ray reads of the relief at a world point: whether it holds it, and the height its column is surely empty down to (none
+    /// outside the terrain). Its displacement is counted, its caves are not.
+    pub fn relief_probe(&self, x: f64, y: f64, z: f64) -> Option<(bool, f64)> {
+        let o = self.spec.origin;
+        let (wx, wz) = (((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor());
+        let probe = self.probe.as_ref()?;
+        if !probe.displaced_at(wx, wz) {
+            return self.height_at_world(x, z).map(|h| (y < h, h));
+        }
+        let (cx, cz) = self.chunk_of(x, z);
+        self.in_extent(cx, cz).then(|| {
+            let (full, down) = probe.displaced_probe(wx, ((y - o[1]) * 100.0).floor(), wz);
+            (full, o[1] + down * VOXEL)
+        })
+    }
+
+    /// Whether its relief has caves or hollows its heights do not tell ([`Self::warm_probe`]).
+    pub fn has_hollow(&self) -> bool {
+        self.probe.as_ref().is_none_or(|p| p.has_hollow())
+    }
+
+    /// Whether the generated relief holds a world point, its displacement counted (its caves are not).
+    pub fn holds_at_world(&self, p: DVec3) -> bool {
+        let o = self.spec.origin;
+        let (wx, wz) = (((p.x - o[0]) * 100.0).floor(), ((p.z - o[2]) * 100.0).floor());
+        match self.probe.as_ref() {
+            Some(probe) if probe.displaced_at(wx, wz) => {
+                let (cx, cz) = self.chunk_of(p.x, p.z);
+                self.in_extent(cx, cz) && probe.displaced_solid(wx, ((p.y - o[1]) * 100.0).floor(), wz)
+            }
+            _ => self.height_at_world(p.x, p.z).is_some_and(|h| p.y < h),
+        }
+    }
+
     /// Immutable generated top surface palette entry at world `(x, z)` (requires [`Self::warm_probe`]).
     pub fn surface_at_world(&self, x: f64, z: f64) -> Option<u8> {
         let o = self.spec.origin;
@@ -1340,12 +1401,13 @@ impl TerrainChunkJob {
         } else {
             return Err(SceneError::validation("scatter rule has no generator or prefab"));
         };
-        let ctx = GeneratorContext::simple(
+        let mut ctx = GeneratorContext::simple(
             seed,
             &self.palette,
             rule.material.as_deref().unwrap_or("wood"),
             &self.prefabs,
         );
+        ctx.models = Some(&self.spec.models.0);
         generator_default_size(&kind, &params, &ctx)?
             .ok_or_else(|| SceneError::validation(format!("scatter rule '{kind}' requires dims")))
     }
@@ -1386,12 +1448,13 @@ impl TerrainChunkJob {
         } else {
             return Err(SceneError::validation("scatter rule has no generator or prefab"));
         };
-        let ctx = GeneratorContext::simple(
+        let mut ctx = GeneratorContext::simple(
             seed,
             &self.palette,
             rule.material.as_deref().unwrap_or("wood"),
             &self.prefabs,
         );
+        ctx.models = Some(&self.spec.models.0);
         let gen_obj = create_generator(&kind, &params, dims, &ctx)?;
         Ok((gen_obj, dims))
     }
@@ -1541,6 +1604,27 @@ impl TerrainChunkJob {
         if self.cleared(x, z, clear_r) {
             return;
         }
+        let (mut x, mut z, mut yaw, mut foot) = (x, z, yaw, None);
+        if let Some(l) = &rule.ledge {
+            let Some((at, turned)) = self.ensure_probe().ok().and_then(|p| find_ledge(p, o, l, pick, x, z)) else {
+                return;
+            };
+            (x, z, yaw, foot) = (at[0], at[2], turned, Some(at[1]));
+        }
+        // (where the relief is displaced, its top costs more to find than its slope and its matter)
+        let first = self.ensure_probe().ok().is_some_and(|p| p.displaced_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()));
+        if first {
+            if let Some(sl) = rule.slope {
+                if !self.slope_within(sl, x, z) {
+                    return;
+                }
+            }
+            if let Some(ref on) = rule.on {
+                if !self.surface_on(on, x, z) {
+                    return;
+                }
+            }
+        }
         let rotation = yaw_dquat(yaw);
         let half = rotation * DVec3::new(dims[0] as f64 * 0.005, 0.0, dims[2] as f64 * 0.005);
         let mut position = [x - half.x, 0.0, z - half.z];
@@ -1548,7 +1632,7 @@ impl TerrainChunkJob {
             dims,
             &mut position,
             rotation,
-            |px, pz| self.pristine_height(px, pz),
+            |px, pz| if foot.is_some() { foot } else { self.standing_height(px, pz) },
             rule.place_mode.unwrap_or(PlaceMode::Centre),
             rule.sink.unwrap_or(0.0),
         );
@@ -1587,14 +1671,16 @@ impl TerrainChunkJob {
                 return;
             }
         }
-        if let Some(sl) = rule.slope {
-            if !self.slope_within(sl, x, z) {
-                return;
+        if !first {
+            if let Some(sl) = rule.slope {
+                if !self.slope_within(sl, x, z) {
+                    return;
+                }
             }
-        }
-        if let Some(ref on) = rule.on {
-            if !self.surface_on(on, x, z) {
-                return;
+            if let Some(ref on) = rule.on {
+                if !self.surface_on(on, x, z) {
+                    return;
+                }
             }
         }
         if rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
@@ -1808,15 +1894,23 @@ impl TerrainChunkJob {
                 let Ok(dims) = self.rule_dims(rule, seed) else {
                     continue;
                 };
-                let rotation = yaw_dquat(p.get(2).copied().unwrap_or(0.0));
+                let (mut at, mut yaw, mut foot) = ([p[0], p[1]], p.get(2).copied().unwrap_or(0.0), None);
+                if let Some(l) = &rule.ledge {
+                    let o = self.spec.origin;
+                    let Some((f, turned)) = self.ensure_probe().ok().and_then(|g| find_ledge(g, o, l, pick, p[0], p[1])) else {
+                        continue;
+                    };
+                    (at, yaw, foot) = ([f[0], f[2]], turned, Some(f[1]));
+                }
+                let rotation = yaw_dquat(yaw);
                 let half =
                     rotation * DVec3::new(dims[0] as f64 * 0.005, 0.0, dims[2] as f64 * 0.005);
-                let mut position = [p[0] - half.x, 0.0, p[1] - half.z];
+                let mut position = [at[0] - half.x, 0.0, at[1] - half.z];
                 if !place_on_surface(
                     dims,
                     &mut position,
                     rotation,
-                    |px, pz| self.pristine_height(px, pz),
+                    |px, pz| if foot.is_some() { foot } else { self.standing_height(px, pz) },
                     rule.place_mode.unwrap_or(PlaceMode::Centre),
                     rule.sink.unwrap_or(0.0),
                 ) {
@@ -2001,7 +2095,7 @@ impl TerrainChunkJob {
         #[cfg(not(target_arch = "wasm32"))]
         let all: Vec<Option<TreeTraits>> = {
             use rayon::prelude::*;
-            crate::background::background().install(|| (0..rules.len()).into_par_iter().map(one).collect())
+            crate::background::install(|| (0..rules.len()).into_par_iter().map(one).collect())
         };
         #[cfg(target_arch = "wasm32")]
         let all: Vec<Option<TreeTraits>> = (0..rules.len()).map(one).collect();
@@ -2243,7 +2337,7 @@ impl TerrainChunkJob {
             let slot = Arc::new(std::sync::Mutex::new(None));
             let reply = Arc::clone(&slot);
             // (on the threads of what no frame waits for: on rayon's own pool, the physics' step waited behind the trees being built)
-            crate::background::background().spawn(move || {
+            crate::background::spawn(move || {
                 use rayon::prelude::*;
                 let mut built: Vec<_> = base.par_iter().filter_map(|&(r, s)| build_variant_base(&inputs, r, s)).collect();
                 built.extend(fine.par_iter().filter_map(|&(r, s)| build_variant_fine(&inputs, n_rules, r, s)).collect::<Vec<_>>());
@@ -2283,7 +2377,7 @@ impl TerrainChunkJob {
                 std::thread::spawn(move || {
                     let _held = held;
                     let Some(rule) = inputs.spec.scatter.as_deref().and_then(|s| s.get(r)) else { return };
-                    if let Ok((made, dims)) = build_rule_generator_static(rule, seed, false, &inputs.palette, &inputs.prefabs) {
+                    if let Ok((made, dims)) = build_rule_generator_static(rule, seed, false, &inputs.palette, &inputs.prefabs, &inputs.spec.models) {
                         let make = || SparseVolume::from_generator(IVec3::from_array(dims), &made, None);
                         inputs.volumes.get_or_make(&variant_name(r, seed), make);
                     }
@@ -3240,6 +3334,21 @@ impl TerrainChunkJob {
         (bands, max_tall, max_sink)
     }
 
+    /// The height an object stands at over (x, z): the relief's, where it is displaced its highest matter's.
+    fn standing_height_ro(&self, x: f64, z: f64) -> Option<f64> {
+        self.top_at_world(x, z)
+    }
+
+    fn standing_height(&mut self, x: f64, z: f64) -> Option<f64> {
+        self.ensure_probe().ok()?;
+        self.top_at_world(x, z)
+    }
+
+    /// Whether the terrain's displacement reaches a box of voxel columns (from its origin).
+    pub fn displaced_over(&self, lo: [f64; 2], hi: [f64; 2]) -> bool {
+        self.probe.as_ref().is_some_and(|p| p.displaced_over(lo[0], hi[0], lo[1], hi[1]))
+    }
+
     fn pristine_height_ro(&self, x: f64, z: f64) -> Option<f64> {
         let o = self.spec.origin;
         let (cx, cz) = self.chunk_of(x, z);
@@ -3346,6 +3455,27 @@ impl TerrainChunkJob {
         if self.cleared_ro(x, z, clear_r) {
             return;
         }
+        let (mut x, mut z, mut yaw, mut foot) = (x, z, yaw, None);
+        if let Some(l) = &rule.ledge {
+            let Some((at, turned)) = self.probe.as_ref().and_then(|p| find_ledge(p, o, l, pick, x, z)) else {
+                return;
+            };
+            (x, z, yaw, foot) = (at[0], at[2], turned, Some(at[1]));
+        }
+        // (where the relief is displaced, its top costs more to find than its slope and its matter)
+        let first = self.probe.as_ref().is_some_and(|p| p.displaced_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()));
+        if first {
+            if let Some(sl) = rule.slope {
+                if !self.slope_within_ro(sl, x, z) {
+                    return;
+                }
+            }
+            if let Some(ref on) = rule.on {
+                if !self.surface_on_ro(on, x, z) {
+                    return;
+                }
+            }
+        }
         let rotation = yaw_dquat(yaw);
         let half = rotation * DVec3::new(dims[0] as f64 * 0.005, 0.0, dims[2] as f64 * 0.005);
         let mut position = [x - half.x, 0.0, z - half.z];
@@ -3353,7 +3483,7 @@ impl TerrainChunkJob {
             dims,
             &mut position,
             rotation,
-            |px, pz| self.pristine_height_ro(px, pz),
+            |px, pz| if foot.is_some() { foot } else { self.standing_height_ro(px, pz) },
             rule.place_mode.unwrap_or(PlaceMode::Centre),
             rule.sink.unwrap_or(0.0),
         );
@@ -3392,14 +3522,16 @@ impl TerrainChunkJob {
                 return;
             }
         }
-        if let Some(sl) = rule.slope {
-            if !self.slope_within_ro(sl, x, z) {
-                return;
+        if !first {
+            if let Some(sl) = rule.slope {
+                if !self.slope_within_ro(sl, x, z) {
+                    return;
+                }
             }
-        }
-        if let Some(ref on) = rule.on {
-            if !self.surface_on_ro(on, x, z) {
-                return;
+            if let Some(ref on) = rule.on {
+                if !self.surface_on_ro(on, x, z) {
+                    return;
+                }
             }
         }
         if rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
@@ -3604,15 +3736,22 @@ impl TerrainChunkJob {
                         let Ok(dims) = self.rule_dims(rule, seed) else {
                             continue;
                         };
-                        let rotation = yaw_dquat(p.get(2).copied().unwrap_or(0.0));
+                        let (mut at, mut yaw, mut foot) = ([p[0], p[1]], p.get(2).copied().unwrap_or(0.0), None);
+                        if let Some(l) = &rule.ledge {
+                            let Some((f, turned)) = self.probe.as_ref().and_then(|g| find_ledge(g, o, l, pick, p[0], p[1])) else {
+                                continue;
+                            };
+                            (at, yaw, foot) = ([f[0], f[2]], turned, Some(f[1]));
+                        }
+                        let rotation = yaw_dquat(yaw);
                         let half = rotation
                             * DVec3::new(dims[0] as f64 * 0.005, 0.0, dims[2] as f64 * 0.005);
-                        let mut position = [p[0] - half.x, 0.0, p[1] - half.z];
+                        let mut position = [at[0] - half.x, 0.0, at[1] - half.z];
                         if !place_on_surface(
                             dims,
                             &mut position,
                             rotation,
-                            |px, pz| self.pristine_height_ro(px, pz),
+                            |px, pz| if foot.is_some() { foot } else { self.standing_height_ro(px, pz) },
                             rule.place_mode.unwrap_or(PlaceMode::Centre),
                             rule.sink.unwrap_or(0.0),
                         ) {
@@ -4313,6 +4452,12 @@ impl TerrainChunkJob {
             }
             z += 16;
         }
+        // (displaced, its surface may be far from the map's: the column's own range)
+        if g.displacement().is_some() {
+            let [a, b] = g.range();
+            low = low.min(a - y_base as f64);
+            high = high.max(b - y_base as f64);
+        }
         let depth = self.snow.depth();
         let by0 = (((low - 8.0) / 16.0).floor() as i32).max(0);
         let by1 = (((high + depth * 1.45 + 2.0 + (self.snow_was * 1.45 + 2.0)) / 16.0).floor()
@@ -4547,6 +4692,7 @@ fn rule_dims_static(
     seed: i32,
     palette: &Palette,
     prefabs: &FxHashMap<String, Prefab>,
+    models: &ScatteredModels,
 ) -> Result<[i32; 3], SceneError> {
     if let Some(d) = rule.dims {
         return Ok(d);
@@ -4563,12 +4709,13 @@ fn rule_dims_static(
     } else {
         return Err(SceneError::validation("scatter rule has no generator or prefab"));
     };
-    let ctx = GeneratorContext::simple(
+    let mut ctx = GeneratorContext::simple(
         seed,
         palette,
         rule.material.as_deref().unwrap_or("wood"),
         prefabs,
     );
+    ctx.models = Some(&models.0);
     generator_default_size(&kind, &params, &ctx)?
         .ok_or_else(|| SceneError::validation(format!("scatter rule '{kind}' requires dims")))
 }
@@ -4597,7 +4744,7 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
     (&inputs.spec, &inputs.prefabs, &inputs.palette, &inputs.cov_mask, inputs.cover_from, inputs.thin_max);
     let rules = spec.scatter.as_deref()?;
         let rule = rules.get(rule_index)?;
-        let (gen_obj, dims) = build_rule_generator_static(rule, seed, false, palette, prefabs).ok()?;
+        let (gen_obj, dims) = build_rule_generator_static(rule, seed, false, palette, prefabs, &spec.models).ok()?;
         let vol = inputs
             .volumes
             .get_or_make(&variant_name(rule_index, seed), || SparseVolume::from_generator(IVec3::from_array(dims), &gen_obj, None));
@@ -4683,7 +4830,7 @@ fn without_matter(v: &SparseVolume, m: u8) -> SparseVolume {
 /// A variant's crown anchors, from its generator alone (never its voxels).
 fn build_variant_anchors(inputs: &VariantInputs, rule_index: usize, seed: i32) -> Option<Vec<f32>> {
     let rule = inputs.spec.scatter.as_deref()?.get(rule_index)?;
-    let (generator, _) = build_rule_generator_static(rule, seed, false, &inputs.palette, &inputs.prefabs).ok()?;
+    let (generator, _) = build_rule_generator_static(rule, seed, false, &inputs.palette, &inputs.prefabs, &inputs.spec.models).ok()?;
     generator.anchors().map(|a| a.to_vec())
 }
 
@@ -4692,7 +4839,7 @@ fn build_variant_fine(inputs: &VariantInputs, n_rules: usize, rule_index: usize,
     let rules = inputs.spec.scatter.as_deref()?;
         let rule = rules.get(rule_index)?;
         let bare = inputs.bare.get(rule_index).copied().unwrap_or(false);
-        let (gen_obj, dims) = build_rule_generator_static(rule, seed, !bare, palette, prefabs).ok()?;
+        let (gen_obj, dims) = build_rule_generator_static(rule, seed, !bare, palette, prefabs, &inputs.spec.models).ok()?;
         let make = || SparseVolume::from_generator(IVec3::from_array(dims), &gen_obj, None);
         let vol = match gen_obj.crown().filter(|_| bare) {
             Some(crown) => Arc::new(without_matter(&inputs.volumes.get_or_make(&variant_name(rule_index, seed), make), crown)),
@@ -4710,14 +4857,69 @@ fn build_variant_fine(inputs: &VariantInputs, n_rules: usize, rule_index: usize,
         ))
     }
 
+/// Whether a scatter rule's object can be made, as its variants will be: what is wrong with it is said when the scene loads, not left
+/// out of the world without a word. (A generated tree's parameters are read when it grows: none is grown here.)
+pub fn check_scatter_rule(rule: &ScatterRule, seed: i32, palette: &Palette, prefabs: &FxHashMap<String, Prefab>, models: &ScatteredModels) -> Result<(), SceneError> {
+    rule_dims_static(rule, seed, palette, prefabs, models)?;
+    for fine in [false, true] {
+        let kind = if fine { rule.fine.as_ref().and_then(|f| f.generator.as_ref()) } else { rule.generator.as_ref() }.map(|g| g.kind.as_str());
+        if kind != Some("tree") && (!fine || rule.fine.is_some()) {
+            build_rule_generator_static(rule, seed, fine, palette, prefabs, models)?;
+        }
+    }
+    Ok(())
+}
+
+/// The ledge nearest to a drawn place (`LedgeSpec`): its foot's world position and the yaw (degrees) that turns the object's x axis to the
+/// side the ground falls away; none near enough. The places tried: the drawn one, then two rings about it, as `key` turns them.
+fn find_ledge(probe: &TerrainGenerator, o: [f64; 3], l: &LedgeSpec, key: u32, x: f64, z: f64) -> Option<([f64; 3], f64)> {
+    let vx = |x: f64, z: f64| (((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor());
+    let (wx, wz) = vx(x, z);
+    let map = probe.height_at(wx, wz) as i32;
+    let reach = (l.search * 100.0).ceil() as i32;
+    let room = (l.headroom.unwrap_or(1.0) * 100.0).ceil() as i32;
+    let half = 0.5 * l.width;
+    let turn = (key & 1023) as f64 * std::f64::consts::TAU / 1024.0;
+    for k in 0..17 {
+        let (r, a) = match k {
+            0 => (0.0, 0.0),
+            1..=8 => (0.5 * l.search, turn + k as f64 * std::f64::consts::FRAC_PI_4),
+            _ => (l.search, turn + 0.4 + k as f64 * std::f64::consts::FRAC_PI_4),
+        };
+        let (px, pz) = (x + r * a.cos(), z + r * a.sin());
+        let (wx, wz) = vx(px, pz);
+        // (what is within its search of the place drawn, up and down as across)
+        'level: for y in probe.ledges_at(wx, wz, room, map - 2 * reach, map + 2 * reach) {
+            let mut out = [0.0, 0.0];
+            for j in 0..8 {
+                let (s, c) = (j as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
+                let (wx, wz) = vx(px + half * c, pz + half * s);
+                if !probe.ledges_at(wx, wz, room / 2, y - 12, y + 12).is_empty() {
+                    // (farther out: where it falls away)
+                    let (wx, wz) = vx(px + (half + 0.6) * c, pz + (half + 0.6) * s);
+                    let fall = probe.ledges_at(wx, wz, 20, y - 150, y + 60).first().map_or(150, |&h| y - h);
+                    out[0] += fall as f64 * c;
+                    out[1] += fall as f64 * s;
+                } else {
+                    continue 'level;
+                }
+            }
+            let yaw = if out == [0.0, 0.0] { turn.to_degrees() } else { (-out[1]).atan2(out[0]).to_degrees() };
+            return Some(([px, o[1] + y as f64 * VOXEL, pz], yaw));
+        }
+    }
+    None
+}
+
 fn build_rule_generator_static(
     rule: &ScatterRule,
     seed: i32,
     fine: bool,
     palette: &Palette,
     prefabs: &FxHashMap<String, Prefab>,
+    models: &ScatteredModels,
 ) -> Result<(crate::procedural::BuiltGenerator, [i32; 3]), SceneError> {
-    let dims = rule_dims_static(rule, seed, palette, prefabs)?;
+    let dims = rule_dims_static(rule, seed, palette, prefabs, models)?;
     let (kind, params) = if fine {
         if let Some(ref f) = rule.fine {
             if let Some(ref pf) = f.prefab {
@@ -4733,7 +4935,7 @@ fn build_rule_generator_static(
                 return Err(SceneError::validation("fine rule requires prefab or generator"));
             }
         } else {
-            return build_rule_generator_static(rule, seed, false, palette, prefabs);
+            return build_rule_generator_static(rule, seed, false, palette, prefabs, models);
         }
     } else if let Some(ref pf) = rule.prefab {
         let mut m = serde_json::Map::new();
@@ -4747,12 +4949,13 @@ fn build_rule_generator_static(
     } else {
         return Err(SceneError::validation("scatter rule has no generator or prefab"));
     };
-    let ctx = GeneratorContext::simple(
+    let mut ctx = GeneratorContext::simple(
         seed,
         palette,
         rule.material.as_deref().unwrap_or("wood"),
         prefabs,
     );
+    ctx.models = Some(&models.0);
     let gen_obj = create_generator(&kind, &params, dims, &ctx)?;
     Ok((gen_obj, dims))
 }

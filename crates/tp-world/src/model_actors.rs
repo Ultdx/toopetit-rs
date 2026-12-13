@@ -401,6 +401,11 @@ pub fn capsule_of(id: &str, k: &Value, prev_radius: f64) -> Result<[f64; 2], Str
     Ok([h, r])
 }
 
+/// Validate the steepest ground a character walks up (degrees).
+pub fn max_slope_of(id: &str, k: &Value) -> Result<f64, String> {
+    k.as_f64().filter(|d| (10.0..=89.0).contains(d)).ok_or_else(|| format!("Actor {id}: maxSlope: 10 to 89 degrees expected"))
+}
+
 /// Normalize an `actor-spawn/v1` command into the published `SceneActor` spec (`actors.ts:469`).
 fn normalize_spawn_spec(c: &Value) -> Value {
     let mut m = serde_json::Map::new();
@@ -413,7 +418,7 @@ fn normalize_spawn_spec(c: &Value) -> Value {
     if let Some(v) = c.get("position") {
         m.insert("position".into(), v.clone());
     }
-    for key in ["yaw", "clip", "speed", "pace", "boxBudget"] {
+    for key in ["yaw", "clip", "speed", "pace", "boxBudget", "maxSlope"] {
         if let Some(v) = c.get(key) {
             if !v.is_null() {
                 m.insert(key.into(), v.clone());
@@ -647,6 +652,9 @@ pub struct ModelActor {
     /// The poses its parts fade from (stood up): 7 numbers a part, from step `tick`, over `blend` s.
     stand_from: Option<(Vec<f64>, u64, f64)>,
     pub capsule: Option<[f64; 2]>,
+    /// The steepest ground it walks up (`maxSlope`, degrees): it slides down what is steeper; without one, it climbs all that rises less
+    /// than its step.
+    pub max_slope: Option<f64>,
     /// The player whose walking character carries it (`carrier`: its id, `""` the local player's; `None`: carried by none).
     pub carrier: Option<String>,
     /// The seat it rides (`riding`): its vehicle's object name and the seat's id.
@@ -1152,6 +1160,9 @@ impl ModelActors {
         if self.index_of(id).is_some() {
             return Ok(0);
         }
+        if let Some(k) = spec.get("maxSlope").filter(|v| !v.is_null()) {
+            let _ = max_slope_of(id, k)?;
+        }
         if let Some(cap) = spec.get("capsule") {
             let _ = capsule_of(id, cap, 0.22)?;
         }
@@ -1497,6 +1508,7 @@ impl ModelActors {
             aim_names: None,
             stand_from,
             capsule,
+            max_slope: spec.get("maxSlope").and_then(Value::as_f64),
             carrier: None,
             riding: None,
             made: spec.clone(),
@@ -1795,6 +1807,7 @@ impl ModelActors {
         // (its body's own step: the walker; its feet read at the next)
         if let Some(b) = a.body.as_mut() {
             let mut q = StaticWalkerQueries { cursor: w.statics.cursor() };
+            b.state.max_slope = a.max_slope.map_or(f64::INFINITY, |d| d.to_radians().tan());
             walk_step(&mut b.state, &mut q, dt);
             b.sync_kinematic(&mut w.physics.bodies, &w.physics.origin);
         }
@@ -1955,6 +1968,18 @@ impl ModelActors {
             return Ok(if c.get("tone").is_some() || c.get("sever").is_some() { 1 } else { 0 });
         }
         let a = &mut self.list[ai];
+        if let Some(k) = c.get("maxSlope") {
+            a.max_slope = match k {
+                Value::Null => None,
+                _ => Some(max_slope_of(&a.id, k)?),
+            };
+            if let Some(m) = a.made.as_object_mut() {
+                match a.max_slope {
+                    Some(d) => m.insert("maxSlope".into(), serde_json::json!(d)),
+                    None => m.remove("maxSlope"),
+                };
+            }
+        }
         if let Some(k) = c.get("capsule") {
             if k.is_null() {
                 a.capsule = None;
@@ -2610,8 +2635,13 @@ impl ModelActors {
 
     /// The nearest matter of an actor's part along a ray (`pick`, accepting the actors' parts only), within `max`.
     pub fn pick(&self, objects: &SlotMap<ObjectId, VoxelObject>, ro: [f64; 3], rd: [f64; 3], max: f64) -> Option<PartPick> {
+        self.pick_past(objects, ro, rd, max, &[])
+    }
+
+    /// [`Self::pick`] past the actors of these ids.
+    pub fn pick_past(&self, objects: &SlotMap<ObjectId, VoxelObject>, ro: [f64; 3], rd: [f64; 3], max: f64, ignore: &[&str]) -> Option<PartPick> {
         let mut best: Option<PartPick> = None;
-        for (ai, a) in self.list.iter().enumerate() {
+        for (ai, a) in self.list.iter().enumerate().filter(|(_, a)| !ignore.contains(&a.id.as_str())) {
             for (k, &oid) in a.parts.iter().enumerate() {
                 let Some(o) = objects.get(oid) else { continue };
                 let p = o.position.to_array();

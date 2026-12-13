@@ -97,7 +97,12 @@ impl VoxelWorld {
     /// ground of the columns not loaded is found by its generator, its columns loaded with what stands on them, and the ray cast
     /// again. A tree 30 m away cut without it stayed whole: its column came with the cut, the tree after it.
     pub fn reach(&mut self, eye: DVec3, dir: DVec3, max: f64) -> Option<WorldRayHit> {
-        let hit = self.raycast(eye, dir, max);
+        self.reach_past(eye, dir, max, &[])
+    }
+
+    /// [`Self::reach`] past the objects and the actors of these names ([`Self::raycast_past`]).
+    pub fn reach_past(&mut self, eye: DVec3, dir: DVec3, max: f64, ignore: &[&str]) -> Option<WorldRayHit> {
+        let hit = self.raycast_past(eye, dir, max, ignore);
         let limit = hit.as_ref().map_or(max, |h| h.distance_m);
         let Some(columns) = self.far_columns(eye, dir.normalize_or_zero(), limit) else { return hit };
         for (cx, cz) in columns {
@@ -105,7 +110,7 @@ impl VoxelWorld {
         }
         self.integrate_scatter();
         self.refresh_statics();
-        self.raycast(eye, dir, max)
+        self.raycast_past(eye, dir, max, ignore)
     }
 
     /// The columns holding the first matter a ray meets within `limit` m where none is loaded.
@@ -146,7 +151,7 @@ impl VoxelWorld {
                 while t < best.as_ref().map_or(until, |b| b.0.min(until)) {
                     let p = eye + dir * (t * 0.01);
                     let c = job.chunk_of(p.x, p.z);
-                    if !columns.contains(&c) && job.height_at_world(p.x, p.z).is_some_and(|h| p.y < h) {
+                    if !columns.contains(&c) && job.holds_at_world(p) {
                         best = Some((t, around(c.0, c.1)));
                         break;
                     }

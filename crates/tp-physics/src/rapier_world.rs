@@ -1281,9 +1281,6 @@ impl PhysicsEngine {
         max_toi: f64,
         exclude_body: Option<RigidBodyHandle>,
     ) -> Option<(f64, DVec3, ColliderHandle, Option<ObjectId>)> {
-        let ro = self.origin.world_to_rapier(origin);
-        let rd = Vector::new(dir.x as f32, dir.y as f32, dir.z as f32);
-        let ray = rapier3d::prelude::Ray::new(ro, rd);
         let filter_fn = |ch: ColliderHandle, col: &rapier3d::prelude::Collider| -> bool {
             if self.contacts.proxy_owners.contains_key(&ch) {
                 return false;
@@ -1295,11 +1292,30 @@ impl PhysicsEngine {
             }
             true
         };
+        self.cast_moving(origin, dir, max_toi, &filter_fn)
+    }
+
+    /// [`Self::cast_dynamic_ray`] past the bodies of the objects `skip` names.
+    pub fn cast_dynamic_ray_past(&self, origin: DVec3, dir: DVec3, max_toi: f64, skip: &dyn Fn(ObjectId) -> bool) -> Option<(f64, DVec3, ColliderHandle, Option<ObjectId>)> {
+        self.cast_moving(origin, dir, max_toi, &|ch, _| !self.contacts.proxy_owners.contains_key(&ch) && !self.collider_objects.get(&ch).is_some_and(|&o| skip(o)))
+    }
+
+    fn cast_moving(
+        &self,
+        origin: DVec3,
+        dir: DVec3,
+        max_toi: f64,
+        filter_fn: &dyn Fn(ColliderHandle, &rapier3d::prelude::Collider) -> bool,
+    ) -> Option<(f64, DVec3, ColliderHandle, Option<ObjectId>)> {
+        let ro = self.origin.world_to_rapier(origin);
+        let rd = Vector::new(dir.x as f32, dir.y as f32, dir.z as f32);
+        let ray = rapier3d::prelude::Ray::new(ro, rd);
+        let kept = |ch: ColliderHandle, c: &rapier3d::prelude::Collider| filter_fn(ch, c);
         let qp_filtered = self.broad_phase.as_query_pipeline(
             self.narrow_phase.query_dispatcher(),
             &self.bodies,
             &self.colliders,
-            QueryFilter::exclude_fixed().predicate(&filter_fn),
+            QueryFilter::exclude_fixed().predicate(&kept),
         );
         let (ch, inter) = qp_filtered.cast_ray_and_get_normal(&ray, max_toi as f32, true)?;
         let n = inter.normal;

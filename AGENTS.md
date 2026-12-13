@@ -20,6 +20,9 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
   `take_net_events`, object revisions), never only the renderer's drains. New state of `VoxelWorld` takes its line in that file's table:
   how a mirror has it, one who comes after, a save (`tp_net::save`, `tp_world::saved`).
 - **Game SDK:** a game's code is `tp_sdk::game` (controls, characters, vehicles, camera rig, tools, events, weather: plain values in, `Command`s out) over the host `tp_game::run` (window, 60 Hz steps, `WorldSync`). `tp-app`'s editor uses the same controllers and the same `WorldSync`: never a second copy.
+- **Terrain in volume** (`docs/architecture/terrain.md`): `displacement` cuts fissures, ledges and overhangs out of a map of heights. A column may
+  then be stood on at several heights: ask `top_at`, `ledges_at` or the world's queries, never `height_at` alone. `top_at` costs 120 µs on a
+  cliff: what is asked at each step or of each body takes `top_most_at`, a bound (0.2 µs).
 - **No heavyweight ECS** in the engine core: use spatial structs, `slotmap` / generational integer handles, contiguous brick slabs, and `rayon`.
 - **Single volumetric format:** `16³` voxel bricks (`VOXEL = 0.01 m`, `BRICK = 16`, `CHUNK = 64`), uniform bricks with zero cell storage, `2³` octahedral normals (`1024 B/brick`), `4³` occupancy masks (`u64`), continuous per-pixel LOD brick tree.
 - **Zero-mirror threading:** Simulation owns copy-on-write brick slabs (`Arc` + atomic revision); renderer reads versioned slabs directly into GPU staging rings.
@@ -71,3 +74,6 @@ cargo run --release -p tp-bench -- net --bots=4 --walk [--blasts=2] [--quic]    
     by `tp_math::js_sin`/`js_cos` (fdlibm 5.3: `f64::sin` and the `libm` crate differ in the last bit for 1 to 2 % of angles),
     `Math.hypot` by `js_hypot` (a scaled sum), `Math.round` by `js_round` (halves up), a JS `Map` or object by its insertion order,
     a `Float32Array` by an `f32` rounding.
+15. **The displacement's two sides stay one**: `tp_scene::displacement` and `terrain_gen.wgsl`'s `dsp…` compute in integers (1/16 voxel), and the
+    rock moves by what depends on its place along the wall, never into it (else rock hangs in the air). One copy of the rules in the
+    shader (`dspDepth`, called by `dspTell` alone): inlined in three places, its pipeline took minutes to compile.

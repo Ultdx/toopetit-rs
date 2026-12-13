@@ -353,7 +353,7 @@ impl<'w> WorldQueries<'w> {
         }
         if let Some(mut b) = best {
             // (the terrain met in a column on its way, its relief as generated)
-            if f.relief && b.object.is_none() && self.relief_at(b.point, n) {
+            if b.object.is_none() && self.relief_at(b.point, n) {
                 b.relief = true;
             }
             return Ok(Some(b));
@@ -610,7 +610,7 @@ impl<'w> WorldQueries<'w> {
     fn top_at(&self, x: f64, z: f64) -> f64 {
         let t = &self.world.terrain;
         let mut y = if t.gen_cfg.is_some() {
-            t.job_ro.as_ref().and_then(|j| j.height_at_world(x, z)).unwrap_or(0.0) + 1.0
+            t.pristine_top_at(x, z).unwrap_or(0.0) + 1.0
         } else {
             0.0
         };

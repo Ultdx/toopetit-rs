@@ -104,7 +104,17 @@ pub struct TransactionEntry {
     pub created_object: Option<ObjectId>,
     /// A slice's: what it parted.
     pub slice: Option<Box<crate::cut_body::SliceUndo>>,
+    /// Objects put down together, or taken out.
+    pub objects: Option<Box<ObjectsEdit>>,
     pub bytes: usize,
+}
+
+/// What an edit did to whole objects: those it left in the world, those it took out of it (kept as they were). Undone, the ones go and the
+/// others are put back: the same edit the other way.
+#[derive(Clone, Default)]
+pub struct ObjectsEdit {
+    pub there: Vec<ObjectId>,
+    pub gone: Vec<crate::object::VoxelObject>,
 }
 
 /// Bounded undo/redo transaction log.

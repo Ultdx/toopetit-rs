@@ -8,6 +8,7 @@
 //! - [`characters`]: the world's characters spawned, listed, made limp, removed;
 //! - [`camera`]: the first and third person and the chase views;
 //! - [`vehicle`]: the world's vehicles driven (`vehicle/v1`), got into and out of, ridden on a seat;
+//! - [`aim`]: what the view is on, and whether the character reaches it; the ray its tools go along;
 //! - [`turret`]: a vehicle's gun, fired where the view looks, reloaded;
 //! - [`tools`]: dig, build, blast, shoot, slice, fire, water, torches along an aim; undo, redo; a hotbar;
 //! - [`construction`]: blocks built into a construction of the player's own (`create-structure/v1`) and taken away;
@@ -17,6 +18,7 @@
 //! - [`events`]: what happened (lightning and its thunder's delay, actors hit, the rules' events, blasts);
 //! - [`weather`]: named weathers set in, a game's own events, the weather at a point.
 
+pub mod aim;
 pub mod camera;
 pub mod character;
 pub mod characters;

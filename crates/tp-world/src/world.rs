@@ -1227,7 +1227,7 @@ impl VoxelWorld {
         (!out.is_empty()).then_some(out)
     }
 
-    /// Highest pristine terrain height (m) at the corners and centre of `[lo, hi]` swept 1 s along `ahead`
+    /// Highest pristine terrain height (m; where the relief is displaced, a bound of it) at the corners and centre of `[lo, hi]` swept 1 s along `ahead`
     /// (`voxel-world.ts:reliefTop`). Used by [`Self::stream_pins`] so flying vehicles high over terrain pin nothing.
     pub fn relief_top(&self, lo: DVec3, hi: DVec3, ahead: DVec3) -> f64 {
         let x0 = lo.x.min(lo.x + ahead.x);
@@ -1242,7 +1242,7 @@ impl VoxelWorld {
             (x1, z1),
             ((x0 + x1) * 0.5, (z0 + z1) * 0.5),
         ] {
-            let h = self.terrain.pristine_height_at(x, z).unwrap_or(f64::INFINITY);
+            let h = self.terrain.pristine_top_most(x, z).unwrap_or(f64::INFINITY);
             top = top.max(h);
         }
         top
@@ -1459,6 +1459,16 @@ impl VoxelWorld {
     /// Unified raycast picking against static terrain, static objects, dynamic bodies, and the actors' parts (`pick` through their
     /// voxels: an animated part has no body).
     pub fn raycast(&self, origin: DVec3, dir: DVec3, max_dist_m: f64) -> Option<WorldRayHit> {
+        self.raycast_past(origin, dir, max_dist_m, &[])
+    }
+
+    /// [`Self::raycast`] past the objects of these names (a tool in hand, what is being put down) and past the actors of these ids, their
+    /// parts and bodies with them.
+    pub fn raycast_past(&self, origin: DVec3, dir: DVec3, max_dist_m: f64, ignore: &[&str]) -> Option<WorldRayHit> {
+        let skip = |id: ObjectId| {
+            !ignore.is_empty()
+                && self.objects.get(id).is_some_and(|o| ignore.iter().any(|n| o.name == *n || o.name.strip_prefix(n).is_some_and(|rest| rest.starts_with('/'))))
+        };
         let hit = raycast_world(
             origin,
             dir,
@@ -1468,15 +1478,16 @@ impl VoxelWorld {
             &self.physics,
             &self.objects,
             self.terrain.origin,
+            &skip,
         );
         let d = dir.normalize_or_zero();
         // (a regional object read through its design where its bricks are not generated, `regional.rs`)
         let limit = hit.as_ref().map_or(max_dist_m, |h| h.distance_m);
-        let hit = self.regional_ray(origin, d, limit).or(hit);
+        let hit = self.regional_ray(origin, d, limit, &skip).or(hit);
         // (a mirror's moving objects: no bodies to cast against, their cells walked instead)
         let hit = if self.mirror.is_some() && d != DVec3::ZERO {
             let limit = hit.as_ref().map_or(max_dist_m, |h| h.distance_m);
-            self.mirror_object_ray(origin, d, limit).or(hit)
+            self.mirror_object_ray(origin, d, limit, &skip).or(hit)
         } else {
             hit
         };
@@ -1484,7 +1495,7 @@ impl VoxelWorld {
         if self.model_actors.list.is_empty() || d == DVec3::ZERO {
             return hit;
         }
-        match self.model_actors.pick(&self.objects, origin.to_array(), d.to_array(), reach) {
+        match self.model_actors.pick_past(&self.objects, origin.to_array(), d.to_array(), reach, ignore) {
             Some(p) if p.t < reach => {
                 // (the face of the cell it entered by, in the world: the last of the planes it crossed to get in, `castSolid`)
                 let o = &self.objects[p.object];
@@ -1839,6 +1850,7 @@ impl VoxelWorld {
                         deltas: Vec::new(),
                         created_object: Some(oid),
                         slice: None,
+                        objects: None,
                         bytes: 0,
                     });
                 }
@@ -2125,6 +2137,11 @@ impl VoxelWorld {
                 CommandOutcome::Ok
             }
             Command::Place(r) => CommandOutcome::Placed(self.place_object(&r)),
+            Command::PlaceGroup { requests, undo } => CommandOutcome::PlacedGroup(self.place_group(&requests, undo)),
+            Command::RemoveObject { object, undo } => match self.take_out(object, undo) {
+                Ok(()) => CommandOutcome::Ok,
+                Err(why) => CommandOutcome::Refused(why),
+            },
             Command::Slice { object, point, normal, apart_mps } => match self.slice_object(object, point, normal, apart_mps) {
                 Ok(r) => CommandOutcome::Sliced(r),
                 Err(why) => CommandOutcome::Refused(why.into()),
@@ -2281,6 +2298,7 @@ impl VoxelWorld {
                 deltas,
                 created_object: None,
                 slice: None,
+                objects: None,
                 bytes: 0,
             });
         }
@@ -2310,6 +2328,11 @@ impl VoxelWorld {
             }
         }
         let id = entry.id;
+        if let Some(edit) = entry.objects {
+            let objects = Some(Box::new(self.turn_back(*edit)));
+            self.transactions.push_redo(TransactionEntry { objects, ..entry });
+            return CommandOutcome::Undone(id);
+        }
         // (a slice whose pieces changed stays; the edits before it can still be undone)
         if let Some(s) = &entry.slice {
             if !self.unslice(s) {
@@ -2354,6 +2377,11 @@ impl VoxelWorld {
             return CommandOutcome::Refused("Nothing to redo".into());
         };
         let id = entry.id;
+        if let Some(edit) = entry.objects {
+            let objects = Some(Box::new(self.turn_back(*edit)));
+            self.transactions.push_undo_restored(TransactionEntry { objects, ..entry });
+            return CommandOutcome::Redone(id);
+        }
         if let Some(s) = &entry.slice {
             return match self.slice_again(s) {
                 Ok(again) => {
@@ -2701,7 +2729,7 @@ impl VoxelWorld {
                     .terrain
                     .column_surface(center.x, center.z)
                     .map(|(y, _)| y)
-                    .or_else(|| self.terrain.pristine_height_at(center.x, center.z));
+                    .or_else(|| self.terrain.pristine_top_at(center.x, center.z));
                 let above = top.map_or(f64::NEG_INFINITY, |y| center.y - y);
                 tp_scene::CraterShape {
                     along: None,

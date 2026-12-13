@@ -488,29 +488,58 @@ fn write_command_inner(w: &mut Writer, c: &Command, refs: &dyn Fn(ObjectId) -> O
             w.bool(hour.is_some());
             w.f32(hour.unwrap_or(0.0));
         }
+        Command::PlaceGroup { requests, undo } => {
+            w.u8(39);
+            w.u8(undo_u8(*undo));
+            w.varint(requests.len() as u64);
+            for p in requests {
+                write_place(w, p);
+            }
+        }
+        Command::RemoveObject { object, undo } => {
+            w.u8(40);
+            obj!(*object);
+            w.u8(undo_u8(*undo));
+        }
         Command::Place(p) => {
             w.u8(35);
-            w.dvec3(p.point);
-            write_serde(w, &p.prefab);
-            w.bool(p.design.is_some());
-            if let Some(d) = &p.design {
-                write_serde(w, &**d);
-            }
-            write_opt_text(w, &p.material);
-            w.bool(p.light.is_some());
-            if let Some(l) = p.light {
-                write_arr3(w, l.offset);
-                write_arr3(w, l.color);
-                w.f64(l.radius);
-            }
-            w.f64(p.yaw);
-            write_opt_text(w, &p.name);
-            write_opt_text(w, &p.object);
-            w.bool(p.dry_run);
-            w.bool(p.clear);
+            write_place(w, p);
         }
     }
     true
+}
+
+fn write_place(w: &mut Writer, p: &PlaceRequest) {
+    w.dvec3(p.point);
+    write_serde(w, &p.prefab);
+    w.bool(p.design.is_some());
+    if let Some(d) = &p.design {
+        write_serde(w, &**d);
+    }
+    write_opt_text(w, &p.material);
+    w.bool(p.light.is_some());
+    if let Some(l) = p.light {
+        write_arr3(w, l.offset);
+        write_arr3(w, l.color);
+        w.f64(l.radius);
+    }
+    w.f64(p.yaw);
+    write_opt_text(w, &p.name);
+    write_opt_text(w, &p.object);
+    w.bool(p.dry_run);
+    w.bool(p.clear);
+}
+
+fn read_place(r: &mut Reader, names: &dyn WireNames) -> Read<PlaceRequest> {
+    let point = r.dvec3()?;
+    let prefab = read_serde::<tp_scene::PartsPrefab>(r)?;
+    let design = if r.bool()? { Some(Box::new(read_serde::<tp_scene::ObjectDocument>(r)?)) } else { None };
+    let material = read_opt_text(r)?;
+    let light = if r.bool()? { Some(PlaceLight { offset: read_arr3(r)?, color: read_arr3(r)?, radius: r.f64()? }) } else { None };
+    let yaw = r.f64()?;
+    let name = read_opt_text(r)?.map(|n| names.made(&n));
+    let object = read_opt_text(r)?.map(|n| names.named(&n));
+    Ok(PlaceRequest { point, prefab, design, material, light, yaw, name, object, dry_run: r.bool()?, clear: r.bool()? })
 }
 
 /// A client's command read back on the server (`None`: it names an object the server has not, or a name it cannot read).
@@ -667,17 +696,16 @@ pub fn read_command(r: &mut Reader, names: &dyn WireNames) -> Read<Option<Comman
         32 => Command::GrabStart { object: obj!(), local_point: r.dvec3()?, target: r.dvec3()?, max_force: r.f64()? },
         33 => Command::GrabMove { target: r.dvec3()? },
         34 => Command::GrabRelease,
-        35 => {
-            let point = r.dvec3()?;
-            let prefab = read_serde::<tp_scene::PartsPrefab>(r)?;
-            let design = if r.bool()? { Some(Box::new(read_serde::<tp_scene::ObjectDocument>(r)?)) } else { None };
-            let material = read_opt_text(r)?;
-            let light = if r.bool()? { Some(PlaceLight { offset: read_arr3(r)?, color: read_arr3(r)?, radius: r.f64()? }) } else { None };
-            let yaw = r.f64()?;
-            let name = read_opt_text(r)?.map(|n| names.made(&n));
-            let object = read_opt_text(r)?.map(|n| names.named(&n));
-            Command::Place(Box::new(PlaceRequest { point, prefab, design, material, light, yaw, name, object, dry_run: r.bool()?, clear: r.bool()? }))
+        35 => Command::Place(Box::new(read_place(r, names)?)),
+        39 => {
+            let undo = undo_of(r.u8()?);
+            let n = r.varint()? as usize;
+            if n > tp_world::place::GROUP_MOST {
+                return Err(FrameError("objects of a group"));
+            }
+            Command::PlaceGroup { requests: (0..n).map(|_| read_place(r, names)).collect::<Read<Vec<_>>>()?, undo }
         }
+        40 => Command::RemoveObject { object: obj!(), undo: undo_of(r.u8()?) },
         37 => {
             let (scene, vehicle) = (r.text()?, r.text()?);
             let name = read_opt_text(r)?.map(|n| names.made(&n));

@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use tp_math::{Mulberry32, js_cos, js_sin};
+
 use crate::error::SceneError;
 
 pub const HEIGHTMAP_NODES: usize = 1 << 24;
@@ -17,6 +19,43 @@ pub enum HeightmapMode {
     #[default]
     Add,
     Replace,
+}
+
+/// How a height is read between the map's nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HeightmapShape {
+    /// A quadratic B-spline: no edge sharper than a step.
+    #[default]
+    Smooth,
+    /// Straight between the nodes: its edges are the map's, along its axes.
+    Linear,
+    /// Two flat triangles a cell.
+    Facets,
+}
+
+/// The land beyond a `replace` map: its height (voxels), reached `fade` voxels out from the map's edge (default 500).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeightmapBorder {
+    pub height: f64,
+    #[serde(default)]
+    pub fade: Option<f64>,
+}
+
+/// A rock needle stood on the map: steep sides, a few peaks (voxels).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpireSpec {
+    pub at: [f64; 2],
+    /// How high its highest peak is over the ground it stands on, how wide its foot is.
+    pub height: f64,
+    pub width: f64,
+    /// Its peaks, 1 to 8 (default 3): the others lower, about the first.
+    #[serde(default)]
+    pub peaks: Option<u32>,
+    #[serde(default)]
+    pub seed: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33,6 +72,17 @@ pub struct HeightmapSpec {
     pub scale: Option<f64>,
     #[serde(default)]
     pub mode: Option<HeightmapMode>,
+    #[serde(default)]
+    pub shape: Option<HeightmapShape>,
+    /// In `replace` mode, the height beyond the map's edge (without it, the edge's goes on for ever).
+    #[serde(default)]
+    pub outside: Option<HeightmapBorder>,
+    /// In `replace` mode, the fine noise over the map (voxels): what the terrain's `roughness` adds to the noises' relief.
+    #[serde(default)]
+    pub roughness: Option<f64>,
+    /// Needles of rock stood on the map (its nodes hold them: a step of an eighth of their width at most tells their shape).
+    #[serde(default)]
+    pub spires: Option<Vec<SpireSpec>>,
     /// Populated by `load_scene` when `file` is loaded as little-endian `f32` values.
     #[serde(skip)]
     pub raw_f32: Option<Arc<[f32]>>,
@@ -50,6 +100,77 @@ pub struct HeightGrid {
     pub data: Vec<f32>,
     pub pyramid: usize,
     pub slopes: usize,
+    pub shape: HeightmapShape,
+    /// The height beyond a `replace` map and how far out it is reached.
+    pub border: Option<(f64, f64)>,
+    /// The fine noise over a `replace` map.
+    pub rough: f64,
+}
+
+/// Needle `s` (the `k`th) raised on the map's nodes. Its peaks are cones, steep, a little round at the top, their outline drawn out of round;
+/// in arithmetic that is the same on every machine (no power, no arc).
+fn stand_spire(data: &mut [f32], spec: &HeightmapSpec, s: &SpireSpec, k: u32) {
+    struct Peak {
+        at: [f64; 2],
+        high: f64,
+        wide: f64,
+        /// How much longer it is one way than the other, and which way.
+        long: f64,
+        way: [f64; 2],
+        waves: [[f64; 2]; 3],
+    }
+    let mut rng = Mulberry32::new((s.seed.unwrap_or(1).wrapping_mul(0x9e37_79b1) ^ k) as i32);
+    let mut turn = || {
+        let a = rng.next_f64() * std::f64::consts::TAU;
+        ([js_cos(a), js_sin(a)], rng.next_f64(), rng.next_f64())
+    };
+    let peaks: Vec<Peak> = (0..s.peaks.unwrap_or(3))
+        .map(|n| {
+            let (aside, far, drawn) = turn();
+            let (way, long, _) = turn();
+            // (the first in the middle, the others around it, lower)
+            let (far, high, wide) = if n == 0 { (0.0, 1.0, 0.42) } else { (0.16 + 0.12 * far, 0.35 + 0.45 * drawn, 0.2 + 0.14 * far) };
+            Peak {
+                at: [s.at[0] + aside[0] * far * s.width, s.at[1] + aside[1] * far * s.width],
+                high: high * s.height,
+                wide: wide * s.width,
+                long: 1.0 + 0.5 * long,
+                way,
+                waves: [turn().0, turn().0, turn().0],
+            }
+        })
+        .collect();
+    let [nx, nz] = spec.size;
+    let nodes = |a: usize, n: usize| {
+        let node = |v: f64| ((v - spec.origin[a] as f64) / spec.step as f64).clamp(-1.0, n as f64);
+        (node(s.at[a] - s.width).floor().max(0.0) as usize)..((node(s.at[a] + s.width).ceil() + 1.0).max(0.0) as usize).min(n)
+    };
+    for j in nodes(1, nz) {
+        for i in nodes(0, nx) {
+            let p = [(spec.origin[0] + i as i32 * spec.step) as f64, (spec.origin[1] + j as i32 * spec.step) as f64];
+            let mut most = 0.0f64;
+            for c in &peaks {
+                let d = [p[0] - c.at[0], p[1] - c.at[1]];
+                let (a, b) = (d[0] * c.way[0] + d[1] * c.way[1], (d[1] * c.way[0] - d[0] * c.way[1]) * c.long);
+                let r = (a * a + b * b).sqrt();
+                if r >= 1.4 * c.wide {
+                    continue;
+                }
+                // (its outline: three waves of 2, 3 and 5 lobes)
+                let (x, y) = if r > 0.0 { (a / r, b / r) } else { (1.0, 0.0) };
+                let mut lobes = [[x * x - y * y, 2.0 * x * y]; 3];
+                lobes[1] = [lobes[0][0] * x - lobes[0][1] * y, lobes[0][1] * x + lobes[0][0] * y];
+                lobes[2] = [lobes[1][0] * lobes[0][0] - lobes[1][1] * lobes[0][1], lobes[1][1] * lobes[0][0] + lobes[1][0] * lobes[0][1]];
+                let out: f64 = lobes.iter().zip(&c.waves).zip([0.14, 0.11, 0.07]).map(|((l, w), by)| by * (l[0] * w[0] + l[1] * w[1])).sum();
+                let t = r / (c.wide * (1.0 + out));
+                if t < 1.0 {
+                    most = most.max(c.high * (1.0 - t * t.sqrt().sqrt()));
+                }
+            }
+            let v = &mut data[i + nx * j];
+            *v = (*v as f64 + most) as f32;
+        }
+    }
 }
 
 /// Validate and compile a `HeightmapSpec` into a `HeightGrid`.
@@ -124,6 +245,17 @@ pub fn build_height_grid(spec: Option<&HeightmapSpec>) -> Result<Option<HeightGr
         )));
     }
 
+    for (k, s) in spec.spires.iter().flatten().enumerate() {
+        let w = format!("{w}.spires[{k}]");
+        if !(s.at.iter().all(|v| v.is_finite()) && (1.0..=20_000.0).contains(&s.height) && (8.0..=20_000.0).contains(&s.width)) {
+            return Err(SceneError::validation(format!("{w}: a place, a height of 1..=20000 voxels, a width of 8..=20000")));
+        }
+        if !(1..=8).contains(&s.peaks.unwrap_or(3)) {
+            return Err(SceneError::validation(format!("{w}.peaks: 1..=8")));
+        }
+        stand_spire(&mut data[..expected], spec, s, k as u32);
+    }
+
     // Build min/max pyramid
     let mut at = expected;
     let mut from = 0usize;
@@ -189,7 +321,29 @@ pub fn build_height_grid(spec: Option<&HeightmapSpec>) -> Result<Option<HeightGr
         d2 = dn;
     }
 
+    if added && (spec.outside.is_some() || spec.roughness.is_some()) {
+        return Err(SceneError::validation(format!("{w}: 'outside' and 'roughness' go with mode 'replace'")));
+    }
+    let border = match &spec.outside {
+        None => None,
+        Some(b) => {
+            let fade = b.fade.unwrap_or(500.0);
+            if !(b.height.is_finite() && fade.is_finite() && fade >= 1.0) {
+                return Err(SceneError::validation(format!("{w}.outside: a finite height, a fade of 1 voxel or more")));
+            }
+            // (as the GPU holds them)
+            Some((b.height as f32 as f64, fade as f32 as f64))
+        }
+    };
+    let rough = spec.roughness.unwrap_or(0.0);
+    if !(0.0..=1000.0).contains(&rough) {
+        return Err(SceneError::validation(format!("{w}.roughness: 0..=1000 voxels")));
+    }
+
     Ok(Some(HeightGrid {
+        shape: spec.shape.unwrap_or_default(),
+        border,
+        rough: rough as f32 as f64,
         x0: spec.origin[0],
         z0: spec.origin[1],
         step: spec.step,
@@ -222,9 +376,52 @@ fn nearest_node(w: i64, w0: i64, step: i64) -> i32 {
     (2 * (w - w0) + step).div_euclid(2 * step) as i32
 }
 
-/// Evaluate quadratic B-spline height at world voxel `(wx, wz)`, exact on flat regions.
+/// The map's height at world voxel `(wx, wz)`: by its quadratic B-spline (exact on flat regions) or as its shape says, then beyond its
+/// edge its border's.
 #[inline]
 pub fn grid_at(g: &HeightGrid, wx: f64, wz: f64) -> f64 {
+    let h = match g.shape {
+        HeightmapShape::Smooth => spline_at(g, wx, wz),
+        shape => straight_at(g, wx, wz, shape == HeightmapShape::Facets),
+    };
+    match g.border {
+        None => h,
+        Some((to, fade)) => {
+            let over = |w: f64, w0: i32, n: usize| (w0 as f64 - w).max(w - (w0 as f64 + (n - 1) as f64 * g.step as f64)).max(0.0);
+            let (dx, dz) = (over(wx, g.x0, g.nx), over(wz, g.z0, g.nz));
+            if dx == 0.0 && dz == 0.0 {
+                return h;
+            }
+            let t = ((dx * dx + dz * dz).sqrt() / fade).min(1.0);
+            h + (to - h) * (t * t * (3.0 - 2.0 * t))
+        }
+    }
+}
+
+/// Straight between the map's nodes: along its axes, or over two flat triangles a cell, their shared side turned from a cell to the next.
+fn straight_at(g: &HeightGrid, wx: f64, wz: f64, facets: bool) -> f64 {
+    let ux = (wx - g.x0 as f64) / g.step as f64;
+    let uz = (wz - g.z0 as f64) / g.step as f64;
+    let (i, j) = (ux.floor() as i32, uz.floor() as i32);
+    let (fx, fz) = (ux - i as f64, uz - j as f64);
+    let (a, b) = (grid_node(g, i, j), grid_node(g, i + 1, j));
+    let (c, d) = (grid_node(g, i, j + 1), grid_node(g, i + 1, j + 1));
+    if !facets {
+        let (p, q) = (a + (b - a) * fx, c + (d - c) * fx);
+        return p + (q - p) * fz;
+    }
+    if (i + j) & 1 == 0 {
+        // (its side from b to c)
+        if fx + fz <= 1.0 { a + (b - a) * fx + (c - a) * fz } else { d + (c - d) * (1.0 - fx) + (b - d) * (1.0 - fz) }
+    } else if fx >= fz {
+        a + (b - a) * fx + (d - b) * fz
+    } else {
+        a + (d - c) * fx + (c - a) * fz
+    }
+}
+
+#[inline]
+fn spline_at(g: &HeightGrid, wx: f64, wz: f64) -> f64 {
     let ux = (wx - g.x0 as f64) / g.step as f64;
     let uz = (wz - g.z0 as f64) / g.step as f64;
     let i = (ux + 0.5).floor() as i32;
@@ -303,5 +500,11 @@ pub fn grid_range(g: &HeightGrid, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 3
         mn = mn.min(0.0);
         mx = mx.max(0.0);
     }
-    [mn, mx, dm / g.step as f64]
+    if let Some((to, _)) = g.border {
+        if x0 < g.x0 as f64 || z0 < g.z0 as f64 || x1 > (g.x0 + (nx - 1) * g.step) as f64 || z1 > (g.z0 + (nz - 1) * g.step) as f64 {
+            mn = mn.min(to);
+            mx = mx.max(to);
+        }
+    }
+    [mn, mx + g.rough, dm / g.step as f64]
 }

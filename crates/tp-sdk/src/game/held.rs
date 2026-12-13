@@ -1,10 +1,15 @@
 //! Tools held in a character's hand or first-person view ([`HeldTool`], after the oracle demo's `held-tools.ts` & `assets/held.json`):
 //! voxel objects without physics bodies (`VoxelWorld::add_held_object`), posed in the character's right hand (3rd person) or in front of
 //! the camera eye (1st person) with live swing/recoil animation. A held torch carries its warm point light everywhere it goes.
+//!
+//! The engine's own tools are [`HeldKind`]'s ([`hold_tool`]); a game's are a [`HeldSpec`] ([`hold_custom`]): its own drawing, where it is
+//! gripped, the hand (or the part) that holds it, its two poses, its gesture. Both give a [`HeldTool`], whose poses a game may change
+//! while it is held (a shield raised). Only this world shows them: what another player holds goes in that player's public state, and each
+//! game makes it in its character's hand.
 
 use glam::{DQuat, DVec3, IVec3, Vec3};
 use tp_physics::ObjectId;
-use tp_scene::PartsPrefab;
+use tp_scene::{ObjectDocument, PartsPrefab};
 use tp_voxel::{Palette, SparseVolume};
 use tp_world::{Command, ObjectLight, VoxelWorld};
 
@@ -14,6 +19,9 @@ use super::torches::{TorchLook, torch_prefab};
 const TORCH_GRIP: DVec3 = DVec3::new(0.04, 0.16, 0.04);
 /// The torch's light, in its own metres: its flame center (54 cm stick + 5 cm half-flame).
 const TORCH_FLAME: Vec3 = Vec3::new(0.04, 0.59, 0.04);
+
+/// How far a thrust goes (m).
+const THRUST: f64 = 0.4;
 
 /// Which 3D voxel tool model is carried in hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,24 +71,102 @@ impl HeldKind {
     }
 }
 
+/// What holds a tool on a character.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Holder {
+    #[default]
+    RightHand,
+    LeftHand,
+    /// A part of the character's by its name (`left-forearm`, `head`).
+    Part(String),
+}
+
+/// What a tool is made of.
+#[derive(Debug, Clone)]
+pub enum HeldShape {
+    /// Parts, as a scene's prefab.
+    Parts(PartsPrefab),
+    /// A `voxel-object` drawing.
+    Design(Box<ObjectDocument>),
+    /// Cells already made, of the world's palette.
+    Volume(SparseVolume),
+}
+
+/// A tool's rest pose: where its grip is from what holds it (m), and how it is turned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeldPose {
+    /// Third person: from the middle of the holding part, in the character's own frame (`+X` its left, `+Y` up, `+Z` forward). First
+    /// person: from the eye, `[right, up, forward]`.
+    pub offset: DVec3,
+    /// Third person: in the character's own frame. First person: in the view's (`+X` right, `+Y` up, `+Z` forward).
+    pub rotation: DQuat,
+}
+
+/// What a tool does when it is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Gesture {
+    /// Swung down before the character (a pickaxe, an axe, a block put down).
+    #[default]
+    Swing,
+    /// Pushed back by its shot (a rifle, a hose).
+    Recoil,
+    /// Pushed forward along its own way (a spear, a key).
+    Thrust,
+    /// Kept still (a shield, a map).
+    Still,
+}
+
+/// A game's own tool, to be held ([`hold_custom`]).
+#[derive(Debug, Clone)]
+pub struct HeldSpec {
+    pub shape: HeldShape,
+    pub holder: Holder,
+    /// Where it is gripped, in its own metres from its corner.
+    pub grip: DVec3,
+    /// Its poses in the third and the first person.
+    pub third: HeldPose,
+    pub first: HeldPose,
+    pub gesture: Gesture,
+    /// How long a gesture lasts (s).
+    pub duration: f64,
+    /// The lights it carries, in its own metres.
+    pub lights: Vec<ObjectLight>,
+}
+
+impl HeldSpec {
+    /// A tool of that shape gripped at `grip`, in the right hand as a stick is (its length, `+Y`, pitched forward and a little outward).
+    pub fn new(shape: HeldShape, grip: DVec3) -> Self {
+        Self {
+            shape,
+            holder: Holder::RightHand,
+            grip,
+            third: HeldPose { offset: DVec3::ZERO, rotation: DQuat::from_rotation_x(1.0) * DQuat::from_rotation_z(0.24) },
+            first: HeldPose { offset: DVec3::new(0.32, -0.42, 0.58), rotation: DQuat::from_rotation_x(0.35) * DQuat::from_rotation_z(-0.18) },
+            gesture: Gesture::Swing,
+            duration: 0.3,
+            lights: Vec::new(),
+        }
+    }
+}
+
 /// A tool held by a character (or shown in first-person view).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeldTool {
     pub actor: String,
     pub object: ObjectId,
-    pub kind: HeldKind,
+    /// The engine's tool it is (`None`: a game's own, [`hold_custom`]).
+    pub kind: Option<HeldKind>,
+    /// Its poses and its gesture, read at each pose: a game may change them while it is held (a shield raised, a lance couched).
+    pub third: HeldPose,
+    pub first: HeldPose,
+    pub gesture: Gesture,
+    /// How long a gesture lasts (s).
+    pub duration: f64,
     /// The holding part, by its rank among the character's parts; the grip in the tool's own metres.
     hand: usize,
     grip: DVec3,
-    /// Rest orientation relative to the character's facing frame (`+Z` forward, `+Y` up).
-    third_rot: DQuat,
-    /// First-person camera-relative hand offset `[right, up, forward]` (metres).
-    fp_offset: DVec3,
-    /// First-person rest orientation relative to camera basis (`+X` right, `+Y` up, `+Z` forward).
-    fp_rot: DQuat,
     /// Countdown timer (seconds) for swing or recoil animation (`0.0` at rest).
     swing_left: f64,
-    swing_duration: f64,
 }
 
 /// Resolve a desired material name cleanly against the world's palette, falling back to close built-in materials
@@ -308,12 +394,19 @@ fn pose_spec(kind: HeldKind) -> (DVec3, DQuat, DVec3, DQuat, f64) {
 }
 
 /// The part of a character that holds a tool: its right hand (a part named with `hand` and `right`), else its right forearm, else its
-/// last part.
-fn hand_of(world: &VoxelWorld, actor: &str) -> Option<usize> {
-    let a = world.model_actors.list.iter().find(|a| a.id == actor)?;
+/// last part; its left hand or forearm, or the part named, only where it has one.
+fn hand_of(world: &VoxelWorld, actor: &str, holder: &Holder) -> Result<usize, String> {
+    let a = world.model_actors.list.iter().find(|a| a.id == actor).ok_or_else(|| format!("{actor}: no such character"))?;
     let names: Vec<String> = a.data.parts.iter().map(|p| p.name.to_ascii_lowercase()).collect();
-    let find = |what: &str| names.iter().position(|n| n.contains(what) && n.contains("right"));
-    find("hand").or_else(|| find("forearm")).or_else(|| names.len().checked_sub(1))
+    // (its side in full, `right-forearm`, or its initial alone once the part's name is off, `forearmr`, `hand_r`)
+    let sided = |n: &str, what: &str, side: &str| n.contains(side) || n.replacen(what, "", 1).trim_matches(|c: char| !c.is_ascii_alphanumeric()) == &side[..1];
+    let find = |what: &str, side: &str| names.iter().position(|n| n.contains(what) && sided(n, what, side));
+    match holder {
+        Holder::RightHand => find("hand", "right").or_else(|| find("forearm", "right")).or_else(|| names.len().checked_sub(1)),
+        Holder::LeftHand => find("hand", "left").or_else(|| find("forearm", "left")),
+        Holder::Part(name) => a.data.parts.iter().position(|p| &p.name == name),
+    }
+    .ok_or_else(|| format!("{actor}: nothing to hold it with ({holder:?} among {})", names.join(", ")))
 }
 
 /// Place any voxel tool of `kind` in character `actor`'s right hand (carrying a live warm light if `Torch`).
@@ -324,37 +417,83 @@ pub fn hold_tool(
     block_material: Option<&str>,
     torch_look: &TorchLook,
 ) -> Result<HeldTool, String> {
-    let hand = hand_of(world, actor).ok_or_else(|| format!("{actor}: no such character"))?;
-    let prefab = held_prefab(kind, block_material);
-    let dims = tp_scene::prefab_size(&prefab).map_err(|e| e.to_string())?;
-    let palette = &world.palette;
-    let shape = tp_scene::compile_prefab(&prefab, |m| resolve_material(palette, m)).map_err(|e| e.to_string())?;
-    let volume = SparseVolume::from_generator(IVec3::from_array(dims), &shape, None);
-    let oid = world.add_held_object(format!("{actor}/held"), volume, DVec3::ZERO, DQuat::IDENTITY);
+    let mut lights = Vec::new();
     if kind == HeldKind::Torch {
         let c = torch_look.color();
-        world.objects[oid].lights.push(ObjectLight {
+        lights.push(ObjectLight {
             local_pos: TORCH_FLAME,
             color: Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32),
             intensity: 1.0,
             radius: torch_look.radius_m as f32,
         });
     }
-    let (grip, third_rot, fp_offset, fp_rot, swing_duration) = pose_spec(kind);
+    let (grip, third, first_offset, first, duration) = pose_spec(kind);
+    let spec = HeldSpec {
+        shape: HeldShape::Parts(held_prefab(kind, block_material)),
+        holder: Holder::RightHand,
+        grip,
+        third: HeldPose { offset: DVec3::ZERO, rotation: third },
+        first: HeldPose { offset: first_offset, rotation: first },
+        gesture: match kind {
+            HeldKind::Rifle | HeldKind::Flamethrower | HeldKind::WaterHose => Gesture::Recoil,
+            _ => Gesture::Swing,
+        },
+        duration,
+        lights,
+    };
+    Ok(HeldTool { kind: Some(kind), ..hold_custom(world, actor, &spec)? })
+}
+
+/// A game's own tool put in character `actor`'s hand (or on its part): `spec`'s drawing, grip, poses and gesture. The two hands hold a tool
+/// each; what a hand held before is the caller's to put away.
+pub fn hold_custom(world: &mut VoxelWorld, actor: &str, spec: &HeldSpec) -> Result<HeldTool, String> {
+    let hand = hand_of(world, actor, &spec.holder)?;
+    if !(spec.grip.is_finite() && spec.third.offset.is_finite() && spec.first.offset.is_finite() && spec.duration >= 0.0) {
+        return Err("held tool: a grip, offsets and a duration that are numbers".into());
+    }
+    let volume = held_volume(world, &spec.shape)?;
+    if volume.solid_count == 0 {
+        return Err("held tool: its shape is empty".into());
+    }
+    let name = match &spec.holder {
+        Holder::RightHand => format!("{actor}/held"),
+        Holder::LeftHand => format!("{actor}/held-left"),
+        Holder::Part(p) => format!("{actor}/held-{p}"),
+    };
+    let object = world.add_held_object(name, volume, DVec3::ZERO, DQuat::IDENTITY);
+    world.objects[object].lights.extend(spec.lights.iter().copied());
     let held = HeldTool {
         actor: actor.to_string(),
-        object: oid,
-        kind,
+        object,
+        kind: None,
+        third: spec.third,
+        first: spec.first,
+        gesture: spec.gesture,
+        duration: spec.duration,
         hand,
-        grip,
-        third_rot,
-        fp_offset,
-        fp_rot,
+        grip: spec.grip,
         swing_left: 0.0,
-        swing_duration,
     };
     held.after_step(world);
     Ok(held)
+}
+
+/// The cells of a held shape in the world's palette.
+fn held_volume(world: &VoxelWorld, shape: &HeldShape) -> Result<SparseVolume, String> {
+    let palette = &world.palette;
+    match shape {
+        HeldShape::Parts(p) => {
+            let dims = tp_scene::prefab_size(p).map_err(|e| e.to_string())?;
+            let shape = tp_scene::compile_prefab(p, |m| resolve_material(palette, m)).map_err(|e| e.to_string())?;
+            Ok(SparseVolume::from_generator(IVec3::from_array(dims), &shape, None))
+        }
+        HeldShape::Design(d) => {
+            tp_scene::validate_geometry(d, "held tool", Some(palette)).map_err(|e| e.to_string())?;
+            let shape = tp_scene::compile_geometry(d, palette, 1, 1.0, 0, true).map_err(|e| e.to_string())?;
+            Ok(SparseVolume::from_generator(IVec3::from_array(tp_scene::geometry_size(d, 1.0)), &shape, None))
+        }
+        HeldShape::Volume(v) => Ok(v.clone()),
+    }
 }
 
 /// A torch in character `actor`'s right hand, lit (`look`: its light's reach and warmth).
@@ -363,9 +502,9 @@ pub fn hold_torch(world: &mut VoxelWorld, actor: &str, look: &TorchLook) -> Resu
 }
 
 impl HeldTool {
-    /// Start a swing (pickaxe/axe/shovel/block) or recoil (rifle/flamethrower/hose) gesture.
+    /// Start its gesture (a swing, a recoil, a thrust).
     pub fn trigger_swing(&mut self) {
-        self.swing_left = self.swing_duration;
+        self.swing_left = self.duration;
     }
 
     /// Advance the gesture timer by `dt` seconds.
@@ -377,10 +516,10 @@ impl HeldTool {
 
     /// Normalized gesture phase (`0.0` at rest, peaks at `1.0` mid-swing/recoil).
     fn gesture_curve(&self) -> f64 {
-        if self.swing_left <= 0.0 || self.swing_duration <= 0.0 {
+        if self.swing_left <= 0.0 || self.duration <= 0.0 {
             return 0.0;
         }
-        let u = 1.0 - (self.swing_left / self.swing_duration).clamp(0.0, 1.0);
+        let u = 1.0 - (self.swing_left / self.duration).clamp(0.0, 1.0);
         (u * std::f64::consts::PI).sin()
     }
 
@@ -397,12 +536,14 @@ impl HeldTool {
         // (an actor's heading turns its front, +z, toward (sin, cos))
         let facing = DQuat::from_rotation_y(a.yaw.to_radians());
         let swing = self.gesture_curve();
-        let gesture_rot = match self.kind {
-            HeldKind::Rifle | HeldKind::Flamethrower | HeldKind::WaterHose => DQuat::from_rotation_x(-0.14 * swing),
-            _ => DQuat::from_rotation_x(0.95 * swing),
+        let (gesture_rot, push) = match self.gesture {
+            Gesture::Recoil => (DQuat::from_rotation_x(-0.14 * swing), 0.0),
+            Gesture::Swing => (DQuat::from_rotation_x(0.95 * swing), 0.0),
+            Gesture::Thrust => (DQuat::IDENTITY, THRUST * swing),
+            Gesture::Still => (DQuat::IDENTITY, 0.0),
         };
-        let rotation = facing * gesture_rot * self.third_rot;
-        let position = hand - rotation * self.grip;
+        let rotation = facing * gesture_rot * self.third.rotation;
+        let position = hand + facing * (self.third.offset + DVec3::Z * push) - rotation * self.grip;
         world.apply_command(Command::SetPose { object: self.object, position, rotation });
         true
     }
@@ -427,21 +568,19 @@ impl HeldTool {
         let basis = DQuat::from_mat3(&glam::DMat3::from_cols(rgt, u, fwd));
         let swing = self.gesture_curve();
         let breath = 0.004 * (time_s * 2.2).sin();
-        let (recoil_fwd, swing_rot) = match self.kind {
-            HeldKind::Rifle | HeldKind::Flamethrower | HeldKind::WaterHose => (
-                -0.045 * swing,
-                DQuat::from_rotation_x(-0.08 * swing),
-            ),
-            _ => (
-                0.09 * swing,
-                DQuat::from_rotation_x(0.85 * swing) * DQuat::from_rotation_y(-0.22 * swing),
-            ),
+        // (in toward the middle of the view and down a little, but for what is thrust straight or kept still)
+        let (ahead, swing_rot, aside) = match self.gesture {
+            Gesture::Recoil => (-0.045 * swing, DQuat::from_rotation_x(-0.08 * swing), 1.0),
+            Gesture::Swing => (0.09 * swing, DQuat::from_rotation_x(0.85 * swing) * DQuat::from_rotation_y(-0.22 * swing), 1.0),
+            Gesture::Thrust => (THRUST * swing, DQuat::IDENTITY, 0.0),
+            Gesture::Still => (0.0, DQuat::IDENTITY, 0.0),
         };
+        let at = self.first.offset;
         let hand = eye
-            + rgt * (self.fp_offset.x - 0.06 * swing)
-            + u * (self.fp_offset.y + breath - 0.03 * swing)
-            + fwd * (self.fp_offset.z + recoil_fwd);
-        let rotation = basis * swing_rot * self.fp_rot;
+            + rgt * (at.x - 0.06 * swing * aside * at.x.signum())
+            + u * (at.y + breath - 0.03 * swing * aside)
+            + fwd * (at.z + ahead);
+        let rotation = basis * swing_rot * self.first.rotation;
         let position = hand - rotation * self.grip;
         world.apply_command(Command::SetPose { object: self.object, position, rotation });
         true

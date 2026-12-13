@@ -10,14 +10,17 @@
 //!   again by itself when knocked down;
 //! - With others: `--host[=addr]`, `--join=<host:port>`, `--steam-host`, `--steam-join=<id>`, `--name=`; the world kept with `--world=<name>`.
 //!
-//! `exploration-demo [--scene=<id>] [--scenes-dir=<folder>] [--world=<name>] [--shot=<png> [--shot-after=<s>]]`
+//! - A server that does not answer, refuses or closes leaves the player alone on the demo's scene, told why.
+//!
+//! `exploration-demo [--scene=<id>] [--scenes-dir=<folder>] [--world=<name>] [--fov=<degrees>] [--shot=<png> [--shot-after=<s>] [--shot-ui]]`
 
 use std::path::{Path, PathBuf};
 
 use glam::DVec3;
-use tp_game::{Game, GameContext, HostOptions, KeyCode, MouseButton, NetMode, run};
+use tp_game::{Game, GameContext, HostOptions, KeyCode, MouseButton, NetMode, Notice, Session, run};
 use tp_scene::FsAssetSource;
 use tp_scene::weather::{WeatherEvent, WeatherFields, WeatherFront, WeatherLightning, rain_rate, snow_rate};
+use tp_sdk::game::aim::{aim, eyes_of};
 use tp_sdk::game::camera::{CameraRig, ViewMode};
 use tp_sdk::game::character::{CharacterController, character_state};
 use tp_sdk::game::characters::{character_model, remove_character, set_limp, spawn_character};
@@ -118,6 +121,12 @@ struct Demo {
     placing: Option<Placing>,
     /// The weather's revision the panel shows.
     weather_rev: u64,
+    /// The scene played alone when a server does not answer or is lost, the player's nickname, what is said once the next world is there.
+    alone: Option<Session>,
+    /// Whether a world was played already, or a server's asked for: what does not start is then left for that scene.
+    started: bool,
+    nickname: String,
+    said: Option<String>,
 }
 
 /// The furniture (name, prefab) and the vehicles of every scene.
@@ -169,6 +178,10 @@ impl Default for Demo {
             props: None,
             placing: None,
             weather_rev: 0,
+            alone: None,
+            started: false,
+            nickname: "player".into(),
+            said: None,
         }
     }
 }
@@ -411,11 +424,9 @@ impl Demo {
         }
     }
 
-    /// Ray aim along the active view (`reach` m; third-person starts past the character's head).
-    fn aim(&self, cx: &GameContext, reach: f64) -> Aim {
-        let (from, dir) = (cx.view.eye, cx.view.forward());
-        let from = from + dir * if self.player.is_some() && self.rig.mode == ViewMode::ThirdPerson { self.rig.distance } else { 0.0 };
-        Aim { from, dir, reach }
+    /// The ray of the player's tools: from its character toward what the view is on (`reach` m at most), the free camera's own without one.
+    fn aim(&self, cx: &mut GameContext, reach: f64) -> Aim {
+        aim(cx.world, &cx.view, self.player.is_some().then_some(PLAYER), reach)
     }
 
     /// Execute the active hotbar tool along the player's aim.
@@ -860,6 +871,9 @@ impl Demo {
 
 impl Game for Demo {
     fn init(&mut self, cx: &mut GameContext) {
+        // (a session after another: nothing held of the world before)
+        let (alone, nickname, said) = (self.alone.take(), std::mem::take(&mut self.nickname), self.said.take());
+        *self = Demo { alone, nickname, started: true, ..Default::default() };
         let ahead = DVec3::new(cx.view.forward().x, 0.0, cx.view.forward().z).normalize_or_zero() * 3.0;
         // (each player of a game with others a metre and a half to the right of the one before: never born inside another)
         let side = DVec3::new(-ahead.z, 0.0, ahead.x).normalize_or_zero() * 1.5 * f64::from(cx.me());
@@ -896,13 +910,43 @@ impl Game for Demo {
             None => cx.toast("No character model found: free camera"),
         }
         self.free = Some(cx.view);
+        if let Some(line) = said {
+            cx.toast_for(line, 8.0);
+        }
+    }
+
+    /// The server does not answer, refuses this player, or its scene is not here: the demo's own scene alone, the reason said there.
+    fn start_failed(&mut self, why: &str) -> Option<Session> {
+        // (the scene asked for on the command line does not load: an error, nothing played instead)
+        let alone = self.alone.clone().filter(|_| std::mem::replace(&mut self.started, false))?;
+        eprintln!("exploration-demo: {why}");
+        self.said = Some(format!("{why}: playing alone"));
+        Some(alone)
+    }
+
+    fn on_lost(&mut self, cx: &mut GameContext) {
+        let line = self.notice(&Notice::ServerGone).unwrap_or_default();
+        match self.alone.clone() {
+            Some(s) => {
+                self.said = Some(format!("{line}: playing alone"));
+                cx.play(s);
+            }
+            None => cx.toast_for(line, 30.0),
+        }
+    }
+
+    fn on_invited(&mut self, cx: &mut GameContext, address: &str) {
+        cx.toast_for(format!("Joining {address}…"), 10.0);
+        let net = NetMode::Join { address: address.to_string(), nickname: self.nickname.clone() };
+        cx.play(Session { scene: String::new(), net, save: None });
     }
 
     fn fixed_update(&mut self, cx: &mut GameContext) {
         let c = cx.controls;
         if let Some(g) = &self.grabbed {
-            let aim = self.aim(cx, 0.0);
-            g.hold(cx.world, &aim);
+            // (held along the view from the character's eyes: what it aims at may be the body held)
+            let from = eyes_of(cx.world, PLAYER).filter(|_| self.player.is_some()).unwrap_or(cx.view.eye);
+            g.hold(cx.world, &Aim { from, dir: cx.view.forward(), reach: 0.0 });
         }
         let result = match (&mut self.pilot, &mut self.player) {
             (Some(p), _) => p.before_step(cx.world, &c, tp_world::FIXED_DT),
@@ -1072,6 +1116,11 @@ impl Game for Demo {
                 }
                 cx.set_cursor_captured(!self.any_panel_open());
             }
+            // (it let the cursor go; an open panel it closes, the cursor taken again)
+            KeyCode::Escape if self.any_panel_open() => {
+                (self.inventory_open, self.weather_ui.open) = (false, false);
+                cx.set_cursor_captured(true);
+            }
             KeyCode::KeyE => self.toggle_vehicle(cx),
             KeyCode::KeyT => {
                 // Quick-equip the Torch slot (8) if not already selected, else toggle back to Pickaxe (1).
@@ -1186,6 +1235,26 @@ impl Game for Demo {
                             }
                             cx.set_cursor_captured(!self.any_panel_open());
                         }
+                        // (hosting on Steam: its friends online, invited by a click)
+                        #[cfg(feature = "steam")]
+                        if cx.me() == 0 && !cx.players().is_empty() {
+                            ui.menu_button("Invite", |ui| match cx.steam_friends() {
+                                Ok(friends) => {
+                                    for f in friends.iter().filter(|f| f.online).take(24) {
+                                        if ui.button(&f.name).clicked() {
+                                            match cx.steam_invite(f.id) {
+                                                Ok(()) => cx.toast(format!("{} invited", f.name)),
+                                                Err(why) => cx.toast(why),
+                                            }
+                                            ui.close();
+                                        }
+                                    }
+                                }
+                                Err(why) => {
+                                    ui.label(why);
+                                }
+                            });
+                        }
                         let view_lbl = if self.rig.mode == ViewMode::FirstPerson { "1st Person (V)" } else { "3rd Person (V)" };
                         if ui.button(view_lbl).clicked() {
                             self.rig.mode = if self.rig.mode == ViewMode::ThirdPerson {
@@ -1270,7 +1339,7 @@ impl Game for Demo {
                             .stroke(stroke)
                             .inner_margin(egui::Margin::symmetric(8, 5))
                             .show(ui, |ui| {
-                                ui.set_min_width(66.0);
+                                ui.set_width(66.0);
                                 ui.vertical_centered(|ui| {
                                     if let Some(slot) = &self.inventory.hotbar[i] {
                                         let [r, g, b] = slot.swatch;
@@ -1330,6 +1399,8 @@ fn main() {
     // another's; `--name=` the nickname shown to the others)
     let has = |name: &str| args.iter().any(|a| a == &format!("--{name}"));
     let nickname = flag("name").unwrap_or_else(|| "player".into());
+    let mut demo = Demo { nickname: nickname.clone(), ..Default::default() };
+    demo.alone = Some(Session { net: NetMode::Solo, save: None, ..options.session() });
     options.net = if let Some(address) = flag("join") {
         NetMode::Join { address, nickname }
     } else if let Some(id) = flag("steam-join") {
@@ -1355,7 +1426,13 @@ fn main() {
     options.asset_dirs = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scenes")];
     let after = flag("shot-after").and_then(|s| s.parse().ok()).unwrap_or(8.0);
     options.shot = flag("shot").map(|p| (PathBuf::from(p), after));
-    if let Err(e) = run(options, Demo::default()) {
+    options.shot_ui = has("shot-ui");
+    options.steam = has("steam") || has("steam-host") || flag("steam-join").is_some();
+    if let Some(fov) = flag("fov").and_then(|s| s.parse().ok()) {
+        options.settings.fov_deg = fov;
+    }
+    demo.started = matches!(options.net, NetMode::Join { .. });
+    if let Err(e) = run(options, demo) {
         eprintln!("exploration-demo: {e}");
         std::process::exit(1);
     }

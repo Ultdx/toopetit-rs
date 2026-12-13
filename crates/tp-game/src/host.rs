@@ -6,9 +6,14 @@
 //! the steps and its states published after them; `Join` plays a server's world: the scene the server names, made a mirror of it, the
 //! game's commands sent there. The game's code is the same either way.
 //!
-//! Input: the motion keys (WASD or the arrows), Space, Shift, Ctrl and C are held as the game SDK's [`Controls`]; the mouse looks around
-//! while the cursor is captured (a click in the image captures it, Escape lets it go) or while the right button is held. Every other key
-//! and the buttons go to the game.
+//! Input: the keys of [`Keys`] (WASD or the arrows, Space, Shift, Ctrl and C, unless the game chose others) are held as the game SDK's
+//! [`Controls`]; the mouse looks around while the cursor is captured (a click in the image captures it, Escape lets it go) or while the
+//! right button is held. Every key and the buttons go to the game too. The field of view, the keys and the mouse are the game's to
+//! change while it runs ([`HostSettings`]).
+//!
+//! Sessions: what is played (a scene, its save, with whom) is a [`Session`]; a game goes from one to another without its window closing
+//! ([`GameContext::play`]: a menu's "join", back to a game alone), told when one could not start or was lost ([`Game::on_refused`],
+//! [`Game::start_failed`], [`Game::on_lost`]). What the host says to the player are [`Notice`]s and a [`NetLine`], a game's to word.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -40,6 +45,13 @@ pub struct HostOptions {
     pub size: (u32, u32),
     /// `--shot`: the image saved there after so many seconds, then the game closes (a test's, a bench's).
     pub shot: Option<(PathBuf, f64)>,
+    /// `--shot-ui`: the shot with the game's interface over it, as the window shows it (without it, the image alone).
+    pub shot_ui: bool,
+    /// The field of view, the keys, the mouse as the game starts.
+    pub settings: HostSettings,
+    /// Steam started with the game (the `steam` feature), alone too: its friends listed and invited, an invitation accepted told
+    /// ([`Game::on_invited`]).
+    pub steam: bool,
     /// Alone, hosting the world for others, or joining another's.
     pub net: NetMode,
     /// With others: the id the game gives its player's character (`player`), the others' then `player__<their number>`: their
@@ -65,6 +77,133 @@ pub enum NetMode {
     Join { address: String, nickname: String },
 }
 
+/// What the player may set: read and changed by the game at any time ([`GameContext::settings`]), kept from a session to the next.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostSettings {
+    /// The vertical field of view (degrees, 20 to 120).
+    pub fov_deg: f64,
+    pub keys: Keys,
+    /// How far the view turns for one count of the mouse (radians), and whether up looks down.
+    pub mouse: f64,
+    pub invert_y: bool,
+}
+
+impl Default for HostSettings {
+    fn default() -> Self {
+        Self { fov_deg: 48.0, keys: Keys::default(), mouse: 0.0025, invert_y: false }
+    }
+}
+
+/// The keys held as the player's [`Controls`], by their place on the keyboard (`KeyCode::KeyW` is `Z` on a French one); several for one
+/// control, or none: it is then never asked for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keys {
+    pub forward: Vec<KeyCode>,
+    pub back: Vec<KeyCode>,
+    pub left: Vec<KeyCode>,
+    pub right: Vec<KeyCode>,
+    pub jump: Vec<KeyCode>,
+    pub sprint: Vec<KeyCode>,
+    pub slow: Vec<KeyCode>,
+    pub crouch: Vec<KeyCode>,
+    /// Lets the captured cursor go (the game is told of the key too; none: the game does it, [`GameContext::set_cursor_captured`]).
+    pub release: Vec<KeyCode>,
+}
+
+impl Default for Keys {
+    fn default() -> Self {
+        Self {
+            forward: vec![KeyCode::KeyW, KeyCode::ArrowUp],
+            back: vec![KeyCode::KeyS, KeyCode::ArrowDown],
+            left: vec![KeyCode::KeyA, KeyCode::ArrowLeft],
+            right: vec![KeyCode::KeyD, KeyCode::ArrowRight],
+            jump: vec![KeyCode::Space],
+            sprint: vec![KeyCode::ShiftLeft, KeyCode::ShiftRight],
+            slow: vec![KeyCode::ControlLeft, KeyCode::ControlRight],
+            crouch: vec![KeyCode::KeyC],
+            release: vec![KeyCode::Escape],
+        }
+    }
+}
+
+impl Keys {
+    /// What the keys held (`down`) ask for, the view's heading and pitch with it.
+    pub fn controls(&self, down: &[KeyCode], yaw: f64, pitch: f64) -> Controls {
+        let held = |keys: &[KeyCode]| keys.iter().any(|k| down.contains(k));
+        let axis = |a: &[KeyCode], b: &[KeyCode]| f64::from(u8::from(held(a))) - f64::from(u8::from(held(b)));
+        Controls {
+            forward: axis(&self.forward, &self.back),
+            right: axis(&self.right, &self.left),
+            jump: held(&self.jump),
+            sprint: held(&self.sprint),
+            slow: held(&self.slow),
+            crouch: held(&self.crouch),
+            yaw,
+            pitch,
+        }
+    }
+}
+
+/// What is played: a scene, with whom, the file its world is kept in.
+#[derive(Debug, Clone)]
+pub struct Session {
+    /// The scene (joining: the server's, whatever this says).
+    pub scene: String,
+    pub net: NetMode,
+    pub save: Option<PathBuf>,
+}
+
+/// What the host has to tell the player; its words in English are its `Display`, a game's its own ([`Game::notice`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Notice<'a> {
+    /// The server refused a command of this player's, and why (the engine's words).
+    ServerRefused(&'a str),
+    /// What is wrong between this world and the server's.
+    Problem(&'a str),
+    /// The server closed the connection, or answers no more.
+    ServerGone,
+    /// A session asked for could not start, and why.
+    NotStarted(&'a str),
+    /// The world could not be written in its save, and why.
+    NotSaved(&'a str),
+}
+
+impl std::fmt::Display for Notice<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Notice::ServerRefused(why) => write!(f, "The server: {why}"),
+            Notice::Problem(why) => write!(f, "Multiplayer: {why}"),
+            Notice::ServerGone => write!(f, "The server closed the connection"),
+            Notice::NotStarted(why) => write!(f, "{why}"),
+            Notice::NotSaved(why) => write!(f, "The world was not saved: {why}"),
+        }
+    }
+}
+
+/// The state of the game's link to others, shown in a corner; its words in English are its `Display`, a game's its own
+/// ([`Game::net_line`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NetLine<'a> {
+    /// This player's computer is the server.
+    pub hosting: bool,
+    pub players: &'a [(u32, String)],
+    /// The answer's time (ms; 0 hosting), and what was sent (hosting) or received (joined), in bytes.
+    pub ping_ms: f64,
+    pub bytes: u64,
+}
+
+impl std::fmt::Display for NetLine<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = self.players.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
+        let (n, kb) = (self.players.len(), self.bytes as f64 / 1024.0);
+        if self.hosting {
+            write!(f, "hosting · {n} players: {names} · {kb:.0} KB sent")
+        } else {
+            write!(f, "joined · ping {:.0} ms · {n} players: {names} · ↓ {kb:.0} KB", self.ping_ms)
+        }
+    }
+}
+
 /// The game's link to others, as the host keeps it.
 enum Net {
     Solo,
@@ -82,6 +221,9 @@ impl HostOptions {
             shaders_dir: ShaderLibrary::default_dir(),
             size: (1280, 720),
             shot: None,
+            shot_ui: false,
+            settings: HostSettings::default(),
+            steam: false,
             net: NetMode::Solo,
             name_tags: None,
             asset_dirs: Vec::new(),
@@ -89,11 +231,18 @@ impl HostOptions {
             autosave_s: 30.0,
         }
     }
+
+    /// What is played as the game starts.
+    pub fn session(&self) -> Session {
+        Session { scene: self.scene.clone(), net: self.net.clone(), save: self.save.clone() }
+    }
 }
 
 /// A game, as the host calls it.
 pub trait Game: 'static {
-    /// Once, the world loaded and its first image warmed up: the player made, the rules set.
+    /// Once a session, its world loaded and its first image warmed up: the player made, the rules set. Called again for each session the
+    /// game asked for ([`GameContext::play`]), on a world of its own: nothing of the one before is in it (what the game held of it, object
+    /// ids and controllers, is to be let go here).
     fn init(&mut self, cx: &mut GameContext);
     /// Before each step of the world (60 a second): the player's controls given to it (the SDK's controllers).
     fn fixed_update(&mut self, cx: &mut GameContext);
@@ -103,7 +252,36 @@ pub trait Game: 'static {
     fn frame_update(&mut self, cx: &mut GameContext, dt: f64) -> Option<View>;
     /// What happened in the world since the last frame.
     fn on_event(&mut self, _cx: &mut GameContext, _event: &GameEvent) {}
-    /// A key pressed or let go (the motion keys too, after the host took them as controls).
+    /// A session asked for while one runs ([`GameContext::play`]) could not start (the server does not answer, refuses this player, plays
+    /// another version), and why: the present one goes on. Shown for 8 s unless the game does otherwise.
+    fn on_refused(&mut self, cx: &mut GameContext, why: &str) {
+        if let Some(line) = self.notice(&Notice::NotStarted(why)) {
+            cx.toast_for(line, 8.0);
+        }
+    }
+    /// The server of the session closed or answers no more: the world stays as it was last seen, nothing in it moves. Said once, for
+    /// 30 s, unless the game does otherwise (another session: [`GameContext::play`]).
+    fn on_lost(&mut self, cx: &mut GameContext) {
+        if let Some(line) = self.notice(&Notice::ServerGone) {
+            cx.toast_for(line, 30.0);
+        }
+    }
+    /// No session runs and the one asked for could not start (the first one, a scene that does not load), and why: what to play instead.
+    /// `None`: the game closes with that error.
+    fn start_failed(&mut self, _why: &str) -> Option<Session> {
+        None
+    }
+    /// An invitation of a Steam friend's accepted while the game runs ([`HostOptions::steam`]): the address to join ([`NetMode::Join`]).
+    fn on_invited(&mut self, _cx: &mut GameContext, _address: &str) {}
+    /// What the host says to the player, in the game's own words (`None`: nothing is shown).
+    fn notice(&self, notice: &Notice) -> Option<String> {
+        Some(notice.to_string())
+    }
+    /// The line in the corner of a game played with others, in the game's own words (`None`: nothing is shown).
+    fn net_line(&self, line: &NetLine) -> Option<String> {
+        Some(line.to_string())
+    }
+    /// A key pressed or let go (the motion keys too, after the host took them as controls, and the one that let the cursor go).
     fn on_key(&mut self, _cx: &mut GameContext, _key: KeyCode, _pressed: bool) {}
     /// A mouse button pressed or let go in the image (not on the interface; the capturing click not given).
     fn on_button(&mut self, _cx: &mut GameContext, _button: MouseButton, _pressed: bool) {}
@@ -125,6 +303,13 @@ pub struct GameContext<'a> {
     pub scenes_dir: &'a std::path::Path,
     /// Whether the mouse cursor is currently captured for mouselook.
     pub cursor_captured: bool,
+    /// The field of view, the keys, the mouse: changed here, in force from the next frame.
+    pub settings: &'a mut HostSettings,
+    /// The camera as drawn, the image's size (egui's points).
+    camera: Camera,
+    screen: [f32; 2],
+    /// The server being joined ([`Self::play`]).
+    joining: Option<&'a str>,
     asks: &'a mut Asks,
     players: &'a [(u32, String)],
     me: u32,
@@ -154,9 +339,66 @@ struct Asks {
     sun_hour: Option<Option<f32>>,
     public: Option<serde_json::Value>,
     kept: Option<serde_json::Value>,
+    play: Option<Session>,
+    stop_joining: bool,
+}
+
+impl Asks {
+    fn toast(&mut self, message: String, seconds: f64) {
+        self.toast = Some((message, Instant::now() + std::time::Duration::from_secs_f64(seconds.clamp(0.0, 3600.0))));
+    }
+}
+
+/// Where world point `p` is on an image of `w`×`h` seen by camera `c`, and how far ahead it is (m); `None` behind it.
+fn on_image(c: &Camera, w: f64, h: f64, p: DVec3) -> Option<(f64, f64, f64)> {
+    let forward = view_of(c).forward();
+    let right = DVec3::new(c.yaw.cos(), 0.0, c.yaw.sin());
+    let up = right.cross(forward);
+    let d = p - DVec3::from_array(c.eye);
+    let z = d.dot(forward);
+    if z < 0.01 {
+        return None;
+    }
+    let tan = (c.fov_deg as f64 * std::f64::consts::PI / 360.0).tan();
+    let (x, y) = (d.dot(right) / (z * tan * w / h), d.dot(up) / (z * tan));
+    Some(((x + 1.0) * 0.5 * w, (1.0 - y) * 0.5 * h, z))
 }
 
 impl GameContext<'_> {
+    /// Another session asked for: the present one ends (its world saved, its link closed) and [`Game::init`] is called on the new one's
+    /// world. A server is joined while the present session goes on ([`Self::joining`]), which ends only once it answered; what could not
+    /// start is told by [`Game::on_refused`] or [`Game::start_failed`].
+    pub fn play(&mut self, session: Session) {
+        self.asks.play = Some(session);
+    }
+    /// The address of the server being joined, until it answers.
+    pub fn joining(&self) -> Option<&str> {
+        self.joining
+    }
+    /// The server being joined given up.
+    pub fn stop_joining(&mut self) {
+        self.asks.stop_joining = true;
+    }
+    /// The image's size, in the interface's points.
+    pub fn screen(&self) -> [f32; 2] {
+        self.screen
+    }
+    /// Where world point `p` is on the image (the interface's points), and how far ahead of the camera (m); `None`: behind it.
+    pub fn project(&self, p: DVec3) -> Option<([f32; 2], f64)> {
+        on_image(&self.camera, self.screen[0] as f64, self.screen[1] as f64, p).map(|(x, y, z)| ([x as f32, y as f32], z))
+    }
+    /// This player's Steam friends, those playing this game first, then those online ([`HostOptions::steam`], or a game hosted on Steam).
+    pub fn steam_friends(&self) -> Result<Vec<SteamFriend>, String> {
+        steam_friends()
+    }
+    /// Steam friend `id` invited to the game hosted here.
+    pub fn steam_invite(&self, id: u64) -> Result<(), String> {
+        steam_invite(id)
+    }
+    /// [`Self::toast`], for so many seconds.
+    pub fn toast_for(&mut self, message: impl Into<String>, seconds: f64) {
+        self.asks.toast(message.into(), seconds);
+    }
     /// Where this player starts, and what its game had kept with it (a server's player, a saved world's).
     pub fn start(&self) -> &Start {
         self.start
@@ -167,7 +409,7 @@ impl GameContext<'_> {
     }
     /// A line shown at the top of the image for a few seconds.
     pub fn toast(&mut self, message: impl Into<String>) {
-        self.asks.toast = Some((message.into(), Instant::now() + std::time::Duration::from_secs(4)));
+        self.asks.toast(message.into(), 4.0);
     }
     /// The world's palette grew (a model or a vehicle added): the renderer takes it again.
     pub fn palette_grew(&mut self) {
@@ -220,25 +462,39 @@ impl GameContext<'_> {
 pub fn run(options: HostOptions, game: impl Game) -> Result<(), String> {
     let event_loop = EventLoop::new().map_err(|e| format!("event loop: {e}"))?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut host = Host { options, game: Some(Box::new(game)), running: None, failed: None };
+    let mut host = Host { options, gpu: None, game: Some(Box::new(game)), running: None, failed: None };
     event_loop.run_app(&mut host).map_err(|e| format!("event loop: {e}"))?;
     host.failed.map_or(Ok(()), Err)
 }
 
 struct Host {
     options: HostOptions,
+    /// The window's and the game, between two sessions (a session running holds them).
+    gpu: Option<Box<Gpu>>,
     game: Option<Box<dyn Game>>,
     running: Option<Box<Running>>,
     failed: Option<String>,
 }
 
-/// A game running: its window, GPU, renderer, world and what the host keeps between frames.
-struct Running {
+/// The window, the GPU and the renderer, and the player's settings: kept from a session to the next.
+struct Gpu {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     ctx: GpuContext,
     renderer: Box<VoxelRenderer>,
+    settings: HostSettings,
+    shot: Option<(PathBuf, f64)>,
+    shot_ui: bool,
+    steam: bool,
+    egui_ctx: egui::Context,
+    egui_state: egui_winit::State,
+    egui_renderer: egui_wgpu::Renderer,
+}
+
+/// A session running: its world and what the host keeps between frames.
+struct Running {
+    gpu: Box<Gpu>,
     world: Box<VoxelWorld>,
     sync: WorldSync,
     camera: Camera,
@@ -258,66 +514,40 @@ struct Running {
     /// The world's palette the renderer has (its version).
     palette_version: u64,
     name_tags: Option<String>,
-    held: Held,
+    /// The keys down.
+    down: Vec<KeyCode>,
+    /// The server being joined while this session runs, and whether this one's was lost (told once).
+    joining: Option<Joining>,
+    lost: bool,
     captured: bool,
     looking: bool,
     /// A hook ran outside the steps (a key, a button): what it changed is drawn at the next frame.
     touched: bool,
     last: Instant,
     shot: Option<(PathBuf, Instant)>,
-    egui_ctx: egui::Context,
-    egui_state: egui_winit::State,
-    egui_renderer: egui_wgpu::Renderer,
 }
 
-/// The held keys the host turns into controls.
-#[derive(Default)]
-struct Held {
-    forward: bool,
-    back: bool,
-    left: bool,
-    right: bool,
-    jump: bool,
-    sprint: bool,
-    slow: bool,
-    crouch: bool,
+/// A server being joined: on a thread of its own, its welcome waited for.
+struct Joining {
+    session: Session,
+    address: String,
+    thread: std::thread::JoinHandle<Result<tp_net::NetClient, String>>,
 }
 
-impl Held {
-    fn key(&mut self, code: KeyCode, pressed: bool) {
-        match code {
-            KeyCode::KeyW | KeyCode::ArrowUp => self.forward = pressed,
-            KeyCode::KeyS | KeyCode::ArrowDown => self.back = pressed,
-            KeyCode::KeyA | KeyCode::ArrowLeft => self.left = pressed,
-            KeyCode::KeyD | KeyCode::ArrowRight => self.right = pressed,
-            KeyCode::Space => self.jump = pressed,
-            KeyCode::ShiftLeft | KeyCode::ShiftRight => self.sprint = pressed,
-            KeyCode::ControlLeft | KeyCode::ControlRight => self.slow = pressed,
-            KeyCode::KeyC => self.crouch = pressed,
-            _ => {}
-        }
-    }
-    fn controls(&self, camera: &Camera) -> Controls {
-        let axis = |a: bool, b: bool| f64::from(u8::from(a)) - f64::from(u8::from(b));
-        Controls {
-            forward: axis(self.forward, self.back),
-            right: axis(self.right, self.left),
-            jump: self.jump,
-            sprint: self.sprint,
-            slow: self.slow,
-            crouch: self.crouch,
-            yaw: camera.yaw,
-            pitch: camera.pitch,
-        }
-    }
+/// What comes after a frame.
+enum After {
+    Go,
+    Close,
+    /// Another session, its server already joined.
+    Play(Session, Option<Box<tp_net::NetClient>>),
 }
 
 fn view_of(c: &Camera) -> View {
     View { eye: DVec3::from_array(c.eye), yaw: c.yaw, pitch: c.pitch }
 }
 
-impl Running {
-    fn new(window: Arc<Window>, options: &HostOptions, mut game: Box<dyn Game>) -> Result<Box<Self>, String> {
+impl Gpu {
+    fn new(window: Arc<Window>, options: &HostOptions) -> Result<Box<Self>, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("surface: {e}"))?;
         let ctx = GpuContext::new_with_surface(instance, &surface).map_err(|e| format!("GPU: {e}"))?;
@@ -359,22 +589,81 @@ impl Running {
         renderer.tree_lod.coarse_ahead = 4.0;
         renderer.tree_lod.follow_asks = true;
         renderer.tree_lod.prefetch_regions = true;
+        let egui_ctx = egui::Context::default();
+        let egui_state = egui_winit::State::new(
+            egui_ctx.clone(),
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            window.theme(),
+            Some(ctx.device.limits().max_texture_dimension_2d as usize),
+        );
+        let egui_renderer = egui_wgpu::Renderer::new(&ctx.device, format, egui_wgpu::RendererOptions::default());
+        if options.steam {
+            steam_start()?;
+        }
+        Ok(Box::new(Self {
+            window,
+            surface,
+            config,
+            ctx,
+            renderer,
+            settings: options.settings.clone(),
+            shot: options.shot.clone(),
+            shot_ui: options.shot_ui,
+            steam: options.steam,
+            egui_ctx,
+            egui_state,
+            egui_renderer,
+        }))
+    }
+
+    /// The image's size in the interface's points.
+    fn screen(&self) -> [f32; 2] {
+        let ppp = self.window.scale_factor() as f32;
+        [self.config.width as f32 / ppp, self.config.height as f32 / ppp]
+    }
+
+    /// Camera `c` with the player's field of view.
+    fn seen(&self, c: &Camera) -> Camera {
+        let mut c = *c;
+        c.fov_deg = self.settings.fov_deg.clamp(20.0, 120.0) as f32;
+        c
+    }
+}
+
+impl Running {
+    /// The session `options` says, its server already joined (`client`) or joined here: `kept_gpu` and `kept_game` taken once it runs,
+    /// left where they are when it cannot.
+    fn new(
+        kept_gpu: &mut Option<Box<Gpu>>,
+        kept_game: &mut Option<Box<dyn Game>>,
+        options: &HostOptions,
+        client: Option<Box<tp_net::NetClient>>,
+    ) -> Result<Box<Self>, String> {
+        let (gpu, game) = (kept_gpu.as_mut().expect("the window's GPU"), kept_game.as_mut().expect("the game"));
+        let screen = gpu.screen();
+        let Gpu { config, ctx, renderer, settings, shot, .. } = &mut **gpu;
         // (joining: the server's welcome first, its scene the one played)
         let mut net = Net::Solo;
         let mut scene = options.scene.clone();
         if let NetMode::Join { address, nickname } = &options.net {
-            let client = join(address, nickname)?;
+            let client = match client {
+                Some(c) => c,
+                None => Box::new(join(address, nickname)?),
+            };
             scene = client.welcome.as_ref().map(|w| w.scene.clone()).unwrap_or(scene);
-            net = Net::Join(Box::new(client));
+            net = Net::Join(client);
         }
         let source = FsAssetSource::new(&options.scenes_dir);
         let loaded = load_scene(&scene, &source).map_err(|e| format!("scene '{scene}': {e}"))?;
-        let camera = renderer.load_scene(&ctx, &loaded).map_err(|e| format!("renderer: {e}"))?;
-        let _ = renderer.warm_up(&ctx, &camera, config.width, config.height, 32);
+        let mut camera = renderer.load_scene(ctx, &loaded).map_err(|e| format!("renderer: {e}"))?;
+        camera.fov_deg = settings.fov_deg.clamp(20.0, 120.0) as f32;
+        let _ = renderer.warm_up(ctx, &camera, config.width, config.height, 32);
         // (the world as a server and its clients make theirs: `tp_net::game_world`)
         let mut world = Box::new(tp_net::game_world(&loaded, 0));
         if !world.particle_water.particles.is_empty() {
-            if let Some(gpu) = tp_render::WaterPbfGpu::new(&ctx) {
+            if let Some(gpu) = tp_render::WaterPbfGpu::new(ctx) {
                 world.set_water_gpu(Some(Box::new(gpu)));
             }
         }
@@ -384,7 +673,7 @@ impl Running {
         world.vehicle_kits = Some(tp_net::vehicle_kits(sources));
         // (the world as its scene drew it: what a save or a server changes of it drawn as any change)
         let aspect = config.width as f64 / config.height.max(1) as f64;
-        let mut sync = WorldSync::new(&ctx, &mut renderer, &mut world, &camera, aspect);
+        let mut sync = WorldSync::new(ctx, renderer, &mut world, &camera, aspect);
         let base = tp_world::saved::Baseline::of(&world);
         let mut start = Start::default();
         let mut saver = None;
@@ -439,17 +728,7 @@ impl Running {
                 start.at = world.spawn_place(p, 0.5, 6.0).map(|q| (q, start.at.unwrap().1));
             }
         }
-        renderer.extend_palette(&ctx, &world.palette);
-        let egui_ctx = egui::Context::default();
-        let egui_state = egui_winit::State::new(
-            egui_ctx.clone(),
-            egui::ViewportId::ROOT,
-            &window,
-            Some(window.scale_factor() as f32),
-            window.theme(),
-            Some(ctx.device.limits().max_texture_dimension_2d as usize),
-        );
-        let egui_renderer = egui_wgpu::Renderer::new(&ctx.device, format, egui_wgpu::RendererOptions::default());
+        renderer.extend_palette(ctx, &world.palette);
         let mut asks = Asks::default();
         {
             let mut cx = GameContext {
@@ -459,6 +738,10 @@ impl Running {
                 alpha: 0.0,
                 scenes_dir: &options.scenes_dir,
                 cursor_captured: false,
+                settings,
+                camera,
+                screen,
+                joining: None,
                 asks: &mut asks,
                 players: &[],
                 publics: &HashMap::new(),
@@ -471,22 +754,18 @@ impl Running {
             game.init(&mut cx);
         }
         if std::mem::take(&mut asks.palette_grew) {
-            renderer.extend_palette(&ctx, &world.palette);
+            renderer.extend_palette(ctx, &world.palette);
         }
         let palette_version = world.palette.version();
-        sync.objects(&mut world, &mut renderer);
-        let shot = options.shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + std::time::Duration::from_secs_f64(*s)));
+        sync.objects(&mut world, renderer);
+        let shot = shot.as_ref().map(|(p, s)| (p.clone(), Instant::now() + std::time::Duration::from_secs_f64(*s)));
         Ok(Box::new(Self {
-            window,
-            surface,
-            config,
-            ctx,
-            renderer,
+            gpu: kept_gpu.take().expect("the window's GPU"),
+            game: kept_game.take().expect("the game"),
             world,
             sync,
             camera,
             scenes_dir: options.scenes_dir.clone(),
-            game,
             pump: EventPump::new(),
             asks,
             me: match &net {
@@ -502,27 +781,31 @@ impl Running {
             autosave_s: options.autosave_s.max(1.0),
             palette_version,
             name_tags: options.name_tags.clone(),
-            held: Held::default(),
+            down: Vec::new(),
+            joining: None,
+            lost: false,
             captured: false,
             looking: false,
             touched: false,
             last: Instant::now(),
             shot,
-            egui_ctx,
-            egui_state,
-            egui_renderer,
         }))
     }
 
     /// The game's hook `f` called with a context of this frame.
     fn call<R>(&mut self, alpha: f64, f: impl FnOnce(&mut dyn Game, &mut GameContext) -> R) -> R {
+        let (screen, camera) = (self.gpu.screen(), self.gpu.seen(&self.camera));
         let mut cx = GameContext {
             world: &mut self.world,
-            controls: self.held.controls(&self.camera),
+            controls: self.gpu.settings.keys.controls(&self.down, self.camera.yaw, self.camera.pitch),
             view: view_of(&self.camera),
             alpha,
             scenes_dir: &self.scenes_dir,
             cursor_captured: self.captured,
+            settings: &mut self.gpu.settings,
+            camera,
+            screen,
+            joining: self.joining.as_ref().map(|j| j.address.as_str()),
             asks: &mut self.asks,
             players: &self.players,
             me: self.me,
@@ -542,18 +825,22 @@ impl Running {
 
     fn capture(&mut self, on: bool) {
         let grab = if on { CursorGrabMode::Locked } else { CursorGrabMode::None };
-        let ok = self.window.set_cursor_grab(grab).or_else(|_| self.window.set_cursor_grab(if on { CursorGrabMode::Confined } else { grab }));
+        let ok = self.gpu.window.set_cursor_grab(grab).or_else(|_| self.gpu.window.set_cursor_grab(if on { CursorGrabMode::Confined } else { grab }));
         self.captured = on && ok.is_ok();
-        self.window.set_cursor_visible(!self.captured);
+        self.gpu.window.set_cursor_visible(!self.captured);
     }
 
-    /// A frame: the steps due, the world drawn as it is, the events, the camera, the image and the interface. `true`: the game closes.
-    fn frame(&mut self) -> bool {
+    /// A frame: the steps due, the world drawn as it is, the events, the camera, the image and the interface; what comes after it.
+    fn frame(&mut self) -> After {
+        if let After::Play(s, c) = self.joined() {
+            return After::Play(s, c);
+        }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().clamp(1e-4, 0.1);
         self.last = now;
         self.world.focus = DVec3::from_array(self.camera.eye);
         // (the others: their frames before the steps, a state of the world after them)
+        let mut lost = false;
         match &mut self.net {
             Net::Host(server) => {
                 server.receive(&mut self.world);
@@ -564,19 +851,25 @@ impl Running {
             Net::Join(client) => {
                 client.pump(&mut self.world);
                 // (what the server refused, and what is wrong with this world, shown)
-                if let Some((_, why)) = client.replies.drain(..).last() {
-                    self.asks.toast = Some((format!("The server: {why}"), Instant::now() + std::time::Duration::from_secs(4)));
+                if let Some(line) = client.replies.drain(..).last().and_then(|(_, why)| self.game.notice(&Notice::ServerRefused(&why))) {
+                    self.asks.toast(line, 4.0);
                 }
-                if let Some(p) = &client.problem {
-                    self.asks.toast = Some((format!("Multiplayer: {p}"), Instant::now() + std::time::Duration::from_secs(2)));
+                if let Some(line) = client.problem.as_ref().and_then(|p| self.game.notice(&Notice::Problem(p))) {
+                    self.asks.toast(line, 2.0);
                 }
                 self.players.clone_from(&client.players);
                 self.publics = client.publics.iter().map(|(k, v)| (*k, v.clone())).collect();
-                if !client.is_open() && !self.asks.quit {
-                    self.asks.toast = Some(("The server closed the connection".into(), Instant::now() + std::time::Duration::from_secs(30)));
-                }
+                lost = !client.is_open() && !self.asks.quit && !std::mem::replace(&mut self.lost, !client.is_open());
             }
             Net::Solo => {}
+        }
+        if lost {
+            self.call(0.0, |g, cx| g.on_lost(cx));
+        }
+        if self.gpu.steam {
+            if let Some(address) = steam_invited() {
+                self.call(0.0, |g, cx| g.on_invited(cx, &address));
+            }
         }
         let steps = self.world.pace.advance(dt);
         for i in 0..steps {
@@ -614,77 +907,78 @@ impl Running {
         if self.saver.as_mut().is_some_and(|s| s.due(self.autosave_s)) {
             self.save();
         }
-        let aspect = self.config.width as f64 / self.config.height.max(1) as f64;
-        self.sync.water(&self.ctx, &mut self.renderer, &mut self.world, &self.camera, aspect);
+        let aspect = self.gpu.config.width as f64 / self.gpu.config.height.max(1) as f64;
+        self.sync.water(&self.gpu.ctx, &mut self.gpu.renderer, &mut self.world, &self.camera, aspect);
         // (the world's events and the game's own, then the camera where the game puts it)
         let mut events = std::mem::take(&mut self.asks.events);
         events.extend(self.pump.take(&mut self.world, DVec3::from_array(self.camera.eye)));
         let alpha = (self.world.pace.accumulator / FIXED_DT).clamp(0.0, 1.0);
         for e in &events {
             if let GameEvent::Blast { point, radius, .. } = e {
-                self.renderer.shockwave(point.to_array(), 3.0 + radius * 4.0, 0.045, self.world.time_s);
+                self.gpu.renderer.shockwave(point.to_array(), 3.0 + radius * 4.0, 0.045, self.world.time_s);
             }
             self.call(alpha, |g, cx| g.on_event(cx, e));
         }
         if let Some(v) = self.call(alpha, |g, cx| g.frame_update(cx, dt)) {
             (self.camera.eye, self.camera.yaw, self.camera.pitch) = (v.eye.to_array(), v.yaw, v.pitch);
         }
+        self.camera = self.gpu.seen(&self.camera);
         // (the palette grown: by the game's models, by a vehicle another player added, by its server's)
         let version = self.world.palette.version();
         if std::mem::take(&mut self.asks.palette_grew) || version != self.palette_version {
             self.palette_version = version;
-            self.renderer.extend_palette(&self.ctx, &self.world.palette);
+            self.gpu.renderer.extend_palette(&self.gpu.ctx, &self.world.palette);
         }
         // Always sync moving poses at sub-step `alpha` so animated characters, held tools, and
         // vehicles glide smoothly in lockstep with `CameraRig` at high refresh rates.
         let _ = std::mem::take(&mut self.touched);
-        self.sync.objects_at(&mut self.world, &mut self.renderer, alpha);
-        self.sync.terrain(&mut self.world, &mut self.renderer);
-        self.renderer.options.time_of_day = self.world.sun_hour;
+        self.sync.objects_at(&mut self.world, &mut self.gpu.renderer, alpha);
+        self.sync.terrain(&mut self.world, &mut self.gpu.renderer);
+        self.gpu.renderer.options.time_of_day = self.world.sun_hour;
         let mut shakes = std::mem::take(&mut self.asks.shakes);
         let shaken = crate::shake_camera(&self.camera, &mut shakes);
         self.asks.shakes = shakes;
 
-        let output = match self.surface.get_current_texture() {
+        let output = match self.gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.ctx.device, &self.config);
-                return false;
+                self.gpu.surface.configure(&self.gpu.ctx.device, &self.gpu.config);
+                return After::Go;
             }
-            _ => return false,
+            _ => return After::Go,
         };
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let (w, h) = (self.config.width, self.config.height);
+        let (w, h) = (self.gpu.config.width, self.gpu.config.height);
         let time = self.world.time_s as f32;
-        let _ = self.renderer.render_frame(&self.ctx, &shaken, &view, w, h, time);
-        let mut done = false;
-        if let Some((path, at)) = self.shot.clone() {
-            if Instant::now() >= at {
-                let target = tp_render::OffscreenTarget::with_format(&self.ctx.device, w, h, self.config.format);
-                let _ = self.renderer.render_frame(&self.ctx, &shaken, &target.view, w, h, time);
-                match target.save_png(&self.ctx, &path) {
-                    Ok(()) => println!("frame saved to {}", path.display()),
-                    Err(e) => eprintln!("frame not saved: {e}"),
-                }
-                done = true;
-            }
-        }
+        let _ = self.gpu.renderer.render_frame(&self.gpu.ctx, &shaken, &view, w, h, time);
+        // (the shot: the same frame drawn again offscreen, the interface over it with `shot_ui`)
+        let shot = self.shot.take_if(|(_, at)| Instant::now() >= *at).map(|(path, _)| {
+            let target = tp_render::OffscreenTarget::with_format(&self.gpu.ctx.device, w, h, self.gpu.config.format);
+            let _ = self.gpu.renderer.render_frame(&self.gpu.ctx, &shaken, &target.view, w, h, time);
+            (target, path)
+        });
 
         // (the game's interface, the toast over it)
-        let raw = self.egui_state.take_egui_input(&self.window);
-        let egui_ctx = self.egui_ctx.clone();
+        let gpu = &mut *self.gpu;
+        let raw = gpu.egui_state.take_egui_input(&gpu.window);
+        let egui_ctx = self.gpu.egui_ctx.clone();
         let mut asks = std::mem::take(&mut self.asks);
         let status = self.net_status();
         let tags = self.name_tags_now(&shaken);
-        let ppp = self.window.scale_factor() as f32;
+        let ppp = self.gpu.window.scale_factor() as f32;
+        let screen = self.gpu.screen();
         let full = {
             let mut cx = GameContext {
                 world: &mut self.world,
-                controls: self.held.controls(&self.camera),
+                controls: self.gpu.settings.keys.controls(&self.down, self.camera.yaw, self.camera.pitch),
                 view: view_of(&self.camera),
                 alpha,
                 scenes_dir: &self.scenes_dir,
                 cursor_captured: self.captured,
+                settings: &mut self.gpu.settings,
+                camera: shaken,
+                screen,
+                joining: self.joining.as_ref().map(|j| j.address.as_str()),
                 asks: &mut asks,
                 players: &self.players,
                 me: self.me,
@@ -724,20 +1018,22 @@ impl Running {
         if let Some(hour) = self.asks.sun_hour.take() {
             self.world.apply_command(tp_world::Command::SunHour { hour });
         }
-        self.egui_state.handle_platform_output(&self.window, full.platform_output);
-        let clipped = self.egui_ctx.tessellate(full.shapes, self.window.scale_factor() as f32);
-        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: self.window.scale_factor() as f32 };
-        let mut enc = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("tp-game-egui") });
+        let gpu = &mut *self.gpu;
+        gpu.egui_state.handle_platform_output(&gpu.window, full.platform_output);
+        let clipped = self.gpu.egui_ctx.tessellate(full.shapes, self.gpu.window.scale_factor() as f32);
+        let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: self.gpu.window.scale_factor() as f32 };
+        let mut enc = self.gpu.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("tp-game-egui") });
         for (id, delta) in &full.textures_delta.set {
-            self.egui_renderer.update_texture(&self.ctx.device, &self.ctx.queue, *id, delta);
+            self.gpu.egui_renderer.update_texture(&self.gpu.ctx.device, &self.gpu.ctx.queue, *id, delta);
         }
-        self.egui_renderer.update_buffers(&self.ctx.device, &self.ctx.queue, &mut enc, &clipped, &screen);
-        {
+        self.gpu.egui_renderer.update_buffers(&self.gpu.ctx.device, &self.gpu.ctx.queue, &mut enc, &clipped, &screen);
+        let over = shot.as_ref().filter(|_| self.gpu.shot_ui).map(|(target, _)| &target.view);
+        for view in std::iter::once(&view).chain(over) {
             let mut pass = enc
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("tp-game-egui-pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
+                        view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
@@ -748,14 +1044,50 @@ impl Running {
                     multiview_mask: None,
                 })
                 .forget_lifetime();
-            self.egui_renderer.render(&mut pass, &clipped, &screen);
+            self.gpu.egui_renderer.render(&mut pass, &clipped, &screen);
         }
-        self.ctx.queue.submit(Some(enc.finish()));
+        self.gpu.ctx.queue.submit(Some(enc.finish()));
         for id in &full.textures_delta.free {
-            self.egui_renderer.free_texture(id);
+            self.gpu.egui_renderer.free_texture(id);
         }
         output.present();
-        done || self.asks.quit
+        if let Some((target, path)) = &shot {
+            match target.save_png(&self.gpu.ctx, path) {
+                Ok(()) => println!("frame saved to {}", path.display()),
+                Err(e) => eprintln!("frame not saved: {e}"),
+            }
+        }
+        if shot.is_some() || self.asks.quit {
+            return After::Close;
+        }
+        if std::mem::take(&mut self.asks.stop_joining) {
+            self.joining = None;
+        }
+        match self.asks.play.take() {
+            None => After::Go,
+            // (a server: joined on a thread, this session going on until it answers)
+            Some(session) => match session.net.clone() {
+                NetMode::Join { address, nickname } => {
+                    let to = address.clone();
+                    let thread = std::thread::spawn(move || join(&to, &nickname));
+                    self.joining = Some(Joining { session, address, thread });
+                    After::Go
+                }
+                _ => After::Play(session, None),
+            },
+        }
+    }
+
+    /// The server being joined, once it answered: its session, or the game told why not.
+    fn joined(&mut self) -> After {
+        let Some(j) = self.joining.take_if(|j| j.thread.is_finished()) else { return After::Go };
+        let why = match j.thread.join() {
+            Ok(Ok(client)) => return After::Play(j.session, Some(Box::new(client))),
+            Ok(Err(why)) => why,
+            Err(_) => "the connection failed".into(),
+        };
+        self.call(0.0, |g, cx| g.on_refused(cx, &why));
+        After::Go
     }
 }
 
@@ -778,7 +1110,9 @@ impl Running {
             _ => mine == Some(id),
         };
         if let Err(e) = saver.save(&self.world, &players, &theirs) {
-            self.asks.toast = Some((format!("The world was not saved: {e}"), Instant::now() + std::time::Duration::from_secs(8)));
+            if let Some(line) = self.game.notice(&Notice::NotSaved(&e.to_string())) {
+                self.asks.toast(line, 8.0);
+            }
         }
     }
 
@@ -813,14 +1147,7 @@ impl Running {
         if matches!(self.net, Net::Solo) {
             return Vec::new();
         }
-        let (w, h) = (self.config.width as f64, self.config.height as f64);
-        let (sy, cy) = c.yaw.sin_cos();
-        let cp = c.pitch.cos();
-        let forward = DVec3::new(sy * cp, c.pitch.sin(), -cy * cp);
-        let right = forward.cross(DVec3::Y).normalize_or_zero();
-        let up = right.cross(forward);
-        let tan = (c.fov_deg as f64 * std::f64::consts::PI / 360.0).tan();
-        let eye = DVec3::from_array(c.eye);
+        let (w, h) = (self.gpu.config.width as f64, self.gpu.config.height as f64);
         let mut out = Vec::new();
         for (handle, name) in &self.players {
             if *handle == self.me {
@@ -829,35 +1156,24 @@ impl Running {
             let id = format!("{base}__{handle}");
             let Some(a) = self.world.model_actors.list.iter().find(|a| a.id == id) else { continue };
             let height = a.capsule.map_or(1.7, |k| k[0]);
-            let d = DVec3::from_array(a.p) + DVec3::Y * (height + 0.35) - eye;
-            let z = d.dot(forward);
-            if z < 0.3 || z > 120.0 {
-                continue;
-            }
-            let (x, y) = (d.dot(right) / (z * tan * w / h), d.dot(up) / (z * tan));
-            if x.abs() > 1.1 || y.abs() > 1.1 {
+            let Some((x, y, z)) = on_image(c, w, h, DVec3::from_array(a.p) + DVec3::Y * (height + 0.35)) else { continue };
+            if !(0.3..=120.0).contains(&z) || (x / w - 0.5).abs() > 0.55 || (y / h - 0.5).abs() > 0.55 {
                 continue;
             }
             let fade = (1.0 - (z - 40.0).max(0.0) / 80.0).clamp(0.25, 1.0) as f32;
-            out.push((((x + 1.0) * 0.5 * w) as f32, ((1.0 - y) * 0.5 * h) as f32, name.clone(), fade));
+            out.push((x as f32, y as f32, name.clone(), fade));
         }
         out
     }
 
-    /// The line the host shows of the game's link (`None` alone): its role, its players, its ping and traffic.
+    /// The line the host shows of the game's link (`None` alone), in the game's words.
     fn net_status(&self) -> Option<String> {
-        let names = |p: &[(u32, String)]| p.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
-        match &self.net {
-            Net::Solo => None,
-            Net::Host(s) => Some(format!("hosting · {} players: {} · {:.0} KB sent", self.players.len(), names(&self.players), s.stats.bytes as f64 / 1024.0)),
-            Net::Join(c) => Some(format!(
-                "joined · ping {:.0} ms · {} players: {} · ↓ {:.0} KB",
-                c.stats.rtt_ms,
-                self.players.len(),
-                names(&self.players),
-                c.stats.bytes_in as f64 / 1024.0
-            )),
-        }
+        let players = &self.players[..];
+        self.game.net_line(&match &self.net {
+            Net::Solo => return None,
+            Net::Host(s) => NetLine { hosting: true, players, ping_ms: 0.0, bytes: s.stats.bytes },
+            Net::Join(c) => NetLine { hosting: false, players, ping_ms: c.stats.rtt_ms, bytes: c.stats.bytes_in },
+        })
     }
 }
 
@@ -922,6 +1238,55 @@ fn steam_connect(_id: &str) -> Result<Box<dyn tp_net::Connection>, String> {
     Err("built without Steam (the `steam` feature)".into())
 }
 
+/// A Steam friend, as a list to invite from shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteamFriend {
+    pub id: u64,
+    pub name: String,
+    pub online: bool,
+    /// Playing this very game now.
+    pub playing: bool,
+}
+
+#[cfg(feature = "steam")]
+mod steam {
+    use super::SteamFriend;
+
+    pub fn steam_start() -> Result<(), String> {
+        tp_net::steam::start(None)
+    }
+    pub fn steam_friends() -> Result<Vec<SteamFriend>, String> {
+        Ok(tp_net::steam::friends()?.into_iter().map(|f| SteamFriend { id: f.id, name: f.name, online: f.online, playing: f.playing }).collect())
+    }
+    pub fn steam_invite(id: u64) -> Result<(), String> {
+        tp_net::steam::invite(id)
+    }
+    pub fn steam_invited() -> Option<String> {
+        tp_net::steam::invited()
+    }
+}
+
+#[cfg(not(feature = "steam"))]
+mod steam {
+    use super::SteamFriend;
+
+    const WITHOUT: &str = "built without Steam (the `steam` feature)";
+
+    pub fn steam_start() -> Result<(), String> {
+        Err(WITHOUT.into())
+    }
+    pub fn steam_friends() -> Result<Vec<SteamFriend>, String> {
+        Err(WITHOUT.into())
+    }
+    pub fn steam_invite(_id: u64) -> Result<(), String> {
+        Err(WITHOUT.into())
+    }
+    pub fn steam_invited() -> Option<String> {
+        None
+    }
+}
+use steam::{steam_friends, steam_invite, steam_invited, steam_start};
+
 /// The server of the world played here: QUIC on `bind` (`0.0.0.0:7777` by default), Steam's P2P with `steam`.
 fn host(scene: &str, bind: Option<&str>, steam: bool, nickname: &str, spawn: (DVec3, f64)) -> Result<tp_net::NetServer, String> {
     let mut options = tp_net::ServerOptions::new(scene);
@@ -939,12 +1304,39 @@ fn host(scene: &str, bind: Option<&str>, steam: bool, nickname: &str, spawn: (DV
     Ok(server)
 }
 
+/// How many sessions are tried one after the other before the game closes (each the answer of [`Game::start_failed`] to the last).
+const STARTS_MOST: usize = 4;
+
+impl Host {
+    /// The session the options say started, or what the game says to play instead; `false`: none, the game closes.
+    fn open(&mut self, mut client: Option<Box<tp_net::NetClient>>) -> bool {
+        for _ in 0..STARTS_MOST {
+            let why = match Running::new(&mut self.gpu, &mut self.game, &self.options, client.take()) {
+                Ok(r) => {
+                    (self.running, self.failed) = (Some(r), None);
+                    return true;
+                }
+                Err(e) => e,
+            };
+            let instead = self.game.as_mut().and_then(|g| g.start_failed(&why));
+            self.failed = Some(why);
+            let Some(s) = instead else { return false };
+            self.take(s);
+        }
+        false
+    }
+
+    /// What is played from now on.
+    fn take(&mut self, s: Session) {
+        (self.options.scene, self.options.net, self.options.save) = (s.scene, s.net, s.save);
+    }
+}
+
 impl ApplicationHandler for Host {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.running.is_some() {
+        if self.running.is_some() || self.gpu.is_some() {
             return;
         }
-        let Some(game) = self.game.take() else { return };
         let (w, h) = self.options.size;
         let attrs = Window::default_attributes().with_title(self.options.title.clone()).with_inner_size(PhysicalSize::new(w, h));
         let window = match event_loop.create_window(attrs) {
@@ -954,33 +1346,50 @@ impl ApplicationHandler for Host {
                 return event_loop.exit();
             }
         };
-        match Running::new(window, &self.options, game) {
-            Ok(r) => self.running = Some(r),
+        match Gpu::new(window, &self.options) {
+            Ok(gpu) => self.gpu = Some(gpu),
             Err(e) => {
                 self.failed = Some(e);
-                event_loop.exit();
+                return event_loop.exit();
             }
+        }
+        if !self.open(None) {
+            event_loop.exit();
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         let Some(r) = self.running.as_mut() else { return };
-        let resp = r.egui_state.on_window_event(&r.window, &event);
+        let resp = r.gpu.egui_state.on_window_event(&r.gpu.window, &event);
         match event {
             WindowEvent::CloseRequested => {
                 r.close();
                 event_loop.exit();
             }
             WindowEvent::Resized(size) if size.width > 0 && size.height > 0 => {
-                (r.config.width, r.config.height) = (size.width, size.height);
-                r.surface.configure(&r.ctx.device, &r.config);
+                (r.gpu.config.width, r.gpu.config.height) = (size.width, size.height);
+                r.gpu.surface.configure(&r.gpu.ctx.device, &r.gpu.config);
             }
-            WindowEvent::RedrawRequested => {
-                if r.frame() {
+            WindowEvent::RedrawRequested => match r.frame() {
+                After::Go => {}
+                After::Close => {
                     r.close();
                     event_loop.exit();
                 }
-            }
+                // (this session ended as a game closing: saved, its link closed; its world freed on a thread of its own)
+                After::Play(session, client) => {
+                    r.close();
+                    r.capture(false);
+                    let Some(r) = self.running.take() else { return };
+                    let Running { gpu, game, world, .. } = *r;
+                    tp_render::drop_later(world);
+                    (self.gpu, self.game) = (Some(gpu), Some(game));
+                    self.take(session);
+                    if !self.open(client) {
+                        event_loop.exit();
+                    }
+                }
+            },
             WindowEvent::MouseInput { button, state, .. } => {
                 let pressed = state == ElementState::Pressed;
                 if button == MouseButton::Right {
@@ -1016,10 +1425,13 @@ impl ApplicationHandler for Host {
                 if resp.consumed && pressed && !r.captured {
                     return;
                 }
-                if code == KeyCode::Escape && pressed {
-                    return r.capture(false);
+                if pressed && r.captured && r.gpu.settings.keys.release.contains(&code) {
+                    r.capture(false);
                 }
-                r.held.key(code, pressed);
+                r.down.retain(|&k| k != code);
+                if pressed {
+                    r.down.push(code);
+                }
                 if !key.repeat {
                     let alpha = (r.world.pace.accumulator / FIXED_DT).clamp(0.0, 1.0);
                     r.call(alpha, |g, cx| g.on_key(cx, code, pressed));
@@ -1027,7 +1439,7 @@ impl ApplicationHandler for Host {
                 }
             }
             WindowEvent::Focused(false) => {
-                r.held = Held::default();
+                r.down.clear();
                 r.capture(false);
             }
             _ => {}
@@ -1038,15 +1450,54 @@ impl ApplicationHandler for Host {
         let Some(r) = self.running.as_mut() else { return };
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
             if r.captured || r.looking {
-                r.camera.yaw += dx * 0.0025;
-                r.camera.pitch = (r.camera.pitch - dy * 0.0025).clamp(-1.54, 1.54);
+                let (turn, down) = (r.gpu.settings.mouse, if r.gpu.settings.invert_y { -1.0 } else { 1.0 });
+                r.camera.yaw += dx * turn;
+                r.camera.pitch = (r.camera.pitch - dy * turn * down).clamp(-1.54, 1.54);
             }
         }
     }
 
     fn about_to_wait(&mut self, _el: &ActiveEventLoop) {
         if let Some(r) = self.running.as_ref() {
-            r.window.request_redraw();
+            r.gpu.window.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_the_games_to_choose() {
+        let mut keys = Keys::default();
+        let c = keys.controls(&[KeyCode::KeyW, KeyCode::ArrowUp, KeyCode::Space], 1.0, 0.5);
+        assert_eq!((c.forward, c.right, c.jump, c.crouch, c.yaw, c.pitch), (1.0, 0.0, true, false, 1.0, 0.5));
+        // (one of two keys of a control let go: still held; both ways at once: neither)
+        assert_eq!(keys.controls(&[KeyCode::ArrowUp], 0.0, 0.0).forward, 1.0);
+        assert_eq!(keys.controls(&[KeyCode::KeyW, KeyCode::KeyS], 0.0, 0.0).forward, 0.0);
+        (keys.jump, keys.crouch) = (vec![KeyCode::KeyQ], Vec::new());
+        let c = keys.controls(&[KeyCode::Space, KeyCode::KeyC, KeyCode::KeyQ], 0.0, 0.0);
+        assert!(c.jump && !c.crouch && !keys.controls(&[KeyCode::Space], 0.0, 0.0).jump);
+    }
+
+    #[test]
+    fn a_point_of_the_world_is_found_on_the_image() {
+        let c = Camera { eye: [10.0, 2.0, 5.0], yaw: 0.0, pitch: 0.0, fov_deg: 90.0, ..Camera::look_at([0.0; 3], [0.0, 0.0, -1.0], 90.0) };
+        // (it looks along −z: the middle; at 45° up, the top edge; 1 m right at 2 m, a quarter of the height from the middle)
+        let at = |x: f64, y: f64, z: f64| on_image(&c, 1600.0, 900.0, DVec3::new(x, y, z));
+        let near = |a: Option<(f64, f64, f64)>, b: (f64, f64, f64)| a.is_some_and(|a| (a.0 - b.0).abs() + (a.1 - b.1).abs() + (a.2 - b.2).abs() < 1e-6);
+        assert!(near(at(10.0, 2.0, 0.0), (800.0, 450.0, 5.0)));
+        assert!(near(at(10.0, 5.0, 2.0), (800.0, 0.0, 3.0)));
+        assert!(near(at(11.0, 2.0, 3.0), (1025.0, 450.0, 2.0)));
+        assert!(at(10.0, 2.0, 6.0).is_none(), "behind");
+    }
+
+    #[test]
+    fn the_hosts_words_in_english() {
+        let players = [(0, "Ann".to_string()), (1, "Bob".to_string())];
+        let line = NetLine { hosting: true, players: &players, ping_ms: 0.0, bytes: 2048 };
+        assert_eq!(line.to_string(), "hosting · 2 players: Ann, Bob · 2 KB sent");
+        assert_eq!(Notice::ServerGone.to_string(), "The server closed the connection");
     }
 }

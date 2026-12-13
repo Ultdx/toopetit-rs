@@ -14,7 +14,7 @@ use tp_sdk::game::characters::{remove_character, spawn_character};
 use tp_sdk::game::construction::Construction;
 use tp_sdk::game::events::GameEvent;
 use tp_sdk::game::grab::grab;
-use tp_sdk::game::held::hold_torch;
+use tp_sdk::game::held::{Gesture, HeldPose, HeldShape, HeldSpec, HeldTool, Holder, hold_custom, hold_torch};
 use tp_sdk::game::input::Controls;
 use tp_sdk::game::tools::Aim;
 use tp_sdk::game::torches::TorchLook;
@@ -164,6 +164,48 @@ fn a_character_carries_a_torch_crouches_and_drives_with_its_telemetry() {
     let cockpit = rig.chase(&w, added.object, v.target, v.distance, v.heading, 0.0, 1.0);
     let (lo, hi) = w.objects[added.object].world_aabb();
     assert!(cockpit.eye.y > hi.y - 0.2 && cockpit.eye.x > lo.x && cockpit.eye.x < hi.x, "over the car: {} in {lo}..{hi}", cockpit.eye);
+}
+
+#[test]
+fn a_games_own_tools_are_held_one_in_each_hand() {
+    let Some(source) = oracle() else { return };
+    let mut w = world();
+    let m = read_scene_model("test-models", "human", &source).unwrap().unwrap();
+    w.add_model(&m).unwrap();
+    spawn_character(&mut w, "hero", "human", None, DVec3::new(0.0, 0.05, 0.0), 0.0).unwrap();
+    let parts = |v: serde_json::Value| HeldShape::Parts(serde_json::from_value(v).unwrap());
+    // (a spear 2 m long gripped in its middle, pointing forward; a shield on the left side)
+    let mut spear = HeldSpec::new(parts(serde_json::json!({ "parts": [{ "at": [0, 0, 0], "size": [3, 200, 3], "material": "wood" }] })), DVec3::new(0.015, 1.0, 0.015));
+    spear.third.rotation = glam::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2);
+    (spear.gesture, spear.duration) = (Gesture::Thrust, 0.5);
+    let mut shield = HeldSpec::new(parts(serde_json::json!({ "parts": [{ "at": [0, 0, 0], "size": [60, 60, 4], "material": "wood" }] })), DVec3::new(0.3, 0.3, 0.02));
+    (shield.holder, shield.gesture) = (Holder::LeftHand, Gesture::Still);
+    shield.third = HeldPose { offset: DVec3::new(0.1, 0.0, 0.0), rotation: glam::DQuat::IDENTITY };
+    let mut spear = hold_custom(&mut w, "hero", &spear).unwrap();
+    let mut held = hold_custom(&mut w, "hero", &shield).unwrap();
+    assert!(w.objects[spear.object].name != w.objects[held.object].name && spear.kind.is_none());
+    let middle = |w: &VoxelWorld, t: &HeldTool| {
+        let o = &w.objects[t.object];
+        o.position + o.rotation * (o.volume.dims.as_dvec3() * 0.005)
+    };
+    // (an actor of heading 0 looks along +z, its left is +x)
+    let (s0, h0) = (middle(&w, &spear), middle(&w, &held));
+    assert!(h0.x > s0.x + 0.2, "one in each hand: {s0} {h0}");
+    let tip = w.objects[spear.object].rotation * DVec3::Y;
+    assert!(tip.z > 0.999, "the spear forward: {tip}");
+    spear.trigger_swing();
+    spear.tick_gesture(0.25);
+    assert!(spear.after_step(&mut w));
+    let s1 = middle(&w, &spear);
+    assert!((s1 - s0 - DVec3::new(0.0, 0.0, 0.4)).length() < 1e-6, "thrust 40 cm forward: {}", s1 - s0);
+    // (the shield raised by the game: its pose changed while it is held)
+    held.third.offset = DVec3::new(-0.1, 0.2, 0.3);
+    assert!(held.after_step(&mut w));
+    assert!((middle(&w, &held) - h0 - DVec3::new(-0.2, 0.2, 0.3)).length() < 1e-6);
+    let nothing = HeldSpec { holder: Holder::Part("tail".into()), ..shield };
+    assert!(hold_custom(&mut w, "hero", &nothing).is_err(), "no such part");
+    spear.put_away(&mut w);
+    held.put_away(&mut w);
 }
 
 #[test]

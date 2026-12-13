@@ -660,6 +660,11 @@ impl<'a> StaticCursor<'a> {
                     let x1 = hi.x.min(tv.origin.x + ((cx + 1) as f64) * COLUMN_METRES);
                     let z0 = lo.z.max(tv.origin.z + (cz as f64) * COLUMN_METRES);
                     let z1 = hi.z.min(tv.origin.z + ((cz + 1) as f64) * COLUMN_METRES);
+                    let v = |w: f64, o: f64| (w - o) * 100.0;
+                    let o = tv.origin;
+                    if job.displaced_over([v(x0, o.x), v(z0, o.z)], [v(x1, o.x), v(z1, o.z)]) {
+                        return true;
+                    }
                     let mut h = f64::NEG_INFINITY;
                     for (sx, sz) in [
                         (x0, z0),
@@ -782,9 +787,9 @@ impl<'a> StaticCursor<'a> {
         }
         if let Some(ref job) = tv.job {
             if job.in_extent(cx, cz) {
-                if let Some(h) = job.height_at_world(x, z) {
+                if let Some((full, h)) = job.relief_probe(x, y, z) {
                     self.last_relief = h;
-                    if y < h {
+                    if full {
                         self.hit_object = None;
                         self.hit_is_column = true;
                         self.hit_matter = 1;

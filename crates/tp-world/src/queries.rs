@@ -27,7 +27,28 @@ pub struct WorldRayHit {
     pub target: WorldHitTarget,
 }
 
-/// Cast a ray against both [`StaticMatter`] (terrain + static objects) and dynamic Rapier bodies.
+/// The matter a ray meets in a body at `point`, where its collider was touched (a box over its cells): the first cell along the ray within
+/// 12 cm, else the nearest of its surface's; 1 when it has none there.
+fn body_matter(o: &VoxelObject, point: DVec3, dir: DVec3) -> u8 {
+    let inv = o.rotation.conjugate();
+    let (p, d) = (inv * (point - o.position) * 100.0, inv * dir);
+    let at = |q: DVec3| {
+        let c = q.floor().as_ivec3();
+        if c.cmplt(glam::IVec3::ZERO).any() || c.cmpge(o.volume.dims).any() { 0 } else { o.volume.get(c.x, c.y, c.z) }
+    };
+    (0..=24)
+        .map(|k| at(p + d * (0.25 + 0.5 * k as f64)))
+        .chain((0..6).map(|k| {
+            let mut e = DVec3::ZERO;
+            e[k / 2] = if k % 2 == 0 { 1.5 } else { -1.5 };
+            at(p + d * 0.5 + e)
+        }))
+        .find(|&m| m != 0)
+        .unwrap_or(1)
+}
+
+/// Cast a ray against both [`StaticMatter`] (terrain + static objects) and dynamic Rapier bodies, past the objects `skip` names.
+#[allow(clippy::too_many_arguments)]
 pub fn raycast_world(
     origin: DVec3,
     dir: DVec3,
@@ -37,6 +58,7 @@ pub fn raycast_world(
     physics: &PhysicsEngine,
     objects: &SlotMap<ObjectId, VoxelObject>,
     terrain_origin: DVec3,
+    skip: &dyn Fn(ObjectId) -> bool,
 ) -> Option<WorldRayHit> {
     let d = dir.normalize_or_zero();
     if d.length_squared() < 0.5 {
@@ -49,7 +71,7 @@ pub fn raycast_world(
     let hi = origin.max(end) + DVec3::splat(0.2);
 
     let mut cursor = static_matter.cursor();
-    cursor.prepare(lo, hi, true, |_| false, skip_light_foliage);
+    cursor.prepare(lo, hi, true, skip, skip_light_foliage);
     if let Some(sh) = cursor.ray(origin, d, max_dist_m, true) {
         let hit_pt = origin + d * sh.t;
         let target = match sh {
@@ -71,13 +93,13 @@ pub fn raycast_world(
     }
 
     let dyn_limit = best.as_ref().map(|b| b.distance_m).unwrap_or(max_dist_m);
-    if let Some((toi, normal, _ch, Some(oid))) = physics.cast_dynamic_ray(origin, d, dyn_limit, None) {
-        if objects.contains_key(oid) && toi < dyn_limit {
+    if let Some((toi, normal, _ch, Some(oid))) = physics.cast_dynamic_ray_past(origin, d, dyn_limit, skip) {
+        if let Some(o) = objects.get(oid).filter(|_| toi < dyn_limit) {
             best = Some(WorldRayHit {
                 distance_m: toi,
                 point: origin + d * toi,
                 normal,
-                material: 1,
+                material: body_matter(o, origin + d * toi, d),
                 target: WorldHitTarget::DynamicBody(oid),
             });
         }

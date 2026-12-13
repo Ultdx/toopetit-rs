@@ -628,6 +628,18 @@ impl TerrainStream {
         }
     }
 
+    /// A height no generated matter is over at world `(wx, wz)` (a bound where the relief is displaced: asked at each step for each body).
+    #[inline]
+    pub fn pristine_top_most(&self, wx: f64, wz: f64) -> Option<f64> {
+        self.job_ro.as_ref()?.top_most_at_world(wx, wz)
+    }
+
+    /// The highest generated matter at world `(wx, wz)`, the relief's displacement counted (`pristine_height_at` without it).
+    #[inline]
+    pub fn pristine_top_at(&self, wx: f64, wz: f64) -> Option<f64> {
+        self.job_ro.as_ref()?.top_at_world(wx, wz)
+    }
+
     /// Pristine terrain height at world `(wx, wz)`, or `None` outside extent / without terrain.
     #[inline]
     pub fn pristine_height_at(&self, wx: f64, wz: f64) -> Option<f64> {
@@ -1073,14 +1085,26 @@ impl TerrainStream {
         }
     }
 
-    /// Whether column (cx, cz) is on its way (`terrain.pending`): asked of the threads and not taken yet, or marked so.
+    /// Whether what a column that is not loaded will hold is known all the same: its relief as generated, without a cave in it, an edit
+    /// kept of it nor a crater on it. (A query reads it as such: `WorldQueries`.)
+    #[cfg(not(target_arch = "wasm32"))]
+    fn known_as_generated(&self, cx: i32, cz: i32) -> bool {
+        if self.stored.contains_key(&(cx, cz)) || self.job_ro.as_ref().is_none_or(|j| j.has_hollow()) || !self.craters.is_empty() {
+            return false;
+        }
+        let (x0, z0) = ((cx * COL_SIDE) as f64, (cz * COL_SIDE) as f64);
+        self.crater_field.is_empty() || self.crater_field.touch([x0, -1e6, z0], [x0 + COL_SIDE as f64, 1e6, z0 + COL_SIDE as f64], None, 0) == OUTSIDE
+    }
+
+    /// Whether column (cx, cz) is on its way (`terrain.pending`) and what it holds not known yet: asked of the threads and not taken, no
+    /// version of it loaded, its relief as generated not enough to tell; or marked so.
     pub fn is_pending(&self, cx: i32, cz: i32) -> bool {
         if self.pending_marks.contains(&(cx, cz)) {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.pool.as_ref().is_some_and(|p| p.waiting.contains(&(cx, cz)))
+            self.pool.as_ref().is_some_and(|p| p.waiting.contains(&(cx, cz))) && !self.columns.contains_key(&(cx, cz)) && !self.known_as_generated(cx, cz)
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -3118,7 +3142,7 @@ impl TerrainStream {
             }
         }
         if let Some(ref j) = self.job_ro {
-            if let Some(h) = j.height_at_world(wx, wz) {
+            if let Some(h) = j.top_at_world(wx, wz) {
                 return h;
             }
             if let Some(ref cfg) = self.gen_cfg {

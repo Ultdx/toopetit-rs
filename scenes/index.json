@@ -18,6 +18,7 @@
   {"id": "test-city", "name": "The city", "detail": "A street, three buildings, a chimney, a water tower, a footbridge: destruction at the scale of buildings"},
   {"id": "test-castle", "name": "The castle", "detail": "Phase 39: walls, ramparts and keeps plain, in masonry and in stones laid one per node; a tower, a floor"},
   {"id": "test-rules", "name": "The grounds", "detail": "Phase 39.8: a forest and a desert as zones, their plants scattered by zone, mesas, layered cliffs, overhangs, shores of sand and pebbles"},
+  {"id": "test-cliffs", "name": "The sea cliffs", "detail": "The relief displaced in volume: limestone cliffs, their fissures, ledges and overhangs, bushes on them, shingle along the shore"},
   {"id": "test-inclusions", "name": "The inclusions", "detail": "Phase 40: copper in clusters and its gangue, tin in veins, gold in nuggets in the rock, pebbles in the earth; a quarry where the copper crops out"},
   {"id": "test-landscape", "name": "The far landscape", "detail": "Phase 41: a 14 × 14 km world baked by scripts/bake-world.mjs (erosion, three rivers, six biomes), the sea, a one-kilometre massif, a forest and a hundred tree species"},
   {"id": "test-forest", "name": "The wooded hillside", "detail": "Phase 42: a hillside of broadleaves and conifers above a pond, a clearing, a path paved then of beaten earth down to the meadow"},
