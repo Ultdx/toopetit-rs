@@ -75,8 +75,8 @@ cell)`; the model's palette: `Palette::own_of("guard")`. What is thrown off a mo
 matter where it lies. A model added to a running world takes entries while the scene's models do and there is room, else has its own.
 
 **What changes for a game**, the day its scene no longer fits: a character's cell is named `cloth`, no longer `guard-c3` (a name shown to the
-player by the look's id, a filter on those names: to be asked of `look_at`, or of the actor hit). Its saves of before do not open on the new
-palette, as at any change of a scene's entries.
+player by the look's id, a filter on those names: to be asked of `look_at`, or of the actor hit). In its saves of before, the
+cells of models (a limb hurt, a piece) read as the entries that took their place, as at any entry added to a scene; the scene's own stay.
 
 **In the picture** (`tp_render::own`). Local cells of a painted object: its colours count down from 255, the others are the world's entries (a piece of snow
 on a shoulder, ash); so the built-in water, mirror and light keep their index in every object. At the head of the objects' slots
