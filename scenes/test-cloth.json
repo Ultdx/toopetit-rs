@@ -1,0 +1,22 @@
+{
+  "format": "voxel-scene/1",
+  "name": "Skins and cloth",
+  "detail": "Characters whose skin bends over their joints, a pleated skirt and a cape hung on the GPU: walking, running, crouched, rolling (the model made by tp-scene's example dressed_humanoid)",
+  "seed": 24,
+  "environment": { "sky": [0.5, 0.7, 0.95], "fog": [0.75, 0.8, 0.88] },
+  "camera": { "target": [0, 0.9, 0], "distance": 5, "yaw": 0.5, "pitch": 0.2 },
+  "models": [{ "id": "dressed", "baked": "models/dressed.vox.json.gz" }],
+  "objects": [
+    { "id": "ground", "mode": "STATIC", "generator": { "type": "solid" }, "material": "concrete", "dims": [1000, 20, 1000], "position": [-5, -0.2, -5] }
+  ],
+  "actors": [
+    { "id": "walker", "model": "dressed", "position": [-1.5, 0, 1], "clip": "walk", "path": [[-1.5, 1], [1.5, 1], [1.5, -1], [-1.5, -1]], "pace": 1.4 },
+    { "id": "runner", "model": "dressed", "position": [-3, 0, 3], "clip": "run", "path": [[-3, 3], [3, 3], [3, -3], [-3, -3]], "pace": 3.5 },
+    { "id": "crouched", "model": "dressed", "position": [0, 0, 0], "yaw": 30, "clip": "crouch" },
+    { "id": "rolling", "model": "dressed", "position": [0, 0, -2.2], "yaw": 90, "clip": "roll" }
+  ],
+  "views": [
+    { "id": "ensemble", "label": "Overview", "detail": "Four of them", "target": [0, 0.8, 0], "distance": 7, "yaw": 0.5, "pitch": 0.3 },
+    { "id": "crouched", "label": "Crouched", "detail": "The skirt over the knees", "target": [0, 0.6, 0], "distance": 2.2, "yaw": 0.9, "pitch": 0.1 }
+  ]
+}

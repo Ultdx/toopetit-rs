@@ -406,6 +406,10 @@ pub fn draw_overlay(
                         ui.checkbox(&mut options.beams, "Beams");
                         ui.checkbox(&mut options.volumetric, "Volumetric");
                     });
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut options.skins.on, "Skins").on_hover_text("Characters whose model has a skin drawn as one surface that bends, not in their rigid parts");
+                        ui.checkbox(&mut options.skins.cloth, "Cloth").on_hover_text("Their skirts and capes hung and blown; off, rigid, carried by their part");
+                    });
 
                     let mut tod_on = options.time_of_day.is_some();
                     let mut tod = options.time_of_day.unwrap_or(10.5);

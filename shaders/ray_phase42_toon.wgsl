@@ -147,6 +147,10 @@ var<private> rayDetail: f32 = 1.0;
 var<private> anyHit = false;
 // (O.1) The objects a ray meets: 0 all of them, 1 only the bodies out of the sun's maps, -1 all but them.
 var<private> bodyRays: i32 = 0;
+// Whether the image has characters drawn by a skin (skins.rs): without any, none of what is theirs is in the pass (`lab`: 0.06 ms of 4.3).
+override SKINS: bool = true;
+// Whether this ray passes the rigid stand-ins of the sheets of cloth (skins.rs): those to the sky and to the lamps, which know nothing of how it hangs.
+var<private> pastSheets: bool = false;
 var<private> rayBias: f32 = 0.0;
 var<private> objT0: f32 = 0.0;
 var<private> leafAxis: i32 = -1;
@@ -545,10 +549,10 @@ fn trace(ro: vec3f, rd: vec3f, skip: i32, skipMat: i32, maxT: f32, t0: f32) -> H
     // (a ray to the sun: what it met is all it wants to know)
     if (id < 0 || (anyHit && hit.id >= 0)) { break; }
     // (O.1: a body out of the sun's maps has a fraction in its texel 9.w; this ray wants only them, or none of them)
-    // (0.05 of it: a part of a character whose skin casts its shadow (P.grids.y: those there are, a bit each), no sun's ray meets it)
-    if (bodyRays != 0 || (anyHit && P.grids.y > 0.0)) {
+    // (0.05 of it: a part of a character whose skin casts its shadow (P.grids.y: those there are, a bit each), no sun's ray meets it; 0.03: its cape)
+    if (bodyRays != 0 || (SKINS && (anyHit || pastSheets) && P.grids.y > 0.0)) {
       let out = fract(obj(9, id).w);
-      if ((bodyRays != 0 && (out > 0.1) != (bodyRays > 0)) || (anyHit && out > 0.01 && out < 0.1)) { continue; }
+      if ((bodyRays != 0 && (out > 0.1) != (bodyRays > 0)) || (SKINS && out > 0.01 && ((anyHit && out < 0.1) || (pastSheets && out < 0.04)))) { continue; }
     }
     var view: TreeView;
     let slots = obj(0, id); let rotation = obj(2, id); let eye = obj(4, id); let lo = obj(5, id); let hi = obj(6, id); let f = obj(7, id);
@@ -1023,7 +1027,7 @@ fn bodyBehind(p: vec3f, m: vec4f) -> bool { let s = dot(p - m.xyz, P.sunDir.xyz)
 // the planner's axes), phase 30: the same on every frame, no noise.
 fn bodyShade(p: vec3f) -> bool {
   let d = p - P.eye.xyz; let q = vec2f(dot(d, P.sunBoxU.xyz), dot(d, P.sunBoxV.xyz));
-  for (var k = 0; k < i32(P.moverInfo.x); k++) { let b = P.sunBoxes[k]; if (all(q >= b.xy) && all(q <= b.zw) && bodyBehind(p, P.movers[k]) && ((u32(P.grids.y) >> u32(k)) & 1u) == 0u) { return true; } }
+  for (var k = 0; k < i32(P.moverInfo.x); k++) { let b = P.sunBoxes[k]; if (all(q >= b.xy) && all(q <= b.zw) && bodyBehind(p, P.movers[k]) && (!SKINS || ((u32(P.grids.y) >> u32(k)) & 1u) == 0u)) { return true; } }
   return false;
 }
 // The shadow of the characters' skins at point p (normal n): each of those near the eye has a tile of torchMaps (no torch has its cube there while one is),
@@ -1047,7 +1051,8 @@ fn skinShade(p: vec3f, n: vec3f, rot: f32) -> f32 {
     if (any(q < b.xy) || any(q > b.zw) || !bodyBehind(p, m)) { continue; }
     let uv0 = (q - b.xy) / texel; let uv = vec2f(uv0.x, SKIN_TILE - uv0.y) - 0.5;
     let o = vec2i(k & 3, k >> 2u) * i32(SKIN_TILE);
-    let z = 0.5 - 0.5 * (dot(at - m.xyz, L) + wide) / m.w;
+    // (no farther than an empty texel: a point past the body's own depth, the ground a long way behind it, had those for a shadow)
+    let z = min(1.0, 0.5 - 0.5 * (dot(at - m.xyz, L) + wide) / m.w);
     var sum = 0.0; var count = 0.0;
     for (var j = 0; j < 7; j++) {
       let s = uv + select(vogel(j - 1, 6, rot) * 5.0, vec2f(0.0), j == 0);
@@ -1547,7 +1552,7 @@ fn toonSpec(c: vec3f) -> vec3f {
       if (gridSky <= 0.0 && mapSun < 0.0) { bakedSun = 0.0; sunVis = 0.0; baked = true; }
     }
     // (near the eye, where an actor's or a moving body's shadow can fall (bodyShade, the same on every frame): its ray to the sun instead of the
-    // map, whose texels of 9 cm drew a body's shadow in stairs, phase 30. P.grids.y: how far, its last quarter dithered. Not on what moves: four
+    // map, whose texels of 9 cm drew a body's shadow in stairs, phase 30. Not on what moves: four
     // rays per pixel there, +7 ms)
     // (O.1: the map kept, and the ray against the bodies; wherever a body out of the maps can shadow the point, however far from the eye: its
     // shadow whole, the planner lists only bodies near the eye)
@@ -1576,7 +1581,8 @@ fn toonSpec(c: vec3f) -> vec3f {
     // are coarser), never asking for nodes.
     // (a moving object does not shadow itself: one direction for its rays, its coarse cells made black stairs along
     // a falling trunk)
-    treeAsks = false; crownFrom = 0.0; crownTo = 0.0; skip = select(-1, hit.id, moving); skipMat = -1;
+    // (nor does a cloth: its object stands where it would hang rigid, for the rays alone)
+    treeAsks = false; crownFrom = 0.0; crownTo = 0.0; skip = select(-1, hit.id, moving || (SKINS && hit.id != TREE_ID && hitBrick(hit) == 0xfffffe)); skipMat = -1;
     let n = hit.n;
     // (P.extra.w: the sky rays' cells over the view's, + 1000 × the distance (m) within which the lighting rays start
     // at the view's cells and lift by one of them: started 2 or 3 times coarser, they left an edge's pixels outside its
@@ -1594,17 +1600,17 @@ fn toonSpec(c: vec3f) -> vec3f {
     rayBias = hitLod * mix(1.0, P.lighting.z, coarse) / P.lighting.z; rayDetail = P.lighting.z; rayGrow = grow;
     // (a character's skin (its brick's mark, skin_draw.wgsl) bends over its rigid parts, which cast its shadows: a little under them at a joint, its
     // rays leave from over them and pass the first centimetres; what is nearer shades it by the contact shadows)
-    let skin = hit.id != TREE_ID && hitBrick(hit) == 0xffffff;
+    let skin = SKINS && hit.id != TREE_ID && hitBrick(hit) >= 0xfffffe;
     let lift = max(hit.cell, hitLod * 0.01 * P.treeDetail * mix(1.0, rayDetail, coarse)) + select(0.0, 0.015, skin);
     let lro = p0 - rd * 0.002 + n * lift;
-    t0 = lift * 0.5; objT0 = select(t0, 0.05, skin);
+    t0 = lift * 0.5; objT0 = select(t0, 0.05, skin); pastSheets = true;
     var issued = false;
     loop {
       if (next == 2 && mapSun >= 0.0 && bakedSun < 0.0 && !bodyRay) { sunVis = mapSun; next = 3; }
       if (next == 2) {
         if (!baked && bakedSun < 0.0 && P.sunDir.w > 0.0 && hit.t < P.lighting.w && dot(n, P.sunDir.xyz) > 0.0 && dot(P.sunColor.xyz, vec3f(1.0)) > 0.01) {
           // (a sun of ~1.5°: soft edges once averaged; without a TAA to average them: a sharp edge, no dots. (B3) Every traced sun ray,
-          // not only the near ones of sunRays (P.grids.y, never set here): a scene without the maps (no terrain: the fortress) drew each
+          // not only the near ones of sunRays (the oracle's setting, not here): a scene without the maps (no terrain: the fortress) drew each
           // penumbra as a stipple of lit and dark pixels without the TAA, a checkerboard in the 16-bit style)
           ro = lro; dir = around(P.sunDir.xyz, 1.0 - select(0.00035 * noise.x, 0.0, P.jitter.w > 1.5), 6.2831853 * noise.y); maxT = P.sunDir.w; skipMat = select(-1, -2, P.looksOn.w > 0.0); rayDetail = P.lighting.z; rayBias = hitLod * mix(1.0, rayDetail, coarse) / rayDetail; rayGrow = sunGrow; t0 = lift * 0.5; if (bodyRay) { skip = TREE_ID; bodyRays = 1; } stage = 2; anyHit = true; issued = true; break;
         }
@@ -1661,7 +1667,7 @@ fn toonSpec(c: vec3f) -> vec3f {
   if (bakedSun >= 0.0) { sunVis = bakedSun; } else if (mapSun >= 0.0) { let ms = sunWorld(p0, hit.n, mapSun * sunChain(p0)); sunVis = select(ms, min(ms, sunVis), bodyRay); }
   if (worldSky >= 0.0) { skyVis = select(worldSky, 1.0, sunVis >= 1.0 && dot(hit.n, P.sunDir.xyz) > 0.05 && P.sunColor.w >= 0.1); }
   // (the characters' skins, once per pixel after the loop)
-  if (P.grids.y > 0.0 && hit.id >= 0 && sunVis > 0.0 && dot(hit.n, P.sunDir.xyz) > 0.0) { sunVis *= skinShade(p0, hit.n, noise.x); }
+  if (SKINS && P.grids.y > 0.0 && hit.id >= 0 && sunVis > 0.0 && dot(hit.n, P.sunDir.xyz) > 0.0) { sunVis *= skinShade(p0, hit.n, noise.x); }
   // (the clouds' shadow, phase 32.2: once per pixel, after the loop, where the sun gets through)
   if (P.clouds.w > 0.0 && hit.id >= 0 && sunVis > 0.0 && P.fogEnd > 0.0) { sunVis *= cloudSun(p0).x; }
   // (phase 42.7: the contact shadows, once per pixel after the loop, the view's own hit only: not through a mirror, the water or a pane)

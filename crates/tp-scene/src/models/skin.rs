@@ -188,17 +188,61 @@ pub struct SkinCells {
     pub bounds: GridBox,
     pub cells: Vec<u8>,
     pub part: Vec<u8>,
-    shared: FxHashMap<u32, Shares>,
+    shared: Lot,
 }
 
 impl SkinCells {
     /// The shares of cell `k` by part.
+    #[inline]
     pub fn shares(&self, k: usize) -> Shares {
-        self.shared.get(&(k as u32)).copied().unwrap_or_else(|| Shares::whole(self.part[k].saturating_sub(1)))
+        self.shared.get(k).unwrap_or_else(|| Shares::whole(self.part[k].saturating_sub(1)))
     }
     /// How many cells move with more than one part.
     pub fn blended(&self) -> usize {
-        self.shared.values().filter(|s| s.weight[1] > 0).count()
+        self.shared.list.iter().filter(|s| s.1.weight[1] > 0).count()
+    }
+}
+
+/// The shares of some cells of a box: each cell's place in the list, + 1 (a cell's are asked for a million times as a surface is made: an array, not
+/// a table).
+#[derive(Debug, Clone, PartialEq)]
+struct Lot {
+    place: Vec<u32>,
+    list: Vec<(u32, Shares)>,
+}
+
+impl Lot {
+    fn new(cells: usize) -> Self {
+        Self { place: vec![0; cells], list: Vec::new() }
+    }
+    #[inline]
+    fn get(&self, k: usize) -> Option<Shares> {
+        match self.place[k] {
+            0 => None,
+            p => Some(self.list[p as usize - 1].1),
+        }
+    }
+    fn set(&mut self, k: u32, s: Shares) {
+        match self.place[k as usize] {
+            0 => {
+                self.list.push((k, s));
+                self.place[k as usize] = self.list.len() as u32;
+            }
+            p => self.list[p as usize - 1].1 = s,
+        }
+    }
+    /// Only those that `keep`, in the cells' order.
+    fn kept(self, keep: impl Fn(u32, &Shares) -> bool) -> Self {
+        let mut out = Self { place: self.place, list: self.list };
+        for (k, _) in &out.list {
+            out.place[*k as usize] = 0;
+        }
+        out.list.retain(|(k, s)| keep(*k, s));
+        out.list.sort_unstable_by_key(|l| l.0);
+        for (i, (k, _)) in out.list.iter().enumerate() {
+            out.place[*k as usize] = i as u32 + 1;
+        }
+        out
     }
 }
 
@@ -236,7 +280,7 @@ pub fn read(d: &ModelData, skin: &SkinData) -> Result<Option<SkinCells>, SceneEr
         Some(text) => {
             let bones = part_of_bones(d);
             let list = decode(text).ok_or_else(|| SceneError::validation("skin: its weights cannot be read"))?;
-            let mut shared: FxHashMap<u32, Shares> = FxHashMap::default();
+            let mut shared = Lot::new(g.part.len());
             let mut shares = Vec::new();
             for (k, s) in list {
                 if g.part.get(k as usize).is_none_or(|&p| p == 0) {
@@ -245,7 +289,7 @@ pub fn read(d: &ModelData, skin: &SkinData) -> Result<Option<SkinCells>, SceneEr
                 shares.clear();
                 shares.extend(s.iter().map(|(b, w)| (bones.get(b as usize).copied().unwrap_or(0), w as f64)));
                 if let Some(s) = Shares::of(&mut shares) {
-                    shared.insert(k, s);
+                    shared.set(k, s);
                 }
             }
             if skin.near {
@@ -259,31 +303,25 @@ pub fn read(d: &ModelData, skin: &SkinData) -> Result<Option<SkinCells>, SceneEr
     for p in 0..d.parts.len() {
         each_cell(d, p, |c, _| {
             let Some(k) = bounds.at(c).filter(|&k| part[k] != p as u8 + 1) else { return };
-            if let Some(s) = shared.get(&(k as u32)) {
+            if let Some(s) = shared.get(k) {
                 if s.weight_of(p as u8) > s.weight_of(part[k] - 1) {
                     part[k] = p as u8 + 1;
                 }
             }
         });
     }
-    let mut out = SkinCells { bounds, cells, part, shared };
-    let part = &out.part;
-    out.shared.retain(|&k, s| *s != Shares::whole(part[k as usize] - 1));
-    Ok(Some(out))
+    let shared = shared.kept(|k, s| *s != Shares::whole(part[k as usize] - 1));
+    Ok(Some(SkinCells { bounds, cells, part, shared }))
 }
 
 /// The cells without shares given those of the nearest that has some, through the matter.
-fn spread(g: &ModelGrid, shared: &mut FxHashMap<u32, Shares>) {
-    let mut queue: Vec<u32> = shared.keys().copied().collect();
-    queue.sort_unstable();
+fn spread(g: &ModelGrid, shared: &mut Lot) {
+    // (the list is the queue: those given some are read in turn after those that had some, in the cells' order)
     let mut i = 0;
-    while i < queue.len() {
-        let k = queue[i];
-        let s = shared[&k];
+    while let Some(&(k, s)) = shared.list.get(i) {
         for j in g.bounds.around(k as usize) {
-            if g.part[j] != 0 && !shared.contains_key(&(j as u32)) {
-                shared.insert(j as u32, s);
-                queue.push(j as u32);
+            if g.part[j] != 0 && shared.place[j] == 0 {
+                shared.set(j as u32, s);
             }
         }
         i += 1;
@@ -291,38 +329,49 @@ fn spread(g: &ModelGrid, shared: &mut FxHashMap<u32, Shares>) {
 }
 
 /// How far each cell is from cells `from` (their indices), through the matter, up to `most` cells; from a part to its parent or its child alone (an
-/// arm along the body is far from it, though it touches it).
-fn away(d: &ModelData, g: &ModelGrid, from: &[u32], most: f64) -> FxHashMap<u32, f64> {
-    let far = |a: usize, b: usize| {
+/// arm along the body is far from it, though it touches it). `near`: the box's cells, all `u32::MAX`, left so.
+fn away(d: &ModelData, g: &ModelGrid, from: &[u32], most: f64, near: &mut [u32]) -> Vec<(u32, f64)> {
+    let far2 = |a: usize, b: usize| {
         let (p, q) = (g.bounds.cell(a), g.bounds.cell(b));
-        (0..3).map(|i| ((p[i] - q[i]) as f64).powi(2)).sum::<f64>().sqrt()
+        (0..3).map(|i| (p[i] - q[i]).pow(2)).sum::<i32>()
     };
+    let most2 = (most * most) as i32;
     // (each cell: the nearest of them found so far, passed on to its neighbours when it is nearer than theirs)
-    let mut near: FxHashMap<u32, (u32, f64)> = from.iter().map(|&k| (k, (k, 0.0))).collect();
-    let mut queue: std::collections::VecDeque<u32> = from.iter().copied().collect();
+    let mut met: Vec<u32> = Vec::with_capacity(8 * from.len());
+    for &k in from {
+        if near[k as usize] == u32::MAX {
+            near[k as usize] = k;
+            met.push(k);
+        }
+    }
+    let mut queue: std::collections::VecDeque<u32> = met.iter().copied().collect();
     while let Some(k) = queue.pop_front() {
-        let source = near[&k].0;
+        let source = near[k as usize] as usize;
         let me = g.part[k as usize] as usize - 1;
         for j in g.bounds.around(k as usize) {
             let Some(p) = (g.part[j] as usize).checked_sub(1) else { continue };
             if p != me && d.parts[p].parent != me as i32 && d.parts[me].parent != p as i32 {
                 continue;
             }
-            let away = far(source as usize, j);
-            if away <= most && near.get(&(j as u32)).is_none_or(|n| away < n.1 - 1e-9) {
-                near.insert(j as u32, (source, away));
+            let was = near[j];
+            let away = far2(source, j);
+            if away <= most2 && (was == u32::MAX || away < far2(was as usize, j)) {
+                if was == u32::MAX {
+                    met.push(j as u32);
+                }
+                near[j] = source as u32;
                 queue.push_back(j as u32);
             }
         }
     }
-    near.into_iter().map(|(k, n)| (k, n.1)).collect()
+    met.into_iter().map(|k| (k, (far2(std::mem::replace(&mut near[k as usize], u32::MAX) as usize, k as usize) as f64).sqrt())).collect()
 }
 
 /// The shares of the cells around each joint. A joint parts what it carries (its child and all after it) from the rest; a cell is carried by it from 0
 /// to 1 over the limb's radius (times `blend`) on each side of its cut, and a part's share is what its joint carries less what those after it do:
 /// the same from one part to the next, however near their joints are (a spine's). Those within a joint's reach are listed even where they move with
 /// one part alone (held by both parts once overlapped, they then still say whose they are).
-fn from_shape(d: &ModelData, g: &ModelGrid, cuts: &[Cut], blend: f64) -> FxHashMap<u32, Shares> {
+fn from_shape(d: &ModelData, g: &ModelGrid, cuts: &[Cut], blend: f64) -> Lot {
     let n = d.parts.len();
     // (after[c * n + p]: p is c or comes after it)
     let mut after = vec![false; n * n];
@@ -336,51 +385,58 @@ fn from_shape(d: &ModelData, g: &ModelGrid, cuts: &[Cut], blend: f64) -> FxHashM
             }
         }
     }
-    let mut carried: FxHashMap<u32, Vec<(u8, f64)>> = FxHashMap::default();
+    // (each cell near a joint and what that joint carries of it: in a list, then by cell)
+    let mut carried: Vec<(u32, u8, f64)> = Vec::new();
+    let mut near = vec![u32::MAX; g.part.len()];
     for c in cuts {
         let wide = (c.limb.min(c.reach) * blend.clamp(0.0, 4.0)).max(1.0);
         let most = wide.max(c.reach + 2.0);
         let cells: Vec<u32> = c.of_child.iter().chain(&c.of_parent).chain(&c.over).copied().collect();
-        for (k, away) in away(d, g, &cells, most) {
+        for (k, away) in away(d, g, &cells, most, &mut near) {
             let beyond = after[c.child * n + g.part[k as usize] as usize - 1];
             let t = (0.5 + if beyond { away + 0.5 } else { -away - 0.5 } / (2.0 * wide)).clamp(0.0, 1.0);
-            carried.entry(k).or_default().push((c.child as u8, t * t * (3.0 - 2.0 * t)));
+            carried.push((k, c.child as u8, t * t * (3.0 - 2.0 * t)));
         }
     }
     let mut by = vec![0.0f64; n];
     let mut taken = vec![0.0f64; n];
-    carried
-        .into_iter()
-        .filter_map(|(k, joints)| {
-            let me = g.part[k as usize] as usize - 1;
-            for p in 0..n {
-                by[p] = f64::from(after[p * n + me]);
+    let mut list: Vec<(u8, f64)> = Vec::with_capacity(n);
+    let mut out = Lot::new(g.part.len());
+    carried.sort_unstable_by_key(|c| (c.0, c.1));
+    for joints in carried.chunk_by(|a, b| a.0 == b.0) {
+        let k = joints[0].0;
+        let me = g.part[k as usize] as usize - 1;
+        for p in 0..n {
+            by[p] = f64::from(after[p * n + me]);
+        }
+        for &(_, c, share) in joints {
+            by[c as usize] = share;
+        }
+        // (no more carried by a joint than by the one before it, nor by those after it together than by it; parents first)
+        taken.fill(0.0);
+        for p in 0..n {
+            if let Ok(q) = usize::try_from(d.parts[p].parent) {
+                by[p] = by[p].min(by[q] - taken[q]).max(0.0);
+                taken[q] += by[p];
             }
-            for (c, share) in joints {
-                by[c as usize] = share;
-            }
-            // (no more carried by a joint than by the one before it, nor by those after it together than by it; parents first)
-            taken.fill(0.0);
-            for p in 0..n {
-                if let Ok(q) = usize::try_from(d.parts[p].parent) {
-                    by[p] = by[p].min(by[q] - taken[q]).max(0.0);
-                    taken[q] += by[p];
-                }
-            }
-            let mut list: Vec<(u8, f64)> = (0..n).map(|p| (p as u8, by[p] - taken[p])).filter(|s| s.1 > 1e-3).collect();
-            Some((k, Shares::of(&mut list)?))
-        })
-        .collect()
+        }
+        list.clear();
+        list.extend((0..n).map(|p| (p as u8, by[p] - taken[p])).filter(|s| s.1 > 1e-3));
+        if let Some(s) = Shares::of(&mut list) {
+            out.set(k, s);
+        }
+    }
+    out
 }
 
 /// The shares read (`cells`) as a file keeps them: each listed cell's, by bone.
 pub fn write(d: &ModelData, cells: &SkinCells) -> String {
     let bone = |p: u8| d.parts.get(p as usize).map_or(0, |p| p.bone.max(0) as u8);
-    let mut list: Vec<(u32, Shares)> = cells.shared.iter().map(|(&k, &s)| (k, Shares { of: s.of.map(bone), ..s })).collect();
+    let mut list: Vec<(u32, Shares)> = cells.shared.list.iter().map(|&(k, s)| (k, Shares { of: s.of.map(bone), ..s })).collect();
     // (a cell that moves with the part it is drawn as, held by another too)
     for p in 0..d.parts.len() {
         each_cell(d, p, |c, _| {
-            if let Some(k) = cells.bounds.at(c).filter(|&k| cells.part[k] != p as u8 + 1 && !cells.shared.contains_key(&(k as u32))) {
+            if let Some(k) = cells.bounds.at(c).filter(|&k| cells.part[k] != p as u8 + 1 && cells.shared.place[k] == 0) {
                 list.push((k as u32, Shares::whole(bone(cells.part[k] - 1))));
             }
         });
@@ -477,8 +533,11 @@ impl Surface<'_> {
         let mut normals: FxHashMap<(u8, [i32; 3]), u16> = FxHashMap::default();
         let [cx, cy] = [b.dims[0] + 1, b.dims[1] + 1];
         for k in 0..b.len() {
+            if self.cells[k] == 0 || self.part[k] == 0 {
+                continue;
+            }
             let c = b.cell(k);
-            let Some(me) = self.cell(c) else { continue };
+            let me = (k, self.part[k] - 1);
             let part = me.1;
             for (s, side) in SIDES.iter().enumerate() {
                 if self.cell([c[0] + side[0], c[1] + side[1], c[2] + side[2]]).is_some_and(|o| self.together(me, o)) {

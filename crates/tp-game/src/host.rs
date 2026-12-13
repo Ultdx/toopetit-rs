@@ -86,11 +86,14 @@ pub struct HostSettings {
     /// How far the view turns for one count of the mouse (radians), and whether up looks down.
     pub mouse: f64,
     pub invert_y: bool,
+    /// The characters drawn by a skin that bends, where their model has one, and their cloth hung; else by their rigid parts, their cloth as one of them.
+    pub skins: bool,
+    pub cloth: bool,
 }
 
 impl Default for HostSettings {
     fn default() -> Self {
-        Self { fov_deg: 48.0, keys: Keys::default(), mouse: 0.0025, invert_y: false }
+        Self { fov_deg: 48.0, keys: Keys::default(), mouse: 0.0025, invert_y: false, skins: true, cloth: true }
     }
 }
 
@@ -338,6 +341,7 @@ struct Asks {
     capture: Option<bool>,
     sun_hour: Option<Option<f32>>,
     public: Option<serde_json::Value>,
+    hidden: Option<Vec<String>>,
     kept: Option<serde_json::Value>,
     play: Option<Session>,
     stop_joining: bool,
@@ -430,6 +434,11 @@ impl GameContext<'_> {
     /// Override time of day (`Some(0.0..=24.0)`) or restore scene default (`None`).
     pub fn set_sun_hour(&mut self, hour: Option<f32>) {
         self.asks.sun_hour = Some(hour);
+    }
+    /// The objects this player's own eye does not see, by name (an actor's part: `player/Head`), though they keep their shadow and a mirror shows them:
+    /// those alone, until told again (none: all seen). What a camera in a character's head asks for.
+    pub fn hide_from_eye(&mut self, objects: impl IntoIterator<Item = String>) {
+        self.asks.hidden = Some(objects.into_iter().collect());
     }
     /// The game closes.
     pub fn quit(&mut self) {
@@ -935,6 +944,10 @@ impl Running {
         self.sync.objects_at(&mut self.world, &mut self.gpu.renderer, alpha);
         self.sync.terrain(&mut self.world, &mut self.gpu.renderer);
         self.gpu.renderer.options.time_of_day = self.world.sun_hour;
+        (self.gpu.renderer.options.skins.on, self.gpu.renderer.options.skins.cloth) = (self.gpu.settings.skins, self.gpu.settings.cloth);
+        if let Some(objects) = self.asks.hidden.take() {
+            self.gpu.renderer.hide_from_view(objects);
+        }
         let mut shakes = std::mem::take(&mut self.asks.shakes);
         let shaken = crate::shake_camera(&self.camera, &mut shakes);
         self.asks.shakes = shakes;

@@ -9,6 +9,7 @@ pub fn drop_later<T: Send + 'static>(value: T) {
 }
 pub mod blades;
 pub mod budget;
+pub mod cloth;
 pub mod clouds;
 pub mod context;
 pub mod effects;

@@ -5,7 +5,7 @@
 //! tool (`tools/tp-bake`) reads and writes the files; everything here takes bytes and gives bytes (no file system: Invariant of the core
 //! crates). The oracle's flags, the same meaning: `--id`, `--out`, `--clips`, `--scale`, `--cell`, `--colors`, `--min-cells`, `--matter`,
 //! `--interior`, `--anchors`, `--groups`, `--mask`, `--compress`. The port's own: `--skin` (the mesh's weights kept, `skin.rs`), `--round` (its
-//! corners rounded), `--joints=overlap` (`joints.rs`). `--setup` is a game's setup as data (`tp_voxel::Setup`, JSON: its matters,
+//! corners rounded), `--joints=overlap` (`joints.rs`), `--cloth=JSON` (a scene's `cloth` list, `cloth.rs`). `--setup` is a game's setup as data (`tp_voxel::Setup`, JSON: its matters,
 //! looks and paints in their order), the palette the matters are checked against (the oracle's is the game's setup module).
 
 use std::io::Write;
@@ -62,7 +62,7 @@ fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
 fn usage() -> SceneError {
     SceneError::validation(
         "usage: tp-bake <model.fbx|.glb> --id=name [--out=…] [--clips=name=file[:inPlace],…] [--anchors=name:part:x,y,z;…] \
-         [--groups=name:parts;…] [--mask=image.png:group=#rrggbb,…] [--compress=degrees,mm] [--skin] [--round=0..1] [--joints=overlap]",
+         [--groups=name:parts;…] [--mask=image.png:group=#rrggbb,…] [--compress=degrees,mm] [--skin] [--round=0..1] [--joints=overlap] [--cloth=JSON]",
     )
 }
 
@@ -125,6 +125,9 @@ pub fn parse_bake_args(args: &[String], palette: &tp_voxel::Palette) -> Result<B
         Some("cut") => Some(JointsMode::Cut),
         Some(j) => return Err(SceneError::validation(format!("--joints: cut or overlap expected ({j})"))),
     };
+    if let Some(c) = flag(args, "cloth") {
+        spec.cloth = Some(serde_json::from_str(c).map_err(|e| SceneError::validation(format!("--cloth: {e}")))?);
+    }
     // (its matters known: the built-in ones and the game's setup's)
     for m in [spec.matter.as_deref(), spec.interior.as_ref().and_then(|i| i.matter.as_deref())].into_iter().flatten() {
         if palette.material_index(m).is_err() {
@@ -278,6 +281,11 @@ pub fn bake(a: &BakeArgs, read: &mut dyn FnMut(&str) -> Result<Vec<u8>, SceneErr
     let url = spec.url.clone().unwrap_or_default();
     let mut model = model_data(&read(&url)?, &spec, read)?;
     // (asked of the scene that reads it: its joints as they are cut, its skin's shares by bone)
+    // (what would not be read as cloth is told now, not at the game's start)
+    for c in spec.cloth.iter().flatten() {
+        super::cloth::check(&model, c)?;
+    }
+    model.cloth = spec.cloth.clone();
     model.joints = spec.joints.filter(|j| *j != JointsMode::Cut);
     if let (Some(SkinOption::With(s)), Some(SkinOption::With(m))) = (&spec.skin, &mut model.skin) {
         m.round = s.round;

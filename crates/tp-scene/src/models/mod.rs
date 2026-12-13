@@ -10,6 +10,7 @@
 
 pub mod bake;
 pub mod cells;
+pub mod cloth;
 pub mod fbx;
 pub mod gltf;
 pub mod joints;
@@ -117,6 +118,12 @@ pub struct ModelData {
     /// Its skin, bent over the joints of its parts when it is drawn (`skin.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<skin::SkinOption>,
+    /// Its parts that are cloth, as its file says (`cloth.rs`), absent once taken out of its parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloth: Option<Vec<cloth::ClothSpec>>,
+    /// Its cloth, out of its parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub garments: Vec<cloth::Garment>,
     /// Its skin read, at its load or the first time it is asked for.
     #[serde(skip)]
     skin_cells: OnceLock<Option<Arc<skin::SkinCells>>>,
@@ -140,6 +147,8 @@ impl PartialEq for ModelData {
             && self.anchors == o.anchors
             && self.joints == o.joints
             && self.skin == o.skin
+            && self.cloth == o.cloth
+            && self.garments == o.garments
     }
 }
 
@@ -159,6 +168,11 @@ impl ModelData {
 
     /// Its options done once, at load: a scene's own (`spec`) over those of its file.
     pub fn prepare(&mut self, spec: &SceneModelSpec) -> Result<(), SceneError> {
+        // (its cloth first: none of it is in the parts its skin and its joints are told from)
+        if let Some(c) = spec.cloth.clone().or_else(|| self.cloth.clone()) {
+            cloth::take_out(self, c)?;
+        }
+        self.cloth = None;
         let skin = match &spec.skin {
             Some(s) => s.over(self.skin.take()),
             None => self.skin.take().and_then(skin::SkinOption::data),
@@ -221,6 +235,7 @@ impl ModelData {
                         }
                     }
                 }
+                cloth::lay_whole(self, &mut m);
                 m
             }
         })
@@ -411,6 +426,9 @@ pub struct SceneModelSpec {
     /// Its skin (`true`, `false`, `{ round, blend }`), else as its file says.
     #[serde(default)]
     pub skin: Option<skin::SkinOption>,
+    /// Its parts that are cloth, else as its file says.
+    #[serde(default)]
+    pub cloth: Option<Vec<cloth::ClothSpec>>,
     /// A mask of colour groups (`mask`, a bake's only: `bake.rs`).
     #[serde(skip)]
     pub mask: Option<voxelize::VoxelMask>,
@@ -645,6 +663,13 @@ pub fn model_data(
         }
         None => None,
     };
+    // (the cloths named by a material of the file)
+    let cloth_materials: Vec<(&cloth::ClothSpec, i32)> = spec
+        .cloth
+        .iter()
+        .flatten()
+        .filter_map(|c| Some((c, model.materials.iter().position(|m| m.name == c.part).filter(|_| !model.nodes.iter().any(|n| bare(&n.name) == c.part))? as i32)))
+        .collect();
     let v = voxelize::voxelize(
         &model,
         &voxelize::VoxelizeOptions {
@@ -653,6 +678,7 @@ pub fn model_data(
             colors: spec.colors.unwrap_or(16.0) as usize,
             interior,
             mask: spec.mask.clone(),
+            apart: cloth_materials.iter().map(|c| c.1).collect(),
             shares: spec.skin.as_ref().is_some_and(|s| *s != skin::SkinOption::On(false)),
         },
     )?;
@@ -739,7 +765,7 @@ pub fn model_data(
             .collect(),
     });
     let cells: u64 = parts.iter().map(|p| p.count).sum();
-    Ok(ModelData {
+    let mut data = ModelData {
         cell: v.cell,
         scale,
         origin: v.origin,
@@ -754,9 +780,16 @@ pub fn model_data(
         anchors: None,
         joints: None,
         skin: v.shares.as_ref().map(|s| skin::SkinOption::With(skin::SkinData { weights: Some(skin::encode(s)), near: true, ..skin::SkinData::plain() })),
+        cloth: None,
+        garments: Vec::new(),
         skin_cells: OnceLock::new(),
         decoded: OnceLock::new(),
-    })
+    };
+    for (k, (c, _)) in cloth_materials.iter().enumerate() {
+        let apart = v.apart.as_deref().unwrap_or_default();
+        cloth::part_of_material(&mut data, c, &|i| apart.get(i) == Some(&(k as u8 + 1)))?;
+    }
+    Ok(data)
 }
 
 fn valid_model_id(id: &str) -> bool {
@@ -790,11 +823,12 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
         .collect::<Result<_, _>>()?;
     let mut entries: Vec<ScenePaletteItem> = desc.palette.take().unwrap_or_default();
     let mut unread: Vec<String> = Vec::new();
+    let mut read: Vec<(String, ModelData)> = Vec::new();
     for spec in &specs {
-        if !valid_model_id(&spec.id) || desc.model_data.contains_key(&spec.id) {
+        if !valid_model_id(&spec.id) || desc.model_data.contains_key(&spec.id) || read.iter().any(|r| r.0 == spec.id) {
             return Err(SceneError::validation(format!("model: invalid or repeated id ({})", spec.id)));
         }
-        let (mut data, matter, interior_matter) = match &spec.baked {
+        let (data, matter, interior_matter) = match &spec.baked {
             Some(path) => {
                 if !valid_baked_path(path) {
                     return Err(SceneError::validation(format!("model {}: invalid .json or .json.gz path ({path})", spec.id)));
@@ -838,9 +872,18 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
                 look: SceneLookSpec::Inline(tp_voxel::LookDraft { color, ..Default::default() }),
             }));
         }
-        data.prepare(spec)?;
-        desc.model_data.insert(spec.id.clone(), Arc::new(data));
+        read.push((spec.id.clone(), data));
     }
+    // (their cloth, their skins and their joints, a model a thread)
+    let prepare = |(id, data): &mut (String, ModelData)| specs.iter().find(|s| s.id == *id).map_or(Ok(()), |s| data.prepare(s));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        read.par_iter_mut().try_for_each(prepare)?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    read.iter_mut().try_for_each(prepare)?;
+    desc.model_data.extend(read.into_iter().map(|(id, data)| (id, Arc::new(data))));
     desc.palette = (!entries.is_empty()).then_some(entries);
 
     // (an object of a model not read is left out, and so are an actor's of it: the rest of the scene builds)

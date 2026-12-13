@@ -15,6 +15,7 @@
 //!     tonemapping + exact sRGB encoding (`post.rs`).
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use glam::DVec3;
 use tp_scene::{
@@ -530,6 +531,8 @@ pub struct VoxelRenderer {
     view_tile_pipe: ViewPipes,
     view_tile_smooth_pipe: ViewPipes,
     ray_pipe: wgpu::RenderPipeline,
+    /// The lighting pass and its cel-shaded variant for an image with characters drawn by a skin, made with the first of them.
+    skin_pipes: [SkinRayPipe; 2],
 
     view_a: wgpu::Texture,
     view_b: wgpu::Texture,
@@ -703,6 +706,7 @@ impl VoxelRenderer {
             view_tile_pipe,
             view_tile_smooth_pipe,
             ray_pipe,
+            skin_pipes: Default::default(),
             view_a,
             view_b,
             hit_depth,
@@ -1484,11 +1488,11 @@ impl VoxelRenderer {
                 }
                 "ray_phase42" => {
                     build_ray_pipe(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout)
-                        .map(|p| self.ray_pipe = p)
+                        .map(|p| (self.ray_pipe, self.skin_pipes[0]) = (p, Default::default()))
                 }
                 "ray_phase42_toon" => {
                     build_ray_pipe_of(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout, "ray_phase42_toon")
-                        .map(|p| self.ray_toon_pipe = p)
+                        .map(|p| (self.ray_toon_pipe, self.skin_pipes[1]) = (p, Default::default()))
                 }
                 "sun_map_far" | "sky_grid" | "bounce" | "normals" | "surface_fit" | "beam" | "volume" => {
                     self.lighting
@@ -1497,7 +1501,7 @@ impl VoxelRenderer {
                 "tiles" | "tile_bake" | "tile_mip" => {
                     self.surfaces.reload_shader(device, &mut self.shaders, name)
                 }
-                "skin_pose" | "skin_draw" | "skin_shadow" => self.skins.reload(device, &mut self.shaders),
+                "skin_pose" | "skin_draw" | "skin_shadow" | "cloth" => self.skins.reload(device, &mut self.shaders),
                 "view_depth" | "taa" | "edge_aa" | "meter" | "bloom" | "post_default" => {
                     self.post.reload_shader(device, &mut self.shaders, name)
                 }
@@ -1704,10 +1708,18 @@ impl VoxelRenderer {
         self.shadow_boxes.choose(&self.objects.entries, camera.eye);
         self.objects.unmapped.clone_from(&self.shadow_boxes.unmapped);
         // (the characters near the eye by their skins: their parts out of the view's rays alone)
-        self.skins.choose(device, &self.palette, &self.objects.entries, camera.eye, fov, th, &self.options.skins);
+        // (by their parts while the lighting that knows them is still being made: the scene's first images wait for it)
+        let toon = self.options.style.cel > 0.0 && self.options.view_mode < 3;
+        let mut skins = self.options.skins;
+        if skins.on && self.skins.any() {
+            skins.on = self.skin_pipes[toon as usize].ready(device, &mut self.shaders, [&self.ray_layout, &self.ray_view_layout], RAYS[toon as usize], self.frame < 4)?;
+        }
+        self.skins.choose(device, &self.palette, &self.objects.entries, camera.eye, fov, th, &skins, self.frame < 4);
         self.objects.unseen.clone_from(&self.skins.unseen);
         let (shadowed, skins_shading) = self.skins.shade(device, self.shadow_boxes.out());
         self.objects.skin_shadowed = shadowed;
+        // (a body in cloth wider than its parts, from the next image on)
+        self.shadow_boxes.wider = self.skins.clothed().map(|id| (id.to_string(), crate::skins::CLOTH_REACH)).collect();
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
@@ -2191,7 +2203,7 @@ impl VoxelRenderer {
             near: self.params.depth_near,
             far: self.params.depth_far,
         };
-        self.skins.encode(device, queue, &mut encoder, &self.objects.entries, &skin_camera, &self.params, &self.view_a, &self.view_b, &depth_view, &mut self.timer);
+        self.skins.encode(device, queue, &mut encoder, &self.objects.entries, &skin_camera, time_s as f64, self.env.indoor, &self.params, &self.view_a, &self.view_b, &depth_view, &mut self.timer);
 
         // Pass 6: Phase 42.2/42.3 surface tiles compute pass (`tiles.wgsl`).
         let use_tiles = self.options.surfaces && self.surfaces.is_active();
@@ -2289,7 +2301,9 @@ impl VoxelRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rp.set_pipeline(if toon { &self.ray_toon_pipe } else { &self.ray_pipe });
+            let plain = if toon { &self.ray_toon_pipe } else { &self.ray_pipe };
+            let skinned = self.skin_pipes[toon as usize].made.as_ref().filter(|_| self.skins.count().1 > 0);
+            rp.set_pipeline(skinned.unwrap_or(plain));
             rp.set_bind_group(0, &ray_group_main, &[]);
             rp.set_bind_group(1, &ray_bg1, &[]);
             rp.draw(0..3, 0..1);
@@ -2814,7 +2828,37 @@ fn build_ray_pipe(
     ray_layout: &wgpu::BindGroupLayout,
     ray_view_layout: &wgpu::BindGroupLayout,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
-    build_ray_pipe_of(device, shaders, ray_layout, ray_view_layout, "ray_phase42")
+    build_ray_pipe_of(device, shaders, ray_layout, ray_view_layout, RAYS[0])
+}
+
+/// The lighting pass's shader, and its cel-shaded variant.
+const RAYS: [&str; 2] = ["ray_phase42", "ray_phase42_toon"];
+
+/// The lighting pass for the images with characters drawn by a skin.
+#[derive(Default)]
+struct SkinRayPipe {
+    made: Option<wgpu::RenderPipeline>,
+    coming: Option<Arc<Mutex<Option<wgpu::RenderPipeline>>>>,
+}
+
+impl SkinRayPipe {
+    /// Whether it is there; asked of a thread the first time, or made here (`now`).
+    fn ready(&mut self, device: &wgpu::Device, shaders: &mut ShaderLibrary, layouts: [&wgpu::BindGroupLayout; 2], name: &str, now: bool) -> Result<bool, RenderError> {
+        if self.made.is_none() {
+            self.made = self.coming.as_ref().and_then(|c| c.lock().ok()?.take());
+        }
+        if self.made.is_some() {
+            self.coming = None;
+        } else if now {
+            self.made = Some(ray_pipe_of(device, shaders.load(device, name)?, layouts, true));
+        } else if self.coming.is_none() {
+            let reply = Arc::new(Mutex::new(None));
+            self.coming = Some(Arc::clone(&reply));
+            let (device, module, layouts) = (device.clone(), shaders.load(device, name)?.clone(), layouts.map(Clone::clone));
+            crate::skins::aside(move || ray_pipe_of(&device, &module, [&layouts[0], &layouts[1]], true), reply);
+        }
+        Ok(self.made.is_some())
+    }
 }
 
 /// The lighting pass of a variant of its shader (`ray_phase42`, or `ray_phase42_toon`: the oracle's `LIT_TOON`, phase 36.2).
@@ -2825,13 +2869,18 @@ fn build_ray_pipe_of(
     ray_view_layout: &wgpu::BindGroupLayout,
     name: &str,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
-    let module = shaders.load(device, name)?;
+    Ok(ray_pipe_of(device, shaders.load(device, name)?, [ray_layout, ray_view_layout], false))
+}
+
+/// `skins`: what the characters drawn by a skin need of it is in (`SKINS`).
+fn ray_pipe_of(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: [&wgpu::BindGroupLayout; 2], skins: bool) -> wgpu::RenderPipeline {
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("tp-ray-pl"),
-        bind_group_layouts: &[Some(ray_layout), Some(ray_view_layout)],
+        bind_group_layouts: &layouts.map(Some),
         immediate_size: 0,
     });
-    Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let constants = [("SKINS", f64::from(u8::from(skins)))];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("tp-ray-pipe"),
         layout: Some(&pl),
         vertex: wgpu::VertexState {
@@ -2855,14 +2904,14 @@ fn build_ray_pipe_of(
                     write_mask: wgpu::ColorWrites::ALL,
                 }),
             ],
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
-    }))
+    })
 }
 
 #[allow(clippy::type_complexity)]

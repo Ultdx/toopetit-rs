@@ -9,7 +9,8 @@ struct Face { corners: vec4u, cell: u32, look: u32 };
 @group(0) @binding(0) var<uniform> V: View;
 @group(1) @binding(0) var<storage, read> posed: array<Posed>;
 @group(1) @binding(1) var<storage, read> faces: array<Face>;
-// Per part: its corner in the model's box (cells) and its object's slot + 1 (0: not drawn).
+// Per part: its corner in the model's box (cells) and its object's slot + 1 (0: not drawn). A cloth's: its side out of its wearer, then the one to it,
+// its slot + 1 + 65536, and (x) how much nearer the eye than it is it is held to be before what it covers (1/10 mm).
 @group(1) @binding(2) var<storage, read> parts: array<vec4i>;
 
 fn rotateQ(v: vec3f, q: vec4f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
@@ -37,8 +38,10 @@ struct Vertex { @builtin(position) position: vec4f, @location(0) p: vec3f, @loca
   let part = (f.look >> 8u) & 255u; let at = parts[part];
   if (at.w <= 0) { o.position = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
   let p = posed[f.corners[i & 3u] & 0xffffffu].p;
-  let z = dot(p, V.forward.xyz);
-  o.position = vec4f(dot(p, V.right.xyz) / V.forward.w - V.more.x * z, dot(p, V.up.xyz) / V.right.w + V.more.y * z, V.more.w * (z - V.more.z) / (V.more.w - V.more.z), z);
+  // (what a limb under it bulges by past its cloth stays under it: moved along its own ray, it stays where it is in the image)
+  let cloth = at.w >= 65536;
+  let z = dot(p, V.forward.xyz); let nearer = select(1.0, 1.0 - f32(at.x) * 1e-4 / max(length(p), 0.2), cloth);
+  o.position = vec4f(dot(p, V.right.xyz) / V.forward.w - V.more.x * z, dot(p, V.up.xyz) / V.right.w + V.more.y * z, V.more.w * (z - V.more.z / nearer) / (V.more.w - V.more.z), z);
   o.p = p;
   // (its normal as a rigid object's: the stored one of its cell's block where its matter has one and it is seen from its side, else the face's)
   let first = posed[f.corners.x & 0xffffffu];
@@ -51,9 +54,9 @@ struct Vertex { @builtin(position) position: vec4f, @location(0) p: vec3f, @loca
     if (dot(s, n) > -0.3 && dot(rotateQ(s, turn), normalize(first.p)) < -0.02) { n = s; }
   }
   o.n = rotateQ(n, turn);
-  let cell = vec3i(vec3u(f.cell & 1023u, (f.cell >> 10u) & 1023u, f.cell >> 20u)) - at.xyz;
-  // (info: the cell's own level, its normal told, and for its brick the mark of a skin)
-  o.hit = vec4i(cell.x | ((at.w & 0x3ff) << 22u), cell.y | ((at.w >> 10u) << 22u), cell.z | (i32(f.look & 255u) << 24u), 0x10ffffff);
+  let cell = vec3i(vec3u(f.cell & 1023u, (f.cell >> 10u) & 1023u, f.cell >> 20u)) - select(at.xyz, vec3i(0), cloth);
+  // (info: the cell's own level, its normal told, and for its brick the mark of a skin, or of a cloth)
+  o.hit = vec4i(cell.x | ((at.w & 0x3ff) << 22u), cell.y | (((at.w >> 10u) & 0x3f) << 22u), cell.z | (i32(f.look & 255u) << 24u), select(0x10ffffff, 0x10fffffe, cloth));
   return o;
 }
 struct Seen { @location(0) a: vec4f, @location(1) b: vec4i };

@@ -1,0 +1,135 @@
+# Characters: joints, a skin that bends, clothes that move
+
+A character is a model cut in **rigid parts**, one a bone (`tp_scene::models`). Written in Session 51, because seen close the cut showed: a wedge
+opened at each bent joint, and a knee went through a skirt that was a rigid part too. Three options, each useful alone, for any model of any game.
+Without them a model is read, simulated and drawn as before. Lengths are in **cells** (1 cm) unless said otherwise. The example is
+`scenes/test-cloth.json`; the checks are `crates/tp-scene/tests/model_{joints,skin,cloth}.rs`, `crates/tp-render/tests/cloth_gpu.rs`,
+`crates/tp-world/tests/clothed_actor.rs`, `crates/tp-game/tests/skins_drawn.rs`; pictures and costs come from `tp-bench actors`.
+
+```json
+{ "id": "guard", "baked": "models/guard.vox.json.gz", "joints": "overlap", "skin": true,
+  "cloth": [ { "part": "skirt", "pin": "pelvis", "collide": ["thigh_l", "thigh_r", "pelvis"] },
+             { "part": "cape", "pin": "spine_03", "grid": [14, 18] } ] }
+```
+
+The same keys are read in a scene's model, in a baked file (`voxel-model/1`: a scene's own come first) and from `tp-bake`
+(`--joints=overlap --skin [--round=0..1] --cloth=JSON`).
+
+**What the world knows stays the rigid parts.** Physics, ragdolls, cuts, blasts, queries and the network have nothing of a skin or of a cloth. Each
+machine draws its own, and nothing is read back from the GPU.
+
+## `joints: "overlap"` (`models/joints.rs`)
+
+Both parts of a joint hold the cells in the ball around their pivot. A ball turned about its centre fills the same place, so no wedge opens,
+whatever the angle. Its radius is the limb's, but never more than the largest ball around the pivot with no air in it. At a hip or a shoulder, a ball cut
+by the body's side would come out of it as a flap. Cells of the outer shell that one part gives the other take the colour inside the model, so that no
+red flesh shows. This is what a far character, a ragdoll's part and a mirror show. It costs a few thousand cells a model and nothing a frame.
+
+## `skin` (`models/skin.rs`, `tp_render::skins`)
+
+| Key | What it says |
+| --- | --- |
+| `round` | 0: the faces of its cells, the look of voxels (default); up to 1: a smooth surface through them |
+| `blend` | How far from a joint it bends, of the limb's radius (1), where its shares come from its shape |
+| `weights`, `near` | The shares of its cells (`skin::encode`), written by the bake |
+
+**Shares.** Each cell has up to four parts it moves with, and their weights. They come from the mesh's own skin weights where the file has some
+(`JOINTS_0`/`WEIGHTS_0`, an FBX's clusters): `voxelize.rs` averages them over each surface cell and the bake writes them. A model made in cells has
+none: its shares come from its shape, across each joint, by the distance to the cut measured **through the matter** (an arm along the body shares
+nothing with it there).
+
+**The surface.** One mesh a model: a quad for each face of a cell on the air, the corners shared by the faces around them. No crack can open between two
+neighbouring cells, since they have the same corners. Two cells that touch and have little in common (under 64 of 255: a thigh on the other, an arm
+along the body) each have their own corners, or a web would stretch between the legs.
+
+**A frame.** `skin_pose.wgsl` carries the corners by the parts' poses, blended as dual quaternions (a blend of matrices loses the elbow's volume).
+`skin_draw.wgsl` draws the quads into the view's own images (`view_a`: normal, distance; `view_b`: cell, object, matter; the depth), after the rays
+and before the lighting. The lighting reads them as any object's cell: matters, looks, styles and anti-aliasing need to know nothing.
+
+The character's rigid parts stay in the objects' tree, in a second half that the view's rays alone do not enter (`P.scattering.w`). What else looks at
+a character meets them: the sky's and the lamps' rays, the mirrors. The same second half serves `GameContext::hide_from_eye(names)`: parts an actor's own
+first-person camera does not see, and whose shadow stays.
+
+**The sun's shadow** is the skin's own: one tile of 320² for each of the 8 bodies nearest the eye (those already out of the sun's maps), drawn by
+the sun's view. Traced against the rigid parts, a bent surface shaded itself in dark patches at every joint.
+
+**From afar** (a cell under 0.6 pixel, `SkinOptions::least_px`) the rigid parts are drawn again. A part hurt or cut off gives its actor a surface of its
+own, made on a thread. A model new to the scene is drawn by its parts until its surface is made (about 60 ms on a
+thread), and the first skin of a game waits so for the lighting that knows them.
+
+### Why a mesh, and not the voxels made again
+
+| | A mesh bent into the view's images (kept) | The bent body voxelised again on the GPU |
+| --- | --- | --- |
+| Continuity | By construction: shared corners | Holes and double cells as the cells turn: to be closed each frame |
+| Cost | The corners' move, then a few thousand quads | Bricks, masks, tree and normals made again for each character, each frame |
+| What the rest must know | A visibility buffer, written by one more pass | Bricks that change each frame, in an atlas made for bricks that stay |
+| Limit | Rays that are not the view's do not meet it (see below) | Every ray meets it |
+
+The view pass already wrote a visibility buffer that all the lighting reads, so one more pass could write into it. Measured first, it also came out
+**cheaper than the rigid parts**: the view's rays no longer go down twenty trees in each character.
+
+## `cloth` (`models/cloth.rs`, `tp_render::cloth`, `cloth.wgsl`)
+
+| Key | What it says |
+| --- | --- |
+| `part` | The part that is cloth, or the name of a **material** of the model's file: the cells it colours (then `pin` is needed) |
+| `pin` | The part that carries its top (its own parent) |
+| `grid` | Its nodes around, or across, and down ([24, 10]; 64 a side, 512 in all at most) |
+| `stiffness`, `damping` | How little it stretches and folds (0.8); how soon its swing dies (0.1) |
+| `shape` | How much it keeps the shape it was made with (0.15 for a skirt, 0.02 for a sheet) |
+| `inertia`, `wind` | How much of its wearer's moves it lags behind (0.6); how much the wind takes it (0.3) |
+| `collide` | The parts it rests on (the nearest under it, 16 capsules at most) |
+| `closed` | Whether it goes all the way round (as its cells say) |
+
+**At load** its cells leave the model's parts (`take_out`): no world ever makes an object of it. What is worked out once: the grid laid on its cells
+(a skirt by the angle round its wearer, a cape by its own width), each corner of its surface as a place on that grid, a capsule or several side by side
+for each limb under it, and for each node how near each limb it may come, never nearer than it was at rest. A garment worn over another also
+rests on that one.
+
+**A frame**, for each cloth, in one workgroup: steps of 1/240 s at most (8 an image). In each step the nodes fall, are taken by the wind and drawn back a
+little to their shape. Then three passes (position-based, Jacobi) take back the stretch, hold each node no farther from its column's top than the column is
+long, and push it out of the limbs. Its wearer's move carries it for `1 - inertia`, the rest it lags behind.
+
+- **Its first row is sewn to the skin**, not to the rigid part: it goes where the skin just above it goes. Otherwise a gap opened over a belt as the back bent.
+- **Laid again** (its first image, its wearer moved 2 m at once, not drawn for 0.25 s) it starts at rest and takes 24 steps as the limbs go from rest to
+  where they are. Laid on a raised thigh at once, half of it started on the wrong side.
+- **A push is soft**: a fifth of the speed a limb gives it is left. With all of it, a chest that swings threw the cape over the head.
+- **The surface** is carried by a cubic B-spline sheet over the nodes, each corner by the turn of the sheet where it was at rest.
+- **Drawn a little before what it covers**: 1.5 cm for a skirt, 3 cm for what is worn over it, in the depth alone, and its inner side 1.5 cm behind. Limbs bulge where
+  they bend, nodes are some centimetres apart; what comes past by less would show through.
+
+A setting turns it off (`SkinOptions::cloth`, `HostSettings::cloth`, "Cloth" in the editor), and another the skins: the clothes are then drawn rigid,
+carried by their part, as a far character's are.
+
+## What it costs
+
+RTX 2070, 1920 × 1080, eight dressed characters drawn by their skins (one of them out of the view in the dunes), `tp-bench actors --cost`,
+on and off in turn six times in one run, nothing else at work on the machine, GPU ms an image:
+
+| | On | Off |
+| --- | ---: | ---: |
+| Dunes, models of a real game (15 cloths): the skins' and cloths' own passes | **0.78 / 0.78 / 0.80** | 0 |
+| the whole image | 14.4 / 14.7 / 14.7 | 24.7 / 24.0 / 23.9 |
+| the same, their cloth alone on or off (rigid) | 14.3 / 14.7 / 14.7 | 16.3 / 15.5 / 15.5 |
+| `test-cloth` (16 cloths): the skins' and cloths' own passes | **0.91 / 0.89 / 0.92** | 0 |
+| the whole image | 35.7 / 35.8 / 36.5 | 41.7 / 41.2 / 40.5 |
+
+About 0.1 ms a character, less than the rays no longer traced through its parts. What the lighting does for skins is compiled in a pipeline of its own
+(`override SKINS`), used for the images that have some: in the one of every scene, it cost `lab` 0.06 ms of 4.3. A scene without skins costs what it did,
+and draws the same pixels (`tp-bench gpu`, in the log). That second pipeline takes 2 s to compile the first time on a machine, at load or on a thread; the driver keeps
+it afterwards. A model's preparation takes about 140 ms at load, each on its thread, its surfaces 50 to 75 ms and its cloth 90 ms.
+
+## Limits
+
+- **Mirrors, panes, the sky's and the lamps' rays** meet the rigid parts, and a garment at rest. A sheet (a cape) hides neither the sky nor a lamp,
+  since it hangs far from where its rigid self stands: it has the sun's shadow only.
+- Past the 8 bodies nearest the eye, a character casts its rigid parts' shadow.
+- A matter's pattern is read in the part's frame: on skin that bends or cloth that hangs, it slides a little over the surface.
+- A cloth does not meet itself, nor the furniture: its wearer's limbs, the garments under it and the ground at its wearer's feet.
+- Squeezed between two limbs (a skirt in the lap of a body rolled up), a cloth has nowhere to go: a few cells of the body show through it for that instant.
+  Turned over by a roll, a skirt takes about half a second to fall back.
+- A cloth's cells cannot be hurt: a blow on a skirt goes to the leg under it.
+- A cloth named by its **part** has that part's cells and no more: where a mesh's weights gave some of a cape to the legs or to the back, it has holes
+  there. Named by its **material**, it has them all.
+- The bench's `gpu` mode has its own way to draw a world, without skins. `actors` goes through the game's own (`WorldSync`).

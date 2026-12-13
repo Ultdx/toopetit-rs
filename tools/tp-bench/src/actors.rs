@@ -6,7 +6,10 @@
 //! - `--with='{"skin":true}'`: these options laid over every model of the scene, its file left as it is.
 //! - `--do='[{"at":1.0,"clip":"roll"}]'`: `actor/v1` commands sent to it, each at its second.
 //! - `--at=0.5,0.9`: when it is photographed (s); `--from=yaw:pitch:distance:height;…` each view of it (degrees from its front, metres).
-//! - `--cost=8`: that many of it in two rows before the eye, the passes' times with each `--switch` (`skin`, `cloth`) on, off, on, off.
+//! - `--stand=x,z`: it stands there on the ground of a scene with terrain, whose detail is given the time to come.
+//! - `--hide=Head,Neck`: these parts of it kept from the eye (their shadow stays).
+//! - `--cost=8`: that many of it in two rows before the eye, `--away` m from it, the passes' times with `--switch` (`skin`, `cloth`) on, off, on,
+//!   off (`--rounds`, `--frames` each).
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -74,6 +77,9 @@ fn go(args: &[String]) -> Result<(), String> {
     let mut renderer = VoxelRenderer::new(&ctx, shaders, target.format).map_err(|e| text(&e))?;
     renderer.options.post.reconstruct = false;
     renderer.options.sync_timings = flag_value(args, "cost").is_some();
+    if let Some(aa) = flag_value(args, "aa") {
+        renderer.options.post.aa_mode = if aa == "none" { tp_render::post::AaMode::None } else { tp_render::post::AaMode::Taa };
+    }
     renderer.options.light_debug = num("light-debug", 0.0) as i32;
     renderer.options.view_mode = num("view", 0.0) as i32;
     if let Some(h) = flag_value(args, "hours").and_then(|s| s.parse().ok()) {
@@ -93,6 +99,19 @@ fn go(args: &[String]) -> Result<(), String> {
     if let Some(clip) = flag_value(args, "clip") {
         world.apply_command(Command::ModelActor(json!({ "type": "actor/v1", "id": id, "clip": clip, "fade": 0 })));
     }
+    if let Some(at) = flag_value(args, "stand").map(|s| numbers(s, ',')).filter(|a| a.len() == 2) {
+        let p = world.find_spawn(at[0], at[1], 0.0);
+        world.focus = p;
+        world.apply_command(Command::ModelActor(json!({ "type": "actor/v1", "id": id, "revive": { "position": [p.x, p.y, p.z] } })));
+        cam = look(&[35.0, 10.0, 5.0], p, 0.0);
+        for _ in 0..60 {
+            world.step(FIXED_DT);
+        }
+        renderer.warm_up(&ctx, &cam, width, height, 32).map_err(|e| text(&e))?;
+    }
+    let aspect = width as f64 / height as f64;
+    let mut sync = WorldSync::new(&ctx, &mut renderer, &mut world, &cam, aspect);
+    // (a crowd of them, made once the renderer has the scene's own: told as a game's are)
     let count = num("cost", 0.0) as usize;
     if count > 0 {
         let spec = world.model_actors.list[ai].made.clone();
@@ -101,15 +120,18 @@ fn go(args: &[String]) -> Result<(), String> {
             let mut s = spec.clone();
             s["type"] = json!("actor-spawn/v1");
             s["id"] = json!(format!("crowd-{k}"));
-            s["position"] = json!([p[0] + (k % 4) as f64 * 1.1, p[1], p[2] - (k / 4) as f64 * 1.3]);
+            let (x, z) = (p[0] + (k % 4) as f64 * 1.1, p[2] - (k / 4) as f64 * 1.3);
+            let y = if flag_value(args, "stand").is_some() { world.find_spawn(x, z, 0.0).y } else { p[1] };
+            s["position"] = json!([x, y, z]);
             if let Some(clip) = flag_value(args, "clip") {
                 s["clip"] = json!(clip);
             }
-            println!("{:?}", world.apply_command(Command::ModelActor(s)));
+            let done = world.apply_command(Command::ModelActor(s));
+            if !matches!(done, tp_world::CommandOutcome::Ok) {
+                return Err(format!("crowd-{k}: {done:?}"));
+            }
         }
     }
-    let aspect = width as f64 / height as f64;
-    let mut sync = WorldSync::new(&ctx, &mut renderer, &mut world, &cam, aspect);
     let commands: Vec<Value> = flag_value(args, "do").map(|s| serde_json::from_str(s).map_err(|e| format!("--do: {e}"))).transpose()?.unwrap_or_default();
     let mut step = 0u64;
     let advance = |world: &mut VoxelWorld, step: &mut u64| {
@@ -129,6 +151,18 @@ fn go(args: &[String]) -> Result<(), String> {
         return cost(args, &ctx, &target, &mut renderer, &mut world, &mut sync, ai, width, height, &mut || ());
     }
 
+    // (who is looked at: over its root, where its first part is: a clip may carry its body away from its root)
+    let body = |w: &VoxelWorld, i: usize| {
+        let a = &w.model_actors.list[i];
+        let first = a.parts.first().and_then(|&o| w.objects.get(o)).map_or(DVec3::from_array(a.p), |o| {
+            let d = o.volume.dims;
+            o.position + o.rotation * (DVec3::new(d.x as f64, d.y as f64, d.z as f64) * 0.005)
+        });
+        (DVec3::new(first.x, a.p[1], first.z), a.yaw)
+    };
+    if let Some(parts) = flag_value(args, "hide") {
+        renderer.hide_from_view(parts.split(',').map(|p| format!("{id}/{p}")));
+    }
     let at = numbers(flag_value(args, "at").unwrap_or("0.5"), ',');
     let views: Vec<Vec<f64>> = flag_value(args, "from").unwrap_or("35:8:2.6:0.95;145:8:2.6:0.95").split(';').map(|v| numbers(v, ':')).collect();
     let still = has_flag(args, "still");
@@ -141,14 +175,14 @@ fn go(args: &[String]) -> Result<(), String> {
             // (every step drawn, as a window does: the cloth lives between two images)
             sync.before_step(&world);
             sync.objects(&mut world, &mut renderer);
-            let a = &world.model_actors.list[who(&world)?];
-            cam = look(&views[0], DVec3::from_array(a.p), a.yaw);
+            let (p, yaw) = body(&world, who(&world)?);
+            cam = look(&views[0], p, yaw);
             renderer.render_frame(&ctx, &cam, &target.view, width, height, world.time_s as f32).map_err(|e| text(&e))?;
             let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
         }
         for (col, v) in views.iter().enumerate() {
-            let a = &world.model_actors.list[who(&world)?];
-            cam = look(v, DVec3::from_array(a.p), a.yaw);
+            let (p, yaw) = body(&world, who(&world)?);
+            cam = look(v, p, yaw);
             // (the same instant several times over: the image's history settles)
             for _ in 0..if still { 1 } else { 10 } {
                 renderer.render_frame(&ctx, &cam, &target.view, width, height, world.time_s as f32).map_err(|e| text(&e))?;
@@ -195,8 +229,15 @@ fn cost(
     let at = p + DVec3::new(1.65, 0.9, -0.65);
     let cam = Camera::look_at((at + DVec3::new(0.0, 0.5, away)).to_array(), at.to_array(), 48.0);
     let frames: usize = flag_value(args, "frames").and_then(|s| s.parse().ok()).unwrap_or(120);
+    let switch = flag_value(args, "switch");
     for round in 0..flag_value(args, "rounds").and_then(|s| s.parse().ok()).unwrap_or(4) {
-        let _ = round;
+        let on = round % 2 == 0;
+        match switch {
+            None => {}
+            Some("skin") => renderer.options.skins.on = on,
+            Some("cloth") => renderer.options.skins.cloth = on,
+            Some(s) => return Err(format!("--switch: skin or cloth expected ({s})")),
+        }
         let mut total = Vec::new();
         let mut passes: Vec<(String, Vec<f64>)> = Vec::new();
         for f in 0..frames {
@@ -215,7 +256,10 @@ fn cost(
             }
         }
         let line: Vec<String> = passes.iter_mut().map(|(n, v)| format!("{n} {:.3}", median(v))).collect();
-        println!("GPU {:.3} ms | {}", median(&mut total), line.join(", "));
+        let own: f64 = passes.iter_mut().filter(|p| p.0.starts_with("skin") || p.0 == "cloth").map(|p| median(&mut p.1)).sum();
+        let (n, drawn) = renderer.skins.count();
+        let state = switch.map_or(String::new(), |s| format!("{s} {} | ", if on { "on " } else { "off" }));
+        println!("{state}GPU {:.3} ms, {own:.3} of it the skins' and cloths' own ({drawn} of {n} drawn) | {}", median(&mut total), line.join(", "));
     }
     if let Some(out) = flag_value(args, "out") {
         target.save_png(ctx, &PathBuf::from(out)).map_err(|e| e.to_string())?;

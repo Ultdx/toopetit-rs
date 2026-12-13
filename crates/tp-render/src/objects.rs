@@ -1563,7 +1563,7 @@ pub struct SceneObjectsGpu {
     pub unseen: FxHashSet<String>,
     pub unseen_nodes: i32,
     /// Of `unmapped`, the parts of the characters whose skin casts their shadow: 0.05 in their texel 9.w, no ray to the sun meets them.
-    pub skin_shadowed: FxHashSet<String>,
+    pub skin_shadowed: FxHashMap<String, f32>,
 }
 
 impl SceneObjectsGpu {
@@ -1624,7 +1624,7 @@ impl SceneObjectsGpu {
             unmapped: FxHashSet::default(),
             unseen: FxHashSet::default(),
             unseen_nodes: 0,
-            skin_shadowed: FxHashSet::default(),
+            skin_shadowed: FxHashMap::default(),
             leaving: FxHashMap::default(),
             crowns: Vec::new(),
             crown_aliases: Vec::new(),
@@ -2162,7 +2162,7 @@ impl SceneObjectsGpu {
                 self.meta[b + k] = 0.0;
             }
             if self.unmapped.contains(&e.id) {
-                self.meta[b + 39] = if self.skin_shadowed.contains(&e.id) { 0.05 } else { 0.25 };
+                self.meta[b + 39] = self.skin_shadowed.get(&e.id).copied().unwrap_or(0.25);
             }
         }
 

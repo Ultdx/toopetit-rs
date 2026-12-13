@@ -23,6 +23,8 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
 - **Terrain in volume** (`docs/architecture/terrain.md`): `displacement` cuts fissures, ledges and overhangs out of a map of heights. A column may
   then be stood on at several heights: ask `top_at`, `ledges_at` or the world's queries, never `height_at` alone. `top_at` costs 120 µs on a
   cliff: what is asked at each step or of each body takes `top_most_at`, a bound (0.2 µs).
+- **Characters** (`docs/architecture/characters.md`): the world has their rigid parts alone. A skin that bends and the cloth are the renderer's
+  (`tp_render::skins`, `cloth`): never in a query, a blow, the network or a save, never read back from the GPU.
 - **No heavyweight ECS** in the engine core: use spatial structs, `slotmap` / generational integer handles, contiguous brick slabs, and `rayon`.
 - **Single volumetric format:** `16³` voxel bricks (`VOXEL = 0.01 m`, `BRICK = 16`, `CHUNK = 64`), uniform bricks with zero cell storage, `2³` octahedral normals (`1024 B/brick`), `4³` occupancy masks (`u64`), continuous per-pixel LOD brick tree.
 - **Zero-mirror threading:** Simulation owns copy-on-write brick slabs (`Arc` + atomic revision); renderer reads versioned slabs directly into GPU staging rings.
@@ -43,6 +45,7 @@ cargo test --workspace
 cargo run --release -p tp-bench -- shaders
 cargo run --release -p tp-bench -- column
 cargo run --release -p tp-bench -- ragdoll --count=16,32
+cargo run --release -p tp-bench -- actors --scene=test-cloth --actor=crouched --from="180:10:1.4:0.8" [--cost=8 --switch=cloth]  # a character close up, its cost
 cargo run --release -p tp-bake -- model.fbx --id=name [--clips=…] [--mask=…]   # a model baked off line (voxel-model/1)
 cargo run --release -p exploration-demo -- [--scene=demo] [--scenes-dir=…]        # the starter game, on the game SDK alone
 cargo run --release -p tp-server -- --scene=demo [--bind=0.0.0.0:7777] [--world=name]  # the dedicated server (QUIC), its world kept in saves/

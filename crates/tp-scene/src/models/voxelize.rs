@@ -19,6 +19,8 @@ pub struct VoxelizeOptions {
     pub mask: Option<VoxelMask>,
     /// Each surface cell's joints and their weights kept (`VoxelModel::shares`: a skin that bends, `skin.rs`), not its strongest alone.
     pub shares: bool,
+    /// The materials whose cells are told apart (`VoxelModel::apart`: cloth named by its material, `cloth.rs`).
+    pub apart: Vec<i32>,
 }
 
 /// A mask of colour groups (`VoxelizeOptions.mask`): its image (RGBA, row by row) and the colour that tells each group apart (sRGB
@@ -44,6 +46,8 @@ pub struct VoxelModel {
     pub bones: Option<Vec<u8>>,
     /// The joints of each cell its surface crosses and their weights (the mean of its samples', the four greatest), in the cells' order.
     pub shares: Option<Vec<(u32, super::skin::Shares)>>,
+    /// Per cell: which of `VoxelizeOptions::apart` coloured it last, + 1 (an inside cell: the nearest that has a sample), when there are some.
+    pub apart: Option<Vec<u8>>,
     /// The interior's colour index + 1 in `cells` (its colour last in `palette`), 0 without one.
     pub interior: usize,
     /// With a mask: each palette entry's group, its index in the mask's labels (-1: none).
@@ -150,6 +154,7 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
     let skinned = model.meshes.iter().any(|m| m.joints.is_some() && m.weights.is_some());
     let mut bone = skinned.then(|| vec![0u8; n_cells]);
     let mut bone_weight = skinned.then(|| vec![0.0f32; n_cells]);
+    let mut apart = (!o.apart.is_empty()).then(|| vec![0u8; n_cells]);
     let mut all_weights: Option<rustc_hash::FxHashMap<u32, Vec<(u8, f64)>>> = (skinned && o.shares).then(Default::default);
     let inv = 1.0 / cell;
     let (ox, oy, oz) = (origin[0], origin[1], origin[2]);
@@ -246,6 +251,9 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
                     sum[3 * k + 1] = (sum[3 * k + 1] as f64 + g) as f32;
                     sum[3 * k + 2] = (sum[3 * k + 2] as f64 + bl) as f32;
                     hits[k] += 1;
+                    if let Some(a) = apart.as_mut() {
+                        a[k] = o.apart.iter().position(|&i| i == m.material).map_or(0, |i| i as u8 + 1);
+                    }
                     if let (Some(bone), Some(bw_all), Some(jj), Some(ww)) = (bone.as_mut(), bone_weight.as_mut(), jt, wt) {
                         // (its joints' weights at the sample, from its three vertices: the strongest)
                         let mut used = 0usize;
@@ -623,6 +631,20 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
         labels.push(-1);
     }
     let interior = if deep > 0 { palette.len() } else { 0 };
+    if let Some(a) = apart.as_mut() {
+        let mut queue: Vec<usize> = (0..n_cells).filter(|&k| cells[k] != 0 && hits[k] != 0).collect();
+        let mut i = 0;
+        while let Some(&k) = queue.get(i) {
+            i += 1;
+            // (a margin of a cell around the box: the neighbours of a cell are in it)
+            for j in [k - 1, k + 1, k - nx, k + nx, k - plane, k + plane] {
+                if cells[j] != 0 && hits[j] == 0 {
+                    (a[j], hits[j]) = (a[k], 1);
+                    queue.push(j);
+                }
+            }
+        }
+    }
     let shares = all_weights.map(|all| {
         let mut list: Vec<(u32, super::skin::Shares)> =
             all.into_iter().filter(|(k, _)| cells[*k as usize] != 0).filter_map(|(k, mut w)| Some((k, super::skin::Shares::of(&mut w)?))).collect();
@@ -637,6 +659,7 @@ pub fn voxelize(model: &GltfModel, o: &VoxelizeOptions) -> Result<VoxelModel, Sc
         palette,
         bones: bone,
         shares,
+        apart,
         interior,
         labels: group_of.is_some().then_some(labels),
         triangles,
