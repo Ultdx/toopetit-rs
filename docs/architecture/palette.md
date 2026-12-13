@@ -69,16 +69,23 @@ cell**: its models' colours are entries of the world.
 - A model scattered by the terrain, or made by a prefab, is stamped in the terrain's bricks: its entries stay the scene's, and are counted (step 2).
   Asking `palette` of it is refused at load.
 
-**In the world.** `world.palette.material_index("guard-c3")` is the entry under it. `material` of a ray, an event or a query is that entry, never
-ambiguous. The colour itself: `VoxelObject::look_at(&world.palette, cell)`; the model's palette: `Palette::own_of("guard")`.
+**In the world.** `world.palette.material_index("guard-c3")` is the entry under it (`guard-red:guard-c3` where two models have a colour of that
+name). `material` of a ray, an event or a query is that entry, never ambiguous. The colour itself: `VoxelObject::look_at(&world.palette,
+cell)`; the model's palette: `Palette::own_of("guard")`. What is thrown off a model keeps its colour in the air (`tp_world::tints`) and is its
+matter where it lies. A model added to a running world takes entries while the scene's models do and there is room, else has its own.
+
+**What changes for a game**, the day its scene no longer fits: a character's cell is named `cloth`, no longer `guard-c3` (a name shown to the
+player by the look's id, a filter on those names: to be asked of `look_at`, or of the actor hit). Its saves of before do not open on the new
+palette, as at any change of a scene's entries.
 
 **In the picture** (`tp_render::own`). Local cells of a painted object: its colours count down from 255, the others are the world's entries (a piece of snow
 on a shoulder, ash); so the built-in water, mirror and light keep their index in every object. At the head of the objects' slots
 (`objectSlots`, bound already: 8 storage buffers and 16 textures are all a browser gives): the looks past 255 with their layers, then 256 words for
 each palette (look, matter, flags). An object's record says where its table is (`obj(1, id).w`, unused until now).
 
-**Limits.** A model has 255 colours less the game's matters (200 at most). Looks: 65,000. Layers: no limit but memory for a model's; 400 in all for the
-scene's. No limit to the number of palettes but 65,000.
+**Limits.** 256 models a scene. A model's colours: 256 less the last matter's index (219 without a setup). Their looks: 65,000 in all; three layers each, no
+limit in all (the scene's keep their 400). An entry laid on a model since, past 255 less its colours, shows its matter's look. Vehicles read from
+another scene (`VehicleKit`) still take entries of the world's.
 
 ## Step 2, not built: regions of the terrain
 
