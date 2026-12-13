@@ -145,6 +145,9 @@ pub struct SparseVolume {
     pub written_y: Option<[u32; 2]>,
     tally: Option<(u64, Box<[u64; 256]>)>,
     pub dir: Option<Arc<ColumnDirectory>>,
+    /// What its cells show where they are not their entries' own looks (`paint.rs`): a model's own colours. A volume made of some of these
+    /// cells takes it too ([`paint_from`](Self::paint_from)).
+    pub paint: Option<Arc<crate::paint::Paint>>,
 }
 
 impl std::fmt::Debug for SparseVolume {
@@ -172,6 +175,7 @@ impl SparseVolume {
             written_y: None,
             tally: None,
             dir: None,
+            paint: None,
         }
     }
 

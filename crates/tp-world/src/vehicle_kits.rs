@@ -61,7 +61,7 @@ impl VoxelWorld {
         let same = its.len() >= mine.len() && (0..mine.len()).all(|i| {
             let i = i as u8;
             mine.material(i).map(|m| &m.id) == its.material(i).map(|m| &m.id)
-        });
+        }) && mine.own().len() <= its.own().len() && mine.own().iter().zip(its.own()).all(|(a, b)| a == b);
         if !same {
             return Err(VehicleRefused::ReadAgain);
         }
@@ -140,7 +140,7 @@ impl VoxelWorld {
     pub fn grow_palette(&mut self, state: &tp_voxel::PaletteState) -> Result<bool, String> {
         let mut p = (*self.palette).clone();
         p.apply_state(state).map_err(|e| e.to_string())?;
-        let grew = p.len() > self.palette.len() || p.looks().len() > self.palette.looks().len();
+        let grew = p.len() > self.palette.len() || p.looks().len() > self.palette.looks().len() || p.own().len() > self.palette.own().len();
         if grew {
             self.take_palette(p);
         }

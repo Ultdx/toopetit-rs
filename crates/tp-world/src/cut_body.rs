@@ -195,8 +195,9 @@ impl VoxelWorld {
             let (position, rotation, scale) = (o.position + o.rotation * (p.lo.as_dvec3() * VOXEL), o.rotation, o.density_scale);
             let (friction, restitution, linear, angular) = (o.friction, o.restitution, o.linear_damping, o.angular_damping);
             let (base, palette, felled, freed) = (o.name.clone(), Arc::clone(&self.palette), o.felled, o.freed);
+            let volume = SparseVolume::painted_as(p.volume, o.volume.paint_from(p.lo));
             let id = self.objects.insert_with_key(|id| {
-                let mut n = VoxelObject::new(id, piece_name(&base, id), Mode::Rigid, p.volume);
+                let mut n = VoxelObject::new(id, piece_name(&base, id), Mode::Rigid, volume);
                 (n.position, n.rotation, n.density_scale) = (position, rotation, scale);
                 (n.friction, n.restitution, n.linear_damping, n.angular_damping) = (friction, restitution, linear, angular);
                 // (a piece of a felled tree is one: its crown's airy boxes hold nothing up, its spin damped once it lies)

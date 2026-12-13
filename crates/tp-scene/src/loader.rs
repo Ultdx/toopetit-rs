@@ -371,7 +371,7 @@ pub fn load_scene_with(id: &str, source: &dyn AssetSource, base: Palette) -> Res
     resolve_grids(&mut desc, source)?;
 
     // Read the scene's models and write them into it: palette entries, objects, actors' parts.
-    crate::models::resolve_models(&mut desc, source)?;
+    crate::models::resolve_models_on(&mut desc, source, &base)?;
     if let Some(t) = desc.terrain.as_mut().filter(|t| t.scatter.is_some()) {
         t.models = crate::format::ScatteredModels(std::sync::Arc::new(desc.model_data.clone()));
     }
@@ -452,15 +452,20 @@ pub fn apply_scene_palette(
     desc: &SceneDescription,
     palette: &mut Palette,
 ) -> Result<(), SceneError> {
-    let Some(ref items) = desc.palette else {
-        return Ok(());
-    };
-    if items.len() > 200 {
-        return Err(SceneError::validation(
-            "scene palette may contain at most 200 entries",
-        ));
+    if let Some(ref items) = desc.palette {
+        if items.len() > crate::models::own::SCENE_ENTRIES {
+            return Err(SceneError::validation(format!(
+                "scene palette may contain at most 200 entries ({}: the scene's own and those of the models its terrain holds; the others have palettes of their own)",
+                items.len()
+            )));
+        }
+        apply_paints(items, palette)?;
     }
-    apply_paints(items, palette)
+    for (id, colours) in &desc.own_palettes {
+        let own = crate::models::own::own_palette(id, colours, palette)?;
+        palette.put_own(own).map_err(|e| SceneError::validation(format!("model {id}: palette: {e}")))?;
+    }
+    Ok(())
 }
 
 /// Painted entries defined in `palette`, in their order (a scene's, or a model's added to a running world).
@@ -1199,6 +1204,8 @@ pub struct BuiltObject {
     pub scale: f64,
     pub generator: Arc<BuiltGenerator>,
     pub volume: Option<SparseVolume>,
+    /// What its volume is painted with: a model with a palette of its own (`models::own`).
+    pub paint: Option<Arc<tp_voxel::Paint>>,
     pub hull: Option<VerticalHull>,
     /// Placed with `replace` on the terrain (`placeOn: terrain`): its hull carves the terrain's generator (`TerrainField.carve`).
     pub carves_terrain: bool,
@@ -1229,11 +1236,12 @@ impl BuiltObject {
 
     pub fn materialize(&mut self) -> &SparseVolume {
         if self.volume.is_none() {
-            let v = SparseVolume::from_generator(
+            let mut v = SparseVolume::from_generator(
                 IVec3::from_array(self.dims),
                 self.generator.as_ref(),
                 None,
             );
+            v.paint.clone_from(&self.paint);
             self.volume = Some(v);
         }
         self.volume.as_ref().unwrap()
@@ -1399,10 +1407,11 @@ pub fn materialize_all(objects: &mut [BuiltObject], cache: Option<&VolumeCache>)
     let made: Vec<(usize, SparseVolume)> = parts.iter().map(make).collect();
     let mut fresh: Vec<usize> = Vec::new();
     for (i, part) in made {
-        match objects[i].volume.as_mut() {
+        let o = &mut objects[i];
+        match o.volume.as_mut() {
             Some(v) => v.absorb(part),
             None => {
-                objects[i].volume = Some(part);
+                o.volume.insert(part).paint.clone_from(&o.paint);
                 fresh.push(i);
             }
         }
@@ -1476,6 +1485,13 @@ pub fn terrain_carves(objects: &[BuiltObject]) -> Vec<crate::scatter::Carve> {
         .collect()
 }
 
+/// The paint of an object made of a model (or of a part of one) whose palette is its own.
+fn model_paint(desc: &SceneDescription, palette: &Palette, spec: &SceneObject) -> Option<Arc<tp_voxel::Paint>> {
+    let g = spec.generator.as_ref().filter(|g| g.kind == "model")?;
+    let data = desc.model_data.get(g.params.get("model")?.as_str()?)?;
+    data.paint(g.params.get("part").and_then(Value::as_u64).map(|p| p as usize), palette)
+}
+
 pub fn build_scene_objects(scene: &LoadedScene) -> Result<Vec<BuiltObject>, SceneError> {
     let desc = &scene.description;
     let palette = &scene.palette;
@@ -1511,6 +1527,7 @@ pub fn build_scene_objects(scene: &LoadedScene) -> Result<Vec<BuiltObject>, Scen
             scale: spec.scale.unwrap_or(1.0),
             generator: Arc::new(compiled),
             volume: None,
+            paint: model_paint(desc, palette, spec),
             hull: None,
             carves_terrain: false,
             deltas: Vec::new(),

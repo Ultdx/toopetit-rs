@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use tp_physics::{GripTable, ImprintTable};
 use tp_scene::models::AddedModel;
+use tp_scene::models::own::{fits_beside, own_palette};
 use tp_scene::{SceneError, apply_paints};
 use tp_voxel::Palette;
 
@@ -22,14 +23,20 @@ impl VoxelWorld {
         self.model_actors.model_data.contains_key(id)
     }
 
-    /// Model `m` added to the world (its entries in the palette first: refused whole, nothing changed, when it has no room for them).
-    /// `false` when the world knew it. After `true`, the renderer takes [`VoxelWorld::palette`].
+    /// Model `m` added to the world: its colours entries of its palette while they fit, else in a palette of their own; in one from the start when
+    /// it asks for it, or when the scene's models have theirs (`tp_scene::models::own`). Refused whole, nothing changed, when its entries
+    /// are wrong. `false` when the world knew it. After `true`, the renderer takes [`VoxelWorld::palette`].
     pub fn add_model(&mut self, m: &AddedModel) -> Result<bool, SceneError> {
         if self.knows_model(&m.id) {
             return Ok(false);
         }
         let mut palette: Palette = (*self.palette).clone();
-        apply_paints(&m.palette, &mut palette)?;
+        if m.own || !palette.own().is_empty() || !fits_beside(&palette, &m.palette) {
+            let own = own_palette(&m.id, &m.palette, &palette)?;
+            palette.put_own(own).map_err(|e| SceneError::validation(format!("model {}: palette: {e}", m.id)))?;
+        } else {
+            apply_paints(&m.palette, &mut palette)?;
+        }
         self.take_palette(palette);
         self.model_actors.model_data.insert(m.id.clone(), Arc::clone(&m.data));
         if let Some(r) = m.ragdoll.as_ref() {
@@ -39,7 +46,8 @@ impl VoxelWorld {
     }
 
     /// Model `id` as another world has it (`data`, `ragdoll`: a server's), its entries in this world's palette already (`grow_palette`).
-    pub fn add_model_data(&mut self, id: &str, data: tp_scene::models::ModelData, ragdoll: Option<serde_json::Value>) -> Result<(), String> {
+    pub fn add_model_data(&mut self, id: &str, mut data: tp_scene::models::ModelData, ragdoll: Option<serde_json::Value>) -> Result<(), String> {
+        data.id = id.to_string();
         if let Some(e) = data.palette.iter().find(|e| self.palette.material_index(e.as_str()).is_err()) {
             return Err(format!("model {id}: no palette entry {e}"));
         }
@@ -48,6 +56,14 @@ impl VoxelWorld {
             self.model_actors.model_ragdolls.insert(id.to_string(), r);
         }
         Ok(())
+    }
+
+    /// The paint of what is made of model `id` (a part, or the whole of it), its corner at cell `at` of it, when its palette is its own: how a
+    /// save and a server say what a piece is painted with.
+    pub fn paint_named(&self, id: &str, part: Option<usize>, at: [i32; 3]) -> Option<Arc<tp_voxel::Paint>> {
+        let data = self.model_actors.model_data.get(id)?;
+        let part = part.filter(|&p| p < data.parts.len()).map_or_else(|| part.is_none().then_some(None), |p| Some(Some(p)))?;
+        Some(data.paint(part, &self.palette)?.moved(glam::IVec3::from_array(at)))
     }
 
     /// Model `id`'s data and ragdoll as this world has them.

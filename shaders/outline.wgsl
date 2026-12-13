@@ -87,6 +87,15 @@ struct Outline { a: vec4f, b: vec4f, c: vec4f };
 @group(0) @binding(2) var viewA: texture_2d<f32>;
 @group(0) @binding(3) var viewB: texture_2d<i32>;
 @group(0) @binding(4) var depth: texture_depth_2d;
+@group(0) @binding(5) var objects: texture_2d<f32>;
+@group(0) @binding(6) var<storage, read> objectSlots: array<i32>;
+// The outline's weight of matter m of object id: its entry's look's, or its own palette's when the object has one (lookAt, lookPart in the rays).
+fn outlineOf(m: i32, id: i32) -> f32 {
+  var l = entryLook(m);
+  if (id >= 0 && id != 2047) { let at = i32(textureLoad(objects, vec2i(1, id), 0).w); if (at > 0) { l = objectSlots[at - 1 + m] & 0xffff; } }
+  if (l < 256) { return P.looks[4 * l + 2].w; }
+  return bitcast<f32>(objectSlots[20 * (l - 256) + 11]);
+}
 // (a texel's ray, as the view's pass traced it: its centre and this frame's jitter)
 fn rayAt(q: vec2i) -> vec3f {
   let at = vec2f(q) + 0.5 + P.jitter.xy;
@@ -114,7 +123,7 @@ fn whoOf(b: vec4i) -> i32 { let u = vec4u(b); return i32((u.x >> 22u) | ((u.y >>
   if (zv / max(dot(rd, P.forward.xyz), 1e-3) < t * 0.98 - 0.02) { return untouched; }
   // (the look's weight; the fade with the distance)
   let m = i32(vec4u(b).z >> 24u);
-  let weight = U.a.x * P.looks[4 * entryLook(m) + 2].w * (1.0 - smoothstep(U.c.x, max(U.c.y, U.c.x + 1e-3), t));
+  let weight = U.a.x * outlineOf(m, who - 1) * (1.0 - smoothstep(U.c.x, max(U.c.y, U.c.x + 1e-3), t));
   if (weight <= 0.0) { return untouched; }
   // (the size of the hit's cell in pixels: creases and matters only on cells of a few pixels)
   let level = (b.w >> 24u) & 15;

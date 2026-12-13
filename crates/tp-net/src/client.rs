@@ -144,6 +144,8 @@ pub struct NetClient {
     waiting: Vec<(String, Value)>,
     /// The parts of those actors the server sent whole meanwhile (cut, hurt): asked again once their actor is made.
     waiting_parts: Vec<u32>,
+    /// What objects are painted with, of models not here yet (`server_tag::PAINT`): the object, the model, its part, the cell of its corner.
+    waiting_paints: Vec<(u32, String, Option<usize>, [i32; 3])>,
     wanted: Vec<String>,
     /// The server's palette's fingerprint (`palette_print`), and what is wrong with this client's world if anything (a palette that
     /// grew otherwise: a model the server's game has and this computer has not).
@@ -220,6 +222,7 @@ impl NetClient {
             asked: FxHashMap::default(),
             waiting: Vec::new(),
             waiting_parts: Vec::new(),
+            waiting_paints: Vec::new(),
             wanted: Vec::new(),
             synced: false,
             snapped_at: 0,
@@ -415,6 +418,21 @@ impl NetClient {
         }
     }
 
+    /// The objects sent with their paint given it, those whose model is here.
+    fn paint_waiting(&mut self, world: &mut VoxelWorld) {
+        let handles = &self.handles;
+        self.waiting_paints.retain(|(h, model, part, at)| {
+            if !world.knows_model(model) {
+                return true;
+            }
+            let paint = world.paint_named(model, *part, *at);
+            if let Some(o) = handles.get(h).and_then(|&o| world.objects.get_mut(o)) {
+                o.volume_mut().paint = paint;
+            }
+            false
+        });
+    }
+
     fn read_section(&mut self, tag: u8, r: &mut Reader, world: &mut VoxelWorld, tick: u64) -> Read<()> {
         match tag {
             server_tag::CRATERS => {
@@ -507,6 +525,14 @@ impl NetClient {
                 }
                 self.bind(h, oid);
                 self.apply_last_pose(h, world);
+            }
+            server_tag::PAINT => {
+                let (h, model) = (r.varint()? as u32, r.text()?);
+                let part = (r.varint()? as usize).checked_sub(1);
+                let at = [r.svarint()? as i32, r.svarint()? as i32, r.svarint()? as i32];
+                self.waiting_paints.retain(|p| p.0 != h);
+                self.waiting_paints.push((h, model, part, at));
+                self.paint_waiting(world);
             }
             server_tag::REGIONAL => {
                 let h = r.varint()? as u32;
@@ -616,6 +642,7 @@ impl NetClient {
                         eprintln!("tp-net: {why}");
                     }
                 }
+                self.paint_waiting(world);
                 let (now, later) = std::mem::take(&mut self.waiting).into_iter().partition(|(m, _)| *m == id);
                 self.waiting = later;
                 let now: Vec<(String, Value)> = now;

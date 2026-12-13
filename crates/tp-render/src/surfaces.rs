@@ -19,7 +19,7 @@ use tp_scene::{
 use tp_voxel::Palette;
 
 use crate::error::RenderError;
-use crate::params::{PALETTE_LOOKS, pack_surface_tables};
+use crate::params::{GpuParams, LAYER_HEAD, LAYER_STRIDE, LAYER_WORDS, PALETTE_LOOKS, layer_words, look_rows, pack_surface_tables};
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
 use crate::objects::SceneObjectsGpu;
@@ -66,6 +66,11 @@ pub struct SurfaceTilesGpu {
     mip_pipe: wgpu::ComputePipeline,
 
     pub version: u64,
+}
+
+/// The looks of the models' own palettes that have tiles, numbered as the shaders number them.
+fn own_tiled(palette: &Palette) -> impl Iterator<Item = usize> + '_ {
+    crate::own::own_looks(palette).enumerate().filter(|(_, l)| l.surface.is_some()).map(|(k, _)| PALETTE_LOOKS + k)
 }
 
 impl SurfaceTilesGpu {
@@ -209,7 +214,8 @@ impl SurfaceTilesGpu {
     /// Bake seamless 512×512 PBR surface tiles + full mip pyramid for every look with `surface`.
     /// The table of looks written for a palette that grew, its tiles kept (`false` when a new look has tiles of its own: the whole bake).
     pub fn refresh_table(&self, queue: &wgpu::Queue, palette: &Palette) -> bool {
-        let (table, tiled) = pack_surface_tables(palette);
+        let (table, mut tiled) = pack_surface_tables(palette);
+        tiled.extend(own_tiled(palette));
         if tiled != self.tiled_looks {
             return false;
         }
@@ -225,7 +231,8 @@ impl SurfaceTilesGpu {
         params_buf: &wgpu::Buffer,
         layers_buf: &wgpu::Buffer,
     ) {
-        let (sl_table, tiled) = pack_surface_tables(palette);
+        let (sl_table, mut tiled) = pack_surface_tables(palette);
+        tiled.extend(own_tiled(palette));
         self.tiled_looks = tiled;
         queue.write_buffer(&self.tiles_uniform, 0, bytemuck::cast_slice(&sl_table));
         if self.tiled_looks.is_empty() {
@@ -264,11 +271,15 @@ impl SurfaceTilesGpu {
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
         );
 
-        let g0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("tp-tile-bake-bg0"),
-            layout: &self.bake_g0_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: params_buf.as_entire_binding() }],
-        });
+        let group0 = |params: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("tp-tile-bake-bg0"),
+                layout: &self.bake_g0_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() }],
+            })
+        };
+        let g0 = group0(params_buf);
+        let own: Vec<&tp_voxel::Look> = crate::own::own_looks(palette).collect();
 
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("tp-tiles-bake"),
@@ -286,13 +297,29 @@ impl SurfaceTilesGpu {
         let bb0 = view_mip(&self.tiles_b, 0);
 
         for (k, &look_idx) in self.tiled_looks.iter().enumerate() {
-            let size_m = palette
-                .look(look_idx as u8)
-                .and_then(|l| l.surface.as_ref())
-                .map_or(2.0, |s| s.size as f32);
+            // (a look past the table's 256, a model's own: baked as the first of tables of its own)
+            let own = look_idx.checked_sub(PALETTE_LOOKS).and_then(|k| own.get(k).copied());
+            let its = own.map(|l| {
+                let mut params: GpuParams = bytemuck::Zeroable::zeroed();
+                params.looks[..4].copy_from_slice(&look_rows(l));
+                let mut layers = vec![0u32; LAYER_WORDS];
+                let list = l.layers.as_deref().unwrap_or_default();
+                let list = &list[..list.len().min(tp_voxel::LAYER_MOST)];
+                layers[0] = (list.len() as u32) << 16;
+                for (row, y) in layers[LAYER_HEAD * 4..].chunks_exact_mut(LAYER_STRIDE).zip(list) {
+                    row.copy_from_slice(&layer_words(l, y).0);
+                }
+                (
+                    group0(&create_init_uniform(device, "tp-tile-own-params", bytemuck::bytes_of(&params))),
+                    create_init_uniform(device, "tp-tile-own-layers", bytemuck::cast_slice(&layers)),
+                )
+            });
+            let (g0, layers_buf) = its.as_ref().map_or((&g0, layers_buf), |(g, l)| (g, l));
+            let look = own.or_else(|| palette.look(look_idx as u8));
+            let size_m = look.and_then(|l| l.surface.as_ref()).map_or(2.0, |s| s.size as f32);
             for side in 0..2u32 {
                 let job = TileBakeUniform {
-                    look: look_idx as i32,
+                    look: if own.is_some() { 0 } else { look_idx as i32 },
                     side,
                     size: size_m,
                     layer: (2 * k as u32 + side) as i32,
@@ -313,7 +340,7 @@ impl SurfaceTilesGpu {
                     timestamp_writes: None,
                 });
                 cp.set_pipeline(&self.bake_pipe);
-                cp.set_bind_group(0, &g0, &[]);
+                cp.set_bind_group(0, g0, &[]);
                 cp.set_bind_group(1, &g1, &[]);
                 cp.dispatch_workgroups(r / 8, r / 8, 1);
             }
@@ -371,6 +398,11 @@ impl SurfaceTilesGpu {
 
     pub fn is_active(&self) -> bool {
         !self.tiled_looks.is_empty()
+    }
+
+    /// The tiles of the world's looks: the models' own come after.
+    pub fn world_tiles(&self) -> usize {
+        self.tiled_looks.partition_point(|&l| l < PALETTE_LOOKS)
     }
 
     pub fn ensure_out_buffer(&mut self, device: &wgpu::Device, w: u32, h: u32) {

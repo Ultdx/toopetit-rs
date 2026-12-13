@@ -1,0 +1,90 @@
+# The palette: room for the matters of many biomes
+
+A cell is a `u8`: an entry of the world's `Palette` (255 at most: 37 built-in, the game's setup, then 200 of the scene). A game's first biome took 79
+of them and its four characters 120. Its world is planned with 500 to 800. This note says who reads a matter, compares three ways out, and
+describes the first one built.
+
+## Who reads a matter, and what they need of it
+
+An entry says two things: a **matter** (density, strength, friction, fracture, grains, prints, fire) and a **look** (colour, roughness, glow, layers,
+tiles). 500 to 800 "matters" are some fifty matters under 500 to 800 looks.
+
+| Reader | Needs | How |
+| --- | --- | --- |
+| `tp-physics` (masses, contacts, structure, fractures, grains, prints, fire, wheels) | the matter | tables of 256 made from the palette, read by cell in the hot loops |
+| The world's rules: `on:` lists, surface rules, craters' reach, `only_materials`, islands | the matter, sometimes the entry | ids resolved once at load |
+| Events, rays, queries, grains and debris in flight | an id a game can look up in `world.palette` | `u8` |
+| Generators (CPU, and `terrain_gen.wgsl`), scattering, reduction of nodes, atlas | to tell cells apart; air; what is light | bytes copied, packed, compared |
+| View rays, sun maps, light grids, lamps | air or not, transparent, glowing, smooth | `P.entries`, a uniform |
+| Lighting, layers, tiles, skins, outline, tufts | the look | `P.looks` (256), `LY` (400 layers: 65,024 of a uniform's 65,536 bytes), `SL` |
+| Saves, network, baked models, goldens | bytes in runs (`encode_brick_vec`) | a palette's fingerprint says both sides have the same |
+
+So a byte is copied, coded and compared in some 160 signatures of 43 files, and looked up in some 60 places of the world and the physics.
+
+## Three ways
+
+| | (a) A palette for each model | (b) A palette by region of the terrain | (c) `u16` everywhere |
+| --- | --- | --- | --- |
+| What it frees | characters, vehicles' and props' models | the terrain's own biomes | all |
+| CPU memory | nothing per cell; 1 to 3 KB a model | one byte a column, 1 KB a region | a brick 4 to 8 KB (a game of cliffs holds 1.9 GB of heap) |
+| GPU memory | 1 KB a model + 80 bytes a look | 8 free bits of a brick's record | the atlas's plain bricks 4 to 8 KB; the small ones (4 matters in one `u32`) no longer fit their record |
+| Hot loops | none for who has none; a test in the light's rays on the objects' side alone | one shift and one `or` a cell met | twice the bytes of each walk, copy and reduction; physics' tables of 256 become 65,536 or a lookup |
+| Code moved | models, the renderer's object tables, pieces of a model | generators (both), reduction at a border, terrain reads, rules' names | all of the 160, runs, saves, protocol, baked files, goldens |
+| What breaks for a game | nothing, see below | a terrain cell needs its region to be named | every `u8` it wrote; its saves |
+| By steps | yes, useful alone | after (a), on its tables | no |
+
+**(a) first, (b) next, (c) never.** (c) pays everywhere, for ever, for variety that any one place does not have: no brick comes near 256 matters. (a) and
+(b) keep the byte and say *where* it is read. They share their GPU side: looks past 256, and tables of 256 entries chosen by what the cell belongs to.
+
+### (a) has two readings
+
+*The cells point into the model's palette everywhere.* Then each of the 60 places that looks a cell up must first ask whose it is, and
+translate what leaves the model (rubble, grains laid on the ground, debris, events) and what enters it (ash, snow, a block built on it). A
+place forgotten reads another matter and says nothing. A game that reads `o.volume.get(x, y, z)` and asks `world.palette` is wrong in silence.
+
+*The cells stay the world's, the picture alone reads the model's palette* (**kept**). In the world a cell of a model's own colour is the entry it
+is painted on (`plastic`, `skin`…): always right in `world.palette`, for the physics, for old code, on the ground where it falls. The volume
+carries its **paint** (`tp_voxel::Paint`): where its colours are read (its model's data, held already) and the place of its corner there. The
+renderer, which keeps a copy of each volume it draws, writes the colours in that copy. Physics, saves, protocol and hot loops are as they were.
+
+What it costs: whoever cuts a piece out of a volume must hand it its paint (`Paint::moved`), in eight places of `tp-world`; one forgotten gives a piece
+drawn in its bare matter, and nothing worse. A colour is found by its place: matter that a crash pushes elsewhere in a body takes the colour of the
+place it comes to.
+
+## Step 1: a model's own palette
+
+```json
+{ "palette": [ … 200 of the scene's own … ],
+  "models": [ { "id": "guard", "baked": "models/guard.vox.json.gz" },
+              { "id": "guard-red", "baked": "models/guard.vox.json.gz",
+                "palette": [ { "id": "guard-c3", "matter": "cloth", "look": { "color": [0.5, 0.02, 0.02], "layers": [ … ] } } ] } ] }
+```
+
+**When.** A model has a palette of its own when it says `palette` (a list, empty or not), or when the scene's entries and all its models' would
+not fit together (200, or 255 with the game's setup): then every model that is not stamped in the terrain. **A scene that fits keeps what it had, to the
+cell**: its models' colours are entries of the world.
+
+- `palette` (model): entries written as a scene's, for the colours they name; the others are the file's, on its matter.
+- A colour that the scene's `palette` names stays that entry, in the world as in the picture.
+- A model scattered by the terrain, or made by a prefab, is stamped in the terrain's bricks: its entries stay the scene's, and are counted (step 2).
+  Asking `palette` of it is refused at load.
+
+**In the world.** `world.palette.material_index("guard-c3")` is the entry under it. `material` of a ray, an event or a query is that entry, never
+ambiguous. The colour itself: `VoxelObject::look_at(&world.palette, cell)`; the model's palette: `Palette::own_of("guard")`.
+
+**In the picture** (`tp_render::own`). Local cells of a painted object: its colours count down from 255, the others are the world's entries (a piece of snow
+on a shoulder, ash); so the built-in water, mirror and light keep their index in every object. At the head of the objects' slots
+(`objectSlots`, bound already: 8 storage buffers and 16 textures are all a browser gives): the looks past 255 with their layers, then 256 words for
+each palette (look, matter, flags). An object's record says where its table is (`obj(1, id).w`, unused until now).
+
+**Limits.** A model has 255 colours less the game's matters (200 at most). Looks: 65,000. Layers: no limit but memory for a model's; 400 in all for the
+scene's. No limit to the number of palettes but 65,000.
+
+## Step 2, not built: regions of the terrain
+
+Tables of 255 entries as a model's, all starting with the same common part (built-in, setup, what the scene says common). `terrain.palettes: [{ zone,
+entries }]`; a column reads one. On the GPU the table's number goes in the 8 bits free at the top of a brick's record (`subblocks.z`) and beside the
+matter of a uniform node (a negative `i32`), so a ray pays a shift. A coarse node across a border takes the table of most of its cells, the
+others their nearest look in it. In the world, ids of 16 bits (`region << 8 | cell`) beside the `u8`, which stays right by the rule of step 1:
+the entry of the common part under it. What it needs outside this step: both terrain generators, `scatter.rs`, the reduction, 12 reads of columns.
+Then the scene's 400 layers move out of their uniform, as a model's.

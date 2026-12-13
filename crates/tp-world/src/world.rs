@@ -2852,7 +2852,8 @@ impl VoxelWorld {
                 let local = self.objects.get(oid).map_or(DVec3::ZERO, |o| o.rotation.conjugate() * (center - o.position));
                 let near = self.matter_near(oid, local, radius_m, false);
                 let entry = if near != 0 { near } else { self.main_matter_of(oid) };
-                let color = self.palette.look(self.palette.look_of(entry)).map_or([0.62, 0.58, 0.52], |l| [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32]);
+                let paint = self.objects.get(oid).and_then(|o| o.volume.paint.as_deref());
+                let color = self.palette.colour_of(paint, entry).map_or([0.62, 0.58, 0.52], |c| c.map(|v| v as f32));
                 self.dust_clouds.push(DustCloudEvent {
                     position: Vec3::new(center.x as f32, center.y as f32, center.z as f32),
                     radius: (radius_m * 1.8).clamp(0.8, 5.0) as f32,
@@ -3003,6 +3004,7 @@ impl VoxelWorld {
                         for c in &cells {
                             ivol.set(c.x - lo.x, c.y - lo.y, c.z - lo.z, c.m);
                         }
+                        ivol.paint = vol.paint_from(lo);
                         let wp = origin
                             + rot
                                 * (DVec3::new(lo.x as f64, lo.y as f64, lo.z as f64)
@@ -3360,9 +3362,11 @@ impl VoxelWorld {
             );
             // (each the colour of its chunk's matter, `raiseDust(…, o.material)`)
             for (idx, mut ev) in dust {
-                let m = self.main_matter_of(self.flying_chunks[idx].object);
-                if let Some(l) = self.palette.look(self.palette.look_of(m)) {
-                    ev.color = [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32];
+                let of = self.flying_chunks[idx].object;
+                let m = self.main_matter_of(of);
+                let paint = self.objects.get(of).and_then(|o| o.volume.paint.as_deref());
+                if let Some(c) = self.palette.colour_of(paint, m) {
+                    ev.color = c.map(|v| v as f32);
                 }
                 self.dust_clouds.push(ev);
             }

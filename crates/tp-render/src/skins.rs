@@ -274,10 +274,7 @@ impl SkinsGpu {
         if actor.data.skin.is_none() && actor.data.garments.is_empty() {
             return None;
         }
-        let mut entries = [0u8; 256];
-        for (k, id) in actor.data.palette.iter().enumerate().take(255) {
-            entries[k + 1] = palette.material_index(id.as_str()).unwrap_or(0);
-        }
+        let entries = actor.data.drawn_cells(palette);
         let smooth: Vec<bool> = (0..=255u8).map(|m| lit > 0 || lit == 0 && palette.material(m).is_some_and(|x| x.smooth == Some(true))).collect();
         // Its model's, the same for all who are made of it.
         let key = Arc::as_ptr(&actor.data) as usize;
@@ -347,7 +344,10 @@ impl SkinsGpu {
             // (the surface it had, until its own is made: an image or two)
             let reply = Arc::new(Mutex::new(None));
             self.actors[at].coming = Some(Arc::clone(&reply));
-            let (data, cut, hurt) = (actor.data, actor.cut, actor.hurt);
+            // (its parts' cells as its objects' are drawn: of a palette of its own, its colours)
+            let drawn = |v: Arc<SparseVolume>| tp_voxel::painted(&v, palette).map_or(v, |p| Arc::new(p.1));
+            let hurt = actor.hurt.map(|h| h.into_iter().map(drawn).collect::<Vec<_>>());
+            let (data, cut) = (actor.data, actor.cut);
             aside(move || data.skin_cells().map(|cells| surface(&data, &cells, &entries, hurt.as_deref(), &cut, &smooth)).unwrap_or_default(), reply);
         }
         None

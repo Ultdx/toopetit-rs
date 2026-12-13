@@ -16,7 +16,7 @@ struct Params {
 // The palette (phase 20): an entry's look and matter, a look's colour.
 fn entryLook(m: i32) -> i32 { return i32(P.entries[m].x); }
 fn entryMatter(m: i32) -> i32 { return i32(P.entries[m].z); }
-fn lookColor(l: i32) -> vec3f { return P.looks[4 * l].xyz; }
+fn lookColor(l: i32) -> vec3f { return lookPart(l, 0).xyz; }
 // The fog's colour seen along rd (phase 26.2): with the scene's scattering, lit toward the light (sun or moon) by the phase of
 // Henyey-Greenstein (scattering.x its share, scattering.y its anisotropy), so lighter and tinted toward a low sun.
 fn fogLight(rd: vec3f) -> vec3f {
@@ -174,14 +174,35 @@ fn crownAir(m: i32, t: f32, v: vec3i) -> bool {
   let q = vec3u((v >> vec3u(3u)) & vec3i(511)); var h = (q.x * 1597334677u) ^ (q.y * 3812015801u) ^ (q.z * 2246822519u); h = (h ^ (h >> 15u)) * 2246822519u;
   return t < mix(crownFrom, crownTo, f32(h >> 16u) / 65535.0);
 }
-// The look of cell matter m of object id (phase 20): the object's own when it has looks (recolor/v1: after its entry slots, a byte
-// per entry, texel 1.w = their first word + 1), else the entry's.
+// The looks past the 256 of P.looks (the models with a palette of their own, own.rs): at the head of objectSlots, 20 words each: its four rows as
+// P.looks has them, the word of its first layer and how many it has, its tile + 1 and 1 over its size.
+fn ownRow(w: i32) -> vec4f { return bitcast<vec4f>(vec4i(objectSlots[w], objectSlots[w + 1], objectSlots[w + 2], objectSlots[w + 3])); }
+// Row k of look l: every reading of a look an object may have goes by here (colour, variation; roughness, metal, opacity, intensity; tint, outline;
+// glow, sway).
+fn lookPart(l: i32, k: i32) -> vec4f { if (l < 256) { return P.looks[4 * l + k]; } return ownRow(20 * (l - 256) + 4 * k); }
+// The look of cell matter m of object id: its palette's when it has one of its own (texel 1.w: the first of its 256 words + 1; an entry each: its
+// look, its matter << 16, its flags << 24: those of P.entries[m].w, 8 for a colour of its own), else the entry's.
 fn lookAt(m: i32, id: i32) -> i32 {
-  if (id >= 0 && id != TREE_ID) {
-    let at = i32(obj(1, id).w);
-    if (at > 0) { let w = u32(objectSlots[at - 1 + (m >> 2u)]); let r = i32((w >> (8u * u32(m & 3))) & 255u); if (r > 0) { return r - 1; } }
-  }
+  if (id >= 0 && id != TREE_ID) { let at = i32(obj(1, id).w); if (at > 0) { return objectSlots[at - 1 + m] & 0xffff; } }
   return entryLook(m);
+}
+// Whether a ray of skipMat goes through matter m of object id, whose palette is its own (a smooth mode of 2 or -2: own): a colour of its own is no
+// other object's matter (skipOf tells them apart); the built-in ones are the same for all.
+fn ownPasses(m: i32, skipMat: i32, id: i32) -> bool {
+  if (skipMat == -1) { return false; }
+  let at = i32(obj(1, id).w); let w = u32(objectSlots[at - 1 + m]); let f = w >> 24u;
+  if (skipMat >= 0) { return skipMat == select(m, m + (at << 8u), (f & 8u) != 0u); }
+  return select((f & 1u) != 0u, (f & 3u) != 0u, skipMat == -3);
+}
+fn passes(m: i32, skipMat: i32, own: bool, id: i32) -> bool {
+  if (own && m > 36) { return ownPasses(m, skipMat, id); }
+  return m == skipMat || (skipMat <= -2 && skipThrough(m, skipMat));
+}
+// The matter of a hit as skipMat names it.
+fn skipOf(m: i32, id: i32) -> i32 {
+  if (id < 0 || id == TREE_ID || m <= 36) { return m; }
+  let at = i32(obj(1, id).w); if (at == 0) { return m; }
+  return select(m, m + (at << 8u), (u32(objectSlots[at - 1 + m]) & 0x8000000u) != 0u);
 }
 fn rotateQ(v: vec3f, q: vec4f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 fn boxRange(ro: vec3f, rd: vec3f, lo: vec3f, hi: vec3f) -> vec2f {
@@ -477,7 +498,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
       let info = brickInfo(n.x);
       m = cellIn(info, c);
       // (skipMat -2: the light's rays go through every transparent look; -3 also through the emitters, a light's own: phase 20.2)
-      if (m == skipMat || (skipMat <= -2 && skipThrough(m, skipMat)) || (view.crowns && crownAir(m, t, v))) { m = 0; }
+      if (passes(m, skipMat, objects && abs(view.normals) > 1, view.id) || (view.crowns && crownAir(m, t, v))) { m = 0; }
       if (m == 0) {
         let bits = info.xy;
         let sb = c >> vec3u(2u); let bit = sb.x + (sb.y << 2u) + (sb.z << 4u);
@@ -487,7 +508,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
         else if ((P.treeFlags & 256) != 0 && blockAir(info, c)) { skip = vec3i(2 << u32(level)); skipLo = lo + ((c & vec3i(~1)) << vec3u(u32(level))); if (STEP_KINDS) { stepKind(5, level); } }
         else { skip = vec3i(1 << u32(level)); skipLo = lo + (c << vec3u(u32(level))); if (STEP_KINDS) { stepKind(6, level); } }
       }
-    } else if (n.x < 0 && -n.x != skipMat && !(skipMat <= -2 && skipThrough(-n.x, skipMat)) && !(view.crowns && crownAir(-n.x, t, v))) { m = -n.x; }
+    } else if (n.x < 0 && !passes(-n.x, skipMat, objects && abs(view.normals) > 1, view.id) && !(view.crowns && crownAir(-n.x, t, v))) { m = -n.x; }
     if (STEP_KINDS && m > 0) { stepKind(7, level); } else if (STEP_KINDS && !clear && n.x == 0) { stepKind(3, level); }
     // Stored normal of the cell's block of 2³ (smooth matter), else the face.
     var hn = normal; var stored = 0;
@@ -545,7 +566,7 @@ fn trace(ro: vec3f, rd: vec3f, skip: i32, skipMat: i32, maxT: f32, t0: f32) -> H
     var view: TreeView;
     let slots = obj(0, id); let rotation = obj(2, id); let eye = obj(4, id); let lo = obj(5, id); let hi = obj(6, id); let f = obj(7, id);
     view.base = vec3i(eye.xyz); view.frac = f.xyz; view.root = i32(eye.w); view.R = i32(lo.w); view.rot = vec4f(-rotation.xyz, rotation.w);
-    view.lo = lo.xyz * 100.0; view.hi = hi.xyz * 100.0; view.id = id; view.grid = vec3i(slots.xyz); view.Rg = i32(slots.w); view.slots = i32(hi.w); view.normals = select(-1, i32(f.w), (P.treeFlags & 8) != 0); view.crowns = obj(3, id).x > 0.0;
+    view.lo = lo.xyz * 100.0; view.hi = hi.xyz * 100.0; view.id = id; view.grid = vec3i(slots.xyz); view.Rg = i32(slots.w); view.slots = i32(hi.w); view.normals = select(min(-abs(i32(f.w)), -1), i32(f.w), (P.treeFlags & 8) != 0); view.crowns = obj(3, id).x > 0.0;
     treeTrace(view, ro, rd, &hit, objT0 * 100.0, 0.0, skipMat, true);
   }
   return hit;
@@ -759,14 +780,14 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
   if (h.id < 0) { return skyColor(rd); }
   let look = lookAt(h.material, h.id);
   // (an emitter shows its light: the lamp's look, and any look given an emission, phase 20.2)
-  let glow = P.looks[4 * look + 3].xyz;
-  if (look == 13 || (P.looksOn.z > 0.0 && any(glow > vec3f(0.0)))) { return glow * max(P.looks[4 * look + 1].w, 1.0); }
+  let glow = lookPart(look, 3).xyz;
+  if (look == 13 || (P.looksOn.z > 0.0 && any(glow > vec3f(0.0)))) { return glow * max(lookPart(look, 1).w, 1.0); }
   var base = lookColor(look);
   base *= 0.965 + 0.07 * hash3(floor(h.local / h.cell));
   // (a look that varies, phase 32.10: read at the point touched, in metres, the same at every level of detail: plaques, tufts faded as they
   // come under the pixel, cell by cell at 1 cm faded sooner; a moving object's in its own frame, no pattern sliding over it: h.local is
   // already in metres, as the cell; read times 0.01, an object's pattern was 100 times too big, its grain blocks of a metre)
-  let vary = P.looks[4 * look].w * P.wet.w;
+  let vary = lookPart(look, 0).w * P.wet.w;
   if (vary > 0.0) {
     let at = select(h.local, point, h.id == TREE_ID);
     let q = at.xz + at.y * 0.37;
@@ -799,7 +820,7 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
   // black stain), plus the least light.
   // (leaves in the wind, phase 32.8: their normal stirred, fast in the gusts, and no cell moved; only a scene that has a wind)
   var lightN = h.n;
-  let sway = P.looks[4 * look + 3].w * length(P.wind.xy);
+  let sway = lookPart(look, 3).w * length(P.wind.xy);
   if (sway > 0.0) {
     let q = point * 0.9; let beat = P.windPhase.x * 6.0 + P.windPhase.y * 11.0;
     lightN = normalize(h.n + min(sway * 0.09, 0.45) * vec3f(sin(q.x * 3.1 + q.y * 1.7 + beat), 0.5 * sin(q.y * 2.3 + q.z * 2.9 + P.windPhase.x * 8.0 + P.windPhase.y * 14.0), sin(q.z * 3.7 + q.x * 1.3 - P.windPhase.x * 5.0 - P.windPhase.y * 9.0)));
@@ -813,7 +834,7 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
   // Specular (phase 20.2, options.specular): a look polished (roughness under 1) or metallic, its diffuse part less its metal, the
   // sun's highlight in its shadow, the sky in its reflected direction where the sky reaches (blurred toward the sky's light as it
   // roughens), the point lights' highlights.
-  let lp = P.looks[4 * look + 1];
+  let lp = lookPart(look, 1);
   let shiny = P.looksOn.x > 0.0 && (lp.x < 0.999 || lp.y > 0.0);
   var f0 = vec3f(0.04); var spec = vec3f(0.0); let v = -rd;
   if (shiny) {
@@ -1118,11 +1139,11 @@ fn viewHit(q: vec2i) -> Hit {
       // (a transparent look, phase 20.2, options.transparency: the view goes on through the cells of its entry, one layer, and
       // what it meets behind is seen through its tint)
       if (P.looksOn.y > 0.0) {
-        let gl = lookAt(h.material, h.id); let gp = P.looks[4 * gl + 1];
-        if (gp.z < 0.999) { kind = 3; glass = gp.z; glassTint = P.looks[4 * gl + 2].xyz; fresnel = 0.04 + 0.96 * pow(1.0 - abs(dot(dir, h.n)), 5.0); ro = p0 + dir * 0.003; skipMat = h.material; maxT = P.farDistance; t0 = 0.0; stage = 1; treeAsks = false; continue; }
+        let gl = lookAt(h.material, h.id); let gp = lookPart(gl, 1);
+        if (gp.z < 0.999) { kind = 3; glass = gp.z; glassTint = lookPart(gl, 2).xyz; fresnel = 0.04 + 0.96 * pow(1.0 - abs(dot(dir, h.n)), 5.0); ro = p0 + dir * 0.003; skipMat = skipOf(h.material, h.id); maxT = P.farDistance; t0 = 0.0; stage = 1; treeAsks = false; continue; }
       }
       // (a polished look of an object, phase 26.3: roughness under P.extras.x; its reflected ray on the mirror's path, 30 m)
-      if (h.id != TREE_ID && P.looks[4 * lookAt(h.material, h.id) + 1].x < P.extras.x) { kind = 4; ro = p0 + h.n * 0.002; dir = reflect(dir, h.n); skip = h.id; maxT = 30.0; t0 = 0.0; stage = 1; treeAsks = false; crownFrom = 0.0; crownTo = 0.0; continue; }
+      if (h.id != TREE_ID && lookPart(lookAt(h.material, h.id), 1).x < P.extras.x) { kind = 4; ro = p0 + h.n * 0.002; dir = reflect(dir, h.n); skip = h.id; maxT = 30.0; t0 = 0.0; stage = 1; treeAsks = false; crownFrom = 0.0; crownTo = 0.0; continue; }
     } else if (stage == 1) {
       second = h; p2 = ro + dir * h.t;
     } else if (stage == 2) {
@@ -1363,7 +1384,7 @@ fn viewHit(q: vec2i) -> Hit {
   // (a polished look, phase 26.3: what its reflected ray met in place of the sky its specular took, by Fresnel times what is left of
   // its polish, nothing at the limit (no jump there); where the ray met nothing, the sky as before)
   if (kind == 4 && second.id >= 0) {
-    let look = lookAt(hit.material, hit.id); let lp = P.looks[4 * look + 1];
+    let look = lookAt(hit.material, hit.id); let lp = lookPart(look, 1);
     let w = envBrdf(mix(vec3f(0.04), lookColor(look), lp.y), lp.x, max(dot(hit.n, -rd), 1e-3)) * (1.0 - lp.x / P.extras.x);
     result += w * (met - mix(skyColor(dir), P.skyLight.xyz, lp.x * lp.x) * skyVis);
   }

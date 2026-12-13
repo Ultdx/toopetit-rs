@@ -186,7 +186,7 @@ impl WorldSaver {
         let mut out = Records { written: &mut self.written, put: Vec::new(), live: FxHashSet::default() };
         out.json("meta", &json!({ "version": SAVE_VERSION, "scene": self.scene, "seed": world.seed, "counters": world.save_counters() }));
         out.json("env", &json!({ "events": world.scene_weather.events, "hour": world.sun_hour, "scale": world.pace.time_scale }));
-        if (world.palette.len(), world.palette.looks().len()) != self.base.palette {
+        if (world.palette.len(), world.palette.looks().len()) != self.base.palette || world.palette.own().len() != self.base.own_palettes {
             out.json("palette", &world.palette.state());
         }
         let models: Vec<&str> = tp_world::ACTOR_TOOL_MODELS.iter().filter(|(m, ..)| world.knows_model(m)).map(|(m, ..)| *m).collect();

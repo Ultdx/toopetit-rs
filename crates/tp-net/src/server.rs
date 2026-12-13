@@ -2342,5 +2342,15 @@ fn object_whole(rec: &ObjRec, obj: &tp_world::VoxelObject, name: &str) -> Vec<u8
             w.bool(m.decor);
         }
     });
+    if let Some(p) = &v.paint {
+        w.section(server_tag::PAINT, |w| {
+            w.varint(u64::from(rec.handle));
+            w.text(p.colours.palette());
+            w.varint(p.colours.part().map_or(0, |p| p as u64 + 1));
+            for c in p.at.to_array() {
+                w.svarint(i64::from(c));
+            }
+        });
+    }
     w.take()
 }

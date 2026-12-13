@@ -758,6 +758,7 @@ impl VoxelRenderer {
         if !self.surfaces.refresh_table(queue, &self.palette) {
             self.surfaces.bake_for_palette(device, queue, &self.palette, &self.param_buf, &self.layers_buf);
         }
+        self.objects.set_palette(&self.palette, self.surfaces.world_tiles());
     }
 
     /// Load a validated [`LoadedScene`] into the renderer, baking Phase 42 PBR tiles, tufts,
@@ -1039,6 +1040,7 @@ impl VoxelRenderer {
         // (the scene before's objects freed on a thread of their own: `ville`'s took 20 s on this one)
         crate::drop_later(self.objects.take());
         mark("objects cleared");
+        self.objects.set_palette(&self.palette, self.surfaces.world_tiles());
         self.objects
             .load_built(built, &mut self.tree_lod.store, &self.palette, Some(&scene.volumes));
         self.shadow_boxes = Default::default();
@@ -2348,6 +2350,7 @@ impl VoxelRenderer {
                 &self.view_a,
                 &self.view_b,
                 &self.depth_tex,
+                (&self.objects.objects_tex, &self.objects.slots_buf),
                 &self.options.style,
                 &mut self.timer,
             );

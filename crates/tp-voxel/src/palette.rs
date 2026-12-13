@@ -4,6 +4,8 @@
 //! entries and `255` looks, `define_look`, `define_paint`, `define_material`,
 //! snapshot/restore via [`PaletteState`], and checkpoint/reset via [`PaletteMark`].
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -12,6 +14,7 @@ use crate::materials::{
     ImprintSpec, Look, LookLayer, LookSurface, MAX_ENTRIES, MAX_LOOKS, Material,
     builtin_materials_and_looks, validate_layers, validate_surface,
 };
+use crate::paint::{OwnEntry, OwnLook, OwnPalette};
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum PaletteError {
@@ -41,6 +44,10 @@ pub enum PaletteError {
     InvalidState(String),
     #[error("incompatible palette: {0}")]
     IncompatibleState(String),
+    #[error("`{id}` has {colours} colours: {most} at most beside the world's matters")]
+    OwnFull { id: String, colours: usize, most: usize },
+    #[error("the own palette `{0}` is already defined differently")]
+    OwnConflict(String),
 }
 
 /// Reference to a material by ID or palette index.
@@ -255,6 +262,9 @@ pub struct MaterialDraft {
 pub struct PaletteState {
     pub looks: Vec<(usize, Look)>,
     pub entries: Vec<(usize, String, u8, u8, Option<Material>)>,
+    /// The models' own palettes, in their order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub own: Vec<OwnPalette>,
 }
 
 /// Checkpoint of palette sizes for [`Palette::reset`].
@@ -273,11 +283,12 @@ impl Default for PaletteMark {
     }
 }
 
-/// Owned palette holding all active materials (`0..=255`) and looks (`0..255`).
+/// Owned palette holding all active materials (`0..=255`) and looks (`0..255`), and the models' own palettes beside them (`paint.rs`).
 #[derive(Clone, Debug)]
 pub struct Palette {
     materials: Vec<Material>,
     looks: Vec<Look>,
+    own: Vec<Arc<OwnPalette>>,
     version: u64,
 }
 
@@ -293,6 +304,7 @@ impl Palette {
         Self {
             materials,
             looks,
+            own: Vec::new(),
             version: 0,
         }
     }
@@ -370,8 +382,75 @@ impl Palette {
                 .iter()
                 .position(|m| m.id == id)
                 .map(|i| i as u8)
+                // (a model's own colour: the entry its cells are in the world, `model:colour` where two models have one of that name)
+                .or_else(|| self.own_colour(id).map(|e| e.matter))
                 .ok_or_else(|| PaletteError::UnknownMaterial(id.to_owned())),
         }
+    }
+
+    /// The models' own palettes, in the order they came.
+    #[inline]
+    pub fn own(&self) -> &[Arc<OwnPalette>] {
+        &self.own
+    }
+
+    /// The own palette of model `id`, `None` when its colours are entries of this one.
+    pub fn own_of(&self, id: &str) -> Option<&OwnPalette> {
+        self.own.iter().find(|o| o.id == id).map(|o| &**o)
+    }
+
+    /// A model's own colour by its id: `colour` (the first model's that has it) or `model:colour`.
+    pub fn own_colour(&self, id: &str) -> Option<&OwnEntry> {
+        match id.split_once(':') {
+            Some((model, colour)) => self.own_of(model)?.entries.iter().find(|e| e.id == colour),
+            None => self.own.iter().find_map(|o| o.entries.iter().find(|e| e.id == id)),
+        }
+    }
+
+    /// The colours a model's own palette may have beside this one's matters.
+    pub fn own_most(&self) -> usize {
+        256 - self.materials.iter().enumerate().rposition(|(i, m)| m.matter as usize == i).map_or(0, |i| i + 1)
+    }
+
+    /// A colour of an own palette: painted on `matter` (its cells in the world), showing `look`, an inline one its alone (none of this
+    /// palette's is taken).
+    pub fn own_entry(&self, id: &str, matter: MaterialRef<'_>, look: LookSpec<'_>) -> Result<OwnEntry, PaletteError> {
+        let matter = self.matter_of(self.material_index_ref(matter)?);
+        let look = match look {
+            LookSpec::Id(l) => OwnLook::World(self.look_index_ref(LookRef::Id(l))?),
+            LookSpec::Index(l) => OwnLook::World(self.look_index_ref(LookRef::Index(l))?),
+            LookSpec::Inline(d) => {
+                check_draft(&d)?;
+                OwnLook::Own(d.into_look(id.to_owned()))
+            }
+        };
+        Ok(OwnEntry { id: id.to_owned(), matter, look })
+    }
+
+    /// A colour that is an entry of this palette in an own one: its cells stay that entry, it shows its look.
+    pub fn entry_as_own(&self, entry: u8) -> OwnEntry {
+        OwnEntry {
+            id: self.material(entry).map_or_else(String::new, |m| m.id.clone()),
+            matter: entry,
+            look: OwnLook::World(self.look_of(entry)),
+        }
+    }
+
+    /// A model's own palette kept beside this one, which gives it nothing: its rank. One known already is refused when it is another.
+    pub fn put_own(&mut self, own: OwnPalette) -> Result<usize, PaletteError> {
+        let most = self.own_most();
+        if own.entries.len() > most {
+            return Err(PaletteError::OwnFull { id: own.id, colours: own.entries.len(), most });
+        }
+        if own.entries.iter().any(|e| e.matter == 0) {
+            return Err(PaletteError::PaintOnAir);
+        }
+        if let Some(k) = self.own.iter().position(|o| o.id == own.id) {
+            return if *self.own[k] == own { Ok(k) } else { Err(PaletteError::OwnConflict(own.id)) };
+        }
+        self.own.push(Arc::new(own));
+        self.version += 1;
+        Ok(self.own.len() - 1)
     }
 
     pub fn look_index_ref(&self, id_or_idx: LookRef<'_>) -> Result<u8, PaletteError> {
@@ -398,37 +477,7 @@ impl Palette {
             LookSpec::Id(id) => self.look_index_ref(LookRef::Id(id)),
             LookSpec::Index(idx) => self.look_index_ref(LookRef::Index(idx)),
             LookSpec::Inline(draft) => {
-                let id_label = draft.id.clone().unwrap_or_default();
-                if !draft.color.iter().all(|v| v.is_finite()) {
-                    return Err(PaletteError::InvalidLook {
-                        id: id_label,
-                        reason: "finite color [r, g, b] required".into(),
-                    });
-                }
-                if let Some(BlendMode::Group(ref g)) = draft.blend {
-                    if g.is_empty() {
-                        return Err(PaletteError::InvalidLook {
-                            id: id_label,
-                            reason: "blend group name must be non-empty".into(),
-                        });
-                    }
-                }
-                if let Some(ref layers) = draft.layers {
-                    if let Err(reason) = validate_layers(layers) {
-                        return Err(PaletteError::InvalidLook {
-                            id: id_label,
-                            reason,
-                        });
-                    }
-                }
-                if let Some(ref surface) = draft.surface {
-                    if let Err(reason) = validate_surface(surface) {
-                        return Err(PaletteError::InvalidLook {
-                            id: id_label,
-                            reason,
-                        });
-                    }
-                }
+                check_draft(&draft)?;
 
                 let candidate = draft.into_look(format!("look-{}", self.looks.len()));
                 let explicit_id = !candidate.id.starts_with("look-")
@@ -704,7 +753,7 @@ impl Palette {
                 (idx, e.id.clone(), e.matter, e.look, own)
             })
             .collect();
-        PaletteState { looks, entries }
+        PaletteState { looks, entries, own: self.own.iter().map(|o| OwnPalette::clone(o)).collect() }
     }
 
     /// Apply a [`PaletteState`] in order, refusing conflicting indices, matching `materials.ts:applyPalette`.
@@ -788,6 +837,16 @@ impl Palette {
                 self.define_paint(MaterialRef::Index(*matter), LookSpec::Index(*look), Some(id))?;
             }
         }
+        for (k, own) in state.own.iter().enumerate() {
+            let (entries, looks) = (self.materials.len(), self.looks.len());
+            if own.entries.iter().any(|e| usize::from(e.matter) >= entries || matches!(e.look, OwnLook::World(l) if usize::from(l) >= looks)) {
+                return Err(PaletteError::InvalidState(format!("own palette `{}`", own.id)));
+            }
+            if self.own.get(k).is_some_and(|o| o.id != own.id) {
+                return Err(PaletteError::IncompatibleState(format!("own palette {k} is `{}`, not `{}`", self.own[k].id, own.id)));
+            }
+            self.put_own(own.clone())?;
+        }
         Ok(())
     }
 
@@ -807,6 +866,7 @@ impl Palette {
         }
         self.materials.truncate(entries);
         self.looks.truncate(looks);
+        self.own.retain(|o| o.entries.iter().all(|e| usize::from(e.matter) < entries && !matches!(e.look, OwnLook::World(l) if usize::from(l) >= looks)));
         self.version += 1;
     }
 
@@ -828,6 +888,24 @@ impl Palette {
 pub enum LookRef<'a> {
     Id(&'a str),
     Index(u8),
+}
+
+/// What an inline look may not be.
+fn check_draft(draft: &LookDraft) -> Result<(), PaletteError> {
+    let no = |reason: String| Err(PaletteError::InvalidLook { id: draft.id.clone().unwrap_or_default(), reason });
+    if !draft.color.iter().all(|v| v.is_finite()) {
+        return no("finite color [r, g, b] required".into());
+    }
+    if matches!(&draft.blend, Some(BlendMode::Group(g)) if g.is_empty()) {
+        return no("blend group name must be non-empty".into());
+    }
+    if let Some(Err(reason)) = draft.layers.as_deref().map(validate_layers) {
+        return no(reason);
+    }
+    if let Some(Err(reason)) = draft.surface.as_ref().map(validate_surface) {
+        return no(reason);
+    }
+    Ok(())
 }
 
 fn is_valid_material_id(id: &str) -> bool {

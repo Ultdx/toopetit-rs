@@ -26,6 +26,8 @@ pub struct Baseline {
     pub vehicles: FxHashSet<u32>,
     pub craters: usize,
     pub palette: (usize, usize),
+    /// How many models have a palette of their own.
+    pub own_palettes: usize,
 }
 
 impl Baseline {
@@ -37,6 +39,7 @@ impl Baseline {
             vehicles: world.vehicle_ids.iter().copied().collect(),
             craters: world.terrain.crater_field.list.len(),
             palette: (world.palette.len(), world.palette.looks().len()),
+            own_palettes: world.palette.own().len(),
         }
     }
 }
@@ -85,6 +88,9 @@ pub struct ObjectSave {
     pub scatter: Option<ScatterSave>,
     /// A soft one's nodes' displacements (m).
     pub lattice: Option<Vec<f32>>,
+    /// What its cells are painted with: its model, the part of it, the cell of that part its corner is ([`VoxelWorld::paint_named`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paint: Option<(String, Option<usize>, [i32; 3])>,
     /// Its bricks (key, runs): apart from the rest, coded by itself.
     #[serde(skip)]
     pub bricks: Vec<(u32, Vec<u8>)>,
@@ -250,6 +256,7 @@ impl VoxelWorld {
                 decor: m.decor,
             }),
             lattice: o.soft.as_ref().map(|s| s.nodes.iter().flat_map(|n| (n.p - n.rest).to_array().map(|v| v as f32)).collect()),
+            paint: o.volume.paint.as_ref().map(|p| (p.colours.palette().to_string(), p.colours.part(), p.at.to_array())),
             bricks,
         })
     }
@@ -270,12 +277,14 @@ impl VoxelWorld {
             self.put_regional_bricks(oid, s.bricks.iter().map(|(k, r)| (BrickKey(*k), r.clone())).collect());
             return Some(oid);
         }
+        let paint = s.paint.as_ref().and_then(|(id, part, at)| self.paint_named(id, *part, *at));
         let oid = match there {
             Some(oid) => {
                 let o = self.objects.get_mut(oid)?;
                 if s.cells {
                     o.revision = o.revision.wrapping_add(1);
-                    o.volume = Arc::new(volume_of(s.dims, &s.bricks));
+                    let paint = paint.or_else(|| o.volume.paint.clone());
+                    o.volume = Arc::new(volume_of(s.dims, &s.bricks).painted_as(paint));
                 }
                 oid
             }
@@ -283,7 +292,7 @@ impl VoxelWorld {
             None => {
                 // (static at first: its body made below, where it is)
                 let first = if mode == Mode::Soft { Mode::Soft } else { Mode::Static };
-                self.add_object_with_density_scale(s.name.clone(), first, volume_of(s.dims, &s.bricks), p, q, s.density)
+                self.add_object_with_density_scale(s.name.clone(), first, volume_of(s.dims, &s.bricks).painted_as(paint), p, q, s.density)
             }
         };
         let was = self.objects[oid].mode;
@@ -371,7 +380,7 @@ impl VoxelWorld {
     pub fn load_part(&mut self, s: &ObjectSave) -> bool {
         let Some(oid) = self.objects.iter().find(|(_, o)| o.name == s.name).map(|(id, _)| id) else { return false };
         let o = &mut self.objects[oid];
-        o.volume = Arc::new(volume_of(s.dims, &s.bricks));
+        o.volume = Arc::new(volume_of(s.dims, &s.bricks).painted_as(o.volume.paint.clone()));
         o.revision = o.revision.wrapping_add(1);
         true
     }

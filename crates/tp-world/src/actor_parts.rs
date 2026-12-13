@@ -231,6 +231,7 @@ impl VoxelWorld {
         for c in &cells {
             vol.set(c[0] - lo[0], c[1] - lo[1], c[2] - lo[2], c[3] as u8);
         }
+        vol.paint = o.volume.paint_from(IVec3::from_array(lo));
         // (its parent's corner, rotation and velocity; an animated part's: its drive's velocity at the piece's centre)
         let (p, q) = ([o.position.x, o.position.y, o.position.z], [o.rotation.x, o.rotation.y, o.rotation.z, o.rotation.w]);
         let rotate = |v: [f64; 3]| tp_scene::models::pose::rotate_to(v[0], v[1], v[2], &q);

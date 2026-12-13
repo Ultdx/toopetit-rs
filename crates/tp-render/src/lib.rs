@@ -21,6 +21,7 @@ pub mod objects;
 #[cfg(not(target_arch = "wasm32"))]
 mod region_thread;
 pub mod regional_trees;
+pub mod own;
 pub mod params;
 pub mod particles;
 pub mod post;
