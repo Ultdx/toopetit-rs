@@ -2,7 +2,7 @@
 //! matching the oracle's `tests/ground-map.test.mjs` and `tests/water-worker.test.mjs` (Phase 29.5),
 //! plus off-thread lava solidification (`WaterFrameSnapshot::frozen`), lake basins, and pockets.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -134,6 +134,8 @@ fn ground_map_multithreaded_tear_free_copy() {
     let slots_reader = slots.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let stop_r = Arc::clone(&stop);
+    let copied = Arc::new(AtomicU64::new(0));
+    let copied_r = Arc::clone(&copied);
 
     let handle = std::thread::spawn(move || {
         let mut g = [0.0f64; 256];
@@ -143,6 +145,7 @@ fn ground_map_multithreaded_tear_free_copy() {
             for &s in &slots_reader {
                 reader.copy(s, &mut g, None, None);
                 reads += 1;
+                copied_r.store(reads, Ordering::Relaxed);
                 if g[1..].iter().any(|&v| v != g[0]) {
                     torn += 1;
                 }
@@ -154,7 +157,10 @@ fn ground_map_multithreaded_tear_free_copy() {
     let mut v = 0.0f64;
     let mut writes = 0u64;
     let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(120) {
+    // (on a machine busy compiling, the reader may not have run once in 120 ms: it is waited for)
+    while start.elapsed() < Duration::from_millis(120)
+        || (copied.load(Ordering::Relaxed) <= 100 && start.elapsed() < Duration::from_secs(20))
+    {
         for t in 0..8 {
             v += 1.0;
             let val = v;

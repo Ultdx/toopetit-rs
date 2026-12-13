@@ -6393,6 +6393,50 @@ impl TerrainGenerator {
         (y + 1).max(0) as f64
     }
 
+    /// Where a plant stands on a column: its highest matter at least 8 voxels thick. `top_at` but for a flake, some five times as fast.
+    pub fn stand_at(&self, wx: f64, wz: f64) -> f64 {
+        let sh = &self.shared;
+        let Some((rules, weights)) = sh.displacement.as_ref().and_then(|d| Some((d, d.weights(wx as i32, wz as i32)?))) else {
+            return self.height_at(wx, wz);
+        };
+        let relief = DisplacedRelief::alone(sh);
+        let at = [wx as i32, wz as i32];
+        let full = |y: i32| rules.solid(&relief, [at[0], y, at[1]], &weights);
+        let [lo, hi] = rules.bounds(&relief, at, &weights);
+        const BY: i32 = 8;
+        let (mut y, floor) = (hi.ceil() as i32 + 1, (lo.floor() as i32).max(0));
+        while y > floor {
+            let told: [bool; 16] = rules.solids_about(&relief, at, &weights, y - 15 * BY, BY);
+            for on in told.into_iter().rev() {
+                if y <= floor {
+                    break;
+                }
+                if on {
+                    let mut top = y;
+                    if full(y) {
+                        while top < y + 2 * BY && full(top + 1) {
+                            top += 1;
+                        }
+                    } else {
+                        while top > y - 4 && !full(top) {
+                            top -= 1;
+                        }
+                    }
+                    if full(top) && full(top - 3) && full(top - 7) {
+                        return (top + 1) as f64;
+                    }
+                }
+                y -= BY;
+            }
+        }
+        // (all matter from there down: the surface between the last two looked at)
+        let mut top = floor;
+        while top < floor + BY && full(top + 1) {
+            top += 1;
+        }
+        (top + 1) as f64
+    }
+
     /// The heights a column may be stood on within `[lo, hi]`, the highest first: the lower side of each empty part of it at least
     /// `headroom` voxels high, over matter at least 8 voxels thick.
     pub fn ledges_at(&self, wx: f64, wz: f64, headroom: i32, lo: i32, hi: i32) -> Vec<i32> {
@@ -6423,7 +6467,7 @@ impl TerrainGenerator {
                     if roof - y - BY >= headroom - BY + 1 && y <= hi {
                         let mut top = y;
                         if full(y) {
-                            while top < y + BY && full(top + 1) {
+                            while top < y + 2 * BY && full(top + 1) {
                                 top += 1;
                             }
                         } else {

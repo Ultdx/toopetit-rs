@@ -258,6 +258,27 @@ fn a_needle_stays_whole() {
     assert!(moved > 100_000, "the map's needle: {moved}");
 }
 
+/// Where a plant stands is the top of its column, but for flakes thinner than 8 voxels.
+#[test]
+fn plants_stand_on_the_top() {
+    let mut job = job_of(&scenes(), "test-cliffs", true);
+    let probe = job.tree_relief(0, 0, 0).unwrap();
+    let (mut same, mut under, mut n) = (0, 0, 0);
+    for k in 0..1200 {
+        let (x, z) = ((700 + 37 * (k % 43)) as f64, (50 * (k / 43)) as f64);
+        if !probe.displaced_at(x, z) {
+            continue;
+        }
+        let (top, stand) = (probe.top_at(x, z), probe.stand_at(x, z));
+        assert!(stand <= top && probe.displaced_solid(x, stand - 1.0, z) && !probe.displaced_solid(x, stand, z), "({x}, {z}): stood at {stand}, the top at {top}");
+        n += 1;
+        same += (stand == top) as i32;
+        under += (top - stand > 30.0) as i32;
+    }
+    println!("{same} of {n} on the top, {under} more than 30 cm under it");
+    assert!(n > 800 && same * 100 > n * 95, "{same} of {n}");
+}
+
 /// What hangs in the air around a place of a scene (`--ignored --nocapture`, `SCENES=<dir> SCENE=<id> AT=<x,z> N=<patches a side>`).
 #[test]
 #[ignore]

@@ -5460,3 +5460,26 @@ at a joint, no knee through a skirt. A limp body and one with its forearm cut of
 **Left:** mirrors, panes and the lamps show the rigid parts; past the 8 bodies nearest the eye a character casts their shadow; a matter's pattern slides
 a little over what bends; a cloth does not meet itself, and a skirt squeezed between the chest and the thighs of a body rolled up lets a few cells
 through for that instant.
+
+### Session 52 — 13/12/2026 : The Merge of the Skins, and the Plants That Kept a Cliff Coarse
+
+**Asked:** the characters' branch brought into the main line; a game said its hills beyond 40 m stayed coarse longer than with Session 50's engine.
+
+**Done:**
+1. `claude/skin-cloth-46dcc2` merged: a model's skin and cloths are laid before its bricks are packed (Session 51).
+2. A column's plants are placed by the thread that makes the column, and kept with it (`Made::scattered`); the frame used to place them, up to 100 ms.
+3. `TerrainGenerator::stand_at`: where a plant stands on a displaced relief, searched by 8 voxels then to the voxel. `top_at` cost 0.1 to 0.5 ms a place, 77 % of
+   a wooded cliff's making. The heights are shared by all the jobs of a world (`TerrainMade::stands`), an object's size is kept by rule and seed.
+4. A rule's `cluster` is tried before the height where the relief is displaced: most places drawn are refused by it.
+
+**Measured:**
+- Placing over 60 x 60 m of that game's far hills: 5 268 ms to between 1 374 and 2 655 (first scale), 2 247 to between 87 and 226 (the same place at the next scale).
+- Frames over 40 ms in a walk of 40 s with other builds on the machine: 242 to 16; the slowest 1 %: 93 and 105 ms to 32 and 39. Not measured on a calm machine.
+- **The slower refinement was not found.** Nothing else on the machine, A-B-A-B, the game's own view at 8, 14 and 20 s: as fine as Session 50's at each
+  (edges counted in the image: 31.9, 32.5 and 33.0 thousand against 31.1, 31.9 and 32.4). With builds running, both were as coarse as each other at 20 s: the
+  refinement takes what processor is left, and that is what the game saw.
+
+**Tests:** `plants_stand_on_the_top`: of 894 places, 860 to the voxel and none over 30 cm under the top (a flake under 8 voxels thick carries no plant).
+`ground_map_multithreaded_tear_free_copy` waits for its reader: on a machine busy compiling, that thread had not run once in 120 ms.
+
+**Left:** moving the player far in one go still freezes 0.35 to 0.8 s; some 10 ms of a frame go to sending nodes while the eye moves fast.

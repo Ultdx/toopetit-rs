@@ -296,7 +296,13 @@ pub struct TerrainMade {
     /// The ledges found so far for the places its rules draw, a millisecond or several each: by the relief and the ledge asked for, the
     /// place and its draw; the foot and the yaw, or that there is none.
     pub(crate) ledges: Arc<std::sync::Mutex<FxHashMap<LedgeKey, LedgeAt>>>,
+    /// Where a plant would stand on the displaced columns looked at so far (`TerrainGenerator::stand_at`), by the relief they are of: some 50
+    /// to 500 us each on a cliff, asked again for each scale a region of plants is drawn at and by the world.
+    pub(crate) stands: Arc<[std::sync::Mutex<StandsOf>; 16]>,
 }
+
+/// The heights kept of a relief (its key), by voxel column.
+pub(crate) type StandsOf = (u64, FxHashMap<(i32, i32), i32>);
 
 pub(crate) type LedgeKey = (u64, u64, u64, u32);
 pub(crate) type LedgeAt = Option<([f64; 3], f64)>;
