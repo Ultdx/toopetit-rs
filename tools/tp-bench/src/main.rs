@@ -14,8 +14,10 @@
 //!   tp-bench stream     [--scene=dunes] [--at=x,z] [--speed=15] [--seconds=20] [--pool=0|n|off] [--free]
 //!   tp-bench play       [--scenes=lab,dunes] [--minutes=3] [--seed=1] [--actions] [--only=slice,grab] [--threads=0]
 //!   tp-bench city-blast [--four] [--radius=1.5] [--steps=120] [--scenes-dir=…]
+//!   tp-bench actors     [--scene=test-models] [--actor=id] [--clip=run] [--with=JSON] [--at=0.5,0.9] [--from=yaw:pitch:distance:height;…] [--cost=8]
 //!   tp-bench net        [--scene=test-river] [--bots=4] [--seconds=12] [--walk] [--blasts=0] [--spread=6] [--quic]
 
+mod actors;
 mod load;
 mod city_blast;
 mod collapse;
@@ -40,6 +42,7 @@ fn main() -> ExitCode {
         eprintln!(
             "Usage:\n  tp-bench shaders [--dir=shaders] [--naga-only]\n  tp-bench column [--scene=world|dunes|all] [--n=200] [--rounds=2]\n  tp-bench ragdoll [--count=16,32,64] [--warm=120] [--steps=300]\n  tp-bench gen-parity [--scenes=dunes,mountains,test-rules,test-inclusions,test-landscape]\n  tp-bench gpu [--scenes=lab,dunes,mountains,test-forest,test-landscape] [--width=1280] [--height=720] [--frames=16]\n  tp-bench collapse [--steps=300]\n  tp-bench crash\n  tp-bench water\n  tp-bench load [--load=half|full|both] [--steps=240]
   tp-bench city-blast [--four] [--steps=120]
+  tp-bench actors [--scene=test-models] [--actor=id] [--clip=run] [--at=0.5] [--cost=8]
   tp-bench net [--scene=test-river] [--bots=4] [--seconds=12] [--walk] [--blasts=0] [--quic]"
         );
         return ExitCode::FAILURE;
@@ -62,6 +65,7 @@ fn main() -> ExitCode {
         "play" => play::run(rest),
         "city-blast" => city_blast::run(rest),
         "net" => net::run(rest),
+        "actors" => actors::run(rest),
         other => {
             eprintln!("Unknown subcommand: {other}");
             ExitCode::FAILURE

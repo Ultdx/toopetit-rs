@@ -15,6 +15,7 @@
 //!     tonemapping + exact sRGB encoding (`post.rs`).
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use glam::DVec3;
 use tp_scene::{
@@ -38,6 +39,7 @@ use crate::blades::{BladeLook, BladesPassGpu};
 use crate::effects::{BoltsPassGpu, EffectsPassGpu};
 use crate::styles::{OutlinePassGpu, PaintPassGpu};
 use crate::particles::ParticlePassGpu;
+use crate::skins::{SkinCamera, SkinOptions, SkinsGpu};
 use crate::surfaces::{FoliagePassGpu, SurfaceTilesGpu, TuftsPassGpu};
 use crate::timer::{FrameTimings, PassTimer};
 use crate::tree_lod::{DEFAULT_DETAIL_RAD, RenderTreeLod, TerrainRuntime, WarmFrustum};
@@ -184,6 +186,8 @@ pub struct RenderOptions {
     pub max_gen_nodes_per_frame: usize,
     /// The bodies near the eye out of the sun's maps, their shadows traced at each frame (the oracle's `sunBodies`, `shadow_boxes.rs`).
     pub sun_bodies: bool,
+    /// The characters whose model has a skin drawn as one surface bent by their parts (`skins.rs`).
+    pub skins: SkinOptions,
     /// How long `warm_up` goes on refining (ms), its round under way finished: what is left refines as the scene is played.
     pub warm_ms: f64,
     /// The terrain's edits applied in a frame at most (ms, `renderer.editMs`).
@@ -284,6 +288,7 @@ impl Default for RenderOptions {
             detail_reach_m: 3.0,
             max_gen_nodes_per_frame: 512,
             sun_bodies: true,
+            skins: SkinOptions::default(),
             warm_ms: f64::INFINITY,
             edit_ms: 4.0,
             object_ms: 4.0,
@@ -463,6 +468,8 @@ pub struct VoxelRenderer {
     pub objects: SceneObjectsGpu,
     /// The objects as the sun's maps last saw them: their moves, edits and departures traced again there.
     shadow_boxes: crate::shadow_boxes::ShadowBoxes,
+    /// The characters drawn by a skin.
+    pub skins: SkinsGpu,
     pub lighting: LightingSystem,
     pub surfaces: SurfaceTilesGpu,
     pub tufts: TuftsPassGpu,
@@ -524,6 +531,8 @@ pub struct VoxelRenderer {
     view_tile_pipe: ViewPipes,
     view_tile_smooth_pipe: ViewPipes,
     ray_pipe: wgpu::RenderPipeline,
+    /// The lighting pass and its cel-shaded variant for an image with characters drawn by a skin, made with the first of them.
+    skin_pipes: [SkinRayPipe; 2],
 
     view_a: wgpu::Texture,
     view_b: wgpu::Texture,
@@ -614,6 +623,7 @@ impl VoxelRenderer {
         let clouds = CloudPassGpu::new(device, &mut shaders)?;
         let precip = PrecipPassGpu::new(device, &mut shaders)?;
         let post = PostPipeline::new(device, &mut shaders, output_format)?;
+        let skins = SkinsGpu::new(device, &mut shaders)?;
 
         let params = GpuParams::default();
         let param_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -655,6 +665,7 @@ impl VoxelRenderer {
             tree_lod,
             objects,
             shadow_boxes: Default::default(),
+            skins,
             lighting,
             surfaces,
             tufts,
@@ -695,6 +706,7 @@ impl VoxelRenderer {
             view_tile_pipe,
             view_tile_smooth_pipe,
             ray_pipe,
+            skin_pipes: Default::default(),
             view_a,
             view_b,
             hit_depth,
@@ -720,6 +732,18 @@ impl VoxelRenderer {
             scene_id: String::new(),
             frame: 0,
         })
+    }
+
+    /// An actor of a model with a skin, new or changed (`skins.rs`); its parts are objects the renderer has.
+    pub fn set_skin(&mut self, actor: crate::skins::SkinActor) {
+        self.skins.set(actor);
+    }
+
+    /// Objects the view's own rays do not meet, though all others do (a character's head around its own eye: its shadow stays, and what a mirror
+    /// shows): these names alone, those given before seen again.
+    pub fn hide_from_view(&mut self, names: impl IntoIterator<Item = String>) {
+        self.skins.kept_out.clear();
+        self.skins.kept_out.extend(names);
     }
 
     /// The palette of a running world that grew (`VoxelWorld::add_model`: entries added at its end): its looks and layers written again.
@@ -1018,6 +1042,7 @@ impl VoxelRenderer {
         self.objects
             .load_built(built, &mut self.tree_lod.store, &self.palette, Some(&scene.volumes));
         self.shadow_boxes = Default::default();
+        self.skins.clear();
         self.object_lights.clear();
 
         // In closed indoor scenes with emissive ceiling panels (like `lab`), ensure bright room
@@ -1464,11 +1489,11 @@ impl VoxelRenderer {
                 }
                 "ray_phase42" => {
                     build_ray_pipe(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout)
-                        .map(|p| self.ray_pipe = p)
+                        .map(|p| (self.ray_pipe, self.skin_pipes[0]) = (p, Default::default()))
                 }
                 "ray_phase42_toon" => {
                     build_ray_pipe_of(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout, "ray_phase42_toon")
-                        .map(|p| self.ray_toon_pipe = p)
+                        .map(|p| (self.ray_toon_pipe, self.skin_pipes[1]) = (p, Default::default()))
                 }
                 "sun_map_far" | "sky_grid" | "bounce" | "normals" | "surface_fit" | "beam" | "volume" => {
                     self.lighting
@@ -1477,6 +1502,7 @@ impl VoxelRenderer {
                 "tiles" | "tile_bake" | "tile_mip" => {
                     self.surfaces.reload_shader(device, &mut self.shaders, name)
                 }
+                "skin_pose" | "skin_draw" | "skin_shadow" | "cloth" => self.skins.reload(device, &mut self.shaders),
                 "view_depth" | "taa" | "edge_aa" | "meter" | "bloom" | "post_default" => {
                     self.post.reload_shader(device, &mut self.shaders, name)
                 }
@@ -1583,7 +1609,7 @@ impl VoxelRenderer {
                 wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&sun_near_tex.create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&self.lighting.coarse_grid.view_tex.create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&sun_far_tex.create_view(&Default::default())) },
-                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(&self.lighting.torch_maps.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(&self.skins.shadows().unwrap_or(&self.lighting.torch_maps).create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 21, resource: wgpu::BindingResource::TextureView(&self.atlas.tree_surface_tex.create_view(&d2a)) },
                 wgpu::BindGroupEntry { binding: 22, resource: wgpu::BindingResource::TextureView(&self.lighting.fine_grid.bounce_view.create_view(&Default::default())) },
                 wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&self.atlas.tree_ao_tex.create_view(&d2a)) },
@@ -1682,6 +1708,19 @@ impl VoxelRenderer {
         self.shadow_boxes.out_of_maps = self.options.sun_bodies;
         self.shadow_boxes.choose(&self.objects.entries, camera.eye);
         self.objects.unmapped.clone_from(&self.shadow_boxes.unmapped);
+        // (the characters near the eye by their skins: their parts out of the view's rays alone)
+        // (by their parts while the lighting that knows them is still being made: the scene's first images wait for it)
+        let toon = self.options.style.cel > 0.0 && self.options.view_mode < 3;
+        let mut skins = self.options.skins;
+        if skins.on && self.skins.any() {
+            skins.on = self.skin_pipes[toon as usize].ready(device, &mut self.shaders, [&self.ray_layout, &self.ray_view_layout], RAYS[toon as usize], self.frame < 4)?;
+        }
+        self.skins.choose(device, &self.palette, &self.objects.entries, camera.eye, fov, th, &skins, self.frame < 4);
+        self.objects.unseen.clone_from(&self.skins.unseen);
+        let (shadowed, skins_shading) = self.skins.shade(device, self.shadow_boxes.out());
+        self.objects.skin_shadowed = shadowed;
+        // (a body in cloth wider than its parts, from the next image on)
+        self.shadow_boxes.wider = self.skins.clothed().map(|id| (id.to_string(), crate::skins::CLOTH_REACH)).collect();
         self.objects.update(
             &mut self.tree_lod.store,
             camera.eye,
@@ -1854,7 +1893,7 @@ impl VoxelRenderer {
         p.image = [1.0, if self.env.indoor { 0.12 } else { 0.03 }, 1.0, 1.0];
         p.looks_on = [1.0, 1.0, 1.0, 0.0];
         p.atmosphere = [self.env.fog_height, self.env.fog_falloff, self.env.fog_height_density, self.env.haze];
-        p.scattering = [self.env.scatter, self.env.scatter_g, 0.0, 0.0];
+        p.scattering = [self.env.scatter, self.env.scatter_g, 0.0, self.objects.unseen_nodes as f32];
         p.extras = [
             0.25, // polished reflections cutoff roughness (`planner.ts:1436`)
             1.0,
@@ -1862,7 +1901,8 @@ impl VoxelRenderer {
             self.options.contact_ao,
         ];
         // `grids.x` = gridFade (40 cells = 6.4 m smooth fine->coarse light transition, `planner.ts:1436`).
-        p.grids = [40.0, 0.0, 0.0, 0.0];
+        // (and `grids.y` the characters whose skin casts their shadow, a bit each by their place among the bodies)
+        p.grids = [40.0, skins_shading as f32, 0.0, 0.0];
         p.wet = [0.0, 0.0, 0.0, self.env.variation];
 
         // Brick tree flags (`planner.ts:4649` exact bitmask):
@@ -2151,6 +2191,21 @@ impl VoxelRenderer {
         self.post
             .encode_view_depth(device, &mut encoder, &self.hit_depth, &depth_view, &mut self.timer);
 
+        // Pass 5b: the characters' skins over what the rays met, in the same images.
+        let skin_camera = SkinCamera {
+            eye: camera.eye,
+            forward: fwd,
+            right,
+            up,
+            tan_half_fov: fov,
+            width: tw,
+            height: th,
+            jitter: [jitter[0], jitter[1]],
+            near: self.params.depth_near,
+            far: self.params.depth_far,
+        };
+        self.skins.encode(device, queue, &mut encoder, &self.objects.entries, &skin_camera, time_s as f64, self.env.indoor, &self.params, &self.view_a, &self.view_b, &depth_view, &mut self.timer);
+
         // Pass 6: Phase 42.2/42.3 surface tiles compute pass (`tiles.wgsl`).
         let use_tiles = self.options.surfaces && self.surfaces.is_active();
         if use_tiles {
@@ -2247,7 +2302,9 @@ impl VoxelRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            rp.set_pipeline(if toon { &self.ray_toon_pipe } else { &self.ray_pipe });
+            let plain = if toon { &self.ray_toon_pipe } else { &self.ray_pipe };
+            let skinned = self.skin_pipes[toon as usize].made.as_ref().filter(|_| self.skins.count().1 > 0);
+            rp.set_pipeline(skinned.unwrap_or(plain));
             rp.set_bind_group(0, &ray_group_main, &[]);
             rp.set_bind_group(1, &ray_bg1, &[]);
             rp.draw(0..3, 0..1);
@@ -2772,7 +2829,37 @@ fn build_ray_pipe(
     ray_layout: &wgpu::BindGroupLayout,
     ray_view_layout: &wgpu::BindGroupLayout,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
-    build_ray_pipe_of(device, shaders, ray_layout, ray_view_layout, "ray_phase42")
+    build_ray_pipe_of(device, shaders, ray_layout, ray_view_layout, RAYS[0])
+}
+
+/// The lighting pass's shader, and its cel-shaded variant.
+const RAYS: [&str; 2] = ["ray_phase42", "ray_phase42_toon"];
+
+/// The lighting pass for the images with characters drawn by a skin.
+#[derive(Default)]
+struct SkinRayPipe {
+    made: Option<wgpu::RenderPipeline>,
+    coming: Option<Arc<Mutex<Option<wgpu::RenderPipeline>>>>,
+}
+
+impl SkinRayPipe {
+    /// Whether it is there; asked of a thread the first time, or made here (`now`).
+    fn ready(&mut self, device: &wgpu::Device, shaders: &mut ShaderLibrary, layouts: [&wgpu::BindGroupLayout; 2], name: &str, now: bool) -> Result<bool, RenderError> {
+        if self.made.is_none() {
+            self.made = self.coming.as_ref().and_then(|c| c.lock().ok()?.take());
+        }
+        if self.made.is_some() {
+            self.coming = None;
+        } else if now {
+            self.made = Some(ray_pipe_of(device, shaders.load(device, name)?, layouts, true));
+        } else if self.coming.is_none() {
+            let reply = Arc::new(Mutex::new(None));
+            self.coming = Some(Arc::clone(&reply));
+            let (device, module, layouts) = (device.clone(), shaders.load(device, name)?.clone(), layouts.map(Clone::clone));
+            crate::skins::aside(move || ray_pipe_of(&device, &module, [&layouts[0], &layouts[1]], true), reply);
+        }
+        Ok(self.made.is_some())
+    }
 }
 
 /// The lighting pass of a variant of its shader (`ray_phase42`, or `ray_phase42_toon`: the oracle's `LIT_TOON`, phase 36.2).
@@ -2783,13 +2870,18 @@ fn build_ray_pipe_of(
     ray_view_layout: &wgpu::BindGroupLayout,
     name: &str,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
-    let module = shaders.load(device, name)?;
+    Ok(ray_pipe_of(device, shaders.load(device, name)?, [ray_layout, ray_view_layout], false))
+}
+
+/// `skins`: what the characters drawn by a skin need of it is in (`SKINS`).
+fn ray_pipe_of(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: [&wgpu::BindGroupLayout; 2], skins: bool) -> wgpu::RenderPipeline {
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("tp-ray-pl"),
-        bind_group_layouts: &[Some(ray_layout), Some(ray_view_layout)],
+        bind_group_layouts: &layouts.map(Some),
         immediate_size: 0,
     });
-    Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let constants = [("SKINS", f64::from(u8::from(skins)))];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("tp-ray-pipe"),
         layout: Some(&pl),
         vertex: wgpu::VertexState {
@@ -2813,14 +2905,14 @@ fn build_ray_pipe_of(
                     write_mask: wgpu::ColorWrites::ALL,
                 }),
             ],
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
-    }))
+    })
 }
 
 #[allow(clippy::type_complexity)]
@@ -2853,12 +2945,12 @@ fn create_frame_targets(
     let view_a = mk(
         "tp-view-a",
         wgpu::TextureFormat::Rgba32Float,
-        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
     );
     let view_b = mk(
         "tp-view-b",
         wgpu::TextureFormat::Rgba32Sint,
-        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
     );
     let hit_depth = mk(
         "tp-hit-depth",

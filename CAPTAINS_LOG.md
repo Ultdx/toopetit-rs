@@ -5341,6 +5341,18 @@ A node's cells are packed by rows (`PackedCells`: some 600 bytes for 4 096) on a
 took 1 ms of each and fell behind. Its normals were never read again: not kept. Frames, A-B-A-B on an RTX 2070 at 1280 × 720: 39 to 49 a second before,
 45 to 47 now, 1 % over 60 to 120 ms: **no smoother**, left for the next.
 
+**The frames that lasted** (the same walk, each frame over 40 ms printed with its parts, others compiling on the machine both times): 60 to 80 % of each
+was `integrate_columns`. What grows on a column was placed in the world's step, its fifty rules copied first, then placed again to make the
+objects, and again at each step its volumes were not ready. The thread that makes a column places its plants now (`Made::scattered`), the world reads the list.
+
+| Walking, then in the first person | Before | Now |
+| --- | ---: | ---: |
+| Frames over 40 ms, the whole walk | 242 | 16 |
+| 1 % of the frames over | 93 ms, 105 ms | 32, 39 |
+| Frames a second | 36, 29 | 53, 43 |
+
+Left: 0.35 to 0.75 s at each teleport, within the game's own frame; the nodes sent to the card, 10 ms of a frame on the move.
+
 **Also:** a card without memory left is told as such; the vase of `water_pbf_gpu` may drift by 1 cm (5 mm, under its own spread, failed one run in twenty).
 
 ### Session 51, Lot B — 13/12/2026 : A Light, an Image and a Sea That a Scene Can Set
@@ -5384,3 +5396,67 @@ rock over the waterline (tried in the rays' shader on a copy, it looks right); t
 **Tests:** `tp-scene` and `tp-world` 239, `tp-render` 63, none failed; 9 are this session's and two more in `water.rs`. `shaders` 58 of 58; the workspace without a warning; `wasm32`.
 
 (Made by an agent in a worktree of its own, read and merged here; the three lines of `renderer.rs` that call it were another's file then.)
+
+
+### Session 51 (branch `claude/skin-cloth-46dcc2`) — 13/12/2026 : Characters — Joints Without a Gap, a Skin That Bends, Clothes That Move
+
+**Asked:** a game's characters seen close: a wedge opens at each bent joint, a knee goes through the skirt. A skin that bends and clothes that move, for
+any game, in three steps each useful alone, with the rigid parts kept for all that is not the image. `docs/architecture/characters.md` holds the
+design; here, what was found and measured.
+
+**Done:**
+1. `joints: "overlap"`: both parts of a joint hold the ball around their pivot.
+2. `skin`: the mesh's own weights kept through the voxels and the bake (or worked out from the shape of a model made in cells), one watertight surface
+   a model bent on the GPU and drawn into the view's own images; its own shadow from the sun.
+3. `cloth`: parts, or a file's materials, taken out of the model and hung on the GPU. Off at a setting, as the skins.
+4. A game's request close to it: `GameContext::hide_from_eye`, the parts an actor's own first-person camera does not see, their shadow kept.
+5. `tp-bench actors`: a character close up, from several sides, at moments of a clip, and what it costs (A-B-A-B in one run). Scene `test-cloth`, its model
+   made by `cargo run --release -p tp-scene --example dressed_humanoid`.
+
+**The way drawn:** a mesh into the visibility buffer against the body voxelised again each frame. The mesh was tried first, being the simplest, and kept: no hole
+by construction, and it costs less than the twenty trees it takes out of the view's rays. The table is in the design note.
+
+**Measured** (RTX 2070, release. Another session compiled and tested on the machine all afternoon: a run was kept only when `nvidia-smi` read under
+10 % and nothing compiled before it, and nothing compiled after it):
+
+- **Eight dressed characters under 1 ms: reached.** 1920 × 1080, on and off in turn six times, their own passes: **0.78 / 0.78 / 0.80 ms** in the dunes (models of a real
+  game, 15 cloths, one character out of the view), **0.91 / 0.89 / 0.92** in `test-cloth` (16 cloths). The whole image is faster with them, the view's rays and the
+  lighting's no longer going through their parts: 14.4 / 14.7 / 14.7 ms against 24.7 / 24.0 / 23.9 in the dunes, 35.7 / 35.8 / 36.5 against 41.7 / 41.2 / 40.5 in `test-cloth`.
+- **The scenes without skins**, `tp-bench gpu`, 200 frames at 1280 × 720, the engine before and after in turn, GPU ms, medians of 4 (6 for `dunes`): `dunes` 4.64 and
+  4.58, `mountains` 4.94 and 4.95, `test-landscape` 3.95 and 3.97, `lab` 5.12 and 5.10, `test-models` (characters without the options) 4.00 and 3.99. The
+  lighting's few lines for skins had cost `lab` 0.06 ms of 4.3 at first (five A-B): compiled apart since (`override SKINS`).
+- **The same images, pixel by pixel** (240 frames, no anti-aliasing): `test-models` and `mountains`, not one differs from the engine before's. `lab` and
+  `dunes` differ as much between two runs of the engine before (9 to 12 thousand and 2 to 4 thousand pixels by more than 8 levels).
+- The lighting compiled for skins: 2 s the first time on a machine (at load, or on a thread in the middle of a game), then kept by the driver.
+- A model's preparation at load: 0.14 s, its surfaces 50 to 75 ms and its cloth 90 ms, each on its thread (0.7 s as first written).
+
+**Tests:** 525 pass in release, 14 ignored; 19 are this session's. `check --all-targets` without a warning, `tp-bench shaders` 62 of 62, the core crates on `wasm32`.
+`lod_normals` fails now and then, on the engine before too: there once in some 390 runs (a second place where levels meet, row 71, 10 %), the same twice
+in some 190 here, the second time alone on an idle machine; none in 150 of each taken in turn. Too rare to tell the two rates apart. Left as it is.
+
+**Looked at:** two dressed characters of a real game (copied, not touched) and the test one, walking, running, crouched, rolling, from several sides and close: no gap
+at a joint, no knee through a skirt. A limp body and one with its forearm cut off too.
+
+**Dropped, and why:**
+- The overlap's ball at the limb's full radius: flaps of pelvis came out at the hips. Bounded by the largest ball with no air in it.
+- Shares by the distance in a straight line: an arm along the body bent with it. Measured through the matter, then by what a joint carries less what
+  those after it carry (thin vertebrae one over the other shared wrongly).
+- Corners shared wherever two cells touch: a web between the thighs. Apart under 64 of 255 in common.
+- The bent surface shaded by rays to its rigid parts: dark patches at each joint, whatever the rays' offset. Its own shadow tiles.
+- Cloth in workgroups of 64 with a barrier between two cloths: 1.03 ms for 3. One workgroup of 256 each, all the grids first: 0.4 ms for 17.
+- A cape laid by its angle round the wearer, as a skirt is: humps at its top. By its own width.
+- Limbs' capsules by the distance of all their cells: a fifth too thin, knees through the skirt. By their sides, slice by slice.
+- The skirt's first row held by its rigid part: a gap over the belt as the back bends. Sewn to the skin above it.
+- More room under a cloth, to hide what still came through: it stood off the body. A bias in the depth alone, and less room.
+- Hash tables for the cells' shares: 0.7 s of load a model. Arrays: 0.14, and the surfaces on a thread.
+
+**Found on the way, in this session's own work:**
+- A cape overhead while running on the spot: the limbs' pushes became speed. A fifth of it is left now.
+- A skirt laid straight on a raised thigh started half on the wrong side of it: the limbs are brought there from their rest in 24 steps.
+- A black band on the ground, beyond a character's own depth: an empty texel of its shadow's tile taken for a blocker.
+- The shadow of a lamp still drew the rigid cape, straight out of a bent back.
+- Two grey holes in a cape, hunted as pokes: cells missing from the test copy of the game's model.
+
+**Left:** mirrors, panes and the lamps show the rigid parts; past the 8 bodies nearest the eye a character casts their shadow; a matter's pattern slides
+a little over what bends; a cloth does not meet itself, and a skirt squeezed between the chest and the thighs of a body rolled up lets a few cells
+through for that instant.

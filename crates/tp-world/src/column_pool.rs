@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 
 use glam::DVec3;
 use rustc_hash::FxHashSet;
-use tp_scene::{CarveResult, CarveTask, Crater, DeeperColumn, ReliefParts, TerrainChunkJob, carve_bricks};
+use tp_scene::{CarveResult, CarveTask, Crater, DeeperColumn, ReliefParts, ScatterInstance, TerrainChunkJob, carve_bricks};
 use tp_voxel::{BRICK_CELLS, BrickKey, Palette};
 
 use crate::column_copy::ColumnCopy;
@@ -70,6 +70,8 @@ pub(crate) struct Made {
     pub cx: i32,
     pub cz: i32,
     pub column: Option<TerrainColumn>,
+    /// What is scattered on it, placed by the same thread (`None`: nothing is, or its placing panicked: the world places it).
+    pub scattered: Option<Vec<ScatterInstance>>,
     pub craters: usize,
     pub oracle_craters: usize,
 }
@@ -233,6 +235,11 @@ impl ColumnPool {
                                         ),
                                     }))
                                     .ok();
+                                    // (its plants with it: placed in the world's step, those of a thicket took 10 to 60 ms of it)
+                                    let grows = cfg.spec.scatter.as_deref().is_some_and(|s| !s.is_empty());
+                                    let scattered = (grows && column.is_some())
+                                        .then(|| catch_unwind(AssertUnwindSafe(|| job.instances(cx, cz, None))).ok())
+                                        .flatten();
                                     if column.is_some() {
                                         work[0].fetch_add(1, Ordering::Relaxed);
                                         work[1].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -244,6 +251,7 @@ impl ColumnPool {
                                         cx,
                                         cz,
                                         column,
+                                        scattered,
                                         craters: craters.len(),
                                         oracle_craters: oracle_craters.len(),
                                     };

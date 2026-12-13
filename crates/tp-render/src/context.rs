@@ -325,20 +325,21 @@ impl OffscreenTarget {
                 p.swap(0, 2);
             }
         }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = std::fs::File::create(path)?;
-        let w = std::io::BufWriter::new(file);
-        let mut encoder = png::Encoder::new(w, self.width, self.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder
-            .write_header()
-            .map_err(|e| RenderError::Png(e.to_string()))?;
-        writer
-            .write_image_data(&pixels)
-            .map_err(|e| RenderError::Png(e.to_string()))?;
-        Ok(())
+        write_png(path, self.width, self.height, &pixels)
     }
+}
+
+/// Tightly packed RGBA8 pixels written as a PNG file, its folder made.
+pub fn write_png(path: &std::path::Path, width: u32, height: u32, pixels: &[u8]) -> Result<(), RenderError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::File::create(path)?;
+    let w = std::io::BufWriter::new(file);
+    let mut encoder = png::Encoder::new(w, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| RenderError::Png(e.to_string()))?;
+    writer.write_image_data(pixels).map_err(|e| RenderError::Png(e.to_string()))?;
+    Ok(())
 }

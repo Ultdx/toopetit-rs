@@ -859,6 +859,8 @@ pub struct TerrainChunkJob {
     probe: Option<TerrainGenerator>,
     /// What tells its relief from another scene's, in what their jobs share (`ledge_near`).
     relief_key: u64,
+    /// The rules `instances` goes through while it changes the rest of the job.
+    rules_kept: Option<Arc<Vec<ScatterRule>>>,
     reliefs: FxHashMap<(u32, i32, i32, bool), TerrainGenerator>,
     /// Each column's own relief at 1 cm (`ChunkJob.relief`), and the lowest block of a column's range that may hold a cave.
     column_reliefs: FxHashMap<(i32, i32), TerrainGenerator>,
@@ -930,6 +932,7 @@ impl TerrainChunkJob {
             crown_alias: Vec::new(),
             probe: None,
             relief_key: 0,
+            rules_kept: None,
             reliefs: FxHashMap::default(),
             column_reliefs: FxHashMap::default(),
             cave_floors: FxHashMap::default(),
@@ -1878,12 +1881,14 @@ impl TerrainChunkJob {
         cz: i32,
         only: Option<&[bool]>,
     ) -> Vec<ScatterInstance> {
-        let Some(rules) = self.spec.scatter.clone() else {
-            return Vec::new();
-        };
-        if rules.is_empty() {
+        if self.spec.scatter.as_deref().is_none_or(|s| s.is_empty()) {
             return Vec::new();
         }
+        // (its own copy, made once: fifty rules and their points, cloned for each column)
+        let rules = match &self.rules_kept {
+            Some(r) => Arc::clone(r),
+            None => Arc::clone(self.rules_kept.insert(Arc::new(self.spec.scatter.clone().unwrap_or_default()))),
+        };
         let scale = self.spec.scatter_scale.unwrap_or(1.0);
         let mut out = Vec::new();
         for (r, rule) in rules.iter().enumerate() {

@@ -25,6 +25,8 @@ in-process Rapier, threads, `wgpu` on Vulkan, DX12 and Metal).
   supports go; sand, gravel and snow that slide to their angle of repose; vehicles that dent in a crash; ruts and footprints.
 - **Physics.** [Rapier](https://rapier.rs) for the bodies, with a floating origin so that 14 km away keeps 1 cm precision; static matter
   read straight from its voxels; wheeled and tracked vehicles, planes and boats; ragdolls and animated characters from FBX models.
+- **Characters.** Voxel bodies whose skin bends over their joints with the mesh's own weights, skirts and capes simulated on the GPU, both
+  drawn into the same image as the voxels ([`docs/architecture/characters.md`](docs/architecture/characters.md)).
 - **Fluids and weather.** Shallow water for lakes, rivers and the sea, particle water, lava, fire that spreads; clouds, rain, snow,
   lightning and wind.
 - **Rendering.** Sun shadow maps, sky and torch light grids (a closed cave stays dark), TAA / SMAA / FXAA, bloom, tone mapping,

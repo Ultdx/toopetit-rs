@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tp_math::{IVec3, hypot2, segment_within};
 use tp_physics::{ObjectId, StaticColumnEntry, StaticTerrainView};
 use tp_scene::{
-    Crater, CraterShape, Craters, OUTSIDE, Prefab, ReliefParts, SharedSnow, TerrainChunkJob,
+    Crater, CraterShape, Craters, OUTSIDE, Prefab, ReliefParts, ScatterInstance, SharedSnow, TerrainChunkJob,
     TerrainSpec, make_crater, reach_of,
 };
 use tp_voxel::{
@@ -383,6 +383,8 @@ pub struct TerrainStream {
     pub flat_ground: bool,
     /// The columns loaded and those unloaded since the world last took them (`take_changes`): their scattered objects made or dropped.
     pub arrived: Vec<(i32, i32)>,
+    /// What is scattered on the columns arrived, placed by the thread that made each, or once here ([`Self::scattered_ready`]).
+    placed: FxHashMap<(i32, i32), Vec<ScatterInstance>>,
     pub left: Vec<(i32, i32)>,
     /// Summary records of craters (kept for `weather_oracle.rs` and legacy `apply_crater` callers).
     pub craters: Vec<CraterRecord>,
@@ -516,6 +518,7 @@ impl TerrainStream {
             columns: FxHashMap::default(),
             flat_ground: false,
             arrived: Vec::new(),
+            placed: FxHashMap::default(),
             left: Vec::new(),
             craters: Vec::new(),
             crater_is_oracle: Vec::new(),
@@ -734,24 +737,31 @@ impl TerrainStream {
         if !threads {
             return true;
         }
-        self.with_job(|job| {
-            let keys: Vec<(usize, i32)> = job.instances(cx, cz, None).iter().map(|s| (s.rule_index, s.seed)).collect();
-            job.volumes_ready(&keys)
-        })
-        .unwrap_or(true)
+        let placed = self.placed.remove(&(cx, cz));
+        let Some((placed, ready)) = self.with_job(|job| {
+            let placed = placed.unwrap_or_else(|| job.instances(cx, cz, None));
+            let keys: Vec<(usize, i32)> = placed.iter().map(|s| (s.rule_index, s.seed)).collect();
+            let ready = job.volumes_ready(&keys);
+            (placed, ready)
+        }) else {
+            return true;
+        };
+        self.placed.insert((cx, cz), placed);
+        ready
     }
 
     /// The scattered objects of column `(cx, cz)` as world objects (`ChunkJob.generate`'s `scatter`, `TerrainField.makeScatter`).
     pub fn scattered(&mut self, cx: i32, cz: i32) -> Vec<Scattered> {
+        let placed = self.placed.remove(&(cx, cz));
         let Some(cfg) = self.gen_cfg.as_ref() else { return Vec::new() };
-        let Some(rules) = cfg.spec.scatter.clone() else { return Vec::new() };
-        let terrain = cfg.spec.id.clone();
+        let Some(rules) = cfg.spec.scatter.as_deref() else { return Vec::new() };
+        let terrain = &cfg.spec.id;
         let mut job = self.sync_job.take().unwrap_or_else(|| {
             Self::new_job(cfg, &self.palette, &self.parts, &self.snow, self.snow_was, &self.crater_field)
         });
         Self::sync_job_craters(&mut job, &self.crater_field, &self.palette);
         let mut out = Vec::new();
-        for s in job.instances(cx, cz, None) {
+        for s in placed.unwrap_or_else(|| job.instances(cx, cz, None)) {
             let rule = &rules[s.rule_index];
             let Ok(volume) = job.variant_volume(s.rule_index, s.seed, false) else { continue };
             let name = rule.id.clone().unwrap_or_else(|| format!("s{}", s.rule_index));
@@ -1489,8 +1499,9 @@ impl TerrainStream {
                 let wanted = self.last_want.is_empty()
                     || self.last_want.contains(&key)
                     || self.last_pins.contains(&key);
-                if wanted {
-                    count += self.integrate(col, m.craters, m.oracle_craters, tick) as usize;
+                if wanted && self.integrate(col, m.craters, m.oracle_craters, tick) {
+                    count += 1;
+                    self.placed.extend(m.scattered.map(|list| (key, list)));
                 }
             }
         }
@@ -1868,7 +1879,10 @@ impl TerrainStream {
             }
             while let Some(m) = self.pool.as_mut().and_then(|p| p.wait()) {
                 if let Some(col) = m.column {
-                    count += self.integrate(col, m.craters, m.oracle_craters, tick) as usize;
+                    if self.integrate(col, m.craters, m.oracle_craters, tick) {
+                        count += 1;
+                        self.placed.extend(m.scattered.map(|list| ((m.cx, m.cz), list)));
+                    }
                 }
             }
             self.evict_if_over_cap(fcx, fcz);
@@ -2020,6 +2034,7 @@ impl TerrainStream {
             return false;
         };
         self.left.push(key);
+        self.placed.remove(&key);
         column_render_edits(&mut col, &mut self.render_backlog);
         if self.net_feed {
             column_net_edits(key, &mut col, &mut self.net_backlog);

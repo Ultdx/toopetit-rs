@@ -568,11 +568,13 @@ fn trace(ro: vec3f, rd: vec3f, skip: i32, skipMat: i32, maxT: f32, t0: f32) -> H
   var hit: Hit; hit.t = maxT; hit.material = 0; hit.id = -1; hit.n = vec3f(0.0, 1.0, 0.0); hit.local = vec3f(0.0); hit.cell = 0.01; hit.voxel = vec3i(0); hit.info = 0;
   if (P.treeCorner.w > 0.0 && skip != TREE_ID) { treeTrace(terrainView(), ro, rd, &hit, t0 * 100.0, 0.0, skipMat, false); }
   if (!OBJECTS) { return hit; }
-  var node = select(0, P.treeSize, hit.t <= tileNear);
+  // (P.scattering.w: the nodes of the objects the view does not see, after the others': a character's parts drawn by its skin)
+  let last = P.treeSize - i32(P.scattering.w);
+  var node = select(0, last, hit.t <= tileNear);
   for (var visit = 0; visit < 4096; visit++) {
     var id = -1;
     loop {
-      if (node >= P.treeSize) { break; }
+      if (node >= last) { break; }
       let lo = textureLoad(hierarchy, vec2i(0, node), 0); let hi = textureLoad(hierarchy, vec2i(1, node), 0);
       let range = boxRange(ro, rd, lo.xyz, hi.xyz);
       if (range.y < max(0.0, range.x) || range.x > hit.t) { node = i32(lo.w); continue; }

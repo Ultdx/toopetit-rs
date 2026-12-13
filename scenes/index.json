@@ -9,6 +9,7 @@
   {"id": "test-machines", "name": "The machines", "detail": "Rotating rings, gimbal, doors, six-axis arms, piston, turntable"},
   {"id": "test-materials", "name": "The materials", "detail": "A cube of a million cells to recolour, spheres of each material, lamps"},
   {"id": "test-models", "name": "Models and characters", "detail": "A statue and glTF characters voxelised at 1 cm, animated by their skeleton"},
+  {"id": "test-cloth", "name": "Skins and cloth", "detail": "Characters whose skin bends over their joints, a pleated skirt and a cape hung on the GPU"},
   {"id": "test-vehicles", "name": "The vehicles", "detail": "A car, a tank and a plane on the snow: ruts and footprints (E to get in)"},
   {"id": "test-lava", "name": "The lava", "detail": "A lava flow in the river's valley"},
   {"id": "mountains", "name": "The mountains", "detail": "500 m terrain: streaming, levels of detail, walking"},

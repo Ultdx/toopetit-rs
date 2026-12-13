@@ -1558,6 +1558,12 @@ pub struct SceneObjectsGpu {
     pub sun_boxes: Vec<[f32; 6]>,
     /// The bodies out of the sun's maps (`shadow_boxes.rs`): a fraction in their texel 9.w, the maps' pass leaves them out.
     pub unmapped: FxHashSet<String>,
+    /// The objects the view's rays do not meet and every other ray does (`skins.rs`): in a tree of their own after the others' (a walk goes
+    /// from one into the next; the view's stops before it, `P.scattering.w`: how many nodes it leaves out).
+    pub unseen: FxHashSet<String>,
+    pub unseen_nodes: i32,
+    /// Of `unmapped`, the parts of the characters whose skin casts their shadow: 0.05 in their texel 9.w, no ray to the sun meets them.
+    pub skin_shadowed: FxHashMap<String, f32>,
 }
 
 impl SceneObjectsGpu {
@@ -1616,6 +1622,9 @@ impl SceneObjectsGpu {
             serial: 1,
             sun_boxes: Vec::new(),
             unmapped: FxHashSet::default(),
+            unseen: FxHashSet::default(),
+            unseen_nodes: 0,
+            skin_shadowed: FxHashMap::default(),
             leaving: FxHashMap::default(),
             crowns: Vec::new(),
             crown_aliases: Vec::new(),
@@ -1968,6 +1977,7 @@ impl SceneObjectsGpu {
         self.seen = (eye, detail, detail_reach_voxels);
         self.install_left(store, palette);
         let n = self.entries.len();
+        self.unseen_nodes = 0;
         if n == 0 {
             self.bvh_node_count = 0;
             return;
@@ -2152,7 +2162,7 @@ impl SceneObjectsGpu {
                 self.meta[b + k] = 0.0;
             }
             if self.unmapped.contains(&e.id) {
-                self.meta[b + 39] = 0.25;
+                self.meta[b + 39] = self.skin_shadowed.get(&e.id).copied().unwrap_or(0.25);
             }
         }
 
@@ -2182,14 +2192,21 @@ impl SceneObjectsGpu {
         self.bvh_index.clear();
         self.bvh_index.extend(0..n);
         let mut cursor = 0usize;
-        build_bvh_rec(
-            0,
-            n,
-            &self.bvh_bounds,
-            &mut self.bvh_index,
-            &mut self.bvh,
-            &mut cursor,
-        );
+        // (those the view's rays leave out after the others, a tree of their own)
+        let mut seen = n;
+        if !self.unseen.is_empty() {
+            let (entries, unseen) = (&self.entries, &self.unseen);
+            self.bvh_index.sort_by_key(|&i| unseen.contains(&entries[i].id));
+            seen = self.bvh_index.partition_point(|&i| !unseen.contains(&entries[i].id));
+        }
+        if seen > 0 {
+            build_bvh_rec(0, seen, &self.bvh_bounds, &mut self.bvh_index, &mut self.bvh, &mut cursor);
+        }
+        if seen < n {
+            let first = cursor;
+            build_bvh_rec(seen, n, &self.bvh_bounds, &mut self.bvh_index, &mut self.bvh, &mut cursor);
+            self.unseen_nodes = (cursor - first) as i32;
+        }
         self.bvh_node_count = cursor as i32;
         if cursor > 0 {
             queue.write_texture(
@@ -2242,6 +2259,9 @@ impl SceneObjectsGpu {
         const NEAR: f64 = 1e-3;
 
         for i in 0..n {
+            if !self.unseen.is_empty() && self.unseen.contains(&self.entries[i].id) {
+                continue;
+            }
             let j = i * 6;
             let bx = &self.bvh_bounds[j..j + 6];
             if eye[0] > bx[0] - 0.02

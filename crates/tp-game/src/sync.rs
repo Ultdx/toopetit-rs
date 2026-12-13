@@ -23,6 +23,10 @@ pub struct WorldSync {
     pub splashes: Splashes,
     /// Last uploaded `sea_map` revision (re-uploaded when coastal edits expand the sea mask).
     sea_revision: u64,
+    /// The actors whose model has a skin, as the renderer was last told them: their parts and the revision of each, those cut from their parent.
+    skins: HashMap<String, (Vec<(ObjectId, u64)>, Vec<bool>)>,
+    /// Their cloth's objects, the renderer's alone (the world has none): the actor's, the part that carries it, its corner from that part's (m).
+    cloths: HashMap<String, (String, ObjectId, DVec3)>,
     /// Per-actor `(last_feet, last_time_s, last_splash_s)` for wading, running, and splashdown ripples/drops.
     actor_water: HashMap<String, (DVec3, f64, f64)>,
 }
@@ -35,7 +39,9 @@ impl WorldSync {
         sync_water(ctx, renderer, world, &mut splashes, &mut actor_water, camera, aspect, true, true);
         let revisions = world.objects.iter().map(|(id, o)| (id, (o.name.clone(), o.revision))).collect();
         let sea_revision = world.sea_map_revision();
-        Self { revisions, prev_poses: HashMap::new(), softs: Default::default(), splashes, sea_revision, actor_water }
+        let mut me = Self { revisions, prev_poses: HashMap::new(), softs: Default::default(), splashes, sea_revision, skins: HashMap::new(), cloths: HashMap::new(), actor_water };
+        me.sync_skins(world, renderer);
+        me
     }
 
     /// Snapshot non-static object poses right before the final physics step of a frame so
@@ -153,11 +159,89 @@ impl WorldSync {
         });
         renderer.set_object_lights(lights);
 
+        // (and their cloth's objects, each where the part that carries it is)
+        for (name, (_, pin, corner)) in &self.cloths {
+            if let Some(o) = world.objects.get(*pin) {
+                let (p, q) = interp(*pin, o.position, o.rotation);
+                renderer.sync_object_pose(name, (p + q * *corner).to_array(), q.to_array());
+            }
+        }
+
         // 4. The regional objects' edited bricks drawn as they are (`take_regional_edits`).
         for (oid, keys) in world.take_regional_edits() {
             let bricks = world.brick_contents(oid, &keys);
             let (name, d) = (world.objects[oid].name.clone(), world.objects[oid].volume.dims);
             renderer.edit_regional_object(&name, bricks, d.to_array());
+        }
+
+        // 5. The actors drawn by a skin, their cloth stepped by the time of these poses (a step's, or between two).
+        self.sync_skins(world, renderer);
+        renderer.skins.time = Some(world.time_s + (alpha - 1.0) * tp_world::FIXED_DT);
+    }
+
+    /// The actors drawn by a skin: told once, again when a part of theirs is hurt or cut off (their poses are their parts', above).
+    fn sync_skins(&mut self, world: &VoxelWorld, renderer: &mut VoxelRenderer) {
+        let actors = &world.model_actors;
+        let drawn = |a: &tp_world::model_actors::ModelActor| a.data.skin.is_some() || !a.data.garments.is_empty();
+        if self.skins.is_empty() && !actors.list.iter().any(drawn) {
+            return;
+        }
+        let before = self.skins.len();
+        self.skins.retain(|id, _| actors.index_of(id).is_some());
+        if self.skins.len() != before {
+            renderer.skins.retain(|id| actors.index_of(id).is_some());
+            self.cloths.retain(|name, (id, ..)| {
+                let there = actors.index_of(id).is_some();
+                if !there {
+                    renderer.remove_object(name);
+                }
+                there
+            });
+        }
+        for a in actors.list.iter().filter(|a| drawn(a)) {
+            let objects: Option<Vec<_>> = a.parts.iter().map(|&o| world.objects.get(o)).collect();
+            let Some(objects) = objects else { continue };
+            let now: Vec<(ObjectId, u64)> = a.parts.iter().zip(&objects).map(|(id, o)| (*id, o.revision)).collect();
+            if self.skins.get(&a.id).is_some_and(|(r, cut)| *r == now && *cut == a.cut) {
+                continue;
+            }
+            // (each cloth an object of the renderer's, rigid, what is drawn of it where the cloth is not)
+            let mut garments = Vec::new();
+            for g in &a.data.garments {
+                let name = format!("{}/{}", a.id, g.cells.name);
+                let Some(pin) = objects.get(g.pin) else { continue };
+                // (made anew for an actor made again under its name)
+                if self.cloths.get(&name).is_none_or(|c| c.1 != a.parts[g.pin]) {
+                    let d = g.cells.dims;
+                    let mut v = tp_voxel::SparseVolume::new(glam::IVec3::from_array(d));
+                    g.each(|c, colour| {
+                        let entry = a.data.palette.get(colour as usize - 1).and_then(|e| world.palette.material_index(e.as_str()).ok()).unwrap_or(0);
+                        v.set(c[0] - g.cells.lo[0], c[1] - g.cells.lo[1], c[2] - g.cells.lo[2], entry);
+                    });
+                    let lo = a.data.parts[g.pin].lo;
+                    let corner = DVec3::new((g.cells.lo[0] - lo[0]) as f64, (g.cells.lo[1] - lo[1]) as f64, (g.cells.lo[2] - lo[2]) as f64) * 0.01;
+                    renderer.upsert_object_volume(name.clone(), v, (pin.position + pin.rotation * corner).to_array(), pin.rotation.to_array(), None);
+                    self.cloths.insert(name.clone(), (a.id.clone(), a.parts[g.pin], corner));
+                }
+                garments.push(name);
+            }
+            self.cloths.retain(|name, (id, ..)| {
+                let its = *id != a.id || garments.contains(name);
+                if !its {
+                    renderer.remove_object(name);
+                }
+                its
+            });
+            let hurt = objects.iter().enumerate().any(|(k, o)| a.part_changed(k, &o.volume));
+            renderer.set_skin(tp_render::SkinActor {
+                id: a.id.clone(),
+                data: std::sync::Arc::clone(&a.data),
+                parts: objects.iter().map(|o| o.name.clone()).collect(),
+                garments,
+                hurt: hurt.then(|| objects.iter().map(|o| std::sync::Arc::clone(&o.volume)).collect()),
+                cut: a.cut.clone(),
+            });
+            self.skins.insert(a.id.clone(), (now, a.cut.clone()));
         }
     }
 
