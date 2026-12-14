@@ -5673,3 +5673,55 @@ workgroup memory with several recipes and slabs (22 with one).
 
 **Left:** a column of cracked ground costs two to three times one that is not (its noises worked out place by place; their lattices' corners could be kept); flat
 `fractal` grain for slabs; the matter that lies in a gap, as a field of the rule.
+
+### Session 53, Lot D — 14/12/2026 : Models With a Palette of Their Own
+
+**Asked:** room for the matters of many biomes. A scene's palette holds 200 entries, a cell is a byte; a game's first biome takes 79 of them, its four
+characters 120. A design note first (`docs/architecture/palette.md`), then its first step: characters and models cost the terrain nothing, in the
+world and in the picture, their looks and layers with them.
+
+**Chosen, and why.** A palette for each model first, one by region of terrain next, `u16` cells never (some 160 signatures in 43 files, the atlas' plain
+bricks and the world's twice as large, saves, protocol and goldens broken, for a variety no brick has). The models' palette is read **by the picture alone**: in the
+world a cell of a model's own colour is the entry it is painted on (`cloth`, `steel`), and the volume carries its paint, a reference to its
+model's data and the cell its corner is. The other reading (the cells point into the model's palette everywhere) was worked out first: some 60 places of the
+world and the physics would each have had to ask whose cell it is, and rubble, grains, dust, events, ash and snow to be translated; one forgotten
+reads another matter in silence, and so does a game that reads `o.volume.get` and asks `world.palette`.
+
+**Done:**
+1. `tp_voxel::paint` (`OwnPalette`, `Paint`, `painted`), `Palette::own`, `own_of`, `look_at`. The names of the colours still answer (`material_index("guard-c3")`:
+   the entry under it).
+2. `tp_scene::models::own`: which models have one. A scene whose entries and models' fit together (200) keeps them as they were, cell for cell; past it, each model not
+   scattered by the terrain has its own. The key `palette` of a scene's model asks for it, and dresses the same file otherwise (its matters, looks, layers).
+   256 models a scene (32).
+3. The world hands the paint to each piece: cut, sliced, broken, fallen off, saved (`ObjectSave::paint`), sent (`server_tag::PAINT`, kept until the model is there).
+4. The picture: `tp_render::own` writes the palettes at the head of the objects' entry slots, a buffer all these passes have; `lookAt` and `lookPart` read them in
+   20 shaders. `Params` did not change. Layers, tiles, glow, glass, metal, outline, skins and cloth with them.
+5. Specks, rubble and grains off a model keep the colour they had on it (`tints.rs`, the float their segments left empty), and a soft body its colours as it bends.
+6. `scenes/test-palettes.json`: a panel of the scene's 200 matters, eleven models of 17 to 24 colours beside it, one file in nine outfits.
+
+**Measured** (RTX 2070, 1280x720, 200 frames, `calm.sh`, before and after in turn; scenes without own palettes):
+- As first written, the light's rays asked at each cell whose palette it was of: GPU +1.1 to +3.3 % everywhere, the sun's map +52 to +66 % (`abab1`, 4 rounds).
+  Replaced: the walk is the text it was, and each colour takes in the picture a byte where light does as at that colour (`Palette::cells_for`).
+- After that (`abab2`, 4 rounds), median GPU ms: lab 5.080 / 5.070, dunes 4.585 / 4.610, mountains 4.890 / 4.940, test-landscape 3.950 / 3.970, test-models 3.980 / 3.955:
+  -0.6 to +1.0 %. The sun's map as before. What is left is in the rays' pass, +0.013 to +0.019 ms on the terrains (the branches that read a look).
+  Six more rounds for the processor (`abab3`: dunes, mountains, test-landscape): step, sync, encoding, submission and load within a few hundredths of a
+  millisecond either way, the rays +0.013 to +0.018 ms again. The machine was not calm in the middle rounds (the `view` pass from 2.3 to 3.3 ms on both sides): its GPU totals are not used.
+- By the shaders alone, the same program (`vari1`, 4 rounds): 0.0 to +0.4 %.
+
+**Checked:** pictures before and after without anti-aliasing: `test-models`, `test-cloth`, `test-cliffs` 0 pixels apart; `dunes` and `lab` 21,680 and 50,668, when the
+engine before differs from itself by 25,163 and 56,156. Five outfits (layers, metal, glow, glass), in skin and in parts, with a palette of their own and with the scene's: 0 pixels.
+A limb cut and a statue shot: 0 pixels by more than 8 levels. `tp-bench shaders` 62/62, `gen-parity` PASS. New tests: `own_palettes` in tp-scene, tp-world, tp-net (joined, late joiner, saved, opened
+again), `own_palettes_drawn` in tp-game, units in tp-voxel and tp-render. Whole crates: `tp-physics`, `tp-world`, `tp-sdk`, `tp-net`, `tp-render`, `tp-game`, none failed (but one test by
+the clock on a loaded machine, mended in Session 52).
+
+**Dropped:**
+- A test of the palette in the walk (above).
+- A lighting pass compiled apart for the scenes with own palettes (an `override` as `SKINS`): it would win the last 0.015 ms, for one more pipeline of the longest shader
+  and a moment where a model added shows its bare matters.
+- A rule keeping the colours off the bytes of smoothed entries: an object is smoothed whole or not at all, no object reads that.
+
+**Learnt:** the driver keeps its compiled pipelines by program name, and a new one takes several runs to be kept: `dunes` loaded in 3 to 7 s with a fresh program, the same with a mere copy of the
+old one under another name, then in 0.8 s as before. A load measured on a new program says nothing in its first runs.
+
+**Left:** step 2 (regions of the terrain, `palette.md`). Vehicles read from another scene still take entries of the world's. Through a pane of one model, another model's cells of the same byte are
+not drawn. Four transparent and four glowing colours a model are known to light for what they are. The game that asked was not built on this branch.

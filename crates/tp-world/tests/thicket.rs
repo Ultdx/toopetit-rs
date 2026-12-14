@@ -281,6 +281,28 @@ fn contacts_come_with_the_columns() {
     assert!(pine.hi.x - pine.lo.x < 1.0, "its box is its cylinder's: {:?}", pine.hi - pine.lo);
 }
 
+/// Two rules that scatter one model, the first one's plants far off: the second's come with their columns all the same. (The volume they share was made
+/// under the name of the rule that asked and awaited under the other's: every column stayed without its plants.)
+#[test]
+fn two_rules_of_one_model_both_grow() {
+    let rules = json!([
+        planted("there", "mastic", &[[400.0, 400.0]], json!({})),
+        planted("here", "mastic", &[[30.0, -20.0], [33.0, -18.0]], json!({ "solid": false })),
+        planted("pole", "mastic", &[[27.0, -22.0]], json!({ "collider": { "cylinder": [0.1, 1.0] } })),
+    ]);
+    let mut w = world_with("test-plants", rules);
+    w.terrain.start_pool(2);
+    w.focus = DVec3::new(30.0, w.terrain.ground_height_m(30.0, -20.0), -20.0);
+    let start = Instant::now();
+    let grown = |w: &VoxelWorld, rule: &str| w.objects.values().filter(|o| o.name.contains(rule)).count();
+    while start.elapsed().as_secs() < 30 && !(grown(&w, ":here:") == 2 && grown(&w, ":pole:") == 1 && w.terrain.arrived.is_empty() && w.terrain.columns_waiting() == 0) {
+        w.step(FIXED_DT);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!((grown(&w, ":here:"), grown(&w, ":pole:"), w.terrain.arrived.len()), (2, 1, 0));
+    assert_eq!(grown(&w, ":there:"), 0);
+}
+
 fn env(name: &str, otherwise: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| otherwise.into())
 }
