@@ -27,7 +27,7 @@ struct ParityReport {
 pub fn run(args: &[String]) -> ExitCode {
     let scenes_dir = flag_value(args, "scenes-dir").unwrap_or(DEFAULT_SCENES_DIR);
     let scene_list = flag_value(args, "scenes")
-        .unwrap_or("dunes,mountains,test-rules,test-inclusions,test-sea,test-landscape,test-cliffs");
+        .unwrap_or("dunes,mountains,test-rules,test-inclusions,test-sea,test-landscape,test-cliffs,test-rocks");
     let snow_depths: Vec<f64> = match flag_value(args, "snow") {
         Some(s) => s
             .split(',')

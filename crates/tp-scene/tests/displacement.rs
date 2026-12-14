@@ -1,5 +1,5 @@
 //! The relief displaced in volume (`tp_scene::displacement`), on `scenes/test-cliffs.json`: limestone cliffs over the sea, a path and a
-//! plateau out of its zone.
+//! plateau out of its zone; and on `scenes/test-rocks.json`: three rocks side by side, the ground above them cracked.
 
 use std::path::Path;
 use std::time::Instant;
@@ -17,11 +17,18 @@ fn scenes() -> std::path::PathBuf {
 }
 
 fn job_of(dir: &Path, id: &str, with: bool) -> TerrainChunkJob {
+    job_with(dir, id, |params| {
+        if !with {
+            params.remove("displacement");
+        }
+    })
+}
+
+/// A scene's job, its relief's parameters changed first.
+fn job_with(dir: &Path, id: &str, change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> TerrainChunkJob {
     let mut s = load_scene(id, &FsAssetSource::new(dir)).expect("scene");
     let mut spec = s.description.terrain.take().expect("terrain");
-    if !with {
-        spec.generator.params.remove("displacement");
-    }
+    change(&mut spec.generator.params);
     let mut job = TerrainChunkJob::new(spec, s.description.seed, s.description.prefabs.clone(), s.palette.clone());
     job.warm_probe().unwrap();
     job
@@ -80,15 +87,29 @@ impl Patch {
     }
 }
 
+/// Columns of `test-rocks`: the limestone's cliff, its border with the sandstone's, that of the sandstone and the basalt, the basalt's, then
+/// the pavement, the flagstones and the furrows.
+const ROCKS: [[i32; 2]; 9] = [[3, -60], [3, -20], [4, -19], [3, 23], [4, 24], [3, 40], [20, -54], [22, 0], [72, -100]];
+
 /// The columns are what the rules say of each of their voxels.
 #[test]
 fn columns_follow_the_rules() {
-    let mut job = job_of(&scenes(), "test-cliffs", true);
+    follow_the_rules("test-cliffs", CLIFFS.step_by(5).map(|cx| [cx, 2]));
+}
+
+/// The same where two rocks meet, and where the ground is cut from above.
+#[test]
+fn columns_of_several_rocks_follow_the_rules() {
+    follow_the_rules("test-rocks", ROCKS.into_iter());
+}
+
+fn follow_the_rules(scene: &str, at: impl Iterator<Item = [i32; 2]>) {
+    let mut job = job_of(&scenes(), scene, true);
     let probe = job.tree_relief(0, 0, 0).unwrap();
     let mut rng = Mulberry32::new(7);
     let (mut seen, mut moved) = (0, 0);
-    for cx in CLIFFS.step_by(5) {
-        let p = Patch::new(&mut job, cx, 2, 1);
+    for [cx, cz] in at {
+        let p = Patch::new(&mut job, cx, cz, 1);
         for _ in 0..6000 {
             let x = p.at[0] + (rng.next_f64() * SIDE as f64) as i32;
             let z = p.at[1] + (rng.next_f64() * SIDE as f64) as i32;
@@ -228,6 +249,117 @@ fn nothing_floats() {
     assert!(largest < 1000 && sum * 20_000 < solid, "{sum} voxels, the largest piece {largest}");
 }
 
+/// Nor over several rocks, where they meet and where their ground is cut.
+#[test]
+fn nothing_floats_where_rocks_meet() {
+    let mut job = job_of(&scenes(), "test-rocks", true);
+    let (mut all, mut solid) = (Vec::new(), 0);
+    for [cx, cz] in [[1, -22], [37, -21], [1, 21], [37, 22], [14, 20], [1, -44], [1, 34]] {
+        let (l, n) = loose(&Patch::new(&mut job, cx, cz, 4));
+        all.extend(l);
+        solid += n;
+    }
+    let (sum, largest) = (all.iter().map(|l| l.0).sum::<usize>(), all.iter().map(|l| l.0).max().unwrap_or(0));
+    println!("{sum} voxels of {solid} hold to nothing, the largest piece {largest}");
+    assert!(largest < 1000 && sum * 20_000 < solid, "{sum} voxels, the largest piece {largest}");
+}
+
+/// The matter of a patch, voxel by voxel, as far as two of them may tell.
+fn differ(a: &Patch, b: &Patch) -> usize {
+    let n = a.n * SIDE;
+    let (lo, hi) = (a.low().max(b.low()), a.high().max(b.high()));
+    (0..n * n).map(|k| (lo..hi).filter(|&y| (a.matter(a.at[0] + k % n, y, a.at[1] + k / n) != 0) != (b.matter(a.at[0] + k % n, y, a.at[1] + k / n) != 0)).count()).sum()
+}
+
+/// A list of one recipe is the recipe, to the voxel; written back, it is an object again.
+#[test]
+fn a_list_of_one_is_its_recipe() {
+    let mut one = job_of(&scenes(), "test-cliffs", true);
+    let mut list = job_with(&scenes(), "test-cliffs", |p| {
+        let own = p.remove("displacement").unwrap();
+        let read: tp_scene::displacement::DisplacementSpecs = serde_json::from_value(serde_json::json!([own.clone()])).unwrap();
+        assert_eq!(read, serde_json::from_value(own.clone()).unwrap());
+        assert!(serde_json::to_value(&read).unwrap().is_object());
+        p.insert("displacement".into(), serde_json::json!([own]));
+    });
+    for cx in CLIFFS.step_by(9) {
+        assert_eq!(differ(&Patch::new(&mut one, cx, 2, 2), &Patch::new(&mut list, cx, 2, 2)), 0, "columns from ({cx}, 2)");
+    }
+}
+
+/// The first recipe whose zone holds a place has it: well within its zone, its rock is what it would be alone, whatever the next one asks for; and
+/// the next one's, well out of it.
+#[test]
+fn the_first_recipe_has_the_place() {
+    let recipe = |zone: &str, turn: f64, size: [i32; 2]| {
+        serde_json::json!({"zone": zone, "turn": turn, "rules": [
+            {"shape": "columns", "size": size, "depth": 40, "crack": [6, 50], "wear": 6, "irregular": 1, "seed": 3}, {"shape": "ridged", "size": [400, 900], "depth": 60, "seed": 4}]})
+    };
+    let (first, next) = (recipe("near", 10.0, [120, 400]), recipe("rocks", 50.0, [60, 90]));
+    let made = |list: serde_json::Value| {
+        job_with(&scenes(), "test-cliffs", |p| {
+            let zones = p.get_mut("zones").unwrap().as_array_mut().unwrap();
+            let mut near = zones.iter().find(|z| z["id"] == "rocks").unwrap().clone();
+            (near["id"], near["box"]) = ("near".into(), serde_json::json!([-30000, -30000, 30000, 300]));
+            zones.push(near);
+            p.insert("displacement".into(), list);
+        })
+    };
+    let (mut both, mut a, mut b) = (made(serde_json::json!([first, next])), made(first.clone()), made(next.clone()));
+    // (the voxels that are not the first's nor the next one's, well within its zone, then well out of it)
+    let mut told = [[0; 2]; 2];
+    for cx in CLIFFS.step_by(3) {
+        // (4 m from the border and more; the edges of the walls a little off: a part of the rock is told every 64 voxels, a zone alone every 50)
+        for (told, cz) in told.iter_mut().zip([-4, 12]) {
+            let p = Patch::new(&mut both, cx, cz, 2);
+            told[0] += differ(&p, &Patch::new(&mut a, cx, cz, 2));
+            told[1] += differ(&p, &Patch::new(&mut b, cx, cz, 2));
+        }
+    }
+    println!("not the first recipe's, not the next one's: {told:?} voxels");
+    assert!(told[0][0] * 5 < told[0][1] && told[1][1] * 5 < told[1][0] && told[0][1].min(told[1][0]) > 100_000);
+}
+
+/// Where two rocks meet there is rock all along: no seam left as the map has it, and no step from one column to the next larger than elsewhere
+/// on either.
+#[test]
+fn a_border_is_neither_smooth_nor_cut() {
+    let (mut with, mut without) = (job_of(&scenes(), "test-rocks", true), job_of(&scenes(), "test-rocks", false));
+    // (per row of columns along the coast, how many voxels of its cliff are moved)
+    let moved: Vec<usize> = (-34..34).map(|cz| (-2..8).map(|cx| differ(&Patch::new(&mut with, cx, cz, 1), &Patch::new(&mut without, cx, cz, 1))).sum()).collect();
+    let mean = |r: std::ops::Range<usize>| moved[r.clone()].iter().sum::<usize>() / r.len();
+    println!("voxels moved, row by row: {moved:?}");
+    // (the borders: z = -12.5 m and 15 m)
+    let (pale, first, red, second, black) = (mean(0..10), mean(12..17), mean(24..44), mean(55..60), mean(62..68));
+    println!("limestone {pale}, border {first}, sandstone {red}, border {second}, basalt {black}");
+    assert!(first * 3 > pale.min(red) && second * 3 > red.min(black));
+}
+
+/// Level ground cut from above: slabs at heights of their own, gaps as deep as asked; one height a column, none of it on the walls.
+#[test]
+fn slabs_crack_level_ground() {
+    let (mut with, mut without) = (job_of(&scenes(), "test-rocks", true), job_of(&scenes(), "test-rocks", false));
+    let (p, q) = (Patch::new(&mut with, 20, -55, 3), Patch::new(&mut without, 20, -55, 3));
+    let n = 3 * SIDE;
+    let mut cut: Vec<i32> = Vec::new();
+    for k in 0..n * n {
+        let (x, z) = (p.at[0] + k % n, p.at[1] + k / n);
+        let top = |p: &Patch| (p.low()..p.high()).rev().find(|&y| p.matter(x, y, z) != 0).unwrap();
+        let own = top(&p);
+        assert!((own - 70..own).all(|y| p.matter(x, y, z) != 0), "a hole under ({x}, {z})");
+        cut.push(top(&q) - own);
+    }
+    let share = |f: &dyn Fn(i32) -> bool| cut.iter().filter(|&&c| f(c)).count() as f64 / cut.len() as f64;
+    println!("over the ground {:.2}, 12 cm under it and more {:.2}, the deepest {}", share(&|c| c < 0), share(&|c| c >= 12), cut.iter().max().unwrap());
+    assert!(share(&|c| c < 0) > 0.15 && (0.02..0.35).contains(&share(&|c| c >= 12)) && cut.iter().max() > Some(&30));
+    // (the cliff under the pavement: what stands there is the walls' rules' alone)
+    let mut walls = job_with(&scenes(), "test-rocks", |p| {
+        let list = p.get_mut("displacement").unwrap().as_array_mut().unwrap();
+        list.retain(|r| r["zone"] != "pavement");
+    });
+    assert_eq!(differ(&Patch::new(&mut with, 2, -60, 2), &Patch::new(&mut walls, 2, -60, 2)), 0);
+}
+
 /// A needle of rock narrower than the rules are deep stays in one piece, and has fissures of its own.
 #[test]
 fn a_needle_stays_whole() {
@@ -285,13 +417,24 @@ fn floating() {
 /// A node said all empty or all matter is, at every finer scale.
 #[test]
 fn sure_nodes_are_sure() {
-    let mut job = job_of(&scenes(), "test-cliffs", true);
-    let p = Patch::new(&mut job, 16, 4, 4);
+    sure("test-cliffs", [16, 4]);
+}
+
+#[test]
+fn sure_nodes_are_sure_where_rocks_meet() {
+    sure("test-rocks", [2, 22]);
+    sure("test-rocks", [20, -54]);
+}
+
+fn sure(scene: &str, [cx, cz]: [i32; 2]) {
+    let mut job = job_of(&scenes(), scene, true);
+    let p = Patch::new(&mut job, cx, cz, 4);
     let mut sure = 0;
     for k in 0..5u32 {
         let size = 16 << k;
-        for bz in p.at[1] / size..(p.at[1] + 4 * SIDE) / size {
-            for bx in p.at[0] / size..(p.at[0] + 4 * SIDE) / size {
+        let nodes = |a: usize| p.at[a].div_euclid(size) + (p.at[a].rem_euclid(size) != 0) as i32..(p.at[a] + 4 * SIDE).div_euclid(size);
+        for bz in nodes(1) {
+            for bx in nodes(0) {
                 for by in (p.low() - 2500) / size..(p.high() + 2500) / size {
                     let st = job.node_structure(k, bx, by, bz, true).unwrap();
                     if st == -1 {
@@ -339,6 +482,52 @@ fn wrong_rules_are_refused() {
         };
         assert!(e.contains(why), "{rule}{more}: {e}");
     }
+    // (a list says which of its recipes is wrong, and where)
+    let zones: Vec<_> = (0..14).map(|k| serde_json::json!({"id": format!("z{k}"), "box": [0, 0, 1000, 1000]})).collect();
+    let made = |list: serde_json::Value| -> Result<(), String> {
+        let params: tp_scene::TerrainParams = serde_json::from_value(serde_json::json!({"surface": "stone", "zones": zones, "displacement": list})).map_err(|e| e.to_string())?;
+        tp_scene::TerrainGenerator::new(&params, [16, 16, 16], &ctx).map(|_| ()).map_err(|e| e.to_string())
+    };
+    let recipe = |zone: &str, rules: serde_json::Value| serde_json::json!({"zone": zone, "rules": rules});
+    let columns = serde_json::json!([{"shape": "columns", "size": [100, 300], "depth": 20}]);
+    let slabs = |more: &str| -> serde_json::Value { serde_json::from_str(&format!(r#"[{{"shape": "slabs", "size": [100, 80]{more}}}]"#)).unwrap() };
+    assert_eq!(made(serde_json::json!([recipe("z0", columns.clone()), recipe("z1", slabs(r#", "depth": 5, "crack": [4, 20]"#))])), Ok(()));
+    for (list, why) in [
+        (serde_json::json!([recipe("z0", columns.clone()), recipe("nowhere", columns.clone())]), "displacement[1].zone: unknown zone 'nowhere'"),
+        (serde_json::json!([recipe("z0", columns.clone()), recipe("z1", serde_json::json!([]))]), "displacement[1].rules: one at least"),
+        (serde_json::json!([recipe("z0", slabs(r#", "depth": 900"#)), recipe("z1", columns.clone())]), "displacement[0].rules[0].depth: 0..=256"),
+        (serde_json::json!([recipe("z0", slabs(r#", "depth": 5, "octaves": 2"#))]), "octaves: slabs have none"),
+        (serde_json::json!([recipe("z0", slabs(r#", "depth": 5, "width": 2"#))]), "unknown field `width`"),
+        (serde_json::json!(vec![recipe("z0", columns.clone()); 13]), "12 recipes at most"),
+        (serde_json::json!({"zone": "z0", "rules": vec![columns[0].clone(); 8]}), "7 at most for the walls"),
+        (serde_json::json!("rocks"), "a recipe of displacement, or a list of them"),
+    ] {
+        let e = made(list.clone()).expect_err(&format!("{list} accepted"));
+        assert!(e.contains(why), "{list}: {e}");
+    }
+}
+
+/// As many zones as a scene may have, as many rules of its surface, and twelve recipes over them.
+#[test]
+fn as_many_as_the_limits_say() {
+    let palette = tp_voxel::Palette::new();
+    let none = Default::default();
+    let ctx = tp_scene::GeneratorContext::simple(1, &palette, "stone", &none);
+    let made = |zones: usize, rules: usize| {
+        let list: Vec<_> = (0..zones).map(|k| serde_json::json!({"id": format!("z{k}"), "box": [400 * k, 0, 400 * k + 400, 1000]})).collect();
+        let rules: Vec<_> = (0..rules).map(|k| serde_json::json!({"zone": format!("z{}", k % zones), "surface": "stone"})).collect();
+        let recipes: Vec<_> = (0..12)
+            .map(|k| {
+                let own = serde_json::json!([{"shape": "strata", "size": [300, 90], "depth": 20, "seed": k}, {"shape": "slabs", "size": [90, 60], "depth": 4, "seed": k}]);
+                serde_json::json!({"zone": format!("z{k}"), "turn": 7 * k, "rules": own})
+            })
+            .collect();
+        let params: tp_scene::TerrainParams = serde_json::from_value(serde_json::json!({"surface": "stone", "zones": list, "rules": rules, "displacement": recipes})).unwrap();
+        tp_scene::TerrainGenerator::new(&params, [64, 64, 64], &ctx).map(|_| ()).map_err(|e| e.to_string())
+    };
+    assert_eq!(made(64, 64), Ok(()));
+    assert!(made(65, 64).unwrap_err().contains("at most 64 zones"));
+    assert!(made(64, 65).unwrap_err().contains("at most 64 rules"));
 }
 
 /// Writes slices for the eye, and the time of a column with and without (`--ignored --nocapture`, `OUT=<dir> SCENES=<dir> SCENE=<id>`).
@@ -363,6 +552,37 @@ fn dump() {
         }
         std::fs::write(format!("{out}/slice-{with}.pgm"), pgm).unwrap();
     }
+}
+
+/// A map of a place for the eye, shaded by its light from a corner (`--ignored --nocapture`, `OUT=<file.pgm> SCENES=<dir> SCENE=<id> AT=<x,z>
+/// SPAN=<m> STEP=<cm>`).
+#[test]
+#[ignore]
+fn from_above() {
+    let dir = std::env::var("SCENES").map_or_else(|_| scenes(), Into::into);
+    let env = |k: &str, d: &str| std::env::var(k).unwrap_or_else(|_| d.into());
+    let t = Instant::now();
+    let mut job = job_of(&dir, &env("SCENE", "test-rocks"), true);
+    println!("made in {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+    let at: Vec<f64> = env("AT", "40,-34").split(',').map(|v| v.parse().unwrap()).collect();
+    let (span, step): (f64, i32) = (env("SPAN", "14").parse().unwrap(), env("STEP", "1").parse().unwrap());
+    let n = (span * 100.0) as i32 / step;
+    let probe = job.tree_relief(0, 0, 0).unwrap();
+    let (x0, z0) = ((at[0] * 100.0) as i32 - n * step / 2, (at[1] * 100.0) as i32 - n * step / 2);
+    let t = Instant::now();
+    let h: Vec<f64> = (0..n * n).map(|k| probe.top_at((x0 + step * (k % n)) as f64, (z0 + step * (k / n)) as f64)).collect();
+    println!("{:.2} us a place", t.elapsed().as_secs_f64() * 1e6 / (n * n) as f64);
+    let mut pgm = format!("P5 {n} {n} 255\n").into_bytes();
+    for k in 0..n * n {
+        let (i, j) = (k % n, k / n);
+        let of = |i: i32, j: i32| h[(i.clamp(0, n - 1) + n * j.clamp(0, n - 1)) as usize];
+        let (a, b) = ((of(i + 1, j) - of(i - 1, j)) / (2 * step) as f64, (of(i, j + 1) - of(i, j - 1)) / (2 * step) as f64);
+        // (what stands over a place to the light's side keeps it in the shade)
+        let hid = (1..40).map(|d| of(i - d, j - d) - of(i, j) - 1.1 * (d * step) as f64).fold(0.0, f64::max);
+        let l = (0.55 + 0.5 * a + 0.5 * b) / (1.0 + a * a + b * b).sqrt();
+        pgm.push(((if hid > 0.0 { 0.35 } else { 1.0 }) * l.clamp(0.08, 1.0) * 255.0) as u8);
+    }
+    std::fs::write(env("OUT", "above.pgm"), pgm).unwrap();
 }
 
 /// What a column costs by how steep it is, as the game first makes it (shallow), one thread (`--ignored --nocapture`, `SCENES=<dir>

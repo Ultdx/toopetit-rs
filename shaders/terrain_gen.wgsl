@@ -32,9 +32,10 @@ struct Relief {
   snowSlope: f32, coverOn: u32, ruleCount: i32, zoneCount: i32,
   river: array<vec4f, 2048>,
   // (phase 39.8) The rules of a column's top, soil and under (procedural.ts, surfaceRuleWords): 4 vec4 each.
-  rules: array<vec4i, 192>,
-  // (the zones' grids (zones.ts): x0, z0, nx, nz; cell, offset of its bytes, dither step, offset of its pyramid)
-  zoneHead: array<vec4i, 32>,
+  rules: array<vec4i, 384>,
+  // (the zones' grids (zones.ts): x0, z0, nx, nz; cell, offset of its bytes, dither step, offset of its pyramid; the scene's, then those
+  // its displacement reads)
+  zoneHead: array<vec4i, 224>,
   // (the relief given by data, heightmap.ts: its grid's first node x0, z0 and nodes nx, nz; its step, its mode (0 none, 1 added, 2 in
   // place of the noises), the offsets in `heights` of its pyramid and of its nodes' differences)
   hm: vec4i,
@@ -59,12 +60,15 @@ struct Relief {
   // none, its index, 256 more: kept out of it), its crown's entry; its crown's widest, its largest dimension (voxels))
   canopy: vec4i,
   canopyRule: array<vec4f, 48>,
-  // (the relief displaced in volume, displacement.rs: its rules' count and one, how far it moves the surface across; its frame, six vec4: its
-  // zone, the one it keeps out of, the two that tell which way the walls face; its turn's cosine and sine, its beds' dips; its fissures'
-  // bends, how long and how far; its seed; then per rule six vec4: its shape, its sizes, its depth; how irregular, its tilt, its fissures'
-  // width and depth; its wear, its octaves, its seed, its smallest size; how it leans, how much of the wall it leaves)
+  // (the relief displaced in volume, displacement.rs: its recipes' count, how far they move the surface across; then per recipe its frame,
+  // five vec4: its zone, the one it keeps out of, the two that tell which way its walls face; its turn's cosine and sine, its beds' dips; its
+  // fissures' bends, how long and how far; its seed, its first rule, how many of its walls, the largest of their smallest sizes; the zone of
+  // its slabs (-1: none), how many rules of them after the others, how far down they cut the ground and how far over it they stand)
   dsp: vec4i,
-  dspRule: array<vec4i, 48>,
+  dspFrame: array<vec4i, 60>,
+  // (per rule four vec4: its shape, its sizes, its depth; how irregular, its tilt, its fissures' width and depth; its wear, its octaves, its
+  // seed, its smallest size; how it leans, how much of the wall it leaves)
+  dspRule: array<vec4i, 256>,
   // (the map's shape between its nodes: 0 its spline, 1 straight, 2 two triangles a cell; whether it has a border, its height and how far
   // out it is reached; the fine noise over a map in place of the noises)
   hm3: vec4i,
@@ -176,7 +180,13 @@ fn apronMatter(x: i32, y: i32, z: i32, nd: vec4i, s: f32) -> u32 {
     m = cellUnder(t >> 24u, (f32(nd.z * 16 + y) + 0.5) * s, (f32(nd.y * 16 + cx) + 0.5) * s - 0.5, (f32(nd.w * 16 + cz) + 0.5) * s - 0.5, m);
   }
   // (over the relief, matter the displacement adds: the rock under its layers)
-  if (DISPLACED && fy >= rel) { m = i32((t >> 16u) & 255u); }
+  if (DISPLACED && fy >= rel) {
+    m = i32((t >> 16u) & 255u);
+    // (what its slab is made of)
+//#if cracked
+    if (CRACKED && dOn) { if (dspColumnAt(clamp(x, 0, 15), clamp(z, 0, 15)).a.slot < 0) { m = top; } }
+//#end
+  }
   if (BU[ci] != 0u) { m = R.pyrMat; }
   return u32(m);
 }
@@ -767,28 +777,47 @@ fn reliefFinish(b: f32, wx: f32, wz: f32) -> f32 {
 }
 fn reliefAt(wx: f32, wz: f32) -> f32 { return reliefFinish(reliefBase(wx, wz), wx, wz); }
 // ---- The relief displaced in volume (displacement.rs: the same integers). The map is read beside a point, into the rock or out of it, by
-// what the rules make of its place along the wall and up it, for each of the two families of joints. R.dspRule: its frame, then its rules,
-// six vec4 each (Displacements::words).
+// what the rules make of its place along the wall and up it, for each of the two families of joints. R.dspFrame: the recipes' frames, five
+// vec4 each (Recipe::words); R.dspRule: the rules of them all, four each (Displacement::words).
 // (false where the terrain has no such rule: its pipeline is made without this code)
 override DISPLACED: bool = true;
-// (what the rules make of the places along the walls a node's cells are at, by family, by lane and up them: told once for all of them; 1 word
-// where the terrain is not displaced)
+// (What a displaced terrain does not need, a constant turns off; what it is also between a line `#if`, with one of `cracked`, `one` and
+// `several`, and a line `#end`, terrain_gen.rs takes out of the text first: the driver goes through all a constant turns off before it drops
+// it, twenty seconds more for such a scene's first load.)
+// (false where no recipe has slabs)
+override CRACKED: bool = true;
+// (the recipes a node may read at once: 1 where no other moves walls, the program then what it is for one)
+override DSP_SIDES: i32 = 4;
+// (where one alone moves walls, which of the terrain's recipes it is; -1: told by node)
+override DSP_ONLY: i32 = -1;
+// (what the rules make of the places along the walls a node's cells are at, by recipe, by family, by lane and up them: told once for all of
+// them; 1 word where nothing is moved across)
 override DSP_TAB: u32 = 1u;
 const DSP_LANES = 44;
 const DSP_ROWS = 30;
 var<workgroup> dspTab: array<u32, DSP_TAB>;
-// (the node's columns and their border, -1 to 17 each way: their lanes and their beds' height about the node's middle, a byte each, whether
-// the rules act there; how much each family moves them)
+// (the node's columns and their border, -1 to 17 each way, for the recipe that moves them most, then, 361 further on, for the next one:
+// their lanes and their beds' height about the node's middle, a byte each, whether there is one, which of the node's; how much each family
+// moves them)
 override DSP_COLS: u32 = 1u;
 var<workgroup> dspCols: array<vec2u, DSP_COLS>;
-// (the lowest and the highest of those three)
-var<workgroup> dspLo: array<atomic<u32>, 3>;
-var<workgroup> dspHi: array<atomic<u32>, 3>;
-// (the node's middle: its lanes, its beds' height; the table's first lane of each family, its first row, its lanes, its rows)
-var<private> dMid: vec3i;
-var<private> dFirst: vec3i;
-var<private> dLanes: i32;
-var<private> dRows: i32;
+// (how far down their ground is cut, 1/16 of a voxel)
+override DSP_CUTS: u32 = 1u;
+var<workgroup> dspCut: array<i32, DSP_CUTS>;
+// (the lowest and the highest of those three, by recipe of the node)
+var<workgroup> dspLo: array<atomic<u32>, 12>;
+var<workgroup> dspHi: array<atomic<u32>, 12>;
+// (per recipe of the terrain, whether it may move walls over the node (1), cut its ground (2))
+var<workgroup> dspOn: array<u32, 12>;
+// (the same together, two bits each; the node's recipes that move walls: how many, which; for each, the node's middle: its lanes, its beds'
+// height; the table's first lane of each family, its first row; its lanes, its rows, its first place; how many places in all)
+var<private> dMask: u32;
+var<private> dN: i32;
+var<private> dWho: array<i32, 4>;
+var<private> dMid: array<vec3i, 4>;
+var<private> dFirst: array<vec3i, 4>;
+var<private> dSize: array<vec3i, 4>;
+var<private> dPlaces: i32;
 const DSP_FAMILY = 0x3c6ef35f;
 fn dspNoise(x: i32, y: i32, size: vec2i, seed: i32) -> i32 {
   let cx = ruleCell(x, size.x); let cy = ruleCell(y, size.y);
@@ -858,7 +887,7 @@ fn dspBlockAt(a: vec4i, b: vec4i, r: vec4i, p: vec2i, seed: i32, s: i32) -> i32 
 }
 // What rule k adds at a place along the wall and up it, in 1/16 of a voxel.
 fn dspRuleAt(k: i32, p0: vec2i, bent0: vec2i, fam: i32, s: i32) -> i32 {
-  let a = R.dspRule[6 * k]; let b = R.dspRule[6 * k + 1]; let c = R.dspRule[6 * k + 2]; let g = R.dspRule[6 * k + 3];
+  let a = R.dspRule[4 * k]; let b = R.dspRule[4 * k + 1]; let c = R.dspRule[4 * k + 2]; let g = R.dspRule[4 * k + 3];
   let seed = c.z ^ (fam * DSP_FAMILY);
   // (its part of the wall, then askew)
   var portion = 256;
@@ -891,9 +920,9 @@ fn dspRuleAt(k: i32, p0: vec2i, bent0: vec2i, fam: i32, s: i32) -> i32 {
   let depth = d.x - dspWorn(m.w, r, (dspStrength(dspFissure(m.z, 17, seed)) * open) >> 8u, d.y, 1, s) - dspWorn(o.w, r, dspStrength(dspFissure(o.z, m.x, own)), d.y, 2, s);
   return (depth * portion) >> 8u;
 }
-// What the rules make of a place along a family's walls and up them.
-fn dspDepth(fam: i32, p: i32, y: i32, s: i32) -> i32 {
-  let bend = R.dspRule[2]; let seed = R.dspRule[3].x ^ (fam * DSP_FAMILY);
+// What recipe q's rules make of a place along a family's walls and up them.
+fn dspDepth(q: i32, fam: i32, p: i32, y: i32, s: i32) -> i32 {
+  let bend = R.dspFrame[5 * q + 2]; let f = R.dspFrame[5 * q + 3]; let seed = f.x ^ (fam * DSP_FAMILY);
   var bent = vec2i(16 * p, 16 * y);
   if (any(bend.zw != vec2i(0))) {
     let small = max(bend.xy / 3, vec2i(2)); let fine = max(bend.xy / 9, vec2i(2));
@@ -902,41 +931,55 @@ fn dspDepth(fam: i32, p: i32, y: i32, s: i32) -> i32 {
     bent.y += bend.w * ((4 * dspNoise(p, y, bend.xy, s1) + 2 * dspNoise(p, y, small, s1 ^ 0x1357) + dspNoise(p, y, fine, s1 ^ 0x2468)) / 7) / 1024;
   }
   var d = 0;
-  for (var k = 1; k < R.dsp.x; k++) { if (4 * s <= R.dspRule[6 * k + 2].w) { d += dspRuleAt(k, vec2i(p, y), bent, fam, s); } }
+  for (var k = f.y; k < f.y + f.z; k++) { if (4 * s <= R.dspRule[4 * k + 2].w) { d += dspRuleAt(k, vec2i(p, y), bent, fam, s); } }
   return clamp(d, -32000, 32000);
 }
-// The same for place `row` of lane `lane`, every second voxel (cells of a voxel) or in cells of s: from the node's table, which holds all its
-// cells are at (what the rules make of a place is worked out there alone: copied into each of its readers, the program took minutes to
-// compile).
-fn dspPlaced(fam: i32, lane: i32, row: i32, s: i32) -> i32 {
-  let l = clamp(lane - dFirst[fam], 0, dLanes - 1); let r = clamp(row - dFirst.z, 0, dRows - 1);
-  let i = u32(r + dRows * (l + dLanes * fam)); let w = dspTab[i >> 1u];
+// (which of the node's recipes: always its first where it can have no other)
+fn dspSlot(j: i32) -> i32 { if (DSP_SIDES == 1) { return 0; } return j; }
+// (which of the terrain's: told with the program where one alone moves walls)
+fn dspWhich(j: i32) -> i32 { if (DSP_ONLY >= 0) { return DSP_ONLY; } return dWho[j]; }
+// The same for place `row` of lane `lane` of the node's recipe j, every second voxel (cells of a voxel) or in cells of s: from the node's
+// table, which holds all its cells are at (what the rules make of a place is worked out there alone: copied into each of its readers, the
+// program took minutes to compile).
+fn dspPlaced(j: i32, fam: i32, lane: i32, row: i32, s: i32) -> i32 {
+  let first = dFirst[j]; let size = dSize[j];
+  let l = clamp(lane - first[fam], 0, size.x - 1); let r = clamp(row - first.z, 0, size.y - 1);
+  let i = u32(size.z + r + size.y * (l + size.x * fam)); let w = dspTab[i >> 1u];
   return i32(select(w << 16u, w, (i & 1u) != 0u)) >> 16u;
 }
 // For a cell of s voxels: those of a voxel between the places told every second one.
-fn dspCellDepth(fam: i32, lane: i32, row: i32, s: i32) -> i32 {
-  if (s > 1) { return dspPlaced(fam, lane, row, s); }
+fn dspCellDepth(j: i32, fam: i32, lane: i32, row: i32, s: i32) -> i32 {
+  if (s > 1) { return dspPlaced(j, fam, lane, row, s); }
   let a = lane >> 1u; let b = (lane + 1) >> 1u; let c = row >> 1u; let d = (row + 1) >> 1u;
-  return (dspPlaced(fam, a, c, 1) + dspPlaced(fam, b, c, 1) + dspPlaced(fam, a, d, 1) + dspPlaced(fam, b, d, 1) + 2) >> 2u;
+  return (dspPlaced(j, fam, a, c, 1) + dspPlaced(j, fam, b, c, 1) + dspPlaced(j, fam, a, d, 1) + dspPlaced(j, fam, b, d, 1) + 2) >> 2u;
 }
 // Two of the table's entries, its i'th word.
 fn dspTell(i: u32, s: i32) -> u32 {
   // (every second place in cells of a voxel: half as many hold the node)
   let by = select(s, 2, s == 1); let half = select((s - 1) >> 1u, 0, s == 1); var out = 0u;
   for (var k = 0u; k < 2u; k++) {
-    let n = i32(2u * i + k); let fam = n / (dLanes * dRows); let m = n % (dLanes * dRows);
+    let n = i32(2u * i + k);
+    if (n >= dPlaces) { continue; }
+    var j = 0;
+//#if several
+    if (DSP_SIDES > 1) { for (var o = 1; o < dN; o++) { if (n >= dSize[o].z) { j = o; } } }
+//#end
+    let size = dSize[j]; let first = dFirst[j];
+    let fam = (n - size.z) / (size.x * size.y); let m = (n - size.z) % (size.x * size.y);
     // (a family that moves none of the node's columns)
-    if (atomicLoad(&dspHi[min(fam, 1)]) == 0u || fam > 1) { continue; }
-    let d = dspDepth(fam, (dFirst[fam] + m / dRows) * by + half, (dFirst.z + m % dRows) * by + half, s);
+    if (atomicLoad(&dspHi[3 * j + min(fam, 1)]) == 0u || fam > 1) { continue; }
+    let d = dspDepth(dspWhich(j), fam, (first[fam] + m / size.y) * by + half, (first.z + m % size.y) * by + half, s);
     out |= (u32(d) & 0xffffu) << (16u * k);
   }
   return out;
 }
-// A column where the rules act: its lane along each family's walls and its beds' height about the node's middle (in cells), how much each
-// family moves it, the zone's weight (0: the relief there is the map's).
-struct DspColumn { lane: vec2i, share: vec2i, up: i32, most: i32 };
+// What one of the node's recipes does to a column (its slot, -1: none): its lane along each family's walls and its beds' height about the
+// node's middle (in cells), how much each family moves it.
+struct DspSide { lane: vec2i, share: vec2i, up: i32, slot: i32 };
+// A column where the rules act: the two recipes that move it across most, how far down its ground is cut (1/16 of a voxel), whether any of
+// it is (0: the relief there is the map's).
+struct DspColumn { a: DspSide, b: DspSide, cut: i32, most: i32 };
 fn dspGuide(k: i32, x: i32, z: i32, most: i32) -> i32 {
-  if (k < 0) { return 0; }
   let a = R.zoneHead[2 * k]; let b = R.zoneHead[2 * k + 1]; let c = b.x;
   let rx = x - a.x; let rz = z - a.y;
   let gx = ruleCell(rx, c); let gz = ruleCell(rz, c); let fx = rx - gx * c; let fz = rz - gz * c;
@@ -944,74 +987,225 @@ fn dspGuide(k: i32, x: i32, z: i32, most: i32) -> i32 {
   let bb = zoneAt(b.y, a.z, a.w, gx, gz + 1) * (c - fx) + zoneAt(b.y, a.z, a.w, gx + 1, gz + 1) * fx;
   return (((aa * (c - fz) + bb * fz) * 8 / (c * c) - 1024) * most) >> 8u;
 }
-fn dspWander(p: i32, q: i32, seed: i32) -> i32 {
-  let bend = R.dspRule[2];
+fn dspWander(q: i32, p: i32, along: i32, seed: i32) -> i32 {
+  let bend = R.dspFrame[5 * q + 2];
   if (bend.z == 0) { return p; }
-  return p + bend.z * dspNoise(q, p, vec2i(2 * bend.x, 8 * bend.x), R.dspRule[3].x ^ seed) / 16384;
+  return p + bend.z * dspNoise(along, p, vec2i(2 * bend.x, 8 * bend.x), R.dspFrame[5 * q + 3].x ^ seed) / 16384;
 }
-// (its place along each family's walls, its beds' height)
-fn dspPlace(x: i32, z: i32) -> vec3i {
-  let t = R.dspRule[1];
+// (recipe q: its place along each family's walls, its beds' height)
+fn dspPlace(q: i32, x: i32, z: i32) -> vec3i {
+  let t = R.dspFrame[5 * q + 1];
   let a = (x * t.x + z * t.y) >> 9u; let b = (z * t.x - x * t.y) >> 9u;
-  return vec3i(dspWander(b, a, 0x7a3d), dspWander(a, b, 0x19e5), (t.z * a + t.w * b) >> 8u);
+  return vec3i(dspWander(q, b, a, 0x7a3d), dspWander(q, a, b, 0x19e5), (t.z * a + t.w * b) >> 8u);
 }
-fn dspColumn(x: i32, z: i32, s: i32) -> DspColumn {
-  var w: DspColumn;
-  let f = R.dspRule[0];
-  var v = zoneWeight(f.x, f32(x), f32(z));
-  if (f.y >= 0 && v > 0) { v = v * (255 - zoneWeight(f.y, f32(x), f32(z))) / 255; }
-  if (v == 0) { return w; }
-  w.most = v + (v >> 7u);
-  w.share = vec2i(dspGuide(f.z, x, z, w.most), dspGuide(f.w, x, z, w.most));
-  let p = dspPlace(x, z);
-  w.lane = vec2i(ruleCell(p.x, s), ruleCell(p.y, s)) - dMid.xy; w.up = ruleCell(p.z, s) - dMid.z;
-  return w;
+// (what zone k gives of 256 at a column, the zone `out` taken out of it)
+fn dspWeight(k: i32, out: i32, x: i32, z: i32) -> i32 {
+  var v = zoneWeight(k, f32(x), f32(z));
+  if (out >= 0 && v > 0) { v = v * (255 - zoneWeight(out, f32(x), f32(z))) / 255; }
+  return v + (v >> 7u);
+}
+//#if cracked
+// What rule k, of slabs, cuts down of the ground at a place seen from above (displacement.rs: slab_at).
+fn dspSlab(k: i32, p: vec2i, bent: vec2i, frame: i32, s: i32) -> i32 {
+  let a = R.dspRule[4 * k]; let b = R.dspRule[4 * k + 1]; let c = R.dspRule[4 * k + 2]; let g = R.dspRule[4 * k + 3];
+  let seed = frame ^ c.z;
+  var portion = 256;
+  if (g.y > 0) { portion = 256 - ((g.y * clamp(128 - dspNoise(p.x, p.y, 4 * a.yz, seed ^ 0x3ad7) / 48, 0, 256)) >> 8u); }
+  if (portion == 0) { return 0; }
+  let l = 16 * a.yz; let q = vec2i(bent.x + ((g.x * bent.y) >> 8u), bent.y);
+  let least = min(a.y, a.z); let way = dspNoise(p.x, p.y, max(a.yz >> vec2u(1u), vec2i(8)), seed ^ 0x6e1b);
+  // (the slab it is on, then the line to each of those about it)
+  var cell = vec2i(ruleCell(q.x, l.x), ruleCell(q.y, l.y)); let first = cell;
+  var best = 0x7fffffff; var h = 0u; var e = vec2i(0); var off = vec2i(0);
+  var gap = 0; var deep = 0; var worn = 0;
+  let gaps = b.z > 0 && 2 * b.z >= s; let edges = c.x > 0 && 2 * c.x >= s;
+  for (var n = 0; n < 18; n++) {
+    if (n == 9 && !(gaps || edges)) { break; }
+    let at = select(cell, first, n < 9) + vec2i(n % 3 - 1, (n / 3) % 3 - 1);
+    if (n >= 9 && n % 9 == 4) { continue; }
+    let o = ruleHash(at.x, at.y, seed);
+    let f = q - (at * l + l / 2 + vec2i(((at.y & 1) * 2 - 1) * (l.x / 4), 0) + (((vec2i(i32(o & 1023u), i32((o >> 10u) & 1023u)) - 512) * b.x * (l >> vec2u(6u))) >> vec2u(12u)));
+    let v = f * 4096 / l; let d = v.x * v.x + v.y * v.y - i32((o >> 20u) & 1023u) * b.x * 16;
+    if (n < 9) {
+      if (d < best) { best = d; h = o; e = v; off = f; cell = at; }
+      continue;
+    }
+    let w = (v - e) * least / a.yz;
+    let t = (min(max(d - best, 0) / (2 * max(dspRoot(w.x * w.x + w.y * w.y), 1)), 32767) * least) >> 8u;
+    let edge = (h + o) * 0x85ebca6bu;
+    let open = (clamp(((i32(((edge ^ (edge >> 15u)) >> 10u) & 255u) * 5) >> 2u) - 64, 0, 256) * clamp(176 + way / 80, 0, 256)) >> 8u;
+    let wide = (b.z * open) >> 4u;
+    if (gaps && t < wide) {
+      let u = (wide - t) * 256 / wide; let down = 256 - (((256 - u) * (256 - u)) >> 8u);
+      if (down > gap) { gap = down; deep = (b.w * (128 + (open >> 1u))) >> 4u; }
+    }
+    let r = 32 * c.x;
+    if (edges && t < r) { let u = r - t; worn = max(worn, 16 * c.x * (u * u / r) / r); }
+  }
+  let o = (h * 0x9e3779b1u) ^ (h >> 7u);
+  let u = i32(o & 1023u) * 2 - 1023; let v = (u + ((((u * u) >> 10u) * u) >> 10u)) >> 1u;
+  var top = -(v * (16 * a.w) / 1023);
+  top -= (((((i32((o >> 10u) & 1023u) - 512) * b.y) >> 5u) * (off.x >> 4u)) >> 8u) + (((((i32((o >> 20u) & 1023u) - 512) * b.y) >> 5u) * (off.y >> 4u)) >> 8u);
+  top += worn;
+  if (deep > top) { top += ((deep - top) * gap) >> 8u; }
+  return (top * portion) >> 8u;
+}
+// How far down the slabs of the node's recipes cut the ground at a column.
+fn dspCutAt(x: i32, z: i32, s: i32) -> i32 {
+  var cut = 0;
+  for (var q = 0; q < R.dsp.x; q++) {
+    if (((dMask >> u32(2 * q)) & 2u) == 0u) { continue; }
+    let t = R.dspFrame[5 * q + 1]; let bend = R.dspFrame[5 * q + 2]; let f = R.dspFrame[5 * q + 3]; let g = R.dspFrame[5 * q + 4];
+    let most = dspWeight(g.x, R.dspFrame[5 * q].y, x, z);
+    if (most == 0) { continue; }
+    let at = vec2i((x * t.x + z * t.y) >> 5u, (z * t.x - x * t.y) >> 5u); let p = at >> vec2u(4u);
+    var bent = at;
+    if (bend.z != 0) {
+      for (var k = 0; k < 2; k++) {
+        let seed = f.x ^ (0x71c3 + 0x6c8e * k);
+        var v = 0;
+        for (var o = 0; o < 3; o++) {
+          let l = select(select(bend.x / 9, bend.x / 3, o == 1), bend.x, o == 0);
+          v += (4 >> u32(o)) * dspNoise(p.x, p.y, vec2i(max(l, 2)), seed ^ select(select(0x2468, 0x1357, o == 1), 0, o == 0));
+        }
+        bent[k] += bend.z * (v / 7) / 1024;
+      }
+    }
+    var d = 0;
+    for (var k = f.y + f.z; k < f.y + f.z + g.y; k++) { if (4 * s <= R.dspRule[4 * k + 2].w) { d += dspSlab(k, p, bent, f.x, s); } }
+    cut += (d * most) >> 8u;
+  }
+  return cut;
+}
+//#end
+// How much the node's recipe j moves a column: which, by family, the most of the two (-1: it does not act there).
+fn dspMoved(j: i32, x: i32, z: i32) -> vec4i {
+  let f = R.dspFrame[5 * dspWhich(j)];
+  let most = dspWeight(f.x, f.y, x, z);
+  if (most == 0) { return vec4i(-1, 0, 0, 0); }
+  let share = vec2i(dspGuide(f.z, x, z, most), dspGuide(f.w, x, z, most));
+  return vec4i(j, share, max(abs(share.x), abs(share.y)));
+}
+// That kept at `to`, less the third's where three recipes meet, which goes out without a step.
+fn dspPut(to: u32, own: vec4i, third: i32, x: i32, z: i32, s: i32) {
+  let j = dspSlot(own.x); var share = own.yz;
+  if (third > 0) { share = share * (own.w - third) / own.w; }
+  let p = dspPlace(dspWhich(j), x, z);
+  let a = clamp(vec3i(ruleCell(p.x, s), ruleCell(p.y, s), ruleCell(p.z, s)) - dMid[j] + vec3i(128), vec3i(1), vec3i(255));
+  dspCols[to] = vec2u(u32(a.x | (a.y << 8u) | (a.z << 16u)) | (1u << 24u) | (u32(j) << 25u), u32(share.x + 2048) | (u32(share.y + 2048) << 16u));
+  if (share.x != 0) { atomicMin(&dspLo[3 * j], u32(a.x)); atomicMax(&dspHi[3 * j], u32(a.x)); }
+  if (share.y != 0) { atomicMin(&dspLo[3 * j + 1], u32(a.y)); atomicMax(&dspHi[3 * j + 1], u32(a.y)); }
+  atomicMin(&dspLo[3 * j + 2], u32(a.z)); atomicMax(&dspHi[3 * j + 2], u32(a.z));
 }
 // Column i of the node and its border, kept for all that reads it (after dMid).
 fn dspKeep(i: u32, nd: vec4i, s: i32) {
   let half = (s - 1) >> 1u;
-  let w = dspColumn((nd.y * 16 + i32(i % 19u) - 1) * s + half, (nd.w * 16 + i32(i / 19u) - 1) * s + half, s);
-  if (w.most == 0) { dspCols[i] = vec2u(0u); return; }
-  let a = clamp(vec3i(w.lane, w.up) + vec3i(128), vec3i(1), vec3i(255));
-  dspCols[i] = vec2u(u32(a.x | (a.y << 8u) | (a.z << 16u)) | (1u << 24u), u32(w.share.x + 2048) | (u32(w.share.y + 2048) << 16u));
-  if (w.share.x != 0) { atomicMin(&dspLo[0], u32(a.x)); atomicMax(&dspHi[0], u32(a.x)); }
-  if (w.share.y != 0) { atomicMin(&dspLo[1], u32(a.y)); atomicMax(&dspHi[1], u32(a.y)); }
-  atomicMin(&dspLo[2], u32(a.z)); atomicMax(&dspHi[2], u32(a.z));
+  let x = (nd.y * 16 + i32(i % 19u) - 1) * s + half; let z = (nd.w * 16 + i32(i / 19u) - 1) * s + half;
+//#if one
+  if (DSP_SIDES == 1) {
+    dspCols[i] = vec2u(0u);
+    if (dN > 0) { let own = dspMoved(0, x, z); if (own.x >= 0) { dspPut(i, own, 0, x, z, s); } }
+  }
+//#end
+//#if several
+  if (DSP_SIDES > 1) {
+  // (the two that move it most: which, how much; how much the third would)
+  var one = vec4i(-1, 0, 0, 0); var two = one; var third = 0; var n = 0;
+  for (var j = 0; j < dN; j++) {
+    let own = dspMoved(j, x, z);
+    if (own.x < 0) { continue; }
+    n++;
+    if (n == 1 || own.w > one.w) { third = two.w; two = one; one = own; }
+    else if (n == 2 || own.w > two.w) { third = two.w; two = own; }
+    else { third = max(third, own.w); }
+  }
+  for (var k = 0; k < 2; k++) {
+    var own = one;
+    if (k == 1) { own = two; }
+    let to = i + 361u * u32(k);
+    if (own.x < 0) { dspCols[to] = vec2u(0u); continue; }
+    dspPut(to, own, third, x, z, s);
+  }
+  }
+//#end
+//#if cracked
+  if (CRACKED) { dspCut[i] = dspCutAt(x, z, s); }
+//#end
+}
+fn dspSide(a: vec2u) -> DspSide {
+  let v = vec3i((a.xxx >> vec3u(0u, 8u, 16u)) & vec3u(255u)) - vec3i(128);
+  return DspSide(v.xy, vec2i((a.yy >> vec2u(0u, 16u)) & vec2u(0xffffu)) - vec2i(2048), v.z, select(-1, i32((a.x >> 25u) & 3u), (a.x >> 24u) != 0u));
 }
 // Column (x, z) of the node (-1 to 17).
 fn dspColumnAt(x: i32, z: i32) -> DspColumn {
-  let a = dspCols[x + 1 + 19 * (z + 1)]; let v = vec3i((a.xxx >> vec3u(0u, 8u, 16u)) & vec3u(255u)) - vec3i(128);
-  return DspColumn(v.xy, vec2i((a.yy >> vec2u(0u, 16u)) & vec2u(0xffffu)) - vec2i(2048), v.z, i32(a.x >> 24u));
+  let i = x + 1 + 19 * (z + 1);
+  var w: DspColumn;
+  w.a = dspSide(dspCols[i]); w.b.slot = -1;
+//#if several
+  if (DSP_SIDES > 1) { w.b = dspSide(dspCols[i + 361]); }
+//#end
+  if (CRACKED) { w.cut = dspCut[i]; }
+  w.most = select(0, 1, w.a.slot >= 0 || w.cut != 0);
+  return w;
 }
-// The table's place and size, once the node's columns are kept: the lanes they are at, the rows of the node's cells, of those around them and
-// of those under them that may carry its snow.
-fn dspFrame(nd: vec4i, s: i32) {
-  let lo = vec3i(i32(atomicLoad(&dspLo[0])), i32(atomicLoad(&dspLo[1])), i32(atomicLoad(&dspLo[2]))) - vec3i(128);
-  let hi = vec3i(i32(atomicLoad(&dspHi[0])), i32(atomicLoad(&dspHi[1])), i32(atomicLoad(&dspHi[2]))) - vec3i(128);
+// The table's places and size, once the node's columns are kept: for each of its recipes the lanes they are at, the rows of the node's cells,
+// of those around them and of those under them that may carry its snow.
+fn dspFrames(nd: vec4i, s: i32) {
   let under = select(1, 1 + i32(ceil(R.snow * 1.45 / f32(s))), R.snow > 0.0);
-  var a = dMid + lo + vec3i(0, 0, nd.z * 16 - under); var b = dMid + hi + vec3i(0, 0, nd.z * 16 + 17);
-  if (s == 1) { a = a >> vec3u(1u); b = (b + vec3i(1)) >> vec3u(1u); }
-  dRows = clamp(b.z - a.z + 1, 1, DSP_ROWS); dLanes = clamp(max(b.x - a.x, b.y - a.y) + 1, 1, DSP_LANES);
-  dFirst = vec3i(a.xy, b.z - dRows + 1);
+  dPlaces = 0;
+  for (var j = 0; j < min(dN, DSP_SIDES); j++) {
+    let lo = vec3i(i32(atomicLoad(&dspLo[3 * j])), i32(atomicLoad(&dspLo[3 * j + 1])), i32(atomicLoad(&dspLo[3 * j + 2]))) - vec3i(128);
+    let hi = vec3i(i32(atomicLoad(&dspHi[3 * j])), i32(atomicLoad(&dspHi[3 * j + 1])), i32(atomicLoad(&dspHi[3 * j + 2]))) - vec3i(128);
+    // (none of its columns)
+    if (hi.z < lo.z) { dSize[j] = vec3i(1, 1, dPlaces); continue; }
+    var a = dMid[j] + lo + vec3i(0, 0, nd.z * 16 - under); var b = dMid[j] + hi + vec3i(0, 0, nd.z * 16 + 17);
+    if (s == 1) { a = a >> vec3u(1u); b = (b + vec3i(1)) >> vec3u(1u); }
+    let rows = clamp(b.z - a.z + 1, 1, DSP_ROWS);
+    // (as many as are left to it: three recipes in a node of cells of a metre)
+    let lanes = clamp(max(b.x - a.x, b.y - a.y) + 1, 1, min(DSP_LANES, max((2 * i32(DSP_TAB) - dPlaces) / (2 * rows), 1)));
+    dSize[j] = vec3i(lanes, rows, dPlaces); dPlaces += 2 * lanes * rows;
+    dFirst[j] = vec3i(a.xy, b.z - rows + 1);
+  }
+  dPlaces = min(dPlaces, 2 * i32(DSP_TAB));
+}
+// How far aside one of its recipes has the relief read for a point of a column, in 1/16 of a voxel.
+fn dspAside(q: DspSide, y: i32, s: i32) -> vec2i {
+  let j = dspSlot(q.slot);
+  let row = ruleCell(y, s) + q.up + dMid[j].z; let t = R.dspFrame[5 * dspWhich(j) + 1];
+  var d = vec2i(0);
+  if (q.share.x != 0) { d.x = (dspCellDepth(j, 0, q.lane.x + dMid[j].x, row, s) * q.share.x) >> 10u; }
+  if (q.share.y != 0) { d.y = (dspCellDepth(j, 1, q.lane.y + dMid[j].y, row, s) * q.share.y) >> 10u; }
+  return vec2i((d.x * t.x - d.y * t.y) >> 9u, (d.x * t.y + d.y * t.x) >> 9u);
 }
 // Where the relief is read for a point of the column, in 1/16 of a voxel.
 fn dspReadAt(p: vec3i, w: DspColumn, s: i32) -> vec2i {
-  let row = ruleCell(p.y, s) + w.up + dMid.z; let t = R.dspRule[1];
-  var d = vec2i(0);
-  if (w.share.x != 0) { d.x = (dspCellDepth(0, w.lane.x + dMid.x, row, s) * w.share.x) >> 10u; }
-  if (w.share.y != 0) { d.y = (dspCellDepth(1, w.lane.y + dMid.y, row, s) * w.share.y) >> 10u; }
-  return vec2i(16 * p.x + ((d.x * t.x - d.y * t.y) >> 9u), 16 * p.z + ((d.x * t.y + d.y * t.x) >> 9u));
+  var at = 16 * p.xz;
+  if (w.a.slot >= 0) { at += dspAside(w.a, p.y, s); }
+//#if several
+  if (DSP_SIDES > 1) { if (w.b.slot >= 0) { at += dspAside(w.b, p.y, s); } }
+//#end
+  return at;
 }
-fn dspRelief(q: vec2i) -> f32 { return max(0.0, reliefAt(f32(q.x) / 16.0, f32(q.y) / 16.0)); }
+// The relief there, its ground cut. (On cut ground a column's cells all read it at one place: the last one read is kept. Elsewhere it is not,
+// and the line that keeps it is left out: a condition in front of the relief alone, the driver compiles it in half the time it takes when
+// it is also kept, 13 s against 25.)
+var<private> dLastAt: vec2i = vec2i(-2147483647, 0);
+var<private> dLast: f32;
+fn dspRelief(q: vec2i, cut: i32) -> f32 {
+  var h = dLast;
+  if (!CRACKED || any(q != dLastAt)) { h = max(0.0, reliefAt(f32(q.x) / 16.0, f32(q.y) / 16.0)); }
+//#if cracked
+  if (CRACKED) { dLastAt = q; dLast = h; h = max(0.0, h - f32(cut) / 16.0); }
+//#end
+  return h;
+}
 // Whether the cell of s voxels centred on p is matter (displacement.rs: filled).
-fn dspFilled(p: vec3i, s: i32, w: DspColumn) -> bool { return f32(p.y - ((s - 1) >> 1u)) < dspRelief(dspReadAt(p, w, s)); }
+fn dspFilled(p: vec3i, s: i32, w: DspColumn) -> bool { return f32(p.y - ((s - 1) >> 1u)) < dspRelief(dspReadAt(p, w, s), w.cut); }
 // How far over the displaced surface the middle of cell c of the node is, up; the surface's normal near it, and how far the cell's lower corner is
 // along it (displacement.rs: normal).
 fn dspOver(c: vec3i, nd: vec4i, s: i32) -> f32 {
   let w = dspColumnAt(c.x, c.z); let p = (nd.yzw * 16 + c) * s + vec3i((s - 1) >> 1u);
-  var q = 16 * p.xz;
-  if (w.most > 0) { q = dspReadAt(p, w, s); }
-  return f32(p.y) - dspRelief(q);
+  return f32(p.y) - dspRelief(dspReadAt(p, w, s), w.cut);
 }
 fn dspNormal(c: vec3i, nd: vec4i, s: i32) -> vec4f {
   let e = select(1, 2, s == 1);
@@ -1028,11 +1222,49 @@ fn dspNormal(c: vec3i, nd: vec4i, s: i32) -> vec4f {
   // (from the middle of its voxel to the cell's lower corner)
   return vec4f(g / l, (own - (f32((s - 1) >> 1u) + 0.5) * (g.x + g.y + g.z)) / l);
 }
-// Whether any rule acts over the voxel columns of node nd and its apron.
-fn dspActs(nd: vec4i, si: i32) -> bool {
+//#if cracked
+// The same about a block (its first cell b0) whose ground alone is cut, from its columns' heights two cells around; its distance in cells, 9
+// where they stand apart (procedural.rs: level_normal).
+fn dspTop(x: i32, z: i32, s: i32) -> f32 {
+  let i = clamp(x, -1, 16); let j = clamp(z, -1, 16);
+  return H[i + 1 + 18 * (j + 1)] - f32(dspCut[i + 1 + 19 * (j + 1)]) / f32(16 * s);
+}
+fn dspLevel(b0: vec3i, nd: vec4i, s: i32) -> vec4f {
+  let y = f32(nd.z * 16 + b0.y + 1);
+  var g = vec3f(0.0);
+  for (var n = 0; n < 9; n++) {
+    if (n == 4) { continue; }
+    let i = n % 3 - 1; let j = n / 3 - 1;
+    let v = clamp(y - dspTop(b0.x + 1 + 2 * i, b0.z + 1 + 2 * j, s), -6.0, 6.0);
+    g.x += f32(i) * select(0.25, 0.5, j == 0) * v; g.z += f32(j) * select(0.25, 0.5, i == 0) * v;
+  }
+  g.y = 4.0 * clamp(1.0 - (dspTop(b0.x + 1, b0.z + 1, s) - y - 1.0) / 8.0, 0.15, 1.0);
+  let way = normalize(g);
+  let t = vec4f(dspTop(b0.x, b0.z, s), dspTop(b0.x + 1, b0.z, s), dspTop(b0.x, b0.z + 1, s), dspTop(b0.x + 1, b0.z + 1, s));
+  let apart = max(max(t.x, t.y), max(t.z, t.w)) - min(min(t.x, t.y), min(t.z, t.w));
+  return vec4f(way, select(9.0, way.y * (y - 0.25 * (t.x + t.y + t.z + t.w) - 0.5), apart <= 2.0));
+}
+//#end
+// Whether recipe q may move walls over the voxel columns of node nd and its apron (1), cut their ground (2).
+fn dspActs(q: i32, nd: vec4i, si: i32) -> u32 {
   let x0 = f32((nd.y * 16 - 1) * si); let x1 = f32((nd.y * 16 + 17) * si); let z0 = f32((nd.w * 16 - 1) * si); let z1 = f32((nd.w * 16 + 17) * si);
-  let f = R.dspRule[0];
-  return zoneSpan(f.x, x0, x1, z0, z1).y > 0 && (f.y < 0 || zoneSpan(f.y, x0, x1, z0, z1).x < 255);
+  let f = R.dspFrame[5 * q]; let g = R.dspFrame[5 * q + 4].x;
+  var on = 0u;
+  for (var k = 0; k < 3; k++) {
+    let zone = select(select(g, f.x, k == 1), f.y, k == 0);
+    if (zone < 0 || (k == 1 && f.z < 0)) { continue; }
+    let span = zoneSpan(zone, x0, x1, z0, z1);
+    if (k == 0) { if (span.x == 255) { return 0u; } } else if (span.y > 0) { on |= u32(k); }
+  }
+  return on;
+}
+// What may act over the node, told apart: after the first barrier, which keeps dspOn.
+fn dspStart(si: i32) {
+  dMask = 0u; dN = 0;
+  for (var q = 0; q < R.dsp.x; q++) {
+    dMask |= dspOn[q] << u32(2 * q);
+    if ((dspOn[q] & 1u) != 0u && dN < DSP_SIDES && f32(4 * si) <= f32(R.dspFrame[5 * q + 3].w)) { dWho[dN] = q; dN++; }
+  }
 }
 // Bounds of the relief given by data over a box of voxel columns, its curves and rivers counted (procedural.rs: bounds).
 fn dspMapRange(x0: f32, x1: f32, z0: f32, z1: f32) -> vec2f {
@@ -1353,7 +1585,8 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (li < 183u) { atomicStore(&apron[li], 0u); }
   if (li < 32u) { atomicStore(&touch[li], 0u); }
   if (li == 0u) { atomicStore(&stampedOctants, 0u); atomicStore(&hMinBits, 0x7f7fffffu); atomicStore(&hMaxBits, 0u); atomicStore(&stepBits, 0u); atomicStore(&builtCount, 0u); atomicStore(&rawMinBits, 0xffffffffu); atomicStore(&rawMaxBits, 0u); atomicStore(&rawStepBits, 0u); atomicStore(&wideMin, 0x7f7fffffu); atomicStore(&wideMax, 0u); atomicStore(&wideStep, 0u);
-    for (var k = 0; k < 3; k++) { atomicStore(&dspLo[k], 255u); atomicStore(&dspHi[k], 0u); } }
+    for (var k = 0; k < 12; k++) { atomicStore(&dspLo[k], 255u); atomicStore(&dspHi[k], 0u); } }
+  if (DISPLACED && i32(li) < R.dsp.x) { dspOn[li] = dspActs(i32(li), nd, si); }
   workgroupBarrier();
   // Structure (12.2, the generator's surely and ChunkJob.nodeStructure): from the relief over the node's
   // columns and their border, the caves' bound, the closed caves seen from outside, the extent, the
@@ -1373,7 +1606,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     if (i % 18u < 17u) { atomicMax(&stepBits, bitcast<u32>(abs(H[i + 1u] - H[i]))); }
     if (i / 18u < 17u) { atomicMax(&stepBits, bitcast<u32>(abs(H[i + 18u] - H[i]))); }
   }
-  if (DISPLACED) { dOn = R.dsp.x > 0 && dspActs(nd, si); }
+  if (DISPLACED) { dspStart(si); dOn = dMask != 0u; }
   if (DISPLACED && dOn && R.hm2.y != 2) {
     // (its samples over the box it may read, 18 on each side)
     let e = f32(R.dsp.y) + 1.5 * s; let g = (16.0 * s + 2.0 * e) / 17.0;
@@ -1438,7 +1671,9 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
         let more = 2.0 * bitcast<f32>(atomicLoad(&wideStep)) + (R.roughness + R.ripples + R.undulation + R.mounds) * steep + 2.0;
         b = vec2f(bitcast<f32>(atomicLoad(&wideMin)) - more, bitcast<f32>(atomicLoad(&wideMax)) + more);
       }
-      hMin = min(hMin, (b.x - 1.0) / s); hMax = max(hMax, (b.y + 1.0) / s);
+      var cuts = vec2i(0);
+      if (CRACKED) { for (var q = 0; q < R.dsp.x; q++) { if (((dMask >> u32(2 * q)) & 2u) != 0u) { cuts += R.dspFrame[5 * q + 4].zw; } } }
+      hMin = min(hMin, (b.x - f32(cuts.x) - 1.0) / s); hMax = max(hMax, (b.y + f32(cuts.y) + 1.0) / s);
     }
     let pad = select(bitcast<f32>(atomicLoad(&stepBits)), 0.0, curved && R.pyrOn == 0) + (select(R.roughness + R.ripples + R.undulation + R.mounds, 0.0, R.hm2.y == 2 || curved) + 2.0) / s + 1.0 + select(0.0, R.snow * 1.45 / s + 1.0, R.snow > 0.0);
     let y0 = f32(nd.z * 16); let y1 = y0 + 16.0;
@@ -1527,14 +1762,16 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (DISPLACED) {
     // (its columns, then the table of the places they are at)
     if (dOn) {
-      let p = dspPlace((nd.y * 16 + 8) * si, (nd.w * 16 + 8) * si);
-      dMid = vec3i(ruleCell(p.x, si), ruleCell(p.y, si), ruleCell(p.z, si));
+      for (var j = 0; j < min(dN, DSP_SIDES); j++) {
+        let p = dspPlace(dspWhich(j), (nd.y * 16 + 8) * si, (nd.w * 16 + 8) * si);
+        dMid[j] = vec3i(ruleCell(p.x, si), ruleCell(p.y, si), ruleCell(p.z, si));
+      }
       for (var i = li; i < 361u; i += 256u) { dspKeep(i, nd, si); }
     }
     workgroupBarrier();
     if (dOn) {
-      dspFrame(nd, si);
-      for (var i = li; i < u32(dLanes * dRows); i += 256u) { dspTab[i] = dspTell(i, si); }
+      dspFrames(nd, si);
+      for (var i = li; i < u32(dPlaces + 1) / 2u; i += 256u) { dspTab[i] = dspTell(i, si); }
     }
     workgroupBarrier();
   }
@@ -1587,6 +1824,17 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (lsoil > 0) { soilDepth = max(surfaceDepth, ldepth / s); }
   else if (R.soil > 0 && top == R.surface) { soilM = R.soil; soilDepth = max(surfaceDepth, R.soilDepth / s); }
   let underM = select(R.under, lunder, lunder > 0);
+//#if cracked
+  // (where the ground alone is cut, a slab two voxels over it or more is bare rock; one cut below the surface's layer shows what lies there:
+  // procedural.rs, bare_slabs)
+  if (CRACKED && dOn) {
+    let w = dspColumnAt(x, z); let cut = f32(w.cut) / 16.0;
+    if (w.most > 0 && w.a.slot < 0 && (cut < -2.0 || cut > max(R.surfaceDepth, 1.0) - 1.0)) {
+      if (cut > 0.0 && soilM > 0 && cut / s < soilDepth) { top = soilM; }
+      else { top = cellUnder(cmask, (floor(h) + 0.5) * s, (f32(nd.y * 16 + x) + 0.5) * s - 0.5, (f32(nd.w * 16 + z) + 0.5) * s - 0.5, underM); }
+    }
+  }
+//#end
   TOPS[x + 16 * z] = u32(top) | (u32(soilM) << 8u) | (u32(underM) << 16u) | (cmask << 24u);
   SOILD[x + 16 * z] = soilDepth;
   // Caves in cells of 16 voxels or less; closed ones (roof fraction 1) only at 1 cm, but for an eye inside the caves
@@ -1638,7 +1886,8 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     }
     if (ovW > 0 && !over && ovCarves(ovW, ovTop - ay, si, (nd.y * 16 + x) * si + ovHalf, ay * si + ovHalf, (nd.w * 16 + z) * si + ovHalf)) { continue; }
     var m = underM;
-    if (DISPLACED && over) { if (cmask != 0u) { m = cellUnder(cmask, (f32(ay) + 0.5) * s, wx, wz, underM); } }
+    if (CRACKED && over && col.a.slot < 0) { m = top; }
+    else if (DISPLACED && over) { if (cmask != 0u) { m = cellUnder(cmask, (f32(ay) + 0.5) * s, wx, wz, underM); } }
     else if (fy >= rel - surfaceDepth) { m = top; } else if (soilM > 0 && fy >= rel - soilDepth) { m = soilM; }
     else if (cmask != 0u) { m = cellUnder(cmask, (f32(ay) + 0.5) * s, wx, wz, underM); }
     if (BU[ci] != 0u) { m = R.pyrMat; }
@@ -1803,7 +2052,14 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
       } else {
         var told = false;
         if (drawn) {
-          if (facets == 0) { facet = dspNormal(b0 + vec3i(1), nd, si); facet.w /= s; }
+          if (facets == 0) {
+            var level = false;
+//#if cracked
+            level = CRACKED && dspColumnAt(b0.x + 1, b0.z + 1).a.slot < 0;
+            if (level) { facet = dspLevel(b0, nd, si); }
+//#end
+            if (!level) { facet = dspNormal(b0 + vec3i(1), nd, si); facet.w /= s; }
+          }
           // (a cell of it may be open to a side that plane does not face: a fissure's far wall)
           let open = vec3f(f32(ex) - f32(wx2), f32(up) - f32(dn), f32(nz) - f32(sz));
           if (any(facet.xyz != vec3f(0.0)) && (dot(facet.xyz, open) > 0.0 || all(open == vec3f(0.0)))) { g = facet.xyz; told = true; facets += 1; }

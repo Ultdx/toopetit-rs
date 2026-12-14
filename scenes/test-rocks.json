@@ -1,0 +1,208 @@
+{
+  "format": "voxel-scene/1",
+  "name": "The three rocks",
+  "detail": "Red sandstone, limestone and basalt side by side on one coast, each displaced by a recipe of its own; a limestone pavement, flagstones and old furrows on the level ground above",
+  "seed": 9,
+  "imports": ["prefabs/plants.json"],
+  "palette": [
+    {
+      "id": "c-limestone",
+      "matter": "limestone",
+      "look": {
+        "id": "c-limestone",
+        "color": [0.84, 0.82, 0.77],
+        "roughness": 0.92,
+        "layers": [{"noise": "fractal", "scale": 0.5, "octaves": 3, "color": [0.66, 0.63, 0.57], "amount": 0.35}]
+      }
+    },
+    {
+      "id": "c-sandstone",
+      "matter": "limestone",
+      "look": {
+        "id": "c-sandstone",
+        "color": [0.66, 0.31, 0.17],
+        "roughness": 0.93,
+        "layers": [{"noise": "fractal", "scale": 0.6, "octaves": 3, "color": [0.5, 0.21, 0.12], "amount": 0.35}]
+      }
+    },
+    {"id": "c-sandstone-pale", "matter": "limestone", "look": {"id": "c-sandstone-pale", "color": [0.79, 0.52, 0.33], "roughness": 0.93}},
+    {
+      "id": "c-basalt",
+      "matter": "stone",
+      "look": {
+        "id": "c-basalt",
+        "color": [0.2, 0.2, 0.21],
+        "roughness": 0.85,
+        "layers": [{"noise": "fractal", "scale": 0.4, "octaves": 3, "color": [0.3, 0.28, 0.25], "amount": 0.3}]
+      }
+    },
+    {"id": "c-scrub", "matter": "soil", "look": {"id": "c-scrub", "color": [0.42, 0.42, 0.25], "roughness": 0.92}},
+    {"id": "c-red-soil", "matter": "soil", "look": {"id": "c-red-soil", "color": [0.52, 0.28, 0.16], "roughness": 0.94}},
+    {"id": "c-field", "matter": "soil", "look": {"id": "c-field", "color": [0.45, 0.35, 0.23], "roughness": 0.94}},
+    {"id": "c-shingle", "matter": "gravel", "look": {"id": "c-shingle", "color": [0.66, 0.63, 0.6], "roughness": 0.92}}
+  ],
+  "world": {"killDepth": 1},
+  "environment": {
+    "sky": [0.15, 0.35, 0.78],
+    "fog": [0.7, 0.79, 0.88],
+    "viewDistance": 800,
+    "fogStart": 0.6,
+    "smooth": "all",
+    "weather": {"sea": 0.4},
+    "sun": [-0.55, 0.62, -0.45]
+  },
+  "camera": {"target": [10, 14, 0], "distance": 50, "yaw": 0.8, "pitch": 0.3, "maxDistance": 800},
+  "player": {"spawn": [14, 22, -30]},
+  "water": {"sea": {"level": 0, "point": [-60, 0], "foam": 0.7}},
+  "terrain": {
+    "id": "terrain",
+    "name": "Coast",
+    "material": "c-limestone",
+    "smooth": true,
+    "origin": [0, -30, 0],
+    "height": 768,
+    "blocks": {"depth": 128, "headroom": 64},
+    "tree": {"rootLevel": 9, "roots": [26, 8, 26]},
+    "stream": {"radius": 6, "margin": 1.5},
+    "scatter": [
+      {
+        "id": "scrub",
+        "name": "Dry shrub",
+        "prefab": "dry-shrub",
+        "material": "wood",
+        "density": 0.1,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {"boxBudget": 1},
+        "slope": [0, 24],
+        "on": ["c-scrub"]
+      },
+      {
+        "id": "grass",
+        "name": "Grasses",
+        "prefab": "grass-tuft",
+        "material": "stem",
+        "density": 0.5,
+        "variants": 1,
+        "placeMode": "centre",
+        "sink": 0.02,
+        "physics": {"boxBudget": 1},
+        "decor": true,
+        "slope": [0, 30],
+        "on": ["c-scrub"]
+      }
+    ],
+    "generator": {
+      "type": "terrain",
+      "params": {
+        "seed": 9,
+        "base": 1500,
+        "amplitude": 4200,
+        "wavelength": 22000,
+        "direction": 0,
+        "warp": 0,
+        "roughness": 4,
+        "octaves": 4,
+        "undulation": 600,
+        "undulationScale": 6000,
+        "curves": [{"points": [[0, 0], [2500, 2500], [2850, 3060], [3080, 4700], [4500, 4950], [4720, 5900], [6400, 6300]]}],
+        "surface": "c-scrub",
+        "under": "c-limestone",
+        "surfaceDepth": 6,
+        "steep": {"slope": 0.8, "surface": "c-limestone"},
+        "zones": [
+          {"id": "red-land", "polygon": [[-30000, -1250], [-200, -1180], [60, -1330], [300, -1260], [480, -1410], [1100, -1150], [1900, -1320], [2500, -1060], [2750, -1200], [3600, -1000], [30000, -1200], [30000, 2000], [-30000, 2000]], "transition": 60},
+          {"id": "black-land", "polygon": [[-30000, 1500], [-200, 1440], [0, 1560], [250, 1450], [500, 1590], [1400, 1380], [2350, 1610], [2700, 1500], [3700, 1620], [30000, 1500], [30000, 30000], [-30000, 30000]], "transition": 60},
+          {"id": "red-rock", "box": [-30000, -1200, 30000, 1500], "cell": 50, "slope": {"above": 0.5, "soft": 0.5, "span": 60, "grow": 100}},
+          {"id": "black-rock", "box": [-30000, 1500, 30000, 30000], "cell": 50, "slope": {"above": 0.5, "soft": 0.5, "span": 60, "grow": 60}},
+          {"id": "pale-rock", "box": [-30000, -30000, 30000, 30000], "cell": 50, "slope": {"above": 0.55, "soft": 0.5, "span": 60, "grow": 100}},
+          {"id": "pavement", "polygon": [[300, -4300], [2000, -4700], [4200, -4600], [5200, -3900], [5000, -2700], [3600, -2000], [1800, -2200], [200, -1900]], "transition": 300, "cell": 40},
+          {"id": "flags", "polygon": [[600, -700], [1700, -850], [2300, -300], [2200, 600], [1300, 950], [500, 500]], "transition": 250, "cell": 40},
+          {"id": "field", "polygon": [[3300, -7600], [5600, -7800], [5700, -5300], [3500, -5200]], "transition": 160, "cell": 40},
+          {"id": "shore", "box": [-30000, -30000, 30000, 30000], "cell": 50, "shore": {"level": 3000, "within": 260, "soft": 80}}
+        ],
+        "rules": [
+          {"zone": "shore", "slopeBelow": 0.8, "surface": "c-shingle", "soil": "c-shingle", "soilDepth": 40},
+          {"zone": "black-land", "surface": "c-basalt", "under": "c-basalt", "slopeAbove": 0.35},
+          {"zone": "black-land", "surface": "c-basalt", "under": "c-basalt", "noise": {"size": 900, "above": 0.42, "warp": 1, "seed": 2}},
+          {"zone": "black-land", "surface": "c-scrub", "under": "c-basalt"},
+          {"zone": "red-land", "slopeAbove": 0.6, "surface": "c-sandstone"},
+          {"zone": "red-land", "cells": true, "under": "c-sandstone-pale", "above": 0, "below": 46, "period": 190, "irregular": 0.7, "dip": [0.03, 0.02], "wave": {"size": 900, "amplitude": 22, "seed": 3}},
+          {"zone": "red-land", "under": "c-sandstone"},
+          {"zone": "flags", "surface": "c-sandstone", "noise": {"size": 420, "above": 0.3, "warp": 1, "seed": 6}},
+          {"zone": "red-land", "surface": "c-red-soil"},
+          {"zone": "pavement", "surface": "c-limestone", "noise": {"size": 500, "above": 0.28, "warp": 1, "seed": 4}},
+          {"zone": "field", "surface": "c-field", "soil": "c-field", "soilDepth": 50, "under": "c-field"}
+        ],
+        "displacement": [
+          {
+            "zone": "red-rock",
+            "turn": 14,
+            "dip": [0.03, 0.02],
+            "bend": {"size": [900, 300], "by": [60, 16]},
+            "rules": [
+              {"shape": "ridged", "size": [1500, 4000], "depth": 130, "octaves": 3, "seed": 11},
+              {"shape": "strata", "size": [1700, 190], "depth": 64, "crack": [5, 34], "wear": 22, "irregular": 0.9, "patchy": 0.1, "seed": 12},
+              {"shape": "strata", "size": [900, 46], "depth": 12, "crack": [2, 10], "wear": 6, "irregular": 1, "lean": 0.03, "patchy": 0.3, "seed": 13},
+              {"shape": "ridged", "size": [2600, 70], "depth": 14, "octaves": 2, "seed": 15},
+              {"shape": "fractal", "size": [120, 60], "depth": 5, "octaves": 3, "seed": 14}
+            ]
+          },
+          {
+            "zone": "black-rock",
+            "turn": 6,
+            "bend": {"size": [700, 1600], "by": [40, 20]},
+            "rules": [
+              {"shape": "ridged", "size": [900, 5000], "depth": 110, "octaves": 2, "seed": 21},
+              {"shape": "ridged", "size": [64, 4000], "depth": 11, "octaves": 1, "seed": 24},
+              {"shape": "columns", "size": [46, 420], "depth": 24, "tilt": 0.03, "crack": [3, 22], "wear": 4, "irregular": 0.55, "patchy": 0.1, "seed": 22},
+              {"shape": "fractal", "size": [40, 60], "depth": 2, "octaves": 2, "seed": 23}
+            ]
+          },
+          {
+            "zone": "black-land",
+            "turn": 6,
+            "bend": {"size": [700, 1600], "by": [40, 20]},
+            "rules": [{"shape": "slabs", "size": [48, 42], "depth": 12, "tilt": 0.05, "crack": [2, 10], "wear": 3, "irregular": 0.4, "patchy": 0.2, "seed": 22}]
+          },
+          {
+            "zone": "pavement",
+            "turn": 20,
+            "bend": {"size": [260, 260], "by": [36, 36]},
+            "rules": [
+              {"shape": "slabs", "size": [130, 230], "depth": 10, "tilt": 0.05, "crack": [10, 60], "wear": 7, "irregular": 1, "lean": 0.2, "seed": 31},
+              {"shape": "slabs", "size": [44, 70], "depth": 4, "tilt": 0.07, "crack": [2, 10], "wear": 3, "irregular": 1, "lean": -0.3, "patchy": 0.85, "seed": 32}
+            ]
+          },
+          {
+            "zone": "flags",
+            "turn": -12,
+            "rules": [{"shape": "slabs", "size": [110, 80], "depth": 5, "tilt": 0.07, "crack": [4, 14], "wear": 2, "irregular": 0.9, "patchy": 0.2, "seed": 41}]
+          },
+          {
+            "zone": "field",
+            "turn": 8,
+            "bend": {"size": [900, 900], "by": [30, 30]},
+            "rules": [{"shape": "slabs", "size": [70, 2000], "depth": 3, "crack": [26, 22], "wear": 12, "irregular": 0.25, "seed": 51}]
+          },
+          {
+            "zone": "pale-rock",
+            "turn": 25,
+            "dip": [0.1, 0.04],
+            "bend": {"size": [220, 360], "by": [46, 34]},
+            "rules": [
+              {"shape": "ridged", "size": [700, 2600], "depth": 150, "octaves": 4, "seed": 4},
+              {"shape": "columns", "size": [240, 1100], "depth": 70, "tilt": 0.1, "lean": 0.12, "crack": [10, 120], "wear": 16, "irregular": 1, "patchy": 0.3, "seed": 2},
+              {"shape": "strata", "size": [600, 480], "depth": 35, "crack": [4, 30], "wear": 8, "irregular": 1, "lean": 0.08, "patchy": 0.7, "seed": 1},
+              {"shape": "blocks", "size": [90, 170], "depth": 26, "tilt": 0.16, "crack": [3, 26], "wear": 7, "irregular": 1, "lean": -0.22, "patchy": 0.5, "seed": 3},
+              {"shape": "blocks", "size": [26, 34], "depth": 6, "tilt": 0.2, "wear": 2, "irregular": 1, "lean": 0.3, "patchy": 0.6, "seed": 7},
+              {"shape": "fractal", "size": [64, 90], "depth": 9, "octaves": 4, "seed": 5}
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "objects": [{"id": "crate", "name": "Crate", "material": "wood", "dims": [60, 60, 60], "position": [16, 21, -33], "generator": {"type": "solid"}}]
+}

@@ -24,7 +24,7 @@ use crate::error::SceneError;
 use crate::format::{GeneratorParams, Prefab, ResolvedGrids};
 use crate::geometry::{CompiledGeometry, compile_geometry, geometry_size};
 use crate::displacement::{
-    DisplacedBlock, DisplacedColumns, DisplacementSpec, Displacements, HeightField, HeightTile, LaneRuns, ReliefSource, TILE, build_displacements, make_guides,
+    DisplacedBlock, DisplacedColumns, DisplacementSpecs, Displacements, HeightField, HeightTile, LaneRuns, ReliefSource, TILE, build_displacements, make_guides,
 };
 use crate::heightmap::{HeightGrid, HeightmapSpec, shared_height_grid, grid_at, grid_range};
 use crate::inclusions::{
@@ -2996,7 +2996,7 @@ pub fn river_high(seg: &[f64], x0: f64, z0: f64, x1: f64, z1: f64, bottom: f64) 
 // Surface Rules (Phase 39.8 & 42.3)
 // ============================================================================
 
-pub const MAX_SURFACE_RULES: usize = 32;
+pub const MAX_SURFACE_RULES: usize = 64;
 pub const MAX_CELL_RULES: usize = 8;
 pub const RULE_WORDS: usize = 24;
 
@@ -4734,9 +4734,9 @@ pub struct TerrainParams {
     pub curves: Option<Vec<CurveSpec>>,
     #[serde(default)]
     pub overhangs: Option<OverhangSpec>,
-    /// The relief's fissures, ledges and overhangs in volume (`crate::displacement`).
+    /// The relief's fissures, ledges and overhangs in volume (`crate::displacement`): a recipe, or a list of them, each with its zone.
     #[serde(default)]
-    pub displacement: Option<DisplacementSpec>,
+    pub displacement: Option<DisplacementSpecs>,
     #[serde(default)]
     pub inclusions: Option<Vec<InclusionSpec>>,
     #[serde(default)]
@@ -5269,9 +5269,37 @@ impl TerrainShared {
         (u, run)
     }
 
-    /// The matter of a cell the displacement adds over the relief of column `k`: the rock under its layers.
+    /// The tops of the columns whose ground alone is cut: a slab two voxels over the ground or more is bare rock, its sides with it; one cut
+    /// below the surface's layer, `depth` voxels deep, shows what lies there. Told by the cut itself, whole slabs at a time: cell by cell, the
+    /// steps of the slab against those of the ground drew stripes over it.
+    fn bare_slabs(&mut self, depth: f64) {
+        let Some(displaced) = self.displaced.take_if(|m| m.cracked()) else { return };
+        for c in 0..self.nx * self.nz {
+            let k = (c % self.nx) + 1 + self.w * ((c / self.nx) + 1);
+            let Some(cut) = displaced.level(k).map(|v| v as f64 / 16.0).filter(|&v| v < -2.0 || v > depth - 1.0) else { continue };
+            let soil = self.soils.as_ref().map_or(0, |v| v[c]);
+            self.tops[c] = if cut > 0.0 && soil != 0 && cut / (self.s as f64) < self.depths.as_ref().unwrap()[c] {
+                soil
+            } else {
+                self.under_at(c, (self.heights[k] as f64).floor() as i32)
+            };
+        }
+        self.displaced = Some(displaced);
+    }
+
+    /// The matter of a cell the displacement adds over the relief of column `k`: the rock under its layers, or where the ground alone is cut
+    /// what its slab is made of.
     #[inline]
     fn added_at(&self, k: usize, ay: i32) -> u8 {
+        if self.displaced.as_ref().is_some_and(|m| m.level((k % self.nx) + 1 + self.w * ((k / self.nx) + 1)).is_some()) {
+            return self.tops[k];
+        }
+        self.under_at(k, ay)
+    }
+
+    /// The rock of column `k` at a cell.
+    #[inline]
+    fn under_at(&self, k: usize, ay: i32) -> u8 {
         if self.cell_masks.is_some() {
             self.cell_run(k, ay).0
         } else {
@@ -5453,16 +5481,16 @@ impl ReliefSource for DisplacedRelief<'_> {
     }
 
     #[inline]
-    fn under(&self, x: i32, y: i32, z: i32) -> bool {
+    fn under(&self, x: i32, y: f64, z: i32) -> bool {
         if let Some((h, off)) = self.field.as_ref().and_then(|f| f.near(x, z)) {
-            if (y as f64) < h - off {
+            if y < h - off {
                 return true;
             }
-            if y as f64 >= h + off {
+            if y >= h + off {
                 return false;
             }
         }
-        (y as f64) < self.height(x, z)
+        y < self.height(x, z)
     }
 
     fn span(&self, x: [i64; 2], z: [i64; 2]) -> [f64; 2] {
@@ -5741,6 +5769,8 @@ impl TerrainGenerator {
             };
             make_slope_zones(Arc::make_mut(&mut zones), base_at_fn, after_fn, Some(&curve_zones));
             if let Some(spec) = &p.displacement {
+                // (what is wrong in it told first: its zones cost a second)
+                build_displacements(Some(spec), &zones)?;
                 make_guides(spec, Arc::make_mut(&mut zones), after_fn)?;
             }
         }
@@ -5791,12 +5821,14 @@ impl TerrainGenerator {
         }
         let has_under_rules = rules.iter().any(|r| r.under != 0);
         let sloped = steep.is_some() || rules.iter().any(|r| r.flags & 12 != 0);
-        let layered = rules.iter().any(|r| r.soil != 0 || r.under != 0);
+        // (slabs show the layers they are cut through: column by column)
+        let layered = rules.iter().any(|r| r.soil != 0 || r.under != 0) || (soil != 0 && displacement.as_ref().is_some_and(Displacements::cracks));
         let varied = !strata.is_empty()
             || steep.is_some()
             || pyramid.is_some()
             || !rivers.is_empty()
-            || !rules.is_empty();
+            || !rules.is_empty()
+            || layered;
 
         let [ox, oy_init, oz] = ctx.offset;
         let w = nx + 2;
@@ -6092,6 +6124,7 @@ impl TerrainGenerator {
             };
             shared.height_tiles = Some(tiles);
             shared.displaced = made;
+            shared.bare_slabs(p.surface_depth.unwrap_or(6.0).max(1.0));
             shared.lowest = low;
             shared.highest = high;
         }
@@ -6373,6 +6406,9 @@ impl TerrainGenerator {
         let Some(weights) = rules.weights(wx as i32, wz as i32) else { return h };
         let relief = DisplacedRelief::alone(sh);
         let at = [wx as i32, wz as i32];
+        if let Some(h) = rules.level(&relief, at, &weights) {
+            return h.ceil();
+        }
         let [lo, hi] = rules.bounds(&relief, at, &weights);
         // (down from the highest it may be, four voxels at a time, then to the voxel)
         let (top, floor) = (hi.ceil() as i32 + 1, (lo.floor() as i32 - 4).max(0));
@@ -6920,6 +6956,29 @@ impl TerrainGenerator {
         }
     }
 
+    /// The way out of a slab's ground about a block of 2³ cells of a brick, from its columns' heights two cells around (`dspLevel` in the
+    /// shader). Three rows of them, and no step counted over six cells: read across one row, the sides of a slab at an angle to the voxels
+    /// turned with each of their steps, a comb.
+    fn level_normal(&self, m: &DisplacedColumns, lo: IVec3, block: [i32; 3]) -> [f64; 3] {
+        let sh = &self.shared;
+        let y = (lo.y + 2 * block[1] + 1) as f64;
+        let top = |i: i32, j: i32| {
+            let (x, z) = ((2 * block[0] + 1 + i).clamp(-1, 16), (2 * block[2] + 1 + j).clamp(-1, 16));
+            let k = (lo.x + x + 1 + sh.w as i32 * (lo.z + z + 1)) as usize;
+            sh.heights[k] as f64 - self.y_base as f64 - m.cut(k) as f64 / (16 * sh.s) as f64
+        };
+        let over = |i: i32, j: i32| (y - top(i, j)).clamp(-6.0, 6.0);
+        let (mut gx, mut gz) = (0.0, 0.0);
+        for (j, share) in [(-2, 0.25), (0, 0.5), (2, 0.25)] {
+            gx += share * (over(2, j) - over(-2, j));
+            gz += share * (over(j, 2) - over(j, -2));
+        }
+        // (upright down its sides)
+        let gy = 4.0 * (1.0 - (top(0, 0) - y - 1.0) / 8.0).clamp(0.15, 1.0);
+        let l = hypot3(gx, gy, gz);
+        [gx / l, gy / l, gz / l]
+    }
+
     /// Compute octahedral normals (1024 B) for a brick `[lo, hi)` holding `b`.
     pub fn normals(&self, lo: IVec3, b: &[u8; BRICK_CELLS]) -> [u8; 1024] {
         let sh = &self.shared;
@@ -6954,6 +7013,7 @@ impl TerrainGenerator {
         let displaced = sh.displaced.as_ref().and(sh.displacement.as_ref()).map(|rules| (rules, DisplacedRelief::alone(sh)));
         let mut planes: Vec<Option<Option<Option<[f64; 3]>>>> = if displaced.is_some() { vec![None; 512] } else { Vec::new() };
         const AROUND: [(i32, i32); 5] = [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)];
+        let at_column = |x: i32, z: i32| (x + 1 + w * (z + 1)) as usize;
         for z in 0..16i32 {
             for x in 0..16i32 {
                 let mut y0 = 0i32;
@@ -7009,9 +7069,12 @@ impl TerrainGenerator {
                     // (the displaced surface's plane about its block of 2³ cells, where the rules act: read once)
                     let plane = displaced.as_ref().filter(|_| moved).and_then(|(rules, relief)| {
                         let block = [x >> 1, y >> 1, z >> 1];
+                        if let Some(m) = sh.displaced.as_ref().filter(|m| m.level(at_column(lo.x + 2 * block[0] + 1, lo.z + 2 * block[2] + 1)).is_some()) {
+                            return *planes[(block[0] + 8 * block[1] + 64 * block[2]) as usize].get_or_insert_with(|| Some(Some(self.level_normal(m, lo, block))));
+                        }
                         let corner = [sh.ox + (lo.x + 2 * block[0] + 1) * sh.s, (self.y_base + lo.y + 2 * block[1] + 1) * sh.s, sh.oz + (lo.z + 2 * block[2] + 1) * sh.s];
                         *planes[(block[0] + 8 * block[1] + 64 * block[2]) as usize]
-                            .get_or_insert_with(|| rules.weights(corner[0], corner[2]).map(|_| rules.normal(relief, corner, sh.s)))
+                            .get_or_insert_with(|| rules.weights_at(corner[0], corner[2], sh.s).map(|_| rules.normal(relief, corner, sh.s)))
                     });
                     if !hollow_side && plane.is_none() {
                         gx = -(h_at(x + 1, z) - h_at(x - 1, z)) * 0.5;
@@ -7193,8 +7256,9 @@ impl TerrainGenerator {
             if let Some(a) = rules.reach_over(over_x0, over_x1, over_z0, over_z1) {
                 let a = a as f64;
                 let [lo, hi] = DisplacedRelief::alone(sh).bounds(gx0 - a, gx1 + a, gz0 - a, gz1 + a);
-                h_min = h_min.min((lo - 1.0) / sf);
-                h_max = h_max.max((hi + 1.0) / sf);
+                let [down, up] = rules.cuts_over(over_x0, over_x1, over_z0, over_z1);
+                h_min = h_min.min((lo - down as f64 - 1.0) / sf);
+                h_max = h_max.max((hi + up as f64 + 1.0) / sf);
             }
         }
         let pad = (if sh.raws.is_some() && sh.pyramid.is_none() {
