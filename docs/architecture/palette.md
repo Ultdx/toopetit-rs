@@ -80,17 +80,17 @@ cells of models (a limb hurt, a piece) read as the entries that took their place
 
 **In the picture** (`tp_render::own`). At the head of the objects' slots (`objectSlots`, bound already: 8 storage buffers and 16 textures are all a
 browser gives): the looks past 255 with their layers and tiles, then the look of each of 256 cells for each palette. An object's record says where its
-table is (`obj(1, id).w`, unused until now); `lookAt` and `lookPart` read them. A cell of a painted object is one of its colours or an entry of the
+table is (`obj(1, id).w`, which nothing wrote); `lookAt` and `lookPart` read them. A cell of a painted object is one of its colours or an entry of the
 world's (snow on a shoulder, ash), the built-in water, mirror and light at their index in every object. **Which byte a colour takes**
 (`Palette::cells_for`, once, kept as the world's palette grows): one where light does as at that colour, going through or not, glowing or not. A
 ray of light asks `P.entries` that at each cell it meets and must not ask whose the cell is: written so at first, that question alone cost every scene 1 to 3 % of its
 image, own palettes or not, and half the sun's map again.
 
-**Limits.** 256 models a scene. A model's colours: 256 less the last matter's index (219 without a setup). Their looks: 65,000 in all; three layers each, no
-limit in all (the scene's keep their 400). Four transparent colours a model and four that glow
-(more where the scene has such entries): light does not go through the next. An entry laid on a model since, where a colour took its byte, shows its
-matter's look. Vehicles read from
-another scene (`VehicleKit`) still take entries of the world's.
+**Limits.** 256 models a scene. A model's colours: 256 less the last matter's index (219 without a setup). Their looks: 65,000 in all; three layers
+each, no limit in all (the scene's keep their 400). Four transparent colours a model and four that glow (more where the scene has such entries): light does
+not go through the next; one that is both is transparent alone. Seen through a pane of one model, the cells of another that have the same byte are not drawn, as
+those of the same entry behind a pane of the scene. An entry that the world takes or lays on a model after it, where a colour has its byte: the picture shows
+its matter's look there, and light does at that colour as at the entry. Vehicles read from another scene (`VehicleKit`) still take entries of the world's.
 
 ## Step 2, not built: regions of the terrain
 
