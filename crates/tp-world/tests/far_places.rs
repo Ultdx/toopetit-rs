@@ -1,5 +1,7 @@
-//! The same place 16 and 64 km from the world's origin: the same ground, and what is piled there lies as beside the origin. And two players far
-//! from each other: the physics' origin is by one of them, what is piled by the other lies and sleeps too.
+//! A scene moved 16 and 64 km away whole, its terrain's origin with it: the same ground (the world's places, in `f64`, lose nothing; the terrain's
+//! own have not changed), and what is piled there lies as beside the origin. And two players far from each other: the physics' origin is by one of
+//! them, what is piled by the other lies and sleeps too. (Cliffs far from their terrain's origin are another matter: the card
+//! has their places in `f32`, and differs from the processor by 0.04 % of the cells at worst, 9 km away.)
 
 use std::path::Path;
 

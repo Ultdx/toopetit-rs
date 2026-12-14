@@ -5744,7 +5744,8 @@ of 469 never had their objects: trees seen, not met. `two_rules_of_one_model_bot
 10 cm of snow 1,023, 3,302, 1,268. The game's 13 tests on foot; its cove as before, without the lines on its beach.
 
 **16 and 64 km away** (`far_places`): 150 columns of 150 the same; sixteen crates in piles within 4 mm of where they should lie, asleep, as by the origin, and 1 to 32 km from the host's focus as
-well. Pictures of `test-matters` and `test-plants` as by the origin. `lab` and `test-cloth` are darker there: the lamp of a scene that has none stands at the world's origin. Not looked at: the finest
+well. Pictures of `test-matters` and `test-plants` as by the origin. (The scenes were moved whole, their terrain's origin with them: the ground is the same by construction. With the origin left in the middle and
+the cliffs moved, the card and the processor differ by 246 cells of 15.9 million at 5 km and up to 6,768 at 9, for 22.) `lab` and `test-cloth` are darker there: the lamp of a scene that has none stands at the world's origin. Not looked at: the finest
 `grain` (2 to 12 mm) close to, whose place is told in `f32` metres, a step of 1 mm past 8 km.
 
 **A fifth lost in one variable:** the four together walked the game's cove 5 to 8 % slower than `main`, three pairs of runs of three, each lot having measured its own as free. Every
@@ -5752,3 +5753,7 @@ pass of the image cost the same; making the same 3,888 nodes took 43 ms for 36 (
 tells both now). In the rocks' generator, `var level = false; if (!level) { facet = dspNormal(…) }`, what is left of the slabs' normals where no ground is cut: the driver does not see
 through the variable. Found by carrying the new text into the old one group by group, then back: seven guesses at its large changes had all been wrong. Without it 37.1 for 37.2, and the
 walk as before: 51 to 53 images a second then 54 to 57, for 51 to 52 and 54 to 57 (calm, A-B-A-B-A-B).
+
+**A freeze of 2.5 s as a game began,** told by the game as soon as it asked for `wear` and its like: the lighting pass compiled with them was made at the first image drawn, on the game's thread (a load with
+its picture, as Lot F timed it, counted it as load). Made now by a thread while the scene loads, waited for at the end of the warm-up; a palette that grows and is the first to ask has the plain
+lighting meanwhile. The worst image of the first seconds, a fresh program, three runs in turn: 2,466, 2,645 and 631 ms (the driver had kept it by the third) to 672, 671 and 662; the launch as long as before.

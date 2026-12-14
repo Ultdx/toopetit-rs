@@ -533,9 +533,9 @@ pub struct VoxelRenderer {
     ray_pipe: wgpu::RenderPipeline,
     /// What the scene asks of the matters seen close, and the lighting pass compiled with it (`MATTERS`; its cel-shaded twin), made when first drawn.
     close_up: crate::close_up::CloseUp,
-    close_pipes: [Option<wgpu::RenderPipeline>; 2],
+    close_pipes: [RayPipe; 2],
     /// The lighting pass and its cel-shaded variant for an image with characters drawn by a skin, made with the first of them.
-    skin_pipes: [SkinRayPipe; 2],
+    skin_pipes: [RayPipe; 2],
 
     view_a: wgpu::Texture,
     view_b: wgpu::Texture,
@@ -710,8 +710,8 @@ impl VoxelRenderer {
             view_tile_smooth_pipe,
             ray_pipe,
             close_up: Default::default(),
-            close_pipes: Default::default(),
-            skin_pipes: Default::default(),
+            close_pipes: [RayPipe::of(false), RayPipe::of(false)],
+            skin_pipes: [RayPipe::of(true), RayPipe::of(true)],
             view_a,
             view_b,
             hit_depth,
@@ -975,6 +975,7 @@ impl VoxelRenderer {
             self.env.view_distance as f64,
         )?;
         self.close_up.of_scene(queue, &self.lighting.contact_buf, desc, &self.palette, self.tree_lod.terrain.as_ref());
+        self.ask_close(device, false)?;
         // (lying snow floor at sea level, and any initial snow depth before warm-up: phase 32.4)
         if let (Some(sea_y), Some(rt)) = (self.env.sea_level, self.tree_lod.terrain.as_ref()) {
             let floor_v = (sea_y - rt.origin[1]) * 100.0;
@@ -1217,6 +1218,16 @@ impl VoxelRenderer {
         self.ensure_targets(device, width, height, width, height);
         self.shadow_boxes.track(&self.objects.entries, None);
         self.lighting.mark_sun_dirty();
+        self.ask_close(device, true)
+    }
+
+    /// The lighting of the matters seen close, if the scene asks for any: asked of a thread, or waited for (`now`). Made at the first image, it held
+    /// the game for two seconds after its load.
+    fn ask_close(&mut self, device: &wgpu::Device, now: bool) -> Result<(), RenderError> {
+        let toon = usize::from(self.options.style.cel > 0.0 && self.options.view_mode < 3);
+        if self.close_up.wanted {
+            self.close_pipes[toon].ready(device, &mut self.shaders, [&self.ray_layout, &self.ray_view_layout], RAYS[toon], true, now)?;
+        }
         Ok(())
     }
 
@@ -1491,11 +1502,11 @@ impl VoxelRenderer {
                 }
                 "ray_phase42" => {
                     build_ray_pipe(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout)
-                        .map(|p| (self.ray_pipe, self.skin_pipes[0], self.close_pipes[0]) = (p, Default::default(), None))
+                        .map(|p| (self.ray_pipe, self.skin_pipes[0], self.close_pipes[0]) = (p, RayPipe::of(true), RayPipe::of(false)))
                 }
                 "ray_phase42_toon" => {
                     build_ray_pipe_of(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout, "ray_phase42_toon")
-                        .map(|p| (self.ray_toon_pipe, self.skin_pipes[1], self.close_pipes[1]) = (p, Default::default(), None))
+                        .map(|p| (self.ray_toon_pipe, self.skin_pipes[1], self.close_pipes[1]) = (p, RayPipe::of(true), RayPipe::of(false)))
                 }
                 "sun_map_far" | "sky_grid" | "bounce" | "normals" | "surface_fit" | "beam" | "volume" => {
                     self.lighting
@@ -1718,9 +1729,9 @@ impl VoxelRenderer {
         if skins.on && self.skins.any() {
             skins.on = self.skin_pipes[toon as usize].ready(device, &mut self.shaders, [&self.ray_layout, &self.ray_view_layout], RAYS[toon as usize], close, self.frame < 4)?;
         }
-        if close && self.close_pipes[toon as usize].is_none() {
-            let module = self.shaders.load(device, RAYS[toon as usize])?;
-            self.close_pipes[toon as usize] = Some(ray_pipe_of(device, module, [&self.ray_layout, &self.ray_view_layout], false, true));
+        // (made by a thread since the load, which waited for it: by the plain one meanwhile where a palette that grew is the first to ask)
+        if close {
+            self.close_pipes[toon as usize].ready(device, &mut self.shaders, [&self.ray_layout, &self.ray_view_layout], RAYS[toon as usize], true, self.frame < 4)?;
         }
         self.close_up.follow_sea(queue, &self.lighting.contact_buf, self.water.sea_cells());
         self.skins.choose(device, &self.palette, &self.objects.entries, camera.eye, fov, th, &skins, self.frame < 4);
@@ -2311,7 +2322,7 @@ impl VoxelRenderer {
                 multiview_mask: None,
             });
             let plain = if toon { &self.ray_toon_pipe } else { &self.ray_pipe };
-            let plain = self.close_pipes[toon as usize].as_ref().filter(|_| self.close_up.wanted).unwrap_or(plain);
+            let plain = self.close_pipes[toon as usize].made.as_ref().filter(|_| self.close_up.wanted).unwrap_or(plain);
             let skinned = self.skin_pipes[toon as usize].made.as_ref().filter(|_| self.skins.count().1 > 0);
             rp.set_pipeline(skinned.unwrap_or(plain));
             rp.set_bind_group(0, &ray_group_main, &[]);
@@ -2845,33 +2856,47 @@ fn build_ray_pipe(
 /// The lighting pass's shader, and its cel-shaded variant.
 const RAYS: [&str; 2] = ["ray_phase42", "ray_phase42_toon"];
 
-/// The lighting pass for the images with characters drawn by a skin.
-#[derive(Default)]
-struct SkinRayPipe {
+/// The lighting pass for what only some images need: characters drawn by a skin (`SKINS`), matters seen close (`MATTERS`). Two seconds of the
+/// driver's, hence by a thread.
+struct RayPipe {
     made: Option<wgpu::RenderPipeline>,
     coming: Option<Arc<Mutex<Option<wgpu::RenderPipeline>>>>,
-    /// Made with what is seen close (`MATTERS`).
+    skins: bool,
+    /// Made with what is seen close.
     close: bool,
 }
 
-impl SkinRayPipe {
-    /// Whether it is there; asked of a thread the first time, or made here (`now`).
+impl RayPipe {
+    fn of(skins: bool) -> Self {
+        Self { made: None, coming: None, skins, close: false }
+    }
+
+    /// Whether it is there; asked of a thread the first time, waited for if `now`.
     fn ready(&mut self, device: &wgpu::Device, shaders: &mut ShaderLibrary, layouts: [&wgpu::BindGroupLayout; 2], name: &str, close: bool, now: bool) -> Result<bool, RenderError> {
         if self.close != close {
-            *self = Self { close, ..Default::default() };
+            *self = Self { close, ..Self::of(self.skins) };
         }
-        if self.made.is_none() {
-            self.made = self.coming.as_ref().and_then(|c| c.lock().ok()?.take());
+        let skins = self.skins;
+        while let Some(coming) = self.coming.as_ref().filter(|_| self.made.is_none()) {
+            // (its thread gone without it: made again)
+            let gone = Arc::strong_count(coming) == 1;
+            self.made = coming.lock().ok().and_then(|mut c| c.take());
+            if self.made.is_some() || gone {
+                self.coming = None;
+            } else if now {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            } else {
+                break;
+            }
         }
-        if self.made.is_some() {
-            self.coming = None;
+        if self.made.is_some() || self.coming.is_some() {
         } else if now {
-            self.made = Some(ray_pipe_of(device, shaders.load(device, name)?, layouts, true, close));
-        } else if self.coming.is_none() {
+            self.made = Some(ray_pipe_of(device, shaders.load(device, name)?, layouts, skins, close));
+        } else {
             let reply = Arc::new(Mutex::new(None));
             self.coming = Some(Arc::clone(&reply));
             let (device, module, layouts) = (device.clone(), shaders.load(device, name)?.clone(), layouts.map(Clone::clone));
-            crate::skins::aside(move || ray_pipe_of(&device, &module, [&layouts[0], &layouts[1]], true, close), reply);
+            crate::skins::aside(move || ray_pipe_of(&device, &module, [&layouts[0], &layouts[1]], skins, close), reply);
         }
         Ok(self.made.is_some())
     }
@@ -3453,6 +3478,22 @@ mod tests {
         let left = ghost(&mut renderer);
         assert!(left * 1000 < before, "{left} of its {before} cells stay in the terrain's tree");
         assert_eq!(renderer.foliage.felled_near().len(), 1, "its fronds are not drawn with it");
+    }
+
+    /// The lighting of the matters seen close is there at the end of the load (made at the first image, it held the game for two seconds), and not made
+    /// where a scene asks for none.
+    #[test]
+    fn the_close_lighting_is_made_by_the_load() {
+        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let target = OffscreenTarget::new(&ctx.device, 320, 180);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let source = FsAssetSource::new(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
+        for (id, asks) in [("test-plants", false), ("test-matters", true)] {
+            let loaded = load_scene(id, &source).expect("load scene");
+            let cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+            renderer.warm_up(&ctx, &cam, target.width, target.height, 2).expect("warm_up");
+            assert_eq!((renderer.close_up.wanted, renderer.close_pipes[0].made.is_some(), renderer.close_pipes[1].made.is_some()), (asks, asks, false), "{id}");
+        }
     }
 
     #[test]
