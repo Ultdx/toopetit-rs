@@ -15,6 +15,7 @@ pub mod fbx;
 pub mod gltf;
 pub mod joints;
 pub mod jpeg;
+pub mod own;
 pub mod png;
 pub mod pose;
 pub mod skeleton;
@@ -89,8 +90,11 @@ pub struct SkeletonJson {
 }
 
 /// A model's data (`model.ts:ModelData`), as the oracle writes it into a scene and a baked file.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelData {
+    /// The id its scene gives it: its own palette's, when it has one (`own.rs`).
+    #[serde(skip)]
+    pub id: String,
     pub cell: f64,
     pub scale: f64,
     pub origin: [f64; 3],
@@ -332,7 +336,8 @@ pub struct ModelGenerator {
 }
 
 impl ModelGenerator {
-    /// `entry`: a palette entry's index by its id.
+    /// `entry`: a palette entry's index by its id (a colour of the model's own palette: the entry its cells are in the world, asked by its whole
+    /// name, `model:colour`).
     pub fn new(
         data: Arc<ModelData>,
         part: Option<usize>,
@@ -343,7 +348,8 @@ impl ModelGenerator {
         }
         let mut map = [0u8; 256];
         for (k, id) in data.palette.iter().enumerate().take(255) {
-            map[k + 1] = entry(id)?;
+            let own = (!data.id.is_empty()).then(|| entry(&format!("{}:{id}", data.id)).ok()).flatten();
+            map[k + 1] = own.map_or_else(|| entry(id), Ok)?;
         }
         Ok(Self { data, part, map })
     }
@@ -430,6 +436,10 @@ pub struct SceneModelSpec {
     /// Its parts that are cloth, else as its file says.
     #[serde(default)]
     pub cloth: Option<Vec<cloth::ClothSpec>>,
+    /// A palette of its own (`own.rs`): the colours written here, the others as its file says. Absent: its colours are entries of the
+    /// scene's palette while all of them fit there.
+    #[serde(default)]
+    pub palette: Option<Vec<ScenePaintEntry>>,
     /// A mask of colour groups (`mask`, a bake's only: `bake.rs`).
     #[serde(skip)]
     pub mask: Option<voxelize::VoxelMask>,
@@ -767,6 +777,7 @@ pub fn model_data(
     });
     let cells: u64 = parts.iter().map(|p| p.count).sum();
     let mut data = ModelData {
+        id: spec.id.clone(),
         cell: v.cell,
         scale,
         origin: v.origin,
@@ -810,21 +821,29 @@ fn valid_baked_path(p: &str) -> bool {
 }
 
 /// A scene's models read (`source`: its files) and written into it (`resolveModels`): their data (`model_data`), their colours as
-/// entries of its palette (on their matter, plastic by default), an object `model: id` made the whole model, each actor's parts made
+/// entries of its palette (on their matter, plastic by default) or of one of their own (`own.rs`), an object `model: id` made the whole model, each actor's parts made
 /// KINEMATIC objects `<actor>/<part>`. A model from a `.glb` or `.fbx` is voxelised here (`model_data`); an absent `.fbx` file
 /// leaves its objects and actors out. Done once: a description already resolved is kept.
 pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> Result<(), SceneError> {
+    resolve_models_on(desc, source, &tp_voxel::Palette::new())
+}
+
+/// [`resolve_models`] for a scene whose palette starts from `base` (a game's setup's: what it leaves room for).
+pub fn resolve_models_on(desc: &mut SceneDescription, source: &dyn AssetSource, base: &tp_voxel::Palette) -> Result<(), SceneError> {
     let Some(models) = desc.models.as_ref() else { return Ok(()) };
-    if models.len() > 32 {
-        return Err(SceneError::validation("scene: models is a list of 32 at most"));
+    if models.len() > 256 {
+        return Err(SceneError::validation("scene: models is a list of 256 at most"));
     }
     let specs: Vec<SceneModelSpec> = models
         .iter()
         .map(|m| serde_json::from_value(m.clone()).map_err(|e| SceneError::validation(format!("model: {e}"))))
         .collect::<Result<_, _>>()?;
-    let mut entries: Vec<ScenePaletteItem> = desc.palette.take().unwrap_or_default();
+    let entries: Vec<ScenePaletteItem> = desc.palette.take().unwrap_or_default();
+    let stamped = own::stamped_models(desc);
     let mut unread: Vec<String> = Vec::new();
     let mut read: Vec<(String, ModelData)> = Vec::new();
+    // (each model's colours as entries, and whether it asks for a palette of its own)
+    let mut colours: Vec<(Vec<ScenePaintEntry>, bool)> = Vec::new();
     for spec in &specs {
         if !valid_model_id(&spec.id) || desc.model_data.contains_key(&spec.id) || read.iter().any(|r| r.0 == spec.id) {
             return Err(SceneError::validation(format!("model: invalid or repeated id ({})", spec.id)));
@@ -860,21 +879,68 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
             }
         };
         let interior_matter = interior_matter.or_else(|| spec.interior.as_ref().and_then(|i| i.matter.clone()));
+        let asked = spec.palette.as_deref();
+        if let Some(asked) = asked {
+            own::check_colours(&spec.id, &data, asked)?;
+            if stamped.contains(&spec.id) {
+                return Err(SceneError::validation(format!(
+                    "model {}: palette: a model scattered by the terrain, or made by a prefab, takes the scene's (its cells are the terrain's)",
+                    spec.id
+                )));
+            }
+        }
+        let mut its = Vec::with_capacity(data.palette.len());
         for (k, id) in data.palette.iter().enumerate() {
-            let known = entries.iter().any(|e| matches!(e, ScenePaletteItem::Inline(x) if &x.id == id) || matches!(e, ScenePaletteItem::Ref(x) if x == id));
-            if known {
+            if let Some(e) = asked.and_then(|a| a.iter().find(|e| e.id == *id)) {
+                its.push(e.clone());
                 continue;
             }
             let on = if Some(k + 1) == data.interior { interior_matter.clone() } else { None }.or(matter.clone()).unwrap_or_else(|| "plastic".into());
             let color = data.colors.get(k).copied().unwrap_or([0.5; 3]);
-            entries.push(ScenePaletteItem::Inline(ScenePaintEntry {
+            its.push(ScenePaintEntry {
                 id: id.clone(),
                 matter: on,
                 look: SceneLookSpec::Inline(tp_voxel::LookDraft { color, ..Default::default() }),
-            }));
+            });
         }
+        colours.push((its, asked.is_some()));
+        let data = ModelData { id: spec.id.clone(), ..data };
         read.push((spec.id.clone(), data));
     }
+    // (their colours the scene's entries, as the oracle has them, while they all fit; else each model not stamped in the terrain has its own)
+    let name = |e: &ScenePaletteItem| match e {
+        ScenePaletteItem::Inline(x) => x.id.clone(),
+        ScenePaletteItem::Ref(x) => x.clone(),
+    };
+    let with = |apart: &dyn Fn(usize) -> bool| {
+        let mut all = entries.clone();
+        for (k, (its, asked)) in colours.iter().enumerate() {
+            for e in its.iter().filter(|_| !asked && !apart(k)) {
+                if !all.iter().any(|x| name(x) == e.id) {
+                    all.push(ScenePaletteItem::Inline(e.clone()));
+                }
+            }
+        }
+        all
+    };
+    let together = with(&|_| false);
+    let fits = own::palette_holds(base, &together);
+    let apart = |k: usize| !fits && !stamped.contains(&read[k].0);
+    let all = if fits { together } else { with(&apart) };
+    let scenes: rustc_hash::FxHashSet<String> = entries.iter().map(name).collect();
+    for (k, (its, asked)) in colours.iter().enumerate() {
+        // (one whose colours are all the scene's takes nothing: as it was)
+        if !asked && (!apart(k) || its.iter().all(|e| scenes.contains(&e.id))) {
+            continue;
+        }
+        let written = specs.iter().find(|s| s.id == read[k].0).and_then(|s| s.palette.as_deref()).unwrap_or_default();
+        let list = its.iter().map(|e| {
+            let the_scenes = scenes.contains(&e.id) && !written.iter().any(|w| w.id == e.id);
+            if the_scenes { ScenePaletteItem::Ref(e.id.clone()) } else { ScenePaletteItem::Inline(e.clone()) }
+        });
+        desc.own_palettes.push((read[k].0.clone(), list.collect()));
+    }
+    let entries = all;
     // (their cloth, their skins and their joints, a model a thread)
     let prepare = |(id, data): &mut (String, ModelData)| specs.iter().find(|s| s.id == *id).map_or(Ok(()), |s| data.prepare(s));
     #[cfg(not(target_arch = "wasm32"))]
@@ -923,6 +989,14 @@ pub fn resolve_models(desc: &mut SceneDescription, source: &dyn AssetSource) -> 
             }
         }
     }
+    // (what an object is nominally made of, by its whole name where its model's palette is its own)
+    for o in &mut objects {
+        let Some(model) = o.generator.as_ref().filter(|g| g.kind == "model").and_then(|g| g.params.get("model")?.as_str()) else { continue };
+        let first = desc.model_data.get(model).and_then(|d| d.palette.first());
+        if first == o.material.as_ref() && desc.own_palettes.iter().any(|p| p.0 == model) {
+            o.material = first.map(|f| format!("{model}:{f}"));
+        }
+    }
     desc.objects = objects;
     Ok(())
 }
@@ -934,7 +1008,9 @@ pub struct AddedModel {
     pub id: String,
     pub data: Arc<ModelData>,
     pub ragdoll: Option<Value>,
+    /// Its colours as entries: the world's palette takes them, or one of its own (`own`: it asks for one; else where they do not fit).
     pub palette: Vec<ScenePaletteItem>,
+    pub own: bool,
 }
 
 /// Model `model` as scene `scene` declares it, read alone by [`resolve_models`] (none of the scene's other models, objects nor palette):
@@ -958,7 +1034,9 @@ pub fn read_scene_model(scene: &str, model: &str, source: &dyn AssetSource) -> R
     let mut desc: SceneDescription = serde_json::from_value(value).map_err(|source| SceneError::Json { path, source })?;
     resolve_models(&mut desc, source)?;
     let Some(data) = desc.model_data.remove(model) else { return Ok(None) };
-    Ok(Some(AddedModel { id: model.to_string(), data, ragdoll, palette: desc.palette.unwrap_or_default() }))
+    let own = desc.own_palettes.pop().map(|o| o.1);
+    let palette = own.clone().or(desc.palette).unwrap_or_default();
+    Ok(Some(AddedModel { id: model.to_string(), data, ragdoll, palette, own: own.is_some() }))
 }
 
 /// Where an actor's part stands when its world is built: its clip's first pose at its root and yaw (`Actors.add`).

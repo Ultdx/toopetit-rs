@@ -15,10 +15,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use tp_math::{DQuat, DVec3, IVec3};
 use tp_scene::BuiltObject;
 use tp_voxel::{
-    BRICK_CELLS, BrickKey, BrickTree, NORMAL_BYTES, NodeCellsRef, NodeContent, Palette,
+    BRICK_CELLS, BrickKey, BrickTree, NORMAL_BYTES, NodeCellsRef, NodeContent, OwnLook, Palette,
     SparseVolume, VoxelGenerator, brick_normals, decode_brick_rle, encode_brick_vec, reduce_children, thin_at,
 };
 
+use crate::own::{OwnTables, own_tables};
 use crate::regional_trees::{
     ASKED, EVICT_KNOWN, RegionalEntry, SamplerPool, content_of, octant_holds, reduce, sample, uniform_of_cells, with_design,
     with_octants,
@@ -105,6 +106,8 @@ pub struct ObjectTreeEntry {
     pub(crate) hidden: bool,
     /// A regional object's (`regional_trees.rs`): its nodes sampled where wanted, no pyramid built up front.
     pub regional: Option<Box<RegionalEntry>>,
+    /// Its model's own palette, by rank (`own.rs`): its cells are that palette's (`tp_voxel::painted`).
+    own: Option<usize>,
 }
 
 impl ObjectTreeEntry {
@@ -190,6 +193,7 @@ impl ObjectTreeEntry {
             crown_alias: None,
             hidden: false,
             regional: Some(regional),
+            own: None,
         })
     }
 
@@ -238,6 +242,11 @@ impl ObjectTreeEntry {
         if vol.solid_count == 0 {
             return None;
         }
+        // (a model with a palette of its own: its colours in its cells)
+        let (own, vol) = match tp_voxel::painted(&vol, palette) {
+            Some((rank, v)) => (Some(rank), v),
+            None => (None, vol),
+        };
         let dims = [vol.dims.x, vol.dims.y, vol.dims.z];
         let max_dim = dims[0].max(dims[1]).max(dims[2]).max(1) as f64;
         let r_level = ((max_dim / 16.0).log2().ceil().max(0.0)) as u8;
@@ -369,7 +378,7 @@ impl ObjectTreeEntry {
 
         // Light from emissive material cells.
         let rot = [q.x, q.y, q.z, q.w];
-        let light = detect_emissive_light(&vol, palette);
+        let light = detect_emissive_light(&vol, palette, own);
 
         Some(Self {
             id,
@@ -397,6 +406,7 @@ impl ObjectTreeEntry {
             crown_alias: None,
             hidden: false,
             regional: None,
+            own,
         })
     }
 
@@ -1408,13 +1418,19 @@ fn brick_edits(old: &SparseVolume, new: &SparseVolume) -> Vec<(BrickKey, Option<
 }
 
 /// The light of a volume's glowing cells (their mean place, in the object's own metres from its corner, and mean colour), if any.
-fn detect_emissive_light(vol: &SparseVolume, palette: &Palette) -> Option<ScenePointLight> {
+fn detect_emissive_light(vol: &SparseVolume, palette: &Palette, own: Option<usize>) -> Option<ScenePointLight> {
+    let own = own.and_then(|k| palette.own().get(k)).map(|o| o.by_cell());
+    let look_of = |m: u8| match own.and_then(|o| o[usize::from(m)]).map(|e| &e.look) {
+        Some(OwnLook::Own(l)) => Some(l),
+        Some(OwnLook::World(l)) => palette.look(*l),
+        None => palette.look(palette.look_of(m)),
+    };
     let mut sum_pos = DVec3::ZERO;
     let mut sum_col = [0.0f64; 3];
     let mut count = 0u64;
 
     for (&key, &m) in &vol.uniform {
-        let l = palette.look(palette.look_of(m))?;
+        let l = look_of(m)?;
         let (em, intensity) = match (l.emission, l.intensity) {
             (Some(em), Some(i)) if i > 0.0 => (em, i),
             _ => continue,
@@ -1436,7 +1452,7 @@ fn detect_emissive_light(vol: &SparseVolume, palette: &Palette) -> Option<SceneP
                     if m == 0 {
                         continue;
                     }
-                    let Some(l) = palette.look(palette.look_of(m)) else { continue };
+                    let Some(l) = look_of(m) else { continue };
                     let (Some(em), Some(intensity)) = (l.emission, l.intensity) else { continue };
                     if intensity <= 0.0 {
                         continue;
@@ -1534,6 +1550,9 @@ pub struct SceneObjectsGpu {
     /// True whenever `entries` changes count or order (add/remove/swap_remove/replace/clear) so
     /// packed `slots_buf` is re-uploaded in lockstep with `meta`'s `slot_offsets`.
     slots_layout_dirty: bool,
+    /// The models' own palettes, at the head of `slots_buf` ([`Self::set_palette`]), and whether they are written there.
+    own: OwnTables,
+    own_written: bool,
     pub bvh_node_count: i32,
     pub version: u64,
     /// The regional objects' samplers (made with the first one), the tag of the next regional tree.
@@ -1616,6 +1635,8 @@ impl SceneObjectsGpu {
             bvh_index: Vec::new(),
             slot_data: vec![0; slots_cap],
             slots_layout_dirty: false,
+            own: OwnTables::default(),
+            own_written: false,
             bvh_node_count: 0,
             version: 1,
             pool: None,
@@ -1633,6 +1654,13 @@ impl SceneObjectsGpu {
             build_bricks: usize::MAX,
             seen: ([0.0; 3], 0.0, 0.0),
         }
+    }
+
+    /// The scene's palette, or a running world's that grew: its models' own palettes written again (`first_tile`: `own_tables`').
+    pub fn set_palette(&mut self, palette: &Palette, first_tile: usize) {
+        self.own = own_tables(palette, first_tile);
+        self.own_written = false;
+        self.slots_layout_dirty = true;
     }
 
     /// The objects taken out (the list cleared), for the caller to free where it likes: a large scene's (`ville`'s regional objects
@@ -1821,7 +1849,11 @@ impl SceneObjectsGpu {
         if e.dims != [vol.dims.x, vol.dims.y, vol.dims.z] || vol.solid_count == 0 {
             return false;
         }
-        let edits = brick_edits(&e.volume, vol);
+        let painted = tp_voxel::painted(vol, palette);
+        if painted.as_ref().map(|p| p.0) != e.own {
+            return false;
+        }
+        let edits = brick_edits(&e.volume, painted.as_ref().map_or(vol, |p| &p.1));
         e.position = position;
         e.rotation = rotation;
         if !edits.is_empty() {
@@ -1902,7 +1934,8 @@ impl SceneObjectsGpu {
                 (e.position, e.rotation) = (l.position, l.rotation);
                 e.hidden &= !l.moving && l.frames < LEAVE_FRAMES;
                 if !Arc::ptr_eq(&l.built, &l.volume) {
-                    let edits = brick_edits(&e.volume, &l.volume);
+                    let painted = tp_voxel::painted(&l.volume, palette);
+                    let edits = brick_edits(&e.volume, painted.as_ref().map_or(&*l.volume, |p| &p.1));
                     e.edit_bricks(edits, store, palette);
                     l.built = Arc::clone(&l.volume);
                 }
@@ -1986,7 +2019,7 @@ impl SceneObjectsGpu {
         let until = self.build_ms.is_finite().then(|| Instant::now() + std::time::Duration::from_secs_f64(self.build_ms * 1e-3));
 
         // 1. Update object LOD selection & entry slots.
-        let mut total_slots = 0usize;
+        let mut total_slots = self.own.words.len();
         let mut slot_offsets = vec![0usize; n];
         let mut any_slots_dirty = std::mem::take(&mut self.slots_layout_dirty);
         let eye_v = DVec3::from_array(eye);
@@ -2052,19 +2085,26 @@ impl SceneObjectsGpu {
                     mapped_at_creation: false,
                 });
                 self.version += 1;
+                self.own_written = false;
             }
             if self.slot_data.len() < total_slots {
                 self.slot_data.resize(total_slots, 0);
             }
+            // (the palettes once: the slots after them change as the eye moves)
+            let slots = self.own.words.len();
+            if !self.own_written && slots > 0 {
+                queue.write_buffer(&self.slots_buf, 0, bytemuck::cast_slice(&self.own.words));
+            }
+            self.own_written = true;
             for (i, e) in self.entries.iter().enumerate() {
                 let off = slot_offsets[i];
                 self.slot_data[off..off + e.slots.len()].copy_from_slice(&e.slots);
             }
-            if total_slots > 0 {
+            if total_slots > slots {
                 queue.write_buffer(
                     &self.slots_buf,
-                    0,
-                    bytemuck::cast_slice(&self.slot_data[..total_slots]),
+                    (slots * 4) as u64,
+                    bytemuck::cast_slice(&self.slot_data[slots..total_slots]),
                 );
             }
         }
@@ -2121,11 +2161,12 @@ impl SceneObjectsGpu {
             self.meta[b + 1] = e.grid[1] as f32;
             self.meta[b + 2] = e.grid[2] as f32;
             self.meta[b + 3] = e.rg as f32;
-            // Texel 1: dims.xyz, recolor slot offset (0 = none)
+            // Texel 1: dims.xyz, the first word of its own palette's table + 1 (0: the world's)
+            let own = e.own.and_then(|k| self.own.at.get(k));
             self.meta[b + 4] = e.dims[0] as f32;
             self.meta[b + 5] = e.dims[1] as f32;
             self.meta[b + 6] = e.dims[2] as f32;
-            self.meta[b + 7] = 0.0;
+            self.meta[b + 7] = own.map_or(0.0, |&at| (at + 1) as f32);
             // Texel 2: rotation quaternion xyzw
             self.meta[b + 8] = x as f32;
             self.meta[b + 9] = y as f32;

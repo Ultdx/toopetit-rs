@@ -16,7 +16,7 @@ struct Params {
 // The palette (phase 20): an entry's look and matter, a look's colour.
 fn entryLook(m: i32) -> i32 { return i32(P.entries[m].x); }
 fn entryMatter(m: i32) -> i32 { return i32(P.entries[m].z); }
-fn lookColor(l: i32) -> vec3f { return P.looks[4 * l].xyz; }
+fn lookColor(l: i32) -> vec3f { return lookPart(l, 0).xyz; }
 // The fog's colour seen along rd (phase 26.2): with the scene's scattering, lit toward the light (sun or moon) by the phase of
 // Henyey-Greenstein (scattering.x its share, scattering.y its anisotropy), so lighter and tinted toward a low sun.
 fn fogLight(rd: vec3f) -> vec3f {
@@ -86,15 +86,20 @@ fn cloudFront(p: vec2f) -> f32 {
 @group(0) @binding(12) var<storage, read> objectSlots: array<i32>;
 const TREE_ID: i32 = 2047;
 fn obj(i: i32, id: i32) -> vec4f { return textureLoad(objects, vec2i(i, id), 0); }
-// The look of cell matter m of object id (phase 20): the object's own when it has looks (recolor/v1: after its entry slots, a byte
-// per entry, texel 1.w = their first word + 1), else the entry's.
+// The looks past the 256 of P.looks (the models with a palette of their own, own.rs): at the head of objectSlots, 20 words each: its four rows as
+// P.looks has them, the word of its first layer and how many it has, its tile + 1 and 1 over its size.
+fn ownRow(w: i32) -> vec4f { return bitcast<vec4f>(vec4i(objectSlots[w], objectSlots[w + 1], objectSlots[w + 2], objectSlots[w + 3])); }
+// Row k of look l: every reading of a look an object may have goes by here (colour, variation; roughness, metal, opacity, intensity; tint, outline;
+// glow, sway).
+fn lookPart(l: i32, k: i32) -> vec4f { if (l < 256) { return P.looks[4 * l + k]; } return ownRow(20 * (l - 256) + 4 * k); }
+// The look of cell matter m of object id: its palette's when it has one of its own (texel 1.w: the first of its 256 words + 1, the
+// look of each cell), else the entry's. (What lets light through and what glows is told by P.entries[m].w for every object: own.rs.)
 fn lookAt(m: i32, id: i32) -> i32 {
-  if (id >= 0 && id != TREE_ID) {
-    let at = i32(obj(1, id).w);
-    if (at > 0) { let w = u32(objectSlots[at - 1 + (m >> 2u)]); let r = i32((w >> (8u * u32(m & 3))) & 255u); if (r > 0) { return r - 1; } }
-  }
+  if (id >= 0 && id != TREE_ID) { let at = i32(obj(1, id).w); if (at > 0) { return objectSlots[at - 1 + m]; } }
   return entryLook(m);
 }
+// The tile of look l: its layer + 1, 1 over its size.
+fn tileOf(l: i32) -> vec4f { if (l < 256) { return SL[l]; } let w = 20 * (l - 256) + 18; return vec4f(bitcast<f32>(objectSlots[w]), bitcast<f32>(objectSlots[w + 1]), 0.0, 0.0); }
 fn rotateQ(v: vec3f, q: vec4f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 @group(1) @binding(0) var viewA: texture_2d<f32>;
 @group(1) @binding(1) var viewB: texture_2d<i32>;
@@ -164,7 +169,7 @@ fn octWord(n: vec3f) -> u32 {
   let a = textureLoad(viewA, q, 0); let b = vec4u(textureLoad(viewB, q, 0));
   let id = i32((b.x >> 22u) | ((b.y >> 22u) << 10u)) - 1;
   if (id < 0) { SO[i] = vec2u(0u); return; }
-  let look = lookAt(i32(b.z >> 24u), id); let sl = SL[look];
+  let look = lookAt(i32(b.z >> 24u), id); let sl = tileOf(look);
   if (sl.x < 0.5) { SO[i] = vec2u(0u); return; }
   // (the point the lighting's ray meets: its pixel jittered as there, the distance of the view's hit)
   let at = vec2f(g.xy) + 0.5 + P.jitter.xy;

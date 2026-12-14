@@ -189,6 +189,12 @@ impl VoxelObject {
         self.id.data().as_ffi()
     }
 
+    /// What its cell `c` shows: its entry's look, or its model's own colour where it has a palette of its own. Its matter is the entry itself,
+    /// `volume.get`, always one of the world's.
+    pub fn look_at<'a>(&self, palette: &'a Palette, c: glam::IVec3) -> Option<&'a tp_voxel::Look> {
+        palette.look_at(&self.volume, c)
+    }
+
     pub fn volume_mut(&mut self) -> &mut SparseVolume {
         self.revision = self.revision.wrapping_add(1);
         Arc::make_mut(&mut self.volume)

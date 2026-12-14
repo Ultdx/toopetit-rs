@@ -164,7 +164,7 @@ impl VoxelWorld {
         let d = glam::IVec3::from_array(dims);
         if o.volume.dims != d {
             o.revision = o.revision.wrapping_add(1);
-            o.volume = Arc::new(SparseVolume::new(d));
+            o.volume = Arc::new(SparseVolume::new(d).painted_as(o.volume.paint.clone()));
         }
         let v = o.volume_mut();
         for (k, runs) in bricks {

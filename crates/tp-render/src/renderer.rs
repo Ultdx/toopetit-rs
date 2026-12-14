@@ -764,6 +764,7 @@ impl VoxelRenderer {
         if !self.surfaces.refresh_table(queue, &self.palette) {
             self.surfaces.bake_for_palette(device, queue, &self.palette, &self.param_buf, &self.layers_buf);
         }
+        self.objects.set_palette(&self.palette, self.surfaces.world_tiles());
     }
 
     /// Load a validated [`LoadedScene`] into the renderer, baking Phase 42 PBR tiles, tufts,
@@ -1002,23 +1003,16 @@ impl VoxelRenderer {
             //  for coarse crown entries so non-fronded bushes/ferns sharing `foliage` are never hidden by `crownAir`)
             if self.options.near_crowns {
                 raw_crowns = rt.job.set_bare(self.foliage.fronded());
-                let mut next_slot = 254u8;
-                let min_slot = self.palette.len().min(254) as u8;
+                let mut slots = crate::own::alias_slots(&self.palette).into_iter();
                 let mut map: rustc_hash::FxHashMap<u8, u8> = rustc_hash::FxHashMap::default();
                 let mut rule_aliases: Vec<Option<(u8, u8)>> = Vec::with_capacity(raw_crowns.len());
                 for &c in &raw_crowns {
                     match c {
                         Some(orig) => {
                             let alias = *map.entry(orig).or_insert_with(|| {
-                                if next_slot >= min_slot {
-                                    let slot = next_slot;
-                                    next_slot = next_slot.saturating_sub(1);
-                                    self.crown_aliases.push((orig, slot));
-                                    slot
-                                } else {
-                                    self.crown_aliases.push((orig, orig));
-                                    orig
-                                }
+                                let slot = slots.next().unwrap_or(orig);
+                                self.crown_aliases.push((orig, slot));
+                                slot
                             });
                             self.crowns.push(Some(alias));
                             rule_aliases.push(Some((orig, alias)));
@@ -1046,6 +1040,7 @@ impl VoxelRenderer {
         // (the scene before's objects freed on a thread of their own: `ville`'s took 20 s on this one)
         crate::drop_later(self.objects.take());
         mark("objects cleared");
+        self.objects.set_palette(&self.palette, self.surfaces.world_tiles());
         self.objects
             .load_built(built, &mut self.tree_lod.store, &self.palette, Some(&scene.volumes));
         self.shadow_boxes = Default::default();
@@ -2362,6 +2357,7 @@ impl VoxelRenderer {
                 &self.view_a,
                 &self.view_b,
                 &self.depth_tex,
+                (&self.objects.objects_tex, &self.objects.slots_buf),
                 &self.options.style,
                 &mut self.timer,
             );

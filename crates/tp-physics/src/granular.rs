@@ -175,6 +175,8 @@ pub struct Grain {
     pub hit: Option<FlightEvent>,
     /// The step it was due for a plan, the points of that step already spent.
     pub due: Option<i64>,
+    /// The colour it shows where its matter's look is not it (`tp_world::tints`; 0: not looked up, 1: its matter's).
+    pub tint: u32,
 }
 
 impl Grain {
@@ -304,11 +306,16 @@ impl Granular {
                 1.0e9,
                 g.material as f32,
                 size,
-                0.0,
+                tinted(g.tint),
             ]);
         }
     }
 
+}
+
+/// A segment's colour (`particle.wgsl`): 0, its matter's.
+fn tinted(tint: u32) -> f32 {
+    if tint > 1 { tint as f32 } else { 0.0 }
 }
 
 /// Visual-only ballistic spall/dust particle (`debris-field.ts`).
@@ -321,6 +328,8 @@ pub struct DustParticle {
     pub material: u8,
     pub size: f32,
     pub rest: bool,
+    /// The colour it shows where its matter's look is not it (`tp_world::tints`; 0: not looked up, 1: its matter's).
+    pub tint: u32,
 }
 
 /// World-space visual spall & dust particle system (packed directly into GPU segments).
@@ -386,6 +395,7 @@ impl DebrisField {
                 material: m.max(1),
                 size,
                 rest: false,
+                tint: 0,
             });
         }
     }
@@ -414,7 +424,7 @@ impl DebrisField {
                 p.die as f32,
                 p.material as f32,
                 p.size,
-                0.0,
+                tinted(p.tint),
             ]);
         }
         out

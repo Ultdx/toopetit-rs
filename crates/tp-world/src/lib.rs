@@ -52,6 +52,7 @@ pub mod world_queries;
 pub mod terrain_islands;
 pub mod terrain_stream;
 pub mod transactions;
+mod tints;
 pub mod vehicle_kits;
 pub mod vehicles_world;
 mod water_off;

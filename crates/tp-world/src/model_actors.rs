@@ -1181,7 +1181,7 @@ impl ModelActors {
                     .map_err(|e| SceneError::validation(format!("unknown material '{entry}': {e}")))
             })
             .map_err(|e| format!("Actor {id}: {e}"))?;
-            let vol = SparseVolume::from_generator(IVec3::from_array(ps.dims.unwrap_or_else(|| maker.dims())), &maker, None);
+            let vol = SparseVolume::from_generator(IVec3::from_array(ps.dims.unwrap_or_else(|| maker.dims())), &maker, None).painted_as(data.paint(Some(k), w.palette));
             let oid = w.objects.insert_with_key(|oid| {
                 let mut obj = VoxelObject::new(oid, ps.id, Mode::Kinematic, vol);
                 obj.position = DVec3::from_array(pos);

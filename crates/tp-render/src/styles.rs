@@ -79,6 +79,7 @@ impl OutlinePassGpu {
         view_a: &wgpu::Texture,
         view_b: &wgpu::Texture,
         depth: &wgpu::Texture,
+        (objects, slots): (&wgpu::Texture, &wgpu::Buffer),
         s: &ImageStyle,
         timer: &mut PassTimer,
     ) {
@@ -111,6 +112,8 @@ impl OutlinePassGpu {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&va) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&vb) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&dv) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&objects.create_view(&Default::default())) },
+                wgpu::BindGroupEntry { binding: 6, resource: slots.as_entire_binding() },
             ],
         });
         let ts = timer.render_writes("outline");

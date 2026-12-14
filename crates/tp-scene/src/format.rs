@@ -1036,6 +1036,10 @@ pub struct SceneDescription {
     /// Its models' data by id, read by `load_scene` (`models::resolve_models`).
     #[serde(skip)]
     pub model_data: FxHashMap<String, std::sync::Arc<crate::models::ModelData>>,
+    /// Its models with a palette of their own, in order, each with its colours: the scene's entry of that name, or one of its own
+    /// (`models::own`).
+    #[serde(skip)]
+    pub own_palettes: Vec<(String, Vec<ScenePaletteItem>)>,
     #[serde(default)]
     pub actors: Option<Vec<Value>>,
     #[serde(default)]

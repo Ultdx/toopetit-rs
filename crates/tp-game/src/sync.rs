@@ -207,17 +207,18 @@ impl WorldSync {
             }
             // (each cloth an object of the renderer's, rigid, what is drawn of it where the cloth is not)
             let mut garments = Vec::new();
-            for g in &a.data.garments {
+            for (k, g) in a.data.garments.iter().enumerate() {
                 let name = format!("{}/{}", a.id, g.cells.name);
                 let Some(pin) = objects.get(g.pin) else { continue };
                 // (made anew for an actor made again under its name)
                 if self.cloths.get(&name).is_none_or(|c| c.1 != a.parts[g.pin]) {
                     let d = g.cells.dims;
                     let mut v = tp_voxel::SparseVolume::new(glam::IVec3::from_array(d));
+                    let cells = a.data.world_cells(&world.palette);
                     g.each(|c, colour| {
-                        let entry = a.data.palette.get(colour as usize - 1).and_then(|e| world.palette.material_index(e.as_str()).ok()).unwrap_or(0);
-                        v.set(c[0] - g.cells.lo[0], c[1] - g.cells.lo[1], c[2] - g.cells.lo[2], entry);
+                        v.set(c[0] - g.cells.lo[0], c[1] - g.cells.lo[1], c[2] - g.cells.lo[2], cells[colour as usize]);
                     });
+                    v.paint = a.data.garment_paint(k, &world.palette);
                     let lo = a.data.parts[g.pin].lo;
                     let corner = DVec3::new((g.cells.lo[0] - lo[0]) as f64, (g.cells.lo[1] - lo[1]) as f64, (g.cells.lo[2] - lo[2]) as f64) * 0.01;
                     renderer.upsert_object_volume(name.clone(), v, (pin.position + pin.rotation * corner).to_array(), pin.rotation.to_array(), None);

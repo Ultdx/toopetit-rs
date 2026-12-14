@@ -50,7 +50,8 @@ in millimetres from the client's origin. Kinds: server→client `state`, `welcom
 | Players (arrival, nickname, departure) | `players` | reliable | the game's list |
 | Each player's public state (the game's: its tool in hand, its swings) | `player-states` | reliable, on change | `GameContext::public_of` |
 | The client's last frame taken (its step, the server's step) | `ack` | latest value | its own character's foresight corrected |
-| The palette past the scene's (a model's, a vehicle's entries) | `palette` | reliable, before any object that uses it | `grow_palette`, the renderer takes it again |
+| The palette past the scene's (a model's, a vehicle's entries, the palettes of models that have their own) | `palette` | reliable, before any object that uses it | `grow_palette`, the renderer takes it again |
+| What a piece of a model with a palette of its own is painted with (the model, its part, the cell of its corner: never its colours) | `paint`, after its object | reliable | `VoxelWorld::paint_named`; kept until its model is there |
 | A characters' model the client's computer lacks | `model` | reliable, asked (`client_tag::MODELS`) | added (`add_model_data`); Erika: 311 KB once |
 | A vehicle made while the world runs | `vehicle` (number, chassis, spec, parts) | reliable, after its objects | `add_mirror_vehicle`: ridden, driven, its seats and wheels known |
 | The vehicles' controls, wheels, riders | `vehicles` | latest value, when they change | wheels, parts and riders posed on the chassis (`pose_mirror_vehicles`) |
@@ -168,6 +169,7 @@ written again.
 | What stops a body, of a scattered plant (`solid`, `collider`) | made again from its rule | made again from its rule | made again from its rule |
 | Craters; edited bricks | `craters`, `bricks` | all of them | `craters`, `col/…` |
 | Objects made or changed, fragments, placed, constructions | `objects`, `regional` | whole | `obj/…` (cells, pose, motion, sleep, supports, lights) |
+| The models' own palettes (`palette.md`), the paint of their pieces | `palette`, `paint` | both | `palette` when one was added, `paint` in `obj/…` and `part/…` |
 | Objects and actors gone | `end`, `gone` | `gone` | `gone`, `actors-gone` |
 | Vehicles (made, wheels, riders) | `vehicle`, `vehicles` | both | `vehicles` (riders with their players) |
 | Actors, limp ones, cut parts | `actors`, `poses` | spawned as they are | `actors`, `part/…`; players' characters with their players |

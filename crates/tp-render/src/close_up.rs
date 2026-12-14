@@ -104,7 +104,7 @@ impl CloseUp {
 
     /// For a palette that grew: a look added to a running world may be the first to ask.
     pub fn of_palette(&mut self, palette: &Palette) {
-        self.wanted |= palette.looks().iter().any(|l| {
+        self.wanted |= palette.looks().iter().chain(crate::own::own_looks(palette)).any(|l| {
             l.translucency.is_some() || l.wear.is_some() || l.grain.is_some() || l.cut.is_some() || masked_by_curve(l.layers.as_deref())
         });
     }

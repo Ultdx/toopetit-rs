@@ -7,7 +7,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use rustc_hash::FxHashMap;
-use tp_voxel::{BlendMode, LAYER_MOST, LAYER_OCTAVES, LayerBasis, LayerNoise, Palette};
+use tp_voxel::{BlendMode, LAYER_MOST, LAYER_OCTAVES, LayerBasis, LayerNoise, Look, LookLayer, Palette};
 
 pub const PALETTE_ENTRIES: usize = 256;
 pub const PALETTE_LOOKS: usize = 256;
@@ -203,6 +203,21 @@ impl Default for GpuParams {
     }
 }
 
+/// A look as the shaders read it: colour, variation; roughness, metal, opacity, intensity; tint, outline; glow, sway.
+pub fn look_rows(l: &Look) -> [[f32; 4]; 4] {
+    let opacity = l.opacity.unwrap_or(1.0) as f32;
+    let outline = l.outline.map(|v| v as f32).unwrap_or(if opacity < 1.0 { 0.0 } else { 1.0 });
+    let row = |v: [f64; 3], w: f32| [v[0] as f32, v[1] as f32, v[2] as f32, w];
+    // (an opaque look without a light of its own has no use of its tint and of its intensity: what it asks for close to, close_up.rs)
+    let close = crate::close_up::look_words(l);
+    [
+        row(l.color, l.variation.unwrap_or(0.0) as f32),
+        [l.roughness.unwrap_or(1.0) as f32, l.metallic.unwrap_or(0.0) as f32, opacity, close.map_or(l.intensity.unwrap_or(0.0) as f32, |w| w[3])],
+        close.map_or_else(|| row(l.tint.unwrap_or(l.color), outline), |w| [w[0], w[1], w[2], outline]),
+        row(l.emission.unwrap_or([0.0; 3]), l.sway.unwrap_or(0.0) as f32),
+    ]
+}
+
 impl GpuParams {
     /// Populate `entries` and `looks` tables directly from a `tp_voxel::Palette`
     /// (`planner.ts:paletteTables` parity). Returns whether any transparent non-water look exists.
@@ -218,14 +233,8 @@ impl GpuParams {
             let matter_idx = m.matter as usize;
             let look = looks.get(look_idx);
             let matter_id = mats.get(matter_idx).map_or("", |mm| mm.id.as_str());
-            let is_clear = look.and_then(|l| l.opacity).unwrap_or(1.0) < 1.0 && matter_id != "water";
-            if is_clear {
-                any_clear = true;
-            }
-            let is_emitter = look
-                .and_then(|l| l.emission)
-                .is_some_and(|em| em.iter().any(|&v| v > 0.0));
-            let flags = (if is_clear { 1 } else { 0 }) + (if is_emitter { 2 } else { 0 });
+            let flags = look.map_or(0, |l| l.light(matter_id));
+            any_clear |= flags & 1 != 0;
             self.entries[e] = [
                 look_idx as f32,
                 if m.smooth == Some(true) { 1.0 } else { 0.0 },
@@ -234,36 +243,13 @@ impl GpuParams {
             ];
         }
 
+        // (the rows no entry has: what light does at the colours of the models' own palettes that stand there)
+        for e in mats.len()..PALETTE_ENTRIES {
+            self.entries[e][3] = palette.light_of(e as u8) as f32;
+        }
+
         for (k, l) in looks.iter().enumerate().take(PALETTE_LOOKS) {
-            let o = 4 * k;
-            let opacity = l.opacity.unwrap_or(1.0) as f32;
-            // (an opaque look without a light of its own has no use of its tint and of its intensity: what it asks for close to, close_up.rs)
-            let close = crate::close_up::look_words(l);
-            let tint = close.map_or_else(|| l.tint.unwrap_or(l.color).map(|v| v as f32), |w| [w[0], w[1], w[2]]);
-            let outline = l
-                .outline
-                .map(|v| v as f32)
-                .unwrap_or(if opacity < 1.0 { 0.0 } else { 1.0 });
-            let em = l.emission.unwrap_or([0.0; 3]);
-            self.looks[o] = [
-                l.color[0] as f32,
-                l.color[1] as f32,
-                l.color[2] as f32,
-                l.variation.unwrap_or(0.0) as f32,
-            ];
-            self.looks[o + 1] = [
-                l.roughness.unwrap_or(1.0) as f32,
-                l.metallic.unwrap_or(0.0) as f32,
-                opacity,
-                close.map_or(l.intensity.unwrap_or(0.0) as f32, |w| w[3]),
-            ];
-            self.looks[o + 2] = [tint[0], tint[1], tint[2], outline];
-            self.looks[o + 3] = [
-                em[0] as f32,
-                em[1] as f32,
-                em[2] as f32,
-                l.sway.unwrap_or(0.0) as f32,
-            ];
+            self.looks[4 * k..4 * k + 4].copy_from_slice(&look_rows(l));
         }
 
         any_clear
@@ -276,6 +262,154 @@ pub struct PackedLayers {
     pub bytes: Vec<u8>,
     /// Bits: `1` fractal, `2` cells, `4` ridged, `8` warp, `16` gradient basis, `32` Phase 42.1 detail.
     pub kinds: u32,
+}
+
+/// Pattern layer `y` of look `l` as the shaders read it (ten rows), and the bits of [`PackedLayers::kinds`] it takes.
+pub fn layer_words(l: &Look, y: &LookLayer) -> ([u32; LAYER_STRIDE], u32) {
+    let (mut words, mut kinds) = ([0u32; LAYER_STRIDE], 0u32);
+    let s = y.scale.as_axes();
+    let gradient = y.basis == Some(LayerBasis::Gradient);
+    let kind: f32 = match y.noise {
+        LayerNoise::Cells => 2.0,
+        LayerNoise::Fractal => {
+            if gradient {
+                4.0
+            } else {
+                1.0
+            }
+        }
+        LayerNoise::Ridged => {
+            if gradient {
+                5.0
+            } else {
+                3.0
+            }
+        }
+    };
+    let octaves = if y.noise == LayerNoise::Cells {
+        1.0
+    } else {
+        y.octaves.unwrap_or(2).min(LAYER_OCTAVES) as f32
+    };
+    let color = y
+        .color
+        .unwrap_or([l.color[0] * 0.7, l.color[1] * 0.7, l.color[2] * 0.7]);
+    let mask = y.mask.as_ref();
+    let axis = mask
+        .and_then(|m| m.facing)
+        .map(|f| f.axis)
+        .unwrap_or([0.0, 1.0, 0.0]);
+    let al = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    let al = if al > 0.0 { al } else { 1.0 };
+
+    let mut mask_bits = 0u32;
+    if mask.and_then(|m| m.facing).is_some() {
+        mask_bits |= 1;
+    }
+    if mask.and_then(|m| m.sky).is_some() {
+        mask_bits |= 2;
+    }
+    if mask.and_then(|m| m.height).is_some() {
+        mask_bits |= 4;
+    }
+    if mask.and_then(|m| m.distance).is_some() {
+        mask_bits |= 8;
+    }
+    if mask.and_then(|m| m.layer).is_some() {
+        mask_bits |= 16;
+    }
+    let curve = mask.and_then(|m| m.curve);
+    if curve.is_some() {
+        mask_bits |= 32;
+    }
+
+    let warp = y.warp.unwrap_or(0.0);
+    kinds |= match kind as u32 {
+        1 => 1,
+        2 => 2,
+        3 => 4,
+        _ => 16,
+    };
+    if warp > 0.0 {
+        kinds |= 8;
+    }
+    if y.low.is_some()
+        || y.crevice.unwrap_or(0.0) > 0.0
+        || y.edge_warp.unwrap_or(0.0) > 0.0
+        || y.edge_vary.unwrap_or(0.0) > 0.0
+    {
+        kinds |= 32;
+    }
+
+    let amount = y.amount.unwrap_or(0.5);
+    let period = s[0].min(s[1]).min(s[2]);
+    let mut put_f = |off: usize, v: f32| {
+        words[off] = v.to_bits();
+    };
+    // vec4 0: kind, 1/sx, 1/sy, 1/sz
+    put_f(0, kind);
+    put_f(1, 1.0 / s[0] as f32);
+    put_f(2, 1.0 / s[1] as f32);
+    put_f(3, 1.0 / s[2] as f32);
+    // vec4 1: color.rgb, amount
+    put_f(4, color[0] as f32);
+    put_f(5, color[1] as f32);
+    put_f(6, color[2] as f32);
+    put_f(7, amount as f32);
+    // vec4 2: octaves, warp, roughness, seed
+    put_f(8, octaves);
+    put_f(9, warp as f32);
+    put_f(10, y.roughness.unwrap_or(0.0) as f32);
+    put_f(11, y.seed.unwrap_or(0) as f32);
+    // vec4 3: edge, edgeShade, period, bump / 100
+    put_f(12, y.edge.unwrap_or(0.0) as f32);
+    put_f(13, y.edge_shade.unwrap_or(0.5) as f32);
+    put_f(14, period as f32);
+    put_f(15, (y.bump.unwrap_or(0.0) / 100.0) as f32);
+    // vec4 4: facing axis xyz, mask_bits
+    put_f(16, (axis[0] / al) as f32);
+    put_f(17, (axis[1] / al) as f32);
+    put_f(18, (axis[2] / al) as f32);
+    put_f(19, mask_bits as f32);
+    // vec4 5: facing from/to, sky from/to
+    let facing = mask.and_then(|m| m.facing);
+    let sky = mask.and_then(|m| m.sky);
+    put_f(20, facing.map_or(0.0, |f| f.from as f32));
+    put_f(21, facing.map_or(1.0, |f| f.to as f32));
+    put_f(22, sky.map_or(0.0, |r| r.from as f32));
+    put_f(23, sky.map_or(1.0, |r| r.to as f32));
+    // vec4 6: height from/to/top, distance from
+    let height = mask.and_then(|m| m.height);
+    let dist = mask.and_then(|m| m.distance);
+    put_f(24, height.map_or(0.0, |h| h.from as f32));
+    put_f(25, height.map_or(1.0, |h| h.to as f32));
+    put_f(26, if height.and_then(|h| h.top) == Some(true) { 1.0 } else { 0.0 });
+    put_f(27, dist.map_or(0.0, |d| d.from as f32));
+    // vec4 7: distance to, layer index/from/to
+    let lref = mask.and_then(|m| m.layer);
+    put_f(28, dist.map_or(1.0, |d| d.to as f32));
+    put_f(29, lref.map_or(-1.0, |r| r.index as f32));
+    put_f(30, lref.map_or(0.0, |r| r.from as f32));
+    put_f(31, lref.map_or(1.0, |r| r.to as f32));
+    // vec4 8 (Phase 42.1): low color, low amount
+    let low = y.low.unwrap_or([0.0; 3]);
+    put_f(32, low[0] as f32);
+    put_f(33, low[1] as f32);
+    put_f(34, low[2] as f32);
+    put_f(
+        35,
+        if y.low.is_some() {
+            y.low_amount.unwrap_or(amount) as f32
+        } else {
+            0.0
+        },
+    );
+    // vec4 9 (Phase 42.1): crevice, edgeWarp, edgeVary, 0
+    put_f(36, y.crevice.unwrap_or(0.0) as f32);
+    put_f(37, y.edge_warp.unwrap_or(0.0) as f32);
+    put_f(38, y.edge_vary.unwrap_or(0.0) as f32);
+    put_f(39, curve.map_or(0.0, crate::close_up::curve_word));
+    (words, kinds)
 }
 
 pub fn pack_layer_tables(palette: &Palette) -> PackedLayers {
@@ -295,148 +429,9 @@ pub fn pack_layer_tables(palette: &Palette) -> PackedLayers {
         for y in &list[..count] {
             let o = LAYER_HEAD * 4 + next * LAYER_STRIDE;
             next += 1;
-            let s = y.scale.as_axes();
-            let gradient = y.basis == Some(LayerBasis::Gradient);
-            let kind: f32 = match y.noise {
-                LayerNoise::Cells => 2.0,
-                LayerNoise::Fractal => {
-                    if gradient {
-                        4.0
-                    } else {
-                        1.0
-                    }
-                }
-                LayerNoise::Ridged => {
-                    if gradient {
-                        5.0
-                    } else {
-                        3.0
-                    }
-                }
-            };
-            let octaves = if y.noise == LayerNoise::Cells {
-                1.0
-            } else {
-                y.octaves.unwrap_or(2).min(LAYER_OCTAVES) as f32
-            };
-            let color = y
-                .color
-                .unwrap_or([l.color[0] * 0.7, l.color[1] * 0.7, l.color[2] * 0.7]);
-            let mask = y.mask.as_ref();
-            let axis = mask
-                .and_then(|m| m.facing)
-                .map(|f| f.axis)
-                .unwrap_or([0.0, 1.0, 0.0]);
-            let al = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-            let al = if al > 0.0 { al } else { 1.0 };
-
-            let mut mask_bits = 0u32;
-            if mask.and_then(|m| m.facing).is_some() {
-                mask_bits |= 1;
-            }
-            if mask.and_then(|m| m.sky).is_some() {
-                mask_bits |= 2;
-            }
-            if mask.and_then(|m| m.height).is_some() {
-                mask_bits |= 4;
-            }
-            if mask.and_then(|m| m.distance).is_some() {
-                mask_bits |= 8;
-            }
-            if mask.and_then(|m| m.layer).is_some() {
-                mask_bits |= 16;
-            }
-            let curve = mask.and_then(|m| m.curve);
-            if curve.is_some() {
-                mask_bits |= 32;
-            }
-
-            let warp = y.warp.unwrap_or(0.0);
-            kinds |= match kind as u32 {
-                1 => 1,
-                2 => 2,
-                3 => 4,
-                _ => 16,
-            };
-            if warp > 0.0 {
-                kinds |= 8;
-            }
-            if y.low.is_some()
-                || y.crevice.unwrap_or(0.0) > 0.0
-                || y.edge_warp.unwrap_or(0.0) > 0.0
-                || y.edge_vary.unwrap_or(0.0) > 0.0
-            {
-                kinds |= 32;
-            }
-
-            let amount = y.amount.unwrap_or(0.5);
-            let period = s[0].min(s[1]).min(s[2]);
-            let mut put_f = |off: usize, v: f32| {
-                words[o + off] = v.to_bits();
-            };
-            // vec4 0: kind, 1/sx, 1/sy, 1/sz
-            put_f(0, kind);
-            put_f(1, 1.0 / s[0] as f32);
-            put_f(2, 1.0 / s[1] as f32);
-            put_f(3, 1.0 / s[2] as f32);
-            // vec4 1: color.rgb, amount
-            put_f(4, color[0] as f32);
-            put_f(5, color[1] as f32);
-            put_f(6, color[2] as f32);
-            put_f(7, amount as f32);
-            // vec4 2: octaves, warp, roughness, seed
-            put_f(8, octaves);
-            put_f(9, warp as f32);
-            put_f(10, y.roughness.unwrap_or(0.0) as f32);
-            put_f(11, y.seed.unwrap_or(0) as f32);
-            // vec4 3: edge, edgeShade, period, bump / 100
-            put_f(12, y.edge.unwrap_or(0.0) as f32);
-            put_f(13, y.edge_shade.unwrap_or(0.5) as f32);
-            put_f(14, period as f32);
-            put_f(15, (y.bump.unwrap_or(0.0) / 100.0) as f32);
-            // vec4 4: facing axis xyz, mask_bits
-            put_f(16, (axis[0] / al) as f32);
-            put_f(17, (axis[1] / al) as f32);
-            put_f(18, (axis[2] / al) as f32);
-            put_f(19, mask_bits as f32);
-            // vec4 5: facing from/to, sky from/to
-            let facing = mask.and_then(|m| m.facing);
-            let sky = mask.and_then(|m| m.sky);
-            put_f(20, facing.map_or(0.0, |f| f.from as f32));
-            put_f(21, facing.map_or(1.0, |f| f.to as f32));
-            put_f(22, sky.map_or(0.0, |r| r.from as f32));
-            put_f(23, sky.map_or(1.0, |r| r.to as f32));
-            // vec4 6: height from/to/top, distance from
-            let height = mask.and_then(|m| m.height);
-            let dist = mask.and_then(|m| m.distance);
-            put_f(24, height.map_or(0.0, |h| h.from as f32));
-            put_f(25, height.map_or(1.0, |h| h.to as f32));
-            put_f(26, if height.and_then(|h| h.top) == Some(true) { 1.0 } else { 0.0 });
-            put_f(27, dist.map_or(0.0, |d| d.from as f32));
-            // vec4 7: distance to, layer index/from/to
-            let lref = mask.and_then(|m| m.layer);
-            put_f(28, dist.map_or(1.0, |d| d.to as f32));
-            put_f(29, lref.map_or(-1.0, |r| r.index as f32));
-            put_f(30, lref.map_or(0.0, |r| r.from as f32));
-            put_f(31, lref.map_or(1.0, |r| r.to as f32));
-            // vec4 8 (Phase 42.1): low color, low amount
-            let low = y.low.unwrap_or([0.0; 3]);
-            put_f(32, low[0] as f32);
-            put_f(33, low[1] as f32);
-            put_f(34, low[2] as f32);
-            put_f(
-                35,
-                if y.low.is_some() {
-                    y.low_amount.unwrap_or(amount) as f32
-                } else {
-                    0.0
-                },
-            );
-            // vec4 9 (Phase 42.1): crevice, edgeWarp, edgeVary, then its mask's curve
-            put_f(36, y.crevice.unwrap_or(0.0) as f32);
-            put_f(37, y.edge_warp.unwrap_or(0.0) as f32);
-            put_f(38, y.edge_vary.unwrap_or(0.0) as f32);
-            put_f(39, curve.map_or(0.0, crate::close_up::curve_word));
+            let (row, its) = layer_words(l, y);
+            words[o..o + LAYER_STRIDE].copy_from_slice(&row);
+            kinds |= its;
         }
     }
 

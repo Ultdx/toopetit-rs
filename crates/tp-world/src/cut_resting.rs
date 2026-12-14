@@ -343,7 +343,8 @@ impl VoxelWorld {
         let name = self.objects[oid].name.clone();
         for piece in pieces {
             let at = to_world(&self.objects[oid], piece.lo.as_dvec3() * 0.01);
-            let vol = piece_volume(piece);
+            let paint = self.objects[oid].volume.paint_from(piece.lo);
+            let vol = piece_volume(piece).painted_as(paint);
             let palette = std::sync::Arc::clone(&self.palette);
             self.objects.insert_with_key(|id| {
                 let mut p = VoxelObject::new(id, piece_name(&name, id), Mode::Static, vol);
@@ -357,7 +358,8 @@ impl VoxelWorld {
         }
         for piece in loose {
             let at = to_world(&self.objects[oid], piece.lo.as_dvec3() * 0.01);
-            let vol = piece_volume(piece);
+            let paint = self.objects[oid].volume.paint_from(piece.lo);
+            let vol = piece_volume(piece).painted_as(paint);
             let (vel, ang) = (self.objects[oid].velocity, self.objects[oid].angular_velocity);
             self.add_fragment(oid, &name, vol, at, rot, vel, ang);
         }
@@ -383,7 +385,7 @@ impl VoxelWorld {
             let o = &self.objects[oid];
             (to_world(o, lo.as_dvec3() * 0.01), o.rotation, o.rests_on, o.name.clone())
         };
-        let vol = cells_volume(cells, lo, hi);
+        let vol = cells_volume(cells, lo, hi).painted_as(self.objects[oid].volume.paint_from(lo));
         let palette = std::sync::Arc::clone(&self.palette);
         self.objects.insert_with_key(|id| {
             let mut p = VoxelObject::new(id, piece_name(&name, id), Mode::Static, vol);
@@ -452,7 +454,7 @@ impl VoxelWorld {
             self.crumble(&parent, &cells);
             return;
         }
-        let vol = cells_volume(&cells, lo, hi);
+        let vol = cells_volume(&cells, lo, hi).painted_as(self.objects[oid].volume.paint_from(lo));
         self.add_fragment(oid, &name, vol, at, rot, vel, ang);
     }
 

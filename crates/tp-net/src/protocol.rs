@@ -103,6 +103,9 @@ pub mod server_tag {
     pub const GONE: u8 = 33;
     /// the caves' water, all of them when one changed (a cell of each, its level and volume, what feeds it)
     pub const CAVES: u8 = 34;
+    /// what an object sent whole just before is painted with (a piece of a model whose palette is its own): its handle, the model, the part of
+    /// it (0: the whole), the cell its corner is
+    pub const PAINT: u8 = 35;
     /// the game's messages (128 to 255)
     pub const GAME: u8 = 128;
 }
@@ -335,6 +338,11 @@ pub fn palette_print(p: &tp_voxel::Palette) -> u64 {
     p.len().hash(&mut h);
     for (i, id, matter, look, _) in p.state().entries {
         (i, id, matter, look).hash(&mut h);
+    }
+    // (and the models' own palettes, where there are some: the entries their cells are)
+    for own in p.own() {
+        own.id.hash(&mut h);
+        own.entries.iter().for_each(|e| (&e.id, e.matter).hash(&mut h));
     }
     h.finish()
 }

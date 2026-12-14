@@ -16,7 +16,7 @@ struct Params {
 // The palette (phase 20): an entry's look and matter, a look's colour.
 fn entryLook(m: i32) -> i32 { return i32(P.entries[m].x); }
 fn entryMatter(m: i32) -> i32 { return i32(P.entries[m].z); }
-fn lookColor(l: i32) -> vec3f { return P.looks[4 * l].xyz; }
+fn lookColor(l: i32) -> vec3f { return lookPart(l, 0).xyz; }
 // The fog's colour seen along rd (phase 26.2): with the scene's scattering, lit toward the light (sun or moon) by the phase of
 // Henyey-Greenstein (scattering.x its share, scattering.y its anisotropy), so lighter and tinted toward a low sun.
 fn fogLight(rd: vec3f) -> vec3f {
@@ -182,13 +182,16 @@ fn crownAir(m: i32, t: f32, v: vec3i) -> bool {
   let q = vec3u((v >> vec3u(3u)) & vec3i(511)); var h = (q.x * 1597334677u) ^ (q.y * 3812015801u) ^ (q.z * 2246822519u); h = (h ^ (h >> 15u)) * 2246822519u;
   return t < mix(crownFrom, crownTo, f32(h >> 16u) / 65535.0);
 }
-// The look of cell matter m of object id (phase 20): the object's own when it has looks (recolor/v1: after its entry slots, a byte
-// per entry, texel 1.w = their first word + 1), else the entry's.
+// The looks past the 256 of P.looks (the models with a palette of their own, own.rs): at the head of objectSlots, 20 words each: its four rows as
+// P.looks has them, the word of its first layer and how many it has, its tile + 1 and 1 over its size.
+fn ownRow(w: i32) -> vec4f { return bitcast<vec4f>(vec4i(objectSlots[w], objectSlots[w + 1], objectSlots[w + 2], objectSlots[w + 3])); }
+// Row k of look l: every reading of a look an object may have goes by here (colour, variation; roughness, metal, opacity, intensity; tint, outline;
+// glow, sway).
+fn lookPart(l: i32, k: i32) -> vec4f { if (l < 256) { return P.looks[4 * l + k]; } return ownRow(20 * (l - 256) + 4 * k); }
+// The look of cell matter m of object id: its palette's when it has one of its own (texel 1.w: the first of its 256 words + 1, the
+// look of each cell), else the entry's. (What lets light through and what glows is told by P.entries[m].w for every object: own.rs.)
 fn lookAt(m: i32, id: i32) -> i32 {
-  if (id >= 0 && id != TREE_ID) {
-    let at = i32(obj(1, id).w);
-    if (at > 0) { let w = u32(objectSlots[at - 1 + (m >> 2u)]); let r = i32((w >> (8u * u32(m & 3))) & 255u); if (r > 0) { return r - 1; } }
-  }
+  if (id >= 0 && id != TREE_ID) { let at = i32(obj(1, id).w); if (at > 0) { return objectSlots[at - 1 + m]; } }
   return entryLook(m);
 }
 fn rotateQ(v: vec3f, q: vec4f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
@@ -645,6 +648,16 @@ fn pcg3(c: vec3i) -> u32 {
 fn hash3(p: vec3f) -> f32 { return f32(pcg3(vec3i(p)) >> 8u) / 16777216.0; }
 struct Layers { head: array<vec4u, 64>, v: array<vec4f, 4000> };
 @group(1) @binding(4) var<uniform> LY: Layers;
+// The layers of look l: where the first is (a row of LY.v, or for a look past 256 a word of objectSlots), how many.
+fn lyHead(l: i32) -> vec2i {
+  if (l < 256) { let hd = LY.head[l >> 2][l & 3]; return vec2i(i32(hd & 0xffffu) * 10, i32(hd >> 16u)); }
+  let w = 20 * (l - 256) + 16; return vec2i(objectSlots[w], objectSlots[w + 1]);
+}
+struct LyRows { a: vec4f, b: vec4f, c: vec4f, d: vec4f, e: vec4f, f: vec4f, g: vec4f, h: vec4f, i: vec4f, j: vec4f };
+fn lyRows(l: i32, start: i32, k: i32) -> LyRows {
+  if (l < 256) { let o = start + k * 10; return LyRows(LY.v[o], LY.v[o + 1], LY.v[o + 2], LY.v[o + 3], LY.v[o + 4], LY.v[o + 5], LY.v[o + 6], LY.v[o + 7], LY.v[o + 8], LY.v[o + 9]); }
+  let w = start + k * 40; return LyRows(ownRow(w), ownRow(w + 4), ownRow(w + 8), ownRow(w + 12), ownRow(w + 16), ownRow(w + 20), ownRow(w + 24), ownRow(w + 28), ownRow(w + 32), ownRow(w + 36));
+}
 fn lyCorner(i: vec3i, s: i32) -> f32 { return f32(pcg3(i + vec3i(s * 7919, s * 104729, s * 1299709)) >> 8u) / 16777216.0; }
 // (its value and its gradient along x, y, z: Quilez's analytic derivatives of the quintic interpolation; computed for the layers in relief
 // only, nothing measurable was saved, 23/11)
@@ -857,8 +870,8 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
   if (h.id < 0) { return skyColor(rd); }
   let look = lookAt(h.material, h.id);
   // (an emitter shows its light: the lamp's look, and any look given an emission, phase 20.2)
-  let glow = P.looks[4 * look + 3].xyz;
-  if (look == 13 || (P.looksOn.z > 0.0 && any(glow > vec3f(0.0)))) { return glow * max(P.looks[4 * look + 1].w, 1.0); }
+  let glow = lookPart(look, 3).xyz;
+  if (look == 13 || (P.looksOn.z > 0.0 && any(glow > vec3f(0.0)))) { return glow * max(lookPart(look, 1).w, 1.0); }
   var base = lookColor(look); let surfHas = surfOn && (surfIn.y & 1u) != 0u; if (surfHas) { base = surfAlbedo(); }
   // Match far coarse voxel canopy albedo to near frond crowns' inner self-shadowing so distant forests blend cleanly.
   if (h.id == TREE_ID && (u32(P.entries[h.material].w) & 4u) != 0u && hitLevel(h) >= 4) {
@@ -873,12 +886,11 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
     let at = select((rotateQ(point - P.eye.xyz, back) * 100.0 + obj(7, oi).xyz + obj(4, oi).xyz) * 0.01, point, h.id == TREE_ID);
     let foot = h.t * 2.0 * P.fov / P.resolution.y; let nl = select(rotateQ(h.n, back), h.n, h.id == TREE_ID);
     let up = select(obj(1, oi).y * 0.01 - at.y, at.y, h.id == TREE_ID);
-    let hd = LY.head[look >> 2][look & 3]; let start = i32(hd & 0xffffu); let count = i32(hd >> 16u);
+    let hd = lyHead(look); let start = hd.x; let count = hd.y;
     var t0 = 0.5; var t1 = 0.5; var grad = vec3f(0.0);
     for (var j = 0; j < 3; j++) {
       if (j >= count) { break; }
-      let o = (start + j) * 10; let a = LY.v[o]; let b = LY.v[o + 1]; let c = LY.v[o + 2]; let d = LY.v[o + 3];
-      let e = LY.v[o + 4]; let mf = LY.v[o + 5]; let mg = LY.v[o + 6]; let mh = LY.v[o + 7]; let lw = LY.v[o + 8]; let lx = LY.v[o + 9];
+      let ly = lyRows(look, start, j); let a = ly.a; let b = ly.b; let c = ly.c; let d = ly.d; let e = ly.e; let mf = ly.f; let mg = ly.g; let mh = ly.h; let lw = ly.i; let lx = ly.j;
       let kind = i32(a.x + 0.5); let seed = i32(c.w + 0.5); let flags = u32(e.w + 0.5);
       // (its mask first: a layer that does not show here costs no noise)
       var m = 1.0;
@@ -930,7 +942,7 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
   // (a look that varies, phase 32.10: read at the point touched, in metres, the same at every level of detail: plaques, tufts faded as they
   // come under the pixel, cell by cell at 1 cm faded sooner; a moving object's in its own frame, no pattern sliding over it: h.local is
   // already in metres, as the cell; read times 0.01, an object's pattern was 100 times too big, its grain blocks of a metre)
-  let vary = P.looks[4 * look].w * P.wet.w;
+  let vary = lookPart(look, 0).w * P.wet.w;
   if (vary > 0.0) {
     let at = select(h.local, point, h.id == TREE_ID);
     let q = at.xz + at.y * 0.37;
@@ -963,7 +975,7 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
   // black stain), plus the least light.
   // (leaves in the wind, phase 32.8: their normal stirred, fast in the gusts, and no cell moved; only a scene that has a wind)
   var lightN = h.n; if (dot(lyBump, lyBump) > 0.0) { let tg = lyBump - h.n * dot(lyBump, h.n); let tl = length(tg); let nb = normalize(h.n - tg * min(1.0, 0.7 / max(tl, 1e-6))); if (dot(nb, -rd) > 0.05) { lightN = nb; } } if (surfHas) { lightN = surfNormal(); }
-  let sway = P.looks[4 * look + 3].w * length(P.wind.xy);
+  let sway = lookPart(look, 3).w * length(P.wind.xy);
   if (sway > 0.0) {
     let q = point * 0.9; let beat = P.windPhase.x * 6.0 + P.windPhase.y * 11.0;
     lightN = normalize(h.n + min(sway * 0.09, 0.45) * vec3f(sin(q.x * 3.1 + q.y * 1.7 + beat), 0.5 * sin(q.y * 2.3 + q.z * 2.9 + P.windPhase.x * 8.0 + P.windPhase.y * 14.0), sin(q.z * 3.7 + q.x * 1.3 - P.windPhase.x * 5.0 - P.windPhase.y * 9.0)));
@@ -977,7 +989,7 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
   // Specular (phase 20.2, options.specular): a look polished (roughness under 1) or metallic, its diffuse part less its metal, the
   // sun's highlight in its shadow, the sky in its reflected direction where the sky reaches (blurred toward the sky's light as it
   // roughens), the point lights' highlights.
-  var lp = P.looks[4 * look + 1]; if (lyRough != 0.0) { lp.x = clamp(lp.x + lyRough, 0.02, 0.999); } if (surfHas) { lp.x = surfRough(); }
+  var lp = lookPart(look, 1); if (lyRough != 0.0) { lp.x = clamp(lp.x + lyRough, 0.02, 0.999); } if (surfHas) { lp.x = surfRough(); }
   let shiny = P.looksOn.x > 0.0 && (lp.x < 0.999 || lp.y > 0.0);
   var f0 = vec3f(0.04); var spec = vec3f(0.0); let v = -rd;
   if (shiny) {
@@ -1388,9 +1400,10 @@ fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
 // left 0.04 ms in the pass it should not be in): a scene that asks for none is compiled without.
 // (a look's own words, packed by close_up.rs where an opaque look without a light of its own has nothing: its tint's three, then its intensity)
 fn closeWord(l: i32, k: i32) -> u32 {
-  if (P.looks[4 * l + 1].z < 0.999 || any(P.looks[4 * l + 3].xyz > vec3f(0.0))) { return 0u; }
-  let t = P.looks[4 * l + 2].xyz;
-  return u32(select(select(select(P.looks[4 * l + 1].w, t.z, k == 2), t.y, k == 1), t.x, k == 0) + 0.5);
+  let one = lookPart(l, 1);
+  if (one.z < 0.999 || any(lookPart(l, 3).xyz > vec3f(0.0))) { return 0u; }
+  let t = lookPart(l, 2).xyz;
+  return u32(select(select(select(one.w, t.z, k == 2), t.y, k == 1), t.x, k == 0) + 0.5);
 }
 fn closeShare(w: u32, k: u32) -> f32 { return f32((w >> (8u * k)) & 255u) / 255.0; }
 // What the pixel's own hit has of them, worked out once after the rays' loop: how its surface turns (1 an edge, -1 a hollow, 0 flat) and the
@@ -1688,9 +1701,9 @@ fn closeRead(h: Hit, p: vec3f, noise: vec2f, skyVis: f32) {
       // (a transparent look, phase 20.2, options.transparency: the view goes on through the cells of its entry, one layer, and
       // what it meets behind is seen through its tint)
       if (P.looksOn.y > 0.0) {
-        let gl = lookAt(h.material, h.id); let gp = P.looks[4 * gl + 1];
+        let gl = lookAt(h.material, h.id); let gp = lookPart(gl, 1);
         if (gp.z < 0.999) {
-          kind = 3; glass = gp.z; glassTint = P.looks[4 * gl + 2].xyz;
+          kind = 3; glass = gp.z; glassTint = lookPart(gl, 2).xyz;
           fresnel = 0.04 + 0.96 * pow(1.0 - abs(dot(dir, h.n)), 5.0);
           ro = p0 + dir * 0.003; skipMat = h.material;
           // Start behind-glass LOD from total optical distance (`hit.t * 100 + t`), not `t = 0`, so distant
@@ -1701,7 +1714,7 @@ fn closeRead(h: Hit, p: vec3f, noise: vec2f, skyVis: f32) {
         }
       }
       // (a polished look of an object, phase 26.3: roughness under P.extras.x; its reflected ray on the mirror's path, 30 m)
-      if (h.id != TREE_ID && P.looks[4 * lookAt(h.material, h.id) + 1].x < P.extras.x) { kind = 4; ro = p0 + h.n * 0.002; dir = reflect(dir, h.n); skip = h.id; maxT = 30.0; t0 = 0.0; rayBias = max(0.0, hit.t * 100.0 - f32(P.treeWrap.w)); stage = 1; treeAsks = false; crownFrom = 0.0; crownTo = 0.0; continue; }
+      if (h.id != TREE_ID && lookPart(lookAt(h.material, h.id), 1).x < P.extras.x) { kind = 4; ro = p0 + h.n * 0.002; dir = reflect(dir, h.n); skip = h.id; maxT = 30.0; t0 = 0.0; rayBias = max(0.0, hit.t * 100.0 - f32(P.treeWrap.w)); stage = 1; treeAsks = false; crownFrom = 0.0; crownTo = 0.0; continue; }
     } else if (stage == 1) {
       second = h; p2 = ro + dir * h.t;
     } else if (stage == 2) {
@@ -1962,7 +1975,7 @@ fn closeRead(h: Hit, p: vec3f, noise: vec2f, skyVis: f32) {
   // (a polished look, phase 26.3: what its reflected ray met in place of the sky its specular took, by Fresnel times what is left of
   // its polish, nothing at the limit (no jump there); where the ray met nothing, the sky as before)
   if (kind == 4 && second.id >= 0) {
-    let look = lookAt(hit.material, hit.id); let lp = P.looks[4 * look + 1];
+    let look = lookAt(hit.material, hit.id); let lp = lookPart(look, 1);
     let w = envBrdf(mix(vec3f(0.04), lookColor(look), lp.y), lp.x, max(dot(hit.n, -rd), 1e-3)) * (1.0 - lp.x / P.extras.x);
     result += w * (met - mix(skyColor(dir), P.skyLight.xyz, lp.x * lp.x) * skyVis);
   }

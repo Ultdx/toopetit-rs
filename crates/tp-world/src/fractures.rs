@@ -406,6 +406,7 @@ impl VoxelWorld {
         let sides = if blast.is_some() { Sides::of(o, at) } else { Sides::default() };
         let parent = GrainParentOf { position: o.position, rotation: o.rotation, velocity: o.velocity };
         let (name, spin, density_scale) = (o.name.clone(), o.angular_velocity, o.density_scale);
+        let paint = o.volume.paint.clone();
         let (regional, middle) = (o.regional.is_some(), o.position + o.rotation * (o.volume.dims.as_dvec3() * (0.5 * VOXEL_SIZE_M)));
 
         // 1. What leaves leaves the object first; one broken whole leaves the world.
@@ -448,6 +449,7 @@ impl VoxelWorld {
                 continue;
             }
             let Some((volume, offset)) = p.to_volume() else { continue };
+            let volume = volume.painted_as(paint.as_ref().map(|p| p.moved(offset)));
             let half = volume.dims.as_dvec3() * 0.5;
             let position = parent.position + parent.rotation * (offset.as_dvec3() * VOXEL_SIZE_M);
             let centre = position + parent.rotation * (half * VOXEL_SIZE_M);
@@ -500,7 +502,7 @@ impl VoxelWorld {
             let strength = (job.cells as f64 / 4e5).clamp(0.15, 0.45);
             // (the colour of its matter, `mainMatterOf(o)`: a pale one for all, a brick wall raised white dust)
             let m = self.main_matter_of(oid);
-            let color = self.palette.look(self.palette.look_of(m)).map_or([0.65, 0.61, 0.55], |l| [l.color[0] as f32, l.color[1] as f32, l.color[2] as f32]);
+            let color = self.palette.colour_of(paint.as_deref(), m).map_or([0.65, 0.61, 0.55], |c| c.map(|v| v as f32));
             self.dust_clouds.push(DustCloudEvent {
                 position: Vec3::new(at.x as f32, at.y as f32, at.z as f32),
                 radius: reach.clamp(0.5, 4.0) as f32,
