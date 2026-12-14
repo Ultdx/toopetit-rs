@@ -73,3 +73,37 @@ pub fn own_tables(palette: &Palette, first_tile: usize) -> OwnTables {
     }
     OwnTables { words, at }
 }
+
+/// The bytes for the crowns' aliases (a row of `P.entries` each, the leaf's own flagged), in the order they are taken: from the last one over the
+/// world's entries, those of no model's colour first (the leaf's row would be read for that colour), the last eight, which tell light what is
+/// clear and what glows (`Palette::light_of`), at the end.
+pub fn alias_slots(palette: &Palette) -> Vec<u8> {
+    let mut held = [false; 256];
+    palette.own().iter().flat_map(|o| &o.cells).for_each(|&c| held[usize::from(c)] = true);
+    let mut slots: Vec<u8> = (palette.len().min(254) as u8..=254).rev().collect();
+    slots.sort_by_key(|&m| if palette.light_of(m) != 0 || m >= 248 { 2 } else { u8::from(held[usize::from(m)]) });
+    slots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tp_voxel::{LookDraft, LookSpec, MaterialRef, OwnPalette};
+
+    #[test]
+    fn a_crowns_alias_keeps_off_the_models_colours() {
+        let mut p = Palette::new();
+        let first = p.len() as u8;
+        assert_eq!(alias_slots(&p).len(), 255 - usize::from(first));
+        assert_eq!(alias_slots(&p)[0], 247, "under those that tell light");
+        let entries = (0..40u8)
+            .map(|k| p.own_entry(&format!("c{k}"), MaterialRef::Id("cloth"), LookSpec::Inline(LookDraft::color([0.02 * f64::from(k), 0.1, 0.2]))).unwrap())
+            .collect();
+        p.put_own(OwnPalette::new("who", entries)).unwrap();
+        let (slots, cells) = (alias_slots(&p), &p.own()[0].cells);
+        let off = slots.iter().take_while(|m| !cells.contains(m)).count();
+        assert_eq!(off, 248 - usize::from(first) - 40, "every byte of no colour first");
+        assert!(slots[off..off + 40].iter().all(|m| cells.contains(m)));
+        assert!(slots[slots.len() - 7..].iter().all(|&m| m >= 248));
+    }
+}

@@ -189,8 +189,10 @@ impl Palette {
     /// over the world's entries (which grow); else in the place of an entry that does as it does, from the last one, never a matter's.
     pub(crate) fn cells_for(&self, entries: &[OwnEntry]) -> Vec<u8> {
         let (first, len) = (256 - self.own_most(), self.len());
+        // (nor that of a smoothed entry, whose row says so: a colour is not)
+        let smooth = |m: u8| self.material(m).is_some_and(|e| e.smooth == Some(true));
         let light: Vec<u32> = (0..=255u8)
-            .map(|m| if usize::from(m) < len { self.light_of(m) } else { u32::from(CLEAR.contains(&usize::from(m))) | u32::from(GLOWING.contains(&usize::from(m))) << 1 })
+            .map(|m| if smooth(m) { 4 } else if usize::from(m) < len { self.light_of(m) } else { u32::from(CLEAR.contains(&usize::from(m))) | u32::from(GLOWING.contains(&usize::from(m))) << 1 })
             .collect();
         let free = ((len + ROOM).min(256)..256).rev();
         let order: Vec<usize> = free.chain((first..len).rev()).chain((len..(len + ROOM).min(256)).rev()).collect();
@@ -296,7 +298,7 @@ pub fn painted(v: &SparseVolume, world: &Palette) -> Option<(usize, SparseVolume
 mod tests {
     use super::*;
     use crate::materials::BUILT_IN;
-    use crate::palette::{LookDraft, LookSpec, MaterialRef, PaletteError, PaletteState};
+    use crate::palette::{LookDraft, LookSpec, MaterialDraft, MaterialRef, PaletteError, PaletteState};
 
     /// Colours by place: 1 or 2, by steps of three cells, none past x = 20.
     struct Steps;
@@ -430,6 +432,10 @@ mod tests {
             for k in 0..n {
                 let mut look = if k % 3 == 0 { glass() } else if k % 3 == 1 { lamp() } else { LookDraft::default() };
                 look.color = [0.004 * k as f64, 0.1, 0.9];
+                if k % 9 == 2 {
+                    p.define_material(MaterialDraft { id: format!("s-{k}"), smooth: Some(true), ..Default::default() }).unwrap();
+                    continue;
+                }
                 p.define_paint(MaterialRef::Id("stone"), LookSpec::Inline(look), Some(&format!("s-{k}"))).unwrap();
             }
             let entries = of(&p);
@@ -443,6 +449,7 @@ mod tests {
             for (k, &c) in own.cells.iter().enumerate() {
                 let want = match k { 3 | 9 | 10 => 1, 4 | 5 => 2, _ => 0 };
                 assert_eq!(p.light_of(c), want, "{n} entries, colour {k} at {c}");
+                assert!(p.material(c).is_none_or(|m| m.smooth != Some(true)), "{n} entries, colour {k} at {c}: not a smoothed one's");
             }
             // (more entries taken since, a vehicle's: the places kept, and what light does there)
             let more = p.len().min(250)..250.min(p.len() + 20);
