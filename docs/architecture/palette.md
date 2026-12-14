@@ -28,7 +28,7 @@ So a byte is copied, coded and compared in some 160 signatures of 43 files, and 
 | What it frees | characters, vehicles' and props' models | the terrain's own biomes | all |
 | CPU memory | nothing per cell; 1 to 3 KB a model | one byte a column, 1 KB a region | a brick 4 to 8 KB (a game of cliffs holds 1.9 GB of heap) |
 | GPU memory | 1 KB a model + 80 bytes a look | 8 free bits of a brick's record | the atlas's plain bricks 4 to 8 KB; the small ones (4 matters in one `u32`) no longer fit their record |
-| Hot loops | none for who has none; a test in the light's rays on the objects' side alone | one shift and one `or` a cell met | twice the bytes of each walk, copy and reduction; physics' tables of 256 become 65,536 or a lookup |
+| Hot loops | none: what a ray asks of a cell it asks as before | one shift and one `or` a cell met | twice the bytes of each walk, copy and reduction; physics' tables of 256 become 65,536 or a lookup |
 | Code moved | models, the renderer's object tables, pieces of a model | generators (both), reduction at a border, terrain reads, rules' names | all of the 160, runs, saves, protocol, baked files, goldens |
 | What breaks for a game | nothing, see below | a terrain cell needs its region to be named | every `u8` it wrote; its saves |
 | By steps | yes, useful alone | after (a), on its tables | no |
@@ -78,13 +78,18 @@ matter where it lies. A model added to a running world takes entries while the s
 player by the look's id, a filter on those names: to be asked of `look_at`, or of the actor hit). In its saves of before, the
 cells of models (a limb hurt, a piece) read as the entries that took their place, as at any entry added to a scene; the scene's own stay.
 
-**In the picture** (`tp_render::own`). Local cells of a painted object: its colours count down from 255, the others are the world's entries (a piece of snow
-on a shoulder, ash); so the built-in water, mirror and light keep their index in every object. At the head of the objects' slots
-(`objectSlots`, bound already: 8 storage buffers and 16 textures are all a browser gives): the looks past 255 with their layers, then 256 words for
-each palette (look, matter, flags). An object's record says where its table is (`obj(1, id).w`, unused until now).
+**In the picture** (`tp_render::own`). At the head of the objects' slots (`objectSlots`, bound already: 8 storage buffers and 16 textures are all a
+browser gives): the looks past 255 with their layers and tiles, then the look of each of 256 cells for each palette. An object's record says where its
+table is (`obj(1, id).w`, unused until now); `lookAt` and `lookPart` read them. A cell of a painted object is one of its colours or an entry of the
+world's (snow on a shoulder, ash), the built-in water, mirror and light at their index in every object. **Which byte a colour takes**
+(`Palette::cells_for`, once, kept as the world's palette grows): one where light does as at that colour, going through or not, glowing or not. A
+ray of light asks `P.entries` that at each cell it meets and must not ask whose the cell is: written so at first, that question alone cost every scene 1 to 3 % of its
+image, own palettes or not, and half the sun's map again.
 
 **Limits.** 256 models a scene. A model's colours: 256 less the last matter's index (219 without a setup). Their looks: 65,000 in all; three layers each, no
-limit in all (the scene's keep their 400). An entry laid on a model since, past 255 less its colours, shows its matter's look. Vehicles read from
+limit in all (the scene's keep their 400). Four transparent colours a model and four that glow
+(more where the scene has such entries): light does not go through the next. An entry laid on a model since, where a colour took its byte, shows its
+matter's look. Vehicles read from
 another scene (`VehicleKit`) still take entries of the world's.
 
 ## Step 2, not built: regions of the terrain
