@@ -117,6 +117,7 @@ zone, grown so that it holds the ledges within the cliff and its brink:
   (1 m); the object's x axis turned to the drop. Each place drawn costs a millisecond or several on a cliff, looked for once by all who place
   the scene's plants (`TerrainMade::ledges`).
 - `slope` is in **degrees**, as it always was: `[0, 2.2]` grows on flat ground only.
+- Sizes and tints drawn for each plant, plants that lean with the ground or that one walks through, two zones for a rule: `plants.md`.
 - `radialArray` and `pathArray` count as `repeat` does among an object's 4 096 nodes.
 
 ## Walking on it

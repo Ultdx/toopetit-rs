@@ -86,6 +86,8 @@ pub struct GpuNodeInstance {
     pub col_x: i32,
     pub col_z: i32,
     pub inst_index: i32,
+    /// How it leans with the ground (`tp_scene::LEAN_UNIT`ths of the direction its upright points to, along x and z; `[0, 0]`: it does not).
+    pub lean: [i16; 2],
 }
 
 /// Optional carve range for one node (`16×16` columns `[lo, hi)` in terrain voxels).
@@ -268,6 +270,8 @@ pub struct GpuTerrainGen {
     statics_max_words: usize,
     paged_initialized: bool,
     paged_max_slots: usize,
+    /// The variants its scene's scatter rules may draw, at most: the table's slots.
+    variants_most: usize,
     free_ranges: Vec<(usize, usize)>,
     far_descs: FxHashMap<u32, [u32; 4]>,
     near_allocs: FxHashMap<u32, (usize, usize)>,
@@ -298,7 +302,8 @@ impl GpuTerrainGen {
         .map_err(|e| RenderError::Config(format!("invalid terrain generator params: {e}")))?;
         params.apply_resolved_grids(&spec.resolved_grids);
         let extent = spec.extent.as_ref().map(|e| (e.min, e.max));
-        Self::new(
+        let leaning = spec.scatter.as_deref().unwrap_or(&[]).iter().any(|r| r.align.is_some_and(|a| a > 0.0));
+        let mut made = Self::new(
             ctx,
             shaders,
             &params,
@@ -306,10 +311,15 @@ impl GpuTerrainGen {
             palette,
             extent,
             spec.material.as_deref().unwrap_or("sand"),
-        )
+            leaning,
+        )?;
+        // (a rule whose plants are each their own, `"variants": 0`, as many as a table of 40 KB more holds)
+        let variants = spec.scatter.as_deref().unwrap_or(&[]).iter().map(|r| if r.variants == Some(0) { 256 } else { r.variants.unwrap_or(8) as usize });
+        made.variants_most = variants.sum::<usize>().max(256);
+        Ok(made)
     }
 
-    /// Build a GPU terrain generator from parsed [`TerrainParams`].
+    /// Build a GPU terrain generator from parsed [`TerrainParams`] (`leaning`: some of the plants it stamps lean with the ground).
     pub fn new(
         ctx: &GpuContext,
         shaders: &mut ShaderLibrary,
@@ -318,6 +328,7 @@ impl GpuTerrainGen {
         palette: &Palette,
         extent: Option<([i32; 2], [i32; 2])>,
         fallback_material: &str,
+        leaning: bool,
     ) -> Result<Self, RenderError> {
         let strata = p.strata.as_deref().unwrap_or(&[]);
         if strata.len() > 4 {
@@ -771,8 +782,8 @@ impl GpuTerrainGen {
             "terrain_gen"
         };
         let module = shaders.get_or_load(&ctx.device, shader_name)?;
-        // (the displacement's code left out of the shader where there is none: it slows every node)
-        let constants = [("DISPLACED", if displaced { 1.0 } else { 0.0 }), ("DSP_TAB", if displaced { DSP_TABLE as f64 } else { 1.0 }), ("DSP_COLS", if displaced { DSP_COLUMNS as f64 } else { 1.0 })];
+        // (the displacement's code left out of the shader where there is none: it slows every node; and that of the plants that lean)
+        let constants = [("LEANING", if leaning { 1.0 } else { 0.0 }), ("DISPLACED", if displaced { 1.0 } else { 0.0 }), ("DSP_TAB", if displaced { DSP_TABLE as f64 } else { 1.0 }), ("DSP_COLS", if displaced { DSP_COLUMNS as f64 } else { 1.0 })];
         let specialized = wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
         let main_pipeline = ctx
             .device
@@ -828,6 +839,7 @@ impl GpuTerrainGen {
             statics_max_words,
             paged_initialized: false,
             paged_max_slots: 0,
+            variants_most: 256,
             free_ranges: Vec::new(),
             far_descs: FxHashMap::default(),
             near_allocs: FxHashMap::default(),
@@ -874,7 +886,17 @@ impl GpuTerrainGen {
         self.params[CANOPY_OFF] = by_cover.len() as u32;
         self.params[CANOPY_OFF + 1] = from as u32;
         for (j, c) in by_cover.iter().enumerate() {
-            let zone = c.zone.map_or(-1.0, |(k, out)| k as f32 + if out { 256.0 } else { 0.0 });
+            // (alone, the zone it keeps out of is the first one's word with 256 over it; beside another, the tenth word)
+            let zone = match (c.zone, c.outside) {
+                (Some(k), _) => k as f32,
+                (None, Some(k)) => k as f32 + 256.0,
+                (None, None) => -1.0,
+            };
+            let outside = c.outside.filter(|_| c.zone.is_some()).map_or(0.0, |k| k as f32 + 1.0);
+            let density = c.density.map_or(0.0, |(k, share)| {
+                let [none, whole] = share.map(|s| (s.clamp(0.0, 1.0) * 255.0).round() as u32);
+                (1 + (k as u32 | none << 8 | whole << 16)) as f32
+            });
             let v = [
                 c.cover as f32,
                 c.base[0] as f32,
@@ -886,8 +908,8 @@ impl GpuTerrainGen {
                 c.entry as f32,
                 c.width as f32,
                 c.max_dim as f32,
-                0.0,
-                0.0,
+                outside,
+                density,
             ];
             for (w, x) in v.iter().enumerate() {
                 self.params[CANOPY_OFF + 4 + 12 * j + w] = x.to_bits();
@@ -1270,7 +1292,7 @@ impl GpuTerrainGen {
         reduced_far: &FxHashMap<u32, VariantCells>,
     ) -> bool {
         if !self.paged_initialized {
-            self.init_paged_statics(ctx, 256, 32 * 1024 * 1024);
+            self.init_paged_statics(ctx, self.variants_most, 32 * 1024 * 1024);
         }
         if (slot as usize) >= self.paged_max_slots {
             return false;
@@ -2106,12 +2128,10 @@ impl GpuTerrainGen {
                 data[o + 12] = ((inst.hi[1] - py as f64) as f32).to_bits();
                 data[o + 13] = ((inst.hi[2] - pz as f64) as f32).to_bits();
                 data[o + 14] = inst.slot;
-                data[o + 15] = instance_threshold(
-                    inst.rule_index,
-                    inst.col_x,
-                    inst.col_z,
-                    inst.inst_index,
-                ) as u32;
+                // (its threshold's byte, then its lean's two counts, 12 bits each)
+                let threshold = instance_threshold(inst.rule_index, inst.col_x, inst.col_z, inst.inst_index) as u32;
+                let [lx, lz] = inst.lean.map(|v| v as i32 as u32 & 0xfff);
+                data[o + 15] = threshold | lx << 8 | lz << 20;
             }
             if let Some(cv) = carve {
                 let base = carve_off + 512 * c_idx;

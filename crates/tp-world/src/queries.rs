@@ -47,7 +47,8 @@ fn body_matter(o: &VoxelObject, point: DVec3, dir: DVec3) -> u8 {
         .unwrap_or(1)
 }
 
-/// Cast a ray against both [`StaticMatter`] (terrain + static objects) and dynamic Rapier bodies, past the objects `skip` names.
+/// Cast a ray against both [`StaticMatter`] (terrain + static objects) and dynamic Rapier bodies, past the objects `skip` names;
+/// `whole`: against what one goes through too.
 #[allow(clippy::too_many_arguments)]
 pub fn raycast_world(
     origin: DVec3,
@@ -59,6 +60,7 @@ pub fn raycast_world(
     objects: &SlotMap<ObjectId, VoxelObject>,
     terrain_origin: DVec3,
     skip: &dyn Fn(ObjectId) -> bool,
+    whole: bool,
 ) -> Option<WorldRayHit> {
     let d = dir.normalize_or_zero();
     if d.length_squared() < 0.5 {
@@ -71,7 +73,11 @@ pub fn raycast_world(
     let hi = origin.max(end) + DVec3::splat(0.2);
 
     let mut cursor = static_matter.cursor();
-    cursor.prepare(lo, hi, true, skip, skip_light_foliage);
+    if whole {
+        cursor.prepare_whole(lo, hi, true, skip, skip_light_foliage);
+    } else {
+        cursor.prepare(lo, hi, true, skip, skip_light_foliage);
+    }
     if let Some(sh) = cursor.ray(origin, d, max_dist_m, true) {
         let hit_pt = origin + d * sh.t;
         let target = match sh {

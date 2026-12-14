@@ -110,6 +110,8 @@ pub struct VoxelObject {
     /// A scattered instance of a terrain column made a world object (`o.scatter`, `stampedAt`): its rule and seed, its column, the
     /// pose it is stamped at in the terrain's render tree, its revision when made (intact while it is the same).
     pub scatter: Option<ScatterMark>,
+    /// What of it stops what meets it, where that is not its cells (`scattered.rs`: its rule's `solid` or `collider`).
+    pub(crate) contact: Option<Arc<crate::scattered::ObjectContact>>,
     pub footprint: Option<crate::supports::Footing>,
     /// The cells removed since the island pass last looked at it (`o.removed`), in the order they went: the seeds of its search and,
     /// when it falls, its hinge (`cut_resting.rs`).
@@ -168,6 +170,7 @@ impl VoxelObject {
             density_scale: 1.0,
             rests_on: None,
             scatter: None,
+            contact: None,
             footprint: None,
             removed: Vec::new(),
             structure: None,

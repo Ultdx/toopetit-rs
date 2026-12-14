@@ -35,7 +35,8 @@ pub type Query<T> = Result<T, Pending>;
 
 /// What a ray or a box meets (`QueryFilter`): the terrain (its columns, the relief where none is loaded), static objects, bodies; only
 /// some matters (ids of matters or entries: their painted entries stand for them); objects ignored by id (the caster's own parts); a column
-/// on its way read as its relief as generated (`relief`).
+/// on its way read as its relief as generated (`relief`); the plants one goes through as well (`whole`: a bush whose scatter rule says it is
+/// not `solid` stops no ray and takes no room otherwise).
 #[derive(Debug, Clone, Default)]
 pub struct QueryFilter {
     pub terrain: Option<bool>,
@@ -44,6 +45,7 @@ pub struct QueryFilter {
     pub matters: Vec<String>,
     pub ignore: Vec<String>,
     pub relief: bool,
+    pub whole: bool,
     /// The animated actors' parts too (where their clip puts them; a limp part is a body): every actor's, or these actors' (`actors`).
     pub actors: ActorsFilter,
     /// Every part of some actors left out, limp or not (`ignoreActors`).
@@ -212,7 +214,12 @@ impl<'w> WorldQueries<'w> {
             (!f.ignore.is_empty() && objects.get(id).is_some_and(|o| f.ignore.iter().any(|x| *x == o.name))) || away.as_ref().is_some_and(|s| among(w, s, id))
         };
         let body_ids = &self.body_ids;
-        c.statics.prepare(lo, hi, f.terrain.unwrap_or(true), |id| ignored(id) || (if body_ids.contains(&id) { !bodies } else { !statics }), false);
+        let skip = |id: ObjectId| ignored(id) || (if body_ids.contains(&id) { !bodies } else { !statics });
+        if f.whole {
+            c.statics.prepare_whole(lo, hi, f.terrain.unwrap_or(true), skip, false);
+        } else {
+            c.statics.prepare(lo, hi, f.terrain.unwrap_or(true), skip, false);
+        }
         c.bodies.prepare(lo, hi, false, |id| ignored(id) || !bodies, false);
     }
 

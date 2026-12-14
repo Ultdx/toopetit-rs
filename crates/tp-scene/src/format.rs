@@ -253,8 +253,24 @@ pub struct ScatterRule {
     pub outside: Option<String>,
     #[serde(default)]
     pub smooth: Option<bool>,
+    /// One number: the size of its prefab. `[least, most]`: each of its variants drawn at a size of its own between them, whatever makes it.
     #[serde(default)]
-    pub scale: Option<f64>,
+    pub scale: Option<ScatterScale>,
+    /// The colours its variants draw.
+    #[serde(default)]
+    pub tint: Option<ScatterTint>,
+    /// `false`: nothing bumps into its plants nor sees them in its way; `{"except": […]}`: into these matters of theirs.
+    #[serde(default)]
+    pub solid: Option<ScatterSolid>,
+    /// The simple shape that stands for its plants' own where something meets them.
+    #[serde(default)]
+    pub collider: Option<ScatterCollider>,
+    /// How far its plants lie along the ground's slope: 0 upright (the default), 1 laid on it.
+    #[serde(default)]
+    pub align: Option<f64>,
+    /// A zone whose weight scales its density.
+    #[serde(default)]
+    pub density_zone: Option<DensityZone>,
     #[serde(default)]
     pub physics: Option<PhysicsSettings>,
     #[serde(default)]
@@ -275,6 +291,85 @@ pub struct ScatterRule {
     #[serde(default)]
     pub ledge: Option<LedgeSpec>,
 }
+
+/// A scatter rule's `scale`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "scale: expected a number (its prefab's size) or [least, most]")]
+pub enum ScatterScale {
+    Of(f64),
+    Between([f64; 2]),
+}
+
+/// A scatter rule's `tint`: a number `t` (its colours from `1 - t` to `1 + t` times as light), or the two colours they are multiplied by at
+/// the ends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "tint: expected a number in (0, 1) or {\"from\": [r, g, b], \"to\": [r, g, b], \"steps\": n, \"of\": [matters]}")]
+pub enum ScatterTint {
+    Shade(f64),
+    Between(TintSpec),
+}
+
+/// The tints between two multipliers of a colour (linear red, green and blue), `steps` of them (3), for the matters or entries `of` its
+/// plants (all they are made of).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TintSpec {
+    pub from: [f64; 3],
+    pub to: [f64; 3],
+    #[serde(default)]
+    pub steps: Option<u32>,
+    #[serde(default)]
+    pub of: Option<Vec<String>>,
+}
+
+/// A scatter rule's `solid`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "solid: expected true, false or {\"except\": [matters one goes through]}")]
+pub enum ScatterSolid {
+    All(bool),
+    Except(SolidExcept),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SolidExcept {
+    pub except: Vec<String>,
+}
+
+/// A scatter rule's `collider`: `"none"`, or an upright cylinder at the foot of its trunk, `[radius, height]` in metres.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "collider: expected \"none\" or {\"cylinder\": [radius, height]}")]
+pub enum ScatterCollider {
+    Named(NamedCollider),
+    Cylinder(CylinderCollider),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NamedCollider {
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CylinderCollider {
+    pub cylinder: [f64; 2],
+}
+
+/// The share of a scatter rule's density kept where a zone's weight is nothing and where it is whole (0 to 1, `[0, 1]` by default), in
+/// proportion between: a wood that thins out into a heath, the heath's bushes coming in where it does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DensityZone {
+    pub zone: String,
+    #[serde(default)]
+    pub share: Option<[f64; 2]>,
+}
+
+/// The tinted entries of a terrain's scatter rules, as the loader wrote them in the palette: by rule, by step, the entries changed and
+/// what they become (no pair: their own colours). Shared, never written in a scene.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ScatterTints(pub Arc<Vec<Vec<Vec<(u8, u8)>>>>);
 
 /// Where a scatter rule's objects look for a ledge (metres): flat over `width` about their foot, within `search` of the place drawn, with
 /// `headroom` of open air over it (default 1). The object's own x axis is turned to the side the ground falls away.
@@ -463,6 +558,8 @@ pub struct TerrainSpec {
     pub resolved_grids: ResolvedGrids,
     #[serde(skip)]
     pub models: ScatteredModels,
+    #[serde(skip)]
+    pub tints: ScatterTints,
     #[serde(skip)]
     pub made: TerrainMade,
 }

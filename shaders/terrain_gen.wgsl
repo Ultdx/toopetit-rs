@@ -274,6 +274,12 @@ fn canopyAt(k: i32, gx: i32, gz: i32, hv: f32) -> f32 {
       let w = f32(zoneWeight(i32(b.z) & 255, wx, wz)) / 255.0;
       p = select(w, 1.0 - w, b.z >= 256.0);
     }
+    // (a second zone, that it keeps out of; one whose weight scales its density: its index, the shares where its weight is nothing and whole)
+    if (c.z > 0.0) { p *= 1.0 - f32(zoneWeight(i32(c.z) - 1, wx, wz)) / 255.0; }
+    if (c.w > 0.0) {
+      let e = u32(c.w) - 1u;
+      p *= mix(f32((e >> 8u) & 255u), f32(e >> 16u), f32(zoneWeight(i32(e & 255u), wx, wz)) / 255.0) / 255.0;
+    }
     let g = max(1, i32(round(c.x / s)));
     let bx = ruleCell(gx, g); let bz = ruleCell(gz, g);
     let u = f32(ruleHash(bx, bz, k * 131 + j * 7919 + 17) >> 8u) / 16777216.0;
@@ -1209,6 +1215,31 @@ fn closedOver(x0: f32, z0: f32, x1: f32, z1: f32) -> bool {
   }
   return m <= R.enThreshold - R.enRamp;
 }
+// (a scatter rule's `align`) Whether plants of this scene lean with the ground: where none does, nothing of what follows is compiled.
+override LEANING: bool = true;
+// The direction the upright of a plant points to, from its record's last word `w`: x and z in 2048ths, 12 bits each and their sign, over
+// the 8 bits of its threshold (tp_scene::scatter::Turn; 0: upright).
+fn leanOf(w: u32) -> vec3f {
+  let x = f32(bitcast<i32>(w << 12u) >> 20u) / 2048.0; let z = f32(bitcast<i32>(w) >> 20u) / 2048.0;
+  return vec3f(x, sqrt(max(0.0, 1.0 - x * x - z * z)), z);
+}
+// A way d of the terrain as the plant that leans to n has it before its yaw, and back.
+fn unlean(n: vec3f, d: vec3f) -> vec3f {
+  let k = 1.0 / (1.0 + n.y);
+  return vec3f((1.0 - n.x * n.x * k) * d.x - n.x * d.y - n.x * n.z * k * d.z, dot(n, d), -n.x * n.z * k * d.x - n.z * d.y + (1.0 - n.z * n.z * k) * d.z);
+}
+fn lean(n: vec3f, d: vec3f) -> vec3f {
+  let k = 1.0 / (1.0 + n.y);
+  return vec3f((1.0 - n.x * n.x * k) * d.x + n.x * d.y - n.x * n.z * k * d.z, -n.x * d.x + n.y * d.y - n.z * d.z, -n.x * n.z * k * d.x + n.z * d.y + (1.0 - n.z * n.z * k) * d.z);
+}
+// The cell, kk voxels wide, of the leaning plant whose record is at b where the middle of cell (x, y, z) of node nd is.
+fn leanCell(b: u32, nd: vec4i, si: i32, x: i32, y: i32, z: i32, kk: f32) -> vec3i {
+  let pi = vec3i(bitcast<i32>(batch[b]), bitcast<i32>(batch[b + 1u]), bitcast<i32>(batch[b + 2u]));
+  let pf = vec3f(bitcast<f32>(batch[b + 3u]), bitcast<f32>(batch[b + 4u]), bitcast<f32>(batch[b + 5u]));
+  let cs = bitcast<f32>(batch[b + 6u]); let sn = bitcast<f32>(batch[b + 7u]);
+  let d = unlean(leanOf(batch[b + 15u]), vec3f((nd.yzw * 16 + vec3i(x, y, z)) * si - pi) + (vec3f(0.5 * f32(si)) - pf));
+  return vec3i(floor(vec3f(cs * d.x - sn * d.z, d.y, sn * d.x + cs * d.z) / kk));
+}
 // Candidate q (an instance whose box meets the node's) has matter in the node: the node's box, in the
 // variant's frame, meets an occupied brick of it (the generator's instanceTouches).
 // Is cell (x, y, z) of node nd (its apron included: -1 … 16) inside a scattered object stamped there? The
@@ -1230,11 +1261,12 @@ fn stampedAt(infoX: u32, infoY: u32, nd: vec4i, si: i32, x: i32, y: i32, z: i32)
     let d = vec3i(i32(statics[desc]), i32(statics[desc + 1u]), i32(statics[desc + 2u]));
     let off = statics[desc + 3u];
     let ddx = f32((nd.y * 16 + x) * si - pi.x) + (0.5 * s - pf.x); let ddz = f32((nd.w * 16 + z) * si - pi.z) + (0.5 * s - pf.z);
-    let vx = i32(floor((cs * ddx - sn * ddz) / kk)); let vz = i32(floor((sn * ddx + cs * ddz) / kk));
-    if (vx < 0 || vz < 0 || vx >= d.x || vz >= d.z) { continue; }
+    var vx = i32(floor((cs * ddx - sn * ddz) / kk)); var vz = i32(floor((sn * ddx + cs * ddz) / kk));
     let ay = f32((nd.z * 16 + y) * si - pi.y) + 0.5 * s;
     let qy = floor(ay / kk);
-    let vy = i32(qy) - select(0, 1, ay - qy * kk < pf.y);
+    var vy = i32(qy) - select(0, 1, ay - qy * kk < pf.y);
+    if (LEANING && (batch[b + 15u] >> 8u) != 0u) { let v = leanCell(b, nd, si, x, y, z, kk); vx = v.x; vy = v.y; vz = v.z; }
+    if (vx < 0 || vz < 0 || vx >= d.x || vz >= d.z) { continue; }
     if (vy < 0 || vy >= d.y) { continue; }
     var m = 0u;
     if (fine) {
@@ -1246,14 +1278,14 @@ fn stampedAt(infoX: u32, infoY: u32, nd: vec4i, si: i32, x: i32, y: i32, z: i32)
     } else {
       let vi = u32(vx + d.x * (vy + d.y * vz));
       m = (statics[(off & 0x7fffffffu) + (vi >> 2u)] >> ((vi & 3u) * 8u)) & 255u;
-      if (m != 0u && off >= 0x80000000u && chanceAt(off, d, vi) <= batch[b + 15u]) { continue; }
+      if (m != 0u && off >= 0x80000000u && chanceAt(off, d, vi) <= (batch[b + 15u] & 255u)) { continue; }
     }
     if (m != 0u) { return true; }
   }
   return false;
 }
 // (phase 41.4) The chance of cell vi of a variant's reduced level (its words at off, bit 31: it has chances), after its cells and their
-// coverage: an instance stamps the cell when its threshold (word 15 of its record) is below it.
+// coverage: an instance stamps the cell when its threshold (the low byte of word 15 of its record) is below it.
 fn chanceAt(off: u32, d: vec3i, vi: u32) -> u32 {
   let n = u32(d.x * d.y * d.z);
   let at = (off & 0x7fffffffu) + (n + 3u) / 4u + select(0u, (n + 7u) / 8u, R.coverOn != 0u);
@@ -1283,11 +1315,13 @@ fn stampNormal(infoX: u32, infoY: u32, nd: vec4i, si: i32, x: i32, y: i32, z: i3
     let d = vec3i(i32(statics[desc]), i32(statics[desc + 1u]), i32(statics[desc + 2u]));
     let off = statics[desc + 3u];
     let ddx = f32((nd.y * 16 + x) * si - pi.x) + (0.5 * s - pf.x); let ddz = f32((nd.w * 16 + z) * si - pi.z) + (0.5 * s - pf.z);
-    let vx = i32(floor(cs * ddx - sn * ddz)); let vz = i32(floor(sn * ddx + cs * ddz));
-    if (vx < 0 || vz < 0 || vx >= d.x || vz >= d.z) { continue; }
+    var vx = i32(floor(cs * ddx - sn * ddz)); var vz = i32(floor(sn * ddx + cs * ddz));
     let ay = f32((nd.z * 16 + y) * si - pi.y) + 0.5 * s;
     let qy = floor(ay);
-    let vy = i32(qy) - select(0, 1, ay - qy < pf.y);
+    var vy = i32(qy) - select(0, 1, ay - qy < pf.y);
+    let leaning = LEANING && (batch[b + 15u] >> 8u) != 0u;
+    if (leaning) { let v = leanCell(b, nd, si, x, y, z, 1.0); vx = v.x; vy = v.y; vz = v.z; }
+    if (vx < 0 || vz < 0 || vx >= d.x || vz >= d.z) { continue; }
     if (vy < 0 || vy >= d.y) { continue; }
     let n0 = (d.x + 15) / 16; let n1 = (d.y + 15) / 16;
     let e = statics[off + u32((vx >> 4u) + n0 * ((vy >> 4u) + n1 * (vz >> 4u)))];
@@ -1300,7 +1334,9 @@ fn stampNormal(infoX: u32, infoY: u32, nd: vec4i, si: i32, x: i32, y: i32, z: i3
     let w = (statics[e + 1024u + (j >> 1u)] >> ((j & 1u) * 16u)) & 0xffffu;
     if ((w & 255u) == 0u) { return vec4f(0.0); }
     let n = decodeN(w & 255u, w >> 8u);
-    return vec4f(cs * n.x + sn * n.z, n.y, -sn * n.x + cs * n.z, 1.0);
+    let m = vec3f(cs * n.x + sn * n.z, n.y, -sn * n.x + cs * n.z);
+    if (leaning) { return vec4f(lean(leanOf(batch[b + 15u]), m), 1.0); }
+    return vec4f(m, 1.0);
   }
   return vec4f(0.0);
 }
@@ -1321,8 +1357,19 @@ fn touches(q: u32, nd: vec4i, si: i32) -> bool {
     let v = vec2f(cs * dx - sn * dz, sn * dx + cs * dz);
     mn = min(mn, v); mx = max(mx, v);
   }
-  let b0 = vec3i(max(0, i32(floor(mn.x / 16.0))), max(0, i32(floor((f32(lo.y - pi.y) - pf.y) / 16.0))), max(0, i32(floor(mn.y / 16.0))));
-  let b1 = vec3i(min(n.x - 1, i32(floor(mx.x / 16.0))), min(n.y - 1, i32(floor((f32(hi.y - pi.y) - pf.y) / 16.0))), min(n.z - 1, i32(floor(mx.y / 16.0))));
+  var b0 = vec3i(max(0, i32(floor(mn.x / 16.0))), max(0, i32(floor((f32(lo.y - pi.y) - pf.y) / 16.0))), max(0, i32(floor(mn.y / 16.0))));
+  var b1 = vec3i(min(n.x - 1, i32(floor(mx.x / 16.0))), min(n.y - 1, i32(floor((f32(hi.y - pi.y) - pf.y) / 16.0))), min(n.z - 1, i32(floor(mx.y / 16.0))));
+  if (LEANING && (batch[b + 15u] >> 8u) != 0u) {
+    let to = leanOf(batch[b + 15u]);
+    var least = vec3f(1e30); var most = vec3f(-1e30);
+    for (var c = 0u; c < 8u; c++) {
+      let w = select(lo, hi, (vec3u(c) & vec3u(1u, 2u, 4u)) != vec3u(0u));
+      let d = unlean(to, vec3f(w - pi) - pf);
+      let v = vec3f(cs * d.x - sn * d.z, d.y, sn * d.x + cs * d.z);
+      least = min(least, v); most = max(most, v);
+    }
+    b0 = max(vec3i(0), vec3i(floor(least / 16.0))); b1 = min(n - vec3i(1), vec3i(floor(most / 16.0)));
+  }
   for (var z = b0.z; z <= b1.z; z++) {
     for (var y = b0.y; y <= b1.y; y++) {
       for (var x = b0.x; x <= b1.x; x++) { if (statics[grid + u32(x + n.x * (y + n.y * z))] != 0u) { return true; } }
@@ -1716,15 +1763,20 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     let d = vec3i(i32(statics[desc]), i32(statics[desc + 1u]), i32(statics[desc + 2u]));
     let off = statics[desc + 3u];
     let ddx = f32((nd.y * 16 + x) * si - pi.x) + (0.5 * s - pf.x); let ddz = f32((nd.w * 16 + z) * si - pi.z) + (0.5 * s - pf.z);
-    let vx = i32(floor((cs * ddx - sn * ddz) / kk)); let vz = i32(floor((sn * ddx + cs * ddz) / kk));
-    if (vx < 0 || vz < 0 || vx >= d.x || vz >= d.z) { continue; }
+    var vx = i32(floor((cs * ddx - sn * ddz) / kk)); var vz = i32(floor((sn * ddx + cs * ddz) / kk));
+    let leaning = LEANING && (batch[b + 15u] >> 8u) != 0u;
+    if (!leaning && (vx < 0 || vz < 0 || vx >= d.x || vz >= d.z)) { continue; }
     for (var y = c0.y; y < c1.y; y++) {
       // floor((A - fraction) / kk), A exact (an integer and half a cell): objects stand on whole
       // heights, the cell centres fall on the variant's cell edges, and the generator's position is a
       // hair off its integer (1626.0000000000002): its side of the edge decides.
       let ay = f32((nd.z * 16 + y) * si - pi.y) + 0.5 * s;
       let qy = floor(ay / kk);
-      let vy = i32(qy) - select(0, 1, ay - qy * kk < pf.y);
+      var vy = i32(qy) - select(0, 1, ay - qy * kk < pf.y);
+      if (leaning) {
+        let v = leanCell(b, nd, si, x, y, z, kk); vx = v.x; vy = v.y; vz = v.z;
+        if (vx < 0 || vz < 0 || vx >= d.x || vz >= d.z) { continue; }
+      }
       if (vy < 0 || vy >= d.y) { continue; }
       var m = 0u;
       if (fine) {
@@ -1737,7 +1789,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
         let vi = u32(vx + d.x * (vy + d.y * vz));
         m = (statics[(off & 0x7fffffffu) + (vi >> 2u)] >> ((vi & 3u) * 8u)) & 255u;
         // (phase 41.4: a cell with a chance, stamped when the instance's threshold is below it)
-        if (m != 0u && off >= 0x80000000u && chanceAt(off, d, vi) <= batch[b + 15u]) { continue; }
+        if (m != 0u && off >= 0x80000000u && chanceAt(off, d, vi) <= (batch[b + 15u] & 255u)) { continue; }
       }
       if (m == 0u) { continue; }
       let i = u32(x + 16 * y + 256 * z); let sh = (i & 3u) * 8u;

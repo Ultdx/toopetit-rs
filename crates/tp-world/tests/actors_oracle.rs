@@ -811,6 +811,7 @@ fn query_filter(v: &Value) -> tp_world::QueryFilter {
         relief: v.get("relief").and_then(Value::as_bool).unwrap_or(false),
         actors: actors_filter(v.get("actors")),
         ignore_actors: actors_filter(v.get("ignoreActors")),
+        ..Default::default()
     }
 }
 

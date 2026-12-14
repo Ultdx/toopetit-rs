@@ -1,0 +1,103 @@
+# Plants: what a scatter rule says of them
+
+A terrain's `scatter[]` grows plants (prefabs, generated trees, the scene's models) by a density, points, or around others. This page holds
+what tells them apart, how they lie, where they grow, and what of them stops what meets them. The example is `scenes/test-plants.json` (its
+models drawn by `cargo run --release -p tp-scene --example plant_models`); the checks are `crates/tp-scene/tests/scatter_plants.rs`,
+`crates/tp-world/tests/thicket.rs`, `crates/tp-net/tests/plants.rs` and `crates/tp-render/tests/plants_gpu.rs`. The ledges, the models and the
+surfaces a rule grows on are in `terrain.md`.
+
+```json
+{"id": "mastic", "generator": {"type": "model", "params": {"model": "mastic"}}, "density": 0.55, "variants": 8, "placeMode": "centre", "sink": 0.03,
+ "zone": "wood", "outside": "path", "densityZone": {"zone": "wood", "share": [0.1, 1]},
+ "scale": [0.6, 1.35], "tint": {"from": [0.8, 0.92, 0.85], "to": [1.45, 1.15, 0.9], "steps": 3, "of": ["mastic-dark", "mastic", "mastic-light"]},
+ "align": 0, "solid": false}
+```
+
+| Of a rule | What it says | Default |
+| --- | --- | --- |
+| `solid` | `false`: nothing bumps into its plants nor sees them in its way. `{"except": ["foliage"]}`: nor into these matters of theirs (a matter's id stands for every entry painted on it) | `true` |
+| `collider` | `"none"`, as `solid: false`; `{"cylinder": [radius, height]}` (metres, up to 5 and 40): an upright cylinder about the foot of the trunk stands for the whole plant. Not with `solid` | its cells |
+| `scale` | `[least, most]`, 0.5 to 2: a size for each variant. (One number is, as it was, the size of its prefab) | its own |
+| `tint` | `t` (0 to 1): its colours from `1 - t` to `1 + t` times as light. Or `from` and `to`, what multiplies their linear red, green and blue at the two ends; `steps`, 2 to 8; `of`, the matters or entries it changes | none; 3 steps; all it is made of |
+| `align` | 0 to 1: how much of the ground's slope it leans by, 45 degrees at most | 0, upright |
+| `zone`, `outside` | The zone it grows in and the one it keeps out of, each by its weight, now together too | anywhere |
+| `densityZone` | A zone whose weight scales its density, from `share[0]` where it is nothing to `share[1]` where it is whole | `[0, 1]` |
+
+Wrong values stop the load with the rule's name and the reason.
+
+## Variants: a drawing, a size and a tint
+
+A plant names its variant by its rule and a seed, as it always did. **Its size and its tint are the seed's**: the nodes of every level, the object
+it becomes, the network and the saves have them without a word more. A rule draws as many of each as it has `variants` (8, at most 64 with these
+options): sizes evenly spread between the two ends by their logarithm, tints in turn. `"variants": 1` with a range is refused.
+
+**Sizes are made once, at 1 cm**, not read by a scale at each cell. A cell cannot be three quarters of one: read by the nearest cell, a twig was cut every
+fourth cell at 0.8 and doubled every fourth at 1.25. `plants::resized` puts each cell where it falls and, enlarging, fills the place left between two cells
+that touched: what is a cell thick stays so at every size, what touched still does; what is thicker grows or shrinks. A leaf is therefore as
+thick on a small bush as on a large one, and a small one looks denser. Prefabs drawn by their shapes (`voxel-object` documents, parts), `solid`
+and `superellipsoid` are **made at their size** instead, nothing resampled.
+
+**Tints are entries of the palette.** A cell is a byte, its colour its entry's: each tint of each matter is a copy of its entry with another
+colour, the same matter (what burns, weighs, crumbles is unchanged), written after the scene's own entries, which keep their places. The far levels,
+the cut pieces, the grains carry them like any other. **A palette holds 255**: 3 tints of 4 matters take 8 (the middle one, when it multiplies by 1, is
+the plant's own). Rules that ask for the same tint of the same entry share it. The crown of a generated `tree` cannot be tinted: near the eye
+it is fronds, whose colour is their shape's.
+
+**The same plant is held once.** A model is the same cells whatever the seed: the variants of a rule and the rules that scatter it share its
+volume, its levels and its place on the card, for each size and tint. (Eight variants of a model without `scale` nor `tint` were eight copies.)
+
+## Leaning
+
+`align` reads the ground's slope under the plant's own width (a metre at most), the lesser of its two sides: a crest, a furrow or a brink leans
+nothing. The plant is turned about the middle of its foot, its yaw first: a true rotation, which the object it becomes has too. On a `ledge`, level
+by what it is, it does nothing; a generated `tree` is refused it (its fronds stand upright). The lean is counted in 2048ths of the direction its upright points to, 12 bits along x and along z in the last
+word of the GPU's record of an instance, which holds its threshold: the CPU turns by the same counts. `override LEANING` leaves this out of the
+shader of the scenes that do not ask for it.
+
+## What stops what meets a plant
+
+Walkers, bodies, wheels, sight rays (`raycast`, `reach`, `WorldQueries`), the camera and the places things are put down at read the static matter: it
+has, for a rule with `solid` or `collider`, **another volume than the plant's cells**, made once a variant by the thread that makes its cells, or none.
+A plant that lets all through is not in its index at all: a thicket costs a walker nothing.
+
+The cells are still there for who asks:
+- digging, cutting, blasts, fire and the grains they throw work on them;
+- `VoxelWorld::raycast_whole` and `reach_whole`, `QueryFilter::whole`, `StaticCursor::prepare_whole` meet them: what a tool that cuts a bush, or a game that names what is looked at, asks.
+
+A plant once cut, dug or blasted keeps `solid` (what is left of a bush still lets one through), but a cylinder says nothing of a stump: its cells
+do. One that falls is a body like another. `VoxelObject::lets_through` tells a game which are gone through.
+
+## Where they grow
+
+`zone` and `outside` draw by their weights, one draw each. `densityZone` is a third: with `share: [1, 0.2]` in a wood's zone, the grass of a heath goes on
+under its trees, five times thinner, and comes back as the wood thins out, over the zone's `transition`. The far canopy (past the stamped levels) reads the three;
+it draws generated trees alone, as before: a scattered model is not drawn past the stamped levels.
+
+## Memory of the far plants
+
+A region of 16 × 16 columns lists its plants for the nodes far from the eye: 72 bytes each (`scatter::Plant`), no name. `RegionInstance` is the same
+whole, made where one is asked for. A region of 24 plants or fewer has no search grid.
+
+## What it costs
+
+A variant, by its size (`scatter_plants.rs`, `variants_cost`; the models of `test-plants`, near the eye on the card):
+
+| | Cells | At 1 cm | Its levels | On the card |
+| --- | ---: | ---: | ---: | ---: |
+| A bush, 124 × 84 × 128, at 0.6 | 24 000 | 232 KB | 43 KB | 290 KB |
+| as drawn | 65 400 | 712 | 186 | 890 |
+| at 1.35 | 152 000 | 1 436 | 467 | 1 795 |
+| A pine of 3 m, at 0.6 | 71 900 | 1 272 | 507 | 1 590 |
+| as drawn | 164 300 | 3 648 | 2 308 | 4 560 |
+| at 1.35 | 369 600 | 6 692 | 5 703 | 8 365 |
+
+`variants` is the price of variety: eight sizes of that bush from 0.6 to 1.35 hold what eight other models would, some 8 MB on the card when all are near: many for small plants, two
+or three for a tree. Once made, none costs the generator more than another: its cells are read in place, whatever its size and tint.
+
+Placing is not slower: 60 × 60 m of a game's wooded hills, 56 rules, five runs in turn on a busy machine, the least of each: 95 ms for its trees against 109 the
+engine before, 152 against 187 with the bushes, 200 against 239 with all.
+
+A size is resampled once, on a thread: some milliseconds for the bush, some tens for the pine at its largest.
+
+A walk in the wood of `test-plants`: its 139 plants are 139 objects of the static matter when all are solid, 24 as their rules say. What a step costs the walker
+both ways, on an idle machine only: `cargo test --release -p tp-world --test thicket -- --ignored --nocapture`.
