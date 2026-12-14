@@ -92,10 +92,10 @@ fn ownRow(w: i32) -> vec4f { return bitcast<vec4f>(vec4i(objectSlots[w], objectS
 // Row k of look l: every reading of a look an object may have goes by here (colour, variation; roughness, metal, opacity, intensity; tint, outline;
 // glow, sway).
 fn lookPart(l: i32, k: i32) -> vec4f { if (l < 256) { return P.looks[4 * l + k]; } return ownRow(20 * (l - 256) + 4 * k); }
-// The look of cell matter m of object id: its palette's when it has one of its own (texel 1.w: the first of its 256 words + 1; an entry each: its
-// look, its matter << 16, its flags << 24: those of P.entries[m].w, 8 for a colour of its own), else the entry's.
+// The look of cell matter m of object id: its palette's when it has one of its own (texel 1.w: the first of its 256 words + 1, the
+// look of each cell), else the entry's. (What lets light through and what glows is told by P.entries[m].w for every object: own.rs.)
 fn lookAt(m: i32, id: i32) -> i32 {
-  if (id >= 0 && id != TREE_ID) { let at = i32(obj(1, id).w); if (at > 0) { return objectSlots[at - 1 + m] & 0xffff; } }
+  if (id >= 0 && id != TREE_ID) { let at = i32(obj(1, id).w); if (at > 0) { return objectSlots[at - 1 + m]; } }
   return entryLook(m);
 }
 // The tile of look l: its layer + 1, 1 over its size.

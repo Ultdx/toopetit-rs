@@ -1419,8 +1419,8 @@ fn brick_edits(old: &SparseVolume, new: &SparseVolume) -> Vec<(BrickKey, Option<
 
 /// The light of a volume's glowing cells (their mean place, in the object's own metres from its corner, and mean colour), if any.
 fn detect_emissive_light(vol: &SparseVolume, palette: &Palette, own: Option<usize>) -> Option<ScenePointLight> {
-    let own = own.and_then(|k| palette.own().get(k));
-    let look_of = |m: u8| match own.and_then(|o| o.of_cell(m)).map(|e| &e.look) {
+    let own = own.and_then(|k| palette.own().get(k)).map(|o| o.by_cell());
+    let look_of = |m: u8| match own.and_then(|o| o[usize::from(m)]).map(|e| &e.look) {
         Some(OwnLook::Own(l)) => Some(l),
         Some(OwnLook::World(l)) => palette.look(*l),
         None => palette.look(palette.look_of(m)),
@@ -2193,11 +2193,11 @@ impl SceneObjectsGpu {
             self.meta[b + 25] = hi[1];
             self.meta[b + 26] = hi[2];
             self.meta[b + 27] = slot_offsets[i] as f32;
-            // Texel 7: eye fraction, smooth mode (1 all, 0 per-matter, -1 none; 2 and -2, the same of an object whose palette is its own)
+            // Texel 7: eye fraction, smooth mode (1 all, 0 per-matter, -1 none)
             self.meta[b + 28] = (local_eye.x - b0) as f32;
             self.meta[b + 29] = (local_eye.y - b1) as f32;
             self.meta[b + 30] = (local_eye.z - b2) as f32;
-            self.meta[b + 31] = (e.smooth_mode * if own.is_some() { 2 } else { 1 }) as f32;
+            self.meta[b + 31] = e.smooth_mode as f32;
             // Texels 8..9: motion delta (static = 0)
             for k in 32..40 {
                 self.meta[b + k] = 0.0;

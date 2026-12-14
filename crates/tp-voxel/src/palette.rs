@@ -446,7 +446,12 @@ impl Palette {
             return Err(PaletteError::PaintOnAir);
         }
         if let Some(k) = self.own.iter().position(|o| o.id == own.id) {
-            return if *self.own[k] == own { Ok(k) } else { Err(PaletteError::OwnConflict(own.id)) };
+            return if self.own[k].entries == own.entries { Ok(k) } else { Err(PaletteError::OwnConflict(own.id)) };
+        }
+        // (another world's come with their places: the same in every picture of it)
+        let mut own = own;
+        if own.cells.len() != own.entries.len() {
+            own.cells = self.cells_for(&own.entries);
         }
         self.own.push(Arc::new(own));
         self.version += 1;

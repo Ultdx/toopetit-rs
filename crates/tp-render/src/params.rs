@@ -203,12 +203,6 @@ impl Default for GpuParams {
     }
 }
 
-/// What a ray of the light asks of an entry of look `l` on matter `matter`: 1 it goes through it, 2 it glows.
-pub fn look_flags(l: &Look, matter: &str) -> u32 {
-    let clear = l.opacity.unwrap_or(1.0) < 1.0 && matter != "water";
-    u32::from(clear) | u32::from(l.emission.is_some_and(|em| em.iter().any(|&v| v > 0.0))) << 1
-}
-
 /// A look as the shaders read it: colour, variation; roughness, metal, opacity, intensity; tint, outline; glow, sway.
 pub fn look_rows(l: &Look) -> [[f32; 4]; 4] {
     let opacity = l.opacity.unwrap_or(1.0) as f32;
@@ -237,7 +231,7 @@ impl GpuParams {
             let matter_idx = m.matter as usize;
             let look = looks.get(look_idx);
             let matter_id = mats.get(matter_idx).map_or("", |mm| mm.id.as_str());
-            let flags = look.map_or(0, |l| look_flags(l, matter_id));
+            let flags = look.map_or(0, |l| l.light(matter_id));
             any_clear |= flags & 1 != 0;
             self.entries[e] = [
                 look_idx as f32,
@@ -245,6 +239,11 @@ impl GpuParams {
                 matter_idx as f32,
                 flags as f32,
             ];
+        }
+
+        // (the rows no entry has: what light does at the colours of the models' own palettes that stand there)
+        for e in mats.len()..PALETTE_ENTRIES {
+            self.entries[e][3] = palette.light_of(e as u8) as f32;
         }
 
         for (k, l) in looks.iter().enumerate().take(PALETTE_LOOKS) {

@@ -55,7 +55,7 @@ pub fn own_palette(id: &str, colours: &[ScenePaletteItem], world: &Palette) -> R
         ScenePaletteItem::Ref(e) => Ok(world.entry_as_own(world.material_index(e.as_str()).map_err(no)?)),
         ScenePaletteItem::Inline(e) => world.own_entry(&e.id, MaterialRef::Id(&e.matter), e.look.as_look_spec()).map_err(no),
     });
-    Ok(OwnPalette { id: id.to_string(), entries: entries.collect::<Result<_, _>>()? })
+    Ok(OwnPalette::new(id, entries.collect::<Result<_, _>>()?))
 }
 
 /// A model's colours as its scene writes them over its file's (`palette`): each names one of them, once.
@@ -108,9 +108,9 @@ impl ModelData {
     /// The cell a picture has for each of its colours (colour `c` at `c`): of its own palette, else the world's entry of that id.
     pub fn drawn_cells(&self, palette: &Palette) -> [u8; 256] {
         let mut out = [0u8; 256];
-        let own = palette.own_of(&self.id).is_some();
+        let own = palette.own_of(&self.id);
         for (k, id) in self.palette.iter().enumerate().take(255) {
-            out[k + 1] = if own { OwnPalette::cell(k as u8 + 1) } else { palette.material_index(id.as_str()).unwrap_or(0) };
+            out[k + 1] = own.map_or_else(|| palette.material_index(id.as_str()).unwrap_or(0), |o| o.cell(k as u8 + 1));
         }
         out
     }

@@ -92,7 +92,7 @@ struct Outline { a: vec4f, b: vec4f, c: vec4f };
 // The outline's weight of matter m of object id: its entry's look's, or its own palette's when the object has one (lookAt, lookPart in the rays).
 fn outlineOf(m: i32, id: i32) -> f32 {
   var l = entryLook(m);
-  if (id >= 0 && id != 2047) { let at = i32(textureLoad(objects, vec2i(1, id), 0).w); if (at > 0) { l = objectSlots[at - 1 + m] & 0xffff; } }
+  if (id >= 0 && id != 2047) { let at = i32(textureLoad(objects, vec2i(1, id), 0).w); if (at > 0) { l = objectSlots[at - 1 + m]; } }
   if (l < 256) { return P.looks[4 * l + 2].w; }
   return bitcast<f32>(objectSlots[20 * (l - 256) + 11]);
 }

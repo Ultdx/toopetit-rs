@@ -182,23 +182,11 @@ fn ownRow(w: i32) -> vec4f { return bitcast<vec4f>(vec4i(objectSlots[w], objectS
 // Row k of look l: every reading of a look an object may have goes by here (colour, variation; roughness, metal, opacity, intensity; tint, outline;
 // glow, sway).
 fn lookPart(l: i32, k: i32) -> vec4f { if (l < 256) { return P.looks[4 * l + k]; } return ownRow(20 * (l - 256) + 4 * k); }
-// The look of cell matter m of object id: its palette's when it has one of its own (texel 1.w: the first of its 256 words + 1; an entry each: its
-// look, its matter << 16, its flags << 24: those of P.entries[m].w, 8 for a colour of its own), else the entry's.
+// The look of cell matter m of object id: its palette's when it has one of its own (texel 1.w: the first of its 256 words + 1, the
+// look of each cell), else the entry's. (What lets light through and what glows is told by P.entries[m].w for every object: own.rs.)
 fn lookAt(m: i32, id: i32) -> i32 {
-  if (id >= 0 && id != TREE_ID) { let at = i32(obj(1, id).w); if (at > 0) { return objectSlots[at - 1 + m] & 0xffff; } }
+  if (id >= 0 && id != TREE_ID) { let at = i32(obj(1, id).w); if (at > 0) { return objectSlots[at - 1 + m]; } }
   return entryLook(m);
-}
-// Whether a ray of skipMat goes through matter m of object id, whose palette is its own (a smooth mode of 2 or -2: own): a colour of its own is no
-// other object's matter (skipOf tells them apart); the built-in ones are the same for all.
-fn ownPasses(m: i32, skipMat: i32, id: i32) -> bool {
-  if (skipMat == -1) { return false; }
-  let at = i32(obj(1, id).w); let w = u32(objectSlots[at - 1 + m]); let f = w >> 24u;
-  if (skipMat >= 0) { return skipMat == select(m, m + (at << 8u), (f & 8u) != 0u); }
-  return select((f & 1u) != 0u, (f & 3u) != 0u, skipMat == -3);
-}
-fn passes(m: i32, skipMat: i32, own: bool, id: i32) -> bool {
-  if (own && m > 36) { return ownPasses(m, skipMat, id); }
-  return m == skipMat || (skipMat <= -2 && skipThrough(m, skipMat));
 }
 fn rotateQ(v: vec3f, q: vec4f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 fn boxRange(ro: vec3f, rd: vec3f, lo: vec3f, hi: vec3f) -> vec2f {
@@ -493,7 +481,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
       let info = brickInfo(n.x);
       m = cellIn(info, c);
       // (skipMat -2: the light's rays go through every transparent look; -3 also through the emitters, a light's own: phase 20.2)
-      if (passes(m, skipMat, objects && abs(view.normals) > 1, view.id) || (view.crowns && crownAir(m, t, v))) { m = 0; }
+      if (m == skipMat || (skipMat <= -2 && skipThrough(m, skipMat)) || (view.crowns && crownAir(m, t, v))) { m = 0; }
       if (m == 0) {
         let bits = info.xy;
         let sb = c >> vec3u(2u); let bit = sb.x + (sb.y << 2u) + (sb.z << 4u);
@@ -503,7 +491,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
         else if ((P.treeFlags & 256) != 0 && blockAir(info, c)) { skip = vec3i(2 << u32(level)); skipLo = lo + ((c & vec3i(~1)) << vec3u(u32(level))); if (STEP_KINDS) { stepKind(5, level); } }
         else { skip = vec3i(1 << u32(level)); skipLo = lo + (c << vec3u(u32(level))); if (STEP_KINDS) { stepKind(6, level); } }
       }
-    } else if (n.x < 0 && !passes(-n.x, skipMat, objects && abs(view.normals) > 1, view.id) && !(view.crowns && crownAir(-n.x, t, v))) { m = -n.x; }
+    } else if (n.x < 0 && -n.x != skipMat && !(skipMat <= -2 && skipThrough(-n.x, skipMat)) && !(view.crowns && crownAir(-n.x, t, v))) { m = -n.x; }
     if (STEP_KINDS && m > 0) { stepKind(7, level); } else if (STEP_KINDS && !clear && n.x == 0) { stepKind(3, level); }
     // Stored normal of the cell's block of 2³ (smooth matter), else the face.
     var hn = normal; var stored = 0;
@@ -564,7 +552,7 @@ fn trace(ro: vec3f, rd: vec3f, skip: i32, skipMat: i32, maxT: f32, t0: f32) -> H
     var view: TreeView;
     let slots = obj(0, id); let rotation = obj(2, id); let eye = obj(4, id); let lo = obj(5, id); let hi = obj(6, id); let f = obj(7, id);
     view.base = vec3i(eye.xyz); view.frac = f.xyz; view.root = i32(eye.w); view.R = i32(lo.w); view.rot = vec4f(-rotation.xyz, rotation.w);
-    view.lo = lo.xyz * 100.0; view.hi = hi.xyz * 100.0; view.id = id; view.grid = vec3i(slots.xyz); view.Rg = i32(slots.w); view.slots = i32(hi.w); view.normals = select(min(-abs(i32(f.w)), -1), i32(f.w), (P.treeFlags & 8) != 0); view.crowns = obj(3, id).x > 0.0;
+    view.lo = lo.xyz * 100.0; view.hi = hi.xyz * 100.0; view.id = id; view.grid = vec3i(slots.xyz); view.Rg = i32(slots.w); view.slots = i32(hi.w); view.normals = select(-1, i32(f.w), (P.treeFlags & 8) != 0); view.crowns = obj(3, id).x > 0.0;
     treeTrace(view, ro, rd, &hit, objT0 * 100.0, 0.0, skipMat, true);
   }
   return hit;

@@ -3,9 +3,12 @@
 //!
 //! **In the world** a cell of a model's own colour is the entry it is painted on (`cloth`, `plastic`): always right in the world's palette, for
 //! the physics, for who reads a cell, on the ground where it falls. The volume carries its paint: where its colours are read, and which of
-//! them its corner is. **In the picture** ([`painted`]) the colours stand in the cells, counted down from 255: a cell `256 - c` is colour `c`
-//! of the object's own palette, any other is the world's entry of that index (snow on a shoulder, ash; the built-in water, mirror and
-//! light keep theirs in every object).
+//! them its corner is. **In the picture** ([`painted`]) the colours stand in the cells, at the bytes [`OwnPalette::cells`] gives them: any other
+//! is the world's entry of that index (snow on a shoulder, ash; the built-in water, mirror and light keep theirs in every object).
+//!
+//! Those bytes are chosen so that a ray of light, which only asks whether it goes through a cell and whether it glows, asks the world's table
+//! for every object alike: a colour takes the place of an entry that does as it does. That test is made at each cell a ray meets; one more
+//! there, for who has a palette of its own, cost every scene 2 to 3 % of its image.
 //!
 //! Paint holds where the cell is still of the matter its colour was made on: what is laid, burnt or built there shows as what it is.
 
@@ -35,34 +38,63 @@ pub struct OwnEntry {
     pub look: OwnLook,
 }
 
+impl Look {
+    /// What a ray of light asks of an entry of this look on matter `matter`: 1 it goes through it, 2 it glows.
+    pub fn light(&self, matter: &str) -> u32 {
+        let clear = self.opacity.unwrap_or(1.0) < 1.0 && matter != "water";
+        u32::from(clear) | u32::from(self.emission.is_some_and(|e| e.iter().any(|&v| v > 0.0))) << 1
+    }
+}
+
+/// The last bytes, where the world has no entry: in a picture, the colours light goes through, and those that glow. A model has as many of
+/// each that light knows for what they are; those after cast a shadow.
+const CLEAR: std::ops::RangeInclusive<usize> = 252..=255;
+const GLOWING: std::ops::RangeInclusive<usize> = 248..=251;
+/// The free bytes over the world's entries left to those it may still take (a vehicle's of another scene).
+const ROOM: usize = 32;
+
 /// A model's own palette: its colours in their order (colour `c`, from 1, is `entries[c - 1]`). It takes no entry and no look of the world's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OwnPalette {
     /// Its model's id.
     pub id: String,
     pub entries: Vec<OwnEntry>,
+    /// The cell a picture has for each of them, given when a [`Palette`] takes it and kept as that one grows.
+    #[serde(default)]
+    pub cells: Vec<u8>,
 }
 
 impl OwnPalette {
+    pub fn new(id: impl Into<String>, entries: Vec<OwnEntry>) -> Self {
+        Self { id: id.into(), entries, cells: Vec::new() }
+    }
+
     /// Colour `c` (from 1).
     pub fn colour(&self, c: u8) -> Option<&OwnEntry> {
         self.entries.get(usize::from(c).checked_sub(1)?)
     }
 
     /// The cell a picture has for colour `c` (0: none).
-    pub fn cell(c: u8) -> u8 {
-        0u8.wrapping_sub(c)
+    pub fn cell(&self, c: u8) -> u8 {
+        usize::from(c).checked_sub(1).and_then(|k| self.cells.get(k)).copied().unwrap_or(0)
     }
 
-    /// The colour a picture's cell is of, `None` for an entry of the world's.
-    pub fn of_cell(&self, cell: u8) -> Option<&OwnEntry> {
-        self.colour(Self::cell(cell))
+    /// The colour each cell of a picture is of, `None` for an entry of the world's.
+    pub fn by_cell(&self) -> [Option<&OwnEntry>; 256] {
+        let mut out = [None; 256];
+        for (&c, e) in self.cells.iter().zip(&self.entries) {
+            out[usize::from(c)] = Some(e);
+        }
+        out
     }
 
-    /// What shows where a world's cell is the entry of each index, unpainted: itself, or its matter where the colours take its place.
+    /// What shows where a world's cell is the entry of each index, unpainted: itself, or its matter where a colour takes its place.
     fn kept(&self, world: &Palette) -> [u8; 256] {
-        let first = 256 - self.entries.len();
-        std::array::from_fn(|m| if m < first { m as u8 } else { world.matter_of(m as u8) })
+        let mut out: [u8; 256] = std::array::from_fn(|m| m as u8);
+        for &c in &self.cells {
+            out[usize::from(c)] = world.matter_of(c);
+        }
+        out
     }
 }
 
@@ -140,6 +172,46 @@ impl SparseVolume {
 }
 
 impl Palette {
+    /// What a ray of light does at cell `m` of any picture ([`Look::light`]): the table's word the shaders ask.
+    pub fn light_of(&self, m: u8) -> u32 {
+        match self.material(m) {
+            Some(e) => self.light(e.look, e.matter),
+            None if self.own().is_empty() => 0,
+            None => u32::from(CLEAR.contains(&usize::from(m))) | u32::from(GLOWING.contains(&usize::from(m))) << 1,
+        }
+    }
+
+    fn light(&self, look: u8, matter: u8) -> u32 {
+        self.look(look).map_or(0, |l| l.light(self.material(matter).map_or("", |m| m.id.as_str())))
+    }
+
+    /// The cells of a picture for `entries`, each where light does as at that colour: of the bytes no entry has, from the last one, a little
+    /// over the world's entries (which grow); else in the place of an entry that does as it does, from the last one, never a matter's.
+    pub(crate) fn cells_for(&self, entries: &[OwnEntry]) -> Vec<u8> {
+        let (first, len) = (256 - self.own_most(), self.len());
+        let light: Vec<u32> = (0..=255u8)
+            .map(|m| if usize::from(m) < len { self.light_of(m) } else { u32::from(CLEAR.contains(&usize::from(m))) | u32::from(GLOWING.contains(&usize::from(m))) << 1 })
+            .collect();
+        let free = ((len + ROOM).min(256)..256).rev();
+        let order: Vec<usize> = free.chain((first..len).rev()).chain((len..(len + ROOM).min(256)).rev()).collect();
+        let mut taken = [false; 256];
+        entries
+            .iter()
+            .map(|e| {
+                let does = match &e.look {
+                    OwnLook::Own(l) => l.light(self.material(self.matter_of(e.matter)).map_or("", |m| m.id.as_str())),
+                    OwnLook::World(l) => self.light(*l, self.matter_of(e.matter)),
+                };
+                // (one that glows and is clear: light goes through it)
+                let does = if does & 1 != 0 { 1 } else { does };
+                let find = |does: Option<u32>| order.iter().copied().find(|&m| !taken[m] && does.is_none_or(|d| light[m] == d));
+                let m = find(Some(does)).or_else(|| find(Some(0))).or_else(|| find(None)).unwrap_or(0);
+                taken[m] = true;
+                m as u8
+            })
+            .collect()
+    }
+
     /// The own palette volume `v` is painted with, its rank among [`Palette::own`].
     pub fn own_of_volume(&self, v: &SparseVolume) -> Option<(usize, &OwnPalette)> {
         let id = v.paint.as_ref()?.colours.palette();
@@ -197,7 +269,7 @@ pub fn painted(v: &SparseVolume, world: &Palette) -> Option<(usize, SparseVolume
         let [x, y, z] = key.coords();
         paint.colours.colours(paint.at + IVec3::new(x as i32, y as i32, z as i32) * 16, &mut colours);
         for (m, &c) in cells.iter_mut().zip(colours.iter()) {
-            *m = if c != 0 && matters[c as usize] == *m && *m != 0 { OwnPalette::cell(c) } else { kept[*m as usize] };
+            *m = if c != 0 && matters[c as usize] == *m && *m != 0 { own.cell(c) } else { kept[*m as usize] };
         }
     };
     for (&key, b) in &v.bricks {
@@ -259,7 +331,7 @@ mod tests {
         let cloth = p.material_index("cloth").unwrap();
         let first = p.own_entry("steps-c0", MaterialRef::Id("cloth"), LookSpec::Inline(red())).unwrap();
         let second = OwnEntry { id: "steps-c1".into(), ..p.entry_as_own(250) };
-        p.put_own(OwnPalette { id: "steps".into(), entries: vec![first, second] }).unwrap();
+        p.put_own(OwnPalette::new("steps", vec![first, second])).unwrap();
         (p, cloth, 250)
     }
 
@@ -289,7 +361,7 @@ mod tests {
         assert!(matches!(q.put_own(other), Err(PaletteError::OwnFull { .. })));
         assert_eq!(q.own_entry("a", MaterialRef::Index(0), LookSpec::Inline(red())).map(|e| e.matter), Ok(0));
         let air = q.own_entry("a", MaterialRef::Index(0), LookSpec::Inline(red())).unwrap();
-        assert_eq!(q.put_own(OwnPalette { id: "air".into(), entries: vec![air] }), Err(PaletteError::PaintOnAir));
+        assert_eq!(q.put_own(OwnPalette::new("air", vec![air])), Err(PaletteError::PaintOnAir));
     }
 
     #[test]
@@ -302,18 +374,19 @@ mod tests {
         }
         // (laid on it since: no colour of the model's, and one whose index the colours take in a picture)
         v.set(0, 0, 0, snow);
-        v.set(1, 0, 0, 254);
+        let cells = p.own()[0].cells.clone();
+        v.set(1, 0, 0, cells[1]);
         v.set(3, 0, 0, cloth);
         let (rank, drawn) = painted(&v, &p).unwrap();
         assert_eq!((rank, drawn.solid_count, drawn.paint.is_none()), (0, v.solid_count, true));
-        assert_eq!(drawn.get(2, 0, 0), 255, "the first colour");
-        assert_eq!(drawn.get(3, 1, 0), 254, "the second");
+        assert_eq!(drawn.get(2, 0, 0), cells[0], "the first colour");
+        assert_eq!(drawn.get(3, 1, 0), cells[1], "the second");
         assert_eq!(drawn.get(0, 0, 0), snow);
-        assert_eq!(drawn.get(1, 0, 0), p.material_index("stone").unwrap(), "its matter's look: entry 254 is a colour's place here");
+        assert_eq!(drawn.get(1, 0, 0), p.material_index("stone").unwrap(), "its matter's look: that entry's place is a colour's here");
         assert_eq!(drawn.get(3, 0, 0), cloth, "cloth laid where the model is of another matter");
         assert_eq!(drawn.get(25, 0, 0), cloth, "past the model");
         v.each(|x, y, z, _| {
-            let own = p.own()[0].of_cell(drawn.get(x, y, z));
+            let own = p.own()[0].by_cell()[usize::from(drawn.get(x, y, z))];
             let shown = p.look_at(&v, IVec3::new(x, y, z)).unwrap();
             match own.map(|e| &e.look) {
                 Some(OwnLook::Own(l)) => assert_eq!(l, shown),
@@ -322,6 +395,9 @@ mod tests {
             }
         });
         assert_eq!(p.look_at(&v, IVec3::new(2, 3, 3)).unwrap().color, [0.9, 0.0, 0.0]);
+
+        // (its clear colour where light goes through, its other where it does not; nothing of the world's table changed for them)
+        assert_eq!((p.light_of(cells[0]), p.light_of(cells[1])), (1, 0));
 
         // A piece from cell (5, 7, 3) on: painted as it was there.
         let lo = IVec3::new(5, 7, 3);
@@ -338,5 +414,45 @@ mod tests {
         assert_eq!(p.colour_of(None, cloth), p.look(p.look_of(cloth)).map(|l| l.color));
         v.paint = None;
         assert!(painted(&v, &p).is_none());
+    }
+
+    #[test]
+    fn each_colour_takes_a_place_where_light_does_as_at_it() {
+        let glass = || LookDraft { color: [0.5; 3], opacity: Some(0.4), ..Default::default() };
+        let lamp = || LookDraft { color: [0.5; 3], emission: Some([1.0, 0.8, 0.2]), ..Default::default() };
+        let of = |p: &Palette| {
+            let one = |k: usize, l: LookDraft| p.own_entry(&format!("c{k}"), MaterialRef::Id("plastic"), LookSpec::Inline(l)).unwrap();
+            (0..30).map(|k| one(k, match k { 3 | 9 | 10 => glass(), 4 | 5 => lamp(), _ => LookDraft::color([0.03 * k as f64; 3]) })).collect::<Vec<_>>()
+        };
+        for n in [0, 60, 200, 218] {
+            // (a scene of n entries, its last ones a glass, a lamp and plain ones in turn: what would show through a character)
+            let mut p = Palette::new();
+            for k in 0..n {
+                let mut look = if k % 3 == 0 { glass() } else if k % 3 == 1 { lamp() } else { LookDraft::default() };
+                look.color = [0.004 * k as f64, 0.1, 0.9];
+                p.define_paint(MaterialRef::Id("stone"), LookSpec::Inline(look), Some(&format!("s-{k}"))).unwrap();
+            }
+            let entries = of(&p);
+            p.put_own(OwnPalette::new("who", entries)).unwrap();
+            let own = p.own()[0].clone();
+            let mut seen = own.cells.clone();
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen.len(), 30, "{n}: each its own");
+            assert!(seen[0] >= BUILT_IN as u8, "{n}: never a matter's");
+            for (k, &c) in own.cells.iter().enumerate() {
+                let want = match k { 3 | 9 | 10 => 1, 4 | 5 => 2, _ => 0 };
+                assert_eq!(p.light_of(c), want, "{n} entries, colour {k} at {c}");
+            }
+            // (more entries taken since, a vehicle's: the places kept, and what light does there)
+            let more = p.len().min(250)..250.min(p.len() + 20);
+            for k in more {
+                p.define_paint(MaterialRef::Id("stone"), LookSpec::Inline(LookDraft { color: [0.001 * k as f64, 0.7, 0.2], ..glass() }), Some(&format!("v-{k}"))).unwrap();
+            }
+            assert_eq!(p.own()[0], own);
+            if n != 218 {
+                assert!(own.cells.iter().enumerate().all(|(k, &c)| (p.light_of(c) == 1) == matches!(k, 3 | 9 | 10)), "{n}, grown");
+            }
+        }
     }
 }
