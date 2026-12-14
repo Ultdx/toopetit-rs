@@ -5564,3 +5564,55 @@ were checked, their tests not run. `cargo check` of the workspace and of the cor
   not looked at in a picture.
 - No frame time was measured. The times above were taken with others at work: indications, to be run again alone (the walk of the game's hills above all).
 - The game was neither run nor compiled against this engine. `tp-voxel`'s tests were last run on the first state of this work; nothing of that crate changed.
+
+### Session 53, Lot F — 13–14/12/2026 : Matters Seen Close
+
+**Asked:** what brings a matter near the photographs of limestone coves, each kept only if its picture is better: paler edges and darker hollows, no stripes on gentle
+slopes, the sun through leaves, wet rock at the water's edge, a colour that knows the rock's cut, a grain finer than 1 cm.
+
+**Done** (`docs/architecture/matters.md`, example `scenes/test-matters.json`): `wear` (edges, hollows, their reach) and a layer's `mask.curve`, `grain`, `cut` (a shade a block, warmer
+fissures), `translucency`, all of a look; `water.sea.wet` of a scene. `tp_voxel::close` (what a look may ask), `tp_render::close_up` (its words, the scene's), the same text in
+both `ray_phase42` shaders, under `override MATTERS`.
+
+**Where the values went:** `Params` as it was. A look's own in the tint and the intensity of an opaque look without emission (nothing read them), a layer's curve in its last free float, the
+scene's in the contact shadows' own uniform (16 bytes to 33 KB, 32 of them the sea's map at a bit a cell). No new binding: the pass has the 16 textures and the 8 storage
+buffers of a browser already.
+
+**Scenes without the options:** `tp-bench gpu`, 240 frames, no anti-aliasing, the engine before against this one: `mountains`, `test-landscape`, `test-cliffs`, `test-light`, `test-patterns`,
+`test-materials`, `test-models`: not one pixel differs, as before against itself. `test-forest` 5 pixels, `dunes` and `lab` fewer than between two runs of the engine before. Their lighting pass: 0.01 to
+0.02 ms more of 2.32 (`test-cliffs`, A-B five times, 200 images each). It was 0.04 as first written: `if (MATTERS && x)` goes through a variable, and the driver kept something of it;
+`if (MATTERS) { if (x) … }` does not.
+
+**Measured**, the lighting pass, 1280 × 720, RTX 2070, medians of 60 images, the card held alone:
+
+| | The pass before | With every option | Of it |
+| --- | ---: | ---: | --- |
+| A wall 5 m away, filling the image | 3.58 | 5.67 | `cut` 1.1, `wear` 0.5, `translucency` 0.3, `grain` 0.1 |
+| Pines against the sun | 2.23 | 3.56 | 0.7, 0.3, 0.36, 0.1 |
+| The cove from 40 m | 3.11 | 5.36 | |
+
+A whole load with `tp-app` and its picture 5 s after: 12.5 s before, 12.8 without an option, 13.2 with all; with the
+lighting's programs made anew, 18.5 and 20.2 s before, 17.3 and 17.4, 18.9 and 16.6 (others at work on the processor: within its noise).
+
+**The stripes are not light.** The smoother normals were made first (`evenSlopes`: the plane through 14 points seen around, for a surface nearly along a voxel's axis). They drew pebbles as
+shards; held to what is truly a plane, the stripes were still there and the rest no better, for 1 ms. Then only told apart, by drawing each cell's entry and the normals: the normals are smooth, and each step of
+1 cm shows a line of limestone on shingle. Where the displacement acts weakly it lifts a column by a voxel here and there, and the matter it adds over the relief is the rock under the layers.
+Keeping the surface's matter for two voxels over the relief removes them all, the cliffs unchanged (a private copy of the shader; `stripes-generator-as-is-and-fixed.png`). The lines were given
+to who owns the generator. *Looking for what draws a thing before mending it would have saved the option.*
+
+**Dropped:**
+- `evenSlopes`, above.
+- The cut's work shared by the four pixels of a quad through derivatives: 1.19 ms where each pixel doing its own costs 0.63 (the card runs every pixel's branch for all).
+- The cut in the generator's integers: three times the pass. In floats, by the same hashes: a test compares its fissures with `Displacements::depth`.
+- Both families of joints where a wall faces between them: twice the cost. One or the other by the pixel's draw, which the TAA blends.
+- The same grain all over: plaster. Rougher here, smoother there.
+- A `surface` tile for the grain: it replaces the layers of the look, and the pass has no texture left to bind.
+
+**Left:**
+- `cut` is dear for what it shows at noon. The generator could pay it once: a rule of `displacement` with `"tones"`, entries drawn by the block's hash, and one for the depth of a
+  fissure; the pass would then pay nothing. It needs `dspDepth` to return the block's hash and its fissure's hollow beside the depth (`dspTab` holds two depths of 16 bits a word: twice the table, and the
+  workgroup's memory is the limit), the same in `displacement.rs`, and room in the palette.
+- Combs of 1 to 2 cells on some walls and teeth at the foot of others are the displaced relief's own cells, not their shading.
+- Edges are read in the image: nothing is known of what stands behind a branch or past the image's side.
+- Wet rock: the terrain alone, not the objects; it does not shine as wet rock does, beyond the sky at a grazing look.
+- A matter's `grain` has one shape, rounded pits: bark and wood would want theirs along a direction.

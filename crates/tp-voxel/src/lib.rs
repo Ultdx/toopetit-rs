@@ -10,6 +10,7 @@
 //! - Owned `Palette` & all 37 built-in physical/visual materials (`0..37`)
 
 pub mod brick;
+pub mod close;
 pub mod hull_foot;
 pub mod islands;
 pub mod materials;
@@ -28,6 +29,7 @@ pub use brick::{
     VOXEL, VOXEL_F32, clear_around, clear_around_u64, count_solid_cells, subblock_mask,
     subblock_mask_u64, uniform_material_of,
 };
+pub use close::{CURVE_REACH, CurveRamp, LookCut, LookGrain, LookWear, masked_by_curve, validate_close};
 pub use materials::{
     BUILT_IN, BlendMode, BurnSpec, CrumbleSpec, EntryRef, FacingRamp, FlawCracksSpec,
     FlawLeanSpec, FlawPitsSpec, FlawSettings, FlawStainsSpec, FlawWornSpec, FractureSpec,

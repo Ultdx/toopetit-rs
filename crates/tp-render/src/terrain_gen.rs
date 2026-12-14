@@ -319,6 +319,12 @@ impl GpuTerrainGen {
         Ok(made)
     }
 
+    /// The displaced relief's frame and rules as the generator reads them (`Displacements::words`), none where nothing is displaced.
+    pub(crate) fn displacement_words(&self) -> Vec<[i32; DISPLACE_WORDS]> {
+        let n = self.params[DSP_OFF] as usize;
+        (0..n).map(|j| std::array::from_fn(|k| self.params[DSP_OFF + 4 + DISPLACE_WORDS * j + k] as i32)).collect()
+    }
+
     /// Build a GPU terrain generator from parsed [`TerrainParams`] (`leaning`: some of the plants it stamps lean with the ground).
     pub fn new(
         ctx: &GpuContext,

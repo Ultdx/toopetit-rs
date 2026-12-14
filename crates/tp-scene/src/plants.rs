@@ -658,6 +658,10 @@ fn tinted(palette: &mut Palette, entry: u8, by: [f64; 3]) -> Result<u8, tp_voxel
         blend: look.blend,
         layers,
         surface: look.surface,
+        translucency: look.translucency,
+        wear: look.wear,
+        grain: look.grain,
+        cut: look.cut,
     };
     palette.define_paint(MaterialRef::Index(entry), there.map_or(LookSpec::Inline(draft), LookSpec::Index), Some(&id))
 }

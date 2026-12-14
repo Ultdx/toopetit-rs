@@ -237,7 +237,9 @@ impl GpuParams {
         for (k, l) in looks.iter().enumerate().take(PALETTE_LOOKS) {
             let o = 4 * k;
             let opacity = l.opacity.unwrap_or(1.0) as f32;
-            let tint = l.tint.unwrap_or(l.color);
+            // (an opaque look without a light of its own has no use of its tint and of its intensity: what it asks for close to, close_up.rs)
+            let close = crate::close_up::look_words(l);
+            let tint = close.map_or_else(|| l.tint.unwrap_or(l.color).map(|v| v as f32), |w| [w[0], w[1], w[2]]);
             let outline = l
                 .outline
                 .map(|v| v as f32)
@@ -253,9 +255,9 @@ impl GpuParams {
                 l.roughness.unwrap_or(1.0) as f32,
                 l.metallic.unwrap_or(0.0) as f32,
                 opacity,
-                l.intensity.unwrap_or(0.0) as f32,
+                close.map_or(l.intensity.unwrap_or(0.0) as f32, |w| w[3]),
             ];
-            self.looks[o + 2] = [tint[0] as f32, tint[1] as f32, tint[2] as f32, outline];
+            self.looks[o + 2] = [tint[0], tint[1], tint[2], outline];
             self.looks[o + 3] = [
                 em[0] as f32,
                 em[1] as f32,
@@ -344,6 +346,10 @@ pub fn pack_layer_tables(palette: &Palette) -> PackedLayers {
             if mask.and_then(|m| m.layer).is_some() {
                 mask_bits |= 16;
             }
+            let curve = mask.and_then(|m| m.curve);
+            if curve.is_some() {
+                mask_bits |= 32;
+            }
 
             let warp = y.warp.unwrap_or(0.0);
             kinds |= match kind as u32 {
@@ -426,11 +432,11 @@ pub fn pack_layer_tables(palette: &Palette) -> PackedLayers {
                     0.0
                 },
             );
-            // vec4 9 (Phase 42.1): crevice, edgeWarp, edgeVary, 0
+            // vec4 9 (Phase 42.1): crevice, edgeWarp, edgeVary, then its mask's curve
             put_f(36, y.crevice.unwrap_or(0.0) as f32);
             put_f(37, y.edge_warp.unwrap_or(0.0) as f32);
             put_f(38, y.edge_vary.unwrap_or(0.0) as f32);
-            put_f(39, 0.0);
+            put_f(39, curve.map_or(0.0, crate::close_up::curve_word));
         }
     }
 

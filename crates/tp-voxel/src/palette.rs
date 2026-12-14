@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::close::{LookCut, LookGrain, LookWear, validate_close};
 use crate::materials::{
     BUILT_IN, BlendMode, BurnSpec, CrumbleSpec, FlawSettings, FractureSpec, GranularSpec,
     ImprintSpec, Look, LookLayer, LookSurface, MAX_ENTRIES, MAX_LOOKS, Material,
@@ -128,6 +129,14 @@ pub struct LookDraft {
     pub layers: Option<Vec<LookLayer>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<LookSurface>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translucency: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wear: Option<LookWear>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grain: Option<LookGrain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<LookCut>,
 }
 
 impl LookDraft {
@@ -156,6 +165,10 @@ impl LookDraft {
             blend: self.blend,
             layers: self.layers,
             surface: self.surface,
+            translucency: self.translucency,
+            wear: self.wear,
+            grain: self.grain,
+            cut: self.cut,
         }
     }
 }
@@ -248,6 +261,14 @@ pub struct MaterialDraft {
     pub layers: Option<Vec<LookLayer>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<LookSurface>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translucency: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wear: Option<LookWear>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grain: Option<LookGrain>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<LookCut>,
 }
 
 /// Serializable delta beyond the 37 built-in entries, for saves and network sync.
@@ -431,6 +452,9 @@ impl Palette {
                 }
 
                 let candidate = draft.into_look(format!("look-{}", self.looks.len()));
+                if let Err(reason) = validate_close(&candidate) {
+                    return Err(PaletteError::InvalidLook { id: candidate.id, reason });
+                }
                 let explicit_id = !candidate.id.starts_with("look-")
                     || self.looks.iter().any(|l| l.id == candidate.id);
 
@@ -567,6 +591,10 @@ impl Palette {
                 intensity: None,
                 layers: None,
                 surface: None,
+                translucency: None,
+                wear: None,
+                grain: None,
+                cut: None,
                 matter: 0,
                 look: 0,
             }
@@ -613,6 +641,10 @@ impl Palette {
         if spec.intensity.is_some() { m.intensity = spec.intensity; }
         if spec.layers.is_some() { m.layers = spec.layers; }
         if spec.surface.is_some() { m.surface = spec.surface; }
+        if spec.translucency.is_some() { m.translucency = spec.translucency; }
+        if spec.wear.is_some() { m.wear = spec.wear; }
+        if spec.grain.is_some() { m.grain = spec.grain; }
+        if spec.cut.is_some() { m.cut = spec.cut; }
 
         if !m.color.iter().all(|v| v.is_finite()) {
             return Err(PaletteError::InvalidMaterial {
@@ -641,6 +673,9 @@ impl Palette {
             if let Err(reason) = validate_surface(surface) {
                 return Err(PaletteError::InvalidMaterial { id: m.id, reason });
             }
+        }
+        if let Err(reason) = validate_close(&m.to_look()) {
+            return Err(PaletteError::InvalidMaterial { id: m.id, reason });
         }
         for (field, referenced) in [
             ("loose", m.loose.as_deref()),
@@ -745,6 +780,10 @@ impl Palette {
                 blend: l.blend.clone(),
                 layers: l.layers.clone(),
                 surface: l.surface,
+                translucency: l.translucency,
+                wear: l.wear,
+                grain: l.grain,
+                cut: l.cut,
             };
             let assigned = self.define_look(LookSpec::Inline(draft))?;
             if assigned as usize != *i {

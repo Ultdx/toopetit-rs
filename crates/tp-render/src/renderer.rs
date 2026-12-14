@@ -531,6 +531,9 @@ pub struct VoxelRenderer {
     view_tile_pipe: ViewPipes,
     view_tile_smooth_pipe: ViewPipes,
     ray_pipe: wgpu::RenderPipeline,
+    /// What the scene asks of the matters seen close, and the lighting pass compiled with it (`MATTERS`; its cel-shaded twin), made when first drawn.
+    close_up: crate::close_up::CloseUp,
+    close_pipes: [Option<wgpu::RenderPipeline>; 2],
     /// The lighting pass and its cel-shaded variant for an image with characters drawn by a skin, made with the first of them.
     skin_pipes: [SkinRayPipe; 2],
 
@@ -706,6 +709,8 @@ impl VoxelRenderer {
             view_tile_pipe,
             view_tile_smooth_pipe,
             ray_pipe,
+            close_up: Default::default(),
+            close_pipes: Default::default(),
             skin_pipes: Default::default(),
             view_a,
             view_b,
@@ -755,6 +760,7 @@ impl VoxelRenderer {
         queue.write_buffer(&self.layers_buf, 0, &pack_layer_tables(&self.palette).bytes);
         queue.write_buffer(&self.mixes_buf, 0, bytemuck::cast_slice(&pack_blend_groups(&self.palette, self.mixes_by_matter)));
         self.flag_crowns(queue);
+        self.close_up.of_palette(&self.palette);
         if !self.surfaces.refresh_table(queue, &self.palette) {
             self.surfaces.bake_for_palette(device, queue, &self.palette, &self.param_buf, &self.layers_buf);
         }
@@ -967,6 +973,7 @@ impl VoxelRenderer {
             tp_scene::terrain_carves(&built),
             self.env.view_distance as f64,
         )?;
+        self.close_up.of_scene(queue, &self.lighting.contact_buf, desc, &self.palette, self.tree_lod.terrain.as_ref());
         // (lying snow floor at sea level, and any initial snow depth before warm-up: phase 32.4)
         if let (Some(sea_y), Some(rt)) = (self.env.sea_level, self.tree_lod.terrain.as_ref()) {
             let floor_v = (sea_y - rt.origin[1]) * 100.0;
@@ -1489,11 +1496,11 @@ impl VoxelRenderer {
                 }
                 "ray_phase42" => {
                     build_ray_pipe(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout)
-                        .map(|p| (self.ray_pipe, self.skin_pipes[0]) = (p, Default::default()))
+                        .map(|p| (self.ray_pipe, self.skin_pipes[0], self.close_pipes[0]) = (p, Default::default(), None))
                 }
                 "ray_phase42_toon" => {
                     build_ray_pipe_of(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout, "ray_phase42_toon")
-                        .map(|p| (self.ray_toon_pipe, self.skin_pipes[1]) = (p, Default::default()))
+                        .map(|p| (self.ray_toon_pipe, self.skin_pipes[1], self.close_pipes[1]) = (p, Default::default(), None))
                 }
                 "sun_map_far" | "sky_grid" | "bounce" | "normals" | "surface_fit" | "beam" | "volume" => {
                     self.lighting
@@ -1712,9 +1719,15 @@ impl VoxelRenderer {
         // (by their parts while the lighting that knows them is still being made: the scene's first images wait for it)
         let toon = self.options.style.cel > 0.0 && self.options.view_mode < 3;
         let mut skins = self.options.skins;
+        let close = self.close_up.wanted;
         if skins.on && self.skins.any() {
-            skins.on = self.skin_pipes[toon as usize].ready(device, &mut self.shaders, [&self.ray_layout, &self.ray_view_layout], RAYS[toon as usize], self.frame < 4)?;
+            skins.on = self.skin_pipes[toon as usize].ready(device, &mut self.shaders, [&self.ray_layout, &self.ray_view_layout], RAYS[toon as usize], close, self.frame < 4)?;
         }
+        if close && self.close_pipes[toon as usize].is_none() {
+            let module = self.shaders.load(device, RAYS[toon as usize])?;
+            self.close_pipes[toon as usize] = Some(ray_pipe_of(device, module, [&self.ray_layout, &self.ray_view_layout], false, true));
+        }
+        self.close_up.follow_sea(queue, &self.lighting.contact_buf, self.water.sea_cells());
         self.skins.choose(device, &self.palette, &self.objects.entries, camera.eye, fov, th, &skins, self.frame < 4);
         self.objects.unseen.clone_from(&self.skins.unseen);
         let (shadowed, skins_shading) = self.skins.shade(device, self.shadow_boxes.out());
@@ -2303,6 +2316,7 @@ impl VoxelRenderer {
                 multiview_mask: None,
             });
             let plain = if toon { &self.ray_toon_pipe } else { &self.ray_pipe };
+            let plain = self.close_pipes[toon as usize].as_ref().filter(|_| self.close_up.wanted).unwrap_or(plain);
             let skinned = self.skin_pipes[toon as usize].made.as_ref().filter(|_| self.skins.count().1 > 0);
             rp.set_pipeline(skinned.unwrap_or(plain));
             rp.set_bind_group(0, &ray_group_main, &[]);
@@ -2840,23 +2854,28 @@ const RAYS: [&str; 2] = ["ray_phase42", "ray_phase42_toon"];
 struct SkinRayPipe {
     made: Option<wgpu::RenderPipeline>,
     coming: Option<Arc<Mutex<Option<wgpu::RenderPipeline>>>>,
+    /// Made with what is seen close (`MATTERS`).
+    close: bool,
 }
 
 impl SkinRayPipe {
     /// Whether it is there; asked of a thread the first time, or made here (`now`).
-    fn ready(&mut self, device: &wgpu::Device, shaders: &mut ShaderLibrary, layouts: [&wgpu::BindGroupLayout; 2], name: &str, now: bool) -> Result<bool, RenderError> {
+    fn ready(&mut self, device: &wgpu::Device, shaders: &mut ShaderLibrary, layouts: [&wgpu::BindGroupLayout; 2], name: &str, close: bool, now: bool) -> Result<bool, RenderError> {
+        if self.close != close {
+            *self = Self { close, ..Default::default() };
+        }
         if self.made.is_none() {
             self.made = self.coming.as_ref().and_then(|c| c.lock().ok()?.take());
         }
         if self.made.is_some() {
             self.coming = None;
         } else if now {
-            self.made = Some(ray_pipe_of(device, shaders.load(device, name)?, layouts, true));
+            self.made = Some(ray_pipe_of(device, shaders.load(device, name)?, layouts, true, close));
         } else if self.coming.is_none() {
             let reply = Arc::new(Mutex::new(None));
             self.coming = Some(Arc::clone(&reply));
             let (device, module, layouts) = (device.clone(), shaders.load(device, name)?.clone(), layouts.map(Clone::clone));
-            crate::skins::aside(move || ray_pipe_of(&device, &module, [&layouts[0], &layouts[1]], true), reply);
+            crate::skins::aside(move || ray_pipe_of(&device, &module, [&layouts[0], &layouts[1]], true, close), reply);
         }
         Ok(self.made.is_some())
     }
@@ -2870,17 +2889,17 @@ fn build_ray_pipe_of(
     ray_view_layout: &wgpu::BindGroupLayout,
     name: &str,
 ) -> Result<wgpu::RenderPipeline, RenderError> {
-    Ok(ray_pipe_of(device, shaders.load(device, name)?, [ray_layout, ray_view_layout], false))
+    Ok(ray_pipe_of(device, shaders.load(device, name)?, [ray_layout, ray_view_layout], false, false))
 }
 
-/// `skins`: what the characters drawn by a skin need of it is in (`SKINS`).
-fn ray_pipe_of(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: [&wgpu::BindGroupLayout; 2], skins: bool) -> wgpu::RenderPipeline {
+/// `skins`: what the characters drawn by a skin need of it is in (`SKINS`); `close`: what is seen close (`MATTERS`, `close_up.rs`).
+fn ray_pipe_of(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: [&wgpu::BindGroupLayout; 2], skins: bool, close: bool) -> wgpu::RenderPipeline {
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("tp-ray-pl"),
         bind_group_layouts: &layouts.map(Some),
         immediate_size: 0,
     });
-    let constants = [("SKINS", f64::from(u8::from(skins)))];
+    let constants = [("SKINS", f64::from(u8::from(skins))), ("MATTERS", f64::from(u8::from(close)))];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("tp-ray-pipe"),
         layout: Some(&pl),

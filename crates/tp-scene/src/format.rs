@@ -654,6 +654,33 @@ pub struct SeaSpec {
     /// The foam at the foot of the rocks that stand in it, 0 (default) to 1.
     #[serde(default)]
     pub foam: Option<f64>,
+    /// The ground it wets along its shore: darker (`docs/architecture/matters.md`).
+    #[serde(default)]
+    pub wet: Option<WetShoreSpec>,
+}
+
+/// The ground the sea keeps wet over its level, where its map has it (a hollow inland under that level stays dry).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WetShoreSpec {
+    /// How high it wets a wall (m), 0.05 to 10 (1); a third of it over flat ground.
+    #[serde(default)]
+    pub height: Option<f64>,
+    /// How dark it makes it, 0 to 1 (0.7).
+    #[serde(default)]
+    pub strength: Option<f64>,
+}
+
+impl WetShoreSpec {
+    /// What it may not ask for.
+    pub fn check(&self) -> Result<(), String> {
+        for (v, name, lo, hi) in [(self.height, "height", 0.05, 10.0), (self.strength, "strength", 0.0, 1.0)] {
+            if let Some(v) = v.filter(|v| !(lo..=hi).contains(v)) {
+                return Err(format!("wet.{name}: expected a number from {lo} to {hi}, got {v}"));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
