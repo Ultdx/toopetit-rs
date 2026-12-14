@@ -2210,7 +2210,8 @@ impl TerrainChunkJob {
                 (self.variants.get(&same).is_some_and(|e| e.volume.is_some()) || self.volumes.holds(&variant_name(same.0, same.1)))
                     && (!shaped(k.0) || self.volumes.holds(&contact_name(k.0, same.1)))
             };
-            let missing: FxHashSet<VariantKey> = keys.iter().filter(|k| !held(k)).map(|k| (k.0, plants.same(*k).1)).collect();
+            // (the rule whose plant it is, and the variant whose cells it has: another rule's where both scatter the same model)
+            let missing: FxHashSet<(usize, VariantKey)> = keys.iter().filter(|k| !held(k)).map(|k| (k.0, plants.same(*k))).collect();
             if missing.is_empty() {
                 return true;
             }
@@ -2219,11 +2220,12 @@ impl TerrainChunkJob {
             }
             let inputs = self.variant_inputs();
             let busy = Arc::new(());
-            for (r, seed) in missing.into_iter().take(AT_ONCE) {
+            for (r, (of, seed)) in missing.into_iter().take(AT_ONCE) {
                 let (inputs, held) = (Arc::clone(&inputs), Arc::clone(&busy));
                 std::thread::spawn(move || {
                     let _held = held;
-                    let Ok(volume) = inputs.volume(r, seed, false) else { return };
+                    // (under the name it is awaited by: kept by the plant's own rule, its column waited for it for good)
+                    let Ok(volume) = inputs.volume(of, seed, false) else { return };
                     if let Some(rule) = inputs.contacts[r].as_ref().filter(|c| !c.nothing()) {
                         let size = inputs.plants.rules[r].look(seed).size;
                         inputs.volumes.get_or_make(&contact_name(r, seed), || contact_shape(rule, &volume, size));
