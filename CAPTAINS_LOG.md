@@ -5474,12 +5474,25 @@ through for that instant.
 
 **Measured:**
 - Placing over 60 x 60 m of that game's far hills: 5 268 ms to between 1 374 and 2 655 (first scale), 2 247 to between 87 and 226 (the same place at the next scale).
-- Frames over 40 ms in a walk of 40 s with other builds on the machine: 242 to 16; the slowest 1 %: 93 and 105 ms to 32 and 39. Not measured on a calm machine.
+- Frames over 40 ms in a walk of 40 s with other builds on the machine: 242 to 16; the slowest 1 %: 93 and 105 ms to 32 and 39.
+- The same walk on a calm machine, six runs: 58 or 59 images a second on its second half, the slowest 1 % over 27 to 30 ms, the worst image 32 to 39 ms
+  (that game's own measure before these two sessions: 52 a second, 55 ms, 78 ms). 5.8 to 6.5 GB of private memory at the end.
+- Sending new nodes to the GPU: 2 to 5 ms a frame on a machine full of builds, its steps timed one by one. The 15 to 75 ms seen there fell on any of
+  them: the frame's thread losing its core to the builds.
 - **The slower refinement was not found.** Nothing else on the machine, A-B-A-B, the game's own view at 8, 14 and 20 s: as fine as Session 50's at each
   (edges counted in the image: 31.9, 32.5 and 33.0 thousand against 31.1, 31.9 and 32.4). With builds running, both were as coarse as each other at 20 s: the
   refinement takes what processor is left, and that is what the game saw.
 
 **Tests:** `plants_stand_on_the_top`: of 894 places, 860 to the voxel and none over 30 cm under the top (a flake under 8 voxels thick carries no plant).
-`ground_map_multithreaded_tear_free_copy` waits for its reader: on a machine busy compiling, that thread had not run once in 120 ms.
+`ground_map_multithreaded_tear_free_copy` waits for its reader: on a machine busy compiling, that thread had not run once in 120 ms. Two of `tp-net`'s failed on the
+same machine: a connection closed by the clock while five steps were still running, and (one run in eight, calm too) a drop of the vase's water still
+falling, told ten times a second and drawn a moment in the past, so some 0.2 s late. That test follows the late drop until it lies: 60 runs of 60.
 
-**Left:** moving the player far in one go still freezes 0.35 to 0.8 s; some 10 ms of a frame go to sending nodes while the eye moves fast.
+**Dropped:** the engine's background threads one priority down and the frame's one up (`SetThreadPriority`): A-B-A-B-A-B on a calm machine, 27 to 30 ms against 27 to
+31 for the slowest 1 %, the same images a second, far moves 10 % longer. No gain, not kept.
+
+**For a game's tests:** steps taken faster than the clock run ahead of the threads, more than before now that a step is cheaper: a column's trees are objects once
+`terrain.columns_waiting() == 0 && terrain.arrived.is_empty()`; `integrate_scatter()` places those of the columns loaded at once.
+
+**Left:** `preload_around` waits for its columns, 0.35 to 0.8 s for 96 of them on a cliff: a game alone can have both
+places loaded beforehand (`world.focus_points`: here and there), one that hosts cannot, its server writes them.

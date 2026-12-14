@@ -179,15 +179,25 @@ fn a_broken_vases_water_runs_out_alike_on_every_screen() {
     g.step(60);
     g.join(&loaded, id, DVec3::new(1.0, 1.5, 1.5));
     g.step(300);
-    let server = &g.server_world.particle_water.particles;
     let mean = g.server_world.particle_water.mean_y().unwrap();
     assert!(mean < before - 0.2, "run out: {before} to {mean}");
-    for (i, (c, w)) in g.clients.iter().enumerate() {
-        let mine = &w.particle_water.particles;
+    // (told ten times a second and drawn a moment in the past: a drop still falling is late by what it goes through meanwhile, until it lies)
+    let off = |g: &Game, i: usize| {
+        let (mine, server) = (&g.clients[i].1.particle_water.particles, &g.server_world.particle_water.particles);
         assert_eq!(mine.len(), server.len(), "client {i}");
-        let off = mine.iter().zip(server).map(|(a, b)| DVec3::from_array(a.p).distance(DVec3::from_array(b.p))).fold(0.0, f64::max);
-        println!("client {i}: {} particles, {:.1} mm off at most; {} KB in", mine.len(), off * 1000.0, c.stats.bytes_in / 1024);
-        assert!(off < 0.03, "client {i}: {off}");
+        let one = |(a, b): (&tp_physics::WaterParticle, &tp_physics::WaterParticle)| (DVec3::from_array(a.p).distance(DVec3::from_array(b.p)), a.p, b.p, b.v);
+        mine.iter().zip(server).map(one).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+    };
+    let mut steps = 0;
+    while (0..2).any(|i| off(&g, i).0 > 0.01) && steps < 600 {
+        println!("after {steps} steps more: {:.3?} {:.3?}", off(&g, 0), off(&g, 1));
+        g.step(10);
+        steps += 10;
+    }
+    for i in 0..2 {
+        let worst = off(&g, i);
+        println!("client {i}: {:.1} mm off at most after {steps} steps more; {} KB in", worst.0 * 1000.0, g.clients[i].0.stats.bytes_in / 1024);
+        assert!(worst.0 < 0.01, "client {i}: {worst:?}");
     }
     println!("the fluid's bytes: {:?} for two", g.server.stats.bytes_by_section.get(&tp_net::protocol::server_tag::FLUID));
 }

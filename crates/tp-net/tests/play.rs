@@ -255,7 +255,7 @@ fn a_connection_that_says_nothing_or_nonsense_is_closed_and_the_others_play_on()
     let id = "test-vehicles";
     let Some(loaded) = scene(id) else { return };
     let mut g = Game::new(&loaded, id);
-    g.server.options.limits.hello_s = 0.2;
+    g.server.options.limits.hello_s = 1.5;
     let at = g.server_world.focus;
     g.join(&loaded, id, at);
     let mut silent = g.hub.connect();
@@ -268,7 +268,7 @@ fn a_connection_that_says_nothing_or_nonsense_is_closed_and_the_others_play_on()
     assert!(silent.is_open(), "closed before its time");
     assert!(!huge.is_open(), "a frame over the most taken");
     let t = std::time::Instant::now();
-    while t.elapsed().as_secs_f64() < 0.3 {
+    while t.elapsed().as_secs_f64() < 1.7 {
         g.step(1);
     }
     g.step(2);
