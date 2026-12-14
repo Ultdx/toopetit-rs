@@ -21,6 +21,7 @@
   {"id": "test-castle", "name": "The castle", "detail": "Phase 39: walls, ramparts and keeps plain, in masonry and in stones laid one per node; a tower, a floor"},
   {"id": "test-rules", "name": "The grounds", "detail": "Phase 39.8: a forest and a desert as zones, their plants scattered by zone, mesas, layered cliffs, overhangs, shores of sand and pebbles"},
   {"id": "test-cliffs", "name": "The sea cliffs", "detail": "The relief displaced in volume: limestone cliffs, their fissures, ledges and overhangs, bushes on them, shingle along the shore"},
+  {"id": "test-rocks", "name": "The three rocks", "detail": "Red sandstone, limestone and basalt side by side on one coast, a recipe each; a limestone pavement, flagstones and old furrows above them"},
   {"id": "test-light", "name": "The cove in its light", "detail": "The light a scene sets: a strong sun and dark shades, a golden morning over the sea, water turquoise over the sand and blue where it is deep, foam at the foot of the rocks"},
   {"id": "test-plants", "name": "A thicket one walks through", "detail": "Bushes nobody bumps into, trees that stop at a cylinder, sizes and tints drawn for each plant, grass and gravel laid along the slope, a wood that thins out into a heath"},
   {"id": "test-matters", "name": "The matters seen close", "detail": "What a look asks of its matter close to: worn edges and dark hollows, a shade for each block of a displaced rock and its fissures warmer, a grain finer than a voxel, needles the sun goes through, a wet shore, slopes without the stripes of their steps"},

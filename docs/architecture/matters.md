@@ -47,7 +47,8 @@ They are for an opaque look without an `emission`: a glass or a lamp that asks f
 - *The cut* is worked out again where it is looked at: the rules of `generator.params.displacement` for their blocks and their fissures, by the same hashes as the
   generator's. So a shade stops where its fissure runs, at any distance, and stays there as one moves. It shows on walls, not on flat ground
   (where the rules do not act), and only on the terrain. A rule without a `crack` and no deeper than an eighth of the deepest is left out; six at most. A wall of this
-  look where nothing is displaced would show the shades of blocks that are not there: give such rock another look.
+  look where nothing is displaced would show the shades of blocks that are not there: give such rock another look. Of a `displacement` of several recipes it is
+  the first that moves walls: the other rocks are other looks, without `cut`.
 - *The sun through a matter* is read in its shadow maps: how far behind the first leaf it meets the point is. All of it passes there, a third 30 cm further in, so that a
   thin bunch lights up and the heart of a crown stays dark. The shade behind a crown is as it was. Past the maps, four tenths of it under the open sky.
 

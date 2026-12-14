@@ -1,5 +1,6 @@
 //! Walkers of 50 degrees at most run over displaced cliffs in every direction, then let go: each lands, and can leave where it stands. The
 //! bench the walker's rules for walls, lips and nooks were made on (`tp_physics::walker`, whose own tests hold them one by one).
+//! And walkers over a pavement cut in slabs, which get across.
 
 use glam::DVec3;
 use tp_physics::{StaticCursor, WalkerQueries, WalkerState, sweep_box, walk_step, walker_area};
@@ -94,4 +95,41 @@ fn runs_over_cliffs() {
     }
     println!("{runs} runs: {} held where they are {stuck:.2?}, {} over nothing {hung:.2?}", stuck.len(), hung.len());
     assert!(stuck.is_empty() && hung.len() * 20 <= runs, "{} held, {} over nothing, of {runs}", stuck.len(), hung.len());
+}
+
+/// Ground cut in slabs is crossed at a walk and at a run, whichever way: over the pavement, the flagstones, the basalt's tops and the furrows of
+/// `test-rocks`.
+#[test]
+fn a_cracked_ground_is_crossed() {
+    let scene = load_scene("test-rocks", &FsAssetSource::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"))).unwrap();
+    let mut w = VoxelWorld::from_loaded_scene(&scene);
+    let o = w.terrain.origin;
+    for (name, x, z) in [("pavement", 40.0, -34.0), ("flagstones", 40.0, 0.0), ("basalt", 42.0, 28.0), ("furrows", 45.0, -65.0)] {
+        let cell = |v: f64, o: f64| ((v - o) / 0.64).floor() as i32;
+        for cz in cell(z - 6.0, o.z)..=cell(z + 6.0, o.z) {
+            for cx in cell(x - 6.0, o.x)..=cell(x + 6.0, o.x) {
+                w.terrain.ensure_column(cx, cz, 0);
+            }
+        }
+        w.refresh_statics();
+        let mut columns = Columns(w.static_matter.cursor());
+        let mut least = f64::INFINITY;
+        for k in 0..16 {
+            let (s, c) = (k as f64 * std::f64::consts::TAU / 16.0).sin_cos();
+            let from = [x - 4.0 * c, z - 4.0 * s];
+            let mut body = WalkerState::new(DVec3::new(from[0], w.terrain.ground_height_m(from[0], from[1]) + 0.3, from[1]), 0.22, 1.7, 0.35, 1.1);
+            body.max_slope = 50f64.to_radians().tan();
+            (body.input.move_xz, body.input.speed) = ([c, s], if k % 2 == 0 { 1.5 } else { 4.2 });
+            let start = body.position;
+            let steps = (8.0 / body.input.speed * 60.0) as usize;
+            for _ in 0..steps {
+                walk_step(&mut body, &mut columns, 1.0 / 60.0);
+            }
+            let gone = (body.position.x - start.x) * c + (body.position.z - start.z) * s;
+            assert!(body.position.y > start.y - 2.0, "{name}: fell through at {:.2?}", body.position);
+            least = least.min(gone / 8.0);
+        }
+        println!("{name}: {:.0} % of the way at least", 100.0 * least);
+        assert!(least > 0.75, "{name}: held, {least:.2} of the way");
+    }
 }

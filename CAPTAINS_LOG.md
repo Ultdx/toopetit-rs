@@ -5616,3 +5616,60 @@ to who owns the generator. *Looking for what draws a thing before mending it wou
 - Edges are read in the image: nothing is known of what stands behind a branch or past the image's side.
 - Wet rock: the terrain alone, not the objects; it does not shine as wet rock does, beyond the sky at a grazing look.
 - A matter's `grain` has one shape, rounded pits: bark and wood would want theirs along a direction.
+
+### Session 53, Lot C — 13/12/2026 : Several Rocks in a World, and Level Ground That Is Cracked
+
+**Asked:** a displacement of several recipes, each with its zone, their borders right; a rule that cracks level ground from above; the limits beside
+them (14 zones, 32 surface rules).
+
+**Done** (`docs/architecture/terrain.md`; scene `test-rocks`: red sandstone, limestone and basalt on one coast, a pavement, flagstones, furrows):
+- `displacement` is a recipe or a list of twelve at most. The first whose zone holds a place has it, as the surface's rules.
+- `slabs`: a lattice of cells seen from above cuts the ground down, each slab at its height and its tilt, its gaps as wide and as deep as asked.
+- 64 zones and 64 surface rules; the zones a displacement makes for itself are counted apart.
+
+**A rock's border.** Two ways were weighed. Each place to one recipe, its moves going out towards the border, leaves a smooth seam down a wall of
+fissures. Kept: both read, one turning into the other, their parts adding up to the whole. The width is the engine's (as far as the deepest
+rock moves), not the zones': two boxes that touch change within a cell of 50 cm, and a wall cut that short ends in the air. A column reads two recipes at
+most; where three meet, each is less by the third, which goes out without a step.
+
+**A `zone` on a rule** was not done: what the rules make of a wall is told by lanes, shared by all the columns along one, where a zone is a column's. A recipe
+written before another with the same frame and one rule more gives the same: the fissures they share are the same ones.
+
+**Slabs, what the pictures asked for** (six looks):
+- Even cells read as a mosaic: every site has a weight, so that sizes go from none to several times the rule's; one row out of two is set aside by half a cell (four
+  corners never meet); one joint in five is tight, the others open and close along their way.
+- A gap is as far from its middle as the straight line between two sites says, not as the difference of their distances (the walls' `blocks`): as wide all along.
+- **Stripes** where a slab crosses the ground it is cut from: its matter was told cell by cell, the steps of the slab against those of the ground. The whole column
+  now says it: bare rock from two voxels over the ground, what lies under the surface's layer once that is cut through.
+- **Combs** down the slabs' sides: the normal turned with each step of a side at an angle to the voxels. Read over three rows, no step counted over six
+  cells.
+
+**Found on the way:**
+- **What a pipeline's constant turns off still costs the driver.** With the code of several recipes and of slabs behind `override`s alone, the first load of a scene of one
+  recipe took twice as long (its driver's cache empty): the renderer 47 s against 24. Left out of the text in its place (`without_blocks`, lines `//#if` and `//#end`):
+  25 against 13. The rest was one line: the last relief read kept in a private variable, which only cut ground needs. Out too: 13.2 against 11.5 to 13.7. Found
+  by putting back, one at a time, the lines by which a fast text differed from a slow one; the guesses before (arrays, loops) had all been wrong.
+
+**Measured** (one thread, the columns as the game first makes them, 64 of them about a place, ms a column; the same scene without its displacement):
+
+| `test-rocks` | With | Without |
+| --- | ---: | ---: |
+| Limestone cliff | 33.5 | 3.5 |
+| Its border with the sandstone | 55.8 | |
+| Sandstone cliff (its colours by cells: 13.6 of them) | 72.5 | 13.6 |
+| Basalt cliff | 28.4 | 1.4 |
+| Pavement, two rules of slabs | 4.4 | 1.8 |
+| Flagstones | 11.0 | 9.0 |
+| Basalt's tops | 3.1 | 1.2 |
+
+- `test-rocks` loads in 3.4 to 3.9 s (18 to 20 the first time, the driver's cache empty); `test-cliffs` in 4.4, as on `main`.
+- `gen-parity`, eight scenes, PASS at 0 and 10 cm of snow: `test-rocks` 63 cells of 15.9 million, 0.02 % under snow; the others to the cell as before. The same with inclusions in it.
+- Cells of `test-cliffs`: the hash of 432 columns as on `main`.
+- In the air: 2,137 voxels of 5.2 billion over six places of `test-rocks` (150 on its borders), the largest 320 (a third of a litre).
+- Walkers at 1.5 and 4.2 m/s in sixteen directions over the pavement, the flagstones, the basalt's tops, the furrows: 100 % of the way.
+
+**Limits:** a node of cells reads the first four recipes that move walls in it (the columns all of them: five in a node of 82 m at most, no scene has it); 32 KB of
+workgroup memory with several recipes and slabs (22 with one).
+
+**Left:** a column of cracked ground costs two to three times one that is not (its noises worked out place by place; their lattices' corners could be kept); flat
+`fractal` grain for slabs; the matter that lies in a gap, as a field of the rule.

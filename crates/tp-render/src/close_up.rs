@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn the_shaders_fissures_are_the_generators() {
         use std::sync::Arc;
-        use tp_scene::displacement::{DisplacementSpec, build_displacements};
+        use tp_scene::displacement::{DisplacementSpec, DisplacementSpecs, build_displacements};
         use wgpu::util::DeviceExt;
         let Ok(ctx) = crate::GpuContext::new_headless() else {
             eprintln!("no GPU: skipped");
@@ -200,8 +200,9 @@ mod tests {
             let spec: DisplacementSpec = serde_json::from_value(serde_json::json!({"zone": "z", "bend": {"size": [70, 90], "by": [17, 20]}, "rules": [
                 {"shape": shape, "size": [120, 90], "depth": 1, "lean": 0.3, "crack": [12, 24], "irregular": 1, "patchy": 0.4, "seed": 2}]}))
             .unwrap();
-            let rules = build_displacements(Some(&spec), &zones).unwrap().unwrap();
-            let words = rules.words();
+            let rules = build_displacements(Some(&DisplacementSpecs(vec![spec])), &zones).unwrap().unwrap();
+            let (frames, all) = rules.words();
+            let words = crate::terrain_gen::first_walls(&frames, &all);
             let mut cs = vec![0u32; (CONTACT_BYTES / 4) as usize];
             cs[7] = 1f32.to_bits();
             for (k, r) in words.iter().enumerate() {
@@ -255,7 +256,7 @@ mod tests {
             ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).unwrap();
             let got: Vec<f32> = bytemuck::cast_slice(&read.slice(..).get_mapped_range()).to_vec();
             // (in 1/16 of a voxel, out of 24 voxels; a block's own face is within one)
-            let cut = |family: usize, p: i32, y: i32| (-rules.depth(family, p, y, 1) as f32 / (16.0 * 24.0)).max(0.0);
+            let cut = |family: usize, p: i32, y: i32| (-rules.recipes[0].depth(family, p, y, 1) as f32 / (16.0 * 24.0)).max(0.0);
             let (mut deep, mut off) = (0, 0);
             for k in 0..n {
                 let (p, y) = ((k % 128) as i32 * 5 - 300, (k / 128) as i32 * 3 - 200);

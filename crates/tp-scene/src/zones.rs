@@ -10,7 +10,11 @@ use tp_math::{hypot2, rule_hash};
 
 use crate::error::SceneError;
 
-pub const MAX_ZONES: usize = 16;
+/// Zones a scene may have.
+pub const MAX_ZONES: usize = 64;
+/// Those the displacement makes for itself at most, four a recipe, then all of them (the GPU's uniform holds as many).
+const MADE_ZONES: usize = 4 * crate::displacement::MAX_RECIPES;
+pub const ALL_ZONES: usize = MAX_ZONES + MADE_ZONES;
 pub const ZONE_NODES: usize = 1 << 22;
 
 /// Binary or inline normalized grid backing a `ZoneSpec`.
@@ -550,9 +554,7 @@ fn shore_band(head: &GpuZoneHead, q: &ZoneShoreSpec, height: impl Fn(f64, f64) -
 /// A zone of its own added to the maps: a grid of `nx` by `nz` nodes of `cell` voxels, its first at `(x0, z0)`.
 #[allow(clippy::too_many_arguments)]
 pub fn add_zone(maps: &mut ZoneMaps, id: &str, x0: i32, z0: i32, nx: i32, nz: i32, cell: i32, g: &[u8]) -> Result<(), SceneError> {
-    if maps.heads.len() >= MAX_ZONES {
-        return Err(SceneError::validation(format!("terrain.zones: at most {} with a displacement", MAX_ZONES - 2)));
-    }
+    debug_assert!(maps.heads.len() < ALL_ZONES);
     let nodes = (nx * nz) as usize;
     let mut pyramid = 0usize;
     let (mut w, mut d) = (nx as usize, nz as usize);

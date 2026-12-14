@@ -2,7 +2,7 @@
 
 What a scene's `terrain` may ask beyond the oracle's format (heights, curves, zones, rules, caves, overhangs): written in Session 50 for
 games whose ground is cliffs. Lengths are in **voxels** (1 cm) unless said otherwise; altitudes count from the terrain's origin. The example
-is `scenes/test-cliffs.json`; the checks are `crates/tp-scene/tests/{displacement,relief_options,scatter_models}.rs`,
+is `scenes/test-cliffs.json`, `scenes/test-rocks.json` for several rocks; the checks are `crates/tp-scene/tests/{displacement,relief_options,scatter_models}.rs`,
 `crates/tp-net/tests/cliffs.rs` and `tp-bench gen-parity`.
 
 ## The relief displaced in volume (`generator.params.displacement`)
@@ -27,15 +27,15 @@ along the wall, into the rock behind it: no block is drawn apart from its wall. 
 
 | Of the whole | What it says |
 | --- | --- |
-| `zone`, `outside` | Where it acts (the zone's weight scales it), and a zone it keeps out of |
+| `zone`, `outside` | Where it acts (the zone's weight scales it), and a zone it keeps out of: the ground there is the map's |
 | `turn`, `dip` | Direction of the first family (degrees); slope of the beds along each, a quarter at most |
 | `bend` | How its fissures wander: the lengths of their bends and how far they go (a quarter of the length at most), along the wall and up it |
 | `span` | How far around the way a wall faces is read (250) |
-| `rules` | Seven at most. They add up, and move the surface by 13 m at most together |
+| `rules` | Seven at most for its walls, which add up and move the surface by 13 m at most together; three of `slabs` for its ground |
 
 | Of a rule | What it says |
 | --- | --- |
-| `shape` | `columns`: pillars between fissures that run up the wall, each broken at its own heights; `strata`: beds along the wall, each broken at its own places; `blocks`: no fissure runs through (a Voronoi lattice); `ridged`, `fractal`: continuous noises, for buttresses and for the grain of the rock |
+| `shape` | `columns`: pillars between fissures that run up the wall, each broken at its own heights; `strata`: beds along the wall, each broken at its own places; `blocks`: no fissure runs through (a Voronoi lattice); `ridged`, `fractal`: continuous noises, for buttresses and for the grain of the rock; `slabs`: level ground cut from above ([below](#cracked-ground-slabs)) |
 | `size` | Of its blocks or waves, **along the wall and up it**: 8 to 2 048 (65 536 for a noise) |
 | `depth` | How far a block stands out or goes back at most (512), a noise's amplitude |
 | `irregular` | How far its fissures are from an even spacing, 0 to 1 (0.8) |
@@ -44,6 +44,55 @@ along the wall, into the rock behind it: no block is drawn apart from its wall. 
 | `crack` | How far each side of a fissure opens at the face, and how deep it goes, for the largest: most are tighter |
 | `wear` | How far the edges of its blocks are worn round |
 | `octaves`, `seed` | Of a noise (1 to 4); of any rule |
+
+### Several rocks in a world
+
+`displacement` may be a list of such recipes, twelve at most (64 rules together), each with its zone, its turn, its dip, its bends and its rules:
+
+```json
+"displacement": [
+  {"zone": "red-rock", "turn": 14, "dip": [0.03, 0.02], "rules": [{"shape": "strata", "size": [1700, 190], "depth": 64, "wear": 22, …}]},
+  {"zone": "black-rock", "turn": 6, "rules": [{"shape": "columns", "size": [46, 420], "depth": 24, …}]},
+  {"zone": "pavement", "rules": [{"shape": "slabs", "size": [130, 230], "depth": 10, "crack": [10, 60], …}]},
+  {"zone": "pale-rock", "turn": 25, "rules": [{"shape": "ridged", …}, {"shape": "columns", …}]}]
+```
+
+- **The first recipe whose zone holds a place has it**, the next ones what it leaves, as with the surface's `rules`: the last may take the whole
+  map. The walls' rules and the slabs are shared out apart: a pavement takes nothing from the cliff under it.
+- **Where two rocks meet, one turns into the other** over some metres, as far as the deeper of the two moves its walls, whatever the zones'
+  own borders (two boxes that touch are fine). Cut off there, a wall would end in the air; left to the map, it would show a smooth seam. What the zones
+  hold together stays what they say. Where three meet the third goes out first: the rock is smoother over a metre or two.
+- **A rule for a part of a rock only** is written as a recipe before it: the same `turn`, `dip`, `bend`, `seed`s and rules in the same order, one
+  more at the end, the part in its `zone`. The rules they share give the same fissures in both, so that only the one more comes and goes.
+- The rock's matter is the surface rules' affair: give the plain zone of each rock an `under` (and a `surface` where it is bare).
+- A column reads two recipes at most. A node of cells drawn from afar reads the first four that act there.
+
+### Cracked ground (`slabs`)
+
+On level ground the map reads the same beside a point: nothing moves. A rule of `slabs` cuts it from above: slabs seen from over them, each at its
+own height and its own tilt, gaps between them. Their sizes go from none to several times the rule's, one joint in five is tight, the others open
+and close along their way. How far a column is cut does not depend on the height: nothing hangs there. It fades out from a slope of 0.4 (22°)
+to 0.8 (39°).
+
+| Of a rule of `slabs` | What it says |
+| --- | --- |
+| `size` | Of its slabs, along the recipe's `turn` and across it (8 to 2 048): `[70, 2000]` makes furrows |
+| `depth` | How far a slab stands over the ground or under it at most (256); nearly half of them within a quarter of it |
+| `crack` | How far each side of a gap opens (64), how deep it goes under the ground (512), for the largest |
+| `tilt`, `wear` | How far the slabs lean (0.05: 5 cm a metre); how far their edges are worn round |
+| `irregular` | 0: six-sided cells in rows; 1: no two alike |
+| `lean`, `patchy`, `seed` | How far its rows are askew; how much of the ground is left whole (0) |
+
+The recipe's `bend` (its first length and its first reach) makes the joints wander. Its zone is the ground's: a plain one, or a slope's `below`. A
+walker steps over 35 cm and is 44 cm wide: keep `crack` under 12 cm a side where one walks, `depth` and half of `size` times `tilt`
+under 30 cm together.
+
+**What a slab is made of** is told by the whole of it: one that stands two voxels over the ground or more is of its `under`, its sides with it; one
+cut below the surface's layer (`surfaceDepth`), as a gap's floor is, shows the `soil` if there is any that deep, else the `under`; the others keep the
+surface. On earth the slabs that stand out are then bare rock among the grass; for a bare pavement give its zone a rule with the rock as
+`surface`, its noise leaving some earth; for furrows, a rule with the earth as `under` too, or their ridges are of rock.
+
+### What it costs, and how to write one
 
 **Rock is not a brickwork.** A first version with even blocks read as a grid. Now a block's draw is cubed (most are flush, few stand out), a
 fissure opens and closes along its way, the edges are worn as far as a block stands out or its crack is open, and whole parts of a wall are left
@@ -64,19 +113,26 @@ What holds:
   15.9 million differ on `test-cliffs`, 0.006 % under 10 cm of snow (0.08 % on the calanque).
 - In cells of a voxel the depth is told every second voxel and averaged between; in coarser ones at their middles, a rule left out where its
   blocks are under four cells.
+- **So for the slabs and the borders**: the zones a recipe's are made into (its part of the rock, where its slabs are) are bytes both read alike.
+  `test-rocks`: 63 cells of 15.9 million differ, 0.02 % under 10 cm of snow.
 
 **Columns** (`DisplacedColumns`): a family's depths are told by lanes (a place along the wall, all its heights) and shared between
 neighbouring columns (`LaneRuns`); columns are classified by groups of 16, 8 then 4 before any cell is looked at. **On the GPU** each node's
 depths are told once in a workgroup table (`dspTab`), and the pipeline is specialised by `override DISPLACED` (scenes without rules run the
 shader they had). A node's columns are told once (`dspCols`), then the table at the size its lanes take: told for
-each reader, they cost the frames of a moving eye 6 ms. This takes 22 KB of workgroup memory, more than a browser's default 16.
+each reader, they cost the frames of a moving eye 6 ms. This takes 22 KB of workgroup memory, more than a browser's default 16; 32 with several
+recipes (a table for each the node reads, two records a column) and slabs.
 **Keep a single copy of the rules in the shader** (`dspDepth` called from `dspTell` alone): read from three places, the
-driver took minutes to compile it, and the scene never came.
+driver took minutes to compile it, and the scene never came. What a constant turns off it still goes through: the code of several recipes and of
+slabs stands between lines `//#if` and `//#end`, left out of the text (`without_blocks`) for a terrain that has no use for it.
 
 **Cost, one thread** (Ryzen 7 5700X): a column no rule reaches costs what it did. On the cliffs of a calanque under six rules, **9 to 13.7 ms a
 column against 1.0**: well over the twice that was asked. Six threads make up for it: a player running along the wall at 12 m/s never misses a
 column within 2 m. Played through, that game keeps 60 to 62 frames a second against 70 to 74 without displacement, 44 against 58 while it is
 teleported about (RTX 2070, 1280 × 720). Each teleport to the foot of a cliff freezes it for 0.35 to 0.5 s, its columns waited for, against 0.1 to 0.2.
+On `test-rocks`, whose cliffs stand in shorter runs of steeper columns: limestone 34 ms a column, sandstone 73 (its beds coloured cell by cell: 14 of them
+without any displacement), basalt 28, the border of the first two 56: no more than the dearer of the two. A pavement of two rules of slabs 4.4 against
+1.8, the basalt's tops 3.1 against 1.2. The scene loads in 3.5 to 4 s, 20 the first time, while the driver compiles its program.
 
 **What is made once.** The zones the displacement reads (its walls, the way they face, what stands alone) are made by the first relief of a scene, on
 all threads, and shared by all its jobs (`TerrainSpec::made`): 1.2 s on `test-cliffs`, where the renderer then the world each took 4.4 s. The
@@ -94,6 +150,17 @@ zone, grown so that it holds the ledges within the cliff and its brink:
 **For code**: `TerrainGenerator::height_at` is the map's height, `top_at` the highest matter of a column, `ledges_at` every place to stand in it;
 `WorldQueries::ground_at` and the walker meet the real columns.
 
+### Recipes for a few rocks
+
+| Rock | Its rules, sizes then depth, from the largest to the smallest (`scenes/test-rocks.json`) |
+| --- | --- |
+| White limestone | `bend` 220 × 360 by 46, 34; `ridged` [700, 2600] 150; `columns` [240, 1100] 70, `crack` [10, 120], `wear` 16; `strata` [600, 480] 35, `patchy` 0.7; `blocks` [90, 170] 26, `lean` -0.22; `blocks` [26, 34] 6; `fractal` [64, 90] 9 |
+| Red sandstone | `bend` 900 × 300 by 60, 16; `ridged` [1500, 4000] 130; `strata` [1700, 190] 64, `wear` 22, `patchy` 0.1; `strata` [900, 46] 12, `wear` 6; `ridged` [2600, 70] 14; `fractal` [120, 60] 5. Its beds' colours: a `cells` rule of the `under` with the recipe's `dip` |
+| Basalt | `turn` as its walls face (one family of joints then shows alone: upright pillars; between the two, their fissures cross askew); `bend` 700 × 1600 by 40, 20; `ridged` [900, 5000] 110; `ridged` [64, 4000] 11, one octave; `columns` [46, 420] 24, `irregular` 0.55, `crack` [3, 22], `patchy` 0.1; on its tops `slabs` [48, 42] 12, `irregular` 0.4, the same `turn` |
+| Limestone pavement | `slabs` [130, 230] 10, `crack` [10, 60], `wear` 7, `lean` 0.2; `slabs` [44, 70] 4, `crack` [2, 10], `patchy` 0.85, `lean` -0.3 |
+| Broken flagstones | `slabs` [110, 80] 5, `tilt` 0.07, `crack` [4, 14], `wear` 2; no `bend`: their sides are straight |
+| Old furrows | `slabs` [70, 2000] 3, `crack` [26, 22], `wear` 12, `irregular` 0.25 |
+
 ## The map (`heightmap`)
 
 - `spires: [{at, height, width, peaks, seed}]`: needles of rock stood on the map's nodes (so the GPU, the columns and every client have them):
@@ -107,6 +174,7 @@ zone, grown so that it holds the ledges within the cliff and its brink:
 
 - A zone takes `slope: {above, below?, soft, span, grow}` (`grow`: voxels past the steep ground, 32 cells at most) with **any shape** (it wanted a box), `outside: [ids]` (plain zones taken out of it) and
   `shore: {level, within, soft}`: the band within `within` voxels of the line where the relief crosses `level`.
+- 64 zones and 64 surface rules a scene (a displacement's own zones are counted apart).
 - A rule's `noise.warp` (0 to 1) bends its patches off their lattice; `noise.size` and `wave.size` go to 16 384.
 
 ## Scatter

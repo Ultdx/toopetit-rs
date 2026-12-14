@@ -12,7 +12,7 @@ use std::time::Instant;
 use rustc_hash::FxHashMap;
 use tp_math::{Mulberry32, instance_threshold};
 use tp_scene::craters::CRATER_HEAD;
-use tp_scene::displacement::{DISPLACE_WORDS, MAX_DISPLACEMENTS};
+use tp_scene::displacement::{DISPLACE_WORDS, MAX_DISPLACEMENTS, MAX_RECIPES, RECIPE_WORDS};
 use tp_scene::inclusions::{MAX_INCLUSIONS, PART_WORDS, InclusionCache, Inclusions, parts_in, touch_mask};
 use tp_scene::procedural::{
     MAX_RIVER_SEGMENTS, MAX_SURFACE_RULES, RIVER_STRIDE, RULE_WORDS, TerrainGenerator,
@@ -20,7 +20,7 @@ use tp_scene::procedural::{
 };
 use tp_scene::relief_curves::{CURVE_POINTS, MAX_CURVES};
 use tp_scene::scatter::{Carve, VariantCells, VariantGrid};
-use tp_scene::zones::{MAX_ZONES, ZoneMaps};
+use tp_scene::zones::{ALL_ZONES, ZoneMaps};
 use tp_scene::{Craters, GeneratorContext, TerrainSpec};
 use tp_voxel::{Palette, SparseVolume};
 
@@ -42,20 +42,25 @@ pub const DEFAULT_BATCH_NODES: usize = 2048;
 const BATCH_RIVERS: usize = 128;
 
 // Exact word offsets in WGSL `struct Relief` (verified against naga reflection in unit tests).
-const HEAD_OFF: usize = 88 + MAX_RIVER_SEGMENTS * RIVER_STRIDE + RULE_WORDS * MAX_SURFACE_RULES + 8 * MAX_ZONES;
+const HEAD_OFF: usize = 88 + MAX_RIVER_SEGMENTS * RIVER_STRIDE + RULE_WORDS * MAX_SURFACE_RULES + 8 * ALL_ZONES;
 const OV_OFF: usize = HEAD_OFF + 8 + 8 + 4 * MAX_CURVES + 2 * MAX_CURVES * CURVE_POINTS;
 const FAR_OFF: usize = OV_OFF + 12;
 /// The far canopy (`canopy`, `canopyRule`: Session 39), after the scatter's bands.
 const CANOPY_OFF: usize = FAR_OFF + 48;
 /// Its rules at most (three `vec4f` each).
 pub const CANOPY_RULES: usize = 16;
-/// The relief's displacement (`dsp`, `dspRule`), after the far canopy.
+/// The relief's displacement (`dsp`, `dspFrame`, `dspRule`), after the far canopy.
 const DSP_OFF: usize = CANOPY_OFF + 4 + 12 * CANOPY_RULES;
 /// The map's shape, border and fine noise (`hm3`, `hm4`), after it.
-const HM3_OFF: usize = DSP_OFF + 4 + DISPLACE_WORDS * MAX_DISPLACEMENTS;
+const HM3_OFF: usize = DSP_OFF + 4 + RECIPE_WORDS * MAX_RECIPES + DISPLACE_WORDS * MAX_DISPLACEMENTS;
 const RELIEF_BASE_WORDS: usize = HM3_OFF + 8;
 /// Words of the table a displaced node's cells share (44 lanes by 30 rows for each of the two families, two to a word).
 const DSP_TABLE: usize = 44 * 30;
+/// Those of one whose cells may read the rules of several recipes: two of them at the largest, three or four as they mostly are. (With
+/// what else a node keeps, 32 KB: the most some cards give a workgroup.)
+const DSP_TABLE_SHARED: usize = 2400;
+/// The recipes a node may read (`DSP_SIDES`).
+const DSP_SIDES: usize = 4;
 /// The columns of a displaced node and their border (19 by 19).
 const DSP_COLUMNS: usize = 361;
 /// Nodes in a batch at most with a displacement: its cells cost more.
@@ -121,6 +126,32 @@ pub struct GpuGeneratedNodes {
     pub cover: Option<Vec<u8>>,
     /// Elapsed wall-clock time in milliseconds.
     pub ms: f64,
+}
+
+/// Of recipes' `frames` and all their `rules`, the first that moves walls: its frame, then the rules of its walls.
+pub(crate) fn first_walls(frames: &[[i32; RECIPE_WORDS]], rules: &[[i32; DISPLACE_WORDS]]) -> Vec<[i32; DISPLACE_WORDS]> {
+    let Some(frame) = frames.iter().find(|f| f[14] > 0) else { return Vec::new() };
+    let (first, count) = (frame[13] as usize, frame[14] as usize);
+    let head = std::array::from_fn(|k| if k < 13 { frame[k] } else { 0 });
+    std::iter::once(head).chain(rules[first..first + count].iter().copied()).collect()
+}
+
+/// A shader's text without the blocks `kept` refuses, each between a line `//#if <its name>` and a line `//#end`. The pipeline's constants turn
+/// the same code off, but the driver goes through all of it before it drops it: 47 s for a displaced scene's first load, 27 without.
+fn without_blocks(code: &str, kept: impl Fn(&str) -> bool) -> String {
+    let mut out = String::with_capacity(code.len());
+    let mut on = true;
+    for line in code.lines() {
+        match line.strip_prefix("//#") {
+            Some(mark) => on = mark.strip_prefix("if ").is_none_or(|name| kept(name.trim())),
+            None if on => {
+                out.push_str(line);
+                out.push('\n');
+            }
+            None => {}
+        }
+    }
+    out
 }
 
 fn gradient_permutation(seed: i32) -> [u32; 512] {
@@ -319,10 +350,13 @@ impl GpuTerrainGen {
         Ok(made)
     }
 
-    /// The displaced relief's frame and rules as the generator reads them (`Displacements::words`), none where nothing is displaced.
+    /// The frame and the rules, as the generator reads them (`Displacements::words`), of the displaced relief's first recipe that moves walls; none
+    /// where nothing does.
     pub(crate) fn displacement_words(&self) -> Vec<[i32; DISPLACE_WORDS]> {
-        let n = self.params[DSP_OFF] as usize;
-        (0..n).map(|j| std::array::from_fn(|k| self.params[DSP_OFF + 4 + DISPLACE_WORDS * j + k] as i32)).collect()
+        let word = |at: usize| self.params[DSP_OFF + 4 + at] as i32;
+        let frames: Vec<[i32; RECIPE_WORDS]> = (0..self.params[DSP_OFF] as usize).map(|r| std::array::from_fn(|k| word(RECIPE_WORDS * r + k))).collect();
+        let rules: Vec<[i32; DISPLACE_WORDS]> = (0..MAX_DISPLACEMENTS).map(|j| std::array::from_fn(|k| word(RECIPE_WORDS * MAX_RECIPES + DISPLACE_WORDS * j + k))).collect();
+        first_walls(&frames, &rules)
     }
 
     /// Build a GPU terrain generator from parsed [`TerrainParams`] (`leaning`: some of the plants it stamps lean with the ground).
@@ -492,11 +526,11 @@ impl GpuTerrainGen {
 
         // Zones (Phase 39.8)
         let zones_cpu = compiled.zones().clone();
-        let zone_n = zones_cpu.ids.len().min(MAX_ZONES);
+        let zone_n = zones_cpu.ids.len().min(ALL_ZONES);
         set_i(&mut words, 87, zone_n as i32);
         let zones_off = rules_off + RULE_WORDS * MAX_SURFACE_RULES;
         let head_words = zones_cpu.head_words();
-        for (k, &w) in head_words.iter().take(8 * MAX_ZONES).enumerate() {
+        for (k, &w) in head_words.iter().take(8 * ALL_ZONES).enumerate() {
             set_i(&mut words, zones_off + k, w);
         }
 
@@ -559,13 +593,14 @@ impl GpuTerrainGen {
         let displaced = compiled.displacement().is_some();
         let batch_limit = if displaced { batch_limit.min(DISPLACED_BATCH) } else { batch_limit };
         if let Some(rules) = compiled.displacement() {
-            let all = rules.words();
-            set_i(&mut words, DSP_OFF, all.len() as i32);
+            let (frames, all) = rules.words();
+            set_i(&mut words, DSP_OFF, frames.len() as i32);
             set_i(&mut words, DSP_OFF + 1, rules.reach());
-            for (j, d) in all.into_iter().enumerate() {
-                for (k, v) in d.into_iter().enumerate() {
-                    set_i(&mut words, DSP_OFF + 4 + DISPLACE_WORDS * j + k, v);
-                }
+            for (k, &v) in frames.iter().flatten().enumerate() {
+                set_i(&mut words, DSP_OFF + 4 + k, v);
+            }
+            for (k, &v) in all.iter().flatten().enumerate() {
+                set_i(&mut words, DSP_OFF + 4 + RECIPE_WORDS * MAX_RECIPES + k, v);
             }
         }
 
@@ -787,10 +822,39 @@ impl GpuTerrainGen {
         } else {
             "terrain_gen"
         };
-        let module = shaders.get_or_load(&ctx.device, shader_name)?;
-        // (the displacement's code left out of the shader where there is none: it slows every node; and that of the plants that lean)
-        let constants = [("LEANING", if leaning { 1.0 } else { 0.0 }), ("DISPLACED", if displaced { 1.0 } else { 0.0 }), ("DSP_TAB", if displaced { DSP_TABLE as f64 } else { 1.0 }), ("DSP_COLS", if displaced { DSP_COLUMNS as f64 } else { 1.0 })];
+        // (the displacement's code left out of the shader where there is none: it slows every node)
+        // (nor the slabs' where no recipe has any, nor the second recipe of a column where there is one that moves walls at most)
+        let (movers, cracked): (Vec<usize>, bool) = compiled.displacement().map_or((Vec::new(), false), |d| (d.movers().collect(), d.cracks()));
+        let (table, columns) = match movers[..] {
+            [] if displaced => (1, DSP_COLUMNS),
+            [] => (1, 1),
+            [_] => (DSP_TABLE, DSP_COLUMNS),
+            _ => (DSP_TABLE_SHARED, 2 * DSP_COLUMNS),
+        };
+        // (and that of the plants that lean)
+        let constants = [
+            ("LEANING", leaning as u32 as f64),
+            ("DISPLACED", displaced as u32 as f64),
+            ("CRACKED", cracked as u32 as f64),
+            ("DSP_SIDES", if movers.len() > 1 { DSP_SIDES as f64 } else { 1.0 }),
+            ("DSP_ONLY", if let [one] = movers[..] { one as f64 } else { -1.0 }),
+            ("DSP_TAB", table as f64),
+            ("DSP_COLS", columns as f64),
+            ("DSP_CUTS", if cracked { DSP_COLUMNS as f64 } else { 1.0 }),
+        ];
         let specialized = wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
+        let own;
+        let module = if displaced {
+            let code = without_blocks(&shaders.read_source(shader_name)?, |block| match block {
+                "cracked" => cracked,
+                "several" => movers.len() > 1,
+                _ => movers.len() == 1,
+            });
+            own = ShaderLibrary::compile_inline(&ctx.device, shader_name, &code)?;
+            &own
+        } else {
+            shaders.get_or_load(&ctx.device, shader_name)?
+        };
         let main_pipeline = ctx
             .device
             .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -2175,6 +2239,28 @@ pub fn carve_dummy_unused(_: &Carve) {}
 mod tests {
     use super::*;
 
+    /// The generator's text stands with any of its blocks left out, and nothing of them is left then.
+    #[test]
+    fn the_generator_stands_without_its_blocks() {
+        let shaders = ShaderLibrary::new(ShaderLibrary::default_dir());
+        for name in ["terrain_gen", "terrain_gen_inclusions"] {
+            let code = shaders.read_source(name).unwrap();
+            let marks: Vec<&str> = code.lines().filter(|l| l.contains("//#")).collect();
+            assert!(marks.len() > 10 && marks.chunks(2).all(|m| ["//#if cracked", "//#if one", "//#if several"].contains(&m[0]) && m[1] == "//#end"), "{marks:?}");
+            for cracked in [false, true] {
+                for (one, several) in [(false, false), (true, false), (false, true)] {
+                    let left = without_blocks(&code, |b| match b {
+                        "cracked" => cracked,
+                        "one" => one,
+                        _ => several,
+                    });
+                    ShaderLibrary::validate_wgsl(name, &left).unwrap_or_else(|e| panic!("{name}, cracked {cracked}, one {one}, several {several}: {e}"));
+                    assert_eq!((left.contains("fn dspSlab("), left.contains("dspAside(w.b")), (cracked, several));
+                }
+            }
+        }
+    }
+
     #[test]
     fn relief_uniform_offsets_match_wgsl_naga_reflection() {
         let dir = ShaderLibrary::default_dir();
@@ -2219,7 +2305,8 @@ mod tests {
             assert_eq!(off("canopy"), CANOPY_OFF);
             assert_eq!(off("canopyRule"), CANOPY_OFF + 4);
             assert_eq!(off("dsp"), DSP_OFF);
-            assert_eq!(off("dspRule"), DSP_OFF + 4);
+            assert_eq!(off("dspFrame"), DSP_OFF + 4);
+            assert_eq!(off("dspRule"), DSP_OFF + 4 + RECIPE_WORDS * MAX_RECIPES);
             assert_eq!(off("hm3"), HM3_OFF);
             if has_inc {
                 assert_eq!(off("inc"), RELIEF_BASE_WORDS);

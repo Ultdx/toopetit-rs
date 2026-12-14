@@ -20,24 +20,41 @@
 //! Rock is not a brickwork: most blocks are flush and few stand out (their draw cubed), a fissure opens and closes along its way, the edges of
 //! a block are worn as far as it stands out or its fissure is open, and whole parts of a wall are left massive (`patchy`).
 //!
+//! **Level ground** reads the same height wherever the map is read beside a point: nothing there moves. A rule of `slabs` cuts it from above
+//! instead: cells seen from over them, each at its own height and its own tilt, gaps between them. How far a column is cut does not depend
+//! on the height, so nothing hangs there either. It fades out where the ground steepens, the walls' rules taking over.
+//!
+//! **Several recipes** may share a terrain, each with its zone, its frame and its rules. The first of the list whose zone holds a place has
+//! it, the next ones what it leaves, as the surface's rules. Where two meet, one rock turns into the other over as far as they are deep
+//! (`territories`): cut off at the border of their zones, a wall would end in the air there, and left to the map it would show a smooth seam.
+//!
 //! All of it is in integers (1/16 of a voxel), the same on the CPU and in `terrain_gen.wgsl`; only the relief itself is read in floats.
 
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use tp_math::{js_cos, js_sin, rule_hash};
 
 use crate::error::SceneError;
-use crate::zones::{ZoneMaps, add_zone, each_node, zone_raw, zone_span, zone_weight};
+use crate::zones::{ZONE_NODES, ZoneMaps, add_zone, each_node, zone_raw, zone_span, zone_weight};
 
-/// Rules at most in a terrain, and the frame they share (the GPU's uniform holds as many).
-pub const MAX_DISPLACEMENTS: usize = 8;
-/// Words of a rule for the GPU (six `vec4<i32>`).
-pub const DISPLACE_WORDS: usize = 24;
+/// Recipes of a terrain at most, and the rules of them all together (the GPU's uniform holds as many).
+pub const MAX_RECIPES: usize = 12;
+pub const MAX_DISPLACEMENTS: usize = 64;
+/// Rules of a recipe at most: those of its walls, those of its ground.
+const WALL_RULES: usize = 7;
+const GROUND_RULES: usize = 3;
+/// Words of a rule for the GPU (four `vec4<i32>`), and of a recipe's frame (five).
+pub const DISPLACE_WORDS: usize = 16;
+pub const RECIPE_WORDS: usize = 20;
+/// Recipes that may move a column across: where three meet, the third is left out (`Displacements::sides_at`).
+const SIDES: usize = 2;
 /// The largest block, and how far it may stand out or go back (voxels).
 const SIZE_MOST: i32 = 2048;
 const DEPTH_MOST: i32 = 512;
+/// How far a slab may stand over or under the ground.
+const STEP_MOST: i32 = 256;
 /// The longest wave of a noise (voxels).
 const WAVE_MOST: i32 = 65536;
 /// What tells the two families' draws apart.
@@ -51,6 +68,8 @@ pub enum DisplacementShape {
     Blocks,
     Ridged,
     Fractal,
+    /// Level ground cut from above.
+    Slabs,
 }
 
 /// One rule (lengths in voxels).
@@ -58,9 +77,9 @@ pub enum DisplacementShape {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DisplacementRule {
     pub shape: DisplacementShape,
-    /// Size of its blocks or waves, along the wall and up it.
+    /// Size of its blocks or waves, along the wall and up it; of its slabs, along the recipe's two directions.
     pub size: [i32; 2],
-    /// How far a block stands out or goes back at most, a noise's amplitude.
+    /// How far a block stands out or goes back at most, a slab stands over the ground or under it; a noise's amplitude.
     pub depth: i32,
     /// How far its fissures are from an even spacing, 0 to 1 (default 0.8).
     #[serde(default)]
@@ -118,6 +137,43 @@ pub struct DisplacementSpec {
     pub rules: Vec<DisplacementRule>,
 }
 
+/// What a terrain asks for: one recipe (an object), or a list of them, the first whose zone holds a place having it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplacementSpecs(pub Vec<DisplacementSpec>);
+
+impl Serialize for DisplacementSpecs {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match &self.0[..] {
+            [one] => one.serialize(to),
+            list => list.serialize(to),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for DisplacementSpecs {
+    /// (by hand: told apart by trying one then the other, a wrong field was answered by "no variant matched")
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Either;
+        impl<'de> de::Visitor<'de> for Either {
+            type Value = DisplacementSpecs;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a recipe of displacement, or a list of them")
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                Ok(DisplacementSpecs(vec![DisplacementSpec::deserialize(de::value::MapAccessDeserializer::new(map))?]))
+            }
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut list = Vec::new();
+                while let Some(one) = seq.next_element()? {
+                    list.push(one);
+                }
+                Ok(DisplacementSpecs(list))
+            }
+        }
+        from.deserialize_any(Either)
+    }
+}
+
 /// A compiled rule.
 #[derive(Debug, Clone)]
 pub struct Displacement {
@@ -138,15 +194,20 @@ pub struct Displacement {
     least: i32,
 }
 
-/// The rules of a terrain.
+/// One recipe: a frame and its rules.
 #[derive(Debug, Clone)]
-pub struct Displacements {
-    pub list: Vec<Displacement>,
+pub struct Recipe {
+    /// The rules of its walls, then those of its ground.
+    walls: Vec<Displacement>,
+    ground: Vec<Displacement>,
+    /// Where it acts: its zone, or beside another's rock the one that holds its part of it.
     zone: i32,
     /// -1: none.
     outside: i32,
-    /// The zones that hold which way the walls face, a family each.
+    /// The zones that hold which way the walls face, a family each (-1: no rule of its walls).
     guides: [i32; 2],
+    /// The zone that holds how much of its slabs a place has (-1: none).
+    floor: i32,
     /// In 1/512.
     cos: i32,
     sin: i32,
@@ -159,25 +220,60 @@ pub struct Displacements {
     reach: i32,
     /// How far a family's rules bring the rock out at most, and take it back.
     sides: [i32; 2],
+    /// How far down its slabs cut the ground at most, and how far over it they stand.
+    cuts: [i32; 2],
+    /// The smallest size of the largest of its walls' rules: none of them is told in cells over a quarter of it.
+    most: i32,
+}
+
+/// The recipes of a terrain.
+#[derive(Debug, Clone)]
+pub struct Displacements {
+    pub recipes: Vec<Recipe>,
+    /// How far they move the surface at most, across.
+    reach: i32,
     zones: Arc<ZoneMaps>,
 }
 
-/// A column where the rules act: its place along each family's walls and its beds' height, how much each family moves it (1/1024).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Weights {
+/// What one recipe makes of a column: its place along each family's walls and its beds' height, how much each family moves it (1/1024).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Side {
+    recipe: u8,
     at: [i32; 2],
     up: i32,
     share: [i32; 2],
-    /// The zone's weight there, 0 to 256.
-    pub most: i32,
 }
+
+/// A column where the rules act: the recipes that move it across, how far down its ground is cut (1/16 of a voxel; over it: negative).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Weights {
+    sides: [Side; SIDES],
+    n: u8,
+    cut: i32,
+}
+
+impl Weights {
+    #[inline]
+    fn sides(&self) -> &[Side] {
+        &self.sides[..self.n as usize]
+    }
+
+    /// How far down its ground is cut, in voxels.
+    #[inline]
+    fn down(&self) -> f64 {
+        self.cut as f64 * 0.0625
+    }
+}
+
+/// How far a column's two recipes move it, by family.
+type Moves = [[i32; 2]; SIDES];
 
 /// What the displacement reads of the relief, its places in 1/16 of a voxel.
 pub trait ReliefSource {
     /// Its height.
     fn height(&self, x: i32, z: i32) -> f64;
     /// Whether a point at height `y` (voxels) is under it.
-    fn under(&self, x: i32, y: i32, z: i32) -> bool;
+    fn under(&self, x: i32, y: f64, z: i32) -> bool;
     /// Sure bounds of it over a box of voxel columns.
     fn span(&self, x: [i64; 2], z: [i64; 2]) -> [f64; 2];
 }
@@ -273,23 +369,218 @@ impl Thickness {
     }
 }
 
-/// The zones that hold which way the walls face, made once the relief is known (`height`, its curves and rivers counted): per family, how
-/// much the ground rises that way within `span`, 0 (all of it down) to 255 (all of it up); less where the rock is thin ([`Thickness`]).
-pub fn make_guides(spec: &DisplacementSpec, zones: &mut ZoneMaps, height: impl Fn(f64, f64) -> f64 + Sync) -> Result<(), SceneError> {
-    let Some(zone) = zones.index_of(&spec.zone) else { return Ok(()) };
+impl DisplacementSpec {
+    fn walls(&self) -> impl Iterator<Item = &DisplacementRule> {
+        self.rules.iter().filter(|r| r.shape != DisplacementShape::Slabs)
+    }
+
+    fn cracks(&self) -> bool {
+        self.rules.iter().any(|r| r.shape == DisplacementShape::Slabs)
+    }
+
+    /// The depths of its walls' rules together (voxels).
+    fn depths(&self) -> f64 {
+        self.walls().map(|r| r.depth as f64).sum()
+    }
+}
+
+/// The ids of the zones made for a recipe, which no scene's zone may have: which way its walls face, by family; its part of the rock, where
+/// that meets another's; how much of its slabs a place has.
+fn guide_id(recipe: usize, family: usize) -> String {
+    format!("\u{1}displacement-{family}{}", if recipe == 0 { String::new() } else { format!("-{recipe}") })
+}
+fn part_id(recipe: usize) -> String {
+    format!("\u{1}displacement-part-{recipe}")
+}
+fn floor_id(recipe: usize) -> String {
+    format!("\u{1}displacement-floor-{recipe}")
+}
+
+/// The finest cells of the guides (voxels).
+const GUIDE_CELL: i32 = 64;
+
+/// How much of the rock is one recipe's, every `cell` voxels over a box, 0 to 1.
+struct Territory {
+    at: [i32; 2],
+    n: [usize; 2],
+    cell: i32,
+    part: Vec<f32>,
+}
+
+/// A grid averaged over `r` nodes on each side of each, twice, one way then the other.
+fn averaged(mut g: Vec<f32>, n: [usize; 2], r: usize) -> Vec<f32> {
+    let mut sums = Vec::new();
+    for (lines, len, next, step) in [(n[1], n[0], n[0], 1), (n[0], n[1], 1, n[0])] {
+        for line in 0..lines {
+            for _ in 0..2 {
+                sums.clear();
+                sums.push(0.0f64);
+                for k in 0..len {
+                    sums.push(sums[k] + g[line * next + k * step] as f64);
+                }
+                for k in 0..len {
+                    g[line * next + k * step] = ((sums[(k + r + 1).min(len)] - sums[k.saturating_sub(r)]) / (2 * r + 1) as f64) as f32;
+                }
+            }
+        }
+    }
+    g
+}
+
+/// The part of the rock of each recipe that moves walls, where it stands by another's; none for one that stands alone, whose zone says it.
+///
+/// A place is the first recipe's whose zone holds it, the next ones have what it leaves. Then each border is made as wide as the rocks are
+/// deep on either side, whatever the zones' own: two boxes that touch change from one rock to the other within a cell, and a wall cut that
+/// short ends in the air. What they hold together stays what their zones do: nothing is moved beyond them.
+fn territories(specs: &[DisplacementSpec], zones: &ZoneMaps) -> Result<Vec<Option<Territory>>, SceneError> {
+    let mut out: Vec<Option<Territory>> = specs.iter().map(|_| None).collect();
+    let list: Vec<(usize, usize)> = specs.iter().enumerate().filter(|(_, s)| s.walls().next().is_some()).filter_map(|(r, s)| Some((r, zones.index_of(&s.zone)?))).collect();
+    if list.len() < 2 {
+        return Ok(out);
+    }
+    // (one lattice for all of them: their parts then add up to the whole between its nodes too)
+    let cell = list.iter().map(|&(_, z)| zones.heads[z].cell).fold(GUIDE_CELL, i32::max);
+    let deepest = list.iter().map(|&(r, _)| specs[r].depths()).fold(0.0, f64::max);
+    let wide = ((0.5 * deepest / cell as f64).ceil() as i32).max(1);
+    // (the nodes of each, as far out as another's border may change them)
+    let boxes: Vec<[i32; 4]> = list
+        .iter()
+        .map(|&(_, z)| {
+            let h = &zones.heads[z];
+            let (a, m) = ([h.x0, h.z0], 2 * wide + 1);
+            let b = [h.x0 + h.nx * h.cell, h.z0 + h.nz * h.cell];
+            [a[0].div_euclid(cell) - m, a[1].div_euclid(cell) - m, b[0].div_euclid(cell) + 1 + m, b[1].div_euclid(cell) + 1 + m]
+        })
+        .collect();
+    let meet = |a: &[i32; 4], b: &[i32; 4]| a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+    let mut of: Vec<usize> = (0..list.len()).collect();
+    for a in 0..list.len() {
+        for b in a + 1..list.len() {
+            if meet(&boxes[a], &boxes[b]) && of[a] != of[b] {
+                let (to, from) = (of[a].min(of[b]), of[a].max(of[b]));
+                of.iter_mut().filter(|v| **v == from).for_each(|v| *v = to);
+            }
+        }
+    }
+    for first in 0..list.len() {
+        let group: Vec<usize> = (0..list.len()).filter(|&k| of[k] == first).collect();
+        if group.len() < 2 {
+            continue;
+        }
+        let all = group.iter().map(|&k| boxes[k]).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]).unwrap();
+        let n = [(all[2] - all[0] + 1) as usize, (all[3] - all[1] + 1) as usize];
+        if n[0] * n[1] > ZONE_NODES {
+            return Err(SceneError::validation(format!("terrain.displacement: {} x {} nodes for the recipes side by side, {ZONE_NODES} at most: give their zones larger cells", n[0], n[1])));
+        }
+        let mut left = vec![255i32; n[0] * n[1]];
+        let mut held = vec![0.0f32; left.len()];
+        let mut near = Vec::new();
+        for &k in &group {
+            let zone = list[k].1;
+            let own = each_node(left.len(), |k| {
+                let (i, j) = ((k % n[0]) as i32, (k / n[0]) as i32);
+                (zone_weight(zones, zone, ((all[0] + i) * cell) as f64, ((all[1] + j) * cell) as f64) as i32).min(left[k])
+            });
+            left.iter_mut().zip(&own).for_each(|(l, v)| *l -= v);
+            let own: Vec<f32> = own.into_iter().map(|v| v as f32 / 255.0).collect();
+            held.iter_mut().zip(&own).for_each(|(h, v)| *h += v);
+            near.push(averaged(own, n, wide as usize));
+        }
+        let mut parts = vec![vec![0.0f32; left.len()]; group.len()];
+        for k in 0..left.len() {
+            let sum: f32 = near.iter().map(|g| g[k]).sum();
+            if held[k] <= 0.0 || sum <= 0.0 {
+                continue;
+            }
+            // (two of them at a place: where three meet, each less the third's, which goes out without a step)
+            let mut top = [0.0f32; 3];
+            for g in &near {
+                let v = g[k] / sum;
+                if v > top[0] {
+                    top = [v, top[0], top[1]];
+                } else if v > top[1] {
+                    top = [top[0], v, top[1]];
+                } else if v > top[2] {
+                    top[2] = v;
+                }
+            }
+            for (part, g) in parts.iter_mut().zip(&near) {
+                part[k] = held[k] * (g[k] / sum - top[2]).max(0.0);
+            }
+        }
+        for (&m, part) in group.iter().zip(parts) {
+            // (the nodes it has something of, one more about them)
+            let mut own = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+            for (k, _) in part.iter().enumerate().filter(|(_, v)| **v > 0.0) {
+                let (i, j) = ((k % n[0]) as i32, (k / n[0]) as i32);
+                own = [own[0].min(i - 1), own[1].min(j - 1), own[2].max(i + 1), own[3].max(j + 1)];
+            }
+            if own[0] > own[2] {
+                own = [0, 0, 1, 1];
+            }
+            let size = [(own[2] - own[0] + 1) as usize, (own[3] - own[1] + 1) as usize];
+            let at = |k: usize| {
+                let (i, j) = (own[0] + (k % size[0]) as i32, own[1] + (k / size[0]) as i32);
+                if i < 0 || j < 0 || i >= n[0] as i32 || j >= n[1] as i32 { 0.0 } else { part[i as usize + n[0] * j as usize] }
+            };
+            let part = (0..size[0] * size[1]).map(at).collect();
+            out[list[m].0] = Some(Territory { at: [(all[0] + own[0]) * cell, (all[1] + own[1]) * cell], n: size, cell, part });
+        }
+    }
+    Ok(out)
+}
+
+/// The zones the rules read, made once the relief is known (`height`, its curves and rivers counted). For each recipe that moves walls, which
+/// way they face: per family, how much the ground rises that way within `span`, 0 (all of it down) to 255 (all of it up); less where the
+/// rock is thin ([`Thickness`]); and where it stands by another, its part of the rock ([`territories`]). For each that cracks the ground,
+/// how much of its slabs a place has.
+pub fn make_guides(specs: &DisplacementSpecs, zones: &mut ZoneMaps, height: impl Fn(f64, f64) -> f64 + Sync) -> Result<(), SceneError> {
+    let mut parts = territories(&specs.0, zones)?;
+    for (r, spec) in specs.0.iter().enumerate() {
+        if let Some(zone) = zones.index_of(&spec.zone).filter(|_| spec.walls().next().is_some()) {
+            walls_of(r, spec, zone, parts[r].take(), zones, &height)?;
+        }
+    }
+    // (the ground of each, the first of the list before the others)
+    let mut before: Vec<usize> = Vec::new();
+    for (r, spec) in specs.0.iter().enumerate() {
+        if let Some(zone) = zones.index_of(&spec.zone).filter(|_| spec.cracks()) {
+            floor_of(r, zone, &before, zones, &height)?;
+            before.push(zone);
+        }
+    }
+    Ok(())
+}
+
+/// Recipe `r`'s two guides, and its part of the rock.
+fn walls_of(r: usize, spec: &DisplacementSpec, zone: usize, part: Option<Territory>, zones: &mut ZoneMaps, height: &(impl Fn(f64, f64) -> f64 + Sync)) -> Result<(), SceneError> {
     let head = zones.heads[zone];
-    let cell = head.cell.max(64);
+    let (at, n, cell) = match &part {
+        Some(t) => (t.at, t.n.map(|v| v as i32), t.cell),
+        None => {
+            let cell = head.cell.max(GUIDE_CELL);
+            ([head.x0, head.z0], [(head.nx * head.cell).div_euclid(cell) + 2, (head.nz * head.cell).div_euclid(cell) + 2], cell)
+        }
+    };
     if cell > 512 {
         return Err(SceneError::validation("terrain.displacement.zone: its cell is 512 voxels at most".to_string()));
     }
-    let (nx, nz) = ((head.nx * head.cell).div_euclid(cell) + 2, (head.nz * head.cell).div_euclid(cell) + 2);
+    let (nx, nz) = (n[0], n[1]);
     let a = spec.turn.unwrap_or(0.0).to_radians();
     // (the same on every machine: its zones are made by a server and by each of its clients)
     let (sin, cos) = (js_sin(a), js_cos(a));
     let span = spec.span.unwrap_or(250) as f64;
-    let thick = Thickness::new([head.x0, head.z0], [nx * cell, nz * cell], spec.rules.iter().map(|r| r.depth as f64).sum(), &height);
+    let depths = spec.depths();
+    // (beside another's, as much of the rock about it as tells a cliff from a needle)
+    let more = if part.is_some() { (0.5 * Thickness::WHOLE as f64 * depths / Thickness::STEP as f64).ceil() as i32 * Thickness::STEP } else { 0 };
+    let thick = Thickness::new(at.map(|v| v - more), [nx * cell + 2 * more, nz * cell + 2 * more], depths, height);
+    // (only where it has a part of it, a node about it)
+    let near = |t: &Territory, k: i32| (-1..=1).any(|j| (-1..=1).any(|i| (0..nx).contains(&(k % nx + i)) && (0..nz).contains(&(k / nx + j)) && t.part[(k + i + nx * j) as usize] > 0.0));
     let told = each_node((nx * nz) as usize, |k| {
-        let (x, z) = ((head.x0 + (k as i32 % nx) * cell) as f64, (head.z0 + (k as i32 / nx) * cell) as f64);
+        if part.as_ref().is_some_and(|t| !near(t, k as i32)) {
+            return [128, 128];
+        }
+        let (x, z) = ((at[0] + (k as i32 % nx) * cell) as f64, (at[1] + (k as i32 / nx) * cell) as f64);
         // (a disc of it: rings of eight at a half and the whole of the span)
         let mut g = [0.0f64; 2];
         for n in 0..16 {
@@ -308,28 +599,83 @@ pub fn make_guides(spec: &DisplacementSpec, zones: &mut ZoneMaps, height: impl F
         let bears = thick.about(x as i32, z as i32, cell);
         way.map(|w| (128.0 + 127.0 * (bears * (1.5 * w / (l + 0.15)).clamp(-1.0, 1.0))).round() as u8)
     });
-    let out = [0, 1].map(|f| told.iter().map(|v| v[f]).collect::<Vec<u8>>());
-    for (f, g) in out.iter().enumerate() {
-        add_zone(zones, &format!("{GUIDE}{f}"), head.x0, head.z0, nx, nz, cell, g)?;
+    for f in 0..2 {
+        let g: Vec<u8> = told.iter().map(|v| v[f]).collect();
+        add_zone(zones, &guide_id(r, f), at[0], at[1], nx, nz, cell, &g)?;
+    }
+    if let Some(t) = part {
+        // (never over the whole between them)
+        let g: Vec<u8> = t.part.iter().map(|v| (255.0 * v + 1e-3) as u8).collect();
+        add_zone(zones, &part_id(r), at[0], at[1], nx, nz, cell, &g)?;
     }
     Ok(())
 }
 
-/// The guides' ids: no scene's zone may have one.
-const GUIDE: &str = "\u{1}displacement-";
+/// How steep the ground is where slabs begin to go, and where none is left (a rise per voxel).
+const FLOOR_SLOPES: [f64; 2] = [0.4, 0.8];
 
-pub fn build_displacements(spec: Option<&DisplacementSpec>, zones: &Arc<ZoneMaps>) -> Result<Option<Displacements>, SceneError> {
-    let Some(spec) = spec.filter(|s| !s.rules.is_empty()) else {
-        return Ok(None);
+/// How much of recipe `r`'s slabs each place of its zone has: what the recipes `before` it leave of it, all of it on level ground, none on a
+/// wall.
+fn floor_of(r: usize, zone: usize, before: &[usize], zones: &mut ZoneMaps, height: &(impl Fn(f64, f64) -> f64 + Sync)) -> Result<(), SceneError> {
+    let head = zones.heads[zone];
+    let nodes = |cell: i32| [(head.nx * head.cell).div_euclid(cell) + 2, (head.nz * head.cell).div_euclid(cell) + 2];
+    let mut cell = head.cell.max(32);
+    while nodes(cell).iter().map(|&v| v as usize).product::<usize>() > ZONE_NODES {
+        cell *= 2;
+    }
+    let [nx, nz] = nodes(cell);
+    let maps = &*zones;
+    let told = each_node((nx * nz) as usize, |k| {
+        let (x, z) = ((head.x0 + (k as i32 % nx) * cell) as f64, (head.z0 + (k as i32 / nx) * cell) as f64);
+        let left = before.iter().fold(255, |left, &q| left - (zone_weight(maps, q, x, z) as i32).min(left));
+        let own = (zone_weight(maps, zone, x, z) as i32).min(left);
+        if own == 0 {
+            return 0;
+        }
+        const FAR: f64 = 48.0;
+        let rise = [height(x + FAR, z) - height(x - FAR, z), height(x, z + FAR) - height(x, z - FAR)].map(|v| v / (2.0 * FAR));
+        let slope = (rise[0] * rise[0] + rise[1] * rise[1]).sqrt();
+        (own as f64 * ((FLOOR_SLOPES[1] - slope) / (FLOOR_SLOPES[1] - FLOOR_SLOPES[0])).clamp(0.0, 1.0)).round() as u8
+    });
+    add_zone(zones, &floor_id(r), head.x0, head.z0, nx, nz, cell, &told)
+}
+
+/// The recipes compiled, their zones found; none where no rule is asked for. (Before the guides are made too: what is wrong is told then.)
+pub fn build_displacements(specs: Option<&DisplacementSpecs>, zones: &Arc<ZoneMaps>) -> Result<Option<Displacements>, SceneError> {
+    let specs = match specs {
+        Some(DisplacementSpecs(list)) if !list.is_empty() && !(list.len() == 1 && list[0].rules.is_empty()) => &list[..],
+        _ => return Ok(None),
     };
     let w = "terrain.displacement";
+    if specs.len() > MAX_RECIPES {
+        return Err(SceneError::validation(format!("{w}: {MAX_RECIPES} recipes at most")));
+    }
+    if specs.iter().map(|s| s.rules.len()).sum::<usize>() > MAX_DISPLACEMENTS {
+        return Err(SceneError::validation(format!("{w}: {MAX_DISPLACEMENTS} rules at most, the recipes together")));
+    }
+    let one = specs.len() == 1;
+    let recipes: Vec<Recipe> =
+        specs.iter().enumerate().map(|(r, s)| compile(r, s, zones, one, &if one { w.to_string() } else { format!("{w}[{r}]") })).collect::<Result<_, _>>()?;
+    let reach = recipes.iter().map(|r| r.reach).max().unwrap_or(0);
+    Ok(Some(Displacements { recipes, reach, zones: Arc::clone(zones) }))
+}
+
+/// Recipe `r` compiled (`one`: the terrain's only one); `w`: where it is written, for what is wrong.
+fn compile(r: usize, spec: &DisplacementSpec, zones: &ZoneMaps, one: bool, w: &str) -> Result<Recipe, SceneError> {
     let bad = |what: String| SceneError::validation(format!("{w}.{what}"));
-    if spec.rules.len() >= MAX_DISPLACEMENTS {
-        return Err(bad(format!("rules: {} at most", MAX_DISPLACEMENTS - 1)));
+    if spec.rules.is_empty() {
+        return Err(bad("rules: one at least (to keep the ground as the map has it, name its zone in 'outside')".into()));
+    }
+    let of_walls = spec.walls().count();
+    if of_walls > WALL_RULES || spec.rules.len() - of_walls > GROUND_RULES {
+        return Err(bad(format!("rules: {WALL_RULES} at most for the walls, {GROUND_RULES} of slabs")));
     }
     let zone_of = |id: &str, name: &str| zones.index_of(id).map(|z| z as i32).ok_or_else(|| bad(format!("{name}: unknown zone '{id}'")));
     let zone = zone_of(&spec.zone, "zone")?;
     let outside = spec.outside.as_deref().map_or(Ok(-1), |id| zone_of(id, "outside"))?;
+    if of_walls > 0 && zones.heads[zone as usize].cell > 512 {
+        return Err(bad("zone: its cell is 512 voxels at most".into()));
+    }
     let turn = spec.turn.unwrap_or(0.0);
     if !turn.is_finite() {
         return Err(bad("turn: degrees".into()));
@@ -349,17 +695,20 @@ pub fn build_displacements(spec: Option<&DisplacementSpec>, zones: &Arc<ZoneMaps
         }
         (bend, by) = (b.size, b.by);
     }
-    let mut list = Vec::with_capacity(spec.rules.len());
+    let (mut walls, mut ground) = (Vec::new(), Vec::new());
     let (mut out, mut back) = (0, 0);
+    let mut cuts = [0; 2];
     for (k, s) in spec.rules.iter().enumerate() {
         let bad = |what: &str| bad(format!("rules[{k}].{what}"));
         let noise = matches!(s.shape, DisplacementShape::Fractal | DisplacementShape::Ridged);
+        let slabs = s.shape == DisplacementShape::Slabs;
         let most = if noise { WAVE_MOST } else { SIZE_MOST };
         if s.size.iter().any(|v| !(8..=most).contains(v)) {
             return Err(bad(&format!("size: 8..={most} voxels along the wall and up it")));
         }
-        if !(0..=DEPTH_MOST).contains(&s.depth) {
-            return Err(bad(&format!("depth: 0..={DEPTH_MOST} voxels")));
+        let deepest = if slabs { STEP_MOST } else { DEPTH_MOST };
+        if !(0..=deepest).contains(&s.depth) {
+            return Err(bad(&format!("depth: 0..={deepest} voxels")));
         }
         let unit = |v: Option<f64>, def: f64, name: &str| {
             let v = v.unwrap_or(def);
@@ -367,7 +716,7 @@ pub fn build_displacements(spec: Option<&DisplacementSpec>, zones: &Arc<ZoneMaps
         };
         let irregular = (unit(s.irregular, 0.8, "irregular")? * 215.0).round() as i32;
         let tilt = (unit(s.tilt, 0.0, "tilt")? * 256.0).round() as i32;
-        let patchy = (unit(s.patchy, if noise { 0.0 } else { 0.5 }, "patchy")? * 256.0).round() as i32;
+        let patchy = (unit(s.patchy, if noise || slabs { 0.0 } else { 0.5 }, "patchy")? * 256.0).round() as i32;
         let lean = s.lean.unwrap_or(0.0);
         if !(lean.is_finite() && lean.abs() <= 1.0) {
             return Err(bad("lean: -1..=1"));
@@ -383,6 +732,9 @@ pub fn build_displacements(spec: Option<&DisplacementSpec>, zones: &Arc<ZoneMaps
         }
         if noise && (s.crack.is_some() || s.wear.is_some() || s.tilt.is_some() || s.irregular.is_some()) {
             return Err(bad("shape: a noise has no blocks to crack, wear, lean or space"));
+        }
+        if slabs && s.octaves.is_some() {
+            return Err(bad("octaves: slabs have none"));
         }
         let octaves = s.octaves.unwrap_or(3);
         if !(1..=4).contains(&octaves) {
@@ -404,22 +756,31 @@ pub fn build_displacements(spec: Option<&DisplacementSpec>, zones: &Arc<ZoneMaps
             seed: s.seed.unwrap_or(0).wrapping_add(k as i32 * 7919),
             least: s.size[0].min(s.size[1]),
         };
-        out += s.depth + slant;
-        back += s.depth + slant + crack[1] * 3 / 2 + 2 * wear;
-        list.push(rule);
+        if slabs {
+            if slant > STEP_MOST {
+                return Err(bad(&format!("tilt: the far side of a slab of that size is over {STEP_MOST} voxels up")));
+            }
+            cuts = [cuts[0] + crack[1].max(s.depth + slant + wear) + 1, cuts[1] + s.depth + slant + 1];
+            ground.push(rule);
+        } else {
+            out += s.depth + slant;
+            back += s.depth + slant + crack[1] * 3 / 2 + 2 * wear;
+            walls.push(rule);
+        }
     }
     // (the two families together, a voxel for the rounding)
-    let reach = out.max(back) * 3 / 2 + 2;
+    let reach = if walls.is_empty() { 0 } else { out.max(back) * 3 / 2 + 2 };
     if reach > 2000 {
         return Err(bad("rules: together they move the surface by 13 m at most".into()));
     }
-    let guide = |f: usize| zones.index_of(&format!("{GUIDE}{f}")).map_or(-1, |z| z as i32);
+    let found = |id: String| zones.index_of(&id).map_or(-1, |z| z as i32);
+    let part = found(part_id(r));
     let a = turn.to_radians();
-    Ok(Some(Displacements {
-        list,
-        zone,
+    Ok(Recipe {
+        zone: if part >= 0 { part } else { zone },
         outside,
-        guides: [guide(0), guide(1)],
+        guides: [0, 1].map(|f| found(guide_id(r, f))),
+        floor: found(floor_id(r)),
         cos: (512.0 * js_cos(a)).round() as i32,
         sin: (512.0 * js_sin(a)).round() as i32,
         dip: dip.map(|v| (v * 256.0).round() as i32),
@@ -428,8 +789,11 @@ pub fn build_displacements(spec: Option<&DisplacementSpec>, zones: &Arc<ZoneMaps
         seed: spec.rules[0].seed.unwrap_or(0),
         reach,
         sides: [out, back],
-        zones: Arc::clone(zones),
-    }))
+        cuts,
+        most: if one { i32::MAX } else { walls.iter().map(|r| r.least).max().unwrap_or(0) },
+        walls,
+        ground,
+    })
 }
 
 /// Value noise, -16384 to 16384, over a lattice of `size` voxels, smoothed between its nodes.
@@ -578,6 +942,37 @@ impl Near {
     }
 }
 
+/// The slabs about a place seen from above, kept from a column to the next: the sites of the 25 cells about its own.
+///
+/// A row of cells out of two is set half a cell aside: corners where four slabs meet, as a grid's, are rare then. And each site has its own
+/// weight, so that some slabs are several times as large as others, which they leave hardly any room or none.
+#[derive(Clone)]
+struct Slabs {
+    cell: [i32; 2],
+    sites: [([i32; 2], u32); 25],
+}
+
+impl Slabs {
+    const NONE: Self = Self { cell: [i32::MIN; 2], sites: [([0; 2], 0); 25] };
+
+    /// Those about `p` (1/16 of a voxel): cells of `l`, each site drawn aside.
+    #[inline]
+    fn about(&mut self, p: [i32; 2], l: [i32; 2], irregular: i32, seed: i32) {
+        let cell = [0, 1].map(|k| p[k].div_euclid(l[k]));
+        if cell == self.cell {
+            return;
+        }
+        self.cell = cell;
+        for (n, site) in self.sites.iter_mut().enumerate() {
+            let at = [cell[0] + n as i32 % 5 - 2, cell[1] + n as i32 / 5 - 2];
+            let h = rule_hash(at[0], at[1], seed);
+            let drawn = [h & 1023, (h >> 10) & 1023];
+            let aside = [((at[1] & 1) * 2 - 1) * (l[0] / 4), 0];
+            *site = ([0, 1].map(|k| at[k] * l[k] + l[k] / 2 + aside[k] + (((drawn[k] as i32 - 512) * irregular * (l[k] >> 6)) >> 12)), h);
+        }
+    }
+}
+
 /// A place between the fissures of one axis: the block, its two ends and the nearer of the two fissures, all in 1/16 of a voxel.
 struct Between {
     block: i32,
@@ -611,16 +1006,86 @@ impl Displacement {
         4 * s <= self.least
     }
 
+    /// Its part of a place: all of it (256), or less down to none over the patches it leaves massive.
+    #[inline]
+    fn part_at(&self, p: [i32; 2], seed: i32) -> i32 {
+        if self.patchy == 0 {
+            return 256;
+        }
+        let n = noise(p[0], p[1], self.size.map(|l| 4 * l), seed ^ 0x3ad7);
+        256 - ((self.patchy * (128 - n / 48).clamp(0, 256)) >> 8)
+    }
+
+    /// How far down a rule of `slabs` cuts the ground at a place seen from above, along the recipe's two directions (voxels; `bent`: the
+    /// same in 1/16, the bends of its joints counted), in 1/16 of a voxel: over the ground, negative.
+    fn slab_at(&self, kept: &mut Slabs, p: [i32; 2], bent: [i32; 2], seed: i32, s: i32) -> i32 {
+        let seed = seed ^ self.seed;
+        let part = self.part_at(p, seed);
+        if part == 0 {
+            return 0;
+        }
+        let l = self.size.map(|v| 16 * v);
+        let q = [bent[0] + ((self.lean * bent[1]) >> 8), bent[1]];
+        kept.about(q, l, self.irregular, seed);
+        // (how far each site is, in 1/4096 of a cell: squared, its weight taken off)
+        let from = |n: usize| {
+            let (at, h) = kept.sites[n];
+            let e = [0, 1].map(|k| (q[k] - at[k]) * 4096 / l[k]);
+            (e, e[0] * e[0] + e[1] * e[1] - ((h >> 20) & 1023) as i32 * self.irregular * 16, h)
+        };
+        let (mut own, mut e, mut best, mut h) = (0, [0; 2], i32::MAX, 0);
+        for n in [6, 7, 8, 11, 12, 13, 16, 17, 18] {
+            let (f, d, g) = from(n);
+            if d < best {
+                (own, e, best, h) = (n, f, d, g);
+            }
+        }
+        // (its top: each slab at its own height, few far from the ground's, and leaning its own way)
+        let drawn = h.wrapping_mul(0x9e37_79b1) ^ (h >> 7);
+        let v = (drawn & 1023) as i32 * 2 - 1023;
+        let v = (v + (((v * v) >> 10) * v >> 10)) >> 1;
+        let mut top = -(v * (16 * self.depth) / 1023);
+        for k in 0..2 {
+            let turn = ((drawn >> (10 + 10 * k)) & 1023) as i32 - 512;
+            top -= (((turn * self.tilt) >> 5) * ((q[k] - kept.sites[own].0[k]) >> 4)) >> 8;
+        }
+        // (its joints: how far each is, straight to the line between the two sites, so that one is as wide all along and where three meet)
+        let least = self.size[0].min(self.size[1]);
+        let way = noise(p[0], p[1], self.size.map(|l| (l >> 1).max(8)), seed ^ 0x6e1b);
+        let (mut gap, mut floor, mut worn) = (0, 0, 0);
+        let (gaps, edges) = (2 * self.crack[0] >= s && self.crack[0] > 0, 2 * self.wear >= s && self.wear > 0);
+        for (j, i) in (-1..=1).flat_map(|j| (-1..=1).map(move |i| (j, i))).filter(|&o| o != (0, 0) && (gaps || edges)) {
+            let (f, d, g) = from((own as i32 + i + 5 * j) as usize);
+            let n = [0, 1].map(|k| (f[k] - e[k]) * least / self.size[k]);
+            let t = (((d - best).max(0) / (2 * root(n[0] * n[0] + n[1] * n[1]).max(1))).min(32767) * least) >> 8;
+            // (some open wide, one in five tight, each more here and less there)
+            let edge = h.wrapping_add(g).wrapping_mul(0x85eb_ca6b);
+            let open = (((((((edge ^ (edge >> 15)) >> 10) & 255) as i32 * 5) >> 2) - 64).clamp(0, 256) * (176 + way / 80).clamp(0, 256)) >> 8;
+            let w = (self.crack[0] * open) >> 4;
+            if gaps && t < w {
+                let a = (w - t) * 256 / w;
+                let down = 256 - (((256 - a) * (256 - a)) >> 8);
+                if down > gap {
+                    (gap, floor) = (down, (self.crack[1] * (128 + (open >> 1))) >> 4);
+                }
+            }
+            let r = 32 * self.wear;
+            if edges && t < r {
+                let a = r - t;
+                worn = worn.max(16 * self.wear * (a * a / r) / r);
+            }
+        }
+        top += worn;
+        if floor > top {
+            top += ((floor - top) * gap) >> 8;
+        }
+        (top * part) >> 8
+    }
+
     /// What it adds at a place along the wall and up it (voxels; `bent`: the same in 1/16, its fissures' bends counted), in 1/16 of a voxel.
     fn depth_at(&self, p: [i32; 2], bent: [i32; 2], family: i32, s: i32) -> i32 {
         let seed = self.seed ^ (family * FAMILY);
-        // (its part of the wall: all of it, or less down to none over the patches it leaves massive)
-        let part = if self.patchy == 0 {
-            256
-        } else {
-            let n = noise(p[0], p[1], self.size.map(|l| 4 * l), seed ^ 0x3ad7);
-            256 - ((self.patchy * (128 - n / 48).clamp(0, 256)) >> 8)
-        };
+        let part = self.part_at(p, seed);
         // (askew: the two families the other way about)
         let lean = self.lean * (1 - 2 * family);
         let (p, bent) = if self.shape == DisplacementShape::Strata {
@@ -784,6 +1249,7 @@ impl Displacement {
             DisplacementShape::Ridged => 2,
             DisplacementShape::Fractal => 3,
             DisplacementShape::Blocks => 4,
+            DisplacementShape::Slabs => 5,
         };
         let mut out = [0; DISPLACE_WORDS];
         out[..14].copy_from_slice(&[
@@ -806,42 +1272,74 @@ impl Displacement {
     }
 }
 
-impl Displacements {
-    /// The column of voxels `(x, z)`, or none where the rules do not act (the relief there is the map's, untouched).
-    pub fn weights(&self, x: i32, z: i32) -> Option<Weights> {
-        let maps = &*self.zones;
-        let mut v = zone_weight(maps, self.zone as usize, x as f64, z as f64) as i32;
+impl Recipe {
+    /// Whether it moves walls in cells of `s` voxels.
+    #[inline]
+    fn moves(&self, s: i32) -> bool {
+        self.guides[0] >= 0 && 4 * s as i64 <= self.most as i64
+    }
+
+    /// What its `outside` leaves of `v` (0 to 255) at a column, as a share of 256.
+    #[inline]
+    fn left(&self, maps: &ZoneMaps, mut v: i32, x: i32, z: i32) -> i32 {
         if self.outside >= 0 && v > 0 {
             v = v * (255 - zone_weight(maps, self.outside as usize, x as f64, z as f64) as i32) / 255;
         }
-        if v == 0 {
+        v + (v >> 7)
+    }
+
+    /// How much each family moves column `(x, z)`; none where it does not act (the relief there is the map's, untouched).
+    #[inline]
+    fn share(&self, maps: &ZoneMaps, x: i32, z: i32) -> Option<[i32; 2]> {
+        let most = self.left(maps, zone_weight(maps, self.zone as usize, x as f64, z as f64) as i32, x, z);
+        if most == 0 {
             return None;
         }
-        let most = v + (v >> 7);
-        let share = self.guides.map(|g| {
-            if g < 0 {
-                return 0;
-            }
+        Some(self.guides.map(|g| {
             let (v, cc) = zone_raw(maps, g as usize, x, z);
             ((v * 8 / cc - 1024) * most) >> 8
-        });
+        }))
+    }
+
+    /// Column `(x, z)` along each family's walls, and its beds' height.
+    fn side(&self, recipe: usize, x: i32, z: i32, share: [i32; 2]) -> Side {
         let (a, b) = ((x * self.cos + z * self.sin) >> 9, (z * self.cos - x * self.sin) >> 9);
         // (a family's fissures go into the rock along its own direction: their place along the wall is the other's)
         let wander = |p: i32, q: i32, seed: i32| {
             if self.by[0] == 0 { p } else { p + (self.by[0] * noise(q, p, [2 * self.bend[0], 8 * self.bend[0]], self.seed ^ seed)) / 16384 }
         };
-        Some(Weights { at: [wander(b, a, 0x7a3d), wander(a, b, 0x19e5)], up: (self.dip[0] * a + self.dip[1] * b) >> 8, share, most })
+        Side { recipe: recipe as u8, at: [wander(b, a, 0x7a3d), wander(a, b, 0x19e5)], up: (self.dip[0] * a + self.dip[1] * b) >> 8, share }
     }
 
-    /// How far it moves the surface across at most (voxels).
-    pub fn reach(&self) -> i32 {
-        self.reach
+    /// How far down its slabs cut column `(x, z)`, in cells of `s` voxels (1/16 of a voxel).
+    fn cut(&self, maps: &ZoneMaps, kept: &mut [Slabs], x: i32, z: i32, s: i32) -> i32 {
+        if self.floor < 0 {
+            return 0;
+        }
+        let most = self.left(maps, zone_weight(maps, self.floor as usize, x as f64, z as f64) as i32, x, z);
+        if most == 0 {
+            return 0;
+        }
+        let at = [(x * self.cos + z * self.sin) >> 5, (z * self.cos - x * self.sin) >> 5];
+        let p = at.map(|v| v >> 4);
+        let mut bent = at;
+        if self.by[0] != 0 {
+            let l = self.bend[0];
+            for (k, bent) in bent.iter_mut().enumerate() {
+                let seed = self.seed ^ (0x71c3 + 0x6c8e * k as i32);
+                let n = |l: i32, with: i32| noise(p[0], p[1], [l.max(2); 2], seed ^ with);
+                *bent += self.by[0] * ((4 * n(l, 0) + 2 * n(l / 3, 0x1357) + n(l / 9, 0x2468)) / 7) / 1024;
+            }
+        }
+        let d: i32 = self.ground.iter().zip(kept).filter(|(r, _)| r.shown(s)).map(|(r, kept)| r.slab_at(kept, p, bent, self.seed, s)).sum();
+        (d * most) >> 8
     }
 
-    /// How far the surface may move over a box of voxel columns; none where no rule acts.
-    pub fn reach_over(&self, x0: f64, x1: f64, z0: f64, z1: f64) -> Option<i32> {
-        let span = |zone: i32| zone_span(&self.zones, zone as usize, x0, x1, z0, z1);
-        (span(self.zone)[1] > 0 && (self.outside < 0 || span(self.outside)[0] < 255)).then_some(self.reach)
+    /// Whether its walls' rules may act over a box of voxel columns, and whether its slabs may.
+    fn acts_over(&self, maps: &ZoneMaps, x0: f64, x1: f64, z0: f64, z1: f64) -> [bool; 2] {
+        let span = |zone: i32| zone_span(maps, zone as usize, x0, x1, z0, z1);
+        let open = self.outside < 0 || span(self.outside)[0] < 255;
+        [open && self.guides[0] >= 0 && span(self.zone)[1] > 0, open && self.floor >= 0 && span(self.floor)[1] > 0]
     }
 
     /// What the rules make of a place along a family's walls and up them (beds' height), in 1/16 of a voxel: out of the wall, or into it.
@@ -855,33 +1353,28 @@ impl Displacements {
                 *bent += self.by[k] * (n / 7) / 1024;
             }
         }
-        let d: i32 = self.list.iter().filter(|r| r.shown(s)).map(|r| r.depth_at([p, y], bent, f, s)).sum();
+        let d: i32 = self.walls.iter().filter(|r| r.shown(s)).map(|r| r.depth_at([p, y], bent, f, s)).sum();
         d.clamp(-32000, 32000)
     }
 
-    /// Where the relief is read for a column moved by `d` (its two families' depths), in 1/16 of a voxel.
+    /// How far aside the relief is read for a column its families move by `d`, in 1/16 of a voxel.
     #[inline]
-    fn read_at(&self, x: i32, z: i32, w: &Weights, d: [i32; 2]) -> [i32; 2] {
-        let (u, v) = ((d[0] * w.share[0]) >> 10, (d[1] * w.share[1]) >> 10);
-        [16 * x + ((u * self.cos - v * self.sin) >> 9), 16 * z + ((u * self.sin + v * self.cos) >> 9)]
+    fn aside(&self, share: [i32; 2], d: [i32; 2]) -> [i32; 2] {
+        let (u, v) = ((d[0] * share[0]) >> 10, (d[1] * share[1]) >> 10);
+        [(u * self.cos - v * self.sin) >> 9, (u * self.sin + v * self.cos) >> 9]
     }
 
-    /// What the rules make of column `w` at height `y`, by family: read in cells of `s` voxels, along its walls as up them; in cells of a
-    /// voxel, between the places told every second one ([`Self::run`]).
-    fn depths(&self, w: &Weights, y: i32, s: i32) -> [i32; 2] {
-        let half = (s - 1) >> 1;
-        let row = y.div_euclid(s) + w.up.div_euclid(s);
-        [0, 1].map(|f| {
-            if w.share[f] == 0 {
-                0
-            } else if s == 1 {
-                let (p, r) = (w.at[f], row);
-                let told = [p >> 1, (p + 1) >> 1].map(|l| [r >> 1, (r + 1) >> 1].map(|r| self.depth(f, 2 * l, 2 * r, 1)));
-                (told[0][0] + told[1][0] + told[0][1] + told[1][1] + 2) >> 2
-            } else {
-                self.depth(f, w.at[f].div_euclid(s) * s + half, row * s + half, s)
+    /// Bounds of that over the corners of what its families may do.
+    fn aside_over(&self, share: [i32; 2], d: [[i32; 2]; 2]) -> [[i32; 2]; 2] {
+        let mut reach = [[i32::MAX, i32::MIN]; 2];
+        for a in d[0] {
+            for b in d[1] {
+                for (r, v) in reach.iter_mut().zip(self.aside(share, [a, b])) {
+                    *r = [r[0].min(v), r[1].max(v)];
+                }
             }
-        })
+        }
+        reach
     }
 
     /// [`Self::depth`] at `N` heights of one place along the walls, `by` voxels apart from `y` up: what they share worked out once.
@@ -901,17 +1394,174 @@ impl Displacements {
             }
         }
         let mut out = [0; N];
-        for r in self.list.iter().filter(|r| r.shown(s)) {
+        for r in self.walls.iter().filter(|r| r.shown(s)) {
             r.add_run(p, &at, &bent, f, s, &mut out);
         }
         out.map(|d| d.clamp(-32000, 32000))
     }
 
+    /// Its frame for the GPU: its rules' places in the list of all of them, from `first`.
+    fn words(&self, first: usize) -> [i32; RECIPE_WORDS] {
+        [
+            self.zone,
+            self.outside,
+            self.guides[0],
+            self.guides[1],
+            self.cos,
+            self.sin,
+            self.dip[0],
+            self.dip[1],
+            self.bend[0],
+            self.bend[1],
+            self.by[0],
+            self.by[1],
+            self.seed,
+            first as i32,
+            self.walls.len() as i32,
+            self.most,
+            self.floor,
+            self.ground.len() as i32,
+            self.cuts[0],
+            self.cuts[1],
+        ]
+    }
+}
+
+/// The slabs kept about a column, by recipe and rule.
+struct Grounds(Vec<[Slabs; GROUND_RULES]>);
+
+impl Displacements {
+    /// Where a block of columns starts with none kept.
+    fn grounds(&self) -> Grounds {
+        let n = self.recipes.iter().rposition(|r| !r.ground.is_empty()).map_or(0, |k| k + 1);
+        Grounds(vec![[const { Slabs::NONE }; GROUND_RULES]; n])
+    }
+
+    /// Whether a recipe has slabs.
+    pub fn cracks(&self) -> bool {
+        self.recipes.iter().any(|r| !r.ground.is_empty())
+    }
+
+    /// The recipes that move walls, by their places in the list.
+    pub fn movers(&self) -> impl Iterator<Item = usize> {
+        self.recipes.iter().enumerate().filter(|(_, r)| !r.walls.is_empty()).map(|(k, _)| k)
+    }
+
+    /// The column of voxels `(x, z)`, or none where the rules do not act (the relief there is the map's, untouched).
+    pub fn weights(&self, x: i32, z: i32) -> Option<Weights> {
+        self.weights_at(x, z, 1)
+    }
+
+    /// The same in cells of `s` voxels, `(x, z)` their middle.
+    pub fn weights_at(&self, x: i32, z: i32, s: i32) -> Option<Weights> {
+        self.column(x, z, s, u32::MAX, &mut self.grounds())
+    }
+
+    /// The same, of the recipes whose bit `among` has.
+    fn column(&self, x: i32, z: i32, s: i32, among: u32, grounds: &mut Grounds) -> Option<Weights> {
+        let maps = &*self.zones;
+        let mut out = Weights { sides: [Side::default(); SIDES], n: 0, cut: 0 };
+        // (the two that move it most, how much the third would)
+        let mut top = [(0, 0usize, [0i32; 2]); SIDES];
+        let (mut n, mut third) = (0, 0);
+        for (r, recipe) in self.recipes.iter().enumerate().filter(|(r, _)| among >> r & 1 != 0) {
+            if recipe.moves(s) {
+                if let Some(share) = recipe.share(maps, x, z) {
+                    let one = (share[0].abs().max(share[1].abs()), r, share);
+                    n += 1;
+                    if n == 1 || one.0 > top[0].0 {
+                        third = top[1].0;
+                        top = [one, top[0]];
+                    } else if n == 2 || one.0 > top[1].0 {
+                        third = top[1].0;
+                        top[1] = one;
+                    } else {
+                        third = third.max(one.0);
+                    }
+                }
+            }
+            if let Some(kept) = grounds.0.get_mut(r) {
+                out.cut += recipe.cut(maps, kept, x, z, s);
+            }
+        }
+        for (much, r, share) in top.into_iter().take(n) {
+            // (where three meet, each less the third, which goes out without a step)
+            let share = if third == 0 { share } else { share.map(|v| v * (much - third) / much) };
+            out.sides[out.n as usize] = self.recipes[r].side(r, x, z, share);
+            out.n += 1;
+        }
+        (out.n > 0 || out.cut != 0).then_some(out)
+    }
+
+    /// How far it moves the surface across at most (voxels).
+    pub fn reach(&self) -> i32 {
+        self.reach
+    }
+
+    /// The recipes that may act over a box of voxel columns, a bit each: those that move walls there, those that cut the ground.
+    fn among(&self, x0: f64, x1: f64, z0: f64, z1: f64) -> [u32; 2] {
+        let mut out = [0; 2];
+        for (r, recipe) in self.recipes.iter().enumerate() {
+            for (bits, on) in out.iter_mut().zip(recipe.acts_over(&self.zones, x0, x1, z0, z1)) {
+                *bits |= (on as u32) << r;
+            }
+        }
+        out
+    }
+
+    /// How far the surface may move across over a box of voxel columns; none where no rule acts.
+    pub fn reach_over(&self, x0: f64, x1: f64, z0: f64, z1: f64) -> Option<i32> {
+        let [walls, ground] = self.among(x0, x1, z0, z1);
+        (walls | ground != 0).then(|| self.recipes.iter().enumerate().filter(|(r, _)| walls >> r & 1 != 0).map(|(_, q)| q.reach).max().unwrap_or(0))
+    }
+
+    /// How far down the ground may be cut over a box of voxel columns, and how far over it a slab may stand.
+    pub fn cuts_over(&self, x0: f64, x1: f64, z0: f64, z1: f64) -> [i32; 2] {
+        let ground = self.among(x0, x1, z0, z1)[1];
+        self.recipes.iter().enumerate().filter(|(r, _)| ground >> r & 1 != 0).fold([0; 2], |a, (_, q)| [a[0] + q.cuts[0], a[1] + q.cuts[1]])
+    }
+
+    /// Where the relief is read for a column moved by `d` (by recipe, its two families' depths), in 1/16 of a voxel.
+    #[inline]
+    fn read_at(&self, x: i32, z: i32, w: &Weights, d: &Moves) -> [i32; 2] {
+        let mut at = [16 * x, 16 * z];
+        for (side, d) in w.sides().iter().zip(d) {
+            let [a, b] = self.recipes[side.recipe as usize].aside(side.share, *d);
+            at = [at[0] + a, at[1] + b];
+        }
+        at
+    }
+
+    /// What the rules make of column `w` at height `y`, by recipe and family: read in cells of `s` voxels, along its walls as up them; in
+    /// cells of a voxel, between the places told every second one ([`Recipe::run`]).
+    fn depths(&self, w: &Weights, y: i32, s: i32) -> Moves {
+        let half = (s - 1) >> 1;
+        let mut out = [[0; 2]; SIDES];
+        for (side, out) in w.sides().iter().zip(&mut out) {
+            let rules = &self.recipes[side.recipe as usize];
+            let row = y.div_euclid(s) + side.up.div_euclid(s);
+            *out = [0, 1].map(|f| {
+                if side.share[f] == 0 {
+                    0
+                } else if s == 1 {
+                    let (p, r) = (side.at[f], row);
+                    let told = [p >> 1, (p + 1) >> 1].map(|l| [r >> 1, (r + 1) >> 1].map(|r| rules.depth(f, 2 * l, 2 * r, 1)));
+                    (told[0][0] + told[1][0] + told[0][1] + told[1][1] + 2) >> 2
+                } else {
+                    rules.depth(f, side.at[f].div_euclid(s) * s + half, row * s + half, s)
+                }
+            });
+        }
+        out
+    }
+
     /// Whether the cell of `s` voxels centred on `p` is matter.
     fn filled<R: ReliefSource + ?Sized>(&self, r: &R, p: [i32; 3], w: &Weights, s: i32) -> bool {
         let d = self.depths(w, p[1], s);
-        let [x, z] = self.read_at(p[0], p[2], w, d);
-        r.under(x, p[1] - ((s - 1) >> 1), z)
+        let [x, z] = self.read_at(p[0], p[2], w, &d);
+        // (all matter under the terrain's floor, however deep its ground is cut)
+        let y = p[1] - ((s - 1) >> 1);
+        y < 0 || r.under(x, y as f64 + w.down(), z)
     }
 
     /// [`Self::filled`] for one voxel of the world.
@@ -922,58 +1572,78 @@ impl Displacements {
     /// [`Self::solid`] at `N` heights of column `(x, z)`, `by` voxels apart (an even number) from `y` up: what they share worked out once.
     pub fn solids<const N: usize, R: ReliefSource + ?Sized>(&self, r: &R, [x, z]: [i32; 2], w: &Weights, y: i32, by: i32) -> [bool; N] {
         debug_assert!(by % 2 == 0);
-        let row = y + w.up;
-        let d = [0, 1].map(|f| {
-            let mut sum = [2i32; N];
-            if w.share[f] != 0 {
+        let mut d = [[[0i32; 2]; SIDES]; N];
+        for (n, side) in w.sides().iter().enumerate() {
+            let rules = &self.recipes[side.recipe as usize];
+            let row = y + side.up;
+            for f in 0..2 {
+                if side.share[f] == 0 {
+                    continue;
+                }
+                let mut sum = [2i32; N];
                 // (between the places told every second voxel: [`Self::depths`])
                 let sides = |v: i32| if v & 1 == 0 { ([v >> 1; 2], 1) } else { ([v >> 1, (v >> 1) + 1], 2) };
-                let ((lanes, nl), (rows, nr)) = (sides(w.at[f]), sides(row));
+                let ((lanes, nl), (rows, nr)) = (sides(side.at[f]), sides(row));
                 for l in &lanes[..nl] {
                     for t in &rows[..nr] {
-                        let told: [i32; N] = self.run(f, 2 * l, 2 * t, by, 1);
+                        let told: [i32; N] = rules.run(f, 2 * l, 2 * t, by, 1);
                         sum.iter_mut().zip(told).for_each(|(s, v)| *s += v * (4 / (nl * nr)) as i32);
                     }
                 }
+                d.iter_mut().zip(sum).for_each(|(d, s)| d[n][f] = s >> 2);
             }
-            sum.map(|s| s >> 2)
-        });
+        }
         std::array::from_fn(|k| {
-            let [qx, qz] = self.read_at(x, z, w, [d[0][k], d[1][k]]);
-            r.under(qx, y + k as i32 * by, qz)
+            let [qx, qz] = self.read_at(x, z, w, &d[k]);
+            let y = y + k as i32 * by;
+            y < 0 || r.under(qx, y as f64 + w.down(), qz)
         })
     }
 
     /// [`Self::solids`] to a voxel or two: each height read at its own place, not between those told about it. Some twice as fast.
     pub fn solids_about<const N: usize, R: ReliefSource + ?Sized>(&self, r: &R, [x, z]: [i32; 2], w: &Weights, y: i32, by: i32) -> [bool; N] {
-        let d = [0, 1].map(|f| if w.share[f] == 0 { [0; N] } else { self.run(f, w.at[f], y + w.up, by, 1) });
-        std::array::from_fn(|k| {
-            let [qx, qz] = self.read_at(x, z, w, [d[0][k], d[1][k]]);
-            r.under(qx, y + k as i32 * by, qz)
-        })
-    }
-
-    /// Bounds of the relief that column `(x, z)` may be drawn from (voxels): matter under them, none over.
-    pub fn bounds<R: ReliefSource + ?Sized>(&self, r: &R, [x, z]: [i32; 2], w: &Weights) -> [f64; 2] {
-        let mut reach = [[i32::MAX, i32::MIN]; 2];
-        for a in [-16 * self.sides[1], 16 * self.sides[0]] {
-            for b in [-16 * self.sides[1], 16 * self.sides[0]] {
-                for (r, v) in reach.iter_mut().zip(self.read_at(x, z, w, [a, b])) {
-                    *r = [r[0].min(v), r[1].max(v)];
+        let mut d = [[[0i32; 2]; SIDES]; N];
+        for (n, side) in w.sides().iter().enumerate() {
+            for f in 0..2 {
+                if side.share[f] != 0 {
+                    let told: [i32; N] = self.recipes[side.recipe as usize].run(f, side.at[f], y + side.up, by, 1);
+                    d.iter_mut().zip(told).for_each(|(d, v)| d[n][f] = v);
                 }
             }
         }
+        std::array::from_fn(|k| {
+            let [qx, qz] = self.read_at(x, z, w, &d[k]);
+            let y = y + k as i32 * by;
+            y < 0 || r.under(qx, y as f64 + w.down(), qz)
+        })
+    }
+
+    /// Bounds of the relief that column `(x, z)` may be drawn from, as far as its ground is cut (voxels): matter under them, none over.
+    pub fn bounds<R: ReliefSource + ?Sized>(&self, r: &R, [x, z]: [i32; 2], w: &Weights) -> [f64; 2] {
+        let mut reach = [[16 * x; 2], [16 * z; 2]];
+        for side in w.sides() {
+            let rules = &self.recipes[side.recipe as usize];
+            let most = [-16 * rules.sides[1], 16 * rules.sides[0]];
+            for (r, v) in reach.iter_mut().zip(rules.aside_over(side.share, [most; 2])) {
+                *r = [r[0] + v[0], r[1] + v[1]];
+            }
+        }
         let [x, z] = reach.map(|[a, b]| [(a - 1) as i64 >> 4, ((b + 1) as i64 >> 4) + 1]);
-        r.span(x, z)
+        r.span(x, z).map(|h| h - w.down())
+    }
+
+    /// The height of column `(x, z)` where nothing moves it across: the relief's own, its ground cut.
+    pub fn level<R: ReliefSource + ?Sized>(&self, r: &R, [x, z]: [i32; 2], w: &Weights) -> Option<f64> {
+        (w.n == 0).then(|| (r.height(16 * x, 16 * z) - w.down()).max(0.0))
     }
 
     /// How far over the displaced surface a point is, up (voxels).
     fn over<R: ReliefSource + ?Sized>(&self, r: &R, p: [i32; 3], s: i32) -> f64 {
-        let [x, z] = match self.weights(p[0], p[2]) {
-            None => [16 * p[0], 16 * p[2]],
-            Some(w) => self.read_at(p[0], p[2], &w, self.depths(&w, p[1], s)),
+        let ([x, z], down) = match self.weights_at(p[0], p[2], s) {
+            None => ([16 * p[0], 16 * p[2]], 0.0),
+            Some(w) => (self.read_at(p[0], p[2], &w, &self.depths(&w, p[1], s)), w.down()),
         };
-        p[1] as f64 - r.height(x, z)
+        p[1] as f64 - (r.height(x, z) - down)
     }
 
     /// The displaced surface's normal near point `p`, in cells of `s` voxels: the way out of the matter, read a cell or two around.
@@ -991,28 +1661,19 @@ impl Displacements {
         (l > 1e-9).then(|| g.map(|v| v / l))
     }
 
-    /// The frame of the rules, then the rules, for the GPU.
-    pub fn words(&self) -> Vec<[i32; DISPLACE_WORDS]> {
-        let mut frame = [0; DISPLACE_WORDS];
-        frame[..16].copy_from_slice(&[
-            self.zone,
-            self.outside,
-            self.guides[0],
-            self.guides[1],
-            self.cos,
-            self.sin,
-            self.dip[0],
-            self.dip[1],
-            self.bend[0],
-            self.bend[1],
-            self.by[0],
-            self.by[1],
-            self.seed,
-            self.reach,
-            0,
-            0,
-        ]);
-        std::iter::once(frame).chain(self.list.iter().map(Displacement::words)).collect()
+    /// For the GPU: the recipes' frames, then all their rules.
+    pub fn words(&self) -> (Vec<[i32; RECIPE_WORDS]>, Vec<[i32; DISPLACE_WORDS]>) {
+        let mut rules = Vec::new();
+        let frames = self
+            .recipes
+            .iter()
+            .map(|r| {
+                let first = rules.len();
+                rules.extend(r.walls.iter().chain(&r.ground).map(Displacement::words));
+                r.words(first)
+            })
+            .collect();
+        (frames, rules)
     }
 }
 
@@ -1023,6 +1684,8 @@ pub struct DisplacedColumns {
     start: Vec<u32>,
     /// Matter under the first edge, none to the second, matter to the third...: an odd number of them.
     edges: Vec<i32>,
+    /// How far down each column's ground is cut (1/16 of a voxel), and whether nothing else is done to it; none where no slab is near.
+    cuts: Vec<(i32, bool)>,
 }
 
 /// The block of columns to displace: `w` by `d` of them, cells of `s` voxels, the first at cell `(x0, z0)`.
@@ -1049,7 +1712,7 @@ struct LaneRun {
 
 /// Places told a run: every second voxel of it.
 const TOLD: usize = RUN as usize / 2;
-/// The runs told so far, by family, lane and run (both of every second voxel): a column's lanes go on into its neighbours'.
+/// The runs told so far, by recipe and family, lane and run (both of every second voxel): a column's lanes go on into its neighbours'.
 pub type LaneRuns = FxHashMap<(u8, i32, i32), Arc<Told>>;
 
 /// A run of places told, their least and their most.
@@ -1061,10 +1724,8 @@ pub struct Told {
 /// How many of them are kept (12 MB).
 const RUNS_KEPT: usize = 1 << 18;
 
-/// The lanes a block of columns reads, by family: each the runs it goes through, told when asked.
-struct Lanes<'a, 'k> {
-    rules: &'a Displacements,
-    s: i32,
+/// The lanes a block of columns reads of one recipe, by family: each the runs it goes through, told when asked.
+struct RecipeLanes {
     /// The first run of every lane, how many of them; the first lane of each family.
     first: i32,
     n: usize,
@@ -1072,54 +1733,40 @@ struct Lanes<'a, 'k> {
     runs: [Vec<Option<Box<LaneRun>>>; 2],
     /// In cells of a voxel: the places told every second one, those of this block by the same numbers.
     told: [Vec<Option<Arc<Told>>>; 2],
+}
+
+/// Those of every recipe, the ones that move none of its columns left out.
+struct Lanes<'a, 'k> {
+    rules: &'a Displacements,
+    s: i32,
+    of: Vec<Option<RecipeLanes>>,
     kept: &'k mut LaneRuns,
 }
 
-impl Lanes<'_, '_> {
-    /// The places told of run `k` of every second lane `half`.
-    fn told(&mut self, family: usize, half: i32, k: i32) -> &Told {
+impl RecipeLanes {
+    /// The places told of run `k` of every second lane `half` (`rules`: recipe `r`).
+    fn told(&mut self, rules: &Recipe, r: usize, kept: &mut LaneRuns, family: usize, half: i32, k: i32) -> &Told {
         let slot = (half - (self.from[family] >> 1)) as usize * (self.n + 1) + (k - self.first) as usize;
-        let (rules, kept) = (self.rules, &mut *self.kept);
         self.told[family][slot].get_or_insert_with(|| {
             let make = || {
                 let at: [i32; TOLD] = rules.run(family, 2 * half, k * RUN, 2, 1);
                 let (least, most) = at.iter().fold((i32::MAX, i32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
                 Arc::new(Told { least, most, at: at.map(|v| v as i16) })
             };
-            Arc::clone(kept.entry((family as u8, half, k)).or_insert_with(make))
+            Arc::clone(kept.entry(((2 * r + family) as u8, half, k)).or_insert_with(make))
         })
     }
 
-    /// Bounds of lanes `a` to `b` over runs `from` to `to`.
-    fn bounds(&mut self, family: usize, [a, b]: [i32; 2], [from, to]: [i32; 2]) -> [i32; 2] {
-        let mut out = [i32::MAX, i32::MIN];
-        let lanes = if self.s == 1 { (a >> 1)..=((b + 1) >> 1) } else { a..=b };
-        for lane in lanes {
-            for k in from..=to {
-                let (least, most) = if self.s == 1 {
-                    let t = self.told(family, lane, k);
-                    (t.least, t.most)
-                } else {
-                    let t = self.run(family, lane, k);
-                    (t.least, t.most)
-                };
-                out = [out[0].min(least), out[1].max(most)];
-            }
-        }
-        out
-    }
-
-    /// Run `k` of lane `lane`.
-    fn run(&mut self, family: usize, lane: i32, k: i32) -> &LaneRun {
+    /// Run `k` of lane `lane`, in cells of `s` voxels.
+    fn run(&mut self, rules: &Recipe, r: usize, kept: &mut LaneRuns, s: i32, family: usize, lane: i32, k: i32) -> &LaneRun {
         let slot = (lane - self.from[family]) as usize * self.n + (k - self.first) as usize;
         if self.runs[family][slot].is_none() {
-            let (rules, s) = (self.rules, self.s);
             let at: [i32; RUN as usize] = if s == 1 {
                 // (the two lanes on either side, the row over the run's last with them)
                 let mut sides = [[0i32; TOLD + 1]; 2];
                 for (side, half) in sides.iter_mut().zip([lane >> 1, (lane + 1) >> 1]) {
-                    side[..TOLD].iter_mut().zip(&self.told(family, half, k).at).for_each(|(a, &v)| *a = v as i32);
-                    side[TOLD] = self.told(family, half, k + 1).at[0] as i32;
+                    side[..TOLD].iter_mut().zip(&self.told(rules, r, kept, family, half, k).at).for_each(|(a, &v)| *a = v as i32);
+                    side[TOLD] = self.told(rules, r, kept, family, half, k + 1).at[0] as i32;
                 }
                 std::array::from_fn(|c| (sides[0][c >> 1] + sides[1][c >> 1] + sides[0][(c + 1) >> 1] + sides[1][(c + 1) >> 1] + 2) >> 2)
             } else {
@@ -1134,43 +1781,80 @@ impl Lanes<'_, '_> {
 }
 
 impl Lanes<'_, '_> {
+    /// Bounds of recipe `r`'s lanes `a` to `b` over runs `from` to `to`.
+    fn bounds(&mut self, r: usize, family: usize, [a, b]: [i32; 2], [from, to]: [i32; 2]) -> [i32; 2] {
+        let (rules, s) = (&self.rules.recipes[r], self.s);
+        let of = self.of[r].as_mut().expect("a recipe of the block");
+        let mut out = [i32::MAX, i32::MIN];
+        let lanes = if s == 1 { (a >> 1)..=((b + 1) >> 1) } else { a..=b };
+        for lane in lanes {
+            for k in from..=to {
+                let (least, most) = if s == 1 {
+                    let t = of.told(rules, r, self.kept, family, lane, k);
+                    (t.least, t.most)
+                } else {
+                    let t = of.run(rules, r, self.kept, s, family, lane, k);
+                    (t.least, t.most)
+                };
+                out = [out[0].min(least), out[1].max(most)];
+            }
+        }
+        out
+    }
+
     /// Cells `from` to `to` of column `(x, z)` that are matter, set in its `bits` (the first of them cell `y0`).
-    fn read<R: ReliefSource + ?Sized>(&mut self, r: &R, weight: &Weights, [x, z]: [i32; 2], [from, to]: [i32; 2], y0: i32, bits: &mut [u64]) {
+    fn read<R: ReliefSource + ?Sized>(&mut self, r: &R, weight: &Weights, at: [i32; 2], span: [i32; 2], y0: i32, bits: &mut [u64]) {
+        // (made apart for one recipe, as most columns are)
+        match weight.sides() {
+            [one] => self.read_of(r, &[*one], weight.down(), at, span, y0, bits),
+            _ => self.read_of(r, &weight.sides, weight.down(), at, span, y0, bits),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    fn read_of<const N: usize, R: ReliefSource + ?Sized>(&mut self, r: &R, sides: &[Side; N], down: f64, [x, z]: [i32; 2], [from, to]: [i32; 2], y0: i32, bits: &mut [u64]) {
         let (rules, s) = (self.rules, self.s);
-        let up = weight.up.div_euclid(s);
+        let recipes = sides.map(|q| &rules.recipes[q.recipe as usize]);
         let mut y = from;
         while y < to {
-            // (to the end of its lanes' run)
-            let k = (y + up).div_euclid(RUN);
-            let end = (k * RUN + RUN - up).min(to);
-            let mut box_: [[i32; 2]; 2] = [[0; 2]; 2];
-            let mut at = [[0i16; RUN as usize]; 2];
-            for f in 0..2 {
-                if weight.share[f] != 0 {
-                    let run = self.run(f, weight.at[f].div_euclid(s), k);
-                    box_[f] = [run.least, run.most];
-                    at[f] = run.at;
-                }
-            }
+            // (to the end of its lanes' run, of the first to end)
+            let mut end = to;
+            let mut at = [[[0i16; RUN as usize]; 2]; N];
+            let mut first = [0; N];
             // (where it may read the relief: its corners)
-            let mut reach = [[i32::MAX, i32::MIN]; 2];
-            for a in box_[0] {
-                for b in box_[1] {
-                    let q = rules.read_at(x, z, weight, [a, b]);
-                    for (r, v) in reach.iter_mut().zip(q) {
-                        *r = [r[0].min(v), r[1].max(v)];
+            let mut reach = [[16 * x; 2], [16 * z; 2]];
+            for (n, side) in sides.iter().enumerate() {
+                let (which, up) = (side.recipe as usize, side.up.div_euclid(s));
+                let recipe = recipes[n];
+                let k = (y + up).div_euclid(RUN);
+                end = end.min(k * RUN + RUN - up);
+                first[n] = k * RUN - up;
+                let mut box_: [[i32; 2]; 2] = [[0; 2]; 2];
+                for f in 0..2 {
+                    if side.share[f] != 0 {
+                        let run = self.of[which].as_mut().expect("a recipe of the block").run(recipe, which, self.kept, s, f, side.at[f].div_euclid(s), k);
+                        box_[f] = [run.least, run.most];
+                        at[n][f] = run.at;
                     }
+                }
+                for (r, v) in reach.iter_mut().zip(recipe.aside_over(side.share, box_)) {
+                    *r = [r[0] + v[0], r[1] + v[1]];
                 }
             }
             let wide = reach.map(|[a, b]| [(a - 1) as i64 >> 4, ((b + 1) as i64 >> 4) + 1]);
-            let [lo, hi] = r.span(wide[0], wide[1]);
+            let [lo, hi] = r.span(wide[0], wide[1]).map(|h| h - down);
             if (((end - 1) * s) as f64) < lo {
                 fill_bits(bits, y - y0, end - y0);
             } else if ((y * s) as f64) < hi {
                 for cy in y..end {
-                    let n = (cy + up - k * RUN) as usize;
-                    let [qx, qz] = rules.read_at(x, z, weight, [at[0][n] as i32, at[1][n] as i32]);
-                    if r.under(qx, cy * s, qz) {
+                    let mut q = [16 * x, 16 * z];
+                    for (n, side) in sides.iter().enumerate() {
+                        let c = (cy - first[n]) as usize & (RUN as usize - 1);
+                        let [a, b] = recipes[n].aside(side.share, [at[n][0][c] as i32, at[n][1][c] as i32]);
+                        q = [q[0] + a, q[1] + b];
+                    }
+                    if r.under(q[0], (cy * s) as f64 + down, q[1]) {
                         bits[((cy - y0) >> 6) as usize] |= 1 << ((cy - y0) & 63);
                     }
                 }
@@ -1194,6 +1878,23 @@ impl DisplacedColumns {
         self.start[i + 1] > self.start[i]
     }
 
+    /// Whether the ground of any column may be cut.
+    pub fn cracked(&self) -> bool {
+        !self.cuts.is_empty()
+    }
+
+    /// How far down the ground of column `i` is cut (1/16 of a voxel).
+    #[inline]
+    pub fn cut(&self, i: usize) -> i32 {
+        self.cuts.get(i).map_or(0, |c| c.0)
+    }
+
+    /// The same where the column is moved in no other way: one height, cut or raised from the relief's.
+    #[inline]
+    pub fn level(&self, i: usize) -> Option<i32> {
+        self.cuts.get(i).filter(|c| c.1).map(|c| c.0)
+    }
+
     /// The surface of a block of columns under the displacement, or none where no rule reaches any of them. `kept`: what the rules make of the
     /// walls, from a column to the next (in cells of a voxel).
     pub fn build<R: ReliefSource + ?Sized>(rules: &Displacements, r: &R, block: &DisplacedBlock<'_>, kept_runs: &mut LaneRuns) -> Option<Self> {
@@ -1201,31 +1902,57 @@ impl DisplacedColumns {
         let half = (s - 1) >> 1;
         let vx = |i: usize| (x0 + i as i32) * s + half;
         let vz = |j: usize| (z0 + j as i32) * s + half;
-        let ra = rules.reach_over(vx(0) as f64, vx(w - 1) as f64, vz(0) as f64, vz(d - 1) as f64)?;
+        let over = [vx(0) as f64, vx(w - 1) as f64, vz(0) as f64, vz(d - 1) as f64];
+        let ra = rules.reach_over(over[0], over[1], over[2], over[3])?;
+        let [walls, ground] = rules.among(over[0], over[1], over[2], over[3]);
+        let [down, up] = rules.cuts_over(over[0], over[1], over[2], over[3]).map(|v| v as f64);
+        let mut grounds = if ground != 0 { rules.grounds() } else { Grounds(Vec::new()) };
         let weights: Vec<Option<Weights>> =
-            (0..w * d).map(|c| if kept.is_some_and(|k| k[c] != 0) { None } else { rules.weights(vx(c % w), vz(c / w)) }).collect();
+            (0..w * d).map(|c| if kept.is_some_and(|k| k[c] != 0) { None } else { rules.column(vx(c % w), vz(c / w), s, walls | ground, &mut grounds) }).collect();
         if weights.iter().all(Option::is_none) {
             return None;
         }
-        // (a column's cell `y` stands at cell `y + up` of its lanes)
-        let up_of = |w: &Weights| w.up.div_euclid(s);
         let a = ra as i64;
-        let [lo, hi] = r.span([vx(0) as i64 - a, vx(w - 1) as i64 + a], [vz(0) as i64 - a, vz(d - 1) as i64 + a]);
+        // (as far as the ground may be cut under it, or stand over it)
+        let span = |x: [i64; 2], z: [i64; 2]| {
+            let [lo, hi] = r.span([x[0] - a, x[1] + a], [z[0] - a, z[1] + a]);
+            [if down > 0.0 { (lo - down).max(0.0) } else { lo }, hi + up]
+        };
+        let [lo, hi] = span([vx(0) as i64, vx(w - 1) as i64], [vz(0) as i64, vz(d - 1) as i64]);
         let y0 = ((lo / s as f64).floor() as i32 - 1).div_euclid(RUN) * RUN;
         let y1 = (hi / s as f64).ceil() as i32 + 1;
         let words = ((y1 - y0).max(1) + RUN + 1).div_euclid(64) as usize + 1;
-        let spread = |of: &dyn Fn(&Weights) -> i32| weights.iter().flatten().fold((i32::MAX, i32::MIN), |(a, b), w| (a.min(of(w)), b.max(of(w))));
-        let (least, most) = spread(&up_of);
-        let first = (y0 + least).div_euclid(RUN);
-        let n = ((y1 + 2 * RUN + most).div_euclid(RUN) - first + 2) as usize;
-        let span = [0, 1].map(|f| spread(&|w: &Weights| w.at[f].div_euclid(s)));
         if kept_runs.len() > RUNS_KEPT {
             kept_runs.clear();
         }
-        let runs = span.map(|(a, b)| vec![None; (b - a + 1) as usize * n]);
-        let told = span.map(|(a, b)| if s == 1 { vec![None; (((b + 1) >> 1) - (a >> 1) + 1) as usize * (n + 1)] } else { Vec::new() });
-        let mut lanes = Lanes { rules, s, first, n, from: span.map(|s| s.0), runs, told, kept: kept_runs };
+        let of = (0..rules.recipes.len())
+            .map(|which| {
+                // (a column's cell `y` stands at cell `y + up` of its lanes)
+                let sides = || weights.iter().flatten().flat_map(|w| w.sides()).filter(|q| q.recipe as usize == which);
+                sides().next()?;
+                let spread = |of: &dyn Fn(&Side) -> i32| sides().fold((i32::MAX, i32::MIN), |(a, b), q| (a.min(of(q)), b.max(of(q))));
+                let (least, most) = spread(&|q| q.up.div_euclid(s));
+                let first = (y0 + least).div_euclid(RUN);
+                let n = ((y1 + 2 * RUN + most).div_euclid(RUN) - first + 2) as usize;
+                let span = [0, 1].map(|f| spread(&|q: &Side| q.at[f].div_euclid(s)));
+                let runs = span.map(|(a, b)| vec![None; (b - a + 1) as usize * n]);
+                let told = span.map(|(a, b)| if s == 1 { vec![None; (((b + 1) >> 1) - (a >> 1) + 1) as usize * (n + 1)] } else { Vec::new() });
+                Some(RecipeLanes { first, n, from: span.map(|s| s.0), runs, told })
+            })
+            .collect();
+        let mut lanes = Lanes { rules, s, of, kept: kept_runs };
         let mut bits = vec![0u64; words * w * d];
+        // (where the ground alone is cut: the relief at the column's own place)
+        for (c, weight) in weights.iter().enumerate() {
+            if let Some(weight) = weight.as_ref().filter(|w| w.n == 0) {
+                let h = (r.height(16 * vx(c % w), 16 * vz(c / w)) - weight.down()).max(0.0);
+                fill_bits(&mut bits[words * c..][..words], 0, (h / s as f64).ceil() as i32 - y0);
+            }
+        }
+        // (a cut never goes through the terrain's floor)
+        if down > 0.0 && y0 < 0 {
+            (0..w * d).filter(|&c| weights[c].is_some()).for_each(|c| fill_bits(&mut bits[words * c..][..words], 0, -y0));
+        }
         let groups = Groups::of(&weights, w, d, s);
         let tile = RUN as usize;
         let mut stack: Vec<(usize, usize, usize)> = Vec::new();
@@ -1235,12 +1962,12 @@ impl DisplacedColumns {
                     continue;
                 }
                 // (the runs its columns may have matter and air in: bounds of the relief around it)
-                let [lo, hi] = r.span([vx(ti) as i64 - a, vx((ti + tile).min(w) - 1) as i64 + a], [vz(tj) as i64 - a, vz((tj + tile).min(d) - 1) as i64 + a]);
+                let [lo, hi] = span([vx(ti) as i64, vx((ti + tile).min(w) - 1) as i64], [vz(tj) as i64, vz((tj + tile).min(d) - 1) as i64]);
                 let from = ((lo / s as f64).floor() as i32 - 1).max(y0).div_euclid(RUN) * RUN;
                 let to = ((hi / s as f64).ceil() as i32 + 1).min(y1);
                 for j in tj..(tj + tile).min(d) {
                     for i in ti..(ti + tile).min(w) {
-                        if weights[i + w * j].is_some() {
+                        if weights[i + w * j].is_some_and(|w| w.n > 0) {
                             fill_bits(&mut bits[words * (i + w * j)..][..words], 0, from - y0);
                         }
                     }
@@ -1252,15 +1979,24 @@ impl DisplacedColumns {
                     while let Some((i0, j0, n)) = stack.pop() {
                         let Some(g) = groups.at(n, i0, j0) else { continue };
                         let (i1, j1) = ((i0 + n).min(w), (j0 + n).min(d));
-                        let k = [(y + g.up[0]).div_euclid(RUN), (end + g.up[1]).div_euclid(RUN)];
-                        let moved = [0, 1].map(|f| if g.share[f] == [0, 0] { [0, 0] } else { product(lanes.bounds(f, g.lanes[f], k), g.share[f]) });
-                        let [u, v] = moved;
-                        let (c, t) = (rules.cos, rules.sin);
-                        let (x, z) = (sum(scaled(u, c), scaled(v, -t)), sum(scaled(u, t), scaled(v, c)));
-                        let wide = |[a, b]: [i32; 2], p0: i32, p1: i32| [(p0 + ((a - 16) >> 13)) as i64 - 1, (p1 + ((b + 16) >> 13)) as i64 + 1];
-                        let [lo, hi] = r.span(wide(x, vx(i0), vx(i1 - 1)), wide(z, vz(j0), vz(j1 - 1)));
-                        let on = (((end - 1) * s) as f64) < lo;
-                        if !on && ((y * s) as f64) >= hi {
+                        let (mut on, mut off) = (false, false);
+                        if !g.many {
+                            let (mut x, mut z, mut pad) = ([0; 2], [0; 2], 0);
+                            for p in g.parts() {
+                                let k = [(y + p.up[0]).div_euclid(RUN), (end + p.up[1]).div_euclid(RUN)];
+                                // (none of it in the columns the recipe does not move)
+                                let share = if p.columns < g.columns { p.share.map(|s| [s[0].min(0), s[1].max(0)]) } else { p.share };
+                                let moved = [0, 1].map(|f| if share[f] == [0, 0] { [0, 0] } else { product(lanes.bounds(p.recipe, f, p.lanes[f], k), share[f]) });
+                                let [u, v] = moved;
+                                let (c, t) = (rules.recipes[p.recipe].cos, rules.recipes[p.recipe].sin);
+                                (x, z, pad) = (sum(x, sum(scaled(u, c), scaled(v, -t))), sum(z, sum(scaled(u, t), scaled(v, c))), pad + 16);
+                            }
+                            let wide = |[a, b]: [i32; 2], p0: i32, p1: i32| [(p0 + ((a - pad) >> 13)) as i64 - 1, (p1 + ((b + pad) >> 13)) as i64 + 1];
+                            let [lo, hi] = r.span(wide(x, vx(i0), vx(i1 - 1)), wide(z, vz(j0), vz(j1 - 1)));
+                            on = (((end - 1) * s) as f64) < lo - g.cut[1] as f64 * 0.0625;
+                            off = ((y * s) as f64) >= hi - g.cut[0] as f64 * 0.0625;
+                        }
+                        if !on && off {
                             continue;
                         }
                         if !on && n > 4 {
@@ -1270,7 +2006,7 @@ impl DisplacedColumns {
                         }
                         for j in j0..j1 {
                             for i in i0..i1 {
-                                let Some(weight) = &weights[i + w * j] else { continue };
+                                let Some(weight) = weights[i + w * j].as_ref().filter(|w| w.n > 0) else { continue };
                                 let column = &mut bits[words * (i + w * j)..][..words];
                                 if on {
                                     fill_bits(column, y - y0, end - y0);
@@ -1283,7 +2019,10 @@ impl DisplacedColumns {
                 }
             }
         }
-        let mut out = DisplacedColumns { start: Vec::with_capacity(w * d + 1), edges: Vec::new() };
+        let mut out = DisplacedColumns { start: Vec::with_capacity(w * d + 1), edges: Vec::new(), cuts: Vec::new() };
+        if ground != 0 {
+            out.cuts = weights.iter().map(|w| w.as_ref().map_or((0, false), |w| (w.cut, w.n == 0))).collect();
+        }
         out.start.push(0);
         for (c, weight) in weights.iter().enumerate() {
             if weight.is_some() {
@@ -1310,15 +2049,96 @@ fn sum(a: [i32; 2], b: [i32; 2]) -> [i32; 2] {
     [a[0] + b[0], a[1] + b[1]]
 }
 
-/// What the columns of a square of a block share: the lanes they read of each family, how far up, how much each family moves them.
+/// What the columns of a square of a block share of one recipe: the lanes they read of each family, how far up, how much each family moves
+/// them; how many of them it moves.
 #[derive(Clone, Copy)]
-struct Group {
+struct Part {
+    recipe: usize,
     lanes: [[i32; 2]; 2],
     up: [i32; 2],
     share: [[i32; 2]; 2],
+    columns: u32,
 }
 
-/// The squares of 16, 8 and 4 columns of a block; none where no column of one is displaced.
+/// No value yet, and two spans of them joined.
+const NOTHING: [i32; 2] = [i32::MAX, i32::MIN];
+#[inline]
+fn join(a: [i32; 2], b: [i32; 2]) -> [i32; 2] {
+    [a[0].min(b[0]), a[1].max(b[1])]
+}
+
+impl Part {
+    #[inline]
+    fn join(&mut self, o: &Part) {
+        for f in 0..2 {
+            self.lanes[f] = join(self.lanes[f], o.lanes[f]);
+            self.share[f] = join(self.share[f], o.share[f]);
+        }
+        (self.up, self.columns) = (join(self.up, o.up), self.columns + o.columns);
+    }
+}
+
+/// Recipes told apart in a square: with more, its quarters are looked at, then its columns.
+const PARTS: usize = 3;
+
+/// The columns of a square of a block that a recipe moves across: how many, the recipes, how far down their ground is cut.
+#[derive(Clone, Copy)]
+struct Group {
+    parts: [Part; PARTS],
+    n: usize,
+    many: bool,
+    columns: u32,
+    cut: [i32; 2],
+}
+
+impl Group {
+    #[inline]
+    fn parts(&self) -> &[Part] {
+        &self.parts[..self.n]
+    }
+
+    /// Nothing yet.
+    const NONE: Self = Self { parts: [Part { recipe: 0, lanes: [NOTHING; 2], up: NOTHING, share: [NOTHING; 2], columns: 0 }; PARTS], n: 0, many: false, columns: 0, cut: NOTHING };
+
+    /// The part of `recipe`, begun if there is room for it.
+    #[inline]
+    fn part(&mut self, recipe: usize) -> Option<&mut Part> {
+        let k = self.parts().iter().position(|p| p.recipe == recipe).unwrap_or_else(|| {
+            self.n += 1;
+            self.n - 1
+        });
+        if k == PARTS {
+            (self.n, self.many) = (PARTS, true);
+            return None;
+        }
+        self.parts[k].recipe = recipe;
+        Some(&mut self.parts[k])
+    }
+
+    /// A column added to it.
+    #[inline]
+    fn add(&mut self, w: &Weights, s: i32) {
+        let one = |v: i32| [v, v];
+        for q in w.sides() {
+            if let Some(p) = self.part(q.recipe as usize) {
+                p.join(&Part { recipe: 0, lanes: q.at.map(|v| one(v.div_euclid(s))), up: one(q.up.div_euclid(s)), share: q.share.map(one), columns: 1 });
+            }
+        }
+        (self.columns, self.cut) = (self.columns + 1, join(self.cut, one(w.cut)));
+    }
+
+    /// A square within it added to it.
+    fn join(&mut self, o: &Group) {
+        for q in o.parts() {
+            if let Some(p) = self.part(q.recipe) {
+                p.join(q);
+            }
+        }
+        (self.columns, self.cut, self.many) = (self.columns + o.columns, join(self.cut, o.cut), self.many | o.many);
+    }
+}
+
+/// The squares of 16, 8 and 4 columns of a block; none where no column of one is moved across.
 struct Groups {
     w: [usize; 3],
     all: [Vec<Option<Group>>; 3],
@@ -1328,17 +2148,16 @@ impl Groups {
     fn of(weights: &[Option<Weights>], w: usize, d: usize, s: i32) -> Self {
         let widths = [16, 8, 4].map(|n| w.div_ceil(n));
         let mut all: [Vec<Option<Group>>; 3] = [16, 8, 4].map(|n| vec![None; w.div_ceil(n) * d.div_ceil(n)]);
-        let join = |a: [i32; 2], b: [i32; 2]| [a[0].min(b[0]), a[1].max(b[1])];
         for (c, weight) in weights.iter().enumerate() {
-            let Some(q) = weight else { continue };
-            let one = |v: i32| [v, v];
-            let own = Group { lanes: q.at.map(|v| one(v.div_euclid(s))), up: one(q.up.div_euclid(s)), share: q.share.map(one) };
-            for (k, n) in [16, 8, 4].into_iter().enumerate() {
-                let to = &mut all[k][(c % w) / n + widths[k] * ((c / w) / n)];
-                *to = Some(match *to {
-                    None => own,
-                    Some(g) => Group { lanes: [0, 1].map(|f| join(g.lanes[f], own.lanes[f])), up: join(g.up, own.up), share: [0, 1].map(|f| join(g.share[f], own.share[f])) },
-                });
+            if let Some(q) = weight.as_ref().filter(|w| w.n > 0) {
+                all[2][(c % w) / 4 + widths[2] * ((c / w) / 4)].get_or_insert(Group::NONE).add(q, s);
+            }
+        }
+        // (those of 4 into those of 8, these into those of 16)
+        for k in [1, 0] {
+            let (wide, fine) = all.split_at_mut(k + 1);
+            for (c, g) in fine[0].iter().enumerate().filter_map(|(c, g)| Some((c, g.as_ref()?))) {
+                wide[k][(c % widths[k + 1]) / 2 + widths[k] * ((c / widths[k + 1]) / 2)].get_or_insert(Group::NONE).join(g);
             }
         }
         Self { w: widths, all }
@@ -1532,7 +2351,10 @@ mod tests {
         .unwrap();
         let zone: Vec<crate::zones::ZoneSpec> = serde_json::from_str(r#"[{"id": "z", "box": [0, 0, 1000, 1000]}]"#).unwrap();
         let zones = Arc::new(crate::zones::build_zone_maps(Some(&zone)).unwrap());
-        let rules = build_displacements(Some(&spec), &zones).unwrap().unwrap();
+        let mut other = spec.clone();
+        (other.turn, other.dip, other.rules) = (Some(40.0), Some([0.2, -0.1]), spec.rules[1..4].to_vec());
+        let all = build_displacements(Some(&DisplacementSpecs(vec![spec, other])), &zones).unwrap().unwrap();
+        let rules = &all.recipes[0];
         for p in (-700..900).step_by(37) {
             for family in 0..2 {
                 for (by, s) in [(2, 1), (4, 4), (8, 8)] {
@@ -1548,8 +2370,8 @@ mod tests {
             fn height(&self, x: i32, z: i32) -> f64 {
                 (3 * x + z) as f64 / 16.0
             }
-            fn under(&self, x: i32, y: i32, z: i32) -> bool {
-                (y as f64) < self.height(x, z)
+            fn under(&self, x: i32, y: f64, z: i32) -> bool {
+                y < self.height(x, z)
             }
             fn span(&self, x: [i64; 2], z: [i64; 2]) -> [f64; 2] {
                 [(3 * x[0] + z[0]) as f64, (3 * x[1] + z[1]) as f64]
@@ -1557,12 +2379,17 @@ mod tests {
         }
         for k in 0..60 {
             let at = [301 + 7 * k, 420 + 3 * k];
-            let w = Weights { at: [at[1], at[0]], up: k - 30, share: [900, -300], most: 256 };
-            let y = 3 * at[0] + at[1] - 32 + k;
-            let all: [bool; 16] = rules.solids(&Slope, at, &w, y, 4);
-            assert_eq!(all, std::array::from_fn(|n| rules.solid(&Slope, [at[0], y + 4 * n as i32, at[1]], &w)));
-            let [lo, hi] = rules.bounds(&Slope, at, &w);
-            assert!(rules.solid(&Slope, [at[0], lo as i32 - 1, at[1]], &w) && !rules.solid(&Slope, [at[0], hi as i32 + 1, at[1]], &w));
+            // (one recipe, then two that share it, its ground cut)
+            let one = Side { recipe: 0, at: [at[1], at[0]], up: k - 30, share: [900, -300] };
+            let two = Side { recipe: 1, at: [at[0] - 90, at[1] + 7], up: 12 - k, share: [-250, 420] };
+            let half = Side { share: [450, -150], ..one };
+            for w in [Weights { sides: [one; 2], n: 1, cut: 0 }, Weights { sides: [half, two], n: 2, cut: 5 * k - 90 }, Weights { sides: [one; 2], n: 0, cut: 37 }] {
+                let y = 3 * at[0] + at[1] - 32 + k;
+                let told: [bool; 16] = all.solids(&Slope, at, &w, y, 4);
+                assert_eq!(told, std::array::from_fn(|n| all.solid(&Slope, [at[0], y + 4 * n as i32, at[1]], &w)));
+                let [lo, hi] = all.bounds(&Slope, at, &w);
+                assert!(all.solid(&Slope, [at[0], lo as i32 - 1, at[1]], &w) && !all.solid(&Slope, [at[0], hi as i32 + 1, at[1]], &w));
+            }
         }
     }
 
