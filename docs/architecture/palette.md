@@ -28,7 +28,7 @@ So a byte is copied, coded and compared in some 160 signatures of 43 files, and 
 | What it frees | characters, vehicles' and props' models | the terrain's own biomes | all |
 | CPU memory | nothing per cell; 1 to 3 KB a model | one byte a column, 1 KB a region | a brick 4 to 8 KB (a game of cliffs holds 1.9 GB of heap) |
 | GPU memory | 1 KB a model + 80 bytes a look | 8 free bits of a brick's record | the atlas's plain bricks 4 to 8 KB; the small ones (4 matters in one `u32`) no longer fit their record |
-| Hot loops | none: what a ray asks of a cell it asks as before | one shift and one `or` a cell met | twice the bytes of each walk, copy and reduction; physics' tables of 256 become 65,536 or a lookup |
+| Hot loops | none: what a ray asks of a cell it asks as before (0.015 ms a frame where looks are read, RTX 2070, 720p) | one shift and one `or` a cell met | twice the bytes of each walk, copy and reduction; physics' tables of 256 become 65,536 or a lookup |
 | Code moved | models, the renderer's object tables, pieces of a model | generators (both), reduction at a border, terrain reads, rules' names | all of the 160, runs, saves, protocol, baked files, goldens |
 | What breaks for a game | nothing, see below | a terrain cell needs its region to be named | every `u8` it wrote; its saves |
 | By steps | yes, useful alone | after (a), on its tables | no |
