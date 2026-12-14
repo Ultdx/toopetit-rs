@@ -84,4 +84,5 @@ cargo run --release -p tp-bench -- net --bots=4 --walk [--blasts=2] [--quic]    
     a `Float32Array` by an `f32` rounding.
 15. **The displacement's two sides stay one**: `tp_scene::displacement` and `terrain_gen.wgsl`'s `dsp…` compute in integers (1/16 voxel), and the
     rock moves by what depends on its place along the wall, never into it (else rock hangs in the air). One copy of the rules in the
-    shader (`dspDepth`, called by `dspTell` alone): inlined in three places, its pipeline took minutes to compile.
+    shader (`dspDepth`, called by `dspTell` alone): inlined in three places, its pipeline took minutes to compile. What a constant or a `//#if` turns off leaves no
+   variable behind (`var x = false; if (!x)`): one cost a fifth of each node.

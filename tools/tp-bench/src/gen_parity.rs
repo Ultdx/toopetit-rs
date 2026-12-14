@@ -21,6 +21,7 @@ struct ParityReport {
     gpu_sure_cpu_open: usize,
     sure_wrong_cells: usize,
     gpu_ms: f64,
+    first_ms: f64,
     cpu_ms: f64,
 }
 
@@ -81,7 +82,7 @@ pub fn run(args: &[String]) -> ExitCode {
                         all_ok = false;
                     }
                     println!(
-                        "  [{:<4}] {:<16} nodes={:<3} cells={:<9} diff={:<6} ({:.4}%)  sureBad={}/{}  gpu={:.2} ms  cpu={:.2} ms",
+                        "  [{:<4}] {:<16} nodes={:<3} cells={:<9} diff={:<6} ({:.4}%)  sureBad={}/{}  gpu={:.2} ms (first {:.0})  cpu={:.2} ms",
                         if pass { "PASS" } else { "FAIL" },
                         scene_id,
                         r.total_nodes,
@@ -91,6 +92,7 @@ pub fn run(args: &[String]) -> ExitCode {
                         r.gpu_sure_cpu_open,
                         r.sure_wrong_cells,
                         r.gpu_ms,
+                        r.first_ms,
                         r.cpu_ms,
                     );
                 }
@@ -208,9 +210,11 @@ fn check_scene(
     }
 
     // Match CPU TerrainChunkJob's `self.inside` (`outside = !cpu.inside`, default true).
-    let gpu_res = gpu
-        .generate_nodes(ctx, &nodes, None, None, !cpu.inside, None)
-        .map_err(|e| format!("GPU generate_nodes: {e}"))?;
+    let mut make = || gpu.generate_nodes(ctx, &nodes, None, None, !cpu.inside, None).map_err(|e| format!("GPU generate_nodes: {e}"));
+    let mut gpu_res = make()?;
+    // (the first run of a program is the driver's, which readies it: told apart from what its nodes cost)
+    let first_ms = gpu_res.ms;
+    gpu_res.ms = (0..3).map(|_| make().map(|r| r.ms)).collect::<Result<Vec<_>, _>>()?.into_iter().fold(f64::INFINITY, f64::min);
 
     let t_cpu = std::time::Instant::now();
     let mut total_cells = 0usize;
@@ -285,6 +289,7 @@ fn check_scene(
         gpu_sure_cpu_open,
         sure_wrong_cells,
         gpu_ms: gpu_res.ms,
+        first_ms,
         cpu_ms,
     })
 }

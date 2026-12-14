@@ -5747,4 +5747,8 @@ of 469 never had their objects: trees seen, not met. `two_rules_of_one_model_bot
 well. Pictures of `test-matters` and `test-plants` as by the origin. `lab` and `test-cloth` are darker there: the lamp of a scene that has none stands at the world's origin. Not looked at: the finest
 `grain` (2 to 12 mm) close to, whose place is told in `f32` metres, a step of 1 mm past 8 km.
 
-**Left:** no frame time of the four together on a calm machine.
+**A fifth lost in one variable:** the four together walked the game's cove 5 to 8 % slower than `main`, three pairs of runs of three, each lot having measured its own as free. Every
+pass of the image cost the same; making the same 3,888 nodes took 43 ms for 36 (the parity tool had hidden it: it counted a program's first run, the driver's, 200 ms; it
+tells both now). In the rocks' generator, `var level = false; if (!level) { facet = dspNormal(…) }`, what is left of the slabs' normals where no ground is cut: the driver does not see
+through the variable. Found by carrying the new text into the old one group by group, then back: seven guesses at its large changes had all been wrong. Without it 37.1 for 37.2, and the
+walk as before: 51 to 53 images a second then 54 to 57, for 51 to 52 and 54 to 57 (calm, A-B-A-B-A-B).

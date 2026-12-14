@@ -2157,13 +2157,12 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
       } else {
         var told = false;
         if (drawn) {
+          // (no variable to tell one from the other: `var level = false; if (!level)`, left where no ground is cut, cost a fifth of the whole node)
           if (facets == 0) {
-            var level = false;
 //#if cracked
-            level = CRACKED && dspColumnAt(b0.x + 1, b0.z + 1).a.slot < 0;
-            if (level) { facet = dspLevel(b0, nd, si); }
+            if (CRACKED && dspColumnAt(b0.x + 1, b0.z + 1).a.slot < 0) { facet = dspLevel(b0, nd, si); } else
 //#end
-            if (!level) { facet = dspNormal(b0 + vec3i(1), nd, si); facet.w /= s; }
+            { facet = dspNormal(b0 + vec3i(1), nd, si); facet.w /= s; }
           }
           // (a cell of it may be open to a side that plane does not face: a fissure's far wall)
           let open = vec3f(f32(ex) - f32(wx2), f32(up) - f32(dn), f32(nz) - f32(sz));
