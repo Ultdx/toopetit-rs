@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::close::{CurveRamp, LookCut, LookGrain, LookWear};
+
 /// Maximum number of non-air palette entries (`1..=255`, since voxel cells are `u8` with `0` = air).
 pub const MAX_ENTRIES: usize = 255;
 /// Maximum number of looks (`0..255`).
@@ -254,6 +256,9 @@ pub struct LayerMask {
     pub distance: Option<Ramp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<LayerRefRamp>,
+    /// By the turn of the surface (`LookWear::reach` around the point): edges, or hollows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<CurveRamp>,
 }
 
 /// Procedural surface pattern layer evaluated in world/object space in the shader.
@@ -330,6 +335,18 @@ pub struct Look {
     pub layers: Option<Vec<LookLayer>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<LookSurface>,
+    /// The share of the sun's light that comes through its matter, 0 (none) to 1: leaves seen against the light.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translucency: Option<f64>,
+    /// Its edges paler, its hollows darker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wear: Option<LookWear>,
+    /// Its relief finer than a voxel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grain: Option<LookGrain>,
+    /// What it shows of the way a displaced rock is cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<LookCut>,
 }
 
 impl Look {
@@ -349,6 +366,10 @@ impl Look {
             && self.blend == other.blend
             && self.layers == other.layers
             && self.surface == other.surface
+            && self.translucency == other.translucency
+            && self.wear == other.wear
+            && self.grain == other.grain
+            && self.cut == other.cut
     }
 }
 
@@ -435,6 +456,18 @@ pub struct Material {
     pub layers: Option<Vec<LookLayer>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<LookSurface>,
+    /// The share of the sun's light that comes through its matter, 0 (none) to 1: leaves seen against the light.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translucency: Option<f64>,
+    /// Its edges paler, its hollows darker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wear: Option<LookWear>,
+    /// Its relief finer than a voxel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grain: Option<LookGrain>,
+    /// What it shows of the way a displaced rock is cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<LookCut>,
     /// Physical matter index (its own index for base materials; `26` for built-in paints).
     pub matter: u8,
     /// Visual look index.
@@ -460,6 +493,10 @@ impl Material {
             blend: self.blend.clone(),
             layers: self.layers.clone(),
             surface: self.surface,
+            translucency: self.translucency,
+            wear: self.wear,
+            grain: self.grain,
+            cut: self.cut,
         }
     }
 
@@ -479,6 +516,10 @@ impl Material {
         self.blend = look.blend.clone();
         self.layers = look.layers.clone();
         self.surface = look.surface;
+        self.translucency = look.translucency;
+        self.wear = look.wear;
+        self.grain = look.grain;
+        self.cut = look.cut;
     }
 
     fn base(id: &str, name: &str, color: [f64; 3], density: f64, strength: f64, hardness: f64) -> Self {
@@ -524,6 +565,10 @@ impl Material {
             intensity: None,
             layers: None,
             surface: None,
+            translucency: None,
+            wear: None,
+            grain: None,
+            cut: None,
             matter: 0,
             look: 0,
         }

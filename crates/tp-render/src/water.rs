@@ -600,6 +600,11 @@ impl WaterPassGpu {
             || self.sea.is_some() || self.water.count > 0 || self.lava.count > 0 || self.basins.slots > 0
     }
 
+    /// The sea's map: its level, corner x, z and cell (m), its cells along x and z, 255 where the sea is or is beside.
+    pub(crate) fn sea_cells(&self) -> Option<([f64; 4], u32, u32, &[u8])> {
+        self.sea.map(|s| (s, self.sea_cpu.0, self.sea_cpu.1, self.sea_cpu.2.as_slice()))
+    }
+
     /// The sea's level, if there is one.
     pub fn sea_level(&self) -> Option<f64> {
         self.sea.map(|s| s[0])

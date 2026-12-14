@@ -723,7 +723,7 @@ impl LightingSystem {
         });
         let contact_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tp-contact"),
-            size: 16,
+            size: crate::close_up::CONTACT_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });

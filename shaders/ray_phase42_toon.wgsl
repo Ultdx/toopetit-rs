@@ -149,6 +149,8 @@ var<private> anyHit = false;
 var<private> bodyRays: i32 = 0;
 // Whether the image has characters drawn by a skin (skins.rs): without any, none of what is theirs is in the pass (`lab`: 0.06 ms of 4.3).
 override SKINS: bool = true;
+// Whether a look or the scene asks for what is seen close (close_up.rs: wear, grain, cut, translucency, a wet shore): a scene without is compiled without.
+override MATTERS: bool = true;
 // Whether this ray passes the rigid stand-ins of the sheets of cloth (skins.rs): those to the sky and to the lamps, which know nothing of how it hangs.
 var<private> pastSheets: bool = false;
 var<private> rayBias: f32 = 0.0;
@@ -881,6 +883,7 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
       if ((flags & 4u) != 0u) { m *= lyRamp(mg.x, mg.y, select(at.y, up, mg.z > 0.5)); }
       if ((flags & 8u) != 0u) { m *= lyRamp(mg.w, mh.x, h.t); }
       if ((flags & 16u) != 0u) { m *= lyRamp(mh.z, mh.w, select(t0, t1, mh.y > 0.5)); }
+      if (MATTERS) { if ((flags & 32u) != 0u) { m *= closeMask(lx.w); } }
       var q = at * a.yzw; let fade = 1.0 - smoothstep(0.33 * d.z, d.z, 3.0 * foot);
       if (c.y > 0.0 && m > 0.0 && fade > 0.0) { let wq = q * 0.5; q += c.y * a.yzw * vec3f(lyValue(wq, seed + 11).x, lyValue(wq + 17.0, seed + 12).x, lyValue(wq + 31.0, seed + 13).x); }
       var t = 0.5; var g = vec3f(0.0); var joint = 0.0;
@@ -919,6 +922,7 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
     }
     lyBump = select(rotateQ(grad, rq), grad, h.id == TREE_ID);
   }
+  if (MATTERS) { if (surfOn) { let c = closeUp(look, base, h, point); base = c.base; lyAo *= c.ao; lyBump += c.grad; } }
   // (a look that varies, phase 32.10: read at the point touched, in metres, the same at every level of detail: plaques, tufts faded as they
   // come under the pixel, cell by cell at 1 cm faded sooner; a moving object's in its own frame, no pattern sliding over it: h.local is
   // already in metres, as the cell; read times 0.01, an object's pattern was 100 times too big, its grain blocks of a metre)
@@ -983,6 +987,7 @@ fn shade(h: Hit, point: vec3f, rd: vec3f, sunVis: f32, skyVis: f32, lightVis: f3
   // (the rim: the sky's light along the outline of what faces away, a hard band)
   spec += P.skyLight.xyz * T.b.y * T.a.x * smoothstep(0.62 - T.a.w, 0.62 + T.a.w, 1.0 - max(dot(h.n, v), 0.0)) * (floorLight + (1.0 - floorLight) * skyVis);
   var result = base * (sunlight + skylight) * contact + spec;
+  if (MATTERS) { if (surfOn) { result += base * closeLight(rd, lightN, sunVis); } }
   for (var i = 0; i < 16; i++) {
     if (i >= P.lightCount) { break; }
     let lit = pointLight(i, point, lightN) * select(1.0, lightVis, i == picked) * torchVis(i, point, h.n) * select(1.0, P.skyGridLo.w / 4.0, P.lightColor[i].w > 0.0);
@@ -1358,7 +1363,9 @@ fn surfNormal() -> vec3f {
   let t = max(-n.z, 0.0); n.x += select(t, -t, n.x >= 0.0); n.y += select(t, -t, n.y >= 0.0);
   return normalize(n);
 }
-struct Contact { a: vec4f };
+// (a: the contact shadows; the rest, close_up.rs: b the sea's level, how high and how much it wets, the cut's rules; c the terrain's corner; d the sea's map:
+// its corner x, z, its cells a metre, its cells a side; the cut's rules; a bit a cell of the sea's map)
+struct Contact { a: vec4f, b: vec4f, c: vec4f, d: vec4f, cut: array<vec4i, 28>, sea: array<vec4u, 2048> };
 @group(1) @binding(8) var<uniform> CS: Contact;
 fn contactShadow(p: vec3f, n: vec3f, t: f32, jitter: f32) -> f32 {
   let aspect = P.resolution.x / P.resolution.y; let len = CS.a.x * (1.0 + 0.05 * t); let steps = i32(CS.a.y);
@@ -1393,6 +1400,249 @@ fn toonSpec(c: vec3f) -> vec3f {
   let l = max(c.r, max(c.g, c.b));
   if (T.b.x <= 0.0 || l <= 1e-4) { return c; }
   return mix(c, c / l * smoothstep(T.b.x - T.a.w, T.b.x + T.a.w, l), T.a.x);
+}
+// ---- The matters seen close: what a look and a scene ask of them (docs/architecture/matters.md). The same text in ray_phase42.wgsl and
+// ray_phase42_toon.wgsl (close_up.rs checks it). Called under MATTERS alone (`if (MATTERS) { … }`, never `MATTERS && …`: that one goes through a variable, and
+// left 0.04 ms in the pass it should not be in): a scene that asks for none is compiled without.
+// (a look's own words, packed by close_up.rs where an opaque look without a light of its own has nothing: its tint's three, then its intensity)
+fn closeWord(l: i32, k: i32) -> u32 {
+  if (P.looks[4 * l + 1].z < 0.999 || any(P.looks[4 * l + 3].xyz > vec3f(0.0))) { return 0u; }
+  let t = P.looks[4 * l + 2].xyz;
+  return u32(select(select(select(P.looks[4 * l + 1].w, t.z, k == 2), t.y, k == 1), t.x, k == 0) + 0.5);
+}
+fn closeShare(w: u32, k: u32) -> f32 { return f32((w >> (8u * k)) & 255u) / 255.0; }
+// What the pixel's own hit has of them, worked out once after the rays' loop: how its surface turns (1 an edge, -1 a hollow, 0 flat) and the
+// share of the sun that comes through its matter.
+var<private> closeCurve: f32 = 0.0;
+var<private> closeSun: f32 = 0.0;
+// (and the shade of its block of rock, how deep in a fissure it is)
+var<private> closeCut: vec2f = vec2f(0.0);
+// The point the view's pass met through pixel q (as far as the view goes where it met nothing).
+fn closeSeen(q: vec2i) -> vec3f {
+  let at = vec2f(q) + 0.5 + P.jitter.xy;
+  let s = vec2f(at.x / P.resolution.x * 2.0 - 1.0, 1.0 - at.y / P.resolution.y * 2.0) * vec2f(P.resolution.x / P.resolution.y, 1.0);
+  return P.eye.xyz + normalize(P.forward.xyz + P.fov * (s.x * P.right.xyz + s.y * P.up.xyz)) * textureLoad(viewA, q, 0).w;
+}
+// How the surface turns about p (normal n, t m away) over reach m, read in the image: points of its plane all around, and how far under it or over
+// it the surface is seen there. What passes in front is left out; what is far behind is past an edge. (never under three pixels, gone where that
+// is three times the reach: a far crest is no drawn line)
+fn curveAt(p: vec3f, n: vec3f, t: f32, reach: f32) -> f32 {
+  let pix = t * 2.0 * P.fov / P.resolution.y; let r = max(reach, 3.0 * pix);
+  let kept = 1.0 - smoothstep(0.9, 3.0, 3.0 * pix / reach);
+  if (kept <= 0.0) { return 0.0; }
+  let a = normalize(cross(n, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.7))); let b = cross(n, a);
+  let aspect = P.resolution.x / P.resolution.y; let slack = 2.0 * r + 2.0 * pix / max(abs(dot(n, normalize(p - P.eye.xyz))), 0.05);
+  var sum = 0.0; var far = 1e-4; var count = 0.0;
+  for (var k = 0; k < 12; k++) {
+    let o = vogel(k, 12, 0.13) * r; let v = p + a * o.x + b * o.y - P.eye.xyz; let z = dot(v, P.forward.xyz);
+    if (z < 0.05) { continue; }
+    let s = vec2f(dot(v, P.right.xyz) / (P.fov * aspect * z), dot(v, P.up.xyz) / (P.fov * z));
+    if (any(abs(s) >= vec2f(0.999))) { continue; }
+    let seen = closeSeen(vec2i((vec2f(s.x, -s.y) * 0.5 + 0.5) * P.resolution - P.jitter.xy));
+    let behind = length(seen - P.eye.xyz) - length(v);
+    if (behind < -slack) { continue; }
+    let l = length(o);
+    sum += select(clamp(-dot(seen - p, n), -l, l), l, behind > slack); far += l; count += 1.0;
+  }
+  return select(0.0, kept * sum / far, count > 4.0);
+}
+// The sun's light that comes through a matter to p: by how far behind the first of it the sun meets p is (its maps', a texel or two around), all
+// of it at 0, a third left 30 cm in. Where no map covers p, four tenths of it under the open sky, none where no sky comes (skyVis: a closed place is dark).
+fn closeThrough(p: vec3f, rot: f32, skyVis: f32) -> f32 {
+  if (P.sunMapV.w <= 0.0) { return 0.4 * skyVis; }
+  var sum = 0.0; var count = 0.0;
+  for (var m = 0; m < 2; m++) {
+    let O = select(P.sunFarO, P.sunMapO, m == 0); let U = select(P.sunFarU, P.sunMapU, m == 0); let V = select(P.sunFarV, P.sunMapV, m == 0); let L = select(P.sunFarL, P.sunMapL, m == 0);
+    if (V.w <= 0.0) { break; }
+    let d = p - O.xyz; let uv = vec2f(dot(d, U.xyz), dot(d, V.xyz)) / O.w + U.w * 0.5 - 0.5;
+    if (any(uv < vec2f(4.0)) || any(uv > vec2f(U.w - 5.0))) { continue; }
+    let z = -dot(d, L.xyz);
+    for (var k = 0; k < 6; k++) {
+      let q = vec2i(round(uv + vogel(k, 6, rot) * 1.6));
+      var v = 0.0; if (m == 0) { v = textureLoad(sunMap, q, 0).r; } else { v = textureLoad(sunFar, q, 0).r; }
+      sum += exp(-max(z - v - 0.5 * O.w, 0.0) / 0.3); count += 1.0;
+    }
+    break;
+  }
+  return select(0.4 * skyVis, sum / count, count > 0.0);
+}
+// How a displaced rock is cut, worked out again where it is looked at: the rules of terrain_gen.wgsl (dspRuleAt) for their blocks and their
+// fissures alone, by the same hashes, so both are where the generator put them, at any distance. CS.cut: the rules' frame, then each rule, as
+// the generator has them (lengths in voxels). (its hash, ruleHash, in two: the place's and the seed's products apart, the next place's by adding)
+const CUT_K = vec3u(0x9e3779b1u, 0x85ebca77u, 0xc2b2ae3du);
+fn cutMix(v: u32) -> u32 {
+  var h = (v ^ (v >> 15u)) * 0x2c1b3c6du; h = (h ^ (h >> 12u)) * 0x297a2d39u;
+  return h ^ (h >> 15u);
+}
+fn cutSeed(s: i32) -> u32 { return bitcast<u32>(s) * CUT_K.z; }
+// (a place's number back from its product: times the product's inverse)
+fn cutUnplace(v: u32) -> u32 { return v * 0xe8b2f51u; }
+fn cutPlace(p: vec2f) -> vec2u { return bitcast<vec2u>(vec2i(p)) * CUT_K.xy; }
+// (-16384 to 16383)
+fn cutNoise(p: vec2f, size: vec2f, seed: i32) -> f32 {
+  let q = p / size; let c = floor(q); let t = q - c; let f = t * t * (3.0 - 2.0 * t);
+  let i = cutPlace(c); let j = i + CUT_K.xy; let s = cutSeed(seed);
+  let h = vec4f(vec4u(cutMix(i.x ^ i.y ^ s), cutMix(j.x ^ i.y ^ s), cutMix(i.x ^ j.y ^ s), cutMix(j.x ^ j.y ^ s)) & vec4u(32767u));
+  let v = mix(h.xz, h.yw, f.x);
+  return mix(v.x, v.y, f.y) - 16384.0;
+}
+fn cutStrength(hash: u32) -> f32 { let v = f32((hash >> 10u) & 255u); return v * v / 256.0; }
+// (how deep in a fissure: t voxels from its middle, open as f, 0 to 256)
+fn cutDeep(t: f32, crack: vec2f, f: f32) -> f32 {
+  let w = crack.x * (64.0 + 0.75 * f) / 256.0;
+  return select(clamp(1.0 - t / max(w, 1e-3), 0.0, 1.0) * min(crack.y * f / (256.0 * 24.0), 1.0), 0.0, f <= 0.0);
+}
+// (rule k at a place along the wall and up it, its bends counted or not: its block's draw, -1 to 1, and how deep in its fissures)
+fn cutRule(k: i32, p0: vec2f, bent0: vec2f, fam: i32) -> vec2f {
+  let a = CS.cut[4 * k]; let b = vec4f(CS.cut[4 * k + 1]); let c = CS.cut[4 * k + 2]; let g = vec2f(CS.cut[4 * k + 3].xy);
+  let seed = c.z ^ (fam * 0x3c6ef35f); let l = vec2f(a.yz);
+  let lean = g.x * f32(1 - 2 * fam) / 256.0; let up = a.x == 1;
+  let bent = bent0 + select(vec2f(lean * bent0.y, 0.0), vec2f(0.0, lean * bent0.x), up);
+  var h = 0u; var deep = 0.0;
+  if (a.x == 4) {
+    let q = bent / l; let e = floor(q) - 1.0; let i = cutPlace(e); let s = cutSeed(seed);
+    var best = 1e9; var next = 1e9; var hn = 0u;
+    for (var j = 0u; j < 9u; j++) {
+      let o = vec2u(j % 3u, j / 3u); let m = i + o * CUT_K.xy; let v = cutMix(m.x ^ m.y ^ s);
+      let d = length(q - e - vec2f(o) - 0.5 - (vec2f(vec2u(v, v >> 10u) & vec2u(1023u)) - 512.0) * b.x / 262144.0);
+      if (d < best) { next = best; hn = h; best = d; h = v; } else if (d < next) { next = d; hn = v; }
+    }
+    let edge = (h + hn) * 0x85ebca6bu;
+    deep = cutDeep((next - best) * 0.5 * min(l.x, l.y), b.zw, cutStrength(edge ^ (edge >> 15u)));
+    h = (h * 0x9e3779b1u) ^ (h >> 7u);
+  } else {
+    // (the fissures that run through, then those of the block between two of them)
+    var own = 17u * CUT_K.y; var s = cutSeed(seed); var block = 0u;
+    for (var j = 0; j < 2; j++) {
+      let across = up == (j == 0); let w = select(l.x, l.y, across); let p = select(bent.x, bent.y, across) / w;
+      let i = floor(p); let m = bitcast<u32>(i32(i)) * CUT_K.x;
+      // (its step's two lines, each moved by its draw; past one of them, the next)
+      var lo = i + (f32(cutMix(m ^ own ^ s) & 1023u) - 512.0) * b.x / 262144.0;
+      var hi = i + 1.0 + (f32(cutMix((m + CUT_K.x) ^ own ^ s) & 1023u) - 512.0) * b.x / 262144.0;
+      block = m;
+      if (p < lo) { block = m - CUT_K.x; hi = lo; lo = i - 1.0 + (f32(cutMix(block ^ own ^ s) & 1023u) - 512.0) * b.x / 262144.0; }
+      else if (p >= hi) { block = m + CUT_K.x; lo = hi; hi = i + 2.0 + (f32(cutMix((block + CUT_K.x) ^ own ^ s) & 1023u) - 512.0) * b.x / 262144.0; }
+      let edge = select(block + CUT_K.x, block, p - lo < hi - p); let t = min(p - lo, hi - p) * w;
+      if (t < b.z) {
+        var f = cutStrength(cutMix(edge ^ own ^ s));
+        if (j == 0) {
+          // (how open the one that runs through is where it is)
+          let po = select(bent.y, bent.x, up) / (0.75 * select(l.y, l.x, up)); let oc = floor(po); let u = po - oc;
+          let on = cutPlace(vec2f(oc, 0.0)).x; let os = cutSeed(seed ^ 0x0b5f) ^ (cutUnplace(edge) * CUT_K.y);
+          f *= clamp(mix(f32(cutMix(on ^ os) & 1023u), f32(cutMix((on + CUT_K.x) ^ os) & 1023u), u * u * (3.0 - 2.0 * u)) * 0.5 - 224.0, 0.0, 256.0) / 256.0;
+        }
+        deep = max(deep, select(0.5, 1.0, j == 0) * cutDeep(t, b.zw, f));
+      }
+      if (j == 0) { own = cutUnplace(block) * CUT_K.y; h = block; s = cutSeed(seed ^ 0x51ed270b); }
+    }
+    h = cutMix(h ^ (cutUnplace(block) * CUT_K.y) ^ cutSeed(seed ^ 0x2c1b3c6d));
+  }
+  // (less where the rule leaves the wall massive)
+  if (deep > 0.0 && g.y > 0.0) { deep *= 1.0 - g.y * clamp(128.0 - cutNoise(p0, 4.0 * l, seed ^ 0x3ad7) / 48.0, 0.0, 256.0) / 65536.0; }
+  // (a draw of its own: not the one its face stands out by)
+  return vec2f(f32((h * 0x2545f491u) >> 22u) / 511.5 - 1.0, deep);
+}
+// The bends of the fissures at place q along a family's walls and up them (voxels): three octaves along the wall, three up it.
+fn cutBend(q: vec2f, fam: i32) -> vec2f {
+  let bend = vec4f(CS.cut[2]); let seed = CS.cut[3].x ^ (fam * 0x3c6ef35f);
+  var out = vec2f(0.0);
+  if (all(bend.zw == vec2f(0.0))) { return out; }
+  for (var o = 0; o < 6; o++) {
+    let k = o % 3; let s = seed ^ (0x2545 + 0x6c8e * (o / 3)) ^ select(select(0x2468, 0x1357, k == 1), 0, k == 0);
+    let size = max(floor(bend.xy / select(select(9.0, 3.0, k == 1), 1.0, k == 0)), vec2f(2.0));
+    let n = cutNoise(q, size, s) * f32(4 >> u32(k)) / (16.0 * 7.0 * 1024.0);
+    out += select(vec2f(n * bend.z, 0.0), vec2f(0.0, n * bend.w), o > 2);
+  }
+  return out;
+}
+// What all the rules make of place q: the draws of their blocks, weighed by their depth (-1 to 1), and how deep in their fissures it is; one finer than
+// the pixel (pix, voxels) fades.
+fn cutAt(q: vec2f, fam: i32, pix: f32) -> vec2f {
+  let bent = q + cutBend(q, fam); var tone = 0.0; var deep = 0.0;
+  for (var k = 1; k <= i32(CS.b.w); k++) {
+    let r = cutRule(k, q, bent, fam);
+    tone += f32(CS.cut[4 * k].w) * r.x; deep = max(deep, r.y * (1.0 - smoothstep(0.5, 2.0, pix / f32(max(CS.cut[4 * k + 1].z, 1)))));
+  }
+  return vec2f(tone / max(f32(CS.cut[3].z), 1.0), deep);
+}
+// At point p of a wall that faces n: the shade drawn for the block it is in (-1 to 1), how deep in a fissure it is; nothing over flat ground, where the
+// rules do not act. (a wall shows the family of joints it faces; between the two, one or the other by the pixel's draw: both cost twice as much)
+fn rockCut(p: vec3f, n: vec3f, pix: f32, draw: f32) -> vec2f {
+  let wall = 1.0 - smoothstep(0.5, 0.8, n.y);
+  if (CS.b.w < 1.0 || wall <= 0.0) { return vec2f(0.0); }
+  let t = vec4f(CS.cut[1]); let face = vec2f(dot(n.xz, t.xy), dot(n.xz, vec2f(-t.y, t.x)));
+  let fam = select(1, 0, smoothstep(0.4, 0.6, face.x * face.x / max(dot(face, face), 1e-4)) > draw);
+  let v = (p - CS.c.xyz) * 100.0; let a = (v.x * t.x + v.z * t.y) / 512.0; let b = (v.z * t.x - v.x * t.y) / 512.0;
+  var l = select(vec2f(a, b), vec2f(b, a), fam == 0); let wander = f32(CS.cut[2].z);
+  if (wander != 0.0) { l.x += wander / 16384.0 * cutNoise(l.yx, vec2f(2.0, 8.0) * f32(CS.cut[2].x), CS.cut[3].x ^ select(0x19e5, 0x7a3d, fam == 0)); }
+  return wall * cutAt(vec2f(l.x, v.y + (t.z * a + t.w * b) / 256.0), fam, pix * 100.0);
+}
+// A layer's mask by the turn of the surface (its word: the two ends, 8 bits each): flat for what is seen in a mirror or through a pane.
+fn closeMask(word: f32) -> f32 { let w = u32(word + 0.5); return lyRamp(f32(w & 255u) / 127.0 - 1.0, f32((w >> 8u) & 255u) / 127.0 - 1.0, select(0.0, closeCurve, surfOn)); }
+// What a look has of its own close to, over its colour and its layers: its relief finer than a voxel, the shade of its block of rock and the depth
+// of its fissures, its edges and its hollows. The colour, how much of the sky its hollows leave, its relief's gradient.
+struct CloseUp { base: vec3f, ao: f32, grad: vec3f };
+fn closeUp(look: i32, base: vec3f, h: Hit, point: vec3f) -> CloseUp {
+  var c = CloseUp(base, 1.0, vec3f(0.0));
+  // (the point in metres in its object's frame, as the layers read it; the pixel's size there)
+  let rq = obj(2, max(h.id, 0)); let tree = h.id == TREE_ID; let foot = h.t * 2.0 * P.fov / P.resolution.y;
+  let at = select((rotateQ(point - P.eye.xyz, vec4f(-rq.xyz, rq.w)) * 100.0 + obj(7, max(h.id, 0)).xyz + obj(4, max(h.id, 0)).xyz) * 0.01, point, tree);
+  let w0 = closeWord(look, 0); let w1 = closeWord(look, 1); let w2 = closeWord(look, 2);
+  let size = 0.002 * exp2(closeShare(w1, 0u) * 5.643856);
+  if ((w1 >> 8u) != 0u && 3.0 * foot < size) {
+    // (rougher here, smoother there: the same grain all over is plaster)
+    let rough = clamp(0.75 + 1.1 * lyValue(at / (14.0 * size), 137).x, 0.15, 1.5);
+    let v = lyFbmGradient(at / size, 131, 3, foot, size, false); let pit = smoothstep(0.1, 0.6, -v.x);
+    let grad = 0.35 * rough * closeShare(w1, 1u) * v.yzw; c.grad = select(rotateQ(grad, rq), grad, tree); c.ao = 1.0 - 0.5 * rough * closeShare(w1, 1u) * pit;
+    c.base *= 1.0 + rough * closeShare(w1, 2u) * (0.25 * v.x - 0.4 * pit);
+  }
+  if (any(closeCut != vec2f(0.0))) {
+    let tone = closeCut.x * closeShare(w2, 0u);
+    c.base *= (1.0 + 0.3 * tone) * mix(vec3f(1.0), vec3f(1.05, 1.0, 0.92), clamp(-tone, -1.0, 1.0));
+    let warm = closeWord(look, 3); let e = vec3f(closeShare(warm, 0u), closeShare(warm, 1u), closeShare(warm, 2u));
+    c.base = mix(c.base, e * e, closeCut.y * closeShare(w2, 1u));
+  }
+  // (worn edges: paler and greyer, bounded: snow stays snow; hollows: what gathers there, dark and a little warm)
+  let edge = closeShare(w0, 1u) * smoothstep(0.06, 0.4, closeCurve); let hollow = closeShare(w0, 2u) * smoothstep(0.06, 0.45, -closeCurve);
+  c.base = mix(c.base, min(mix(c.base, vec3f(dot(c.base, vec3f(0.3, 0.5, 0.2))), 0.3) * 1.6 + 0.03, max(c.base, vec3f(0.92))), edge);
+  c.base *= mix(vec3f(1.0), vec3f(0.34, 0.30, 0.26), hollow);
+  return c;
+}
+// The sun through its matter: a leaf's light is yellower than its colour, and strongest looking into the sun (times its colour).
+fn closeLight(rd: vec3f, n: vec3f, sunVis: f32) -> vec3f {
+  let into = pow(max(dot(rd, P.sunDir.xyz), 0.0), 3.0);
+  return vec3f(1.35, 1.2, 0.45) * P.sunColor.xyz * (closeSun * (0.25 + 1.1 * into) * (1.0 - 0.7 * max(0.0, dot(n, P.sunDir.xyz)) * sunVis));
+}
+// How wet the sea keeps the ground at point p (normal n), in it or beside it: 0 to the strength asked. CS.b: its level, how high it wets (m), how
+// much; CS.sea: a bit for each cell of its map the sea is in or beside (a hollow inland under its level stays dry).
+fn seaBit(c: vec2i) -> f32 {
+  let n = i32(CS.d.w); if (any(c < vec2i(0)) || any(c >= vec2i(n))) { return 0.0; }
+  let i = u32(c.x + n * c.y); return f32((CS.sea[i >> 7u][(i >> 5u) & 3u] >> (i & 31u)) & 1u);
+}
+fn seaWet(p: vec3f, n: vec3f) -> f32 {
+  let up = p.y - CS.b.x;
+  if (CS.b.z <= 0.0 || up < -0.5 || up > 2.0 * CS.b.y) { return 0.0; }
+  let g = (p.xz - CS.d.xy) * CS.d.z - 0.5; let i = vec2i(floor(g)); let f = g - floor(g);
+  let near = mix(mix(seaBit(i), seaBit(i + vec2i(1, 0)), f.x), mix(seaBit(i + vec2i(0, 1)), seaBit(i + vec2i(1, 1)), f.x), f.y);
+  if (near <= 0.0) { return 0.0; }
+  // (an uneven line, higher where a wave runs up a wall than over flat ground, and runs of it down from the line)
+  let line = 0.7 * lyFbmGradient(vec3f(p.x, 0.35 * p.y, p.z) * 1.1, 171, 3, 0.0, 1.0, false).x;
+  let high = CS.b.y * mix(0.35, 1.0, smoothstep(0.95, 0.6, n.y)) * (1.0 + line);
+  return CS.b.z * near * smoothstep(-0.5, -0.1, up) * (1.0 - smoothstep(0.45, 1.0, up / max(high, 0.01)));
+}
+// The lit colour of hit h where the sea wets it: darker, the sky in it at a grazing look. The terrain alone.
+fn closeWet(lit: vec3f, h: Hit, p: vec3f, rd: vec3f, skyVis: f32) -> vec3f {
+  if (h.id != TREE_ID) { return lit; }
+  let wet = seaWet(p, h.n);
+  return lit * mix(vec3f(1.0), vec3f(0.42, 0.40, 0.36), wet) + P.skyLight.xyz * (0.35 * wet * skyVis * pow(1.0 - clamp(dot(h.n, -rd), 0.0, 1.0), 4.0));
+}
+// What the pixel's own hit has of them (closeCurve, closeSun, closeCut), once after the rays' loop.
+fn closeRead(h: Hit, p: vec3f, noise: vec2f, skyVis: f32) {
+  if (h.id < 0) { return; }
+  let l = lookAt(h.material, h.id); let w0 = closeWord(l, 0); let w2 = closeWord(l, 2); let reach = closeShare(w2, 2u);
+  if ((w2 & 0xffffu) != 0u && h.id == TREE_ID) { closeCut = rockCut(p, h.n, h.t * 2.0 * P.fov / P.resolution.y, select(noise.y, 0.5, P.jitter.w > 1.5)); }
+  if (reach > 0.0) { closeCurve = curveAt(p, h.n, h.t, 0.03 * exp2(reach * 6.058894)); }
+  if ((w0 & 255u) != 0u && P.sunColor.w > 0.0) { closeSun = closeShare(w0, 0u) * closeThrough(p, noise.x, skyVis) * select(1.0, cloudSun(p).x, P.clouds.w > 0.0 && P.fogEnd > 0.0); }
 }
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
@@ -1672,7 +1922,9 @@ fn toonSpec(c: vec3f) -> vec3f {
   if (P.clouds.w > 0.0 && hit.id >= 0 && sunVis > 0.0 && P.fogEnd > 0.0) { sunVis *= cloudSun(p0).x; }
   // (phase 42.7: the contact shadows, once per pixel after the loop, the view's own hit only: not through a mirror, the water or a pane)
   if (kind == 0 && hit.id >= 0 && sunVis > 0.0 && dot(hit.n, P.sunDir.xyz) > 0.0) { sunVis *= contactShadow(p0, hit.n, hit.t, noise.x); }
+  if (MATTERS) { closeRead(hit, p0, noise, skyVis); }
   surfOn = true; var result = shade(hit, p0, rd, sunVis, skyVis, lightVis, picked); surfOn = false;
+  if (MATTERS) { result = closeWet(result, hit, p0, rd, skyVis); }
   // Wet ground under the open sky (phase 32.3): darker, the sky in it at a grazing look; on flat ground where the relief of a low noise holds water, once
   // it has rained long enough, puddles: the sky mirrored. Read here, out of the loop.
   if (P.wet.x > 0.0 && hit.id >= 0 && skyVis > 0.0 && hit.n.y > -0.15) {

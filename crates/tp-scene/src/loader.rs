@@ -559,6 +559,9 @@ pub fn validate_scene(desc: &SceneDescription, palette: &Palette) -> Result<(), 
     if let Some(ref water) = desc.water {
         if let Some(ref sea) = water.sea {
             validate_sea(sea).map_err(|e| SceneError::validation(format!("water.sea: {e}")))?;
+            if let Some(ref wet) = sea.wet {
+                wet.check().map_err(|e| SceneError::validation(format!("water.sea: {e}")))?;
+            }
         }
         for (name, look) in [("look", &water.look), ("riverLook", &water.river_look)] {
             if let Some(look) = look {
