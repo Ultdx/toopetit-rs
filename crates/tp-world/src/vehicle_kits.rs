@@ -243,7 +243,8 @@ impl VoxelWorld {
                 let box_lo = DVec3::new(cx + local_lo.x - 0.25, spawn_y + 0.28, cz + local_lo.z - 0.25);
                 let box_hi = DVec3::new(cx + local_hi.x + 0.25, spawn_y + local_hi.y + 0.25, cz + local_hi.z + 0.25);
                 let blocked_obj = self.objects.values().any(|o| {
-                    if o.volume.solid_count == 0 {
+                    // (a bush one drives through is in no one's way)
+                    if o.volume.solid_count == 0 || o.lets_through() {
                         return false;
                     }
                     let (olo, ohi) = o.world_aabb();
@@ -267,8 +268,11 @@ impl VoxelWorld {
                     .terrain
                     .with_job(|job| {
                         job.warm_regions_lod(&[(vlo, vhi, 32)]);
+                        let contacts = job.contact_rules();
+                        let nothing = |rule: usize| contacts.get(rule).is_some_and(|c| c.as_ref().is_some_and(|c| c.nothing()));
                         job.instances_in_lod(vlo, vhi, 32, false).into_iter().any(|s| {
-                            !released.contains(&s.id)
+                            !nothing(s.rule_index)
+                                && !released.contains(&s.id)
                                 && s.lo[0] <= vhi[0] && s.hi[0] >= vlo[0]
                                 && s.lo[1] <= vhi[1] && s.hi[1] >= vlo[1]
                                 && s.lo[2] <= vhi[2] && s.hi[2] >= vlo[2]

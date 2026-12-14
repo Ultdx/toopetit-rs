@@ -5496,3 +5496,71 @@ falling, told ten times a second and drawn a moment in the past, so some 0.2 s l
 
 **Left:** `preload_around` waits for its columns, 0.35 to 0.8 s for 96 of them on a cliff: a game alone can have both
 places loaded beforehand (`world.focus_points`: here and there), one that hosts cannot, its server writes them.
+
+### Session 53, Lot E — 13/12/2026 : Plants One Walks Through, and That Are Not All the Same
+
+**Asked:** what a game of wooded cliffs met with its 19 voxel plants (its points 32, 40, 33, 34, 35), in that order: plants nothing bumps into; a simple shape
+for a tree's collision; a size and a tint drawn for each; plants laid along the slope; two zones for a rule, and one that scales its density. The rules that scatter
+the same model share it, the regions' lists smaller.
+
+**Done:** `solid`, `collider`, `scale: [least, most]`, `tint`, `align`, `zone` with `outside`, `densityZone` (`docs/architecture/plants.md`, `tp_scene::plants`). Example:
+`scenes/test-plants.json`, its models made by `cargo run --release -p tp-scene --example plant_models`.
+
+**How:**
+- A variant is a drawing, a size and a tint, all three the seed's. Nothing new is sent, saved or marked: the GPU's slots, the network's marks and the saves
+  name a variant by rule and seed as they did.
+- Sizes made once at 1 cm, what is a cell thick kept so, what touches kept joined (`plants::resized`). Prefabs drawn by shapes are made at their size.
+- Tints are entries of the palette written after the scene's: the far levels, the pieces and the grains carry them without a line of their own.
+- A lean is a true rotation, which an object's pose can hold, in 12 bits an axis left in the GPU's record of an instance: no record grew. The shader's part
+  of it is compiled where a scene asks (`override LEANING`).
+- What lets one through is out of the static matter's index, kept apart for who asks for all there is (`prepare_whole`, `raycast_whole`, `reach_whole`,
+  `QueryFilter::whole`).
+- Placing existed twice (for a column, for the regions' threads), 350 lines each: once now.
+
+**Measured:**
+
+- **The scenes without these options are the ones they were**: five views of `test-forest` and `test-cliffs`, before and after, 0.001 of 255 apart at most on average, no
+  pixel by more than 8 (a sixth, of `test-river`, was taken under the ground and shows nothing). The oracle's goldens unchanged. `gen-parity` PASS on its seven scenes and `test-plants`, at 0 and 10 cm of snow.
+- **The card stamps what the CPU does** (`plants_gpu.rs`; nothing compared the stamping before): 4 cells of 145 000 differ on `test-plants`, 38 of its 109 plants leaning,
+  21 of 328 000 on `test-river`; 7 normals of 3 025 and 10 of 1 391 point otherwise.
+- The far canopy under two zones and a density by a third: crowns over 0.074 of the ground at level 7 (stamped), 0.076 at level 8 (canopy); 0.228 at both without.
+- A mat of grass on slopes of 14 to 40 degrees: its corners 10 cm off the ground upright, under 1 laid.
+- A variant of a bush of 65 000 cells: 0.7 MB, 0.9 on the card; 1.4 and 1.8 at 1.35 times its size; made in 1 to 8 ms, a pine's in 5 to 24.
+- **A plant in the regions' lists: 72 bytes**, for 240 and a name of its own.
+
+| A walk of 73 m in the wood of `test-plants`, A-B-A-B-A-B, a step (others may have been at work) | Solid, as every plant was | As asked |
+| --- | ---: | ---: |
+| The walker | 42, 51, 42 us | **16, 15, 15** |
+| A sight ray of 8 m | 39, 42, 35 us | 36, 33, 32 |
+| Objects in the static matter (139 plants) | 139 | 24 |
+| Steps where it was held | 13 % | 2 % |
+
+On the game's hills (its rules given the options by their names): 707 objects in the static matter, 214 as asked. The walker, two runs of three rounds, others
+at work on the machine: 51, 48, 66 us solid, 22, 22, 22 as asked; then, the walk on rails, 708, 512, 105 and 216, 26, 26: too disturbed to give a figure. To be run alone.
+
+| Placing 60 x 60 m of the game's hills, five runs in turn on a busy machine, the least | At 8db603b | Now |
+| --- | ---: | ---: |
+| Trees, 416 | 109 ms | 95 |
+| Bushes too, 1 481 | 187 | 152 |
+| All, 3 444 | 239 | 200 |
+
+
+**Dropped:**
+- *A scale read at each cell* (the nearest cell of the drawing): free in memory, but a twig is cut every fourth cell at 0.8 and doubled every fourth at 1.25, and the
+  object a plant becomes has no such pose.
+- *A shear in place of a lean*: no cell read twice nor missed, but an object cannot be posed so: each plant would hold cells of its own.
+- *A mask of matters read at each cell* in place of a volume for what is solid: the queries went on through every brick of leaves.
+
+**Tests:** whole crates, release, none failed: `tp-scene` 81, `tp-net` 44, `tp-physics` and `tp-world` 293, `tp-render` 67 on the card (66, then the far canopy's, whose new zones were first written wrong). New: `scatter_plants`, `placing_cost`
+(`tp-scene`), `thicket` (`tp-world`: a walker, a car and a ray through a bush and stopped by a trunk; dug, cut, blasted), `plants` (`tp-net`: the same plants for who was
+there, who joins later, a world saved and reopened), `plants_gpu` (`tp-render`), and two zones in the far canopy's own test. `tp-app`, `tp-game` and the other crates
+were checked, their tests not run. `cargo check` of the workspace and of the core crates for `wasm32`: no warning.
+
+**Left:**
+- A generated `tree`'s crown has no tint and the tree does not lean: near the eye it is fronds of their own.
+- A stone or a mat of two or three cells high shows its steps when it leans: cells are a centimetre. Such plants want to be as tall as they are asked to lean far.
+- Small sizes look denser than large ones: their leaves are as thick. A drawing for each half of the range is better past a factor of two.
+- Past the stamped levels the far canopy draws generated trees alone, as before: a scattered model is not drawn there, tinted or not. Its new zones are held by a count,
+  not looked at in a picture.
+- No frame time was measured. The times above were taken with others at work: indications, to be run again alone (the walk of the game's hills above all).
+- The game was neither run nor compiled against this engine. `tp-voxel`'s tests were last run on the first state of this work; nothing of that crate changed.

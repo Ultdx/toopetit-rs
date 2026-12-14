@@ -17,6 +17,7 @@ pub mod inclusions;
 pub mod light;
 pub mod loader;
 pub mod models;
+pub mod plants;
 pub mod prefab;
 pub mod procedural;
 pub mod relief_curves;
@@ -67,6 +68,7 @@ pub use loader::{
     object_generator,
     resolve_grids, scene_fingerprint, validate_scene, validate_terrain,
 };
+pub use plants::{Contact, ContactRule};
 pub use prefab::{CompiledPrefab, Part, PartAxis, PartRepeat, PartShape, PartsPrefab, compile_prefab, prefab_size, scale_prefab};
 pub use procedural::{
     BUILT_IN_GENERATORS, BuiltGenerator, CaveField, CaveParams, GeneratorContext, GpuRiverSegment,
@@ -77,8 +79,8 @@ pub use procedural::{
 };
 pub use relief_curves::{CurveSpec, ReliefCurve, build_relief_curves, curve_at, curves_at, curves_bound};
 pub use scatter::{
-    CHUNK_METRES, CHUNK_SIZE, Carve, CarveRanges, ColumnRuns, Cratered, DeeperColumn, MAX_COLUMN,
-    RegionInstance, STAMP_MOST, ScatterInstance, TerrainChunkJob, VariantCells, VariantGrid,
+    CHUNK_METRES, CHUNK_SIZE, Carve, CarveRanges, ColumnRuns, Cratered, DeeperColumn, LEAN_UNIT, MAX_COLUMN,
+    Plant, RegionInstance, STAMP_MOST, ScatterInstance, TerrainChunkJob, Turn, Unstamped, VariantCells, VariantGrid,
     carve_ranges, column_runs, cover_chance, cover_entries, cover_nibbles, cover_of_node,
     place_on_surface, scatter_mix,
 };

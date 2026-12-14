@@ -24,6 +24,7 @@ use tp_voxel::{
 use crate::craters::{ACROSS, Craters, INSIDE, OUTSIDE};
 use crate::error::SceneError;
 use crate::format::{LedgeSpec, PlaceMode, Prefab, ScatterRule, ScatteredModels, TerrainSpec};
+use crate::plants::{Contact, ContactRule, Plants, VariantKey, check_plants, density_share, prefab_params, resized, retinted, variant_seed, without};
 use crate::procedural::{
     GeneratorContext, SharedSnow, TerrainGenerator, TerrainParams, create_generator,
     generator_default_size,
@@ -96,8 +97,11 @@ pub struct CanopyRule {
     pub crown: [f64; 2],
     /// Its crown's widest (voxels).
     pub width: f64,
-    /// The zone it grows in (`false`) or keeps out of (`true`).
-    pub zone: Option<(usize, bool)>,
+    /// The zone it grows in, and the one it keeps out of.
+    pub zone: Option<usize>,
+    pub outside: Option<usize>,
+    /// The zone that scales its density, the shares kept where its weight is nothing and where it is whole.
+    pub density: Option<(usize, [f64; 2])>,
     /// Its crown's palette entry.
     pub entry: u8,
     /// Its largest dimension (voxels).
@@ -569,8 +573,153 @@ pub struct ScatterInstance {
     pub position: [f64; 3],
     pub rotation: DQuat,
     pub dims: [i32; 3],
+    /// Its yaw alone, a quaternion's y and w, and how it leans after it ([`Turn`]).
+    yaw: [f64; 2],
+    lean: [i16; 2],
 }
 
+/// What a lean is counted in: `[x, z]` of the direction the plant's own upright points to, in 2048ths. Eleven bits and a sign are what the
+/// GPU's record of an instance has left (`terrain_gen.rs`): drawn in those steps (0.03 degrees) for everyone, the CPU and the GPU turn the same plant.
+pub const LEAN_UNIT: f64 = 2048.0;
+/// How far a plant's upright leans at most: 45 degrees, whatever the ground.
+const LEAN_MOST: f64 = std::f64::consts::FRAC_1_SQRT_2;
+
+/// How a plant's frame is turned in the terrain's: about its upright by its yaw, then leant with the ground (`align`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Turn {
+    /// How far the plant's axis `c` goes along the terrain's axis `a`: `m[a][c]`.
+    m: [[f64; 3]; 3],
+}
+
+impl Turn {
+    pub fn new(yaw: [f64; 2], lean: [i16; 2]) -> Self {
+        let [qy, qw] = yaw;
+        let (c, s) = (1.0 - 2.0 * qy * qy, 2.0 * qy * qw);
+        if lean == [0, 0] {
+            return Self { m: [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]] };
+        }
+        // (the shortest way from the upright to where it points)
+        let [x, z] = lean.map(|v| v as f64 / LEAN_UNIT);
+        let y = (1.0 - x * x - z * z).max(0.0).sqrt();
+        let k = 1.0 / (1.0 + y);
+        let t = [[1.0 - x * x * k, x, -x * z * k], [-x, y, -z], [-x * z * k, z, 1.0 - z * z * k]];
+        Self { m: t.map(|r| [r[0] * c - r[2] * s, r[1], r[0] * s + r[2] * c]) }
+    }
+
+    /// A way `d` of the terrain in the plant's frame.
+    #[inline]
+    pub fn to_plant(&self, d: [f64; 3]) -> [f64; 3] {
+        let m = &self.m;
+        [0, 1, 2].map(|c| m[0][c] * d[0] + m[1][c] * d[1] + m[2][c] * d[2])
+    }
+
+    /// A way `v` of the plant's in the terrain's frame.
+    #[inline]
+    pub fn to_terrain(&self, v: [f64; 3]) -> [f64; 3] {
+        self.m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2])
+    }
+
+    /// The box (terrain voxels) of a plant of `dims` whose corner is at `p`: a cell more where it is turned.
+    #[inline]
+    fn bounds(&self, p: [f64; 3], dims: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+        let (mut lo, mut hi) = (p, p);
+        for (a, r) in self.m.iter().enumerate() {
+            let w = [r[0] * dims[0], r[1] * dims[1], r[2] * dims[2]];
+            lo[a] += w[0].min(0.0) + w[1].min(0.0) + w[2].min(0.0);
+            hi[a] += w[0].max(0.0) + w[1].max(0.0) + w[2].max(0.0);
+        }
+        hi[0] += 1.0;
+        hi[2] += 1.0;
+        if self.m[1][1] != 1.0 {
+            hi[1] += 1.0;
+        }
+        (lo, hi)
+    }
+
+    /// The box in the plant's frame of a box of the terrain's, both from the plant's corner.
+    #[inline]
+    fn box_to_plant(&self, lo: [f64; 3], hi: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+        let (mut a, mut b) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for c in 0..8 {
+            let v = self.to_plant([0, 1, 2].map(|i| if c >> i & 1 == 0 { lo[i] } else { hi[i] }));
+            for i in 0..3 {
+                a[i] = a[i].min(v[i]);
+                b[i] = b[i].max(v[i]);
+            }
+        }
+        (a, b)
+    }
+}
+
+/// The rotation of a plant of that yaw and lean ([`Turn`]), as its object has it.
+fn leant(yaw: DQuat, lean: [i16; 2]) -> DQuat {
+    if lean == [0, 0] {
+        return yaw;
+    }
+    let [x, z] = lean.map(|v| v as f64 / LEAN_UNIT);
+    let y = (1.0 - x * x - z * z).max(0.0).sqrt();
+    DQuat::from_xyzw(z, 0.0, -x, 1.0 + y).normalize() * yaw
+}
+
+/// A position in terrain voxels, on the voxel it was meant for (a placed object's is a hair off it).
+#[inline]
+fn in_voxels(v: f64, origin: f64) -> f64 {
+    let w = (v - origin) / VOXEL;
+    let r = w.round();
+    if (w - r).abs() < 1e-6 { r } else { w }
+}
+
+/// A scattered plant as the regions' lists hold it, by the million in a thicket seen from afar: 72 bytes, what the rest follows from. (It
+/// was 240 and the plant's name, 600 MB in a game of wooded cliffs.)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Plant {
+    position: [f64; 3],
+    yaw: [f64; 2],
+    pub col: (i32, i32),
+    pub index: i32,
+    pub seed: i32,
+    rule: u16,
+    dims: [u16; 3],
+    pub lean: [i16; 2],
+}
+
+impl Plant {
+    fn of(s: &ScatterInstance, col: (i32, i32)) -> Self {
+        let dims = s.dims.map(|d| d.clamp(0, u16::MAX as i32) as u16);
+        Self { position: s.position, yaw: s.yaw, col, index: s.index, seed: s.seed, rule: s.rule_index as u16, dims, lean: s.lean }
+    }
+
+    #[inline]
+    pub fn rule(&self) -> usize {
+        self.rule as usize
+    }
+
+    #[inline]
+    pub fn turn(&self) -> Turn {
+        Turn::new(self.yaw, self.lean)
+    }
+
+    /// Its yaw's cosine and sine.
+    #[inline]
+    pub fn cos_sin(&self) -> [f64; 2] {
+        let [qy, qw] = self.yaw;
+        [1.0 - 2.0 * qy * qy, 2.0 * qy * qw]
+    }
+
+    /// Where its corner is, in voxels of the terrain from its `origin`.
+    #[inline]
+    pub fn at(&self, origin: [f64; 3]) -> [f64; 3] {
+        [0, 1, 2].map(|a| in_voxels(self.position[a], origin[a]))
+    }
+
+    /// Its box in terrain voxels, its corner being at `p` ([`Self::at`]).
+    #[inline]
+    pub fn bounds(&self, p: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+        self.turn().bounds(p, self.dims.map(f64::from))
+    }
+}
+
+/// A scattered plant whole, its name with it ([`Plant`] as whoever asks for one reads it).
 #[derive(Debug, Clone)]
 pub struct RegionInstance {
     pub id: String,
@@ -585,11 +734,70 @@ pub struct RegionInstance {
     pub dims: [i32; 3],
     /// Position in terrain voxels.
     pub p: [f64; 3],
+    /// Its yaw's cosine and sine.
     pub cos: f64,
     pub sin: f64,
+    /// How it leans with the ground, and its whole turn, its lean in it.
+    pub lean: [i16; 2],
+    pub turn: Turn,
     /// Bounding box in terrain voxels.
     pub lo: [f64; 3],
     pub hi: [f64; 3],
+}
+
+/// The scattered plants a job stamps no more, by name: they became objects of the world.
+#[derive(Debug, Clone, Default)]
+pub struct Unstamped {
+    names: FxHashSet<String>,
+    /// Their columns and numbers: a plant's name is written only where one of them has the same.
+    places: FxHashMap<(i32, i32, i32), u32>,
+}
+
+impl Unstamped {
+    fn place(id: &str) -> Option<(i32, i32, i32)> {
+        let mut it = id.rsplitn(4, ':').map(str::parse::<i32>);
+        let (i, cz, cx) = (it.next()?.ok()?, it.next()?.ok()?, it.next()?.ok()?);
+        Some((cx, cz, i))
+    }
+
+    /// False when it was out already.
+    pub fn insert(&mut self, id: String) -> bool {
+        if let Some(p) = Self::place(&id).filter(|_| !self.names.contains(&id)) {
+            *self.places.entry(p).or_default() += 1;
+        }
+        self.names.insert(id)
+    }
+
+    pub fn remove(&mut self, id: &str) -> bool {
+        let there = self.names.remove(id);
+        if let Some(p) = Self::place(id).filter(|_| there) {
+            if let Some(n) = self.places.get_mut(&p) {
+                *n -= 1;
+                if *n == 0 {
+                    self.places.remove(&p);
+                }
+            }
+        }
+        there
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.names.contains(id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// Whether plant `s` is one of them (`name`: how its name is written).
+    #[inline]
+    fn holds(&self, s: &Plant, name: impl FnOnce() -> String) -> bool {
+        !self.places.is_empty() && self.places.contains_key(&(s.col.0, s.col.1, s.index)) && self.names.contains(&name())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -628,39 +836,42 @@ struct ClearingCache {
 
 const REGION_GRID_SIDE: usize = 16;
 const REGION_GRID_CELLS: usize = REGION_GRID_SIDE * REGION_GRID_SIDE;
+/// The plants of a region looked through one by one rather than by its grid, which weighs a kilobyte.
+const REGION_FEW: usize = 24;
 
 struct CachedRegion {
     lo: [f64; 3],
     hi: [f64; 3],
     inv_x: f64,
     inv_z: f64,
-    items: Vec<RegionInstance>,
+    items: Vec<Plant>,
     /// Compressed-sparse-row offsets (`REGION_GRID_CELLS + 1`) into `grid_idx` over the region's
-    /// `[lo.x..hi.x] × [lo.z..hi.z]` XZ footprint (includes tree overhang for exact recall).
-    grid_off: [u32; REGION_GRID_CELLS + 1],
+    /// `[lo.x..hi.x] × [lo.z..hi.z]` XZ footprint (includes tree overhang for exact recall); none for a few plants (`REGION_FEW`).
+    grid_off: Vec<u32>,
     grid_idx: Vec<u32>,
 }
 
 impl CachedRegion {
-    /// Boxed (Session 39): held inline (its grid, 1 KB) in the caches, a cache that grew moved all of them, up to 35 MB in a frame.
-    fn from_items(items: Vec<RegionInstance>) -> Box<Self> {
+    /// Boxed (Session 39): held inline in the caches, a cache that grew moved all of them in a frame.
+    fn from_items(mut items: Vec<Plant>, origin: [f64; 3]) -> Box<Self> {
+        items.shrink_to_fit();
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
-        for s in &items {
+        let boxes: Vec<([f64; 3], [f64; 3])> = items.iter().map(|s| s.bounds(s.at(origin))).collect();
+        for b in &boxes {
             for a in 0..3 {
-                lo[a] = lo[a].min(s.lo[a]);
-                hi[a] = hi[a].max(s.hi[a]);
+                lo[a] = lo[a].min(b.0[a]);
+                hi[a] = hi[a].max(b.1[a]);
             }
         }
-        let mut grid_off = [0u32; REGION_GRID_CELLS + 1];
-        if items.is_empty() {
+        if items.len() <= REGION_FEW {
             return Box::new(Self {
                 lo,
                 hi,
                 inv_x: 0.0,
                 inv_z: 0.0,
                 items,
-                grid_off,
+                grid_off: Vec::new(),
                 grid_idx: Vec::new(),
             });
         }
@@ -672,11 +883,11 @@ impl CachedRegion {
         let z0 = lo[2];
 
         let mut counts = [0u32; REGION_GRID_CELLS];
-        for s in &items {
-            let bx0 = ((s.lo[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
-            let bx1 = ((s.hi[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
-            let bz0 = ((s.lo[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
-            let bz1 = ((s.hi[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
+        for (a, b) in &boxes {
+            let bx0 = ((a[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
+            let bx1 = ((b[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
+            let bz0 = ((a[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
+            let bz1 = ((b[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
             for bz in bz0..=bz1 {
                 let row = bz * REGION_GRID_SIDE;
                 for bx in bx0..=bx1 {
@@ -684,6 +895,7 @@ impl CachedRegion {
                 }
             }
         }
+        let mut grid_off = vec![0u32; REGION_GRID_CELLS + 1];
         let mut total = 0u32;
         for c in 0..REGION_GRID_CELLS {
             grid_off[c] = total;
@@ -694,12 +906,12 @@ impl CachedRegion {
         let mut cursor = [0u32; REGION_GRID_CELLS];
         cursor.copy_from_slice(&grid_off[..REGION_GRID_CELLS]);
         let mut grid_idx = vec![0u32; total as usize];
-        for (i, s) in items.iter().enumerate() {
+        for (i, (a, b)) in boxes.iter().enumerate() {
             let idx = i as u32;
-            let bx0 = ((s.lo[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
-            let bx1 = ((s.hi[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
-            let bz0 = ((s.lo[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
-            let bz1 = ((s.hi[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
+            let bx0 = ((a[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
+            let bx1 = ((b[0] - x0) * inv_x).floor().clamp(0.0, max_cell) as usize;
+            let bz0 = ((a[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
+            let bz1 = ((b[2] - z0) * inv_z).floor().clamp(0.0, max_cell) as usize;
             for bz in bz0..=bz1 {
                 let row = bz * REGION_GRID_SIDE;
                 for bx in bx0..=bx1 {
@@ -735,8 +947,12 @@ impl CachedRegion {
     /// Visit every instance in this region whose XZ cell bucket overlaps `[lo, hi]`, with exact
     /// deduplication and zero-overhead single-cell fast path for fine brick queries.
     #[inline]
-    fn for_each_candidate(&self, lo: [f64; 3], hi: [f64; 3], mut f: impl FnMut(&RegionInstance)) {
+    fn for_each_candidate(&self, lo: [f64; 3], hi: [f64; 3], mut f: impl FnMut(&Plant)) {
         if !self.overlaps(lo, hi) {
+            return;
+        }
+        if self.grid_off.is_empty() {
+            self.items.iter().for_each(f);
             return;
         }
         let max_cell = (REGION_GRID_SIDE - 1) as f64;
@@ -845,7 +1061,7 @@ pub struct TerrainChunkJob {
     /// Deepest snow depth seen on this job (`ChunkJob.snowWas`), so melting scans up to where snow reached.
     pub snow_was: f64,
     pub inside: bool,
-    pub unstamped: FxHashSet<String>,
+    pub unstamped: Unstamped,
     /// The scene's volumes, where a variant's is found when the renderer or the world made it first (each keeps its own cache: read once a
     /// variant). An empty one: this job's alone.
     pub volumes: crate::loader::VolumeCache,
@@ -859,10 +1075,6 @@ pub struct TerrainChunkJob {
     probe: Option<TerrainGenerator>,
     /// What tells its relief from another scene's, in what their jobs share (`ledge_near`).
     relief_key: u64,
-    /// The sizes of the objects drawn so far, by rule and seed (`dims_of`; `None`: it cannot be made).
-    dims_kept: std::sync::RwLock<FxHashMap<(usize, i32), Option<[i32; 3]>>>,
-    /// The rules `instances` goes through while it changes the rest of the job.
-    rules_kept: Option<Arc<Vec<ScatterRule>>>,
     reliefs: FxHashMap<(u32, i32, i32, bool), TerrainGenerator>,
     /// Each column's own relief at 1 cm (`ChunkJob.relief`), and the lowest block of a column's range that may hold a cave.
     column_reliefs: FxHashMap<(i32, i32), TerrainGenerator>,
@@ -875,6 +1087,9 @@ pub struct TerrainChunkJob {
     regions: FxHashMap<(i32, i32), Box<CachedRegion>>,
     lod_regions: FxHashMap<(i32, i32, i32), Box<CachedRegion>>,
     rule_max_dims_cache: Option<Vec<i32>>,
+    /// What its rules' plants are (`plants.rs`), and what each rule says of their contacts: worked out once.
+    plants: Option<Arc<Plants>>,
+    contacts: Option<Arc<Vec<Option<ContactRule>>>>,
     parents: FxHashMap<(usize, i32, i32), Vec<ScatterInstance>>,
     clearings: Option<ClearingCache>,
     point_columns: Option<FxHashMap<(i32, i32), Vec<(usize, usize)>>>,
@@ -928,14 +1143,12 @@ impl TerrainChunkJob {
             snow: Arc::new(SharedSnow::new(0.0, f64::NEG_INFINITY, snow_matter)),
             snow_was: 0.0,
             inside: false,
-            unstamped: FxHashSet::default(),
+            unstamped: Unstamped::default(),
             volumes: crate::loader::VolumeCache::default(),
             bare: Vec::new(),
             crown_alias: Vec::new(),
             probe: None,
             relief_key: 0,
-            dims_kept: Default::default(),
-            rules_kept: None,
             reliefs: FxHashMap::default(),
             column_reliefs: FxHashMap::default(),
             cave_floors: FxHashMap::default(),
@@ -946,6 +1159,8 @@ impl TerrainChunkJob {
             regions: FxHashMap::default(),
             lod_regions: FxHashMap::default(),
             rule_max_dims_cache: None,
+            plants: None,
+            contacts: None,
             parents: FxHashMap::default(),
             clearings: None,
             point_columns: None,
@@ -1368,7 +1583,7 @@ impl TerrainChunkJob {
         });
     }
 
-    fn cleared_ro(&self, x: f64, z: f64, r: f64) -> bool {
+    fn cleared_at(&self, x: f64, z: f64, r: f64) -> bool {
         let Some(ref c) = self.clearings else {
             return false;
         };
@@ -1410,11 +1625,11 @@ impl TerrainChunkJob {
 
     pub fn cleared(&mut self, x: f64, z: f64, r: f64) -> bool {
         self.ensure_clearings();
-        self.cleared_ro(x, z, r)
+        self.cleared_at(x, z, r)
     }
 
     pub fn variant_count(&self, rule: &ScatterRule) -> u32 {
-        rule.variants.unwrap_or(8)
+        rule.variants.unwrap_or(crate::plants::VARIANTS)
     }
 
     pub fn instance_id(&self, rule_index: usize, cx: i32, cz: i32, i: i32) -> String {
@@ -1430,97 +1645,62 @@ impl TerrainChunkJob {
         format!("{}:{name}:{cx}:{cz}:{i}", self.spec.id)
     }
 
-    /// [`Self::rule_dims`] of rule `r`, kept: asked for each place drawn, a prefab's is worked out from its nodes.
-    fn dims_of(&self, r: usize, rule: &ScatterRule, seed: i32) -> Option<[i32; 3]> {
-        if rule.dims.is_some() {
-            return rule.dims;
+    /// What its rules' plants are, worked out at the first that asks.
+    pub(crate) fn plants(&mut self) -> Arc<Plants> {
+        if let Some(p) = &self.plants {
+            return Arc::clone(p);
         }
-        let key = (r, seed);
-        if let Some(d) = self.dims_kept.read().unwrap_or_else(|e| e.into_inner()).get(&key) {
-            return *d;
-        }
-        let d = self.rule_dims(rule, seed).ok();
-        let mut kept = self.dims_kept.write().unwrap_or_else(|e| e.into_inner());
-        // (a rule without variants has a seed for each of its objects)
-        if kept.len() >= 4096 {
-            kept.clear();
-        }
-        kept.insert(key, d);
-        d
+        let made = Arc::new(Plants::of(&self.spec, self.seed, &self.palette, &self.prefabs));
+        self.plants = Some(Arc::clone(&made));
+        made
     }
 
-    fn rule_dims(&self, rule: &ScatterRule, seed: i32) -> Result<[i32; 3], SceneError> {
-        if let Some(d) = rule.dims {
-            return Ok(d);
-        }
-        let (kind, params) = if let Some(ref pf) = rule.prefab {
-            let mut m = serde_json::Map::new();
-            m.insert("name".into(), Value::String(pf.clone()));
-            if let Some(sc) = rule.scale {
-                m.insert("scale".into(), Value::from(sc));
-            }
-            ("prefab".to_string(), m)
-        } else if let Some(ref g) = rule.generator {
-            (g.kind.clone(), g.params.clone())
-        } else {
-            return Err(SceneError::validation("scatter rule has no generator or prefab"));
-        };
-        let mut ctx = GeneratorContext::simple(
-            seed,
-            &self.palette,
-            rule.material.as_deref().unwrap_or("wood"),
-            &self.prefabs,
-        );
-        ctx.models = Some(&self.spec.models.0);
-        generator_default_size(&kind, &params, &ctx)?
-            .ok_or_else(|| SceneError::validation(format!("scatter rule '{kind}' requires dims")))
+    /// The dims of variant `(rule, seed)`, once its plants are worked out (`plants`).
+    fn plant_dims(&self, rule: usize, seed: i32) -> Option<[i32; 3]> {
+        self.plants.as_ref()?.dims(rule, seed)
     }
 
-    fn build_rule_generator(
-        &self,
-        rule: &ScatterRule,
-        seed: i32,
-        fine: bool,
-    ) -> Result<(crate::procedural::BuiltGenerator, [i32; 3]), SceneError> {
-        let dims = self.rule_dims(rule, seed)?;
-        let (kind, params) = if fine {
-            if let Some(ref f) = rule.fine {
-                if let Some(ref pf) = f.prefab {
-                    let mut m = serde_json::Map::new();
-                    m.insert("name".into(), Value::String(pf.clone()));
-                    if let Some(sc) = rule.scale {
-                        m.insert("scale".into(), Value::from(sc));
-                    }
-                    ("prefab".to_string(), m)
-                } else if let Some(ref g) = f.generator {
-                    (g.kind.clone(), g.params.clone())
-                } else {
-                    return Err(SceneError::validation("fine rule requires prefab or generator"));
-                }
-            } else {
-                return self.build_rule_generator(rule, seed, false);
-            }
-        } else if let Some(ref pf) = rule.prefab {
-            let mut m = serde_json::Map::new();
-            m.insert("name".into(), Value::String(pf.clone()));
-            if let Some(sc) = rule.scale {
-                m.insert("scale".into(), Value::from(sc));
-            }
-            ("prefab".to_string(), m)
-        } else if let Some(ref g) = rule.generator {
-            (g.kind.clone(), g.params.clone())
-        } else {
-            return Err(SceneError::validation("scatter rule has no generator or prefab"));
-        };
-        let mut ctx = GeneratorContext::simple(
-            seed,
-            &self.palette,
-            rule.material.as_deref().unwrap_or("wood"),
-            &self.prefabs,
-        );
-        ctx.models = Some(&self.spec.models.0);
-        let gen_obj = create_generator(&kind, &params, dims, &ctx)?;
-        Ok((gen_obj, dims))
+    /// The dims of a rule's largest plant.
+    fn most_dims(&mut self, rule: usize) -> Option<[i32; 3]> {
+        self.plants().rules.get(rule)?.most
+    }
+
+    /// The variant whose cells variant `key` has: the same for the variants, and the rules, that make the same plant. Its volume, its levels,
+    /// its place on the card are made once for them all.
+    pub fn same_variant(&mut self, key: (usize, i32)) -> (usize, i32) {
+        self.plants().same(key)
+    }
+
+    /// What each of its rules says of its plants' contacts (`None`: their cells are), by rule.
+    pub fn contact_rules(&mut self) -> Arc<Vec<Option<ContactRule>>> {
+        if let Some(c) = &self.contacts {
+            return Arc::clone(c);
+        }
+        let rules = self.spec.scatter.as_deref().unwrap_or(&[]);
+        let tints = |r: usize| self.spec.tints.0.get(r).map_or(&[][..], Vec::as_slice);
+        let made: Arc<Vec<Option<ContactRule>>> = Arc::new(rules.iter().enumerate().map(|(r, rule)| ContactRule::of(rule, &self.palette, tints(r))).collect());
+        self.contacts = Some(Arc::clone(&made));
+        made
+    }
+
+    /// The contacts of variant `(rule, seed)` as it grows, made once for all who scatter it.
+    pub fn variant_contact(&mut self, rule_index: usize, seed: i32) -> Result<Contact, SceneError> {
+        let rules = self.contact_rules();
+        let Some(rule) = rules.get(rule_index).and_then(Option::as_ref) else { return Ok(Contact::Cells) };
+        if rule.nothing() {
+            return Ok(Contact::Nothing);
+        }
+        let size = self.plants().rules[rule_index].look(seed).size;
+        let (_, same_seed) = self.same_variant((rule_index, seed));
+        let volume = self.variant_volume(rule_index, seed, false)?;
+        let name = contact_name(rule_index, same_seed);
+        let shape = self.volumes.get_or_make(&name, || contact_shape(rule, &volume, size));
+        Ok(if shape.solid_count == 0 { Contact::Nothing } else { Contact::Shape(shape) })
+    }
+
+    /// The generator of a rule's object at its own size, and its dims.
+    fn build_rule_generator(&self, rule: &ScatterRule, seed: i32, fine: bool) -> Result<(crate::procedural::BuiltGenerator, [i32; 3]), SceneError> {
+        build_rule_generator(rule, seed, fine, 1.0, &self.palette, &self.prefabs, &self.spec.models)
     }
 
     fn ensure_point_columns(&mut self) {
@@ -1541,38 +1721,6 @@ impl TerrainChunkJob {
             }
         }
         self.point_columns = Some(map);
-    }
-
-    fn slope_within(&mut self, range: [f64; 2], x: f64, z: f64) -> bool {
-        let Some(e) = self.pristine_height(x + 0.5, z) else {
-            return false;
-        };
-        let Some(w) = self.pristine_height(x - 0.5, z) else {
-            return false;
-        };
-        let Some(n) = self.pristine_height(x, z + 0.5) else {
-            return false;
-        };
-        let Some(s) = self.pristine_height(x, z - 0.5) else {
-            return false;
-        };
-        let deg = hypot2(e - w, n - s).atan().to_degrees();
-        deg >= range[0] && deg <= range[1]
-    }
-
-    fn surface_on(&mut self, on: &[String], x: f64, z: f64) -> bool {
-        let Some(m) = self.pristine_surface(x, z) else {
-            return false;
-        };
-        let Some(mat) = self.palette.material(m) else {
-            return false;
-        };
-        let id = mat.id.as_str();
-        let matter_id = self
-            .palette
-            .material(self.palette.matter_of(m))
-            .map_or(id, |x| x.id.as_str());
-        on.iter().any(|e| e == id || e == matter_id)
     }
 
     fn clustered(
@@ -1608,467 +1756,78 @@ impl TerrainChunkJob {
         draw < keep
     }
 
-    fn zoned(
-        &mut self,
-        rule: &ScatterRule,
-        r: usize,
-        cx: i32,
-        cz: i32,
-        i: i32,
-        x: f64,
-        z: f64,
-    ) -> bool {
-        let o = self.spec.origin;
-        let zid = rule.zone.as_deref().or(rule.outside.as_deref()).unwrap();
-        let w = self
-            .ensure_probe()
-            .map(|p| p.zone_weight(zid, ((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()))
-            .unwrap_or(0);
-        let draw = (scatter_mix(&[self.seed, r as i32 + 1, cx, cz, i + 31]) % 255) as u8;
-        if rule.zone.is_some() {
-            draw < w
-        } else {
-            draw >= w
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn place_one(
-        &mut self,
-        rule: &ScatterRule,
-        r: usize,
-        cx: i32,
-        cz: i32,
-        i: i32,
-        x: f64,
-        z: f64,
-        yaw: f64,
-        out: &mut Vec<ScatterInstance>,
-    ) {
-        let o = self.spec.origin;
-        if self.excluded(x, z) {
-            return;
-        }
-        if (rule.zone.is_some() || rule.outside.is_some()) && !self.zoned(rule, r, cx, cz, i, x, z)
-        {
-            return;
-        }
-        let variants = self.variant_count(rule);
-        let pick = scatter_mix(&[self.seed, r as i32 + 1, cx, cz, i + 7]);
-        let seed = if variants > 0 {
-            (scatter_mix(&[self.seed, r as i32 + 1, 1000 + (pick % variants) as i32]) & 0x7fff_ffff)
-                as i32
-        } else {
-            (pick & 0x7fff_ffff) as i32
-        };
-        let Some(dims) = self.dims_of(r, rule, seed) else {
-            return;
-        };
-        let clear_r = 1.5f64.min(0.0025 * dims[0].max(dims[2]) as f64);
-        if self.cleared(x, z, clear_r) {
-            return;
-        }
-        let (mut x, mut z, mut yaw, mut foot) = (x, z, yaw, None);
-        if let Some(l) = &rule.ledge {
-            let Some((at, turned)) = self.ensure_probe().is_ok().then(|| self.ledge_near(l, pick, x, z)).flatten() else {
-                return;
-            };
-            (x, z, yaw, foot) = (at[0], at[2], turned, Some(at[1]));
-        }
-        // (where the relief is displaced, its top costs more to find than its slope and its matter)
-        let first = self.ensure_probe().ok().is_some_and(|p| p.displaced_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()));
-        if first {
-            if rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
-                return;
-            }
-            if let Some(sl) = rule.slope {
-                if !self.slope_within(sl, x, z) {
-                    return;
-                }
-            }
-            if let Some(ref on) = rule.on {
-                if !self.surface_on(on, x, z) {
-                    return;
-                }
-            }
-        }
-        let rotation = yaw_dquat(yaw);
-        let half = rotation * DVec3::new(dims[0] as f64 * 0.005, 0.0, dims[2] as f64 * 0.005);
-        let mut position = [x - half.x, 0.0, z - half.z];
-        let placed = place_on_surface(
-            dims,
-            &mut position,
-            rotation,
-            |px, pz| if foot.is_some() { foot } else { self.standing_height(px, pz) },
-            rule.place_mode.unwrap_or(PlaceMode::Centre),
-            rule.sink.unwrap_or(0.0),
-        );
-        if !placed {
-            return;
-        }
-        if let Ok(probe) = self.ensure_probe() {
-            if probe.has_hollow() {
-                let mut hollow = false;
-                for [u, v] in [[0.5, 0.5], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
-                    let w = rotation
-                        * DVec3::new(u * dims[0] as f64 * VOXEL, 0.0, v * dims[2] as f64 * VOXEL);
-                    let wx = ((position[0] + w.x - o[0]) * 100.0).floor();
-                    let wy = ((position[1] - o[1]) * 100.0).floor() - 3.0;
-                    let wz = ((position[2] + w.z - o[2]) * 100.0).floor();
-                    if probe.hollow_at(wx, wy, wz) {
-                        hollow = true;
-                        break;
-                    }
-                }
-                if hollow {
-                    return;
-                }
-            }
-            if probe.built_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()) {
-                return;
-            }
-        }
-        if let Some(below) = rule.below {
-            if position[1] - o[1] > below {
-                return;
-            }
-        }
-        if let Some(above) = rule.above {
-            if position[1] - o[1] < above {
-                return;
-            }
-        }
-        if !first {
-            if let Some(sl) = rule.slope {
-                if !self.slope_within(sl, x, z) {
-                    return;
-                }
-            }
-            if let Some(ref on) = rule.on {
-                if !self.surface_on(on, x, z) {
-                    return;
-                }
-            }
-        }
-        if !first && rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
-            return;
-        }
-        out.push(ScatterInstance {
-            rule_index: r,
-            index: i,
-            seed,
-            position,
-            rotation,
-            dims,
-        });
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn scatter_rule(
-        &mut self,
-        rule: &ScatterRule,
-        r: usize,
-        cx: i32,
-        cz: i32,
-        hash: u32,
-        expected: f64,
-        out: &mut Vec<ScatterInstance>,
-    ) {
-        let o = self.spec.origin;
-        let mut rng = Mulberry32::new(hash as i32);
-        let mut n = expected.floor() as i32;
-        if rng.next_f64() < expected - n as f64 {
-            n += 1;
-        }
-        for i in 0..n {
-            let u = rng.next_f64();
-            let v = rng.next_f64();
-            let yaw = rule.yaw.unwrap_or_else(|| rng.next_f64() * 360.0);
-            self.place_one(
-                rule,
-                r,
-                cx,
-                cz,
-                i,
-                o[0] + (cx as f64 + u) * CHUNK_METRES,
-                o[2] + (cz as f64 + v) * CHUNK_METRES,
-                yaw,
-                out,
-            );
-        }
-    }
-
-    fn parents_of(&mut self, r: usize, cx: i32, cz: i32) -> Vec<ScatterInstance> {
-        if let Some(list) = self.parents.get(&(r, cx, cz)) {
-            return list.clone();
-        }
-        let rule = self.spec.scatter.as_ref().unwrap()[r].clone();
-        let scale = self.spec.scatter_scale.unwrap_or(1.0);
-        let expected = rule.density * scale * CHUNK_METRES * CHUNK_METRES;
-        let base = scatter_mix(&[self.seed, r as i32 + 1]);
-        let h = mix_step(mix_step(base, cx), cz);
-        let mut list = Vec::new();
-        if expected.floor() > 0.0 || first_random(h as i32) < expected - expected.floor() {
-            self.scatter_rule(&rule, r, cx, cz, h, expected, &mut list);
-        }
-        if self.parents.len() > 8192 {
-            self.parents.clear();
-        }
-        self.parents.insert((r, cx, cz), list.clone());
-        list
-    }
-
-    fn around_rule(
-        &mut self,
-        rule: &ScatterRule,
-        r: usize,
-        cx: i32,
-        cz: i32,
-        out: &mut Vec<ScatterInstance>,
-    ) {
-        let a = rule.around.as_ref().unwrap();
-        let rules = self.spec.scatter.as_ref().unwrap();
-        let Some(pr) = rules
-            .iter()
-            .position(|x| x.id.as_deref() == Some(a.rule.as_str()))
-        else {
-            return;
-        };
-        if pr == r || rules[pr].around.is_some() {
-            return;
-        }
-        let r0 = a.radius[0].max(0.0);
-        let r1 = a.radius[1].max(r0).min(CHILD_REACH);
-        let reach = (r1 / CHUNK_METRES).ceil() as i32;
-        let side = 2 * reach + 1;
-        let o = self.spec.origin;
-        let density = rule.density;
-        let expected = rules[pr].density
-            * self.spec.scatter_scale.unwrap_or(1.0)
-            * CHUNK_METRES
-            * CHUNK_METRES;
-        let whole = expected.floor() as i32;
-        let part = expected - whole as f64;
-        let base = scatter_mix(&[self.seed, pr as i32 + 1]);
-        for dz in -reach..=reach {
-            for dx in -reach..=reach {
-                let px = cx + dx;
-                let pz = cz + dz;
-                let h = mix_step(mix_step(base, px), pz);
-                if whole == 0 && !(first_random(h as i32) < part) {
-                    continue;
-                }
-                let parents = self.parents_of(pr, px, pz);
-                for p in parents {
-                    if p.index >= 1024 {
-                        continue;
-                    }
-                    let mut rng = Mulberry32::new(scatter_mix(&[
-                        self.seed,
-                        r as i32 + 1,
-                        px,
-                        pz,
-                        p.index + 0x7a11,
-                    ]) as i32);
-                    let half = p.rotation
-                        * DVec3::new(p.dims[0] as f64 * 0.005, 0.0, p.dims[2] as f64 * 0.005);
-                    let mx = p.position[0] + half.x;
-                    let mz = p.position[2] + half.z;
-                    let mut n = density.floor() as i32;
-                    if rng.next_f64() < density - n as f64 {
-                        n += 1;
-                    }
-                    for k in 0..n.min(255) {
-                        let angle = rng.next_f64() * 2.0 * std::f64::consts::PI;
-                        let dist = r0 + (r1 - r0) * rng.next_f64().sqrt();
-                        let yaw = rule.yaw.unwrap_or_else(|| rng.next_f64() * 360.0);
-                        let x = mx + js_cos(angle) * dist;
-                        let z = mz + js_sin(angle) * dist;
-                        if ((x - o[0]) / CHUNK_METRES).floor() as i32 != cx
-                            || ((z - o[2]) / CHUNK_METRES).floor() as i32 != cz
-                        {
-                            continue;
-                        }
-                        let idx = CHILD_BASE
-                            + (((dz + reach) * side + (dx + reach)) * 1024 + p.index) * 256
-                            + k;
-                        self.place_one(rule, r, cx, cz, idx, x, z, yaw, out);
-                    }
-                }
-            }
-        }
+    /// Everything the placing reads made, before it is done on several threads or for a column alone.
+    fn ready_to_place(&mut self) {
+        let _ = self.ensure_probe();
+        self.ensure_clearings();
+        self.ensure_point_columns();
+        self.plants();
     }
 
     /// All deterministic scattered instances of column `(cx, cz)`.
-    pub fn instances(
-        &mut self,
-        cx: i32,
-        cz: i32,
-        only: Option<&[bool]>,
-    ) -> Vec<ScatterInstance> {
+    pub fn instances(&mut self, cx: i32, cz: i32, only: Option<&[bool]>) -> Vec<ScatterInstance> {
         if self.spec.scatter.as_deref().is_none_or(|s| s.is_empty()) {
             return Vec::new();
         }
-        // (its own copy, made once: fifty rules and their points, cloned for each column)
-        let rules = match &self.rules_kept {
-            Some(r) => Arc::clone(r),
-            None => Arc::clone(self.rules_kept.insert(Arc::new(self.spec.scatter.clone().unwrap_or_default()))),
-        };
-        let scale = self.spec.scatter_scale.unwrap_or(1.0);
+        self.ready_to_place();
+        // (what the column before drew of the plants others grow around, kept for this one)
+        let mut parents = std::mem::take(&mut self.parents);
+        if parents.len() > 8192 {
+            parents.clear();
+        }
         let mut out = Vec::new();
-        for (r, rule) in rules.iter().enumerate() {
-            if let Some(mask) = only {
-                if !mask.get(r).copied().unwrap_or(false) {
-                    continue;
-                }
-            }
-            if rule.around.is_some() {
-                self.around_rule(rule, r, cx, cz, &mut out);
-                continue;
-            }
-            let expected = rule.density * scale * CHUNK_METRES * CHUNK_METRES;
-            let base = scatter_mix(&[self.seed, r as i32 + 1]);
-            let h = mix_step(mix_step(base, cx), cz);
-            let whole = expected.floor() as i32;
-            let part = expected - whole as f64;
-            if whole == 0 && !(first_random(h as i32) < part) {
-                continue;
-            }
-            self.scatter_rule(rule, r, cx, cz, h, expected, &mut out);
-        }
-        self.ensure_point_columns();
-        let pts = self
-            .point_columns
-            .as_ref()
-            .and_then(|m| m.get(&(cx, cz)))
-            .cloned();
-        if let Some(list) = pts {
-            for (r, k) in list {
-                if let Some(mask) = only {
-                    if !mask.get(r).copied().unwrap_or(false) {
-                        continue;
-                    }
-                }
-                let rule = &rules[r];
-                let p = &rule.points.as_ref().unwrap()[k];
-                let i = POINT_BASE + k as i32;
-                let variants = self.variant_count(rule);
-                let pick = scatter_mix(&[self.seed, r as i32 + 1, cx, cz, i + 7]);
-                let seed = if variants > 0 {
-                    (scatter_mix(&[self.seed, r as i32 + 1, 1000 + (pick % variants) as i32])
-                        & 0x7fff_ffff) as i32
-                } else {
-                    (pick & 0x7fff_ffff) as i32
-                };
-                let Ok(dims) = self.rule_dims(rule, seed) else {
-                    continue;
-                };
-                let (mut at, mut yaw, mut foot) = ([p[0], p[1]], p.get(2).copied().unwrap_or(0.0), None);
-                if let Some(l) = &rule.ledge {
-                    let Some((f, turned)) = self.ensure_probe().is_ok().then(|| self.ledge_near(l, pick, p[0], p[1])).flatten() else {
-                        continue;
-                    };
-                    (at, yaw, foot) = ([f[0], f[2]], turned, Some(f[1]));
-                }
-                let rotation = yaw_dquat(yaw);
-                let half =
-                    rotation * DVec3::new(dims[0] as f64 * 0.005, 0.0, dims[2] as f64 * 0.005);
-                let mut position = [at[0] - half.x, 0.0, at[1] - half.z];
-                if !place_on_surface(
-                    dims,
-                    &mut position,
-                    rotation,
-                    |px, pz| if foot.is_some() { foot } else { self.standing_height(px, pz) },
-                    rule.place_mode.unwrap_or(PlaceMode::Centre),
-                    rule.sink.unwrap_or(0.0),
-                ) {
-                    continue;
-                }
-                position[1] += p.get(3).copied().unwrap_or(0.0);
-                out.push(ScatterInstance {
-                    rule_index: r,
-                    index: i,
-                    seed,
-                    position,
-                    rotation,
-                    dims,
-                });
-            }
-        }
+        self.place_column(cx, cz, only, &mut parents, &mut out);
+        self.parents = parents;
         out
     }
 
-    pub fn place_region(
-        &mut self,
-        rx: i32,
-        rz: i32,
-        only: Option<&[bool]>,
-    ) -> Vec<RegionInstance> {
-        let mut list = Vec::new();
-        let o = self.spec.origin;
-        for cz in (rz * 16)..(rz * 16 + 16) {
-            for cx in (rx * 16)..(rx * 16 + 16) {
-                if !self.in_extent(cx, cz) {
-                    continue;
-                }
-                for s in self.instances(cx, cz, only) {
-                    let snap = |v: f64, orig: f64| -> f64 {
-                        let w = (v - orig) / VOXEL;
-                        let r = w.round();
-                        if (w - r).abs() < 1e-6 { r } else { w }
-                    };
-                    let p = [
-                        snap(s.position[0], o[0]),
-                        snap(s.position[1], o[1]),
-                        snap(s.position[2], o[2]),
-                    ];
-                    let qy = s.rotation.y;
-                    let qw = s.rotation.w;
-                    let cos = 1.0 - 2.0 * qy * qy;
-                    let sin = 2.0 * qy * qw;
-                    let [dx, dy, dz] = [s.dims[0] as f64, s.dims[1] as f64, s.dims[2] as f64];
-                    let xs = [0.0, cos * dx, sin * dz, cos * dx + sin * dz];
-                    let zs = [0.0, -sin * dx, cos * dz, -sin * dx + cos * dz];
-                    let min_x = xs.into_iter().fold(f64::INFINITY, f64::min);
-                    let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max);
-                    let min_z = zs.into_iter().fold(f64::INFINITY, f64::min);
-                    let max_z = zs.into_iter().fold(f64::NEG_INFINITY, f64::max);
-                    let id = self.instance_id(s.rule_index, cx, cz, s.index);
-                    let threshold = instance_threshold(s.rule_index as i32, cx, cz, s.index);
-                    list.push(RegionInstance {
-                        id,
-                        rule_index: s.rule_index,
-                        col_x: cx,
-                        col_z: cz,
-                        index: s.index,
-                        seed: s.seed,
-                        threshold,
-                        position: s.position,
-                        rotation: s.rotation,
-                        dims: s.dims,
-                        p,
-                        cos,
-                        sin,
-                        lo: [p[0] + min_x, p[1], p[2] + min_z],
-                        hi: [p[0] + max_x + 1.0, p[1] + dy, p[2] + max_z + 1.0],
-                    });
-                }
-            }
-        }
-        list
+    /// Region `(rx, rz)` placed here (`only`: those rules).
+    fn region_of(&mut self, rx: i32, rz: i32, only: Option<&[bool]>) -> Box<CachedRegion> {
+        self.ready_to_place();
+        CachedRegion::from_items(self.place_list(rx, rz, only), self.spec.origin)
+    }
+
+    pub fn place_region(&mut self, rx: i32, rz: i32, only: Option<&[bool]>) -> Vec<RegionInstance> {
+        self.ready_to_place();
+        self.place_list(rx, rz, only).iter().map(|s| self.whole(s)).collect()
     }
 
     pub fn instance_region(&mut self, rx: i32, rz: i32) -> Vec<RegionInstance> {
-        if let Some(entry) = self.regions.get(&(rx, rz)) {
-            return entry.items.clone();
+        if !self.regions.contains_key(&(rx, rz)) {
+            let made = self.region_of(rx, rz, None);
+            if self.regions.len() > REGIONS_MOST {
+                trim_regions(&mut self.regions, |k| *k, rx, rz);
+                self.region_clears += 1;
+            }
+            self.regions.insert((rx, rz), made);
         }
-        let list = self.place_region(rx, rz, None);
-        if self.regions.len() > REGIONS_MOST {
-            trim_regions(&mut self.regions, |k| *k, rx, rz);
-            self.region_clears += 1;
+        self.regions[&(rx, rz)].items.iter().map(|s| self.whole(s)).collect()
+    }
+
+    /// Plant `s` of a region's list, whole.
+    pub fn whole(&self, s: &Plant) -> RegionInstance {
+        let p = s.at(self.spec.origin);
+        let (lo, hi) = s.bounds(p);
+        let [cos, sin] = s.cos_sin();
+        RegionInstance {
+            id: self.instance_id(s.rule(), s.col.0, s.col.1, s.index),
+            rule_index: s.rule(),
+            col_x: s.col.0,
+            col_z: s.col.1,
+            index: s.index,
+            seed: s.seed,
+            threshold: instance_threshold(s.rule as i32, s.col.0, s.col.1, s.index),
+            position: s.position,
+            rotation: leant(DQuat::from_xyzw(0.0, s.yaw[0], 0.0, s.yaw[1]), s.lean),
+            dims: s.dims.map(i32::from),
+            p,
+            cos,
+            sin,
+            lean: s.lean,
+            turn: s.turn(),
+            lo,
+            hi,
         }
-        self.regions.insert((rx, rz), CachedRegion::from_items(list.clone()));
-        list
     }
 
     /// Pre-build missing scatter variants `(rule_index, seed, want_fine)` in parallel on native
@@ -2078,6 +1837,7 @@ impl TerrainChunkJob {
         if self.spec.scatter.as_deref().is_none_or(|r| r.is_empty()) || keys.is_empty() {
             return;
         }
+        self.plants();
         let (missing_base, missing_fine) = self.variants_missing(keys);
         if missing_base.is_empty() && missing_fine.is_empty() {
             return;
@@ -2178,6 +1938,7 @@ impl TerrainChunkJob {
     /// over them.
     pub fn canopy_rules(&mut self) -> Vec<CanopyRule> {
         let traits = self.tree_traits();
+        let plants = self.plants();
         let Some(ref rules) = self.spec.scatter else {
             return Vec::new();
         };
@@ -2192,16 +1953,17 @@ impl TerrainChunkJob {
             if rule.points.as_ref().is_some_and(|p| !p.is_empty()) || rule.around.is_some() || !(rule.density * scale > 0.0) {
                 continue;
             }
-            let zone = match (rule.zone.as_deref(), rule.outside.as_deref()) {
-                (Some(z), _) => match zones.and_then(|m| m.index_of(z)) {
-                    Some(k) => Some((k, false)),
-                    // (no such zone: its weight 0 everywhere, none placed)
-                    None => continue,
-                },
-                (None, Some(z)) => zones.and_then(|m| m.index_of(z)).map(|k| (k, true)),
-                (None, None) => None,
-            };
+            let named = |z: &Option<String>| z.as_deref().and_then(|z| zones.and_then(|m| m.index_of(z)));
+            let (zone, outside) = (named(&rule.zone), named(&rule.outside));
+            // (no such zone: its weight 0 everywhere, none placed)
+            if rule.zone.is_some() && zone.is_none() {
+                continue;
+            }
+            let density = rule.density_zone.as_ref().and_then(|d| Some((zones.and_then(|m| m.index_of(&d.zone))?, d.share.unwrap_or([0.0, 1.0]))));
+            // (its plants of every size)
+            let [size, squared] = plants.rules[r].mean;
             let [area, bottom, top, width] = t.profile;
+            let (area, bottom, top, width) = (area * squared, bottom * size, top * size, width * size);
             // (a cluster keeps about half the share over its threshold)
             let kept = rule.cluster.as_ref().map_or(1.0, |c| 0.5 * (1.0 - c.threshold.unwrap_or(0.4)).clamp(0.0, 1.0));
             // (the ground its crowns cover as the stamping of level 7 draws them, where the canopy takes over: its cells of 1.28 m crowned
@@ -2214,11 +1976,13 @@ impl TerrainChunkJob {
                 cover: rule.density * scale * seen * kept,
                 base: [rule.above.map_or(-1e7, |a| (a * 100.0).floor()), rule.below.map_or(1e7, |b| (b * 100.0).ceil())],
                 sink: (rule.sink.unwrap_or(0.0) * 100.0).ceil(),
-                crown: [bottom.max(0.0), top.min(t.dims[1] as f64)],
+                crown: [bottom.max(0.0), top.min(t.dims[1] as f64 * size)],
                 width,
                 zone,
+                outside,
+                density,
                 entry: self.crown_alias.get(r).copied().flatten().map_or(t.crown, |(_, alias)| alias),
-                max_dim: t.dims[0].max(t.dims[1]).max(t.dims[2]),
+                max_dim: (t.dims[0].max(t.dims[1]).max(t.dims[2]) as f64 * size).round() as i32,
             };
             if c.cover > 0.0 && c.crown[0] < c.crown[1] {
                 out.push(c);
@@ -2323,7 +2087,13 @@ impl TerrainChunkJob {
         for &(orig, alias) in self.crown_alias.iter().flatten() {
             cov_mask[alias as usize] = cov_mask[orig as usize];
         }
+        let plants = self.plants();
+        #[cfg(not(target_arch = "wasm32"))]
+        let contacts = self.contact_rules();
         let v = Arc::new(VariantInputs {
+            plants,
+            #[cfg(not(target_arch = "wasm32"))]
+            contacts,
             spec: self.spec.clone(),
             prefabs: self.prefabs.clone(),
             palette: self.palette.clone(),
@@ -2340,7 +2110,7 @@ impl TerrainChunkJob {
 
     /// The variants missing of `keys` (as `warm_variants`): the base designs and the fine ones.
     fn variants_missing(&self, keys: &[(usize, i32, bool)]) -> (Vec<(usize, i32)>, Vec<(usize, i32)>) {
-        let Some(ref rules) = self.spec.scatter else {
+        let (Some(rules), Some(plants)) = (&self.spec.scatter, &self.plants) else {
             return (Vec::new(), Vec::new());
         };
         let n_rules = rules.len();
@@ -2350,6 +2120,7 @@ impl TerrainChunkJob {
             if rule_index >= n_rules {
                 continue;
             }
+            let (rule_index, seed) = plants.same((rule_index, seed));
             let base_ready = self.variants.get(&(rule_index, seed)).is_some_and(|e| {
                 e.volume.is_some() && e.grid.is_some() && e.levels.contains_key(&(1u32 << STAMP_MOST))
             });
@@ -2392,6 +2163,7 @@ impl TerrainChunkJob {
                     None => {}
                 }
             }
+            self.plants();
             let (base, fine) = self.variants_missing(keys);
             if base.is_empty() && fine.is_empty() {
                 return true;
@@ -2418,8 +2190,9 @@ impl TerrainChunkJob {
         }
     }
 
-    /// Are the volumes of variants `keys` made, by this job or by another of the scene's? The missing ones are made on threads of their
-    /// own, false until they are (a tree's takes 100 to 800 ms, in the step that met it first). On `wasm32`, always true: made when read.
+    /// Are the volumes of variants `keys` made, and what stops what meets them, by this job or by another of the scene's? The missing ones
+    /// are made on threads of their own, false until they are (a tree's takes 100 to 800 ms, in the step that met it first). On `wasm32`,
+    /// always true: made when read.
     pub fn volumes_ready(&mut self, keys: &[(usize, i32)]) -> bool {
         #[cfg(target_arch = "wasm32")]
         {
@@ -2430,8 +2203,14 @@ impl TerrainChunkJob {
         {
             /// Volumes made at once, at most.
             const AT_ONCE: usize = 3;
-            let held = |k: &(usize, i32)| self.variants.get(k).is_some_and(|e| e.volume.is_some()) || self.volumes.holds(&variant_name(k.0, k.1));
-            let missing: rustc_hash::FxHashSet<(usize, i32)> = keys.iter().filter(|k| !held(k)).copied().collect();
+            let (plants, contacts) = (self.plants(), self.contact_rules());
+            let shaped = |r: usize| contacts.get(r).and_then(Option::as_ref).is_some_and(|c| !c.nothing());
+            let held = |k: &VariantKey| {
+                let same = plants.same(*k);
+                (self.variants.get(&same).is_some_and(|e| e.volume.is_some()) || self.volumes.holds(&variant_name(same.0, same.1)))
+                    && (!shaped(k.0) || self.volumes.holds(&contact_name(k.0, same.1)))
+            };
+            let missing: FxHashSet<VariantKey> = keys.iter().filter(|k| !held(k)).map(|k| (k.0, plants.same(*k).1)).collect();
             if missing.is_empty() {
                 return true;
             }
@@ -2444,10 +2223,10 @@ impl TerrainChunkJob {
                 let (inputs, held) = (Arc::clone(&inputs), Arc::clone(&busy));
                 std::thread::spawn(move || {
                     let _held = held;
-                    let Some(rule) = inputs.spec.scatter.as_deref().and_then(|s| s.get(r)) else { return };
-                    if let Ok((made, dims)) = build_rule_generator_static(rule, seed, false, &inputs.palette, &inputs.prefabs, &inputs.spec.models) {
-                        let make = || SparseVolume::from_generator(IVec3::from_array(dims), &made, None);
-                        inputs.volumes.get_or_make(&variant_name(r, seed), make);
+                    let Ok(volume) = inputs.volume(r, seed, false) else { return };
+                    if let Some(rule) = inputs.contacts[r].as_ref().filter(|c| !c.nothing()) {
+                        let size = inputs.plants.rules[r].look(seed).size;
+                        inputs.volumes.get_or_make(&contact_name(r, seed), || contact_shape(rule, &volume, size));
                     }
                 });
             }
@@ -2463,34 +2242,23 @@ impl TerrainChunkJob {
         seed: i32,
         fine: bool,
     ) -> Result<Arc<SparseVolume>, SceneError> {
-        let rules = self
-            .spec
-            .scatter
-            .as_ref()
-            .ok_or_else(|| SceneError::validation("terrain has no scatter rules"))?;
+        let n_rules = self.spec.scatter.as_ref().ok_or_else(|| SceneError::validation("terrain has no scatter rules"))?.len();
+        let (rule_index, seed) = self.same_variant((rule_index, seed));
         let near = fine && self.has_near_design(rule_index);
-        let design_idx = if near { rules.len() + rule_index } else { rule_index };
-        let key = (design_idx, seed);
-        if let Some(entry) = self.variants.get(&key) {
-            if let Some(ref v) = entry.volume {
-                return Ok(Arc::clone(v));
-            }
+        let key = (if near { n_rules + rule_index } else { rule_index }, seed);
+        if let Some(v) = self.variants.get(&key).and_then(|e| e.volume.as_ref()) {
+            return Ok(Arc::clone(v));
         }
+        let inputs = self.variant_inputs();
         if near && self.bare.get(rule_index) == Some(&true) {
-            let n_rules = rules.len();
-            let inputs = self.variant_inputs();
             let (_, entry) = build_variant_fine(&inputs, n_rules, rule_index, seed).ok_or_else(|| SceneError::validation("a tree's near design failed"))?;
             let vol = entry.volume.clone().unwrap();
             self.variants.insert(key, entry);
             return Ok(vol);
         }
-        let rule = rules[rule_index].clone();
-        let (gen_obj, dims) = self.build_rule_generator(&rule, seed, fine)?;
-        let vol = self
-            .volumes
-            .get_or_make(&variant_name(design_idx, seed), || SparseVolume::from_generator(IVec3::from_array(dims), &gen_obj, None));
+        let vol = inputs.volume(rule_index, seed, near)?;
         let entry = self.variants.entry(key).or_insert_with(|| VariantCacheEntry {
-            dims,
+            dims: vol.dims.to_array(),
             volume: None,
             levels: FxHashMap::default(),
             projections: FxHashMap::default(),
@@ -2593,23 +2361,21 @@ impl TerrainChunkJob {
                     match coarse.last() {
                         Some(&d) => {
                             let mask: Vec<bool> = dims.iter().map(|&m| m >= d).collect();
-                            let built = self.place_region(rx, rz, Some(&mask));
-                            self.lod_regions.insert((rx, rz, d), CachedRegion::from_items(built));
+                            let built = self.region_of(rx, rz, Some(&mask));
+                            self.lod_regions.insert((rx, rz, d), built);
                             key = Some(d);
                         }
                         None => {
-                            let built = self.place_region(rx, rz, None);
-                            self.regions.insert((rx, rz), CachedRegion::from_items(built));
+                            let built = self.region_of(rx, rz, None);
+                            self.regions.insert((rx, rz), built);
                         }
                     }
                 }
                 let held = self.regions.get(&(rx, rz)).or_else(|| self.lod_regions.get(&(rx, rz, key?)));
-                for s in held.iter().flat_map(|r| &r.items) {
-                    if want.get(s.rule_index).copied().unwrap_or(false)
-                        && hypot2(s.p[0] - x, s.p[2] - z) <= far
-                        && !self.unstamped.contains(&s.id)
-                    {
-                        f(s);
+                for s in held.iter().flat_map(|r| &r.items).filter(|s| want.get(s.rule()).copied().unwrap_or(false)) {
+                    let p = s.at(self.spec.origin);
+                    if hypot2(p[0] - x, p[2] - z) <= far && !self.is_out(s) {
+                        f(&self.whole(s));
                     }
                 }
             }
@@ -2623,11 +2389,11 @@ impl TerrainChunkJob {
             return r;
         }
         let mut reach = 0.0f64;
-        if let Some(ref rules) = self.spec.scatter {
-            for rule in rules {
-                if let Ok(d) = self.rule_dims(rule, self.seed) {
-                    reach = reach.max(hypot2(d[0] as f64, d[2] as f64));
-                }
+        for (r, rule) in self.spec.scatter.clone().unwrap_or_default().iter().enumerate() {
+            if let Some(d) = self.most_dims(r) {
+                // (leaning, what stands over its foot comes out to its side)
+                let side = hypot2(d[0] as f64, d[2] as f64);
+                reach = reach.max(if rule.align.is_some_and(|a| a > 0.0) { hypot2(side, d[1] as f64) } else { side });
             }
         }
         self.scatter_reach = Some(reach);
@@ -2640,6 +2406,7 @@ impl TerrainChunkJob {
         rule_index: usize,
         seed: i32,
     ) -> Result<Arc<VariantGrid>, SceneError> {
+        let (rule_index, seed) = self.same_variant((rule_index, seed));
         let key = (rule_index, seed);
         if let Some(g) = self.variants.get(&key).and_then(|e| e.grid.as_ref()) {
             return Ok(Arc::clone(g));
@@ -2689,6 +2456,7 @@ impl TerrainChunkJob {
         seed: i32,
         s: u32,
     ) -> Result<VariantCells, SceneError> {
+        let (rule_index, seed) = self.same_variant((rule_index, seed));
         let key = (rule_index, seed);
         if let Some(c) = self.variants.get(&key).and_then(|e| e.levels.get(&s)) {
             return Ok(c.clone());
@@ -3119,35 +2887,26 @@ impl TerrainChunkJob {
     }
 
     pub fn instance_touches(&mut self, inst: &RegionInstance, lo: [f64; 3], hi: [f64; 3]) -> bool {
-        let Ok(g) = self.variant_grid_arc(inst.rule_index, inst.seed) else {
+        self.touches((inst.rule_index, inst.seed), inst.p, &inst.turn, inst.dims, lo, hi)
+    }
+
+    /// [`Self::instance_touches`] of a region's plant, its corner at `p` ([`Plant::at`]).
+    pub fn plant_touches(&mut self, s: &Plant, p: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> bool {
+        self.touches((s.rule(), s.seed), p, &s.turn(), s.dims.map(i32::from), lo, hi)
+    }
+
+    /// Whether a box of the terrain meets an occupied brick of a plant, read as the box about it in the plant's frame.
+    fn touches(&mut self, variant: VariantKey, p: [f64; 3], turn: &Turn, dims: [i32; 3], lo: [f64; 3], hi: [f64; 3]) -> bool {
+        let Ok(g) = self.variant_grid_arc(variant.0, variant.1) else {
             return false;
         };
-        let mut xs = [0.0f64; 4];
-        let mut zs = [0.0f64; 4];
-        let mut idx = 0;
-        for &x in &[lo[0], hi[0]] {
-            for &z in &[lo[2], hi[2]] {
-                let dx = x - inst.p[0];
-                let dz = z - inst.p[2];
-                xs[idx] = inst.cos * dx - inst.sin * dz;
-                zs[idx] = inst.sin * dx + inst.cos * dz;
-                idx += 1;
-            }
-        }
-        let min_x = xs.into_iter().fold(f64::INFINITY, f64::min);
-        let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        let min_z = zs.into_iter().fold(f64::INFINITY, f64::min);
-        let max_z = zs.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        let bx0 = 0.max((min_x / 16.0).floor() as i32);
-        let by0 = 0.max(((lo[1] - inst.p[1]) / 16.0).floor() as i32);
-        let bz0 = 0.max((min_z / 16.0).floor() as i32);
-        let bx1 = (((inst.dims[0] + 15) >> 4) - 1).min((max_x / 16.0).floor() as i32);
-        let by1 = (((inst.dims[1] + 15) >> 4) - 1).min(((hi[1] - inst.p[1]) / 16.0).floor() as i32);
-        let bz1 = (((inst.dims[2] + 15) >> 4) - 1).min((max_z / 16.0).floor() as i32);
+        let (a, b) = turn.box_to_plant([0, 1, 2].map(|i| lo[i] - p[i]), [0, 1, 2].map(|i| hi[i] - p[i]));
+        let b0 = a.map(|v| 0.max((v / 16.0).floor() as i32));
+        let b1 = [0, 1, 2].map(|i| (((dims[i] + 15) >> 4) - 1).min((b[i] / 16.0).floor() as i32));
         let [n0, n1, _] = g.n;
-        for z in bz0..=bz1 {
-            for y in by0..=by1 {
-                for x in bx0..=bx1 {
+        for z in b0[2]..=b1[2] {
+            for y in b0[1]..=b1[1] {
+                for x in b0[0]..=b1[0] {
                     if g.a[x as usize + n0 * (y as usize + n1 * z as usize)] != 0 {
                         return true;
                     }
@@ -3157,8 +2916,9 @@ impl TerrainChunkJob {
         false
     }
 
-    /// Where a ray (terrain voxels, `dir` unit) meets the matter of instance `inst` within `end` voxels of `from`.
-    pub fn instance_ray(&mut self, inst: &RegionInstance, from: [f64; 3], dir: [f64; 3], end: f64) -> Option<f64> {
+    /// Where a ray (terrain voxels, `dir` unit) meets instance `inst` within `end` voxels of `from`: what of it stops a ray, or (`whole`) any
+    /// of its matter.
+    pub fn instance_ray(&mut self, inst: &RegionInstance, from: [f64; 3], dir: [f64; 3], end: f64, whole: bool) -> Option<f64> {
         let (mut t0, mut t1) = (0.0f64, end);
         for a in 0..3 {
             if dir[a].abs() < 1e-12 {
@@ -3174,7 +2934,12 @@ impl TerrainChunkJob {
         if t0 > t1 {
             return None;
         }
-        let volume = self.variant_volume(inst.rule_index, inst.seed, false).ok()?;
+        let contact = if whole { Contact::Cells } else { self.variant_contact(inst.rule_index, inst.seed).ok()? };
+        let volume = match contact {
+            Contact::Cells => self.variant_volume(inst.rule_index, inst.seed, false).ok()?,
+            Contact::Nothing => return None,
+            Contact::Shape(v) => v,
+        };
         let mut t = t0;
         while t <= t1 {
             let [x, y, z] = [0, 1, 2].map(|a| (from[a] + dir[a] * t).floor() as i32);
@@ -3201,14 +2966,14 @@ impl TerrainChunkJob {
     ) -> RegionInstance {
         let o = self.spec.origin;
         let p = [(position[0] - o[0]) / 0.01, (position[1] - o[1]) / 0.01, (position[2] - o[2]) / 0.01];
-        let (qy, qw) = (rotation.y, rotation.w);
-        let cos = 1.0 - 2.0 * qy * qy;
-        let sin = 2.0 * qy * qw;
-        let (dx, dy, dz) = (dims[0] as f64, dims[1] as f64, dims[2] as f64);
-        let xs = [0.0, cos * dx, sin * dz, cos * dx + sin * dz];
-        let zs = [0.0, -sin * dx, cos * dz, -sin * dx + cos * dz];
-        let min = |a: [f64; 4]| a.into_iter().fold(f64::INFINITY, f64::min);
-        let max = |a: [f64; 4]| a.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        // (its upright where the rotation puts it: its lean, in the steps it was drawn in; what is left is its yaw)
+        let up = rotation * DVec3::Y;
+        let lean = [up.x, up.z].map(|v| (v * LEAN_UNIT).round() as i16);
+        let yaw = if lean == [0, 0] { rotation } else { leant(DQuat::IDENTITY, lean).conjugate() * rotation };
+        let yaw = [yaw.y, yaw.w];
+        let turn = Turn::new(yaw, lean);
+        let (lo, hi) = turn.bounds(p, dims.map(f64::from));
+        let (cos, sin) = (1.0 - 2.0 * yaw[0] * yaw[0], 2.0 * yaw[0] * yaw[1]);
         RegionInstance {
             id: id.to_string(),
             rule_index,
@@ -3223,8 +2988,10 @@ impl TerrainChunkJob {
             p,
             cos,
             sin,
-            lo: [p[0] + min(xs), p[1], p[2] + min(zs)],
-            hi: [p[0] + max(xs) + 1.0, p[1] + dy, p[2] + max(zs) + 1.0],
+            lean,
+            turn,
+            lo,
+            hi,
         }
     }
 
@@ -3236,22 +3003,17 @@ impl TerrainChunkJob {
         let mut out = Vec::new();
         let keys = v.bricks.keys().copied().chain(v.uniform.iter().filter(|(_, m)| **m != 0).map(|(k, _)| *k));
         for key in keys {
-            let [bx, by, bz] = key.coords();
-            let (mut x0, mut x1, mut z0, mut z1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-            for vx in [bx as f64 * 16.0, bx as f64 * 16.0 + 16.0] {
-                for vz in [bz as f64 * 16.0, bz as f64 * 16.0 + 16.0] {
-                    let x = inst.p[0] + inst.cos * vx + inst.sin * vz;
-                    let z = inst.p[2] - inst.sin * vx + inst.cos * vz;
-                    x0 = x0.min(x);
-                    x1 = x1.max(x);
-                    z0 = z0.min(z);
-                    z1 = z1.max(z);
+            let a = key.coords().map(|c| c as f64 * 16.0);
+            let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+            for c in 0..8 {
+                let w = inst.turn.to_terrain([0, 1, 2].map(|i| if c >> i & 1 == 0 { a[i] } else { a[i] + 16.0 }));
+                for i in 0..3 {
+                    lo[i] = lo[i].min(inst.p[i] + w[i]);
+                    hi[i] = hi[i].max(inst.p[i] + w[i]);
                 }
             }
-            let (xa, xb) = (((x0 - 1.0) / 16.0).floor() as i32, ((x1 + 1.0) / 16.0).floor() as i32);
-            let ya = ((inst.p[1] + by as f64 * 16.0 - 1.0) / 16.0).floor() as i32;
-            let yb = ((inst.p[1] + by as f64 * 16.0 + 17.0) / 16.0).floor() as i32;
-            let (za, zb) = (((z0 - 1.0) / 16.0).floor() as i32, ((z1 + 1.0) / 16.0).floor() as i32);
+            let [xa, ya, za] = lo.map(|v| ((v - 1.0) / 16.0).floor() as i32);
+            let [xb, yb, zb] = hi.map(|v| ((v + 1.0) / 16.0).floor() as i32);
             for z in za..=zb {
                 for y in ya..=yb {
                     for x in xa..=xb {
@@ -3270,17 +3032,9 @@ impl TerrainChunkJob {
         if let Some(ref c) = self.rule_max_dims_cache {
             return c.clone();
         }
-        let dims = match self.spec.scatter {
-            None => Vec::new(),
-            Some(ref rules) => rules
-                .iter()
-                .map(|r| {
-                    self.rule_dims(r, self.seed)
-                        .map(|d| d[0].max(d[1]).max(d[2]))
-                        .unwrap_or(64)
-                })
-                .collect(),
-        };
+        let dims: Vec<i32> = (0..self.spec.scatter.as_ref().map_or(0, Vec::len))
+            .map(|r| self.most_dims(r).map_or(64, |d| d[0].max(d[1]).max(d[2])))
+            .collect();
         self.rule_max_dims_cache = Some(dims.clone());
         dims
     }
@@ -3296,6 +3050,7 @@ impl TerrainChunkJob {
     ///   every active scatter rule.
     pub fn scatter_far_bands(&mut self, max_stamp_level: u8) -> ([Option<[f32; 4]>; 12], f64, f64) {
         let mut bands: [Option<[f32; 4]>; 12] = [None; 12];
+        let most: Vec<Option<[i32; 3]>> = (0..self.spec.scatter.as_ref().map_or(0, Vec::len)).map(|r| self.most_dims(r)).collect();
         let Some(ref rules) = self.spec.scatter else {
             return (bands, 1600.0, 200.0);
         };
@@ -3314,12 +3069,12 @@ impl TerrainChunkJob {
         let mut infos: Vec<RuleInfo> = Vec::new();
         let mut max_tall = 1600.0f64;
         let mut max_sink = 200.0f64;
-        for rule in rules {
+        for (r, rule) in rules.iter().enumerate() {
             let placed = rule.points.as_ref().is_some_and(|p| !p.is_empty());
             if !placed && !(rule.density * scale > 0.0) {
                 continue;
             }
-            let dims = self.rule_dims(rule, self.seed).unwrap_or([64, 64, 64]);
+            let dims = most[r].unwrap_or([64, 64, 64]);
             let max_dim = dims[0].max(dims[1]).max(dims[2]);
             let mut lift = 0.0f64;
             let mut drop = 0.0f64;
@@ -3331,9 +3086,12 @@ impl TerrainChunkJob {
                     }
                 }
             }
-            let tall = dims[1] as f64 + lift;
-            let sink = (rule.sink.unwrap_or(0.0) * 100.0).ceil() + drop;
+            // (leant, half its foot goes down into the ground and half comes up)
+            let half = if rule.align.is_some_and(|a| a > 0.0) { 0.5 * LEAN_MOST * hypot2(dims[0] as f64, dims[2] as f64) } else { 0.0 };
+            let tall = dims[1] as f64 + lift + half;
+            let sink = (rule.sink.unwrap_or(0.0) * 100.0).ceil() + drop + half;
             let reach = ((dims[0] as f64).powi(2) + (dims[2] as f64).powi(2)).sqrt();
+            let reach = if half > 0.0 { hypot2(reach, LEAN_MOST * dims[1] as f64) } else { reach };
             let lo = if placed || rule.above.is_none() {
                 -1e7
             } else {
@@ -3402,10 +3160,9 @@ impl TerrainChunkJob {
         (bands, max_tall, max_sink)
     }
 
-    /// The height an object stands at over (x, z): the relief's, where it is displaced its highest matter's.
     /// Where a plant stands at `(x, z)`: the relief's height, or what `stand_at` finds where it is displaced, looked for once by all the jobs
     /// of a scene.
-    fn standing_height_ro(&self, x: f64, z: f64) -> Option<f64> {
+    fn standing_height(&self, x: f64, z: f64) -> Option<f64> {
         /// The heights a shard keeps at most (16 of them: 20 MB in all).
         const MOST: usize = 1 << 16;
         let o = self.spec.origin;
@@ -3438,11 +3195,6 @@ impl TerrainChunkJob {
             top
         });
         (top > 0).then(|| o[1] + top as f64 * VOXEL)
-    }
-
-    fn standing_height(&mut self, x: f64, z: f64) -> Option<f64> {
-        self.ensure_probe().ok()?;
-        self.standing_height_ro(x, z)
     }
 
     /// Whether the terrain's displacement reaches a box of voxel columns (from its origin).
@@ -3479,7 +3231,7 @@ impl TerrainChunkJob {
         Some(probe.surface_at(wx, wz))
     }
 
-    fn slope_within_ro(&self, range: [f64; 2], x: f64, z: f64) -> bool {
+    fn slope_within(&self, range: [f64; 2], x: f64, z: f64) -> bool {
         let Some(e) = self.pristine_height_ro(x + 0.5, z) else {
             return false;
         };
@@ -3496,7 +3248,7 @@ impl TerrainChunkJob {
         deg >= range[0] && deg <= range[1]
     }
 
-    fn surface_on_ro(&self, on: &[String], x: f64, z: f64) -> bool {
+    fn surface_on(&self, on: &[String], x: f64, z: f64) -> bool {
         let Some(m) = self.pristine_surface_ro(x, z) else {
             return false;
         };
@@ -3511,8 +3263,56 @@ impl TerrainChunkJob {
         on.iter().any(|e| e == id || e == matter_id)
     }
 
+    /// Whether the zones of a rule let its `i`-th plant of column `(cx, cz)` grow at `(x, z)`: drawn by the weight of the zone it grows in,
+    /// then by that of the one it keeps out of, then by the share its density zone leaves there. (Each a draw of its own: the edge of one
+    /// does not choose the plants of another.)
     #[allow(clippy::too_many_arguments)]
-    fn place_one_ro(
+    fn zoned(&self, rule: &ScatterRule, r: usize, cx: i32, cz: i32, i: i32, x: f64, z: f64) -> bool {
+        let o = self.spec.origin;
+        let weight = |zone: &str| {
+            let p = self.probe.as_ref();
+            p.map_or(0, |p| p.zone_weight(zone, ((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()))
+        };
+        // (the first zone of a rule draws as it did when it could have but one)
+        let draw = |k: i32| match k {
+            0 => (scatter_mix(&[self.seed, r as i32 + 1, cx, cz, i + 31]) % 255) as u8,
+            _ => (scatter_mix(&[self.seed, r as i32 + 1, cx, cz, i, k]) % 255) as u8,
+        };
+        if rule.zone.as_deref().is_some_and(|zone| draw(0) >= weight(zone)) {
+            return false;
+        }
+        if rule.outside.as_deref().is_some_and(|zone| draw(i32::from(rule.zone.is_some())) < weight(zone)) {
+            return false;
+        }
+        rule.density_zone.as_ref().is_none_or(|d| {
+            let drawn = (scatter_mix(&[self.seed, r as i32 + 1, cx, cz, i, 2]) % 4096) as f64 / 4096.0;
+            drawn < density_share(d.share, weight(&d.zone))
+        })
+    }
+
+    /// How the ground under a plant `side` metres wide slopes at `(x, z)`, along x and z: between its two sides, the lesser of the two
+    /// halves (nothing where they go opposite ways: a crest, the bottom of a furrow, a brink).
+    fn slope_under(&self, x: f64, z: f64, side: f64) -> [f64; 2] {
+        let o = self.spec.origin;
+        let Some(probe) = self.probe.as_ref() else { return [0.0, 0.0] };
+        let displaced = probe.displaced_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor());
+        // (a displaced rock's height is counted in whole voxels: read farther apart)
+        let reach = (0.5 * side).clamp(if displaced { 0.25 } else { 0.1 }, 1.0);
+        let at = |x: f64, z: f64| {
+            if displaced { self.standing_height(x, z) } else { Some(probe.height_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()) * VOXEL) }
+        };
+        let Some(here) = at(x, z) else { return [0.0, 0.0] };
+        [[reach, 0.0], [0.0, reach]].map(|[dx, dz]| {
+            let (Some(a), Some(b)) = (at(x - dx, z - dz), at(x + dx, z + dz)) else { return 0.0 };
+            let (before, after) = ((here - a) / reach, (b - here) / reach);
+            if before * after <= 0.0 { 0.0 } else if before.abs() < after.abs() { before } else { after }
+        })
+    }
+
+    /// Plant `i` of column `(cx, cz)` stood at `(x, z)`, turned by `yaw` degrees, if its rule lets it grow there (`placed`: its place is
+    /// written in the scene, only the ground is looked for; `lift`: metres over it).
+    #[allow(clippy::too_many_arguments)]
+    fn place_one(
         &self,
         rule: &ScatterRule,
         r: usize,
@@ -3522,38 +3322,25 @@ impl TerrainChunkJob {
         x: f64,
         z: f64,
         yaw: f64,
+        placed: Option<f64>,
         out: &mut Vec<ScatterInstance>,
     ) {
         let o = self.spec.origin;
-        if self.excluded(x, z) {
+        let drawn = placed.is_none();
+        if drawn && self.excluded(x, z) {
             return;
         }
-        if rule.zone.is_some() || rule.outside.is_some() {
-            let zid = rule.zone.as_deref().or(rule.outside.as_deref()).unwrap();
-            let w = self
-                .probe
-                .as_ref()
-                .map(|p| p.zone_weight(zid, ((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()))
-                .unwrap_or(0);
-            let draw = (scatter_mix(&[self.seed, r as i32 + 1, cx, cz, i + 31]) % 255) as u8;
-            let ok = if rule.zone.is_some() { draw < w } else { draw >= w };
-            if !ok {
-                return;
-            }
+        if drawn && (rule.zone.is_some() || rule.outside.is_some() || rule.density_zone.is_some()) && !self.zoned(rule, r, cx, cz, i, x, z) {
+            return;
         }
         let variants = self.variant_count(rule);
         let pick = scatter_mix(&[self.seed, r as i32 + 1, cx, cz, i + 7]);
-        let seed = if variants > 0 {
-            (scatter_mix(&[self.seed, r as i32 + 1, 1000 + (pick % variants) as i32]) & 0x7fff_ffff)
-                as i32
-        } else {
-            (pick & 0x7fff_ffff) as i32
-        };
-        let Some(dims) = self.dims_of(r, rule, seed) else {
+        let seed = if variants > 0 { variant_seed(self.seed, r, pick % variants) } else { (pick & 0x7fff_ffff) as i32 };
+        let Some(dims) = self.plant_dims(r, seed) else {
             return;
         };
         let clear_r = 1.5f64.min(0.0025 * dims[0].max(dims[2]) as f64);
-        if self.cleared_ro(x, z, clear_r) {
+        if drawn && self.cleared_at(x, z, clear_r) {
             return;
         }
         let (mut x, mut z, mut yaw, mut foot) = (x, z, yaw, None);
@@ -3563,105 +3350,76 @@ impl TerrainChunkJob {
             };
             (x, z, yaw, foot) = (at[0], at[2], turned, Some(at[1]));
         }
-        // (where the relief is displaced, its top costs more to find than its slope and its matter)
-        let first = self.probe.as_ref().is_some_and(|p| p.displaced_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()));
-        if first {
-            if rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
-                return;
-            }
-            if let Some(sl) = rule.slope {
-                if !self.slope_within_ro(sl, x, z) {
-                    return;
-                }
-            }
-            if let Some(ref on) = rule.on {
-                if !self.surface_on_ro(on, x, z) {
-                    return;
-                }
-            }
+        // (what refuses it for a few draws of a noise, before any height is looked for: its patches, then, where the relief is displaced and its
+        // top costs more to find than its slope and its matter, or where several heights are asked of it, these)
+        if drawn && rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
+            return;
         }
-        let rotation = yaw_dquat(yaw);
+        // (a ledge is level)
+        let align = rule.align.filter(|&a| a > 0.0 && foot.is_none());
+        let suits = || rule.slope.is_none_or(|sl| self.slope_within(sl, x, z)) && rule.on.as_ref().is_none_or(|on| self.surface_on(on, x, z));
+        let displaced = self.probe.as_ref().is_some_and(|p| p.displaced_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()));
+        let first = displaced || align.is_some();
+        if drawn && first && !suits() {
+            return;
+        }
+        let (mode, sink) = (rule.place_mode.unwrap_or(PlaceMode::Centre), rule.sink.unwrap_or(0.0));
+        let too_high_or_low = |y: f64| rule.below.is_some_and(|below| y - o[1] > below) || rule.above.is_some_and(|above| y - o[1] < above);
+        if drawn && align.is_some() && mode == PlaceMode::Centre && self.standing_height(x, z).is_none_or(|h| too_high_or_low(h - sink)) {
+            return;
+        }
+        let mut tilt = align.map_or([0.0, 0.0], |a| self.slope_under(x, z, dims[0].max(dims[2]) as f64 * VOXEL).map(|g| g * a));
+        let steep = hypot2(tilt[0], tilt[1]);
+        if steep > 1.0 {
+            tilt = tilt.map(|g| g / steep);
+        }
+        let up = 1.0 / (1.0 + tilt[0] * tilt[0] + tilt[1] * tilt[1]).sqrt();
+        let lean = tilt.map(|g| (-g * up * LEAN_UNIT).round() as i16);
+        let yaw = yaw_dquat(yaw);
+        let rotation = leant(yaw, lean);
         let half = rotation * DVec3::new(dims[0] as f64 * 0.005, 0.0, dims[2] as f64 * 0.005);
         let mut position = [x - half.x, 0.0, z - half.z];
-        let placed = place_on_surface(
-            dims,
-            &mut position,
-            rotation,
-            |px, pz| if foot.is_some() { foot } else { self.standing_height_ro(px, pz) },
-            rule.place_mode.unwrap_or(PlaceMode::Centre),
-            rule.sink.unwrap_or(0.0),
-        );
-        if !placed {
+        // (its corners' heights are read from the plane it lies in; level, from the ground)
+        let height = |px: f64, pz: f64| {
+            let h = if foot.is_some() { foot } else { self.standing_height(px, pz) };
+            if align.is_some() { h.map(|h| h - tilt[0] * (px - x) - tilt[1] * (pz - z)) } else { h }
+        };
+        if !place_on_surface(dims, &mut position, rotation, height, mode, sink) {
             return;
         }
-        if let Some(probe) = self.probe.as_ref() {
-            if probe.has_hollow() {
-                let mut hollow = false;
-                for [u, v] in [[0.5, 0.5], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
-                    let w = rotation
-                        * DVec3::new(u * dims[0] as f64 * VOXEL, 0.0, v * dims[2] as f64 * VOXEL);
-                    let wx = ((position[0] + w.x - o[0]) * 100.0).floor();
-                    let wy = ((position[1] - o[1]) * 100.0).floor() - 3.0;
-                    let wz = ((position[2] + w.z - o[2]) * 100.0).floor();
-                    if probe.hollow_at(wx, wy, wz) {
-                        hollow = true;
-                        break;
+        let stands = position[1];
+        if lean != [0, 0] {
+            // (what was found is where the middle of its foot stands)
+            position[1] -= half.y;
+        }
+        if let Some(lift) = placed {
+            position[1] += lift;
+        } else {
+            if let Some(probe) = self.probe.as_ref() {
+                if probe.has_hollow() {
+                    for [u, v] in [[0.5, 0.5], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
+                        let w = rotation * DVec3::new(u * dims[0] as f64 * VOXEL, 0.0, v * dims[2] as f64 * VOXEL);
+                        let wx = ((position[0] + w.x - o[0]) * 100.0).floor();
+                        let wy = ((position[1] + w.y - o[1]) * 100.0).floor() - 3.0;
+                        let wz = ((position[2] + w.z - o[2]) * 100.0).floor();
+                        if probe.hollow_at(wx, wy, wz) {
+                            return;
+                        }
                     }
                 }
-                if hollow {
+                if probe.built_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()) {
                     return;
                 }
             }
-            if probe.built_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()) {
+            if too_high_or_low(stands) || (!first && !suits()) {
                 return;
             }
         }
-        if let Some(below) = rule.below {
-            if position[1] - o[1] > below {
-                return;
-            }
-        }
-        if let Some(above) = rule.above {
-            if position[1] - o[1] < above {
-                return;
-            }
-        }
-        if !first {
-            if let Some(sl) = rule.slope {
-                if !self.slope_within_ro(sl, x, z) {
-                    return;
-                }
-            }
-            if let Some(ref on) = rule.on {
-                if !self.surface_on_ro(on, x, z) {
-                    return;
-                }
-            }
-        }
-        if !first && rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
-            return;
-        }
-        out.push(ScatterInstance {
-            rule_index: r,
-            index: i,
-            seed,
-            position,
-            rotation,
-            dims,
-        });
+        out.push(ScatterInstance { rule_index: r, index: i, seed, position, rotation, dims, yaw: [yaw.y, yaw.w], lean });
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn scatter_rule_ro(
-        &self,
-        rule: &ScatterRule,
-        r: usize,
-        cx: i32,
-        cz: i32,
-        hash: u32,
-        expected: f64,
-        out: &mut Vec<ScatterInstance>,
-    ) {
+    fn scatter_rule(&self, rule: &ScatterRule, r: usize, cx: i32, cz: i32, hash: u32, expected: f64, out: &mut Vec<ScatterInstance>) {
         let o = self.spec.origin;
         let mut rng = Mulberry32::new(hash as i32);
         let mut n = expected.floor() as i32;
@@ -3672,248 +3430,119 @@ impl TerrainChunkJob {
             let u = rng.next_f64();
             let v = rng.next_f64();
             let yaw = rule.yaw.unwrap_or_else(|| rng.next_f64() * 360.0);
-            self.place_one_ro(
-                rule,
-                r,
-                cx,
-                cz,
-                i,
-                o[0] + (cx as f64 + u) * CHUNK_METRES,
-                o[2] + (cz as f64 + v) * CHUNK_METRES,
-                yaw,
-                out,
-            );
+            self.place_one(rule, r, cx, cz, i, o[0] + (cx as f64 + u) * CHUNK_METRES, o[2] + (cz as f64 + v) * CHUNK_METRES, yaw, None, out);
         }
     }
 
-    fn place_region_ro(&self, rx: i32, rz: i32, only: Option<&[bool]>) -> Vec<RegionInstance> {
-        let Some(ref rules) = self.spec.scatter else {
-            return Vec::new();
-        };
-        if rules.is_empty() {
+    /// The plants of rule `r` that grow in column `(cx, cz)` around those of another (`parents`: what this one drew, by column).
+    fn around_rule(
+        &self,
+        rules: &[ScatterRule],
+        r: usize,
+        cx: i32,
+        cz: i32,
+        parents: &mut FxHashMap<(usize, i32, i32), Vec<ScatterInstance>>,
+        out: &mut Vec<ScatterInstance>,
+    ) {
+        let rule = &rules[r];
+        let Some(a) = rule.around.as_ref() else { return };
+        let Some(pr) = rules.iter().position(|x| x.id.as_deref() == Some(a.rule.as_str())) else { return };
+        if pr == r || rules[pr].around.is_some() {
+            return;
+        }
+        let r0 = a.radius[0].max(0.0);
+        let r1 = a.radius[1].max(r0).min(CHILD_REACH);
+        let reach = (r1 / CHUNK_METRES).ceil() as i32;
+        let side = 2 * reach + 1;
+        let o = self.spec.origin;
+        let density = rule.density;
+        let expected = rules[pr].density * self.spec.scatter_scale.unwrap_or(1.0) * CHUNK_METRES * CHUNK_METRES;
+        let whole = expected.floor() as i32;
+        let part = expected - whole as f64;
+        let base = scatter_mix(&[self.seed, pr as i32 + 1]);
+        for dz in -reach..=reach {
+            for dx in -reach..=reach {
+                let (px, pz) = (cx + dx, cz + dz);
+                let h = mix_step(mix_step(base, px), pz);
+                if whole == 0 && !(first_random(h as i32) < part) {
+                    continue;
+                }
+                let there = parents.entry((pr, px, pz)).or_insert_with(|| {
+                    let mut list = Vec::new();
+                    self.scatter_rule(&rules[pr], pr, px, pz, h, expected, &mut list);
+                    list
+                });
+                for p in there.iter().filter(|p| p.index < 1024) {
+                    let mut rng = Mulberry32::new(scatter_mix(&[self.seed, r as i32 + 1, px, pz, p.index + 0x7a11]) as i32);
+                    let half = p.rotation * DVec3::new(p.dims[0] as f64 * 0.005, 0.0, p.dims[2] as f64 * 0.005);
+                    let (mx, mz) = (p.position[0] + half.x, p.position[2] + half.z);
+                    let mut n = density.floor() as i32;
+                    if rng.next_f64() < density - n as f64 {
+                        n += 1;
+                    }
+                    for k in 0..n.min(255) {
+                        let angle = rng.next_f64() * 2.0 * std::f64::consts::PI;
+                        let dist = r0 + (r1 - r0) * rng.next_f64().sqrt();
+                        let yaw = rule.yaw.unwrap_or_else(|| rng.next_f64() * 360.0);
+                        let (x, z) = (mx + js_cos(angle) * dist, mz + js_sin(angle) * dist);
+                        if ((x - o[0]) / CHUNK_METRES).floor() as i32 != cx || ((z - o[2]) / CHUNK_METRES).floor() as i32 != cz {
+                            continue;
+                        }
+                        let idx = CHILD_BASE + (((dz + reach) * side + (dx + reach)) * 1024 + p.index) * 256 + k;
+                        self.place_one(rule, r, cx, cz, idx, x, z, yaw, None, out);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The plants of column `(cx, cz)`, in the order of the rules, then those whose places are written. (Once everything it reads is made:
+    /// `ready_to_place`.)
+    fn place_column(
+        &self,
+        cx: i32,
+        cz: i32,
+        only: Option<&[bool]>,
+        parents: &mut FxHashMap<(usize, i32, i32), Vec<ScatterInstance>>,
+        out: &mut Vec<ScatterInstance>,
+    ) {
+        let Some(rules) = self.spec.scatter.as_deref() else { return };
+        let wanted = |r: usize| only.is_none_or(|mask| mask.get(r).copied().unwrap_or(false));
+        let scale = self.spec.scatter_scale.unwrap_or(1.0);
+        for (r, rule) in rules.iter().enumerate().filter(|&(r, _)| wanted(r)) {
+            if rule.around.is_some() {
+                self.around_rule(rules, r, cx, cz, parents, out);
+                continue;
+            }
+            let expected = rule.density * scale * CHUNK_METRES * CHUNK_METRES;
+            let h = mix_step(mix_step(scatter_mix(&[self.seed, r as i32 + 1]), cx), cz);
+            let whole = expected.floor() as i32;
+            if whole == 0 && !(first_random(h as i32) < expected - whole as f64) {
+                continue;
+            }
+            self.scatter_rule(rule, r, cx, cz, h, expected, out);
+        }
+        for &(r, k) in self.point_columns.as_ref().and_then(|m| m.get(&(cx, cz))).into_iter().flatten().filter(|&&(r, _)| wanted(r)) {
+            let p = &rules[r].points.as_ref().unwrap()[k];
+            let (yaw, lift) = (p.get(2).copied().unwrap_or(0.0), p.get(3).copied().unwrap_or(0.0));
+            self.place_one(&rules[r], r, cx, cz, POINT_BASE + k as i32, p[0], p[1], yaw, Some(lift), out);
+        }
+    }
+
+    fn place_list(&self, rx: i32, rz: i32, only: Option<&[bool]>) -> Vec<Plant> {
+        if self.spec.scatter.as_deref().is_none_or(|s| s.is_empty()) {
             return Vec::new();
         }
-        let scale = self.spec.scatter_scale.unwrap_or(1.0);
-        let o = self.spec.origin;
-        let mut local_parents: FxHashMap<(usize, i32, i32), Vec<ScatterInstance>> =
-            FxHashMap::default();
-        let mut list = Vec::new();
-        let mut col_out = Vec::new();
-
+        let mut parents = FxHashMap::default();
+        let (mut list, mut column) = (Vec::new(), Vec::new());
         for cz in (rz * 16)..(rz * 16 + 16) {
             for cx in (rx * 16)..(rx * 16 + 16) {
                 if !self.in_extent(cx, cz) {
                     continue;
                 }
-                col_out.clear();
-                for (r, rule) in rules.iter().enumerate() {
-                    if let Some(mask) = only {
-                        if !mask.get(r).copied().unwrap_or(false) {
-                            continue;
-                        }
-                    }
-                    if let Some(ref a) = rule.around {
-                        let Some(pr) = rules
-                            .iter()
-                            .position(|x| x.id.as_deref() == Some(a.rule.as_str()))
-                        else {
-                            continue;
-                        };
-                        if pr == r || rules[pr].around.is_some() {
-                            continue;
-                        }
-                        let r0 = a.radius[0].max(0.0);
-                        let r1 = a.radius[1].max(r0).min(CHILD_REACH);
-                        let reach = (r1 / CHUNK_METRES).ceil() as i32;
-                        let side = 2 * reach + 1;
-                        let density = rule.density;
-                        let expected = rules[pr].density * scale * CHUNK_METRES * CHUNK_METRES;
-                        let whole = expected.floor() as i32;
-                        let part = expected - whole as f64;
-                        let base = scatter_mix(&[self.seed, pr as i32 + 1]);
-                        for dz in -reach..=reach {
-                            for dx in -reach..=reach {
-                                let px = cx + dx;
-                                let pz = cz + dz;
-                                let h = mix_step(mix_step(base, px), pz);
-                                if whole == 0 && !(first_random(h as i32) < part) {
-                                    continue;
-                                }
-                                let parents =
-                                    local_parents.entry((pr, px, pz)).or_insert_with(|| {
-                                        let mut plist = Vec::new();
-                                        if expected.floor() > 0.0
-                                            || first_random(h as i32) < expected - expected.floor()
-                                        {
-                                            self.scatter_rule_ro(
-                                                &rules[pr],
-                                                pr,
-                                                px,
-                                                pz,
-                                                h,
-                                                expected,
-                                                &mut plist,
-                                            );
-                                        }
-                                        plist
-                                    });
-                                for p in parents.iter() {
-                                    if p.index >= 1024 {
-                                        continue;
-                                    }
-                                    let mut rng = Mulberry32::new(scatter_mix(&[
-                                        self.seed,
-                                        r as i32 + 1,
-                                        px,
-                                        pz,
-                                        p.index + 0x7a11,
-                                    ]) as i32);
-                                    let half = p.rotation
-                                        * DVec3::new(
-                                            p.dims[0] as f64 * 0.005,
-                                            0.0,
-                                            p.dims[2] as f64 * 0.005,
-                                        );
-                                    let mx = p.position[0] + half.x;
-                                    let mz = p.position[2] + half.z;
-                                    let mut n = density.floor() as i32;
-                                    if rng.next_f64() < density - n as f64 {
-                                        n += 1;
-                                    }
-                                    for k in 0..n.min(255) {
-                                        let angle = rng.next_f64() * 2.0 * std::f64::consts::PI;
-                                        let dist = r0 + (r1 - r0) * rng.next_f64().sqrt();
-                                        let yaw =
-                                            rule.yaw.unwrap_or_else(|| rng.next_f64() * 360.0);
-                                        let x = mx + js_cos(angle) * dist;
-                                        let z = mz + js_sin(angle) * dist;
-                                        if ((x - o[0]) / CHUNK_METRES).floor() as i32 != cx
-                                            || ((z - o[2]) / CHUNK_METRES).floor() as i32 != cz
-                                        {
-                                            continue;
-                                        }
-                                        let idx = CHILD_BASE
-                                            + (((dz + reach) * side + (dx + reach)) * 1024
-                                                + p.index)
-                                                * 256
-                                            + k;
-                                        self.place_one_ro(
-                                            rule, r, cx, cz, idx, x, z, yaw, &mut col_out,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        continue;
-                    }
-                    let expected = rule.density * scale * CHUNK_METRES * CHUNK_METRES;
-                    let base = scatter_mix(&[self.seed, r as i32 + 1]);
-                    let h = mix_step(mix_step(base, cx), cz);
-                    let whole = expected.floor() as i32;
-                    let part = expected - whole as f64;
-                    if whole == 0 && !(first_random(h as i32) < part) {
-                        continue;
-                    }
-                    self.scatter_rule_ro(rule, r, cx, cz, h, expected, &mut col_out);
-                }
-                if let Some(pts) = self.point_columns.as_ref().and_then(|m| m.get(&(cx, cz))) {
-                    for &(r, k) in pts {
-                        if let Some(mask) = only {
-                            if !mask.get(r).copied().unwrap_or(false) {
-                                continue;
-                            }
-                        }
-                        let rule = &rules[r];
-                        let p = &rule.points.as_ref().unwrap()[k];
-                        let i = POINT_BASE + k as i32;
-                        let variants = self.variant_count(rule);
-                        let pick = scatter_mix(&[self.seed, r as i32 + 1, cx, cz, i + 7]);
-                        let seed = if variants > 0 {
-                            (scatter_mix(&[
-                                self.seed,
-                                r as i32 + 1,
-                                1000 + (pick % variants) as i32,
-                            ]) & 0x7fff_ffff) as i32
-                        } else {
-                            (pick & 0x7fff_ffff) as i32
-                        };
-                        let Ok(dims) = self.rule_dims(rule, seed) else {
-                            continue;
-                        };
-                        let (mut at, mut yaw, mut foot) = ([p[0], p[1]], p.get(2).copied().unwrap_or(0.0), None);
-                        if let Some(l) = &rule.ledge {
-                            let Some((f, turned)) = self.ledge_near(l, pick, p[0], p[1]) else {
-                                continue;
-                            };
-                            (at, yaw, foot) = ([f[0], f[2]], turned, Some(f[1]));
-                        }
-                        let rotation = yaw_dquat(yaw);
-                        let half = rotation
-                            * DVec3::new(dims[0] as f64 * 0.005, 0.0, dims[2] as f64 * 0.005);
-                        let mut position = [at[0] - half.x, 0.0, at[1] - half.z];
-                        if !place_on_surface(
-                            dims,
-                            &mut position,
-                            rotation,
-                            |px, pz| if foot.is_some() { foot } else { self.standing_height_ro(px, pz) },
-                            rule.place_mode.unwrap_or(PlaceMode::Centre),
-                            rule.sink.unwrap_or(0.0),
-                        ) {
-                            continue;
-                        }
-                        position[1] += p.get(3).copied().unwrap_or(0.0);
-                        col_out.push(ScatterInstance {
-                            rule_index: r,
-                            index: i,
-                            seed,
-                            position,
-                            rotation,
-                            dims,
-                        });
-                    }
-                }
-                for s in &col_out {
-                    let snap = |v: f64, orig: f64| -> f64 {
-                        let w = (v - orig) / VOXEL;
-                        let r = w.round();
-                        if (w - r).abs() < 1e-6 { r } else { w }
-                    };
-                    let p = [
-                        snap(s.position[0], o[0]),
-                        snap(s.position[1], o[1]),
-                        snap(s.position[2], o[2]),
-                    ];
-                    let qy = s.rotation.y;
-                    let qw = s.rotation.w;
-                    let cos = 1.0 - 2.0 * qy * qy;
-                    let sin = 2.0 * qy * qw;
-                    let [dx, dy, dz] = [s.dims[0] as f64, s.dims[1] as f64, s.dims[2] as f64];
-                    let xs = [0.0, cos * dx, sin * dz, cos * dx + sin * dz];
-                    let zs = [0.0, -sin * dx, cos * dz, -sin * dx + cos * dz];
-                    let min_x = xs.into_iter().fold(f64::INFINITY, f64::min);
-                    let max_x = xs.into_iter().fold(f64::NEG_INFINITY, f64::max);
-                    let min_z = zs.into_iter().fold(f64::INFINITY, f64::min);
-                    let max_z = zs.into_iter().fold(f64::NEG_INFINITY, f64::max);
-                    let id = self.instance_id(s.rule_index, cx, cz, s.index);
-                    let threshold = instance_threshold(s.rule_index as i32, cx, cz, s.index);
-                    list.push(RegionInstance {
-                        id,
-                        rule_index: s.rule_index,
-                        col_x: cx,
-                        col_z: cz,
-                        index: s.index,
-                        seed: s.seed,
-                        threshold,
-                        position: s.position,
-                        rotation: s.rotation,
-                        dims: s.dims,
-                        p,
-                        cos,
-                        sin,
-                        lo: [p[0] + min_x, p[1], p[2] + min_z],
-                        hi: [p[0] + max_x + 1.0, p[1] + dy, p[2] + max_z + 1.0],
-                    });
-                }
+                column.clear();
+                self.place_column(cx, cz, only, &mut parents, &mut column);
+                list.extend(column.iter().map(|s| Plant::of(s, (cx, cz))));
             }
         }
         list
@@ -3993,20 +3622,18 @@ impl TerrainChunkJob {
         if missing_full.is_empty() && missing_lod.is_empty() {
             return PlacedRegions::default();
         }
-        let _ = self.warm_probe();
-        self.ensure_clearings();
-        self.ensure_point_columns();
+        self.ready_to_place();
 
         #[cfg(not(target_arch = "wasm32"))]
         let (built_full, built_lod): (Vec<_>, Vec<_>) = {
             use rayon::prelude::*;
             let bf = missing_full
                 .par_iter()
-                .map(|&(rx, rz)| ((rx, rz), CachedRegion::from_items(self.place_region_ro(rx, rz, None))))
+                .map(|&(rx, rz)| ((rx, rz), CachedRegion::from_items(self.place_list(rx, rz, None), self.spec.origin)))
                 .collect();
             let bl = missing_lod
                 .par_iter()
-                .map(|(rx, rz, md, mask)| ((*rx, *rz, *md), CachedRegion::from_items(self.place_region_ro(*rx, *rz, Some(mask)))))
+                .map(|(rx, rz, md, mask)| ((*rx, *rz, *md), CachedRegion::from_items(self.place_list(*rx, *rz, Some(mask)), self.spec.origin)))
                 .collect();
             (bf, bl)
         };
@@ -4014,11 +3641,11 @@ impl TerrainChunkJob {
         let (built_full, built_lod): (Vec<_>, Vec<_>) = (
             missing_full
                 .iter()
-                .map(|&(rx, rz)| ((rx, rz), CachedRegion::from_items(self.place_region_ro(rx, rz, None))))
+                .map(|&(rx, rz)| ((rx, rz), CachedRegion::from_items(self.place_list(rx, rz, None), self.spec.origin)))
                 .collect(),
             missing_lod
                 .iter()
-                .map(|(rx, rz, md, mask)| ((*rx, *rz, *md), CachedRegion::from_items(self.place_region_ro(*rx, *rz, Some(mask)))))
+                .map(|(rx, rz, md, mask)| ((*rx, *rz, *md), CachedRegion::from_items(self.place_list(*rx, *rz, Some(mask)), self.spec.origin)))
                 .collect(),
         );
 
@@ -4061,7 +3688,13 @@ impl TerrainChunkJob {
         (self.regions.len(), self.lod_regions.len())
     }
 
-    /// The instances that `instances_in_lod_each` gives, cloned; `exact_touch`: those with an occupied brick in the box alone.
+    /// Whether a region's plant is stamped no more ([`Unstamped`]).
+    #[inline]
+    fn is_out(&self, s: &Plant) -> bool {
+        self.unstamped.holds(s, || self.instance_id(s.rule(), s.col.0, s.col.1, s.index))
+    }
+
+    /// The instances that `instances_in_lod_each` gives, whole; `exact_touch`: those with an occupied brick in the box alone.
     pub fn instances_in_lod(
         &mut self,
         lo: [f64; 3],
@@ -4070,23 +3703,24 @@ impl TerrainChunkJob {
         exact_touch: bool,
     ) -> Vec<RegionInstance> {
         let mut candidates = Vec::new();
-        self.instances_in_lod_each(lo, hi, min_dim, |s| candidates.push(s.clone()));
+        self.instances_in_lod_each(lo, hi, min_dim, |s, _| candidates.push(*s));
         if exact_touch && !candidates.is_empty() {
-            candidates.retain(|s| self.instance_touches(s, lo, hi));
+            let o = self.spec.origin;
+            candidates.retain(|s| self.plant_touches(s, s.at(o), lo, hi));
         }
-        candidates
+        candidates.iter().map(|s| self.whole(s)).collect()
     }
 
     /// Coarse-aware scatter query: skips rules whose largest dimension is well below `min_dim`,
     /// borrows cached regions zero-copy with AABB early-out, and skips fine 1 cm `variant_grid`
-    /// checks at coarse LODs; each instance given to `f`, never cloned (Session 39: the clones, a `String` each, took 6 to 8 ms of a frame
-    /// generating 1 024 nodes).
+    /// checks at coarse LODs; each plant given to `f` with where its corner is ([`Plant::at`]), never whole (Session 39: the names, a
+    /// `String` each, took 6 to 8 ms of a frame generating 1 024 nodes).
     pub fn instances_in_lod_each(
         &mut self,
         lo: [f64; 3],
         hi: [f64; 3],
         min_dim: i32,
-        mut f: impl FnMut(&RegionInstance),
+        mut f: impl FnMut(&Plant, [f64; 3]),
     ) {
         let Some(ref rules) = self.spec.scatter else {
             return;
@@ -4122,19 +3756,19 @@ impl TerrainChunkJob {
                     continue;
                 }
                 if all_rules {
-                    let built = self.place_region(rx, rz, None);
+                    let built = self.region_of(rx, rz, None);
                     if self.regions.len() > REGIONS_MOST {
                         trim_regions(&mut self.regions, |k| *k, rx, rz);
                         self.region_clears += 1;
                     }
-                    self.regions.insert((rx, rz), CachedRegion::from_items(built));
+                    self.regions.insert((rx, rz), built);
                 } else if !self.lod_regions.contains_key(&(rx, rz, min_dim)) {
-                    let built = self.place_region(rx, rz, Some(&mask));
+                    let built = self.region_of(rx, rz, Some(&mask));
                     if self.lod_regions.len() > REGIONS_MOST {
                         trim_regions(&mut self.lod_regions, |k| (k.0, k.1), rx, rz);
                         self.region_clears += 1;
                     }
-                    self.lod_regions.insert((rx, rz, min_dim), CachedRegion::from_items(built));
+                    self.lod_regions.insert((rx, rz, min_dim), built);
                 }
             }
         }
@@ -4151,18 +3785,13 @@ impl TerrainChunkJob {
                     continue;
                 };
                 entry.for_each_candidate(lo, hi, |s| {
-                    if filter_mask && !mask.get(s.rule_index).copied().unwrap_or(false) {
+                    if filter_mask && !mask.get(s.rule()).copied().unwrap_or(false) {
                         return;
                     }
-                    if s.lo[0] < hi[0]
-                        && s.hi[0] > lo[0]
-                        && s.lo[1] < hi[1]
-                        && s.hi[1] > lo[1]
-                        && s.lo[2] < hi[2]
-                        && s.hi[2] > lo[2]
-                        && (self.unstamped.is_empty() || !self.unstamped.contains(&s.id))
-                    {
-                        f(s);
+                    let p = s.at(self.spec.origin);
+                    let (a, b) = s.bounds(p);
+                    if (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i]) && !self.is_out(s) {
+                        f(s, p);
                     }
                 });
             }
@@ -4180,33 +3809,26 @@ impl TerrainChunkJob {
         for rz in rz0..=rz1 {
             for rx in rx0..=rx1 {
                 if !self.regions.contains_key(&(rx, rz)) {
-                    let built = self.place_region(rx, rz, None);
+                    let built = self.region_of(rx, rz, None);
                     if self.regions.len() > REGIONS_MOST {
                         trim_regions(&mut self.regions, |k| *k, rx, rz);
                         self.region_clears += 1;
                     }
-                    self.regions.insert((rx, rz), CachedRegion::from_items(built));
+                    self.regions.insert((rx, rz), built);
                 }
                 if let Some(entry) = self.regions.get(&(rx, rz)) {
                     entry.for_each_candidate(lo, hi, |s| {
-                        if s.lo[0] < hi[0]
-                            && s.hi[0] > lo[0]
-                            && s.lo[1] < hi[1]
-                            && s.hi[1] > lo[1]
-                            && s.lo[2] < hi[2]
-                            && s.hi[2] > lo[2]
-                            && !self.unstamped.contains(&s.id)
-                        {
-                            out.push(s.clone());
+                        let (a, b) = s.bounds(s.at(self.spec.origin));
+                        if (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i]) && !self.is_out(s) {
+                            out.push(*s);
                         }
                     });
                 }
             }
         }
-        if !out.is_empty() {
-            out.retain(|s| self.instance_touches(s, lo, hi));
-        }
-        out
+        let o = self.spec.origin;
+        out.retain(|s| self.plant_touches(s, s.at(o), lo, hi));
+        out.iter().map(|s| self.whole(s)).collect()
     }
 
     /// Conservative structure classification of brick-tree node `(k, bx, by, bz)`.
@@ -4725,12 +4347,9 @@ impl TerrainChunkJob {
                 for cz_i in c0[2]..c1[2] {
                     for cy_i in c0[1]..c1[1] {
                         for cx_i in c0[0]..c1[0] {
-                            let dx = nlo[0] + (cx_i as f64 + 0.5) * sf - inst.p[0];
-                            let dz = nlo[2] + (cz_i as f64 + 0.5) * sf - inst.p[2];
-                            let vx = ((inst.cos * dx - inst.sin * dz) / kk).floor() as i32;
-                            let vy = ((nlo[1] + (cy_i as f64 + 0.5) * sf - inst.p[1]) / kk).floor()
-                                as i32;
-                            let vz = ((inst.sin * dx + inst.cos * dz) / kk).floor() as i32;
+                            let c = [cx_i, cy_i, cz_i];
+                            let at = inst.turn.to_plant([0, 1, 2].map(|a| nlo[a] + (c[a] as f64 + 0.5) * sf - inst.p[a]));
+                            let [vx, vy, vz] = at.map(|v| (v / kk).floor() as i32);
                             if vx < 0 || vy < 0 || vz < 0 || vx >= d[0] || vy >= d[1] || vz >= d[2]
                             {
                                 continue;
@@ -4792,42 +4411,44 @@ impl TerrainChunkJob {
     }
 }
 
-fn rule_dims_static(
+/// The dims of a rule's object at `size` times its own, made at that size (a prefab drawn by its shapes, a shape that fills its box); the
+/// others' are their own whatever `size`, resampled after.
+pub(crate) fn rule_design_dims(
     rule: &ScatterRule,
-    seed: i32,
+    size: f64,
     palette: &Palette,
     prefabs: &FxHashMap<String, Prefab>,
     models: &ScatteredModels,
 ) -> Result<[i32; 3], SceneError> {
     if let Some(d) = rule.dims {
-        return Ok(d);
+        return Ok(if size == 1.0 { d } else { d.map(|d| ((d as f64 * size).round() as i32).max(1)) });
     }
-    let (kind, params) = if let Some(ref pf) = rule.prefab {
-        let mut m = serde_json::Map::new();
-        m.insert("name".into(), Value::String(pf.clone()));
-        if let Some(sc) = rule.scale {
-            m.insert("scale".into(), Value::from(sc));
-        }
-        ("prefab".to_string(), m)
-    } else if let Some(ref g) = rule.generator {
-        (g.kind.clone(), g.params.clone())
-    } else {
-        return Err(SceneError::validation("scatter rule has no generator or prefab"));
-    };
-    let mut ctx = GeneratorContext::simple(
-        seed,
-        palette,
-        rule.material.as_deref().unwrap_or("wood"),
-        prefabs,
-    );
+    let (kind, params) = rule_design(rule, false, size)?;
+    let mut ctx = GeneratorContext::simple(0, palette, rule.material.as_deref().unwrap_or("wood"), prefabs);
     ctx.models = Some(&models.0);
     generator_default_size(&kind, &params, &ctx)?
         .ok_or_else(|| SceneError::validation(format!("scatter rule '{kind}' requires dims")))
 }
 
+/// The generator a rule names (its near design's if `fine`) and its parameters, for an object `size` times its own.
+fn rule_design(rule: &ScatterRule, fine: bool, size: f64) -> Result<(String, crate::format::GeneratorParams), SceneError> {
+    let (prefab, generator) = match (&rule.fine, fine) {
+        (Some(f), true) => (&f.prefab, &f.generator),
+        _ => (&rule.prefab, &rule.generator),
+    };
+    match (prefab, generator) {
+        (Some(pf), _) => Ok(("prefab".into(), prefab_params(pf, rule.scale, size))),
+        (None, Some(g)) => Ok((g.kind.clone(), g.params.clone())),
+        (None, None) => Err(SceneError::validation("scatter rule has no generator or prefab")),
+    }
+}
+
 /// What a variant's build reads (`warm_variants`, and its thread: `warm_variants_detached`): the terrain's spec, its prefabs and
 /// palette, copied once.
 pub struct VariantInputs {
+    plants: Arc<Plants>,
+    #[cfg(not(target_arch = "wasm32"))]
+    contacts: Arc<Vec<Option<ContactRule>>>,
     spec: TerrainSpec,
     prefabs: FxHashMap<String, Prefab>,
     palette: Palette,
@@ -4839,20 +4460,57 @@ pub struct VariantInputs {
     crown_alias: Vec<Option<(u8, u8)>>,
 }
 
+impl VariantInputs {
+    /// The cells of variant `(rule_index, seed)` at 1 cm, its near design's if `near`: those another job of the scene made, or made here.
+    fn volume(&self, rule_index: usize, seed: i32, near: bool) -> Result<Arc<SparseVolume>, SceneError> {
+        let n_rules = self.spec.scatter.as_ref().map_or(0, Vec::len);
+        let name = variant_name(if near { n_rules + rule_index } else { rule_index }, seed);
+        if let Some(v) = self.volumes.held(&name) {
+            return Ok(v);
+        }
+        let v = self.grow(rule_index, seed, near)?;
+        Ok(self.volumes.get_or_make(&name, || v))
+    }
+
+    /// Those cells made: its drawing, at its size, in its tint (`plants.rs`).
+    fn grow(&self, rule_index: usize, seed: i32, near: bool) -> Result<SparseVolume, SceneError> {
+        let rule = self.spec.scatter.as_deref().and_then(|r| r.get(rule_index)).ok_or_else(|| SceneError::validation("no such scatter rule"))?;
+        let plants = &self.plants.rules[rule_index];
+        let (asked, then) = plants.made_at(seed);
+        let (made, dims) = build_rule_generator(rule, seed, near, asked, &self.palette, &self.prefabs, &self.spec.models)?;
+        let mut v = SparseVolume::from_generator(IVec3::from_array(dims), &made, None);
+        if then != 1.0 {
+            v = resized(&v, then, &self.palette);
+        }
+        if let Some(pairs) = self.spec.tints.0.get(rule_index).and_then(|t| t.get(plants.look(seed).tint)) {
+            retinted(&mut v, pairs);
+        }
+        Ok(v)
+    }
+}
+
 /// A variant's name among the scene's volumes (`design`: its rule, its fine design's past the rules').
 fn variant_name(design: usize, seed: i32) -> String {
     format!("scatter:{design}:{seed}")
 }
 
+/// The name of what stands there for a plant of rule `rule` where something meets it (`seed`: of the variant whose cells it has).
+fn contact_name(rule: usize, seed: i32) -> String {
+    format!("scatter:{rule}:{seed}:contact")
+}
+
+/// That shape (none of it: nothing to meet).
+fn contact_shape(rule: &ContactRule, volume: &SparseVolume, size: f64) -> SparseVolume {
+    match rule.of_plant(volume, size) {
+        Contact::Shape(v) => Arc::try_unwrap(v).unwrap_or_else(|v| (*v).clone()),
+        _ => SparseVolume::new(volume.dims),
+    }
+}
+
 fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> Option<((usize, i32), VariantCacheEntry)> {
-    let (spec, prefabs, palette, cov_mask, cf, thin_max) =
-    (&inputs.spec, &inputs.prefabs, &inputs.palette, &inputs.cov_mask, inputs.cover_from, inputs.thin_max);
-    let rules = spec.scatter.as_deref()?;
-        let rule = rules.get(rule_index)?;
-        let (gen_obj, dims) = build_rule_generator_static(rule, seed, false, palette, prefabs, &spec.models).ok()?;
-        let vol = inputs
-            .volumes
-            .get_or_make(&variant_name(rule_index, seed), || SparseVolume::from_generator(IVec3::from_array(dims), &gen_obj, None));
+    let (spec, cov_mask, cf, thin_max) = (&inputs.spec, &inputs.cov_mask, inputs.cover_from, inputs.thin_max);
+        let vol = inputs.volume(rule_index, seed, false).ok()?;
+        let dims = vol.dims.to_array();
         let grid = build_variant_grid(&vol);
         let mut levels = FxHashMap::default();
         let mut finer = build_level1_cells(&vol);
@@ -4908,68 +4566,62 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
         ))
     }
 
-/// Volume `v` without its cells of entry `m`.
-fn without_matter(v: &SparseVolume, m: u8) -> SparseVolume {
-    let mut out = SparseVolume::new(v.dims);
-    for (&key, b) in &v.bricks {
-        let mut cells = b.cells.clone();
-        let mut left = false;
-        for c in cells.iter_mut() {
-            if *c == m {
-                *c = 0;
-            }
-            left |= *c != 0;
-        }
-        if left {
-            out.replace_brick_cells(key, cells, None);
-        }
-    }
-    for (&key, &u) in &v.uniform {
-        if u != 0 && u != m {
-            out.replace_brick_uniform(key, u);
-        }
-    }
-    out
-}
-
 /// A variant's crown anchors, from its generator alone (never its voxels).
 fn build_variant_anchors(inputs: &VariantInputs, rule_index: usize, seed: i32) -> Option<Vec<f32>> {
     let rule = inputs.spec.scatter.as_deref()?.get(rule_index)?;
-    let (generator, _) = build_rule_generator_static(rule, seed, false, &inputs.palette, &inputs.prefabs, &inputs.spec.models).ok()?;
-    generator.anchors().map(|a| a.to_vec())
+    let (asked, then) = inputs.plants.rules.get(rule_index)?.made_at(seed);
+    let (generator, _) = build_rule_generator(rule, seed, false, asked, &inputs.palette, &inputs.prefabs, &inputs.spec.models).ok()?;
+    let mut anchors = generator.anchors()?.to_vec();
+    if then != 1.0 {
+        // (each cluster's middle and radius, and the cell of wood that holds it, where its plant's size puts them)
+        for a in anchors.chunks_exact_mut(crate::fronds::ANCHOR_WORDS) {
+            for i in [0, 1, 2, 6] {
+                a[i] = (a[i] as f64 * then) as f32;
+            }
+            for c in &mut a[9..12] {
+                *c = ((*c as f64 + 0.5) * then).floor() as f32;
+            }
+        }
+    }
+    Some(anchors)
 }
 
 fn build_variant_fine(inputs: &VariantInputs, n_rules: usize, rule_index: usize, seed: i32) -> Option<((usize, i32), VariantCacheEntry)> {
-    let (prefabs, palette) = (&inputs.prefabs, &inputs.palette);
-    let rules = inputs.spec.scatter.as_deref()?;
-        let rule = rules.get(rule_index)?;
-        let bare = inputs.bare.get(rule_index).copied().unwrap_or(false);
-        let (gen_obj, dims) = build_rule_generator_static(rule, seed, !bare, palette, prefabs, &inputs.spec.models).ok()?;
-        let make = || SparseVolume::from_generator(IVec3::from_array(dims), &gen_obj, None);
-        let vol = match gen_obj.crown().filter(|_| bare) {
-            Some(crown) => Arc::new(without_matter(&inputs.volumes.get_or_make(&variant_name(rule_index, seed), make), crown)),
-            None => inputs.volumes.get_or_make(&variant_name(n_rules + rule_index, seed), make),
-        };
-        Some((
-            (n_rules + rule_index, seed),
-            VariantCacheEntry {
-                dims,
-                volume: Some(vol),
-                levels: FxHashMap::default(),
-                projections: FxHashMap::default(),
-                grid: None,
-            },
-        ))
-    }
+    let bare = inputs.bare.get(rule_index).copied().unwrap_or(false);
+    let crown = || {
+        let rule = inputs.spec.scatter.as_deref()?.get(rule_index)?;
+        build_rule_generator(rule, seed, false, 1.0, &inputs.palette, &inputs.prefabs, &inputs.spec.models).ok()?.0.crown()
+    };
+    let vol = match bare.then(crown).flatten() {
+        Some(crown) => Arc::new(without(&*inputs.volume(rule_index, seed, false).ok()?, |m| m == crown)),
+        None => inputs.volume(rule_index, seed, true).ok()?,
+    };
+    Some((
+        (n_rules + rule_index, seed),
+        VariantCacheEntry {
+            dims: vol.dims.to_array(),
+            volume: Some(vol),
+            levels: FxHashMap::default(),
+            projections: FxHashMap::default(),
+            grid: None,
+        },
+    ))
+}
 
 /// Whether a scatter rule's object can be made, as its variants will be: what is wrong with it is said when the scene loads, not left
 /// out of the world without a word. (A generated tree's parameters are read when it grows: none is grown here.)
 pub fn check_scatter_rule(rule: &ScatterRule, seed: i32, palette: &Palette, prefabs: &FxHashMap<String, Prefab>, models: &ScatteredModels) -> Result<(), SceneError> {
-    rule_dims_static(rule, seed, palette, prefabs, models)?;
+    check_plants(rule).map_err(SceneError::validation)?;
+    let tree = |g: &crate::format::GeneratorSpec| g.kind == "tree";
+    let grown = rule.generator.as_ref().is_some_and(tree) || matches!(rule.prefab.as_ref().and_then(|p| prefabs.get(p)), Some(Prefab::Generator(p)) if tree(&p.generator));
+    if grown && rule.align.is_some_and(|a| a > 0.0) {
+        return Err(SceneError::validation("align: a generated tree stands upright (its crown near the eye is fronds that do)"));
+    }
+    rule_design_dims(rule, 1.0, palette, prefabs, models)?;
     for fine in [false, true] {
         let kind = if fine { rule.fine.as_ref().and_then(|f| f.generator.as_ref()) } else { rule.generator.as_ref() }.map(|g| g.kind.as_str());
         if kind != Some("tree") && (!fine || rule.fine.is_some()) {
-            build_rule_generator_static(rule, seed, fine, palette, prefabs, models)?;
+            build_rule_generator(rule, seed, fine, 1.0, palette, prefabs, models)?;
         }
     }
     Ok(())
@@ -5022,53 +4674,21 @@ fn find_ledge(probe: &TerrainGenerator, o: [f64; 3], l: &LedgeSpec, key: u32, x:
     None
 }
 
-fn build_rule_generator_static(
+/// The generator of a rule's object (its near design if `fine` and it has one), asked for `size` times its own, and its dims.
+pub(crate) fn build_rule_generator(
     rule: &ScatterRule,
     seed: i32,
     fine: bool,
+    size: f64,
     palette: &Palette,
     prefabs: &FxHashMap<String, Prefab>,
     models: &ScatteredModels,
 ) -> Result<(crate::procedural::BuiltGenerator, [i32; 3]), SceneError> {
-    let dims = rule_dims_static(rule, seed, palette, prefabs, models)?;
-    let (kind, params) = if fine {
-        if let Some(ref f) = rule.fine {
-            if let Some(ref pf) = f.prefab {
-                let mut m = serde_json::Map::new();
-                m.insert("name".into(), Value::String(pf.clone()));
-                if let Some(sc) = rule.scale {
-                    m.insert("scale".into(), Value::from(sc));
-                }
-                ("prefab".to_string(), m)
-            } else if let Some(ref g) = f.generator {
-                (g.kind.clone(), g.params.clone())
-            } else {
-                return Err(SceneError::validation("fine rule requires prefab or generator"));
-            }
-        } else {
-            return build_rule_generator_static(rule, seed, false, palette, prefabs, models);
-        }
-    } else if let Some(ref pf) = rule.prefab {
-        let mut m = serde_json::Map::new();
-        m.insert("name".into(), Value::String(pf.clone()));
-        if let Some(sc) = rule.scale {
-            m.insert("scale".into(), Value::from(sc));
-        }
-        ("prefab".to_string(), m)
-    } else if let Some(ref g) = rule.generator {
-        (g.kind.clone(), g.params.clone())
-    } else {
-        return Err(SceneError::validation("scatter rule has no generator or prefab"));
-    };
-    let mut ctx = GeneratorContext::simple(
-        seed,
-        palette,
-        rule.material.as_deref().unwrap_or("wood"),
-        prefabs,
-    );
+    let dims = rule_design_dims(rule, size, palette, prefabs, models)?;
+    let (kind, params) = rule_design(rule, fine, size)?;
+    let mut ctx = GeneratorContext::simple(seed, palette, rule.material.as_deref().unwrap_or("wood"), prefabs);
     ctx.models = Some(&models.0);
-    let gen_obj = create_generator(&kind, &params, dims, &ctx)?;
-    Ok((gen_obj, dims))
+    Ok((create_generator(&kind, &params, dims, &ctx)?, dims))
 }
 
 fn build_variant_grid(vol: &SparseVolume) -> VariantGrid {
@@ -5530,10 +5150,7 @@ fn cover_scale(dims: [usize; 3], base: &[u8], fixed: &[u8], r: f64, want: [f64; 
 /// (`instanceCell`).
 pub fn instance_cell(v: &SparseVolume, inst: &RegionInstance, x: i32, y: i32, z: i32) -> u8 {
     let d = v.dims;
-    let dx = x as f64 + 0.5 - inst.p[0];
-    let dz = z as f64 + 0.5 - inst.p[2];
-    let vx = (inst.cos * dx - inst.sin * dz).floor() as i32;
-    let vy = (y as f64 + 0.5 - inst.p[1]).floor() as i32;
-    let vz = (inst.sin * dx + inst.cos * dz).floor() as i32;
+    let at = inst.turn.to_plant([x as f64 + 0.5 - inst.p[0], y as f64 + 0.5 - inst.p[1], z as f64 + 0.5 - inst.p[2]]);
+    let [vx, vy, vz] = at.map(|c| c.floor() as i32);
     if vx < 0 || vy < 0 || vz < 0 || vx >= d.x || vy >= d.y || vz >= d.z { 0 } else { v.get(vx, vy, vz) }
 }

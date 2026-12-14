@@ -11,7 +11,7 @@ use std::time::Instant;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tp_math::IVec3;
 use tp_scene::scatter::{VariantCells, VariantGrid};
-use tp_scene::{Prefab, RegionInstance, TerrainChunkJob, TerrainSpec};
+use tp_scene::{Plant, Prefab, TerrainChunkJob, TerrainSpec};
 use tp_voxel::{
     BRICK_CELLS, BrickTree, KnownSummary, NORMAL_BYTES, PackedCells, Palette, SparseVolume, brick_normals,
     clear_around, occupancy,
@@ -119,37 +119,8 @@ pub fn want_key(apparent: f64, d: f64, detail: f64, behind: bool, unseen: bool) 
     if behind { key * 0.25 } else { key }
 }
 
-/// What a batch reads of a scattered instance (`instances_for_batch`): its numbers alone, copied, never its `id`.
-#[derive(Clone, Copy)]
-struct Hit {
-    rule_index: usize,
-    seed: i32,
-    p: [f64; 3],
-    cos: f64,
-    sin: f64,
-    lo: [f64; 3],
-    hi: [f64; 3],
-    col_x: i32,
-    col_z: i32,
-    index: i32,
-}
-
-impl Hit {
-    fn of(s: &RegionInstance) -> Self {
-        Self {
-            rule_index: s.rule_index,
-            seed: s.seed,
-            p: s.p,
-            cos: s.cos,
-            sin: s.sin,
-            lo: s.lo,
-            hi: s.hi,
-            col_x: s.col_x,
-            col_z: s.col_z,
-            index: s.index,
-        }
-    }
-}
+/// A scattered plant a batch met (`instances_for_batch`), and where its corner is in the terrain's voxels.
+type Hit = (Plant, [f64; 3]);
 
 /// Per-brick GPU compute job (`row`, `level`, `origin_x/y/z` in tree voxels, `node_id`).
 #[derive(Clone, Copy, Debug)]
@@ -422,6 +393,8 @@ impl TerrainRuntime {
     /// Ensure scatter variant `(rule_index, seed)` has a stable slot with its far levels (`k=4..=10`)
     /// and occupied-brick grid incrementally registered in `GpuTerrainGen`'s persistent `statics_buf`.
     fn ensure_far_slot(&mut self, ctx: &GpuContext, rule_index: usize, seed: i32) -> u32 {
+        // (one slot for all that have the same cells: two rules that scatter a model, or a rule's variants of it)
+        let (rule_index, seed) = self.job.same_variant((rule_index, seed));
         if let Some(&existing) = self.variant_slots.get(&(rule_index, seed)) {
             return existing;
         }
@@ -862,11 +835,8 @@ impl TerrainRuntime {
         let t0 = Instant::now();
 
         // Pass 2: collect AABB candidates from warmed regions and build missing variants in parallel.
-        // (Session 39: the nodes of 8 cm and coarser keep their instances' numbers alone, read in place; cloned whole, a `String` each,
-        // they took 6 to 8 ms of a frame generating 1 024 nodes. Those of 1 to 4 cm keep them whole for their exact test.)
-        #[allow(clippy::type_complexity)]
-        let mut raw_hits: Vec<(usize, u8, [f64; 3], [f64; 3], Vec<Hit>, Vec<RegionInstance>)> =
-            Vec::with_capacity(active_nodes.len());
+        // (never whole, their names with them: cloned so, they took 6 to 8 ms of a frame generating 1 024 nodes)
+        let mut raw_hits: Vec<(usize, u8, [f64; 3], [f64; 3], Vec<Hit>)> = Vec::with_capacity(active_nodes.len());
         let mut warm_keys: Vec<(usize, i32, bool)> = Vec::new();
         let mut warm_seen: FxHashSet<(usize, i32, bool)> = FxHashSet::default();
         for (idx, k, lo, hi, min_dim) in active_nodes {
@@ -874,22 +844,16 @@ impl TerrainRuntime {
                 late_nodes.push(idx);
                 continue;
             }
-            let (hits, whole) = if k <= 3 {
-                let whole = self.job.instances_in_lod(lo, hi, min_dim, false);
-                (whole.iter().map(Hit::of).collect::<Vec<_>>(), whole)
-            } else {
-                let mut hits = Vec::new();
-                self.job.instances_in_lod_each(lo, hi, min_dim, |s| hits.push(Hit::of(s)));
-                (hits, Vec::new())
-            };
+            let mut hits: Vec<Hit> = Vec::new();
+            self.job.instances_in_lod_each(lo, hi, min_dim, |s, p| hits.push((*s, p)));
             if !hits.is_empty() {
                 let need_near = k <= 3;
-                for h in &hits {
-                    if warm_seen.insert((h.rule_index, h.seed, need_near)) {
-                        warm_keys.push((h.rule_index, h.seed, need_near));
+                for (h, _) in &hits {
+                    if warm_seen.insert((h.rule(), h.seed, need_near)) {
+                        warm_keys.push((h.rule(), h.seed, need_near));
                     }
                 }
-                raw_hits.push((idx, k, lo, hi, hits, whole));
+                raw_hits.push((idx, k, lo, hi, hits));
             }
         }
 
@@ -913,9 +877,9 @@ impl TerrainRuntime {
             out[idx] = None;
         }
         let mut batch_pins: FxHashSet<u32> = FxHashSet::default();
-        for (idx, k, lo, hi, hits, whole) in raw_hits {
+        for (idx, k, lo, hi, hits) in raw_hits {
             if building {
-                let keys: Vec<(usize, i32, bool)> = hits.iter().map(|i| (i.rule_index, i.seed, k <= 3)).collect();
+                let keys: Vec<(usize, i32, bool)> = hits.iter().map(|(i, _)| (i.rule(), i.seed, k <= 3)).collect();
                 if !self.job.warm_variants_detached(&keys) {
                     self.waits[1] += 1;
                     out[idx] = None;
@@ -925,25 +889,27 @@ impl TerrainRuntime {
             let exact_touch = k <= 3;
             let need_near = k <= 3;
             let mut node_insts = Vec::with_capacity(hits.len());
-            for (i, inst) in hits.into_iter().enumerate() {
-                if exact_touch && !self.job.instance_touches(&whole[i], lo, hi) {
+            for (inst, p) in hits {
+                if exact_touch && !self.job.plant_touches(&inst, p, lo, hi) {
                     continue;
                 }
-                let slot = self.ensure_far_slot(ctx, inst.rule_index, inst.seed);
+                let slot = self.ensure_far_slot(ctx, inst.rule(), inst.seed);
                 if need_near {
                     batch_pins.insert(slot);
                 }
+                let ([cos, sin], (lo, hi)) = (inst.cos_sin(), inst.bounds(p));
                 node_insts.push(GpuNodeInstance {
                     slot,
-                    position: inst.p,
-                    cos: inst.cos,
-                    sin: inst.sin,
-                    lo: inst.lo,
-                    hi: inst.hi,
-                    rule_index: inst.rule_index as i32,
-                    col_x: inst.col_x,
-                    col_z: inst.col_z,
+                    position: p,
+                    cos,
+                    sin,
+                    lo,
+                    hi,
+                    rule_index: inst.rule() as i32,
+                    col_x: inst.col.0,
+                    col_z: inst.col.1,
                     inst_index: inst.index,
+                    lean: inst.lean,
                 });
             }
             out[idx] = Some(node_insts);
@@ -3384,7 +3350,8 @@ mod tests {
     use crate::terrain_gen::GpuGeneratedNodes;
 
     /// The far canopy (Session 39): past level 7, a forest's nodes hold its crowns as the nodes of level 7 hold its stamped trees, on as
-    /// much of the ground (no forest ending in a line where the stamping stops), and none without the option (the oracle's).
+    /// much of the ground (no forest ending in a line where the stamping stops), and none without the option (the oracle's). So for a rule
+    /// of two zones and one that scales its density.
     #[test]
     fn the_far_canopy_covers_the_ground_as_the_stamped_trees_do() {
         let scenes = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
@@ -3394,11 +3361,11 @@ mod tests {
         let ctx = GpuContext::new_headless().expect("headless wgpu context");
         let loaded = tp_scene::load_scene("mountains", &tp_scene::FsAssetSource::new(&scenes)).expect("load scene");
         // (the share of a level's columns over the valley whose crowns' entry stands in their air)
-        let share = |canopy: bool, k: u8| -> f64 {
+        let share = |loaded: &tp_scene::LoadedScene, canopy: bool, k: u8| -> f64 {
             let target = crate::OffscreenTarget::new(&ctx.device, 64, 64);
             let mut r = crate::VoxelRenderer::new(&ctx, crate::ShaderLibrary::default_dir(), target.format).expect("renderer");
             r.options.far_canopy = canopy;
-            r.load_scene(&ctx, &loaded).expect("load");
+            r.load_scene(&ctx, loaded).expect("load");
             let rt = r.tree_lod.terrain.as_mut().unwrap();
             let crown = rt.job.tree_traits().iter().flatten().next().expect("a tree").crown;
             let size = 16i32 << k;
@@ -3433,13 +3400,35 @@ mod tests {
             }
             crowned as f64 / cols.max(1) as f64
         };
-        let stamped = share(true, 7);
-        let canopy = share(true, 8);
-        let none = share(false, 8);
+        let stamped = share(&loaded, true, 7);
+        let canopy = share(&loaded, true, 8);
+        let none = share(&loaded, false, 8);
         eprintln!("crowned columns: level 7 stamped {stamped:.3}, level 8 canopy {canopy:.3}, level 8 without {none:.3}");
         assert!(stamped > 0.05, "a forest at level 7: {stamped}");
         assert_eq!(none, 0.0, "nothing past the stamping without the canopy");
         assert!(canopy > stamped * 0.5 && canopy < stamped * 2.0, "level 7 {stamped}, level 8 {canopy}");
+
+        // (the valley in one zone, another far from it)
+        let zoned = |outside: &str, share: [f64; 2]| {
+            let mut s = loaded.clone();
+            let t = s.description.terrain.as_mut().unwrap();
+            let zones = serde_json::json!([
+                { "id": "away", "box": [3000000, 3000000, 3010000, 3010000], "cell": 400 },
+                { "id": "here", "box": [-400000, -400000, 400000, 400000], "cell": 1024 }
+            ]);
+            t.generator.params.insert("zones".into(), zones);
+            for r in t.scatter.as_mut().unwrap() {
+                (r.zone, r.outside) = (Some("here".into()), Some(outside.into()));
+                r.density_zone = Some(serde_json::from_value(serde_json::json!({ "zone": "here", "share": share })).unwrap());
+            }
+            s
+        };
+        let thin = zoned("away", [1.0, 0.3]);
+        let (near, far) = (share(&thin, true, 7), share(&thin, true, 8));
+        let shut = share(&zoned("here", [1.0, 1.0]), true, 8);
+        eprintln!("a third of them, by their zones: level 7 {near:.3}, level 8 {far:.3}; none where they keep out of: {shut:.3}");
+        assert!(near < stamped * 0.6 && far < canopy * 0.6 && far > near * 0.5 && far < near * 2.0, "level 7 {near}, level 8 {far}");
+        assert_eq!(shut, 0.0);
     }
 
     #[test]

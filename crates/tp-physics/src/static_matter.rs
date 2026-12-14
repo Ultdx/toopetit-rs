@@ -12,13 +12,15 @@
 //! - Thin sheets (< 4 cm across one axis) fall back to face normals aligned with approach `hint`.
 //! - Empty bricks in loaded columns and air above `column_top` in unloaded columns are skipped
 //!   whole during ray marching.
+//! - What one goes through (a thicket's leaves, a bush whole) is out of `objects`, so it costs a walker nothing: it is kept apart, for the
+//!   queries that ask for all there is ([`StaticCursor::prepare_whole`]).
 //! - Thread-safe (`Sync`) read snapshots via per-query [`StaticCursor`] so `rayon` threads query
 //!   static matter concurrently with zero mutex contention.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use glam::{DQuat, DVec3};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use slotmap::new_key_type;
 use tp_scene::TerrainChunkJob;
 use tp_voxel::{BRICK, BrickKey, CHUNK, Palette, SparseVolume};
@@ -115,17 +117,65 @@ impl Default for StaticTerrainView {
 ///
 /// Built/refreshed once per simulation tick and shared across `rayon` worker threads via `&self`.
 pub struct StaticMatter {
+    /// What stops what meets it: an object's cells, or the part of them, or the shape, that stands for it there.
     pub objects: Vec<StaticObjectEntry>,
+    /// The objects one goes through, in part or whole, with all their cells ([`Self::set_objects_and_whole`]).
+    whole: Vec<StaticObjectEntry>,
+    /// Their ids, and where they are, worked out by the first query that asks for all matter.
+    whole_ids: FxHashSet<ObjectId>,
+    whole_index: OnceLock<GridIndex>,
     pub terrain: Option<StaticTerrainView>,
     /// Lookup table: `light_of[m] == 1` if material `m` is light (`density < 100`) or `bends`.
     pub light_of: [u8; 256],
+    index: GridIndex,
+    /// Precomputed per-brick highest solid local Y (`0..15`, or `-1` if empty) for loaded columns,
+    /// keyed with column revision so unchanged columns are skipped on incremental updates.
+    column_brick_tops: FxHashMap<(i32, i32), (u64, FxHashMap<u32, i8>)>,
+}
+
+/// Where a list of objects is.
+#[derive(Default)]
+struct GridIndex {
     /// Spatial 4 m XZ grid mapping packed `(gx, gz)` cell -> candidate object indices.
     cells: FxHashMap<i64, Vec<usize>>,
     /// Objects spanning >= `LARGE_CELLS` grid cells (tested in every query).
     large: Vec<usize>,
-    /// Precomputed per-brick highest solid local Y (`0..15`, or `-1` if empty) for loaded columns,
-    /// keyed with column revision so unchanged columns are skipped on incremental updates.
-    column_brick_tops: FxHashMap<(i32, i32), (u64, FxHashMap<u32, i8>)>,
+}
+
+impl GridIndex {
+    fn of(objects: &[StaticObjectEntry]) -> Self {
+        let mut index = Self::default();
+        for (i, o) in objects.iter().enumerate() {
+            let x0 = (o.lo.x / GRID).floor() as i32;
+            let z0 = (o.lo.z / GRID).floor() as i32;
+            let x1 = (o.hi.x / GRID).floor() as i32;
+            let z1 = (o.hi.z / GRID).floor() as i32;
+            if x1 - x0 >= LARGE_CELLS || z1 - z0 >= LARGE_CELLS {
+                index.large.push(i);
+                continue;
+            }
+            for cz in z0..=z1 {
+                for cx in x0..=x1 {
+                    index.cells.entry(cell_key(cx, cz)).or_default().push(i);
+                }
+            }
+        }
+        index
+    }
+
+    /// The objects in the cells a box of x and z (m) reaches, each once, in their order.
+    fn over(&self, lo: [f64; 2], hi: [f64; 2]) -> Vec<usize> {
+        let cell = |v: f64| (v / GRID).floor() as i32;
+        let mut found = self.large.clone();
+        for cz in cell(lo[1])..=cell(hi[1]) {
+            for cx in cell(lo[0])..=cell(hi[0]) {
+                found.extend(self.cells.get(&cell_key(cx, cz)).into_iter().flatten());
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
 }
 
 impl Default for StaticMatter {
@@ -143,10 +193,12 @@ impl StaticMatter {
     pub fn new(palette: &Palette) -> Self {
         let mut s = Self {
             objects: Vec::new(),
+            whole: Vec::new(),
+            whole_ids: FxHashSet::default(),
+            whole_index: OnceLock::new(),
             terrain: None,
             light_of: [0; 256],
-            cells: FxHashMap::default(),
-            large: Vec::new(),
+            index: GridIndex::default(),
             column_brick_tops: FxHashMap::default(),
         };
         s.refresh_palette(palette);
@@ -166,8 +218,23 @@ impl StaticMatter {
 
     /// Replace the static object list and rebuild the 4 m XZ spatial index.
     pub fn set_objects(&mut self, objects: Vec<StaticObjectEntry>) {
+        self.set_objects_and_whole(objects, Vec::new());
+    }
+
+    /// [`Self::set_objects`], and `whole`: those of them that let some matter through, and the objects that let all of it through (in
+    /// `objects` no more), each with all its cells.
+    pub fn set_objects_and_whole(&mut self, objects: Vec<StaticObjectEntry>, whole: Vec<StaticObjectEntry>) {
         self.objects = objects;
-        self.rebuild_index();
+        self.index = GridIndex::of(&self.objects);
+        self.whole_ids = whole.iter().map(|o| o.id).collect();
+        self.whole = whole;
+        self.whole_index = OnceLock::new();
+    }
+
+    /// Object `i` of a cursor's candidates: one of `objects`, or of the whole ones after them.
+    #[inline]
+    fn entry(&self, i: usize) -> &StaticObjectEntry {
+        self.objects.get(i).unwrap_or_else(|| &self.whole[i - self.objects.len()])
     }
 
     /// Replace or update the terrain snapshot, reusing cached brick-top tables for unchanged columns.
@@ -210,39 +277,10 @@ impl StaticMatter {
         }
     }
 
-    fn rebuild_index(&mut self) {
-        self.cells.clear();
-        self.large.clear();
-        for (i, o) in self.objects.iter().enumerate() {
-            let x0 = (o.lo.x / GRID).floor() as i32;
-            let z0 = (o.lo.z / GRID).floor() as i32;
-            let x1 = (o.hi.x / GRID).floor() as i32;
-            let z1 = (o.hi.z / GRID).floor() as i32;
-            if x1 - x0 >= LARGE_CELLS || z1 - z0 >= LARGE_CELLS {
-                self.large.push(i);
-                continue;
-            }
-            for cz in z0..=z1 {
-                for cx in x0..=x1 {
-                    self.cells.entry(cell_key(cx, cz)).or_default().push(i);
-                }
-            }
-        }
-    }
-
     /// The objects whose box reaches over a box of x and z (m), in their order.
     pub fn objects_over(&self, lo: [f64; 2], hi: [f64; 2]) -> Vec<&StaticObjectEntry> {
-        let cell = |v: f64| (v / GRID).floor() as i32;
-        let mut found = self.large.clone();
-        for cz in cell(lo[1])..=cell(hi[1]) {
-            for cx in cell(lo[0])..=cell(hi[0]) {
-                found.extend(self.cells.get(&cell_key(cx, cz)).into_iter().flatten());
-            }
-        }
-        found.sort_unstable();
-        found.dedup();
         let over = |o: &&StaticObjectEntry| o.lo.x <= hi[0] && o.hi.x >= lo[0] && o.lo.z <= hi[1] && o.hi.z >= lo[1];
-        found.into_iter().map(|i| &self.objects[i]).filter(over).collect()
+        self.index.over(lo, hi).into_iter().map(|i| &self.objects[i]).filter(over).collect()
     }
 
     /// Create a thread-local query cursor bound to this immutable snapshot.
@@ -429,7 +467,7 @@ impl<'a> StaticCursor<'a> {
 
         for cz in z0..=z1 {
             for cx in x0..=x1 {
-                if let Some(bucket) = self.statics.cells.get(&cell_key(cx, cz)) {
+                if let Some(bucket) = self.statics.index.cells.get(&cell_key(cx, cz)) {
                     for &i in bucket {
                         if self.stamp[i] == stamp_id {
                             continue;
@@ -450,7 +488,7 @@ impl<'a> StaticCursor<'a> {
                 }
             }
         }
-        for &i in &self.statics.large {
+        for &i in &self.statics.index.large {
             if self.stamp[i] == stamp_id {
                 continue;
             }
@@ -469,6 +507,24 @@ impl<'a> StaticCursor<'a> {
         }
         if self.near.len() > 1 {
             self.near.sort_unstable();
+        }
+    }
+
+    /// [`Self::prepare`] for all the matter there is, what one goes through with it: what a tool takes, what a game asks to see.
+    pub fn prepare_whole<F>(&mut self, lo: DVec3, hi: DVec3, terrain: bool, mut skip: F, light: bool)
+    where
+        F: FnMut(ObjectId) -> bool,
+    {
+        let s = self.statics;
+        self.prepare(lo, hi, terrain, |id| s.whole_ids.contains(&id) || skip(id), light);
+        if s.whole.is_empty() {
+            return;
+        }
+        for i in s.whole_index.get_or_init(|| GridIndex::of(&s.whole)).over([lo.x, lo.z], [hi.x, hi.z]) {
+            let o = &s.whole[i];
+            if o.lo.cmple(hi).all() && o.hi.cmpge(lo).all() && !skip(o.id) {
+                self.near.push(s.objects.len() + i);
+            }
         }
     }
 
@@ -522,7 +578,7 @@ impl<'a> StaticCursor<'a> {
     pub fn signature(&self, lo: DVec3, hi: DVec3) -> u64 {
         let mut h = (self.near.len() as u64).wrapping_add(u64::from(self.terrain));
         for &i in &self.near {
-            let o = &self.statics.objects[i];
+            let o = self.statics.entry(i);
             h = h
                 .wrapping_mul(31)
                 .wrapping_add((i as u64) * 7)
@@ -558,7 +614,7 @@ impl<'a> StaticCursor<'a> {
     pub fn select(&mut self, lo: DVec3, hi: DVec3) -> bool {
         self.sub.clear();
         for &i in &self.near {
-            let o = &self.statics.objects[i];
+            let o = self.statics.entry(i);
             if o.lo.x <= hi.x
                 && o.hi.x >= lo.x
                 && o.lo.y <= hi.y
@@ -805,7 +861,7 @@ impl<'a> StaticCursor<'a> {
     fn objects_at(&mut self, x: f64, y: f64, z: f64) -> u8 {
         let list = if self.use_sub { &self.sub } else { &self.near };
         for &idx in list {
-            let o = &self.statics.objects[idx];
+            let o = self.statics.entry(idx);
             if x < o.lo.x || y < o.lo.y || z < o.lo.z || x > o.hi.x || y > o.hi.y || z > o.hi.z {
                 continue;
             }
@@ -978,7 +1034,7 @@ impl<'a> StaticCursor<'a> {
             let hi = origin.max(end) + DVec3::splat(m);
             self.sub.clear();
             for &idx in &self.near {
-                let o = &self.statics.objects[idx];
+                let o = self.statics.entry(idx);
                 if o.lo.x <= hi.x
                     && o.hi.x >= lo.x
                     && o.lo.y <= hi.y

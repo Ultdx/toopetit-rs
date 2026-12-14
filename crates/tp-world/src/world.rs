@@ -1412,13 +1412,8 @@ impl VoxelWorld {
     pub fn refresh_statics(&mut self) {
         if self.static_objects_dirty {
             self.kill_y = self.compute_kill_y();
-            let entries: Vec<_> = self
-                .objects
-                .values()
-                .filter(|o| o.mode == Mode::Static && o.volume.solid_count > 0)
-                .map(|o| o.as_static_entry())
-                .collect();
-            self.static_matter.set_objects(entries);
+            let (entries, whole) = self.static_entries();
+            self.static_matter.set_objects_and_whole(entries, whole);
             self.static_objects_dirty = false;
         }
         if self.terrain.static_dirty || !self.static_matter.has_terrain() {
@@ -1457,7 +1452,8 @@ impl VoxelWorld {
     }
 
     /// Unified raycast picking against static terrain, static objects, dynamic bodies, and the actors' parts (`pick` through their
-    /// voxels: an animated part has no body).
+    /// voxels: an animated part has no body). What a walker goes through (a bush its scatter rule says is not `solid`) does not stop it:
+    /// [`Self::raycast_whole`] meets that too.
     pub fn raycast(&self, origin: DVec3, dir: DVec3, max_dist_m: f64) -> Option<WorldRayHit> {
         self.raycast_past(origin, dir, max_dist_m, &[])
     }
@@ -1465,6 +1461,15 @@ impl VoxelWorld {
     /// [`Self::raycast`] past the objects of these names (a tool in hand, what is being put down) and past the actors of these ids, their
     /// parts and bodies with them.
     pub fn raycast_past(&self, origin: DVec3, dir: DVec3, max_dist_m: f64, ignore: &[&str]) -> Option<WorldRayHit> {
+        self.cast(origin, dir, max_dist_m, ignore, false)
+    }
+
+    /// [`Self::raycast_past`] that the plants one goes through stop too: what a tool takes, what a game asks to name.
+    pub fn raycast_whole(&self, origin: DVec3, dir: DVec3, max_dist_m: f64, ignore: &[&str]) -> Option<WorldRayHit> {
+        self.cast(origin, dir, max_dist_m, ignore, true)
+    }
+
+    pub(crate) fn cast(&self, origin: DVec3, dir: DVec3, max_dist_m: f64, ignore: &[&str], whole: bool) -> Option<WorldRayHit> {
         let skip = |id: ObjectId| {
             !ignore.is_empty()
                 && self.objects.get(id).is_some_and(|o| ignore.iter().any(|n| o.name == *n || o.name.strip_prefix(n).is_some_and(|rest| rest.starts_with('/'))))
@@ -1479,6 +1484,7 @@ impl VoxelWorld {
             &self.objects,
             self.terrain.origin,
             &skip,
+            whole,
         );
         let d = dir.normalize_or_zero();
         // (a regional object read through its design where its bricks are not generated, `regional.rs`)
@@ -1665,7 +1671,7 @@ impl VoxelWorld {
                 if op == ModifyOp::Remove {
                     let mut cur = self.static_matter.cursor();
                     let r_pad = DVec3::splat(radius_m + 0.05);
-                    cur.prepare(center - r_pad, center + r_pad, true, |_| false, false);
+                    cur.prepare_whole(center - r_pad, center + r_pad, true, |_| false, false);
                     let mut rng = tp_math::Mulberry32::from_u32(
                         (self.seed as u32)
                             .wrapping_add((self.tick as u32).wrapping_mul(2654435761))
@@ -2510,7 +2516,7 @@ impl VoxelWorld {
         let c = [(point.x * 100.0).floor(), (point.y * 100.0).floor(), (point.z * 100.0).floor()];
         let span = (rc as f64 + 1.0) * 0.01;
         let mut cur = self.static_matter.cursor();
-        cur.prepare(point - DVec3::splat(span), point + DVec3::splat(span), true, |_| false, false);
+        cur.prepare_whole(point - DVec3::splat(span), point + DVec3::splat(span), true, |_| false, false);
         let mut found = [false; 256];
         for z in -rc..=rc {
             for y in -rc..=rc {

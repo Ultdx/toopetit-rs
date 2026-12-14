@@ -501,7 +501,7 @@ impl ActiveApp {
         let fwd = DVec3::from_array(self.camera.forward());
         match self.active_tool {
             SandboxTool::Inspect => {
-                if let Some(hit) = self.world.reach(eye, fwd, 120.0) {
+                if let Some(hit) = self.world.reach_whole(eye, fwd, 120.0, &[]) {
                     self.set_toast(format!(
                         "Hit {:?} at {:.2} m (mat {})",
                         hit.target, hit.distance_m, hit.material
@@ -509,7 +509,7 @@ impl ActiveApp {
                 }
             }
             SandboxTool::Dig => {
-                if let Some(hit) = self.world.reach(eye, fwd, 80.0) {
+                if let Some(hit) = self.world.reach_whole(eye, fwd, 80.0, &[]) {
                     let t = Instant::now();
                     let radius_m = DIG_RADIUS.clamp(self.tool_sizes.dig_m);
                     if let CommandOutcome::Modify(rep) = self.world.apply_command(Command::Dig { center: hit.point, radius_m, material: None }) {
@@ -519,7 +519,7 @@ impl ActiveApp {
                 }
             }
             SandboxTool::Explode => {
-                if let Some(hit) = self.world.reach(eye, fwd, 120.0) {
+                if let Some(hit) = self.world.reach_whole(eye, fwd, 120.0, &[]) {
                     self.blast_seed = self.blast_seed.wrapping_add(1);
                     let (r, force) = (BLAST_RADIUS.clamp(self.tool_sizes.blast_m), 1600.0f64);
                     self.blast_seen(hit.point, r, force);
@@ -544,7 +544,7 @@ impl ActiveApp {
                 self.spawn_bullet();
             }
             SandboxTool::Ignite => {
-                if let Some(hit) = self.world.reach(eye, fwd, 80.0) {
+                if let Some(hit) = self.world.reach_whole(eye, fwd, 80.0, &[]) {
                     self.world.apply_command(Command::Ignite {
                         center: hit.point,
                         radius_m: 0.5,
@@ -553,7 +553,7 @@ impl ActiveApp {
                 }
             }
             SandboxTool::Water => {
-                if let Some(hit) = self.world.reach(eye, fwd, 80.0) {
+                if let Some(hit) = self.world.reach_whole(eye, fwd, 80.0, &[]) {
                     let fire_before = self.world.fire.len();
                     self.world.apply_command(Command::Douse {
                         center: hit.point,

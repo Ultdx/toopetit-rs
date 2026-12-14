@@ -128,7 +128,10 @@ pub enum ToolOutcome {
 /// A tool used along an aim; `seed` numbers its blasts (each a different crater). A dig's and a blast's radius are held within their limits.
 pub fn use_tool(world: &mut VoxelWorld, tool: &Tool, aim: &Aim, seed: u32) -> ToolOutcome {
     let dir = aim.dir.normalize_or_zero();
-    let Some(hit) = world.reach(aim.from, dir, aim.reach) else { return ToolOutcome::Nothing };
+    // (what cuts, burns or puts out takes the plants one goes through; what is put down goes behind them, and a shot)
+    let whole = matches!(tool, Tool::Dig { .. } | Tool::Explode { .. } | Tool::Slice | Tool::Ignite { .. } | Tool::Water { .. });
+    let hit = if whole { world.reach_whole(aim.from, dir, aim.reach, &[]) } else { world.reach(aim.from, dir, aim.reach) };
+    let Some(hit) = hit else { return ToolOutcome::Nothing };
     let refused = |o: CommandOutcome| match o {
         CommandOutcome::Refused(why) => ToolOutcome::Refused(why),
         CommandOutcome::Sent => ToolOutcome::Sent,

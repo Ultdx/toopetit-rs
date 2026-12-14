@@ -165,6 +165,7 @@ written again.
 | State of `VoxelWorld` | A mirror | One who comes after | A save |
 | --- | --- | --- | --- |
 | Terrain as generated, scattered and scene objects intact | makes them | makes them | makes them |
+| What stops a body, of a scattered plant (`solid`, `collider`) | made again from its rule | made again from its rule | made again from its rule |
 | Craters; edited bricks | `craters`, `bricks` | all of them | `craters`, `col/…` |
 | Objects made or changed, fragments, placed, constructions | `objects`, `regional` | whole | `obj/…` (cells, pose, motion, sleep, supports, lights) |
 | Objects and actors gone | `end`, `gone` | `gone` | `gone`, `actors-gone` |

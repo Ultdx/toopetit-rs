@@ -269,10 +269,14 @@ impl VolumeCache {
         self.0.lock().is_ok_and(|m| m.contains_key(id))
     }
 
+    /// The volume of `id`, if it is made.
+    pub(crate) fn held(&self, id: &str) -> Option<Arc<SparseVolume>> {
+        self.0.lock().ok().and_then(|m| m.get(id).cloned())
+    }
+
     /// The volume of `id`, made by `make` the first time (outside the lock: two threads asking at once may both make it, the first kept).
     pub(crate) fn get_or_make(&self, id: &str, make: impl FnOnce() -> SparseVolume) -> Arc<SparseVolume> {
-        let held = |c: &Self| c.0.lock().ok().and_then(|m| m.get(id).cloned());
-        if let Some(v) = held(self) {
+        if let Some(v) = self.held(id) {
             return v;
         }
         let made = Arc::new(make());
@@ -379,6 +383,9 @@ pub fn load_scene_with(id: &str, source: &dyn AssetSource, base: Palette) -> Res
     // Build an owned Palette and validate the scene against it.
     let mut palette = base;
     apply_scene_palette(&desc, &mut palette)?;
+    if let Some(t) = desc.terrain.as_mut() {
+        crate::plants::write_tints(t, desc.seed, &mut palette, &desc.prefabs)?;
+    }
     validate_scene(&desc, &palette)?;
 
     Ok(LoadedScene {
@@ -981,17 +988,18 @@ pub fn validate_terrain(
                 "{rw}: expected exactly one of generator or prefab"
             )));
         }
-        if rule.zone.is_some() && rule.outside.is_some() {
-            return Err(SceneError::validation(format!(
-                "{rw}: zone and outside are mutually exclusive"
-            )));
-        }
-        if let Some(zid) = rule.zone.as_deref().or(rule.outside.as_deref()) {
-            if !zone_ids.contains(zid) {
+        let density = rule.density_zone.as_ref().map(|d| &d.zone);
+        for zid in rule.zone.iter().chain(&rule.outside).chain(density) {
+            if !zone_ids.contains(zid.as_str()) {
                 return Err(SceneError::validation(format!(
                     "{rw}: unknown terrain zone '{zid}'"
                 )));
             }
+        }
+        if rule.zone.is_some() && rule.zone == rule.outside {
+            return Err(SceneError::validation(format!(
+                "{rw}: zone and outside are the same: only its soft edge is left"
+            )));
         }
         if let Some(ref pf) = rule.prefab {
             let p = prefabs
