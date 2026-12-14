@@ -5725,3 +5725,26 @@ old one under another name, then in 0.8 s as before. A load measured on a new pr
 
 **Left:** step 2 (regions of the terrain, `palette.md`). Vehicles read from another scene still take entries of the world's. Through a pane of one model, another model's cells of the same byte are
 not drawn. Four transparent and four glowing colours a model are known to light for what they are. The game that asked was not built on this branch.
+
+### Session 53 — 14/12/2026 : Four Lots Brought Together, and 16 km From the Origin
+
+**Asked:** the lots E (plants), F (matters), C (rocks) and D (palettes) above in one engine; a game plans an island 16 km in radius: what does the engine lose there?
+
+**Where they met:**
+- A tinted plant keeps what its look asks of its matter: its leaves let the sun through as the others'.
+- What a look asks of its matter close to goes by `look_rows` and `layer_words`: a model's own colours have it too (`lookPart`).
+- `cut` follows the first recipe that moves walls: the shader has room for one frame.
+- The stripes of gentle slopes (Lot F found them): what the displacement adds over the relief is its surface for two voxels, then the rock.
+- Tools that dig, cut, burn or put out take the soft plants they meet; a vehicle finds its place among them.
+
+**Found by the game's tests, by none of ours:** two rules that scatter one model share its volume; made under the name of the rule that asked, it was awaited under the other's, and 41 columns
+of 469 never had their objects: trees seen, not met. `two_rules_of_one_model_both_grow` fails without the fix.
+
+**Checked:** the whole suite, 605 passed, 20 ignored, none failed. Shaders 62/62. `gen-parity`, cells apart of 15.9 million: `test-cliffs` 22, `test-rocks` 67, `test-matters` and `test-light` 17; under
+10 cm of snow 1,023, 3,302, 1,268. The game's 13 tests on foot; its cove as before, without the lines on its beach.
+
+**16 and 64 km away** (`far_places`): 150 columns of 150 the same; sixteen crates in piles within 4 mm of where they should lie, asleep, as by the origin, and 1 to 32 km from the host's focus as
+well. Pictures of `test-matters` and `test-plants` as by the origin. `lab` and `test-cloth` are darker there: the lamp of a scene that has none stands at the world's origin. Not looked at: the finest
+`grain` (2 to 12 mm) close to, whose place is told in `f32` metres, a step of 1 mm past 8 km.
+
+**Left:** no frame time of the four together on a calm machine.
