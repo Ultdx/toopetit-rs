@@ -112,6 +112,18 @@ takes the place of what is lost, lit by the sun and the sky (0.46 at noon). So:
 - **Left as it was**: the water knows the clouds' shadow, not a cliff's. The sun glitters, and foam is white, on water a cliff keeps in the shade, and a stronger
   `sun` shows it more.
 
+## The passes, and what they cost
+
+- **The lighting is a compute pass by tiles of 8 × 8** (`litTiles` of `ray_phase42.wgsl` and its cel-shaded twin; `fn lit` a pixel). Drawn by a triangle over
+  the screen, the same program took a third longer (RTX 2070, 15/12/2026).
+- **What it would trace or read many times goes before it, in passes of its own** (`shadow_rays.rs`, `TilePass`), which it reads in images bound where the
+  others have the light cache and the beams: the near lamps' and the bodies' shadow rays (`shadeRays`, where the light grids hold the rest), what matter has
+  close to (`closeTiles`: the turn of the surface, the cut of the rock, the sun through it). Each cost 3 to 10 times more in the lighting's own program,
+  the largest: a lamp's shadow ray per pixel took 14 ms of it, 1 to 2 in its pass. Something new that loops or traces per pixel goes there too.
+- **The two light grids take turns**, one image in two each once lit; a window that moves is worked out at once.
+- **The frame budget counts the nodes made** (their batch timed on the card, `card_ms`): it lets go first of the nodes the eye can hardly tell apart
+  (`fine_parents`, 4 to 96 parents a frame), and bounds every batch by the room the passes leave (`most_parents`, 24 at least), before the resolution.
+
 ## For code
 
 - `tp_scene::light`: the specs, their checks, and the same with nothing missing (`SceneLight::of`, `SceneTone::of`, `WaterLook::of`), every default a named

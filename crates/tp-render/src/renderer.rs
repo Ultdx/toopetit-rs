@@ -39,6 +39,7 @@ use crate::blades::{BladeLook, BladesPassGpu};
 use crate::effects::{BoltsPassGpu, EffectsPassGpu};
 use crate::styles::{OutlinePassGpu, PaintPassGpu};
 use crate::particles::ParticlePassGpu;
+use crate::shadow_rays::TilePass;
 use crate::skins::{SkinCamera, SkinOptions, SkinsGpu};
 use crate::surfaces::{FoliagePassGpu, SurfaceTilesGpu, TuftsPassGpu};
 use crate::timer::{FrameTimings, PassTimer};
@@ -526,16 +527,18 @@ pub struct VoxelRenderer {
     ray_view_layout: wgpu::BindGroupLayout,
     /// The lighting pass with cel shading (phase 36.2, `LIT_TOON`), and its uniform (`T`: share, bands, edge; highlight, rim;
     /// the shadow's tint).
-    ray_toon_pipe: wgpu::RenderPipeline,
+    ray_toon_pipe: wgpu::ComputePipeline,
     toon_buf: wgpu::Buffer,
     view_tile_pipe: ViewPipes,
     view_tile_smooth_pipe: ViewPipes,
-    ray_pipe: wgpu::RenderPipeline,
+    ray_pipe: wgpu::ComputePipeline,
     /// What the scene asks of the matters seen close, and the lighting pass compiled with it (`MATTERS`; its cel-shaded twin), made when first drawn.
     close_up: crate::close_up::CloseUp,
     close_pipes: [RayPipe; 2],
     /// The lighting pass and its cel-shaded variant for an image with characters drawn by a skin, made with the first of them.
     skin_pipes: [RayPipe; 2],
+    /// Before the lighting pass: the lamps' and the bodies' shadow rays, then what matter has close to.
+    tile_passes: [TilePass; 2],
 
     view_a: wgpu::Texture,
     view_b: wgpu::Texture,
@@ -600,6 +603,7 @@ impl VoxelRenderer {
             &view_tile_layout,
         )?;
         let ray_pipe = build_ray_pipe(device, &mut shaders, &ray_layout, &ray_view_layout)?;
+        let tile_passes = [TilePass::shadow_rays(device, &mut shaders, &ray_layout)?, TilePass::close_up(device, &mut shaders, &ray_layout)?];
         let ray_toon_pipe = build_ray_pipe_of(device, &mut shaders, &ray_layout, &ray_view_layout, "ray_phase42_toon")?;
         let toon_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tp-toon-u"),
@@ -712,6 +716,7 @@ impl VoxelRenderer {
             close_up: Default::default(),
             close_pipes: [RayPipe::of(false), RayPipe::of(false)],
             skin_pipes: [RayPipe::of(true), RayPipe::of(true)],
+            tile_passes,
             view_a,
             view_b,
             hit_depth,
@@ -1501,6 +1506,9 @@ impl VoxelRenderer {
                     .map(|p| self.view_tile_smooth_pipe = p)
                 }
                 "ray_phase42" => {
+                    if let (Ok(a), Ok(b)) = (TilePass::shadow_rays(device, &mut self.shaders, &self.ray_layout), TilePass::close_up(device, &mut self.shaders, &self.ray_layout)) {
+                        self.tile_passes = [a, b];
+                    }
                     build_ray_pipe(device, &mut self.shaders, &self.ray_layout, &self.ray_view_layout)
                         .map(|p| (self.ray_pipe, self.skin_pipes[0], self.close_pipes[0]) = (p, RayPipe::of(true), RayPipe::of(false)))
                 }
@@ -1654,6 +1662,7 @@ impl VoxelRenderer {
         // rebuilds the image at the canvas's size, the tree's detail in every mode)
         let best = self.options.post.reconstruct_scale;
         self.budget.frame(&self.options.budget, self.frame, self.last_load, best, reconstructed);
+        (self.tree_lod.fine_parents, self.tree_lod.most_parents) = self.budget.parents(&self.options.budget);
         let scale = if reconstructed {
             self.budget.resolution(&self.options.budget, best).clamp(0.5, 1.0)
         } else {
@@ -1897,13 +1906,21 @@ impl VoxelRenderer {
             1.5 + 40_000.0,
         ];
 
+        let rays_apart = self.options.light_grid && (self.options.view_mode < 3 || self.options.view_mode == 7) && (p.light_count > 0 || p.mover_info[0] > 0.0);
         // Previous frame camera for lightCache reprojection.
         let pc = &self.post.prev_cam;
         p.prev_eye = [
             pc.eye[0] as f32,
             pc.eye[1] as f32,
             pc.eye[2] as f32,
-            if pc.valid && !self.options.light_grid { 2.0 } else { 0.0 },
+            // (1: the light grids hold the rest, the lamps' and the bodies' rays traced by their own pass, `shadow_rays.rs`)
+            if rays_apart {
+                1.0
+            } else if pc.valid && !self.options.light_grid {
+                2.0
+            } else {
+                0.0
+            },
         ];
         p.prev_forward = [pc.forward[0], pc.forward[1], pc.forward[2], pc.fov];
         p.prev_right = [pc.right[0], pc.right[1], pc.right[2], pc.aspect];
@@ -2248,6 +2265,25 @@ impl VoxelRenderer {
             );
         }
 
+        // Pass 6b: the lamps' and the bodies' shadow rays, which the lighting pass reads in place of its cache.
+        let view = [&self.view_a, &self.view_b];
+        if rays_apart {
+            self.tile_passes[0].encode(device, &mut encoder, &ray_group_main, view, None, [tw, th], &mut self.timer);
+        }
+        // Pass 6c: what matter has close to, its group 0 with the view's depth in place of the beams, which are the view's alone.
+        if self.close_up.wanted {
+            let group = self.build_ray_group(device, &self.hit_depth, &self.light_caches[light_read_idx], self.lighting.active_sun_near(), self.lighting.active_sun_far());
+            self.tile_passes[1].encode(device, &mut encoder, &group, view, Some(&self.lighting.contact_buf), [tw, th], &mut self.timer);
+        }
+        // (the lighting's own group: those two passes' images in place of its cache and of the beams)
+        let ray_group_main = self.build_ray_group(
+            device,
+            if self.close_up.wanted { self.tile_passes[1].image() } else { &self.lighting.beam_none },
+            if rays_apart { self.tile_passes[0].image() } else { &self.light_caches[light_read_idx] },
+            self.lighting.active_sun_near(),
+            self.lighting.active_sun_far(),
+        );
+
         // Pass 7: Main Phase 42 shading + shadow + lighting ray pass (`ray_phase42.wgsl`).
         {
             let sv_buf = if use_tiles {
@@ -2277,6 +2313,8 @@ impl VoxelRenderer {
                 ];
                 queue.write_buffer(&self.toon_buf, 0, bytemuck::cast_slice(&u));
             }
+            let scene_view = self.scene_tex.create_view(&Default::default());
+            let light_out_view = self.light_caches[light_write_idx].create_view(&Default::default());
             let ray_bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("tp-ray-bg1"),
                 layout: &self.ray_view_layout,
@@ -2289,45 +2327,19 @@ impl VoxelRenderer {
                     wgpu::BindGroupEntry { binding: 6, resource: self.lighting.sun_world_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: sv_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 8, resource: self.lighting.contact_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&scene_view) },
+                    wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&light_out_view) },
                 ],
             });
-            let scene_view = self.scene_tex.create_view(&Default::default());
-            let light_out_view = self.light_caches[light_write_idx].create_view(&Default::default());
-            let ts = self.timer.render_writes("rays");
-            let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("rays"),
-                color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &scene_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &light_out_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 0.0, a: -1.0 }),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                ],
-                depth_stencil_attachment: None,
-                timestamp_writes: ts,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let ts = self.timer.compute_writes("rays");
+            let mut cp = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rays"), timestamp_writes: ts });
             let plain = if toon { &self.ray_toon_pipe } else { &self.ray_pipe };
             let plain = self.close_pipes[toon as usize].made.as_ref().filter(|_| self.close_up.wanted).unwrap_or(plain);
             let skinned = self.skin_pipes[toon as usize].made.as_ref().filter(|_| self.skins.count().1 > 0);
-            rp.set_pipeline(skinned.unwrap_or(plain));
-            rp.set_bind_group(0, &ray_group_main, &[]);
-            rp.set_bind_group(1, &ray_bg1, &[]);
-            rp.draw(0..3, 0..1);
+            cp.set_pipeline(skinned.unwrap_or(plain));
+            cp.set_bind_group(0, &ray_group_main, &[]);
+            cp.set_bind_group(1, &ray_bg1, &[]);
+            cp.dispatch_workgroups(tw.div_ceil(8), th.div_ceil(8), 1);
         }
 
         // Pass 7a: grains, debris and dust in flight, over the rays' image as the oracle draws them in the rays pass (not in the
@@ -2610,8 +2622,12 @@ impl VoxelRenderer {
         // (without timestamp queries, the time between frames: the budget then follows the frame rate itself)
         let now = std::time::Instant::now();
         let frame_ms = self.last_frame_at.map_or(f64::NAN, |t| (now - t).as_secs_f64() * 1000.0);
+        // (the nodes made beside the passes, timed with their batch: half of a walk's frame once, which the budget knew nothing of)
+        let (making, made) = self.tree_lod.terrain.as_ref().filter(|_| generated_nodes > 0).map_or((0.0, 0), |t| (t.gpu_gen.card_ms, t.gpu_gen.card_nodes));
         self.last_load = crate::budget::FrameLoad {
-            gpu_ms: if timings.total_gpu_ms > 0.0 { timings.total_gpu_ms } else { frame_ms },
+            gpu_ms: if timings.total_gpu_ms > 0.0 { timings.total_gpu_ms + making } else { frame_ms },
+            making_ms: if timings.total_gpu_ms > 0.0 { making } else { 0.0 },
+            made,
             frame_ms,
             tree_ms: cpu_step_ms + cpu_sync_ms,
         };
@@ -2766,7 +2782,17 @@ fn create_view_tile_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 fn create_ray_view_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let f = wgpu::ShaderStages::FRAGMENT;
+    let f = wgpu::ShaderStages::COMPUTE;
+    let image = |binding: u32| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: f,
+        ty: wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format: wgpu::TextureFormat::Rgba16Float,
+            view_dimension: wgpu::TextureViewDimension::D2,
+        },
+        count: None,
+    };
     let buf = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: f,
@@ -2806,6 +2832,8 @@ fn create_ray_view_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             buf(6, wgpu::BufferBindingType::Uniform),
             buf(7, wgpu::BufferBindingType::Storage { read_only: true }),
             buf(8, wgpu::BufferBindingType::Uniform),
+            image(11),
+            image(12),
         ],
     })
 }
@@ -2849,7 +2877,7 @@ fn build_ray_pipe(
     shaders: &mut ShaderLibrary,
     ray_layout: &wgpu::BindGroupLayout,
     ray_view_layout: &wgpu::BindGroupLayout,
-) -> Result<wgpu::RenderPipeline, RenderError> {
+) -> Result<wgpu::ComputePipeline, RenderError> {
     build_ray_pipe_of(device, shaders, ray_layout, ray_view_layout, RAYS[0])
 }
 
@@ -2859,8 +2887,8 @@ const RAYS: [&str; 2] = ["ray_phase42", "ray_phase42_toon"];
 /// The lighting pass for what only some images need: characters drawn by a skin (`SKINS`), matters seen close (`MATTERS`). Two seconds of the
 /// driver's, hence by a thread.
 struct RayPipe {
-    made: Option<wgpu::RenderPipeline>,
-    coming: Option<Arc<Mutex<Option<wgpu::RenderPipeline>>>>,
+    made: Option<wgpu::ComputePipeline>,
+    coming: Option<Arc<Mutex<Option<wgpu::ComputePipeline>>>>,
     skins: bool,
     /// Made with what is seen close.
     close: bool,
@@ -2909,48 +2937,24 @@ fn build_ray_pipe_of(
     ray_layout: &wgpu::BindGroupLayout,
     ray_view_layout: &wgpu::BindGroupLayout,
     name: &str,
-) -> Result<wgpu::RenderPipeline, RenderError> {
+) -> Result<wgpu::ComputePipeline, RenderError> {
     Ok(ray_pipe_of(device, shaders.load(device, name)?, [ray_layout, ray_view_layout], false, false))
 }
 
 /// `skins`: what the characters drawn by a skin need of it is in (`SKINS`); `close`: what is seen close (`MATTERS`, `close_up.rs`).
-fn ray_pipe_of(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: [&wgpu::BindGroupLayout; 2], skins: bool, close: bool) -> wgpu::RenderPipeline {
+fn ray_pipe_of(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: [&wgpu::BindGroupLayout; 2], skins: bool, close: bool) -> wgpu::ComputePipeline {
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("tp-ray-pl"),
         bind_group_layouts: &layouts.map(Some),
         immediate_size: 0,
     });
     let constants = [("SKINS", f64::from(u8::from(skins))), ("MATTERS", f64::from(u8::from(close)))];
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some("tp-ray-pipe"),
         layout: Some(&pl),
-        vertex: wgpu::VertexState {
-            module,
-            entry_point: Some("vs"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module,
-            entry_point: Some("fs"),
-            targets: &[
-                Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                }),
-                Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                }),
-            ],
-            compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
-        }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
+        module,
+        entry_point: Some("litTiles"),
+        compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },
         cache: None,
     })
 }
@@ -3005,7 +3009,7 @@ fn create_frame_targets(
     let scene_tex = mk(
         "tp-scene",
         wgpu::TextureFormat::Rgba16Float,
-        wgpu::TextureUsages::RENDER_ATTACHMENT
+        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
     );
@@ -3018,12 +3022,12 @@ fn create_frame_targets(
         mk(
             "tp-light-cache-0",
             wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         ),
         mk(
             "tp-light-cache-1",
             wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         ),
     ];
     let tiles = (w.div_ceil(8) * h.div_ceil(8)).max(1) as u64;

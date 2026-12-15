@@ -61,6 +61,8 @@ const DSP_TABLE: usize = 44 * 30;
 const DSP_TABLE_SHARED: usize = 2400;
 /// The recipes a node may read (`DSP_SIDES`).
 const DSP_SIDES: usize = 4;
+/// A batch's two timestamps.
+const CLOCK_BYTES: u64 = 16;
 /// The columns of a displaced node and their border (19 by 19).
 const DSP_COLUMNS: usize = 361;
 /// Nodes in a batch at most with a displacement: its cells cost more.
@@ -311,7 +313,12 @@ pub struct GpuTerrainGen {
 
     // Non-blocking async GPU node generation: the batches in flight, the oldest first, and their readback buffers to use again.
     pending_async: VecDeque<PendingAsyncBatch>,
+    /// What the card takes for a batch (two timestamps, resolved here, read with the batch), and how long their tick is (ns); none where it has no such thing.
+    clock: Option<(wgpu::QuerySet, wgpu::Buffer, f64)>,
     read_spare: Vec<wgpu::Buffer>,
+    /// The card's time for the last batch read back (ms), and its nodes.
+    pub card_ms: f64,
+    pub card_nodes: usize,
 
     bind_layout: wgpu::BindGroupLayout,
     main_pipeline: wgpu::ComputePipeline,
@@ -915,7 +922,19 @@ impl GpuTerrainGen {
             near_allocs: FxHashMap::default(),
             near_sending: Vec::new(),
             pending_async: VecDeque::new(),
+            clock: ctx.caps.timestamp_query.then(|| {
+                let set = ctx.device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("terrain-gen-clock"), ty: wgpu::QueryType::Timestamp, count: 2 });
+                let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("terrain-gen-clock"),
+                    size: CLOCK_BYTES,
+                    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                });
+                (set, buf, ctx.caps.timestamp_period_ns as f64)
+            }),
             read_spare: Vec::new(),
+            card_ms: 0.0,
+            card_nodes: 0,
             bind_layout,
             main_pipeline,
             corners_pipeline,
@@ -1804,11 +1823,11 @@ impl GpuTerrainGen {
         let corners_buf = self.corners_buf.as_ref().unwrap();
         let copy_bytes = (m * REC_BYTES) as u64;
         // (its own readback buffer, given back once read; the others are shared: each submission reads what was written before it)
-        let read_buf = match self.read_spare.iter().position(|b| b.size() >= copy_bytes) {
+        let read_buf = match self.read_spare.iter().position(|b| b.size() >= copy_bytes + CLOCK_BYTES) {
             Some(i) => self.read_spare.swap_remove(i),
             None => ctx.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("terrain-gen-readback-async"),
-                size: (m.max(256).next_power_of_two() * REC_BYTES) as u64,
+                size: (m.max(256).next_power_of_two() * REC_BYTES) as u64 + CLOCK_BYTES,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -1859,7 +1878,11 @@ impl GpuTerrainGen {
         {
             let mut cp = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("tree-gen"),
-                timestamp_writes: None,
+                timestamp_writes: self.clock.as_ref().map(|(set, ..)| wgpu::ComputePassTimestampWrites {
+                    query_set: set,
+                    beginning_of_pass_write_index: Some(0),
+                    end_of_pass_write_index: Some(1),
+                }),
             });
             cp.set_bind_group(0, &bg, &[]);
             cp.set_pipeline(&self.corners_pipeline);
@@ -1868,11 +1891,15 @@ impl GpuTerrainGen {
             cp.dispatch_workgroups(gx, gy, 1);
         }
         enc.copy_buffer_to_buffer(out_buf, 0, &read_buf, 0, copy_bytes);
+        if let Some((set, buf, _)) = &self.clock {
+            enc.resolve_query_set(set, 0..2, buf, 0);
+            enc.copy_buffer_to_buffer(buf, 0, &read_buf, copy_bytes, CLOCK_BYTES);
+        }
         ctx.queue.submit(Some(enc.finish()));
 
         let (tx, rx) = mpsc::channel();
         read_buf
-            .slice(0..copy_bytes)
+            .slice(0..copy_bytes + CLOCK_BYTES)
             .map_async(wgpu::MapMode::Read, move |res| {
                 let _ = tx.send(res);
             });
@@ -1908,6 +1935,12 @@ impl GpuTerrainGen {
             return Some(Err(RenderError::BufferMap(format!("{e:?}"))));
         }
 
+        if let Some((.., tick)) = &self.clock {
+            let mapped = read_buf.slice(pending.copy_bytes..pending.copy_bytes + CLOCK_BYTES).get_mapped_range();
+            let t: &[u64] = bytemuck::cast_slice(&mapped);
+            self.card_ms = t[1].saturating_sub(t[0]) as f64 * tick * 1e-6;
+            self.card_nodes = pending.count;
+        }
         let slice = read_buf.slice(0..pending.copy_bytes);
         let mapped = slice.get_mapped_range();
         let raw: &[u8] = &mapped;

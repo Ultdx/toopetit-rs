@@ -30,6 +30,8 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
   reads a look an object may have by `lookAt` and `lookPart`, never `P.looks` itself.
 - **What a scene may ask for**, each optional and free where it is not asked: its light and its sea (`lighting.md`), several rocks and cracked ground (`terrain.md`), plants one
   goes through, sized, tinted, leaning (`plants.md`), worn edges, grain, leaves against the sun, a wet shore (`matters.md`).
+- **Per-pixel work in compute, by tiles** (`lighting.md`): the lighting is a compute pass; what loops or traces per pixel goes in a pass of its own before it (`TilePass`):
+  in the lighting's program, the largest, it cost 3 to 10 times more.
 - **No heavyweight ECS** in the engine core: use spatial structs, `slotmap` / generational integer handles, contiguous brick slabs, and `rayon`.
 - **Single volumetric format:** `16³` voxel bricks (`VOXEL = 0.01 m`, `BRICK = 16`, `CHUNK = 64`), uniform bricks with zero cell storage, `2³` octahedral normals (`1024 B/brick`), `4³` occupancy masks (`u64`), continuous per-pixel LOD brick tree.
 - **Zero-mirror threading:** Simulation owns copy-on-write brick slabs (`Arc` + atomic revision); renderer reads versioned slabs directly into GPU staging rings.

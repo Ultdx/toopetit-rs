@@ -143,11 +143,11 @@ mod tests {
     use super::*;
     use crate::shaders::ShaderLibrary;
 
-    /// The code they are drawn by, in a ray shader: from its heading to the vertex stage.
+    /// The code they are drawn by, in a ray shader: from its heading to the lighting itself.
     fn code(name: &str) -> String {
         let s = ShaderLibrary::new(ShaderLibrary::default_dir()).read_source(name).unwrap().replace("\r\n", "\n");
         let from = s.find("// ---- The matters seen close").unwrap_or_else(|| panic!("{name}: its heading"));
-        s[from..s.find("@vertex fn vs(").unwrap()].to_string()
+        s[from..s.find("// The lighting of a pixel. By tiles").unwrap()].to_string()
     }
 
     #[test]

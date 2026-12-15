@@ -31,6 +31,7 @@ pub mod renderer;
 mod scene_look;
 pub mod shaders;
 pub mod shadow_boxes;
+mod shadow_rays;
 pub mod skins;
 pub mod basins;
 pub mod splashes;
@@ -77,5 +78,5 @@ pub use weather_frame::{Atmosphere, OVERCAST, WeatherFrame, WeatherFrameState, W
 pub use water::{SeaMapData, TILE_FLOATS, ViewCamera, WATER_FLOATS, WaterPassGpu};
 pub use water_pbf::WaterPbfGpu;
 pub use tree_lod::{
-    BrickGpuJob, DEFAULT_DETAIL_RAD, LodTrace, RenderTreeLod, TREE_ASKED_WORDS, TerrainRuntime, want_key,
+    BrickGpuJob, DEFAULT_DETAIL_RAD, LodTrace, RenderTreeLod, StepParts, TREE_ASKED_WORDS, TerrainRuntime, want_key,
 };

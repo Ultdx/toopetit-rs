@@ -661,15 +661,29 @@ fn lyRows(l: i32, start: i32, k: i32) -> LyRows {
 fn lyCorner(i: vec3i, s: i32) -> f32 { return f32(pcg3(i + vec3i(s * 7919, s * 104729, s * 1299709)) >> 8u) / 16777216.0; }
 // (its value and its gradient along x, y, z: Quilez's analytic derivatives of the quintic interpolation; computed for the layers in relief
 // only, nothing measurable was saved, 23/11)
+// The hashes of the four corners of a cell's face (pcg3 of each, its products by place shared: h its first product, at the cell and at the next one).
+struct LyCorners { a: vec4u, b: vec4u };
+fn lyHash4(x: vec4u, y: vec4u, z: u32) -> vec4u {
+  var a = x + y * z; var b = y + z * a; var c = z + a * b;
+  a ^= a >> vec4u(16u); b ^= b >> vec4u(16u); c ^= c >> vec4u(16u);
+  return a + b * c;
+}
+fn lyCorners(i: vec3i, s: i32) -> LyCorners {
+  let h = bitcast<vec3u>(i + vec3i(s * 7919, s * 104729, s * 1299709)) * 1664525u + 1013904223u; let k = h + 1664525u;
+  let x = vec4u(h.x, k.x, h.x, k.x); let y = vec4u(h.y, h.y, k.y, k.y);
+  return LyCorners(lyHash4(x, y, h.z), lyHash4(x, y, k.z));
+}
+// (the sum of a cell's eight corners, a the four at its low z, b the four at its high one, by the weights u: its value, its slopes along u)
+fn lyBlend(a: vec4f, b: vec4f, u: vec3f) -> vec4f {
+  let m = mix(a, b, u.z); let d = b - a;
+  return vec4f(mix(mix(m.x, m.y, u.x), mix(m.z, m.w, u.x), u.y), mix(m.y - m.x, m.w - m.z, u.y), mix(m.z - m.x, m.w - m.y, u.x), mix(mix(d.x, d.y, u.x), mix(d.z, d.w, u.x), u.y));
+}
 fn lyValue(p: vec3f, s: i32) -> vec4f {
-  let i = vec3i(floor(p)); let f = fract(p);
+  let f = fract(p); let h = lyCorners(vec3i(floor(p)), s);
   let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0); let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
-  let a = lyCorner(i, s); let b = lyCorner(i + vec3i(1, 0, 0), s); let c = lyCorner(i + vec3i(0, 1, 0), s); let d = lyCorner(i + vec3i(1, 1, 0), s);
-  let e = lyCorner(i + vec3i(0, 0, 1), s); let g = lyCorner(i + vec3i(1, 0, 1), s); let k = lyCorner(i + vec3i(0, 1, 1), s); let m = lyCorner(i + vec3i(1, 1, 1), s);
-  let k1 = b - a; let k2 = c - a; let k3 = e - a; let k4 = a - b - c + d; let k5 = a - c - e + k; let k6 = a - b - e + g; let k7 = -a + b + c - d + e - g - k + m;
-  let v = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
-  let dv = du * vec3f(k1 + k4 * u.y + k6 * u.z + k7 * u.y * u.z, k2 + k5 * u.z + k4 * u.x + k7 * u.z * u.x, k3 + k6 * u.x + k5 * u.y + k7 * u.x * u.y);
-  return vec4f(2.0 * v - 1.0, 2.0 * dv);
+  // (a hash's 23 high bits as a number from 1 to 2: a conversion costs four of the other steps)
+  let v = lyBlend(bitcast<vec4f>((h.a >> vec4u(9u)) | vec4u(0x3f800000u)), bitcast<vec4f>((h.b >> vec4u(9u)) | vec4u(0x3f800000u)), u);
+  return vec4f(2.0 * v.x - 3.0, 2.0 * du * v.yzw);
 }
 // (a ramp from a to b, decreasing when a > b, smoothed: a mask's part)
 fn lyRamp(a: f32, b: f32, x: f32) -> f32 { let u = clamp((x - a) / (b - a), 0.0, 1.0); return u * u * (3.0 - 2.0 * u); }
@@ -690,20 +704,19 @@ fn lyFbm(p: vec3f, s: i32, n: i32, foot: f32, per: f32, ridged: bool) -> vec4f {
 }
 // (phase 42.1) A gradient noise and its gradient (Perlin's, the analytic derivatives of the quintic interpolation), times 2: the value
 // noise's spread; a corner's gradient from one hash (three fields of ten bits, -1 to 1).
-fn lyGrad(i: vec3i, s: i32) -> vec3f { let h = pcg3(i + vec3i(s * 7919, s * 104729, s * 1299709)); return vec3f(f32(h & 1023u), f32((h >> 10u) & 1023u), f32((h >> 20u) & 1023u)) / 511.5 - 1.0; }
+// (ten bits of a hash as a number from -1 to 1, its exponent set by hand)
+fn lyTen(h: vec4u) -> vec4f { return bitcast<vec4f>((h & vec4u(0x7fe000u)) | vec4u(0x40000000u)) - 2.9990234; }
 fn lyGradient(p: vec3f, s: i32) -> vec4f {
-  // (its corners summed one by one, each by its weight and the weight's derivatives along u: few values live at once)
-  let i = vec3i(floor(p)); let w = fract(p);
+  let w = fract(p); let h = lyCorners(vec3i(floor(p)), s);
   let u = w * w * w * (w * (w * 6.0 - 15.0) + 10.0); let du = 30.0 * w * w * (w * (w - 2.0) + 1.0);
-  var v = 0.0; var gi = vec3f(0.0); var dvu = vec3f(0.0);
-  for (var c = 0; c < 8; c++) {
-    let o = vec3i(c & 1, (c >> 1) & 1, c >> 2); let oc = vec3f(o);
-    let g = lyGrad(i + o, s); let vc = dot(g, w - oc);
-    let wt = select(1.0 - u, u, o == vec3i(1)); let sg = 2.0 * oc - 1.0; let k = wt.x * wt.y * wt.z;
-    v += k * vc; gi += k * g; dvu += vc * sg * vec3f(wt.y * wt.z, wt.x * wt.z, wt.x * wt.y);
-  }
-  let dv = gi + du * dvu;
-  return 2.0 * vec4f(v, dv);
+  let ax = lyTen(h.a << vec4u(13u)); let ay = lyTen(h.a << vec4u(3u)); let az = lyTen(h.a >> vec4u(7u));
+  let bx = lyTen(h.b << vec4u(13u)); let by = lyTen(h.b << vec4u(3u)); let bz = lyTen(h.b >> vec4u(7u));
+  let wx = vec4f(w.x, w.x - 1.0, w.x, w.x - 1.0); let wy = vec4f(w.y, w.y, w.y - 1.0, w.y - 1.0);
+  let v = lyBlend(ax * wx + ay * wy + az * w.z, bx * wx + by * wy + bz * (w.z - 1.0), u);
+  // (the corners' gradients by their weights)
+  let k = vec4f(1.0 - u.x, u.x, 1.0 - u.x, u.x) * vec4f(1.0 - u.y, 1.0 - u.y, u.y, u.y); let ka = k * (1.0 - u.z); let kb = k * u.z;
+  let g = vec3f(dot(ka, ax) + dot(kb, bx), dot(ka, ay) + dot(kb, by), dot(ka, az) + dot(kb, bz));
+  return 2.0 * vec4f(v.x, g + du * v.yzw);
 }
 // (its fractal sum: each octave turned by a fixed rotation (orthonormal) and doubled, no octave along another's axes, faded under the pixel
 // as lyFbm; its gradient per unit of p back through the rotations, the transpose of their product)
@@ -1430,39 +1443,43 @@ var<private> closeCurve: f32 = 0.0;
 var<private> closeSun: f32 = 0.0;
 // (and the shade of its block of rock, how deep in a fissure it is)
 var<private> closeCut: vec2f = vec2f(0.0);
-// The point the view's pass met through pixel q (as far as the view goes where it met nothing).
-fn closeSeen(q: vec2i) -> vec3f {
-  let at = vec2f(q) + 0.5 + P.jitter.xy;
-  let s = vec2f(at.x / P.resolution.x * 2.0 - 1.0, 1.0 - at.y / P.resolution.y * 2.0) * vec2f(P.resolution.x / P.resolution.y, 1.0);
-  return P.eye.xyz + normalize(P.forward.xyz + P.fov * (s.x * P.right.xyz + s.y * P.up.xyz)) * textureLoad(viewA, q, 0).w;
-}
 // How the surface turns about p (normal n, t m away) over reach m, read in the image: points of its plane all around, and how far under it or over
 // it the surface is seen there. What passes in front is left out; what is far behind is past an edge. (never under three pixels, gone where that
 // is three times the reach: a far crest is no drawn line)
+// (all of it along the camera's axes, the point seen through a pixel from the view's depth, which this pass has where the others have the beams: twelve
+// points a pixel, worked out in the world and read in `viewA`, took 0.65 ms, a seventh of the pass)
+fn alongEye(v: vec3f) -> vec3f { return vec3f(dot(v, P.right.xyz), dot(v, P.up.xyz), dot(v, P.forward.xyz)); }
+// (four points at once, their reads side by side and nothing decided between two of them: one after the other, each waited for the last's)
+fn curveSeen(q: vec2f) -> f32 { return textureLoad(beam, vec2i(clamp(q, vec2f(0.0), P.resolution - 1.0)), 0).r; }
+fn curveFour(at: vec3f, a: vec3f, b: vec3f, n: vec3f, wide: vec2f, slack: f32, r: f32, t: f32, x: vec4f, y: vec4f, l: vec4f) -> vec3f {
+  let vx = at.x + a.x * x + b.x * y; let vy = at.y + a.y * x + b.y * y; let vz = max(at.z + a.z * x + b.z * y, vec4f(0.05));
+  let sx = vx / (wide.x * vz); let sy = vy / (wide.y * vz);
+  let qx = floor((0.5 + 0.5 * sx) * P.resolution.x - P.jitter.x); let qy = floor((0.5 - 0.5 * sy) * P.resolution.y - P.jitter.y);
+  let d = vec4f(curveSeen(vec2f(qx.x, qy.x)), curveSeen(vec2f(qx.y, qy.y)), curveSeen(vec2f(qx.z, qy.z)), curveSeen(vec2f(qx.w, qy.w)));
+  let z = P.depthFar * P.depthNear / (P.depthFar - d * (P.depthFar - P.depthNear)); let behind = (z / vz - 1.0) * t;
+  let cx = ((qx + 0.5 + P.jitter.x) / P.resolution.x * 2.0 - 1.0) * wide.x * z; let cy = (1.0 - (qy + 0.5 + P.jitter.y) / P.resolution.y * 2.0) * wide.y * z;
+  let m = l * r; let off = (cx - at.x) * n.x + (cy - at.y) * n.y + (z - at.z) * n.z;
+  let use4 = select(vec4f(0.0), vec4f(1.0), (abs(sx) < vec4f(0.999)) & (abs(sy) < vec4f(0.999)) & (vz > vec4f(0.05)) & (behind >= vec4f(-slack)));
+  return vec3f(dot(use4, select(clamp(-off, -m, m), m, behind > vec4f(slack))), dot(use4, m), dot(use4, vec4f(1.0)));
+}
 fn curveAt(p: vec3f, n: vec3f, t: f32, reach: f32) -> f32 {
   let pix = t * 2.0 * P.fov / P.resolution.y; let r = max(reach, 3.0 * pix);
   let kept = 1.0 - smoothstep(0.9, 3.0, 3.0 * pix / reach);
   if (kept <= 0.0) { return 0.0; }
-  let a = normalize(cross(n, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.7))); let b = cross(n, a);
-  let aspect = P.resolution.x / P.resolution.y; let slack = 2.0 * r + 2.0 * pix / max(abs(dot(n, normalize(p - P.eye.xyz))), 0.05);
-  var sum = 0.0; var far = 1e-4; var count = 0.0;
-  for (var k = 0; k < 12; k++) {
-    let o = vogel(k, 12, 0.13) * r; let v = p + a * o.x + b * o.y - P.eye.xyz; let z = dot(v, P.forward.xyz);
-    if (z < 0.05) { continue; }
-    let s = vec2f(dot(v, P.right.xyz) / (P.fov * aspect * z), dot(v, P.up.xyz) / (P.fov * z));
-    if (any(abs(s) >= vec2f(0.999))) { continue; }
-    let seen = closeSeen(vec2i((vec2f(s.x, -s.y) * 0.5 + 0.5) * P.resolution - P.jitter.xy));
-    let behind = length(seen - P.eye.xyz) - length(v);
-    if (behind < -slack) { continue; }
-    let l = length(o);
-    sum += select(clamp(-dot(seen - p, n), -l, l), l, behind > slack); far += l; count += 1.0;
-  }
-  return select(0.0, kept * sum / far, count > 4.0);
+  let a = normalize(cross(n, select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.7)));
+  let at = alongEye(p - P.eye.xyz); let nc = alongEye(n); let ac = alongEye(a) * r; let bc = alongEye(cross(n, a)) * r;
+  let slack = 2.0 * r + 2.0 * pix / max(abs(dot(nc, at)) / t, 0.05); let wide = vec2f(P.fov * P.resolution.x / P.resolution.y, P.fov);
+  // (vogel(k, 12, 0.13))
+  var four = vec3f(0.0, 1e-4, 0.0);
+  four += curveFour(at, ac, bc, nc, wide, slack, r, t, vec4f(0.139733, -0.352555, 0.358769, -0.087493), vec4f(0.148800, -0.026557, -0.282166, 0.532927), vec4f(0.204124, 0.353553, 0.456435, 0.540062));
+  four += curveFour(at, ac, bc, nc, wide, slack, r, t, vec4f(-0.335035, 0.655913, -0.648904, 0.262002), vec4f(-0.512593, 0.167663, 0.347261, -0.745892), vec4f(0.612372, 0.677003, 0.735980, 0.790569));
+  four += curveFour(at, ac, bc, nc, wide, slack, r, t, vec4f(0.330713, -0.810480, 0.889012, -0.480350), vec4f(0.773927, -0.367136, -0.290958, 0.852993), vec4f(0.841625, 0.889757, 0.935414, 0.978945));
+  return select(0.0, kept * four.x / four.y, four.z > 4.0);
 }
 // The sun's light that comes through a matter to p: by how far behind the first of it the sun meets p is (its maps', a texel or two around), all
-// of it at 0, a third left 30 cm in. Where no map covers p, four tenths of it under the open sky, none where no sky comes (skyVis: a closed place is dark).
-fn closeThrough(p: vec3f, rot: f32, skyVis: f32) -> f32 {
-  if (P.sunMapV.w <= 0.0) { return 0.4 * skyVis; }
+// of it at 0, a third left 30 cm in. -1 where no map covers p.
+fn closeThrough(p: vec3f, rot: f32) -> f32 {
+  if (P.sunMapV.w <= 0.0) { return -1.0; }
   var sum = 0.0; var count = 0.0;
   for (var m = 0; m < 2; m++) {
     let O = select(P.sunFarO, P.sunMapO, m == 0); let U = select(P.sunFarU, P.sunMapU, m == 0); let V = select(P.sunFarV, P.sunMapV, m == 0); let L = select(P.sunFarL, P.sunMapL, m == 0);
@@ -1477,7 +1494,7 @@ fn closeThrough(p: vec3f, rot: f32, skyVis: f32) -> f32 {
     }
     break;
   }
-  return select(0.4 * skyVis, sum / count, count > 0.0);
+  return select(-1.0, sum / count, count > 0.0);
 }
 // How a displaced rock is cut, worked out again where it is looked at: the rules of terrain_gen.wgsl (dspRuleAt) for their blocks and their
 // fissures alone, by the same hashes, so both are where the generator put them, at any distance. CS.cut: the rules' frame, then each rule, as
@@ -1649,18 +1666,24 @@ fn closeWet(lit: vec3f, h: Hit, p: vec3f, rd: vec3f, skyVis: f32) -> vec3f {
   let wet = seaWet(p, h.n);
   return lit * mix(vec3f(1.0), vec3f(0.42, 0.40, 0.36), wet) + P.skyLight.xyz * (0.35 * wet * skyVis * pow(1.0 - clamp(dot(h.n, -rd), 0.0, 1.0), 4.0));
 }
-// What the pixel's own hit has of them (closeCurve, closeSun, closeCut), once after the rays' loop.
-fn closeRead(h: Hit, p: vec3f, noise: vec2f, skyVis: f32) {
+// What the pixel's own hit has of them (closeCurve, closeSun, closeCut), worked out by a pass of their own (`closeTiles`, `shadow_rays.rs`): in this one,
+// whose program is the largest, they took a fourth of its time. Its image is bound where the other passes have the beams.
+fn closeRead(h: Hit, px: vec2i, skyVis: f32) {
   if (h.id < 0) { return; }
-  let l = lookAt(h.material, h.id); let w0 = closeWord(l, 0); let w2 = closeWord(l, 2); let reach = closeShare(w2, 2u);
-  if ((w2 & 0xffffu) != 0u && h.id == TREE_ID) { closeCut = rockCut(p, h.n, h.t * 2.0 * P.fov / P.resolution.y, select(noise.y, 0.5, P.jitter.w > 1.5)); }
-  if (reach > 0.0) { closeCurve = curveAt(p, h.n, h.t, 0.03 * exp2(reach * 6.058894)); }
-  if ((w0 & 255u) != 0u && P.sunColor.w > 0.0) { closeSun = closeShare(w0, 0u) * closeThrough(p, noise.x, skyVis) * select(1.0, cloudSun(p).x, P.clouds.w > 0.0 && P.fogEnd > 0.0); }
+  let v = textureLoad(beam, px, 0); closeCurve = (v.x * 255.0 - 128.0) / 127.0; closeCut = vec2f((v.y * 255.0 - 128.0) / 127.0, v.z);
+  // (where no map covers it, four tenths of the sun under the open sky, none where no sky comes: a closed place is dark)
+  closeSun = closeShare(closeWord(lookAt(h.material, h.id), 0), 0u) * select(v.w * 1.25, 0.4 * skyVis, v.w > 0.9);
 }
-@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-  return vec4f(f32((i << 1u) & 2u) * 2.0 - 1.0, f32(i & 2u) * 2.0 - 1.0, 0.0, 1.0);
+// The lighting of a pixel. By tiles, not by a triangle over the screen: the same program took a third longer there.
+@group(1) @binding(11) var litOut: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(12) var keptOut: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(8, 8) fn litTiles(@builtin(global_invocation_id) id: vec3u) {
+  let position = vec4f(vec2f(id.xy) + 0.5, 0.0, 1.0);
+  if (any(position.xy >= P.resolution.xy)) { return; }
+  let frame = lit(position);
+  textureStore(litOut, id.xy, frame.color); textureStore(keptOut, id.xy, frame.light);
 }
-@fragment fn fs(@builtin(position) position: vec4f) -> FrameOut {
+fn lit(position: vec4f) -> FrameOut {
   // (jittered within the pixel with TAA)
   let at = position.xy + P.jitter.xy;
   let uv = vec2f(at.x / P.resolution.x, 1.0 - at.y / P.resolution.y);
@@ -1868,8 +1891,10 @@ fn closeRead(h: Hit, p: vec3f, noise: vec2f, skyVis: f32) {
     let lro = p0 - rd * 0.002 + n * lift;
     t0 = lift * 0.5; objT0 = select(t0, 0.05, skin); pastSheets = true;
     var issued = false;
+    // (P.prevEye.w 1: the bodies' shadow in the sun and the strongest lamp's, traced by their own pass, `shadeRays`)
+    let apart = kind == 0 && P.prevEye.w > 0.5 && P.prevEye.w < 1.5; let raysApart = select(vec4f(1.0), textureLoad(lightCache, vec2i(position.xy), 0), apart);
     loop {
-      if (next == 2 && mapSun >= 0.0 && bakedSun < 0.0 && !bodyRay) { sunVis = mapSun; next = 3; }
+      if (next == 2 && mapSun >= 0.0 && bakedSun < 0.0 && (!bodyRay || apart)) { sunVis = select(mapSun, raysApart.x, bodyRay); next = 3; }
       if (next == 2) {
         if (!baked && bakedSun < 0.0 && P.sunDir.w > 0.0 && hit.t < P.lighting.w && dot(n, P.sunDir.xyz) > 0.0 && dot(P.sunColor.xyz, vec3f(1.0)) > 0.01) {
           // (a sun of ~1.5°: soft edges once averaged; without a TAA to average them: a sharp edge, no dots. (B3) Every traced sun ray,
@@ -1892,7 +1917,8 @@ fn closeRead(h: Hit, p: vec3f, noise: vec2f, skyVis: f32) {
       }
       if (next == 4 && P.extra.x > 0.0) {
         picked = strongestLight(p0, n);
-        if (picked >= 0) {
+        if (picked >= 0 && apart) { lightVis = raysApart.y; }
+        else if (picked >= 0) {
           // (light-giving matter does not cast shadows: the torch's head)
           let aim = P.lightPos[picked].xyz + (vec3f(noise, fract(noise.x + noise.y)) - 0.5) * 0.04;
           ro = lro; dir = normalize(aim - lro); maxT = max(0.0, distance(aim, lro) - 0.08); skipMat = 13; t0 = lift * 0.5; stage = 4; issued = true; break;
@@ -1935,7 +1961,7 @@ fn closeRead(h: Hit, p: vec3f, noise: vec2f, skyVis: f32) {
   if (P.clouds.w > 0.0 && hit.id >= 0 && sunVis > 0.0 && P.fogEnd > 0.0) { sunVis *= cloudSun(p0).x; }
   // (phase 42.7: the contact shadows, once per pixel after the loop, the view's own hit only: not through a mirror, the water or a pane)
   if (kind == 0 && hit.id >= 0 && sunVis > 0.0 && dot(hit.n, P.sunDir.xyz) > 0.0) { sunVis *= contactShadow(p0, hit.n, hit.t, noise.x); }
-  if (MATTERS) { closeRead(hit, p0, noise, skyVis); }
+  if (MATTERS) { closeRead(hit, vec2i(position.xy), skyVis); }
   surfOn = true; var result = shade(hit, p0, rd, sunVis, skyVis, lightVis, picked); surfOn = false;
   if (MATTERS) { result = closeWet(result, hit, p0, rd, skyVis); }
   // Wet ground under the open sky (phase 32.3): darker, the sky in it at a grazing look; on flat ground where the relief of a low noise holds water, once

@@ -261,6 +261,8 @@ pub struct LightGridGpu {
     pub last_base: Option<[i32; 3]>,
     pub bounce_lo: Option<[i32; 3]>,
     pub settle_frames: u32,
+    /// The passes made since the grid began.
+    passes: u32,
     emit_lit: Vec<[u32; 3]>,
 }
 
@@ -416,6 +418,7 @@ impl LightGridGpu {
             last_base: None,
             bounce_lo: None,
             settle_frames: 0,
+            passes: 0,
             emit_lit: Vec::new(),
         }
     }
@@ -423,7 +426,7 @@ impl LightGridGpu {
     pub fn reset(&mut self) {
         self.last_base = None;
         self.bounce_lo = None;
-        self.settle_frames = 0;
+        (self.settle_frames, self.passes) = (0, 0);
         self.emit_lit.clear();
     }
 }
@@ -1927,6 +1930,9 @@ impl LightingSystem {
             } else {
                 true
             };
+            // (once it is lit, one image in two, the fine grid and the coarse one in turn: a walk brings new matter at every image, and both at each took
+            // 2 ms of it. Their windows moved, at once)
+            let should_run = should_run && (moved_window || g.passes < 2 * GRID_SETTLE_FRAMES || frame as usize % 2 == k);
             if !should_run {
                 continue;
             }
@@ -1934,6 +1940,7 @@ impl LightingSystem {
             let prev = last.map_or([0; 4], |b| [b[0], b[1], b[2], 1]);
             g.last_base = Some([base[0] + corner[0], base[1] + corner[1], base[2] + corner[2]]);
             g.settle_frames = g.settle_frames.saturating_add(1);
+            g.passes = g.passes.saturating_add(1);
 
             // Clear previous torch emit voxels and write current torches only if torches exist or existed.
             if !g.emit_lit.is_empty() || !torches.is_empty() {
@@ -1986,7 +1993,7 @@ impl LightingSystem {
             let bounce_on = k == 0 && bounce_gain > 0.0;
             let u = GridPassUniform {
                 lo: [base[0], base[1], base[2], g.level],
-                dims: [dims[0], dims[1], dims[2], if (frame & 3) == 0 || prev[3] == 0 { 1 } else { 0 }],
+                dims: [dims[0], dims[1], dims[2], if (g.passes & 3) == 0 || prev[3] == 0 { 1 } else { 0 }],
                 wrap: [wrap[0], wrap[1], wrap[2], cell],
                 prev,
                 decay: [

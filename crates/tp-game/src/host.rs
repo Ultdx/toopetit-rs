@@ -533,6 +533,7 @@ struct Running {
     /// A hook ran outside the steps (a key, a button): what it changed is drawn at the next frame.
     touched: bool,
     last: Instant,
+    frames: crate::frames::Frames,
     shot: Option<(PathBuf, Instant)>,
 }
 
@@ -797,6 +798,7 @@ impl Running {
             looking: false,
             touched: false,
             last: Instant::now(),
+            frames: crate::frames::Frames::new(),
             shot,
         }))
     }
@@ -846,6 +848,7 @@ impl Running {
         }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().clamp(1e-4, 0.1);
+        self.frames.begin((now - self.last).as_secs_f64() * 1e3);
         self.last = now;
         self.world.focus = DVec3::from_array(self.camera.eye);
         // (the others: their frames before the steps, a state of the world after them)
@@ -880,6 +883,7 @@ impl Running {
                 self.call(0.0, |g, cx| g.on_invited(cx, &address));
             }
         }
+        self.frames.mark("net");
         let steps = self.world.pace.advance(dt);
         for i in 0..steps {
             if i + 1 == steps {
@@ -889,7 +893,9 @@ impl Running {
             if let Net::Host(server) = &mut self.net {
                 server.before_step(&mut self.world);
             }
+            self.frames.mark("w.before");
             let _ = self.world.step(FIXED_DT);
+            self.frames.mark("w.step");
             if let Net::Host(server) = &mut self.net {
                 server.publish(&mut self.world);
             }
@@ -916,8 +922,10 @@ impl Running {
         if self.saver.as_mut().is_some_and(|s| s.due(self.autosave_s)) {
             self.save();
         }
+        self.frames.mark("w.after");
         let aspect = self.gpu.config.width as f64 / self.gpu.config.height.max(1) as f64;
         self.sync.water(&self.gpu.ctx, &mut self.gpu.renderer, &mut self.world, &self.camera, aspect);
+        self.frames.mark("water");
         // (the world's events and the game's own, then the camera where the game puts it)
         let mut events = std::mem::take(&mut self.asks.events);
         events.extend(self.pump.take(&mut self.world, DVec3::from_array(self.camera.eye)));
@@ -932,6 +940,7 @@ impl Running {
             (self.camera.eye, self.camera.yaw, self.camera.pitch) = (v.eye.to_array(), v.yaw, v.pitch);
         }
         self.camera = self.gpu.seen(&self.camera);
+        self.frames.mark("game");
         // (the palette grown: by the game's models, by a vehicle another player added, by its server's)
         let version = self.world.palette.version();
         if std::mem::take(&mut self.asks.palette_grew) || version != self.palette_version {
@@ -952,6 +961,7 @@ impl Running {
         let shaken = crate::shake_camera(&self.camera, &mut shakes);
         self.asks.shakes = shakes;
 
+        self.frames.mark("sync");
         let output = match self.gpu.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -963,7 +973,19 @@ impl Running {
         let view = output.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let (w, h) = (self.gpu.config.width, self.gpu.config.height);
         let time = self.world.time_s as f32;
-        let _ = self.gpu.renderer.render_frame(&self.gpu.ctx, &shaken, &view, w, h, time);
+        self.frames.mark("acquire");
+        let stats = self.gpu.renderer.render_frame(&self.gpu.ctx, &shaken, &view, w, h, time);
+        self.frames.mark("render");
+        if let Ok(stats) = &stats {
+            self.frames.drawn(stats, &self.gpu.renderer.tree_lod.step_parts);
+            self.frames.tell("making", self.gpu.renderer.tree_lod.terrain.as_ref().filter(|_| stats.generated_nodes > 0).map_or(0.0, |t| t.gpu_gen.card_ms));
+            self.frames.tell("most", self.gpu.renderer.tree_lod.most_parents.min(999) as f64);
+            self.frames.tell("queue", self.gpu.renderer.tree_lod.coarse_left() as f64);
+            self.frames.tell("fine", self.gpu.renderer.tree_lod.fine_parents.min(999) as f64);
+            for (n, v) in [("x", shaken.eye[0]), ("y", shaken.eye[1]), ("z", shaken.eye[2]), ("yaw", shaken.yaw), ("pitch", shaken.pitch)] {
+                self.frames.tell(n, v);
+            }
+        }
         // (the shot: the same frame drawn again offscreen, the interface over it with `shot_ui`)
         let shot = self.shot.take_if(|(_, at)| Instant::now() >= *at).map(|(path, _)| {
             let target = tp_render::OffscreenTarget::with_format(&self.gpu.ctx.device, w, h, self.gpu.config.format);
@@ -1063,7 +1085,9 @@ impl Running {
         for id in &full.textures_delta.free {
             self.gpu.egui_renderer.free_texture(id);
         }
+        self.frames.mark("ui");
         output.present();
+        self.frames.mark("present");
         if let Some((target, path)) = &shot {
             match target.save_png(&self.gpu.ctx, path) {
                 Ok(()) => println!("frame saved to {}", path.display()),

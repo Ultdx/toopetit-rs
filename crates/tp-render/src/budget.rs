@@ -67,12 +67,23 @@ const TREE_SHARE: f64 = 0.2;
 const CPU_GAIN: f64 = 0.95;
 /// Measures without a step for the CPU after one that did not help, and before the detail comes back after one that did.
 const CPU_HOLD: u32 = 20;
+/// The parents a frame refines at most whose cells are hardly seen, and at least; how many frames they are judged over.
+pub const FINE_MOST: f64 = 96.0;
+const FINE_LEAST: f64 = 4.0;
+const FINE_EVERY: u32 = 6;
+/// The parents a frame may always refine, however late it is: what comes into view has to be made.
+const PARENTS_LEAST: f64 = 24.0;
+/// The making of nodes the resolution and the detail leave room for (ms): what there is over it is for [`BudgetState::fine`] to let go.
+const MAKING_KEPT: f64 = 2.0;
 
 /// What a frame took (ms; NaN or 0: unknown).
 #[derive(Debug, Clone, Copy)]
 pub struct FrameLoad {
-    /// Its GPU time (without timestamp queries, the time between frames).
+    /// Its GPU time (without timestamp queries, the time between frames), its making of nodes counted.
     pub gpu_ms: f64,
+    /// Of it, the making of nodes, and how many they were.
+    pub making_ms: f64,
+    pub made: usize,
     /// The time since the frame before.
     pub frame_ms: f64,
     /// The CPU time of the terrain's and the objects' trees: what their detail changes.
@@ -82,7 +93,7 @@ pub struct FrameLoad {
 impl FrameLoad {
     /// Only the GPU's time known.
     pub fn gpu(gpu_ms: f64) -> Self {
-        Self { gpu_ms, frame_ms: f64::NAN, tree_ms: f64::NAN }
+        Self { gpu_ms, making_ms: 0.0, made: 0, frame_ms: f64::NAN, tree_ms: f64::NAN }
     }
 }
 
@@ -119,6 +130,13 @@ pub struct BudgetState {
     cpu_try: Option<f64>,
     /// Measures left before another such step, or before the detail comes back.
     hold: u32,
+    /// The refining of what is hardly seen given up ([`FINE_MOST`] less these), and its own quick measures: the first thing a frame over its budget
+    /// lets go, before the resolution, the last to come back being the same.
+    fine_less: f64,
+    quick: [Mean; 3],
+    /// The passes' time alone, as the frames go, and what a node's making takes (ms): the room left for the others.
+    passes_ms: f64,
+    node_ms: f64,
 }
 
 impl BudgetState {
@@ -130,7 +148,8 @@ impl BudgetState {
             *self = Self::default();
             return;
         }
-        self.gpu.add(load.gpu_ms);
+        self.fine(b, load);
+        self.gpu.add(load.gpu_ms - (load.making_ms - MAKING_KEPT).max(0.0));
         self.frame.add(load.frame_ms);
         self.tree.add(load.tree_ms);
         let at = *self.at.get_or_insert(frame);
@@ -179,6 +198,41 @@ impl BudgetState {
                 self.resolution_steps = self.resolution_steps.saturating_sub(1);
             }
         }
+    }
+
+    /// How much of what is hardly seen the tree refines, followed every few frames: a third less over the budget (the card's time, its making of nodes
+    /// counted; or the frames under the least rate with the tree's own work a good part of them), a little more under four fifths of it.
+    fn fine(&mut self, b: &FrameBudget, load: FrameLoad) {
+        for (m, v) in self.quick.iter_mut().zip([load.gpu_ms, load.frame_ms, load.tree_ms]) {
+            m.add(v);
+        }
+        let follow = |was: &mut f64, v: f64| *was = if *was > 0.0 { *was + 0.15 * (v - *was) } else { v };
+        if load.gpu_ms.is_finite() {
+            follow(&mut self.passes_ms, load.gpu_ms - load.making_ms);
+        }
+        if load.made >= 64 && load.making_ms > 0.0 {
+            follow(&mut self.node_ms, load.making_ms / load.made as f64);
+        }
+        if self.quick[0].1.max(self.quick[1].1) < FINE_EVERY {
+            return;
+        }
+        let [gpu, between, tree] = self.quick.map(|m| m.get());
+        self.quick = Default::default();
+        let (budget, least_ms) = (b.budget_ms(), 1000.0 / b.target_fps.max(1.0) as f64);
+        let now = FINE_MOST - self.fine_less;
+        let held = between > least_ms * 1.05 && tree > least_ms * TREE_SHARE;
+        let next = if gpu > budget * 0.95 || held { now * 0.67 } else if !(gpu > budget * 0.8) { now + 6.0 } else { now };
+        self.fine_less = FINE_MOST - next.clamp(FINE_LEAST, FINE_MOST);
+    }
+
+    /// The parents a frame refines at most: those whose cells are hardly seen, and all of them, as many as its budget leaves room for (a walk into new
+    /// ground asked for batches that alone took a frame past the screen's next image).
+    pub fn parents(&self, b: &FrameBudget) -> (usize, usize) {
+        if !b.enabled {
+            return (usize::MAX, usize::MAX);
+        }
+        let room = if self.node_ms > 0.0 { (b.budget_ms() - self.passes_ms) / (8.0 * self.node_ms) } else { FINE_MOST };
+        ((FINE_MOST - self.fine_less).round() as usize, room.max(PARENTS_LEAST) as usize)
     }
 
     /// The least share of the resolution, never over the player's.
@@ -286,7 +340,7 @@ mod tests {
         let mut s = BudgetState::default();
         for _ in 0..2000 {
             let tree = 12.0 - s.detail_steps as f64;
-            s.frame(&b, f, FrameLoad { gpu_ms: 10.0, frame_ms: 9.0 + tree, tree_ms: tree }, 1.0, true);
+            s.frame(&b, f, FrameLoad { gpu_ms: 10.0, making_ms: 0.0, made: 0, frame_ms: 9.0 + tree, tree_ms: tree }, 1.0, true);
             f += 1;
         }
         assert!(s.detail_steps >= 3, "{}", s.detail_steps);
@@ -295,7 +349,7 @@ mod tests {
         let mut s = BudgetState::default();
         let mut most = 0;
         for _ in 0..2000 {
-            s.frame(&b, f, FrameLoad { gpu_ms: 10.0, frame_ms: 35.0, tree_ms: 6.0 }, 1.0, true);
+            s.frame(&b, f, FrameLoad { gpu_ms: 10.0, making_ms: 0.0, made: 0, frame_ms: 35.0, tree_ms: 6.0 }, 1.0, true);
             f += 1;
             most = most.max(s.detail_steps);
         }
@@ -303,7 +357,7 @@ mod tests {
         // (a tree that takes nothing: not even tried)
         let mut s = BudgetState::default();
         for _ in 0..600 {
-            s.frame(&b, f, FrameLoad { gpu_ms: 10.0, frame_ms: 35.0, tree_ms: 1.0 }, 1.0, true);
+            s.frame(&b, f, FrameLoad { gpu_ms: 10.0, making_ms: 0.0, made: 0, frame_ms: 35.0, tree_ms: 1.0 }, 1.0, true);
             f += 1;
             assert_eq!(s.detail_steps, 0);
         }

@@ -119,6 +119,16 @@ pub fn want_key(apparent: f64, d: f64, detail: f64, behind: bool, unseen: bool) 
     if behind { key * 0.25 } else { key }
 }
 
+/// What sets the wants a step too coarse to the eye (cells over twice the detail asked) before those whose cells are hardly seen already: over any
+/// key of these.
+const SEEN_COARSE: f64 = 100.0;
+
+/// [`want_key`], the wants that the eye sees too coarse first (over [`SEEN_COARSE`]).
+fn want_first(apparent: f64, d: f64, detail: f64, behind: bool, unseen: bool) -> f64 {
+    let key = want_key(apparent, d, detail, behind, unseen);
+    if apparent > 2.0 * detail && !behind && !unseen && key < SEEN_COARSE { key + SEEN_COARSE } else { key }
+}
+
 /// A scattered plant a batch met (`instances_for_batch`), and where its corner is in the terrain's voxels.
 type Hit = (Plant, [f64; 3]);
 
@@ -983,6 +993,10 @@ pub struct RenderTreeLod {
     /// The leaves the last readback's rays wanted finer, the best last (as `want_queue`'s entries): sent before the walk's, whose
     /// queue is as old as the walk, a dozen frames in a forest.
     asked_queue: Vec<(f64, usize, u32, u8, i32, i32, i32)>,
+    /// The parents a frame refines at most whose cells are hardly seen (under twice the detail asked): what the frame budget leaves them.
+    pub fine_parents: usize,
+    /// The parents a frame refines at most, whatever they are.
+    pub most_parents: usize,
     /// What the selection reads of the last frame: the eye (voxels), the detail and its reach (voxels).
     sight: ([f64; 3], f64, f64),
 
@@ -1169,6 +1183,8 @@ impl RenderTreeLod {
             deferred: FxHashMap::default(),
             edit_parents_at: None,
             asked_queue: Vec::new(),
+            fine_parents: usize::MAX,
+            most_parents: usize::MAX,
             sight: ([0.0; 3], 1.0, 0.0),
             pressure: 0.0,
             unseen: 0.0,
@@ -1403,7 +1419,7 @@ impl RenderTreeLod {
                     .max(1e-3);
                 let f = if store.open[id] == 2 { buried_most.min((d / 800.0).max(1.0)) } else { 1.0 };
                 if cell / (d - reach).max(1e-3) / f > detail {
-                    queue.push((want_key(cell / d / f, d, detail, false, false), id, store.stamp[id], k, bx, by, bz));
+                    queue.push((want_first(cell / d / f, d, detail, false, false), id, store.stamp[id], k, bx, by, bz));
                 }
             }
             queue.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
@@ -1837,7 +1853,7 @@ impl RenderTreeLod {
                                     .max(1e-3);
                                 if cell / (d - reach).max(1e-3) > detail {
                                     rt.ray_asked.insert(cid, t_ask);
-                                    let key = want_key(cell / d, d, detail, false, false);
+                                    let key = want_first(cell / d, d, detail, false, false);
                                     self.asked_queue.push((key, cid, self.store.stamp[cid], ck, b[0], b[1], b[2]));
                                     self.trace.followed += 1;
                                 }
@@ -1874,6 +1890,12 @@ impl RenderTreeLod {
         self.trace.harvest[2] += taken;
         self.trace.harvest_most[2] = self.trace.harvest_most[2].max(taken);
         Ok(integrated)
+    }
+
+    /// The wants still waiting that the eye sees too coarse (over twice the detail asked): how late the world is on the walk.
+    pub fn coarse_left(&self) -> usize {
+        let walked = self.want_queue[self.want_next.min(self.want_queue.len())..].partition_point(|w| w.0 >= SEEN_COARSE);
+        walked + self.asked_queue.len() - self.asked_queue.partition_point(|w| w.0 < SEEN_COARSE)
     }
 
     /// Advance terrain toroidal root window and generate/refine visible LOD nodes around `eye_m`.
@@ -2250,7 +2272,7 @@ impl RenderTreeLod {
             // (128M score) and starve visible coarse trees ahead of the eye!
             let apparent = cell / d / f;
             let urgent = warm_up_mode || asked_recently;
-            let mut key = want_key(
+            let mut key = want_first(
                 apparent,
                 d,
                 detail,
@@ -2287,7 +2309,7 @@ impl RenderTreeLod {
         // rows, a full atlas's children waited for them, their parents drawn instead)
         let leaf_budget = max_gen_nodes.min(rt.gpu_gen.batch_most());
         let room_parents = self.rows_room.saturating_sub(EDIT_ROWS + self.store.modified.len() + 8 * self.in_flight.len()) / 8;
-        let max_parents = (leaf_budget / 8).max(1).min(room_parents);
+        let max_parents = (leaf_budget / 8).max(1).min(room_parents).min(if warm_up_mode { usize::MAX } else { self.most_parents });
         let mut wants: Vec<(f64, usize, u8, i32, i32, i32)> = Vec::new();
         let snow_waiting = !warm_up_mode && !rt.snow_queue.is_empty();
         if leaf_budget >= 8 && max_parents >= 1 && (warm_up_mode || rt.gpu_gen.can_submit()) {
@@ -2312,11 +2334,19 @@ impl RenderTreeLod {
             // (WANT_SCAN entries read a frame at most, the rest at the next: a queue the asks had mostly served took 22 to 29 ms to read
             // through in one frame, Session 39)
             let mut scanned = 0usize;
+            // (those whose cells are hardly seen, `fine_parents` a frame at most: a walk asks for more of them than any card makes, and they took all its
+            // time. Both queues have them last)
+            let fine_most = if warm_up_mode { usize::MAX } else { self.fine_parents };
+            let mut fine = 0usize;
             while !warm_up_mode && wants.len() < max_parents && scanned < WANT_SCAN {
+                if fine >= fine_most && self.asked_queue.last().is_some_and(|w| w.0 < SEEN_COARSE) {
+                    break;
+                }
                 let Some((key, id, stamp, k, bx, by, bz)) = self.asked_queue.pop() else { break };
                 scanned += 1;
                 if wanted(&self.store, &self.in_flight, id, stamp) {
                     wants.push((key, id, k, bx, by, bz));
+                    fine += usize::from(key < SEEN_COARSE);
                 }
             }
             let sent: FxHashSet<usize> = wants.iter().map(|w| w.1).collect();
@@ -2325,12 +2355,13 @@ impl RenderTreeLod {
             while self.want_next < self.want_queue.len() && wants.len() < max_parents && (warm_up_mode || scanned < WANT_SCAN) {
                 scanned += 1;
                 let (key, id, stamp, k, bx, by, bz, urgent) = self.want_queue[self.want_next];
-                if snow_waiting && !urgent {
+                if snow_waiting && !urgent || key < SEEN_COARSE && fine >= fine_most {
                     break;
                 }
                 self.want_next += 1;
                 if wanted(&self.store, &self.in_flight, id, stamp) && !sent.contains(&id) {
                     wants.push((key, id, k, bx, by, bz));
+                    fine += usize::from(key < SEEN_COARSE);
                 }
             }
         }
