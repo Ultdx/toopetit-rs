@@ -1113,6 +1113,9 @@ pub struct LodTrace {
     /// longest frame of it.
     pub harvest: [f64; 3],
     pub harvest_most: [f64; 3],
+    /// The terrain's nodes of cells sent without their normals, and none asked of the GPU: 0. (Each of their steps of 1 cm would show its
+    /// face, a dark line.)
+    pub bare: u64,
 }
 
 /// The last frame's step of the terrain's tree, by part (ms): the batch harvested, the roots, the walk, the next batch's instances
@@ -2577,7 +2580,11 @@ impl RenderTreeLod {
                 atlas.release_row(row);
                 self.surface_rows.remove(&row);
             }
-            self.pending_normals.remove(&id);
+            // (its number may be another node's by now, freed and given again in the rounds of a warm-up: that one's normals wait here. Freed, it
+            // left `modified`; there again, it has arrived)
+            if !self.store.modified.contains(&id) {
+                self.pending_normals.remove(&id);
+            }
         }
 
         // 2. Stage modified/new detailed bricks into atlas rows.
@@ -2633,6 +2640,7 @@ impl RenderTreeLod {
                     } else if let Some(nrm) = self.store.normals.get(&id) {
                         atlas.stage_normals(row, Some(&nrm[..]), cover);
                     } else {
+                        self.trace.bare += u64::from(!self.gpu_normal_ids.contains(&id) && self.terrain.as_ref().is_some_and(|rt| rt.node_coords.contains_key(&id)));
                         atlas.stage_normals(row, None, cover);
                     }
                     self.surface_rows.insert(row);

@@ -5866,3 +5866,20 @@ program on both shaders, each measure the least of thirty: the card idles betwee
 **A picture told what the cells could not:** 16 km away a waterfall was a wall of bricks. Its streaks' place was the world's times the direction of its face,
 which turns a little from one cell of water to the next: a thousandth of a turn, 16 m. Told from an anchor each 32 m now (`fallStreaks`), the same picture as
 before by the origin. The rivers' surface, the grass and the stone close to were right.
+
+### Session 56 — 15/12/2026 : Dark Lines in Squares of Ground
+
+**Seen in a game:** dark lines a pixel wide along the ground's steps of 1 cm, in squares of 16 to 64 cm, near a lamp, at one launch and not at the next.
+The lamp had nothing to do with it, nor the lighting by tiles of the night before: they were nodes of the terrain drawn **without their normals**, each step
+showing its own face, turned from the sun.
+
+**Why:** a node freed leaves its number to the next one made. `sync_nodes` then goes through the numbers freed since the last time, gives their rows back and
+forgets their normals still waiting; when the number was another node's already, it was that one's normals it forgot. A frame frees after it makes, so a
+walk loses none. A warm-up (a load, a player put elsewhere) does both over several rounds before anything is sent: 1,450 to 1,770 nodes lost theirs in one run of
+the game, and kept their lines until they were made again. The fault is as old as the renderer (28/11).
+
+**Now** a number that is in `modified` again keeps what waits for it. `LodTrace::bare` counts the nodes sent without normals; `tests/node_normals.rs` puts the eye
+in six places of `dunes`: 1,482 such nodes before, none now.
+
+How it was told: the same lines made on purpose, by leaving the normals out of one node in four; left out of the sun's maps instead, no line (the maps are made
+again about each second, the sun moving). Bursts of pictures caught none: at rest, the place was seldom one a warm-up had just remade.
