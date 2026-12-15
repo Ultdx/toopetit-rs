@@ -70,6 +70,20 @@ fn lod_key(max_dims: &[i32], min_dim: i32) -> i32 {
     max_dims.iter().copied().filter(|&d| d >= min_dim).min().unwrap_or(min_dim)
 }
 
+/// A key of coarse regions (`lod_key`), with the level of a given relief's tiles its plants are placed by, 16 bits up: read by its finest
+/// tiles, those of the plants seen a kilometre away would all be made.
+fn lod_by_level(key: i32, level: u32) -> i32 {
+    key.min(0xffff) | (level as i32) << 16
+}
+
+fn lod_level(key: i32) -> u32 {
+    (key >> 16) as u32
+}
+
+fn lod_least(key: i32) -> i32 {
+    key & 0xffff
+}
+
 /// What one design of a rule of trees shows ([`TerrainChunkJob::tree_traits`]).
 #[derive(Clone, Debug)]
 pub struct TreeTraits {
@@ -1075,6 +1089,10 @@ pub struct TerrainChunkJob {
     probe: Option<TerrainGenerator>,
     /// What tells its relief from another scene's, in what their jobs share (`ledge_near`).
     relief_key: u64,
+    /// The probes that read a given relief by its coarser levels, the first one's first (`ensure_coarse`); which of them is in `probe`'s
+    /// place now (0: none, `by_level`).
+    coarse: Vec<TerrainGenerator>,
+    read_by: u32,
     reliefs: FxHashMap<(u32, i32, i32, bool), TerrainGenerator>,
     /// Each column's own relief at 1 cm (`ChunkJob.relief`), and the lowest block of a column's range that may hold a cave.
     column_reliefs: FxHashMap<(i32, i32), TerrainGenerator>,
@@ -1149,6 +1167,8 @@ impl TerrainChunkJob {
             crown_alias: Vec::new(),
             probe: None,
             relief_key: 0,
+            coarse: Vec::new(),
+            read_by: 0,
             reliefs: FxHashMap::default(),
             column_reliefs: FxHashMap::default(),
             cave_floors: FxHashMap::default(),
@@ -1224,6 +1244,12 @@ impl TerrainChunkJob {
         }
     }
 
+    /// Whether the terrain is there at world `(x, z)` (metres).
+    pub fn in_extent_at(&self, x: f64, z: f64) -> bool {
+        let (cx, cz) = self.chunk_of(x, z);
+        self.in_extent(cx, cz)
+    }
+
     pub fn across_extent(&self, k: u32, bx: i32, bz: i32) -> i32 {
         let Some(ref e) = self.spec.extent else {
             return 1;
@@ -1290,13 +1316,69 @@ impl TerrainChunkJob {
         Ok(self.probe.as_ref().unwrap())
     }
 
+    /// The level of a given relief's tiles read for cells of `s` voxels: 0 for another relief.
+    fn level_for(&self, s: i32) -> u32 {
+        self.probe.as_ref().and_then(|p| p.height_grid()?.tiles.as_ref()).map_or(0, |t| t.level_for(s))
+    }
+
+    /// The probes of a given relief's coarser levels.
+    fn ensure_coarse(&mut self) -> Result<(), SceneError> {
+        self.ensure_probe()?;
+        let Some(levels) = self.probe.as_ref().and_then(|p| p.height_grid()?.tiles.as_ref()).map(|t| t.levels()).filter(|&n| n > self.coarse.len() as u32 + 1) else {
+            return Ok(());
+        };
+        let tp = self.terrain_params()?;
+        let mut ctx = GeneratorContext::simple(self.seed, &self.palette, self.spec.material.as_deref().unwrap_or("sand"), &self.prefabs);
+        ctx.snow = Some(Arc::clone(&self.snow));
+        ctx.resolved_grids = Some(&self.spec.resolved_grids);
+        // (the heights kept for a displacement are of one level)
+        ctx.parts = self.parts.clone().map(|p| ReliefParts { heights: None, ..p });
+        let mut made = Vec::new();
+        for s in (0..30).map(|k| 1 << k) {
+            let level = self.level_for(s);
+            if level > made.len() as u32 {
+                ctx.read = s;
+                made.push(TerrainGenerator::new(&tp, [1, 1, 1], &ctx)?);
+            }
+            if level + 1 == levels {
+                break;
+            }
+        }
+        self.coarse = made;
+        Ok(())
+    }
+
+    /// `op` with a given relief read by its level `level` in place of its finest.
+    fn by_level<R>(&mut self, level: u32, op: impl FnOnce(&mut Self) -> R) -> R {
+        if level == 0 || self.ensure_coarse().is_err() || self.coarse.len() < level as usize {
+            return op(self);
+        }
+        let at = level as usize - 1;
+        let finest = self.probe.replace(self.coarse[at].clone());
+        self.read_by = level;
+        let out = op(self);
+        self.read_by = 0;
+        self.probe = finest;
+        out
+    }
+
+    /// What a given relief stands between (voxels over the terrain's origin) over a box of voxel columns, read as cells of `s` voxels read it;
+    /// none for another relief (requires [`Self::warm_probe`]).
+    pub fn given_bounds(&self, s: i32, lo: [f64; 2], hi: [f64; 2]) -> Option<[f64; 2]> {
+        let probe = match self.level_for(s) {
+            0 => self.probe.as_ref()?,
+            l => self.coarse.get(l as usize - 1)?,
+        };
+        probe.given_bounds(lo[0], hi[0], lo[1], hi[1])
+    }
+
     /// The ledge nearest to a place drawn ([`find_ledge`]), looked for once by all the jobs of a scene.
     fn ledge_near(&self, l: &LedgeSpec, pick: u32, x: f64, z: f64) -> Option<([f64; 3], f64)> {
         /// Those kept, at most.
         const MOST: usize = 1 << 18;
         let probe = self.probe.as_ref()?;
         let mut h = rustc_hash::FxHasher::default();
-        (self.relief_key, l.width.to_bits(), l.search.to_bits(), l.headroom.map(f64::to_bits)).hash(&mut h);
+        (self.relief_key, self.read_by, l.width.to_bits(), l.search.to_bits(), l.headroom.map(f64::to_bits)).hash(&mut h);
         let key = (h.finish(), x.to_bits(), z.to_bits(), pick);
         let found = || self.spec.made.ledges.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(at) = found().get(&key) {
@@ -1366,12 +1448,31 @@ impl TerrainChunkJob {
 
     /// Eagerly initialize the immutable surface/height probe so `&self` queries work without mutability.
     pub fn warm_probe(&mut self) -> Result<(), SceneError> {
-        let _ = self.ensure_probe()?;
-        Ok(())
+        self.ensure_coarse()
     }
 
     /// Immutable generated surface height in world metres at `(x, z)` (requires [`Self::warm_probe`]).
     pub fn height_at_world(&self, x: f64, z: f64) -> Option<f64> {
+        self.height_by(self.probe.as_ref()?, x, z)
+    }
+
+    /// [`Self::height_at_world`] for what looks every `s` voxels: a given relief read as coarsely as that.
+    pub fn height_at_scale(&self, x: f64, z: f64, s: i32) -> Option<f64> {
+        let level = self.level_for(s) as usize;
+        self.height_by(if level == 0 { self.probe.as_ref()? } else { self.coarse.get(level - 1)? }, x, z)
+    }
+
+    /// What [`Self::height_at_scale`] reads from world `lo` to `hi` (metres) made ready, on every thread: asked place after place, a given
+    /// relief's tiles are made one by one.
+    pub fn prepare_heights(&self, lo: [f64; 2], hi: [f64; 2], s: i32) {
+        let o = [self.spec.origin[0], self.spec.origin[2]];
+        let voxels = |p: [f64; 2]| [0, 1].map(|a| ((p[a] - o[a]) * 100.0).floor() as i64);
+        if let Some((grid, of)) = self.probe.as_ref().and_then(|p| p.height_grid()).and_then(|g| Some((g, g.tiles_over(s, voxels(lo), voxels(hi))?))) {
+            grid.tiles.as_ref().expect("its tiles").prepare_all(of.iter());
+        }
+    }
+
+    fn height_by(&self, probe: &TerrainGenerator, x: f64, z: f64) -> Option<f64> {
         let o = self.spec.origin;
         let (cx, cz) = self.chunk_of(x, z);
         if !self.in_extent(cx, cz) {
@@ -1379,7 +1480,6 @@ impl TerrainChunkJob {
         }
         let wx = ((x - o[0]) * 100.0).floor();
         let wz = ((z - o[2]) * 100.0).floor();
-        let probe = self.probe.as_ref()?;
         let top = probe.height_at(wx, wz).ceil() as i32;
         if top > 0 {
             Some(o[1] + top as f64 * VOXEL)
@@ -1782,9 +1882,9 @@ impl TerrainChunkJob {
     }
 
     /// Region `(rx, rz)` placed here (`only`: those rules).
-    fn region_of(&mut self, rx: i32, rz: i32, only: Option<&[bool]>) -> Box<CachedRegion> {
+    fn region_of(&mut self, rx: i32, rz: i32, only: Option<&[bool]>, level: u32) -> Box<CachedRegion> {
         self.ready_to_place();
-        CachedRegion::from_items(self.place_list(rx, rz, only), self.spec.origin)
+        self.by_level(level, |job| CachedRegion::from_items(job.place_list(rx, rz, only), job.spec.origin))
     }
 
     pub fn place_region(&mut self, rx: i32, rz: i32, only: Option<&[bool]>) -> Vec<RegionInstance> {
@@ -1794,7 +1894,7 @@ impl TerrainChunkJob {
 
     pub fn instance_region(&mut self, rx: i32, rz: i32) -> Vec<RegionInstance> {
         if !self.regions.contains_key(&(rx, rz)) {
-            let made = self.region_of(rx, rz, None);
+            let made = self.region_of(rx, rz, None, 0);
             if self.regions.len() > REGIONS_MOST {
                 trim_regions(&mut self.regions, |k| *k, rx, rz);
                 self.region_clears += 1;
@@ -2341,12 +2441,13 @@ impl TerrainChunkJob {
     /// here, `place` of them at most, the rules too small for `want` left out; returns how many are still missing.
     /// The exact test of `instances_in` (an occupied brick in the box) is not made: it builds the variants' volumes.
     pub fn instances_held(&mut self, x: f64, z: f64, far: f64, want: &[bool], place: usize, mut f: impl FnMut(&RegionInstance)) -> usize {
+        let _ = self.ensure_probe();
         let dims = self.rule_max_dims();
         let Some(least) = dims.iter().zip(want).filter(|&(_, &w)| w).map(|(&d, _)| d).min() else {
             return 0;
         };
         // (the regions held for the coarse levels leave out the rules under half a cell: `instances_for_batch`)
-        let mut coarse: Vec<i32> = (4..=STAMP_MOST).map(|k| (1i32 << k) / 2).filter(|&d| d <= least).map(|d| lod_key(&dims, d)).collect();
+        let mut coarse: Vec<i32> = (4..=STAMP_MOST).map(|k| (1i32 << k) / 2).filter(|&d| d <= least).map(|d| lod_by_level(lod_key(&dims, d), self.level_for(2 * d))).collect();
         coarse.dedup();
         let span = (CHUNK_SIZE * 16) as f64;
         let at = |v: f64| (v / span).floor() as i32;
@@ -2362,13 +2463,13 @@ impl TerrainChunkJob {
                     placed += 1;
                     match coarse.last() {
                         Some(&d) => {
-                            let mask: Vec<bool> = dims.iter().map(|&m| m >= d).collect();
-                            let built = self.region_of(rx, rz, Some(&mask));
+                            let mask: Vec<bool> = dims.iter().map(|&m| m >= lod_least(d)).collect();
+                            let built = self.region_of(rx, rz, Some(&mask), lod_level(d));
                             self.lod_regions.insert((rx, rz, d), built);
                             key = Some(d);
                         }
                         None => {
-                            let built = self.region_of(rx, rz, None);
+                            let built = self.region_of(rx, rz, None, 0);
                             self.regions.insert((rx, rz), built);
                         }
                     }
@@ -3177,6 +3278,10 @@ impl TerrainChunkJob {
         if !self.in_extent(cx, cz) {
             return None;
         }
+        if self.read_by > 0 {
+            let top = probe.stand_at(wx, wz).ceil() as i32;
+            return (top > 0).then(|| o[1] + top as f64 * VOXEL);
+        }
         let at = (wx as i32, wz as i32);
         let shard = &self.spec.made.stands[((at.0 >> 4) ^ (at.1 >> 4).wrapping_mul(7)) as usize & 15];
         let kept = || {
@@ -3565,6 +3670,7 @@ impl TerrainChunkJob {
         {
             return RegionAsks::default();
         }
+        let _ = self.ensure_probe();
         let max_dims = self.rule_max_dims();
         let n_rules = max_dims.len();
         let span = (CHUNK_SIZE * 16) as f64;
@@ -3577,6 +3683,7 @@ impl TerrainChunkJob {
         for &(lo, hi, asked_dim) in queries {
             // (the levels that read the same rules share their regions: keyed by the least of those rules' dimensions)
             let min_dim = lod_key(&max_dims, asked_dim);
+            let key = lod_by_level(min_dim, self.level_for((2 * asked_dim).max(1)));
             let mut mask = vec![false; n_rules];
             let mut reach = 0.0f64;
             let mut any = false;
@@ -3602,14 +3709,14 @@ impl TerrainChunkJob {
                     if self.regions.contains_key(&(rx, rz)) {
                         continue;
                     }
-                    if all_rules {
+                    if all_rules && lod_level(key) == 0 {
                         if seen_full.insert((rx, rz)) {
                             missing_full.push((rx, rz));
                         }
-                    } else if !self.lod_regions.contains_key(&(rx, rz, min_dim))
-                        && seen_lod.insert((rx, rz, min_dim))
+                    } else if !self.lod_regions.contains_key(&(rx, rz, key))
+                        && seen_lod.insert((rx, rz, key))
                     {
-                        missing_lod.push((rx, rz, min_dim, mask.clone()));
+                        missing_lod.push((rx, rz, key, mask.clone()));
                     }
                 }
             }
@@ -3626,30 +3733,27 @@ impl TerrainChunkJob {
         }
         self.ready_to_place();
 
+        // (each with what it is placed by: its rules, the level of a given relief's tiles it reads)
+        let place = |job: &Self, (rx, rz): (i32, i32), only: Option<&[bool]>| CachedRegion::from_items(job.place_list(rx, rz, only), job.spec.origin);
         #[cfg(not(target_arch = "wasm32"))]
-        let (built_full, built_lod): (Vec<_>, Vec<_>) = {
-            use rayon::prelude::*;
-            let bf = missing_full
-                .par_iter()
-                .map(|&(rx, rz)| ((rx, rz), CachedRegion::from_items(self.place_list(rx, rz, None), self.spec.origin)))
-                .collect();
-            let bl = missing_lod
-                .par_iter()
-                .map(|(rx, rz, md, mask)| ((*rx, *rz, *md), CachedRegion::from_items(self.place_list(*rx, *rz, Some(mask)), self.spec.origin)))
-                .collect();
-            (bf, bl)
-        };
+        use rayon::prelude::*;
+        #[cfg(not(target_arch = "wasm32"))]
+        let built_full = missing_full.par_iter().map(|&at| (at, place(self, at, None))).collect();
         #[cfg(target_arch = "wasm32")]
-        let (built_full, built_lod): (Vec<_>, Vec<_>) = (
-            missing_full
-                .iter()
-                .map(|&(rx, rz)| ((rx, rz), CachedRegion::from_items(self.place_list(rx, rz, None), self.spec.origin)))
-                .collect(),
-            missing_lod
-                .iter()
-                .map(|(rx, rz, md, mask)| ((*rx, *rz, *md), CachedRegion::from_items(self.place_list(*rx, *rz, Some(mask)), self.spec.origin)))
-                .collect(),
-        );
+        let built_full = missing_full.iter().map(|&at| (at, place(self, at, None))).collect();
+        let mut built_lod: Vec<((i32, i32, i32), Box<CachedRegion>)> = Vec::with_capacity(missing_lod.len());
+        let levels: std::collections::BTreeSet<u32> = missing_lod.iter().map(|r| lod_level(r.2)).collect();
+        for level in levels {
+            self.by_level(level, |job| {
+                let job = &*job;
+                #[cfg(not(target_arch = "wasm32"))]
+                let asks = missing_lod.par_iter();
+                #[cfg(target_arch = "wasm32")]
+                let asks = missing_lod.iter();
+                let made: Vec<_> = asks.filter(|r| lod_level(r.2) == level).map(|(rx, rz, key, mask)| ((*rx, *rz, *key), place(job, (*rx, *rz), Some(mask)))).collect();
+                built_lod.extend(made);
+            });
+        }
 
         PlacedRegions { full: built_full, lod: built_lod }
     }
@@ -3724,6 +3828,8 @@ impl TerrainChunkJob {
         min_dim: i32,
         mut f: impl FnMut(&Plant, [f64; 3]),
     ) {
+        // (the level its plants are placed by is the map's to tell)
+        let _ = self.ensure_probe();
         let Some(ref rules) = self.spec.scatter else {
             return;
         };
@@ -3732,7 +3838,9 @@ impl TerrainChunkJob {
         }
         let n_rules = rules.len();
         let max_dims = self.rule_max_dims();
+        let level = self.level_for((2 * min_dim).max(1));
         let min_dim = lod_key(&max_dims, min_dim);
+        let key = lod_by_level(min_dim, level);
         let mut mask = vec![false; n_rules];
         let mut reach = 0.0f64;
         for i in 0..n_rules {
@@ -3757,20 +3865,20 @@ impl TerrainChunkJob {
                 if self.regions.contains_key(&(rx, rz)) {
                     continue;
                 }
-                if all_rules {
-                    let built = self.region_of(rx, rz, None);
+                if all_rules && level == 0 {
+                    let built = self.region_of(rx, rz, None, 0);
                     if self.regions.len() > REGIONS_MOST {
                         trim_regions(&mut self.regions, |k| *k, rx, rz);
                         self.region_clears += 1;
                     }
                     self.regions.insert((rx, rz), built);
-                } else if !self.lod_regions.contains_key(&(rx, rz, min_dim)) {
-                    let built = self.region_of(rx, rz, Some(&mask));
+                } else if !self.lod_regions.contains_key(&(rx, rz, key)) {
+                    let built = self.region_of(rx, rz, Some(&mask), level);
                     if self.lod_regions.len() > REGIONS_MOST {
                         trim_regions(&mut self.lod_regions, |k| (k.0, k.1), rx, rz);
                         self.region_clears += 1;
                     }
-                    self.lod_regions.insert((rx, rz, min_dim), built);
+                    self.lod_regions.insert((rx, rz, key), built);
                 }
             }
         }
@@ -3781,7 +3889,7 @@ impl TerrainChunkJob {
             for rx in rx0..=rx1 {
                 let (entry, filter_mask) = if let Some(full) = self.regions.get(&(rx, rz)) {
                     (full, !all_rules)
-                } else if let Some(lod) = self.lod_regions.get(&(rx, rz, min_dim)) {
+                } else if let Some(lod) = self.lod_regions.get(&(rx, rz, key)) {
                     (lod, false)
                 } else {
                     continue;
@@ -3811,7 +3919,7 @@ impl TerrainChunkJob {
         for rz in rz0..=rz1 {
             for rx in rx0..=rx1 {
                 if !self.regions.contains_key(&(rx, rz)) {
-                    let built = self.region_of(rx, rz, None);
+                    let built = self.region_of(rx, rz, None, 0);
                     if self.regions.len() > REGIONS_MOST {
                         trim_regions(&mut self.regions, |k| *k, rx, rz);
                         self.region_clears += 1;

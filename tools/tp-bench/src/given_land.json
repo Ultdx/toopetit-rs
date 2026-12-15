@@ -1,0 +1,27 @@
+{
+  "format": "voxel-scene/1", "name": "A given land", "seed": 9, "imports": ["prefabs/plants.json"],
+  "world": { "killDepth": 1 },
+  "environment": { "sky": [0.16, 0.38, 0.8], "fog": [0.72, 0.78, 0.86], "viewDistance": 14000, "fogStart": 0.5, "fogHeight": 0, "fogFalloff": 0.004, "fogHeightDensity": 0.00006, "scatter": 0.02, "smooth": "all" },
+  "camera": { "target": [9700, 30, -1500], "distance": 400, "yaw": 0.8, "pitch": 0.25, "maxDistance": 12000 },
+  "water": { "sea": { "level": 0, "point": [10200, -1700] } },
+  "terrain": {
+    "id": "terrain", "name": "Land", "material": "stone", "smooth": true, "origin": [0, -120, 0], "height": 768,
+    "blocks": { "depth": 128, "headroom": 64 }, "tree": { "rootLevel": 9, "roots": [26, 16, 26] }, "stream": { "radius": 6, "margin": 1.5 },
+    "generator": { "type": "terrain", "params": {
+      "seed": 9, "surface": "grass", "under": "stone", "surfaceDepth": 8,
+      "strata": [{ "upTo": 12250, "surface": "sand" }, { "surface": "grass" }],
+      "steep": { "slope": 0.9, "surface": "stone" },
+      "heightmap": { "outside": { "height": 3000, "fade": 20000 }, "roughness": 2 },
+      "rules": [
+        { "zone": "path", "surface": "gravel" },
+        { "zone": "snow", "slopeBelow": 1.2, "surface": "snow", "soil": "snow", "soilDepth": 80 },
+        { "zone": "wood", "slopeBelow": 0.8, "surface": "soil", "soil": "soil", "soilDepth": 60, "under": "limestone" }
+      ]
+    } },
+    "scatter": [
+      { "id": "tree", "name": "Tree", "generator": { "type": "tree", "params": { "depth": 3 } }, "material": "wood", "dims": [360, 450, 360], "density": 0.03, "variants": 4, "placeMode": "centre", "sink": 0.04, "physics": { "boxBudget": 2 }, "smooth": true, "zone": "wood", "slope": [0, 35] },
+      { "id": "grass", "name": "Grasses", "prefab": "grass-tuft", "material": "stem", "density": 0.4, "variants": 1, "placeMode": "centre", "sink": 0.02, "physics": { "boxBudget": 1 }, "decor": true, "slope": [0, 30], "on": ["grass"] }
+    ]
+  },
+  "objects": [{ "id": "crate", "name": "Crate", "material": "wood", "dims": [60, 60, 60], "position": [9700, 40, -1500], "generator": { "type": "solid" } }]
+}

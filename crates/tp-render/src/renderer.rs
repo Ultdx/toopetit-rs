@@ -1150,6 +1150,11 @@ impl VoxelRenderer {
         // (`TP_LOAD_TRACE`: each round's parts on stderr, ms)
         let trace = std::env::var_os("TP_LOAD_TRACE").is_some();
         let mut rounds_done = 0;
+        // (the ground about the eye, which its maps of matters and grass read place after place: a given relief's tiles there, on every thread)
+        if let Some(t) = &self.tree_lod.terrain {
+            const ABOUT: f64 = 66.0;
+            t.job.prepare_heights([camera.eye[0] - ABOUT, camera.eye[2] - ABOUT], [camera.eye[0] + ABOUT, camera.eye[2] + ABOUT], 1);
+        }
         // (the normals of the objects' bricks it selects made on all threads first, as the load's)
         self.objects.make_wanted_normals(camera.eye, self.tree_lod.effective_detail(detail), reach_cm, &self.palette);
         for r in 0..rounds {

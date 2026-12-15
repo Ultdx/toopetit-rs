@@ -5943,3 +5943,34 @@ A column of those cliffs (240, the map 1,601 by 1,201 nodes; the code before, th
 | six threads | 26.20 | 25.91 | 25.13 |
 
 The suite: 616 passed, 21 ignored, none failed; shaders 62/62; `gen-parity` as before.
+
+### Session 60 — 15/12/2026 : A Map Read Tile by Tile, Drawn
+
+**The second step: the card draws a relief given by tiles** (`card_tiles`, `terrain_gen.wgsl`: `tilesOf`). `docs/architecture/terrain.md`, *A map the game
+gives*. Seen 14 km away by its finest tiles, such a land is millions of them: a picture had not come after nine minutes. So what is made of cells
+of `s` voxels reads the level whose nodes are at most `2 s` apart, the processor and the card alike, and so do the plants seen from afar and the
+sea's maps, which asked for a fine tile every 2 m and every 16.
+
+On a land of 24 km made up as it is read (`tp-bench`, `given-land`; GeForce RTX 2070):
+
+- **The same ground on both sides:** 64 to 131 cells of 15.9 million apart at the levels 0, 2 and 4, 3 to 16 of 26.5 million at 5 to 9, by the middle and
+  16.3 km away in a corner alike; with displaced rock and stones, 35 to 187. Nothing told sure that is not.
+- **A node costs 2.5 % more** than with the same map held whole (3,888 nodes, A-B four times: 9.61, 9.43, 9.51, 9.45 ms, then 10.11, 9.62, 9.51, 9.80).
+- **It opens in 1.2 s**, its programs made already; 25 s of flight at 60 m/s, the ground there all the way. Its tiles take 1.2 ms each: a game's may take
+  ten times that, and the frames made some of them one by one. With tiles of 12 ms, the opening went from 4.8 s (285 tiles made by the frames' thread)
+  to 1.8 s (16, before the first frame), the flight from 141 tiles waited for to none: made on every thread before a warm-up's nodes are asked their heights, the sea's
+  maps before they are read, the ground about the eye 16 m ahead of it.
+- **How coarse:** against nodes half a cell apart, 6 pixels in 10,000 differ, the tip of a needle 1.7 km away blunted. One cell apart: 2.5 in 10,000, three
+  times the tiles.
+- **A slack too wide** costs little: five times wider, 13 % more nodes; twenty times, 25 %, the picture's time 3 %.
+
+A scene without such a relief has nothing of it in its program (a test asks). A plant placed by a coarse tile is the one that stands there from near, by its name and its place
+(a test); those at the edge of their zone may be missing from afar (4 and 12 of 62, by cells of 32 and 64 cm, on a map whose zone changes every 2 m). A column: 9.44 ms held whole, 9.36 by tiles; on six threads 20.1, 19.9.
+
+Two mistakes found on the way: the inclusions were told by the zones of
+the level drawn on one side and of the finest on the other (the finest on both now: what they are does not change with the distance); a scene whose
+plants name a zone that comes with the relief was refused at its loading.
+
+Not done: **the tiles made are never let go** (160 MB for that flight), the next thing to do before long journeys; `displacement` on a given zone; zones by slope over a whole land.
+
+The suite: 627 passed, 21 ignored, none failed; shaders 62/62; `gen-parity` as before.

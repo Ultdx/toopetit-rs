@@ -160,6 +160,9 @@ impl BladesPassGpu {
     fn frame_map(&mut self, terrain: &TerrainRuntime, palette: &Palette, eye: [f64; 3]) {
         let Some(look) = &self.look else { return };
         let n = GRASS_TEXELS as i64;
+        if !terrain.ground_ready(eye[0], eye[2], (0.5 * n as f64 + 2.0) * GRASS_CELL) {
+            return;
+        }
         let ex = (eye[0] / GRASS_CELL).floor() as i64 - (n >> 1);
         let ez = (eye[2] / GRASS_CELL).floor() as i64 - (n >> 1);
         for _ in 0..2000 {

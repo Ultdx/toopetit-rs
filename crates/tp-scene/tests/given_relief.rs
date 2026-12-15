@@ -1,8 +1,9 @@
 //! A relief a game gives tile by tile is the map it was cut from, held whole: the same heights to the bit, the same bounds up to a tile and
-//! safe ones above, the same zones, hence the same matter; each tile made once, whoever asks.
+//! safe ones above, the same zones, hence the same matter; each tile made once, whoever asks. Larger cells read coarser tiles: what one
+//! tells surely there holds for every finer one.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
@@ -11,6 +12,7 @@ use tp_scene::heightmap::{HeightGrid, HeightmapSpec, build_height_grid, grid_at,
 use tp_scene::{
     FsAssetSource, GivenRelief, ReliefTile, TILE_BORDER, TILE_NODES, TILE_SIDE, TerrainChunkJob, TerrainSpec, TileAt, ZONE_SIDE, ZONE_STRIDE, load_scene,
 };
+use tp_voxel::NodeContent;
 
 /// A map cut into tiles, and a zone every `ZONE_STRIDE` nodes of it.
 struct Cut {
@@ -21,6 +23,7 @@ struct Cut {
     zone: Vec<u8>,
     names: Vec<String>,
     asked: AtomicUsize,
+    which: Mutex<Vec<TileAt>>,
 }
 
 impl Cut {
@@ -29,7 +32,7 @@ impl Cut {
         // (patches, and land without any)
         let weight = |i: i32, j: i32| if (i / 23 + j / 19) % 3 == 0 { 0.0 } else { (128.0 + 190.0 * (i as f64 * 0.31).sin() * (j as f64 * 0.23).cos()).clamp(0.0, 255.0) };
         let zone = (0..nx * nz).map(|k| weight(k % nx, k / nx) as u8).collect();
-        Self { origin, step, size, heights, zone, names: vec!["wood".into()], asked: AtomicUsize::new(0) }
+        Self { origin, step, size, heights, zone, names: vec!["wood".into()], asked: AtomicUsize::new(0), which: Mutex::default() }
     }
 
     fn zone_size(size: [i32; 2]) -> [i32; 2] {
@@ -56,6 +59,7 @@ impl GivenRelief for Cut {
     }
     fn tile(&self, at: TileAt, out: &mut ReliefTile) {
         self.asked.fetch_add(1, Ordering::Relaxed);
+        self.which.lock().unwrap().push(at);
         let far = 1 << at.level;
         let (x0, z0) = (at.x * TILE_NODES, at.z * TILE_NODES);
         let n = TILE_SIDE as i32;
@@ -105,6 +109,7 @@ fn grids(size: [i32; 2], shape: &str, outside: bool) -> (HeightGrid, HeightGrid,
 #[test]
 fn heights_and_bounds_are_those_of_the_map_held_whole() {
     let mut r = Mulberry32::new(3);
+    let mut within = Mulberry32::new(4);
     for size in [[333, 205], [129, 64], [65, 2]] {
         for shape in ["smooth", "linear", "facets"] {
             for outside in [false, true] {
@@ -124,7 +129,11 @@ fn heights_and_bounds_are_those_of_the_map_held_whole() {
                     let (x, z) = (place(0), place(1));
                     let (w, d) = (3.0 * 1.7f64.powi(k % 14), 3.0 * 1.7f64.powi(k / 14 % 14));
                     let (a, b) = (grid_range(&whole, x, x + w, z, z + d), grid_range(&tiles, x, x + w, z, z + d));
-                    assert!(b[0] <= a[0] && b[1] >= a[1], "{size:?} {shape}, {x}, {z}, {w} by {d}: {a:?}, by tiles {b:?}");
+                    // (over some tiles its bounds are tighter than the map's, whose blocks are larger: what stands there is within them)
+                    for _ in 0..12 {
+                        let h = grid_at(&whole, x + w * within.next_f64(), z + d * within.next_f64());
+                        assert!(h >= b[0] - 1e-3 && h <= b[1] + 1e-3, "{size:?} {shape}, {x}, {z}, {w} by {d}: {h}, by tiles {b:?}");
+                    }
                     // (two blocks of a tile's nodes at most: from its own nodes)
                     if w.max(d) < 60.0 * 12.0 {
                         assert!(a[..2] == b[..2], "{size:?} {shape}, {x}, {z}, {w} by {d}: {a:?}, by tiles {b:?}");
@@ -197,8 +206,8 @@ fn the_same_map_makes_the_same_matter_by_tiles() {
         }
     }
     assert!(seen.len() >= 4, "matters met: {seen:?}");
-    // (the tree's nodes, up to 41 m a side)
-    for k in 0..=8u32 {
+    // (the tree's nodes that read the finest level)
+    for k in 0..=3u32 {
         let size = 16 << k;
         for (x, z) in [(-700, 300), (40, -90), (1_300, 900), (3_190, 2_400)] {
             let h = whole.pristine_height(x as f64 * 0.01, z as f64 * 0.01).unwrap();
@@ -211,6 +220,151 @@ fn the_same_map_makes_the_same_matter_by_tiles() {
             }
         }
     }
+}
+
+/// What a coarse tile tells surely holds at every finer level: its heights' bounds, a zone nowhere or everywhere.
+#[test]
+fn what_a_level_tells_holds_for_the_finer_ones() {
+    let mut r = Mulberry32::new(11);
+    for shape in ["smooth", "linear", "facets"] {
+        let (_, tiles, _) = grids([1_200, 900], shape, true);
+        let grids: Vec<HeightGrid> = (0..14).map(|k| tiles.at_scale(1 << k).unwrap_or_else(|| tiles.clone())).collect();
+        let levels: Vec<u32> = grids.iter().map(|g| g.level).collect();
+        assert_eq!(levels, [0, 0, 0, 0, 1, 2, 3, 4, 5, 5, 5, 5, 5, 5], "nodes at most two cells apart");
+        for n in 0..4_000 {
+            let k = 4 + n % 8;
+            let side = (16 << k) as f64;
+            let at = [0, 1].map(|a| (([-5_003.0, 811.0][a] - 900.0 + r.next_f64() * [16_200.0, 12_600.0][a]) / side).floor() * side);
+            let [lo, hi, _] = grid_range(&grids[k], at[0], at[0] + side, at[1], at[1] + side);
+            for finer in 0..k {
+                for _ in 0..4 {
+                    let p = at.map(|v| v + r.next_f64() * side);
+                    let h = grid_at(&grids[finer], p[0], p[1]);
+                    assert!(h >= lo - 1e-3 && h <= hi + 1e-3, "{shape}, at {p:?} of a box of {side} at {at:?}: {h} at scale {finer}, {lo} to {hi} told at {k}");
+                }
+            }
+        }
+    }
+}
+
+/// A node told all of one matter, or empty, is so in every finer node of it: a tree stops there.
+#[test]
+fn what_is_whole_from_afar_is_whole_from_near() {
+    let Some([_, spec]) = cliffs([533, 405]) else { return };
+    let mut job = job(&spec);
+    let mut r = Mulberry32::new(21);
+    let (mut whole, mut matters) = (0, std::collections::BTreeSet::new());
+    while whole < 100 {
+        let k = 4 + (r.next_f64() * 4.0) as u32;
+        let size = 16 << k;
+        let [x, z] = [0, 1].map(|a| ((r.next_f64() - 0.5) * [6_000.0, 4_500.0][a]) as i32);
+        let h = job.pristine_height(x as f64 * 0.01, z as f64 * 0.01).unwrap();
+        let y = ((h + 30.0) * 100.0) as i32 + ((r.next_f64() - 0.5) * 4.0 * size as f64) as i32;
+        let at = [x, y, z].map(|v: i32| v.div_euclid(size));
+        if at[1] < 0 {
+            continue;
+        }
+        let content = job.generate_node(k, at[0], at[1], at[2], false).unwrap().content;
+        if matches!(content, NodeContent::Detailed(_)) {
+            continue;
+        }
+        whole += 1;
+        matters.insert(format!("{content:?}"));
+        for _ in 0..6 {
+            let finer = (r.next_f64() * k as f64) as u32;
+            let n = 1 << (k - finer);
+            let of = at.map(|v| v * n + (r.next_f64() * n as f64) as i32);
+            let there = job.generate_node(finer, of[0], of[1], of[2], false).unwrap().content;
+            assert!(there == content, "node {at:?} of level {k} is {content:?}, node {of:?} of level {finer} is not");
+        }
+    }
+    assert!(matters.len() >= 2, "{matters:?}");
+}
+
+/// A plant seen from afar, placed by a coarse tile, is the one that stands there seen from near: the same name, at the same place but for its
+/// height. A tree felled is felled from everywhere.
+#[test]
+fn a_plant_is_the_same_from_afar() {
+    let Some([_, mut spec]) = cliffs([533, 405]) else { return };
+    // (trees in the map's zone, kept off slopes, and bushes around them)
+    let tree = json!({ "generator": { "type": "tree", "params": { "depth": 3 } }, "material": "wood", "placeMode": "centre", "physics": { "boxBudget": 2 } });
+    let rule = |more: serde_json::Value| {
+        let mut r = tree.clone();
+        r.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        r
+    };
+    spec.scatter = serde_json::from_value(json!([
+        rule(json!({ "id": "pine", "dims": [360, 450, 360], "density": 0.05, "zone": "wood", "slope": [0, 30] })),
+        rule(json!({ "id": "bush", "dims": [90, 90, 90], "density": 1.5, "around": { "rule": "pine", "radius": [1.0, 4.0] } })),
+    ]))
+    .unwrap();
+    let mut near = job(&spec);
+    let mut far = job(&spec);
+    let (lo, hi) = ([-2_600.0, -10_000.0, -2_000.0], [2_600.0, 20_000.0, 2_000.0]);
+    let by_name = |list: Vec<tp_scene::scatter::RegionInstance>| list.into_iter().map(|s| (s.id, s.position)).collect::<std::collections::BTreeMap<_, _>>();
+    let fine = by_name(near.instances_in_lod(lo, hi, 0, false));
+    // (those at the edge of their zone or of the slopes they grow on may be on one side from near, on the other from afar: this map's zone
+    // changes every 2 m, read here every 4)
+    for (dim, share) in [(8, 0.95), (16, 0.9), (32, 0.75)] {
+        let coarse = by_name(far.instances_in_lod(lo, hi, dim, false));
+        let (mut both, mut off) = (0, 0.0f64);
+        for (id, at) in &coarse {
+            let Some(there) = fine.get(id) else { continue };
+            both += 1;
+            let d = (at[0] - there[0]).hypot(at[2] - there[2]);
+            assert!(d < 0.3, "{id}: {at:?} from afar, {there:?} from near");
+            off = off.max((at[1] - there[1]).abs());
+        }
+        println!("least size {dim}: {both} plants of {} from near, {} from afar, {off:.2} m off in height at most", fine.len(), coarse.len());
+        assert!(fine.len() > 50 && both as f64 > share * fine.len().max(coarse.len()) as f64);
+        assert!(off > 0.0 && off < 0.5, "placed by a coarser tile, {off} m off");
+    }
+}
+
+/// The tiles a node is told to read are all it reads: its cells and their border, its bounds, its zones, what its rock may be moved from.
+#[test]
+fn a_node_reads_the_tiles_it_is_told() {
+    let heights: Arc<[f32]> = vec![100.0; 2_000 * 1_500].into();
+    let mut r = Mulberry32::new(5);
+    let (mut most, mut past) = (0, 0);
+    for n in 0..600 {
+        let k = n % 13;
+        let reach = [0, 90, 400][(n / 13 % 3) as usize];
+        let cut = Arc::new(Cut::new([-5_003, 811], 12, [2_000, 1_500], Arc::clone(&heights)));
+        let spec: HeightmapSpec = serde_json::from_value(json!({ "origin": [-5_003, 811], "step": 12, "size": [2_000, 1_500], "mode": "replace" })).unwrap();
+        let finest = build_height_grid(Some(&HeightmapSpec { given: Some(tp_scene::Given(Arc::clone(&cut) as _)), ..spec })).unwrap().unwrap();
+        let s = 1i32 << k;
+        let side = 16 * s;
+        let [x, z] = [0, 1].map(|a| (([-5_003.0, 811.0][a] - 500.0 + r.next_f64() * [25_000.0, 19_000.0][a]) / side as f64).floor() as i32);
+        let told = finest.node_tiles(k, x, z, reach).unwrap();
+        let grid = finest.at_scale(s).unwrap_or_else(|| finest.clone());
+        assert_eq!(told.level, grid.level);
+        let mut zones = tp_scene::zones::ZoneMaps::empty();
+        zones.give(&finest).unwrap();
+        let zones = zones.at_level_of(&grid).unwrap_or(zones);
+        let (sf, e) = (s as f64, reach as f64);
+        let at = |b: i32, c: i32| ((b * 16 + c) as f64 + 0.5) * sf - 0.5;
+        for j in -1..=16 {
+            for i in -1..=16 {
+                for (dx, dz) in [(0.0, 0.0), (-e, e), (e, -e)] {
+                    grid_at(&grid, at(x, i) + dx, at(z, j) + dz);
+                }
+                tp_scene::zones::zone_weight(&zones, 0, at(x, i), at(z, j));
+            }
+        }
+        let span = |b: i32| (((b * 16) as f64 - 1.5) * sf - 0.5 - e, ((b * 16) as f64 + 17.5) * sf - 0.5 + e);
+        let ((x0, x1), (z0, z1)) = (span(x), span(z));
+        grid_range(&grid, x0, x1, z0, z1);
+        tp_scene::zones::zone_span(&zones, 0, x0, x1, z0, z1);
+        let told: Vec<TileAt> = told.iter().collect();
+        for read in cut.which.lock().unwrap().iter() {
+            // (over a reach of some tiles the processor's bounds come from a coarser one)
+            assert!(told.contains(read) || (reach == 400 && read.level as u32 > grid.level), "node {x}, {z} of level {k}, reach {reach}: {read:?} read, told {told:?}");
+        }
+        most = most.max(told.len());
+        past += (x * side < -5_003 || z * side < 811) as usize;
+    }
+    assert!(past > 20 && most >= 9, "{past} past the edge, {most} tiles at most");
 }
 
 #[test]

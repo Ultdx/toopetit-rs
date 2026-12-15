@@ -15,9 +15,10 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use glam::DVec3;
-use tp_scene::{FsAssetSource, load_scene};
+use tp_scene::FsAssetSource;
 use tp_world::{FIXED_DT, VoxelWorld};
 
+use crate::given::load_scene;
 use crate::{flag_value, has_flag};
 
 fn scenes_dir(args: &[String]) -> PathBuf {

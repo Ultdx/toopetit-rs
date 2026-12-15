@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tp_math::{Mulberry32, js_cos, js_sin};
 
 use crate::error::SceneError;
-use crate::map_tiles::{Given, GivenRelief, MapTiles, TILE_SIDE};
+use crate::map_tiles::{Given, GivenRelief, MapTiles, NodeTiles, TILE_NODES, TILE_SIDE, ZONE_STRIDE};
 
 pub const HEIGHTMAP_NODES: usize = 1 << 24;
 pub const HEIGHTMAP_STEP: i32 = 4;
@@ -111,6 +111,47 @@ pub struct HeightGrid {
     pub rough: f64,
     /// The map of a given relief, read tile by tile: `data` has nothing then.
     pub tiles: Option<Arc<MapTiles>>,
+    /// The level of these tiles it reads: `step`, `nx` and `nz` are this level's.
+    pub level: u32,
+    /// How far its edge is from its first node (voxels): where its last one is, but for a coarse level's.
+    pub long: [i32; 2],
+}
+
+impl HeightGrid {
+    /// The grid read by what is made of cells of `s` voxels, where it is another one: a given relief's, coarser.
+    pub fn at_scale(&self, s: i32) -> Option<HeightGrid> {
+        let t = self.tiles.as_ref()?;
+        let level = t.level_for(s);
+        let [nx, nz] = t.nodes_at(level).map(|n| n as usize);
+        (level != self.level).then(|| HeightGrid { step: (self.step >> self.level) << level, nx, nz, level, ..self.clone() })
+    }
+
+    /// The tiles of a given relief that node `(x, z)` of `16 << k` voxels a side reads (its border's cells, the box its bounds are told over,
+    /// `reach` voxels more for what the rock may be moved from, the zones' nodes about), whatever its height.
+    pub fn node_tiles(&self, k: u32, x: i32, z: i32, reach: i32) -> Option<NodeTiles> {
+        let s = 1i64 << k;
+        let lo = [x, z].map(|b| (b as i64 * 16 - 2) * s - reach as i64 - 2);
+        self.tiles_over(s as i32, lo, lo.map(|v| v + 20 * s + 2 * reach as i64 + 4))
+    }
+
+    /// The tiles of a given relief read over voxel columns `lo` to `hi` by what is made of cells of `s` voxels.
+    pub fn tiles_over(&self, s: i32, lo: [i64; 2], hi: [i64; 2]) -> Option<NodeTiles> {
+        let t = self.tiles.as_ref()?;
+        let level = t.level_for(s);
+        let step = ((self.step >> self.level) as i64) << level;
+        let nodes = t.nodes_at(level);
+        let mut of = NodeTiles { level, at: [0; 2], n: [0; 2] };
+        for (a, first) in [self.x0, self.z0].into_iter().enumerate() {
+            // (a zone's cell ends on a node it reads)
+            let cell = step * ZONE_STRIDE as i64;
+            let least = nearest_node(lo[a], first as i64, step) as i64 - 1;
+            let most = (nearest_node(hi[a], first as i64, step) as i64 + 1).max(((hi[a] - first as i64).div_euclid(cell) + 1) * ZONE_STRIDE as i64);
+            let tile = |n: i64| (n.clamp(0, nodes[a] as i64 - 1) as i32).div_euclid(TILE_NODES);
+            of.at[a] = tile(least);
+            of.n[a] = tile(most) - of.at[a] + 1;
+        }
+        Some(of)
+    }
 }
 
 /// Needle `s` (the `k`th) raised on the map's nodes. Its peaks are cones, steep, a little round at the top, their outline drawn out of round;
@@ -378,6 +419,8 @@ pub fn build_height_grid(spec: Option<&HeightmapSpec>) -> Result<Option<HeightGr
         border,
         rough,
         tiles: None,
+        level: 0,
+        long: [nx, nz].map(|n| (n as i32 - 1) * spec.step),
         x0: spec.origin[0],
         z0: spec.origin[1],
         step: spec.step,
@@ -438,6 +481,8 @@ fn given_grid(spec: &HeightmapSpec, given: &Given) -> Result<HeightGrid, SceneEr
         data: Vec::new(),
         pyramid: 0,
         slopes: 0,
+        level: 0,
+        long: tiles.nodes().map(|n| (n - 1) * spec.step),
         tiles: Some(Arc::new(tiles)),
     })
 }
@@ -457,7 +502,7 @@ fn grid_node(g: &HeightGrid, i: i32, j: i32) -> f64 {
     match &g.tiles {
         None => g.data[ci as usize + g.nx * cj as usize] as f64,
         Some(t) => {
-            let (h, at) = t.around(ci, cj);
+            let (h, at) = t.around(g.level, ci, cj);
             h[at] as f64
         }
     }
@@ -479,8 +524,8 @@ pub fn grid_at(g: &HeightGrid, wx: f64, wz: f64) -> f64 {
     match g.border {
         None => h,
         Some((to, fade)) => {
-            let over = |w: f64, w0: i32, n: usize| (w0 as f64 - w).max(w - (w0 as f64 + (n - 1) as f64 * g.step as f64)).max(0.0);
-            let (dx, dz) = (over(wx, g.x0, g.nx), over(wz, g.z0, g.nz));
+            let over = |w: f64, w0: i32, long: i32| (w0 as f64 - w).max(w - (w0 as f64 + long as f64)).max(0.0);
+            let (dx, dz) = (over(wx, g.x0, g.long[0]), over(wz, g.z0, g.long[1]));
             if dx == 0.0 && dz == 0.0 {
                 return h;
             }
@@ -499,7 +544,7 @@ fn straight_at(g: &HeightGrid, wx: f64, wz: f64, facets: bool) -> f64 {
     let (a, b, c, d) = match &g.tiles {
         // (the four in one tile)
         Some(t) if i >= 0 && j >= 0 && i < g.nx as i32 && j < g.nz as i32 => {
-            let (h, at) = t.around(i, j);
+            let (h, at) = t.around(g.level, i, j);
             (h[at] as f64, h[at + 1] as f64, h[at + TILE_SIDE] as f64, h[at + TILE_SIDE + 1] as f64)
         }
         _ => (grid_node(g, i, j), grid_node(g, i + 1, j), grid_node(g, i, j + 1), grid_node(g, i + 1, j + 1)),
@@ -530,7 +575,7 @@ fn spline_at(g: &HeightGrid, wx: f64, wz: f64) -> f64 {
     match &g.tiles {
         // (the nine in one tile)
         Some(t) if i >= 0 && j >= 0 && i < g.nx as i32 && j < g.nz as i32 => {
-            let (h, at) = t.around(i, j);
+            let (h, at) = t.around(g.level, i, j);
             spline(ux - i as f64, uz - j as f64, |di, dj| h[(at as i32 + di + TILE_SIDE as i32 * dj) as usize] as f64)
         }
         _ => spline(ux - i as f64, uz - j as f64, |di, dj| grid_node(g, i + di, j + dj)),
@@ -568,20 +613,13 @@ pub fn grid_range(g: &HeightGrid, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 3
     let a1 = r1.clamp(0, nx - 1);
     let b0 = q0.clamp(0, nz - 1);
     let b1 = q1.clamp(0, nz - 1);
+    if let Some(t) = &g.tiles {
+        let [mn, mx] = past_the_edge(g, t.range(g.level, [a0, b0], [a1, b1]), x0, x1, z0, z1);
+        return [mn, mx + g.rough, f64::INFINITY];
+    }
     let mut lvl = 0u32;
     while (a1 >> lvl) - (a0 >> lvl) > 1 || (b1 >> lvl) - (b0 >> lvl) > 1 {
         lvl += 1;
-    }
-    if let Some(t) = &g.tiles {
-        let (mut mn, mut mx) = (f64::INFINITY, f64::NEG_INFINITY);
-        for j in (b0 >> lvl)..=(b1 >> lvl) {
-            for i in (a0 >> lvl)..=(a1 >> lvl) {
-                let [lo, hi] = t.block(lvl, i, j);
-                (mn, mx) = (mn.min(lo as f64), mx.max(hi as f64));
-            }
-        }
-        [mn, mx] = past_the_edge(g, [mn, mx], x0, x1, z0, z1);
-        return [mn, mx + g.rough, f64::INFINITY];
     }
     let mut at = 0usize;
     let mut sl = g.slopes;
@@ -622,9 +660,8 @@ pub fn grid_range(g: &HeightGrid, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 3
 
 /// The bounds of a box, its border's height with them where it goes past the map's edge.
 fn past_the_edge(g: &HeightGrid, [mn, mx]: [f64; 2], x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 2] {
-    let (nx, nz) = (g.nx as i32, g.nz as i32);
     match g.border {
-        Some((to, _)) if x0 < g.x0 as f64 || z0 < g.z0 as f64 || x1 > (g.x0 + (nx - 1) * g.step) as f64 || z1 > (g.z0 + (nz - 1) * g.step) as f64 => {
+        Some((to, _)) if x0 < g.x0 as f64 || z0 < g.z0 as f64 || x1 > (g.x0 + g.long[0]) as f64 || z1 > (g.z0 + g.long[1]) as f64 => {
             [mn.min(to), mx.max(to)]
         }
         _ => [mn, mx],

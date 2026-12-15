@@ -18,9 +18,10 @@ use glam::{DVec3, IVec3};
 use tp_math::Mulberry32;
 use tp_physics::ObjectId;
 use tp_scene::models::{AddedModel, read_scene_model};
-use tp_scene::{FsAssetSource, LoadedScene, load_scene};
+use tp_scene::{FsAssetSource, LoadedScene};
 use tp_world::{Command, CommandOutcome, FIXED_DT, Mode, UndoMode, VoxelWorld, WeatherPreset, WorldHitTarget};
 
+use crate::given::load_scene;
 use crate::{flag_value, has_flag};
 
 const SCENES: &str = "lab,test-river,dunes,demo-load,test-landscape,test-city,big-city,test-castle";
@@ -730,7 +731,7 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     let mut summary = Vec::new();
     for scene in flag_value(args, "scenes").unwrap_or(SCENES).split(',') {
-        let Some(dir) = DIRS.iter().find(|d| Path::new(d).join(format!("{scene}.json")).is_file()) else {
+        let Some(dir) = DIRS.iter().find(|d| scene == crate::given::LAND || Path::new(d).join(format!("{scene}.json")).is_file()) else {
             println!("=== {scene}: not found");
             continue;
         };

@@ -172,20 +172,40 @@ zone, grown so that it holds the ledges within the cliff and its brink:
 
 ## A map the game gives (`GivenRelief`)
 
-A map too large to be held is given tile by tile, in place of the scene's `heightmap`: `TerrainSpec::give_relief(Arc<dyn GivenRelief>)`. The
-scene's map keeps its `shape`, its `outside` and its `roughness`; the rest, and a scene without one, are as they were. **The processor alone
-reads it so far** (columns, bodies, questions, the zones of slopes): the renderer refuses it.
+A map too large to be held is given tile by tile, in place of the scene's `heightmap`: `TerrainSpec::give_relief(Arc<dyn GivenRelief>)`, once
+the scene is loaded. The scene's map keeps its `shape`, its `outside` and its `roughness`; without `file` nor `heights` it waits for that relief,
+and its plants may name a zone that comes with it. The rest, and a scene without one, are as they were.
 
 - `tile(at, out)`: 64 nodes a side, two more on each side (`heights`, 68 by 68 `f32`); asked past the extent where a tile goes over its edge.
   Asked from several threads, once for each tile. The same answer to the bit on every machine: `+ - * /` and `sqrt` are, `sin` of the system is not.
+- Matter begins at the terrain's origin: a height under it is 0. The origin goes under the lowest point.
 - `zones`: by name, with the scene's (64 in all), a weight every 4 nodes (17 by 17 a tile). One left out of a tile is nowhere in it, at any
-  finer level either.
-- Level `l` has its nodes `step << l` voxels apart. Heights are read at level 0; the levels above tell the bounds of what is wide, by their
-  `slack`: how far a height of level 0 may stand under the tile's surface, and over it. Too small, something is left out; too large, more is made.
-- Nothing is let go of what was made, and a tile not there yet is made by who asks, in its place.
+  finer level either; one narrower than a coarse tile's nodes are apart is given, its weights 0 if need be. Where a finer weight stands more
+  than `ZONE_SLACK` (32 of 255) from the coarser one, a matter deep in the ground may be the other until it is seen from near.
+- **Level `l` has its nodes `step << l` voxels apart, and what is made of cells of `s` voxels reads the level whose nodes are at most `2 s` apart**
+  (`MapTiles::level_for`), the processor and the card alike: columns, bodies and questions the finest, a node of the tree, the plants on it, the
+  far sea's map (`height_at_scale`) a coarser one. Read by its finest tiles alone, a land seen 14 km away is millions of them.
+- `slack`: how far a height of any finer level may stand under a tile's surface, and over it. A node told empty from afar has no finer ones: too
+  small, what stands out of it is never drawn; too large, nodes are made for nothing. A needle thinner than the nodes are apart is in the slack.
 
-Held whole or given, the same map makes the same matter (`tests/given_relief.rs`): heights to the bit, bounds the same up to a tile, safe above.
-A reading takes no lock (`MapTiles`: tables that only fill). A column costs what it did, either way.
+**On the card** (`card_tiles.rs`, `terrain_gen.wgsl`: `tilesOf`): each batch tells its nodes their tiles (`HeightGrid::node_tiles`: what a node reads,
+its border, its bounds and what its rock may be moved from), which are in 1,024 places (30 MB, more when one batch reads more), the place of the
+one read longest ago given to the next. What is sent is the processor's own tile. A tile not made yet is asked of the background threads, its
+nodes put off as those whose plants are not placed; the warm-up makes them on every thread (`prepare_all`). **A frame never waits for a tile:** what
+reads the ground place after place about the eye (the maps of its matters, of its grass) asks `ground_ready` first, which has the tiles made 16 m
+ahead of the eye, and does it at another frame. `TILED` is written in the program's text: a scene
+without such a relief has none of it. A node asked of a tile it was not told reads a height of 10 km: no test misses it.
+
+**What it does not do:** `displacement` stands on a zone of the scene's own, not on one given (its guides are made over the whole of it, once);
+zones by slope or shore are read by the finest tiles over their whole box: a box as large as what is near. A plant is drawn from its column and its number, the same
+at every level, but stands or not by the ground it is read on: at the edge of its zone or of its slopes, one seen from near may be missing from afar.
+
+**Nothing is let go of what was made yet** (30 KB a tile, half a KB more for each zone in it): 1.5 km of flight made 5,400, 160 MB. A long journey needs it.
+
+Held whole or given, the same map makes the same matter (`tests/given_relief.rs` of `tp-scene`, `tp-render` and `tp-world`). A reading takes no lock
+(`MapTiles`: tables that only fill). A column costs what it did by either way, a node of the card 2.5 % more by tiles. `tp-bench`'s scene `given-land` (`tools/tp-bench/src/given.rs`)
+is a land of 24 km made up as it is read; `given-land-whole`, 240 m of it held whole; `given-land-rocks`, with displaced rock and stones;
+`TP_TILE_MS=12` makes its tiles as slow as a game's may be, and what it tells counts those the frames waited for.
 
 ## Far from the origin
 

@@ -24,6 +24,7 @@ use tp_scene::zones::{ALL_ZONES, ZoneMaps};
 use tp_scene::{Craters, GeneratorContext, TerrainSpec};
 use tp_voxel::{Palette, SparseVolume};
 
+use crate::card_tiles::CardTiles;
 use crate::programs::Programs;
 use crate::context::GpuContext;
 use crate::error::RenderError;
@@ -338,6 +339,8 @@ pub struct GpuTerrainGen {
     statics_buf: wgpu::Buffer,
     zones_buf: wgpu::Buffer,
     heights_buf: wgpu::Buffer,
+    /// A given relief's tiles, read in place of both.
+    tiles: Option<CardTiles>,
     out_buf: Option<wgpu::Buffer>,
     corners_buf: Option<wgpu::Buffer>,
     read_buf: Option<wgpu::Buffer>,
@@ -627,9 +630,6 @@ impl GpuTerrainGen {
         }
 
         // Heightmap (Phase 39.8)
-        if compiled.height_grid().is_some_and(|g| g.tiles.is_some()) {
-            return Err(RenderError::Config("a relief given by a game (`TerrainSpec::give_relief`) is not drawn yet: the processor alone reads it".into()));
-        }
         let hm_data = compiled.height_grid().map(|g| {
             set_i(&mut words, HEAD_OFF, g.x0);
             set_i(&mut words, HEAD_OFF + 1, g.z0);
@@ -647,6 +647,15 @@ impl GpuTerrainGen {
             }
             g.data.as_slice()
         });
+
+        // (a given relief: its tiles sent with the batches that read them)
+        let reach = compiled.displacement().map_or(0, |d| d.reach());
+        let tiles = compiled.parts().grid.and_then(|map| CardTiles::new(&ctx.device, &ctx.queue, map, reach, &zones_cpu.bytes));
+        if let Some(t) = &tiles {
+            let [at, n] = t.zone_words();
+            set_i(&mut words, HEAD_OFF + 7, at);
+            set_i(&mut words, HM3_OFF + 2, n);
+        }
 
         // Relief curves (Phase 39.8)
         let curves = compiled.curves();
@@ -939,6 +948,7 @@ impl GpuTerrainGen {
             ("LEANING", leaning.to_string()),
             ("DISPLACED", displaced.to_string()),
             ("CRACKED", cracked.to_string()),
+            ("TILED", tiles.is_some().to_string()),
             ("DIPS", compiled.rules().iter().any(|r| r.flags & 1024 != 0).to_string()),
             ("DSP_SIDES", if movers.len() > 1 { DSP_SIDES } else { 1 }.to_string()),
             ("DSP_ONLY", if let [one] = movers[..] { one as i32 } else { -1 }.to_string()),
@@ -998,6 +1008,7 @@ impl GpuTerrainGen {
             statics_buf,
             zones_buf,
             heights_buf,
+            tiles,
             out_buf: None,
             corners_buf: None,
             read_buf: None,
@@ -1657,6 +1668,41 @@ impl GpuTerrainGen {
         self.free_statics_words(range);
     }
 
+    /// The map's heights and the zones' bytes the program reads: the scene's, or its given relief's tiles.
+    fn map_buffers(&self) -> (&wgpu::Buffer, &wgpu::Buffer) {
+        self.tiles.as_ref().map_or((&self.heights_buf, &self.zones_buf), |t| (&t.heights_buf, &t.zones_buf))
+    }
+
+    /// The tiles of a given relief a batch reads, sent and told at the end of its words.
+    fn put_tiles(&mut self, ctx: &GpuContext, nodes: &[[i32; 4]], batch: &mut Vec<u32>) -> Result<(), RenderError> {
+        if let Some(t) = &mut self.tiles {
+            self.params[HEAD_OFF + 6] = t.put(&ctx.device, &ctx.queue, nodes, batch)?;
+        }
+        Ok(())
+    }
+
+    /// Whether what a node reads of a given relief is made; asked of the background threads else.
+    pub fn tiles_ready(&self, node: [i32; 4]) -> bool {
+        self.tiles.as_ref().is_none_or(|t| t.ready(node))
+    }
+
+    /// Whether the finest tiles of a given relief are made over a box of voxel columns (`CardTiles::ready_over`).
+    pub fn fine_ready(&self, lo: [f64; 2], hi: [f64; 2], ahead: f64) -> bool {
+        self.tiles.as_ref().is_none_or(|t| t.ready_over(lo, hi, ahead))
+    }
+
+    /// What those nodes read of a given relief made now, on every thread.
+    pub fn make_tiles(&self, nodes: impl Iterator<Item = [i32; 4]>) {
+        if let Some(t) = &self.tiles {
+            t.make(nodes);
+        }
+    }
+
+    /// The tiles of a given relief sent to the card so far.
+    pub fn tiles_sent(&self) -> usize {
+        self.tiles.as_ref().map_or(0, |t| t.sent)
+    }
+
     fn ensure_buffers(&mut self, ctx: &GpuContext, m: usize) {
         if self.out_capacity_nodes >= m && self.out_buf.is_some() {
             return;
@@ -1713,8 +1759,9 @@ impl GpuTerrainGen {
         let mut at = 0usize;
         while at < n {
             let m = self.batch_limit.min(n - at);
-            let (batch_words, offsets) =
+            let (mut batch_words, offsets) =
                 self.build_batch(nodes, at, m, instances, carves, craters);
+            self.put_tiles(ctx, &nodes[at..at + m], &mut batch_words)?;
 
             self.params[26] = m as u32;
             self.params[60] = offsets[0];
@@ -1778,11 +1825,11 @@ impl GpuTerrainGen {
                     },
                     wgpu::BindGroupEntry {
                         binding: 5,
-                        resource: self.zones_buf.as_entire_binding(),
+                        resource: self.map_buffers().1.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
                         binding: 6,
-                        resource: self.heights_buf.as_entire_binding(),
+                        resource: self.map_buffers().0.as_entire_binding(),
                     },
                 ],
             });
@@ -1877,7 +1924,8 @@ impl GpuTerrainGen {
         let t0 = Instant::now();
         self.params[58] = if outside { 1 } else { 0 };
 
-        let (batch_words, offsets) = self.build_batch(nodes, 0, m, instances, carves, craters);
+        let (mut batch_words, offsets) = self.build_batch(nodes, 0, m, instances, carves, craters);
+        self.put_tiles(ctx, &nodes[..m], &mut batch_words)?;
         self.params[26] = m as u32;
         self.params[60] = offsets[0];
         self.params[61] = offsets[1];
@@ -1950,11 +1998,11 @@ impl GpuTerrainGen {
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
-                    resource: self.zones_buf.as_entire_binding(),
+                    resource: self.map_buffers().1.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
-                    resource: self.heights_buf.as_entire_binding(),
+                    resource: self.map_buffers().0.as_entire_binding(),
                 },
             ],
         });
@@ -2394,6 +2442,22 @@ mod tests {
                     assert_eq!((left.contains("fn dspSlab("), left.contains("dspAside(w.b")), (cracked, several));
                 }
             }
+        }
+    }
+
+    /// A scene without a given relief pays nothing for its tiles: no function of theirs is left in its program, nor any variable.
+    #[test]
+    fn a_scene_without_tiles_has_nothing_of_them() {
+        let shaders = ShaderLibrary::new(ShaderLibrary::default_dir());
+        for name in ["terrain_gen", "terrain_gen_inclusions"] {
+            let code = without_blocks(&shaders.read_source(name).unwrap(), |_| true);
+            let left = |tiled: bool| -> Vec<String> {
+                let m = prune::pruned(name, &prune::settle(&code, &[("TILED", tiled.to_string())])).unwrap();
+                let named = m.functions.iter().filter_map(|(_, f)| f.name.clone()).chain(m.global_variables.iter().filter_map(|(_, v)| v.name.clone()));
+                named.filter(|n| n.starts_with("tile")).collect()
+            };
+            assert_eq!(left(false), Vec::<String>::new(), "{name}");
+            assert!(left(true).len() > 10, "{name}: {:?}", left(true));
         }
     }
 

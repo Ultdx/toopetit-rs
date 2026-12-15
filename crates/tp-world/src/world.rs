@@ -756,12 +756,15 @@ impl VoxelWorld {
             // turns the waves)
             if let Some(job) = self.terrain.job_ro.clone() {
                 let seed = sea.point.unwrap_or([self.focus.x, self.focus.z]);
+                let (cell, radius) = (2.0, 512.0);
+                let s = (50.0 * cell) as i32;
+                job.prepare_heights(seed.map(|v| v - radius), seed.map(|v| v + radius), s);
                 let map = tp_physics::SeaMap::build(
-                    |x, z| job.height_at_world(x, z),
+                    |x, z| job.height_at_scale(x, z, s),
                     sea.level,
                     seed,
-                    2.0,
-                    512.0,
+                    cell,
+                    radius,
                     sea.point.is_some(),
                 );
                 self.water.sea_map = Some(std::sync::Arc::new(map));

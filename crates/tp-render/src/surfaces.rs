@@ -434,6 +434,10 @@ impl SurfaceTilesGpu {
             return;
         };
         let cell = sm.cell;
+        // (its window, the places its curves are read from past it)
+        if !rt.ground_ready(eye_m[0], eye_m[2], (0.5 * sm.n as f64 + 3.0) * cell) {
+            return;
+        }
         let shore = look.shore.clone();
         let deadline = Instant::now()
             + Duration::from_micros(if budget_texels > 4096 { 25_000 } else { 1_200 });
@@ -868,14 +872,16 @@ impl TuftsPassGpu {
 
         let deadline = Instant::now()
             + Duration::from_micros(if map_budget > 4096 { 25_000 } else { 600 });
-        tm.step(
-            eye_m[0],
-            eye_m[2],
-            |x, z| (rt.surface_at(x, z).unwrap_or(f64::NAN), rt.surface_entry(x, z) as f32),
-            || Instant::now() >= deadline,
-            map_budget,
-            24,
-        );
+        if rt.ground_ready(eye_m[0], eye_m[2], (0.5 * tm.n as f64 + 2.0) * TUFT_CELL) {
+            tm.step(
+                eye_m[0],
+                eye_m[2],
+                |x, z| (rt.surface_at(x, z).unwrap_or(f64::NAN), rt.surface_entry(x, z) as f32),
+                || Instant::now() >= deadline,
+                map_budget,
+                24,
+            );
+        }
         if tm.dirty {
             tm.dirty = false;
             let n = tm.n as u32;

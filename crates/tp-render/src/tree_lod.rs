@@ -208,8 +208,8 @@ pub struct TerrainRuntime {
     /// The last batch's scatter instances by part (ms): regions placed, instances found, variants built, near pages loaded.
     pub inst_parts: [f64; 4],
     /// The nodes a batch left for later since the last trace: their scatter regions not placed yet, their variants still built, their
-    /// near parts not paged in.
-    pub(crate) waits: [u64; 3],
+    /// near parts not paged in; the tiles of a given relief they read not made yet.
+    pub(crate) waits: [u64; 4],
     /// The `replace` placements' ranges of each level's 64 × 64 cells (`ChunkJob.treeCarves`' cache): 4,096 at most.
     carve_cache: FxHashMap<(u8, i32, i32), Option<tp_scene::scatter::CarveRanges>>,
     pub spec: TerrainSpec,
@@ -304,7 +304,7 @@ impl TerrainRuntime {
             #[cfg(not(target_arch = "wasm32"))]
             region_thread: crate::region_thread::RegionThread::start(&job),
             inst_parts: [0.0; 4],
-            waits: [0; 3],
+            waits: [0; 4],
             carve_cache: FxHashMap::default(),
             spec,
             origin,
@@ -342,9 +342,37 @@ impl TerrainRuntime {
         16i32 << self.root_level
     }
 
+    /// Whether the ground is read without a wait within `half` metres of world `(x, z)` on each side: a given relief's tiles there are made,
+    /// else asked, and those 16 m farther. A frame that reads it place after place asks first, and reads it at another frame.
+    pub fn ground_ready(&self, x: f64, z: f64, half: f64) -> bool {
+        let at = [(x - self.origin[0]) * 100.0, (z - self.origin[2]) * 100.0];
+        self.gpu_gen.fine_ready(at.map(|v| v - 100.0 * half), at.map(|v| v + 100.0 * half), 1_600.0)
+    }
+
     /// World-space surface height `y` (metres) at `(x, z)`, if available.
     pub fn surface_at(&self, x: f64, z: f64) -> Option<f64> {
         self.job.height_at_world(x, z)
+    }
+
+    /// The lowest and the highest the map stands (voxels over the terrain's origin) over node `(bx, bz)` of level `k`: told by a given
+    /// relief, read as coarsely as the node is; else `at` as many of its columns, its middle first, none where the terrain is not.
+    fn map_over(&self, k: u8, bx: i32, bz: i32, at: usize) -> Option<[f64; 2]> {
+        let size = (16i64 << k) as f64;
+        let lo = [bx as f64 * size, bz as f64 * size];
+        let world = |u: [f64; 2]| [0, 1].map(|a| self.origin[2 * a] + (lo[a] + u[a] * size) * 0.01);
+        let [x, z] = world([0.5, 0.5]);
+        if let Some(b) = self.job.given_bounds(1 << k, lo, [lo[0] + size, lo[1] + size]) {
+            return self.job.in_extent_at(x, z).then_some(b);
+        }
+        let mut b = [f64::INFINITY, f64::NEG_INFINITY];
+        for u in [[0.5, 0.5], [0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].into_iter().take(at) {
+            let [x, z] = world(u);
+            if let Some(hy) = self.surface_at(x, z) {
+                let hv = (hy - self.origin[1]) * 100.0;
+                b = [b[0].min(hv), b[1].max(hv)];
+            }
+        }
+        b[0].is_finite().then_some(b)
     }
 
     /// Surface material palette entry at world `(x, z)`.
@@ -372,23 +400,10 @@ impl TerrainRuntime {
         }
         let s = (1u32 << k) as f64;
         let size = 16.0 * s;
-        let lo_x = bx as f64 * size;
         let lo_y = by as f64 * size;
-        let lo_z = bz as f64 * size;
-        let mut h_min = f64::INFINITY;
-        let mut h_max = f64::NEG_INFINITY;
-        for (ux, uz) in [(0.5, 0.5), (0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-            let wx = self.origin[0] + (lo_x + ux * size) * 0.01;
-            let wz = self.origin[2] + (lo_z + uz * size) * 0.01;
-            if let Some(hy) = self.surface_at(wx, wz) {
-                let hv = (hy - self.origin[1]) * 100.0;
-                h_min = h_min.min(hv);
-                h_max = h_max.max(hv);
-            }
-        }
-        if !h_min.is_finite() {
+        let Some([h_min, h_max]) = self.map_over(k, bx, bz, 5) else {
             return true;
-        }
+        };
         let extra_tall = self.far_bands_tall[k as usize];
         let snow_depth = self.job.snow_depth();
         let snow_pad = if snow_depth > 0.0 {
@@ -768,8 +783,27 @@ impl TerrainRuntime {
 
     /// The scattered objects of each node of a batch. `wait`: their missing variants built here (the warm-up); else on a thread of
     /// their own, `None` for the nodes that meet them until they are (`warm_variants_detached`: asked again at a later frame, the
-    /// others sent meanwhile).
+    /// others sent meanwhile). So too the nodes whose tiles of a given relief are not made yet.
     fn instances_for_batch(
+        &mut self,
+        ctx: &GpuContext,
+        nodes: &[(u8, i32, i32, i32)],
+        wait: bool,
+    ) -> Vec<Option<Vec<GpuNodeInstance>>> {
+        if wait {
+            self.gpu_gen.make_tiles(nodes.iter().map(|&(k, x, y, z)| [k as i32, x, y, z]));
+        }
+        let ready: Vec<bool> = nodes.iter().map(|&(k, x, y, z)| wait || self.gpu_gen.tiles_ready([k as i32, x, y, z])).collect();
+        if ready.iter().all(|&r| r) {
+            return self.instances_of_batch(ctx, nodes, wait);
+        }
+        self.waits[3] += ready.iter().filter(|&&r| !r).count() as u64;
+        let there: Vec<(u8, i32, i32, i32)> = nodes.iter().zip(&ready).filter(|&(_, &r)| r).map(|(&n, _)| n).collect();
+        let mut made = self.instances_of_batch(ctx, &there, wait).into_iter();
+        ready.into_iter().map(|r| if r { made.next().flatten() } else { None }).collect()
+    }
+
+    fn instances_of_batch(
         &mut self,
         ctx: &GpuContext,
         nodes: &[(u8, i32, i32, i32)],
@@ -791,31 +825,10 @@ impl TerrainRuntime {
             let lo = [bx as f64 * size, by as f64 * size, bz as f64 * size];
             let hi = [lo[0] + size, lo[1] + size, lo[2] + size];
 
-            let (h_min, h_max, slope_margin) = if k <= 3 {
-                let wx = self.origin[0] + (lo[0] + 0.5 * size) * 0.01;
-                let wz = self.origin[2] + (lo[2] + 0.5 * size) * 0.01;
-                let Some(hy) = self.surface_at(wx, wz) else {
-                    continue;
-                };
-                let hv = (hy - self.origin[1]) * 100.0;
-                (hv, hv, size.max(64.0) * 1.5)
-            } else {
-                let mut h_min = f64::INFINITY;
-                let mut h_max = f64::NEG_INFINITY;
-                for (ux, uz) in [(0.5, 0.5), (0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
-                    let wx = self.origin[0] + (lo[0] + ux * size) * 0.01;
-                    let wz = self.origin[2] + (lo[2] + uz * size) * 0.01;
-                    if let Some(hy) = self.surface_at(wx, wz) {
-                        let hv = (hy - self.origin[1]) * 100.0;
-                        h_min = h_min.min(hv);
-                        h_max = h_max.max(hv);
-                    }
-                }
-                if !h_min.is_finite() {
-                    continue;
-                }
-                (h_min, h_max, (h_max - h_min).max(size * 0.5))
+            let Some([h_min, h_max]) = self.map_over(k, bx, bz, if k <= 3 { 1 } else { 5 }) else {
+                continue;
             };
+            let slope_margin = if k <= 3 { size.max(64.0) * 1.5 } else { (h_max - h_min).max(size * 0.5) };
             // (a displaced relief: its surface may be far from the map's, over and under)
             let moved = self.job.displaced_over([lo[0], lo[2]], [hi[0], hi[2]]);
             if !moved && (lo[1] > h_max + self.max_scatter_tall + slope_margin
@@ -1104,7 +1117,7 @@ pub struct LodTrace {
     pub root_batches: u64,
     /// The parents asked again later, their children's objects not ready; those children by cause: regions, variants, near parts.
     pub deferred: u64,
-    pub waits: [u64; 3],
+    pub waits: [u64; 4],
     /// The children asked for as they arrived (`follow_asks`).
     pub followed: u64,
     /// The scatter's regions held (whole, of the coarse levels) and the times their caches were cleared, in all.
@@ -1606,14 +1619,10 @@ impl RenderTreeLod {
             let ku = k as u8;
             let first = first as usize;
             let size = (16i64 << ku) as f64;
-            if let Some(h) = rt.job.pristine_height(
-                rt.origin[0] + (bx as f64 + 0.5) * size * 0.01,
-                rt.origin[2] + (bz as f64 + 0.5) * size * 0.01,
-            ) {
-                let v = (h - rt.origin[1]) * 100.0;
+            if let Some([least, v]) = rt.map_over(ku, bx, bz, 1) {
                 let margin = size * 1.2 + most;
                 let at = [bx as f64 * size, bz as f64 * size];
-                let off = (by + 1) as f64 * size < v - margin || by as f64 * size > v + margin;
+                let off = (by + 1) as f64 * size < least - margin || by as f64 * size > v + margin;
                 if off && !rt.job.displaced_over(at, [at[0] + size, at[1] + size]) {
                     continue;
                 }
@@ -1974,11 +1983,14 @@ impl RenderTreeLod {
         self.sight = (eye_v, detail, detail_reach_voxels);
 
         // Determine if eye is above or below terrain surface (`outside`).
-        let surf_v = rt
-            .surface_at(eye_m[0], eye_m[2])
-            .map(|y| (y - rt.origin[1]) * 100.0)
-            .unwrap_or(f64::NAN);
-        rt.outside = !surf_v.is_finite() || eye_v[1] > surf_v - 150.0;
+        // (a given relief's ground asked of the background threads before the eye is over it: told as before until it is there)
+        if rt.ground_ready(eye_m[0], eye_m[2], 2.0) || warm_up_mode {
+            let surf_v = rt
+                .surface_at(eye_m[0], eye_m[2])
+                .map(|y| (y - rt.origin[1]) * 100.0)
+                .unwrap_or(f64::NAN);
+            rt.outside = !surf_v.is_finite() || eye_v[1] > surf_v - 150.0;
+        }
 
         // 1. Update toroidal root window corner centered on eye.
         let want_corner = [

@@ -37,7 +37,8 @@ struct Relief {
   // its displacement reads)
   zoneHead: array<vec4i, 224>,
   // (the relief given by data, heightmap.ts: its grid's first node x0, z0 and nodes nx, nz; its step, its mode (0 none, 1 added, 2 in
-  // place of the noises), the offsets in `heights` of its pyramid and of its nodes' differences)
+  // place of the noises), the offsets in `heights` of its pyramid and of its nodes' differences; read by tiles (TILED), where the batch tells
+  // its nodes' tiles and where the bytes of their zones begin)
   hm: vec4i,
   hm2: vec4i,
   // (the relief's curves, relief-curves.ts: their count; per curve its points' count and its zone (-1: none); their periods; their
@@ -70,7 +71,7 @@ struct Relief {
   // seed, its smallest size; how it leans, how much of the wall it leaves)
   dspRule: array<vec4i, 256>,
   // (the map's shape between its nodes: 0 its spline, 1 straight, 2 two triangles a cell; whether it has a border, its height and how far
-  // out it is reached; the fine noise over a map in place of the noises)
+  // out it is reached; the fine noise over a map in place of the noises; hm3.z: the zones of each tile of a given relief)
   hm3: vec4i,
   hm4: vec4f,
   // (far from the origin, farTimes: the relief's scales, each in three parts, 11 bits, 11 more and the rest of the processor's f64: the
@@ -217,6 +218,10 @@ fn zoneAt(o: i32, nx: i32, nz: i32, i: i32, j: i32) -> i32 {
 }
 fn inZone(k: i32, wx: f32, wz: f32) -> bool {
   let a = R.zoneHead[2 * k]; let b = R.zoneHead[2 * k + 1]; let c = b.x;
+  if (TILED) { if (b.y < 0) {
+    let x = i32(floor(wx)); let z = i32(floor(wz));
+    return tiledZone(k, x, z) + (i32(ruleHash(x, z, 0x2f6b + k) & 255u) - 128) * b.z >= 128 * c * c;
+  } }
   let ix = i32(floor(wx)); let iz = i32(floor(wz)); let rx = ix - a.x; let rz = iz - a.y;
   let gx = ruleCell(rx, c); let gz = ruleCell(rz, c); let fx = rx - gx * c; let fz = rz - gz * c;
   let aa = zoneAt(b.y, a.z, a.w, gx, gz) * (c - fx) + zoneAt(b.y, a.z, a.w, gx + 1, gz) * fx;
@@ -237,6 +242,7 @@ fn zoneBound(k: i32, X0: i32, X1: i32, Z0: i32, Z1: i32) -> i32 {
 // (zones.ts's zoneSpan: the min and max of zone k's nodes over voxel columns [X0, X1] x [Z0, Z1], in integers once floored)
 fn zoneSpan(k: i32, X0: f32, X1: f32, Z0: f32, Z1: f32) -> vec2i {
   let a = R.zoneHead[2 * k]; let b = R.zoneHead[2 * k + 1]; let c = b.x;
+  if (TILED) { if (b.y < 0) { return tiledSpan(k, X0, X1, Z0, Z1); } }
   let i0 = ruleCell(i32(floor(X0)) - a.x, c); let i1 = ruleCell(i32(floor(X1)) - a.x, c) + 1;
   let j0 = ruleCell(i32(floor(Z0)) - a.y, c); let j1 = ruleCell(i32(floor(Z1)) - a.y, c) + 1;
   let a0 = max(i0, 0); let a1 = min(i1, a.z - 1); let b0 = max(j0, 0); let b1 = min(j1, a.w - 1);
@@ -261,6 +267,7 @@ fn zoneSpan(k: i32, X0: f32, X1: f32, Z0: f32, Z1: f32) -> vec2i {
 // (zones.ts's zoneValue: zone k's value at a column, 0 to 1, its nodes interpolated as inZone without the dither)
 fn zoneValue(k: i32, wx: f32, wz: f32) -> f32 {
   let a = R.zoneHead[2 * k]; let b = R.zoneHead[2 * k + 1]; let c = b.x;
+  if (TILED) { if (b.y < 0) { return f32(tiledZone(k, i32(floor(wx)), i32(floor(wz)))) / f32(255 * c * c); } }
   let rx = i32(floor(wx)) - a.x; let rz = i32(floor(wz)) - a.y;
   let gx = ruleCell(rx, c); let gz = ruleCell(rz, c); let fx = rx - gx * c; let fz = rz - gz * c;
   let aa = zoneAt(b.y, a.z, a.w, gx, gz) * (c - fx) + zoneAt(b.y, a.z, a.w, gx + 1, gz) * fx;
@@ -270,6 +277,7 @@ fn zoneValue(k: i32, wx: f32, wz: f32) -> f32 {
 // (39.8) zones.ts's zoneWeight: zone k's weight at a column, 0 to 255, in integers.
 fn zoneWeight(k: i32, wx: f32, wz: f32) -> i32 {
   let a = R.zoneHead[2 * k]; let b = R.zoneHead[2 * k + 1]; let c = b.x;
+  if (TILED) { if (b.y < 0) { return tiledZone(k, i32(floor(wx)), i32(floor(wz))) / (c * c); } }
   let rx = i32(floor(wx)) - a.x; let rz = i32(floor(wz)) - a.y;
   let gx = ruleCell(rx, c); let gz = ruleCell(rz, c); let fx = rx - gx * c; let fz = rz - gz * c;
   let aa = zoneAt(b.y, a.z, a.w, gx, gz) * (c - fx) + zoneAt(b.y, a.z, a.w, gx + 1, gz) * fx;
@@ -529,6 +537,134 @@ fn ruleHolds(j: i32, h: f32, slope: f32, wx: f32, wz: f32, alt: bool) -> bool {
   }
   return true;
 }
+// (map_tiles.rs) A relief the game gives, read by tiles: those the batch's nodes read are in `heights` and after the scene's zones, a place
+// each (TILE_WORDS words, then 460 bytes a zone: its nodes, the least and the most of its blocks, whether it is there at all). The batch
+// tells which: from R.hm2.z, per node where its list is; a list its level, its first tile, how many along x and z, the map's nodes at this
+// level, then the places of its tiles. Places are counted in whole voxels from the map's first node: exact however far it is.
+override TILED: bool = false;
+var<private> tileLevel: u32;
+var<private> tileAt: vec4i;
+var<private> tileNodes: vec2i;
+var<private> tileList: u32;
+const TILE_WORDS = 7356;
+const TILE_ROW = 68;
+// (a tile the node was not told: a height no one misses)
+const TILE_LOST = 1.0e6;
+fn tilesOf(ni: u32) {
+  let o = batch[u32(R.hm2.z) + ni];
+  tileLevel = batch[o];
+  tileAt = vec4i(bitcast<i32>(batch[o + 1u]), bitcast<i32>(batch[o + 2u]), i32(batch[o + 3u]), i32(batch[o + 4u]));
+  tileNodes = vec2i(i32(batch[o + 5u]), i32(batch[o + 6u]));
+  tileList = o + 7u;
+}
+fn tilePlace(t: vec2i) -> i32 {
+  let p = t - tileAt.xy;
+  if (any(p < vec2i(0)) || any(p >= tileAt.zw)) { return -1; }
+  return i32(batch[tileList + u32(p.x + tileAt.z * p.y)]);
+}
+// (where node n of the map is in `heights`, its neighbours about it, TILE_ROW to a row)
+fn tileNode(n: vec2i) -> i32 {
+  let p = tilePlace(n >> vec2u(6u));
+  if (p < 0) { return -1; }
+  return p * TILE_WORDS + (n.x & 63) + 2 + TILE_ROW * ((n.y & 63) + 2);
+}
+fn tileNearest(o: i32, step: i32) -> i32 { return ruleCell(2 * o + step, 2 * step); }
+// (heightmap.rs: grid_at, before its border; o + p voxels from the map's first node, o whole)
+fn tiledAt(o: vec2i, p: vec2f) -> f32 {
+  let step = R.hm2.x << tileLevel;
+  var n: vec2i;
+  if (R.hm3.x == 0) { let q = 2 * o + vec2i(floor(2.0 * p)) + vec2i(step); n = vec2i(ruleCell(q.x, 2 * step), ruleCell(q.y, 2 * step)); }
+  else { let q = o + vec2i(floor(p)); n = vec2i(ruleCell(q.x, step), ruleCell(q.y, step)); }
+  let f = (vec2f(o - n * step) + p) / f32(step);
+  let at = tileNode(clamp(n, vec2i(0), tileNodes - vec2i(1)));
+  if (at < 0) { return TILE_LOST; }
+  // (past the map's edge its last nodes go on)
+  let x = select(0, 1, n.x >= 0 && n.x < tileNodes.x); let z = select(0, TILE_ROW, n.y >= 0 && n.y < tileNodes.y);
+  let c = heights[at];
+  if (R.hm3.x == 0) {
+    let a = 0.5 * (vec2f(0.5) - f) * (vec2f(0.5) - f); let b = vec2f(0.75) - f * f; let d = 0.5 * (vec2f(0.5) + f) * (vec2f(0.5) + f);
+    return c + a.y * (a.x * (heights[at - x - z] - c) + b.x * (heights[at - z] - c) + d.x * (heights[at + x - z] - c))
+      + b.y * (a.x * (heights[at - x] - c) + d.x * (heights[at + x] - c))
+      + d.y * (a.x * (heights[at - x + z] - c) + b.x * (heights[at + z] - c) + d.x * (heights[at + x + z] - c));
+  }
+  return straightIn(c, heights[at + x], heights[at + z], heights[at + x + z], n, f);
+}
+// (map_tiles.rs: range, over the node's own tiles)
+fn tiledRange(X0: f32, X1: f32, Z0: f32, Z1: f32) -> vec3f {
+  let step = R.hm2.x << tileLevel;
+  let last = tileNodes - vec2i(1);
+  let a = clamp(vec2i(tileNearest(i32(floor(X0)) - R.hm.x, step), tileNearest(i32(floor(Z0)) - R.hm.y, step)) - vec2i(1), vec2i(0), last);
+  let b = clamp(vec2i(tileNearest(i32(ceil(X1)) - R.hm.x, step), tileNearest(i32(ceil(Z1)) - R.hm.y, step)) + vec2i(1), vec2i(0), last);
+  var up = 0u;
+  while (up < 6u && any((b >> vec2u(up)) - (a >> vec2u(up)) > vec2i(1))) { up++; }
+  let sh = 6u - up; let mask = vec2i((1 << sh) - 1); let blocks = 4624 + (4096 - (1 << (2u * (7u - up)))) / 3;
+  var mn = 3.0e38; var mx = -3.0e38; var slack = vec2f(0.0);
+  for (var j = a.y >> up; j <= b.y >> up; j++) {
+    for (var i = a.x >> up; i <= b.x >> up; i++) {
+      let p = tilePlace(vec2i(i, j) >> vec2u(sh));
+      if (p < 0) { return vec3f(-TILE_LOST, TILE_LOST, 0.0); }
+      let at = p * TILE_WORDS; let q = vec2i(i, j) & mask;
+      slack = max(slack, vec2f(heights[at + 7354], heights[at + 7355]));
+      if (up == 0u) { let h = heights[at + q.x + 2 + TILE_ROW * (q.y + 2)]; mn = min(mn, h); mx = max(mx, h); }
+      else { let o = at + blocks + q.x + (q.y << sh); mn = min(mn, heights[o]); mx = max(mx, heights[o + 1365]); }
+    }
+  }
+  mn -= slack.x; mx += slack.y;
+  if (R.hm3.y != 0 && (X0 < f32(R.hm.x) || Z0 < f32(R.hm.y) || X1 > f32(R.hm.x + (R.hm.z - 1) * R.hm2.x) || Z1 > f32(R.hm.y + (R.hm.w - 1) * R.hm2.x))) {
+    mn = min(mn, R.hm4.x); mx = max(mx, R.hm4.x);
+  }
+  return vec3f(mn, mx + R.hm4.z, 0.0);
+}
+// (zones.rs: the zones of a given relief, theirs the heads whose bytes are told before the first one)
+fn tiledZoneAt(p: i32, z: i32) -> i32 { return R.hm2.w + (p * R.hm3.z + z) * 460; }
+fn tiledZoneNode(z: i32, n: vec2i) -> i32 {
+  if (any(n < vec2i(0)) || any(n > (tileNodes - vec2i(1)) / 4)) { return 0; }
+  let p = tilePlace(n >> vec2u(4u));
+  if (p < 0) { return 0; }
+  return zoneByte(tiledZoneAt(p, z) + (n.x & 15) + 17 * (n.y & 15));
+}
+// (its nodes about a column interpolated: 255 times its cell's area at most)
+fn tiledZone(k: i32, ix: i32, iz: i32) -> i32 {
+  let a = R.zoneHead[2 * k]; let b = R.zoneHead[2 * k + 1]; let c = b.x; let z = -1 - b.y;
+  let r = (vec2i(ix, iz) - a.xy) >> vec2u(tileLevel);
+  let g = vec2i(ruleCell(r.x, c), ruleCell(r.y, c)); let f = r - g * c;
+  var n: vec4i;
+  if (all(g >= vec2i(0)) && all(g < (tileNodes - vec2i(1)) / 4)) {
+    let p = tilePlace(g >> vec2u(4u));
+    if (p < 0) { return 0; }
+    let at = tiledZoneAt(p, z) + (g.x & 15) + 17 * (g.y & 15);
+    n = vec4i(zoneByte(at), zoneByte(at + 1), zoneByte(at + 17), zoneByte(at + 18));
+  } else {
+    n = vec4i(tiledZoneNode(z, g), tiledZoneNode(z, g + vec2i(1, 0)), tiledZoneNode(z, g + vec2i(0, 1)), tiledZoneNode(z, g + vec2i(1)));
+  }
+  return (n.x * (c - f.x) + n.y * f.x) * (c - f.y) + (n.z * (c - f.x) + n.w * f.x) * f.y;
+}
+fn tiledSpan(k: i32, X0: f32, X1: f32, Z0: f32, Z1: f32) -> vec2i {
+  let a = R.zoneHead[2 * k]; let b = R.zoneHead[2 * k + 1]; let c = b.x; let z = -1 - b.y;
+  let r0 = (vec2i(i32(floor(X0)), i32(floor(Z0))) - a.xy) >> vec2u(tileLevel); let r1 = (vec2i(i32(floor(X1)), i32(floor(Z1))) - a.xy) >> vec2u(tileLevel);
+  let g0 = vec2i(ruleCell(r0.x, c), ruleCell(r0.y, c)); let g1 = vec2i(ruleCell(r1.x, c), ruleCell(r1.y, c)) + vec2i(1);
+  let n0 = max(g0, vec2i(0)); let n1 = min(g1, (tileNodes - vec2i(1)) / 4);
+  if (any(n0 > n1)) { return vec2i(0); }
+  var up = 0u;
+  while (up < 4u && any((n1 >> vec2u(up)) - (n0 >> vec2u(up)) > vec2i(1))) { up++; }
+  let sh = 4u - up; let mask = vec2i((1 << sh) - 1); let blocks = 289 + (256 - (1 << (2u * (5u - up)))) / 3;
+  // (what a finer level may say: map_tiles.rs, ZONE_SLACK)
+  let slack = select(32, 0, tileLevel == 0u);
+  var mn = 255; var mx = 0;
+  for (var j = n0.y >> up; j <= n1.y >> up; j++) {
+    for (var i = n0.x >> up; i <= n1.x >> up; i++) {
+      let p = tilePlace(vec2i(i, j) >> vec2u(sh));
+      if (p < 0) { return vec2i(0, 255); }
+      let at = tiledZoneAt(p, z); let q = vec2i(i, j) & mask;
+      if (zoneByte(at + 459) == 0) { mn = 0; continue; }
+      var v = vec2i(zoneByte(at + q.x + 17 * q.y));
+      if (up > 0u) { let o = at + blocks + q.x + (q.y << sh); v = vec2i(zoneByte(o), zoneByte(o + 85)); }
+      mn = min(mn, v.x - slack); mx = max(mx, v.y + slack);
+    }
+  }
+  if (any(n0 > g0) || any(n1 < g1)) { mn = 0; }
+  return clamp(vec2i(mn, mx), vec2i(0), vec2i(255));
+}
 // (39.8, heightmap.ts) Node i, j of the grid of heights: beyond it, 0 when added, its edge's in place of the noises.
 fn hmNode(i: i32, j: i32) -> f32 {
   var a = i; var b = j;
@@ -542,7 +678,7 @@ fn hmNode(i: i32, j: i32) -> f32 {
 fn gridAt(w: vec2i, p: vec2f) -> f32 {
   let o = vec2f(w - R.hm.xy) + p;
   var h: f32;
-  if (R.hm3.x == 0) { h = splineAt(o / f32(R.hm2.x)); } else { h = straightAt(o / f32(R.hm2.x)); }
+  if (TILED) { h = tiledAt(w - R.hm.xy, p); } else if (R.hm3.x == 0) { h = splineAt(o / f32(R.hm2.x)); } else { h = straightAt(o / f32(R.hm2.x)); }
   if (R.hm3.y != 0) {
     // (beyond its edge, its border's height)
     let d = max(max(-o, o - vec2f((R.hm.zw - vec2i(1)) * R.hm2.x)), vec2f(0.0));
@@ -554,7 +690,11 @@ fn gridAt(w: vec2i, p: vec2f) -> f32 {
 fn straightAt(u: vec2f) -> f32 {
   let ux = u.x; let uz = u.y;
   let i = i32(floor(ux)); let j = i32(floor(uz)); let fx = ux - f32(i); let fz = uz - f32(j);
-  let a = hmNode(i, j); let b = hmNode(i + 1, j); let c = hmNode(i, j + 1); let d = hmNode(i + 1, j + 1);
+  return straightIn(hmNode(i, j), hmNode(i + 1, j), hmNode(i, j + 1), hmNode(i + 1, j + 1), vec2i(i, j), vec2f(fx, fz));
+}
+// (cell n of the map, f in it, its nodes at its corners: b along x, c along z)
+fn straightIn(a: f32, b: f32, c: f32, d: f32, n: vec2i, f: vec2f) -> f32 {
+  let i = n.x; let j = n.y; let fx = f.x; let fz = f.y;
   if (R.hm3.x == 1) { let p = a + (b - a) * fx; let q = c + (d - c) * fx; return p + (q - p) * fz; }
   if (((i + j) & 1) == 0) {
     if (fx + fz <= 1.0) { return a + (b - a) * fx + (c - a) * fz; }
@@ -580,6 +720,7 @@ fn splineAt(u: vec2f) -> f32 {
 // spline may read there, added 0 too where they go beyond the grid; and its largest slope there, voxels per voxel)
 fn hmNearest(w: i32, w0: i32) -> i32 { return ruleCell(2 * (w - w0) + R.hm2.x, 2 * R.hm2.x); }
 fn gridRange(X0: f32, X1: f32, Z0: f32, Z1: f32) -> vec3f {
+  if (TILED) { return tiledRange(X0, X1, Z0, Z1); }
   let r0 = hmNearest(i32(floor(X0)), R.hm.x) - 1; let r1 = hmNearest(i32(ceil(X1)), R.hm.x) + 1;
   let q0 = hmNearest(i32(floor(Z0)), R.hm.y) - 1; let q1 = hmNearest(i32(ceil(Z1)), R.hm.y) + 1;
   let added = R.hm2.y != 2;
@@ -1340,6 +1481,7 @@ const CORNERS = 1728u;
 fn cornersMain(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32) {
   let ni = i32(wg.x + wg.y * 65535u);
   if (ni >= R.count || R.caves == 0) { return; }
+  if (TILED) { tilesOf(u32(ni)); }
   let nd = nodeAt(u32(ni));
   let s = 1 << u32(nd.x);
   if (s > 4) { return; }
@@ -1667,6 +1809,7 @@ fn touches(q: u32, nd: vec4i, si: i32) -> bool {
 fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u32, @builtin(local_invocation_id) l: vec3u) {
   let ni = i32(wg.x + wg.y * 65535u);
   if (ni >= R.count) { return; }
+  if (TILED) { tilesOf(u32(ni)); }
   let nd = nodeAt(u32(ni));
   let si = 1 << u32(nd.x);
   let s = f32(si);

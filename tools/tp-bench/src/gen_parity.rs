@@ -6,15 +6,18 @@
 //! `--far=<m>,…`: the same, each scene's sampled places and its zones moved that far along x from its terrain's origin, which stays (the
 //! shader's places far from it: `terrain_gen.wgsl`'s `farTimes`). The relief there is another one: its cliffs are not the same.
 //! `--why`: the cells that differ told by level and matters. `--dense`: every scene at 144 places about its camera's target, its nodes up
-//! and down (rivers, caves), as those displaced in volume always are.
+//! and down (rivers, caves), as those displaced in volume always are. `--levels=0,2,4`: the levels of the nodes made. `--about=x,z`: these 144 places
+//! about another one (metres). The scene `given-land`
+//! is a relief given by tiles (`given.rs`).
 
 use std::path::Path;
 use std::process::ExitCode;
 
 use tp_render::{GpuContext, GpuTerrainGen, ShaderLibrary};
-use tp_scene::{FsAssetSource, TerrainChunkJob, load_scene};
+use tp_scene::{FsAssetSource, TerrainChunkJob};
 use tp_voxel::{BRICK_CELLS, NodeContent};
 
+use crate::given::load_scene;
 use crate::{flag_value, has_flag};
 
 const DEFAULT_SCENES_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes");
@@ -46,6 +49,8 @@ pub fn run(args: &[String]) -> ExitCode {
         None => vec![0.0, 10.0],
     };
     let far: Vec<f64> = flag_value(args, "far").unwrap_or("0").split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    let about = flag_value(args, "about").and_then(|v| v.split_once(',')).and_then(|(x, z)| Some([x.parse().ok()?, z.parse().ok()?]));
+    let levels: Vec<i32> = flag_value(args, "levels").unwrap_or("0,2,4").split(',').filter_map(|p| p.trim().parse().ok()).collect();
     if snow_depths.is_empty() {
         eprintln!("Invalid --snow value");
         return ExitCode::FAILURE;
@@ -78,7 +83,7 @@ pub fn run(args: &[String]) -> ExitCode {
             println!("-- snow = {snow_cm:.0} cm, {far_m:.0} m from the origin --");
         }
         for scene_id in scene_list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            match check_scene(&ctx, &mut shaders, &asset_src, scene_id, snow_cm, far_m, has_flag(args, "why"), has_flag(args, "dense")) {
+            match check_scene(&ctx, &mut shaders, &asset_src, scene_id, snow_cm, far_m, has_flag(args, "why"), has_flag(args, "dense"), about, &levels) {
                 Ok(r) => {
                     let pct = if r.total_cells > 0 {
                         (r.diff_cells as f64) * 100.0 / (r.total_cells as f64)
@@ -134,6 +139,8 @@ fn check_scene(
     far_m: f64,
     tell_why: bool,
     dense: bool,
+    about: Option<[f64; 2]>,
+    levels: &[i32],
 ) -> Result<ParityReport, String> {
     let loaded = load_scene(scene_id, src).map_err(|e| format!("load_scene: {e}"))?;
     let mut spec = loaded
@@ -230,7 +237,7 @@ fn check_scene(
     // (a relief displaced in volume: over its cliffs, its nodes up and down)
     let displaced = dense || spec.generator.params.contains_key("displacement");
     let sample_distances_m: Vec<(f64, f64)> = if displaced {
-        let o = loaded.description.camera.as_ref().map_or([0.0; 3], |c| c.target);
+        let o = about.map_or_else(|| loaded.description.camera.as_ref().map_or([0.0; 3], |c| c.target), |[x, z]| [x, 0.0, z]);
         (0..12 * 12).map(|k| (o[0] - 30.0 + 5.3 * (k % 12) as f64, o[2] - 30.0 + 5.3 * (k / 12) as f64)).collect()
     } else {
         sample_distances_m
@@ -242,7 +249,7 @@ fn check_scene(
         let vx = ((wx - spec.origin[0]) * 100.0).floor() as i32;
         let vy = ((h_m - spec.origin[1]) * 100.0).floor() as i32;
         let vz = ((wz - spec.origin[2]) * 100.0).floor() as i32;
-        for &k in &[0i32, 2, 4] {
+        for &k in levels {
             let step = 16i32 << k;
             let bx = vx.div_euclid(step);
             let by = vy.div_euclid(step);

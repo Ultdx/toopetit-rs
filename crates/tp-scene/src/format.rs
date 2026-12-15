@@ -515,6 +515,15 @@ impl TerrainSpec {
     /// `heightmap` keeps its `shape`, its `outside` and its `roughness`.
     pub fn give_relief(&mut self, relief: Arc<dyn crate::map_tiles::GivenRelief>) -> Result<(), crate::error::SceneError> {
         let size = crate::map_tiles::MapTiles::new(Arc::clone(&relief))?.nodes();
+        let of_scene: Vec<&str> = self.generator.params.get("zones").and_then(|z| z.as_array()).into_iter().flatten().filter_map(|z| z.get("id")?.as_str()).collect();
+        for (i, rule) in self.scatter.iter().flatten().enumerate() {
+            for zone in rule.zone.iter().chain(&rule.outside).chain(rule.density_zone.as_ref().map(|d| &d.zone)) {
+                if !of_scene.contains(&zone.as_str()) && !relief.zones().contains(zone) {
+                    let rule = rule.id.clone().unwrap_or_else(|| i.to_string());
+                    return Err(crate::error::SceneError::validation(format!("terrain '{}', scatter[{rule}]: unknown terrain zone '{zone}'", self.id)));
+                }
+            }
+        }
         let params = &mut self.generator.params;
         let mut map = serde_json::Map::new();
         for k in ["shape", "outside", "roughness"] {

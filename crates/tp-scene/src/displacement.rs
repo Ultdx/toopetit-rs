@@ -672,6 +672,10 @@ fn compile(r: usize, spec: &DisplacementSpec, zones: &ZoneMaps, one: bool, w: &s
     }
     let zone_of = |id: &str, name: &str| zones.index_of(id).map(|z| z as i32).ok_or_else(|| bad(format!("{name}: unknown zone '{id}'")));
     let zone = zone_of(&spec.zone, "zone")?;
+    // (its walls' guides are made over the whole of it, once)
+    if zones.heads[zone as usize].offset < 0 {
+        return Err(bad(format!("zone: '{}' is the given relief's, expected one of the scene's", spec.zone)));
+    }
     let outside = spec.outside.as_deref().map_or(Ok(-1), |id| zone_of(id, "outside"))?;
     if of_walls > 0 && zones.heads[zone as usize].cell > 512 {
         return Err(bad("zone: its cell is 512 voxels at most".into()));

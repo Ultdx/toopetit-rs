@@ -983,6 +983,8 @@ pub fn validate_terrain(
         })
         .unwrap_or_default();
 
+    // (a map without heights waits for the relief a game gives, whose zones are told then: `TerrainSpec::give_relief`)
+    let waits = t.generator.params.get("heightmap").is_some_and(|m| m.get("file").is_none() && m.get("heights").is_none());
     let scatter = t.scatter.as_deref().unwrap_or(&[]);
     for (i, rule) in scatter.iter().enumerate() {
         let rw = format!(
@@ -998,7 +1000,7 @@ pub fn validate_terrain(
         }
         let density = rule.density_zone.as_ref().map(|d| &d.zone);
         for zid in rule.zone.iter().chain(&rule.outside).chain(density) {
-            if !zone_ids.contains(zid.as_str()) {
+            if !waits && !zone_ids.contains(zid.as_str()) {
                 return Err(SceneError::validation(format!(
                     "{rw}: unknown terrain zone '{zid}'"
                 )));

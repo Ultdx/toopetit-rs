@@ -9,10 +9,11 @@ use std::time::Instant;
 
 use tp_render::splashes::{Jet, SplashWorld, Splashes};
 use tp_render::{Camera, GpuContext, OffscreenTarget, SeaMapData, ShaderLibrary, VoxelRenderer};
-use tp_scene::{FsAssetSource, load_scene};
+use tp_scene::FsAssetSource;
 use tp_world::{FIXED_DT, VoxelWorld};
 
 use crate::flag_value;
+use crate::given::load_scene;
 
 const DEFAULT_SCENES: &str = "lab,dunes,mountains,test-forest,test-landscape";
 
@@ -339,6 +340,10 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         if let Some(e) = eye_override {
             cam.eye = e;
+            // (over the made-up land: so much above its ground or its sea)
+            if scene_id == crate::given::LAND {
+                cam.eye[1] += crate::given::over(e[0], e[2]);
+            }
         }
         if let Some(y) = yaw_override {
             cam.yaw = y;
@@ -599,6 +604,9 @@ pub fn run(args: &[String]) -> ExitCode {
             continue;
         }
         let load_ms = t_load.elapsed().as_secs_f64() * 1000.0;
+        if let Some(told) = crate::given::told() {
+            println!("  The land given, by the first frame: {told}");
+        }
         println!(
             "  Load: read {read_ms:.1} ms, renderer {upload_ms:.1} ms (world and simulation included), warm-up {:.1} ms",
             t_warm.elapsed().as_secs_f64() * 1000.0
@@ -811,7 +819,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     if trace_lod && (f + 1) % 60 == 0 {
                         let t = renderer.tree_lod.take_trace();
                         println!(
-                            "  lod f{:>5} {:>5.1} s | nodes {:>7} (+{:>5} made) | asks read {:>3}, ids {:>6} (known {:>6}) | coarse leaves {:>7}, left unasked {:>7}, wanted {:>6} (asked {:>5}) | batches {:>3}, parents {:>5}, busy frames {:>2}, root batches {:>2} | deferred {:>4} (regions {:>4}, variants {:>4}, near {:>3}), followed {:>5} | regions held {:>6} + {:>6}, cleared {:>3} | harvest ms a frame: paging {:.2}, read {:.2}, taken {:.2} (longest {:.1}, {:.1}, {:.1}) | P {:.2}",
+                            "  lod f{:>5} {:>5.1} s | nodes {:>7} (+{:>5} made) | asks read {:>3}, ids {:>6} (known {:>6}) | coarse leaves {:>7}, left unasked {:>7}, wanted {:>6} (asked {:>5}) | batches {:>3}, parents {:>5}, busy frames {:>2}, root batches {:>2} | deferred {:>4} (regions {:>4}, variants {:>4}, near {:>3}, tiles {:>4}), followed {:>5} | regions held {:>6} + {:>6}, cleared {:>3} | harvest ms a frame: paging {:.2}, read {:.2}, taken {:.2} (longest {:.1}, {:.1}, {:.1}) | P {:.2}",
                             f + 1,
                             t_run.elapsed().as_secs_f64(),
                             stats.tree_nodes,
@@ -831,6 +839,7 @@ pub fn run(args: &[String]) -> ExitCode {
                             t.waits[0],
                             t.waits[1],
                             t.waits[2],
+                            t.waits[3],
                             t.followed,
                             t.regions.0,
                             t.regions.1,
@@ -975,6 +984,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 world_times[(n * 99 / 100).min(n - 1)],
                 world_times[n - 1]
             );
+        }
+        if let Some(told) = crate::given::told() {
+            println!("  The land given: {told}");
         }
         let png_path = out_dir.join(format!("{scene_id}{suffix}.png"));
         if let Err(e) = target.save_png(&ctx, &png_path) {

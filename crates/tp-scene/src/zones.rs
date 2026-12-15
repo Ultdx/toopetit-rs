@@ -126,9 +126,12 @@ pub struct ZoneMaps {
     pub slopes: Vec<SlopeZoneEntry>,
     pub slopes_made: bool,
     pub heads: Vec<GpuZoneHead>,
-    pub bytes: Vec<u8>,
+    /// (held once for the maps read at each scale)
+    pub bytes: Arc<Vec<u8>>,
     /// The given relief whose zones are among these: their heads' `offset` is `-1 - ` their index in it, their weights in its tiles.
-    pub given: Option<std::sync::Arc<MapTiles>>,
+    pub given: Option<Arc<MapTiles>>,
+    /// The level of these tiles read: a column's place among their nodes is halved as many times, the cell of a head stays level 0's.
+    pub level: u32,
 }
 
 impl ZoneMaps {
@@ -138,8 +141,9 @@ impl ZoneMaps {
             slopes: Vec::new(),
             slopes_made: true,
             heads: Vec::new(),
-            bytes: Vec::new(),
+            bytes: Arc::default(),
             given: None,
+            level: 0,
         }
     }
 
@@ -167,8 +171,25 @@ impl ZoneMaps {
             });
             self.ids.push(id.clone());
         }
-        self.given = Some(std::sync::Arc::clone(tiles));
+        self.given = Some(Arc::clone(tiles));
         Ok(())
+    }
+
+    /// The zones read with the map's grid `g`, where its level is another one than theirs.
+    pub fn at_level_of(&self, g: &crate::heightmap::HeightGrid) -> Option<ZoneMaps> {
+        (self.given.is_some() && g.level != self.level).then(|| {
+            let mut maps = ZoneMaps { level: g.level, ..self.clone() };
+            for h in maps.heads.iter_mut().filter(|h| h.offset < 0) {
+                (h.nx, h.nz) = ((g.nx as i32 - 1) / ZONE_STRIDE + 1, (g.nz as i32 - 1) / ZONE_STRIDE + 1);
+            }
+            maps
+        })
+    }
+
+    /// How many times a column's place is halved before it is looked for among zone `h`'s nodes.
+    #[inline]
+    fn halved(&self, h: &GpuZoneHead) -> u32 {
+        if h.offset < 0 { self.level } else { 0 }
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -519,8 +540,9 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
         slopes,
         slopes_made,
         heads,
-        bytes,
+        bytes: Arc::new(bytes),
         given: None,
+        level: 0,
     };
     for (k, s) in list.iter().enumerate() {
         for id in s.outside.iter().flatten() {
@@ -539,7 +561,7 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
             let at = head.offset as usize;
             let mut g = maps.bytes[at..at + (head.nx * head.nz) as usize].to_vec();
             take_out(&maps, s, &head, &mut g);
-            write_grid(&mut maps.bytes, &head, &g);
+            write_grid(Arc::make_mut(&mut maps.bytes).as_mut_slice(), &head, &g);
         }
     }
     Ok(maps)
@@ -601,8 +623,8 @@ pub fn add_zone(maps: &mut ZoneMaps, id: &str, x0: i32, z0: i32, nx: i32, nz: i3
     let offset = maps.bytes.len();
     let own = (nodes + 3) & !3;
     let head = GpuZoneHead { x0, z0, nx, nz, cell, offset: offset as i32, dither_step: 0, pyramid_offset: (offset + own) as i32 };
-    maps.bytes.resize(offset + own + ((pyramid + 3) & !3), 0);
-    write_grid(&mut maps.bytes, &head, g);
+    Arc::make_mut(&mut maps.bytes).resize(offset + own + ((pyramid + 3) & !3), 0);
+    write_grid(Arc::make_mut(&mut maps.bytes).as_mut_slice(), &head, g);
     maps.heads.push(head);
     maps.ids.push(id.to_string());
     Ok(())
@@ -671,7 +693,7 @@ pub fn make_slope_zones<F1, F2>(
                     g.iter_mut().zip(shape).for_each(|(v, &s)| *v = ((*v as u32 * s as u32 + 127) / 255) as u8);
                 }
                 take_out(maps, &entry.spec, &head, &mut g);
-                write_grid(&mut maps.bytes, &head, &g);
+                write_grid(Arc::make_mut(&mut maps.bytes).as_mut_slice(), &head, &g);
                 continue;
             }
             let q = entry.spec.slope.as_ref().unwrap();
@@ -715,7 +737,7 @@ pub fn make_slope_zones<F1, F2>(
             }
             let mut g: Vec<u8> = (0..nx * nz).map(|k| (within(k % nx, k / nx) as f64 * share[k]).round() as u8).collect();
             take_out(maps, &entry.spec, &head, &mut g);
-            write_grid(&mut maps.bytes, &head, &g);
+            write_grid(Arc::make_mut(&mut maps.bytes).as_mut_slice(), &head, &g);
         }
     }
     maps.slopes_made = true;
@@ -736,9 +758,9 @@ fn given_cell(maps: &ZoneMaps, h: &GpuZoneHead, i: i32, j: i32) -> [i64; 4] {
     let k = (-1 - h.offset) as usize;
     let inside = |i: i32, j: i32| i >= 0 && j >= 0 && i < h.nx && j < h.nz;
     if inside(i, j) && inside(i + 1, j + 1) {
-        return t.zone_cell(k, i, j).map(|v| v as i64);
+        return t.zone_cell(maps.level, k, i, j).map(|v| v as i64);
     }
-    [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| if inside(i, j) { t.zone_cell(k, i, j)[0] as i64 } else { 0 })
+    [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| if inside(i, j) { t.zone_cell(maps.level, k, i, j)[0] as i64 } else { 0 })
 }
 
 /// Conservative `[min, max]` (`0..=255`) of zone `k` over voxel columns `[x0, x1] × [z0, z1]`.
@@ -747,6 +769,8 @@ pub fn zone_span(maps: &ZoneMaps, k: usize, x0: f64, x1: f64, z0: f64, z1: f64) 
     let c = h.cell as f64;
     let nx = h.nx;
     let nz = h.nz;
+    let far = maps.halved(&h);
+    let c = c * (1u64 << far) as f64;
     let i0 = ((x0 - h.x0 as f64) / c).floor() as i32;
     let i1 = ((x1 - h.x0 as f64) / c).floor() as i32 + 1;
     let j0 = ((z0 - h.z0 as f64) / c).floor() as i32;
@@ -766,8 +790,8 @@ pub fn zone_span(maps: &ZoneMaps, k: usize, x0: f64, x1: f64, z0: f64, z1: f64) 
             let (mut least, mut most) = (255, 0);
             for j in (b0 >> lvl)..=(b1 >> lvl) {
                 for i in (a0 >> lvl)..=(a1 >> lvl) {
-                    let [lo, hi] = t.zone_block((-1 - h.offset) as usize, lvl, i, j);
-                    (least, most) = (least.min(lo as i32), most.max(hi as i32));
+                    let [lo, hi] = t.zone_block(far, (-1 - h.offset) as usize, lvl, i, j);
+                    (least, most) = (least.min(lo), most.max(hi));
                 }
             }
             return [if a0 > i0 || a1 < i1 || b0 > j0 || b1 < j1 { 0 } else { least }, most];
@@ -823,8 +847,9 @@ fn zone_interp_raw(maps: &ZoneMaps, k: usize, wx: f64, wz: f64) -> (i64, i64, i3
     let c = h.cell as i64;
     let ix = wx.floor() as i32;
     let iz = wz.floor() as i32;
-    let rx = ix as i64 - h.x0 as i64;
-    let rz = iz as i64 - h.z0 as i64;
+    let far = maps.halved(&h);
+    let rx = (ix as i64 - h.x0 as i64) >> far;
+    let rz = (iz as i64 - h.z0 as i64) >> far;
     let gx = rx.div_euclid(c) as i32;
     let gz = rz.div_euclid(c) as i32;
     let fx = rx - gx as i64 * c;

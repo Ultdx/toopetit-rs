@@ -150,6 +150,8 @@ pub struct GeneratorContext<'a> {
     pub prefabs: &'a FxHashMap<String, Prefab>,
     pub offset: [i32; 3],
     pub scale: i32,
+    /// The scale a given relief is read at, where it is coarser than `scale` (`HeightGrid::at_scale`).
+    pub read: i32,
     pub tree: bool,
     pub inside: bool,
     pub snow: Option<Arc<SharedSnow>>,
@@ -213,6 +215,7 @@ impl<'a> GeneratorContext<'a> {
             prefabs,
             offset: [0, 0, 0],
             scale: 1,
+            read: 1,
             tree: false,
             inside: false,
             snow: None,
@@ -4873,6 +4876,8 @@ struct TerrainShared {
     rivers: Arc<RiverSet>,
     beds: Vec<f64>,
     grid: Option<Arc<HeightGrid>>,
+    /// The finest level's zones and grid, where a given relief is read more coarsely: what the next reliefs take (`parts`).
+    finest: Option<(Arc<ZoneMaps>, Arc<HeightGrid>)>,
     replaced: bool,
     curves: Vec<ReliefCurve>,
     cave: Option<Arc<CaveField>>,
@@ -4898,6 +4903,11 @@ struct TerrainShared {
 }
 
 impl TerrainShared {
+    /// The zones the inclusions are told by: the finest, at every scale, as what they are does not change with it.
+    fn inclusion_zones(&self) -> &ZoneMaps {
+        self.finest.as_ref().map_or(&self.zones, |f| &f.0)
+    }
+
     #[inline]
     fn base_at(&self, wx: f64, wz: f64) -> f64 {
         if self.replaced {
@@ -5695,9 +5705,9 @@ impl TerrainGenerator {
         let mound_scale = p.mound_scale.unwrap_or(2400.0);
         let (cos, sin) = (js_cos(direction), js_sin(direction));
 
-        let base_at_fn = |wx: f64, wz: f64| -> f64 {
+        let base_by = |grid: Option<&HeightGrid>, wx: f64, wz: f64| -> f64 {
             if replaced {
-                let grid = grid.as_ref().unwrap();
+                let grid = grid.unwrap();
                 return grid_at(grid, wx, wz) + fine_noise(&noise, octaves, grid.rough, wx, wz);
             }
             let mut fbm = 0.0;
@@ -5762,7 +5772,7 @@ impl TerrainGenerator {
                 }
                 h += mountains * r * r;
             }
-            if let Some(ref g) = grid {
+            if let Some(g) = grid {
                 h += grid_at(g, wx, wz);
             }
             h
@@ -5775,6 +5785,7 @@ impl TerrainGenerator {
                 .filter_map(|c| (c.zone >= 0).then_some(c.zone as usize))
                 .collect();
             let zones_snap = zones.clone();
+            let base_at_fn = |wx: f64, wz: f64| -> f64 { base_by(grid.as_deref(), wx, wz) };
             let after_fn = |wx: f64, wz: f64| -> f64 {
                 let mut h = base_at_fn(wx, wz);
                 if !curves.is_empty() {
@@ -5792,6 +5803,15 @@ impl TerrainGenerator {
                 make_guides(spec, Arc::make_mut(&mut zones), after_fn)?;
             }
         }
+
+        // (a given relief read as finely as this scale sees it: the same readers over another level)
+        let mut grid = grid;
+        let coarse = grid.as_ref().and_then(|g| g.at_scale(s.max(ctx.read))).map(Arc::new);
+        let finest = coarse.map(|g| {
+            let maps = zones.at_level_of(&g).map_or_else(|| Arc::clone(&zones), Arc::new);
+            (std::mem::replace(&mut zones, maps), grid.replace(g).unwrap())
+        });
+        let base_at_fn = |wx: f64, wz: f64| -> f64 { base_by(grid.as_deref(), wx, wz) };
 
         let displacement = build_displacements(p.displacement.as_ref(), &zones)?;
         let inclusions = build_inclusions(
@@ -6024,6 +6044,7 @@ impl TerrainGenerator {
             rivers,
             beds,
             grid,
+            finest,
             replaced,
             curves,
             cave,
@@ -6379,9 +6400,9 @@ impl TerrainGenerator {
     /// What it built from its params alone, for the next relief of the same params (`GeneratorContext::parts`).
     pub fn parts(&self) -> ReliefParts {
         ReliefParts {
-            zones: Arc::clone(&self.shared.zones),
+            zones: Arc::clone(self.shared.finest.as_ref().map_or(&self.shared.zones, |f| &f.0)),
             rivers: Some(Arc::clone(&self.shared.rivers)),
-            grid: self.shared.grid.clone(),
+            grid: self.shared.finest.as_ref().map(|f| Arc::clone(&f.1)).or_else(|| self.shared.grid.clone()),
             cave: self.shared.cave.clone(),
             heights: self.shared.height_tiles.clone(),
         }
@@ -6397,6 +6418,13 @@ impl TerrainGenerator {
 
     pub fn height_grid(&self) -> Option<&HeightGrid> {
         self.shared.grid.as_deref()
+    }
+
+    /// What the relief of a given map stands between over voxel columns `[x0, x1]` by `[z0, z1]`, at the level it is read and at every finer
+    /// one (its displacement apart); none for another relief.
+    pub fn given_bounds(&self, x0: f64, x1: f64, z0: f64, z1: f64) -> Option<[f64; 2]> {
+        self.shared.grid.as_ref()?.tiles.as_ref()?;
+        Some(DisplacedRelief::alone(&self.shared).bounds(x0, x1, z0, z1))
     }
 
     pub fn curves(&self) -> &[ReliefCurve] {
@@ -6686,7 +6714,7 @@ impl TerrainGenerator {
                 let mut parts = Vec::new();
                 let n = parts_in(
                     incs,
-                    &sh.zones,
+                    sh.inclusion_zones(),
                     &mut cache,
                     sh.s,
                     x0,
@@ -7444,7 +7472,7 @@ impl TerrainGenerator {
                     let mut cache = InclusionCache::new();
                     if inclusions_touch(
                         incs,
-                        &sh.zones,
+                        sh.inclusion_zones(),
                         &mut cache,
                         (sh.ox + lo.x * sh.s) as f64,
                         ((self.y_base + lo.y) * sh.s) as f64,
@@ -7685,7 +7713,7 @@ impl VoxelGenerator for TerrainGenerator {
                 let mut parts = Vec::new();
                 let n = parts_in(
                     incs,
-                    &sh.zones,
+                    sh.inclusion_zones(),
                     &mut cache,
                     sh.s,
                     (sh.ox + bx0 * sh.s) as f64,
@@ -7724,7 +7752,7 @@ impl VoxelGenerator for TerrainGenerator {
                 let mut parts = Vec::new();
                 let n = parts_in(
                     incs,
-                    &sh.zones,
+                    sh.inclusion_zones(),
                     &mut cache,
                     sh.s,
                     (sh.ox + lo.x * sh.s) as f64,
@@ -7766,7 +7794,7 @@ impl VoxelGenerator for TerrainGenerator {
                     let mut parts = Vec::new();
                     let n = parts_in(
                         incs,
-                        &sh.zones,
+                        sh.inclusion_zones(),
                         &mut cache,
                         sh.s,
                         (sh.ox + lo.x * sh.s) as f64,
@@ -8045,7 +8073,7 @@ impl VoxelGenerator for TerrainGenerator {
             let mut parts = Vec::new();
             let np = parts_in(
                 incs,
-                &sh.zones,
+                sh.inclusion_zones(),
                 &mut cache,
                 sh.s,
                 (sh.ox + lo.x * sh.s) as f64,
