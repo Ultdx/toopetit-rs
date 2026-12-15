@@ -36,7 +36,7 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
 - **Single volumetric format:** `16³` voxel bricks (`VOXEL = 0.01 m`, `BRICK = 16`, `CHUNK = 64`), uniform bricks with zero cell storage, `2³` octahedral normals (`1024 B/brick`), `4³` occupancy masks (`u64`), continuous per-pixel LOD brick tree.
 - **Zero-mirror threading:** Simulation owns copy-on-write brick slabs (`Arc` + atomic revision); renderer reads versioned slabs directly into GPU staging rings.
 - **No string lookups in hot loops:** Resolve string IDs once at scene load or external boundaries.
-- **Precision:** World positions & camera eye in `f64` (`glam::DVec3`); floating-origin `f32` (64 m steps) in `rapier3d`; camera-relative `f32` in shaders.
+- **Precision:** World positions & camera eye in `f64` (`glam::DVec3`); floating-origin `f32` (64 m steps) in `rapier3d`; camera-relative `f32` in shaders; the card's relief at a place given whole and in part (`farTimes`: `terrain.md`, *Far from the origin*).
 - **Cross-platform:** Windows (Vulkan/DX12), macOS (Metal), Linux (Vulkan). Gate optional GPU features (`SUBGROUP`, `TEXTURE_BINDING_ARRAY`, `TIMESTAMP_QUERY`) behind runtime capability checks.
 - **Web-readiness (`wasm32` + WebGPU):**
   - Keep core crates (`tp-math`, `tp-voxel`, `tp-scene`, `tp-physics`, `tp-world`, game `StepRules`) 100% OS-agnostic (no `std::fs`, `rusqlite`, `notify`, `quinn`).

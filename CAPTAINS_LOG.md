@@ -5801,3 +5801,49 @@ player elsewhere, waiting for the ground there.
 
 Pictures of `lab`, `caves`, `test-light`, `test-matters`, `test-rocks`, `fortress`, `test-cloth`, `mountains` before and after: the same but for the noise of the
 rays and of the nodes not yet made far off. The suite, 608 passed, 20 ignored, none failed; shaders 62/62; `gen-parity` as yesterday (cells apart: `test-cliffs` 22, `test-rocks` 67; under snow 1,023 and 3,302). The game's walks without a picture: 15 of 16 as before; the one that fails (a player held by a stone in another cove) fails the same with the engine before tonight.
+
+### Session 55 — 15/12/2026 : The Ground Far From the Origin, As By It
+
+**Asked for:** a ground as right many kilometres from its terrain's origin as by it. The processor computes the relief in `f64`, to the
+voxel anywhere; the card in `f32`, where a place 10 km from the origin has no room left for its part of a voxel.
+
+**Where it was lost,** found by moving the sampled places of three scenes (a place moved is another relief: each compared with the processor's own):
+the noises' places, `x * scale`, off by 0.002 of a noise's cell 11 km away; the displacement's places in sixteenths of a voxel, past 2^24 from 10.5 km on
+(`f32(q) / 16`); and the dunes' phase, whose 42 m slopes turn an error of 1e-7 of a wavelength into a millimetre. 4,500 to 26,000 cells of 15.9 million
+apart 16 km away, for 17 to 67 by the origin.
+
+**The relief at a place given whole and in part.** `reliefIn(w, p)`: `w` whole voxels (`i32`), `p` the part (`f32`). Each scale the relief multiplies a
+place by comes from the processor in three parts (`scales`: 11 significant bits, 11 more, the rest of the `f64`): the place cut at 2^12, `farTimes` makes four
+products that are exact in `f32` and a small one, and sums their fractions in integers of 2^-32. The dunes' and the ripples' phases take the sine of their
+first 64th of a turn from a table (`turn`, `sinTurn`), what is left being small. The grid of a map takes its origin off in integers, as it did.
+
+The fine noise's octaves double the place of the first, whole and fraction, by a shift of their bits.
+
+A first version summed the fractions in `f32`: right to 3e-7, it made the dunes by the origin worse (22 to 44 cells of `test-cliffs`, 67 to 156 of
+`test-rocks`), since a phase near 1 has fewer bits than one near 0; hence the integers and the table. The table sat in a private array of the shader first: naga
+refused the pipelines whose arrays are sized by an override (a type that refers to one not yet made, once its constants are replaced); it is in the uniform now,
+which adds no type.
+
+**Measured,** `gen-parity --far=<m>,…` (new: the scenes' places and zones moved along x; `--why`: the matters that differ), cells apart of 15.9 million,
+those of shape and those of another matter:
+
+| | by the origin | 5 km | 9 km | 11 km | 16 km, twice |
+| --- | --- | --- | --- | --- | --- |
+| `test-cliffs`, before | 22 | 1,442 | 3,863 | 3,665 | 13,992, 26,168 |
+| after: shape + matter | 10 + 19 | 13 + 9 | 15 + 9 | 13 + 6 | 14 + 29, 11 + 235 |
+| `test-matters`, before | 17 | 1,417 | 2,333 | 2,620 | 4,523, 7,739 |
+| after: shape + matter | 4 + 11 | 10 + 6 | 18 + 14 | 4 + 2 | 7 + 6, 12 + 8 |
+| `test-rocks`, before | 67 | 8,045 | 7,710 | 15,883 | 16,502, 15,173 |
+| after: shape + matter | 10 + 67 | 14 + 240 | 12 + 69 | 12 + 99 | 17 + 201, 9 + 246 |
+
+The shape is as by the origin. The matter that differs is columns whose slope stands on a rule's threshold, a shore's shingle mostly (the whole depth of it
+at once): 800 m from the origin, such a shore has 170 of them too (731 cells apart before). Beside them, a few tens of the beds' cells whose dip is still read
+in `f32`. The usual scenes, whose places at 7 and 14 km were in the count: `mountains` 53 to 1, `test-rules` 46 to 0, `test-sea` 38 to 0,
+`test-inclusions` 44 to 0; under 10 cm of snow 97 to 2, 63 to 1, 55 to 1, 61 to 0; `test-landscape` 11 (38 to 12 under snow), `test-cliffs` 22 to 29
+(1,023 to 1,029), `test-rocks` 67 to 77 (3,302 to 3,312).
+
+**What it costs,** a walk among displaced cliffs near the origin at 1920 × 1080, A-B-A-B: a node 8.39, 8.55 µs before, 8.93, 9.10 after (6 % more; 21 %
+with each octave multiplied on its own: 8.49, 8.67 then 10.59, 10.22); the frame the same (6 to 41 s: 14.64, 14.92 ms before, 14.86, 14.76 after).
+
+Still in `f32`: the rivers' points, the dip of a rule's beds. The suite: 609 passed, 20 ignored, none failed (before the octaves' shift, which
+changed the shader alone; `gen-parity`, the shaders and the renderer's own tests again after it); shaders 62/62.

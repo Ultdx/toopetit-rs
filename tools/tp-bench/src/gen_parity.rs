@@ -2,6 +2,10 @@
 //! terrain parity across `dunes`, `mountains`, `test-rules`, `test-inclusions`, `test-sea`, and
 //! `test-landscape` at 0, 7, and 14 km — bare and with lying snow (`--snow=<cm>`, like the oracle's
 //! `gen-gpu.html?snow=n`), including sure-bound verification (`gpu_sure_cpu_open == 0`).
+//!
+//! `--far=<m>,…`: the same, each scene's sampled places and its zones moved that far along x from its terrain's origin, which stays (the
+//! shader's places far from it: `terrain_gen.wgsl`'s `farTimes`). The relief there is another one: its cliffs are not the same.
+//! `--why`: the cells that differ told by level and matters.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -10,7 +14,7 @@ use tp_render::{GpuContext, GpuTerrainGen, ShaderLibrary};
 use tp_scene::{FsAssetSource, TerrainChunkJob, load_scene};
 use tp_voxel::{BRICK_CELLS, NodeContent};
 
-use crate::flag_value;
+use crate::{flag_value, has_flag};
 
 const DEFAULT_SCENES_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes");
 
@@ -18,6 +22,8 @@ struct ParityReport {
     total_nodes: usize,
     total_cells: usize,
     diff_cells: usize,
+    /// Those of them that are matter on both sides: another matter.
+    other_matter: usize,
     gpu_sure_cpu_open: usize,
     sure_wrong_cells: usize,
     gpu_ms: f64,
@@ -36,6 +42,7 @@ pub fn run(args: &[String]) -> ExitCode {
             .collect(),
         None => vec![0.0, 10.0],
     };
+    let far: Vec<f64> = flag_value(args, "far").unwrap_or("0").split(',').filter_map(|p| p.trim().parse().ok()).collect();
     if snow_depths.is_empty() {
         eprintln!("Invalid --snow value");
         return ExitCode::FAILURE;
@@ -63,12 +70,12 @@ pub fn run(args: &[String]) -> ExitCode {
     );
 
     let mut all_ok = true;
-    for &snow_cm in &snow_depths {
-        if snow_depths.len() > 1 || snow_cm > 0.0 {
-            println!("-- snow = {snow_cm:.0} cm --");
+    for (&snow_cm, &far_m) in snow_depths.iter().flat_map(|s| far.iter().map(move |f| (s, f))) {
+        if snow_depths.len() > 1 || snow_cm > 0.0 || far_m != 0.0 {
+            println!("-- snow = {snow_cm:.0} cm, {far_m:.0} m from the origin --");
         }
         for scene_id in scene_list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            match check_scene(&ctx, &mut shaders, &asset_src, scene_id, snow_cm) {
+            match check_scene(&ctx, &mut shaders, &asset_src, scene_id, snow_cm, far_m, has_flag(args, "why")) {
                 Ok(r) => {
                     let pct = if r.total_cells > 0 {
                         (r.diff_cells as f64) * 100.0 / (r.total_cells as f64)
@@ -82,13 +89,14 @@ pub fn run(args: &[String]) -> ExitCode {
                         all_ok = false;
                     }
                     println!(
-                        "  [{:<4}] {:<16} nodes={:<3} cells={:<9} diff={:<6} ({:.4}%)  sureBad={}/{}  gpu={:.2} ms (first {:.0})  cpu={:.2} ms",
+                        "  [{:<4}] {:<16} nodes={:<3} cells={:<9} diff={:<6} ({:.4}%, matter {})  sureBad={}/{}  gpu={:.2} ms (first {:.0})  cpu={:.2} ms",
                         if pass { "PASS" } else { "FAIL" },
                         scene_id,
                         r.total_nodes,
                         r.total_cells,
                         r.diff_cells,
                         pct,
+                        r.other_matter,
                         r.gpu_sure_cpu_open,
                         r.sure_wrong_cells,
                         r.gpu_ms,
@@ -119,13 +127,37 @@ fn check_scene(
     src: &FsAssetSource,
     scene_id: &str,
     snow_cm: f64,
+    far_m: f64,
+    tell_why: bool,
 ) -> Result<ParityReport, String> {
     let loaded = load_scene(scene_id, src).map_err(|e| format!("load_scene: {e}"))?;
-    let spec = loaded
+    let mut spec = loaded
         .description
         .terrain
         .clone()
         .ok_or_else(|| format!("scene '{scene_id}' has no terrain"))?;
+    // (--far: its zones moved with its places, voxels)
+    if let Some(serde_json::Value::Array(zones)) = spec.generator.params.get_mut("zones") {
+        for z in zones.iter_mut() {
+            let moved = |v: Option<&mut serde_json::Value>| {
+                if let Some(x) = v.and_then(|x| x.as_f64().map(|f| (x, f))) {
+                    *x.0 = (x.1 + far_m * 100.0).into();
+                }
+            };
+            if let Some(serde_json::Value::Array(b)) = z.get_mut("box") {
+                let mut b = b.iter_mut();
+                moved(b.next());
+                moved(b.nth(1));
+            }
+            for k in ["polygon", "path"] {
+                if let Some(serde_json::Value::Array(ps)) = z.get_mut(k) {
+                    for q in ps.iter_mut() {
+                        moved(q.get_mut(0));
+                    }
+                }
+            }
+        }
+    }
 
     let mut gpu = GpuTerrainGen::from_terrain_spec(
         ctx,
@@ -186,7 +218,7 @@ fn check_scene(
     };
 
     let mut nodes: Vec<[i32; 4]> = Vec::new();
-    for (wx, wz) in sample_distances_m {
+    for (wx, wz) in sample_distances_m.into_iter().map(|(x, z)| (x + far_m, z)) {
         let h_m = cpu.pristine_height(wx, wz).unwrap_or(spec.origin[1] + 2.0);
         let vx = ((wx - spec.origin[0]) * 100.0).floor() as i32;
         let vy = ((h_m - spec.origin[1]) * 100.0).floor() as i32;
@@ -219,6 +251,8 @@ fn check_scene(
     let t_cpu = std::time::Instant::now();
     let mut total_cells = 0usize;
     let mut diff_cells = 0usize;
+    let mut other_matter = 0usize;
+    let mut why: std::collections::BTreeMap<(i32, u8, u8), usize> = Default::default();
     let mut gpu_sure_cpu_open = 0usize;
     let mut sure_wrong_cells = 0usize;
 
@@ -274,6 +308,8 @@ fn check_scene(
         for c in 0..BRICK_CELLS {
             if cpu_cells[c] != gpu_cells[c] {
                 diff_cells += 1;
+                other_matter += (cpu_cells[c] != 0 && gpu_cells[c] != 0) as usize;
+                *why.entry((k, cpu_cells[c], gpu_cells[c])).or_insert(0usize) += 1;
                 if st >= 0 {
                     sure_wrong_cells += 1;
                 }
@@ -281,11 +317,18 @@ fn check_scene(
         }
     }
     let cpu_ms = t_cpu.elapsed().as_secs_f64() * 1000.0;
+    if tell_why {
+        let name = |m: u8| loaded.palette.look(m).map_or_else(|| format!("{m}"), |l| l.id.clone());
+        for ((k, a, b), n) in &why {
+            println!("      level {k}: {n} cells, {} on the processor, {} on the card", name(*a), name(*b));
+        }
+    }
 
     Ok(ParityReport {
         total_nodes: nodes.len(),
         total_cells,
         diff_cells,
+        other_matter,
         gpu_sure_cpu_open,
         sure_wrong_cells,
         gpu_ms: gpu_res.ms,

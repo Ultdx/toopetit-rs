@@ -170,6 +170,22 @@ zone, grown so that it holds the ledges within the cliff and its brink:
 - `outside: {height, fade}` (`replace` mode): the land beyond the map, reached `fade` voxels out (500); without it the edge goes on for ever.
 - `roughness` (`replace` mode): the fine noise kept over the map.
 
+## Far from the origin
+
+Many kilometres from its terrain's origin, the ground drawn is to be the one walked on, as by it. The processor computes the relief in
+`f64`; the card has `f32`, where a place 10 km away has no room left for its part of a voxel, and the noises' places (`x * scale`) lost 0.002
+of their cell there: what was seen and what is walked on were apart by a cell in up to 0.1 % of the cells, a hundred times what it is by the
+origin. So the card's relief (`terrain_gen.wgsl`) is asked at a place given whole and in part (`reliefIn(w, p)`: whole voxels in `i32`, the
+part in `f32`), and each scale it multiplies a place by comes from the processor in three parts (`scales`: 11 significant bits, 11 more, the
+rest): `farTimes` makes of them products that are exact, and sums their fractions in integers. The dunes' phase takes a table of the 64ths
+of a turn besides (`turn`, `sinTurn`): on slopes 42 m high, an error of 1e-7 of a wavelength moves the ground by a millimetre.
+
+`tp-bench gen-parity --far=<m>,…` checks it (`--why` tells the matters that differ): the scenes' sampled places and their zones moved that
+far along x. 16 km away, at 6 places of `test-cliffs`, `test-matters` and `test-rocks`, 7 to 17 cells of 15.9 million differ in shape, as by
+the origin (4,500 to 26,000 in all before); 6 to 246 more in matter, columns whose slope stands on a rule's threshold (a shore's shingle), as
+on such a shore by the origin. It holds to 2^24 voxels (168 km). Still read in `f32`: the rivers' points, the dip of a rule's beds (a few
+tens of cells 16 km away).
+
 ## Zones and rules
 
 - A zone takes `slope: {above, below?, soft, span, grow}` (`grow`: voxels past the steep ground, 32 cells at most) with **any shape** (it wanted a box), `outside: [ids]` (plain zones taken out of it) and

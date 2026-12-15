@@ -53,7 +53,13 @@ pub const CANOPY_RULES: usize = 16;
 const DSP_OFF: usize = CANOPY_OFF + 4 + 12 * CANOPY_RULES;
 /// The map's shape, border and fine noise (`hm3`, `hm4`), after it.
 const HM3_OFF: usize = DSP_OFF + 4 + RECIPE_WORDS * MAX_RECIPES + DISPLACE_WORDS * MAX_DISPLACEMENTS;
-const RELIEF_BASE_WORDS: usize = HM3_OFF + 8;
+/// The relief's scales in three parts (`scales`, `farTimes`), after them.
+const SCALES_OFF: usize = HM3_OFF + 8;
+/// Those scales: 12, then the mountains' octaves.
+const FAR_SCALES: usize = 24;
+/// The sine and cosine of each 64th of a turn (`turn`, `sinTurn`), after them.
+const TURN_OFF: usize = SCALES_OFF + 4 * FAR_SCALES;
+const RELIEF_BASE_WORDS: usize = TURN_OFF + 128;
 /// Words of the table a displaced node's cells share (44 lanes by 30 rows for each of the two families, two to a word).
 const DSP_TABLE: usize = 44 * 30;
 /// Those of one whose cells may read the rules of several recipes: two of them at the largest, three or four as they mostly are. (With
@@ -69,6 +75,15 @@ const DSP_COLUMNS: usize = 361;
 const DISPLACED_BATCH: usize = 1024;
 const RELIEF_INC_WORDS: usize =
     RELIEF_BASE_WORDS + 4 + 4 * MAX_INCLUSIONS + 8 * MAX_INCLUSIONS + 8 + 8 * MAX_INCLUSIONS;
+
+/// A scale in three parts whose sum is it to 46 bits: 11 significant bits, 11 more, the rest (`terrain_gen.wgsl`'s `farTimes`: a place of
+/// 24 bits times one of the first two is exact in `f32`).
+fn far_scale(s: f64) -> [f32; 3] {
+    let top = |v: f64| f64::from_bits(v.to_bits() & !((1u64 << 42) - 1));
+    let a = top(s);
+    let b = top(s - a);
+    [a as f32, b as f32, (s - a - b) as f32]
+}
 
 /// Variant data uploaded into the GPU `statics` buffer for scatter stamping.
 pub struct GpuVariant<'a> {
@@ -503,6 +518,42 @@ impl GpuTerrainGen {
             let seg_words: &[u32] = bytemuck::cast_slice(std::slice::from_ref(seg));
             let base = 88 + idx * RIVER_STRIDE;
             words[base..base + RIVER_STRIDE].copy_from_slice(seg_words);
+        }
+
+        // The scales the relief multiplies a place by, as exact as f64 for the shader's `farTimes`.
+        {
+            let wavelength = p.wavelength.unwrap_or(90.0);
+            let ripple = p.ripple_length.unwrap_or(12.0);
+            let swell = 1.0 / p.undulation_scale.unwrap_or(800.0);
+            let mut scales = vec![
+                1.0 / 48.0,
+                dir.cos() / wavelength,
+                dir.sin() / wavelength,
+                1.0 / wavelength,
+                2.3 / wavelength,
+                swell * 0.5,
+                swell,
+                swell * 2.1,
+                swell * 4.3,
+                1.0 / p.mound_scale.unwrap_or(2400.0),
+                dir.cos() / ripple,
+                dir.sin() / ripple,
+            ];
+            let mut f = 1.0 / p.mountain_scale.unwrap_or(1600.0);
+            while scales.len() < FAR_SCALES {
+                scales.push(f);
+                f *= 2.1;
+            }
+            for (k, &s) in scales.iter().enumerate() {
+                for (j, v) in far_scale(s).into_iter().enumerate() {
+                    set_f(&mut words, SCALES_OFF + 4 * k + j, v);
+                }
+            }
+            for k in 0..64 {
+                let a = std::f64::consts::TAU * k as f64 / 64.0;
+                set_f(&mut words, TURN_OFF + 2 * k, a.sin() as f32);
+                set_f(&mut words, TURN_OFF + 2 * k + 1, a.cos() as f32);
+            }
         }
 
         // Medium-scale relief & snow
@@ -2272,6 +2323,18 @@ pub fn carve_dummy_unused(_: &Carve) {}
 mod tests {
     use super::*;
 
+    /// A scale in three parts for `farTimes`: the first two of 11 significant bits at most, their sum the scale to 46 bits.
+    #[test]
+    fn far_scales_split_exactly() {
+        for s in [1.0 / 48.0, 0.6f64.cos() / 22_000.0, -(0.6f64.sin()) / 90.0, 2.1 / 800.0, 1.0 / 2400.0, 2.1f64.powi(9) / 1600.0] {
+            let [a, b, c] = super::far_scale(s);
+            for v in [a, b] {
+                assert_eq!(v.to_bits() & 0x1fff, 0, "{s}: {v} has more than 11 bits");
+            }
+            assert!((a as f64 + b as f64 + c as f64 - s).abs() <= s.abs() * 2f64.powi(-45), "{s}");
+        }
+    }
+
     /// The generator's text stands with any of its blocks left out, and nothing of them is left then.
     #[test]
     fn the_generator_stands_without_its_blocks() {
@@ -2341,6 +2404,8 @@ mod tests {
             assert_eq!(off("dspFrame"), DSP_OFF + 4);
             assert_eq!(off("dspRule"), DSP_OFF + 4 + RECIPE_WORDS * MAX_RECIPES);
             assert_eq!(off("hm3"), HM3_OFF);
+            assert_eq!(off("scales"), SCALES_OFF);
+            assert_eq!(off("turn"), TURN_OFF);
             if has_inc {
                 assert_eq!(off("inc"), RELIEF_BASE_WORDS);
             }
