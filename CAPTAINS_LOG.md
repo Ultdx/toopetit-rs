@@ -5845,5 +5845,24 @@ in `f32`. The usual scenes, whose places at 7 and 14 km were in the count: `moun
 **What it costs,** a walk among displaced cliffs near the origin at 1920 × 1080, A-B-A-B: a node 8.39, 8.55 µs before, 8.93, 9.10 after (6 % more; 21 %
 with each octave multiplied on its own: 8.49, 8.67 then 10.59, 10.22); the frame the same (6 to 41 s: 14.64, 14.92 ms before, 14.86, 14.76 after).
 
-Still in `f32`: the rivers' points, the dip of a rule's beds. The suite: 609 passed, 20 ignored, none failed (before the octaves' shift, which
+The suite: 609 passed, 20 ignored, none failed (before the octaves' shift, which
 changed the shader alone; `gen-parity`, the shaders and the renderer's own tests again after it); shaders 62/62.
+
+**Then the rest of what reads a place,** found by `gen-parity --dense` (new: 144 places about the camera's target, nodes up and down; `--far` moves the rivers
+and the extent as well): the rivers (their first point sent in whole voxels and its part, the second from it; a column told from the first), the beds' dip
+(its whole periods counted apart from what is left of it), the caves, their entrances, the snow's share. Cells apart, before then after:
+
+| | by the origin | 16,000 m | 16,384 m | 16,384 m, 10 cm of snow |
+| --- | --- | --- | --- | --- |
+| `test-river` | 22 | 307, 19 | 414, 22 | 622, 27 |
+| `caves` | 8 | 136, 10 | 109, 6 | 139, 6 |
+| `test-sea` | 36 | 182, 26 | 41, 8 | 44, 8 |
+| `test-rules` | 168 | 78, 42 | 144, 57 | 171, 62 |
+| `test-rocks` (its beds) | 77 | 80, 10 | 147, 57 | 885, 794 |
+
+A node of `caves` costs 12 % more, of `test-sea` 13 %, of `test-rules` 9 % (their caves), of `test-river` and `test-rocks` nothing (A-B-A-B-A-B, the same
+program on both shaders, each measure the least of thirty: the card idles between two scenes, and three runs alone read 11 or 35 ms for the same nodes).
+
+**A picture told what the cells could not:** 16 km away a waterfall was a wall of bricks. Its streaks' place was the world's times the direction of its face,
+which turns a little from one cell of water to the next: a thousandth of a turn, 16 m. Told from an anchor each 32 m now (`fallStreaks`), the same picture as
+before by the origin. The rivers' surface, the grass and the stone close to were right.

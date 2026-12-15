@@ -2634,7 +2634,8 @@ pub struct RiverParams {
     pub crest: Option<f64>,
 }
 
-/// GPU-ready 16-float (`4 × vec4<f32>`) river segment record (`terrain-gen.wgsl`).
+/// GPU-ready 16-float (`4 × vec4<f32>`) river segment record (`terrain-gen.wgsl`): its first point in whole voxels (exact in `f32` to 2^24)
+/// and their parts in `part` (16 bits each, x the low ones), its second from the first.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable, PartialEq)]
 pub struct GpuRiverSegment {
@@ -2642,8 +2643,8 @@ pub struct GpuRiverSegment {
     pub z0: f32,
     pub y0: f32,
     pub half_width: f32,
-    pub x1: f32,
-    pub z1: f32,
+    pub dx: f32,
+    pub dz: f32,
     pub y1: f32,
     pub bank: f32,
     pub prev_x: f32,
@@ -2653,7 +2654,7 @@ pub struct GpuRiverSegment {
     pub levee: f32,
     pub crest: f32,
     pub bed: f32,
-    pub _pad: f32,
+    pub part: u32,
 }
 
 const _: () = assert!(std::mem::size_of::<GpuRiverSegment>() == 64);
@@ -2735,12 +2736,12 @@ impl RiverSet {
         self.segs
             .chunks_exact(RIVER_STRIDE)
             .map(|s| GpuRiverSegment {
-                x0: s[0] as f32,
-                z0: s[1] as f32,
+                x0: s[0].floor() as f32,
+                z0: s[1].floor() as f32,
                 y0: s[2] as f32,
                 half_width: s[3] as f32,
-                x1: s[4] as f32,
-                z1: s[5] as f32,
+                dx: (s[4] - s[0]) as f32,
+                dz: (s[5] - s[1]) as f32,
                 y1: s[6] as f32,
                 bank: s[7] as f32,
                 prev_x: s[8] as f32,
@@ -2750,7 +2751,7 @@ impl RiverSet {
                 levee: s[12] as f32,
                 crest: s[13] as f32,
                 bed: s[14] as f32,
-                _pad: 0.0,
+                part: ((s[0] - s[0].floor()) * 65536.0) as u32 | (((s[1] - s[1].floor()) * 65536.0) as u32) << 16,
             })
             .collect()
     }
@@ -8151,4 +8152,24 @@ pub fn terrain_inclusions(
     ctx.tree = true;
     let tg = TerrainGenerator::new(p, [1, 1, 1], &ctx)?;
     Ok(tg.inclusions().cloned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A river's points as the card has them, many kilometres from the origin: whole voxels, their parts apart, the second from the first.
+    #[test]
+    fn far_river_points_keep_their_parts() {
+        let points = vec![[1_600_000.625, -1_638_400.375, 900.0], [1_600_512.25, -1_638_100.5, 850.0]];
+        let river = RiverParams { points: points.clone(), width: None, bank: None, bed: None, levee: None, crest: None };
+        let set = RiverSet::build(Some(&[river]), |_| Ok(1)).unwrap();
+        let s = set.gpu_segments()[0];
+        let part = |v: u32| v as f64 / 65_536.0;
+        let first = [s.x0 as f64 + part(s.part & 0xffff), s.z0 as f64 + part(s.part >> 16)];
+        for k in 0..2 {
+            assert!((first[k] - points[0][k]).abs() < 2e-5, "{first:?}");
+            assert!((first[k] + [s.dx, s.dz][k] as f64 - points[1][k]).abs() < 1e-4);
+        }
+    }
 }

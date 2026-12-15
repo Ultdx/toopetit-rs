@@ -23,8 +23,8 @@ struct Relief {
   pyr: vec4f, pyr2: vec4f,
   // (craterOff: offset of the nodes' lists of craters in the batch, phase 14)
   pyrOn: i32, pyrSeed: i32, pyrMat: i32, craterOff: u32,
-  // The rivers' beds (procedural.js, riverSegments): four vec4 per segment (x0, z0, y0, half width; x1, z1, y1, bank; directions of
-  // its neighbours at its ends; levee, crest, bed matter, 0), MAX_RIVER_SEGMENTS at most (phase 41.7: its size from the constant; written
+  // The rivers' beds (procedural.js, riverSegments): four vec4 per segment (x0, z0 in whole voxels, y0, half width; x1 - x0, z1 - z0, y1,
+  // bank; directions of its neighbours at its ends; levee, crest, bed matter, the parts of x0 and z0 in 16 bits each), MAX_RIVER_SEGMENTS at most (phase 41.7: its size from the constant; written
   // 512 by hand when it was 128, raising it shifted everything after the rivers, the GPU read the heightmap's offsets wrong and a dispatch
   // never ended: every device lost, the screen black for seconds).
   riverN: i32, undulation: f32, undulationScale: f32, mounds: f32,
@@ -75,10 +75,13 @@ struct Relief {
   hm4: vec4f,
   // (far from the origin, farTimes: the relief's scales, each in three parts, 11 bits, 11 more and the rest of the processor's f64: the
   // noises' 1/48; the dunes' cos and sin over their wavelength, 1 and 2.3 over it; the swells' f/2, f, 2.1 f, 4.3 f; the mounds' 1 over
-  // their scale; the ripples' cos and sin over their length; the mountains' octaves, 12 at most)
-  scales: array<vec4f, 24>,
+  // their scale; the ripples' cos and sin over their length; the mountains' octaves, 12 at most; the caves' entrances', the snow's; the
+  // chambers' four octaves, the tunnels' 3.2 and 0.5 across)
+  scales: array<vec4f, 32>,
   // (sinTurn: the sine and cosine of each 64th of a turn, two to a vec4)
   turn: array<vec4f, 32>,
+  // (altitudeIn: per rule the dip of its beds along x and z, over its period if it has one, in three parts as the scales)
+  dips: array<vec4f, 128>,
 };
 @group(0) @binding(0) var<uniform> R: Relief;
 // The batch: nodes (k, bx, by, bz), then per node its info (first instance, instances, carve, flags; first of its craters in
@@ -411,7 +414,9 @@ fn ruleBound(j: i32, hLo: f32, hHi: f32, X0: i32, X1: i32, Z0: i32, Z1: i32, aLo
   if ((a.x & 128) != 0) { lo -= bitcast<f32>(v.y); hi += bitcast<f32>(v.y); }
   if ((a.x & 1024) != 0) {
     let dx = bitcast<f32>(ir.z); let dz = bitcast<f32>(ir.w); let fX0 = f32(X0); let fX1 = f32(X1); let fZ0 = f32(Z0); let fZ1 = f32(Z1);
-    lo += min(dx * fX0, dx * fX1) + min(dz * fZ0, dz * fZ1); hi += max(dx * fX0, dx * fX1) + max(dz * fZ0, dz * fZ1);
+    // (far from the origin these are large: what f32 rounds of them, on both sides)
+    let e = 5e-7 * (max(abs(dx * fX0), abs(dx * fX1)) + max(abs(dz * fZ0), abs(dz * fZ1)));
+    lo += min(dx * fX0, dx * fX1) + min(dz * fZ0, dz * fZ1) - e; hi += max(dx * fX0, dx * fX1) + max(dz * fZ0, dz * fZ1) + e;
   }
   if ((a.x & 3) != 0 && (a.x & 256) != 0) { b = 1; }
   else {
@@ -450,23 +455,22 @@ fn waveField(g0: i32, s: i32, wx: f32, wz: f32) -> f32 {
     + (i32(ruleHash(cx, cz + 1, s) & 255u) * (g - fx) + i32(ruleHash(cx + 1, cz + 1, s) & 255u) * fx) * fz;
   return f32(w) / (127.5 * f32(g) * f32(g)) - 1.0;
 }
-// (procedural.ts's altitudeShift and altitudeIn: a rule's altitude at a column, its wave and its dip; whether an altitude, shifted, is
-// in its band, the one reading for a column's top and for a cell of the under)
-fn altitudeShift(j: i32, wx: f32, wz: f32) -> f32 {
-  let a = R.rules[6 * j]; let v = R.rules[6 * j + 4]; let ir = R.rules[6 * j + 5];
-  var o = 0.0;
-  if ((a.x & 128) != 0) { o += bitcast<f32>(v.y) * waveField(v.x, v.z ^ 0x27d4eb2f, wx, wz); }
-  if ((a.x & 1024) != 0) { o += bitcast<f32>(ir.z) * wx + bitcast<f32>(ir.w) * wz; }
-  return o;
-}
+// (procedural.ts's altitudeShift and altitudeIn: whether an altitude, shifted by its rule's wave and dip at a column, is in its band, the
+// one reading for a column's top and for a cell of the under. The dip far from the origin is a large number: its whole periods, or voxels
+// where the rule has none, are counted apart, farTimes)
 fn altitudeIn(j: i32, a0: f32, wx: f32, wz: f32) -> bool {
   let a = R.rules[6 * j]; let v = R.rules[6 * j + 4]; let ir = R.rules[6 * j + 5];
-  var al = a0;
+  var al = a0; var past = 0; let banded = (a.x & 256) != 0; let P = select(1.0, bitcast<f32>(v.w), banded);
+  if ((a.x & 128) != 0) { al += bitcast<f32>(v.y) * waveField(v.x, v.z ^ 0x27d4eb2f, wx, wz); }
+  if ((a.x & 1024) != 0) {
+    let w = floor(vec2f(wx, wz)); let dx = farTimes(i32(w.x), wx - w.x, R.dips[2 * j]); let dz = farTimes(i32(w.y), wz - w.y, R.dips[2 * j + 1]);
+    past = bitcast<i32>(dx.x) + bitcast<i32>(dz.x); al += (farFraction(dx.y) + farFraction(dz.y)) * P;
+  }
   var lo = bitcast<f32>(a.z); var hi = bitcast<f32>(a.w);
-  if ((a.x & 256) != 0) {
-    let P = bitcast<f32>(v.w); let k = floor(al / P); al -= P * k;
+  if (banded) {
+    let k = floor(al / P); al -= P * k;
     if ((a.x & 512) != 0) {
-      let s = v.z ^ 0x165667b1; let ki = i32(k); let irr = bitcast<f32>(ir.x);
+      let s = v.z ^ 0x165667b1; let ki = i32(k) + past; let irr = bitcast<f32>(ir.x);
       let u = f32(ruleHash(ki, 17, s) & 1023u) / 1023.0 - 0.5; let t = f32(ruleHash(ki, 29, s) & 1023u) / 1023.0 - 0.5;
       let th = hi - lo;
       let l = irr * th * waveField(ir.y, s ^ (ki * 0x2c1b3c6d), wx, wz) / 2.0;
@@ -474,7 +478,7 @@ fn altitudeIn(j: i32, a0: f32, wx: f32, wz: f32) -> bool {
       hi = lo + th * (1.0 + 2.0 * t * irr) - l;
       lo += l;
     }
-  }
+  } else { lo -= f32(past); hi -= f32(past); }
   if ((a.x & 1) != 0 && !(al >= lo)) { return false; }
   if ((a.x & 2) != 0 && !(al < hi)) { return false; }
   return true;
@@ -486,7 +490,7 @@ fn cellUnder(mask: u32, alt: f32, wx: f32, wz: f32, def: i32) -> i32 {
   for (var j = 0; j < R.ruleCount; j++) {
     let a = R.rules[6 * j];
     if ((a.x & 2048) == 0) { continue; }
-    if (((mask >> ci) & 1u) != 0u && altitudeIn(j, alt + altitudeShift(j, wx, wz), wx, wz)) { return R.rules[6 * j + 3].y; }
+    if (((mask >> ci) & 1u) != 0u && altitudeIn(j, alt, wx, wz)) { return R.rules[6 * j + 3].y; }
     ci++;
   }
   return def;
@@ -503,7 +507,7 @@ fn ruleHolds(j: i32, h: f32, slope: f32, wx: f32, wz: f32, alt: bool) -> bool {
   let a = R.rules[6 * j]; let b = R.rules[6 * j + 1]; let c = R.rules[6 * j + 2];
   if ((a.x & 4) != 0 && !(slope > bitcast<f32>(b.x))) { return false; }
   if ((a.x & 8) != 0 && !(slope <= bitcast<f32>(b.y))) { return false; }
-  if ((a.x & 3) != 0 && alt && !altitudeIn(j, h + altitudeShift(j, wx, wz), wx, wz)) { return false; }
+  if ((a.x & 3) != 0 && alt && !altitudeIn(j, h, wx, wz)) { return false; }
   if ((a.x & 16) != 0) {
     let k = latticeShift(b.z); let ix = i32(floor(wx)); let iz = i32(floor(wz));
     var x = ix; var z = iz;
@@ -599,14 +603,12 @@ fn gridRange(X0: f32, X1: f32, Z0: f32, Z1: f32) -> vec3f {
   }
   return vec3f(mn, mx + R.hm4.z, dm / f32(R.hm2.x));
 }
-// Value noise of procedural.js (valueNoise): the same integer hash.
+// Value noise of procedural.js (valueNoise): the same integer hash; its lattice's node and the fraction past it given apart (farTimes).
 fn hash2(x: i32, z: i32, seed: i32) -> f32 {
   let h = bitcast<u32>(x * 374761393 + z * 668265263 + seed * 2147483647);
   let m = (h ^ (h >> 13u)) * 1274126177u;
   return f32(m ^ (m >> 16u)) / 4294967296.0;
 }
-fn vnoise(x: f32, z: f32, seed: i32) -> f32 { let x0 = floor(x); let z0 = floor(z); return vnoiseAt(i32(x0), i32(z0), x - x0, z - z0, seed); }
-// (its lattice's node and the fraction past it given apart)
 fn vnoiseAt(ix: i32, iz: i32, fx: f32, fz: f32, seed: i32) -> f32 {
   let sx = fx * fx * (3.0 - 2.0 * fx); let sz = fz * fz * (3.0 - 2.0 * fz);
   let a = hash2(ix, iz, seed) + (hash2(ix + 1, iz, seed) - hash2(ix, iz, seed)) * sx;
@@ -627,6 +629,8 @@ fn farTimes(whole: i32, part: f32, s: vec4f) -> vec2u {
   f += qr; c += select(0, 1, f < qr);
   return vec2u(bitcast<u32>(i32(fp.x) + i32(fp.y) + i32(fp.z) + i32(fp.w) + i32(fr) + c), f);
 }
+// (that place at twice the scale: its bits moved by one)
+fn farTwice(x: vec2u) -> vec2u { return vec2u((x.x << 1u) | (x.y >> 31u), x.y << 1u); }
 fn farFraction(f: u32) -> f32 { return f32(f) * (1.0 / 4294967296.0); }
 fn farNoise(w: vec2i, p: vec2f, s: vec4f, seed: i32) -> f32 {
   let x = farTimes(w.x, p.x, s); let z = farTimes(w.y, p.y, s);
@@ -639,11 +643,11 @@ fn sinTurn(t: u32, c: f32) -> f32 {
   let b = f32(t & 0x3ffffffu) * (2.0 * PI / 4294967296.0) + c;
   return a.x * cos(b) + a.y * sin(b);
 }
-// Gradient noise of procedural.js (gradientNoise3), permutation table t.
-fn gnoise(t: u32, x: f32, y: f32, z: f32) -> f32 {
-  let X = floor(x); let Y = floor(y); let Z = floor(z);
-  let fx = x - X; let fy = y - Y; let fz = z - Z;
-  let xi = u32(i32(X) & 255); let yi = u32(i32(Y) & 255); let zi = u32(i32(Z) & 255);
+// Gradient noise of procedural.js (gradientNoise3), permutation table t; its place across from farTimes.
+fn gnoise(t: u32, x: vec2u, y: f32, z: vec2u) -> f32 {
+  let Y = floor(y);
+  let fx = farFraction(x.y); let fy = y - Y; let fz = farFraction(z.y);
+  let xi = x.x & 255u; let yi = u32(i32(Y) & 255); let zi = z.x & 255u;
   let u = fx * fx * (3.0 - 2.0 * fx); let v = fy * fy * (3.0 - 2.0 * fy); let w = fz * fz * (3.0 - 2.0 * fz);
   let o = t * 512u;
   let A = statics[o + xi] + yi; let AA = statics[o + A] + zi; let AB = statics[o + A + 1u] + zi;
@@ -663,17 +667,18 @@ fn gnoise(t: u32, x: f32, y: f32, z: f32) -> f32 {
 }
 // The four cave fields at a world point (the generator's sample).
 fn caveSample(x: f32, y: f32, z: f32) -> vec4f {
-  var r = vec4f(0.0);
+  var r = vec4f(0.0); let w = floor(vec2f(x, z)); let wi = vec2i(w); let p = vec2f(x, z) - w;
   if (R.chOn > 0) {
     var v = 0.0;
-    for (var i = 0; i < 4; i++) { v += OCT[i] * gnoise(u32(i), x * R.cx * FREQ[i], y * R.cy * FREQ[i], z * R.cx * FREQ[i]); }
+    for (var i = 0; i < 4; i++) { let s = R.scales[26 + i]; v += OCT[i] * gnoise(u32(i), farTimes(wi.x, p.x, s), y * R.cy * FREQ[i], farTimes(wi.y, p.y, s)); }
     r.x = v;
   }
   if (R.tuOn > 0) {
-    let wig = 0.25 * gnoise(6u, x * R.tx * 3.2, y * R.ty * 3.2, z * R.tx * 3.2);
-    r.y = gnoise(4u, x * R.tx, y * R.ty, z * R.tx) + wig;
-    r.z = gnoise(5u, x * R.tx, y * R.ty, z * R.tx) - wig;
-    r.w = R.tuWidth * (0.55 + 0.9 * min(1.0, max(0.0, 0.5 + 0.6 * gnoise(7u, x * R.tx * 0.5, y * R.ty * 0.5, z * R.tx * 0.5))));
+    let halfX = farTimes(wi.x, p.x, R.scales[31]); let halfZ = farTimes(wi.y, p.y, R.scales[31]); let X = farTwice(halfX); let Z = farTwice(halfZ);
+    let wig = 0.25 * gnoise(6u, farTimes(wi.x, p.x, R.scales[30]), y * R.ty * 3.2, farTimes(wi.y, p.y, R.scales[30]));
+    r.y = gnoise(4u, X, y * R.ty, Z) + wig;
+    r.z = gnoise(5u, X, y * R.ty, Z) - wig;
+    r.w = R.tuWidth * (0.55 + 0.9 * min(1.0, max(0.0, 0.5 + 0.6 * gnoise(7u, halfX, y * R.ty * 0.5, halfZ))));
   }
   return r;
 }
@@ -700,29 +705,30 @@ fn pyramidAt(wx: f32, wz: f32) -> f32 {
   if (c > 0 && hash2(i32(floor(wx / 130.0)) + 7919 * c, i32(floor(wz / 130.0)), R.pyrSeed) < 0.12) { c -= 1; }
   return R.pyr2.z + min(R.pyr2.x, f32(c) * R.pyr2.y);
 }
-// Segment k at (wx, wz) (procedural.js, riverPlace): x its position along it, y the distance to its bed's edge, z 0 where it gives
-// way to its neighbour (beyond a joint, on the neighbouring segment's side).
-fn riverPlace(k: i32, wx: f32, wz: f32) -> vec3f {
-  let a = R.river[4 * k]; let b = R.river[4 * k + 1]; let n = R.river[4 * k + 2];
-  let dx = b.x - a.x; let dz = b.y - a.y; let l2 = dx * dx + dz * dz;
+// Segment k at the place w + p, w whole voxels (procedural.js, riverPlace): x its position along it, y the distance to its bed's edge, z 0
+// where it gives way to its neighbour (beyond a joint, on the neighbouring segment's side). All from its first point: far from the origin
+// a sum of places has no room for its part.
+fn riverPlace(k: i32, w: vec2f, p: vec2f) -> vec3f {
+  let a = R.river[4 * k]; let b = R.river[4 * k + 1]; let n = R.river[4 * k + 2]; let part = bitcast<u32>(R.river[4 * k + 3].w);
+  let r = (w - a.xy) + (p - vec2f(f32(part & 0xffffu), f32(part >> 16u)) / 65536.0);
+  let d = b.xy; let l2 = dot(d, d);
   var t = 0.0;
-  if (l2 > 0.0) { t = ((wx - a.x) * dx + (wz - a.y) * dz) / l2; }
+  if (l2 > 0.0) { t = dot(r, d) / l2; }
   if (t < 0.0) {
-    if ((wx - a.x) * n.x + (wz - a.y) * n.y < 0.0) { return vec3f(0.0); }
+    if (dot(r, n.xy) < 0.0) { return vec3f(0.0); }
     t = 0.0;
   } else if (t > 1.0) {
-    if ((wx - b.x) * n.z + (wz - b.y) * n.w > 0.0) { return vec3f(0.0); }
+    if (dot(r - d, n.zw) > 0.0) { return vec3f(0.0); }
     t = 1.0;
   }
-  let ex = wx - (a.x + t * dx); let ez = wz - (a.y + t * dz);
-  return vec3f(t, sqrt(ex * ex + ez * ez) - a.w, 1.0);
+  return vec3f(t, length(r - t * d) - a.w, 1.0);
 }
 // The relief h with the rivers (procedural.js, riverRelief): min(C, max(h, E)), C the lowest bed plus its banks, E the dykes.
-fn riverRelief(h: f32, wx: f32, wz: f32) -> f32 {
+fn riverRelief(h: f32, w: vec2f, part: vec2f) -> f32 {
   var C = 1e30; var E = -1e30;
   for (var k = 0; k < R.riverN; k++) {
     let a = R.river[4 * k]; let b = R.river[4 * k + 1]; let m = R.river[4 * k + 3];
-    let p = riverPlace(k, wx, wz);
+    let p = riverPlace(k, w, part);
     if (p.z == 0.0) { continue; }
     let y = a.z + p.x * (b.z - a.z);
     C = min(C, y + max(0.0, p.y) * b.w);
@@ -736,9 +742,9 @@ fn riverRelief(h: f32, wx: f32, wz: f32) -> f32 {
 }
 // The bed's matter at (wx, wz) (procedural.js, riverMatter): the nearest bed's, 0 out of every bed.
 fn riverMatter(wx: f32, wz: f32) -> i32 {
-  var best = 1e30; var m = 0;
+  var best = 1e30; var m = 0; let w = floor(vec2f(wx, wz));
   for (var k = 0; k < R.riverN; k++) {
-    let p = riverPlace(k, wx, wz);
+    let p = riverPlace(k, w, vec2f(wx, wz) - w);
     if (p.z != 0.0 && p.y <= 0.0 && p.y < best) { best = p.y; m = max(i32(R.river[4 * k + 3].z), 1); }
   }
   return m;
@@ -749,7 +755,7 @@ fn riverLow(x0: f32, z0: f32, x1: f32, z1: f32, top: f32) -> f32 {
   for (var k = 0; k < R.riverN; k++) {
     let a = R.river[4 * k]; let b = R.river[4 * k + 1];
     let y = min(a.z, b.z); let reach = a.w + max(0.0, top - y) / max(b.w, 1e-3);
-    if (min(a.x, b.x) - reach <= x1 && max(a.x, b.x) + reach >= x0 && min(a.y, b.y) - reach <= z1 && max(a.y, b.y) + reach >= z0) { low = min(low, y); }
+    if (a.x + min(b.x, 0.0) - reach <= x1 && a.x + max(b.x, 0.0) + reach + 1.0 >= x0 && a.y + min(b.y, 0.0) - reach <= z1 && a.y + max(b.y, 0.0) + reach + 1.0 >= z0) { low = min(low, y); }
   }
   return low;
 }
@@ -762,7 +768,7 @@ fn riverHigh(x0: f32, z0: f32, x1: f32, z1: f32, bottom: f32) -> f32 {
     let bank = max(b.w, 1e-3); let y = max(a.z, b.z) + m.x;
     if (y <= bottom) { continue; }
     let reach = a.w + m.x / bank + m.y + (y - bottom) / bank;
-    if (min(a.x, b.x) - reach <= x1 && max(a.x, b.x) + reach >= x0 && min(a.y, b.y) - reach <= z1 && max(a.y, b.y) + reach >= z0) { high = max(high, y); }
+    if (a.x + min(b.x, 0.0) - reach <= x1 && a.x + max(b.x, 0.0) + reach + 1.0 >= x0 && a.y + min(b.y, 0.0) - reach <= z1 && a.y + max(b.y, 0.0) + reach + 1.0 >= z0) { high = max(high, y); }
   }
   return high;
 }
@@ -771,11 +777,11 @@ fn riverHigh(x0: f32, z0: f32, x1: f32, z1: f32, bottom: f32) -> f32 {
 fn reliefBase(w: vec2i, p: vec2f) -> f32 {
   // (a grid of heights in place of the noises, 39.8)
   if (R.hm2.y == 2 && R.hm4.z == 0.0) { return gridAt(w, p); }
-  // (each octave twice the one before: its place's bits moved by one)
+  // (each octave twice the one before)
   var fbm = 0.0; var weight = 0.5; var x = farTimes(w.x, p.x, R.scales[0]); var z = farTimes(w.y, p.y, R.scales[0]);
   for (var o = 0; o < R.octaves; o++) {
     fbm += vnoiseAt(bitcast<i32>(x.x), bitcast<i32>(z.x), farFraction(x.y), farFraction(z.y), R.seedNoise) * weight; weight *= 0.5;
-    x = vec2u((x.x << 1u) | (x.y >> 31u), x.y << 1u); z = vec2u((z.x << 1u) | (z.y >> 31u), z.y << 1u);
+    x = farTwice(x); z = farTwice(z);
   }
   if (R.hm2.y == 2) { return gridAt(w, p) + R.hm4.z * fbm; }
   // (along the dunes' direction, in wavelengths: its fraction alone)
@@ -821,7 +827,7 @@ fn reliefBase(w: vec2i, p: vec2f) -> f32 {
 fn reliefFinish(b: f32, w: vec2i, p: vec2f) -> f32 {
   var h = b;
   if (R.cv.x > 0) { h = curvesAt(h, f32(w.x), f32(w.y)); }
-  if (R.riverN > 0) { h = riverRelief(h, f32(w.x) + p.x, f32(w.y) + p.y); }
+  if (R.riverN > 0) { h = riverRelief(h, vec2f(w), p); }
   return h;
 }
 fn reliefIn(w: vec2i, p: vec2f) -> f32 { return reliefFinish(reliefBase(w, p), w, p); }
@@ -1368,12 +1374,13 @@ fn caveAt(ni: u32, nd: vec4i, s: i32, x: f32, y: f32, z: f32, l: f32) -> bool {
 // Roof fraction of the caves over a column (1 away from the entrances).
 fn roofAt(wx: f32, wz: f32) -> f32 {
   if (R.enOn == 0) { return 1.0; }
-  return min(1.0, max(0.0, (R.enThreshold - vnoise(wx / R.enScale, wz / R.enScale, R.enSeed)) / R.enRamp));
+  let w = floor(vec2f(wx, wz));
+  return min(1.0, max(0.0, (R.enThreshold - farNoise(vec2i(w), vec2f(wx, wz) - w, R.scales[24], R.enSeed)) / R.enRamp));
 }
 // Matter of the relief (caves included, no carve, no object) at node cell (x, y, z), x and z in
 // -1 … 16 (the heights' border): the generator's solidAt.
 // The share of the snow at a place (phase 32.4, procedural.js: snowShare), and in cells over a column of the node.
-fn snowShare(wx: f32, wz: f32) -> f32 { return 0.55 + 0.9 * vnoise(wx / 600.0, wz / 600.0, R.seedBends + 202); }
+fn snowShare(wx: f32, wz: f32) -> f32 { let w = floor(vec2f(wx, wz)); return 0.55 + 0.9 * farNoise(vec2i(w), vec2f(wx, wz) - w, R.scales[25], R.seedBends + 202); }
 // (whether the displacement reaches the node: its columns are then read one by one)
 var<private> dOn: bool;
 fn reliefSolid(ni: u32, nd: vec4i, si: i32, x: i32, y: i32, z: i32) -> bool {

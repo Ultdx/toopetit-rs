@@ -622,6 +622,20 @@ fn column(v: u32, a0: vec4f, a1: vec4f, a2: vec4f, a3: vec4f, a4: vec4f) -> Wate
   o.world = p; o.normal = n;
   return o;
 }
+// A fall's streaks at `p`, height `y`, along its face `t` (0 to 1). Their place is told from an anchor each 32 m, two of them mixed over 2 m
+// half way: told from the world's origin, a face that turns a little from a cell to the next moved them by metres, kilometres away (a wall of
+// bricks).
+fn fallStreaks(p: vec2f, y: f32, t: vec2f) -> f32 {
+  let g = p / 32.0; let c = floor(g); let f = clamp((g - c - 0.5) * 16.0 + 0.5, vec2f(0.0), vec2f(1.0));
+  var sum = 0.0;
+  for (var k = 0; k < 4; k++) {
+    let ij = vec2f(f32(k & 1), f32(k >> 1u)); let m = mix(1.0 - f, f, ij); let w = m.x * m.y;
+    if (w <= 0.0) { continue; }
+    let at = dot(p - (c + ij) * 32.0, t); let a = at + 0.25 * snoise(vec2f(at * 0.8, y * 0.3)).x;
+    sum += w * (snoise(vec2f(a * 6.0, y * 0.9 + V.drift[4].x)).x * 0.65 + snoise(vec2f(a * 17.0, y * 2.0 + V.drift[4].y)).x * 0.35);
+  }
+  return 0.5 + 0.5 * sum;
+}
 @fragment fn fs(i: Water) -> WaterOut {
   if (inHull(i.world)) { discard; }
   // (a column's side or top seen from its back, the eye out of the water: never seen through the water, phase 30h.3; drawn as seen
@@ -645,8 +659,7 @@ fn column(v: u32, a0: vec4f, a1: vec4f, a2: vec4f, a3: vec4f, a4: vec4f) -> Wate
     // wavering: the value noise's lattice made rows of panels, a cardboard fall)
     let nh = nn.xz;
     let t = select(vec2f(0.7071, 0.7071), vec2f(-nh.y, nh.x) / max(length(nh), 1e-4), dot(nh, nh) > 0.01);
-    let a = dot(i.world.xz, t) + 0.25 * snoise(vec2f(dot(i.world.xz, t) * 0.8, i.world.y * 0.3)).x;
-    let s = 0.5 + 0.5 * (snoise(vec2f(a * 6.0, i.world.y * 0.9 + V.drift[4].x)).x * 0.65 + snoise(vec2f(a * 17.0, i.world.y * 2.0 + V.drift[4].y)).x * 0.35);
+    let s = fallStreaks(i.world.xz, i.world.y, t);
     let sun = waterSun(i.world).x;
     let white = (P.skyLight.xyz * 0.8 + P.sunColor.xyz * max(0.0, P.sunDir.y) * 0.7 * sun) * 0.9;
     // (through the fog and the curtains as the water under it, session 94: mixed in after them, the streaks of a far fall stood out of the fog)

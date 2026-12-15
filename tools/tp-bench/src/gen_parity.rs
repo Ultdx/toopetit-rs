@@ -5,7 +5,8 @@
 //!
 //! `--far=<m>,…`: the same, each scene's sampled places and its zones moved that far along x from its terrain's origin, which stays (the
 //! shader's places far from it: `terrain_gen.wgsl`'s `farTimes`). The relief there is another one: its cliffs are not the same.
-//! `--why`: the cells that differ told by level and matters.
+//! `--why`: the cells that differ told by level and matters. `--dense`: every scene at 144 places about its camera's target, its nodes up
+//! and down (rivers, caves), as those displaced in volume always are.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -75,7 +76,7 @@ pub fn run(args: &[String]) -> ExitCode {
             println!("-- snow = {snow_cm:.0} cm, {far_m:.0} m from the origin --");
         }
         for scene_id in scene_list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-            match check_scene(&ctx, &mut shaders, &asset_src, scene_id, snow_cm, far_m, has_flag(args, "why")) {
+            match check_scene(&ctx, &mut shaders, &asset_src, scene_id, snow_cm, far_m, has_flag(args, "why"), has_flag(args, "dense")) {
                 Ok(r) => {
                     let pct = if r.total_cells > 0 {
                         (r.diff_cells as f64) * 100.0 / (r.total_cells as f64)
@@ -129,6 +130,7 @@ fn check_scene(
     snow_cm: f64,
     far_m: f64,
     tell_why: bool,
+    dense: bool,
 ) -> Result<ParityReport, String> {
     let loaded = load_scene(scene_id, src).map_err(|e| format!("load_scene: {e}"))?;
     let mut spec = loaded
@@ -136,7 +138,19 @@ fn check_scene(
         .terrain
         .clone()
         .ok_or_else(|| format!("scene '{scene_id}' has no terrain"))?;
-    // (--far: its zones moved with its places, voxels)
+    // (--far: its zones, its rivers and its extent moved with its places, voxels)
+    if let Some(e) = spec.extent.as_mut() {
+        let by = (far_m / 0.64).round() as i32;
+        e.min[0] += by;
+        e.max[0] += by;
+    }
+    if let Some(serde_json::Value::Array(rivers)) = spec.generator.params.get_mut("rivers") {
+        for q in rivers.iter_mut().filter_map(|r| r.get_mut("points")?.as_array_mut()).flatten() {
+            if let Some(x) = q.get_mut(0) {
+                *x = (x.as_f64().unwrap_or(0.0) + far_m * 100.0).into();
+            }
+        }
+    }
     if let Some(serde_json::Value::Array(zones)) = spec.generator.params.get_mut("zones") {
         for z in zones.iter_mut() {
             let moved = |v: Option<&mut serde_json::Value>| {
@@ -209,7 +223,7 @@ fn check_scene(
     };
 
     // (a relief displaced in volume: over its cliffs, its nodes up and down)
-    let displaced = spec.generator.params.contains_key("displacement");
+    let displaced = dense || spec.generator.params.contains_key("displacement");
     let sample_distances_m: Vec<(f64, f64)> = if displaced {
         let o = loaded.description.camera.as_ref().map_or([0.0; 3], |c| c.target);
         (0..12 * 12).map(|k| (o[0] - 30.0 + 5.3 * (k % 12) as f64, o[2] - 30.0 + 5.3 * (k / 12) as f64)).collect()
@@ -246,7 +260,8 @@ fn check_scene(
     let mut gpu_res = make()?;
     // (the first run of a program is the driver's, which readies it: told apart from what its nodes cost)
     let first_ms = gpu_res.ms;
-    gpu_res.ms = (0..3).map(|_| make().map(|r| r.ms)).collect::<Result<Vec<_>, _>>()?.into_iter().fold(f64::INFINITY, f64::min);
+    // (thirty times, the least kept: the card, idle while the processor makes the same nodes, takes a while to its full clock)
+    gpu_res.ms = (0..30).map(|_| make().map(|r| r.ms)).collect::<Result<Vec<_>, _>>()?.into_iter().fold(f64::INFINITY, f64::min);
 
     let t_cpu = std::time::Instant::now();
     let mut total_cells = 0usize;

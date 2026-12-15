@@ -55,11 +55,13 @@ const DSP_OFF: usize = CANOPY_OFF + 4 + 12 * CANOPY_RULES;
 const HM3_OFF: usize = DSP_OFF + 4 + RECIPE_WORDS * MAX_RECIPES + DISPLACE_WORDS * MAX_DISPLACEMENTS;
 /// The relief's scales in three parts (`scales`, `farTimes`), after them.
 const SCALES_OFF: usize = HM3_OFF + 8;
-/// Those scales: 12, then the mountains' octaves.
-const FAR_SCALES: usize = 24;
+/// Those scales: 12, the mountains' 12 octaves, the caves' entrances', the snow's, the chambers' 4 and the tunnels' 2.
+const FAR_SCALES: usize = 32;
 /// The sine and cosine of each 64th of a turn (`turn`, `sinTurn`), after them.
 const TURN_OFF: usize = SCALES_OFF + 4 * FAR_SCALES;
-const RELIEF_BASE_WORDS: usize = TURN_OFF + 128;
+/// The dip of each surface rule's beds (`dips`), two scales a rule, after it.
+const DIPS_OFF: usize = TURN_OFF + 128;
+const RELIEF_BASE_WORDS: usize = DIPS_OFF + 8 * MAX_SURFACE_RULES;
 /// Words of the table a displaced node's cells share (44 lanes by 30 rows for each of the two families, two to a word).
 const DSP_TABLE: usize = 44 * 30;
 /// Those of one whose cells may read the rules of several recipes: two of them at the largest, three or four as they mostly are. (With
@@ -521,6 +523,7 @@ impl GpuTerrainGen {
         }
 
         // The scales the relief multiplies a place by, as exact as f64 for the shader's `farTimes`.
+        let set_far = |w: &mut [u32], at: usize, s: f64| far_scale(s).into_iter().enumerate().for_each(|(j, v)| set_f(w, at + j, v));
         {
             let wavelength = p.wavelength.unwrap_or(90.0);
             let ripple = p.ripple_length.unwrap_or(12.0);
@@ -540,15 +543,14 @@ impl GpuTerrainGen {
                 dir.sin() / ripple,
             ];
             let mut f = 1.0 / p.mountain_scale.unwrap_or(1600.0);
-            while scales.len() < FAR_SCALES {
+            while scales.len() < 24 {
                 scales.push(f);
                 f *= 2.1;
             }
             for (k, &s) in scales.iter().enumerate() {
-                for (j, v) in far_scale(s).into_iter().enumerate() {
-                    set_f(&mut words, SCALES_OFF + 4 * k + j, v);
-                }
+                set_far(&mut words, SCALES_OFF + 4 * k, s);
             }
+            set_far(&mut words, SCALES_OFF + 4 * 25, 1.0 / 600.0);
             for k in 0..64 {
                 let a = std::f64::consts::TAU * k as f64 / 64.0;
                 set_f(&mut words, TURN_OFF + 2 * k, a.sin() as f32);
@@ -577,6 +579,9 @@ impl GpuTerrainGen {
         let rules_off = 88 + MAX_RIVER_SEGMENTS * RIVER_STRIDE;
         for (idx, r) in rules.iter().take(rule_n).enumerate() {
             let gpu_r = r.to_gpu();
+            let period = if r.flags & 256 != 0 { r.period } else { 1.0 };
+            set_far(&mut words, DIPS_OFF + 8 * idx, r.dip_x / period);
+            set_far(&mut words, DIPS_OFF + 8 * idx + 4, r.dip_z / period);
             let rw: &[u32] = bytemuck::cast_slice(std::slice::from_ref(&gpu_r));
             let base = rules_off + idx * RULE_WORDS;
             words[base..base + RULE_WORDS].copy_from_slice(rw);
@@ -722,6 +727,9 @@ impl GpuTerrainGen {
                     set_i(&mut words, 40, 1);
                     set_f(&mut words, 41, thresh as f32);
                     set_f(&mut words, 42, (1.0 / scale) as f32);
+                    for (k, f) in [1.0, 2.1, 4.4, 9.3].into_iter().enumerate() {
+                        set_far(&mut words, SCALES_OFF + 4 * (26 + k), f / scale);
+                    }
                     set_f(&mut words, 43, (1.0 / (scale * flat)) as f32);
                 }
             }
@@ -739,6 +747,9 @@ impl GpuTerrainGen {
                     set_i(&mut words, 44, 1);
                     set_f(&mut words, 45, width as f32);
                     set_f(&mut words, 46, (1.0 / scale) as f32);
+                    for (k, f) in [3.2, 0.5].into_iter().enumerate() {
+                        set_far(&mut words, SCALES_OFF + 4 * (30 + k), f / scale);
+                    }
                     set_f(&mut words, 47, (1.0 / (scale * flat)) as f32);
                 }
             }
@@ -756,6 +767,7 @@ impl GpuTerrainGen {
                     set_i(&mut words, 48, 1);
                     set_f(&mut words, 49, thresh as f32);
                     set_f(&mut words, 50, scale as f32);
+                    set_far(&mut words, SCALES_OFF + 4 * 24, 1.0 / scale);
                     set_f(&mut words, 51, ramp as f32);
                 }
             }
@@ -2406,6 +2418,7 @@ mod tests {
             assert_eq!(off("hm3"), HM3_OFF);
             assert_eq!(off("scales"), SCALES_OFF);
             assert_eq!(off("turn"), TURN_OFF);
+            assert_eq!(off("dips"), DIPS_OFF);
             if has_inc {
                 assert_eq!(off("inc"), RELIEF_BASE_WORDS);
             }

@@ -183,8 +183,14 @@ of a turn besides (`turn`, `sinTurn`): on slopes 42 m high, an error of 1e-7 of 
 `tp-bench gen-parity --far=<m>,…` checks it (`--why` tells the matters that differ): the scenes' sampled places and their zones moved that
 far along x. 16 km away, at 6 places of `test-cliffs`, `test-matters` and `test-rocks`, 7 to 17 cells of 15.9 million differ in shape, as by
 the origin (4,500 to 26,000 in all before); 6 to 246 more in matter, columns whose slope stands on a rule's threshold (a shore's shingle), as
-on such a shore by the origin. It holds to 2^24 voxels (168 km). Still read in `f32`: the rivers' points, the dip of a rule's beds (a few
-tens of cells 16 km away).
+on such a shore by the origin. It holds to 2^24 voxels (168 km).
+
+The same for what else reads a place: the rivers (their first point in whole voxels and its part, the second from it, and a column told from
+the first), the dip of a rule's beds (its whole periods counted apart, `dips`), the caves and their entrances, the snow's share. 16 km away,
+`--dense` at 144 places: `test-river` 19 to 27 cells apart (307 to 622 before; 22 by the origin), `caves` 6 to 20 (109 to 178; 8), the beds of
+`test-rocks` 5 to 48 (75 to 138). A cave's node costs 12 % more, a river's and a rock's nothing. A waterfall's streaks are drawn from an anchor
+each 32 m (`fallStreaks`). **What turns with the matter (a direction read from a normal) times a place of the world must start near the pixel:**
+a thousandth of a turn is 16 m at 16 km.
 
 ## Zones and rules
 
