@@ -21,7 +21,7 @@ fn without_the_taa_the_fortress_holds_still_and_its_shadows_are_clean() {
         return eprintln!("the oracle's scenes not found: skipped");
     }
     let scene = load_scene("fortress", &FsAssetSource::new(dir)).expect("load scene");
-    let ctx = GpuContext::new_headless().expect("headless wgpu context");
+    let Some(ctx) = GpuContext::for_tests() else { return };
     let target = OffscreenTarget::new(&ctx.device, W, H);
     let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
     r.options.post.aa_mode = AaMode::None;

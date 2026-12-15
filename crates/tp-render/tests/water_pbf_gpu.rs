@@ -52,16 +52,6 @@ fn default_step_args(positions: Vec<f32>, velocities: Vec<f32>, dt: f32, h: f32)
     }
 }
 
-fn try_headless_ctx() -> Option<GpuContext> {
-    match GpuContext::new_headless() {
-        Ok(ctx) => Some(ctx),
-        Err(e) => {
-            eprintln!("skipping GPU test (no headless adapter): {e}");
-            None
-        }
-    }
-}
-
 /// Oracle `/tests/gpu.html` checks 1–4:
 /// 1. 1 s free fall (`|y - (2 - 9.81*31/60)| < 0.001`, `|vy + 9.81| < 0.001`).
 /// 2. 5×5×5 pressure cube (`|center_y - (init_y - 9.81*78/3600)| < 0.003`, all finite).
@@ -69,7 +59,7 @@ fn try_headless_ctx() -> Option<GpuContext> {
 /// 4. Support removal (`y < -0.08` after removing the floor box).
 #[test]
 fn pbf_gpu_standalone_checks_match_oracle_gpu_html() {
-    let Some(ctx) = try_headless_ctx() else {
+    let Some(ctx) = GpuContext::for_tests() else {
         return;
     };
     assert!(
@@ -270,7 +260,7 @@ fn fluid_boxes_exact_union_culling_soft_nodes_and_clusters_on_lab() {
 /// - Destroying the vase's voxels frees the water (`mean_y < before - 0.04` after 90 ticks).
 #[test]
 fn pbf_gpu_lab_vase_containment_sleep_stability_and_destruction() {
-    let Some(ctx) = try_headless_ctx() else {
+    let Some(ctx) = GpuContext::for_tests() else {
         return;
     };
     let Some(gpu) = WaterPbfGpu::new(&ctx) else {
@@ -403,7 +393,7 @@ fn pbf_gpu_lab_vase_containment_sleep_stability_and_destruction() {
 /// and water still progresses and settles cleanly.
 #[test]
 fn pbf_gpu_async_non_blocking_mode_advances_and_settles() {
-    let Some(ctx) = try_headless_ctx() else {
+    let Some(ctx) = GpuContext::for_tests() else {
         return;
     };
     let Some(gpu) = WaterPbfGpu::new(&ctx) else {

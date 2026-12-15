@@ -79,7 +79,7 @@ fn keep(name: &str, image: &[u8]) {
 
 #[test]
 fn each_outfit_is_what_it_is_with_its_colours_in_the_scenes_palette() {
-    let ctx = GpuContext::new_headless().expect("headless wgpu context");
+    let Some(ctx) = GpuContext::for_tests() else { return };
     let all = scene("test-palettes");
     let mut seen: Vec<Vec<u8>> = Vec::new();
     for outfit in ["crimson", "checked", "knight", "lantern", "ghost"] {
@@ -116,7 +116,7 @@ fn shared(beside: &Value, model: &str) -> Value {
 
 #[test]
 fn a_character_cut_and_a_statue_shot_keep_their_colours() {
-    let ctx = GpuContext::new_headless().expect("headless wgpu context");
+    let Some(ctx) = GpuContext::for_tests() else { return };
     let beside = alone(scene("test-palettes"), "p-crimson");
     // (an arm off, a hole in its chest)
     let hurt = |w: &mut VoxelWorld| {

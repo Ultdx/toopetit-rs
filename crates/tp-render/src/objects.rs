@@ -3332,7 +3332,7 @@ mod regional_tests {
     /// has `slots_dirty == true`.
     #[test]
     fn remove_by_id_marks_slots_layout_dirty_and_repacks_slots() {
-        let Ok(ctx) = crate::GpuContext::new_headless() else {
+        let Some(ctx) = crate::GpuContext::for_tests() else {
             return;
         };
         let palette = Palette::new();

@@ -16,7 +16,7 @@ fn nodes_keep_their_normals_when_the_eye_is_put_elsewhere() {
     if !dir.is_dir() {
         return eprintln!("scenes not found: skipped");
     }
-    let ctx = GpuContext::new_headless().expect("headless wgpu context");
+    let Some(ctx) = GpuContext::for_tests() else { return };
     let scene = load_scene("dunes", &FsAssetSource::new(dir)).unwrap();
     let target = OffscreenTarget::new(&ctx.device, W, H);
     let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");

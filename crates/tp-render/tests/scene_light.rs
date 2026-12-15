@@ -178,7 +178,7 @@ fn a_scene_sets_the_course_of_its_sun() {
 fn a_scene_loaded_sets_the_renderer() {
     use tp_render::{GpuContext, OffscreenTarget, ShaderLibrary, VoxelRenderer};
     use tp_scene::{FsAssetSource, load_scene};
-    let Ok(ctx) = GpuContext::new_headless() else { return eprintln!("no adapter: skipped") };
+    let Some(ctx) = GpuContext::for_tests() else { return eprintln!("no adapter: skipped") };
     let target = OffscreenTarget::new(&ctx.device, 64, 36);
     let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
     let source = FsAssetSource::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));

@@ -3066,7 +3066,7 @@ mod tests {
         if !oracle_scenes.is_dir() {
             return;
         }
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let target = OffscreenTarget::new(&ctx.device, 320, 180);
         let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
         let loaded = load_scene("lab", &FsAssetSource::new(&oracle_scenes)).expect("load scene");
@@ -3108,7 +3108,7 @@ mod tests {
         if !oracle_scenes.is_dir() {
             return;
         }
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let target = OffscreenTarget::new(&ctx.device, 320, 180);
         let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
         let loaded = load_scene("lab", &FsAssetSource::new(&oracle_scenes)).expect("load scene");
@@ -3138,7 +3138,7 @@ mod tests {
         if !oracle_scenes.is_dir() {
             return;
         }
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let target = OffscreenTarget::new(&ctx.device, 320, 180);
         let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
         let loaded = load_scene("dunes", &FsAssetSource::new(&oracle_scenes)).expect("load scene");
@@ -3162,7 +3162,7 @@ mod tests {
         if !oracle_scenes.is_dir() {
             return;
         }
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let target = OffscreenTarget::new(&ctx.device, 320, 180);
         let mut renderer =
             VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format)
@@ -3209,7 +3209,7 @@ mod tests {
         if !oracle_scenes.is_dir() {
             return;
         }
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let target = OffscreenTarget::new(&ctx.device, 320, 180);
         let mut renderer =
             VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format)
@@ -3260,7 +3260,7 @@ mod tests {
         if !oracle_scenes.is_dir() {
             return;
         }
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let target = OffscreenTarget::new(&ctx.device, 320, 180);
         let mut renderer =
             VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format)
@@ -3307,7 +3307,7 @@ mod tests {
         if !oracle_scenes.is_dir() {
             return;
         }
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let target = OffscreenTarget::new(&ctx.device, 320, 180);
         let mut renderer =
             VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format)
@@ -3368,7 +3368,7 @@ mod tests {
         if !oracle_scenes.is_dir() {
             return;
         }
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let target = OffscreenTarget::new(&ctx.device, 960, 540);
         let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
         let loaded = load_scene("test-forest", &FsAssetSource::new(&oracle_scenes)).expect("load scene");
@@ -3488,7 +3488,7 @@ mod tests {
     /// where a scene asks for none.
     #[test]
     fn the_close_lighting_is_made_by_the_load() {
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let target = OffscreenTarget::new(&ctx.device, 320, 180);
         let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
         let source = FsAssetSource::new(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
@@ -3506,7 +3506,7 @@ mod tests {
         if !oracle_scenes.is_dir() {
             return;
         }
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let target = OffscreenTarget::new(&ctx.device, 320, 180);
         let mut renderer =
             VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format)

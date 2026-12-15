@@ -3397,7 +3397,7 @@ mod tests {
         if !scenes.is_dir() {
             return;
         }
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let loaded = tp_scene::load_scene("mountains", &tp_scene::FsAssetSource::new(&scenes)).expect("load scene");
         // (the share of a level's columns over the valley whose crowns' entry stands in their air)
         let share = |loaded: &tp_scene::LoadedScene, canopy: bool, k: u8| -> f64 {

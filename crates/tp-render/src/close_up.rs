@@ -189,7 +189,7 @@ mod tests {
         use std::sync::Arc;
         use tp_scene::displacement::{DisplacementSpec, DisplacementSpecs, build_displacements};
         use wgpu::util::DeviceExt;
-        let Ok(ctx) = crate::GpuContext::new_headless() else {
+        let Some(ctx) = crate::GpuContext::for_tests() else {
             eprintln!("no GPU: skipped");
             return;
         };

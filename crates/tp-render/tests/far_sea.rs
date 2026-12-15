@@ -12,7 +12,7 @@ fn the_sea_goes_on_past_its_rings() {
         eprintln!("oracle scenes not found: skipped");
         return;
     }
-    let Ok(ctx) = GpuContext::new_headless() else {
+    let Some(ctx) = GpuContext::for_tests() else {
         eprintln!("no GPU: skipped");
         return;
     };

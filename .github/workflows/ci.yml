@@ -22,8 +22,21 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check workspace
         run: cargo check --workspace --all-targets
+      # Every test, not up to the first program that fails; what failed is told in the run's summary, which needs no account to be read.
+      # (TP_GPU_TESTS=off: these machines have no graphics card, the tests that draw are left out)
       - name: Run unit tests
-        run: cargo test --workspace
+        shell: bash
+        env:
+          TP_GPU_TESTS: "off"
+          # (their own checks kept, the code optimised: a terrain's tests take minutes each without)
+          CARGO_PROFILE_DEV_OPT_LEVEL: "3"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          cargo test --workspace --no-fail-fast 2>&1 | tee tests.log || {
+            told=$(grep -aE -A2 "^test .* FAILED$|panicked at|has overflowed|^error" tests.log | grep -av "^--$" | head -60 | cut -c1-300 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Tests on ${{ matrix.os }}::$told"
+            exit 1
+          }
       - name: Validate WGSL shaders via naga
         run: cargo run --release -p tp-bench -- shaders --naga-only
 

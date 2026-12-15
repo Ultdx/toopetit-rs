@@ -1060,7 +1060,7 @@ mod tests {
     /// released row, with an upload far smaller than what is staged (sent several times in one flush) and over two flushes.
     #[test]
     fn a_flush_writes_what_was_staged() {
-        let Ok(ctx) = GpuContext::new_headless() else { return };
+        let Some(ctx) = GpuContext::for_tests() else { return };
         let (device, queue) = (&*ctx.device, &*ctx.queue);
         let mut atlas = BrickAtlas::new(device);
         atlas.upload_most = 16 << 10;

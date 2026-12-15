@@ -119,7 +119,7 @@ impl Hung<'_> {
 #[test]
 fn a_cloth_hangs_from_its_pins_and_off_the_limbs() {
     let d = dressed();
-    let ctx = GpuContext::new_headless().expect("headless wgpu context");
+    let Some(ctx) = GpuContext::for_tests() else { return };
     let pipes = ClothPipes::new(&ctx.device, &mut ShaderLibrary::new(ShaderLibrary::default_dir())).expect("cloth.wgsl");
     let entries: [u8; 256] = std::array::from_fn(|k| k as u8);
     let hang = |part: &str| {

@@ -4,7 +4,7 @@ use tp_render::GpuContext;
 
 #[test]
 fn a_buffer_that_could_not_be_made_is_told_for_want_of_memory() {
-    let Ok(ctx) = GpuContext::new_headless() else { return eprintln!("no adapter: skipped") };
+    let Some(ctx) = GpuContext::for_tests() else { return eprintln!("no adapter: skipped") };
     let device = ctx.device.clone();
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     // (over the size the card takes: not made, as one it has no memory for)

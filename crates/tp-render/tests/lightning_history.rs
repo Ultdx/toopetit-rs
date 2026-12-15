@@ -32,7 +32,7 @@ fn a_flash_leaves_no_trail_on_the_clouds() {
         eprintln!("oracle scenes not found: skipped");
         return;
     }
-    let Ok(ctx) = GpuContext::new_headless() else {
+    let Some(ctx) = GpuContext::for_tests() else {
         eprintln!("no GPU: skipped");
         return;
     };

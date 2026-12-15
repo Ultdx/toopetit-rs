@@ -13,7 +13,7 @@ fn blasts_in_a_full_atlas_show_what_the_columns_hold() {
     if !scenes.is_dir() {
         return;
     }
-    let ctx = GpuContext::new_headless().expect("headless wgpu context");
+    let Some(ctx) = GpuContext::for_tests() else { return };
     let target = OffscreenTarget::new(&ctx.device, 320, 180);
     let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
     let loaded = load_scene("test-river", &FsAssetSource::new(&scenes)).expect("load scene");

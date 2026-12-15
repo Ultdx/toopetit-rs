@@ -22,10 +22,10 @@ struct Play {
 }
 
 impl Play {
-    fn new(scene: &str, look: Option<Camera>) -> Self {
+    fn new(scene: &str, look: Option<Camera>) -> Option<Self> {
         let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
         let scene = load_scene(scene, &FsAssetSource::new(dir)).expect("load scene");
-        let ctx = GpuContext::new_headless().expect("headless wgpu context");
+        let ctx = GpuContext::for_tests()?;
         let target = OffscreenTarget::new(&ctx.device, W, H);
         let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
         // (each image by itself: none of the ones before in it)
@@ -34,7 +34,7 @@ impl Play {
         let cam = look.unwrap_or(own);
         let mut world = VoxelWorld::from_loaded_scene(&scene);
         let sync = WorldSync::new(&ctx, &mut renderer, &mut world, &cam, W as f64 / H as f64);
-        Self { ctx, target, renderer, world, sync, cam }
+        Some(Self { ctx, target, renderer, world, sync, cam })
     }
     fn act(&mut self, mut c: serde_json::Value) {
         c["type"] = json!("actor/v1");
@@ -61,7 +61,7 @@ fn differ(a: &[u8], b: &[u8]) -> usize {
 
 #[test]
 fn a_dressed_character_is_drawn_by_its_skin() {
-    let mut p = Play::new("test-cloth", Some(Camera::look_at([0.6, 0.9, 2.6], [0.0, 0.6, 0.0], 45.0)));
+    let Some(mut p) = Play::new("test-cloth", Some(Camera::look_at([0.6, 0.9, 2.6], [0.0, 0.6, 0.0], 45.0))) else { return };
     p.images(40, false);
     let skins = &p.renderer.skins;
     let (all, drawn) = skins.count();
@@ -106,7 +106,7 @@ fn a_dressed_character_is_drawn_by_its_skin() {
 
 #[test]
 fn a_scene_without_skins_has_nothing_of_them() {
-    let mut p = Play::new("test-models", None);
+    let Some(mut p) = Play::new("test-models", None) else { return };
     p.images(6, false);
     let skins = &p.renderer.skins;
     assert_eq!((skins.count(), skins.unseen.len(), p.renderer.objects.unseen_nodes), ((0, 0), 0, 0));

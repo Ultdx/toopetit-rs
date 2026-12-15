@@ -67,7 +67,7 @@ fn moved(body: bool) -> Option<(usize, usize)> {
         return None;
     }
     let scene = load_scene("test-river", &FsAssetSource::new(dir)).expect("load scene");
-    let ctx = GpuContext::new_headless().expect("headless wgpu context");
+    let ctx = GpuContext::for_tests()?;
     let target = OffscreenTarget::new(&ctx.device, 320, 180);
     let s = Shots { ctx, target };
     let mut r = VoxelRenderer::new(&s.ctx, ShaderLibrary::default_dir(), s.target.format).expect("create VoxelRenderer");

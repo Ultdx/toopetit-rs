@@ -16,7 +16,7 @@ fn a_dig_beside_plants_leaves_them_whole() {
         return eprintln!("the oracle's scenes not found: skipped");
     }
     let scene = load_scene("test-river", &FsAssetSource::new(dir)).expect("load scene");
-    let ctx = GpuContext::new_headless().expect("headless wgpu context");
+    let Some(ctx) = GpuContext::for_tests() else { return };
     let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), wgpu::TextureFormat::Rgba8UnormSrgb).expect("create VoxelRenderer");
     let cam = r.load_scene(&ctx, &scene).expect("renderer load_scene");
     let mut w = VoxelWorld::from_loaded_scene(&scene);

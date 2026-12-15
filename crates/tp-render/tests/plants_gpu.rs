@@ -29,7 +29,7 @@ fn the_gpu_stamps_the_plants_the_cpu_does() {
     if !dir.is_dir() {
         return eprintln!("scenes not found: skipped");
     }
-    let ctx = GpuContext::new_headless().expect("headless wgpu context");
+    let Some(ctx) = GpuContext::for_tests() else { return };
     let mut shaders = ShaderLibrary::new(ShaderLibrary::default_dir());
     for (id, at) in [(env("SCENE", "test-plants"), env("AT", "30,-20")), ("test-river".into(), "150,-180".into())] {
         let at: Vec<f64> = at.split(',').map(|v| v.parse().unwrap()).collect();

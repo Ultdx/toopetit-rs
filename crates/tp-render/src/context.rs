@@ -71,6 +71,16 @@ impl GpuContext {
         pollster::block_on(Self::from_instance(instance, None))
     }
 
+    /// The context of a test that draws: `None` where the tests are run without a graphics card and say so (`TP_GPU_TESTS=off`, the machines of the
+    /// CI: none, or one a processor plays). Without that word a card is wanted: a test that cannot have it fails, it is not skipped unseen.
+    pub fn for_tests() -> Option<Self> {
+        if std::env::var("TP_GPU_TESTS").is_ok_and(|v| v == "off") {
+            eprintln!("TP_GPU_TESTS=off: skipped");
+            return None;
+        }
+        Some(Self::new_headless().expect("a graphics card (TP_GPU_TESTS=off: without the tests that draw)"))
+    }
+
     /// Create a GPU context compatible with an existing window surface (used by `tp-app`).
     pub fn new_with_surface<'a>(
         instance: wgpu::Instance,

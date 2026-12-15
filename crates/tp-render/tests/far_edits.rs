@@ -14,7 +14,7 @@ fn an_edit_far_away_is_reduced_by_the_generator() {
         return eprintln!("the oracle's scenes not found: skipped");
     }
     let scene = load_scene("test-river", &FsAssetSource::new(dir)).expect("load scene");
-    let ctx = GpuContext::new_headless().expect("headless wgpu context");
+    let Some(ctx) = GpuContext::for_tests() else { return };
     let target = OffscreenTarget::new(&ctx.device, 320, 180);
     let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
     let cam = r.load_scene(&ctx, &scene).expect("renderer load_scene");
@@ -100,7 +100,7 @@ fn a_far_edit_on_the_ground_is_the_cpus() {
         return eprintln!("the oracle's scenes not found: skipped");
     }
     let scene = load_scene("test-river", &FsAssetSource::new(dir)).expect("load scene");
-    let ctx = GpuContext::new_headless().expect("headless wgpu context");
+    let Some(ctx) = GpuContext::for_tests() else { return };
     let target = OffscreenTarget::new(&ctx.device, 320, 180);
     let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
     let cpu = block_on_ground(&mut r, &ctx, &target, &scene, true);
