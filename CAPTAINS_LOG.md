@@ -5757,3 +5757,47 @@ walk as before: 51 to 53 images a second then 54 to 57, for 51 to 52 and 54 to 5
 **A freeze of 2.5 s as a game began,** told by the game as soon as it asked for `wear` and its like: the lighting pass compiled with them was made at the first image drawn, on the game's thread (a load with
 its picture, as Lot F timed it, counted it as load). Made now by a thread while the scene loads, waited for at the end of the warm-up; a palette that grows and is the first to ask has the plain
 lighting meanwhile. The worst image of the first seconds, a fresh program, three runs in turn: 2,466, 2,645 and 631 ms (the driver had kept it by the third) to 672, 671 and 662; the launch as long as before.
+
+### Session 54 — 15/12/2026 : A Walk's Frame From 23.5 to 14.5 ms
+
+A night on a game's walk through its cove (the same 41 s, first person then third, RTX 2070, a line a frame told by `TP_FRAMES`). At 1920 × 1080
+it drew 1,490 images in 35 s, 23.4 ms each, 320 over 25 ms, at the least resolution (1,281 wide) and the detail lightened to its coarsest; it draws 2,420,
+14.5 ms each, 6 to 10 over 25 ms, as wide, its detail finer.
+
+**Where the time went** (still views, the frame budget off): of 23.5 ms at 1280 × 720, 15.3 in the timed passes (lighting 7.3, view 4.6, the light grids 1.8)
+and 9 more the frame budget never saw: the nodes made, 768 a frame all the walk, 60 % of them cells of 1 cm at 15 to 23 m, 0.4 to 0.8 pixel wide. Near the
+brazier, its lamp's shadow cost the lighting 14 of its 19 ms.
+
+**The nodes in the budget.** Their batch is timed on the card (two timestamps read back with it, `card_ms`) and counted with the passes. Those whose cells the
+eye can hardly tell apart (under twice the detail asked) go after the others, 4 to 96 parents a frame as the load allows (`fine_parents`); every batch is
+bounded by the room the passes leave (`most_parents`, 24 parents at least: what comes into view is made), before the resolution pays for them.
+
+**The lighting's rays apart.** A lamp's shadow ray per pixel took 14 ms of the lighting pass, a 5 cm one 6.5: not the rays, their program, the largest
+there is. Traced by a pass of their own (`shadeRays`, tiles of 8 × 8, nothing else in it), with the bodies' rays in the sun: 1.1 to 1.9 ms, the lighting
+19.5 then 5.4. What matter has close to (the turn of the surface over 12 points, the cut of the rock, the sun through it) the same way (`closeTiles`):
+0.16 ms for 0.65 to 1.1 in the lighting. Both are read in images bound where the others have the light cache (unused with the light grids) and the beams.
+Rewriting the 12 points (the view's depth, the camera's axes, four reads at once) had saved nothing where they were.
+
+**The lighting itself by tiles.** The same program as a compute pass by tiles of 8 × 8 (`litTiles`), not a triangle over the screen: 3.2 to 2.4,
+4.3 to 3.3, 4.4 to 3.6 ms on three views. The rocks' noises with the same values in fewer steps (their corners' hashes shared, a hash's bits made a number
+without a conversion): 0.15 ms more.
+
+**The light grids in turn,** one image in two each once lit (a moved window at once): 0.8 ms less a frame.
+
+Tried and dropped: shaders without wgpu's loop counters (the lighting 0.3 ms slower, the nodes 5 % faster); finer beams (0.1 ms); rays that accept coarser
+cells after 96 steps (nothing on the walk); the masks read with the nodes (slower); a march within a brick without going back to the tree (15 % slower);
+keeping a lamp's visibility between frames, a quarter of the tiles traced again (the rays were not the cost).
+
+**Measured,** the walk at 1920 × 1080, A-B-A-B on a calm machine: 
+
+| 1920 × 1080, frames of 6 to 41 s | mean | median | p90 | p99 | over 25 ms | width | detail (0.5 the player's, 1 the coarsest) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| before (01cf8d0), twice | 23.49, 23.37 | 22.5, 22.4 | 28.9, 28.8 | 38.7, 38.1 | 324, 320 | 1,281 | 0.99, 0.98 |
+| after, four times | 14.37, 14.49, 14.67, 14.46 | 14.3 to 14.5 | 16.8 to 17.0 | 20.5 to 21.6 | 6 to 10 | 1,285 to 1,290 | 0.84 to 0.89 |
+
+At 1280 × 720, once each: 19.61 ms (p90 24.0, 127 over 25 ms) at 1,003 wide and a detail of 0.58, then 14.02 (p90 16.7, 11) at 1,216 wide and 0.72:
+the budget gives the resolution back before the detail. The few frames over 25 ms left, and the worst (0.35 to 0.5 s), are the walk's script putting the
+player elsewhere, waiting for the ground there.
+
+Pictures of `lab`, `caves`, `test-light`, `test-matters`, `test-rocks`, `fortress`, `test-cloth`, `mountains` before and after: the same but for the noise of the
+rays and of the nodes not yet made far off. The suite, 608 passed, 20 ignored, none failed; shaders 62/62; `gen-parity` as yesterday (cells apart: `test-cliffs` 22, `test-rocks` 67; under snow 1,023 and 3,302). The game's walks without a picture: 15 of 16 as before; the one that fails (a player held by a stone in another cove) fails the same with the engine before tonight.
