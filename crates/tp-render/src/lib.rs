@@ -27,6 +27,8 @@ pub mod params;
 pub mod particles;
 pub mod post;
 pub mod precip;
+pub mod programs;
+mod prune;
 pub mod renderer;
 mod scene_look;
 pub mod shaders;

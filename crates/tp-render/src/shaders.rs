@@ -132,6 +132,13 @@ impl ShaderLibrary {
         }))
     }
 
+    /// Compile a WGSL string without the branches its constants never take (`prune`).
+    pub(crate) fn compile_pruned(device: &wgpu::Device, name: &str, code: &str) -> Result<wgpu::ShaderModule, RenderError> {
+        Self::validate_wgsl(name, code)?;
+        let module = crate::prune::pruned(name, code)?;
+        Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(name), source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)) }))
+    }
+
     pub fn loaded_names(&self) -> impl Iterator<Item = &str> {
         self.modules.keys().map(String::as_str)
     }

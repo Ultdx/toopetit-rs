@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use bytemuck::{Pod, Zeroable};
 use tp_physics::{WaterGpuBackend, WaterStepArgs, WaterStepResult};
 
+use crate::programs::Programs;
 use crate::context::GpuContext;
 
 const GRID_SIZE: u32 = 8192;
@@ -124,7 +125,7 @@ impl WaterPbfGpu {
             source: wgpu::ShaderSource::Wgsl(WATER_PBF_WGSL.into()),
         });
         let mk = |entry: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            device.compute_program(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
                 module: &module,

@@ -30,6 +30,8 @@ struct ParityReport {
     gpu_ms: f64,
     first_ms: f64,
     cpu_ms: f64,
+    /// What its programs took the driver (with the relief's tables): the same at each launch, it seldom keeps them.
+    programs_s: f64,
 }
 
 pub fn run(args: &[String]) -> ExitCode {
@@ -90,7 +92,7 @@ pub fn run(args: &[String]) -> ExitCode {
                         all_ok = false;
                     }
                     println!(
-                        "  [{:<4}] {:<16} nodes={:<3} cells={:<9} diff={:<6} ({:.4}%, matter {})  sureBad={}/{}  gpu={:.2} ms (first {:.0})  cpu={:.2} ms",
+                        "  [{:<4}] {:<16} nodes={:<3} cells={:<9} diff={:<6} ({:.4}%, matter {})  sureBad={}/{}  gpu={:.2} ms (first {:.0})  cpu={:.2} ms  programs={:.1} s",
                         if pass { "PASS" } else { "FAIL" },
                         scene_id,
                         r.total_nodes,
@@ -103,6 +105,7 @@ pub fn run(args: &[String]) -> ExitCode {
                         r.gpu_ms,
                         r.first_ms,
                         r.cpu_ms,
+                        r.programs_s,
                     );
                 }
                 Err(e) => {
@@ -173,6 +176,7 @@ fn check_scene(
         }
     }
 
+    let began = std::time::Instant::now();
     let mut gpu = GpuTerrainGen::from_terrain_spec(
         ctx,
         shaders,
@@ -181,6 +185,7 @@ fn check_scene(
         &loaded.palette,
     )
     .map_err(|e| format!("GpuTerrainGen::from_terrain_spec: {e}"))?;
+    let programs_s = began.elapsed().as_secs_f64();
 
     let mut cpu = TerrainChunkJob::new(
         spec.clone(),
@@ -349,5 +354,6 @@ fn check_scene(
         gpu_ms: gpu_res.ms,
         first_ms,
         cpu_ms,
+        programs_s,
     })
 }

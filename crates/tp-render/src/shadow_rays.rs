@@ -2,6 +2,7 @@
 //! the near lamps and of the bodies out of the sun's maps (`shadeRays`), what matter has close to (`closeTiles`, `close_up.rs`). In the lighting's own
 //! program, the largest, a ray per pixel cost it up to ten times what it costs here.
 
+use crate::programs::Programs;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
@@ -34,7 +35,7 @@ impl TilePass {
             bind_group_layouts: &[Some(ray_layout), Some(&layout)],
             immediate_size: 0,
         });
-        let pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipe = device.compute_program(&wgpu::ComputePipelineDescriptor {
             label: Some(label),
             layout: Some(&pl),
             module: shaders.load(device, "ray_phase42")?,

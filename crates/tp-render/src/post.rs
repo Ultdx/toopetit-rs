@@ -12,6 +12,7 @@
 use bytemuck::{Pod, Zeroable};
 use tp_scene::light::{SceneTone, ToneCurve};
 
+use crate::programs::Programs;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
@@ -1087,7 +1088,7 @@ fn build_view_depth_pipe(
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
     });
-    Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    Ok(device.render_program(&wgpu::RenderPipelineDescriptor {
         label: Some("tp-view-depth-pipe"),
         layout: Some(&pl),
         vertex: wgpu::VertexState {
@@ -1128,7 +1129,7 @@ fn build_taa_pipes(
         immediate_size: 0,
     });
     let mk = |label: &str, entry: &str| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.render_program(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pl),
             vertex: wgpu::VertexState {
@@ -1177,7 +1178,7 @@ fn build_edge_pipes(
         immediate_size: 0,
     });
     let mk = |label: &str, entry: &str, format: wgpu::TextureFormat| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.render_program(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pl),
             vertex: wgpu::VertexState {
@@ -1222,7 +1223,7 @@ fn build_meter_pipe(
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
     });
-    Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    Ok(device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some("tp-meter-pipe"),
         layout: Some(&pl),
         module,
@@ -1260,7 +1261,7 @@ fn build_bloom_pipes(
         } else {
             None
         };
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.render_program(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: Some(&pl),
             vertex: wgpu::VertexState {
@@ -1312,7 +1313,7 @@ fn build_post_pipe_of(
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
     });
-    Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    Ok(device.render_program(&wgpu::RenderPipelineDescriptor {
         label: Some("tp-post-pipe"),
         layout: Some(&pl),
         vertex: wgpu::VertexState {

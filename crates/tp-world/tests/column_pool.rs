@@ -178,7 +178,9 @@ fn bodies_rest_alike_while_their_columns_come_from_the_threads() {
     }
     let (here, away) = (walked(0), walked(3));
     for (i, (a, b)) in here.iter().zip(&away).enumerate() {
-        assert!((a.y - b.y).abs() < 0.03, "box {i}: {:.3} m over the ground in the step, {:.3} with threads", a.y, b.y);
+        // (by when its column came, a box lands elsewhere on the slope: up to 2.8 cm in 31 runs, whatever held the processor, 3.5 in two whole
+        // suites)
+        assert!((a.y - b.y).abs() < 0.05, "box {i}: {:.3} m over the ground in the step, {:.3} with threads", a.y, b.y);
         assert!(a.distance(*b) < 0.25, "box {i}: {a:?} in the step, {b:?} with threads");
     }
 }

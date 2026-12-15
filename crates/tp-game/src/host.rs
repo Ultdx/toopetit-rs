@@ -556,11 +556,20 @@ fn view_of(c: &Camera) -> View {
     View { eye: DVec3::from_array(c.eye), yaw: c.yaw, pitch: c.pitch }
 }
 
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        tp_render::programs::save(true);
+    }
+}
+
 impl Gpu {
     fn new(window: Arc<Window>, options: &HostOptions) -> Result<Box<Self>, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("surface: {e}"))?;
         let ctx = GpuContext::new_with_surface(instance, &surface).map_err(|e| format!("GPU: {e}"))?;
+        if let Some(dir) = kept_dir() {
+            tp_render::programs::keep(&ctx, &dir);
+        }
         let size = window.inner_size();
         let caps = surface.get_capabilities(&ctx.adapter);
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
@@ -1088,6 +1097,7 @@ impl Running {
         self.frames.mark("ui");
         output.present();
         self.frames.mark("present");
+        tp_render::programs::tend();
         if let Some((target, path)) = &shot {
             match target.save_png(&self.gpu.ctx, path) {
                 Ok(()) => println!("frame saved to {}", path.display()),
@@ -1219,6 +1229,12 @@ fn add_models(world: &mut VoxelWorld, models: &[String], dirs: &[PathBuf]) {
     let dirs: Vec<FsAssetSource> = dirs.iter().map(FsAssetSource::new).collect();
     let sources: Vec<&dyn tp_scene::AssetSource> = dirs.iter().map(|d| d as &dyn tp_scene::AssetSource).collect();
     tp_sdk::game::characters::add_models(world, models, &sources);
+}
+
+/// Where what can be made again is kept from a launch to the next, for every game of the engine.
+fn kept_dir() -> Option<PathBuf> {
+    let home = |k: &str, rest: &str| std::env::var_os(k).map(|d| PathBuf::from(d).join(rest));
+    home("LOCALAPPDATA", "toopetit/programs").or_else(|| home("XDG_CACHE_HOME", "toopetit/programs")).or_else(|| home("HOME", ".cache/toopetit/programs"))
 }
 
 /// The secret this computer's player of that nickname is known again by on a server: random, kept in the user's own folder; made at the

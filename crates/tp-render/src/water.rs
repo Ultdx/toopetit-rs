@@ -8,6 +8,7 @@
 use rustc_hash::FxHashMap;
 use tp_scene::light::WaterLook;
 
+use crate::programs::Programs;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
@@ -914,7 +915,7 @@ fn build(
         color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::Zero, operation: wgpu::BlendOperation::Add },
         alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
     };
-    Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    Ok(device.render_program(&wgpu::RenderPipelineDescriptor {
         label: Some(name),
         layout: Some(&pl),
         vertex: wgpu::VertexState { module, entry_point: Some(entries[0]), buffers, compilation_options: Default::default() },

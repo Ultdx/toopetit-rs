@@ -19,6 +19,7 @@ use tp_scene::models::skin::{SkinCells, SkinFace, SkinMesh, Surface};
 use tp_voxel::{Palette, SparseVolume};
 use wgpu::util::DeviceExt;
 
+use crate::programs::Programs;
 use crate::cloth::{ClothFrame, ClothModel, ClothPipes, ClothWorn, wind_at};
 use crate::error::RenderError;
 use crate::objects::ObjectTreeEntry;
@@ -832,7 +833,7 @@ fn view_group(device: &wgpu::Device, draw: &wgpu::RenderPipeline, view: &wgpu::B
 
 fn pipes(device: &wgpu::Device, shaders: &mut ShaderLibrary) -> Result<(wgpu::ComputePipeline, wgpu::RenderPipeline, wgpu::RenderPipeline), RenderError> {
     let module = shaders.load(device, "skin_pose")?;
-    let bend = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let bend = device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some("skin-pose"),
         layout: None,
         module,
@@ -842,7 +843,7 @@ fn pipes(device: &wgpu::Device, shaders: &mut ShaderLibrary) -> Result<(wgpu::Co
     });
     let module = shaders.load(device, "skin_draw")?;
     let target = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
-    let draw = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let draw = device.render_program(&wgpu::RenderPipelineDescriptor {
         label: Some("skins"),
         layout: None,
         vertex: wgpu::VertexState { module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
@@ -886,7 +887,7 @@ fn pipes(device: &wgpu::Device, shaders: &mut ShaderLibrary) -> Result<(wgpu::Co
         bind_group_layouts: &[Some(&tile), Some(&surface)],
         immediate_size: 0,
     });
-    let shadow = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let shadow = device.render_program(&wgpu::RenderPipelineDescriptor {
         label: Some("skin-shadows"),
         layout: Some(&layout),
         vertex: wgpu::VertexState { module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },

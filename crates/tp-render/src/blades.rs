@@ -4,6 +4,7 @@
 //! world cell, `GRASS_NONE` where no grass grows, 2 000 texels refreshed a frame), bent by the wind; its colour the ground's under it,
 //! read in a copy of the image before it (`grass.wgsl`).
 
+use crate::programs::Programs;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
@@ -79,7 +80,7 @@ pub struct BladesPassGpu {
 impl BladesPassGpu {
     pub fn new(device: &wgpu::Device, shaders: &mut ShaderLibrary) -> Result<Self, RenderError> {
         let module = shaders.load(device, "grass")?;
-        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipe = device.render_program(&wgpu::RenderPipelineDescriptor {
             label: Some("grass"),
             layout: None,
             vertex: wgpu::VertexState { module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },

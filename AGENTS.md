@@ -32,6 +32,9 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
   goes through, sized, tinted, leaning (`plants.md`), worn edges, grain, leaves against the sun, a wet shore (`matters.md`).
 - **Per-pixel work in compute, by tiles** (`lighting.md`): the lighting is a compute pass; what loops or traces per pixel goes in a pass of its own before it (`TilePass`):
   in the lighting's program, the largest, it cost 3 to 10 times more.
+- **A program holds what its scene uses** (`tp_render::prune`): a driver goes through every line, those behind a condition that never holds too,
+  once for each place a function is called from (21 s for one terrain, 3 without what it left off). What a scene leaves off is told in the text;
+  each such condition stands alone in its `if`, for its branch to go whole. Every pipeline is made by `programs::Programs`, kept on the disk.
 - **No heavyweight ECS** in the engine core: use spatial structs, `slotmap` / generational integer handles, contiguous brick slabs, and `rayon`.
 - **Single volumetric format:** `16³` voxel bricks (`VOXEL = 0.01 m`, `BRICK = 16`, `CHUNK = 64`), uniform bricks with zero cell storage, `2³` octahedral normals (`1024 B/brick`), `4³` occupancy masks (`u64`), continuous per-pixel LOD brick tree.
 - **Zero-mirror threading:** Simulation owns copy-on-write brick slabs (`Arc` + atomic revision); renderer reads versioned slabs directly into GPU staging rings.

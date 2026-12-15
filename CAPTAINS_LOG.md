@@ -5897,3 +5897,31 @@ summary. Windows passed at once; Linux told two more.
   (A-B-A-B-A-B): a basin 413, 376, 400 then 298, 311, 313 µs a tick, a river 58, 61, 59 then 51, 52, 50.
 - **A blast's pieces in the room:** on Linux a plant's leaves leaned 21 cm into a wall, for 20 allowed. They hold nothing, in the oracle too: its middle is
   asked to be in the room.
+
+### Session 58 — 15/12/2026 : A Scene That Opened in 8 s and Took 25
+
+**Two things at once.** The exact places of the day (Sessions 55 and 56) had made the terrain's program longer for the driver: 14.5 to 18.5 s for a game's
+displaced terrain, 11 to 13 for `test-cliffs`. And the driver no longer kept it: its own store, 1 GB, was full, so that every program not in it already was
+made again at each launch, those of the lighting with it.
+
+**A program holds what its scene uses** (`prune`). The terrain's had the code of everything a relief may have, behind conditions on its uniform: the
+driver goes through it all, unfolded at each call. What the scene leaves off is now written in the text (`R.riverN` as `0`, an `override` as a `const`),
+the conditions that are then sure leave their one branch, and what no one calls goes (`naga`'s own tree, then its `compact`). Seconds to make, the
+driver's store full:
+
+| | a game's terrain | `test-cliffs` | `test-rocks` | `caves` | `dunes` |
+| --- | --- | --- | --- | --- | --- |
+| last night | 14.5 | 11.0 | 14.4 | 2.4 | 2.5 |
+| this afternoon | 18.5 | 13.1 | 16.9 | 2.8 | 3.1 |
+| now | 3.1 | 4.6 | 6.7 | 1.1 | 0.7 |
+
+The cells are the same, to the one, on 18 scenes; a node takes 10 to 20 % less of the card (`test-matters` 42 to 36 ms for 3,888, `test-castle` 12.7 to 9.9): more
+than the exact places had cost.
+
+**The programs kept by the engine** (`programs`): every pipeline is made by one road, with a cache of the device read from the disk and written there once the
+loading is quiet, its print checked. A game's opening, from its launch to a picture after 1 s of play: 26.5 s (four times), then 18.5 the first
+time, of which 14.0 for 71 programs, and 6.5, 6.5, 6.7 the next, 0.1 for the same. `TP_PROGRAMS=1` tells what each takes: the terrain's 2.7 s, the
+lighting's three 6.2.
+
+The suite: 613 tests, 20 ignored; one failed there and passed alone, as in a suite before: `column_pool`'s boxes on a dune, held to 3 cm where they lie
+within 2.8 by the moment their columns come, 3.5 twice. Held to 5 cm. Shaders 62/62, `gen-parity` as before.

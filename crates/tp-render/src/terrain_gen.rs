@@ -24,8 +24,10 @@ use tp_scene::zones::{ALL_ZONES, ZoneMaps};
 use tp_scene::{Craters, GeneratorContext, TerrainSpec};
 use tp_voxel::{Palette, SparseVolume};
 
+use crate::programs::Programs;
 use crate::context::GpuContext;
 use crate::error::RenderError;
+use crate::prune;
 use crate::shaders::ShaderLibrary;
 
 /// Output words per node in `out` storage buffer:
@@ -153,6 +155,33 @@ pub(crate) fn first_walls(frames: &[[i32; RECIPE_WORDS]], rules: &[[i32; DISPLAC
     let (first, count) = (frame[13] as usize, frame[14] as usize);
     let head = std::array::from_fn(|k| if k < 13 { frame[k] } else { 0 });
     std::iter::once(head).chain(rules[first..first + count].iter().copied()).collect()
+}
+
+/// The fields of `struct Relief` that say what a scene has, and that nothing changes once its program is made, with their words: written as a
+/// number in its text where they are nothing (`prune::tell`). Not the snow's, the canopy's nor the craters': they come and go.
+const LEFT_OFF: [(&str, usize); 10] = [
+    ("R.caves", 27),
+    ("R.strataCount", 25),
+    ("R.chOn", 40),
+    ("R.tuOn", 44),
+    ("R.enOn", 48),
+    ("R.pyrOn", 72),
+    ("R.riverN", 76),
+    ("R.ruleCount", 86),
+    ("R.cv.x", HEAD_OFF + 8),
+    ("R.ov.x", OV_OFF),
+];
+/// The same, in `f32`.
+const LEFT_OFF_PARTS: [(&str, usize); 5] = [("R.lee", 7), ("R.ripples", 9), ("R.mountains", 11), ("R.undulation", 77), ("R.mounds", 79)];
+/// How a scene's map is read: written whatever it is.
+const MAP_READ: [(&str, usize); 3] = [("R.hm2.y", HEAD_OFF + 5), ("R.hm3.x", HM3_OFF), ("R.hm3.y", HM3_OFF + 1)];
+
+fn left_off(words: &[u32]) -> Vec<(&'static str, String)> {
+    let nothing = |w: &(&str, usize)| words[w.1] == 0;
+    (LEFT_OFF.into_iter().filter(nothing).map(|w| (w.0, "0".to_string())))
+        .chain(LEFT_OFF_PARTS.into_iter().filter(nothing).map(|p| (p.0, "0.0".to_string())))
+        .chain(MAP_READ.map(|(name, at)| (name, (words[at] as i32).to_string())))
+        .collect()
 }
 
 /// A shader's text without the blocks `kept` refuses, each between a line `//#if <its name>` and a line `//#end`. The pipeline's constants turn
@@ -902,47 +931,43 @@ impl GpuTerrainGen {
             _ => (DSP_TABLE_SHARED, 2 * DSP_COLUMNS),
         };
         // (and that of the plants that lean)
-        let constants = [
-            ("LEANING", leaning as u32 as f64),
-            ("DISPLACED", displaced as u32 as f64),
-            ("CRACKED", cracked as u32 as f64),
-            ("DSP_SIDES", if movers.len() > 1 { DSP_SIDES as f64 } else { 1.0 }),
-            ("DSP_ONLY", if let [one] = movers[..] { one as f64 } else { -1.0 }),
-            ("DSP_TAB", table as f64),
-            ("DSP_COLS", columns as f64),
-            ("DSP_CUTS", if cracked { DSP_COLUMNS as f64 } else { 1.0 }),
+        // (what this scene leaves off, told in the program's text: the driver would go through it all the same, prune.rs)
+        let settled = [
+            ("LEANING", leaning.to_string()),
+            ("DISPLACED", displaced.to_string()),
+            ("CRACKED", cracked.to_string()),
+            ("DIPS", compiled.rules().iter().any(|r| r.flags & 1024 != 0).to_string()),
+            ("DSP_SIDES", if movers.len() > 1 { DSP_SIDES } else { 1 }.to_string()),
+            ("DSP_ONLY", if let [one] = movers[..] { one as i32 } else { -1 }.to_string()),
+            ("DSP_TAB", format!("{table}u")),
+            ("DSP_COLS", format!("{columns}u")),
+            ("DSP_CUTS", format!("{}u", if cracked { DSP_COLUMNS } else { 1 })),
         ];
-        let specialized = wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
-        let own;
-        let module = if displaced {
-            let code = without_blocks(&shaders.read_source(shader_name)?, |block| match block {
-                "cracked" => cracked,
-                "several" => movers.len() > 1,
-                _ => movers.len() == 1,
-            });
-            own = ShaderLibrary::compile_inline(&ctx.device, shader_name, &code)?;
-            &own
-        } else {
-            shaders.get_or_load(&ctx.device, shader_name)?
-        };
+        let code = without_blocks(&shaders.read_source(shader_name)?, |block| match block {
+            "cracked" => cracked,
+            "several" => movers.len() > 1,
+            _ => movers.len() == 1,
+        });
+        let code = prune::tell(&prune::settle(&code, &settled), &left_off(&words));
+        let module = &ShaderLibrary::compile_pruned(&ctx.device, shader_name, &code)?;
         let main_pipeline = ctx
             .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            .compute_program(&wgpu::ComputePipelineDescriptor {
                 label: Some("terrain-gen-main"),
                 layout: Some(&pipeline_layout),
                 module,
                 entry_point: Some("main"),
-                compilation_options: specialized.clone(),
+                compilation_options: Default::default(),
                 cache: None,
             });
         let corners_pipeline =
             ctx.device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                .compute_program(&wgpu::ComputePipelineDescriptor {
                     label: Some("terrain-gen-corners"),
                     layout: Some(&pipeline_layout),
                     module,
                     entry_point: Some("cornersMain"),
-                    compilation_options: specialized.clone(),
+                    compilation_options: Default::default(),
                     cache: None,
                 });
 
@@ -2419,6 +2444,11 @@ mod tests {
             assert_eq!(off("scales"), SCALES_OFF);
             assert_eq!(off("turn"), TURN_OFF);
             assert_eq!(off("dips"), DIPS_OFF);
+            // (what is told in the text is read where it is written)
+            for (name, at) in LEFT_OFF.into_iter().chain(LEFT_OFF_PARTS).chain(MAP_READ) {
+                let (field, part) = name[2..].split_once('.').unwrap_or((&name[2..], "x"));
+                assert_eq!(off(field) + "xyzw".find(part).unwrap(), at, "{name}");
+            }
             if has_inc {
                 assert_eq!(off("inc"), RELIEF_BASE_WORDS);
             }

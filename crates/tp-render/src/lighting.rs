@@ -5,6 +5,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use tp_scene::light::{DAY_SKY, DAY_SUN, LowSun, SUNRISE, SUNSET, SceneLight, SunCourse};
 
+use crate::programs::Programs;
 use crate::atlas::{BrickAtlas, ROW_BITS, ROW_MASK};
 use crate::error::RenderError;
 use crate::objects::ScenePointLight;
@@ -2524,7 +2525,7 @@ fn build_sun_map_pipe(
         bind_group_layouts: &[Some(ray_layout), Some(sun_layout)],
         immediate_size: 0,
     });
-    Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    Ok(device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some("tp-sun-map-pipe"),
         layout: Some(&pl),
         module,
@@ -2546,7 +2547,7 @@ fn build_sky_grid_pipes(
         bind_group_layouts: &[Some(ray_layout), Some(grid_layout)],
         immediate_size: 0,
     });
-    let col = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let col = device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some("tp-sky-grid-col"),
         layout: Some(&pl),
         module,
@@ -2554,7 +2555,7 @@ fn build_sky_grid_pipes(
         compilation_options: Default::default(),
         cache: None,
     });
-    let spr = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let spr = device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some("tp-sky-grid-spr"),
         layout: Some(&pl),
         module,
@@ -2576,7 +2577,7 @@ fn build_bounce_pipe(
         bind_group_layouts: &[Some(bounce_layout)],
         immediate_size: 0,
     });
-    Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    Ok(device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some("tp-bounce-pipe"),
         layout: Some(&pl),
         module,
@@ -2598,7 +2599,7 @@ fn build_normals_pipes(
         bind_group_layouts: &[Some(ray_layout), Some(normals_layout)],
         immediate_size: 0,
     });
-    let nrm = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let nrm = device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some("tp-normals-pipe"),
         layout: Some(&pl),
         module,
@@ -2606,7 +2607,7 @@ fn build_normals_pipes(
         compilation_options: Default::default(),
         cache: None,
     });
-    let ao = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let ao = device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some("tp-ao-pipe"),
         layout: Some(&pl),
         module,
@@ -2629,7 +2630,7 @@ fn build_surface_fit_pipe(
         bind_group_layouts: &[Some(ray_layout), Some(surface_layout)],
         immediate_size: 0,
     });
-    Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    Ok(device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some("tp-surface-fit-pipe"),
         layout: Some(&pl),
         module,
@@ -2650,7 +2651,7 @@ fn build_beam_pipe(
         bind_group_layouts: &[Some(ray_layout)],
         immediate_size: 0,
     });
-    Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    Ok(device.render_program(&wgpu::RenderPipelineDescriptor {
         label: Some("tp-beam-pipe"),
         layout: Some(&pl),
         vertex: wgpu::VertexState {
@@ -2689,7 +2690,7 @@ fn build_volume_pipes(
         bind_group_layouts: &[Some(march_layout)],
         immediate_size: 0,
     });
-    let march = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let march = device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some("tp-vol-march-pipe"),
         layout: Some(&pl_m),
         module,
@@ -2702,7 +2703,7 @@ fn build_volume_pipes(
         bind_group_layouts: &[Some(apply_layout)],
         immediate_size: 0,
     });
-    let apply = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let apply = device.render_program(&wgpu::RenderPipelineDescriptor {
         label: Some("tp-vol-apply-pipe"),
         layout: Some(&pl_a),
         vertex: wgpu::VertexState {

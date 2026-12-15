@@ -10,6 +10,7 @@ use tp_scene::models::cloth::{Capsule, ClothRest, MAX_CAPSULES, MAX_WIDE};
 use tp_scene::models::skin::Shares;
 use wgpu::util::DeviceExt;
 
+use crate::programs::Programs;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 
@@ -123,7 +124,7 @@ impl ClothPipes {
     pub fn new(device: &wgpu::Device, shaders: &mut ShaderLibrary) -> Result<Self, RenderError> {
         let module = shaders.load(device, "cloth")?;
         let pipe = |label| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            device.compute_program(&wgpu::ComputePipelineDescriptor {
                 label: Some(label),
                 layout: None,
                 module,

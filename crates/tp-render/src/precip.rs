@@ -1,6 +1,7 @@
 //! Phase 32.3 rain and snow in flight (`precip.ts:PrecipPass`): drops and flakes in a box around the eye, each placed by the
 //! GPU from its number and the time (`precip.wgsl`), hidden where the light grids see no sky; over everything drawn so far.
 
+use crate::programs::Programs;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
@@ -43,7 +44,7 @@ impl PrecipPassGpu {
         });
         let module = shaders.load(device, "precip")?;
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("precip"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.render_program(&wgpu::RenderPipelineDescriptor {
             label: Some("precip"),
             layout: Some(&pl),
             vertex: wgpu::VertexState { module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },

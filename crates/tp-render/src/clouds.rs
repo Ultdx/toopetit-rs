@@ -3,6 +3,7 @@
 //! curtains into another pair (`clouds_1.wgsl`, `march`), then laid over the image where the rays saw the sky or far
 //! (`clouds_2.wgsl`, `apply`). Drawn after the rays, before the grass and the water (which reads the curtains).
 
+use crate::programs::Programs;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
@@ -101,7 +102,7 @@ fn sampler(binding: u32, vis: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry 
 fn compute(device: &wgpu::Device, shaders: &mut ShaderLibrary, name: &str, entry: &str, layout: &wgpu::BindGroupLayout) -> Result<wgpu::ComputePipeline, RenderError> {
     let module = shaders.load(device, name)?;
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(name), bind_group_layouts: &[Some(layout)], immediate_size: 0 });
-    Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    Ok(device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some(name),
         layout: Some(&pl),
         module,
@@ -200,7 +201,7 @@ impl CloudPassGpu {
         let march = compute(device, shaders, "clouds_1", "march", &march_layout)?;
         let apply_module = shaders.load(device, "clouds_2")?;
         let apply_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("cloud-apply"), bind_group_layouts: &[Some(&apply_layout)], immediate_size: 0 });
-        let apply = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let apply = device.render_program(&wgpu::RenderPipelineDescriptor {
             label: Some("cloud-apply"),
             layout: Some(&apply_pl),
             vertex: wgpu::VertexState { module: apply_module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },

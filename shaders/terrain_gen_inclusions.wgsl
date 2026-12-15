@@ -463,6 +463,8 @@ fn waveField(g0: i32, s: i32, wx: f32, wz: f32) -> f32 {
     + (i32(ruleHash(cx, cz + 1, s) & 255u) * (g - fx) + i32(ruleHash(cx + 1, cz + 1, s) & 255u) * fx) * fz;
   return f32(w) / (127.5 * f32(g) * f32(g)) - 1.0;
 }
+// (whether a rule's beds dip)
+override DIPS: bool = true;
 // (procedural.ts's altitudeShift and altitudeIn: whether an altitude, shifted by its rule's wave and dip at a column, is in its band, the
 // one reading for a column's top and for a cell of the under. The dip far from the origin is a large number: its whole periods, or voxels
 // where the rule has none, are counted apart, farTimes)
@@ -470,10 +472,10 @@ fn altitudeIn(j: i32, a0: f32, wx: f32, wz: f32) -> bool {
   let a = R.rules[6 * j]; let v = R.rules[6 * j + 4]; let ir = R.rules[6 * j + 5];
   var al = a0; var past = 0; let banded = (a.x & 256) != 0; let P = select(1.0, bitcast<f32>(v.w), banded);
   if ((a.x & 128) != 0) { al += bitcast<f32>(v.y) * waveField(v.x, v.z ^ 0x27d4eb2f, wx, wz); }
-  if ((a.x & 1024) != 0) {
+  if (DIPS) { if ((a.x & 1024) != 0) {
     let w = floor(vec2f(wx, wz)); let dx = farTimes(i32(w.x), wx - w.x, R.dips[2 * j]); let dz = farTimes(i32(w.y), wz - w.y, R.dips[2 * j + 1]);
     past = bitcast<i32>(dx.x) + bitcast<i32>(dz.x); al += (farFraction(dx.y) + farFraction(dz.y)) * P;
-  }
+  } }
   var lo = bitcast<f32>(a.z); var hi = bitcast<f32>(a.w);
   if (banded) {
     let k = floor(al / P); al -= P * k;
@@ -784,7 +786,8 @@ fn riverHigh(x0: f32, z0: f32, x1: f32, z1: f32, bottom: f32) -> f32 {
 // far from the origin a place in f32 has no room left for its part)
 fn reliefBase(w: vec2i, p: vec2f) -> f32 {
   // (a grid of heights in place of the noises, 39.8)
-  if (R.hm2.y == 2 && R.hm4.z == 0.0) { return gridAt(w, p); }
+  // (what a scene leaves off is told in the text, prune.rs: each of these conditions alone, for its branch to go whole)
+  if (R.hm2.y == 2) { if (R.hm4.z == 0.0) { return gridAt(w, p); } }
   // (each octave twice the one before)
   var fbm = 0.0; var weight = 0.5; var x = farTimes(w.x, p.x, R.scales[0]); var z = farTimes(w.y, p.y, R.scales[0]);
   for (var o = 0; o < R.octaves; o++) {

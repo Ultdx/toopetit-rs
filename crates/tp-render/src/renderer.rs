@@ -23,6 +23,7 @@ use tp_scene::{
 };
 use tp_voxel::{Palette, SparseVolume};
 
+use crate::programs::Programs;
 use crate::atlas::BrickAtlas;
 use crate::context::GpuContext;
 use crate::error::RenderError;
@@ -2860,7 +2861,7 @@ fn build_view_tile_pipe(
         immediate_size: 0,
     });
     let make = |entry: &str, objects: f64| {
-        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        device.compute_program(&wgpu::ComputePipelineDescriptor {
             label: Some(shader_name),
             layout: Some(&pl),
             module,
@@ -2949,7 +2950,7 @@ fn ray_pipe_of(device: &wgpu::Device, module: &wgpu::ShaderModule, layouts: [&wg
         immediate_size: 0,
     });
     let constants = [("SKINS", f64::from(u8::from(skins))), ("MATTERS", f64::from(u8::from(close)))];
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some("tp-ray-pipe"),
         layout: Some(&pl),
         module,

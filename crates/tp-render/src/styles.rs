@@ -13,6 +13,7 @@
 
 use tp_scene::style::ImageStyle;
 
+use crate::programs::Programs;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
@@ -26,7 +27,7 @@ pub struct OutlinePassGpu {
 impl OutlinePassGpu {
     pub fn new(device: &wgpu::Device, shaders: &mut ShaderLibrary) -> Result<Self, RenderError> {
         let module = shaders.load(device, "outline")?;
-        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipe = device.render_program(&wgpu::RenderPipelineDescriptor {
             label: Some("outline"),
             layout: None,
             vertex: wgpu::VertexState { module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
@@ -178,7 +179,7 @@ impl PaintPassGpu {
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("tp-paint"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let make = |entry: &str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.render_program(&wgpu::RenderPipelineDescriptor {
                 label: Some("paint"),
                 layout: Some(&pl),
                 vertex: wgpu::VertexState { module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },

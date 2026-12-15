@@ -6,6 +6,7 @@
 //! (`particle.wgsl`) over the scene's image, tested against the view's depth, its alpha the negative distance (the TAA takes a
 //! grain as it is, without history).
 
+use crate::programs::Programs;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
 use crate::timer::PassTimer;
@@ -83,7 +84,7 @@ impl ParticlePassGpu {
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
         ];
-        let draw_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let draw_pipe = device.render_program(&wgpu::RenderPipelineDescriptor {
             label: Some("particle"),
             layout: Some(&pl),
             vertex: wgpu::VertexState {
@@ -125,7 +126,7 @@ impl ParticlePassGpu {
             bind_group_layouts: &[Some(ray_layout), Some(&light_layout)],
             immediate_size: 0,
         });
-        let light_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let light_pipe = device.render_program(&wgpu::RenderPipelineDescriptor {
             label: Some("particle-light"),
             layout: Some(&pl),
             vertex: wgpu::VertexState { module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },

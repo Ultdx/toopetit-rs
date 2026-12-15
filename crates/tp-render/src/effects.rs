@@ -8,6 +8,7 @@
 //!
 //! The effects' clock is the simulation's (s): a cloud ages from the step that raised it, not from the frame that took it.
 
+use crate::programs::Programs;
 use crate::timer::PassTimer;
 use crate::error::RenderError;
 use crate::shaders::ShaderLibrary;
@@ -175,7 +176,7 @@ fn quads(
     blend: wgpu::BlendState,
     mask: wgpu::ColorWrites,
 ) -> wgpu::RenderPipeline {
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    device.render_program(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: None,
         vertex: wgpu::VertexState { module, entry_point: Some("vs"), buffers: &[], compilation_options: Default::default() },
@@ -392,7 +393,7 @@ impl BoltsPassGpu {
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 16, shader_location: 1 },
         ];
-        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipe = device.render_program(&wgpu::RenderPipelineDescriptor {
             label: Some("bolts"),
             layout: None,
             vertex: wgpu::VertexState {

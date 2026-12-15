@@ -115,6 +115,8 @@ impl GpuContext {
         if float32_filterable {
             required_features |= wgpu::Features::FLOAT32_FILTERABLE;
         }
+        // (the programs kept from a launch to the next, `programs`)
+        required_features |= supported & wgpu::Features::PIPELINE_CACHE;
         let subgroup = supported.contains(wgpu::Features::SUBGROUP);
         let texture_binding_array = supported.contains(wgpu::Features::TEXTURE_BINDING_ARRAY);
 

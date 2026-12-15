@@ -18,6 +18,7 @@ use tp_scene::{
 };
 use tp_voxel::Palette;
 
+use crate::programs::Programs;
 use crate::error::RenderError;
 use crate::params::{GpuParams, LAYER_HEAD, LAYER_STRIDE, LAYER_WORDS, PALETTE_LOOKS, layer_words, look_rows, pack_surface_tables};
 use crate::shaders::ShaderLibrary;
@@ -1712,7 +1713,7 @@ fn build_compute(
         bind_group_layouts: layouts,
         immediate_size: 0,
     });
-    Ok(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    Ok(device.compute_program(&wgpu::ComputePipelineDescriptor {
         label: Some(name),
         layout: Some(&pl),
         module,
@@ -1734,7 +1735,7 @@ fn build_tufts_draw(
         bind_group_layouts: &[Some(layout)],
         immediate_size: 0,
     });
-    Ok(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    Ok(device.render_program(&wgpu::RenderPipelineDescriptor {
         label: Some(name),
         layout: Some(&pl),
         vertex: wgpu::VertexState {

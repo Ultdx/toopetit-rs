@@ -40,7 +40,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 slotmap = { version = "1.0", features = ["serde"] }
 thiserror = "2"
 web-time = "1.1"
-wgpu = "29"
+wgpu = { version = "29", features = ["naga-ir"] }
 winit = "0.30"
 
 [profile.dev]
