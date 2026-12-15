@@ -506,6 +506,31 @@ pub struct TerrainTree {
 pub struct ResolvedGrids {
     pub heightmap: Option<Arc<[f32]>>,
     pub zone_grids: FxHashMap<String, Arc<[u8]>>,
+    /// A relief the game gives (`TerrainSpec::give_relief`).
+    pub given: Option<crate::map_tiles::Given>,
+}
+
+impl TerrainSpec {
+    /// A relief the game gives in place of the scene's map, read tile by tile: its heights, and its zones beside the scene's. The scene's
+    /// `heightmap` keeps its `shape`, its `outside` and its `roughness`.
+    pub fn give_relief(&mut self, relief: Arc<dyn crate::map_tiles::GivenRelief>) -> Result<(), crate::error::SceneError> {
+        let size = crate::map_tiles::MapTiles::new(Arc::clone(&relief))?.nodes();
+        let params = &mut self.generator.params;
+        let mut map = serde_json::Map::new();
+        for k in ["shape", "outside", "roughness"] {
+            if let Some(v) = params.get("heightmap").and_then(|m| m.get(k)) {
+                map.insert(k.into(), v.clone());
+            }
+        }
+        map.insert("origin".into(), serde_json::json!(relief.extent()[0]));
+        map.insert("step".into(), relief.step().into());
+        map.insert("size".into(), serde_json::json!(size));
+        map.insert("mode".into(), "replace".into());
+        params.insert("heightmap".into(), map.into());
+        self.resolved_grids.heightmap = None;
+        self.resolved_grids.given = Some(crate::map_tiles::Given(relief));
+        Ok(())
+    }
 }
 
 /// Streamed terrain specification.

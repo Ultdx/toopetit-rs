@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use tp_math::{Mulberry32, js_cos, js_sin};
 
 use crate::error::SceneError;
+use crate::map_tiles::{Given, GivenRelief, MapTiles, TILE_SIDE};
 
 pub const HEIGHTMAP_NODES: usize = 1 << 24;
 pub const HEIGHTMAP_STEP: i32 = 4;
@@ -86,6 +87,9 @@ pub struct HeightmapSpec {
     /// Populated by `load_scene` when `file` is loaded as little-endian `f32` values.
     #[serde(skip)]
     pub raw_f32: Option<Arc<[f32]>>,
+    /// A relief the game gives in place of heights (`TerrainSpec::give_relief`).
+    #[serde(skip)]
+    pub given: Option<Given>,
 }
 
 /// Compiled heightmap + min/max pyramid + slope pyramid packed in a single `Vec<f32>`.
@@ -105,6 +109,8 @@ pub struct HeightGrid {
     pub border: Option<(f64, f64)>,
     /// The fine noise over a `replace` map.
     pub rough: f64,
+    /// The map of a given relief, read tile by tile: `data` has nothing then.
+    pub tiles: Option<Arc<MapTiles>>,
 }
 
 /// Needle `s` (the `k`th) raised on the map's nodes. Its peaks are cones, steep, a little round at the top, their outline drawn out of round;
@@ -178,13 +184,27 @@ fn stand_spire(data: &mut [f32], spec: &HeightmapSpec, s: &SpireSpec, k: u32) {
 pub fn shared_height_grid(spec: Option<&HeightmapSpec>) -> Result<Option<Arc<HeightGrid>>, SceneError> {
     type Kept = (Weak<[f32]>, HeightmapSpec, Weak<HeightGrid>);
     static KEPT: Mutex<Vec<Kept>> = Mutex::new(Vec::new());
-    let Some((s, raw)) = spec.and_then(|s| Some((s, s.raw_f32.as_ref()?))) else {
-        return Ok(build_height_grid(spec)?.map(Arc::new));
-    };
-    let same = |k: &HeightmapSpec| {
+    type KeptGiven = (Weak<dyn GivenRelief>, HeightmapSpec, Weak<HeightGrid>);
+    static GIVEN: Mutex<Vec<KeptGiven>> = Mutex::new(Vec::new());
+    let alike = |k: &HeightmapSpec, s: &HeightmapSpec| {
         (k.origin, k.step, k.size, k.scale, k.mode, k.shape, k.roughness) == (s.origin, s.step, s.size, s.scale, s.mode, s.shape, s.roughness)
             && format!("{:?}{:?}", k.outside, k.spires) == format!("{:?}{:?}", s.outside, s.spires)
     };
+    // (a given relief: its tiles made once for all who read it)
+    if let Some((s, given)) = spec.and_then(|s| Some((s, s.given.as_ref()?))) {
+        let mut kept = GIVEN.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|(r, _, g)| r.strong_count() > 0 && g.strong_count() > 0);
+        if let Some(g) = kept.iter().find(|(r, k, _)| std::ptr::addr_eq(r.as_ptr(), Arc::as_ptr(&given.0)) && alike(k, s)).and_then(|(_, _, g)| g.upgrade()) {
+            return Ok(Some(g));
+        }
+        let Some(grid) = build_height_grid(spec)?.map(Arc::new) else { return Ok(None) };
+        kept.push((Arc::downgrade(&given.0), HeightmapSpec { given: None, ..s.clone() }, Arc::downgrade(&grid)));
+        return Ok(Some(grid));
+    }
+    let Some((s, raw)) = spec.and_then(|s| Some((s, s.raw_f32.as_ref()?))) else {
+        return Ok(build_height_grid(spec)?.map(Arc::new));
+    };
+    let same = |k: &HeightmapSpec| alike(k, s);
     // (held while it is made: the next one waits for it rather than making its own)
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     kept.retain(|(r, _, g)| r.strong_count() > 0 && g.strong_count() > 0);
@@ -213,7 +233,7 @@ pub fn build_height_grid(spec: Option<&HeightmapSpec>) -> Result<Option<HeightGr
             "{w}.size: at least 2 nodes per axis"
         )));
     }
-    if nx * nz > HEIGHTMAP_NODES {
+    if spec.given.is_none() && nx * nz > HEIGHTMAP_NODES {
         return Err(SceneError::validation(format!(
             "{w}: {nx} x {nz} nodes exceeds maximum {HEIGHTMAP_NODES}"
         )));
@@ -223,6 +243,10 @@ pub fn build_height_grid(spec: Option<&HeightmapSpec>) -> Result<Option<HeightGr
         return Err(SceneError::validation(format!(
             "{w}.scale: expected finite number"
         )));
+    }
+
+    if let Some(given) = &spec.given {
+        return given_grid(spec, given).map(Some);
     }
 
     let expected = nx * nz;
@@ -347,26 +371,13 @@ pub fn build_height_grid(spec: Option<&HeightmapSpec>) -> Result<Option<HeightGr
     if added && (spec.outside.is_some() || spec.roughness.is_some()) {
         return Err(SceneError::validation(format!("{w}: 'outside' and 'roughness' go with mode 'replace'")));
     }
-    let border = match &spec.outside {
-        None => None,
-        Some(b) => {
-            let fade = b.fade.unwrap_or(500.0);
-            if !(b.height.is_finite() && fade.is_finite() && fade >= 1.0) {
-                return Err(SceneError::validation(format!("{w}.outside: a finite height, a fade of 1 voxel or more")));
-            }
-            // (as the GPU holds them)
-            Some((b.height as f32 as f64, fade as f32 as f64))
-        }
-    };
-    let rough = spec.roughness.unwrap_or(0.0);
-    if !(0.0..=1000.0).contains(&rough) {
-        return Err(SceneError::validation(format!("{w}.roughness: 0..=1000 voxels")));
-    }
+    let (border, rough) = edge_and_noise(spec)?;
 
     Ok(Some(HeightGrid {
         shape: spec.shape.unwrap_or_default(),
         border,
-        rough: rough as f32 as f64,
+        rough,
+        tiles: None,
         x0: spec.origin[0],
         z0: spec.origin[1],
         step: spec.step,
@@ -377,6 +388,58 @@ pub fn build_height_grid(spec: Option<&HeightmapSpec>) -> Result<Option<HeightGr
         pyramid: expected,
         slopes,
     }))
+}
+
+/// The border of a `replace` map (its height, how far out it is reached) and the fine noise over it, as the GPU holds them.
+fn edge_and_noise(spec: &HeightmapSpec) -> Result<(Option<(f64, f64)>, f64), SceneError> {
+    let w = "terrain.heightmap";
+    let border = match &spec.outside {
+        None => None,
+        Some(b) => {
+            let fade = b.fade.unwrap_or(500.0);
+            if !(b.height.is_finite() && fade.is_finite() && fade >= 1.0) {
+                return Err(SceneError::validation(format!("{w}.outside: a finite height, a fade of 1 voxel or more")));
+            }
+            Some((b.height as f32 as f64, fade as f32 as f64))
+        }
+    };
+    let rough = spec.roughness.unwrap_or(0.0);
+    if !(0.0..=1000.0).contains(&rough) {
+        return Err(SceneError::validation(format!("{w}.roughness: 0..=1000 voxels")));
+    }
+    Ok((border, rough as f32 as f64))
+}
+
+/// The map of a relief the game gives: its nodes read from its tiles.
+fn given_grid(spec: &HeightmapSpec, given: &Given) -> Result<HeightGrid, SceneError> {
+    let w = "terrain.heightmap";
+    if spec.mode != Some(HeightmapMode::Replace) {
+        return Err(SceneError::validation(format!("{w}: a given relief goes with mode 'replace'")));
+    }
+    if spec.heights.is_some() || spec.file.is_some() || spec.raw_f32.is_some() || spec.scale.is_some() || spec.spires.is_some() {
+        return Err(SceneError::validation(format!("{w}: a given relief has its own heights: no 'heights', 'file', 'scale' nor 'spires'")));
+    }
+    let tiles = MapTiles::new(Arc::clone(&given.0))?;
+    let nodes = tiles.nodes().map(|n| n as usize);
+    if given.0.extent()[0] != spec.origin || given.0.step() != spec.step || nodes != spec.size {
+        return Err(SceneError::validation(format!("{w}: not the origin, the step and the size of the relief given")));
+    }
+    let (border, rough) = edge_and_noise(spec)?;
+    Ok(HeightGrid {
+        shape: spec.shape.unwrap_or_default(),
+        border,
+        rough,
+        x0: spec.origin[0],
+        z0: spec.origin[1],
+        step: spec.step,
+        nx: nodes[0],
+        nz: nodes[1],
+        replace: true,
+        data: Vec::new(),
+        pyramid: 0,
+        slopes: 0,
+        tiles: Some(Arc::new(tiles)),
+    })
 }
 
 #[inline]
@@ -391,7 +454,13 @@ fn grid_node(g: &HeightGrid, i: i32, j: i32) -> f64 {
     } else {
         (i, j)
     };
-    g.data[ci as usize + g.nx * cj as usize] as f64
+    match &g.tiles {
+        None => g.data[ci as usize + g.nx * cj as usize] as f64,
+        Some(t) => {
+            let (h, at) = t.around(ci, cj);
+            h[at] as f64
+        }
+    }
 }
 
 #[inline]
@@ -427,8 +496,14 @@ fn straight_at(g: &HeightGrid, wx: f64, wz: f64, facets: bool) -> f64 {
     let uz = (wz - g.z0 as f64) / g.step as f64;
     let (i, j) = (ux.floor() as i32, uz.floor() as i32);
     let (fx, fz) = (ux - i as f64, uz - j as f64);
-    let (a, b) = (grid_node(g, i, j), grid_node(g, i + 1, j));
-    let (c, d) = (grid_node(g, i, j + 1), grid_node(g, i + 1, j + 1));
+    let (a, b, c, d) = match &g.tiles {
+        // (the four in one tile)
+        Some(t) if i >= 0 && j >= 0 && i < g.nx as i32 && j < g.nz as i32 => {
+            let (h, at) = t.around(i, j);
+            (h[at] as f64, h[at + 1] as f64, h[at + TILE_SIDE] as f64, h[at + TILE_SIDE + 1] as f64)
+        }
+        _ => (grid_node(g, i, j), grid_node(g, i + 1, j), grid_node(g, i, j + 1), grid_node(g, i + 1, j + 1)),
+    };
     if !facets {
         let (p, q) = (a + (b - a) * fx, c + (d - c) * fx);
         return p + (q - p) * fz;
@@ -452,26 +527,33 @@ fn spline_at(g: &HeightGrid, wx: f64, wz: f64) -> f64 {
     if !g.replace && (i + 1 < 0 || j + 1 < 0 || i - 1 >= g.nx as i32 || j - 1 >= g.nz as i32) {
         return 0.0;
     }
-    let dx = ux - i as f64;
-    let dz = uz - j as f64;
+    match &g.tiles {
+        // (the nine in one tile)
+        Some(t) if i >= 0 && j >= 0 && i < g.nx as i32 && j < g.nz as i32 => {
+            let (h, at) = t.around(i, j);
+            spline(ux - i as f64, uz - j as f64, |di, dj| h[(at as i32 + di + TILE_SIDE as i32 * dj) as usize] as f64)
+        }
+        _ => spline(ux - i as f64, uz - j as f64, |di, dj| grid_node(g, i + di, j + dj)),
+    }
+}
+
+/// The spline `(dx, dz)` away from a node, by the nine about it.
+#[inline(always)]
+fn spline(dx: f64, dz: f64, node: impl Fn(i32, i32) -> f64) -> f64 {
     let ax = 0.5 * (0.5 - dx) * (0.5 - dx);
     let bx = 0.75 - dx * dx;
     let cx = 0.5 * (0.5 + dx) * (0.5 + dx);
     let az = 0.5 * (0.5 - dz) * (0.5 - dz);
     let bz = 0.75 - dz * dz;
     let cz = 0.5 * (0.5 + dz) * (0.5 + dz);
-    let c = grid_node(g, i, j);
-    c + az
-        * (ax * (grid_node(g, i - 1, j - 1) - c)
-            + bx * (grid_node(g, i, j - 1) - c)
-            + cx * (grid_node(g, i + 1, j - 1) - c))
-        + bz * (ax * (grid_node(g, i - 1, j) - c) + cx * (grid_node(g, i + 1, j) - c))
-        + cz * (ax * (grid_node(g, i - 1, j + 1) - c)
-            + bx * (grid_node(g, i, j + 1) - c)
-            + cx * (grid_node(g, i + 1, j + 1) - c))
+    let c = node(0, 0);
+    c + az * (ax * (node(-1, -1) - c) + bx * (node(0, -1) - c) + cx * (node(1, -1) - c))
+        + bz * (ax * (node(-1, 0) - c) + cx * (node(1, 0) - c))
+        + cz * (ax * (node(-1, 1) - c) + bx * (node(0, 1) - c) + cx * (node(1, 1) - c))
 }
 
-/// Conservative `[min, max, max_slope]` over voxel columns `[x0, x1] × [z0, z1]`.
+/// Conservative `[min, max, max_slope]` over voxel columns `[x0, x1] × [z0, z1]`. (A given relief's slope is not told: it is read of maps added
+/// to the noises alone.)
 pub fn grid_range(g: &HeightGrid, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 3] {
     let r0 = nearest_node(x0.floor() as i64, g.x0 as i64, g.step as i64) - 1;
     let r1 = nearest_node(x1.ceil() as i64, g.x0 as i64, g.step as i64) + 1;
@@ -489,6 +571,17 @@ pub fn grid_range(g: &HeightGrid, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 3
     let mut lvl = 0u32;
     while (a1 >> lvl) - (a0 >> lvl) > 1 || (b1 >> lvl) - (b0 >> lvl) > 1 {
         lvl += 1;
+    }
+    if let Some(t) = &g.tiles {
+        let (mut mn, mut mx) = (f64::INFINITY, f64::NEG_INFINITY);
+        for j in (b0 >> lvl)..=(b1 >> lvl) {
+            for i in (a0 >> lvl)..=(a1 >> lvl) {
+                let [lo, hi] = t.block(lvl, i, j);
+                (mn, mx) = (mn.min(lo as f64), mx.max(hi as f64));
+            }
+        }
+        [mn, mx] = past_the_edge(g, [mn, mx], x0, x1, z0, z1);
+        return [mn, mx + g.rough, f64::INFINITY];
     }
     let mut at = 0usize;
     let mut sl = g.slopes;
@@ -523,11 +616,17 @@ pub fn grid_range(g: &HeightGrid, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 3
         mn = mn.min(0.0);
         mx = mx.max(0.0);
     }
-    if let Some((to, _)) = g.border {
-        if x0 < g.x0 as f64 || z0 < g.z0 as f64 || x1 > (g.x0 + (nx - 1) * g.step) as f64 || z1 > (g.z0 + (nz - 1) * g.step) as f64 {
-            mn = mn.min(to);
-            mx = mx.max(to);
-        }
-    }
+    [mn, mx] = past_the_edge(g, [mn, mx], x0, x1, z0, z1);
     [mn, mx + g.rough, dm / g.step as f64]
+}
+
+/// The bounds of a box, its border's height with them where it goes past the map's edge.
+fn past_the_edge(g: &HeightGrid, [mn, mx]: [f64; 2], x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 2] {
+    let (nx, nz) = (g.nx as i32, g.nz as i32);
+    match g.border {
+        Some((to, _)) if x0 < g.x0 as f64 || z0 < g.z0 as f64 || x1 > (g.x0 + (nx - 1) * g.step) as f64 || z1 > (g.z0 + (nz - 1) * g.step) as f64 => {
+            [mn.min(to), mx.max(to)]
+        }
+        _ => [mn, mx],
+    }
 }

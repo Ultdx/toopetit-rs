@@ -16,6 +16,7 @@ pub mod heightmap;
 pub mod inclusions;
 pub mod light;
 pub mod loader;
+pub mod map_tiles;
 pub mod models;
 pub mod plants;
 pub mod prefab;
@@ -56,6 +57,7 @@ pub use geometry::{
     CompiledGeometry, DocumentAnchor, DocumentBounds, ObjectDocument, VoxelOverride,
     compile_geometry, design_root, geometry_size, validate_geometry,
 };
+pub use map_tiles::{Given, GivenRelief, MapTiles, ReliefTile, TILE_BORDER, TILE_NODES, TILE_SIDE, TileAt, ZONE_SIDE, ZONE_STRIDE};
 pub use heightmap::{HeightGrid, HeightmapMode, HeightmapSpec, build_height_grid, grid_at, grid_range, shared_height_grid};
 pub use inclusions::{
     CompiledInclusion, InclusionCache, InclusionShape, InclusionSpec, Inclusions, PART_WORDS,

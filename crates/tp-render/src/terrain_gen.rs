@@ -627,6 +627,9 @@ impl GpuTerrainGen {
         }
 
         // Heightmap (Phase 39.8)
+        if compiled.height_grid().is_some_and(|g| g.tiles.is_some()) {
+            return Err(RenderError::Config("a relief given by a game (`TerrainSpec::give_relief`) is not drawn yet: the processor alone reads it".into()));
+        }
         let hm_data = compiled.height_grid().map(|g| {
             set_i(&mut words, HEAD_OFF, g.x0);
             set_i(&mut words, HEAD_OFF + 1, g.z0);

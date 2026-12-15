@@ -5925,3 +5925,21 @@ lighting's three 6.2.
 
 The suite: 613 tests, 20 ignored; one failed there and passed alone, as in a suite before: `column_pool`'s boxes on a dune, held to 3 cm where they lie
 within 2.8 by the moment their columns come, 3.5 twice. Held to 5 cm. Shaders 62/62, `gen-parity` as before.
+
+### Session 59 — 15/12/2026 : A Map Read Tile by Tile, on the Processor
+
+**A map the game gives** (`GivenRelief`, `tp_scene::map_tiles`), the first step: the processor's readers (`grid_at`, `grid_range`, the zones') ask a
+map held whole or its tiles. A map of a file keeps its own way. `docs/architecture/terrain.md`, *A map the game gives*.
+
+Checked by cutting a map into tiles: 20,000 heights of each of 18 maps (sizes, shapes, with a border and without) the same to the bit, on the map, at its edges and past them;
+bounds the same up to a tile and safe above; eight columns and 108 nodes of `test-cliffs`, displaced, with a zone of the map's own, the same cell for
+cell; eight threads, each tile asked once.
+
+A column of those cliffs (240, the map 1,601 by 1,201 nodes; the code before, then after, twice, four rounds each; medians, ms a column and thread):
+
+| | before, held whole | held whole | by tiles |
+| --- | --- | --- | --- |
+| one thread | 10.33 | 10.28 | 10.08 |
+| six threads | 26.20 | 25.91 | 25.13 |
+
+The suite: 616 passed, 21 ignored, none failed; shaders 62/62; `gen-parity` as before.

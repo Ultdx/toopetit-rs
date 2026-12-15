@@ -170,6 +170,23 @@ zone, grown so that it holds the ledges within the cliff and its brink:
 - `outside: {height, fade}` (`replace` mode): the land beyond the map, reached `fade` voxels out (500); without it the edge goes on for ever.
 - `roughness` (`replace` mode): the fine noise kept over the map.
 
+## A map the game gives (`GivenRelief`)
+
+A map too large to be held is given tile by tile, in place of the scene's `heightmap`: `TerrainSpec::give_relief(Arc<dyn GivenRelief>)`. The
+scene's map keeps its `shape`, its `outside` and its `roughness`; the rest, and a scene without one, are as they were. **The processor alone
+reads it so far** (columns, bodies, questions, the zones of slopes): the renderer refuses it.
+
+- `tile(at, out)`: 64 nodes a side, two more on each side (`heights`, 68 by 68 `f32`); asked past the extent where a tile goes over its edge.
+  Asked from several threads, once for each tile. The same answer to the bit on every machine: `+ - * /` and `sqrt` are, `sin` of the system is not.
+- `zones`: by name, with the scene's (64 in all), a weight every 4 nodes (17 by 17 a tile). One left out of a tile is nowhere in it, at any
+  finer level either.
+- Level `l` has its nodes `step << l` voxels apart. Heights are read at level 0; the levels above tell the bounds of what is wide, by their
+  `slack`: how far a height of level 0 may stand under the tile's surface, and over it. Too small, something is left out; too large, more is made.
+- Nothing is let go of what was made, and a tile not there yet is made by who asks, in its place.
+
+Held whole or given, the same map makes the same matter (`tests/given_relief.rs`): heights to the bit, bounds the same up to a tile, safe above.
+A reading takes no lock (`MapTiles`: tables that only fill). A column costs what it did, either way.
+
 ## Far from the origin
 
 Many kilometres from its terrain's origin, the ground drawn is to be the one walked on, as by it. The processor computes the relief in

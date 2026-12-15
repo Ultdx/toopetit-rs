@@ -4757,7 +4757,8 @@ pub struct TerrainParams {
 impl TerrainParams {
     pub fn apply_resolved_grids(&mut self, grids: &ResolvedGrids) {
         if let Some(ref mut hm) = self.heightmap {
-            if hm.heights.is_none() && hm.raw_f32.is_none() {
+            hm.given.clone_from(&grids.given);
+            if hm.heights.is_none() && hm.raw_f32.is_none() && hm.given.is_none() {
                 if let Some(ref raw) = grids.heightmap {
                     hm.raw_f32 = Some(Arc::clone(raw));
                 }
@@ -5641,9 +5642,19 @@ impl TerrainGenerator {
         };
 
         let kept = ctx.parts.as_ref();
+        let grid = match kept {
+            Some(k) => k.grid.clone(),
+            None => shared_height_grid(p.heightmap.as_ref())?,
+        };
         let mut zones: Arc<ZoneMaps> = match kept {
             Some(k) => Arc::clone(&k.zones),
-            None => Arc::new(build_zone_maps(p.zones.as_deref())?),
+            None => {
+                let mut maps = build_zone_maps(p.zones.as_deref())?;
+                if let Some(g) = &grid {
+                    maps.give(g)?;
+                }
+                Arc::new(maps)
+            }
         };
         let rules = build_surface_rules(
             p.rules.as_deref(),
@@ -5662,10 +5673,6 @@ impl TerrainGenerator {
         let rivers = match kept.and_then(|k| k.rivers.as_ref()) {
             Some(r) => Arc::clone(r),
             None => Arc::new(RiverSet::build(p.rivers.as_deref(), |id| ctx.resolve_material(id))?),
-        };
-        let grid = match kept {
-            Some(k) => k.grid.clone(),
-            None => shared_height_grid(p.heightmap.as_ref())?,
         };
         let replaced = grid.as_ref().is_some_and(|g| g.replace);
         let curves = build_relief_curves(p.curves.as_deref(), &zones)?;

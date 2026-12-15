@@ -8,6 +8,7 @@ use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use tp_math::{hypot2, rule_hash};
 
+use crate::map_tiles::{MapTiles, ZONE_STRIDE};
 use crate::error::SceneError;
 
 /// Zones a scene may have.
@@ -126,6 +127,8 @@ pub struct ZoneMaps {
     pub slopes_made: bool,
     pub heads: Vec<GpuZoneHead>,
     pub bytes: Vec<u8>,
+    /// The given relief whose zones are among these: their heads' `offset` is `-1 - ` their index in it, their weights in its tiles.
+    pub given: Option<std::sync::Arc<MapTiles>>,
 }
 
 impl ZoneMaps {
@@ -136,7 +139,36 @@ impl ZoneMaps {
             slopes_made: true,
             heads: Vec::new(),
             bytes: Vec::new(),
+            given: None,
         }
+    }
+
+    /// The zones of a given relief added to the scene's, its map's grid `g` read by tiles.
+    pub fn give(&mut self, g: &crate::heightmap::HeightGrid) -> Result<(), SceneError> {
+        let Some(tiles) = &g.tiles else { return Ok(()) };
+        let names = tiles.source().zones();
+        if self.ids.len() + names.len() > MAX_ZONES {
+            return Err(SceneError::validation(format!("terrain.zones: at most {MAX_ZONES} zones allowed, the given relief's {} with them", names.len())));
+        }
+        let cell = ZONE_STRIDE * g.step;
+        for (k, id) in names.iter().enumerate() {
+            if id.is_empty() || self.index_of(id).is_some() {
+                return Err(SceneError::validation(format!("terrain.zones: the given relief's zone '{id}' has no name, or the name of another")));
+            }
+            self.heads.push(GpuZoneHead {
+                x0: g.x0,
+                z0: g.z0,
+                nx: (g.nx as i32 - 1) / ZONE_STRIDE + 1,
+                nz: (g.nz as i32 - 1) / ZONE_STRIDE + 1,
+                cell,
+                offset: -1 - k as i32,
+                dither_step: dither_step(None, cell),
+                pyramid_offset: -1,
+            });
+            self.ids.push(id.clone());
+        }
+        self.given = Some(std::sync::Arc::clone(tiles));
+        Ok(())
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -221,6 +253,11 @@ fn write_grid(bytes: &mut [u8], head: &GpuZoneHead, g: &[u8]) {
         lw = w2;
         ld = d2;
     }
+}
+
+/// What a zone's `dither` (default 0.25) adds to its weight, times its cell's area, for each 256th of a column's draw.
+fn dither_step(dither: Option<f64>, cell: i32) -> i32 {
+    ((dither.unwrap_or(0.25) * 255.0 * (cell as f64) * (cell as f64)) / 256.0).round() as i32
 }
 
 /// Validate and build `ZoneMaps` from terrain `zones` specifications.
@@ -454,9 +491,7 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
             pyr_size += 2 * lw * ld;
         }
         let pyramid = (nx * nz + 3) & !3;
-        let dither_step =
-            ((s.dither.unwrap_or(0.25) * 255.0 * (cell as f64) * (cell as f64)) / 256.0).round()
-                as i32;
+        let dither_step = dither_step(s.dither, cell);
         heads.push(GpuZoneHead {
             x0,
             z0,
@@ -485,6 +520,7 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
         slopes_made,
         heads,
         bytes,
+        given: None,
     };
     for (k, s) in list.iter().enumerate() {
         for id in s.outside.iter().flatten() {
@@ -694,6 +730,17 @@ fn zone_node(maps: &ZoneMaps, at: usize, nx: i32, nz: i32, i: i32, j: i32) -> i6
     }
 }
 
+/// The four nodes of cell `(i, j)` of a given relief's zone, 0 past its edge.
+fn given_cell(maps: &ZoneMaps, h: &GpuZoneHead, i: i32, j: i32) -> [i64; 4] {
+    let Some(t) = &maps.given else { return [0; 4] };
+    let k = (-1 - h.offset) as usize;
+    let inside = |i: i32, j: i32| i >= 0 && j >= 0 && i < h.nx && j < h.nz;
+    if inside(i, j) && inside(i + 1, j + 1) {
+        return t.zone_cell(k, i, j).map(|v| v as i64);
+    }
+    [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| if inside(i, j) { t.zone_cell(k, i, j)[0] as i64 } else { 0 })
+}
+
 /// Conservative `[min, max]` (`0..=255`) of zone `k` over voxel columns `[x0, x1] × [z0, z1]`.
 pub fn zone_span(maps: &ZoneMaps, k: usize, x0: f64, x1: f64, z0: f64, z1: f64) -> [i32; 2] {
     let h = maps.heads[k];
@@ -714,6 +761,16 @@ pub fn zone_span(maps: &ZoneMaps, k: usize, x0: f64, x1: f64, z0: f64, z1: f64) 
         let mut lvl = 0u32;
         while (a1 >> lvl) - (a0 >> lvl) > 1 || (b1 >> lvl) - (b0 >> lvl) > 1 {
             lvl += 1;
+        }
+        if let (Some(t), true) = (&maps.given, h.offset < 0) {
+            let (mut least, mut most) = (255, 0);
+            for j in (b0 >> lvl)..=(b1 >> lvl) {
+                for i in (a0 >> lvl)..=(a1 >> lvl) {
+                    let [lo, hi] = t.zone_block((-1 - h.offset) as usize, lvl, i, j);
+                    (least, most) = (least.min(lo as i32), most.max(hi as i32));
+                }
+            }
+            return [if a0 > i0 || a1 < i1 || b0 > j0 || b1 < j1 { 0 } else { least }, most];
         }
         let mut at = h.offset as usize;
         let mut w = nx as usize;
@@ -772,13 +829,21 @@ fn zone_interp_raw(maps: &ZoneMaps, k: usize, wx: f64, wz: f64) -> (i64, i64, i3
     let gz = rz.div_euclid(c) as i32;
     let fx = rx - gx as i64 * c;
     let fz = rz - gz as i64 * c;
-    let at = h.offset as usize;
     let nx = h.nx;
     let nz = h.nz;
-    let a = zone_node(maps, at, nx, nz, gx, gz) * (c - fx)
-        + zone_node(maps, at, nx, nz, gx + 1, gz) * fx;
-    let b = zone_node(maps, at, nx, nz, gx, gz + 1) * (c - fx)
-        + zone_node(maps, at, nx, nz, gx + 1, gz + 1) * fx;
+    let [n00, n10, n01, n11] = if h.offset < 0 {
+        given_cell(maps, &h, gx, gz)
+    } else {
+        let at = h.offset as usize;
+        [
+            zone_node(maps, at, nx, nz, gx, gz),
+            zone_node(maps, at, nx, nz, gx + 1, gz),
+            zone_node(maps, at, nx, nz, gx, gz + 1),
+            zone_node(maps, at, nx, nz, gx + 1, gz + 1),
+        ]
+    };
+    let a = n00 * (c - fx) + n10 * fx;
+    let b = n01 * (c - fx) + n11 * fx;
     let v = a * (c - fz) + b * fz;
     (v, c * c, ix, iz)
 }
