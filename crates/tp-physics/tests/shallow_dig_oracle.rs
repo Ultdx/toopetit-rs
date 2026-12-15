@@ -76,7 +76,8 @@ fn a_pit_dug_beside_a_channel_fills_as_the_oracles() {
             let t = &w.tiles[&(x.div_euclid(16), z.div_euclid(16))];
             let got = t.depth[(x.rem_euclid(16) + 16 * z.rem_euclid(16)) as usize];
             let err = (got - depth).abs();
-            assert!(err <= 1e-9 * depth.abs().max(1.0), "depth at ({x}, {z}), tick {tick}: {got} against the oracle's {depth}");
+            // (to the bit: a last one that differs is 1.5e-8 of a cell at the last tick, another number on each system)
+            assert!(err == 0.0, "depth at ({x}, {z}), tick {tick}: {got} against the oracle's {depth}");
             worst = worst.max(err);
             wet += 1;
         }

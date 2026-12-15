@@ -5883,3 +5883,17 @@ in six places of `dunes`: 1,482 such nodes before, none now.
 
 How it was told: the same lines made on purpose, by leaving the normals out of one node in four; left out of the sun's maps instead, no line (the maps are made
 again about each second, the sun moving). Bursts of pictures caught none: at rest, the place was seldom one a warm-up had just remade.
+
+### Session 57 — 15/12/2026 : The CI Run Through, the Water the Oracle's to the Bit
+
+**The CI had been red for ten days at least.** It stopped at the first program that failed, the tests that draw: its machines have no graphics card.
+`TP_GPU_TESTS=off` leaves them out there (`GpuContext::for_tests`); without that word a test that cannot have its card fails, it is not skipped
+unseen. Every test is run, optimised with their own checks kept (a terrain's took 2 to 4 minutes each without), and what fails is told in the run's
+summary. Windows passed at once; Linux told two more.
+
+- **The shallow water** was within 1e-9 of the oracle's on Windows and not on Linux: its cube root was each system's own, and it took the neighbour's
+  ground and water together off a column's level where the oracle takes one, then the other. A last bit after the pit is dug is 1.5e-8 of a cell 10 s
+  later. Both are the oracle's now (`js_cbrt`, its order): no difference at all over the 1,200 ticks, and the test asks for none. Its step takes less time too
+  (A-B-A-B-A-B): a basin 413, 376, 400 then 298, 311, 313 µs a tick, a river 58, 61, 59 then 51, 52, 50.
+- **A blast's pieces in the room:** on Linux a plant's leaves leaned 21 cm into a wall, for 20 allowed. They hold nothing, in the oracle too: its middle is
+  asked to be in the room.

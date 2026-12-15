@@ -12,6 +12,7 @@
 
 use glam::DVec3;
 use rustc_hash::{FxHashMap, FxHashSet};
+use tp_math::{js_cbrt, js_exp, js_pow};
 
 use crate::basins::{Basin, mark};
 use crate::ordered::OrderedSet;
@@ -1028,7 +1029,7 @@ impl ShallowWater {
         let rate_cells = if drain {
             f64::NEG_INFINITY
         } else {
-            rate_l_per_s / 1000.0 / self.config.cell.powf(3.0)
+            rate_l_per_s / 1000.0 / js_pow(self.config.cell, 3.0)
         };
         let tile = self.ensure_tile(tx, tz, ground_fn);
         if rate_cells == 0.0 {
@@ -1305,33 +1306,35 @@ impl ShallowWater {
                     }
                     let (x, z) = (i & 15, i >> 4);
                     let level = t.ground[i] + d;
-                    // (Manning, implicit: q / (1 + h g n² |v| / R^(4/3)), R the depth in metres)
+                    // (Manning, implicit: q / (1 + h g n² |v| / R^(4/3)), R the depth in metres; the cube root the oracle's, the same on every
+                    // system: each one's own differs in its last bit, and the water 20 s later)
                     let dm = d * cell;
                     let rough = if dm < least {
                         // (a thin sheet rubbed as one of the least depth: its speed for its slope the same, however thin)
-                        mk / (d * least * least.cbrt())
+                        mk / (d * least * js_cbrt(least))
                     } else if mk > 0.0 && d > 0.0 {
-                        mk / (d * dm * dm.cbrt())
+                        mk / (d * dm * js_cbrt(dm))
                     } else {
                         0.0
                     };
                     // (a Bingham fluid: its dead band by its depth and its age, at most 4 cells)
                     let band = if bingham > 0.0 {
-                        let age = t.age.as_ref().map_or(1.0, |a| (a[i] / cool).min(6.0).exp());
+                        let age = t.age.as_ref().map_or(1.0, |a| js_exp((a[i] / cool).min(6.0)));
                         ((bingham * age) / d).min(4.0)
                     } else {
                         still
                     };
-                    let nb = [
-                        if x < 15 { t.ground[i + 1] + t.depth[i + 1] } else { px.ground[i - 15] + px.depth[i - 15] },
-                        if x > 0 { t.ground[i - 1] + t.depth[i - 1] } else { mx.ground[i + 15] + mx.depth[i + 15] },
-                        if z < 15 { t.ground[i + 16] + t.depth[i + 16] } else { pz.ground[i - 240] + pz.depth[i - 240] },
-                        if z > 0 { t.ground[i - 16] + t.depth[i - 16] } else { mz.ground[i + 240] + mz.depth[i + 240] },
+                    // (the ground taken off first, then the water, as the oracle: the other way round, the last bit is another)
+                    let fall = [
+                        if x < 15 { level - t.ground[i + 1] - t.depth[i + 1] } else { level - px.ground[i - 15] - px.depth[i - 15] },
+                        if x > 0 { level - t.ground[i - 1] - t.depth[i - 1] } else { level - mx.ground[i + 15] - mx.depth[i + 15] },
+                        if z < 15 { level - t.ground[i + 16] - t.depth[i + 16] } else { level - pz.ground[i - 240] - pz.depth[i - 240] },
+                        if z > 0 { level - t.ground[i - 16] - t.depth[i - 16] } else { level - mz.ground[i + 240] - mz.depth[i + 240] },
                     ];
                     let mut out = 0.0;
                     for a in 0..4 {
                         // (the dead zone taken off the difference either way: pushed downhill, braked uphill)
-                        let dl = level - nb[a];
+                        let dl = fall[a];
                         let push = if dl > band {
                             h * g * (dl - band) * d
                         } else if dl < -band {
@@ -1553,7 +1556,7 @@ impl ShallowWater {
             }
             if let (Some(rate), Some(first)) = (rate_l_per_s.filter(|&r| r != 0.0 && !r.is_nan()), p.first()) {
                 let (x, z) = ((first[0] / 100.0 / c).floor() as i32, (first[1] / 100.0 / c).floor() as i32);
-                self.flow_cells(x, z, rate / 1000.0 / c.powf(3.0), ground_fn);
+                self.flow_cells(x, z, rate / 1000.0 / js_pow(c, 3.0), ground_fn);
             }
         }
         for (&(x, z), &level) in levels.iter() {

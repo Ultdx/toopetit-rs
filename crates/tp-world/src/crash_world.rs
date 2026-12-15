@@ -175,7 +175,7 @@ impl VoxelWorld {
             if ev.speed < 16.0 {
                 return;
             }
-            let r = (0.30 + (energy * tp_physics::CRASH_ENERGY / 180_000.0).cbrt() * 0.35).clamp(0.30, 1.0);
+            let r = (0.30 + tp_math::js_cbrt(energy * tp_physics::CRASH_ENERGY / 180_000.0) * 0.35).clamp(0.30, 1.0);
             let shape = crate::ModifyShape::Sphere { center: ev.point.to_array(), radius_m: r };
             self.note_water_edit(ev.point, r + 0.1);
             // Carve terrain columns directly via `targets: Some(&[])`? No, `apply_modify_volume` skips terrain when `targets.is_some()`.
