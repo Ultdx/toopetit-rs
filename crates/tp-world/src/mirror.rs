@@ -291,6 +291,7 @@ pub struct ActorState {
     pub ragdoll: bool,
     pub riding: Option<(String, String)>,
     pub grounded: bool,
+    pub stance: crate::model_actors::Stance,
     pub capsule: Option<[f64; 2]>,
     /// The clip it fades from (-1: none), that clip's time, the fade's length and what is left of it (s), its aim (yaw, pitch).
     pub from: i32,
@@ -320,6 +321,7 @@ impl VoxelWorld {
             ragdoll: a.ragdoll,
             riding: a.riding.clone(),
             grounded: a.body.as_ref().is_none_or(|b| b.state.grounded),
+            stance: a.stance,
             capsule: a.capsule,
             from: a.from,
             from_time: a.from_time,
@@ -371,6 +373,7 @@ impl VoxelWorld {
         }
         a.time = s.time;
         a.speed = s.speed;
+        a.stance = s.stance;
         a.capsule = s.capsule;
         a.from = s.from;
         a.from_time = s.from_time;
@@ -434,12 +437,14 @@ impl VoxelWorld {
                 continue;
             }
             let seats = self.seat_places();
+            let waters = self.water_places();
             let mut w = crate::model_actors::ActorWorld {
                 objects: &mut self.objects,
                 statics: &self.static_matter,
                 physics: &mut self.physics,
                 palette: &self.palette,
                 seats: &seats,
+                waters: &waters,
             };
             self.model_actors.step_only(&id, dt, tick, &mut w);
             let m = self.mirror.as_mut().unwrap();

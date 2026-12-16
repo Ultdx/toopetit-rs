@@ -5,6 +5,7 @@
 
 use glam::DVec3;
 use serde_json::{Value, json};
+use tp_physics::{Climb, Medium, Swim};
 use tp_world::{Command, CommandOutcome, VoxelWorld};
 
 use super::input::Controls;
@@ -18,12 +19,27 @@ pub struct ClipRoles {
     pub run: Vec<String>,
     pub jump: Vec<String>,
     pub crouch: Vec<String>,
+    /// Up a wall, over a ledge (played once, from its first image as it begins), swimming, and still in the water.
+    pub climb: Vec<String>,
+    pub hoist: Vec<String>,
+    pub swim: Vec<String>,
+    pub tread: Vec<String>,
 }
 
 impl Default for ClipRoles {
     fn default() -> Self {
         let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect();
-        Self { idle: names(&["idle", "rest"]), walk: names(&["walk"]), run: names(&["run"]), jump: names(&["jump"]), crouch: names(&["crouch"]) }
+        Self {
+            idle: names(&["idle", "rest"]),
+            walk: names(&["walk"]),
+            run: names(&["run"]),
+            jump: names(&["jump"]),
+            crouch: names(&["crouch"]),
+            climb: names(&["climb"]),
+            hoist: names(&["hoist"]),
+            swim: names(&["swim"]),
+            tread: names(&["tread"]),
+        }
     }
 }
 
@@ -50,6 +66,11 @@ pub enum Gait {
     Air,
     /// Crouched, still or moving (its walking capsule lowered).
     Crouch,
+    /// On a wall, over a ledge, in water going somewhere, in water going nowhere.
+    Climb,
+    Hoist,
+    Swim,
+    Tread,
 }
 
 /// A crouching character's walking capsule (m): its height and radius.
@@ -67,20 +88,44 @@ pub struct CharacterState {
     pub riding: bool,
     /// The height of its walking capsule (m: 1.7 standing).
     pub height: f64,
+    /// Where it is (on the ground, in the air, on a wall, over a ledge, in water), the same for another player's as for one's own.
+    pub medium: Medium,
+    /// The way out of the wall it climbs or goes over (a unit vector, x and z).
+    pub wall: Option<[f64; 2]>,
+    /// How far it is over the ledge it goes over, 0 to 1.
+    pub hoist: Option<f64>,
+    /// How fast it goes up (m/s; down: negative).
+    pub vy: f64,
+    /// The water over its head (m; negative: how far its head is out of it). `None`: no water there.
+    pub head_depth: Option<f64>,
 }
 
 /// The state of a character of `world` (`None`: no such actor).
 pub fn character_state(world: &VoxelWorld, id: &str) -> Option<CharacterState> {
     let a = world.model_actors.list.iter().find(|a| a.id == id)?;
+    let height = a.capsule.map_or(1.7, |c| c[0]);
     Some(CharacterState {
         feet: DVec3::from_array(a.p),
         heading: a.yaw,
         clip: a.skeleton.as_ref().and_then(|s| s.clips.get(a.clip)).map(|c| c.name.clone()),
-        grounded: a.body.as_ref().is_none_or(|b| b.state.grounded),
+        grounded: a.body.as_ref().map_or(a.stance.medium == Medium::Ground, |b| b.state.grounded),
         limp: a.ragdoll,
         riding: a.riding.is_some(),
-        height: a.capsule.map_or(1.7, |c| c[0]),
+        height,
+        medium: a.stance.medium,
+        wall: a.stance.wall,
+        hoist: a.stance.hoist,
+        vy: a.stance.vy,
+        head_depth: world.water_level_at(a.p[0], a.p[2], Some(a.p[1] + 0.05)).map(|level| level - a.p[1] - height),
     })
+}
+
+/// How a character climbs the walls higher than it can haul itself over: how fast (m/s), and how high at most over the ground or the water it last
+/// left (m; `None`: as high as they go).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClimbLimits {
+    pub pace: f64,
+    pub most: Option<f64>,
 }
 
 /// The steepest ground a player's character walks up by default (degrees).
@@ -94,6 +139,14 @@ pub struct CharacterController {
     pub paces: Paces,
     /// The steepest ground it walks up (degrees); it slides down what is steeper. `None`: it climbs all that rises less than its step.
     pub max_slope: Option<f64>,
+    /// What it may do off the ground: the highest ledge it hauls itself onto (m over its feet), how it climbs what is higher, how it swims. None of it
+    /// by default; changed at any time, as a game's stamina does.
+    pub hoist: Option<f64>,
+    pub climb: Option<ClimbLimits>,
+    pub swim: Option<Swim>,
+    /// Which way it goes up or down in water and on a wall, in place of what the controls say (`Controls::jump` up, `Controls::crouch` down, in
+    /// water): -1 sinks one who has no strength left.
+    pub rise: Option<f64>,
     /// What was last given: its gait, its motion and pace, whether the jump button was held.
     gait: Option<Gait>,
     moving: Option<[f64; 2]>,
@@ -115,6 +168,10 @@ impl CharacterController {
             roles: ClipRoles::default(),
             paces: Paces::default(),
             max_slope: Some(MAX_SLOPE),
+            hoist: None,
+            climb: None,
+            swim: None,
+            rise: None,
             gait: None,
             moving: None,
             pace: 0.0,
@@ -138,16 +195,24 @@ impl CharacterController {
         }
         let m = c.ground_motion();
         let moving = (m[0] * m[0] + m[1] * m[1] > 1e-4).then_some(m);
-        let pace = if c.slow || c.crouch {
-            self.paces.walk
-        } else if c.sprint {
-            self.paces.sprint
-        } else {
-            self.paces.run
+        let wet = matches!(state.medium, Medium::Swimming | Medium::Diving);
+        let pace = match self.swim.filter(|_| wet) {
+            Some(s) if c.sprint && state.medium == Medium::Swimming => s.sprint,
+            Some(s) if state.medium == Medium::Diving => s.under,
+            Some(s) => s.surface,
+            None if c.slow || c.crouch => self.paces.walk,
+            None if c.sprint => self.paces.sprint,
+            None => self.paces.run,
         };
+        let crouch = c.crouch && !wet;
+        let rise = self.rise.unwrap_or(if wet { f64::from(u8::from(c.jump)) - f64::from(u8::from(c.crouch)) } else { 0.0 });
         let gait = match (state.grounded, moving) {
+            _ if state.medium == Medium::Climbing => Gait::Climb,
+            _ if state.medium == Medium::Hoisting => Gait::Hoist,
+            _ if wet && (moving.is_some() || rise != 0.0) => Gait::Swim,
+            _ if wet => Gait::Tread,
             (false, _) => Gait::Air,
-            (true, _) if c.crouch => Gait::Crouch,
+            (true, _) if crouch => Gait::Crouch,
             (true, Some(_)) if pace <= self.paces.walk => Gait::Walk,
             (true, Some(_)) => Gait::Run,
             (true, None) => Gait::Idle,
@@ -156,6 +221,8 @@ impl CharacterController {
         let mut any = false;
         let actor = world.model_actors.list.iter().find(|a| a.id == self.actor);
         let held = actor.and_then(|a| a.max_slope);
+        let may = actor.map(|a| a.moves).unwrap_or_default();
+        let rose = actor.map_or(0.0, |a| a.rise);
         let body = actor.is_some_and(|a| a.body.is_some());
         self.embodied &= body || !self.had_body;
         self.had_body = body;
@@ -163,10 +230,27 @@ impl CharacterController {
             cmd["maxSlope"] = json!(self.max_slope);
             any = true;
         }
+        if may.hoist != self.hoist {
+            cmd["hoist"] = json!(self.hoist);
+            any = true;
+        }
+        let climb = self.climb.map(|l| Climb { pace: l.pace, most: l.most.unwrap_or(f64::INFINITY) });
+        if may.climb != climb {
+            cmd["climb"] = self.climb.map_or(Value::Null, |l| json!({ "pace": l.pace, "most": l.most }));
+            any = true;
+        }
+        if may.swim != self.swim {
+            cmd["swim"] = self.swim.map_or(Value::Null, |s| json!({ "depth": s.depth, "surface": s.surface, "under": s.under, "sprint": s.sprint }));
+            any = true;
+        }
+        if rise != rose {
+            cmd["rise"] = json!(rise);
+            any = true;
+        }
         // (crouched: its capsule lowered; up again where there is room overhead, the engine's walker tries each step)
-        if c.crouch != self.crouched {
-            cmd["capsule"] = if c.crouch { json!({ "height": CROUCH_CAPSULE[0], "radius": CROUCH_CAPSULE[1] }) } else { Value::Null };
-            self.crouched = c.crouch;
+        if crouch != self.crouched {
+            cmd["capsule"] = if crouch { json!({ "height": CROUCH_CAPSULE[0], "radius": CROUCH_CAPSULE[1] }) } else { Value::Null };
+            self.crouched = crouch;
             any = true;
         }
         if moving != self.moving || (moving.is_some() && pace != self.pace) || !self.embodied {
@@ -186,7 +270,9 @@ impl CharacterController {
             if let Some((name, natural)) = self.clip_of(world, gait) {
                 cmd["clip"] = json!(name);
                 // (a gait's clip played at the pace of the feet: its natural pace, or the engine's 1.4 m/s)
-                cmd["speed"] = json!(if moving.is_some() && gait != Gait::Air { pace / natural.unwrap_or(1.4) } else { 1.0 });
+                // (up a wall at the pace it climbs; over a ledge, as it is told by `CharacterState::hoist`)
+                let pace = if gait == Gait::Climb { self.climb.map_or(pace, |l| l.pace) } else { pace };
+                cmd["speed"] = json!(if moving.is_some() && !matches!(gait, Gait::Air | Gait::Hoist) { pace / natural.unwrap_or(1.4) } else { 1.0 });
                 any = true;
             }
             self.gait = Some(gait);
@@ -219,7 +305,7 @@ impl CharacterController {
     /// Let go: it stops where it is and rests (not when limp).
     pub fn release(&mut self, world: &mut VoxelWorld) {
         if character_state(world, &self.actor).is_some_and(|s| !s.limp && !s.riding) {
-            let mut cmd = json!({ "type": "actor/v1", "id": self.actor, "move": Value::Null });
+            let mut cmd = json!({ "type": "actor/v1", "id": self.actor, "move": Value::Null, "rise": 0.0 });
             if let Some((name, _)) = self.clip_of(world, Gait::Idle) {
                 (cmd["clip"], cmd["speed"]) = (json!(name), json!(1.0));
             }
@@ -238,6 +324,10 @@ impl CharacterController {
             Gait::Walk => vec![&r.walk, &r.run],
             Gait::Run => vec![&r.run, &r.walk],
             Gait::Air => vec![&r.jump],
+            Gait::Climb => vec![&r.climb, &r.jump],
+            Gait::Hoist => vec![&r.hoist, &r.climb, &r.jump],
+            Gait::Swim => vec![&r.swim, &r.tread, &r.idle],
+            Gait::Tread => vec![&r.tread, &r.swim, &r.idle],
             Gait::Crouch => vec![&r.crouch, &r.walk],
         };
         let name = tries.into_iter().flatten().find(|n| clips.iter().any(|c| &c.name == *n))?;

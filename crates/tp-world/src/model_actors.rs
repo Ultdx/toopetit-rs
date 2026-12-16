@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use slotmap::SlotMap;
 use tp_math::{hypot2, hypot3, js_cos, js_sin};
-use tp_physics::{Character, ObjectId, PhysicsEngine, StaticMatter, WalkerInput, walk_step};
+use tp_physics::{Character, Climb, Medium, ObjectId, PhysicsEngine, StaticMatter, Swim, WalkerInput, WalkerState, walk_step};
 use tp_scene::models::gltf::js_hypot;
 use tp_scene::models::pose::{PartFrames, Poser, decode_skeleton, multiply_q, part_pose, rotate_to, yaw_q};
 use tp_scene::models::skeleton::SkeletonData;
@@ -406,6 +406,67 @@ pub fn max_slope_of(id: &str, k: &Value) -> Result<f64, String> {
     k.as_f64().filter(|d| (10.0..=89.0).contains(d)).ok_or_else(|| format!("Actor {id}: maxSlope: 10 to 89 degrees expected"))
 }
 
+/// What a character may do off the ground it walks on (`actor-spawn/v1`, `actor/v1`: `hoist`, `climb`, `swim`; `null`: no more), none of it by default:
+/// see `tp_physics::walker_moves`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MoveLimits {
+    pub hoist: Option<f64>,
+    pub climb: Option<Climb>,
+    pub swim: Option<Swim>,
+}
+
+/// The limits a command may carry, by their names.
+const MOVE_LIMITS: [&str; 3] = ["hoist", "climb", "swim"];
+
+impl MoveLimits {
+    /// Those a command names changed.
+    pub fn take(&mut self, id: &str, c: &Value) -> Result<(), String> {
+        let number = |v: &Value, what: &str, lo: f64, hi: f64| v.as_f64().filter(|n| (lo..=hi).contains(n)).ok_or_else(|| format!("Actor {id}: {what}: {lo} to {hi} expected"));
+        let given = |k: &str| c.get(k);
+        let mut to = *self;
+        if let Some(v) = given("hoist") {
+            to.hoist = if v.is_null() { None } else { Some(number(v, "hoist", 0.2, 6.0)?) };
+        }
+        if let Some(v) = given("climb") {
+            to.climb = if v.is_null() {
+                None
+            } else {
+                let most = v.get("most").filter(|m| !m.is_null()).map_or(Ok(f64::INFINITY), |m| number(m, "climb.most", 0.0, 10_000.0))?;
+                Some(Climb { pace: number(&v["pace"], "climb.pace", 0.05, 10.0)?, most })
+            };
+        }
+        if let Some(v) = given("swim") {
+            to.swim = if v.is_null() {
+                None
+            } else {
+                let surface = number(&v["surface"], "swim.surface", 0.05, 20.0)?;
+                let or = |k: &str, what: &str| v.get(k).filter(|m| !m.is_null()).map_or(Ok(surface), |m| number(m, what, 0.05, 20.0));
+                Some(Swim { depth: number(&v["depth"], "swim.depth", 0.3, 4.0)?, surface, under: or("under", "swim.under")?, sprint: or("sprint", "swim.sprint")? })
+            };
+        }
+        *self = to;
+        Ok(())
+    }
+}
+
+/// Where a character is and what holds it, as its walker's step left it, or as its server tells it (a mirror's characters of others).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Stance {
+    pub medium: Medium,
+    /// The way out of the wall it climbs or goes over (a unit vector).
+    pub wall: Option<[f64; 2]>,
+    /// How far it is over the ledge it goes over, 0 to 1.
+    pub hoist: Option<f64>,
+    /// How fast it goes up (m/s).
+    pub vy: f64,
+}
+
+impl Stance {
+    fn of(w: &WalkerState) -> Self {
+        Self { medium: w.moves.medium, wall: w.moves.wall, hoist: w.moves.hoisting(), vy: w.vy }
+    }
+}
+
 /// Normalize an `actor-spawn/v1` command into the published `SceneActor` spec (`actors.ts:469`).
 fn normalize_spawn_spec(c: &Value) -> Value {
     let mut m = serde_json::Map::new();
@@ -418,7 +479,7 @@ fn normalize_spawn_spec(c: &Value) -> Value {
     if let Some(v) = c.get("position") {
         m.insert("position".into(), v.clone());
     }
-    for key in ["yaw", "clip", "speed", "pace", "boxBudget", "maxSlope"] {
+    for key in ["yaw", "clip", "speed", "pace", "boxBudget", "maxSlope"].into_iter().chain(MOVE_LIMITS) {
         if let Some(v) = c.get(key) {
             if !v.is_null() {
                 m.insert(key.into(), v.clone());
@@ -655,6 +716,10 @@ pub struct ModelActor {
     /// The steepest ground it walks up (`maxSlope`, degrees): it slides down what is steeper; without one, it climbs all that rises less
     /// than its step.
     pub max_slope: Option<f64>,
+    /// What it may do off the ground, and which way it is asked to go up or down there (`rise`, -1 to 1: in water, on a wall).
+    pub moves: MoveLimits,
+    pub rise: f64,
+    pub stance: Stance,
     /// The player whose walking character carries it (`carrier`: its id, `""` the local player's; `None`: carried by none).
     pub carrier: Option<String>,
     /// The seat it rides (`riding`): its vehicle's object name and the seat's id.
@@ -1097,7 +1162,12 @@ pub struct ActorWorld<'a> {
     /// Where the seats the actors ride are (`seatAt`, by vehicle and seat: the seat's point in the world, the vehicle's heading in
     /// degrees); a seat gone or its vehicle: none.
     pub seats: &'a SeatPlaces,
+    /// How high the water is (world m) over each character that may swim, where there is some.
+    pub waters: &'a WaterPlaces,
 }
+
+/// The water's surface over the characters that may swim, by their names ([`crate::VoxelWorld::water_places`]).
+pub type WaterPlaces = FxHashMap<String, f64>;
 
 /// The seats the actors ride, where they are (`seatAt`).
 pub type SeatPlaces = FxHashMap<(String, String), ([f64; 3], f64)>;
@@ -1167,6 +1237,7 @@ impl ModelActors {
         if let Some(k) = spec.get("maxSlope").filter(|v| !v.is_null()) {
             let _ = max_slope_of(id, k)?;
         }
+        MoveLimits::default().take(id, &spec)?;
         if let Some(cap) = spec.get("capsule") {
             let _ = capsule_of(id, cap, 0.22)?;
         }
@@ -1513,6 +1584,14 @@ impl ModelActors {
             stand_from,
             capsule,
             max_slope: spec.get("maxSlope").and_then(Value::as_f64),
+            moves: {
+                let mut m = MoveLimits::default();
+                // (what a scene's actor asks wrongly is left out; a command's was refused before)
+                let _ = m.take("", spec);
+                m
+            },
+            rise: 0.0,
+            stance: Stance::default(),
             carrier: None,
             riding: None,
             made: spec.clone(),
@@ -1711,6 +1790,7 @@ impl ModelActors {
     /// clips' time, its poses.
     fn step_actor(&mut self, k: usize, dt: f64, tick: u64, focus: &[DVec3], w: &mut ActorWorld) {
         if self.list[k].ragdoll {
+            self.list[k].stance = Stance::default();
             self.check_joints(k, w.objects);
             if self.list[k].follow >= 0 {
                 self.follow_clip(k, dt, tick);
@@ -1758,6 +1838,9 @@ impl ModelActors {
             a.walk([dir[0] * share, dir[1] * share], pace, dt);
             if !a.heading.is_nan() {
                 a.turn_to(a.heading, dt);
+            } else if let Some(out) = a.stance.wall {
+                // (to the wall it is on, whichever way it goes along it)
+                a.turn_along([-out[0], -out[1]], dt);
             } else if l > 1e-6 {
                 a.turn_along(dir, dt);
             }
@@ -1813,8 +1896,14 @@ impl ModelActors {
         if let Some(b) = a.body.as_mut() {
             let mut q = StaticWalkerQueries { cursor: w.statics.cursor() };
             b.state.max_slope = a.max_slope.map_or(f64::INFINITY, |d| d.to_radians().tan());
+            let m = &mut b.state.moves;
+            (m.hoist, m.climb, m.swim, m.rise) = (a.moves.hoist, a.moves.climb, a.moves.swim, a.rise);
+            m.water = w.waters.get(&a.id).copied();
             walk_step(&mut b.state, &mut q, dt);
+            a.stance = Stance::of(&b.state);
             b.sync_kinematic(&mut w.physics.bodies, &w.physics.origin);
+        } else {
+            a.stance = Stance::default();
         }
         a.time += dt * a.speed;
         if a.fade_left > 0.0 {
@@ -1984,6 +2073,19 @@ impl ModelActors {
                     None => m.remove("maxSlope"),
                 };
             }
+        }
+        a.moves.take(&a.id, c)?;
+        if let Some(m) = a.made.as_object_mut() {
+            for key in MOVE_LIMITS {
+                match c.get(key) {
+                    Some(Value::Null) => drop(m.remove(key)),
+                    Some(v) => drop(m.insert(key.into(), v.clone())),
+                    None => {}
+                }
+            }
+        }
+        if let Some(r) = finite(c.get("rise")) {
+            a.rise = r.clamp(-1.0, 1.0);
         }
         if let Some(k) = c.get("capsule") {
             if k.is_null() {

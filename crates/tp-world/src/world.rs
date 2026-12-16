@@ -2064,12 +2064,14 @@ impl VoxelWorld {
             Command::ModelActor(c) => {
                 let tick = self.tick;
                 let seats = crate::model_actors::SeatPlaces::default();
+                let waters = crate::model_actors::WaterPlaces::default();
                 let mut w = crate::model_actors::ActorWorld {
                     objects: &mut self.objects,
                     statics: &self.static_matter,
                     physics: &mut self.physics,
                     palette: &self.palette,
                     seats: &seats,
+                    waters: &waters,
                 };
                 match self.model_actors.command(&c, tick, &mut w) {
                     Ok(_) => CommandOutcome::Ok,
@@ -3197,12 +3199,14 @@ impl VoxelWorld {
             // (the actors, the joints of the parts cut since the last step looked at)
             let (tick, focus) = (self.tick, [self.focus]);
             let seats = self.seat_places();
+            let waters = self.water_places();
             let mut w = crate::model_actors::ActorWorld {
                 objects: &mut self.objects,
                 statics: &self.static_matter,
                 physics: &mut self.physics,
                 palette: &self.palette,
                 seats: &seats,
+                waters: &waters,
             };
             self.model_actors.step(dt, tick, &focus, &mut w);
             self.sync_actor_physics(dt);

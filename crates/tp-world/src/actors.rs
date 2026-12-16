@@ -109,6 +109,10 @@ impl<'a> WalkerQueries for StaticWalkerQueries<'a> {
         self.cursor.clear(lo, hi)
     }
 
+    fn over(&mut self, lo: DVec3, hi: DVec3) {
+        self.cursor.prepare(lo, hi, true, |_| false, true);
+    }
+
     fn ray(&mut self, origin: DVec3, dir: DVec3, length: f64, include_statics: bool) -> Option<f64> {
         if !include_statics {
             return None;

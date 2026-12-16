@@ -16,7 +16,7 @@ use web_time::Instant;
 
 use crate::codec::{Reader, Writer, packed};
 use crate::poses::{BookPose, Reckoning, SentPose, pose_rate, write_pose};
-use crate::protocol::{Header, Hello, NetLimits, PROTOCOL_VERSION, Welcome, client_tag, clean_nickname, kind, server_tag, single};
+use crate::protocol::{Header, Hello, NetLimits, PROTOCOL_VERSION, Welcome, client_tag, clean_nickname, kind, server_tag, single, stance_bytes};
 use crate::transport::{Connection, Listener};
 use crate::vehicles::{PartMade, VehicleMade, write_state};
 use crate::wire::{ObjRef, WireNames, is_owned, local_name, own_name, read_command, write_mode};
@@ -828,6 +828,7 @@ struct ActorKey {
     from: i32,
     fading: bool,
     flags: u8,
+    stance: [u8; 3],
     aim: Option<[i32; 2]>,
     limbs: [u64; 2],
 }
@@ -842,6 +843,7 @@ fn actor_key(a: &tp_world::mirror::ActorState) -> ActorKey {
         from: a.from,
         fading: a.fade_left > 0.0,
         flags,
+        stance: stance_bytes(&a.stance),
         aim: a.aim.map(|x| [(x[0] * 10.0).round() as i32, (x[1] * 10.0).round() as i32]),
         limbs: a.limbs,
     }
@@ -2035,7 +2037,10 @@ impl NetServer {
                     w.f32(a.fade_left as f32);
                     let k = actor_key(a);
                     let limbs = a.limbs != [0; 2];
-                    w.u8(k.flags | (u8::from(a.aim.is_some()) << 4) | (u8::from(limbs) << 5));
+                    // (on the ground or falling, its flag says it; its speed up or down told where it is not on it)
+                    let off = k.stance[0] > 1;
+                    let vy = (a.stance.vy * 100.0).round() as i64;
+                    w.u8(k.flags | (u8::from(a.aim.is_some()) << 4) | (u8::from(limbs) << 5) | (u8::from(off) << 6) | (u8::from(vy != 0) << 7));
                     if let Some((v, seat)) = &a.riding {
                         w.text(&j.shown(v, j.shared_names.contains(v.as_str()), &suffix));
                         w.text(seat);
@@ -2051,6 +2056,12 @@ impl NetServer {
                     if limbs {
                         w.varint(a.limbs[0]);
                         w.varint(a.limbs[1]);
+                    }
+                    if off {
+                        k.stance.iter().for_each(|&b| w.u8(b));
+                    }
+                    if vy != 0 {
+                        w.svarint(vy);
                     }
                 }
             });

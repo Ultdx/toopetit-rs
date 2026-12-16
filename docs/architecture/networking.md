@@ -40,7 +40,7 @@ in millimetres from the client's origin. Kinds: server→client `state`, `welcom
 | Poses of what moves (not an animated actor's parts) | `poses` | latest value, priority + dead reckoning | interpolated (below) |
 | Objects gone | `end` | reliable | removed |
 | The relief displaced in volume (`displacement`, Session 50) | never | — | made again, cell for cell (`tests/cliffs.rs`) |
-| Model actors (root, heading, clip and its time, fade, aim, limpness, riding, capsule; the steepest slope they walk, with their spec and their commands) | `actors` | latest value, when it changed or once a second; spawn and removal reliable | spawned from their spec; their parts posed from their state (`animated_poses`), a limp one's by its poses |
+| Model actors (root, heading, clip and its time, fade, aim, limpness, riding, capsule, what it does off the ground: its medium, its wall, its ledge; the steepest slope they walk, with their spec and their commands) | `actors` | latest value, when it changed or once a second; spawn and removal reliable | spawned from their spec; their parts posed from their state (`animated_poses`), a limp one's by its poses |
 | Weather events, time scale, the hour of the day (`SunHour`) | `env` | reliable, on change | `scene_weather.set_events`, `world.sun_hour` |
 | The water's commands (pour, source, flow) | `water` | reliable | applied to the client's own water |
 | Blasts the others set off | `blasts` | reliable | `blast_notices` → `GameEvent::Blast` (flash, shake) |
@@ -83,7 +83,8 @@ at every state. The terrain's changed bricks go every `bricks_every` states (4: 
   the two states around it (positions lerped, rotations slerped, an actor's clips run on), or carried on along the last one's
   velocities past it (the server's own dead reckoning). 30 states a second, 50 ms behind: smooth, and one state late at most.
 - **The player's own character** is foreseen: its mirror steps it with the same walker step as the server's (`walk_step` against
-  the static matter both have, `ModelActors::step_only`), its commands applied at once. Each command carries the client's step it
+  the static matter both have, `ModelActors::step_only`: its climbing and its swimming too; each world has the swell of its own step, a centimetre or two
+  between them, put right as it goes), its commands applied at once. Each command carries the client's step it
   was given at; the server applies it at the step the client meant (its step plus the lag it keeps, set again only when the last
   commands' least lag strays 3 steps, plus 2 steps of room: the oracle's `InputSchedule`), so the client's spacing of its inputs is
   the server's too, and acknowledges the last one applied (`ack`: the client's step, the server's); the client compares the

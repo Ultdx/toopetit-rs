@@ -20,6 +20,33 @@ The same keys are read in a scene's model, in a baked file (`voxel-model/1`: a s
 **What the world knows stays the rigid parts.** Physics, ragdolls, cuts, blasts, queries and the network have nothing of a skin or of a cloth. Each
 machine draws its own, and nothing is read back from the GPU.
 
+## Off the ground: `hoist`, `climb`, `swim` (`tp_physics::walker_moves`)
+
+What a character may do where walking ends, each one `null` by default: given with it (`actor-spawn/v1`, a scene's actor), changed at any time (`actor/v1`), or
+held by a player's `CharacterController`. Without them it walks as it did, to the bit.
+
+| Key | What it is |
+| --- | --- |
+| `hoist` | The highest ledge it hauls itself onto, in metres over its feet (0.2 to 6) |
+| `climb` | `{ "pace": 0.9, "most": 6 }`: a wall higher than that, or too steep to walk up (`maxSlope`), at `pace` m/s, no more than `most` metres over the ground or the water it last left (without `most`: as high as it goes) |
+| `swim` | `{ "depth": 1.25, "surface": 1.3, "under": 1.1, "sprint": 2 }`: the water over its feet that floats it (m), its paces (m/s; `under` and `sprint`: `surface` by default) |
+| `rise` | Up or down, -1 to 1, until it is told otherwise: in water, and on a wall in place of what it is asked along the ground |
+
+- **No key climbs.** Asked to go against a wall, and held by it for 8 steps, it looks for a place to stand on top: flat enough, wide enough for its feet,
+  with room for its height and for the way there. Within `hoist`, it hauls itself onto it, whatever it is asked meanwhile. Else it takes hold of the wall, goes up while it is asked to
+  go on, along it when asked sideways, and holds on where it is when asked nothing. Asked away, or its `climb` taken, it lets go. A wall it goes
+  along is not climbed, nor one it meets falling at more than 5 m/s.
+- **Only what is fixed bears it** (terrain, static objects): no character, no vehicle, no body.
+- **In water** it floats as the surface goes, its head out; `rise` takes it down and up. Under water, left alone, it keeps its depth; one that fell in comes up. It stands
+  again where its feet find the bottom in 15 cm less than `depth`, never in the trough of a wave. `rise: -1` sinks it, even at the surface.
+- **What it does is read** in `character_state`: `medium` (`Ground`, `Air`, `Climbing`, `Hoisting`, `Swimming`, `Diving`), the way out of its wall, how far it is over its
+  ledge (0 to 1), its speed up or down, the water over its head. The same for another player's character. Its clips are `ClipRoles`' `climb`, `hoist`, `swim`
+  and `tread` (still in the water), else the nearest its model has.
+- Strength, breath and falls are the game's: it takes `climb` away, sets `rise`, or reads `medium` where a fall ends.
+
+Not done: it stops under an overhang; it goes round no corner of a wall. It costs nothing that shows: 0.06 ms a step of the world, on foot, on a wall or in the sea. The
+scene to try it: `test-shore` (`crates/tp-sdk/tests/moves.rs`, `crates/tp-net/tests/moves.rs`).
+
 ## `joints: "overlap"` (`models/joints.rs`)
 
 Both parts of a joint hold the cells in the ball around their pivot. A ball turned about its centre fills the same place, so no wedge opens,

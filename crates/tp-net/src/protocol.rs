@@ -2,10 +2,35 @@
 //! an unknown tag is skipped, tags 128 to 255 are the game's. The numbers of a server and its clients: one table of defaults
 //! ([`NetLimits`]), every one an option.
 
+use tp_physics::Medium;
+use tp_world::model_actors::Stance;
+
 use crate::codec::{Read, Reader, Writer};
 
 /// Bumped by any change of the frames, the sections or their contents.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
+
+/// A character's stance off the ground in three bytes: where it is, the way out of its wall (turns of 1/255, 255: none), how far it is over its
+/// ledge (1/254, 255: none).
+pub fn stance_bytes(s: &Stance) -> [u8; 3] {
+    let medium = match s.medium {
+        Medium::Ground => 0,
+        Medium::Air => 1,
+        Medium::Climbing => 2,
+        Medium::Hoisting => 3,
+        Medium::Swimming => 4,
+        Medium::Diving => 5,
+    };
+    let wall = s.wall.map_or(255, |[x, z]| ((x.atan2(z) / std::f64::consts::TAU).rem_euclid(1.0) * 255.0).round() as u64 % 255) as u8;
+    [medium, wall, s.hoist.map_or(255, |h| (h.clamp(0.0, 1.0) * 254.0).round() as u8)]
+}
+
+/// The stance those bytes tell, going up at `vy`; none for a medium this version does not know.
+pub fn stance_of([medium, wall, hoist]: [u8; 3], vy: f64) -> Option<Stance> {
+    let medium = [Medium::Ground, Medium::Air, Medium::Climbing, Medium::Hoisting, Medium::Swimming, Medium::Diving].get(medium as usize).copied()?;
+    let wall = (wall != 255).then(|| (f64::from(wall) / 255.0 * std::f64::consts::TAU).sin_cos()).map(|(x, z)| [x, z]);
+    Some(Stance { medium, wall, hoist: (hoist != 255).then(|| f64::from(hoist) / 254.0), vy })
+}
 pub const HEADER_BYTES: usize = 8;
 /// The largest frame a server takes from a client (bytes).
 pub const CLIENT_FRAME_MOST: usize = 1 << 20;

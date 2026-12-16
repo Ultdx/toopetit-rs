@@ -903,6 +903,16 @@ impl VoxelWorld {
         }
     }
 
+    /// The water's surface over each character that may swim and walks, rides or lies not (`model_actors::MoveLimits::swim`), where there is some.
+    pub fn water_places(&self) -> crate::model_actors::WaterPlaces {
+        let may = |a: &&crate::model_actors::ModelActor| a.moves.swim.is_some() && !a.ragdoll && a.riding.is_none();
+        let over = |a: &crate::model_actors::ModelActor| {
+            let p = a.body.as_ref().map_or(a.p, |b| b.state.position.to_array());
+            Some((a.id.clone(), self.water_level_at(p[0], p[2], Some(p[1] + 0.05))?))
+        };
+        self.model_actors.list.iter().filter(may).filter_map(over).collect()
+    }
+
     /// The water's level at a world point (m), waves included (the sea's: `sea_wave_at`), `None` without water there
     /// (`VoxelWorld.waterLevelAt`): a point under the rock (`y` given) in a pocket's cell, the pocket's level (the full body's: up to
     /// the cell's top); the sea where its map reaches and the terrain's surface is under its level (everywhere without a terrain);

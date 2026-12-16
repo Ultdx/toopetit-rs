@@ -14,6 +14,7 @@ use rapier3d::prelude::{
 };
 
 use crate::floating_origin::FloatingOrigin;
+use crate::walker_moves::{self, Moves};
 
 /// Player/NPC movement input for a walking step.
 #[derive(Debug, Clone, Copy, Default)]
@@ -47,6 +48,8 @@ pub struct WalkerState {
     /// Where it was when it last got anywhere, the steps it has been asked to move since, and whether it is caught there, in a nook of the
     /// rock no wider than itself: it then draws itself in (`TIGHT`) to leave.
     caught: (DVec3, u32, bool),
+    /// What it may do off the ground (hauling itself up a ledge, climbing, swimming), and what it is doing.
+    pub moves: Moves,
 }
 
 /// How fast it slides down a ground too steep (m/s).
@@ -63,7 +66,7 @@ const TRIES: u32 = 45;
 /// The part of its radius a walker caught in a nook keeps.
 const TIGHT: f64 = 0.3;
 /// A ray that meets matter nearer than this started within it (m).
-const WITHIN: f64 = 1e-6;
+pub(crate) const WITHIN: f64 = 1e-6;
 
 impl WalkerState {
     pub fn new(feet: DVec3, radius: f64, height: f64, step_height: f64, jump_height: f64) -> Self {
@@ -80,6 +83,7 @@ impl WalkerState {
             steep: None,
             beside: None,
             caught: (feet, 0, false),
+            moves: Moves::default(),
         }
     }
 
@@ -105,6 +109,8 @@ pub trait WalkerQueries {
     /// Cast a ray from `origin` along unit `dir` up to `length`. `include_statics = false` tests
     /// dynamic bodies only.
     fn ray(&mut self, origin: DVec3, dir: DVec3, length: f64, include_statics: bool) -> Option<f64>;
+    /// The candidates between two corners of a box, for rays that go beyond the area of a step (`walker_moves`).
+    fn over(&mut self, _lo: DVec3, _hi: DVec3) {}
     /// Called when the last ray hit a wall along `dir` (pushes dynamic bodies lightly).
     fn on_wall(&mut self, _dir: DVec3) {}
 }
@@ -139,6 +145,16 @@ pub fn sweep_box(w: &WalkerState, axis: usize, d: f64) -> (DVec3, DVec3) {
 
 /// Execute one pure raycast walking step (walls, step-up, 3×3 ground rays, gravity, ceiling).
 pub fn walk_step(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) {
+    if walker_moves::step(w, q, dt) {
+        return;
+    }
+    let start = w.position;
+    on_its_feet(w, q, dt);
+    walker_moves::walked(w, q, start, dt);
+}
+
+/// Its step on the ground and in the air.
+fn on_its_feet(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) {
     let relief_only = q.area(w, dt);
     let motion = w.motion(dt);
     if w.input.jump && w.grounded && w.steep.is_none() {
@@ -152,45 +168,7 @@ pub fn walk_step(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) {
     }
     let r = if w.caught.2 { TIGHT * w.radius } else { w.radius };
     let from = w.position;
-    // Horizontal movement axis by axis for smooth wall sliding.
-    for axis in [0usize, 2usize] {
-        let d = motion[axis >> 1];
-        if d == 0.0 {
-            continue;
-        }
-        let dir = if axis == 0 {
-            DVec3::new(d.signum(), 0.0, 0.0)
-        } else {
-            DVec3::new(0.0, 0.0, d.signum())
-        };
-        let side = if axis == 0 { DVec3::Z } else { DVec3::X };
-        if q.sweep_clear(w, axis, d) {
-            w.position[axis] += d;
-            continue;
-        }
-        let mut free = true;
-        let low_h = w.step_height + 0.02;
-        for h in [low_h, 0.7, 1.15, w.height - 0.08] {
-            let include_statics = !relief_only || (h - low_h).abs() < 1e-9;
-            for s in [-0.75 * r, 0.0, 0.75 * r] {
-                let origin = w.position + side * s + DVec3::new(0.0, h, 0.0);
-                let hit = q.ray(origin, dir, r + d.abs(), include_statics);
-                // (one that starts within the rock, where a fall along a wall left it, tells nothing of the way: held by it, the walker
-                // was held from every side, for good)
-                if hit.is_some_and(|t| !(bounded && t < WITHIN)) {
-                    free = false;
-                    q.on_wall(dir);
-                    break;
-                }
-            }
-            if !free {
-                break;
-            }
-        }
-        if free {
-            w.position[axis] += d;
-        }
-    }
+    advance(w, q, motion, relief_only, r);
 
     // 3×3 ground rays from step height downward.
     w.vy = (w.vy - 9.81 * dt).max(-30.0);
@@ -244,6 +222,49 @@ pub fn walk_step(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) {
         }
         w.position.y += w.vy * dt;
         w.grounded = false;
+    }
+}
+
+/// Its way along the ground in a step, axis by axis for smooth wall sliding; `r`: how wide it is.
+pub(crate) fn advance(w: &mut WalkerState, q: &mut impl WalkerQueries, motion: [f64; 2], relief_only: bool, r: f64) {
+    let bounded = w.max_slope.is_finite();
+    for axis in [0usize, 2usize] {
+        let d = motion[axis >> 1];
+        if d == 0.0 {
+            continue;
+        }
+        let dir = if axis == 0 {
+            DVec3::new(d.signum(), 0.0, 0.0)
+        } else {
+            DVec3::new(0.0, 0.0, d.signum())
+        };
+        let side = if axis == 0 { DVec3::Z } else { DVec3::X };
+        if q.sweep_clear(w, axis, d) {
+            w.position[axis] += d;
+            continue;
+        }
+        let mut free = true;
+        let low_h = w.step_height + 0.02;
+        for h in [low_h, 0.7, 1.15, w.height - 0.08] {
+            let include_statics = !relief_only || (h - low_h).abs() < 1e-9;
+            for s in [-0.75 * r, 0.0, 0.75 * r] {
+                let origin = w.position + side * s + DVec3::new(0.0, h, 0.0);
+                let hit = q.ray(origin, dir, r + d.abs(), include_statics);
+                // (one that starts within the rock, where a fall along a wall left it, tells nothing of the way: held by it, the walker
+                // was held from every side, for good)
+                if hit.is_some_and(|t| !(bounded && t < WITHIN)) {
+                    free = false;
+                    q.on_wall(dir);
+                    break;
+                }
+            }
+            if !free {
+                break;
+            }
+        }
+        if free {
+            w.position[axis] += d;
+        }
     }
 }
 

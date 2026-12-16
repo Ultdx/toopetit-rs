@@ -6009,3 +6009,27 @@ Not done: two recipes that move walls where one stands on a given zone (refused,
 rivers nor its curves.
 
 The suite: 632 passed, 21 ignored, none failed; shaders 62/62; `gen-parity` as before; the core crates checked for `wasm32`.
+
+### Session 62 — 16/12/2026 : A Playtest's Defects, and a Character off the Ground
+
+**A hole dug in an object took seconds to show, or never did whole.** Its nodes' cells, packed once the card had them (since the half of a game's memory was saved), were kept when an edit wrote
+the node again, then sent in place of the new ones: only the bricks emptied whole showed. `put_cells` writes both. What an edit lays bare is drawn finely too, though the eye stays
+where it is. On a vein of 290 by 230 by 130 cells: the whole hole at the image of the blow.
+
+**A character's shadow upside down** since its skin casts it (13/12): its tile was written from the rectangle's lowest row and read from its highest. The test compares it with the shadow of its rigid
+parts: 98 % of it within theirs, 78 % before.
+
+**The scene's relief given by a game of the host's** (`Game::scene_loaded`). **English everywhere**: what was left in French said in English, the journal's old scene names with it.
+
+**A character hauls itself up, climbs and swims** (`walker_moves`; `docs/architecture/characters.md`, *Off the ground*). Nothing of it for one whose game does not ask.
+
+- In the trough of a steep wave it left the water for a step, then came back: it stands again only where its feet find the bottom.
+- Climbing with no `hoist`, it hung under the top of a wall for good: its chest was over it before its reach was. It goes over at least what its chest is over.
+- Told to two clients, 0 and 5 steps of lag: the same states in the same order for the server, its own client and the other; 3 cm apart at most on a wall or a ledge, 11 cm in the sea, where
+  61 corrections of 1.5 cm come in 8 s from the swell of two different steps.
+- A step of the world: 0.06 ms against a wall, up it or in the sea.
+
+The suite is now run with the checks of a build without release (debug assertions, overflows): GitHub's refused a test that passed here. Four tests fail on macOS alone
+(`blast_fragments`, `crash_world`, `thicket`, `tp-net`'s `objects`): seen for the first time, not looked into.
+
+Not done: feet that find the ground on a slope; climbing under an overhang and round a corner.
