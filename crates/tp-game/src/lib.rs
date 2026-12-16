@@ -10,6 +10,7 @@ pub mod sync;
 
 pub use host::{Game, GameContext, HostOptions, HostSettings, Keys, NetLine, NetMode, Notice, Session, SteamFriend, run};
 pub use sync::{WorldSync, shake_camera};
+pub use tp_render::ClearPlants;
 /// The host's key and button types, for a game's hooks.
 pub use winit::event::MouseButton;
 pub use winit::keyboard::KeyCode;

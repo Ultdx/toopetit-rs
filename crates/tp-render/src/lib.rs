@@ -66,7 +66,7 @@ pub use params::{
     pack_layer_tables, pack_surface_tables,
 };
 pub use post::{AaMode, BLOOM_LEVELS, PostPipeline, PostSettings, TonemapMode};
-pub use renderer::{Camera, RenderOptions, RenderStats, VoxelRenderer};
+pub use renderer::{Camera, ClearPlants, RenderOptions, RenderStats, VoxelRenderer};
 pub use shaders::ShaderLibrary;
 pub use skins::{SkinActor, SkinOptions};
 pub use surfaces::{FoliagePassGpu, SURFACE_TILE_SIZE, SurfaceTilesGpu, TuftsPassGpu};

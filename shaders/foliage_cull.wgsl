@@ -155,6 +155,9 @@ fn turn(v: vec3f, q: vec4f) -> vec3f { let t = 2.0 * cross(q.xyz, v); return v +
         if (f > 0u && hash4(key, i32(a) * 53 + i32(f) * 199, 37u).x < thin) { continue; }
         size *= sqrt(f32(per) / (1.0 + f32(per - 1u) * (1.0 - thin)));
       }
+      // (right before the eye, as the plants' cells in the view's pass: plantAir)
+      let plants = u32(P.looksOn.w);
+      if (d * 100.0 < mix(f32(plants & 511u), f32((plants >> 9u) & 511u), r2.y)) { continue; }
       // (beyond the range, too small, fewer in the degraded mode, out of the view)
       if (d > R || size < 0.01 || r2.x >= H0.y) { continue; }
       let z0 = dot(m0, P.forward.xyz);

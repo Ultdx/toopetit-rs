@@ -6060,3 +6060,13 @@ The suite, with the checks of a build without release: 657 passed, 22 ignored, t
 answering for a minute, then passed six times of six. The core crates checked for `wasm32`.
 
 Not done: the pictures of a game's own land with the plants' correction (its game's to look at); climbing under an overhang and round a corner; the four tests that fail on macOS alone.
+
+### Session 65 — 16/12/2026 : A Camera in a Tree
+
+A game's camera in a crown filled its screen with large cubes, for good. They were taken for coarse cells: they are the finest, 1 cm, seen from some centimetres (an eye put in a pine of
+`test-plants`: 369 places with matter within a metre, all of level 0). The view now goes through the plants right before the eye where a game asks for it (`ClearPlants`; `docs/architecture/plants.md`).
+
+- In that pine a branch hid the upper third of the image and leaves much of the rest; a third of the image changes, the whole clearing seen.
+- Let through by a test of its own, each ray paid 3 % of the view's pass even where nothing asked for it (2.10 to 2.17 ms in `test-forest`, thrice each in turn). Told by the crowns' test, 2.10 to 2.12;
+  `test-plants` 1.40 to 1.41.
+- A blur was the first thought: it would still hide what one looks at.

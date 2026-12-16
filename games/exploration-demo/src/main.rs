@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use glam::DVec3;
-use tp_game::{Game, GameContext, HostOptions, KeyCode, MouseButton, NetMode, Notice, Session, run};
+use tp_game::{ClearPlants, Game, GameContext, HostOptions, KeyCode, MouseButton, NetMode, Notice, Session, run};
 use tp_scene::FsAssetSource;
 use tp_scene::weather::{WeatherEvent, WeatherFields, WeatherFront, WeatherLightning, rain_rate, snow_rate};
 use tp_sdk::game::aim::{aim, eyes_of};
@@ -1024,6 +1024,8 @@ impl Game for Demo {
             Some(self.rig.chase(cx.world, p.vehicle.object, v.target, v.distance, yaw, pitch, dt))
         } else if let Some(ch) = &self.player {
             let feet = ch.feet(cx.alpha).or_else(|| character_state(cx.world, PLAYER).map(|s| s.feet))?;
+            // (the leaves and twigs the camera goes through do not hide the player)
+            cx.settings.clear_plants = Some(if self.rig.mode == ViewMode::FirstPerson { ClearPlants::EYES } else { ClearPlants::BEHIND });
             Some(self.rig.view(cx.world, PLAYER, feet, yaw, pitch, dt))
         } else {
             let c = cx.controls;

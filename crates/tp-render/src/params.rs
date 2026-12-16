@@ -233,7 +233,12 @@ impl GpuParams {
             let matter_idx = m.matter as usize;
             let look = looks.get(look_idx);
             let matter_id = mats.get(matter_idx).map_or("", |mm| mm.id.as_str());
-            let flags = look.map_or(0, |l| l.light(matter_id));
+            let flags = look.map_or(0, |l| l.light(matter_id))
+                | match matter_id {
+                    "foliage" | "stem" | "petal" => 8,
+                    "wood" => 16,
+                    _ => 0,
+                };
             any_clear |= flags & 1 != 0;
             self.entries[e] = [
                 look_idx as f32,

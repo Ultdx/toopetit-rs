@@ -89,11 +89,14 @@ pub struct HostSettings {
     /// The characters drawn by a skin that bends, where their model has one, and their cloth hung; else by their rigid parts, their cloth as one of them.
     pub skins: bool,
     pub cloth: bool,
+    /// The plants right before the camera not drawn (none: all are): `ClearPlants::BEHIND` for one behind its character, `EYES` for its eyes, as
+    /// [`tp_sdk::game::camera::CameraRig::mode`] changes.
+    pub clear_plants: Option<tp_render::ClearPlants>,
 }
 
 impl Default for HostSettings {
     fn default() -> Self {
-        Self { fov_deg: 48.0, keys: Keys::default(), mouse: 0.0025, invert_y: false, skins: true, cloth: true }
+        Self { fov_deg: 48.0, keys: Keys::default(), mouse: 0.0025, invert_y: false, skins: true, cloth: true, clear_plants: None }
     }
 }
 
@@ -971,6 +974,7 @@ impl Running {
         self.sync.terrain(&mut self.world, &mut self.gpu.renderer);
         self.gpu.renderer.options.time_of_day = self.world.sun_hour;
         (self.gpu.renderer.options.skins.on, self.gpu.renderer.options.skins.cloth) = (self.gpu.settings.skins, self.gpu.settings.cloth);
+        self.gpu.renderer.options.clear_plants = self.gpu.settings.clear_plants;
         if let Some(objects) = self.asks.hidden.take() {
             self.gpu.renderer.hide_from_view(objects);
         }

@@ -180,6 +180,30 @@ impl Camera {
     }
 }
 
+/// The terrain's plants let through by the view right before the eye: their cells of 1 cm seen from as near are large cubes, which hide what one looks at.
+/// Their shade stays, and whatever else the world knows of them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClearPlants {
+    /// None of them is drawn nearer than the first (m, 5 at most), all from the second, between them a share of their cells.
+    pub from: f64,
+    pub to: f64,
+    /// Their wood too, not their leaves alone.
+    pub wood: bool,
+}
+
+impl ClearPlants {
+    /// A camera behind its character: what it looks at is farther than any of them.
+    pub const BEHIND: Self = Self { from: 0.9, to: 1.4, wood: true };
+    /// The eyes of one who walks among them: the leaves that would touch them.
+    pub const EYES: Self = Self { from: 0.12, to: 0.35, wood: false };
+
+    /// As the shaders read it (`plantAir`).
+    fn told(&self) -> f32 {
+        let cm = |m: f64| (m * 100.0).round().clamp(0.0, 511.0) as u32;
+        (cm(self.from.min(self.to)) | cm(self.to) << 9 | u32::from(self.wood) << 18) as f32
+    }
+}
+
 /// Interactive & benchmark renderer options covering all Phase 26 + Phase 42 features.
 #[derive(Debug, Clone)]
 pub struct RenderOptions {
@@ -241,6 +265,8 @@ pub struct RenderOptions {
     /// count): fronds that fill the crown the voxels draw.
     pub frond_fill: Option<[f64; 2]>,
     pub crown_air: Option<[f64; 2]>,
+    /// The terrain's plants not drawn right before the eye, all of them up to a distance, then fewer and fewer up to another (none: all drawn).
+    pub clear_plants: Option<ClearPlants>,
     /// Live fine-crown / voxel-crown switch distance (m) when `near_crowns` is enabled (`None`: scene/default `frond_range` + `crown_air`).
     /// Within this distance only fine frond crowns render (no voxel crown); beyond it only voxel crowns render.
     pub fine_crown_distance_m: Option<f32>,
@@ -326,6 +352,7 @@ impl Default for RenderOptions {
             frond_thin: None,
             frond_fill: None,
             crown_air: None,
+            clear_plants: None,
             fine_crown_distance_m: None,
             water: true,
             clouds: true,
@@ -1939,7 +1966,7 @@ impl VoxelRenderer {
         p.prev_up = [pc.up[0], pc.up[1], pc.up[2], 0.0];
 
         p.image = [1.0, if self.env.indoor { 0.12 } else { 0.03 }, 1.0, 1.0];
-        p.looks_on = [1.0, 1.0, 1.0, 0.0];
+        p.looks_on = [1.0, 1.0, 1.0, self.options.clear_plants.map_or(0.0, |c| c.told())];
         p.atmosphere = [self.env.fog_height, self.env.fog_falloff, self.env.fog_height_density, self.env.haze];
         p.scattering = [self.env.scatter, self.env.scatter_g, 0.0, self.objects.unseen_nodes as f32];
         p.extras = [
@@ -3497,6 +3524,62 @@ mod tests {
         let left = ghost(&mut renderer);
         assert!(left * 1000 < before, "{left} of its {before} cells stay in the terrain's tree");
         assert_eq!(renderer.foliage.felled_near().len(), 1, "its fronds are not drawn with it");
+    }
+
+    /// An eye in the crown of a pine (a model's, no fronds): the cells about it are of 1 cm, as everywhere near it.
+    #[test]
+    fn the_leaves_about_the_eye_are_fine_and_let_the_view_through() {
+        let Some(ctx) = GpuContext::for_tests() else { return };
+        let target = OffscreenTarget::new(&ctx.device, 960, 540);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        let source = FsAssetSource::new(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
+        let loaded = load_scene("test-plants", &source).expect("load scene");
+        let mut cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        let rt = renderer.tree_lod.terrain.as_mut().unwrap();
+        let o = rt.origin;
+        let about = loaded.description.camera.as_ref().expect("its camera").target;
+        let mid = [0, 1, 2].map(|a| (about[a] - o[a]) * 100.0);
+        let pine = rt.job.instances_in_lod(mid.map(|v| v - 3000.0), mid.map(|v| v + 3000.0), 150, false).into_iter().find(|s| s.rule_index == 0).expect("a pine");
+        // (an empty cell in the middle of its crown)
+        let c = [0.5 * (pine.lo[0] + pine.hi[0]) + 20.0, pine.lo[1] + 0.6 * (pine.hi[1] - pine.lo[1]), 0.5 * (pine.lo[2] + pine.hi[2])];
+        cam.eye = [0, 1, 2].map(|a| o[a] + c[a] * 0.01);
+        (cam.yaw, cam.pitch) = (0.7, -0.1);
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 16).expect("warm_up");
+        for f in 0..60 {
+            renderer.render_frame(&ctx, &cam, &target.view, target.width, target.height, f as f32 * 0.016).expect("render_frame");
+            let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        }
+        // (`TP_PICTURES=<folder>`: the images kept)
+        let keep = |name: &str| if let Some(d) = std::env::var_os("TP_PICTURES") { target.save_png(&ctx, &PathBuf::from(d).join(name)).unwrap() };
+        keep("drawn.png");
+        let drawn = target.read_rgba8(&ctx).expect("the image");
+        let mut by = std::collections::BTreeMap::new();
+        for x in -12..=12 {
+            for y in -12..=12 {
+                for z in -12..=12 {
+                    let p = [cam.eye[0] + x as f64 * 0.08, cam.eye[1] + y as f64 * 0.08, cam.eye[2] + z as f64 * 0.08];
+                    if let Some((k, m)) = renderer.tree_lod.shown_at(p) {
+                        *by.entry((k, m != 0)).or_insert(0usize) += 1;
+                    }
+                }
+            }
+        }
+        println!("cells shown within 1 m of the eye, by level and whether matter: {by:?}");
+        assert!(by.get(&(0, true)).is_some_and(|n| *n > 100) && by.keys().all(|&(k, matter)| k == 0 || !matter), "{by:?}");
+        // (how near the image is, in its middle: what is seen through them)
+        let mut near = |clear: Option<ClearPlants>, name: &str| {
+            renderer.options.clear_plants = clear;
+            for f in 0..24 {
+                renderer.render_frame(&ctx, &cam, &target.view, target.width, target.height, 1.0 + f as f32 * 0.016).expect("render_frame");
+                let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            }
+            keep(name);
+            let now = target.read_rgba8(&ctx).expect("the image");
+            now.chunks_exact(4).zip(drawn.chunks_exact(4)).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 24)).count() as f64 / (target.width * target.height) as f64
+        };
+        let (same, leaves, both) = (near(None, "again.png"), near(Some(ClearPlants::EYES), "eyes.png"), near(Some(ClearPlants::BEHIND), "behind.png"));
+        println!("share of the image changed: {same:.3} with them all, {leaves:.3} without the leaves that touch the eye, {both:.3} without any about it");
+        assert!(same < 0.02 && leaves < both && both > 0.3);
     }
 
     /// The lighting of the matters seen close is there at the end of the load (made at the first image, it held the game for two seconds), and not made

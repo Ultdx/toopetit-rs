@@ -169,10 +169,17 @@ fn skipThrough(m: i32, skipMat: i32) -> bool { let f = u32(P.entries[m].w); retu
 // crownFrom (cm), then in fewer and fewer of its blocks of 8 cm up to crownTo (0: every other ray, which sees it everywhere, its shade
 // and the light under it those of the whole crown). The blocks count from the tree's corner, which moves by whole roots.
 var<private> crownFrom: f32; var<private> crownTo: f32;
-fn crownAir(m: i32, t: f32, v: vec3i) -> bool {
-  if (t >= crownTo || (u32(P.entries[m].w) & 4u) == 0u) { return false; }
-  let q = vec3u((v >> vec3u(3u)) & vec3i(511)); var h = (q.x * 1597334677u) ^ (q.y * 3812015801u) ^ (q.z * 2246822519u); h = (h ^ (h >> 15u)) * 2246822519u;
-  return t < mix(crownFrom, crownTo, f32(h >> 16u) / 65535.0);
+// The plants right before the eye (P.looksOn.w; P.entries[m].w: 8 leaves, 16 wood): air up to plantFrom (cm), then in fewer and fewer of their cells up to
+// plantTo. A leaf of 1 cm at 5 cm from the eye hid a tenth of the image. Their shade stays. Told by the crowns' own test, airTo the farther of the two and
+// airBits what either lets through: a test of its own cost each ray 3 %, asked for or not.
+var<private> plantFrom: f32; var<private> plantTo: f32; var<private> airTo: f32; var<private> airBits: u32;
+fn crownAir(m: i32, t: f32, v: vec3i, base: vec3i, eye: vec3f) -> bool {
+  if (t >= airTo || (u32(P.entries[m].w) & airBits) == 0u) { return false; }
+  let near = t < plantTo && (u32(P.entries[m].w) & airBits & 24u) != 0u;
+  let q = vec3u((v >> vec3u(select(3u, 0u, near))) & vec3i(511)); var h = (q.x * 1597334677u) ^ (q.y * 3812015801u) ^ (q.z * 2246822519u); h = (h ^ (h >> 15u)) * 2246822519u;
+  let k = f32(h >> 16u) / 65535.0;
+  // (a plant's cell whole or not at all: by its middle's distance to the eye, `base` + `eye` in its tree; by each ray's, some were left their edges alone)
+  return (near && distance(vec3f(v - base) + 0.5, eye) < mix(plantFrom, plantTo, k)) || ((u32(P.entries[m].w) & 4u) != 0u && t < mix(crownFrom, crownTo, k));
 }
 // The looks past the 256 of P.looks (the models with a palette of their own, own.rs): at the head of objectSlots, 20 words each: its four rows as
 // P.looks has them, the word of its first layer and how many it has, its tile + 1 and 1 over its size.
@@ -479,7 +486,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
       let info = brickInfo(n.x);
       m = cellIn(info, c);
       // (skipMat -2: the light's rays go through every transparent look; -3 also through the emitters, a light's own: phase 20.2)
-      if (m == skipMat || (skipMat <= -2 && skipThrough(m, skipMat)) || (view.crowns && crownAir(m, t, v))) { m = 0; }
+      if (m == skipMat || (skipMat <= -2 && skipThrough(m, skipMat)) || (view.crowns && crownAir(m, t, v, base, view.frac))) { m = 0; }
       if (m == 0) {
         let bits = info.xy;
         let sb = c >> vec3u(2u); let bit = sb.x + (sb.y << 2u) + (sb.z << 4u);
@@ -489,7 +496,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
         else if ((P.treeFlags & 256) != 0 && blockAir(info, c)) { skip = vec3i(2 << u32(level)); skipLo = lo + ((c & vec3i(~1)) << vec3u(u32(level))); if (STEP_KINDS) { stepKind(5, level); } }
         else { skip = vec3i(1 << u32(level)); skipLo = lo + (c << vec3u(u32(level))); if (STEP_KINDS) { stepKind(6, level); } }
       }
-    } else if (n.x < 0 && -n.x != skipMat && !(skipMat <= -2 && skipThrough(-n.x, skipMat)) && !(view.crowns && crownAir(-n.x, t, v))) { m = -n.x; }
+    } else if (n.x < 0 && -n.x != skipMat && !(skipMat <= -2 && skipThrough(-n.x, skipMat)) && !(view.crowns && crownAir(-n.x, t, v, base, view.frac))) { m = -n.x; }
     if (STEP_KINDS && m > 0) { stepKind(7, level); } else if (STEP_KINDS && !clear && n.x == 0) { stepKind(3, level); }
     // Stored normal of the cell's block of 2³ (smooth matter), else the face.
     var hn = normal; var stored = 0;
@@ -1032,6 +1039,8 @@ fn viewOf(position: vec4f) -> ViewOut {
     t0 = max(0.0, near * 0.998 - 0.02);
   }
   if ((P.treeFlags & 512) != 0) { crownFrom = 100.0 * f32((P.treeFlags >> 16u) & 255); crownTo = 100.0 * f32((P.treeFlags >> 24u) & 127); }
+  // (from + 512 to + 262144 wood, cm)
+  let plants = u32(P.looksOn.w); plantFrom = f32(plants & 511u); plantTo = f32((plants >> 9u) & 511u); airTo = max(crownTo, plantTo); airBits = 4u | select(0u, select(8u, 24u, (plants >> 18u) != 0u), plantTo > 0.0);
   rayBias = -f32(P.treeWrap.w);
   var h = trace(P.eye.xyz, rd, -1, -1, P.farDistance, t0);
   if (h.id >= 0 && h.id != TREE_ID && P.smoothOn > 0) { h.n = smoothNormal(h); }

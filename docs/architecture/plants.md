@@ -101,3 +101,15 @@ A size is resampled once, on a thread: some milliseconds for the bush, some tens
 
 A walk in the wood of `test-plants`: its 139 plants are 139 objects of the static matter when all are solid, 24 as their rules say. What a step costs the walker
 both ways, on an idle machine only: `cargo test --release -p tp-world --test thicket -- --ignored --nocapture`.
+
+## The plants right before the eye: `ClearPlants` (`RenderOptions::clear_plants`, `HostSettings::clear_plants`)
+
+A camera in a crown sees its cells of 1 cm from a few centimetres: a leaf 5 cm away is a cube of a hundred pixels, and what one looks at is behind. They are as fine
+as they can be; nothing finer is to come. Where a game asks for it, the view goes through the terrain's plants (leaves, stems, petals; their wood with `wood`) up to a distance,
+then through fewer and fewer of their cells up to another. The fronds of a generated tree likewise.
+
+- `ClearPlants::BEHIND` (none up to 0.9 m, all from 1.4 m, wood too) for a camera behind its character; `EYES` (0.12 m, 0.35 m, leaves alone) for its eyes: a trunk one stands
+  against stays. A game sets the one its `CameraRig::mode` calls for (`exploration-demo`). None: every plant is drawn.
+- The image alone: their shade stays, and whatever the world knows of them. Rock, walls and objects are never let through, those are the camera's to keep out of.
+- Told in the test of the crowns drawn in fronds (`crownAir`): one of its own cost 3 % of the view's pass, asked for or not; so, 0.02 ms. A cell is whole
+  or not there: by each ray's distance, some kept their edges alone.

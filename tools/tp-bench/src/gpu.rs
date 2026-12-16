@@ -163,6 +163,8 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     renderer.options.view_mode = view_mode;
+    // (`--clear-plants`: the plants right before the eye let through, as for a camera behind its character)
+    renderer.options.clear_plants = crate::has_flag(args, "clear-plants").then_some(tp_render::ClearPlants::BEHIND);
     // (each frame waits for the GPU, as a presented window does with its bounded frame latency: unbounded, the offscreen
     // frames queued up without end and the terrain generator's batches waited behind them, 80 frames each, its foreground
     // left coarse; `--unbounded` as before)
