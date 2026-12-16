@@ -147,6 +147,8 @@ pub struct CharacterController {
     /// Which way it goes up or down in water and on a wall, in place of what the controls say (`Controls::jump` up, `Controls::crouch` down, in
     /// water): -1 sinks one who has no strength left.
     pub rise: Option<f64>,
+    /// Its feet put on the ground as it is under each of them, its knees bent for it, on a slope or a step (default: yes).
+    pub footing: bool,
     /// What was last given: its gait, its motion and pace, whether the jump button was held.
     gait: Option<Gait>,
     moving: Option<[f64; 2]>,
@@ -172,6 +174,7 @@ impl CharacterController {
             climb: None,
             swim: None,
             rise: None,
+            footing: true,
             gait: None,
             moving: None,
             pace: 0.0,
@@ -223,6 +226,8 @@ impl CharacterController {
         let held = actor.and_then(|a| a.max_slope);
         let may = actor.map(|a| a.moves).unwrap_or_default();
         let rose = actor.map_or(0.0, |a| a.rise);
+        // (a model whose legs are not found asks for nothing)
+        let footed = actor.is_some_and(|a| a.made.get("footing") == Some(&Value::Bool(true)));
         let body = actor.is_some_and(|a| a.body.is_some());
         self.embodied &= body || !self.had_body;
         self.had_body = body;
@@ -241,6 +246,10 @@ impl CharacterController {
         }
         if may.swim != self.swim {
             cmd["swim"] = self.swim.map_or(Value::Null, |s| json!({ "depth": s.depth, "surface": s.surface, "under": s.under, "sprint": s.sprint }));
+            any = true;
+        }
+        if footed != self.footing {
+            cmd["footing"] = json!(self.footing);
             any = true;
         }
         if rise != rose {

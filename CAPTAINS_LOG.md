@@ -6032,4 +6032,21 @@ parts: 98 % of it within theirs, 78 % before.
 The suite is now run with the checks of a build without release (debug assertions, overflows): GitHub's refused a test that passed here. Four tests fail on macOS alone
 (`blast_fragments`, `crash_world`, `thicket`, `tp-net`'s `objects`): seen for the first time, not looked into.
 
-Not done: feet that find the ground on a slope; climbing under an overhang and round a corner.
+Not done: climbing under an overhang and round a corner.
+
+### Session 63 — 16/12/2026 : Plants on the Cut Rock of a Given Relief, Feet on a Slope
+
+**A game's ground stayed coarse for as long as one looked**, where its rock is cut on a given zone and plants grow on it. A plant seen from afar looks for its ground down from the highest it
+may be, and that was told by the `slack` of its tile, which holds for every finer level: hundreds of metres by a cliff. Each plant searched as much, eight voxels at a time; the threads that
+make the ground did nothing else. What is searched, and what fills a node, now goes by the heights of the level it reads (`grid_range_here`); what is told empty still counts the slack.
+
+- 1,086 plants on cliffs seen from afar, 300 m of slack: 5,864 ms, 232 ms now; as with none (231: `a_wide_slack_costs_a_plant_nothing`). From near, each where it was to the bit; from
+  afar, one or two of them up to 7 cm elsewhere, the search's steps beginning at another height. What a level tells of itself holds its surface (`what_a_level_tells_of_itself_holds_there`).
+- In flight over the bench's cut land, its slack ten times wider (`TP_LAND_SLACK=10 TP_LAND_ROCK=0.1`): 318,770 nodes where 265,498 were made in the same time.
+  With its own slack, as before (300,898; 299,354).
+- The bench's land had a slack as tight as it could be: that is why it never showed.
+
+**A character's feet find the ground** (`footing`; `docs/architecture/characters.md`). Standing within 1 cm of it on slopes to 0.9, up to 22 cm off by its clips alone; walking within 3 cm. 0.026 ms a step each.
+
+- Smoothed over time, a foot was 9 cm within the slope it walked up: the ground passes under it faster than that. How fast it changes is bounded instead.
+- The test's first land went over its terrain's top, which cuts it flat: the walker seemed 1.7 m off its slope.

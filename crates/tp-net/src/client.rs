@@ -803,7 +803,8 @@ impl NetClient {
                     let h = r.varint()? as u32;
                     let p = [r.svarint()? as f64 / 1000.0, r.svarint()? as f64 / 1000.0, r.svarint()? as f64 / 1000.0];
                     let yaw = f64::from(r.f32()?);
-                    let clip = r.varint()? as usize;
+                    let clip = r.varint()?;
+                    let (clip, footing) = ((clip >> 1) as usize, clip & 1 == 1);
                     let time = f64::from(r.f32()?);
                     let speed = f64::from(r.f32()?);
                     let from = r.svarint()? as i32;
@@ -825,6 +826,7 @@ impl NetClient {
                         riding,
                         grounded: flags & 2 != 0,
                         stance: stance_of(stance, vy).ok_or(FrameError("a character's stance"))?,
+                        footing,
                         capsule,
                         from,
                         from_time,

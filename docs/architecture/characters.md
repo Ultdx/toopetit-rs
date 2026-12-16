@@ -47,6 +47,20 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
 Not done: it stops under an overhang; it goes round no corner of a wall. It costs nothing that shows: 0.06 ms a step of the world, on foot, on a wall or in the sea. The
 scene to try it: `test-shore` (`crates/tp-sdk/tests/moves.rs`, `crates/tp-net/tests/moves.rs`).
 
+## Feet on the ground: `footing` (`models/feet.rs`, `ModelActor::find_its_feet`)
+
+`"footing": true`, given with a character or at any time (`actor/v1`); a player's `CharacterController` asks for it (`footing`, on by default). Each foot goes where the
+ground is under it, its knee bent for it, its sole turned along it; the hips come down for the lower one to reach. All the way standing and walking, less from 1.6 m/s,
+not at all from 4 m/s nor off the ground. Its root, what it walks and what the network tells of it are the same without: each machine finds its characters' feet itself.
+
+- Its legs are found by name: a bone whose name has `foot`, under a shin under a thigh. A model without them is drawn as before.
+- A foot over the edge of what it stands on stays where its clip has it. A step's edge passes under it at 3 m/s at most; a slope walked, as it is.
+- A model whose feet have no part of their own (`humanoid.glb`: their cells are its shins') has its ankles placed, its soles leaning with its shins.
+- `ModelActor::ankles` tells where they are as drawn: footprints, dust, sounds.
+
+Measured (`crates/tp-sdk/tests/feet.rs`): standing on slopes of 0.25 to 0.9, whichever way it looks, each ankle within 1 cm of its height on level ground (up to 22 cm off by its
+clip alone); walking on a slope of 0.5, within 3 cm (7 without). 0.026 ms a step for each character near the eye; beyond, nothing is looked for.
+
 ## `joints: "overlap"` (`models/joints.rs`)
 
 Both parts of a joint hold the cells in the ball around their pivot. A ball turned about its centre fills the same place, so no wedge opens,

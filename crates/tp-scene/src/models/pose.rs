@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use glam::{DQuat, DVec3};
+
 use super::gltf::{TrackPath, rotation_of};
 use super::skeleton::{Bone, Clip, SkeletonData, Track};
 use super::{ModelData, f32s};
@@ -265,6 +267,34 @@ impl Poser {
             }
             let sq = qmul(gq[0], gq[1], gq[2], gq[3], self.ibq[4 * i], self.ibq[4 * i + 1], self.ibq[4 * i + 2], self.ibq[4 * i + 3]);
             q[4 * i..4 * i + 4].copy_from_slice(&sq);
+        }
+    }
+
+    /// Where bone `i`'s head is as it was last posed, in the model's frame before its scale.
+    pub(super) fn place(&self, i: usize) -> DVec3 {
+        DVec3::new(self.gp[3 * i], self.gp[3 * i + 1], self.gp[3 * i + 2])
+    }
+
+    /// The bones of `under` posed again from the clip they were just posed by, each of `turns` turned that much more about its head, what hangs
+    /// from it with it (`feet`).
+    pub(super) fn again(&mut self, under: &[bool], turns: &[(usize, DQuat)], scale: f64, p: &mut [f64], q: &mut [f64]) {
+        let s = Arc::clone(&self.skeleton);
+        for &i in self.order.iter().filter(|&&i| under[i]) {
+            // (a thigh hangs from the hips, which are not in it)
+            let k = s.bones[i].parent as usize;
+            let of = |g: &[f64], i: usize| DQuat::from_xyzw(g[4 * i], g[4 * i + 1], g[4 * i + 2], g[4 * i + 3]);
+            let pq = of(&self.gq, k);
+            let head = self.place(k) + pq * DVec3::new(self.lt[3 * i], self.lt[3 * i + 1], self.lt[3 * i + 2]);
+            let mut gq = pq * of(&self.lr, i);
+            if let Some((_, turn)) = turns.iter().find(|t| t.0 == i) {
+                gq = *turn * gq;
+            }
+            let gq = gq.normalize();
+            self.gp[3 * i..3 * i + 3].copy_from_slice(&head.to_array());
+            self.gq[4 * i..4 * i + 4].copy_from_slice(&gq.to_array());
+            let skin = (gq * DVec3::new(self.ibp[3 * i], self.ibp[3 * i + 1], self.ibp[3 * i + 2]) + head) * scale;
+            p[3 * i..3 * i + 3].copy_from_slice(&skin.to_array());
+            q[4 * i..4 * i + 4].copy_from_slice(&(gq * of(&self.ibq, i)).to_array());
         }
     }
 }

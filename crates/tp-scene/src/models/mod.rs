@@ -12,6 +12,7 @@ pub mod bake;
 pub mod cells;
 pub mod cloth;
 pub mod fbx;
+pub mod feet;
 pub mod gltf;
 pub mod joints;
 pub mod jpeg;

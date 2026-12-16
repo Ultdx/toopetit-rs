@@ -20,6 +20,7 @@ use serde_json::Value;
 use slotmap::SlotMap;
 use tp_math::{hypot2, hypot3, js_cos, js_sin};
 use tp_physics::{Character, Climb, Medium, ObjectId, PhysicsEngine, StaticMatter, Swim, WalkerInput, WalkerState, walk_step};
+use tp_scene::models::feet::{FootPlace, Leg};
 use tp_scene::models::gltf::js_hypot;
 use tp_scene::models::pose::{PartFrames, Poser, decode_skeleton, multiply_q, part_pose, rotate_to, yaw_q};
 use tp_scene::models::skeleton::SkeletonData;
@@ -449,6 +450,38 @@ impl MoveLimits {
     }
 }
 
+/// The feet of a character that stands on the ground as it is under each of them (`footing`), not on the level of its root: how far each goes from where its
+/// clip has it, how far its hips come down for the lower one to reach, all of it little by little.
+#[derive(Debug, Clone)]
+pub struct Footing {
+    legs: Vec<Leg>,
+    places: Vec<FootPlace>,
+    /// The ground under each foot, from its root's level (m).
+    under: Vec<f64>,
+    down: f64,
+    /// Its root at the last step, and how fast it goes (m/s).
+    root: Option<DVec3>,
+    pace: f64,
+}
+
+/// How far over and under its root a foot looks for the ground (m), how far apart its sole's slope is read, the steepest it turns to (m a metre).
+const FOOT_OVER: f64 = 0.4;
+const FOOT_UNDER: f64 = 0.45;
+const SOLE: f64 = 0.09;
+const SOLE_SLOPE: f64 = 0.75;
+/// How fast its hips and its soles come to what they go to (a share a second), how fast the ground under a foot may change (m/s: a slope walked passes under
+/// it as it is, a step's edge in a few images), the pace up to which its feet are all on the ground, and the one from which its clip is left to itself (m/s).
+const FOOT_COMES: f64 = 12.0;
+const FOOT_RISES: f64 = 3.0;
+const FOOT_PACES: [f64; 2] = [1.6, 4.0];
+
+impl Footing {
+    fn of(s: &tp_scene::models::skeleton::SkeletonData) -> Option<Self> {
+        let legs = tp_scene::models::feet::legs_of(s);
+        (!legs.is_empty()).then(|| Self { places: vec![FootPlace::default(); legs.len()], under: vec![0.0; legs.len()], legs, down: 0.0, root: None, pace: 0.0 })
+    }
+}
+
 /// Where a character is and what holds it, as its walker's step left it, or as its server tells it (a mirror's characters of others).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Stance {
@@ -479,7 +512,7 @@ fn normalize_spawn_spec(c: &Value) -> Value {
     if let Some(v) = c.get("position") {
         m.insert("position".into(), v.clone());
     }
-    for key in ["yaw", "clip", "speed", "pace", "boxBudget", "maxSlope"].into_iter().chain(MOVE_LIMITS) {
+    for key in ["yaw", "clip", "speed", "pace", "boxBudget", "maxSlope", "footing"].into_iter().chain(MOVE_LIMITS) {
         if let Some(v) = c.get(key) {
             if !v.is_null() {
                 m.insert(key.into(), v.clone());
@@ -720,6 +753,8 @@ pub struct ModelActor {
     pub moves: MoveLimits,
     pub rise: f64,
     pub stance: Stance,
+    /// Its feet put on the ground under each (`footing`); none: where its clips have them.
+    pub footing: Option<Box<Footing>>,
     /// The player whose walking character carries it (`carrier`: its id, `""` the local player's; `None`: carried by none).
     pub carrier: Option<String>,
     /// The seat it rides (`riding`): its vehicle's object name and the seat's id.
@@ -741,11 +776,15 @@ impl ModelActor {
         let posed = match self.poser.as_mut() {
             Some(ps) => {
                 ps.pose(clip, time, from, from_time, w, self.data.scale, &mut self.skin_p, &mut self.skin_q);
+                if let Some(f) = &self.footing {
+                    ps.plant(&f.legs, &f.places, self.data.scale, &mut self.skin_p, &mut self.skin_q);
+                }
                 true
             }
             None => false,
         };
         let rq = yaw_q(yaw);
+        let p = [p[0], p[1] - self.footing.as_ref().map_or(0.0, |f| f.down), p[2]];
         let mut out = Vec::with_capacity(self.parts.len());
         for k in 0..self.parts.len() {
             let mut pose = part_pose(&self.frames, k, &rq, &p, &self.skin_p, &self.skin_q, posed);
@@ -775,6 +814,78 @@ impl ModelActor {
         let w = if self.fade_left > 0.0 && self.fade > 0.0 { 1.0 - self.fade_left / self.fade } else { 1.0 };
         self.poses_with(self.clip, self.time, from, self.from_time, w, self.p, self.yaw, self.aim, tick as f64)
     }
+    /// Its feet put on the ground from now on, or left where its clips have them (a model whose legs are not found: always).
+    pub fn set_footing(&mut self, on: bool) {
+        if on != self.footing.is_some() {
+            self.footing = on.then(|| self.skeleton.as_deref().and_then(Footing::of).map(Box::new)).flatten();
+        }
+    }
+
+    /// Where its ankles are as it is drawn, left and right as its skeleton has them (m); none without legs. For a game's footprints, dust and sounds: its
+    /// legs are looked for at each call.
+    pub fn ankles(&self) -> Vec<DVec3> {
+        let (Some(s), Some(ps)) = (self.skeleton.as_deref(), self.poser.as_ref()) else { return Vec::new() };
+        let (q, root) = (DQuat::from_array(yaw_q(self.yaw)), DVec3::from_array(self.p) - DVec3::Y * self.footing.as_ref().map_or(0.0, |f| f.down));
+        tp_scene::models::feet::legs_of(s).iter().map(|l| root + q * ps.head(l.foot, self.data.scale)).collect()
+    }
+
+    /// The ground looked for under each foot, where its clip last had them, and its legs brought to it over this step (`Footing`): all the way standing or walking,
+    /// less as it runs, not at all off the ground.
+    pub fn find_its_feet(&mut self, statics: &StaticMatter, dt: f64) {
+        let (Some(f), Some(ps)) = (self.footing.as_deref_mut(), self.poser.as_ref()) else { return };
+        let root = DVec3::from_array(self.p);
+        let pace = f.root.map_or(0.0, |r| (root - r).with_y(0.0).length() / dt);
+        f.pace += (pace - f.pace) * (8.0 * dt).min(1.0);
+        f.root = Some(root);
+        let holds = !self.ragdoll && self.riding.is_none() && self.carrier.is_none() && self.stance.medium == Medium::Ground;
+        let share = if holds { ((FOOT_PACES[1] - f.pace) / (FOOT_PACES[1] - FOOT_PACES[0])).clamp(0.0, 1.0) } else { 0.0 };
+        let mut to = vec![FootPlace::default(); f.legs.len()];
+        if share > 0.0 {
+            let q = DQuat::from_array(yaw_q(self.yaw));
+            let mut cur = statics.cursor();
+            let m = DVec3::new(1.2, 0.0, 1.2);
+            cur.prepare(root - m - DVec3::Y * (FOOT_UNDER + 0.1), root + m + DVec3::Y * (FOOT_OVER + 0.1), true, |_| false, true);
+            let mut ground = |at: DVec3| {
+                let t = cur.ray(DVec3::new(at.x, root.y + FOOT_OVER, at.z), DVec3::NEG_Y, FOOT_OVER + FOOT_UNDER, false)?.t;
+                (t > 1e-6).then_some(FOOT_OVER - t)
+            };
+            for (leg, to) in f.legs.iter().zip(&mut to) {
+                let at = root + q * ps.head(leg.foot, self.data.scale).with_y(0.0);
+                // (over the edge of what it stands on, its foot stays where its clip has it)
+                let Some(under) = ground(at) else { continue };
+                // (its height the mean of the sole's, a cell's steps smoothed; a step's edge is no slope)
+                let (mut sum, mut n) = (under, 1.0);
+                let slopes = [DVec3::X, DVec3::Z].map(|axis| {
+                    let Some((a, b)) = ground(at + q * axis * SOLE).zip(ground(at - q * axis * SOLE)) else { return 0.0 };
+                    let s = (a - b) / (2.0 * SOLE);
+                    if s.abs() > 1.5 {
+                        return 0.0;
+                    }
+                    (sum, n) = (sum + a + b, n + 2.0);
+                    s.clamp(-SOLE_SLOPE, SOLE_SLOPE)
+                });
+                *to = FootPlace { lift: sum / n * share, slope: slopes.map(|s| s * share) };
+            }
+        }
+        for (is, to) in f.under.iter_mut().zip(&to) {
+            *is += (to.lift - *is).clamp(-FOOT_RISES * dt, FOOT_RISES * dt);
+        }
+        let come = (FOOT_COMES * dt).min(1.0);
+        let down = f.under.iter().fold(0.0f64, |d, u| d.max(-u));
+        f.down += (down - f.down) * come;
+        for ((is, to), under) in f.places.iter_mut().zip(&to).zip(&f.under) {
+            // (from its hips as they are now)
+            is.lift = under + f.down;
+            (0..2).for_each(|k| is.slope[k] += (to.slope[k] - is.slope[k]) * come);
+        }
+        // (there, or nearly: where its clips have them, to the bit)
+        if share == 0.0 && f.down < 1e-4 && f.places.iter().all(FootPlace::none) {
+            f.down = 0.0;
+            f.under.fill(0.0);
+            f.places.iter_mut().for_each(|p| *p = FootPlace::default());
+        }
+    }
+
     /// Its aim given to its poser (`aimOf`): its whole turn (yaw about its up, then pitch about its right), a share on each bone.
     fn aim_of(&mut self, aim: Option<[f64; 2]>) {
         let Some(ps) = self.poser.as_mut() else { return };
@@ -1517,7 +1628,9 @@ impl ModelActors {
         let frames = PartFrames::of(&data);
         let n = skeleton.as_ref().map_or(0, |s| s.bones.len());
         let poser = skeleton.as_ref().map(|s| {
-            let bones: Vec<usize> = frames.bones.iter().filter(|&&b| b >= 0).map(|&b| b as usize).collect();
+            // (its feet posed too where no part is theirs, their cells a shin's: `Footing` reads where they are)
+            let feet = tp_scene::models::feet::legs_of(s).into_iter().map(|l| l.foot);
+            let bones: Vec<usize> = frames.bones.iter().filter(|&&b| b >= 0).map(|&b| b as usize).chain(feet).collect();
             Poser::new(Arc::clone(s), &bones)
         });
         let position = spec.get("position").and_then(Value::as_array).map_or([0.0; 3], |a| [0, 1, 2].map(|k| a.get(k).and_then(Value::as_f64).unwrap_or(0.0)));
@@ -1592,6 +1705,7 @@ impl ModelActors {
             },
             rise: 0.0,
             stance: Stance::default(),
+            footing: (spec.get("footing") == Some(&Value::Bool(true))).then(|| skeleton.as_deref().and_then(Footing::of).map(Box::new)).flatten(),
             carrier: None,
             riding: None,
             made: spec.clone(),
@@ -1930,6 +2044,9 @@ impl ModelActors {
         if let Some(b) = a.body.as_mut() {
             b.far = far;
         }
+        if !far {
+            a.find_its_feet(w.statics, dt);
+        }
         if !far || (tick + k as u64) % FAR_EVERY == 0 {
             a.poses = a.poses_now(tick);
         }
@@ -2082,6 +2199,13 @@ impl ModelActors {
                     Some(v) => drop(m.insert(key.into(), v.clone())),
                     None => {}
                 }
+            }
+        }
+        if let Some(on) = c.get("footing") {
+            let on = on == &Value::Bool(true);
+            a.set_footing(on);
+            if let Some(m) = a.made.as_object_mut() {
+                m.insert("footing".into(), Value::Bool(on));
             }
         }
         if let Some(r) = finite(c.get("rise")) {

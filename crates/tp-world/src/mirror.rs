@@ -292,6 +292,8 @@ pub struct ActorState {
     pub riding: Option<(String, String)>,
     pub grounded: bool,
     pub stance: crate::model_actors::Stance,
+    /// Whether its feet are put on the ground (`footing`): each machine finds it for them.
+    pub footing: bool,
     pub capsule: Option<[f64; 2]>,
     /// The clip it fades from (-1: none), that clip's time, the fade's length and what is left of it (s), its aim (yaw, pitch).
     pub from: i32,
@@ -322,6 +324,7 @@ impl VoxelWorld {
             riding: a.riding.clone(),
             grounded: a.body.as_ref().is_none_or(|b| b.state.grounded),
             stance: a.stance,
+            footing: a.footing.is_some(),
             capsule: a.capsule,
             from: a.from,
             from_time: a.from_time,
@@ -374,6 +377,7 @@ impl VoxelWorld {
         a.time = s.time;
         a.speed = s.speed;
         a.stance = s.stance;
+        a.set_footing(s.footing);
         a.capsule = s.capsule;
         a.from = s.from;
         a.from_time = s.from_time;
@@ -431,7 +435,7 @@ impl VoxelWorld {
     fn mirror_actors(&mut self, dt: f64) {
         let own: Vec<String> = self.mirror.as_ref().map(|m| m.own_actors.iter().cloned().collect()).unwrap_or_default();
         let tick = self.tick;
-        for id in own {
+        for id in own.clone() {
             let Some(i) = self.model_actors.index_of(&id) else { continue };
             if self.model_actors.list[i].ragdoll || self.model_actors.list[i].riding.is_some() {
                 continue;
@@ -467,7 +471,13 @@ impl VoxelWorld {
                 f.roots.pop_front();
             }
         }
+        let focus = self.focus;
         for i in 0..self.model_actors.list.len() {
+            let a = &mut self.model_actors.list[i];
+            // (its own stepped already)
+            if a.footing.is_some() && !own.contains(&a.id) && (DVec3::from_array(a.p) - focus).with_y(0.0).length() < crate::model_actors::FAR {
+                a.find_its_feet(&self.static_matter, dt);
+            }
             if self.model_actors.list[i].riding.is_none() {
                 self.pose_actor(i, tick);
             }

@@ -53,6 +53,10 @@ fn goes(at: [f64; 2], x: f64, seconds: usize, lag: u64) -> Option<([Vec<Medium>;
         let server = of[0].as_ref().unwrap().feet;
         worst = worst.max(past.iter().map(|p| p.distance(server)).fold(f64::INFINITY, f64::min));
     }
+    // (its feet put on the ground by each of them: asked for once the server had told of it)
+    for (w, id) in [(&g.server_world, "player__1"), (&g.clients[0].1, "player"), (&g.clients[1].1, "player__1")] {
+        assert!(w.model_actors.list.iter().find(|a| a.id == id).unwrap().footing.is_some(), "{id}'s feet");
+    }
     let m = g.clients[0].1.mirror.as_ref().unwrap();
     println!("from {at:?}, {lag} steps of lag: {was:?}, {worst:.3} m off at most, {} corrections of {:.3} m together", m.corrections, m.corrected_m);
     Some((was, worst, m.corrected_m))

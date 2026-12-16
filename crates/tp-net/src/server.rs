@@ -829,6 +829,7 @@ struct ActorKey {
     fading: bool,
     flags: u8,
     stance: [u8; 3],
+    footing: bool,
     aim: Option<[i32; 2]>,
     limbs: [u64; 2],
 }
@@ -844,6 +845,7 @@ fn actor_key(a: &tp_world::mirror::ActorState) -> ActorKey {
         fading: a.fade_left > 0.0,
         flags,
         stance: stance_bytes(&a.stance),
+        footing: a.footing,
         aim: a.aim.map(|x| [(x[0] * 10.0).round() as i32, (x[1] * 10.0).round() as i32]),
         limbs: a.limbs,
     }
@@ -2028,7 +2030,8 @@ impl NetServer {
                         w.svarint((v * 1000.0).round() as i64);
                     }
                     w.f32(a.yaw as f32);
-                    w.varint(a.clip as u64);
+                    // (with whether its feet are put on the ground)
+                    w.varint((a.clip as u64) << 1 | u64::from(a.footing));
                     w.f32(a.time as f32);
                     w.f32(a.speed as f32);
                     w.svarint(i64::from(a.from));

@@ -174,6 +174,7 @@ written again.
 | Objects and actors gone | `end`, `gone` | `gone` | `gone`, `actors-gone` |
 | Vehicles (made, wheels, riders) | `vehicle`, `vehicles` | both | `vehicles` (riders with their players) |
 | Actors, limp ones, cut parts | `actors`, `poses` | spawned as they are | `actors`, `part/…`; players' characters with their players |
+| Their feet on the ground (`footing`) | whether they are asked for, in `actors` (the lowest bit of their clip's number); where they are, found by each machine | the same | whether, in `actors`; found again |
 | Soft lattices | `soft` | `soft` | in `obj/…` |
 | Machines | `poses` | `poses` | `machines` |
 | Water, lava, lakes, caves | its own, held to the server's | `water` log, tiles, `caves` | `water/…`, `water-log`, `basins`, `caves` |
