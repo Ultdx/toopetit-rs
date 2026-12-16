@@ -1,16 +1,17 @@
 //! A map of heights and zones read tile by tile: what a game gives (`GivenRelief`) in place of a map held whole (`HeightGrid::data`), where no
 //! memory would hold it. The same readers (`grid_at`, `grid_range`, the zones') ask one or the other.
 //!
-//! **No lock at a reading:** a tile is made once, by who asks for it first (the others wait for that one), never changes, and is found by two
-//! steps in tables that only ever fill (`OnceLock`). Nothing is let go yet: what was made stays as long as the map.
+//! **No lock at a reading:** a tile is made once, by who asks for it first (the others wait for that one), and never changes; each thread holds
+//! those it read last. What nobody reads any more is let go ([`crate::tile_table`]), and made again, the same, if it is asked again.
 //!
 //! **Read as finely as it is seen:** what is made of cells of `s` voxels reads the level whose nodes are at most `COARSE * s` apart
 //! (`MapTiles::level_for`), the same on the processor and on the card. Columns, bodies and questions read level 0.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
 
 use crate::error::SceneError;
+use crate::tile_table::{Table, held_by_threads};
 
 /// Nodes a side of a tile, without its border.
 pub const TILE_NODES: i32 = 1 << TILE_BITS;
@@ -28,8 +29,6 @@ const ZONE_BITS: u32 = 4;
 const COARSE: i32 = 2;
 /// How far a zone's weight at a finer level may stand from a coarser tile's at the same place: what `GivenRelief::tile` promises.
 pub const ZONE_SLACK: i32 = 32;
-/// Tiles a side of a table's page.
-const PAGE: usize = 32;
 
 /// Tile `(x, z)` of level `level`: its nodes `step << level` voxels apart, its first one `TILE_NODES` of these times `x` and `z` from the
 /// relief's first corner.
@@ -193,36 +192,10 @@ struct Level {
     tiles: [i32; 2],
 }
 
-type Page<T> = Box<[OnceLock<Box<T>>]>;
+held_by_threads!(MadeTile);
 
-/// What is made once of each tile of a map, every level's: found by two steps in tables that only ever fill.
-pub(crate) struct Table<T> {
-    /// By level, its pages and how many along x.
-    levels: Vec<(Box<[OnceLock<Page<T>>]>, usize)>,
-}
-
-impl<T> Table<T> {
-    fn new(levels: &[Level]) -> Self {
-        let pages = |l: &Level| l.tiles.map(|n| (n as usize).div_ceil(PAGE));
-        Self { levels: levels.iter().map(|l| ((0..pages(l)[0] * pages(l)[1]).map(|_| OnceLock::new()).collect(), pages(l)[0])).collect() }
-    }
-
-    /// What is made of tile `at`, here if it was not: `make` asks no other of this table.
-    #[inline]
-    pub(crate) fn get(&self, at: TileAt, make: impl FnOnce() -> Box<T>) -> &T {
-        let (pages, across) = &self.levels[at.level as usize];
-        let (x, z) = (at.x as usize, at.z as usize);
-        let page = pages[x / PAGE + across * (z / PAGE)].get_or_init(|| (0..PAGE * PAGE).map(|_| OnceLock::new()).collect());
-        page[x % PAGE + PAGE * (z % PAGE)].get_or_init(make)
-    }
-
-    /// Whether it is made, hence read without a wait.
-    pub(crate) fn there(&self, at: TileAt) -> bool {
-        let (pages, across) = &self.levels[at.level as usize];
-        let (x, z) = (at.x as usize, at.z as usize);
-        pages[x / PAGE + across * (z / PAGE)].get().is_some_and(|p| p[x % PAGE + PAGE * (z % PAGE)].get().is_some())
-    }
-}
+/// The tiles kept at least: some 70 MB of them.
+const TILES_KEPT: usize = 2_048;
 
 /// The tiles of a given relief, made as they are asked.
 pub struct MapTiles {
@@ -265,12 +238,7 @@ impl MapTiles {
             let tiles = nodes.map(|n| (n + TILE_NODES - 1) >> TILE_BITS);
             levels.push(Level { nodes, tiles });
         }
-        Ok(Self { source, nodes, zones, tiles: Table::new(&levels), levels, made: AtomicUsize::new(0) })
-    }
-
-    /// A table for what else is made of each of its tiles.
-    pub(crate) fn table<T>(&self) -> Table<T> {
-        Table::new(&self.levels)
+        Ok(Self { source, nodes, zones, tiles: Table::new(TILES_KEPT), levels, made: AtomicUsize::new(0) })
     }
 
     /// How many zones it gives.
@@ -308,17 +276,22 @@ impl MapTiles {
         (1..self.levels.len() as u32).take_while(|&l| step << l <= most).last().unwrap_or(0)
     }
 
-    /// The tiles made so far.
+    /// The tiles made so far, those made again counted again.
     pub fn made(&self) -> usize {
         self.made.load(Ordering::Relaxed)
     }
 
-    /// Tile `(x, z)` of a level: one of the map's.
+    /// The tiles there now.
+    pub fn kept(&self) -> usize {
+        self.tiles.count()
+    }
+
+    /// `read` of tile `(x, z)` of a level, one of the map's: it reads no other.
     #[inline]
-    fn tile(&self, level: usize, x: i32, z: i32) -> &MadeTile {
+    fn tile<R>(&self, level: usize, x: i32, z: i32, read: impl FnOnce(&MadeTile) -> R) -> R {
         debug_assert!(x >= 0 && z >= 0 && x < self.levels[level].tiles[0] && z < self.levels[level].tiles[1], "tile {x}, {z} of level {level}");
         let at = TileAt { level: level as u8, x, z };
-        self.tiles.get(at, || self.make(at))
+        self.tiles.with(at, || self.make(at), read)
     }
 
     /// Whether a tile is made, hence read without a wait.
@@ -328,7 +301,7 @@ impl MapTiles {
 
     /// Tile `at` made here if it was not.
     pub fn prepare(&self, at: TileAt) {
-        self.tile(at.level as usize, at.x, at.z);
+        self.tile(at.level as usize, at.x, at.z, |_| ());
     }
 
     /// Those tiles made now where they were not, on every thread.
@@ -338,30 +311,31 @@ impl MapTiles {
 
     /// Whether zone `k` is somewhere in tile `at`.
     pub(crate) fn zone_in(&self, at: TileAt, k: usize) -> bool {
-        self.tile(at.level as usize, at.x, at.z).zone_at[k] != NONE
+        self.tile(at.level as usize, at.x, at.z, |t| t.zone_at[k] != NONE)
     }
 
     /// Tile `at` as the card reads it (`TILE_WORDS` words, then `ZONE_BYTES` for each of the map's zones): its heights, the least then the
     /// most of its blocks, its slack; a zone's nodes then the least and the most of its blocks, nothing where it is nowhere. Made here if it
     /// was not.
     pub fn words(&self, at: TileAt, heights: &mut Vec<f32>, zones: &mut Vec<u8>) {
-        let t = self.tile(at.level as usize, at.x, at.z);
-        for part in [&t.heights[..], &t.least, &t.most, &t.slack] {
-            heights.extend_from_slice(part);
-        }
-        for &z in &t.zone_at {
-            MadeZone::send((z != NONE).then(|| &t.zones[z as usize]), zones);
-        }
+        self.tile(at.level as usize, at.x, at.z, |t| {
+            for part in [&t.heights[..], &t.least, &t.most, &t.slack] {
+                heights.extend_from_slice(part);
+            }
+            for &z in &t.zone_at {
+                MadeZone::send((z != NONE).then(|| &t.zones[z as usize]), zones);
+            }
+        })
     }
 
     #[cold]
-    fn make(&self, at: TileAt) -> Box<MadeTile> {
+    fn make(&self, at: TileAt) -> MadeTile {
         self.made.fetch_add(1, Ordering::Relaxed);
         let mut t = ReliefTile::default();
         self.source.tile(at, &mut t);
         assert!(t.heights.len() == TILE_SIDE * TILE_SIDE, "a given relief's tile {at:?}: {} heights, expected {}", t.heights.len(), TILE_SIDE * TILE_SIDE);
         assert!(t.heights.iter().chain(&t.slack).all(|v| v.is_finite()), "a given relief's tile {at:?}: a height or a slack that is no number");
-        let mut made = Box::new(MadeTile {
+        let mut made = MadeTile {
             heights: [0.0; TILE_SIDE * TILE_SIDE],
             least: [0.0; blocks(TILE_BITS)],
             most: [0.0; blocks(TILE_BITS)],
@@ -369,7 +343,7 @@ impl MapTiles {
             whole: [0.0; 2],
             zone_at: vec![NONE; self.zones].into(),
             zones: Vec::with_capacity(t.zones.len()),
-        });
+        };
         made.heights.copy_from_slice(&t.heights);
         let h = &mut made.heights;
         let node = |i: i32, j: i32| (i + TILE_BORDER) as usize + TILE_SIDE * (j + TILE_BORDER) as usize;
@@ -403,13 +377,12 @@ impl MapTiles {
         made
     }
 
-    /// The heights of the tile that has node `(i, j)` of a level, one of the map's, and where it is among them: those up to `TILE_BORDER`
-    /// nodes from it are around it, `TILE_SIDE` to a row.
+    /// `read` of the heights of the tile that has node `(i, j)` of a level, one of the map's, and of where it is among them: those up to
+    /// `TILE_BORDER` nodes from it are around it, `TILE_SIDE` to a row.
     #[inline]
-    pub(crate) fn around(&self, level: u32, i: i32, j: i32) -> (&[f32; TILE_SIDE * TILE_SIDE], usize) {
-        let t = self.tile(level as usize, i >> TILE_BITS, j >> TILE_BITS);
+    pub(crate) fn around<R>(&self, level: u32, i: i32, j: i32, read: impl FnOnce(&[f32; TILE_SIDE * TILE_SIDE], usize) -> R) -> R {
         let at = ((i & (TILE_NODES - 1)) + TILE_BORDER) as usize + TILE_SIDE * ((j & (TILE_NODES - 1)) + TILE_BORDER) as usize;
-        (&t.heights, at)
+        self.tile(level as usize, i >> TILE_BITS, j >> TILE_BITS, |t| read(&t.heights, at))
     }
 
     /// What the surface between nodes `a` and `b` of a level (some of the map's) stands between, at this level and at every finer one: from
@@ -423,17 +396,18 @@ impl MapTiles {
         for j in (a[1] >> up)..=(b[1] >> up) {
             for i in (a[0] >> up)..=(b[0] >> up) {
                 let [least, most] = if up > TILE_BITS {
-                    self.tile((level + up - TILE_BITS) as usize, i, j).whole
+                    self.tile((level + up - TILE_BITS) as usize, i, j, |t| t.whole)
                 } else {
                     let sh = TILE_BITS - up;
-                    let t = self.tile(level as usize, i >> sh, j >> sh);
-                    slack = [slack[0].max(t.slack[0]), slack[1].max(t.slack[1])];
-                    if up == 0 {
-                        [t.heights[((i & (TILE_NODES - 1)) + TILE_BORDER) as usize + TILE_SIDE * ((j & (TILE_NODES - 1)) + TILE_BORDER) as usize]; 2]
-                    } else {
-                        let at = blocks_at(TILE_BITS, up) + (i & ((1 << sh) - 1)) as usize + ((j & ((1 << sh) - 1)) as usize) * (1 << sh);
-                        [t.least[at], t.most[at]]
-                    }
+                    self.tile(level as usize, i >> sh, j >> sh, |t| {
+                        slack = [slack[0].max(t.slack[0]), slack[1].max(t.slack[1])];
+                        if up == 0 {
+                            [t.heights[((i & (TILE_NODES - 1)) + TILE_BORDER) as usize + TILE_SIDE * ((j & (TILE_NODES - 1)) + TILE_BORDER) as usize]; 2]
+                        } else {
+                            let at = blocks_at(TILE_BITS, up) + (i & ((1 << sh) - 1)) as usize + ((j & ((1 << sh) - 1)) as usize) * (1 << sh);
+                            [t.least[at], t.most[at]]
+                        }
+                    })
                 };
                 (lo, hi) = (lo.min(least), hi.max(most));
             }
@@ -444,11 +418,10 @@ impl MapTiles {
     /// Zone `k`'s weights at its nodes `(i, j)`, `(i + 1, j)`, `(i, j + 1)` and `(i + 1, j + 1)` of a level, the first one of the map's.
     #[inline]
     pub(crate) fn zone_cell(&self, level: u32, k: usize, i: i32, j: i32) -> [u8; 4] {
-        let t = self.tile(level as usize, i >> ZONE_BITS, j >> ZONE_BITS);
-        match t.zone_at[k] {
+        self.tile(level as usize, i >> ZONE_BITS, j >> ZONE_BITS, |t| match t.zone_at[k] {
             NONE => [0; 4],
             z => t.zones[z as usize].cell(i, j),
-        }
+        })
     }
 
     /// Zone `k`'s least and most over block `(i, j)` of `2^up` of its nodes a side of a level, at every finer one too: larger than a tile,
@@ -458,12 +431,11 @@ impl MapTiles {
             return if self.zone_in(TileAt { level: (level + up - ZONE_BITS) as u8, x: i, z: j }, k) { [0, 255] } else { [0, 0] };
         }
         let sh = ZONE_BITS - up;
-        let t = self.tile(level as usize, i >> sh, j >> sh);
-        let z = t.zone_at[k];
-        if z == NONE {
-            return [0, 0];
-        }
-        let [lo, hi] = t.zones[z as usize].block(up, i, j);
+        let block = self.tile(level as usize, i >> sh, j >> sh, |t| match t.zone_at[k] {
+            NONE => None,
+            z => Some(t.zones[z as usize].block(up, i, j)),
+        });
+        let Some([lo, hi]) = block else { return [0, 0] };
         let slack = if level == 0 { 0 } else { ZONE_SLACK };
         [(lo as i32 - slack).max(0), (hi as i32 + slack).min(255)]
     }

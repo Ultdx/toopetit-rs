@@ -24,7 +24,7 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
   then be stood on at several heights: ask `top_at`, `ledges_at` or the world's queries, never `height_at` alone. `top_at` costs 120 µs on a
   cliff: what is asked at each step or of each body takes `top_most_at`, a bound (0.2 µs).
 - **A map the game gives by tiles** (`GivenRelief`, `terrain.md`) is read as coarsely as it is seen (`MapTiles::level_for`): what looks far or every
-  metre asks `height_at_scale` or `given_bounds`, never `height_at_world`, whose finest tiles are 8 m a side.
+  metre asks `height_at_scale` or `given_bounds`, never `height_at_world`, whose finest tiles are 8 m a side. Its tiles are let go: read within `MapTiles::tile`'s closure, never kept.
 - **Characters** (`docs/architecture/characters.md`): the world has their rigid parts alone. A skin that bends and the cloth are the renderer's
   (`tp_render::skins`, `cloth`): never in a query, a blow, the network or a save, never read back from the GPU.
 - **Matters** (`docs/architecture/palette.md`): a cell is a byte, always an entry of the world's palette. A model may have a palette of its own,

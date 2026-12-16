@@ -202,15 +202,18 @@ zones. Told by the level whose nodes are 64 voxels apart at most, or by the tile
 same guides, and none of the finest heights is made for them. How much rock stands about a place is kept by tiles of its own, so a place has one
 answer whichever tile asks. The map alone is read there, not its rivers nor its curves. One recipe at most moves walls where one stands on a given
 zone (where two rocks meet is worked out over the whole of their zones); slabs may have others. As everywhere, the zone should fade out over as far
-as the rock is deep: cut off within a cell, a wall ends there. Fifty metres of cliffs by tiles or held whole cost the same to make, and look the same.
+as the rock is deep: cut off within a cell, a wall ends there. By tiles or held whole, the rock looks the same; a
+node of it costs the processor the same, the card 5 to 8 % more.
 
 **What it does not do:** zones by slope or shore are read by the finest tiles over their whole box: a box as large as what is near. A plant is drawn from its column and its number, the same
 at every level, but stands or not by the ground it is read on: at the edge of its zone or of its slopes, one seen from near may be missing from afar.
 
-**Nothing is let go of what was made yet** (30 KB a tile, half a KB more for each zone in it): 1.5 km of flight made 5,400, 160 MB. A long journey needs it.
+**What nobody reads any more is let go** (`tile_table.rs`): 2,048 tiles are kept at least (30 KB each, half a KB more for each zone in it), those asked
+longest ago let go as others are made; where what is read at once is more, the room grows, and is given back later. A tile asked again is made
+again, the same: `GivenRelief::tile` must answer the same question the same way. 8 km of flight made 17,100 tiles and kept 2,300.
 
 Held whole or given, the same map makes the same matter (`tests/given_relief.rs` of `tp-scene`, `tp-render` and `tp-world`). A reading takes no lock
-(`MapTiles`: tables that only fill). A column costs what it did by either way, a node of the card 2.5 % more by tiles. `tp-bench`'s scene `given-land` (`tools/tp-bench/src/given.rs`)
+(`MapTiles`: each thread holds the sixteen it read last). A column costs what it did by either way, a node of the card 2.5 % more by tiles. `tp-bench`'s scene `given-land` (`tools/tp-bench/src/given.rs`)
 is a land of 24 km made up as it is read; `given-land-whole`, 240 m of it held whole; `given-land-rocks`, with displaced rock and stones; `given-land-cliffs`, with rock and slabs on
 zones it gives, about a needle of 140 m (`given-land-cliffs-whole`: held whole);
 `TP_TILE_MS=12` makes its tiles as slow as a game's may be, and what it tells counts those the frames waited for.

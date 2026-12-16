@@ -30,7 +30,7 @@ pub(crate) struct CardTiles {
     of: FxHashMap<TileAt, u32>,
     batch: u64,
     /// Those being made on the background threads (`ready`).
-    asked: Mutex<FxHashSet<TileAt>>,
+    asked: Arc<Mutex<FxHashSet<TileAt>>>,
     most: usize,
     heights_made: Vec<f32>,
     zones_made: Vec<u8>,
@@ -59,7 +59,7 @@ impl CardTiles {
             places: vec![(None, 0); places],
             of: FxHashMap::default(),
             batch: 0,
-            asked: Mutex::default(),
+            asked: Arc::default(),
             most,
             heights_made: Vec::with_capacity(TILE_WORDS),
             zones_made: Vec::with_capacity(zones * ZONE_BYTES),
@@ -113,12 +113,14 @@ impl CardTiles {
         for t in tiles.iter().filter(|&t| !map.ready(t) || self.guides.as_ref().is_some_and(|g| !g.ready(t))) {
             all = false;
             if self.asked.lock().unwrap_or_else(|e| e.into_inner()).insert(t) {
-                let (map, guides) = (Arc::clone(map), self.guides.clone());
+                let (map, guides, asked) = (Arc::clone(map), self.guides.clone(), Arc::clone(&self.asked));
                 tp_scene::background::spawn(move || {
                     map.prepare(t);
                     if let Some(g) = guides {
                         g.prepare(t);
                     }
+                    // (let go later, it is asked again)
+                    asked.lock().unwrap_or_else(|e| e.into_inner()).remove(&t);
                 });
             }
         }

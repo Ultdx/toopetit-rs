@@ -5974,3 +5974,31 @@ plants name a zone that comes with the relief was refused at its loading.
 Not done: **the tiles made are never let go** (160 MB for that flight), the next thing to do before long journeys; `displacement` on a given zone; zones by slope over a whole land.
 
 The suite: 627 passed, 21 ignored, none failed; shaders 62/62; `gen-parity` as before.
+
+### Session 61 — 16/12/2026 : A Map Read Tile by Tile, Its Rock and Its Memory
+
+**Rock cut in volume on a zone the relief gives** (`guides.rs`). Refused until now: which way the walls face was made over the whole of the zone, once.
+It is made by tiles and levels, as they are asked, and goes to the card after the tile's own zones; the shader changes by one line. Told by the
+level whose nodes are 64 voxels apart at most: the levels seen from near share their guides, and no fine tile is made for them.
+
+On `given-land-cliffs` (24 km, rock and slabs wherever the land is steep or flat; needles of 140 m):
+
+- **The same rock on both sides:** 3 to 423 cells of 16 to 27 million apart, levels 0 to 8, on a needle, 19 km away and in a corner of the land; nothing
+  told sure that is not. Held whole or by tiles, the same picture but for the tip of a needle, blunted by the levels seen from afar. A node
+  costs the processor the same (35.8 and 35.9 s for 1,296), the card 5 to 8 % more.
+- **5,651 tiles made by the frames' thread, at first:** whether the rock may move in a node was asked of the finest tiles, however far the node. Asked at the node's
+  own scale: 18, all before the first frame.
+- **The coarse probes cut the rock of the land's middle** for nothing, tile after tile: 0.8 s of the opening with tiles of 12 ms. It opens in 1.9 s now,
+  as without rock; 10 s of flight at 60 m/s, no tile waited for.
+
+**What nobody reads any more is let go** (`tile_table.rs`). Each thread holds the sixteen tiles it read last, so a reading still takes no lock; the table keeps
+2,048, those asked longest ago let go as others are made.
+
+- 8 km at 80 m/s: 17,100 tiles made, 2,268 kept; the process stands at 1,768 MB for the last minute, where it went from 1,942 to 2,113 and on. One tile in a hundred
+  is made twice. 6 km along the ground: 1,470 MB from the fortieth second to the end, no hole in the pictures.
+- A column: 10.13 ms held whole, 10.20 by tiles; on six threads 21.7, 21.9.
+- Let go by what was read in the last turn alone, a land that reads more at once than is kept made the same tiles over and over (a test found it): a tile asked again soon
+  after it was let go now makes room for one more.
+
+Not done: two recipes that move walls where one stands on a given zone (refused, and told so); zones by slope over a whole land; the guides read the map alone, not its
+rivers nor its curves.

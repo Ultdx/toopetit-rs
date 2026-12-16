@@ -1368,6 +1368,11 @@ impl TerrainChunkJob {
         self.probe_for(s)?.given_bounds(lo[0], hi[0], lo[1], hi[1])
     }
 
+    /// The tiles of a given relief it reads (requires [`Self::warm_probe`]).
+    pub fn given_tiles(&self) -> Option<&Arc<crate::map_tiles::MapTiles>> {
+        self.probe.as_ref()?.height_grid()?.tiles.as_ref()
+    }
+
     /// The probe that reads as cells of `s` voxels do.
     fn probe_for(&self, s: i32) -> Option<&TerrainGenerator> {
         match self.level_for(s) {

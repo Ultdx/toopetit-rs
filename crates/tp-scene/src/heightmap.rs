@@ -506,10 +506,7 @@ fn grid_node(g: &HeightGrid, i: i32, j: i32) -> f64 {
     };
     match &g.tiles {
         None => g.data[ci as usize + g.nx * cj as usize] as f64,
-        Some(t) => {
-            let (h, at) = t.around(g.level, ci, cj);
-            h[at] as f64
-        }
+        Some(t) => t.around(g.level, ci, cj, |h, at| h[at] as f64),
     }
 }
 
@@ -549,8 +546,7 @@ fn straight_at(g: &HeightGrid, wx: f64, wz: f64, facets: bool) -> f64 {
     let (a, b, c, d) = match &g.tiles {
         // (the four in one tile)
         Some(t) if i >= 0 && j >= 0 && i < g.nx as i32 && j < g.nz as i32 => {
-            let (h, at) = t.around(g.level, i, j);
-            (h[at] as f64, h[at + 1] as f64, h[at + TILE_SIDE] as f64, h[at + TILE_SIDE + 1] as f64)
+            t.around(g.level, i, j, |h, at| (h[at] as f64, h[at + 1] as f64, h[at + TILE_SIDE] as f64, h[at + TILE_SIDE + 1] as f64))
         }
         _ => (grid_node(g, i, j), grid_node(g, i + 1, j), grid_node(g, i, j + 1), grid_node(g, i + 1, j + 1)),
     };
@@ -580,8 +576,7 @@ fn spline_at(g: &HeightGrid, wx: f64, wz: f64) -> f64 {
     match &g.tiles {
         // (the nine in one tile)
         Some(t) if i >= 0 && j >= 0 && i < g.nx as i32 && j < g.nz as i32 => {
-            let (h, at) = t.around(g.level, i, j);
-            spline(ux - i as f64, uz - j as f64, |di, dj| h[(at as i32 + di + TILE_SIDE as i32 * dj) as usize] as f64)
+            t.around(g.level, i, j, |h, at| spline(ux - i as f64, uz - j as f64, |di, dj| h[(at as i32 + di + TILE_SIDE as i32 * dj) as usize] as f64))
         }
         _ => spline(ux - i as f64, uz - j as f64, |di, dj| grid_node(g, i + di, j + dj)),
     }

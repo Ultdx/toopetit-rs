@@ -18,13 +18,21 @@ use std::sync::{Arc, Mutex, Weak};
 
 use crate::displacement::{DisplacementSpecs, Facing, GUIDE_CELL, SLOPE_REACH, Thickness, floor_id, floor_left, guide_id};
 use crate::heightmap::{HeightGrid, grid_at};
-use crate::map_tiles::{MadeZone, MapTiles, TILE_NODES, Table, TileAt, ZONE_SIDE, ZONE_STRIDE, each};
+use crate::map_tiles::{MadeZone, MapTiles, TILE_NODES, TileAt, ZONE_SIDE, ZONE_STRIDE, each};
+use crate::tile_table::{Table, held_by_threads};
 use crate::zones::{GpuZoneHead, ZoneMaps, zone_weight};
 
 /// How far the rock bears to be moved at each node of a tile ([`Thickness`]).
-type Bears = [f32; (TILE_NODES * TILE_NODES) as usize];
+struct Bears([f32; (TILE_NODES * TILE_NODES) as usize]);
 /// The zones made of a tile, in the order of their heads; none where its recipe's zone is not in the tile.
-type Made = Vec<Option<MadeZone>>;
+struct Guides(Vec<Option<MadeZone>>);
+
+held_by_threads!(Bears);
+held_by_threads!(Guides);
+
+/// Those kept at least: 8 MB of what the rock bears, 3 of the zones.
+const BEARS_KEPT: usize = 512;
+const GUIDES_KEPT: usize = 2_048;
 
 /// A recipe that moves walls.
 struct Walls {
@@ -56,7 +64,7 @@ pub struct GuideTiles {
     walls: Option<Walls>,
     floors: Vec<Floor>,
     bears: Table<Bears>,
-    made: Table<Made>,
+    made: Table<Guides>,
 }
 
 impl std::fmt::Debug for GuideTiles {
@@ -109,7 +117,7 @@ impl GuideTiles {
                 })
                 .collect();
             let least = (0..map.levels()).take_while(|&l| levels[l as usize].0.step <= GUIDE_CELL).last().unwrap_or(0);
-            let made = Arc::new(GuideTiles { map: Arc::clone(map), specs: specs.clone(), levels, least, walls, floors, bears: map.table(), made: map.table() });
+            let made = Arc::new(GuideTiles { map: Arc::clone(map), specs: specs.clone(), levels, least, walls, floors, bears: Table::new(BEARS_KEPT), made: Table::new(GUIDES_KEPT) });
             kept.push(Arc::downgrade(&made));
             made
         });
@@ -157,23 +165,23 @@ impl GuideTiles {
         for j in span(z, g.z0, g.nz) {
             for i in span(x, g.x0, g.nx) {
                 let t = TileAt { level: source as u8, x: i.div_euclid(TILE_NODES), z: j.div_euclid(TILE_NODES) };
-                let of = self.bears.get(t, || self.make_bears(depths, t));
-                least = least.min(of[(i.rem_euclid(TILE_NODES) + TILE_NODES * j.rem_euclid(TILE_NODES)) as usize]);
+                let k = (i.rem_euclid(TILE_NODES) + TILE_NODES * j.rem_euclid(TILE_NODES)) as usize;
+                least = least.min(self.bears.with(t, || self.make_bears(depths, t), |of| of.0[k]));
             }
         }
         least as f64
     }
 
     #[cold]
-    fn make_bears(&self, depths: f64, at: TileAt) -> Box<Bears> {
+    fn make_bears(&self, depths: f64, at: TileAt) -> Bears {
         let g = &self.levels[at.level as usize].0;
         let more = Thickness::margin(depths, g.step);
         let first = [g.x0 + (at.x * TILE_NODES - more) * g.step, g.z0 + (at.z * TILE_NODES - more) * g.step];
         let n = TILE_NODES + 2 * more;
         let heights = (0..n * n).map(|k| grid_at(g, (first[0] + k % n * g.step) as f64, (first[1] + k / n * g.step) as f64) as f32).collect();
         let t = Thickness::new(first, [n as usize; 2], g.step, depths, heights);
-        let mut own: Box<Bears> = Box::new([0.0; (TILE_NODES * TILE_NODES) as usize]);
-        for (k, v) in own.iter_mut().enumerate() {
+        let mut own = Bears([0.0; (TILE_NODES * TILE_NODES) as usize]);
+        for (k, v) in own.0.iter_mut().enumerate() {
             let k = k as i32;
             *v = t.bears[(k % TILE_NODES + more + n * (k / TILE_NODES + more)) as usize];
         }
@@ -181,7 +189,7 @@ impl GuideTiles {
     }
 
     #[cold]
-    fn make(&self, at: TileAt) -> Box<Made> {
+    fn make(&self, at: TileAt) -> Guides {
         let level = at.level as u32;
         let source = self.source(level);
         let (own, maps) = &self.levels[level as usize];
@@ -192,7 +200,7 @@ impl GuideTiles {
         let place = |k: i32| [own.x0 + (at.x * (side - 1) + k % side) * cell, own.z0 + (at.z * (side - 1) + k / side) * cell];
         // (what a finer level says is not told by this one)
         let zone = |nodes: &[u8]| if level == 0 { MadeZone::new(nodes) } else { MadeZone::new(nodes).unbound() };
-        let mut made: Made = Vec::with_capacity(self.zones());
+        let mut made = Vec::with_capacity(self.zones());
         if let Some(w) = &self.walls {
             if !self.map.zone_in(at, w.zone) {
                 made.extend([None, None]);
@@ -224,11 +232,12 @@ impl GuideTiles {
                 zone(&told.collect::<Vec<u8>>())
             }));
         }
-        Box::new(made)
+        Guides(made)
     }
 
-    fn of(&self, at: TileAt) -> &Made {
-        self.made.get(at, || self.make(at))
+    #[inline]
+    fn of<R>(&self, at: TileAt, read: impl FnOnce(&[Option<MadeZone>]) -> R) -> R {
+        self.made.with(at, || self.make(at), |of| read(&of.0))
     }
 
     /// Whether what is made of tile `at` is there, hence read without a wait.
@@ -238,7 +247,7 @@ impl GuideTiles {
 
     /// What is made of tile `at` made here if it was not.
     pub fn prepare(&self, at: TileAt) {
-        self.of(at);
+        self.of(at, |_| ());
     }
 
     /// What is made of those tiles made now where it was not, on every thread: the heights it is made of first, then what the rock bears.
@@ -273,7 +282,7 @@ impl GuideTiles {
             }
             self.map.prepare_all(only(heights).into_iter());
             each(bears, |t| {
-                self.bears.get(t, || self.make_bears(w.depths, t));
+                self.bears.with(t, || self.make_bears(w.depths, t), |_| ());
             });
         }
         each(late, |t| self.prepare(t));
@@ -284,7 +293,7 @@ impl GuideTiles {
     pub(crate) fn zone_cell(&self, level: u32, k: usize, i: i32, j: i32) -> [u8; 4] {
         let side = ZONE_SIDE as i32 - 1;
         let at = TileAt { level: level as u8, x: i.div_euclid(side), z: j.div_euclid(side) };
-        self.of(at)[k].as_ref().map_or([0; 4], |z| z.cell(i, j))
+        self.of(at, |of| of[k].as_ref().map_or([0; 4], |z| z.cell(i, j)))
     }
 
     /// Zone `k`'s least and most over block `(i, j)` of `2^up` of its nodes a side of a level (`MapTiles::zone_block`): told by the finest
@@ -295,14 +304,12 @@ impl GuideTiles {
         if level > 0 || up > bits {
             return if self.map.zone_in(at, self.zone_of(k)) { [0, 255] } else { [0, 0] };
         }
-        self.of(at)[k].as_ref().map_or([0; 2], |z| z.block(up, i, j).map(|v| v as i32))
+        self.of(at, |of| of[k].as_ref().map_or([0; 2], |z| z.block(up, i, j).map(|v| v as i32)))
     }
 
     /// What is made of tile `at` as the card reads it, after the map's own zones (`MapTiles::words`).
     pub fn words(&self, at: TileAt, zones: &mut Vec<u8>) {
-        for z in self.of(at) {
-            MadeZone::send(z.as_ref(), zones);
-        }
+        self.of(at, |of| of.iter().for_each(|z| MadeZone::send(z.as_ref(), zones)));
     }
 }
 

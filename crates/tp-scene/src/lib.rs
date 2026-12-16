@@ -26,6 +26,7 @@ pub mod relief_curves;
 pub mod scatter;
 pub mod splat;
 pub mod style;
+mod tile_table;
 pub mod tiling;
 pub mod tufts;
 pub mod vehicles;
