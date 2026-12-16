@@ -3440,7 +3440,8 @@ impl TerrainChunkJob {
     fn slope_under(&self, x: f64, z: f64, side: f64) -> [f64; 2] {
         let o = self.spec.origin;
         let Some(probe) = self.probe.as_ref() else { return [0.0, 0.0] };
-        let displaced = probe.displaced_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor());
+        // (seen from afar, the map's own slope: that of a displaced rock costs four of its tops)
+        let displaced = self.read_by == 0 && probe.displaced_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor());
         // (a displaced rock's height is counted in whole voxels: read farther apart)
         let reach = (0.5 * side).clamp(if displaced { 0.25 } else { 0.1 }, 1.0);
         let at = |x: f64, z: f64| {
@@ -3511,7 +3512,7 @@ impl TerrainChunkJob {
         }
         let (mode, sink) = (rule.place_mode.unwrap_or(PlaceMode::Centre), rule.sink.unwrap_or(0.0));
         let too_high_or_low = |y: f64| rule.below.is_some_and(|below| y - o[1] > below) || rule.above.is_some_and(|above| y - o[1] < above);
-        if drawn && align.is_some() && mode == PlaceMode::Centre && self.standing_height(x, z).is_none_or(|h| too_high_or_low(h - sink)) {
+        if drawn && align.is_some() && self.read_by == 0 && mode == PlaceMode::Centre && self.standing_height(x, z).is_none_or(|h| too_high_or_low(h - sink)) {
             return;
         }
         let mut tilt = align.map_or([0.0, 0.0], |a| self.slope_under(x, z, dims[0].max(dims[2]) as f64 * VOXEL).map(|g| g * a));
