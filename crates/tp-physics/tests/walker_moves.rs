@@ -142,6 +142,40 @@ fn no_bump_it_could_stand_on_stops_it() {
     assert!(stopped.is_empty(), "stopped by bumps (cm high, m wide, m beside its middle) {stopped:?}");
 }
 
+/// The corner of a block before one of its shoulders: it goes by it, or over it, at whatever height and however much of it there is.
+#[test]
+fn no_corner_before_a_shoulder_stops_it() {
+    let mut stopped = Vec::new();
+    for high in [0.42, 0.6, 0.95, 1.8, 3.0] {
+        for edge in [-0.05, 0.0, 0.05, 0.1, 0.15, 0.2, 0.3] {
+            for side in [-1.0, 1.0] {
+                // (its edge so far beside the middle of who comes; then the same in a passage too narrow to go by it)
+                for closed in [false, true] {
+                    let solid = move |x: f64, y: f64, z: f64| y < 0.0 || x > 2.0 && side * z > edge && y < high || closed && side * z < -0.3 && y < 4.0;
+                    let mut a = Walk::new(solid, [0.0, 0.02, 0.0]);
+                    a.w.moves.hoist = Some(2.2);
+                    let p = a.go([1.0, 0.0], 2.5).run(5.0);
+                    // (what is too high and leaves no room stops it, as it should)
+                    if p.x < 2.5 && !(high > 2.2 && (closed || edge < 0.0)) {
+                        stopped.push((high, edge, side, closed));
+                    }
+                }
+            }
+        }
+    }
+    assert!(stopped.is_empty(), "stopped by corners (m high, m beside its middle, side, closed) {stopped:?}");
+}
+
+/// It does not go by a corner over the edge of what it stands on.
+#[test]
+fn a_corner_by_a_drop_is_not_gone_by() {
+    let solid = |x: f64, y: f64, z: f64| y < 0.0 && z > -0.25 || x > 2.0 && z > 0.1 && y < 3.0;
+    let mut a = Walk::new(solid, [0.0, 0.02, 0.0]);
+    a.w.moves.hoist = Some(2.2);
+    let p = a.go([1.0, 0.0], 2.5).run(3.0);
+    assert!(p.y > -0.05, "fell: {p}");
+}
+
 /// A slope too steep to walk up, the same all the way, has no place to haul itself onto.
 #[test]
 fn a_slope_too_steep_for_it_stays_so() {

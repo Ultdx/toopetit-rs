@@ -88,6 +88,8 @@ pub struct Moves {
     since: DVec3,
     /// Whether a slope too steep for it held it meanwhile.
     sloped: bool,
+    /// Beside a corner that holds a shoulder of it alone: the way it goes by it, and the steps left to.
+    slip: ([f64; 2], u32),
     /// Whether it went under water because it was asked to.
     dives: bool,
 }
@@ -96,6 +98,10 @@ pub struct Moves {
 const PRESSED: u32 = 8;
 /// The steps between two looks at the same wall, and between two for a ledge over the one it climbs.
 const AGAIN: u32 = 4;
+/// The steps a corner holds it by a shoulder before it goes by it, and how fast it does, for how many steps at most.
+const CORNER: u32 = 3;
+const SLIPS: f64 = 1.5;
+const SLIP_STEPS: u32 = 12;
 /// The share of what it is asked that it still goes, for a wall to hold it.
 const HELD: f64 = 0.35;
 /// The fastest it falls and still takes hold of a wall (m/s).
@@ -202,6 +208,18 @@ fn held_by_a_wall(w: &mut WalkerState, q: &mut impl WalkerQueries, from: DVec3, 
         return;
     }
     w.moves.pressed += 1;
+    if w.moves.pressed == CORNER {
+        w.moves.slip = corner(w, q, to).map_or(([0.0; 2], 0), |away| (away, SLIP_STEPS));
+    }
+    if w.moves.slip.1 > 0 {
+        w.moves.slip.1 -= 1;
+        let was = w.position;
+        advance(w, q, w.moves.slip.0.map(|v| v * SLIPS * dt), false, w.radius);
+        if w.position != was {
+            return;
+        }
+        w.moves.slip.1 = 0;
+    }
     // (then again every few steps: some hundred rays where there is nothing to hold)
     if w.moves.pressed < PRESSED || (w.moves.pressed - PRESSED) % AGAIN != 0 {
         return;
@@ -209,8 +227,8 @@ fn held_by_a_wall(w: &mut WalkerState, q: &mut impl WalkerQueries, from: DVec3, 
     let most = w.moves.over(w.height, false);
     look(w, q, 1.4, most + w.height + 0.3);
     // (no wall over its step: the side of a bump, where a slope held it. Its feet are on it, what is left of it may be a centimetre)
-    let bump = Face { to, near: 0.0, holds: false, low: true };
-    let Some(face) = facing(w, q, to, LOST).or(w.moves.sloped.then_some(bump)) else { return };
+    let bump = Face { to, near: 0.0, holds: false, low: true, aside: 0.0 };
+    let Some(face) = facing(w, q, to, LOST).or_else(|| shoulder(w, q, to)).or(w.moves.sloped.then_some(bump)) else { return };
     if go_over(w, q, &face, most) {
         return;
     }
@@ -231,6 +249,49 @@ struct Face {
     holds: bool,
     /// Whether it is no higher than a step: the side of a bump too steep for its feet.
     low: bool,
+    /// How far beside its middle it is met (a corner before a shoulder; m, to the side `to` turned by a quarter).
+    aside: f64,
+}
+
+/// What stands before its two shoulders, as far as its body reaches and some, at the heights it is stopped at: nothing where its middle meets something too.
+fn shoulders(w: &WalkerState, q: &mut impl WalkerQueries, to: [f64; 2]) -> Option<[Option<f64>; 2]> {
+    let mut near = [None::<f64>; 2];
+    for h in [w.step_height + 0.02, 0.4 * w.height, CHEST * w.height, 0.85 * w.height] {
+        let mut ray = |s: f64| q.ray(w.position + way([-to[1], to[0]]) * (s * w.radius) + DVec3::Y * h, way(to), w.radius + 0.1, true);
+        if ray(0.0).is_some() {
+            return None;
+        }
+        for (near, s) in near.iter_mut().zip([-0.75, 0.75]) {
+            *near = match (*near, ray(s)) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+    }
+    Some(near)
+}
+
+/// The way by a corner that holds one shoulder of it alone, its other side free: none over an edge.
+fn corner(w: &WalkerState, q: &mut impl WalkerQueries, to: [f64; 2]) -> Option<[f64; 2]> {
+    look(w, q, 0.8, w.height);
+    let away = match shoulders(w, q, to)? {
+        [Some(_), None] => [-to[1], to[0]],
+        [None, Some(_)] => [to[1], -to[0]],
+        _ => return None,
+    };
+    let there = w.position + way(away) * (2.0 * w.radius) + DVec3::Y * w.step_height;
+    q.ray(there, DVec3::NEG_Y, 2.0 * w.step_height + 0.1, true).map(|_| away)
+}
+
+/// A corner it could not go by, as a wall met beside its middle: to be hauled onto.
+fn shoulder(w: &WalkerState, q: &mut impl WalkerQueries, to: [f64; 2]) -> Option<Face> {
+    let [left, right] = shoulders(w, q, to)?;
+    let (near, aside) = match (left, right) {
+        (Some(a), Some(b)) if b < a => (b, 0.75),
+        (Some(a), _) => (a, -0.75),
+        (None, b) => (b?, 0.75),
+    };
+    Some(Face { to, near, holds: false, low: false, aside: aside * w.radius })
 }
 
 /// The wall it finds toward `to`, no farther than `far` beyond its own radius.
@@ -262,7 +323,7 @@ fn facing(w: &WalkerState, q: &mut impl WalkerQueries, to: [f64; 2], far: f64) -
     let into = [to[0] - side[0] * k, to[1] - side[1] * k];
     let l = (into[0] * into[0] + into[1] * into[1]).sqrt();
     let into = [into[0] / l, into[1] / l];
-    Some(Face { to: into, near: near * (into[0] * to[0] + into[1] * to[1]), holds, low: false })
+    Some(Face { to: into, near: near * (into[0] * to[0] + into[1] * to[1]), holds, low: false, aside: 0.0 })
 }
 
 /// Begins to haul itself onto the top of that wall, if there is a place to stand there at most `most` over its feet.
@@ -285,7 +346,7 @@ fn ledge(w: &WalkerState, q: &mut impl WalkerQueries, face: &Face, most: f64) ->
     let mut from = face.near.max(0.0) + 0.05;
     for _ in 0..9 {
         from += 0.09;
-        let o = w.position + into * from + DVec3::Y * (most + 0.02);
+        let o = w.position + into * from + way([-face.to[1], face.to[0]]) * face.aside + DVec3::Y * (most + 0.02);
         let Some(t) = q.ray(o, DVec3::NEG_Y, most + 0.02 - least, true).filter(|&t| t > WITHIN) else { continue };
         let Some(to) = standing(w, q, DVec3::new(o.x, o.y - t, o.z), face.to) else { continue };
         let rise = to.y - w.position.y;
