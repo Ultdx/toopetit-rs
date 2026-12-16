@@ -745,6 +745,12 @@ impl VoxelRenderer {
         })
     }
 
+    /// Whether the next image draws the skins as their actors are now: one hurt keeps the surface it had until its own is made, on a thread. For what
+    /// compares images; a game's frames never wait for it.
+    pub fn skins_ready(&self) -> bool {
+        self.skins.ready()
+    }
+
     /// An actor of a model with a skin, new or changed (`skins.rs`); its parts are objects the renderer has.
     pub fn set_skin(&mut self, actor: crate::skins::SkinActor) {
         self.skins.set(actor);
@@ -3429,7 +3435,7 @@ mod tests {
             }
             n
         };
-        let before = ghost(&mut renderer);
+        let mut before = ghost(&mut renderer);
         assert!(before > 10_000, "{} has {before} cells in the terrain's tree", tree.id);
 
         // (its first cut: a ball of 30 cm out of its trunk)
@@ -3470,7 +3476,10 @@ mod tests {
                 drawn = Some(f);
             }
             if drawn.is_none() && f % 8 == 0 {
-                assert_eq!(ghost(&mut renderer), before, "frame {f}: cells gone before it is drawn as an object");
+                // (more of them as its last nodes come, on a loaded machine; never fewer)
+                let now = ghost(&mut renderer);
+                assert!(now >= before, "frame {f}: cells gone before it is drawn as an object, {now} of {before}");
+                before = now;
             }
             if drawn.is_some() && renderer.tree_lod.unstamps_waiting() == 0 {
                 gone = Some(f);

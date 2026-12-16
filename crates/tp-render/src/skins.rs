@@ -263,6 +263,11 @@ impl SkinsGpu {
         self.actors.iter().any(|a| a.id == id && a.drawn)
     }
 
+    /// Whether the next image draws every actor told as it is, no surface of theirs still being made (`take`).
+    pub fn ready(&self) -> bool {
+        self.told.is_empty() && self.actors.iter().all(|a| a.coming.as_ref().is_none_or(|c| c.lock().is_ok_and(|m| m.is_some())))
+    }
+
     /// An actor of a model with a skin, new or changed (a part hurt, cut off): drawn so from the next image on.
     pub fn set(&mut self, actor: SkinActor) {
         self.told.retain(|a| a.id != actor.id);

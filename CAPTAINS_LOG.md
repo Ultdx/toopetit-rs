@@ -6043,10 +6043,20 @@ make the ground did nothing else. What is searched, and what fills a node, now g
 - 1,086 plants on cliffs seen from afar, 300 m of slack: 5,864 ms, 232 ms now; as with none (231: `a_wide_slack_costs_a_plant_nothing`). From near, each where it was to the bit; from
   afar, one or two of them up to 7 cm elsewhere, the search's steps beginning at another height. What a level tells of itself holds its surface (`what_a_level_tells_of_itself_holds_there`).
 - In flight over the bench's cut land, its slack ten times wider (`TP_LAND_SLACK=10 TP_LAND_ROCK=0.1`): 318,770 nodes where 265,498 were made in the same time.
-  With its own slack, as before (300,898; 299,354).
+  With its own slack, as before (300,898; 299,354). One flight each, the machine not idle.
 - The bench's land had a slack as tight as it could be: that is why it never showed.
 
 **A character's feet find the ground** (`footing`; `docs/architecture/characters.md`). Standing within 1 cm of it on slopes to 0.9, up to 22 cm off by its clips alone; walking within 3 cm. 0.026 ms a step each.
 
 - Smoothed over time, a foot was 9 cm within the slope it walked up: the ground passes under it faster than that. How fast it changes is bounded instead.
+- Told to the other players in its state: asked for a step after the server had told of a character, it never reached them.
 - The test's first land went over its terrain's top, which cuts it flat: the walker seemed 1.7 m off its slope.
+
+**Two tests that failed on a loaded machine** told something each time. A skin hurt is made again on a thread, the one before drawn meanwhile: the colours of a wounded character were compared at the
+eighth image, most often before its wound showed, and differed when one of the two was late. The test waits for it (`VoxelRenderer::skins_ready`) and looks for the hole. A cut tree's cells were to
+stay as many until it is drawn as an object: they may still be coming, they may not go.
+
+The suite, with the checks of a build without release: 657 passed, 22 ignored, those two failed; corrected, they pass, in the same build. `blast_drawn` failed once after, the card shared with a game not
+answering for a minute, then passed six times of six. The core crates checked for `wasm32`.
+
+Not done: the pictures of a game's own land with the plants' correction (its game's to look at); climbing under an overhang and round a corner; the four tests that fail on macOS alone.
