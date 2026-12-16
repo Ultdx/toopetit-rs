@@ -1080,7 +1080,8 @@ fn skinShade(p: vec3f, n: vec3f, rot: f32) -> f32 {
     let at = p + n * wide * (1.5 + 2.0 * (1.0 - clamp(dot(n, L), 0.0, 1.0)));
     let d = at - P.eye.xyz; let q = vec2f(dot(d, P.sunBoxU.xyz), dot(d, P.sunBoxV.xyz));
     if (any(q < b.xy) || any(q > b.zw) || !bodyBehind(p, m)) { continue; }
-    let uv0 = (q - b.xy) / texel; let uv = vec2f(uv0.x, SKIN_TILE - uv0.y) - 0.5;
+    // (its rows as skin_shadow.wgsl writes them, the rectangle's lowest first: read from the other end, a shadow had its feet where its head is)
+    let uv = (q - b.xy) / texel - 0.5;
     let o = vec2i(k & 3, k >> 2u) * i32(SKIN_TILE);
     // (no farther than an empty texel: a point past the body's own depth, the ground a long way behind it, had those for a shadow)
     let z = min(1.0, 0.5 - 0.5 * (dot(at - m.xyz, L) + wide) / m.w);

@@ -6,11 +6,27 @@ use std::path::Path;
 use serde_json::json;
 use tp_game::WorldSync;
 use tp_render::{AaMode, Camera, GpuContext, OffscreenTarget, ShaderLibrary, VoxelRenderer};
-use tp_scene::{FsAssetSource, load_scene};
+use tp_scene::{AssetSource, FsAssetSource, LoadedScene, SceneError, load_scene};
 use tp_world::{Command, CommandOutcome, FIXED_DT, VoxelWorld};
 
 const W: u32 = 480;
 const H: u32 = 360;
+
+fn scenes() -> FsAssetSource {
+    FsAssetSource::new(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")))
+}
+
+/// The scenes, and one more.
+struct OneMore(String);
+
+impl AssetSource for OneMore {
+    fn read_text(&self, path: &str) -> Result<String, SceneError> {
+        if path == "one-more.json" { Ok(self.0.clone()) } else { scenes().read_text(path) }
+    }
+    fn read_bytes(&self, path: &str) -> Result<Vec<u8>, SceneError> {
+        if path == "one-more.json" { Ok(self.0.clone().into_bytes()) } else { scenes().read_bytes(path) }
+    }
+}
 
 struct Play {
     ctx: GpuContext,
@@ -23,16 +39,17 @@ struct Play {
 
 impl Play {
     fn new(scene: &str, look: Option<Camera>) -> Option<Self> {
-        let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
-        let scene = load_scene(scene, &FsAssetSource::new(dir)).expect("load scene");
+        Self::of(&load_scene(scene, &scenes()).expect("load scene"), look)
+    }
+    fn of(scene: &LoadedScene, look: Option<Camera>) -> Option<Self> {
         let ctx = GpuContext::for_tests()?;
         let target = OffscreenTarget::new(&ctx.device, W, H);
         let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
         // (each image by itself: none of the ones before in it)
         renderer.options.post.aa_mode = AaMode::None;
-        let own = renderer.load_scene(&ctx, &scene).expect("renderer load_scene");
+        let own = renderer.load_scene(&ctx, scene).expect("renderer load_scene");
         let cam = look.unwrap_or(own);
-        let mut world = VoxelWorld::from_loaded_scene(&scene);
+        let mut world = VoxelWorld::from_loaded_scene(scene);
         let sync = WorldSync::new(&ctx, &mut renderer, &mut world, &cam, W as f64 / H as f64);
         Some(Self { ctx, target, renderer, world, sync, cam })
     }
@@ -102,6 +119,51 @@ fn a_dressed_character_is_drawn_by_its_skin() {
     let a = p.world.model_actors.list.iter().find(|a| a.id == "crouched").unwrap();
     assert!(a.cut.iter().any(|&c| c), "cut off");
     assert!(p.renderer.skins.drawn("crouched"));
+}
+
+/// The shadow of a skin on the ground is that of the rigid parts it is bent over, whatever the hour: its head at the far end, its feet at its feet.
+/// (Its tile was read from the other end: the shadow of one upside down.)
+#[test]
+fn a_skin_s_shadow_stands_on_its_feet() {
+    let read = |name: &str| serde_json::from_str::<serde_json::Value>(&scenes().read_text(name).unwrap()).unwrap();
+    let (land, cloth) = (read("dunes.json"), read("test-cloth.json"));
+    let mut terrain = land["terrain"].clone();
+    for gone in ["scatter", "clearings"] {
+        terrain.as_object_mut().unwrap().remove(gone);
+    }
+    // (on a slab over the dunes, under their sun)
+    let mut slab = cloth["objects"][0].clone();
+    slab["position"] = json!([-5.0, 40.4, -5.0]);
+    let mut actor = cloth["actors"].as_array().unwrap().iter().find(|a| a["id"] == "crouched").unwrap().clone();
+    actor["position"] = json!([0.0, 40.6, 0.0]);
+    let scene = json!({
+        "format": "voxel-scene/1", "name": "A shadow", "seed": 1, "environment": land["environment"], "camera": land["camera"],
+        "terrain": terrain, "models": cloth["models"], "objects": [slab], "actors": [actor]
+    });
+    let scene = load_scene("one-more", &OneMore(scene.to_string())).expect("load scene");
+    let Some(mut p) = Play::of(&scene, Some(Camera::look_at([2.6, 45.1, 2.6], [0.0, 40.9, 0.0], 45.0))) else { return };
+    p.renderer.options.default_sun_world = true;
+    p.renderer.options.skins.cloth = false;
+    p.renderer.warm_up(&p.ctx, &p.cam, W, H, 8).expect("warm_up");
+    for hour in [8.0, 12.0, 16.0] {
+        p.renderer.options.time_of_day = Some(hour);
+        // (the ground in the shadow: darker than most of it, the character's own pixels among both)
+        let mut dark = |skin: bool| {
+            p.renderer.options.skins.on = skin;
+            let image = p.images(30, true);
+            let light: Vec<u32> = image.chunks_exact(4).map(|c| c[0] as u32 + c[1] as u32 + c[2] as u32).collect();
+            let mut sorted = light.clone();
+            sorted.sort_unstable();
+            let lit = sorted[sorted.len() / 2];
+            light.iter().map(|&l| l * 10 < lit * 9).collect::<Vec<bool>>()
+        };
+        let (skin, rigid) = (dark(true), dark(false));
+        // (its rigid parts have its cape and its skirt too: the shadow of its skin is within theirs)
+        let of = skin.iter().filter(|d| **d).count();
+        let within = skin.iter().zip(&rigid).filter(|(a, b)| **a && **b).count();
+        eprintln!("at {hour}: {within} of {of} dark pixels within the rigid parts'");
+        assert!(of > 800 && within * 100 > of * 93, "at {hour}: {within} of {of} dark pixels within the rigid parts'");
+    }
 }
 
 #[test]
