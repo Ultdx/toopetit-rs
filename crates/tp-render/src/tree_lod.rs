@@ -830,7 +830,7 @@ impl TerrainRuntime {
             };
             let slope_margin = if k <= 3 { size.max(64.0) * 1.5 } else { (h_max - h_min).max(size * 0.5) };
             // (a displaced relief: its surface may be far from the map's, over and under)
-            let moved = self.job.displaced_over([lo[0], lo[2]], [hi[0], hi[2]]);
+            let moved = self.job.displaced_over(1 << k, [lo[0], lo[2]], [hi[0], hi[2]]);
             if !moved && (lo[1] > h_max + self.max_scatter_tall + slope_margin
                 || hi[1] < h_min - self.max_scatter_sink - slope_margin)
             {
@@ -1623,7 +1623,7 @@ impl RenderTreeLod {
                 let margin = size * 1.2 + most;
                 let at = [bx as f64 * size, bz as f64 * size];
                 let off = (by + 1) as f64 * size < least - margin || by as f64 * size > v + margin;
-                if off && !rt.job.displaced_over(at, [at[0] + size, at[1] + size]) {
+                if off && !rt.job.displaced_over(1 << ku, at, [at[0] + size, at[1] + size]) {
                     continue;
                 }
             }

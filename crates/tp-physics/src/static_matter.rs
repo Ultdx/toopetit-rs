@@ -718,7 +718,7 @@ impl<'a> StaticCursor<'a> {
                     let z1 = hi.z.min(tv.origin.z + ((cz + 1) as f64) * COLUMN_METRES);
                     let v = |w: f64, o: f64| (w - o) * 100.0;
                     let o = tv.origin;
-                    if job.displaced_over([v(x0, o.x), v(z0, o.z)], [v(x1, o.x), v(z1, o.z)]) {
+                    if job.displaced_over(1, [v(x0, o.x), v(z0, o.z)], [v(x1, o.x), v(z1, o.z)]) {
                         return true;
                     }
                     let mut h = f64::NEG_INFINITY;

@@ -196,15 +196,23 @@ reads the ground place after place about the eye (the maps of its matters, of it
 ahead of the eye, and does it at another frame. `TILED` is written in the program's text: a scene
 without such a relief has none of it. A node asked of a tile it was not told reads a height of 10 km: no test misses it.
 
-**What it does not do:** `displacement` stands on a zone of the scene's own, not on one given (its guides are made over the whole of it, once);
-zones by slope or shore are read by the finest tiles over their whole box: a box as large as what is near. A plant is drawn from its column and its number, the same
+**Its rock cut in volume** (`guides.rs`): a recipe of `displacement` may have a zone the relief gives. What its rules read of the ground (which way
+its walls face, how much of its slabs a place has) is then made by tiles too, as they are asked, and goes to the card after the tile's own
+zones. Told by the level whose nodes are 64 voxels apart at most, or by the tile's own where that is coarser: the levels seen from near have the
+same guides, and none of the finest heights is made for them. How much rock stands about a place is kept by tiles of its own, so a place has one
+answer whichever tile asks. The map alone is read there, not its rivers nor its curves. One recipe at most moves walls where one stands on a given
+zone (where two rocks meet is worked out over the whole of their zones); slabs may have others. As everywhere, the zone should fade out over as far
+as the rock is deep: cut off within a cell, a wall ends there. Fifty metres of cliffs by tiles or held whole cost the same to make, and look the same.
+
+**What it does not do:** zones by slope or shore are read by the finest tiles over their whole box: a box as large as what is near. A plant is drawn from its column and its number, the same
 at every level, but stands or not by the ground it is read on: at the edge of its zone or of its slopes, one seen from near may be missing from afar.
 
 **Nothing is let go of what was made yet** (30 KB a tile, half a KB more for each zone in it): 1.5 km of flight made 5,400, 160 MB. A long journey needs it.
 
 Held whole or given, the same map makes the same matter (`tests/given_relief.rs` of `tp-scene`, `tp-render` and `tp-world`). A reading takes no lock
 (`MapTiles`: tables that only fill). A column costs what it did by either way, a node of the card 2.5 % more by tiles. `tp-bench`'s scene `given-land` (`tools/tp-bench/src/given.rs`)
-is a land of 24 km made up as it is read; `given-land-whole`, 240 m of it held whole; `given-land-rocks`, with displaced rock and stones;
+is a land of 24 km made up as it is read; `given-land-whole`, 240 m of it held whole; `given-land-rocks`, with displaced rock and stones; `given-land-cliffs`, with rock and slabs on
+zones it gives, about a needle of 140 m (`given-land-cliffs-whole`: held whole);
 `TP_TILE_MS=12` makes its tiles as slow as a game's may be, and what it tells counts those the frames waited for.
 
 ## Far from the origin

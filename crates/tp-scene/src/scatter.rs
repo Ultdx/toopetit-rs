@@ -1365,11 +1365,15 @@ impl TerrainChunkJob {
     /// What a given relief stands between (voxels over the terrain's origin) over a box of voxel columns, read as cells of `s` voxels read it;
     /// none for another relief (requires [`Self::warm_probe`]).
     pub fn given_bounds(&self, s: i32, lo: [f64; 2], hi: [f64; 2]) -> Option<[f64; 2]> {
-        let probe = match self.level_for(s) {
-            0 => self.probe.as_ref()?,
-            l => self.coarse.get(l as usize - 1)?,
-        };
-        probe.given_bounds(lo[0], hi[0], lo[1], hi[1])
+        self.probe_for(s)?.given_bounds(lo[0], hi[0], lo[1], hi[1])
+    }
+
+    /// The probe that reads as cells of `s` voxels do.
+    fn probe_for(&self, s: i32) -> Option<&TerrainGenerator> {
+        match self.level_for(s) {
+            0 => self.probe.as_ref(),
+            l => self.coarse.get(l as usize - 1),
+        }
     }
 
     /// The ledge nearest to a place drawn ([`find_ledge`]), looked for once by all the jobs of a scene.
@@ -3304,9 +3308,9 @@ impl TerrainChunkJob {
         (top > 0).then(|| o[1] + top as f64 * VOXEL)
     }
 
-    /// Whether the terrain's displacement reaches a box of voxel columns (from its origin).
-    pub fn displaced_over(&self, lo: [f64; 2], hi: [f64; 2]) -> bool {
-        self.probe.as_ref().is_some_and(|p| p.displaced_over(lo[0], hi[0], lo[1], hi[1]))
+    /// Whether the terrain's displacement reaches a box of voxel columns (from its origin), where it is read as cells of `s` voxels read it.
+    pub fn displaced_over(&self, s: i32, lo: [f64; 2], hi: [f64; 2]) -> bool {
+        self.probe_for(s).is_some_and(|p| p.displaced_over(lo[0], hi[0], lo[1], hi[1]))
     }
 
     fn pristine_height_ro(&self, x: f64, z: f64) -> Option<f64> {

@@ -1189,6 +1189,7 @@ struct DspSide { lane: vec2i, share: vec2i, up: i32, slot: i32 };
 struct DspColumn { a: DspSide, b: DspSide, cut: i32, most: i32 };
 fn dspGuide(k: i32, x: i32, z: i32, most: i32) -> i32 {
   let a = R.zoneHead[2 * k]; let b = R.zoneHead[2 * k + 1]; let c = b.x;
+  if (TILED) { if (b.y < 0) { return ((tiledZone(k, x, z) * 8 / (c * c) - 1024) * most) >> 8u; } }
   let rx = x - a.x; let rz = z - a.y;
   let gx = ruleCell(rx, c); let gz = ruleCell(rz, c); let fx = rx - gx * c; let fz = rz - gz * c;
   let aa = zoneAt(b.y, a.z, a.w, gx, gz) * (c - fx) + zoneAt(b.y, a.z, a.w, gx + 1, gz) * fx;

@@ -8,6 +8,7 @@ use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use tp_math::{hypot2, rule_hash};
 
+use crate::guides::GuideTiles;
 use crate::map_tiles::{MapTiles, ZONE_STRIDE};
 use crate::error::SceneError;
 
@@ -130,6 +131,8 @@ pub struct ZoneMaps {
     pub bytes: Arc<Vec<u8>>,
     /// The given relief whose zones are among these: their heads' `offset` is `-1 - ` their index in it, their weights in its tiles.
     pub given: Option<Arc<MapTiles>>,
+    /// What the displacement makes of these zones for itself, counted after them.
+    pub guides: Option<Arc<GuideTiles>>,
     /// The level of these tiles read: a column's place among their nodes is halved as many times, the cell of a head stays level 0's.
     pub level: u32,
 }
@@ -143,6 +146,7 @@ impl ZoneMaps {
             heads: Vec::new(),
             bytes: Arc::default(),
             given: None,
+            guides: None,
             level: 0,
         }
     }
@@ -542,6 +546,7 @@ pub fn build_zone_maps(list: Option<&[ZoneSpec]>) -> Result<ZoneMaps, SceneError
         heads,
         bytes: Arc::new(bytes),
         given: None,
+        guides: None,
         level: 0,
     };
     for (k, s) in list.iter().enumerate() {
@@ -756,11 +761,15 @@ fn zone_node(maps: &ZoneMaps, at: usize, nx: i32, nz: i32, i: i32, j: i32) -> i6
 fn given_cell(maps: &ZoneMaps, h: &GpuZoneHead, i: i32, j: i32) -> [i64; 4] {
     let Some(t) = &maps.given else { return [0; 4] };
     let k = (-1 - h.offset) as usize;
+    let cell = |i: i32, j: i32| match &maps.guides {
+        Some(g) if k >= t.zones() => g.zone_cell(maps.level, k - t.zones(), i, j),
+        _ => t.zone_cell(maps.level, k, i, j),
+    };
     let inside = |i: i32, j: i32| i >= 0 && j >= 0 && i < h.nx && j < h.nz;
     if inside(i, j) && inside(i + 1, j + 1) {
-        return t.zone_cell(maps.level, k, i, j).map(|v| v as i64);
+        return cell(i, j).map(|v| v as i64);
     }
-    [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| if inside(i, j) { t.zone_cell(maps.level, k, i, j)[0] as i64 } else { 0 })
+    [(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)].map(|(i, j)| if inside(i, j) { cell(i, j)[0] as i64 } else { 0 })
 }
 
 /// Conservative `[min, max]` (`0..=255`) of zone `k` over voxel columns `[x0, x1] × [z0, z1]`.
@@ -788,9 +797,13 @@ pub fn zone_span(maps: &ZoneMaps, k: usize, x0: f64, x1: f64, z0: f64, z1: f64) 
         }
         if let (Some(t), true) = (&maps.given, h.offset < 0) {
             let (mut least, mut most) = (255, 0);
+            let k = (-1 - h.offset) as usize;
             for j in (b0 >> lvl)..=(b1 >> lvl) {
                 for i in (a0 >> lvl)..=(a1 >> lvl) {
-                    let [lo, hi] = t.zone_block(far, (-1 - h.offset) as usize, lvl, i, j);
+                    let [lo, hi] = match &maps.guides {
+                        Some(g) if k >= t.zones() => g.zone_block(far, k - t.zones(), lvl, i, j),
+                        _ => t.zone_block(far, k, lvl, i, j),
+                    };
                     (least, most) = (least.min(lo), most.max(hi));
                 }
             }

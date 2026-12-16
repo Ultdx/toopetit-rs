@@ -5800,7 +5800,7 @@ impl TerrainGenerator {
             if let Some(spec) = &p.displacement {
                 // (what is wrong in it told first: its zones cost a second)
                 build_displacements(Some(spec), &zones)?;
-                make_guides(spec, Arc::make_mut(&mut zones), after_fn)?;
+                make_guides(spec, Arc::make_mut(&mut zones), grid.as_deref(), after_fn)?;
             }
         }
 
@@ -6136,7 +6136,8 @@ impl TerrainGenerator {
 
         // (`snow_shares` is computed lazily on first snow read so kept generators follow live depth/floor changes.)
 
-        if let Some(rules) = &shared.displacement {
+        // (what reads a given relief coarsely is asked of places, never of its block)
+        if let Some(rules) = shared.displacement.as_ref().filter(|_| ctx.read == 1) {
             let tiles = kept.and_then(|k| k.heights.clone()).unwrap_or_default();
             let (made, low, high) = {
                 let block = DisplacedBlock {

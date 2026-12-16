@@ -12,6 +12,7 @@ pub mod fields;
 pub mod format;
 pub mod fronds;
 pub mod geometry;
+pub mod guides;
 pub mod heightmap;
 pub mod inclusions;
 pub mod light;

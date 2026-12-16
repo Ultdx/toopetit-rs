@@ -12,7 +12,7 @@ use tp_scene::heightmap::{HeightGrid, HeightmapSpec, build_height_grid, grid_at,
 use tp_scene::{
     FsAssetSource, GivenRelief, ReliefTile, TILE_BORDER, TILE_NODES, TILE_SIDE, TerrainChunkJob, TerrainSpec, TileAt, ZONE_SIDE, ZONE_STRIDE, load_scene,
 };
-use tp_voxel::NodeContent;
+use tp_voxel::{NodeContent, SparseVolume};
 
 /// A map cut into tiles, and a zone every `ZONE_STRIDE` nodes of it.
 struct Cut {
@@ -247,11 +247,64 @@ fn what_a_level_tells_holds_for_the_finer_ones() {
     }
 }
 
+/// `cliffs`, its rock on the zone the map has, the given one's in the second.
+fn rock(size: [i32; 2]) -> Option<[TerrainSpec; 2]> {
+    let mut specs = cliffs(size)?;
+    for s in &mut specs {
+        s.generator.params["displacement"]["zone"] = json!("wood");
+    }
+    Some(specs)
+}
+
+/// The rock of a zone that is given is told by tiles: the same whatever is asked first, the one the nodes of the tree have, and that of the map
+/// held whole but for what its guides are told by (its own zones, a little finer).
+#[test]
+fn the_rock_of_a_given_zone() {
+    let (Some([whole, given]), Some([bare, _]), Some([_, again])) = (rock([533, 405]), cliffs([533, 405]), rock([533, 405])) else { return };
+    let mut bare = bare;
+    bare.generator.params.remove("displacement");
+    let [mut whole, mut bare, mut given, mut again] = [&whole, &bare, &given, &again].map(job);
+    let columns: Vec<(i32, i32)> = (0..24).map(|k| (-20 + 8 * (k % 6), -12 + 7 * (k / 6))).collect();
+    let mut kept = Vec::new();
+    let (mut moved, mut apart) = (0, 0);
+    for &(cx, cz) in &columns {
+        let of = [&mut whole, &mut bare, &mut given].map(|j| j.generate_column_whole(cx, cz).unwrap());
+        let at = |c: usize, x: i32, y: i32, z: i32| {
+            let (base, v) = (of[c].0, &of[c].1);
+            let y = y - base;
+            if y < 0 { 1 } else if y >= v.dims.y { 0 } else { (v.get(x, y, z) != 0) as i32 }
+        };
+        let (lo, hi) = (of.iter().map(|c| c.0).min().unwrap(), of.iter().map(|c| c.0 + c.1.dims.y).max().unwrap());
+        for y in lo..hi {
+            for k in 0..64 * 64 {
+                let [w, b, g] = [0, 1, 2].map(|c| at(c, k % 64, y, k / 64));
+                (moved, apart) = (moved + (w != b) as usize, apart + (g != w) as usize);
+            }
+        }
+        kept.push(of.into_iter().nth(2).unwrap());
+    }
+    assert!(moved > 100_000 && apart * 6 < moved, "{moved} voxels moved by the rock of the map held whole, {apart} not the given one's");
+    for (&(cx, cz), was) in columns.iter().zip(&kept).rev() {
+        let now = again.generate_column_whole(cx, cz).unwrap();
+        assert!((now.0, now.1.dims) == (was.0, was.1.dims) && same(&now.1, &was.1), "column {cx}, {cz} asked in another order");
+    }
+}
+
+fn same(a: &SparseVolume, b: &SparseVolume) -> bool {
+    let d = a.dims;
+    (0..d.x * d.y * d.z).all(|k| a.get(k % d.x, k / d.x / d.z, k / d.x % d.z) == b.get(k % d.x, k / d.x / d.z, k / d.x % d.z))
+}
+
 /// A node told all of one matter, or empty, is so in every finer node of it: a tree stops there.
 #[test]
 fn what_is_whole_from_afar_is_whole_from_near() {
-    let Some([_, spec]) = cliffs([533, 405]) else { return };
-    let mut job = job(&spec);
+    let (Some([_, plain]), Some([_, rock])) = (cliffs([533, 405]), rock([533, 405])) else { return };
+    whole_from_near(&plain);
+    whole_from_near(&rock);
+}
+
+fn whole_from_near(spec: &TerrainSpec) {
+    let mut job = job(spec);
     let mut r = Mulberry32::new(21);
     let (mut whole, mut matters) = (0, std::collections::BTreeSet::new());
     while whole < 100 {

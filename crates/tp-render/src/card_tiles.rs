@@ -7,6 +7,8 @@
 use std::sync::{Arc, Mutex};
 
 use rustc_hash::{FxHashMap, FxHashSet};
+use tp_scene::guides::GuideTiles;
+use tp_scene::zones::ZoneMaps;
 use tp_scene::{HeightGrid, MapTiles, NodeTiles, TILE_WORDS, TileAt, ZONE_BYTES};
 
 use crate::error::RenderError;
@@ -16,6 +18,8 @@ const PLACES: usize = 1024;
 
 pub(crate) struct CardTiles {
     map: Arc<HeightGrid>,
+    /// The zones the displacement makes of each tile, after the map's own.
+    guides: Option<Arc<GuideTiles>>,
     /// How far the rock may be moved (voxels): the heights read past a node.
     reach: i32,
     zones: usize,
@@ -37,16 +41,18 @@ pub(crate) struct CardTiles {
 }
 
 impl CardTiles {
-    /// For the map `map` (its finest level) and the scene's zones' bytes `scene_zones`.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, map: Arc<HeightGrid>, reach: i32, scene_zones: &[u8]) -> Option<Self> {
+    /// For the map `map` (its finest level) and the scene's zones.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, map: Arc<HeightGrid>, reach: i32, scene: &ZoneMaps) -> Option<Self> {
         let tiles = map.tiles.as_ref()?;
-        let zones = tiles.source().zones().len();
+        let (scene_zones, guides) = (&scene.bytes[..], scene.guides.clone());
+        let zones = tiles.zones() + guides.as_ref().map_or(0, |g| g.zones());
         let zones_at = scene_zones.len().div_ceil(4) * 4;
         let room = device.limits().max_storage_buffer_binding_size.min(device.limits().max_buffer_size) as usize;
         let most = (room / (TILE_WORDS * 4)).min((room - zones_at) / (zones * ZONE_BYTES).max(1));
         let places = tiles.tiles().min(PLACES).min(most);
         let (heights_buf, zones_buf) = Self::buffers(device, places, zones_at + places * zones * ZONE_BYTES);
         let mut made = Self {
+            guides,
             reach,
             zones,
             zones_at,
@@ -104,11 +110,16 @@ impl CardTiles {
     fn ask(&self, tiles: NodeTiles) -> bool {
         let map = self.map();
         let mut all = true;
-        for t in tiles.iter().filter(|&t| !map.ready(t)) {
+        for t in tiles.iter().filter(|&t| !map.ready(t) || self.guides.as_ref().is_some_and(|g| !g.ready(t))) {
             all = false;
             if self.asked.lock().unwrap_or_else(|e| e.into_inner()).insert(t) {
-                let map = Arc::clone(map);
-                tp_scene::background::spawn(move || map.prepare(t));
+                let (map, guides) = (Arc::clone(map), self.guides.clone());
+                tp_scene::background::spawn(move || {
+                    map.prepare(t);
+                    if let Some(g) = guides {
+                        g.prepare(t);
+                    }
+                });
             }
         }
         all
@@ -126,7 +137,10 @@ impl CardTiles {
     /// The tiles those nodes read made now, on every thread: a warm-up's, before its nodes' heights are asked one by one.
     pub fn make(&self, nodes: impl Iterator<Item = [i32; 4]>) {
         let read: FxHashSet<TileAt> = nodes.flat_map(|n| self.node_tiles(n).iter()).collect();
-        self.map().prepare_all(read.into_iter());
+        self.map().prepare_all(read.iter().copied());
+        if let Some(g) = &self.guides {
+            g.prepare_all(read.into_iter());
+        }
     }
 
     /// The tiles of a batch's nodes put where the card reads them, and told at the end of its words `batch`; where they are told.
@@ -194,6 +208,9 @@ impl CardTiles {
         self.heights_made.clear();
         self.zones_made.clear();
         self.map.tiles.as_ref().expect("a given relief").words(t, &mut self.heights_made, &mut self.zones_made);
+        if let Some(g) = &self.guides {
+            g.words(t, &mut self.zones_made);
+        }
         queue.write_buffer(&self.heights_buf, p as u64 * (TILE_WORDS * 4) as u64, bytemuck::cast_slice(&self.heights_made));
         if self.zones > 0 {
             queue.write_buffer(&self.zones_buf, (self.zones_at + p as usize * self.zones * ZONE_BYTES) as u64, &self.zones_made);

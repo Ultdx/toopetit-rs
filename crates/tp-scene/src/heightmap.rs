@@ -122,8 +122,13 @@ impl HeightGrid {
     pub fn at_scale(&self, s: i32) -> Option<HeightGrid> {
         let t = self.tiles.as_ref()?;
         let level = t.level_for(s);
-        let [nx, nz] = t.nodes_at(level).map(|n| n as usize);
-        (level != self.level).then(|| HeightGrid { step: (self.step >> self.level) << level, nx, nz, level, ..self.clone() })
+        (level != self.level).then(|| self.at_level(level))
+    }
+
+    /// The grid of a given relief read at `level`.
+    pub(crate) fn at_level(&self, level: u32) -> HeightGrid {
+        let [nx, nz] = self.tiles.as_ref().expect("a given relief").nodes_at(level).map(|n| n as usize);
+        HeightGrid { step: (self.step >> self.level) << level, nx, nz, level, ..self.clone() }
     }
 
     /// The tiles of a given relief that node `(x, z)` of `16 << k` voxels a side reads (its border's cells, the box its bounds are told over,

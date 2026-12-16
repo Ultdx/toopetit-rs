@@ -1,7 +1,8 @@
 //! `given-land`: a land of 24 km made up as it is read, tile by tile (`GivenRelief`), for the benches: no map of it is anywhere. Mountains,
 //! a sea, needles of rock in it, a wood, snow on the heights, a path across. `given-land-whole`: 240 m of it about the camera's target as a
 //! map held whole, the same heights and the same zones, to tell what the tiles cost. `given-land-rocks`: the land with the displaced rock of
-//! `test-cliffs` on its slopes about there, and stones in the ground of its wood. Any other scene is loaded as it is.
+//! `test-cliffs` on its slopes about there, and stones in the ground of its wood. `given-land-cliffs`: that rock wherever the land is steep,
+//! slabs on its bare flats, both by zones the land gives; `given-land-cliffs-whole`: 240 m of it held whole. Any other scene is loaded as it is.
 //! `TP_TILE_MS=5`: each tile takes that long at least, as a game's may (the land's own takes 1.2 ms).
 
 use std::sync::{Arc, OnceLock};
@@ -16,10 +17,12 @@ use tp_scene::{AssetSource, GivenRelief, LoadedScene, MemoryAssetSource, ReliefT
 pub const LAND: &str = "given-land";
 const WHOLE: &str = "given-land-whole";
 const ROCKS: &str = "given-land-rocks";
+const CLIFFS: &str = "given-land-cliffs";
+const CLIFFS_WHOLE: &str = "given-land-cliffs-whole";
 
 /// `tp_scene::load_scene`, or the land made up.
 pub fn load_scene(id: &str, source: &dyn AssetSource) -> Result<LoadedScene, SceneError> {
-    if ![LAND, WHOLE, ROCKS].contains(&id) {
+    if ![LAND, WHOLE, ROCKS, CLIFFS, CLIFFS_WHOLE].contains(&id) {
         return tp_scene::load_scene(id, source);
     }
     FRAMES.get_or_init(|| std::thread::current().id());
@@ -27,12 +30,29 @@ pub fn load_scene(id: &str, source: &dyn AssetSource) -> Result<LoadedScene, Sce
     files.insert_bytes("prefabs/plants.json", source.read_bytes("prefabs/plants.json")?);
     files.insert_bytes(format!("{LAND}.json"), include_bytes!("given_land.json").to_vec());
     let mut loaded = tp_scene::load_scene(LAND, &files)?;
+    if id == CLIFFS || id == CLIFFS_WHOLE {
+        // (a steep shore)
+        loaded.description.camera.as_mut().expect("its camera").target = [10_300.0, 40.0, -1_500.0];
+    }
     let about = loaded.description.camera.as_ref().map_or([0.0; 3], |c| c.target);
     let terrain = loaded.description.terrain.as_mut().expect("its terrain");
-    if id == ROCKS {
+    let of_cliffs = || -> Result<serde_json::Value, SceneError> {
         let cliffs: serde_json::Value = serde_json::from_str(&source.read_text("test-cliffs.json")?).map_err(|e| SceneError::validation(e.to_string()))?;
         let mut rock = cliffs["terrain"]["generator"]["params"]["displacement"].clone();
         rock["outside"] = json!("path");
+        Ok(rock)
+    };
+    if id == CLIFFS || id == CLIFFS_WHOLE {
+        let mut rock = of_cliffs()?;
+        rock["zone"] = json!("rock");
+        let slabs = json!({
+            "zone": "flats", "turn": 17, "bend": { "size": [260, 420], "by": [30, 22] },
+            "rules": [{ "shape": "slabs", "size": [120, 210], "depth": 7, "crack": [7, 34], "wear": 5, "irregular": 1, "lean": 0.2, "tilt": 0.03, "seed": 21 }]
+        });
+        terrain.generator.params.insert("displacement".into(), json!([slabs, rock]));
+    }
+    if id == ROCKS {
+        let rock = of_cliffs()?;
         let [x, z] = [about[0] * 100.0, about[2] * 100.0];
         let slopes = json!([{ "id": "rocks", "box": [x - 12e3, z - 12e3, x + 12e3, z + 12e3], "cell": 50, "slope": { "above": 0.18, "soft": 0.1, "span": 60, "grow": 100 } }]);
         let stones = json!([{ "matter": "gravel", "in": ["soil", "limestone", "grass", "stone"], "spacing": 90, "share": 0.5, "shape": "blob", "size": [10, 20], "parts": 4, "spread": 16, "zone": "wood", "outcrop": true, "seed": 4 }]);
@@ -40,18 +60,18 @@ pub fn load_scene(id: &str, source: &dyn AssetSource) -> Result<LoadedScene, Sce
             terrain.generator.params.insert(k.into(), v);
         }
     }
-    if id != WHOLE {
-        terrain.give_relief(Arc::new(Land::new()))?;
+    let land = Land::new(id == CLIFFS || id == CLIFFS_WHOLE);
+    if id != WHOLE && id != CLIFFS_WHOLE {
+        terrain.give_relief(Arc::new(land))?;
     } else {
-        hold_whole(terrain, [about[0], about[2]]);
+        hold_whole(terrain, land, [about[0], about[2]]);
     }
     Ok(loaded)
 }
 
 /// The land about a place (metres) as the scene's own map and zones.
-fn hold_whole(terrain: &mut TerrainSpec, about: [f64; 2]) {
+fn hold_whole(terrain: &mut TerrainSpec, land: Land, about: [f64; 2]) {
     const NODES: i32 = 2_001;
-    let land = Land::new();
     // (a first node of the land's, and of its zones')
     let cell = STEP * ZONE_STRIDE;
     let origin = about.map(|v| ((v * 100.0) as i32 - NODES / 2 * STEP + HALF).div_euclid(cell) * cell - HALF);
@@ -105,7 +125,7 @@ pub fn told() -> Option<String> {
 
 /// How high the ground or the sea is at a place of it (metres).
 pub fn over(x: f64, z: f64) -> f64 {
-    ((Land::new().height(x * 100.0, z * 100.0, STEP as f64) - SEA) * 0.01).max(0.0)
+    ((Land::new(false).height(x * 100.0, z * 100.0, STEP as f64) - SEA) * 0.01).max(0.0)
 }
 
 struct Land {
@@ -116,7 +136,8 @@ struct Land {
 }
 
 impl Land {
-    fn new() -> Self {
+    /// With its rock's zones or without.
+    fn new(rock: bool) -> Self {
         let mut waves = Vec::new();
         let (mut long, mut high) = (800_000.0, 170_000.0);
         while long > 60.0 {
@@ -124,7 +145,7 @@ impl Land {
             (long, high) = (long * 0.5, high * 0.47);
         }
         let least = std::env::var("TP_TILE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
-        Self { waves, least: Duration::from_secs_f64(least * 0.001), names: ["wood", "snow", "path"].map(String::from).to_vec() }
+        Self { waves, least: Duration::from_secs_f64(least * 0.001), names: ["wood", "snow", "path", "rock", "flats"][..if rock { 5 } else { 3 }].iter().map(|v| v.to_string()).collect() }
     }
 
     /// The height at a place, without the waves shorter than two of `step`.
@@ -163,6 +184,12 @@ impl Land {
                 ramp(self.waves[4].0.sample(x / 40_000.0 + 7.0, z / 40_000.0), 0.42, 0.56) * ramp(h, 400.0, 1_200.0) * ramp(h, 46_000.0, 38_000.0)
             }
             1 => ramp(high(1_000.0), 52_000.0, 60_000.0),
+            // (as steep as it is over some metres, the same read as coarsely as these)
+            3 | 4 => {
+                let h = |dx: f64, dz: f64| self.height(x + dx, z + dz, 100.0);
+                let steep = ((h(300.0, 0.0) - h(-300.0, 0.0)).powi(2) + (h(0.0, 300.0) - h(0.0, -300.0)).powi(2)).sqrt() / 600.0;
+                if k == 3 { ramp(steep, 0.45, 0.75) } else { ramp(steep, 0.5, 0.35) * ramp(high(1_000.0), 4_000.0, 6_000.0) }
+            }
             _ => 1.0 - ramp(Self::from_path(x, z).abs(), 250.0, 400.0),
         }
     }
@@ -196,7 +223,7 @@ impl GivenRelief for Land {
             out.slack = [self.slack(step, a, b) as f32; 2];
         }
         let n = ZONE_SIDE as i32;
-        for k in 0..3 {
+        for k in 0..self.names.len() {
             let w: Vec<u8> = (0..n * n).map(|i| (255.0 * self.zone(k, place(at.x, i % n * ZONE_STRIDE), place(at.z, i / n * ZONE_STRIDE))).round() as u8).collect();
             // (a path narrower than a tile's nodes are apart: told where it may be)
             let crossed = k == 2 && (-6_500.0 + 12_000.0 <= b[1] && a[1] <= 6_500.0 + 12_000.0);

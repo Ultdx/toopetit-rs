@@ -650,7 +650,7 @@ impl GpuTerrainGen {
 
         // (a given relief: its tiles sent with the batches that read them)
         let reach = compiled.displacement().map_or(0, |d| d.reach());
-        let tiles = compiled.parts().grid.and_then(|map| CardTiles::new(&ctx.device, &ctx.queue, map, reach, &zones_cpu.bytes));
+        let tiles = compiled.parts().grid.and_then(|map| CardTiles::new(&ctx.device, &ctx.queue, map, reach, &zones_cpu));
         if let Some(t) = &tiles {
             let [at, n] = t.zone_words();
             set_i(&mut words, HEAD_OFF + 7, at);

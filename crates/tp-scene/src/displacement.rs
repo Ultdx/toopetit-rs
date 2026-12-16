@@ -37,6 +37,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use tp_math::{js_cos, js_sin, rule_hash};
 
 use crate::error::SceneError;
+use crate::heightmap::HeightGrid;
 use crate::zones::{ZONE_NODES, ZoneMaps, add_zone, each_node, zone_raw, zone_span, zone_weight};
 
 /// Recipes of a terrain at most, and the rules of them all together (the GPU's uniform holds as many).
@@ -278,26 +279,37 @@ pub trait ReliefSource {
     fn span(&self, x: [i64; 2], z: [i64; 2]) -> [f64; 2];
 }
 
-/// The part of the rules' depths the rock bears, every [`Thickness::STEP`] voxels over a zone: a needle moved as far as it is thick, from all
+/// The part of the rules' depths the rock bears, every few voxels (`step`) over a zone: a needle moved as far as it is thick, from all
 /// its sides, would be cut from its foot, its top left in the air. Only what stands alone: judged by how thin the rock is one way, the
 /// steps and spurs of a cliff were as thin, and lost their fissures.
-struct Thickness {
+pub(crate) struct Thickness {
     at: [i32; 2],
     n: [usize; 2],
-    bears: Vec<f32>,
+    step: i32,
+    pub(crate) bears: Vec<f32>,
 }
 
 impl Thickness {
+    /// Over a scene's own zone.
     const STEP: i32 = 32;
     /// How many times the rules' depths together the rock is wide to move as they say, and how many times them under a place it is measured.
     const WHOLE: f32 = 6.0;
     const UNDER: f32 = 2.0;
 
-    /// `depths`: the rules' together.
-    fn new(at: [i32; 2], size: [i32; 2], depths: f64, height: &(impl Fn(f64, f64) -> f64 + Sync)) -> Self {
+    /// Over a box of voxel columns, every [`Self::STEP`].
+    fn over(at: [i32; 2], size: [i32; 2], depths: f64, height: &(impl Fn(f64, f64) -> f64 + Sync)) -> Self {
         let n = size.map(|v| (v / Self::STEP + 1) as usize);
         let place = |k: usize, a: usize| (at[a] + [k % n[0], k / n[0]][a] as i32 * Self::STEP) as f64;
-        let heights = each_node(n[0] * n[1], |k| height(place(k, 0), place(k, 1)) as f32);
+        Self::new(at, n, Self::STEP, depths, each_node(n[0] * n[1], |k| height(place(k, 0), place(k, 1)) as f32))
+    }
+
+    /// As much of the rock about a place as tells a cliff from a needle, in steps.
+    pub(crate) fn margin(depths: f64, step: i32) -> i32 {
+        (0.5 * Self::WHOLE as f64 * depths / step as f64).ceil() as i32
+    }
+
+    /// `n` places a side `step` voxels apart, their heights; `depths`: the rules' together.
+    pub(crate) fn new(at: [i32; 2], n: [usize; 2], step: i32, depths: f64, heights: Vec<f32>) -> Self {
         let depths = (depths as f32).max(1.0);
         // (how much rock stands about a place at the level `under` below it, all that it holds to there: the places taken from the highest
         // down, joined to those beside them)
@@ -336,11 +348,11 @@ impl Thickness {
             }
             // (a disc of that much rock: how wide it is)
             let wide = 2.0 * (area[top(&mut of, q) as usize] as f32 / std::f32::consts::PI).sqrt();
-            bears[q as usize] = (wide * Self::STEP as f32 / (Self::WHOLE * depths)).min(1.0);
+            bears[q as usize] = (wide * step as f32 / (Self::WHOLE * depths)).min(1.0);
         }
         // (growing again away from it little by little: the ground beside a needle, moved more than the needle, showed a part of it there
         // too, apart from it)
-        let grow = Self::STEP as f32 / depths;
+        let grow = step as f32 / depths;
         let reach = |b: &mut Vec<f32>, k: usize, from: [(i64, i64); 4]| {
             let (x, z) = ((k % n[0]) as i64, (k / n[0]) as i64);
             for (i, j) in from {
@@ -356,48 +368,88 @@ impl Thickness {
         for k in (0..bears.len()).rev() {
             reach(&mut bears, k, [(1, 0), (1, 1), (0, 1), (-1, 1)]);
         }
-        Self { at, n, bears }
+        Self { at, n, step, bears }
     }
 
     /// The least of it within `r` voxels of a place on both axes.
     fn about(&self, x: i32, z: i32, r: i32) -> f64 {
         let span = |v: i32, a: usize| {
-            let end = |v: i32| v.div_euclid(Self::STEP).clamp(0, self.n[a] as i32 - 1) as usize;
-            end(v - r - self.at[a] + Self::STEP - 1)..=end(v + r - self.at[a])
+            let end = |v: i32| v.div_euclid(self.step).clamp(0, self.n[a] as i32 - 1) as usize;
+            end(v - r - self.at[a] + self.step - 1)..=end(v + r - self.at[a])
         };
         span(z, 1).flat_map(|j| span(x, 0).map(move |i| (i, j))).map(|(i, j)| self.bears[i + self.n[0] * j]).fold(1.0f32, f32::min) as f64
     }
 }
 
+/// What tells which way the walls of a recipe face.
+pub(crate) struct Facing {
+    cos: f64,
+    sin: f64,
+    /// How far around it is read.
+    span: f64,
+}
+
+impl Facing {
+    /// Which way they face at a place: per family, how much the ground rises that way about it, 128 none; less where the rock `bears` less.
+    pub(crate) fn at(&self, height: &impl Fn(f64, f64) -> f64, [x, z]: [f64; 2], bears: f64) -> [u8; 2] {
+        let &Self { cos, sin, span } = self;
+        // (a disc of it: rings of eight at a half and the whole of the span)
+        let mut g = [0.0f64; 2];
+        for n in 0..16 {
+            let a = (n % 8) as f64 * std::f64::consts::FRAC_PI_4 + if n < 8 { 0.0 } else { std::f64::consts::FRAC_PI_8 };
+            let r = if n < 8 { span } else { 0.5 * span };
+            let (c, s) = (js_cos(a), js_sin(a));
+            let h = height(x + r * c, z + r * s);
+            g[0] += h * c * span / r;
+            g[1] += h * s * span / r;
+        }
+        // (a rise per voxel: 8 of the 16 samples tell each axis)
+        let g = g.map(|v| v / (8.0 * span));
+        let l = (g[0] * g[0] + g[1] * g[1]).sqrt();
+        let way = [cos * g[0] + sin * g[1], cos * g[1] - sin * g[0]];
+        way.map(|w| (128.0 + 127.0 * (bears * (1.5 * w / (l + 0.15)).clamp(-1.0, 1.0))).round() as u8)
+    }
+}
+
 impl DisplacementSpec {
-    fn walls(&self) -> impl Iterator<Item = &DisplacementRule> {
+    /// (the same on every machine: its zones are made by a server and by each of its clients)
+    pub(crate) fn facing(&self) -> Facing {
+        let a = self.turn.unwrap_or(0.0).to_radians();
+        Facing { cos: js_cos(a), sin: js_sin(a), span: self.span.unwrap_or(250) as f64 }
+    }
+
+    pub(crate) fn slabs(&self) -> impl Iterator<Item = &DisplacementRule> {
+        self.rules.iter().filter(|r| r.shape == DisplacementShape::Slabs)
+    }
+
+    pub(crate) fn walls(&self) -> impl Iterator<Item = &DisplacementRule> {
         self.rules.iter().filter(|r| r.shape != DisplacementShape::Slabs)
     }
 
     fn cracks(&self) -> bool {
-        self.rules.iter().any(|r| r.shape == DisplacementShape::Slabs)
+        self.slabs().next().is_some()
     }
 
     /// The depths of its walls' rules together (voxels).
-    fn depths(&self) -> f64 {
+    pub(crate) fn depths(&self) -> f64 {
         self.walls().map(|r| r.depth as f64).sum()
     }
 }
 
 /// The ids of the zones made for a recipe, which no scene's zone may have: which way its walls face, by family; its part of the rock, where
 /// that meets another's; how much of its slabs a place has.
-fn guide_id(recipe: usize, family: usize) -> String {
+pub(crate) fn guide_id(recipe: usize, family: usize) -> String {
     format!("\u{1}displacement-{family}{}", if recipe == 0 { String::new() } else { format!("-{recipe}") })
 }
 fn part_id(recipe: usize) -> String {
     format!("\u{1}displacement-part-{recipe}")
 }
-fn floor_id(recipe: usize) -> String {
+pub(crate) fn floor_id(recipe: usize) -> String {
     format!("\u{1}displacement-floor-{recipe}")
 }
 
 /// The finest cells of the guides (voxels).
-const GUIDE_CELL: i32 = 64;
+pub(crate) const GUIDE_CELL: i32 = 64;
 
 /// How much of the rock is one recipe's, every `cell` voxels over a box, 0 to 1.
 struct Territory {
@@ -534,10 +586,13 @@ fn territories(specs: &[DisplacementSpec], zones: &ZoneMaps) -> Result<Vec<Optio
 /// way they face: per family, how much the ground rises that way within `span`, 0 (all of it down) to 255 (all of it up); less where the
 /// rock is thin ([`Thickness`]); and where it stands by another, its part of the rock ([`territories`]). For each that cracks the ground,
 /// how much of its slabs a place has.
-pub fn make_guides(specs: &DisplacementSpecs, zones: &mut ZoneMaps, height: impl Fn(f64, f64) -> f64 + Sync) -> Result<(), SceneError> {
+///
+/// Where its zone is the given relief's (`map`), they are made as they are asked instead ([`crate::guides`]).
+pub fn make_guides(specs: &DisplacementSpecs, zones: &mut ZoneMaps, map: Option<&HeightGrid>, height: impl Fn(f64, f64) -> f64 + Sync) -> Result<(), SceneError> {
     let mut parts = territories(&specs.0, zones)?;
+    let given = |zones: &ZoneMaps, z: usize| zones.heads[z].offset < 0;
     for (r, spec) in specs.0.iter().enumerate() {
-        if let Some(zone) = zones.index_of(&spec.zone).filter(|_| spec.walls().next().is_some()) {
+        if let Some(zone) = zones.index_of(&spec.zone).filter(|&z| spec.walls().next().is_some() && !given(zones, z)) {
             walls_of(r, spec, zone, parts[r].take(), zones, &height)?;
         }
     }
@@ -545,9 +600,14 @@ pub fn make_guides(specs: &DisplacementSpecs, zones: &mut ZoneMaps, height: impl
     let mut before: Vec<usize> = Vec::new();
     for (r, spec) in specs.0.iter().enumerate() {
         if let Some(zone) = zones.index_of(&spec.zone).filter(|_| spec.cracks()) {
-            floor_of(r, zone, &before, zones, &height)?;
+            if !given(zones, zone) {
+                floor_of(r, zone, &before, zones, &height)?;
+            }
             before.push(zone);
         }
+    }
+    if let Some(map) = map {
+        crate::guides::GuideTiles::add(specs, map, zones);
     }
     Ok(())
 }
@@ -566,38 +626,19 @@ fn walls_of(r: usize, spec: &DisplacementSpec, zone: usize, part: Option<Territo
         return Err(SceneError::validation("terrain.displacement.zone: its cell is 512 voxels at most".to_string()));
     }
     let (nx, nz) = (n[0], n[1]);
-    let a = spec.turn.unwrap_or(0.0).to_radians();
-    // (the same on every machine: its zones are made by a server and by each of its clients)
-    let (sin, cos) = (js_sin(a), js_cos(a));
-    let span = spec.span.unwrap_or(250) as f64;
-    let depths = spec.depths();
+    let (facing, depths) = (spec.facing(), spec.depths());
     // (beside another's, as much of the rock about it as tells a cliff from a needle)
-    let more = if part.is_some() { (0.5 * Thickness::WHOLE as f64 * depths / Thickness::STEP as f64).ceil() as i32 * Thickness::STEP } else { 0 };
-    let thick = Thickness::new(at.map(|v| v - more), [nx * cell + 2 * more, nz * cell + 2 * more], depths, height);
+    let more = if part.is_some() { Thickness::margin(depths, Thickness::STEP) * Thickness::STEP } else { 0 };
+    let thick = Thickness::over(at.map(|v| v - more), [nx * cell + 2 * more, nz * cell + 2 * more], depths, height);
     // (only where it has a part of it, a node about it)
     let near = |t: &Territory, k: i32| (-1..=1).any(|j| (-1..=1).any(|i| (0..nx).contains(&(k % nx + i)) && (0..nz).contains(&(k / nx + j)) && t.part[(k + i + nx * j) as usize] > 0.0));
     let told = each_node((nx * nz) as usize, |k| {
         if part.as_ref().is_some_and(|t| !near(t, k as i32)) {
             return [128, 128];
         }
-        let (x, z) = ((at[0] + (k as i32 % nx) * cell) as f64, (at[1] + (k as i32 / nx) * cell) as f64);
-        // (a disc of it: rings of eight at a half and the whole of the span)
-        let mut g = [0.0f64; 2];
-        for n in 0..16 {
-            let a = (n % 8) as f64 * std::f64::consts::FRAC_PI_4 + if n < 8 { 0.0 } else { std::f64::consts::FRAC_PI_8 };
-            let r = if n < 8 { span } else { 0.5 * span };
-            let (c, s) = (js_cos(a), js_sin(a));
-            let h = height(x + r * c, z + r * s);
-            g[0] += h * c * span / r;
-            g[1] += h * s * span / r;
-        }
-        // (a rise per voxel: 8 of the 16 samples tell each axis)
-        let g = g.map(|v| v / (8.0 * span));
-        let l = (g[0] * g[0] + g[1] * g[1]).sqrt();
-        let way = [cos * g[0] + sin * g[1], cos * g[1] - sin * g[0]];
+        let [x, z] = [at[0] + (k as i32 % nx) * cell, at[1] + (k as i32 / nx) * cell];
         // (as far as this cell counts between its neighbours)
-        let bears = thick.about(x as i32, z as i32, cell);
-        way.map(|w| (128.0 + 127.0 * (bears * (1.5 * w / (l + 0.15)).clamp(-1.0, 1.0))).round() as u8)
+        facing.at(height, [x as f64, z as f64], thick.about(x, z, cell))
     });
     for f in 0..2 {
         let g: Vec<u8> = told.iter().map(|v| v[f]).collect();
@@ -613,6 +654,18 @@ fn walls_of(r: usize, spec: &DisplacementSpec, zone: usize, part: Option<Territo
 
 /// How steep the ground is where slabs begin to go, and where none is left (a rise per voxel).
 const FLOOR_SLOPES: [f64; 2] = [0.4, 0.8];
+/// How far on each side of a place that is read (voxels).
+pub(crate) const SLOPE_REACH: f64 = 48.0;
+
+/// What the slope of the ground leaves of `own`, the weight of a recipe's slabs at a place: read `far` on each side of it.
+pub(crate) fn floor_left(height: &impl Fn(f64, f64) -> f64, [x, z]: [f64; 2], far: f64, own: i32) -> u8 {
+    if own == 0 {
+        return 0;
+    }
+    let rise = [height(x + far, z) - height(x - far, z), height(x, z + far) - height(x, z - far)].map(|v| v / (2.0 * far));
+    let slope = (rise[0] * rise[0] + rise[1] * rise[1]).sqrt();
+    (own as f64 * ((FLOOR_SLOPES[1] - slope) / (FLOOR_SLOPES[1] - FLOOR_SLOPES[0])).clamp(0.0, 1.0)).round() as u8
+}
 
 /// How much of recipe `r`'s slabs each place of its zone has: what the recipes `before` it leave of it, all of it on level ground, none on a
 /// wall.
@@ -628,14 +681,7 @@ fn floor_of(r: usize, zone: usize, before: &[usize], zones: &mut ZoneMaps, heigh
     let told = each_node((nx * nz) as usize, |k| {
         let (x, z) = ((head.x0 + (k as i32 % nx) * cell) as f64, (head.z0 + (k as i32 / nx) * cell) as f64);
         let left = before.iter().fold(255, |left, &q| left - (zone_weight(maps, q, x, z) as i32).min(left));
-        let own = (zone_weight(maps, zone, x, z) as i32).min(left);
-        if own == 0 {
-            return 0;
-        }
-        const FAR: f64 = 48.0;
-        let rise = [height(x + FAR, z) - height(x - FAR, z), height(x, z + FAR) - height(x, z - FAR)].map(|v| v / (2.0 * FAR));
-        let slope = (rise[0] * rise[0] + rise[1] * rise[1]).sqrt();
-        (own as f64 * ((FLOOR_SLOPES[1] - slope) / (FLOOR_SLOPES[1] - FLOOR_SLOPES[0])).clamp(0.0, 1.0)).round() as u8
+        floor_left(height, [x, z], SLOPE_REACH, (zone_weight(maps, zone, x, z) as i32).min(left))
     });
     add_zone(zones, &floor_id(r), head.x0, head.z0, nx, nz, cell, &told)
 }
@@ -654,6 +700,11 @@ pub fn build_displacements(specs: Option<&DisplacementSpecs>, zones: &Arc<ZoneMa
         return Err(SceneError::validation(format!("{w}: {MAX_DISPLACEMENTS} rules at most, the recipes together")));
     }
     let one = specs.len() == 1;
+    let movers: Vec<_> = specs.iter().filter(|s| s.walls().next().is_some()).collect();
+    if movers.len() > 1 && movers.iter().any(|s| zones.index_of(&s.zone).is_some_and(|z| zones.heads[z].offset < 0)) {
+        // (where two rocks meet is worked out over the whole of their zones)
+        return Err(SceneError::validation(format!("{w}: one recipe at most moves walls where a zone of theirs is the given relief's")));
+    }
     let recipes: Vec<Recipe> =
         specs.iter().enumerate().map(|(r, s)| compile(r, s, zones, one, &if one { w.to_string() } else { format!("{w}[{r}]") })).collect::<Result<_, _>>()?;
     let reach = recipes.iter().map(|r| r.reach).max().unwrap_or(0);
@@ -672,10 +723,6 @@ fn compile(r: usize, spec: &DisplacementSpec, zones: &ZoneMaps, one: bool, w: &s
     }
     let zone_of = |id: &str, name: &str| zones.index_of(id).map(|z| z as i32).ok_or_else(|| bad(format!("{name}: unknown zone '{id}'")));
     let zone = zone_of(&spec.zone, "zone")?;
-    // (its walls' guides are made over the whole of it, once)
-    if zones.heads[zone as usize].offset < 0 {
-        return Err(bad(format!("zone: '{}' is the given relief's, expected one of the scene's", spec.zone)));
-    }
     let outside = spec.outside.as_deref().map_or(Ok(-1), |id| zone_of(id, "outside"))?;
     if of_walls > 0 && zones.heads[zone as usize].cell > 512 {
         return Err(bad("zone: its cell is 512 voxels at most".into()));
@@ -794,7 +841,7 @@ fn compile(r: usize, spec: &DisplacementSpec, zones: &ZoneMaps, one: bool, w: &s
         reach,
         sides: [out, back],
         cuts,
-        most: if one { i32::MAX } else { walls.iter().map(|r| r.least).max().unwrap_or(0) },
+        most: if one && zones.heads[zone as usize].offset >= 0 { i32::MAX } else { walls.iter().map(|r| r.least).max().unwrap_or(0) },
         walls,
         ground,
     })
