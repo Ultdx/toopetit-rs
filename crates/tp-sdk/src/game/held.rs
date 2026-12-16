@@ -320,7 +320,8 @@ pub fn held_prefab(kind: HeldKind, block_material: Option<&str>) -> PartsPrefab 
 }
 
 /// Grip, third-person hand orientation, and first-person viewmodel pose for each [`HeldKind`].
-/// Note: prefab long axis is `+Y`, head/blade/magazine side is `+X`.
+/// Note: prefab long axis is `+Y`, head/blade/magazine side is `+X`. A pose is told in the frame of who holds it: `+X` to the left, `+Y` up, `+Z` forward
+/// (the first person's offset alone counts to the right).
 fn pose_spec(kind: HeldKind) -> (DVec3, DQuat, DVec3, DQuat, f64) {
     use std::f64::consts::FRAC_PI_2;
     match kind {
@@ -359,21 +360,21 @@ fn pose_spec(kind: HeldKind) -> (DVec3, DQuat, DVec3, DQuat, f64) {
             // Barrel (`+Y`) aimed horizontally forward (`+Z`), magazine (`+X`) pointing down (`-Y`), angled slightly right.
             DQuat::from_rotation_z(0.12) * DQuat::from_rotation_x(FRAC_PI_2) * DQuat::from_rotation_y(FRAC_PI_2),
             DVec3::new(0.20, -0.22, 0.42),
-            DQuat::from_rotation_x(FRAC_PI_2) * DQuat::from_rotation_y(FRAC_PI_2),
+            DQuat::from_rotation_x(FRAC_PI_2) * DQuat::from_rotation_y(-FRAC_PI_2),
             0.12,
         ),
         HeldKind::Flamethrower => (
             DVec3::new(0.11, 0.15, 0.03),
             DQuat::from_rotation_z(0.12) * DQuat::from_rotation_x(FRAC_PI_2) * DQuat::from_rotation_y(FRAC_PI_2),
             DVec3::new(0.22, -0.24, 0.44),
-            DQuat::from_rotation_x(FRAC_PI_2) * DQuat::from_rotation_y(FRAC_PI_2),
+            DQuat::from_rotation_x(FRAC_PI_2) * DQuat::from_rotation_y(-FRAC_PI_2),
             0.14,
         ),
         HeldKind::WaterHose => (
             DVec3::new(0.09, 0.17, 0.03),
             DQuat::from_rotation_z(0.12) * DQuat::from_rotation_x(FRAC_PI_2) * DQuat::from_rotation_y(FRAC_PI_2),
             DVec3::new(0.22, -0.24, 0.44),
-            DQuat::from_rotation_x(FRAC_PI_2) * DQuat::from_rotation_y(FRAC_PI_2),
+            DQuat::from_rotation_x(FRAC_PI_2) * DQuat::from_rotation_y(-FRAC_PI_2),
             0.14,
         ),
         HeldKind::Grenade => (
@@ -565,7 +566,9 @@ impl HeldTool {
         let fwd = forward.normalize_or_zero();
         let rgt = right.normalize_or_zero();
         let u = up.normalize_or_zero();
-        let basis = DQuat::from_mat3(&glam::DMat3::from_cols(rgt, u, fwd));
+        // (the frame its pose is written in, a character's: to the left, up, forward. With the right hand first it is a mirror's, no rotation, and what came of
+        // it turned the tool otherwise at each heading)
+        let basis = DQuat::from_mat3(&glam::DMat3::from_cols(-rgt, u, fwd)).normalize();
         let swing = self.gesture_curve();
         let breath = 0.004 * (time_s * 2.2).sin();
         // (in toward the middle of the view and down a little, but for what is thrust straight or kept still)
