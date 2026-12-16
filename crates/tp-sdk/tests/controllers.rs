@@ -84,7 +84,10 @@ fn a_character_runs_where_the_view_looks_jumps_and_stops() {
     assert!((after - still).length() < 0.05, "stopped: {still} then {after}");
     // (the camera's feet between two steps)
     let (a, b) = (ctl.feet(0.0).unwrap(), ctl.feet(1.0).unwrap());
-    assert!((b - after).length() < 1e-9 && (a - b).length() < 0.2);
+    // (where they are drawn: the height it landed at is eased, what is left of it a second later some two millimetres)
+    let left = b - after;
+    println!("{:.2} mm left of its landing", left.length() * 1e3);
+    assert!(left.length() < 0.004 && left.with_y(0.0).length() < 1e-9 && (a - b).length() < 0.2, "{left}");
     // (the third person: its full 2.8 m behind the head on open ground, whichever way the view turns: the character's own parts never
     // pull it in)
     let mut rig = CameraRig::default();

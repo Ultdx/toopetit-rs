@@ -93,6 +93,38 @@ fn its_feet_come_down_to_the_slope_it_walks_on() {
     }
 }
 
+/// What it is drawn by on a slope: where its walker is, though its height is eased (no lag behind it, going up or down), and at once in a jump.
+#[test]
+fn an_eased_height_lags_behind_no_slope_nor_jump() {
+    let off = |w: &VoxelWorld| {
+        let a = w.model_actors.list.iter().find(|a| a.id == "hero").unwrap();
+        a.drawn_at().y - a.p[1]
+    };
+    for (yaw, slope) in [(90.0f64, 0.4), (270.0, 0.4)] {
+        let (mut w, mut ctl) = on(slope, true);
+        run(&mut w, &mut ctl, &Controls::default(), 0.5);
+        let c = Controls { forward: 1.0, yaw: yaw.to_radians(), ..Default::default() };
+        run(&mut w, &mut ctl, &c, 0.8);
+        let mut most = 0.0f64;
+        for _ in 0..30 {
+            run(&mut w, &mut ctl, &c, 1.01 / 60.0);
+            most = most.max(off(&w).abs());
+        }
+        println!("to {yaw} on a slope of {slope}: {most:.3} m from its walker at most");
+        assert!(most < 0.03, "to {yaw}: {most}");
+    }
+    let (mut w, mut ctl) = on(0.0, true);
+    run(&mut w, &mut ctl, &Controls::default(), 0.5);
+    let mut high = 0.0f64;
+    for _ in 0..40 {
+        run(&mut w, &mut ctl, &Controls { jump: true, ..Default::default() }, 1.01 / 60.0);
+        if !character_state(&w, "hero").unwrap().grounded {
+            high = high.max(off(&w).abs());
+        }
+    }
+    assert!(high < 0.02, "in the air: {high}");
+}
+
 #[test]
 fn on_level_ground_and_unasked_its_clips_are_left_as_they_are() {
     let parts = |footing: bool, slope: f64| {

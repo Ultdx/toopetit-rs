@@ -39,6 +39,7 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
 - **Every height between its step and its `hoist` is gone over**: what its body is stopped at (2 cm over its step) is what it hauls itself onto. So is the top of a bump
   whose sides are too steep for its feet, be it some centimetres over them. Held is told by the way it goes in 8 steps, not by each. A slope too steep all the way stays so,
   and a stone too narrow to stand on is gone around.
+- **A corner before one shoulder alone** is gone by: after 3 steps it slips to the other side, 1.5 m/s for 0.3 m at most, where there is ground; where there is no room it hauls itself onto it.
 - **Only what is fixed bears it** (terrain, static objects): no character, no vehicle, no body.
 - **In water** it floats as the surface goes, its head out; `rise` takes it down and up. Under water, left alone, it keeps its depth; one that fell in comes up. It stands
   again where its feet find the bottom in 15 cm less than `depth`, never in the trough of a wave. `rise: -1` sinks it, even at the surface.
@@ -57,6 +58,9 @@ ground is under it, its knee bent for it, its sole turned along it; the hips com
 not at all from 4 m/s nor off the ground. Its root, what it walks and what the network tells of it are the same without: each machine finds its characters' feet itself.
 
 - Its legs are found by name: a bone whose name has `foot`, under a shin under a thigh. A model without them is drawn as before.
+- **The height it is drawn at is eased** (`Eased`, `ModelActor::drawn_at`): on broken rock its walker goes up and down by 4 to 11 cm from a step to the next. What is drawn follows in a tenth
+  of a second, how fast it rises too, so that a slope leaves no lag (3 cm at most) and a jump none. `CharacterController::feet` tells it: a camera that follows it is as steady. Physics, the network
+  and `character_state` have the walker's own.
 - A foot over the edge of what it stands on stays where its clip has it. A step's edge passes under it at 3 m/s at most; a slope walked, as it is.
 - A model whose feet have no part of their own (`humanoid.glb`: their cells are its shins') has its ankles placed, its soles leaning with its shins.
 - `ModelActor::ankles` tells where they are as drawn: footprints, dust, sounds.

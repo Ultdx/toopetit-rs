@@ -456,12 +456,49 @@ impl MoveLimits {
 pub struct Footing {
     legs: Vec<Leg>,
     places: Vec<FootPlace>,
+    eased: Eased,
     /// The ground under each foot, from its root's level (m).
     under: Vec<f64>,
     down: f64,
     /// Its root at the last step, and how fast it goes (m/s).
     root: Option<DVec3>,
     pace: f64,
+}
+
+/// The height a character is drawn at, which follows its walker's in a tenth of a second: on broken rock the walker goes up and down by 4 to 11 cm from a step to
+/// the next. It follows how fast it rises too, so that a slope leaves it no lag; a jump or a fall is followed as it is.
+#[derive(Debug, Clone, Copy, Default)]
+struct Eased {
+    /// How far over its walker it is drawn (m), and how fast what is drawn rises (m a step).
+    over: f64,
+    rises: f64,
+    /// Its walker's height at the last step.
+    was: Option<f64>,
+}
+
+/// The shares of what is missing given back each step, to the height and to how fast it rises: as fast as it can be without going past it.
+const EASES: f64 = 0.15;
+const EASES_RISE: f64 = 0.012;
+/// The most it is drawn over or under its walker (m).
+const EASED_MOST: f64 = 0.2;
+
+impl Eased {
+    fn step(&mut self, y: f64, on_ground: bool) {
+        let by = self.was.map_or(0.0, |was| y - was);
+        self.was = Some(y);
+        // (put elsewhere, or in the air: with its walker, what was left to give back given back)
+        if !on_ground || by.abs() > 1.0 {
+            (self.over, self.rises) = (if by.abs() > 1.0 { 0.0 } else { self.over * (1.0 - EASES) }, 0.0);
+            return;
+        }
+        let missing = by - self.over - self.rises;
+        self.over = (-missing * (1.0 - EASES)).clamp(-EASED_MOST, EASED_MOST);
+        self.rises += missing * EASES_RISE;
+        // (there: with its walker to the bit)
+        if by == 0.0 && self.over.abs() < 1e-4 && self.rises.abs() < 1e-4 {
+            (self.over, self.rises) = (0.0, 0.0);
+        }
+    }
 }
 
 /// How far over and under its root a foot looks for the ground (m), how far apart its sole's slope is read, the steepest it turns to (m a metre).
@@ -478,7 +515,7 @@ const FOOT_PACES: [f64; 2] = [1.6, 4.0];
 impl Footing {
     fn of(s: &tp_scene::models::skeleton::SkeletonData) -> Option<Self> {
         let legs = tp_scene::models::feet::legs_of(s);
-        (!legs.is_empty()).then(|| Self { places: vec![FootPlace::default(); legs.len()], under: vec![0.0; legs.len()], legs, down: 0.0, root: None, pace: 0.0 })
+        (!legs.is_empty()).then(|| Self { places: vec![FootPlace::default(); legs.len()], eased: Eased::default(), under: vec![0.0; legs.len()], legs, down: 0.0, root: None, pace: 0.0 })
     }
 }
 
@@ -784,7 +821,7 @@ impl ModelActor {
             None => false,
         };
         let rq = yaw_q(yaw);
-        let p = [p[0], p[1] - self.footing.as_ref().map_or(0.0, |f| f.down), p[2]];
+        let p = [p[0], p[1] - self.footing.as_ref().map_or(0.0, |f| f.down - f.eased.over), p[2]];
         let mut out = Vec::with_capacity(self.parts.len());
         for k in 0..self.parts.len() {
             let mut pose = part_pose(&self.frames, k, &rq, &p, &self.skin_p, &self.skin_q, posed);
@@ -821,11 +858,16 @@ impl ModelActor {
         }
     }
 
+    /// Where its walker's feet are drawn: over or under where they are, its height eased (`footing`). What a camera follows.
+    pub fn drawn_at(&self) -> DVec3 {
+        DVec3::from_array(self.p) + DVec3::Y * self.footing.as_ref().map_or(0.0, |f| f.eased.over)
+    }
+
     /// Where its ankles are as it is drawn, left and right as its skeleton has them (m); none without legs. For a game's footprints, dust and sounds: its
     /// legs are looked for at each call.
     pub fn ankles(&self) -> Vec<DVec3> {
         let (Some(s), Some(ps)) = (self.skeleton.as_deref(), self.poser.as_ref()) else { return Vec::new() };
-        let (q, root) = (DQuat::from_array(yaw_q(self.yaw)), DVec3::from_array(self.p) - DVec3::Y * self.footing.as_ref().map_or(0.0, |f| f.down));
+        let (q, root) = (DQuat::from_array(yaw_q(self.yaw)), DVec3::from_array(self.p) - DVec3::Y * self.footing.as_ref().map_or(0.0, |f| f.down - f.eased.over));
         tp_scene::models::feet::legs_of(s).iter().map(|l| root + q * ps.head(l.foot, self.data.scale)).collect()
     }
 
@@ -839,6 +881,7 @@ impl ModelActor {
         f.root = Some(root);
         let holds = !self.ragdoll && self.riding.is_none() && self.carrier.is_none() && self.stance.medium == Medium::Ground;
         let share = if holds { ((FOOT_PACES[1] - f.pace) / (FOOT_PACES[1] - FOOT_PACES[0])).clamp(0.0, 1.0) } else { 0.0 };
+        f.eased.step(root.y, holds);
         let mut to = vec![FootPlace::default(); f.legs.len()];
         if share > 0.0 {
             let q = DQuat::from_array(yaw_q(self.yaw));
@@ -875,7 +918,8 @@ impl ModelActor {
         f.down += (down - f.down) * come;
         for ((is, to), under) in f.places.iter_mut().zip(&to).zip(&f.under) {
             // (from its hips as they are now)
-            is.lift = under + f.down;
+            // (on the ground itself where they are put there; with the body where the clip is left to itself)
+            is.lift = under + f.down - f.eased.over * share;
             (0..2).for_each(|k| is.slope[k] += (to.slope[k] - is.slope[k]) * come);
         }
         // (there, or nearly: where its clips have them, to the bit)
@@ -2970,4 +3014,26 @@ fn ray_box(ro: [f64; 3], rd: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> Option<[f6
         }
     }
     Some([near, far])
+}
+
+#[cfg(test)]
+mod eased {
+    use super::Eased;
+
+    /// The heights of a walker at a trot on broken rock (mm, a step each, as a game measured them): drawn several times steadier, never far from them.
+    #[test]
+    fn broken_rock_is_eased() {
+        let told = [-205.0, -117.0, -77.0, -107.0, -67.0, -67.0, -127.0, -77.0, -77.0, -157.0, -67.0];
+        let (mut e, mut walked, mut drawn) = (Eased::default(), Vec::new(), Vec::new());
+        for k in 0..240 {
+            let y = told[k % told.len()] * 1e-3;
+            e.step(y, true);
+            walked.push(y);
+            drawn.push(y + e.over);
+        }
+        let shakes = |h: &[f64]| (h[40..].windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).powi(2)).sum::<f64>() / (h.len() - 42) as f64).sqrt();
+        let far = walked.iter().zip(&drawn).skip(40).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
+        println!("{:.1} mm a step a step walked, {:.1} drawn, {:.0} mm apart at most", 1e3 * shakes(&walked), 1e3 * shakes(&drawn), 1e3 * far);
+        assert!(shakes(&drawn) < 0.2 * shakes(&walked) && far < 0.12);
+    }
 }

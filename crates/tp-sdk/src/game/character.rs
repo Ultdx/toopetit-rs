@@ -295,12 +295,12 @@ impl CharacterController {
         }
     }
 
-    /// After a step: its feet remembered.
+    /// After a step: its feet remembered, as they are drawn (its height eased over broken ground: `ModelActor::drawn_at`).
     pub fn after_step(&mut self, world: &VoxelWorld) {
-        if let Some(s) = character_state(world, &self.actor) {
+        if let Some(now) = world.model_actors.list.iter().find(|a| a.id == self.actor).map(|a| a.drawn_at()) {
             self.feet = Some(match self.feet {
-                Some([_, last]) => [last, s.feet],
-                None => [s.feet, s.feet],
+                Some([_, last]) => [last, now],
+                None => [now, now],
             });
         }
     }

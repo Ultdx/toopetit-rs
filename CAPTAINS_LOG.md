@@ -6126,3 +6126,17 @@ held to what is near a body: the view's rays go through the plants there, and a 
 - **The code's mere presence cost 1.5 ms of a pass of 4**: with its body told of no one, the rays' program was as slow. In a program of its own over the tiles it reaches, what it costs is
   what it does. Not asked for: 2.11 ms in `test-forest` with it and without, 1.41 and 1.43 in `test-plants` (thrice each, in turn).
 - The twigs stayed at first, bare in the middle of the opening. Their wood bends now where no tree has it: each design's matters are noted as it is made.
+
+### Session 69 — 16/12/2026 : A Tool in Hand, a Corner, Broken Rock
+
+Four defects found by a game.
+
+- **A tool held in the first person turned with the heading**, out of the image at some. Its pose was set in a frame with the right hand first: a mirror's, of which no rotation can be made, and the quaternion that came
+  of it (0.7 to 0.8 long) was another at each heading. A character's frame now, to the left, up, forward. Each of the nine tools drawn at four headings is at the same pixels (`held_drawn`); the rifle's
+  magazine, the flamethrower's and the hose's tanks, upwards then, turned down.
+- **A corner of rock before one shoulder stopped a character for good**: a wall was looked for before its middle alone, its body held by its side. It goes by it, or over it
+  (`no_corner_before_a_shoulder_stops_it`: five heights, seven places of the edge, both sides, with room and without).
+- **A character shook on broken rock**, its skirt with it: drawn at its walker's height, which jumps. Eased: on the heights that game measured, 124 mm a step a step, 11 drawn (`broken_rock_is_eased`).
+  A straight leg was made to bend for any lift at all, its knee 3 cm forward for a tenth of a millimetre: it stays as straight as its clip has it.
+- **Plants that lie on the slope** (`align`) cost twice the others seen from afar, the slope of displaced rock read from four of its tops: the map's own there. With twenty such rules, regions of
+  cells of 64 cm: 3.66 s, 1.98 now, as without them (1.92).

@@ -80,7 +80,9 @@ impl Poser {
             }
             let goal = ankle + DVec3::Y * (to.lift / scale);
             let along = (goal - hip).normalize_or(DVec3::NEG_Y);
-            let d = (goal - hip).length().clamp((l1 - l2).abs() + 1e-3 * (l1 + l2), STRAIGHT * (l1 + l2));
+            // (as straight as its clip has it when that is more: made to bend, its knee went 3 cm forward for a tenth of a millimetre of lift)
+            let most = (STRAIGHT * (l1 + l2)).max((ankle - hip).length());
+            let d = (goal - hip).length().clamp((l1 - l2).abs() + 1e-3 * (l1 + l2), most);
             // (the knee goes on bending the way it does; a straight leg's forward, the way its character looks)
             let aside = |v: DVec3| v - along * v.dot(along);
             let bend = (aside(knee - hip) + aside(DVec3::Z) * (0.05 * l1)).normalize_or(DVec3::Z);
@@ -135,7 +137,7 @@ mod tests {
                     assert!(knee.z > -1e-6 || knee.dot(was_knee) > 0.0, "clip {clip} at {time}: its knee bends {knee}, {was_knee} in its clip");
                     assert!((h - h2).length() < 1e-9 && ((k2 - h2).length() - (k - h).length()).abs() < 1e-6 && ((a2 - k2).length() - (a - k).length()).abs() < 1e-6);
                     // (there, or as far that way as its leg goes)
-                    let reach = STRAIGHT * ((k - h).length() + (a - k).length());
+                    let reach = (STRAIGHT * ((k - h).length() + (a - k).length())).max((a - h).length());
                     let goal = a + DVec3::Y * lift;
                     if (goal - h).length() < reach {
                         assert!((a2 - goal).length() < 1e-6, "clip {clip} at {time}: {a2} for {goal}");
