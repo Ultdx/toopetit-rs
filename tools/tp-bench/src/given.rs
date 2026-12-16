@@ -2,7 +2,7 @@
 //! a sea, needles of rock in it, a wood, snow on the heights, a path across. `given-land-whole`: 240 m of it about the camera's target as a
 //! map held whole, the same heights and the same zones, to tell what the tiles cost. `given-land-rocks`: the land with the displaced rock of
 //! `test-cliffs` on its slopes about there, and stones in the ground of its wood. `given-land-cliffs`: that rock wherever the land is steep,
-//! slabs on its bare flats, both by zones the land gives; `given-land-cliffs-whole`: 240 m of it held whole. Any other scene is loaded as it is.
+//! slabs on its bare flats, both by zones the land gives; `given-land-cliffs-whole`: 240 m of it held whole; `TP_LAND_AT=x,z` (metres): about there. Any other scene is loaded as it is.
 //! `TP_TILE_MS=5`: each tile takes that long at least, as a game's may (the land's own takes 1.2 ms).
 
 use std::sync::{Arc, OnceLock};
@@ -31,8 +31,10 @@ pub fn load_scene(id: &str, source: &dyn AssetSource) -> Result<LoadedScene, Sce
     files.insert_bytes(format!("{LAND}.json"), include_bytes!("given_land.json").to_vec());
     let mut loaded = tp_scene::load_scene(LAND, &files)?;
     if id == CLIFFS || id == CLIFFS_WHOLE {
-        // (a steep shore)
-        loaded.description.camera.as_mut().expect("its camera").target = [10_300.0, 40.0, -1_500.0];
+        // (a steep shore, or where `TP_LAND_AT=x,z` says, in metres)
+        let at = std::env::var("TP_LAND_AT").ok().and_then(|v| v.split_once(',').and_then(|(x, z)| Some([x.parse().ok()?, z.parse().ok()?])));
+        let [x, z] = at.unwrap_or([10_300.0, -1_500.0]);
+        loaded.description.camera.as_mut().expect("its camera").target = [x, 40.0, z];
     }
     let about = loaded.description.camera.as_ref().map_or([0.0; 3], |c| c.target);
     let terrain = loaded.description.terrain.as_mut().expect("its terrain");

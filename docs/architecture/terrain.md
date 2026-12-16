@@ -202,8 +202,8 @@ zones. Told by the level whose nodes are 64 voxels apart at most, or by the tile
 same guides, and none of the finest heights is made for them. How much rock stands about a place is kept by tiles of its own, so a place has one
 answer whichever tile asks. The map alone is read there, not its rivers nor its curves. One recipe at most moves walls where one stands on a given
 zone (where two rocks meet is worked out over the whole of their zones); slabs may have others. As everywhere, the zone should fade out over as far
-as the rock is deep: cut off within a cell, a wall ends there. By tiles or held whole, the rock looks the same; a
-node of it costs the processor the same, the card 5 to 8 % more.
+as the rock is deep: cut off within a cell, a wall ends there. By tiles or held whole, the rock looks the same, and a
+column of it costs the same. A land read by tiles whose rock is cut has a program of its own: 5 to 7 s to compile at the first launch, then kept.
 
 **What it does not do:** zones by slope or shore are read by the finest tiles over their whole box: a box as large as what is near. A plant is drawn from its column and its number, the same
 at every level, but stands or not by the ground it is read on: at the edge of its zone or of its slopes, one seen from near may be missing from afar.

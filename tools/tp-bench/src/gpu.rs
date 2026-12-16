@@ -986,8 +986,9 @@ pub fn run(args: &[String]) -> ExitCode {
             );
         }
         if let Some(told) = crate::given::told() {
-            let kept = renderer.tree_lod.terrain.as_ref().and_then(|t| t.job.given_tiles().map(|t| t.kept()));
-            println!("  The land given: {told}, {} kept", kept.unwrap_or(0));
+            let kept = renderer.tree_lod.terrain.as_ref().and_then(|t| t.job.given_tiles().map(|t| (t.kept(), t.made())));
+            let (kept, made) = kept.unwrap_or_default();
+            println!("  The land given: {told}; {kept} kept, {made} made for the renderer and the world alike");
         }
         let png_path = out_dir.join(format!("{scene_id}{suffix}.png"));
         if let Err(e) = target.save_png(&ctx, &png_path) {

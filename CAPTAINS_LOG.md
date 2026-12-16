@@ -5984,8 +5984,10 @@ level whose nodes are 64 voxels apart at most: the levels seen from near share t
 On `given-land-cliffs` (24 km, rock and slabs wherever the land is steep or flat; needles of 140 m):
 
 - **The same rock on both sides:** 3 to 423 cells of 16 to 27 million apart, levels 0 to 8, on a needle, 19 km away and in a corner of the land; nothing
-  told sure that is not. Held whole or by tiles, the same picture but for the tip of a needle, blunted by the levels seen from afar. A node
-  costs the processor the same (35.8 and 35.9 s for 1,296), the card 5 to 8 % more.
+  told sure that is not. Held whole or by tiles, the same picture but for the tip of a needle, blunted by the levels seen from afar. The card makes 1,296
+  nodes of it in 11.6 ms against 10.8 held whole (one run).
+- **On a game's land** of cliffs nearly upright, whose map drew them in vertical stripes a node wide: cracked rock in their place, but for a few thin
+  spires, which are moved less. Its program is another one: 5 to 7 s at the first launch, then 0.1 s, kept (`programs`).
 - **5,651 tiles made by the frames' thread, at first:** whether the rock may move in a node was asked of the finest tiles, however far the node. Asked at the node's
   own scale: 18, all before the first frame.
 - **The coarse probes cut the rock of the land's middle** for nothing, tile after tile: 0.8 s of the opening with tiles of 12 ms. It opens in 1.9 s now,
@@ -5996,9 +5998,14 @@ On `given-land-cliffs` (24 km, rock and slabs wherever the land is steep or flat
 
 - 8 km at 80 m/s: 17,100 tiles made, 2,268 kept; the process stands at 1,768 MB for the last minute, where it went from 1,942 to 2,113 and on. One tile in a hundred
   is made twice. 6 km along the ground: 1,470 MB from the fortieth second to the end, no hole in the pictures.
-- A column: 10.13 ms held whole, 10.20 by tiles; on six threads 21.7, 21.9.
+- A column with rock on the map's zone: 6.52 ms held whole, 6.46 by tiles; on six threads 18.8, 17.5. Rock on the scene's: 10.97, 10.81; 25.6, 24.5.
+  The processor's own nodes, which no game makes, cost 5 to 13 % more than with tables that only fill; told apart by two words in place of five, the tile a thread
+  holds was found no faster (dropped).
+- What is left of the memory's growth is not the tiles': some 570 MB at once in the middle of both flights, not looked into.
 - Let go by what was read in the last turn alone, a land that reads more at once than is kept made the same tiles over and over (a test found it): a tile asked again soon
   after it was let go now makes room for one more.
 
 Not done: two recipes that move walls where one stands on a given zone (refused, and told so); zones by slope over a whole land; the guides read the map alone, not its
 rivers nor its curves.
+
+The suite: 632 passed, 21 ignored, none failed; shaders 62/62; `gen-parity` as before; the core crates checked for `wasm32`.

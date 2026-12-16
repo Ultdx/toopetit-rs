@@ -460,7 +460,12 @@ fn what_is_given_wrong_is_told() {
 #[test]
 #[ignore]
 fn what_a_column_costs() {
-    let Some(specs) = cliffs([1_601, 1_201]) else { return };
+    let (Some(plain), Some(rock)) = (cliffs([1_601, 1_201]), rock([1_601, 1_201])) else { return };
+    column_costs("rock on the scene's zone", plain);
+    column_costs("rock on the map's zone", rock);
+}
+
+fn column_costs(what: &str, specs: [TerrainSpec; 2]) {
     let columns: Vec<(i32, i32)> = (0..240).map(|k| (k % 20 - 10, k / 20 - 6)).collect();
     let run = |spec: &TerrainSpec, threads: usize| {
         // (each thread its own job, its first column, which makes the map, out of the count)
@@ -478,7 +483,7 @@ fn what_a_column_costs() {
     for threads in [1, 6] {
         for round in 0..4 {
             let ms: Vec<String> = specs.iter().map(|s| format!("{:.3}", run(s, threads))).collect();
-            println!("{threads} thread(s), round {round}: held whole, by tiles: {} ms a column and thread", ms.join(", "));
+            println!("{what}, {threads} thread(s), round {round}: held whole, by tiles: {} ms a column and thread", ms.join(", "));
         }
     }
 }
