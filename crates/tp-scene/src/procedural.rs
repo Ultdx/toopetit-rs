@@ -6525,6 +6525,35 @@ impl TerrainGenerator {
         (top + 1) as f64
     }
 
+    /// [`stand_at`](Self::stand_at) to eight voxels or so, for what is drawn in cells of sixteen or more: a third of its time.
+    /// None where nothing is displaced.
+    pub fn stand_about(&self, wx: f64, wz: f64) -> Option<f64> {
+        let sh = &self.shared;
+        let rules = sh.displacement.as_ref()?;
+        let weights = rules.weights(wx as i32, wz as i32)?;
+        let relief = DisplacedRelief::alone(sh);
+        let at = [wx as i32, wz as i32];
+        let [lo, hi] = rules.bounds(&relief, at, &weights);
+        const BY: i32 = 8;
+        let (mut y, floor) = (hi.ceil() as i32 + 1, (lo.floor() as i32).max(0));
+        // (two of them in a row: not a flake)
+        let mut over = None;
+        while y > floor {
+            let told: [bool; 16] = rules.solids_about(&relief, at, &weights, y - 15 * BY, BY);
+            for on in told.into_iter().rev() {
+                if y <= floor {
+                    break;
+                }
+                match over {
+                    Some(top) if on => return Some(f64::from(top + BY / 2)),
+                    _ => over = on.then_some(y),
+                }
+                y -= BY;
+            }
+        }
+        Some(f64::from(over.map_or(floor, |top| top + BY / 2)))
+    }
+
     /// The heights a column may be stood on within `[lo, hi]`, the highest first: the lower side of each empty part of it at least
     /// `headroom` voxels high, over matter at least 8 voxels thick.
     pub fn ledges_at(&self, wx: f64, wz: f64, headroom: i32, lo: i32, hi: i32) -> Vec<i32> {

@@ -38,7 +38,9 @@ pub const STAMP_MOST: u32 = 10;
 
 /// The most regions a cache holds (whole, or of the coarse levels' rules).
 const REGIONS_MOST: usize = 32_768;
-
+/// The plants placed by nodes of a given map farther apart than this (voxels: seen by cells of 1.28 m or more) stand on its own height, its rock displaced
+/// or not.
+const BARE_OVER: i64 = 128;
 /// A cache of regions over its size kept to half of it, the nearest to region (cx, cz): before (Session 39), cleared whole, every region
 /// the batches still read was placed again.
 fn trim_regions<K: Copy + Eq + std::hash::Hash>(map: &mut FxHashMap<K, Box<CachedRegion>>, at: impl Fn(&K) -> (i32, i32), cx: i32, cz: i32) {
@@ -3272,6 +3274,11 @@ impl TerrainChunkJob {
         (bands, max_tall, max_sink)
     }
 
+    /// Whether this job places plants by the map's own height ([`BARE_OVER`]).
+    fn reads_bare(&self) -> bool {
+        self.read_by > 0 && self.given_tiles().is_some_and(|t| t.apart(self.read_by) > BARE_OVER)
+    }
+
     /// Where a plant stands at `(x, z)`: the relief's height, or what `stand_at` finds where it is displaced, looked for once by all the jobs
     /// of a scene.
     fn standing_height(&self, x: f64, z: f64) -> Option<f64> {
@@ -3280,16 +3287,20 @@ impl TerrainChunkJob {
         let o = self.spec.origin;
         let (wx, wz) = (((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor());
         let probe = self.probe.as_ref()?;
+        // (as finely as it is seen: its level's cells are of 16 cm or more. From those of 1.28 m on, the map's own height: the rock is moved by about as much,
+        // and half the time of a far region's plants went to look for where)
+        if self.read_by > 0 {
+            let top = if self.reads_bare() { None } else { probe.stand_about(wx, wz) };
+            let Some(top) = top.map(|t| t.ceil() as i32) else { return self.height_at_world(x, z) };
+            let (cx, cz) = self.chunk_of(x, z);
+            return (top > 0 && self.in_extent(cx, cz)).then(|| o[1] + top as f64 * VOXEL);
+        }
         if !probe.displaced_at(wx, wz) {
             return self.height_at_world(x, z);
         }
         let (cx, cz) = self.chunk_of(x, z);
         if !self.in_extent(cx, cz) {
             return None;
-        }
-        if self.read_by > 0 {
-            let top = probe.stand_at(wx, wz).ceil() as i32;
-            return (top > 0).then(|| o[1] + top as f64 * VOXEL);
         }
         let at = (wx as i32, wz as i32);
         let shard = &self.spec.made.stands[((at.0 >> 4) ^ (at.1 >> 4).wrapping_mul(7)) as usize & 15];
@@ -3466,15 +3477,16 @@ impl TerrainChunkJob {
             };
             (x, z, yaw, foot) = (at[0], at[2], turned, Some(at[1]));
         }
-        // (what refuses it for a few draws of a noise, before any height is looked for: its patches, then, where the relief is displaced and its
-        // top costs more to find than its slope and its matter, or where several heights are asked of it, these)
+        // (what refuses it for a few draws of a noise, before any height is looked for: its patches, then, where the relief may be displaced and
+        // its top costs more to find than its slope and its matter, or where several heights are asked of it, these. Whether it is displaced at this very
+        // place cost as much to ask as its slope)
         if drawn && rule.cluster.is_some() && !self.clustered(rule, r, cx, cz, i, x, z) {
             return;
         }
         // (a ledge is level)
         let align = rule.align.filter(|&a| a > 0.0 && foot.is_none());
         let suits = || rule.slope.is_none_or(|sl| self.slope_within(sl, x, z)) && rule.on.as_ref().is_none_or(|on| self.surface_on(on, x, z));
-        let displaced = self.probe.as_ref().is_some_and(|p| p.displaced_at(((x - o[0]) * 100.0).floor(), ((z - o[2]) * 100.0).floor()));
+        let displaced = !self.reads_bare() && self.probe.as_ref().is_some_and(|p| p.is_displaced());
         let first = displaced || align.is_some();
         if drawn && first && !suits() {
             return;
@@ -3670,6 +3682,25 @@ impl TerrainChunkJob {
         let asks = self.regions_missing(queries);
         let placed = self.place_regions(&asks);
         self.take_regions(placed);
+    }
+
+    /// Whether the regions a query reads are all there ([`Self::regions_missing`] tells which are not, and costs more).
+    pub fn regions_there(&mut self, lo: [f64; 3], hi: [f64; 3], asked_dim: i32) -> bool {
+        if self.spec.scatter.as_deref().is_none_or(|s| s.is_empty()) {
+            return true;
+        }
+        let _ = self.ensure_probe();
+        let max_dims = self.rule_max_dims();
+        let min_dim = lod_key(&max_dims, asked_dim);
+        let key = lod_by_level(min_dim, self.level_for((2 * asked_dim).max(1)));
+        let (mut widest, mut all_rules) = (0, true);
+        for &d in max_dims.iter() {
+            if d >= min_dim { widest = widest.max(d) } else { all_rules = false }
+        }
+        let whole = all_rules && lod_level(key) == 0;
+        let (reach, span) = (widest as f64 * 1.42, (CHUNK_SIZE * 16) as f64);
+        let [x, z] = [0, 2].map(|a| [((lo[a] - reach) / span).floor() as i32, ((hi[a] + reach) / span).floor() as i32]);
+        widest == 0 || (z[0]..=z[1]).all(|rz| (x[0]..=x[1]).all(|rx| self.regions.contains_key(&(rx, rz)) || !whole && self.lod_regions.contains_key(&(rx, rz, key))))
     }
 
     /// The regions those queries read that are not there yet.

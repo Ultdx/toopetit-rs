@@ -81,10 +81,10 @@ impl RegionThread {
         let (reply, from) = channel::<PlacedRegions>();
         let (spec, seed, prefabs, palette) = (job.spec.clone(), job.seed, job.prefabs.clone(), job.palette.clone());
         let (exclusions, parts) = (job.exclusions.clone(), job.relief_parts());
-        // (a quarter of the machine's threads, two to four)
+        // (half of the machine's threads, two to eight: a quarter left a land of eighty rules of plants coarse for ten seconds)
         let n = std::thread::available_parallelism().map_or(4, |n| n.get());
         let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads((n / 4).clamp(2, 4))
+            .num_threads((n / 2).clamp(2, 8))
             .thread_name(|i| format!("tp-regions-{i}"))
             .build()
             .ok()?;

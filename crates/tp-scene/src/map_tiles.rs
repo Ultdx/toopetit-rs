@@ -276,6 +276,11 @@ impl MapTiles {
         (1..self.levels.len() as u32).take_while(|&l| step << l <= most).last().unwrap_or(0)
     }
 
+    /// How far apart a level's nodes are (voxels).
+    pub fn apart(&self, level: u32) -> i64 {
+        (self.source.step() as i64) << level
+    }
+
     /// The tiles made so far, those made again counted again.
     pub fn made(&self) -> usize {
         self.made.load(Ordering::Relaxed)

@@ -44,6 +44,12 @@ pub const STAMPED_MOST: u8 = 7;
 const UNSEEN_COARSER: f64 = 4.0;
 /// The ask and want queues' entries read a frame at most, past the warm-up.
 const WANT_SCAN: usize = 4096;
+/// The parents a frame leaves for later at most while it looks for those whose children can be made now, and how long one waits before its plants' places are
+/// asked for again (they may have been let go meanwhile).
+const LATE_MOST: usize = 256;
+/// The time a frame looks for them at most.
+const LOOK_FOR: std::time::Duration = std::time::Duration::from_micros(700);
+const ASK_AGAIN_MS: u128 = 1000;
 const UNSEEN_FROM: f64 = 400.0;
 /// Default angular threshold factor (`TREE_DETAIL = 2.0` pixels at 890p, 48 deg vertical FOV).
 pub const DEFAULT_DETAIL_RAD: f64 = 0.002003; // 2 * tan(24 deg) / 890 * 2.0
@@ -140,6 +146,9 @@ pub struct BrickGpuJob {
     pub origin: [i32; 3],
     pub node_id: usize,
 }
+
+/// A box of the terrain's voxels, and the least dimension of the plants asked of it.
+type PlantsAsked = ([f64; 3], [f64; 3], i32);
 
 struct CachedGpuVariant {
     rule_index: usize,
@@ -751,6 +760,14 @@ impl TerrainRuntime {
         }
     }
 
+    /// Whether the plants are placed on a thread apart (else by who asks, at once).
+    fn places_apart(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.region_thread.is_some();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
     /// Whether the regions' thread gave some back, taken into the job (false without the thread).
     pub(crate) fn regions_arrived(&mut self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
@@ -804,6 +821,52 @@ impl TerrainRuntime {
         ready.into_iter().map(|r| if r { made.next().flatten() } else { None }).collect()
     }
 
+    /// The plants a node may have in it: its box, the least dimension of those drawn at its level. None where it has none, over or under them all.
+    fn plants_asked(&mut self, (k, bx, by, bz): (u8, i32, i32, i32)) -> Option<PlantsAsked> {
+        if k > STAMPED_MOST {
+            return None;
+        }
+        let size = (16i64 << k) as f64;
+        let lo = [bx as f64 * size, by as f64 * size, bz as f64 * size];
+        let hi = [lo[0] + size, lo[1] + size, lo[2] + size];
+        let [h_min, h_max] = self.map_over(k, bx, bz, if k <= 3 { 1 } else { 5 })?;
+        let slope_margin = if k <= 3 { size.max(64.0) * 1.5 } else { (h_max - h_min).max(size * 0.5) };
+        // (a displaced relief: its surface may be far from the map's, over and under)
+        let moved = self.job.displaced_over(1 << k, [lo[0], lo[2]], [hi[0], hi[2]]);
+        if !moved && (lo[1] > h_max + self.max_scatter_tall + slope_margin || hi[1] < h_min - self.max_scatter_sink - slope_margin) {
+            return None;
+        }
+        Some((lo, hi, if k <= 3 { 0 } else { (1i32 << k) / 2 }))
+    }
+
+    /// Whether a parent's children can be made now: the tiles they read there, and the places of their plants; else those that are not, for `ask_regions`
+    /// (none: its tiles alone are waited for).
+    fn children_ready(&mut self, (k, bx, by, bz): (u8, i32, i32, i32)) -> Result<(), Vec<PlantsAsked>> {
+        let children = OCT.map(|[ox, oy, oz]| (k - 1, 2 * bx + ox, 2 * by + oy, 2 * bz + oz));
+        // (each asked: those not there yet are made meanwhile)
+        let tiles = children.iter().filter(|&&(k, x, y, z)| self.gpu_gen.tiles_ready([k as i32, x, y, z])).count();
+        if tiles < 8 {
+            self.waits[3] += 8 - tiles as u64;
+            return Err(Vec::new());
+        }
+        // (all that any of them may read there: no need to ask which of them do)
+        let size = (16i64 << k) as f64;
+        let lo = [bx, by, bz].map(|b| b as f64 * size);
+        if k - 1 > STAMPED_MOST || self.job.regions_there(lo, lo.map(|v| v + size), if k <= 4 { 0 } else { (1i32 << (k - 1)) / 2 }) {
+            return Ok(());
+        }
+        let mut late = Vec::new();
+        for c in children {
+            if let Some((lo, hi, dim)) = self.plants_asked(c) {
+                if !self.job.regions_there(lo, hi, dim) {
+                    late.push((lo, hi, dim));
+                }
+            }
+        }
+        self.waits[0] += late.len() as u64;
+        if late.is_empty() { Ok(()) } else { Err(late) }
+    }
+
     fn instances_of_batch(
         &mut self,
         ctx: &GpuContext,
@@ -817,31 +880,11 @@ impl TerrainRuntime {
         // Pass 1: fast vertical culling + batch region pre-warming across CPU cores.
         let mut active_nodes: Vec<(usize, u8, [f64; 3], [f64; 3], i32)> = Vec::new();
         let mut region_queries: Vec<([f64; 3], [f64; 3], i32)> = Vec::new();
-
-        for (idx, &(k, bx, by, bz)) in nodes.iter().enumerate() {
-            if k > STAMPED_MOST {
-                continue;
+        for (idx, &node) in nodes.iter().enumerate() {
+            if let Some((lo, hi, min_dim)) = self.plants_asked(node) {
+                active_nodes.push((idx, node.0, lo, hi, min_dim));
+                region_queries.push((lo, hi, min_dim));
             }
-            let size = (16i64 << k) as f64;
-            let lo = [bx as f64 * size, by as f64 * size, bz as f64 * size];
-            let hi = [lo[0] + size, lo[1] + size, lo[2] + size];
-
-            let Some([h_min, h_max]) = self.map_over(k, bx, bz, if k <= 3 { 1 } else { 5 }) else {
-                continue;
-            };
-            let slope_margin = if k <= 3 { size.max(64.0) * 1.5 } else { (h_max - h_min).max(size * 0.5) };
-            // (a displaced relief: its surface may be far from the map's, over and under)
-            let moved = self.job.displaced_over(1 << k, [lo[0], lo[2]], [hi[0], hi[2]]);
-            if !moved && (lo[1] > h_max + self.max_scatter_tall + slope_margin
-                || hi[1] < h_min - self.max_scatter_sink - slope_margin)
-            {
-                continue;
-            }
-
-            let cell = 1i32 << k;
-            let min_dim = if k <= 3 { 0 } else { cell / 2 };
-            active_nodes.push((idx, k, lo, hi, min_dim));
-            region_queries.push((lo, hi, min_dim));
         }
 
         if active_nodes.is_empty() {
@@ -1002,6 +1045,8 @@ pub struct RenderTreeLod {
     pub(crate) batches_done: u64,
     /// The parents whose scattered objects were still being built, and when: asked again `DEFER_MS` later.
     deferred: FxHashMap<usize, Instant>,
+    /// The parents whose plants' places were asked for, and when.
+    places_asked: FxHashMap<usize, (Instant, Vec<PlantsAsked>)>,
     /// When the last parents asked for edits were not ready (their objects still being built).
     edit_parents_at: Option<Instant>,
     /// The leaves the last readback's rays wanted finer, the best last (as `want_queue`'s entries): sent before the walk's, whose
@@ -1040,6 +1085,8 @@ pub struct RenderTreeLod {
     /// the next to send; one freed, split or closed meanwhile is passed over.
     want_queue: Vec<(f64, usize, u32, u8, i32, i32, i32, bool)>,
     want_next: usize,
+    /// The next of them whose cells are hardly seen already (under [`SEEN_COARSE`]), taken beside the others.
+    fine_next: usize,
     /// The walk's time a frame (ms, the oracle's `step(ms = 3)`): walked whole every frame, a forest's tree of a million nodes took
     /// 30 ms of every frame on its own.
     pub walk_ms: f64,
@@ -1198,6 +1245,7 @@ impl RenderTreeLod {
             batches_sent: 0,
             batches_done: 0,
             deferred: FxHashMap::default(),
+            places_asked: FxHashMap::default(),
             edit_parents_at: None,
             asked_queue: Vec::new(),
             fine_parents: usize::MAX,
@@ -1214,6 +1262,7 @@ impl RenderTreeLod {
             walk: None,
             want_queue: Vec::new(),
             want_next: 0,
+            fine_next: 0,
             walk_ms: 3.0,
             coarse_ahead: 0.0,
             follow_asks: false,
@@ -1280,6 +1329,7 @@ impl RenderTreeLod {
         self.in_flight.clear();
         self.batches_done = self.batches_sent;
         self.deferred.clear();
+        self.places_asked.clear();
         self.asked_queue.clear();
         self.pressure = 0.0;
         self.unseen = 0.0;
@@ -1289,7 +1339,7 @@ impl RenderTreeLod {
         (self.packing, self.packed, self.let_go) = (None, Vec::new(), Vec::new());
         self.walk = None;
         self.want_queue.clear();
-        self.want_next = 0;
+        (self.want_next, self.fine_next) = (0, 0);
         // (an atlas a scene before grew starts again at its first size: its rows and memory are the scene's, `ville` left 256 MB)
         if atlas.layers() > crate::atlas::INITIAL_ATLAS_LAYERS {
             let version = atlas.version;
@@ -2323,6 +2373,7 @@ impl RenderTreeLod {
             // (its end: the wants the best first, sent from here as the generator frees up)
             let mut wants = std::mem::take(&mut walk.wants);
             wants.sort_by(|a, b| b.0.total_cmp(&a.0));
+            self.fine_next = wants.partition_point(|w| w.0 >= SEEN_COARSE);
             self.want_queue = wants;
             self.want_next = 0;
         } else {
@@ -2343,8 +2394,10 @@ impl RenderTreeLod {
             // (what the rays of the last readback want finer first, the best first; then the walk's, seen or not)
             // (Session 39: a parent left for its regions asked again as soon as some come back, not 100 ms later: nearly every new parent of
             // a turn waited once for its regions, 3 000 to 13 000 children a second)
+            // (not all of them at each lot that comes, where those ready are looked for: thousands of far ones, the first of the queue, took every frame's looks)
             let t_regions = Instant::now();
-            if rt.regions_arrived() {
+            let choose = !warm_up_mode && self.detach_scatter && rt.places_apart();
+            if rt.regions_arrived() && !choose {
                 self.deferred.clear();
             }
             self.step_parts.prelude_regions = t_regions.elapsed().as_secs_f64() * 1000.0;
@@ -2365,31 +2418,93 @@ impl RenderTreeLod {
             // time. Both queues have them last)
             let fine_most = if warm_up_mode { usize::MAX } else { self.fine_parents };
             let mut fine = 0usize;
-            while !warm_up_mode && wants.len() < max_parents && scanned < WANT_SCAN {
+            // (those whose plants are not placed yet, or whose tiles are not made, left for later and the next one looked at: the first of the queue are the
+            // same from a frame to the next, and a batch of them alone was put off whole, those behind them ready)
+            let mut late: Vec<usize> = Vec::new();
+            let mut asks: Vec<PlantsAsked> = Vec::new();
+            let places_asked = &mut self.places_asked;
+            let mut ready = |rt: &mut TerrainRuntime, late: &mut Vec<usize>, id: usize, node: (u8, i32, i32, i32)| {
+                if !choose {
+                    return true;
+                }
+                if t_prelude.elapsed() > LOOK_FOR {
+                    // (no more time for it: those left are looked at by the next frames)
+                    late.resize(LATE_MOST, id);
+                    return false;
+                }
+                // (what it waited for last time still not there: nothing else of it is looked at)
+                if let Some((t, missing)) = places_asked.get(&id) {
+                    if now.duration_since(*t).as_millis() < ASK_AGAIN_MS && missing.iter().any(|&(lo, hi, dim)| !rt.job.regions_there(lo, hi, dim)) {
+                        rt.waits[0] += missing.len() as u64;
+                        late.push(id);
+                        return false;
+                    }
+                }
+                let Err(missing) = rt.children_ready(node) else { return true };
+                late.push(id);
+                if !missing.is_empty() {
+                    asks.extend(missing.iter().copied());
+                    places_asked.insert(id, (now, missing));
+                }
+                false
+            };
+            // (half of what a frame makes to those whose cells are hardly seen, the nearest first, while there are coarser ones too: behind all of a wide land's, the
+            // trees 40 m away kept their blocks for ten seconds and more)
+            let asked_fine = self.asked_queue.partition_point(|w| w.0 < SEEN_COARSE);
+            let share = if warm_up_mode || asked_fine == self.asked_queue.len() && self.want_next >= self.want_queue.partition_point(|w| w.0 >= SEEN_COARSE) { 0 } else { max_parents / 2 };
+            let mut from = asked_fine;
+            while from > 0 && wants.len() < share && late.len() < LATE_MOST / 2 && scanned < WANT_SCAN / 2 {
+                from -= 1;
+                scanned += 1;
+                let (key, id, stamp, k, bx, by, bz) = self.asked_queue[from];
+                if wanted(&self.store, &self.in_flight, id, stamp) && ready(&mut *rt, &mut late, id, (k, bx, by, bz)) {
+                    wants.push((key, id, k, bx, by, bz));
+                }
+            }
+            self.asked_queue.drain(from..asked_fine);
+            // (the walk's own never before the snow that waits, as below)
+            while !snow_waiting && self.fine_next < self.want_queue.len() && wants.len() < share && late.len() < LATE_MOST / 2 && scanned < WANT_SCAN / 2 {
+                scanned += 1;
+                let (key, id, stamp, k, bx, by, bz, _) = self.want_queue[self.fine_next];
+                self.fine_next += 1;
+                if wanted(&self.store, &self.in_flight, id, stamp) && !wants.iter().any(|w| w.1 == id) && !late.contains(&id) && ready(&mut *rt, &mut late, id, (k, bx, by, bz)) {
+                    wants.push((key, id, k, bx, by, bz));
+                }
+            }
+            fine += wants.len();
+            while !warm_up_mode && late.len() < LATE_MOST && wants.len() < max_parents && scanned < WANT_SCAN {
                 if fine >= fine_most && self.asked_queue.last().is_some_and(|w| w.0 < SEEN_COARSE) {
                     break;
                 }
                 let Some((key, id, stamp, k, bx, by, bz)) = self.asked_queue.pop() else { break };
                 scanned += 1;
-                if wanted(&self.store, &self.in_flight, id, stamp) {
+                if wanted(&self.store, &self.in_flight, id, stamp) && !wants.iter().any(|w| w.1 == id) && ready(&mut *rt, &mut late, id, (k, bx, by, bz)) {
                     wants.push((key, id, k, bx, by, bz));
                     fine += usize::from(key < SEEN_COARSE);
                 }
             }
-            let sent: FxHashSet<usize> = wants.iter().map(|w| w.1).collect();
+            let sent: FxHashSet<usize> = wants.iter().map(|w| w.1).chain(late.iter().copied()).collect();
             // (the queue's next still wanting children: not freed, split or closed since the walk saw them;
             //  when snow refresh is queued, only urgent/asked leaves preempt progressive snow updates)
-            while self.want_next < self.want_queue.len() && wants.len() < max_parents && (warm_up_mode || scanned < WANT_SCAN) {
+            while self.want_next < self.want_queue.len() && wants.len() < max_parents && late.len() < LATE_MOST && (warm_up_mode || scanned < WANT_SCAN) {
                 scanned += 1;
                 let (key, id, stamp, k, bx, by, bz, urgent) = self.want_queue[self.want_next];
                 if snow_waiting && !urgent || key < SEEN_COARSE && fine >= fine_most {
                     break;
                 }
                 self.want_next += 1;
-                if wanted(&self.store, &self.in_flight, id, stamp) && !sent.contains(&id) {
+                if wanted(&self.store, &self.in_flight, id, stamp) && !sent.contains(&id) && ready(&mut *rt, &mut late, id, (k, bx, by, bz)) {
                     wants.push((key, id, k, bx, by, bz));
                     fine += usize::from(key < SEEN_COARSE);
                 }
+            }
+            if !asks.is_empty() {
+                let _ = rt.ask_regions(&asks);
+            }
+            self.trace.deferred += late.len() as u64;
+            self.deferred.extend(late.into_iter().map(|id| (id, now)));
+            if self.places_asked.len() > 1 << 16 {
+                self.places_asked.retain(|_, (t, _)| now.duration_since(*t).as_millis() < ASK_AGAIN_MS);
             }
         }
         if !wants.is_empty() {

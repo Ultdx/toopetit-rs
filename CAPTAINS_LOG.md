@@ -6094,3 +6094,25 @@ In a game, a character ran on the spot for nine seconds before a bump of 40 cm. 
   the body stops; tried at each centimetre from 1 to 215 (`no_height_of_step_stops_it`).
 - The sides of a bump too steep for it: a step on, put back by the next, without end. Each step on told it was not held. It is judged by the way gone over 8 steps now, and where a slope
   held it, it looks for its next foothold from its feet, not from its step (`no_bump_it_could_stand_on_stops_it`: 2 cm were left to some).
+
+### Session 67 — 16/12/2026 : The Plants 30 to 150 m Away Finer, Sooner
+
+In a game's wide land (83 rules of plants on cut rock) a player who walked saw the bushes and the trees ahead keep their blocks for ten to fifteen seconds, some for good. Measured offscreen
+at the very place: 100 m walked, then still. Three things held them, none of them the card:
+
+- **Batches of parents all put off.** A frame asks for the first of a queue; those whose plants are not placed yet were left for later, and were the first again: 24 parents a frame, 23 of them not
+  ready, those behind them waiting. Those ready are looked for now (0.7 ms a frame at most), the others' places asked for (`children_ready`).
+- **The far before the near.** What is seen over twice too coarse went first, however wide the land: half of what a frame makes goes to the rest now, the nearest first.
+- **The places themselves**: a top of cut rock found to the voxel for cells of 16 cm to 1 m. To 8 voxels now (`stand_about`), the map's own height from cells of 1.28 m on; whether the rock is
+  displaced at a place asked once less. On all threads, regions of cells of 1.28 m: 12.5 s, 4.9 now; of 32 cm: 1.11, 0.57; whole ones: 0.10, 0.07. And half of the machine's threads for them.
+
+| 100 m walked, then still (two runs each, in turn) | before | now |
+| --- | --- | --- |
+| Frames a second while it walks | 60, 61 | 60, 60 |
+| Nodes still over twice too coarse, 24 s after | 11,419 and 11,317 | 0 and 0 |
+| Share of the band 30 to 150 m away still to change, 4 s after | 28 and 24 % | 17 and 10 % |
+| The same, 8 s after | 23 and 24 % | 16 and 6 % |
+
+- From near, each plant where it was. Seen by cells of 64 cm, within 18 cm of it; on the map's height there too, some stood 1.9 m off a cliff's edge (a test found it).
+- Looking for those ready without a bound took the walk from 63 to 36 frames a second.
+- What is nearer took its half before the snow that falls, whose refresh waits for a quiet frame: it never ended (a test found it). It goes after it, as the rest.
