@@ -36,6 +36,9 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
   with room for its height and for the way there. Within `hoist`, it hauls itself onto it, whatever it is asked meanwhile. Else it takes hold of the wall, goes up while it is asked to
   go on, along it when asked sideways, and holds on where it is when asked nothing. Asked away, or its `climb` taken, it lets go. A wall it goes
   along is not climbed, nor one it meets falling at more than 5 m/s.
+- **Every height between its step and its `hoist` is gone over**: what its body is stopped at (2 cm over its step) is what it hauls itself onto. So is the top of a bump
+  whose sides are too steep for its feet, be it some centimetres over them. Held is told by the way it goes in 8 steps, not by each. A slope too steep all the way stays so,
+  and a stone too narrow to stand on is gone around.
 - **Only what is fixed bears it** (terrain, static objects): no character, no vehicle, no body.
 - **In water** it floats as the surface goes, its head out; `rise` takes it down and up. Under water, left alone, it keeps its depth; one that fell in comes up. It stands
   again where its feet find the bottom in 15 cm less than `depth`, never in the trough of a wave. `rise: -1` sinks it, even at the surface.

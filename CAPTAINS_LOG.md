@@ -6068,9 +6068,10 @@ regions, as what they cost asks), each given back at once, the nearest to the ey
 
 - The eye gone elsewhere with 625 regions waiting: the 25 about it come back after 7 others, after all of them before.
 - In a game, its eye put at once 270 m away over cut rock (28 s, twice each): the cliff sharp, 115,000 nodes between 4 and 8 s; before, in cubes of a metre for good, the nodes all but
-  stopped from the fourth second. Some 15,000 nodes are still wanted at its end, few of them made: not understood. The regions' cache too small was thought of, but made three times
+  stopped from the fourth second. Some 15,000 nodes are still wanted at its end, few of them made. The regions' cache too small was thought of, but made three times
   smaller, `test-landscape` is whole all the same, 3 s later. A game's record of its frames (`TP_FRAMES`) now tells what its nodes are put off for (`wait.places`, `wait.designs`,
-  `wait.tiles`), the regions to place, and the rows the atlas has left (`room`).
+  `wait.tiles`), the regions to place, and the rows the atlas has left (`room`). By it, over a minute:
+  nothing is left waiting after 40 s; what was waited for was the plants' places, up to 35,000 regions of them.
 - The last asked first was tried by a game, and was worse: a node put off for its plants is asked again after others that are wanted less.
 - A jump of 1.7 km over `test-landscape` (112 rules; `tp-bench gpu --jump=x,z,high`), twice each: 17,300 and 15,000 nodes after 2.5 s, 14,000 and 12,400 before, and no half second without
   any (80 and 32 nodes before). The land is whole as late as before, 7 to 8 s. Over cliffs whose tiles take 15 ms, no difference: it waits for the tiles.
@@ -6084,3 +6085,12 @@ A game's camera in a crown filled its screen with large cubes, for good. They we
 - Let through by a test of its own, each ray paid 3 % of the view's pass even where nothing asked for it (2.10 to 2.17 ms in `test-forest`, thrice each in turn). Told by the crowns' test, 2.10 to 2.12;
   `test-plants` 1.40 to 1.41.
 - A blur was the first thought: it would still hide what one looks at.
+
+### Session 66 — 16/12/2026 : Steps That Stopped a Character for Good
+
+In a game, a character ran on the spot for nine seconds before a bump of 40 cm. Two causes:
+
+- Steps of 37 to 44 cm: its body is stopped 2 cm over its step (0.35 m), a wall was looked for from 10 cm over it. Between the two, nothing was found to haul itself onto. Looked for from where
+  the body stops; tried at each centimetre from 1 to 215 (`no_height_of_step_stops_it`).
+- The sides of a bump too steep for it: a step on, put back by the next, without end. Each step on told it was not held. It is judged by the way gone over 8 steps now, and where a slope
+  held it, it looks for its next foothold from its feet, not from its step (`no_bump_it_could_stand_on_stops_it`: 2 cm were left to some).

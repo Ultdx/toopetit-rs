@@ -97,6 +97,68 @@ fn it_hauls_itself_up_a_ledge_it_walks_against() {
     }
 }
 
+/// What it does not step over it hauls itself onto, at every height: some of them, just over its step, stopped it for good.
+#[test]
+fn no_height_of_step_stops_it() {
+    let mut stopped = Vec::new();
+    for cm in 1..=215 {
+        let high = cm as f64 * 0.01;
+        // (its feet a little over or under the ground, as they are in a world)
+        for feet in [0.02, -0.006] {
+            for way in [[1.0, 0.0], [0.9, 0.436]] {
+                let mut a = Walk::new(block(high), [1.0, feet, 0.0]);
+                a.w.moves.hoist = Some(2.2);
+                let p = a.go(way, 2.5).run(4.0);
+                if (p.y - high).abs() > 0.02 || p.x < 2.2 {
+                    stopped.push(cm);
+                }
+            }
+        }
+    }
+    assert!(stopped.is_empty(), "stopped by steps of (cm) {stopped:?}");
+}
+
+/// Bumps of rock, flat on top and steep all around: on their sides it went a step on and was put back by the next, without end, its top some centimetres
+/// over its feet.
+#[test]
+fn no_bump_it_could_stand_on_stops_it() {
+    let mut stopped = Vec::new();
+    for cm in (20..=120).step_by(2) {
+        for wide in [0.5, 0.8, 1.2, 2.0] {
+            for off in [0.0, 0.1] {
+                let bump = move |x: f64, y: f64, z: f64| {
+                    let d = ((x - 3.0).powi(2) + z * z).sqrt() / wide;
+                    y < 0.0 || (d < 1.0 && y < cm as f64 * 0.01 * (1.0 - d.powi(6)))
+                };
+                let mut a = Walk::new(bump, [0.0, 0.02, off]);
+                a.w.moves.hoist = Some(2.2);
+                let p = a.go([1.0, 0.0], 2.5).run(5.0);
+                if p.x < 3.0 {
+                    stopped.push((cm, wide, off));
+                }
+            }
+        }
+    }
+    assert!(stopped.is_empty(), "stopped by bumps (cm high, m wide, m beside its middle) {stopped:?}");
+}
+
+/// A slope too steep to walk up, the same all the way, has no place to haul itself onto.
+#[test]
+fn a_slope_too_steep_for_it_stays_so() {
+    for degrees in [55.0f64, 62.0, 70.0] {
+        let rise = degrees.to_radians().tan();
+        let mut a = Walk::new(move |x: f64, y: f64, _: f64| y < 0.0 || y < (x - 2.0) * rise, [0.0, 0.02, 0.0]);
+        a.w.moves.hoist = Some(2.2);
+        a.go([1.0, 0.0], 2.5);
+        let mut high = 0.0f64;
+        for _ in 0..480 {
+            a.step();
+            high = high.max(a.w.position.y);
+        }
+        assert!(high < 0.6 && !a.was.contains(&Medium::Hoisting), "{degrees} degrees: {high} m up, {:?}", a.was);
+    }
+}
+
 #[test]
 fn how_far_it_is_over_a_ledge_is_told() {
     let mut a = Walk::new(block(1.5), [1.6, 0.02, 0.0]);

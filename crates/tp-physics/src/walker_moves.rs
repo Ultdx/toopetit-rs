@@ -83,8 +83,11 @@ pub struct Moves {
     pub haul: Option<Haul>,
     /// How high the ground or the water was that it last left.
     left: f64,
-    /// The steps it has been held by a wall it is asked to go against.
+    /// The steps it has been held by a wall it is asked to go against, and where it was some of them ago.
     pressed: u32,
+    since: DVec3,
+    /// Whether a slope too steep for it held it meanwhile.
+    sloped: bool,
     /// Whether it went under water because it was asked to.
     dives: bool,
 }
@@ -188,7 +191,13 @@ fn held_by_a_wall(w: &mut WalkerState, q: &mut impl WalkerQueries, from: DVec3, 
         return;
     }
     let to = [x / l, z / l];
-    if (w.position - from).dot(way(to)) > HELD * l.min(1.0) * w.input.speed * dt {
+    // (by what it went over some steps: on the side of a bump too steep for it, it goes a step on and is put back by the next, without end)
+    let n = w.moves.pressed % PRESSED + 1;
+    if n == 1 {
+        (w.moves.since, w.moves.sloped) = (from, w.moves.sloped && w.moves.pressed > 0);
+    }
+    w.moves.sloped |= w.steep.is_some();
+    if n > 1 && (w.position - w.moves.since).dot(way(to)) > HELD * l.min(1.0) * w.input.speed * dt * n as f64 {
         w.moves.pressed = 0;
         return;
     }
@@ -199,7 +208,9 @@ fn held_by_a_wall(w: &mut WalkerState, q: &mut impl WalkerQueries, from: DVec3, 
     }
     let most = w.moves.over(w.height, false);
     look(w, q, 1.4, most + w.height + 0.3);
-    let Some(face) = facing(w, q, to, LOST) else { return };
+    // (no wall over its step: the side of a bump, where a slope held it. Its feet are on it, what is left of it may be a centimetre)
+    let bump = Face { to, near: 0.0, holds: false, low: true };
+    let Some(face) = facing(w, q, to, LOST).or(w.moves.sloped.then_some(bump)) else { return };
     if go_over(w, q, &face, most) {
         return;
     }
@@ -218,6 +229,8 @@ struct Face {
     near: f64,
     /// Whether there is enough of it at its chest to hold on to.
     holds: bool,
+    /// Whether it is no higher than a step: the side of a bump too steep for its feet.
+    low: bool,
 }
 
 /// The wall it finds toward `to`, no farther than `far` beyond its own radius.
@@ -227,7 +240,8 @@ fn facing(w: &WalkerState, q: &mut impl WalkerQueries, to: [f64; 2], far: f64) -
     let (mut near, mut turn, mut turned) = (f64::INFINITY, 0.0, 0.0);
     let mut holds = false;
     let chest = CHEST * w.height;
-    for h in [w.step_height + 0.1, 0.4 * w.height, chest, 0.85 * w.height] {
+    // (from the height its body is stopped at, `walker.rs`: what is lower it steps over; sought from higher, a step between the two had no face)
+    for h in [w.step_height + 0.02, 0.4 * w.height, chest, 0.85 * w.height] {
         let hits = [-0.75 * r, 0.0, 0.75 * r].map(|s| {
             let o = w.position + way(side) * s + DVec3::Y * h;
             q.ray(o, way(to), reach, true)
@@ -248,7 +262,7 @@ fn facing(w: &WalkerState, q: &mut impl WalkerQueries, to: [f64; 2], far: f64) -
     let into = [to[0] - side[0] * k, to[1] - side[1] * k];
     let l = (into[0] * into[0] + into[1] * into[1]).sqrt();
     let into = [into[0] / l, into[1] / l];
-    Some(Face { to: into, near: near * (into[0] * to[0] + into[1] * to[1]), holds })
+    Some(Face { to: into, near: near * (into[0] * to[0] + into[1] * to[1]), holds, low: false })
 }
 
 /// Begins to haul itself onto the top of that wall, if there is a place to stand there at most `most` over its feet.
@@ -264,8 +278,8 @@ fn go_over(w: &mut WalkerState, q: &mut impl WalkerQueries, face: &Face, most: f
 
 /// The place to stand nearest the edge of that wall's top.
 fn ledge(w: &WalkerState, q: &mut impl WalkerQueries, face: &Face, most: f64) -> Option<DVec3> {
-    // (what is lower it steps onto, on its feet)
-    let least = if w.grounded { 0.9 * w.step_height } else { 0.15 };
+    // (what is lower it steps onto, on its feet; but where a slope holds them)
+    let least = if face.low { 0.005 } else if w.grounded { 0.9 * w.step_height } else { 0.15 };
     let into = way(face.to);
     let head = w.position + DVec3::Y * (w.height - 0.1);
     let mut from = face.near.max(0.0) + 0.05;
