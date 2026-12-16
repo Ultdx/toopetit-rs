@@ -373,7 +373,7 @@ fn curtainLit(v: vec4f, at: f32, rd: vec3f) -> vec4f {
   }
   textureStore(curtainOut, h, veil);
   if (apart) { textureStore(curtainLitOut, h, curtainLit(veil, veilFar, rd)); }
-  // (no sky here: nothing known of the clouds, 2 in alpha. Read as « no cloud », a hill's edge going by left the clear sky behind it in the storm, a blue trail)
+  // (no sky here: nothing known of the clouds, 2 in alpha. Read as "no cloud", a hill's edge going by left the clear sky behind it in the storm, a blue trail)
   if (sky < 1.0) {
     textureStore(cloudOut, h, vec4f(0.0, 0.0, 0.0, 2.0));
     if (apart) { textureStore(flashOut, h, vec4f(0.0, 0.0, 0.0, veilFar)); }

@@ -398,7 +398,7 @@ pub fn parse_glb(bytes: &[u8], geometry: bool) -> Result<GltfModel, SceneError> 
                 Some("BLEND") => Some(0.5),
                 _ => None,
             };
-            let name = m.get("name").and_then(Value::as_str).map_or_else(|| format!("matiere-{i}"), str::to_string);
+            let name = m.get("name").and_then(Value::as_str).map_or_else(|| format!("material-{i}"), str::to_string);
             GltfMaterial { name, color, texture, cutoff }
         })
         .collect();

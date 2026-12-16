@@ -1,6 +1,6 @@
 //! `tp-bench stream`: the terrain's columns streamed around a focus that moves across a scene (a vehicle's speed by default),
 //! the world stepped at its pace (real time unless `--free`): the step's times, the streaming's part of them, and the columns
-//! missing around the focus (the oracle's `colonnesManquantes`), with the columns made in the step or by its threads
+//! missing around the focus (as the oracle counts them), with the columns made in the step or by its threads
 //! (`--pool=n`, 0: the default count; `--pool=off`: in the step).
 //!
 //! `tp-bench stream [--scene=dunes] [--scenes-dir=…] [--at=x,z] [--yaw=deg] [--speed=15] [--seconds=20] [--pool=0|n|off]

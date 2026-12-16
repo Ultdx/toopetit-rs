@@ -206,7 +206,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn oracle_demo_and_monde_scenes_load_and_validate() {
+    fn oracle_demo_and_world_scenes_load_and_validate() {
         let demo_dir = std::path::Path::new(
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../games/exploration-demo/scenes"),
         );

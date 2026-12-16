@@ -115,7 +115,7 @@ fn read_tree(bytes: &[u8]) -> Result<Vec<Rc<FbxNode>>, SceneError> {
                         self.at += len;
                         Prop::Array(FbxArray { kind, count: n, start, len, compressed: encoding == 1 })
                     }
-                    k => return Err(bad(format!("property of unknown type « {} »", k as char))),
+                    k => return Err(bad(format!("property of unknown type '{}'", k as char))),
                 });
             }
             let mut children = Vec::new();

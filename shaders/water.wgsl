@@ -532,7 +532,7 @@ fn waterShade(world: vec3f, surface: vec3f, pix: vec2f, crest: f32, flow: vec2f,
   if (d < 160.0 && (laps || (crest > 0.85 && d < 60.0) || wk.z > 0.0 || fast > 0.0 || surf > 0.0)) {
     let foamN = foamNoise(world.xz);
     if (laps) {
-      // (a band at a constant phase: its depth goes down with time, toward the shore; « - now » took them out to sea, phase 30h.6. The port's:
+      // (a band at a constant phase: its depth goes down with time, toward the shore; "- now" took them out to sea, phase 30h.6. The port's:
       // its phase and its reach changing along the shore, and gaps between its stretches; at one phase all along it, its bands were rows of
       // stripes. Its reach 0.18 × 0.75 to 1.25: none past 22.5 cm)
       let along = snoise(world.xz * 0.09 + V.drift[4].zw);

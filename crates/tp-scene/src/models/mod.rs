@@ -480,7 +480,7 @@ fn valid_model_path(p: &str) -> bool {
         && !p.contains("..")
 }
 
-/// A model file of either format, by its first bytes (`parseModel`; FBX: « Kaydara », glTF: « glTF »).
+/// A model file of either format, by its first bytes (`parseModel`; FBX: `Kaydara`, glTF: `glTF`).
 pub fn parse_model(bytes: &[u8], geometry: bool) -> Result<gltf::GltfModel, SceneError> {
     if bytes.len() > 1 && bytes[0] == 0x4b && bytes[1] == 0x61 {
         return fbx::parse_fbx(bytes, geometry);
@@ -488,7 +488,7 @@ pub fn parse_model(bytes: &[u8], geometry: bool) -> Result<gltf::GltfModel, Scen
     gltf::parse_glb(bytes, geometry)
 }
 
-/// A bone's name without its namespace (Mixamo: « mixamorig:Hips »).
+/// A bone's name without its namespace (Mixamo: `mixamorig:Hips`).
 fn bare(name: &str) -> &str {
     &name[name.rfind(':').map_or(0, |i| i + 1)..]
 }
@@ -600,7 +600,7 @@ fn in_place(s: &mut skeleton::SkeletonData, clip: usize) -> f64 {
     pace
 }
 
-/// A part's name in object ids: its bone's without namespace, other signs than letters, digits, « _ » and « - » as « - », unique.
+/// A part's name in object ids: its bone's without namespace, other signs than letters, digits, `_` and `-` as `-`, unique.
 fn part_names(names: &[String]) -> Vec<String> {
     let mut seen = rustc_hash::FxHashSet::default();
     names
@@ -608,7 +608,7 @@ fn part_names(names: &[String]) -> Vec<String> {
         .map(|n| {
             let mut base: String = bare(n).chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).collect();
             if base.is_empty() {
-                base = "partie".into();
+                base = "part".into();
             }
             let mut name = base.clone();
             let mut k = 2;

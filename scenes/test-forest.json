@@ -1,7 +1,7 @@
 {
   "format": "voxel-scene/1",
   "name": "The wooded hillside (phase 42.0)",
-  "detail": "Phase 42.0: a wooded hillside of broadleaves and conifers (species of the engine's library) above a pond, a clearing, a path paved then of beaten earth down to the meadow, mossy rocks, ferns and grasses. The zero state of the grounds, the vegetation and the foliage. Written by tests/foret-assets.mjs.",
+  "detail": "Phase 42.0: a wooded hillside of broadleaves and conifers (species of the engine's library) above a pond, a clearing, a path paved then of beaten earth down to the meadow, mossy rocks, ferns and grasses. The zero state of the grounds, the vegetation and the foliage. Written by the oracle's script of its assets.",
   "seed": 42,
   "imports": [
     "prefabs/plants.json",

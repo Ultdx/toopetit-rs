@@ -13,8 +13,8 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 | Benchmark | TS Oracle (Node 22.23, 1T) | Rust Native (1T) | Rust Native (Rayon 16T) | Speedup vs TS |
 | --- | --- | --- | --- | --- |
 | `column` — `dunes` whole (400 cols) | 1.56–1.68 ms/col | **0.46–0.47 ms/col** | **0.05–0.06 ms/col** (17,892–19,135 cols/s) | **3.5× (1T) / ~30× (16T)** |
-| `column` — `monde` whole, 3D caves (200 cols) | 10.07–10.48 ms/col | **2.80–2.83 ms/col** | **0.36 ms/col** (2,759–2,792 cols/s) | **3.6× (1T) / ~28× (16T)** |
-| `column` — `monde` shallow (200 cols) | 5.16–5.22 ms/col | **1.40–1.43 ms/col** | **0.18–0.20 ms/col** (5,047–5,679 cols/s) | **3.65× (1T) / ~28× (16T)** |
+| `column` — `world` whole, 3D caves (200 cols) | 10.07–10.48 ms/col | **2.80–2.83 ms/col** | **0.36 ms/col** (2,759–2,792 cols/s) | **3.6× (1T) / ~28× (16T)** |
+| `column` — `world` shallow (200 cols) | 5.16–5.22 ms/col | **1.40–1.43 ms/col** | **0.18–0.20 ms/col** (5,047–5,679 cols/s) | **3.65× (1T) / ~28× (16T)** |
 | `ragdoll` — 16 active (`2d` drive, `rapier3d 0.36` `simd8`) | p50 15.56 / p99 26.19 ms (`contacts` 7.45, `rapier` 6.27, `rules` 0.57) | p50 **7.12** / p99 **9.84 ms** (`contacts` 3.27, `rapier` 3.84, `rules` 0.06) | p50 **4.56** / p99 **6.70** / max **6.91 ms** (`contacts` 0.86, `rapier` 3.70, `rules` 0.05) | **3.4× p50 / 3.9× p99** *(at 2.7× higher reads/fighter)* |
 | `ragdoll` — 32 active (`2d` drive, `rapier3d 0.36` `simd8`) | p50 22.87 / p99 32.15 / max 43.06 ms (`contacts` 9.91, `rapier` 9.23, `rules` 1.02) | p50 **8.60** / p99 **11.49 ms** (`contacts` 2.67, `rapier` 5.63, `rules` 0.12) | p50 **5.63** / p99 **8.42** / max **10.07 ms** (`contacts` 0.45, `rapier` 5.09, `rules` 0.12) | **4.1× p50 / 3.8× p99 / 22× contacts** |
 | `ragdoll` — 64 active (`2d` drive, `rapier3d 0.36` `simd8`) | *(not real-time in TS)* | p50 **14.26** / p99 **17.73 ms** | p50 **8.58** / p99 **11.71** / max **12.72 ms** (`contacts` 0.99, `rapier` 7.52, `rules` 0.22) | **100% steps < 13 ms (60 Hz @ 64 fighters)** |
@@ -27,8 +27,8 @@ Roadmap & architecture: [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). Rule
 | `dunes` | **1,785.4 ms** | **12.80 ms** | **6.27 ms** *(was 8.90)* | **159.5** | **13.18 m** (`707k px`) | 26 / 82,475 / 32,254 |
 | `dunes` *(60f flyover @ 12 m/s)* | **1,775.7 ms** | **19.06 ms** | **6.25 ms** | **160.1** | streaming `1 cm` | moving camera |
 | `mountains` | **2,020.5 ms** *(was 2,491)* | **13.97 ms** | **7.06 ms** *(was 14.60)* | **141.7** | **13.15 m** (`298k px`) | 17 / 88,794 / 38,919 |
-| `test-foret` *(full Phase 42)* | **2,368.3 ms** *(was 6,909)* | **16.98 ms** | **6.59 ms** *(was 11.34)* | **151.7** | **13.17 m** (`443k px`) | 1 / 74,786 / 29,984 |
-| `test-paysage` *(14 km + 112 rules)* | **3,578.0 ms** *(was 11,637)* | **11.89 ms** | **5.63 ms** *(was 28.62)* | **177.7** | **13.03 m** (`453k px`) | 6 / 80,527 / 29,896 |
+| `test-forest` *(full Phase 42)* | **2,368.3 ms** *(was 6,909)* | **16.98 ms** | **6.59 ms** *(was 11.34)* | **151.7** | **13.17 m** (`443k px`) | 1 / 74,786 / 29,984 |
+| `test-landscape` *(14 km + 112 rules)* | **3,578.0 ms** *(was 11,637)* | **11.89 ms** | **5.63 ms** *(was 28.62)* | **177.7** | **13.03 m** (`453k px`) | 6 / 80,527 / 29,896 |
 
 ### Phase 3 Physics & World Simulation Reference Table (Ryzen 7 5700X, `--release`, 28/11/2026)
 
@@ -249,9 +249,9 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
     - `max_uniform_buffer_binding_size`: **65,536 bytes** (`Params` `< 64 KB` invariant still applies)
     - `SUBGROUP = true`, `TEXTURE_BINDING_ARRAY = true`, `TIMESTAMP_QUERY = true`, `FLOAT32_FILTERABLE = true`.
 - **0.2 Column Generation PoC (`tp-bench column`):**
-  - Implemented `dunes` (transverse dunes, ripples, Giza pyramid) and `monde` (hills, ridged mountains, steep rock, soil, 3D quadratic B-spline cheese+spaghetti caves with 32³/16³/8³ lattice pruning and separable B-spline passes) with full brick classification and RLE packing.
-  - **Bit-for-bit oracle parity:** **0 differing voxels** across all 10 reference columns (5 `dunes` + 5 `monde`, ~16.7 million voxels total).
-  - **Performance:** **3.5–3.65× faster single-threaded** vs Node V8, and **2,853–5,715 cols/s** (`monde` with caves) / **19,061 cols/s** (`dunes`) across 16 Rayon threads — exceeding full `demo-charge` peak demand (~1,300 cols/s) with headroom to spare.
+  - Implemented `dunes` (transverse dunes, ripples, Giza pyramid) and `world` (hills, ridged mountains, steep rock, soil, 3D quadratic B-spline cheese+spaghetti caves with 32³/16³/8³ lattice pruning and separable B-spline passes) with full brick classification and RLE packing.
+  - **Bit-for-bit oracle parity:** **0 differing voxels** across all 10 reference columns (5 `dunes` + 5 `world`, ~16.7 million voxels total).
+  - **Performance:** **3.5–3.65× faster single-threaded** vs Node V8, and **2,853–5,715 cols/s** (`world` with caves) / **19,061 cols/s** (`dunes`) across 16 Rayon threads — exceeding full `demo-load` peak demand (~1,300 cols/s) with headroom to spare.
 - **0.3 Active Ragdoll PoC (`tp-bench ragdoll`):**
   - Implemented concrete voxel arena (`64×192×64` brick columns + perimeter walls + low wall + block), `StaticMatter` voxel lookup/raycast/normal gradient, `ACTOR_SIDE = 4` contact points (`1,078 pts/fighter`), and 11-part motorized humanoid ragdolls (`rapier3d 0.23.1`, `simd-stable` + `parallel`).
   - **Performance (parallel):**
@@ -285,7 +285,7 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
   - `shapes.rs`: `greedy_grid`, `greedy_boxes`, `exact_boxes`, `chunk_box_sparse`, adaptive-LOD `chunk_shapes` (`1/2/3/4/6/8 cm` within budget, exact voxel mass/COM/inertia), `merge_shapes` (parallel-axis inertia merge across chunk seams), `layer_shapes`.
   - `materials.rs` & `palette.rs`: All **37 built-in materials** (`0..37`, frozen indices & exact physical/look/burn/fracture/flaw specs, English display names) + owned per-world `Palette` (no global mutable state; `define_look`, `define_paint`, `define_material`, `validate_layers` with English errors, JSON-serializable `PaletteState`, `PaletteMark`/`reset`, `cover_entries`).
   - **Unit & TS-oracle parity tests:** **11/11 passed** (19/19 workspace total, 0 warnings), verifying exact bit-for-bit FNV-1a parity against `test-voxel-engine` on `subblock_mask`, `brick_normals` (`0x36bf53906b79e266`), `changed_blocks`, `halve_grid` cells (`0x2de4116e014bd117`) & coverage (`0x7b6ccfe40feb162b`), `chunk_shapes` (`cell=2`, `exact=20`, `shapes=12`, mass `2.96075`, COM `< 1e-12`), `vertical_hull` (`784` cols, `sum_hi=10986`), and all 37 built-in material IDs.
-  - **Regression & RLE speedup check (`tp-bench column`):** **0 differing voxels** across all 10 oracle columns; 4-byte word RLE pushed throughput up to **20,709 cols/s** (`dunes`, 0.44 ms/col 1T), **3,045 cols/s** (`monde` whole, 2.77 ms/col 1T), and **6,146 cols/s** (`monde` shallow, 1.36 ms/col 1T).
+  - **Regression & RLE speedup check (`tp-bench column`):** **0 differing voxels** across all 10 oracle columns; 4-byte word RLE pushed throughput up to **20,709 cols/s** (`dunes`, 0.44 ms/col 1T), **3,045 cols/s** (`world` whole, 2.77 ms/col 1T), and **6,146 cols/s** (`world` shallow, 1.36 ms/col 1T).
 
 **Next Steps:**
 - Sync with finalized web Phase 41 & 42 schemas, then implement **Phase 1.3–1.4** (`tp-scene` + `tp-sdk`: `voxel-scene/1` JSON loader, geometric/procedural generators, full terrain generator with shared `#[repr(C)]` GPU params, `gen-parity`).
@@ -305,7 +305,7 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
   - `units.rs`, `frames.rs`, `anchors.rs`, `source.rs`, `bounds.rs`, `report.rs`: Unit conversion, `Pose` transforms, brick-classified `VoxelSource`/`Matter`, best-first `source_bounds`/`volume_bounds`/`generator_bounds`, `center_of_mass`, `footprint`, `document_anchors`/`mate_pose`/`attach_gap`, and structured `voxel-report/1` diagnostics (`report_document`, `report_object`, `report_scene_objects` with English messages and suggested fixes).
 - **Phase 1 Core Verification:**
   - `cargo test --workspace`: **29/29 passed, 0 warnings** (`tp-math` 8, `tp-voxel` 11, `tp-scene` 6, `tp-sdk` 4).
-  - **Exact oracle parity:** `lab` scene voxel fingerprint == **`aeb5e64f`** (bit-for-bit match against TS `tests/scene-fingerprint.mjs`); **all 26 engine scenes + `monde`, `demo`, `demo-charge` (29/29 total)** load and validate cleanly; `dunes` column & brick-tree node generation verified; `tp-sdk` `generator_bounds` matches brute-force scan and `mate_pose` hits `< 1e-12` distance gap / `180°` axes / `0°` ups.
+  - **Exact oracle parity:** `lab` scene voxel fingerprint == **`aeb5e64f`** (bit-for-bit match against TS `tests/scene-fingerprint.mjs`); **all 26 engine scenes + `world`, `demo`, `demo-load` (29/29 total)** load and validate cleanly; `dunes` column & brick-tree node generation verified; `tp-sdk` `generator_bounds` matches brute-force scan and `mate_pose` hits `< 1e-12` distance gap / `180°` axes / `0°` ups.
   - **Web-readiness gate:** `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-sdk` **passed (0 errors, 0 warnings)**; updated `.github/workflows/ci.yml` `wasm-core-check` accordingly.
 
 **Next Steps:**
@@ -322,21 +322,21 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
 - **2.1–2.7 `crates/tp-render` (14 modules, `wgpu 29`, 0 warnings):**
   - `context.rs`, `error.rs`, `hot_reload.rs`, `timer.rs`, `shaders.rs`: Headless & windowed `GpuContext` (Vulkan / DX12 / Metal, `TIMESTAMP_QUERY`, `FLOAT32_FILTERABLE`), per-pass `PassTimer`, `notify`-backed `.wgsl`/`.json` `HotReloader`.
   - `params.rs`: Byte-exact `39,392`-byte (`< 64 KB` web-ready limit) `GpuParams` verified against `ray_phase42.wgsl` via `naga` reflection.
-  - `terrain_gen.rs` + `tp-bench gen-parity`: Complete GPU terrain compute pipeline (`main` + `cornersMain`) with heightmaps, zones, relief curves, rivers, 3D B-spline caves, inclusions, craters, and scatter variants. **CPU vs GPU parity (`tp-bench gen-parity`): 7/7 scenes PASSED** (`dunes` 0.0000%, `mountains` 0.0502%, `caves` 0.0556%, `test-regles` 0.0624%, `test-inclusions` 0.0556%, `test-paysage` 0.0112%, `test-foret` 0.0000%).
-  - `atlas.rs`, `objects.rs`, `tree_lod.rs`: Palette-compressed `BrickAtlas` (`2048`-row layers, automatic layer/data growth, `subblocks`, `tree_normals`, `tree_surface`, `tree_ao`, `light_bake`), `SceneObjectsGpu` (reduction pyramids, octahedral normals, flat median-split BVH, `8×8` tile nearest-object culling, emissive lights), and `RenderTreeLod` / `TerrainRuntime` (toroidal root window, GPU `treeAsked` streaming, `k <= 7` scatter stamping, vertical rejection, 32,768-entry region cache, and **Phase 41 `NEAR_LEVEL = 3` scatter variant paging** with strict hardware-cap eviction — cut `dunes` load `23.5s -> 1.7s`, `mountains` load `34.5s -> 2.5s` and GPU `49.8 -> 14.6 ms`, and eliminated `statics_buf` OOM on 14 km `test-paysage`).
+  - `terrain_gen.rs` + `tp-bench gen-parity`: Complete GPU terrain compute pipeline (`main` + `cornersMain`) with heightmaps, zones, relief curves, rivers, 3D B-spline caves, inclusions, craters, and scatter variants. **CPU vs GPU parity (`tp-bench gen-parity`): 7/7 scenes PASSED** (`dunes` 0.0000%, `mountains` 0.0502%, `caves` 0.0556%, `test-rules` 0.0624%, `test-inclusions` 0.0556%, `test-landscape` 0.0112%, `test-forest` 0.0000%).
+  - `atlas.rs`, `objects.rs`, `tree_lod.rs`: Palette-compressed `BrickAtlas` (`2048`-row layers, automatic layer/data growth, `subblocks`, `tree_normals`, `tree_surface`, `tree_ao`, `light_bake`), `SceneObjectsGpu` (reduction pyramids, octahedral normals, flat median-split BVH, `8×8` tile nearest-object culling, emissive lights), and `RenderTreeLod` / `TerrainRuntime` (toroidal root window, GPU `treeAsked` streaming, `k <= 7` scatter stamping, vertical rejection, 32,768-entry region cache, and **Phase 41 `NEAR_LEVEL = 3` scatter variant paging** with strict hardware-cap eviction — cut `dunes` load `23.5s -> 1.7s`, `mountains` load `34.5s -> 2.5s` and GPU `49.8 -> 14.6 ms`, and eliminated `statics_buf` OOM on 14 km `test-landscape`).
   - `lighting.rs`: 2-cascade `sun_map_far`, toroidal fine (`160×96×160`) + coarse (`128×40×128`) 3D `sky_grid`, half-res `bounce`, GPU `normals` + `occlusion` + `surface_fit`, `beam` god-rays, and `volume` density passes.
   - `surfaces.rs`: Complete **Phase 42 surface & foliage pipeline** — `512×512` seamless PBR `tile_bake` + mipmaps, toroidal `SplatMap` + `tiles.wgsl` deferred overlay, `tufts_cull` + `tufts_draw` multi-species grass blades, and `foliage_cull` + `foliage_draw` crown fronds.
   - `post.rs`, `renderer.rs`: `view_depth`, `taa` + `reconstruct`, SMAA/FXAA `edge_aa`, auto-exposure `meter`, 6-level HDR `bloom`, Neutral/AgX/Shoulder `post_default` tonemapping + exact sRGB, full 10-pass `VoxelRenderer`, and live `.wgsl` hot-reload.
 - **2.8 `crates/tp-app` (Playable Native Viewer) & `tp-bench gpu`:**
   - `winit 0.30` + `wgpu 29` + `egui 0.35` (`egui-wgpu` / `egui-winit`) viewer with fly camera (WASD/Arrows/Space/C/Shift/Ctrl + RMB mouse-look + wheel speed), F3 English telemetry HUD (live per-pass GPU timings, brick-tree/atlas counters, scene switcher, Phase 42 toggles), and live shader/scene hot-reload toasts.
-  - `tp-bench gpu` offscreen PNG capture + steady-state GPU timestamp profiler verified across `lab`, `dunes`, `mountains`, `test-foret`, and `test-paysage` at `1280×720` (all 5 screenshots visually inspected).
+  - `tp-bench gpu` offscreen PNG capture + steady-state GPU timestamp profiler verified across `lab`, `dunes`, `mountains`, `test-forest`, and `test-landscape` at `1280×720` (all 5 screenshots visually inspected).
 - **Phase 2 Gate Verification:**
   - `cargo test --workspace`: **32/32 passed, 0 warnings** (`tp-math` 8, `tp-voxel` 11, `tp-scene` 6, `tp-sdk` 4, `tp-render` 3 including `headless_render_lab_and_dunes_produce_valid_images`).
   - `cargo check --workspace`: **0 errors, 0 warnings** (including `tp-app` and `tp-bench`).
   - `wasm32` web-readiness gate: `cargo check --target wasm32-unknown-unknown -p tp-math -p tp-voxel -p tp-scene -p tp-sdk` **passed (0 errors, 0 warnings)**.
 
 **Next Steps:**
-- **Phase 3 (Simulation, Physics & Destruction):** Build `crates/tp-physics` (voxel contact solver, `StaticMatter`, `rapier3d 0.36` dynamic bodies/vehicles/kinematics/active ragdolls, granular sand, fracture/structural collapse, shallow water & fire) and `crates/tp-world` (deterministic fixed-step `VoxelWorld`, streaming columns with lock-free `ColumnDirectory`, terrain edits & undo/persistence, command protocol), wired into `tp-app` and benchmarked against `demo-charge`.
+- **Phase 3 (Simulation, Physics & Destruction):** Build `crates/tp-physics` (voxel contact solver, `StaticMatter`, `rapier3d 0.36` dynamic bodies/vehicles/kinematics/active ragdolls, granular sand, fracture/structural collapse, shallow water & fire) and `crates/tp-world` (deterministic fixed-step `VoxelWorld`, streaming columns with lock-free `ColumnDirectory`, terrain edits & undo/persistence, command protocol), wired into `tp-app` and benchmarked against `demo-load`.
 
 ---
 
@@ -378,9 +378,9 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
   - **Sun Cascades & Shading Parity (`lighting.rs`, `sun_map_far.wgsl`, `renderer.rs`):** Ported full oracle O.4/O.5/O.6/O.7/O.10 sun cascades (scroll tracking, `6 m` fine cascade, 1-frame fade, incremental tile retracing), `sun_map_l[3] = 1.0`, `contact_shadows: false` default, and decoupled `environment.smooth` from Phase 15 `smooth_surface`. Visually verified across a 60-frame moving-camera `12 m/s` `dunes` flyover with zero shadow flickering.
 - **Full `1 cm` (`L0`) Foreground LOD Across All Terrain Scenes:**
   - Exact camera frustum `WarmFrustum` (`76° × 48°` + 15% margin) + unified `6 m` 360° near bubble (`near2 = 600²`, `near_buried2 = 400²`) and `warm_rounds = 32` (with early exit when `n_gen == 0`).
-  - **Provably-Empty Sky Brick Closure (`TerrainRuntime::is_provably_empty_sky`):** Closes empty `open = 1, kind = 0` sky bricks generated above conservative `undulation + mounds` padding while keeping `terrain_gen.wgsl` bit-exact, eliminating ~55k wasted sky subdivisions and `treeAsked` starvation. Verified `L0` (`1 cm`) reach out to **`13.0–13.2 m`** across `dunes`, `test-foret`, `mountains`, and `test-paysage` (`8.3×` more `L0` pixels on `test-paysage`).
+  - **Provably-Empty Sky Brick Closure (`TerrainRuntime::is_provably_empty_sky`):** Closes empty `open = 1, kind = 0` sky bricks generated above conservative `undulation + mounds` padding while keeping `terrain_gen.wgsl` bit-exact, eliminating ~55k wasted sky subdivisions and `treeAsked` starvation. Verified `L0` (`1 cm`) reach out to **`13.0–13.2 m`** across `dunes`, `test-forest`, `mountains`, and `test-landscape` (`8.3×` more `L0` pixels on `test-landscape`).
 - **Major CPU & GPU Performance Gains (`142–178 FPS` Steady GPU, up to `5.1×` Faster GPU & `3.2×` Faster Load):**
-  - **Zero-Copy Scatter Regions & Parallel Warming (`crates/tp-scene/src/scatter.rs`):** Added `CachedRegion { lo, hi, items }` with region-AABB early-out and zero-copy `&[RegionInstance]` queries (eliminating ~1.6M `String::clone()` calls/frame in `test-foret`), fixed `lod_regions` cache key for >64 scatter rules (`test-paysage` has 112), and parallelized `warm_regions_lod` & `warm_variants` with `rayon` (gated `#[cfg(not(target_arch = "wasm32"))]`).
+  - **Zero-Copy Scatter Regions & Parallel Warming (`crates/tp-scene/src/scatter.rs`):** Added `CachedRegion { lo, hi, items }` with region-AABB early-out and zero-copy `&[RegionInstance]` queries (eliminating ~1.6M `String::clone()` calls/frame in `test-forest`), fixed `lod_regions` cache key for >64 scatter rules (`test-landscape` has 112), and parallelized `warm_regions_lod` & `warm_variants` with `rayon` (gated `#[cfg(not(target_arch = "wasm32"))]`).
   - **Level-Filtered Light Grid Settling (`crates/tp-render/src/lighting.rs`):** Filtered `dirty_boxes` to brick extents matching `fine_grid` (`>= 2.5 m`, level 4) and `coarse_grid` (`>= 20.0 m`, level 7) so `L0–L3` refinements no longer reset `settle_frames` every frame — dropping steady-state `light-grid-fine`, `light-grid-coarse`, and `bounce` passes to **`0.00 ms`**.
   - **Async Readbacks & Coalesced Uploads (`timer.rs`, `tree_lod.rs`, `renderer.rs`, `tp-app/src/main.rs`):** Zero-stall async `PassTimer` & `treeAsked` readbacks, coalesced dirty-run GPU buffer uploads in `sync_nodes`, `rayon`-parallel `compute_volume_brick_normals`, skipping `Mode::Static` poses in `sync_world_to_renderer`, `light_grid_spreads = 1` (with 2-spread startup boost), and `max_gen_nodes_per_frame = 128`.
 - **Verification Gate:**
@@ -394,19 +394,19 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
 
 ### Session 6 — 29/11/2026 : Forest Foliage/Tree Integrity, Smooth Terrain Surfaces, Grass Stability & 1080p Performance Pass
 
-**Reported Issues (`test-foret` at `1920×1009`, Eye `(16.84, 26.53, 128.87)`):**
+**Reported Issues (`test-forest` at `1920×1009`, Eye `(16.84, 26.53, 128.87)`):**
 - Severe CPU (`349.37 ms`) and GPU (`30.98 ms`, `12.8 FPS`) slowdowns inside dense forest (`196,914` tree nodes, `60,195` atlas bricks, `256 MB`).
 - Foliage alternating between crisp needle fronds and smooth voxel cushions, plus broken/floating tree trunks.
 - Coarse terrain staircases on wooded hillsides, flickering meadow grass tufts, and moving-camera shadow flicker.
 
 **Root Causes & Completed Fixes:**
 - **Phase 41.6 Persistent Paged `statics_buf` & Strict Batch Pinning (`context.rs`, `terrain_gen.rs`, `tree_lod.rs`):**
-  - Replaced full-buffer `set_variants` rebuilds and mid-batch `256 MB` variant eviction (which stamped `0x8000_0000` empty air into `k=0/1` tree bricks, leaving fronds floating without voxel crowns and chopping birch/spruce trunks, while re-uploading `256 MB` + recomputing brick normals every frame) with incremental word free-list paging (`init_paged_statics`, `register_far_variant`, `page_in_near`, `page_out_near`), GPU-to-GPU buffer growth up to `768 MB` adapter storage binding cap, RAM-cached `compute_volume_brick_normals`, `occupied` air markers for Phase 42.6 `fine` shrunk-core designs (`test-foret-coeur`), and strict per-batch LRU pinning (`512 MB` soft budget; `test-foret` holds all 14 big tree variants in `431.1 MB` with zero evictions).
+  - Replaced full-buffer `set_variants` rebuilds and mid-batch `256 MB` variant eviction (which stamped `0x8000_0000` empty air into `k=0/1` tree bricks, leaving fronds floating without voxel crowns and chopping birch/spruce trunks, while re-uploading `256 MB` + recomputing brick normals every frame) with incremental word free-list paging (`init_paged_statics`, `register_far_variant`, `page_in_near`, `page_out_near`), GPU-to-GPU buffer growth up to `768 MB` adapter storage binding cap, RAM-cached `compute_volume_brick_normals`, `occupied` air markers for Phase 42.6 `fine` shrunk-core designs (`test-forest-core`), and strict per-batch LRU pinning (`512 MB` soft budget; `test-forest` holds all 14 big tree variants in `431.1 MB` with zero evictions).
 - **Non-Blocking Async GPU Terrain Generation, Oracle `want_key` Fix & Atlas Pressure (`terrain_gen.rs`, `tree_lod.rs`, `atlas.rs`):**
   - Added `submit_nodes` / `try_harvest_nodes` (`map_async` + `PollType::Poll`) so live `render_frame` never stalls CPU on `device.poll(Wait)`.
   - Fixed `want_key` priority bug in `tree_lod.rs`: passed true box distance `d` instead of `lod_d = (d - reach).max(1e-3)` (exact `tree-lod.ts:514` parity), which previously gave behind-camera nodes within `3 m` a `128M` score that starved visible foreground trees during flight; skipped pushing closed leaves (`child == 0 && open == 0`); added `TreeLod::press(atlas.free_room_share())` (`merge 0.6 -> 0.92`, then `detail` up to `2×`), `ask_mask = 1` (every 2 frames), `max_gen_nodes_per_frame = 512`, and raised `INITIAL_ATLAS_LAYERS` to `32` (`65,536` bricks).
 - **Zero-Copy `Arc<VariantGrid>` & `16×16` CSR Spatial Region Grid (`crates/tp-scene/src/scatter.rs`):**
-  - Eliminated cloning a `75 KB` `VariantGrid` vector on every `instance_touches` call (`~112 MB/frame` heap churn) via `variant_grid_arc`, and indexed each `CachedRegion` into a `16×16` CSR XZ bucket grid (`~15` candidates tested per fine brick instead of linearly scanning `5,000+` instances). Cut `step_terrain` CPU time during forest flyover from **`28.06 ms` -> `1.58 ms`** (**18× faster**) and halved `test-foret` `Load+Warm` from `6.36 s` -> **`3.16 s`**.
+  - Eliminated cloning a `75 KB` `VariantGrid` vector on every `instance_touches` call (`~112 MB/frame` heap churn) via `variant_grid_arc`, and indexed each `CachedRegion` into a `16×16` CSR XZ bucket grid (`~15` candidates tested per fine brick instead of linearly scanning `5,000+` instances). Cut `step_terrain` CPU time during forest flyover from **`28.06 ms` -> `1.58 ms`** (**18× faster**) and halved `test-forest` `Load+Warm` from `6.36 s` -> **`3.16 s`**.
 - **Phase 15 Smooth Terrain Surface Shader (`shaders/view_tile_compute_smooth.wgsl`, `renderer.rs`):**
   - Added exact oracle `surface = 7` (`1 | 2 | 4`) variant of `view_tile_compute.wgsl` (block plane intersection via `treeSurface`, `surfaceNormal`, and cross-brick `blendNormal`) and honored `environment.smooth` (`true`/`1`/`"all"`/`2`) in `load_scene`, eliminating hillside terrain staircases at all LOD levels while removing freed rows from `surface_rows`.
 - **Grass Tufts, Crown Fronds & Lighting Stability (`surfaces.rs`, `lighting.rs`, `tree_lod.rs`):**
@@ -417,14 +417,14 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
   - Enabled Phase 29.8 scaled temporal reconstruction (`reconstruct = true`, `reconstruct_scale = 0.75`, `56.25%` traced pixels upscaled cleanly into native resolution history via `taa.wgsl:upscale`), fixed `prev_cam.aspect` to use traced aspect ratio for drift-free still reprojection, surfaced `TAAU` toggle + scale slider and trace/pressure readout in F3 HUD, and added `--eye`, `--yaw`, `--pitch`, `--scale`, `--smooth` & per-stage CPU profiling to `tp-bench gpu`.
 
 **Measured Results (RTX 2070 Vulkan, `1920×1080` Flyover, `1440×810 -> 1920×1080` TAAU):**
-- **`test-foret` Forest Interior `(16.84, 26.53, 128.87)` 64-frame flyover:**
+- **`test-forest` Forest Interior `(16.84, 26.53, 128.87)` 64-frame flyover:**
   - Before (user HUD, `1920×1009`): **CPU `349.37 ms` | GPU `30.98 ms` (`12.8 FPS`) | `196,914` nodes (`256 MB` atlas)**
   - After (`1920×1080` flyover): **CPU `6.18 ms` (`step 1.58 / sync 1.07 / enc 2.62 / sub 0.91 ms`, peak `15.98 ms`) | Steady GPU `8.76 ms` (`114.2 FPS`) | `78,626` nodes (`32.0 MB` atlas, `staticsNear = 431.1 MB`, 0 evictions)** — **56× CPU speedup, 3.5× GPU speedup**.
-- **`test-foret` Meadow Spawn (`1920×1080` 48-frame flyover):** Steady GPU **`7.83 ms` (`127.7 FPS`)**, CPU `5.13 ms` (peak `12.26 ms`).
-- **`test-foret-coeur` (`1920×1080` 48-frame flyover):** Steady GPU **`7.94 ms` (`125.9 FPS`)**, CPU `4.75 ms` (peak `8.56 ms`).
+- **`test-forest` Meadow Spawn (`1920×1080` 48-frame flyover):** Steady GPU **`7.83 ms` (`127.7 FPS`)**, CPU `5.13 ms` (peak `12.26 ms`).
+- **`test-forest-core` (`1920×1080` 48-frame flyover):** Steady GPU **`7.94 ms` (`125.9 FPS`)**, CPU `4.75 ms` (peak `8.56 ms`).
 - **`mountains` (`1920×1080` 48-frame flyover):** Steady GPU **`8.23 ms` (`121.5 FPS`)**, CPU `2.35 ms` (peak `6.27 ms`).
 - **`dunes` (`1920×1080` 48-frame flyover):** Steady GPU **`6.68 ms` (`149.6 FPS`)** (note: one-time `sync` spike when splitting the 26-object cabin tree near eye, tracked for async object-tree splitting).
-- **`1280×720` Standard 5-Scene Suite (`960×540 -> 1280×720`):** `lab` **`4.17 ms` (`240.0 FPS`)**, `test-foret` **`5.67 ms` (`176.5 FPS`)**, `dunes` **`9.48 ms` (`105.5 FPS`)**, `mountains` **`12.18 ms` (`82.1 FPS`)**, `test-paysage` **`13.09 ms` (`76.4 FPS`)**.
+- **`1280×720` Standard 5-Scene Suite (`960×540 -> 1280×720`):** `lab` **`4.17 ms` (`240.0 FPS`)**, `test-forest` **`5.67 ms` (`176.5 FPS`)**, `dunes` **`9.48 ms` (`105.5 FPS`)**, `mountains` **`12.18 ms` (`82.1 FPS`)**, `test-landscape` **`13.09 ms` (`76.4 FPS`)**.
 
 **Verification Gate:**
 - `cargo check --workspace --all-targets`: **0 errors, 0 warnings**.
@@ -432,7 +432,7 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
 - `wasm32` core check (`tp-math`, `tp-voxel`, `tp-scene`, `tp-sdk`, `tp-physics`, `tp-world`): **passed (0 errors, 0 warnings)**.
 - `cargo build --release -p tp-app -p tp-bench`: **passed (0 warnings)**.
 - `tp-bench shaders --naga-only`: **51/51 passed (210.5 ms)**.
-- `tp-bench gen-parity --scenes=dunes,mountains,test-regles,test-inclusions,test-paysage`: **ALL 5 PASS** (`0.0000%`–`0.0624%`).
+- `tp-bench gen-parity --scenes=dunes,mountains,test-rules,test-inclusions,test-landscape`: **ALL 5 PASS** (`0.0000%`–`0.0624%`).
 
 **Next Steps:**
 - **Phase 4 (Spatial Audio, SQLite Persistence, QUIC Networking & Web/WASM Export):** Implement `crates/tp-audio` (`kira` / `cpal` procedural spatial sound & ambience), `crates/tp-persist` (native SQLite/RLE chunk & world persistence), `crates/tp-net` (`quinn` QUIC client/server lockstep & snapshot sync), and optional `wasm32` browser target verification.
@@ -441,8 +441,8 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
 
 ### Session 7 — 29/11/2026 : Scene-by-Scene Audit — Water, Sea, Lakes, Rivers, Lava and Machines Wired
 
-**Reported Issues (Yohan):** on `test-riviere` a shadow grid and distant staircases, the water never flows and no body of water;
-`weather-storm-approach` shows nothing; on `test-lacs` the water is orange (sand); `test-machines` does not work.
+**Reported Issues (Yohan):** on `test-river` a shadow grid and distant staircases, the water never flows and no body of water;
+`weather-storm-approach` shows nothing; on `test-lakes` the water is orange (sand); `test-machines` does not work.
 
 **Root Causes Found:**
 - **The terrain height probe was never warmed in `tp-world`** (`TerrainChunkJob::warm_probe`): every `height_at_world` returned
@@ -471,19 +471,19 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
 - **Inherited LOD change measured and kept (`7575f95`):** oracle near bubble (20 m / 8 m buried) and 2 s `treeAsked` TTL.
 
 **Measured:**
-- `test-foret` 1920×1080 flyover, A-B-A-B: steady GPU **7.61–7.63 ms** (with) vs **7.66–7.70 ms** (without); atlas bricks
+- `test-forest` 1920×1080 flyover, A-B-A-B: steady GPU **7.61–7.63 ms** (with) vs **7.66–7.70 ms** (without); atlas bricks
   **21.0k vs 32.1k**; load 2.2–3.6 s vs 2.5–4.1 s; images the same (mean difference 0.95/255).
-- `test-lacs` 5 s simulated: 70 tiles, 19.5 m³, sim **92 ms**; water pass **0.08 ms**. Before the probe fix the lakes flooded
+- `test-lakes` 5 s simulated: 70 tiles, 19.5 m³, sim **92 ms**; water pass **0.08 ms**. Before the probe fix the lakes flooded
   48,284 tiles (2.2 M m³, the ground read at the origin).
-- `test-riviere` 60 s simulated from its source: 59 tiles, 14.9 m³ in 572 ms; sea pass **0.10–0.43 ms**.
+- `test-river` 60 s simulated from its source: 59 tiles, 14.9 m³ in 572 ms; sea pass **0.10–0.43 ms**.
 
 **Not Reproduced / Left:**
-- **The shadow grid and the distant staircases of `test-riviere`: explained, the same as the oracle's.** Its relief is identical to
+- **The shadow grid and the distant staircases of `test-river`: explained, the same as the oracle's.** Its relief is identical to
   the oracle's (1,001 samples along x = 40: no height nor surface difference): terraces with ~2 m rock steps every ~35 m, a 0.75 m
   rock band on each edge. Seen from above, grey straight bands; obliquely, at a distance, those thin bands break into dashes. The
   oracle at the same cameras (`snapshot.html` settled 3 min, `page-eval "!shot"`) shows the same lines and dashes, under its sea.
   The staircases were the river bed's dry cascade steps: in the oracle the river is full and its waterfalls cover them.
-- Lakes are filled columns (simulated), not the oracle's basins (implicit volume + outlets); `test-riviere` has no `water.rivers`,
+- Lakes are filled columns (simulated), not the oracle's basins (implicit volume + outlets); `test-river` has no `water.rivers`,
   its river fills from its upstream source over minutes, as in the oracle.
 - Joints whose child is a rigid body (the robot arm and doors of `test-machines`): Rapier joints with motors not built.
 - Wakes and hull cut-outs of the water, splashes.
@@ -507,12 +507,12 @@ Session 28** (by cells in the step, the oracle's by bricks in a worker; soil's c
   raycast's column) and bases columns on the warmed shared probe. Test `tp-world/tests/terrain_rest.rs`: the ground ray under a
   barrel within 2 cm of the relief, `dunes`' barrels and rocks within 10 cm after 300 steps.
 
-**Scene Audit (`tp-bench gpu --sim=3` over all 29 scenes):** 27 load and draw; **`test-mixamo` and `test-modeles` fail**
+**Scene Audit (`tp-bench gpu --sim=3` over all 29 scenes):** 27 load and draw; **`test-mixamo` and `test-models` fail**
 ("model objects require Phase 4 model loader": glTF/FBX models not ported). Slow, found and not fixed:
-- `test-chateau` builds its world in **25.8 s**, `ville` ~95 s: their regional objects are voxelised whole at load
+- `test-castle` builds its world in **25.8 s**, `big-city` ~95 s: their regional objects are voxelised whole at load
   (`built.materialize()`), where the oracle keeps them lazy (`RegionalVolume`).
-- `test-regles`: 60 steps in **8.2 s** (~137 ms a step): physics columns of its rule-heavy relief generated inside the step.
-- Scenes visited one after another in one renderer get slower (the bench's run: `weather-storm-approach` 58 ms after `ville`,
+- `test-rules`: 60 steps in **8.2 s** (~137 ms a step): physics columns of its rule-heavy relief generated inside the step.
+- Scenes visited one after another in one renderer get slower (the bench's run: `weather-storm-approach` 58 ms after `big-city`,
   6.97 ms alone): the renderer's state is not reset between scenes (the app switches scenes the same way).
 
 **Fixed after review:** the weather's params reset when a scene loads (`reset_weather_params`: after `weather-storm-approach`,
@@ -524,17 +524,17 @@ gpu --off=…` turns passes off one by one. Benches after the solver's changes: 
 **Water flux as the oracle's (`ca40def`):** the port's virtual pipes differed from `shallow.ts`: Manning's friction lacked the
 oracle's `cell / depth` factor (d / cell times too strong, ~19x for 0.5 m of water in 16 cm cells: with the scene's n = 0.15 the
 river crawled), the pipe was capped at 2 cells wide (the oracle: the giving column's whole depth), and there was no braking uphill;
-the Bingham dead band now follows the oracle's too. `test-riviere` after 240 s: 194 tiles, 101.5 m³, the river full down its two
+the Bingham dead band now follows the oracle's too. `test-river` after 240 s: 194 tiles, 101.5 m³, the river full down its two
 waterfalls as in the oracle's capture at the same camera (before: a dry stepped bed). `tp-bench water` PASS (basin drift 2.6e-11,
 river 45–48 µs/tick with its water now moving), `charge` PASS (full load 18.4×).
 
-**Blocky foreground crowns in the bench, not in the engine:** in `test-riviere`'s default view the near tree's crown stayed in
+**Blocky foreground crowns in the bench, not in the engine:** in `test-river`'s default view the near tree's crown stayed in
 16 cm blocks. Its leaves were open at level 3 (11–24 m from the eye, `--probe`): the selection wanted them, but `tp-bench gpu`
 renders offscreen without bounding its GPU queue, and each terrain-generation batch (one in flight at a time, read back by
 `map_async` and a non-blocking poll) waited behind ~80 queued frames: 4–6 batches harvested in 100–400 frames. Each bench frame now
 waits for the GPU, as a presented window does with its bounded frame latency (`--unbounded`: as before): one batch a frame, the
 crown at levels 0–2, the same as the oracle's capture. Bench captures before this were under-refined near the eye, and its
-`Wall/frame` now counts the GPU (`test-riviere` 960×540: 10.9 ms). `tp-app` presents through a swapchain of latency 2 (not checked
+`Wall/frame` now counts the GPU (`test-river` 960×540: 10.9 ms). `tp-app` presents through a swapchain of latency 2 (not checked
 in a window). `tp-bench gpu --probe=x,y,z,dx,dy,dz` prints the terrain tree's leaves along a ray (`TreeLod::leaf_at`).
 
 **Joints with a rigid child (`test-machines`' doors and six-axis arm):** `kinematics.ts:Machines.dynamic` and `physics-world.ts`
@@ -573,10 +573,10 @@ those already loaded were sent: 336 of 2,786); and **`mountains`' physics column
 64 cm under the terrain's origin, `.min(-64)`, since Phase 3: 12 to 17 m under its ground, nothing to dig, blast or stand on;
 `dunes`, its relief within a metre of its origin, never showed it). Tests `tp-world/tests/terrain_edits.rs`. `charge` A-B-A-B:
 half load 22.2 / 22.7× before, 22.1 / 21.9× after; full 17.4 / 17.6×, 17.1 / 17.3× (the noise of the machine). The 29-scene audit
-again (`--sim=3`, the machine 20–40 % slower than for the first: `test-motifs` and `test-tranchee` the same, others' loads up as
+again (`--sim=3`, the machine 20–40 % slower than for the first: `test-patterns` and `test-trench` the same, others' loads up as
 much): no new failure; the scenes whose relief stands far over their origin now generate real columns inside the step, where
-theirs were empty: 3 s simulated in **11.2 s** for `test-paysage` (0.48 before), 0.67 s for `test-foret` (0.10), 0.29 s for
-`test-mer` (0.12); `test-riviere`'s water 2.3 m³ after 3 s (0.8: its ground read under the wrongly placed columns).
+theirs were empty: 3 s simulated in **11.2 s** for `test-landscape` (0.48 before), 0.67 s for `test-forest` (0.10), 0.29 s for
+`test-sea` (0.12); `test-river`'s water 2.3 m³ after 3 s (0.8: its ground read under the wrongly placed columns).
 **A dig stops 1.2–1.4 m under the relief**: a column spans 1.28 m under it to 0.96 m over (height at most 5.12 m) and does not
 grow (the oracle's `fit`: a block of matter under the deepest cell removed, of air over an addition); dug through, its floor
 holds, and `ground_height_m` reads the relief again over the hole.
@@ -586,7 +586,7 @@ GPU-generated ones (`gen-parity` differences at its border, none seen).
 
 **Columns grow where a command reaches (`terrain.ts:fit`, `reshape`, `regrown`):** a removal keeps a block (64 voxels) of matter
 under its deepest cell, an addition near the top gains a block of air over it, never under the terrain's floor (`blocks.below`
-under its origin: 0 by default, as the oracle's; 40.96 m in the game's `monde`), at most `MAX_COLUMN` (16,320) tall. Done in place
+under its origin: 0 by default, as the oracle's; 40.96 m in the game's `world`), at most `MAX_COLUMN` (16,320) tall. Done in place
 by `TerrainStream::fit` before a `modify-volume` (dig, build) and an explosion, each column by the lowest and highest point the
 shape (`FitShape`: sphere, box, a crater's bowl) reaches over it, not the shape's box (a 2 m blast grew 34 columns by its box, 8 by
 its bowl): the gained layers generated in parallel and carved by the craters already made, the column's own bricks (edits included)
@@ -610,12 +610,12 @@ generates its gained layers whole where the oracle lays `under`'s uniform bricks
   `column_relief`): whole blocks of 64 around the relief, its headroom over the highest, down to the lowest block that may hold a
   cave (`caveFloor`: `surely` probes of 16³ at cells of 4 cm, one probe relief per 4 × 4 columns) and a block of rock under it,
   never under the terrain's floor. Test `tp-scene/tests/column_extent_oracle.rs`: **125 columns of five scenes** (dunes, caves,
-  mountains, test-riviere, the game's `monde`) **the oracle's base, height and `under` exactly** (dumped under Node by
+  mountains, test-river, the game's `world`) **the oracle's base, height and `under` exactly** (dumped under Node by
   `ChunkJob.extent`/`under`), and a column made from its kept relief the cells of one made whole. `fit` lays the layers gained under
   `under` as uniform bricks (`regrown`), generates the rest from the kept relief.
 - **What a terrain's reliefs share, made once** (`ReliefParts`: its zones with their slopes made, its height grid and its pyramids,
   its rivers and their cells' index, its caves' field; `GeneratorContext::parts`; the oracle builds them once per thread): every
-  column's relief built them again. `test-paysage`'s zones and height grid took **125 of a column's 130 ms**, and each relief
+  column's relief built them again. `test-landscape`'s zones and height grid took **125 of a column's 130 ms**, and each relief
   re-parsed the terrain's JSON params and copied its tens of megabytes of resolved grids (now `Arc<[f32]>`, `Arc<[u8]>`, parsed once
   per job). One thread, a column of `test-paysage` **130 → 1.2 ms** (relief 0.9, cells 0.3; the oracle ~6.3, measured in an
   earlier session), caves 2.5–4.3 ms (the oracle's `column-bench --at=0,0`: 7.5), dunes 0.55 (1.3); the oracle's columns include
@@ -630,14 +630,14 @@ generates its gained layers whole where the oracle lays `under`'s uniform bricks
   read 27 times per cell block, made each column 8 times slower than on one** (28.8 against 3.6 ms; six threads made no more
   columns than one): what the reliefs share across threads is the immutable part only (`ReliefParts::for_another_thread`), each
   thread builds its rivers and caves once (AGENTS.md, invariant 13). Tests `tp-world/tests/column_pool.rs`: the threads make the
-  step's columns (caves, dunes, test-riviere: keys, extents, `under`, every brick and its count), a crater made while the threads make
+  step's columns (caves, dunes, test-river: keys, extents, `under`, every brick and its count), a crater made while the threads make
   the columns asked before it leaving the same cells, boxes dropped ahead of a focus walking 30 m of dunes at rest at the same height over the ground with and without
   the threads (where a box slides to on a slope differs by a few centimetres: on the relief of a column not there yet, or on the
   column).
 - **Copies of departed columns** (`tp-world/src/column_copy.rs`): a column as generated, in runs (its bricks' runs end to end, its
   uniform bricks, its extent and `under`), made by the thread that generates it and kept with it; when it is evicted, kept by the
   stream (256 MB, the least recently left forgotten first), and a column wanted again is decoded from it (by a thread) and carved
-  by the craters as a generated one. **10 KB (`test-paysage`) to 23 KB (caves) a copy** (the oracle's ~17). Test: columns that
+  by the craters as a generated one. **10 KB (`test-landscape`) to 23 KB (caves) a copy** (the oracle's ~17). Test: columns that
   left and came back (a crater made meanwhile) the cells of a fresh world's, with and without threads.
 - **The static matter's view of the columns kept by changes** (`TerrainStream::take_static_changes`, `StaticMatter::update_terrain`):
   it was rebuilt from every loaded column each step a column arrived (0.39 of the stream's 0.51 ms on a caves circuit, 0.15 now).
@@ -650,18 +650,18 @@ generates its gained layers whole where the oracle lays `under`'s uniform bricks
   2.7–3.1 % within 10 (3.6–3.7 with the columns made in the step). Made in the step now, caves costs 8.0–8.6 ms: not from jobs
   made cold at each call (kept from call to call: 8.7 ms, reverted); its columns go down to their caves' floor as the oracle's
   (shallower before), and the eight of a step made in parallel take ~8 ms where one alone takes 3.5 (not found why);
-  test-paysage 3.1. On a circuit of 30 m (`--circuit=30`, 30 s), 8,867 of 14,974
+  test-landscape 3.1. On a circuit of 30 m (`--circuit=30`, 30 s), 8,867 of 14,974
   columns came back from their copies, a thread's work per column 6.05 → 2.46 ms (caves), 1.90 → 0.84 (`test-paysage`).
 - Also checked: `charge` PASS (half load 21.3×, full 17.3×), `crash`, `water` PASS; `collapse`'s first tick (its first contact pass)
   21.6–24.1 ms against 21.0–23.6 at the last commit over four alternated rounds, near its 25 ms bound in both (one run of each
-  above it: noise); `gen-parity` the same differences as before (6/6, caves 0.0556 %); `tp-bench gpu` caves and test-paysage
-  PASS; `tp-app` with the pool started on test-paysage and ran 25 s without a panic (the camera still: not moved, dug or switched).
+  above it: noise); `gen-parity` the same differences as before (6/6, caves 0.0556 %); `tp-bench gpu` caves and test-landscape
+  PASS; `tp-app` with the pool started on test-landscape and ran 25 s without a panic (the camera still: not moved, dug or switched).
 - Not done: shallow columns for the vehicles (`SHALLOW_FAR`), columns unloaded only past the 2,048 cap (the oracle: 4 s outside
   the focus's square), the crater's carving by bricks in the threads. `volume_mut` on a command that writes nothing marks its
   column edited (never evicted) and copies its volume: as before.
 
 **The model loader (`engine/models/`: `model.ts`, `gltf.ts`, `voxelize.ts`, `skeleton.ts`, `actors.ts`' animated path):** the port
-read a scene's `models` and `actors` as raw JSON and built nothing of them (test-modeles' statue made `build_scene_objects` fail, so
+read a scene's `models` and `actors` as raw JSON and built nothing of them (test-models' statue made `build_scene_objects` fail, so
 the world and the renderer had none of its objects); a surface-only stand-in voxelizer sat unused in tp-world.
 - **Model data and the scene** (`tp-scene/src/models/`, `resolve_models` in `load_scene`, the oracle's `resolveModels`): `ModelData` as
   the oracle writes it (a part's bricks its `encodeBrick` runs in base64, a clip's arrays `Float32Array`s in base64), read from a baked
@@ -673,7 +673,7 @@ the world and the renderer had none of its objects); a surface-only stand-in vox
   wherever the oracle stores a `Float32Array`; `voxelize.rs`: surface samples, winding-number inside, median-cut palette, joints spread,
   interior; `skeleton.rs`: `skeletonOf`, `partsOf`; `model_data`: `pickClips`, `inPlace`, part names). V8's `Math.hypot` (a Kahan sum
   over the largest) and `Math.round` (halves up) reproduced; `serde_json` parses floats correctly rounded (`float_roundtrip`, as
-  `JSON.parse`). **test-modeles' humanoid and statue from their `.glb` are the oracle's data field by field** (every part's brick runs,
+  `JSON.parse`). **test-models' humanoid and statue from their `.glb` are the oracle's data field by field** (every part's brick runs,
   palette, colours, interior, bones, base, clips: `tp-scene/tests/models_baked.rs`, goldens dumped from the oracle's `loadScene` in
   `tests/data/models/`); the scene loads in 104 ms (the oracle's `modelData`: 369 and 402 ms).
 - **Poses** (`pose.rs`: `Poser`, `partPose`, `samplePose`): the humanoid's part poses for its three clips at 6 times (past their end too),
@@ -681,14 +681,14 @@ the world and the renderer had none of its objects); a surface-only stand-in vox
 - **Scene actors** (`tp-world/src/model_actors.rs`, `advance`'s animated path): parts carried (their KINEMATIC bodies dropped: the oracle's
   parts have no collider), a path walked on a walker body at its pace, turned toward its way 360° a second at most, the clip's time at
   `pace / 1.4` (or the clip's own pace when its walk was taken off), the body made 5 cm over its feet (`actorBody`). Stepped without
-  bodies (`bodies: false`, the oracle's world without physics), test-modeles' three actors over 240 steps are the oracle's: roots within
+  bodies (`bodies: false`, the oracle's world without physics), test-models' three actors over 240 steps are the oracle's: roots within
   1.1e-13, part poses within 1.8e-15. On bodies, against the oracle with physics (`tools/oracle/dump_walk_physics.mjs`, 480 steps): the
   runner's root the oracle's to the centimetre at every 30 steps; **the walker walks into the statue** (its second leg crosses it) and
   stops there in both, the port's 7 cm short of the oracle's ((1.50, −0.25) against (1.46, −0.32), yaw 180 against 177), identical before
   the contact: **the walker's rays against a static object differ from the oracle's**, found here and not chased. `tp-bench gpu
-  --scenes=test-modeles --sim=2`: the three humanoids posed mid-stride, mid-run and idle, the textured statue, their shadows; without a
+  --scenes=test-models --sim=2`: the three humanoids posed mid-stride, mid-run and idle, the textured statue, their shadows; without a
   world, an actor's parts at its clip's first pose (`build_scene_objects`, as the oracle's actors place them). Every scene of the
-  oracle's index and the game's `demo` and `demo-charge` load and build as before (test-modeles now builds: 35 objects). The old
+  oracle's index and the game's `demo` and `demo-load` load and build as before (test-models now builds: 35 objects). The old
   `voxelize_glb_bytes` and the `gltf` crate removed; the scripts that wrote the goldens in `tools/oracle/`.
 - Not done: FBX and JPEG (both done just below), the bake's masks; a model
   actor's ragdoll, cuts, seats, commands (`actor/v1`), fades between clips, the far actors posed one step in four; its parts carry no
@@ -720,13 +720,13 @@ basis the bits V8 computes, its chroma upsampled in `f32`). **The oracle's 11 JP
   Not covered by a golden: a rigid mesh under a bone, texture coordinates by vertex, colours by index, Euler orders other than
   XYZ, pivots, offsets, post-rotations and geometric transforms (ported, not compared).
 - **Scenes**: an `.fbx` model is read like a `.glb`; only an absent `.fbx` file (Mixamo's are not redistributed) leaves its objects
-  and actors out, where the oracle refuses the scene. The game's `demo` now has its 2 actors (44 parts), `demo-charge` its 32
+  and actors out, where the oracle refuses the scene. The game's `demo` now has its 2 actors (44 parts), `demo-load` its 32
   walkers (704 parts), all from Erika's file. No actor of theirs has a path (the game moves them by its commands): built and stepped
   (`the_demos_actors_from_erikas_fbx_stand_and_play_their_clip`: `demo` built in 8.1 s, 60 steps in 0.49 s), each stays where it
   stands, on the ground, its idle clip played, its parts posed about it. `tp-bench gpu --sim=2`, A-B-A-B against the commit before
   (Erika's actors left out): `demo-charge` 94 → 798 objects, load and warm-up 23.5 → 26.4 s, its first 2 simulated seconds
   14.4 → 15.7 s, a steady frame's step 3.05 → 3.06 ms, GPU 12.5–12.9 ms either way; `test-mixamo` (the oracle's) draws Erika's
-  attack, run, idle and bind pose. **Found, without Erika**: 2 simulated seconds of `demo-charge` take 14 s of wall time (7 times
+  attack, run, idle and bind pose. **Found, without Erika**: 2 simulated seconds of `demo-load` take 14 s of wall time (7 times
   slower than real time; the steady frame's step is 3 ms: what the first seconds do is not measured yet). Snowxel's baked reindeer
   test had never run (its path mangled by escapes) and its whole-model count was wrong: its parts overlap where its meshes do
   (543 924 cells of 560 042, the oracle's own count too).
@@ -734,7 +734,7 @@ basis the bits V8 computes, its chroma upsampled in `f32`). **The oracle's 11 JP
 **Left:** blasts and digs cheaper (a 2 m blast 289 ms, a 0.4 m dig 8–10 ms: a game's pickaxe; the oracle carves its craters by
 bricks in its workers), shallow columns for vehicles, grains, prints and furrows over a column's top still clipped, lightning
 (flashes, bolts, strikes), the world's own weather (still the preset model: rain into the water), a model actor's ragdoll, cuts,
-commands (`actor/v1`: the game's walkers stand until it moves them) and picking, `demo-charge`'s first simulated seconds (14 s of
+commands (`actor/v1`: the game's walkers stand until it moves them) and picking, `demo-load`'s first simulated seconds (14 s of
 wall time for 2), `js_sin` in the rest of the port (the poses' yaws, `yaw_dquat`: their tests happen to agree with V8 today), the walker against static objects (7 cm from the oracle's), a game's own matters, the slow loads above.
 
 **Verification Gate:** `cargo test --workspace --release` **89/89** (oracle tests included: machines, rigid joints, weather,
@@ -747,12 +747,12 @@ sine and cosine, poses, scene actors, the demo's Erika), `wasm32` core check (wi
 ### Session 8 — 29–30/11/2026 : What Yohan Saw in `tp-app` — the Terrain's Refinement, Particles, the Sea's Edge, Fragments, Fire and Dust, the Shock Wave
 
 **Reported by Yohan (`tp-app`):** the terrain and the trees coarse until the eye came near, for seconds to minutes (his two
-screenshots in `docs/reports/`); `test-regles`' lake drawn on one side of a diagonal; fragments in mid-air after a blast. Asked:
+screenshots in `docs/reports/`); `test-rules`' lake drawn on one side of a diagonal; fragments in mid-air after a blast. Asked:
 the simplest fixes with visible results first.
 
 **The terrain's refinement (`c38cb81`):** found by a bench that turns or flies the camera after its warm-up and prints the tree's
 refinement every second (`tp-bench gpu --turn=deg --fly --trace-lod --snaps=f,g`, `RenderTreeLod::trace`). Flying over
-`test-riviere` at 12 m/s, a batch of roots was sent every frame and no leaf refined for 6 s: when the root window moved, a slot's old
+`test-river` at 12 m/s, a batch of roots was sent every frame and no leaf refined for 6 s: when the root window moved, a slot's old
 root was dropped but its old coordinates kept, every batch of its roots was thrown away as filled and asked again, and with one
 batch in flight at a time nothing else was ever generated. The slot is emptied until its new root arrives: ~30,000 nodes a second
 during the flight, the blocky trees and stepped rock bands of the screenshots gone. Test
@@ -765,7 +765,7 @@ most, `DebrisField::spawn` ported, `free_direction` the oracle's `freeDirection`
 (`CellSample`, Li's algorithm L: a few hundred draws, never a list of the cells). 0.012 + 0.005 ms of GPU for 240.
 
 **The sea's edge (`5ad68c6`):** the sea map covers 1,024 m around the sea point; beyond it the sea shader took everything under the
-level for sea (the oracle's code too), so `test-regles`' inland basin across x = 432 was dry inside the map and filled past it,
+level for sea (the oracle's code too), so `test-rules`' inland basin across x = 432 was dry inside the map and filled past it,
 cut along its edge (seen from straight above). Beyond the map the nearest edge cell is read now (`seaHere`, `eye_over_sea`): the
 open sea goes on to the horizon where it reaches the edge, a basin across it stays dry. A deviation from the oracle.
 
@@ -812,10 +812,10 @@ around the eye, toric, 2 000 texels refreshed a frame (the cell's ground height 
 on), the image copied and the blades drawn over it in its colour, writing their depth; `grass: true` or an object without species
 (`GrassSpec::Legacy`) over `GRASS_DEFAULTS`. 0.11 to 0.15 ms.
 
-**Scenes switched clean (`71fcc51`):** `weather-storm-approach` after `ville` loaded in 21.4 s and drew its frames twice as slowly:
-`load_scene` freed `ville`'s regional objects (built whole) on the render thread, 20.6 s (`TP_LOAD_TRACE`: each step's time). The
+**Scenes switched clean (`71fcc51`):** `weather-storm-approach` after `big-city` loaded in 21.4 s and drew its frames twice as slowly:
+`load_scene` freed `big-city`'s regional objects (built whole) on the render thread, 20.6 s (`TP_LOAD_TRACE`: each step's time). The
 scene before's objects, terrain tree and (in `tp-app`) world are now freed on a thread of their own (`tp_render::drop_later`), and
-an atlas a scene grew starts again at its first size (`ville` left 64 layers, 256 MB): 0.37 s, its frames as alone.
+an atlas a scene grew starts again at its first size (`big-city` left 64 layers, 256 MB): 0.37 s, its frames as alone.
 
 **Lightning (`71fcc51`):** `Weather::strikes`, `flash_at`, `bolt_path` (`weather.ts`), against the oracle's goldens
 (`dump_lightning.mjs`: 65 strikes over ten minutes of `weather-storm-approach`, 224 of a storm without a front, asked at once
@@ -828,14 +828,14 @@ the sky's mean 91.6 → 118.8, the ground's 85.9 → 104.3.
 out, by a flood over a coarse grid of the box), byte for byte against the oracle on a boat of uniform and detailed bricks; the
 oracle's `wakes` bookkeeping (rings every 0.12 s while a body moves, one when it falls in, 64 at most for 6 s; 8 hulls, each
 footprint sent again only when its body or volume changes) into the water's buffer the shaders already read, fed by `tp-app`
-and the bench. The barque of `test-mer` gives the oracle's footprint exactly (centre dry up to 33/254 of its height, the same
+and the bench. The barque of `test-sea` gives the oracle's footprint exactly (centre dry up to 33/254 of its height, the same
 histogram); it sinks, though (no buoyancy: see What Remains), so its wake shows only as it falls in.
 
 **Outlines and painting:** `styles.rs`, the oracle's `OutlinePass` (after the particles, before the clouds and the water, from the
 view pass's hit and the depth, blended (one, src-alpha) on rgb) and `PaintPass` (after the anti-aliasing, before the exposure, the
 bloom and the final pass, which no longer sharpens a painted image); `RenderOptions::style`, the scene's `environment.style`
 applied when it changes (`sceneStyleKey`), `tp-bench gpu --style=comic|painting|{json}`, a Style row in `tp-app`'s F3 panel
-(None, Outlines, Painting). `test-chateau`: outlines 0.12 ms, painting 1.38 ms at 1280×720. Cel shading and pixel art not done.
+(None, Outlines, Painting). `test-castle`: outlines 0.12 ms, painting 1.38 ms at 1280×720. Cel shading and pixel art not done.
 
 **Smaller:** a blast's dust takes the colour of the matter nearest it (`nearest_entry`: the cell at the blast, else a 9³ lattice
 over its radius). The shots' spall does not apply: the port's shots are projectile bodies, not the oracle's blade with `spall`.
@@ -873,7 +873,7 @@ from its bottom to its top, the part under the water at its place), `water_level
 is under its level, else the shallow water), applied before each physics step through `PhysicsEngine::apply_buoyancy`, which
 nothing called. The sea's waves are now the oracle's (`tp_physics::sea_wave`, `wave_phases`: twelve waves, the shore's swell,
 the weather's wind and gain, `Weather::sea_at_point` for a front's swell), against its goldens (`dump_waves.mjs`), replacing a
-three-sine stand-in. `test-mer`'s barque, measured as the oracle's `water-bench --scenes=flottaison` measures it (5 to 20 s):
+three-sine stand-in. `test-sea`'s barque, measured as the oracle's `water-bench --scenes=flottaison` measures it (5 to 20 s):
 draft 12.3 cm (the oracle 12.6), least freeboard 21.3 cm (22.7), greatest heel 24.3° (31.4°), 43.3 kg (the same). Its hull's
 cut-out and wake now show as it floats.
 
@@ -881,11 +881,11 @@ cut-out and wake now show as it floats.
 difference between its variant (`rayShader(11, true, …)`, found by search: bits 2014298247 and high 31) and the same with
 `LIT_TOON`, applied to the port's file (7 changes: bands on the sun, sky, torches and bounce, a hard highlight, a rim, the
 shadow's tint; uniform `T` at group 1 binding 3) into `ray_phase42_toon.wgsl`; a second lighting pipeline used when `cel > 0`,
-its uniform filled as the oracle's `toonGpu`. `test-chateau`: rays 0.94 ms against 0.92.
+its uniform filled as the oracle's `toonGpu`. `test-castle`: rays 0.94 ms against 0.92.
 
 **Pixel art:** `post_pixel.wgsl` is the oracle's `postShaderOf(POST_PIXEL)` (the port's `post_default.wgsl` is its variant 0 to the
 byte); the rays traced at the canvas over `pixel_size`, rounded up, without jitter, TAA, reconstruction or anti-aliasing; the post
-uniform extended (`pix`, `crop`, the palette in OKLab and sRGB, as `renderer.ts:pixelPost`). `test-chateau` at 1280×720: `pixel`
+uniform extended (`pix`, `crop`, the palette in OKLab and sRGB, as `renderer.ts:pixelPost`). `test-castle` at 1280×720: `pixel`
 rays 0.16 ms at 320×180, `pixel8` (the earth palette, dithered) post 0.22 ms, `engraving` (ink and paper, 8×8 Bayer) at 640×360.
 The F3 panel offers the six presets.
 
@@ -911,14 +911,14 @@ the old one; each scene builds the same objects and resolves to the same descrip
 text (`name`, `label`, `detail`), its engine's `legacy` names, its benches' options and scenario names, and two names its engine makes
 itself (a model's `<model>-interieur` palette entry, the skeleton's part group `tout`), which the port mirrors.
 
-**The port:** its goldens of `test-modeles` dumped again from the oracle (`human.vox.json.gz`, `human-poses.json`,
+**The port:** its goldens of `test-models` dumped again from the oracle (`human.vox.json.gz`, `human-poses.json`,
 `test-modeles-resolved.json`, `test-modeles-walk.json`: the same values under the new ids), its baked-models scene renamed
-`baked-models.json` with its ids, its tests on the new ids (`human`, `walker`, `runner`, the `rowboat` of `test-mer`; a test's own
+`baked-models.json` with its ids, its tests on the new ids (`human`, `walker`, `runner`, the `rowboat` of `test-sea`; a test's own
 reindeer actor `reindeer-1`).
 
 **Verification Gate:** `cargo test --workspace --release` **97/97**, `cargo check --workspace --all-targets` 0 warnings; the gates on the
 renamed scenes: `charge` PASS (half 21.5×, full 17.3×, p99 1.4 and 1.5 ms), `collapse` PASS (p99 3.9 ms), `crash`, `water` PASS,
-`gen-parity` PASS (`test-paysage` with its renamed grid files), the GPU scenes PASS.
+`gen-parity` PASS (`test-landscape` with its renamed grid files), the GPU scenes PASS.
 
 ### Session 12 — 30/11/2026 : The Oracle's Scene Files and Their Text in English
 
@@ -2360,9 +2360,9 @@ a game's 16 ms between steps would spare it. To be measured paced before it is t
 
 **Asked (by the coordinating session):** port what is left of the model actors (seats and `swap`, `player`, the physics after the limp
 moment, `touching()`, `hits()` against the oracle's `ctx.hits()`, the queries' animated parts), then audit the port against the oracle's
-`AGENTS.md` sections « Retours des jeux (phase 38) », « Le coût d'un bonhomme en ragdoll actif (session 102) » and « Les acteurs pilotés
-par vitesses (session 104) », and check `tp-app`'s Actor tool. This first entry is the audit, before any code; what is ported follows in
-« Session 31, suite ».
+`AGENTS.md` sections "What the games sent back (phase 38)", "What a figure costs as an active ragdoll (session 102)" and "The actors driven
+by velocities (session 104)", and check `tp-app`'s Actor tool. This first entry is the audit, before any code; what is ported follows in
+"Session 31, continued".
 
 **Two actor paths.** The port has the model actors (`model_actors.rs`, `actor_parts.rs`, `actor_physics.rs`: the oracle's `actors.ts`)
 and an older procedural humanoid (`actors.rs`, Phase 3: `Actors`, its own drives and guards). Only the first counts as ported below; the
@@ -2512,8 +2512,8 @@ runs above replace it, under the lock, with a target folder each.
 
 ### Session 30 (branch `claude/big-city-a45ec1`) — 02/12/2026 : The Big City's Regional Buildings, an Audit
 
-**Asked:** port what is left of the big city's regional buildings (the oracle's AGENTS.md « La grande ville détruite (session 87) »,
-« Objets régionaux », « Constructions de joueurs »; Session 20's "Not the oracle's yet"): (1) a blast in a regional building read by
+**Asked:** port what is left of the big city's regional buildings (the oracle's AGENTS.md "The big city destroyed (session 87)",
+"Regional objects", "Players' constructions"; Session 20's "Not the oracle's yet"): (1) a blast in a regional building read by
 workers, (2) bounded island searches, (3) a regional building's lattice read from its design, (4) persistence by 64³ block, (5) player
 constructions, (6) the renderer's regional trees giving back what they sampled. This entry is the audit, on `main` `082ca1b`.
 

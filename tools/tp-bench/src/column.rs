@@ -1,5 +1,5 @@
 //! Phase 0.2 — Native Rust `column-bench` PoC with exact bit-for-bit parity
-//! against `test-voxel-engine` (`dunes` and `monde` scenes, including 3D quadratic
+//! against `test-voxel-engine` (`dunes` and `world` scenes, including 3D quadratic
 //! B-spline caves, 32³/16³/8³ lattice pruning, and separable B-spline passes).
 
 use std::process::ExitCode;
@@ -132,7 +132,7 @@ impl TerrainSpec {
         }
     }
 
-    fn monde() -> Self {
+    fn world() -> Self {
         let dir: f64 = 0.3;
         Self {
             name: "world",
@@ -1067,7 +1067,7 @@ fn bench_scene(spec: TerrainSpec, n: usize, rounds: usize, expected: &[(i32, i32
 
 pub fn run(args: &[String]) -> ExitCode {
     let scene = flag_value(args, "scene").unwrap_or("all");
-    let n_monde: usize = flag_value(args, "n").and_then(|s| s.parse().ok()).unwrap_or(200);
+    let n_world: usize = flag_value(args, "n").and_then(|s| s.parse().ok()).unwrap_or(200);
     let rounds: usize = flag_value(args, "rounds").and_then(|s| s.parse().ok()).unwrap_or(2);
 
     println!("=== Phase 0.2: Native Rust Column Generation Benchmark (CPU threads: {}) ===", rayon::current_num_threads());
@@ -1080,7 +1080,7 @@ pub fn run(args: &[String]) -> ExitCode {
         (-1, -1, 0, 192, 433_003, 0x6c0f_7c1a_b9e5_2d4f),
         (3, -2, 0, 192, 452_331, 0x6a86_b6fc_56ef_55b7),
     ];
-    let monde_oracle = [
+    let world_oracle = [
         (0, 0, 128, 704, 1_332_101, 0x653e_a55c_9723_1612),
         (1, 0, 128, 768, 1_690_035, 0x32ab_4ac6_1628_4d3a),
         (0, 1, 128, 704, 1_799_285, 0xc0e4_8b79_63dd_1580),
@@ -1094,7 +1094,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ok &= bench_scene(TerrainSpec::dunes(), n_dunes, rounds, &dunes_oracle);
     }
     if scene == "world" || scene == "all" {
-        ok &= bench_scene(TerrainSpec::monde(), n_monde, rounds, &monde_oracle);
+        ok &= bench_scene(TerrainSpec::world(), n_world, rounds, &world_oracle);
     }
 
     if ok { ExitCode::SUCCESS } else { ExitCode::FAILURE }

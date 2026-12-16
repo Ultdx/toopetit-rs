@@ -386,7 +386,7 @@ pub fn validate_style(choice: &StyleChoice) -> Result<(), String> {
                 match p {
                     PaletteChoice::Named(name) => {
                         if !name.is_empty() && named_palette(name).is_none() {
-                            return Err(format!("style: unknown palette '{name}' (encre, sepia, terre)"));
+                            return Err(format!("style: unknown palette '{name}' (ink, sepia, earth)"));
                         }
                     }
                     PaletteChoice::Custom(list) => {
