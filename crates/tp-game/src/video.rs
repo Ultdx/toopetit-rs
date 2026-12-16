@@ -52,7 +52,7 @@ pub struct VideoSettings {
     /// The clouds of a scene with weather, drawn: its light and its rain stay.
     pub clouds: bool,
     pub sync: FrameSync,
-    /// The most frames a second (`None`: as many as there are).
+    /// The most frames a second (`None`: as many as there are). The card is then aimed at no more than that, whatever `aimed_fps` and `least_fps` say.
     pub most_fps: Option<f32>,
 }
 
@@ -92,10 +92,13 @@ impl VideoSettings {
     pub fn apply(&self, o: &mut RenderOptions) {
         o.post.aa_mode = self.antialiasing;
         o.post.reconstruct_scale = self.resolution.clamp(0.5, 1.0);
+        // (frames held back are not late ones: taken so, the image was made coarser, and never finer again. The card a tenth faster than them, to be in time)
+        let most = self.most_fps.filter(|f| *f >= 10.0).unwrap_or(f32::INFINITY);
+        let least = self.least_fps.min(0.9 * most).clamp(5.0, 480.0);
         o.budget = FrameBudget {
             enabled: self.adapts,
-            target_fps: self.least_fps.clamp(10.0, 480.0),
-            comfort_fps: self.aimed_fps.clamp(10.0, 480.0).max(self.least_fps.clamp(10.0, 480.0)),
+            target_fps: least,
+            comfort_fps: self.aimed_fps.min(1.1 * most).clamp(5.0, 480.0).max(least),
             min_resolution: self.least_resolution.clamp(0.5, 1.0).min(self.resolution.clamp(0.5, 1.0)),
             coarsest_detail_scale: self.coarsest_detail.clamp(0.5, 2.5).max(self.detail.clamp(0.5, 2.5)),
             least_reach_m: self.least_fine_reach.clamp(0.0, 16.0).min(self.fine_reach.clamp(0.0, 16.0)),
@@ -164,6 +167,16 @@ mod tests {
     }
 
     /// What makes no sense together is held to what the renderer can do.
+    /// A player who wants 30 frames a second has an image made for 30, not one that is always late for 60.
+    #[test]
+    fn frames_held_back_are_not_late() {
+        let mut o = RenderOptions::default();
+        VideoSettings { most_fps: Some(30.0), ..Default::default() }.apply(&mut o);
+        assert!(o.budget.target_fps < 29.0 && o.budget.comfort_fps > 30.0 && o.budget.comfort_fps < 34.0, "{:?}", o.budget);
+        VideoSettings { most_fps: Some(144.0), ..Default::default() }.apply(&mut o);
+        assert_eq!((o.budget.target_fps, o.budget.comfort_fps), (FrameBudget::app().target_fps, FrameBudget::app().comfort_fps));
+    }
+
     #[test]
     fn a_choice_out_of_bounds_is_held() {
         let mut o = RenderOptions::default();
