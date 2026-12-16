@@ -472,27 +472,39 @@ struct Eased {
     /// How far over its walker it is drawn (m), and how fast what is drawn rises (m a step).
     over: f64,
     rises: f64,
-    /// Its walker's height at the last step.
+    /// Its walker's height at the last step, and how far its speed told it would go.
     was: Option<f64>,
+    told: f64,
 }
 
 /// The shares of what is missing given back each step, to the height and to how fast it rises: as fast as it can be without going past it.
 const EASES: f64 = 0.15;
 const EASES_RISE: f64 = 0.012;
-/// The most it is drawn over or under its walker (m).
-const EASED_MOST: f64 = 0.2;
+/// The most it is drawn under its walker, which went up a step of rock in one of its own, and over it (m).
+const EASED_UNDER: f64 = 0.35;
+const EASED_OVER: f64 = 0.2;
 
 impl Eased {
-    fn step(&mut self, y: f64, on_ground: bool) {
+    /// `falls`: how far it went up or down by itself in this step, where it is in the air (none: on the ground).
+    fn step(&mut self, y: f64, falls: Option<f64>) {
         let by = self.was.map_or(0.0, |was| y - was);
         self.was = Some(y);
-        // (put elsewhere, or in the air: with its walker, what was left to give back given back)
-        if !on_ground || by.abs() > 1.0 {
-            (self.over, self.rises) = (if by.abs() > 1.0 { 0.0 } else { self.over * (1.0 - EASES) }, 0.0);
+        let told = std::mem::replace(&mut self.told, falls.unwrap_or(0.0));
+        // (put elsewhere: with its walker)
+        if by.abs() > 1.0 {
+            (self.over, self.rises) = (0.0, 0.0);
+            return;
+        }
+        // (in the air, its jump and its fall as they are, what was left given back; but a step of rock gone up or down is eased too, though its walker is told in the
+        // air at that very step: what its own speed does not tell, this step's nor the last's, which its height may still be at)
+        if let Some(own) = falls {
+            let own = if (by - own).abs() < (by - told).abs() { own } else { told };
+            let stepped = if (by - own).abs() > 0.02 { by - own } else { 0.0 };
+            (self.over, self.rises) = (((self.over - stepped) * (1.0 - EASES)).clamp(-EASED_UNDER, EASED_OVER), 0.0);
             return;
         }
         let missing = by - self.over - self.rises;
-        self.over = (-missing * (1.0 - EASES)).clamp(-EASED_MOST, EASED_MOST);
+        self.over = (-missing * (1.0 - EASES)).clamp(-EASED_UNDER, EASED_OVER);
         self.rises += missing * EASES_RISE;
         // (there: with its walker to the bit)
         if by == 0.0 && self.over.abs() < 1e-4 && self.rises.abs() < 1e-4 {
@@ -881,7 +893,7 @@ impl ModelActor {
         f.root = Some(root);
         let holds = !self.ragdoll && self.riding.is_none() && self.carrier.is_none() && self.stance.medium == Medium::Ground;
         let share = if holds { ((FOOT_PACES[1] - f.pace) / (FOOT_PACES[1] - FOOT_PACES[0])).clamp(0.0, 1.0) } else { 0.0 };
-        f.eased.step(root.y, holds);
+        f.eased.step(root.y, (!holds).then_some(self.stance.vy * dt));
         let mut to = vec![FootPlace::default(); f.legs.len()];
         if share > 0.0 {
             let q = DQuat::from_array(yaw_q(self.yaw));
@@ -3027,7 +3039,7 @@ mod eased {
         let (mut e, mut walked, mut drawn) = (Eased::default(), Vec::new(), Vec::new());
         for k in 0..240 {
             let y = told[k % told.len()] * 1e-3;
-            e.step(y, true);
+            e.step(y, None);
             walked.push(y);
             drawn.push(y + e.over);
         }
@@ -3035,5 +3047,32 @@ mod eased {
         let far = walked.iter().zip(&drawn).skip(40).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
         println!("{:.1} mm a step a step walked, {:.1} drawn, {:.0} mm apart at most", 1e3 * shakes(&walked), 1e3 * shakes(&drawn), 1e3 * far);
         assert!(shakes(&drawn) < 0.2 * shakes(&walked) && far < 0.12);
+    }
+
+    /// A step of rock gone up in one step, its walker told in the air at once (mm, as a game measured it), and one gone down: eased. A jump and a fall: as they are.
+    #[test]
+    fn a_step_of_rock_is_eased_a_jump_is_not() {
+        for (climbs, what) in [(0.29, "up"), (-0.12, "down")] {
+            let (mut e, mut y, mut last, mut most) = (Eased::default(), 0.0, 0.0, 0.0f64);
+            e.step(y, None);
+            for k in 0..40 {
+                let own = if (1..4).contains(&k) { -0.003 * k as f64 } else { 0.0 };
+                y += own + if k == 0 { climbs } else { 0.0 };
+                e.step(y, (k < 4).then_some(own));
+                most = most.max((y + e.over - last).abs());
+                last = y + e.over;
+            }
+            println!("{what} {climbs} m: {:.0} mm a step at most as drawn, {:.1} left", 1e3 * most, 1e3 * e.over);
+            assert!(most < 0.3 * climbs.abs() + 0.005 && e.over.abs() < 0.012, "{what}: {most}, {}", e.over);
+        }
+        // (a jump at 4.6 m/s from broken ground, then its fall)
+        let (mut e, mut y, mut vy) = (Eased::default(), 0.0, 4.6);
+        e.step(y, None);
+        for _ in 0..80 {
+            vy -= 9.81 / 60.0;
+            y += vy / 60.0;
+            e.step(y, Some(vy / 60.0));
+            assert!(e.over.abs() < 1e-9, "{} m from its walker in the air", e.over);
+        }
     }
 }

@@ -59,7 +59,7 @@ not at all from 4 m/s nor off the ground. Its root, what it walks and what the n
 
 - Its legs are found by name: a bone whose name has `foot`, under a shin under a thigh. A model without them is drawn as before.
 - **The height it is drawn at is eased** (`Eased`, `ModelActor::drawn_at`): on broken rock its walker goes up and down by 4 to 11 cm from a step to the next. What is drawn follows in a tenth
-  of a second, how fast it rises too, so that a slope leaves no lag (3 cm at most) and a jump none. `CharacterController::feet` tells it: a camera that follows it is as steady. Physics, the network
+  of a second, how fast it rises too, so that a slope leaves no lag (3 cm at most) and a jump none; a step of rock gone up at once is eased though its walker is in the air after it. `CharacterController::feet` tells it: a camera that follows it is as steady. Physics, the network
   and `character_state` have the walker's own.
 - A foot over the edge of what it stands on stays where its clip has it. A step's edge passes under it at 3 m/s at most; a slope walked, as it is.
 - A model whose feet have no part of their own (`humanoid.glb`: their cells are its shins') has its ankles placed, its soles leaning with its shins.

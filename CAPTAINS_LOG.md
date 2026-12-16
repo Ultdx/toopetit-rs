@@ -6151,3 +6151,8 @@ drawn with.
 - Each changed while a scene is drawn, then taken back: 0.2 % of the image changed, 0.3 % of itself meanwhile (`video_live`).
 - The resolution follows the budget with the TAA alone, which rebuilds the image: with another smoothing all of it is traced, and costs more. Its doc says so.
 - Not tested without a window: the screen's rhythm, the most frames a second.
+
+### Session 71 — 16/12/2026 : Steps of Rock Eased Too
+
+On 24 walks of a game's rock, a character's drawn height was not two times steadier for being eased: its walker goes up a step of 10 to 29 cm in one of its own and is told in the air at that very step, and what is in
+the air was left as it is. What its own speed does not tell is eased now: 29 cm in a step, 44 mm a step at most as drawn; a jump and a fall as they are (`a_step_of_rock_is_eased_a_jump_is_not`).
