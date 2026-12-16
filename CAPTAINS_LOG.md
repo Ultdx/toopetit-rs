@@ -6140,3 +6140,14 @@ Four defects found by a game.
   A straight leg was made to bend for any lift at all, its knee 3 cm forward for a tenth of a millimetre: it stays as straight as its clip has it.
 - **Plants that lie on the slope** (`align`) cost twice the others seen from afar, the slope of displaced rock read from four of its tops: the map's own there. With twenty such rules, regions of
   cells of 64 cm: 3.66 s, 1.98 now, as without them (1.92).
+
+### Session 70 — 16/12/2026 : A Game's Video Settings
+
+`HostSettings::video` (`VideoSettings`, `crates/tp-game/src/video.rs`): what a game lets its player choose of the image, read at each frame. Smoothing of the edges, resolution and what it may come down
+to, the frame rate aimed at, the fineness of the far and of the near, grass, crowns, the sun's shadows, the small ones, shafts of light, glow, clouds, the screen's rhythm, the most frames a second. How far the
+land is drawn and its far forests are read when a scene is loaded: their doc says so. By default, the image of before, to each option. `GameContext::drawn` tells what the last frames took and what they were
+drawn with.
+
+- Each changed while a scene is drawn, then taken back: 0.2 % of the image changed, 0.3 % of itself meanwhile (`video_live`).
+- The resolution follows the budget with the TAA alone, which rebuilds the image: with another smoothing all of it is traced, and costs more. Its doc says so.
+- Not tested without a window: the screen's rhythm, the most frames a second.

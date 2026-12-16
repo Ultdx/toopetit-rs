@@ -34,6 +34,7 @@ use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
 use crate::WorldSync;
+use crate::video::{Drawn, FrameSync, VideoSettings};
 
 /// How a game is started: its scene and where scenes and shaders are read, its window.
 #[derive(Debug, Clone)]
@@ -94,11 +95,13 @@ pub struct HostSettings {
     pub clear_plants: Option<tp_render::ClearPlants>,
     /// The bushes and the herbs pushed aside by the characters who walk through them, and coming back behind them (`partings.rs`). Seen alone.
     pub part_plants: bool,
+    /// The player's choices of the image ([`VideoSettings`]).
+    pub video: VideoSettings,
 }
 
 impl Default for HostSettings {
     fn default() -> Self {
-        Self { fov_deg: 48.0, keys: Keys::default(), mouse: 0.0025, invert_y: false, skins: true, cloth: true, clear_plants: None, part_plants: false }
+        Self { fov_deg: 48.0, keys: Keys::default(), mouse: 0.0025, invert_y: false, skins: true, cloth: true, clear_plants: None, part_plants: false, video: VideoSettings::default() }
     }
 }
 
@@ -320,6 +323,8 @@ pub struct GameContext<'a> {
     pub cursor_captured: bool,
     /// The field of view, the keys, the mouse: changed here, in force from the next frame.
     pub settings: &'a mut HostSettings,
+    /// What the last frame was drawn with, and what it took.
+    pub drawn: Drawn,
     /// The camera as drawn, the image's size (egui's points).
     camera: Camera,
     screen: [f32; 2],
@@ -502,6 +507,8 @@ struct Gpu {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// The fastest way its images may be shown ([`FrameSync::Fastest`]).
+    fastest: wgpu::PresentMode,
     ctx: GpuContext,
     renderer: Box<VoxelRenderer>,
     settings: HostSettings,
@@ -518,6 +525,7 @@ struct Running {
     gpu: Box<Gpu>,
     world: Box<VoxelWorld>,
     sync: WorldSync,
+    drawn: Drawn,
     partings: crate::partings::Partings,
     camera: Camera,
     scenes_dir: PathBuf,
@@ -575,7 +583,25 @@ impl Drop for Gpu {
     }
 }
 
+/// How the window's images are given to the screen.
+fn shown_by(sync: FrameSync, fastest: wgpu::PresentMode) -> wgpu::PresentMode {
+    match sync {
+        FrameSync::Fastest => fastest,
+        FrameSync::Screen => wgpu::PresentMode::AutoVsync,
+    }
+}
+
 impl Gpu {
+    /// The player's choices told to the renderer and to the window, those changed since the last frame with them.
+    fn choose_video(&mut self) {
+        self.settings.video.apply(&mut self.renderer.options);
+        let mode = shown_by(self.settings.video.sync, self.fastest);
+        if mode != self.config.present_mode {
+            self.config.present_mode = mode;
+            self.surface.configure(&self.ctx.device, &self.config);
+        }
+    }
+
     fn new(window: Arc<Window>, options: &HostOptions) -> Result<Box<Self>, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(Arc::clone(&window)).map_err(|e| format!("surface: {e}"))?;
@@ -586,8 +612,8 @@ impl Gpu {
         let size = window.inner_size();
         let caps = surface.get_capabilities(&ctx.adapter);
         let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).unwrap_or(caps.formats[0]);
-        let present_mode =
-            if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::AutoVsync };
+        let fastest = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) { wgpu::PresentMode::Mailbox } else { wgpu::PresentMode::AutoVsync };
+        let present_mode = shown_by(options.settings.video.sync, fastest);
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -600,22 +626,15 @@ impl Gpu {
         };
         surface.configure(&ctx.device, &config);
         let mut renderer = Box::new(VoxelRenderer::new(&ctx, options.shaders_dir.clone(), format).map_err(|e| format!("renderer: {e}"))?);
-        // (the quality `tp-app` plays at: the frame budget on, fine crowns to 50 m, 14 km view with 10–14 km fog)
-        renderer.options.budget = tp_render::FrameBudget::app();
-        renderer.options.post.reconstruct_scale = 1.0;
-        renderer.options.detail_scale = 0.5;
-        renderer.options.detail_reach_m = 3.0;
+        // (the quality `tp-app` plays at, but for what the player chose)
+        options.settings.video.apply(&mut renderer.options);
         renderer.options.warm_ms = 4000.0;
         renderer.options.near_crowns = true;
-        renderer.options.far_canopy = true;
         renderer.options.default_fronds = true;
         renderer.options.frond_range = Some([50.0, 0.94]);
         renderer.options.frond_thin = Some([25.0, 48.0]);
         renderer.options.frond_fill = Some([2.0, 1.67]);
         renderer.options.crown_air = Some([48.0, 50.0]);
-        renderer.options.fine_crown_distance_m = Some(50.0);
-        renderer.options.outdoor_view_m = Some(14_000.0);
-        renderer.options.outdoor_fog_start_frac = Some(10.0 / 14.0);
         renderer.options.default_sun_world = true;
         renderer.options.max_gen_nodes_per_frame = 768;
         renderer.tree_lod.coarse_ahead = 4.0;
@@ -638,6 +657,7 @@ impl Gpu {
             window,
             surface,
             config,
+            fastest,
             ctx,
             renderer,
             settings: options.settings.clone(),
@@ -772,6 +792,7 @@ impl Running {
                 scenes_dir: &options.scenes_dir,
                 cursor_captured: false,
                 settings,
+                drawn: Drawn::default(),
                 camera,
                 screen,
                 joining: None,
@@ -797,6 +818,7 @@ impl Running {
             game: kept_game.take().expect("the game"),
             world,
             sync,
+            drawn: Drawn::default(),
             partings: Default::default(),
             camera,
             scenes_dir: options.scenes_dir.clone(),
@@ -838,6 +860,7 @@ impl Running {
             scenes_dir: &self.scenes_dir,
             cursor_captured: self.captured,
             settings: &mut self.gpu.settings,
+            drawn: self.drawn,
             camera,
             screen,
             joining: self.joining.as_ref().map(|j| j.address.as_str()),
@@ -869,6 +892,16 @@ impl Running {
     fn frame(&mut self) -> After {
         if let After::Play(s, c) = self.joined() {
             return After::Play(s, c);
+        }
+        // (no more of them than the player wants: most of the wait slept, its end watched)
+        if let Some(most) = self.gpu.settings.video.most_fps.filter(|f| *f >= 10.0) {
+            let next = self.last + std::time::Duration::from_secs_f64(1.0 / f64::from(most));
+            if let Some(left) = next.checked_duration_since(Instant::now()).and_then(|d| d.checked_sub(std::time::Duration::from_millis(2))) {
+                std::thread::sleep(left);
+            }
+            while Instant::now() < next {
+                std::hint::spin_loop();
+            }
         }
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f64().clamp(1e-4, 0.1);
@@ -978,6 +1011,7 @@ impl Running {
         self.sync.terrain(&mut self.world, &mut self.gpu.renderer);
         self.gpu.renderer.options.time_of_day = self.world.sun_hour;
         (self.gpu.renderer.options.skins.on, self.gpu.renderer.options.skins.cloth) = (self.gpu.settings.skins, self.gpu.settings.cloth);
+        self.gpu.choose_video();
         self.gpu.renderer.options.clear_plants = self.gpu.settings.clear_plants;
         self.gpu.renderer.options.part_plants = self.gpu.settings.part_plants;
         if self.gpu.settings.part_plants {
@@ -1006,6 +1040,7 @@ impl Running {
         let stats = self.gpu.renderer.render_frame(&self.gpu.ctx, &shaken, &view, w, h, time);
         self.frames.mark("render");
         if let Ok(stats) = &stats {
+            self.drawn.note(dt * 1e3, stats);
             self.frames.drawn(stats, &self.gpu.renderer.tree_lod.step_parts);
             self.frames.tell("making", self.gpu.renderer.tree_lod.terrain.as_ref().filter(|_| stats.generated_nodes > 0).map_or(0.0, |t| t.gpu_gen.card_ms));
             self.frames.tell("most", self.gpu.renderer.tree_lod.most_parents.min(999) as f64);
@@ -1046,6 +1081,7 @@ impl Running {
                 scenes_dir: &self.scenes_dir,
                 cursor_captured: self.captured,
                 settings: &mut self.gpu.settings,
+            drawn: self.drawn,
                 camera: shaken,
                 screen,
                 joining: self.joining.as_ref().map(|j| j.address.as_str()),

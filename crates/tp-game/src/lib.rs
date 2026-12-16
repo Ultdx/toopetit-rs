@@ -8,10 +8,12 @@ pub mod host;
 pub mod partings;
 pub mod soft;
 pub mod sync;
+pub mod video;
 
 pub use host::{Game, GameContext, HostOptions, HostSettings, Keys, NetLine, NetMode, Notice, Session, SteamFriend, run};
 pub use sync::{WorldSync, shake_camera};
-pub use tp_render::ClearPlants;
+pub use tp_render::{AaMode, ClearPlants};
+pub use video::{Drawn, FrameSync, VideoSettings};
 /// The host's key and button types, for a game's hooks.
 pub use winit::event::MouseButton;
 pub use winit::keyboard::KeyCode;
