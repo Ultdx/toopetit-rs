@@ -5,6 +5,7 @@
 
 mod frames;
 pub mod host;
+pub mod partings;
 pub mod soft;
 pub mod sync;
 

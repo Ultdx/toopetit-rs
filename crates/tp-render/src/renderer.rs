@@ -267,6 +267,8 @@ pub struct RenderOptions {
     pub crown_air: Option<[f64; 2]>,
     /// The terrain's plants not drawn right before the eye, all of them up to a distance, then fewer and fewer up to another (none: all drawn).
     pub clear_plants: Option<ClearPlants>,
+    /// The leaves about the bodies told (`VoxelRenderer::set_partings`) pushed aside by them (`partings.rs`). Off: the view's program has nothing of it.
+    pub part_plants: bool,
     /// Live fine-crown / voxel-crown switch distance (m) when `near_crowns` is enabled (`None`: scene/default `frond_range` + `crown_air`).
     /// Within this distance only fine frond crowns render (no voxel crown); beyond it only voxel crowns render.
     pub fine_crown_distance_m: Option<f32>,
@@ -353,6 +355,7 @@ impl Default for RenderOptions {
             frond_fill: None,
             crown_air: None,
             clear_plants: None,
+            part_plants: false,
             fine_crown_distance_m: None,
             water: true,
             clouds: true,
@@ -580,6 +583,12 @@ pub struct VoxelRenderer {
     object_tiles_cpu: Vec<f32>,
     /// The tiles no object's box reaches this frame (the first of `object_tiles_cpu`'s lists).
     view_tiles_alone: usize,
+    /// The bodies that push the plants, as told last; this image's.
+    partings: Vec<crate::partings::Parting>,
+    parted: Vec<crate::partings::Parting>,
+    parted_tiles: [[u32; 2]; 2],
+    /// The palette's entries marked as the wood of plants one goes through (a bit each).
+    bending: [u64; 4],
     rt_w: u32,
     rt_h: u32,
 
@@ -759,6 +768,10 @@ impl VoxelRenderer {
             object_tiles_buf,
             object_tiles_cpu: vec![1e30; 64],
             view_tiles_alone: 0,
+            partings: Vec::new(),
+            parted: Vec::new(),
+            parted_tiles: [[0; 2]; 2],
+            bending: [0; 4],
             rt_w: 64,
             rt_h: 64,
             env: SceneEnvironment::default(),
@@ -770,6 +783,11 @@ impl VoxelRenderer {
             scene_id: String::new(),
             frame: 0,
         })
+    }
+
+    /// The bodies that push the plants aside from the next image on (`RenderOptions::part_plants`), in place of those told before.
+    pub fn set_partings(&mut self, bodies: Vec<crate::partings::Parting>) {
+        self.partings = bodies;
     }
 
     /// Whether the next image draws the skins as their actors are now: one hurt keeps the surface it had until its own is made, on a thread. For what
@@ -1131,6 +1149,23 @@ impl VoxelRenderer {
 
         mark("first upload");
         Ok(camera)
+    }
+
+    /// The wood of the plants one goes through marked in the palette's table (`entries[e].w`: 32), as their designs are made: pushed aside with their leaves.
+    fn mark_bending(&mut self, queue: &wgpu::Queue) {
+        let now = self.tree_lod.terrain.as_ref().map_or([0; 4], |t| t.job.bending_matters());
+        // (the table written again since: its marks with it)
+        let marked = |e: usize, p: &GpuParams| p.entries[e][3] as u32 & 32 != 0;
+        let wanted = |e: usize, p: &GpuParams| now[e >> 6] >> (e & 63) & 1 == 1 && p.entries[e][3] as u32 & 16 != 0;
+        if now == self.bending && (0..256).all(|e| marked(e, &self.params) == wanted(e, &self.params)) {
+            return;
+        }
+        self.bending = now;
+        for e in 0..256 {
+            let w = self.params.entries[e][3] as u32;
+            self.params.entries[e][3] = (if wanted(e, &self.params) { w | 32 } else { w & !32 }) as f32;
+        }
+        queue.write_buffer(&self.param_buf, GPU_PARAMS_HEAD_BYTES as u64, bytemuck::cast_slice(&self.params.entries));
     }
 
     /// The crowns drawn in fronds near the eye marked in the palette's table (`entries[e].w`: 4), which is sent with the palette, not with
@@ -2086,6 +2121,16 @@ impl VoxelRenderer {
         // Compute per-8×8-tile nearest object distance for `view_tile_compute*.wgsl` at traced size.
         let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
         self.object_tiles_cpu.resize(2 * tiles + 1, 1e30);
+        self.parted = if self.options.part_plants { crate::partings::seen(&self.partings, camera.eye) } else { Vec::new() };
+        if !self.parted.is_empty() {
+            self.mark_bending(queue);
+        }
+        if !self.parted.is_empty() || self.params.partings[0][0] > 0.0 {
+            self.parted_tiles = crate::partings::tiles(&self.parted, camera.eye, [fwd, right, up], fov as f64, [tw, th]);
+            self.params.partings = crate::partings::rows(&self.parted, camera.eye, self.parted_tiles[0]);
+            queue.write_buffer(&self.param_buf, std::mem::offset_of!(GpuParams, partings) as u64, bytemuck::cast_slice(&self.params.partings));
+        }
+        let boxes: Vec<[f64; 6]> = self.parted.iter().map(|p| p.bounds()).collect();
         self.objects.compute_object_tiles(
             camera.eye,
             fwd,
@@ -2095,6 +2140,7 @@ impl VoxelRenderer {
             [jitter[0] as f64, jitter[1] as f64],
             tw,
             th,
+            &boxes,
             &mut self.object_tiles_cpu[..tiles],
         );
         // (the tiles by list: those no object's box reaches first, their count before them)
@@ -2242,7 +2288,16 @@ impl VoxelRenderer {
                 label: Some("view"),
                 timestamp_writes: ts,
             });
-            let pipes = if self.options.smooth_surface { &self.view_tile_smooth_pipe } else { &self.view_tile_pipe };
+            let pipes = if self.options.smooth_surface { &mut self.view_tile_smooth_pipe } else { &mut self.view_tile_pipe };
+            // (made at the first image that has such a body)
+            let mut push = None;
+            let [whole, objects] = if self.parted.is_empty() {
+                [&pipes.whole, &pipes.objects]
+            } else {
+                let [whole, objects, apart] = pipes.parted.get_or_insert_with(|| (pipes.make_parted)(device)).each_ref();
+                push = Some(apart);
+                [whole, objects]
+            };
             cp.set_bind_group(0, &ray_group_main, &[]);
             cp.set_bind_group(1, &view_bg1, &[]);
             // (by list where a quarter of the tiles at least has no object: in big-city, nearly every tile has one, and the lists cost the
@@ -2250,15 +2305,31 @@ impl VoxelRenderer {
             let tiles = (tw.div_ceil(8) * th.div_ceil(8)) as usize;
             if self.options.view_tile_lists && 4 * self.view_tiles_alone >= tiles {
                 // (a workgroup a tile of each list, 65 535 a row)
-                for (pipe, n) in [(&pipes.terrain, self.view_tiles_alone), (&pipes.objects, tiles - self.view_tiles_alone)] {
+                for (pipe, n) in [(&pipes.terrain, self.view_tiles_alone), (objects, tiles - self.view_tiles_alone)] {
                     if n > 0 {
                         cp.set_pipeline(pipe);
                         cp.dispatch_workgroups((n as u32).min(65_535), (n as u32).div_ceil(65_535), 1);
                     }
                 }
             } else {
-                cp.set_pipeline(&pipes.whole);
+                cp.set_pipeline(whole);
                 cp.dispatch_workgroups(tw.div_ceil(8), th.div_ceil(8), 1);
+            }
+            // (then the leaves pushed aside, before or behind what those rays met)
+            if let (Some(pipe), [_, [x, y]]) = (push, self.parted_tiles) {
+                if x * y > 0 {
+                    cp.set_bind_group(1, &device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("tp-view-parted-bg1"),
+                        layout: &pipe.get_bind_group_layout(1),
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.view_a.create_view(&Default::default())) },
+                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.view_b.create_view(&Default::default())) },
+                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.hit_depth.create_view(&Default::default())) },
+                        ],
+                    }), &[]);
+                    cp.set_pipeline(pipe);
+                    cp.dispatch_workgroups(x, y, 1);
+                }
             }
         }
 
@@ -2883,6 +2954,10 @@ struct ViewPipes {
     whole: wgpu::ComputePipeline,
     terrain: wgpu::ComputePipeline,
     objects: wgpu::ComputePipeline,
+    /// `whole` and `objects` whose rays go through the plants a body pushes aside (PARTED), and what draws those where they are pushed (`viewParted`): once such
+    /// a body was seen. And what makes them.
+    parted: Option<[wgpu::ComputePipeline; 3]>,
+    make_parted: Box<dyn Fn(&wgpu::Device) -> [wgpu::ComputePipeline; 3] + Send + Sync>,
 }
 
 fn build_view_tile_pipe(
@@ -2892,23 +2967,47 @@ fn build_view_tile_pipe(
     ray_layout: &wgpu::BindGroupLayout,
     view_tile_layout: &wgpu::BindGroupLayout,
 ) -> Result<ViewPipes, RenderError> {
-    let module = shaders.load(device, shader_name)?;
+    let module = shaders.load(device, shader_name)?.clone();
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("tp-view-tile-pl"),
         bind_group_layouts: &[Some(ray_layout), Some(view_tile_layout)],
         immediate_size: 0,
     });
-    let make = |entry: &str, objects: f64| {
+    // (the depth read, then written: one format may be both)
+    let image = |binding: u32, format: wgpu::TextureFormat, access: wgpu::StorageTextureAccess| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::StorageTexture { access, format, view_dimension: wgpu::TextureViewDimension::D2 },
+        count: None,
+    };
+    use wgpu::StorageTextureAccess::{ReadWrite, WriteOnly};
+    let apart = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("tp-view-parted-bgl1"),
+        entries: &[image(0, wgpu::TextureFormat::Rgba32Float, WriteOnly), image(1, wgpu::TextureFormat::Rgba32Sint, WriteOnly), image(2, wgpu::TextureFormat::R32Float, ReadWrite)],
+    });
+    let pl_apart = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("tp-view-parted-pl"),
+        bind_group_layouts: &[Some(ray_layout), Some(&apart)],
+        immediate_size: 0,
+    });
+    let label = shader_name.to_string();
+    let make = move |device: &wgpu::Device, entry: &str, objects: f64, parted: f64| {
         device.compute_program(&wgpu::ComputePipelineDescriptor {
-            label: Some(shader_name),
-            layout: Some(&pl),
-            module,
+            label: Some(&label),
+            layout: Some(if entry == "viewParted" { &pl_apart } else { &pl }),
+            module: &module,
             entry_point: Some(entry),
-            compilation_options: wgpu::PipelineCompilationOptions { constants: &[("OBJECTS", objects)], ..Default::default() },
+            compilation_options: wgpu::PipelineCompilationOptions { constants: &[("OBJECTS", objects), ("PARTED", parted)], ..Default::default() },
             cache: None,
         })
     };
-    Ok(ViewPipes { whole: make("viewTile", 1.0), terrain: make("viewTilesTerrain", 0.0), objects: make("viewTilesObjects", 1.0) })
+    Ok(ViewPipes {
+        whole: make(device, "viewTile", 1.0, 0.0),
+        terrain: make(device, "viewTilesTerrain", 0.0, 0.0),
+        objects: make(device, "viewTilesObjects", 1.0, 0.0),
+        parted: None,
+        make_parted: Box::new(move |device| [make(device, "viewTile", 1.0, 1.0), make(device, "viewTilesObjects", 1.0, 1.0), make(device, "viewParted", 0.0, 1.0)]),
+    })
 }
 
 fn build_ray_pipe(
@@ -3580,6 +3679,45 @@ mod tests {
         let (same, leaves, both) = (near(None, "again.png"), near(Some(ClearPlants::EYES), "eyes.png"), near(Some(ClearPlants::BEHIND), "behind.png"));
         println!("share of the image changed: {same:.3} with them all, {leaves:.3} without the leaves that touch the eye, {both:.3} without any about it");
         assert!(same < 0.02 && leaves < both && both > 0.3);
+    }
+
+    /// A body in a mastic bush: its leaves pushed aside show what is behind it, those farther stay, and all is as before once it is gone.
+    #[test]
+    fn a_body_pushes_the_leaves_aside() {
+        let Some(ctx) = GpuContext::for_tests() else { return };
+        let target = OffscreenTarget::new(&ctx.device, 960, 540);
+        let mut renderer = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+        (renderer.options.part_plants, renderer.options.post.aa_mode) = (true, crate::AaMode::None);
+        let source = FsAssetSource::new(PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
+        let loaded = load_scene("test-plants", &source).expect("load scene");
+        let mut cam = renderer.load_scene(&ctx, &loaded).expect("renderer load_scene");
+        let about = loaded.description.camera.as_ref().expect("its camera").target;
+        let rt = renderer.tree_lod.terrain.as_mut().unwrap();
+        let o = rt.origin;
+        let mid = [0, 1, 2].map(|a| (about[a] - o[a]) * 100.0);
+        // (the largest mastic bush about)
+        let bush = rt.job.instances_in_lod(mid.map(|v| v - 3000.0), mid.map(|v| v + 3000.0), 60, false).into_iter().filter(|s| s.rule_index == 1).max_by(|a, b| (a.hi[1] - a.lo[1]).total_cmp(&(b.hi[1] - b.lo[1]))).expect("a bush");
+        let at = [0, 2].map(|a| o[a] + 0.005 * (bush.lo[a] + bush.hi[a]));
+        let ground = rt.surface_at(at[0], at[1]).unwrap();
+        (cam.eye, cam.yaw, cam.pitch) = ([at[0], ground + 1.7, at[1] + 2.6], 0.0, -0.35);
+        renderer.warm_up(&ctx, &cam, target.width, target.height, 16).expect("warm_up");
+        let mut draw = |push: f64, x: f64, name: &str| {
+            let body = crate::partings::Parting { feet: [at[0] + x, ground, at[1]], height: 1.75, radius: 0.28, reach: 0.9, push };
+            renderer.set_partings(vec![body]);
+            // (until the land is whole: what changes is the bush's)
+            for f in 0..if name == "still.png" { 240 } else { 12 } {
+                renderer.render_frame(&ctx, &cam, &target.view, target.width, target.height, 1.0 + f as f32 * 1e-4).expect("render_frame");
+                let _ = ctx.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+            }
+            if let Some(d) = std::env::var_os("TP_PICTURES") {
+                target.save_png(&ctx, &PathBuf::from(d).join(name)).unwrap();
+            }
+            target.read_rgba8(&ctx).expect("the image")
+        };
+        let [still, parted, aside, after] = [(0.0, 0.0, "still.png"), (1.0, 0.0, "parted.png"), (1.0, 0.5, "aside.png"), (0.0, 0.0, "after.png")].map(|(p, x, n)| draw(p, x, n));
+        let differ = |a: &[u8], b: &[u8]| a.chunks_exact(4).zip(b.chunks_exact(4)).filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 24)).count() as f64 / (960.0 * 540.0);
+        println!("share of the image changed: {:.3} in its middle, {:.3} beside it, {:.4} once gone", differ(&still, &parted), differ(&still, &aside), differ(&still, &after));
+        assert!(differ(&still, &parted) > 0.02 && differ(&still, &aside) > 0.02 && differ(&still, &after) < 0.001);
     }
 
     /// The lighting of the matters seen close is there at the end of the load (made at the first image, it held the game for two seconds), and not made

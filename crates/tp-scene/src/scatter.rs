@@ -23,7 +23,7 @@ use tp_voxel::{
 
 use crate::craters::{ACROSS, Craters, INSIDE, OUTSIDE};
 use crate::error::SceneError;
-use crate::format::{LedgeSpec, PlaceMode, Prefab, ScatterRule, ScatteredModels, TerrainSpec};
+use crate::format::{LedgeSpec, PlaceMode, Prefab, ScatterRule, ScatterSolid, ScatteredModels, TerrainSpec};
 use crate::plants::{Contact, ContactRule, Plants, VariantKey, check_plants, density_share, prefab_params, resized, retinted, variant_seed, without};
 use crate::procedural::{
     GeneratorContext, SharedSnow, TerrainGenerator, TerrainParams, create_generator,
@@ -842,6 +842,16 @@ struct VariantCacheEntry {
     levels: FxHashMap<u32, VariantCells>,
     projections: FxHashMap<u32, Option<Projection>>,
     grid: Option<Arc<VariantGrid>>,
+    /// The palette's entries its cells have, a bit each.
+    matters: [u64; 4],
+}
+
+/// The palette's entries some cells have, a bit each.
+fn matters_of(cells: &[u8]) -> [u64; 4] {
+    let mut there = [0u64; 4];
+    cells.iter().for_each(|&m| there[(m >> 6) as usize] |= 1 << (m & 63));
+    there[0] &= !1;
+    there
 }
 
 struct ClearingCache {
@@ -1103,6 +1113,9 @@ pub struct TerrainChunkJob {
     parts: Option<ReliefParts>,
     params: Option<Arc<TerrainParams>>,
     variants: FxHashMap<(usize, i32), VariantCacheEntry>,
+    /// The matters met so far of the plants one goes through, and of the others ([`Self::bending_matters`]).
+    through: [u64; 4],
+    standing: [u64; 4],
     anchors: FxHashMap<(usize, i32), Option<Vec<f32>>>,
     regions: FxHashMap<(i32, i32), Box<CachedRegion>>,
     lod_regions: FxHashMap<(i32, i32, i32), Box<CachedRegion>>,
@@ -1177,6 +1190,8 @@ impl TerrainChunkJob {
             parts: None,
             params: None,
             variants: FxHashMap::default(),
+            through: [0; 4],
+            standing: [0; 4],
             anchors: FxHashMap::default(),
             regions: FxHashMap::default(),
             lod_regions: FxHashMap::default(),
@@ -1985,6 +2000,7 @@ impl TerrainChunkJob {
         );
 
         for (k, entry) in built_base {
+            self.note_matters(k.0, entry.matters);
             self.variants.insert(k, entry);
         }
         for (k, entry) in built_fine {
@@ -2265,6 +2281,7 @@ impl TerrainChunkJob {
                 match reply {
                     Some(built) => {
                         for (k, entry) in built {
+                            self.note_matters(k.0, entry.matters);
                             self.variants.insert(k, entry);
                         }
                         self.variant_job = None;
@@ -2376,6 +2393,7 @@ impl TerrainChunkJob {
             levels: FxHashMap::default(),
             projections: FxHashMap::default(),
             grid: None,
+            matters: [0; 4],
         });
         entry.volume = Some(Arc::clone(&vol));
         Ok(vol)
@@ -3829,6 +3847,18 @@ impl TerrainChunkJob {
         }
     }
 
+    /// The palette's entries (a bit each) that only plants one goes through have (`solid: false`, or but for some matters of theirs), of the designs made so far: their
+    /// twigs may be pushed aside, a tree's trunk may not.
+    pub fn bending_matters(&self) -> [u64; 4] {
+        std::array::from_fn(|k| self.through[k] & !self.standing[k])
+    }
+
+    fn note_matters(&mut self, rule: usize, matters: [u64; 4]) {
+        let passes = self.spec.scatter.as_ref().and_then(|r| r.get(rule)).is_some_and(|r| !matches!(r.solid, None | Some(ScatterSolid::All(true))));
+        let of = if passes { &mut self.through } else { &mut self.standing };
+        of.iter_mut().zip(matters).for_each(|(a, b)| *a |= b);
+    }
+
     /// The regions held, whole and of the coarse levels' rules.
     pub fn regions_held(&self) -> (usize, usize) {
         (self.regions.len(), self.lod_regions.len())
@@ -4664,6 +4694,7 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
         let grid = build_variant_grid(&vol);
         let mut levels = FxHashMap::default();
         let mut finer = build_level1_cells(&vol);
+        let matters = matters_of(&finer.cells);
         if let Some((orig, alias)) = inputs.crown_alias.get(rule_index).copied().flatten() {
             for c in &mut finer.cells {
                 if *c == orig {
@@ -4712,6 +4743,7 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
                 levels,
                 projections: FxHashMap::default(),
                 grid: Some(Arc::new(grid)),
+                matters,
             },
         ))
     }
@@ -4754,6 +4786,7 @@ fn build_variant_fine(inputs: &VariantInputs, n_rules: usize, rule_index: usize,
             levels: FxHashMap::default(),
             projections: FxHashMap::default(),
             grid: None,
+            matters: [0; 4],
         },
     ))
 }

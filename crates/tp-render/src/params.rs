@@ -138,19 +138,21 @@ pub struct GpuParams {
 
     pub entries: [[f32; 4]; PALETTE_ENTRIES],
     pub looks: [[f32; 4]; PALETTE_LOOKS * 4],
+    /// The bodies that push the plants aside (`partings.rs`): how many, then two rows each; the view's shaders alone have it.
+    pub partings: [[f32; 4]; 1 + 2 * crate::partings::PARTINGS_MOST],
 }
 
 // Safety: `GpuParams` is `#[repr(C)]` containing only `f32`/`i32` arrays with zero padding bytes.
 unsafe impl Zeroable for GpuParams {}
 unsafe impl Pod for GpuParams {}
 
-/// Exact byte size of `GpuParams` (39,392 bytes), strictly under WebGPU's 65,536-byte uniform cap.
+/// Exact byte size of `GpuParams` (39,664 bytes; 39,392 without the view's `partings`, after what the other shaders read), strictly under WebGPU's 65,536-byte uniform cap.
 pub const GPU_PARAMS_SIZE: usize = std::mem::size_of::<GpuParams>();
 /// Byte offset of `entries` so per-frame updates only need to upload the header when palette is clean.
 pub const GPU_PARAMS_HEAD_BYTES: usize = std::mem::offset_of!(GpuParams, entries);
 
 const _: () = {
-    assert!(GPU_PARAMS_SIZE == 39_392);
+    assert!(GPU_PARAMS_SIZE == 39_392 + 16 * (1 + 2 * crate::partings::PARTINGS_MOST));
     assert!(GPU_PARAMS_SIZE < 65_536);
     assert!(GPU_PARAMS_SIZE % 16 == 0);
     assert!(GPU_PARAMS_HEAD_BYTES == 39_392 - (256 + 1024) * 16);
@@ -495,30 +497,29 @@ mod tests {
     use super::*;
     use crate::shaders::ShaderLibrary;
 
+    /// Every field where each shader has it: those that read the view's rays alone have the bodies that push the plants, at the end.
     #[test]
     fn gpu_params_layout_matches_wgsl_naga_reflection_byte_for_byte() {
-        let dir = ShaderLibrary::default_dir();
-        let path = dir.join("bare.wgsl");
+        assert!(GPU_PARAMS_SIZE < 65_536, "Params must stay < 64 KB uniform limit");
+        layout_matches("bare", std::mem::offset_of!(GpuParams, partings), false);
+        layout_matches("view_tile_compute", GPU_PARAMS_SIZE, true);
+        layout_matches("view_tile_compute_smooth", GPU_PARAMS_SIZE, true);
+    }
+
+    fn layout_matches(shader: &str, size: usize, partings: bool) {
+        let path = ShaderLibrary::default_dir().join(format!("{shader}.wgsl"));
         if !path.is_file() {
             return;
         }
-        let code = std::fs::read_to_string(&path).expect("read bare.wgsl");
-        let module = ShaderLibrary::validate_wgsl("bare", &code).expect("validate bare.wgsl");
+        let code = std::fs::read_to_string(&path).expect("read the shader");
+        let module = ShaderLibrary::validate_wgsl(shader, &code).expect("validate the shader");
 
-        let (_, ty) = module
-            .types
-            .iter()
-            .find(|(_, t)| t.name.as_deref() == Some("Params"))
-            .expect("Params struct in bare.wgsl");
+        let (_, ty) = module.types.iter().find(|(_, t)| t.name.as_deref() == Some("Params")).expect("its Params struct");
         let naga::TypeInner::Struct { ref members, span } = ty.inner else {
             panic!("Params must be a struct");
         };
 
-        assert_eq!(
-            span as usize, GPU_PARAMS_SIZE,
-            "GpuParams total byte size must match WGSL struct Params span"
-        );
-        assert!(GPU_PARAMS_SIZE < 65_536, "Params must stay < 64 KB uniform limit");
+        assert_eq!(span as usize, size, "{shader}: GpuParams total byte size must match WGSL struct Params span");
 
         let expected: &[(&str, usize)] = &[
             ("eye", std::mem::offset_of!(GpuParams, eye)),
@@ -555,7 +556,8 @@ mod tests {
             ("looks", std::mem::offset_of!(GpuParams, looks)),
         ];
 
-        for &(wgsl_name, rust_off) in expected {
+        let last = partings.then_some(("partings", std::mem::offset_of!(GpuParams, partings)));
+        for &(wgsl_name, rust_off) in expected.iter().chain(&last) {
             let member = members
                 .iter()
                 .find(|m| m.name.as_deref() == Some(wgsl_name))

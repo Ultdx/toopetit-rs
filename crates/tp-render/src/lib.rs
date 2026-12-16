@@ -24,6 +24,7 @@ pub mod objects;
 mod region_thread;
 pub mod regional_trees;
 pub mod own;
+pub mod partings;
 pub mod params;
 pub mod particles;
 pub mod post;

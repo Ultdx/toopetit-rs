@@ -1527,6 +1527,8 @@ pub struct Stamped {
     pub dims: [i32; 3],
 }
 
+/// The distance told of a tile that goes with those of objects and has none (under "no box at all", over any object).
+const NO_OBJECT: f32 = 1e28;
 /// Frames a scattered object leaving the terrain's tree waits for its own to be whole, at most (`LEAVE_FRAMES`: an atlas without rows).
 const LEAVE_FRAMES: u32 = 90;
 
@@ -2294,11 +2296,12 @@ impl SceneObjectsGpu {
         jitter: [f64; 2],
         width: u32,
         height: u32,
+        besides: &[[f64; 6]],
         out: &mut [f32],
     ) {
         out.fill(1e30);
-        let n = self.entries.len();
-        if n == 0 || self.bvh_node_count == 0 {
+        let n = if self.bvh_node_count == 0 { 0 } else { self.entries.len() };
+        if n == 0 && besides.is_empty() {
             return;
         }
         let across = width.div_ceil(8) as i32;
@@ -2309,13 +2312,21 @@ impl SceneObjectsGpu {
         let ky = (0.5 * h) / fov;
         const NEAR: f64 = 1e-3;
 
-        for i in 0..n {
-            if !self.unseen.is_empty() && self.unseen.contains(&self.entries[i].id) {
+        // (`besides`: boxes whose tiles go with the objects', no object in them: as far as none)
+        for i in 0..n + besides.len() {
+            let bx = if i < n {
+                if !self.unseen.is_empty() && self.unseen.contains(&self.entries[i].id) {
+                    continue;
+                }
+                &self.bvh_bounds[i * 6..i * 6 + 6]
+            } else {
+                &besides[i - n][..]
+            };
+            if i >= n && (0..3).all(|k| eye[k] > bx[k] - 0.02 && eye[k] < bx[k + 3] + 0.02) {
+                out.iter_mut().for_each(|d| *d = d.min(NO_OBJECT));
                 continue;
             }
-            let j = i * 6;
-            let bx = &self.bvh_bounds[j..j + 6];
-            if eye[0] > bx[0] - 0.02
+            if i < n && eye[0] > bx[0] - 0.02
                 && eye[0] < bx[3] + 0.02
                 && eye[1] > bx[1] - 0.02
                 && eye[1] < bx[4] + 0.02
@@ -2328,7 +2339,7 @@ impl SceneObjectsGpu {
             let ax = (bx[0] - eye[0]).max(0.0).max(eye[0] - bx[3]);
             let ay = (bx[1] - eye[1]).max(0.0).max(eye[1] - bx[4]);
             let az = (bx[2] - eye[2]).max(0.0).max(eye[2] - bx[5]);
-            let near = ((ax * ax + ay * ay + az * az).sqrt() - 1e-3).max(0.0) as f32;
+            let near = if i < n { ((ax * ax + ay * ay + az * az).sqrt() - 1e-3).max(0.0) as f32 } else { NO_OBJECT };
 
             let mut corners = [[0.0f64; 3]; 8];
             let mut x0 = f64::INFINITY;

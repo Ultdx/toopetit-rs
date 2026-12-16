@@ -113,3 +113,17 @@ then through fewer and fewer of their cells up to another. The fronds of a gener
 - The image alone: their shade stays, and whatever the world knows of them. Rock, walls and objects are never let through, those are the camera's to keep out of.
 - Told in the test of the crowns drawn in fronds (`crownAir`): one of its own cost 3 % of the view's pass, asked for or not; so, 0.02 ms. A cell is whole
   or not there: by each ray's distance, some kept their edges alone.
+
+## Plants pushed aside by who walks through them: `HostSettings::part_plants` (`tp_render::partings`, `tp_game::partings`)
+
+The leaves and the twigs about a character give way, over 75 cm, and come back behind it: what it pushed follows it on a spring (1.3 swings a second), goes past it when it
+stops, and rests. Every character on its feet, the player's or not; the eight nearest bodies within 30 m of the eye are counted, what follows one counted as a body. A game of its own
+tells the renderer its bodies: `VoxelRenderer::set_partings`, with `RenderOptions::part_plants`.
+
+- **Seen alone.** No voxel moves: the view reads each leaf where it stood before it was pushed (`viewParted`). Physics, queries, the network and saves have nothing of it, and its
+  shade stays where it was.
+- **What gives way**: leaves, stems and petals of the terrain's plants; and a wood that only plants one goes through have (`solid: false`, or solid but for some matters of theirs): its entry in the
+  palette must be that of no tree, else those twigs stay, as every trunk does (`bending_matters`). Their foot stays too: nothing moves in the first 5 cm, all of it from 45 cm up.
+- Grass drawn as blades and the fronds of generated trees are not pushed. Leaves that move are a little blurred by the image's smoothing over time.
+- Costs, 1280 by 720, RTX 2070: 1 ms with a body 2.8 m away in a scrub that fills the image, the worst found; nothing without it. In the rays' own program it cost 1.9, most of it for code that
+  was not even run: it has a program of its own, over the tiles the bodies reach.

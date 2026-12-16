@@ -92,11 +92,13 @@ pub struct HostSettings {
     /// The plants right before the camera not drawn (none: all are): `ClearPlants::BEHIND` for one behind its character, `EYES` for its eyes, as
     /// [`tp_sdk::game::camera::CameraRig::mode`] changes.
     pub clear_plants: Option<tp_render::ClearPlants>,
+    /// The bushes and the herbs pushed aside by the characters who walk through them, and coming back behind them (`partings.rs`). Seen alone.
+    pub part_plants: bool,
 }
 
 impl Default for HostSettings {
     fn default() -> Self {
-        Self { fov_deg: 48.0, keys: Keys::default(), mouse: 0.0025, invert_y: false, skins: true, cloth: true, clear_plants: None }
+        Self { fov_deg: 48.0, keys: Keys::default(), mouse: 0.0025, invert_y: false, skins: true, cloth: true, clear_plants: None, part_plants: false }
     }
 }
 
@@ -516,6 +518,7 @@ struct Running {
     gpu: Box<Gpu>,
     world: Box<VoxelWorld>,
     sync: WorldSync,
+    partings: crate::partings::Partings,
     camera: Camera,
     scenes_dir: PathBuf,
     game: Box<dyn Game>,
@@ -794,6 +797,7 @@ impl Running {
             game: kept_game.take().expect("the game"),
             world,
             sync,
+            partings: Default::default(),
             camera,
             scenes_dir: options.scenes_dir.clone(),
             pump: EventPump::new(),
@@ -975,6 +979,10 @@ impl Running {
         self.gpu.renderer.options.time_of_day = self.world.sun_hour;
         (self.gpu.renderer.options.skins.on, self.gpu.renderer.options.skins.cloth) = (self.gpu.settings.skins, self.gpu.settings.cloth);
         self.gpu.renderer.options.clear_plants = self.gpu.settings.clear_plants;
+        self.gpu.renderer.options.part_plants = self.gpu.settings.part_plants;
+        if self.gpu.settings.part_plants {
+            self.gpu.renderer.set_partings(self.partings.of(&self.world, dt));
+        }
         if let Some(objects) = self.asks.hidden.take() {
             self.gpu.renderer.hide_from_view(objects);
         }

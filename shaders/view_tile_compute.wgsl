@@ -11,7 +11,7 @@ struct Params {
   movers: array<vec4f, 8>, moverInfo: vec4f, bake: vec4f, image: vec4f, skyGridLo: vec4f, skyGridInfo: vec4f, skyGridWrap: vec4f, sunMapO: vec4f, sunMapU: vec4f, sunMapV: vec4f, sunMapL: vec4f, coarseLo: vec4f, coarseInfo: vec4f, coarseWrap: vec4f, sunFarO: vec4f, sunFarU: vec4f, sunFarV: vec4f, sunFarL: vec4f,
   looksOn: vec4f, atmosphere: vec4f, scattering: vec4f, extras: vec4f, grids: vec4f, sunBoxU: vec4f, sunBoxV: vec4f, sunBoxes: array<vec4f, 8>,
   clouds: vec4f, cloudDrift: vec4f, wind: vec4f, windPhase: vec4f, seaWind: vec4f, cloudGridAt: vec4f, cloudShape: vec4f, cloudTower: vec4f, cirrus: vec4f, front: vec4f, frontAt: vec4f, frontTo: vec4f, flash: vec4f, flashColor: vec4f, wet: vec4f, precipSky: vec4f, snowCover: vec4f, rainbow: vec4f, frontShape: vec4f, frontExtra: vec4f, frontRain: vec4f, frontCell: vec4f, frontTint: vec4f, towers: vec4f, cloudGrid: array<vec4f, 1024>,
-  entries: array<vec4f, 256>, looks: array<vec4f, 1024>,
+  entries: array<vec4f, 256>, looks: array<vec4f, 1024>, partings: array<vec4f, 17>,
 };
 // The palette (phase 20): an entry's look and matter, a look's colour.
 fn entryLook(m: i32) -> i32 { return i32(P.entries[m].x); }
@@ -174,6 +174,7 @@ var<private> crownFrom: f32; var<private> crownTo: f32;
 // airBits what either lets through: a test of its own cost each ray 3 %, asked for or not.
 var<private> plantFrom: f32; var<private> plantTo: f32; var<private> airTo: f32; var<private> airBits: u32;
 fn crownAir(m: i32, t: f32, v: vec3i, base: vec3i, eye: vec3f) -> bool {
+  if (PARTED && t >= partA && t < partB && (u32(P.entries[m].w) & 40u) != 0u) { return true; }
   if (t >= airTo || (u32(P.entries[m].w) & airBits) == 0u) { return false; }
   let near = t < plantTo && (u32(P.entries[m].w) & airBits & 24u) != 0u;
   let q = vec3u((v >> vec3u(select(3u, 0u, near))) & vec3i(511)); var h = (q.x * 1597334677u) ^ (q.y * 3812015801u) ^ (q.z * 2246822519u); h = (h ^ (h >> 15u)) * 2246822519u;
@@ -1022,6 +1023,91 @@ fn lodNormal(h: Hit) -> vec3f {
   if (dot(np, h.n) <= -0.3) { return h.n; }
   return normalize(mix(h.n, np, min(w, 1.0)));
 }
+// The plants pushed aside by who walks through them (P.partings; `plants.md`): about each body, the leaves are read where they stood before it pushed them. One
+// body in two rows, from the eye and in cm: its feet and how far it reaches (xyz, w), how wide it is, how high, how much it pushes. Those this ray goes by.
+// (P.entries[m].w: 8 leaves, 32 the wood of plants one goes through, of no other.) Made for the tiles those bodies reach alone (PARTED), the others' program has nothing of it.
+override PARTED: bool = false;
+var<private> partA: f32; var<private> partB: f32; var<private> partBy: array<i32, 4>; var<private> partN: i32;
+fn findPartings(rd: vec3f) {
+  partA = 1e9; partB = -1.0; partN = 0;
+  for (var i = 0; i < i32(P.partings[0].x); i++) {
+    let c = P.partings[1 + 2 * i]; let s = P.partings[2 + 2 * i];
+    // (the ray in the body's upright cylinder)
+    let a = max(dot(rd.xz, rd.xz), 1e-9); let b = dot(rd.xz, c.xz); let d = b * b - a * (dot(c.xz, c.xz) - c.w * c.w);
+    if (d <= 0.0) { continue; }
+    let r = sqrt(d); let y = vec2f(c.y - 20.0, c.y + s.y + 40.0) / select(min(rd.y, -1e-6), max(rd.y, 1e-6), rd.y >= 0.0);
+    let t0 = max(max((b - r) / a, min(y.x, y.y)), 0.0); let t1 = min((b + r) / a, max(y.x, y.y));
+    if (t1 <= t0 || partN > 3) { continue; }
+    partBy[partN] = i; partN += 1; partA = min(partA, t0); partB = max(partB, t1);
+  }
+}
+// Where what is seen at p (cm from the eye) stood; w 0: nothing is there, its leaves were pushed out of it.
+fn unparted(p0: vec3f) -> vec4f {
+  var p = p0;
+  for (var j = 0; j < partN; j++) {
+    let c = P.partings[1 + 2 * partBy[j]]; let s = P.partings[2 + 2 * partBy[j]];
+    let o = p.xz - c.xz; let d = length(o);
+    if (d >= c.w) { continue; }
+    let h = p.y - c.y; let e = s.x * s.z * smoothstep(5.0, 45.0, h) * (1.0 - smoothstep(s.y, s.y + 35.0, h));
+    if (d <= e) { return vec4f(0.0); }
+    // (from its side to its reach what stood from its middle to there, and a little lower: a branch pushed goes down)
+    let was = (d - e) * c.w / (c.w - e);
+    p = vec3f(c.x + o.x * was / d, p.y + 0.35 * (d - was), c.z + o.y * was / d);
+  }
+  return vec4f(p, 1.0);
+}
+// The leaf of the terrain's tree that holds voxel v: its node and level (none: node 0).
+fn leafAt(v: vec3i) -> vec2i {
+  let R = P.treeGrid.w; let rc = v >> vec3u(u32(R + 4));
+  if (any(rc < vec3i(0)) || any(rc >= P.treeGrid.xyz)) { return vec2i(0); }
+  let slot = (rc + P.treeWrap.xyz) % P.treeGrid.xyz;
+  var node = treeRoots[slot.x + P.treeGrid.x * (slot.y + P.treeGrid.y * slot.z)]; var level = R;
+  if (node <= 0) { return vec2i(0); }
+  for (var i = 0; i < R; i++) {
+    let n = treeNodes[node];
+    if (n.y == 0) { break; }
+    let o = (v >> vec3u(u32(level) + 3u)) & vec3i(1);
+    node = n.y + o.x + 2 * o.y + 4 * o.z; level -= 1;
+  }
+  return vec2i(node, level);
+}
+// The first leaf pushed aside the ray meets there, before `hit`.
+fn partedTrace(rd: vec3f, hit: ptr<function, Hit>) {
+  let end = min(partB, (*hit).t * 100.0); var t = partA; var last = vec3i(-1 << 20u); var at = vec3i(-1 << 20u); var leaf = vec2i(0); var normal = -rd;
+  for (var i = 0; i < 256; i++) {
+    if (t >= end) { return; }
+    let q = unparted(rd * t);
+    if (q.w < 0.5) { t += 1.5; continue; }
+    let f = q.xyz + P.treeEyeFrac.xyz; let v = vec3i(floor(f)) + P.treeEye.xyz;
+    if (any((v >> vec3u(4u)) != at)) { at = v >> vec3u(4u); leaf = leafAt(v); }
+    let k = u32(leaf.y); let n = treeNodes[max(leaf.x, 0)]; var empty = 16.0; var m = 0;
+    if (leaf.x > 0 && n.x > 0) {
+      let info = brickInfo(n.x); let c = (v >> vec3u(k)) & vec3i(15);
+      let sb = c >> vec3u(2u); let bit = sb.x + (sb.y << 2u) + (sb.z << 4u); let word = select(info.y, info.x, bit < 32);
+      if (((word >> u32(bit & 31)) & 1u) == 0u) { empty = min(f32(4 << k), 16.0); } else { empty = 0.0; m = cellIn(info, c); }
+    } else if (leaf.x > 0 && n.x < 0) { empty = 0.0; m = -n.x; }
+    let moved = abs(v - last); if (moved.x + moved.y + moved.z > 0) {
+      if (moved.x > 0 && moved.x >= moved.y && moved.x >= moved.z) { normal = vec3f(-sign(rd.x), 0.0, 0.0); } else if (moved.y >= moved.z) { normal = vec3f(0.0, -sign(rd.y), 0.0); } else { normal = vec3f(0.0, 0.0, -sign(rd.z)); }
+      last = v;
+    }
+    if (m > 0 && (u32(P.entries[m].w) & 40u) != 0u) {
+      let cellM = f32(1 << k) * 0.01; var hn = normal; var stored = 0;
+      if (n.x > 0 && leaf.y < P.treeGrid.w) {
+        let c = ((v >> vec3u(k)) & vec3i(15)) >> vec3u(1u); let b0 = n.x - 1;
+        let en = textureLoad(treeNormals, vec2i(c.x + (c.y << 3u) + (c.z << 6u), b0 & ROW_MASK), b0 >> ROW_BITS, 0).xy;
+        if (en.x != 0u) { let nn = decodeNormal(en); if (dot(nn, rd) < 0.3) { hn = nn; stored = 1; } }
+      }
+      (*hit).t = t * 0.01; (*hit).material = m; (*hit).id = TREE_ID; (*hit).n = hn; (*hit).local = (vec3f(v >> vec3u(k)) + 0.5) * cellM; (*hit).cell = cellM; (*hit).voxel = v;
+      (*hit).info = max(n.x, 0) | (leaf.y << 24u) | (stored << 28u) | (select(0, 1, (n.w & (1 << 28u)) != 0) << 29u);
+      return;
+    }
+    // (through what is empty, as far as it is sure to be: the way is bent, by a third at most)
+    if (empty > 0.0) {
+      let into = f - floor(f / empty) * empty; let far = select(into, vec3f(empty) - into, rd > vec3f(0.0)) / max(abs(rd), vec3f(1e-4));
+      t += clamp(0.65 * min(far.x, min(far.y, far.z)), 1.0, 8.0);
+    } else { t += 1.0; }
+  }
+}
 struct ViewOut { a: vec4f, b: vec4i, depth: f32 };
 fn viewOf(position: vec4f) -> ViewOut {
   let at = position.xy + P.jitter.xy;
@@ -1042,6 +1128,7 @@ fn viewOf(position: vec4f) -> ViewOut {
   // (from + 512 to + 262144 wood, cm)
   let plants = u32(P.looksOn.w); plantFrom = f32(plants & 511u); plantTo = f32((plants >> 9u) & 511u); airTo = max(crownTo, plantTo); airBits = 4u | select(0u, select(8u, 24u, (plants >> 18u) != 0u), plantTo > 0.0);
   rayBias = -f32(P.treeWrap.w);
+  if (PARTED) { findPartings(rd); }
   var h = trace(P.eye.xyz, rd, -1, -1, P.farDistance, t0);
   if (h.id >= 0 && h.id != TREE_ID && P.smoothOn > 0) { h.n = smoothNormal(h); }
   if (h.id == TREE_ID) { h.n = lodNormal(h); }
@@ -1085,6 +1172,30 @@ fn viewTileAt(tile: i32, l: vec3u) {
   tileNear = objectTiles[(px.x >> 3u) + (px.y >> 3u) * ((size.x + 7u) >> 3u)];
   let v = viewOf(vec4f(vec2f(px.xy) + 0.5, 0.0, 1.0));
   textureStore(hitA, px.xy, v.a); textureStore(hitB, px.xy, v.b); textureStore(hitDepth, px.xy, vec4f(v.depth, 0.0, 0.0, 1.0));
+}
+// The leaves pushed aside, after the rays that went through where they stood, over the tiles their bodies reach (P.partings[0].yz the first, a workgroup each): a
+// program of its own. Within the rays', its code alone, none of it run, cost their pass 1.5 ms of 4.
+@group(1) @binding(2) var hitBack: texture_storage_2d<r32float, read_write>;
+@compute @workgroup_size(8, 8) fn viewParted(@builtin(global_invocation_id) g: vec3u) {
+  let px = g.xy + vec2u(P.partings[0].yz) * 8u;
+  if (any(px >= vec2u(P.resolution))) { return; }
+  let position = vec4f(vec2f(px) + 0.5, 0.0, 1.0);
+  let at = position.xy + P.jitter.xy;
+  let uv = vec2f(at.x / P.resolution.x, 1.0 - at.y / P.resolution.y);
+  let p = (uv * 2.0 - 1.0) * vec2f(P.resolution.x / P.resolution.y, 1.0);
+  let rd = normalize(P.forward.xyz + P.fov * (p.x * P.right.xyz + p.y * P.up.xyz));
+  findPartings(rd);
+  if (partN == 0) { return; }
+  let ahead = dot(rd, P.forward.xyz); let depth = textureLoad(hitBack, px).x;
+  var h: Hit; h.id = -1;
+  h.t = select(P.depthFar * P.depthNear / ((P.depthFar - depth * (P.depthFar - P.depthNear)) * ahead), P.farDistance, depth >= 1.0);
+  partedTrace(rd, &h);
+  if (h.id < 0) { return; }
+  h.n = lodNormal(h);
+  let who = h.id + 1; let zv = max(h.t * ahead, P.depthNear);
+  textureStore(hitA, px, vec4f(h.n, h.t));
+  textureStore(hitB, px, vec4i(h.voxel.x | ((who & 0x3ff) << 22u), h.voxel.y | ((who >> 10u) << 22u), h.voxel.z | (h.material << 24u), h.info));
+  textureStore(hitBack, px, vec4f(clamp(P.depthFar * (zv - P.depthNear) / ((P.depthFar - P.depthNear) * zv), 0.0, 1.0), 0.0, 0.0, 1.0));
 }
 @compute @workgroup_size(8, 8) fn viewTilesTerrain(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_id) l: vec3u) {
   viewTileAt(tileOf(wg, false), l);

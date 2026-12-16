@@ -6116,3 +6116,13 @@ at the very place: 100 m walked, then still. Three things held them, none of the
 - From near, each plant where it was. Seen by cells of 64 cm, within 18 cm of it; on the map's height there too, some stood 1.9 m off a cliff's edge (a test found it).
 - Looking for those ready without a bound took the walk from 63 to 36 frames a second.
 - What is nearer took its half before the snow that falls, whose refresh waits for a quiet frame: it never ended (a test found it). It goes after it, as the rest.
+
+### Session 68 — 16/12/2026 : Bushes That Part
+
+The leaves and the twigs about a character give way and come back behind it, where a game asks for it (`HostSettings::part_plants`; `docs/architecture/plants.md`). The way A of the design for wind,
+held to what is near a body: the view's rays go through the plants there, and a second walk reads each leaf where it stood before it was pushed.
+
+- A bush with a body in it opens whole, its branches bent around; once the body is gone the image is as it was (0.03 % of it changed). In a game's dense scrub: 1 ms, 1.9 at first.
+- **The code's mere presence cost 1.5 ms of a pass of 4**: with its body told of no one, the rays' program was as slow. In a program of its own over the tiles it reaches, what it costs is
+  what it does. Not asked for: 2.11 ms in `test-forest` with it and without, 1.41 and 1.43 in `test-plants` (thrice each, in turn).
+- The twigs stayed at first, bare in the middle of the opening. Their wood bends now where no tree has it: each design's matters are noted as it is made.
