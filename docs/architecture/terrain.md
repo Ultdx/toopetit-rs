@@ -173,7 +173,8 @@ zone, grown so that it holds the ledges within the cliff and its brink:
 ## A map the game gives (`GivenRelief`)
 
 A map too large to be held is given tile by tile, in place of the scene's `heightmap`: `TerrainSpec::give_relief(Arc<dyn GivenRelief>)`, once
-the scene is loaded. The scene's map keeps its `shape`, its `outside` and its `roughness`; without `file` nor `heights` it waits for that relief,
+the scene is loaded (a game played by the host `tp_game::run`: in `Game::scene_loaded`, called for every session, joined ones too; `tp-server`, which has
+no game in it, gives none). The scene's map keeps its `shape`, its `outside` and its `roughness`; without `file` nor `heights` it waits for that relief,
 and its plants may name a zone that comes with it. The rest, and a scene without one, are as they were.
 
 - `tile(at, out)`: 64 nodes a side, two more on each side (`heights`, 68 by 68 `f32`); asked past the extent where a tile goes over its edge.

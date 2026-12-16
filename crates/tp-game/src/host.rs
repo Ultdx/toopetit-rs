@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use glam::DVec3;
 use tp_render::{Camera, GpuContext, ShaderLibrary, VoxelRenderer};
-use tp_scene::{FsAssetSource, load_scene};
+use tp_scene::{FsAssetSource, LoadedScene, load_scene};
 use tp_sdk::game::events::{EventPump, GameEvent};
 use tp_sdk::game::input::{Controls, View};
 use tp_world::{FIXED_DT, VoxelWorld};
@@ -243,6 +243,13 @@ impl HostOptions {
 
 /// A game, as the host calls it.
 pub trait Game: 'static {
+    /// The scene of a session read by its name (a joined one's is the server's), before anything is made of it, its image and its world alike:
+    /// what the game gives besides, its terrain's relief first (`TerrainSpec::give_relief`). The same on the server and on every computer that
+    /// joins it: each makes its world from what this leaves. What it refuses, the session does not start ([`Self::start_failed`], or
+    /// [`Self::on_refused`] while another runs).
+    fn scene_loaded(&mut self, _scene: &str, _loaded: &mut LoadedScene) -> Result<(), String> {
+        Ok(())
+    }
     /// Once a session, its world loaded and its first image warmed up: the player made, the rules set. Called again for each session the
     /// game asked for ([`GameContext::play`]), on a world of its own: nothing of the one before is in it (what the game held of it, object
     /// ids and controllers, is to be let go here).
@@ -675,7 +682,8 @@ impl Running {
             net = Net::Join(client);
         }
         let source = FsAssetSource::new(&options.scenes_dir);
-        let loaded = load_scene(&scene, &source).map_err(|e| format!("scene '{scene}': {e}"))?;
+        let mut loaded = load_scene(&scene, &source).map_err(|e| format!("scene '{scene}': {e}"))?;
+        game.scene_loaded(&scene, &mut loaded).map_err(|e| format!("scene '{scene}': {e}"))?;
         let mut camera = renderer.load_scene(ctx, &loaded).map_err(|e| format!("renderer: {e}"))?;
         camera.fov_deg = settings.fov_deg.clamp(20.0, 120.0) as f32;
         let _ = renderer.warm_up(ctx, &camera, config.width, config.height, 32);
