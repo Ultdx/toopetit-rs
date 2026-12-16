@@ -387,7 +387,7 @@ mod tests {
         assert_eq!(a.zones(), 3);
         let (mut told, mut floors) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
         for level in 0..a.map.levels() {
-            let n = a.levels[level as usize].0.nx as i32 / TILE_NODES + 1;
+            let n = (a.levels[level as usize].0.nx as i32 + TILE_NODES - 1) / TILE_NODES;
             let tiles: Vec<TileAt> = (0..n * n).map(|k| TileAt { level: level as u8, x: k % n, z: k / n }).collect();
             // (one made at once, the other as it is asked, from its last)
             a.prepare_all(tiles.iter().copied());
