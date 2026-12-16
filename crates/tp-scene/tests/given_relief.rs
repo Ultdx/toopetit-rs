@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 use tp_math::Mulberry32;
-use tp_scene::heightmap::{HeightGrid, HeightmapSpec, build_height_grid, grid_at, grid_range};
+use tp_scene::heightmap::{HeightGrid, HeightmapSpec, build_height_grid, grid_at, grid_range, grid_range_here};
 use tp_scene::{
     FsAssetSource, GivenRelief, ReliefTile, TILE_BORDER, TILE_NODES, TILE_SIDE, TerrainChunkJob, TerrainSpec, TileAt, ZONE_SIDE, ZONE_STRIDE, load_scene,
 };
@@ -22,6 +22,8 @@ struct Cut {
     heights: Arc<[f32]>,
     zone: Vec<u8>,
     names: Vec<String>,
+    /// How far over and under each coarse tile its slack is told besides (voxels).
+    wide: f32,
     asked: AtomicUsize,
     which: Mutex<Vec<TileAt>>,
 }
@@ -32,7 +34,7 @@ impl Cut {
         // (patches, and land without any)
         let weight = |i: i32, j: i32| if (i / 23 + j / 19) % 3 == 0 { 0.0 } else { (128.0 + 190.0 * (i as f64 * 0.31).sin() * (j as f64 * 0.23).cos()).clamp(0.0, 255.0) };
         let zone = (0..nx * nz).map(|k| weight(k % nx, k / nx) as u8).collect();
-        Self { origin, step, size, heights, zone, names: vec!["wood".into()], asked: AtomicUsize::new(0), which: Mutex::default() }
+        Self { origin, step, size, heights, zone, names: vec!["wood".into()], wide: 0.0, asked: AtomicUsize::new(0), which: Mutex::default() }
     }
 
     fn zone_size(size: [i32; 2]) -> [i32; 2] {
@@ -76,6 +78,9 @@ impl GivenRelief for Cut {
                     out.slack = [out.slack[0].max(0.01 - d), out.slack[1].max(0.01 + d)];
                 }
             }
+        }
+        if at.level > 0 {
+            out.slack = out.slack.map(|s| s + self.wide);
         }
         let [nx, nz] = Self::zone_size(self.size);
         let side = ZONE_SIDE as i32;
@@ -156,6 +161,11 @@ fn scenes() -> std::path::PathBuf {
 
 /// `test-cliffs`, its relief made a map of `size` nodes 12 voxels apart about the place it looks at: held whole, and given.
 fn cliffs(size: [i32; 2]) -> Option<[TerrainSpec; 2]> {
+    cliffs_told(size, 0.0)
+}
+
+/// [`cliffs`], the slack of the given one's tiles `wide` voxels more.
+fn cliffs_told(size: [i32; 2], wide: f32) -> Option<[TerrainSpec; 2]> {
     if !scenes().is_dir() {
         eprintln!("scenes not found: skipped");
         return None;
@@ -174,7 +184,7 @@ fn cliffs(size: [i32; 2]) -> Option<[TerrainSpec; 2]> {
     let p = &mut spec.generator.params;
     p.remove("curves");
     p["rules"].as_array_mut().unwrap().insert(0, json!({ "zone": "wood", "surface": "c-path", "slopeBelow": 0.8 }));
-    let cut = Cut::new(origin, 12, size, Arc::clone(&heights));
+    let cut = Cut { wide, ..Cut::new(origin, 12, size, Arc::clone(&heights)) };
     let mut given = spec.clone();
     given.generator.params.insert("heightmap".into(), json!({ "outside": { "height": 200.0, "fade": 800.0 } }));
     let mut whole = given.clone();
@@ -244,6 +254,36 @@ fn what_a_level_tells_holds_for_the_finer_ones() {
                 }
             }
         }
+    }
+}
+
+/// What a level tells of itself alone (`grid_range_here`) holds the surface it reads, box by box, from one voxel column to some tiles: what is searched
+/// and filled by it misses none of its matter.
+#[test]
+fn what_a_level_tells_of_itself_holds_there() {
+    let mut r = Mulberry32::new(5);
+    for shape in ["smooth", "linear", "facets"] {
+        let (_, tiles, _) = grids([1_200, 900], shape, true);
+        let (mut least, mut tighter) = (f64::INFINITY, 0);
+        for scale in [0, 4, 5, 6, 7, 8] {
+            let grid = tiles.at_scale(1 << scale).unwrap_or_else(|| tiles.clone());
+            for n in 0..6_000 {
+                let side = [0, 1, 7, 64, 900, 9_000][n % 6] as f64;
+                let at = [0, 1].map(|a| ([-5_003.0, 811.0][a] - 900.0 + r.next_f64() * [16_200.0, 12_600.0][a]).floor());
+                let [lo, hi, _] = grid_range_here(&grid, at[0], at[0] + side, at[1], at[1] + side);
+                let wide = grid_range(&grid, at[0], at[0] + side, at[1], at[1] + side);
+                assert!(lo >= wide[0] && hi <= wide[1]);
+                tighter += (hi - lo < wide[1] - wide[0]) as u32;
+                for corner in 0..12 {
+                    let p = [0, 1].map(|a| at[a] + if corner < 4 { (corner >> a & 1) as f64 * side } else { r.next_f64() * side });
+                    let h = grid_at(&grid, p[0], p[1]);
+                    least = least.min(h - lo).min(hi - h);
+                    assert!(h >= lo - 1e-3 && h <= hi + 1e-3, "{shape}, at {p:?} of a box of {side} at {at:?}: {h}, {lo} to {hi} told at scale {scale}");
+                }
+            }
+        }
+        println!("{shape}: {least:.4} voxels within its bounds at the nearest, {tighter} boxes of 36,000 tighter than for every level");
+        assert!(tighter > 10_000);
     }
 }
 
@@ -375,6 +415,33 @@ fn a_plant_is_the_same_from_afar() {
 }
 
 /// The tiles a node is told to read are all it reads: its cells and their border, its bounds, its zones, what its rock may be moved from.
+/// A plant on cut rock seen from afar looks for its ground in the surface its level reads, not in all that its finer ones may have: a game's slack is
+/// hundreds of metres by a cliff, and each plant searched as much of nothing (a forest's took minutes, the ground under it coarse meanwhile).
+#[test]
+fn a_wide_slack_costs_a_plant_nothing() {
+    let mut told = Vec::new();
+    for wide in [0.0, 30_000.0] {
+        let Some([_, mut spec]) = cliffs_told([533, 405], wide) else { return };
+        spec.generator.params["displacement"]["zone"] = json!("wood");
+        spec.scatter = serde_json::from_value(json!([{
+            "id": "bush", "generator": { "type": "tree", "params": { "depth": 3 } }, "material": "wood", "dims": [90, 90, 90], "density": 0.5,
+            "placeMode": "centre", "physics": { "boxBudget": 2 }, "slope": [0, 80]
+        }]))
+        .unwrap();
+        let mut job = job(&spec);
+        let (lo, hi) = ([-2_600.0, -10_000.0, -2_000.0], [2_600.0, 60_000.0, 2_000.0]);
+        // (its tiles made first, its slack's finest looked for)
+        job.instances_in_lod(lo, hi, 64, false);
+        let began = std::time::Instant::now();
+        let list = job.instances_in_lod(lo, hi, 32, false);
+        told.push((began.elapsed().as_secs_f64(), list.into_iter().map(|s| (s.id, s.position)).collect::<Vec<_>>()));
+    }
+    let [(near, as_told), (far, as_wide)] = [&told[0], &told[1]];
+    println!("{} plants: {:.1} ms, with 300 m of slack {:.1} ms", as_told.len(), near * 1000.0, far * 1000.0);
+    assert!(as_told.len() > 500 && as_told == as_wide);
+    assert!(*far < 6.0 * near + 0.05, "{near} s, {far} s with a wide slack");
+}
+
 #[test]
 fn a_node_reads_the_tiles_it_is_told() {
     let heights: Arc<[f32]> = vec![100.0; 2_000 * 1_500].into();

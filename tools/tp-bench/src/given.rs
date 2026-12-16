@@ -134,6 +134,9 @@ struct Land {
     /// Each with its wave (voxels) and its height.
     waves: Vec<(ValueNoise2, f64, f64)>,
     least: Duration,
+    wide: f64,
+    /// The slope from which its rock is cut (`TP_LAND_ROCK=0.1`; 0.45 else).
+    steep: f64,
     names: Vec<String>,
 }
 
@@ -147,7 +150,9 @@ impl Land {
             (long, high) = (long * 0.5, high * 0.47);
         }
         let least = std::env::var("TP_TILE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
-        Self { waves, least: Duration::from_secs_f64(least * 0.001), names: ["wood", "snow", "path", "rock", "flats"][..if rock { 5 } else { 3 }].iter().map(|v| v.to_string()).collect() }
+        let of = |name: &str, or: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+        let (wide, steep) = (of("TP_LAND_SLACK", 1.0), of("TP_LAND_ROCK", 0.45));
+        Self { waves, wide, steep, least: Duration::from_secs_f64(least * 0.001), names: ["wood", "snow", "path", "rock", "flats"][..if rock { 5 } else { 3 }].iter().map(|v| v.to_string()).collect() }
     }
 
     /// The height at a place, without the waves shorter than two of `step`.
@@ -173,7 +178,8 @@ impl Land {
             .filter(|[x, z, _, wide]| x + wide >= x0 && x - wide <= x1 && z + wide >= z0 && z - wide <= z1)
             .map(|[_, _, high, wide]| high * 1.25 * (2.0 * step / wide).sqrt().min(1.0))
             .fold(0.0, f64::max);
-        waves + needles
+        // (`TP_LAND_SLACK=20`: as wide as a game's, which tells its slack by what a tile rises and falls)
+        (waves + needles) * self.wide
     }
 
     /// Zone `k`'s weight at a place, 0 to 1.
@@ -190,7 +196,7 @@ impl Land {
             3 | 4 => {
                 let h = |dx: f64, dz: f64| self.height(x + dx, z + dz, 100.0);
                 let steep = ((h(300.0, 0.0) - h(-300.0, 0.0)).powi(2) + (h(0.0, 300.0) - h(0.0, -300.0)).powi(2)).sqrt() / 600.0;
-                if k == 3 { ramp(steep, 0.45, 0.75) } else { ramp(steep, 0.5, 0.35) * ramp(high(1_000.0), 4_000.0, 6_000.0) }
+                if k == 3 { ramp(steep, self.steep, self.steep + 0.3) } else { ramp(steep, 0.5, 0.35) * ramp(high(1_000.0), 4_000.0, 6_000.0) }
             }
             _ => 1.0 - ramp(Self::from_path(x, z).abs(), 250.0, 400.0),
         }

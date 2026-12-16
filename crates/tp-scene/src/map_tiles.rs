@@ -385,9 +385,9 @@ impl MapTiles {
         self.tile(level as usize, i >> TILE_BITS, j >> TILE_BITS, |t| read(&t.heights, at))
     }
 
-    /// What the surface between nodes `a` and `b` of a level (some of the map's) stands between, at this level and at every finer one: from
-    /// its tiles' own nodes over four of them a side, from coarser tiles beyond.
-    pub(crate) fn range(&self, level: u32, a: [i32; 2], b: [i32; 2]) -> [f64; 2] {
+    /// What the surface between nodes `a` and `b` of a level (some of the map's) stands between, at this level (and at every finer one too: `finer`):
+    /// from its tiles' own nodes over four of them a side, from coarser tiles beyond.
+    pub(crate) fn range(&self, level: u32, a: [i32; 2], b: [i32; 2], finer: bool) -> [f64; 2] {
         let mut up = 0;
         while (0..2).any(|k| (b[k] >> up) - (a[k] >> up) > if up < TILE_BITS { 1 } else { 3 }) {
             up += 1;
@@ -412,6 +412,7 @@ impl MapTiles {
                 (lo, hi) = (lo.min(least), hi.max(most));
             }
         }
+        let slack = if finer { slack } else { [0.0; 2] };
         [(lo - slack[0]) as f64, (hi + slack[1]) as f64]
     }
 

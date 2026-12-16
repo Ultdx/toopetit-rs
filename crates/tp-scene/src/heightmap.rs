@@ -600,6 +600,16 @@ fn spline(dx: f64, dz: f64, node: impl Fn(i32, i32) -> f64) -> f64 {
 /// Conservative `[min, max, max_slope]` over voxel columns `[x0, x1] × [z0, z1]`. (A given relief's slope is not told: it is read of maps added
 /// to the noises alone.)
 pub fn grid_range(g: &HeightGrid, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 3] {
+    range_of(g, x0, x1, z0, z1, true)
+}
+
+/// [`grid_range`] of the surface this grid reads alone: of a given relief read coarsely, not of what its finer levels may have besides, which may stand
+/// hundreds of metres away at the foot of a cliff.
+pub fn grid_range_here(g: &HeightGrid, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 3] {
+    range_of(g, x0, x1, z0, z1, false)
+}
+
+fn range_of(g: &HeightGrid, x0: f64, x1: f64, z0: f64, z1: f64, finer: bool) -> [f64; 3] {
     let r0 = nearest_node(x0.floor() as i64, g.x0 as i64, g.step as i64) - 1;
     let r1 = nearest_node(x1.ceil() as i64, g.x0 as i64, g.step as i64) + 1;
     let q0 = nearest_node(z0.floor() as i64, g.z0 as i64, g.step as i64) - 1;
@@ -614,7 +624,7 @@ pub fn grid_range(g: &HeightGrid, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 3
     let b0 = q0.clamp(0, nz - 1);
     let b1 = q1.clamp(0, nz - 1);
     if let Some(t) = &g.tiles {
-        let [mn, mx] = past_the_edge(g, t.range(g.level, [a0, b0], [a1, b1]), x0, x1, z0, z1);
+        let [mn, mx] = past_the_edge(g, t.range(g.level, [a0, b0], [a1, b1], finer), x0, x1, z0, z1);
         return [mn, mx + g.rough, f64::INFINITY];
     }
     let mut lvl = 0u32;

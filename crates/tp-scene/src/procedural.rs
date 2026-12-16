@@ -26,7 +26,7 @@ use crate::geometry::{CompiledGeometry, compile_geometry, geometry_size};
 use crate::displacement::{
     DisplacedBlock, DisplacedColumns, DisplacementSpecs, Displacements, HeightField, HeightTile, LaneRuns, ReliefSource, TILE, build_displacements, make_guides,
 };
-use crate::heightmap::{HeightGrid, HeightmapSpec, shared_height_grid, grid_at, grid_range};
+use crate::heightmap::{HeightGrid, HeightmapSpec, shared_height_grid, grid_at, grid_range, grid_range_here};
 use crate::inclusions::{
     InclusionCache, InclusionSpec, Inclusions, PART_WORDS, build_inclusions, inclusion_at,
     inclusions_touch, parts_in,
@@ -5472,12 +5472,16 @@ impl<'a> DisplacedRelief<'a> {
         [lo - pad, hi + pad]
     }
 
-    /// Bounds over a box of voxel columns, from the map's own when it gives the relief alone.
+    /// Bounds over a box of voxel columns, from the map's own when it gives the relief alone; of a given relief, for every finer level too.
     fn bounds(&self, x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 2] {
+        self.bounds_by(grid_range, x0, x1, z0, z1)
+    }
+
+    fn bounds_by(&self, range: fn(&HeightGrid, f64, f64, f64, f64) -> [f64; 3], x0: f64, x1: f64, z0: f64, z1: f64) -> [f64; 2] {
         let sh = self.shared;
         let [mut lo, mut hi] = match &sh.grid {
             Some(grid) if sh.replaced => {
-                let g = grid_range(grid, x0, x1, z0, z1);
+                let g = range(grid, x0, x1, z0, z1);
                 if sh.curves.is_empty() { [g[0], g[1]] } else { curves_bound(&sh.curves, &sh.zones, g[0], g[1], x0, x1, z0, z1) }
             }
             _ => return self.sampled(x0, x1, z0, z1).map(|v| v.max(0.0)),
@@ -5516,7 +5520,8 @@ impl ReliefSource for DisplacedRelief<'_> {
     }
 
     fn span(&self, x: [i64; 2], z: [i64; 2]) -> [f64; 2] {
-        self.field.as_ref().and_then(|f| f.span(x, z)).unwrap_or_else(|| self.bounds(x[0] as f64, x[1] as f64, z[0] as f64, z[1] as f64))
+        // (of what is read here alone: a column searched, its cells filled, by the heights it has at this level)
+        self.field.as_ref().and_then(|f| f.span(x, z)).unwrap_or_else(|| self.bounds_by(grid_range_here, x[0] as f64, x[1] as f64, z[0] as f64, z[1] as f64))
     }
 }
 

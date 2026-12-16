@@ -188,6 +188,8 @@ and its plants may name a zone that comes with it. The rest, and a scene without
   far sea's map (`height_at_scale`) a coarser one. Read by its finest tiles alone, a land seen 14 km away is millions of them.
 - `slack`: how far a height of any finer level may stand under a tile's surface, and over it. A node told empty from afar has no finer ones: too
   small, what stands out of it is never drawn; too large, nodes are made for nothing. A needle thinner than the nodes are apart is in the slack.
+  It tells what is empty, and nothing else: what fills a node of cut rock, or looks for the ground of a plant on it, goes by the heights of its own
+  level (`grid_range_here`), or each plant seen from afar by a cliff searches hundreds of metres of nothing.
 
 **On the card** (`card_tiles.rs`, `terrain_gen.wgsl`: `tilesOf`): each batch tells its nodes their tiles (`HeightGrid::node_tiles`: what a node reads,
 its border, its bounds and what its rock may be moved from), which are in 1,024 places (30 MB, more when one batch reads more), the place of the
