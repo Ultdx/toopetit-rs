@@ -40,6 +40,10 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
   whose sides are too steep for its feet, be it some centimetres over them. Held is told by the way it goes in 8 steps, not by each. A slope too steep all the way stays so,
   and a stone too narrow to stand on is gone around.
 - **A corner before one shoulder alone** is gone by: after 3 steps it slips to the other side, 1.5 m/s for 0.3 m at most, where there is ground; where there is no room it hauls itself onto it.
+- **What it cannot stand on**, held by it for 8 steps and looked at again every 16: a rim too thin for its feet is gone over, where there is ground at most 60 cm lower
+  behind it and room as wide as it is; a wall that goes aside by 20 degrees or more is gone along at 1.5 m/s, to the side where it is farther, where the ground is at most
+  1 m lower. After 24 steps a foothold half as wide will do. One that climbs and finds no way up in 45 steps, hardly off the ground, lets go, and takes hold of none there
+  again as long as it is asked to go on. These ask for `hoist`.
 - **Only what is fixed bears it** (terrain, static objects): no character, no vehicle, no body.
 - **In water** it floats as the surface goes, its head out; `rise` takes it down and up. Under water, left alone, it keeps its depth; one that fell in comes up. It stands
   again where its feet find the bottom in 15 cm less than `depth`, never in the trough of a wave. `rise: -1` sinks it, even at the surface.
@@ -48,7 +52,7 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
   and `tread` (still in the water), else the nearest its model has.
 - Strength, breath and falls are the game's: it takes `climb` away, sets `rise`, or reads `medium` where a fall ends.
 
-Not done: it stops under an overhang; it goes round no corner of a wall. It costs nothing that shows: 0.06 ms a step of the world, on foot, on a wall or in the sea. The
+Not done: it goes round no overhang as it climbs. It costs nothing that shows: 0.06 ms a step of the world, on foot, on a wall or in the sea. The
 scene to try it: `test-shore` (`crates/tp-sdk/tests/moves.rs`, `crates/tp-net/tests/moves.rs`).
 
 ## Feet on the ground: `footing` (`models/feet.rs`, `ModelActor::find_its_feet`)

@@ -6156,3 +6156,18 @@ drawn with.
 
 On 24 walks of a game's rock, a character's drawn height was not two times steadier for being eased: its walker goes up a step of 10 to 29 cm in one of its own and is told in the air at that very step, and what is in
 the air was left as it is. What its own speed does not tell is eased now: 29 cm in a step, 44 mm a step at most as drawn; a jump and a fall as they are (`a_step_of_rock_is_eased_a_jump_is_not`).
+
+### Session 72 — 17/12/2026 : The Last Places Where a Walker Was Held
+
+Six copies of broken rock, cell by cell, where a game's character stayed for good (`hoist` 2.2 m, `climb` up to 2.3 m). Each put in a world as a static object, its character sent the same way from the place itself, 10 and
+30 cm behind it, for 10 s: 11 of the 18 went by before, 18 after.
+
+- A rim of 15 to 41 cm with ground behind it, too thin to stand on: no place was found on it, so it was not gone over. Now it is (`beyond_a_rim`), as wide as the character, never over a fall.
+- A cliff at a slant, one shoulder free: gone along (`along`), as is a step too uneven to stand on whose one side is free.
+- A wall taken hold of under a roof: it hung there for good, 9 cm up. It lets go after 45 steps.
+- The costliest step of the world at these places: 1.8 to 2.4 ms after, 1.8 to 2.0 before.
+
+Three tests, all three failing before: `a_rim_too_thin_to_stand_on_is_gone_over`, `a_wall_that_goes_aside_is_gone_along`, `a_wall_without_a_way_up_is_let_go`.
+
+**Frames held back are not late ones.** A player who asks for 30 frames a second (`VideoSettings::most_fps`) had a renderer that took itself for late at 60: it never made the image finer again. What it aims at is bounded by
+what is asked (`frames_held_back_are_not_late`).

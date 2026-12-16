@@ -177,6 +177,67 @@ fn a_corner_by_a_drop_is_not_gone_by() {
 }
 
 /// A slope too steep to walk up, the same all the way, has no place to haul itself onto.
+/// A rim too thin to stand on, with ground behind it: gone over, whatever its height within what it hauls itself onto.
+#[test]
+fn a_rim_too_thin_to_stand_on_is_gone_over() {
+    for (high, thick, behind) in [(0.41, 0.14, -0.15), (0.6, 0.1, 0.0), (1.2, 0.08, 0.1), (1.2, 0.2, -0.4)] {
+        let rim = move |x: f64, y: f64, _: f64| y < if x < 2.0 { 0.0 } else if x < 2.0 + thick { high } else { behind };
+        let mut a = Walk::new(rim, [1.0, 0.02, 0.0]);
+        a.w.moves.hoist = Some(2.2);
+        let p = a.go([1.0, 0.0], 2.5).run(4.0);
+        assert!(p.x > 3.0 && (p.y - behind).abs() < 0.02, "{high} m high, {thick} thick, {behind} behind it: at {p}, {:?}", a.was);
+    }
+    // (not where what it would go over is too high, nor by a gap narrower than it, nor over a fall)
+    let high = |x: f64, y: f64, _: f64| y < 0.0 || (x > 2.0 && x < 2.1 && y < 3.0);
+    let gap = |x: f64, y: f64, z: f64| y < 0.0 || (x > 2.0 && x < 2.1 && y < 3.0 && (y < 0.6 || y > 2.6 || z.abs() > 0.15));
+    let fall = |x: f64, y: f64, _: f64| (y < 0.0 && x < 2.1) || (x > 2.0 && x < 2.1 && y < 0.6);
+    let held = |p: DVec3, was: &[Medium]| assert!(p.x < 2.0 && !was.contains(&Medium::Hoisting), "at {p}, {was:?}");
+    let mut a = Walk::new(high, [1.0, 0.02, 0.0]);
+    a.w.moves.hoist = Some(2.2);
+    held(a.go([1.0, 0.0], 2.5).run(4.0), &a.was);
+    let mut a = Walk::new(gap, [1.0, 0.02, 0.0]);
+    a.w.moves.hoist = Some(2.2);
+    held(a.go([1.0, 0.0], 2.5).run(4.0), &a.was);
+    let mut a = Walk::new(fall, [1.0, 0.02, 0.0]);
+    a.w.moves.hoist = Some(2.2);
+    held(a.go([1.0, 0.0], 2.5).run(4.0), &a.was);
+}
+
+/// A wall before it that goes aside, too high for it: along it, to the side where it is farther, but not into a fall. One straight across holds it where it is.
+#[test]
+fn a_wall_that_goes_aside_is_gone_along() {
+    for slant in [0.5, 1.0, -0.5, -1.0] {
+        let wall = move |x: f64, y: f64, z: f64| y < 0.0 || x > 2.0 + slant * z;
+        let mut a = Walk::new(wall, [1.0, 0.02, 0.0]);
+        a.w.moves.hoist = Some(2.2);
+        let p = a.go([1.0, 0.0], 2.5).run(4.0);
+        assert!(p.z * f64::signum(slant) > 1.0 && p.y.abs() < 0.02, "{slant}: at {p}, {:?}", a.was);
+        let drop = move |x: f64, y: f64, z: f64| wall(x, y, z) && (z * f64::signum(slant) < 0.6 || x > 2.0 + slant * z);
+        let mut a = Walk::new(drop, [1.0, 0.02, 0.0]);
+        a.w.moves.hoist = Some(2.2);
+        let p = a.go([1.0, 0.0], 2.5).run(4.0);
+        assert!(p.y.abs() < 0.02 && a.w.grounded, "{slant}, a fall beside it: at {p}, {:?}", a.was);
+    }
+    let mut a = Walk::new(block(5.0), [1.0, 0.02, 0.0]);
+    a.w.moves.hoist = Some(2.2);
+    let p = a.go([1.0, 0.0], 2.5).run(4.0);
+    assert!(p.z.abs() < 1e-9 && p.x < 2.0, "at {p}");
+}
+
+/// A wall it takes hold of, and a roof over it at once: it lets go, once, until it stops asking for it.
+#[test]
+fn a_wall_without_a_way_up_is_let_go() {
+    let roof = |x: f64, y: f64, _: f64| y < 0.0 || x > 2.0 || (y > 1.95 && y < 2.2 && x > 0.5);
+    let mut a = Walk::new(roof, [1.0, 0.02, 0.0]);
+    (a.w.moves.hoist, a.w.moves.climb) = (Some(2.2), Some(Climb { pace: 0.9, most: 2.3 }));
+    let climbs = |a: &[Medium]| a.iter().filter(|m| **m == Medium::Climbing).count();
+    a.go([1.0, 0.0], 2.5).run(8.0);
+    assert!(climbs(&a.was) == 1 && a.w.grounded, "{:?}", a.was);
+    a.go([0.0, 0.0], 0.0).run(0.1);
+    a.go([1.0, 0.0], 2.5).run(0.6);
+    assert_eq!(climbs(&a.was), 2, "{:?}", a.was);
+}
+
 #[test]
 fn a_slope_too_steep_for_it_stays_so() {
     for degrees in [55.0f64, 62.0, 70.0] {
