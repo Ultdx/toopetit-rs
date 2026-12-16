@@ -772,7 +772,8 @@ impl TerrainRuntime {
             if t.take(&mut self.job) {
                 let asks = self.job.regions_missing(queries);
                 let missing = !asks.is_empty();
-                t.ask(asks);
+                let eye = [self.eye_v_now[0], self.eye_v_now[2]].map(|v| (v / f64::from(tp_scene::scatter::CHUNK_SIZE * 16)).floor() as i32);
+                t.ask(asks, eye);
                 return missing;
             }
             self.region_thread = None;

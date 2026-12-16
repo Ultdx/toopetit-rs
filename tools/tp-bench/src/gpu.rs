@@ -636,6 +636,8 @@ pub fn run(args: &[String]) -> ExitCode {
         let mut total_gen_nodes = 0usize;
         let mut last_stats = None;
         let t_run = Instant::now();
+        let jump = flag_value(args, "jump").map(|s| s.split(',').filter_map(|v| v.parse::<f64>().ok()).collect::<Vec<_>>()).and_then(|v| <[f64; 3]>::try_from(v).ok());
+        let mut jumped: Option<(Instant, Vec<usize>)> = None;
         let fly_fwd = cam.forward();
         let fly_horiz_len = (fly_fwd[0] * fly_fwd[0] + fly_fwd[2] * fly_fwd[2]).sqrt().max(1e-6);
         let fly_m = fly_speed / 60.0;
@@ -660,6 +662,16 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             if let Some(s) = spin {
                 cam.yaw += s.to_radians();
+            }
+            // (`--jump=x,z,high`: at image 30 the eye is that far, `high` m over the ground there, which it has never seen; the nodes made there told by
+            // half seconds)
+            if let (Some([dx, dz, high]), 30) = (jump, f) {
+                (cam.eye[0], cam.eye[2]) = (cam.eye[0] + dx, cam.eye[2] + dz);
+                cam.eye[1] = high + renderer.tree_lod.terrain.as_ref().and_then(|t| t.surface_at(cam.eye[0], cam.eye[2])).unwrap_or(0.0);
+                jumped = Some((Instant::now(), vec![0usize; 1]));
+                if let Some(ref mut w) = world {
+                    w.focus = glam::DVec3::from_array(cam.eye);
+                }
             }
             if fly && f > 0 {
                 cam.eye[0] += fly_step[0];
@@ -801,6 +813,10 @@ pub fn run(args: &[String]) -> ExitCode {
                     cpu_enc_sum += stats.cpu_encode_ms;
                     cpu_sub_sum += stats.cpu_submit_ms;
                     total_gen_nodes += stats.generated_nodes;
+                    if let Some((t, made)) = jumped.as_mut() {
+                        made.resize((t.elapsed().as_secs_f64() * 2.0) as usize + 1, 0);
+                        *made.last_mut().unwrap() += stats.generated_nodes;
+                    }
                     gen_since += stats.generated_nodes;
                     if budget && (f + 1) % 60 == 0 {
                         println!(
@@ -903,6 +919,9 @@ pub fn run(args: &[String]) -> ExitCode {
                     break;
                 }
             }
+        }
+        if let Some((_, made)) = &jumped {
+            println!("  Jump: nodes made each half second after it: {made:?}");
         }
         if let (Some(p), Some(w)) = (edit_at, world.as_ref()) {
             // (the water over the edit and around it, after the frames: its ground as the water reads it, its depth)

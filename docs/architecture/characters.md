@@ -28,7 +28,7 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
 | Key | What it is |
 | --- | --- |
 | `hoist` | The highest ledge it hauls itself onto, in metres over its feet (0.2 to 6) |
-| `climb` | `{ "pace": 0.9, "most": 6 }`: a wall higher than that, or too steep to walk up (`maxSlope`), at `pace` m/s, no more than `most` metres over the ground or the water it last left (without `most`: as high as it goes) |
+| `climb` | `{ "pace": 0.9, "most": 6 }`: a wall higher than that, or too steep to walk up (`maxSlope`), at `pace` m/s, no more than `most` metres over the ground or the water it last left (without `most`: as high as it goes). `hoist` comes on top: with 4 m and 2.2 m, it gets over a wall of 6.2 m |
 | `swim` | `{ "depth": 1.25, "surface": 1.3, "under": 1.1, "sprint": 2 }`: the water over its feet that floats it (m), its paces (m/s; `under` and `sprint`: `surface` by default) |
 | `rise` | Up or down, -1 to 1, until it is told otherwise: in water, and on a wall in place of what it is asked along the ground |
 

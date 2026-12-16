@@ -6061,6 +6061,16 @@ answering for a minute, then passed six times of six. The core crates checked fo
 
 Not done: the pictures of a game's own land with the plants' correction (its game's to look at); climbing under an overhang and round a corner; the four tests that fail on macOS alone.
 
+### Session 64 — 16/12/2026 : The Plants about the Eye Placed First
+
+The regions of plants were placed all that waited at once, given back at the end: a land seen for the first time asks for two thousand. They are placed by lots of some 25 ms now (16 to 1,024
+regions, as what they cost asks), each given back at once, the nearest to the eye first as it is then (`region_thread.rs`).
+
+- The eye gone elsewhere with 625 regions waiting: the 25 about it come back after 7 others, after all of them before.
+- The last asked first was tried by a game, and was worse: a node put off for its plants is asked again after others that are wanted less.
+- A jump of 1.7 km over `test-landscape` (112 rules; `tp-bench gpu --jump=x,z,high`), twice each: 17,300 and 15,000 nodes after 2.5 s, 14,000 and 12,400 before, and no half second without
+  any (80 and 32 nodes before). The land is whole as late as before, 7 to 8 s. Over cliffs whose tiles take 15 ms, no difference: it waits for the tiles.
+
 ### Session 65 — 16/12/2026 : A Camera in a Tree
 
 A game's camera in a crown filled its screen with large cubes, for good. They were taken for coarse cells: they are the finest, 1 cm, seen from some centimetres (an eye put in a pine of

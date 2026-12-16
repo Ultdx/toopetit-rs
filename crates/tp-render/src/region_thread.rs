@@ -5,7 +5,10 @@
 //! handed to the renderer's job, where the batches and the fronds read it.
 //!
 //! (Session 39) Its regions are placed on threads of their own, not the background pool, where a turn's batches of regions waited behind
-//! the trees' variants (100 to 400 ms each); the asks that came while it placed are placed together.
+//! the trees' variants (100 to 400 ms each).
+//!
+//! (Session 64) Those that wait are placed by lots, each given back as soon as it is there, the nearest to the eye first as it is then. All
+//! in one batch, the ground of a land seen for the first time waited for the last of two thousand regions.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -17,8 +20,47 @@ use rustc_hash::FxHashSet;
 use tp_scene::TerrainChunkJob;
 use tp_scene::scatter::{PlacedRegions, RegionAsks};
 
+/// The time a lot of regions is to take: those of a forest by a cliff take a hundred times those of a meadow, so their number follows it.
+const LOT_TIME: std::time::Duration = std::time::Duration::from_millis(25);
+const LOT_LEAST: usize = 16;
+const LOT_MOST: usize = 1024;
+
+/// The regions that wait for their turn.
+#[derive(Default)]
+struct Waiting {
+    regions: Vec<(i32, i32, Option<(i32, Vec<bool>)>)>,
+    /// The region the eye is over.
+    eye: [i32; 2],
+}
+
+impl Waiting {
+    fn add(&mut self, (asks, eye): (RegionAsks, [i32; 2])) {
+        self.eye = eye;
+        self.regions.extend(asks.full.into_iter().map(|(x, z)| (x, z, None)));
+        self.regions.extend(asks.lod.into_iter().map(|(x, z, key, rules)| (x, z, Some((key, rules)))));
+    }
+
+    /// The `n` nearest to the eye, taken out.
+    fn nearest(&mut self, n: usize) -> RegionAsks {
+        let [x, z] = self.eye;
+        let far = |r: &(i32, i32, Option<(i32, Vec<bool>)>)| (i64::from(r.0 - x)).pow(2) + (i64::from(r.1 - z)).pow(2);
+        let from = self.regions.len().saturating_sub(n);
+        if from > 0 {
+            self.regions.select_nth_unstable_by_key(from, |r| std::cmp::Reverse(far(r)));
+        }
+        let mut lot = RegionAsks::default();
+        for (x, z, key) in self.regions.drain(from..) {
+            match key {
+                None => lot.full.push((x, z)),
+                Some((key, rules)) => lot.lod.push((x, z, key, rules)),
+            }
+        }
+        lot
+    }
+}
+
 pub struct RegionThread {
-    to: Sender<RegionAsks>,
+    to: Sender<(RegionAsks, [i32; 2])>,
     from: Receiver<PlacedRegions>,
     /// The regions asked of it and not back yet (the third: their least dimension, -1 whole).
     asked: FxHashSet<(i32, i32, i32)>,
@@ -35,7 +77,7 @@ impl RegionThread {
         if job.spec.scatter.as_deref().is_none_or(|s| s.is_empty()) {
             return None;
         }
-        let (to, asks) = channel::<RegionAsks>();
+        let (to, asks) = channel::<(RegionAsks, [i32; 2])>();
         let (reply, from) = channel::<PlacedRegions>();
         let (spec, seed, prefabs, palette) = (job.spec.clone(), job.seed, job.prefabs.clone(), job.palette.clone());
         let (exclusions, parts) = (job.exclusions.clone(), job.relief_parts());
@@ -52,14 +94,28 @@ impl RegionThread {
                 let mut job = TerrainChunkJob::new(spec, seed, prefabs, palette);
                 job.set_relief_parts(parts);
                 job.exclusions = exclusions;
-                while let Ok(mut all) = asks.recv() {
-                    while let Ok(more) = asks.try_recv() {
-                        all.full.extend(more.full);
-                        all.lod.extend(more.lod);
+                let mut waiting = Waiting::default();
+                let mut lot = LOT_LEAST;
+                loop {
+                    if waiting.regions.is_empty() {
+                        let Ok(more) = asks.recv() else { break };
+                        waiting.add(more);
                     }
-                    let placed = pool.install(|| job.place_regions(&all));
+                    while let Ok(more) = asks.try_recv() {
+                        waiting.add(more);
+                    }
+                    let these = waiting.nearest(lot);
+                    let whole = these.full.len() + these.lod.len() == lot;
+                    let began = std::time::Instant::now();
+                    let placed = pool.install(|| job.place_regions(&these));
                     if reply.send(placed).is_err() {
                         break;
+                    }
+                    let took = began.elapsed();
+                    if took > 2 * LOT_TIME {
+                        lot = (lot / 2).max(LOT_LEAST);
+                    } else if whole && 2 * took < LOT_TIME {
+                        lot = (2 * lot).min(LOT_MOST);
                     }
                 }
             })
@@ -105,12 +161,47 @@ impl RegionThread {
         std::mem::take(&mut self.came)
     }
 
-    /// Ask it for those regions, but the ones it is placing already.
-    pub fn ask(&mut self, mut asks: RegionAsks) {
+    /// Ask it for those regions, but the ones it has been asked for already. `eye`: the region the eye is over.
+    pub fn ask(&mut self, mut asks: RegionAsks, eye: [i32; 2]) {
         asks.full.retain(|k| self.asked.insert((k.0, k.1, -1)));
         asks.lod.retain(|k| self.asked.insert((k.0, k.1, k.2)));
         if !asks.is_empty() {
-            let _ = self.to.send(asks);
+            let _ = self.to.send((asks, eye));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+    use tp_scene::{FsAssetSource, load_scene};
+
+    /// The eye gone elsewhere while hundreds of regions wait: those about it are not behind them.
+    #[test]
+    fn the_regions_about_the_eye_come_first() {
+        let scenes = FsAssetSource::new(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
+        let Ok(loaded) = load_scene("test-forest", &scenes) else { return };
+        let d = &loaded.description;
+        let mut job = TerrainChunkJob::new(d.terrain.clone().unwrap(), d.seed, d.prefabs.clone(), loaded.palette.clone());
+        let mut thread = RegionThread::start(&job).expect("a forest");
+        let square = |x: i32, z: i32, r: i32| RegionAsks { full: (-r..=r).flat_map(|i| (-r..=r).map(move |j| (x + i, z + j))).collect(), lod: Vec::new() };
+        thread.ask(square(20, 20, 12), [20, 20]);
+        thread.ask(square(-20, 0, 2), [-20, 0]);
+        let about = |k: &(i32, i32, i32)| (k.0 + 20).abs() <= 2 && k.1.abs() <= 2;
+        let began = std::time::Instant::now();
+        let mut before = None;
+        while !thread.asked.is_empty() {
+            assert!(began.elapsed().as_secs() < 120, "{} regions never back", thread.asked.len());
+            assert!(thread.take(&mut job));
+            if before.is_none() && !thread.asked.iter().any(about) {
+                before = Some(625 - thread.asked.len());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        println!("{} of the 625 others back with the 25 about the eye, all of them in {:.0} ms", before.unwrap(), began.elapsed().as_secs_f64() * 1e3);
+        assert!(before.unwrap() < 400);
+        let mid = [-19.5 * 1024.0, 0.0, 512.0];
+        assert!(job.regions_missing(&[(mid, mid, 0)]).is_empty(), "given to the job");
     }
 }
