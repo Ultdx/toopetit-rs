@@ -1003,6 +1003,12 @@ impl Running {
             self.frames.tell("most", self.gpu.renderer.tree_lod.most_parents.min(999) as f64);
             self.frames.tell("queue", self.gpu.renderer.tree_lod.coarse_left() as f64);
             self.frames.tell("fine", self.gpu.renderer.tree_lod.fine_parents.min(999) as f64);
+            // (what nodes were put off for this frame, the regions of plants to place, the rows the atlas has left)
+            let ([places, designs, others, tiles], regions, cleared) = self.gpu.renderer.tree_lod.take_waits();
+            for (n, v) in [("wait.places", places), ("wait.designs", designs + others), ("wait.tiles", tiles), ("regions", regions as u64), ("regions.cleared", cleared)] {
+                self.frames.tell(n, v as f64);
+            }
+            self.frames.tell("room", self.gpu.renderer.tree_lod.rows_room.min(999_999) as f64);
             for (n, v) in [("x", shaken.eye[0]), ("y", shaken.eye[1]), ("z", shaken.eye[2]), ("yaw", shaken.yaw), ("pitch", shaken.pitch)] {
                 self.frames.tell(n, v);
             }

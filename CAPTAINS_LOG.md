@@ -6067,6 +6067,10 @@ The regions of plants were placed all that waited at once, given back at the end
 regions, as what they cost asks), each given back at once, the nearest to the eye first as it is then (`region_thread.rs`).
 
 - The eye gone elsewhere with 625 regions waiting: the 25 about it come back after 7 others, after all of them before.
+- In a game, its eye put at once 270 m away over cut rock (28 s, twice each): the cliff sharp, 115,000 nodes between 4 and 8 s; before, in cubes of a metre for good, the nodes all but
+  stopped from the fourth second. Some 15,000 nodes are still wanted at its end, few of them made: not understood. The regions' cache too small was thought of, but made three times
+  smaller, `test-landscape` is whole all the same, 3 s later. A game's record of its frames (`TP_FRAMES`) now tells what its nodes are put off for (`wait.places`, `wait.designs`,
+  `wait.tiles`), the regions to place, and the rows the atlas has left (`room`).
 - The last asked first was tried by a game, and was worse: a node put off for its plants is asked again after others that are wanted less.
 - A jump of 1.7 km over `test-landscape` (112 rules; `tp-bench gpu --jump=x,z,high`), twice each: 17,300 and 15,000 nodes after 2.5 s, 14,000 and 12,400 before, and no half second without
   any (80 and 32 nodes before). The land is whole as late as before, 7 to 8 s. Over cliffs whose tiles take 15 ms, no difference: it waits for the tiles.

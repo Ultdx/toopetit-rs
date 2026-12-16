@@ -161,6 +161,11 @@ impl RegionThread {
         std::mem::take(&mut self.came)
     }
 
+    /// How many regions asked of it are not given to the job yet.
+    pub fn waiting(&self) -> usize {
+        self.asked.len()
+    }
+
     /// Ask it for those regions, but the ones it has been asked for already. `eye`: the region the eye is over.
     pub fn ask(&mut self, mut asks: RegionAsks, eye: [i32; 2]) {
         asks.full.retain(|k| self.asked.insert((k.0, k.1, -1)));

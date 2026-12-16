@@ -1905,6 +1905,17 @@ impl RenderTreeLod {
         Ok(integrated)
     }
 
+    /// What nodes were put off for since the last call: their plants' places, then their plants' designs (two ways), their tiles of a given relief; then the regions
+    /// of plants still to be placed, and how many times those held were too many and half of them let go. For a game's record of its frames (`TP_FRAMES`): what a land that stays coarse waits for.
+    pub fn take_waits(&mut self) -> ([u64; 4], usize, u64) {
+        let Some(rt) = self.terrain.as_mut() else { return ([0; 4], 0, 0) };
+        #[cfg(not(target_arch = "wasm32"))]
+        let regions = rt.region_thread.as_ref().map_or(0, |t| t.waiting());
+        #[cfg(target_arch = "wasm32")]
+        let regions = 0;
+        (std::mem::take(&mut rt.waits), regions, rt.job.region_clears)
+    }
+
     /// The wants still waiting that the eye sees too coarse (over twice the detail asked): how late the world is on the walk.
     pub fn coarse_left(&self) -> usize {
         let walked = self.want_queue[self.want_next.min(self.want_queue.len())..].partition_point(|w| w.0 >= SEEN_COARSE);
