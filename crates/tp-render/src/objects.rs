@@ -617,12 +617,14 @@ impl ObjectTreeEntry {
             kind = self.shown(k, kind as u8) as i32;
         }
         store.kind[id] = kind;
+        // (`put_cells`: those packed since they were sent go with the cells they were made of. Left there, they were sent again in place of
+        // the new ones: a hole dug in an object seen for a while showed its rock as it was)
         if kind >= 0 {
-            store.bricks.remove(&id);
+            store.put_cells(id, None);
             store.normals.remove(&id);
         } else {
             let cells = self.cells_shown(k, key).expect("a detailed brick has cells").into_owned();
-            store.bricks.insert(id, Arc::from(cells));
+            store.put_cells(id, Some(cells));
             // (a selection's walk: its normals made with the others it gives at its end, on all threads)
             if self.deferred.is_some() && self.smooth_mode >= 0 && !self.normals_kept(k).contains_key(&key) {
                 store.normals.remove(&id);
@@ -1269,6 +1271,10 @@ impl ObjectTreeEntry {
                 if let Some(id) = self.find(store, k, key) {
                     if changed.contains(&key) || store.kind[id] < 0 {
                         self.assign_node(store, id, k, key, palette);
+                        // (of one matter until then, it has finer nodes to show now: selected again, though the eye stays where it is)
+                        if k > 0 && store.kind[id] < 0 && store.child[id] == 0 {
+                            self.last_eye = None;
+                        }
                     }
                 }
             }
@@ -1389,6 +1395,10 @@ impl ObjectTreeEntry {
                 if let Some(id) = self.find(store, k, key) {
                     if changed.contains(&key) || store.kind[id] < 0 {
                         self.assign_node(store, id, k, key, palette);
+                        // (of one matter until then, it has finer nodes to show now: selected again, though the eye stays where it is)
+                        if k > 0 && store.kind[id] < 0 && store.child[id] == 0 {
+                            self.last_eye = None;
+                        }
                     }
                 }
             }
@@ -2529,6 +2539,68 @@ mod brick_edit_tests {
             assert_eq!(level(&a.levels[k]), level(&b.levels[k]), "level {}", k + 1);
         }
         assert_eq!(a.volume.solid_count, b.volume.solid_count);
+    }
+
+    /// A hole dug in an object seen for a while, its nodes' cells sent and packed since: each node drawn has the cells the object has now, and the
+    /// rock laid bare is drawn as finely as that of the same object built whole, from an eye that did not move.
+    #[test]
+    fn a_hole_dug_in_an_object_whose_cells_are_packed_is_drawn() {
+        let palette = Palette::new();
+        let mut store = BrickTree::new(0, IVec3::ONE, IVec3::ZERO);
+        let mut v = SparseVolume::new(IVec3::new(128, 128, 96));
+        for z in 0..6 {
+            for y in 0..8 {
+                for x in 0..8 {
+                    v.set_uniform(BrickKey::new(x, y, z), 2);
+                }
+            }
+        }
+        let eye = [64.0, 64.0, 250.0];
+        let drawn = |e: &ObjectTreeEntry, store: &BrickTree| {
+            let (mut nodes, mut stack) = (Vec::new(), vec![(e.root, e.r_level, 0u32, 0u32, 0u32)]);
+            while let Some((id, k, bx, by, bz)) = stack.pop() {
+                let key = BrickKey::new(bx, by, bz);
+                if store.kind[id] < 0 {
+                    let cells: Vec<u8> = (0..BRICK_CELLS).map(|i| store.cell(id, i).expect("a detailed node's cells")).collect();
+                    assert!(cells == e.cells_shown(k, key).unwrap().to_vec(), "node {k} {:?} shows other cells than the object's", key.coords());
+                }
+                nodes.push((k, key.coords(), store.kind[id]));
+                let c = store.child[id];
+                if c > 0 {
+                    for (o, &[ox, oy, oz]) in OCT.iter().enumerate() {
+                        stack.push((c as usize + o, k - 1, 2 * bx + ox, 2 * by + oy, 2 * bz + oz));
+                    }
+                }
+            }
+            nodes.sort_unstable();
+            nodes
+        };
+        let mut a = ObjectTreeEntry::from_volume("a".into(), v.clone(), [0.0; 3], DQuat::IDENTITY, None, &mut store, &palette).unwrap();
+        a.select(&mut store, eye, 0.005, 0.0, &palette, None);
+        // (a first hole, sent then packed as `pack_sent` does, then a second one across it)
+        for (center, radius) in [([60, 60, 96], 20), ([70, 66, 90], 22)] {
+            let ids: Vec<usize> = store.bricks.keys().copied().collect();
+            for id in ids {
+                let cells = Arc::clone(&store.bricks[&id]);
+                let packed = tp_voxel::PackedCells::of(&cells);
+                store.keep_packed(id, &cells, packed);
+            }
+            for (x, y, z) in (0..128).flat_map(|x| (0..128).flat_map(move |y| (0..96).map(move |z| (x, y, z)))) {
+                let d: i32 = [x, y, z].iter().zip(center).map(|(v, c): (&i32, i32)| (v - c) * (v - c)).sum();
+                if d < radius * radius {
+                    v.set(x, y, z, 0);
+                }
+            }
+            let edits = brick_edits(&a.volume, &v);
+            assert!(edits.len() > 4);
+            a.edit_bricks(edits, &mut store, &palette);
+            a.select(&mut store, eye, 0.005, 0.0, &palette, None);
+            let mut b = ObjectTreeEntry::from_volume("b".into(), v.clone(), [0.0; 3], DQuat::IDENTITY, None, &mut store, &palette).unwrap();
+            b.select(&mut store, eye, 0.005, 0.0, &palette, None);
+            let (now, whole) = (drawn(&a, &store), drawn(&b, &store));
+            assert!(now.iter().filter(|n| n.0 == 0 && n.2 < 0).count() > 4, "its hole is seen by its finest bricks");
+            assert_eq!(now, whole);
+        }
     }
 
     /// The normals made first on all threads (`make_wanted_normals`, the load's) are those the selection from the same eye makes, no more,
