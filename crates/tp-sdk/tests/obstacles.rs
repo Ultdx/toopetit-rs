@@ -48,7 +48,9 @@ enum Kind {
 
 impl Kind {
     fn of(id: &str) -> Option<Self> {
-        let (what, n) = id.rsplit_once('-')?;
+        // (a low wall: its height, then how thick it is)
+        let low = id.strip_prefix("wall-low-").and_then(|n| n.split('-').next()).map(|n| format!("wall-thin-{n}"));
+        let (what, n) = low.as_deref().unwrap_or(id).rsplit_once('-')?;
         let n: f64 = n.parse().ok()?;
         Some(match what {
             "step" | "wall-thick" | "wall-thin" | "wall-two" | "ledges" | "pickets" => Self::Over(n / 100.0),

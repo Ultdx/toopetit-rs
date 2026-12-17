@@ -6,14 +6,20 @@ mod common;
 use common::*;
 use glam::DVec3;
 use tp_physics::{Medium, Swim};
-use tp_sdk::game::character::{CharacterController, ClimbLimits, character_state};
+use tp_sdk::game::character::{CharacterController, ClimbLimits, character_state, low_obstacles};
 use tp_sdk::game::characters::spawn_character;
 use tp_sdk::game::input::Controls;
+use tp_world::VoxelWorld;
 
 /// A character from `at` going toward +x or -x for `seconds`, its frames `lag` steps on their way: the mediums its server had it in, those its
 /// own client and the other one saw, how far its client was off at most once it had begun (m), and what its foresight was corrected by (m).
 fn goes(at: [f64; 2], x: f64, seconds: usize, lag: u64) -> Option<([Vec<Medium>; 3], f64, f64)> {
-    let id = "test-shore";
+    sent("test-shore", at, x * std::f64::consts::FRAC_PI_2, seconds, lag).map(|(was, worst, corrected, _)| (was, worst, corrected))
+}
+
+/// That in scene `id`, its way `yaw`; and how far from where its foot is put down on what it goes over, or past it, the
+/// other client ever has one, at most (m).
+fn sent(id: &str, at: [f64; 2], yaw: f64, seconds: usize, lag: u64) -> Option<([Vec<Medium>; 3], f64, f64, f64)> {
     let loaded = scene(id)?;
     let mut g = Game::playing(&loaded, id);
     g.lag = lag;
@@ -25,13 +31,15 @@ fn goes(at: [f64; 2], x: f64, seconds: usize, lag: u64) -> Option<([Vec<Medium>;
     let y = g.server_world.terrain.ground_height_m(at[0], at[1]);
     spawn_character(&mut g.clients[0].1, "player", "human", Some("idle"), DVec3::new(at[0], y + 0.02, at[1]), 0.0).expect("spawned in the mirror");
     let mut ch = CharacterController::new("player");
-    ch.hoist = Some(2.2);
+    (ch.hoist, ch.traverse) = (Some(2.2), low_obstacles());
     ch.climb = Some(ClimbLimits { pace: 0.9, most: Some(6.0) });
     ch.swim = Some(Swim { depth: 1.25, surface: 1.3, under: 1.1, sprint: 2.0 });
     let mut was: [Vec<Medium>; 3] = Default::default();
     let (mut worst, mut past) = (0.0f64, std::collections::VecDeque::new());
-    for k in 0..(1 + seconds) * 60 {
-        let c = if k < 60 { Controls::default() } else { Controls { forward: 1.0, yaw: x * std::f64::consts::FRAC_PI_2, ..Default::default() } };
+    let (mut stood, mut last, mut seen, mut still) = (Vec::new(), Vec::new(), Vec::<DVec3>::new(), [0; 2]);
+    // (and the time the last of it takes to come)
+    for k in 0..(1 + seconds) * 60 + 5 * lag as usize {
+        let c = if k < 60 { Controls::default() } else { Controls { forward: 1.0, yaw, ..Default::default() } };
         ch.before_step(&mut g.clients[0].1, &c).expect("its character");
         g.step(1);
         ch.after_step(&g.clients[0].1);
@@ -50,6 +58,19 @@ fn goes(at: [f64; 2], x: f64, seconds: usize, lag: u64) -> Option<([Vec<Medium>;
         if past.len() > lag as usize + 8 {
             past.pop_front();
         }
+        // (where its first foot is put, on it or past it, on its own computer; and all the places the other has its feet in. The foot that stands before it is
+        // where it was as each saw it begin: some centimetres apart)
+        let ankles = |w: &VoxelWorld, id: &str| w.model_actors.list.iter().find(|a| a.id == id).unwrap().ankles();
+        let own = ankles(&g.clients[0].1, "player");
+        if of[1].as_ref().unwrap().cross.is_some_and(|c| c.share() > 0.6) {
+            // (there for four steps at least: not one that only slows as it comes down)
+            for (i, (a, b)) in own.iter().zip(&last).enumerate() {
+                still[i] = if a.distance(*b) < 0.004 { still[i] + 1 } else { 0 };
+                stood.extend((still[i] >= 4).then_some(*a));
+            }
+        }
+        last = own;
+        seen.extend(ankles(&g.clients[1].1, "player__1"));
         let server = of[0].as_ref().unwrap().feet;
         worst = worst.max(past.iter().map(|p| p.distance(server)).fold(f64::INFINITY, f64::min));
     }
@@ -57,9 +78,11 @@ fn goes(at: [f64; 2], x: f64, seconds: usize, lag: u64) -> Option<([Vec<Medium>;
     for (w, id) in [(&g.server_world, "player__1"), (&g.clients[0].1, "player"), (&g.clients[1].1, "player__1")] {
         assert!(w.model_actors.list.iter().find(|a| a.id == id).unwrap().footing.is_some(), "{id}'s feet");
     }
+    let apart = stood.iter().map(|s: &DVec3| seen.iter().map(|p| p.distance(*s)).fold(f64::INFINITY, f64::min)).fold(0.0, f64::max);
     let m = g.clients[0].1.mirror.as_ref().unwrap();
+    println!("{} places stood in; from {at:?}", stood.len());
     println!("from {at:?}, {lag} steps of lag: {was:?}, {worst:.3} m off at most, {} corrections of {:.3} m together", m.corrections, m.corrected_m);
-    Some((was, worst, m.corrected_m))
+    Some((was, worst, m.corrected_m, apart))
 }
 
 #[test]
@@ -70,6 +93,22 @@ fn a_clients_character_climbs_where_its_server_has_it() {
             assert_eq!(w[..], [Medium::Ground, Medium::Climbing], "{who}, {lag} steps of lag");
         }
         assert!(worst < 0.05 && corrected < 0.3, "{worst} m off, {corrected} m of corrections");
+    }
+}
+
+/// Onto a step of 50 cm and over a wall as high (`scenes/test-obstacles.json`), running: told to another client with where it goes over it, its feet there as on
+/// its own computer.
+#[test]
+fn a_clients_character_goes_over_a_low_obstacle_as_its_server_has_it() {
+    for (at, what) in [([4.0, -3.4], "a step"), ([-6.0, -21.8], "a wall")] {
+        for lag in [0, 5] {
+            let Some((was, worst, corrected, apart)) = sent("test-obstacles", at, 0.0, 1, lag) else { return };
+            for (w, who) in was.iter().zip(["the server", "its client", "another client"]) {
+                assert!(w.starts_with(&[Medium::Ground, Medium::Crossing, Medium::Ground]) && !w.contains(&Medium::Hoisting), "{what}, {who}, {lag} steps of lag: {w:?}");
+            }
+            println!("{what}, {lag} steps of lag: {worst:.3} m off, {corrected:.3} m of corrections, the other has its foot {apart:.3} m from where it is put");
+            assert!(worst < 0.08 && corrected < 0.3 && apart < 0.03, "{what}: {worst} m off, {corrected} m of corrections, its feet {apart} m from those it has");
+        }
     }
 }
 

@@ -14,6 +14,7 @@
 
 use glam::DVec3;
 
+use crate::crossing::{self, Cross, TRAVERSES, Traverse};
 use crate::walker::{WITHIN, WalkerQueries, WalkerState, advance};
 
 /// Where a walker is, and what holds it there.
@@ -30,6 +31,8 @@ pub enum Medium {
     Swimming,
     /// Its head under water.
     Diving,
+    /// Going over something without stopping, whatever it is asked meanwhile (`crossing`).
+    Crossing,
 }
 
 /// How it climbs a wall: how fast (m/s), and how high at most over the ground or the water it last left (m).
@@ -73,6 +76,11 @@ pub struct Moves {
     pub hoist: Option<f64>,
     pub climb: Option<Climb>,
     pub swim: Option<Swim>,
+    /// What it goes over without stopping, the first that fits taken (`crossing`), and what it is going over.
+    pub traverse: [Option<Traverse>; TRAVERSES],
+    pub cross: Option<Cross>,
+    /// The steps it has been on its feet since the last.
+    pub(crate) rested: u32,
     /// Told before each step: how high the water's surface is over it (world m; none there), and which way it is asked to go up or down, in
     /// water and on a wall (-1 to 1).
     pub water: Option<f64>,
@@ -82,9 +90,9 @@ pub struct Moves {
     pub wall: Option<[f64; 2]>,
     pub haul: Option<Haul>,
     /// How high the ground or the water was that it last left.
-    left: f64,
+    pub(crate) left: f64,
     /// The steps it has been held by a wall it is asked to go against, and where it was some of them ago.
-    pressed: u32,
+    pub(crate) pressed: u32,
     since: DVec3,
     /// Whether a slope too steep for it held it meanwhile.
     sloped: bool,
@@ -140,7 +148,7 @@ const COMES_UP: f64 = 0.7;
 impl Moves {
     /// Whether its game lets it do any of these.
     fn any(&self) -> bool {
-        self.hoist.is_some() || self.climb.is_some() || self.swim.is_some()
+        self.hoist.is_some() || self.climb.is_some() || self.swim.is_some() || self.traverse.iter().any(Option::is_some)
     }
 
     /// The highest ledge it goes over, over its feet, `climbing` or where it may climb: at least what its chest is over, or it would hang under the
@@ -156,7 +164,7 @@ impl Moves {
     }
 }
 
-fn way([x, z]: [f64; 2]) -> DVec3 {
+pub(crate) fn way([x, z]: [f64; 2]) -> DVec3 {
     DVec3::new(x, 0.0, z)
 }
 
@@ -186,6 +194,10 @@ pub(crate) fn step(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) -> 
     }
     if w.moves.haul.is_some() {
         haul(w, dt);
+        return true;
+    }
+    if w.moves.cross.is_some() || (w.moves.traverse[0].is_some() && crossing::begins(w, q)) {
+        crossing::step(w, dt);
         return true;
     }
     if w.moves.medium == Medium::Climbing {
@@ -483,7 +495,7 @@ fn ledge(w: &WalkerState, q: &mut impl WalkerQueries, face: &Face, most: f64) ->
 
 /// Where its feet would be, standing about a place of the ground: none where it would not hold, or has no room. `to`: the way it comes.
 /// `foot`: how wide it stands (its radius, or less).
-fn standing(w: &WalkerState, q: &mut impl WalkerQueries, at: DVec3, to: [f64; 2], foot: f64) -> Option<DVec3> {
+pub(crate) fn standing(w: &WalkerState, q: &mut impl WalkerQueries, at: DVec3, to: [f64; 2], foot: f64) -> Option<DVec3> {
     let e = 0.6 * foot;
     let (ahead, side) = (way(to) * e, way([-to[1], to[0]]) * e);
     let over = w.step_height + 0.05;

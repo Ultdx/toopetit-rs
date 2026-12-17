@@ -475,7 +475,8 @@ impl VoxelWorld {
         for i in 0..self.model_actors.list.len() {
             let a = &mut self.model_actors.list[i];
             // (its own stepped already)
-            if a.footing.is_some() && !own.contains(&a.id) && (DVec3::from_array(a.p) - focus).with_y(0.0).length() < crate::model_actors::FAR {
+            let near = (DVec3::from_array(a.p) - focus).with_y(0.0).length() < crate::model_actors::FAR;
+            if a.footing.is_some() && !own.contains(&a.id) && (near || a.goes_over()) {
                 a.find_its_feet(&self.static_matter, dt);
             }
             if self.model_actors.list[i].riding.is_none() {

@@ -15,7 +15,8 @@ use web_time::Instant;
 
 use crate::codec::{FrameError, Read, Reader, Writer};
 use crate::poses::{ReadPose, read_pose, spin_by};
-use crate::protocol::{Header, Hello, PROTOCOL_VERSION, Welcome, client_tag, kind, server_tag, single, stance_of};
+use crate::protocol::{CROSSING, Header, Hello, PROTOCOL_VERSION, Welcome, client_tag, kind, read_cross, server_tag, single, stance_of};
+use tp_world::model_actors::Stance;
 use crate::transport::Connection;
 use crate::vehicles::{DriveForesight, Heard, Motion, VehicleMade, read_state};
 use crate::wire::{ObjRef, mode_of, write_command};
@@ -815,6 +816,7 @@ impl NetClient {
                     let aim = if flags & 16 != 0 { Some([f64::from(r.f32()?), f64::from(r.f32()?)]) } else { None };
                     let limbs = if flags & 32 != 0 { [r.varint()?, r.varint()?] } else { [0; 2] };
                     let stance = if flags & 64 != 0 { [r.u8()?, r.u8()?, r.u8()?] } else { [u8::from(flags & 2 == 0), 255, 255] };
+                    let cross = if stance[0] == CROSSING { Some(read_cross(r, p)?) } else { None };
                     let vy = if flags & 128 != 0 { r.svarint()? as f64 / 100.0 } else { 0.0 };
                     let s = ActorState {
                         p,
@@ -825,7 +827,7 @@ impl NetClient {
                         ragdoll: flags & 1 != 0,
                         riding,
                         grounded: flags & 2 != 0,
-                        stance: stance_of(stance, vy).ok_or(FrameError("a character's stance"))?,
+                        stance: Stance { cross, ..stance_of(stance, vy).ok_or(FrameError("a character's stance"))? },
                         footing,
                         capsule,
                         from,

@@ -16,7 +16,7 @@ use web_time::Instant;
 
 use crate::codec::{Reader, Writer, packed};
 use crate::poses::{BookPose, Reckoning, SentPose, pose_rate, write_pose};
-use crate::protocol::{Header, Hello, NetLimits, PROTOCOL_VERSION, Welcome, client_tag, clean_nickname, kind, server_tag, single, stance_bytes};
+use crate::protocol::{CROSSING, Header, Hello, NetLimits, PROTOCOL_VERSION, Welcome, client_tag, clean_nickname, kind, server_tag, single, stance_bytes, write_cross};
 use crate::transport::{Connection, Listener};
 use crate::vehicles::{PartMade, VehicleMade, write_state};
 use crate::wire::{ObjRef, WireNames, is_owned, local_name, own_name, read_command, write_mode};
@@ -2062,6 +2062,9 @@ impl NetServer {
                     }
                     if off {
                         k.stance.iter().for_each(|&b| w.u8(b));
+                        if let Some(c) = a.stance.cross.filter(|_| k.stance[0] == CROSSING) {
+                            write_cross(w, &c);
+                        }
                     }
                     if vy != 0 {
                         w.svarint(vy);

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use slotmap::SlotMap;
 use tp_math::{hypot2, hypot3, js_cos, js_sin};
-use tp_physics::{Character, Climb, Medium, ObjectId, PhysicsEngine, StaticMatter, Swim, WalkerInput, WalkerState, walk_step};
+use tp_physics::{CROSSED_HEIGHT, Character, Climb, Cross, Gesture, Medium, ObjectId, PhysicsEngine, StaticMatter, Swim, TRAVERSES, Traverse, WalkerInput, WalkerState, walk_step};
 use tp_scene::models::feet::{FootPlace, Leg};
 use tp_scene::models::gltf::js_hypot;
 use tp_scene::models::pose::{PartFrames, Poser, decode_skeleton, multiply_q, part_pose, rotate_to, yaw_q};
@@ -414,10 +414,12 @@ pub struct MoveLimits {
     pub hoist: Option<f64>,
     pub climb: Option<Climb>,
     pub swim: Option<Swim>,
+    /// What it goes over without stopping (`traverse`), the first that fits.
+    pub traverse: [Option<Traverse>; TRAVERSES],
 }
 
 /// The limits a command may carry, by their names.
-const MOVE_LIMITS: [&str; 3] = ["hoist", "climb", "swim"];
+const MOVE_LIMITS: [&str; 4] = ["hoist", "climb", "swim", "traverse"];
 
 impl MoveLimits {
     /// Those a command names changed.
@@ -445,6 +447,34 @@ impl MoveLimits {
                 Some(Swim { depth: number(&v["depth"], "swim.depth", 0.3, 4.0)?, surface, under: or("under", "swim.under")?, sprint: or("sprint", "swim.sprint")? })
             };
         }
+        if let Some(v) = given("traverse") {
+            to.traverse = [None; TRAVERSES];
+            let lines = match v {
+                Value::Null => &[][..],
+                Value::Array(a) if a.len() <= TRAVERSES => a,
+                _ => return Err(format!("Actor {id}: traverse: a list of {TRAVERSES} gestures at most expected")),
+            };
+            for (line, v) in to.traverse.iter_mut().zip(lines) {
+                let gesture = match v["gesture"].as_str() {
+                    Some("stride") => Gesture::Stride,
+                    Some("step-over") => Gesture::StepOver,
+                    _ => return Err(format!("Actor {id}: traverse.gesture: \"stride\" or \"step-over\" expected")),
+                };
+                // (from and to, each end with its own default: what is not told is not bounded)
+                let range = |k: &str, hi: f64, or: [f64; 2]| -> Result<[f64; 2], String> {
+                    let Some(r) = v.get(k).filter(|r| !r.is_null()) else { return Ok(or) };
+                    let end = |i: usize, or: f64| r.get(i).filter(|n| !n.is_null()).map_or(Ok(or), |n| number(n, &format!("traverse.{k}"), 0.0, hi));
+                    Ok([end(0, 0.0)?, end(1, f64::INFINITY)?])
+                };
+                let thick = if gesture == Gesture::Stride { [0.4, f64::INFINITY] } else { [0.0, 0.4] };
+                *line = Some(Traverse {
+                    gesture,
+                    height: range("height", CROSSED_HEIGHT, [0.35, 0.6])?,
+                    thick: range("thick", 100.0, thick)?,
+                    pace: range("pace", 100.0, [0.0, f64::INFINITY])?,
+                });
+            }
+        }
         *self = to;
         Ok(())
     }
@@ -463,6 +493,80 @@ pub struct Footing {
     /// Its root at the last step, and how fast it goes (m/s).
     root: Option<DVec3>,
     pace: f64,
+    /// Where they go over something (`Cross`), until they are its clip's again.
+    over: Option<Over>,
+}
+
+/// The feet of a character that goes over something: one stands before it while the other goes onto it or behind it, then follows. Each is where it is by how
+/// far the body has come: put down, it stays there. Along its way, over where it began and aside (m), its ankles.
+#[derive(Debug, Clone)]
+struct Over {
+    cross: Cross,
+    /// The leg that goes first, and where each was as it began.
+    first: usize,
+    were: [DVec3; 2],
+    /// How much of their places is taken (0 to 1).
+    share: f64,
+}
+
+/// How long its feet take to their first places, and to its clip's after (s).
+const OVER_COMES: f64 = 0.08;
+const OVER_GOES: f64 = 0.16;
+/// Its toes and its heel from its ankle (m), how near the face it stands, how far its foot is put down on what it goes onto, and behind what it goes over.
+const TOES: f64 = 0.17;
+const HEEL: f64 = 0.08;
+const BEFORE: f64 = 0.25;
+const PUT_ON: f64 = 0.16;
+const PUT_PAST: f64 = 0.18;
+/// How far over an edge its soles go, the corners of its way not counted, and how far about each these are rounded (m).
+const CLEAR: f64 = 0.09;
+const ROUND: f64 = 0.14;
+
+impl Over {
+    /// Where leg `i`'s ankle is (along, over, aside) when the body has come `x` m; `rest`: where it is under a body that stands.
+    fn foot(&self, i: usize, x: f64, rest: DVec3) -> DVec3 {
+        let c = &self.cross;
+        let stride = c.gesture == Gesture::Stride;
+        let far = c.face + if stride { f64::INFINITY } else { c.thick };
+        // (the first one down when the body is nearly over it)
+        let (put, down) = if stride { (c.face + PUT_ON, c.face - 0.14) } else { (far + PUT_PAST, far - 0.06) };
+        let down = down.max(0.35 * c.long);
+        let (from, to, u) = if i == self.first {
+            (self.were[i], put, x / down)
+        } else {
+            let stands = self.were[i].x.min(c.face - BEFORE);
+            // (at a walk once the first is down; at a run before, both off the ground for a moment)
+            let leaves = (stands + 0.3).max(0.9 * down - 0.2 * (c.pace - 1.5).clamp(0.0, 2.5)).min(c.long - 0.3);
+            (DVec3::new(stands, rest.y, self.were[i].z), c.long + 0.2, (x - leaves) / (c.long - leaves))
+        };
+        if u <= 0.0 {
+            return from;
+        }
+        // Its way: up before the face, over the top, down behind it or onto it; its corners rounded.
+        let top = c.high + CLEAR + rest.y;
+        let mut way = [[from.x, from.y], [(c.face - TOES).max(from.x - 0.1), top], [far + HEEL, top], [to, c.lands + rest.y]];
+        if stride {
+            way[2] = way[3];
+        }
+        let long = way.windows(2).map(|p| (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]));
+        let long: [f64; 3] = std::array::from_fn(|k| long.clone().nth(k).unwrap());
+        let total: f64 = long.iter().sum();
+        let at = |mut s: f64| {
+            for (k, l) in long.iter().enumerate() {
+                if s <= *l || k == 2 {
+                    let share = if *l > 0.0 { (s / l).min(1.0) } else { 1.0 };
+                    return [0, 1].map(|i| way[k][i] + (way[k + 1][i] - way[k][i]) * share);
+                }
+                s -= l;
+            }
+            way[3]
+        };
+        let u = u.min(1.0);
+        let s = 0.5 * (u + u * u * (3.0 - 2.0 * u)) * total;
+        let round = ROUND.min(s).min(total - s);
+        let [along, high] = (-3..=3).map(|k| at(s + round * k as f64 / 3.0)).fold([0.0; 2], |m, p| [m[0] + p[0] / 7.0, m[1] + p[1] / 7.0]);
+        DVec3::new(along, high, from.z + (rest.x - from.z) * s / total)
+    }
 }
 
 /// The height a character is drawn at, which follows its walker's in a tenth of a second: on broken rock the walker goes up and down by 4 to 11 cm from a step to
@@ -527,7 +631,7 @@ const FOOT_PACES: [f64; 2] = [1.6, 4.0];
 impl Footing {
     fn of(s: &tp_scene::models::skeleton::SkeletonData) -> Option<Self> {
         let legs = tp_scene::models::feet::legs_of(s);
-        (!legs.is_empty()).then(|| Self { places: vec![FootPlace::default(); legs.len()], eased: Eased::default(), under: vec![0.0; legs.len()], legs, down: 0.0, root: None, pace: 0.0 })
+        (!legs.is_empty()).then(|| Self { places: vec![FootPlace::default(); legs.len()], eased: Eased::default(), under: vec![0.0; legs.len()], legs, down: 0.0, root: None, pace: 0.0, over: None })
     }
 }
 
@@ -541,11 +645,13 @@ pub struct Stance {
     pub hoist: Option<f64>,
     /// How fast it goes up (m/s).
     pub vy: f64,
+    /// What it is going over without stopping.
+    pub cross: Option<Cross>,
 }
 
 impl Stance {
     fn of(w: &WalkerState) -> Self {
-        Self { medium: w.moves.medium, wall: w.moves.wall, hoist: w.moves.hoisting(), vy: w.vy }
+        Self { cross: w.moves.cross, medium: w.moves.medium, wall: w.moves.wall, hoist: w.moves.hoisting(), vy: w.vy }
     }
 }
 
@@ -863,6 +969,10 @@ impl ModelActor {
         let w = if self.fade_left > 0.0 && self.fade > 0.0 { 1.0 - self.fade_left / self.fade } else { 1.0 };
         self.poses_with(self.clip, self.time, from, self.from_time, w, self.p, self.yaw, self.aim, tick as f64)
     }
+    /// Whether its feet are being put over something, or coming back from it.
+    pub(crate) fn goes_over(&self) -> bool {
+        self.stance.cross.is_some() || self.footing.as_ref().is_some_and(|f| f.over.is_some())
+    }
     /// Its feet put on the ground from now on, or left where its clips have them (a model whose legs are not found: always).
     pub fn set_footing(&mut self, on: bool) {
         if on != self.footing.is_some() {
@@ -919,7 +1029,7 @@ impl ModelActor {
                     (sum, n) = (sum + a + b, n + 2.0);
                     s.clamp(-SOLE_SLOPE, SOLE_SLOPE)
                 });
-                *to = FootPlace { lift: sum / n * share, slope: slopes.map(|s| s * share) };
+                *to = FootPlace { lift: sum / n * share, slope: slopes.map(|s| s * share), ..Default::default() };
             }
         }
         for (is, to) in f.under.iter_mut().zip(&to) {
@@ -934,8 +1044,30 @@ impl ModelActor {
             is.lift = under + f.down - f.eased.over * share;
             (0..2).for_each(|k| is.slope[k] += (to.slope[k] - is.slope[k]) * come);
         }
+        // Over something: where it goes over it, then little by little its clip's.
+        let (q, drawn) = (DQuat::from_array(yaw_q(self.yaw)), root + DVec3::Y * (f.eased.over - f.down));
+        let held = self.stance.cross.filter(|_| f.legs.len() == 2 && !self.ragdoll);
+        if let Some(c) = held.filter(|c| f.over.as_ref().is_none_or(|o| o.cross.from != c.from)) {
+            let were = [0, 1].map(|i| {
+                let p = drawn + q * ps.head(f.legs[i].foot, self.data.scale) - c.from;
+                DVec3::new(p.x * c.dir[0] + p.z * c.dir[1], p.y, p.x * c.dir[1] - p.z * c.dir[0])
+            });
+            f.over = Some(Over { cross: c, first: usize::from(were[1].x < were[0].x), were, share: 0.0 });
+        }
+        if let Some(o) = f.over.as_mut() {
+            o.share = (o.share + if held.is_some() { dt / OVER_COMES } else { -dt / OVER_GOES }).clamp(0.0, 1.0);
+            let c = o.cross;
+            let x = (root.x - c.from.x) * c.dir[0] + (root.z - c.from.z) * c.dir[1];
+            for (i, (leg, is)) in f.legs.iter().zip(&mut f.places).enumerate() {
+                let at = o.foot(i, x, ps.rest(leg.foot, self.data.scale));
+                (is.at, is.share) = (q.inverse() * (c.at(at.x, at.y, at.z) - drawn), o.share);
+            }
+            if o.share == 0.0 {
+                f.over = None;
+            }
+        }
         // (there, or nearly: where its clips have them, to the bit)
-        if share == 0.0 && f.down < 1e-4 && f.places.iter().all(FootPlace::none) {
+        if share == 0.0 && f.over.is_none() && f.down < 1e-4 && f.places.iter().all(FootPlace::none) {
             f.down = 0.0;
             f.under.fill(0.0);
             f.places.iter_mut().for_each(|p| *p = FootPlace::default());
@@ -2008,6 +2140,8 @@ impl ModelActors {
             a.walk([dir[0] * share, dir[1] * share], pace, dt);
             if !a.heading.is_nan() {
                 a.turn_to(a.heading, dt);
+            } else if let Some(c) = a.stance.cross {
+                a.turn_along(c.dir, dt);
             } else if let Some(out) = a.stance.wall {
                 // (to the wall it is on, whichever way it goes along it)
                 a.turn_along([-out[0], -out[1]], dt);
@@ -2067,7 +2201,7 @@ impl ModelActors {
             let mut q = StaticWalkerQueries { cursor: w.statics.cursor() };
             b.state.max_slope = a.max_slope.map_or(f64::INFINITY, |d| d.to_radians().tan());
             let m = &mut b.state.moves;
-            (m.hoist, m.climb, m.swim, m.rise) = (a.moves.hoist, a.moves.climb, a.moves.swim, a.rise);
+            (m.hoist, m.climb, m.swim, m.traverse, m.rise) = (a.moves.hoist, a.moves.climb, a.moves.swim, a.moves.traverse, a.rise);
             m.water = w.waters.get(&a.id).copied();
             walk_step(&mut b.state, &mut q, dt);
             a.stance = Stance::of(&b.state);
@@ -2100,7 +2234,8 @@ impl ModelActors {
         if let Some(b) = a.body.as_mut() {
             b.far = far;
         }
-        if !far {
+        // (seen from afar, its feet are its clip's, but for those it is putting over something: left there, they would stay so)
+        if !far || a.goes_over() {
             a.find_its_feet(w.statics, dt);
         }
         if !far || (tick + k as u64) % FAR_EVERY == 0 {
