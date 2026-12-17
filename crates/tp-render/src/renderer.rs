@@ -1095,8 +1095,8 @@ impl VoxelRenderer {
             }
             // (the far forests, where no scattered object is stamped)
             if self.options.far_canopy {
-                let rules = rt.job.canopy_rules();
-                rt.gpu_gen.set_canopy(&rules, crate::tree_lod::STAMPED_MOST + 1);
+                let (rules, water) = (rt.job.canopy_rules(), rt.job.water_zone());
+                rt.gpu_gen.set_canopy(&rules, water, crate::tree_lod::STAMPED_MOST + 1);
             }
         }
         self.flag_crowns(queue);

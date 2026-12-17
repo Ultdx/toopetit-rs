@@ -304,10 +304,14 @@ fn canopyAt(k: i32, gx: i32, gz: i32, hv: f32, top: i32, slope: f32) -> f32 {
   let s = f32(1 << u32(k));
   let wx = (f32(gx) + 0.5) * s - 0.5; let wz = (f32(gz) + 0.5) * s - 0.5;
   var low = 0.0;
+  // (a quarter of the zone's node under the land's fresh water: no plant there but those that grow in it)
+  var wet = false;
+  if (R.canopy.w > 0) { wet = zoneWeight(R.canopy.w - 1, wx, wz) >= 64; }
   for (var j = 0; j < min(R.canopy.x, 96); j++) {
     let a = R.canopyRule[3 * j]; let b = R.canopyRule[3 * j + 1]; let c = R.canopyRule[3 * j + 2];
     let small = c.y < 0.5 * s;
     if (select(k < R.canopy.y, low < 0.0 || top < 0, small)) { continue; }
+    if (wet && b.w < 256.0) { continue; }
     if (top >= 0 && !canopyGrows(j, top, slope)) { continue; }
     let base = hv - a.w;
     if (base < a.y || base > a.z) { continue; }
@@ -343,7 +347,7 @@ fn canopyCell(v: f32, hv: f32, ay: i32, s: f32) -> u32 {
   let c0 = f32(ay) * s;
   let over = min(c0 + s, hi) - max(c0, lo);
   if (over <= 0.5 * min(s, hi - lo)) { return 0u; }
-  return u32(b.w);
+  return u32(b.w) & 255u;
 }
 // (39.8) procedural.ts's overhangs: one octave of their noise (overhangLattice), the octaves (overhangNoise), whether a cell d cells under
 // its column's top cell is carved (overhangCarves); in integers, the same as there.
@@ -2106,7 +2110,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     if (BU[ci] == 0u && (R.riverN == 0 || riverMatter((f32(nd.y * 16 + x) + 0.5) * s - 0.5, (f32(nd.w * 16 + z) + 0.5) * s - 0.5) <= 0)) { v = canopyAt(nd.x, nd.y * 16 + x, nd.w * 16 + z, h * s, top, slope); }
     RAW[ci] = v;
   }
-  if (canopied && RAW[ci] <= -1.0) { top = i32(R.canopyRule[3 * (i32(-RAW[ci]) - 1) + 1].w); }
+  if (canopied && RAW[ci] <= -1.0) { top = i32(R.canopyRule[3 * (i32(-RAW[ci]) - 1) + 1].w) & 255; }
   TOPS[x + 16 * z] = u32(top) | (u32(soilM) << 8u) | (u32(underM) << 16u) | (cmask << 24u);
   SOILD[x + 16 * z] = soilDepth;
   // Caves in cells of 16 voxels or less; closed ones (roof fraction 1) only at 1 cm, but for an eye inside the caves

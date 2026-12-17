@@ -157,3 +157,70 @@ fn a_tile_s_place_is_given_to_another_and_back() {
     let many = made(&mut gpu, &ctx, &batch(0, 1_600));
     assert!(many[..300] == first[..], "the first ones among many");
 }
+
+/// The far plants keep out of the fresh water a game gives its land: a river 30 m wide goes bare through a wood whose every cell is crowned, but for the
+/// rule that grows in it.
+#[test]
+fn far_plants_keep_out_of_the_fresh_water() {
+    let Some(mut scene) = scene() else { return };
+    let Some(ctx) = GpuContext::for_tests() else { return };
+    let o = scene.description.terrain.as_ref().unwrap().origin;
+    // (along x, at z = 400 m from the terrain's origin; its relief given before)
+    let river = tp_scene::River { points: vec![[o[0] - 900.0, o[2] + 400.0, o[1] + 300.0, 15.0], [o[0] + 900.0, o[2] + 400.0, o[1] + 300.0, 15.0]] };
+    scene.give_fresh_water(tp_scene::FreshWater { rivers: vec![river], lakes: Vec::new() }).unwrap();
+    let d = &scene.description;
+    let spec = d.terrain.clone().unwrap();
+    let mut job = TerrainChunkJob::new(spec.clone(), d.seed, d.prefabs.clone(), scene.palette.clone());
+    job.warm_probe().unwrap();
+    let water = job.water_zone();
+    assert!(water.is_some(), "its zone");
+    let entry = scene.palette.material_index("foliage").or_else(|_| scene.palette.material_index("grass")).expect("a matter of plants");
+    let mut crowned = |in_water: bool| {
+        let mut gpu = GpuTerrainGen::from_terrain_spec(&ctx, &mut ShaderLibrary::new(ShaderLibrary::default_dir()), &spec, d.seed, &scene.palette).unwrap();
+        let rule = tp_scene::scatter::CanopyRule {
+            rule_index: 0,
+            cover: 20.0,
+            base: [-1e7, 1e7],
+            sink: 0.0,
+            crown: [0.0, 600.0],
+            width: 500.0,
+            zone: None,
+            outside: None,
+            density: None,
+            entry,
+            on: Vec::new(),
+            slope: [0.0, 90.0],
+            max_dim: 600,
+            in_water,
+        };
+        gpu.set_canopy(&[rule], water, 8);
+        let (k, size) = (8, 16i32 << 8);
+        let (mut nodes, mut places) = (Vec::new(), Vec::new());
+        for bx in -2..=2 {
+            for bz in 6..=13 {
+                let y = Hills::height(((bx * 2 + 1) * size / 2) as f64, ((bz * 2 + 1) * size / 2) as f64) as i32;
+                for up in [-1, 0, 1, 2] {
+                    nodes.push([k, bx, y.div_euclid(size) + up, bz]);
+                    places.push((bx, bz));
+                }
+            }
+        }
+        // (by how far a column is from the river's middle: how many, how many crowned)
+        let mut seen = std::collections::BTreeMap::new();
+        for (&(bx, bz), (cells, _)) in places.iter().zip(made(&mut gpu, &ctx, &nodes)) {
+            for (c, _) in cells.iter().enumerate().filter(|(_, m)| **m == entry) {
+                seen.insert((bx, bz, c & 15, c >> 8), ());
+            }
+        }
+        let far = |bz: i32, z: i32| ((f64::from(bz * 16 + z) + 0.5) * 2.56 - 400.0).abs();
+        let share = |lo: f64, hi: f64| {
+            let all: Vec<_> = (-2..=2).flat_map(|bx| (6..=13).flat_map(move |bz| (0..256).map(move |c| (bx, bz, c & 15, c >> 4)))).filter(|c| (lo..hi).contains(&far(c.1, c.3 as i32))).collect();
+            all.iter().filter(|c| seen.contains_key(*c)).count() as f64 / all.len() as f64
+        };
+        [share(0.0, 12.0), share(12.0, 30.0), share(35.0, 1e9)]
+    };
+    let (dry, wet) = (crowned(false), crowned(true));
+    println!("crowned, from the river's middle to 12 m, to 30 m, past 35 m: {dry:.2?}; a rule that grows in it {wet:.2?}");
+    assert!(dry[0] < 0.02 && dry[2] > 0.9, "{dry:?}");
+    assert!(wet[0] > 0.9 && wet[2] > 0.9, "{wet:?}");
+}

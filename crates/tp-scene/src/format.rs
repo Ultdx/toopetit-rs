@@ -251,6 +251,9 @@ pub struct ScatterRule {
     pub zone: Option<String>,
     #[serde(default)]
     pub outside: Option<String>,
+    /// Sown in the fresh water the game gave its land too (`LoadedScene::give_fresh_water`): reeds, the pebbles of a bed. Kept out of it by default.
+    #[serde(default)]
+    pub in_water: Option<bool>,
     #[serde(default)]
     pub smooth: Option<bool>,
     /// One number: the size of its prefab. `[least, most]`: each of its variants drawn at a size of its own between them, whatever makes it.
@@ -537,6 +540,11 @@ impl TerrainSpec {
         map.insert("mode".into(), "replace".into());
         params.insert("heightmap".into(), map.into());
         self.resolved_grids.heightmap = None;
+        self.land = Some(crate::map_tiles::Given(Arc::clone(&relief)));
+        let relief = match &self.water {
+            Some(w) => Arc::new(crate::fresh_water::Watered::new(relief, Arc::clone(w), [self.origin[0], self.origin[2]])) as Arc<dyn crate::map_tiles::GivenRelief>,
+            None => relief,
+        };
         self.resolved_grids.given = Some(crate::map_tiles::Given(relief));
         Ok(())
     }
@@ -596,6 +604,12 @@ pub struct TerrainSpec {
     pub tints: ScatterTints,
     #[serde(skip)]
     pub made: TerrainMade,
+    /// The fresh water the game gave its land (`LoadedScene::give_fresh_water`): no plant is sown in it but by a rule that is `in_water`.
+    #[serde(skip)]
+    pub water: Option<Arc<crate::fresh_water::WaterMap>>,
+    /// The relief the game gave, as it gave it: `resolved_grids.given` has the water's zone with it.
+    #[serde(skip)]
+    pub land: Option<crate::map_tiles::Given>,
 }
 
 /// Structural attachment between two scene objects.

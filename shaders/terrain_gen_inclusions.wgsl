@@ -56,11 +56,14 @@ struct Relief {
   // 10, of the rules each leaves out (41.2, ChunkJob.scatterDrops, scatterBand); 11, of every rule for the nodes coarser than the
   // stamping, ChunkJob.farBand)
   far: array<vec4f, 12>,
-  // (the far canopy, the port's own (Session 39): its rules' count, the first level it draws; per rule three vec4: its crowns a square
+  // (the far canopy, the port's own (Session 39): its rules' count, the first level it draws, the first whose plants too small for the stamping
+  // colour the ground; per rule three vec4: its crowns a square
   // metre, its lowest and highest base (voxels over the origin), its sink; its crown's mean bottom and top over its base, its zone (-1
   // none, its index, 256 more: kept out of it), its crown's entry; its crown's widest, its largest dimension (voxels))
   canopy: vec4i,
-  canopyRule: array<vec4f, 48>,
+  canopyRule: array<vec4f, 288>,
+  // (per rule: the entries of the ground it grows on, four a word, none: any; the least and the most its ground rises a cell)
+  canopyOn: array<vec4u, 96>,
   // (the relief displaced in volume, displacement.rs: its recipes' count, how far they move the surface across; then per recipe its frame,
   // five vec4: its zone, the one it keeps out of, the two that tell which way its walls face; its turn's cosine and sine, its beds' dips; its
   // fissures' bends, how long and how far; its seed, its first rule, how many of its walls, the largest of their smallest sizes; the zone of
@@ -295,14 +298,29 @@ fn zoneWeight(k: i32, wx: f32, wz: f32) -> i32 {
 // (the far canopy, the port's own (Session 39): from level R.canopy.y on, the scatter's crowned rules drawn as their forest, which the
 // nodes coarser than the stamping never read. A rule covers a column with the chance its crowns cover the ground there, 1 - e^-(its
 // crowns a square metre by its zone's weight), its columns grouped in blocks about a crown wide; between its bases' bounds; a rule
-// smaller than half a cell left out, as the stamping leaves it. Its rule's index + 1 and how tall the block's tree is (0.8 to 1),
-// in one number: the index its whole part, 0 for none.)
-fn canopyAt(k: i32, gx: i32, gz: i32, hv: f32) -> f32 {
+// smaller than half a cell, which the stamping leaves out, colours the ground it covers, from level R.canopy.z on. Its rule's index + 1 and how
+// tall the block's tree is (0.8 to 1), in one number: the index its whole part, 0 for none; under 0, the index + 1 of one that colours the ground.)
+// (top, slope: the ground's entry there and how it rises, where they are known: what grows on it alone; -1: the node's surroundings, crowns alone)
+fn canopyGrows(j: i32, top: i32, slope: f32) -> bool {
+  let g = R.canopyOn[j]; let rise = bitcast<vec2f>(g.zw);
+  if (slope < rise.x || slope > rise.y) { return false; }
+  if (g.x == 0u) { return true; }
+  for (var w = 0u; w < 8u; w++) { if (((g[w >> 2u] >> (8u * (w & 3u))) & 255u) == u32(top)) { return true; } }
+  return false;
+}
+fn canopyAt(k: i32, gx: i32, gz: i32, hv: f32, top: i32, slope: f32) -> f32 {
   let s = f32(1 << u32(k));
   let wx = (f32(gx) + 0.5) * s - 0.5; let wz = (f32(gz) + 0.5) * s - 0.5;
-  for (var j = 0; j < min(R.canopy.x, 16); j++) {
+  var low = 0.0;
+  // (a quarter of the zone's node under the land's fresh water: no plant there but those that grow in it)
+  var wet = false;
+  if (R.canopy.w > 0) { wet = zoneWeight(R.canopy.w - 1, wx, wz) >= 64; }
+  for (var j = 0; j < min(R.canopy.x, 96); j++) {
     let a = R.canopyRule[3 * j]; let b = R.canopyRule[3 * j + 1]; let c = R.canopyRule[3 * j + 2];
-    if (c.y < 0.5 * s) { continue; }
+    let small = c.y < 0.5 * s;
+    if (select(k < R.canopy.y, low < 0.0 || top < 0, small)) { continue; }
+    if (wet && b.w < 256.0) { continue; }
+    if (top >= 0 && !canopyGrows(j, top, slope)) { continue; }
     let base = hv - a.w;
     if (base < a.y || base > a.z) { continue; }
     var p = 1.0;
@@ -316,14 +334,16 @@ fn canopyAt(k: i32, gx: i32, gz: i32, hv: f32) -> f32 {
       let e = u32(c.w) - 1u;
       p *= mix(f32((e >> 8u) & 255u), f32(e >> 16u), f32(zoneWeight(i32(e & 255u), wx, wz)) / 255.0) / 255.0;
     }
-    let g = max(1, i32(round(c.x / s)));
+    let g = select(max(1, i32(round(c.x / s))), 1, small);
     let bx = ruleCell(gx, g); let bz = ruleCell(gz, g);
     let u = f32(ruleHash(bx, bz, k * 131 + j * 7919 + 17) >> 8u) / 16777216.0;
     if (u >= 1.0 - exp(-a.x * p)) { continue; }
+    // (a crown over it is seen first)
+    if (small) { low = -f32(j + 1); continue; }
     let v = f32(ruleHash(bx, bz, k * 131 + j * 7919 + 18) >> 8u) / 16777216.0;
     return f32(j + 1) + 0.999 * v;
   }
-  return 0.0;
+  return low;
 }
 // (whether the canopy's column `v` (canopyAt) over relief `hv` fills cell `ay` of level k (its cells of `s` voxels): over half the crown's
 // height in it, or half the cell. Its crown's entry, 0 for none)
@@ -335,7 +355,7 @@ fn canopyCell(v: f32, hv: f32, ay: i32, s: f32) -> u32 {
   let c0 = f32(ay) * s;
   let over = min(c0 + s, hi) - max(c0, lo);
   if (over <= 0.5 * min(s, hi - lo)) { return 0u; }
-  return u32(b.w);
+  return u32(b.w) & 255u;
 }
 // (39.8) procedural.ts's overhangs: one octave of their noise (overhangLattice), the octaves (overhangNoise), whether a cell d cells under
 // its column's top cell is carved (overhangCarves); in integers, the same as there.
@@ -2074,12 +2094,14 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   }
   // (the far canopy's columns, the node's and its apron's, where the relief's own were read: RAW is free once the structure is decided;
   // none on the pyramid nor in a river's bed)
-  let canopied = R.canopy.x > 0 && nd.x >= R.canopy.y;
+  let canopied = R.canopy.x > 0 && nd.x >= min(R.canopy.y, R.canopy.z);
   if (canopied) {
     for (var i = li; i < 324u; i += 256u) {
       let gx = nd.y * 16 + i32(i % 18u) - 1; let gz = nd.w * 16 + i32(i / 18u) - 1;
       var v = 0.0;
-      if (BU[i] == 0u && (R.riverN == 0 || riverMatter((f32(gx) + 0.5) * s - 0.5, (f32(gz) + 0.5) * s - 0.5) <= 0)) { v = canopyAt(nd.x, gx, gz, H[i] * s); }
+      // (its own columns: once their ground is known, under)
+      let about = i % 18u == 0u || i % 18u == 17u || i < 18u || i >= 306u;
+      if (about && BU[i] == 0u && (R.riverN == 0 || riverMatter((f32(gx) + 0.5) * s - 0.5, (f32(gz) + 0.5) * s - 0.5) <= 0)) { v = canopyAt(nd.x, gx, gz, H[i] * s, -1, 0.0); }
       RAW[i] = v;
     }
     workgroupBarrier();
@@ -2132,6 +2154,13 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     }
   }
 //#end
+  // (the plants too small to be seen there: their colour on the ground they cover)
+  if (canopied) {
+    var v = 0.0;
+    if (BU[ci] == 0u && (R.riverN == 0 || riverMatter((f32(nd.y * 16 + x) + 0.5) * s - 0.5, (f32(nd.w * 16 + z) + 0.5) * s - 0.5) <= 0)) { v = canopyAt(nd.x, nd.y * 16 + x, nd.w * 16 + z, h * s, top, slope); }
+    RAW[ci] = v;
+  }
+  if (canopied && RAW[ci] <= -1.0) { top = i32(R.canopyRule[3 * (i32(-RAW[ci]) - 1) + 1].w) & 255; }
   TOPS[x + 16 * z] = u32(top) | (u32(soilM) << 8u) | (u32(underM) << 16u) | (cmask << 24u);
   SOILD[x + 16 * z] = soilDepth;
   // Caves in cells of 16 voxels or less; closed ones (roof fraction 1) only at 1 cm, but for an eye inside the caves

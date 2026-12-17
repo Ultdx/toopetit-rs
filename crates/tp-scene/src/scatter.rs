@@ -159,6 +159,8 @@ pub struct CanopyRule {
     pub slope: [f64; 2],
     /// Its largest dimension (voxels).
     pub max_dim: i32,
+    /// It grows in the land's fresh water too.
+    pub in_water: bool,
 }
 pub const MAX_COLUMN: i32 = 16384 - CHUNK_SIZE;
 pub const SCATTER_THIN: u32 = 7;
@@ -2185,6 +2187,7 @@ impl TerrainChunkJob {
                 on,
                 slope: rule.slope.unwrap_or([0.0, 90.0]),
                 max_dim,
+                in_water: rule.in_water == Some(true),
             };
             if c.cover > 0.0 && c.crown[0] < c.crown[1] {
                 out.push(c);
@@ -3510,6 +3513,18 @@ impl TerrainChunkJob {
         })
     }
 
+    /// Whether the fresh water the game gave the land stands over its ground at `(x, z)`.
+    fn in_fresh_water(&self, x: f64, z: f64) -> bool {
+        let level = self.spec.water.as_ref().and_then(|w| w.over(x, z));
+        level.is_some_and(|(level, _)| self.standing_height(x, z).is_some_and(|h| h < level))
+    }
+
+    /// The zone of that water, where the land is given by tiles (`canopyAt`).
+    pub fn water_zone(&self) -> Option<u8> {
+        self.spec.water.as_ref()?;
+        self.probe.as_ref()?.zones().index_of(crate::fresh_water::WATER_ZONE).map(|k| k as u8)
+    }
+
     /// How the ground under a plant `side` metres wide slopes at `(x, z)`, along x and z: between its two sides, the lesser of the two
     /// halves (nothing where they go opposite ways: a crest, the bottom of a furrow, a brink).
     fn slope_under(&self, x: f64, z: f64, side: f64) -> [f64; 2] {
@@ -3552,6 +3567,9 @@ impl TerrainChunkJob {
             return;
         }
         if drawn && (rule.zone.is_some() || rule.outside.is_some() || rule.density_zone.is_some()) && !self.zoned(rule, r, cx, cz, i, x, z) {
+            return;
+        }
+        if drawn && rule.in_water != Some(true) && self.in_fresh_water(x, z) {
             return;
         }
         let variants = self.variant_count(rule);

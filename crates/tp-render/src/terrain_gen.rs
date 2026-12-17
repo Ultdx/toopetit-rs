@@ -1071,14 +1071,15 @@ impl GpuTerrainGen {
 
     /// The far canopy (the port's own, Session 39): from level `from` on, the crowned rules drawn as their forest (`canopyAt` in
     /// `terrain_gen.wgsl`), those whose crowns cover the most ground first, `CANOPY_RULES` at most. None: the oracle's nodes, which
-    /// draw no scattered object past the stamping.
-    pub fn set_canopy(&mut self, rules: &[tp_scene::scatter::CanopyRule], from: u8) {
+    /// draw no scattered object past the stamping. `water`: the zone of the land's fresh water, where those that are not `in_water` do not grow.
+    pub fn set_canopy(&mut self, rules: &[tp_scene::scatter::CanopyRule], water: Option<u8>, from: u8) {
         let mut by_cover: Vec<&tp_scene::scatter::CanopyRule> = rules.iter().collect();
         by_cover.sort_by(|a, b| b.cover.total_cmp(&a.cover));
         by_cover.truncate(CANOPY_RULES);
         self.params[CANOPY_OFF] = by_cover.len() as u32;
         self.params[CANOPY_OFF + 1] = from as u32;
         self.params[CANOPY_OFF + 2] = CARPETS_FROM;
+        self.params[CANOPY_OFF + 3] = water.map_or(0, |k| k as u32 + 1);
         for (j, c) in by_cover.iter().enumerate() {
             // (alone, the zone it keeps out of is the first one's word with 256 over it; beside another, the tenth word)
             let zone = match (c.zone, c.outside) {
@@ -1099,7 +1100,8 @@ impl GpuTerrainGen {
                 c.crown[0] as f32,
                 c.crown[1] as f32,
                 zone,
-                c.entry as f32,
+                // (256 over it: it grows in the water too)
+                c.entry as f32 + if c.in_water { 256.0 } else { 0.0 },
                 c.width as f32,
                 c.max_dim as f32,
                 outside,

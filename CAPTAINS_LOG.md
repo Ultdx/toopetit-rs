@@ -6231,3 +6231,18 @@ the 423 beside them (`crates/tp-game/tests/fresh_water_drawn.rs`). Not measured 
 by its author as it went: the first picture whitened the plains with pebbles that grow on a beach alone, for `on` and `slope` had been forgotten.
 
 A window opened for a picture (`HostOptions::shot`) no longer takes the keyboard.
+
+**The night comes without a jump.** The stars came all at once, and the sky moved by jumps: a game tells the hour every 4 s, 2 degrees of the
+moon at a time at 30 s a game hour. The brightest stars come first now, the faintest once the sun is 16 degrees under (`night_falls.rs`: 7 %
+of them seen at 18:15, half at 18:36, all at 19:00); the host glides from each hour told to the next (`SeenHour`); the sun gives nothing where
+the moon takes over (a jump of 0.07 there before), and its shadows' maps are drawn until then (all they held lit up at once as it set).
+
+**The mountains' shadows as far as one sees.** They stopped at the world sheet, 6 km about the eye, in a land seen to 20. A fourth map of the sun,
+39 m a texel (`far_shadows.rs`, against the relief itself, 7 to 18 km away: 146 places of 173 in its shadow darker than before, 299 of 306 in
+the sun as they were). It has a share of its own of the frame's work: while a land loads, the other maps always had some, and it was never made
+again. A game's land, its sun at the night's pace, two runs each side: the sun's maps 0.29 and 0.34 ms with it, 0.23 and 0.35 without; the card
+6.3 to 6.6 ms either way.
+
+**No plant in the fresh water a game gives**, but by a rule that asks for it (`inWater`: the pebbles of a bed, reeds): near, at the foot of
+each (`dry_plants.rs`); far, by the share of water a given relief's zone node holds (`given_relief.rs`: none within 12 m of a river's middle,
+all past 35 m). The terrain's program for scenes with inclusions had been left out of the far plants: it follows the other again.
