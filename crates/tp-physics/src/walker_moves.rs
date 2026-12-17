@@ -160,6 +160,11 @@ fn way([x, z]: [f64; 2]) -> DVec3 {
     DVec3::new(x, 0.0, z)
 }
 
+/// The heights its body is looked for a wall before: from that it is stopped at, over its step, to that of its head (`walker.rs`).
+fn body(w: &WalkerState) -> [f64; 5] {
+    [w.step_height + 0.02, 0.4 * w.height, CHEST * w.height, 0.85 * w.height, w.height - 0.08]
+}
+
 /// The walker's own box and `around` about it on each side, `up` over its head.
 fn look(w: &WalkerState, q: &mut impl WalkerQueries, around: f64, up: f64) {
     let m = DVec3::new(w.radius + around, 0.0, w.radius + around);
@@ -250,6 +255,11 @@ fn held_by_a_wall(w: &mut WalkerState, q: &mut impl WalkerQueries, from: DVec3, 
     if go_over(w, q, &face, most) {
         return;
     }
+    // (no place to stand on it: over it if it is a rim, else up it, else along it if it goes aside)
+    let otherwise = (w.moves.pressed - PRESSED) % OTHERWISE == 0 && w.moves.hoist.is_some();
+    if otherwise && go_beyond(w, q, &face, most) {
+        return;
+    }
     if let Some(c) = w.moves.climb.filter(|_| face.holds && w.moves.refused.is_none_or(|p| (w.position - p).length() > LEAST)) {
         if w.position.y - w.moves.left < c.most {
             (w.moves.medium, w.moves.wall) = (Medium::Climbing, Some([-face.to[0], -face.to[1]]));
@@ -257,24 +267,28 @@ fn held_by_a_wall(w: &mut WalkerState, q: &mut impl WalkerQueries, from: DVec3, 
             return;
         }
     }
-    // (no place to stand on it, and none to climb: over it if it is a rim, else along it if it goes aside)
-    if (w.moves.pressed - PRESSED) % OTHERWISE != 0 || w.moves.hoist.is_none() {
-        return;
-    }
-    if let Some(over) = beyond_a_rim(w, q, &face, most) {
-        begin_haul(w, over, face.to);
-    } else if let Some(along) = along(w, q, to) {
+    if let Some(along) = otherwise.then(|| along(w, q, to)).flatten() {
         w.moves.slip = (along, OTHERWISE);
     }
+}
+
+/// Begins to haul itself over a rim, if that wall is one.
+fn go_beyond(w: &mut WalkerState, q: &mut impl WalkerQueries, face: &Face, most: f64) -> bool {
+    let Some(over) = beyond_a_rim(w, q, face, most) else { return false };
+    begin_haul(w, over, face.to);
+    true
 }
 
 /// Over a rim too thin to stand on, with ground behind it: where it is let go, over that ground at the rim's height.
 fn beyond_a_rim(w: &WalkerState, q: &mut impl WalkerQueries, face: &Face, most: f64) -> Option<DVec3> {
     let (into, side) = (way(face.to), way([-face.to[1], face.to[0]]));
     let (mut rim, mut last) = (f64::NEG_INFINITY, None);
-    for k in 1..=24 {
-        let o = w.position + into * (face.near.max(0.0) + 0.05 * k as f64) + side * face.aside + DVec3::Y * (most + 0.02);
-        let mut top = |s: f64| q.ray(o + side * (s * w.radius), DVec3::NEG_Y, most + 0.02 + BEHIND, true).filter(|&t| t > WITHIN).map(|t| most + 0.02 - t);
+    // (from the ground it left, where it climbs)
+    let under = BEHIND + if w.grounded { 0.0 } else { (w.position.y - w.moves.left).max(0.0) };
+    // (cell by cell first: a wall may be no thicker than one)
+    for on in (0..6).map(|k| 0.005 + 0.01 * k as f64).chain((2..=24).map(|k| 0.05 * k as f64)) {
+        let o = w.position + into * (face.near.max(0.0) + on) + side * face.aside + DVec3::Y * (most + 0.02);
+        let mut top = |s: f64| q.ray(o + side * (s * w.radius), DVec3::NEG_Y, most + 0.02 + under, true).filter(|&t| t > WITHIN).map(|t| most + 0.02 - t);
         let tops = [-0.7, 0.0, 0.7].map(&mut top);
         if tops.iter().flatten().any(|&t| t > most) {
             return None;
@@ -304,7 +318,7 @@ fn beyond_a_rim(w: &WalkerState, q: &mut impl WalkerQueries, face: &Face, most: 
 fn along(w: &WalkerState, q: &mut impl WalkerQueries, to: [f64; 2]) -> Option<[f64; 2]> {
     const FAR: f64 = 0.8;
     let (mut farther, mut n) = (0.0, 0);
-    for h in [w.step_height + 0.02, 0.4 * w.height, CHEST * w.height, 0.85 * w.height] {
+    for h in body(w) {
         let [a, b] = [-0.75, 0.75].map(|s| q.ray(w.position + way([-to[1], to[0]]) * (s * w.radius) + DVec3::Y * h, way(to), w.radius + FAR, true));
         if a.is_some() || b.is_some() {
             farther += b.unwrap_or(w.radius + FAR) - a.unwrap_or(w.radius + FAR);
@@ -339,7 +353,7 @@ struct Face {
 /// What stands before its two shoulders, as far as its body reaches and some, at the heights it is stopped at: nothing where its middle meets something too.
 fn shoulders(w: &WalkerState, q: &mut impl WalkerQueries, to: [f64; 2]) -> Option<[Option<f64>; 2]> {
     let mut near = [None::<f64>; 2];
-    for h in [w.step_height + 0.02, 0.4 * w.height, CHEST * w.height, 0.85 * w.height] {
+    for h in body(w) {
         let mut ray = |s: f64| q.ray(w.position + way([-to[1], to[0]]) * (s * w.radius) + DVec3::Y * h, way(to), w.radius + 0.1, true);
         if ray(0.0).is_some() {
             return None;
@@ -385,7 +399,7 @@ fn facing(w: &WalkerState, q: &mut impl WalkerQueries, to: [f64; 2], far: f64) -
     let mut holds = false;
     let chest = CHEST * w.height;
     // (from the height its body is stopped at, `walker.rs`: what is lower it steps over; sought from higher, a step between the two had no face)
-    for h in [w.step_height + 0.02, 0.4 * w.height, chest, 0.85 * w.height] {
+    for h in body(w) {
         let hits = [-0.75 * r, 0.0, 0.75 * r].map(|s| {
             let o = w.position + way(side) * s + DVec3::Y * h;
             q.ray(o, way(to), reach, true)
@@ -531,6 +545,9 @@ fn climb(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) -> bool {
     let up = if w.moves.rise != 0.0 { w.moves.rise.clamp(-1.0, 1.0) } else if toward > 0.3 { toward } else { 0.0 };
     w.moves.pressed = w.moves.pressed.wrapping_add(1);
     if up > 0.0 && w.moves.pressed % AGAIN == 0 && go_over(w, q, &face, most) {
+        return true;
+    }
+    if up > 0.0 && w.moves.pressed % OTHERWISE == 0 && w.moves.hoist.is_some() && go_beyond(w, q, &face, most) {
         return true;
     }
     // (its chest over the top of what it climbs, and no place to stand there: no farther)

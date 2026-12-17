@@ -203,6 +203,31 @@ fn a_rim_too_thin_to_stand_on_is_gone_over() {
     held(a.go([1.0, 0.0], 2.5).run(4.0), &a.was);
 }
 
+/// A wall no thicker than a few cells: gone over from the ground within its haul, and from where it climbed to over that.
+#[test]
+fn no_wall_is_too_thin_to_go_over() {
+    for thick in [0.02, 0.04, 0.08, 0.15, 0.3] {
+        for high in [0.4, 0.5, 1.1, 1.7, 2.15, 2.4, 3.0] {
+            let wall = move |x: f64, y: f64, _: f64| y < 0.0 || (x > 2.0 && x < 2.0 + thick && y < high);
+            let mut a = Walk::new(wall, [1.0, 0.02, 0.0]);
+            (a.w.moves.hoist, a.w.moves.climb) = (Some(2.2), Some(Climb { pace: 0.9, most: 2.3 }));
+            let p = a.go([1.0, 0.0], 2.5).run(6.0);
+            assert!(p.x > 3.0 && p.y.abs() < 0.02, "{thick} m thick, {high} high: at {p}, {:?}", a.was);
+            assert_eq!(a.was.contains(&Medium::Climbing), high > 2.2, "{thick} m thick, {high} high: {:?}", a.was);
+        }
+    }
+}
+
+/// Rock that leans over it before one side, nearest to its head: gone by on the other.
+#[test]
+fn a_rock_before_its_head_is_gone_by() {
+    let leans = |x: f64, y: f64, z: f64| y < 0.0 || (x > 2.0 + 4.0 * (1.61 - y).max(0.0) && z > -0.1 && y < 4.0);
+    let mut a = Walk::new(leans, [1.0, 0.02, 0.0]);
+    a.w.moves.hoist = Some(2.2);
+    let p = a.go([1.0, 0.0], 2.5).run(4.0);
+    assert!(p.x > 3.0, "at {p}, {:?}", a.was);
+}
+
 /// A wall before it that goes aside, too high for it: along it, to the side where it is farther, but not into a fall. One straight across holds it where it is.
 #[test]
 fn a_wall_that_goes_aside_is_gone_along() {

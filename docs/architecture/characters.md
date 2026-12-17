@@ -40,7 +40,7 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
   whose sides are too steep for its feet, be it some centimetres over them. Held is told by the way it goes in 8 steps, not by each. A slope too steep all the way stays so,
   and a stone too narrow to stand on is gone around.
 - **A corner before one shoulder alone** is gone by: after 3 steps it slips to the other side, 1.5 m/s for 0.3 m at most, where there is ground; where there is no room it hauls itself onto it.
-- **What it cannot stand on**, held by it for 8 steps and looked at again every 16: a rim too thin for its feet is gone over, where there is ground at most 60 cm lower
+- **What it cannot stand on**, held by it for 8 steps and looked at again every 16: a rim too thin for its feet, be it one cell, is gone over, from the ground or from where it climbed to, where there is ground at most 60 cm lower
   behind it and room as wide as it is; a wall that goes aside by 20 degrees or more is gone along at 1.5 m/s, to the side where it is farther, where the ground is at most
   1 m lower. After 24 steps a foothold half as wide will do. One that climbs and finds no way up in 45 steps, hardly off the ground, lets go, and takes hold of none there
   again as long as it is asked to go on. These ask for `hoist`.
