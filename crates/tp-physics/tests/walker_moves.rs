@@ -203,6 +203,26 @@ fn a_rim_too_thin_to_stand_on_is_gone_over() {
     held(a.go([1.0, 0.0], 2.5).run(4.0), &a.was);
 }
 
+/// What it hauls itself onto is told from the ground it left: 2.2 m is 2.2 m, whether it jumps or not, and for a wall it cannot stand on too.
+#[test]
+fn a_jump_takes_it_no_higher_than_it_hauls_itself() {
+    for thick in [0.1, 1.0] {
+        for (high, over) in [(1.0, true), (2.1, true), (2.2, true), (2.3, false), (2.6, false), (3.0, false)] {
+            for jumps in [false, true] {
+                let mut a = Walk::new(move |x, y, _| y < 0.0 || (x > 2.0 && x < 2.0 + thick && y < high), [0.0, 0.02, 0.0]);
+                a.w.moves.hoist = Some(2.2);
+                a.go([1.0, 0.0], 2.5);
+                for k in 0..360 {
+                    a.w.input.jump = jumps && k % 2 == 0;
+                    a.step();
+                }
+                let p = a.w.position;
+                assert_eq!(p.x > 2.0 + thick, over, "{high} m high, {thick} thick, jumping {jumps}: at {p}, {:?}", a.was);
+            }
+        }
+    }
+}
+
 /// A wall no thicker than a few cells: gone over from the ground within its haul, and from where it climbed to over that.
 #[test]
 fn no_wall_is_too_thin_to_go_over() {
@@ -276,6 +296,22 @@ fn a_slope_too_steep_for_it_stays_so() {
             high = high.max(a.w.position.y);
         }
         assert!(high < 0.6 && !a.was.contains(&Medium::Hoisting), "{degrees} degrees: {high} m up, {:?}", a.was);
+    }
+}
+
+/// Nor does it go over it by jumping on its side, its top nearer from there. (At its foot it stands some 40 cm up, on the edge of its feet: told from there.)
+#[test]
+fn a_jump_on_a_slope_too_steep_for_it_takes_it_no_higher() {
+    for degrees in [55f64, 65.0] {
+        let run = 3.0 / degrees.to_radians().tan();
+        let mut a = Walk::new(move |x, y, _| y < 0.0 || (x > 2.0 && y < 3.0 * ((x - 2.0) / run).min(1.0)), [0.0, 0.02, 0.0]);
+        a.w.moves.hoist = Some(2.2);
+        a.go([1.0, 0.0], 4.2);
+        for k in 0..600 {
+            a.w.input.jump = k % 2 == 0;
+            a.step();
+        }
+        assert!(a.w.position.x < 2.0 + run, "{degrees} degrees: at {}, {:?}", a.w.position, a.was);
     }
 }
 

@@ -2,7 +2,7 @@
 //! steep to walk up, swimming. Part of [`walk_step`]: the same on a server and where a client foresees its own character.
 //!
 //! **No key climbs.** A walker asked to go against a wall, and held by it for [`PRESSED`] steps, looks at it: a place to stand on top, no higher
-//! than `hoist` over its feet, and it hauls itself there; else it takes hold of it (`climb`), goes up as long as it is asked to go on, and holds on
+//! than `hoist` over the ground it left, and it hauls itself there; else it takes hold of it (`climb`), goes up as long as it is asked to go on, and holds on
 //! where it is when it is asked nothing. Asked away from the wall, or its `climb` taken from it, it lets go. Only what is fixed in the world bears it.
 //!
 //! **In water** (`water`: its surface over the walker, told before each step) deeper than `swim.depth` over its feet, it swims: it floats, its
@@ -69,7 +69,7 @@ impl Haul {
 /// What a walker may do off the ground, what it is told of, and what it is doing.
 #[derive(Debug, Clone, Default)]
 pub struct Moves {
-    /// The highest ledge it hauls itself onto (m over its feet).
+    /// The highest ledge it hauls itself onto (m over the ground or the water it last left: a jump takes it no higher).
     pub hoist: Option<f64>,
     pub climb: Option<Climb>,
     pub swim: Option<Swim>,
@@ -143,11 +143,11 @@ impl Moves {
         self.hoist.is_some() || self.climb.is_some() || self.swim.is_some()
     }
 
-    /// The highest ledge it goes over, `climbing` or where it may climb: at least what its chest is over, or it would hang under the top of
-    /// what it climbed for good.
-    fn over(&self, height: f64, climbing: bool) -> f64 {
-        let least = if climbing || self.hoist.is_none() { CHEST * height + 0.2 } else { 0.0 };
-        self.hoist.unwrap_or(0.0).max(least)
+    /// The highest ledge it goes over, over its feet, `climbing` or where it may climb: at least what its chest is over, or it would hang under the
+    /// top of what it climbed for good. Off a wall, `risen` over the ground it left, it is the less high.
+    fn over(&self, height: f64, climbing: bool, risen: f64) -> f64 {
+        let (least, risen) = (if climbing || self.hoist.is_none() { CHEST * height + 0.2 } else { 0.0 }, if climbing { 0.0 } else { risen });
+        (self.hoist.unwrap_or(0.0) - risen).max(least)
     }
 
     /// How far it is over the ledge it goes over, 0 to 1 (none: it goes over none).
@@ -166,9 +166,9 @@ fn body(w: &WalkerState) -> [f64; 5] {
 }
 
 impl WalkerState {
-    /// How far over the ground it left it is, where it is not on it (m).
+    /// How far over the ground it left it is, where it is not on it, or on a slope too steep for it (m).
     fn risen(&self) -> f64 {
-        if self.grounded { 0.0 } else { (self.position.y - self.moves.left).max(0.0) }
+        if self.grounded && self.steep.is_none() { 0.0 } else { (self.position.y - self.moves.left).max(0.0) }
     }
 }
 
@@ -255,7 +255,7 @@ fn held_by_a_wall(w: &mut WalkerState, q: &mut impl WalkerQueries, from: DVec3, 
     if w.moves.pressed < PRESSED || (w.moves.pressed - PRESSED) % AGAIN != 0 {
         return;
     }
-    let most = w.moves.over(w.height, false);
+    let most = w.moves.over(w.height, false, w.risen());
     look(w, q, 1.4, most + w.height + 0.3);
     // (no wall over its step: the side of a bump, where a slope held it. Its feet are on it, what is left of it may be a centimetre)
     let bump = Face { to, near: 0.0, holds: false, low: true, aside: 0.0 };
@@ -314,8 +314,7 @@ fn beyond_a_rim(w: &WalkerState, q: &mut impl WalkerQueries, face: &Face, most: 
     let way_on = DVec3::new(o.x - w.position.x, 0.0, o.z - w.position.z);
     let l = way_on.length();
     let head = w.position + DVec3::Y * (w.height - 0.1);
-    let clear = up <= most
-        && q.ray(head, DVec3::Y, up + 0.1, true).is_none()
+    let clear = q.ray(head, DVec3::Y, up + 0.1, true).is_none()
         && [0.08, 0.5 * w.height, w.height - 0.1].into_iter().all(|h| {
             // (as wide as it is)
             [-0.75, 0.0, 0.75].into_iter().all(|s| q.ray(w.position + side * (s * w.radius) + DVec3::Y * (up + h), way_on / l, l + w.radius, true).is_none())
@@ -542,7 +541,7 @@ fn haul(w: &mut WalkerState, dt: f64) {
 /// A step on the wall it holds on to: false when it holds it no more.
 fn climb(w: &mut WalkerState, q: &mut impl WalkerQueries, dt: f64) -> bool {
     let (Some(c), Some(out)) = (w.moves.climb, w.moves.wall) else { return false };
-    let most = w.moves.over(w.height, true);
+    let most = w.moves.over(w.height, true, 0.0);
     look(w, q, 1.4, most + w.height + 0.3);
     let Some(face) = facing(w, q, [-out[0], -out[1]], LOST) else { return false };
     let into = way(face.to);

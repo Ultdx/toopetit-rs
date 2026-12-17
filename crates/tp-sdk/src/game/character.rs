@@ -139,7 +139,7 @@ pub struct CharacterController {
     pub paces: Paces,
     /// The steepest ground it walks up (degrees); it slides down what is steeper. `None`: it climbs all that rises less than its step.
     pub max_slope: Option<f64>,
-    /// What it may do off the ground: the highest ledge it hauls itself onto (m over its feet), how it climbs what is higher, how it swims. None of it
+    /// What it may do off the ground: the highest ledge it hauls itself onto (m over the ground it left: a jump takes it no higher), how it climbs what is higher, how it swims. None of it
     /// by default; changed at any time, as a game's stamina does.
     pub hoist: Option<f64>,
     pub climb: Option<ClimbLimits>,
