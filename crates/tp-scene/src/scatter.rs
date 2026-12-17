@@ -152,8 +152,9 @@ pub struct CanopyRule {
     pub outside: Option<usize>,
     /// The zone that scales its density, the shares kept where its weight is nothing and where it is whole.
     pub density: Option<(usize, [f64; 2])>,
-    /// Its crown's palette entry.
+    /// Its crown's palette entry, and the one it colours the ground with where it is too small for a crown.
     pub entry: u8,
+    pub carpet: u8,
     /// The entries of the ground it grows on (none: any), and its slope, from and to (degrees).
     pub on: Vec<u8>,
     pub slope: [f64; 2],
@@ -2184,6 +2185,7 @@ impl TerrainChunkJob {
                 outside,
                 density,
                 entry: self.crown_alias.get(r).copied().flatten().map_or(t.entry, |(_, alias)| alias),
+                carpet: self.crown_alias.get(r).copied().flatten().map_or(t.entry, |(_, alias)| alias),
                 on,
                 slope: rule.slope.unwrap_or([0.0, 90.0]),
                 max_dim,

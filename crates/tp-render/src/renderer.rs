@@ -520,6 +520,8 @@ pub struct VoxelRenderer {
     /// Deduplicated `(orig_entry, alias_entry)` mappings for fronded tree crowns so bit 4 (`crownAir`)
     /// never affects non-fronded bushes/ferns sharing the same material name (e.g. `foliage` in `test-lakes`).
     crown_aliases: Vec<(u8, u8)>,
+    /// The far canopy's crowns: the entry each is drawn with, and its own (`farCrownAir`).
+    pub far_crowns: Vec<(u8, u8)>,
     /// Grains, debris and dust in flight (`setParticles`): traced light, then cubes over the rays' image.
     pub particles: ParticlePassGpu,
     /// Fire, steam and the dust of collapses and blasts (`flames.ts`, `dust.ts`), after the water.
@@ -725,6 +727,7 @@ impl VoxelRenderer {
             foliage,
             crowns: Vec::new(),
             crown_aliases: Vec::new(),
+            far_crowns: Vec::new(),
             particles,
             effects,
             blades,
@@ -1058,7 +1061,9 @@ impl VoxelRenderer {
         // (the scattered objects' volumes: those the world reads, made once)
         self.crowns = Vec::new();
         self.crown_aliases.clear();
+        self.far_crowns.clear();
         let mut raw_crowns: Vec<Option<u8>> = Vec::new();
+        let mut slots = crate::own::alias_slots(&self.palette).into_iter();
         if let Some(rt) = self.tree_lod.terrain.as_mut() {
             rt.job.volumes = scene.volumes.clone();
             // (a scene with trees and no fronds of its own: their default ones)
@@ -1071,7 +1076,7 @@ impl VoxelRenderer {
             //  for coarse crown entries so non-fronded bushes/ferns sharing `foliage` are never hidden by `crownAir`)
             if self.options.near_crowns {
                 raw_crowns = rt.job.set_bare(self.foliage.fronded());
-                let mut slots = crate::own::alias_slots(&self.palette).into_iter();
+                slots = crate::own::alias_slots(&self.palette).into_iter();
                 let mut map: rustc_hash::FxHashMap<u8, u8> = rustc_hash::FxHashMap::default();
                 let mut rule_aliases: Vec<Option<(u8, u8)>> = Vec::with_capacity(raw_crowns.len());
                 for &c in &raw_crowns {
@@ -1095,7 +1100,18 @@ impl VoxelRenderer {
             }
             // (the far forests, where no scattered object is stamped)
             if self.options.far_canopy {
-                let (rules, water) = (rt.job.canopy_rules(), rt.job.water_zone());
+                let (mut rules, water) = (rt.job.canopy_rules(), rt.job.water_zone());
+                // (an entry of their own for their crowns, made air near the eye: `farCrownAir`)
+                let mut map: rustc_hash::FxHashMap<u8, u8> = rustc_hash::FxHashMap::default();
+                for c in &mut rules {
+                    c.entry = *map.entry(c.entry).or_insert_with(|| {
+                        let slot = slots.next().unwrap_or(c.entry);
+                        if slot != c.entry {
+                            self.far_crowns.push((c.entry, slot));
+                        }
+                        slot
+                    });
+                }
                 rt.gpu_gen.set_canopy(&rules, water, crate::tree_lod::STAMPED_MOST + 1);
             }
         }
@@ -1181,19 +1197,24 @@ impl VoxelRenderer {
     /// The crowns drawn in fronds near the eye marked in the palette's table (`entries[e].w`: 4), which is sent with the palette, not with
     /// each frame. Copies each crown alias entry from its original material entry and updates `mixes_buf` identically.
     fn flag_crowns(&mut self, queue: &wgpu::Queue) {
-        if self.crowns.iter().all(Option::is_none) {
+        if self.crowns.iter().all(Option::is_none) && self.far_crowns.is_empty() {
             return;
         }
-        if !self.crown_aliases.is_empty() {
-            let mut mixes = pack_blend_groups(&self.palette, self.mixes_by_matter);
-            for &(orig, alias) in &self.crown_aliases {
-                self.params.entries[alias as usize] = self.params.entries[orig as usize];
-                let flags = &mut self.params.entries[alias as usize][3];
-                *flags = (*flags as u32 | 4) as f32;
-                mixes[alias as usize] = mixes[orig as usize];
-            }
+        // (an alias drawn as its entry is, and told apart: 4 a crown drawn in fronds near the eye, 64 a far crown)
+        let aliases = self.crown_aliases.iter().map(|&(o, a)| (o, a, 4u32)).chain(self.far_crowns.iter().map(|&(o, a)| (o, a, 64)));
+        let mut mixes = pack_blend_groups(&self.palette, self.mixes_by_matter);
+        let mut any = false;
+        for (orig, alias, flag) in aliases.collect::<Vec<_>>() {
+            self.params.entries[alias as usize] = self.params.entries[orig as usize];
+            let flags = &mut self.params.entries[alias as usize][3];
+            *flags = ((*flags as u32 & !4) | flag) as f32;
+            mixes[alias as usize] = mixes[orig as usize];
+            any = true;
+        }
+        if any {
             queue.write_buffer(&self.mixes_buf, 0, bytemuck::cast_slice(&mixes));
-        } else {
+        }
+        if self.crown_aliases.is_empty() {
             for c in self.crowns.iter().flatten() {
                 let flags = &mut self.params.entries[*c as usize][3];
                 *flags = (*flags as u32 | 4) as f32;

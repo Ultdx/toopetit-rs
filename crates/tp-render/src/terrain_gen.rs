@@ -1100,8 +1100,8 @@ impl GpuTerrainGen {
                 c.crown[0] as f32,
                 c.crown[1] as f32,
                 zone,
-                // (256 over it: it grows in the water too)
-                c.entry as f32 + if c.in_water { 256.0 } else { 0.0 },
+                // (its crown's entry; 256 over it: it grows in the water too; its carpet's from the tenth bit on)
+                (u32::from(c.entry) | u32::from(c.in_water) << 8 | u32::from(c.carpet) << 9) as f32,
                 c.width as f32,
                 c.max_dim as f32,
                 outside,

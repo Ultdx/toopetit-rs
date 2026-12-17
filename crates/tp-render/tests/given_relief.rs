@@ -188,6 +188,7 @@ fn far_plants_keep_out_of_the_fresh_water() {
             outside: None,
             density: None,
             entry,
+            carpet: entry,
             on: Vec::new(),
             slope: [0.0, 90.0],
             max_dim: 600,

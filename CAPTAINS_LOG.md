@@ -6246,3 +6246,7 @@ again. A game's land, its sun at the night's pace, two runs each side: the sun's
 **No plant in the fresh water a game gives**, but by a rule that asks for it (`inWater`: the pebbles of a bed, reeds): near, at the foot of
 each (`dry_plants.rs`); far, by the share of water a given relief's zone node holds (`given_relief.rs`: none within 12 m of a river's middle,
 all past 35 m). The terrain's program for scenes with inclusions had been left out of the far plants: it follows the other again.
+
+**The far plants in cubes, near.** A slope 100 to 300 m away, seen before its finer nodes were made, showed the far canopy's crowns: cubes of
+2.56 m, gone some 70 s later. Its crowns have entries of their own now, air within 600 m of the eye in every walk of the tree; the colour it
+gives the ground keeps the plant's (made air, it would have left holes).

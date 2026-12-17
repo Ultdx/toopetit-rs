@@ -3544,6 +3544,8 @@ mod tests {
             let mut r = crate::VoxelRenderer::new(&ctx, crate::ShaderLibrary::default_dir(), target.format).expect("renderer");
             r.options.far_canopy = canopy;
             r.load_scene(&ctx, loaded).expect("load");
+            // (the far canopy's crowns have an entry of their own, drawn as the trees' own)
+            let far: Vec<u8> = r.far_crowns.iter().map(|c| c.1).collect();
             let rt = r.tree_lod.terrain.as_mut().unwrap();
             let crown = rt.job.tree_traits().iter().flatten().next().expect("a tree").crown;
             let size = 16i32 << k;
@@ -3567,7 +3569,7 @@ mod tests {
                     for i in 0..keys.len() {
                         let cells = generated_cells(&out, i);
                         for (c, m) in cells.iter().enumerate() {
-                            if *m == crown {
+                            if *m == crown || (k > STAMPED_MOST && far.contains(m)) {
                                 column[(c & 15) + 16 * (c >> 8)] = true;
                             }
                         }
