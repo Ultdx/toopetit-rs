@@ -1453,7 +1453,8 @@ impl ApplicationHandler for Host {
             return;
         }
         let (w, h) = self.options.size;
-        let attrs = Window::default_attributes().with_title(self.options.title.clone()).with_inner_size(PhysicalSize::new(w, h));
+        // (one that only takes a picture leaves the keyboard to who has it)
+        let attrs = Window::default_attributes().with_title(self.options.title.clone()).with_inner_size(PhysicalSize::new(w, h)).with_active(self.options.shot.is_none());
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
