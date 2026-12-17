@@ -9,7 +9,8 @@
 //!
 //! A frame the CPU holds is followed too (not the oracle's): where the GPU is within its budget and the frames still come under the
 //! least rate, the tree's detail is lightened a step, and the step taken back when the tree's own CPU time did not fall with it
-//! (the world's step or another program: a coarser tree would not help). The time between frames alone, tried in Session 14, drove
+//! (the world's step or another program: a coarser tree would not help). A step taken for the CPU comes back slowly, after those taken
+//! for the GPU, which come back as soon as it has room; the resolution does not wait for them. The time between frames alone, tried in Session 14, drove
 //! the detail to its coarsest for nothing. The resolution follows the GPU alone: the CPU's time does not depend on it.
 
 /// The frame budget's settings (`RenderOptions::budget`).
@@ -121,6 +122,8 @@ pub struct BudgetState {
     pub resolution_steps: u32,
     /// The tree's detail lightened by that many steps (0..=`DETAIL_STEPS`).
     pub detail_steps: u32,
+    /// Those of them taken for the CPU: the last to come back.
+    for_cpu: u32,
     /// The frame of the last measure.
     at: Option<u32>,
     gpu: Mean,
@@ -172,6 +175,7 @@ impl BudgetState {
         if let Some(before) = self.cpu_try.take() {
             if cpu_over && tree.is_finite() && tree > before * CPU_GAIN {
                 self.detail_steps = self.detail_steps.saturating_sub(1);
+                self.for_cpu = self.for_cpu.saturating_sub(1);
                 self.hold = CPU_HOLD;
                 return;
             }
@@ -185,14 +189,18 @@ impl BudgetState {
         } else if cpu_over {
             if self.hold == 0 && tree >= least_ms * TREE_SHARE && self.detail_steps < DETAIL_STEPS {
                 self.cpu_try = Some(tree);
-                self.detail_steps += 1;
+                (self.detail_steps, self.for_cpu) = (self.detail_steps + 1, self.for_cpu + 1);
             }
-        } else if gpu < budget * 0.7 && self.hold == 0 {
-            if self.detail_steps > 0 {
+        } else if gpu < budget * 0.7 {
+            if self.detail_steps > 0 && self.hold == 0 {
                 self.detail_steps -= 1;
-                // (a step taken for the CPU comes back slowly: the frames may need it again at once)
-                if tree >= least_ms * TREE_SHARE {
-                    self.hold = CPU_HOLD;
+                // (a step taken for the CPU comes back slowly: the frames may need it again at once. One taken for the GPU does not, though the tree works
+                // more for a moment as it comes back, its finer nodes asked for)
+                if self.detail_steps < self.for_cpu {
+                    self.for_cpu = self.detail_steps;
+                    if tree >= least_ms * TREE_SHARE {
+                        self.hold = CPU_HOLD;
+                    }
                 }
             } else {
                 self.resolution_steps = self.resolution_steps.saturating_sub(1);
@@ -330,6 +338,53 @@ mod tests {
         assert_eq!(s.resolution(&b, 0.5), 0.5);
         run(&mut s, &b, &mut f, 400, FrameLoad::gpu(20.0), 0.5);
         assert_eq!(s.resolution(&b, 0.5), 0.5);
+    }
+
+    /// Frames held to 30 a second by the player, made coarser by a heavy passage: the image is the player's again soon after it. A step of the detail
+    /// back makes the trees work for a moment (their finer nodes asked for), which is not a processor that holds the frames.
+    #[test]
+    fn what_a_heavy_passage_took_comes_back_soon() {
+        let b = FrameBudget { target_fps: 27.0, comfort_fps: 33.0, ..FrameBudget::app() };
+        let (mut s, mut f) = (BudgetState::default(), 0u32);
+        run(&mut s, &b, &mut f, 600, FrameLoad::gpu(60.0), 1.0);
+        assert_eq!((s.resolution_steps, s.detail_steps), (7, DETAIL_STEPS));
+        let (start, mut stepped, mut was) = (f, f, s.detail_steps);
+        while (s.resolution_steps, s.detail_steps) != (0, 0) && f - start < 30 * 300 {
+            let tree_ms = if f - stepped < 30 { 9.0 } else { 3.1 };
+            s.frame(&b, f, FrameLoad { gpu_ms: 13.0, making_ms: 0.0, made: 0, frame_ms: 33.3, tree_ms }, 1.0, true);
+            f += 1;
+            if s.detail_steps != was {
+                (stepped, was) = (f, s.detail_steps);
+            }
+        }
+        let seconds = (f - start) / 30;
+        assert!(seconds <= 30, "{seconds} s");
+    }
+
+    /// A step the CPU asked for comes back slowly, those the GPU asked for besides at once; the resolution waits for neither.
+    #[test]
+    fn what_the_cpu_asked_for_comes_back_last_and_slowly() {
+        let b = FrameBudget::app();
+        let (mut s, mut f) = (BudgetState::default(), 0u32);
+        // (the trees hold the frames until three steps lighter)
+        for _ in 0..900 {
+            let tree = 12.0 - 2.0 * s.detail_steps as f64;
+            s.frame(&b, f, FrameLoad { gpu_ms: 11.0, making_ms: 0.0, made: 0, frame_ms: 11.0 + tree, tree_ms: tree }, 1.0, true);
+            f += 1;
+        }
+        let kept = s.detail_steps;
+        assert!(kept >= 2, "{kept}");
+        // (then the GPU, over its budget, takes all there is)
+        run(&mut s, &b, &mut f, 600, FrameLoad::gpu(20.0), 1.0);
+        assert_eq!((s.resolution_steps, s.detail_steps), (7, DETAIL_STEPS));
+        // (room again: what it took comes back a step a measure, then one for the CPU; the resolution while the next waits)
+        let fast = FrameLoad { gpu_ms: 6.0, making_ms: 0.0, made: 0, frame_ms: 14.0, tree_ms: 6.0 };
+        run(&mut s, &b, &mut f, 30 * (DETAIL_STEPS - kept + 2), fast, 1.0);
+        assert_eq!(s.detail_steps, kept - 1);
+        run(&mut s, &b, &mut f, 30 * 8, fast, 1.0);
+        assert_eq!((s.detail_steps, s.resolution(&b, 1.0)), (kept - 1, 1.0));
+        run(&mut s, &b, &mut f, 30 * CPU_HOLD, fast, 1.0);
+        assert_eq!(s.detail_steps, kept - 2);
     }
 
     #[test]

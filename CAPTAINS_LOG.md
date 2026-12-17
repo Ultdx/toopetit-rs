@@ -6192,3 +6192,7 @@ A scene to try what a character goes over and what stops it (`scenes/test-obstac
 
 Ten obstacles of the fifty were not as their measure tells before, none after but the posts. On the ten copies of real rock the 30 walks are the same to the centimetre. A scene whose one object is not made has none in its world, and the world says nothing
 (`VoxelWorld::from_loaded_scene`); the renderer refuses it, so does the test.
+
+**The image comes back soon after a heavy passage.** Frames held to 30 a second, overloaded for 9 s, then freed: the detail took 70 s to come back and the resolution 90 to 100 (a game's own trial in a window). A step of detail that comes back has the trees
+work for a moment, which was taken for a processor that holds the frames: 20 measures of waiting a step, the resolution waiting too. Only the steps taken for the CPU come back slowly now, after the others; the resolution waits for none of them. By computed
+values, 91 s before, under 30 after (`what_a_heavy_passage_took_comes_back_soon`, `what_the_cpu_asked_for_comes_back_last_and_slowly`); not tried in a window here.
