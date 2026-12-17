@@ -656,7 +656,9 @@ fn skyColor(rd: vec3f) -> vec3f {
   c += vec3f(4.0, 3.4, 2.6) * P.sun.w * smoothstep(0.9993, 0.9997, toSun);
   if (P.horizon.w > 0.0 && rd.y > 0.0) {
     let q = floor(rd * 400.0); let star = step(0.9975, hash3(q));
-    c += vec3f(0.6, 0.62, 0.7) * star * P.horizon.w * smoothstep(0.0, 0.2, rd.y) * (0.5 + 0.5 * hash3(q + 3.0));
+    // (the brightest first, few of them, the others little by little as the night comes; the same at dawn: all at once, they came in a blink)
+    let bright = hash3(q + 3.0); let late = 0.9 * (1.0 - bright);
+    c += vec3f(0.6, 0.62, 0.7) * star * smoothstep(late, late + 0.1, P.horizon.w) * smoothstep(0.0, 0.2, rd.y) * (0.5 + 0.5 * bright);
   }
   // The moon at night (P.sunDir: the light, the moon's direction once the stars are out): a pale disc of ~2.4°,
   // darker at its limb, over the stars, and a faint halo.

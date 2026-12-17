@@ -39,7 +39,7 @@ fn sky_before(hours: Option<f32>, env_sky: [f32; 3], env_fog: [f32; 3], daylight
     let e = sun.y;
     let day = smoothstep(-0.12, 0.18, e);
     let warm = 1.0 - smoothstep(0.02, 0.40, e);
-    let up = smoothstep(-0.03, 0.05, e);
+    let up = smoothstep(-0.02, 0.05, e);
     let night = 1.0 - smoothstep(-0.20, -0.02, e);
     let moon = Vec3::new(-sun.x, (-sun.y).max(0.25), 0.2).normalize();
 
@@ -58,13 +58,13 @@ fn sky_before(hours: Option<f32>, env_sky: [f32; 3], env_fog: [f32; 3], daylight
     let horizon = [1.0 * warm * day, 0.42 * warm * day, 0.16 * warm * day];
 
     SkyState {
-        light: if e > -0.02 { sun.to_array() } else { moon.to_array() },
+        light: if e > -0.02 { sun.with_y(e.max(0.012)).normalize().to_array() } else { moon.to_array() },
         light_color,
         sky_light,
         sky,
         fog,
         horizon,
-        stars: night,
+        stars: 1.0 - smoothstep(-0.28, -0.02, e),
         sun: sun.to_array(),
         disc: smoothstep(-0.04, 0.01, e),
         elevation: e,
@@ -189,5 +189,25 @@ fn a_scene_loaded_sets_the_renderer() {
         assert_eq!(r.lighting.light, SceneLight::of(&scene.description));
         assert_eq!(r.post.tone != tp_scene::SceneTone::default(), own, "{id}'s image");
         assert_eq!(r.water.look != tp_scene::WaterLook::default(), own, "{id}'s waters");
+    }
+}
+
+/// From noon to midnight and back, second after second: the light on the ground never jumps, above all as the sun sets and the moon takes over, and
+/// always comes from high enough for its shadows to be drawn.
+#[test]
+fn the_light_never_jumps_from_the_sun_to_the_moon() {
+    let faces = [Vec3::Y, Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z, Vec3::new(1.0, 1.0, 0.0).normalize(), Vec3::new(-1.0, 1.0, 0.0).normalize()];
+    let lit = |s: &SkyState| faces.map(|n| s.light_color.iter().sum::<f32>() * n.dot(Vec3::from(s.light)).max(0.0));
+    let step = 1.0 / 3600.0;
+    let mut was = at(0.0, &SceneLight::default());
+    for k in 1..=24 * 3600 {
+        let now = at(k as f32 * step, &SceneLight::default());
+        let hour = k as f32 * step;
+        for (a, b) in lit(&was).into_iter().zip(lit(&now)) {
+            // (the fastest it goes by itself: a wall the rising sun faces; the sun going out under the horizon was 0.07 at once)
+            assert!((a - b).abs() < 0.004, "at {hour:.3} h: {a} then {b}");
+        }
+        assert!((was.stars - now.stars).abs() < 0.003 && now.light[1] > 0.0115, "at {hour:.3} h: the light from {:?}", now.light);
+        was = now;
     }
 }

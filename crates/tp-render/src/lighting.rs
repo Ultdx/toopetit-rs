@@ -60,6 +60,11 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     ]
 }
 
+/// The sine of the sun's height where the moon takes the light over: neither gives any there, for the shadows to turn unseen.
+const SUN_GONE: f32 = -0.02;
+/// The lowest the sun's light comes from, as a sine: its shadows' maps stop under 0.01, and all they held lit up at once as it set.
+const SUN_LEAST: f32 = 0.012;
+
 /// Compute sun/moon/sky/fog colors for `hours` (`0..24`, or `None` for fixed default sun), in the engine's own light.
 pub fn sky_at(hours: Option<f32>, env_sky: [f32; 3], env_fog: [f32; 3], daylight: f32) -> SkyState {
     sky_at_with(hours, env_sky, env_fog, daylight, &SceneLight::default())
@@ -98,7 +103,7 @@ pub fn sky_at_with(hours: Option<f32>, env_sky: [f32; 3], env_fog: [f32; 3], day
     let e = sun.y;
     let day = smoothstep(-0.12, 0.18, e);
     let warm = 1.0 - smoothstep(0.02, light.golden, e);
-    let up = smoothstep(-0.03, 0.05, e);
+    let up = smoothstep(SUN_GONE, 0.05, e);
     let night = 1.0 - smoothstep(-0.20, -0.02, e);
     let moon = turned(Vec3::new(-straight.x, (-straight.y).max(0.25), 0.2).normalize());
 
@@ -110,7 +115,7 @@ pub fn sky_at_with(hours: Option<f32>, env_sky: [f32; 3], env_fog: [f32; 3], day
     let low_sky = |s: &LowSun| s.sky.map_or_else(|| mix3(env_sky, warm_sky, warm * 0.6), |c| mix3(env_sky, c, warm));
     let low_fog = |s: &LowSun| s.fog.map_or_else(|| mix3(env_fog, [0.85, 0.55, 0.38], warm * 0.55), |c| mix3(env_fog, c, warm));
 
-    let light_color = if e > -0.02 {
+    let light_color = if e > SUN_GONE {
         let base = mix3(light.day_sun, mix3(m.sun_light, v.sun_light, late), warm);
         [base[0] * up * light.sun, base[1] * up * light.sun, base[2] * up * light.sun]
     } else {
@@ -126,13 +131,14 @@ pub fn sky_at_with(hours: Option<f32>, env_sky: [f32; 3], env_fog: [f32; 3], day
     let horizon = [glow[0] * warm * day, glow[1] * warm * day, glow[2] * warm * day];
 
     SkyState {
-        light: if e > -0.02 { sun.to_array() } else { moon.to_array() },
+        light: if e > SUN_GONE { sun.with_y(e.max(SUN_LEAST)).normalize().to_array() } else { moon.to_array() },
         light_color,
         sky_light,
         sky,
         fog,
         horizon,
-        stars: night,
+        // (longer to come than the dark: the faintest once the last light of the day is gone)
+        stars: 1.0 - smoothstep(-0.28, SUN_GONE, e),
         sun: sun.to_array(),
         disc: smoothstep(-0.04, 0.01, e),
         elevation: e,

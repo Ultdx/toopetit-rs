@@ -66,6 +66,11 @@ Measured on a limestone cove (lightness of the sun less the shade's; photographs
 **What does not change with the strengths**: the sky's own colour (`environment.sky`), the fog's, the lamps, the fires, the moon, the night. The fog's `scatter` and the
 water's glitter are made of the sun's light and do.
 
+**As the night comes**: the stars one after the other, the brightest first, from the sun set to 16 degrees under; the same at dawn. The sun gives
+nothing any more where the moon takes its light over (1 degree under), and until then it comes from 0.7 degrees over the horizon at the least:
+the shadows' maps stop under that. The host glides from each hour told to the next (`tp_game`'s `SeenHour`, steps of 0.15 degrees, as long as
+the hour before took to come): tell the hour as rarely as you like. One more than an hour away is shown at once.
+
 Weather goes on top: clouds grey and dim what the scene set. Without an hour (`SunHour` never given, `time_of_day: None`) the renderer draws its fixed
 sun, whose strengths and day colours are the scene's too; its direction is not.
 

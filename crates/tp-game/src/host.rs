@@ -541,6 +541,8 @@ struct Running {
     saver: Option<tp_net::WorldSaver>,
     autosave_s: f64,
     kept: serde_json::Value,
+    /// The hour one sees, gliding from each one told to the next.
+    hour: crate::hour::SeenHour,
     /// The world's palette the renderer has (its version).
     palette_version: u64,
     name_tags: Option<String>,
@@ -836,6 +838,7 @@ impl Running {
             saver,
             autosave_s: options.autosave_s.max(1.0),
             palette_version,
+            hour: Default::default(),
             name_tags: options.name_tags.clone(),
             down: Vec::new(),
             joining: None,
@@ -1009,7 +1012,7 @@ impl Running {
         let _ = std::mem::take(&mut self.touched);
         self.sync.objects_at(&mut self.world, &mut self.gpu.renderer, alpha);
         self.sync.terrain(&mut self.world, &mut self.gpu.renderer);
-        self.gpu.renderer.options.time_of_day = self.world.sun_hour;
+        self.gpu.renderer.options.time_of_day = self.hour.at(self.world.sun_hour, dt);
         (self.gpu.renderer.options.skins.on, self.gpu.renderer.options.skins.cloth) = (self.gpu.settings.skins, self.gpu.settings.cloth);
         self.gpu.choose_video();
         self.gpu.renderer.options.clear_plants = self.gpu.settings.clear_plants;
