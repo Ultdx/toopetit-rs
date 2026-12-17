@@ -441,6 +441,12 @@ pub fn default_sun_world(view_distance: f32, far_range: f32) -> f32 {
     if view_distance <= far_range { 0.0 } else { (0.6 * view_distance).clamp(far_range, 6000.0) }
 }
 
+/// How far the mountains' shadows reach at the widest (m about the eye): as far as one sees, to 24 km (texels of 47 m; the sun's own
+/// penumbra is as wide 5 km behind what casts it), none where the world sheet nearly does.
+pub fn sun_wide(view_distance: f32, world: f32) -> f32 {
+    if world <= 0.0 || view_distance < 1.25 * world { 0.0 } else { view_distance.min(24_000.0) }
+}
+
 /// Cached scene environment parameters extracted from `SceneDescription::environment`.
 #[derive(Debug, Clone)]
 struct SceneEnvironment {
@@ -451,6 +457,8 @@ struct SceneEnvironment {
     view_distance: f32,
     /// How far the mountains' shadows reach (m around the eye, `sunMapWorld`; 0: the far map's 600 m alone).
     sun_map_world: f32,
+    /// And how far at the widest, in a coarser sheet (m: where one sees farther than `sun_map_world` and the scene set none; 0: none).
+    sun_map_wide: f32,
     fog_start_frac: f32,
     fog_height: f32,
     fog_falloff: f32,
@@ -473,6 +481,7 @@ impl Default for SceneEnvironment {
             far_distance: 1200.0,
             view_distance: 800.0,
             sun_map_world: 0.0,
+            sun_map_wide: 0.0,
             fog_start_frac: 0.7,
             fog_height: 0.0,
             fog_falloff: 0.0,
@@ -983,6 +992,7 @@ impl VoxelRenderer {
         let own_sheet = desc.environment.as_ref().is_some_and(|e| e.sun_map_world.is_some());
         if self.options.default_sun_world && env.has_terrain && !own_sheet {
             env.sun_map_world = default_sun_world(env.view_distance, self.options.sun_far_range);
+            env.sun_map_wide = sun_wide(env.view_distance, env.sun_map_world);
         }
         self.env = env;
         self.set_scene_look(desc);
@@ -2112,6 +2122,7 @@ impl VoxelRenderer {
             self.options.sun_range,
             self.options.sun_far_range,
             self.env.sun_map_world,
+            self.env.sun_map_wide,
             self.options.sun_fine_range,
             self.options.sun_soft,
             &mut self.tree_lod.sun_dirty_boxes,
@@ -3191,6 +3202,8 @@ mod tests {
         assert!((default_sun_world(1200.0, 600.0) - 720.0).abs() < 1e-3);
         assert_eq!(default_sun_world(900.0, 600.0), 600.0);
         assert_eq!(default_sun_world(400.0, 600.0), 0.0);
+        assert_eq!((sun_wide(20_000.0, 6000.0), sun_wide(60_000.0, 6000.0)), (20_000.0, 24_000.0));
+        assert_eq!((sun_wide(7_000.0, 6000.0), sun_wide(20_000.0, 0.0)), (0.0, 0.0));
     }
     use crate::context::OffscreenTarget;
     use tp_scene::{FsAssetSource, load_scene};

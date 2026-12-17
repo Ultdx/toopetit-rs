@@ -996,7 +996,7 @@ fn cachedLight(p: vec3f, n: vec3f) -> vec4f {
   return select(borrow, vec4f(sum.xyz / max(sum.w, 1.0), reach), sum.w > 0.0);
 }
 
-struct SunMaps { maps: array<vec4f, 16>, count: vec4u, fine: array<vec4f, 4>, world: array<vec4f, 4> };
+struct SunMaps { maps: array<vec4f, 16>, count: vec4u, fine: array<vec4f, 4>, world: array<vec4f, 4>, wide: array<vec4f, 4> };
 @group(1) @binding(0) var<uniform> S: SunMaps;
 @group(1) @binding(1) var<storage, read> tiles: array<u32>;
 @group(1) @binding(2) var mapA: texture_storage_2d<r32float, write>;
@@ -1011,7 +1011,8 @@ struct SunMaps { maps: array<vec4f, 16>, count: vec4u, fine: array<vec4f, 4>, wo
   let px = vec2i(i32((tile & 1023u) * 8u + li.x), i32(((tile >> 10u) & 1023u) * 8u + li.y));
   var centre = o.xyz; var texel = o.w; var size = u.w; var at = px; var reach = l.w;
   if (k < 2u && px.x >= i32(u.w)) { let f = S.fine[2u * k]; centre = f.xyz; texel = f.w; size = S.fine[2u * k + 1u].x; at = px - vec2i(i32(u.w), 0); }
-  if (k >= 2u && px.x >= i32(u.w)) { let f = S.world[2u * k - 4u]; let g = S.world[2u * k - 3u]; centre = f.xyz; texel = f.w; size = g.x; reach = g.y; at = px - vec2i(i32(u.w), 0); }
+  if (k >= 2u && px.x >= 2 * i32(u.w)) { let f = S.wide[2u * k - 4u]; let g = S.wide[2u * k - 3u]; centre = f.xyz; texel = f.w; size = g.x; reach = g.y; at = px - vec2i(2 * i32(u.w), 0); }
+  else if (k >= 2u && px.x >= i32(u.w)) { let f = S.world[2u * k - 4u]; let g = S.world[2u * k - 3u]; centre = f.xyz; texel = f.w; size = g.x; reach = g.y; at = px - vec2i(i32(u.w), 0); }
   let uv = (vec2f(at) + 0.5 - size * 0.5) * texel;
   treeAsks = false; treeDither = -1.0; rayDetail = 0.0; rayGrow = 1.0; rayBias = 0.0; objT0 = 0.0; bodyRays = -1;
   let h = trace(centre + u.xyz * uv.x + v.xyz * uv.y, -l.xyz, -1, select(-1, -2, P.looksOn.w > 0.0), reach, 0.0);

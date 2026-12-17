@@ -71,6 +71,11 @@ nothing any more where the moon takes its light over (1 degree under), and until
 the shadows' maps stop under that. The host glides from each hour told to the next (`tp_game`'s `SeenHour`, steps of 0.15 degrees, as long as
 the hour before took to come): tell the hour as rarely as you like. One more than an hour away is shown at once.
 
+**How far the shadows reach.** Four maps of 1024 texels a side, drawn along the light about the eye: 48 m, 600 m, the world sheet (0.6 times the
+view distance, 6 km at most: the hills and the crowns), and the widest, as far as one sees (24 km at most) where that is farther: the mountains'
+shadows under a low sun or a low moon, texels of 39 m for 20 km. Each tells what casts within its own; the next one is asked from where the rays
+of the one before start, and they melt into one another over their last tenth. A scene that sets `sunMapWorld` has no wider one.
+
 Weather goes on top: clouds grey and dim what the scene set. Without an hour (`SunHour` never given, `time_of_day: None`) the renderer draws its fixed
 sun, whose strengths and day colours are the scene's too; its direction is not.
 

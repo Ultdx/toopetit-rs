@@ -1238,8 +1238,24 @@ fn sunChain(p: vec3f) -> f32 {
 // sunMapIn in a branch was the fine map's +0,3 ms) at a point of the light's ray to p: p moved out along its normal beyond the far
 // map, where the far map's ray to p starts within it (a ridge farther up the light than the far map's plane), between them over the
 // far map's last tenth. ms: the maps' visibility before, times this one; beyond the sheet (over its last tenth), ms.
-struct SunWorld { o: vec4f, s: vec4f };
+struct SunWorld { o: vec4f, s: vec4f, wideO: vec4f, wideS: vec4f };
 @group(1) @binding(6) var<uniform> W: SunWorld;
+// Its widest sheet, as far as one sees, in texels of ~40 m: what casts beyond the world sheet. inWorld: how far inside that one p is (1: what
+// is within it is told there, finer; asked here from where its ray to p starts).
+fn sunWide(p: vec3f, n: vec3f, inWorld: f32) -> f32 {
+  if (W.wideS.x <= 0.0) { return 1.0; }
+  let U = P.sunFarU.xyz; let V = P.sunFarV.xyz; let L = P.sunFarL.xyz; let texel = W.wideO.w; let size = W.wideS.x;
+  let out = p + n * texel * (1.0 + 0.5 * (1.0 - clamp(dot(n, L), 0.0, 1.0)));
+  let d = mix(out, p + L * (-dot(p - W.o.xyz, L)), inWorld) - W.wideO.xyz;
+  let uv = vec2f(dot(d, U), dot(d, V)) / texel + size * 0.5 - 0.5;
+  if (any(uv < vec2f(1.0)) || any(uv > vec2f(size - 2.0))) { return 1.0; }
+  let z = -dot(d, L) - texel;
+  let i = vec2i(floor(uv)) + vec2i(i32(W.wideS.y), 0); let f = fract(uv);
+  let a = select(0.0, 1.0, z <= textureLoad(sunFar, i, 0).r); let b = select(0.0, 1.0, z <= textureLoad(sunFar, i + vec2i(1, 0), 0).r);
+  let c = select(0.0, 1.0, z <= textureLoad(sunFar, i + vec2i(0, 1), 0).r); let e = select(0.0, 1.0, z <= textureLoad(sunFar, i + vec2i(1, 1), 0).r);
+  let edge = clamp(min(min(uv.x, uv.y), min(size - uv.x, size - uv.y)) / (0.1 * size), 0.0, 1.0);
+  return mix(1.0, mix(mix(a, b, f.x), mix(c, e, f.x), f.y), edge);
+}
 fn sunWorld(p: vec3f, n: vec3f, ms: f32) -> f32 {
   if (W.s.x <= 0.0) { return ms; }
   let U = P.sunFarU.xyz; let V = P.sunFarV.xyz; let L = P.sunFarL.xyz; let texel = W.o.w; let size = W.s.x;
@@ -1249,13 +1265,13 @@ fn sunWorld(p: vec3f, n: vec3f, ms: f32) -> f32 {
   let out = p + n * texel * (1.5 + 1.5 * (1.0 - clamp(dot(n, L), 0.0, 1.0)));
   let d = mix(out, p + L * (-dot(df, L)), inside) - W.o.xyz;
   let uv = vec2f(dot(d, U), dot(d, V)) / texel + size * 0.5 - 0.5;
-  if (any(uv < vec2f(1.0)) || any(uv > vec2f(size - 2.0))) { return ms; }
+  if (any(uv < vec2f(1.0)) || any(uv > vec2f(size - 2.0))) { return ms * sunWide(p, n, 0.0); }
   let z = -dot(d, L) - texel;
   let q = clamp(uv, vec2f(0.0), vec2f(size - 1.001)); let i = vec2i(floor(q)) + vec2i(i32(W.s.y), 0); let f = fract(q);
   let a = select(0.0, 1.0, z <= textureLoad(sunFar, i, 0).r); let b = select(0.0, 1.0, z <= textureLoad(sunFar, i + vec2i(1, 0), 0).r);
   let c = select(0.0, 1.0, z <= textureLoad(sunFar, i + vec2i(0, 1), 0).r); let e = select(0.0, 1.0, z <= textureLoad(sunFar, i + vec2i(1, 1), 0).r);
   let edge = clamp(min(min(uv.x, uv.y), min(size - uv.x, size - uv.y)) / (0.1 * size), 0.0, 1.0);
-  return ms * mix(1.0, mix(mix(a, b, f.x), mix(c, e, f.x), f.y), edge);
+  return ms * mix(1.0, mix(mix(a, b, f.x), mix(c, e, f.x), f.y), edge) * sunWide(p, n, edge);
 }
 // A light grid at point p (normal n, read off along it): its sky and torches, and how far inside its window (0 at its edge, 1 six
 // cells in). cubic: a cubic B-spline over the cells around (8 filtered reads): the coarse grid's cells of 1,28 m read linearly
