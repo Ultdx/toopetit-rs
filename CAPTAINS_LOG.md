@@ -6196,3 +6196,8 @@ Ten obstacles of the fifty were not as their measure tells before, none after bu
 **The image comes back soon after a heavy passage.** Frames held to 30 a second, overloaded for 9 s, then freed: the detail took 70 s to come back and the resolution 90 to 100 (a game's own trial in a window). A step of detail that comes back has the trees
 work for a moment, which was taken for a processor that holds the frames: 20 measures of waiting a step, the resolution waiting too. Only the steps taken for the CPU come back slowly now, after the others; the resolution waits for none of them. By computed
 values, 91 s before, under 30 after (`what_a_heavy_passage_took_comes_back_soon`, `what_the_cpu_asked_for_comes_back_last_and_slowly`); not tried in a window here.
+
+**Posts are gone by.** What stands between two of the three rays of a walker's width was walked through: posts of 6 to 14 cm, young trunks. One narrower than the body and as high as the thigh is told (`walker.rs`, `post`), and the walker goes
+by it on the side it goes to already, else on the nearer, 4 cm a step at most. 1840 ways of meeting one (6 to 14 cm, every 2 cm across the body, four ways, 1.5 to 6 m/s): its middle never within 10 cm of the post, and never held
+(`no_post_is_walked_through`). Pickets 30 cm apart stop it, or are gone over. Copies of real rock: 24 of the 30 walks to the centimetre the same, six go by sooner, none held that was not. A step of the world there: 0.81 ms on average, 0.84 before. A thing
+lower than 0.7 m is told as before. The walkers without `max_slope` (the oracle's) are as they were.

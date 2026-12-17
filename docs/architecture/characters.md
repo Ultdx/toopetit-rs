@@ -40,6 +40,8 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
   whose sides are too steep for its feet, be it some centimetres over them. Held is told by the way it goes in 8 steps, not by each. A slope too steep all the way stays so,
   and a stone too narrow to stand on is gone around.
 - **A corner before one shoulder alone** is gone by: after 3 steps it slips to the other side, 1.5 m/s for 0.3 m at most, where there is ground; where there is no room it hauls itself onto it.
+- **A post** (narrower than the body, as high as the thigh at least, be it 6 cm) is gone by, haul or not: on the side the walker goes to already, else on the nearer, 4 cm a step at most; before two of them too near for
+  its body it stops, or goes over them.
 - **What it cannot stand on**, held by it for 8 steps and looked at again every 16: a rim too thin for its feet, be it one cell, is gone over, from the ground or from where it climbed to, where there is ground at most 60 cm lower
   behind it and room as wide as it is; a wall that goes aside by 20 degrees or more is gone along at 1.5 m/s, to the side where it is farther, where the ground is at most
   1 m lower. After 24 steps a foothold half as wide will do. One that climbs and finds no way up in 45 steps, hardly off the ground, lets go, and takes hold of none there
@@ -55,11 +57,11 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
 Not done: it goes round no overhang as it climbs. It costs nothing that shows: 0.06 ms a step of the world, on foot, on a wall or in the sea. The
 scene to try it: `test-shore` (`crates/tp-sdk/tests/moves.rs`, `crates/tp-net/tests/moves.rs`).
 
-**The obstacle course** (`test-obstacles`, 50 obstacles in rows: steps, thick and thin walls, two blocks, ledges, pickets, slopes, rock, gaps, low ceilings, ditches). To walk it, each
+**The obstacle course** (`test-obstacles`, 55 obstacles in rows: steps, thick and thin walls, posts, two blocks, ledges, pickets, slopes, rock, gaps, low ceilings, ditches). To walk it, each
 measure told over its obstacle and the limits changed as one goes (top right):
 `cargo run --release -p exploration-demo -- --scene=test-obstacles`. `crates/tp-sdk/tests/obstacles.rs` walks it by itself, each obstacle from both sides and at three places, on its feet alone,
 hauling itself up, and jumping besides: what it expects comes from the measure in the obstacle's id (`wall-thin-220`), and from what stops it the character walks back. An obstacle more: its objects in the scene, the
-first named, the others `id.something`; no line in the test where its kind is known. Not as its measure tells yet: posts of 10 cm, which pass between the three rays a walker's width is told by.
+first named, the others `id.something`; no line in the test where its kind is known.
 
 ## Feet on the ground: `footing` (`models/feet.rs`, `ModelActor::find_its_feet`)
 

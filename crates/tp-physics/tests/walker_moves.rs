@@ -203,6 +203,36 @@ fn a_rim_too_thin_to_stand_on_is_gone_over() {
     held(a.go([1.0, 0.0], 2.5).run(4.0), &a.was);
 }
 
+/// A post, however thin and wherever it stands before the body, is gone by, never through, with a haul or without, whatever the way and the pace.
+#[test]
+fn no_post_is_walked_through() {
+    for thick in [0.06, 0.08, 0.1, 0.12, 0.14] {
+        for k in -11..=11 {
+            for way in [[1.0, 0.0], [0.0, 1.0], [0.707, 0.707], [0.94, 0.34]] {
+                for (speed, hoist) in [(1.5, None), (4.2, None), (4.2, Some(2.2)), (6.0, Some(2.2))] {
+                    let beside = k as f64 * 0.02;
+                    // (the post about the middle of the world, the walker coming from 1.5 m)
+                    let post = move |x: f64, z: f64| x.abs() < thick / 2.0 && z.abs() < thick / 2.0;
+                    let from = [-1.5 * way[0] - beside * way[1], 0.02, -1.5 * way[1] + beside * way[0]];
+                    let mut a = Walk::new(move |x, y, z| y < 0.0 || (y < 2.5 && post(x, z)), from);
+                    a.w.moves.hoist = hoist;
+                    a.go(way, speed);
+                    let mut near = f64::INFINITY;
+                    for _ in 0..180 {
+                        a.step();
+                        let p = a.w.position;
+                        near = near.min((p.x.abs() - thick / 2.0).max(p.z.abs() - thick / 2.0));
+                    }
+                    let gone = a.w.position.x * way[0] + a.w.position.z * way[1];
+                    let what = format!("{thick} m, {beside:.2} beside, {way:?} at {speed}, {hoist:?}");
+                    assert!(near > 0.1, "{what}: its middle {near:.3} m from the post");
+                    assert!(gone > 0.5, "{what}: held at {}", a.w.position);
+                }
+            }
+        }
+    }
+}
+
 /// What it hauls itself onto is told from the ground it left: 2.2 m is 2.2 m, whether it jumps or not, and for a wall it cannot stand on too.
 #[test]
 fn a_jump_takes_it_no_higher_than_it_hauls_itself() {

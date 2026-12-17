@@ -25,9 +25,6 @@ const HOIST: f64 = 2.2;
 const LONG: f64 = 9.0;
 const BACK: f64 = 3.0;
 
-/// What is not as its measure tells yet: posts thinner than 16 cm pass between the rays a walker's body is told by, three for its width.
-const NOT_YET: [&str; 2] = ["pickets-120", "pickets-300"];
-
 /// An obstacle of the course: its measure (m, or degrees), where it is and how deep.
 struct Obstacle {
     id: String,
@@ -43,6 +40,8 @@ enum Kind {
     Rock(f64),
     Slope(f64),
     Gap(f64),
+    /// One alone, so thick: gone around.
+    Post(f64),
     Under(f64),
     Ditch(f64),
 }
@@ -56,6 +55,7 @@ impl Kind {
             "rock" | "boulder" | "scree" | "leaning" => Self::Rock(n / 100.0),
             "slope" => Self::Slope(n),
             "gap" => Self::Gap(n / 100.0),
+            "post" => Self::Post(n / 100.0),
             "ceiling" => Self::Under(n / 100.0),
             "ditch" => Self::Ditch(n / 100.0),
             _ => return None,
@@ -68,6 +68,7 @@ impl Kind {
             Self::Rock(h) => if hauls { Some(h <= HOIST) } else { (h > HOIST).then_some(false) },
             Self::Slope(a) => Some(a <= STEEP),
             Self::Gap(w) => Some(w > WIDE),
+            Self::Post(_) => Some(true),
             Self::Under(h) => Some(h > TALL),
             // (as deep as 1.2 m: one who does not haul itself stays in it)
             Self::Ditch(_) => hauls.then_some(true),
@@ -123,8 +124,8 @@ impl Course {
             let mut walkers: Vec<(usize, CharacterController, f64)> = Vec::new();
             for &i in row {
                 let o = &self.obstacles[i];
-                // (between two blocks, at its middle alone: beside it there is a wall)
-                let beside = if matches!(o.kind, Kind::Gap(_)) { beside * 0.1 } else { beside };
+                // (between two blocks, at its middle alone: beside it there is a wall; before a post, not beside it)
+                let beside = if matches!(o.kind, Kind::Gap(_) | Kind::Post(_)) { beside * 0.1 } else { beside };
                 let at = DVec3::new(o.middle[0] + beside, 0.02, o.middle[1] + from * (o.deep / 2.0 + 2.0));
                 spawn_character(&mut self.w, &o.id, "human", None, at, 0.0).unwrap();
                 let mut c = CharacterController::new(&o.id);
@@ -186,7 +187,7 @@ fn every_obstacle_is_gone_by_or_stops_as_its_measure_tells() {
                 let n = wrong.len();
                 for (i, t) in course.walk(hauls, jumps, from, beside, &mut wrong).into_iter().enumerate() {
                     let o = &course.obstacles[i];
-                    if o.kind.passes(hauls).is_some_and(|p| p != t.is_some()) && !NOT_YET.contains(&o.id.as_str()) {
+                    if o.kind.passes(hauls).is_some_and(|p| p != t.is_some()) {
                         wrong.push(format!("{}: {}", o.id, t.map_or("stopped".into(), |t| format!("gone by in {t:.1} s"))));
                     }
                     table[i].push(t);

@@ -56,6 +56,8 @@ pub struct WalkerState {
 const SLIDE: f64 = 2.5;
 /// How fast it is held off a wall it falls along (m/s).
 const ASIDE: f64 = 1.5;
+/// How far aside it goes in a step at most, by a post before it (m).
+const AROUND: f64 = 0.04;
 /// How far under its feet the ground is read for its slope (m).
 const DEEP: f64 = 1.0;
 /// How far beyond a place it would step up to the ground is read, for what goes on rising (m).
@@ -262,10 +264,46 @@ pub(crate) fn advance(w: &mut WalkerState, q: &mut impl WalkerQueries, motion: [
                 break;
             }
         }
+        // (a post, between these rays or not: gone by on the side it goes to already, else on the nearer)
+        if bounded && !relief_only {
+            if let Some(s) = post(w, q, dir, side, r, r + d.abs()) {
+                let other = motion[1 - (axis >> 1)];
+                let aside = side * if other.abs() > 0.25 * d.abs() { other.signum() } else if s > 0.0 { -1.0 } else { 1.0 };
+                let by = d.abs().min(AROUND);
+                let clear = [low_h, 0.7, 1.15, w.height - 0.08].into_iter().all(|h| {
+                    [-0.75 * r, 0.0, 0.75 * r].into_iter().all(|s| q.ray(w.position + dir * s + DVec3::Y * h, aside, r + by, true).is_none_or(|t| t < WITHIN))
+                });
+                if clear {
+                    w.position += aside * by;
+                }
+                continue;
+            }
+        }
         if free {
             w.position[axis] += d;
         }
     }
+}
+
+/// A post before it: what stands as high as its thigh at least, narrower than its body, not before both its shoulders. How far beside its middle (m, along
+/// `side`). The three rays its width is told by, 16 cm apart, let a post between two of them through.
+fn post(w: &WalkerState, q: &mut impl WalkerQueries, dir: DVec3, side: DVec3, r: f64, reach: f64) -> Option<f64> {
+    let low = w.step_height + 0.02;
+    let mut hit = |s: f64, h: f64| q.ray(w.position + side * (s * r) + DVec3::Y * h, dir, reach, true).is_some_and(|t| t >= WITHIN);
+    let held = [-0.75, 0.75].map(|s| hit(s, 0.7));
+    // (a wall, most often: told at once)
+    if held == [true, true] {
+        return None;
+    }
+    let (mut sum, mut n) = (0.0, 0);
+    for s in [-0.75, -0.5, -0.25, 0.0, 0.25, 0.5, 0.75] {
+        if hit(s, 0.7) && hit(s, low) {
+            (sum, n) = (sum + s * r, n + 1);
+        }
+    }
+    // (before a shoulder: no farther than a post goes, or it is the corner of something wide)
+    let wide = n == 0 || [(-0.75, -1.6), (0.75, 1.6)].into_iter().any(|(s, beyond)| hit(s, low) && (hit(beyond, 0.7) || hit(beyond, low)));
+    (!wide).then(|| sum / n as f64)
 }
 
 /// Whether it is caught: asked to move and got nowhere for a while, its body held within `AWAY` on every side.
