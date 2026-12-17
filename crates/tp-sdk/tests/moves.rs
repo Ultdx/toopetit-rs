@@ -3,14 +3,14 @@
 
 use std::path::Path;
 
-use glam::DVec3;
+use glam::{DQuat, DVec3};
 use serde_json::json;
 use tp_physics::{Medium, Swim};
 use tp_scene::{FsAssetSource, load_scene};
 use tp_sdk::game::character::{CharacterController, CharacterState, ClimbLimits, character_state};
 use tp_sdk::game::characters::spawn_character;
 use tp_sdk::game::input::Controls;
-use tp_world::{Command, CommandOutcome, FIXED_DT, VoxelWorld};
+use tp_world::{Command, CommandOutcome, FIXED_DT, Mode, UndoMode, VoxelWorld};
 
 const SWIM: Swim = Swim { depth: 1.25, surface: 1.3, under: 1.1, sprint: 2.0 };
 
@@ -22,13 +22,23 @@ struct Play {
 
 impl Play {
     fn at(at: [f64; 2]) -> Self {
+        Self::among(at, None, &[])
+    }
+    /// At `at`, its feet at `y` (none: on the ground), among blocks of stone: where each begins (world m) and how large it is (cm).
+    fn among(at: [f64; 2], y: Option<f64>, blocks: &[(DVec3, [i32; 3])]) -> Self {
         let source = FsAssetSource::new(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes")));
         let loaded = load_scene("test-shore", &source).unwrap();
         let mut w = VoxelWorld::from_loaded_scene(&loaded);
         w.play_water(&loaded, tp_world::WATER_SPEED);
         let mut p = Self { w, ctl: CharacterController::new("hero"), was: Vec::new() };
         p.follow(DVec3::new(at[0], 2.0, at[1]));
-        let y = p.w.terrain.ground_height_m(at[0], at[1]);
+        let stone = p.w.palette.material_index("stone").unwrap();
+        for &(origin, dims_cm) in blocks {
+            let block = Command::AddBlock { name: "block".into(), origin, rotation: DQuat::IDENTITY, dims_cm, material: stone, mode: Mode::Static, undo: UndoMode::None };
+            assert!(matches!(p.w.apply_command(block), CommandOutcome::Spawned(_)));
+        }
+        p.w.refresh_statics();
+        let y = y.unwrap_or_else(|| p.w.terrain.ground_height_m(at[0], at[1]));
         spawn_character(&mut p.w, "hero", "human", None, DVec3::new(at[0], y + 0.05, at[1]), 0.0).unwrap();
         (p.ctl.hoist, p.ctl.climb, p.ctl.swim) = (Some(2.2), Some(ClimbLimits { pace: 0.9, most: Some(6.0) }), Some(SWIM));
         p.run(&Controls::default(), 0.5);
@@ -177,4 +187,21 @@ fn what_a_step_costs() {
         }
         println!("{what}: {:.3} ms a step of the world, {:?}", began.elapsed().as_secs_f64() * 1000.0 / n as f64, p.state().medium);
     }
+}
+
+/// A thin wall higher than it hauls itself onto, the floor under it another object: climbed, then gone over, the floor behind it seen from up there.
+#[test]
+fn a_thin_wall_on_a_floor_of_its_own_is_gone_over() {
+    let floor = DVec3::new(-20.0, 60.0, 0.0);
+    let blocks = [(floor - DVec3::new(1.5, 0.2, 1.5), [300, 20, 300]), (floor - DVec3::Z * 1.5, [4, 300, 300])];
+    let mut p = Play::among([floor.x - 0.8, 0.0], Some(floor.y), &blocks);
+    p.ctl.climb = Some(ClimbLimits { pace: 0.9, most: Some(2.3) });
+    for _ in 0..360 {
+        p.run(&toward(1.0), 1.01 / 60.0);
+        if p.state().feet.x > floor.x + 0.5 {
+            break;
+        }
+    }
+    let s = p.state();
+    assert!(s.feet.x > floor.x + 0.5 && s.feet.y > floor.y - 0.1 && p.was.contains(&Medium::Climbing), "at {}, {:?}", s.feet - floor, p.was);
 }

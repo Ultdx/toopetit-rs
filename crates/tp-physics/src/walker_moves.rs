@@ -165,10 +165,18 @@ fn body(w: &WalkerState) -> [f64; 5] {
     [w.step_height + 0.02, 0.4 * w.height, CHEST * w.height, 0.85 * w.height, w.height - 0.08]
 }
 
+impl WalkerState {
+    /// How far over the ground it left it is, where it is not on it (m).
+    fn risen(&self) -> f64 {
+        if self.grounded { 0.0 } else { (self.position.y - self.moves.left).max(0.0) }
+    }
+}
+
 /// The walker's own box and `around` about it on each side, `up` over its head.
+/// (under its feet to what it steps down onto: where it climbs, to the ground it left, which is sought behind a rim)
 fn look(w: &WalkerState, q: &mut impl WalkerQueries, around: f64, up: f64) {
     let m = DVec3::new(w.radius + around, 0.0, w.radius + around);
-    q.over(w.position - m - DVec3::Y * 0.7, w.position + m + DVec3::Y * (w.height + up));
+    q.over(w.position - m - DVec3::Y * (BESIDE + 0.05 + w.risen()), w.position + m + DVec3::Y * (w.height + up));
 }
 
 /// Its step when it is not on its feet: true when it was one of these.
@@ -268,7 +276,8 @@ fn held_by_a_wall(w: &mut WalkerState, q: &mut impl WalkerQueries, from: DVec3, 
         }
     }
     if let Some(along) = otherwise.then(|| along(w, q, to)).flatten() {
-        w.moves.slip = (along, OTHERWISE);
+        // (until the next look)
+        w.moves.slip = (along, OTHERWISE - 1);
     }
 }
 
@@ -284,7 +293,7 @@ fn beyond_a_rim(w: &WalkerState, q: &mut impl WalkerQueries, face: &Face, most: 
     let (into, side) = (way(face.to), way([-face.to[1], face.to[0]]));
     let (mut rim, mut last) = (f64::NEG_INFINITY, None);
     // (from the ground it left, where it climbs)
-    let under = BEHIND + if w.grounded { 0.0 } else { (w.position.y - w.moves.left).max(0.0) };
+    let under = BEHIND + w.risen();
     // (cell by cell first: a wall may be no thicker than one)
     for on in (0..6).map(|k| 0.005 + 0.01 * k as f64).chain((2..=24).map(|k| 0.05 * k as f64)) {
         let o = w.position + into * (face.near.max(0.0) + on) + side * face.aside + DVec3::Y * (most + 0.02);
@@ -314,7 +323,8 @@ fn beyond_a_rim(w: &WalkerState, q: &mut impl WalkerQueries, face: &Face, most: 
     clear.then(|| DVec3::new(o.x, w.position.y + up, o.z))
 }
 
-/// The way along a wall that goes aside before it: to the side where it is farther, where there is ground.
+/// The way along a wall that goes aside before it: to the side where it is farther, where there is ground; straight to that side every other time it is
+/// looked for, as what is uneven before it may hold one that goes on at the same time.
 fn along(w: &WalkerState, q: &mut impl WalkerQueries, to: [f64; 2]) -> Option<[f64; 2]> {
     const FAR: f64 = 0.8;
     let (mut farther, mut n) = (0.0, 0);
@@ -332,7 +342,7 @@ fn along(w: &WalkerState, q: &mut impl WalkerQueries, to: [f64; 2]) -> Option<[f
     }
     let (s, ahead) = (goes.signum(), goes.abs().min(3.0));
     let l = (1.0 + ahead * ahead).sqrt();
-    let dir = [(-to[1] * s + to[0] * ahead) / l, (to[0] * s + to[1] * ahead) / l];
+    let dir = if (w.moves.pressed - PRESSED) / OTHERWISE % 2 == 1 { [-to[1] * s, to[0] * s] } else { [(-to[1] * s + to[0] * ahead) / l, (to[0] * s + to[1] * ahead) / l] };
     let aside = w.position + way([-to[1], to[0]]) * (s * 1.5 * w.radius) + DVec3::Y * w.step_height;
     q.ray(aside, DVec3::NEG_Y, w.step_height + BESIDE, true).map(|_| dir)
 }

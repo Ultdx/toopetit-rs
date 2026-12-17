@@ -6175,3 +6175,7 @@ what is asked (`frames_held_back_are_not_late`).
 **Thin walls.** Played in its game, 3 walks of 120 were still held (13 before), and a straight wall of 2 to 4 cm held at every height, one of 8 cm over 1.7 m: the rim was looked for every 5 cm, from 5 cm behind its
 face, and from the ground alone. It is looked for cell by cell at first, before a climb and during it: walls of 1 to 30 cm, 37 cm to 3 m high, are gone over in 0.8 to 3.1 s (`no_wall_is_too_thin_to_go_over`). The wall
 before it is looked for up to its head: rock that leaned over it, nearest at 1.6 m, held it (`a_rock_before_its_head_is_gone_by`).
+
+**On a floor of its own**, a wall of 3 m and 2 to 8 cm held it still, its feet at 1.95 m: the objects about it were gathered down to 70 cm under its feet, and the floor behind the wall was not among them. They are down to
+the ground it left (`a_thin_wall_on_a_floor_of_its_own_is_gone_over`; a floor and a wall of one piece had told nothing). One way along a wall, on and aside at once, made it shake before uneven rock: every other look it goes
+straight aside. Left as they are: a rim with a fall of more than 60 cm behind it, and a pot whose rim it has no room to step over, under a vault 1.77 m over its feet.
