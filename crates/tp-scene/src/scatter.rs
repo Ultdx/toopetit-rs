@@ -99,7 +99,41 @@ pub struct TreeTraits {
     pub dims: [i32; 3],
 }
 
-/// A rule of trees as the far canopy draws it ([`TerrainChunkJob::canopy_rules`]).
+/// A design of a rule as it is seen from above, whatever it is made of: its profile as [`TreeTraits::profile`], the entry most of it shows, its box.
+#[derive(Clone, Debug)]
+struct FromAbove {
+    profile: [f64; 4],
+    entry: u8,
+    dims: [i32; 3],
+}
+
+/// `g` seen from above, its box `dims` read by columns some 48 a side, each at three places every few cells down it. `None`: nothing seen.
+fn seen_from_above(g: &crate::procedural::BuiltGenerator, dims: [i32; 3]) -> Option<FromAbove> {
+    use tp_voxel::VoxelGenerator;
+    let step = (dims[0].max(dims[2]) / 48).clamp(1, 8);
+    let down = (dims[1] / 96).clamp(1, 4);
+    let (mut n, mut low, mut high) = (0u32, 0.0, 0.0);
+    let (mut lo, mut hi) = ([i32::MAX; 2], [i32::MIN; 2]);
+    let mut shown: FxHashMap<u8, u32> = FxHashMap::default();
+    for z in (0..dims[2]).step_by(step as usize) {
+        for x in (0..dims[0]).step_by(step as usize) {
+            let mut at = |y: i32| [(1, 1), (2, 3), (3, 2)].into_iter().map(|(i, j)| g.at((x + step * i / 4).min(dims[0] - 1), y, (z + step * j / 4).min(dims[2] - 1))).find(|&m| m != 0);
+            let ys = || (0..dims[1]).step_by(down as usize);
+            let Some((top, m)) = ys().rev().find_map(|y| at(y).map(|m| (y, m))) else { continue };
+            let bottom = ys().find(|&y| at(y).is_some()).unwrap_or(top);
+            *shown.entry(m).or_default() += 1;
+            (n, low, high) = (n + 1, low + f64::from(bottom), high + f64::from(top + down));
+            (lo, hi) = ([lo[0].min(x), lo[1].min(z)], [hi[0].max(x + step), hi[1].max(z + step)]);
+        }
+    }
+    let entry = shown.into_iter().max_by_key(|&(m, n)| (n, std::cmp::Reverse(m)))?.0;
+    let area = f64::from(n) * f64::from(step * step) * 1e-4;
+    let wide = f64::from((hi[0] - lo[0]).max(hi[1] - lo[1]));
+    Some(FromAbove { profile: [area, low / f64::from(n), high / f64::from(n), wide], entry, dims })
+}
+
+/// A rule of plants as the far canopy draws it ([`TerrainChunkJob::canopy_rules`]): its crowns, or its colour on the ground where they are smaller than half a
+/// cell.
 #[derive(Clone, Debug)]
 pub struct CanopyRule {
     pub rule_index: usize,
@@ -120,6 +154,9 @@ pub struct CanopyRule {
     pub density: Option<(usize, [f64; 2])>,
     /// Its crown's palette entry.
     pub entry: u8,
+    /// The entries of the ground it grows on (none: any), and its slope, from and to (degrees).
+    pub on: Vec<u8>,
+    pub slope: [f64; 2],
     /// Its largest dimension (voxels).
     pub max_dim: i32,
 }
@@ -2059,12 +2096,33 @@ impl TerrainChunkJob {
         all
     }
 
+    /// What the far canopy reads of the rules that sow something else than the engine's trees (a model, a document, a prefab), as [`Self::tree_traits`].
+    fn sown_from_above(&mut self, trees: &[Option<TreeTraits>]) -> Vec<Option<FromAbove>> {
+        let rules = self.spec.scatter.clone().unwrap_or_default();
+        let by_density = |r: usize| rules[r].density > 0.0 && rules[r].around.is_none() && rules[r].points.as_ref().is_none_or(Vec::is_empty);
+        let one = |r: usize| -> Option<FromAbove> {
+            if trees.get(r).is_some_and(Option::is_some) || !by_density(r) {
+                return None;
+            }
+            let (built, dims) = self.build_rule_generator(&rules[r], self.seed, false).ok()?;
+            seen_from_above(&built, dims)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            crate::background::install(|| (0..rules.len()).into_par_iter().map(one).collect())
+        }
+        #[cfg(target_arch = "wasm32")]
+        (0..rules.len()).map(one).collect()
+    }
+
     /// The rules whose crowns the far canopy draws (the port's own, Session 39: nodes coarser than the stamping read no instance, and a
     /// forest seen to 14 km is millions of trees). A rule of trees placed by density gives the chance its crowns cover a column: its density
     /// times its crown's footprint, by its zone's weight there; its bases bounded as its instances' are, its crown's mean bottom and top
     /// over them.
     pub fn canopy_rules(&mut self) -> Vec<CanopyRule> {
         let traits = self.tree_traits();
+        let sown = self.sown_from_above(&traits);
         let plants = self.plants();
         let Some(ref rules) = self.spec.scatter else {
             return Vec::new();
@@ -2073,7 +2131,8 @@ impl TerrainChunkJob {
         let zones = self.probe.as_ref().map(|p| p.zones());
         let mut out = Vec::new();
         for (r, rule) in rules.iter().enumerate() {
-            let Some(t) = traits.get(r).and_then(Option::as_ref) else {
+            let tree = traits.get(r).and_then(Option::as_ref).map(|t| FromAbove { profile: t.profile, entry: t.crown, dims: t.dims });
+            let Some(t) = tree.or_else(|| sown[r].clone()) else {
                 continue;
             };
             // (placed by points or around another rule's: not a forest's density)
@@ -2098,6 +2157,20 @@ impl TerrainChunkJob {
             // 15.4 % of the columns crowned at levels 5 and 6, 23.6 % at level 7, its footprint alone giving 12.4 %; with 0.75, the GPU's
             // level 8 crowned 21.1 % against level 7's 22.8 %, the image 2.5 % lighter past the seam)
             let seen = area + 4.0 * 0.9 * 1.28 * (area / std::f64::consts::PI).sqrt();
+            let max_dim = (t.dims[0].max(t.dims[1]).max(t.dims[2]) as f64 * size).round() as i32;
+            // (smaller than half a cell of the first level it draws, it is never a crown: the ground it covers, no more)
+            let seen = if max_dim < 128 { area } else { seen };
+            // (none of them in the world's palette: it grows nowhere)
+            // (by an entry's name or its matter's, as `surface_on`)
+            let named_on = |m: u8| {
+                let on = rule.on.as_deref().unwrap_or_default();
+                let id = |m: u8| self.palette.material(m).map(|x| x.id.as_str());
+                [id(m), id(self.palette.matter_of(m))].into_iter().flatten().any(|id| on.iter().any(|e| e == id))
+            };
+            let on: Vec<u8> = if rule.on.is_some() { (1..=255).filter(|&m| named_on(m)).collect() } else { Vec::new() };
+            if rule.on.is_some() && on.is_empty() {
+                continue;
+            }
             let c = CanopyRule {
                 rule_index: r,
                 cover: rule.density * scale * seen * kept,
@@ -2108,8 +2181,10 @@ impl TerrainChunkJob {
                 zone,
                 outside,
                 density,
-                entry: self.crown_alias.get(r).copied().flatten().map_or(t.crown, |(_, alias)| alias),
-                max_dim: (t.dims[0].max(t.dims[1]).max(t.dims[2]) as f64 * size).round() as i32,
+                entry: self.crown_alias.get(r).copied().flatten().map_or(t.entry, |(_, alias)| alias),
+                on,
+                slope: rule.slope.unwrap_or([0.0, 90.0]),
+                max_dim,
             };
             if c.cover > 0.0 && c.crown[0] < c.crown[1] {
                 out.push(c);

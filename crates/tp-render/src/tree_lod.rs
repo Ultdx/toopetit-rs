@@ -3601,9 +3601,21 @@ mod tests {
             }
             s
         };
+        // (on the ground it grows on, and as steep: none where there is no such ground, all of them where there is no other)
+        let grown = |on: Option<&[&str]>, slope: Option<[f64; 2]>| {
+            let mut s = loaded.clone();
+            for r in s.description.terrain.as_mut().unwrap().scatter.as_mut().unwrap() {
+                (r.on, r.slope) = (on.map(|l| l.iter().map(|m| m.to_string()).collect()), slope);
+            }
+            share(&s, true, 8)
+        };
+        assert_eq!(grown(Some(&["water"]), None), 0.0, "on no such ground");
+        assert_eq!(grown(None, Some([80.0, 90.0])), 0.0, "on walls alone");
+        let anywhere = grown(None, None);
         let thin = zoned("away", [1.0, 0.3]);
         let (near, far) = (share(&thin, true, 7), share(&thin, true, 8));
         let shut = share(&zoned("here", [1.0, 1.0]), true, 8);
+        assert!(anywhere > 0.05, "grown anywhere: {anywhere}");
         eprintln!("a third of them, by their zones: level 7 {near:.3}, level 8 {far:.3}; none where they keep out of: {shut:.3}");
         assert!(near < stamped * 0.6 && far < canopy * 0.6 && far > near * 0.5 && far < near * 2.0, "level 7 {near}, level 8 {far}");
         assert_eq!(shut, 0.0);

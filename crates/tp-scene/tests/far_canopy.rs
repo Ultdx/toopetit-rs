@@ -26,9 +26,11 @@ fn the_canopy_covers_the_ground_as_the_trees_placed_there() {
     let scatter = spec.scatter.clone().unwrap();
     let tree = scatter.iter().position(|r| r.id.as_deref() == Some("tree")).unwrap();
     let c = rules.iter().find(|c| c.rule_index == tree).expect("the trees' rule in the canopy");
-    // (one rule a tree: the rocks, grass, flowers and bushes have no crown of the tree generator's, or are no tree)
-    assert!(rules.iter().all(|c| scatter[c.rule_index].id.as_deref() != Some("rock")), "{rules:?}");
+    // (what else is sown by density is read too, whatever it is made of)
+    let by_density = scatter.iter().filter(|r| r.density > 0.0 && r.around.is_none() && r.points.as_ref().is_none_or(Vec::is_empty)).count();
+    assert_eq!(rules.len(), by_density, "{rules:?}");
     let area = c.cover / scatter[tree].density;
+    assert!(c.on.is_empty() == scatter[tree].on.is_none(), "the ground it grows on");
     assert!((3.0..120.0).contains(&area), "a crown over {area} m² as the stamping draws it");
     assert!(c.crown[0] > 0.0 && c.crown[0] < c.crown[1] && c.crown[1] <= c.max_dim as f64, "{c:?}");
     assert_eq!(c.base[1], 10_000.0, "below 100 m");
@@ -123,4 +125,28 @@ fn the_stamped_crowns_cover_measured() {
         }
         eprintln!("level {k}: {:.3} of the columns crowned; the canopy's chance {:.3} ({c:?})", crowned as f64 / cols as f64, 1.0 - (-c.cover).exp());
     }
+}
+
+/// Plants that are models (`scenes/test-plants.json`): seen from above, each as wide and as high as it is, in the colour most of it shows.
+#[test]
+fn a_sown_model_is_read_from_above() {
+    let Some((mut job, spec, palette)) = job_of("test-plants") else { return };
+    let rules = job.canopy_rules();
+    let scatter = spec.scatter.clone().unwrap();
+    let of = |id: &str| {
+        let r = scatter.iter().position(|r| r.id.as_deref() == Some(id)).unwrap();
+        (scatter[r].density, rules.iter().find(|c| c.rule_index == r).unwrap_or_else(|| panic!("{id} not read")).clone())
+    };
+    for id in ["pine", "mastic-heath", "fescue"] {
+        let (density, c) = of(id);
+        let box_m2 = (c.max_dim as f64 * 0.01).powi(2);
+        // (over half a cell of its first level, its crown as the stamping draws it, wider than it is)
+        let most = if c.max_dim < 128 { box_m2 } else { box_m2 + 4.0 * 0.9 * 1.28 * (box_m2 / std::f64::consts::PI).sqrt() };
+        assert!(c.cover > 0.0 && c.cover / density <= most, "{id}: {} m2 each, {} voxels at most: {c:?}", c.cover / density, c.max_dim);
+        assert!(c.crown[0] >= 0.0 && c.crown[0] < c.crown[1] && c.crown[1] <= c.max_dim as f64 + 4.0 && c.width <= c.max_dim as f64 * 1.5 + 8.0, "{id}: {c:?}");
+        let [r, g, b] = palette.look(palette.look_of(c.entry)).expect("its look").color;
+        assert!(g > b && g > 0.6 * r, "{id} seen from above is of its leaves: {:?} {:?}", palette.material(c.entry).map(|m| m.id.clone()), [r, g, b]);
+        assert_eq!((c.on.len(), c.slope), (0, [0.0, 90.0]));
+    }
+    assert!(of("pine").1.max_dim > of("mastic-heath").1.max_dim && of("mastic-heath").1.max_dim > of("fescue").1.max_dim);
 }

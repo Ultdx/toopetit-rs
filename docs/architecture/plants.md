@@ -70,8 +70,17 @@ do. One that falls is a body like another. `VoxelObject::lets_through` tells a g
 ## Where they grow
 
 `zone` and `outside` draw by their weights, one draw each. `densityZone` is a third: with `share: [1, 0.2]` in a wood's zone, the grass of a heath goes on
-under its trees, five times thinner, and comes back as the wood thins out, over the zone's `transition`. The far canopy (past the stamped levels) reads the three;
-it draws generated trees alone, as before: a scattered model is not drawn past the stamped levels.
+under its trees, five times thinner, and comes back as the wood thins out, over the zone's `transition`. The far canopy reads the three.
+
+## As far as one sees (`far_canopy`, `TerrainChunkJob::canopy_rules`, `canopyAt` in `terrain_gen.wgsl`)
+
+Plants are placed one by one up to level 7 (cells of 1.28 m, 1 to 2 km): past it they would be tens of millions, and one of 2 m is a pixel at 1.9 km. Past it each column of the ground draws what covers it, by chance, from the rules sown by density
+(96, those that cover most first), whatever they are made of: a generated tree, a model, a document, a prefab.
+
+- **Each is read from above once**, as the scene is loaded: the ground it covers, its crown's bottom and top, its width, the entry most of it shows. Its density, its zones, the heights it grows between, the ground it grows `on` and its `slope` are the rule's.
+- **A crown** where it is half a cell or more; **its colour on the ground** it covers where it is smaller, from level 5 on: there the stamping leaves out what is under half a cell, and the ground went bare as one drew away.
+- What is sown by points or around another is not drawn past the stamping. A cluster gives half the share over its threshold, everywhere alike.
+- While the plants of a place are being placed, its coarser node shows this cover: no bare band between the two.
 
 ## Memory of the far plants
 

@@ -6225,3 +6225,9 @@ the sun's maps 0.18 ms a frame on average after, 0.29 before, in two runs of one
 **Fresh water a game gives its land** (`LoadedScene::give_fresh_water`, `docs/architecture/terrain.md`): a relief given by tiles had dry beds, its rivers and its lake known to its generator alone. Lines with a level and a width at each point, lakes by the line round
 them, stand as a scene's own standing rivers do, at the width and the depth told, found by squares of 64 m. Levels and edges to 2 cm, a pool in an L, a river swum across and left (`crates/tp-sdk/tests/fresh_water.rs`); drawn, the picture changes at the 630 places they cover, at none of
 the 423 beside them (`crates/tp-game/tests/fresh_water_drawn.rs`). Not measured yet: what they cost in a wide land.
+
+**Plants to the horizon.** The far canopy drew the engine's own trees alone: a game whose plants are models had bare hills past a kilometre, and a bare plain while its plants were placed. Any plant sown by density is read from above now, and grows past the stamping where its rule lets it
+(`docs/architecture/plants.md`). On a game's land of 20 km, 66 rules: the card's time a frame is the same (7.28 ms against 7.29, from a summit, 30 s after it opens), the nodes made as fast; 48 rules at most had left out the plants of a plain, the sparsest. Seen
+by its author as it went: the first picture whitened the plains with pebbles that grow on a beach alone, for `on` and `slope` had been forgotten.
+
+A window opened for a picture (`HostOptions::shot`) no longer takes the keyboard.

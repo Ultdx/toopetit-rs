@@ -51,9 +51,11 @@ const FAR_OFF: usize = OV_OFF + 12;
 /// The far canopy (`canopy`, `canopyRule`: Session 39), after the scatter's bands.
 const CANOPY_OFF: usize = FAR_OFF + 48;
 /// Its rules at most (three `vec4f` each).
-pub const CANOPY_RULES: usize = 16;
+pub const CANOPY_RULES: usize = 96;
+/// The first level whose stamping leaves the small plants out (`plants_asked`): their colour on the ground from there on.
+const CARPETS_FROM: u32 = 5;
 /// The relief's displacement (`dsp`, `dspFrame`, `dspRule`), after the far canopy.
-const DSP_OFF: usize = CANOPY_OFF + 4 + 12 * CANOPY_RULES;
+const DSP_OFF: usize = CANOPY_OFF + 4 + 16 * CANOPY_RULES;
 /// The map's shape, border and fine noise (`hm3`, `hm4`), after it.
 const HM3_OFF: usize = DSP_OFF + 4 + RECIPE_WORDS * MAX_RECIPES + DISPLACE_WORDS * MAX_DISPLACEMENTS;
 /// The relief's scales in three parts (`scales`, `farTimes`), after them.
@@ -1076,6 +1078,7 @@ impl GpuTerrainGen {
         by_cover.truncate(CANOPY_RULES);
         self.params[CANOPY_OFF] = by_cover.len() as u32;
         self.params[CANOPY_OFF + 1] = from as u32;
+        self.params[CANOPY_OFF + 2] = CARPETS_FROM;
         for (j, c) in by_cover.iter().enumerate() {
             // (alone, the zone it keeps out of is the first one's word with 256 over it; beside another, the tenth word)
             let zone = match (c.zone, c.outside) {
@@ -1104,6 +1107,12 @@ impl GpuTerrainGen {
             ];
             for (w, x) in v.iter().enumerate() {
                 self.params[CANOPY_OFF + 4 + 12 * j + w] = x.to_bits();
+            }
+            // (the ground it grows on: eight entries at most, four a word; its slope's ends, as the rise of a cell)
+            let on = |w: usize| (0..4).map(|k| u32::from(c.on.get(4 * w + k).copied().unwrap_or(0)) << (8 * k)).sum::<u32>();
+            let [least, most] = c.slope.map(|d| d.clamp(0.0, 89.5).to_radians().tan() as f32);
+            for (w, x) in [on(0), on(1), least.to_bits(), most.to_bits()].into_iter().enumerate() {
+                self.params[CANOPY_OFF + 4 + 12 * CANOPY_RULES + 4 * j + w] = x;
             }
         }
     }
