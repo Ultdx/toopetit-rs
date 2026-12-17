@@ -27,7 +27,7 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
 
 | Key | What it is |
 | --- | --- |
-| `hoist` | The highest ledge it hauls itself onto, in metres over its feet (0.2 to 6) |
+| `hoist` | The highest ledge it hauls itself onto, in metres over the ground or the water it last left (0.2 to 6): a jump takes it no higher |
 | `climb` | `{ "pace": 0.9, "most": 6 }`: a wall higher than that, or too steep to walk up (`maxSlope`), at `pace` m/s, no more than `most` metres over the ground or the water it last left (without `most`: as high as it goes). `hoist` comes on top: with 4 m and 2.2 m, it gets over a wall of 6.2 m |
 | `swim` | `{ "depth": 1.25, "surface": 1.3, "under": 1.1, "sprint": 2 }`: the water over its feet that floats it (m), its paces (m/s; `under` and `sprint`: `surface` by default) |
 | `rise` | Up or down, -1 to 1, until it is told otherwise: in water, and on a wall in place of what it is asked along the ground |
@@ -54,6 +54,12 @@ held by a player's `CharacterController`. Without them it walks as it did, to th
 
 Not done: it goes round no overhang as it climbs. It costs nothing that shows: 0.06 ms a step of the world, on foot, on a wall or in the sea. The
 scene to try it: `test-shore` (`crates/tp-sdk/tests/moves.rs`, `crates/tp-net/tests/moves.rs`).
+
+**The obstacle course** (`test-obstacles`, 50 obstacles in rows: steps, thick and thin walls, two blocks, ledges, pickets, slopes, rock, gaps, low ceilings, ditches). To walk it, each
+measure told over its obstacle and the limits changed as one goes (top right):
+`cargo run --release -p exploration-demo -- --scene=test-obstacles`. `crates/tp-sdk/tests/obstacles.rs` walks it by itself, each obstacle from both sides and at three places, on its feet alone,
+hauling itself up, and jumping besides: what it expects comes from the measure in the obstacle's id (`wall-thin-220`), and from what stops it the character walks back. An obstacle more: its objects in the scene, the
+first named, the others `id.something`; no line in the test where its kind is known. Not as its measure tells yet: posts of 10 cm, which pass between the three rays a walker's width is told by.
 
 ## Feet on the ground: `footing` (`models/feet.rs`, `ModelActor::find_its_feet`)
 

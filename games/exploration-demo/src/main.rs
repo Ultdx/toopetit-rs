@@ -8,6 +8,8 @@
 //!
 //! - Furniture and vehicles put down where aimed (the inventory panel's, then LMB; `P` lets go), the player back at its start (`R`), up
 //!   again by itself when knocked down;
+//! - The obstacle course (`--scene=test-obstacles`): each obstacle's name and measure over it, the limits of the player's character changed as one
+//!   walks (top right; Esc for the cursor).
 //! - With others: `--host[=addr]`, `--join=<host:port>`, `--steam-host`, `--steam-join=<id>`, `--name=`; the world kept with `--world=<name>`.
 //!
 //! - A server that does not answer, refuses or closes leaves the player alone on the demo's scene, told why.
@@ -22,7 +24,7 @@ use tp_scene::FsAssetSource;
 use tp_scene::weather::{WeatherEvent, WeatherFields, WeatherFront, WeatherLightning, rain_rate, snow_rate};
 use tp_sdk::game::aim::{aim, eyes_of};
 use tp_sdk::game::camera::{CameraRig, ViewMode};
-use tp_sdk::game::character::{CharacterController, character_state};
+use tp_sdk::game::character::{CharacterController, ClimbLimits, character_state};
 use tp_sdk::game::characters::{character_model, remove_character, set_limp, spawn_character};
 use tp_sdk::game::construction::Construction;
 use tp_sdk::game::events::GameEvent;
@@ -40,6 +42,64 @@ use tp_world::{Command, CommandOutcome, PlaceLight, PlaceRequest, WeatherCommand
 const PLAYER: &str = "player";
 /// Speed a grabbed body is thrown at (m/s).
 const THROW: f64 = 8.0;
+
+/// The scene where a character's limits are tried.
+const COURSE: &str = "test-obstacles";
+/// How near an obstacle is for its name to be told over it (m).
+const TOLD_WITHIN: f64 = 15.0;
+
+/// The obstacle course: what its obstacles are called, each where its name is told; what the player's character may do there.
+struct Course {
+    names: Vec<(String, DVec3)>,
+    hauls: bool,
+    hoist: f64,
+    climbs: bool,
+    climb: f64,
+}
+
+impl Course {
+    fn of(scene: &tp_scene::SceneDescription) -> Self {
+        let names = scene.objects.iter().filter_map(|o| {
+            let dims = o.dims.or_else(|| match scene.prefabs.get(o.prefab.as_ref()?)? {
+                tp_scene::Prefab::Document(d) => Some(d.bounds.max.map(|v| v as i32)),
+                _ => None,
+            })?;
+            let size = DVec3::from_array(dims.map(f64::from)) * 0.01;
+            let at = DVec3::from_array(o.position) + DVec3::new(size.x * 0.5, 0.0, size.z * 0.5);
+            // (before the eyes of one who stands there, however high it is)
+            Some((o.name.clone()?, DVec3::new(at.x, (at.y + size.y + 0.25).clamp(0.5, 2.0), at.z)))
+        });
+        Self { names: names.collect(), hauls: true, hoist: 2.2, climbs: false, climb: 3.0 }
+    }
+
+    fn limit(&self, c: &mut CharacterController) {
+        c.hoist = self.hauls.then_some(self.hoist);
+        c.climb = self.climbs.then_some(ClimbLimits { pace: 0.9, most: Some(self.climb) });
+    }
+
+    /// The obstacles' names over them, and the character's limits.
+    fn ui(&mut self, ctx: &egui::Context, cx: &GameContext) {
+        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("demo-course")));
+        for (name, at) in &self.names {
+            let Some(([x, y], far)) = cx.project(*at).filter(|(_, far)| *far < TOLD_WITHIN) else { continue };
+            let strong = (1.0 - (far / TOLD_WITHIN).powi(4)).clamp(0.0, 1.0);
+            let text = p.layout_no_wrap(name.clone(), egui::FontId::proportional(16.0), egui::Color32::WHITE.gamma_multiply(strong as f32));
+            let at = egui::pos2(x, y) - text.size() * 0.5;
+            p.rect_filled(egui::Rect::from_min_size(at, text.size()).expand2(egui::vec2(7.0, 3.0)), 4.0, egui::Color32::from_black_alpha((170.0 * strong) as u8));
+            p.galley(at, text, egui::Color32::WHITE);
+        }
+        egui::Area::new(egui::Id::new("demo-limits")).anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0]).show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.label(egui::RichText::new("What the character may do (Esc: cursor)").strong());
+                ui.checkbox(&mut self.hauls, "Hauls itself up, to at most");
+                ui.add_enabled(self.hauls, egui::Slider::new(&mut self.hoist, 0.4..=4.0).step_by(0.1).suffix(" m"));
+                ui.checkbox(&mut self.climbs, "Climbs what is higher, to at most");
+                ui.add_enabled(self.climbs, egui::Slider::new(&mut self.climb, 0.5..=8.0).step_by(0.1).suffix(" m"));
+                ui.label(egui::RichText::new("On its feet alone: steps of 35 cm, slopes of 50°").small());
+            });
+        });
+    }
+}
 
 #[derive(Clone)]
 struct WeatherUiState {
@@ -127,6 +187,7 @@ struct Demo {
     started: bool,
     nickname: String,
     said: Option<String>,
+    course: Option<Course>,
 }
 
 /// The furniture (name, prefab) and the vehicles of every scene.
@@ -182,6 +243,7 @@ impl Default for Demo {
             started: false,
             nickname: "player".into(),
             said: None,
+            course: None,
         }
     }
 }
@@ -870,10 +932,15 @@ impl Demo {
 }
 
 impl Game for Demo {
+    fn scene_loaded(&mut self, scene: &str, loaded: &mut tp_scene::LoadedScene) -> Result<(), String> {
+        self.course = (scene == COURSE).then(|| Course::of(&loaded.description));
+        Ok(())
+    }
+
     fn init(&mut self, cx: &mut GameContext) {
         // (a session after another: nothing held of the world before)
-        let (alone, nickname, said) = (self.alone.take(), std::mem::take(&mut self.nickname), self.said.take());
-        *self = Demo { alone, nickname, started: true, ..Default::default() };
+        let (alone, nickname, said, course) = (self.alone.take(), std::mem::take(&mut self.nickname), self.said.take(), self.course.take());
+        *self = Demo { alone, nickname, course, started: true, ..Default::default() };
         let ahead = DVec3::new(cx.view.forward().x, 0.0, cx.view.forward().z).normalize_or_zero() * 3.0;
         // (each player of a game with others a metre and a half to the right of the one before: never born inside another)
         let side = DVec3::new(-ahead.z, 0.0, ahead.x).normalize_or_zero() * 1.5 * f64::from(cx.me());
@@ -947,6 +1014,9 @@ impl Game for Demo {
             // (held along the view from the character's eyes: what it aims at may be the body held)
             let from = eyes_of(cx.world, PLAYER).filter(|_| self.player.is_some()).unwrap_or(cx.view.eye);
             g.hold(cx.world, &Aim { from, dir: cx.view.forward(), reach: 0.0 });
+        }
+        if let (Some(course), Some(ch)) = (&self.course, &mut self.player) {
+            course.limit(ch);
         }
         let result = match (&mut self.pilot, &mut self.player) {
             (Some(p), _) => p.before_step(cx.world, &c, tp_world::FIXED_DT),
@@ -1309,6 +1379,10 @@ impl Game for Demo {
                     }
                 });
             });
+
+        if let Some(course) = self.course.as_mut() {
+            course.ui(ctx, cx);
+        }
 
         // 2. Toggleable Inventory & Weather windows.
         if self.inventory_open {

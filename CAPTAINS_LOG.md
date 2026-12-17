@@ -6179,3 +6179,16 @@ before it is looked for up to its head: rock that leaned over it, nearest at 1.6
 **On a floor of its own**, a wall of 3 m and 2 to 8 cm held it still, its feet at 1.95 m: the objects about it were gathered down to 70 cm under its feet, and the floor behind the wall was not among them. They are down to
 the ground it left (`a_thin_wall_on_a_floor_of_its_own_is_gone_over`; a floor and a wall of one piece had told nothing). One way along a wall, on and aside at once, made it shake before uneven rock: every other look it goes
 straight aside. Left as they are: a rim with a fall of more than 60 cm behind it, and a pot whose rim it has no room to step over, under a vault 1.77 m over its feet.
+
+### Session 73 — 17/12/2026 : The Obstacle Course
+
+A scene to try what a character goes over and what stops it (`scenes/test-obstacles.json`, 50 obstacles, each with its measure in its id and its name), walked oneself in the demo, where its limits are changed as one walks, or by a test,
+300 walks for each way of going (`crates/tp-sdk/tests/obstacles.rs`, 24 s). What the test expects comes from the measure alone. Its first run found, on the version before:
+
+- **A jump took it higher than it hauls itself.** `hoist` was told from its feet, in the air too: with 2.2 m it went over a wall of 3 m by jumping (not 3.4). It is told from the ground it left, or from its last ground it could stand on where it
+  jumps on a slope too steep for it (slopes of 55 and 65 degrees, 3 m high, were gone over so). `a_jump_takes_it_no_higher_than_it_hauls_itself`, `a_jump_on_a_slope_too_steep_for_it_takes_it_no_higher`.
+- **A wall of 2.20 m and 10 cm stopped it**, one of a metre did not: 4 cm of room over the rim were asked of its haul.
+- **Posts of 10 cm are walked through** where they stand between the three rays its width is told by (16 cm apart). Not mended here: `NOT_YET` in the test.
+
+Ten obstacles of the fifty were not as their measure tells before, none after but the posts. On the ten copies of real rock the 30 walks are the same to the centimetre. A scene whose one object is not made has none in its world, and the world says nothing
+(`VoxelWorld::from_loaded_scene`); the renderer refuses it, so does the test.
