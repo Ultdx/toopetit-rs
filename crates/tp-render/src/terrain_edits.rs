@@ -118,6 +118,10 @@ pub struct EditQueue {
     /// The parents the generator makes (`waitingParents`): their octants to reduce again; and those still to ask of it.
     parents: FxHashMap<(u8, [i32; 3]), u8>,
     asks: VecDeque<(u8, [i32; 3])>,
+    /// Those of them made anew, whatever is stored of them: a scattered object leaves them (`unstamp`).
+    anew: FxHashSet<(u8, [i32; 3])>,
+    /// The bricks of level 0 asked so, as the generator makes them, until they are read (`pump_unstamps`).
+    pub(crate) bare: FxHashMap<[i32; 3], Cells>,
 }
 
 impl EditQueue {
@@ -132,6 +136,18 @@ impl EditQueue {
     /// Is every edit in the tree up to the root: none waiting, nor a parent of one?
     pub fn settled(&self) -> bool {
         self.latest.is_empty() && self.parents.is_empty()
+    }
+
+    /// Node `(k, b)` asked of the generator, to be stored as it makes it, its edited children reduced into it.
+    pub(crate) fn ask_anew(&mut self, k: u8, b: [i32; 3]) {
+        if self.anew.insert((k, b)) && self.parents.insert((k, b), self.parents.get(&(k, b)).copied().unwrap_or(0)).is_none() {
+            self.asks.push_back((k, b));
+        }
+    }
+
+    /// Is it still asked so?
+    pub(crate) fn asked_anew(&self, k: u8, b: [i32; 3]) -> bool {
+        self.anew.contains(&(k, b))
     }
 
     /// The next parents to ask of the generator.
@@ -223,7 +239,7 @@ impl RenderTreeLod {
 
     /// Are the scattered objects `keep_stamped` reads in edited brick `b` there? Far from the eye, those missing are made off the frame
     /// (a region placed and its trees built: 60 ms); near it they are at once.
-    fn stamps_ready(&mut self, b: [i32; 3]) -> bool {
+    pub(crate) fn stamps_ready(&mut self, b: [i32; 3]) -> bool {
         if !self.detach_scatter || self.away(0, b) < HERE_M {
             return true;
         }
@@ -238,6 +254,11 @@ impl RenderTreeLod {
         }
         let keys: Vec<(usize, i32, bool)> = rt.job.instances_in(lo, hi).iter().map(|i| (i.rule_index, i.seed, false)).collect();
         keys.is_empty() || rt.job.warm_variants_detached(&keys)
+    }
+
+    /// Is parent `(k, b)` of an edit made on the CPU, in its frame?
+    pub(crate) fn made_here(&self, k: u8, b: [i32; 3]) -> bool {
+        self.edit_queue.parents_here || k <= HERE_LEVEL && self.away(k, b) < HERE_M
     }
 
     /// How far the eye is from brick `(k, b)` (metres).
@@ -289,17 +310,26 @@ impl RenderTreeLod {
             let mut level: Vec<([i32; 3], Cells)> = Vec::new();
             while let Some((_, b, made)) = made.next_if(|m| m.0 == k) {
                 let Some(octants) = self.edit_queue.parents.remove(&(k, b)) else { continue };
-                // (stored or resident since it was asked: those cells)
-                let before = if self.edits.has(k, b) || self.node_at(k, b) > 0 { self.cells_of(k, b) } else { made };
-                let mut cells = before.clone();
+                let anew = self.edit_queue.anew.remove(&(k, b));
+                if k == 0 {
+                    self.edit_queue.bare.insert(b, made);
+                    continue;
+                }
+                // (stored or resident since it was asked: those cells; asked anew: what was made, all its edited children in it)
+                let there = self.edits.has(k, b) || self.node_at(k, b) > 0;
+                let before = if there { self.cells_of(k, b) } else { made.clone() };
+                let mut cells = if anew { made } else { before.clone() };
+                let reduced = if anew { 0xff } else { octants };
                 for o in 0..8usize {
                     let child = [2 * b[0] + (o & 1) as i32, 2 * b[1] + ((o >> 1) & 1) as i32, 2 * b[2] + (o >> 2) as i32];
-                    if let (true, Some(c)) = (octants & (1 << o) != 0, self.edits.get(k - 1, child)) {
+                    if let (true, Some(c)) = (reduced & (1 << o) != 0, self.edits.get(k - 1, child)) {
                         reduce_octant(&mut cells, o, NodeCellsRef::Detailed(c), ThinMode::Off);
                     }
                 }
                 if changed_octants(&cells, &before, octants) {
                     level.push((b, cells));
+                } else if anew {
+                    self.store_edited(k, b, cells);
                 }
             }
             if !level.is_empty() {
@@ -360,7 +390,7 @@ impl RenderTreeLod {
                         *octants |= 1 << o;
                         continue;
                     }
-                    let here = self.edit_queue.parents_here || k < HERE_LEVEL && self.away(k + 1, p) < HERE_M;
+                    let here = self.made_here(k + 1, p);
                     if !here && !self.edits.has(k + 1, p) && self.node_at(k + 1, p) == 0 {
                         self.edit_queue.parents.insert((k + 1, p), 1 << o);
                         self.edit_queue.asks.push_back((k + 1, p));

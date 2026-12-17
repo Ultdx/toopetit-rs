@@ -116,3 +116,79 @@ fn a_far_edit_on_the_ground_is_the_cpus() {
         }
     }
 }
+
+/// A tree of the forest far from the eye, the ground dug at its foot, then taken out of the terrain's tree: what is stored of the levels over it, and how
+/// many nodes were made on the CPU for it, in their frame.
+fn a_tree_leaves(r: &mut VoxelRenderer, ctx: &GpuContext, target: &OffscreenTarget, scene: &tp_scene::LoadedScene, here: bool) -> (Vec<Vec<([i32; 3], Vec<u8>)>>, u64) {
+    let cam = r.load_scene(ctx, scene).expect("renderer load_scene");
+    r.warm_up(ctx, &cam, target.width, target.height, 4).expect("warm_up");
+    r.tree_lod.edit_queue.parents_here = here;
+    let rt = r.tree_lod.terrain.as_mut().unwrap();
+    // (the first tree found 250 m from the eye, all round it)
+    let tree = (0..16)
+        .find_map(|k| {
+            let (s, c) = (f64::from(k) * std::f64::consts::PI / 8.0).sin_cos();
+            let (x, z) = (cam.eye[0] + 250.0 * s, cam.eye[2] + 250.0 * c);
+            let at = [x, rt.surface_at(x, z)?, z];
+            let at = [0, 1, 2].map(|a| (at[a] - rt.origin[a]) * 100.0);
+            rt.job.instances_in_lod(at.map(|v| v - 3000.0), at.map(|v| v + 3000.0), 300, false).into_iter().min_by(|a, b| a.id.cmp(&b.id))
+        })
+        .expect("a tree 250 m from the eye");
+    let settle = |r: &mut VoxelRenderer, done: &dyn Fn(&VoxelRenderer) -> bool| {
+        let mut frames = 0;
+        while !done(r) {
+            r.tree_lod.pump_unstamps(3.0, &|_, _, _| None);
+            r.render_frame(ctx, &cam, &target.view, target.width, target.height, 1.0).expect("render_frame");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            frames += 1;
+            assert!(frames < 6000, "still waiting");
+        }
+    };
+    // (a hole of 1.28 m beside its trunk)
+    let foot = [0, 1, 2].map(|a| (tree.p[a] / 16.0).floor() as i32);
+    let hole = (0..512).map(|i| ([foot[0] + (i & 7), foot[1] - 4 + ((i >> 3) & 7), foot[2] + (i >> 6)], NodeContent::Empty));
+    r.tree_lod.queue_terrain_edits(hole.collect());
+    settle(r, &|r| r.tree_lod.edit_queue.settled());
+    let before = r.tree_lod.edit_stats.2;
+    let q = tree.rotation;
+    let o = tp_render::Stamped {
+        id: tree.id.clone(),
+        rule: tree.rule_index,
+        seed: tree.seed,
+        column: (tree.col_x, tree.col_z),
+        position: tree.position,
+        rotation: [q.x, q.y, q.z, q.w],
+        dims: tree.dims,
+    };
+    assert!(r.tree_lod.unstamp(&o));
+    settle(r, &|r| r.tree_lod.unstamps_waiting() == 0 && r.tree_lod.edit_queue.settled());
+    let levels = (1..=6).map(|k| {
+        let mut l: Vec<([i32; 3], Vec<u8>)> = r.tree_lod.edits.level(k).map(|b| (*b, r.tree_lod.edits.get(k, *b).unwrap().to_vec())).collect();
+        l.sort();
+        l
+    });
+    (levels.collect(), r.tree_lod.edit_stats.2 - before)
+}
+
+/// The nodes over a dug ground that hold a tree taken out of the terrain are made again by the generator, off the frame: on the CPU, one of 160 m with its
+/// forest took 10 s.
+#[test]
+fn a_tree_far_away_leaves_the_dug_ground_without_a_node_made_in_the_frame() {
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
+    if !dir.is_dir() {
+        return eprintln!("the oracle's scenes not found: skipped");
+    }
+    let scene = load_scene("test-forest", &FsAssetSource::new(dir)).expect("load scene");
+    let Some(ctx) = GpuContext::for_tests() else { return };
+    let target = OffscreenTarget::new(&ctx.device, 320, 180);
+    let mut r = VoxelRenderer::new(&ctx, ShaderLibrary::default_dir(), target.format).expect("create VoxelRenderer");
+    let (cpu, in_frame) = a_tree_leaves(&mut r, &ctx, &target, &scene, true);
+    assert!(in_frame > 0, "nothing to make again: no test");
+    let (made, in_frame) = a_tree_leaves(&mut r, &ctx, &target, &scene, false);
+    assert_eq!(in_frame, 0, "nodes made on the CPU, in the frame");
+    for (k, (a, b)) in made.iter().zip(&cpu).enumerate() {
+        assert!(!a.is_empty() && a.iter().map(|e| e.0).eq(b.iter().map(|e| e.0)), "level {}: not the same bricks", k + 1);
+        let differ: usize = a.iter().zip(b).map(|((_, x), (_, y))| x.iter().zip(y).filter(|(a, b)| a != b).count()).sum();
+        assert_eq!(differ, 0, "level {}: cells that are not the CPU's", k + 1);
+    }
+}

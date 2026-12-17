@@ -10,7 +10,8 @@
 //!   objects there, as they were generated, their normals and coverage too;
 //! - where an edit is stored (the edits waiting there applied first), only the object's cells change, to what the world's column holds there (the column never held the object,
 //!   and a crater dug in it is in it, not in the generator), and the edited nodes over it are made again from the generator and from
-//!   their edited children.
+//!   their edited children: by the GPU's, a level after the other, but the finest near the eye (`EditQueue::ask_anew`). Made on the CPU in the
+//!   frame, with all their plants, one of 160 m took 10 s where the ground was dug far from the eye.
 //!
 //! The oracle makes every level-0 brick under the object again on its GPU generator and stores each as an edit. Done on the CPU, a forest's
 //! oak took 11,000 to 15,000 bricks: 400 to 900 ms, 3 ms a frame, the tree standing beside the one that fell for 2 to 5 seconds, then its
@@ -35,12 +36,15 @@ pub(crate) type Refresh = (usize, u32, u8, [i32; 3], f64);
 /// A scattered object being taken out: its instance record and its variant.
 pub(crate) struct Unstamping {
     inst: RegionInstance,
-    volume: Arc<SparseVolume>,
+    /// Its rule and its seed, and the volume they make (none until it is built, on a thread of its own).
+    variant: (usize, i32),
+    volume: Option<Arc<SparseVolume>>,
     /// The batches sent when it began: those still in flight may hold it.
     since: u64,
     /// The edited nodes its matter reaches, the finest first, still to make again; `None` until the tree is walked.
     edited: Option<VecDeque<(u8, [i32; 3])>>,
-    /// Those made again.
+    /// Those asked of the generator, all of one level; and those made again.
+    asked: Vec<(u8, [i32; 3])>,
     made: FxHashSet<(u8, [i32; 3])>,
 }
 
@@ -65,15 +69,22 @@ impl RenderTreeLod {
         rt.left.push(o.clone());
         let q = o.rotation;
         let inst = rt.job.instance_of(&o.id, o.rule, o.seed, o.column, o.position, DQuat::from_xyzw(q[0], q[1], q[2], q[3]), o.dims);
-        let Ok(volume) = rt.job.variant_volume(o.rule, o.seed, false) else { return true };
-        rt.unstamping.push(Unstamping { inst, volume, since: self.batches_sent, edited: None, made: FxHashSet::default() });
+        rt.unstamping.push(Unstamping {
+            inst,
+            variant: (o.rule, o.seed),
+            volume: None,
+            since: self.batches_sent,
+            edited: None,
+            asked: Vec::new(),
+            made: FxHashSet::default(),
+        });
         true
     }
 
     /// Nodes of the scattered objects being taken out, still to make again.
     pub fn unstamps_waiting(&self) -> usize {
         self.terrain.as_ref().map_or(0, |rt| {
-            rt.refresh_queue.len() + rt.unstamping.iter().map(|u| u.edited.as_ref().map_or(1, |e| e.len().max(1))).sum::<usize>()
+            rt.refresh_queue.len() + rt.unstamping.iter().map(|u| u.edited.as_ref().map_or(1, |e| (e.len() + u.asked.len()).max(1))).sum::<usize>()
         })
     }
 
@@ -96,11 +107,42 @@ impl RenderTreeLod {
                 if self.batches_done < u.since || self.edit_queue.waits_within(lo, hi) {
                     return true;
                 }
+                // (what it is made of, and what stands about it: made on threads of their own where they are not there, far from the eye most often)
+                match self.its_volume(u) {
+                    Some(Ok(v)) => u.volume = Some(v),
+                    Some(Err(())) => return false,
+                    None => return true,
+                }
                 u.edited = Some(self.leave_nodes(&u.inst));
             }
-            let edited = u.edited.as_mut().unwrap();
-            while let Some((k, b)) = edited.pop_front() {
-                self.remake_edited(k, b, &u.inst, &u.volume, truth);
+            let (edited, volume) = (u.edited.as_mut().unwrap(), u.volume.as_ref().unwrap());
+            loop {
+                // (a level once those under it are there: each is reduced from its children)
+                if u.asked.iter().any(|&(k, b)| self.edit_queue.asked_anew(k, b)) {
+                    return true;
+                }
+                u.made.extend(u.asked.drain(..).filter(|n| n.0 > 0));
+                let Some(&(k, b)) = edited.front() else { break };
+                if k > 0 && !self.made_here(k, b) {
+                    while let Some((k, b)) = edited.pop_front_if(|n| n.0 == k) {
+                        self.edit_queue.ask_anew(k, b);
+                        u.asked.push((k, b));
+                    }
+                    return true;
+                }
+                if k == 0 && !self.stamps_ready(b) {
+                    return true;
+                }
+                // (no column there to read what it held: the relief there asked too, for all such bricks at once)
+                let bare = |this: &Self, b: [i32; 3]| truth(b[0] * 16, b[1] * 16, b[2] * 16).is_some() || this.edit_queue.bare.contains_key(&b) || this.made_here(0, b);
+                if k == 0 && !bare(self, b) {
+                    let asked: Vec<[i32; 3]> = edited.iter().filter(|n| n.0 == 0 && !bare(self, n.1)).map(|n| n.1).collect();
+                    asked.iter().for_each(|&b| self.edit_queue.ask_anew(0, b));
+                    u.asked.extend(asked.into_iter().map(|b| (0, b)));
+                    return true;
+                }
+                edited.pop_front();
+                self.remake_edited(k, b, &u.inst, volume, truth);
                 u.made.insert((k, b));
                 if start.elapsed().as_secs_f64() * 1e3 > ms {
                     return true;
@@ -119,6 +161,18 @@ impl RenderTreeLod {
             rt.unstamping = list;
         }
         self.unstamps_waiting()
+    }
+
+    /// The volume scattered object `u` was stamped with; none while it is built, or the regions of plants about it placed, off the frame. `Err`: no such
+    /// variant.
+    fn its_volume(&mut self, u: &Unstamping) -> Option<Result<Arc<SparseVolume>, ()>> {
+        let detach = self.detach_scatter;
+        let rt = self.terrain.as_mut()?;
+        let (rule, seed) = u.variant;
+        if detach && (rt.ask_regions(&[(u.inst.lo, u.inst.hi, 0)]) || !rt.job.warm_variants_detached(&[(rule, seed, false)])) {
+            return None;
+        }
+        Some(rt.job.variant_volume(rule, seed, false).map_err(|_| ()))
     }
 
     /// The resident nodes the matter of `inst` reaches: those nothing else fills emptied, the parents of the others queued to be made
@@ -225,17 +279,21 @@ impl RenderTreeLod {
     /// Edited node `(k, b)` without the cells of `inst` (its volume `v`): at level 0 what the column holds there, over it what the
     /// generator makes there, its edited children reduced into it.
     fn remake_edited(&mut self, k: u8, b: [i32; 3], inst: &RegionInstance, v: &SparseVolume, truth: &dyn Fn(i32, i32, i32) -> Option<u8>) {
-        let Some(rt) = self.terrain.as_mut() else { return };
         // (the generator skips what `unstamped` holds: the relief and the other objects only)
-        let Ok(made) = rt.job.generate_node(k as u32, b[0], b[1], b[2], true) else { return };
-        let mut cells: Box<[u8; BRICK_CELLS]> = match made.content {
-            NodeContent::Empty => Box::new([0; BRICK_CELLS]),
-            NodeContent::Uniform(m) => Box::new([m; BRICK_CELLS]),
-            NodeContent::Detailed(c) => c,
+        let made = |this: &mut Self| -> Option<Box<[u8; BRICK_CELLS]>> {
+            this.edit_stats.2 += 1;
+            Some(match this.terrain.as_mut()?.job.generate_node(k as u32, b[0], b[1], b[2], true).ok()?.content {
+                NodeContent::Empty => Box::new([0; BRICK_CELLS]),
+                NodeContent::Uniform(m) => Box::new([m; BRICK_CELLS]),
+                NodeContent::Detailed(c) => c,
+            })
         };
+        let mut cells: Box<[u8; BRICK_CELLS]>;
         if k == 0 {
             let Some(stored) = self.edits.get(0, b) else { return };
-            let without = std::mem::replace(&mut cells, Box::new(*stored));
+            cells = Box::new(*stored);
+            // (made only if a cell of it has no column, and it was not asked: far from the eye it was)
+            let mut without = self.edit_queue.bare.remove(&b);
             let o = b.map(|x| x * 16);
             let lo = |a: usize| 0.max(inst.lo[a].floor() as i32 - 1 - o[a]);
             let hi = |a: usize| 16.min(inst.hi[a].ceil() as i32 + 1 - o[a]);
@@ -245,7 +303,17 @@ impl RenderTreeLod {
                         if instance_cell(v, inst, o[0] + x, o[1] + y, o[2] + z) != 0 {
                             let i = (x + 16 * y + 256 * z) as usize;
                             // (no column there: what the edit emptied stays empty)
-                            cells[i] = truth(o[0] + x, o[1] + y, o[2] + z).unwrap_or(if cells[i] == 0 { 0 } else { without[i] });
+                            cells[i] = match truth(o[0] + x, o[1] + y, o[2] + z) {
+                                Some(m) => m,
+                                None if cells[i] == 0 => 0,
+                                None => {
+                                    if without.is_none() {
+                                        without = made(self);
+                                    }
+                                    let Some(w) = without.as_ref() else { return };
+                                    w[i]
+                                }
+                            };
                         }
                     }
                 }
@@ -253,6 +321,8 @@ impl RenderTreeLod {
             // (the plants still there keep theirs)
             self.keep_stamped(b, &mut cells);
         } else {
+            let Some(m) = made(self) else { return };
+            cells = m;
             for (o, d) in OCT.iter().enumerate() {
                 if let Some(c) = self.edits.get(k - 1, [2 * b[0] + d[0], 2 * b[1] + d[1], 2 * b[2] + d[2]]) {
                     reduce_octant(&mut cells, o, NodeCellsRef::Detailed(c), ThinMode::Off);

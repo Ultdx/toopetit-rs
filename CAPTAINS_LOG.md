@@ -6201,3 +6201,19 @@ values, 91 s before, under 30 after (`what_a_heavy_passage_took_comes_back_soon`
 by it on the side it goes to already, else on the nearer, 4 cm a step at most. 1840 ways of meeting one (6 to 14 cm, every 2 cm across the body, four ways, 1.5 to 6 m/s): its middle never within 10 cm of the post, and never held
 (`no_post_is_walked_through`). Pickets 30 cm apart stop it, or are gone over. Copies of real rock: 24 of the 30 walks to the centimetre the same, six go by sooner, none held that was not. A step of the world there: 0.81 ms on average, 0.84 before. A thing
 lower than 0.7 m is told as before. The walkers without `max_slope` (the oracle's) are as they were.
+
+### Session 75 — 17/12/2026 : A Game That Stopped for Ten Seconds
+
+A player who had dug the ground and cut trees, then gone on far from there: the game stopped 36 times, 24 s in all, 10.4 s at worst. Each tree cut leaves the terrain's nodes that hold it (`unstamp`); where the ground was dug those over it are edits,
+and were made again on the CPU, in the frame, whole, with all their plants. Near the eye they are small and their plants are there; far from it, the node of 160 m took 10.1 s, those of 40 and 80 m some 3 s each. An edit's own parents had gone to the
+GPU's generator for the same reason; these now go there too, a level once those under it are in (`EditQueue::ask_anew`), as does the finest level where the world has no column to read. What a tree is made of and the regions
+of plants about it are made on their threads first.
+
+| The player's own save, 32 s from its start (the first three left out) | Before | After |
+| --- | --- | --- |
+| Frames over 100 ms | 20 | 6 |
+| In all, at worst | 22.4 s, 10 131 ms | 0.7 s, 158 ms |
+| The synchronisation of the terrain, at worst | 10 113 ms | 6 ms |
+| Frames drawn | 95 | 1167 |
+
+What is left is the game's own time and the render's, on a loaded machine. `a_tree_far_away_leaves_the_dug_ground_without_a_node_made_in_the_frame`: none made in the frame, and the cells stored at levels 1 to 6 are those the CPU made.
