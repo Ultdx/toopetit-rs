@@ -1013,7 +1013,7 @@ struct SunMaps { maps: array<vec4f, 16>, count: vec4u, fine: array<vec4f, 4>, wo
   let uv = (vec2f(at) + 0.5 - size * 0.5) * texel;
   treeAsks = false; treeDither = -1.0; rayDetail = 0.0; rayGrow = 1.0; rayBias = 0.0; objT0 = 0.0; bodyRays = -1;
   let h = trace(centre + u.xyz * uv.x + v.xyz * uv.y, -l.xyz, -1, select(-1, -2, P.looksOn.w > 0.0), reach, 0.0);
-  let t = select(reach, h.t, h.id >= 0);
+  let t = select(1e9, h.t, h.id >= 0);
   let out = vec4f(t, 0.0, 0.0, 1.0);
   if (k == 0u) { textureStore(mapA, px, out); } else if (k == 1u) { textureStore(mapB, px, out); } else if (k == 2u) { textureStore(mapC, px, out); } else { textureStore(mapD, px, out); }
 }

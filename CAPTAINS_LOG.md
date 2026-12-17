@@ -6217,3 +6217,7 @@ of plants about it are made on their threads first.
 | Frames drawn | 95 | 1167 |
 
 What is left is the game's own time and the render's, on a loaded machine. `a_tree_far_away_leaves_the_dug_ground_without_a_node_made_in_the_frame`: none made in the frame, and the cells stored at levels 1 to 6 are those the CPU made.
+
+**A rectangle of shadow on the plain, seen from a summit.** The rays of the sun's maps went 1600 m (the far one, 600 m about the eye) and 400 m (the near one), and what they did not reach was stored at that length: ground farther down the light read as behind it, in
+shadow, to the map's edge, where the world's sheet told it lit. From 625 m over a plain at 150, a dark band hundreds of metres long with straight sides. They go 4 km farther now, and one that meets nothing says lit. They stop at the ground, so it costs nothing:
+the sun's maps 0.18 ms a frame on average after, 0.29 before, in two runs of one save; the picture is the same but for the band.

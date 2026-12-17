@@ -580,6 +580,10 @@ struct SunCascade {
     swapped_frame: Option<u32>,
 }
 
+/// How much farther than about the eye the rays of the sun's maps go (m): from a summit, the plain below. What they did not reach was told in
+/// shadow, a rectangle of it at the edge of the far map. They stop at the ground: only those cost more that met none before.
+const SUN_DEEPER: f32 = 4000.0;
+
 fn center_out_tile_order(n: u32) -> Vec<usize> {
     let mut order: Vec<usize> = (0..(n * n) as usize).collect();
     let mid = n as f32 * 0.5 - 0.5;
@@ -1419,7 +1423,7 @@ impl LightingSystem {
                 || fine_off;
 
             if stale && cas.pending.is_none() {
-                let depth = 2.0 * height + 100.0;
+                let depth = 2.0 * height + 100.0 + SUN_DEEPER;
                 let fine = if c == 0 && fsize > 0 {
                     let fu = ((foot.dot(u) - cu) / ftexel).round() * ftexel;
                     let fv = ((foot.dot(v) - cv) / ftexel).round() * ftexel;
@@ -1437,7 +1441,7 @@ impl LightingSystem {
                     let hw = sun_world + 150.0;
                     cas.world_anchor = Some((at_w, wtexel));
                     let at = u * (at_w.dot(u) - 0.5 * wtexel) + v * (at_w.dot(v) - 0.5 * wtexel) + l * (eye.dot(l) + hw);
-                    Some(SunSheet::new(at, wtexel, SUN_MAP_SIZE, 2.0 * hw + 100.0))
+                    Some(SunSheet::new(at, wtexel, SUN_MAP_SIZE, 2.0 * hw + 100.0 + SUN_DEEPER))
                 } else {
                     None
                 };
