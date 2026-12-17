@@ -410,6 +410,7 @@ fn sync_water(
         }
     }
     let eye = camera.eye;
+    renderer.water.set_eye_fresh(world.standing_level(eye[0], eye[2]));
     renderer.water.set_eye_surface(
         tp_world::water_world::surface_at(&world.terrain, eye[0], eye[2]),
         world.sea_wave_at(eye[0], eye[2], world.time_s),

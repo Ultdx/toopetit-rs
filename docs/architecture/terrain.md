@@ -281,3 +281,13 @@ A walker with a steepest slope (`WalkerState::max_slope`, a character's `maxSlop
 Of 300 runs over a game's calanque, each let go after 3 s: 27 ended over nothing and 2 could not leave; 3 and none now, the three across a cleft.
 A character without `maxSlope` walks as the oracle's. One let go in the air comes down, its feet told all the way (`ModelActor::falling`); the
 SDK's controller gives a character its body at once, so that one put in the air falls too.
+
+## Fresh water a game gives (`LoadedScene::give_fresh_water`)
+
+Beside a relief given by tiles, its rivers and its lakes, whole, in `Game::scene_loaded`: the same on every machine. They stand where they are told (`tp_world::StandingRivers`), never stepped, as a scene's rivers without water of their own do.
+
+- `River`: x, z, the water's level and half its width (m) at each point, upstream first; straight from one to the next, level and width too. `Lake`: the line round it and its level; a pool is a small one. 65,536 points of rivers, 4096 round a lake.
+- **It ends at the width and the line told**, or before, where the ground stands over it. Told wider than it is, it hangs over a bank lower than its level: a metre more than the water is enough for the ground to cut it.
+- Where several meet, the lowest level is the one felt (`standing_level`): a river's line may go on into a lake.
+- It is seen as far as the land, swum in, floated on and looked through from under as any water; found by squares of 64 m, so that its length costs nothing at a step. A lake is drawn in strips 1 m wide and more (512 at most).
+- Dug beside, it fills the pit, as a scene's standing river does; it never empties. No waterfall: two points a step apart are a steep sheet.

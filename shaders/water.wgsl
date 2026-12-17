@@ -680,11 +680,13 @@ struct River { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
   let u = select(0.0, 1.0, k == 1u || k == 2u || k == 4u);
   let side = select(-1.0, 1.0, k == 2u || k == 4u || k == 5u);
   let along = a1.xy - a0.xy; let l = max(length(along), 1e-3); let dir = along / l;
-  // (a0: x, z, the water's level, half its width; a1: the other end, its bed's slope)
-  var s = u * l; var y = mix(a0.z, a1.z, u);
-  if (part == 0u) { s = (u - 1.0) * a0.w; y = a0.z; }
-  if (part == 2u) { s = l + u * a0.w; y = a1.z; }
-  let p = a0.xy + dir * s + vec2f(-dir.y, dir.x) * side * a0.w;
+  // (a0: x, z, the water's level, half its width; a1: the other end, half its width there: 0, the same as here, a scene's river over its bed alone;
+  // under 0, a strip of a lake, without the round ends of a river's joints)
+  let there = select(a0.w, a1.w, a1.w > 0.0); let ends = select(1.0, 0.0, a1.w < 0.0);
+  var s = u * l; var y = mix(a0.z, a1.z, u); var wide = mix(a0.w, there, u);
+  if (part == 0u) { s = (u - 1.0) * a0.w * ends; y = a0.z; wide = a0.w; }
+  if (part == 2u) { s = l + u * there * ends; y = a1.z; wide = there; }
+  let p = a0.xy + dir * s + vec2f(-dir.y, dir.x) * side * wide;
   o.world = vec3f(p.x, y, p.y); o.a = a0; o.b = a1; o.joints = a2;
   o.position = V.viewProjection * vec4f(o.world - P.eye.xyz, 1.0);
   o.position.z = 0.0;
@@ -692,15 +694,17 @@ struct River { @builtin(position) position: vec4f, @location(0) world: vec3f, @l
 }
 @fragment fn fs_river(i: River) -> WaterOut {
   let p = i.world.xz; let ab = i.b.xy - i.a.xy;
+  let lake = i.b.w < 0.0;
   var t = dot(p - i.a.xy, ab) / max(dot(ab, ab), 1e-6);
   if (t < 0.0) { if (dot(p - i.a.xy, i.joints.xy) < 0.0) { discard; } t = 0.0; }
   if (t > 1.0) { if (dot(p - i.b.xy, i.joints.zw) > 0.0) { discard; } t = 1.0; }
-  if (distance(p, i.a.xy + t * ab) > i.a.w || inHull(i.world)) { discard; }
+  if (distance(p, i.a.xy + t * ab) > select(i.a.w, mix(i.a.w, i.b.w, t), i.b.w > 0.0) || inHull(i.world)) { discard; }
   let e = P.eye.xyz - i.world; let d = length(e); let down = abs(e.y) / max(d, 1e-3);
   let seen = abs(textureLoad(sceneCopy, vec2i(i.position.xy), 0).w);
   let room = 0.0015 + smoothstep(40.0, 160.0, d) * min(0.006 / max(down, 0.05), 0.12);
   // (ground far under its level is not its bed: the surface would hang over a hollow)
-  if (seen < d * (1.0 - room) || (seen - d) * down > 2.0 + d * 0.01) { discard; }
+  if (seen < d * (1.0 - room) || (i.b.w == 0.0 && (seen - d) * down > 2.0 + d * 0.01)) { discard; }
+  if (lake) { return waterShade(i.world, vec3f(0.0, 1.0, 0.0), i.position.xy, 0.0, vec2f(0.0), 0.0, 0.0, 0.0); }
   let fall = (i.b.z - i.a.z) / max(dot(ab, ab), 1e-6);
   // (its run, the port's: downstream at Manning's speed for 60 cm of water, 0.3 to 3 m/s)
   let slope = abs(i.b.z - i.a.z) / max(length(ab), 1e-3);

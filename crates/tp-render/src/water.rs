@@ -181,6 +181,7 @@ pub struct WaterPassGpu {
     /// The standing rivers' segments (`set_rivers`) and their count.
     river_pipe: wgpu::RenderPipeline,
     rivers: Option<(wgpu::Buffer, u32)>,
+    eye_fresh: Option<f64>,
     /// The port's far water: the sea to the horizon, the rivers kept bright far away (the oracle's look without).
     pub far: bool,
     /// The swell changing slowly over the sea (the port's, `sea.wgsl:swellFields`): as the physics' waves are
@@ -358,6 +359,7 @@ impl WaterPassGpu {
             wakes: WakeState { bytes: vec![0; 2 * HULL_SIDE * HULL_SIDE * HULLS], ..Default::default() },
             river_pipe,
             rivers: None,
+            eye_fresh: None,
             far: true,
             varied_swell: false,
             manning: 0.035,
@@ -371,7 +373,7 @@ impl WaterPassGpu {
         self.water.clear();
         self.lava.clear();
         self.basins.clear();
-        self.rivers = None;
+        (self.rivers, self.eye_fresh) = (None, None);
         self.sea = None;
         self.sea_mask = None;
         self.sea_shore = None;
@@ -616,6 +618,11 @@ impl WaterPassGpu {
         self.eye_surface = Some((terrain_surface_y, sea_wave_m));
     }
 
+    /// The level of the river or the lake standing over the eye, if there is one over the ground there ([`Self::underwater`]).
+    pub fn set_eye_fresh(&mut self, level: Option<f64>) {
+        self.eye_fresh = level;
+    }
+
     /// Eye depth under water in metres (`renderer.ts:underwater`, `:7092-7109`): sea (above the terrain top, so dry caves under
     /// the seabed stay dry), else shallow water, basin, or flooded cave pocket (`BasinPage::level_over_world`).
     pub fn underwater(&self, eye: [f64; 3], terrain_surface_y: Option<f64>, sea_wave_m: f64) -> f32 {
@@ -633,7 +640,8 @@ impl WaterPassGpu {
                 return (level - eye[1]) as f32;
             }
         }
-        0.0
+        let top = terrain_surface_y.unwrap_or(f64::NEG_INFINITY);
+        self.eye_fresh.filter(|&l| eye[1] < l && eye[1] > top).map_or(0.0, |l| (l - eye[1]) as f32)
     }
 
     /// Encode the water pass over the scene image (`scene_tex`, its copy read through the water), its light cache

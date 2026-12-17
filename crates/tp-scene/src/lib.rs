@@ -10,6 +10,7 @@ pub mod displacement;
 pub mod error;
 pub mod fields;
 pub mod format;
+pub mod fresh_water;
 pub mod fronds;
 pub mod geometry;
 pub mod guides;
@@ -59,6 +60,7 @@ pub use geometry::{
     CompiledGeometry, DocumentAnchor, DocumentBounds, ObjectDocument, VoxelOverride,
     compile_geometry, design_root, geometry_size, validate_geometry,
 };
+pub use fresh_water::{FreshWater, Lake, River};
 pub use map_tiles::{Given, GivenRelief, MapTiles, NodeTiles, ReliefTile, TILE_BORDER, TILE_NODES, TILE_SIDE, TILE_WORDS, TileAt, ZONE_BYTES, ZONE_SIDE, ZONE_SLACK, ZONE_STRIDE};
 pub use heightmap::{HeightGrid, HeightmapMode, HeightmapSpec, build_height_grid, grid_at, grid_range, shared_height_grid};
 pub use inclusions::{

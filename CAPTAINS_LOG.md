@@ -6221,3 +6221,7 @@ What is left is the game's own time and the render's, on a loaded machine. `a_tr
 **A rectangle of shadow on the plain, seen from a summit.** The rays of the sun's maps went 1600 m (the far one, 600 m about the eye) and 400 m (the near one), and what they did not reach was stored at that length: ground farther down the light read as behind it, in
 shadow, to the map's edge, where the world's sheet told it lit. From 625 m over a plain at 150, a dark band hundreds of metres long with straight sides. They go 4 km farther now, and one that meets nothing says lit. They stop at the ground, so it costs nothing:
 the sun's maps 0.18 ms a frame on average after, 0.29 before, in two runs of one save; the picture is the same but for the band.
+
+**Fresh water a game gives its land** (`LoadedScene::give_fresh_water`, `docs/architecture/terrain.md`): a relief given by tiles had dry beds, its rivers and its lake known to its generator alone. Lines with a level and a width at each point, lakes by the line round
+them, stand as a scene's own standing rivers do, at the width and the depth told, found by squares of 64 m. Levels and edges to 2 cm, a pool in an L, a river swum across and left (`crates/tp-sdk/tests/fresh_water.rs`); drawn, the picture changes at the 630 places they cover, at none of
+the 423 beside them (`crates/tp-game/tests/fresh_water_drawn.rs`). Not measured yet: what they cost in a wide land.

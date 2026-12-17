@@ -1065,6 +1065,9 @@ pub struct SceneDescription {
     pub fluids: Option<Vec<SceneFluid>>,
     #[serde(default)]
     pub water: Option<SceneWater>,
+    /// The fresh water a game gives its land (`LoadedScene::give_fresh_water`).
+    #[serde(skip)]
+    pub fresh_water: Option<Arc<crate::fresh_water::FreshWater>>,
     #[serde(default)]
     pub models: Option<Vec<Value>>,
     /// Its models' data by id, read by `load_scene` (`models::resolve_models`).
