@@ -79,7 +79,7 @@ Plants are placed one by one up to level 7 (cells of 1.28 m, 1 to 2 km): past it
 
 - **Each is read from above once**, as the scene is loaded: the ground it covers, its crown's bottom and top, its width, the entry most of it shows. Its density, its zones, the heights it grows between, the ground it grows `on` and its `slope` are the rule's.
 - **A crown** where it is half a cell or more; **its colour on the ground** it covers where it is smaller, from level 5 on: there the stamping leaves out what is under half a cell, and the ground went bare as one drew away.
-- **Its crowns have entries of their own** (`RenderOptions`' `far_crowns`, flag 64), air within 600 m of the eye (`farCrownAir`): a place seen near before its finer nodes are made shows its
+- **Its crowns have entries of their own** (`RenderOptions`' `far_crowns`, flag 64), air where a cell is seen larger than 2.5 pixels (`farCrownAir`: within some 600 m of the eye for cells of 2.56 m): a place seen near before its finer nodes are made shows its
   bare ground there, not crowns in cubes of 2.56 m. The colour it gives the ground keeps the plant's own entry.
 - What is sown by points or around another is not drawn past the stamping. A cluster gives half the share over its threshold, everywhere alike.
 - **The fresh water a game gives its land** (`give_fresh_water`) has no plant in it, near or far, but those of a rule that says `"inWater": true` (reeds, the pebbles

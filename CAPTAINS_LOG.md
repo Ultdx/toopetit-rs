@@ -6248,7 +6248,8 @@ each (`dry_plants.rs`); far, by the share of water a given relief's zone node ho
 all past 35 m). The terrain's program for scenes with inclusions had been left out of the far plants: it follows the other again.
 
 **The far plants in cubes, near.** A slope 100 to 300 m away, seen before its finer nodes were made, showed the far canopy's crowns: cubes of
-2.56 m, gone some 70 s later. Its crowns have entries of their own now, air within 600 m of the eye in every walk of the tree; the colour it
+2.56 m, gone some 70 s later. Its crowns have entries of their own now, air in every walk of the tree where a cell is seen larger than 2.5 pixels (a
+fixed 600 m left some on a ridge farther); the colour it
 gives the ground keeps the plant's (made air, it would have left holes).
 
 **A faint lamp lit a character whole.** A light of a game's held object put its whole torch into the light grid whatever its strength, which
