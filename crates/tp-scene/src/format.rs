@@ -607,6 +607,11 @@ pub struct TerrainSpec {
     /// Its regions' palettes (`docs/architecture/palette.md`, step 2): in a zone, entries painted on a matter, with looks of their own.
     #[serde(default)]
     pub palettes: Option<Vec<RegionPaletteSpec>>,
+    /// The byte each regional entry takes, by its name (`grass~0`, `leaves-clear~1`: its matter, what light does at it, its rank): past the
+    /// scene's entries, and kept when a common entry or a regional one is added, for a save reads a cell's matter by its byte. None: they follow
+    /// the scene's entries, moved by any one added before them.
+    #[serde(default)]
+    pub region_bytes: Option<std::collections::BTreeMap<String, u8>>,
     /// The fresh water the game gave its land (`LoadedScene::give_fresh_water`): no plant is sown in it but by a rule that is `in_water`.
     #[serde(skip)]
     pub water: Option<Arc<crate::fresh_water::WaterMap>>,

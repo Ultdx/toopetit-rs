@@ -6331,3 +6331,7 @@ as its clip had it), down 1.3 (5.4), up 2.8 (4.9). Its walks as they were.
 **The atlas's bound given when it changes alone.** `RenderOptions::atlas_most` was given the atlas at every frame, `None` putting back all the
 layers: `full_atlas_edits`, which bounds the atlas by hand to 32 layers, saw it grow to 192 and never fill (298,680 rows left). Given again, the
 same bound now changes nothing (`Atlas::bound`).
+
+**The regions' bytes a scene gives stay** (`terrain.regionBytes`, the game's ask). The regional bytes followed the scene's own entries: the game's
+21 new common matters would have moved them all, and its saves read another matter in each. A scene may now give each its byte by name, past its
+own entries; one entry more of its own or of a region moves none, and what a region needs more is refused by name with the next byte free.

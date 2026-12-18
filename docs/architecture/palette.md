@@ -113,6 +113,11 @@ asks the region. The picture alone does, where it reads a look (`lookAt`, `lookP
   and the rays of light never ask it. Until it is made, the terrain shows its bytes' world looks.
 - **The crowns' aliases** (near the eye, and the far canopy's) show the look of their byte in every region's table too.
 - **Saves** keep their bytes. A game whose entries move into regions changes their bytes: its saves of before read other entries there.
+- **Bytes that stay** (`terrain.regionBytes: { "stone~0": 250, … }`). A save reads a cell's matter by its byte; left to the loader, the regional
+  bytes follow the scene's own entries, and one entry added there moves them all. A scene that gives each regional byte its place by name keeps
+  them: past its own entries, the bytes between kept apart (`gap~n`). A regional entry that needs a byte more is refused, its name told and the
+  next byte free; a byte given that no region needs any more keeps its matter. A region's entries on one matter take its bytes in the order they
+  come: one added after them moves none (`the_regions_bytes_a_scene_gives_stay_when_entries_are_added`).
 - **What it costs** (`region_palettes_drawn.rs`, `what_regions_cost`, 1280 by 720, a land seen from 1 600 m, two runs each): no region 2.73 and
   3.21 ms of the card a frame; two regions 2.78 and 2.77; five regions of 180 entries each, 965 looks in all, 2.71 and 2.71, and 1.1 MB of the
   card (the map 1 MB, a table 1 KB a region, 80 bytes a look). 2 048 looks cost as 1 024: a region more is a table more.

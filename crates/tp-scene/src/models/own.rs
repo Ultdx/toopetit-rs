@@ -64,7 +64,11 @@ pub const REGION: &str = "region:";
 /// The regions' palettes of a terrain (`docs/architecture/palette.md`, step 2). Their entries take bytes of their own, shared by all regions
 /// and kept for a matter and what light does at it: the k-th of `stone` in any region is the world's entry `stone~k`, of that matter. So a byte is
 /// one matter everywhere, the physics' and the saves', and each region gives it its look (a palette of its own, its cells those bytes).
-pub fn apply_regions(regions: &[crate::format::RegionPaletteSpec], world: &mut Palette) -> Result<(), SceneError> {
+pub fn apply_regions(
+    regions: &[crate::format::RegionPaletteSpec],
+    pinned: Option<&std::collections::BTreeMap<String, u8>>,
+    world: &mut Palette,
+) -> Result<(), SceneError> {
     let no = |zone: &str, e: PaletteError| SceneError::validation(format!("terrain.palettes, zone {zone}: {e}"));
     // (each entry made: what it is painted on, and what light does at it)
     let mut made: Vec<Vec<(tp_voxel::OwnEntry, (u8, u32))>> = Vec::with_capacity(regions.len());
@@ -95,7 +99,8 @@ pub fn apply_regions(regions: &[crate::format::RegionPaletteSpec], world: &mut P
             }
         }
     }
-    let mut bytes: FxHashMap<(u8, u32), Vec<u8>> = FxHashMap::default();
+    // (each byte: its name, its matter, its look where light goes through it or it glows)
+    let mut slots: Vec<(String, (u8, u32), Option<tp_voxel::Look>)> = Vec::new();
     for &(key, n) in &kinds {
         let (matter, light) = key;
         let base = world.material(matter).map_or_else(String::new, |m| m.id.clone());
@@ -114,20 +119,75 @@ pub fn apply_regions(regions: &[crate::format::RegionPaletteSpec], world: &mut P
                 tp_voxel::OwnLook::World(l) => world.look(l).cloned(),
                 tp_voxel::OwnLook::Own(l) => Some(l),
             };
-            let id = format!("{base}{kind}~{k}");
-            let byte = match look {
-                Some(l) => world.define_paint_look(MaterialRef::Index(matter), l, &id),
-                None => world.define_paint(MaterialRef::Index(matter), tp_voxel::LookSpec::Index(world.look_of(matter)), Some(&id)),
+            slots.push((format!("{base}{kind}~{k}"), key, look));
+        }
+    }
+    let make = |world: &mut Palette, matter: u8, look: Option<tp_voxel::Look>, id: &str| match look {
+        Some(l) => world.define_paint_look(MaterialRef::Index(matter), l, id),
+        None => world.define_paint(MaterialRef::Index(matter), tp_voxel::LookSpec::Index(world.look_of(matter)), Some(id)),
+    };
+    let full = |world: &Palette, e: PaletteError| match e {
+        PaletteError::PaletteFull => SceneError::validation(format!(
+            "terrain.palettes: {} bytes of regions needed, {} left beside the scene's entries",
+            slots.len(),
+            256usize.saturating_sub(world.len())
+        )),
+        e => no("", e),
+    };
+    let mut bytes: FxHashMap<(u8, u32), Vec<u8>> = FxHashMap::default();
+    match pinned {
+        None => {
+            for (id, key, look) in &slots {
+                let byte = make(world, key.0, look.clone(), id).map_err(|e| full(world, e))?;
+                bytes.entry(*key).or_default().push(byte);
             }
-            .map_err(|e| match e {
-                PaletteError::PaletteFull => SceneError::validation(format!(
-                    "terrain.palettes: {} bytes of regions needed, {} left beside the scene's entries",
-                    kinds.iter().map(|k| k.1).sum::<usize>(),
-                    256usize.saturating_sub(world.len())
-                )),
-                e => no("", e),
-            })?;
-            bytes.entry(key).or_default().push(byte);
+        }
+        Some(pinned) => {
+            // (each at the byte the scene gives it: those it gives that no region needs any more keep their matter, for a save may hold them)
+            let missing: Vec<&str> = slots.iter().filter(|s| !pinned.contains_key(&s.0)).map(|s| s.0.as_str()).collect();
+            if !missing.is_empty() {
+                let past = pinned.values().max().map_or(world.len(), |b| usize::from(*b) + 1);
+                return Err(SceneError::validation(format!(
+                    "terrain.regionBytes: no byte for {}: give each one no other has (the next: {past})",
+                    missing.join(", ")
+                )));
+            }
+            let mut order: Vec<(u8, &String)> = pinned.iter().map(|(id, b)| (*b, id)).collect();
+            order.sort();
+            if let Some(w) = order.windows(2).find(|w| w[0].0 == w[1].0) {
+                return Err(SceneError::validation(format!("terrain.regionBytes: {} and {} both at byte {}", w[0].1, w[1].1, w[0].0)));
+            }
+            if let Some(&(b, id)) = order.first().filter(|(b, _)| usize::from(*b) < world.len()) {
+                return Err(SceneError::validation(format!(
+                    "terrain.regionBytes: {id} at byte {b}, the scene's entries reaching byte {}: the regions' bytes are past them",
+                    world.len() - 1
+                )));
+            }
+            for (b, id) in order {
+                let (matter, look) = match slots.iter().find(|s| s.0 == *id) {
+                    Some(s) => (s.1.0, s.2.clone()),
+                    None => {
+                        let base = id.rsplit_once('~').map_or(id.as_str(), |(m, _)| m);
+                        let base = ["-clear-glowing", "-clear", "-glowing"].iter().find_map(|k| base.strip_suffix(k)).unwrap_or(base);
+                        let m = world
+                            .material_index(base)
+                            .map_err(|_| SceneError::validation(format!("terrain.regionBytes: {id}: no matter {base}")))?;
+                        (world.matter_of(m), None)
+                    }
+                };
+                // (the bytes between the scene's entries and the regions' kept, each its own name)
+                while world.len() < usize::from(b) {
+                    let gap = format!("gap~{}", world.len());
+                    make(world, matter, None, &gap).map_err(|e| full(world, e))?;
+                }
+                let made = make(world, matter, look, id).map_err(|e| full(world, e))?;
+                if made != b {
+                    return Err(SceneError::validation(format!("terrain.regionBytes: {id} made at byte {made}, not {b}")));
+                }
+            }
+            for (id, key, _) in &slots {
+                bytes.entry(*key).or_default().push(pinned[id]);
+            }
         }
     }
     for (r, entries) in regions.iter().zip(made) {

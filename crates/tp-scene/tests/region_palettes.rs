@@ -8,6 +8,11 @@ use tp_scene::{FsAssetSource, apply_scene_palette, load_scene};
 use tp_voxel::Palette;
 
 fn scene_with(regions: serde_json::Value) -> Option<Result<Palette, String>> {
+    scene_pinned(regions, None, false)
+}
+
+/// (`common`: one more entry of the scene's own, after the others; `pinned`: the regions' bytes the scene gives)
+fn scene_pinned(regions: serde_json::Value, pinned: Option<serde_json::Value>, common: bool) -> Option<Result<Palette, String>> {
     let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scenes"));
     if !dir.join("worlds/test-landscape/relief.bin").is_file() {
         eprintln!("the landscape's relief not found: skipped");
@@ -15,6 +20,11 @@ fn scene_with(regions: serde_json::Value) -> Option<Result<Palette, String>> {
     }
     let mut scene = load_scene("test-landscape", &FsAssetSource::new(dir)).unwrap();
     scene.description.terrain.as_mut().unwrap().palettes = Some(serde_json::from_value(regions).unwrap());
+    scene.description.terrain.as_mut().unwrap().region_bytes = pinned.map(|p| serde_json::from_value(p).unwrap());
+    if common {
+        let more = json!({ "id": "p-added", "matter": "stone", "look": look(0.4, 0.4, 0.45) });
+        scene.description.palette.as_mut().unwrap().push(serde_json::from_value(more).unwrap());
+    }
     let mut p = Palette::new();
     Some(apply_scene_palette(&scene.description, &mut p).map(|()| p).map_err(|e| e.to_string()))
 }
@@ -69,4 +79,55 @@ fn too_many_regional_entries_are_told() {
     let Some(p) = scene_with(json!([{ "zone": "forest", "entries": many }])) else { return };
     let e = p.unwrap_err();
     assert!(e.contains("240 bytes of regions needed"), "{e}");
+}
+
+/// A save reads a cell's matter by its byte: the regions' bytes the scene gives stay where they are when an entry of its own is added before
+/// them, or a regional one (the game's, 18/12).
+#[test]
+fn the_regions_bytes_a_scene_gives_stay_when_entries_are_added() {
+    let entries = |more: bool| {
+        let mut forest = vec![
+            json!({ "id": "forest-moss", "matter": "p-grass", "look": look(0.2, 0.5, 0.2) }),
+            json!({ "id": "forest-bark", "matter": "p-bark", "look": look(0.3, 0.2, 0.1) }),
+            json!({ "id": "forest-glow", "matter": "p-grass", "look": { "color": [0.9, 0.9, 0.5], "emission": [1.0, 1.0, 0.5] } }),
+        ];
+        if more {
+            forest.push(json!({ "id": "forest-fern", "matter": "p-grass", "look": look(0.1, 0.4, 0.1) }));
+        }
+        json!([
+            { "zone": "forest", "entries": forest },
+            { "zone": "b-dry", "entries": [{ "id": "dry-tuft", "matter": "p-grass", "look": look(0.6, 0.5, 0.2) }] }
+        ])
+    };
+    // (the names of the bytes the regions need, from a scene that gives none)
+    let Some(p) = scene_with(entries(false)) else { return };
+    let p = p.unwrap();
+    let names: Vec<String> = p.materials().iter().filter(|m| m.id.contains('~')).map(|m| m.id.clone()).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    let pinned: serde_json::Map<String, serde_json::Value> = names.iter().enumerate().map(|(i, n)| (n.clone(), json!(250 - i))).collect();
+    let bytes = |p: &Palette| ["forest-moss", "forest-bark", "forest-glow", "dry-tuft"].map(|id| p.material_index(id).unwrap());
+    let given = scene_pinned(entries(false), Some(json!(pinned)), false).unwrap().unwrap();
+    let at = bytes(&given);
+    // (grass, bark, glowing grass: in the order the regions need them)
+    assert_eq!(at, [250, 249, 248, 250], "{names:?}");
+    // (an entry of the scene's own added: no regional byte moves, nor its matter)
+    let added = scene_pinned(entries(false), Some(json!(pinned)), true).unwrap().unwrap();
+    assert!(added.material_index("p-added").unwrap() < 248);
+    assert_eq!(bytes(&added), at);
+    for b in at {
+        assert_eq!(added.material(added.matter_of(b)).map(|m| &m.id), given.material(given.matter_of(b)).map(|m| &m.id));
+    }
+    // (a regional entry added on a matter it had: its new byte is asked for by name, then taken; the others stay)
+    let err = scene_pinned(entries(true), Some(json!(pinned)), true).unwrap().unwrap_err();
+    assert!(err.contains("no byte for") && err.contains("~1") && err.contains("the next: 251"), "{err}");
+    let mut more = pinned.clone();
+    let fern = err.split("no byte for ").nth(1).unwrap().split(':').next().unwrap().to_string();
+    more.insert(fern, json!(251));
+    let grown = scene_pinned(entries(true), Some(json!(more)), true).unwrap().unwrap();
+    assert_eq!(bytes(&grown), at);
+    assert_eq!(grown.material_index("forest-fern").unwrap(), 251);
+    // (a byte the scene gives that its regions need no more keeps its matter)
+    let fewer = scene_pinned(entries(false), Some(json!(more)), true).unwrap().unwrap();
+    assert_eq!(fewer.matter_of(251), grown.matter_of(251));
+    assert_eq!(bytes(&fewer), at);
 }
