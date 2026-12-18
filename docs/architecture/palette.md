@@ -92,7 +92,27 @@ not go through the next; one that is both is transparent alone. Seen through a p
 those of the same entry behind a pane of the scene. An entry that the world takes or lays on a model after it, where a colour has its byte: the picture shows
 its matter's look there, and light does at that colour as at the entry. Vehicles read from another scene (`VehicleKit`) still take entries of the world's.
 
-## Step 2, not built: regions of the terrain
+## Step 2, being built: regions of the terrain
+
+**A byte's matter is the same in every region; a region changes its looks alone.** The physics, the world's rules, grains, pieces, events, the
+network and the saves read the byte as before, and `P.entries` (air, transparent, glowing, smooth) stays the same for a byte everywhere: a ray never
+asks the region. The picture alone does, where it reads a look (`lookAt`, `lookPart`), as it does a model's own palette.
+
+- **The scene** says `terrain.palettes: [{ zone, entries: [{ id, matter, look }] }]`. An entry of a region is painted on a matter (an entry of the
+  scene, `stone`, `soil`…) and has its own look. Rules and surfaces of that zone name it by its id.
+- **Its byte.** The loader gives the entries of the regions bytes of their own, shared by all regions and kept for a matter: the k-th regional
+  byte of `stone` is a world entry `stone~k` of that matter, transparent, glowing and smooth as it is. A region's k-th entry on `stone` takes it.
+  So a byte is one matter everywhere, and its look is the region's.
+- **Room.** 255 bytes: 37 built-in, the game's setup, the scene's own entries (common to every region), then the regional bytes. The regional
+  bytes needed are, for each matter, the most entries on it any one region has. Each region may look different on all of them: looks in all,
+  regions × regional bytes (1 024 with four regions of 256 bytes' room is more than the bytes allow: the room is what the common entries leave).
+- **The region of a place** is the first of the scene's regions whose zone weighs half or more there, read from its column at the node's level, by
+  both generators alike; on the card, in the free bits of a brick's record and beside a uniform node's matter. A node across a border takes the
+  region of most of its columns.
+- **Saves** keep their bytes; the palette's fingerprint covers the regions' tables. A scene without regions is the same to the bit, its programs
+  without the region's read.
+
+## Step 2 as first written
 
 Tables of 255 entries as a model's, all starting with the same common part (built-in, setup, what the scene says common). `terrain.palettes: [{ zone,
 entries }]`; a column reads one. On the GPU the table's number goes in the 8 bits free at the top of a brick's record (`subblocks.z`) and beside the
