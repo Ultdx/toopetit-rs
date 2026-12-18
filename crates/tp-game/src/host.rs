@@ -357,6 +357,8 @@ struct Asks {
     events: Vec<GameEvent>,
     capture: Option<bool>,
     sun_hour: Option<Option<f32>>,
+    /// The plants shaken this frame (`shake_plants`).
+    plant_shakes: Vec<(DVec3, f64, f64)>,
     public: Option<serde_json::Value>,
     hidden: Option<Vec<String>>,
     kept: Option<serde_json::Value>,
@@ -449,6 +451,11 @@ impl GameContext<'_> {
         self.asks.capture = Some(captured);
     }
     /// Override time of day (`Some(0.0..=24.0)`) or restore scene default (`None`).
+    /// The plants about `at` shaken, `reach` m around it, as hard as `strength` (0 to 1): their leaves swing a few times and are still after 0.7 s
+    /// (a tree hit by an axe). The picture's alone, as the characters' partings: shown where `HostSettings::part_plants` is on.
+    pub fn shake_plants(&mut self, at: DVec3, reach: f64, strength: f64) {
+        self.asks.plant_shakes.push((at, reach, strength));
+    }
     pub fn set_sun_hour(&mut self, hour: Option<f32>) {
         self.asks.sun_hour = Some(hour);
     }
@@ -1017,6 +1024,9 @@ impl Running {
         self.gpu.choose_video();
         self.gpu.renderer.options.clear_plants = self.gpu.settings.clear_plants;
         self.gpu.renderer.options.part_plants = self.gpu.settings.part_plants;
+        for (at, reach, strength) in std::mem::take(&mut self.asks.plant_shakes) {
+            self.partings.shake(at, reach, strength);
+        }
         if self.gpu.settings.part_plants {
             self.gpu.renderer.set_partings(self.partings.of(&self.world, dt));
         }

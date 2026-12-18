@@ -6311,3 +6311,6 @@ ms a frame, the picture alike to the eye. Not chosen yet: what a quality of a ga
 **The far crowns hidden where a node waits, not by their size.** Air where a cell was seen larger than 2.5 pixels, the far canopy left a slope of a
 game's forest bare for good once the atlas was bounded (`terrain_memory`): the tree drawn coarser by the bound showed its crowns that large. They
 are air now only where the walk of the tree stops at a node whose finer ones are asked for and not there yet.
+
+**A game may shake the plants at a point** (`GameContext::shake_plants`): a tree hit by an axe, its needles swinging out and back a few times,
+fewer and fewer, still after 0.7 s. The picture's alone, a parting as a character's (`partings.rs`, `a_shake_swings_and_fades`). Not seen yet.

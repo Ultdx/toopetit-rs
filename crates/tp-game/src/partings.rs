@@ -18,12 +18,40 @@ const REACH: f64 = 0.75;
 #[derive(Default)]
 pub struct Partings {
     behind: HashMap<String, (DVec3, DVec3)>,
+    /// The shakes a game gave (`GameContext::shake_plants`): where, how far, how hard, since when (s).
+    shakes: Vec<(DVec3, f64, f64, f64)>,
 }
 
+/// A shake's leaves swing so many times a second, lose so much of it each second, and are still after so long (s).
+const SHAKE_SWINGS: f64 = 6.0;
+const SHAKE_FADES: f64 = 7.0;
+const SHAKE_LASTS: f64 = 0.7;
+
 impl Partings {
-    /// Those of this frame, `dt` s after the last: of every character on its feet or in the air, riding nothing.
+    /// A shake of the plants about `at` (world, m), `reach` m around it, as hard as `strength` (0 to 1): its leaves swing out and back, a few times,
+    /// fewer and fewer, then are still (a tree hit by an axe). The picture's alone, as the characters'.
+    pub fn shake(&mut self, at: DVec3, reach: f64, strength: f64) {
+        self.shakes.push((at, reach.clamp(0.1, 8.0), strength.clamp(0.0, 1.0), 0.0));
+    }
+
+    /// The shakes of this frame, `dt` s after the last: a body as tall as its reach, pushing as hard as what is left of its swing.
+    fn shaken(&mut self, dt: f64) -> Vec<Parting> {
+        self.shakes.retain_mut(|s| {
+            s.3 += dt;
+            s.3 < SHAKE_LASTS
+        });
+        self.shakes
+            .iter()
+            .map(|&(at, reach, strength, t)| {
+                let swing = (2.0 * std::f64::consts::PI * SHAKE_SWINGS * t).sin().abs() * (-SHAKE_FADES * t).exp();
+                Parting { feet: (at - DVec3::Y * reach * 0.5).to_array(), height: reach, radius: 0.05, reach, push: strength * swing }
+            })
+            .collect()
+    }
+
+    /// Those of this frame, `dt` s after the last: of every character on its feet or in the air, riding nothing; and the shakes a game gave.
     pub fn of(&mut self, world: &VoxelWorld, dt: f64) -> Vec<Parting> {
-        let mut out = Vec::new();
+        let mut out = self.shaken(dt);
         let mut there = HashMap::with_capacity(self.behind.len());
         for a in world.model_actors.list.iter().filter(|a| !a.ragdoll && a.riding.is_none()) {
             let feet = DVec3::from_array(a.p);
@@ -73,5 +101,24 @@ mod tests {
         let still: Vec<f64> = (0..240).map(|_| go(3.0).unwrap_or(0.0)).collect();
         assert!(still.iter().any(|&d| d > 0.04), "it swings past it");
         assert!(still[180..].iter().all(|&d| d == 0.0), "and stops");
+    }
+}
+
+#[cfg(test)]
+mod shake_tests {
+    use super::*;
+
+    /// A shake swings out and back, fewer and fewer, and is gone after its time.
+    #[test]
+    fn a_shake_swings_and_fades() {
+        let mut p = Partings::default();
+        p.shake(DVec3::new(3.0, 4.0, -2.0), 1.5, 0.3);
+        let pushes: Vec<f64> = (0..60).map(|_| p.shaken(1.0 / 60.0).first().map_or(-1.0, |s| s.push)).collect();
+        let peaks: Vec<f64> = pushes.windows(3).filter(|w| w[1] > w[0] && w[1] >= w[2] && w[1] > 0.0).map(|w| w[1]).collect();
+        assert!(peaks.len() >= 3 && peaks.windows(2).all(|w| w[1] < w[0]), "{peaks:?}");
+        assert!(peaks[0] <= 0.3 && peaks[0] > 0.15, "{peaks:?}");
+        assert_eq!(*pushes.last().unwrap(), -1.0, "still after {SHAKE_LASTS} s");
+        let s = { let mut q = Partings::default(); q.shake(DVec3::new(3.0, 4.0, -2.0), 1.5, 0.3); q.shaken(0.01).remove(0) };
+        assert_eq!((s.feet[1], s.height, s.reach), (3.25, 1.5, 1.5));
     }
 }
