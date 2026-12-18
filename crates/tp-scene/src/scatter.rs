@@ -2747,6 +2747,8 @@ impl TerrainChunkJob {
             }));
         }
 
+        // (the grid of 2 cm under level 2: a few at once)
+        let _grid = if k == 2 { Some(GridPermit::of(&*self.variant_volume(rule_index, seed, false)?)) } else { None };
         let finer = self.variant_cells(rule_index, seed, s / 2)?;
         let thin_max = self.spec.scatter_thin.unwrap_or(SCATTER_THIN);
         let thin = if k <= THIN_LEVEL as u32 {
@@ -4809,6 +4811,7 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
         let dims = vol.dims.to_array();
         let grid = build_variant_grid(&vol);
         let mut levels = FxHashMap::default();
+        let _grid = GridPermit::of(&vol);
         let mut finer = build_level1_cells(&vol);
         let matters = matters_of(&finer.cells);
         if let Some((orig, alias)) = inputs.crown_alias.get(rule_index).copied().flatten() {
@@ -5015,6 +5018,39 @@ fn build_variant_grid(vol: &SparseVolume) -> VariantGrid {
         }
     }
     VariantGrid { n, a }
+}
+
+/// The grids of 2 cm made at once for big variants' levels (`build_level1_cells`), over `BIG_GRID` bytes each: 152 MB for a tree of 15 m, as
+/// many as there were threads building them, the peak of a forest's memory.
+const BIG_GRID: usize = 32 << 20;
+const BIG_GRIDS: usize = 2;
+static GRIDS: (std::sync::Mutex<usize>, std::sync::Condvar) = (std::sync::Mutex::new(0), std::sync::Condvar::new());
+
+/// One of them, while it is held; nothing for a small one.
+struct GridPermit(bool);
+
+impl GridPermit {
+    fn of(vol: &SparseVolume) -> Self {
+        let bytes = [vol.dims.x, vol.dims.y, vol.dims.z].iter().map(|&d| ((d + 1) / 2).max(0) as usize).product::<usize>();
+        if bytes < BIG_GRID {
+            return Self(false);
+        }
+        let mut held = GRIDS.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *held >= BIG_GRIDS {
+            held = GRIDS.1.wait(held).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *held += 1;
+        Self(true)
+    }
+}
+
+impl Drop for GridPermit {
+    fn drop(&mut self) {
+        if self.0 {
+            *GRIDS.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) -= 1;
+            GRIDS.1.notify_one();
+        }
+    }
 }
 
 fn build_level1_cells(vol: &SparseVolume) -> VariantCells {

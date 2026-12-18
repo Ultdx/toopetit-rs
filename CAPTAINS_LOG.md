@@ -6290,5 +6290,7 @@ player's; its end puts them back for both). The default mask takes `spine_01` an
 **A big tree's variants weighed on every thread.** A game's forest of pines of 15 m took its machine from 6.9 to 8.2 GB, whatever their number.
 A variant of such a tree (`variant_memory.rs`, an oak made 9 x 15 x 9 m): its volume 20 to 38 MB, its reduced levels (4 cm to 128 cm) 22 MB, the
 grid of 2 cm they are made from 152 MB while they are. The jobs of a scene held each their own levels, and the thread that places the plants
-its own volumes too: one copy of each for them all now (`the_jobs_of_a_scene_share_a_variants_cells`). Not measured yet in a game: the
-grid of 2 cm, as many at once as variants are built in parallel, is what is left of the peak.
+its own volumes too: one copy of each for them all now (`the_jobs_of_a_scene_share_a_variants_cells`). The grid of 2 cm was made for as many
+variants at once as there were threads: two such grids at most now, the others waiting (`GridPermit`). Eight variants of that tree
+warmed at once (`eight_big_variants_warmed_at_once`, its peak read from outside, two runs each): 1 497 and 1 624 MB, 2.4 s against 1.2 and 1.4
+before; 810 and 791 MB after. Not measured yet in a game.
