@@ -6254,7 +6254,8 @@ gives the ground keeps the plant's (made air, it would have left holes).
 **A faint lamp lit a character whole.** A light of a game's held object put its whole torch into the light grid whatever its strength, which
 lights the objects and the characters a fire's colour, flat: a hundredth of a torch lit as much as a torch, and a blue lamp orange. The grid now
 takes a light's strength (a lamp of the built-in light's matter and stronger, whole, as before) and its colour where it is not a lamp's or a fire's
-(`lighting::torch_tests`). Not seen in a game's window yet.
+(`lighting::torch_tests`). Seen in a game's window by its author, a ring of light over a character at night: at 0.005 nothing, at 0.07 a
+faint warmth, at 0.25 lit from above in its own colour, not flat; a blue one no longer orange.
 
 A skirt worn by who crouches: its hem climbs to the belt for a second as the hips pitch, then hangs down by itself; four ways of keeping it down
 were tried on the card, each left it caught at half height between thigh and calf (`a_skirt_stays_down_behind_who_crouches`, as it is).
