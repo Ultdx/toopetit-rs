@@ -93,6 +93,40 @@ fn its_feet_come_down_to_the_slope_it_walks_on() {
     }
 }
 
+#[test]
+fn running_its_foot_on_the_ground_is_put_on_the_slope() {
+    let ran = |slope: f64, yaw: f64, footing: bool| {
+        let (mut w, mut ctl) = on(slope, footing);
+        run(&mut w, &mut ctl, &Controls::default(), 0.5);
+        let c = Controls { forward: 1.0, yaw: yaw.to_radians(), ..Default::default() };
+        run(&mut w, &mut ctl, &c, 0.6);
+        // (in the middle of each step, where the feet cross: the ankle of the one it stands on, the lower)
+        let (mut sum, mut n, from) = (0.0, 0.0, character_state(&w, "hero").unwrap().feet);
+        let mut was = from;
+        for _ in 0..90 {
+            run(&mut w, &mut ctl, &c, 1.01 / 60.0);
+            let now = character_state(&w, "hero").unwrap().feet;
+            let way = (now - was).with_y(0.0).normalize_or_zero();
+            was = now;
+            let at = w.model_actors.list.iter().find(|a| a.id == "hero").unwrap().ankles();
+            if (at[0] - at[1]).dot(way).abs() < 0.06 {
+                let g = ankles(&w);
+                (sum, n) = (sum + g[0].min(g[1]), n + 1.0);
+            }
+        }
+        assert!(n >= 3.0, "{n} steps");
+        (sum / n, (character_state(&w, "hero").unwrap().feet - from).with_y(0.0).length() / 1.5)
+    };
+    // (across a slope of 20 degrees, and up and down one: a run of 4 m/s and more)
+    for yaw in [0.0, 90.0, 270.0] {
+        let (level, speed) = ran(0.0, yaw, false);
+        let [(bare, _), (put, _)] = [false, true].map(|footing| ran(0.364, yaw, footing));
+        println!("running to {yaw} at {speed:.1} m/s on 20 degrees: the ankle it stands on {level:.3} m over level ground, {bare:.3} as its clips have it, {put:.3} put on it");
+        assert!(speed > 3.8, "{speed} m/s");
+        assert!((put - level).abs() < 0.03 && (put - level).abs() <= (bare - level).abs() + 0.005, "to {yaw}: {put} put, {bare} bare, {level} on level ground");
+    }
+}
+
 /// What it is drawn by on a slope: where its walker is, though its height is eased (no lag behind it, going up or down), and at once in a jump.
 #[test]
 fn an_eased_height_lags_behind_no_slope_nor_jump() {

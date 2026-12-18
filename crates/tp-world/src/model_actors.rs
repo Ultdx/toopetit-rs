@@ -630,6 +630,10 @@ const SOLE_SLOPE: f64 = 0.75;
 /// it as it is, a step's edge in a few images), the pace up to which its feet are all on the ground, and the one from which its clip is left to itself (m/s).
 const FOOT_COMES: f64 = 12.0;
 const FOOT_RISES: f64 = 3.0;
+/// Running, a foot is on the ground while its clip has its ankle no higher than this over where it is standing, and wholly up past this (m): a run's
+/// clip keeps it 2 to 7 cm over it all the while it stands on it.
+const RUN_FOOT_DOWN: f64 = 0.06;
+const RUN_FOOT_UP: f64 = 0.12;
 const FOOT_PACES: [f64; 2] = [1.6, 4.0];
 
 impl Footing {
@@ -1007,9 +1011,20 @@ impl ModelActor {
         f.root = Some(root);
         let holds = !self.ragdoll && self.riding.is_none() && self.carrier.is_none() && self.stance.medium == Medium::Ground;
         let share = if holds { ((FOOT_PACES[1] - f.pace) / (FOOT_PACES[1] - FOOT_PACES[0])).clamp(0.0, 1.0) } else { 0.0 };
+        // (running, the foot it stands on: as low as its clip puts it standing, or nearly; the one in the air as its clip has it. Left to the clip at a
+        // run, the foot it stood on floated over a slope or went into it)
+        let shares: Vec<f64> = f
+            .legs
+            .iter()
+            .map(|leg| {
+                let up = ps.head(leg.foot, self.data.scale).y - ps.rest(leg.foot, self.data.scale).y;
+                let on = 1.0 - ((up - RUN_FOOT_DOWN) / (RUN_FOOT_UP - RUN_FOOT_DOWN)).clamp(0.0, 1.0);
+                if holds { share.max(on * on * (3.0 - 2.0 * on)) } else { 0.0 }
+            })
+            .collect();
         f.eased.step(root.y, (!holds).then_some(self.stance.vy * dt));
         let mut to = vec![FootPlace::default(); f.legs.len()];
-        if share > 0.0 {
+        if shares.iter().any(|&s| s > 0.0) {
             let q = DQuat::from_array(yaw_q(self.yaw));
             let mut cur = statics.cursor();
             let m = DVec3::new(1.2, 0.0, 1.2);
@@ -1018,7 +1033,10 @@ impl ModelActor {
                 let t = cur.ray(DVec3::new(at.x, root.y + FOOT_OVER, at.z), DVec3::NEG_Y, FOOT_OVER + FOOT_UNDER, false)?.t;
                 (t > 1e-6).then_some(FOOT_OVER - t)
             };
-            for (leg, to) in f.legs.iter().zip(&mut to) {
+            for ((leg, to), &share) in f.legs.iter().zip(&mut to).zip(&shares) {
+                if share <= 0.0 {
+                    continue;
+                }
                 let at = root + q * ps.head(leg.foot, self.data.scale).with_y(0.0);
                 // (over the edge of what it stands on, its foot stays where its clip has it)
                 let Some(under) = ground(at) else { continue };
@@ -1039,10 +1057,12 @@ impl ModelActor {
         for (is, to) in f.under.iter_mut().zip(&to) {
             *is += (to.lift - *is).clamp(-FOOT_RISES * dt, FOOT_RISES * dt);
         }
-        let come = (FOOT_COMES * dt).min(1.0);
-        let down = f.under.iter().fold(0.0f64, |d, u| d.max(-u));
+        // (three times as fast at a run: a step stands 0.15 s on the ground, and the body had not come down when it left it)
+        let come = (FOOT_COMES * (3.0 - 2.0 * share) * dt).min(1.0);
+        // (the body as low as the feet it stands on need: a foot in the air at a run lowers it none)
+        let down = f.under.iter().zip(&shares).fold(0.0f64, |d, (u, s)| d.max(-u * s));
         f.down += (down - f.down) * come;
-        for ((is, to), under) in f.places.iter_mut().zip(&to).zip(&f.under) {
+        for (((is, to), under), &share) in f.places.iter_mut().zip(&to).zip(&f.under).zip(&shares) {
             // (from its hips as they are now)
             // (on the ground itself where they are put there; with the body where the clip is left to itself)
             is.lift = under + f.down - f.eased.over * share;
@@ -1071,7 +1091,7 @@ impl ModelActor {
             }
         }
         // (there, or nearly: where its clips have them, to the bit)
-        if share == 0.0 && f.over.is_none() && f.down < 1e-4 && f.places.iter().all(FootPlace::none) {
+        if shares.iter().all(|&s| s == 0.0) && f.over.is_none() && f.down < 1e-4 && f.places.iter().all(FootPlace::none) {
             f.down = 0.0;
             f.under.fill(0.0);
             f.places.iter_mut().for_each(|p| *p = FootPlace::default());

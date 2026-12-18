@@ -6321,3 +6321,9 @@ those bytes. Their names are found as any entry's (`region_palettes.rs`). The pi
 load on a thread of its own and kept beside the own palettes' tables, asked by the lighting where it meets the terrain alone
 (`region_palettes_drawn.rs`: one byte red in a forest, blue where it is dry, its matter's green elsewhere). Five regions of 180 entries, 965
 looks: the card 2.71 ms a frame against 2.73 and 3.21 without any, 1.1 MB more on it. The saves of before are not translated: a game in making.
+
+**Running, the foot it stands on is put on the ground** (`footing`). Its feet were put walking alone, less and less from 1.6 to 4 m/s, as their
+clips had them past it: running across a slope, the foot it stood on floated or went into it. The foot whose clip holds its ankle near where it
+stands is put now at any pace, the one in the air left to its clip, and the body comes down three times as fast at a run. Running at 4.2 m/s on 20
+degrees, the ankle it stands on in mid-step, against level ground (`running_its_foot_on_the_ground_is_put_on_the_slope`): across 0.3 cm off (2.3
+as its clip had it), down 1.3 (5.4), up 2.8 (4.9). Its walks as they were.
