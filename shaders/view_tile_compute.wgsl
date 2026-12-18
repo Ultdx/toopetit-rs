@@ -166,12 +166,13 @@ fn smoothing(m: i32) -> f32 { return P.entries[m].y; }
 // 2 emitter)?
 fn skipThrough(m: i32, skipMat: i32) -> bool { let f = u32(P.entries[m].w); return select((f & 1u) != 0u, (f & 3u) != 0u, skipMat == -3); }
 // The far plants' crowns (P.entries[m].w: 64, the far canopy's own entries): cells of 2.56 m and more, made for what is seen from a kilometre on. Seen
-// nearer while the finer nodes of a place are made, they stood in big cubes: air where a cell is more than 2.5 pixels, the ground under
-// them seen as it was.
+// nearer while the finer nodes of a place are made, they stood in big cubes: air there, the ground under them seen
+// as it was.
+// (only where the walk stopped at a node whose finer ones are asked for and not there yet: a node coarse by the budget, or far off, keeps its
+// crowns. Told by their size on the screen, 2.5 pixels, a forest coarse by a bound of the atlas lost them for good)
+var<private> waiting: bool = false;
 fn farCrownAir(m: i32, v: vec3i, level: i32) -> bool {
-  if ((u32(P.entries[m].w) & 64u) == 0u) { return false; }
-  // (seen as more than 2.5 pixels: a cell of a place waiting for its finer nodes; at 600 m, a cell of 2.56 m is 4)
-  return f32(1 << u32(level)) * P.resolution.y > 5.0 * P.fov * length(vec3f(v - P.treeEye.xyz));
+  return waiting && (u32(P.entries[m].w) & 64u) != 0u;
 }
 // A crown drawn in fronds near the eye (P.entries[m].w: 4): its matter is in no node of 1 or 2 cm, and air to the view's rays up to
 // crownFrom (cm), then in fewer and fewer of its blocks of 8 cm up to crownTo (0: every other ray, which sees it everywhere, its shade
@@ -436,7 +437,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
         }
       }
     }
-    var clear = false; var beamHit = false; var wide = false;
+    var clear = false; var beamHit = false; var wide = false; waiting = false;
     loop {
       let n = treeNodes[node];
       // A buried node (bit 29, all under the relief) seen from outside: cells P.treeEyeFrac.w times
@@ -462,6 +463,7 @@ fn treeTrace(view: TreeView, roM: vec3f, rdW: vec3f, hit: ptr<function, Hit>, t0
       if (level == 0 || f32(1 << u32(level)) <= tLod * detail) { break; }
       if (n.y == 0) {
         // Finer wanted, no children: asked for (when the node can have some, bit 30 of .w).
+        waiting = (n.w & (1 << 30u)) != 0;
         if (!objects && (n.w & (1 << 30u)) != 0 && treeAsks && node != asked) { treeAsked[(u32(node) * 2654435761u) & TREE_ASKED] = u32(node); asked = node; }
         break;
       }

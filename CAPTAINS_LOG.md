@@ -6307,3 +6307,7 @@ cells). The atlas grew to all a buffer may be, 2 GB on a card of 8 GB, its norma
 more: in a game's forest, 60 s in, the atlas 1 024 MB and the four 968, the card's blocks 4.3 GB. Bounded, the tree is pressed coarser as it
 already was at the ceiling. A game's summit, 40 s in, no bound against 48 layers and 192 MB: the card holding 1 252 and 1 083 MB, 6.93 and 5.52
 ms a frame, the picture alike to the eye. Not chosen yet: what a quality of a game should bound it to.
+
+**The far crowns hidden where a node waits, not by their size.** Air where a cell was seen larger than 2.5 pixels, the far canopy left a slope of a
+game's forest bare for good once the atlas was bounded (`terrain_memory`): the tree drawn coarser by the bound showed its crowns that large. They
+are air now only where the walk of the tree stops at a node whose finer ones are asked for and not there yet.
