@@ -879,7 +879,7 @@ struct Projection {
 struct VariantCacheEntry {
     dims: [i32; 3],
     volume: Option<Arc<SparseVolume>>,
-    levels: FxHashMap<u32, VariantCells>,
+    levels: FxHashMap<u32, Arc<VariantCells>>,
     projections: FxHashMap<u32, Option<Projection>>,
     grid: Option<Arc<VariantGrid>>,
     /// The palette's entries its cells have, a bit each.
@@ -2040,12 +2040,21 @@ impl TerrainChunkJob {
         );
 
         for (k, entry) in built_base {
-            self.note_matters(k.0, entry.matters);
-            self.variants.insert(k, entry);
+            self.take_variant(k, entry);
         }
         for (k, entry) in built_fine {
             self.variants.insert(k, entry);
         }
+    }
+
+    /// A variant built here or on a thread, into the cache: its levels one copy for every job of the scene.
+    fn take_variant(&mut self, k: (usize, i32), mut entry: VariantCacheEntry) {
+        self.note_matters(k.0, entry.matters);
+        let alias = self.crown_alias.get(k.0).copied().flatten();
+        for (s, c) in &mut entry.levels {
+            *c = self.volumes.keep_level(format!("{}:{s}:{alias:?}", variant_name(k.0, k.1)), Arc::clone(c));
+        }
+        self.variants.insert(k, entry);
     }
 
     /// The rules whose crowns are drawn in fronds near the eye (`bare`), before any node is made. Returns their crowns' entries by rule.
@@ -2361,8 +2370,7 @@ impl TerrainChunkJob {
                 match reply {
                     Some(built) => {
                         for (k, entry) in built {
-                            self.note_matters(k.0, entry.matters);
-                            self.variants.insert(k, entry);
+                            self.take_variant(k, entry);
                         }
                         self.variant_job = None;
                     }
@@ -2667,13 +2675,21 @@ impl TerrainChunkJob {
         rule_index: usize,
         seed: i32,
         s: u32,
-    ) -> Result<VariantCells, SceneError> {
+    ) -> Result<Arc<VariantCells>, SceneError> {
         let (rule_index, seed) = self.same_variant((rule_index, seed));
         let key = (rule_index, seed);
         if let Some(c) = self.variants.get(&key).and_then(|e| e.levels.get(&s)) {
-            return Ok(c.clone());
+            return Ok(Arc::clone(c));
         }
         let k = s.trailing_zeros();
+        // (made by another job of the scene: one copy for them all)
+        let shared = (k >= 2).then(|| format!("{}:{s}:{:?}", variant_name(rule_index, seed), self.crown_alias.get(rule_index).copied().flatten()));
+        if let Some(c) = shared.as_deref().and_then(|id| self.volumes.level(id)) {
+            if let Some(e) = self.variants.get_mut(&key) {
+                e.levels.insert(s, Arc::clone(&c));
+            }
+            return Ok(c);
+        }
         if k <= 1 {
             let vol = self.variant_volume(rule_index, seed, false)?;
             let d = [
@@ -2724,11 +2740,11 @@ impl TerrainChunkJob {
                     }
                 }
             }
-            return Ok(VariantCells {
+            return Ok(Arc::new(VariantCells {
                 dims: d,
                 cells,
                 chance: None,
-            });
+            }));
         }
 
         let finer = self.variant_cells(rule_index, seed, s / 2)?;
@@ -2771,8 +2787,12 @@ impl TerrainChunkJob {
         if k >= cf {
             self.project_cover(rule_index, seed, k, &mut c, &finer, &cov_mask);
         }
+        let c = match shared {
+            Some(id) => self.volumes.keep_level(id, Arc::new(c)),
+            None => Arc::new(c),
+        };
         if let Some(e) = self.variants.get_mut(&key) {
-            e.levels.insert(s, c.clone());
+            e.levels.insert(s, Arc::clone(&c));
         }
         Ok(c)
     }
@@ -2788,7 +2808,7 @@ impl TerrainChunkJob {
         let fine = match given {
             Some(g) => g.clone(),
             None => match self.variant_cells(rule_index, seed, 4) {
-                Ok(c) => c,
+                Ok(c) => (*c).clone(),
                 Err(_) => return,
             },
         };
@@ -4799,7 +4819,9 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
             }
         }
         let mut projections: FxHashMap<u32, Option<Projection>> = FxHashMap::default();
+        let mut prev: Option<Arc<VariantCells>> = None;
         for k in 2..=STAMP_MOST {
+            let finer = prev.as_deref().unwrap_or(&finer);
             let thin = if k <= THIN_LEVEL as u32 {
                 thin_at(k as u8)
             } else if k <= thin_max {
@@ -4826,10 +4848,11 @@ fn build_variant_base(inputs: &VariantInputs, rule_index: usize, seed: i32) -> O
             }
             if k >= cf {
                 let proj = projections.remove(&k).flatten();
-                apply_project_cover(spec, dims, k, &mut c, &finer, &cov_mask, proj);
+                apply_project_cover(spec, dims, k, &mut c, finer, &cov_mask, proj);
             }
-            levels.insert(1u32 << k, c.clone());
-            finer = c;
+            let c = Arc::new(c);
+            levels.insert(1u32 << k, Arc::clone(&c));
+            prev = Some(c);
         }
         Some((
             (rule_index, seed),

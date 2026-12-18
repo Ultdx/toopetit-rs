@@ -159,7 +159,7 @@ struct CachedGpuVariant {
     near: Option<NearWords>,
     occupied: Option<VariantGrid>,
     full_dims: Option<[i32; 3]>,
-    reduced_near: FxHashMap<u32, VariantCells>,
+    reduced_near: FxHashMap<u32, Arc<VariantCells>>,
     near_cpu_ready: bool,
     last_used: u64,
 }
@@ -474,7 +474,7 @@ impl TerrainRuntime {
     }
 
     /// The near design of a variant and its levels 2 and 3 (the job's own, made already).
-    fn near_parts(&mut self, slot: u32) -> Option<(Arc<SparseVolume>, FxHashMap<u32, VariantCells>)> {
+    fn near_parts(&mut self, slot: u32) -> Option<(Arc<SparseVolume>, FxHashMap<u32, Arc<VariantCells>>)> {
         let (rule, seed) = (self.variants_cache[slot as usize].rule_index, self.variants_cache[slot as usize].seed);
         let volume = self.job.variant_volume(rule, seed, true).ok()?;
         let mut reduced = FxHashMap::default();
@@ -536,7 +536,7 @@ impl TerrainRuntime {
         let reply = Arc::clone(&job);
         tp_scene::background::spawn(move || {
             let normals = known.or_else(|| smooth.then(|| Arc::new(compute_volume_brick_normals(&volume))));
-            let refs: FxHashMap<u32, &VariantCells> = reduced.iter().map(|(&k, v)| (k, v)).collect();
+            let refs: FxHashMap<u32, &VariantCells> = reduced.iter().map(|(&k, v)| (k, &**v)).collect();
             let near = near_words(&volume, normals.as_deref(), occupied.as_ref(), &refs);
             if let Ok(mut r) = reply.lock() {
                 *r = Some((normals, near));
@@ -600,7 +600,7 @@ impl TerrainRuntime {
                 (Some(near), _) if live => near.bytes(),
                 (_, Some(vol)) => {
                     let reduced_refs: FxHashMap<u32, &VariantCells> =
-                        self.variants_cache[idx].reduced_near.iter().map(|(&k, v)| (k, v)).collect();
+                        self.variants_cache[idx].reduced_near.iter().map(|(&k, v)| (k, &**v)).collect();
                     GpuTerrainGen::near_words_needed(vol, &reduced_refs) * 4
                 }
                 _ => continue,
@@ -637,7 +637,7 @@ impl TerrainRuntime {
                 }
                 let c = &self.variants_cache[idx];
                 let reduced_refs: FxHashMap<u32, &VariantCells> =
-                    c.reduced_near.iter().map(|(&k, v)| (k, v)).collect();
+                    c.reduced_near.iter().map(|(&k, v)| (k, &**v)).collect();
                 let paged = match c.volume.as_deref().filter(|_| !live) {
                     Some(vol) => self.gpu_gen.page_in_near(
                         ctx,
@@ -677,7 +677,7 @@ impl TerrainRuntime {
                     let c = &self.variants_cache[idx];
                     if let Some(vol) = c.volume.as_deref() {
                         let reduced_refs: FxHashMap<u32, &VariantCells> =
-                            c.reduced_near.iter().map(|(&k, v)| (k, v)).collect();
+                            c.reduced_near.iter().map(|(&k, v)| (k, &**v)).collect();
                         let _ = self.gpu_gen.page_in_near(
                             ctx,
                             slot,

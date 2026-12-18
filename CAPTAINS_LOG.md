@@ -6286,3 +6286,9 @@ were tried on the card, each left it caught at half height between thigh and cal
 game naming them (`"bones": [...]`) saw them turned on its own machine and the server's, on none of the others. They go with the state now,
 when they change (protocol 6; `a_players_aim_turns_its_bones_alike_for_all`: 35.7 degrees turned on the server, 0.8 between it and another
 player's; its end puts them back for both). The default mask takes `spine_01` and `neck_01` too: it turned their head alone.
+
+**A big tree's variants weighed on every thread.** A game's forest of pines of 15 m took its machine from 6.9 to 8.2 GB, whatever their number.
+A variant of such a tree (`variant_memory.rs`, an oak made 9 x 15 x 9 m): its volume 20 to 38 MB, its reduced levels (4 cm to 128 cm) 22 MB, the
+grid of 2 cm they are made from 152 MB while they are. The jobs of a scene held each their own levels, and the thread that places the plants
+its own volumes too: one copy of each for them all now (`the_jobs_of_a_scene_share_a_variants_cells`). Not measured yet in a game: the
+grid of 2 cm, as many at once as variants are built in parallel, is what is left of the peak.

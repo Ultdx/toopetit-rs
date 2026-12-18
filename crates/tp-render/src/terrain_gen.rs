@@ -1491,7 +1491,7 @@ impl GpuTerrainGen {
         slot: u32,
         full_dims: Option<[i32; 3]>,
         occupied: Option<&VariantGrid>,
-        reduced_far: &FxHashMap<u32, VariantCells>,
+        reduced_far: &FxHashMap<u32, std::sync::Arc<VariantCells>>,
     ) -> bool {
         if !self.paged_initialized {
             self.init_paged_statics(ctx, self.variants_most, 32 * 1024 * 1024);

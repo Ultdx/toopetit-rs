@@ -88,7 +88,7 @@ fn the_gpu_stamps_the_plants_the_cpu_does() {
                                     (bk.0, brick_normals(&b.cells, |x, y, z| volume.get(o[0] + x, o[1] + y, o[2] + z) != 0, 0xff, None, None, None))
                                 })
                                 .collect();
-                            let levels = (2..=10).map(|l| (l, job.variant_cells(key.0, key.1, 1 << l).unwrap())).collect();
+                            let levels = (2..=10).map(|l| (l, (*job.variant_cells(key.0, key.1, 1 << l).unwrap()).clone())).collect();
                             variants.push(Variant { grid: job.variant_grid(key.0, key.1).unwrap(), volume, levels, normals });
                             variants.len() as u32 - 1
                         });

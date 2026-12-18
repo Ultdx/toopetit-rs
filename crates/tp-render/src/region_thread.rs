@@ -80,6 +80,8 @@ impl RegionThread {
         let (to, asks) = channel::<(RegionAsks, [i32; 2])>();
         let (reply, from) = channel::<PlacedRegions>();
         let (spec, seed, prefabs, palette) = (job.spec.clone(), job.seed, job.prefabs.clone(), job.palette.clone());
+        // (the scene's volumes: its trees made once for every job, 20 to 40 MB a variant of a tree of 15 m)
+        let volumes = job.volumes.clone();
         let (exclusions, parts) = (job.exclusions.clone(), job.relief_parts());
         // (half of the machine's threads, two to eight: a quarter left a land of eighty rules of plants coarse for ten seconds)
         let n = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -92,6 +94,7 @@ impl RegionThread {
             .name("tp-regions".into())
             .spawn(move || {
                 let mut job = TerrainChunkJob::new(spec, seed, prefabs, palette);
+                job.volumes = volumes;
                 job.set_relief_parts(parts);
                 job.exclusions = exclusions;
                 let mut waiting = Waiting::default();

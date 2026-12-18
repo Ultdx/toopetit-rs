@@ -261,7 +261,7 @@ pub struct LoadedScene {
 
 /// Scene objects' volumes by id, made once for whoever builds the scene's objects (shared by the clones of a [`LoadedScene`]).
 #[derive(Debug, Clone, Default)]
-pub struct VolumeCache(Arc<std::sync::Mutex<FxHashMap<String, Arc<SparseVolume>>>>);
+pub struct VolumeCache(Arc<std::sync::Mutex<FxHashMap<String, Arc<SparseVolume>>>>, Arc<std::sync::Mutex<FxHashMap<String, Arc<crate::scatter::VariantCells>>>>);
 
 impl VolumeCache {
     #[cfg(not(target_arch = "wasm32"))]
@@ -272,6 +272,19 @@ impl VolumeCache {
     /// The volume of `id`, if it is made.
     pub(crate) fn held(&self, id: &str) -> Option<Arc<SparseVolume>> {
         self.0.lock().ok().and_then(|m| m.get(id).cloned())
+    }
+
+    /// A variant's reduced cells, if a job of the scene made them: each made them again, and held them, 22 MB a variant of a tree of 15 m.
+    pub(crate) fn level(&self, id: &str) -> Option<Arc<crate::scatter::VariantCells>> {
+        self.1.lock().ok().and_then(|m| m.get(id).cloned())
+    }
+
+    /// Those cells made, for the scene's other jobs (the first kept).
+    pub(crate) fn keep_level(&self, id: String, cells: Arc<crate::scatter::VariantCells>) -> Arc<crate::scatter::VariantCells> {
+        match self.1.lock() {
+            Ok(mut m) => Arc::clone(m.entry(id).or_insert(cells)),
+            Err(_) => cells,
+        }
     }
 
     /// The volume of `id`, made by `make` the first time (outside the lock: two threads asking at once may both make it, the first kept).

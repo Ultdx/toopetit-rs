@@ -385,7 +385,7 @@ fn variants_cost() {
             let grown = t.elapsed();
             let t = std::time::Instant::now();
             job.warm_variants(&[(i.rule_index, i.seed, true)]);
-            let levels: usize = (1..=10).map(|k| job.variant_cells(i.rule_index, i.seed, 1 << k).unwrap()).map(|c| c.cells.len() + c.chance.map_or(0, |c| c.len())).sum();
+            let levels: usize = (1..=10).map(|k| job.variant_cells(i.rule_index, i.seed, 1 << k).unwrap()).map(|c| c.cells.len() + c.chance.as_ref().map_or(0, |c| c.len())).sum();
             println!(
                 "{model} at {:>5}: {:?}, {:>6} cells, {:>4} bricks = {:>5} KB, levels {:>4} KB, on the card {:>5} KB; made in {:>5.1} ms, its levels in {:>5.1}",
                 scale.map_or("own".into(), |s: f64| s.to_string()),
