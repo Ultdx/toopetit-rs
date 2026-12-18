@@ -481,6 +481,9 @@ pub fn apply_scene_palette(
         }
         apply_paints(items, palette)?;
     }
+    if let Some(regions) = desc.terrain.as_ref().and_then(|t| t.palettes.as_deref()) {
+        crate::models::own::apply_regions(regions, palette)?;
+    }
     for (id, colours) in &desc.own_palettes {
         let own = crate::models::own::own_palette(id, colours, palette)?;
         palette.put_own(own).map_err(|e| SceneError::validation(format!("model {id}: palette: {e}")))?;

@@ -6314,3 +6314,8 @@ are air now only where the walk of the tree stops at a node whose finer ones are
 
 **A game may shake the plants at a point** (`GameContext::shake_plants`): a tree hit by an axe, its needles swinging out and back a few times,
 fewer and fewer, still after 0.7 s. The picture's alone, a parting as a character's (`partings.rs`, `a_shake_swings_and_fades`). Not seen yet.
+**Regions of the terrain with palettes of their own, first step** (`docs/architecture/palette.md`, step 2; `terrain.palettes`). A game's world
+needs 500 to 1 000 entries where a byte holds 255. A region's entries are painted on a matter and take bytes kept for that matter and for what
+light does at it, shared by all regions (`stone~0`, `stone~1`…): a byte is one matter everywhere, and each region is a palette of its own over
+those bytes. Their names are found as any entry's (`region_palettes.rs`). Not yet: the region of a place on the card, and the picture reading
+its looks; the saves of a game whose entries move into regions.

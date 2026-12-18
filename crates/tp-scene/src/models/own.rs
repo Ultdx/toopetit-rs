@@ -58,6 +58,98 @@ pub fn own_palette(id: &str, colours: &[ScenePaletteItem], world: &Palette) -> R
     Ok(OwnPalette::new(id, entries.collect::<Result<_, _>>()?))
 }
 
+/// The prefix of a region's palette among the own ones (`region:forest`).
+pub const REGION: &str = "region:";
+
+/// The regions' palettes of a terrain (`docs/architecture/palette.md`, step 2). Their entries take bytes of their own, shared by all regions
+/// and kept for a matter and what light does at it: the k-th of `stone` in any region is the world's entry `stone~k`, of that matter. So a byte is
+/// one matter everywhere, the physics' and the saves', and each region gives it its look (a palette of its own, its cells those bytes).
+pub fn apply_regions(regions: &[crate::format::RegionPaletteSpec], world: &mut Palette) -> Result<(), SceneError> {
+    let no = |zone: &str, e: PaletteError| SceneError::validation(format!("terrain.palettes, zone {zone}: {e}"));
+    // (each entry made: what it is painted on, and what light does at it)
+    let mut made: Vec<Vec<(tp_voxel::OwnEntry, (u8, u32))>> = Vec::with_capacity(regions.len());
+    for r in regions {
+        let mut entries = Vec::with_capacity(r.entries.len());
+        for e in &r.entries {
+            let own = world.own_entry(&e.id, MaterialRef::Id(&e.matter), e.look.as_look_spec()).map_err(|x| no(&r.zone, x))?;
+            let matter_id = world.material(own.matter).map_or("", |m| m.id.as_str());
+            let light = match &own.look {
+                tp_voxel::OwnLook::Own(l) => l.light(matter_id),
+                tp_voxel::OwnLook::World(l) => world.look(*l).map_or(0, |l| l.light(matter_id)),
+            };
+            let key = (own.matter, light);
+            entries.push((own, key));
+        }
+        made.push(entries);
+    }
+    // (the bytes each kind needs: the most any one region has of it, in the order they came)
+    let mut kinds: Vec<((u8, u32), usize)> = Vec::new();
+    for entries in &made {
+        let mut count: FxHashMap<(u8, u32), usize> = FxHashMap::default();
+        for (_, key) in entries {
+            let n = count.entry(*key).or_default();
+            *n += 1;
+            match kinds.iter_mut().find(|k| k.0 == *key) {
+                Some(k) => k.1 = k.1.max(*n),
+                None => kinds.push((*key, *n)),
+            }
+        }
+    }
+    let mut bytes: FxHashMap<(u8, u32), Vec<u8>> = FxHashMap::default();
+    for &(key, n) in &kinds {
+        let (matter, light) = key;
+        let base = world.material(matter).map_or_else(String::new, |m| m.id.clone());
+        let kind = match light {
+            0 => "",
+            1 => "-clear",
+            2 => "-glowing",
+            _ => "-clear-glowing",
+        };
+        for k in 0..n {
+            // (its look in the world its matter's, where no region is; but one that light goes through or that glows has the first region's at
+            // that rank, for what a ray asks of a byte is the same everywhere: those are few)
+            let first = made.iter().flat_map(|e| e.iter().filter(|(_, x)| *x == key).nth(k)).next().map(|(o, _)| o.clone()).unwrap();
+            let look = match first.look {
+                _ if light == 0 => None,
+                tp_voxel::OwnLook::World(l) => world.look(l).cloned(),
+                tp_voxel::OwnLook::Own(l) => Some(l),
+            };
+            let id = format!("{base}{kind}~{k}");
+            let byte = match look {
+                Some(l) => world.define_paint_look(MaterialRef::Index(matter), l, &id),
+                None => world.define_paint(MaterialRef::Index(matter), tp_voxel::LookSpec::Index(world.look_of(matter)), Some(&id)),
+            }
+            .map_err(|e| match e {
+                PaletteError::PaletteFull => SceneError::validation(format!(
+                    "terrain.palettes: {} bytes of regions needed, {} left beside the scene's entries",
+                    kinds.iter().map(|k| k.1).sum::<usize>(),
+                    256usize.saturating_sub(world.len())
+                )),
+                e => no("", e),
+            })?;
+            bytes.entry(key).or_default().push(byte);
+        }
+    }
+    for (r, entries) in regions.iter().zip(made) {
+        let mut taken: FxHashMap<(u8, u32), usize> = FxHashMap::default();
+        let mut own = Vec::with_capacity(entries.len());
+        let mut cells = Vec::with_capacity(entries.len());
+        for (mut e, key) in entries {
+            let k = taken.entry(key).or_default();
+            let byte = bytes[&key][*k];
+            *k += 1;
+            // (its cells in the world are that byte)
+            e.matter = byte;
+            own.push(e);
+            cells.push(byte);
+        }
+        let mut palette = OwnPalette::new(format!("{REGION}{}", r.zone), own);
+        palette.cells = cells;
+        world.put_own(palette).map_err(|e| no(&r.zone, e))?;
+    }
+    Ok(())
+}
+
 /// A model's colours as its scene writes them over its file's (`palette`): each names one of them, once.
 pub(super) fn check_colours(id: &str, data: &ModelData, asked: &[ScenePaintEntry]) -> Result<(), SceneError> {
     let mut seen = FxHashSet::default();

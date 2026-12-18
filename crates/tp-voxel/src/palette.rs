@@ -593,6 +593,24 @@ impl Palette {
         Ok(idx)
     }
 
+    /// A painted entry of `matter` showing `look`, a look given whole (a region's, `apply_regions`): one of the same appearance if there is.
+    pub fn define_paint_look(&mut self, matter: MaterialRef<'_>, look: Look, id: &str) -> Result<u8, PaletteError> {
+        let l = match self.looks.iter().position(|x| x.same_appearance(&look)) {
+            Some(i) => i as u8,
+            None => {
+                if self.looks.len() >= MAX_LOOKS {
+                    return Err(PaletteError::LooksFull);
+                }
+                let mut look = look;
+                look.id = format!("{id}-look");
+                self.looks.push(look);
+                self.version += 1;
+                (self.looks.len() - 1) as u8
+            }
+        };
+        self.define_paint(matter, LookSpec::Index(l), Some(id))
+    }
+
     /// Define a custom physical material (optionally inheriting fields from `spec.base`),
     /// matching `materials.ts:defineMaterial`.
     pub fn define_material(&mut self, spec: MaterialDraft) -> Result<u8, PaletteError> {

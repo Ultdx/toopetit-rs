@@ -604,6 +604,9 @@ pub struct TerrainSpec {
     pub tints: ScatterTints,
     #[serde(skip)]
     pub made: TerrainMade,
+    /// Its regions' palettes (`docs/architecture/palette.md`, step 2): in a zone, entries painted on a matter, with looks of their own.
+    #[serde(default)]
+    pub palettes: Option<Vec<RegionPaletteSpec>>,
     /// The fresh water the game gave its land (`LoadedScene::give_fresh_water`): no plant is sown in it but by a rule that is `in_water`.
     #[serde(skip)]
     pub water: Option<Arc<crate::fresh_water::WaterMap>>,
@@ -654,6 +657,13 @@ pub struct ScenePaintEntry {
     pub id: String,
     pub matter: String,
     pub look: SceneLookSpec,
+}
+
+/// A region's palette: the entries its zone's rules and surfaces name, each painted on a matter (an entry of the scene) with a look of its own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RegionPaletteSpec {
+    pub zone: String,
+    pub entries: Vec<ScenePaintEntry>,
 }
 
 /// Entry in `scene.palette`: either a library reference string or an inline paint definition.
