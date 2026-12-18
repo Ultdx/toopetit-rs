@@ -29,6 +29,45 @@ const SURFACE_JOBS_MAX: usize = 512;
 const AO_JOBS_MAX: usize = 256;
 const GRID_SETTLE_FRAMES: u32 = 20;
 
+/// Light that gives a torch's whole light to the light grids (the largest of its colour's three; a lamp of the built-in light's matter gives 1.8).
+const TORCH_FULL: f32 = 0.5;
+/// The light grids' torches' own colour (`ray_phase42.wgsl`: `torchTint`), that of a fire, and the colour of the lights it is kept for.
+const TORCH_TINT: [f32; 3] = [1.6, 1.1, 0.55];
+const LAMP_HUE: [f32; 3] = [1.0, 1.5 / 1.8, 1.1 / 1.8];
+
+/// What a light gives the light grid's cell it is in (0: nothing): as far as it reaches, as strong as it is. Its reach alone was told, and a
+/// lamp of a hundredth of a torch's light lit a character as a torch, flat.
+fn torch_emit(t: &ScenePointLight, reach_m: f32) -> u8 {
+    let strength = (t.color.iter().fold(0.0f32, |a, &c| a.max(c)) / TORCH_FULL).clamp(0.0, 1.0);
+    ((t.radius / reach_m).clamp(0.2, 1.0) * strength * 255.0).round() as u8
+}
+
+/// The colour the light grid's torches give (its three, 0 to 2, a byte each, in one number; 0: a fire's, `TORCH_TINT`): that of the lights
+/// in it, weighed by their light, where it is not a lamp's or a fire's. A blue lamp lit a character orange.
+fn torch_tint(lights: &[ScenePointLight]) -> f32 {
+    let mut sum = [0.0f32; 3];
+    for t in lights {
+        let most = t.color.iter().fold(0.0f32, |a, &c| a.max(c));
+        if most > 0.0 {
+            for a in 0..3 {
+                sum[a] += t.color[a] * t.radius;
+            }
+        }
+    }
+    let most = sum.iter().fold(0.0f32, |a, &c| a.max(c));
+    if most <= 0.0 {
+        return 0.0;
+    }
+    let hue = sum.map(|c| c / most);
+    // (as a lamp's or warmer: a fire's)
+    if hue[0] >= 0.999 && hue[1] <= LAMP_HUE[1] + 0.05 && hue[2] <= LAMP_HUE[2] + 0.05 {
+        return 0.0;
+    }
+    let tint = hue.map(|h| (h * TORCH_TINT[0]).clamp(0.0, 2.0));
+    let byte = |v: f32| (v / 2.0 * 255.0).round() as u32;
+    (byte(tint[0]) | byte(tint[1]) << 8 | byte(tint[2]) << 16).max(1) as f32
+}
+
 /// Sun/moon, sky gradient, horizon glow, and fog state for a time of day (`planner.ts:skyAt`).
 #[derive(Clone, Debug)]
 pub struct SkyState {
@@ -1853,7 +1892,8 @@ impl LightingSystem {
         let mut torch_sig = torches.len() as u64;
         for t in torches {
             torch_sig = torch_sig.wrapping_mul(0x9e37_79b9_7f4a_7c15)
-                ^ (t.position[0].to_bits() ^ t.position[1].to_bits() ^ t.position[2].to_bits() ^ (t.radius.to_bits() as u64));
+                ^ (t.position[0].to_bits() ^ t.position[1].to_bits() ^ t.position[2].to_bits() ^ (t.radius.to_bits() as u64))
+                ^ (u64::from(t.color[0].to_bits() ^ t.color[1].to_bits().rotate_left(11) ^ t.color[2].to_bits().rotate_left(22)) << 7);
         }
         let env_changed = sun.dot(self.last_grid_sun) < 0.9999
             || torch_sig != self.last_torch_sig;
@@ -1929,6 +1969,7 @@ impl LightingSystem {
             // Always publish active grid window coordinates into `GpuParams`!
             if k == 0 {
                 params.sky_grid_lo = [base[0] as f32, base[1] as f32, base[2] as f32, 4.0 * torch_gain];
+                params.rainbow[3] = torch_tint(torches);
                 params.sky_grid_info = [dims[0] as f32, dims[1] as f32, dims[2] as f32, 0.6]; // gridAo = 0.6
                 params.sky_grid_wrap = [wrap[0] as f32, wrap[1] as f32, wrap[2] as f32, torch_decay];
             } else {
@@ -1995,7 +2036,10 @@ impl LightingSystem {
                     let tx = (q[0] + wrap[0]).rem_euclid(dims[0]) as u32;
                     let ty = (q[1] + wrap[1]).rem_euclid(dims[1]) as u32;
                     let tz = (q[2] + wrap[2]).rem_euclid(dims[2]) as u32;
-                    let val = ((t.radius / reach_m).clamp(0.2, 1.0) * 255.0).round() as u8;
+                    let val = torch_emit(t, reach_m);
+                    if val == 0 {
+                        continue;
+                    }
                     queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: &g.emit_tex,
@@ -2760,4 +2804,38 @@ fn build_volume_pipes(
         cache: None,
     });
     Ok((march, apply))
+}
+
+#[cfg(test)]
+mod torch_tests {
+    use super::*;
+
+    fn lamp(color: [f32; 3]) -> ScenePointLight {
+        ScenePointLight { position: [0.0; 3], color, radius: 3.2 }
+    }
+
+    /// A light gives the light grid as much as it lights: a lamp of the built-in matter or a strong one all, a faint one next to nothing.
+    #[test]
+    fn a_faint_light_gives_the_grid_next_to_nothing() {
+        let reach = 0.16 / 0.04;
+        let whole = torch_emit(&lamp([1.8, 1.5, 1.1]), reach);
+        assert_eq!(whole, ((3.2f32 / reach).clamp(0.2, 1.0) * 255.0).round() as u8, "a lamp as before");
+        assert_eq!(torch_emit(&lamp([0.2; 3]), reach), (whole as f32 * 0.4).round() as u8);
+        assert!(torch_emit(&lamp([0.07; 3]), reach) < whole / 6);
+        assert_eq!(torch_emit(&lamp([0.005; 3]), reach), 2);
+        assert_eq!(torch_emit(&lamp([0.0; 3]), reach), 0);
+    }
+
+    /// The grid's torches are a fire's colour for a lamp's and a fire's lights, the lights' own for any other: a blue lamp lights blue.
+    #[test]
+    fn the_grid_lights_with_its_lights_colour() {
+        assert_eq!(torch_tint(&[]), 0.0);
+        assert_eq!(torch_tint(&[lamp([1.8, 1.5, 1.1])]), 0.0, "a lamp");
+        assert_eq!(torch_tint(&[lamp([1.0, 0.6, 0.3]), lamp([2.0, 1.6, 1.0])]), 0.0, "fires and lamps");
+        let c = torch_tint(&[lamp([0.1, 0.2, 1.0])]) as u32;
+        let tint = [c & 255, (c >> 8) & 255, c >> 16].map(|b| b as f32 * 2.0 / 255.0);
+        assert!(tint[2] > 1.55 && tint[0] < 0.2 && tint[1] < 0.35, "blue: {tint:?}");
+        let c = torch_tint(&[lamp([0.005; 3])]) as u32;
+        assert_eq!([c & 255, (c >> 8) & 255, c >> 16], [204; 3], "white, however faint (its strength is in the grid)");
+    }
 }

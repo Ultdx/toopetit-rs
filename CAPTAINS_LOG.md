@@ -6250,3 +6250,11 @@ all past 35 m). The terrain's program for scenes with inclusions had been left o
 **The far plants in cubes, near.** A slope 100 to 300 m away, seen before its finer nodes were made, showed the far canopy's crowns: cubes of
 2.56 m, gone some 70 s later. Its crowns have entries of their own now, air within 600 m of the eye in every walk of the tree; the colour it
 gives the ground keeps the plant's (made air, it would have left holes).
+
+**A faint lamp lit a character whole.** A light of a game's held object put its whole torch into the light grid whatever its strength, which
+lights the objects and the characters a fire's colour, flat: a hundredth of a torch lit as much as a torch, and a blue lamp orange. The grid now
+takes a light's strength (a lamp of the built-in light's matter and stronger, whole, as before) and its colour where it is not a lamp's or a fire's
+(`lighting::torch_tests`). Not seen in a game's window yet.
+
+A skirt worn by who crouches: its hem climbs to the belt for a second as the hips pitch, then hangs down by itself; four ways of keeping it down
+were tried on the card, each left it caught at half height between thigh and calf (`a_skirt_stays_down_behind_who_crouches`, as it is).
