@@ -1048,6 +1048,25 @@ impl Running {
             self.frames.tell("making", self.gpu.renderer.tree_lod.terrain.as_ref().filter(|_| stats.generated_nodes > 0).map_or(0.0, |t| t.gpu_gen.card_ms));
             self.frames.tell("most", self.gpu.renderer.tree_lod.most_parents.min(999) as f64);
             self.frames.tell("queue", self.gpu.renderer.tree_lod.coarse_left() as f64);
+            // (what the card's allocator holds and has asked for, MB, once a second: a report walks its blocks)
+            if self.frames.on() && stats.frame % 60 == 0 {
+                if let Some(r) = self.gpu.ctx.device.generate_allocator_report() {
+                    self.frames.tell("card.held", (r.total_allocated_bytes >> 20) as f64);
+                    self.frames.tell("card.asked", (r.total_reserved_bytes >> 20) as f64);
+                    // (`TP_HEAP_BIG`: its largest buffers and textures by name, every ten seconds)
+                    if stats.frame % 600 == 0 && std::env::var_os("TP_HEAP_BIG").is_some() {
+                        let mut by: std::collections::BTreeMap<String, (u64, usize)> = std::collections::BTreeMap::new();
+                        for a in &r.allocations {
+                            let e = by.entry(a.name.clone()).or_default();
+                            (e.0, e.1) = (e.0 + a.size, e.1 + 1);
+                        }
+                        let mut by: Vec<_> = by.into_iter().collect();
+                        by.sort_by_key(|(_, (s, _))| std::cmp::Reverse(*s));
+                        let top: Vec<String> = by.iter().take(14).map(|(n, (s, k))| format!("{n} {} MB in {k}", s >> 20)).collect();
+                        eprintln!("card at frame {}: {} MB held, {} MB asked in {} blocks; {}", stats.frame, r.total_allocated_bytes >> 20, r.total_reserved_bytes >> 20, r.blocks.len(), top.join("; "));
+                    }
+                }
+            }
             self.frames.tell("fine", self.gpu.renderer.tree_lod.fine_parents.min(999) as f64);
             // (what nodes were put off for this frame, the regions of plants to place, the rows the atlas has left)
             let ([places, designs, others, tiles], regions, cleared) = self.gpu.renderer.tree_lod.take_waits();

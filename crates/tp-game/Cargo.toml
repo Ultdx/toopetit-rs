@@ -6,6 +6,8 @@ license.workspace = true
 
 [features]
 steam = ["tp-net/steam"]
+# The program's heap counted, told in `TP_FRAMES` (`heap`, `heap.most`, MB): what of its memory is its own, what its drivers'.
+heap-count = []
 
 [dependencies]
 tp-physics = { path = "../tp-physics" }

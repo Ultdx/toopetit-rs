@@ -6294,3 +6294,10 @@ its own volumes too: one copy of each for them all now (`the_jobs_of_a_scene_sha
 variants at once as there were threads: two such grids at most now, the others waiting (`GridPermit`). Eight variants of that tree
 warmed at once (`eight_big_variants_warmed_at_once`, its peak read from outside, two runs each): 1 497 and 1 624 MB, 2.4 s against 1.2 and 1.4
 before; 810 and 791 MB after. Not measured yet in a game.
+
+**A game's memory told apart** (the `heap-count` feature of `tp-game`, `TP_FRAMES`: `heap`, `heap.most`, `card.held`, `card.asked`; `TP_HEAP_BIG=<MB>`: each
+block of the heap that large, with where it was asked, and the card's largest buffers every ten seconds). What a game's process reserves is
+its heap and the card's blocks together: Windows counts video memory against the process. A game's land of 20 km, 40 s in: 2.4 GB of heap, the
+card's allocator holding 1.26 GB in 2.05 GB of blocks, the process 4.7 to 5.0 GB reserved for 2.9 in use. Largest on the card: the atlas 256 MB, the
+plants' paged models 243, the light bake 128, the tree's normals 128, its surface 64. Most asked of the heap while it loads: the grids of 2 cm of big
+plants (650 MB, two at once now), reading back the card's nodes (240 MB in 40 blocks), the near models sent to the card (164 MB), the models read (112).
