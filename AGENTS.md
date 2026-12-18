@@ -20,6 +20,9 @@ Guide for contributors and coding agents working on the native Rust rewrite of *
   `take_net_events`, object revisions), never only the renderer's drains. New state of `VoxelWorld` takes its line in that file's table:
   how a mirror has it, one who comes after, a save (`tp_net::save`, `tp_world::saved`).
 - **Game SDK:** a game's code is `tp_sdk::game` (controls, characters, vehicles, camera rig, tools, events, weather: plain values in, `Command`s out) over the host `tp_game::run` (window, 60 Hz steps, `WorldSync`). `tp-app`'s editor uses the same controllers and the same `WorldSync`: never a second copy.
+- **Shaders beside a program:** `ShaderLibrary::default_dir` reads `./shaders` before the engine's own. A game's copy of them comes from the
+  engine its program was built with, copied again with each new engine (one left from an older engine lost the card at the first frames, nothing
+  told before). `tp_game::run` warns at the start when they differ (`shader_stamp`, `TP_SHADERS_STAMP`): a shader edited rebuilds `tp-game`.
 - **Terrain in volume** (`docs/architecture/terrain.md`): `displacement` cuts fissures, ledges and overhangs out of a map of heights. A column may
   then be stood on at several heights: ask `top_at`, `ledges_at` or the world's queries, never `height_at` alone. `top_at` costs 120 µs on a
   cliff: what is asked at each step or of each body takes `top_most_at`, a bound (0.2 µs).
@@ -94,3 +97,10 @@ cargo run --release -p tp-bench -- net --bots=4 --walk [--blasts=2] [--quic]    
     rock moves by what depends on its place along the wall, never into it (else rock hangs in the air). One copy of the rules in the
     shader (`dspDepth`, called by `dspTell` alone): inlined in three places, its pipeline took minutes to compile. What a constant or a `//#if` turns off leaves no
    variable behind (`var x = false; if (!x)`): one cost a fifth of each node.
+
+**A game warns when the shaders beside it are another engine's** (`tp_game::shader_stamp`). A game's run folder kept a copy of `shaders/` from
+the morning; `ShaderLibrary::default_dir` reads `./shaders` first, so each program built since read shaders that did not read what it wrote, and
+the card was lost in the first frames ("Parent device is lost", nothing told before). Found by building the game against the day's engine commits
+one after the other, then confirmed with one program: without that folder it ran, with it the card was lost. `tp-game`'s `build.rs` stamps the
+engine's shaders (names and text, the lines' ends aside), `tp_game::run` compares those it reads with them at the start and tells it on stderr.
+A shader edited now rebuilds `tp-game` (not `tp-render`). Test: `shaders_not_those_it_was_built_with_are_told`.

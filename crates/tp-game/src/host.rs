@@ -222,6 +222,20 @@ enum Net {
     Join(Box<tp_net::NetClient>),
 }
 
+/// What to tell when the shaders in `dir` are not those this program was built with (`shader_stamp`): a game's copy of them left from another
+/// version of the engine reads what the program writes otherwise, and loses the graphics card at its first frames (18/12).
+pub fn stale_shaders(dir: &std::path::Path) -> Option<String> {
+    let built: u64 = env!("TP_SHADERS_STAMP").parse().ok().filter(|&s| s != 0)?;
+    let read = crate::shader_stamp::shaders_stamp(dir)?;
+    (read != built).then(|| {
+        format!(
+            "warning: the shaders in {} are not those this program was built with: from another version of the engine, they may lose the \
+             graphics card at the first frames. Copy the engine's shaders there again, or take that folder away.",
+            dir.display()
+        )
+    })
+}
+
 impl HostOptions {
     /// Scene `scene` read from `scenes_dir`, the shaders from where `tp-render` finds them.
     pub fn new(title: impl Into<String>, scene: impl Into<String>, scenes_dir: impl Into<PathBuf>) -> Self {
@@ -634,6 +648,9 @@ impl Gpu {
             desired_maximum_frame_latency: 2,
         };
         surface.configure(&ctx.device, &config);
+        if let Some(w) = stale_shaders(&options.shaders_dir) {
+            eprintln!("{w}");
+        }
         let mut renderer = Box::new(VoxelRenderer::new(&ctx, options.shaders_dir.clone(), format).map_err(|e| format!("renderer: {e}"))?);
         // (the quality `tp-app` plays at, but for what the player chose)
         options.settings.video.apply(&mut renderer.options);

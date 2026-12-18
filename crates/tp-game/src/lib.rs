@@ -7,6 +7,7 @@ mod frames;
 pub mod host;
 mod hour;
 pub mod partings;
+pub mod shader_stamp;
 pub mod soft;
 pub mod sync;
 pub mod video;
